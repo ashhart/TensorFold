@@ -140,6 +140,8 @@ pub fn main(init: std.process.Init) !u8 {
         embed_made += 1;
     }
     for (embeddings[0..embed_made]) |*p| try kernels.append(a, p.kernel());
+    const ple = try @import("metal_gemma4_ple_set.zig").Set.register(a, device, queue, o.only, &kernels);
+    defer ple.deinit(a);
     var mixed = gemma_mixed.Probe.init(a, device, queue);
     defer mixed.deinit();
     if (wanted(o, mixed.kernel().spec.name) and @import("metal_support.zig").tensor(tensor, mixed.kernel().spec.name)) try kernels.append(a, mixed.kernel());
