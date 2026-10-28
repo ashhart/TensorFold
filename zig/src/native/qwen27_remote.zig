@@ -154,15 +154,15 @@ pub fn startRefusal(a: std.mem.Allocator, err: anyerror, link: []const u8) ![]co
 pub fn attach(h: anytype, io: std.Io, a: std.mem.Allocator, f: Flags, bound: ?*const tf.checkpoint_identity.Bound, peek: api.LaneHost.Remote.ResumePeek, why: *[]const u8) !void {
     if (!f.on()) return;
     const model = try boundName(a, bound, why);
-    h.link = Link.start(h.gpa, io, &h.runner, f, model) catch |err| {
+    h.remote_link = Link.start(h.gpa, io, &h.runner, f, model) catch |err| {
         why.* = try startRefusal(a, err, f.link.?);
         return err;
     };
     errdefer {
-        h.link.?.stop(h.gpa);
-        h.link = null;
+        h.remote_link.?.stop(h.gpa);
+        h.remote_link = null;
     }
-    h.host.handoff.remote = h.link.?.pull.source();
+    h.host.handoff.remote = h.remote_link.?.pull.source();
     keepRule(h, keeps() catch |err| {
         why.* = "TF_PREFILL_KEEP takes 1 (keep states built on a pulled prefix, marked remote) or 0"; // the registry logs it
         return err;
