@@ -214,6 +214,13 @@ pub const Metal = struct {
         pub fn run(r: Run, stream: *lanes.Stream, at: usize, end: usize) !void {
             const self = r.m;
             const ids = stream.prompt();
+            if (self.model.config.geo.layer_input != 0) {
+                if (r.sink != null or r.later or stream.images.len != 0) return error.InvalidGemmaPrompt;
+                try fwd.promptWindow(self.model, &self.scratch, r.cache, ids[at..end], at);
+                lanes.prefill_widths.completed(self.gpa, stream, end - at);
+                if (end == ids.len) self.keepLast(r.cache, end - 1 - at);
+                return;
+            }
             try prompt.run(self.model, &self.prompt_scratch, r.cache, ids[at..end], r.spans);
             self.prompt_gen += 1;
             if (r.sink != null or r.later) {
@@ -242,7 +249,7 @@ pub const Metal = struct {
         const f = try self.opening(stream);
         errdefer self.drop(stream);
         const r: Run = .{ .m = self, .cache = try self.cacheOf(stream), .spans = f.spans.items, .sink = sink, .later = false };
-        while (!try steps.step(r, stream, &f.pass, st.chunk_rows, f.spans.items, false)) {}
+        while (!try steps.step(r, stream, &f.pass, if (self.model.config.geo.layer_input != 0) st.prompt_rows else st.chunk_rows, f.spans.items, false)) {}
         self.closing(stream);
     }
 
@@ -300,7 +307,7 @@ pub const Metal = struct {
         // a drafting stream's wrapper absorbs each chunk after the call (featuresFn): its marks keep at the next call
         const later = stream.drafts and self.prompt_scratch.taps != null;
         const r: Run = .{ .m = self, .cache = try self.cacheOf(stream), .spans = f.spans.items, .sink = null, .later = later };
-        const done = try steps.step(r, stream, &f.pass, st.chunk_rows, f.spans.items, later);
+        const done = try steps.step(r, stream, &f.pass, if (self.model.config.geo.layer_input != 0) st.prompt_rows else st.chunk_rows, f.spans.items, later);
         if (done) self.closing(stream);
         return done;
     }
@@ -310,6 +317,7 @@ pub const Metal = struct {
         const self = cast(ptr);
         if (self.fills.get(stream)) |f| stream.keepInterruptedPrefill(@intCast(f.pass.at));
     }
+
 
     /// The stream's images from `from` on through the tower into one buffer of rows (null: none), a span each.
     fn encodeImages(self: *Metal, stream: *const lanes.Stream, from: usize, spans: *std.ArrayList(prompt.Span)) !?mtl.Buffer {
