@@ -4,11 +4,29 @@ const builtin = @import("builtin");
 const api = @import("engine_api");
 const glp_startup = @import("glp_startup.zig");
 const Allocator = std.mem.Allocator;
+pub const Kind = enum {
+    value, // --flag VALUE or --flag=VALUE
+    store_true, // --flag
+    append, // repeatable --flag VALUE
+};
+
+pub const Flag = struct {
+    name: []const u8,
+    kind: Kind = .value,
+    /// argparse's choices; empty: any value of the flag's type.
+    choices: []const []const u8 = &.{},
+    /// This binary honours the flag (and lists it in ``capabilities``); the rest are refused as unsupported.
+    native: bool = false,
+    /// The values it honours when only some of the choices.
+    native_values: ?[]const []const u8 = null,
+    /// The value names a file or folder: a config file's relative one is read from that file's folder (cli_config.zig).
+    path: bool = false,
+const backend_values: []const []const u8 = if (builtin.os.tag == .macos) &.{ "auto", "mlx" } else if (served("--backend=vulkan")) &.{ "auto", "vulkan" } else if (served("--backend=rocm")) &.{ "auto", "rocm" } else &.{ "auto", "cuda" };
+
 /// The serve flag table and its sub-tables (glp_startup.zig) concatenate, so there is one shape only.
 const cli_flag = @import("cli_flag.zig");
 pub const Kind = cli_flag.Kind;
 pub const Flag = cli_flag.Flag;
-const backend_values: []const []const u8 = if (builtin.os.tag == .macos) &.{ "auto", "mlx" } else if (served("--backend=vulkan")) &.{ "auto", "vulkan" } else if (served("--backend=rocm")) &.{ "auto", "rocm" } else &.{ "auto", "cuda" };
 /// The flags past the common ones the binary's backend serves, from its root's `serves` (test roots: none).
 const native_serves: []const []const u8 = if (@hasDecl(@import("root"), "serves")) @import("root").serves else &.{};
 
@@ -126,6 +144,7 @@ pub const flags = [_]Flag{
     .{ .name = "--fsr-route-trace", .path = true, .native = builtin.os.tag == .macos },
     .{ .name = "--no-update-check", .kind = .store_true, .native = true },
     .{ .name = "--backend", .choices = &.{ "auto", "mlx", "cuda", "rocm", "vulkan" }, .native = true, .native_values = backend_values },
+    .{ .name = "--tp", .choices = &.{ "1", "2", "4", "8" }, .native = served("--tp") },
     .{ .name = "--tp", .native = served("--tp") }, // 1 to 64; each family admits its own worlds
     .{ .name = "--pp", .native = served("--tp") }, // 1 until pipeline stages serve (#2005)
     .{ .name = "--rank", .native = served("--tp") },
