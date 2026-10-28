@@ -18,13 +18,25 @@ const Ring = q.tap_ring.Ring;
 const Context = q.dflash.runtime_model.Context;
 const Landing = @import("qwen27_landing.zig").Landing;
 const contract = tf.tree_round;
+const pair_mod = @import("qwen27_pair.zig");
+
+/// The pair transport's types and seam ABI, in their own unit: the lane backend and the link's adapter share them.
+pub const Pair = pair_mod.Pair;
+pub const Kind = pair_mod.Kind;
+pub const Link = pair_mod.Link;
+pub const batch_rows = pair_mod.batch_rows;
+pub const pairReduce = pair_mod.pairReduce;
+pub const pairBytes = pair_mod.pairBytes;
+pub const pairChunk = pair_mod.chunk;
+pub const seamBytes = pair_mod.seamBytes;
+pub const resumesInPlace = pair_mod.resumesInPlace;
+pub const slotResume = pair_mod.slotResume;
+
 /// A window's rows at most: the pending row and a DFlash2 tree.
 pub const max_rows = @import("qwen27_window.zig").capacity;
 pub fn windowRows(units: bool) !u32 {
     return platform.environment.read(u32, "TF_QWEN27_WINDOW", @import("qwen27_window.zig").rows(units)) catch return error.BadQwenWindow;
 }
-/// A shared round's rows at most: the frame's.
-pub const batch_rows = @import("qwen27_prompt_floor.zig").minimum;
 /// Streams a runner holds at most (the attention plan's).
 pub const max_streams = q.attention_plan.max_streams;
 const ring = 64;
@@ -98,6 +110,8 @@ pub const Metal = struct {
     held_taps: ?mtl.Buffer = null,
     features_state: @import("sensenova_features.zig").State = .{},
     sn_features: bool = false, // SenseNova-Loop's MTP head in front: its tap slots are sensenova_features.zig's
+    link: ?*Link = null, // the pair: rank 0 sends each round here before it runs, rank 1 replays it
+
     pub fn init(gpa: std.mem.Allocator, runner: *q.decode_round.Runner, draft: ?*Draft) !*Metal {
         if (runner.slots == 0 or runner.slots > max_streams) return error.TargetBinding;
         const floor = @import("qwen27_prompt_floor.zig");
@@ -258,6 +272,8 @@ pub const Metal = struct {
 
     /// Rows [first, first + rows) drawn at their positions: GPU argmax, else on the host (sampled, masked or `pens`).
     pub fn draw(b: *Metal, s: *const lanes.Stream, first: usize, rows: usize, positions: []const u64, out: []u32, masks: []const u32, pens: bool) !void {
+        // a pair's token comes from the round's own head seam: a second local argmax would decide differently on rank 1
+        if (b.runner.reduce != null) return error.PairGreedyOnly;
         const logits = b.runner.model.frame.get(.logits);
         const vocab: u32 = @intCast(b.runner.model.config.vocab);
         const width = (@as(usize, vocab) + 31) / 32;
@@ -309,6 +325,16 @@ pub const Metal = struct {
 
     /// The tokens argmaxRows picked for rows [first, first + rows).
     pub fn picked(b: *const Metal, first: usize, rows: usize, out: []u32) !void {
+        if (b.runner.reduce != null) {
+            const seam_picks = b.runner.picks orelse return error.HeadSeamMissing;
+            const vocab: u32 = @intCast(b.runner.model.shard.global.vocab);
+            const ids: [*]const u32 = @ptrCast(@alignCast(seam_picks.buffer.contents() + seam_picks.offset));
+            for (out[0..rows], ids[first..][0..rows]) |*t, id| {
+                if (id >= vocab) return error.NonfiniteLogits;
+                t.* = id;
+            }
+            return;
+        }
         const picks: [*]const contract.Pick = @ptrCast(@alignCast(b.picks.contents()));
         for (out[0..rows], picks[first..][0..rows]) |*t, p| {
             if (p.token == contract.invalid_token or p.nonfinite != 0) return error.NonfiniteLogits;
