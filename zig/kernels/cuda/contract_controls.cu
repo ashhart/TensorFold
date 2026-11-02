@@ -492,6 +492,8 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_ctl_pattn_64(const __nv_
 }
 }  // namespace tf_prefill_attention
 #include "contract_ctl_router.cuh"
+#define TF_GDN_CHAIN_CONTROLS
+#include "gdn_prefill.cu"
 
 #include "contract_glm_post_base.cuh"
 // DFlash2 selectors: one accepts non-finite scores and one folds a rejected predecessor to row zero.
