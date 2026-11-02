@@ -238,6 +238,8 @@ pub const qwen35_bf16_rows = @import("qwen35_bf16_rows.zig");
 
 test {
     _ = @import("tfq3_lifecycle_test.zig");
+}
+
 pub const gdn_chain = @import("gdn_chain.zig");
 test {
     _ = @import("gdn_chain_host_test.zig");
@@ -245,6 +247,7 @@ test {
 
 test {
     _ = @import("prefill_attribution_test.zig");
+    _ = @import("moe_router_host_test.zig");
 }
 
 pub const myelin = @import("myelin/root.zig");
