@@ -41,6 +41,11 @@ pub const Cache = struct {
 
     pub fn run(c: *Cache, key: Key, pass: anytype, ids: []const u32) !void {
         try @import("cuda_window_graph.zig").stageWindow(pass, ids, 0);
+        if (@import("core").route_tap.live()) {
+            pass.prepared = true;
+            try pass.chunk(ids, 0, null);
+            return;
+        }
         if (c.key == null or !std.meta.eql(c.key.?, key)) {
             c.clear();
             try cuda.graph.beginCapture(pass.stream, .thread_local);
