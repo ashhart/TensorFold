@@ -108,6 +108,7 @@ pub const Engine = struct {
     embed_b: u64,
     embed_bits: u8, // 4, 8, or 16 (bf16 rows: EXL3/ModelOpt/TFQ3)
     host_embed: ?cuda.HostBuffer = null, // BF16 rows in mapped host memory when selected or explicitly requested
+    bf16: ?*@import("cuda_prompt_logprobs.zig").Scores = null,
     kit: ?*x3w.Kit = null, // EXL3 checkpoint kernels (g.exl3)
     tfq3: ?*tfq3w.Kit = null, // TFQ3 checkpoint kernels and shards (g.tfq3)
     tfq5: ?*tfq5w.Kit = null, // TFQ5 checkpoint kernels and shards (g.tfq5)
@@ -199,6 +200,7 @@ pub const Engine = struct {
         e.kit = null;
         e.tfq3 = null;
         e.tfq5 = null;
+        e.bf16 = null;
         e.d = d;
         e.g = g;
         e.mhc = .{};
@@ -274,6 +276,8 @@ pub const Engine = struct {
         e.prompt_attn = try @import("cuda_prompt.zig").resolve(e.mods[16], e.mods[17]);
         try e.int8.resolve(e.mods[18]);
         e.fp8 = .{ .rope = try e.mods[9].function("tf_q35_rope8"), .attn_partial = try e.mods[9].function("tf_q35_attn_partial8"), .attn_rows = try e.mods[9].function("tf_q35_attn_rows8"), .attn_rows_join = try e.mods[9].function("tf_q35_attn_rows8_join"), .attn_partial8_whole = try e.mods[9].function("tf_q35_attn_partial8_whole"), .attn_rows8_whole = try e.mods[9].function("tf_q35_attn_rows8_whole"), .compact = try e.mods[9].function("tf_q35k_compact8") };
+        if (g.bf16) e.bf16 = try @import("cuda_prompt_logprobs.zig").Scores.init(gpa, d, g.vocab);
+        errdefer if (e.bf16) |b| b.deinit(gpa);
         try @import("cuda_pdl.zig").bind(ctx);
         e.mo = if (g.kinds.modelopt) try modelopt.Kernels.load(d, @intCast(10 * major + minor), sms, g.moe()) else null;
         errdefer if (e.mo) |*m| m.unload();
@@ -323,6 +327,7 @@ pub const Engine = struct {
     pub fn deinit(e: *Engine) void {
         recurrent.shutdown(e);
         @import("cuda_rope_table.zig").free(e);
+        if (e.bf16) |b| b.deinit(e.gpa);
         if (e.kit) |k| k.deinit(e.gpa);
         if (e.g.tfq3) if (e.tfq3) |t| t.deinit(e.gpa);
         if (e.g.tfq5) if (e.tfq5) |t| t.deinit(e.gpa);
