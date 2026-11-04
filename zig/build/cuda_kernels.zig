@@ -253,6 +253,8 @@ pub const kernels = [_]Kernel{
     .{ .name = "drama3_codec", .flags = &.{"-O3"} },
     // ours: Flash Next's EXL3 glue (an fp16 row split exactly into two bf16)
     .{ .name = "flashnext_exl3", .src = "flashnext_exl3/flashnext_exl3", .flags = glue },
+    // ours: Flash Next's EXL3 expert-parallel pick mask
+    .{ .name = "flashnext_exl3_tp", .src = "flashnext_exl3/flashnext_exl3_tp", .flags = glue },
     .{ .name = "zonos3", .flags = glue }, // ours: ZONOS3 Mini's fp32 row kernels over bf16 weights
     .{ .name = "zonos3_codec", .flags = glue }, // ours: ZONOS3's codec decoder in fp32
     .{ .name = "zonos3_encoder", .flags = glue }, // ours: ZONOS3's codec encoder front end in fp32

@@ -117,6 +117,10 @@ pub const Engine = struct {
     /// A trainer's pass rows (0: none): the scratch's hc_part holds hc_sk slices of each for its kept read-outs.
     keep_rows: usize = 0,
     scratch_format: @import("cuda_batch_state.zig").ScratchFormat = .classic,
+    /// The decoder's projections are EXL3's whatever the scratch format (cuda_exl3_kv.setup).
+    exl3_lanes: bool = false,
+    /// Local head staging bound for this engine, fixed before its first scratch allocation.
+    head_local_rows: usize = std.math.maxInt(usize),
     /// Block scores for the sparse rows of an attention block, grown to the longest sequence's need.
     scores: ?cuda.DeviceBuffer = null,
     /// Rows a batched chunk takes at most: TF_FLASHNEXT_CHUNK_SOLO if set, else TF_FLASHNEXT_CHUNK (cuda_chunk.zig).
@@ -159,6 +163,8 @@ pub const Engine = struct {
         e.stream = stream;
         e.n_layers = 0;
         e.scratch_format = .classic;
+        e.exl3_lanes = false;
+        e.head_local_rows = std.math.maxInt(usize);
         e.collective = null;
         e.image_factory = null;
         e.telemetry = try cache_telemetry.State.fromEnv(rank, world);
@@ -408,7 +414,9 @@ pub const Engine = struct {
     /// The scratch's sizes for `rows`: the format, head_local's rows and whether the lane reduces through native_part.
     pub fn scratchSizes(e: *const Engine, rows: usize) @import("cuda_batch_state.zig").Sizes {
         const one = @import("cuda_batch_state.zig").head_rows_one;
-        return .{ .format = e.scratch_format, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .head_rows = if (e.collective != null) @max(rows, one) else one, .lane_reduce = !e.batch_k.native_lane.clusters };
+        const classic = if (e.collective != null) @max(rows, one) else one;
+        const head_rows = if (e.exl3_lanes or e.scratch_format == .exl3) @min(rows, @min(classic, e.head_local_rows)) else classic;
+        return .{ .exl3_lanes = e.exl3_lanes, .format = e.scratch_format, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .head_rows = head_rows, .lane_reduce = !e.batch_k.native_lane.clusters };
     }
 
     /// The batched pass over `ids` from `seq.fed` in chunks of at most `chunk` rows; a window's hooks take one chunk.

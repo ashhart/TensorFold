@@ -20,7 +20,7 @@ pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8,
     if (mode == .tfq3) {
         return @import("cuda_tfq3.zig").deviceWeightBytesRank(gpa, io, dir, world, rank, drafts);
     }
-    if (mode == .exl3) return exl3_memory.placement(gpa, io, dir, world, rank);
+    if (mode == .exl3) return exl3_memory.placement(gpa, io, dir, world, rank, drafts);
     if (mode == .modelopt) {
         const main = try @import("cuda_rank_memory.zig").estimate(gpa, io, dir, world, rank);
         // Dense draft projections and vocabulary rows exceed the affine head's estimate.
