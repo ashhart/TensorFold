@@ -59,3 +59,10 @@ cache resume, RoCE ordering or a checkpoint. Keep both ranks' logs and exact req
 
 Compare hashes on and off with `TF_DSV41_GRAPHS=0` in both arms, and keep a separate graphs-on arm without hashes.
 The eager hash path cannot reproduce a failure confined to graph replay.
+## Reply logprobs
+
+The experimental CUDA lane adapter accepts reply `logprobs` with up to 20 alternatives, including tensor parallel
+runs. Scored requests gather each rank's raw FP32 head columns before sampling or grammar masks, then normalize
+the complete vocabulary in float64 on rank zero. Unscored requests do not gather or copy these extra head rows.
+The head and sampling arithmetic are unchanged. This path has host-reference checks; real TP=2 qualification is
+still required. `prompt_logprobs` remains unsupported, since the CED prompt path does not evaluate every head row.
