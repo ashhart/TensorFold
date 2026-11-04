@@ -565,3 +565,6 @@ extern "C" __global__ void __launch_bounds__(256) tf_ctl_ink2_df2_walk_nonfinite
 }
 // Gates 1-4: the canonical expert reduction's leaf tree and finish, each with a planted fault.
 #include "contract_leaf_controls.cuh"
+
+// Gates 1-4: the TP prefill's rotate, combine, finish and place launches, each with planted faults.
+#include "contract_tppf_controls.cuh"
