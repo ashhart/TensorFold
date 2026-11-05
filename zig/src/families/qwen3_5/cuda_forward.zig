@@ -103,7 +103,6 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
             try mhc.route(e, router.attn_weight, router.attn_bias, total, t_params);
         }
         try e.norm(d.first_add, l.input_norm, total);
-        try @import("cuda_hidden_trace.zig").emit(e, i, e.h, total);
         if (e.learning) |k| try k.input(i, e.h, total);
         switch (l.mixer) {
             .delta => |m| {
@@ -181,6 +180,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
             const router = l.mhc orelse return error.MissingSenseNovaRouter;
             try mhc.route(e, router.ffn_weight, router.ffn_bias, total, t_params);
         }
+        try @import("cuda_hidden_trace.zig").emit(e, i, e.h, total);
         try e.norm(d.second_add, l.post_norm, total);
         if (e.learning) |k| try k.post(i, e.h, e.x, total);
         // the tail: its rows' MLP at buffer row 0, their outputs into r at their own rows
