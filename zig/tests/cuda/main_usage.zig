@@ -187,6 +187,7 @@ pub const usage =
     \\  ripple-serve              Ripple's lane backend: shared rounds, copied drafts, kept states, logprob rows (synthetic)
     \\  ricursive-dflash2-attn-contract  Ripple's draft attention and top-32 through gates 1-4, controls red; timings
     \\  ricursive-dflash2-contract Ripple's DFlash2 drafter glue (norms, prep, conv, SiLU) through gates 1-4, controls red
+    \\  ripple-drafted            Ripple drafted by DFlash2: drafted == plain at 1, 2 and 8 streams, admission (synthetic)
     \\  ricursive-tp2-contract    Ripple's two-rank glue (ricursive_tp2.cu) through gates 1-4, controls red
     \\  ricursive-tp2-draft-contract  Ripple's DFlash2 drafter glue (ricursive_tp2_draft.cu) through gates 1-4, controls red
     \\  moss-contract [ONLY..]    MOSS-Image's own kernels, its decoder's unpack and its encoder's mixer, gates 1-4, controls red
