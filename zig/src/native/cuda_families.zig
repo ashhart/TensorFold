@@ -35,7 +35,7 @@ const ripple_formats = blk: {
 };
 
 pub const families: []const api.Family = blk: {
-    var out: [metadata_count + 6 + aliases]api.Family = undefined;
+    var out: [metadata_count + 7 + aliases]api.Family = undefined;
     var count: usize = 0;
     for (registry) |F| {
         if (F == @import("ricursive_cuda").tp2.native) continue;
@@ -50,7 +50,8 @@ pub const families: []const api.Family = blk: {
     out[metadata_count + 3] = .{ .model_type = "qwen4_text", .formats = @import("qwen4").family.native_host.formats };
     out[metadata_count + 4] = .{ .model_type = qwen3.native.model_type, .formats = qwen3.native.formats };
     out[metadata_count + 5] = .{ .model_type = "zonos3", .formats = &.{"bf16"} };
-    var at: usize = metadata_count + 6;
+    out[metadata_count + 6] = @import("uocr_cuda.zig").family;
+    var at: usize = metadata_count + 7;
     for (registry) |F| if (@hasDecl(F, "cuda_also_model_types")) for (F.cuda_also_model_types) |alias| {
         out[at] = .{ .model_type = alias, .formats = F.formats, .decision_formats = if (@hasDecl(F, "decision_formats")) F.decision_formats else &.{} };
         at += 1;
@@ -60,7 +61,7 @@ pub const families: []const api.Family = blk: {
 };
 
 test "every registered family and d1's decision engine are listed for capabilities" {
-    try std.testing.expectEqual(@as(usize, metadata_count + 6 + aliases), families.len);
+    try std.testing.expectEqual(@as(usize, metadata_count + 7 + aliases), families.len);
     try std.testing.expectEqualStrings("nemotron_h", families[0].model_type);
     try std.testing.expectEqualStrings("lfm2_moe", families[metadata_count - 2].model_type);
     try std.testing.expectEqualStrings("inkling2_loop", families[metadata_count - 1].model_type);
@@ -69,6 +70,7 @@ test "every registered family and d1's decision engine are listed for capabiliti
     try std.testing.expectEqualStrings("qwen4_text", families[metadata_count + 3].model_type);
     try std.testing.expectEqualStrings("qwen3", families[metadata_count + 4].model_type);
     try std.testing.expectEqualStrings("zonos3", families[metadata_count + 5].model_type);
+    try std.testing.expectEqualStrings("unlimited-ocr", families[metadata_count + 6].model_type);
 }
 
 test "CUDA aliases: each is listed for capabilities, model info and benchmarks, with its family's formats" {
