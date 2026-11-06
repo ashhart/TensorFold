@@ -66,6 +66,7 @@ pub const runtime_sources = @import("qwen_runtime_sources");
 pub const deltanet_source = @import("kernel_sources").core_deltanet;
 pub const myelin_open = @import("myelin_open.zig");
 test {
+    _ = @import("gpu_weights.zig");
     _ = dflash;
     _ = yarn;
     _ = loop;
