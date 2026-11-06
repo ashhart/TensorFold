@@ -386,8 +386,8 @@ fn decayLog(t: Tensor, shape: []const usize) !Tensor {
     return checked(t, if (t.dtype == .f32) .f32 else .bf16, shape);
 }
 
-/// Graph from `checkpoint`; each Linear is staged, repacked, dropped. `s` is the rank's share, `local` from `global`.
-pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, ws: *const widths.Widths) !Weights {
+/// Graph from `checkpoint`, each Linear staged, repacked, dropped; `s` the rank's share; `owned_layers` a stage's only.
+pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, ws: *const widths.Widths, owned_layers: ?[2]usize) !Weights {
     const c = s.local;
     if (c.looped) return @import("loop.zig").loadWeights(allocator, device, checkpoint, c, ws);
     if (c.exl3) {
@@ -414,7 +414,7 @@ pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const
     var stage = cp.Stage{ .device = device };
     defer stage.deinit();
     const b = Builder{ .allocator = allocator, .device = device, .checkpoint = checkpoint, .prefix = prefix, .owned = &owned, .stage = &stage, .runs = &runs, .widths = ws };
-    for (layers, 0..) |*l, i| l.* = try b.layer(s, i);
+    for (layers, 0..) |*l, i| l.* = if (owned_layers) |o| (if (i >= o[0] and i < o[1]) try b.layer(s, i) else unowned(c.kind(i))) else try b.layer(s, i);
     const embed = try b.quant("model.embed_tokens", g.vocab, g.hidden, ws.embed);
     const norm = try b.tensor("model.norm.weight", .bf16, &.{c.hidden});
     const stored_head = try std.mem.concat(allocator, u8, &.{ prefix, "lm_head.weight" });
@@ -505,6 +505,14 @@ fn headRouted(b: Builder, c: cfg.Config) !widths.Width {
     }
     const r = try mw.routed(got[0], got[1], &widths.routed_bits, widths.routed_group);
     return .{ .bits = r.bits, .group = r.group };
+}
+
+/// Another stage's layer: no tensors, only the kind its mixer's caches and keeps are counted by.
+fn unowned(kind: @import("config.zig").Kind) Layer {
+    return .{ .norm = undefined, .post_norm = undefined, .gu = undefined, .down = undefined, .mixer = switch (kind) {
+        .linear => .{ .linear = undefined },
+        .attention => .{ .attention = undefined },
+    } };
 }
 
 /// Tensor-unit projections leave load in lane_projection.reg_layout, the order quant_gpu's reg kernel reads.
