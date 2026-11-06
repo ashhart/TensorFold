@@ -65,12 +65,17 @@ pub const Model = struct {
 
     /// One rank of a `ranks`-way tensor-parallel run: the same checkpoint, sliced in the engine.
     pub fn loadShard(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32, rank: u32, ranks: u32, mode: cfg.Mode, share_fits: ?*const fn (u64) bool) !*Model {
-        return loadShared(a, io, dir, rows, rank, ranks, mode, share_fits, false, .{});
+        return loadShared(a, io, dir, rows, rank, ranks, mode, share_fits, false, .{}, null);
     }
 
     /// One rank of a pair, its share decided after everything else is accounted for (the serving order).
     pub fn loadShardDeferred(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32, rank: u32, ranks: u32, mode: cfg.Mode) !*Model {
-        return loadShared(a, io, dir, rows, rank, ranks, mode, null, true, .{});
+        return loadShared(a, io, dir, rows, rank, ranks, mode, null, true, .{}, null);
+    }
+
+    /// A pipeline stage's model (RFC #2005): only layers [first, end) leave the files; the share is never decided.
+    pub fn loadStage(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32, first: usize, end: usize) !*Model {
+        return loadShared(a, io, dir, rows, 0, 1, .full, null, true, .{}, .{ first, end });
     }
 
     fn loadWith(
@@ -82,7 +87,7 @@ pub const Model = struct {
         later: bool,
         opts: cfg.ParseOptions,
     ) !*Model {
-        return loadShared(a, io, dir, rows, 0, 1, .full, share_fits, later, opts);
+        return loadShared(a, io, dir, rows, 0, 1, .full, share_fits, later, opts, null);
     }
 
     fn loadShared(
@@ -96,6 +101,7 @@ pub const Model = struct {
         share_fits: ?*const fn (u64) bool,
         later: bool,
         opts: cfg.ParseOptions,
+        owned_layers: ?[2]usize,
     ) !*Model {
         if ((platform.environment.Process{}).get("TF_PROMPT_ROWS")) |raw| {
             const n = std.fmt.parseInt(u32, raw, 10) catch 0;
@@ -187,7 +193,7 @@ pub const Model = struct {
         }
         headers.end();
         const packing = timing.span(.read_pack);
-        m.weights = if (ex) |reader| try @import("exlr8_weights.zig").load(a, m.device, reader) else try wts.load(a, m.device, &m.checkpoint, &m.shard, &ws);
+        m.weights = if (ex) |reader| try @import("exlr8_weights.zig").load(a, m.device, reader) else try wts.load(a, m.device, &m.checkpoint, &m.shard, &ws, owned_layers);
         errdefer m.weights.deinit();
         const quiet = try platform.environment.read(u32, "TF_Q27_IDLE_RELEASE", 0);
         if (quiet != 0) {
