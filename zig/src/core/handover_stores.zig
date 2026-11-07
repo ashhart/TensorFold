@@ -75,6 +75,7 @@ pub const Stores = struct {
             }
         }
         s.slots.deinit(gpa);
+        s.* = .{}; // a second deinit (a stop after the engine thread's flush) finds nothing
     }
 
     fn free(s: *Stores, gpa: Allocator, shared: *pc.Store, x: *Slot) void {
