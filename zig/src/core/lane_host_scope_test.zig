@@ -9,6 +9,7 @@ const a = std.testing.allocator;
 const Box = struct {
     reason: api.Reason = .failed,
     cached: usize = 0,
+    said: [160]u8 = @splat(0),
     done: std.atomic.Value(bool) = .init(false),
     fn event(ctx: *anyopaque, _: api.Id, e: *const api.Event) void {
         const b: *Box = @ptrCast(@alignCast(ctx));
@@ -16,10 +17,15 @@ const Box = struct {
             .prefilled => |n| b.cached = n,
             .finished => |f| {
                 b.reason = f.reason;
+                const n = @min(f.message.len, b.said.len);
+                @memcpy(b.said[0..n], f.message[0..n]);
                 b.done.store(true, .release);
             },
             else => {},
         }
+    }
+    fn message(b: *const Box) []const u8 {
+        return std.mem.sliceTo(&b.said, 0);
     }
     fn wait(b: *Box) !api.Reason {
         const began = std.Io.Clock.awake.now(std.testing.io).toNanoseconds();
@@ -118,4 +124,73 @@ test "a scoped request never reaches the shared cache, and an unknown scope fail
     stopped = true;
     try std.testing.expectEqual(@as(usize, 0), host.scoped.slots.items.len);
     try std.testing.expectEqual(store.entries.items.len, snaps.live); // the scope's states went with its store
+}
+
+/// One lane's memory for two: the scoped request is admitted, finds no memory, is requeued and later readmitted.
+fn requeued(drop_while_waiting: bool) !void {
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a, .memory_lanes = 1, .prefill_chunks = 12 };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.stepped(), clock.clock());
+    defer core.deinit();
+    var snaps: Snaps = .{ .f = &target };
+    var store = pc.Store.init(a, .{ .ptr = &snaps, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .min_prompt = 0 }, 1000);
+    defer store.deinit();
+    store.most = 16;
+    var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 2 });
+    host.cache = &store;
+    const slot = try host.scoped.open(a, &store, 7);
+    const Watch = struct {
+        host: *api.LaneHost,
+        store: *pc.Store,
+        drop: bool,
+        saw_waiter: bool = false,
+        fn chunk(ctx: *anyopaque, _: *lanes.Stream, _: usize) void {
+            const w: *@This() = @ptrCast(@alignCast(ctx));
+            var status: api.Status = .{};
+            w.host.engine().status(&status, &.{});
+            if (status.waiting != 1 or w.saw_waiter) return;
+            w.saw_waiter = true;
+            if (w.drop) w.host.scoped.drop(a, w.store, 7); // on the engine thread, while the scoped request waits
+        }
+    };
+    var watch: Watch = .{ .host = &host, .store = &store, .drop = drop_while_waiting };
+    target.prefill_hook = Watch.chunk;
+    target.prefill_hook_ctx = &watch;
+    const short = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    var long: [40]u32 = undefined;
+    for (&long, 0..) |*t, i| t.* = @intCast(10 + i);
+    const requests = [_]api.Request{
+        .{ .prompt = &short, .max_tokens = 4, .drafts = false },
+        .{ .prompt = &long, .max_tokens = 4, .drafts = false, .scope = 7 },
+    };
+    var boxes: [2]Box = .{ .{}, .{} };
+    for (&requests, &boxes, 1..) |*request, *box, id| try host.engine().submit(id, request, .{ .ctx = box, .event = Box.event });
+    try host.start();
+    var stopped = false;
+    defer if (!stopped) host.stop();
+    try std.testing.expectEqual(api.Reason.length, try boxes[0].wait());
+    const scoped = try boxes[1].wait();
+    try std.testing.expect(watch.saw_waiter);
+    if (drop_while_waiting) {
+        try std.testing.expectEqual(api.Reason.failed, scoped);
+        try std.testing.expect(std.mem.indexOf(u8, boxes[1].message(), "handover_not_loaded") != null);
+        try std.testing.expectEqual(@as(usize, 0), host.scoped.slots.items.len); // its last job let go of it
+        try std.testing.expectEqual(@as(usize, 16), store.most); // its states went back to the shared store
+    } else {
+        try std.testing.expectEqual(api.Reason.length, scoped);
+        try std.testing.expectEqual(@as(u32, 0), slot.refs); // one reference for the whole job, through the requeue
+    }
+    host.stop();
+    stopped = true;
+}
+
+test "a requeued scoped request holds one reference through its readmission" {
+    try requeued(false);
+}
+
+test "a scope dropped while its request waits fails the request on readmission and frees its store" {
+    try requeued(true);
 }
