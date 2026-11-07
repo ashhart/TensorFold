@@ -220,12 +220,22 @@ test "a scoped request whose handed-over state won't restore fails before any to
     const kept = try run(&host, 1, &scoped);
     try std.testing.expectEqual(api.Reason.length, kept.reason);
     try std.testing.expectEqual(@as(usize, 1), scope7.store.entries.items.len);
+    const shared_before = store.entries.items.len;
+    const scoped_before = scope7.store.entries.items.len;
     target.refuse_restores = true; // the next restore of a kept state fails, as a corrupt or lost one would
     const refused = try run(&host, 2, &scoped);
     try std.testing.expectEqual(api.Reason.failed, refused.reason);
     try std.testing.expect(std.mem.indexOf(u8, refused.message(), "handover_not_loaded") != null);
     try std.testing.expectEqual(@as(usize, 0), refused.sent); // nothing of the fresh prefill reached the client
+    try std.testing.expectEqual(shared_before, store.entries.items.len); // the fallback kept nothing, shared or scoped
+    try std.testing.expect(scope7.store.entries.items.len <= scoped_before);
     target.refuse_restores = false;
+    // the same request again, now with an empty store: it fails again, it does not prefill in the handover's place
+    const again = try run(&host, 4, &scoped);
+    try std.testing.expectEqual(api.Reason.failed, again.reason);
+    try std.testing.expect(std.mem.indexOf(u8, again.message(), "handover_not_loaded") != null);
+    try std.testing.expectEqual(@as(usize, 0), again.sent);
+    try std.testing.expectEqual(shared_before, store.entries.items.len);
     const plain: api.Request = .{ .prompt = &prompt, .max_tokens = 2, .history_len = 4 };
     target.refuse_restores = true;
     const shared = try run(&host, 3, &plain); // an ordinary request is unaffected (the shared cache holds no state for it)

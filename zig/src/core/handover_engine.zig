@@ -128,6 +128,8 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     @import("prompt_cache_policy.zig").link(s, e);
     ok = true;
     s.held += e.bytes;
+    slot.imported = true;
+    slot.lost = false;
     a.at = st.at;
 }
 

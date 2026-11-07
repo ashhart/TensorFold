@@ -89,6 +89,10 @@ pub const Job = struct {
         const job: *Job = @ptrCast(@alignCast(ptr));
         job.reached = @max(job.reached, at); // a request waiting for this cut goes on, whether the store keeps it or not
         job.reported(); // before a keep can evict the entry the pass restored
+        if (job.request.scope != 0 and s.reuse_failed) { // #2349: a refused handover's fallback prefill keeps nothing
+            if (job.scoped) |x| x.lost = true;
+            return;
+        }
         if (job.request.scope != 0) { // #2349: its scope's own store, never the shared queue's
             if (job.promptStore()) |store| _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
             return;

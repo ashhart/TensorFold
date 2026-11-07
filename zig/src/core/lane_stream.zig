@@ -26,6 +26,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
             @import("handover_stores.zig").Stores.acquire(x); // once per job; finish releases it
             job.scoped = x;
         }
+        if (job.scoped.?.gone()) return !h.drop(job, "handover_not_loaded: this handover's state failed to restore or is gone; nothing prefills in its place");
     }
     var reuse: lanes.stream.Reuse = .{};
     var effective_prompt: []const u32 = r.prompt;
