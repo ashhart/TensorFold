@@ -54,6 +54,7 @@ pub fn step(h: *LaneHost) void {
     }
     const s = learner.step(learner.ctx);
     if (s.changed) if (h.cache) |store| store.clear();
+    if (s.changed) for (h.scoped.slots.items) |x| x.store.clear(); // #2349: no scope keeps states of the old weights
     h.lesson_open = !s.done;
     // learn requests still come in, so the learner can try the put-back again; replies wait for it
     h.mutex.lockUncancelable(h.io);
