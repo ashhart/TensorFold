@@ -15,6 +15,7 @@ const standing = @import("qwen27_standing.zig");
 const Resident = @import("resident.zig").Resident;
 const lb = @import("qwen27_lanes.zig");
 const link = @import("qwen27_link.zig");
+const pair_mod = @import("qwen27_pair.zig");
 const pair_flags = @import("qwen27_pair_flags.zig");
 pub const lanes_backend = lb;
 const startup = @import("qwen27_startup.zig");
@@ -300,7 +301,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     errdefer if (with.images) |v| v.deinit();
     with.target_dir = dir;
     with.remote_bound = if (bound) |*b| b else null;
-    const h = try attach(gpa, io, model, null, with, a, why, pair);
+    const h = try attach(gpa, io, model, null, with, a, why, pair, if (pair != null) pair_mod.pairFingerprint(gpa, io, model, dir) else null);
     h.owns_model = true;
     h.pair = pair;
     h.hw = hw;
@@ -308,7 +309,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
 }
 
 /// A loaded model served as `open` serves one, `drafter` bound in place of `o.drafter`; both stay the caller's.
-pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.drafter.Any, o: Options, a: Allocator, why: *[]const u8, pair: ?*lb.Pair) !*Host {
+pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.drafter.Any, o: Options, a: Allocator, why: *[]const u8, pair: ?*lb.Pair, fp: ?tf.pair_rows.Fingerprint) !*Host {
     try pair_flags.refuseOptions(pair != null, o, drafter != null, why);
     const setup = tf.startup_receipt.span(.runtime_setup);
     defer setup.end();
@@ -536,11 +537,10 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     if (o.myelin.on) h.myelin = try @import("qwen27_myelin.zig").Bridge.attach(gpa, io, h, o.myelin);
     errdefer if (h.myelin) |m| m.deinit(h.model.kernels.residency);
     // both Macs are loaded and allocated before either serves: rank 1 may now replay rank 0's rounds
-    if (pair) |p| p.ready() catch |err| {
+    if (pair) |p| p.ready(fp.?) catch |err| {
         why.* = if (err == error.PairPeerSilent)
             "the peer never signalled ready in five minutes: start rank 1 first, with the same build on both Macs and each rank's own settings file"
-        else
-            try std.fmt.allocPrint(a, "the pair link was not ready ({s}): restart both ranks", .{@errorName(err)});
+        else if (err == error.PairFingerprintMismatch) "the pair's Macs do not match on the engine version, GPU family, checkpoint or weight format" else try std.fmt.allocPrint(a, "the pair link was not ready ({s}): restart both ranks", .{@errorName(err)});
         return err;
     };
     // a dead link is not a serving state: exit so a supervisor restarts both ranks, not serve seam errors
