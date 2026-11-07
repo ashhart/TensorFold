@@ -435,11 +435,21 @@ pub const LaneHost = struct {
         }
         load.calling(h, job);
         h.core.addStreamCommitted(&job.stream, .{ .ptr = job, .call = firstCommitted }) catch |e| return h.failedPass(job, e);
+        if (refusesHandover(job)) return h.drop(job, handover_refused);
         h.prefilled(job, began);
         if (r.promptOnly()) return @import("lane_prompt_only.zig").complete(h, job, null);
         _ = h.deliver(job);
         return true;
     }
+
+    /// #2349: a scoped job whose handed-over state failed to restore. It fails; a fresh prefill never stands in.
+    pub fn refusesHandover(job: *Job) bool {
+        if (job.request.scope == 0 or !job.stream.reuse_failed) return false;
+        job.handover_refused = true;
+        return true;
+    }
+
+    pub const handover_refused = "handover_not_loaded: the handed-over state failed to restore, so no fresh prefill stands in for it";
 
     /// A prompt pass that failed: cancelled, no lane memory yet (back to the queue), or the backend's words.
     pub fn failedPass(h: *LaneHost, job: *Job, e: anyerror) bool {
@@ -462,6 +472,7 @@ pub const LaneHost = struct {
 
     pub fn firstCommitted(ptr: *anyopaque) void {
         const job: *Job = @ptrCast(@alignCast(ptr));
+        if (refusesHandover(job)) return; // #2349: the pass's caller fails it; no token of a fresh prefill is sent
         job.host.prefilled(job, job.began);
         job.host.send(job);
     }
