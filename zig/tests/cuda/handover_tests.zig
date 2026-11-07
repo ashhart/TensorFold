@@ -85,9 +85,9 @@ const Keeper = struct {
     }
 };
 
-/// `handover-save DIR MODEL IDS`: the prompt's state kept a few tokens before its end, as a server keeps it, written
+/// `handover-save DIR MODEL IDS [AT]`: the prompt's state kept at row AT (default: five before its end), as a server keeps it, written
 /// by the store's disk writer into `DIR/.<id>.part`, sealed into `DIR/<id>`; the fresh digest into `DIR/fresh.hex`.
-pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []const u8) !void {
+pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []const u8, at_text: []const u8) !void {
     const gpa = gpu.gpa;
     const io = gpu.io;
     const r = try Run.init(gpu, model, ids_path);
@@ -103,7 +103,8 @@ pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []cons
     try bundle.prepare(io, gpa, dir, part);
     var store = pc.Store.init(gpa, r.family(), .{ .lookahead = 1, .min_prompt = 0 }, 8 << 30);
     const disk = try rows.attach(gpa, &store, options(part));
-    const at: u32 = @intCast(r.ids.len - 5);
+    const at: u32 = if (at_text.len > 0) try std.fmt.parseInt(u32, at_text, 10) else @intCast(r.ids.len - 5);
+    if (at == 0 or at >= r.ids.len) return error.MarkOutOfRange;
     var keeper: Keeper = .{ .store = &store, .ids = r.ids };
     const marks = [_]u32{at};
     _ = try r.e.prefillFrom(r.ids, 0, null, r.h, null, .{ .at = &marks, .ctx = &keeper, .call = Keeper.call });
