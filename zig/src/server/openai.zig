@@ -159,6 +159,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     if (body.get("chat_template_kwargs")) |k| if (k.get("hidden_tools")) |h| if (h == .array) try sampling.put(cx.a, "hidden_tools", h);
     input.fields = .{ .object = sampling };
     input.explicit_off = client_thinking and !(thinking.enable orelse true);
+    if (body.get("handover")) |hv| input.scope = try @import("handover_routes.zig").scopeOf(srv, cx, hv);
     const streamed = if (body.get("stream")) |s| s.truthy() else false;
     if (streamed and (fields.flag(body, "return_progress") orelse false) and (n > 1 or prompts.len > 0))
         return cx.refuse("return_progress cannot be served with n above 1 or a list of prompts");
