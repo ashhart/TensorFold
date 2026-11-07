@@ -284,7 +284,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     var bound = if (o.remote.on()) try tf.checkpoint_identity.Bound.stamp(gpa, io, dir) else null; // before the load reads a byte
     defer if (bound) |*b| b.deinit();
     const model = if (pair) |p|
-        try q.model.Model.loadShardDeferred(gpa, io, dir, reserve.loaded_rows, p.rank, 2, .full)
+        try q.model.Model.loadShardDeferred(gpa, io, dir, reserve.loaded_rows, p.rank, 2, .mlp)
     else q.model.Model.loadDeferredBound(gpa, io, dir, reserve.loaded_rows, .{ .rope_yarn = o.rope_yarn, .exlr8_variant = o.exlr8_variant }, if (bound) |*b| b else null) catch |err| {
         if (err == error.UnsupportedRopeScaling or err == error.RopeYarnFactor or err == error.RopeYarnConflict) {
             why.* = try std.fmt.allocPrint(a, "--rope-yarn / rope_parameters ({s}): YaRN requires valid factor and original_max_position_embeddings matching max_position_embeddings", .{@errorName(err)});
