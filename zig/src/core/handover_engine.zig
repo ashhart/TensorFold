@@ -1,0 +1,134 @@
+//! #2349 on the engine thread: a handover scope's store opened and dropped, its state written into a bundle by the
+//! store's own writer, and a checked bundle read into a scope's store. Every failure is an error the server answers.
+//! Nothing falls back to a prefill or to the shared cache.
+const std = @import("std");
+const pc = @import("prompt_cache.zig");
+const rows = pc.rows;
+const LaneHost = @import("lane_host.zig").LaneHost;
+const Ask = @import("rows_ask.zig").Ask;
+const bundle = @import("handover_bundle.zig");
+const stores = @import("handover_stores.zig");
+
+/// How long an export may take to write its state before it is refused.
+const write_ns: i128 = 120 * std.time.ns_per_s;
+
+pub fn answer(h: *LaneHost, a: *Ask) void {
+    defer a.done.store(true, .release);
+    if (run(h, a)) |_| a.failed = null else |e| a.failed = e;
+}
+
+fn run(h: *LaneHost, a: *Ask) !void {
+    const shared = h.cache orelse return error.HandoverUnsupported;
+    switch (a.op) {
+        .scope_open => _ = try h.scoped.open(h.gpa, shared, a.scope),
+        .scope_drop => h.scoped.drop(h.gpa, shared, a.scope),
+        .export_state => try exportState(h, shared, a),
+        .import_state => try importState(h, shared, a),
+        else => return error.HandoverUnsupported,
+    }
+}
+
+/// Bundles sit beside the shared store, under its root: `<root>/handovers/<id>`.
+pub fn bundlesRoot(gpa: std.mem.Allocator, disk: *const rows.Rows) ![]u8 {
+    return std.fs.path.join(gpa, &.{ disk.root, "handovers" });
+}
+
+/// The scope's longest state for the prompt written into `<root>/handovers/.<id>.part` by a store of the same keying,
+/// then sealed and renamed to `<root>/handovers/<id>`.
+fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
+    const disk = shared.disk orelse return error.HandoverNoDisk;
+    const slot = h.scoped.find(a.scope) orelse return error.HandoverNoState;
+    const e = slot.store.find(a.prompt, a.starts, a.spans) orelse return error.HandoverNoState;
+    const root = try bundlesRoot(h.gpa, disk);
+    defer h.gpa.free(root);
+    const part = try bundle.partPath(h.gpa, root, a.id_hex);
+    defer h.gpa.free(part);
+    const cwd = std.Io.Dir.cwd();
+    cwd.deleteTree(h.io, part) catch {};
+    errdefer cwd.deleteTree(h.io, part) catch {};
+    var store_name: [16]u8 = undefined;
+    {
+        const r = try rows.Rows.open(h.gpa, shared.family, disk.optionsAt(part));
+        defer r.deinit();
+        e.borrowers += 1; // the writer reads its saved state: no eviction while it does
+        defer e.borrowers -= 1;
+        rows.write.queued(r, e, a.starts);
+        const deadline = rows.write.nowNs() + write_ns;
+        while (rows.write.pending(r) and rows.write.nowNs() < deadline) _ = rows.write.step(r);
+        _ = rows.write.drain(r, deadline);
+        if (r.states.items.len != 1 or r.counts.failed != 0) return error.HandoverWrite;
+        a.at = r.states.items[0].at;
+        const base = std.fs.path.basename(r.dir);
+        if (base.len != store_name.len) return error.HandoverWrite;
+        @memcpy(&store_name, base);
+    }
+    a.identity = disk.identity;
+    try bundle.seal(h.io, h.gpa, root, part, .{
+        .id = a.id_hex,
+        .token_sha256 = a.token_sha256,
+        .identity = disk.identity,
+        .store = &store_name,
+        .model = a.model,
+        .tokens = a.at,
+        .created_ms = a.now_ms,
+        .expires_ms = a.expires_ms,
+        .files = &.{},
+    });
+}
+
+/// A bundle checked file by file against its manifest, then its one state read into the scope's store with every
+/// error returned. The entry goes in only after the read succeeded, so a failure leaves nothing of it in RAM.
+fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
+    const disk = shared.disk orelse return error.HandoverNoDisk;
+    const root = try bundlesRoot(h.gpa, disk);
+    defer h.gpa.free(root);
+    const dir = try std.fs.path.join(h.gpa, &.{ root, a.id_hex });
+    defer h.gpa.free(dir);
+    const checked = try bundle.verify(h.io, h.gpa, dir, disk.identity, a.token_sha256, a.now_ms, &a.detail);
+    defer checked.deinit();
+    const r = rows.Rows.open(h.gpa, shared.family, disk.optionsAt(dir)) catch return error.HandoverCorrupt;
+    defer r.deinit();
+    if (r.states.items.len != 1) return error.HandoverCorrupt;
+    const st = r.states.items[0];
+    if (st.at != checked.value.tokens) return error.HandoverCorrupt;
+    if (!r.matches(&st, a.prompt, a.starts, a.spans)) return error.HandoverPromptDiffers;
+    const slot = try h.scoped.open(h.gpa, shared, a.scope);
+    const s = slot.store;
+    const bytes = r.blankBytes(st.at);
+    if (bytes > s.budget) return error.HandoverNoRoom;
+    while (!room(s, bytes)) {
+        const i = s.victimBut(null, &.{}, 0) orelse return error.HandoverNoRoom;
+        s.remove(i);
+        s.counts.evicted += 1;
+    }
+    const e = try s.gpa.create(pc.Entry);
+    e.* = .{ .tokens = &.{}, .at = st.at, .saved = undefined, .bytes = bytes, .born = @intCast(a.prompt.len), .used = s.clock, .last = &.{}, .shared = st.shared };
+    var ok = false;
+    defer if (!ok) {
+        s.gpa.free(e.tokens);
+        s.gpa.free(e.decode_spans);
+        s.gpa.free(e.last);
+        s.gpa.destroy(e);
+    };
+    e.tokens = try s.gpa.dupe(u32, st.tokens);
+    e.decode_spans = try s.gpa.dupe(@TypeOf(st.spans[0]), st.spans);
+    e.last = try s.gpa.dupe(u32, a.prompt);
+    e.saved = rows.read.read(r, 0) catch return error.HandoverCorrupt;
+    if (s.family.vtable.charged) |f| e.bytes = f(s.family.ptr, e.saved);
+    @import("prompt_cache_index.zig").add(s, e) catch |err| {
+        s.family.vtable.drop(s.family.ptr, e.saved);
+        return err;
+    };
+    @import("prompt_cache_policy.zig").link(s, e);
+    ok = true;
+    s.held += e.bytes;
+    a.at = st.at;
+}
+
+/// Room in `s` for a state of `bytes`, as a disk recall reckons it.
+fn room(s: *const pc.Store, bytes: u64) bool {
+    if (s.held > s.budget or s.entries.items.len >= s.most) return false;
+    const left = s.budget - s.held;
+    const spare = s.spare();
+    return spare <= left and bytes <= left - spare;
+}
