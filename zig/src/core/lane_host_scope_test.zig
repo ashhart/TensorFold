@@ -9,12 +9,14 @@ const a = std.testing.allocator;
 const Box = struct {
     reason: api.Reason = .failed,
     cached: usize = 0,
+    sent: usize = 0, // tokens that reached the client
     said: [160]u8 = @splat(0),
     done: std.atomic.Value(bool) = .init(false),
     fn event(ctx: *anyopaque, _: api.Id, e: *const api.Event) void {
         const b: *Box = @ptrCast(@alignCast(ctx));
         switch (e.*) {
             .prefilled => |n| b.cached = n,
+            .tokens => |t| b.sent += t.len,
             .finished => |f| {
                 b.reason = f.reason;
                 const n = @min(f.message.len, b.said.len);
@@ -193,4 +195,42 @@ test "a requeued scoped request holds one reference through its readmission" {
 
 test "a scope dropped while its request waits fails the request on readmission and frees its store" {
     try requeued(true);
+}
+
+test "a scoped request whose handed-over state won't restore fails before any token" {
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var snaps: Snaps = .{ .f = &target };
+    var store = pc.Store.init(a, .{ .ptr = &snaps, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .min_prompt = 0 }, 1000);
+    defer store.deinit();
+    store.most = 16;
+    var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    const scope7 = try host.scoped.open(a, &store, 7);
+    try host.start();
+    var stopped = false;
+    defer if (!stopped) host.stop();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    const scoped: api.Request = .{ .prompt = &prompt, .max_tokens = 2, .history_len = 4, .scope = 7 };
+    const kept = try run(&host, 1, &scoped);
+    try std.testing.expectEqual(api.Reason.length, kept.reason);
+    try std.testing.expectEqual(@as(usize, 1), scope7.store.entries.items.len);
+    target.refuse_restores = true; // the next restore of a kept state fails, as a corrupt or lost one would
+    const refused = try run(&host, 2, &scoped);
+    try std.testing.expectEqual(api.Reason.failed, refused.reason);
+    try std.testing.expect(std.mem.indexOf(u8, refused.message(), "handover_not_loaded") != null);
+    try std.testing.expectEqual(@as(usize, 0), refused.sent); // nothing of the fresh prefill reached the client
+    target.refuse_restores = false;
+    const plain: api.Request = .{ .prompt = &prompt, .max_tokens = 2, .history_len = 4 };
+    target.refuse_restores = true;
+    const shared = try run(&host, 3, &plain); // an ordinary request is unaffected (the shared cache holds no state for it)
+    try std.testing.expectEqual(api.Reason.length, shared.reason);
+    try std.testing.expect(shared.sent > 0);
+    host.stop();
+    stopped = true;
 }
