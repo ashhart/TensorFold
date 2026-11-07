@@ -37,6 +37,7 @@ pub const Job = struct {
     lent: ?u64 = null, // a filling job's kept state (its serial), given back until its first call borrows it again
     cache_promise: @import("prompt_cache_reserve.zig").Room = .{}, // net room for this pass, until kept or ended
     scoped: ?*@import("handover_stores.zig").Slot = null, // #2349: its handover scope's store, held while it runs
+    handover_refused: bool = false, // #2349: its handed-over state failed to restore; nothing of a fresh prefill goes out
     marks: []const u32 = &.{}, // where the pass keeps states (gpa-owned)
     frame: u32 = 0, // exact family frame, before its compact cache-word hash
     key: []u32 = &.{}, // the request's cache key with its image frame in the first word (gpa-owned); empty: its own
