@@ -89,6 +89,7 @@ pub fn idle(h: *LaneHost) bool {
 
 /// The engine thread's last act on a stop: what waits is written under `stop_ns`, and --learn's half-made cut settled.
 pub fn flush(h: *LaneHost) void {
+    h.scoped.deinit(h.gpa, h.cache);
     const store = h.cache orelse return;
     if (store.imprint) |im| @import("prompt_learn.zig").settle(store, im);
     const r = store.disk orelse return;
