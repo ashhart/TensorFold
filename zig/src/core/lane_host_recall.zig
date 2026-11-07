@@ -31,7 +31,7 @@ pub fn reader(h: *LaneHost, job: *Job) ?*lanes.recall.Reader {
 
 /// Its prompt and reply go in unless it is a background pass, an untaught, prompt-only (no reply) or salted request.
 fn writes(job: *const Job) bool {
-    return !job.request.background and !job.request.untaught and !job.request.promptOnly() and !job.request.salted;
+    return job.request.scope == 0 and !job.request.background and !job.request.untaught and !job.request.promptOnly() and !job.request.salted;
 }
 
 /// The prompt pass ended: what came before its resume point an earlier request read already.
