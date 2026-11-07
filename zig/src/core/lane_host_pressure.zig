@@ -18,6 +18,10 @@ pub fn step(h: *LaneHost) void {
     const s = store orelse return;
     s.hold = level != .normal;
     if (s.hold) _ = shed(s, mark.?);
+    for (h.scoped.slots.items) |x| { // #2349: a scope's store holds and sheds with the shared one
+        x.store.hold = s.hold;
+        if (s.hold) _ = shed(x.store, g.mark(x.store.budget));
+    }
 }
 
 /// Whether a new request is refused: the governed level is critical (lock held).
