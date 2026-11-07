@@ -94,6 +94,7 @@ pub const Rows = struct {
     img: *const Image,
     root: []u8,
     dir: [:0]u8,
+    identity: u64 = 0, // the family's identity as opened (#2349: a handover bundle reopens it under another root)
     keying: chain.Keying,
     grid: u32 = 0,
     cap: u64,
@@ -152,7 +153,7 @@ pub const Rows = struct {
         const root = try gpa.dupe(u8, o.root);
         errdefer gpa.free(root);
         const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ o.root, id }, 0);
-        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
+        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
         return r;
     }
 
@@ -500,6 +501,11 @@ pub const Rows = struct {
         const named = r.blocks.count();
         r.collect();
         dropped.blocks += named - r.blocks.count();
+    }
+
+    /// The same keying under `root`, written synchronously and uncapped: a handover bundle's store (#2349).
+    pub fn optionsAt(r: *const Rows, root: []const u8) Options {
+        return .{ .root = root, .identity = r.identity, .cap = std.math.maxInt(u64), .floor = 0, .daily = std.math.maxInt(u64), .lookahead = r.keying.lookahead, .planned = r.keying.planned, .grid = r.grid, .sync_writes = true };
     }
 
     /// This identity was opened (and wrote): the newest under the root for every identity's sweep.
