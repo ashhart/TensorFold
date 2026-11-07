@@ -83,6 +83,7 @@ test {
     _ = @import("qmmf_bf16_tails_records.zig"); // its own test: BF16 narrow/prompt tails and reduce_cols
     _ = @import("qmmf_prompt_records.zig"); // its own test: the 128-row BF16 prompt entries
     _ = @import("qmmf_sk1_pending.zig"); // its own test: the four physical SK1 nvcc 13.0 receipts
+    _ = @import("ling_cuda_records.zig"); // its own test: Ling-3.1-flash's launches
 }
 
 test "Unlimited-OCR-2's CUDA launches: nvcc 13.0's, 13.2's and 13.3's measured usage fit all five SMs, each once" {
