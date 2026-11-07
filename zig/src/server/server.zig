@@ -211,9 +211,9 @@ pub const Server = struct {
     }
 
     pub fn deinit(srv: *Server) void {
-        defer srv.handovers.deinit(srv.gpa);
         srv.inflight.shutdown(); // drain any pending in-flight chat learning before engine/slide tear down
         srv.background_jobs.shutdown(srv); // they stop and end before the engine, store and counts they use go
+        srv.handovers.deinit(srv.gpa); // once nothing in flight can check a handover; the rest leaves srv unusable
         srv.load.detach(false); // an engine still attached is still open: it stops writing before anything here frees
         srv.stopKeepalive();
         if (srv.grammars) |g| g.close();
