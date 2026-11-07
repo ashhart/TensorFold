@@ -49,6 +49,7 @@ fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const cwd = std.Io.Dir.cwd();
     cwd.deleteTree(h.io, part) catch {};
     errdefer cwd.deleteTree(h.io, part) catch {};
+    try bundle.prepare(h.io, h.gpa, root, part); // owner-only before the writer puts a byte in it
     var store_name: [16]u8 = undefined;
     {
         const r = try rows.Rows.open(h.gpa, shared.family, disk.optionsAt(part));

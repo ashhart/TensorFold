@@ -7,6 +7,9 @@ const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const manifest_name = "manifest.json";
+/// A bundle holds at most this many files and bytes; a manifest past either is refused before anything is read.
+pub const max_files = 4096;
+pub const max_bytes: u64 = 32 << 30;
 pub const format = 1;
 
 /// One store file in the bundle: its name inside the store directory, its size and its sha256 (lowercase hex).
@@ -55,19 +58,30 @@ pub fn write(io: Io, a: Allocator, root: []const u8, src: Source, m: Manifest) !
     defer a.free(part);
     cwd.deleteTree(io, part) catch {};
     errdefer cwd.deleteTree(io, part) catch {};
+    try prepare(io, a, root, part);
     const store_dir = try std.fs.path.join(a, &.{ part, m.store });
     defer a.free(store_dir);
     try cwd.createDirPath(io, store_dir);
     for (src.names) |n| {
         const from = try std.fs.path.join(a, &.{ src.dir, n });
         defer a.free(from);
-        const data = try cwd.readFileAlloc(io, from, a, .limited(64 << 30));
+        const data = try cwd.readFileAlloc(io, from, a, .limited(max_bytes));
         defer a.free(data);
         const to = try std.fs.path.join(a, &.{ store_dir, n });
         defer a.free(to);
         try cwd.writeFile(io, .{ .sub_path = to, .data = data });
     }
     try seal(io, a, root, part, m);
+}
+
+/// The bundles root and a part directory made owner-only (0700) before anything is written into them, so no bundle
+/// byte is ever readable by another user, whatever the umask.
+pub fn prepare(io: Io, a: Allocator, root: []const u8, part: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    try cwd.createDirPath(io, root);
+    try ownerOnly(a, root, 0o700);
+    try cwd.createDirPath(io, part);
+    try ownerOnly(a, part, 0o700);
 }
 
 /// Where a bundle is made before it is sealed: `<root>/.<id>.part`.
@@ -96,6 +110,7 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
         }
         files.deinit(a);
     }
+    var total: u64 = 0;
     var d = try cwd.openDir(io, store_dir, .{ .iterate = true });
     defer d.close(io);
     var it = d.iterate();
@@ -103,19 +118,19 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
         if (e.kind != .file) return error.HandoverCorrupt; // a link or anything but a plain file never goes in
         if (std.mem.eql(u8, e.name, bookkeeping)) continue;
         if (!safeName(e.name)) return error.HandoverCorrupt;
+        if (files.items.len >= max_files) return error.HandoverTooLarge;
         const p = try std.fs.path.join(a, &.{ store_dir, e.name });
         defer a.free(p);
-        const data = try cwd.readFileAlloc(io, p, a, .limited(64 << 30));
-        defer a.free(data);
-        var h: [32]u8 = undefined;
-        Sha256.hash(data, &h, .{});
         try ownerOnly(a, p, 0o600);
+        const got = try hashFile(a, p, max_bytes -| total);
+        total += got.bytes;
+        const h = got.digest;
         try syncPath(a, p);
         const name = try a.dupe(u8, e.name);
         errdefer a.free(name);
         const sum = try a.dupe(u8, &std.fmt.bytesToHex(h, .lower));
         errdefer a.free(sum);
-        try files.append(a, .{ .name = name, .bytes = data.len, .sha256 = sum });
+        try files.append(a, .{ .name = name, .bytes = got.bytes, .sha256 = sum });
     }
     if (files.items.len == 0) return error.HandoverCorrupt;
     var full = m;
@@ -134,6 +149,31 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
     try ownerOnly(a, root, 0o700);
     try cwd.rename(part, cwd, final, io);
     try syncPath(a, root); // the rename itself, durable
+}
+
+/// A file's sha256 and size, read in pieces (never whole into memory) and refused past `most` bytes. The open does
+/// not follow a link in the last part of the path.
+fn hashFile(a: Allocator, path: []const u8, most: u64) !struct { digest: [32]u8, bytes: u64 } {
+    const z = try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0);
+    defer a.free(z);
+    const fd = std.c.open(z, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true });
+    if (fd < 0) return error.HandoverCorrupt;
+    defer _ = std.c.close(fd);
+    const buf = try a.alloc(u8, 1 << 20);
+    defer a.free(buf);
+    var h = Sha256.init(.{});
+    var bytes: u64 = 0;
+    while (true) {
+        const n = std.c.read(fd, buf.ptr, buf.len);
+        if (n < 0) return error.HandoverCorrupt;
+        if (n == 0) break;
+        bytes += @intCast(n);
+        if (bytes > most) return error.HandoverTooLarge;
+        h.update(buf[0..@intCast(n)]);
+    }
+    var d: [32]u8 = undefined;
+    h.final(&d);
+    return .{ .digest = d, .bytes = bytes };
 }
 
 /// `path` synced to stable storage: a file's data, or a directory's entries (a rename into it).
@@ -208,17 +248,18 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     if (m.identity != identity) return error.HandoverForeignBuild;
     const store_dir = std.fs.path.join(a, &.{ dir, m.store }) catch return error.HandoverCorrupt;
     defer a.free(store_dir);
+    if (m.files.len > max_files) return error.HandoverCorrupt;
+    var listed_bytes: u64 = 0;
+    for (m.files) |f| listed_bytes +|= f.bytes;
+    if (listed_bytes > max_bytes) return error.HandoverCorrupt;
     try kinds(io, dir, m.store, detail);
     for (m.files) |f| {
         if (!safeName(f.name)) return named(detail, f.name);
         const p = std.fs.path.join(a, &.{ store_dir, f.name }) catch return error.HandoverCorrupt;
         defer a.free(p);
-        const data = cwd.readFileAlloc(io, p, a, .limited(64 << 30)) catch return named(detail, f.name);
-        defer a.free(data);
-        if (data.len != f.bytes) return named(detail, f.name);
-        var d: [32]u8 = undefined;
-        Sha256.hash(data, &d, .{});
-        if (!std.mem.eql(u8, &std.fmt.bytesToHex(d, .lower), f.sha256)) return named(detail, f.name);
+        const read = hashFile(a, p, f.bytes) catch return named(detail, f.name);
+        if (read.bytes != f.bytes) return named(detail, f.name);
+        if (!std.mem.eql(u8, &std.fmt.bytesToHex(read.digest, .lower), f.sha256)) return named(detail, f.name);
     }
     var sd = cwd.openDir(io, store_dir, .{ .iterate = true }) catch return error.HandoverCorrupt;
     defer sd.close(io);
@@ -401,4 +442,29 @@ test "links in a bundle are refused before anything is read through them" {
     try bd.symLink(io, "real.json", manifest_name, .{});
     try testing.expectError(error.HandoverCorrupt, verify(io, a, dir, 7, digest_hex, 5, &detail));
     try testing.expectEqualStrings(manifest_name, std.mem.sliceTo(&detail, 0));
+}
+
+test "a manifest past the size cap is refused before anything is read" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try fixture(io, &tmp, a);
+    defer a.free(base);
+    const src_dir = try std.fs.path.join(a, &.{ base, "store", "0123abcd" });
+    defer a.free(src_dir);
+    const root = try std.fs.path.join(a, &.{ base, "handovers" });
+    defer a.free(root);
+    const m = sample("0123abcd");
+    try write(io, a, root, .{ .dir = src_dir, .names = &.{"s1.st"} }, m);
+    const mpath = try std.fs.path.join(a, &.{ root, m.id, manifest_name });
+    defer a.free(mpath);
+    const text = try Io.Dir.cwd().readFileAlloc(io, mpath, a, .limited(1 << 20));
+    defer a.free(text);
+    const big = try std.mem.replaceOwned(u8, a, text, "\"bytes\":14", "\"bytes\":99999999999999");
+    defer a.free(big);
+    try testing.expect(!std.mem.eql(u8, big, text));
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = mpath, .data = big });
+    var detail: [128]u8 = undefined;
+    try testing.expectError(error.HandoverCorrupt, verify(io, a, std.fs.path.dirname(mpath).?, 7, digest_hex, 5, &detail));
 }
