@@ -36,6 +36,7 @@ pub const Job = struct {
     entry: ?*pc.Entry = null, // the kept state the backend restores, until its prompt pass reports
     lent: ?u64 = null, // a filling job's kept state (its serial), given back until its first call borrows it again
     cache_promise: @import("prompt_cache_reserve.zig").Room = .{}, // net room for this pass, until kept or ended
+    scoped: ?*@import("handover_stores.zig").Slot = null, // #2349: its handover scope's store, held while it runs
     marks: []const u32 = &.{}, // where the pass keeps states (gpa-owned)
     frame: u32 = 0, // exact family frame, before its compact cache-word hash
     key: []u32 = &.{}, // the request's cache key with its image frame in the first word (gpa-owned); empty: its own
@@ -66,6 +67,13 @@ pub const Job = struct {
         return if (job.key.len > 0) job.key else job.request.cacheKey();
     }
 
+    /// The store this job looks up and keeps in: its handover scope's own, or the shared cache. A scoped job never
+    /// reaches the shared one, even with no scope store (#2349).
+    pub fn promptStore(job: *const Job) ?*pc.Store {
+        if (job.request.scope == 0) return job.host.cache;
+        return if (job.scoped) |x| x.store else null;
+    }
+
     /// The backend's prompt pass stands at a mark: the cache keeps the stream's state there.
     pub fn kept(ptr: *anyopaque, s: *lanes.Stream, at: u32) void {
         keepAt(ptr, s, at, false);
@@ -80,6 +88,10 @@ pub const Job = struct {
         const job: *Job = @ptrCast(@alignCast(ptr));
         job.reached = @max(job.reached, at); // a request waiting for this cut goes on, whether the store keeps it or not
         job.reported(); // before a keep can evict the entry the pass restored
+        if (job.request.scope != 0) { // #2349: its scope's own store, never the shared queue's
+            if (job.promptStore()) |store| _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, s, job.request.chunks, job.host.spans(job.request), job.request.images, job.frame);
+            return;
+        }
         const cache = @import("lane_cache_queue.zig");
         if (cancelled) cache.interrupted(job.host, job, s, at) else cache.keep(job.host, job, s, at);
     }
@@ -88,7 +100,7 @@ pub const Job = struct {
     pub fn reported(job: *Job) void {
         const e = job.entry orelse return;
         job.entry = null;
-        const store = job.host.cache orelse return;
+        const store = job.promptStore() orelse return;
         if (!job.started) return store.release(e);
         job.stream.reuse.saved = null; // the backend restores before its first chunk; a later keep may free it
         const ok = !job.stream.reuse_failed and job.stream.cached == e.at;
@@ -97,6 +109,7 @@ pub const Job = struct {
 
     /// Into the fill queue: its kept state goes back to the store until its first call, so none is pinned meanwhile.
     pub fn lending(job: *Job) *Job {
+        if (job.request.scope != 0) return job; // #2349: a scoped job keeps its borrow, so no lookup again finds a shorter state
         const e = job.entry orelse return job;
         const store = job.host.cache orelse return job;
         if (e.serial == 0) return job; // not the index's (it numbers every entry it adds): the borrow stays
