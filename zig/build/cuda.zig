@@ -115,6 +115,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     runner.addImport("qwen4", native.engines.import_table.get("qwen4").?);
     runner.addImport("lanes", mods.lanes);
     runner.addImport("nemotron", mods.nemotron);
+    runner.addImport("engine_api", mods.api); // #2349: the prompt cache and handover bundles, for the handover gate
+    runner.addImport("cuda_disk", b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_disk.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "engine_api", .module = mods.api }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "nemotron", .module = mods.nemotron } } }));
     runner.addImport("qwen35", mods.qwen35);
     runner.addImport("flashnext", flashnextModule(b, target, optimize, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api));
     runner.addImport("lfm2_moe", native.engines.import_table.get("lfm2_moe_cuda").?);

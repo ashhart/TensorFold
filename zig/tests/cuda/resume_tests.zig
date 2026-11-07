@@ -17,7 +17,7 @@ fn add(s: *Sha, gpa: std.mem.Allocator, e: *nemotron.Engine, ptr: u64, len: usiz
 }
 
 /// What a prompt of `len` tokens leaves: each layer's and the head's KV rows, the Mamba states, last row and token.
-fn digest(gpa: std.mem.Allocator, e: *nemotron.Engine, h: *nemotron.Head, len: usize, first: u32) ![32]u8 {
+pub fn digest(gpa: std.mem.Allocator, e: *nemotron.Engine, h: *nemotron.Head, len: usize, first: u32) ![32]u8 {
     var s = Sha.init(.{});
     const row = nemotron.state.kvRowBytes(e.c);
     for ([2]u64{ e.b.k_cache, e.b.v_cache }) |plane| for (0..e.c.count(.attention)) |l| try add(&s, gpa, e, plane + l * e.max_len * row, len * row);
