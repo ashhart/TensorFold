@@ -446,6 +446,7 @@ pub const LaneHost = struct {
     pub fn refusesHandover(job: *Job) bool {
         if (job.request.scope == 0 or !job.stream.reuse_failed) return false;
         job.handover_refused = true;
+        if (job.scoped) |x| x.lost = true; // later requests in this scope fail too, none prefills in its place
         return true;
     }
 
