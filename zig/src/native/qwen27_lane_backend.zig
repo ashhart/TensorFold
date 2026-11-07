@@ -200,9 +200,18 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     if (b.phase_trace) |t| t.kind = .target;
     const before = r.gpu_seconds;
     if (b.runner.reduce != null) {
-        // landing 1 is one greedy stream of one-row windows: the words are the slot and the pending token.
-        if (windows.len != 1 or total != 1) return error.CommandOutOfStep;
-        if (b.link) |l| try l.step(inputs[0].slot, b.ids[0]);
+        // one greedy row a round; a draft round's parents ride .tree, its accepted path rides .commit
+        if (windows.len != 1) return error.CommandOutOfStep;
+        if (b.link) |l| {
+            if (inputs[0].parents) |parents| {
+                try l.tree(inputs[0].slot, inputs[0].ids, parents);
+                b.pair_tree = true;
+            } else {
+                if (total != 1) return error.CommandOutOfStep;
+                try l.step(inputs[0].slot, b.ids[0]);
+                b.pair_tree = false;
+            }
+        }
     }
     if (plain) try r.advance(&b.round.?, .all) else try r.verifyHead(&b.round.?, .all);
     if (b.phase_trace) |t| t.kind = .other;
