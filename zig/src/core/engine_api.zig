@@ -542,6 +542,8 @@ pub const prompt_imprint = @import("prompt_imprint.zig");
 pub const prompt_learn = @import("prompt_learn.zig");
 /// A question about a conversation's kept states, in RAM and on disk (rows_ask.zig).
 pub const ImprintAsk = @import("rows_ask.zig").Ask;
+/// #2349: a handover bundle's seal and check (the CUDA gate writes and reads one across processes).
+pub const handover_bundle = @import("handover_bundle.zig");
 pub const ImprintOp = @import("rows_ask.zig").Op;
 pub const ImprintClaim = @import("rows_ask.zig").Claim;
 pub const ImprintDisk = @import("rows_ask.zig").Disk;
