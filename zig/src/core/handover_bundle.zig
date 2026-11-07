@@ -100,7 +100,8 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
     defer d.close(io);
     var it = d.iterate();
     while (try it.next(io)) |e| {
-        if (e.kind != .file or std.mem.eql(u8, e.name, bookkeeping)) continue;
+        if (e.kind != .file) return error.HandoverCorrupt; // a link or anything but a plain file never goes in
+        if (std.mem.eql(u8, e.name, bookkeeping)) continue;
         if (!safeName(e.name)) return error.HandoverCorrupt;
         const p = try std.fs.path.join(a, &.{ store_dir, e.name });
         defer a.free(p);
@@ -108,6 +109,8 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
         defer a.free(data);
         var h: [32]u8 = undefined;
         Sha256.hash(data, &h, .{});
+        try ownerOnly(a, p, 0o600);
+        try syncPath(a, p);
         const name = try a.dupe(u8, e.name);
         errdefer a.free(name);
         const sum = try a.dupe(u8, &std.fmt.bytesToHex(h, .lower));
@@ -122,7 +125,32 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
     const mpath = try std.fs.path.join(a, &.{ part, manifest_name });
     defer a.free(mpath);
     try cwd.writeFile(io, .{ .sub_path = mpath, .data = text });
+    try ownerOnly(a, mpath, 0o600);
+    try syncPath(a, mpath);
+    try ownerOnly(a, store_dir, 0o700);
+    try ownerOnly(a, part, 0o700);
+    try syncPath(a, store_dir);
+    try syncPath(a, part);
+    try ownerOnly(a, root, 0o700);
     try cwd.rename(part, cwd, final, io);
+    try syncPath(a, root); // the rename itself, durable
+}
+
+/// `path` synced to stable storage: a file's data, or a directory's entries (a rename into it).
+fn syncPath(a: Allocator, path: []const u8) !void {
+    const z = try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0);
+    defer a.free(z);
+    const fd = std.c.open(z, .{ .ACCMODE = .RDONLY });
+    if (fd < 0) return error.HandoverSync;
+    defer _ = std.c.close(fd);
+    if (std.c.fsync(fd) != 0) return error.HandoverSync;
+}
+
+/// Owner-only: `mode` on `path` (0700 a directory, 0600 a file).
+fn ownerOnly(a: Allocator, path: []const u8, mode: std.c.mode_t) !void {
+    const z = try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0);
+    defer a.free(z);
+    if (std.c.chmod(z, mode) != 0) return error.HandoverPermissions;
 }
 
 fn manifestText(a: Allocator, m: Manifest) ![]u8 {
@@ -160,6 +188,7 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     const cwd = Io.Dir.cwd();
     const mpath = std.fs.path.join(a, &.{ dir, manifest_name }) catch return error.HandoverCorrupt;
     defer a.free(mpath);
+    try plainManifest(io, dir, detail); // never read through a link
     const text = cwd.readFileAlloc(io, mpath, a, .limited(1 << 20)) catch |e| return switch (e) {
         error.FileNotFound => error.HandoverNotFound,
         else => error.HandoverCorrupt,
@@ -179,6 +208,7 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     if (m.identity != identity) return error.HandoverForeignBuild;
     const store_dir = std.fs.path.join(a, &.{ dir, m.store }) catch return error.HandoverCorrupt;
     defer a.free(store_dir);
+    try kinds(io, dir, m.store, detail);
     for (m.files) |f| {
         if (!safeName(f.name)) return named(detail, f.name);
         const p = std.fs.path.join(a, &.{ store_dir, f.name }) catch return error.HandoverCorrupt;
@@ -194,11 +224,45 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     defer sd.close(io);
     var it = sd.iterate();
     while (it.next(io) catch return error.HandoverCorrupt) |e| {
+        if (e.kind != .file) return named(detail, e.name);
         var listed = false;
         for (m.files) |f| listed = listed or std.mem.eql(u8, f.name, e.name);
         if (!listed and !std.mem.eql(u8, e.name, bookkeeping)) return named(detail, e.name);
     }
     return parsed;
+}
+
+/// The manifest is a plain file in the bundle, not a link (a missing bundle or manifest: not found).
+fn plainManifest(io: Io, dir: []const u8, detail: *[128]u8) Error!void {
+    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return error.HandoverNotFound;
+    defer d.close(io);
+    var it = d.iterate();
+    while (it.next(io) catch return error.HandoverCorrupt) |e| if (std.mem.eql(u8, e.name, manifest_name)) {
+        if (e.kind != .file) return named(detail, e.name);
+        return;
+    };
+    return error.HandoverNotFound;
+}
+
+/// The bundle's own entries: the manifest a plain file, the store a directory, nothing a link; then every entry of the
+/// store a plain file. Checked before any file is read, so no read follows a link out of the bundle.
+fn kinds(io: Io, dir: []const u8, store: []const u8, detail: *[128]u8) Error!void {
+    const cwd = Io.Dir.cwd();
+    var d = cwd.openDir(io, dir, .{ .iterate = true }) catch return error.HandoverNotFound;
+    defer d.close(io);
+    var it = d.iterate();
+    var saw_store = false;
+    while (it.next(io) catch return error.HandoverCorrupt) |e| {
+        if (std.mem.eql(u8, e.name, store)) {
+            if (e.kind != .directory) return named(detail, e.name);
+            saw_store = true;
+        } else if (e.kind != .file) return named(detail, e.name);
+    }
+    if (!saw_store) return error.HandoverCorrupt;
+    var sd = d.openDir(io, store, .{ .iterate = true }) catch return error.HandoverCorrupt;
+    defer sd.close(io);
+    var st = sd.iterate();
+    while (st.next(io) catch return error.HandoverCorrupt) |e| if (e.kind != .file) return named(detail, e.name);
 }
 
 fn named(detail: *[128]u8, name: []const u8) error{HandoverCorrupt} {
@@ -307,4 +371,34 @@ test "names are plain store file names" {
     try testing.expect(!safeName("a/b"));
     try testing.expect(!safeName(".hidden"));
     try testing.expect(!safeName(""));
+}
+
+test "links in a bundle are refused before anything is read through them" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try fixture(io, &tmp, a);
+    defer a.free(base);
+    const src_dir = try std.fs.path.join(a, &.{ base, "store", "0123abcd" });
+    defer a.free(src_dir);
+    const root = try std.fs.path.join(a, &.{ base, "handovers" });
+    defer a.free(root);
+    const m = sample("0123abcd");
+    try write(io, a, root, .{ .dir = src_dir, .names = &.{ "s1.st", "b1.blk" } }, m);
+    const dir = try std.fs.path.join(a, &.{ root, m.id });
+    defer a.free(dir);
+    var detail: [128]u8 = undefined;
+    (try verify(io, a, dir, 7, digest_hex, 5, &detail)).deinit();
+    var bd = try Io.Dir.cwd().openDir(io, dir, .{});
+    defer bd.close(io);
+    try bd.symLink(io, "/etc/hosts", "0123abcd/b9.blk", .{});
+    try testing.expectError(error.HandoverCorrupt, verify(io, a, dir, 7, digest_hex, 5, &detail));
+    try testing.expectEqualStrings("b9.blk", std.mem.sliceTo(&detail, 0));
+    try bd.deleteFile(io, "0123abcd/b9.blk");
+    (try verify(io, a, dir, 7, digest_hex, 5, &detail)).deinit();
+    try bd.rename(manifest_name, bd, "real.json", io);
+    try bd.symLink(io, "real.json", manifest_name, .{});
+    try testing.expectError(error.HandoverCorrupt, verify(io, a, dir, 7, digest_hex, 5, &detail));
+    try testing.expectEqualStrings(manifest_name, std.mem.sliceTo(&detail, 0));
 }
