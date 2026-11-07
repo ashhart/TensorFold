@@ -59,6 +59,7 @@ pub const LaneHost = struct {
     cache_at: i64 = 0, // wall-clock ms of the last full cache and disk copy (republished at 1 Hz at most)
     page_disk: ?*@import("prompt_page_disk.zig").Tier = null,
     cache: ?*pc.Store = null, // kept prompt states (engine thread only); the backend restores and saves them
+    scoped: @import("handover_stores.zig").Stores = .{}, // #2349: each handover scope's own store (engine thread only)
     recall: ?*lanes.recall_store.Store = null, // Recall's record: drafts from earlier requests (lane_host_recall.zig)
     decoded_rows: bool = false, // the backend prefills Request.decode_spans with decoded rows' arithmetic, cache or not
     health: ?api.HealthSource = null,
@@ -320,6 +321,7 @@ pub const LaneHost = struct {
         if (h.rounds) |rd| rd.vtable.left(rd.ctx, @intFromPtr(job));
         job.reported();
         job.cache_promise = .{};
+        if (job.scoped) |x| h.scoped.release(h.gpa, h.cache.?, x);
         h.gpa.free(job.marks);
         h.gpa.free(job.key);
         const s = &job.stream;
@@ -480,7 +482,7 @@ pub const LaneHost = struct {
         @import("lane_host_status.zig").publish(h); // the fill ends here
         rows_host.prefilled(h, filled_new, done - began);
         job.reported();
-        if (job.memory_snap == null) if (h.cache) |store| {
+        if (job.memory_snap == null and job.request.scope == 0) if (h.cache) |store| {
             store.report(job.request.prompt.len, job.stream.cached, store.counts.kept - job.kept0, done);
             if (job.request.promptOnly()) {
                 // never kept, so a repeat of it is not worth noting
