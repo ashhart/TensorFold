@@ -21,7 +21,10 @@ fn run(h: *LaneHost, a: *Ask) !void {
     const shared = h.cache orelse return error.HandoverUnsupported;
     switch (a.op) {
         .scope_open => _ = try h.scoped.open(h.gpa, shared, a.scope),
-        .scope_drop => h.scoped.drop(h.gpa, shared, a.scope),
+        .scope_drop => {
+            h.scoped.drop(h.gpa, shared, a.scope);
+            if (shared.disk) |disk| if (a.id_hex.len > 0) deleteBundle(h, disk, a.id_hex);
+        },
         .export_state => try exportState(h, shared, a),
         .import_state => try importState(h, shared, a),
         else => return error.HandoverUnsupported,
@@ -92,7 +95,9 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const st = r.states.items[0];
     if (st.at != checked.value.tokens) return error.HandoverCorrupt;
     if (!r.matches(&st, a.prompt, a.starts, a.spans)) return error.HandoverPromptDiffers;
+    const had = h.scoped.find(a.scope) != null;
     const slot = try h.scoped.open(h.gpa, shared, a.scope);
+    errdefer if (!had) h.scoped.drop(h.gpa, shared, a.scope); // a failed first import leaves no store holding slots
     const s = slot.store;
     const bytes = r.blankBytes(st.at);
     if (bytes > s.budget) return error.HandoverNoRoom;
@@ -123,6 +128,16 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     ok = true;
     s.held += e.bytes;
     a.at = st.at;
+}
+
+/// A dropped handover's bundle, if this engine wrote or holds it.
+fn deleteBundle(h: *LaneHost, disk: *const rows.Rows, id_hex: []const u8) void {
+    if (!bundle.safeName(id_hex)) return;
+    const root = bundlesRoot(h.gpa, disk) catch return;
+    defer h.gpa.free(root);
+    const dir = std.fs.path.join(h.gpa, &.{ root, id_hex }) catch return;
+    defer h.gpa.free(dir);
+    std.Io.Dir.cwd().deleteTree(h.io, dir) catch {};
 }
 
 /// Room in `s` for a state of `bytes`, as a disk recall reckons it.
