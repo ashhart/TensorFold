@@ -11,7 +11,19 @@ pub const max_scopes = 4;
 pub const states_each = 2;
 pub const budget_share = 8;
 
-pub const Slot = struct { scope: u64, store: *pc.Store, refs: u32 = 0, dropped: bool = false };
+pub const Slot = struct {
+    scope: u64,
+    store: *pc.Store,
+    refs: u32 = 0,
+    dropped: bool = false,
+    imported: bool = false, // its state came from a bundle: an empty store means the handover is gone, not a new session
+    lost: bool = false, // a restore of its state failed: every later request fails, none prefills in its place
+
+    /// Whether a request in this scope must fail rather than prefill: its handed-over state is gone.
+    pub fn gone(x: *const Slot) bool {
+        return x.lost or (x.imported and x.store.entries.items.len == 0);
+    }
+};
 
 pub const Stores = struct {
     slots: std.ArrayList(*Slot) = .empty,
