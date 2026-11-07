@@ -19,9 +19,13 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     // A family may skip image warm passes before any cache lookup or backend call.
     if (!h.core.backend.warm_images and h.info_.warm_turns and r.background and r.max_tokens == 0 and r.images.len > 0) return !h.cancel(job);
     if (r.scope != 0) { // #2349: the scope's own store or nothing, held before any lookup, keep or warm pass
-        const x = h.scoped.find(r.scope) orelse return !h.drop(job, "handover_not_loaded: no state of this handover is loaded here");
-        @import("handover_stores.zig").Stores.acquire(x);
-        job.scoped = x;
+        if (job.scoped) |x| { // readmitted after a requeue: it holds its reference already, but the scope may be gone
+            if (x.dropped) return !h.drop(job, "handover_not_loaded: this handover was dropped while the request waited");
+        } else {
+            const x = h.scoped.find(r.scope) orelse return !h.drop(job, "handover_not_loaded: no state of this handover is loaded here");
+            @import("handover_stores.zig").Stores.acquire(x); // once per job; finish releases it
+            job.scoped = x;
+        }
     }
     var reuse: lanes.stream.Reuse = .{};
     var effective_prompt: []const u32 = r.prompt;

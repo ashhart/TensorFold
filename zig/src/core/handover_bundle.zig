@@ -41,46 +41,82 @@ pub fn safeName(name: []const u8) bool {
     return true;
 }
 
-/// The bundle at `<root>/<id>`: written into `<root>/.<id>.part` first and renamed into place after the manifest, so a
-/// half bundle is never visible. Any failure removes the part directory. `m.files` is filled in here.
+/// A store's own bookkeeping file in its directory (a word the store rewrites on every open), never a state: not in
+/// the manifest, and allowed beside the listed files.
+pub const bookkeeping = "used";
+
+/// The bundle at `<root>/<id>`: the state's files copied into `<root>/.<id>.part/<store>/`, then sealed. Any failure
+/// removes the part directory.
 pub fn write(io: Io, a: Allocator, root: []const u8, src: Source, m: Manifest) !void {
     for (src.names) |n| if (!safeName(n)) return error.HandoverCorrupt;
     if (!safeName(m.id) or !safeName(m.store)) return error.HandoverCorrupt;
     const cwd = Io.Dir.cwd();
-    try cwd.createDirPath(io, root);
-    const final = try std.fs.path.join(a, &.{ root, m.id });
-    defer a.free(final);
-    if (cwd.statFile(io, final, .{})) |_| return error.PathAlreadyExists else |_| {}
-    const part_name = try std.fmt.allocPrint(a, ".{s}.part", .{m.id});
-    defer a.free(part_name);
-    const part = try std.fs.path.join(a, &.{ root, part_name });
+    const part = try partPath(a, root, m.id);
     defer a.free(part);
     cwd.deleteTree(io, part) catch {};
     errdefer cwd.deleteTree(io, part) catch {};
     const store_dir = try std.fs.path.join(a, &.{ part, m.store });
     defer a.free(store_dir);
     try cwd.createDirPath(io, store_dir);
-    const files = try a.alloc(File, src.names.len);
-    var done: usize = 0;
-    defer {
-        for (files[0..done]) |f| a.free(f.sha256);
-        a.free(files);
-    }
-    for (src.names, 0..) |n, i| {
+    for (src.names) |n| {
         const from = try std.fs.path.join(a, &.{ src.dir, n });
         defer a.free(from);
         const data = try cwd.readFileAlloc(io, from, a, .limited(64 << 30));
         defer a.free(data);
-        var d: [32]u8 = undefined;
-        Sha256.hash(data, &d, .{});
         const to = try std.fs.path.join(a, &.{ store_dir, n });
         defer a.free(to);
         try cwd.writeFile(io, .{ .sub_path = to, .data = data });
-        files[i] = .{ .name = n, .bytes = data.len, .sha256 = try a.dupe(u8, &std.fmt.bytesToHex(d, .lower)) };
-        done = i + 1;
     }
+    try seal(io, a, root, part, m);
+}
+
+/// Where a bundle is made before it is sealed: `<root>/.<id>.part`.
+pub fn partPath(a: Allocator, root: []const u8, id: []const u8) ![]u8 {
+    const name = try std.fmt.allocPrint(a, ".{s}.part", .{id});
+    defer a.free(name);
+    return std.fs.path.join(a, &.{ root, name });
+}
+
+/// The files in `<part>/<m.store>/` hashed into the manifest, the manifest written, and the part directory renamed to
+/// `<root>/<m.id>`, so a half bundle is never visible. `m.files` is filled in here. An existing bundle is never
+/// replaced. The caller removes the part directory on failure.
+pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifest) !void {
+    if (!safeName(m.id) or !safeName(m.store)) return error.HandoverCorrupt;
+    const cwd = Io.Dir.cwd();
+    const final = try std.fs.path.join(a, &.{ root, m.id });
+    defer a.free(final);
+    if (cwd.statFile(io, final, .{})) |_| return error.PathAlreadyExists else |_| {}
+    const store_dir = try std.fs.path.join(a, &.{ part, m.store });
+    defer a.free(store_dir);
+    var files: std.ArrayList(File) = .empty;
+    defer {
+        for (files.items) |f| {
+            a.free(f.name);
+            a.free(f.sha256);
+        }
+        files.deinit(a);
+    }
+    var d = try cwd.openDir(io, store_dir, .{ .iterate = true });
+    defer d.close(io);
+    var it = d.iterate();
+    while (try it.next(io)) |e| {
+        if (e.kind != .file or std.mem.eql(u8, e.name, bookkeeping)) continue;
+        if (!safeName(e.name)) return error.HandoverCorrupt;
+        const p = try std.fs.path.join(a, &.{ store_dir, e.name });
+        defer a.free(p);
+        const data = try cwd.readFileAlloc(io, p, a, .limited(64 << 30));
+        defer a.free(data);
+        var h: [32]u8 = undefined;
+        Sha256.hash(data, &h, .{});
+        const name = try a.dupe(u8, e.name);
+        errdefer a.free(name);
+        const sum = try a.dupe(u8, &std.fmt.bytesToHex(h, .lower));
+        errdefer a.free(sum);
+        try files.append(a, .{ .name = name, .bytes = data.len, .sha256 = sum });
+    }
+    if (files.items.len == 0) return error.HandoverCorrupt;
     var full = m;
-    full.files = files;
+    full.files = files.items;
     const text = try manifestText(a, full);
     defer a.free(text);
     const mpath = try std.fs.path.join(a, &.{ part, manifest_name });
@@ -160,7 +196,7 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     while (it.next(io) catch return error.HandoverCorrupt) |e| {
         var listed = false;
         for (m.files) |f| listed = listed or std.mem.eql(u8, f.name, e.name);
-        if (!listed) return named(detail, e.name);
+        if (!listed and !std.mem.eql(u8, e.name, bookkeeping)) return named(detail, e.name);
     }
     return parsed;
 }
