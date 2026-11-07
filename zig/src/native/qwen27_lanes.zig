@@ -90,6 +90,7 @@ pub const Metal = struct {
     timed: usize = 0,
     from_tree: usize = 0, // the last window's drafts that were the held tree's first nodes
     advanced: bool = false, // the round's rows were kept by its verify (one undrafted row a window): no keep to run
+    pair_tree: bool = false, // the last send was a .tree: its keep rides a .commit with the accepted path
     prefetched: [max_rows]u32 = undefined, // a greedy pick submission already gathered this complete path
     prefetched_count: usize = 0,
     prefetch_encoded: bool = false,
@@ -354,10 +355,11 @@ pub const Metal = struct {
             for (paths) |path| if (path.len != 1) return error.NothingToKeep;
             return;
         }
+        if (b.pair_tree) if (b.link) |l| try l.commit(b.round.?.slots[0], paths[0]);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         if (b.count == 1 and b.windows[0] == 0) {
-            b.observe(paths[0]);
+            @import("qwen27_drafts.zig").observe(b, paths[0]);
             if (b.draft) |d| return @import("qwen27_keep.zig").commit(b, d, paths[0]);
         }
         try b.runner.keep(&b.round.?, paths);
