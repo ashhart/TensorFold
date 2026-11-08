@@ -205,7 +205,7 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
         if (windows.len != 1) return error.CommandOutOfStep;
         // A follower's own local round (measure's timing windows) mirrors rank 0's on the seams alone:
         // only rank 0 commands the replay, and only rank 0's serving rounds ever reach the follower.
-        if (b.link) |l| if (l.pair.rank == 0) {
+        if (b.link) |l| if (l.pair.rank == 0 and !b.timing) {
             if (inputs[0].parents) |parents| {
                 try l.tree(inputs[0].slot, inputs[0].ids, parents);
                 b.pair_tree = true;
