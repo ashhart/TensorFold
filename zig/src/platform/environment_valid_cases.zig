@@ -483,3 +483,11 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
+    .{ .name = "TF_DIAG_SUBMIT", .raw = "1", .n = 1 },
+    .{ .name = "TF_DIAG_SUBMIT", .raw = "off", .n = 0 },
+    .{ .name = "TF_Q27_KERNEL_WAIT", .raw = "on", .n = 1 },
+    .{ .name = "TF_Q27_KERNEL_WAIT", .raw = "0", .n = 0 },
+    .{ .name = "TF_Q27_PAIR_TRACE", .raw = "true", .n = 1 },
+    .{ .name = "TF_Q27_PAIR_TRACE", .raw = "0", .n = 0 },
+    .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .raw = "256", .n = 256 },
+} ++ @import("environment_inkling2_valid.zig").cases(Case);
