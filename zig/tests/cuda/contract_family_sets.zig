@@ -51,6 +51,8 @@ pub const Sets = struct {
     hy4_engram_fp8: *@import("contract_hy4_engram_fp8.zig").Set,
     hy4_mla_paged: *@import("contract_hy4_mla_paged.zig").Set,
     hy4_index_paged: *@import("contract_hy4_index_paged.zig").Set,
+    ripple: *@import("contract_ricursive_tp2.zig").Set,
+    ripple_draft: *@import("contract_ricursive_tp2_draft.zig").Set,
 
     /// Each set's kernels appended to `list`, in this order.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
@@ -157,6 +159,9 @@ pub const Sets = struct {
         errdefer hy4_mla_paged.deinit();
         const hy4_index_paged = try @import("contract_hy4_index_paged.zig").Set.init(gpu, s, a, list);
         errdefer hy4_index_paged.deinit();
+        const ripple = try @import("contract_ricursive_tp2.zig").Set.init(gpu, s, a, list);
+        errdefer ripple.deinit();
+        const ripple_draft = try @import("contract_ricursive_tp2_draft.zig").Set.init(gpu, s, a, list);
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -199,6 +204,8 @@ pub const Sets = struct {
             .hy4_engram_fp8 = hy4_engram_fp8,
             .hy4_mla_paged = hy4_mla_paged,
             .hy4_index_paged = hy4_index_paged,
+            .ripple = ripple,
+            .ripple_draft = ripple_draft,
         };
     }
 
@@ -215,6 +222,8 @@ pub const Sets = struct {
         sets.glm_moe.deinit();
         sets.idol_decoder.deinit();
         sets.idol.deinit();
+        sets.ripple_draft.deinit();
+        sets.ripple.deinit();
         sets.joint_schema.deinit();
         sets.muse.destroy(sets.a);
         sets.prompt.deinit();
