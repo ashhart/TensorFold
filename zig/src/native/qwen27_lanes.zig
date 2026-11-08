@@ -56,6 +56,7 @@ pub const Metal = struct {
     gpa: std.mem.Allocator,
     phase_trace: ?*mtl.phase_trace.Trace = null,
     pass_profile: bool = false,
+    timing: bool = false, // measure()'s local timing rounds: no link commands (each rank runs its own symmetrically)
     tensor_units: bool = false, // the device capability used by startup and first-token policy
     runner: *q.decode_round.Runner,
     draft: ?*Draft,
@@ -355,7 +356,7 @@ pub const Metal = struct {
             for (paths) |path| if (path.len != 1) return error.NothingToKeep;
             return;
         }
-        if (b.pair_tree) if (b.link) |l| if (l.pair.rank == 0) try l.commit(b.round.?.slots[0], paths[0]); // a follower's local keep rides no command
+        if (b.pair_tree) if (b.link) |l| if (l.pair.rank == 0 and !b.timing) try l.commit(b.round.?.slots[0], paths[0]); // a follower's local keep rides no command
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         if (b.count == 1 and b.windows[0] == 0) {
