@@ -162,7 +162,8 @@ test "environment: range, enum, whitespace and native prompt geometry refusals a
         .{ "TF_GLM_KV_SPLIT", "true" },                           .{ "TF_PREFILL_CHUNK", "0" },
         .{ "TF_PREFILL_CHUNK", "520" },                           .{ "TF_PREFILL_KEEP", "true" },
         .{ "TF_PREFILL_AHEAD", "0" },                             .{ "TF_PREFILL_TIMEOUT_S", "0" },
-        .{ "TF_PREFILL_TIMEOUT_S", "86401" },
+        .{ "TF_PREFILL_TIMEOUT_S", "86401" },                     .{ "TF_LING_RANK", "2" },
+        .{ "TF_LING_WORLD", "3" },
     }) |c| try t.expectError(error.InvalidEnvironment, e.parse(c[0], c[1]));
     try t.expectEqual(@as(?u64, null), try e.parse("TF_CUDA_DEVICE", "   "));
     try t.expectEqual(@as(?u64, 0), try e.parse("TF_Q27_COPY_ROWS", "+0"));
