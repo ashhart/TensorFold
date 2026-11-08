@@ -1002,92 +1002,13 @@ by 8 and below 1e-6, where the mix RMS's eps outweighs sqrt(mean); gate 4 runs p
 fp32 sum is exact (`ernie5_5-mhc`; two controls: the plain mix RMS 1 / sqrt(mean + eps), and comb's softmax over a
 column).
 
-CUDA also checks ERNIE 5.5's mHC post side (`ernie5_5/mhc.cu`, `tf_ernie55_mhc_post`): a layer's bf16 output x into
-its row's 4 streams, stream o = post[o] x + sum_i comb[i][o] res[i] as vLLM's `mhc_post` forms it, from the product,
-then the input streams in order in fma, rounded to bf16 once. Each stream must be within the float64 bound of the host's
-(`ernie5_5/mhc.zig`); gate 4 runs streams 0 to 2 equal to x under comb -130, 131 and -130 against post 129, and stream
-3's +-1 under 1/2: integer terms that fp32 holds in any order, cancelling to +-1/2, whose fp16 and bf16 roundings do not
-(`ernie5_5-mhc`; two controls: comb read transposed, and the layer output added without post).
-
-CUDA also checks ERNIE 5.5's hc_head (`ernie5_5/mhc.cu`, `tf_ernie55_hc_head`): the last layer's 4 streams into one
-bf16 row as vLLM's `hc_head` forms it, its 4 mixes and the squares summed as the pre side sums them, the plain RMS
-1 / sqrt(mean + eps), pre = sigmoid(m r scale + base) + hc_eps, then sum_s pre_s x_s rounded to bf16 once. Each
-output must be within the float64 bound of the host's (`ernie5_5/mhc.zig`), from the pre side's rows; gate 4 runs pre
-at 1/2 on one stream (`ernie5_5-mhc`; two controls: ERNIE's pre-side mix RMS 1 / (sqrt(mean) + eps), and the mixes
-without hc_head's scale).
-
-CUDA also checks ERNIE 5.5's first-layer mHC pre (`ernie5_5/mhc.cu`, `tf_ernie55_mhc_pre_broadcast`): vLLM-ERNIE's
-broadcast, the embedding row e as each of the 4 streams, its 24 mixes with fn's 4 column blocks summed at load (a
-thread's 16 terms in one fma chain, then the warps' butterflies), the mix RMS over e's own 4096 squares, then the pre
-side's pre, post, comb and normed collapse, and e written into the 4 streams. Each output is held to its float64 bound
-alone (`ernie5_5/mhc.zig`, whose host test holds it to the pre side of e's 4 copies), from the pre side's rows; gate 4
-runs pre at 1/2 on half-integer rows, where every fp32 sum is exact (`ernie5_5-mhc`; two controls: the mix RMS's mean
-over pre's 4 x 4096 values, and e written into stream 0 alone).
-
-CUDA also checks ERNIE 5.5's HCA compressor (`ernie5_5/hca.cu`, `tf_ernie55_hca_compress`): a compressed row from its
-128 tokens' fp32 kv and score, as vLLM's C128 compressor forms it: each channel's softmax over the tokens of score + ape
-(indexed by the token's offset in the block) pooling kv (the max, then e^(s - M) summed and kv e in fma, the tokens in
-order, one division), the row's RMSNorm 1 / sqrt(mean + eps) times its weight, and GPT-J's pairs on the last 64 dims
-turned at the block's first position (YaRN's frequencies at compress_rope_theta), rounded to bf16 once. Each row must be
-within the float64 bound of the host's (`ernie5_5/hca.zig`), from rows near the start, the first block, a prompt chunk
-and the 1M context's last blocks; gate 4 sets every exponent to 0 (score = 4 - ape), so each pool's sums are exact, with
-odd kv whose second half cancels the first (`ernie5_5-hca`; two controls: the pool without ape, and the rope at the
-block's last position).
-
-CUDA also checks ERNIE 5.5's HCA attention (`ernie5_5/hca_attn.cu`, `tf_ernie55_hca_chunks`, then the mla image's
-`tf_mla_merge_sink`): core's chunk tiles (`common/mla.cuh`'s `chunks_wide<16>`, the body of `glm_glue`'s
-`tf_glm_chunks_16`) over 512-wide q and keys, a key row its own value, with each row's keys as its list gives them (the
-window's rows, then every compressed row), merged with each head's fp32 sink as a zero-value key. Each output must be
-within the float64 bound of the host's (`ernie5_5/hca.zig`, whose host test holds it to vLLM's softmax over the scores
-and the sink), from rows of one to four keys, the window filling and the first compressed row, a block's last token,
-512 and 513 keys at 32 heads, the 1M context's end (17 chunks) and a prompt chunk; gate 4 sets q to 0, so every weight
-is 1, with 2^15, 3/16 and -2^15 at three positions all rows see and 1/16 elsewhere, so each output is 1/16 and its sums
-exact (`ernie5_5-hca-attn`; three controls: the sinks left out, the sinks times the scale, and the compressed rows not
-counted).
-
-CUDA also checks ERNIE 5.5's VHA (`ernie5_5/hca.cu`, `tf_ernie55_vha`): each dim of a token's 64 attention heads mixed as
-o + V (U^T o) at rank 16, z = U^T o over heads 0 to 31 and 32 to 63, each from 0, the two added once (as two ranks'
-all-reduce of z), and V z in fp32, then o added and the sum rounded to bf16 once. Each
-output must be within the float64 bound of the host's (`ernie5_5/hca.zig`, whose host test holds it to the matrix form
-and to the fold I + V U^T), at a decode token, four tokens and a prompt chunk of 512 dims, four tokens of DSA's 256, and
-widths at and around a block of 256 threads; gate 4 sets U to 1 and V to 1/16, with 2^20, 24 and -2^20 at a dim's first
-three heads and 1/4 at the rest, so z is 39.25 and its sums exact, where bf16's lose the 24 to 2^20 and fp16's overflow
-(`ernie5_5-vha`; two controls: o left out, and U and V read rank-major).
-Its two-rank parts (`tf_ernie55_vha_z_part`, a rank's z over its heads from 0, and `tf_ernie55_vha_out_part`, a rank's
-outputs from the summed z) must give `tf_ernie55_vha`'s bytes at every shape, non-finite outputs included, with the two
-ranks' z added in fp32 between, as an all-reduce of two (`ernie5_5-vha` too; two controls: each rank's outputs from its
-own z, with no all-reduce, and the split at head 16).
-A served single-rank path has to keep both splits: VHA's z as two 32-head halves, each summed from 0 and added once,
-and `wo_b`'s two fp32 halves added once. Otherwise one rank stops matching two; `ernie5_5-layer-hca` checks the whole
-HCA block on one rank and on two.
-
-CUDA also checks ERNIE 5.5's inverse rope on the attention output (`ernie5_5/hca.cu`, `tf_ernie55_inv_rope`): each of a
-token's 64 heads with its rope dims 448..511 turned back as GPT-J's pairs at the row's position (the HCA rope's YaRN
-frequencies, the angle their fp32 product with the position), x_e c + x_o s and x_o c - x_e s with each step rounded,
-then bf16, the nope dims copied. Each output must be within the float64 bound of the host's (`ernie5_5/hca.zig`, whose
-host test holds it to vLLM's inverse rope and to the rope undone), sincosf's 2 ulp and the steps 8 units of the terms,
-at rows from position 126, position 0, a prompt chunk from 4,000, position 199,999 (past sincosf's fast range) and the
-1M context's last two positions; with no sums, gate 4 does not apply (`ernie5_5-inv-rope`; two controls: the pairs
-turned forward, and the next position's angle).
-Its rank's part (`tf_ernie55_inv_rope_heads`, rows of n of the 64 heads) must give `tf_ernie55_inv_rope`'s bytes at
-every shape, non-finite outputs included, at two ranks of 32 heads and at one of all 64 (`ernie5_5-inv-rope` too; a
-control: rank 1 at the next position).
-
-CUDA also checks ERNIE 5.5's output gate (`ernie5_5/hca.cu`, `tf_ernie55_out_gate`), the input of HCA's and DSA's
-`wo_b`: each value z times the sigmoid of its gate logit g at torch's two roundings, the sigmoid computed in fp32 as
-`torch.sigmoid` does at bf16 (expf, the add, the division) and cast to bf16, then the product cast to bf16. Each output
-must be within the float64 bound of z sigmoid(g) (expf's 2 ulps, the add, the division and the sigmoid's rounding) and
-between torch's form at both ends of the fp32 sigmoid's error (core's `headGateRange`), at 1, 4 and 64 rows of HCA's
-8,192 values, 64 of DSA's 16,384, 4 of a TP=2 rank's 4,096, and widths around a block's 2,048; with no sums, gate 4
-does not apply (`ernie5_5-out-gate`; two controls: the sigmoid left in fp32 for the product, as core's `tf_gate_rows`
-has it, which only the ends catch, and the sigmoid of -g).
-CUDA also checks ERNIE 5.5's router (`ernie5_5/moe.cu`, `tf_ernie55_route`): a row's 512 experts scored from its two
-routers' fp32 logits as sigmoid(l0) + sigmoid(l1), the top 10 of score + bias by core's row select (ties to the lower
-id, a NaN never picked, the picks in ascending ids), and each pick's score over the picks' sum, at least 1e-20, times
-its expert's scale, as vLLM-ERNIE's routing forms them. The picks must rank as the host's (`ernie5_5/route.zig`), with
-only near-ties swapped and exact ties to the lower id, and the weights must be within 2^-20 of its float64 ones, at
-a decode row, a verify window and a prompt chunk (`ernie5_5-moe`; two controls: one sigmoid of the two logits
-summed, and weights from score + bias).
+CUDA checks Ripple-65B's two-rank glue (`ricursive_tp2.cu`, `ricursive-tp2-contract`): the scaled embedding, the value
+residual's lerp below and from one half, two ranks' fp32 partials added once in rank order, the query heads padded to 12
+a key head and back, a drafter's tap rows, each bit for bit against a host rule; the output gate's fp32 sigmoid, the
+clamped SwiGLU and the post-norm add into the fp32 residual, each inside float64's range at its rounding points. Eight
+controls, each red at `shapes`: the embedding's product left unrounded, a lerp start-anchored past one half, the
+sigmoid rounded to fp16, the up projection clamped above only, a / rms rounded to bf16, rank 1's partial rounded to
+bf16, each head read from its neighbour, and taps rounded toward zero. Their launches are in `ricursive_tp2_records.zig`.
 
 CPU: Qwen3.5-2B's affine projection (4 bits, groups of 64, `cpu_kernels.zig`) at the widths the 2B calls it, one row
 to a 128-row prompt chunk, registered once for each chain count of its projection classes (16; 32 for the delta rule's
