@@ -182,6 +182,8 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_ROCE_HCA", .scope = .cuda, .kind = .names, .max = 2, .forms = "one or two RDMA device names, comma-separated (the RoCE all-gather stripes over at most two)" },
     .{ .name = "TF_GEMMA4_FUSE_ROWS", .scope = .gemma4, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_CANONICAL_ROPE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 opts remaining Gemma 4 and Qwen vision tables into canonical rotary words)" },
+    .{ .name = "TF_LING_RANK", .scope = .cuda, .kind = .u32, .max = 1, .forms = "0 or 1 (this rank of TF_LING_WORLD)" },
+    .{ .name = "TF_LING_WORLD", .scope = .cuda, .kind = .u32, .min = 1, .max = 2, .forms = "1 or 2 (Ling's ranks)" },
     .{ .name = "TF_DRAMA_PREFILL_ROWS", .scope = .drama3, .kind = .u32, .trim = " ", .forms = "whole prompt rows a chunk, 1 through 1024 (checked when a Drama 3 checkpoint opens)" },
     .{ .name = "TF_DRAMA_REFERENCE_CACHE", .scope = .drama3, .kind = .u32, .trim = " ", .forms = "kept reference states, 0 (off) through 16 (checked when a Drama 3 checkpoint opens)" },
     .{ .name = "TF_QWEN4_CUDA_EXL3", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 admits Qwen4 EXL3 checkpoints on native CUDA using BF16 activations and KV)" },
