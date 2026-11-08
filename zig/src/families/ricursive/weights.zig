@@ -101,6 +101,7 @@ pub fn dense(c: *const ck.Checkpoint, prefix: []const u8, suffix: []const u8, n:
 pub const blendOf = cfg.blendOf;
 
 pub fn load(gpa: std.mem.Allocator, c: *const ck.Checkpoint, f: *const cfg.Config) !Weights {
+    try f.metal(); // EXL3 packs run on CUDA only
     const h = f.hidden;
     var w = Weights{
         .embed = try dense(c, "model.", "embed_tokens.weight", f.vocab, h),
