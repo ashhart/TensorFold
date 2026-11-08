@@ -601,9 +601,11 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     errdefer h.host.stop(); // a start-up failure after the host is up stops it before `open` frees what it serves
     if (pair) |p| {
         h.follower = p.rank != 0;
+        // Rank 1 serves no generations: its engine only replays rank 0's rounds, so admission refuses at the door.
         if (h.follower) h.host.health = .{ .ctx = h, .read = unhealthyFollower };
         try h.workers.startFollower(p, h.back, a, why);
     }
+    if (h.draft != null and !h.follower) try h.back.measure(io);
     tf.startup_receipt.span(.model_ready).end();
     std.log.info("{f}", .{StartupLine{ .streams = slots, .context = capacity, .draft_slots = if (h.draft != null) h.back.draft_slots else if (h.sn_mtp != null) slots else 0, .drafter = if (h.draft) |d| (if (d.model.dflash()) |m| m.graph.config.kind() else d.label()) else "DFlash2", .images = o.images != null }});
     if (o.glp) |g| if (model.steer != null) steer_served.report(g);
