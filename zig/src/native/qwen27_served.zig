@@ -89,6 +89,7 @@ pub const Host = struct {
     myelin: ?*@import("qwen27_myelin.zig").Bridge = null, // --myelin: live self-evolving Metal 4 runtime
     remote_link: ?*remote.Link = null, // --prefill-from's link to the GB10
     pair: ?*lb.Pair = null, // --speed-up: the seam this rank owns; rank 1 follows through it
+    follower: bool = false, // this rank replays rank 0's rounds: its HTTP refuses generations at admission
     link: ?*lb.Link = null, // rank 0's round sender and rank 1's follower target; `Metal.link` points here
     hw: ?mtl.Device = null, // the pair's device, opened before the model's so the seam exists for the load
     picks: ?mtl.Buffer = null, // a round's head-seam picks (one u32 a row), read by the lane backend
@@ -594,7 +595,11 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     errdefer if (pair) |p| h.workers.stop(p); // before `open` frees the pair these threads read
     try h.host.start();
     errdefer h.host.stop(); // a start-up failure after the host is up stops it before `open` frees what it serves
-    if (pair) |p| try h.workers.startFollower(p, h.back, a, why);
+    if (pair) |p| {
+        h.follower = p.rank != 0;
+        if (h.follower) h.host.health = .{ .ctx = h, .read = unhealthyFollower };
+        try h.workers.startFollower(p, h.back, a, why);
+    }
     tf.startup_receipt.span(.model_ready).end();
     std.log.info("{f}", .{StartupLine{ .streams = slots, .context = capacity, .draft_slots = if (h.draft != null) h.back.draft_slots else if (h.sn_mtp != null) slots else 0, .drafter = if (h.draft) |d| (if (d.model.dflash()) |m| m.graph.config.kind() else d.label()) else "DFlash2", .images = o.images != null }});
     if (o.glp) |g| if (model.steer != null) steer_served.report(g);
@@ -645,6 +650,11 @@ fn enableCache(h: *Host, gib: ?f64, over: bool, a: Allocator, why: *[]const u8) 
 
 /// Weights, the ready slots' state and the drafter join one residency set the idle keepalive uses.
 const holdResident = q.residency.hold;
+
+/// Rank 1's admission gate: always false, so every generation request refuses before it reaches the lanes.
+fn unhealthyFollower(_: *anyopaque) bool {
+    return false;
+}
 
 pub fn close(ptr: *anyopaque) void {
     const h = Host.of(ptr);
