@@ -149,8 +149,8 @@ pub fn runFrom(e: *E.Engine, layer: usize, from: usize, end: usize) !void {
 /// Linear layer `layer`'s delta rule: e.q, e.k, e.v, e.g_, e.beta into e.y, the stream's recurrence updated in place.
 pub fn delta(e: *E.Engine, layer: usize, rows: usize) !void {
     const g = e.g;
-    const sg = std.mem.bytesToValue(Seg, e.staged.bytes[E.Engine.segs_at..][0..@sizeOf(Seg)]);
-    const state = sg.rec + layer * g.v_heads * geometry.dk * geometry.dk * 4;
+    if (e.prompt_states.len == 0) return error.MissingQwenStates;
+    const state = e.prompt_states[layer]; // the stream's state table: layer's recurrence
     const capture = e.checkpoint orelse return chain(e, 0, rows, state, state);
     if (capture.layers != layer or capture.prefix >= rows or layer >= g.deltas()) return error.InvalidCheckpoint;
     const buf = capture.state.ptr;
