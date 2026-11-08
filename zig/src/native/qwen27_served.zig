@@ -387,8 +387,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     const profiling = platform.c.getenv("TF_Q27_PASS_PROFILE") != null;
     const gpa = if (profiling) h.counted.allocator() else parent;
     var draft_model = drafter;
-    const follower = pair != null and pair.?.rank != 0;
-    const owns_draft = drafter == null and o.drafter != null and !follower;
+    const owns_draft = drafter == null and o.drafter != null;
     const before_draft = model.device.allocated();
     if (owns_draft) draft_model = q.drafter.Any.loadSpan(gpa, io, model, o.drafter.?, o.drafter_bits, o.target_dir, capacity + window) catch |err| {
         why.* = try std.fmt.allocPrint(a, "the native Qwen3.8-27B drafter cannot load {s} ({s})", .{ o.drafter.?, @errorName(err) });
@@ -487,8 +486,11 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
         h.trace = .{ .queue = model.queue, .report_every = every }; // enabled once measure() has priced the windows
         h.runner.profile(&h.trace.?);
     }
-    if (draft_model) |d| h.draft = try lb.Draft.attach(gpa, &h.runner, d, owns_draft);
-    draft_owned = false;
+    const follower = pair != null and pair.?.rank != 0;
+    if (draft_model) |d| if (!follower) {
+        h.draft = try lb.Draft.attach(gpa, &h.runner, d, owns_draft);
+        draft_owned = false;
+    };
     errdefer if (h.draft) |d| d.deinit();
     if (sn_w) |mw| {
         h.sn_mtp = try q.sn_mtp.Mtp.initFromWeights(gpa, model, mw, slots, capacity + window);
