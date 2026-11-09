@@ -636,6 +636,11 @@ fn enableCache(h: *Host, gib: ?f64, over: bool, a: Allocator, why: *[]const u8) 
 /// Weights, the ready slots' state and the drafter join one residency set the idle keepalive uses.
 const holdResident = q.residency.hold;
 
+/// Rank 1's admission gate: always false, so every generation request refuses before it reaches the lanes.
+fn unhealthyFollower(_: *anyopaque) bool {
+    return false;
+}
+
 pub fn close(ptr: *anyopaque) void {
     const h = Host.of(ptr);
     h.host.stop();
@@ -686,4 +691,6 @@ test {
         _ = @import("qwen27_served_cache_test.zig");
     }
 }
+test "qwen27 reply cache: warm work preserves both client histories within rounded budgets" {
+    try @import("qwen27_reply_cache_test.zig").exercise(keepEnd, slot_state.opening);
 }
