@@ -612,7 +612,8 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
         if (h.follower) h.host.health = .{ .ctx = h, .read = unhealthyFollower };
         try h.workers.startFollower(p, h.back, a, why);
     }
-    if (h.draft != null and !h.follower) try h.back.measure(io);
+    // Both ranks time their lane costs: the rounds are local and symmetric, leaving both drafters level.
+    if (h.draft != null) try h.back.measure(io);
     tf.startup_receipt.span(.model_ready).end();
     std.log.info("{f}", .{StartupLine{ .streams = slots, .context = capacity, .draft_slots = if (h.draft != null) h.back.draft_slots else if (h.sn_mtp != null) slots else 0, .drafter = if (h.draft) |d| (if (d.model.dflash()) |m| m.graph.config.kind() else d.label()) else "DFlash2", .images = o.images != null }});
     if (o.glp) |g| if (model.steer != null) steer_served.report(g);
