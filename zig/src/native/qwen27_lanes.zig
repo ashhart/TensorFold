@@ -355,7 +355,7 @@ pub const Metal = struct {
             for (paths) |path| if (path.len != 1) return error.NothingToKeep;
             return;
         }
-        if (b.pair_tree) if (b.link) |l| try l.commit(b.round.?.slots[0], paths[0]);
+        if (b.pair_tree) if (b.link) |l| if (l.pair.rank == 0) try l.commit(b.round.?.slots[0], paths[0]); // a follower's local keep rides no command
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         if (b.count == 1 and b.windows[0] == 0) {
