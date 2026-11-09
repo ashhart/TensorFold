@@ -17,6 +17,7 @@ pub const lanes_backend = lb;
 const startup = @import("qwen27_startup.zig");
 const reserve = @import("qwen27_reserve.zig");
 const StartupLine = startup.StartupLine;
+pub const remote = @import("qwen27_remote.zig"); // #1594 step 2b: prompt prefixes the GB10 prefills
 const disk = @import("qwen27_disk.zig");
 const images = @import("qwen27_images.zig");
 const reply = @import("qwen27_reply.zig");
@@ -54,6 +55,8 @@ pub const Options = struct {
     dir: []const u8 = "", // checkpoint directory for living-weights.safetensors
     myelin: @import("qwen27_myelin.zig").Config = .{},
     target_dir: ?[]const u8 = null, // the target's files: a DSpine drafter reads its LM head again from them
+    remote: api.LaneHost.Remote.Flags = .{}, // --prefill-from and --mcdma-link: the GB10 prefills long prompts (#1594 step 2b)
+    remote_id: []const u8 = "", // the checkpoint's name both ends give the hand-off (lane_remote.checkpointId)
 };
 
 pub const Host = struct {
@@ -80,15 +83,14 @@ pub const Host = struct {
     spares: q.snapshot.Spares = .{}, // dropped kept states' buffers, for the next saves
     folded_mem: ?*mem_ctrl.Holder = null, // Folded Memory Weights v3 controller
     myelin: ?*@import("qwen27_myelin.zig").Bridge = null, // --myelin: live self-evolving Metal 4 runtime
+    link: ?*remote.Link = null, // --prefill-from's link to the GB10
 
     pub fn engine(h: *Host) api.Engine {
         return h.host.engine();
     }
-
     fn of(ptr: *anyopaque) *Host {
         return @ptrCast(@alignCast(ptr));
     }
-
     fn lone(ptr: *anyopaque, s: *lanes.Stream, hooks: api.LoneHooks) anyerror!bool {
         return of(ptr).back.lone(s, hooks);
     }
@@ -109,7 +111,7 @@ pub const Host = struct {
     /// A finished reply's state stands where a prompt pass of prompt and reply would: keep it for the next turn.
     fn keepReply(ptr: *anyopaque, s: *lanes.Stream, slot: u32) void {
         const h = of(ptr);
-        if (h.cache) |*store| reply.keepEnd(store, h.gpa, s, h.runner.offsets[slot]);
+        if (h.cache) |*store| reply.keepEnd(store, h.host.keep_remote, h.gpa, s, h.runner.offsets[slot]);
     }
 
     /// A fallback never displaces a kept state or spends the room promised to this pass's later marks.
@@ -365,6 +367,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     h.sn_mtp = null;
     h.wrap = null;
     h.cache = null;
+    h.link = null; // gpa.create leaves fields undefined: a default never applies here
     h.resident = null;
     h.disk_stage = null;
     h.vision = o.images; // closed with the host; a failed attach leaves it to the caller
@@ -464,6 +467,8 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     }
     errdefer if (h.folded_mem) |fm| fm.deinit();
     if (model.idle_release) |owner| @import("qwen27_idle.zig").attach(h, owner);
+    try remote.attach(h, io, a, o.remote, o.remote_id, .{ .ctx = h.back, .at = slot_state.resumeAt }, why); // --prefill-from
+    errdefer if (h.link) |l| l.stop(h.gpa);
     if (h.trace) |*t| t.enabled = true; // serving rounds count from here: measure() timed whole, unsplit buffers
     if (o.myelin.on) h.myelin = try @import("qwen27_myelin.zig").Bridge.attach(gpa, io, h, o.myelin);
     errdefer if (h.myelin) |m| m.deinit(h.model.kernels.residency);
@@ -524,6 +529,7 @@ pub fn close(ptr: *anyopaque) void {
     h.host.stop();
     if (h.folded_mem) |fm| fm.deinit();
     if (h.myelin) |m| m.deinit(h.model.kernels.residency);
+    if (h.link) |l| l.stop(h.gpa);
     const rows = if (h.cache) |*store| store.disk else null;
     if (h.cache) |*store| store.deinit(); // its states leave the set as they go
     h.spares.deinit();
