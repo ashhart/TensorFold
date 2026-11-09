@@ -1,4 +1,4 @@
-//! Qwen3.8-27B on the lane host: DFlash2 drafts up to TF_Q27_DRAFT_SLOTS admitted streams, when loaded.
+//! Qwen3.8-27B on the lane host: DFlash2 drafts up to TF_Q27_DRAFT_SLOTS admitted streams (DSpine one), when loaded.
 const std = @import("std");
 const platform = @import("sys");
 const builtin = @import("builtin");
@@ -54,6 +54,7 @@ pub const Options = struct {
     slide: bool = false, // --slide: Folded Memory Weights v3 live learning
     dir: []const u8 = "", // checkpoint directory for living-weights.safetensors
     myelin: @import("qwen27_myelin.zig").Config = .{},
+    target_dir: ?[]const u8 = null, // the target's files: a DSpine drafter reads its LM head again from them
 };
 
 pub const Host = struct {
@@ -249,7 +250,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    if (o.drafter) |d| _ = q.dflash.admit.admit(gpa, io, dir, d) catch |err| {
+    if (o.drafter) |d| q.drafter.admit(gpa, io, dir, d) catch |err| {
         why.* = try @import("qwen27_mtp_flags.zig").drafterRefusal(a, dir, d, err);
         return err;
     };
@@ -274,13 +275,20 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     with.dir = dir;
     if (o.vision) |v| with.images = try images.open(gpa, io, model, dir, v, a, why);
     errdefer if (with.images) |v| v.deinit();
+    with.target_dir = dir;
     const h = try attach(gpa, io, model, null, with, a, why);
     h.owns_model = true;
     return h;
 }
 
+/// Why --drafter is refused before the target or the drafter loads.
+fn drafterRefusal(a: Allocator, dir: []const u8, drafter: []const u8, err: anyerror) ![]const u8 {
+    if (err == error.DraftForAnotherTarget) return std.fmt.allocPrint(a, "--drafter {s} drafts for another target: its width, vocabulary or tapped layers do not fit {s} (DraftForAnotherTarget)", .{ drafter, dir });
+    return std.fmt.allocPrint(a, "--drafter {s} is not a drafter the native Qwen engine serves for {s} ({s}): it takes z-lab/Qwen3.8-27B-DFlash2 or tencent/Qwen3.8-27B-DSpine-b16 as released, for Qwen3.8-27B", .{ drafter, dir, @errorName(err) });
+}
+
 /// A loaded model served as `open` serves one, `drafter` bound in place of `o.drafter`; both stay the caller's.
-pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q.dflash.runtime_model.Model, o: Options, a: Allocator, why: *[]const u8) !*Host {
+pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.drafter.Any, o: Options, a: Allocator, why: *[]const u8) !*Host {
     const setup = tf.startup_receipt.span(.runtime_setup);
     defer setup.end();
     try @import("qwen27_prompt_floor.zig").environment(a, platform.environment.rawText("TF_PROMPT_ROWS"), why);
@@ -312,10 +320,12 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q
     const gpa = if (profiling) h.counted.allocator() else parent;
     var draft_model = drafter;
     const owns_draft = drafter == null and o.drafter != null;
-    if (owns_draft) draft_model = q.dflash.runtime_model.Model.loadSpan(gpa, io, model, o.drafter.?, if (o.drafter_bits == 4) .prepared_q4_reference else .bf16_reference, capacity + window) catch |err| {
+    const before_draft = model.device.allocated();
+    if (owns_draft) draft_model = q.drafter.Any.loadSpan(gpa, io, model, o.drafter.?, o.drafter_bits, o.target_dir orelse return error.DrafterLoad, capacity + window) catch |err| {
         why.* = try std.fmt.allocPrint(a, "the native Qwen3.8-27B drafter cannot load {s} ({s})", .{ o.drafter.?, @errorName(err) });
         return error.DrafterLoad;
     };
+    if (owns_draft) std.log.info("qwen27: {s} drafter loaded, {d} MiB on the device", .{ draft_model.?.label(), (model.device.allocated() -| before_draft) >> 20 });
     var draft_owned = owns_draft;
     errdefer if (draft_owned) draft_model.?.deinit();
     var sn_w = if (o.drafts and drafter == null and o.drafter == null and (o.mtp_drafts orelse 0) == 0) blk: {
@@ -332,10 +342,10 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q
     // the MTP head's keys and values: one more attention layer a slot, beside the drafter's ring when there is one
     const head_kv: usize = if (mtp_on) @as(usize, capacity + window) * model.config.kvDim() * 2 * 2 else 0;
     const sn_ring: usize = if (sn_on) q.sn_mtp.Mtp.kvSlotBytes(model.config, capacity + window) else 0; // in a ring's place
-    var fit_prompt = reserve.fit(model.config, capacity, window, o.streams, shared, head_kv + if (draft_model) |d| @as(usize, d.ring().window) * d.ring().stride else sn_ring, if (draft_model) |d| d.graph.config.tap_count else if (sn_on) 1 else q.taps.layers.len, model.frame.capacity, room(model));
+    var fit_prompt = reserve.fit(model.config, capacity, window, o.streams, shared, head_kv + if (draft_model) |d| @as(usize, d.ring().window) * d.ring().stride else sn_ring, if (draft_model) |d| d.tapIds().len else if (sn_on) 1 else q.taps.layers.len, model.frame.capacity, room(model));
     fit_prompt.stack_rows = model.kernels.stack_rows;
     fit_prompt.five_bytes = model.device.tensorUnits() and try platform.environment.read(bool, "TF_Q27_FIVE_BYTES", false);
-    if (draft_model) |d| fit_prompt.tap_row = memory.tapRowBytes(model.config.hidden, d.graph.config.tap_count, d.graph.config.variant == .v1);
+    if (draft_model) |d| if (d.dflash()) |m| fit_prompt.tap_row = memory.tapRowBytes(model.config.hidden, m.graph.config.tap_count, m.graph.config.variant == .v1);
     const rows = try reserve.rows(fit_prompt, model.device.generation(), window);
     const slots = fit_prompt.streams(rows, o.streams_fixed) catch |err| {
         const dev = model.device;
@@ -420,7 +430,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q
     h.core = lanes.Engine.init(gpa, &h.cfg, if (h.wrap) |*w| w.backend() else h.back.backend(), h.clock.clock());
     errdefer h.core.deinit();
     const offer: ?api.Vision = if (o.images) |v| .{ .ctx = h, .prepare = Host.prepareImage, .image_token = v.c.image_token, .markers = &v.markers, .image_tokens = v.capacity, .max_images = v.max_images, .image_share = if (o.vision) |x| x.image_share else .request, .explain = tf.qwen_vl.geometry.problem } else null;
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "qwen27", .draft_kv = @import("qwen27_draft.zig").draftKv(draft_model, mtp_on, head_kv), .draft_sources = .{ .drafter = if (h.draft) |d| .{ .kind = d.model.graph.config.kind(), .name = o.drafter_name orelse o.drafter orelse "" } else if (mtp_on) .{ .kind = "MTP", .name = q.gpu_weights.mtp_file } else null }, .structures = @import("qwen27_masks.zig").supported, .penalties = true, .logprobs = h.back.runner.reduce == null, .lanes = slots, .context_window = capacity, .prefill_step = @intCast(h.back.chunk), .decode_share = o.decode_share, .vision = offer });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "qwen27", .draft_kv = @import("qwen27_draft.zig").draftKv(draft_model, mtp_on, head_kv), .draft_sources = .{ .drafter = if (h.draft) |d| .{ .kind = if (d.model.dflash()) |m| m.graph.config.kind() else d.label(), .name = o.drafter_name orelse o.drafter orelse "" } else if (mtp_on) .{ .kind = "MTP", .name = q.gpu_weights.mtp_file } else null }, .structures = @import("qwen27_masks.zig").supported, .penalties = true, .lanes = slots, .context_window = capacity, .prefill_step = @intCast(h.back.chunk), .decode_share = o.decode_share, .vision = offer });
     h.host.memory = .{ .ctx = h, .read = readMemory };
     h.host.explain = .{ .text = words };
     h.host.decoded_rows = true; // a reply's rows prefill with the bits decoding gave them, with the cache on or off
@@ -464,7 +474,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q
     errdefer if (h.myelin) |m| m.deinit(h.model.kernels.residency);
     try h.host.start();
     tf.startup_receipt.span(.model_ready).end();
-    std.log.info("{f}", .{StartupLine{ .streams = slots, .context = capacity, .draft_slots = if (h.draft != null) h.back.draft_slots else if (h.sn_mtp != null) slots else 0, .drafter = if (h.draft) |d| d.model.graph.config.kind() else "DFlash2", .images = o.images != null }});
+    std.log.info("{f}", .{StartupLine{ .streams = slots, .context = capacity, .draft_slots = if (h.draft != null) h.back.draft_slots else if (h.sn_mtp != null) slots else 0, .drafter = if (h.draft) |d| (if (d.model.dflash()) |m| m.graph.config.kind() else d.label()) else "DFlash2", .images = o.images != null }});
     if (o.glp) |g| if (model.steer != null) steer_served.report(g);
     return h;
 }

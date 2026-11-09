@@ -147,6 +147,13 @@ pub fn mtpBuffers(m: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void
     fields.apply(&m.scratch, hook, joining);
 }
 
+const Any = @import("drafter.zig").Any;
+
+/// A host's drafter as DFlash2's model (null: DSpine), whether the host holds the drafter union or the model.
+fn dflashOf(model: anytype) @TypeOf(if (@TypeOf(model) == Any) model.dflash() else @as(?@TypeOf(model), model)) {
+    return if (@TypeOf(model) == Any) model.dflash() else model;
+}
+
 pub fn hold(h: anytype, io: std.Io) !void {
     var list: std.ArrayList(mtl.Buffer) = .empty;
     defer list.deinit(h.gpa);
@@ -172,11 +179,11 @@ pub fn hold(h: anytype, io: std.Io) !void {
     }
     for (h.back.contexts) |c| if (c) |x| try x.buffers(&list, h.gpa);
     if (h.disk_stage) |b| try list.append(h.gpa, b);
-    if (h.draft) |d| {
-        for (d.model.checkpoint.shards.items) |s| try list.append(h.gpa, s.buffer);
-        try list.append(h.gpa, d.model.pending);
-        try appendDraft(&d.model.backend, h.gpa, &list);
-    }
+    if (h.draft) |d| if (dflashOf(d.model)) |m| {
+        for (m.checkpoint.shards.items) |s| try list.append(h.gpa, s.buffer);
+        try list.append(h.gpa, m.pending);
+        try appendDraft(&m.backend, h.gpa, &list);
+    } else if (@TypeOf(d.model) == Any) try d.model.dspine.buffers(&list, h.gpa);
     if (@hasField(@TypeOf(h.*), "mtp")) if (h.mtp) |m| try appendMtp(m, h.gpa, &list);
     if (@hasField(@TypeOf(h.*), "sn_mtp")) if (h.sn_mtp) |m| try m.appendBuffers(h.gpa, &list);
     if (h.back.vision) |v| {
@@ -188,7 +195,7 @@ pub fn hold(h: anytype, io: std.Io) !void {
         h.model.kernels.setResident(r.follow());
         h.runner.setResident(r.follow());
         setBack(h.back, r.follow());
-        if (h.draft) |d| d.model.backend.setResident(r.follow());
+        if (h.draft) |d| if (dflashOf(d.model)) |m| m.backend.setResident(r.follow());
         if (@hasField(@TypeOf(h.*), "mtp")) if (h.mtp) |m| mtpBuffers(m, r.follow(), true);
         if (@hasField(@TypeOf(h.*), "sn_mtp")) if (h.sn_mtp) |m| m.setResident(r.follow());
     }
@@ -199,7 +206,7 @@ pub fn drop(h: anytype) void {
     h.model.kernels.setResident(null);
     h.runner.setResident(null);
     setBack(h.back, null);
-    if (h.draft) |d| d.model.backend.setResident(null);
+    if (h.draft) |d| if (dflashOf(d.model)) |m| m.backend.setResident(null);
     if (h.resident) |*r| if (@hasField(@TypeOf(h.*), "mtp")) if (h.mtp) |m| mtpBuffers(m, r.follow(), false);
     if (@hasField(@TypeOf(h.*), "sn_mtp")) if (h.sn_mtp) |m| m.setResident(null);
     if (h.resident) |*r| r.deinit();

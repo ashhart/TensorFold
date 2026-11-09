@@ -64,6 +64,7 @@ pub const tap_ring = @import("tap_ring.zig");
 /// Staged references: a round's stage rows copied to their planes (tf-qwen27-run --stages).
 pub const stage_planes = @import("stage_planes.zig");
 pub const sn_mtp = @import("sn_mtp.zig");
+pub const drafter = @import("drafter.zig");
 /// The 27B's Metal sources by name (the kernel contract compiles them as the engine does).
 pub const runtime_sources = @import("qwen_runtime_sources");
 pub const deltanet_source = @import("kernel_sources").core_deltanet;
@@ -75,6 +76,7 @@ test {
     _ = loop;
     _ = loop_affine;
     _ = dspine;
+    _ = drafter;
     _ = disk;
     _ = @import("core").gpu_profile;
     _ = @import("core").qwen35_stages;
