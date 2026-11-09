@@ -27,6 +27,7 @@ pub fn pick(h: *LaneHost) ?Pick {
     if (h.stale.load(.acquire)) return hold(h, .engine_unavailable);
     if (refusedAt(h)) |r| return .{ .refuse = r }; // past the window or a table: refused before any read ahead
     if (!h.stale.load(.acquire)) fetch.queue(h); // disk states read ahead for queued requests, a lane free or not
+    if (!h.stale.load(.acquire)) @import("lane_remote.zig").queue(h);
     if (h.queued.items.len == 0 or h.admitted.items.len >= @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes)) return hold(h, .engine_busy);
     prefix.release(h); // requests whose awaited cut is in (or will not come) go on first
     const now: i96 = if (h.priority_age_ns > 0) std.Io.Clock.awake.now(h.io).toNanoseconds() else 0;
@@ -76,6 +77,7 @@ fn passed(h: *LaneHost, job: *const Job) bool {
 fn passedFor(h: *LaneHost, job: *const Job) ?Wait {
     if (prefix.waiting(job)) return .prefix_cut;
     if (fetch.held(h, job)) return .state_read;
+    if (@import("lane_remote.zig").held(job)) return .state_read;
     return null;
 }
 
