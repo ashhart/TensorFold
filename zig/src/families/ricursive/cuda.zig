@@ -13,6 +13,7 @@ pub const dflash2_weights = @import("cuda_dflash2_weights.zig");
 pub const dflash2_select = @import("cuda_dflash2_select.zig");
 pub const dflash2 = @import("cuda_dflash2.zig");
 pub const dflash2_config = @import("cuda_dflash2_config.zig");
+pub const dflash2_shared = @import("cuda_dflash2_shared.zig");
 pub const tp2 = @import("tp2.zig");
 
 test {
@@ -25,6 +26,7 @@ test {
     _ = model;
     _ = backend;
     _ = native;
+    _ = dflash2_shared;
     _ = dflash2;
     _ = dflash2_config;
     _ = dflash2_weights;
