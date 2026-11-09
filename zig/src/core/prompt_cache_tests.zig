@@ -25,4 +25,5 @@ test {
     _ = @import("prompt_cache_miss_test.zig");
     _ = @import("prompt_cache_message_starts_test.zig");
     _ = @import("prompt_cache_why_test.zig");
+    _ = @import("prompt_cache_remote_test.zig");
 }
