@@ -124,7 +124,7 @@ pub const Metal = struct {
         errdefer gpu_ring.deinit();
         const b = try gpa.create(Metal);
         errdefer gpa.destroy(b);
-        b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .gpu_ring = gpu_ring, .ops = ops, .picks = picks, .kept = kept, .draft_slots = if (draft != null and draft.?.model.dflash() == null) 1 else try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try slots.adaptiveBlockEnv() }, .copy_rows = try platform.environment.read(u32, "TF_Q27_COPY_ROWS", 48) };
+        b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .gpu_ring = gpu_ring, .ops = ops, .picks = picks, .kept = kept, .draft_slots = try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try slots.adaptiveBlockEnv() }, .copy_rows = try platform.environment.read(u32, "TF_Q27_COPY_ROWS", 48) };
         b.pass_profile = platform.c.getenv("TF_Q27_PASS_PROFILE") != null;
         b.phase_trace = try @import("qwen27_phase_trace.zig").create(gpa, draft != null, runner.model.queue, runner.model.metal4);
         errdefer @import("qwen27_phase_trace.zig").destroy(gpa, b.phase_trace);
@@ -216,11 +216,12 @@ pub const Metal = struct {
         return x.ring();
     }
 
-    /// A slot past 0's drafter context: DFlash2's own (K/V caches when it drafts), else the taps ring alone.
+    /// A slot past 0's drafter context: its taps ring, and the drafter's K/V caches when it drafts.
     pub fn newContext(gpa: std.mem.Allocator, d: *Draft, drafting: bool, step: ?u32) !*Context {
-        if (d.model.dflash()) |m| return Context.initGrow(gpa, m, drafting, step);
-        const g = d.model.ring();
-        return Context.taps(gpa, d.runner.model.device, g.window, g.stride, null);
+        return switch (d.model) {
+            .dflash2 => |m| Context.initGrow(gpa, m, drafting, step),
+            .dspine => |m| m.newContext(gpa, drafting),
+        };
     }
     /// Whether `slot`'s stream drafts its own trees.
     pub fn draftsOwn(b: *const Metal, slot: u32) bool {
