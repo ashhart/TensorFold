@@ -328,6 +328,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const t = try @import("metal_zonos3.zig").limitsText(a, d.name);
         return .{ .decl = d, .function = fun, .here = t, .pre_m5 = t };
     }
+    if (std.mem.startsWith(u8, d.name, "metal qwen27 dspine ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.qwen27_dspine, .pre_m5 = sources.qwen27_dspine };
+    }
     if (std.mem.startsWith(u8, fun, "tf_ctl_")) {
         if (!assemble) return undefined;
         text = sources.core_contract_controls;
