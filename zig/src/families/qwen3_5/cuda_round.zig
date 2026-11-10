@@ -37,7 +37,7 @@ pub fn tableBytes(entries: usize) usize {
 pub fn stateEntries(e: anytype) usize {
     return @import("cuda_cache.zig").States.len(e.g);
 }
-/// Segment i's state table in the tables (qwen35.cuh forward_states): the stream's own, copied when it moved.
+/// Segment i's state table in the tables (qwen35.cuh forward_states): the stream's own, copied when it changed.
 pub fn forwardStates(e: anytype, i: usize, c: anytype) ![4]u64 {
     const States = @import("cuda_cache.zig").States;
     const t = try c.stateTable(e);
