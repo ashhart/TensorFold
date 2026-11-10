@@ -46,6 +46,7 @@ test {
     _ = @import("wait_reason.zig");
     _ = @import("lane_remote_test.zig");
     _ = @import("lane_remote_provenance_test.zig");
+    _ = @import("lane_remote_cut_test.zig");
 }
 
 test {
