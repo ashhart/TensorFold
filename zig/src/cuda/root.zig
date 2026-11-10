@@ -102,6 +102,7 @@ pub const tfq5 = @import("tfq5.zig");
 pub const tfq6 = @import("tfq6.zig");
 pub const tfq6_format = @import("tfq3_format.zig").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format.zig").tfq6_moe_layout;
+pub const exl3_pool = @import("exl3_pool.zig");
 
 pub const arena = @import("arena.zig");
 pub const pack = @import("pack.zig");
@@ -173,6 +174,7 @@ test {
     _ = tfq4;
     _ = tfq5;
     _ = tfq6;
+    _ = exl3_pool;
     _ = @import("modelopt.zig");
     _ = @import("ck.zig");
     _ = @import("tp_watch.zig");
