@@ -107,6 +107,7 @@ pub const Kernels = struct {
             .xsum => "custom_kernel_q27_xsum_bfloat16_t_int32_t_float",
             .norm => "custom_kernel_q27_norm_xs_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_t_bfloat16_t_bfloat16_t_float",
             .input_norm => "custom_kernel_q27_norm_input_bfloat16_t_bfloat16_t_floatc_int32_t_bfloat16_t_float",
+            .norm_steer => "custom_kernel_q27_norm_steer_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_t_bfloat16_t_bfloat16_t_float_float_float",
             .mlp => "custom_kernel_q27_mlp_xs_bfloat16_t_bfloat16_t_int32_t_bfloat16_t_float",
             .mlp_rows => "q27_mlp_rows",
             .ane_input => "q27_ane_input",
@@ -491,6 +492,22 @@ pub const Kernels = struct {
             break :blk exact;
         };
         return if (ok) c else null;
+    }
+
+    /// The norm with a direction inside it: alpha times the direction is added before the normalisation reads the row.
+    pub fn normSteer(k: *Kernels, input_encoder: mtl.ComputeEncoder, h: Ref, residual: Ref, weight: Ref, eps: Ref, dims: Ref, combined: Ref, out: Ref, xs: Ref, dir: mtl.Buffer, alpha: f32, width: u32, rows: u32) !void {
+        var span = profile.begin(k.profiler, input_encoder, .norm);
+        errdefer span.cancel();
+        const e = span.encoder;
+
+        e.setPipeline(try k.get(.{ .kind = .norm_steer, .k = width }));
+        bind(e, .{ h, residual, weight, eps, dims, combined, out, xs });
+        e.setBuffer(dir, 0, 8);
+        e.setValue(alpha, 9);
+        e.dispatchGroups(mtl.Size.of(1, padded(rows), 1), mtl.Size.of(width / 16, 1, 1));
+        // The steered output has no tf_sq_fits words: the last plain norm's must not outlive it.
+        k.fits = null;
+        try span.end();
     }
 
     /// Prompt rows [base, base + 128) into the Neural Engine's fp16 input planes [hidden][128].
