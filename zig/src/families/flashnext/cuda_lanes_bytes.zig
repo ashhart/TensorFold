@@ -7,7 +7,7 @@ const config = @import("cuda_config.zig");
 const exl3_memory = @import("exl3/pack/cuda_exl3_memory.zig");
 
 /// Device bytes of the checkpoint: the n-gram tables stay mapped, the MTP head counts; 0 if unread.
-pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) u64 {
+pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
     if (@import("cuda_tfq3.zig").isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").deviceWeightBytes(gpa, io, dir, true) catch 0;
     if (exl3_memory.isExl3(gpa, io, dir)) return exl3_memory.weightBytes(gpa, io, dir);
     const main = weights.deviceBytes(gpa, io, dir) catch return 0;
