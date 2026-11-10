@@ -518,3 +518,7 @@ test "a failed restore's host copy stays through a drop until a wait, the restor
         try std.testing.expectEqual(before, cuda.copy_source.retained());
     }
 }
+
+test {
+    _ = @import("cuda_reuse_paged_test.zig");
+}
