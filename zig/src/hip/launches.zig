@@ -13,6 +13,7 @@ const nvfp4 = @import("launches/nvfp4.zig");
 const fp8 = @import("launches/fp8.zig");
 pub const dense = @import("launches/dense.zig");
 pub const item = @import("launches/matrix_item.zig");
+pub const matrix_rows = @import("launches/matrix_rows.zig");
 
 const util = @import("launches/util.zig");
 
