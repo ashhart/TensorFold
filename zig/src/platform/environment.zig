@@ -93,6 +93,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_CUDA_CARVEOUT_KEY", .scope = .cuda, .kind = .path, .forms = "the daemon protocol key without control characters; empty for kindlingai_1" },
     .{ .name = "TF_CUDA_CARVEOUT_KEY_FILE", .scope = .cuda, .kind = .path, .forms = "a path without control characters to a file whose first line is the daemon's key; empty for none" },
     .{ .name = "TF_CUDA_CARVEOUT_MIB", .scope = .cuda, .kind = .mib, .forms = "a positive whole MiB count fitting a native byte size, or empty for 1792 MiB" },
+    .{ .name = "TF_FLASHNEXT_EXL3_MTP_RESIDENT", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 keeps the EXL3 MTP experts on device)" },
     .{ .name = "TF_DRM_CARD", .scope = .cuda, .kind = .path, .forms = "a device path without control characters to a DRM card; empty for /dev/dri/card0" },
     .{ .name = "TF_MTP_DRAFTS", .scope = .cuda, .also = .metal, .kind = .u32, .forms = "a whole number from 0 to 4294967295 (clamped to the drafter's window)" },
     .{ .name = "TF_DSPINE_WINDOW", .scope = .cuda, .kind = .size, .min = 16, .max = 8192, .forms = "a whole row count from 16 to 8192, at most the DSpine drafter's own sliding_window" },
