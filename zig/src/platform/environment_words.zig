@@ -52,3 +52,22 @@ pub fn pairCount(r: Rule, text: []const u8) Error!u64 {
     }
     return if (n > r.max) error.InvalidEnvironment else n;
 }
+
+/// A list's entry count: `host:port` (port 1 to 65535) or `first:end` layers, at most 64 entries.
+pub fn listed(kind: anytype, text: []const u8) Error!u64 {
+    for (text) |c| if (c < 0x20 or c > 0x7e) return error.InvalidEnvironment;
+    var n: u64 = 0;
+    var it = std.mem.splitScalar(u8, text, ',');
+    while (it.next()) |entry| : (n += 1) {
+        const colon = std.mem.lastIndexOfScalar(u8, entry, ':') orelse return error.InvalidEnvironment;
+        if (n == 64 or colon == 0) return error.InvalidEnvironment;
+        if (kind == .peers) {
+            const port = std.fmt.parseInt(u16, entry[colon + 1 ..], 10) catch return error.InvalidEnvironment;
+            if (port == 0 or entry[colon + 1] == '+') return error.InvalidEnvironment;
+        } else for ([_][]const u8{ entry[0..colon], entry[colon + 1 ..] }) |v| {
+            if (v.len == 0 or v[0] < '0' or v[0] > '9') return error.InvalidEnvironment;
+            _ = std.fmt.parseInt(u32, v, 10) catch return error.InvalidEnvironment;
+        }
+    }
+    return n;
+}

@@ -18,6 +18,7 @@ pub const Flags = struct {
     chat: bool = false,
     hub: bool = false,
     model_switch: bool = false,
+    stage: bool = false,
     device: ?u32 = null,
     segments: ?u32 = null,
     carveout: bool = false,
@@ -42,6 +43,7 @@ pub const Flags = struct {
             .chat => f.chat,
             .hub => f.hub,
             .model_switch => f.model_switch,
+            .stage => f.stage,
         };
     }
 
