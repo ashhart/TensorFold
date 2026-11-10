@@ -59,6 +59,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (@import("cuda_round_graph.zig").NS(S).enabled() and try @import("cuda_dense_split.zig").NS(S).appliesDir(gpa, io, dir, o.tp)) return error.DecodeGraphWithDenseSplit;
             if (o.slide and (mode != .affine or o.tp != 1)) return error.UnsupportedLearningFormat;
             if (o.slide and captured != null) return error.TrainingOnCapturedGlue;
+            const state_pages = try @import("cuda_kv_lanes.zig").NS(S).statePages();
+            if (state_pages and page_tokens == 0) return error.FlashNextStatePagesNeedKvPages;
             // pending DeltaNet rows run on one GPU only: TF_FLASHNEXT_KEEP_LATE=1 with tensor parallel is refused
             const Draft = @import("cuda_mtp_draft.zig").NS(S).Draft;
             // Each extra loop slot keeps a log unless TF_FLASHNEXT_LOOP_LATE=0 selects partial keep.
@@ -177,7 +179,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = own.engine.chunk } else null;
                 const head_bytes = if (own.head) |h| mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads) else 0;
                 const kvl = @import("cuda_kv_lanes.zig").NS(S);
-                const l = kvl.layout(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes);
+                const extra = stream_bytes - own_seq_bytes - head_bytes;
+                const l = if (state_pages) try kvl.layoutPieces(o.context, page_tokens, own.kv.head, extra) else kvl.layout(o.context, page_tokens, own.kv.head, extra);
                 // TF_KV_SHARE: each lane's states its own, none in the pool
                 own.kv.layout = if (share) kvl.ownStates(l) else l;
                 own.kv.share = share;
