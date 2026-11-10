@@ -93,6 +93,7 @@ pub const seqBytesPaged = sizes.seqBytesPaged;
 pub const pooledBytes = sizes.pooledBytes;
 const Heads = @import("cuda_heads.zig").Heads;
 const round_graph = @import("cuda_round_graph.zig");
+const cache_telemetry = @import("cuda_prompt_telemetry.zig");
 const pages = @import("cuda_pages.zig");
 /// One loaded checkpoint: the embedding table, every layer, the mixer and head, and the batched pass's scratch.
 pub const Engine = struct {
@@ -115,6 +116,7 @@ pub const Engine = struct {
     batch_s: ?batch.Scratch = null,
     /// A trainer's pass rows (0: none): the scratch's hc_part holds hc_sk slices of each for its kept read-outs.
     keep_rows: usize = 0,
+    scratch_format: @import("cuda_batch_state.zig").ScratchFormat = .classic,
     /// Block scores for the sparse rows of an attention block, grown to the longest sequence's need.
     scores: ?cuda.DeviceBuffer = null,
     /// Rows a batched chunk takes at most: TF_FLASHNEXT_CHUNK_SOLO if set, else TF_FLASHNEXT_CHUNK (cuda_chunk.zig).
@@ -127,12 +129,16 @@ pub const Engine = struct {
     graphs: @import("cuda_window_graph.zig").Graphs = .{}, // drafted windows, draft-head pieces, rollbacks on one GPU
     image_factory: ?*@import("cuda_images.zig").Vision = null,
     collective: ?*@import("cuda_collective.zig").Collective = null,
+    telemetry: cache_telemetry.State = .{},
     /// Each layer's Living Weights pocket, from a taught folder's shards or the learner: every pass adds it.
     pockets: pocket.Pockets = .{},
     /// During a round of taught and untaught streams: its rows' pocket scales (0 on an untaught row); 0: none.
     taught_rows: u64 = 0,
     /// The routing and shared widths config.json selects (cuda_widths.zig); the scratch is sized and laid out by them.
     widths: @import("cuda_widths.zig").Widths = @import("cuda_widths.zig").default,
+
+    const measured = cache_telemetry.Operations(Engine, Seq, batch.Hooks, .{ .forward = forwardUnmeasured, .round = roundUnmeasured });
+
     pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8) !*Engine {
         return initRank(gpa, io, driver, stream, model_dir, 1, 0);
     }
@@ -152,8 +158,10 @@ pub const Engine = struct {
         e.driver = driver;
         e.stream = stream;
         e.n_layers = 0;
+        e.scratch_format = .classic;
         e.collective = null;
         e.image_factory = null;
+        e.telemetry = cache_telemetry.State.fromEnv(rank, world);
         e.round_graph = .{};
         e.graphs = .{};
         errdefer for (e.layers[0..e.n_layers]) |*l| l.free(gpa);
@@ -165,7 +173,7 @@ pub const Engine = struct {
         try e.store.detectNorms();
         const weight = try e.store.tensor(embed.weight_name);
         if (weight.dtype == .bf16) {
-            e.table = try embed.Table.uploadDense(driver, weight);
+            e.table = try embed.Table.uploadDenseIn(driver, weight, @import("exl3/pack/cuda_exl3_load.zig").has(&e.store, "language_model.lm_head"));
         } else if (weight.dtype == .u32 and weight.rank == 2 and weight.dim(1) == dims / 4) {
             e.table = try @import("cuda_tfq3.zig").uploadEmbedMlx8(gpa, driver, &e.store);
         } else {
@@ -177,8 +185,9 @@ pub const Engine = struct {
         e.eos = try ple.eosOf(gpa, io, e.model_dir);
         e.mixer = try loadHc(gpa, driver, &e.store, "language_model.model.hyper_connection_mixer", false);
         errdefer e.mixer.free();
-        const head_tensor = try e.store.tensor("language_model.lm_head.weight");
-        if (head_tensor.dtype == .bf16) {
+        const exl3_head = try @import("exl3/pack/cuda_exl3_load.zig").head(gpa, driver, &e.store, world, rank);
+        const head_tensor = if (exl3_head == null) try e.store.tensor("language_model.lm_head.weight") else undefined;
+        if (exl3_head) |q| e.head_q = q else if (head_tensor.dtype == .bf16) {
             if (!head_tensor.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
             e.head_q = try @import("cuda_projection.zig").dense(gpa, driver, if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor);
         } else if (head_tensor.dtype == .u32 and head_tensor.rank == 2 and head_tensor.dim(1) == dims / 4) {
@@ -357,10 +366,7 @@ pub const Engine = struct {
         return e.forward(Tri, tri, seq, ids, .{});
     }
 
-    pub fn complete(e: *Engine) !void {
-        if (e.collective) |c| return c.finish(e.stream.*);
-        try e.stream.synchronize();
-    }
+    pub const complete = measured.complete;
 
     /// Block scores for a `cap`-token sequence's chunks of up to `rows` rows, reallocated only to grow.
     pub fn reserveScores(e: *Engine, cap: usize, rows: usize) !u64 {
@@ -386,6 +392,7 @@ pub const Engine = struct {
     pub fn reserve(e: *Engine, rows: usize) !*batch.Scratch {
         var cap = rows;
         if (e.batch_s) |*bs| {
+            if (bs.format != e.scratch_format) return error.ScratchFormatChanged;
             if (@import("cuda_scratch_sizes.zig").fits(bs.cap, bs.hc_part_bytes, rows, e.keep_rows)) return bs;
             cap = @max(rows, bs.cap); // a trainer's kept rows grow hc_part, never the rows
             try e.complete();
@@ -394,16 +401,21 @@ pub const Engine = struct {
             bs.free(e.gpa);
             e.batch_s = null;
         }
-        // head_local: the draft head's lanes on one GPU, a pass's rows split; native_part only where the lane reduces
-        const parts = @import("cuda_batch_state.zig");
-        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows };
-        e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
+        e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, e.scratchSizes(cap));
         return &e.batch_s.?;
     }
 
+    /// The scratch's sizes for `rows`: the format, head_local's rows and whether the lane reduces through native_part.
+    pub fn scratchSizes(e: *const Engine, rows: usize) @import("cuda_batch_state.zig").Sizes {
+        const one = @import("cuda_batch_state.zig").head_rows_one;
+        return .{ .format = e.scratch_format, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .head_rows = if (e.collective != null) @max(rows, one) else one, .lane_reduce = !e.batch_k.native_lane.clusters };
+    }
+
     /// The batched pass over `ids` from `seq.fed` in chunks of at most `chunk` rows; a window's hooks take one chunk.
-    pub fn forward(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
-        if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
+    pub const forward = measured.forward;
+
+    fn forwardUnmeasured(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
+        if (ids.len == 0 or seq.fed > seq.cap or ids.len > seq.cap - seq.fed) return error.UnexpectedTensor;
         if ((hooks.keep != null or hooks.logits == .all) and ids.len > e.chunk) return error.UnexpectedTensor;
         const s = try e.reserve(@min(ids.len, e.chunk));
         const scores = try e.reserveScores(seq.cap, s.cap);
@@ -439,7 +451,9 @@ pub const Engine = struct {
     pub const windows = @import("cuda_prompt_windows.zig").windows;
 
     /// One decode round: each of `seqs` takes its token of `ids` in one batched pass; scores as if alone.
-    pub fn round(e: *Engine, comptime Tri: type, tri: Tri, seqs: []const *Seq, ids: []const u32, out: u64) !void {
+    pub const round = measured.round;
+
+    fn roundUnmeasured(e: *Engine, comptime Tri: type, tri: Tri, seqs: []const *Seq, ids: []const u32, out: u64) !void {
         if (seqs.len == 0 or seqs.len != ids.len) return error.UnexpectedTensor;
         var cap: usize = 0;
         for (seqs) |q| {
@@ -526,23 +540,7 @@ pub const Seq = struct {
     }
 
     pub fn deinit(s: *Seq, gpa: std.mem.Allocator) void {
-        if (s.stream) |stream| cuda.completion.drain(stream.d, stream, "Flash Next sequence work did not drain before release");
-        if (s.media) |*m| m.deinit();
-        freeBufs(s.conv);
-        freeBufs(s.state);
-        freeBufs(s.kc);
-        freeBufs(s.vc);
-        freeBufs(s.ikc);
-        freeBufs(s.pooled);
-        gpa.free(s.conv);
-        gpa.free(s.state);
-        gpa.free(s.kc);
-        gpa.free(s.vc);
-        gpa.free(s.ikc);
-        gpa.free(s.pooled);
-        if (s.paged) |*p| p.deinit(gpa);
-        if (s.tail.ptr != 0) s.tail.free();
-        gpa.free(s.logits);
+        @import("cuda_prompt_lifecycle.zig").deinit(s, gpa);
     }
 };
 
@@ -550,41 +548,21 @@ fn freeBufs(bs: []cuda.DeviceBuffer) void {
     for (bs) |*b| b.free();
 }
 
+fn freeOwned(gpa: std.mem.Allocator, bs: []cuda.DeviceBuffer) void {
+    freeBufs(bs);
+    gpa.free(bs);
+}
+
 test {
     _ = @import("cuda_prompt_index_test.zig");
 }
 
+test "linear layers skip every fourth index and attention starts at 3" {
+    try @import("cuda_prompt_test.zig").layerIndices();
+}
+
 test "a failed fill frees the buffer it was filling and every one before it" {
-    const Fake = struct {
-        live: *usize,
-        pub fn free(b: *@This()) void {
-            b.live.* -= 1;
-        }
-    };
-    const Src = struct {
-        live: *usize,
-        fills: *usize,
-        fail_at: usize,
-        fn make(s: @This()) !Fake {
-            s.live.* += 1;
-            return .{ .live = s.live };
-        }
-        fn fill(s: @This(), _: *Fake) !void {
-            s.fills.* += 1;
-            if (s.fills.* == s.fail_at) return error.FillFailed;
-        }
-    };
-    for ([_]usize{ 1, 2, 4 }) |fail_at| {
-        var live: usize = 0;
-        var fills: usize = 0;
-        try std.testing.expectError(error.FillFailed, made(Fake, std.testing.allocator, 4, Src{ .live = &live, .fills = &fills, .fail_at = fail_at }));
-        try std.testing.expectEqual(@as(usize, 0), live);
-    }
-    var live: usize = 0;
-    var fills: usize = 0;
-    const all = try made(Fake, std.testing.allocator, 3, Src{ .live = &live, .fills = &fills, .fail_at = 0 });
-    defer std.testing.allocator.free(all);
-    try std.testing.expectEqual(@as(usize, 3), live);
+    try @import("cuda_prompt_test.zig").failedFill(made);
 }
 
 pub const parseChunk = chunks.parseChunk;

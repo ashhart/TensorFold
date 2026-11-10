@@ -10,8 +10,16 @@ const att_rows = @import("cuda_batch_state.zig").att_rows;
 /// head_local's rows on one GPU: the draft head's lanes (<= 16) times its ids; a split head needs a pass's rows.
 pub const head_rows_one: usize = 32;
 
+/// part's rows for `format`: an EXL3 lane zero-fills every slice it is asked for, so it keeps out_sk whole slices.
+pub fn partRowsFor(format: ScratchFormat, cap: usize) usize {
+    return if (format == .exl3) out_sk * cap else partRows(cap);
+}
+
+/// EXL3 omits classic expert planning/shared-expert work and classic rank/head staging handled by its own kernels.
+pub const ScratchFormat = enum { classic, exl3 };
+
 /// head_local's rows, the lane's K-slice reduce, expert slots, the widest shared expert, a training pass's rows.
-pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, keep_rows: usize = 0 };
+pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, keep_rows: usize = 0, format: ScratchFormat = .classic };
 
 /// hc_part's rows of (low + 4) floats: hc_sk slices below 64 rows, <= 8 below 256, one beyond; hc_sk of each kept row.
 pub fn hcPartRows(cap: usize, keep_rows: usize) usize {
