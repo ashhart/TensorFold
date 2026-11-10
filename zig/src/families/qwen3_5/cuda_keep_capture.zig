@@ -12,7 +12,7 @@ pub const Capture = struct {
     /// The driver copies the new by-value arguments into each captured template before update.
     pub fn run(c: *Capture, e: anytype, sg: anytype, p: anytype) !void {
         try cuda.graph.beginCapture(e.stream, .thread_local);
-        launches(e, sg, p, true) catch |err| {
+        launches(e, sg, p, true, false) catch |err| {
             var broken = cuda.graph.endCapture(e.stream) catch return err;
             broken.deinit();
             return err;
@@ -31,8 +31,9 @@ pub const Capture = struct {
     }
 };
 
-pub fn launches(e: anytype, sg: anytype, p: anytype, apply: bool) !void {
+/// `table`: a pool lane's keep, read through its state table (the _table copies; never captured).
+pub fn launches(e: anytype, sg: anytype, p: anytype, apply: bool, table: bool) !void {
     const g = e.g;
-    if (apply) try e.run(e.keeps.apply, .{ 1, @import("cuda_geometry.zig").dk / 4, g.v_heads * g.deltas() }, .{ 32, 4, 1 }, .{ e.geo, sg, p });
-    try e.run(e.keeps.conv, .{ g.deltas(), (g.convBytes() / 2 + 255) / 256, 1 }, .{ 256, 1, 1 }, .{ e.geo, sg, @as(c_int, @intCast(p.rows[@as(usize, @intCast(p.n)) - 1])) });
+    if (apply) try e.run(if (table) e.keeps.apply_table else e.keeps.apply, .{ 1, @import("cuda_geometry.zig").dk / 4, g.v_heads * g.deltas() }, .{ 32, 4, 1 }, .{ e.geo, sg, p });
+    try e.run(if (table) e.keeps.conv_table else e.keeps.conv, .{ g.deltas(), (g.convBytes() / 2 + 255) / 256, 1 }, .{ 256, 1, 1 }, .{ e.geo, sg, @as(c_int, @intCast(p.rows[@as(usize, @intCast(p.n)) - 1])) });
 }
