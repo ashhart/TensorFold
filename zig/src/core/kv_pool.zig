@@ -4,12 +4,12 @@ const Allocator = std.mem.Allocator;
 pub const groups = @import("kv_groups.zig");
 pub const retirement = @import("kv_pool_retire.zig");
 const owners = @import("kv_pool_classes.zig");
-
+pub const pieces = @import("kv_pieces.zig");
 test {
     _ = @import("kv_groups_test.zig");
     _ = @import("kv_pool_trim_cost_test.zig");
+    _ = pieces;
 }
-
 /// A family's stream memory: a fixed part at any length, paged caches a token, and a kept snapshot's slot.
 pub const Layout = struct {
     /// Bytes a stream holds whatever its length: recurrent states, window scratch, its page table.
@@ -22,49 +22,49 @@ pub const Layout = struct {
     snap_bytes: u64,
     /// Bytes a running stream takes from the pages beside its keys and values, as one run of whole pages (0: none).
     run_bytes: u64 = 0,
+    /// A running stream's state as pieces on any whole pages of its lease (kv_pieces), in place of a run.
+    pieces: ?groups.Pieces = null,
+    /// Of `fixed_bytes`, buffers wider than a page each stream holds outside the pool (the load report shows them).
+    outside: u64 = 0,
     /// Layers `token_bytes` spans, so a row is token_bytes / full_layers in each (0: not named, one row a token).
     full_layers: u32 = 0,
     /// A sliding window's rows outside the pool, by bytes a row a layer (null: none, or not named).
     window: ?groups.Group = null,
     /// Owner classes: ids c, c + W, c + 2W ... form class c, and a lease takes every id from one (1: today's pool).
     classes: u32 = 1,
-
     /// A layout whose full group is `full`, sized by its bytes a row over its layers.
     pub fn ofRows(full: groups.Group, page_tokens: u32, fixed_bytes: u64, snap_bytes: u64) Layout {
         return .{ .fixed_bytes = fixed_bytes, .token_bytes = full.bytes(), .page_tokens = page_tokens, .snap_bytes = snap_bytes, .full_layers = full.layers };
     }
-
     /// The pool's one group: every row of every paged layer.
     pub fn group(l: Layout) groups.Group {
         const n = @max(l.full_layers, 1);
         return .{ .kind = .full, .row = l.token_bytes / n, .layers = n };
     }
-
     /// The groups the load report shows: the pool's, the window outside it, the state run and a snapshot slot.
     pub fn shape(l: Layout) groups.Shape {
-        return .{ .full = l.group(), .named = l.full_layers > 0, .page_rows = l.page_tokens, .window = l.window, .run = l.run_bytes, .snap = l.snap_bytes };
+        return .{ .full = l.group(), .named = l.full_layers > 0, .page_rows = l.page_tokens, .window = l.window, .run = l.run_bytes, .pieces = l.pieces, .fixed = l.fixed_bytes, .outside = l.outside, .snap = l.snap_bytes };
     }
-
     pub fn pageBytes(l: Layout) u64 {
         return l.token_bytes * l.page_tokens;
     }
-
     /// Pages `tokens` rows take.
     pub fn pages(l: Layout, tokens: u64) usize {
         return @intCast((tokens + l.page_tokens - 1) / l.page_tokens);
     }
-
-    /// Pages a request reserves at admission: its prompt, its reply and one last verify window, and its run.
+    /// Pages a request reserves at admission: its prompt, its reply and one last verify window, and its state.
     pub fn need(l: Layout, prompt: u64, max_tokens: u64, window: u64) usize {
-        return l.pages(prompt + max_tokens + window) + l.runPages();
+        return l.pages(prompt + max_tokens + window) + l.statePages();
     }
-
+    /// Pages a running stream's state takes beside its keys and values: its pieces' pages, else its run's.
+    pub fn statePages(l: Layout) usize {
+        return if (l.pieces) |p| p.pages else l.runPages();
+    }
     /// Consecutive pages a running stream's `run_bytes` take.
     pub fn runPages(l: Layout) usize {
         return @intCast(groups.state(l.run_bytes, l.pageBytes()).pages);
     }
 };
-
 /// A family whose unpaged streams allocate a request's rows at open, never a whole window (the KV admission ledger).
 pub const PerRequest = struct {
     /// fixed_bytes holds every per-request byte open allocates past token_bytes x rows; page_tokens 0 until it pages.
@@ -74,15 +74,12 @@ pub const PerRequest = struct {
     /// Buffers that grow with the stream cap but belong to no request, charged once at load.
     scratch: u64 = 0,
 };
-
 /// Slots a plan sets aside for snapshots when the caller names no count.
 pub const most_snaps = 64;
-
 /// The --prompt-cache-gib whose bytes hold `states` slots of `slot` bytes, rounded up to a whole GiB.
 pub fn holdingGib(states: usize, slot: u64) u64 {
     return (states * slot + (1 << 30) - 1) >> 30;
 }
-
 /// What the room at load pays for, in order: the engine's own sequence, the other streams, the prompt cache.
 pub const Budget = struct {
     /// What the device grants past the weights.
@@ -108,7 +105,6 @@ pub const Budget = struct {
     /// --prompt-cache-gib named the cache: it comes before every window but the engine's own, which take the rest.
     asked: bool = false,
 };
-
 /// The streams served, the cache's slots and copied-KV bytes, and the pages left for the streams.
 pub const Plan = struct {
     lanes: u32,
@@ -118,21 +114,19 @@ pub const Plan = struct {
     kept: u64 = 0, // the cache bytes made pages
     taken: u64 = 0, // the cache bytes the windows past the engine's own took before it (0 when it was asked)
 };
-
 /// The prompt cache's split: slots for its snapshots, the rest for their copied KV rows (no slot: no cache).
 pub fn split(cache: u64, snap_bytes: u64, named: ?usize) struct { snaps: usize, copied: u64 } {
     if (snap_bytes == 0) return .{ .snaps = 0, .copied = cache }; // a family without slots: its states are all copies
     const snaps = @min(most_snaps, named orelse cache / 2 / snap_bytes, cache / snap_bytes);
     return .{ .snaps = @intCast(snaps), .copied = if (snaps > 0) cache - snaps * snap_bytes else 0 };
 }
-
 /// The pool as room - engine - (lanes - 1) x fixed - snaps x snap_bytes - copied, a page a stream beside it at least.
 pub fn plan(l: Layout, b: Budget) error{ NoStream, TooMany }!Plan {
     const own = ownPages(l, b);
     if (b.engine + own > b.room or b.lanes == 0) return error.NoStream;
     var left = b.room - b.engine - own;
     const extra: u64 = b.lanes - 1;
-    const each = l.fixed_bytes + (1 + l.runPages()) * l.pageBytes();
+    const each = l.fixed_bytes + (1 + l.statePages()) * l.pageBytes();
     const fit = @min(extra, left / each);
     if (fit < extra and b.fixed) return error.TooMany;
     left -= fit * l.fixed_bytes;
@@ -143,7 +137,7 @@ pub fn plan(l: Layout, b: Budget) error{ NoStream, TooMany }!Plan {
     const kept = if (b.slots_only) cache - split(cache, l.snap_bytes, b.snaps).snaps * l.snap_bytes else cache / 1_000_000 * b.kept_ppm + cache % 1_000_000 * b.kept_ppm / 1_000_000; // the cache's share as pages
     const c = split(cache - kept, l.snap_bytes, b.snaps);
     left -= c.snaps * l.snap_bytes + c.copied;
-    const most: u64 = if (b.window > 0) (fit + @intFromBool(b.engine_paged)) * l.pages(b.window) + fit * l.runPages() + kept / l.pageBytes() else std.math.maxInt(u64);
+    const most: u64 = if (b.window > 0) (fit + @intFromBool(b.engine_paged)) * l.pages(b.window) + fit * l.statePages() + kept / l.pageBytes() else std.math.maxInt(u64);
     return .{ .lanes = @intCast(1 + fit), .snaps = c.snaps, .copied = c.copied, .pages = @intCast(@min((left + own) / l.pageBytes(), most)), .kept = kept, .taken = taken };
 }
 
@@ -156,7 +150,7 @@ pub fn holds(l: Layout, b: Budget) bool {
     const own = ownPages(l, b);
     if (b.engine + own > b.room or b.lanes == 0) return false;
     const left = b.room - b.engine - own;
-    const each = l.fixed_bytes + (1 + l.runPages()) * l.pageBytes();
+    const each = l.fixed_bytes + (1 + l.statePages()) * l.pageBytes();
     const fit = @min(@as(u64, b.lanes - 1), left / each);
     const rest = left - fit * l.fixed_bytes; // what the cache and the pages share, as in plan
     return rest -| held(l, b, fit, windows(l, b, rest) - 1) >= b.cache;
@@ -177,7 +171,7 @@ pub fn holding(l: Layout, b: Budget, n: usize) struct { gib: ?u64, most: usize }
 
 /// The pages the cache leaves the other streams: a page and a run each, or `more` windows if those are more.
 fn held(l: Layout, b: Budget, fit: u64, more: u64) u64 {
-    return @max(fit * (1 + l.runPages()), more * l.pages(b.window)) * l.pageBytes();
+    return @max(fit * (1 + l.statePages()), more * l.pages(b.window)) * l.pageBytes();
 }
 
 /// Windows set aside before the cache, the engine's own among them: as many as the room holds and `rest` holds whole.
@@ -193,11 +187,12 @@ fn ownPages(l: Layout, b: Budget) u64 {
     return if (b.engine_paged) l.pages(b.window) * l.pageBytes() else 0;
 }
 
-/// A stream's reservation: pages promised but not yet taken, and the pages it holds in token order (its table).
+/// A stream's reservation: pages promised not taken, its table's pages in token order, its state's pages (takeState).
 pub const Lease = struct {
     promised: usize = 0,
     ids: std.ArrayList(u32) = .empty,
     owner: u32 = 0, // the class its ids come from (id % classes == owner); finish resets it
+    state: std.ArrayList(u32) = .empty,
 };
 
 /// Where a stream's page table goes on the device: `ids[from..]` written at entry `from`.
@@ -339,7 +334,7 @@ pub const Pool = struct {
     }
 
     /// Ownership changes update page classes once; holders and leases remain the authoritative per-page state.
-    fn ownership(p: *Pool, id: usize, refs: u32, leased: u32) void {
+    pub fn ownership(p: *Pool, id: usize, refs: u32, leased: u32) void {
         const r = p.refs[id];
         const l = p.leased[id];
         p.nreclaimable = p.nreclaimable - @intFromBool(r == 1 and l == 0) + @intFromBool(refs == 1 and leased == 0);
@@ -460,6 +455,8 @@ pub const Pool = struct {
         return id;
     }
 
+    pub const takeState = @import("kv_pool_take_state.zig").takeState;
+
     /// Pages a store's resume retained for this stream (its matched path), at the head of its table.
     pub fn adopt(p: *Pool, l: *Lease, ids: []const u32) error{OutOfMemory}!void {
         p.enter();
@@ -578,7 +575,9 @@ pub const Pool = struct {
         defer p.leave();
         p.unpromise(l);
         for (l.ids.items) |id| if (id != retirement.none) p.unlease(id);
+        for (l.state.items) |id| p.unlease(id);
         l.ids.deinit(p.gpa);
+        l.state.deinit(p.gpa);
         l.* = .{};
     }
 };
@@ -595,4 +594,5 @@ test {
     _ = @import("kv_pool_notify_test.zig");
     _ = @import("kv_reclaim_test.zig");
     _ = @import("kv_pool_classes.zig"); // and its tests
+    _ = @import("kv_pool_state_test.zig");
 }
