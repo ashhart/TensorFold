@@ -42,6 +42,7 @@ pub const qwen4_projection: []const u8 = if (available) &Blob("fatbin_qwen4_proj
 pub const gdn: []const u8 = if (available) &Blob("fatbin_gdn").bytes else &.{};
 pub const flashnext_gdn: []const u8 = if (available) &Blob("fatbin_flashnext_gdn").bytes else &.{};
 pub const flashnext_gdn_qwen4: []const u8 = if (available) &Blob("fatbin_flashnext_gdn_qwen4").bytes else &.{};
+pub const flashnext_exl3: []const u8 = if (available) &Blob("fatbin_flashnext_exl3").bytes else &.{};
 pub const flashnext_batch: []const u8 = if (available) &Blob("fatbin_flashnext_batch").bytes else &.{};
 pub const flashnext_batch_qwen4: []const u8 = if (available) &Blob("fatbin_flashnext_batch_qwen4").bytes else &.{};
 pub const flashnext_mtp: []const u8 = if (available) &Blob("fatbin_flashnext_mtp").bytes else &.{};
