@@ -524,4 +524,5 @@ pub const gx_shared_defaults = [_]struct { backend: []const u8, generation: u32 
     .{ .name = "TF_FLASHNEXT_PLE_READ", .raw = "pread", .n = 1 },
     .{ .name = "TF_FLASHNEXT_EXL3_PROFILE_DIR", .raw = "/var/lib/exl3 profiles", .n = 0 },
     .{ .name = "TF_FLASHNEXT_EXL3_ROUTED", .raw = "device", .n = 1 },
+    .{ .name = "TF_FLASHNEXT_EXL3_MTP_RESIDENT", .raw = "1", .n = 1 },
 };
