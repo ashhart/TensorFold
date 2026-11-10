@@ -78,7 +78,8 @@ pub fn count(comptime F: type, a: Allocator, loaded: anytype, o: api.Open, b: Bu
     var request = try admissionRequest(F, o);
     if (comptime @hasDecl(F, "allocatedLanes")) request.lanes = try F.allocatedLanes(request.lanes, request.lanes_fixed, loaded.free_streams);
     const free = loaded.free_streams;
-    const grow = budget.growRoom(b.room, !@hasField(F.Options, "lanes"));
+    const preallocates_lanes = if (@hasDecl(F, "preallocates_lanes")) F.preallocates_lanes else @hasField(F.Options, "lanes");
+    const grow = budget.growRoom(b.room, !preallocates_lanes);
     const wrapped = kv_pages.wrapped(F, loaded, free, b.stream_bytes, b.room);
     if (wrapped.layout) |l| {
         const slots = try shareSlots(b.share, l.snap_bytes, b.host_cache); // GLM: a slot a state
