@@ -77,6 +77,8 @@ test {
     _ = @import("cuda_pages_init_test.zig");
     _ = @import("cuda_kv_host_test.zig");
     _ = @import("cuda_pages_lifetime_test.zig");
+    _ = @import("cuda_pages_pieces_test.zig");
+    _ = @import("cuda_state_pieces.zig");
     _ = @import("cuda_mtp_area_test.zig");
     _ = @import("cuda_mtp_paged_test.zig");
     _ = @import("cuda_prefix.zig");
@@ -85,6 +87,7 @@ test {
     _ = @import("cuda_states.zig");
     _ = @import("cuda_reuse_pages_test.zig");
     _ = @import("cuda_reuse_device_test.zig");
+    _ = @import("cuda_reuse_test.zig");
     _ = @import("cuda_warm_turns_test.zig");
     _ = @import("cuda_spares.zig");
     _ = @import("cuda_keep.zig");
