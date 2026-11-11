@@ -339,7 +339,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 /// One forward over the window `ids` from seq.fed: scores and streams.
                 pub fn verify(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32) !void {
                     if (o.main) |m| return m.verify(m.ptr, seq, d, ids);
-                    if (d.logit_paged) return error.FlashNextPagedDraftVerify; // a pool lane's rows go through verifyMany
+                    const scores = try d.windowScores(); // refused on pieces before any state moves
                     o.e.round_graph.clear();
                     const n = ids.len;
                     if (!mtp.rowsOk(n)) return error.WindowTooWide;
@@ -351,7 +351,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     d.rows = n;
                     d.history = seq.history;
                     @memcpy(d.ids[0..n], ids);
-                    const hooks: batch.Hooks = .{ .logits = .all, .logits_out = d.logits.ptr, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .host_logits = @import("cuda_batch_state.zig").NS(S).verifyHostLogits() };
+                    const hooks: batch.Hooks = .{ .logits = .all, .logits_out = scores, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .host_logits = @import("cuda_batch_state.zig").NS(S).verifyHostLogits() };
                     try verifyTail(o, seq, d, ids, hooks, keeps);
                     d.open = keeps;
                 }
