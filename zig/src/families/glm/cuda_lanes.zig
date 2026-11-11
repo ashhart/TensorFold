@@ -126,7 +126,7 @@ pub const Lanes = struct {
         return h;
     }
 
-    fn value(self: *const Lanes, feed: be.Feed) u32 {
+    pub fn value(self: *const Lanes, feed: be.Feed) u32 {
         return switch (feed) {
             .handle => |h| self.drawn[h % ring],
             .value => |v| v,
@@ -495,25 +495,12 @@ pub const Lanes = struct {
         }
     }
 
+    pub const draftRound = @import("cuda_mtp_lanes.zig").draftLanes;
+
     fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
         const self = of(ptr);
         if (self.x.e.drafter != null) return self.draftBlock(requests);
-        if (!self.x.e.mtp) return error.NoDraftHead;
-        for (requests) |r| {
-            const l = try self.bind(r.stream, if (r.rows) |rows| rows.len else null);
-            if (r.position != self.x.e.pos() + 1) return error.PositionMismatch;
-            if (r.lanes != null) return error.TreesNotBuilt;
-            const depth = @min(r.depth, engine.max_drafts);
-            const chances: ?[]f64 = if (self.mtp_confidence != null) l.chances[0..depth] else null;
-            if (r.rows) |rows| {
-                for (rows, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
-                try self.x.draft(false, r.follow[0..rows.len], depth, &l.held, chances);
-            } else {
-                const first = self.value(r.first orelse return error.NoFirstToken);
-                try self.x.draft(true, &.{first}, depth, &l.held, chances);
-            }
-            l.held_n = depth;
-        }
+        return draftRound(self, requests);
     }
     /// DFlash2: every request's kept rows committed, then one block round for them all (cuda_follow's block step).
     fn draftBlock(self: *Lanes, requests: []const be.DraftRequest) !void {

@@ -6,7 +6,7 @@ const fw = @import("cuda_forward.zig");
 const dflash = @import("dflash.zig");
 const max_rows = fw.window_rows;
 const max_held = dflash.BLOCK - 1;
-const shared_head_drafts = 3; // an MTP chain's most drafts in a shared round, whose chains step stream by stream
+const shared_head_drafts = 3; // an MTP chain's most drafts in a shared round
 
 /// The facts a lane host admits and prices a GLM engine by (cuda_lanes.zig's `Lanes.facts`).
 pub fn of(self: anytype) lanes.Model {
@@ -27,7 +27,7 @@ pub fn of(self: anytype) lanes.Model {
         .speculate = drafting,
         .speculate_early = false,
         .drafts = if (block) max_held else engine.max_drafts,
-        .draft_streams = block, // one block pass drafts every stream of the round
+        .draft_streams = block or sharing, // a shared round's heads or block pass draft in one batch
         .mtp_step_ms = if (costs) |c| c.step_ms else if (block) 1.6 / @as(f64, max_held) else 0, // a block's seven drafts share one pass
         .shared_step_ms = if (costs == null) null else 0,
         .draft_probabilities = block or self.mtp_confidence != null, // chances size each window (DFlash2's by the costs)
