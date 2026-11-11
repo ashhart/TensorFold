@@ -86,6 +86,7 @@ pub const Job = struct {
         job.reached = @max(job.reached, at); // a request waiting for this cut goes on, whether the store keeps it or not
         job.reported(); // before a keep can evict the entry the pass restored
         const store = job.host.cache orelse return;
+        if (s.reuse.remote and !s.reuse_failed and !job.host.keep_remote) return; // TF_PREFILL_KEEP=0: nothing on a pulled prefix
         store.keep_remote = s.reuse.remote and !s.reuse_failed; // on another machine's prefix (a refused copy prefilled here)
         defer store.keep_remote = false;
         const cache = @import("lane_cache_queue.zig");
@@ -95,6 +96,7 @@ pub const Job = struct {
     /// The warm pass's keep of `s`'s state at `at`, kept as remote when it stands on a remote prefix.
     pub fn keep(job: *Job, s: *lanes.Stream, at: u32) void {
         const store = job.host.cache orelse return;
+        if (s.reuse.remote and !s.reuse_failed and !job.host.keep_remote) return; // TF_PREFILL_KEEP=0
         const previous_salt = store.salt;
         store.salt = job.request.cacheSalt();
         defer store.salt = previous_salt;
