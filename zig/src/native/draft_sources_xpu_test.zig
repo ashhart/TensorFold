@@ -8,6 +8,7 @@ comptime {
     _ = @import("xpu_dflash2_depth_test.zig"); // the core depth sweep on the XPU adapter
     _ = @import("xpu_lane_logrows_test.zig");
     _ = @import("xpu_logrow.zig"); // the logprob row's own test
+    _ = @import("xpu_dflash2_lone_test.zig");
 }
 
 test "draft sources: XPU Qwen27 copies and actual DFlash2 attachment" {
