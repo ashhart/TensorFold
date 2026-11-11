@@ -72,29 +72,13 @@ fn finite(row: []const u16) bool {
     return true;
 }
 
-/// A draw's candidates on the host: k values and their columns a row.
-const Cands = struct { vals: []u16, cols: []i32 };
-
 /// The candidates of `rows` rows of `v` scores `ld` apart, k a row, into d.best past its best values, then to d.host.
-fn candidates(h: *const mtp.Head, st: cuda.Stream, d: *mtp.Draft, scores: u64, v: usize, ld: usize, rows: usize, k: usize) !Cands {
+fn candidates(h: *const mtp.Head, st: cuda.Stream, d: *mtp.Draft, scores: u64, v: usize, ld: usize, rows: usize, k: usize) !struct { vals: []u16, cols: []i32 } {
     const tv = d.best.ptr + mtp_draft.valsAt(d.layout.rows);
     const tc = d.best.ptr + mtp_draft.colsAt(d.layout.rows);
     try h.topk(st, scores, v, ld, rows, k, tv, tc);
     const vals = d.host[0 .. rows * k];
     const cols: []i32 = @alignCast(std.mem.bytesAsSlice(i32, std.mem.sliceAsBytes(d.host[d.layout.rows * topk_max ..][0 .. 2 * rows * k])));
-    try st.synchronize();
-    try copyReady(st, std.mem.sliceAsBytes(vals), tv);
-    try copyReady(st, std.mem.sliceAsBytes(cols), tc);
-    return .{ .vals = vals, .cols = cols };
-}
-
-/// candidates over a paged draft's score rows, a launch a row into that row of the outputs (one block a row).
-fn rowCandidates(h: *const mtp.Head, st: cuda.Stream, d: *mtp.Draft, rows: usize, k: usize) !Cands {
-    const tv = d.best.ptr + max_rows * 16;
-    const tc = tv + max_rows * topk_max * 2;
-    for (d.logit_rows[0..rows], 0..) |row, r| try h.topk(st, row, vocab, vocab, 1, k, tv + r * k * 2, tc + r * k * 4);
-    const vals = d.host[0 .. rows * k];
-    const cols: []i32 = @alignCast(std.mem.bytesAsSlice(i32, std.mem.sliceAsBytes(d.host[max_rows * topk_max ..][0 .. 2 * rows * k])));
     try st.synchronize();
     try copyReady(st, std.mem.sliceAsBytes(vals), tv);
     try copyReady(st, std.mem.sliceAsBytes(cols), tc);
@@ -137,9 +121,8 @@ pub fn draws(h: *const mtp.Head, st: cuda.Stream, gpa: std.mem.Allocator, d: *mt
     var pending: [max_rows]u32 = undefined;
     const queued = d.best_queued; // TF_FLASHNEXT_GRAPH_TAIL: the verify's graph queued this best already
     d.best_queued = false;
-    if (bestFirst(sm, masks) and !queued) {
-        if (d.logit_paged) for (d.logit_rows[0..n], 0..) |row, r| try h.best(st, row, vocab, vocab, 1, d.best.ptr + r * 16) else try h.best(st, d.logits.ptr, vocab, vocab, n, d.best.ptr);
-    }
+    const scores = if (d.logit_paged) d.window_scores else d.logits.ptr; // on pieces: the rows its verify wrote
+    if (bestFirst(sm, masks) and !queued) try h.best(st, scores, vocab, vocab, n, d.best.ptr);
     if (!mtp.isSampled(sm) and masks.len == 0) {
         try st.synchronize();
         try checkBest(st, d, null);
@@ -149,7 +132,7 @@ pub fn draws(h: *const mtp.Head, st: cuda.Stream, gpa: std.mem.Allocator, d: *mt
     }
     if (masks.len == 0) if (sm) |s| if (usable(s)) {
         const k: usize = s.top_k;
-        const c = if (d.logit_paged) try rowCandidates(h, st, d, n, k) else try candidates(h, st, d, d.logits.ptr, vocab, vocab, n, k);
+        const c = try candidates(h, st, d, scores, vocab, vocab, n, k);
         for (pending[0..n], 0..) |*t, r| t.* = drawTopk(gpa, c.vals[r * k ..][0..k], c.cols[r * k ..][0..k], null, d.fed0 + 1 + r, s) catch |err| {
             if (err == error.ProposalNonfinite) {
                 try badCandidates(h, st, d, r);
@@ -160,8 +143,7 @@ pub fn draws(h: *const mtp.Head, st: cuda.Stream, gpa: std.mem.Allocator, d: *mt
         return;
     };
     const rows = d.host[0 .. n * vocab];
-    if (!d.logit_paged) try download(st, std.mem.sliceAsBytes(rows), d.logits.ptr);
-    if (d.logit_paged) for (d.logit_rows[0..n], 0..) |row, r| try download(st, std.mem.sliceAsBytes(rows[r * vocab ..][0..vocab]), row);
+    try download(st, std.mem.sliceAsBytes(rows), scores);
     if (masks.len == 0) {
         try checkBest(st, d, rows);
     } else {
@@ -195,7 +177,8 @@ fn download(st: cuda.Stream, dst: []u8, src: u64) !void {
 
 /// Diagnostic reductions are only queued after a top-k sentinel refuses a verify row.
 pub fn badCandidates(h: *const mtp.Head, st: cuda.Stream, d: *mtp.Draft, row: usize) !void {
-    if (d.logit_paged) for (d.logit_rows[0..d.rows], 0..) |score, r| try h.best(st, score, vocab, vocab, 1, d.best.ptr + r * 16) else try h.best(st, d.logits.ptr, vocab, vocab, d.rows, d.best.ptr);
+    const scores = if (d.logit_paged) d.window_scores else d.logits.ptr;
+    try h.best(st, scores, vocab, vocab, d.rows, d.best.ptr);
     try download(st, std.mem.sliceAsBytes(d.best_host[0 .. 4 * d.rows]), d.best.ptr);
     badVerify(d, row, d.best_host[row * 4 ..][0..4].*, null, false);
 }
