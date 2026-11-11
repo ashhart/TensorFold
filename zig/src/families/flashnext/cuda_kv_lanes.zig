@@ -87,10 +87,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return out;
         }
 
-        /// `layout` with the run as pieces (TF_FLASHNEXT_STATE_PAGES): their pages; draft's wide block in fixed.
+        /// `layout` with the run as pieces (TF_FLASHNEXT_STATE_PAGES): their pages, the head's streams and logits by row.
         pub fn layoutPieces(capacity: usize, tokens: usize, head: ?Head, extra: usize) !kv.Layout {
             var l = layout(capacity, tokens, head, extra);
-            var buf: [32 << 10]u8 = undefined;
+            var buf: [64 << 10]u8 = undefined;
             var fba = std.heap.FixedBufferAllocator.init(&buf);
             var m = pieceMap(fba.allocator(), head, l.pageBytes()) catch |err| {
                 const why = "TF_FLASHNEXT_KV_PAGES={d}: a page holds {d} bytes, a lane's largest piece {d}: set {d} or more";
@@ -99,11 +99,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return err;
             };
             defer m.deinit(fba.allocator());
-            const outside = if (head) |h| mtp.Draft.wideBytes(h.rows) else 0;
             l.run_bytes = 0;
             l.pieces = m.summary();
-            l.fixed_bytes += outside;
-            l.outside = outside;
             return l;
         }
 
@@ -112,12 +109,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try sizes.appendNTimes(gpa, state_bytes, wt.linear_n);
             try sizes.appendNTimes(gpa, conv_bytes, wt.linear_n);
             try sizes.append(gpa, tail_bytes);
-            if (head) |h| try mtp.Draft.pieceSizes(gpa, sizes, h.draft_n);
+            if (head) |h| try mtp.Draft.pieceSizes(gpa, sizes, h.draft_n, h.rows);
         }
 
         /// A lane's largest piece as the packer places it (256-byte aligned).
         pub fn largestPiece(head: ?Head) u64 {
-            var buf: [32 << 10]u8 = undefined;
+            var buf: [64 << 10]u8 = undefined;
             var fba = std.heap.FixedBufferAllocator.init(&buf);
             var sizes: std.ArrayList(u64) = .empty;
             pieceSizes(fba.allocator(), &sizes, head) catch unreachable; // a few hundred sizes, well inside buf
@@ -208,13 +205,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             run: u32 = 0,
             /// TF_KV_SHARE (`ownStates`' layout, no run): the lane's states in a buffer of its own, made with the lane.
             states: ?cuda.DeviceBuffer = null,
-            /// TF_FLASHNEXT_STATE_PAGES with the head: the draft's buffers wider than a page, made with the lane.
-            wide: ?cuda.DeviceBuffer = null,
 
             fn free(x: *Lane, gpa: std.mem.Allocator) void {
                 x.seq.deinit(gpa);
                 if (x.states) |*b| b.free();
-                if (x.wide) |*b| b.free();
             }
         };
 
@@ -260,9 +254,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     x.* = .{ .seq = try p.laneSeq() };
                     made += 1;
                     if (share) x.states = try cuda.DeviceBuffer.alloc(e.driver, runBytesOf(head));
-                    if (p.map != null) if (head) |h| {
-                        x.wide = try cuda.DeviceBuffer.alloc(e.driver, mtp.Draft.wideBytes(h.rows));
-                    };
                 }
                 errdefer cuda.completion.drain(e.driver, e.stream.*, "flashnext: failed pool initialization did not drain");
                 if (!arena.lazy()) try arena.buf.fill8(0, e.stream.handle); // pieces are zeroed as they map
@@ -428,11 +419,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const h = p.head orelse return error.FlashNextRunTooShort;
                 const x = p.laneOf(seq) orelse return error.UnknownStream;
                 if (p.map) |m| {
-                    var at: [4 * wt.linear_n + 6]u64 = undefined;
-                    const n = m.at.len - seq_pieces;
-                    if (n > at.len) return error.FlashNextRunTooShort;
-                    for (at[0..n], seq_pieces..) |*a, i| a.* = m.addr(i, p.arena.buf.ptr, x.lease.state.items);
-                    return mtp.Draft.initPieces(p.gpa, p.e.driver, cap, h.draft_n, h.rows, &x.seq.paged.?, at[0..n], (x.wide orelse return error.FlashNextRunTooShort).ptr);
+                    const at = try p.gpa.alloc(u64, m.at.len - seq_pieces);
+                    defer p.gpa.free(at);
+                    for (at, seq_pieces..) |*a, i| a.* = m.addr(i, p.arena.buf.ptr, x.lease.state.items);
+                    return mtp.Draft.initPieces(p.gpa, p.e.driver, cap, h.draft_n, h.rows, &x.seq.paged.?, at);
                 }
                 const run = p.statesOf(x);
                 if (run.len < seqRunBytes()) return error.FlashNextRunTooShort;
