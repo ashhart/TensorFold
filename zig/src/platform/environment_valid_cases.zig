@@ -237,6 +237,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_INKLING2_COMMIT_VISITS", .raw = "16", .n = 16 },
     .{ .name = "TF_INKLING2_COMMIT_VISITS", .raw = "48", .n = 48 },
     .{ .name = "TENSORFOLD_LFM2_KV_PAGES", .raw = "1", .n = 1 },
+    .{ .name = "TF_FLASHNEXT_STATE_PAGES", .raw = "0", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_STATE_PAGES", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_LFM3_KV_PAGES", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_LFM3_KV_PAGES", .raw = "1", .n = 1 },
     .{ .name = "TF_LFM3_PARALLEL_REPAIR", .raw = "0", .n = 0 },
