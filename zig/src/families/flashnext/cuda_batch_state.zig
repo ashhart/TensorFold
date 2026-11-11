@@ -542,8 +542,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub const scoreStride = sizes.scoreStride;
         pub const scoreBytes = sizes.scoreBytes;
-        /// One stream's rows in a shared pass, and its window's rollback, taps and scores (by row).
-        pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0, logit_rows: []const u64 = &.{} };
+        /// One stream's rows in a shared pass, and its window's rollback, taps and scores.
+        pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0 };
 
         /// The engine's resident weights the pass reads.
         pub const Model = struct {

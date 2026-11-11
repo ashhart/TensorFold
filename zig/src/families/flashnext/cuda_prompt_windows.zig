@@ -35,8 +35,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return true;
         }
 
-        /// A stream's window in a shared pass: rows, rollback, hidden rows, taps and scores (by row).
-        pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0, logit_rows: []const u64 = &.{} };
+        /// A stream's window in a shared pass: rows, rollback, hidden rows, taps and scores.
+        pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0 };
 
         /// Several streams' windows in one batched pass; `out` holds all scores.
         pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64) !void {
@@ -67,7 +67,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const scores = try e.reserveScores(cap, s.cap);
             var at: usize = 0;
             for (wins, lanes) |w, *l| {
-                l.* = .{ .seq = w.seq.view(scores), .pos = w.seq.fed, .rows = w.ids.len, .keep = w.keep, .streams = w.streams, .logits = w.logits, .taps = w.taps, .logit_rows = w.logit_rows };
+                l.* = .{ .seq = w.seq.view(scores), .pos = w.seq.fed, .rows = w.ids.len, .keep = w.keep, .streams = w.streams, .logits = w.logits, .taps = w.taps };
                 @memcpy(ids[at..][0..w.ids.len], w.ids);
                 @memset(untaught[at..][0..w.ids.len], w.seq.untaught);
                 at += w.ids.len;
