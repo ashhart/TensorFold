@@ -61,7 +61,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (n == 1 or cap <= 1) {
                     // TF_FLASHNEXT_GRAPH_TAIL: row-best condition (penalized rows wait until after edit)
                     for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").NS(S).bestFirst(wins[wi].stream.sampling, wins[wi].masks) and !wins[wi].stream.penalties.active();
-                    for (seqs[0..n], ds[0..n], idss[0..n]) |q, d, ids| try self.ops().verify(q, d, ids);
+                    for (seqs[0..n], ds[0..n], idss[0..n]) |q, d, ids| {
+                        if (d.logit_paged and self.ranks == null) try self.ops().verifyIn(q, d, ids, self.logits.ptr) else try self.ops().verify(q, d, ids);
+                    }
                 } else if (self.ranks) |r| {
                     try r.verifyMany(@TypeOf(self.tri()), self.tri(), seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
                 } else try self.ops().verifyMany(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
