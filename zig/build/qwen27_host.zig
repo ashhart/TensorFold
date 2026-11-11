@@ -155,6 +155,9 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
         _ = mtp_object.getEmittedBin();
         b.step("check-qwen27-sensenova-mtp-host", "Compile the real SenseNova MTP transformer as a Darwin object without linking or shaders").dependOn(&mtp_object.step);
     }
+    // slot 0's hand-off rules (#1594 step 2b) in zig build test on every OS: the Metal fixture's tests need macOS
+    const handoff_rules = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_resume_remote_test.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{.{ .name = "engine_api", .module = resume_api }} });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = handoff_rules })).step);
 }
 
 pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module) void {
