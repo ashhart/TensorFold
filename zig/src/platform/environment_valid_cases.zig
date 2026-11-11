@@ -114,6 +114,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_CUDA_CARVEOUT_SOCKET", .raw = "/run/dispram/dispram.sock", .n = 0 },
     .{ .name = "TF_CUDA_CARVEOUT_KEY", .raw = "kindlingai_1", .n = 0 },
     .{ .name = "TF_CUDA_CARVEOUT_KEY_FILE", .raw = "/etc/spark-attic/key", .n = 0 },
+    .{ .name = "TF_CUDA_HOST_WFE", .raw = "0", .n = 0 },
+    .{ .name = "TF_CUDA_HOST_WFE", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_CARVEOUT_MIB", .raw = "1792", .n = 1792 },
     .{ .name = "TF_DENSE_PROMPT_BF16", .raw = "0", .n = 0 },
     .{ .name = "TF_DENSE_PROMPT_BF16", .raw = "1", .n = 1 },
