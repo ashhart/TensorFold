@@ -12,7 +12,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const be = lanes.backend;
         const t = std.testing;
 
-        /// Each call a pass made: 0 a lone verify, else a shared pass of that many windows (100 + n on the ranks).
+        /// Each call a pass made: 0 a lone verify (50 into the lanes' buffer), n a shared pass of n windows (100 + n on ranks).
         const Log = struct {
             calls: [16]usize = undefined,
             n: usize = 0,
@@ -71,6 +71,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 draft_many: *usize,
                 pub fn verify(o: Ops, _: *prompt.Seq, _: *mtp.Draft, _: []const u32) !void {
                     o.log.add(0);
+                }
+                pub fn verifyIn(o: Ops, _: *prompt.Seq, _: *mtp.Draft, _: []const u32, out: u64) !void {
+                    try t.expectEqual(@as(u64, 0x1000), out);
+                    o.log.add(50);
                 }
                 pub fn verifyMany(o: Ops, seqs: []const *prompt.Seq, _: []const *mtp.Draft, _: []const []const u32, _: u64) !void {
                     o.log.add(seqs.len);
@@ -147,6 +151,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             penalized: []const usize = &.{},
             sampled: []const usize = &.{},
             masked: []const usize = &.{},
+            paged: bool = false, // every window's draft on pieces (TF_FLASHNEXT_STATE_PAGES)
         };
 
         fn run(o: *Owner, rows: []const usize, cap: usize) !void {
@@ -155,6 +160,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         fn runPenalized(o: *Owner, rows: []const usize, cap: usize, penalized: []const usize) !void {
             return runWith(o, rows, cap, .{ .penalized = penalized });
+        }
+
+        fn runPaged(o: *Owner, rows: []const usize, cap: usize, paged: bool) !void {
+            return runWith(o, rows, cap, .{ .paged = paged });
         }
 
         fn runWith(o: *Owner, rows: []const usize, cap: usize, opts: Opts) !void {
@@ -178,6 +187,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 };
                 out[i] = .{ .sampled = &sampled_buf[i], .drafts = &.{} };
                 drafted[i] = i;
+                o.lanes_[i].draft.?.logit_paged = opts.paged;
                 row_ids[i] = @splat(1);
             }
             o.log = .{};
@@ -400,6 +410,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             o.engine.head_screen = null;
             try runWith(&o, &.{ 10, 10 }, 64, .{});
             try t.expectEqual(@as(usize, 0), o.log.best_calls);
+        }
+
+        test "a lone window on a paged draft verifies into the lanes' buffer; a shared pass and the ranks are as before" {
+            var o: Owner = .{};
+            try runPaged(&o, &.{4}, 64, true);
+            try t.expectEqualSlices(usize, &.{50}, o.log.calls[0..o.log.n]);
+            try runPaged(&o, &.{ 3, 3 }, 4, true);
+            try t.expectEqualSlices(usize, &.{ 50, 50 }, o.log.calls[0..o.log.n]);
+            try runPaged(&o, &.{ 2, 3, 2 }, 64, true);
+            try t.expectEqualSlices(usize, &.{3}, o.log.calls[0..o.log.n]);
+            var log: Log = .{};
+            var ranks: Owner.Ranks = .{ .log = &log };
+            o.ranks = &ranks; // with ranks a lone window keeps the plain verify, which refuses a paged draft by name
+            try runPaged(&o, &.{4}, 64, true);
+            try t.expectEqualSlices(usize, &.{0}, o.log.calls[0..o.log.n]);
         }
     };
 }
