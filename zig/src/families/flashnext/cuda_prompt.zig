@@ -420,7 +420,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     var ahead = e.ngram.warmAsync(ids, at + n, @min(ids.len, at + n + s.cap));
                     defer ahead.join();
                     p.hooks.logits = if (last) hooks.logits else .none;
-                    p.hooks.streams = if (hooks.streams != 0) hooks.streams + at * wide * 2 else 0;
+                    p.hooks.streams = if (hooks.streams != 0 and hooks.stream_rows.bases.len == 0) hooks.streams + at * wide * 2 else hooks.streams;
+                    p.hooks.stream_rows.from = hooks.stream_rows.from + @as(u32, @intCast(at));
                     p.hooks.taps.dst = if (hooks.taps.dst != 0) hooks.taps.dst + at * @as(usize, hooks.taps.count) * dims * 2 else 0;
                     try p.chunk(ids[at..][0..n], seq.fed + at, if (last and hooks.logits != .none and hooks.host_logits) seq.logits else null);
                     at += n;

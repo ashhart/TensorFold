@@ -17,7 +17,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// A drafted window on one GPU as a graph; true once run.
         pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *Seq, ids: []const u32, hooks: batch.Hooks) !bool {
-            if (!window_graph.enabled() or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
+            if (!window_graph.enabled() or hooks.stream_rows.bases.len > 0 or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
             if (ids.len > @import("cuda_mtp.zig").NS(S).max_rows or ids.len > p.s.cap or e.collective != null or seq.media != null or p.m.pocket != null) return false;
             // --loop-adapter: scratch and extra pass Keeps (spare states, logs) join key (cuda_loop_graphs.zig)
             if (e.loop != null and !loop_graphs.graphsOn()) return false;
@@ -35,8 +35,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return true;
         }
 
-        /// A stream's window in a shared pass: rows, rollback, hidden rows, taps and scores.
-        pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0 };
+        /// A stream's window in a shared pass: rows, rollback, hidden rows, taps and scores (by row).
+        pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0, logit_rows: []const u64 = &.{} };
 
         /// Several streams' windows in one batched pass; `out` holds all scores.
         pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64) !void {
@@ -67,7 +67,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const scores = try e.reserveScores(cap, s.cap);
             var at: usize = 0;
             for (wins, lanes) |w, *l| {
-                l.* = .{ .seq = w.seq.view(scores), .pos = w.seq.fed, .rows = w.ids.len, .keep = w.keep, .streams = w.streams, .logits = w.logits, .taps = w.taps };
+                l.* = .{ .seq = w.seq.view(scores), .pos = w.seq.fed, .rows = w.ids.len, .keep = w.keep, .streams = w.streams, .logits = w.logits, .taps = w.taps, .logit_rows = w.logit_rows };
                 @memcpy(ids[at..][0..w.ids.len], w.ids);
                 @memset(untaught[at..][0..w.ids.len], w.seq.untaught);
                 at += w.ids.len;

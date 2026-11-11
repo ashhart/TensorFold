@@ -185,6 +185,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     h.geometry(.at(l.pos + l.rows, l.seq.cap));
                     h.values(&[_]u64{ l.seq.gen, pieces(l.seq), l.seq.cap, l.streams, l.logits });
                     if (taps.count > 0) h.values(&[_]u64{l.taps});
+                    if (l.logit_rows.len > 0) {
+                        h.fixed(l.logit_rows.len); // a copy a row: other launches than one lane copy
+                        h.values(l.logit_rows);
+                    }
                     h.keep(l.keep);
                     rows += l.rows;
                 }

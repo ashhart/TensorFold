@@ -147,6 +147,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             keep: ?*Keep = null,
             streams: u64 = 0, // Device [rows, wide] bf16: rows' streams after last write-back; 0: none.
             taps: Taps = .{}, // target hidden-state taps for an external drafter (e.g. DFlash2); count 0: none
+            /// With blocks, `streams` by row through pages (TF_FLASHNEXT_STATE_PAGES): the pass's row 0 is row `from`.
+            stream_rows: @import("core").kv_pool.pieces.Placed = .{},
             /// A training pass's adds to each layer's MoE output, in place of the model's own (Model.pocket).
             moe_add: ?MoeAdd = null,
             /// The rows are prompt tokens (a fill), not a decode or verify window.
@@ -540,8 +542,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub const scoreStride = sizes.scoreStride;
         pub const scoreBytes = sizes.scoreBytes;
-        /// One stream's rows in a shared pass, and its window's rollback, taps and scores.
-        pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0 };
+        /// One stream's rows in a shared pass, and its window's rollback, taps and scores (by row).
+        pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0, logit_rows: []const u64 = &.{} };
 
         /// The engine's resident weights the pass reads.
         pub const Model = struct {
