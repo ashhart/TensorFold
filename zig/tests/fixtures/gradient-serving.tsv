@@ -119,7 +119,7 @@ zig/src/cuda/vit.zig	222f8151384518297c157e6dd270c04674ae288d8a180e5e1d117a5ce41
 zig/src/families/flashnext/cuda_attn.zig	99dfe79f919a8599490f1cdba0bec20d6e73ccbeafe26d5848419a465fdfa0d0	raw
 zig/src/families/flashnext/cuda_batch.zig	318500bd273d45ed2a2021252ee447e0a25a390f85c7534a79d9781883e19301	
 zig/src/families/flashnext/cuda_batch_state.zig	a2ec8aa19551587fc034fe2791493e95a502e37e5f78e0cfd3c360308bf65a52	
-zig/src/families/flashnext/cuda_collective.zig	d072b8d0d4e517b8dd19385f606ccc25d4f07ea8ef6f3e2c59fa476d42eb33d7	
+zig/src/families/flashnext/cuda_collective.zig	90be2ce364658c8f61c3a034e5b41f9e11c71b12fdd75dfdbf1cff4999e1e938	
 zig/src/families/flashnext/cuda_compare_main.zig	ade014dfec88f0b386076cdc093ea20710d7bf36c33ff566ca2caf472064695b	raw	main dfd9ac5ef4 (#2585: the TF_FLASHNEXT_* startup check), c274b45cc1 (the check through the flashnext module)
 zig/src/families/flashnext/cuda_config.zig	566b351b5fbb5a373e48e4e71486301bf362e9d9d6edfb600aa8e6484bcf17f0	raw	#3368 (num_experts_per_tok and shared_expert_intermediate_size select a supported shape, any other refused by name; default-shape replies unchanged)
 zig/src/families/flashnext/cuda_draft_affine.zig	2ec22bec1a38a6d2cc7e16a65d41deeb452d1a679661351a473652b5f39f2da8	raw
