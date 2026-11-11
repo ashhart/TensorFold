@@ -28,7 +28,9 @@ pub fn windows(self: anytype, wins: []const be.Window, out: []be.Verified, draft
         if (n == 1 or cap <= 1) {
             // TF_FLASHNEXT_GRAPH_TAIL: draws' own condition for its row best, known before the pass
             for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").bestFirst(wins[wi].stream.sampling, wins[wi].masks);
-            for (seqs[0..n], ds[0..n], idss[0..n]) |q, d, ids| try self.ops().verify(q, d, ids);
+            for (seqs[0..n], ds[0..n], idss[0..n]) |q, d, ids| {
+                if (d.logit_paged and self.ranks == null) try self.ops().verifyIn(q, d, ids, self.logits.ptr) else try self.ops().verify(q, d, ids);
+            }
         } else if (self.ranks) |r| {
             try r.verifyMany(@TypeOf(self.tri()), self.tri(), seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
         } else try self.ops().verifyMany(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
