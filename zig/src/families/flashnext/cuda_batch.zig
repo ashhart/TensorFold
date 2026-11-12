@@ -447,6 +447,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const s = self.s;
                     const n = ids.len;
                     if (!self.prepared) try s.ready();
+                    for (ids) |v| if (v >= vocab) return error.InvalidToken; // embed reads the table at id unchecked
                     const id32 = s.hostIds(n);
                     for (id32, ids) |*o, v| o.* = @intCast(v);
                     try self.upload(s.ids, std.mem.sliceAsBytes(id32));

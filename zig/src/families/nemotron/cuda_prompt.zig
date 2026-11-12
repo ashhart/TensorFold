@@ -57,6 +57,7 @@ pub fn begin(e: *Engine, prompt: []const u32, from: usize, head: ?*Head) !void {
     if (prompt.len == 0) return error.EmptyPrompt;
     if (from >= prompt.len) return error.BadReuse;
     if (prompt.len + state.max_rows > e.cap()) return error.ContextFull;
+    for (prompt) |id| if (id >= e.c.vocab) return error.TokenOutsideVocabulary; // chunks and head embed them unchecked
     if (from == 0) {
         if (e.usage) |u| u.trace.restore(0, .{});
         try e.reset();
