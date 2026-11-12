@@ -26,6 +26,7 @@ pub fn verify(e: *Engine, ids: []const u32, rows: usize, dump: ?*Dump) !void {
 /// verify with a grammar's bits for each row: its logits masked before its draws, a graph each row count once made.
 pub fn verifyMasked(e: *Engine, ids: []const u32, rows: usize, dump: ?*Dump, mask: Mask) !void {
     if (rows < 1 or rows > state.windowRows(e.c) or ids.len > rows) return error.BadWindow;
+    for (ids) |id| if (id >= e.c.vocab) return error.TokenOutsideVocabulary; // embed reads row id unchecked
     if (e.pos + rows > e.cap()) return error.ContextFull;
     try e.copied.synchronize();
     const host = e.pinned.slice(u32);
@@ -63,6 +64,7 @@ pub fn verifyShared(e: *Engine, parts: []const Shared) !void {
     for (parts) |p| {
         // a stream's rows stride at windowRows in its own buffers (ids, hidden, Mamba rows), however wide the round
         if (p.rows < 1 or p.rows > state.windowRows(e.c) or p.ids.len < 1 or p.ids.len > p.rows) return error.BadWindow;
+        for (p.ids) |id| if (id >= e.c.vocab) return error.TokenOutsideVocabulary;
         total += p.rows;
     }
     if (total > state.sharedRows(e.c)) return error.WindowTooWide;
