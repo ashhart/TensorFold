@@ -426,6 +426,7 @@ pub const Metal = struct {
 
     // -- the vtable ---------------------------------------------------------------------------------------------
 
+
     const prefillFn = backend_fns.prefillFn;
     const firstFn = backend_fns.firstFn;
     const firstMaskedFn = backend_fns.firstMaskedFn;
