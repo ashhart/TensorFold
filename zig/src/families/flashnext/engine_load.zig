@@ -508,6 +508,11 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     errdefer if (m.ane) |sh| sh.deinit(); // the engine owns the share only once construction returns
     const ane_loaded: u32 = if (m.ane) |sh| sh.columns else 0;
     std.log.info("flashnext: Neural Engine shared-expert share requested_columns={d} loaded_columns={d} loaded={any} exact_output_qualified={any}", .{ ane_columns, ane_loaded, m.ane != null, ane_policy.exact_output_qualified });
+    const ew = m.embed_w orelse [2]usize{ 6, 32 }; // the embedding's bits and group: its kernel reads row id of each
+    for ([_][]const u8{ "weight", "scales", "biases" }, [_]usize{ D * ew[0] / 8, D / ew[1] * 2, D / ew[1] * 2 }) |part, row| {
+        const name = try std.fmt.allocPrint(arena, "language_model.model.embed_tokens.{s}", .{part});
+        if ((try r.entry(name)).len < VOCAB * row) return error.InvalidAffineShape; // fewer than VOCAB rows
+    }
     e.pr2 = e.pr;
     if (r.window.sibling(tp_path != null)) {
         e.pr2 = try arena.create(Prompt);
