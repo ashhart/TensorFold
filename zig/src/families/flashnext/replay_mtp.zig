@@ -19,6 +19,7 @@ const Model = fz.Model;
 const finish = Model.finish;
 
 pub fn mtpRun(m: *Model, nexts: []const u32, streams: Buf) !u32 {
+    if (!Model.inVocab(nexts)) return error.TokenOutsideVocabulary;
     const r = m.r;
     if (r.tp) |tp| try tp.sync.check();
     const h = &m.mtp;
