@@ -222,7 +222,6 @@ pub const LaneHost = struct {
     fn submitFn(ctx: *anyopaque, id: Id, request: *const Request, sink: Sink) api.SubmitError!void {
         const h = self(ctx);
         if (h.stall.unhealthy.load(.acquire)) return error.Closed;
-        if (@import("sys").environment.read(bool, "TF_DIAG_SUBMIT", false) catch false) std.log.info("q27 submit: len={d} max_tokens={d} bg={}", .{ request.prompt.len, request.max_tokens, request.background });
         if (@import("lane_prompt_only.zig").refuses(h, request) or !@import("lane_export.zig").exportable(h, request)) return error.InvalidRequest;
         if (h.closing.load(.acquire)) return error.Closed; // a stopped host has freed the queues status publication walks
         const job = h.gpa.create(Job) catch return error.Busy;
