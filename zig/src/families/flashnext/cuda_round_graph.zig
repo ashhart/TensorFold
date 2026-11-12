@@ -44,6 +44,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn run(c: *Cache, key: Key, pass: anytype, ids: []const u32) !void {
+                for (ids) |v| if (v >= S.vocab) return error.InvalidToken; // embed reads the table at id unchecked
                 try @import("cuda_window_graph.zig").NS(S).stageWindow(pass, ids, 0);
                 if (c.key == null or !std.meta.eql(c.key.?, key)) {
                     c.clear();
