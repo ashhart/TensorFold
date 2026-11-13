@@ -171,10 +171,6 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
-    if (o.remote_prefill.produce != null and !std.mem.eql(u8, o.model_type, "qwen3_5")) {
-        problem.* = "--mcdma-produce exports Qwen3.8-27B (qwen3_5) states only (#1594 step 2b)";
-        return null;
-    }
     if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("cuda_qwen3.zig").open(a, gpa, io, o, problem, budget, windows);
     switch (try open_family.special(a, gpa, io, o, problem)) {
         .not_mine => {},
