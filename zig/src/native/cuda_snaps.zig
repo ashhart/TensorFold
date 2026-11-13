@@ -4,11 +4,18 @@ const api = @import("engine_api");
 
 /// Rules and copies from the family's decls, which Metal's TF_KV_SHARE store reads too (snap_rules.zig).
 const snap_rules = @import("snap_rules.zig");
-pub const cacheRules = snap_rules.cacheRules;
 pub const Snaps = snap_rules.Snaps;
 
-/// The family's own wait before a warm pass's first chunk (0: it declares none).
+/// Any row, the head one token on (Nemotron's); respects `request_starts_warm_quiet` when opted in.
+pub fn cacheRules(comptime F: type) api.prompt_cache.Rules {
+    var rules = snap_rules.cacheRules(F);
+    if (warmQuiet(F) > 0) rules.warm = .waits;
+    return rules;
+}
+
+/// The family's own wait before a warm pass's first chunk (0: none); `request_starts_warm_quiet` only when opted in.
 pub fn warmQuiet(comptime F: type) u64 {
+    if (@hasDecl(F, "request_starts_warm_quiet")) return if (requestStep(F) > 0) F.request_starts_warm_quiet else 0;
     return if (@hasDecl(F, "warm_quiet")) F.warm_quiet else 0;
 }
 
