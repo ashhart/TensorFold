@@ -416,12 +416,10 @@ pub fn main(init: std.process.Init) !u8 {
     try glm_dflash_follow.collect(o.only);
     var glm_mtp_opt = try @import("metal_glm_mtp_opt.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer glm_mtp_opt.destroy();
-    var glm_ep_copy: @import("metal_glm_ep_copy.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
-    defer glm_ep_copy.deinit();
-    try glm_ep_copy.collect(o.only);
-    var glm_ep_reduce: @import("metal_glm_ep_reduce.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
-    defer glm_ep_reduce.deinit();
-    try glm_ep_reduce.collect(o.only);
+    var glm_ep: @import("metal_glm_ep.zig").Suite = .{ .a = a, .device = device, .queue = queue };
+    defer glm_ep.deinit();
+    try glm_ep.collect(&kernels, o.only);
+
     var flint: @import("metal_flint.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer flint.deinit();
     try flint.collect(o.only);
