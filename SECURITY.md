@@ -74,8 +74,10 @@ ChaCha20-Poly1305 records under a key the proof leaves at both ends, so a host o
 failure reason, and a record it changes, drops or replays closes the link. A group with no key, which meets on one host
 only, is not sealed. The Flash Next pair's control link and the ranks' liveness lines are still clear text. The tensors
 do not cross on any of these links. NCCL, RCCL and RDMA carry them, and that traffic is clear text too, so run the
-ranks on a network you trust or on an encrypted one. The cluster links (`serve --cluster`, `tensorfold node`) are a
-separate transport and do not use this key.
+ranks on a network you trust or on an encrypted one. The GLM and MiniMax ranks also broadcast each step's header and
+prompt token ids over NCCL (`glm/cuda_follow.zig`, `minimax_m3/cuda_follow.zig`), so on those families that network
+carries the prompt as well and has to be trusted the same way. The cluster links (`serve --cluster`, `tensorfold node`)
+are a separate transport and do not use this key.
 
 ## Release files
 
