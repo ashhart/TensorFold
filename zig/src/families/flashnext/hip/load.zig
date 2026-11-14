@@ -493,7 +493,6 @@ pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
 pub fn loadWith(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: ?[]const u8, tfq6: ?Tfq6Source) !Weights {
     try @import("../readout_fused.zig").refuse("HIP", @import("../readout_fused.zig").requested());
     try @import("../fused_split.zig").refuse("HIP", try @import("../fused_split.zig").on());
-    try @import("../mtp_weights.zig").refuse("HIP", try @import("../mtp_weights.zig").format());
     var w: Weights = .{ .gpa = gpa };
     errdefer w.deinit();
     const tables: Tables = .{ .ck = ck, .cfg = c };
