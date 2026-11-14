@@ -490,6 +490,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var buf: [180]u8 = undefined;
             const down_name = try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down.weight", .{prefix});
             const down_tensor = try store.tensor(down_name);
+            try @import("cuda_projection.zig").recodable(prefix, down_tensor.dtype);
             if (down_tensor.dtype == .bf16) return loadDenseHc(gpa, driver, store, prefix, inject);
             if (down_tensor.dtype == .f8_e4m3 or down_tensor.dtype == .u8) return @import("cuda_projection_load.zig").NS(S).loadNativeHc(gpa, driver, store, prefix, inject);
             if (down_tensor.dtype == .u32 and down_tensor.rank == 2 and down_tensor.dim(1) == wide / 4) return @import("cuda_tfq3.zig").NS(S).loadMlx8Hc(gpa, driver, store, prefix, inject);
