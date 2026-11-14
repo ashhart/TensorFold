@@ -306,7 +306,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 h.norm_h = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nh));
                 errdefer h.norm_h.free();
                 // the drafter's own weights only: TF_FLASHNEXT_MTP_WEIGHTS names how its BF16 linears are held
-                @import("cuda_projection.zig").recode = try @import("cuda_mtp_mxfp8.zig").format();
+                const weights = try @import("mtp_weights.zig").format();
+                @import("cuda_projection.zig").recode = weights;
+                @import("cuda_projection.zig").recoded = 0;
                 defer @import("cuda_projection.zig").recode = .checkpoint;
                 h.fc_e = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_embedding");
                 errdefer h.fc_e.free();
@@ -324,6 +326,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 store.dropStaging(); // the head's experts are on the device
                 // the proposal head carries the checkpoint's own rows through its artifact, so it loads outside the window
                 @import("cuda_projection.zig").recode = .checkpoint;
+                if (weights != .checkpoint) std.log.info("flashnext: TF_FLASHNEXT_MTP_WEIGHTS={s} re-coded {d} MiB of the drafter's BF16 linears", .{ @tagName(weights), @import("cuda_projection.zig").recoded >> 20 });
                 errdefer h.layer.free(gpa);
                 // the MTP layer: the main layers' top-k and the shared width
                 if (h.layer.native_experts) |moe| if (engine_widths.mtp(main, moe.shared_width) == null) {
