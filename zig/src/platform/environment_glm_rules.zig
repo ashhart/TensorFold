@@ -7,4 +7,5 @@ pub const rules = [_]Rule{
     .{ .name = "GLM_ROUND_PROF", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1: GLM-5.3-Flash's server logs a window and host-phase summary when streams end)" },
     .{ .name = "GLM_DRAFT_HEAD_Q4", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 quantizes an 8-bit/64 GLM lm_head into an in-memory 4-bit/64 MTP draft head at load)" },
     .{ .name = "TF_GLM_KEYED_DRAFTS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0 drafts a sampled GLM-5.3-Flash stream's MTP tokens by argmax; default 1, its keyed draw at half its temperature)" },
+    .{ .name = "TF_GLM_COPY_SHARE", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1, with TF_GLM_COPIES=1: copies in shared rounds take the lone ramp)" },
 };

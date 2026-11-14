@@ -16,6 +16,7 @@ const switches = [_]Name{
     .{ .name = "TF_GLM_PROF" },
     .{ .name = "TF_GLM_LINK_WAIT" },
     .{ .name = "TF_GLM_METAL_EARLY_DRAFT" },
+    .{ .name = "TF_GLM_COPY_SHARE" },
     .{ .name = "TF_GLM_PDL", .default = true },
     .{ .name = "TF_GLM_PROMPT_STEPS", .default = true },
     .{ .name = "TF_GLM_SHARED", .default = true },
@@ -274,4 +275,26 @@ test "GLM strict env: TF_GLM_KV_SPLIT takes 0, off, 1 or on at GLM's open, and r
         for ([_][]const u8{ "0", "off", "1", "on" }) |raw| try check(name, raw, true);
         for ([_][]const u8{ "ON", "true", "yes", "2", " 1", "on " }) |raw| try check(name, raw, false);
     }
+}
+
+test "GLM strict env: TF_GLM_COPY_SHARE=1 widens TF_GLM_COPIES=1's copies and is refused without them" {
+    const cp = @import("cuda_copy_policy.zig");
+    for ([_]bool{ false, true }) |drafts| {
+        for ([_]?[]const u8{ null, "", " ", "0" }) |raw| for ([_]bool{ false, true }) |asked| {
+            try t.expectEqual(cp.Policy{ .copies = asked and drafts }, try cp.policy(drafts, asked, raw));
+        };
+        try t.expectEqual(cp.Policy{ .copies = drafts, .share = drafts }, try cp.policy(drafts, true, "1"));
+        try t.expectError(error.GlmCopyShareWithoutCopies, cp.policy(drafts, false, "1"));
+        for ([_][]const u8{ "2", "yes", " 1" }) |raw| try t.expectError(error.InvalidEnvironment, cp.policy(drafts, true, raw));
+    }
+    _ = env.unsetenv("TF_GLM_COPIES");
+    _ = env.setenv(cp.share_switch, "1", 1);
+    defer _ = env.unsetenv(cp.share_switch);
+    try t.expectError(error.GlmCopyShareWithoutCopies, cp.read(true));
+    _ = env.setenv("TF_GLM_COPIES", "1", 1);
+    defer _ = env.unsetenv("TF_GLM_COPIES");
+    try t.expectEqual(cp.Policy{ .copies = true, .share = true }, try cp.read(true));
+    try t.expectEqual(cp.Policy{}, try cp.read(false));
+    // the open's refusal reaches the server in GLM's words
+    try t.expect(@import("cuda_native.zig").explain(null, error.GlmCopyShareWithoutCopies) != null);
 }
