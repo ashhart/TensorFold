@@ -52,6 +52,7 @@ fn refuseTfq3SsdExperts(io: Io, model_dir: []const u8, ssd_experts: ?u64) !void 
 
 pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_dir: ?[]const u8, speed_up: ?[]const u8, window: fz.WindowSettings) !*Engine {
     try @import("env_validate.zig").startup();
+    try @import("mtp_weights.zig").refuse("Metal", try @import("mtp_weights.zig").format());
     const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);
     try load_admission.checkFsr(admitted, window);
     const paired = speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null;
@@ -60,7 +61,6 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     var selected = window;
     try @import("readout_fused.zig").refuse("Metal", @import("readout_fused.zig").requested());
     try @import("fused_split.zig").refuse("Metal", try @import("fused_split.zig").on());
-    try @import("mtp_weights.zig").refuse("Metal", try @import("mtp_weights.zig").format());
     const memory = @import("flashnext_memory");
     const weights = try memory.weightBytes(@import("core").checkpoint_host, gpa, io, model_dir);
     var inventory = try memory.weights_plan.read(@import("core").checkpoint_host.Checkpoint, @import("core").quant.mlx, gpa, io, model_dir);
