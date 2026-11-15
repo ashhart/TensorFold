@@ -105,6 +105,11 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .rope_f32_kcache = &shaders.rope_f32_kcache,
         .sdpa_rows_f32q = &shaders.sdpa_rows_f32q,
         .gate_f32 = &shaders.gate_f32,
+        .sdpa_scores_tile_bf16 = &shaders.sdpa_scores_tile_bf16,
+        .sdpa_scores_tile_f32q = &shaders.sdpa_scores_tile_f32q,
+        .sdpa_softmax_rows = &shaders.sdpa_softmax_rows,
+        .sdpa_pv_tile_bf16 = &shaders.sdpa_pv_tile_bf16,
+        .sdpa_pv_tile_f32 = &shaders.sdpa_pv_tile_f32,
     }, &ops);
     defer attn.deinit();
     var composed = try ComposedSdpa.init(&dev);
