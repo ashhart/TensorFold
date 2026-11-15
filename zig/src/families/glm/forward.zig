@@ -40,6 +40,7 @@ pub const Ctx = struct {
     moe_branch: bool = false, // the pending branch is the last MoE block's ye and wts: the next expand combines them
     q_normed: bool = false, // mlaKeys normed the rows' queries into qr (with the cache writes): mlaAttend's projection next
     keep_logits: bool = false, // GLM_RANKS=1 keeps full m_logits for draft rank inspection
+    draft_draws: ?*const Draws = null, // the MTP head's rows' rules, each keyed where its draft lands (null: argmax)
 };
 pub const Inject = struct { rows: Ref, spans: []const Span }; // tower rows: [at,at+n) -> [row,row+n)
 pub const Span = struct { at: u32, n: u32, row: u32 };
