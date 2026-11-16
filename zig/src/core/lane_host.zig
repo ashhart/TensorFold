@@ -35,9 +35,6 @@ const reply_keep = @import("lane_host_reply_keep.zig");
 const remote = @import("lane_remote.zig");
 
 pub const LaneHost = struct {
-    pub const Elastic = @import("cache_elastic.zig").Pool;
-    pub const IdleReclaim = @import("lane_idle_reclaim.zig");
-    elastic: ?*Elastic = null,
     gpa: Allocator,
     io: std.Io,
     core: *lanes.Engine,
@@ -50,10 +47,6 @@ pub const LaneHost = struct {
     admitted: std.ArrayList(*Job) = .empty,
     filling: std.ArrayList(*Job) = .empty, // admitted jobs whose prompt is still going in, a chunk a round, oldest first
     cancels: std.ArrayList(Id) = .empty,
-    cancel_overflow: [16]Id = undefined,
-    cancel_overflow_len: u8 = 0,
-    cancel_all_on_oom: bool = false,
-    oom_cancel_fallbacks: std.atomic.Value(u64) = .init(0),
     closing: std.atomic.Value(bool) = .init(false),
     stale: std.atomic.Value(bool) = .init(false), // the learner's last step: a put-back has not reached the device, so replies are refused
     st: @import("lane_host_status.zig").State = .{},
@@ -103,17 +96,14 @@ pub const LaneHost = struct {
     stall: @import("lane_stall.zig").Watch = .{}, // --stall-seconds' sentinel over the work scopes below; off: no thread
     activity: ?@import("lane_activity.zig").Activity = null, // owned work scopes for a backend's watchdog; null: off
     weight_release: ?@import("lane_activity.zig").WeightRelease = null, // restore before admission, release at idle
-    idle_reclaim: ?IdleReclaim.Owner = null,
     failure: ?@import("lane_activity.zig").Failure = null, // hears a round's or request's error; null: off
     load: load.State = .{}, // this host's part of the server's load ledger (lane_host_load.zig)
     capacity: ?load.Source = null, // how the engine holds KV, set before start; null: no capacity group
     kv: ?@import("kv_ledger.zig").Ledger = null, // Info.ledger's budget or the paged pool's (lane_host_ledger.zig)
     trace: ?*lane_trace.Trace = null, // TF_LANE_TRACE=<file>, read once at start (unless set before); null: no trace
     myelin: ?api.MyelinHook = null, // --myelin: live self-evolving Metal 4 runtime and /myelin API; null: off
-    auto_serve: @import("lane_host_auto_serve.zig").State = .{}, // --auto-serve-tuner: opt-in shadow/canary
     keep_reply: bool = false, // opt-in exact reply-end snapshot before slot release (lane_host_reply_keep.zig)
     reply_hook: reply_keep.Hook = .{},
-    packed_prefill: @import("lane_host_packed_prefill.zig").State = .{},
     pub const ThreadInit = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) anyerror!void };
     const Lesson = struct { request: *const api.LearnRequest, sink: api.LearnSink };
     pub const Job = @import("lane_job.zig").Job;
@@ -138,18 +128,11 @@ pub const LaneHost = struct {
     }
 
     pub fn start(h: *LaneHost) !void {
-        try admit.configureSpf(h, try @import("sys").environment.read(bool, "TENSORFOLD_ADMISSION_SPF", false));
-        h.core.cfg.checkSharedPrices() catch {
-            std.log.err("shared rounds would draft unpriced: no shared-round cost table (time the target's windows, or set shared_heads = false)", .{});
-            return error.UnpricedSharedDrafts;
-        };
-        if (h.cache) |cache| cache.rules.edit_cache = cache.rules.edit_cache orelse h.core.cfg.edit_cache;
         if (h.rounds != null and ledger.priced(h)) return error.LedgerWithRounds; // a planner admits past takeJob
         // opened here, not at init: an owner failing before start leaks no file; a failed start closes it below
         lane_trace.openInto(&h.trace, h.gpa, h.io);
         errdefer lane_trace.drop(&h.trace);
         if (h.rounds != null and !h.core.backend.pieces()) return error.PiecesUnsupported; // a drafter wrapper runs whole prompts
-        try @import("lane_host_packed_prefill.zig").configureFromEnv(h);
         reply_keep.attach(h);
         errdefer reply_keep.detach(h);
         h.thread = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, run, .{h});
@@ -190,10 +173,10 @@ pub const LaneHost = struct {
         return .{ .ctx = h, .vtable = if (vt.score != null and vt.decide != null) &decided_vtable else if (vt.score != null) &scored_vtable else &plain_vtable };
     }
 
-    /// Advertise cache availability and warm policy, preserving the family's rewind policy for later attachment.
+    /// Advertise the cache capabilities: warm turns follow the store, so a cache-less start claims none.
     pub fn advertiseCache(h: *LaneHost, store: ?*pc.Store) void {
         h.info_.prompt_cache = store != null;
-        h.info_.warm_turns = store != null and store.?.rules.warm != .off;
+        h.info_.warm_turns = store != null;
     }
 
     const plain_vtable: Engine.VTable = .{
@@ -211,7 +194,7 @@ pub const LaneHost = struct {
         .memory_op = memory_host.call,
         .myelin = @import("lane_host_myelin.zig").apiFn,
         .configure_stall = @import("lane_host_stall.zig").configure,
-        .configure_auto_serve = @import("lane_host_auto_serve.zig").configure,
+        .handoff = @import("lane_export.zig").serveHook,
     };
 
     const scored_vtable = @import("lane_host_vtable.zig").scoring(plain_vtable, scoring.score, null);
@@ -267,7 +250,11 @@ pub const LaneHost = struct {
     }
 
     fn cancelFn(ctx: *anyopaque, id: Id) void {
-        ends.queueCancel(self(ctx), id);
+        const h = self(ctx);
+        h.mutex.lockUncancelable(h.io);
+        defer h.mutex.unlock(h.io);
+        h.cancels.append(h.gpa, id) catch {};
+        h.wake.signal(h.io);
     }
 
     fn memoryFn(ctx: *anyopaque, reset_peak: bool) ?api.Memory {
@@ -284,7 +271,7 @@ pub const LaneHost = struct {
         const job: *Job = @ptrCast(@alignCast(ctx));
         job.host.lock();
         defer job.host.unlock();
-        return job.host.closing.load(.acquire) or ends.cancelPending(job.host, job.id);
+        return job.host.closing.load(.acquire) or std.mem.indexOfScalar(Id, job.host.cancels.items, job.id) != null;
     }
 
     /// A background pass's yield hook: a foreground request waits, a prompt fills or a stream decodes (under the lock).
@@ -305,21 +292,38 @@ pub const LaneHost = struct {
         const until: std.Io.Timeout = .{ .deadline = .fromNow(h.io, .{ .raw = .fromNanoseconds(h.warm_quiet), .clock = .awake }) };
         h.lock();
         defer h.unlock();
-        while (!h.closing.load(.acquire) and !@import("lane_host_warm.zig").otherWork(h, job) and !ends.cancelPending(h, job.id)) {
+        while (!h.closing.load(.acquire) and !@import("lane_host_warm.zig").otherWork(h, job) and std.mem.indexOfScalar(Id, h.cancels.items, job.id) == null) {
             h.wake.waitTimeout(h.io, &h.mutex, until) catch |e| return e == error.Timeout;
         }
-        h.load.yields += @intFromBool(!h.closing.load(.acquire) and !ends.cancelPending(h, job.id)); // foreground work came
+        h.load.yields += @intFromBool(!h.closing.load(.acquire) and std.mem.indexOfScalar(Id, h.cancels.items, job.id) == null); // foreground work came
         return false;
     }
 
     /// Hands a stream the tokens its rounds committed since the last delivery (their logprob rows first).
     pub fn send(h: *LaneHost, job: *Job) void {
-        ends.send(h, job);
+        const emitted = job.stream.emitted();
+        if (emitted.len > job.delivered) {
+            if (job.stream.logprobs != null) emit(job, .{ .logprobs = job.stream.rows.items[job.delivered..emitted.len] });
+            emit(job, .{ .tokens = emitted[job.delivered..] });
+            status.noteDecoded(h, job, emitted.len);
+            job.delivered = emitted.len;
+        }
     }
 
     /// Sends a stream's new tokens; true once it has finished and left the lists a status read walks.
     pub fn deliver(h: *LaneHost, job: *Job) bool {
-        return ends.deliver(h, job);
+        h.send(job);
+        if (!job.stream.finished) return false;
+        h.remove(job);
+        @import("lane_host_status.zig").publish(h); // the job left the list before the event
+        const reason: Reason = switch (job.stream.reason) {
+            .length => .length,
+            .cancelled => .cancelled,
+            .@"error" => .failed,
+            else => .stop,
+        };
+        h.finish(job, reason, job.stream.problem);
+        return true;
     }
 
     pub fn finish(h: *LaneHost, job: *Job, reason: Reason, message: []const u8) void {
@@ -332,18 +336,12 @@ pub const LaneHost = struct {
         if (h.rounds) |rd| rd.vtable.left(rd.ctx, @intFromPtr(job));
         job.reported();
         job.cache_promise = .{};
-        const adaptive = if (job.started) job.adaptiveStats() else null;
         if (job.scoped) |x| h.scoped.release(h.gpa, h.cache.?, x);
         h.gpa.free(job.marks);
         h.gpa.free(job.key);
         const s = &job.stream;
         const stats: Stats = if (job.started) .{ .rounds = s.rounds, .grammar = if (s.grammar_time.windows > 0) s.grammar_time else null, .drafted = s.drafted, .accepted = s.accepted, .min_rows = s.min_rows, .prefill_widths = s.prefill_widths.items, .loop_period = s.loop_period, .gpu_seconds = s.gpu_seconds, .memory_version = job.memory_version, .prefill_seconds = if (job.prefilled) |done| @as(f64, @floatFromInt(@as(i64, @intCast(@max(0, done - job.began))))) / 1e9 else null, .remote_prefix = if (s.reuse.remote) s.cached else 0, .pulled_prefix = if (s.reuse.pulled) s.cached else 0, .prompt_cache = if (h.cache != null) job.why.ended(job.stream.cached) else if (job.stream.cache_why) |w| w.ended(job.stream.cached) else null } else .{};
         var told = if (job.started) recalls.finished(h, job, reason, stats) else stats;
-        told.adaptive = adaptive;
-        if (job.started and job.custom == null and job.request.draft_token_ids.len > 0) {
-            const replay = job.proposer.replay;
-            told.replay = .{ .checked = replay.checked, .kept = replay.kept };
-        }
         told.queued_seconds = if (job.admitted_ns) |at| @as(f64, @floatFromInt(@max(0, at - job.submitted))) / 1e9 else 0;
         if (job.started and job.delivered > 0 and job.request.max_tokens > 0 and
             !job.request.background and !job.request.untaught and (reason == .stop or reason == .length))
@@ -429,7 +427,6 @@ pub const LaneHost = struct {
             h.finish(job, .failed, "out of memory");
             return .failed;
         };
-        admit.admittedSpf(h, job);
         h.unlock();
         return .{ .job = job };
     }
@@ -507,11 +504,10 @@ pub const LaneHost = struct {
         if (done > began) h.st.prefill_rate = @as(f64, @floatFromInt(filled_new)) / (@as(f64, @floatFromInt(done - began)) / 1e9);
         h.st.prefill_at = done;
         job.prefilled = done;
-        const prompt_ns = load.credit(h, job);
+        load.credit(h, job);
         h.unlock();
         @import("lane_host_status.zig").publish(h); // the fill ends here
         rows_host.prefilled(h, filled_new, done - began);
-        h.packed_prefill.notePrefilled(job, filled_new, prompt_ns);
         job.reported();
         if (job.memory_snap == null and job.request.scope == 0) if (h.cache) |store| {
             store.report(job.request.prompt.len, remote.cachedOwn(job), store.counts.kept - job.kept0, done);
@@ -588,6 +584,4 @@ test {
     _ = @import("lane_host_fetch.zig");
     _ = @import("lane_host_cache_queue_test.zig");
     _ = @import("lane_host_reply_keep.zig");
-    _ = @import("lane_host_auto_serve_test.zig");
-    _ = @import("lane_host_packed_prefill_test.zig");
 }

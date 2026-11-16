@@ -1,4 +1,4 @@
-//! The engine a server drives (`Engine`), and `LaneHost`: the lane core served on one thread, rounds left to it.
+//! The engine a server drives (``Engine``), and ``LaneHost``: the lane core served on one thread, rounds left to it.
 const std = @import("std");
 const lanes = @import("lanes");
 const Allocator = std.mem.Allocator;
@@ -29,7 +29,6 @@ pub const MyelinMode = myelin_api.MyelinMode;
 pub const MyelinInstallSpec = myelin_api.MyelinInstallSpec;
 pub const MyelinApi = myelin_api.MyelinApi;
 pub const MyelinHook = myelin_api.MyelinHook;
-pub const AutoServeMode = enum(u8) { off = 0, shadow = 1, canary = 2 };
 /// One image of a request (``Request.images``): the tower's input and the placeholder rows its output replaces.
 pub const Image = lanes.stream.Image;
 pub const Audio = lanes.stream.Audio;
@@ -41,7 +40,6 @@ pub const LogprobRow = lanes.LogprobRow;
 
 pub const CallGate = @import("engine_request_controls.zig").CallGate;
 pub const Structure = @import("engine_request_controls.zig").Structure;
-pub const DraftHint = @import("engine_request_controls.zig").DraftHint;
 pub const grammar = lanes.grammar;
 pub const pocket_usage = lanes.pocket_usage;
 pub const Request = @import("engine_request.zig").Request;
@@ -64,7 +62,6 @@ pub const AudioOffer = vision_types.AudioOffer;
 pub const VisionOpen = vision_types.VisionOpen;
 pub const ImageShare = vision_types.ImageShare;
 pub const Size = vision_types.Size;
-pub const PictureLimits = vision_types.PictureLimits;
 pub const visionGate = vision_types.gate;
 pub const visionDeclared = vision_types.declared;
 pub const visionWords = vision_types.words;
@@ -107,11 +104,11 @@ pub const FailureCode = enum { handover_not_loaded };
 pub const Event = union(enum) {
     /// The prompt is in the cache: ``cached`` of its tokens came from a kept prefix.
     prefilled: u32,
-    /// A `return_progress` prompt's rows so far, each higher; the last, `done == total`, precedes `prefilled`.
+    /// A ``return_progress`` prompt's rows so far, each higher; the last, ``done == total``, precedes ``prefilled``.
     progress: Progress,
     /// The next ``tokens`` event's logprob rows, one a token (``logprobs`` requests); valid only during the call.
     logprobs: []const LogprobRow,
-    /// The prompt's rows, one a prompt token after first, right after `prefilled` (`prompt_logprobs` requests).
+    /// The prompt's rows, one a prompt token after the first, right after ``prefilled`` (``prompt_logprobs`` requests).
     prompt_logprobs: []const LogprobRow,
     /// Tokens committed for this request, in order; valid only during the call.
     tokens: []const u32,
@@ -129,12 +126,8 @@ pub const Rerank = struct { yes: u32, no: u32 };
 pub const CudaPoolSizing = @import("cuda_pool_sizing.zig").CudaPoolSizing;
 pub const DraftKv = lanes.config.DraftKv;
 
-/// A family's rewind policy: an internal server setting, never published as a /v1/models capability.
-pub const RewindCuts = enum { enabled, disabled };
-
 /// What the engine serves, fixed once it has loaded.
 pub const Info = struct {
-    mem_governor_budget: if (@import("mem_governor_config.zig").available) u64 else struct {} = if (@import("mem_governor_config.zig").available) 0 else .{},
     draft_kv: ?DraftKv = null,
     /// The loaded world; multi-rank engines override the local engine's one before publication.
     benchmark_ranks: ?u32 = 1,
@@ -162,7 +155,7 @@ pub const Info = struct {
     loop_guard: bool = false,
     /// The engine enforces a token budget while the think block is open.
     thinking_budget: bool = true,
-    /// The model emits reasoning; false: all reply text is answer content, regardless of enable_thinking.
+    /// The model can emit a reasoning block; false: all reply text is answer content, whatever enable_thinking renders.
     reasoning: bool = true,
     /// The reply opens its own think block or answers without one: text that does not open a block is all answer.
     reasoning_optional: bool = false,
@@ -184,7 +177,6 @@ pub const Info = struct {
     prefill_step: u32 = 0,
     /// The minimum distance between template message cuts; exact-start families may keep adjacent turns.
     prefill_min_chunk: u32 = 256,
-    prefill_anchor: bool = false,
     prompt_cache: bool = false, // the engine keeps prompt states between requests, so ``prefilled`` counts restored tokens
     cache_salt: bool = false, // requests may carry cache_salt: the prompt cache goes by Request.cacheKey() (the lane host's), apart per salt
     confidential_keep: bool = false, // --confidential-keep-seconds wires a bound, a wipe and a per-key salt into its kept states
@@ -198,24 +190,18 @@ pub const Info = struct {
     cuda_pool_after_warmup: ?CudaPoolSizing = null,
     /// A prompt-only request (max_tokens 0) keeps its end state: the server prefills each reply for the next turn.
     warm_turns: bool = false,
-    /// Family rewind policy, effective only with prompt_cache; preserved while adapters construct their cache.
-    rewind_cuts: RewindCuts = .enabled,
     /// Where grammar requests keep prompt states: shared, or their own (the server then skips their warm passes).
     structured_states: enum { shared, own } = .shared,
     /// The engine decodes plain whatever a request asks: no drafter loaded, or this chip is faster plain.
     plain_only: bool = false,
     /// Available proposals, independent of a request's choice to use them.
     draft_sources: DraftSources = .{},
-    /// immutable retained-prefix plan applied at startup, not a process memory limit or current cache occupancy.
+    /// The immutable retained-prefix plan applied at startup, not a process memory limit or current cache occupancy.
     prompt_cache_plan: ?PromptCachePlan = null,
-    /// --decode-share: the reply's share of a fill step's wall time beside live decoders; null: engine's default.
+    /// --decode-share: the reply's share of a fill step's wall time beside live decoders; null: the engine's default.
     decode_share: ?f64 = null,
-    /// engine-level default for --decode-share: long fills only; flag wins; the env beats it; others pass null.
+    /// engine-level default for --decode-share: long fills only; the flag wins; the env beats it; others pass null.
     default_decode_share: ?f64 = null,
-    /// --decode-gap: a long prompt's whole chunks run back to back while decoders wait at most this (0: off).
-    decode_gap_ms: u32 = 0,
-    /// Estimated streams that fit at 4K, 16K and 32K tokens of context each (stream_capacity.zig); null: unknown.
-    stream_capacity: ?stream_capacity.Estimate = null,
     /// The engine scores decisions (`score`) and writes no text: the server refuses text requests.
     decides: bool = false,
     /// The engine is a reranker (it scores through `score`): the server answers POST /v1/rerank only when set.
@@ -233,7 +219,7 @@ pub const Info = struct {
     slide_conversations: bool = false,
     /// Folded Memory Weights v3 is active for `--slide` (fast weight compilation & exact deletion).
     folded_memory: bool = false,
-    /// If a request's caches fit beside the running streams' now (null: a free lane does); else it waits in order.
+    /// Whether a request's caches fit beside the running streams' now (null: a free lane does); else it waits in order.
     admit: ?Admit = null,
     /// A byte budget each request promises its caches from as it is admitted (null: none); never beside `admit`.
     ledger: ?Ledger = null,
@@ -248,21 +234,11 @@ pub const Info = struct {
     }
 
     /// What a lane engine's streams enforce themselves (core/lanes/stream.zig): loop guards and answer limits.
-    pub inline fn governorBudget(i: Info) u64 {
-        if (comptime @import("mem_governor_config.zig").available) return i.mem_governor_budget;
-        return 0;
-    }
-
     pub fn ofLanes(i: Info) Info {
         var out = i;
         out.loop_guard = true;
         out.answer_limit = true;
         return out;
-    }
-
-    /// A rewind mark needs both the family's policy and an advertised prompt cache.
-    pub fn effectiveRewindCuts(i: Info) bool {
-        return i.prompt_cache and i.rewind_cuts == .enabled;
     }
 };
 
@@ -306,16 +282,13 @@ pub const Owned = @import("engine_plan.zig").Owned;
 pub const Release = @import("engine_plan.zig").Release;
 pub const SubmitError = error{ Closed, Busy, InvalidSpans, Stale, InvalidRequest, MemoryPressure }; // Stale: put-back has not reached the device
 
-/// What a request refused under critical memory pressure says (a 503).
-pub const pressure_message = "the system is under critical memory pressure: the server takes no new requests until it eases; retry shortly";
-
-/// What a reply refused or ended for `Stale` says, a submit's error and a queued job's failure alike.
-pub const stale_message = "a Living Weights delete could not be put back on the device: send the delete again to retry it, or restart the server";
+pub const pressure_message = @import("engine_messages.zig").pressure_message;
+pub const stale_message = @import("engine_messages.zig").stale_message;
 
 /// The longest engine refusal message the server keeps; a longer one is cut at a UTF-8 boundary.
 pub const refusal_bytes = 256;
 
-/// A worked example for learner: token ids, the answer from `start`; `decide`: its assistant header's last row.
+/// A worked example for the learner: token ids, the answer from `start`; `decide`: its assistant header's last row.
 pub const Example = struct { ids: []const u32, start: u32, decide: u32, subject: u32 = 0, value: u32 = 0, context: u32 = 0 }; // subject: the row of its last token; value: the row before its answer's value (0: none); context: the rows of a conversation before its own turn, which other examples share (0: none)
 
 /// One fact's lesson (Sliding Weights): answers, held-out answers, near misses, and prompts that must not move.
@@ -355,39 +328,35 @@ pub const Engine = struct {
         score: ?*const fn (ctx: *anyopaque, prompt: []const u32, labels: []const u32, logits: []f64, mass: bool) error{Failed}!f64 = null,
         /// Each branch's label logits at its last row after the decision's shared trunk.
         decide: ?*const fn (ctx: *anyopaque, d: *Decision) error{ Failed, Refused }!void = null,
-        /// Queue `request` for family's learner; it stays valid until `done`. Null: this engine does not learn.
+        /// Queue `request` for the family's learner; it stays valid until `done`. Null: this engine does not learn.
         learn: ?*const fn (ctx: *anyopaque, request: *const LearnRequest, sink: LearnSink) LearnError!void = null,
         /// Recall's record for every later request's drafts and writes, before any request (null: no record read).
         recall: ?*const fn (ctx: *anyopaque, store: *lanes.recall_store.Store) void = null,
-        /// A kept-state question for engine thread (valid until `done`, for good once withdrawn); false: refused.
+        /// A kept-state question for the engine thread (valid until `done`, for good once withdrawn); false: refused.
         imprint: ?*const fn (ctx: *anyopaque, ask: *ImprintAsk) bool = null,
-        /// A planned stop's first half: no more work, disk writes finished under a deadline, engine thread joined.
+        /// A planned stop's first half: no more work, disk writes finished under a deadline, the engine thread joined.
         drain: ?*const fn (ctx: *anyopaque) void = null,
-        /// server's load-ledger producer at attach, null at detach (load_ledger.zig); null entry: no engine group.
+        /// The server's load-ledger producer at attach, null at detach (load_ledger.zig); null entry: no engine group.
         load: ?*const fn (ctx: *anyopaque, producer: ?load_ledger.Producer) void = null,
-        /// Asked once per whole request: returned message is the refusal, up to `refusal_bytes`; null: accepted.
+        /// Asked once per whole request: the returned message is the refusal, up to `refusal_bytes`; null: accepted.
         refusal: ?*const fn (ctx: *anyopaque, request: *const Request, out: []u8) ?[]const u8 = null,
-        /// A reference WAV file's codec rows in `gpa`, on speech engine's own thread; null: it encodes no voices.
+        /// A reference WAV file's codec rows in `gpa`, on the speech engine's own thread; null: it encodes no voices.
         encode_voice: ?*const fn (ctx: *anyopaque, gpa: Allocator, wav: []const u8) EncodeVoiceError![][10]i32 = null,
         /// Folded Memory Weights v3 synchronous op on the engine thread; null when not attached.
         memory_op: ?*const fn (ctx: *anyopaque, op: *const MemoryOp) MemoryResult = null,
         /// TensorFold Myelin live telemetry and control API when opened with --myelin; null otherwise.
         myelin: ?*const fn (ctx: *anyopaque) ?MyelinApi = null,
         configure_stall: ?*const fn (*anyopaque, stall.Config) anyerror!void = null, // --stall-seconds, once after open; null: refused
-        configure_auto_serve: ?*const fn (*anyopaque, AutoServeMode) anyerror!void = null, // --auto-serve-tuner, opt-in
+        /// The hand-off exports this engine holds, served over HTTP (`GET /v1/handoff/<id>`); null: it serves none.
+        handoff: ?*const fn (ctx: *anyopaque) ?@import("lane_export.zig").Serve = null,
     };
     pub fn info(e: Engine) Info {
         var out = e.vtable.info(e.ctx);
-        if (comptime @import("mem_governor_config.zig").budget > 0) out.mem_governor_budget = @import("mem_governor_config.zig").budget;
         // A video advertisement is real only for a serving engine with usable bounds.
         if (out.video) |v| out.video = v.advertised(e.vtable.submit_video != null);
         return out;
     }
     pub fn submit(e: Engine, id: Id, request: *const Request, sink: Sink) SubmitError!void {
-        return e.submitWithBudget(@import("mem_governor_config.zig").budget, id, request, sink);
-    }
-    pub inline fn submitWithBudget(e: Engine, comptime budget: u64, id: Id, request: *const Request, sink: Sink) SubmitError!void {
-        if (comptime budget > 0) try @import("mem_governor_admission.zig").check(e, request, budget);
         try @import("cache_modes.zig").validate(request.decode_spans);
         const info_ = e.info();
         if (request.embedding != null and request.readout != null) return error.InvalidRequest;
@@ -497,25 +466,18 @@ pub const LaneHost = @import("lane_host.zig").LaneHost;
 pub const memoryWanted = @import("lane_host_memory.zig").wanted;
 /// TENSORFOLD_PREFILL_* values the lane host would misread, refused at serve start (lane_host_env.zig).
 pub const prefill_env = @import("lane_host_env.zig");
-pub const stream_capacity = @import("stream_capacity.zig");
 /// An opt-in family round planner for the lane host, in place of its `prefill_step` chunks (lane_rounds.zig).
 pub const Rounds = @import("lane_host.zig").Rounds;
-/// Packed multi-request bit-exact prefill cohorts, flat descriptors, and MoE cost gating.
-pub const packed_prefill = @import("packed_prefill/root.zig");
 /// Exact prompt reuse between requests, for any family (prompt_cache.zig).
 pub const prompt_cache = @import("prompt_cache.zig");
 pub const cache_salt_key = @import("cache_salt_key.zig");
 pub const rows_peak_allocator = @import("rows_peak_allocator.zig");
 /// The same for a paged cache over the backend's own KV pages (prompt_radix.zig).
 pub const prompt_radix = @import("prompt_radix.zig");
-/// Decoded prompt rows as canonical spans, for a cache keyed by arithmetic that made each row (cache_modes.zig).
+/// Decoded prompt rows as canonical spans, for a cache keyed by the arithmetic that made each row (cache_modes.zig).
 pub const cache_modes = @import("cache_modes.zig");
 /// Shared prompt-cache room callback and host-store regression fixtures (cache_room.zig).
 pub const cache_room = @import("cache_room.zig");
-/// Shared lane-host startup helpers: host RAM query, prompt-cache wiring, and start.
-pub const lane_host_setup = @import("lane_host_setup.zig");
-/// Shared image and video preparation adapters bridging family processors to `engine_api`.
-pub const vision_bridge = @import("vision_bridge.zig");
 
 /// Learned prompt-cache states on disk (prompt_imprint.zig), and when a shared cut goes there (prompt_learn.zig).
 pub const prompt_imprint = @import("prompt_imprint.zig");
@@ -532,7 +494,7 @@ pub const ImprintDisk = @import("rows_ask.zig").Disk;
 pub const recall_store = lanes.recall_store;
 /// The idle keepalive's ticker and target contract.
 pub const keepalive = @import("keepalive.zig");
-/// A model's original files kept before --slide teaches it, its hold and rollback (originals.zig).
+/// A model folder's original files kept before --slide first teaches it, its hold and its rollback (originals.zig).
 pub const originals = @import("originals.zig");
 pub const save_guard = @import("save_guard");
 test {
@@ -541,7 +503,5 @@ test {
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
     _ = cache_room;
-    _ = lane_host_setup;
-    _ = vision_bridge;
     _ = @import("rows_header_test.zig");
 }

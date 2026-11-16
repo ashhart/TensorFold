@@ -57,6 +57,7 @@ test {
     _ = @import("request_id.zig");
     _ = @import("request_id_test.zig");
     _ = @import("responses_count_test.zig");
+    _ = @import("handoff_routes_test.zig");
     _ = @import("admission_cli.zig");
     _ = @import("serve_capacity.zig");
     _ = @import("connection_cli.zig");

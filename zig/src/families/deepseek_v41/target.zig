@@ -53,6 +53,8 @@ pub const GpuTarget = struct {
     ingest_window: u32 = 0,
     /// each slot's next request's reply budget (`admit`, before its prefill): its pool admission's price
     max_new: [16]?u64 = @splat(null),
+    /// each slot's armed export point (`arm`): run once at the next prompt's cut, then cleared
+    cut: [16]?iface.Target.Cut = @splat(null),
     /// the next `begin`'s admission as the round planner decided it (kv/sched.zig); null: priced at `begin`
     admission: ?Planned = null,
     /// each slot's last `prefill`'s resume point and miss account (`resumed` / `missed`, for the reply's cache stats)
@@ -77,7 +79,7 @@ pub const GpuTarget = struct {
         return .{ .ptr = t, .vtable = &vtable };
     }
 
-    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed, .scored_prompt = scoredPrompt };
+    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed, .scored_prompt = scoredPrompt, .arm = arm };
 
     fn admit(p: *anyopaque, slot: u32, max_new: u64) void {
         const t = self_(p);
@@ -115,6 +117,11 @@ pub const GpuTarget = struct {
     /// Before a prompt's pick: its last row `row` drawn among `bits` (empty: unmasked).
     fn stageLast(t: *GpuTarget, row: u32, bits: []const u32) !void {
         return t.stage(if (bits.len > 0) &.{.{ .row = row, .bits = bits }} else &.{});
+    }
+
+    fn arm(p: *anyopaque, slot: u32, cut: ?iface.Target.Cut) void {
+        const t = self_(p);
+        if (slot < t.cut.len) t.cut[slot] = cut;
     }
 
     fn self_(p: *anyopaque) *GpuTarget {
@@ -175,6 +182,11 @@ pub const GpuTarget = struct {
             // the decoder replay over the prompt's tail (full mode: nothing)
             try t.f.finishPrompt();
             try t.handTaps(slot);
+            // the slot stands after the prompt's tokens but the last: the hand-off's export point
+            if (slot < t.cut.len) if (t.cut[slot]) |c| {
+                t.cut[slot] = null;
+                c.run(c.ptr);
+            };
             var one: [1]u32 = undefined;
             var out = [_][]u32{&one};
             try window(p, &.{.{ .slot = slot, .start = ids.len - sp.window, .tokens = ids[ids.len - sp.window ..], .parents = null, .draws = &.{draw}, .sampling = sampling, .masks = bits, .logprobs = if (t.prompt_row != null) t.prompt_k else null, .logrows = if (t.prompt_row) |v| @as([*]LogRow, @ptrCast(v))[0..1] else &.{} }}, &out);
