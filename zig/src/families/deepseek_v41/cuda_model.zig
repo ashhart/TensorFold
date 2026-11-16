@@ -227,11 +227,7 @@ pub const Model = struct {
         so.resident_bytes = try @import("session_budget.zig").agree(&m.session.plan, so.resident_bytes, o.prompt_cache_gib);
         m.cfg = try Config.readBound(gpa, io, pack_dir, o.bound, false);
         // the release's FP8 blocks parse (Metal runs them); refused here, before any pack or launch on CUDA
-        if (@import("cuda_format.zig").problem(&m.cfg, world)) |text| {
-            if (!quiet) std.log.err("{s}", .{text});
-            return error.UnsupportedCheckpoint;
-        }
-        if (m.cfg.format == .release_fp8) try @import("cuda_format.zig").boot(&m.kernels, &m.ctx, io, &m.cfg, m.tcfg.rank, world);
+        try @import("cuda_format.zig").admit(&m.kernels, &m.ctx, io, &m.cfg, m.tcfg.rank, world);
         try @import("block_admission.zig").serving(&m.cfg, world);
         if (o.own_prefill) try @import("block_admission.zig").nativePrefill(&m.cfg, world);
         m.pack = if (o.bound) |b| try Pack.openBound(gpa, io, b) else try Pack.open(gpa, io, pack_dir);
@@ -326,10 +322,7 @@ pub const Model = struct {
             m.f.opts.rope_rows = c + 2048;
         }
         try @import("serve_knobs_apply.zig").apply(&m.f, a, io, m.tcfg.rank);
-        if (m.cfg.format == .release_fp8) if (@import("cuda_format.zig").exl3Knob(m.f.opts, (try l2pf_mod.settings(m.f.opts)).mode != .off, try ex_stacks.enabled(), try forms_inplace.enabled())) |knob| {
-            if (!quiet) std.log.err("DeepSeek V4.1 CUDA: {s} is an EXL3-only setting; unset it for the release checkpoint", .{knob});
-            return error.BadKnob;
-        };
+        try @import("cuda_format.zig").checkKnobs(&m.cfg, m.f.opts, (try l2pf_mod.settings(m.f.opts)).mode != .off, try ex_stacks.enabled(), try forms_inplace.enabled());
         m.slots = try slots_mod.countFromEnv();
         const pool_opts = try kvs.optionsFromEnv(@intCast(m.f.opts.limit), world);
         // TF_CUDA_CARVEOUT=1: the pool's family tensors in the display carveout first; refused without a pool
