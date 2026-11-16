@@ -36,6 +36,7 @@ pub const Ctx = struct {
     segs: []const Seg = &.{}, // a shared window's streams in row order (empty: every row is `s`'s)
     inject: ?*const Inject = null, // a prompt pass's image rows over its placeholder embeddings
     draws: ?*const Draws = null, // the rows' draw rules in row order (null: every row draws greedily)
+    masks: ?@import("slot_masks.zig").MaskRows = null, // structured output: disallowed tokens masked before draw
     moe_branch: bool = false, // the pending branch is the last MoE block's ye and wts: the next expand combines them
     q_normed: bool = false, // mlaKeys normed the rows' queries into qr (with the cache writes): mlaAttend's projection next
     keep_logits: bool = false, // GLM_RANKS=1 keeps full m_logits for draft rank inspection
@@ -564,9 +565,8 @@ pub fn headWith(x: *const Ctx, e: mtl.ComputeEncoder, hw: wts.Affine, in: Ref, l
         q.n = n;
         if (on(x, "head_qmv")) qmv(x, e, if (x.c.tp > 1) x.k.qmv_head_tp else x.k.qmv_head, in, q, logits, rows);
         if (!on(x, "head_argmax")) return;
-        const payload = @import("draw_rule.zig").Payload.init(if (greedy) null else x.draws, rows, vocab);
-        // draw_dispatch splits the rows into runs of one mode: sampled tf_sample_full, else argmax.
-        @import("draw_dispatch.zig").encode(e, x.k.sample, x.k.argmax, logits.buf, logits.off, picks.buf, picks.off, &payload, n);
+        if (!greedy and x.masks != null) std.debug.assert(x.c.tp == 1 and n == x.c.vocab);
+        @import("draw_dispatch.zig").maskAndDraw(e, x.k.sample, x.k.argmax, if (greedy) null else x.masks, logits.buf, logits.off, picks.buf, picks.off, if (greedy) null else x.draws, rows, vocab, n);
     }
     if (x.c.tp > 1) x.ep.?.argmax(e, logits, picks, n, part[0], rows);
 }
