@@ -35,6 +35,7 @@ pub const names = [_][]const u8{
     "dsv41_lin2",
     "dsv41_rel",
     "dsv41_rel_glue",
+    "dsv41_rel_ex",
 };
 fn Blob(comptime name: []const u8) type {
     return struct {
