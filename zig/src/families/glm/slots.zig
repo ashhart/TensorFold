@@ -12,6 +12,8 @@ const kept_mod = @import("kept.zig");
 const Engine = @import("engine.zig").Engine;
 const Ref = @import("weights.zig").Ref;
 const Fence = @import("../../core/fence.zig").Fence;
+const Masks = @import("../../core/grammar_mask.zig").Masks;
+const slot_masks = @import("slot_masks.zig");
 const lanes = @import("lanes");
 const rp = @import("round_prof.zig");
 
@@ -19,7 +21,7 @@ const rp = @import("round_prof.zig");
 const ring_len = 64;
 
 /// One stream's rows in a shared window: its pending token, then the drafts the slot holds, then host drafts.
-pub const Win = struct { slot: u32, pending: u32, held: u32, tokens: []const u32 };
+pub const Win = struct { slot: u32, pending: u32, held: u32, tokens: []const u32, masks: []const u32 = &.{} };
 /// A pass encoded in each window's buffer behind its forward, and told whether that buffer completed.
 pub const Follow = struct {
     ctx: *anyopaque,
@@ -77,6 +79,7 @@ pub const Slots = struct {
     ring_cb: [ring_len]?mtl.CommandBuffer = @splat(null), // the queued round writing each slot (retained) until read
     fence: ?Fence = null, // orders queued rounds on the GPU
     pool: ?pool_mod.Pool = null, // one Mac: the streams share the engine's MLA caches (GLM_POOL=0: a window each)
+    masks: ?Masks = null, // structured output's bits: a window's rows and a first token's, made at the first grammar
 
     const Open = struct { cb: mtl.CommandBuffer, enc: mtl.ComputeEncoder, pool: mtl.objc.Pool };
 
@@ -104,6 +107,7 @@ pub const Slots = struct {
         rp.destroy(sl.prof, gpa);
         sl.dropRing();
         if (sl.fence) |f| f.deinit();
+        if (sl.masks) |*m| m.deinit();
         var it = sl.snaps.valueIterator();
         while (it.next()) |snap| kept_mod.freeSnap(gpa, snap.*);
         sl.snaps.deinit(gpa);
@@ -293,6 +297,7 @@ pub const Slots = struct {
         const e = sl.e;
         var segs: [st.max_rows]fwd.Seg = undefined;
         if (wins.len == 0 or wins.len > segs.len) return error.WindowOutOfStep;
+        const masks = try slot_masks.stage(sl, wins);
         const t_in = platform.c.mach_absolute_time();
         sl.settleAll();
         try sl.launch(); // the GPU runs the keeps and drafts while the window encodes
@@ -317,6 +322,7 @@ pub const Slots = struct {
         }
         x.s = segs[0].s;
         x.segs = segs[0..wins.len];
+        x.masks = masks;
         fwd.backbone(&x, enc, e.sc.ids, total, segs[0].pos);
         fwd.head(&x, enc, e.sc.hidden, e.sc.logits, e.sc.picks, total);
         if (sl.follow) |f| f.encode(f.ctx, sl, sl.open.?.cb, enc, wins);
@@ -337,6 +343,16 @@ pub const Slots = struct {
         sl.windows += 1;
         for (wins) |w| sl.slots[w.slot].seen = sl.windows;
         sl.digest = std.hash.Wyhash.hash(sl.windows, std.mem.sliceAsBytes(Engine.u32s(e.sc.picks, total)));
+    }
+
+    /// Slot `i`'s first token drawn again from its prompt's last row, among `mask`'s allowed tokens.
+    pub fn firstMasked(sl: *Slots, i: u32, mask: []const u32, draws: ?*const fwd.Draws) !u32 {
+        return slot_masks.firstMasked(sl, i, mask, draws);
+    }
+
+    /// Slot `i`'s first `out.len` held drafts as host tokens: the open buffer's drafts land first.
+    pub fn heldTokens(sl: *Slots, i: u32, out: []u32) !void {
+        return slot_masks.heldTokens(sl, i, out);
     }
 
     /// A handle for host token `t`: its ring slot.
@@ -430,7 +446,7 @@ pub const Slots = struct {
     }
 
     /// Every window no keep settled kept all its rows.
-    fn settleAll(sl: *Slots) void {
+    pub fn settleAll(sl: *Slots) void {
         for (sl.slots) |*slot| if (slot.used and slot.rows > 0) sl.settle(slot, slot.rows);
     }
 
