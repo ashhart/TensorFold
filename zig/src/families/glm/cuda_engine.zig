@@ -194,10 +194,11 @@ pub const Engine = struct {
         if (o.settings.mtp_chain and o.mtp and !o.drafter and world == 2 and !c.dsa)
             e.mtp_pick = try m.mods[6].function("tf_glm_mtp_pick");
         if (e.mtp_pick != null and rank == 0) std.log.info("glm: TF_GLM_MTP_CHAIN=1, greedy MTP IDs stay on device between drafts", .{});
-        const has_packs = o.settings.dense_bits != 16 or o.settings.head_bits != 16;
+        e.settings = o.settings.exactBits(try ctx.capability()); // unnamed bits on a GB10: bf16 held exactly at 12
+        const has_packs = e.settings.dense_bits != 16 or e.settings.head_bits != 16;
         if (has_packs and !o.settings.tiled) return error.PackedNeedsGlmMm;
         if (held.count > 1) try held_shares.refused(&o, o.drafter, o.vision != null or has_packs);
-        const tiler: tile.Tiler = .{ .gpa = gpa, .mk = &e.m.mm, .s = stream, .d = d, .enabled = o.settings.tiled, .dense = o.settings.dense_bits, .head = o.settings.head_bits, .packs = &e.packs };
+        const tiler: tile.Tiler = .{ .gpa = gpa, .mk = &e.m.mm, .s = stream, .d = d, .enabled = o.settings.tiled, .dense = e.settings.dense_bits, .head = e.settings.head_bits, .packs = &e.packs };
         e.w = try @import("cuda_load_owner.zig").finish(try weights.load(gpa, io, d, stream, e.m.tools(), checkpoint, c, share, layers, o.mtp), tiler, tile.Tiler.apply);
         errdefer e.w.deinit();
         errdefer {

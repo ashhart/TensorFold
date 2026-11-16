@@ -88,6 +88,7 @@ test {
     _ = @import("cuda_ranks_test.zig");
     _ = @import("cuda_witness.zig");
     _ = @import("cuda_bi_test.zig");
+    _ = @import("cuda_exact12_test.zig");
     _ = @import("cuda_ranks_roce_test.zig");
     _ = @import("cuda_index_share.zig");
     _ = @import("cuda_opt_in_test.zig");
