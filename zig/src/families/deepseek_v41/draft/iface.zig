@@ -62,6 +62,8 @@ pub const Target = struct {
         missed: ?*const fn (ptr: *anyopaque, slot: u32) ?sessions.store.Miss = null,
         /// Committed rows' taps for positions [start, start + rows), in order; null: not kept. null fn: none kept.
         history: ?*const fn (ptr: *anyopaque, slot: u32, start: u64, rows: u32) ?Taps = null,
+        /// The slot's next `prefill` calls `cut` at the prompt's last-but-one token (export point); null disarms.
+        arm: ?*const fn (ptr: *anyopaque, slot: u32, cut: ?Cut) void = null,
     };
 
     /// The target keeps committed rows' taps, so the drafter may take a plain round's rows later (`history`).
@@ -86,6 +88,13 @@ pub const Target = struct {
     /// The miss account of the slot's last `prefill` (null: none, or a target that does not say).
     pub fn lastMiss(t: Target, slot: u32) ?sessions.store.Miss {
         return if (t.vtable.missed) |f| f(t.ptr, slot) else null;
+    }
+
+    /// A call at a prompt's cut: the slot stands after the prompt's tokens but the last, which is still pending.
+    pub const Cut = struct { ptr: *anyopaque, run: *const fn (ptr: *anyopaque) void };
+
+    pub fn arm(t: Target, slot: u32, cut: ?Cut) void {
+        if (t.vtable.arm) |f| f(t.ptr, slot, cut);
     }
 
     /// A slot's whole prompt whose rows but the last are in (its `finish` / `tail` follows).

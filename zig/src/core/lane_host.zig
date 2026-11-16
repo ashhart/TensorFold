@@ -194,6 +194,7 @@ pub const LaneHost = struct {
         .memory_op = memory_host.call,
         .myelin = @import("lane_host_myelin.zig").apiFn,
         .configure_stall = @import("lane_host_stall.zig").configure,
+        .handoff = @import("lane_export.zig").serveHook,
     };
 
     const scored_vtable = @import("lane_host_vtable.zig").scoring(plain_vtable, scoring.score, null);

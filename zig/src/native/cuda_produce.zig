@@ -208,6 +208,10 @@ pub fn checkStartupGeometry(g: qwen35.geometry.Geometry, format: reuse.Format, p
 
 /// The producer for Qwen3.8-27B on CUDA, its geometry and the loaded checkpoint's name checked first; else null.
 pub fn open(comptime F: type, gpa: std.mem.Allocator, a: std.mem.Allocator, loaded: anytype, link: []const u8, bound: *const @import("core").checkpoint_identity.Bound, problem: *[]const u8) !?*Produce {
+    if (std.mem.eql(u8, link, api.LaneHost.Remote.http_link)) {
+        problem.* = "--mcdma-produce http serves DeepSeek V4.1 exports only; Qwen3.8-27B exports on an mcdma-rpcd link";
+        return null;
+    }
     if (comptime F != qwen35.native or builtin.os.tag != .linux) {
         problem.* = if (F != qwen35.native) "--mcdma-produce exports Qwen3.8-27B (qwen3_5) states only (#1594 step 2b)" else "--mcdma-produce runs on Linux, beside mcdma-rpcd's listen daemon";
         return null;
