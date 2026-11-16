@@ -10,6 +10,7 @@ fn Rules(comptime Rule: type) type {
         const all = [_]Rule{
             .{ .name = "TF_PRODUCE_HELD_GIB", .scope = .cuda, .kind = .u64, .min = 1, .max = 1024, .forms = "whole GiB from 1 to 1024 of hand-off exports held at once (default 32)" },
             .{ .name = "TF_DSV41_HANDOFF_DUMP", .scope = .cuda, .kind = .path, .forms = "a directory path without control characters, where a DeepSeek-V4.1 producer writes each hand-off export" },
+            .{ .name = "TF_DSV41_PRODUCE_LINK", .scope = .cuda, .kind = .path, .forms = "an mcdma-rpcd listen link name (1 to 20 of A-Z a-z 0-9 _ -) on which a follower rank exports its share of a KV_SPLIT hand-off" },
             .{ .name = "TF_PREFILL_MIN", .scope = .metal, .kind = .u64, .forms = "a whole prompt-token count (default 4096)" },
             .{ .name = "TF_PREFILL_CHUNK", .scope = .metal, .kind = .u64, .min = 16, .forms = "a positive multiple of 16 prompt tokens (default 512)" },
             .{ .name = "TF_PREFILL_KEEP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1)" },
@@ -37,6 +38,7 @@ fn ValidCases(comptime Case: type) type {
             .{ .name = "TF_PREFILL_API_KEY_FILE", .raw = "/example/fixture/prefill.key", .n = 0 },
             .{ .name = "TF_PRODUCE_HELD_GIB", .raw = "32", .n = 32 },
             .{ .name = "TF_DSV41_HANDOFF_DUMP", .raw = "/tmp/handoff exports", .n = 0 },
+            .{ .name = "TF_DSV41_PRODUCE_LINK", .raw = "tfkv2", .n = 0 },
         };
     };
 }
