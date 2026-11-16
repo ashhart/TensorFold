@@ -62,6 +62,8 @@ pub const Model = struct {
     s: Scratch,
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
     planned: ?usize = null, // a plan: the bytes counted, nothing allocated
+    taps: []const u32 = &.{},
+    tap_rows: u64 = 0,
     routes: ?Routes = null, // checks only: each layer's picks copied out after its route
     ix: ?indexed.Indexed = null, // 1.1 past every-key attention: indexed layers attend their owner's selection
     tap: ?@import("audit.zig").Tap = null, // a check's hook between a forward's stages (audit.zig); null serving
@@ -536,10 +538,17 @@ pub const Model = struct {
             try o.combine(m.s.y, prompt, wt, m.s.mo, n, sl, c.hidden);
             const after = if (i + 1 < w.layers.len) w.layers[i + 1].input_norm else w.norm;
             try o.addRms(m.s.mo, m.s.res, L.post_moe_norm, after, m.s.x, n, c.hidden, c.eps);
+            if (std.mem.indexOfScalar(u32, m.taps, @intCast(i))) |j| try m.captureTapRows(s, j, n);
             try @import("audit.zig").at(m, i, n, .out);
         }
         for (pick, 0..) |r, j| try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(m.s.sel + j * c.hidden * 2, m.s.x + r * c.hidden * 2, c.hidden * 2, s.handle), "cuMemcpyDtoDAsync");
         try o.dense(m.s.sel, c.hidden, w.head, out, pick.len, c.hidden, c.vocab);
+    }
+
+    fn captureTapRows(m: *Model, s: cuda.Stream, j: usize, n: usize) !void {
+        const row = m.c.hidden * 2;
+        const p: cuda.abi.Memcpy2D = .{ .src = m.s.x, .src_pitch = row, .dst = m.tap_rows + j * row, .dst_pitch = m.taps.len * row, .width = row, .height = n };
+        try m.d.check(m.d.api.cuMemcpy2DAsync_v2(&p, s.handle), "cuMemcpy2DAsync");
     }
 
     /// One stream's one-row step as a CUDA graph: its stream row, paths and offsets fixed; a step writes token and row.
@@ -591,6 +600,23 @@ pub const Model = struct {
     }
 };
 
+test "the ring holds a prompt chunk and a window, in whole key tiles" {
+    try std.testing.expectEqual(@as(usize, 8768), ringSize(prompt_rows, 513));
+    try std.testing.expect(ringSize(prompt_rows, 513) - 513 >= prompt_rows);
+}
+
+test "a page's bytes: the pool's layout and the kernels' stride agree" {
+    const config = @import("config.zig");
+    var why: config.Why = .{};
+    var m: Model = undefined;
+    m.c = try config.parse(std.testing.allocator, config.pinned, &why);
+    m.context = 32768;
+    m.ring = ringSize(prompt_rows, m.c.window);
+    try std.testing.expectEqual(m.pageBytes(), m.layout().pageBytes());
+    try std.testing.expectEqual(@as(u32, 10), m.layout().group().layers);
+test {
+    _ = @import("forward_test.zig");
+}
 test {
     _ = @import("forward_offsets_test.zig");
     _ = @import("forward_rope_test.zig");
