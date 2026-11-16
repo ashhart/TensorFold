@@ -44,6 +44,7 @@ const images = [_][]const u8{
     "exl3_candidate",
     "dsv41_rel",
     "dsv41_rel_glue",
+    "dsv41_rel_ex",
 };
 fn function(out: *abi.Function, module: abi.Module, name: [*:0]const u8) callconv(.c) abi.Result {
     const image = images[@intFromPtr(module.?) - 1];
