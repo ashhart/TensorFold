@@ -69,7 +69,7 @@ pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("int4_records.zig").cuda_133;
 pub const cuda_sets_after = [_]registry.CudaSet{
     .{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 },
-    .{ .release = .{ .major = 13, .minor = 5 }, .usage = &@import("dense_rows_cuda_pending.zig").cuda_135 },
+    .{ .release = .{ .major = 13, .minor = 5 }, .usage = &(@import("dense_rows_cuda_pending.zig").cuda_135 ++ @import("dsv41_release_records.zig").cuda_135) },
 };
 pub const cuda_pending = @import("gemma_exlr8_records.zig").cuda ++ @import("draft_staged_records.zig").records ++ @import("draft_gather_records.zig").records ++ @import("qwen_exlr8_records.zig").cuda ++ @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_records.zig").cuda ++ @import("loop_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("roce_sum_records.zig").records ++
@@ -219,6 +219,7 @@ pub const all_cuda = @import("qmmf_prompt_records.zig").records ++
     @import("nvfp4_tile_pending.zig").records ++
     landed_cuda ++
     dsv41_pending ++
+    @import("dsv41_release_records.zig").cuda ++
     @import("inc4_pending.zig").trees ++
     @import("inc4_pending.zig").rows ++
     @import("affine_verify_records.zig").records;
@@ -260,4 +261,5 @@ test {
     _ = @import("hy4_index_paged_records.zig");
     _ = @import("qwen4_blocks_records.zig");
     _ = @import("dory_metal_records.zig");
+    _ = @import("dsv41_release_records.zig");
 }
