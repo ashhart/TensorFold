@@ -38,8 +38,8 @@ pub const Options = struct {
     staging_mib: u32 = 128,
     skip_covered: bool = false,
     delta: bool = false,
-    /// TF_DSV41_SESSION_SLOTS (default 1): keep prefix-cache sessions active with several live slots too.
-    several: bool = true,
+    /// TF_DSV41_SESSION_SLOTS=1: the store with several live slots too (default off)
+    several: bool = false,
 };
 
 fn flag(name: [:0]const u8) !bool {
@@ -73,7 +73,7 @@ pub fn optionsFromEnv() !Options {
     o.staging_mib = try @import("sys").environment.read(u32, "TF_DSV41_SESSION_STAGING_MIB", o.staging_mib);
     o.skip_covered = try flag("TF_DSV41_SESSION_SKIP_COVERED");
     o.delta = try flag("TF_DSV41_SESSION_DELTA");
-    o.several = try @import("sys").environment.read(bool, "TF_DSV41_SESSION_SLOTS", o.several);
+    o.several = try flag("TF_DSV41_SESSION_SLOTS");
     return o;
 }
 
@@ -105,6 +105,8 @@ pub const Sessions = struct {
     agreement: ?graphs.Agreement = null,
     /// full mode: the drafter's rings ride in the snapshot; a restore sets the pass's context start through `ds_set`
     ds_rings: bool = false,
+    /// replay mode with drafts: the drafter's rings, outside the snapshot, read by the hand-off export at the cut
+    drafter_rings: []Piece = &.{},
     ds_set: ?DsSet = null,
 
     pub const DsSet = struct { ctx: *anyopaque, set: *const fn (ctx: *anyopaque, slot: u32, valid: u64) void, get: ?*const fn (*anyopaque, u32) u64 = null };
@@ -124,6 +126,7 @@ pub const Sessions = struct {
         @memset(s.ds_valid, 0);
         // the bounded roles in a fixed order (both ranks); in row mode a slot's bytes are the plan's / S
         var list: std.ArrayList(Piece) = .empty;
+        var rings_out: std.ArrayList(Piece) = .empty;
         var la = std.heap.ArenaAllocator.init(gpa);
         defer la.deinit();
         const layers = try f.backbone(la.allocator());
@@ -139,15 +142,15 @@ pub const Sessions = struct {
                 s.bounded_bytes += len;
             }
         }
-        // CED replay's stash ring (a prompt's prefill runs on one slot alone); a cone call's entries carry none
-        const replay = pf.state(f).mode == .replay;
-        if (replay) for (ced.roles) |role| if (plan.sizes.get(role)) |len| {
+        // CED replay: the stash ring (planned in replay mode only; one ring: a prompt's prefill runs on one slot alone)
+        for (ced.roles) |role| if (plan.sizes.get(role)) |len| {
             if (f.runner.addressOf(role) == null) return error.Unbound;
             try list.append(na, .{ .role = role, .len = len });
             s.bounded_bytes += len;
         };
-        // full mode with drafts: the drafter's rings; replay mode: the decoder replay rewrites what the drafter reads
-        if (!replay and shape.ds_blocks > 0) {
+        // full mode with drafts: the drafter's rings; replay mode: the resume's replay rewrites what the drafter reads
+        const replay = pf.state(f).mode == .replay;
+        if (shape.ds_blocks > 0) {
             const rr: u64 = @intCast(dspark_emit.ringRows(f.cfg));
             for (plan.sizes.keys(), plan.sizes.values()) |role, size| {
                 if (!std.mem.startsWith(u8, role, "s.L")) continue;
@@ -156,16 +159,23 @@ pub const Sessions = struct {
                 const L = std.fmt.parseInt(u32, role["s.L".len .. std.mem.indexOfScalarPos(u8, role, 3, '.') orelse continue], 10) catch continue;
                 if (L < f.cfg.layers) continue;
                 const row: u64 = if (v) 576 else 8;
-                if (size % (rr * row) != 0) return error.Unbound;
+                if (size % (rr * row) != 0) return if (replay) continue else error.Unbound;
                 const ring_slots = size / (rr * row);
-                if (f.runner.addressOf(role) == null) return error.Unbound;
+                if (f.runner.addressOf(role) == null) return if (replay) continue else error.Unbound;
                 const len = size / ring_slots;
-                try list.append(na, .{ .role = try na.dupe(u8, role), .len = len, .stride = if (ring_slots > 1) len else 0 });
+                const ring: Piece = .{ .role = try na.dupe(u8, role), .len = len, .stride = if (ring_slots > 1) len else 0 };
+                if (replay) {
+                    // not in a replay snapshot (the resume's replay rewrites it): only the hand-off export reads it
+                    try rings_out.append(na, ring);
+                    continue;
+                }
+                try list.append(na, ring);
                 s.bounded_bytes += len;
                 s.ds_rings = true;
             }
         }
         s.pieces = list.items;
+        s.drafter_rings = rings_out.items;
         // the snapshot as the RAM tier measures it (kv/sess.zig): replay keeps the rings below the decoder
         var rings: u64 = 0;
         var carries: u64 = 0;
@@ -322,6 +332,13 @@ pub const Sessions = struct {
         return p;
     }
 
+    /// The active slot's drafter ring `pc` (a `drafter_rings` role) read back; the stream is idle (after `snapshot`).
+    pub fn readDrafterRing(s: *Sessions, pc: Piece, out: []u8) !void {
+        const r = s.f.runner;
+        const addr = (r.addressOf(pc.role) orelse return error.Unbound) + s.cur() * pc.stride;
+        try cuda.DeviceBuffer.download(.{ .d = r.d, .ptr = addr, .len = pc.len }, 0, out[0..pc.len]);
+    }
+
     pub fn uploadSnap(s: *Sessions, p: *const Snap) !void {
         const r = s.f.runner;
         var at: usize = 0;
@@ -405,9 +422,9 @@ pub const Sessions = struct {
     /// sessions.Entry.kind: a prompt's replay point (a turn's end is 0)
     const prompt_kind: u32 = 1;
 
-    /// The entries' tag (sessions.Tag's CED field): replay's, cone's and full mode's entries never resume one another.
-    pub fn tag(s: *const Sessions) u32 {
-        return @import("cone.zig").tagOf(pf.state(s.f).mode);
+    /// The entries' tag (sessions.Tag's CED field): replay entries never resume full ones, nor full ones replay's.
+    fn tag(s: *const Sessions) u32 {
+        return if (pf.state(s.f).mode == .replay) ced.tag else ced.tag_fast;
     }
 
     /// The slot empty, its pages back (a session entry may hold them), its reservation gone.
@@ -490,7 +507,10 @@ pub const Sessions = struct {
             s.hist[s.cur()].clearRetainingCapacity();
             s.ds_valid[s.cur()] = 0;
             // a cache miss from here: the entry out of RAM and its file deleted, on every rank alike
-            try s.store.forgetDamaged(id, want);
+            if (s.store.index.has(id)) {
+                if (s.store.entry(id).ram) try s.store.drop(id);
+                if (s.store.entry(id).live) try s.store.forget(id);
+            }
             s.stats.damaged += 1;
             if (!quiet) std.log.scoped(.dsv41).warn("sessions: slot {d}: the entry of {d} tokens did not come back; its prompt prefills from 0", .{ s.cur(), pos });
             return false;
