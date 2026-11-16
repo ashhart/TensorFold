@@ -63,6 +63,7 @@ pub const Sets = struct {
     tfq3_mma: *@import("contract_tfq3_mma.zig").Set,
     sparse_pool: *@import("contract_sparse_pool.zig").Set,
     release: *@import("contract_release.zig").Set,
+    release_ex: *@import("contract_release_ex_set.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -191,6 +192,8 @@ pub const Sets = struct {
         const sparse_pool = try @import("contract_sparse_pool.zig").Set.init(gpu, s, a, list);
         errdefer sparse_pool.deinit();
         const release = try @import("contract_release.zig").Set.init(gpu, s, a, list);
+        errdefer release.deinit();
+        const release_ex = try @import("contract_release_ex_set.zig").Set.init(gpu, s, a, list);
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -245,10 +248,12 @@ pub const Sets = struct {
             .tfq3_mma = tfq3_mma,
             .sparse_pool = sparse_pool,
             .release = release,
+            .release_ex = release_ex,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.release_ex.deinit();
         sets.release.deinit();
         sets.tfq3_mma.deinit();
         sets.sparse_rows.deinit();
