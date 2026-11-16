@@ -60,8 +60,7 @@ pub const Model = struct {
         var c = try cfg.parseWith(a, text, .{ .layers = std.math.cast(u32, target.config.layers) orelse return error.DraftForAnotherTarget });
         if (c.variant == .v1) c.history = history;
         // A pair's rank holds a shard: its `config` is rank-local (a split vocab), so bind the global geometry.
-        const global = if (target.shard.ranks > 1) target.shard.global else target.config;
-        try c.bind(global.hidden, global.vocab, global.layers);
+        if (target.shard) |sh| try c.bind(sh.global.hidden, sh.global.vocab, sh.global.layers) else try c.bind(target.config.hidden, target.config.vocab, target.config.layers);
         const shards = try core.checkpoint_host.shardFiles(a, io, dir);
         defer core.checkpoint_host.freeShardFiles(a, shards);
         return openBound(a, target, c, shards, mode);
@@ -490,6 +489,6 @@ fn binding(a: std.mem.Allocator, target: backend_mod.Target, prefix: []const u8,
     const w = try @import("runtime_target.zig").wordView(Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".weight" }))));
     const s = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".scales" })));
     const b = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".biases" })));
-    const global = if (target.shard.ranks > 1) target.shard.global else target.config;
-    return ck.validate(w, s, b, format, global.vocab, global.hidden);
+    if (target.shard) |sh| return ck.validate(w, s, b, format, sh.global.vocab, sh.global.hidden);
+    return ck.validate(w, s, b, format, target.config.vocab, target.config.hidden);
 }
