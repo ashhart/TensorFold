@@ -79,7 +79,7 @@ pub const Config = struct {
     cortheon: bool = false,
     /// BRAVE_SEARCH_API_KEY: Cortheon searches through Brave instead of DuckDuckGo.
     cortheon_search_key: ?[]const u8 = null,
-    /// --learn-conversations: /v1/imprint answers; without it each of its routes refuses and names the flag.
+    /// --learn-conversations / --prompt-cache-disk: imprint answers; handover routes exist; both stay off otherwise.
     saved_conversations: bool = false,
     confidential: bool = false, // --confidential: Responses are stateless, nothing kept for a later read
     timeouts: http_conn.Timeouts = .{},
