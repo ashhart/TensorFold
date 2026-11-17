@@ -15,8 +15,7 @@ const Allocator = std.mem.Allocator;
 const Name = chain.Name;
 const Span = modes.Span;
 
-/// Tokens a block holds: 256 rows of every row part (the 27B's keys and values: 16 MiB).
-pub const block_tokens = 256;
+pub const block_tokens = 256; // 256 rows of every row part (the 27B's keys and values: 16 MiB)
 
 /// What a family gives the store: its kept states' image as parts, and copies out of and into kept states.
 pub const Image = struct {
@@ -501,11 +500,6 @@ pub const Rows = struct {
         const named = r.blocks.count();
         r.collect();
         dropped.blocks += named - r.blocks.count();
-    }
-
-    /// The same keying under `root`, written synchronously and uncapped: a handover bundle's store (#2349).
-    pub fn optionsAt(r: *const Rows, root: []const u8) Options {
-        return .{ .root = root, .identity = r.identity, .cap = std.math.maxInt(u64), .floor = 0, .daily = std.math.maxInt(u64), .lookahead = r.keying.lookahead, .planned = r.keying.planned, .grid = r.grid, .sync_writes = true };
     }
 
     /// This identity was opened (and wrote): the newest under the root for every identity's sweep.
