@@ -81,7 +81,7 @@ fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     });
 }
 
-/// Check the bundle, read its one state into the scope's store, or mark the scope lost. Nothing of a failure stays.
+/// Import a checked owner-only bundle into the scope's store, or mark the scope lost. Nothing of a failure stays.
 fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const disk = shared.disk orelse return error.HandoverNoDisk;
     const root = try bundlesRoot(h.gpa, disk);
