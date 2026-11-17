@@ -166,3 +166,58 @@ test "a file and directory swap after the first open never loads the swapped byt
     try testing.expectError(error.HandoverCorrupt, bundle.verify(io, a, dir, 7, digest_hex, 5, &detail));
     try testing.expectEqual(@as(usize, 0), try copy.leftovers(io, root));
 }
+
+test "a handovers root that is a symlink is refused" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try fixture(io, &tmp, a);
+    defer a.free(base);
+    const src_dir = try std.fs.path.join(a, &.{ base, "store", "0123abcd" });
+    defer a.free(src_dir);
+    const root = try std.fs.path.join(a, &.{ base, "handovers" });
+    defer a.free(root);
+    const m = sample("0123abcd");
+    try bundle.write(io, a, root, .{ .dir = src_dir, .names = &.{ "s1.st", "b1.blk" } }, m);
+    var bd = try Io.Dir.cwd().openDir(io, base, .{});
+    defer bd.close(io);
+    try bd.rename("handovers", bd, "handovers.real", io);
+    try bd.symLink(io, "handovers.real", "handovers", .{ .is_directory = true });
+    var detail: [128]u8 = undefined;
+    const dir = try std.fs.path.join(a, &.{ root, m.id });
+    defer a.free(dir);
+    try testing.expectError(error.HandoverCorrupt, bundle.verify(io, a, dir, 7, digest_hex, 5, &detail));
+    const real_root = try std.fs.path.join(a, &.{ base, "handovers.real" });
+    defer a.free(real_root);
+    const real = try std.fs.path.join(a, &.{ real_root, m.id });
+    defer a.free(real);
+    (try bundle.verify(io, a, real, 7, digest_hex, 5, &detail)).deinit();
+    try testing.expectEqual(@as(usize, 0), try copy.leftovers(io, real_root));
+}
+
+test "a world-writable handovers root is refused" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try fixture(io, &tmp, a);
+    defer a.free(base);
+    const src_dir = try std.fs.path.join(a, &.{ base, "store", "0123abcd" });
+    defer a.free(src_dir);
+    const root = try std.fs.path.join(a, &.{ base, "handovers" });
+    defer a.free(root);
+    const m = sample("0123abcd");
+    try bundle.write(io, a, root, .{ .dir = src_dir, .names = &.{ "s1.st", "b1.blk" } }, m);
+    const dir = try std.fs.path.join(a, &.{ root, m.id });
+    defer a.free(dir);
+    const z = try std.fmt.allocPrintSentinel(a, "{s}", .{root}, 0);
+    defer a.free(z);
+    var detail: [128]u8 = undefined;
+    try testing.expectEqual(@as(c_int, 0), std.c.chmod(z, 0o777));
+    try testing.expectError(error.HandoverCorrupt, bundle.verify(io, a, dir, 7, digest_hex, 5, &detail));
+    try testing.expectEqual(@as(c_int, 0), std.c.chmod(z, 0o700));
+    (try bundle.verify(io, a, dir, 7, digest_hex, 5, &detail)).deinit();
+    try testing.expectEqual(@as(usize, 0), try copy.leftovers(io, root));
+}
