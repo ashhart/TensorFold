@@ -210,7 +210,52 @@ fn quote(out: *std.ArrayList(u8), a: Allocator, s: []const u8) !void {
 }
 
 /// A checked bundle: its manifest, parsed (free with `deinit`).
-pub const Checked = std.json.Parsed(Manifest);
+pub const Checked = struct {
+    value: Manifest,
+    parsed: std.json.Parsed(std.json.Value),
+    pub fn deinit(self: @This()) void {
+        self.parsed.deinit();
+    }
+};
+
+fn jsonObj(v: std.json.Value) Error!std.json.ObjectMap {
+    return if (v == .object) v.object else error.HandoverCorrupt;
+}
+fn jsonStr(o: std.json.ObjectMap, k: []const u8) Error![]const u8 {
+    const v = o.get(k) orelse return error.HandoverCorrupt;
+    return if (v == .string) v.string else error.HandoverCorrupt;
+}
+fn jsonInt(comptime T: type, o: std.json.ObjectMap, k: []const u8) Error!T {
+    const v = o.get(k) orelse return error.HandoverCorrupt;
+    return switch (v) {
+        .integer => |n| std.math.cast(T, n) orelse error.HandoverCorrupt,
+        .number_string => |s| std.fmt.parseInt(T, s, 10) catch error.HandoverCorrupt,
+        else => error.HandoverCorrupt,
+    };
+}
+// Value parse, not a typed Manifest parse: that links compiler-rt memcpy over libSystem.
+fn manifestOf(v: std.json.Value, a: Allocator) Error!Manifest {
+    const o = try jsonObj(v);
+    const list = o.get("files") orelse return error.HandoverCorrupt;
+    if (list != .array) return error.HandoverCorrupt;
+    const files = a.alloc(File, list.array.items.len) catch return error.HandoverCorrupt;
+    for (files, list.array.items) |*f, item| {
+        const fo = try jsonObj(item);
+        f.* = .{ .name = try jsonStr(fo, "name"), .bytes = try jsonInt(u64, fo, "bytes"), .sha256 = try jsonStr(fo, "sha256") };
+    }
+    return .{
+        .format = try jsonInt(u32, o, "format"),
+        .id = try jsonStr(o, "id"),
+        .token_sha256 = try jsonStr(o, "token_sha256"),
+        .identity = try jsonInt(u64, o, "identity"),
+        .store = try jsonStr(o, "store"),
+        .model = try jsonStr(o, "model"),
+        .tokens = try jsonInt(u32, o, "tokens"),
+        .created_ms = try jsonInt(i64, o, "created_ms"),
+        .expires_ms = try jsonInt(i64, o, "expires_ms"),
+        .files = files,
+    };
+}
 
 /// Check the bundle at `dir` for import: listed files match size and sha256; the store holds nothing else.
 pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256: []const u8, now_ms: i64, detail: *[128]u8) Error!Checked {
@@ -224,9 +269,9 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
         else => error.HandoverCorrupt,
     };
     defer a.free(text);
-    const parsed = std.json.parseFromSlice(Manifest, a, text, .{ .allocate = .alloc_always }) catch return error.HandoverCorrupt;
+    const parsed = std.json.parseFromSlice(std.json.Value, a, text, .{ .allocate = .alloc_always }) catch return error.HandoverCorrupt;
     errdefer parsed.deinit();
-    const m = parsed.value;
+    const m = try manifestOf(parsed.value, parsed.arena.allocator());
     if (m.format != format or !safeName(m.store) or !safeName(m.id)) return error.HandoverCorrupt;
     if (m.token_sha256.len != 64 or token_sha256.len != 64) return error.HandoverDenied;
     var want: [32]u8 = undefined;
@@ -260,7 +305,7 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
         for (m.files) |f| listed = listed or std.mem.eql(u8, f.name, e.name);
         if (!listed and !std.mem.eql(u8, e.name, bookkeeping)) return named(detail, e.name);
     }
-    return parsed;
+    return .{ .value = m, .parsed = parsed };
 }
 
 /// The manifest is a plain file in the bundle, not a link (a missing bundle or manifest: not found).
