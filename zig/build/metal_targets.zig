@@ -2,7 +2,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const qwen27_build = @import("qwen27.zig");
-const drama3_build = @import("drama3_metal.zig");
 const core_checks = @import("core_checks.zig");
 const glm_checks = @import("glm_checks.zig");
 const flashnext_checks = @import("flashnext_checks.zig");
@@ -110,15 +109,9 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     engines.addImport("automatic_lanes", mods.engine.import_table.get("automatic_lanes").?);
     inline for ([_][]const u8{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_metal_ref", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_tree_plan", "inkling2_small_ops_plan" }) |name|
         engines.addImport(name, mods.engine.import_table.get(name).?);
-    const drama3_lib = drama3_build.metallib(b, metal_std);
-    b.getInstallStep().dependOn(&b.addInstallFile(drama3_lib, "lib/drama3.metallib").step);
-    const drama3_embed = if (shaders) drama3_lib else no_shaders;
-    drama3_build.addNative(b, target, optimize, metal, engines, drama3_embed);
-    drama3_build.targets(b, target, optimize, metal, drama3_embed, test_step, no_compiler);
+    @import("speech_metal.zig").add(b, target, optimize, metal, engines, mods.lanes, metal_std, shaders, no_shaders, test_step, no_compiler);
     const qwen3_asr_build = @import("qwen3_asr_metal.zig");
     qwen3_asr_build.targets(b, target, optimize, metal, mods.sources, if (shaders) qwen3_asr_build.metallib(b, metal_std) else no_shaders, no_compiler);
-    @import("zonos3_metal.zig").addNative(b, target, optimize, metal, engines, mods.lanes, metal_std);
-    @import("zonos3_metal.zig").targets(b, target, optimize, metal, mods.lanes, metal_std, test_step);
 
     const programs = [_]struct { name: []const u8, path: []const u8, about: []const u8 }{
         .{ .name = "tf-metal-tests", .path = "zig/tests/gpu_tests.zig", .about = "GPU runtime tests" },
@@ -521,8 +514,8 @@ pub fn distMetalServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_id
     engines.addImport("automatic_lanes", m.engine.import_table.get("automatic_lanes").?);
     inline for ([_][]const u8{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_metal_ref", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_tree_plan", "inkling2_small_ops_plan" }) |name|
         engines.addImport(name, m.engine.import_table.get(name).?);
-    drama3_build.addNative(b, target, .fast, m.metal, engines, drama3_build.metallib(b, mlxMetalStd(b)));
-    @import("zonos3_metal.zig").addNative(b, target, .fast, m.metal, engines, m.lanes, mlxMetalStd(b));
+    const no_shaders = b.addWriteFiles().add("empty.metallib", "");
+    @import("speech_metal.zig").add(b, target, .fast, m.metal, engines, m.lanes, mlxMetalStd(b), true, no_shaders, null, null);
     engines.addImport("kimi_k3", kimiModule(b, target, .fast, m.metal, m.engine, m.lanes));
     engines.addImport("kimi_metallib", embedded(b, kimiMetallib(b, &flags), "kimi.metallib"));
     return metal_server.nativeServer(b, target, .fast, m.metal, m.engine, m.living, api, engines, build_options, null, null);
