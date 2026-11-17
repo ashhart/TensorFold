@@ -1811,11 +1811,12 @@ the conversations. `DELETE /v1/imprint` clears one model's states; deleting the 
 
 ## Conversation handover
 
-A server started with `--prompt-cache-disk DIR` (or `--learn-conversations`) can hand a conversation's prompt state
-from one process to another. Without either flag, the four routes below answer 404 with
-`{"error": {"message": "unknown path ..."}}`, the same body as any other unrecognised route. Chat completions that
-omit `handover` keep their usual tokens and time to first token. A `handover` field on a chat body is read only when
-the flag is on.
+A server started with `--handover` and `--prompt-cache-disk DIR` (or `--learn-conversations`) can hand a conversation's
+prompt state from one process to another. `--handover` is off unless given, and is refused at startup unless the disk
+cache is also given. A server that already uses the disk cache and is started without `--handover` answers the four
+routes below with 404 `{"error": {"message": "unknown path ..."}}`, the same body as any other unrecognised route.
+Chat completions that omit `handover` keep their usual tokens and time to first token. A `handover` field on a chat
+body is read only when `--handover` is on.
 
 `POST /v1/imprint/handover` makes a scope. The body may be empty. The reply is `object: "imprint.handover"`, a 32-hex
 `id`, a 64-hex `token` shown this once (the server keeps only its SHA-256), and `expires_in_seconds` (24 hours). A
@@ -1837,7 +1838,7 @@ state hashed while copied in 7.6 s, with 2.00 GiB peak extra disk, removed when 
 A chat completion with `"handover": {"id", "token"}` runs in that scope's private store. When the handed-over state
 fails to restore, the reply is 409 `handover_not_loaded` and a shorter RAM of the same prompt does not stand in.
 
-When the flag is on and the engine keeps no prompt states, the four routes answer 501 `handover_unsupported`.
+When `--handover` is on and the engine keeps no prompt states, the four routes answer 501 `handover_unsupported`.
 
 | Status | Code | When |
 | --- | --- | --- |
