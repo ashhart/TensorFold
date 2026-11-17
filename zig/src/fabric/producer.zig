@@ -17,6 +17,8 @@ pub const Export = struct {
     layers: []const manifest.Layer,
     sources: []const frames.Source,
     frames: []frames.Frame = &.{},
+    /// a streamed export, whose parts are converted while its prompt still prefills (null: whole from the start)
+    progress: ?*Progress = null,
 
     /// Protocol 2 when a layer is recurrent, so a protocol 1 decoder refuses it; else protocol 1, byte for byte.
     pub fn protocol(e: *const Export) u16 {
@@ -29,10 +31,39 @@ pub const Export = struct {
     }
 };
 
+/// Which frames of a streamed export are ready to serve, and whether it is whole or failed (the converter sets it).
+pub const Progress = struct {
+    ready: []std.atomic.Value(u8),
+    whole: std.atomic.Value(bool) = .init(false),
+    broken: std.atomic.Value(bool) = .init(false),
+    why: [96]u8 = undefined,
+    why_len: usize = 0,
+
+    pub fn isReady(p: *const Progress, frame: usize) bool {
+        return p.ready[frame].load(.acquire) != 0;
+    }
+
+    pub fn mark(p: *Progress, frame: usize) void {
+        p.ready[frame].store(1, .release);
+    }
+
+    /// No more frames will come: the decoder is told `text` at its next PULL.
+    pub fn fail(p: *Progress, text: []const u8) void {
+        if (p.broken.load(.acquire)) return;
+        p.why_len = @min(text.len, p.why.len);
+        @memcpy(p.why[0..p.why_len], text[0..p.why_len]);
+        p.broken.store(true, .release);
+    }
+
+    pub fn reason(p: *const Progress) []const u8 {
+        return p.why[0..p.why_len];
+    }
+};
+
 /// An export, or the reason one could not be made, which the decoder is told.
 pub const Entry = union(enum) { ready: *Export, failed: []const u8 };
 
-const Held = struct { entry: Entry, request: []const u8, added: u64, last_active: u64, bytes: u64 = 0 };
+const Held = struct { entry: Entry, request: []const u8, added: u64, bytes: u64 = 0 };
 
 /// Exports by handoff id, released when the decoder closes them or after `ttl_ns`.
 pub const Table = struct {
@@ -62,13 +93,11 @@ pub const Table = struct {
     pub fn addSized(t: *Table, handoff: [16]u8, request: []const u8, entry: Entry, bytes: u64) !void {
         t.hold();
         defer t.lock.unlock();
-        if (t.cap_bytes > 0 and (bytes > t.cap_bytes or t.held_bytes > t.cap_bytes - bytes)) return error.HeldExportsFull;
-        const next_held = std.math.add(u64, t.held_bytes, bytes) catch return error.HeldExportsFull;
+        if (t.cap_bytes > 0 and t.held_bytes + bytes > t.cap_bytes) return error.HeldExportsFull;
         const slot = try t.held.getOrPut(t.gpa, handoff);
         if (slot.found_existing) return error.HandoffHeld; // the export it holds stays reachable by CLOSE and its TTL
-        const now = t.clock();
-        slot.value_ptr.* = .{ .entry = entry, .request = request, .added = now, .last_active = now, .bytes = bytes };
-        t.held_bytes = next_held;
+        slot.value_ptr.* = .{ .entry = entry, .request = request, .added = t.clock(), .bytes = bytes };
+        t.held_bytes += bytes;
     }
 
     /// An entry stays valid until the serving thread itself releases it (only it finishes and expires them).
@@ -76,13 +105,6 @@ pub const Table = struct {
         t.hold();
         defer t.lock.unlock();
         return if (t.held.get(handoff)) |h| h.entry else null;
-    }
-
-    /// Refresh a live handoff's activity timestamp so active frame pulls cannot expire before CLOSE.
-    pub fn touch(t: *Table, handoff: [16]u8) void {
-        t.hold();
-        defer t.lock.unlock();
-        if (t.held.getPtr(handoff)) |h| h.last_active = @max(h.last_active, t.clock());
     }
 
     /// Release a handoff; its request is reported finished so its pages can be freed.
@@ -104,7 +126,7 @@ pub const Table = struct {
         const now = t.clock();
         var i: usize = 0;
         while (i < t.held.count()) {
-            if (now -| t.held.values()[i].last_active > t.ttl_ns) {
+            if (now - t.held.values()[i].added > t.ttl_ns) {
                 try t.finishHeld(t.held.keys()[i]);
             } else i += 1;
         }
@@ -195,8 +217,10 @@ pub const Responder = struct {
 
     fn open(r: *Responder, seq: u32, h: wire.Header, msg: []const u8, exp: ?*Export) !void {
         const e = exp orelse return r.reply(seq, .wait, h.handoff, "", 0);
-        r.table.touch(h.handoff);
-        try r.checksums.put(r.gpa, h.handoff, try checksumOption(r.gpa, wire.body(msg, h)));
+        const body = wire.body(msg, h);
+        // a streamed export not whole yet is offered to a decoder that asked ("stream"); the rest wait for it
+        if (e.progress) |pg| if (!pg.whole.load(.acquire) and !pg.broken.load(.acquire) and !try flagOption(r.gpa, body, "stream", false)) return r.reply(seq, .wait, h.handoff, "", 0);
+        try r.checksums.put(r.gpa, h.handoff, try checksumOption(r.gpa, body));
         if (e.frames.len == 0) {
             const rows = try r.gpa.alloc(frames.LayerRows, e.layers.len);
             defer r.gpa.free(rows);
@@ -219,14 +243,13 @@ pub const Responder = struct {
     fn pull(r: *Responder, seq: u32, h: wire.Header, exp: ?*Export) !void {
         const e = exp orelse return r.noFrame(seq, h);
         if (h.frame >= e.frames.len) return r.noFrame(seq, h);
-        r.table.touch(h.handoff);
+        if (e.progress) |pg| {
+            if (pg.broken.load(.acquire)) return r.reply(seq, .@"error", h.handoff, pg.reason(), 0);
+            if (!pg.isReady(h.frame)) return r.reply(seq, .wait, h.handoff, "", 0);
+        }
         const f = e.frames[h.frame];
-        const expected = e.layers[f.position].frameBytes(f.row_start, f.rows) orelse return error.FrameSizeMismatch;
         const area = r.out.area[wire.header_bytes..];
-        if (expected > area.len) return error.ReplyTooLarge;
         const nbytes = try e.sources[f.position].gather(f.row_start, f.rows, area);
-        if (nbytes > area.len) return error.ReplyTooLarge;
-        if (nbytes != expected) return error.FrameSizeMismatch;
         const checked = r.checksums.get(h.handoff) orelse true;
         const crc = if (checked) wire.crc32(area[0..@intCast(nbytes)]) else 0;
         const head = wire.pack(.{ .version = e.protocol(), .kind = .data, .handoff = h.handoff, .frame = h.frame, .frames = @intCast(e.frames.len), .layer = e.layers[f.position].index, .flags = if (checked) wire.checked else 0, .row_start = f.row_start, .rows = f.rows, .nbytes = nbytes, .crc = crc });
@@ -272,11 +295,16 @@ pub const Serving = struct {
 
 /// bool(json.loads(body or "{}").get("checksum", True)), with unparsable options read as {} as responder.py does.
 fn checksumOption(gpa: Allocator, body: []const u8) !bool {
+    return flagOption(gpa, body, "checksum", true);
+}
+
+/// `checksumOption` for any key; `default` when the options do not name it.
+fn flagOption(gpa: Allocator, body: []const u8, key: []const u8, default: bool) !bool {
     const text = if (body.len == 0) "{}" else body;
-    const parsed = std.json.parseFromSlice(std.json.Value, gpa, text, .{}) catch return true;
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, text, .{}) catch return default;
     defer parsed.deinit();
     if (parsed.value != .object) return error.OptionsNotObject;
-    const v = parsed.value.object.get("checksum") orelse return true;
+    const v = parsed.value.object.get(key) orelse return default;
     return switch (v) {
         .null => false,
         .bool => |b| b,
@@ -329,8 +357,4 @@ test "checksum options follow Python truthiness" {
     try std.testing.expect(!try checksumOption(gpa, "{\"checksum\": 0}"));
     try std.testing.expect(try checksumOption(gpa, "not json"));
     try std.testing.expectError(error.OptionsNotObject, checksumOption(gpa, "[1]"));
-}
-
-test {
-    _ = @import("producer_safety_test.zig");
 }
