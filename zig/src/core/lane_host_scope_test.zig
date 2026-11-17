@@ -1,5 +1,4 @@
-//! #2349: a scoped request looks up and keeps only in its scope's store; it never resumes from the shared cache, never
-//! adds to it, and a scope with no store on this host fails the request instead of falling back.
+//! #2349: a scoped request looks up and keeps only in its scope's store, never the shared cache, never a fallback.
 const std = @import("std");
 const lanes = @import("lanes");
 const api = @import("engine_api.zig");
@@ -62,6 +61,37 @@ const Snaps = struct {
         s.live -= 1;
         s.f.drop(saved);
     }
+    fn kept(saved: pc.Saved) *std.ArrayList(u32) {
+        return @ptrCast(@alignCast(saved));
+    }
+    fn parts(_: *anyopaque, at: u32, out: *std.ArrayList(pc.rows.image.Part), alloc: std.mem.Allocator) !void {
+        try out.append(alloc, .{ .bytes = @as(u64, at) * 4, .row = 4 });
+    }
+    fn gather(_: *anyopaque, saved: pc.Saved, ranges: []const pc.rows.image.Range, out: []u8) !void {
+        const src = std.mem.sliceAsBytes(kept(saved).items);
+        var o: usize = 0;
+        for (ranges) |r| {
+            @memcpy(out[o..][0..@intCast(r.len)], src[@intCast(r.off)..][0..@intCast(r.len)]);
+            o += @intCast(r.len);
+        }
+    }
+    fn blank(ctx: *anyopaque, at: u32) !pc.Saved {
+        const s = of(ctx);
+        const k = try s.f.gpa.create(std.ArrayList(u32));
+        k.* = .empty;
+        try k.appendNTimes(s.f.gpa, 0, at);
+        s.live += 1;
+        return k;
+    }
+    fn scatter(_: *anyopaque, saved: pc.Saved, ranges: []const pc.rows.image.Range, in: []const u8) !void {
+        const dst = std.mem.sliceAsBytes(kept(saved).items);
+        var o: usize = 0;
+        for (ranges) |r| {
+            @memcpy(dst[@intCast(r.off)..][0..@intCast(r.len)], in[o..][0..@intCast(r.len)]);
+            o += @intCast(r.len);
+        }
+    }
+    const rows_img: pc.rows.Image = .{ .parts = parts, .gather = gather, .blank = blank, .scatter = scatter };
 };
 
 fn run(host: *api.LaneHost, id: api.Id, r: *const api.Request) !Box {
@@ -239,6 +269,139 @@ test "a scoped request whose handed-over state won't restore fails before any to
     const plain: api.Request = .{ .prompt = &prompt, .max_tokens = 2, .history_len = 4 };
     target.refuse_restores = true;
     const shared = try run(&host, 3, &plain); // an ordinary request is unaffected (the shared cache holds no state for it)
+    try std.testing.expectEqual(api.Reason.length, shared.reason);
+    try std.testing.expect(shared.sent > 0);
+    host.stop();
+    stopped = true;
+}
+
+test "a shorter RAM state of the same prompt is never a fallback when the handed-over one fails to restore" {
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var snaps: Snaps = .{ .f = &target };
+    var store = pc.Store.init(a, .{ .ptr = &snaps, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .min_prompt = 0, .min_gap = 1 }, 1000);
+    defer store.deinit();
+    store.most = 16;
+    var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    const scope7 = try host.scoped.open(a, &store, 7);
+    try host.start();
+    var stopped = false;
+    defer if (!stopped) host.stop();
+    const short = [_]u32{ 1, 2, 3, 4 };
+    const long = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    const short_req: api.Request = .{ .prompt = &short, .max_tokens = 2, .history_len = 2, .scope = 7 };
+    const long_req: api.Request = .{ .prompt = &long, .max_tokens = 2, .history_len = 4, .scope = 7 };
+    try std.testing.expectEqual(api.Reason.length, (try run(&host, 1, &short_req)).reason);
+    try std.testing.expectEqual(@as(usize, 1), scope7.store.entries.items.len);
+    const short_at = scope7.store.entries.items[0].at;
+    try std.testing.expectEqual(api.Reason.length, (try run(&host, 2, &long_req)).reason);
+    try std.testing.expectEqual(@as(usize, 2), scope7.store.entries.items.len); // shorter RAM beside the longer state
+    var long_at: u32 = 0;
+    for (scope7.store.entries.items) |e| long_at = @max(long_at, e.at);
+    try std.testing.expect(long_at > short_at);
+    const shared_before = store.entries.items.len;
+    target.refuse_restore_at = long_at; // the longer handed-over state fails; the shorter would still restore
+    const refused = try run(&host, 3, &long_req);
+    try std.testing.expectEqual(api.Reason.failed, refused.reason);
+    try std.testing.expect(std.mem.indexOf(u8, refused.message(), "handover_not_loaded") != null);
+    try std.testing.expectEqual(@as(usize, 0), refused.cached); // never the shorter state's length
+    try std.testing.expectEqual(@as(usize, 0), refused.sent);
+    try std.testing.expect(scope7.lost);
+    try std.testing.expectEqual(shared_before, store.entries.items.len);
+    const again = try run(&host, 4, &long_req);
+    try std.testing.expectEqual(api.Reason.failed, again.reason);
+    try std.testing.expect(std.mem.indexOf(u8, again.message(), "handover_not_loaded") != null);
+    try std.testing.expectEqual(@as(usize, 0), again.sent);
+    const plain: api.Request = .{ .prompt = &long, .max_tokens = 2, .history_len = 4 };
+    const shared = try run(&host, 5, &plain);
+    try std.testing.expectEqual(api.Reason.length, shared.reason);
+    try std.testing.expect(shared.sent > 0);
+    host.stop();
+    stopped = true;
+}
+
+test "a shorter RAM state of the same prompt is never a fallback when the handed-over bundle fails to read" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(base);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var snaps: Snaps = .{ .f = &target };
+    const family: pc.Snapshots = .{ .ptr = &snaps, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop, .rows = &Snaps.rows_img } };
+    const disk = try pc.rows.Rows.open(a, family, .{ .root = base, .identity = 7, .cap = 1 << 30, .floor = 0, .daily = 1 << 30 });
+    defer disk.deinit();
+    var store = pc.Store.init(a, family, .{ .min_prompt = 0, .min_gap = 1 }, 1000);
+    defer store.deinit();
+    store.most = 16;
+    store.disk = disk;
+    var host = api.LaneHost.init(a, io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    const scope7 = try host.scoped.open(a, &store, 7);
+    try host.start();
+    var stopped = false;
+    defer if (!stopped) host.stop();
+    const short = [_]u32{ 1, 2, 3, 4 };
+    const long = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    const short_req: api.Request = .{ .prompt = &short, .max_tokens = 2, .history_len = 2, .scope = 7 };
+    try std.testing.expectEqual(api.Reason.length, (try run(&host, 1, &short_req)).reason);
+    try std.testing.expectEqual(@as(usize, 1), scope7.store.entries.items.len);
+    try std.testing.expect(!scope7.lost);
+    const id = "00112233445566778899aabbccddeeff";
+    const digest = "aabbccdd00112233445566778899abcdaabbccdd00112233445566778899abcd";
+    try tmp.dir.createDirPath(io, "src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/s1.st", .data = "state metadata" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/b1.blk", .data = "rows of block one" });
+    const src_dir = try std.fs.path.join(a, &.{ base, "src" });
+    defer a.free(src_dir);
+    const handovers = try std.fs.path.join(a, &.{ base, "handovers" });
+    defer a.free(handovers);
+    const bundle = @import("handover_bundle.zig");
+    try bundle.write(io, a, handovers, .{ .dir = src_dir, .names = &.{ "s1.st", "b1.blk" } }, .{
+        .id = id,
+        .token_sha256 = digest,
+        .identity = 7,
+        .store = "0123abcd",
+        .model = "t",
+        .tokens = 4,
+        .created_ms = 1,
+        .expires_ms = 1000,
+        .files = &.{},
+    });
+    const b1 = try std.fs.path.join(a, &.{ handovers, id, "0123abcd", "b1.blk" });
+    defer a.free(b1);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = b1, .data = "rows of block onE" }); // one byte flipped
+    var ask: api.ImprintAsk = .{ .op = .import_state, .scope = 7, .id_hex = id, .token_sha256 = digest, .prompt = &long, .now_ms = 5 };
+    try std.testing.expect(host.engine().imprintAsk(&ask));
+    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expectEqual(error.HandoverCorrupt, ask.failed.?);
+    try std.testing.expect(scope7.lost); // shorter RAM remains, but the scope is gone
+    try std.testing.expectEqual(@as(usize, 1), scope7.store.entries.items.len);
+    const shared_before = store.entries.items.len;
+    const long_req: api.Request = .{ .prompt = &long, .max_tokens = 2, .history_len = 4, .scope = 7 };
+    const refused = try run(&host, 2, &long_req);
+    try std.testing.expectEqual(api.Reason.failed, refused.reason);
+    try std.testing.expect(std.mem.indexOf(u8, refused.message(), "handover_not_loaded") != null);
+    try std.testing.expectEqual(@as(usize, 0), refused.cached);
+    try std.testing.expectEqual(@as(usize, 0), refused.sent);
+    try std.testing.expectEqual(shared_before, store.entries.items.len);
+    const again = try run(&host, 3, &long_req);
+    try std.testing.expectEqual(api.Reason.failed, again.reason);
+    try std.testing.expectEqual(@as(usize, 0), again.sent);
+    const plain: api.Request = .{ .prompt = &long, .max_tokens = 2, .history_len = 4 };
+    const shared = try run(&host, 4, &plain);
     try std.testing.expectEqual(api.Reason.length, shared.reason);
     try std.testing.expect(shared.sent > 0);
     host.stop();
