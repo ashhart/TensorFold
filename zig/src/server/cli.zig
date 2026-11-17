@@ -148,6 +148,7 @@ pub const flags = [_]Flag{
     .{ .name = "--learn-gib", .native = true },
     .{ .name = "--learn-min-free-gib", .native = true },
     .{ .name = "--learn-conversations", .kind = .store_true, .native = true },
+    .{ .name = "--handover", .kind = .store_true, .native = true },
     .{ .name = "--learn-daily-gib", .native = true },
     // the native server's own: drafts copied from a record of the token ids earlier requests read and wrote
     .{ .name = "--recall", .kind = .store_true, .native = true },
@@ -231,6 +232,7 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *Usage) error{ Usage, Ou
     if (out.vision_urls and !out.vision) return fail(u, a, "--vision-urls needs --vision", .{});
     if (out.vision_pdf and !out.vision) return fail(u, a, "--vision-pdf needs --vision", .{});
     if (out.vision_image_share != .request and !out.vision) return fail(u, a, "--vision-image-share needs --vision", .{});
+    if (out.handover and !out.learn_conversations) return fail(u, a, "--handover needs --prompt-cache-disk DIR (or --learn-conversations)", .{});
     try @import("cli_late.zig").check(a, out, &repeated, u);
     out.alias = repeated.alias.items;
     out.name_priority = repeated.priorities.items;
@@ -369,7 +371,7 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
     } else if (is(name, "--learn-conversations")) {
         out.learn = true;
         out.learn_conversations = true;
-    } else if (is(name, "--learn-daily-gib")) {
+    } else if (is(name, "--handover")) out.handover = true else if (is(name, "--learn-daily-gib")) {
         out.learn_daily_gib = try gib(u, a, name, v);
     } else if (is(name, "--decode-share")) {
         out.decode_share = try float(u, a, name, v);
