@@ -9,23 +9,39 @@ const Error = error{HandoverCorrupt};
 
 pub const Hashed = struct { digest: [32]u8, bytes: u64 };
 
-/// A fresh `.i-<32 hex>` directory under `parent`, mode 0700, never replacing an existing name.
-pub fn make(io: Io, a: Allocator, parent: []const u8) Error![]u8 {
+/// The handovers root: this uid, no group/world write. Files and id dirs still refuse every group/world bit.
+pub fn rootOwned(fd: std.posix.fd_t) Error!void {
+    if (builtin.os.tag == .windows) return;
+    if (builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        var sx: linux.Statx = undefined;
+        if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .MODE = true, .UID = true }, &sx)) != .SUCCESS)
+            return error.HandoverCorrupt;
+        if (sx.uid != linux.getuid() or sx.mode & 0o022 != 0) return error.HandoverCorrupt;
+        return;
+    }
+    var st: std.c.Stat = undefined;
+    if (std.c.fstat(fd, &st) != 0 or st.uid != std.c.getuid() or st.mode & 0o022 != 0) return error.HandoverCorrupt;
+}
+
+/// A fresh `.i-<32 hex>` directory via mkdirat on `parent`, mode 0700, never replacing an existing name.
+pub fn make(io: Io, a: Allocator, parent: Io.Dir, parent_path: []const u8) Error![]u8 {
+    try rootOwned(parent.handle);
     var rnd: [16]u8 = undefined;
     io.random(&rnd);
     var name: [35]u8 = undefined;
     @memcpy(name[0..3], ".i-");
     const hex = std.fmt.bytesToHex(rnd, .lower);
     @memcpy(name[3..], &hex);
-    const path = std.fs.path.join(a, &.{ parent, &name }) catch return error.HandoverCorrupt;
+    const path = std.fs.path.join(a, &.{ parent_path, &name }) catch return error.HandoverCorrupt;
     errdefer a.free(path);
     const perm: Io.Dir.Permissions = comptime if (builtin.os.tag == .windows) .default_dir else .fromMode(0o700);
-    Io.Dir.cwd().createDir(io, path, perm) catch return error.HandoverCorrupt;
-    errdefer Io.Dir.cwd().deleteTree(io, path) catch {};
+    parent.createDir(io, &name, perm) catch return error.HandoverCorrupt;
+    errdefer parent.deleteTree(io, &name) catch {};
     if (builtin.os.tag != .windows) {
-        const z = std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0) catch return error.HandoverCorrupt;
-        defer a.free(z);
-        if (std.c.chmod(z, 0o700) != 0) return error.HandoverCorrupt;
+        var d = parent.openDir(io, &name, .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
+        defer d.close(io);
+        if (std.c.fchmod(d.handle, 0o700) != 0) return error.HandoverCorrupt;
     }
     return path;
 }

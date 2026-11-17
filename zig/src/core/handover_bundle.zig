@@ -304,20 +304,28 @@ fn manifestOf(v: std.json.Value, a: Allocator) Error!Manifest {
     };
 }
 
-/// Import of `dir`: no-follow open, this uid, no group/world bits, then handle-relative reads; listed files match.
+/// Import: no-follow parent (this uid, no group/world write), id dir relative, listed files hashed into a private copy.
 pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256: []const u8, now_ms: i64, detail: *[128]u8) Error!Checked {
     @memset(detail, 0);
-    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true, .follow_symlinks = false }) catch |e| return switch (e) {
+    const parent_path = std.fs.path.dirname(dir) orelse return error.HandoverCorrupt;
+    const id = std.fs.path.basename(dir);
+    if (!safeName(id)) return error.HandoverCorrupt;
+    var root = Io.Dir.cwd().openDir(io, parent_path, .{ .iterate = true, .follow_symlinks = false }) catch |e| return switch (e) {
+        error.FileNotFound => error.HandoverNotFound,
+        else => error.HandoverCorrupt,
+    };
+    defer root.close(io);
+    try copy.rootOwned(root.handle);
+    var d = root.openDir(io, id, .{ .iterate = true, .follow_symlinks = false }) catch |e| return switch (e) {
         error.FileNotFound => error.HandoverNotFound,
         else => error.HandoverCorrupt,
     };
     defer d.close(io);
     try owned(d.handle);
     if (after_open) |f| f(dir);
-    const parent = std.fs.path.dirname(dir) orelse return error.HandoverCorrupt;
-    const dest = try copy.make(io, a, parent);
+    const dest = try copy.make(io, a, root, parent_path);
     errdefer copy.drop(io, a, dest);
-    var dd = Io.Dir.cwd().openDir(io, dest, .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
+    var dd = root.openDir(io, std.fs.path.basename(dest), .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
     defer dd.close(io);
     try plainManifest(io, d, detail); // never read through a link
     const text = slurp(io, a, d, manifest_name, 1 << 20) catch |e| return switch (e) {
