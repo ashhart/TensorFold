@@ -60,7 +60,10 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
         if (std.mem.eql(u8, route, recall.path)) return recall.empty(srv, conn, a);
         if (std.mem.eql(u8, route, "/v1/imprint")) return imprint.forget(srv, conn, a);
         if (srv.config.voice.manage and std.mem.startsWith(u8, route, voice_path)) return voice_routes.delete(srv, conn, a, route[voice_path.len..]);
-        if (std.mem.eql(u8, route, handover_routes.delete_path)) return handover_routes.delete(srv, conn, a);
+        if (std.mem.eql(u8, route, handover_routes.delete_path)) {
+            if (srv.config.saved_conversations) return handover_routes.delete(srv, conn, a);
+            return unknown(conn, a);
+        }
         return responses.delete(srv, conn, a, responses.route(route));
     }
     const message = std.fmt.allocPrint(a, "Unsupported method ({s})", .{http_conn.pyRepr(a, m) catch m}) catch return;
@@ -162,7 +165,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_pin = std.mem.startsWith(u8, route, @import("slide_pin.zig").prefix) and std.mem.endsWith(u8, route, "/pin");
     const imprint_op: ?api.ImprintOp = if (std.mem.eql(u8, route, "/v1/imprint/resume")) .where else if (std.mem.eql(u8, route, "/v1/imprint/load")) .load else null;
     const is_chat = std.mem.endsWith(u8, route, "/chat/completions");
-    const handover_post = handover_routes.postRoute(route);
+    const handover_post = if (srv.config.saved_conversations) handover_routes.postRoute(route) else null;
     const is_rerank = @import("score_routes.zig").route(route);
     const is_ocr = std.mem.eql(u8, route, "/ocr") or std.mem.eql(u8, route, "/v1/ocr");
     const is_ollama_chat = std.mem.eql(u8, route, "/api/chat");
