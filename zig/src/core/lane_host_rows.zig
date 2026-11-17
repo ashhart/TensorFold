@@ -30,7 +30,7 @@ pub fn ask(ctx: *anyopaque, a: *api.ImprintAsk) bool {
     defer h.unlock();
     const none = h.cache == null and h.disk.shared == null;
     if (a.op == .flush and h.cache == null) if (h.disk.shared) |s| if (!s.canFlush(a.retain)) return false;
-    if (h.closing.load(.acquire) or (a.op == .flush and none) or !h.disk.push(h.gpa, a)) return false; // no store: 501
+    if (h.closing.load(.acquire) or (a.op == .flush and none) or (a.op == .drop and h.cache == null) or !h.disk.push(h.gpa, a)) return false; // no store: 501
     h.wake.signal(h.io);
     return true;
 }
@@ -42,13 +42,13 @@ pub fn answer(h: *LaneHost) void {
     };
     h.lock();
     const list = h.disk.take(h.gpa);
-    // a flush waits for the requests in flight to end; admit.pick and the planner hold new ones meanwhile
+    // a flush or drop waits for the requests in flight to end; admit.pick and the planner hold new ones meanwhile
     var flushes = if (h.admitted.items.len == 0 and h.core.activeCount() == 0) h.disk.takeFlushes() else Flushes.empty;
     h.unlock();
     defer h.gpa.free(list);
     defer flushes.deinit(h.gpa);
     for (list) |a| if (a.op.handover()) @import("handover_engine.zig").answer(h, a) else reply(h, a, .{ .spans = h.decoded_rows }); // keyed as its lookups are
-    for (flushes.items) |a| reply(h, a, .{});
+    for (flushes.items) |a| reply(h, a, .{ .spans = h.decoded_rows, .frame = h.frame_key });
     if (flushes.items.len > 0) published(h);
 }
 
@@ -64,7 +64,7 @@ fn reply(h: *LaneHost, a: *api.ImprintAsk, keys: @import("rows_ask.zig").Keys) v
     a.answer(h.cache, keys);
 }
 
-/// The status copies after a flush, whole at once: an idle planner publishes none until its next round.
+/// The status copies after a flush or drop, whole at once: an idle planner publishes none until its next round.
 fn published(h: *LaneHost) void {
     h.lock();
     h.cache_at = 0;

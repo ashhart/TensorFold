@@ -232,6 +232,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         } else |_| "";
         return @import("model_switch.zig").post(srv, conn, a, raw);
     }
+    if (std.mem.eql(u8, route, imprint.forget_path)) return imprint.forgetOne(srv, conn, a); // admin too
     // token and apply-template routes borrow the text and media expanders: counted, and refused like inference
     for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) {
         const model_switch_install = @import("model_switch_install.zig");

@@ -22,7 +22,7 @@ pub const Pick = union(enum) {
 /// The job to admit, the one that can never fit, or null to hold (each held stores why); the caller holds the lock.
 pub fn pick(h: *LaneHost) ?Pick {
     if (pressure.holds(h)) return hold(h, .memory_pressure); // under memory pressure nothing starts or is read ahead
-    if (h.disk.holding()) return null; // a flush waits for the requests in flight: nothing starts or is read ahead
+    if (h.disk.holding()) return null; // a flush or drop waits for requests in flight: nothing starts or is read ahead
     // a stale device takes no reply: `learn.refuse` ends the queued ones instead
     if (h.stale.load(.acquire)) return hold(h, .engine_unavailable);
     if (refusedAt(h)) |r| return .{ .refuse = r }; // past the window or a table: refused before any read ahead
