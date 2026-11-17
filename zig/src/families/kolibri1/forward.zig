@@ -9,6 +9,7 @@ const paging = @import("paging.zig");
 const indexed = @import("indexed.zig");
 const exit = @import("exit.zig");
 
+const DeviceBuffer = cuda.DeviceBuffer;
 const grouped = cuda.grouped;
 const experts = cuda.experts;
 const TreeAttention = cuda.tree_attention.TreeAttention;
@@ -383,7 +384,6 @@ pub const Model = struct {
             if (ch.tokens.len > m.ring - m.c.window) return error.ChainOverrunsRing;
             if (ch.p0 + ch.tokens.len > m.context) return error.PastContext;
             if (ch.slot >= m.slots) return error.NoSuchSlot;
-            for (ch.tokens) |t| if (t >= m.c.vocab) return error.TokenOutsideVocabulary; // embed reads w[id] unchecked
             if (m.paged and ch.p0 + ch.tokens.len > m.caps[ch.slot]) return error.PastPages; // past its pages
             n += ch.tokens.len;
         }
@@ -392,7 +392,7 @@ pub const Model = struct {
         defer gpa.free(host);
         var at: usize = 0;
         for (chains) |ch| for (ch.tokens, 0..) |t, i| {
-            host[at] = @intCast(t);
+            host[at] = if (t < m.c.vocab) @intCast(t) else return error.TokenOutsideVocabulary; // embed reads w[id] unchecked
             host[n + at] = @intCast(ch.p0 + i);
             host[2 * n + at] = @intCast(ch.slot);
             at += 1;
