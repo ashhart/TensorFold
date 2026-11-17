@@ -47,6 +47,7 @@ pub const Args = struct {
     learn_min_free_gib: f64 = 4,
     learn_gib: f64 = 32, // disk for learned states, every model and build together
     learn_conversations: bool = false, // every kept state on disk, not only shared cuts (implies --learn)
+    handover: bool = false, // --handover: the four routes; needs --prompt-cache-disk
     learn_daily_gib: f64 = 32, // what learned states may write a day, every model together
     recall: bool = false, // draft copies from Recall's record of earlier requests (its other flags imply it)
     recall_dir: ?[]const u8 = null, // its directory (null: the tokenizer's own under ~/.cache/tensorfold/recall)
