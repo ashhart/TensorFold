@@ -142,7 +142,7 @@ pub fn load(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []cons
     var detail: [128]u8 = undefined;
     const checked = try bundle.verify(io, gpa, bundle_dir, identity, token_sha256, 1, &detail);
     defer checked.deinit();
-    const disk = try rows.Rows.open(gpa, r.family(), options(bundle_dir));
+    const disk = try rows.Rows.open(gpa, r.family(), options(checked.copy));
     defer disk.deinit();
     const i = disk.best(r.ids, &.{}, &.{}, 0) orelse return error.HandoverNoState;
     const at = disk.states.items[i].at;

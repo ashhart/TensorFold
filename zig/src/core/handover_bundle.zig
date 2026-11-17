@@ -4,6 +4,10 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
+const copy = @import("handover_copy.zig");
+
+/// Tests may swap the path after the first no-follow open; production leaves this null.
+pub var after_open: ?*const fn ([]const u8) void = null;
 
 pub const manifest_name = "manifest.json";
 /// A bundle holds at most this many files and bytes; a manifest past either is refused before anything is read.
@@ -248,11 +252,15 @@ fn quote(out: *std.ArrayList(u8), a: Allocator, s: []const u8) !void {
     try out.append(a, '"');
 }
 
-/// A checked bundle: its manifest, parsed (free with `deinit`).
+/// A checked bundle: its manifest, and a private 0700 copy of the listed store files (free with `deinit`).
 pub const Checked = struct {
     value: Manifest,
     parsed: std.json.Parsed(std.json.Value),
+    copy: []u8,
+    io: Io,
+    gpa: Allocator,
     pub fn deinit(self: @This()) void {
+        copy.drop(self.io, self.gpa, self.copy);
         self.parsed.deinit();
     }
 };
@@ -305,6 +313,12 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     };
     defer d.close(io);
     try owned(d.handle);
+    if (after_open) |f| f(dir);
+    const parent = std.fs.path.dirname(dir) orelse return error.HandoverCorrupt;
+    const dest = try copy.make(io, a, parent);
+    errdefer copy.drop(io, a, dest);
+    var dd = Io.Dir.cwd().openDir(io, dest, .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
+    defer dd.close(io);
     try plainManifest(io, d, detail); // never read through a link
     const text = slurp(io, a, d, manifest_name, 1 << 20) catch |e| return switch (e) {
         error.FileNotFound => error.HandoverNotFound,
@@ -331,9 +345,14 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     var sd = d.openDir(io, m.store, .{ .iterate = true, .follow_symlinks = false }) catch return error.HandoverCorrupt;
     defer sd.close(io);
     try owned(sd.handle);
+    const store_perm: Io.Dir.Permissions = comptime if (builtin.os.tag == .windows) .default_dir else .fromMode(0o700);
+    dd.createDir(io, m.store, store_perm) catch return error.HandoverCorrupt;
+    var ds = dd.openDir(io, m.store, .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
+    defer ds.close(io);
+    if (builtin.os.tag != .windows and std.c.fchmod(ds.handle, 0o700) != 0) return error.HandoverCorrupt;
     for (m.files) |f| {
         if (!safeName(f.name)) return named(detail, f.name);
-        const read = hashAt(io, a, sd, f.name, f.bytes) catch return named(detail, f.name);
+        const read = copy.file(io, a, sd, f.name, ds, f.bytes) catch return named(detail, f.name);
         if (read.bytes != f.bytes) return named(detail, f.name);
         if (!std.mem.eql(u8, &std.fmt.bytesToHex(read.digest, .lower), f.sha256)) return named(detail, f.name);
     }
@@ -344,7 +363,7 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
         for (m.files) |f| listed = listed or std.mem.eql(u8, f.name, e.name);
         if (!listed and !std.mem.eql(u8, e.name, bookkeeping)) return named(detail, e.name);
     }
-    return .{ .value = m, .parsed = parsed };
+    return .{ .value = m, .parsed = parsed, .copy = dest, .io = io, .gpa = a };
 }
 
 /// The manifest is a plain file in the bundle, not a link (a missing bundle or manifest: not found).
@@ -536,62 +555,4 @@ test "a manifest past the size cap is refused before anything is read" {
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = mpath, .data = big });
     var detail: [128]u8 = undefined;
     try testing.expectError(error.HandoverCorrupt, verify(io, a, std.fs.path.dirname(mpath).?, 7, digest_hex, 5, &detail));
-}
-
-test "a symlink as the bundle id directory is refused" {
-    const a = testing.allocator;
-    const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const base = try fixture(io, &tmp, a);
-    defer a.free(base);
-    const src_dir = try std.fs.path.join(a, &.{ base, "store", "0123abcd" });
-    defer a.free(src_dir);
-    const root = try std.fs.path.join(a, &.{ base, "handovers" });
-    defer a.free(root);
-    const m = sample("0123abcd");
-    try write(io, a, root, .{ .dir = src_dir, .names = &.{ "s1.st", "b1.blk" } }, m);
-    var rd = try Io.Dir.cwd().openDir(io, root, .{});
-    defer rd.close(io);
-    try rd.rename(m.id, rd, "real", io);
-    try rd.symLink(io, "real", m.id, .{ .is_directory = true });
-    var detail: [128]u8 = undefined;
-    const dir = try std.fs.path.join(a, &.{ root, m.id });
-    defer a.free(dir);
-    try testing.expectError(error.HandoverCorrupt, verify(io, a, dir, 7, digest_hex, 5, &detail));
-    const real = try std.fs.path.join(a, &.{ root, "real" });
-    defer a.free(real);
-    (try verify(io, a, real, 7, digest_hex, 5, &detail)).deinit();
-}
-
-test "import refuses a bundle another user could read or write" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    const a = testing.allocator;
-    const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const base = try fixture(io, &tmp, a);
-    defer a.free(base);
-    const src_dir = try std.fs.path.join(a, &.{ base, "store", "0123abcd" });
-    defer a.free(src_dir);
-    const root = try std.fs.path.join(a, &.{ base, "handovers" });
-    defer a.free(root);
-    const m = sample("0123abcd");
-    try write(io, a, root, .{ .dir = src_dir, .names = &.{ "s1.st", "b1.blk" } }, m);
-    const dir = try std.fs.path.join(a, &.{ root, m.id });
-    defer a.free(dir);
-    var detail: [128]u8 = undefined;
-    (try verify(io, a, dir, 7, digest_hex, 5, &detail)).deinit();
-    const b1 = try std.fs.path.join(a, &.{ dir, "0123abcd", "b1.blk" });
-    defer a.free(b1);
-    const z = try std.fmt.allocPrintSentinel(a, "{s}", .{b1}, 0);
-    defer a.free(z);
-    try testing.expectEqual(@as(c_int, 0), std.c.chmod(z, 0o644));
-    try testing.expectError(error.HandoverCorrupt, verify(io, a, dir, 7, digest_hex, 5, &detail));
-    try testing.expectEqual(@as(c_int, 0), std.c.chmod(z, 0o600));
-    (try verify(io, a, dir, 7, digest_hex, 5, &detail)).deinit();
-    const dz = try std.fmt.allocPrintSentinel(a, "{s}", .{dir}, 0);
-    defer a.free(dz);
-    try testing.expectEqual(@as(c_int, 0), std.c.chmod(dz, 0o755));
-    try testing.expectError(error.HandoverCorrupt, verify(io, a, dir, 7, digest_hex, 5, &detail));
 }

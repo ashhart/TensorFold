@@ -407,3 +407,72 @@ test "a shorter RAM state of the same prompt is never a fallback when the handed
     host.stop();
     stopped = true;
 }
+
+test "an import after a swap of a bundle file never loads the swapped bytes" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(base);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var snaps: Snaps = .{ .f = &target };
+    const family: pc.Snapshots = .{ .ptr = &snaps, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop, .rows = &Snaps.rows_img } };
+    const disk = try pc.rows.Rows.open(a, family, .{ .root = base, .identity = 7, .cap = 1 << 30, .floor = 0, .daily = 1 << 30 });
+    defer disk.deinit();
+    var store = pc.Store.init(a, family, .{ .min_prompt = 0, .min_gap = 1 }, 1000);
+    defer store.deinit();
+    store.most = 16;
+    store.disk = disk;
+    var host = api.LaneHost.init(a, io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    const scope7 = try host.scoped.open(a, &store, 7);
+    try host.start();
+    var stopped = false;
+    defer if (!stopped) host.stop();
+    const id = "00112233445566778899aabbccddeeff";
+    const digest = "aabbccdd00112233445566778899abcdaabbccdd00112233445566778899abcd";
+    try tmp.dir.createDirPath(io, "src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/s1.st", .data = "state metadata" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/b1.blk", .data = "rows of block one" });
+    const src_dir = try std.fs.path.join(a, &.{ base, "src" });
+    defer a.free(src_dir);
+    const handovers = try std.fs.path.join(a, &.{ base, "handovers" });
+    defer a.free(handovers);
+    const bundle = @import("handover_bundle.zig");
+    const copy = @import("handover_copy.zig");
+    try bundle.write(io, a, handovers, .{ .dir = src_dir, .names = &.{ "s1.st", "b1.blk" } }, .{
+        .id = id,
+        .token_sha256 = digest,
+        .identity = 7,
+        .store = "0123abcd",
+        .model = "t",
+        .tokens = 4,
+        .created_ms = 1,
+        .expires_ms = 1000,
+        .files = &.{},
+    });
+    const Swap = struct {
+        var path: []const u8 = &.{};
+        fn go(_: []const u8) void {
+            std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = "EVIL-FILE" }) catch return;
+        }
+    };
+    Swap.path = try std.fs.path.join(a, &.{ handovers, id, "0123abcd", "b1.blk" });
+    defer a.free(Swap.path);
+    bundle.after_open = &Swap.go;
+    defer bundle.after_open = null;
+    var ask: api.ImprintAsk = .{ .op = .import_state, .scope = 7, .id_hex = id, .token_sha256 = digest, .prompt = &.{ 1, 2, 3, 4 }, .now_ms = 5 };
+    try std.testing.expect(host.engine().imprintAsk(&ask));
+    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expectEqual(error.HandoverCorrupt, ask.failed.?);
+    try std.testing.expect(scope7.lost);
+    try std.testing.expectEqual(@as(usize, 0), try copy.leftovers(io, handovers));
+    host.stop();
+    stopped = true;
+}

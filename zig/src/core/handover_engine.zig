@@ -81,7 +81,7 @@ fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     });
 }
 
-/// Import a checked owner-only bundle into the scope's store, or mark the scope lost. Nothing of a failure stays.
+/// Import a checked owner-only bundle into the scope's store, or mark the scope lost. Rows opens only the private copy.
 fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const disk = shared.disk orelse return error.HandoverNoDisk;
     const root = try bundlesRoot(h.gpa, disk);
@@ -94,7 +94,7 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     };
     const checked = try bundle.verify(h.io, h.gpa, dir, disk.identity, a.token_sha256, a.now_ms, &a.detail);
     defer checked.deinit();
-    const r = rows.Rows.open(h.gpa, shared.family, optionsAt(disk, dir)) catch return error.HandoverCorrupt;
+    const r = rows.Rows.open(h.gpa, shared.family, optionsAt(disk, checked.copy)) catch return error.HandoverCorrupt;
     defer r.deinit();
     if (r.states.items.len != 1) return error.HandoverCorrupt;
     const st = r.states.items[0];
