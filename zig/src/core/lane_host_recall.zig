@@ -20,10 +20,10 @@ pub fn attach(ctx: *anyopaque, store: *Store) void {
     h.recall = store;
 }
 
-/// A drafted request's reader of the record (null: no record, a request that drafts nothing, or a salted one).
+/// A drafted request's reader of the record (null: no record, a request that drafts nothing, a salted or scoped one).
 pub fn reader(h: *LaneHost, job: *Job) ?*lanes.recall.Reader {
     const store = h.recall orelse return null;
-    if (!job.request.drafts or job.request.salted) return null;
+    if (!job.request.drafts or job.request.salted or job.request.scope != 0) return null;
     job.recall.reader = .{ .gpa = h.gpa, .shared = &store.shared };
     job.recall.reading = true;
     return &job.recall.reader;
