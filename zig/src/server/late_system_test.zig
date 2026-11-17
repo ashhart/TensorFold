@@ -240,7 +240,7 @@ test "/v1/imprint: disabled routes name both disk-cache spellings; enabled route
     }
 }
 
-test "/v1/imprint/handover: flag-off routes are unknown; chat is unchanged" {
+test "/v1/imprint/handover: disk cache on, handover flag absent: routes are unknown; chat is unchanged" {
     var text: DropLate = .{};
     var backend: Capture = .{};
     defer std.testing.allocator.free(backend.prompt);
@@ -248,9 +248,11 @@ test "/v1/imprint/handover: flag-off routes are unknown; chat is unchanged" {
         .served_name = "m",
         .model_ids = &.{"m"},
         .enable_thinking = false,
+        .saved_conversations = true,
     }, null);
     defer srv.deinit();
-    try std.testing.expect(!srv.config.saved_conversations);
+    try std.testing.expect(srv.config.saved_conversations);
+    try std.testing.expect(!srv.config.handover);
     const go = "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"go\"}]}";
     const hv = go[0 .. go.len - 1] ++ ",\"handover\":{\"id\":\"00000000000000000000000000000000\",\"token\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}";
     const paths = [_][2][]const u8{
