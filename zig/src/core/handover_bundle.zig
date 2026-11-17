@@ -355,7 +355,7 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     try owned(sd.handle);
     const store_perm: Io.Dir.Permissions = comptime if (builtin.os.tag == .windows) .default_dir else .fromMode(0o700);
     dd.createDir(io, m.store, store_perm) catch return error.HandoverCorrupt;
-    var ds = dd.openDir(io, m.store, .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
+    var ds = dd.openDir(io, m.store, .{ .iterate = true, .follow_symlinks = false }) catch return error.HandoverCorrupt;
     defer ds.close(io);
     if (builtin.os.tag != .windows and std.c.fchmod(ds.handle, 0o700) != 0) return error.HandoverCorrupt;
     for (m.files) |f| {
