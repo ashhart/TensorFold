@@ -1,7 +1,4 @@
-//! #2349: each handover scope's own prompt store, in RAM only: never the shared cache, never a disk. Its states and
-//! bytes are carved out of the shared store's, so every store together stays inside the family's snapshot slots and
-//! budget. A job holds a reference while it runs, so a dropped scope's store is freed only when its last job ends.
-//! Engine thread only.
+//! #2349: each scope's own RAM prompt store, carved from the shared one. Engine thread only; a job holds a reference.
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const Allocator = std.mem.Allocator;
@@ -34,8 +31,7 @@ pub const Stores = struct {
         return null;
     }
 
-    /// `scope`'s store, made the first time: the shared store's family and rules, no disk, its states and bytes taken
-    /// from `shared`, whose own entries are evicted to fit.
+    /// `scope`'s store, made the first time: shared family and rules, no disk; states and bytes taken from `shared`.
     pub fn open(s: *Stores, gpa: Allocator, shared: *pc.Store, scope: u64) !*Slot {
         if (scope == 0) return error.HandoverScope;
         if (s.find(scope)) |x| return x;
@@ -173,4 +169,18 @@ test "scopes are bounded" {
     var t: Stores = .{};
     defer t.deinit(gpa, &small);
     try testing.expectError(error.HandoverScopes, t.open(gpa, &small, 1));
+}
+
+test "a lost scope is gone even while a shorter state remains" {
+    const gpa = testing.allocator;
+    var dummy: u8 = 0;
+    var shared = pc.Store.init(gpa, .{ .ptr = &dummy, .vtable = &vt }, .{}, 800);
+    defer shared.deinit();
+    shared.most = 16;
+    var s: Stores = .{};
+    defer s.deinit(gpa, &shared);
+    const a = try s.open(gpa, &shared, 7);
+    try testing.expect(!a.gone());
+    a.lost = true;
+    try testing.expect(a.gone());
 }
