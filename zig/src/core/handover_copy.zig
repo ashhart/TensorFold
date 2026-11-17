@@ -39,7 +39,7 @@ pub fn make(io: Io, a: Allocator, parent: Io.Dir, parent_path: []const u8) Error
     parent.createDir(io, &name, perm) catch return error.HandoverCorrupt;
     errdefer parent.deleteTree(io, &name) catch {};
     if (builtin.os.tag != .windows) {
-        var d = parent.openDir(io, &name, .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
+        var d = parent.openDir(io, &name, .{ .iterate = true, .follow_symlinks = false }) catch return error.HandoverCorrupt;
         defer d.close(io);
         if (std.c.fchmod(d.handle, 0o700) != 0) return error.HandoverCorrupt;
     }
