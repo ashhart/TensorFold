@@ -1,6 +1,4 @@
-//! #2349 on the engine thread: a handover scope's store opened and dropped, its state written into a bundle by the
-//! store's own writer, and a checked bundle read into a scope's store. Every failure is an error the server answers.
-//! Nothing falls back to a prefill or to the shared cache.
+//! #2349 on the engine thread: open and drop a scope's store, export its state, import a checked bundle. Errors only.
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const rows = pc.rows;
@@ -11,6 +9,10 @@ const stores = @import("handover_stores.zig");
 
 /// How long an export may take to write its state before it is refused.
 const write_ns: i128 = 120 * std.time.ns_per_s;
+
+fn optionsAt(disk: *const rows.Rows, root: []const u8) rows.Options {
+    return .{ .root = root, .identity = disk.identity, .cap = std.math.maxInt(u64), .floor = 0, .daily = std.math.maxInt(u64), .lookahead = disk.keying.lookahead, .planned = disk.keying.planned, .grid = disk.grid, .sync_writes = true };
+}
 
 pub fn answer(h: *LaneHost, a: *Ask) void {
     defer a.done.store(true, .release);
@@ -36,8 +38,7 @@ pub fn bundlesRoot(gpa: std.mem.Allocator, disk: *const rows.Rows) ![]u8 {
     return std.fs.path.join(gpa, &.{ disk.root, "handovers" });
 }
 
-/// The scope's longest state for the prompt written into `<root>/handovers/.<id>.part` by a store of the same keying,
-/// then sealed and renamed to `<root>/handovers/<id>`.
+/// Longest state for the prompt, written to `<root>/handovers/.<id>.part` then sealed as `<root>/handovers/<id>`.
 fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const disk = shared.disk orelse return error.HandoverNoDisk;
     const slot = h.scoped.find(a.scope) orelse return error.HandoverNoState;
@@ -52,7 +53,7 @@ fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     try bundle.prepare(h.io, h.gpa, root, part); // owner-only before the writer puts a byte in it
     var store_name: [16]u8 = undefined;
     {
-        const r = try rows.Rows.open(h.gpa, shared.family, disk.optionsAt(part));
+        const r = try rows.Rows.open(h.gpa, shared.family, optionsAt(disk, part));
         defer r.deinit();
         e.borrowers += 1; // the writer reads its saved state: no eviction while it does
         defer e.borrowers -= 1;
@@ -80,25 +81,30 @@ fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     });
 }
 
-/// A bundle checked file by file against its manifest, then its one state read into the scope's store with every
-/// error returned. The entry goes in only after the read succeeded, so a failure leaves nothing of it in RAM.
+/// Check the bundle, read its one state into the scope's store, or mark the scope lost. Nothing of a failure stays.
 fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const disk = shared.disk orelse return error.HandoverNoDisk;
     const root = try bundlesRoot(h.gpa, disk);
     defer h.gpa.free(root);
     const dir = try std.fs.path.join(h.gpa, &.{ root, a.id_hex });
     defer h.gpa.free(dir);
+    const prior = h.scoped.find(a.scope);
+    errdefer if (prior) |x| {
+        x.lost = true; // a failed import never leaves this scope's shorter RAM as a fallback
+    };
     const checked = try bundle.verify(h.io, h.gpa, dir, disk.identity, a.token_sha256, a.now_ms, &a.detail);
     defer checked.deinit();
-    const r = rows.Rows.open(h.gpa, shared.family, disk.optionsAt(dir)) catch return error.HandoverCorrupt;
+    const r = rows.Rows.open(h.gpa, shared.family, optionsAt(disk, dir)) catch return error.HandoverCorrupt;
     defer r.deinit();
     if (r.states.items.len != 1) return error.HandoverCorrupt;
     const st = r.states.items[0];
     if (st.at != checked.value.tokens) return error.HandoverCorrupt;
     if (!r.matches(&st, a.prompt, a.starts, a.spans)) return error.HandoverPromptDiffers;
-    const had = h.scoped.find(a.scope) != null;
     const slot = try h.scoped.open(h.gpa, shared, a.scope);
-    errdefer if (!had) h.scoped.drop(h.gpa, shared, a.scope); // a failed first import leaves no store holding slots
+    errdefer {
+        slot.lost = true;
+        if (prior == null) h.scoped.drop(h.gpa, shared, a.scope); // a failed first import leaves no store holding slots
+    }
     const s = slot.store;
     const bytes = r.blankBytes(st.at);
     if (bytes > s.budget) return error.HandoverNoRoom;

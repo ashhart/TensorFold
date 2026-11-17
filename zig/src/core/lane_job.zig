@@ -68,12 +68,21 @@ pub const Job = struct {
         return if (job.key.len > 0) job.key else job.request.cacheKey();
     }
 
-    /// The store this job looks up and keeps in: its handover scope's own, or the shared cache. A scoped job never
-    /// reaches the shared one, even with no scope store (#2349).
+    /// The store this job looks up and keeps in: its handover scope's own, or the shared cache (#2349).
     pub fn promptStore(job: *const Job) ?*pc.Store {
         if (job.request.scope == 0) return job.host.cache;
         return if (job.scoped) |x| x.store else null;
     }
+
+    /// #2349: a scoped job whose handed-over state failed to restore. It fails; a fresh prefill never stands in.
+    pub fn refusesHandover(job: *Job) bool {
+        if (job.request.scope == 0 or !job.stream.reuse_failed) return false;
+        job.handover_refused = true;
+        if (job.scoped) |x| x.lost = true; // later requests in this scope fail too, none prefills in its place
+        return true;
+    }
+
+    pub const refused_reason = "handover_not_loaded: the handed-over state failed to restore, so no fresh prefill stands in for it";
 
     /// The backend's prompt pass stands at a mark: the cache keeps the stream's state there.
     pub fn kept(ptr: *anyopaque, s: *lanes.Stream, at: u32) void {

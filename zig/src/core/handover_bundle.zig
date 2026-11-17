@@ -1,6 +1,4 @@
-//! #2349 handover bundle: one kept state's store files beside a manifest, written whole or not at all, and checked
-//! file by file against the manifest before any store opens it. A file the manifest doesn't name is refused too, so a
-//! planted state can't ride in.
+//! #2349: one kept state's store files beside a manifest, written whole, checked file by file; extra files refused.
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -44,12 +42,10 @@ pub fn safeName(name: []const u8) bool {
     return true;
 }
 
-/// A store's own bookkeeping file in its directory (a word the store rewrites on every open), never a state: not in
-/// the manifest, and allowed beside the listed files.
+/// A store bookkeeping file (rewritten on every open), never a state: not in the manifest, allowed beside listed files.
 pub const bookkeeping = "used";
 
-/// The bundle at `<root>/<id>`: the state's files copied into `<root>/.<id>.part/<store>/`, then sealed. Any failure
-/// removes the part directory.
+/// Bundle at `<root>/<id>`: files copied into `<root>/.<id>.part/<store>/`, then sealed; failure removes the part.
 pub fn write(io: Io, a: Allocator, root: []const u8, src: Source, m: Manifest) !void {
     for (src.names) |n| if (!safeName(n)) return error.HandoverCorrupt;
     if (!safeName(m.id) or !safeName(m.store)) return error.HandoverCorrupt;
@@ -74,8 +70,7 @@ pub fn write(io: Io, a: Allocator, root: []const u8, src: Source, m: Manifest) !
     try seal(io, a, root, part, m);
 }
 
-/// The bundles root and a part directory made owner-only (0700) before anything is written into them, so no bundle
-/// byte is ever readable by another user, whatever the umask.
+/// Bundles root and part directory made owner-only (0700) before anything is written, whatever the umask.
 pub fn prepare(io: Io, a: Allocator, root: []const u8, part: []const u8) !void {
     const cwd = Io.Dir.cwd();
     try cwd.createDirPath(io, root);
@@ -91,9 +86,7 @@ pub fn partPath(a: Allocator, root: []const u8, id: []const u8) ![]u8 {
     return std.fs.path.join(a, &.{ root, name });
 }
 
-/// The files in `<part>/<m.store>/` hashed into the manifest, the manifest written, and the part directory renamed to
-/// `<root>/<m.id>`, so a half bundle is never visible. `m.files` is filled in here. An existing bundle is never
-/// replaced. The caller removes the part directory on failure.
+/// Hash `<part>/<m.store>/` into the manifest, write it, rename the part to `<root>/<m.id>`; never replace a bundle.
 pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifest) !void {
     if (!safeName(m.id) or !safeName(m.store)) return error.HandoverCorrupt;
     const cwd = Io.Dir.cwd();
@@ -151,8 +144,7 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
     try syncPath(a, root); // the rename itself, durable
 }
 
-/// A file's sha256 and size, read in pieces (never whole into memory) and refused past `most` bytes. The open does
-/// not follow a link in the last part of the path.
+/// File sha256 and size, read in pieces, refused past `most`; the open does not follow a link in the last path part.
 fn hashFile(a: Allocator, path: []const u8, most: u64) !struct { digest: [32]u8, bytes: u64 } {
     const z = try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0);
     defer a.free(z);
@@ -220,9 +212,7 @@ fn quote(out: *std.ArrayList(u8), a: Allocator, s: []const u8) !void {
 /// A checked bundle: its manifest, parsed (free with `deinit`).
 pub const Checked = std.json.Parsed(Manifest);
 
-/// The bundle at `dir` checked for import by a server whose identity is `identity`, with `token_sha256` the presented
-/// token's digest (hex) and `now_ms` the clock. Every listed file must be there with its size and sha256, and the store
-/// directory must hold nothing else. `detail` names the file a corrupt bundle failed on.
+/// Check the bundle at `dir` for import: listed files match size and sha256; the store holds nothing else.
 pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256: []const u8, now_ms: i64, detail: *[128]u8) Error!Checked {
     @memset(detail, 0);
     const cwd = Io.Dir.cwd();
@@ -285,8 +275,7 @@ fn plainManifest(io: Io, dir: []const u8, detail: *[128]u8) Error!void {
     return error.HandoverNotFound;
 }
 
-/// The bundle's own entries: the manifest a plain file, the store a directory, nothing a link; then every entry of the
-/// store a plain file. Checked before any file is read, so no read follows a link out of the bundle.
+/// Manifest a plain file, store a directory, nothing a link; every store entry a plain file. Checked before any read.
 fn kinds(io: Io, dir: []const u8, store: []const u8, detail: *[128]u8) Error!void {
     const cwd = Io.Dir.cwd();
     var d = cwd.openDir(io, dir, .{ .iterate = true }) catch return error.HandoverNotFound;

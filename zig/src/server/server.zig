@@ -88,12 +88,9 @@ pub const Server = struct {
     ws_cache_bytes: std.atomic.Value(usize) = .init(0), // Responses socket cache bytes (ws_cache.zig)
     tool_ids: @import("ids.zig").Key, // every tool-call id's and cache salt's key: the config's, else this server's own
     next_id: std.atomic.Value(u64) = .init(1),
-    /// #2349: handover scopes this server made or imported, by id and token digest.
-    handovers: @import("handover.zig").Registry = .{},
-    /// Connections open now; a stop waits for them before freeing what they read.
-    open_connections: std.atomic.Value(u32) = .init(0),
-    /// Open connections by remote address, for the per-address share of the slots.
-    peers: admission.Peers = .{},
+    handovers: @import("handover.zig").Registry = .{}, // #2349: scopes this server made or imported, by id and token
+    open_connections: std.atomic.Value(u32) = .init(0), // connections open now; a stop waits for them before freeing
+    peers: admission.Peers = .{}, // open connections by remote address, for the per-address share of the slots
     draining: std.atomic.Value(bool) = .init(false),
     generating: std.atomic.Value(u32) = .init(0),
     /// Model requests holding a reservation, when config.admission is on.

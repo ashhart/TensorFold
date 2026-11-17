@@ -1,7 +1,4 @@
-//! #2349's gate across processes: a kept state written by the store's own disk writer into a sealed bundle, then in
-//! a new process checked, read back, restored and resumed. Its full digest (every attention row, the Mamba states,
-//! the head's rows, the last hidden row, the logits and the first token) must equal a fresh pass's, in this process
-//! and in the one that wrote it.
+//! #2349 CUDA gate: write a kept state into a bundle, restore it in a new process; full digest equals a fresh pass.
 const std = @import("std");
 const nemotron = @import("nemotron");
 const api = @import("engine_api");
@@ -85,8 +82,14 @@ const Keeper = struct {
     }
 };
 
-/// `handover-save DIR MODEL IDS [AT]`: the prompt's state kept at row AT (default: five before its end), as a server keeps it, written
-/// by the store's disk writer into `DIR/.<id>.part`, sealed into `DIR/<id>`; the fresh digest into `DIR/fresh.hex`.
+pub fn dispatch(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
+    if (rest.len < 3) return error.MissingArgument;
+    if (std.mem.eql(u8, cmd, "handover-save")) return save(gpu, rest[0], rest[1], rest[2], if (rest.len > 3) rest[3] else "");
+    if (std.mem.eql(u8, cmd, "handover-load")) return load(gpu, rest[0], rest[1], rest[2]);
+    return error.UnknownCommand;
+}
+
+/// `handover-save DIR MODEL IDS [AT]`: keep the prompt at AT (default: five before the end) and seal it into DIR.
 pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []const u8, at_text: []const u8) !void {
     const gpa = gpu.gpa;
     const io = gpu.io;
@@ -122,8 +125,7 @@ pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []cons
     std.debug.print("RESULT handover save: a state at {d} of {d} tokens sealed into {s}/{s}, fresh digest {s}\n", .{ written_at, r.ids.len, dir, id_hex, std.fmt.bytesToHex(fresh[0..8].*, .lower) });
 }
 
-/// `handover-load DIR MODEL IDS`, a new process: the bundle checked, its state read and restored over another
-/// prompt's rows, the prompt resumed; the digest against this process's fresh pass and the writer's.
+/// `handover-load DIR MODEL IDS`: in a new process, read and restore the bundle; digest against a fresh pass.
 pub fn load(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []const u8) !void {
     const gpa = gpu.gpa;
     const io = gpu.io;
