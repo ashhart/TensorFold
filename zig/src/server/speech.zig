@@ -27,20 +27,22 @@ const Conn = @import("http_conn.zig").Conn;
 const Value = json.Value;
 const Cx = errors.Cx;
 const Allocator = std.mem.Allocator;
+
 /// ``MAX_SPEECH_INPUT_CHARS``: the most characters (code points) one input may hold.
 pub const max_input_chars = 4096;
+
 /// The request fields served: the OpenAI ones (``speaker`` is ``voice``'s alias); ``stream*`` are checked apart.
 const served_fields = [_][]const u8{ "model", "input", "voice", "speaker", "response_format" };
-/// A voice as codes the caller encoded: frames of ten codec codes, a ZONOS3 reference prefix in place of `voice`.
-const zonos_codes = "speaker_reference_codes";
-/// A voice as a clip: a WAV file in base64, which a ZONOS3 engine encodes; other models refuse it.
-const zonos_clip = "ref_audio";
+
+const zonos_fields = @import("zonos_speech.zig").fields;
+
 /// The rest of the speech protocol's fields: synthesis modifiers and references this route does not honor.
 const modifier_fields = [_][]const u8{ "task_type", "language", "instructions", "ref_audio", "ref_text", "references", "x_vector_only_mode", "stream_codec_output", "suppress_bootstrap_silence", "token_count", "duration_tokens", "initial_codec_chunk_frames", "max_new_tokens", "repetition_penalty", "stage_params" };
 
 pub const Format = audio_out.Format;
+
 /// `rate` and `channels` are the reply's: the model's own rate and mono unless the request asked otherwise.
-pub const Plan = struct { input: []const u8, prompt: []const u32, frames: ?[]const [11]i32 = null, speaker: []const f32 = &.{}, reference_audio: []const f32 = &.{}, refs: []const @import("drama_prompt").Reference = &.{}, reference_rows: u32 = 0, sampling: speech_sampling.Options, format: Format, stream: bool, rate: u32 = 0, channels: u8 = 1, speed: f64 = 1, budget_s: ?f64 = null };
+pub const Plan = struct { input: []const u8, prompt: []const u32, frames: ?[]const [11]i32 = null, speaker: []const f32 = &.{}, reference_audio: []const f32 = &.{}, conditions: []const u32 = &.{}, guidance: ?f32 = null, refs: []const @import("drama_prompt").Reference = &.{}, reference_rows: u32 = 0, sampling: speech_sampling.Options, format: Format, stream: bool, rate: u32 = 0, channels: u8 = 1, speed: f64 = 1, budget_s: ?f64 = null };
 
 /// One whole take: its audio, why it ended, and whether it ended in a mid-utterance silence.
 const Take = struct { pcm: []f32, reason: api.Reason, silence_mid: bool = false, trip: bool = false, jump: ?f64 = null };
@@ -93,12 +95,10 @@ fn checkFields(cx: *Cx, body: Value, takes: Takes) errors.Refused!void {
             continue; // checked with the format and stream in prepare
         } else if (std.mem.eql(u8, key, "speed")) {
             continue; // checked with the flag and stream in prepare
-        } else if (speech_sampling.isField(key) or (takes.zonos and (std.mem.eql(u8, key, zonos_codes) or std.mem.eql(u8, key, zonos_clip)))) {
-            continue; // validated together before building the prompt
-        } else if (takes.zonos and std.mem.eql(u8, key, "language")) {
+        } else if (takes.zonos and std.mem.eql(u8, key, zonos_fields.language)) {
             if (value != .string and value != .null) return cx.refuse("language must be a string");
-        } else if (takes.zonos and std.mem.eql(u8, key, "text_normalization")) {
-            if (value != .bool and value != .null) return cx.refuse("text_normalization must be a boolean");
+        } else if (speech_sampling.isField(key) or (takes.zonos and listed(&zonos_fields.all, key))) {
+            continue; // validated together before building the prompt
         } else if (listed(&modifier_fields, key)) {
             if (value != .null) return cx.fail(.request, "{s} is not supported by this model", .{key});
         } else return cx.fail(.request, "unknown speech request field: {s}", .{key});
@@ -156,13 +156,10 @@ fn prepare(srv: *Server, cx: *Cx, sp: api.SpeechInfo, raw: Value) errors.Refused
     if (stream and format != .pcm) return cx.refuse("stream=true requires response_format='pcm'");
     const speed = try speedOf(srv, cx, raw.get("speed") orelse .null, stream);
     const voice = raw.strField("voice") orelse raw.strField("speaker") orelse "default";
-    const codes = raw.field(zonos_codes);
-    const clip = raw.field(zonos_clip);
     if (srv.zonos) |state| {
-        const normalize: ?bool = if (raw.get("text_normalization")) |v| (if (v == .bool) v.bool else null) else null;
-        const made = try zonos.plan(state, cx, srv.text, sp, input, voice, codes, clip, raw.strField("language"), normalize);
+        const made = try zonos.plan(state, cx, srv.text, sp, input, voice, raw);
         const rate, const channels = try output(cx, raw, sp, stream, format);
-        return .{ .input = input, .prompt = made.prompt, .frames = made.frames, .reference_audio = made.reference_audio, .sampling = sampling, .format = format, .stream = stream, .rate = rate, .channels = channels, .speed = speed };
+        return .{ .input = input, .prompt = made.prompt, .frames = made.frames, .reference_audio = made.reference_audio, .conditions = made.conditions, .guidance = made.guidance, .sampling = sampling, .format = format, .stream = stream, .rate = rate, .channels = channels, .speed = speed };
     }
     const refs = try voiceRefs(srv, cx, raw);
     const rate, const channels = try output(cx, raw, sp, stream, format);
@@ -273,9 +270,10 @@ fn synthesize(srv: *Server, c: *Conn, cx: *Cx, id: []const u8, sp: api.SpeechInf
         .stream = plan.stream,
         .reference_rows = plan.reference_rows,
         .unconditioned = guided.rows,
-        .cfg_gamma = guided.gamma,
+        .cfg_gamma = plan.guidance orelse guided.gamma,
         .speaker = plan.speaker,
         .reference_audio = plan.reference_audio,
+        .conditions = plan.conditions,
     };
     var box: Mailbox = .{ .io = srv.io, .gpa = srv.gpa };
     defer box.deinit();
