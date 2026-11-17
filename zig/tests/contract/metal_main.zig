@@ -559,6 +559,9 @@ pub fn main(init: std.process.Init) !u8 {
     var dory_suite: @import("metal_dory.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer dory_suite.deinit();
     try dory_suite.collect(o.only);
+    var zonos3: @import("metal_zonos3.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer zonos3.deinit();
+    try zonos3.collect(o.only);
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);

@@ -322,6 +322,11 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const t = @import("metal_qwen3_asr.zig").limitsText(d.name) orelse return error.UnknownLaunch;
         return .{ .decl = d, .function = fun, .here = t, .pre_m5 = t };
     }
+    if (std.mem.startsWith(u8, d.name, "zonos3 ")) {
+        if (!assemble) return undefined;
+        const t = try @import("metal_zonos3.zig").limitsText(a, d.name);
+        return .{ .decl = d, .function = fun, .here = t, .pre_m5 = t };
+    }
     if (std.mem.startsWith(u8, fun, "tf_ctl_")) {
         if (!assemble) return undefined;
         text = sources.core_contract_controls;
