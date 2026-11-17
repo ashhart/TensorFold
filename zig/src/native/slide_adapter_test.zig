@@ -132,6 +132,7 @@ test "pocket audit adapter: one prompt per step, no lesson begin step abort or a
     try std.testing.expectError(error.BadAudit, hook.begin(hook.ctx, &.{ .audit = &r, .against = &.{.{ .ids = &.{ 1, 2 }, .start = 1, .decide = 0 }} }, sink));
     try std.testing.expectError(error.BadAudit, hook.begin(hook.ctx, &.{ .audit = &r, .reuse_deleted = true }, sink));
     try std.testing.expectError(error.BadAudit, hook.begin(hook.ctx, &.{ .audit = &r, .shrink = .next }, sink));
+    try std.testing.expectError(error.BadAudit, hook.begin(hook.ctx, &.{ .audit = &r, .refresh_wordings = true }, sink));
 }
 
 test "pocket audit adapter: a failed partial measurement never completes; unsupported has no side effects" {
