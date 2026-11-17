@@ -144,13 +144,10 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
     try syncPath(a, root); // the rename itself, durable
 }
 
-/// File sha256 and size, read in pieces, refused past `most`; the open does not follow a link in the last path part.
-fn hashFile(a: Allocator, path: []const u8, most: u64) !struct { digest: [32]u8, bytes: u64 } {
-    const z = try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0);
-    defer a.free(z);
-    const fd = std.c.open(z, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true });
-    if (fd < 0) return error.HandoverCorrupt;
-    defer _ = std.c.close(fd);
+const Hashed = struct { digest: [32]u8, bytes: u64 };
+
+/// File sha256 and size from an already-open descriptor, read in pieces, refused past `most`.
+fn hashFd(a: Allocator, fd: std.posix.fd_t, most: u64) !Hashed {
     const buf = try a.alloc(u8, 1 << 20);
     defer a.free(buf);
     var h = Sha256.init(.{});
@@ -166,6 +163,43 @@ fn hashFile(a: Allocator, path: []const u8, most: u64) !struct { digest: [32]u8,
     var d: [32]u8 = undefined;
     h.final(&d);
     return .{ .digest = d, .bytes = bytes };
+}
+
+/// File sha256 and size, read in pieces, refused past `most`; the open does not follow a link in the last path part.
+fn hashFile(a: Allocator, path: []const u8, most: u64) !Hashed {
+    const z = try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0);
+    defer a.free(z);
+    const fd = std.c.open(z, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true });
+    if (fd < 0) return error.HandoverCorrupt;
+    defer _ = std.c.close(fd);
+    return hashFd(a, fd, most);
+}
+
+/// Same hash as `hashFile`, opened from `dir` with no link following, so the path cannot be swapped.
+fn hashAt(io: Io, a: Allocator, dir: Io.Dir, name: []const u8, most: u64) !Hashed {
+    var f = dir.openFile(io, name, .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
+    defer f.close(io);
+    return hashFd(a, f.handle, most);
+}
+
+/// Bytes of `name` in `dir`, opened with no link following; refused past `most`.
+fn slurp(io: Io, a: Allocator, dir: Io.Dir, name: []const u8, most: usize) ![]u8 {
+    var f = dir.openFile(io, name, .{ .follow_symlinks = false }) catch |e| return switch (e) {
+        error.FileNotFound => error.FileNotFound,
+        else => error.HandoverCorrupt,
+    };
+    defer f.close(io);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var tmp: [4096]u8 = undefined;
+    while (true) {
+        const n = std.c.read(f.handle, &tmp, tmp.len);
+        if (n < 0) return error.HandoverCorrupt;
+        if (n == 0) break;
+        if (out.items.len + @as(usize, @intCast(n)) > most) return error.HandoverCorrupt;
+        try out.appendSlice(a, tmp[0..@intCast(n)]);
+    }
+    return out.toOwnedSlice(a);
 }
 
 /// `path` synced to stable storage: a file's data, or a directory's entries (a rename into it).
@@ -257,14 +291,16 @@ fn manifestOf(v: std.json.Value, a: Allocator) Error!Manifest {
     };
 }
 
-/// Check the bundle at `dir` for import: listed files match size and sha256; the store holds nothing else.
+/// Import check of `dir`: no-follow open, then handle-relative reads; listed files match size and sha256.
 pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256: []const u8, now_ms: i64, detail: *[128]u8) Error!Checked {
     @memset(detail, 0);
-    const cwd = Io.Dir.cwd();
-    const mpath = std.fs.path.join(a, &.{ dir, manifest_name }) catch return error.HandoverCorrupt;
-    defer a.free(mpath);
-    try plainManifest(io, dir, detail); // never read through a link
-    const text = cwd.readFileAlloc(io, mpath, a, .limited(1 << 20)) catch |e| return switch (e) {
+    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true, .follow_symlinks = false }) catch |e| return switch (e) {
+        error.FileNotFound => error.HandoverNotFound,
+        else => error.HandoverCorrupt,
+    };
+    defer d.close(io);
+    try plainManifest(io, d, detail); // never read through a link
+    const text = slurp(io, a, d, manifest_name, 1 << 20) catch |e| return switch (e) {
         error.FileNotFound => error.HandoverNotFound,
         else => error.HandoverCorrupt,
     };
@@ -281,23 +317,19 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     if (!std.crypto.timing_safe.eql([32]u8, want, got)) return error.HandoverDenied;
     if (now_ms >= m.expires_ms) return error.HandoverDenied;
     if (m.identity != identity) return error.HandoverForeignBuild;
-    const store_dir = std.fs.path.join(a, &.{ dir, m.store }) catch return error.HandoverCorrupt;
-    defer a.free(store_dir);
     if (m.files.len > max_files) return error.HandoverCorrupt;
     var listed_bytes: u64 = 0;
     for (m.files) |f| listed_bytes +|= f.bytes;
     if (listed_bytes > max_bytes) return error.HandoverCorrupt;
-    try kinds(io, dir, m.store, detail);
+    try kinds(io, d, m.store, detail);
+    var sd = d.openDir(io, m.store, .{ .iterate = true, .follow_symlinks = false }) catch return error.HandoverCorrupt;
+    defer sd.close(io);
     for (m.files) |f| {
         if (!safeName(f.name)) return named(detail, f.name);
-        const p = std.fs.path.join(a, &.{ store_dir, f.name }) catch return error.HandoverCorrupt;
-        defer a.free(p);
-        const read = hashFile(a, p, f.bytes) catch return named(detail, f.name);
+        const read = hashAt(io, a, sd, f.name, f.bytes) catch return named(detail, f.name);
         if (read.bytes != f.bytes) return named(detail, f.name);
         if (!std.mem.eql(u8, &std.fmt.bytesToHex(read.digest, .lower), f.sha256)) return named(detail, f.name);
     }
-    var sd = cwd.openDir(io, store_dir, .{ .iterate = true }) catch return error.HandoverCorrupt;
-    defer sd.close(io);
     var it = sd.iterate();
     while (it.next(io) catch return error.HandoverCorrupt) |e| {
         if (e.kind != .file) return named(detail, e.name);
@@ -309,9 +341,7 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
 }
 
 /// The manifest is a plain file in the bundle, not a link (a missing bundle or manifest: not found).
-fn plainManifest(io: Io, dir: []const u8, detail: *[128]u8) Error!void {
-    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return error.HandoverNotFound;
-    defer d.close(io);
+fn plainManifest(io: Io, d: Io.Dir, detail: *[128]u8) Error!void {
     var it = d.iterate();
     while (it.next(io) catch return error.HandoverCorrupt) |e| if (std.mem.eql(u8, e.name, manifest_name)) {
         if (e.kind != .file) return named(detail, e.name);
@@ -321,10 +351,7 @@ fn plainManifest(io: Io, dir: []const u8, detail: *[128]u8) Error!void {
 }
 
 /// Manifest a plain file, store a directory, nothing a link; every store entry a plain file. Checked before any read.
-fn kinds(io: Io, dir: []const u8, store: []const u8, detail: *[128]u8) Error!void {
-    const cwd = Io.Dir.cwd();
-    var d = cwd.openDir(io, dir, .{ .iterate = true }) catch return error.HandoverNotFound;
-    defer d.close(io);
+fn kinds(io: Io, d: Io.Dir, store: []const u8, detail: *[128]u8) Error!void {
     var it = d.iterate();
     var saw_store = false;
     while (it.next(io) catch return error.HandoverCorrupt) |e| {
@@ -334,7 +361,7 @@ fn kinds(io: Io, dir: []const u8, store: []const u8, detail: *[128]u8) Error!voi
         } else if (e.kind != .file) return named(detail, e.name);
     }
     if (!saw_store) return error.HandoverCorrupt;
-    var sd = d.openDir(io, store, .{ .iterate = true }) catch return error.HandoverCorrupt;
+    var sd = d.openDir(io, store, .{ .iterate = true, .follow_symlinks = false }) catch return error.HandoverCorrupt;
     defer sd.close(io);
     var st = sd.iterate();
     while (st.next(io) catch return error.HandoverCorrupt) |e| if (e.kind != .file) return named(detail, e.name);
@@ -501,4 +528,30 @@ test "a manifest past the size cap is refused before anything is read" {
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = mpath, .data = big });
     var detail: [128]u8 = undefined;
     try testing.expectError(error.HandoverCorrupt, verify(io, a, std.fs.path.dirname(mpath).?, 7, digest_hex, 5, &detail));
+}
+
+test "a symlink as the bundle id directory is refused" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try fixture(io, &tmp, a);
+    defer a.free(base);
+    const src_dir = try std.fs.path.join(a, &.{ base, "store", "0123abcd" });
+    defer a.free(src_dir);
+    const root = try std.fs.path.join(a, &.{ base, "handovers" });
+    defer a.free(root);
+    const m = sample("0123abcd");
+    try write(io, a, root, .{ .dir = src_dir, .names = &.{ "s1.st", "b1.blk" } }, m);
+    var rd = try Io.Dir.cwd().openDir(io, root, .{});
+    defer rd.close(io);
+    try rd.rename(m.id, rd, "real", io);
+    try rd.symLink(io, "real", m.id, .{ .is_directory = true });
+    var detail: [128]u8 = undefined;
+    const dir = try std.fs.path.join(a, &.{ root, m.id });
+    defer a.free(dir);
+    try testing.expectError(error.HandoverCorrupt, verify(io, a, dir, 7, digest_hex, 5, &detail));
+    const real = try std.fs.path.join(a, &.{ root, "real" });
+    defer a.free(real);
+    (try verify(io, a, real, 7, digest_hex, 5, &detail)).deinit();
 }
