@@ -184,7 +184,8 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("bolt_records.zig").records ++
     @import("steer_records.zig").metal ++
     @import("ricursive_records.zig").records ++
-    @import("dory_metal_records.zig").records;
+    @import("dory_metal_records.zig").records ++
+    @import("zonos3_records.zig").records;
 pub const landed_cuda = registry.cuda ++ @import("muse_cuda_records.zig").cuda ++
     @import("dory_cuda_records.zig").cuda ++
     @import("ricursive_tp2_records.zig").cuda ++
