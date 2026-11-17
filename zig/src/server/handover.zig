@@ -1,5 +1,4 @@
-//! #2349 handover: a session's own prompt-cache scope, reached only with its token. A prototype: scopes live in this
-//! server's memory, and a bundle's manifest carries a scope's id and token digest to another server of the same build.
+//! #2349: a session's own prompt-cache scope, reached only with its token; a bundle carries id and token digest.
 const std = @import("std");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const Allocator = std.mem.Allocator;
@@ -70,8 +69,7 @@ pub const Registry = struct {
         return made;
     }
 
-    /// An imported bundle's scope on this server: the bundle's id and token digest, a scope value of this server's own.
-    /// The same id adopted again (a second import) keeps its scope value.
+    /// An imported bundle's scope on this server; a second import of the same id keeps its scope value.
     pub fn adopt(r: *Registry, gpa: Allocator, io: std.Io, id: Id, digest: Digest, now: i96) !u64 {
         r.mutex.lockUncancelable(io);
         defer r.mutex.unlock(io);

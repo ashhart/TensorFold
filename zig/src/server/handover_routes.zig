@@ -1,6 +1,4 @@
-//! #2349 handover routes: a scope made and deleted, its state exported into a bundle and imported on a server of the
-//! same build, and a chat request's `"handover": {"id", "token"}` checked before anything is rendered. Every refusal
-//! carries its status and code; nothing falls back to a prefill or the shared cache.
+//! #2349 routes: make and delete a scope, export and import its bundle; a chat's handover is checked before render.
 const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
