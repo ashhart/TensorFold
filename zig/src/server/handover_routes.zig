@@ -40,7 +40,7 @@ fn nowNs(srv: *Server) i96 {
 
 /// A chat body's `handover` object: the scope its id and token reach, or the refusal (before anything is rendered).
 pub fn scopeOf(srv: *Server, cx: *errors.Cx, v: Value) errors.Refused!u64 {
-    if (!srv.config.saved_conversations) return 0;
+    if (!srv.config.handover) return 0;
     const pair = try parsePair(cx, v);
     return switch (srv.handovers.check(srv.io, pair.id, pair.token, nowNs(srv))) {
         .scope => |s| s,
@@ -62,9 +62,9 @@ fn parsePair(cx: *errors.Cx, v: Value) errors.Refused!Pair {
 
 /// POST /v1/imprint/handover and /v1/imprint/export and /v1/imprint/import.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, route: Route) void {
-    if (!srv.config.saved_conversations) {
+    if (!srv.config.handover) {
         _ = http_body.read(conn, a, http_body.limit) catch {};
-        return refuse(conn, a, 404, "handover_unsupported", "saved conversations are off: start the server with --prompt-cache-disk DIR");
+        return refuse(conn, a, 404, "handover_unsupported", "handover is off: start the server with --handover and --prompt-cache-disk DIR");
     }
     sweep(srv);
     switch (route) {
