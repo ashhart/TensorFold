@@ -40,6 +40,7 @@ fn nowNs(srv: *Server) i96 {
 
 /// A chat body's `handover` object: the scope its id and token reach, or the refusal (before anything is rendered).
 pub fn scopeOf(srv: *Server, cx: *errors.Cx, v: Value) errors.Refused!u64 {
+    if (!srv.config.saved_conversations) return 0;
     const pair = try parsePair(cx, v);
     return switch (srv.handovers.check(srv.io, pair.id, pair.token, nowNs(srv))) {
         .scope => |s| s,
