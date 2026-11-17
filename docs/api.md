@@ -142,6 +142,10 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
+| `POST /v1/imprint/handover` | Make a handover scope; the token is shown once ([handover](#conversation-handover)) |
+| `POST /v1/imprint/export` | Write this scope's prompt state to a bundle |
+| `POST /v1/imprint/import` | Read a bundle into a scope (owner-only files, copied once) |
+| `DELETE /v1/imprint/handover` | Forget this scope, its store and its bundle |
 
 On MLX, a completions body containing a nonempty `messages` list uses chat handling. CUDA completions
 take a string `prompt` (`add_special_tokens`, default false) or a list of token IDs, run as given.
@@ -1804,6 +1808,49 @@ their owner only (0700) hold files readable by their owner only (0600). They con
 prompt states (attention keys and values, recurrent and convolution states), never text, and nothing in them leaves the
 machine. Token ids decode back to the conversation's text with the model's tokenizer, so treat the folder as you treat
 the conversations. `DELETE /v1/imprint` clears one model's states; deleting the folder while no server runs clears all.
+
+## Conversation handover
+
+A server started with `--prompt-cache-disk DIR` (or `--learn-conversations`) can hand a conversation's prompt state
+from one process to another. Without either flag, the four routes below answer 404 with
+`{"error": {"message": "unknown path ..."}}`, the same body as any other unrecognised route. Chat completions that
+omit `handover` keep their usual tokens and time to first token. A `handover` field on a chat body is read only when
+the flag is on.
+
+`POST /v1/imprint/handover` makes a scope. The body may be empty. The reply is `object: "imprint.handover"`, a 32-hex
+`id`, a 64-hex `token` shown this once (the server keeps only its SHA-256), and `expires_in_seconds` (24 hours). A
+later chat, export, import or delete names that pair as `"handover": {"id", "token"}`.
+
+`POST /v1/imprint/export` takes a chat body plus `handover`. It writes the longest kept state for that prompt into
+`<learn-dir>/handovers/<id>` and answers `object: "imprint.export"`, `id`, `tokens` and `identity`.
+
+`POST /v1/imprint/import` takes a chat body plus `handover`. The handovers root is opened with no-follow, must be this
+uid with no group or world write, and must not be a symlink; the bundle's id directory, store directory and each file
+must be this uid with no group or world bits, and none of them may be a symlink. Listed store files are hashed while
+copied into a private 0700 tree created relative to that root handle; the store then opens only that copy. A 2.00 GiB
+state hashed while copied in 7.6 s, with 2.00 GiB peak extra disk, removed when the import ends. The reply is
+`object: "imprint.import"`, `id` and `loaded_tokens`.
+
+`DELETE /v1/imprint/handover` with `{"id", "token"}` forgets the scope, its store and its bundle and answers
+`object: "imprint.handover.deleted"`.
+
+A chat completion with `"handover": {"id", "token"}` runs in that scope's private store. When the handed-over state
+fails to restore, the reply is 409 `handover_not_loaded` and a shorter RAM of the same prompt does not stand in.
+
+When the flag is on and the engine keeps no prompt states, the four routes answer 501 `handover_unsupported`.
+
+| Status | Code | When |
+| --- | --- | --- |
+| 404 | `handover_not_found` | no scope for this id |
+| 403 | `handover_denied` | token mismatch, expired, or the id is taken with another token |
+| 409 | `handover_foreign_build` | the bundle was made by another build or model |
+| 409 | `handover_not_loaded` | the handed-over state failed to restore |
+| 422 | `handover_corrupt` | the bundle failed its check, or its state is not a prefix of this prompt |
+| 404 | `handover_no_state` | this scope holds no state for this prompt |
+| 503 | `handover_no_room` | no room for another scope or state |
+| 503 | `handover_unanswered` | the engine did not answer in time |
+| 501 | `handover_unsupported` | this engine keeps no prompt states it can hand over |
+| 400 | `handover_required` | export or import omitted `handover` |
 
 ## Health
 
