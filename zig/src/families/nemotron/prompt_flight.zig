@@ -3,6 +3,12 @@ const lanes = @import("lanes");
 
 pub const Prompt = struct { stream: *lanes.Stream, rows: usize };
 
+/// A background pass stops at its next chunk boundary; release still owns and drains the queued flight.
+pub inline fn checkpoint(s: *const lanes.Stream) !void {
+    if (s.isCancelled()) return error.Cancelled;
+    if (s.yields()) return error.Yielded;
+}
+
 /// The prompt cuts: requested boundaries, the decision row, TF_KV_SHARE's store marks, and the configured row cap.
 pub inline fn rows(s: *const lanes.Stream, at: usize, cap: usize, decision: ?usize, marks: []const u32, next: *usize) usize {
     while (next.* < s.chunks.len and s.chunks[next.*] <= at) next.* += 1;
