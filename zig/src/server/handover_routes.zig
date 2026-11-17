@@ -142,6 +142,7 @@ fn exportState(srv: *Server, conn: *Conn, a: Allocator) void {
     routes.sendValue(conn, a, 200, .{ .object = o });
 }
 
+/// POST /v1/imprint/import: the bundle must be this user's, owner-only (no group/world bits), and hold no links.
 fn importState(srv: *Server, conn: *Conn, a: Allocator) void {
     var cx: errors.Cx = .{ .a = a };
     const body = http_body.readJson(conn, &cx) catch return refuseCx(conn, a, &cx);
