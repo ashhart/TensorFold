@@ -56,6 +56,15 @@ fn bundledInklingDrafter(a: std.mem.Allocator, io: std.Io, env: ?*const std.proc
     return null;
 }
 
+/// Loop CUDA serves plain by default. The mtp keyword opens the target's own head.
+pub fn loopSelection(model_type: []const u8, backend: []const u8, name: ?[]const u8, target: []const u8) ?Selection {
+    if (!std.mem.eql(u8, model_type, "sensenova_loop") or !std.mem.eql(u8, backend, "cuda")) return null;
+    const explicit = name orelse return .{};
+    if (std.mem.eql(u8, explicit, "none")) return .{};
+    if (!std.mem.eql(u8, explicit, "mtp")) return null;
+    return .{ .dir = target, .name = explicit };
+}
+
 /// --drafter as given (none: no drafter), else a bundled sidecar or known local drafter; null: `problem`.
 pub fn select(a: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, target: []const u8, explicit: ?[]const u8, no_drafts: bool, backend: []const u8, problem: *[]const u8) !?Selection {
     if (explicit) |name| {
