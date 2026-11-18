@@ -1,5 +1,6 @@
 //! Method and path dispatch, as ``do_GET``, ``do_POST`` and ``do_DELETE`` route them.
 const speech = @import("speech.zig");
+const speech_edit = @import("speech_edit.zig");
 const images = @import("images_generations.zig");
 const videos = @import("videos_generations.zig");
 const embeddings = @import("embeddings.zig");
@@ -253,7 +254,8 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         if (lease.why) |why| return leaseRefusal(conn, a, why, false); // POST: the dispatcher skipped the body here
         return tokens.post(srv, conn, a, route);
     };
-    const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
+    const is_edit = std.mem.eql(u8, route, speech_edit.route) or std.mem.eql(u8, route, speech_edit.align_route);
+    const is_speech = std.mem.eql(u8, route, "/v1/audio/speech") or is_edit;
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");
     const is_images = std.mem.eql(u8, route, "/v1/images/generations");
     const is_videos = @import("video_route.zig").creates(conn.path);
@@ -297,6 +299,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
     defer conn.lease = null;
     if (entered.refusal) |refusal| return refuse(conn, a, is_anthropic, refusal);
+    if (is_edit) return speech_edit.post(srv, conn, a, std.mem.eql(u8, route, speech_edit.align_route)) catch {};
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
     if (is_images) return images.post(srv, conn, a) catch {};
