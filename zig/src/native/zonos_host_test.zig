@@ -1,14 +1,39 @@
-//! Host sizing tests for ZONOS3's load plan, parallel lanes and guided twin streams.
+//! The ZONOS3 host's sizes: what a load is admitted for.
 const std = @import("std");
-const cfg = @import("zonos3").config;
 const z3 = @import("zonos3");
 const host = @import("zonos_host.zig");
-const plan = host.plan;
+
+const cfg = z3.config;
 const need = host.need;
+const budget = host.budget;
+const plan = host.plan;
 const laneBytes = host.laneBytes;
 const twinBytes = host.twinBytes;
 const chunkFrames = host.chunkFrames;
 const Layout = host.Layout;
+
+test "need: the weights, then state that grows with the context and with the frame budget" {
+    const t = std.testing;
+    const base = need(4096, 2000);
+    try t.expectEqual(@as(u64, 3_833_389_568), base);
+    try t.expect(need(8192, 2000) > base and need(4096, 1000) < base);
+    // two attention layers keep a key row and a value row a position, and a masked head's scratch one of each
+    try t.expectEqual(@as(u64, (2 * 2 + 2) * 4096 * cfg.kv_width * 4), need(8192, 2000) - base);
+}
+
+test "budget: the release's frame budget where the context holds it, the rest for the prompt" {
+    const t = std.testing;
+    const d = try budget(4096, null);
+    try t.expectEqual(@as(u32, 2000), d.frames);
+    try t.expectEqual(@as(u32, 2096), d.prompt);
+    try t.expectEqual(@as(u32, 512), (try budget(1025, null)).frames);
+    try t.expectError(error.BadZonosContext, budget(1024, null));
+    try t.expectError(error.BadZonosContext, budget(32769, null));
+    try t.expectError(error.BadZonosFrames, budget(4096, 4096));
+    try t.expectError(error.BadZonosFrames, budget(4096, 5));
+    try t.expectEqual(@as(u32, 8192), (try budget(32768, 8192)).frames);
+    try t.expectError(error.BadZonosFrames, budget(32768, 8193));
+}
 
 test "plan: every frame budget a load admits is one the codec opens with, its pass no longer than the budget" {
     const t = std.testing;
