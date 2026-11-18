@@ -10,6 +10,7 @@ pub const DraftSources = @import("draft_sources.zig").Sources;
 pub const glp = @import("glp.zig");
 /// The server's name for one request, unique while the process lives.
 pub const Id = u64;
+pub const stall = @import("lane_stall.zig");
 /// One request's sampling (Python's exact_sampling.Sampling); a request without one decodes greedily.
 pub const Sampling = lanes.Sampling;
 pub const Penalties = lanes.Penalties; // Additive and repetition penalties need their engine's corresponding capability.
@@ -338,6 +339,7 @@ pub const Engine = struct {
         memory_op: ?*const fn (ctx: *anyopaque, op: *const MemoryOp) MemoryResult = null,
         /// TensorFold Myelin live telemetry and control API when opened with --myelin; null otherwise.
         myelin: ?*const fn (ctx: *anyopaque) ?MyelinApi = null,
+        configure_stall: ?*const fn (*anyopaque, stall.Config) anyerror!void = null, // --stall-seconds, once after open; null: refused
     };
 
     pub fn info(e: Engine) Info {
