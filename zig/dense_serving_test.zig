@@ -53,5 +53,5 @@ test "dense serving: owned launches and projections retain their reviewed argume
         };
     }
     // The scan, retained-row MTP tap, opt-in TF_QWEN_PDL glue, and schedule-driven norm and mHC launches are pinned.
-    try std.testing.expectEqualStrings("4055cf03c868c4920b5d53990f5a1d3f3ab8ccb846adb70cd15a8cfe83891781", &hash(out.items));
+    try std.testing.expectEqualStrings("d95684647a286ca4a9eaf63148376c2ef2b6683b34fc6728614d5448279435c8", &hash(out.items));
 }
