@@ -8,17 +8,19 @@ const need = host.need;
 const budget = host.budget;
 const plan = host.plan;
 const laneBytes = host.laneBytes;
-const twinBytes = host.twinBytes;
+const twinBytes = host.sizes.twinBytes;
 const chunkFrames = host.chunkFrames;
 const Layout = host.Layout;
 
 test "need: the weights, then state that grows with the context and with the frame budget" {
     const t = std.testing;
-    const base = need(4096, 2000);
-    try t.expectEqual(@as(u64, 3_833_389_568), base);
-    try t.expect(need(8192, 2000) > base and need(4096, 1000) < base);
+    const base = need(4096, 2000, .keep2_plain);
+    try t.expectEqual(@as(u64, 3_092_054_528), base);
+    // the full-size decoder as the default: its head in place of KEEP-2's, and more layers' caches
+    try t.expect(need(4096, 2000, .full_mr) > base + 3_400_000_000);
+    try t.expect(need(8192, 2000, .keep2_plain) > base and need(4096, 1000, .keep2_plain) < base);
     // two attention layers keep a key row and a value row a position, and a masked head's scratch one of each
-    try t.expectEqual(@as(u64, (2 * 2 + 2) * 4096 * cfg.kv_width * 4), need(8192, 2000) - base);
+    try t.expectEqual(@as(u64, (2 * 2 + 2) * 4096 * cfg.kv_width * 4), need(8192, 2000, .keep2_plain) - base);
 }
 
 test "budget: the release's frame budget where the context holds it, the rest for the prompt" {
@@ -43,12 +45,12 @@ test "plan: every frame budget a load admits is one the codec opens with, its pa
         try p.codec.validate();
         try t.expectEqual(@as(usize, n), p.codec.max_frames);
         try t.expectEqual(@as(usize, @min(n, 32)), p.codec.pass_frames);
-        try t.expectEqual(need(4096, n), p.need);
+        try t.expectEqual(need(4096, n, .keep2_plain), p.need);
     }
     try t.expectError(error.BadZonosFrames, plan(.{ .max_frames = 11 }));
     const d = try plan(.{});
     try t.expectEqual(@as(usize, 32), d.codec.pass_frames);
-    try t.expectEqual(@as(u64, 3_833_389_568), d.need);
+    try t.expectEqual(@as(u64, 3_092_054_528), d.need);
 }
 
 test "chunkFrames: a streamed reply's chunks double to a second" {
@@ -72,9 +74,9 @@ test "Layout: the condition rows sit before the text and the silence rows after 
 
 test "laneBytes: each request at once past the first adds a backbone lane and a decoder lane, no weights" {
     const t = std.testing;
-    try t.expectEqual(@as(u64, 1_236_862_976), laneBytes(4096, 2000));
-    try t.expectEqual(@as(u64, 10_913_792), laneBytes(4096, 2000) - z3.Codec.laneBytes(.{ .max_frames = 2000 }));
-    try t.expect(laneBytes(4096, 1000) < laneBytes(4096, 2000));
+    try t.expectEqual(@as(u64, 495_527_936), laneBytes(4096, 2000, .keep2_plain));
+    try t.expectEqual(@as(u64, 10_913_792), laneBytes(4096, 2000, .keep2_plain) - z3.Codec.laneBytes(.{ .max_frames = 2000 }));
+    try t.expect(laneBytes(4096, 1000, .keep2_plain) < laneBytes(4096, 2000, .keep2_plain));
 }
 
 test "twinBytes: a guided request's second stream is the caches and recurrent state again, no weights" {
