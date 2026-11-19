@@ -202,7 +202,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             switch (t.dtype) {
                 .bf16 => {
                     if (!t.is(.bf16, &.{ n, k })) return error.UnexpectedTensor;
-                    return projection.dense(a, d, t);
+                    return projection.denseFor(prefix, a, d, t);
                 },
                 .f8_e4m3 => {
                     var value = try readMicro(a, store, prefix);
@@ -258,7 +258,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     at += t.bytes.len;
                 }
                 if (at != bytes.len) return error.UnexpectedTensor;
-                return projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bytes });
+                return projection.denseFor(prefix, a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bytes });
             }
             if (first.dtype != .u32) return error.UnsupportedQuantization;
             if (first.rank == 2 and first.dim(1) == k / 4) return @import("cuda_tfq3.zig").NS(S).loadMlx8StitchedDense(a, d, store, prefix, names, n, k);
@@ -356,7 +356,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (!t.is(.bf16, &.{ n, k })) return error.UnexpectedTensor;
                     const bytes = try cutBytes(a, t, cut, axis);
                     defer a.free(bytes);
-                    var value = try projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ rows, cols, 1, 1, 1 }, .bytes = bytes });
+                    var value = try projection.denseFor(prefix, a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ rows, cols, 1, 1, 1 }, .bytes = bytes });
                     if (axis == .rows) value.native.?.sk = cuda.qmmf.splitK(n, k);
                     return value;
                 },
@@ -503,7 +503,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .bf16 => {
                     const bytes = try stitchCut(a, store, prefix, parts, ranges, n, k);
                     defer a.free(bytes);
-                    var p = try projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bytes });
+                    var p = try projection.denseFor(prefix, a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bytes });
                     p.native.?.sk = view.sk;
                     return p;
                 },
