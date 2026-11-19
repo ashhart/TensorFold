@@ -484,6 +484,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     sources.addImport("gemma4_xpu", gemma_native);
     sources.addImport("lfm3_xpu", lfm3Module(b, b.graph.host, .debug, xpu));
     sources.addImport("inkling2_xpu", inkling2_xpu.module(b, b.graph.host, .debug));
+    sources.addImport("lfm3_image", lfm3Image(b, b.graph.host, .debug, core));
     // the host test checks every family's admission, so it builds with both DPAS engines
     const source_options = b.addOptions();
     source_options.addOption(bool, "qwen27", true);
