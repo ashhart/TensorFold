@@ -15,7 +15,8 @@ const Layout = host.Layout;
 test "need: the weights, then state that grows with the context and with the frame budget" {
     const t = std.testing;
     const base = need(4096, 2000, .keep2_plain);
-    try t.expectEqual(@as(u64, 3_092_054_528), base);
+    // Metal has no cuBLAS workspace, and rounds each buffer up to 256 bytes
+    try t.expectEqual(@as(u64, if (@import("zonos_device.zig").on_metal) 3_097_555_712 else 3_125_611_008), base);
     // the full-size decoder as the default: its head in place of KEEP-2's, and more layers' caches
     try t.expect(need(4096, 2000, .full_mr) > base + 3_400_000_000);
     try t.expect(need(8192, 2000, .keep2_plain) > base and need(4096, 1000, .keep2_plain) < base);
@@ -50,7 +51,7 @@ test "plan: every frame budget a load admits is one the codec opens with, its pa
     try t.expectError(error.BadZonosFrames, plan(.{ .max_frames = 11 }));
     const d = try plan(.{});
     try t.expectEqual(@as(usize, 32), d.codec.pass_frames);
-    try t.expectEqual(@as(u64, 3_092_054_528), d.need);
+    try t.expectEqual(@as(u64, if (@import("zonos_device.zig").on_metal) 3_097_555_712 else 3_125_611_008), d.need);
 }
 
 test "chunkFrames: a streamed reply's chunks double to a second" {
