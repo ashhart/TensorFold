@@ -31,7 +31,7 @@ pub const Vec = struct {
     /// The file's path, as the operator wrote it (null: no file named).
     path: ?[]const u8 = null,
     /// The strength the operator gave (null: the file's own alpha_default is in force).
-    alpha: ?f64 = null,
+    alpha: ?f32 = null,
     /// The vector the file carries, read once at startup (null: the file was not read).
     vector: ?glp.Vector = null,
 };
@@ -42,16 +42,13 @@ pub fn withPath(g: ?Vec, path: []const u8) Vec {
 }
 
 /// The --glp file with the strength the operator gave; null when the operator named none.
-pub fn withAlpha(g: ?Vec, alpha: f64) Vec {
+pub fn withAlpha(g: ?Vec, alpha: f32) Vec {
     return .{ .path = if (g) |v| v.path else null, .alpha = alpha };
 }
 
-/// A finite strength above 0, as --glp-alpha gives it; null for anything else.
-pub fn strength(v: []const u8) ?f64 {
-    const x = @import("fields.zig").pyFloat(v) orelse return null;
-    const applied: f32 = @floatCast(x);
-    if (!std.math.isFinite(applied) or applied <= 0) return null;
-    return x;
+/// A strength from 0 as --glp-alpha gives it, 0 bypassing every edit; null for what FP32 cannot hold as itself.
+pub fn strength(v: []const u8) ?f32 {
+    return glp.strength(@import("fields.zig").pyFloat(v) orelse return null);
 }
 
 /// Read the file the operator named and accept it; the message says why not, or null when it is read.
@@ -59,7 +56,8 @@ pub fn read(a: std.mem.Allocator, g: *?Vec) error{OutOfMemory}!?[]const u8 {
     const v = g.* orelse return null;
     const path = v.path orelse return "argument --glp-alpha: needs --glp";
     var why: glp.Why = .{};
-    const loaded = load(a, path, v.alpha, &why) catch |e| {
+    // The strings the reader hands back borrow the file's bytes, so those bytes stay as long as the vector.
+    const loaded = glp.load(a, startupIo(), path, v.alpha, &why) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return try std.fmt.allocPrint(a, "argument --glp: {s}", .{why.text()});
     };
@@ -136,6 +134,7 @@ pub fn refusal(a: std.mem.Allocator, dir: []const u8, model_type: []const u8, ba
     if (!std.mem.eql(u8, model_type, steer_type)) return try std.fmt.allocPrint(a, "--glp: {s} checkpoints are not steered: only Qwen3.8-27B takes a control vector", .{model_type});
     if (model.hidden) |hidden| if (hidden != steer_hidden) return "--glp: this checkpoint is not Qwen3.8-27B: only the 5120-wide one takes a control vector";
     if (!metal(backend)) return try std.fmt.allocPrint(a, "--glp: only the Metal engine steers: this server runs the {s} engine", .{backendName(backend)});
+    if (alphaOf(v) == 0) return "--glp: Qwen3.8-27B takes a strength above 0; the zero that bypasses every edit is for DeepSeek-V4.1: pass --glp-alpha above 0";
     return null;
 }
 
@@ -143,8 +142,10 @@ pub fn refusal(a: std.mem.Allocator, dir: []const u8, model_type: []const u8, ba
 const Model = struct {
     /// The model's hidden size, when its config names one.
     hidden: ?usize = null,
-    /// The model's number of blocks, when its config names one.
+    /// The model's number of backbone blocks, when its config names one.
     layers: ?usize = null,
+    /// The copies of the stream (hc_mult), when its config names them.
+    copies: ?usize = null,
     /// The repo id the checkpoint came from ("Org/Name"), empty when it is not a cache snapshot.
     repo: []const u8 = "",
     /// The snapshot revision the checkpoint came from, empty when it is not a cache snapshot.
@@ -158,13 +159,11 @@ fn modelOf(a: std.mem.Allocator, dir: []const u8) Model {
     const bytes = (cfg.read(a, startupIo(), dir, &problem) catch null) orelse return m;
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return m;
     if (doc != .object) return m;
+    // The text model's numbers live in text_config; a vision tower's sit beside it and are never read.
     const text = if (doc.object.get("text_config")) |t| (if (t == .object) t else doc) else doc;
-    if (text.object.get("hidden_size")) |v| {
-        if (v == .integer and v.integer > 0) m.hidden = @intCast(v.integer);
-    }
-    if (text.object.get("num_hidden_layers") orelse doc.object.get("num_hidden_layers")) |v| {
-        if (v == .integer and v.integer > 0) m.layers = @intCast(v.integer);
-    }
+    m.hidden = positive(text.object.get("hidden_size"));
+    m.layers = positive(text.object.get("num_hidden_layers") orelse doc.object.get("num_hidden_layers"));
+    m.copies = positive(text.object.get("hc_mult") orelse doc.object.get("hc_mult"));
     return m;
 }
 
@@ -186,10 +185,15 @@ fn isGemma(model_type: []const u8) bool {
     return std.mem.startsWith(u8, model_type, "gemma");
 }
 
-/// The backend that steers: the Metal engine; the CUDA engines carry no control vector.
+/// The backend that steers Qwen: the Metal engine.
 fn metal(backend: []const u8) bool {
     if (!steers) return false;
     return std.mem.eql(u8, backend, "auto") or std.mem.eql(u8, backend, "mlx");
+}
+
+/// The backend that steers DeepSeek-V4.1: the CUDA engine, which `auto` names on Linux; Metal and ROCm carry no vector.
+fn cuda(backend: []const u8) bool {
+    return std.mem.eql(u8, backend, "cuda") or (builtin.os.tag == .linux and std.mem.eql(u8, backend, "auto"));
 }
 
 /// The engine a backend names, as the operator reads it.
@@ -201,10 +205,10 @@ fn backendName(backend: []const u8) []const u8 {
     return backend;
 }
 
-/// The strength in force: the operator's, or the file's own.
+/// The strength in force: the operator's, or the file's own; a negative zero is the zero it equals.
 pub fn alphaOf(v: Vec) f32 {
-    if (v.alpha) |x| return @floatCast(x);
-    return v.vector.?.alpha;
+    const x = v.alpha orelse v.vector.?.alpha;
+    return if (x == 0) 0 else x;
 }
 
 /// The line that reports what is in force: the file (escaped), its SHA-256, that replies are steered, and the rest.

@@ -191,6 +191,7 @@ pub const Sets = struct {
             .prompt = prompt,
             .joint_schema = joint_schema,
             .idol = idol,
+            .glp = glp,
             .muse = muse,
             .a = a,
             .idol_decoder = idol_decoder,
@@ -218,6 +219,7 @@ pub const Sets = struct {
         sets.topk_rows.deinit();
         sets.hy4_engram_fp8.deinit();
         sets.hy4_ihc_hc.deinit();
+        sets.glp.deinit();
         sets.zonos3.deinit();
         sets.glm_moe.deinit();
         sets.idol_decoder.deinit();
