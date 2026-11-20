@@ -200,7 +200,7 @@ pub const Lanes = struct {
             defer l.gpa.free(toks);
             var at: usize = from;
             while (at < ids.len) {
-                if (s.isCancelled()) return error.Cancelled;
+                try cancelledPrefix(s, at);
                 if (l.pins != null and s.yields()) return error.Yielded; // a warm pass steps aside, keeping its marks
                 const n = kept.chunkRows(at, ids.len, pr.cap, marks);
                 for (0..n) |j| toks[j] = ids[at + j];
@@ -215,7 +215,7 @@ pub const Lanes = struct {
         var rows: [fwd.DECODE_ROWS]fwd.Row = undefined;
         var at: usize = from;
         while (at < ids.len) {
-            if (s.isCancelled()) return error.Cancelled;
+            try cancelledPrefix(s, at);
             if (l.pins != null and s.yields()) return error.Yielded;
             const n = kept.chunkRows(at, ids.len, fwd.DECODE_ROWS, marks);
             for (0..n) |j| rows[j] = .{ .slot = slot, .pos = @intCast(at + j), .token = ids[at + j] };
@@ -225,6 +225,12 @@ pub const Lanes = struct {
             at += n;
             l.filledTo(s, at, marks);
         }
+    }
+
+    pub fn cancelledPrefix(s: *lanes.Stream, at: usize) !void {
+        if (!s.isCancelled()) return;
+        s.keepInterruptedPrefill(@intCast(at));
+        return error.Cancelled;
     }
 
     fn bit(slot: u32) u32 {
@@ -585,4 +591,8 @@ test "Muse automatic lanes clamp to 32 slots without changing explicit requests"
     try std.testing.expectEqual(@as(u32, 32), try requestedSlots(.{ .context = 4096, .drafts = false, .lanes = 64 }));
     try std.testing.expectEqual(@as(u32, 32), try requestedSlots(.{ .context = 4096, .drafts = false, .lanes = 32, .lanes_fixed = true }));
     try std.testing.expectError(error.Slots, requestedSlots(.{ .context = 4096, .drafts = false, .lanes = 33, .lanes_fixed = true }));
+}
+
+test {
+    _ = @import("prefill_test.zig");
 }
