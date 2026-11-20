@@ -2,7 +2,7 @@
 const std = @import("std");
 const gate = @import("release_refusal");
 const env = @import("policy_env");
-const expected = "DeepSeek-V4.1 is not served by this release's CUDA server; its whole-model gate is #827";
+const expected = "DeepSeek-V4.1 is not served by this release's CUDA server; its native Metal path remains experimental";
 const moss_refusal = "sm_110 product: MOSS-Image is not qualified; serve Qwen3.8-27B";
 const multi_targets: gate.Targets = .{ .built_sm = null, .sms = &.{ 80, 110, 121 } };
 fn check(value: ?[:0]const u8) !void {
