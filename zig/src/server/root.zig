@@ -23,6 +23,7 @@ test {
     _ = @import("qwen4_release_assets.zig");
     _ = @import("cli_video_test.zig");
     _ = @import("keyless_destructive_test.zig");
+    _ = @import("workspace_test.zig");
     _ = @import("drafter_test.zig");
     _ = @import("fitq_drafter_test.zig");
     _ = @import("media_job.zig");
