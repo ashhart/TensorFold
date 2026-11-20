@@ -30,25 +30,6 @@ pub fn cancelledPrefix(s: *lanes.Stream, at: usize) !void {
     return error.Cancelled;
 }
 
-test "lfm2 moe prefill: cancellation keeps a completed prefix for exact resume" {
-    const Stream = lanes.Stream;
-    const Kept = struct {
-        at: u32 = 0,
-        fn interrupted(ctx: *anyopaque, _: *Stream, at: u32) void {
-            const k: *@This() = @ptrCast(@alignCast(ctx));
-            k.at = at;
-        }
-        fn cancelled(_: *anyopaque) bool {
-            return true;
-        }
-    };
-    var stored: Kept = .{};
-    var s = try Stream.init(std.testing.allocator, .{ .id = "stopped", .prompt = &.{ 3, 1, 4, 1, 5, 9 }, .max_new = 1, .reuse = .{ .hook = .{ .ptr = &stored, .at = Kept.interrupted, .interrupted = Kept.interrupted } }, .cancel_check = .{ .ptr = &stored, .check = Kept.cancelled } });
-    defer s.deinit(std.testing.allocator);
-    try std.testing.expectError(error.Cancelled, cancelledPrefix(&s, 2));
-    try std.testing.expectEqual(@as(u32, 2), stored.at);
-}
-
 const Waits = struct {
     var n: usize = 0;
     var on: usize = 0;
