@@ -179,10 +179,7 @@ pub const Kernels = struct {
         return .{ .f = &k.rel.?.f, .s = s };
     }
 
-    pub fn deinit(k: *Kernels) void {
-        if (k.rel) |*r| r.unload();
-    /// --glp: glp.cu's module and functions, loaded once before any launch or graph capture; refused without an
-    /// image. Nothing is loaded for an unsteered server, and `deinit` unloads it with the other modules.
+    /// --glp: glp.cu's module, loaded once before any launch or capture; refused without an image.
     pub fn loadGlp(k: *Kernels, d: *const cuda.Driver) !void {
         if (k.glp_fns != null) return;
         if (glp_image.len == 0) return error.GlpKernelNotBuilt;
@@ -199,6 +196,7 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.rel) |*r| r.unload();
         if (k.glp_mod) |*m| m.unload();
         if (k.dense.lin2) |*l| l.module.unload();
         for (&k.mods) |*m| m.unload();
