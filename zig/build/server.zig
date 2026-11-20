@@ -174,6 +174,8 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const videos = b.addRunArtifact(videos_test);
     b.step("test-videos-host", "Async video jobs: lifecycle, queue, cancellation, TTL, LRU, auth and ownership").dependOn(&videos.step);
     b.step("check-videos-host", "Compile the async video host tests without running them").dependOn(&videos_test.step);
+    const media_jobs = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"media jobs:"} }));
+    b.step("test-media-jobs-host", "Durable media admission, ownership, cancellation, recovery and retention without devices").dependOn(&media_jobs.step);
     testImports(b, parser, b.graph.host, .debug);
     testImports(b, server, b.graph.host, .debug);
     const delta = b.createModule(.{ .root_source_file = b.path("zig/src/server/keepalive_delta.zig"), .target = b.graph.host, .imports = &.{.{ .name = "json", .module = b.createModule(.{ .root_source_file = b.path("zig/src/server/json.zig"), .target = b.graph.host }) }} });
