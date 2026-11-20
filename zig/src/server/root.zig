@@ -150,6 +150,7 @@ test {
     _ = @import("speech_encode_page_test.zig");
     _ = @import("zonos_textnorm.zig");
     _ = @import("zonos_textnorm_test.zig");
+    _ = @import("zonos_steer.zig");
     _ = @import("images_generations.zig");
     _ = @import("video_jobs.zig");
     _ = @import("videos_generations.zig");
