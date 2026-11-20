@@ -88,6 +88,7 @@ pub const Server = struct {
     /// The bounded async /v1/videos job store; limits come from Config at init.
     video_jobs: @import("video_jobs.zig").Manager = .{},
     ws_cache_bytes: std.atomic.Value(usize) = .init(0), // Responses socket cache bytes (ws_cache.zig)
+    media_jobs: @import("media_job_service.zig").Service = .{},
     tool_ids: @import("ids.zig").Key, // every tool-call id's and cache salt's key: the config's, else this server's own
     next_id: std.atomic.Value(u64) = .init(1),
     /// #2349: handover scopes this server made or imported, by id and token digest.
@@ -134,7 +135,6 @@ pub const Server = struct {
     pub fn media(srv: *const Server) @import("messages.zig").Media {
         return @import("input_types.zig").media(srv);
     }
-
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
         try @import("video_jobs.zig").validateLimits(config); // before a key is taken or a server is allocated
@@ -224,6 +224,7 @@ pub const Server = struct {
 
     pub fn deinit(srv: *Server) void {
         srv.inflight.shutdown(); // drain any pending in-flight chat learning before engine/slide tear down
+        srv.media_jobs.deinit();
         srv.background_jobs.shutdown(srv); // they stop and end before the engine, store and counts they use go
         srv.video_jobs.shutdown(srv); // every queued or running clip stops before the engine goes
         srv.handovers.deinit(srv.gpa); // once nothing in flight can check a handover; the rest leaves srv unusable
