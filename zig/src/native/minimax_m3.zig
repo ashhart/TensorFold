@@ -293,3 +293,11 @@ test "MiniMax admission: DFlash2 fixed, lane and tap reservations share the targ
 test "MiniMax admission: DSpark fixed, lane and tap reservations share the target and snapshot ledger" {
     try expectDraftedAdmission(fl.dspark);
 }
+
+test "minimax_m3 budget: drafting reserves shared taps and every stream" {
+    const base: u64 = 4096;
+    const draft = fl.budget.Draft{ .fixed = 100, .stream = 200, .tap_row = 8 };
+    try std.testing.expectEqual(base, fl.budget.residentBytes(base, 2, null));
+    const shared = @as(u64, fl.state.batch_rows + fl.state.prompt_rows) * draft.tap_row;
+    try std.testing.expectEqual(base + draft.fixed + shared + 2 * (draft.stream + draft.tap_row), fl.budget.residentBytes(base, 2, draft));
+}
