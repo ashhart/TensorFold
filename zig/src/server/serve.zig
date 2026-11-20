@@ -79,6 +79,7 @@ pub const Setup = struct {
     release_tokenizer_json: ?[]const u8 = null,
     /// The checkpoint's model_type, as `engines.open` read at startup; the idle reload opens with it.
     model_type: []const u8 = "",
+    workspace_model: ?[32]u8 = null,
     /// How the idle unload reopens the engine and its text; null keeps the manager off even with --idle-unload.
     reopen: ?idle_unload.Reopen = null,
     /// Sampling defaults from generation_config.json and the flags, as a JSON object; null: greedy.
@@ -294,6 +295,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         return 1;
     } else null;
     defer if (srv.witness) |w| w.deinit();
+    if (!@import("workspace.zig").startFromArgs(srv, gpa, io, args, s.workspace_model, s.text)) return 1;
     if (!srv.media_jobs.startFromArgs(srv, args.media_jobs_dir)) return 1;
     srv.load.attach(srv.engine);
     srv.recall = s.recall;
