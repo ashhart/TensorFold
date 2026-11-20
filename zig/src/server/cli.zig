@@ -106,6 +106,8 @@ pub const flags = [_]Flag{
     .{ .name = "--compact-keep", .native = true },
     .{ .name = "--compact-memory", .path = true, .native = true },
     .{ .name = "--media-jobs-dir", .path = true, .native = true },
+    .{ .name = "--workspace", .path = true, .native = true },
+    .{ .name = "--workspace-state", .path = true, .native = true },
     .{ .name = "--slide", .kind = .store_true, .native = true },
     .{ .name = "--slide-drift-gate", .kind = .store_true, .native = true },
     .{ .name = "--slide-graph", .path = true, .native = true },
@@ -272,6 +274,7 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *Usage) error{ Usage, Ou
     // a prefill variable the lane host would misread, refused here; --confidential names it later, never its value
     var env_buf: [192]u8 = undefined;
     if (!out.confidential) if (api.prefill_env.problem(&env_buf)) |why| return fail(u, a, "{s}", .{why});
+    if ((out.workspace == null) != (out.workspace_state == null)) return fail(u, a, "--workspace and --workspace-state must be given together", .{});
     try spillWith(u, a, out);
     if (try glp_startup.read(a, &out.glp)) |why| return fail(u, a, "{s}", .{why});
     return out;
@@ -406,6 +409,10 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
     }
     if (try @import("admission_cli.zig").apply(a, &out.admission, name, v, u)) return;
     if (try @import("connection_cli.zig").apply(a, &out.connections, name, v, u)) return;
+    if (is(name, "--workspace") or is(name, "--workspace-state")) {
+        if (is(name, "--workspace")) out.workspace = v else out.workspace_state = v;
+        return;
+    }
     if (is(name, "--silence-onset-s")) out.silence.onset_seconds = try float(u, a, name, v) else if (is(name, "--silence-onset-voiced-s")) out.silence.onset_voiced_seconds = try float(u, a, name, v) else if (is(name, "--host")) out.host = v else if (is(name, "--port")) {
         const p = try int(u, a, name, v);
         if (p < 0 or p > 65535) return fail(u, a, "argument --port: invalid port: '{s}'", .{v});
