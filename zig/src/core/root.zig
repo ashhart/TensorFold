@@ -18,6 +18,7 @@ pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
 pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
+pub const artifact_resolution = @import("artifact_resolution.zig");
 pub const checkpoint_read_ahead = @import("checkpoint_read_ahead.zig");
 pub const checkpoint = @import("checkpoint.zig"); // this host's free-memory room, as the loaders pace on it
 pub const checkpoint_file_cache = @import("checkpoint_file_cache.zig");
@@ -166,6 +167,7 @@ test {
     _ = dfloat11_config;
     _ = @import("checkpoint_coded_test.zig");
     _ = checkpoint_identity;
+    _ = artifact_resolution;
     _ = direct_io;
     _ = direct_gather;
     _ = frame_rounds;
