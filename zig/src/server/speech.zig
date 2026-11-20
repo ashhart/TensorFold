@@ -42,7 +42,7 @@ const modifier_fields = [_][]const u8{ "task_type", "language", "instructions", 
 pub const Format = audio_out.Format;
 
 /// `rate` and `channels` are the reply's: the model's own rate and mono unless the request asked otherwise.
-pub const Plan = struct { input: []const u8, prompt: []const u32, frames: ?[]const [11]i32 = null, speaker: []const f32 = &.{}, reference_audio: []const f32 = &.{}, conditions: []const u32 = &.{}, guidance: ?f32 = null, refs: []const @import("drama_prompt").Reference = &.{}, reference_rows: u32 = 0, sampling: speech_sampling.Options, format: Format, stream: bool, rate: u32 = 0, channels: u8 = 1, speed: f64 = 1, budget_s: ?f64 = null };
+pub const Plan = struct { input: []const u8, prompt: []const u32, frames: ?[]const [11]i32 = null, speaker: []const f32 = &.{}, reference_audio: []const f32 = &.{}, conditions: []const u32 = &.{}, guidance: ?f32 = null, steering: ?*const api.SpeechSteering = null, refs: []const @import("drama_prompt").Reference = &.{}, reference_rows: u32 = 0, sampling: speech_sampling.Options, format: Format, stream: bool, rate: u32 = 0, channels: u8 = 1, speed: f64 = 1, budget_s: ?f64 = null };
 
 /// One whole take: its audio, why it ended, and whether it ended in a mid-utterance silence.
 const Take = struct { pcm: []f32, reason: api.Reason, silence_mid: bool = false, trip: bool = false, jump: ?f64 = null };
@@ -159,7 +159,7 @@ fn prepare(srv: *Server, cx: *Cx, sp: api.SpeechInfo, raw: Value) errors.Refused
     if (srv.zonos) |state| {
         const made = try zonos.plan(state, cx, srv.text, sp, input, voice, raw);
         const rate, const channels = try output(cx, raw, sp, stream, format);
-        return .{ .input = input, .prompt = made.prompt, .frames = made.frames, .reference_audio = made.reference_audio, .conditions = made.conditions, .guidance = made.guidance, .sampling = sampling, .format = format, .stream = stream, .rate = rate, .channels = channels, .speed = speed };
+        return .{ .input = input, .prompt = made.prompt, .frames = made.frames, .reference_audio = made.reference_audio, .conditions = made.conditions, .guidance = made.guidance, .speaker = made.speaker, .steering = made.steering, .sampling = sampling, .format = format, .stream = stream, .rate = rate, .channels = channels, .speed = speed };
     }
     const refs = try voiceRefs(srv, cx, raw);
     const rate, const channels = try output(cx, raw, sp, stream, format);
@@ -274,6 +274,7 @@ fn synthesize(srv: *Server, c: *Conn, cx: *Cx, id: []const u8, sp: api.SpeechInf
         .speaker = plan.speaker,
         .reference_audio = plan.reference_audio,
         .conditions = plan.conditions,
+        .steering = plan.steering,
     };
     var box: Mailbox = .{ .io = srv.io, .gpa = srv.gpa };
     defer box.deinit();

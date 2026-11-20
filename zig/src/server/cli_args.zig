@@ -15,6 +15,7 @@ pub const Args = struct {
     chat_template: ?[]const u8 = null,
     voices: ?[]const u8 = null,
     default_voice: []const u8 = "default",
+    zonos: @import("zonos_steer.zig").Paths = .{},
     alias: []const []const u8 = &.{},
     name_priority: []const []const u8 = &.{},
     api_key: []const []const u8 = &.{},
