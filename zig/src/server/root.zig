@@ -25,6 +25,7 @@ test {
     _ = @import("keyless_destructive_test.zig");
     _ = @import("drafter_test.zig");
     _ = @import("fitq_drafter_test.zig");
+    _ = @import("media_job.zig");
     _ = @import("startup_receipt.zig");
     _ = @import("kimi_prompt_test.zig");
     _ = @import("kimi_text_test.zig");
