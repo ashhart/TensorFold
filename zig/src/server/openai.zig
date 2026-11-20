@@ -145,6 +145,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     if (n > 1 and prompts.len > 0) return cx.refuse("n above 1 cannot be served with a list of prompts");
     const legacy: @TypeOf(input.prompt) = if (!is_chat and input.messages.array.len == 0) (if (prompts.len > 0) .{ .text = prompts[0] } else try completion_prompt.legacyPrompt(srv, cx, body.get("prompt"))) else null;
     if (!is_chat) input.prompt = try @import("completion_fim.zig").prompt(srv, cx, body, &input, legacy);
+    input.workspace = try @import("workspace.zig").parse(cx, raw, is_chat, srv.workspace != null);
     // ``body.get("max_tokens") or body.get("max_completion_tokens")``: both are ints or None by now
     const first = body.get("max_tokens");
     const max = if (first != null and first.?.truthy()) first else body.get("max_completion_tokens");
