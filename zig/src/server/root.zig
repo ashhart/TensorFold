@@ -26,6 +26,8 @@ test {
     _ = @import("drafter_test.zig");
     _ = @import("fitq_drafter_test.zig");
     _ = @import("media_job.zig");
+    _ = @import("media_job_routes.zig");
+    _ = @import("media_job_routes_test.zig");
     _ = @import("startup_receipt.zig");
     _ = @import("kimi_prompt_test.zig");
     _ = @import("kimi_text_test.zig");
