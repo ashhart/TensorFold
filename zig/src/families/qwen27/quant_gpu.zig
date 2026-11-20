@@ -113,6 +113,7 @@ pub const Kernels = struct {
             .xsum => "custom_kernel_q27_xsum_bfloat16_t_int32_t_float",
             .norm => "custom_kernel_q27_norm_xs_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_t_bfloat16_t_bfloat16_t_float",
             .input_norm => "custom_kernel_q27_norm_input_bfloat16_t_bfloat16_t_floatc_int32_t_bfloat16_t_float",
+            .norm_steer => "custom_kernel_q27_norm_steer_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_t_bfloat16_t_bfloat16_t_float_float_float",
             .mlp => "custom_kernel_q27_mlp_xs_bfloat16_t_bfloat16_t_int32_t_bfloat16_t_float",
             .mlp_rows => "q27_mlp_rows",
             .ane_input => "q27_ane_input",
@@ -474,8 +475,30 @@ pub const Kernels = struct {
         if (comptime @hasDecl(@import("core"), "sensenova_loop")) {
             k.sn_xs128 = if (xs_group == 128) .{ .x = out, .sums = .{ .ref = .{ .buf = xs.buffer, .off = xs.offset }, .stride = padded(rows) } } else null;
         }
+        try k.fitsWords(e, out, width, rows);
+        try span.end();
+    }
+
+    /// The norm with a direction inside it: alpha times the direction is added before the normalisation reads the row.
+    pub fn normSteer(k: *Kernels, input_encoder: mtl.ComputeEncoder, h: Ref, residual: Ref, weight: Ref, eps: Ref, dims: Ref, combined: Ref, out: Ref, xs: Ref, dir: mtl.Buffer, alpha: f32, width: u32, rows: u32) !void {
+        var span = profile.begin(k.profiler, input_encoder, .norm);
+        errdefer span.cancel();
+        const e = span.encoder;
+
+        const xs_on = k.device.tensorUnits();
+        e.setPipeline(try k.get(.{ .kind = .norm_steer, .k = width, .xs = xs_on }));
+        bind(e, .{ h, residual, weight, eps, dims, combined, out, xs });
+        e.setBuffer(dir, 0, 8);
+        e.setValue(alpha, 9);
+        e.dispatchGroups(mtl.Size.of(1, if (xs_on) padded(rows) else rows, 1), mtl.Size.of(width / 16, 1, 1));
+        try k.fitsWords(e, out, width, rows);
+        try span.end();
+    }
+
+    /// tf_sq_fits's words and tf_sq_prep_h's sums and halves for a norm's output of `half_rows` rows or more, where its
+    /// prompt rows may take half operands; a shorter output clears the words the norm before it left.
+    fn fitsWords(k: *Kernels, e: mtl.ComputeEncoder, out: Ref, width: u32, rows: u32) !void {
         k.fits = null;
-        // tf_sq_fits's words and tf_sq_prep_h's sums and halves for this output: its prompt rows may take half operands
         if (k.raw_tiles and rows >= half_rows) {
             if (k.simd == null) k.simd = try row.simd.Pipelines.load(k.device);
             const bytes = row.simd.fitsBytes(width, rows);
@@ -495,7 +518,6 @@ pub const Kernels = struct {
             e.barrier();
             k.fits = .{ .x = out, .rows = rows, .k = width };
         }
-        try span.end();
     }
 
     /// `m`'s half-operand tiles over x's rows: only on the last norm's output at its rows, where they keep its bits.

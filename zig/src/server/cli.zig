@@ -444,6 +444,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .glp = try glp_startup.engine(a, dir, model_type, args.backend, args.glp),
         .rope_yarn = args.rope_yarn,
         .record = args.record,
+        .glp = try glp_startup.engine(a, dir, model_type, args.backend, args.glp),
         .kv8 = std.mem.eql(u8, args.kv_cache, "fp8"),
         .prompt_int8 = std.mem.eql(u8, args.prompt_precision, "int8"),
         .speed_up = args.speed_up,
