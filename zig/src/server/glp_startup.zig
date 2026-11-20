@@ -17,10 +17,13 @@ pub const flags = [_]cli_flag.Flag{
     .{ .name = "--glp-alpha", .native = true, .advertised = steers },
 };
 
-/// The model type of the family that takes a control vector: Qwen3.8-27B.
+/// The model type of the family a residual vector steers: Qwen3.8-27B, on the Metal engine.
 const steer_type = "qwen3_5";
 
-/// The hidden size of that family: Qwen3.8-27B is 5120 wide.
+/// The model type of the family a paired vector steers: DeepSeek-V4.1, whose EXL3 checkpoints the CUDA engine serves.
+pub const deepseek_type = "deepseek_v41";
+
+/// The hidden size of Qwen3.8-27B: it is 5120 wide.
 const steer_hidden: usize = 5120;
 
 /// The bytes a control vector file may hold; a 64-layer 5120-wide vector is about 1.3 MiB.
