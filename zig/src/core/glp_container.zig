@@ -8,7 +8,7 @@ pub const Error = error{BadGguf} || std.mem.Allocator.Error;
 pub const default_alignment = 32;
 
 /// The deepest an array inside an array may nest; a real file names none.
-const max_array_depth = 4;
+pub const max_array_depth: u8 = 4;
 
 /// The ggml type a tensor of floats carries.
 pub const f32_type = 0;
