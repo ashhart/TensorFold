@@ -7,8 +7,10 @@ const Allocator = std.mem.Allocator;
 /// Check whether a control vector matches the Qwen3.8-27B model's geometry, repo, and snapshot revision.
 pub fn checkFit(vector: api.glp.Vector, hidden: usize, dir: []const u8, a: Allocator, reason: *api.glp.Why) !void {
     const src = cachedSource(a, dir);
-    try api.glp.checkModel(vector, hidden, src.repo, reason);
-    try api.glp.checkRevision(vector, src.repo, src.revision, reason);
+    try api.glp.checkModel(vector, hidden, api.glp.residual_site, src.repo, reason);
+    if (src.repo.len > 0 and vector.base_model.len > 0 and std.ascii.eqlIgnoreCase(api.glp.repoId(vector.base_model), api.glp.repoId(src.repo))) {
+        try api.glp.checkPairedRevision(vector, src.revision, reason);
+    }
 }
 
 /// Check the vector against the model that loaded, then put its directions on the device.
@@ -55,10 +57,21 @@ pub fn report(g: api.glp.Glp) void {
         v.layers.len,
         first,
         last,
-        api.glp.baseLine(v, base[0..]),
+        baseOf(v, base[0..]),
         file_sha[0..],
     });
     if (v.transferred) std.log.warn("Qwen3.8-27B: the control vector was derived at {f}, not at {f}: it is applied at the residual stream", .{ std.zig.fmtString(v.derived_at), std.zig.fmtString(v.hook_point) });
+}
+
+fn baseOf(v: api.glp.Vector, buf: []u8) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    if (v.base_model.len == 0) {
+        w.writeAll("an unnamed checkpoint") catch {};
+    } else {
+        w.print("{f}", .{std.zig.fmtString(v.base_model)}) catch {};
+        if (v.base_revision.len > 0) w.print(" @ {f}", .{std.zig.fmtString(v.base_revision)}) catch {};
+    }
+    return buf[0..w.end];
 }
 
 /// The repo id and revision a cached checkpoint came from; empty strings when not a cache snapshot.

@@ -23,6 +23,7 @@ const topk_b_bench = @import("deepseek_v41/topk_b_bench.zig");
 const release_bench = @import("deepseek_v41/release_bench.zig");
 const router_eps = @import("deepseek_v41/router_eps.zig");
 const topk_keys = @import("deepseek_v41/topk_keys.zig");
+const glp_test = @import("deepseek_v41/glp.zig");
 
 const usage =
     \\usage: tf-dsv41-test <command> [fixture dir]
@@ -47,6 +48,7 @@ const usage =
     \\  release-bench [reps] [name]  release projections and experts at the world-4 shapes, 1-2048 rows: GB/s, TFLOPS
     \\  router-eps         the router's weight denominator sum + eps: zero sums at 0 and 1e-20, ordinary bytes equal
     \\  topk-keys          the logits top-k against a host sort: fp32, sub-bf16 near ties, bf16 ties, flat bands
+    \\  glp <fatbin dir>   GLPv3 additive steering (--glp): fold, writer, final, strides, refusals, planted-fault controls, mHC program, graph
     \\  all <fixtures>     every case directory under <fixtures> by its manifest's "kind"
     \\
 ;
@@ -84,7 +86,10 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     var k = try dsv41.Kernels.load(gpu.ctx);
     defer k.deinit();
     if (std.mem.eql(u8, cmd, "symbols")) {
-        check.pass("dsv41 symbols: every instance resolved ({d} SMs)", .{k.sms});
+        if (dsv41.glp_image.len > 0) {
+            try k.loadGlp(gpu.d);
+            check.pass("dsv41 symbols: core and built additive GLP instances resolved ({d} SMs)", .{k.sms});
+        } else check.pass("dsv41 symbols: core instances resolved; additive GLP image not built ({d} SMs)", .{k.sms});
         return;
     }
     if (std.mem.eql(u8, cmd, "experts")) return experts.decodeChain(gpu, &k, try arg(rest, 0));
@@ -106,6 +111,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "release-bench")) return release_bench.run(gpu, &k, rest);
     if (std.mem.eql(u8, cmd, "router-eps")) return router_eps.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "topk-keys")) return topk_keys.run(gpu, &k);
+    if (std.mem.eql(u8, cmd, "glp")) return glp_test.run(gpu, &k, try arg(rest, 0));
     if (std.mem.eql(u8, cmd, "x3ld-epi")) return x3ld_epi_bench.run(gpu, &k, if (rest.len > 0) rest[0] else null, if (rest.len > 1) rest[1] else null);
     if (std.mem.eql(u8, cmd, "all")) return all(gpu, &k, try arg(rest, 0));
     std.debug.print("{s}", .{usage});

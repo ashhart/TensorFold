@@ -36,6 +36,7 @@ const l2pf_mod = @import("l2pf.zig");
 const iface = @import("draft/iface.zig");
 const cuda_stage = @import("cuda_stage.zig");
 const stage = @import("stage_range.zig");
+const glp_boot = @import("glp_boot.zig");
 
 /// The files `boot` opens under TF_DSV41_ASSETS, and the refusal that names them when it is unset (serve_engine.zig).
 pub const asset_names = struct {
@@ -59,6 +60,7 @@ pub const Options = struct {
     stage_rank: ?stage.Rank = null,
     /// TP=1 or TP=2 front stage (layers 0..31 + embedding, CED prefill + graphed decode) feeding a Metal tail
     front_stage: bool = false,
+    glp: ?*const glp_boot.Source = null,
 };
 
 pub const frontStageEnv = cuda_stage.frontStageEnv;
@@ -130,6 +132,8 @@ pub const Model = struct {
     grammar: ?*gg.Masks = null,
     /// TF_DSV41_L2PF (l2pf.zig): the filled prefetch tables and the runner's side stream
     l2pf: ?*l2pf_mod.L2pf = null,
+    glp: ?@import("glp_plan.zig").Plan = null,
+    glp_policy: [8]i64 = @splat(0),
 
     /// The served engine's DSpark pass: several slots' (slot_pass), else the one-slot pass; null without drafts.
     pub fn draftPass(m: *Model) ?iface.Pass {
@@ -171,6 +175,7 @@ pub const Model = struct {
         m.dev_arena = null;
         m.supervisor = null;
         m.carve = null;
+        glp_boot.init(m);
         m.arena = std.heap.ArenaAllocator.init(gpa);
         errdefer if (!keep_owner) m.arena.deinit();
         const a = m.arena.allocator();
@@ -240,6 +245,7 @@ pub const Model = struct {
         try @import("cuda_format.zig").admit(&m.kernels, &m.ctx, io, &m.cfg, m.tcfg.rank, world);
         try @import("block_admission.zig").serving(&m.cfg, world);
         if (o.own_prefill) try @import("block_admission.zig").nativePrefill(&m.cfg, world);
+        try glp_boot.open(m, a, o.glp, o.layers != null);
         m.pack = if (o.bound) |b| try Pack.openBound(gpa, io, b) else try Pack.open(gpa, io, pack_dir);
         const backbone = try cuda_stage.backboneLayers(a, &m.cfg, o);
         var ds: [8]u32 = undefined;
@@ -319,7 +325,7 @@ pub const Model = struct {
         const topp = try @import("sys").environment.read(?f64, "TF_DSV41_EXPERT_TOPP", null);
         // TF_DSV41_R1=1, or the eight separate R1 knobs (the knob reader's r1)
         const r1 = try @import("serve_knobs.zig").r1(&@import("serve_knobs.zig").env);
-        m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage }, &m.runner, comm);
+        m.f = fwd.Forward.init(gpa, &m.cfg, &m.widths, .{ .world = world, .rank = m.tcfg.rank, .expert_topp = topp, .r1 = r1, .taps = o.drafts, .front_stage = o.front_stage, .glp = if (m.glp) |*g| g else null }, &m.runner, comm);
         try @import("engine_hooks.zig").open(&m.f); // the forward's later-layer hooks and prefill state
         cuda_stage.configureForward(&m.f, backbone, o);
         // the rope tables cover the limit + a prefill segment (the assets' rope.bin)
@@ -329,6 +335,7 @@ pub const Model = struct {
         }
         try @import("serve_knobs_apply.zig").apply(&m.f, a, io, m.tcfg.rank);
         try @import("cuda_format.zig").checkKnobs(&m.cfg, m.f.opts, (try l2pf_mod.settings(m.f.opts)).mode != .off, try ex_stacks.enabled(), try forms_inplace.enabled());
+        if (m.glp != null) try glp_boot.refuseKnobs(m);
         m.slots = try slots_mod.countFromEnv();
         const pool_opts = try kvs.optionsFromEnv(@intCast(m.f.opts.limit), world);
         // TF_CUDA_CARVEOUT=1: the pool's family tensors in the display carveout first; refused without a pool
@@ -339,6 +346,7 @@ pub const Model = struct {
             ko.carve = m.carve;
             // the long-prompt stream scratch the buffer plan will hold (not in the measured terms)
             ko.resident = if ((try longpf.lazyEnv())) 0 else @import("serve_knobs.zig").streamScratch(&m.cfg, m.f.opts.limit, m.f.opts.prefill_rows);
+            ko.resident += glp_boot.resident(m);
             // TF_DSV41_PF_4K / _PF_TBO: the prefill workspace a long prompt allocates, priced on top of the worst point
             if (o.own_prefill) ko.workspace = try @import("forward_prefill.zig").workspaceBytes(&m.f, @intCast(m.f.opts.prefill_rows));
             tr.step("forward", cuda.usage(false));
@@ -375,8 +383,10 @@ pub const Model = struct {
             const ws = &pf.state(&m.f).k4ws.plan;
             _ = try forms_inplace.bind(gpa, &m.runner, &m.weights, if (ws.*) |*w| &.{ &bp, w } else &.{&bp});
         }
+        if (m.glp) |*g| try g.reserve(&bp);
         tr.plan(bp.totals());
         try m.runner.bind(&bp);
+        if (m.glp) |*g| try glp_boot.upload(m, gpa, g);
         tr.step("buffer plan", cuda.usage(false));
         const src: forms.Source = .{ .d = &m.driver, .weights = &m.weights, .plan = &m.pl };
         for (bp.sizes.keys()) |role| {
@@ -407,7 +417,8 @@ pub const Model = struct {
             // the drafter's blocks (the snapshot carries their rows: the RAM tier's measure)
             var dsb: [8]u32 = undefined;
             const ds_blocks: u32 = if (o.drafts) @intCast(dspark_emit.blocks(&m.cfg, &dsb).len) else 0;
-            m.sessions = try sg.Sessions.init(gpa, io, &m.f, &bp, so, .{ .slots = m.slots, .ds_blocks = ds_blocks, .checkpoint = if (so.disk != null) try prepared.packIdentity(io, &m.pack, if (cache) |*c| c else null) else null });
+            const checkpoint = try glp_boot.checkpoint(io, &m.pack, if (cache) |*c| c else null, m.glp_policy, so.disk != null);
+            m.sessions = try sg.Sessions.init(gpa, io, &m.f, &bp, so, .{ .slots = m.slots, .ds_blocks = ds_blocks, .checkpoint = checkpoint });
         }
         tr.step("engram host and sessions", cuda.usage(false));
         m.gt = .{ .f = &m.f, .prefill_rows = o.prefill_rows, .max_rows = nb, .own_prefill = o.own_prefill, .sessions = m.sessions };
