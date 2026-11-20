@@ -93,13 +93,18 @@ pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
     // an explicit switch grant reaches only the switch route; an unscoped key's admin bit does not switch
     if (std.mem.eql(u8, route, "/v1/switch")) return std.mem.eql(u8, method, "POST") and maySwitch(scopes);
     if (scopes.admin) return true;
+    if (std.mem.startsWith(u8, route, "/v1/images/jobs/")) {
+        if (std.mem.eql(u8, method, "GET")) return scopes.inference or scopes.read;
+        if (std.mem.eql(u8, method, "DELETE")) return scopes.admin;
+        return scopes.inference and std.mem.eql(u8, method, "POST");
+    }
     if (std.mem.eql(u8, method, "GET")) {
         if ((scopes.inference or scopes.read) and (oneOf(route, &listing) or modelId(route) != null)) return true;
         if (scopes.inference and @import("video_route.zig").allowed(method, raw_path)) return true;
         return scopes.read and oneOf(route, &reading);
     }
     if (std.mem.eql(u8, method, "DELETE")) return scopes.inference and @import("video_route.zig").allowed(method, raw_path);
-    if (std.mem.eql(u8, method, "POST")) return scopes.inference and (oneOf(route, &inferring) or @import("video_route.zig").allowed(method, raw_path));
+    if (std.mem.eql(u8, method, "POST")) return scopes.inference and (oneOf(route, &inferring) or std.mem.eql(u8, route, "/v1/images/jobs") or @import("video_route.zig").allowed(method, raw_path));
     return scopes.inference and std.mem.eql(u8, method, "PUT") and putRoute(route);
 }
 
