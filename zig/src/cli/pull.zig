@@ -211,6 +211,10 @@ pub fn admitConfig(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, a
         try err_out.print("{s}: config.json must be a JSON object; refusing\n", .{repo});
         return false;
     }
+    if (kind.lilicorr) {
+        try err_out.print("{s}: LiLiCorr drafter ({s}); this build has no LiLiCorr drafter backend; refusing before download\n", .{ repo, try safeModelType(a, model_type, auth) });
+        return false;
+    }
     if (admission == .conversion) {
         try out.print("{s}: conversion source ({s})\n", .{ repo, try safeModelType(a, model_type, auth) });
     } else if (kind.drafter) {
@@ -405,8 +409,8 @@ fn lfsDigest(oid: []const u8) ?[32]u8 {
     return parseHex(32, if (std.mem.startsWith(u8, oid, "sha256:")) oid[7..] else oid);
 }
 
-/// config.json's model_type, copied from the raw bytes' parse, and whether it is a DFlash2 drafter (`serve --drafter`).
-fn configKind(a: Allocator, bytes: []const u8) struct { model_type: []const u8, drafter: bool, valid: bool = true } {
+/// config.json's model_type, copied from the raw bytes' parse, and whether it is a DFlash2 drafter (`serve --drafter`) or a LiLiCorr drafter this build refuses.
+fn configKind(a: Allocator, bytes: []const u8) struct { model_type: []const u8, drafter: bool, lilicorr: bool = false, valid: bool = true } {
     var parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return .{ .model_type = "unknown", .drafter = false, .valid = false };
     defer parsed.deinit();
     if (parsed.value != .object) return .{ .model_type = "unknown", .drafter = false, .valid = false };
@@ -414,7 +418,15 @@ fn configKind(a: Allocator, bytes: []const u8) struct { model_type: []const u8, 
     const canonical = @import("checkpoint_config").canonicalModelType;
     const name: ?[]const u8 = if (t != null and t.? == .string) canonical(t.?.string) else null;
     const model_type = if (name) |s| a.dupe(u8, s) catch "unknown" else "unknown";
-    return .{ .model_type = model_type, .drafter = parsed.value.object.get("dflash_config") != null };
+    const lilicorr = hasArchitecture(parsed.value, "LiLiCorrDraftModel");
+    return .{ .model_type = model_type, .drafter = parsed.value.object.get("dflash_config") != null, .lilicorr = lilicorr };
+}
+
+fn hasArchitecture(config: std.json.Value, wanted: []const u8) bool {
+    const architectures = config.object.get("architectures") orelse return false;
+    if (architectures != .array) return false;
+    for (architectures.array.items) |architecture| if (architecture == .string and std.mem.eql(u8, architecture.string, wanted)) return true;
+    return false;
 }
 
 /// Server-controlled model text made safe for output, with final containment after every candidate choice.
