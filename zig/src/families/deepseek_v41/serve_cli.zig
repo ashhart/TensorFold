@@ -4,14 +4,17 @@ const std = @import("std");
 const api = @import("engine_api");
 const model = @import("cuda_model.zig");
 const se = @import("serve_engine.zig");
+const glp_boot = @import("glp_boot.zig");
 
 fn drafts() !bool {
     return @import("sys").environment.read(bool, "TF_DSV41_DRAFTS", true);
 }
 
-pub fn follow(gpa: std.mem.Allocator, io: std.Io, pack: []const u8, assets: []const u8) !u8 {
+pub fn follow(gpa: std.mem.Allocator, io: std.Io, pack: []const u8, assets: []const u8, steer: ?api.glp.Glp) !u8 {
     const front = try model.frontStageEnv();
-    const m = try model.Model.open(gpa, io, pack, assets, .{ .drafts = if (front) false else try drafts(), .own_prefill = (try model.ownPrefillEnv()), .layers = if (front) null else try model.layersEnv(gpa), .front_stage = front });
+    var source = try glp_boot.Source.init(gpa, steer);
+    defer if (source) |*g| g.deinit(gpa);
+    const m = try model.Model.open(gpa, io, pack, assets, .{ .drafts = if (front) false else try drafts(), .own_prefill = (try model.ownPrefillEnv()), .layers = if (front) null else try model.layersEnv(gpa), .front_stage = front, .glp = if (source) |*g| g else null });
     defer m.close();
     @import("model_supervisor.zig").installStopSignals();
     return followLoaded(m, followStartup) catch |err| {
@@ -73,12 +76,12 @@ const Box = struct {
     }
 };
 
-pub fn generate(gpa: std.mem.Allocator, io: std.Io, pack: []const u8, assets: []const u8, trace: []const u8) !u8 {
+pub fn generate(gpa: std.mem.Allocator, io: std.Io, pack: []const u8, assets: []const u8, trace: []const u8, steer: ?api.glp.Glp) !u8 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const text = try std.Io.Dir.cwd().readFileAlloc(io, trace, a, .limited(1 << 30));
-    const s = try se.Served.open(gpa, io, pack, assets, try drafts(), null, null);
+    const s = try se.Served.open(gpa, io, pack, assets, try drafts(), null, null, steer);
     defer se.Served.close(s);
     @import("model_supervisor.zig").installStopSignals();
     const eng = s.engine();
