@@ -8,7 +8,7 @@ const glue = @import("cuda_glue.zig");
 const b16 = @import("cuda_b16.zig");
 const projection = @import("cuda_proj.zig");
 
-/// A dense layer's weights: NVFP4 as Fp4Linear holds them, bf16 as stored by the checkpoint, FP4-Local's MXFP8, TFQ3, or TFQ5.
+/// Dense weights: NVFP4 as Fp4Linear holds them, checkpoint-stored bf16, FP4-Local MXFP8, TFQ3, or TFQ5.
 pub const Weights = union(enum) {
     nvfp4: struct { gate: cuda.qmmf.Weight, up: cuda.qmmf.Weight, down: cuda.qmmf.Weight },
     bf16: struct { gu: u64, down: u64 }, // [gate | up] rows [2 width][dims], down [dims][width]
