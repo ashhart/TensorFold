@@ -73,7 +73,8 @@ pub const Args = struct {
     thinking_reserve: i64 = 0,
     loop_guard: bool = false,
     loop_guard_stop: bool = false, // the reply ends where the loop guard fires (implies --loop-guard)
-    tool_think_close: bool = false, // a required or named tool call closes thinking in time for the call
+    tool_think_close: bool = false,
+    responses_strict: bool = false, // a required or named tool call closes thinking in time for the call
     no_drafts: bool = false,
     keep_warm: i64 = 900, // seconds the idle keepalive runs after the last request ends (0: off)
     // Seconds idle past the last request before closing (0: never; next request reloads).
