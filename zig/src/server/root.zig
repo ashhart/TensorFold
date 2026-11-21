@@ -492,3 +492,8 @@ test {
     _ = @import("slide_usage_live_test.zig");
     _ = @import("copy_codec.zig");
 }
+
+test {
+    _ = @import("responses_strict_compat_test.zig");
+    _ = @import("responses_strict_test.zig");
+}
