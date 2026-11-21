@@ -575,6 +575,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test {
             _ = @import("cuda_projection_load_test.zig").NS(S);
             _ = @import("cuda_projection_block_fp8_test.zig").NS(S);
+            _ = @import("cuda_projection_tail_test.zig").NS(S);
         }
     };
 }
