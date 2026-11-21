@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { mock } from 'node:test'
 import ts from 'typescript'
+import { DesktopPowerBlocker } from './power-blocker'
 
 const source = readFileSync(path.join(__dirname, 'power.ts'), 'utf8')
 const output = ts.transpileModule(source, {
@@ -25,6 +26,7 @@ class FakeCaffeinate extends EventEmitter {
 function makeFixture(platform: NodeJS.Platform) {
   const store = { settings: { power: { keepComputerAlive: true, lastError: null as string | null } } }
   const children: FakeCaffeinate[] = []
+  const desktop = new Set<number>()
   const writes: Array<{ key: string; lastError: string | null }> = []
   const imports = new Map<string, unknown>([
     ['node:child_process', {
@@ -37,6 +39,8 @@ function makeFixture(platform: NodeJS.Platform) {
         return child
       },
     }],
+    ['electron', { powerSaveBlocker: { start: () => { desktop.add(1); return 1 }, stop: (id: number) => desktop.delete(id), isStarted: (id: number) => desktop.has(id) } }],
+    ['./power-blocker', { DesktopPowerBlocker }],
     ['../state', { store }],
     ['./persistence', {
       persistSettings(key: string) {
@@ -49,14 +53,16 @@ function makeFixture(platform: NodeJS.Platform) {
     assert.ok(imports.has(id), `unexpected power dependency ${id}`)
     return imports.get(id)
   }, power, { platform })
-  return { power, children, writes }
+  return { power, children, writes, desktop }
 }
 
-const unsupported = makeFixture('linux')
-unsupported.power.applyPowerSettings()
-assert.equal(unsupported.children.length, 0)
-assert.equal(unsupported.writes.at(-1)?.key, 'power.lastError')
-assert.match(unsupported.writes.at(-1)?.lastError ?? '', /only available on macOS/)
+const linux = makeFixture('linux')
+linux.power.applyPowerSettings()
+assert.equal(linux.children.length, 0)
+assert.equal(linux.desktop.size, 1)
+assert.deepEqual(linux.writes.at(-1), { key: 'power.lastStartedAt', lastError: null })
+linux.power.stopCaffeinate()
+assert.equal(linux.desktop.size, 0)
 
 const { power, children, writes } = makeFixture('darwin')
 mock.timers.enable({ apis: ['setTimeout'] })

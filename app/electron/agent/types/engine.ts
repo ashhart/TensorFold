@@ -62,6 +62,7 @@ export interface EngineInstalledModel {
   fitsMemory: boolean | null
   drafter: string | null
   drafterInstalled: boolean | null
+  runtimeUnavailable?: boolean
   // Library checkpoints are borrowed in place; their files never belong to TensorFold.
   source?: 'download' | 'library' | 'cache'
   title?: string

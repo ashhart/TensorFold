@@ -5,6 +5,7 @@ import path from 'node:path'
 import ts from 'typescript'
 import * as controllerModule from './benchmark-controller'
 import { fixtureRun } from './benchmark-test-fixtures'
+import { syntheticBenchmarkReceipt } from '../../../../electron/agent/engine/benchmark/fixtures'
 
 const originalTimeout = globalThis.setTimeout, originalClear = globalThis.clearTimeout
 const timers = new Map<number, () => Promise<void>>()
@@ -43,7 +44,8 @@ try {
   assert.equal(timers.size, 1, 'the next poll is scheduled after the previous read completes')
   await hook.controller.cancel()
   assert.deepEqual(calls.filter((call) => call[0] === 'cancel'), [['cancel', latest!.id]])
-  latest = fixtureRun({ id: latest!.id, revision: 10 })
+  const { suite, runtime, model, hardware, settings } = syntheticBenchmarkReceipt(latest!.model)
+  latest = fixtureRun({ id: latest!.id, revision: 10, metadata: { suite, runtime, model, hardware, settings } })
   const finish = timers.values().next().value!; timers.clear(); await finish(); hook = render()
   assert.equal(timers.size, 0, 'terminal status ends the polling loop')
   await hook.controller.export(); await hook.controller.copy()

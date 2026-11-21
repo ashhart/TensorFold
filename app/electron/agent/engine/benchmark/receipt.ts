@@ -1,11 +1,12 @@
-import { BENCHMARK_SUITES, type ModelBenchmarkCell, type ModelBenchmarkReceipt, type ModelBenchmarkSpread } from '../../../../shared/model-benchmark'
+import { BENCHMARK_SUITES, type ModelBenchmarkCell, type ModelBenchmarkReceipt, type ModelBenchmarkSnapshot, type ModelBenchmarkSpread } from '../../../../shared/model-benchmark'
 import { isRepoId } from '../paths'
 import { strictBenchmarkJson } from './strict-json'
 import { supportedBenchmarkReceiptVersion } from './version'
 
+export const LEGACY_BENCHMARK_SUITE_SHA = BENCHMARK_SUITES['community-v1']
 export const BENCHMARK_RECEIPT_MAX_BYTES = 1024 * 1024
 export type BenchmarkFormFactor = 'Mac mini' | 'Mac Studio' | 'MacBook Pro' | 'MacBook Air' | 'iMac' | 'Mac Pro'
-export type BenchmarkDetails = Pick<ModelBenchmarkReceipt, 'runtime' | 'model' | 'hardware' | 'settings'>
+export type BenchmarkDetails = NonNullable<ModelBenchmarkSnapshot['metadata']>
 export type ParsedBenchmarkReceipt = ModelBenchmarkReceipt & { hardware: ModelBenchmarkReceipt['hardware'] & { form_factor?: BenchmarkFormFactor | null } }
 const SAMPLE_KEYS = ['fixture_id', 'temperature', 'repeat', 'seed', 'status', 'prompt_tokens', 'completion_tokens', 'cached_tokens', 'delivery_seconds', 'delivery_tps', 'ttft_seconds', 'end_to_end_seconds', 'server_decode_tps', 'server_decode_seconds', 'prefill_seconds', 'token_sha', 'error_code']
 const ERROR_CODES = new Set(['http_error', 'connection_error', 'timeout', 'cancelled', 'server_error', 'invalid_stream', 'truncated_stream', 'missing_usage', 'invalid_usage', 'empty_output', 'unexpected_finish', 'token_count_mismatch', 'unmeasured_delivery'])
@@ -44,7 +45,9 @@ function checkDetails(value: any, expected?: { model: string; serial: boolean; e
   for (const gpu of hardware.gpus) { object(gpu, ['name', 'memory_bytes', 'cores']); text(gpu.name); number(gpu.memory_bytes, true, true); number(gpu.cores, true, true, 100_000) }
   if (hardware.gpu_count !== null && hardware.gpu_count !== hardware.gpus.length) invalid()
   const settings = value.settings
-  object(settings, ['tokens', 'repetitions', 'temperatures', 'serial', 'context_tokens', 'managed', 'rank_count'])
+  const hasCacheFormat = settings != null && Object.hasOwn(settings, 'kv_cache')
+  object(settings, ['tokens', 'repetitions', 'temperatures', 'serial', 'context_tokens', 'managed', 'rank_count', ...(hasCacheFormat ? ['kv_cache'] : [])])
+  if (hasCacheFormat && (!['bf16', 'fp8'].includes(settings.kv_cache) || value.suite?.id === 'community-v1')) invalid()
   if (settings.tokens !== 256 || settings.repetitions !== 5 || settings.context_tokens !== 4096 || settings.managed !== true || settings.rank_count !== 1 || typeof settings.serial !== 'boolean' || !Array.isArray(settings.temperatures) || settings.temperatures.length !== 2 || settings.temperatures[0] !== 1 || settings.temperatures[1] !== 0) invalid()
   if (expected && (model.repo_id !== expected.model || settings.serial !== expected.serial)) invalid()
 }
@@ -60,8 +63,15 @@ export function parseBenchmarkReceipt(raw: string, expected?: { model: string; s
   checkDetails(value, expected)
   if (!Array.isArray(value.samples) || value.samples.length < 1 || value.samples.length > 24) invalid()
   const seen = new Set<string>()
+  const routes = new Map<string, string>()
+  const routed = Object.hasOwn(value.settings, 'kv_cache')
   for (const sample of value.samples) {
-    object(sample, SAMPLE_KEYS)
+    object(sample, routed ? [...SAMPLE_KEYS, 'finish_reason', 'route'] : SAMPLE_KEYS)
+    if (routed) {
+      if (![null, 'stop', 'length'].includes(sample.finish_reason) || !['/v1/completions', '/v1/chat/completions'].includes(sample.route) || sample.fixture_id === 'chat' && sample.route !== '/v1/chat/completions') invalid()
+      if (routes.has(sample.fixture_id) && routes.get(sample.fixture_id) !== sample.route) invalid()
+      routes.set(sample.fixture_id, sample.route)
+    }
     if (!['code', 'chat'].includes(sample.fixture_id) || ![0, 1].includes(sample.temperature) || !Number.isInteger(sample.repeat) || sample.repeat < -1 || sample.repeat > 4 || sample.seed !== 1234 + Math.max(0, sample.repeat) || !['ok', 'early_eos', 'error', 'unmeasured'].includes(sample.status) || sample.repeat === -1 && sample.status !== 'error') invalid()
     const key = `${sample.fixture_id}:${sample.temperature}:${sample.repeat}`
     if (seen.has(key)) invalid(); seen.add(key)
@@ -75,7 +85,8 @@ export function parseBenchmarkReceipt(raw: string, expected?: { model: string; s
       const rate = (sample.completion_tokens - 1) / sample.delivery_seconds
       if (Math.abs(sample.delivery_tps - rate) > Math.max(1e-6, rate * 1e-6)) invalid()
     }
-    if (sample.status === 'ok' && (sample.completion_tokens !== 256 || sample.delivery_tps === null || sample.error_code !== null)) invalid()
+    const naturalStop = routed && sample.temperature > 0 && sample.finish_reason === 'stop' && sample.completion_tokens >= 128 && sample.completion_tokens < 256
+    if (sample.status === 'ok' && (sample.completion_tokens !== 256 && !naturalStop || sample.delivery_tps === null || sample.error_code !== null || routed && sample.finish_reason === null)) invalid()
     if (sample.status === 'early_eos' && (sample.completion_tokens === null || sample.completion_tokens >= 256)) invalid()
   }
   return value as ParsedBenchmarkReceipt
@@ -107,15 +118,22 @@ export function parseBenchmarkDetails(raw: string, expected?: { model: string; s
     if (Buffer.byteLength(raw) > BENCHMARK_RECEIPT_MAX_BYTES) return null
     const value: any = strictBenchmarkJson(raw)
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-    checkDetails(value, expected)
-    return structuredClone({ runtime: value.runtime, model: value.model, hardware: value.hardware, settings: value.settings })
+    return validatedBenchmarkDetails(value, expected, true)
   } catch { return null }
 }
 /** Saved details (runtime, model, hardware, settings) of a run without a valid receipt, re-checked; null if any fails. */
 export function checkedBenchmarkDetails(value: any): BenchmarkDetails | null {
   try {
-    object(value, ['runtime', 'model', 'hardware', 'settings'])
-    checkDetails(value)
-    return structuredClone({ runtime: value.runtime, model: value.model, hardware: value.hardware, settings: value.settings })
+    object(value, ['runtime', 'model', 'hardware', 'settings', ...(value?.suite ? ['suite'] : [])])
+    return validatedBenchmarkDetails(value)
   } catch { return null }
+}
+
+function validatedBenchmarkDetails(value: any, expected?: { model: string; serial: boolean; engineVersion?: string }, partialReceipt = false): BenchmarkDetails {
+  const { suite, runtime, model, hardware, settings } = value
+  const knownSuite = suite && typeof suite === 'object' && !Array.isArray(suite) && Object.keys(suite).length === 2 &&
+    Object.hasOwn(BENCHMARK_SUITES, suite.id) && BENCHMARK_SUITES[suite.id as keyof typeof BENCHMARK_SUITES] === suite.sha256
+  if (suite !== undefined && !knownSuite && !partialReceipt) invalid()
+  checkDetails({ runtime, model, hardware, settings, suite: knownSuite ? suite : undefined }, expected)
+  return structuredClone({ runtime, model, hardware, settings, ...(knownSuite ? { suite } : {}) })
 }

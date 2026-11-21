@@ -34,8 +34,12 @@ export class ModelRevisions {
     return Object.fromEntries(revisions) as Record<string, string>
   }
 
+  async selectedRevision(repo: string): Promise<string | null> {
+    return (await this.read())[assertRepoId(repo)] ?? null
+  }
+
   async selected(repo: string): Promise<string | null> {
-    const sha = (await this.read())[assertRepoId(repo)]
+    const sha = await this.selectedRevision(repo)
     return sha ? this.snapshot(repo, sha) : null
   }
 

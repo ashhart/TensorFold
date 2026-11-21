@@ -8,6 +8,9 @@ See the [engine changelog](../CHANGELOG.md) for engine releases.
 These are highlights from changes merged after Desktop 1.0.0. They are available in builds from
 current source and are awaiting a packaged Desktop release.
 
+- Downloaded models remain visible when the selected engine cannot use them. Draft-only checkpoints stay out of the model list. [#4407](https://github.com/ashhart/TensorFold/issues/4407)
+- Discover distinguishes the installed model revision from a different revision available to download.
+- The **Browse** button stays on one line in the New Project dialog. [#4403](https://github.com/ashhart/TensorFold/issues/4403)
 - Search in **Current conversation** ignores the project filter from **All saved conversations**.
   Switching back restores the selected project. [#3900](https://github.com/ashhart/TensorFold/pull/3900)
 - **Planning only** opens the model picker on **Local**. The regular model button opens **All**.

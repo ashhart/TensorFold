@@ -8,6 +8,9 @@ import { restrictTicketToolContext } from '../../agent/ticket-tool-policy'
 import { requireTicketDependenciesReady } from '../../../shared/ticket-dependencies'
 import { lexicalLocalWorkspaceKey } from './workspace-mutation-guard'
 import * as reasoning from '../../../shared/reasoning-effort'
+import { botInstructions, botRunApprovalMode } from '../../../shared/bot-policy'
+import { scopeBotToolContext } from '../../agent/bot-tool-scope'
+import { captureTicketBot, assertTicketBotReady, sameTicketBot } from './ticket-bot'
 
 const code = ts.transpileModule(readFileSync(path.join(__dirname, 'ticket-worker-runtime.ts'), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
@@ -56,6 +59,9 @@ for (const [global, configured, sourceEffort] of [['high', 'low', undefined], ['
       './workspace-mutation-guard': { lexicalLocalWorkspaceKey },
       './renderer-events': { sendToRenderer() {} },
       '../../../shared/reasoning-effort': reasoning,
+      '../../../shared/bot-policy': { botInstructions, botRunApprovalMode },
+      '../../agent/bot-tool-scope': { scopeBotToolContext },
+      './ticket-bot': { captureTicketBot, assertTicketBotReady, sameTicketBot },
       './provider-runtime': {
         ticketWorkOptionsWithProjectRoute: (_project: any, opts: any) => opts,
         resolveProjectProvider: () => ({ baseProvider: provider, provider, providerAccountId: null, model: 'fixture' }),

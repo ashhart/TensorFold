@@ -471,7 +471,7 @@ export function commandNetworkReason(command: string, failClosedUnsandboxed = fa
     const direct = directReasons.get(invocation.name)
     if (direct) return direct
     const text = invocation.text ?? invocation.name
-    if (/^(?:npm|pnpm|yarn|bun)\s+(?:install|add|dlx|exec|create)\b/i.test(text)) return 'network package command'
+    if (/^(?:npm|pnpm|yarn|bun)\s+(?:ci|i|install|add|dlx|exec|create)\b/i.test(text)) return 'network package command'
     if (/^(?:pip|pip3|python3?\s+-m\s+pip)\s+install\b/i.test(text)) return 'network package command'
     if (/^(?:python3?|node|ruby|perl|deno|bun|php)\b(?=[\s\S]*\s-{1,2}(?:c|e|m|M|r|eval|require|exec))[\s\S]*(?:socket|urllib|requests|http\.client|net\/http|io::socket|net::|\bnet\b|\bdgram\b|\bdns\b|https?:\/\/|fetch\s*\(|http\.server|\bcurl\b|\bwget\b|os\.system|subprocess|popen|\bsystem\s*\(|require\s*\(\s*['"](?:net|http|https|dgram|dns))/i.test(text)) return 'inline interpreter network access'
   }

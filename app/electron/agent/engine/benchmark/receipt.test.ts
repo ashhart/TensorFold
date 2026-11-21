@@ -80,6 +80,16 @@ for (const formFactor of [undefined, null, 'Mac mini']) {
 console.log('Studio accepts absent, null and six coarse product families, preserves metadata and rejects raw IDs, extra keys and invalid values.')
 
 assert.equal(parsed.suite.id, 'community-v2', 'the synthetic receipt is the engine\'s current suite')
+const routed = structuredClone(receipt)
+routed.settings.kv_cache = 'bf16'
+for (const sample of routed.samples) {
+  sample.finish_reason = 'length'
+  sample.route = sample.fixture_id === 'chat' ? '/v1/chat/completions' : '/v1/completions'
+}
+assert.deepEqual(parseBenchmarkReceipt(JSON.stringify(routed)), routed, 'keep the shipped v2 runtime metadata and routes')
+const mixedRoutes = structuredClone(routed)
+mixedRoutes.samples[0].route = '/v1/chat/completions'
+assert.throws(() => parseBenchmarkReceipt(JSON.stringify(mixedRoutes)), /invalid|unsupported/)
 const legacy = structuredClone(receipt); legacy.suite = { id: 'community-v1', sha256: BENCHMARK_SUITES['community-v1'] }
 assert.equal(parseBenchmarkReceipt(JSON.stringify(legacy)).suite.id, 'community-v1', 'older engines\' community-v1 receipts still parse')
 for (const suite of [{ id: 'community-v3', sha256: BENCHMARK_SUITES['community-v2'] }, { id: 'community-v2', sha256: BENCHMARK_SUITES['community-v1'] }, { id: 'community-v1', sha256: BENCHMARK_SUITES['community-v2'] }, { id: 'community-v2', sha256: '0'.repeat(64) }]) {

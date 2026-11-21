@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 let args = process.argv.slice(2)
 let scenario = 'complete'
 if (args[0]?.startsWith('scenario:')) scenario = args.shift().slice(9)
-const engineVersion = scenario === 'old-version' ? '1.0.12' : scenario === 'unknown-version' ? '9.9.9' : '1.1.0'
+const engineVersion = scenario === 'old-version' ? '1.0.12' : scenario === 'unknown-version' ? '9.9.9' : JSON.parse(readFileSync(new URL('../../../../build/engine.json', import.meta.url), 'utf8')).version
 if (args[0] === '--version') { console.log(`tensorfold-native ${engineVersion}`); process.exit(0) }
 if (args[0] !== 'benchmark') {
   const fixture = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../test-fixtures/fake-engine.mjs')

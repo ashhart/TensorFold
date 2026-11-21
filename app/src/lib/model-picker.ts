@@ -41,6 +41,7 @@ export function modelPickerChoices(providers: readonly Provider[], engine: Engin
         || installed?.memoryFloorBytes != null && status != null && status.memoryLimitBytes > 0 && installed.memoryFloorBytes > status.memoryLimitBytes
       const disabledReason = builtIn && status?.available === false ? 'The built-in engine is unavailable.'
         : builtIn && engine && !installed ? 'This model is no longer installed. Open Models to download it.'
+        : installed?.runtimeUnavailable ? 'This model is on disk but unavailable with the active engine.'
         : tooBig ? 'This model needs more memory than this Mac allows.'
         : installed?.drafter && installed.drafterInstalled === false ? 'Download the companion drafter in Models before using this model.'
         : null

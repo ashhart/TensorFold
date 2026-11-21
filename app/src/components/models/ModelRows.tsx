@@ -60,11 +60,13 @@ export function InstalledRow({ model, status, onLoad, onUnload, onDelete, onTask
   const menuRef = useRef<HTMLDivElement>(null)
   const moreRef = useRef<HTMLButtonElement>(null)
   const active = status?.model === model.repo
-  const running = active && status?.state === 'ready'
-  const loading = active && status?.state === 'starting'
+  const running = active && !!status?.available && status.state === 'ready'
+  const loading = active && !!status?.available && status.state === 'starting'
   const failed = active && status?.state === 'failed'
   const name = model.title ?? repoDisplayName(model.repo)
-  const badge: VerdictBadge = running ? { label: tx("Running"), tone: 'ok' } : loading ? { label: tx("Loading"), tone: 'warn' } : failed ? { label: tx("Needs attention"), tone: 'bad' } : model.fitsMemory === false ? { label: tx("Needs more memory"), tone: 'warn' } : model.fitsMemory === true ? { label: tx("Fits this Mac"), tone: 'ok' } : { label: tx("Compatibility checked on use"), tone: 'muted' }
+  const diskBytes = Number.isFinite(model.weightsBytes) && (model.weightsBytes ?? 0) > 0 ? model.weightsBytes : null
+  const memoryBytes = Number.isFinite(model.memoryFloorBytes) && (model.memoryFloorBytes ?? 0) > 0 ? model.memoryFloorBytes : null
+  const badge: VerdictBadge = running ? { label: tx("Running"), tone: 'ok' } : loading ? { label: tx("Loading"), tone: 'warn' } : failed ? { label: tx("Needs attention"), tone: 'bad' } : model.runtimeUnavailable ? { label: tx("Unavailable"), tone: 'warn' } : model.fitsMemory === false ? { label: tx("Needs more memory"), tone: 'warn' } : model.fitsMemory === true ? { label: tx("Fits this Mac"), tone: 'ok' } : { label: tx("Compatibility checked on use"), tone: 'muted' }
   useEffect(() => {
     if (!menu) return
     const outside = (event: MouseEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(false) }
@@ -87,13 +89,13 @@ export function InstalledRow({ model, status, onLoad, onUnload, onDelete, onTask
           <button type="button" onClick={onSettings} disabled={!onSettings} aria-label={tx("Details for {value0}", { value0: name })} className="block max-w-full break-words rounded text-left text-[15px] font-medium text-ink hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:text-ink">{name}</button>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
             <Badge badge={badge} />
-            {model.weightsBytes != null && <span>{formatBytes(model.weightsBytes)} {tx("on disk")}</span>}
-            {model.memoryFloorBytes != null && <span>{formatBytes(model.memoryFloorBytes)} {tx("memory")}</span>}
+            {diskBytes != null && <span>{formatBytes(diskBytes)} {tx("on disk")}</span>}
+            {memoryBytes != null && <span>{formatBytes(memoryBytes)} {tx("memory")}</span>}
           </div>
           {failed && status?.message && <p className="mt-2 break-words text-[13px] text-danger">{status.message}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button size="sm" variant={running ? 'default' : 'primary'} icon={running && !minimal ? 'message' : 'play'} onClick={running ? onChat : onLoad} disabled={busy || using || loading || (running ? minimal || chatBlocked : model.fitsMemory === false || locked || status?.state === 'starting')} title={!running && locked ? tx("Finish active local work before changing models") : model.fitsMemory === false ? tx("This model needs more available memory") : undefined}>{using || loading ? tx("Loading…") : running ? minimal ? tx("Running") : tx("Chat") : minimal ? tx("Start server") : tx("Use model")}</Button>
+          <Button size="sm" variant={running ? 'default' : 'primary'} icon={running && !minimal ? 'message' : 'play'} onClick={running ? onChat : onLoad} disabled={busy || using || loading || (running ? minimal || chatBlocked : model.runtimeUnavailable || model.fitsMemory === false || locked || status?.state === 'starting')} title={!running && locked ? tx("Finish active local work before changing models") : model.fitsMemory === false ? tx("This model needs more available memory") : undefined}>{using || loading ? tx("Loading…") : running ? minimal ? tx("Running") : tx("Chat") : minimal ? tx("Start server") : tx("Use model")}</Button>
           <div ref={menuRef} className="relative">
             <button ref={moreRef} type="button" aria-label={tx("More actions for {value0}", { value0: name })} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((open) => !open)} className="rounded-lg px-2 py-2 text-ink-2 hover:bg-card-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"><Icon name="dots" size={17} /></button>
             {menu && <div role="menu" aria-label={tx("Actions for {value0}", { value0: name })} className="absolute right-0 top-full z-30 mt-1 min-w-48 rounded-xl border border-line-strong bg-card p-1 shadow-pop" onKeyDown={(event) => {

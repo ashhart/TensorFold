@@ -139,7 +139,10 @@ async function main() {
     assert.equal(afterRemove[PRIMARY], undefined)
     assert.equal(afterRemove[DRAFTER], undefined)
     await fresh().remove(REPO)
-    assert.deepEqual(await fresh().installed(), [])
+    const remaining = (await fresh().installed()).find(model => model.repo === REPO)
+    assert.equal(remaining?.source, 'cache', 'the unrelated revision is visible only as a shared cache entry')
+    assert.equal(remaining?.runtimeUnavailable, true)
+    assert.equal((await fresh().readiness(REPO)).ready, false)
 
     // Missing registries retain ordinary pre-existing caches, with honest legacy CLI semantics.
     await fs.unlink(registry)

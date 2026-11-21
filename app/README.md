@@ -5,7 +5,7 @@ any OpenAI‑compatible LLM endpoint, local or cloud. The look comes from the Te
 graphite and navy surfaces, an electric-blue primary and the fold gradient.
 
 Download [TensorFold for Mac 1.0.0](https://github.com/ashhart/TensorFold/releases/tag/app-v1.0.0),
-the current Desktop release. It launches the bundled native Zig engine directly.
+the current Desktop release. It bundles TensorFold engine 1.2.0. Linux and Windows remain preview builds.
 See the [Desktop changelog](CHANGELOG.md) for shipped and unreleased app changes.
 
 It reads, edits, and runs your code through a tool‑use loop, with streaming responses,

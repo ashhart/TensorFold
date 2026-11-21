@@ -7,11 +7,11 @@ import path from 'node:path'
 import { runSandboxedCommand } from './sandbox'
 
 process.env.TENSORFOLD_LINUX_SANDBOX = '1'
-const { canUseLinuxSandbox, probeLinuxSandbox } = await import('./linux-sandbox')
+const { canUseLinuxSandbox } = await import('./linux-sandbox')
 
 if (process.platform !== 'linux') {
   console.log('CONFORMANCE: skipped (not Linux)')
-} else if (!probeLinuxSandbox(process.cwd())) {
+} else if (!canUseLinuxSandbox()) {
   console.log('CONFORMANCE: skipped (bubblewrap cannot create a namespace on this host)')
 } else {
   assert.equal(canUseLinuxSandbox(), true, 'the opt-in enables the backend once the probe passes')

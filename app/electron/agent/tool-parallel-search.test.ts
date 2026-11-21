@@ -188,6 +188,7 @@ try {
 } finally {
   restoreDns()
   globalThis.fetch = originalFetch
+  restoreDns()
   delete process.env.PARALLEL_API_KEY
   mock.timers.reset()
 }
