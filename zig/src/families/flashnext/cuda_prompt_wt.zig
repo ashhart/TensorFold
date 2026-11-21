@@ -30,6 +30,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const index_dim: usize = S.index_dim;
         pub const half: usize = S.half;
         pub const proj_n: usize = S.proj_n;
+        /// Attention indexer rows: widest BF16 tail a block-FP8 projection carries.
+        pub const tail_n: usize = (index_heads + 1) * index_dim;
         pub const out_k: usize = S.out_k;
         /// Chunks of 512 keys a row's attention reads at most: 2,048 selected keys plus a tail, or 2,051 dense keys.
         pub const nch: usize = S.nch;

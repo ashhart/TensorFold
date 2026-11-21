@@ -8,7 +8,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const gdn = @import("cuda_gdn.zig").NS(S);
         const ple = @import("cuda_ple.zig").NS(S);
         const wt = @import("cuda_prompt_wt.zig").NS(S);
-        const gather_lanes = @import("cuda_ple_gather_lanes.zig").NS(S);
         const tk = @import("cuda_tile_kernels.zig");
         const load = @import("cuda_prompt_load.zig").NS(S);
         const shared = @import("cuda_batch_side.zig").NS(S);
@@ -306,6 +305,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             shared_up: u64 = 0,
             shared_act: u64 = 0,
             shared_out: u64 = 0,
+            tail: u64 = 0,
             y: u64 = 0,
             branch: u64 = 0,
             /// A layer's MoE output in fp32 [cap + 1, dims] when something adds to it.
@@ -398,7 +398,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 n += att_rows * nch * q_heads * (head_dim + 2) * 4 + cap * out_k * 2 * 2 + cap * (out_k / 32) * 4;
                 n += fused_rows * (idw + 2) * 4 + lanes_bytes;
                 n += cap * (experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (experts_n + 1) * 4 + pairs * 4;
-                n += cap * z.shared * 6 + cap * dims * 4;
+                n += cap * z.shared * 6 + cap * dims * 4 + cap * wt.tail_n * 2;
                 n += pairs * moe_w * 2 + (pairs + z.slots) * dims * 4 + cap * dims * 2;
                 n += cap * dims * 2 + cap * (dims / 32) * 4 + cap * wide * 2 + cap * dims * 2 + 4 * cap * dims * 4;
                 n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
@@ -473,6 +473,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.shared_up = try s.add(gpa, d, cap * z.shared * 2);
                 s.shared_act = try s.add(gpa, d, cap * z.shared * 2);
                 s.shared_out = try s.add(gpa, d, cap * dims * 4);
+                s.tail = try s.add(gpa, d, cap * wt.tail_n * 2);
                 s.moe_act = try s.add(gpa, d, pairs * moe_w * 2);
                 s.y = try s.add(gpa, d, (pairs + z.slots) * dims * 4); // a spare row: the exchange's odd-row pad
                 s.branch = try s.add(gpa, d, cap * dims * 2);
@@ -573,23 +574,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             lanes: []const Lane = &.{},
 
             pub fn main(g: *Gather) void {
-                const t0 = std.Io.Clock.awake.now(g.io).toNanoseconds();
-                defer g.ns = std.Io.Clock.awake.now(g.io).toNanoseconds() - t0;
-                if (g.lanes.len == 0) {
-                    g.ngram.rows(g.history, g.ids, g.emb, g.xs) catch |err| {
-                        g.failed = err;
-                    };
-                    return;
-                }
-                if (gather_lanes.early(g)) return;
-                var row0: usize = 0;
-                for (g.lanes) |l| {
-                    g.ngram.rows(l.seq.history[0..], g.ids[row0..][0..l.rows], g.emb[row0 * dims ..][0 .. l.rows * dims], g.xs[row0 * (dims / 32) ..][0 .. l.rows * (dims / 32)]) catch |err| {
-                        g.failed = err;
-                        return;
-                    };
-                    row0 += l.rows;
-                }
+                @import("cuda_batch_gather.zig").NS(S).main(g);
             }
         };
 

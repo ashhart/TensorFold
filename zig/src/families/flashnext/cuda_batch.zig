@@ -131,7 +131,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); the slices.
                 pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
-                    return if (w.isSplitParts()) hc.laneParts(self, x, w, out, m, sk) else tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, m, sk, tiles.reducedOk(self.tri));
+                    return @import("cuda_batch_projection.zig").NS(S).lane(self, x, xs, w, out, part, m, sk);
                 }
                 pub fn sumSlices(self: *Self, part: u64, out: u64, bf16: bool, n: usize, sk: usize) !void {
                     return ops.sumSlices(self.k, self.stream, part, out, bf16, n, sk);
