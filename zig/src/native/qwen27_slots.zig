@@ -571,7 +571,7 @@ pub fn lone(b: *Metal, s: *lanes.Stream, hooks: @import("engine_api").LoneHooks)
             g.phase_stream = @intFromPtr(s);
             g.phase_turn = s.rounds;
         }
-        const result = if (b.serial_copy_match == 24 and @import("qwen27_window.zig").serialTail(b.tensor_units, b.window))
+        const result = if (g.draft.dflash() != null and b.serial_copy_match == 24 and @import("qwen27_window.zig").serialTail(b.tensor_units, b.window))
             try g.runRoundTail(room, @min(b.nodes, 15), s.eos, true, extend, extra)
         else
             try g.runRound(room, @min(b.nodes, 15), s.eos, true, extend, extra);
