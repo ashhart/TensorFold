@@ -118,7 +118,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer freeBlocky(a, &fake);
             try std.testing.expectEqual(@as(usize, 2), source.block8Parts(&fake, "m", &.{ ".q", ".k", ".idx" }));
             try std.testing.expectEqual(@as(usize, 0), source.block8Parts(&fake, "m", &.{ ".idx", ".q" }));
-            var head = try source.readBlock8(a, &fake, "m", &.{ ".q", ".k" });
+            var head = try source.readBlock8(a, &fake, "m", &.{ ".q", ".k" }, null);
             defer head.deinit(a);
             try std.testing.expectEqual(@as(usize, 384), head.n);
             try std.testing.expectEqual(block_k, head.k);
@@ -228,13 +228,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const a = std.testing.allocator;
             var fake = try blocky(a);
             defer freeBlocky(a, &fake);
+            var why: core.modelopt.Why = .{};
             for ([_]Bad{ .weight_dtype, .rows, .cols, .scale_shape }) |bad| {
                 fake.bad = bad;
-                try std.testing.expectError(error.UnexpectedTensor, source.readBlock8(a, &fake, "m", &.{ ".q", ".k" }));
+                try std.testing.expectError(error.UnexpectedTensor, source.readBlock8(a, &fake, "m", &.{ ".q", ".k" }, &why));
             }
             fake.bad = .scale_nan;
             fake.parts[0].inv[0] = std.math.nan(f32);
-            try std.testing.expectError(error.UnsupportedQuantization, source.readBlock8(a, &fake, "m", &.{ ".q", ".k" }));
+            try std.testing.expectError(error.UnsupportedQuantization, source.readBlock8(a, &fake, "m", &.{ ".q", ".k" }, &why));
             fake.bad = .none;
             fake.parts[0].inv[0] = 1.0;
             {
@@ -264,7 +265,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         fn blockTrial(a: std.mem.Allocator) !void {
             var fake = try blocky(a);
             defer freeBlocky(a, &fake);
-            var head = try source.readBlock8(a, &fake, "m", &.{ ".q", ".k" });
+            var head = try source.readBlock8(a, &fake, "m", &.{ ".q", ".k" }, null);
             defer head.deinit(a);
             const tail = try source.readTail(a, &fake, "m", &.{".idx"}, block_k, tail_rows);
             a.free(tail);
