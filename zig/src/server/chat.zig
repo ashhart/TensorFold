@@ -320,6 +320,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         if (revision.manifest.base_prefix_end > 0) try shared.append(a, revision.manifest.base_prefix_end);
         for (revision.manifest.files) |file| try shared.append(a, file.prompt_end);
     };
+    const prefix = srv.info.prompt_cache_prefix;
+    if (prefix > 0 and prefix < rendered.ids.len and rendered.images.len == 0) try shared.append(a, prefix);
     var sampling = try srv.resolveChoiceSampling(cx, f, input.temperature, rendered.ids, instruct, input.choice_seed);
     if (sampling) |*s| s.seed = @import("choices.zig").seedOf(s.seed, input.choice); // choice 0: the seed as is
     const draft_field = f.get("draft");

@@ -32,6 +32,8 @@ pub fn source(device: mtl.Device, a: std.mem.Allocator, f: mm.Format, which: Sou
         .plain => "#define TF_GLU_PLAIN 1\n",
         .clipped_silu => "#define TF_GLU_ROUND_SILU 1\n",
         .clipped => "",
+        // the frozen baseline predates the weighted epilogue, so it has no baseline to compare
+        .weighted => return error.NoWeightedBaseline,
     };
     const m3 = if (f.glm_m3_fast and !device.tensorUnits()) "#define TF_GLM_M3_FAST 1\n" else "";
     const map = if (f.mapped_experts) "#define TF_AM_MAPPED_EXPERTS 1\n" else "";

@@ -49,6 +49,8 @@ pub const Entry = struct {
     qwen_mtp: bool = false,
     /// Refuses `--recall` before checkpoint load (`qwen4_exp`).
     refuses_recall: bool = false,
+    /// Accepts raw text prompts (false: chat-rendered prompts only).
+    raw_text: bool = true,
 };
 
 const glm_flash_formats: []const []const u8 = &.{ "mlx-q4g64", tf.glm.tfq3.format };
@@ -62,6 +64,7 @@ const spark_formats: []const []const u8 = &.{
 };
 
 pub const entries = [_]Entry{
+    .{ .model_type = "deepseek_v41", .formats = &.{"mlx-q8g64"}, .raw_text = false },
     .{ .model_type = "kimi_k3", .formats = &.{"mxfp4"} },
     .{ .model_type = "kimi_k31", .formats = &.{"mxfp4"} },
     .{ .model_type = "qwen4", .formats = @import("qwen4").family.native_host.formats, .vision = true },
@@ -121,7 +124,7 @@ pub const entries = [_]Entry{
 pub const families: []const api.Family = blk: {
     var out: [entries.len]api.Family = undefined;
     for (entries, 0..) |entry, i| {
-        out[i] = .{ .model_type = entry.model_type, .formats = entry.formats };
+        out[i] = .{ .model_type = entry.model_type, .formats = entry.formats, .raw_text = entry.raw_text };
     }
     const done = out;
     break :blk &done;
