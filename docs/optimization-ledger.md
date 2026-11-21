@@ -110,7 +110,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | --- | --- | --- | --- | --- | --- |
 | 1. Prompt tail | yes | yes | yes | yes | yes |
 | 2. Paged KV | done [#1620] | done [#1653] | done [#1284] | yes | yes (own pool) |
-| 3. Prompt store | done [#1755] | done [#1756] | done [#2430] | yes | yes |
+| 3. Prompt store | done [#1755] | done [#1756] | done [#2430] | yes | yes ([Metal prefix experiment](receipts/deepseek-v41-1017-metal/README.md)) |
 | 4. iGPU states | done¹ | done¹ | done¹ | done¹ | yes |
 | 5. State walk | yes | yes | yes | yes | yes |
 | 6. KV ledger | done [#2127] | done [#2127] | done [#2127] | yes | yes |
