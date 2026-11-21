@@ -220,7 +220,6 @@ pub const Server = struct {
         if (srv.keepalive) |k| k.stop();
         srv.keepalive = null;
     }
-
     pub fn deinit(srv: *Server) void {
         srv.inflight.shutdown(); // drain any pending in-flight chat learning before engine/slide tear down
         srv.media_jobs.deinit();
