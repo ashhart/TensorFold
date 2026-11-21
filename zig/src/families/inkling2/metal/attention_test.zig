@@ -32,11 +32,11 @@ test "inkling2 metal Mini ring and window boundaries" {
     try t.expectEqual(@as(u32, 1088), p.ringFor(1024, 2));
     try t.expectEqual(@as(u32, 3072), p.Layer.sliding(1024, 2048).ring);
     const l = p.Layer.sliding(1024, 1);
-    try t.expectEqual(@as(u32, 5), p.slotsFor(l, 1048576));
-    try t.expectEqual(@as(?usize, 3), p.partialSlot(l, 3, 1023));
-    try t.expectEqual(@as(?usize, null), p.partialSlot(l, 4, 1023));
-    try t.expectEqual(@as(?usize, 4), p.partialSlot(l, 4, 1024));
-    try t.expectEqual(@as(?usize, 3), p.partialSlot(l, 7, 2047));
+    try t.expectEqual(@as(u32, 33), p.slotsFor(l, 1048576));
+    try t.expectEqual(@as(?usize, 31), p.partialSlot(l, 31, 1023));
+    try t.expectEqual(@as(?usize, null), p.partialSlot(l, 32, 1023));
+    try t.expectEqual(@as(?usize, 32), p.partialSlot(l, 32, 1024));
+    try t.expectEqual(@as(?usize, 31), p.partialSlot(l, 63, 2047));
     try t.expectEqual(@as(usize, 1023), @as(usize, 8191) % 1024);
     try t.expectEqual(@as(usize, 0), @as(usize, 8192) % 8192);
 }
@@ -51,19 +51,22 @@ test "inkling2 metal tau starts strictly above its 8192 floor" {
 test "inkling2 metal decode and prompt dispatch geometry" {
     const sl = p.Layer.sliding(1024, 8);
     const sr = p.Rows{ .rows = 8, .last_pos = 4095, .streams = 2 };
-    const sd = try p.attend(sr, sl, 5, 8 * 24 * 5);
+    const sd = try p.attend(sr, sl, 33, 8 * 24 * 33);
     try t.expectEqual(p.Path.decode_gqa, sd.path);
-    try t.expectEqual([3]u32{ 64, 5, 1 }, sd.grid);
+    try t.expectEqual([3]u32{ 64, 33, 1 }, sd.grid);
     try t.expectEqual([3]u32{ 192, 1, 1 }, sd.merge_grid);
     try t.expectEqual(@as(u32, 32), sd.threads);
-    const general = try p.attend(.{ .rows = 4, .heads = 16, .kv_heads = 8, .last_pos = 4095 }, sl, 5, 0);
+    const general = try p.attend(.{ .rows = 4, .heads = 16, .kv_heads = 8, .last_pos = 4095 }, sl, 33, 0);
     try t.expectEqual(p.Path.decode, general.path);
-    try t.expectEqual([3]u32{ 64, 5, 1 }, general.grid);
+    try t.expectEqual([3]u32{ 64, 33, 1 }, general.grid);
     // Single-row sliding/short decode keeps 24 scalar TGs to avoid under-occupying wide GPUs.
-    const lone_sl = try p.attend(.{ .rows = 1, .last_pos = 500 }, sl, 5, 0);
+    const lone_sl = try p.attend(.{ .rows = 1, .last_pos = 100 }, sl, 33, 0);
     try t.expectEqual(p.Path.decode, lone_sl.path);
-    try t.expectEqual([3]u32{ 24, 5, 1 }, lone_sl.grid);
+    try t.expectEqual([3]u32{ 24, 33, 1 }, lone_sl.grid);
     const gl = p.Layer.global(1048576);
+    try t.expectEqual(@as(u32, 16384), gl.chunk);
+    try t.expectEqual(@as(u32, 1024), p.Layer.global(65536).chunk);
+    try t.expectEqual(@as(u32, 4096), p.Layer.global(262144).chunk);
     const one = p.Rows{ .rows = 1, .last_pos = 1048575 };
     const gd = try p.attend(one, gl, 64, 24 * 64 * p.subs - 1);
     try t.expectEqual(p.Path.prompt, gd.path);
@@ -78,25 +81,25 @@ test "inkling2 metal decode and prompt dispatch geometry" {
     try t.expectEqual(p.Path.prompt, prompt.path);
     try t.expectEqual([3]u32{ 4, 8, 2 }, prompt.grid); // ceil(130 * 3 / 128)
     const sl256 = p.Layer.sliding(1024, 256);
-    const s1 = try p.attend(.{ .rows = 1, .last_pos = 1024 }, sl, 5, 0);
-    try t.expectEqual(p.Path.decode, s1.path);
-    const sp2 = try p.attend(.{ .rows = 2, .last_pos = 1024 }, sl, 5, 0);
+    const s1 = try p.attend(.{ .rows = 1, .last_pos = 1024 }, sl, 33, 0);
+    try t.expectEqual(p.Path.decode_gqa, s1.path);
+    const sp2 = try p.attend(.{ .rows = 2, .last_pos = 1024 }, sl, 33, 0);
     try t.expectEqual(p.Path.sliding_prompt, sp2.path);
-    try t.expectEqual([3]u32{ 1, 8, 5 }, sp2.grid);
+    try t.expectEqual([3]u32{ 1, 8, 33 }, sp2.grid);
     try t.expectEqual(@as(u32, 0), sp2.c0);
     try t.expectEqual(@as(u32, 256), sp2.threads);
-    const sp8 = try p.attend(.{ .rows = 8, .last_pos = 1024 }, sl, 5, 0);
+    const sp8 = try p.attend(.{ .rows = 8, .last_pos = 1024 }, sl, 33, 0);
     try t.expectEqual(p.Path.sliding_prompt, sp8.path);
-    try t.expectEqual([3]u32{ 4, 8, 5 }, sp8.grid);
+    try t.expectEqual([3]u32{ 4, 8, 33 }, sp8.grid);
     try t.expectEqual(@as(u32, 0), sp8.c0);
     try t.expectEqual(@as(u32, 256), sp8.threads);
-    const sp256 = try p.attend(.{ .rows = 256, .last_pos = 2255 }, sl256, 5, 0);
+    const sp256 = try p.attend(.{ .rows = 256, .last_pos = 2255 }, sl256, 33, 0);
     try t.expectEqual(p.Path.sliding_prompt, sp256.path);
-    try t.expectEqual([3]u32{ 128, 8, 6 }, sp256.grid);
-    try t.expectEqual(@as(u32, 3), sp256.c0);
-    const sp_short = try p.attend(.{ .rows = 64, .last_pos = 500 }, p.Layer.sliding(1024, 64), 5, 0);
+    try t.expectEqual([3]u32{ 128, 8, 41 }, sp256.grid);
+    try t.expectEqual(@as(u32, 30), sp256.c0);
+    const sp_short = try p.attend(.{ .rows = 64, .last_pos = 500 }, p.Layer.sliding(1024, 64), 33, 0);
     try t.expectEqual(p.Path.sliding_prompt, sp_short.path);
-    try t.expectEqual([3]u32{ 32, 8, 2 }, sp_short.grid);
+    try t.expectEqual([3]u32{ 32, 8, 16 }, sp_short.grid);
     try t.expectEqual(@as(u32, 0), sp_short.c0);
 }
 
@@ -107,15 +110,15 @@ test "inkling2 metal GQA 3:1 guard, activeChunks, and batched segment planning" 
 
     const sl = p.Layer.sliding(1024, 1);
     try t.expectEqual(@as(u32, 1), p.activeChunks(sl, 0));
-    try t.expectEqual(@as(u32, 1), p.activeChunks(sl, 255));
-    try t.expectEqual(@as(u32, 2), p.activeChunks(sl, 256));
-    try t.expectEqual(@as(u32, 4), p.activeChunks(sl, 1023));
-    try t.expectEqual(@as(u32, 5), p.activeChunks(sl, 1024));
-    try t.expectEqual(@as(u32, 5), p.activeChunks(sl, 99999));
+    try t.expectEqual(@as(u32, 8), p.activeChunks(sl, 255));
+    try t.expectEqual(@as(u32, 9), p.activeChunks(sl, 256));
+    try t.expectEqual(@as(u32, 32), p.activeChunks(sl, 1023));
+    try t.expectEqual(@as(u32, 33), p.activeChunks(sl, 1024));
+    try t.expectEqual(@as(u32, 33), p.activeChunks(sl, 99999));
 
     const gl = p.Layer.global(65536);
-    try t.expectEqual(@as(u32, 1), p.activeChunks(gl, 16383));
-    try t.expectEqual(@as(u32, 2), p.activeChunks(gl, 16384));
+    try t.expectEqual(@as(u32, 16), p.activeChunks(gl, 16383));
+    try t.expectEqual(@as(u32, 17), p.activeChunks(gl, 16384));
 
     const sl_segs = [_]p.BatchedSegSpec{
         .{ .rows = 1, .last_pos = 40, .layer = .{ .window = 1024, .ring = 1280, .chunk = 256, .tau = false }, .is_tree = false },
@@ -156,7 +159,7 @@ test "inkling2 metal GQA 3:1 guard, activeChunks, and batched segment planning" 
     try t.expect(p.planBatched(&gl_segs, 24, 8, 64, 0) == null);
     const gl_b = p.planBatched(&gl_segs, 24, 8, 64, 64 * 24 * 64 * p.subs).?;
     try t.expectEqual(@as(u32, 3), gl_b.total_rows);
-    try t.expectEqual(@as(u32, 2), gl_b.max_chunks);
+    try t.expectEqual(@as(u32, 18), gl_b.max_chunks);
     try t.expect(gl_b.tau);
-    try t.expectEqual([3]u32{ 24, 2, 1 }, gl_b.grid);
+    try t.expectEqual([3]u32{ 24, 18, 1 }, gl_b.grid);
 }
