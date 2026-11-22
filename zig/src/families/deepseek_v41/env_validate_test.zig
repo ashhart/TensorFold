@@ -40,13 +40,13 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
     try t.expect(std.mem.endsWith(u8, why.?, e.rule(name).forms));
 }
 
-test "DeepSeek strict env: the shared table holds all 108 settings: 54 switches, 24 integers, 19 reals and 11 structured" {
+test "DeepSeek strict env: the shared table holds all 109 settings: 55 switches, 24 integers, 19 reals and 11 structured" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .dsv41) {
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 54, 24, 19, 11 }, counts);
+    try t.expectEqual([4]usize{ 55, 24, 19, 11 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
