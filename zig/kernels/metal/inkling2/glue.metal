@@ -1,11 +1,9 @@
 #include <metal_stdlib>
 #pragma METAL fp contract(off)
 using namespace metal;
-
 // Inkling 2 Mini glue. Every reduction is FP32; bfloat stores round nearest-even.
 constant float INKLING_EPS = 1e-6f;
 constant float INKLING_AR_SCALE = 0x1.555556p-6f; // binary32(1 / 48)
-
 inline float ink_sigmoid(float x) {
   const float e = precise::exp(-fabs(x));
   return x < 0.0f ? precise::divide(e, 1.0f + e) : precise::divide(1.0f, 1.0f + e);
@@ -17,7 +15,6 @@ inline float ink_value(const device bfloat* blocks, const device float* partial,
                        uint source, uint sources, uint d) {
   return source + 1 == sources ? partial[d] : float(blocks[size_t(source) * 2304 + d]);
 }
-
 // Two BF16 pairs of w and x multiplied and added to sum in column order.
 inline float ink_pair(float sum, uint w, uint x) {
   sum += as_type<float>(w << 16u) * as_type<float>(x << 16u);
@@ -151,37 +148,58 @@ inline void ink_ar_finish_regs(
     out[d] = acc;
   }
 }
-[[max_total_threads_per_threadgroup(256)]]
-kernel void tf_inkling2_ar(
-    const device bfloat* blocks_base [[buffer(0)]], const device float* partial_base [[buffer(1)]],
-    const device float* queries [[buffer(2)]], device float* out_base [[buffer(3)]],
-    constant InkARArgs& a [[buffer(4)]], uint t [[thread_index_in_threadgroup]],
-    uint2 at [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint q = at.x, row = at.y;
-  if (q >= a.queries || row >= a.rows || a.sources == 0 || a.sources > 5) return;
-  // Row `row`'s blocks, partial sums and output start that row's stride past the first row's.
-  const device bfloat* blocks = blocks_base + size_t(row) * a.blocks_stride;
-  const device float* partial = partial_base + size_t(row) * a.partial_stride;
-  device float* out = out_base + size_t(row) * a.out_stride;
-  threadgroup float red[2 * 5 * 8], means[5], weights[5];
-  for (uint s = 0; s < a.sources; ++s) {
-    float ss = 0.0f;
-    for (uint d = t; d < 2304; d += 256) {
-      const float x = ink_value(blocks, partial, s, a.sources, d);
-      ss += x * x;
-    }
-    const float reduced = simd_sum(ss);
-    if (lane == 0) red[s * 8 + t / 32] = reduced;
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (t == 0) for (uint s = 0; s < a.sources; ++s) {
-    float ss = 0.0f;
-    for (uint j = 0; j < 8; ++j) ss += red[s * 8 + j];
-    means[s] = precise::rsqrt(precise::divide(ss, 2304.0f) + INKLING_EPS);
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  ink_ar_finish(blocks, partial, queries, out, a.sources, q, 2304, t, lane, red + 40, means, weights);
+// Four consecutive values of a source: a completed block's BF16, or the running partial's FP32 for the last source.
+inline float4 ink_values(const device bfloat* blocks, const device float* partial, uint source, uint sources, uint d) {
+  if (source + 1 == sources) return *(const device float4*)(partial + d);
+  return float4(*(const device bfloat4*)(blocks + size_t(source) * 2304 + d));
 }
+
+// Threadgroup (q, row): row's sources mixed by query q into out[q * rows + row], four values a thread.
+[[max_total_threads_per_threadgroup(576)]]
+kernel void tf_inkling2_ar(
+    const device bfloat* all_blocks [[buffer(0)]], const device float* all_partial [[buffer(1)]],
+    const device float* queries [[buffer(2)]], device float* all_out [[buffer(3)]],
+    constant InkARArgs& a [[buffer(4)]], uint t [[thread_index_in_threadgroup]],
+    uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]) {
+  const uint q = tg.x, row = tg.y, d = 4u * t;
+  if (q >= a.queries || row >= a.rows || a.sources == 0 || a.sources > 5) return;
+  const device bfloat* blocks = all_blocks + size_t(row) * a.blocks_stride;
+  const device float* partial = all_partial + size_t(row) * a.partial_stride;
+  device float* out = all_out + size_t(row) * a.out_stride + size_t(q) * 2304;
+  // Each of the 18 simdgroups folds the partial sums itself, so no thread waits on another's result.
+  threadgroup float red[5 * 18], dots[5 * 18];
+  float4 x[5];
+  for (uint s = 0; s < 5; ++s) {
+    x[s] = s < a.sources ? ink_values(blocks, partial, s, a.sources, d) : float4(0.0f);
+    const float4 sq = x[s] * x[s];
+    const float reduced = simd_sum((sq.x + sq.y) + (sq.z + sq.w));
+    if (lane == 0) red[s * 18 + sg] = reduced;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float4 query = *(const device float4*)(queries + size_t(q) * 2304 + d);
+  float means[5];
+  for (uint s = 0; s < 5; ++s) {
+    const float ss = simd_sum(lane < 18u ? red[s * 18 + lane] : 0.0f);
+    means[s] = precise::rsqrt(precise::divide(ss, 2304.0f) + INKLING_EPS);
+    const float4 z = query * (x[s] * means[s]);
+    const float reduced = simd_sum((z.x + z.y) + (z.z + z.w));
+    if (lane == 0) dots[s * 18 + sg] = reduced;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float ar_weights[5], peak = -INFINITY;
+  for (uint s = 0; s < 5; ++s) {
+    const float dot = simd_sum(lane < 18u ? dots[s * 18 + lane] : 0.0f);
+    ar_weights[s] = dot * INKLING_AR_SCALE;
+    if (s < a.sources) peak = max(peak, ar_weights[s]);
+  }
+  float den = 0.0f;
+  for (uint s = 0; s < a.sources; ++s) { ar_weights[s] = precise::exp(ar_weights[s] - peak); den += ar_weights[s]; }
+  float4 acc = float4(0.0f);
+  for (uint s = 0; s < a.sources; ++s) acc += precise::divide(ar_weights[s], den) * (x[s] * means[s]);
+  *(device float4*)(out + d) = acc;
+}
+
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tf_inkling2_block_inv_rms(
     const device bfloat* blocks [[buffer(0)]], device float* inv_rms [[buffer(1)]],
