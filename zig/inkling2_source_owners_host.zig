@@ -37,8 +37,8 @@ test "every assembled glue kernel uses one scalar or vector width for positional
 }
 test "every current generated Inkling and LFM2 library matches its reviewed source pins" {
     try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
-    try equal(ink.prompt_attention, 38459, "3057368237eda80ecaa153c6209821d297e6e957a252f0897cf7bf445611315e");
-    try equal(ink.prompt_attention_pre_m5, 38483, "e5293db5b5144d0b8490a499c60a51e481e64cbf085ee6150042ce54d21eebef");
+    try equal(ink.prompt_attention, 39890, "ce3b2cef772881b9462b1d92eb7cb4cf72d8d8083a3487f161c8e45de35ba6dc");
+    try equal(ink.prompt_attention_pre_m5, 39914, "c87dd97c9c163da7e8cd46f771498b1f3976fbe6d0b34d18a12505f4c9b70069");
     try equal(ink.glue, 42623, "0f4564349cd972c641812ab3d1fc71da085b88a045f28c794ecd35ff9718def7");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
     try equal(ink.experts_units, 75820, "62306b93de9cbfe1ce27ea205762986ae76ca12dbcdc6b18ad65c8e2b322ebc4");
