@@ -16,6 +16,8 @@ pub const Which = enum {
     prompt_m5_long,
     prompt_pre_m5,
     prompt_pre_m5_long,
+    prompt_sliding_m5,
+    prompt_sliding_pre_m5,
 };
 pub fn function(w: Which) []const u8 {
     return switch (w) {
@@ -24,14 +26,17 @@ pub fn function(w: Which) []const u8 {
         .decode_fast_sliding, .decode_fast_global => "tf_ink2_attn_decode_fast",
         .decode_fast_cached_global => "tf_ink2_attn_decode_fast_cached",
         .sliding_prompt => "tf_ink2_attn_sliding_prompt",
-        .prompt_m5, .prompt_m5_long, .prompt_pre_m5, .prompt_pre_m5_long => "tf_ink2_attn_prompt",
+        .prompt_m5, .prompt_m5_long, .prompt_pre_m5, .prompt_pre_m5_long, .prompt_sliding_m5, .prompt_sliding_pre_m5 => "tf_ink2_attn_prompt",
     };
 }
 pub fn isPrompt(w: Which) bool {
-    return w == .prompt_m5 or w == .prompt_m5_long or w == .prompt_pre_m5 or w == .prompt_pre_m5_long;
+    return w == .prompt_m5 or w == .prompt_m5_long or w == .prompt_pre_m5 or w == .prompt_pre_m5_long or isPromptSliding(w);
 }
 pub fn isPreM5(w: Which) bool {
-    return w == .prompt_pre_m5 or w == .prompt_pre_m5_long;
+    return w == .prompt_pre_m5 or w == .prompt_pre_m5_long or w == .prompt_sliding_pre_m5;
+}
+pub fn isPromptSliding(w: Which) bool {
+    return w == .prompt_sliding_m5 or w == .prompt_sliding_pre_m5;
 }
 pub fn isSliding(w: Which) bool {
     return w == .prep_sliding or w == .decode_sliding or w == .decode_fast_sliding or w == .sliding_prompt;
@@ -62,9 +67,13 @@ pub const Mutation = enum {
     prompt_late_bias,
     prompt_pre_rel_late,
     prompt_pre_late_bias,
+    prompt_wide_window,
+    prompt_pre_wide_window,
     pub fn name(m: Mutation) []const u8 {
         return switch (m) {
             .none => "",
+            .prompt_wide_window => "control: metal inkling2 prompt m5 sliding window half as long tf_ink2_attn_prompt",
+            .prompt_pre_wide_window => "control: metal inkling2 prompt pre-m5 sliding window half as long tf_ink2_attn_prompt",
             .prep_swap_kv => "control: metal inkling2 attention prep sliding with gated K/V inputs exchanged tf_ink2_prep",
             .prep_tau_off => "control: metal inkling2 attention global prep without tau tf_ink2_prep",
             .decode_rel_late => "control: metal inkling2 attention sliding relative projection one column late tf_ink2_attn_scalar",
@@ -89,6 +98,8 @@ pub const Mutation = enum {
     }
     pub fn which(m: Mutation) Which {
         return switch (m) {
+            .prompt_wide_window => .prompt_sliding_m5,
+            .prompt_pre_wide_window => .prompt_sliding_pre_m5,
             .none => unreachable,
             .prep_swap_kv => .prep_sliding,
             .prep_tau_off => .prep_global,
@@ -103,6 +114,10 @@ pub const Mutation = enum {
     const Edit = struct { from: []const u8, to: []const u8 };
     fn edit(m: Mutation) Edit {
         return switch (m) {
+            .prompt_wide_window, .prompt_pre_wide_window => .{
+                .from = "(a.window == 0u || kp + a.window > pos);",
+                .to = "(a.window == 0u || kp + a.window / 2u > pos);",
+            },
             .none => unreachable,
             .prep_swap_kv => .{
                 .from = "const device bfloat* src = (key ? k_raw : v_raw) + (size_t(row) * a.kv_heads + h) * D;",
