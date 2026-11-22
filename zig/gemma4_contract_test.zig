@@ -251,3 +251,14 @@ test "gemma4 oQ8e 8-bit g64 linear with q8_reg uses reg layout and emits fused T
     try std.testing.expect(std.mem.indexOf(u8, src, "#define TF_REG 1\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, src, "TF_REG_STRIDE = 128;") != null);
 }
+
+test "multi-row fused pipelines fit the threadgroup limit for every served geometry" {
+    _ = @import("tensorfold").gemma4.config;
+    for (family.entries) |v| {
+        if (v.kind == 0) continue;
+        const l = v.layoutFor(true);
+        try l.validate();
+        try std.testing.expect(l.threadgroupBytes() <= 32768);
+        try std.testing.expectEqual(if (v.kind == 3) @as(usize, 16) else 2, l.row_tile);
+    }
+}
