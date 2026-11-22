@@ -320,6 +320,7 @@ fn checkImages(m: *const Model, ids: []const u32, segments: usize, options: Opti
 pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, ids: []const u32, options: Options) !void {
     if (comptime @import("builtin").is_test and @hasDecl(mtl, "recordForward")) return mtl.recordForward(m, s, segments, ids, options, sample.encodeForwardDraw);
     const rows = ids.len;
+    if (options.all and rows > state.batch_rows) return error.Inkling2RowsExceeded;
     if (rows == 0 or rows > s.rows or segments.len == 0 or segments.len > state.max_segments or (!options.all and segments.len != 1)) return error.Inkling2RowsExceeded;
     const final = try sample.validatedFinalPlan(finalPlan(rows, options.all, options.taps != null), options.meta != null and (segments.len != 1 or rows != 1 or segments[0].parents != null), options.draw, options.draws, options.all, segments.len);
     var seg_meta: [state.max_segments]SegMeta = undefined;
