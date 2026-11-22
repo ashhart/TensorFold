@@ -30,7 +30,7 @@ pub fn feedChunk(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*la
     if (capture) _ = self.nextTapGeneration();
     const taps: ?st.Ref = if (capture) .{ .buf = s.taps.? } else null;
     const rows_of: []const fwd.ImageRows = if (pictures) |p| p.chunk(base, base + end) else &.{};
-    try fwd.run(self.model, s, cache, ids[0..end], .{ .taps = taps, .images = rows_of });
+    try fwd.run(self.model, s, cache, ids[0..end], .{ .taps = taps, .images = rows_of, .prompt = true });
     if (capture) {
         const rows = end;
         if (self.sink) |k| try k.take(k.ptr, stream.?, .{

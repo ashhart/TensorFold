@@ -101,5 +101,5 @@ test "Metal launch map: every expert tensor-unit launch is M5-only and resolves"
         try std.testing.expect(launches.supported(.{ .units = true }, launch));
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 5), count);
+    try std.testing.expectEqual(@as(usize, 6), count);
 }

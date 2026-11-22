@@ -34,6 +34,7 @@ const SegMeta = struct { is_tree: bool = false, max_depth: u32 = 0 };
 pub const ImageRows = struct { row: u32, rows: u32, buf: mtl.Buffer, off: usize = 0 };
 pub const Options = struct {
     all: bool = false,
+    prompt: bool = false,
     decode: bool = false,
     ids: ?Ref = null,
     meta: ?attention.RowMeta = null,
@@ -143,7 +144,11 @@ pub fn encodeDense(comptime Encoder: type, m: anytype, e: Encoder, weight: ck.Te
 }
 
 /// A visit's projection: `dense`, simdgroup matrices without tensor units, or register-tiled bf16 on tensor-unit GPUs.
-fn project(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
+fn project(m: *const Model, e: mtl.ComputeEncoder, prompt: bool, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) !void {
+    const k = weight.shape[weight.rank - 1];
+    if (prompt and m.experts.units != null and weight.dtype == .bf16 and (k == 2304 or k == 3072)) {
+        return experts.denseUnits(&m.experts, e, x(input), x(r(weight)), x(out), @intCast(rows), @intCast(weight.shape[weight.rank - 2]), @intCast(k));
+    }
     const n: u32 = @intCast(weight.shape[weight.rank - 2]);
     const call = dense_mma.Call{ .rows = @intCast(rows), .n = n, .k = @intCast(weight.shape[weight.rank - 1]), .ldy = n };
     if (m.dense_mma) |mma| {
@@ -217,7 +222,7 @@ fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scra
     }
 }
 
-fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool) !void {
+fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool, prompt: bool) !void {
     const lp = m.weight_plan.at(v.layer);
     const gated = v.hasMessages();
     if (taps) |to| {
@@ -237,16 +242,16 @@ fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const la
     e.barrier();
     const knorm = if (gated or lp.kind == .global) at(s.k_norm, 0) else at(s.q_norm, 0);
     const vnorm = if (gated or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
-    project(m, e, w.attn.wq, at(s.q_norm, 0), at(s.q_raw, 0), rows);
-    project(m, e, w.attn.wk, knorm, at(s.k_raw, 0), rows);
-    project(m, e, w.attn.wv, vnorm, at(s.v_raw, 0), rows);
-    project(m, e, w.attn.wr, at(s.q_norm, 0), at(s.rel_raw, 0), rows);
-    project(m, e, w.attn.sink, at(s.q_norm, 0), at(s.sink, 0), rows);
-    project(m, e, w.attn.gate, at(s.q_norm, 0), at(s.gate, 0), rows);
+    try project(m, e, prompt, w.attn.wq, at(s.q_norm, 0), at(s.q_raw, 0), rows);
+    try project(m, e, prompt, w.attn.wk, knorm, at(s.k_raw, 0), rows);
+    try project(m, e, prompt, w.attn.wv, vnorm, at(s.v_raw, 0), rows);
+    try project(m, e, prompt, w.attn.wr, at(s.q_norm, 0), at(s.rel_raw, 0), rows);
+    try project(m, e, prompt, w.attn.sink, at(s.q_norm, 0), at(s.sink, 0), rows);
+    try project(m, e, prompt, w.attn.gate, at(s.q_norm, 0), at(s.gate, 0), rows);
     e.barrier();
     try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode);
     e.barrier();
-    project(m, e, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
+    try project(m, e, prompt, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     e.barrier();
     postConv(m, e, s, segments, seg_meta, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0));
     const boundary: u32 = if (lp.boundary) lp.blocks_in + 1 else 0;
@@ -391,7 +396,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         const prev_fused = vi > 0 and canPreFuse(v);
         const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v);
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
-        try visit(m, e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode);
+        try visit(m, e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, options.prompt);
         if (parallel and options.flight == null and n_parts < cuts.len and vi + 1 == cuts[n_parts]) {
             e.end();
             cb.commit();
