@@ -7,6 +7,7 @@ pub const prompt_attention_pre_m5 = owner.prompt_attention_pre_m5;
 pub const glue = owner.glue;
 pub const experts = owner.experts;
 pub const experts_mma = owner.experts_mma;
+pub const experts_units = owner.experts_units;
 pub const dense_mma = owner.dense_mma;
 pub const dense_tiled = owner.dense_tiled;
 pub const loop = owner.loop;
