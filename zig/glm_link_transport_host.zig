@@ -16,6 +16,9 @@ const Recording = struct {
     var downloads: usize = 0;
     var uploads: usize = 0;
     var uploaded_offsets: [2]usize = undefined;
+    var stream_syncs: usize = 0;
+    var in_flight = false;
+    var upload_sources: [2]?*const anyopaque = @splat(null);
     var uploaded_lengths: [2]usize = undefined;
     var pinned: [4]?[]align(16) u8 = @splat(null);
     fn get(comptime T: type, params: Params, i: usize) T {
@@ -51,6 +54,7 @@ const Recording = struct {
         if (uploads >= uploaded_offsets.len) return 1;
         const at: usize = @intCast(dst - 4096);
         @memcpy(gpu[at..][0..n], @as([*]const u8, @ptrCast(src.?))[0..n]);
+        upload_sources[uploads] = src;
         uploaded_offsets[uploads] = at;
         uploaded_lengths[uploads] = n;
         uploads += 1;
@@ -81,10 +85,14 @@ const Recording = struct {
     fn eventRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
         return 0;
     }
+    fn query(_: abi.Event) callconv(.c) abi.Result {
+        return if (in_flight) abi.error_not_ready else 0;
+    }
     fn event(_: abi.Event) callconv(.c) abi.Result {
         return 0;
     }
     fn sync(_: abi.Stream) callconv(.c) abi.Result {
+        stream_syncs += 1;
         return 0;
     }
     fn device(dev: *abi.Device) callconv(.c) abi.Result {
@@ -97,7 +105,7 @@ const Recording = struct {
     }
 };
 
-test "GLM link transport: waited uploads and unwaited puts carry zero, 48 and 49 ids byte for byte" {
+fn makeDriver() cuda.Driver {
     var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
     d.api.cuLaunchKernel = Recording.launch;
     d.api.cuLaunchKernelEx = @import("glm").pdl.forwardEx(Recording.launch);
@@ -107,15 +115,36 @@ test "GLM link transport: waited uploads and unwaited puts carry zero, 48 and 49
     d.api.cuMemFreeHost = Recording.hostFree;
     d.api.cuEventCreate = Recording.eventCreate;
     d.api.cuEventRecord = Recording.eventRecord;
-    d.api.cuEventQuery = Recording.event;
+    d.api.cuEventQuery = Recording.query;
     d.api.cuEventSynchronize = Recording.event;
     d.api.cuEventDestroy_v2 = Recording.event;
     d.api.cuMemcpyDtoH_v2 = Recording.download;
     d.api.cuStreamSynchronize = Recording.sync;
     d.api.cuCtxGetDevice = Recording.device;
     d.api.cuDeviceGetAttribute = Recording.attribute;
+    return d;
+}
+
+fn makeLibrary() cuda.nccl.Library {
     var lib: cuda.nccl.Library = .{ .lib = undefined, .api = undefined };
     lib.api.ncclBroadcast = Recording.broadcast;
+    return lib;
+}
+
+fn clearCopies(d: *const cuda.Driver) void {
+    cuda.copy_source.synchronizeStream(d, null) catch {};
+    cuda.copy_source.dropSpares(d, cuda.copy_source.current());
+}
+
+fn socketPair() ![2]@import("sys").posix.socket_t {
+    var pair: [2]@import("sys").posix.socket_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) return error.SocketPair;
+    return pair;
+}
+
+test "GLM link transport: waited uploads and unwaited puts carry zero, 48 and 49 ids byte for byte" {
+    var d = makeDriver();
+    var lib = makeLibrary();
     var ids: [80]u32 = undefined;
     var got: [80]u32 = undefined;
     for (&ids, 0..) |*v, i| v.* = @intCast(1000 + 17 * i);
