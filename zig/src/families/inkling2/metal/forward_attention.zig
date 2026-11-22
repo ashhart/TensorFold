@@ -37,6 +37,7 @@ pub fn postConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segme
     e.barrier();
 }
 
+/// A segment wider than a window stages in the scratch, a narrower one in its cache (`runShared` keeps it alone).
 pub fn staged(s: *const state.Scratch, cache: *const state.Cache, rows: usize, slot: usize, cs: usize, rows_before: usize) Ref {
     return if (rows > state.window_rows) s.staged(slot, cs, rows_before) else cache.staged(slot, cs, rows_before);
 }
