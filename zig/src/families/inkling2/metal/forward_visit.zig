@@ -43,7 +43,7 @@ pub fn transition(m: *const Model, s: *state.Scratch, segments: []const Segment,
     if (trace != null and fused) conv.declareConvResources(e.*, s, segments);
 }
 
-fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta, decode: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
+fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta, decode: bool, prompt: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
     const original = switch (m.weight_plan.at(v.layer).precision) {
         .nvfp4, .mxfp8 => true,
         else => false,
@@ -126,14 +126,21 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
     const knorm = if (gated or lp.kind == .global) at(s.k_norm, 0) else at(s.q_norm, 0);
     const vnorm = if (gated or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
     const q_input = at(s.q_norm, 0);
-    if (!projection.encodeMissingVisitProjections(mtl.ComputeEncoder, m, e.*, .{
+    if (prompt and m.experts.units != null) {
+        try projectPrompt(m, e.*, true, w.attn.wq, q_input, at(s.q_raw, 0), rows);
+        try projectPrompt(m, e.*, true, w.attn.wk, knorm, at(s.k_raw, 0), rows);
+        try projectPrompt(m, e.*, true, w.attn.wv, vnorm, at(s.v_raw, 0), rows);
+        try projectPrompt(m, e.*, true, w.attn.wr, q_input, at(s.rel_raw, 0), rows);
+        try projectPrompt(m, e.*, true, w.attn.sink, q_input, at(s.sink, 0), rows);
+        try projectPrompt(m, e.*, true, w.attn.gate, q_input, at(s.gate, 0), rows);
+    } else if (!projection.encodeMissingVisitProjections(mtl.ComputeEncoder, m, e.*, .{
         .{ .weight = w.attn.wq, .input = q_input, .out = at(s.q_raw, 0) },  .{ .weight = w.attn.wk, .input = knorm, .out = at(s.k_raw, 0) },
         .{ .weight = w.attn.wv, .input = vnorm, .out = at(s.v_raw, 0) },    .{ .weight = w.attn.wr, .input = q_input, .out = at(s.rel_raw, 0) },
         .{ .weight = w.attn.sink, .input = q_input, .out = at(s.sink, 0) }, .{ .weight = w.attn.gate, .input = q_input, .out = at(s.gate, 0) },
     }, rows)) attention_dense.project(m, e.*, w, s, knorm, vnorm, rows, project);
     e.barrier();
     try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode, trace, scope, visit_index);
-    project(m, e.*, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
+    try projectPrompt(m, e.*, prompt, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     e.barrier();
     try transition(m, s, segments, fused, trace, scope, e, .conv, visit_index);
     postConv(m, e.*, s, segments, seg_meta, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0));

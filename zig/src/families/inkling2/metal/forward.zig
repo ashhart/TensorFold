@@ -49,6 +49,7 @@ pub const SegMeta = struct { is_tree: bool = false, max_depth: u32 = 0 };
 pub const ImageRows = struct { row: u32, rows: u32, buf: mtl.Buffer, off: usize = 0 };
 pub const Options = struct {
     all: bool = false,
+    prompt: bool = false,
     decode: bool = false,
     logits: bool = true,
     ids: ?Ref = null,
@@ -121,6 +122,14 @@ pub fn norm(m: *const Model, e: mtl.ComputeEncoder, input: Ref, weight: ck.Tenso
 
 pub fn project(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
     encodeProjection(mtl.ComputeEncoder, m, e, weight, input, out, rows);
+}
+
+pub fn projectPrompt(m: *const Model, e: mtl.ComputeEncoder, prompt: bool, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) !void {
+    const k = weight.shape[weight.rank - 1];
+    if (prompt and m.experts.units != null and weight.dtype == .bf16 and (k == 2304 or k == 3072)) {
+        return experts.denseUnits(&m.experts, e, x(input), x(r(weight)), x(out), @intCast(rows), @intCast(weight.shape[weight.rank - 2]), @intCast(k));
+    }
+    project(m, e, weight, input, out, rows);
 }
 
 pub fn canPreFuse(v: *const layer_plan.Visit) bool {
@@ -300,7 +309,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v);
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
         try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .attention, vi);
-        try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, trace, &scope, vi);
+        try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, options.prompt, trace, &scope, vi);
         if (trace == null and commit.pieceBoundary(vi, visits.len, m.commit_visits)) {
             try commit.submit(mtl, &committed, &cb, &e, m.queue, true);
             for (segments) |seg| if (seg.cache.pending != null) {
