@@ -45,6 +45,7 @@ pub const Scratch = struct {
 
 /// The kernels the block runs: the captured Triton set, the grouped NVFP4 experts, the plan, and glm_ops.
 pub const Kernels = struct {
+    shared_once: bool = false,
     set: glue.Set,
     experts: *const experts.Kernels,
     exl3: *const exl3.Kernels,
@@ -77,6 +78,18 @@ pub fn prepare(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_
 
 /// The block up to its fill: the router, the top-k pick, the plan and the routed experts into the slot rows.
 pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_stride: usize, rows: usize, prompt: bool) !void {
+    try routedBody(k, stream, l, s, x, x_stride, rows, prompt);
+    try prepareShared(k, stream, l, s, x, x_stride, rows, prompt);
+}
+
+/// Only the BF16 prompt tile with one K slice; other formats retain their existing shared path.
+pub fn sharedOnce(k: Kernels, l: Layer, prompt: bool) bool {
+    if (!k.shared_once or !prompt or !k.set.prompt or l.exl3 != null or l.tfq3 != null or l.routed.format != .nvfp4) return false;
+    if (l.shared_gu != .bf16 or l.shared_down != .bf16) return false;
+    const tiled = k.set.mm orelse return false;
+    return !tiled.prompt_fixed_k;
+}
+fn routedBody(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_stride: usize, rows: usize, prompt: bool) !void {
     const d = l.routed.dims;
     const slots = l.top_k + 1;
     const shared_id: i32 = @intCast(l.count);
@@ -120,7 +133,7 @@ pub fn shared(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_s
     const n = hi - lo;
     const bf16_slots = prompt and l.exl3 == null and l.tfq3 == null and l.tfq5 == null;
     const eb: usize = if (bf16_slots) 2 else 4;
-    try project(k, stream, l, s, x, x_stride, lo, hi);
+    if (!sharedOnce(k, l, prompt)) try project(k, stream, l, s, x, x_stride, lo, hi);
     if (direct(k, l, hi, prompt)) {
         if (lo != 0) return error.BadWindow;
         return;
@@ -174,4 +187,11 @@ pub fn separate(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, rows: usi
 test {
     _ = @import("cuda_shared_schedule.zig");
     _ = @import("cuda_shared_side.zig");
+}
+
+pub fn prepareShared(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_stride: usize, rows: usize, prompt: bool) !void {
+    if (!sharedOnce(k, l, prompt)) return;
+    const stamp = prof_mod.span(k.prof, stream, .shared_expert);
+    defer stamp.end();
+    try project(k, stream, l, s, x, x_stride, 0, rows);
 }

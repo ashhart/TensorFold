@@ -12,6 +12,7 @@ pub const Settings = struct {
     gather_post: bool = true, // TF_GLM_GATHER_POST: TP2 decode folds and posts in the RoCE tail unless 0
     kv8: bool = false, // --kv-cache fp8, supplied by the native options rather than an environment override
     pages: bool = false, // TF_KV_PAGES as `open` resolves it (with the world and --kv-cache): every sequence on pages
+    prefill_shared_once: bool = false, // TF_GLM_PREFILL_SHARED_ONCE: exact prompt shared/dense work at TP=2
     prompt_fixed_k: bool = false, // TF_GLM_PROMPT_K: one (default) or shape (experimental fixed K slices)
     tiled: bool = true, // TF_GLM_MM: 1 (the bf16 linears on glm_mm, tiled at load) or 0
     split: bool = true, // TF_GLM_PREFILL_REDUCE: split (each rank glues its own rows), ring or gather
@@ -56,6 +57,12 @@ pub const Settings = struct {
         var s: Settings = .{};
         s.shared_expert = try @import("cuda_decode_settings.zig").sharedExpert(get, problem);
         s.gather_post = try @import("cuda_decode_settings.zig").gatherPost(get, problem);
+        if (get("TF_GLM_PREFILL_SHARED_ONCE")) |v| {
+            if (std.mem.eql(u8, v, "1")) s.prefill_shared_once = true else if (!std.mem.eql(u8, v, "0")) {
+                problem.* = "TF_GLM_PREFILL_SHARED_ONCE: 0 or 1";
+                return error.BadSetting;
+            }
+        }
         if (get("TF_GLM_PROMPT_K")) |v| {
             if (std.mem.eql(u8, v, "shape")) s.prompt_fixed_k = true else if (!std.mem.eql(u8, v, "one")) {
                 problem.* = "TF_GLM_PROMPT_K: one or shape";
@@ -246,6 +253,7 @@ pub const Fingerprint = extern struct {
     rank: u32,
     kv8: u32 = 0,
     pages: u32 = 0, // TF_KV_PAGES: the engine's own sequence is made on pages at init, so every rank pages alike
+    prefill_shared_once: u32 = 0,
     prompt_fixed_k: u32,
     tiled: u32,
     split: u32, // TF_GLM_PREFILL_REDUCE: 0 gather, 1 split, 2 ring
@@ -287,6 +295,7 @@ pub const Fingerprint = extern struct {
         keep_seqs,
         kv8,
         pages,
+        prefill_shared_once,
         prompt_fixed_k,
         tiled,
         split,
@@ -336,6 +345,7 @@ pub const Fingerprint = extern struct {
             .pages = @intFromBool(s.pages),
             .world = @intCast(world),
             .rank = @intCast(rank),
+            .prefill_shared_once = @intFromBool(s.prefill_shared_once),
             .prompt_fixed_k = @intFromBool(s.prompt_fixed_k),
             .tiled = @intFromBool(s.tiled),
             .split = if (!s.split) 0 else if (s.ring) 2 else 1,
@@ -379,6 +389,7 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
         const fields = .{
             "kv8",
             "pages",
+            "prefill_shared_once",
             "prompt_fixed_k",
             "world",
             "tiled",
@@ -510,6 +521,7 @@ fn explain(f: Fingerprint.Field) []const u8 {
         .keep_seqs => "TF_GLM_KEEP_SEQS",
         .kv8 => "--kv-cache fp8",
         .pages => "TF_KV_PAGES (unset or auto pages from two ranks)",
+        .prefill_shared_once => "TF_GLM_PREFILL_SHARED_ONCE",
         .prompt_fixed_k => "TF_GLM_PROMPT_K",
         .tiled => "TF_GLM_MM",
         .split => "TF_GLM_PREFILL_REDUCE",
