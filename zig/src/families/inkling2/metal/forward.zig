@@ -6,6 +6,7 @@ const layer_plan = @import("../plan.zig");
 const ap = @import("attention_plan.zig");
 const attention = @import("attention.zig");
 const glue = @import("glue.zig");
+const experts = @import("experts.zig");
 const metal_reset = @import("reset.zig");
 const forward_experts = @import("forward_experts.zig");
 const forward_attention = @import("forward_attention.zig");
@@ -403,7 +404,11 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     }
     if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
     const logits = if (options.all) at(s.logits_all, 0) else at(segments[0].cache.logits, 0);
-    glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
+    if (m.experts.units != null) {
+        try experts.logitsUnits(&m.experts, e, x(at(s.mlp_normed, final.logits_row * state.hidden * 2)), x(r(m.weights.unembed)), x(logits), @intCast(final.logits_rows), m.config.text.unpadded_vocab);
+    } else {
+        glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
+    }
     e.barrier();
     sample.encodeForwardDraw(m, e, s, logits, options.draw, options.draws, m.config.text.unpadded_vocab);
     commitFullHistories(m, e, s, segments, seg_meta[0..segments.len]);
@@ -428,3 +433,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
 }
 
 const cuts = [_]usize{ 2, 12, 24, 36 };
+
+fn x(ref: Ref) experts.Ref {
+    return .{ .buf = ref.buf, .off = ref.off };
+}
