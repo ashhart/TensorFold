@@ -32,6 +32,7 @@ pub fn explain(f: Fingerprint.Field) []const u8 {
         .max_videos => "the video count limit",
         .max_frames => "the frame limit",
         .roce_multi => "TF_GLM_ROCE_MULTI",
+        .roce_fuse => "TF_GLM_ROCE_FUSE",
         .roce_wide => "TF_ROCE=1 at three ranks or more (the RoCE gather and the drafter split)",
         .draft_split => "TF_GLM_DRAFT_SPLIT=1 at three ranks or more (the drafter split)",
         .index_share => "TF_GLM_INDEX_SHARE",

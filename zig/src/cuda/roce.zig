@@ -85,6 +85,8 @@ const Hca = struct {
     outstanding: u32 = 0, // signalled writes posted on this HCA's queue pairs and not yet drained
 };
 
+pub const Post = @import("roce_fuse_launch.zig").Post;
+
 pub const Gather = struct {
     gpa: std.mem.Allocator,
     d: *const Driver,
@@ -102,6 +104,8 @@ pub const Gather = struct {
     f: Function,
     post_fn: ?Function = null,
     sum_f32_fn: ?Function = null,
+    f_hc: ?Function = null,
+    f_residual: ?Function = null,
     max_bytes: usize,
     peer_addr: [max_peers]u64 = @splat(0), // by peerIndex
     peer_rkey: [max_peers][verbs.max_hcas]u32 = @splat(@splat(0)), // by peerIndex, then stripe
@@ -506,6 +510,10 @@ pub const Gather = struct {
         if (g.sum_f32_fn == null or !g.fits(bytes) or values % 16 != 0) return false;
         try @import("roce_launch.zig").sumF32(g, stream, values, bytes);
         return true;
+    }
+
+    pub fn gatherFused(g: *Gather, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, bytes: usize, d: usize, post: Post) !void {
+        return @import("roce_fuse_launch.zig").run(g, stream, send, recv, bytes, d, post);
     }
 
     /// An error if a wait timed out on the GPU or the proxy failed (the host checks after a synchronize).
