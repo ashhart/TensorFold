@@ -16,6 +16,7 @@ pub const tree = owner.tree;
 pub const small_ops = owner.small_ops;
 pub const inkling2_dspark = owner.inkling2_dspark;
 pub const inkling2_dspark_pre_m5 = owner.inkling2_dspark_pre_m5;
+pub const inkling2_dspark_units = owner.inkling2_dspark_units;
 pub const vision = owner.vision;
 pub const inkling2_dflash2 = owner.inkling2_dflash2;
 pub const sample = owner.sample;

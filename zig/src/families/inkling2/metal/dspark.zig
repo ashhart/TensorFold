@@ -8,18 +8,17 @@ const Model = @import("model.zig").Model;
 const fwd = @import("forward.zig");
 const glue = @import("glue.zig");
 const k = @import("dspark_kernels.zig");
+const attention_units = @import("dspark_units.zig");
 const dspark_sample = @import("dspark_sample.zig");
 const weight_loader = @import("dspark_weights.zig");
 const state = @import("dspark_state.zig");
 const st = @import("state.zig");
 const lane_snap = @import("dspark_snap.zig");
-
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
 const Ref = k.Ref;
 const tap_list = [_]u32{ 5, 23, 41, 48 };
 const draft_prior = [_]f64{ 0.55, 0.45, 0.35 };
-
 fn at(buf: mtl.Buffer, off: usize) Ref {
     return .{ .buf = buf, .off = off };
 }
@@ -37,7 +36,6 @@ fn sampledOf(s: ?lanes.Sampling) ?lanes.Sampling {
     const t = s orelse return null;
     return if (t.temperature > 0) t else null;
 }
-
 pub const Drafter = struct {
     gpa: std.mem.Allocator,
     target: *const Model,
@@ -45,6 +43,7 @@ pub const Drafter = struct {
     pipelines: k.Pipelines,
     sampler: dspark_sample.Sampler,
     scratch: state.Scratch,
+    units: attention_units.State = .{},
     capacity: usize = 1,
     step_ms: f64 = 0,
     hold_costs: [8]lanes.depth.HoldCost = undefined,
@@ -54,7 +53,6 @@ pub const Drafter = struct {
     absorb_cbs: [3]?mtl.CommandBuffer = @splat(null),
     absorb_ring: usize = 0,
     last_absorb: ?usize = null,
-
     pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, target: *const Model, drafter_dir: []const u8) !*Drafter {
         _ = io;
         const pool = mtl.objc.Pool.push();
@@ -82,9 +80,9 @@ pub const Drafter = struct {
             f.* = try mtl.counters.Fence.init(device);
             made += 1;
         }
+        d.units = try attention_units.State.init(device);
         return d;
     }
-
     pub fn deinit(d: *Drafter) void {
         d.settle() catch {};
         for (&d.absorb_cbs) |*slot| if (slot.*) |cb| {
@@ -95,6 +93,7 @@ pub const Drafter = struct {
         var it = d.contexts.valueIterator();
         while (it.next()) |lane| lane.deinit();
         d.contexts.deinit(d.gpa);
+        d.units.deinit();
         d.scratch.deinit();
         d.sampler.deinit();
         d.pipelines.deinit();
@@ -121,6 +120,7 @@ pub const Drafter = struct {
         if (capacity == 0 or capacity > 1048576) return error.DSparkLaneGeometry;
         if (d.contexts.count() != 0) return error.DSparkContextActive;
         try d.settle();
+        try d.units.setContext(d.target.device, capacity);
         d.capacity = capacity;
     }
 
@@ -369,7 +369,7 @@ pub const Drafter = struct {
             fwd.dense(d.target, e, layer.k, at(s.x, 0), at(s.k_raw, 0), rows);
             fwd.dense(d.target, e, layer.v, at(s.x, 0), at(s.v_raw, 0), rows);
             k.blockQkv(&d.pipelines, e, at(s.q_raw, 0), at(s.k_raw, 0), at(s.v_raw, 0), r(layer.q_norm), r(layer.k_norm), at(s.q, 0), at(s.kb, 0), at(s.vb, 0), anchors);
-            k.attend(&d.pipelines, e, at(s.q, 0), at(s.kb, 0), at(s.vb, 0), at(s.attn, 0), ctx_k[0..n], ctx_v[0..n], committed[0..n], ring[0..n], from[0..n], li != 1);
+            d.units.attend(&d.pipelines, e, at(s.q, 0), at(s.kb, 0), at(s.vb, 0), at(s.attn, 0), ctx_k[0..n], ctx_v[0..n], committed[0..n], ring[0..n], from[0..n], li != 1);
             fwd.dense(d.target, e, layer.o, at(s.attn, 0), at(s.y, 0), rows);
             k.residualNorm(&d.pipelines, e, at(s.y, 0), at(s.resid, 0), r(layer.post_norm), at(s.next_resid, 0), at(s.x, 0), @intCast(rows), false);
             fwd.dense(d.target, e, layer.gate, at(s.x, 0), at(s.gate, 0), rows);
@@ -560,7 +560,7 @@ fn nowNs() i128 {
 test "Mini taps and block depth match checkpoint section eight" {
     try std.testing.expectEqualSlices(u32, &.{ 5, 23, 41, 48 }, &tap_list);
     try std.testing.expectEqual(@as(u32, 48), tap_list[3]);
-    try std.testing.expectEqual(@as(u64, 0), Drafter.scoreBytes(1024));
+    try std.testing.expectEqual(attention_units.scoreBytes(1024), Drafter.scoreBytes(1024));
 }
 
 test "DSpark exposes batched priced chances, sampled fallback, and copy_first" {
