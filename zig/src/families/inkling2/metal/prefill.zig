@@ -122,7 +122,10 @@ pub fn step(self: anytype, stream: *lanes.Stream, max_rows: u32) !bool {
     const cache = self.caches.get(stream) orelse try opening(self, stream);
     errdefer drop(self, stream);
     const ids = stream.prompt();
-    _ = try feedChunk(self, cache, ids[cache.len..], stream, null, max_rows);
+    // Beside other streams a chunk is at most 256 rows, so their rounds wait no longer than a short chunk.
+    const busy: u32 = if (self.caches.count() > 1) 256 else 0;
+    const cap = if (max_rows > 0 and busy > 0) @min(max_rows, busy) else @max(max_rows, busy);
+    _ = try feedChunk(self, cache, ids[cache.len..], stream, null, cap);
     return cache.len == ids.len;
 }
 
