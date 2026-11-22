@@ -41,7 +41,7 @@ test "every current generated Inkling and LFM2 library matches its reviewed sour
     try equal(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
     try equal(ink.glue, 42623, "0f4564349cd972c641812ab3d1fc71da085b88a045f28c794ecd35ff9718def7");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
-    try equal(ink.experts_units, 66893, "e466966660523483b78f89031fbe93dacf12aaf78ea64871ceb95a2cefe8e13a");
+    try equal(ink.experts_units, 66778, "31f7f43d6d8662465ddfedbbb0678a0b6260a277d92208ed6a16f5d26148ae6d");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
     try equal(ink.dense_mma, 5389, "6d0b015dd66035efbd110ae4d8dd690ca677ed9c500a83837aee7269161b334a");
     try equal(ink.dense_tiled, 4324, "cdddebd86d265d9a79fd93b80894266750ca267e7ffeb76c481e6e73ab03c3ee");
