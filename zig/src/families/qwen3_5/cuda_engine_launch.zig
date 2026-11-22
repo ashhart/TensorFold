@@ -65,5 +65,5 @@ pub fn argmax(e: *Engine, first: usize, n: usize, toks: u64) !void {
 }
 pub fn norm(e: *Engine, residual: bool, w: u64, rows: usize) !void {
     if (@import("cuda_launch_trace.zig").active) |t| return t.note(.norm);
-    try e.runPdl(if (e.g.bf16) e.fns.norm_shift else e.fns.norm, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ e.h, if (residual) e.r else @as(u64, 0), w, e.x, e.g.eps, @as(c_int, @intCast(e.g.hidden)), e.tables.ptr + params_at, e.xs });
+    try e.runPdl(if (e.g.bf16) e.fns.norm_shift else e.fns.norm, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ e.h, if (residual) e.r else @as(u64, 0), w, e.x, e.g.eps, @as(c_int, @intCast(e.g.hidden)), e.tables.ptr + params_at, @import("cuda_lever7.zig").groupSums(e, false, rows) });
 }
