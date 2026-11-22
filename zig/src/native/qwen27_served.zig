@@ -262,14 +262,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     };
     errdefer model.deinit();
     if (o.glp) |g| try steer_served.apply(gpa, model, dir, g, a, why);
-    if (@import("qwen27_mtp_flags.zig").releaseDeviceRefusal(o.mtp_drafts, model.device.tensorUnits(), try q.decode_round.pagesOn(), model.weights.exlr8)) |r| {
-        why.* = r.why;
-        return r.err;
-    }
-    if ((o.mtp_drafts orelse 0) > 0) model.loadMtp(io, dir) catch |err| {
-        if (err == error.MissingMtpFile) why.* = try std.fmt.allocPrint(a, "--mtp-drafts: Qwen3.8-27B's MTP head is read from {s} beside the checkpoint, and {s} has none", .{ q.gpu_weights.mtp_file, dir });
-        return err;
-    };
+    try @import("qwen27_mtp_flags.zig").openHead(model, io, dir, o.mtp_drafts, try q.decode_round.pagesOn(), q.gpu_weights.mtp_file, a, why);
     var with = o; // the tower before the slots: their room and the cache's budget count it as taken
     with.mtp_dir = dir;
     with.dir = dir;
