@@ -159,7 +159,7 @@ fn partialsImpl(k: *const Kernels, e: anytype, r: planning.Rows, l: planning.Lay
             const prompt_segs = meta.prompt_segs orelse meta.segs;
             e.setPipeline(k.prompt);
             bind(e, &.{ q, kv.k, kv.v, rel, proj, prompt_segs, part_o, part_ml }, 0);
-            e.setValue(planning.PromptArgs{ .heads = r.heads, .kv_heads = r.kv_heads, .ring = l.ring, .chunk = l.chunk, .c0 = 0, .chunks = launch.partials_rh, .scale = scale }, 8);
+            e.setValue(planning.PromptArgs{ .heads = r.heads, .kv_heads = r.kv_heads, .ring = l.ring, .chunk = l.chunk, .c0 = launch.c0, .chunks = launch.partials_rh, .scale = scale, .window = l.window }, 8);
         },
     }
     e.dispatchGroups(mtl.Size.of(launch.grid[0], launch.grid[1], launch.grid[2]), mtl.Size.of(launch.threads, 1, 1));
