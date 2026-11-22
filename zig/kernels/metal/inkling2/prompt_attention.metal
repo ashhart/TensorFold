@@ -16,6 +16,17 @@ inline uint ink_prompt_first(constant InkPromptArgs& a, uint pos) {
   return a.window ? (pos + 1 > a.window ? pos + 1 - a.window : 0u) / a.chunk : a.c0;
 }
 
+#ifndef TF_SIMD_FRAGS
+// The 16x16 block at key row r, column c of a tile in the cache, two loads a lane; a key from `keys` on reads as zero.
+inline void ink_tile_get(thread tfp::frag<bfloat>& f, const device bfloat* tile, int r, int c, short2 home, int keys) {
+  const device bfloat* q = tile + (r + home.y) * int(D) + (c + home.x);
+  const bfloat none = bfloat(0);
+  const bfloat4 zero = bfloat4(none, none, none, none);
+  f = tfp::frag<bfloat>(r + home.y < keys ? bfloat4(*(const device bfloat4*)q) : zero,
+                        r + home.y + 8 < keys ? bfloat4(*(const device bfloat4*)(q + 8 * int(D))) : zero);
+}
+#endif
+
 inline void ink_fold(thread float& mm, thread float& ll, float m, float l, thread float& a, thread float& b) {
   const float mn = max(mm, m);
   a = precise::exp2(mm - mn);
@@ -88,7 +99,7 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 #else
-    // Tiles start at multiples of 64 and rings are multiples of 64 rows (attention_plan.attend), so none wraps.
+    // A tile is 64 keys from a multiple of 64 and a ring is a multiple of 64 rows, so a tile never wraps its ring.
     const device bfloat* tile_k = kc + hb + size_t(kt % a.ring) * D;
     const device bfloat* tile_v = vc + hb + size_t(kt % a.ring) * D;
     const int keys = int(tile_end - kt);
@@ -103,12 +114,12 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
         tfp::frag<bfloat> qa, kb0, kb1, kb2, kb3;
 #ifdef TF_SIMD_FRAGS
         tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+#ifdef TF_SIMD_FRAGS
         tfp::frag_get_t(kb0, ks, D, 0, 16 * d, home);
         tfp::frag_get_t(kb1, ks, D, 16, 16 * d, home);
         tfp::frag_get_t(kb2, ks, D, 32, 16 * d, home);
         tfp::frag_get_t(kb3, ks, D, 48, 16 * d, home);
 #else
-        ink_rows_get(qa, qb0, qb1, 16 * d + home.x, row_a < total, row_b < total);
         ink_tile_get(kb0, tile_k, 0, 16 * d, home, keys);
         ink_tile_get(kb1, tile_k, 16, 16 * d, home, keys);
         ink_tile_get(kb2, tile_k, 32, 16 * d, home, keys);
