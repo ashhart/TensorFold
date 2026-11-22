@@ -292,6 +292,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     cx.template_fields = f;
     try srv.admitToolChoice(cx, f, input.tools.len > 0); // before the prompt renders: nothing to undo
     const rendered = try prompt_mod.prepare(srv, cx, input, thinking, effort);
+    try @import("prompt_budget.zig").ids(cx, rendered.ids.len);
     if (gone.check()) return error.Cancelled;
     if (rendered.ids.len == 0) return cx.refuse("rendered prompt is empty");
     const window: i64 = srv.info.context_window;
