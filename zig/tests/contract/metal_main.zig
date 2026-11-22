@@ -551,6 +551,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer exlr8_v4.destroy();
     var mc_suite = try @import("metal_mistral_contrastive.zig").Suite.create(a, device, queue, tensor, &kernels, o.only);
     defer mc_suite.destroy();
+    const qwen3_asr = try @import("metal_qwen3_asr.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer qwen3_asr.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
