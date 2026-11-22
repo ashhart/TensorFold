@@ -226,7 +226,7 @@ Windows uses the same proxy routes and timeout settings through native asynchron
 
 ## Flash Next
 
-Flash Next checks these 57 settings when its engine loads, before any device or checkpoint work: a malformed value
+Flash Next checks these 59 settings when its engine loads, before any device or checkpoint work: a malformed value
 stops the start with the variable, the supplied text and the accepted forms.
 
 | Variable | Accepted explicit value |
@@ -246,6 +246,8 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_SAMPLED_HEADS` | Exactly `0` or `1`; default on |
 | `TF_FLASHNEXT_SHARED_SIDE` | Exactly `0` or `1`; default on |
 | `TF_FLASHNEXT_HC_FUSE` | Exactly `0` or `1`; default on |
+| `TF_FLASHNEXT_HC_DECODE_FUSE` | Exactly `0` or `1`; default off. CUDA: existing fused HC writeback and normalize at 1–63 rows, retaining the master HC fuse and ownership gates |
+| `TF_FLASHNEXT_SHARED_DOWN8` | Exactly `0` or `1`; default off. CUDA: unsplit MXFP8 shared-expert down writes its slot directly at 1–16 rows |
 | `TF_FLASHNEXT_READOUT_FUSED` | Exactly `0` or `1`; default on. `0` restores the five-launch read-out; Metal, HIP and an MLX affine read-out refuse an explicit `1` |
 | `TF_FLASHNEXT_KEEP_LATE` | Exactly `0` or `1`; unset or blank leaves the choice to the loader |
 | `TF_FLASHNEXT_DECODE_GRAPH` | Exactly `0` or `1`; default off |
