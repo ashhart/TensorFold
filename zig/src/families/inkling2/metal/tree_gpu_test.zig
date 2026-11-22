@@ -71,7 +71,7 @@ test "Cache beginTree and commitPath compact sliding-wrap KV and all 4 conv hist
     for (0..st.visit_slots) |slot| for (0..st.conv_states) |cs| {
         const w = st.convWidth(cs);
         const h_off = st.convByteOffset(slot, cs, 0, 3) / 2;
-        const t_off = st.convByteOffset(slot, cs, 0, 3 + st.max_rows) / 2;
+        const t_off = st.convByteOffset(slot, cs, 0, st.stage_rows) / 2;
         @memcpy(taps_u16[t_off..][0 .. 3 * w], conv_u16[h_off..][0 .. 3 * w]);
     };
     try blitCopy(queue, taps_stage, 0, cache.taps, 0, st.taps_bytes);
@@ -103,7 +103,7 @@ test "Cache beginTree and commitPath compact sliding-wrap KV and all 4 conv hist
             const w = st.convWidth(cs);
             for (0..3) |out_r| {
                 const dst_off = st.convByteOffset(slot, cs, out_r, 3) / 2;
-                const src_off = st.convByteOffset(slot, cs, want_src[out_r], 3 + st.max_rows) / 2;
+                const src_off = st.convByteOffset(slot, cs, want_src[out_r], st.stage_rows) / 2;
                 try std.testing.expectEqualSlices(u16, taps_u16[src_off..][0..w], got_conv[dst_off..][0..w]);
             }
         }
@@ -117,7 +117,7 @@ test "Cache beginTree and commitPath compact sliding-wrap KV and all 4 conv hist
         const want_src = tp.convHistorySrc(&path);
         for (0..3) |out_r| {
             const dst_off = st.convByteOffset(slot, cs, out_r, 3) / 2;
-            const src_off = st.convByteOffset(slot, cs, want_src[out_r], 3 + st.max_rows) / 2;
+            const src_off = st.convByteOffset(slot, cs, want_src[out_r], st.stage_rows) / 2;
             try std.testing.expectEqualSlices(u16, taps_u16[src_off..][0..w], got_conv[dst_off..][0..w]);
         }
     };
