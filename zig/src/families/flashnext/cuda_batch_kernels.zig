@@ -85,6 +85,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub const Kernels = struct {
             forms: Forms = .{},
+            pdl: bool = false,
             qmm: cuda.Module,
             experts: cuda.Module,
             rows: cuda.Module,
@@ -145,6 +146,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.tfq3 = null;
                 k.tfq3_mma = null;
                 k.tfq5 = null;
+                k.pdl = try @import("cuda_pdl.zig").read(d);
                 k.expert_tile = null;
                 k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
                 errdefer k.qmm.unload();
@@ -163,6 +165,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const cap = try d.currentCapability();
                 k.native_lane = try cuda.qmmf.Lane.load(d, cap / 10); // the current device: its tiles
                 errdefer k.native_lane.unload();
+                k.native_lane.pdl = k.pdl;
                 const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
                 if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times
                 const sms = try currentSmCount(d);
