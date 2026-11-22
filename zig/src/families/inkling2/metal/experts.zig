@@ -51,7 +51,13 @@ const MmaGroupArgs = extern struct { pairs: u32, experts: u32, cap: u32 };
 const MmaArgs = extern struct { k: u32, n: u32, topk: u32, cap: u32 };
 pub const Globals = struct { amax: Ref, denominator: Ref };
 
+/// The columns the units kernels read a row: experts_units.metal's INK2_GU_K and INK2_DOWN_K.
+const units_gu_k = 2304;
+const units_down_k = 1152;
+const units_names = [_][:0]const u8{ "tf_ink2_nvfp4_gu_units", "tf_ink2_nvfp4_down_units", "tf_ink2_mxfp8_gu_units", "tf_ink2_mxfp8_down_units" };
+
 pub const Pipelines = struct {
+    units: ?[4]mtl.Pipeline = null,
     entries: [function_names.len]mtl.Pipeline,
     /// Each expert's count, then its route pairs: launches in one encoder run in order, so they share it.
     groups: ?mtl.Buffer = null,
@@ -62,6 +68,7 @@ pub const Pipelines = struct {
         var out = try loadSource(device, src.experts);
         errdefer out.deinit();
         try out.loadMma(device, src.experts_mma);
+        if (device.tensorUnits()) try out.loadUnits(device, src.experts_units);
         return out;
     }
 
@@ -90,6 +97,22 @@ pub const Pipelines = struct {
         p.group_wide = wide;
     }
 
+    /// The tensor-unit kernels from `text`; the contract's controls pass an edited one. The GPU must have the units.
+    pub fn loadUnits(p: *Pipelines, device: mtl.Device, text: []const u8) !void {
+        const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
+        defer lib.deinit();
+        var pipes: [4]mtl.Pipeline = undefined;
+        var made: usize = 0;
+        errdefer for (pipes[0..made]) |pipe| pipe.deinit();
+        for (units_names, &pipes) |name, *pipe| {
+            pipe.* = try mtl.Pipeline.init(device, lib, name, false);
+            made += 1;
+            if (pipe.maxThreads() < 256) return error.ExpertThreads;
+        }
+        if (p.units) |old| for (old) |pipe| pipe.deinit();
+        p.units = pipes;
+    }
+
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
@@ -111,6 +134,7 @@ pub const Pipelines = struct {
     }
 
     pub fn deinit(p: *Pipelines) void {
+        if (p.units) |pipes| for (pipes) |pipe| pipe.deinit();
         if (p.mma) |pipes| for (pipes) |pipe| pipe.deinit();
         if (p.groups) |buf| buf.deinit();
         if (p.group_wide) |pipe| pipe.deinit();
@@ -271,6 +295,34 @@ pub fn mma(p: *const Pipelines, e: mtl.ComputeEncoder, down: bool, x: Ref, w: Re
     e.setBuffer(out.buf, out.off, at + 2);
     e.setValue(MmaArgs{ .k = c.k, .n = c.n, .topk = c.topk, .cap = mma_cap }, at + 3);
     e.dispatchGroups(mtl.Size.of(weight_rows / mma_tile_rows, c.experts, 1), mtl.Size.of(256, 1, 1));
+}
+
+/// gu, or the down products (`down`), after group on the tensor units: an op is 16 of an expert's pairs by 32 rows.
+pub fn units(p: *const Pipelines, e: mtl.ComputeEncoder, down: bool, x: Ref, w: Ref, scales: Ref, nv_globals: ?Globals, out: Ref, c: Call) !void {
+    try plan.check(c);
+    const pipes = p.units orelse return error.NoTensorUnits;
+    if (c.rows > mma_cap or c.experts > plan.expert_count) return error.BadExpertShape;
+    const table = p.groups orelse return error.NoSimdgroupMatrices;
+    const counts = Ref{ .buf = table };
+    const members = Ref{ .buf = table, .off = plan.expert_count * @sizeOf(u32) };
+    const value = MmaArgs{ .k = c.k, .n = c.n, .topk = c.topk, .cap = mma_cap };
+    // Gate and up rows interleave, so gu has two weight rows an output; the kernels fix the columns of each product.
+    const weight_rows = if (down) c.n else 2 * c.n;
+    if (c.k != @as(u32, if (down) units_down_k else units_gu_k) or weight_rows % 32 != 0) return error.BadExpertShape;
+    switch (c.format) {
+        .nvfp4 => {
+            const g = nv_globals orelse return error.MissingNvfp4Globals;
+            for ([_]Ref{ x, w, scales, g.amax, g.denominator, counts, members, out }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
+            e.setValue(value, 8);
+            e.setPipeline(pipes[@intFromBool(down)]);
+        },
+        .mxfp8 => {
+            for ([_]Ref{ x, w, scales, counts, members, out }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
+            e.setValue(value, 6);
+            e.setPipeline(pipes[2 + @as(usize, @intFromBool(down))]);
+        },
+    }
+    e.dispatchGroups(mtl.Size.of((weight_rows + 31) / 32, c.experts, 1), mtl.Size.of(256, 1, 1));
 }
 
 /// Bucket route pairs by expert ID into <= 8-pair work items on GPU without host readback.

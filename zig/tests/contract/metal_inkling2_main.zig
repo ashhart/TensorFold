@@ -13,6 +13,7 @@ pub const Suites = struct {
     dense_mma: @import("metal_inkling2_dense_mma.zig").Suite,
     dense_tiled: @import("metal_inkling2_dense_tiled.zig").Suite,
     gates_mma: @import("metal_inkling2_gates_mma.zig").Suite,
+    units: @import("metal_inkling2_units.zig").Suite,
     loop: @import("metal_inkling2_loop.zig").Suite,
     runtime: @import("metal_inkling2_runtime.zig").Suite,
     dspark: @import("metal_inkling2_dspark.zig").Suite,
@@ -35,6 +36,7 @@ pub const Suites = struct {
             .dense_mma = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dense_tiled = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .gates_mma = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .units = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .loop = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .runtime = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dspark = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
@@ -55,6 +57,7 @@ pub const Suites = struct {
         try s.dense_mma.collect(only);
         try s.dense_tiled.collect(only);
         try s.gates_mma.collect(only);
+        try s.units.collect(only);
         try s.loop.collect(only);
         try s.runtime.collect(only);
         try s.dspark.collect(only);
@@ -76,6 +79,7 @@ pub const Suites = struct {
         s.dense_mma.deinit();
         s.dense_tiled.deinit();
         s.gates_mma.deinit();
+        s.units.deinit();
         s.loop.deinit();
         s.runtime.deinit();
         s.dspark.deinit();
