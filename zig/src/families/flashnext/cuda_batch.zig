@@ -268,7 +268,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         // the three in one kernel a value head: the same per-row op sequences
                         const st = self.seq.state[li].ptr;
                         const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = if (keep.state_out != 0) keep.state_out else st, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
-                        try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
+                        try gdn_fused.launch(g.fused, self.k.pdl, self.stream, in, n, s.gout, s.gxs);
                     } else if (self.lanes.len == 0 and keep.log != 0) {
                         // pending rows (one GPU, whole heads: --tp refuses them): the window into the log
                         try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
@@ -299,7 +299,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             row0 += l.rows;
                         }
                     }
-                    if (!fused) try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
+                    if (!fused) try gdn_fused.norm(g.norm, self.k.pdl, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
                     if (self.lanes.len == 0) try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, n, gdn.taps - 1, cd);
                     self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
                     if (self.lora) |at| try loop_pass.outProj(self, at, s.gout, true);
@@ -396,7 +396,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             a.add(cint(idw));
                             a.add(cint(top));
                             a.add(cint(ratio));
-                            try cuda.launch.launch(self.k.select, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, self.stream, &a);
+                            try cuda.launch.launch(self.k.select, .{ .pdl = self.k.pdl, .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, self.stream, &a);
                             if (!fused) {
                                 const chunks = cdiv(@min(ends, wt.dense_keys), 512);
                                 try self.tri.attnChunks(at.q + r0 * qr, kc, vc, pos, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, m, h, chunks, true, pg);

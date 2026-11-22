@@ -98,6 +98,7 @@ pub fn NS(comptime _: flashnext_geom.Shape) type {
             var driver: cuda.Driver = undefined;
             driver.api.cuLaunchKernel = C.launch;
             var k: B.Kernels = undefined;
+            k.pdl = false;
             k.tiles.fact = fun(&driver, 1);
             k.tiles.fact_fold = fun(&driver, 2);
             k.lane = fun(&driver, 3);
