@@ -130,6 +130,7 @@ pub const Read = struct {
     disk: u64 = 0, // its files' bytes on disk
     ns: i128 = 0,
     err: ?anyerror = null,
+    failed_piece: ?usize = null,
     used: bool = false,
     late: bool = false, // a request stopped waiting for it at the bound
 
@@ -611,6 +612,7 @@ pub fn choose(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []c
 pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
     for (rd.plan.pieces, 0..) |p, piece| {
         if (rd.cancel.load(.acquire)) return error.Cancelled;
+        rd.failed_piece = piece;
         if (f.borrowBlock(p)) |block| {
             defer f.returnBlock(block);
             const index = try f.claim(rd);
