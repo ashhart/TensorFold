@@ -128,7 +128,9 @@ test "shape admission fixes Mini's hidden and routed dimensions" {
     try t.expect(!p.valid(.router, .{ .rows = 1, .n = 8, .k = 128 }));
     try t.expect(!p.valid(.conv_dynamic, .{ .rows = 1, .n = 2304, .k = 4 }));
     try t.expect(p.valid(.kv_conv_static, .{ .rows = 256, .n = p.hidden, .k = 4 }));
-    try t.expect(!p.valid(.kv_conv_static, .{ .rows = 257, .n = 1024, .k = 4 }));
+    try t.expect(p.valid(.kv_conv_static, .{ .rows = 257, .n = 1024, .k = 4 }));
+    try t.expect(p.valid(.kv_conv_static, .{ .rows = 1024, .n = 1024, .k = 4 }));
+    try t.expect(!p.valid(.kv_conv_static, .{ .rows = 1025, .n = 1024, .k = 4 }));
     try t.expect(p.valid(.kv_conv_dynamic, .{ .rows = 256, .n = 1024, .k = 4 }));
     try t.expect(!p.valid(.kv_conv_dynamic, .{ .rows = 1, .n = 2304, .k = 4 }));
     try t.expect(!p.valid(.swiglu, .{ .rows = 1, .n = p.intermediate + 1, .k = 2 }));

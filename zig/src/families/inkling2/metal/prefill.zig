@@ -9,13 +9,13 @@ const SavedSnap = @import("drafter_snap.zig").Saved;
 
 pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !void {
     var at: usize = 0;
-    while (at < ids.len) at += try feedChunk(self, cache, ids[at..], stream, pictures);
+    while (at < ids.len) at += try feedChunk(self, cache, ids[at..], stream, pictures, 0);
 }
 
-pub fn feedChunk(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !usize {
+pub fn feedChunk(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows, cap: u32) !usize {
     const base = cache.len;
     if (stream) |sm| std.debug.assert(sm.prompt().len >= base + ids.len);
-    var end: usize = @min(ids.len, self.prefill_rows);
+    var end: usize = @min(ids.len, if (cap > 0) @min(self.prefill_rows, cap) else self.prefill_rows);
     if (stream) |sm| {
         if (sm.isCancelled()) return error.Cancelled;
         for (sm.chunks) |x| if (x > base and x < base + end) {
@@ -114,7 +114,7 @@ pub fn whole(self: anytype, stream: *lanes.Stream) !void {
     try feed(self, cache, stream.prompt()[cache.len..], stream, &pictures);
 }
 
-pub fn step(self: anytype, stream: *lanes.Stream, _: u32) !bool {
+pub fn step(self: anytype, stream: *lanes.Stream, max_rows: u32) !bool {
     if (stream.images.len > 0) {
         try whole(self, stream);
         return true;
@@ -123,7 +123,7 @@ pub fn step(self: anytype, stream: *lanes.Stream, _: u32) !bool {
     const cache = self.caches.get(stream) orelse try opening(self, stream);
     errdefer drop(self, stream);
     const ids = stream.prompt();
-    _ = try feedChunk(self, cache, ids[cache.len..], stream, null);
+    _ = try feedChunk(self, cache, ids[cache.len..], stream, null, max_rows);
     return cache.len == ids.len;
 }
 
