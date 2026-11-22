@@ -138,3 +138,15 @@ test "Metal launch map: Qwen4 expert blocks, grouped router and check kernels fo
         try std.testing.expectEqual(@as(usize, 1), found);
     }
 }
+
+test "Metal launch map: every DSpark tensor-unit launch is M5-only and resolves" {
+    var count: usize = 0;
+    for (registry.all_metal) |launch| {
+        if (!std.mem.startsWith(u8, launch.name, "metal inkling2 dspark_units ")) continue;
+        try launches.requireMapped(launch);
+        try std.testing.expect(!launches.supported(.{ .units = false }, launch));
+        try std.testing.expect(launches.supported(.{ .units = true }, launch));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
+}
