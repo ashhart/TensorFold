@@ -1,4 +1,4 @@
-//! Independent byte identity receipt against the supplied main's assembled libraries.
+//! Assembled runtime libraries match their reviewed source pins.
 const std = @import("std");
 const ink = @import("inkling2_metal");
 const ks = @import("kernel_sources");
@@ -35,12 +35,13 @@ test "every assembled glue kernel uses one scalar or vector width for positional
         }
     }
 }
-test "every current generated Inkling and LFM2 library is byte-identical to supplied main" {
+test "every current generated Inkling and LFM2 library matches its reviewed source pins" {
     try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
     try equal(ink.prompt_attention, 36507, "2e690463846a822b5c087139eaa3dfbc9a980caa7753e36cb3562afc88a17abd");
     try equal(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
     try equal(ink.glue, 41376, "d314051ebd95a9684bdc83aa639224d1659d970fea54b4d9197fc1733db61ca3");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
+    try equal(ink.experts_units, 64267, "7154264b45db57a5ae9ae71384aa9f5a212d56802a36affd656846a3cf27ef6b");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
     try equal(ink.dense_mma, 5389, "6d0b015dd66035efbd110ae4d8dd690ca677ed9c500a83837aee7269161b334a");
     try equal(ink.dense_tiled, 4324, "cdddebd86d265d9a79fd93b80894266750ca267e7ffeb76c481e6e73ab03c3ee");

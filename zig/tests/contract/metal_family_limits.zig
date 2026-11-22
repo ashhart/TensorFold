@@ -16,6 +16,10 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const raw = @import("inkling2_metal").vision;
         return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, raw), .pre_m5 = try preM5(a, "", raw) };
     }
+    if (std.mem.startsWith(u8, d.name, "metal inkling2 units ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = @import("inkling2_metal").experts_units, .pre_m5 = "" };
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark ")) {
         if (!assemble) return @as(Launch, undefined);
         const m = @import("inkling2_metal");
@@ -36,6 +40,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
             @import("inkling2_metal").small_ops
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 loop "))
             @import("inkling2_metal").loop
+        else if (std.mem.startsWith(u8, d.name, "metal inkling2 units "))
+            @import("inkling2_metal").experts_units
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 experts "))
             @import("inkling2_metal").experts
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma tf_ink2_dense"))

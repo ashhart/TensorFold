@@ -42,7 +42,16 @@ pub fn routed(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, layer: 
     }
     const precision: experts.Format = if (lp == .nvfp4) .nvfp4 else if (lp == .mxfp8) .mxfp8 else return error.UnsupportedInkling2ExpertFormat;
     const gu_call = experts.Call{ .rows = @intCast(rows), .k = state.hidden, .n = state.intermediate, .format = precision };
-    if (m.experts.mma != null and rows >= experts.mma_rows) {
+    if (m.experts.units != null) {
+        const nv = precision == .nvfp4;
+        const gu_globals: ?experts.Globals = if (nv) .{ .amax = x(r(w.gu.amax.?)), .denominator = x(r(w.gu.denominator.?)) } else null;
+        const down_globals: ?experts.Globals = if (nv) .{ .amax = x(r(w.down.amax.?)), .denominator = x(r(w.down.denominator.?)) } else null;
+        try experts.group(&m.experts, e, x(at(s.route_ids, 0)), gu_call);
+        e.barrier();
+        try experts.units(&m.experts, e, false, x(at(s.mlp_normed, 0)), x(r(w.gu.weight)), x(r(w.gu.scale)), gu_globals, x(at(s.gu, 0)), gu_call);
+        e.barrier();
+        try experts.units(&m.experts, e, true, x(at(s.gu, 0)), x(r(w.down.weight)), x(r(w.down.scale)), down_globals, x(at(s.down, 0)), down_call);
+    } else if (m.experts.mma != null and rows >= experts.mma_rows) {
         // A row's sums are the same on either path, so a chunk or window takes the one that fits its width.
         const nv = precision == .nvfp4;
         const gu_globals: ?experts.Globals = if (nv) .{ .amax = x(r(w.gu.amax.?)), .denominator = x(r(w.gu.denominator.?)) } else null;
