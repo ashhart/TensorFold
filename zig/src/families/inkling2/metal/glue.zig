@@ -76,7 +76,7 @@ pub const Pipelines = struct {
             "tf_inkling2_attn_partial_ar_norm",
             "tf_inkling2_mlp_partial_ar_norm",
             "tf_ink2_argmax",
-        }, [_]usize{ 256, 256, 256, 256, 256, 256, 32, 256, 32, 256, 256, 32, 32, 32, 32, 32, 32, 128, 128, 128, 256, 256, 256, 256, 256, 1024 }, &pipes) |name, req_threads, *pipe| {
+        }, [_]usize{ 256, 576, 256, 256, 256, 256, 32, 256, 32, 256, 256, 32, 32, 32, 32, 32, 32, 128, 128, 128, 256, 256, 256, 256, 256, 1024 }, &pipes) |name, req_threads, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
             if (pipe.maxThreads() < req_threads) return error.GlueThreads;
@@ -137,7 +137,7 @@ pub fn ar(p: *const Pipelines, e: mtl.ComputeEncoder, blocks: Ref, partial: Ref,
     e.setPipeline(p.ar);
     inline for (.{ blocks, partial, queries, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(ARArgs{ .sources = sources_, .queries = queries_, .rows = batch.rows, .blocks_stride = batch.blocks_stride, .partial_stride = batch.partial_stride, .out_stride = batch.out_stride }, 4);
-    e.dispatchGroups(mtl.Size.of(queries_, batch.rows, 1), mtl.Size.of(256, 1, 1));
+    e.dispatchGroups(mtl.Size.of(queries_, batch.rows, 1), mtl.Size.of(576, 1, 1));
 }
 
 const BlockInvRmsArgs = extern struct { rows: u32, slot: u32 };
