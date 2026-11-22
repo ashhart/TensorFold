@@ -44,6 +44,7 @@ pub const Kernels = struct {
     stack_rows: bool = false, // TF_Q27_STACK_ROWS: mixed-stack prompt batching is an explicit opt-in
     /// Set on `longPrompt` chips: chunks past a short entry's capacity take one dispatch on a separate long key.
     long_prompt: bool = false,
+    inline_sums: bool = false,
     lanes: std.AutoHashMapUnmanaged(Key, lane.Projection) = .empty,
     cache: std.AutoHashMapUnmanaged(Key, mtl.Pipeline) = .empty,
     /// Per [n, k]: whether simd_qmm's half operands give its tiles' bits (checked once on this chip).
@@ -198,9 +199,10 @@ pub const Kernels = struct {
         long: bool,
         /// A plain matrix with no reg copy: tf_lane_pair, which reads weight_layout and writes tf_lane_reg's words.
         cooperative: bool,
+        standalone_sums: bool,
     ) !std.AutoHashMapUnmanaged(Key, lane.Projection).GetOrPutResult {
         const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64 and !cooperative;
-        const key = Key{
+        var key = Key{
             .kind = .projection,
             .n = p.n,
             .k = p.k,
@@ -214,23 +216,13 @@ pub const Kernels = struct {
         };
         const half = p.n / 64;
         const ranges = [_][2]usize{ .{ skip, half - skip }, .{ half + skip, half - skip } };
+        var layout = lane.Layout{ .n = p.n, .k = p.k, .format = .{ .bits = p.bits, .group = p.group }, .sk = key.slices, .ranges = if (skip > 0) &ranges else &.{}, .groups = if (cut[1] > 0) .{ cut[0], cut[1] } else null, .output = if (cut[1] > 0) .f32 else .bf16, .precompute_sums = reg or (p.bits == 8 and p.group == 64), .reg = reg, .cooperative = cooperative, .row_blocks = long and !reg, .rows = if (long) lane.max_reg_rows else if (reg or cooperative) lane.reg_rows else 16 };
+        layout.inline_sums = k.inline_sums and !k.prompt and standalone_sums and layout.inlineSumsFit();
+        key.inline_sums = layout.inline_sums;
         const entry = try k.lanes.getOrPut(k.allocator, key);
         if (!entry.found_existing) {
             errdefer _ = k.lanes.remove(key);
-            entry.value_ptr.* = try lane.Projection.init(k.allocator, k.device, .{
-                .n = p.n,
-                .k = p.k,
-                .format = .{ .bits = p.bits, .group = p.group },
-                .sk = key.slices,
-                .ranges = if (skip > 0) &ranges else &.{},
-                .groups = if (cut[1] > 0) .{ cut[0], cut[1] } else null,
-                .output = if (cut[1] > 0) .f32 else .bf16,
-                .precompute_sums = reg,
-                .reg = reg,
-                .cooperative = cooperative,
-                .row_blocks = long and !reg,
-                .rows = if (long) lane.max_reg_rows else if (reg or cooperative) lane.reg_rows else 16,
-            });
+            entry.value_ptr.* = try lane.Projection.init(k.allocator, k.device, layout);
             k.joined(entry.value_ptr);
         }
         return entry;
@@ -253,7 +245,7 @@ pub const Kernels = struct {
             for ([_]u32{ 8, 16 }) |block| _ = try k.qks.?.get(p.slices, block);
             return;
         }
-        _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, p.plain and p.reg_copy == null);
+        _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, p.plain and p.reg_copy == null, true);
     }
 
     pub fn quantOne(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
@@ -344,8 +336,8 @@ pub const Kernels = struct {
         const words = if (p.plain) p.reg_copy orelse p.words else p.words;
         // Long keys: reg rows past 128 on Ultras; non-reg rows past 16 on tensor units; cooperative stays short.
         const long = if (on_reg) longKey(k.long_prompt, k.prompt, rows) else !reg and k.prompt and rows > 16 and (k.long_prompt or k.device.tensorUnits());
-        const sums: ?Sums = if (on_reg) xs else null;
-        const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg);
+        const sums: ?Sums = if (on_reg or (p.bits == 8 and p.group == 64)) xs else null;
+        const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg, sums == null);
         const w = lane.Ref{ .buf = words.buffer, .off = words.offset };
         const sb = lane.Ref{ .buf = p.pairs.buffer, .off = p.pairs.offset };
         const active: *const lane.Projection = if (k.myelin) |mh| blk: {
@@ -368,7 +360,7 @@ pub const Kernels = struct {
     /// qk on a plain matrix, 128 rows a dispatch, on the producer's group sums or else the reg entry's tf_lane_sums.
     fn quantQk(k: *Kernels, e: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, y: Ref, rows: u32, sk: u32) !void {
         if (k.qks == null) k.qks = qk.Pipelines.init(k.allocator, k.device);
-        const own = if (xs == null) try k.laneEntry(p, sk, 0, .{ 0, 0 }, false, false) else null;
+        const own = if (xs == null) try k.laneEntry(p, sk, 0, .{ 0, 0 }, false, false, false) else null;
         return @import("quant_qk.zig").encode(&k.qks.?, e, p, x, xs, y, rows, sk, own);
     }
 
