@@ -42,7 +42,7 @@ const mma_names = [_][:0]const u8{ "tf_ink2_mma_group", "tf_ink2_nvfp4_gu_mma", 
 /// The weight rows a simdgroup-matrix threadgroup takes.
 const mma_tile_rows = 64;
 /// The route pairs one expert may take: a chunk's rows, each of which names an expert once.
-pub const mma_cap: u32 = 256;
+pub const mma_cap: u32 = 1024;
 /// A chunk of at least this many rows takes the simdgroup-matrix kernels.
 pub const mma_rows: u32 = 16;
 pub const max_grouped_rows: u32 = plan.max_grouped_rows;
