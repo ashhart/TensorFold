@@ -249,7 +249,7 @@ fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const la
     try project(m, e, prompt, w.attn.sink, at(s.q_norm, 0), at(s.sink, 0), rows);
     try project(m, e, prompt, w.attn.gate, at(s.q_norm, 0), at(s.gate, 0), rows);
     e.barrier();
-    try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode);
+    try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode, prompt);
     e.barrier();
     try project(m, e, prompt, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     e.barrier();
