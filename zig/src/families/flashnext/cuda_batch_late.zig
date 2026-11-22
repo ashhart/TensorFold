@@ -24,7 +24,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             f.add(keep.log);
             f.add(keep.log_ctl);
             f.add(cint(parts.late_rows));
-            try cuda.launch.launch(k.front_log, .{ .grid = .{ .x = @intCast(rows), .y = gdn.nk + gdn.nv }, .block = .{ .x = 256 } }, stream, &f);
+            try cuda.launch.launch(k.front_log, .{ .pdl = k.pdl, .grid = .{ .x = @intCast(rows), .y = gdn.nk + gdn.nv }, .block = .{ .x = 256 } }, stream, &f);
         }
 
         /// fn_gdn_rows_late with no window: the pending rows applied to `state` in place.
@@ -39,7 +39,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(state);
             a.add(cint(0));
             a.add(@as(u64, 0));
-            try cuda.launch.launch(k.chain_late, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
+            try cuda.launch.launch(k.chain_late, .{ .pdl = k.pdl, .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
         }
 
         /// fn_gdn_rows_late: the pending rows on `state`, then the window's rows into ys, the end to keep.state_out.
@@ -55,7 +55,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(keep.state_out);
             a.add(cint(rows));
             a.add(ys);
-            try cuda.launch.launch(k.chain_late, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
+            try cuda.launch.launch(k.chain_late, .{ .pdl = k.pdl, .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
         }
     };
 }
