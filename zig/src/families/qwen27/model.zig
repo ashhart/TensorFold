@@ -141,7 +141,7 @@ pub const Model = struct {
             return err;
         };
         validation.end();
-        m.queue = try m.device.queue();
+        m.queue = try @import("submission.zig").open(m.device, later and ranks == 1);
         errdefer m.queue.deinit();
         m.metal4 = null;
         if (try metal4Wanted(m.device)) m.metal4 = m.device.queue4() catch |err| blk: {
