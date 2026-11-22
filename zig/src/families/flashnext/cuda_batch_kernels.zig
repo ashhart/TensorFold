@@ -67,6 +67,7 @@ fn currentSmCount(d: *const cuda.Driver) !c_int {
 
 pub const Kernels = struct {
     forms: Forms = .{},
+    pdl: bool = false,
     qmm: cuda.Module,
     experts: cuda.Module,
     rows: cuda.Module,
@@ -114,6 +115,7 @@ pub const Kernels = struct {
         var k: Kernels = undefined;
         k.forms = Forms.resolve();
         k.tfq3 = null;
+        k.pdl = try @import("cuda_pdl.zig").read(d);
         k.expert_tile = null;
         k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
         errdefer k.qmm.unload();
@@ -131,6 +133,7 @@ pub const Kernels = struct {
         k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
         k.native_lane = try cuda.qmmf.Lane.load(d, (try d.currentCapability()) / 10); // the current device: its tiles
         errdefer k.native_lane.unload();
+        k.native_lane.pdl = k.pdl;
         const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
         if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times
         const sms = try currentSmCount(d);
