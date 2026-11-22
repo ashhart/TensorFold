@@ -2,6 +2,25 @@
 const std = @import("std");
 const cuda = @import("cuda");
 
+/// `n` allocated buffers; unread capacity retains its allocation contents.
+pub fn buffers(gpa: std.mem.Allocator, driver: *cuda.Driver, n: usize, len: usize, carved: []const cuda.DeviceBuffer) ![]cuda.DeviceBuffer {
+    const Allocated = struct {
+        driver: *cuda.Driver,
+        len: usize,
+        carved: []const cuda.DeviceBuffer,
+        next: *usize,
+        fn make(a: @This()) !cuda.DeviceBuffer {
+            if (a.next.* < a.carved.len) {
+                a.next.* += 1;
+                return a.carved[a.next.* - 1];
+            }
+            return cuda.DeviceBuffer.alloc(a.driver, a.len);
+        }
+    };
+    var next: usize = 0;
+    return made(cuda.DeviceBuffer, gpa, n, Allocated{ .driver = driver, .len = len, .carved = carved, .next = &next });
+}
+
 /// `n` zeroed buffers, the fill on the compute stream; the first are the carveout's planes, zeroed already.
 pub fn zeros(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, n: usize, len: usize, carved: []const cuda.DeviceBuffer) ![]cuda.DeviceBuffer {
     const Zeroed = struct {
@@ -41,7 +60,7 @@ fn made(comptime B: type, gpa: std.mem.Allocator, n: usize, src: anytype) ![]B {
     while (held < n) {
         out[held] = try src.make();
         held += 1; // counted before its fill, so a failed fill frees it with the rest
-        try src.fill(&out[held - 1]);
+        if (@hasDecl(@TypeOf(src), "fill")) try src.fill(&out[held - 1]);
     }
     return out;
 }

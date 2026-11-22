@@ -54,6 +54,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @intCast(at);
         }
         pub const zeros = @import("cuda_prompt_alloc.zig").zeros;
+        pub const buffers = @import("cuda_prompt_alloc.zig").buffers;
         pub const vocabulary: usize = vocab;
         /// Prompt plus reply tokens a sequence can hold: the model's window.
         pub const max_tokens: usize = weights.window;
@@ -317,10 +318,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 seq.state = try zeros(e.gpa, e.driver, e.stream.*, linear_n + loop_state.slotsOf(e.loop)[0], sizes.stateBytes(e.heads), &.{});
                 // TF_CUDA_CARVEOUT: a contiguous cache's first planes in the carveout while no other cache holds it
                 if (seq.paged == null) if (e.carve) |c| try c.take(&seq.carved, cap);
-                seq.kc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .key) else try zeros(e.gpa, e.driver, e.stream.*, attn_n + loop_state.slotsOf(e.loop)[1], sizes.kvBytes(cap, e.heads), seq.carved.of(.key));
-                seq.vc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .value) else try zeros(e.gpa, e.driver, e.stream.*, attn_n + loop_state.slotsOf(e.loop)[1], sizes.kvBytes(cap, e.heads), seq.carved.of(.value));
-                seq.ikc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .index) else try zeros(e.gpa, e.driver, e.stream.*, attn_n + loop_state.slotsOf(e.loop)[1], sizes.indexBytes(cap), seq.carved.of(.index));
-                seq.pooled = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .pooled) else try zeros(e.gpa, e.driver, e.stream.*, attn_n + loop_state.slotsOf(e.loop)[1], pooledBytes(cap), seq.carved.of(.pooled));
+                seq.kc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .key) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], sizes.kvBytes(cap, e.heads), seq.carved.of(.key));
+                seq.vc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .value) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], sizes.kvBytes(cap, e.heads), seq.carved.of(.value));
+                seq.ikc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .index) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], sizes.indexBytes(cap), seq.carved.of(.index));
+                seq.pooled = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .pooled) else try buffers(e.gpa, e.driver, attn_n + loop_state.slotsOf(e.loop)[1], pooledBytes(cap), seq.carved.of(.pooled));
                 seq.tail = try cuda.DeviceBuffer.alloc(e.driver, ple_tail_n * wide * 2);
                 try seq.tail.fill8(0, e.stream.handle);
                 return seq;
