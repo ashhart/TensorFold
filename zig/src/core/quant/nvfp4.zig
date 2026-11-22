@@ -6,6 +6,7 @@ const slice = @import("slice.zig");
 const convert = @import("convert.zig");
 const fp8 = @import("fp8.zig");
 
+const bf16 = @import("../root.zig").bf16_round;
 const Tensor = types.Tensor;
 const Allocator = std.mem.Allocator;
 

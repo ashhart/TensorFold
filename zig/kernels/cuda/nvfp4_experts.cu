@@ -333,12 +333,12 @@ __global__ void __launch_bounds__(WARPS * 32)
 }
 
 // The prompt form's tile: 16 RT rows a warp, WM x WN warps (BM pairs of one item by WN 32-column blocks a CTA).
-template <int M, int RT, int WM, int WN>
+template <int M, int RT, int WM, int WN, int DEPTH = 0>
 struct Prompt4 {
   static constexpr int THREADS = WM * WN * 32, BM = 16 * RT * WM, XC = 8, SG = 2, WB = M * BLOCK4;
   static constexpr int XU = BM * XC, WU = WN * SG * WB, SU = XU + WU;  // uint4 a stage: 64 inputs of X, then weights
   static constexpr int XPT = (XU + THREADS - 1) / THREADS;
-  static constexpr int STAGES = SU * 16 * 4 <= 49152 ? 4 : SU * 16 * 3 <= 49152 ? 3 : 2;
+  static constexpr int STAGES = DEPTH ? DEPTH : SU * 16 * 4 <= 49152 ? 4 : SU * 16 * 3 <= 49152 ? 3 : 2;
   // row r's 16-byte chunk c: rows r .. r + 3 put a 16-input block's lanes on distinct banks
   static __device__ __forceinline__ int chunk(int r, int c) { return r * XC + (c ^ ((r & 3) << 1)); }
 };
@@ -349,6 +349,29 @@ __device__ __forceinline__ uint32_t e4m3x2(uint32_t x) {
   uint32_t r;
   asm("fma.rn.bf16x2 %0, %1, %2, %3;\n" : "=r"(r) : "r"(t), "r"(0x7B807B80u), "r"(0x80008000u));
   return r;
+}
+// The same packed fields through software or native pair conversion. Selection precedes the native scale repack.
+template <bool NATIVE>
+__device__ __forceinline__ void fp4_pairs(uint32_t word, int h, uint32_t& b0, uint32_t& b1) {
+#if TF_FP_NATIVE
+  if constexpr (NATIVE) {
+    tf_common::e2m1_pairs(word, h, b0, b1);
+    return;
+  }
+#endif
+  b0 = fp4pair(word, 8 * h);
+  b1 = fp4pair(word, 8 * h + 4);
+}
+
+template <bool NATIVE>
+__device__ __forceinline__ uint32_t scale_pair(uint32_t x, uint32_t pick) {
+  const uint32_t sparse = __byte_perm(x, 0u, pick);
+#if TF_FP_NATIVE
+  if constexpr (NATIVE) {
+    if ((sparse & 0x7Fu) != 0x7Fu) return tf_common::e4m3x2(__byte_perm(sparse, 0u, 0x4420u));
+  }
+#endif
+  return e4m3x2(sparse);
 }
 
 // a * b in bf16 pairs; exact for e2m1 codes times e4m3 scales (six significant bits at most).
@@ -457,7 +480,8 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
           for (int j = 0; j < NTW; ++j) {
             const uint32_t word = comp(wv[m], j);
             if constexpr (FACT) {
-              const uint32_t b0 = fp4pair(word, 8 * h), b1 = fp4pair(word, 8 * h + 4);
+              uint32_t b0, b1;
+              fp4_pairs<NATIVE>(word, h, b0, b1);
               const uint32_t sw = comp(sd[m], 2 * h + (j >> 1));
               const int sh = (j & 1) * 16;
               const float s0 = e4m3f((sw >> sh) & 0xFFu), s1 = e4m3f((sw >> (sh + 8)) & 0xFFu);
@@ -472,8 +496,10 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
                 a[3] = fmaf(p[3], s1, a[3]);
               }
             } else {
-            const uint32_t sv = e4m3x2(__byte_perm(j < 2 ? sc[m][h].x : sc[m][h].y, 0u, pick[j & 1]));
-            const uint32_t b0 = mul2(fp4pair(word, 8 * h), sv), b1 = mul2(fp4pair(word, 8 * h + 4), sv);
+            const uint32_t sv = scale_pair<NATIVE>(j < 2 ? sc[m][h].x : sc[m][h].y, pick[j & 1]);
+            uint32_t w0, w1;
+            fp4_pairs<NATIVE>(word, h, w0, w1);
+            const uint32_t b0 = mul2(w0, sv), b1 = mul2(w1, sv);
 #pragma unroll
             for (int r = 0; r < NT; ++r) mma(acc[m][r][j], xa[r].x, xb[r].x, xa[r].y, xb[r].y, b0, b1);
             }

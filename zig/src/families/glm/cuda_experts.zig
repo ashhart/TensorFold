@@ -13,6 +13,15 @@ pub const maxItems = cuda.grouped.maxItems;
 
 pub const Which = enum(u2) { gate_up, down_f32, down };
 
+/// Separate opt-ins: arithmetic and staging never imply one another.
+pub fn nativeFp() !bool {
+    return @import("sys").environment.read(bool, "TF_GLM_EXPERT_NATIVE_FP", false);
+}
+
+pub fn stages3() !bool {
+    return @import("sys").environment.read(bool, "TF_GLM_EXPERT_STAGES3", false);
+}
+
 /// Upstream's NVFP4 experts and plan kernels, and the block 32 experts of a csf0_v1 checkpoint's routed layers.
 pub const Kernels = struct {
     nvfp4: cuda.experts.Nvfp4Experts,

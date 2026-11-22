@@ -355,8 +355,8 @@ test "profile: arch-specific kernels take sm_<n>a from sm_120 on, others plain, 
     try std.testing.expect(anyImage(&.{volta}, "70,86"));
 }
 
-test "native_fp units: exactly fp8_experts, qmmf and prompt16 (without the flag native-fp only skips)" {
-    const want = [_][]const u8{ "fp8_experts", "qmmf", "prompt16" };
+test "native_fp units: exactly fp8_experts, nvfp4_experts, qmmf and prompt16 (without the flag native-fp only skips)" {
+    const want = [_][]const u8{ "fp8_experts", "nvfp4_experts", "qmmf", "prompt16" };
     var seen: usize = 0;
     for (kernels) |k| {
         if (!k.native_fp) continue;

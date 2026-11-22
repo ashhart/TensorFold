@@ -389,9 +389,12 @@ pub const Nvfp4Experts = struct {
         const value = @import("sys").environment.rawText("TF_NVFP4_DECODE_WARPS");
         return loadWarps(d, sms, try decodeWarps(value));
     }
-
     /// Every warp owns independent tiles; changing CTA grouping preserves each tile's arithmetic.
     pub fn loadWarps(d: *const Driver, sms: usize, warps: usize) !Nvfp4Experts {
+        return loadVariant(d, sms, warps, false, false);
+    }
+
+    fn loadVariant(d: *const Driver, sms: usize, warps: usize, native_fp: bool, stages3: bool) !Nvfp4Experts {
         if (warps != 1 and warps != 4) return error.BadExpertWarps;
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.nvfp4_experts);
@@ -569,6 +572,7 @@ test "packGateUp stacks packOne's gate and up blocks per (column block, k32 grou
 }
 
 test "nvfp4 rows of either kind are refused when the format is not loaded" {
+    _ = prompt_options;
     const g: Grouped = .{};
     const l: Layer = .{ .format = .nvfp4, .up = 0, .down = 0, .width = 64, .dims = 64, .experts = 2, .relu2 = true };
     const s: Stream = undefined; // never reached: the refusal comes first
