@@ -271,9 +271,13 @@ fn sharedCounts(e: *Engine, a: std.mem.Allocator, plans: []Plan, fixed: []const 
     const sampled = anySampled(plans);
     const overhead = if (explicit) 0 else e.rule.overheadMsAt(plans.len, bucket, sampled);
     const paired = if (explicit) null else e.rule.verifyPriceAt(plans.len, bucket, sampled);
-    if (paired) |p|
-        return alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) });
-    return alloc.allocateDrafts(a, fixed, probs, costs, overhead, if (explicit) @max(plans.len, e.cfg.batch_rows) else e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .row_ms = if (explicit) 0 else e.rule.row_cost.extraMsAt(plans.len, bucket, sampled), .least_rows = if (explicit) 0 else e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) });
+    const token_rate = if (e.cfg.priced_windows and plans.len == 1 and plans[0].kind == .head and plans[0].parents == null) @import("window_price.zig").tokenRate(e, plans[0].stream, costs) else null;
+    const counts = if (paired) |p|
+        try alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .row_ms = p.row, .token_rate = token_rate, .least_rows = e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) })
+    else
+        try alloc.allocateDrafts(a, fixed, probs, costs, overhead, if (explicit) @max(plans.len, e.cfg.batch_rows) else e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .token_rate = token_rate, .row_ms = if (explicit) 0 else e.rule.row_cost.extraMsAt(plans.len, bucket, sampled), .least_rows = if (explicit) 0 else e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) });
+    if (token_rate != null) @import("window_price.zig").selected(e, plans[0].stream, counts[0], costs);
+    return counts;
 }
 
 /// Trim draft prefixes by landing probability to the shared width with the most expected tokens a ms.
@@ -305,6 +309,8 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         mark.* = p.stream.draft_chances_cut;
         p.stream.draft_chances_cut = prior;
     }
+    if (e.cfg.priced_windows and plans.len == 1 and plans[0].kind == .head and plans[0].parents == null)
+        probs[0] = try @import("window_price.zig").probabilities(e, plans[0].stream, probs[0]);
     if (e.cfg.allocate_shared_drafts) for (plans, probs, cuts) |p, chances, mark| {
         if (p.kind == .copy or p.context_copy) {
             p.stream.draft_chances.clearRetainingCapacity();

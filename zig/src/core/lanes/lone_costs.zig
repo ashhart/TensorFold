@@ -89,8 +89,9 @@ pub fn prices(e: anytype, a: std.mem.Allocator, p: anytype, line: bool) !Table {
     if (p.stream.depth) |*st| st.syncMs(bucket);
     const overhead = e.rule.overheadMsAt(1, bucket, p.stream.sampling != null);
     const samples = observed(p.stream);
+    const startup = if (e.cfg.priced_windows and !e.cfg.family_costs.empty()) e.cfg.family_costs else e.cfg.shared_costs;
     for (1..p.count() + 2) |rows| {
-        if (priceOf(e.cfg.shared_costs, samples, rows, overhead, line)) |ms|
+        if (priceOf(startup, samples, rows, overhead, line)) |ms|
             try out.put(a, @intCast(rows), ms);
     }
     return out;
@@ -230,7 +231,8 @@ pub const Pick = struct { counts: []u32, prices: Table, trial: ?u32 };
 /// A lone round's drafts, for the engine and a backend alike, after `prepare`: price each width, pick or trial one.
 pub fn choose(e: anytype, a: std.mem.Allocator, p: anytype, chances: []const f64, least_rows: u32, line: bool) !Pick {
     const priced = try prices(e, a, p, line);
-    const counts = try @import("allocate.zig").allocateDrafts(a, &.{1}, &.{chances}, &priced, 0, @max(1, e.cfg.batch_rows), .{ .least_rows = least_rows });
+    const token_rate = if (e.cfg.priced_windows and p.kind == .head and p.parents == null) @import("window_price.zig").tokenRate(e, p.stream, &priced) else null;
+    const counts = try @import("allocate.zig").allocateDrafts(a, &.{1}, &.{chances}, &priced, 0, @max(1, e.cfg.batch_rows), .{ .least_rows = least_rows, .token_rate = token_rate });
     var out: Pick = .{ .counts = counts, .prices = priced, .trial = null };
     var expected: f64 = 1;
     for (chances[0..@min(counts[0], chances.len)]) |c| expected += c;
@@ -241,6 +243,7 @@ pub fn choose(e: anytype, a: std.mem.Allocator, p: anytype, chances: []const f64
         out.trial = drafts + 1;
         p.stream.cost_probe_trial = trial(p.stream, chances, drafts + 1);
     }
+    if (token_rate != null) @import("window_price.zig").selected(e, p.stream, counts[0], &priced);
     return out;
 }
 fn fill(gpa: std.mem.Allocator, own: *?Table, from: Table) !void {
