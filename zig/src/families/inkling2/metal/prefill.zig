@@ -1,4 +1,4 @@
-//! Opening and stepping a prompt: the whole pass feeds as main does, a stepped one a chunk a call.
+//! Prompt filling with main's image and snapshot handling, and text chunks that yield between calls.
 const std = @import("std");
 const mtl = @import("metal");
 const lanes = @import("lanes");
@@ -7,7 +7,11 @@ const fwd = @import("forward.zig");
 const img = @import("images.zig");
 const SavedSnap = @import("drafter_snap.zig").Saved;
 
-/// Feeds one chunk of `ids`, the prompt's rows from `cache.len` on; `prefill_widths` counts a chunk once it has run.
+pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !void {
+    var at: usize = 0;
+    while (at < ids.len) at += try feedChunk(self, cache, ids[at..], stream, pictures);
+}
+
 pub fn feedChunk(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !usize {
     const base = cache.len;
     if (stream) |sm| std.debug.assert(sm.prompt().len >= base + ids.len);
@@ -100,7 +104,6 @@ pub fn drop(self: anytype, stream: *lanes.Stream) void {
     self.held -= st.cacheBytes(entry.value.capacity);
     entry.value.deinit();
     self.gpa.destroy(entry.value);
-    if (self.room) |r| r.fit(r.ctx, self.options.budget - self.held, null, &.{});
 }
 
 pub fn whole(self: anytype, stream: *lanes.Stream) !void {
@@ -108,11 +111,9 @@ pub fn whole(self: anytype, stream: *lanes.Stream) !void {
     errdefer drop(self, stream);
     var pictures = try img.Rows.init(self.gpa, self.options.images, stream, cache.len);
     defer pictures.deinit();
-    try self.feed(cache, stream.prompt()[cache.len..], stream, &pictures);
-    stream.fill_at.store(@intCast(cache.len), .monotonic);
+    try feed(self, cache, stream.prompt()[cache.len..], stream, &pictures);
 }
 
-/// One chunk a call. `max_rows` is ignored on purpose, so the cuts and the bits stay the whole pass's.
 pub fn step(self: anytype, stream: *lanes.Stream, _: u32) !bool {
     if (stream.images.len > 0) {
         try whole(self, stream);
