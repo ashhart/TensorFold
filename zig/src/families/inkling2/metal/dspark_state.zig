@@ -101,8 +101,8 @@ pub fn globalRing(capacity: usize) usize {
     return std.mem.alignForward(usize, capacity, global_step);
 }
 
-pub fn scoreBytes(_: usize) u64 {
-    return 0;
+pub fn scoreBytes(capacity: usize) u64 {
+    return @import("dspark_units.zig").scoreBytes(capacity);
 }
 
 /// Two sliding layers hold two fixed K/V rings; layer 1 holds two global K/V rings.

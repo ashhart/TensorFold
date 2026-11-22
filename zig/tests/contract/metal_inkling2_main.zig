@@ -19,6 +19,7 @@ pub const Suites = struct {
     loop: @import("metal_inkling2_loop.zig").Suite,
     runtime: @import("metal_inkling2_runtime.zig").Suite,
     dspark: @import("metal_inkling2_dspark.zig").Suite,
+    dspark_units: @import("metal_inkling2_dspark_units.zig").Suite,
     draft_head_q4: @import("metal_inkling2_draft_head_q4.zig").Suite,
     vision: @import("metal_inkling2_vision.zig").Suite,
     tree: @import("metal_inkling2_tree.zig").Suite,
@@ -44,6 +45,7 @@ pub const Suites = struct {
             .loop = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .runtime = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dspark = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .dspark_units = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .draft_head_q4 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .vision = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .tree = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
@@ -67,6 +69,7 @@ pub const Suites = struct {
         try s.loop.collect(only);
         try s.runtime.collect(only);
         try s.dspark.collect(only);
+        try s.dspark_units.collect(only);
         try s.draft_head_q4.collect(only);
         try s.vision.collect(only);
         try s.tree.collect(only);
@@ -91,6 +94,7 @@ pub const Suites = struct {
         s.loop.deinit();
         s.runtime.deinit();
         s.dspark.deinit();
+        s.dspark_units.deinit();
         s.draft_head_q4.deinit();
         s.vision.deinit();
         s.tree.deinit();
