@@ -96,7 +96,7 @@ pub fn convInputsForAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.
     }
 }
 
-pub fn attendEach(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: anytype, seg_meta: anytype, specs: []const ap.BatchedSegSpec, prep_cfg: ap.Prep, proj_ref: attention.Ref, scale_refs: [2]attention.Ref, meta_override: ?attention.RowMeta, decode: bool, original: bool) !void {
+pub fn attendEach(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: anytype, seg_meta: anytype, specs: []const ap.BatchedSegSpec, prep_cfg: ap.Prep, proj_ref: attention.Ref, scale_refs: [2]attention.Ref, meta_override: ?attention.RowMeta, decode: bool, original: bool, prompt: bool) !void {
     var launches: [state.max_segments]ap.Launch = undefined;
     var depths: [state.max_segments]bool = @splat(false); // segments main's depth kernel serves whole
     var tree_launches: [state.max_segments]ap.TreeLaunch = undefined;
@@ -114,8 +114,9 @@ pub fn attendEach(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
         const layer0 = cache.attentionLayer(&m.weight_plan, v.cache_slot, rows);
         bases[si] = base;
         starts[si] = @intCast(cache.len);
-        layers[si] = .{ .window = layer0.window, .ring = @intCast(cache.ring(v.cache_slot)), .chunk = layer0.chunk, .tau = layer0.tau };
-        rrs[si] = .{ .rows = @intCast(rows), .heads = 24, .kv_heads = 8, .last_pos = specs[si].last_pos, .streams = 1 };
+        const tiled = prompt and m.attention.units and m.experts.units != null and layer0.window > 0 and !seg_meta[si].is_tree;
+        layers[si] = .{ .window = layer0.window, .ring = @intCast(cache.ring(v.cache_slot)), .chunk = if (tiled) ap.tile_keys else layer0.chunk, .tau = layer0.tau };
+        rrs[si] = .{ .rows = @intCast(rows), .heads = 24, .kv_heads = 8, .last_pos = specs[si].last_pos, .streams = 1, .prompt = tiled };
         metas[si] = meta_override orelse attention.RowMeta{
             .pos = a(at(s.pos, base * 4)),
             .seg_of = a(at(s.seg_of, base * 4)),

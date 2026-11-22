@@ -36,11 +36,11 @@ pub const PrepArgs = extern struct {
 };
 pub const AttnArgs = extern struct { heads: u32, kv_heads: u32, ring: u32, window: u32, chunk: u32, c0: u32, chunks: u32, scale: f32 };
 pub const MergeArgs = extern struct { heads: u32, window: u32, chunk: u32, c0: u32, chunks: u32, subs: u32 = 1 };
-pub const PromptArgs = extern struct { heads: u32, kv_heads: u32, ring: u32, chunk: u32, c0: u32, chunks: u32, scale: f32 };
+pub const PromptArgs = extern struct { heads: u32, kv_heads: u32, ring: u32, chunk: u32, c0: u32, chunks: u32, scale: f32, window: u32 = 0 };
 pub const PromptTreeArgs = extern struct { heads: u32, kv_heads: u32, ring: u32, chunk: u32, c0: u32, chunks: u32, scale: f32, p_tile: u32, c_off: u32, max_pos: u32 };
 comptime {
     if (@sizeOf(Seg) != 24 or @sizeOf(BatchedSeg) != 32 or @sizeOf(PrepArgs) != 36 or @sizeOf(AttnArgs) != 32) @compileError("Inkling attention ABI drift");
-    if (@sizeOf(MergeArgs) != 24 or @sizeOf(PromptArgs) != 28 or @sizeOf(PromptTreeArgs) != 40) @compileError("Inkling prompt ABI drift");
+    if (@sizeOf(MergeArgs) != 24 or @sizeOf(PromptArgs) != 32 or @sizeOf(PromptTreeArgs) != 40) @compileError("Inkling prompt ABI drift");
 }
 
 pub const Layer = struct {
@@ -59,7 +59,7 @@ pub const Layer = struct {
     }
 };
 pub const Prep = struct { qk_clip: f32 = 22.627416997969522, rel_clip: f32 = 8, floor: f32 = 8192, alpha: f32 = 0.1, eps: f32 = 1e-6 };
-pub const Rows = struct { rows: u32, heads: u32 = 24, kv_heads: u32 = 8, last_pos: u32, streams: u32 = 1 };
+pub const Rows = struct { rows: u32, heads: u32 = 24, kv_heads: u32 = 8, last_pos: u32, streams: u32 = 1, prompt: bool = false };
 
 pub fn ringFor(window: u32, rows: u32) u32 {
     return @intCast(std.mem.alignForward(usize, @as(usize, window) + rows - 1, tile_keys));
@@ -79,7 +79,8 @@ pub fn tilesStayInRing(l: Layer) bool {
     return l.ring % tile_keys == 0 and l.chunk % tile_keys == 0;
 }
 pub fn usePrompt(r: Rows, l: Layer, stride: u32, slots: usize) bool {
-    return l.window == 0 and r.streams == 1 and !split(r, stride, slots);
+    if (l.window > 0) return r.prompt and r.streams == 1;
+    return r.streams == 1 and !split(r, stride, slots);
 }
 pub fn useSlidingPrompt(r: Rows, l: Layer) bool {
     return l.window > 0 and r.streams == 1 and r.rows >= sliding_prompt_min_rows and r.kv_heads > 0 and r.heads == r.kv_heads * 3;
@@ -125,6 +126,11 @@ pub fn attend(r: Rows, l: Layer, stride: u32, slots: usize) error{Inkling2Partia
     if (usePrompt(r, l, stride, slots)) {
         std.debug.assert(tilesStayInRing(l));
         const blocks = std.math.divCeil(u32, r.rows * (r.heads / r.kv_heads), prompt_pairs) catch unreachable;
+        if (l.window > 0) {
+            const first_pos = r.last_pos + 1 - r.rows;
+            const c0 = ((first_pos + 1) -| l.window) / l.chunk;
+            return .{ .path = .prompt, .grid = .{ blocks, r.kv_heads, r.last_pos / l.chunk - c0 + 1 }, .threads = prompt_threads, .merge_grid = merge_grid, .partials_rh = stride, .c0 = c0 };
+        }
         return .{ .path = .prompt, .grid = .{ blocks, r.kv_heads, stride }, .threads = prompt_threads, .merge_grid = merge_grid, .partials_rh = stride };
     }
     if (useSlidingPrompt(r, l)) return attendSlidingPrompt(r, l, stride);
