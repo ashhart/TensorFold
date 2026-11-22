@@ -101,9 +101,8 @@ pub fn globalRing(capacity: usize) usize {
     return std.mem.alignForward(usize, capacity, global_step);
 }
 
-/// The tensor-unit attention's partial store at `capacity`; a GPU without the units allocates none and charges 0.
-pub fn scoreBytes(capacity: usize, units: bool) u64 {
-    return if (units) @import("dspark_units.zig").scoreBytes(capacity) else 0;
+pub fn scoreBytes(capacity: usize) u64 {
+    return @import("dspark_units.zig").scoreBytes(capacity);
 }
 
 /// Two sliding layers hold two fixed K/V rings; layer 1 holds two global K/V rings.
