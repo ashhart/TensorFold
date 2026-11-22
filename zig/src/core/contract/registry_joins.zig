@@ -176,6 +176,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("flint_records.zig").records ++
     @import("hy4_records.zig").metal ++
     @import("uocr_records.zig").records ++
+    @import("qwen3_asr_metal_records.zig").records ++
     @import("bolt_records.zig").records ++
     @import("steer_records.zig").metal ++
     @import("ricursive_records.zig").records;

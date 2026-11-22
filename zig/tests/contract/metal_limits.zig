@@ -258,6 +258,11 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     if (try @import("metal_family_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (try @import("metal_flashnext_35b_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (try @import("metal_flashnext_ane_limits.zig").launchOf(d, fun, assemble)) |l| return l;
+    if (std.mem.startsWith(u8, d.name, "qwen3-asr ")) {
+        if (!assemble) return undefined;
+        const t = @import("metal_qwen3_asr.zig").limitsText(d.name) orelse return error.UnknownLaunch;
+        return .{ .decl = d, .function = fun, .here = t, .pre_m5 = t };
+    }
     if (std.mem.startsWith(u8, fun, "tf_ctl_")) {
         if (!assemble) return undefined;
         text = sources.core_contract_controls;
