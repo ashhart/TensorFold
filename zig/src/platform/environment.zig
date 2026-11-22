@@ -269,6 +269,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_GLM_EXPERT_FORM", .scope = .glm, .kind = .word, .words = &.{ "classic", "factored" }, .forms = "classic or factored at every width (unset races the two at each width when a build first loads)" },
     .{ .name = "TF_GLM_KEEP_SEQS", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_KV_SPLIT", .scope = .glm, .kind = .word, .words = &.{ "0", "off", "1", "on" }, .forms = "0, off, 1 or on" },
+    .{ .name = "TF_FLASHNEXT_HIP_TAIL_GRAPH", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; HIP one stream and rank with graphs enabled)" },
     .{ .name = "TF_FLASHNEXT_PROMPT_BF16", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_FLASHNEXT_WINDOW_GRAPH", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_FLASHNEXT_WINDOW_GRAPH_PARITY", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0)" },
