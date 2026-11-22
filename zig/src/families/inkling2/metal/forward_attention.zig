@@ -55,7 +55,7 @@ fn staticPostConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cac
     if (is_tree) {
         tree.convStatic(&m.tree, e, taps, r(weight), at(s.conv_src, base * 4 * 4), at(out.buf, out.off + base * channels * 2), @intCast(rows), @intCast(channels));
     } else {
-        glue.convStatic(&m.glue, e, taps, r(weight), at(out.buf, out.off + base * channels * 2), @intCast(rows), @intCast(channels));
+        glue.convStaticDirect(&m.glue, e, cache.history(slot, conv_state), at(raw.buf, raw.off + base * channels * 2), r(weight), at(out.buf, out.off + base * channels * 2), @intCast(rows), @intCast(channels));
     }
 }
 
@@ -133,20 +133,12 @@ fn convInputsForAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scra
         return;
     }
     switch (w.attn.k_conv) {
-        .static => |kw| switch (w.attn.v_conv) {
-            .static => |vw| glue.convStaticKv(&m.glue, e, k_taps, r(kw), k_out, v_taps, r(vw), v_out, @intCast(rows), state.kv_width),
-            .dynamic => |vd| {
-                glue.convStatic(&m.glue, e, k_taps, r(kw), k_out, @intCast(rows), state.kv_width);
-                glue.convDynamic(&m.glue, e, v_taps, v_in, r(vd.static_w), r(vd.projection), v_out, @intCast(rows), state.kv_width);
-            },
-        },
-        .dynamic => |kd| switch (w.attn.v_conv) {
-            .dynamic => |vd| glue.convDynamicKv(&m.glue, e, k_taps, k_in, r(kd.static_w), r(kd.projection), k_out, v_taps, v_in, r(vd.static_w), r(vd.projection), v_out, @intCast(rows), state.kv_width),
-            .static => |vw| {
-                glue.convDynamic(&m.glue, e, k_taps, k_in, r(kd.static_w), r(kd.projection), k_out, @intCast(rows), state.kv_width);
-                glue.convStatic(&m.glue, e, v_taps, r(vw), v_out, @intCast(rows), state.kv_width);
-            },
-        },
+        .static => |kw| glue.convStaticDirect(&m.glue, e, cache.history(v.cache_slot, 0), at(s.k_raw, base * state.kv_width * 2), r(kw), k_out, @intCast(rows), state.kv_width),
+        .dynamic => |kd| glue.convDynamicDirect(&m.glue, e, cache.history(v.cache_slot, 0), at(s.k_raw, base * state.kv_width * 2), k_in, r(kd.static_w), r(kd.projection), k_out, @intCast(rows), state.kv_width),
+    }
+    switch (w.attn.v_conv) {
+        .static => |vw| glue.convStaticDirect(&m.glue, e, cache.history(v.cache_slot, 1), at(s.v_raw, base * state.kv_width * 2), r(vw), v_out, @intCast(rows), state.kv_width),
+        .dynamic => |vd| glue.convDynamicDirect(&m.glue, e, cache.history(v.cache_slot, 1), at(s.v_raw, base * state.kv_width * 2), v_in, r(vd.static_w), r(vd.projection), v_out, @intCast(rows), state.kv_width),
     }
 }
 

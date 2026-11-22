@@ -39,7 +39,7 @@ test "every current generated Inkling and LFM2 library matches its reviewed sour
     try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
     try equal(ink.prompt_attention, 39890, "ce3b2cef772881b9462b1d92eb7cb4cf72d8d8083a3487f161c8e45de35ba6dc");
     try equal(ink.prompt_attention_pre_m5, 39914, "c87dd97c9c163da7e8cd46f771498b1f3976fbe6d0b34d18a12505f4c9b70069");
-    try equal(ink.glue, 42623, "0f4564349cd972c641812ab3d1fc71da085b88a045f28c794ecd35ff9718def7");
+    try equal(ink.glue, 43095, "76b777ccc8997aea22ca113c5dc507eb339444f079feec3ef6de0d1e5d52a9a9");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
     try equal(ink.experts_units, 75820, "62306b93de9cbfe1ce27ea205762986ae76ca12dbcdc6b18ad65c8e2b322ebc4");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
@@ -55,7 +55,7 @@ test "every current generated Inkling and LFM2 library matches its reviewed sour
     try equal(ink.vision, 40124, "f3bccee002e5b0d7572dc25316538b384e397a4f5dba3f4ac99839e434d848c6");
     try equal(ink.inkling2_dflash2, 22370, "74a5e9a2324b5875a754e931243203bf19b426758fe6a2a524c62f6809f96dbd");
     try equal(ink.sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
-    try equal(ks.inkling2_glue, 27978, "584e06e726d4fc7a74212a04c2cdd3b589b5425871498479ce9597b5d167f65b");
+    try equal(ks.inkling2_glue, 28330, "425d4a8bf6e58242d7ce42680e716fd4caef892da07881c53e6d87b440395cda");
     try equal(ks.inkling2_sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
     try equal(ks.lfm2_prompt_masked.source, 16617, "5b5edd3224410f5bebb192cb2781692e21a17baad26be73b8e842f2bee92b0f0");
     try equal(ks.inkling2_runtime, 7891, "9f3cff7027ad7b6b5229956688ae2f4b5e00af30e0bd1761a94f0c4c81fa7b01");
