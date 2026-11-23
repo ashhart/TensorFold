@@ -73,7 +73,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         const Pass = struct {
             s: *const Bufs,
-            k: struct { moe_sum: cuda.Function },
+            k: struct { moe_sum: cuda.Function, pdl: bool = false },
             stream: cuda.Stream,
             pending_f32: bool = false,
         };
