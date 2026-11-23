@@ -234,6 +234,7 @@ pub const kernels = [_]Kernel{
     // ours: Inkling 2's vision tower glue
     .{ .name = "inkling2_vision", .src = "inkling2/vision", .flags = glue },
     .{ .name = "ricursive_dflash2", .flags = glue, .min_sm = 80 }, // ours: Ripple's DFlash2 drafter glue (norms, attention prep, block conv, SiLU), dflash2.metal step for step
+    .{ .name = "inkling2_loop", .src = "inkling2/loop", .flags = glue }, // ours: Inkling 2 Mini's loop messages and gates
     .{ .name = "glm_quant", .flags = torch_ops }, // ours: GLM's draft-only weight quantizers, torch at load in the Python family
     .{ .name = "exl3_linear", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // exl3/linear.cu's device code, tensorfold_exl3_linear_v5
     .{ .name = "exl3_experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // exl3/experts.cu's device code, tensorfold_exl3_experts
