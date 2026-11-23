@@ -468,8 +468,7 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
 }
 
 pub const parallel = @import("cli_parallel.zig").parallel;
-pub const parallelFixed = @import("cli_parallel.zig").parallelFixed;
-/// What a server asks of its engine, from its flags.
+pub const parallelFixed = @import("cli_parallel.zig").parallelFixed;/// What a server asks of its engine, from its flags.
 pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args) !api.Open {
     const reclaim = try @import("sys").environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false);
     return @import("drama_cfg.zig").withGuidance(args.cfg, .{
