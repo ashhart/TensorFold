@@ -41,7 +41,8 @@ fn passed(h: *LaneHost, job: *const Job) bool {
 /// What queued `job` is passed over for (null: it is not).
 fn passedFor(h: *LaneHost, job: *const Job) ?Wait {
     if (prefix.waiting(job)) return .prefix_cut;
-    if (fetch.held(h, job) or @import("lane_remote.zig").held(job)) return .state_read;
+    if (fetch.held(h, job)) return .state_read;
+    if (@import("lane_remote.zig").held(job)) return .remote_fill;
     return null;
 }
 
