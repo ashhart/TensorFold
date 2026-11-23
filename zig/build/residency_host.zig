@@ -16,6 +16,8 @@ pub fn steps(b: *std.Build) void {
     residency.dependOn(&run.step);
     residency.dependOn(&first_touch_run.step);
     residency.dependOn(&epoch_run.step);
+    const automatic_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/native/automatic_lanes.zig"), .target = b.graph.host });
+    b.step("test-automatic-lanes-host", "Family ceilings clamp automatic lane requests without hiding explicit refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = automatic_lanes })).step);
     const timeline_module = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_timeline.zig"), .target = b.graph.host, .link_libc = true });
     const timeline = b.addRunArtifact(b.addTest(.{ .root_module = timeline_module, .filters = &.{ "timeline stage records:", "timeline rounds:", "timeline init:", "timeline kernels:", "timeline labels:" } }));
     b.step("test-metal-timeline-host", "Metal 4 timeline allocation failure boundaries without a device").dependOn(&timeline.step);
