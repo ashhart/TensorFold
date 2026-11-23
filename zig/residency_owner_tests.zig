@@ -37,6 +37,8 @@ pub const kv_pool = @import("src/core/kv_pool.zig");
 pub const metal_kv_pages = @import("src/core/metal_kv_pages.zig");
 pub const sensenova_loop = @import("src/families/sensenova_loop/sensenova_loop.zig");
 pub const exlr8_projection = @import("src/core/exlr8_projection.zig");
+pub const dspine = @import("src/core/dspine.zig");
+pub const lanes = @import("lanes");
 const a = std.testing.allocator;
 
 test "residency owner GLM: actual arena slots tower and snapshots match live unique allocations" {
