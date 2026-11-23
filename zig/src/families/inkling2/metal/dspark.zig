@@ -1,4 +1,4 @@
-//! Inkling 2 Mini DSpark: batched async context absorb, online-softmax block pass, and GPU chain draw.
+//! Inkling 2 Mini DSpark kernels behind the shared lane host, with batched async absorb and GPU chain draw.
 const std = @import("std");
 const builtin = @import("builtin");
 const mtl = @import("metal");
@@ -12,12 +12,13 @@ const attention_units = @import("dspark_units.zig");
 const dspark_sample = @import("dspark_sample.zig");
 const weight_loader = @import("dspark_weights.zig");
 const state = @import("dspark_state.zig");
+const host = @import("../dspark_lanes.zig");
 const st = @import("state.zig");
 const lane_snap = @import("dspark_snap.zig");
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
 const Ref = k.Ref;
-const tap_list = [_]u32{ 5, 23, 41, 48 };
+const tap_list = host.taps;
 const draft_prior = [_]f64{ 0.55, 0.45, 0.35 };
 fn at(buf: mtl.Buffer, off: usize) Ref {
     return .{ .buf = buf, .off = off };
@@ -37,6 +38,7 @@ fn sampledOf(s: ?lanes.Sampling) ?lanes.Sampling {
     return if (t.temperature > 0) t else null;
 }
 pub const Drafter = struct {
+    pub const Lane = state.Lane;
     gpa: std.mem.Allocator,
     target: *const Model,
     weights: weight_loader.Loaded,
@@ -44,11 +46,10 @@ pub const Drafter = struct {
     sampler: dspark_sample.Sampler,
     scratch: state.Scratch,
     units: attention_units.State = .{},
-    capacity: usize = 1,
     step_ms: f64 = 0,
     hold_costs: [8]lanes.depth.HoldCost = undefined,
     hold_timed: usize = 0,
-    contexts: std.AutoHashMapUnmanaged(*Stream, state.Lane) = .empty,
+    lanes: host.Lifecycle(Drafter) = undefined,
     absorb_fences: [3]mtl.counters.Fence = undefined,
     absorb_cbs: [3]?mtl.CommandBuffer = @splat(null),
     absorb_ring: usize = 0,
@@ -67,6 +68,7 @@ pub const Drafter = struct {
             .sampler = undefined,
             .scratch = undefined,
         };
+        d.lanes = host.Lifecycle(Drafter).init(gpa, d);
         errdefer d.weights.deinit();
         d.pipelines = try k.Pipelines.load(device);
         errdefer d.pipelines.deinit();
@@ -90,9 +92,7 @@ pub const Drafter = struct {
             slot.* = null;
         };
         for (d.absorb_fences) |f| f.deinit();
-        var it = d.contexts.valueIterator();
-        while (it.next()) |lane| lane.deinit();
-        d.contexts.deinit(d.gpa);
+        d.lanes.deinit();
         d.units.deinit();
         d.scratch.deinit();
         d.sampler.deinit();
@@ -116,30 +116,28 @@ pub const Drafter = struct {
     pub const ring_slack = state.global_step - 1;
     /// Settles pending absorbs and updates the per-lane global ring capacity before any stream opens.
     pub fn setContext(d: *Drafter, window: u32) !void {
-        const capacity: usize = @intCast(window);
-        if (capacity == 0 or capacity > 1048576) return error.DSparkLaneGeometry;
-        if (d.contexts.count() != 0) return error.DSparkContextActive;
+        try d.lanes.setContext(window);
+    }
+
+    pub fn reserveContext(d: *Drafter, capacity: usize) !void {
         try d.settle();
         try d.units.setContext(d.target.device, capacity);
-        d.capacity = capacity;
+    }
+
+    pub fn openLane(d: *Drafter, capacity: usize) !Lane {
+        return Lane.init(d.target.device, capacity);
+    }
+
+    pub fn closeLane(_: *Drafter, lane: *Lane) void {
+        lane.deinit();
     }
 
     pub fn drafter(d: *Drafter) dr.Drafter {
-        return .{ .ptr = d, .vtable = &.{
-            .taps = tapsFn,
-            .facts = factsFn,
-            .open = openFn,
-            .absorb = absorbFn,
-            .hold = holdFn,
-            .clear_proposals = clearProposalsFn,
-            .held = heldFn,
-            .chances = chancesFn,
-            .release = releaseFn,
-        } };
+        return d.lanes.drafter();
     }
 
     pub fn saveSnap(d: *Drafter, stream: *Stream, at_pos: u32, tap: st.Tap, tap_gen: u64) !?state.Snap {
-        const lane = d.contexts.getPtr(stream) orelse return null;
+        const lane = d.lanes.streams.getPtr(stream) orelse return null;
         // absorbs run asynchronously: the rings and lane.end must be final before they are copied
         try d.settle();
         const tail = try lane_snap.resolveTailTap(tap, at_pos, lane.end, tap_gen);
@@ -147,7 +145,7 @@ pub const Drafter = struct {
     }
 
     pub fn restoreSnap(d: *Drafter, stream: *Stream, snap: ?*const state.Snap, at_pos: usize) !void {
-        const lane = d.contexts.getPtr(stream) orelse return;
+        const lane = d.lanes.streams.getPtr(stream) orelse return;
         const s = snap orelse return error.DSparkSnapshotMissing;
         const expected_end = std.math.add(u64, s.end, if (s.tail_off != null) @as(u64, 1) else 0) catch return error.DSparkSnapshotGeometry;
         if (expected_end != at_pos or expected_end > lane.rings[1]) return error.DSparkSnapshotGeometry;
@@ -172,72 +170,14 @@ pub const Drafter = struct {
 
     pub fn resetLane(d: *Drafter, stream: *Stream) void {
         d.settle() catch {};
-        if (d.contexts.getPtr(stream)) |lane| lane_snap.clearLane(lane);
+        if (d.lanes.streams.getPtr(stream)) |lane| lane_snap.clearLane(lane);
     }
 
-    fn cast(ptr: *anyopaque) *Drafter {
-        return @ptrCast(@alignCast(ptr));
-    }
-    fn tapsFn(_: *anyopaque) []const u32 {
-        return &tap_list;
+    pub fn policy(d: *const Drafter) dr.Facts {
+        return .{ .depth = 7, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .batched = true, .chances = true, .copy_first = true, .hold_costs = d.hold_costs[0..d.hold_timed], .stream_bytes = 0 };
     }
 
-    fn factsFn(ptr: *anyopaque) dr.Facts {
-        const d = cast(ptr);
-        return .{ .depth = 7, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .batched = true, .chances = true, .copy_first = true, .hold_costs = d.hold_costs[0..d.hold_timed], .stream_bytes = @intCast(state.laneBytes(d.capacity)) };
-    }
-
-    fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {
-        const d = cast(ptr);
-        if (d.contexts.contains(stream)) return error.DraftStreamOpen;
-        const lane = try state.Lane.init(d.target.device, d.capacity);
-        errdefer {
-            var owned = lane;
-            owned.deinit();
-        }
-        try d.contexts.put(d.gpa, stream, lane);
-    }
-
-    fn releaseFn(ptr: *anyopaque, stream: *Stream) void {
-        const d = cast(ptr);
-        d.settle() catch {};
-        if (d.contexts.fetchRemove(stream)) |entry| {
-            var lane = entry.value;
-            lane.deinit();
-        }
-    }
-
-    fn clearProposalsFn(ptr: *anyopaque, stream: *Stream) void {
-        const d = cast(ptr);
-        d.settle() catch {};
-        if (d.contexts.getPtr(stream)) |lane| {
-            lane.held_len = 0;
-            lane.sampled = false;
-        }
-    }
-
-    fn heldFn(ptr: *anyopaque, streams: []const *Stream, out: []const []u32) anyerror!void {
-        const d = cast(ptr);
-        for (streams, out) |stream, tokens| {
-            const lane = d.contexts.getPtr(stream) orelse return error.DraftStreamUnknown;
-            if (tokens.len > lane.held_len) return error.DraftHeldFewer;
-            @memcpy(tokens, lane.held[0..tokens.len]);
-        }
-    }
-
-    fn chancesFn(ptr: *anyopaque, stream: *Stream, out: []f64) anyerror!bool {
-        const d = cast(ptr);
-        const lane = d.contexts.getPtr(stream) orelse return false;
-        if (lane.held_len == 0 or lane.sampled or out.len > lane.held_len) return false;
-        var reach: f64 = 1;
-        for (out, lane.probs[0..out.len]) |*o, p| {
-            reach *= @as(f64, p);
-            o.* = reach;
-        }
-        return true;
-    }
-
-    fn settle(d: *Drafter) !void {
+    pub fn settle(d: *Drafter) !void {
         const start = d.absorb_ring % 3;
         var first_err: ?anyerror = null;
         for (0..3) |offset| {
@@ -278,14 +218,13 @@ pub const Drafter = struct {
         };
     }
 
-    fn absorbFn(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
-        const d = cast(ptr);
+    pub fn absorb(d: *Drafter, items: []const dr.Absorb) anyerror!void {
         if (items.len == 0) return;
         const row_bytes = 4 * state.hidden * 2;
         const positions = try d.gpa.alloc(u64, items.len);
         defer d.gpa.free(positions);
         for (items, positions) |item, *pos| {
-            const lane = d.contexts.getPtr(item.stream) orelse return error.DraftStreamUnknown;
+            const lane = d.lanes.streams.getPtr(item.stream) orelse return error.DraftStreamUnknown;
             const f = item.features;
             if (f.space != .device or f.dtype != .bf16 or f.row_bytes != row_bytes) return error.DraftFeaturesUnsupported;
             if (item.rows != null) return error.TreesNotBuilt;
@@ -318,7 +257,7 @@ pub const Drafter = struct {
                 const rows: usize = @intCast(@min(@as(u64, state.absorb_rows - total_rows), rem));
                 const source = mtl.Buffer{ .id = @ptrFromInt(item.features.buffer) };
                 const off = item.features.offset + @as(usize, @intCast(positions[idx] - item.start)) * row_bytes;
-                slices[n] = .{ .lane = d.contexts.getPtr(item.stream).?, .taps = at(source, off), .start = positions[idx], .rows = rows, .row_off = total_rows };
+                slices[n] = .{ .lane = d.lanes.streams.getPtr(item.stream).?, .taps = at(source, off), .start = positions[idx], .rows = rows, .row_off = total_rows };
                 positions[idx] += rows;
                 total_rows += rows;
                 n += 1;
@@ -328,7 +267,7 @@ pub const Drafter = struct {
             need_barrier = true;
         }
         for (items) |item| {
-            const lane = d.contexts.getPtr(item.stream).?;
+            const lane = d.lanes.streams.getPtr(item.stream).?;
             if (item.start > lane.end) lane.from = item.start;
             lane.end = item.start + item.features.rows;
             lane.held_len = 0;
@@ -495,8 +434,7 @@ pub const Drafter = struct {
         d.step_ms = @max(ms7 - ms1, 0.0) / 6.0;
     }
 
-    fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
-        const d = cast(ptr);
+    pub fn hold(d: *Drafter, items: []const dr.Hold) anyerror!void {
         const s = &d.scratch;
         var off: usize = 0;
         while (off < items.len) {
@@ -511,7 +449,7 @@ pub const Drafter = struct {
             var flags: u32 = 0;
             var max_depth: usize = 0;
             for (pass, 0..) |item, i| {
-                const lane = d.contexts.getPtr(item.stream) orelse return error.DraftStreamUnknown;
+                const lane = d.lanes.streams.getPtr(item.stream) orelse return error.DraftStreamUnknown;
                 if (item.depth == 0 or item.position == 0) return error.DraftDepth;
                 const anchor = item.position - 1;
                 if (lane.end != anchor) return error.DraftContextGap;
@@ -565,10 +503,12 @@ test "Mini taps and block depth match checkpoint section eight" {
 
 test "DSpark exposes batched priced chances, sampled fallback, and copy_first" {
     if (!builtin.os.tag.isDarwin()) return error.SkipZigTest;
-    var d: Drafter = .{ .gpa = std.testing.allocator, .target = undefined, .weights = undefined, .pipelines = undefined, .sampler = undefined, .scratch = undefined, .capacity = 128, .step_ms = 0.25 };
+    var d: Drafter = .{ .gpa = std.testing.allocator, .target = undefined, .weights = undefined, .pipelines = undefined, .sampler = undefined, .scratch = undefined, .step_ms = 0.25 };
+    d.lanes = host.Lifecycle(Drafter).init(std.testing.allocator, &d);
+    d.lanes.capacity = 128;
     d.hold_costs[0] = .{ .streams = 1, .depth = 1, .ms = 1.5 };
     d.hold_timed = 1;
-    defer d.contexts.deinit(std.testing.allocator);
+    defer d.lanes.streams.deinit(std.testing.allocator);
     const dr_vt = d.drafter();
     const f = dr_vt.facts();
     try std.testing.expectEqual(@as(u32, 7), f.depth);
@@ -582,16 +522,16 @@ test "DSpark exposes batched priced chances, sampled fallback, and copy_first" {
     const s: *Stream = @ptrCast(@alignCast(&fake_stream));
     var lane: state.Lane = .{ .k = undefined, .v = undefined, .rings = .{ 1, 1, 1 }, .newest = undefined, .held_len = 3 };
     lane.probs[0..3].* = .{ 0.8, 0.5, 0.25 };
-    try d.contexts.put(std.testing.allocator, s, lane);
+    try d.lanes.streams.put(std.testing.allocator, s, lane);
     var out: [3]f64 = undefined;
     try std.testing.expect(try dr_vt.chances(s, &out));
     try std.testing.expectApproxEqAbs(@as(f64, 0.8), out[0], 1e-6);
     try std.testing.expectApproxEqAbs(@as(f64, 0.4), out[1], 1e-6);
     try std.testing.expectApproxEqAbs(@as(f64, 0.1), out[2], 1e-6);
-    d.contexts.getPtr(s).?.sampled = true;
+    d.lanes.streams.getPtr(s).?.sampled = true;
     try std.testing.expect(!try dr_vt.chances(s, &out));
     dr_vt.vtable.clear_proposals.?(dr_vt.ptr, s);
-    try std.testing.expect(!d.contexts.getPtr(s).?.sampled);
+    try std.testing.expect(!d.lanes.streams.getPtr(s).?.sampled);
     try std.testing.expect(!try dr_vt.chances(s, &out));
 }
 
