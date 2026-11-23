@@ -124,6 +124,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 staged: bool = false,
                 /// This round's lanes take their attention in one launch a kernel (batch_lanes).
                 lanes_attn: bool = false,
+                /// A lone prompt pass's rows gathered a pass ahead; null: each pass gathers its own.
+                ahead: ?*@import("cuda_ple_next.zig").NS(S).Next = null,
                 /// The engine's part profiler (TF_FLASHNEXT_ROUND_PROFILE): null unless the switch is on.
                 prof: ?*round_prof.Prof = null,
                 /// Looped overlay LoRAs for this step (cuda_loop_pass.zig); null uses stock blocks.
@@ -486,7 +488,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const emb = s.hostEmb(n);
                     const xs = s.hostXs(n);
                     var gather: Gather = .{ .ngram = self.m.ngram, .history = self.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = self.io, .lanes = self.lanes };
-                    var thread: ?std.Thread = if (self.prepared or self.staged) null else try std.Thread.spawn(.{}, Gather.main, .{&gather});
+                    const own = !self.prepared and !self.staged and self.lanes.len == 0 and self.m.loop == null;
+                    const ahead = if (self.ahead) |a| own and a.covers(self.seq.history[0..], ids) else false;
+                    var thread: ?std.Thread = if (self.prepared or self.staged or ahead) null else try std.Thread.spawn(.{}, Gather.main, .{&gather});
                     defer if (thread) |th| th.join();
                     if (!self.staged) try self.stage(ids);
                     try @import("cuda_batch_input.zig").NS(S).embed(self, n);
@@ -496,9 +500,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         if (layer == ple_layer) {
                             if (thread) |th| th.join();
                             thread = null;
+                            if (ahead) try self.ahead.?.take(self.m.ngram, self.seq.history[0..], ids, emb, xs);
                             if (gather.failed) |err| return err;
                             if (Kernels.profile()) std.debug.print("batch: {d} rows' n-gram rows gathered on the host in {d:.1} ms\n", .{ n, @as(f64, @floatFromInt(gather.ns)) / 1e6 });
                             try @import("cuda_batch_input.zig").NS(S).uploadNgrams(self, emb, xs);
+                            if (self.ahead) |a| if (own) a.start(self.gpa, self.m.ngram, self.seq.history[0..], self.hooks.next);
                             if (self.pending != null) try self.writeback(0, n);
                             try self.pleBlock(lw, ids);
                             if (prof) |p| p.mark(.input);
