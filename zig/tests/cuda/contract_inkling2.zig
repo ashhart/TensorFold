@@ -33,6 +33,7 @@ pub const Set = struct {
         try set.group5.add(gpu, s, a, list);
         errdefer set.group5.deinit();
         try set.loop.init(gpu, s, a, list);
+        errdefer set.loop.deinit();
         return set;
     }
 
