@@ -50,6 +50,8 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     all.dependOn(&loop_cd_run.step);
     b.step("test-flashnext-loop-contract-host", "LoopCD kernel contract: fn_loop_cd emulated on the CPU through the gates references, and its planted faults").dependOn(&loop_cd_run.step);
     b.step("test-flashnext-glue-contract-host", "The flashnext prompt contract's served row range and its state alias").dependOn(&run.step);
+    const ahead = b.step("test-flashnext-gather-ahead-host", "A prompt pass's n-gram rows gathered a pass ahead equal its own gather");
+    ahead.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"gather ahead:"} })).step);
     const msg_starts = b.createModule(.{ .root_source_file = b.path("zig/src/native/flashnext_message_starts_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = family.import_table.get("engine_api").? }, .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cuda }, .{ .name = "flashnext", .module = family } } });
     const msg_starts_run = b.addRunArtifact(b.addTest(.{ .root_module = msg_starts, .filters = &.{"flashnext message starts:"} }));
     b.step("test-flashnext-message-starts-host", "Flash Next's proven message starts, cut plan, budget and cache-off parity").dependOn(&msg_starts_run.step);

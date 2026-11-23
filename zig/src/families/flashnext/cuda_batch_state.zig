@@ -155,6 +155,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             host_logits: bool = true,
             /// Prompt cache marks inside this pass: each one's states go to its kept buffer.
             marks: [max_marks]Mark = .{ .{}, .{} },
+            next: []const u32 = &.{}, // ids likely to start the next prompt pass
             /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best in its graph.
             tail: ?*const @import("cuda_graph_tail.zig").NS(S).Tail = null,
         };

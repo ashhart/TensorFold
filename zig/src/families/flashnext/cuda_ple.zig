@@ -578,6 +578,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = ple_reader;
             _ = ple_fp8;
             _ = @import("cuda_ple_ahead.zig").NS(S);
+            _ = @import("cuda_ple_next.zig").NS(S);
         }
     };
 }
