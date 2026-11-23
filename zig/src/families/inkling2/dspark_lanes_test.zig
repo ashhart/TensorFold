@@ -173,3 +173,149 @@ test "one backend call drafts every stream's hold, and a refused hold reaches no
     try testing.expectError(error.DraftStreamUnknown, d.held(&.{&c}, &.{gb[0..1]}));
     try testing.expectEqual(@as(u32, 2), fake.opened);
 }
+
+const AsyncBackend = struct {
+    pub const Lane = struct {
+        rings: [3]usize,
+        held: [7]u32 = .{ 10, 11, 12, 13, 14, 15, 16 },
+        probs: [7]f32 = .{ 0.8, 0.5, 0.25, 1, 1, 1, 1 },
+        held_len: u32 = 3,
+        sampled: bool = false,
+    };
+    const prior = [_]f64{ 0.55, 0.45, 0.35 };
+    const costs = [_]lanes.depth.HoldCost{.{ .streams = 2, .depth = 7, .ms = 1.5 }};
+    reserved: usize = 0,
+    closed: usize = 0,
+    settled: usize = 0,
+    absorbs: usize = 0,
+    holds: usize = 0,
+    fail_reserve: bool = false,
+    fail_open: bool = false,
+    opened: usize = 0,
+    closed_after_settle: usize = 0,
+    observe: ?*Lane = null,
+    saw_sampled: bool = false,
+
+    pub fn reserveContext(b: *AsyncBackend, capacity: usize) !void {
+        if (b.fail_reserve) return error.ReserveFailed;
+        b.reserved = capacity;
+    }
+    pub fn openLane(b: *AsyncBackend, capacity: usize) !Lane {
+        if (b.fail_open) return error.OpenFailed;
+        b.opened += 1;
+        return .{ .rings = dl.rings(capacity) };
+    }
+    pub fn closeLane(b: *AsyncBackend, _: *Lane) void {
+        b.closed += 1;
+        b.closed_after_settle = b.settled;
+    }
+    pub fn settle(b: *AsyncBackend) !void {
+        b.settled += 1;
+        if (b.observe) |lane| b.saw_sampled = lane.sampled;
+    }
+    pub fn policy(_: *const AsyncBackend) dr.Facts {
+        return .{ .depth = 7, .step_ms = 0.25, .prior = &prior, .plain_guard = false, .batched = true, .chances = true, .copy_first = true, .hold_costs = &costs, .stream_bytes = 0 };
+    }
+    pub fn scoreBytes(capacity: usize) u64 {
+        return 99840 + 390 * @as(u64, @intCast(capacity));
+    }
+    pub fn absorb(b: *AsyncBackend, items: []const dr.Absorb) !void {
+        b.absorbs += 1;
+        try testing.expectEqual(@as(usize, 2), items.len);
+        try testing.expectEqual(@as(u64, 12), items[1].start);
+        try testing.expectEqual(@as(u64, 64), items[1].features.offset);
+        return error.AbsorbSubmitted;
+    }
+    pub fn hold(b: *AsyncBackend, items: []const dr.Hold) !void {
+        b.holds += 1;
+        try testing.expectEqual(@as(usize, 2), items.len);
+        try testing.expectEqual(@as(u32, 7), items[0].depth);
+        try testing.expectEqual(@as(f32, 0.5), items[1].sampling.?.temperature);
+        return error.HoldSubmitted;
+    }
+};
+
+test "shared async lifecycle preserves batched policy, held probabilities and callback ownership" {
+    var backend: AsyncBackend = .{};
+    var owner = dl.Lifecycle(AsyncBackend).init(testing.allocator, &backend);
+    defer owner.deinit();
+    try testing.expectError(error.DSparkLaneGeometry, owner.setContext(0));
+    try testing.expectError(error.DSparkLaneGeometry, owner.setContext(dl.max_context + 1));
+    backend.fail_reserve = true;
+    try testing.expectError(error.ReserveFailed, owner.setContext(257));
+    try testing.expectEqual(@as(usize, 1), owner.capacity);
+    backend.fail_reserve = false;
+    try owner.setContext(257);
+    try testing.expectEqual(@as(usize, 257), backend.reserved);
+    const d = owner.drafter();
+    try testing.expectEqual(@intFromPtr(&owner), @intFromPtr(d.ptr));
+    try testing.expectEqual(@intFromPtr(&backend), @intFromPtr(owner.backend));
+    const facts = d.facts();
+    try testing.expectEqualSlices(u32, &dl.taps, d.taps());
+    try testing.expectEqual(@as(u32, 7), facts.depth);
+    try testing.expect(facts.batched and facts.chances and facts.copy_first and !facts.plain_guard);
+    try testing.expectEqualSlices(f64, &AsyncBackend.prior, facts.prior);
+    try testing.expectEqual(@as(f64, 0.25), facts.step_ms);
+    try testing.expectEqualSlices(lanes.depth.HoldCost, &AsyncBackend.costs, facts.hold_costs);
+    try testing.expectEqual(dl.laneBytes(257), facts.stream_bytes);
+    const fit = dl.fitFor(AsyncBackend);
+    try testing.expectEqual(@as(u64, 390), fit.shared);
+    for ([_]usize{ 1, 127, 128, 129, 255, 256, 257, dl.max_context }) |capacity| {
+        try testing.expect(fit.fixed + capacity * fit.lane >= dl.laneBytes(capacity));
+        try testing.expectEqual(AsyncBackend.scoreBytes(capacity), AsyncBackend.scoreBytes(0) + capacity * fit.shared);
+    }
+    var a = try stream("async-a");
+    defer a.deinit(testing.allocator);
+    var b = try stream("async-b");
+    defer b.deinit(testing.allocator);
+    backend.fail_open = true;
+    try testing.expectError(error.OpenFailed, d.open(&a));
+    try testing.expectEqual(@as(usize, 0), owner.streams.count());
+    backend.fail_open = false;
+    try d.open(&a);
+    try testing.expectEqual(dl.rings(257), owner.streams.getPtr(&a).?.rings);
+    try testing.expectError(error.DraftStreamOpen, d.open(&a));
+    try testing.expectError(error.DSparkContextActive, owner.setContext(300));
+    try d.open(&b);
+    var held: [3]u32 = undefined;
+    try d.held(&.{&a}, &.{&held});
+    try testing.expectEqualSlices(u32, &.{ 10, 11, 12 }, &held);
+    var chances: [3]f64 = undefined;
+    try testing.expect(try d.chances(&a, &chances));
+    for (chances, [_]f64{ 0.8, 0.4, 0.1 }) |got, want| try testing.expectApproxEqAbs(want, got, 1e-6);
+    owner.streams.getPtr(&a).?.sampled = true;
+    try testing.expect(!try d.chances(&a, &chances));
+    try testing.expectError(error.AbsorbSubmitted, d.absorb(&.{ .{ .stream = &a, .features = features(1, 0), .start = 0, .follow = &.{} }, .{ .stream = &b, .features = features(2, 64), .start = 12, .follow = &.{} } }));
+    try testing.expectError(error.HoldSubmitted, d.hold(&.{ .{ .stream = &a, .pending = 1, .position = 1, .depth = 7 }, .{ .stream = &b, .pending = 2, .position = 13, .depth = 3, .sampling = .{ .seed = 1, .temperature = 0.5 } } }));
+    try testing.expectEqual(@as(usize, 1), backend.absorbs);
+    try testing.expectEqual(@as(usize, 1), backend.holds);
+    backend.observe = owner.streams.getPtr(&a).?;
+    d.vtable.clear_proposals.?(d.ptr, &a);
+    try testing.expect(backend.saw_sampled);
+    try testing.expectEqual(@as(usize, 1), backend.settled);
+    try testing.expect(!owner.streams.getPtr(&a).?.sampled);
+    try testing.expect(!try d.chances(&a, &chances));
+    try testing.expectError(error.DraftHeldFewer, d.held(&.{&a}, &.{&held}));
+    d.release(&a);
+    try testing.expectEqual(@as(usize, 2), backend.settled);
+    backend.observe = null;
+    try testing.expectEqual(@as(usize, 1), backend.closed);
+    try testing.expectEqual(@as(usize, 2), backend.closed_after_settle);
+    try testing.expectError(error.DraftStreamUnknown, d.held(&.{&a}, &.{&held}));
+    d.release(&b);
+    try testing.expectEqual(@as(usize, 2), backend.closed);
+    try owner.setContext(300);
+}
+
+test "shared async lifecycle closes a newly opened lane when inserting its stream fails" {
+    var backend: AsyncBackend = .{};
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    var owner = dl.Lifecycle(AsyncBackend).init(failing.allocator(), &backend);
+    defer owner.deinit();
+    var a = try stream("failed-insert");
+    defer a.deinit(testing.allocator);
+    try testing.expectError(error.OutOfMemory, owner.drafter().open(&a));
+    try testing.expectEqual(@as(usize, 0), owner.streams.count());
+    try testing.expectEqual(@as(usize, 1), backend.opened);
+    try testing.expectEqual(@as(usize, 1), backend.closed);
+}
