@@ -127,7 +127,7 @@ pub const Vision = struct {
 };
 
 /// Checkpoint quantization declared by config.json: ModelOpt NVFP4, EXL3 pack, or MLX 4-bit affine g64.
-pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, mlx_affine4 };
+pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, exl3, mlx_affine4 };
 
 pub const Config = struct {
     text: Text,
@@ -427,7 +427,7 @@ fn hasAnyMlxField(q: std.json.ObjectMap) bool {
     return q.get("mode") != null or q.get("bits") != null or q.get("group_size") != null;
 }
 
-/// Quantization in config.json: official ModelOpt NVFP4, EXL3 pack, or Mini's MLX 4-bit affine g64 pack.
+/// Quantization in config.json: ModelOpt NVFP4, standard EXL3, kortexa-inkling2-exl3-v1, or Mini's MLX affine4 pack.
 fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
     if (o.get("quantization")) |qv| {
         if (qv != .object) {
@@ -480,6 +480,7 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
             why.set("quantization_config: Inkling 2 Mini EXL3 format must be inkling2-mini-exl3-v1 or inkling2-mini-exl3-v2", .{});
             return error.Quant;
         }
+        if (q.get("format") == null) return .exl3; // Standard EXL3 tensors carry their own records.
         why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
         return error.Quant;
     }
@@ -488,7 +489,7 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
     const ok = is_mxfp8 or (std.ascii.eqlIgnoreCase(method, "modelopt") and
         std.ascii.eqlIgnoreCase(text(q, "quant_algo") orelse "", "NVFP4"));
     if (!ok) {
-        why.set("quantization_config: the loader reads ModelOpt NVFP4 or MXFP8 fp8/ue8m0 experts", .{});
+        why.set("quantization_config: the loader reads ModelOpt NVFP4 or MXFP8 fp8/ue8m0 experts, or an EXL3 pack", .{});
         return error.Quant;
     }
     // Per-layer NVFP4 vs MXFP8 expert precision is detected from w13_weight tensor dtypes in names.precisions.

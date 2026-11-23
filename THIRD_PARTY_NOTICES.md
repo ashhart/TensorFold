@@ -689,3 +689,10 @@ change those terms. The 37B tests read only user-supplied local config and heade
 [inferencerlabs/GLM-5.3-MTP-MLX](https://huggingface.co/inferencerlabs/GLM-5.3-MTP-MLX) at revision
 `f1187efee8cf60319a7d782c3488cfd96017c5ce`. TensorFold ships no file of either checkpoint; both keep their own
 GLM-5.3 License, which users accept when they obtain them.
+
+## Inkling 2 EXL3 packs
+
+`zig/src/families/inkling2/exl3.zig` and `zig/src/families/inkling2/pack_weights.zig` read packs in the EXL3 format of
+[turboderp-org/exllamav3](https://github.com/turboderp-org/exllamav3) 1.x (MIT): the trellis layout, the `mul1` codebook
+and the per-tensor records. Packs carry the tensor names of an `inkling2` architecture added to exllamav3 for this
+model. The loader and its two-rank cuts are TensorFold's own.
