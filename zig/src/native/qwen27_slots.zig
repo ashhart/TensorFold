@@ -13,7 +13,6 @@ const Ring = q.tap_ring.Ring;
 const Context = q.dflash.runtime_model.Context;
 const slot_context = @import("qwen27_slots_context.zig");
 pub const slotResumeEnv = @import("qwen27_slot_rules.zig").slotResumeEnv;
-pub const adaptiveBlockEnv = @import("qwen27_slot_rules.zig").adaptiveBlockEnv;
 
 /// A prompt pass under way in `slot`: where its next chunk starts, where its restore ended, and its encoded images.
 pub const Fill = struct { slot: u32, at: usize, from: usize, images: ?q.image_rows.Images, checkpoint: u32 = 0, rewind: u32 = 0 }; // rewind: slot 0's point
