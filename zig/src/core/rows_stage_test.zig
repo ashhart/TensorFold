@@ -25,11 +25,14 @@ const Stager = struct {
     tokens: []const u32,
     at: u32,
     err: ?anyerror = null,
+    evict: bool = false,
 
     fn run(s: *Stager) void {
         s.x.keep(s.tokens, s.at) catch |err| {
             s.err = err;
+            return;
         };
+        if (s.evict) s.x.s.remove(0);
     }
 };
 
@@ -48,16 +51,31 @@ test "rows stage: a block still being written is charged and gathered once" {
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const p = pair();
-    try x.keep(&p.first, 900);
-    try Hold.wait(&hold.entered);
-    try x.keep(&p.second, 900);
-    try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
-    const charged = x.r.worker.?.reserved();
-    hold.release.store(true, .release);
-    try x.settle();
-    try t.expectEqual(@as(usize, 2), x.r.states.items.len);
-    try t.expectEqual(x.r.held(), charged);
-    try t.expectEqual(x.r.blocks.count() + 2, x.f.gathered);
+    var stage1 = Stager{ .x = x, .tokens = &p.first, .at = 900 };
+    var stage2 = Stager{ .x = x, .tokens = &p.second, .at = 900 };
+    {
+        const thread1 = try std.Thread.spawn(.{}, Stager.run, .{&stage1});
+        defer {
+            hold.release.store(true, .release);
+            thread1.join();
+        }
+        try Hold.wait(&hold.entered);
+        const thread2 = try std.Thread.spawn(.{}, Stager.run, .{&stage2});
+        defer {
+            hold.release.store(true, .release);
+            thread2.join();
+        }
+        try pendingAtLeast(x.r, 2);
+        try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
+        const charged = x.r.worker.?.reserved();
+        hold.release.store(true, .release);
+        try x.settle();
+        try t.expectEqual(@as(usize, 2), x.r.states.items.len);
+        try t.expectEqual(x.r.held(), charged);
+        try t.expectEqual(x.r.blocks.count() + 2, x.f.gathered);
+    }
+    try t.expectEqual(@as(?anyerror, null), stage1.err);
+    try t.expectEqual(@as(?anyerror, null), stage2.err);
     const saved = try rows.read.read(x.r, 1);
     defer x.f.snapshots().vtable.drop(&x.f, saved);
     try x.f.snapshots().vtable.restore(&x.f, null, saved);
@@ -154,15 +172,30 @@ test "rows stage: a job a fence cancelled promises no block, so the next save wr
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const p = pair();
-    try x.keep(&p.first, 900);
-    try Hold.wait(&hold.entered);
-    rows.write.fence(x.r);
-    try x.keep(&p.second, 900);
-    hold.release.store(true, .release);
-    try x.settle();
-    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
-    try t.expectEqual(@as(u64, 1), x.r.counts.failed);
-    try t.expectEqual(error.Cancelled, x.r.failures.records[0].?.err);
+    var stage1 = Stager{ .x = x, .tokens = &p.first, .at = 900 };
+    var stage2 = Stager{ .x = x, .tokens = &p.second, .at = 900 };
+    {
+        const thread1 = try std.Thread.spawn(.{}, Stager.run, .{&stage1});
+        defer {
+            hold.release.store(true, .release);
+            thread1.join();
+        }
+        try Hold.wait(&hold.entered);
+        rows.write.fence(x.r);
+        const thread2 = try std.Thread.spawn(.{}, Stager.run, .{&stage2});
+        defer {
+            hold.release.store(true, .release);
+            thread2.join();
+        }
+        try pendingAtLeast(x.r, 2);
+        hold.release.store(true, .release);
+        try x.settle();
+        try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+        try t.expectEqual(@as(u64, 1), x.r.counts.failed);
+        try t.expectEqual(error.Cancelled, x.r.failures.records[0].?.err);
+    }
+    try t.expectEqual(@as(?anyerror, null), stage1.err);
+    try t.expectEqual(@as(?anyerror, null), stage2.err);
     const saved = try rows.read.read(x.r, 0);
     defer x.f.snapshots().vtable.drop(&x.f, saved);
     try x.f.snapshots().vtable.restore(&x.f, null, saved);
@@ -232,19 +265,27 @@ test "rows stage: an eviction cannot wait, so a full permit skips the copy" {
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const first = fixture.prompt(24);
-    try x.keep(&first, 600);
-    x.s.remove(0);
-    try Hold.wait(&hold.entered);
-    x.r.worker.?.limit = x.r.worker.?.bytes();
-    const second = fixture.prompt(25);
-    try x.keep(&second, 600);
-    x.s.remove(0);
-    try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
-    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
-    try t.expectEqual(error.StagingFull, x.r.failures.records[0].?.err);
-    hold.release.store(true, .release);
-    try x.settle();
-    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+    var stage1 = Stager{ .x = x, .tokens = &first, .at = 600, .evict = true };
+    {
+        const thread1 = try std.Thread.spawn(.{}, Stager.run, .{&stage1});
+        defer {
+            hold.release.store(true, .release);
+            thread1.join();
+        }
+        try pendingAtLeast(x.r, 1);
+        try Hold.wait(&hold.entered);
+        x.r.worker.?.limit = x.r.worker.?.bytes();
+        const second = fixture.prompt(25);
+        try x.keep(&second, 600);
+        x.s.remove(0);
+        try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
+        try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
+        try t.expectEqual(error.StagingFull, x.r.failures.records[0].?.err);
+        hold.release.store(true, .release);
+        try x.settle();
+        try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+    }
+    try t.expectEqual(@as(?anyerror, null), stage1.err);
 }
 
 test "rows stage: a newer save that fits beside the jobs in flight is staged ahead of one that waits" {
@@ -281,16 +322,25 @@ test "rows stage: a close writes the saves that waited for room" {
         defer hold.release.store(true, .release);
         x.r.file_io = hold.io();
         const first = fixture.prompt(29);
-        try x.keep(&first, 600);
-        try Hold.wait(&hold.entered);
-        x.r.worker.?.limit = x.r.worker.?.bytes();
-        const second = fixture.prompt(30);
-        try x.keep(&second, 600);
-        try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
-        hold.release.store(true, .release);
-        try t.expectEqual(@as(usize, 0), rows.write.drain(x.r, waits.deadline()));
-        try t.expectEqual(@as(usize, 2), x.r.states.items.len);
-        try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+        var stage1 = Stager{ .x = x, .tokens = &first, .at = 600 };
+        {
+            const thread1 = try std.Thread.spawn(.{}, Stager.run, .{&stage1});
+            defer {
+                hold.release.store(true, .release);
+                thread1.join();
+            }
+            try pendingAtLeast(x.r, 1);
+            try Hold.wait(&hold.entered);
+            x.r.worker.?.limit = x.r.worker.?.bytes();
+            const second = fixture.prompt(30);
+            try x.keep(&second, 600);
+            try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+            hold.release.store(true, .release);
+            try t.expectEqual(@as(usize, 0), rows.write.drain(x.r, waits.deadline()));
+            try t.expectEqual(@as(usize, 2), x.r.states.items.len);
+            try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+        }
+        try t.expectEqual(@as(?anyerror, null), stage1.err);
     }
 }
 
@@ -301,23 +351,32 @@ test "rows stage: a save that waited for room and lost its entry is counted as s
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const first = fixture.prompt(31);
-    try x.keep(&first, 600);
-    try Hold.wait(&hold.entered);
-    x.r.worker.?.limit = x.r.worker.?.bytes();
-    const second = fixture.prompt(32);
-    try x.keep(&second, 600);
-    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
-    for (x.s.entries.items, 0..) |e, i| if (e == x.r.waiting.?) {
-        x.s.remove(i);
-        break;
-    };
-    try t.expect(x.r.waiting == null);
-    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
-    try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
-    try t.expectEqual(error.StagingFull, x.r.failures.records[0].?.err);
-    hold.release.store(true, .release);
-    try x.settle();
-    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+    var stage1 = Stager{ .x = x, .tokens = &first, .at = 600 };
+    {
+        const thread1 = try std.Thread.spawn(.{}, Stager.run, .{&stage1});
+        defer {
+            hold.release.store(true, .release);
+            thread1.join();
+        }
+        try pendingAtLeast(x.r, 1);
+        try Hold.wait(&hold.entered);
+        x.r.worker.?.limit = x.r.worker.?.bytes();
+        const second = fixture.prompt(32);
+        try x.keep(&second, 600);
+        try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+        for (x.s.entries.items, 0..) |e, i| if (e == x.r.waiting.?) {
+            x.s.remove(i);
+            break;
+        };
+        try t.expect(x.r.waiting == null);
+        try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
+        try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
+        try t.expectEqual(error.StagingFull, x.r.failures.records[0].?.err);
+        hold.release.store(true, .release);
+        try x.settle();
+        try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+    }
+    try t.expectEqual(@as(?anyerror, null), stage1.err);
 }
 
 test "rows stage: losing the older of two waiting saves counts it as skipped" {
@@ -386,32 +445,41 @@ test "rows stage: a save that waited and loses its entry after a reap still coun
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const first = fixture.prompt(51);
-    try x.keep(&first, 600);
-    try Hold.wait(&hold.entered);
-    const limit = x.r.worker.?.limit;
-    x.r.worker.?.limit = x.r.worker.?.bytes();
-    const second = fixture.prompt(52);
-    try x.keep(&second, 600);
-    const lost = x.r.waiting.?;
-    hold.release.store(true, .release);
-    try x.settle();
-    try t.expect(x.r.waiting == null);
-    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
-    x.r.worker.?.limit = limit;
-    const third = fixture.prompt(53);
-    try x.keep(&third, 600);
-    const staged_as = x.r.next_job;
-    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
-    for (x.s.entries.items, 0..) |e, i| if (e == lost) {
-        x.s.remove(i);
-        break;
-    };
-    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
-    try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
-    try t.expectEqual(error.StagingFull, x.r.failures.records[0].?.err);
-    try t.expect(x.r.failures.records[0].?.id != staged_as);
-    try x.settle();
-    try t.expectEqual(@as(usize, 2), x.r.states.items.len);
+    var stage1 = Stager{ .x = x, .tokens = &first, .at = 600 };
+    {
+        const thread1 = try std.Thread.spawn(.{}, Stager.run, .{&stage1});
+        defer {
+            hold.release.store(true, .release);
+            thread1.join();
+        }
+        try pendingAtLeast(x.r, 1);
+        try Hold.wait(&hold.entered);
+        const limit = x.r.worker.?.limit;
+        x.r.worker.?.limit = x.r.worker.?.bytes();
+        const second = fixture.prompt(52);
+        try x.keep(&second, 600);
+        const lost = x.r.waiting.?;
+        hold.release.store(true, .release);
+        try x.settle();
+        try t.expect(x.r.waiting == null);
+        try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+        x.r.worker.?.limit = limit;
+        const third = fixture.prompt(53);
+        try x.keep(&third, 600);
+        const staged_as = x.r.next_job;
+        try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+        for (x.s.entries.items, 0..) |e, i| if (e == lost) {
+            x.s.remove(i);
+            break;
+        };
+        try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
+        try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
+        try t.expectEqual(error.StagingFull, x.r.failures.records[0].?.err);
+        try t.expect(x.r.failures.records[0].?.id != staged_as);
+        try x.settle();
+        try t.expectEqual(@as(usize, 2), x.r.states.items.len);
+    }
+    try t.expectEqual(@as(?anyerror, null), stage1.err);
 }
 
 /// A monotonic admission clock and a free-space answer, so a brake is visible as one fixed tick.
