@@ -166,7 +166,7 @@ test "borrowed spill: the startup ceiling names the whole-image allowance a spil
 }
 
 test "borrowed spill: a nontransient family still defers an eviction-only save" {
-    const x = try fixture.Fixture.open("borrowed-ordinary", .evicted, false, 1 << 20);
+    const x = try fixture.Fixture.open("borrowed-ordinary", .evicted, false, 9 << 20);
     defer x.close();
     const tokens = fixture.prompt(75);
     try x.keep(&tokens, 1000);
