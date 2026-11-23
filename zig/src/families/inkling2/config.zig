@@ -126,8 +126,8 @@ pub const Vision = struct {
     eps: f32, // layer_norm_eps
 };
 
-/// Checkpoint quantization declared by config.json: official ModelOpt NVFP4 or an EXL3 pack.
-pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1 };
+/// Checkpoint quantization declared by config.json: ModelOpt NVFP4, an EXL3 pack (kortexa, Mini's or standard).
+pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, exl3 };
 
 pub const Config = struct {
     text: Text,
@@ -400,7 +400,7 @@ fn parseMtp(o: std.json.ObjectMap, t: *const Text, why: *Why) !Mtp {
     return m;
 }
 
-/// Quantization in config.json must be ModelOpt NVFP4 or, on Inkling 2 Small, kortexa-inkling2-exl3-v1.
+/// Quantization in config.json must be ModelOpt NVFP4, standard EXL3, or, on Inkling 2 Small, kortexa-inkling2-exl3-v1.
 fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
     const v = o.get("quantization_config") orelse return .modelopt_nvfp4;
     const q = if (v == .object) v.object else {
@@ -424,13 +424,14 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
             why.set("quantization_config: Inkling 2 Mini EXL3 format must be inkling2-mini-exl3-v1 or inkling2-mini-exl3-v2", .{});
             return error.Quant;
         }
+        if (q.get("format") == null) return .exl3; // Standard EXL3 tensors carry their own records.
         why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
         return error.Quant;
     }
     const ok = std.ascii.eqlIgnoreCase(method, "modelopt") and
         std.ascii.eqlIgnoreCase(text(q, "quant_algo") orelse "", "NVFP4");
     if (!ok) {
-        why.set("quantization_config: the loader reads ModelOpt NVFP4 experts (MXFP8 layers follow from their tensors)", .{});
+        why.set("quantization_config: the loader reads ModelOpt NVFP4 experts or an EXL3 pack", .{});
         return error.Quant;
     }
     return .modelopt_nvfp4;
