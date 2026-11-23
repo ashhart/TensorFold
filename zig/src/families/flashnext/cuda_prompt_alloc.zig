@@ -18,7 +18,7 @@ pub fn buffers(gpa: std.mem.Allocator, driver: *cuda.Driver, n: usize, len: usiz
         }
     };
     var next: usize = 0;
-    return made(cuda.DeviceBuffer, gpa, n, Allocated{ .driver = driver, .len = len, .carved = carved, .next = &next });
+    return makeBuffers(cuda.DeviceBuffer, gpa, n, Allocated{ .driver = driver, .len = len, .carved = carved, .next = &next }, false);
 }
 
 /// `n` zeroed buffers, the fill on the compute stream; the first are the carveout's planes, zeroed already.
@@ -50,6 +50,10 @@ pub fn zeros(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, 
 
 /// `n` buffers from `src.make`, each through `src.fill`; on a failure every buffer made so far is freed, the last too.
 fn made(comptime B: type, gpa: std.mem.Allocator, n: usize, src: anytype) ![]B {
+    return makeBuffers(B, gpa, n, src, true);
+}
+/// Shared allocation and rollback with explicit filling.
+fn makeBuffers(comptime B: type, gpa: std.mem.Allocator, n: usize, src: anytype, comptime fill: bool) ![]B {
     const out = try gpa.alloc(B, n);
     var held: usize = 0;
     errdefer {
@@ -60,7 +64,7 @@ fn made(comptime B: type, gpa: std.mem.Allocator, n: usize, src: anytype) ![]B {
     while (held < n) {
         out[held] = try src.make();
         held += 1; // counted before its fill, so a failed fill frees it with the rest
-        if (@hasDecl(@TypeOf(src), "fill")) try src.fill(&out[held - 1]);
+        if (fill) try src.fill(&out[held - 1]);
     }
     return out;
 }
