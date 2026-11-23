@@ -21,6 +21,17 @@ pub const cuda_dflash2_config = @import("cuda_dflash2_config.zig");
 pub const cuda_dflash2_weights = @import("cuda_dflash2_weights.zig");
 pub const cuda_dflash2_ops = @import("cuda_dflash2_ops.zig");
 pub const cuda_dflash2 = @import("cuda_dflash2.zig");
+pub const pictures = @import("pictures.zig");
+pub const chat = @import("chat.zig");
+pub const admit = @import("admit.zig");
+pub const forward = @import("forward.zig");
+pub const prompt_dense = @import("prompt_dense.zig");
+pub const sampler = @import("sampler.zig");
+pub const kept = @import("kept.zig");
+pub const engine = @import("engine.zig");
+pub const follow = @import("follow.zig");
+pub const lanes = @import("lanes.zig");
+pub const native_exl3 = @import("native.zig");
 
 /// config.json's name in the release.
 pub const model_type = "inkling2";
@@ -54,4 +65,15 @@ test {
     _ = @import("loop_masks_test.zig");
     _ = @import("loop_prompt_rows.zig");
     _ = @import("cuda_round_costs.zig");
+    _ = pictures;
+    _ = chat;
+    _ = admit;
+    _ = forward;
+    _ = prompt_dense;
+    _ = sampler;
+    _ = kept;
+    _ = engine;
+    _ = follow;
+    _ = lanes;
+    _ = native_exl3;
 }
