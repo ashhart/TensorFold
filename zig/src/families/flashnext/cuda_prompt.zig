@@ -89,6 +89,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             ngram: ple.Ngram,
             /// The pass's scratch, grown to the widest chunk run.
             batch_s: ?batch.Scratch = null,
+            /// The next prompt pass's n-gram rows, gathered on a host thread during the pass before it.
+            ahead: @import("cuda_ple_next.zig").NS(S).Next = .{},
             /// A trainer's pass rows (0: none): hc_part holds hc_sk slices of each.
             keep_rows: usize = 0,
             /// Block scores for the sparse rows of an attention block, grown to the longest sequence's need.
@@ -235,6 +237,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return e;
             }
             pub fn deinit(e: *Engine) void {
+                e.ahead.deinit(e.gpa); // its thread reads the n-gram table
                 if (e.prof) |*p| p.deinit();
                 e.round_graph.clear();
                 e.graphs.clear(e.gpa);
@@ -415,6 +418,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .m = if (seq.untaught) e.shipped() else e.model(),
                     .seq = seq.view(scores),
                     .hooks = hooks,
+                    .ahead = &e.ahead,
                     .prof = if (e.prof) |*p| p else null,
                 };
                 if (e.prof == null and try @import("cuda_prompt_windows.zig").NS(S).forwardGraph(e, Tri, &p, seq, ids, hooks)) return;
@@ -428,6 +432,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     defer ahead.join();
                     p.hooks.logits = if (last) hooks.logits else .none;
                     p.hooks.streams = if (hooks.streams != 0) hooks.streams + at * wide * 2 else 0;
+                    p.hooks.next = if (last) hooks.next else ids[at + n ..][0..@min(s.cap, ids.len - at - n)];
                     p.hooks.taps.dst = if (hooks.taps.dst != 0) hooks.taps.dst + at * @as(usize, hooks.taps.count) * dims * 2 else 0;
                     try p.chunk(ids[at..][0..n], seq.fed + at, if (last and hooks.logits != .none and hooks.host_logits) seq.logits else null);
                     at += n;
