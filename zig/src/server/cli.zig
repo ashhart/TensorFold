@@ -3,8 +3,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("engine_api");
 const glp_startup = @import("glp_startup.zig");
-const cli_flag = @import("cli_flag.zig");
 const Allocator = std.mem.Allocator;
+/// The serve flag table and its sub-tables (glp_startup.zig) concatenate, so there is one shape only.
+const cli_flag = @import("cli_flag.zig");
 pub const Kind = cli_flag.Kind;
 pub const Flag = cli_flag.Flag;
 const backend_values: []const []const u8 = if (builtin.os.tag == .macos) &.{ "auto", "mlx" } else if (served("--backend=rocm")) &.{ "auto", "rocm" } else &.{ "auto", "cuda" };
