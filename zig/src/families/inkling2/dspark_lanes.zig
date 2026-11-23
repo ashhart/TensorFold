@@ -238,3 +238,123 @@ pub fn Drafter(comptime B: type) type {
         }
     };
 }
+
+/// Shared lane ownership for backends that keep batched async absorbs and proposal probabilities in their lanes.
+pub fn Lifecycle(comptime B: type) type {
+    return struct {
+        const Self = @This();
+        gpa: std.mem.Allocator,
+        backend: *B,
+        capacity: usize = 1,
+        streams: std.AutoHashMapUnmanaged(*Stream, B.Lane) = .empty,
+
+        pub fn init(gpa: std.mem.Allocator, backend: *B) Self {
+            return .{ .gpa = gpa, .backend = backend };
+        }
+
+        pub fn deinit(d: *Self) void {
+            var it = d.streams.valueIterator();
+            while (it.next()) |lane| d.backend.closeLane(lane);
+            d.streams.deinit(d.gpa);
+        }
+
+        pub fn setContext(d: *Self, window: u32) !void {
+            const capacity: usize = window;
+            if (capacity == 0 or capacity > max_context) return error.DSparkLaneGeometry;
+            if (d.streams.count() != 0) return error.DSparkContextActive;
+            try d.backend.reserveContext(capacity);
+            d.capacity = capacity;
+        }
+
+        pub fn drafter(d: *Self) dr.Drafter {
+            return .{ .ptr = d, .vtable = &.{
+                .taps = tapsFn,
+                .facts = factsFn,
+                .open = openFn,
+                .absorb = absorbFn,
+                .hold = holdFn,
+                .clear_proposals = clearProposalsFn,
+                .held = heldFn,
+                .chances = chancesFn,
+                .release = releaseFn,
+            } };
+        }
+
+        fn cast(ptr: *anyopaque) *Self {
+            return @ptrCast(@alignCast(ptr));
+        }
+
+        fn tapsFn(_: *anyopaque) []const u32 {
+            return &taps;
+        }
+
+        fn factsFn(ptr: *anyopaque) dr.Facts {
+            const d = cast(ptr);
+            var facts = d.backend.policy();
+            facts.stream_bytes = @intCast(laneBytes(d.capacity));
+            return facts;
+        }
+
+        fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {
+            const d = cast(ptr);
+            if (d.streams.contains(stream)) return error.DraftStreamOpen;
+            var lane = try d.backend.openLane(d.capacity);
+            errdefer d.backend.closeLane(&lane);
+            try d.streams.put(d.gpa, stream, lane);
+        }
+
+        fn releaseFn(ptr: *anyopaque, stream: *Stream) void {
+            const d = cast(ptr);
+            d.backend.settle() catch {};
+            if (d.streams.fetchRemove(stream)) |entry| {
+                var lane = entry.value;
+                d.backend.closeLane(&lane);
+            }
+        }
+
+        fn clearProposalsFn(ptr: *anyopaque, stream: *Stream) void {
+            const d = cast(ptr);
+            d.backend.settle() catch {};
+            if (d.streams.getPtr(stream)) |lane| {
+                lane.held_len = 0;
+                lane.sampled = false;
+            }
+        }
+
+        fn heldFn(ptr: *anyopaque, streams: []const *Stream, out: []const []u32) anyerror!void {
+            const d = cast(ptr);
+            for (streams, out) |stream, tokens| {
+                const lane = d.streams.getPtr(stream) orelse return error.DraftStreamUnknown;
+                if (tokens.len > lane.held_len) return error.DraftHeldFewer;
+                @memcpy(tokens, lane.held[0..tokens.len]);
+            }
+        }
+
+        fn chancesFn(ptr: *anyopaque, stream: *Stream, out: []f64) anyerror!bool {
+            const d = cast(ptr);
+            const lane = d.streams.getPtr(stream) orelse return false;
+            if (lane.held_len == 0 or lane.sampled or out.len > lane.held_len) return false;
+            var reach: f64 = 1;
+            for (out, lane.probs[0..out.len]) |*o, p| {
+                reach *= @as(f64, p);
+                o.* = reach;
+            }
+            return true;
+        }
+
+        fn absorbFn(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
+            try cast(ptr).backend.absorb(items);
+        }
+
+        fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
+            try cast(ptr).backend.hold(items);
+        }
+    };
+}
+
+/// The same lane fit with the backend's current shared scratch bound, including a tiled attention backend.
+pub fn fitFor(comptime B: type) Fit {
+    var out = fit();
+    out.shared = B.scoreBytes(1) - B.scoreBytes(0);
+    return out;
+}
