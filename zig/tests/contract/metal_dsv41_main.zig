@@ -11,6 +11,7 @@ const dsv41_fp8_tile = @import("metal_dsv41_fp8_tile.zig");
 const dsv41_topk512 = @import("metal_dsv41_topk512.zig");
 const dsv41_cand = @import("metal_dsv41_cand.zig");
 const dsv41_attn = @import("metal_dsv41_attn.zig");
+const dsv41_dspark_attn = @import("metal_dsv41_dspark_attn.zig");
 const dsv41_experts = @import("metal_dsv41_experts.zig");
 const dsv41_x3 = @import("metal_dsv41_x3.zig");
 const dsv41_xmma = @import("metal_dsv41_xmma.zig");
@@ -97,6 +98,7 @@ pub const Suites = struct {
     topk: *dsv41_topk512.Suite,
     cand: *dsv41_cand.Suite,
     attn: *dsv41_attn.Suite,
+    dspark_attn: *dsv41_dspark_attn.Suite,
     experts: *dsv41_experts.Suite,
     x3: *dsv41_x3.Suite,
     xmma: *dsv41_xmma.Suite,
@@ -134,6 +136,8 @@ pub const Suites = struct {
         errdefer cand.destroy();
         const attn = try dsv41_attn.Suite.create(a, device, queue, kernels, only);
         errdefer attn.destroy();
+        const dspark_attn = try dsv41_dspark_attn.Suite.create(a, device, queue, kernels, only);
+        errdefer dspark_attn.destroy();
         const experts = try dsv41_experts.Suite.create(a, device, queue, kernels, only);
         errdefer experts.destroy();
         const x3 = try dsv41_x3.Suite.create(a, device, queue, kernels, only);
@@ -180,7 +184,7 @@ pub const Suites = struct {
         errdefer exl3_row.destroy();
         const exl3_rows = try dsv41_exl3_rows.Suite.create(a, device, queue, kernels, only);
         errdefer exl3_rows.destroy();
-        return .{ .fp8 = fp8, .fp8_mma = fp8_mma, .fp8_tile = fp8_tile, .topk = topk, .cand = cand, .attn = attn, .experts = experts, .x3 = x3, .xmma = xmma, .ix = ix, .engram = engram, .glue = glue, .compress = compress, .mv = mv, .mv_mma = mv_mma, .vision = vision, .hc = hc, .fold = fold, .glue_tmp = glue_tmp, .fused = fused, .fused2 = fused2, .fused3 = fused3, .fused4 = fused4, .fused5 = fused5, .glue_tmp2 = glue_tmp2, .segs = segs, .segs_ix = segs_ix, .exl3_row = exl3_row, .exl3_rows = exl3_rows };
+        return .{ .fp8 = fp8, .fp8_mma = fp8_mma, .fp8_tile = fp8_tile, .topk = topk, .cand = cand, .attn = attn, .dspark_attn = dspark_attn, .experts = experts, .x3 = x3, .xmma = xmma, .ix = ix, .engram = engram, .glue = glue, .compress = compress, .mv = mv, .mv_mma = mv_mma, .vision = vision, .hc = hc, .fold = fold, .glue_tmp = glue_tmp, .fused = fused, .fused2 = fused2, .fused3 = fused3, .fused4 = fused4, .fused5 = fused5, .glue_tmp2 = glue_tmp2, .segs = segs, .segs_ix = segs_ix, .exl3_row = exl3_row, .exl3_rows = exl3_rows };
     }
 
     pub fn destroy(s: *Suites) void {
@@ -207,6 +211,7 @@ pub const Suites = struct {
         s.xmma.destroy();
         s.x3.destroy();
         s.experts.destroy();
+        s.dspark_attn.destroy();
         s.attn.destroy();
         s.cand.destroy();
         s.topk.destroy();
