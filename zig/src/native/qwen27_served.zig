@@ -28,7 +28,6 @@ const mem_ctrl = @import("memory_controller.zig");
 const qwen27_mem = @import("qwen27_memory.zig");
 const room = helpers.room;
 const margin = helpers.margin;
-const drafterRefusal = helpers.drafterRefusal;
 const gibBytes = helpers.gibBytes;
 
 pub const Options = struct {
@@ -344,7 +343,9 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     var fit_prompt = reserve.fit(model.config, capacity, window, o.streams, shared, head_kv + if (draft_model) |d| @as(usize, d.ring().window) * d.ring().stride else sn_ring, if (draft_model) |d| d.tapIds().len else if (sn_on) 1 else q.taps.layers.len, model.frame.capacity, room(model));
     fit_prompt.stack_rows = model.kernels.stack_rows;
     fit_prompt.five_bytes = model.device.tensorUnits() and try platform.environment.read(bool, "TF_Q27_FIVE_BYTES", false);
-    if (draft_model) |d| if (d.dflash()) |m| fit_prompt.tap_row = memory.tapRowBytes(model.config.hidden, m.graph.config.tap_count, m.graph.config.variant == .v1);
+    if (draft_model) |d| {
+        if (d.dflash()) |m| fit_prompt.tap_row = memory.tapRowBytes(model.config.hidden, m.graph.config.tap_count, m.graph.config.variant == .v1);
+    }
     const rows = try reserve.rows(fit_prompt, model.device.generation(), window);
     const slots = fit_prompt.streams(rows, o.streams_fixed) catch |err| {
         const dev = model.device;
