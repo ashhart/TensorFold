@@ -273,7 +273,15 @@ uint group_id [[simdgroup_index_in_threadgroup]],uint lane [[thread_index_in_sim
 }
 #endif
 
-#if (TF_BITS == 4 || TF_BITS == 5 || TF_BITS == 6) && defined(TF_REG)
+#if (TF_BITS == 4 || TF_BITS == 5 || TF_BITS == 6 || TF_BITS == 8) && defined(TF_REG)
+#if TF_BITS == 8
+constant constexpr int TF_REG_STRIDE = 128;
+struct tf_reg_load { uint4 w[4]; uint4 q0, q1; float x0, x1; };
+inline tf_reg_load tf_reg_fetch_w(const device uint4* wt, const device uint4* sbv, int g, int n, int lane) {
+  const device uint4* wg = wt + (size_t)g * TF_REG_STRIDE;
+  return {{wg[lane], wg[32 + lane], wg[64 + lane], wg[96 + lane]}, sbv[((size_t)g * TF_N + n) / 4], sbv[((size_t)g * TF_N + n + 16) / 4], 0.0f, 0.0f};
+}
+#else
 constant constexpr int TF_REG_STRIDE = TF_BITS == 6 ? 96 : TF_BITS == 5 ? 80 : 64;
 
 struct tf_reg_load {
@@ -299,6 +307,7 @@ inline tf_reg_load tf_reg_fetch_w(const device uint4* wt, const device uint4* sb
     sbv[((size_t)g * TF_N + n) / 4], sbv[((size_t)g * TF_N + n + 16) / 4], 0.0f, 0.0f
   };
 }
+#endif
 
 template <typename XSP>
 inline void tf_reg_sums(thread tf_reg_load& l, XSP XS, int g, int m, int stride) {
@@ -380,9 +389,16 @@ inline tf_reg_load tf_reg_fetch(const device uint4* wt, const device uint4* sbv,
   for (int g = first; g < last; g++) {
     const tf_reg_load cur = next;
     for (int w = 0; w < 8; w++) {
+      const int e = 16 * (w & 1) + 2 * (w >> 1);
+#if TF_BITS == 8
+      const uint a = cur.w[w >> 1][2 * (w & 1)], c = cur.w[w >> 1][2 * (w & 1) + 1];
+      b2[e]     = as_type<half2>((a & 0xFFu) | ((a << 8) & 0x00FF0000u) | 0x64006400u) - bias;
+      b2[e + 1] = as_type<half2>(((a >> 16) & 0xFFu) | ((a >> 8) & 0x00FF0000u) | 0x64006400u) - bias;
+      b2[e + 8] = as_type<half2>((c & 0xFFu) | ((c << 8) & 0x00FF0000u) | 0x64006400u) - bias;
+      b2[e + 9] = as_type<half2>(((c >> 16) & 0xFFu) | ((c >> 8) & 0x00FF0000u) | 0x64006400u) - bias;
+#else
       // 1024 + code as fp16 bits, codes (0,4) (1,5) (2,6) (3,7) of a word; subtracting 1024 is exact
       const uint word = w < 4 ? cur.w0[w] : cur.w1[w - 4], lo = word & 0x0F0F0F0Fu, hi = (word >> 4) & 0x0F0F0F0Fu;
-      const int e = 16 * (w & 1) + 2 * (w >> 1);
 #if TF_BITS == 5
       const uint hh = cur.h[w >> 2] >> (4 * (w & 3));
       b2[e]     = as_type<half2>((lo & 0x00FF00FFu)        | ((hh & 0x00010001u) << 4) | 0x64006400u) - bias;
@@ -400,6 +416,7 @@ inline tf_reg_load tf_reg_fetch(const device uint4* wt, const device uint4* sbv,
       b2[e + 1] = as_type<half2>((hi & 0x00FF00FFu) | 0x64006400u) - bias;
       b2[e + 8] = as_type<half2>(((lo >> 8) & 0x00FF00FFu) | 0x64006400u) - bias;
       b2[e + 9] = as_type<half2>(((hi >> 8) & 0x00FF00FFu) | 0x64006400u) - bias;
+#endif
 #endif
     }
     if (g + 1 < last) next = tf_reg_fetch(wt, sbv, xsp, g + 1, n0 + nb, mb, stride, lane);
