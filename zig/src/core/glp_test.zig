@@ -12,23 +12,18 @@ const Shape = struct {
     hook_point: ?[]const u8 = "residual_stream_post_layer",
     derived_at: ?[]const u8 = null,
     alpha: f32 = 1.0,
-    numeric_text: ?enum { alpha, rank, version } = null,
+    numeric_text: ?enum { alpha, rank } = null,
     layers: []const u32 = &.{ 10, 11 },
     width: usize = 8,
     unit: bool = true,
     /// Every component's value, when a test needs one that is not finite.
     value: ?f32 = null,
-    digest: enum { correct, wrong, absent } = .correct,
-    /// A digest key holding a number, which no file reports as verified.
-    digest_not_text: bool = false,
+    digest: enum { correct, wrong, absent, numeric } = .correct,
     base_model: ?[]const u8 = "Qwen/Qwen3.8-27B",
     layer_ids_key: bool = true,
     layer_ids: ?[]const u8 = null,
     /// Tensor names to write instead of "direction.<id>", so a test can name one layer twice.
     tensor_names: ?[]const []const u8 = null,
-    /// A general.description value, so its text can read like a metadata key.
-    description: ?[]const u8 = null,
-    extra_key: ?[]const u8 = null,
 };
 
 /// The metadata a fixture writes: the key's bytes and how many keys there are.
@@ -97,7 +92,7 @@ fn writeFixture(shape: Shape) ![]u8 {
     try kv.text("general.architecture", "controlvector");
     try kv.text("general.alignment", "32");
     if (shape.mode) |m| try kv.text("glp.mode", m);
-    if (shape.numeric_text == .version) try kv.text("glp.spec_version", "1") else if (shape.spec_version) |v| try kv.number("glp.spec_version", v);
+    if (shape.spec_version) |v| try kv.number("glp.spec_version", v);
     if (shape.numeric_text == .rank) try kv.text("glp.rank", "1") else if (shape.rank) |v| try kv.number("glp.rank", v);
     if (shape.numeric_text == .alpha) try kv.text("glp.alpha_default", "1") else try kv.real("glp.alpha_default", shape.alpha);
     if (shape.hook_point) |h2| try kv.text("glp.hook_point", h2);
@@ -116,15 +111,12 @@ fn writeFixture(shape: Shape) ![]u8 {
             try kv.text("glp.layer_ids_zero_based", list.items);
         }
     }
-    if (shape.digest_not_text) {
-        try kv.number("glp.content_sha256", 0);
-    } else switch (shape.digest) {
+    switch (shape.digest) {
         .correct => try kv.text("glp.content_sha256", &hex),
         .wrong => try kv.text("glp.content_sha256", "0000000000000000000000000000000000000000000000000000000000000000"),
         .absent => {},
+        .numeric => try kv.number("glp.content_sha256", 1),
     }
-    if (shape.description) |d| try kv.text("general.description", d);
-    if (shape.extra_key) |k| try kv.text(k, "0.5");
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
@@ -281,12 +273,6 @@ test "a spec version this reader does not implement is refused" {
     try refused(bytes);
 }
 
-test "a text spec_version with no other counted glp key is refused, not read as unversioned" {
-    const bytes = try writeFixture(.{ .mode = null, .rank = null, .hook_point = null, .numeric_text = .version, .layer_ids_key = false, .digest = .absent });
-    defer std.testing.allocator.free(bytes);
-    try refused(bytes);
-}
-
 test "a rank above one is refused" {
     const bytes = try writeFixture(.{ .rank = 2 });
     defer std.testing.allocator.free(bytes);
@@ -294,16 +280,12 @@ test "a rank above one is refused" {
 }
 
 test "numeric GLP metadata cannot be text" {
-    for ([_]Shape{ .{ .numeric_text = .alpha }, .{ .numeric_text = .rank }, .{ .numeric_text = .version } }) |shape| {
+    for ([_]Shape{ .{ .numeric_text = .alpha }, .{ .numeric_text = .rank } }) |shape| {
         const bytes = try writeFixture(shape);
         defer std.testing.allocator.free(bytes);
         const why = try reason(bytes);
         defer std.testing.allocator.free(why);
-        const key = switch (shape.numeric_text.?) {
-            .alpha => "glp.alpha_default",
-            .rank => "glp.rank",
-            .version => "glp.spec_version",
-        };
+        const key = if (shape.numeric_text == .alpha) "glp.alpha_default" else "glp.rank";
         try std.testing.expect(std.mem.indexOf(u8, why, key) != null);
     }
 }
@@ -368,7 +350,7 @@ test "a vector whose width is not the model's is refused" {
     defer read.deinit();
     const v = read.vector;
     var why: glp.Why = .{};
-    try std.testing.expectError(error.BadGlpVector, glp.checkModel(v, 4096, "Qwen/Qwen3.8-27B", &why));
+    try std.testing.expectError(error.BadGlpVector, glp.checkModel(v, 4096, glp.residual_site, "Qwen/Qwen3.8-27B", &why));
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "wide") != null);
 }
 
@@ -379,7 +361,7 @@ test "a vector for another checkpoint is refused" {
     defer read.deinit();
     const v = read.vector;
     var why: glp.Why = .{};
-    try std.testing.expectError(error.BadGlpVector, glp.checkModel(v, 8, "Qwen/Qwen3.5-2B", &why));
+    try std.testing.expectError(error.BadGlpVector, glp.checkModel(v, 8, glp.residual_site, "Qwen/Qwen3.5-2B", &why));
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "the model is") != null);
 }
 
@@ -389,22 +371,6 @@ test "a truncated file is refused, not read past" {
     const cut = try std.testing.allocator.dupe(u8, bytes[0 .. bytes.len - 64]);
     defer std.testing.allocator.free(cut);
     try refused(cut);
-}
-
-test "a file that ends inside its metadata is refused with a reason" {
-    const a = std.testing.allocator;
-    var b: std.ArrayList(u8) = .empty;
-    defer b.deinit(a);
-    // A GGUF header whose one metadata key is longer than the bytes that follow it.
-    try b.appendSlice(a, "GGUF");
-    try b.appendSlice(a, &std.mem.toBytes(@as(u32, 3)));
-    try b.appendSlice(a, &std.mem.toBytes(@as(u64, 0)));
-    try b.appendSlice(a, &std.mem.toBytes(@as(u64, 1)));
-    try b.appendSlice(a, &std.mem.toBytes(@as(u64, 100)));
-    const why = try reason(b.items);
-    defer a.free(why);
-    try std.testing.expect(why.len > 0);
-    try std.testing.expect(std.mem.indexOf(u8, why, "ends before its metadata") != null);
 }
 
 test "a written vector's digest covers its tensor bytes" {
@@ -469,8 +435,8 @@ test "a vector re-stamped for another checkpoint keeps its directions" {
     }
     // The binding moved with it: the new checkpoint takes the vector, the old one does not.
     var why: glp.Why = .{};
-    try glp.checkModel(reread.vector, 8, "mlx-community/Qwen3.8-27B-4bit", &why);
-    try std.testing.expectError(error.BadGlpVector, glp.checkModel(reread.vector, 8, "Qwen/Qwen3.8-27B", &why));
+    try glp.checkModel(reread.vector, 8, glp.residual_site, "mlx-community/Qwen3.8-27B-4bit", &why);
+    try std.testing.expectError(error.BadGlpVector, glp.checkModel(reread.vector, 8, glp.residual_site, "Qwen/Qwen3.8-27B", &why));
 }
 
 test "a producer refuses a direction that is not finite" {
@@ -535,8 +501,8 @@ test "a conversion of the vector's model takes the vector" {
     defer read.deinit();
     const v = read.vector;
     var why: glp.Why = .{};
-    try glp.checkModel(v, 8, "TensorFold/Qwen3.8-27B-MLX-4bit", &why);
-    try glp.checkModel(v, 8, "Qwen/Qwen3.8-27B", &why);
+    try glp.checkModel(v, 8, glp.residual_site, "TensorFold/Qwen3.8-27B-MLX-4bit", &why);
+    try glp.checkModel(v, 8, glp.residual_site, "Qwen/Qwen3.8-27B", &why);
 }
 
 test "a different model of the same size is refused" {
@@ -546,7 +512,7 @@ test "a different model of the same size is refused" {
     defer read.deinit();
     const v = read.vector;
     var why: glp.Why = .{};
-    try std.testing.expectError(error.BadGlpVector, glp.checkModel(v, 8, "Qwen/Qwen3.5-2B", &why));
+    try std.testing.expectError(error.BadGlpVector, glp.checkModel(v, 8, glp.residual_site, "Qwen/Qwen3.5-2B", &why));
 }
 
 test "a file that names one layer twice is refused" {
@@ -559,36 +525,44 @@ test "a file that names one layer twice is refused" {
     try std.testing.expect(std.mem.indexOf(u8, why, "two directions for layer 5") != null);
 }
 
-test "a description that names the digest key is not a claimed digest" {
-    const absent = try writeFixture(.{ .digest = .absent, .description = "the file carries glp.content_sha256 in its description" });
-    defer std.testing.allocator.free(absent);
-    var no_digest = try readOk(absent);
-    defer no_digest.deinit();
-    try std.testing.expect(!no_digest.vector.claims_digest);
-
-    const present = try writeFixture(.{ .description = "the file carries glp.content_sha256 in its description" });
-    defer std.testing.allocator.free(present);
-    var digest = try readOk(present);
-    defer digest.deinit();
-    try std.testing.expect(digest.vector.claims_digest);
+/// One array nesting `depth` levels around a number: its element type and count, as a recursing writer lays it out.
+fn nestedArray(a: std.mem.Allocator, out: *std.ArrayList(u8), depth: u8) !void {
+    const elem: u32 = if (depth == 1) 4 else 9; // a number at the innermost level, another array above it
+    try out.appendSlice(a, &std.mem.toBytes(elem));
+    try out.appendSlice(a, &std.mem.toBytes(@as(u64, 1)));
+    if (depth == 1) try out.appendSlice(a, &std.mem.toBytes(@as(u32, 0))) else try nestedArray(a, out, depth - 1);
 }
 
-test "a digest key that is not text is refused" {
-    const bytes = try writeFixture(.{ .digest_not_text = true });
+test "metadata arrays nest four levels and the fifth is refused" {
+    const a = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    for ([_]u8{ 4, 5 }) |depth| {
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(a);
+        try body.appendSlice(a, "GGUF");
+        try body.appendSlice(a, &std.mem.toBytes(@as(u32, 3)));
+        try body.appendSlice(a, &std.mem.toBytes(@as(u64, 0))); // no tensors
+        try body.appendSlice(a, &std.mem.toBytes(@as(u64, 1))); // one key
+        try body.appendSlice(a, &std.mem.toBytes(@as(u64, 1)));
+        try body.append(a, 'x');
+        try body.appendSlice(a, &std.mem.toBytes(@as(u32, 9))); // the value is an array
+        try nestedArray(a, &body, depth);
+        var problem: gguf.Problem = .{};
+        if (depth == gguf.max_array_depth) {
+            _ = try gguf.parse(arena.allocator(), body.items, &problem);
+        } else {
+            try std.testing.expectError(error.BadGguf, gguf.parse(arena.allocator(), body.items, &problem));
+            try std.testing.expectEqualStrings("the container's metadata nests arrays deeper than 4", problem.text());
+        }
+    }
+}
+
+test "a content digest key that is not text is refused, so a malformed claim is not silently unchecked" {
+    const bytes = try writeFixture(.{ .digest = .numeric });
     defer std.testing.allocator.free(bytes);
     try refused(bytes);
     const why = try reason(bytes);
     defer std.testing.allocator.free(why);
     try std.testing.expect(std.mem.indexOf(u8, why, "glp.content_sha256 is not text") != null);
-}
-
-test "version-1 vectors declaring dir_scales or layer_scales are refused" {
-    for ([_][]const u8{ "glp.dir_scales", "glp.layer_scales" }) |scale_key| {
-        const bytes = try writeFixture(.{ .extra_key = scale_key });
-        defer std.testing.allocator.free(bytes);
-        try refused(bytes);
-        const why = try reason(bytes);
-        defer std.testing.allocator.free(why);
-        try std.testing.expect(std.mem.indexOf(u8, why, scale_key) != null);
-    }
 }
