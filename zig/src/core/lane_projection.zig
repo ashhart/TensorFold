@@ -263,6 +263,7 @@ pub const RegOrder = struct {
     pipe: mtl.Pipeline,
     pipe5: mtl.Pipeline,
     pipe6: mtl.Pipeline,
+    pipe8: mtl.Pipeline,
     queue: mtl.Queue,
 
     pub fn init(device: mtl.Device) !RegOrder {
@@ -274,20 +275,23 @@ pub const RegOrder = struct {
         errdefer pipe5.deinit();
         const pipe6 = try mtl.Pipeline.init(device, lib, "tf_lane_order_q6", false);
         errdefer pipe6.deinit();
-        return .{ .pipe = pipe, .pipe5 = pipe5, .pipe6 = pipe6, .queue = try device.queue() };
+        const pipe8 = try mtl.Pipeline.init(device, lib, "tf_lane_order_q8", false);
+        errdefer pipe8.deinit();
+        return .{ .pipe = pipe, .pipe5 = pipe5, .pipe6 = pipe6, .pipe8 = pipe8, .queue = try device.queue() };
     }
 
     pub fn deinit(o: RegOrder) void {
         o.pipe.deinit();
         o.pipe5.deinit();
         o.pipe6.deinit();
+        o.pipe8.deinit();
         o.queue.deinit();
     }
 
-    /// Rewrites tile-order 4-, 5-, or 6-bit g64 words in place into reg_layout and waits; once per weight.
+    /// Rewrites tile-order 4-, 5-, 6-, or 8-bit g64 words in place into reg_layout and waits; once per weight.
     pub fn run(o: RegOrder, jobs: []const Order) !void {
         for (jobs) |j| {
-            if (j.bits != 4 and j.bits != 5 and j.bits != 6) return error.UnsupportedRegFormat;
+            if (j.bits != 4 and j.bits != 5 and j.bits != 6 and j.bits != 8) return error.UnsupportedRegFormat;
             if (j.n == 0 or j.n % 32 != 0 or j.k == 0 or j.k % 64 != 0) return error.InvalidShape;
             try checkRef(j.w, j.n * j.k * j.bits / 8, 4);
         }
@@ -301,6 +305,7 @@ pub const RegOrder = struct {
                 e.setPipeline(switch (j.bits) {
                     5 => o.pipe5,
                     6 => o.pipe6,
+                    8 => o.pipe8,
                     else => o.pipe,
                 });
                 active = j.bits;
@@ -448,137 +453,6 @@ test "a reg layout's rows size its sums scratch, never its kernel source" {
     try std.testing.expectError(error.InvalidSchedule, plain.validate());
 }
 
-test "layouts reject unsupported formats, schedules, cuts and overlapping tile reads" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const good = Layout{ .n = 64, .k = 256, .format = .{ .bits = 4, .group = 64 } };
-    const s = try source(arena.allocator(), good);
-    try std.testing.expect(std.mem.indexOf(u8, s, "#define TF_BITS 4\n#define TF_GROUP 64\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, s[0 .. s.len - ks.core_lane_projection.len], "TF_YS") == null);
-    var bad = good;
-    for ([_]u8{ 2, 3, 5, 6, 8 }) |bits| {
-        bad.format.bits = bits;
-        try bad.validate();
-    }
-    for ([_]u8{ 0, 1, 7, 9 }) |bits| {
-        bad.format.bits = bits;
-        try std.testing.expectError(error.UnsupportedBits, bad.validate());
-    }
-    bad = good;
-    bad.y_stride = 96;
-    try std.testing.expect(std.mem.indexOf(u8, try source(arena.allocator(), bad), "#define TF_YS 96\n") != null);
-    bad.y_stride = 63;
-    try std.testing.expectError(error.InvalidOutputStride, bad.validate());
-    bad = good;
-    bad.n = 48;
-    bad.ranges = &.{.{ 1, 1 }};
-    try bad.validate();
-    try std.testing.expectEqual(2, bad.tileCount());
-    bad.cooperative = true;
-    try std.testing.expectError(error.InvalidShape, bad.validate());
-    bad.cooperative = false;
-    bad.reg = true;
-    bad.precompute_sums = true;
-    try std.testing.expectError(error.InvalidShape, bad.validate());
-    bad = good;
-    bad.ranges = &.{.{ 2, 1 }};
-    try std.testing.expectError(error.InvalidTileRange, bad.validate());
-    bad = good;
-    bad.format.group = 16;
-    try std.testing.expectError(error.UnsupportedGroup, bad.validate());
-    bad = good;
-    bad.n = 33;
-    try std.testing.expectError(error.InvalidShape, bad.validate());
-    bad = good;
-    bad.k = 96;
-    try std.testing.expectError(error.InvalidShape, bad.validate());
-    bad = good;
-    bad.sk = 0;
-    try std.testing.expectError(error.InvalidSchedule, bad.validate());
-    bad = good;
-    bad.sk = 32;
-    try std.testing.expectError(error.ThreadgroupMemoryLimit, bad.validate());
-    bad = good;
-    bad.pf = 3;
-    try std.testing.expectError(error.InvalidSchedule, bad.validate());
-    bad = good;
-    bad.groups = .{ 3, 2 };
-    try std.testing.expectError(error.InvalidGroupCut, bad.validate());
-    bad = good;
-    bad.groups = .{ 0, 2 };
-    try std.testing.expectError(error.PartialOutputNeedsFloat, bad.validate());
-    bad = good;
-    bad.ranges = &.{ .{ 0, 1 }, .{ 0, 1 } };
-    try std.testing.expectError(error.InvalidTileRange, bad.validate());
-}
-
-test "every width, group and 16-row member packs MLX codes, metadata and zero padding without changing a bit" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var prng: std.Random.DefaultPrng = .init(0x1a9e);
-    for ([_]u8{ 2, 3, 4, 5, 6, 8 }) |bits| for ([_]usize{ 32, 64, 128 }) |group| for ([_]usize{ 64, 48 }) |rows| {
-        const l = Layout{ .n = rows, .k = 2 * group, .format = .{ .bits = bits, .group = group } };
-        const codes = try a.alloc(u8, l.n * l.k);
-        const w = try a.alloc(u32, l.sourceWords());
-        @memset(w, 0);
-        for (codes, 0..) |*v, i| {
-            v.* = @intCast(prng.random().intRangeAtMost(u16, 0, (@as(u16, 1) << @intCast(bits)) - 1));
-            // MLX's packing written bit by bit: row n is one low-bit-first stream of K codes.
-            for (0..bits) |bit| w[(i * bits + bit) / 32] |= @as(u32, (v.* >> @intCast(bit)) & 1) << @intCast((i * bits + bit) % 32);
-        }
-        const s = try a.alloc(u16, l.n * 2);
-        const b = try a.alloc(u16, l.n * 2);
-        for (s, b, 0..) |*sv, *bv, i| {
-            sv.* = @intCast(i);
-            bv.* = @intCast(65535 - i);
-        }
-        const pw = try a.alloc(u32, l.weightWords());
-        @memset(pw, 0xffff_ffff);
-        const sb = try a.alloc(u16, l.metadataElements());
-        try pack(l, w, s, b, pw, sb);
-        const wp = group * bits / 32;
-        for (0..l.tileCount() * 32) |n| for (0..l.k) |k| {
-            const at = ((((n / 32) * 2 + k / group) * 32 + n % 32) * wp) * 32 + (k % group) * bits;
-            var code: u32 = 0;
-            for (0..bits) |bit| code |= ((pw[(at + bit) / 32] >> @intCast((at + bit) % 32)) & 1) << @intCast(bit);
-            try std.testing.expectEqual(@as(u32, if (n < l.n) codes[n * l.k + k] else 0), code);
-        };
-        for (0..l.n) |n| for (0..2) |g| {
-            try std.testing.expectEqual(s[n * 2 + g], sb[(g * l.n + n) * 2]);
-            try std.testing.expectEqual(b[n * 2 + g], sb[(g * l.n + n) * 2 + 1]);
-        };
-        try std.testing.expectError(error.InvalidStorage, pack(l, w[1..], s, b, pw, sb));
-        try std.testing.expectError(error.InvalidStorage, pack(l, w, s, b, pw[1..], sb));
-        try std.testing.expectError(error.OverlappingStorage, pack(l, pw[0..w.len], s, b, pw, sb));
-    };
-}
-
-test "reg order puts every code in the tensor op's right-input register for its lane" {
-    var tiled: [256]u32 = undefined;
-    for (&tiled, 0..) |*v, i| v.* = @as(u32, @intCast(i)) *% 0x9e3779b9 +% 0x7f4a7c15;
-    var out: [256]u32 = undefined;
-    regBlock(&tiled, &out);
-    for (0..32) |lane| for (0..8) |w| for (0..8) |j| {
-        // lane l's register 16 kc + 4 nj + e: K 4(l&1) + 8(l>>3&1) + 16 kc + e, column (l>>1&3) + 4(l>>4&1) + 8 nj
-        const q = j & 3;
-        const k = 4 * (lane & 1) + 8 * ((lane >> 3) & 1) + 16 * (2 * (w & 1) + (q >> 1)) + 2 * (q & 1) + (j >> 2);
-        const col = ((lane >> 1) & 3) + 4 * ((lane >> 4) & 1) + 8 * (w >> 1);
-        const want = (tiled[col * 8 + k / 8] >> @intCast(4 * (k % 8))) & 15;
-        const got = (out[(w >> 2) * 128 + lane * 4 + (w & 3)] >> @intCast(4 * j)) & 15;
-        try std.testing.expectEqual(want, got);
-    };
-    var bad = Layout{ .n = 64, .k = 256, .format = .{ .bits = 4, .group = 64 }, .reg = true };
-    try std.testing.expectError(error.UnsupportedRegFormat, bad.validate());
-    bad.precompute_sums = true;
-    for ([_]u8{ 4, 5, 6, 8 }) |bits| {
-        bad.format.bits = bits;
-        try bad.validate();
-    }
-    for ([_]u8{ 2, 3 }) |bits| {
-        bad.format.bits = bits;
-        try std.testing.expectError(error.UnsupportedRegFormat, bad.validate());
-    }
-    bad.format = .{ .bits = 4, .group = 128 };
-    try std.testing.expectError(error.UnsupportedRegFormat, bad.validate());
+test {
+    _ = @import("lane_projection_test.zig");
 }

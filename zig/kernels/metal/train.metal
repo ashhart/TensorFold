@@ -249,19 +249,48 @@ kernel void tf_train_project(const device bfloat* x [[buffer(0)]],
   if (lane == 0) p[size_t(r) * k + j] = n > 0 ? s * rsqrt(n) : 0;
 }
 
-// y[r, j] += scale xa[r] . b[:, j], a change's up factor b [rank, out] added to a site's bf16 output; grid (out, rows).
+// y[r, j] += scale xa[r] . b[:, j], skipping zero-gated fact blocks and zero ReLU^2 pocket neurons (0 ULP exact).
 kernel void tf_train_lora_out(const device float* xa [[buffer(0)]],
                               const device float* b [[buffer(1)]],
                               device bfloat* y [[buffer(2)]],
                               constant uint4& dims [[buffer(3)]],
                               constant float& scale [[buffer(4)]],
-                              uint2 pos [[thread_position_in_grid]]) {
+                              uint2 pos [[thread_position_in_grid]],
+                              uint tid [[thread_index_in_threadgroup]],
+                              uint2 tgs [[threads_per_threadgroup]]) {
   const uint rows = dims.x, n_out = dims.y, rank = dims.z, j = pos.x, r = pos.y;
-  if (j >= n_out || r >= rows) return;
+  if (r >= rows) return;
+  const device float* xr = xa + size_t(r) * rank;
+  // Cooperatively stage 256-rank chunks of xr (shared by all threads in the row) and skip zero entries uniformly.
+  threadgroup float sx[256];
+  threadgroup atomic_uint chunk_any[2];
+  if (tid == 0) atomic_store_explicit(&chunk_any[0], 0u, memory_order_relaxed);
   float s = 0;
-  for (uint q = 0; q < rank; q++) s += xa[size_t(r) * rank + q] * b[size_t(q) * n_out + j];
-  const size_t at = size_t(r) * n_out + j;
-  y[at] = bfloat(float(y[at]) + scale * s);
+  for (uint q0 = 0; q0 < rank; q0 += 256) {
+    const uint slot = (q0 >> 8) & 1u, lim = min(256u, rank - q0);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) atomic_store_explicit(&chunk_any[slot ^ 1u], 0u, memory_order_relaxed);
+    uint local_nz = 0u;
+    for (uint k = tid; k < lim; k += tgs.x) {
+      const float v = xr[q0 + k];
+      sx[k] = v;
+      if ((as_type<uint>(v) & 0x7fffffffu) != 0u) local_nz = 1u;
+    }
+    if (local_nz != 0u) atomic_store_explicit(&chunk_any[slot], 1u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (atomic_load_explicit(&chunk_any[slot], memory_order_relaxed) == 0u) continue;
+    if (j < n_out) {
+      for (uint k = 0; k < lim; k++) {
+        const float xq = sx[k];
+        if ((as_type<uint>(xq) & 0x7fffffffu) != 0u) s += xq * b[size_t(q0 + k) * n_out + j];
+      }
+    }
+  }
+  if (j < n_out) {
+    const size_t at = size_t(r) * n_out + j;
+    const bfloat cur = y[at], next = bfloat(float(cur) + scale * s);
+    if (as_type<ushort>(next) != as_type<ushort>(cur)) y[at] = next;
+  }
 }
 
 // db[q, j] += scale sum_r xa[r, first + q] g[r, j] for the open block's ranks; dims (rows, out, rank, first).
