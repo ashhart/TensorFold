@@ -415,3 +415,101 @@ test "without tensor units the kernels load when the packed ones cannot link, as
     try std.testing.expect(k.rows != null);
     for (sources.nemotron.all) |kernel| try std.testing.expectEqual(!usesPacked(kernel.source), k.byPrefix(kernel.function) != null);
 }
+
+fn roundBf16(v: f32) u16 {
+    const u: u32 = @bitCast(v);
+    if ((u & 0x7fffffff) > 0x7f800000) return @truncate((u >> 16) | 0x0040);
+    return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
+}
+
+fn runLoraOutCheck(device: mtl.Device, queue: mtl.Queue, pipe: mtl.Pipeline, xas: []const f32, bs: []const f32, y_init: []const u16, rows: usize, n_out: usize, rank: usize, scale: f32) !void {
+    const gpa = std.testing.allocator;
+    const xa = try device.buffer(@max(rows * rank, 1) * 4, mtl.ResourceOptions.shared);
+    defer xa.deinit();
+    const b = try device.buffer(@max(rank * n_out, 1) * 4, mtl.ResourceOptions.shared);
+    defer b.deinit();
+    const y = try device.buffer(rows * n_out * 2, mtl.ResourceOptions.shared);
+    defer y.deinit();
+    if (rows * rank > 0) @memcpy(xa.slice(f32, rows * rank), xas);
+    if (rank * n_out > 0) @memcpy(b.slice(f32, rank * n_out), bs);
+    const ys = y.slice(u16, rows * n_out);
+    @memcpy(ys, y_init);
+
+    const ref = try gpa.alloc(u16, rows * n_out);
+    defer gpa.free(ref);
+    for (0..rows) |r| {
+        for (0..n_out) |j| {
+            var acc: f32 = 0.0;
+            for (0..rank) |q| acc += xas[r * rank + q] * bs[q * n_out + j];
+            const prev: f32 = @bitCast(@as(u32, y_init[r * n_out + j]) << 16);
+            ref[r * n_out + j] = roundBf16(prev + scale * acc);
+        }
+    }
+
+    const cb = queue.commandBuffer();
+    const enc = cb.compute(.serial);
+    enc.setPipeline(pipe);
+    enc.setBuffer(xa, 0, 0);
+    enc.setBuffer(b, 0, 1);
+    enc.setBuffer(y, 0, 2);
+    const dims = [4]u32{ @intCast(rows), @intCast(n_out), @intCast(rank), 0 };
+    enc.setValue(dims, 3);
+    enc.setValue(scale, 4);
+    enc.dispatchThreads(mtl.Size.of(n_out, rows, 1), mtl.Size.of(256, 1, 1));
+    enc.end();
+    cb.commit();
+    cb.wait();
+    try std.testing.expect(cb.failure() == null);
+    for (ref, ys) |rv, gv| {
+        if ((rv & 0x7fff) > 0x7f80) {
+            try std.testing.expect((gv & 0x7fff) > 0x7f80);
+        } else {
+            try std.testing.expectEqual(rv, gv);
+        }
+    }
+}
+
+test "tf_train_lora_out sparse-skip matches dense accumulation across -0.0, NaN, partial edge and 3-tile ranks" {
+    const gpa = std.testing.allocator;
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const lib = try mtl.Library.fromSource(device, sources.train, mtl.CompileOptions.mlx());
+    defer lib.deinit();
+    const pipe = try mtl.Pipeline.init(device, lib, "tf_train_lora_out", false);
+    defer pipe.deinit();
+
+    var prng = std.Random.DefaultPrng.init(0x511de_f00d);
+    const rng = prng.random();
+    const rows: usize = 5;
+    const n_out: usize = 300;
+    const rank: usize = 600;
+    const xas = try gpa.alloc(f32, rows * rank);
+    defer gpa.free(xas);
+    @memset(xas, 0.0);
+    // Row 0 closed, row 1 edge-offset q=200 & tile 2, row 2 active-zero-active, row 3 dense, row 4 NaN propagation.
+    xas[1 * rank + 200] = 0.625;
+    xas[1 * rank + 540] = -0.375;
+    for (16..32) |q| xas[2 * rank + q] = (rng.float(f32) * 2.0 - 1.0) * 0.5;
+    xas[2 * rank + 520] = 0.125;
+    for (0..rank) |q| xas[3 * rank + q] = (rng.float(f32) * 2.0 - 1.0) * 0.25;
+    xas[4 * rank + 199] = std.math.nan(f32);
+
+    const bs = try gpa.alloc(f32, rank * n_out);
+    defer gpa.free(bs);
+    for (bs) |*v| v.* = (rng.float(f32) * 2.0 - 1.0) * 0.2;
+
+    const y_init = try gpa.alloc(u16, rows * n_out);
+    defer gpa.free(y_init);
+    for (y_init, 0..) |*v, idx| {
+        v.* = if (idx % 7 == 0) 0x8000 else roundBf16((rng.float(f32) * 2.0 - 1.0) * 1.5);
+    }
+
+    try runLoraOutCheck(device, queue, pipe, xas, bs, y_init, rows, n_out, rank, 0.25);
+    try runLoraOutCheck(device, queue, pipe, xas, bs, y_init, rows, n_out, rank, -0.25);
+    try runLoraOutCheck(device, queue, pipe, xas[0..0], bs[0..0], y_init[0..n_out], 1, n_out, 0, 0.25);
+    try runLoraOutCheck(device, queue, pipe, xas[0..rank], bs, y_init[0..n_out], 1, n_out, rank, std.math.nan(f32));
+}

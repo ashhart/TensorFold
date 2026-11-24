@@ -229,3 +229,15 @@ test "gemma4 widths: mixed run numerical fixture keeps every padding column guar
     p.rig.bytes(p.y, 17 * 128 * 2)[0] = 0;
     try std.testing.expect(!try k.vt.intact(k.ctx));
 }
+
+test "gemma4 oQ8e 8-bit g64 linear uses reg layout and emits fused TF_BITS 8 source" {
+    const v = family.Variant{ .name = "gemma4 12b q8 reg", .geo = family.entries[6].geo, .kind = 1, .n = 3840, .k = 3840, .bits = 8 };
+    const fl = v.layout();
+    try std.testing.expect(fl.projection.reg);
+    try std.testing.expect(fl.projection.precompute_sums);
+    const src = try family.fused.source(std.testing.allocator, fl);
+    defer std.testing.allocator.free(src);
+    try std.testing.expect(std.mem.indexOf(u8, src, "#define TF_BITS 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "#define TF_REG 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "TF_REG_STRIDE = 128;") != null);
+}

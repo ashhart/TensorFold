@@ -27,9 +27,9 @@ pub const Linear = struct {
     /// The row path's weights (a chip without tensor units): the checkpoint's arrays as stored.
     raw: ?rowp.Weights = null,
 
-    /// The reg kernel's widths (4-, 5-, or 6-bit g64 on whole tiles), reading group sums from the input kernel.
+    /// The reg kernel's widths (4-, 5-, 6-, or 8-bit g64 on whole tiles), reading group sums from the input kernel.
     pub fn reg(x: Linear) bool {
-        return x.format.group == cfg.group and x.n % 32 == 0 and (x.format.bits == 4 or x.format.bits == 5 or x.format.bits == 6);
+        return x.format.group == cfg.group and x.n % 32 == 0 and (x.format.bits == 4 or x.format.bits == 5 or x.format.bits == 6 or x.format.bits == 8);
     }
 
     /// `rows` of x [rows, k] through a general-unpack pipeline, which takes 16 rows an encode: y's rows y_stride apart.
@@ -362,7 +362,7 @@ fn stack(gpa: std.mem.Allocator, device: mtl.Device, r: Src, owned: *std.ArrayLi
     return s;
 }
 
-/// MLX affine words, scales and biases [x.n, x.k] at x's width in the lane layout (reg order at 4/5/6-bit g64).
+/// MLX affine words, scales and biases [x.n, x.k] at x's width in the lane layout (reg order at 4/5/6/8-bit g64).
 pub fn packArrays(gpa: std.mem.Allocator, device: mtl.Device, owned: *std.ArrayList(mtl.Buffer), geo: cfg.Geometry, words: []const u32, scales: []const u16, biases: []const u16, x: Linear) !Linear {
     if (!device.tensorUnits()) return packRows(gpa, device, owned, words, scales, biases, x);
     const l = layout(geo, x);
