@@ -140,6 +140,7 @@ pub const Metal = struct {
             .draft_kv = if (m.dp) |d| .{ .bytes = d.rings.len * d.rings[0].length(), .dtype = .bf16, .scope = .rank } else null,
             .calibrate = calibrate,
             .spec_default = m.early != null,
+            .spec_nucleus_default = m.early != null,
             .memory = .{ .ctx = m, .read = memory },
             .health = .{ .ctx = m, .read = healthy },
             .keepalive = m.keepalive(),
