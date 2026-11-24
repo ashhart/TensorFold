@@ -122,6 +122,7 @@ fn writeFixture(shape: Shape) ![]u8 {
         .correct => try kv.text("glp.content_sha256", &hex),
         .wrong => try kv.text("glp.content_sha256", "0000000000000000000000000000000000000000000000000000000000000000"),
         .absent => {},
+        .numeric => try kv.number("glp.content_sha256", 1),
     }
     if (shape.description) |d| try kv.text("general.description", d);
     if (shape.extra_key) |k| try kv.text(k, "0.5");
