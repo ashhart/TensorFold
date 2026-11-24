@@ -20,6 +20,12 @@ fn servedBy(list: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+/// Whether this build can apply a control vector: the Metal engine on macOS, or a Linux server with the CUDA engine.
+pub fn steers() bool {
+    if (builtin.os.tag == .macos) return true;
+    return builtin.os.tag == .linux and !served("--backend=rocm");
+}
+
 /// The CUDA build's own flags and variables (the Metal build refuses them).
 const cuda_build = builtin.os.tag == .linux;
 
