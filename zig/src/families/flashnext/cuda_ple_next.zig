@@ -2,8 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! A lone prompt pass's n-gram rows for the pass after it, gathered on a host thread while the GPU runs this one.
-        //! A pass takes them only when its history and ids are the ones gathered for: the rows are a function of those alone.
+        //! Gather the next pass's n-gram rows while the GPU runs this one. Reuse requires the same history and ids.
 
         const std = @import("std");
         const ple = @import("cuda_ple.zig").NS(S);
@@ -40,7 +39,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return std.mem.eql(i64, a.history[0..a.hist_len], history) and std.mem.eql(u32, a.ids.items[0..ids.len], ids);
             }
 
-            /// What `Ngram.rows(history, ids, emb, xs)` writes, from the rows `covers` named; the gather's own on a failure.
+            /// Copy the covered rows and advance history, falling back to `Ngram.rows` if the gather failed.
             pub fn take(a: *Next, ngram: *const ple.Ngram, history: []i64, ids: []const u32, emb: []u16, xs: []f32) !void {
                 a.join();
                 a.rows = 0;
@@ -54,8 +53,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
 
-            /// Starts the gather of `next` after `history` on a host thread, in place of any earlier one; none if it can't.
-            /// An empty `next` (a window or a prompt's last pass) leaves the rows gathered for another pass in place.
+            /// Gather `next` after `history` on a host thread. An empty `next` keeps the previous rows.
             pub fn start(a: *Next, gpa: std.mem.Allocator, ngram: *const ple.Ngram, history: []const i64, next: []const u32) void {
                 if (next.len == 0) return;
                 a.join();
