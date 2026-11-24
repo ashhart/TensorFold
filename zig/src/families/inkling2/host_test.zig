@@ -10,6 +10,7 @@ test {
     _ = @import("exl3_config.zig");
     _ = @import("exl3_pack.zig");
     _ = @import("exl3_pack_test.zig");
+    _ = @import("loop_test.zig");
     _ = @import("names.zig");
     _ = @import("names_test.zig");
     _ = @import("plan.zig");
@@ -46,4 +47,5 @@ test {
     _ = @import("attention_prep_fuse_test.zig");
     _ = @import("decode_600_test.zig");
     _ = @import("prefill_chunks_test.zig");
+    _ = @import("visits.zig");
 }
