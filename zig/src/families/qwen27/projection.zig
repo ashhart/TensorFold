@@ -6,6 +6,8 @@ const row = @import("core").row_projection;
 const lane = @import("core").lane_projection;
 
 pub const Ref = struct { buffer: mtl.Buffer, offset: usize = 0 };
+/// Zero-copy TFQ3 (3/4/5-bit 2D-AffineCoset/half4) matrix references; `sr_split != 0` fuses two contiguous tensors.
+pub const Tfq3 = struct { words: Ref, scales: Ref, tables: Ref, sr_split: u32 = 0 };
 /// A device matrix; `runs` non-empty means fused members of different widths. `gn`: the checkpoint's rows (0 = `n`).
 const SnLinear = if (@hasDecl(@import("core"), "sensenova_loop")) @import("loop.zig").SnLinear else void;
 
@@ -22,6 +24,8 @@ pub const Linear = struct {
     runs: []const Run = &.{},
     gn: usize = 0,
     sn: ?SnLinear = null,
+    tfq3: ?Tfq3 = null,
+    bf16: ?Ref = null,
     plain: bool = false, // 4-bit g64 words left in lane_projection.weight_layout for qk, not reordered for tf_lane_reg
     reg_copy: ?Ref = null, // the same words in reg_layout beside them, which only the A/B tools make
 };
