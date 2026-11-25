@@ -21,6 +21,7 @@ pub fn add(s: *Set) !void {
         if (kind == .norm or kind == .input_norm or kind == .mlp or kind == .mlp_rows)
             try s.rawFrom("qwen27", try std.fmt.allocPrint(s.a, "{s}-no-xs", .{@tagName(kind)}), &.{origin}, try quant.specializedSource(s.a, .{ .kind = kind, .k = 512, .n = 1024, .xs = false }));
     }
+    try s.rawFrom("qwen27", "norm-steer", &.{ks.norm_steer}, try @import("../src/families/qwen27/norm_steer_gpu.zig").source(s.a, 5120));
     if (s.units) for (1..9) |sk| for ([_]u32{ 8, 16, 24, 32, 40, 48 }) |block| {
         const split: u32 = @intCast(sk);
         if (@import("../src/core/qk_projection.zig").threadgroupBytes(block, split) > 32768) continue;
