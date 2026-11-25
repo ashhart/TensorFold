@@ -3,6 +3,7 @@ const std = @import("std");
 const platform = @import("sys");
 const builtin = @import("builtin");
 const posix = platform.posix;
+pub const Sig = posix.SIG;
 
 var stored: std.atomic.Value(u32) = .init(0);
 var saved: [3]posix.Sigaction = undefined;
@@ -39,7 +40,7 @@ pub fn restore() void {
 }
 
 /// The first stop signal received, or null.
-pub fn requested() ?posix.SIG {
+pub fn requested() ?Sig {
     const n = stored.load(.acquire);
     return if (n == 0) null else @fromBackingInt(@intCast(n));
 }
