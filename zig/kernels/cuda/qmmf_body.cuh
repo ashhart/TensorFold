@@ -110,8 +110,12 @@
             unsigned char* ps = pw + T::W;
             constexpr int SCALE_TILE = (MODE == FP4 || MODE == FP8G) ? 64 * 4 : 64 * 2;
             for (int c = tid; c < T::S / 16; c += T::THREADS) {
-                const int t = c / (SCALE_TILE / 16), off = c % (SCALE_TILE / 16);
-                cp16(ps + c * 16, bs + (static_cast<size_t>(n0 / 64 + t) * KG + g) * SCALE_TILE + off * 16);
+                if constexpr (MODE == FP4 && BN == 128)
+                    cp16(ps + c * 16, bs + tf_qmmf_wide_layout::offset(n0 / 64, KG, g, c, SCALE_TILE));
+                else {
+                    const int t = c / (SCALE_TILE / 16), off = c % (SCALE_TILE / 16);
+                    cp16(ps + c * 16, bs + (static_cast<size_t>(n0 / 64 + t) * KG + g) * SCALE_TILE + off * 16);
+                }
             }
         }
         }
@@ -196,7 +200,10 @@
             }
         }
 #pragma unroll
-#ifdef TF_QMMF_K32
+#if defined(TF_QMMF_REVERSE_K16)
+        for (int reverse = 0; reverse < GS / 16; ++reverse) {
+            const int kt = GS / 16 - 1 - reverse;
+#elif defined(TF_QMMF_K32)
         for (int kt = 0; kt < BK / 16; ++kt) {
 #else
         for (int kt = 0; kt < GS / 16; ++kt) {
