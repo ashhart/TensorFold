@@ -272,6 +272,7 @@ pub const valid = [_]Case{
     .{ .name = "TF_PREFILL_AHEAD", .raw = "1", .n = 1 },
     .{ .name = "TF_PREFILL_TIMEOUT_S", .raw = "86400", .n = 86400 },
     .{ .name = "TF_PREFILL_API_KEY_FILE", .raw = "/etc/tensorfold/gb10.key", .n = 0 },
+    .{ .name = "TF_PRODUCE_HELD_GIB", .raw = "32", .n = 32 },
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .raw = "0", .n = 0 },
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_API_KEY", .raw = " example-key-1, example-key-2\n", .n = 0 },
