@@ -72,7 +72,7 @@ pub fn attention(d: anytype, rows: usize, layer: usize) !void {
     if (kv != null and c.kind == .dflash2) {
         try launch(d, kv.?, sig.draft_partial, .{ rows / 4, c.kv_heads, c.chunks() }, .{ 256, 1, 1 }, partial);
     } else try launch(d, d.fns.attn_partial, sig.draft_partial, .{ rows, c.heads, c.chunks() }, .{ 128, 1, 1 }, partial);
-    const merge = .{ d.pm, d.pl, d.po, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.chunks())), d.att };
+    const merge = .{ d.pm, d.pl, d.po, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.chunks())), @as(u64, 0), d.att }; // null sink: qwen's DFlash2 checkpoints carry none
     try launch(d, d.fns.attn_merge, sig.draft_merge, .{ rows, c.heads, 1 }, .{ 32, 1, 1 }, merge);
 }
 pub fn publish(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
