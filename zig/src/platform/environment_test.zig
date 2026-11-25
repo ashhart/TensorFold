@@ -515,7 +515,3 @@ test "environment: EXL3 split count accepts the default boundaries and refuses 3
     }
     try t.expectError(error.InvalidEnvironment, e.parse(name, "33"));
 }
-
-test {
-    _ = @import("environment_pair_test.zig");
-}
