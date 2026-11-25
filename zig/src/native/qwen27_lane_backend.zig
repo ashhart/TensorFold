@@ -16,10 +16,6 @@ const max_streams = lb.max_streams;
 const batch_rows = lb.batch_rows;
 const max_rows = lb.max_rows;
 
-fn encodeArgmaxTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
-    try self(ptr).encodeArgmaxRange(e, 0, self(ptr).rows);
-}
-
 // -- the vtable ---------------------------------------------------------------------------------------------
 
 pub fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
@@ -131,7 +127,7 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     for (windows) |w| greedy = greedy or (w.stream.sampling == null and w.masks.len == 0 and !w.stream.penalties.active());
     const tail_argmax = r.model.config.looped and !fused and greedy and r.reduce == null;
     std.debug.assert(r.tail == null);
-    if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_argmax) r.tail = .{ .ptr = b, .encode = encodeArgmaxTail };
+    if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_argmax) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeArgmaxTail };
     defer r.tail = null;
     if (b.phase_trace) |t| @import("qwen27_phase_trace.zig").begin(t, windows, r.owned.items.len);
     var trace_complete = false;
@@ -160,7 +156,7 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     for (windows) |w| slots.charge(b, w.stream, before); // a shared round counts whole in each reply
     b.advanced = plain;
     b.rows = total;
-    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (greedy and !tail_argmax and b.runner.reduce == null) try b.argmaxRows(0, total);
+    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (greedy and !tail_argmax and b.runner.reduce == null) try @import("qwen27_keep.zig").argmaxRows(b, 0, total);
     for (windows, out, b.round.?.firsts) |w, o, first| {
         const rows = w.rows();
         const pens = w.stream.penalties.active();

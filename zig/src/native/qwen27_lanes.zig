@@ -288,42 +288,13 @@ pub const Metal = struct {
             // each row's whole-row draw at its own position, the window's rows on threads
             return @import("qwen27_draws.zig").each(Rows{ .gpa = b.gpa, .words = words + first * vocab, .vocab = vocab, .width = width, .sampling = s.sampling, .positions = positions, .out = out, .masks = masks, .pens = if (pens) .{ .ctx = &b.pens, .apply = lowerRow } else null, .row0 = first }, rows);
         }
-        try b.argmaxRows(first, rows);
+        try @import("qwen27_keep.zig").argmaxRows(b, first, rows);
         try b.picked(first, rows, out);
     }
 
     fn lowerRow(ctx: *const anyopaque, row: u32, logits: []u16) void {
         const pens: *const lanes.penalty_rows.Entries = @ptrCast(@alignCast(ctx));
         pens.applyRow(row, logits);
-    }
-
-    pub fn encodeArgmaxRange(b: *const Metal, e: mtl.ComputeEncoder, first: usize, rows: usize) !void {
-        const logits = b.runner.model.frame.get(.logits);
-        const vocab: u32 = @intCast(b.runner.model.config.vocab);
-        var at = first;
-        while (at < first + rows) : (at += contract.max_rows) {
-            const n = @min(first + rows - at, contract.max_rows);
-            try b.ops.argmaxChunks(e, .{ .buf = logits.buffer, .off = logits.offset + at * vocab * 2 }, .{ .buf = b.picks, .off = at * @sizeOf(contract.Pick) }, .{ .rows = @intCast(n), .vocab = vocab, .stride = vocab });
-        }
-    }
-
-    /// Rows [first, first + rows)'s greedy picks into `picks` at the same rows: one command buffer and one wait.
-    pub fn argmaxRows(b: *Metal, first: usize, rows: usize) !void {
-        if (b.phase_trace) |t| t.kind = .argmax;
-        defer if (b.phase_trace) |t| {
-            t.kind = .other;
-        };
-        const metric = mtl.pass_metrics.phase(.sampling);
-        defer metric.end();
-        const pool = mtl.objc.Pool.push();
-        defer pool.pop();
-        const cb = b.runner.model.queue.commandBuffer();
-        const e = cb.compute(.serial);
-        try b.encodeArgmaxRange(e, first, rows);
-        e.end();
-        cb.commit();
-        cb.wait();
-        if (q.decode_round.gpuFailed(cb, "a draw")) return error.DrawGpuFailure;
     }
 
     /// The tokens argmaxRows picked for rows [first, first + rows).
