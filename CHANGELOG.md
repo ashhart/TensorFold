@@ -306,6 +306,8 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - CUDA: Ripple-65B-Preview drafts with the publisher's DFlash2 drafter on the two-GPU `--tp 2` path (`--drafter <dir>` on both ranks, BF16 weights as published, `--drafter-bits 0`; every other value is refused by name) (#2523). Thanks to @ajensenwaud.
 
+- CUDA and Metal: additive GLPv3 control vectors (`--glp FILE`, `--glp-alpha`) apply per-pass directions at DeepSeek-V4.1's `hc_fold_pre_engram` site and at Qwen3.8-27B's post-block residual site; with no vector loaded the launch list, kernels and saved-state identity are unchanged (#4273).
+- Qwen4 Ultra, part 23 of 36: vulkan: Qwen4 hyper-connection, PLE and GDN shaders (#6358).
 - Fixed MiniMax and LFM2 tool-call parsing dropping a valid call that follows a junk opener (#6141).
 
 - Fixed streamed tool-call parsing dropping subsequent calls when an envelope contained unexpected text (#6106).
