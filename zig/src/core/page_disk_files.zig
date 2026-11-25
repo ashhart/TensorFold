@@ -3,6 +3,7 @@ const std = @import("std");
 const sys = @import("sys");
 const chain = @import("rows_chain.zig");
 const file = @import("rows_file.zig");
+const rowdir = @import("rows_dir.zig");
 const dirs = @import("lanes").learned_dirs;
 const disk = @import("lanes").learned_disk;
 pub const a = std.heap.page_allocator;
@@ -150,7 +151,9 @@ pub fn write(root: [:0]const u8, dir: [:0]const u8, limits: Limits, name: chain.
     // Charge before publication: a failed/torn write may consume budget, never grant extra writes.
     used.bytes += needed;
     if (sys.c.pwrite(used_fd, std.mem.asBytes(&used), @sizeOf(Day), 0) != @sizeOf(Day) or sys.c.fsync(used_fd) != 0) return error.PageDiskBudget;
-    var w = try file.Writer.openUnique(dir, &chain.hex(name), if (kind == .block) ".pblk" else ".pst", nonce);
+    const dir_fd = rowdir.openPath(dir) catch return error.RowsWrite;
+    defer rowdir.close(dir_fd);
+    var w = try file.Writer.openUnique(dir_fd, &chain.hex(name), if (kind == .block) ".pblk" else ".pst", nonce);
     defer w.abort();
     try w.append(payload);
     _ = try w.finish(.{ .kind = @backingInt(kind), .flags = magic, .name = name, .payload = 0, .payload_hash = 0, .block = page, .at = at }, &.{meta}, true);

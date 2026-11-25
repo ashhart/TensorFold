@@ -29,7 +29,7 @@ fn job(id: u64, wants: []Want, files: []File) Job {
 }
 
 fn threadless() Worker {
-    return .{ .dir = undefined, .io = .{}, .limit = 1 << 20, .thread = undefined };
+    return .{ .dir_fd = -1, .io = .{}, .limit = 1 << 20, .thread = undefined };
 }
 
 test "rows io: jobs are run and taken in the order they were staged, whatever slot each holds" {
@@ -169,7 +169,8 @@ test "rows io: the real worker seals exact bytes after more than two tiny chunks
     for (&j.chunks) |*c| c.bytes = try testing.allocator.alloc(u8, 64);
     defer freeChunks(&j);
     var w = threadless();
-    w.dir = dir;
+    w.dir_fd = try @import("rows_dir.zig").open(dir);
+    defer @import("rows_dir.zig").close(w.dir_fd);
     const Producer = struct {
         fn write(worker: *Worker, job_: *Job, bytes: []const u8) void {
             var off: u64 = 0;
@@ -189,8 +190,8 @@ test "rows io: the real worker seals exact bytes after more than two tiny chunks
     try testing.expectEqual(j.put, j.get);
     try testing.expect(j.put > 2);
     const sealed = j.files[0].writer.?.tmp[0..j.files[0].writer.?.tmp_len :0];
-    defer _ = platform.c.unlink(sealed);
-    var o = try file.open(sealed, .state, files[0].trailer.name);
+    defer _ = platform.c.unlinkat(w.dir_fd, sealed.ptr, 0);
+    var o = try file.openAt(w.dir_fd, sealed.ptr, .state, files[0].trailer.name);
     defer o.close();
     const stage = try file.stage(testing.allocator, source.len);
     defer testing.allocator.free(stage);

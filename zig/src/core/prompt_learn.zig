@@ -18,6 +18,8 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
     const lock = im.tryHold();
     if (lock == .busy) return;
     defer if (lock == .took) im.unlock();
+    const lease = @import("sys").folder_lock.hold(s.gpa, im.root, true) catch return;
+    defer lease.release();
     finishPending(s, im) catch {
         im.admission.refuse(im.dir);
         return;
@@ -116,6 +118,8 @@ pub fn settle(s: *Store, im: *imprint.Imprint) void {
     const lock = im.tryHold();
     if (lock == .busy) return; // another server's learn owns the pending mark now
     defer if (lock == .took) im.unlock();
+    const lease = @import("sys").folder_lock.hold(s.gpa, im.root, true) catch return;
+    defer lease.release();
     finishPending(s, im) catch |err| note("learned cleanup remains pending ({s})", .{@errorName(err)});
 }
 
@@ -128,6 +132,8 @@ pub fn unlearn(s: *Store, im: *imprint.Imprint, key: u64) void {
     const lock = im.tryHold();
     if (lock == .busy) return; // a later read that fails again forgets it
     defer if (lock == .took) im.unlock();
+    const lease = @import("sys").folder_lock.hold(s.gpa, im.root, true) catch return;
+    defer lease.release();
     unlearnChecked(s, im, key) catch |err| note("forgetting a learned state failed ({s})", .{@errorName(err)});
 }
 fn finishPending(s: *Store, im: *imprint.Imprint) !void {
