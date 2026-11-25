@@ -6,6 +6,7 @@ const q = tf.qwen27;
 const lanes = tf.lanes;
 const be = lanes.backend;
 const contract = tf.tree_round;
+const keep = @import("qwen27_keep.zig");
 const gpu_draw = q.gpu_draw;
 const async_step = q.async_step;
 const lb = @import("qwen27_lanes.zig");
@@ -170,7 +171,7 @@ pub const State = struct {
         const logits = b.runner.model.frame.get(.logits);
         if (p.greedy_any) {
             if (p.greedy_all_rows) {
-                try b.encodeArgmaxRange(e, 0, p.total);
+                try keep.encodeArgmaxRange(b, e, 0, p.total);
             } else {
                 // Encode contiguous greedy-only spans so sampled rows in `b.picks` are never overwritten.
                 var r: usize = 0;
@@ -181,7 +182,7 @@ pub const State = struct {
                     }
                     var n: usize = 1;
                     while (r + n < p.total and p.gpu_row[r + n] and !isSampledRow(p, r + n)) n += 1;
-                    try b.encodeArgmaxRange(e, r, n);
+                    try keep.encodeArgmaxRange(b, e, r, n);
                     r += n;
                 }
             }
