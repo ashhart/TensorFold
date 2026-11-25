@@ -317,6 +317,12 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         }
         return error.UnknownLaunch;
     }
+    if (std.mem.startsWith(u8, d.name, "metal inkling2 small_dspark ")) {
+        if (!assemble) return undefined;
+        const m = @import("inkling2_metal");
+        const here = if (device.tensorUnits()) m.inkling2_small_dspark else m.inkling2_small_dspark_pre_m5;
+        return .{ .decl = d, .function = fun, .here = here, .pre_m5 = m.inkling2_small_dspark_pre_m5 };
+    }
     if (try @import("metal_family_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (try @import("metal_flashnext_35b_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (try @import("metal_flashnext_ane_limits.zig").launchOf(d, fun, assemble)) |l| return l;

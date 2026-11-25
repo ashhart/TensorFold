@@ -104,7 +104,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "step5_vl", .formats = &.{"mlx-q2g128"}, .name = "Step-5", .one_mac = true, .refuses_learn = true, .vision = true },
     .{ .model_type = "spark2_5", .formats = spark_formats, .name = "Spark-X2.6", .one_mac = true, .refuses_learn = true },
     .{ .model_type = "inkling2_loop", .formats = &.{ "modelopt-nvfp4", "tfq3", "tfq5", "mlx-q4g64" }, .drafter = true, .vision = true },
-    .{ .model_type = "inkling2", .formats = &.{"exl3"} },
+    .{ .model_type = "inkling2", .formats = &.{"exl3"}, .drafter = true },
     .{ .model_type = "minimax_m3_vl", .formats = &.{ "mlx-q3g64", "mlx-q8g64" }, .name = "MiniMax-M3.1-Flash", .one_mac = true, .refuses_learn = true, .vision = true },
     .{ .model_type = "hy_v4_flash", .formats = &.{ "mlx-q4g64", "mlx-q8g64" } },
     .{ .model_type = "qwen3", .formats = &.{"bf16"} },
@@ -226,10 +226,10 @@ test "Metal capabilities: family table matches one-Mac, learn, drafter, vision, 
     try std.testing.expect(supportsDrafter("qwen3_5", true));
     try std.testing.expect(!supportsDrafter("qwen3_5", false));
     try std.testing.expect(!supportsDrafter("sensenova_loop", true));
-    for ([_][]const u8{ "gemma4", "gemma4_unified", "llama", "qwen3_5_moe", "flint", "glm5_next", "inkling2_loop", "ricursive" }) |t| {
+    for ([_][]const u8{ "gemma4", "gemma4_unified", "llama", "qwen3_5_moe", "flint", "glm5_next", "inkling2_loop", "inkling2", "ricursive" }) |t| {
         try std.testing.expect(supportsDrafter(t, false));
     }
-    try std.testing.expect(!supportsDrafter("nemotron_h", false) and !supportsDrafter("inkling2", false));
+    try std.testing.expect(!supportsDrafter("nemotron_h", false));
 
     for ([_][]const u8{ "qwen4_exp", "glm5_next", "lfm3", "lfm3_vl", "gemma4", "gemma4_unified", "step5_vl", "minimax_m3_vl", "inkling2_loop", "unlimited-ocr" }) |t| {
         try std.testing.expect(supportsVision(t));
