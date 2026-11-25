@@ -220,7 +220,7 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     for (windows) |w| slots.charge(b, w.stream, before); // a shared round counts whole in each reply
     b.advanced = plain;
     b.rows = total;
-    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw and b.runner.reduce == null) try b.argmaxRows(0, total);
+    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw and b.runner.reduce == null) try @import("qwen27_keep.zig").argmaxRows(b, 0, total);
     var any_lp = false;
     for (windows, out) |w, o| any_lp = any_lp or w.stream.logprobs != null or o.rows.len > 0;
     if (any_lp and r.reduce != null) return error.LogprobsUnsupported;
