@@ -5,6 +5,8 @@ const mtl = @import("metal");
 const core = @import("core");
 const cfg = @import("config.zig");
 const widths = @import("widths.zig");
+const tfq3_mod = @import("tfq3.zig");
+const tfq3_dispatch = @import("tfq3_dispatch.zig");
 const wts = @import("gpu_weights.zig");
 const quant = @import("quant_gpu.zig");
 const glue = @import("glue_gpu.zig");
@@ -150,22 +152,35 @@ pub const Model = struct {
         var local = c;
         const shard = if (ranks == 1) cfg.Shard{ .rank = 0, .ranks = 1, .global = c, .local = local } else try cfg.split(&local, rank, ranks, mode);
         try supported(shard.global);
-        var ws = if (ex != null) try @import("exlr8_weights.zig").scaffold(a, shard.local) else try widths.Widths.resolveModel(a, text, shard.local);
-        defer ws.deinit();
         const m = try idle_release.createModel(Model, a);
         errdefer a.destroy(m);
         m.allocator = a;
         m.shard = shard;
         m.config = shard.local;
+        m.device = try mtl.Device.init();
+        errdefer m.device.deinit();
+        if (!qualifiedGeneration(m.device.generation())) return error.QwenMetalQualificationRequired;
+        var tfq3_store = if (ex == null) try tfq3_mod.Store.open(a, io, m.device, dir) else null;
+        errdefer if (tfq3_store) |*s| s.deinit();
+        if (tfq3_store != null and ranks != 1) return error.UnsupportedQuantization;
+        var ws = if (ex != null)
+            try @import("exlr8_weights.zig").scaffold(a, shard.local)
+        else if (tfq3_store) |*store| blk: {
+            var formats = try affine.Formats.init(a, text);
+            defer formats.deinit();
+            const lookup: widths.Tfq3Lookup = .{ .ctx = store, .bitsFn = storeLookupBits };
+            break :blk try widths.Widths.resolveWithTfq3(a, &formats, shard.local, lookup);
+        } else try widths.Widths.resolveModel(a, text, shard.local);
+        defer ws.deinit();
         m.widths_tag = if (ex) |r| r.fingerprint else ws.tag();
         if (ex) |r| if (r.plan.unselected != 0) {
             m.exlr8_variant_tag = r.fingerprint;
         };
-        m.device = try mtl.Device.init();
-        errdefer m.device.deinit();
-        if (!qualifiedGeneration(m.device.generation())) return error.QwenMetalQualificationRequired;
         var why: widths.Why = .{};
-        if (ex == null) widths.admit(&ws, shard.local, .{ .tensor_units = m.device.tensorUnits() }, &why) catch |err| {
+        if (ex == null) (if (tfq3_store != null)
+            widths.admitTfq3(&ws, shard.local, .{ .tensor_units = m.device.tensorUnits() }, &why)
+        else
+            widths.admit(&ws, shard.local, .{ .tensor_units = m.device.tensorUnits() }, &why)) catch |err| {
             std.log.err("qwen27: {s} (layer {?d}) is {d}-bit group {d}; this chip's projection kernels do not run it ({s})", .{ why.module, why.layer, why.width.bits, why.width.group, @errorName(why.reason) });
             return err;
         };
@@ -200,12 +215,17 @@ pub const Model = struct {
                     } else return error.UnqualifiedQwenFormat;
                 } else {
                     try m.checkpoint.addFileSplit(m.device, file, "", "language_model.", wts.repacked);
+                    if (tfq3_store != null) {
+                        try m.checkpoint.addFileSplit(m.device, file, "", "model.", wts.repacked);
+                        try m.checkpoint.addFileSplit(m.device, file, "", "lm_head.", wts.repacked);
+                    }
                 }
             }
         }
         headers.end();
         const packing = timing.span(.read_pack);
-        m.weights = if (ex) |reader| try @import("exlr8_weights.zig").load(a, m.device, reader) else try wts.load(a, m.device, &m.checkpoint, &m.shard, &ws, owned_layers);
+        m.weights = if (ex) |reader| try @import("exlr8_weights.zig").load(a, m.device, reader) else try wts.loadWithTfq3(a, m.device, &m.checkpoint, &m.shard, &ws, owned_layers, if (tfq3_store) |*s| s else null);
+        tfq3_store = null;
         if (bound) |b| try b.referenced();
         errdefer m.weights.deinit();
         const quiet = try platform.environment.read(u32, "TF_Q27_IDLE_RELEASE", 0);
@@ -225,6 +245,7 @@ pub const Model = struct {
             if (r.plan.dims.text_only) m.kernels.exlr8.?.rows = try @import("exlr8_rows.zig").Runtime.init(m.device);
         }
         if (m.kernels.sn) |*sn| try sn.reserve(@import("gpu_frame.zig").max_rows, ws.head.kind == .awq);
+        if (m.weights.tfq3 != null) m.kernels.tfq3 = try tfq3_dispatch.Pipes.init(a, m.device);
         m.glue = try glue.Kernels.init(m.device);
         errdefer m.glue.deinit();
         m.moe = if (c.moe()) try moe_gpu.Kernels.init(a, m.device) else null;
@@ -331,6 +352,11 @@ fn idleSnapshotRoot(a: std.mem.Allocator) ![]u8 {
 /// Metal 4 on chips with tensor units, where it was measured; TF_Q27_METAL4=0 turns it off and 1 on elsewhere.
 fn metal4Wanted(device: mtl.Device) !bool {
     return @import("sys").environment.read(bool, "TF_Q27_METAL4", device.tensorUnits());
+}
+
+fn storeLookupBits(ctx: *const anyopaque, module: []const u8, n: usize, k: usize) ?u8 {
+    const store: *const tfq3_mod.Store = @ptrCast(@alignCast(ctx));
+    return store.lookupBits(module, n, k);
 }
 
 /// Default frame rows follow attention geometry; a validated environment override keeps its width.

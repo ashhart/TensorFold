@@ -388,6 +388,7 @@ const macos_deferred = [_][]const u8{
     "test-qwen-serving-host",
     "test-qwen27-metal4",
     "test-qwen27-prompt-rows-host",
+    "test-qwen27-tfq3-host",
     "test-qwen35-chunk-startup-metal-host",
     "test-qwen35-context-hold-host",
     "test-qwen35-draft-frame-host",

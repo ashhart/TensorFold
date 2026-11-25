@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const lane = @import("core").lane_projection;
 const row = @import("core").row_projection;
 const projection = @import("projection.zig");
+const tfq3_dispatch = @import("tfq3_dispatch.zig");
 const profile = @import("core").gpu_profile;
 const qk = lane.qk;
 const quant_source = @import("quant_source.zig");
@@ -77,6 +78,8 @@ pub const Kernels = struct {
     byte_sums: ?mtl.Pipeline = null,
     sums_stage: ?mtl.Buffer = null,
     sums_bytes: usize = 0,
+    /// Lazy TFQ3 (3/4/5-bit) and BF16 linear pipelines and scratch; stays null for non-TFQ3 checkpoints.
+    tfq3: ?tfq3_dispatch.Pipes = null,
 
     pub fn setResident(k: *Kernels, hook: ?mtl.ResidencySet.Follow) void {
         var it = k.lanes.valueIterator();
@@ -86,6 +89,10 @@ pub const Kernels = struct {
         }
         if (comptime @hasDecl(@import("core"), "exlr8")) if (k.exlr8) |r| r.resident(k.residency, hook);
         quant_stack.follow(k, hook);
+        if (k.tfq3) |*t| {
+            if (k.residency) |f| t.setResident(f, false);
+            if (hook) |f| t.setResident(f, true);
+        }
         k.residency = hook;
     }
 
@@ -97,6 +104,7 @@ pub const Kernels = struct {
         if (comptime @hasDecl(@import("core"), "exlr8")) {
             if (k.exlr8) |*r| r.deinit();
         }
+        if (k.tfq3) |*t| t.deinit();
         if (k.row_pipelines) |*pipelines| pipelines.deinit();
         if (k.simd) |*pipelines| pipelines.deinit();
         if (k.simd_bits) |*pipelines| pipelines.deinit();
@@ -239,14 +247,18 @@ pub const Kernels = struct {
     pub fn blockRows(k: *const Kernels, p: projection.Linear) bool {
         if (p.exlr8 != null) return false;
         if (k.long_prompt) return false;
-        for (p.runs) |run| if (run.linear.raw) |raw| if (!k.tiled(raw)) return false;
+        if (p.tfq3 != null) return false;
+        for (p.runs) |run| {
+            if (run.linear.tfq3 != null) return false;
+            if (run.linear.raw) |raw| if (!k.tiled(raw)) return false;
+        }
         if (p.runs.len > 0) return true;
         if (p.raw) |raw| return raw.bits != 4 and k.tiled(raw);
         return true;
     }
     /// Compiles at load the decode-row pipeline a later `quant` of `p` takes (for shapes no target layer uses).
     pub fn prepareDecode(k: *Kernels, p: projection.Linear) !void {
-        if (p.exlr8 != null or p.sn != null or p.exl3 != null or p.runs.len > 0 or p.raw != null or p.tile != 32 or k.prompt) return;
+        if (p.exlr8 != null or p.sn != null or p.exl3 != null or p.tfq3 != null or p.bf16 != null or p.runs.len > 0 or p.raw != null or p.tile != 32 or k.prompt) return;
         // decoded rows never take the long key (longKey needs prompt rows)
         if (p.plain and qk_rows) {
             if (k.qks == null) k.qks = qk.Pipelines.init(k.allocator, k.device);
@@ -256,11 +268,35 @@ pub const Kernels = struct {
         _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, p.plain and p.reg_copy == null);
     }
 
+    fn ensureTfq3(k: *Kernels) !*const tfq3_dispatch.Pipes {
+        if (k.tfq3 == null) {
+            k.tfq3 = try tfq3_dispatch.Pipes.init(k.allocator, k.device);
+            if (k.residency) |f| k.tfq3.?.setResident(f, true);
+        }
+        return &k.tfq3.?;
+    }
+
+    pub fn dispatchExtra(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, y: Ref, ldx: u32, ldo: u32, rows: u32) !bool {
+        if (p.tfq3 == null and p.bf16 == null) return false;
+        var span = profile.begin(k.profiler, input_encoder, .dense);
+        span.shape = .{ .n = p.n, .k = p.k, .sk = 1, .bits = p.bits };
+        errdefer span.cancel();
+        const pipes = try k.ensureTfq3();
+        if (p.tfq3) |t| try tfq3_dispatch.encodeTfq3(pipes, span.encoder, t, p.bits, p.n, p.k, x, ldx, y, ldo, rows) else try tfq3_dispatch.encodeBf16(pipes, span.encoder, p.bf16.?, p.n, p.k, x, ldx, y, ldo, rows);
+        try span.end();
+        return true;
+    }
+
     pub fn quantOne(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
         if (comptime @hasDecl(@import("core"), "exlr8")) if (p.exlr8) |w| {
             if (skip != 0 or cut[1] != 0) return error.QwenExlr8PartialProjection;
             return k.exlr8.?.encode(input_encoder, w, .{ .buf = x.buffer, .off = x.offset }, .{ .buf = y.buffer, .off = y.offset }, rows, p.n);
         };
+        if (p.tfq3 != null or p.bf16 != null) {
+            if (skip > 0 or cut[1] > 0 or rows == 0 or rows > @import("gpu_frame.zig").max_rows) return error.BadCoreProjectionRows;
+            _ = try k.dispatchExtra(input_encoder, p, x, y, p.k, p.n, rows);
+            return;
+        }
         if (p.bytes) {
             if (skip > 0 or cut[1] > 0) return error.BadCoreProjectionRows;
             return quant_bytes.product(k, input_encoder, p, x, y, rows, p.n);
@@ -371,6 +407,7 @@ pub const Kernels = struct {
         const own = if (xs == null) try k.laneEntry(p, sk, 0, .{ 0, 0 }, false, false) else null;
         return @import("quant_qk.zig").encode(&k.qks.?, e, p, x, xs, y, rows, sk, own);
     }
+
 
     /// simd_qmm's tiles at any width (4-bit: its bits), else the row kernel; output row m at y + m * stride values.
     pub fn strided(k: *Kernels, input_encoder: mtl.ComputeEncoder, raw: row.Weights, x: Ref, y: Ref, rows: u32, stride: u32, whole: usize) !void {

@@ -7,6 +7,8 @@ const row = core.row_projection;
 const lane = core.lane_projection;
 
 pub const Ref = struct { buffer: mtl.Buffer, offset: usize = 0 };
+/// Zero-copy TFQ3 (3/4/5-bit 2D-AffineCoset/half4) matrix references; `sr_split != 0` fuses two contiguous tensors.
+pub const Tfq3 = struct { words: Ref, scales: Ref, tables: Ref, sr_split: u32 = 0 };
 pub const SnMat = if (@hasDecl(core, "sensenova_loop")) union(enum) {
     bf16: core.sensenova_loop.linear_gpu.Bf16Matrix,
     awq: core.sensenova_loop.linear_gpu.AwqMatrix,
@@ -42,6 +44,8 @@ pub const Linear = struct {
     sn: ?SnLinear = null,
     exlr8: ?Exlr8Weight = null,
     exl3: ?Exl3Linear = null,
+    tfq3: ?Tfq3 = null,
+    bf16: ?Ref = null,
     plain: bool = false, // 4-bit g64 words left in lane_projection.weight_layout for qk, not reordered for tf_lane_reg
     reg_copy: ?Ref = null, // the same words in reg_layout beside them, which only the A/B tools make
     bytes: bool = false, // widened low-bit codes, one byte each; pairs retain the existing lane metadata
