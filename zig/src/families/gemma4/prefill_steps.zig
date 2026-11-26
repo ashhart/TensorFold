@@ -3,7 +3,7 @@ const std = @import("std");
 const lanes = @import("lanes");
 const Stream = lanes.Stream;
 
-/// A chunk from `at`: `rows` at most, cut at starts/marks and image spans; `alone` isolates the prompt's last row.
+/// A chunk from `at`, `rows` at most, cut at starts, marks and image spans; `alone`: the last row runs by itself.
 pub fn chunkEnd(len: usize, at: usize, rows: usize, chunks: []const u32, marks: []const u32, spans: anytype, alone: bool) usize {
     var end = @min(len, at + rows);
     // planned chunk starts and kept marks cut a chunk (resumed and fresh passes cut alike past them)
@@ -19,7 +19,7 @@ pub fn chunkEnd(len: usize, at: usize, rows: usize, chunks: []const u32, marks: 
     return end;
 }
 
-/// A stream's pass in progress: its next chunk's first row, E-series window bound, last-row isolation, and a deferred mark.
+/// A pass in progress: next chunk's first row, its absorbed mark, `until` (a first phase's end, 0: none), `alone`.
 pub const Fill = struct { at: usize, until: usize = 0, alone: bool = false, mark: ?u32 = null };
 
 /// One chunk of `s` from `f.at` through `r` (`run`, `keep`); `later` keeps marks at the next call. True once all in.
