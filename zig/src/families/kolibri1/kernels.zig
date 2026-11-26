@@ -26,6 +26,7 @@ pub const Kernels = struct {
     qk: cuda.qk_rows.QkRows,
     win: cuda.window_attention.WindowAttention,
     tree: cuda.tree_attention.TreeAttention,
+    fp4: cuda.nvfp4_round.Nvfp4Round,
 
     /// Every module is a shared image built into the runtime: nothing captured, nothing of the family's own.
     pub fn load(ctx: *const cuda.Context) !Kernels {
@@ -63,6 +64,8 @@ pub const Kernels = struct {
         k.win = try cuda.window_attention.WindowAttention.load(d);
         errdefer k.win.unload();
         try k.win.loadPages(d); // tf_wrows_put: a paged full layer's rows into its pages
+        k.fp4 = try cuda.nvfp4_round.Nvfp4Round.load(d);
+        errdefer k.fp4.unload();
         k.tree = try cuda.tree_attention.TreeAttention.load(d);
         k.tree.sms = sms;
         return k;
@@ -76,6 +79,7 @@ pub const Kernels = struct {
         k.qk.unload();
         k.win.unload();
         k.tree.unload();
+        k.fp4.unload();
         k.fp8x.unload();
         k.lane.unload();
         for (&k.mods) |*m| m.unload();
@@ -153,6 +157,11 @@ pub const Ops = struct {
     /// Rows k, v [n, hk * d] into a paged layer's pages at their positions and slots (`w.pg`: every slot's table).
     pub fn put(o: Ops, k: u64, v: u64, kc: u64, vc: u64, pos: u64, slots: u64, w: cuda.window_attention.Window, n: usize) !void {
         try o.k.win.put(o.s, k, v, kc, vc, pos, slots, w, n);
+    }
+
+    /// Kolibri 1.1: an indexed layer's new k, v rows [n, w] as NVFP4 in place, and their cache rows (kc, vc, or 0).
+    pub fn fp4(o: Ops, k: u64, v: u64, kc: u64, vc: u64, slots: u64, pos: u64, n: usize, w: usize, len: usize) !void {
+        try o.k.fp4.kv(o.s, k, v, n, w, kc, vc, slots, pos, len);
     }
 
     /// Decode rows of a sliding layer: each row over its stream's ring, keys (pos - window, pos].
