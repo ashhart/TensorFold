@@ -364,3 +364,22 @@ Before performance qualification, build the CUDA runner with the release nvcc, r
 Set `TF_GLM_SHARED_EXPERT=0` on every rank for the old serial path. This switch also participates in rank agreement and the lane-cost cache identity. TFQ shared projections borrow kernel handles but own private dense scratch with the parent's capacities, split-K choices and row chunking. They cannot overwrite routed-expert rotation or activation scratch. This costs additional device memory when those formats are loaded; reserve and inspect it before serving. There is no allocation inside capture.
 
 Run the `GLM separate shared slot` contract and its omit-shared control, including graph replay, before the same two-rank model/token A/B. The contract covers the slot-layout replacement and event edges with seeded projection outputs; the model A/B must cover real shared and routed projections running concurrently. The new combine resource record remains pending until measured with the release compiler.
+### Native suffix admission experiment
+
+`TF_GLM_COPY_SELECT=1` lets native MTP at TP=2 choose a head window over a weak
+suffix copy. It defaults to `0`. Each stream keeps separate histories for suffix
+matches below 20 tokens and matches of at least 20. After four judged copies in
+a band and four judged head windows, a copy loses admission when its estimated
+kept tokens per millisecond is below an available head depth. A tie or missing
+price retains the copy. Every eighth eligible choice probes the head during
+warmup, then retries the copy after both histories are established.
+
+Only committed history is indexed. The head-depth probe and next window share
+one cached lookup and decision. Verification and rollback still decide every
+output token. Root/context copy mode, DFlash2, full GLM DSA and other rank counts
+keep their current admission. `TF_GLM_SHARED_MTP_DEPTH` controls shared head depth
+separately; source admission neither enables nor changes that setting.
+
+The cost comparison is a policy estimate, not a measured speedup. Compare both
+switches alone and together on code and chat at one and two requests, retaining
+plain and main token hashes, kept tokens per round and per-request/aggregate tok/s.
