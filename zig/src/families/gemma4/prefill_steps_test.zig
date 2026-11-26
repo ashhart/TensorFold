@@ -92,6 +92,46 @@ test "Gemma Metal steps: one call runs one chunk at today's cut, and the calls' 
     try t.expectEqualSlices([2]usize, resumed, got.items);
 }
 
+/// The E-series' cuts: windows of 128 all through (backend.zig opening), cut at starts and marks, the last row alone.
+fn eCuts(a: std.mem.Allocator, len: usize, from: usize, chunks: []const u32, marks: []const u32) ![][2]usize {
+    var out: std.ArrayList([2]usize) = .empty;
+    var at = from;
+    while (at < len) {
+        var end = @min(len, at + 128);
+        for ([_][]const u32{ chunks, marks }) |cuts| for (cuts) |x| if (x > at and x < end) {
+            end = x;
+        };
+        if (end == len and end - at > 1) end -= 1; // the deep layers are skipped: the last row runs alone
+        try out.append(a, .{ at, end });
+        at = end;
+    }
+    return out.toOwnedSlice(a);
+}
+
+test "Gemma Metal steps: the E-series' whole prompt in windows, a window a call, the last row alone" {
+    var ids: [prompt_len]u32 = undefined;
+    for (&ids, 0..) |*x, i| x.* = @intCast(i % 97 + 3);
+    for ([_]struct { len: usize, from: usize }{
+        .{ .len = 300, .from = 0 }, // short prompt
+        .{ .len = prompt_len, .from = 0 }, // long: windows past 128 too, no chunks
+        .{ .len = prompt_len, .from = 700 }, // resumed at the planned start
+    }) |c| {
+        const want = try eCuts(gpa, c.len, c.from, &planned, &kept);
+        defer gpa.free(want);
+        var s = try stream(ids[0..c.len], "e");
+        defer s.deinit(gpa);
+        var log: std.ArrayList(Event) = .empty;
+        defer log.deinit(gpa);
+        var f: steps.Fill = .{ .at = c.from, .until = c.len, .alone = true };
+        var done = false;
+        while (!done) done = try steps.step(Rec{ .log = &log }, &s, &f, 128, &[_]Span{}, false);
+        var got: std.ArrayList([2]usize) = .empty;
+        defer got.deinit(gpa);
+        for (log.items) |e| if (e == .chunk) try got.append(gpa, .{ e.chunk.at, e.chunk.end });
+        try t.expectEqualSlices([2]usize, want, got.items);
+    }
+}
+
 /// The lanes fake with Gemma's stepping in front: its prompt passes a chunk a call at `rows` (4 here), logged.
 const Gem = struct {
     fake: lanes.fake.Fake,
@@ -257,7 +297,7 @@ test "Gemma Metal steps: a drafter absorbs every chunk's tapped rows, and a mark
     for (want, gem.log.items) |w, g| try t.expectEqual(w, g);
 }
 
-/// Starts as the server plans them (chunk_plan.zig Plan.starts): `step` on from the last start, or a message point first.
+/// Starts as the server plans them (chunk_plan.zig Plan.starts): `step` past the last start, or a message point first.
 fn planStarts(a: std.mem.Allocator, len: usize, step: usize, min_chunk: usize, points: []const u32) ![]u32 {
     var out: std.ArrayList(u32) = .empty;
     var last: usize = 0;
