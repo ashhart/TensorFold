@@ -248,6 +248,8 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     };
     const witness = if (cuda_witness.wanted(F, o)) try cuda_witness.openOrFailed(gpa, io, o.dir, kernels) else null; // before the load
     defer cuda_witness.release(witness);
+    var stamps = if (o.remote_prefill.produce != null) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, o.dir) else null; // the hand-off's name binds this load
+    defer if (stamps) |*b| b.deinit();
     // the weights and pool come from the same plan the switch preflight reads (cuda_plan.zig)
     const weighed = (try cuda_plan.weigh(F, a, io, &g.ctx, o, problem)) orelse return null;
     const before = weighed.pool;
@@ -380,7 +382,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     errdefer gpa.free(h.startup);
     try @import("cuda_host_store.zig").open(h, F, gpa, loaded, o, a, io, g, kernels, kept, cache, share);
     errdefer if (h.store) |store| kv_pages.closeStore(gpa, store);
-    if (!try @import("cuda_produce.zig").attach(h, F, gpa, loaded, o, a, io, problem)) return null;
+    if (!try @import("cuda_produce.zig").attach(h, F, gpa, loaded, o, a, if (stamps) |*b| b else null, problem)) return null;
     errdefer if (h.produce) |x| x.stop();
     const share_limit = if (!share) 0 else if (counted.slots != null) paged.?.snaps else try @import("core").kv_prompts.sharing(); // what its slots hold
     if (comptime @hasDecl(F, "share_attach")) if (@import("cuda_streams.zig").opensStore(F, share, cache, share_limit)) {
