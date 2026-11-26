@@ -4,10 +4,10 @@ const mtl = @import("metal");
 const lane = @import("core").lane_projection;
 const row = @import("core").row_projection;
 const projection = @import("projection.zig");
+const quant_source = @import("quant_source.zig");
 const tfq3_dispatch = @import("tfq3_dispatch.zig");
 const profile = @import("core").gpu_profile;
 const qk = lane.qk;
-const quant_source = @import("quant_source.zig");
 pub const Ref = projection.Ref;
 /// Group sums the input's producer wrote: XS[group * stride + row], in the lane projection's order.
 pub const Sums = struct { ref: Ref, stride: u32 };
