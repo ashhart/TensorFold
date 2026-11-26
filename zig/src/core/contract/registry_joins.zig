@@ -151,6 +151,7 @@ pub const all_metal = @import("exlr8_records.zig").metal ++ @import("penalties_r
     @import("inkling2_loop_metal_records.zig").records ++
     @import("inkling2_runtime_metal_records.zig").records ++
     @import("inkling2_tree_metal_records.zig").records ++
+    @import("inkling2_steer_metal_records.zig").records ++
     @import("inkling2_dspark_metal_records.zig").records ++
     @import("inkling2_dspark_units_metal_records.zig").records ++
     @import("inkling2_vision_metal_records.zig").records ++
@@ -217,6 +218,7 @@ test {
     _ = @import("inkling2_loop_metal_records.zig");
     _ = @import("inkling2_runtime_metal_records.zig");
     _ = @import("inkling2_tree_metal_records.zig");
+    _ = @import("inkling2_steer_metal_records.zig");
     _ = @import("inkling2_dspark_metal_records.zig");
     _ = @import("inkling2_dspark_units_metal_records.zig");
     _ = @import("inkling2_sample_metal_records.zig");

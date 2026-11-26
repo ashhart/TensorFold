@@ -305,6 +305,7 @@ pub const Model = struct {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.gpa = gpa;
+        m.steer = null;
         m.fewer_launches = try @import("sys").environment.read(bool, "TF_INKLING2_FEWER_LAUNCHES", fewer_launches_default);
         const config_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(config_path);
@@ -454,6 +455,7 @@ pub const Model = struct {
         if (m.tfq5_pipes) |*p| p.deinit();
         if (m.tfq3_pipes) |*p| p.deinit();
         m.sample.deinit();
+        if (m.steer) |s| s.deinit();
         for (m.runtime) |p| p.deinit();
         m.norm.deinit();
         for (m.dense) |p| p.deinit();

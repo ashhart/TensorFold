@@ -29,6 +29,13 @@ const steer_hidden: usize = 5120;
 /// The copies of the stream DeepSeek-V4.1 carries: a paired vector is applied to every one of them.
 const hc_copies: usize = 4;
 
+/// The model type of Inkling 2 Mini, whose Metal lane takes a residual vector one direction per decoder visit.
+pub const inkling_type = "inkling2_loop";
+
+/// Inkling 2 Mini's width, and the decoder visits a token makes: 24 layers, with layers 6-17 run three times.
+const inkling_hidden: usize = 2304;
+const inkling_visits: usize = 48;
+
 /// What the --glp flags hold: the file the operator named, the strength and the vector the file carries.
 pub const Vec = struct {
     /// The file's path, as the operator wrote it (null: no file named).
@@ -155,6 +162,12 @@ const Model = struct {
     layers: ?usize = null,
     /// The copies of the stream (hc_mult), when its config names them.
     copies: ?usize = null,
+    /// The decoder visits a token makes: the layers, plus loop_config's repeated core passes.
+    visits: ?usize = null,
+    /// Whether loop_config varies its passes (is_varloop).
+    varloop: bool = false,
+    /// Whether loop_config's passes multiply past the visits a vector's ids can name.
+    overflow: bool = false,
     /// The repo id the checkpoint came from ("Org/Name"), empty when it is not a cache snapshot.
     repo: []const u8 = "",
     /// The commit a cache snapshot is, empty when it is not one.
