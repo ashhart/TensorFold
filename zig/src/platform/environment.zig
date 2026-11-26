@@ -131,6 +131,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_DRAFT_NODES", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size node count (capped by the drafter's window)" },
     .{ .name = "TF_QMMF_HALF_BELOW", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size block count (0 disables half tiles)" },
     .{ .name = "TF_DENSE_DECODE_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 enables decode step CUDA graphs in cuda_dense; default 1)" },
+    .{ .name = "TF_QWEN_NVFP4_SK1", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; one CTA keeps both NVFP4 K slices at N6144/K5120 on sm_12x)" },
     .{ .name = "TF_QMMF_HALF_BN", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 adds FP4, FP8 and FP8G half tiles below two blocks an SM; default 0)" },
     .{ .name = "TF_QMMF_PROMPT16_SMALLM", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0 keeps the classic FP8 prompt tile; 1 enables the 16-row tile only on SM120 with 82 physical SMs and admitted shapes)" },
     .{ .name = "TF_DENSE_ROWS_COLS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 opts in to column-batched dense_rows variants when available; default 0)" },
