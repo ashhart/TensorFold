@@ -96,6 +96,7 @@ test {
     _ = @import("gpu_top_test.zig");
     _ = @import("gpu_draw_test.zig");
     _ = @import("drafted_test.zig");
+    _ = @import("drafted_lazy_test.zig");
     _ = @import("drafter_depth_sweep_test.zig");
     _ = @import("drafted_chances_test.zig");
     _ = @import("drafted_copy_test.zig");
