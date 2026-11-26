@@ -217,6 +217,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_QMMF_HALF_BELOW", .raw = "0", .n = 0 },
     .{ .name = "TF_DENSE_DECODE_GRAPH", .raw = "0", .n = 0 },
     .{ .name = "TF_DENSE_DECODE_GRAPH", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN_NVFP4_SK1", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN_NVFP4_SK1", .raw = "1", .n = 1 },
     .{ .name = "TF_QMMF_HALF_BN", .raw = "0", .n = 0 },
     .{ .name = "TF_QMMF_HALF_BN", .raw = "1", .n = 1 },
     .{ .name = "TF_QMMF_PROMPT16_SMALLM", .raw = "0", .n = 0 },
