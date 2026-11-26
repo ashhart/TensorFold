@@ -18,6 +18,7 @@ const share_mod = @import("cuda_share.zig");
 const kp = @import("core").kv_prompts;
 const kv = @import("core").kv_pool;
 
+pub const shared_depth = @import("cuda_shared_depth.zig");
 pub const model_type = "glm5_next";
 pub const formats: []const []const u8 = &.{ "modelopt-nvfp4", "modelopt-mixed", "exl3", "tfq3", "tfq5" };
 // cc-defer: a fixed window; the Python family sizes it from free memory (capacity.admit), port that when serving needs
@@ -125,6 +126,7 @@ pub fn priceWindows(p: *anyopaque, io: std.Io, ctx: *const cuda.Context, dir: []
     const own: *Owned = @ptrCast(@alignCast(p));
     own.lanes.costs = try @import("cuda_lane_costs.zig").price(own.gpa, io, ctx, dir, own.lanes.x) orelse return facts;
     var repriced = own.lanes.factsWithCopies(own.copies);
+    repriced = shared_depth.apply(repriced, own.shared_mtp_depth, @intCast(own.group.world), own.e.c.dsa);
     repriced.draft_kv = facts.draft_kv;
     return repriced;
 }
@@ -167,6 +169,7 @@ const Owned = struct {
     layout: ?kv.Layout,
     share: usize, // TF_KV_SHARE: states the shared store over the pool's pages keeps (0: the host store)
     copies: bool, // TF_GLM_COPIES=1: verified root and context copies
+    shared_mtp_depth: u32,
 };
 
 const env = @import("sys").env;
@@ -240,6 +243,7 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
     own.benchmark_group = null;
     own.share = a.share;
     own.copies = copies;
+    own.shared_mtp_depth = if (p.rank == 0) try shared_depth.read() else 0;
     // every connection registered at init, while memory is free (lazily, a full GB10's ibv_reg_mr can refuse it)
     if (std.c.getenv("NCCL_RUNTIME_CONNECT") == null) _ = env.setenv("NCCL_RUNTIME_CONNECT", "0", 0);
     // NCCL's cuMem host buffers wore out GB10's driver pool under load (NV_ERR_NO_MEMORY; next ranks failed to start)
@@ -374,7 +378,7 @@ fn finishRank(a: OpenArgs) !Loaded {
         own.e.share_pages = true;
         l.snap_bytes = pages_mod.shareSlot(own.e);
     };
-    var facts = own.lanes.factsWithCopies(own.copies);
+    var facts = shared_depth.apply(own.lanes.factsWithCopies(own.copies), own.shared_mtp_depth, @intCast(p.world), own.e.c.dsa);
     facts.draft_kv = if (own.e.drafter != null) .{ .bytes = dflash.ring_bytes, .dtype = .bf16 } else if (own.e.mtp) @import("cuda_state.zig").mtpKv(own.e.capacity, own.e.w.config.latentRow(), own.e.settings.kv8) else null;
     return .{
         .draft_kind = if (own.e.drafter != null) "DFlash2" else null,
