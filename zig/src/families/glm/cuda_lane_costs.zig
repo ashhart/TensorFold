@@ -188,7 +188,7 @@ fn keyShape(e: *const engine.Engine, sm: usize, driver: c_int, shape: []u8, pin:
         if (e.m.experts.wide_tile) " expertTile64" else "",
     });
     // TF_GLM_KV_SPLIT on a call of its own (the key above is at a format call's 32-argument limit), before the pin
-    const split = try std.fmt.bufPrint(shape[head.len..], " split{d}{s}{s}", .{ @intFromBool(set.kv_split), if (e.drafter != null and e.m.priced_windows) " pricedWindows" else "", tail });
+    const split = try std.fmt.bufPrint(shape[head.len..], " split{d}{s}{s}{s}", .{ @intFromBool(set.kv_split), if (e.drafter != null and e.m.priced_windows) " pricedWindows" else "", if (set.mtp_chain) " mtpChain" else "", tail });
     return shape[0 .. head.len + split.len];
 }
 
@@ -285,7 +285,7 @@ test "GLM cost identity: the consumed key includes drafter precision and all tim
     e.drafter = &dr;
     var base: [512]u8 = undefined;
     const before = try keyShape(&e, 121, 13000, &base, null);
-    for (0..20) |which| {
+    for (0..21) |which| {
         const original = e.settings;
         switch (which) {
             0 => dr.bits = 0,
@@ -308,6 +308,7 @@ test "GLM cost identity: the consumed key includes drafter precision and all tim
             17 => e.settings.shared_expert = false,
             18 => e.m.priced_windows = true,
             19 => e.settings.kv_split = true, // the timing stream books its pages from one owner's class
+            20 => e.settings.mtp_chain = true,
             else => unreachable,
         }
         var changed: [512]u8 = undefined;

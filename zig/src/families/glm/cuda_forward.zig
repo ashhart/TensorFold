@@ -134,7 +134,6 @@ pub const Modules = struct {
         m.packs = null; // `m` starts undefined: the field default does not apply
         return m;
     }
-
     /// What weights.load runs: the dense packing, the FP8 lane, and the MTP head's quantizers and 4-bit tiling.
     pub fn tools(m: *Modules) weights.Tools {
         return .{ .pack_dense = m.pack_dense, .lane = &m.lane, .quant = &m.quant, .q4 = &m.q4, .mul1 = if (m.mul1) |*r| r else null };
@@ -161,14 +160,12 @@ pub const row_step = pieces_mod.row_step;
 pub const max_pieces = pieces_mod.max_pieces;
 pub const ranges = pieces_mod.ranges;
 pub const Pieces = pieces_mod.Pieces;
-
 /// How the ranks' partials meet: every rank in-process copying into the others' slots, or one rank over NCCL.
 pub const Exchange = union(enum) {
     local,
     // collective: the boundary's gathers through it (the group's RoCE route once installed); side streams stay raw
     nccl: struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, collective: ?@import("tp").Collective = null, gather_post: ?*@import("cuda").roce.Gather = null },
 };
-
 /// One rank of the forward: its weights, its sequence's caches, the window's buffers.
 pub const Rank = struct {
     w: *const weights.Weights,
@@ -177,16 +174,13 @@ pub const Rank = struct {
     /// A shared window (Buffers.initShared): each stream's rows in row order; empty: every row on `st`.
     segs: []const Seg = &.{},
 };
-
 /// The engine's image rows and the sequence the forward runs on (they splice into that sequence's rows only).
 pub const ImageRows = struct { v: *images_mod.Images, slot: u32 };
-
 /// One stream's rows of a shared window: rows row0..row0 + rows, on sequence `st` from its position.
 pub const Seg = struct { st: *State, row0: usize, rows: usize, propose: bool = true, image_slot: u32 = 0 };
 pub fn checkTokenIds(ids: []const i32, vocab: u32) error{BadTokenId}!void {
     for (ids) |id| if (id < 0 or @as(u32, @intCast(id)) >= vocab) return error.BadTokenId;
 }
-
 pub const Forward = struct {
     d: *const cuda.Driver,
     m: *const Modules,
@@ -210,20 +204,16 @@ pub const Forward = struct {
     pub fn prefetch(f: *const Forward) ?*const l2pf_mod.L2pf {
         return if (f.ranks.len == 1 and !f.ranks[0].b.prefill) f.l2pf else null;
     }
-
     pub fn set(f: *const Forward) glue.Set {
         return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .mul1 = if (f.m.mul1) |*r| r else null };
     }
-
     /// The layer sums' boundary (cuda_boundary.zig): every rank's fp32 partial into every gathered buffer.
     pub fn resolve(f: *const Forward, rows: usize) !void {
         return @import("cuda_boundary.zig").resolve(f, rows);
     }
-
     pub fn slot(r: Rank, rows: usize) u64 {
         return r.b.gathered + r.w.share.rank * rows * r.w.config.hidden * 4;
     }
-
     /// forward._pre: hc_pre of every row at a site into b.normed, xs, post and comb; full GLM-5.3: the site's rmsnorm.
     pub fn pre(f: *const Forward, r: Rank, hc: weights.Hc, norm: glue.Norm, rows: usize) !void {
         const stamp = prof_mod.span(f.prof, f.stream, .glue);
@@ -511,6 +501,13 @@ pub const Forward = struct {
     }
     pub fn mtpMode(f: *const Forward, ids: []const i32, hidden: []const u64, propose: bool) !void {
         if (f.ranks.len > 0 and f.ranks[0].segs.len > 0 and !f.ranks[0].b.prefill) return @import("cuda_mtp_shared.zig").mtpMode(f, ids, hidden, propose);
+        return f.mtpInput(ids, hidden, propose, null);
+    }
+    /// One already prepared device ID, followed by exactly the same MTP body as a host-fed draft.
+    pub fn mtpDevice(f: *const Forward, id: u64, hidden: []const u64) !void {
+        return f.mtpInput(&.{0}, hidden, true, id);
+    }
+    fn mtpInput(f: *const Forward, ids: []const i32, hidden: []const u64, propose: bool, device_id: ?u64) !void {
         const n = ids.len;
         try checkTokenIds(ids, f.ranks[0].w.config.vocab);
         const c = &f.ranks[0].w.config;
@@ -524,7 +521,9 @@ pub const Forward = struct {
             if (r.w.mtp == null) return error.NoMtpHead;
             if (n == 0 or n > r.b.rows) return error.BadWindow;
             try r.st.readyMtp(f.stream, n);
-            try cuda.copy_source.enqueue(f.d, r.b.ids, std.mem.sliceAsBytes(ids), f.stream);
+            if (device_id) |src| {
+                if (src != r.b.ids) try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(r.b.ids, src, 4, f.stream.handle), "cuMemcpyDtoDAsync");
+            } else try cuda.copy_source.enqueue(f.d, r.b.ids, std.mem.sliceAsBytes(ids), f.stream);
             if (h != r.b.hin) try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(r.b.hin, h, n * D * 2, f.stream.handle), "cuMemcpyDtoDAsync");
             const m = r.w.mtp.?;
             const b = r.b;
