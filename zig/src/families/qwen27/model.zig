@@ -355,7 +355,7 @@ fn metal4Wanted(device: mtl.Device) !bool {
     return @import("sys").environment.read(bool, "TF_Q27_METAL4", device.tensorUnits());
 }
 
-fn storeLookupBits(ctx: *const anyopaque, module: []const u8, n: usize, k: usize) ?u8 {
+fn storeLookupBits(ctx: *const anyopaque, module: []const u8, n: usize, k: usize) anyerror!?u8 {
     const store: *const tfq3_mod.Store = @ptrCast(@alignCast(ctx));
     return store.lookupBits(module, n, k);
 }
