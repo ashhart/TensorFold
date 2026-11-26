@@ -121,6 +121,14 @@ pick by at most 0.25 nats.
   and 8 streams. Each drafted reply also equals itself alone and with `"draft": false`, and cold 2,048- and
   8,192-token prompts give the plain reply. With the drafter's code built in, the plain engine's logits are unchanged
   bit for bit on all 2,586 rows.
+- Structured output and forced tool calls draw under the grammar's mask on the GPU: a row's copy with its disallowed
+  tokens at -inf, through the draw and argmax kernels of a row with no grammar. The first token and a 4-row window
+  under masks equal the plain draw over the same rows with the other tokens at -inf, greedy and sampled; the model's
+  rows keep their bits and the logprob rows read them; streams with no grammar in a round beside a masked stream
+  equal each alone. Served: 11 request forms (`response_format` json_object and json_schema; `guided_json`,
+  `guided_regex`, `guided_choice` and `guided_grammar`; `structured_outputs` json, json_object, regex, choice and
+  grammar), greedy and sampled, give valid replies, and tool calls with `tool_choice` `"auto"`, `"required"`, a named
+  function and a streamed required call agree. The plain dumps and reply hashes above are unchanged.
 
 ## Measured (GB10, NVFP4 release, `--context 32768`, no other model busy)
 
