@@ -52,6 +52,7 @@ pub const quant_bytes = @import("quant_bytes.zig");
 pub const quant_stack = @import("quant_stack.zig");
 pub const tfq3_check = @import("tfq3_check.zig");
 pub const tfq3 = @import("tfq3.zig");
+pub const tfq3_plan = @import("tfq3_plan.zig");
 pub const tfq3_dispatch = @import("tfq3_dispatch.zig");
 pub const ane_mlp = @import("ane_mlp.zig");
 pub const round_plan = @import("round_plan.zig");
