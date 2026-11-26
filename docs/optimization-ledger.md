@@ -91,6 +91,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | Lossless BF16 device embeddings | open C [Qwen NVFP4](https://github.com/ashhart/TensorFold/issues/6073) | ? | ? | ? | ? |
 | 40. Mapped host embeddings | yes | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | yes C [#3711] | ? | ? |
+| 42. Small-row FP8 prompt tile | yes | no (no NVFP4 prompt) | yes | no (no NVFP4 prompt) | yes |
 
 Flash Next Metal's SSD expert forecast, rolling reads and reply-level draft-depth selection are under review
 ([#5879], Refs [#3667]); the matched one-stream M6 comparison is in [the draft receipt](receipts/flashnext-ssd-3667/README.md).
@@ -141,6 +142,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 40. Mapped host embeddings | ? | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | ? | yes C [#3711] | ? |
 | 42. Parallel routing | ? | ? | ? | ? | ? |
+| 43. Small-row FP8 prompt tile | no | no | yes | no | no |
 
 | Optimization | lfm2m | lfm3 | qwen4 | ling |
 | --- | --- | --- | --- | --- |
@@ -187,6 +189,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 41. Mapped host embeddings | ? | ? | ? | ? |
 | 42. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
+| 43. Small-row FP8 prompt tile | no | yes | no | no |
 
 q3.5 `qwen3_5` (C, M, H, X), fnext `flashnext` (C, M, H), glm `glm` (C, M), gem4 `gemma4` (C, M, X),
 nemo `nemotron` (C, M, H, X), kol1 `kolibri1` (C), spk25 `spark25` (C, M),
@@ -238,6 +241,7 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 40. Mapped host embeddings | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
+| 43. Small-row FP8 prompt tile | yes | no | no | no |
 
 | Optimization | gdsa | kimi | qwen3 | snloop |
 | --- | --- | --- | --- | --- |
@@ -283,6 +287,7 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 40. Mapped host embeddings | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
+| 43. Small-row FP8 prompt tile | no | no | no | no |
 
 q27 `qwen27` (M: Qwen3.8-27B and Qwen3.5-MoE), lfm2 `lfm2` (C: LFM2-VL, scores decisions and writes no text),
 llama `llama` (M), step5 `step5` (M), gdsa `glm_dsa` (M), kimi `kimi_k3` (M, native serving on [#2221]),
@@ -343,6 +348,7 @@ below; these are estimates for planning a port, not results.
 | 38. Greedy readback | none | none | none | CUDA dots.mocr: +1.200 % median paired gain (separate absolute medians 64.6319 → 65.4191 tok/s) |
 | 39. Drafted rows share the walk | none | medium | none | HIP qwen3_5: decode at one stream with drafts at 131K-258K, score half +1.0–5.1 %, values' half +0.4–6.9 % more |
 | 42. Parallel routing | none | low | none | Metal Flash Next TFQ3 (every Apple GPU runs it; measured on an M3 Ultra, published TFQ3 checkpoint): drafted decode +8.0 % against main, one row level, tokens equal |
+| 43. Small-row FP8 prompt tile | medium (kernel-only) | none | none | 5090 Mobile: 3.95–4.12× synthetic tile speedup; end-to-end pending |
 
 ## The optimizations
 
@@ -724,6 +730,13 @@ below; these are estimates for planning a port, not results.
     | Family | Gain (measured) | Where |
     | --- | --- | --- |
     | fnext (TFQ3) | against main 2d15aae, published TFQ3 checkpoint: drafted decode -1.88 ms a round (-6.8 %), +8.0 % tok/s, A-B-B-A, faster in both pairs; one row (`--no-drafts`) level; tokens equal | [#5471], M3 Ultra |
+41. **Small-row FP8 prompt tile.** On the RTX 5090 Mobile (SM120, 82 SMs), FP8 prompt weights with K=5120, N≤1024
+    and 17≤M≤128 use a 16×128 tile instead of 128×128. The grid grows from 8 CTAs to 16, 32, or 64 CTAs for
+    M=17, 32, 64, or 128. Synthetic kernel medians fell from 154.05, 159.02, 153.81, and 152.94 μs to 38.12,
+    38.67, 38.29, and 38.63 μs respectively (3.96–4.11×); outputs matched byte for byte. The largest tested grid
+    uses 64 of 82 SMs, so this improves but does not saturate the device. Model-level TTFT/token results and other
+    SM counts remain unqualified. Dispatch checks both SM120 and 82 physical SMs; TF_QMMF_PROMPT16_SMALLM=0 opts
+    out. [#4951]
 
 [#458]: https://github.com/ashhart/TensorFold/pull/458
 [#468]: https://github.com/ashhart/TensorFold/pull/468
@@ -895,3 +908,4 @@ below; these are estimates for planning a port, not results.
 [#3667]: https://github.com/ashhart/TensorFold/issues/3667
 [#5879]: https://github.com/ashhart/TensorFold/pull/5879
 [#5471]: https://github.com/ashhart/TensorFold/issues/5471
+[#4951]: https://github.com/ashhart/TensorFold/issues/4951
