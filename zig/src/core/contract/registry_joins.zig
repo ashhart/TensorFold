@@ -82,6 +82,7 @@ pub const cuda_pending = @import("gemma_exlr8_records.zig").cuda ++ @import("dra
     @import("roce_sum_records.zig").records ++
     @import("uocr_cuda_records.zig").cuda ++
     @import("qwen_whole_records.zig").records ++
+    @import("glm_mtp_pick_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
     @import("qwen_merge_wide_records.zig").records ++
     @import("qwen_prompt_split_records.zig").records ++
