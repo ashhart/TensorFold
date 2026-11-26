@@ -15,6 +15,7 @@ pub const runtime = forward_dispatch.runtime;
 pub const copyBf16 = forward_dispatch.copyBf16;
 const loop = @import("loop.zig");
 const attention_dense = @import("forward_attention_dense.zig");
+const affine4 = @import("affine4.zig");
 const tree = @import("tree.zig");
 const conv = @import("forward_conv.zig");
 const state = @import("state.zig");
@@ -124,12 +125,29 @@ pub fn project(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input:
     encodeProjection(mtl.ComputeEncoder, m, e, weight, input, out, rows);
 }
 
-pub fn projectPrompt(m: *const Model, e: mtl.ComputeEncoder, prompt: bool, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) !void {
-    const k = weight.shape[weight.rank - 1];
-    if (prompt and m.experts.units != null and weight.dtype == .bf16 and (k == 2304 or k == 3072)) {
-        return experts.denseUnits(&m.experts, e, x(input), x(r(weight)), x(out), @intCast(rows), @intCast(weight.shape[weight.rank - 2]), @intCast(k));
+fn projectBf16(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
+    encodeProjection(mtl.ComputeEncoder, m, e, weight, input, out, rows);
+}
+
+/// A visit's projection: `affine4`, or for BF16 `dense`, simdgroup matrices, or register-tiled bf16 on M5+.
+pub fn project(m: *const Model, e: mtl.ComputeEncoder, weight: model_file.DenseWeight, input: Ref, out: Ref, rows: usize) void {
+    switch (weight) {
+        .bf16 => |t| projectBf16(m, e, t, input, out, rows),
+        .affine4 => |q| affine4.dense(&(m.affine4 orelse unreachable), e, input, q, out, @intCast(rows)),
     }
-    project(m, e, weight, input, out, rows);
+}
+
+pub fn projectPrompt(m: *const Model, e: mtl.ComputeEncoder, prompt: bool, weight: model_file.DenseWeight, input: Ref, out: Ref, rows: usize) !void {
+    switch (weight) {
+        .bf16 => |t| {
+            const k = t.shape[t.rank - 1];
+            if (prompt and m.experts.units != null and t.dtype == .bf16 and (k == 2304 or k == 3072)) {
+                return experts.denseUnits(&m.experts, e, x(input), x(r(t)), x(out), @intCast(rows), @intCast(t.shape[t.rank - 2]), @intCast(k));
+            }
+            projectBf16(m, e, t, input, out, rows);
+        },
+        .affine4 => project(m, e, weight, input, out, rows),
+    }
 }
 
 pub fn canPreFuse(v: *const layer_plan.Visit) bool {
@@ -300,7 +318,10 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     errdefer scope.cancel();
     e = scope.encoder;
     if (use_fused_conv) conv.declareConvResources(e, s, segments);
-    glue.embedNorm(&m.glue, e, options.ids orelse at(s.ids, 0), r(m.weights.embed), r(m.weights.embed_norm), at(s.p, 0), @intCast(rows));
+    switch (m.weights.embed) {
+        .bf16 => |w| glue.embedNorm(&m.glue, e, options.ids orelse at(s.ids, 0), r(w), r(m.weights.embed_norm), at(s.p, 0), @intCast(rows)),
+        .affine4 => |q| affine4.embedNorm(&(m.affine4 orelse unreachable), e, options.ids orelse at(s.ids, 0), q, r(m.weights.embed_norm), at(s.p, 0), @intCast(rows)),
+    }
     if (options.images.len > 0) {
         e.barrier();
         for (options.images) |im| copyBf16(m, e, at(im.buf, im.off), at(s.p, im.row * state.hidden * 2), im.rows * state.hidden);
@@ -324,10 +345,13 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
     const logits = if (options.all) at(s.logits_all, 0) else at(segments[0].cache.logits, 0);
     if (options.logits) {
-        if (m.experts.units != null) {
-            try experts.logitsUnits(&m.experts, e, x(at(s.mlp_normed, final.logits_row * state.hidden * 2)), x(r(m.weights.unembed)), x(logits), @intCast(final.logits_rows), m.config.text.unpadded_vocab);
-        } else {
-            glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
+        switch (m.weights.unembed) {
+            .bf16 => |w| if (m.experts.units != null) {
+                try experts.logitsUnits(&m.experts, e, x(at(s.mlp_normed, final.logits_row * state.hidden * 2)), x(r(w)), x(logits), @intCast(final.logits_rows), m.config.text.unpadded_vocab);
+            } else {
+                glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(w), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
+            },
+            .affine4 => |q| affine4.logits(&(m.affine4 orelse unreachable), e, at(s.mlp_normed, final.logits_row * state.hidden * 2), q, logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab),
         }
         try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .sampling, 0);
         if (options.draw != null or options.draws.len > 0) {
@@ -356,4 +380,65 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
 
 fn x(ref: Ref) experts.Ref {
     return .{ .buf = ref.buf, .off = ref.off };
+}
+
+/// Single-row pre-attention visit stage for the CPU-affine4 serial reference (zero runtime cost on forward).
+pub fn serialVisitPreAttn(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, taps: ?state.Ref) !void {
+    if (taps) |to| {
+        const channel: ?usize = switch (v.cache_slot) {
+            5 => 0,
+            23 => 1,
+            41 => 2,
+            else => null,
+        };
+        if (channel) |ch| captureTap(m, e, at(s.p, 0), to, 1, ch);
+    }
+    if (v.pass > 1 and v.layer == 6) bankAndReset(m, e, s, 1);
+    if (v.layer != 0 and !prev_fused) widen(m, e, at(s.p, 0), at(s.partial, 0), state.hidden);
+    try prepareAttentionInputs(m, e, s, v, 1, prev_fused, false);
+}
+
+/// Single-row attention stage for the CPU-affine4 serial reference.
+pub fn serialVisitAttend(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, cache: *state.Cache) !void {
+    const segs = [_]Segment{.{ .cache = cache, .rows = 1 }};
+    const meta = [_]SegMeta{.{ .is_tree = false, .max_depth = 0 }};
+    var enc = e;
+    var scope: prof.Profiler.Scope = .{ .encoder = enc };
+    conv.declareConvResources(enc, s, &segs);
+    try visit_impl.attendSegments(m, &enc, s, v, &segs, &meta, null, false, null, &scope, 0);
+}
+
+/// Single-row post-attention conv, residual, router, MoE, and loop stage for the CPU-affine4 serial reference.
+pub fn serialVisitPostAttn(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, next_v: ?*const layer_plan.Visit, cache: *state.Cache) !void {
+    const lp = m.weight_plan.at(v.layer);
+    const w = &m.weights.layers[v.layer];
+    staticPostConv(m, e, s, cache, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0), 0, 1, false);
+    glue.attnPartialAr(&m.glue, e, at(s.p, 0), at(s.attn_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), at(s.partial, 0), r(m.weights.mlp_queries[v.layer]), at(s.mlp_ar, 0), 1, lp.mlp_sources, if (lp.boundary) lp.blocks_in + 1 else 0);
+    if (v.hasMessages()) {
+        try gates(m, e, s, at(s.mlp_ar, 0), messageRow(s, v.layer - 6, 3, 0), w.controllers.?[3], at(s.mlp_gated, 0), 1);
+        norm(m, e, at(s.mlp_gated, 0), w.mlp_norm, at(s.mlp_normed, 0), 1);
+    } else norm(m, e, at(s.mlp_ar, 0), w.mlp_norm, at(s.mlp_normed, 0), 1);
+    glue.router(&m.glue, e, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_ids, 0), at(s.route_weights, 0), 1);
+    try routedExperts(m, e, s, v.layer, 1);
+    staticPostConv(m, e, s, cache, v.cache_slot, 3, at(s.mlp_out, 0), w.mlp_conv, at(s.mlp_conv, 0), 0, 1, false);
+    if (next_v) |nv| {
+        if (canPreFuse(nv)) {
+            const lp_next = m.weight_plan.at(nv.layer);
+            glue.mlpPartialAr(&m.glue, e, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.attn_queries[nv.layer - 1]), at(s.p, 0), at(s.partial, 0), at(s.ar, 0), 1, lp_next.attn_sources, lp_next.attn_queries);
+        } else runtime(m, e, .mlp_partial, &.{ at(s.partial, 0), at(s.mlp_conv, 0), at(s.p, 0) }, state.hidden, 0);
+        if (v.cache_slot == 5) copyBf16(m, e, at(s.p, 0), at(s.prelude, 0), state.hidden);
+    } else {
+        glue.mlpPartialAr(&m.glue, e, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.output_query), at(s.p, 0), at(s.partial, 0), at(s.mlp_ar, 0), 1, m.weight_plan.final_sources, 1);
+    }
+}
+
+/// Single-row final RMSNorm, tap 3 capture, and conv history commit for the CPU-affine4 serial reference.
+pub fn serialFinalNormAndCommit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, taps: ?state.Ref) void {
+    norm(m, e, at(s.mlp_ar, 0), m.weights.norm, at(s.mlp_normed, 0), 1);
+    if (taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, 1, 3);
+    const serial_meta = [_]SegMeta{.{ .is_tree = false, .max_depth = 0 }};
+    commitFullHistories(m, e, s, &.{.{ .cache = cache, .rows = 1 }}, &serial_meta);
+    for (0..state.visit_slots) |slot| for (2..state.conv_states) |cs| {
+        copyBf16(m, e, cache.staged(slot, cs, 1), cache.history(slot, cs), 3 * state.convWidth(cs));
+    };
 }
