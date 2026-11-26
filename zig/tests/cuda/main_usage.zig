@@ -224,6 +224,7 @@ pub const usage =
     \\  gemma4-e4b-force MODEL REF OUT NAME...  Gemma 4 E4B: a reference's tokens forced, logits as .npy
     \\  kolibri-reference MODEL IDS  Kolibri-1's layer 0 and head against float64 from the checkpoint (prompt and decode rows)
     \\  kolibri-layers MODEL IDS    Kolibri-1's window edge (513 keys) and its fifth layer's full reach, on the checkpoint
+    \\  kolibri11-fp4-cache MODEL IDS Kolibri 1.1: indexed layers keep K and V as NVFP4 (sliding, Kolibri-1: bf16)
     \\  nvfp4-round                 tf_nvfp4_round_kv: K and V rows and cache rows equal core nvfp4_round bit for bit
     \\  kolibri-full MODEL IDS N    Kolibri-1: eager rows, steps, drafted, sampled, shared rounds, cuts and kept states alike
     \\  kolibri-pages MODEL TEXT N  Kolibri-1: full layers in pool pages == linear caches, replies and logits
