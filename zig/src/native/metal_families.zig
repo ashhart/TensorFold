@@ -92,7 +92,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "lfm3", .formats = lfm3_formats, .vision = true },
     .{ .model_type = "lfm3_vl", .formats = lfm3_formats, .vision = true },
     .{ .model_type = "lfm2_moe", .formats = &.{ "mlx-q4g64", "mlx-q6g64", "mlx-q8g64" }, .name = "LFM2.5-24B-A2B", .one_mac = true, .refuses_learn = true },
-    .{ .model_type = "glm_moe_dsa", .formats = &.{"exlr8"}, .name = "GLM-5.3 (EXLR8)", .refuses_learn = true },
+    .{ .model_type = "glm_moe_dsa", .formats = &.{ "fp8-block128", "exlr8" }, .name = "GLM-5.3 (EXLR8)", .refuses_learn = true },
     .{ .model_type = "gemma4", .formats = gemma4_formats, .name = "Gemma 4", .one_mac = true, .refuses_learn = true, .drafter = true, .vision = true, .variant = true },
     .{ .model_type = "gemma4_unified", .formats = gemma4_widths, .name = "Gemma 4", .one_mac = true, .refuses_learn = true, .drafter = true, .vision = true, .variant = true },
     .{ .model_type = "step5_vl", .formats = &.{"mlx-q2g128"}, .name = "Step-5", .one_mac = true, .refuses_learn = true, .vision = true },
