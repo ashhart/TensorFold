@@ -54,7 +54,7 @@ pub const Options = struct {
     slide: bool = false, // --slide: Folded Memory Weights v3 live learning
     dir: []const u8 = "", // checkpoint directory for living-weights.safetensors
     remote: api.LaneHost.Remote.Flags = .{}, // --prefill-from and --mcdma-link: the GB10 prefills long prompts (#1594 step 2b)
-    remote_id: []const u8 = "", // the checkpoint's name both ends give the hand-off (lane_remote.checkpointId)
+    remote_id: []const u8 = "", // the checkpoint's name both ends give the hand-off (checkpoint_identity.handoffName)
 };
 
 pub const Host = struct {
