@@ -85,4 +85,5 @@ pub const rules = [_]Rule{
     .{ .name = "FZ_SETTLE_SYNC", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (set drops the cross-round fence; default unset)" },
     .{ .name = "TF_QWEN4_Q8_BACKBONE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables on-the-fly group-64 Q8 backbone and lm_head decode/verify projections on Metal; default 0)" },
     .{ .name = "TF_STEP5_VERIFY_SHARED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 shares one Step-5 decode forward across windows totalling at most 16 rows, with a segment for each stream's cache; default 0)" },
+    .{ .name = "TF_GLM_MTP_CHAIN", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; greedy TP=2 MTP IDs stay on device between drafts)" },
 };
