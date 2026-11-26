@@ -8,6 +8,7 @@ const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
 const cache_room = api.cache_room;
 const mem_ctrl = @import("memory_controller.zig");
+const metal_admit = @import("metal_admit.zig");
 const Host = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
