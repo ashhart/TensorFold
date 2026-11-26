@@ -492,6 +492,8 @@ pub const Model = struct {
                 try o.qOnly(m.s.qkv, m.norms[i], m.s.pos, m.s.q, n, h, dh, c.eps);
             } else {
                 try o.qkv(.{ .rows = m.s.qkv, .norms = m.norms[i], .cos = m.cos, .sin = m.sin, .pos = m.s.pos, .slots = m.s.slot, .q = m.s.q, .k = kn, .v = vn, .kc = if (paged) 0 else m.k[i], .vc = if (paged) 0 else m.v[i], .len = len }, n, h, hk, dh, c.eps, !c.full[i]);
+                // Kolibri 1.1: an indexed layer keeps its K and V as NVFP4 (the reference, at every length)
+                if (c.v11 and c.full[i]) try o.fp4(kn, vn, if (paged) 0 else m.k[i], if (paged) 0 else m.v[i], m.s.slot, m.s.pos, n, hk * dh, len);
                 if (paged) {
                     var pw = m.window();
                     pw.win = 0;
