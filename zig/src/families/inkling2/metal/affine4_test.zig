@@ -243,12 +243,12 @@ test "affine4 encoders guard empty launches and compute exact 8-col x 4-row grid
     const dummy = affine4.Ref{ .buf = .{ .id = @ptrFromInt(0x1000) } };
     const pipes = FakePipes{};
     var rec = Rec{};
-    affine4.encodeEmbedNorm(*Rec, &pipes, &rec, dummy, dummy, dummy, dummy, dummy, dummy, 0);
+    affine4.encodeEmbedNorm(*Rec, &pipes, &rec, dummy, dummy, dummy, dummy, dummy, dummy, 0, 32);
     affine4.encodeDense(*Rec, &pipes, &rec, dummy, dummy, dummy, dummy, dummy, .{ .rows = 0, .n = 24, .k = 2304, .ldy = 24 });
     affine4.encodeLogits(*Rec, &pipes, &rec, dummy, dummy, dummy, dummy, dummy, 1, 0);
     try t.expectEqual(@as(usize, 0), rec.count);
 
-    affine4.encodeEmbedNorm(*Rec, &pipes, &rec, dummy, dummy, dummy, dummy, dummy, dummy, 5);
+    affine4.encodeEmbedNorm(*Rec, &pipes, &rec, dummy, dummy, dummy, dummy, dummy, dummy, 5, 32);
     try t.expectEqual(@as(u32, 1), rec.pipe);
     try t.expectEqual(mtl.Size.of(5, 1, 1), rec.groups);
     try t.expectEqual(mtl.Size.of(256, 1, 1), rec.threads);
@@ -262,4 +262,8 @@ test "affine4 encoders guard empty launches and compute exact 8-col x 4-row grid
     try t.expectEqual(@as(u32, 3), rec.pipe);
     try t.expectEqual(mtl.Size.of(25008, 3, 1), rec.groups);
     try t.expectEqual(mtl.Size.of(256, 1, 1), rec.threads);
+}
+
+test {
+    if (@import("builtin").os.tag.isDarwin()) _ = @import("affine4_gpu_test.zig");
 }
