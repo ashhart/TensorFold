@@ -17,8 +17,8 @@ pub fn chunkEnd(len: usize, at: usize, rows: usize, chunks: []const u32, marks: 
     return end;
 }
 
-/// A stream's pass in progress: its next chunk's first row, and a mark kept once its drafter has absorbed the chunk.
-pub const Fill = struct { at: usize, mark: ?u32 = null };
+/// A stream's pass in progress: its next chunk's first row, E-series window bound, last-row isolation, and a deferred mark.
+pub const Fill = struct { at: usize, until: usize = 0, alone: bool = false, mark: ?u32 = null };
 
 /// One chunk of `s` from `f.at` through `r` (`run`, `keep`); `later` keeps marks at the next call. True once all in.
 pub fn step(r: anytype, s: *Stream, f: *Fill, rows: usize, spans: anytype, later: bool) !bool {
@@ -26,7 +26,9 @@ pub fn step(r: anytype, s: *Stream, f: *Fill, rows: usize, spans: anytype, later
     f.mark = null;
     if (s.isCancelled()) return error.Cancelled;
     const len = s.prompt().len;
-    const end = chunkEnd(len, f.at, rows, s.chunks, s.reuse.marks, spans);
+    var end = chunkEnd(len, f.at, rows, s.chunks, s.reuse.marks, spans);
+    // shared-cache layers leave the prompt's final row to a separate forward that owns every cache source
+    if (f.alone and end == len and end - f.at > 1) end -= 1;
     try r.run(s, f.at, end);
     s.fill_at.store(@intCast(end), .monotonic);
     f.at = end;

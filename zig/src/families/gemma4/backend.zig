@@ -210,11 +210,12 @@ pub const Metal = struct {
         spans: []const prompt.Span,
         sink: ?be.FeatureSink,
         later: bool,
+        win: bool,
 
         pub fn run(r: Run, stream: *lanes.Stream, at: usize, end: usize) !void {
             const self = r.m;
             const ids = stream.prompt();
-            if (self.model.config.geo.layer_input != 0) {
+            if (r.win) {
                 if (r.sink != null or r.later or stream.images.len != 0) return error.InvalidGemmaPrompt;
                 try fwd.promptWindow(self.model, &self.scratch, r.cache, ids[at..end], at);
                 lanes.prefill_widths.completed(self.gpa, stream, end - at);
@@ -245,11 +246,17 @@ pub const Metal = struct {
         }
     };
 
+    /// One window or chunk of the stream's pass: the E-series' whole prompt in windows (`until`), else the chunks.
+    fn advance(self: *Metal, stream: *lanes.Stream, f: *Fill, sink: ?be.FeatureSink, later: bool) !bool {
+        const win = f.pass.until != 0;
+        const r: Run = .{ .m = self, .cache = try self.cacheOf(stream), .spans = f.spans.items, .sink = sink, .later = later, .win = win };
+        return steps.step(r, stream, &f.pass, if (win) st.prompt_rows else st.chunk_rows, f.spans.items, later);
+    }
+
     fn prefillWith(self: *Metal, stream: *lanes.Stream, sink: ?be.FeatureSink) !void {
         const f = try self.opening(stream);
         errdefer self.drop(stream);
-        const r: Run = .{ .m = self, .cache = try self.cacheOf(stream), .spans = f.spans.items, .sink = sink, .later = false };
-        while (!try steps.step(r, stream, &f.pass, if (self.model.config.geo.layer_input != 0) st.prompt_rows else st.chunk_rows, f.spans.items, false)) {}
+        while (!try self.advance(stream, f, sink, false)) {}
         self.closing(stream);
     }
 
@@ -274,7 +281,12 @@ pub const Metal = struct {
                 if (snapshot.restore(self.gpa, self.model.queue, snap, cache)) stream.cached = snap.at else |_| stream.reuse_failed = true;
             } else stream.reuse_failed = true;
         }
-        var f: Fill = .{ .pass = .{ .at = cache.len } };
+        // the E-series' whole prompt runs in decode windows, a decode step's arithmetic and rounding (#2273)
+        var pass: steps.Fill = .{ .at = cache.len };
+        if (self.model.config.geo.layer_input != 0) pass.until = ids.len;
+        if (pass.until != 0 and stream.images.len != 0) return error.InvalidGemmaPrompt; // no image input in windows
+        pass.alone = self.model.deepFrom() < self.model.config.geo.layers;
+        var f: Fill = .{ .pass = pass };
         errdefer f.spans.deinit(self.gpa);
         f.rows = try self.encodeImages(stream, cache.len, &f.spans);
         errdefer if (f.rows) |b| b.deinit();
@@ -299,15 +311,14 @@ pub const Metal = struct {
         }
     }
 
-    /// One chunk a call at the whole pass's cuts (`max_rows` is never set: this family declares no chunk_invariant).
+    /// One window or chunk a call at the whole pass's cuts (`max_rows` is never set: this family declares no chunk_invariant).
     fn prefillStepFn(ptr: *anyopaque, stream: *lanes.Stream, _: u32) !bool {
         const self = cast(ptr);
         const f = self.fills.getPtr(stream) orelse try self.opening(stream);
         errdefer self.drop(stream);
         // a drafting stream's wrapper absorbs each chunk after the call (featuresFn): its marks keep at the next call
         const later = stream.drafts and self.prompt_scratch.taps != null;
-        const r: Run = .{ .m = self, .cache = try self.cacheOf(stream), .spans = f.spans.items, .sink = null, .later = later };
-        const done = try steps.step(r, stream, &f.pass, if (self.model.config.geo.layer_input != 0) st.prompt_rows else st.chunk_rows, f.spans.items, later);
+        const done = try self.advance(stream, f, null, later);
         if (done) self.closing(stream);
         return done;
     }
