@@ -296,6 +296,7 @@ pub const Model = struct {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.gpa = gpa;
+        m.steer = null;
         const config_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(config_path);
         const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, gpa, .limited(1 << 24));
@@ -440,6 +441,7 @@ pub const Model = struct {
         if (m.tfq5_pipes) |*p| p.deinit();
         if (m.tfq3_pipes) |*p| p.deinit();
         m.sample.deinit();
+        if (m.steer) |s| s.deinit();
         for (m.runtime) |p| p.deinit();
         m.norm.deinit();
         for (m.dense) |p| p.deinit();

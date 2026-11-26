@@ -29,6 +29,13 @@ const steer_hidden: usize = 5120;
 /// The bytes a control vector file may hold; a 64-layer 5120-wide vector is about 1.3 MiB.
 const file_limit: usize = 64 << 20;
 
+/// The model type of Inkling 2 Mini, whose Metal lane takes a residual vector one direction per decoder visit.
+pub const inkling_type = "inkling2_loop";
+
+/// Inkling 2 Mini's width, and the decoder visits a token makes: 24 layers, with layers 6-17 run three times.
+const inkling_hidden: usize = 2304;
+const inkling_visits: usize = 48;
+
 /// What the --glp flags hold: the file the operator named, the strength and the vector the file carries.
 pub const Vec = struct {
     /// The file's path, as the operator wrote it (null: no file named).
@@ -159,6 +166,10 @@ const Model = struct {
     layers: ?usize = null,
     /// The copies of the stream (hc_mult), when its config names them.
     copies: ?usize = null,
+    /// The decoder visits a token makes: the layers, plus loop_config's repeated core passes.
+    visits: ?usize = null,
+    /// Whether loop_config varies its passes (is_varloop).
+    varloop: bool = false,
     /// The repo id the checkpoint came from ("Org/Name"), empty when it is not a cache snapshot.
     repo: []const u8 = "",
     /// The snapshot revision the checkpoint came from, empty when it is not a cache snapshot.
@@ -177,6 +188,13 @@ fn modelOf(a: std.mem.Allocator, dir: []const u8) Model {
     m.hidden = positive(text.object.get("hidden_size"));
     m.layers = positive(text.object.get("num_hidden_layers") orelse doc.object.get("num_hidden_layers"));
     m.copies = positive(text.object.get("hc_mult") orelse doc.object.get("hc_mult"));
+    if (text.object.get("loop_config")) |loop| if (loop == .object) {
+        const passes = positive(loop.object.get("num_passes"));
+        const start = positive(loop.object.get("core_start"));
+        const end = positive(loop.object.get("core_end"));
+        if (m.layers != null and passes != null and start != null and end != null and end.? > start.?) m.visits = m.layers.? + (passes.? - 1) * (end.? - start.?);
+        if (loop.object.get("is_varloop")) |vl| m.varloop = vl != .bool or vl.bool;
+    };
     return m;
 }
 
