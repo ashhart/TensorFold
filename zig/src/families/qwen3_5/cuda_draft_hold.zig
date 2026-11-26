@@ -31,6 +31,8 @@ pub fn selectHoldBlock(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, logical_bl
 }
 
 pub fn selectHoldRows(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, row_count: usize) !void {
+    const attribution = if (comptime @import("profile").round_attribution.enabled) @import("cuda").round_attribution.scope(.proposal_select) else {};
+    defer if (comptime @import("profile").round_attribution.enabled) attribution.end();
     return selectHoldRowsBlock(d, ctx, it, row_count, d.c.block);
 }
 
