@@ -175,6 +175,7 @@ pub const nemotron_latent: []const u8 = if (available) &Blob("fatbin_nemotron_la
 pub const ck_lane: []const u8 = if (available) &Blob("fatbin_ck_lane").bytes else &.{};
 pub const ck_experts: []const u8 = if (available) &Blob("fatbin_ck_experts").bytes else &.{};
 pub const norms: []const u8 = if (available) &Blob("fatbin_norms").bytes else &.{};
+pub const nvfp4_round: []const u8 = if (available) &Blob("fatbin_nvfp4_round").bytes else &.{};
 pub const embed_rows: []const u8 = if (available) &Blob("fatbin_embed_rows").bytes else &.{};
 pub const tree_round: []const u8 = if (available) &Blob("fatbin_tree_round").bytes else &.{};
 pub const act_rows: []const u8 = if (available) &Blob("fatbin_act_rows").bytes else &.{};
