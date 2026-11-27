@@ -234,6 +234,9 @@ pub const Loader = struct {
     pub fn raw(l: *Loader, _: []const u8, _: []const u8, text: []const u8) !void {
         try l.texts.append(l.a, try l.a.dupe(u8, text));
     }
+    pub fn rawFrom(l: *Loader, family: []const u8, name: []const u8, _: []const []const u8, text: []const u8) !void {
+        try l.raw(family, name, text);
+    }
     /// `text` when the loader compiles exactly it; a contract text that drifted from the loader's is refused.
     pub fn require(l: *const Loader, text: []const u8) ![]const u8 {
         for (l.texts.items) |t| if (std.mem.eql(u8, t, text)) return text;

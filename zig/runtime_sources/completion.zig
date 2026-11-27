@@ -92,6 +92,7 @@ fn vision(s: *Set) !void {
     try s.fragments("idol", "idol_dino", ks.idol_dino);
     try s.fragments("idol", "idol_decoder", ks.idol_decoder);
     try s.raw("idol", "idol_vae", ks.idol_vae);
+    try s.raw("idol", "idol_birefnet", ks.idol_birefnet);
     try s.fragments("moss-image", "moss_image", ks.moss_image);
     try s.fragments("moss-image", "moss_image_decoder", ks.moss_image_decoder);
 }
@@ -166,8 +167,9 @@ fn inkling2(s: *Set) !void {
     try s.raw("inkling2", "attention", src.attention);
     try s.raw("inkling2", if (s.units) "prompt_attention" else "prompt_attention_pre_m5", if (s.units) src.prompt_attention else src.prompt_attention_pre_m5);
     try s.raw("inkling2", if (s.units) "dense_tiled" else "dense_mma", if (s.units) src.dense_tiled else src.dense_mma);
-    inline for (.{ "glue", "experts", "experts_mma", "loop", "loop_mma", "tree", "runtime" }) |name|
+    inline for (.{ "experts", "experts_mma", "loop", "loop_mma", "tree", "runtime", "sample" }) |name|
         try s.raw("inkling2", name, @field(src, name));
+    try s.rawFrom("inkling2", "glue", &.{ ks.inkling2_glue, src.glue }, src.glue);
     try s.fragments("inkling2", "vision", src.vision);
     try s.add("inkling2", "inkling2_dflash2", src.inkling2_dflash2, precise());
     try s.raw("inkling2", if (s.units) "inkling2_dspark" else "inkling2_dspark_pre_m5", if (s.units) src.inkling2_dspark else src.inkling2_dspark_pre_m5);
