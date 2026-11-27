@@ -17,6 +17,7 @@ const switches = [_]Name{
     .{ .name = "TF_GLM_LINK_WAIT" },
     .{ .name = "TF_GLM_METAL_EARLY_DRAFT" },
     .{ .name = "TF_GLM_COPY_SHARE" },
+    .{ .name = "TF_GLM_PREFILL_OVERLAP" },
     .{ .name = "TF_GLM_PDL", .default = true },
     .{ .name = "TF_GLM_PROMPT_STEPS", .default = true },
     .{ .name = "TF_GLM_SHARED", .default = true },
