@@ -16,7 +16,7 @@ __device__ __forceinline__ int64_t cache_row(const int* table, int64_t tstride, 
 
 }  // namespace tf_irows
 
-// grid (ceil(ld / 64), rows), 64 threads, H * D * 2 bytes shared; row r scores keys [sink, pos + 1 - local), -inf on.
+// grid (ceil(ld / 64), rows), 64 threads, H * D * 2 bytes shared; row r scores keys [sink, pos + 1 - local) only.
 extern "C" __global__ void __launch_bounds__(64)
     tf_index_scores_rows(const __nv_bfloat16* q, int64_t qs, const __nv_bfloat16* k, int64_t ks, const int* pos,
                          const int* slots, const int* table, int64_t tstride, int pt, int64_t ctx, int sink, int local,
@@ -24,7 +24,9 @@ extern "C" __global__ void __launch_bounds__(64)
                          int round_q) {
   extern __shared__ __align__(16) unsigned char smem[];
   __nv_bfloat16* qs_ = reinterpret_cast<__nv_bfloat16*>(smem);
-  const int64_t r = blockIdx.y;
+  const int64_t r = blockIdx.y, t = pos[r], c0 = t + 1 - sink - local, n = c0 < 0 ? 0 : (c0 > ld ? ld : c0);
+  if (blockIdx.x == 0 && threadIdx.x == 0) counts[r] = (int)n;
+  if ((int64_t)blockIdx.x * tf_irows::KEYS >= n) return;  // past the row's keys: top-k reads only counts[r] of them
   for (int i = threadIdx.x; i < H * tf_irows::D / 8; i += tf_irows::KEYS)
     reinterpret_cast<uint4*>(qs_)[i] = reinterpret_cast<const uint4*>(q + r * qs)[i];
   __syncthreads();
@@ -32,14 +34,8 @@ extern "C" __global__ void __launch_bounds__(64)
     for (int g = threadIdx.x; g < H * tf_irows::D / 16; g += tf_irows::KEYS) tf_fp4::round16(qs_ + g * 16);
     __syncthreads();
   }
-  const int64_t t = pos[r], c0 = t + 1 - sink - local, n = c0 < 0 ? 0 : (c0 > ld ? ld : c0);
-  if (blockIdx.x == 0 && threadIdx.x == 0) counts[r] = (int)n;
   const int64_t j = (int64_t)blockIdx.x * tf_irows::KEYS + threadIdx.x;
-  if (j >= ld) return;
-  if (j >= n) {
-    out[r * ld + j] = -INFINITY;
-    return;
-  }
+  if (j >= n) return;
   const int64_t row = tf_irows::cache_row(table, tstride, pt, ctx, slots[r], sink + j);
   const uint4* kp = reinterpret_cast<const uint4*>(k + row * ks);
   float acc = 0.0f;
