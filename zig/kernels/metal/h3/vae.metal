@@ -302,7 +302,7 @@
   const device float* PROJ [[buffer(0)]],
   const device float* MEAN [[buffer(1)]],
   const device float* STD [[buffer(2)]],
-  device uchar* RGB [[buffer(3)]],
+  device float* RGB [[buffer(3)]],
   constant uint* P [[buffer(4)]],
   uint at1 [[thread_position_in_grid]]) {
   const uint depth = P[0], h = P[1], w = P[2], out_w = P[3], hb = P[4];
@@ -325,7 +325,7 @@ if (t >= depth || hh >= h || ww >= w) return;
   const uint v = (t * h + hh) * w + ww;
   const float o = PROJ[v * hb + c * pt * p * p + dt * p * p + dh * p + dw];
   const float value = o * STD[c] + MEAN[c];
-  RGB[(f * h * p + row) * out_w + col3] = (uchar)clamp(value * 255.0f, 0.0f, 255.0f);
+  RGB[(f * h * p + row) * out_w + col3] = value * 255.0f;
 }
 
 
