@@ -25,16 +25,6 @@ fn specialize(a: std.mem.Allocator, template: []const u8, definitions: []const u
     return std.mem.concat(a, u8, &.{ template[0..mark], definitions, template[mark + "Q27_SPECIALIZE".len ..] });
 }
 
-/// The 27B's source for a launch, by its label: the copy, the steering kernel, MoE, or the glue.
-fn qwen27Source(a: std.mem.Allocator, name: []const u8) ![]const u8 {
-    if (std.mem.indexOf(u8, name, " copy ") != null) return tf.qwen27.runtime_sources.copy;
-    if (std.mem.indexOf(u8, name, " norm steer ") != null) {
-        return specialize(a, tf.qwen27.runtime_sources.norm_steer, "constexpr int K=5120;");
-    }
-    if (std.mem.indexOf(u8, name, " moe rows ") != null) return tf.qwen27.moe_gpu.rows_source;
-    if (std.mem.indexOf(u8, name, " moe ") != null) return tf.qwen27.runtime_sources.moe;
-    return tf.qwen27.runtime_sources.glue;
-}
 
 /// Each registration's function is its label's last word; the label's words say which source it compiles.
 pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch) !Launch {
@@ -341,7 +331,8 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         text = if (has(d.name, "tf_delta_gdn_post_sums")) sources.core_deltanet else try tf.qwen27.simd_attention.library(a, true, true);
     } else if (std.mem.startsWith(u8, d.name, "qwen27 ")) {
         if (!assemble) return undefined;
-        text = try qwen27Source(a, d.name);
+        // the 27B's launch source by its label: the copy, the steering kernel's specialization, MoE, or the glue
+        text = if (has(d.name, " copy ")) tf.qwen27.runtime_sources.copy else if (has(d.name, " norm steer ")) try specialize(a, tf.qwen27.runtime_sources.norm_steer, "constexpr int K=5120;") else if (has(d.name, " moe rows ")) tf.qwen27.moe_gpu.rows_source else if (has(d.name, " moe ")) tf.qwen27.runtime_sources.moe else tf.qwen27.runtime_sources.glue;
     } else if (std.mem.startsWith(u8, d.name, "metal pair ")) {
         if (!assemble) return undefined;
         text = sources.core_pair_rows;
