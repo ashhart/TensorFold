@@ -40,7 +40,7 @@ admission still gives eight streams (3.01 GiB each), and the prompt cache drops 
 
 Thinking follows the chat template, as on Metal: Ripple writes `<think>` itself when it thinks and answers bare
 otherwise, and the server files a reply without the block as answer. Its think markers are spelled from several
-tokens, so a thinking budget and logprobs are refused by name.
+tokens, so a thinking budget is refused by name. Logprobs are served.
 
 ## EXL3 pack
 
