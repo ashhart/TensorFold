@@ -245,6 +245,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_GLM_STARTUP_WARMUP", .scope = .glm, .kind = .flag, .forms = "0 or 1 (GLM on Metal drains residency and warms served MTP before readiness; default 0)" },
     .{ .name = "TF_GLM_VISION_HOST", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_VISION_FUSED", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_GLM_PREFILL_TRACE", .scope = .glm, .kind = .path, .forms = "a ledger path prefix without control characters; blank or unset disables cold-prefill timing" },
     .{ .name = "TF_GLM_PROF", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_LINK_WAIT", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_PDL", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
