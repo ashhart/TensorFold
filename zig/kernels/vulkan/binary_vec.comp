@@ -42,14 +42,18 @@ uint16_t f32_to_bf16(float x) {
 }
 
 // Exact IEEE add of two BF16 operands; returns the F32 bit pattern of the
-// correctly rounded sum. Operands with exponent > 36 can only produce
-// normal-range sums (a subnormal sum needs cancellation within ~2^-126,
-// impossible when either magnitude exceeds ~2^-86), so they take the
-// floating-point path.
+// correctly rounded sum. The integer path below is only entered when BOTH
+// exponents are <= 7. Two bounds force that gate:
+//   * Above: siga << (ea + 15) is a 32-bit accumulation; at ea == 8 the
+//     worst pair already overflows int (0xff << 23 twice = 0xff000000 > 2^31).
+//   * Below: an operand with exponent <= 7 has ulp <= 2^-127, so cancellation
+//     can produce an F32 subnormal sum that hardware FTZ would corrupt;
+//     operands with exponent >= 8 have ulp >= 2^-126, so any nonzero exact
+//     sum is already in the normal range and the floating-point path is exact.
 uint bf16_add_bits(uint ha, uint hb) {
     uint ea = (ha >> 7u) & 0xffu;
     uint eb = (hb >> 7u) & 0xffu;
-    if (ea > 36u || eb > 36u) {
+    if (ea > 7u || eb > 7u) {
         return floatBitsToUint(bf16_to_f32(ha) + bf16_to_f32(hb));
     }
     uint siga = (ea == 0u) ? (ha & 0x7fu) : (0x80u | (ha & 0x7fu));

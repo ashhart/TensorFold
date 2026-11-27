@@ -38,8 +38,12 @@ fn depth(s: c.Shape) usize {
     return s.k + 2;
 }
 
-/// qmm_f32 (no defines) only, an operator bring-up gate: no BF16 or model claim; served lists the bring-up cases.
+/// qmm.comp built -DACT_F32 only, an operator bring-up gate: no BF16 or model claim; served lists the bring-up cases.
 pub const spec: c.Spec = .{ .name = "vulkan qmm_f32 affine q4 g64", .accum = .f32, .depth = depth, .out = .f32, .served = &served };
+
+/// Element byte width of each of the five bindings, in binding order (x, w, scales, biases, out).
+/// The probe's compiled SPIR-V must declare the same widths; probe.zig fails when they differ.
+pub const binding_bytes = [_]u32{ 4, 4, 2, 2, 4 };
 
 const served = blk: {
     var s: [cases.len]c.Shape = undefined;
@@ -54,16 +58,17 @@ pub const Report = struct { worst: f64 = 0, row: usize = 0, col: usize = 0, max_
 pub const Fixture = struct {
     a: std.mem.Allocator,
     case: Case,
-    /// Logical codes and bf16 values the float64 reference reads; each bf16 value is exact in the f32 bindings.
+    /// Logical codes and bf16 values the float64 reference reads; the uploaded bindings follow
+    /// qmm.comp's -DACT_F32 layout: x/out f32, scales/biases bf16 u16 as ops_q4.zig binds them.
     q: Affine,
     /// Binding 0: x [m, k] at at.x.
     x: []f32,
     /// Binding 1: w [n, k / 8] words at at.w, code k of a row in bits 4 (k % 8) of word k / 8.
     w: []u32,
-    /// Binding 2: scales [n, k / 64] at at.scales.
-    scales: []f32,
-    /// Binding 3: biases [n, k / 64] at at.biases.
-    biases: []f32,
+    /// Binding 2: scales [n, k / 64] at at.scales, bf16 bits.
+    scales: []u16,
+    /// Binding 3: biases [n, k / 64] at at.biases, bf16 bits.
+    biases: []u16,
     /// Binding 4 as it must be uploaded: every element poisoned; outputs [m, n] land at at.out.
     out: []f32,
     want: []f64,
@@ -86,12 +91,12 @@ pub const Fixture = struct {
         const w = try poisoned(a, u32, at.w, words);
         errdefer a.free(w);
         q.words(w[at.w..][0..words]);
-        const scales = try poisoned(a, f32, at.scales, q.scales.len);
+        const scales = try poisoned(a, u16, at.scales, q.scales.len);
         errdefer a.free(scales);
-        for (scales[at.scales..][0..q.scales.len], q.scales) |*d, v| d.* = c.fromBf16(v);
-        const biases = try poisoned(a, f32, at.biases, q.biases.len);
+        for (scales[at.scales..][0..q.scales.len], q.scales) |*d, v| d.* = v;
+        const biases = try poisoned(a, u16, at.biases, q.biases.len);
         errdefer a.free(biases);
-        for (biases[at.biases..][0..q.biases.len], q.biases) |*d, v| d.* = c.fromBf16(v);
+        for (biases[at.biases..][0..q.biases.len], q.biases) |*d, v| d.* = v;
         const out = try poisoned(a, f32, at.out, s.rows * s.n);
         errdefer a.free(out);
         const want = try a.alloc(f64, s.rows * s.n);
@@ -105,7 +110,8 @@ pub const Fixture = struct {
 
     pub fn deinit(f: Fixture) void {
         f.q.deinit();
-        for ([_][]f32{ f.x, f.scales, f.biases, f.out }) |b| f.a.free(b);
+        for ([_][]f32{ f.x, f.out }) |b| f.a.free(b);
+        for ([_][]u16{ f.scales, f.biases }) |b| f.a.free(b);
         f.a.free(f.w);
         f.a.free(f.want);
         f.a.free(f.mag);

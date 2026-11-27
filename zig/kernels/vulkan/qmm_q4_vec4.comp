@@ -18,12 +18,20 @@ float bf16_pair(uint word, uint lane) {
 
 // Round-to-nearest-even f32 -> bf16: add 0x7fff + the kept lsb, then truncate;
 // a NaN keeps its class with the quiet bit set.
-uint16_t bf16_store(float value) {
+// Round f32 down to bf16, nearest even: keep the top 16 bits, then carry one
+// when the dropped half rounds up — strictly over halfway, or exactly halfway
+// with an odd kept bit. A NaN keeps its class and sets the quiet bit.
+uint16_t q4_bf16(float value) {
   uint bits = floatBitsToUint(value);
   if (isnan(value)) {
     return uint16_t((bits >> 16u) | 0x0040u);
   }
-  return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+  uint kept = bits >> 16u;
+  uint dropped = bits & 0xffffu;
+  if (dropped > 0x8000u || (dropped == 0x8000u && (kept & 1u) != 0u)) {
+    kept += 1u;
+  }
+  return uint16_t(kept);
 }
 
 layout(local_size_x = 256) in;
@@ -102,5 +110,5 @@ void main() {
       }
     }
   }
-  output_data.values[p.output_offset + m * p.matrix_n + n] = bf16_store(acc);
+  output_data.values[p.output_offset + m * p.matrix_n + n] = q4_bf16(acc);
 }
