@@ -67,6 +67,11 @@ pub fn extend(c: *Config, o: std.json.ObjectMap, why: *Why) !void {
     c.max_context = try positive(o, "index_topk", why);
     _ = try positive(o, "index_num_local_tokens", why);
     _ = try positive(o, "index_num_sink_tokens", why);
+    // index_layers, index_num_heads, index_pool_size, index_compression: the selection's, which starts past 2,048 keys
+    if (o.get("kv_cache_qat")) |v| if (v != .bool or !v.bool) {
+        why.set("kv_cache_qat {f}: this engine keeps indexed layers' K and V as NVFP4, as the checkpoint was trained", .{std.json.fmt(v, .{})});
+        return error.UnsupportedQuantization;
+    };
 }
 
 /// Kolibri 1.1's config.json at e9515166 (indexed layers every fifth), its module list cut to two entries.
@@ -130,7 +135,7 @@ test "kolibri1_1 activation scratch: 3,584-wide dense layers fit, a 3,712-wide o
     try std.testing.expect(c.actWidth() >= c.dense_width);
 }
 
-test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad dense lists, 1.1 fields on kolibri1" {
+test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad dense lists, 1.1 fields on kolibri1, bf16 K/V" {
     const sliding = try replaced("[0, 1, 2, 3, 4,", "[0, 0, 2, 3, 4,");
     defer std.testing.allocator.free(sliding);
     try refused(sliding, error.UnsupportedLayer, "layer 1 reads layer 0");
@@ -161,4 +166,7 @@ test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad
     const mixed = try replaced("\"indexed_attention\"]", "\"full_attention\"]");
     defer std.testing.allocator.free(mixed);
     try refused(mixed, error.UnsupportedLayer, "full_attention");
+    const bf16 = try replaced("\"kv_cache_qat\": true", "\"kv_cache_qat\": false");
+    defer std.testing.allocator.free(bf16);
+    try refused(bf16, error.UnsupportedQuantization, "kv_cache_qat false");
 }
