@@ -76,7 +76,7 @@ pub const Loaded = struct {
         if (l.draft_head_q4 != null) return;
         l.draft_head_q4 = try q4.maybeInit(
             target.device,
-            target.weights.unembed.host(u16),
+            target.weights.unembed.bf16.host(u16),
             target.config.text.unpadded_vocab,
             hidden,
             used_bytes,
@@ -160,6 +160,7 @@ fn layer(c: *const ck.Checkpoint, i: usize) !Layer {
 }
 
 pub fn load(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) !Loaded {
+    if (target.config.quant != .modelopt_nvfp4) return error.UnsupportedDSparkTargetQuant;
     _ = try q4.enabled();
     try admit(&target.config);
     var checkpoint = ck.Checkpoint.init(gpa);
