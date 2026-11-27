@@ -24,7 +24,7 @@ fn noSums(_: c.Shape) usize {
 }
 
 const scores_rule = "each row's scores bit-equal to fp32 fma chains over d, ReLU, heads summed in order (NaN propagates), " ++
-    "over its own stream's keys sink + j for j < t + 1 - sink - local, -inf after, its count beside";
+    "over its own stream's keys sink + j for j < t + 1 - sink - local (nothing after: top-k reads the count), its count beside";
 const lists_rule = "each row's list equal to the host's: every key 0..t up to sink + k + local keys, else the sinks, " ++
     "the picks + sink and the local keys, as its stream's cache rows (linear or through its page table), per key head";
 
@@ -212,19 +212,15 @@ pub const Scores = struct {
             const t: i64 = self.st.pos[r];
             const n: usize = @intCast(std.math.clamp(t + 1 - sink - local, 0, @as(i64, @intCast(x.n))));
             if (counts[r] != n) return self.fail("row {d} at {d}: count {d}, {d} due", .{ r, t, counts[r], n });
-            for (0..x.n) |j| {
+            for (0..n) |j| {
                 const have = out[r * x.n + j];
-                var want: f32 = -std.math.inf(f32);
-                if (j < n) {
-                    const kr = self.st.row(self.paged(), x.n, r, sink + j);
-                    var acc: f32 = 0;
-                    for (0..H) |h| {
-                        var dot: f32 = 0;
-                        for (0..D) |e| dot = @mulAdd(f32, bf(self.q[r * qs + h * D + e]), bf(self.k[kr * hk * D + e]), dot);
-                        if (dot < 0) dot = 0;
-                        acc = if (h == 0) dot else acc + dot;
-                    }
-                    want = acc;
+                const kr = self.st.row(self.paged(), x.n, r, sink + j);
+                var want: f32 = 0;
+                for (0..H) |h| {
+                    var dot: f32 = 0;
+                    for (0..D) |e| dot = @mulAdd(f32, bf(self.q[r * qs + h * D + e]), bf(self.k[kr * hk * D + e]), dot);
+                    if (dot < 0) dot = 0;
+                    want = if (h == 0) dot else want + dot;
                 }
                 const same = @as(u32, @bitCast(have)) == @as(u32, @bitCast(want)) or (std.math.isNan(have) and std.math.isNan(want));
                 if (!same) return self.fail("row {d} key {d}: {e}, the host's chain gives {e}", .{ r, j, have, want });

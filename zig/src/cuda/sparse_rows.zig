@@ -59,7 +59,7 @@ pub const SparseRows = struct {
         x.mod.unload();
     }
 
-    /// q bf16 rows `qs` apart (their first h heads); pos, slots i32 [rows]; out f32 [rows, ld]; counts i32 [rows].
+    /// q bf16 rows `qs` apart (first h heads); pos, slots i32 [rows]; out f32 [rows, ld], first counts[r] written.
     pub fn runScores(x: *const SparseRows, s: Stream, q: u64, c: Cache, pos: u64, slots: u64, out: u64, counts: u64, sh: Scores) !void {
         try checkScores(sh, c);
         if (sh.rows == 0 or sh.ld == 0) return;
