@@ -314,6 +314,14 @@ pub const Pool = struct {
         return p.available() + p.reclaimable() >= p.want(null, need);
     }
 
+    /// Ask the reclaim chain when shared cache holders hide idle pages from the conservative fit count.
+    pub fn reclaim(p: *Pool, need: usize) bool {
+        p.enter();
+        defer p.leave();
+        p.reclaimFor(need);
+        return p.available() >= p.want(null, need);
+    }
+
     /// The available pages (the pool's, or class c's) at which `n` more fit: the ledger's answer, or `n` on its own.
     fn want(p: *const Pool, c: ?u32, n: usize) usize {
         const g = p.ledger orelse return n;
