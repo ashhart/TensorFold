@@ -490,3 +490,15 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
+
+/// Flash Next's shared-round flag defaults; its registered 0/1 rows above override every backend.
+pub const gx_shared_defaults = [_]struct { backend: []const u8, enabled: bool }{
+    .{ .backend = "metal", .enabled = true },
+    .{ .backend = "cuda", .enabled = false },
+    .{ .backend = "hip", .enabled = false },
+    .{ .backend = "xpu", .enabled = false },
+    .{ .backend = "vulkan", .enabled = false },
+    .{ .backend = "cpu", .enabled = false },
+    .{ .backend = "other", .enabled = false },
+    .{ .backend = "", .enabled = false },
+};
