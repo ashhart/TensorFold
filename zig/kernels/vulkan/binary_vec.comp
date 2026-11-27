@@ -42,40 +42,35 @@ uint16_t f32_to_bf16(float x) {
 }
 
 // Exact IEEE add of two BF16 operands; returns the F32 bit pattern of the
-// correctly rounded sum. Pairs at exponent 8 or below take the integer path:
-// a subnormal partner can still move their last bit, and a near-cancellation
-// can land in the F32-subnormal range a flushing add would lose. Above the
-// bound the smaller operand is always below half a BF16 ulp, and even exact
-// cancellation leaves an F32-normal result (the least nonzero difference of
-// two exponent-9 operands is one ulp, 2^-125), so the floating-point add is
-// exact there. Inside the bound a significand occupies at most bits 0..30 of
-// the u32 window, so even same-sign sums cannot wrap.
+// correctly rounded sum. The integer path below is only entered when BOTH
+// exponents are <= 7. Two bounds force that gate:
+//   * Above: siga << (ea + 15) is a 32-bit accumulation; at ea == 8 the
+//     worst pair already overflows int (0xff << 23 twice = 0xff000000 > 2^31).
+//   * Below: an operand with exponent <= 7 has ulp <= 2^-127, so cancellation
+//     can produce an F32 subnormal sum that hardware FTZ would corrupt;
+//     operands with exponent >= 8 have ulp >= 2^-126, so any nonzero exact
+//     sum is already in the normal range and the floating-point path is exact.
 uint bf16_add_bits(uint ha, uint hb) {
     uint ea = (ha >> 7u) & 0xffu;
     uint eb = (hb >> 7u) & 0xffu;
-    if (ea > 8u || eb > 8u) {
+    if (ea > 7u || eb > 7u) {
         return floatBitsToUint(bf16_to_f32(ha) + bf16_to_f32(hb));
     }
     uint siga = (ea == 0u) ? (ha & 0x7fu) : (0x80u | (ha & 0x7fu));
     uint sigb = (eb == 0u) ? (hb & 0x7fu) : (0x80u | (hb & 0x7fu));
-    uint va = siga << ((ea == 0u) ? 16u : (ea + 15u));
-    uint vb = sigb << ((eb == 0u) ? 16u : (eb + 15u));
-    // The magnitudes stay unsigned: comparing or subtracting them carries the
-    // sign, so no intermediate ever needs a 33rd bit.
-    uint sgn;
-    uint mag;
-    if (((ha ^ hb) & 0x8000u) == 0u) {
-        sgn = (ha & 0x8000u) << 16u;
-        mag = va + vb;
-    } else {
-        sgn = ((va >= vb) ? ha : hb) & 0x8000u;
-        sgn <<= 16u;
-        mag = (va > vb) ? va - vb : vb - va;
-    }
-    if (mag == 0u) {
+    uint sha = (ea == 0u) ? 16u : (ea + 15u);
+    uint shb = (eb == 0u) ? 16u : (eb + 15u);
+    int va = int(siga << sha);
+    int vb = int(sigb << shb);
+    if ((ha & 0x8000u) != 0u) va = -va;
+    if ((hb & 0x8000u) != 0u) vb = -vb;
+    int sum = va + vb;
+    if (sum == 0) {
         // -0 + -0 -> -0; every other exact-zero sum is +0.
-        return ((ha & hb) & 0x8000u) << 16u;
+        return ((ha & hb) & 0x8000u) != 0u ? 0x80000000u : 0u;
     }
+    uint sgn = (sum < 0) ? 0x80000000u : 0u;
+    uint mag = uint(abs(sum));
     int p = findMSB(mag);
     if (p < 23) {
         // F32 subnormal: the micro-unit value IS the mantissa field.
@@ -84,8 +79,8 @@ uint bf16_add_bits(uint ha, uint hb) {
     int efield = p - 22;
     uint keep = mag >> uint(p - 23);
     uint rem = mag & ((1u << uint(p - 23)) - 1u);
-    uint halfway = (p == 23) ? 0u : (1u << uint(p - 24));
-    if (rem > halfway || (p > 23 && rem == halfway && (keep & 1u) != 0u)) {
+    uint halfway = 1u << uint(p - 24);
+    if (rem > halfway || (rem == halfway && (keep & 1u) != 0u)) {
         keep += 1u;
         if (keep == (1u << 24u)) { keep >>= 1u; efield += 1; }
     }
