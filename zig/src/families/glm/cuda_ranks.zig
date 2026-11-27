@@ -41,6 +41,7 @@ pub const Settings = struct {
     graphs: bool = false, // TF_GLM_GRAPHS: 1 (verify windows as CUDA graphs, cuda_window_graph) or 0
     draft_split: bool = false, // TF_GLM_DRAFT_SPLIT=1: three ranks or more split the drafter MLP without TF_ROCE=1
     index_share: bool = false, // TF_GLM_INDEX_SHARE=1: a shared window's streams over one kept prefix score it once
+    dflash2_one_sync: bool = false, // TF_GLM_DFLASH2_ONE_SYNC=1: one sync before DFlash2's two readbacks
     mtp_chain: bool = false, // TF_GLM_MTP_CHAIN: greedy TP=2 MTP steps keep their intermediate IDs on device
 
     /// Whether three ranks or more split the DFlash2 drafter's MLP (dflash.mlpSplit's `wide`); two ranks always do.
@@ -67,6 +68,12 @@ pub const Settings = struct {
         } orelse 0) != 0;
         s.shared_expert = try @import("cuda_decode_settings.zig").sharedExpert(get, problem);
         s.gather_post = try @import("cuda_decode_settings.zig").gatherPost(get, problem);
+        if (get("TF_GLM_DFLASH2_ONE_SYNC")) |v| {
+            if (std.mem.eql(u8, v, "1")) s.dflash2_one_sync = true else if (std.mem.eql(u8, v, "0")) s.dflash2_one_sync = false else {
+                problem.* = "TF_GLM_DFLASH2_ONE_SYNC: 0 or 1";
+                return error.BadSetting;
+            }
+        }
         if (get("TF_GLM_PROMPT_K")) |v| {
             if (std.mem.eql(u8, v, "shape")) s.prompt_fixed_k = true else if (!std.mem.eql(u8, v, "one")) {
                 problem.* = "TF_GLM_PROMPT_K: one or shape";
@@ -274,7 +281,7 @@ pub fn toolPieces(s: *Settings, comptime get: *const fn ([:0]const u8) ?[]const 
 
 /// What every rank must agree on, as bytes the communicator carries.
 pub const Fingerprint = extern struct {
-    layout: u32 = 28, // this struct's version (27, plus index_nan)
+    layout: u32 = 29, // this struct's version (28, plus dflash2_one_sync)
     world: u32,
     rank: u32,
     kv8: u32 = 0,
@@ -301,6 +308,7 @@ pub const Fingerprint = extern struct {
     roce_wide: u32 = 0, // TF_ROCE=1: three ranks or more split the drafter MLP and gather by RoCE, or none does
     draft_split: u32 = 0, // TF_GLM_DRAFT_SPLIT=1: three ranks or more split the drafter MLP, or none does
     index_share: u32 = 0, // TF_GLM_INDEX_SHARE: every rank puts a shared window's streams in one order, or none does
+    dflash2_one_sync: u32 = 0, // TF_GLM_DFLASH2_ONE_SYNC: every rank runs the same DFlash2 readback sync
     kv_host: u32 = 0, // TF_GLM_KV_HOST(_SHARED): every rank sizes the pool alike and maps the shared file, or none does
     solo: u32 = 0, // TF_GLM_CHUNK_SOLO: rank 0's solo passes need the wider prompt buffers on every rank
     index_nan: u32 = 0, // every rank must use the same nonfinite score arithmetic
@@ -347,6 +355,7 @@ pub const Fingerprint = extern struct {
         roce_wide,
         draft_split,
         index_share,
+        dflash2_one_sync,
         kv_host,
         solo,
         l2pf,
@@ -394,6 +403,7 @@ pub const Fingerprint = extern struct {
             .roce_wide = @intFromBool(s.roce_wide and world >= 3), // two ranks ask by default, so a lone TF_ROCE=1 there is no difference
             .draft_split = @intFromBool(s.draft_split and world >= 3), // two ranks split whatever it says
             .index_share = @intFromBool(s.index_share),
+            .dflash2_one_sync = @intFromBool(s.dflash2_one_sync),
             .kv_host = s.kv_host,
             .kv_host_gib = s.kv_host_gib,
             .solo = @intFromBool(s.solo),
@@ -421,48 +431,7 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
     for (all, 0..) |f, r| {
         if (f.layout != all[0].layout) return .{ .field = .layout, .rank = r };
         if (f.rank != r) return .{ .field = .rank, .rank = r };
-        const fields = .{
-            "kv8",
-            "pages",
-            "kv_split",
-            "prompt_fixed_k",
-            "world",
-            "tiled",
-            "split",
-            "kda_wide",
-            "kda_pad",
-            "kv_live_half",
-            "pieces",
-            "pair",
-            "pair_experts",
-            "layers",
-            "mtp",
-            "mtp_chain",
-            "vision",
-            "video_tokens",
-            "max_images",
-            "max_videos",
-            "max_frames",
-            "roce_multi",
-            "roce_wide",
-            "draft_split",
-            "index_share",
-            "kv_host",
-            "solo",
-            "index_nan",
-            "keep_seqs",
-            "l2pf",
-            "shared_expert",
-            "gather_post",
-            "bits",
-            "capacity",
-            "heat_high",
-            "heat_low",
-            "kv_host_gib",
-            "config",
-            "program",
-            "checkpoint",
-        };
+        const fields = .{ "kv8", "pages", "kv_split", "prompt_fixed_k", "world", "tiled", "split", "kda_wide", "kda_pad", "kv_live_half", "pieces", "pair", "pair_experts", "layers", "mtp", "mtp_chain", "vision", "video_tokens", "max_images", "max_videos", "max_frames", "roce_multi", "roce_wide", "draft_split", "index_share", "dflash2_one_sync", "kv_host", "solo", "index_nan", "keep_seqs", "l2pf", "shared_expert", "gather_post", "bits", "capacity", "heat_high", "heat_low", "kv_host_gib", "config", "program", "checkpoint" };
         inline for (fields) |name| {
             if (!std.mem.eql(u8, std.mem.asBytes(&@field(f, name)), std.mem.asBytes(&@field(all[0], name))))
                 return .{ .field = @field(Fingerprint.Field, name), .rank = r };

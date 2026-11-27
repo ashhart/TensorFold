@@ -26,6 +26,7 @@ const switches = [_]Name{
     .{ .name = "TF_GLM_GATHER_POST", .default = true },
     .{ .name = "TF_GLM_SHARED_EXPERT", .default = true },
     .{ .name = "TF_GLM_MOE_DIRECT" },
+    .{ .name = "TF_GLM_DFLASH2_ONE_SYNC" },
     .{ .name = "TF_GLM_WIDE_EXPERT_TILE" },
     .{ .name = "TF_GLM_PRICED_WINDOWS" },
     .{ .name = "TF_GLM_MTP_CHAIN" },
