@@ -99,7 +99,17 @@ pub const Indexed = struct {
         errdefer m.gpa.free(roles);
         var x: Indexed = .{ .roles = roles, .p = sparse.policy(c), .heads = try sparse.indexHeads(c), .cap = sparse.capacity(c), .rows = undefined, .topk = undefined, .att = undefined };
         const rows = m.max_rows;
+        // a layer's picks live until its lists: its own layer, or a later layer listing them without scoring
+        var shared: ?[2]u64 = null; // scoring layers whose picks no later layer reads share one pair
         for (roles, 0..) |e, i| if (scores(e, i)) {
+            var read = false;
+            for (roles[i + 1 ..], i + 1..) |f, j| read = read or (f.select_owner != null and f.select_owner.? == i and !scores(f, j));
+            if (!read) {
+                if (shared == null) shared = .{ try m.alloc(rows * x.p.topk * 4), try m.alloc(rows * 4) };
+                x.top[i] = shared.?[0];
+                x.picked[i] = shared.?[1];
+                continue;
+            }
             x.top[i] = try m.alloc(rows * x.p.topk * 4);
             x.picked[i] = try m.alloc(rows * 4);
         };
@@ -181,9 +191,9 @@ test "kolibri1_1 indexed: a 512-row tile's buffers are counted in full at 8,192 
     m.planned = 0;
     const x = try Indexed.init(&m);
     defer m.gpa.free(x.roles);
-    const owners = 10; // every indexed layer scores and picks: index_layers their pools, the others rescore them
+    // every indexed layer scores and lists its own picks within its layer: one pair of pick buffers for all ten
     const t: usize = tile_rows;
-    const want = owners * (8192 * 2048 * 4 + 8192 * 4) + t * 17408 * 4 + t * 4 + t * 4 * 2184 * 4 + t * 4 * 4;
+    const want = (8192 * 2048 * 4 + 8192 * 4) + t * 17408 * 4 + t * 4 + t * 4 * 2184 * 4 + t * 4 * 4;
     try std.testing.expectEqual(want, m.planned.?);
 }
 
