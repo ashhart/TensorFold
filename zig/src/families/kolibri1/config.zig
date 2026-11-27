@@ -165,6 +165,19 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, why: *Why) !Config 
         why.set("Kolibri-1 routes by unnormalised sigmoid weights; norm_topk_prob is not supported", .{});
         return error.UnsupportedRouting;
     };
+    if (o.get("hidden_act")) |v| if (v != .string or !std.mem.eql(u8, v.string, "silu")) {
+        why.set("hidden_act {f}: Kolibri-1 on CUDA runs silu-gated MLPs", .{std.json.fmt(v, .{})});
+        return error.UnsupportedActivation;
+    };
+    // "dynamic": activations stay bf16 here (W8A16), where the reference rounds them to FP8 per block as it runs
+    if (q.?.get("activation_scheme")) |v| if (v != .string or !std.mem.eql(u8, v.string, "dynamic")) {
+        why.set("activation_scheme {f}: Kolibri-1 on CUDA reads no activation scales (dynamic only)", .{std.json.fmt(v, .{})});
+        return error.UnsupportedQuantization;
+    };
+    if (o.get("use_sliding_window")) |v| if (v != .bool or !v.bool) {
+        why.set("use_sliding_window {f}: Kolibri-1 on CUDA keeps its sliding layers' window", .{std.json.fmt(v, .{})});
+        return error.UnsupportedLayer;
+    };
     var c = Config{
         .layers = try int(o, "num_hidden_layers", why),
         .hidden = try int(o, "hidden_size", why),
@@ -287,7 +300,7 @@ test "parse the pinned config, its shapes and end tokens" {
     try std.testing.expect(c.isEos(127901));
 }
 
-test "refusals: not kolibri1, other quantization, normalised routing, other layer kinds, too many layers" {
+test "refusals: not kolibri1, other quantization or activations, normalised routing, other layer kinds, too many layers" {
     const not = try replaced("\"model_type\": \"kolibri1\"", "\"model_type\": \"qwen3_moe\"");
     defer std.testing.allocator.free(not);
     try refused(not, error.NotKolibri1, "kolibri1");
@@ -300,6 +313,19 @@ test "refusals: not kolibri1, other quantization, normalised routing, other laye
     const norm = try replaced("\"norm_topk_prob\": false", "\"norm_topk_prob\": true");
     defer std.testing.allocator.free(norm);
     try refused(norm, error.UnsupportedRouting, "norm_topk_prob");
+    const act = try replaced("\"norm_topk_prob\": false", "\"norm_topk_prob\": false, \"hidden_act\": \"gelu\"");
+    defer std.testing.allocator.free(act);
+    try refused(act, error.UnsupportedActivation, "hidden_act \"gelu\"");
+    const static = try replaced("\"activation_scheme\": \"dynamic\"", "\"activation_scheme\": \"static\"");
+    defer std.testing.allocator.free(static);
+    try refused(static, error.UnsupportedQuantization, "activation_scheme \"static\"");
+    const nowin = try replaced("\"sliding_window\": 513", "\"sliding_window\": 513, \"use_sliding_window\": false");
+    defer std.testing.allocator.free(nowin);
+    try refused(nowin, error.UnsupportedLayer, "use_sliding_window false");
+    const silu = try replaced("\"sliding_window\": 513", "\"sliding_window\": 513, \"use_sliding_window\": true, \"hidden_act\": \"silu\"");
+    defer std.testing.allocator.free(silu);
+    var why: Why = .{};
+    _ = try parse(std.testing.allocator, silu, &why); // the checkpoints' own values load
     const layer = try replaced("\"full_attention\"]", "\"linear_attention\"]");
     defer std.testing.allocator.free(layer);
     try refused(layer, error.UnsupportedLayer, "linear_attention");
