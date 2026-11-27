@@ -38,6 +38,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA: DeepSeek-V4.1 release weights are planned and staged at worlds 1, 2 and 4 from their stored FP8, BF16 and MXFP4 bytes, with 200,004 Engram rows verified per rank (#3531, refs #3527). Thanks to @laudney.
 
 
+- Ripple-65B-Preview on CUDA serves structured output (`response_format`) and forced tool calls (`tool_choice` `"required"` or a named function): a grammar's rows are drawn on the GPU from a copy with the disallowed tokens at -inf, by the same draw and argmax kernels, and logprob rows read the unmasked logits; a request with no grammar runs the launches it ran before (#5363, fixes #5252). Thanks to @jrb-ai.
 
 - Added the fabric stage ring Lead (rank 0) driver and TF_STAGE_LAYOUT validation so rank 0 can drive a pipeline ring over TCP with authenticated handshakes and fault detection (#2785, @jschmied).
 
@@ -1718,8 +1719,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - Metal kernels: Step-5's `s5_embed`, MiniMax-M3's `mm_embed` and Spark2.5's `sp_embed` take their affine-quantized embedding row from one macro; each shader's compiler-visible tokens are identical to before (#5203, refs #2251). Thanks to @jschmied.
 
 - CUDA kernels: the shared router tiles (`common/router_tiles.cuh`) read each 16-byte shared-memory row as four 32-bit words, which gave `tf_moe_router_tiles`, `tf_nemo_router_tiles` and the router control one PTX form in every compile measured on GB10 and x86-64 with nvcc 13.0.88 and 13.3.73; their images, register counts and outputs are unchanged (#5360, refs #5123, #5157). Thanks to @Bizuayeu.
-
-- Ripple-65B-Preview on CUDA serves structured output (`response_format`) and forced tool calls (`tool_choice` `"required"` or a named function): a grammar's rows are drawn on the GPU from a copy with the disallowed tokens at -inf, by the same draw and argmax kernels, and logprob rows read the unmasked logits; a request with no grammar runs the launches it ran before (fixes #5252).
 
 ## 1.3.6
 
