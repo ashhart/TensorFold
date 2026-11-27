@@ -75,7 +75,8 @@ pub const Kolibri = struct {
     }
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, m: *fwd.Model, k: *const kern.Kernels, s: cuda.Stream) !Kolibri {
-        const graphed = try @import("sys").environment.read(bool, "TENSORFOLD_KOLIBRI_GRAPHS", true);
+        // counting: every launch enqueued anew, so a step or round counts each time it runs
+        const graphed = try @import("sys").environment.read(bool, "TENSORFOLD_KOLIBRI_GRAPHS", true) and !@import("audit.zig").enabled;
         const v = m.c.vocab;
         const free = try gpa.alloc(bool, m.slotCap());
         errdefer gpa.free(free);
