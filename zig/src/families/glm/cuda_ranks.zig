@@ -1,5 +1,4 @@
 //! A TP rank's settings fingerprint, all-gathered before weights load: a mismatch stops every rank.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const heat = @import("heat");
@@ -53,7 +52,6 @@ pub const Settings = struct {
     pub fn draftWide(s: Settings) bool {
         return s.roce_wide or s.draft_split;
     }
-
     /// The settings `get` gives, blank text as unset; `problem` names a value that is not one of the choices.
     pub fn read(comptime get: *const fn ([:0]const u8) ?[]const u8, problem: *[]const u8) !Settings {
         return readSet(&struct {
@@ -63,7 +61,6 @@ pub const Settings = struct {
             }
         }.set, problem);
     }
-
     /// `read` from a lookup with no blank text, so every name below and in l2pf's reader is unset when blank.
     fn readSet(get: *const fn ([:0]const u8) ?[]const u8, problem: *[]const u8) !Settings {
         var s: Settings = .{};
@@ -133,12 +130,7 @@ pub const Settings = struct {
                 return error.BadSetting;
             }
         }
-        if (get("TF_GLM_ROCE_FUSE")) |v| {
-            if (std.mem.eql(u8, v, "1")) s.roce_fuse = true else if (!std.mem.eql(u8, v, "0")) {
-                problem.* = "TF_GLM_ROCE_FUSE: 0 or 1";
-                return error.BadSetting;
-            }
-        }
+        s.roce_fuse = try @import("cuda_ranks_flag.zig").read("TF_GLM_ROCE_FUSE", false, get("TF_GLM_ROCE_FUSE"), problem);
         if (get("TF_ROCE")) |v| s.roce_wide = std.mem.eql(u8, v, "1");
         if (get("TF_GLM_CHUNK_SOLO")) |v| {
             if (std.mem.eql(u8, v, "4096")) s.solo = true else if (std.mem.eql(u8, v, "2048")) s.solo = false else {
