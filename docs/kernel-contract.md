@@ -1012,6 +1012,13 @@ GLM's float32-weight finish is: the normed rows, post and comb (`ernie5_5/mhc.zi
 by 8 and below 1e-6, where the mix RMS's eps outweighs sqrt(mean); gate 4 runs pre at 1/2 on one stream, where every
 fp32 sum is exact (`ernie5_5-mhc`; two controls: the plain mix RMS 1 / sqrt(mean + eps), and comb's softmax over a
 column).
+CUDA also checks GigaChat 4's GatedNorm (`gigachat4/gated_norm.cu`, `tf_gc4_gated_norm`), one row a block: the RMSNorm
+times its weight, rounded to bf16, then the row times 2 sigmoid(down(silu(up(row)))) through the 16-wide gate, with
+torch's bf16 roundings after the normed row, up, silu, down and the sigmoid, and the scaled row's. Each output must
+lie in float64's range at those points, where fp32's sums and steps may land (`contract_interval.zig`), at the 37B's
+hidden width (a decode row, a 7-row verify window, 16 and 512-row prompt chunks), q_a (1536) and kv_a (512); gate 4
+runs integer rows whose squares reach 2^20 with the gate's weights zero (`gigachat4-norm`; five controls, each
+leaving one of the five rounding points in fp32).
 
 CUDA also checks ERNIE 5.5's mHC post side (`ernie5_5/mhc.cu`, `tf_ernie55_mhc_post`): a layer's bf16 output x into
 its row's 4 streams, stream o = post[o] x + sum_i comb[i][o] res[i] as vLLM's `mhc_post` forms it, from the product,
