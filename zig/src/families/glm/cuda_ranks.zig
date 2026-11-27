@@ -26,6 +26,7 @@ pub const Settings = struct {
     keep_seqs: bool = false, // TF_GLM_KEEP_SEQS: 1 (a released slot keeps its sequence for its next request)
     pair: bool = true, // TF_GLM_PROMPT_PAIR: 1 (while no stream decodes, a prompt step takes two chunks, each one's exchanges under the other's sites) or 0
     pair_experts: bool = false, // TF_GLM_PAIR_EXPERTS=1: paired chunks share 128-pair NVFP4 routed-expert items (0: two 64-pair passes)
+    prefill_overlap: bool = false, // TF_GLM_PREFILL_OVERLAP=1: overlap final-layer tap exchange with next-chunk prep
     index_split: u32 = 2048, // TF_GLM_INDEX_SPLIT: from this position on, rank 0 splits a prompt chunk's indexer rows (0: never)
     heat: ?heat.Bands = null, // TF_HEAT_HIGH and TF_HEAT_LOW (upstream's names): a prompt chunk waits on every rank's hottest zone
     layers: u32 = 0, // TF_GLM_LAYERS: the first this many layers only, a thin model for one-GPU checks (0: all)
@@ -151,6 +152,12 @@ pub const Settings = struct {
         if (get("TF_GLM_PAIR_EXPERTS")) |v| {
             if (std.mem.eql(u8, v, "1")) s.pair_experts = true else if (std.mem.eql(u8, v, "0")) s.pair_experts = false else {
                 problem.* = "TF_GLM_PAIR_EXPERTS: 0 or 1";
+                return error.BadSetting;
+            }
+        }
+        if (get("TF_GLM_PREFILL_OVERLAP")) |v| {
+            if (std.mem.eql(u8, v, "1")) s.prefill_overlap = true else if (std.mem.eql(u8, v, "0")) s.prefill_overlap = false else {
+                problem.* = "TF_GLM_PREFILL_OVERLAP: 0 or 1";
                 return error.BadSetting;
             }
         }
@@ -281,7 +288,7 @@ pub fn toolPieces(s: *Settings, comptime get: *const fn ([:0]const u8) ?[]const 
 
 /// What every rank must agree on, as bytes the communicator carries.
 pub const Fingerprint = extern struct {
-    layout: u32 = 29, // this struct's version (28, plus dflash2_one_sync)
+    layout: u32 = 30, // this struct's version (29, plus prefill_overlap)
     world: u32,
     rank: u32,
     kv8: u32 = 0,
@@ -296,6 +303,7 @@ pub const Fingerprint = extern struct {
     pieces: u32,
     pair: u32, // TF_GLM_PROMPT_PAIR: rank 0's paired steps need the second chunk's buffers on every rank
     pair_experts: u32 = 0, // TF_GLM_PAIR_EXPERTS: every rank sizes the joint plan and twin scratch alike
+    prefill_overlap: u32 = 0, // TF_GLM_PREFILL_OVERLAP: every rank posts the final tap exchange on the same stream
     layers: u32, // TF_GLM_LAYERS (0: all)
     mtp: u32, // 1: the MTP head loads and runs (drafts on); 2: and DFlash2 (--drafter), whose rounds gather
     mtp_chain: u32 = 0, // TF_GLM_MTP_CHAIN: every rank takes the same intermediate-ID path
@@ -343,6 +351,7 @@ pub const Fingerprint = extern struct {
         pieces,
         pair,
         pair_experts,
+        prefill_overlap,
         layers,
         mtp,
         mtp_chain,
@@ -396,6 +405,7 @@ pub const Fingerprint = extern struct {
             .pieces = s.pieces,
             .pair = @intFromBool(s.pair),
             .pair_experts = @intFromBool(s.pair_experts),
+            .prefill_overlap = @intFromBool(s.prefill_overlap),
             .layers = s.layers,
             .mtp = @intFromBool(mtp),
             .mtp_chain = @intFromBool(s.mtp_chain),
@@ -431,7 +441,7 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
     for (all, 0..) |f, r| {
         if (f.layout != all[0].layout) return .{ .field = .layout, .rank = r };
         if (f.rank != r) return .{ .field = .rank, .rank = r };
-        const fields = .{ "kv8", "pages", "kv_split", "prompt_fixed_k", "world", "tiled", "split", "kda_wide", "kda_pad", "kv_live_half", "pieces", "pair", "pair_experts", "layers", "mtp", "mtp_chain", "vision", "video_tokens", "max_images", "max_videos", "max_frames", "roce_multi", "roce_wide", "draft_split", "index_share", "dflash2_one_sync", "kv_host", "solo", "index_nan", "keep_seqs", "l2pf", "shared_expert", "gather_post", "bits", "capacity", "heat_high", "heat_low", "kv_host_gib", "config", "program", "checkpoint" };
+        const fields = .{ "kv8", "pages", "kv_split", "prompt_fixed_k", "world", "tiled", "split", "kda_wide", "kda_pad", "kv_live_half", "pieces", "pair", "pair_experts", "prefill_overlap", "layers", "mtp", "mtp_chain", "vision", "video_tokens", "max_images", "max_videos", "max_frames", "roce_multi", "roce_wide", "draft_split", "index_share", "dflash2_one_sync", "kv_host", "solo", "index_nan", "keep_seqs", "l2pf", "shared_expert", "gather_post", "bits", "capacity", "heat_high", "heat_low", "kv_host_gib", "config", "program", "checkpoint" };
         inline for (fields) |name| {
             if (!std.mem.eql(u8, std.mem.asBytes(&@field(f, name)), std.mem.asBytes(&@field(all[0], name))))
                 return .{ .field = @field(Fingerprint.Field, name), .rank = r };
