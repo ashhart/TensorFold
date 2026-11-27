@@ -16,6 +16,16 @@ fn bf(x: u16) f64 {
     return @as(f32, @bitCast(@as(u32, x) << 16));
 }
 
+/// The checkpoint's own config, parsed apart from the loaded model (a planted policy cannot move the reference's).
+fn pinned(gpu: Gpu, model: []const u8) !kolibri1.Config {
+    const path = try std.fmt.allocPrint(gpu.gpa, "{s}/config.json", .{model});
+    defer gpu.gpa.free(path);
+    const text = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, gpu.gpa, .limited(1 << 20));
+    defer gpu.gpa.free(text);
+    var why: kolibri1.config.Why = .{};
+    return kolibri1.config.parse(gpu.gpa, text, &why);
+}
+
 /// Layers 0-4 past the capacity: layer 4's picks equal core sparse_index.select's, swaps only at fp32 ties (counted).
 pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
     const ids = try lt.readIds(gpu, ids_file);
@@ -25,6 +35,7 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
     defer rig.deinit();
     const c = rig.m.c;
     const ix = rig.m.ix orelse return error.NoSelection;
+    const want_p = sparse.policy(try pinned(gpu, model)); // the rule from config.json, apart from the model's own
     const n = 6000;
     const logits = try rig.prompt(0, ids[0..n]);
     gpu.gpa.free(logits);
@@ -61,7 +72,7 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
         core.nvfp4_round.roundRow(q32[0 .. heads * dh]);
         for (0..heads * dh) |e| qf[e] = q32[e];
         const query: si.Query = .{ .q = qf, .heads = heads, .layer = 4 };
-        var sel = try si.select(a, ix.p, query, .{ .k = keys[0 .. (t + 1) * dh], .dim = dh }, t, null);
+        var sel = try si.select(a, want_p, query, .{ .k = keys[0 .. (t + 1) * dh], .dim = dh }, t, null);
         defer sel.deinit(a);
         var dev: std.ArrayList(u32) = .empty;
         defer dev.deinit(a);
@@ -100,8 +111,8 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
         }
         var worst: f64 = 0;
         for (only_dev.items, only_core.items) |x, y| {
-            const sx = si.score(ix.p, query, keys[x * dh ..][0..dh]);
-            const sy = si.score(ix.p, query, keys[y * dh ..][0..dh]);
+            const sx = si.score(want_p, query, keys[x * dh ..][0..dh]);
+            const sy = si.score(want_p, query, keys[y * dh ..][0..dh]);
             worst = @max(worst, @abs(sx - sy) / (@abs(sx) + @abs(sy) + 1e-30));
         }
         const tie = worst <= 1e-5; // fp32 sums of 12 x 128 terms round far below this; a wrong rule moves by far more
