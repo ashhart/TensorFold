@@ -13,6 +13,9 @@ pub const Plant = enum {
     window_short, // sliding layers attend 512 keys, not 513
     fp4_skip, // indexed layers' K and V stay bf16 (the reference rounds them)
     fp4_sliding, // sliding layers' K and V rounded to NVFP4 as well (the reference keeps them bf16)
+    local_short, // indexed lists keep 127 local keys, not 128
+    sink_short, // indexed lists keep 7 sinks, not 8
+    local_sink_swap, // indexed lists keep 8 local keys and 128 sinks: the same 2,184-key span
 };
 
 pub fn get() Plant {
@@ -61,6 +64,11 @@ pub fn after(d: *const cuda.Driver, s: cuda.Stream, m: *fwd.Model) !void {
         .fp4_sliding => {
             m.tap = .{ .ctx = &tap_ctx, .at = roundSliding };
         },
+        .local_short, .sink_short, .local_sink_swap => if (m.ix) |*x| switch (get()) {
+            .local_short => x.p.local -= 1,
+            .sink_short => x.p.sink -= 1,
+            else => std.mem.swap(usize, &x.p.local, &x.p.sink),
+        } else return error.PlantNeedsSelection,
         .none, .kv_owner => {},
     }
     try s.synchronize();
