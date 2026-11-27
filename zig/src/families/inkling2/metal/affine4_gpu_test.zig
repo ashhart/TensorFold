@@ -10,6 +10,8 @@ const serial_ref = @import("affine4_serial_ref.zig");
 const synthetic = @import("affine4_synthetic_test.zig");
 const st = @import("state.zig");
 const backend_ = @import("backend.zig");
+const dflash2 = @import("dflash2.zig");
+const dspark_weights = @import("dspark_weights.zig");
 
 const gpa = std.testing.allocator;
 const taps_ids = [_]u32{ 5, 23, 41, 48 };
@@ -396,6 +398,40 @@ fn verifySixModes(m: *model_.Model) !void {
             try serial_ref.expectStateBitEqual(solo_states[i], cap_wrap.saved.get(&streams[i]).?);
         }
     }
+
+    // 6. Concurrent Drafted (c=2): fresh and snapshot-resumed streams run in the same engine.
+    {
+        var cap_wrap: CaptureOnRelease = .{ .target = target, .inner = target.backend() };
+        defer cap_wrap.deinit();
+        var drafter: TreeDrafter = .{ .oracle = solo_tokens[0], .prompt_len = prompts[0].len };
+        defer drafter.deinit();
+        var wrapped = try lanes.drafted.Drafted.init(gpa, cap_wrap.backend(), drafter.drafter());
+        defer wrapped.deinit();
+        var tree_model = wrapped.facts(target.facts());
+        tree_model.window_costs = &costs;
+        var tree_cfg = try lanes.Config.init(gpa, tree_model, 16, 16);
+        defer tree_cfg.deinit(gpa);
+        tree_cfg.fill_lanes = 8;
+        var clk: lanes.fake.FixedClock = .{};
+        var eng = lanes.Engine.init(gpa, &tree_cfg, wrapped.backend(), clk.clock());
+        defer eng.deinit();
+
+        var fresh_d = try lanes.Stream.init(gpa, .{ .id = "conc-draft-fresh", .prompt = prompts[0], .max_new = max_new, .drafts = true });
+        defer fresh_d.deinit(gpa);
+        var resumed_d = try lanes.Stream.init(gpa, .{ .id = "conc-draft-resumed", .prompt = prompts[0], .max_new = max_new, .drafts = true, .reuse = .{ .saved = snap, .at = 8 } });
+        defer resumed_d.deinit(gpa);
+        try eng.addStream(&fresh_d);
+        try eng.addStream(&resumed_d);
+        while (eng.activeCount() > 0) try eng.step();
+        if (cap_wrap.failed) |err| return err;
+        try std.testing.expect(fresh_d.drafted > 0 and fresh_d.accepted > 0 and drafter.saw_non_prefix_rows);
+        try std.testing.expect(resumed_d.drafted > 0);
+        try std.testing.expectEqual(@as(u32, 8), resumed_d.cached);
+        try std.testing.expectEqualSlices(u32, solo_tokens[0], fresh_d.emitted());
+        try std.testing.expectEqualSlices(u32, solo_tokens[0], resumed_d.emitted());
+        try serial_ref.expectStateBitEqual(solo_states[0], cap_wrap.saved.get(&fresh_d).?);
+        try serial_ref.expectStateBitEqual(solo_states[0], cap_wrap.saved.get(&resumed_d).?);
+    }
 }
 
 test "quantized-pack Inkling 2 Mini matches cpu_affine4_serial_reference and is bit-equal across all 6 modes" {
@@ -415,4 +451,50 @@ test "real Inkling-2-Mini-4bit checkpoint pinned digests, serial reference, and 
     defer m.deinit();
     try verifySerialReference(m, &.{ 1000, 1037, 1074, 1111 }, 2, false);
     try verifySixModes(m);
+}
+
+test "Inkling 2 affine4 embed_norm guards out-of-bounds token IDs without GPU fault" {
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    dev.deinit();
+    const m = try synthetic.build(gpa);
+    defer m.deinit();
+    const embed_q = switch (m.weights.embed) {
+        .affine4 => |q| q,
+        .bf16 => return error.ExpectedAffine4Weight,
+    };
+    const ro = mtl.ResourceOptions.shared;
+    const ids_buf = try m.device.buffer(2 * @sizeOf(u32), ro);
+    defer ids_buf.deinit();
+    ids_buf.slice(u32, 2)[0] = 0;
+    ids_buf.slice(u32, 2)[1] = embed_q.rows + 17;
+    const out_elems = 2 * @as(usize, affine4.hidden);
+    const out_buf = try m.device.buffer(out_elems * @sizeOf(u16), ro);
+    defer out_buf.deinit();
+    @memset(out_buf.slice(u16, out_elems), 0xdead);
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const cb = m.queue.commandBuffer();
+    const e = cb.compute(.serial);
+    affine4.embedNorm(&m.affine4.?, e, .{ .buf = ids_buf, .off = 0 }, embed_q, .{ .buf = m.weights.embed_norm.buffer, .off = m.weights.embed_norm.offset }, .{ .buf = out_buf, .off = 0 }, 2);
+    e.end();
+    cb.commit();
+    cb.wait();
+    try std.testing.expect(cb.failure() == null);
+    const out = out_buf.slice(u16, out_elems);
+    var nonzero_row0 = false;
+    for (out[0..affine4.hidden]) |v| if (v != 0 and v != 0xdead) {
+        nonzero_row0 = true;
+        break;
+    };
+    try std.testing.expect(nonzero_row0);
+    for (out[affine4.hidden..]) |v| try std.testing.expectEqual(@as(u16, 0), v);
+}
+
+test "Inkling 2 affine4 target rejects DFlash2 and DSpark before opening drafter shards" {
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    dev.deinit();
+    const m = try synthetic.build(gpa);
+    defer m.deinit();
+    try std.testing.expectError(error.UnsupportedDFlash2TargetQuant, dflash2.Drafter.init(gpa, std.testing.io, m.device, m, "/nonexistent/drafter"));
+    try std.testing.expectError(error.UnsupportedDSparkTargetQuant, dspark_weights.load(gpa, m, "/nonexistent/drafter"));
 }
