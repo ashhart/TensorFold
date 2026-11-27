@@ -505,3 +505,7 @@ test {
     _ = @import("engine_capabilities.zig");
     _ = cache_room;
 }
+
+test {
+    _ = @import("rows_header_test.zig");
+}
