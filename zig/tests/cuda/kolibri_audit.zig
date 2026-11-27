@@ -70,7 +70,7 @@ pub fn counts(gpu: Gpu, rest: []const []const u8) !void {
     gpu.gpa.free(try rig.prompt(0, ids[0..n]));
     for (0..d) |j| gpu.gpa.free(try rig.decode(0, n + j, ids[n + j]));
     const c = rig.m.c;
-    const cap = n + d; // every row attends every key before it (no selection under the 2,048-token cap)
+    const cap = if (rig.m.ix) |x| x.cap else n + d; // rows from position `cap` on attend their selection
     var bad: usize = 0;
     std.debug.print("RESULT counts layer kind mlp kv_from | qkv_rows cols/row q_only qk cache rope fp4 | attn all/win/dwin/tree/sparse | router topk route experts_up/down combine\n", .{});
     for (0..c.layers) |i| {
@@ -165,6 +165,10 @@ const Taps = struct {
                 try t.write("att", layer, m.s.att, n * c.heads * c.head_dim * 2);
                 try t.write("o", layer, m.s.o, bf);
                 try t.write("res-mid", layer, m.s.res, res);
+                if (m.ix) |x| if (x.top[layer] != 0) {
+                    try t.write("top", layer, x.top[layer], n * x.p.topk * 4);
+                    try t.write("picked", layer, x.picked[layer], n * 4);
+                };
             },
             .out => {
                 if (detailed(layer)) try t.write("res-out", layer, m.s.res, res) else try t.writeRows(m, layer, n);
