@@ -102,6 +102,8 @@ pub const residual_site = "residual_stream_post_layer";
 /// The site the DeepSeek paired vector applies at: the fold before Engram, and the attention writer before mHC post.
 pub const paired_site = "hc_fold_pre_engram";
 
+pub const ffn_site = "ffn_out_pre_residual"; // the FFN/MoE write before the residual: Inkling 2 Mini's --glp site
+
 /// glp.spec_version of a residual vector.
 const residual_version: u32 = 1;
 
