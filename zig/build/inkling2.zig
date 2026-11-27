@@ -25,6 +25,10 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
 pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, all: *std.Build.Step) void {
     const fam = module(b, host, .debug, cuda, core, lanes);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = fam }));
+    const vision = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/vision.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    vision.addImport("cuda", cuda);
+    vision.addImport("core", core);
+    const vision_run = b.addRunArtifact(b.addTest(.{ .root_module = vision }));
     const step = b.step("test-inkling2-cuda-host", "Inkling 2's CUDA family host regressions (no GPU work)");
     step.dependOn(&run.step);
     const graphs = b.addRunArtifact(b.addTest(.{ .root_module = fam, .filters = &.{"Inkling decode graph"} }));
@@ -32,7 +36,9 @@ pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build
     graph_step.dependOn(&graphs.step);
     const shared = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "graph cache", "graph refresh", "CUDA graph" } }));
     graph_step.dependOn(&shared.step);
+    step.dependOn(&vision_run.step);
     all.dependOn(&run.step);
+    all.dependOn(&vision_run.step);
     // the projection groups' contract registrations: shapes, controls and launch hooks, type-checked without nvcc
     const group5 = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_group5.zig"), .target = host, .optimize = .debug, .link_libc = true });
     for ([_][]const u8{ "cuda", "core", "inkling2" }, [_]*std.Build.Module{ cuda, core, fam }) |n, m| group5.addImport(n, m);

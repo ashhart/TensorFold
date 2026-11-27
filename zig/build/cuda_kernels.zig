@@ -203,6 +203,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "inkling2_ops", .src = "inkling2/ops", .flags = glue }, // ours: Inkling 2's residual mix, convs, router
     .{ .name = "inkling2_rows", .src = "inkling2/rows", .flags = glue }, // ours: Inkling 2's router row dots on prompt rows
     .{ .name = "inkling2_dflash2", .src = "inkling2/dflash2", .flags = glue }, // Mini's external DFlash2 block, attention and selector
+    // Mini ModelOpt reference helpers
     // ours: Inkling 2's grouped experts, plus Mini's tensor-path epilogue and ascending combine
     .{ .name = "inkling2_experts", .src = "inkling2/experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
     // ours: Inkling 2's vision tower glue
