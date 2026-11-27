@@ -167,7 +167,7 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
         }
     };
     const none = f.of(&d, 8);
-    const kern: lm.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .ar_fn = none, .messages_fn = none, .gate_down_fn = none, .gate_up_fn = none, .gate_down_roles_fn = f.of(&d, 1), .gate_up_roles_fn = f.of(&d, 2), .project_qkv_fn = none, .qkv_rows_fns = @splat(none), .round_bf16_fn = none };
+    const kern: lm.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .ar_fn = none, .messages_fn = none, .gate_down_fn = none, .gate_up_fn = none, .gate_down_roles_fn = f.of(&d, 1), .gate_up_roles_fn = f.of(&d, 2), .project_qkv_fn = none, .qkv_prompt_fn = none, .qkv_rows_fns = @splat(none), .round_bf16_fn = none };
     const s: cuda.Stream = .{ .d = &d, .handle = null };
     const r: lm.GateRole = .{ .state_f32 = 1, .message_f32 = 2, .down_bf16 = 3, .forget_bf16 = 4, .gain_bf16 = 5, .zeta_bf16 = 6, .out_f32 = 7 };
     const four = [_]lm.GateRole{ r, r, r, r };
