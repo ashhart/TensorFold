@@ -93,3 +93,28 @@ test "kolibri1_1 sparse: index_layers naming a sliding layer is refused by name"
     try std.testing.expectError(error.BadConfig, config.parse(std.testing.allocator, bad, &why));
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "index_layers names layer 5") != null);
 }
+
+/// The query at 2,184 over 2,185 one-wide keys: position 2176 scores lowest, 2056 next, the rest higher by position.
+fn members(p: si.Policy, gpa: std.mem.Allocator) !si.Selection {
+    const n = 2185;
+    var keys: [n]f64 = undefined;
+    for (&keys, 0..) |*k, i| k.* = 10 + @as(f64, @floatFromInt(i)) / 4096;
+    keys[2176] = 1;
+    keys[2056] = 2;
+    const q = [_]f64{1};
+    return si.select(gpa, p, .{ .q = &q, .heads = 1 }, .{ .k = &keys, .dim = 1 }, n - 1, null);
+}
+
+test "kolibri1_1 selection at 2,185 keys: local 2176 kept though lowest, 2056 the one key left out; swapped local and sink differ" {
+    const a = std.testing.allocator;
+    var p = policy(try pinned());
+    p.scale = 1; // one query head over one-wide keys: the score is the key
+    var sel = try members(p, a);
+    defer sel.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2184), sel.keys.len);
+    try std.testing.expect(std.mem.indexOfScalar(u32, sel.keys, 2176) != null and std.mem.indexOfScalar(u32, sel.keys, 2056) == null);
+    std.mem.swap(usize, &p.local, &p.sink); // 8 local, 128 sinks over the same span: 2176 a candidate, the lowest
+    var swapped = try members(p, a);
+    defer swapped.deinit(a);
+    try std.testing.expect(std.mem.indexOfScalar(u32, swapped.keys, 2176) == null and std.mem.indexOfScalar(u32, swapped.keys, 2056) != null);
+}
