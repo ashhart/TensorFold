@@ -450,7 +450,7 @@ pub const WriteSpec = struct {
 pub fn write(a: std.mem.Allocator, spec: WriteSpec) Error![]u8 {
     if (spec.layers.len == 0) return error.BadGlpVector;
     switch (spec.spec_version) {
-        residual_version => if (!std.mem.eql(u8, spec.hook_point, residual_site)) return error.BadGlpVector,
+        residual_version => if (!std.mem.eql(u8, spec.hook_point, residual_site) and !std.mem.eql(u8, spec.hook_point, ffn_site)) return error.BadGlpVector,
         paired_version => if (!std.mem.eql(u8, spec.hook_point, paired_site) or strength(spec.alpha) == null) return error.BadGlpVector,
         else => return error.BadGlpVector,
     }
