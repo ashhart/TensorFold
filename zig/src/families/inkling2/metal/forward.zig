@@ -48,7 +48,7 @@ pub const finalPlan = @import("forward_final.zig").plan;
 
 const RArgs = extern struct { count: u32, boundary: u32 = 0 };
 const NormArgs = extern struct { rows: u32, width: u32, heads: u32 = 0, bits: u32 = 0, group: u32 = 0, eps: f32 };
-pub const DenseArgs = extern struct { rows: u32, n: u32, k: u32, ldy: u32 };
+pub const DenseArgs = dense_launch.DenseArgs;
 
 pub fn r(t: ck.Tensor) Ref {
     return .{ .buf = t.buffer, .off = t.offset };

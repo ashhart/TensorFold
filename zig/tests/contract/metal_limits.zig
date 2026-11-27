@@ -412,7 +412,7 @@ pub fn gate(a: std.mem.Allocator, io: std.Io, device: mtl.Device, offline: ?[]co
     std.debug.print("{s} limits: {d} selected registered Metal launches against M1-M5, {d} problems\n", .{ if (n == 0) "PASS" else "FAIL", list.items.len, n });
     for (list.items) |d| {
         const l = try launchOf(a, device, d);
-        n += try steerServed(a, device, l) + try onThisGpu(a, device, l, false);
+        n += try steer_limits.steerServed(a, device, l) + try onThisGpu(a, device, l, false);
     }
     for (registry.metal_controls) |d| {
         const red = try registry.checkMetal(a, &.{d}, true) + try onThisGpu(a, device, try launchOf(a, device, d), true);
