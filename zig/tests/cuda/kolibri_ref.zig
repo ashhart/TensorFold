@@ -1,4 +1,4 @@
-//! Kolibri-1's (and 1.1's) first layer and head in float64 from the checkpoint's tensors, rounded as the engine rounds.
+//! Kolibri-1's (and 1.1's) first layer, head and 1.1's indexed attention in float64, rounded as the engine rounds.
 const std = @import("std");
 const core = @import("core");
 const kolibri1 = @import("kolibri1");
@@ -198,5 +198,84 @@ fn moe(a: std.mem.Allocator, L: names.Layer, c: kolibri1.Config, x: []const f64)
         for (out, y) |*o, v| o.* += w * roundF32(v);
     }
     for (out) |*o| o.* = roundBf16(o.*);
+    return out;
+}
+
+fn bits(b: u16) f64 {
+    return @as(f32, @bitCast(@as(u32, b) << 16));
+}
+
+/// Normed bf16 rows per head (`w`: q_norm or k_norm), each value rounded to bf16 after the norm.
+fn headsNormed(src: []const f64, w: Tensor, eps: f64, dh: usize, out: []f64) void {
+    var i: usize = 0;
+    while (i < src.len) : (i += dh) {
+        rms(src[i..][0..dh], w, eps, out[i..][0..dh]);
+        for (out[i..][0..dh]) |*v| v.* = roundBf16(v.*);
+    }
+}
+
+/// Values rounded to NVFP4 in groups of 16, as Kolibri 1.1 keeps an indexed layer's K and V.
+fn nvfp4Rows(x: []f64) void {
+    var g: [core.nvfp4_round.group]f32 = undefined;
+    var i: usize = 0;
+    while (i < x.len) : (i += g.len) {
+        for (&g, x[i..][0..g.len]) |*f, v| f.* = @floatCast(v);
+        core.nvfp4_round.roundGroup(&g);
+        for (x[i..][0..g.len], g) |*v, f| v.* = f;
+    }
+}
+
+/// Kolibri 1.1's indexed attention at `rows` in f64: q from `x`, K and V (NVFP4) from `owner`'s input `xo`, all keys.
+pub fn indexedAttention(a: std.mem.Allocator, m: *const names.Map, c: kolibri1.Config, owner: usize, layer: usize, xo: []const u16, x: []const u16, n: usize, rows: []const usize) ![]f64 {
+    const d = c.hidden;
+    const h = c.heads;
+    const hk = c.kv_heads;
+    const dh = c.head_dim;
+    const O = m.layers[owner];
+    const L = m.layers[layer];
+    const kk = try a.alloc(f64, n * hk * dh);
+    const vv = try a.alloc(f64, n * hk * dh);
+    const row = try a.alloc(f64, d);
+    const raw = try a.alloc(f64, @max(h, hk) * dh);
+    for (0..n) |p| {
+        for (row, xo[p * d ..][0..d]) |*v, b| v.* = bits(b);
+        projRows(O.k.?, row, raw[0 .. hk * dh]);
+        for (raw[0 .. hk * dh]) |*v| v.* = roundBf16(v.*);
+        headsNormed(raw[0 .. hk * dh], O.k_norm.?, c.eps, dh, kk[p * hk * dh ..][0 .. hk * dh]);
+        projRows(O.v.?, row, vv[p * hk * dh ..][0 .. hk * dh]);
+        for (vv[p * hk * dh ..][0 .. hk * dh]) |*v| v.* = roundBf16(v.*);
+    }
+    nvfp4Rows(kk);
+    nvfp4Rows(vv);
+    const q = try a.alloc(f64, h * dh);
+    const out = try a.alloc(f64, rows.len * h * dh);
+    const sc = try a.alloc(f64, n);
+    const scale = 1.0 / @sqrt(@as(f64, @floatFromInt(dh)));
+    for (rows, 0..) |r, ri| {
+        for (row, x[r * d ..][0..d]) |*v, b| v.* = bits(b);
+        projRows(L.q, row, raw[0 .. h * dh]);
+        for (raw[0 .. h * dh]) |*v| v.* = roundBf16(v.*);
+        headsNormed(raw[0 .. h * dh], L.q_norm, c.eps, dh, q);
+        for (0..h) |hd| {
+            const g = hd / (h / hk);
+            var most: f64 = -std.math.inf(f64);
+            for (0..r + 1) |p| {
+                var dot: f64 = 0;
+                for (0..dh) |e| dot += q[hd * dh + e] * kk[(p * hk + g) * dh + e];
+                sc[p] = dot * scale;
+                most = @max(most, sc[p]);
+            }
+            var sum: f64 = 0;
+            for (sc[0 .. r + 1]) |*v| {
+                v.* = @exp(v.* - most);
+                sum += v.*;
+            }
+            for (0..dh) |e| {
+                var acc: f64 = 0;
+                for (0..r + 1) |p| acc += sc[p] * vv[(p * hk + g) * dh + e];
+                out[(ri * h + hd) * dh + e] = acc / sum;
+            }
+        }
+    }
     return out;
 }
