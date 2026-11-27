@@ -31,6 +31,8 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
     const ids = try lt.readIds(gpu, ids_file);
     defer gpu.gpa.free(ids);
     var rig: lt.Rig = undefined;
+    indexed.keep_picks = true; // every row's picks read back below
+    defer indexed.keep_picks = false;
     try rig.init(gpu, model, 5, 16384, 1, fwd.prompt_rows);
     defer rig.deinit();
     const c = rig.m.c;
@@ -236,6 +238,8 @@ pub fn picks(gpu: Gpu, rest: []const []const u8) !void {
     defer gpu.gpa.free(ids);
     const at = try std.fmt.parseInt(usize, rest[2], 10);
     const len = try std.fmt.parseInt(usize, rest[3], 10);
+    indexed.keep_picks = true; // every row's picks read back below
+    defer indexed.keep_picks = false;
     var rig: lt.Rig = undefined;
     try rig.init(gpu, rest[0], null, 16384, 1, fwd.prompt_rows);
     defer rig.deinit();

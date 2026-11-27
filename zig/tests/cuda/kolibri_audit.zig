@@ -207,6 +207,8 @@ pub fn taps(gpu: Gpu, rest: []const []const u8) !void {
     const n = try num(rest[2]);
     if (n > ids.len or n > fwd.prompt_rows) return error.ShortIds;
     var rig: lt.Rig = undefined;
+    kolibri1.indexed.keep_picks = true; // the taps keep every row's picks
+    defer kolibri1.indexed.keep_picks = false;
     try rig.init(gpu, rest[0], null, positions(n), 1, n);
     defer rig.deinit();
     var t: Taps = .{ .gpu = gpu, .rig = &rig, .out = rest[3], .inject = if (rest.len > 4) rest[4] else null, .inner = rig.m.tap };
