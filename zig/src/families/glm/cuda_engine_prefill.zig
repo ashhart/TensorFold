@@ -42,6 +42,9 @@ pub fn prefillChunk(e: *Engine, part: []const u32, start: usize, len: usize, fro
     e.cap_rows = 0;
     if ((from != null or start == 0) and try e.prefillStart(len, from) != start) return error.BadChunk;
     const rows = if (capped == 0) try prompt_cuts.stepRows(len, e.cur.cuts.items, start, part.len) else if (e.c.dsa) try prompt_cuts.cappedRows(len, e.cur.cuts.items, start, capped) else return error.BadChunk;
+    const ledger = @import("cuda_prefill_trace.zig").enter(e.prefill_trace, e.stream, e.slot, start, rows, len, from != null);
+    defer ledger.end();
+    errdefer ledger.fail();
     if (rows > fw.prefill_rows and e.pair != null) return prompt_pair.prefill(e, part, start, len, cancel, marks, split);
     if (part.len != @min(len - start, rows + 1)) return error.BadChunk;
     if (rows > fw.prefill_rows and !prompt_solo.allowed(e, start, rows)) return error.BadChunk;
