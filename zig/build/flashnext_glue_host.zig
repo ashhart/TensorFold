@@ -30,6 +30,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     b.step("test-flashnext-loop-graphs-host", "--loop-adapter at two passes: graph keys with the extra passes' Keep and scratch, the slots' pending-row logs, without a GPU").dependOn(&loop_graphs.step);
     all.dependOn(&loop_graphs.step);
     b.step("test-flashnext-mtp-prefill-host", "Lean MTP prefill cache bytes, poisoned outputs and eager pieces without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"Flash Next MTP lean prefill:"} })).step);
+    const routed = b.step("test-flashnext-routed-plan-host", "One-rank routed plans exclude the shared placeholder with identical launch descriptors");
+    routed.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"CUDA routed plan:"} })).step);
+    all.dependOn(routed);
     const moe = b.step("test-moetile-host", "Shared down slot fixtures, launch dispatch and contract records without a GPU");
     all.dependOn(moe);
     moe.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"shared down stride"} })).step);
