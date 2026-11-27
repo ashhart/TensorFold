@@ -12,6 +12,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     b.step("test-startup-watch-host", "Blocked startup phase warnings without a driver or communicator").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"startup watcher:"} })).step);
     const repetition = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM repetition:"} }));
     b.step("test-glm-repetition-host", "Full-prefix repetition history, target rows and TP refusal without devices").dependOn(&repetition.step);
+    const disk = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "GLM live-half disk:", "GLM disk image:", "GLM disk ranks:", "live half:" } }));
+    b.step("test-glm-live-half-disk-host", "GLM whole/live-half image shapes, headers, canonical payload and rank routing").dependOn(&disk.step);
+    b.step("test-glm-disk-header-host", "Family form preflight before foreground and read-ahead state payloads").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm.import_table.get("engine_api").?, .filters = &.{"rows header:"} })).step);
+    b.step("test-glm-legacy-disk-image-host", "Serialize a deterministic whole-form GLM image for byte comparison").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM legacy disk:"} })).step);
     const host = b.graph.host;
     @import("page_disk_host.zig").files(b, mods, step);
     const gather_post = b.step("test-glm-gather-post-host", "Actual RoCE post ABI, shape refusals and GLM rank agreement without a GPU");
