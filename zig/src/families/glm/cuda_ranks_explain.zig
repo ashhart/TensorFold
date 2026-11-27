@@ -20,6 +20,7 @@ pub fn explain(f: Fingerprint.Field) []const u8 {
         .pieces => "TF_GLM_OVERLAP_PIECES",
         .pair => "TF_GLM_PROMPT_PAIR",
         .pair_experts => "TF_GLM_PAIR_EXPERTS",
+        .prefill_overlap => "TF_GLM_PREFILL_OVERLAP",
         .layers => "TF_GLM_LAYERS",
         .mtp => "--no-drafts given to some ranks and not others",
         .mtp_chain => "TF_GLM_MTP_CHAIN",
