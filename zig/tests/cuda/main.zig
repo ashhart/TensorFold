@@ -470,6 +470,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "kolibri-audit-counts")) return @import("kolibri_audit.zig").counts(gpu, rest);
     if (std.mem.eql(u8, cmd, "kolibri-audit-taps")) return @import("kolibri_audit.zig").taps(gpu, rest);
     if (std.mem.eql(u8, cmd, "kolibri11-attn-ref")) return @import("kolibri11_attn_ref.zig").run(gpu, try arg(rest, 0), try arg(rest, 1), try arg(rest, 2));
+    if (std.mem.eql(u8, cmd, "kolibri11-tile-bench")) return @import("kolibri11_tile_bench.zig").run(gpu, try arg(rest, 0), try arg(rest, 1), try arg(rest, 2));
     if (std.mem.eql(u8, cmd, "inkling2-serving")) return @import("inkling2_serving_tests.zig").run(gpu, try arg(rest, 0), try arg(rest, 1));
     if (std.mem.eql(u8, cmd, "inkling2-dspark-serving")) return @import("inkling2_dspark_serving.zig").run(gpu, try arg(rest, 0), try arg(rest, 1));
     if (std.mem.eql(u8, cmd, "kolibri-pages")) return @import("kolibri_pages_tests.zig").pages(gpu, rest);
