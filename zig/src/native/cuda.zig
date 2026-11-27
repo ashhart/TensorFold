@@ -515,7 +515,6 @@ const familyInfo = @import("cuda_family_info.zig").familyInfo;
 
 test {
     _ = @import("cuda_qwen_host_test.zig");
-    _ = @import("cuda_alias.zig");
     _ = @import("cuda_family_info.zig");
     _ = @import("moss_image_host_test.zig");
     _ = @import("draft_sources_cuda_test.zig");
