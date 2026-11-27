@@ -7,6 +7,7 @@ pub const valid = [_]Case{
     .{ .name = "TF_TP_HOST_SYNC", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "0", .n = 0 },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_PREFILL_TRACE", .raw = "receipts/cold", .n = 0 },
     .{ .name = "TF_Q27_IDLE_RELEASE", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_IDLE_RELEASE", .raw = "40", .n = 40 },
     .{ .name = "TF_Q27_IDLE_RELEASE", .raw = "86400", .n = 86400 },
