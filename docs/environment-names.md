@@ -685,6 +685,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_EXPERT_FORM` | release, tool, test | other |
 | `TF_GLM_GATHER_POST` | release, tool, test | other |
 | `TF_GLM_GRAPHS` | release, tool, test | other |
+| `TF_GLM_HC_ROWS` | release, tool, test | other |
 | `TF_GLM_HEAD_BITS` | release, tool, test | other |
 | `TF_GLM_HOST_CACHE` | release, tool, test | other |
 | `TF_GLM_INDEX_CUDA` | release, tool, test | other |
