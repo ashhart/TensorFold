@@ -282,8 +282,12 @@ pub const Decoder = struct {
         const chunk = (self.config.clip_length + self.config.temporal_ratio - 1) / self.config.temporal_ratio;
         const lead = (self.config.temporal_ratio - (self.config.clip_length % self.config.temporal_ratio)) % self.config.temporal_ratio;
         const token_overlap = (chunk - (self.config.token_drop % chunk)) % chunk;
-        const clips = (depth + self.config.token_drop) / chunk - @intFromBool(self.config.token_drop > 0);
-        const out_frames = clips * (chunk * pt - lead) + (token_overlap * pt - lead);
+        // the encoder dropped token_drop latent frames; the decoder climbs back to ceil(tokens/chunk) clips
+        const tokens = depth + self.config.token_drop;
+        const clips = (tokens + chunk - 1) / chunk - @intFromBool(self.config.token_drop > 0);
+        const canvas_frames = clips * (chunk * pt - lead) + (token_overlap * pt - lead);
+        // the tail the padding added comes off: the picture holds exactly depth * pt frames
+        const out_frames = @min(canvas_frames, depth * pt);
         const out_h = height * p_ratio;
         const out_w = width * p_ratio;
 
@@ -298,8 +302,21 @@ pub const Decoder = struct {
         var last_gbase: usize = 0;
         var last_clip_frames: usize = 0;
         const frame_overlap_px: usize = if (token_overlap * pt > lead) token_overlap * pt - lead else 0;
-        while (clip_start < depth) : (clip_start += chunk) {
-            const clip_depth = @min(chunk + token_overlap, depth - clip_start);
+        // the reference pads the latent stream with copies of the last frame up to whole clips
+        const tokens: usize = depth + self.config.token_drop;
+        const pad_n: usize = (tokens + chunk - 1) / chunk * chunk - depth;
+        const padded = try gpa.alloc(f32, (depth + pad_n) * height * width * self.config.latent_channels);
+        defer gpa.free(padded);
+        const frame_lat = height * width * self.config.latent_channels;
+        @memcpy(padded[0 .. depth * frame_lat], latents[0 .. depth * frame_lat]);
+        for (0..pad_n) |k| {
+            const last_base = (depth - 1) * frame_lat;
+            const dst = (depth + k) * frame_lat;
+            @memcpy(padded[dst .. dst + frame_lat], latents[last_base .. last_base + frame_lat]);
+        }
+        const stream: []const f32 = padded;
+        while (clip_start < depth + pad_n) : (clip_start += chunk) {
+            const clip_depth = @min(chunk + token_overlap, depth + pad_n - clip_start);
             const clip_px_frames = clip_depth * pt; // raw decoded pixel frames per tile
             const grid = try tileStarts(gpa, height * p_ratio, self.config.tile, self.config.tile_overlap, p_ratio);
             defer gpa.free(grid.starts);
@@ -311,7 +328,7 @@ pub const Decoder = struct {
             const nx = gridx.starts.len;
             const tile_h_lat = @min(self.config.tile, height * p_ratio) / p_ratio;
             const tile_w_lat = @min(self.config.tile, width * p_ratio) / p_ratio;
-            const raw = try gpa.alloc([]u8, ny * nx);
+            const raw = try gpa.alloc([]f32, ny * nx);
             defer {
                 for (raw) |r| gpa.free(r);
                 gpa.free(raw);
@@ -328,23 +345,23 @@ pub const Decoder = struct {
                         for (0..tile_h) |h| {
                             for (0..tile_w) |w| {
                                 for (0..24) |c| {
-                                    const src = ((c * depth) + (clip_start + t)) * height * width + (yp / p_ratio + h) * width + (xp / p_ratio + w);
-                                    tile_lat[v * 24 + c] = latents[src];
+                                    const src = ((c * (depth + pad_n)) + (clip_start + t)) * height * width + (yp / p_ratio + h) * width + (xp / p_ratio + w);
+                                    tile_lat[v * 24 + c] = stream[src];
                                 }
                                 v += 1;
                             }
                         }
                     }
-                    const piece_len_bytes = clip_px_frames * tile_h * p_ratio * tile_w * p_ratio * 3;
-                    const piece = try gpa.alloc(u8, piece_len_bytes);
+                    const piece_len = clip_px_frames * tile_h * p_ratio * tile_w * p_ratio * 3;
+                    const piece = try gpa.alloc(f32, piece_len);
                     defer gpa.free(piece);
-                    try self.decodePiece(gpa, tile_lat, clip_depth, tile_h, tile_w, piece);
-                    const rawu = try gpa.alloc(u8, piece_len_bytes);
+                    try tiling.decodePiece(self, gpa, tile_lat, clip_depth, tile_h, tile_w, piece);
+                    const rawu = try gpa.alloc(f32, piece_len);
                     @memcpy(rawu, piece);
                     raw[i * nx + j] = rawu;
                 }
             }
-            const clip_pix = try gpa.alloc(u8, clip_px_frames * out_h * out_w * 3);
+            const clip_pix = try gpa.alloc(f32, clip_px_frames * out_h * out_w * 3);
             defer gpa.free(clip_pix);
             @memset(clip_pix, 0);
             for (grid.starts, 0..) |yp, i| {
@@ -356,14 +373,14 @@ pub const Decoder = struct {
                     const npx = clip_px_frames * th_px * tw_px * 3;
                     const piece = try gpa.alloc(f32, npx);
                     defer gpa.free(piece);
-                    for (raw[i * nx + j], 0..) |b2, k2| piece[k2] = @floatFromInt(b2);
+                    @memcpy(piece, raw[i * nx + j]);
                     if (i > 0) {
                         const up_raw = raw[(i - 1) * nx + j];
                         const up_th = @min(tile_h_lat, height - grid.starts[i - 1] / p_ratio) * p_ratio;
                         const up_tw = @min(tile_w_lat, width - gridx.starts[j] / p_ratio) * p_ratio;
                         const up = try gpa.alloc(f32, up_raw.len);
                         defer gpa.free(up);
-                        for (up_raw, 0..) |b2, k2| up[k2] = @floatFromInt(b2);
+                        @memcpy(up, up_raw);
                         const extent = @min(grid.overlaps[i - 1], @min(up_th, th_px));
                         blendTail(up, clip_px_frames, up_th, up_tw, piece, th_px, tw_px, extent, 0);
                     }
@@ -373,7 +390,7 @@ pub const Decoder = struct {
                         const left_tw = @min(tile_w_lat, width - gridx.starts[j - 1] / p_ratio) * p_ratio;
                         const left = try gpa.alloc(f32, left_raw.len);
                         defer gpa.free(left);
-                        for (left_raw, 0..) |b2, k2| left[k2] = @floatFromInt(b2);
+                        @memcpy(left, left_raw);
                         const extent = @min(gridx.overlaps[j - 1], @min(left_tw, tw_px));
                         blendTail(left, clip_px_frames, left_th, left_tw, piece, th_px, tw_px, extent, 1);
                     }
@@ -388,9 +405,9 @@ pub const Decoder = struct {
                                 const gx = xp + pw;
                                 const ci2 = (f * out_h + gy) * out_w + gx;
                                 const src = (f * th_px + ph) * tw_px * 3 + pw * 3;
-                                clip_pix[ci2 * 3 + 0] = @intFromFloat(@round(piece[src + 0]));
-                                clip_pix[ci2 * 3 + 1] = @intFromFloat(@round(piece[src + 1]));
-                                clip_pix[ci2 * 3 + 2] = @intFromFloat(@round(piece[src + 2]));
+                                clip_pix[ci2 * 3 + 0] = piece[src + 0];
+                                clip_pix[ci2 * 3 + 1] = piece[src + 1];
+                                clip_pix[ci2 * 3 + 2] = piece[src + 2];
                             }
                         }
                     }
@@ -413,12 +430,12 @@ pub const Decoder = struct {
                     const ovf = ov_frames - extent + f;
                     const ramp = @as(f32, @floatFromInt(f)) / @as(f32, @floatFromInt(extent));
                     for (0..frame_n) |k| {
-                        const b = @as(f32, @floatFromInt(clip_pix[(lead + f) * frame_n + k]));
+                        const b = clip_pix[(lead + f) * frame_n + k];
                         canvas[gf * frame_n + k] = ov[ovf * frame_n + k] * (1.0 - ramp) + b * ramp;
                     }
                 } else {
                     for (0..frame_n) |k| {
-                        canvas[gf * frame_n + k] = @as(f32, @floatFromInt(clip_pix[(lead + f) * frame_n + k]));
+                        canvas[gf * frame_n + k] = clip_pix[(lead + f) * frame_n + k];
                     }
                 }
             }
@@ -428,7 +445,7 @@ pub const Decoder = struct {
             overlap_clip = try gpa.alloc(f32, p1_frames_n * frame_n);
             for (0..p1_frames_n) |f| {
                 for (0..frame_n) |k| {
-                    overlap_clip.?[f * frame_n + k] = @as(f32, @floatFromInt(clip_pix[(p1_start + f) * frame_n + k]));
+                    overlap_clip.?[f * frame_n + k] = clip_pix[(p1_start + f) * frame_n + k];
                 }
             }
             last_gbase = clip_index * part0_frames_n + part0_frames_n;
@@ -452,17 +469,12 @@ pub const Decoder = struct {
                     const ci = (f * out_h + h) * out_w + w;
                     for (0..3) |c| {
                         const value = canvas[ci * 3 + c];
-                        pixels[ci * 3 + c] = @intFromFloat(std.math.clamp(value, 0.0, 255.0));
+                        pixels[ci * 3 + c] = @intFromFloat(@round(std.math.clamp(value, 0.0, 255.0)));
                     }
                 }
             }
         }
         return pixels;
-    }
-
-    /// One piece (clip x tile) through the full ViT pass on Metal.
-    pub fn decodePiece(self: *Decoder, gpa: std.mem.Allocator, latents: []const f32, depth: usize, height: usize, width: usize, out_rgb_bytes: []u8) !void {
-        return tiling.decodePiece(self, gpa, latents, depth, height, width, out_rgb_bytes);
     }
 };
 

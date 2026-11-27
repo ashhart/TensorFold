@@ -146,7 +146,7 @@ test "conv3d identity smoke" {
     var wgt = [_]f32{1.0};
     var bias = [_]f32{0.0};
     var input = [_]f32{ 1, 2, 3, 4, 5, 6, 7, 8 };
-    const out = try conv3d(gpa, &input, &wgt, &bias, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, false, 0);
+    const out = try conv3d(gpa, &input, &wgt, &bias, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, false, 0, 0, 0);
     defer gpa.free(out);
     try std.testing.expectEqualSlices(f32, &input, out);
 }
@@ -300,7 +300,7 @@ pub fn downsample(
     h: usize,
     wd: usize,
 ) ![]f32 {
-    return conv3d(gpa, x, weight, bias, c, c, t, h, wd, 3, 3, 3, 1, 2, 2, true, 0, 1, 1);
+    return conv3d(gpa, x, weight, bias, c, c, t, h, wd, 3, 3, 3, 1, 2, 2, true, 1, 1, 1);
 }
 
 pub const Encoder = struct {
