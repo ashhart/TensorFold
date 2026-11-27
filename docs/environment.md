@@ -176,6 +176,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_GLM_INDEX_SHARE` | Exactly `0` or `1`; default off (a GLM shared verify window's streams over one kept prefix score its index pools once a run); set on every rank; refused beside `TF_GLM_GRAPHS=1` |
 | `TF_GLM_DSCORES` | Exactly `0` or `1`; default on (a GLM decode window's DSA index scores run on glm_index_scores; 0 keeps tf_glm_scores) |
 | `TF_GLM_MOE_DIRECT` | Exactly `0` or `1`; default off. On, a GLM decode window's EXL3 experts read the top-k kernel's flat picks and leave their slot rows in place, summed with the shared expert's row by one kernel: no row copies and no slot write, the same bytes (#3570) |
+| `TF_GLM_NVFP4_PROMPT_R3` | Exactly `0` or `1`; default off. On CUDA, GLM routed NVFP4 prompt gate-up/down keeps each MMA and BF16 accumulation but uses two 32-input stages and a three-CTA register bound; dense, paired, decode and other prompt entries are unchanged |
 | `TF_GLM_DFLASH2_LOG` | Whole unsigned 64-bit count of DFlash2 rounds whose drafts are logged; default 0 |
 | `TF_GLM_DFLASH_MAX_CTX` | Whole prompt length past which a Metal stream drafts with the MTP head instead of DFlash2; `0` drafts with DFlash2 at every length; default 32768 |
 | `TF_GLM_DRAFT_CONFIDENCE` | Finite number 0 through 1 where a DFlash2 chain's chance product stops it; default 0.7 on CUDA, 0.5 on Metal |

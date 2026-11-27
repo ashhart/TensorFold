@@ -694,6 +694,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_GLM_MM` | release, tool, test | other |
 | `TF_GLM_MOE_DIRECT` | release, tool, test | other |
+| `TF_GLM_NVFP4_PROMPT_R3` | release, tool, test | other |
 | `TF_GLM_OVERLAP_PIECES` | release, tool, test | other |
 | `TF_GLM_PAIR_EXPERTS` | release, tool, test | other |
 | `TF_GLM_PDL` | release, tool, test | other |
