@@ -159,6 +159,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_IMPRINT_MIN_NEW_TOKENS", .scope = .common, .kind = .u32, .first_digit = true, .forms = "a whole minimum new token delta from 0 to 4294967295 between incremental imprint writes (0 disables)" },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .scope = .common, .kind = .u32, .first_digit = true, .forms = "a whole minimum request turn count from 0 to 4294967295 between incremental imprint writes (0 disables)" },
     .{ .name = "TF_PROMPT_INTERMEDIATE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
+    .{ .name = "TF_Q35_DFLASH_CONTEXT_HOLD", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; short-context N15 proposal duration experiment)" },
     .{ .name = "TF_Q35_DFLASH_ABSORB_BATCH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_Q35_DFLASH_TRACE", .scope = .cuda, .kind = .path, .forms = "a JSONL output path without control characters (unset or blank: no DFlash proposal trace)" },
     .{ .name = "TENSORFOLD_LFM2_KV_PAGES", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (unset leases pool pages)" },
