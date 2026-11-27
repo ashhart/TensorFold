@@ -215,6 +215,7 @@ reports the setting's own value, does not count as logging.
 | `TENSORFOLD_GEMMA4_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_HIP` | tool, test | loads |
 | `TENSORFOLD_HIP_MEMORY_LIMIT_GB` | tool, test | other |
+| `TENSORFOLD_KOLIBRI_COUNTERS` | release, tool, test | other |
 | `TENSORFOLD_KOLIBRI_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_KOLIBRI_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_LAUNCH_URL` | release, tool, test | other |
