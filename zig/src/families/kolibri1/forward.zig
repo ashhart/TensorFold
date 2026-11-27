@@ -502,7 +502,9 @@ pub const Model = struct {
                     win.ring = m.context;
                     win.pg = m.pagesFor(ch.slot);
                 }
-                try o.promptRows(m.s.q, m.k[i] + ch.slot * per, m.v[i] + ch.slot * per, m.s.att, ch.p0, n, win);
+                // an indexed layer's rows past the capacity attend lists below: only the rows under it attend every key
+                const every = if (sel) @min(n, m.ix.?.cap -| ch.p0) else n;
+                try o.promptRows(m.s.q, m.k[i] + ch.slot * per, m.v[i] + ch.slot * per, m.s.att, ch.p0, every, win);
             } else if (!c.full[i]) {
                 try o.sliding(m.s.q, m.k[i], m.v[i], m.s.att, m.s.pos, m.s.slot, n, m.window(), m.s.win);
             } else {
