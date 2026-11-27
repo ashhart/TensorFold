@@ -189,6 +189,23 @@ fn modelOf(a: std.mem.Allocator, dir: []const u8) error{OutOfMemory}!Model {
     m.hidden = positive(text.object.get("hidden_size"));
     m.layers = positive(text.object.get("num_hidden_layers") orelse doc.object.get("num_hidden_layers"));
     m.copies = positive(text.object.get("hc_mult") orelse doc.object.get("hc_mult"));
+    if (text.object.get("loop_config")) |loop| if (loop == .object) {
+        const passes = positive(loop.object.get("num_passes"));
+        const start = positive(loop.object.get("core_start"));
+        const end = positive(loop.object.get("core_end"));
+        if (m.layers != null and passes != null and start != null and end != null and end.? > start.?) {
+            // a config that counts past the visit ids a vector may name is refused, never wrapped
+            const core = std.math.mul(usize, passes.? - 1, end.? - start.?) catch {
+                m.overflow = true;
+                return m;
+            };
+            m.visits = std.math.add(usize, m.layers.?, core) catch {
+                m.overflow = true;
+                return m;
+            };
+        }
+        if (loop.object.get("is_varloop")) |vl| m.varloop = vl != .bool or vl.bool;
+    };
     return m;
 }
 
