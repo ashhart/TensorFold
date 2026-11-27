@@ -451,7 +451,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     for (options.images) |im| copyBf16(m, e, at(im.buf, im.off), at(s.p, im.row * state.hidden * 2), im.rows * state.hidden);
     for (visits, 0..) |*v, vi| {
         const prev_fused = vi > 0 and canPreFuse(v);
-        const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v) and steerDir(m, &visits[vi - 1]) == null;
+        const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v);
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
         try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .attention, vi);
         try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, trace, &scope, vi);

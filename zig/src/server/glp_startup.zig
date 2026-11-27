@@ -170,6 +170,8 @@ const Model = struct {
     visits: ?usize = null,
     /// Whether loop_config varies its passes (is_varloop).
     varloop: bool = false,
+    /// Whether loop_config's passes multiply past the visits a vector's ids can name.
+    overflow: bool = false,
     /// The repo id the checkpoint came from ("Org/Name"), empty when it is not a cache snapshot.
     repo: []const u8 = "",
     /// The snapshot revision the checkpoint came from, empty when it is not a cache snapshot.
@@ -192,7 +194,17 @@ fn modelOf(a: std.mem.Allocator, dir: []const u8) Model {
         const passes = positive(loop.object.get("num_passes"));
         const start = positive(loop.object.get("core_start"));
         const end = positive(loop.object.get("core_end"));
-        if (m.layers != null and passes != null and start != null and end != null and end.? > start.?) m.visits = m.layers.? + (passes.? - 1) * (end.? - start.?);
+        if (m.layers != null and passes != null and start != null and end != null and end.? > start.?) {
+            // a config that counts past the visit ids a vector may name is refused, never wrapped
+            const core = std.math.mul(usize, passes.? - 1, end.? - start.?) catch {
+                m.overflow = true;
+                return m;
+            };
+            m.visits = std.math.add(usize, m.layers.?, core) catch {
+                m.overflow = true;
+                return m;
+            };
+        }
         if (loop.object.get("is_varloop")) |vl| m.varloop = vl != .bool or vl.bool;
     };
     return m;
@@ -257,6 +269,11 @@ pub fn report(a: std.mem.Allocator, v: Vec) void {
         fmt(a, "{s} ({s})", .{ sha[0..12], if (vector.claims_digest) "verified" else "the file claims none" }),
     });
     if (vector.transferred) log.line("warning: this vector was derived at {f}, not at {f}: it is applied at the residual stream", .{ std.zig.fmtString(vector.derived_at), std.zig.fmtString(vector.hook_point) });
+}
+
+/// The site the lane applies the vector at, as the operator reads it: the file's hook, or the residual stream's name.
+fn appliedSite(hook: []const u8) []const u8 {
+    return if (std.mem.eql(u8, hook, "residual_stream")) "the residual stream" else hook;
 }
 
 /// The checkpoint the vector was derived from, with its revision when it names one; the file's own words, escaped.
