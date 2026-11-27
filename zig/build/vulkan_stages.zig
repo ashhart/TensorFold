@@ -125,13 +125,16 @@ pub fn probeSteps(ctx: *Context) void {
     }) });
     b.step("vulkan-gpu-build", "Compile the Vulkan device tests without running GPU work").dependOn(&gpu.step);
     b.step("vulkan-gpu-test", "Real Vulkan device selection and staged device-local buffer round trips").dependOn(&b.addRunArtifact(gpu).step);
-    // vulkan1.2 emits SPIR-V 1.5: 1.6's LocalSizeId needs maintenance4, which Device does not enable
-    const spirv = b.addSystemCommand(&.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-o" });
+    // vulkan1.2 emits SPIR-V 1.5: 1.6's LocalSizeId needs maintenance4, which Device does not enable.
+    // -DACT_F32 selects f32 x/out for the probe; scales/biases stay bf16 u16 as ops_q4.zig binds them.
+    const spirv = b.addSystemCommand(&.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-DACT_F32", "-o" });
     const qmm = spirv.addOutputFileArg("qmm.spv");
     spirv.addFileArg(b.path("zig/kernels/vulkan/qmm.comp"));
     const files = b.addWriteFiles();
     _ = files.addCopyFile(qmm, "qmm.spv");
-    const shaders = b.createModule(.{ .root_source_file = files.add("shaders.zig", "pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\n") });
+    // binding_bytes is the compiled shader's declared element width per binding, so probe.zig can
+    // refuse to run a fixture whose uploaded buffers disagree with the build (affine_fixture.zig).
+    const shaders = b.createModule(.{ .root_source_file = files.add("shaders.zig", "pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\npub const binding_bytes = [_]u32{ 4, 4, 2, 2, 4 };\n") });
     const probe = b.addExecutable(.{ .name = "tf-vulkan-probe", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/vulkan/probe.zig"),
         .target = ctx.target,

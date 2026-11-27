@@ -60,7 +60,7 @@ pub const AddCase = struct { name: []const u8, elems: usize, at: Offsets = .{}, 
 pub const add_cases = [_]AddCase{
     .{ .name = "random 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 } },
     .{ .name = "cancel 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .cancel },
-    .{ .name = "classes 20", .elems = 20, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
+    .{ .name = "classes 26", .elems = 26, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
 };
 
 /// Planted classes-case inputs; every pair is exercised (elems == len).
@@ -85,6 +85,15 @@ pub const class_pairs = [_][2]u16{
     .{ 0x4f00, 0xb080 }, // 2^31 - 2^-29, huge spread: f32 rounds to 2^31
     .{ 0x42f6, 0xc2f6 }, // ±123 -> +0
     .{ 0x3f00, 0xc000 }, // 0.5 + -2 -> -1.5 exact
+    // The integer-path bound is exponent 7: above it the 32-bit accumulation
+    // overflows and the sum takes the fp path; at and below it cancellation
+    // can reach the F32 subnormals the integer path exists for.
+    .{ 0x0380, 0x0380 }, // exp 7 doubled, integer path -> 0x0400
+    .{ 0x0400, 0x0400 }, // exp 8 doubled, fp path -> 0x0480
+    .{ 0x0480, 0x0480 }, // exp 9 doubled, shift would hit bit 31 -> 0x0500
+    .{ 0x0500, 0x0500 }, // exp 10 doubled, wrapped to +0 pre-fix -> 0x0580
+    .{ 0x0500, 0x8500 }, // exp 10 cancellation -> +0
+    .{ 0x0600, 0x0200 }, // exp 12 + exp 4: half-ulp tie rounds to even -> 0x0600
 };
 
 pub const Add = struct {
