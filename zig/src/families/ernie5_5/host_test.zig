@@ -1,4 +1,4 @@
-//! Host-only ERNIE 5.5 tests: config, names, prompts, tokenizer, MultiMax, keys/lists and mHC. No GPU.
+//! Host-only ERNIE 5.5 tests: config, names, prompts, tokenizer, MultiMax, keys/lists, mHC and HCA. No GPU.
 test {
     _ = @import("config.zig");
     _ = @import("config_test.zig");
@@ -12,4 +12,5 @@ test {
     _ = @import("window_test.zig");
     _ = @import("key_test.zig");
     _ = @import("mhc_test.zig");
+    _ = @import("hca_test.zig");
 }
