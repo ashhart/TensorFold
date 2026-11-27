@@ -170,6 +170,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const stall_state = b.step("test-lane-stall-state-host", "Stall health, admission, counters and exit decisions without listening sockets");
     stall_state.dependOn(&stall_core.step);
     stall_state.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"lane sentinel"} })).step);
+    b.step("test-open-health-host", "Open health identity and spawned-child nonce serialization without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"the open health"} })).step);
     const server_bin = b.addTest(.{ .root_module = server_tests });
     var server_runs: [8]*std.Build.Step.Run = undefined;
     inline for (0..server_runs.len) |shard_i| {
