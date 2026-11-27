@@ -137,11 +137,15 @@ pub fn main(init: std.process.Init) !void {
         rv_audio = made.audio;
         audio = audio_start;
         const held = model.held_audio * model.audio_in;
+        const held_video = try gpa.dupe(f32, video);
+        defer gpa.free(held_video);
         for (0..revoice) |rv| {
             const took = try model.forward(video, audio, rv, vv, av);
             advance(audio[held..], av[held..], rv_audio[2 * rv], rv_audio[2 * rv + 1]);
             std.debug.print("re-voice {d}/{d}: {d:.3} s wall, {d:.3} s on the GPU{c}n", .{ rv + 1, revoice, took.wall, took.gpu, 10 });
         }
+        for (video, held_video) |got, want| if (got != want) return error.H3ReVoiceMovedVideo;
+        std.debug.print("re-voice held the picture: {d} video values unchanged\n", .{video.len});
     }
     try write(gpa, args[4], ".video.f32", video);
     try write(gpa, args[4], ".audio.f32", audio);

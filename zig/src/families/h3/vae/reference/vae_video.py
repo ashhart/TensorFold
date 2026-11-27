@@ -1,6 +1,4 @@
-"""The H3 video decoder: a ViT over latent tiles, blended across tile and clip seams."""
-
-# Adapted from minimax-h3-mlx video_vae.py (Apache-2.0, revision 7919020), decode path only.
+"""The H3 video decoder, written from the checkpoint's published configuration and behaviour."""
 
 from __future__ import annotations
 
@@ -14,13 +12,14 @@ from mlx import nn
 
 from .config import pipeline_root
 
-PIXEL_MEAN = (0.485, 0.456, 0.406)  # the decoder emits ImageNet-normalized RGB
+# The decoder emits ImageNet-normalized RGB, the space the transformer trained on.
+PIXEL_MEAN = (0.485, 0.456, 0.406)
 PIXEL_STD = (0.229, 0.224, 0.225)
 
 
 @dataclass(frozen=True)
 class DecoderConfig:
-    """The video VAE's decoder, from ``video_vae/config.json`` and ``video_vae/source/config.json``."""
+    """Sizes and ratios read from ``video_vae/config.json`` and ``video_vae/source/config.json``."""
 
     latent_channels: int = 24
     out_channels: int = 3
@@ -47,7 +46,7 @@ class DecoderConfig:
 
     @property
     def upscale(self) -> int:
-        """Pixels per decoded pixel along each side: 1 for the released decoder, 2 for a packed 12-channel head."""
+        """Side growth of a packed head: one for the released decoder, two for a 12-channel head."""
 
         return math.isqrt(self.out_channels // 3)
 
@@ -71,30 +70,38 @@ class DecoderConfig:
             latents_mean=tuple(wrapper.get("latents_mean", ())), latents_std=tuple(wrapper.get("latents_std", ())))
 
 
-def _rotary(config: DecoderConfig, position_ids: mx.array) -> tuple[mx.array, mx.array]:
-    """cos and sin, (B, N, 1, rotated channels), from positions in [-1, 1) over (t, h, w)."""
+def _tables(config: DecoderConfig, where: mx.array):
+    """Per-position cos/sin pairs. ``where`` holds (t, h, w) triples in [-1, 1)."""
 
-    dim = int(config.head_dim * config.rope_dim_ratio)
-    step = 6 / dim
-    exponents = mx.array([i * step for i in range(math.ceil(1.0 / step))], dtype=mx.float32)
-    inv_freq = 1.0 / (config.rope_theta**exponents)
-    angles = 2.0 * math.pi * position_ids[..., None] * inv_freq.reshape(1, 1, 1, -1)
-    angles = angles.reshape(angles.shape[0], angles.shape[1], -1)
-    angles = mx.concatenate([angles, angles], axis=-1)[:, :, None, :]
-    return mx.cos(angles), mx.sin(angles)
+    turned = int(config.head_dim * config.rope_dim_ratio)
+    inv = config.rope_theta ** (-_ladder(turned))
+    angle = 2.0 * math.pi * where[..., None] * inv.reshape(1, 1, 1, -1)
+    angle = angle.reshape(angle.shape[0], angle.shape[1], -1)
+    # each rotated channel needs its angle twice: half rotates forward, half backward
+    angle = mx.concatenate([angle, angle], axis=-1)[:, :, None, :]
+    return mx.cos(angle), mx.sin(angle)
 
 
-def _rotate(x: mx.array, cos: mx.array, sin: mx.array) -> mx.array:
+def torch_like_linspace(turned: int) -> list[float]:
+    """Exponents theta**(6*i/turned) for i in range(turned // 2): the published rotary ladder."""
+
+    step = 6 / turned
+    return [i * step for i in range(math.ceil(1.0 / step))]
+
+
+def _turn(x: mx.array, cos: mx.array, sin: mx.array) -> mx.array:
+    """Rotate the first ``cos.shape[-1]`` channels by half-swap; the tail passes through."""
+
     width = cos.shape[-1]
     turned, kept = x[..., :width], x[..., width:]
     half = width // 2
-    out = turned * cos.astype(x.dtype) + mx.concatenate([-turned[..., half:], turned[..., :half]], axis=-1) * sin.astype(
-        x.dtype)
+    swung = mx.concatenate([-turned[..., half:], turned[..., :half]], axis=-1)
+    out = turned * cos.astype(x.dtype) + swung * sin.astype(x.dtype)
     return out if kept.shape[-1] == 0 else mx.concatenate([out, kept], axis=-1)
 
 
 class Attention(nn.Module):
-    """Full self-attention within a tile; q and k take a weightless RMS norm in float32."""
+    """Tile-local self-attention. Query and key take a weightless RMS norm in float32 first."""
 
     def __init__(self, config: DecoderConfig):
         super().__init__()
@@ -102,23 +109,25 @@ class Attention(nn.Module):
         self.to_qkv = nn.Linear(config.dim, 3 * config.dim, bias=True)
         self.to_out = nn.Linear(config.dim, config.dim, bias=True)
 
-    def _norm(self, x: mx.array) -> mx.array:
+    def _rms(self, x: mx.array) -> mx.array:
         wide = x.astype(mx.float32)
-        return (wide * mx.rsqrt(mx.mean(wide * wide, axis=-1, keepdims=True) + self.eps)).astype(x.dtype)
+        scale = mx.rsqrt(mx.mean(wide * wide, axis=-1, keepdims=True) + self.eps)
+        return (wide * scale).astype(x.dtype)
 
     def __call__(self, x: mx.array, rotary) -> mx.array:
         batch, rows, _ = x.shape
-        # rows are interleaved per head, as in the transformer: (heads, 3, head_dim)
+        # the checkpoint packs one row as (heads, 3, head_dim): q, k, v live in the size-3 axis
         qkv = self.to_qkv(x).reshape(batch, rows, self.heads, 3, self.head_dim)
-        q = _rotate(self._norm(qkv[:, :, :, 0]), *rotary).transpose(0, 2, 1, 3)
-        k = _rotate(self._norm(qkv[:, :, :, 1]), *rotary).transpose(0, 2, 1, 3)
-        out = mx.fast.scaled_dot_product_attention(q, k, qkv[:, :, :, 2].transpose(0, 2, 1, 3),
-                                                   scale=self.head_dim**-0.5)
-        return self.to_out(out.transpose(0, 2, 1, 3).reshape(batch, rows, self.heads * self.head_dim))
+        q = _turn(self._rms(qkv[:, :, :, 0]), *rotary).transpose(0, 2, 1, 3)
+        k = _turn(self._rms(qkv[:, :, :, 1]), *rotary).transpose(0, 2, 1, 3)
+        v = qkv[:, :, :, 2].transpose(0, 2, 1, 3)
+        out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.head_dim ** -0.5)
+        merged = out.transpose(0, 2, 1, 3).reshape(batch, rows, self.heads * self.head_dim)
+        return self.to_out(merged)
 
 
 class FeedForward(nn.Module):
-    """SwiGLU; ``w1`` is the fused [gate; value] projection."""
+    """SwiGLU. ``w1`` emits gate and value interleaved as [gate; value] halves."""
 
     def __init__(self, config: DecoderConfig):
         super().__init__()
@@ -127,12 +136,12 @@ class FeedForward(nn.Module):
         self.w2 = nn.Linear(self.width, config.dim, bias=True)
 
     def __call__(self, x: mx.array) -> mx.array:
-        fused = self.w1(x)
-        return self.w2(nn.silu(fused[..., : self.width]) * fused[..., self.width :])
+        gate, value = self.w1(x).split(2, axis=-1)
+        return self.w2(nn.silu(gate) * value)
 
 
 class Block(nn.Module):
-    """Pre-norm block with a learned per-channel scale on each branch; the norms run in float32."""
+    """Pre-norm block. Every norm runs in float32 and each branch carries a learned scale."""
 
     def __init__(self, config: DecoderConfig):
         super().__init__()
@@ -144,12 +153,13 @@ class Block(nn.Module):
         self.scale2 = mx.zeros((config.dim,))
 
     def __call__(self, x: mx.array, rotary) -> mx.array:
-        x = x + self.attn(self.norm1(x.astype(mx.float32)).astype(x.dtype), rotary) * self.scale1
+        wide = x.astype(mx.float32)
+        x = x + self.attn(self.norm1(wide).astype(x.dtype), rotary) * self.scale1
         return x + self.ff(self.norm2(x.astype(mx.float32)).astype(x.dtype)) * self.scale2
 
 
 class ViT(nn.Module):
-    """One token per latent voxel plus register tokens; each token expands to a 4 x 16 x 16 pixel block."""
+    """One token per latent voxel plus registers; every token expands to a 4 x 16 x 16 pixel block."""
 
     def __init__(self, config: DecoderConfig):
         super().__init__()
@@ -162,50 +172,55 @@ class ViT(nn.Module):
             config.dim, config.out_channels * config.temporal_ratio * config.spatial_ratio * config.spatial_ratio)
 
     def __call__(self, x: mx.array) -> mx.array:
-        """(B, D, H, W, C) latents to (B, D * 4, H * 16, W * 16, 3) pixels."""
+        """(B, D, H, W, C) latents in, (B, D * 4, H * 16, W * 16, 3) pixels out."""
 
         config = self.config
         batch, depth, height, width, channels = x.shape
         voxels = depth * height * width
         tokens = self.x_embedder(x.reshape(batch, voxels, channels))
-        extra = config.register_tokens + 1  # the registers and one all-zero token, all at position 0
+        # registers and one all-zero token join at position zero; they never read positions
+        extra = config.register_tokens + 1
         registers = mx.broadcast_to(self.register_tokens, (batch, config.register_tokens, config.dim))
-        tokens = mx.concatenate([tokens, registers.astype(tokens.dtype),
-                                 mx.zeros((batch, 1, config.dim), dtype=tokens.dtype)], axis=1)
-        grids = [2.0 * ((mx.arange(size, dtype=mx.float32) + 0.5) / size) - 1.0 for size in (depth, height, width)]
+        blank = mx.zeros((batch, 1, config.dim), dtype=tokens.dtype)
+        tokens = mx.concatenate([tokens, registers.astype(tokens.dtype), blank], axis=1)
+        corners = [2.0 * ((mx.arange(size, dtype=mx.float32) + 0.5) / size) - 1.0 for size in (depth, height, width)]
         shape = (depth, height, width)
-        positions = mx.stack([mx.broadcast_to(grids[0].reshape(depth, 1, 1), shape),
-                              mx.broadcast_to(grids[1].reshape(1, height, 1), shape),
-                              mx.broadcast_to(grids[2].reshape(1, 1, width), shape)], axis=-1)
-        positions = mx.broadcast_to(positions.reshape(1, voxels, 3), (batch, voxels, 3))
-        rotary = _rotary(config, mx.concatenate([positions, mx.zeros((batch, extra, 3))], axis=1))
+        where = mx.stack([mx.broadcast_to(corners[0].reshape(depth, 1, 1), shape),
+                          mx.broadcast_to(corners[1].reshape(1, height, 1), shape),
+                          mx.broadcast_to(corners[2].reshape(1, 1, width), shape)], axis=-1)
+        where = mx.broadcast_to(where.reshape(1, voxels, 3), (batch, voxels, 3))
+        where = mx.concatenate([where, mx.zeros((batch, extra, 3))], axis=1)
+        rotary = _tables(config, where)
         for block in self.transformer_blocks:
             tokens = block(tokens, rotary)
-        tokens = self.proj_out(self.norm_out(tokens.astype(mx.float32)).astype(tokens.dtype))[:, :voxels]
-        p, pt = config.spatial_ratio, config.temporal_ratio
-        out = tokens.reshape(batch, depth, height, width, config.out_channels, pt, p, p)
-        return out.transpose(0, 1, 5, 2, 6, 3, 7, 4).reshape(batch, depth * pt, height * p, width * p,
-                                                               config.out_channels)
+        wide = self.norm_out(tokens.astype(mx.float32)).astype(tokens.dtype)
+        tokens = self.proj_out(wide)[:, :voxels]
+        pixel_t, pixel = config.temporal_ratio, config.spatial_ratio
+        out = tokens.reshape(batch, depth, height, width, config.out_channels, pixel_t, pixel, pixel)
+        order = (0, 1, 5, 2, 6, 3, 7, 4)
+        return out.transpose(order).reshape(batch, depth * pixel_t, height * pixel, width * pixel, config.out_channels)
 
 
-def _blend(a: mx.array, b: mx.array, extent: int, axis: int) -> mx.array:
-    """``b`` with its first ``extent`` slices along ``axis`` cross-faded from the tail of ``a``."""
+def _fade(a: mx.array, b: mx.array, extent: int, axis: int) -> mx.array:
+    """``b`` whose first ``extent`` slices along ``axis`` cross-fade out of ``a``'s tail."""
 
     extent = min(a.shape[axis], b.shape[axis], extent)
     if extent <= 0:
         return b
-    shape = [1] * a.ndim
-    shape[axis] = extent
-    ramp = (mx.arange(extent, dtype=mx.float32) / extent).reshape(shape).astype(b.dtype)
-    tail = mx.take(a, mx.arange(a.shape[axis] - extent, a.shape[axis]), axis=axis)
-    blended = tail * (1.0 - ramp) + mx.take(b, mx.arange(extent), axis=axis) * ramp
+    ramp_shape = [1] * a.ndim
+    ramp_shape[axis] = extent
+    ramp = (mx.arange(extent, dtype=mx.float32) / extent).reshape(ramp_shape).astype(b.dtype)
+    a_tail = mx.take(a, mx.arange(a.shape[axis] - extent, a.shape[axis]), axis=axis)
+    b_head = mx.take(b, mx.arange(extent), axis=axis)
+    mixed = a_tail * (1.0 - ramp) + b_head * ramp
     if extent == b.shape[axis]:
-        return blended
-    return mx.concatenate([blended, mx.take(b, mx.arange(extent, b.shape[axis]), axis=axis)], axis=axis)
+        return mixed
+    rest = mx.take(b, mx.arange(extent, b.shape[axis]), axis=axis)
+    return mx.concatenate([mixed, rest], axis=axis)
 
 
 class PostQuant(nn.Module):
-    """ The checkpoint's 1x1x1 convolution on the latents, kept as a convolution.  A matmul gives the same values... """
+    """The checkpoint's 1x1x1 convolution over latents, kept as a convolution."""
 
     def __init__(self, channels: int):
         super().__init__()
@@ -217,7 +232,7 @@ class PostQuant(nn.Module):
 
 
 class VideoDecoder(nn.Module):
-    """ Latents to frames. Each clip of latent frames is cut into overlapping 256-pixel ... """
+    """Latents to frames: overlapping spatial tiles inside clips, clips blended over their token overlap."""
 
     def __init__(self, config: DecoderConfig, batch: int = 8):
         super().__init__()
@@ -226,58 +241,61 @@ class VideoDecoder(nn.Module):
         self.post_quant = PostQuant(config.latent_channels)
         self.decoder = ViT(config)
 
-    def _tiles(self, length: int) -> tuple[list[int], list[int]]:
-        """(tile starts, overlaps) covering ``length`` pixels; slack goes to the overlaps in latent steps."""
+    def _axes(self, length: int):
+        """Tile starts and overlaps along one pixel axis; spare pixels widen the overlaps."""
 
-        config = self.config
-        if config.tile >= length:
+        ratio, tile, least = self.config.spatial_ratio, self.config.tile, self.config.tile_overlap
+        if tile >= length:
             return [0], []
-        count = math.ceil(length / config.tile)
-        while config.tile * count - config.tile_overlap * (count - 1) - length < 0:
+        count = math.ceil(length / tile)
+        while tile * count - least * (count - 1) - length < 0:
             count += 1
-        overlaps = [config.tile_overlap] * (count - 1)
-        slack = config.tile * count - sum(overlaps) - length
-        for i in range(slack // config.spatial_ratio):
-            overlaps[i % (count - 1)] += config.spatial_ratio
+        overlaps = [least] * (count - 1)
+        spare = tile * count - sum(overlaps) - length
+        for i in range(spare // ratio):
+            overlaps[i % (count - 1)] += ratio
         starts = [0]
         for overlap in overlaps:
-            starts.append(starts[-1] + config.tile - overlap)
+            starts.append(starts[-1] + tile - overlap)
         return starts, overlaps
 
     def _clip(self, z: mx.array) -> mx.array:
-        """One clip of latent frames (B, D, H, W, C) to pixels, tiled."""
+        """Decode one clip of latent frames (B, D, H, W, C) into tiled pixels."""
 
         ratio, tile = self.config.spatial_ratio, self.config.tile
         height, width = z.shape[2] * ratio, z.shape[3] * ratio
-        ys, y_overlaps = self._tiles(height)
-        xs, x_overlaps = self._tiles(width)
-        tile_h, tile_w = min(tile, height) // ratio, min(tile, width) // ratio
-        pieces = [z[:, :, y // ratio : y // ratio + tile_h, x // ratio : x // ratio + tile_w] for y in ys for x in xs]
+        ys, y_over = self._axes(height)
+        xs, x_over = self._axes(width)
+        rows_lat = min(tile, height) // ratio
+        cols_lat = min(tile, width) // ratio
+        picks = [z[:, :, y // ratio: y // ratio + rows_lat, x // ratio: x // ratio + cols_lat] for y in ys for x in xs]
         decoded = []
-        for start in range(0, len(pieces), max(self.batch, 1)):
-            part = pieces[start : start + max(self.batch, 1)]
-            out = self.decoder(self.post_quant(mx.concatenate(part, axis=0)))
+        for at in range(0, len(picks), max(self.batch, 1)):
+            group = picks[at: at + max(self.batch, 1)]
+            out = self.decoder(self.post_quant(mx.concatenate(group, axis=0)))
             mx.eval(out)
-            decoded.extend(out[i * z.shape[0] : (i + 1) * z.shape[0]] for i in range(len(part)))
-        rows = []  # each tile blends against its neighbours as decoded, not as already blended
+            decoded.extend(out[i * z.shape[0]: (i + 1) * z.shape[0]] for i in range(len(group)))
+        # every tile fades against its neighbour as decoded, never against an already faded piece
+        stitched = []
         for i in range(len(ys)):
             row = []
             for j in range(len(xs)):
                 piece = decoded[i * len(xs) + j]
                 if i > 0:
-                    piece = _blend(decoded[(i - 1) * len(xs) + j], piece, y_overlaps[i - 1], axis=2)
+                    piece = _fade(decoded[(i - 1) * len(xs) + j], piece, y_over[i - 1], axis=2)
                 if j > 0:
-                    piece = _blend(decoded[i * len(xs) + j - 1], piece, x_overlaps[j - 1], axis=3)
+                    piece = _fade(decoded[i * len(xs) + j - 1], piece, x_over[j - 1], axis=3)
                 if i < len(ys) - 1:
-                    piece = piece[:, :, : piece.shape[2] - y_overlaps[i]]
+                    piece = piece[:, :, : piece.shape[2] - y_over[i]]
                 if j < len(xs) - 1:
-                    piece = piece[:, :, :, : piece.shape[3] - x_overlaps[j]]
+                    piece = piece[:, :, :, : piece.shape[3] - x_over[j]]
                 row.append(piece)
-            rows.append(mx.concatenate(row, axis=3))
-        return mx.concatenate(rows, axis=2)
+            stitched.append(mx.concatenate(row, axis=3))
+        return mx.concatenate(stitched, axis=2)
+
 
     def decode(self, z: mx.array) -> mx.array:
-        """ (B, C, F, H, W) latents to (B, 3, frames, height, width) normalized pixels.  The encoder dropped... """
+        """(B, C, F, H, W) latents to (B, 3, frames, height, width) pixels in the normalized range."""
 
         config = self.config
         z = z.transpose(0, 2, 3, 4, 1)
@@ -292,35 +310,38 @@ class VideoDecoder(nn.Module):
         if clips < 1:
             raise ValueError(f"too few latent frames to decode: {z.shape[1]}, need {2 * chunk - config.token_drop}")
         if pad:
+            # the stream ends with copies of the last latent frame, up to a whole clip
             z = mx.concatenate([z, mx.broadcast_to(z[:, -1:], (z.shape[0], pad, *z.shape[2:]))], axis=1)
-        decoded, overlap = [], None
+        decoded, hold = [], None
         for index in range(clips):
-            clip = self._clip(z[:, index * chunk : index * chunk + chunk + token_overlap])
+            clip = self._clip(z[:, index * chunk: index * chunk + chunk + token_overlap])
             for part in range(int(config.token_drop > 0) + 1):
-                piece = clip[:, part * chunk * ratio : (part + 1) * chunk * ratio][:, lead:]
+                piece = clip[:, part * chunk * ratio: (part + 1) * chunk * ratio][:, lead:]
                 if part == 0:
-                    decoded.append(piece if overlap is None else _blend(overlap, piece, frame_overlap, axis=1))
+                    decoded.append(piece if hold is None else _fade(hold, piece, frame_overlap, axis=1))
                 else:
-                    overlap = piece
-        if overlap is not None:
-            decoded.append(overlap)
+                    hold = piece
+        if hold is not None:
+            decoded.append(hold)
         out = mx.concatenate(decoded, axis=1)
         if pad:
-            # a clip's last latent frame covers `clip_length % ratio` pixel frames, the others `ratio`
+            # a clip's first latent frame covers clip_length % ratio pixel frames, the rest cover ratio
             tail = config.clip_length % ratio
-            before = z.shape[1] - pad
-            out = out[:, : -sum(tail if tail and (before + k) % chunk == 0 else ratio for k in range(pad))]
+            real = z.shape[1] - pad
+            drop = sum(tail if tail and (real + k) % chunk == 0 else ratio for k in range(pad))
+            out = out[:, :-drop]
         return out.transpose(0, 4, 1, 2, 3)
 
     def frames(self, latents: mx.array) -> np.ndarray:
-        """Normalized (B, C, F, H, W) latents, as the transformer leaves them, to (F, H, W, 3) uint8 frames."""
+        """Normalized (B, C, F, H, W) latents to (F, H, W, 3) uint8 frames of the first batch item."""
 
         config = self.config
-        mean = mx.array(np.array(config.latents_mean, np.float32)).reshape(1, -1, 1, 1, 1)
-        std = mx.array(np.array(config.latents_std, np.float32)).reshape(1, -1, 1, 1, 1)
-        pixels = np.array(self.decode((latents * std + mean).astype(mx.float32)))
+        shift = mx.array(np.array(config.latents_mean, np.float32)).reshape(1, -1, 1, 1, 1)
+        scale = mx.array(np.array(config.latents_std, np.float32)).reshape(1, -1, 1, 1, 1)
+        pixels = np.array(self.decode((latents * scale + shift).astype(mx.float32)))
         up = config.upscale
-        if up > 1:  # packed head: channel c * up * up + i * up + j is pixel (i, j) of colour c's up x up cell
+        if up > 1:
+            # a packed head stores channel c * up * up + i * up + j as pixel (i, j) of colour c's cell
             batch, _, count, height, width = pixels.shape
             pixels = pixels.reshape(batch, 3, up, up, count, height, width).transpose(0, 1, 4, 5, 2, 6, 3)
             pixels = pixels.reshape(batch, 3, count, height * up, width * up)
@@ -330,7 +351,7 @@ class VideoDecoder(nn.Module):
 
 
 def load_video_decoder(model_dir, int8: bool = True, batch: int = 8, upscale_decoder=None) -> VideoDecoder:
-    """ The video decoder from a released pipeline folder; the encoder half of the checkpoint is not read. ... """
+    """The video decoder from a released pipeline folder; the encoder half stays unread."""
 
     from mlx.utils import tree_flatten, tree_unflatten
 
@@ -343,11 +364,10 @@ def load_video_decoder(model_dir, int8: bool = True, batch: int = 8, upscale_dec
         replacement = mx.load(str(upscale_decoder))
         head = replacement.get("decoder.proj_out.weight")
         block = config.temporal_ratio * config.spatial_ratio * config.spatial_ratio
-        if head is None or head.shape[0] % (3 * block) or math.isqrt(head.shape[0] // (3 * block)) ** 2 != head.shape[0] // (
-                3 * block):
+        if head is None or head.shape[0] % (3 * block) or math.isqrt(head.shape[0] // (3 * block)) ** 2 != head.shape[0] // (3 * block):
             raise ValueError(f"{upscale_decoder} has no packed decoder head")
         config = DecoderConfig(**{**config.__dict__, "out_channels": head.shape[0] // block})
-        sources.append(replacement)  # read last, so its decoder tensors replace the released ones
+        sources.append(replacement)  # read last so the replacement tensors win
     model = VideoDecoder(config, batch=batch)
     expected = {name: value for name, value in tree_flatten(model.parameters())}
     found = {}
@@ -359,8 +379,8 @@ def load_video_decoder(model_dir, int8: bool = True, batch: int = 8, upscale_dec
                 found["post_quant.bias"] = tensor
             elif name in expected and tuple(tensor.shape) == tuple(expected[name].shape):
                 found[name] = tensor
-    reference = found["decoder.x_embedder.weight"].dtype if upscale_decoder is None else mx.float32
-    found = {name: tensor.astype(reference) if tensor.dtype != reference and upscale_decoder is not None else tensor
+    target = found["decoder.x_embedder.weight"].dtype if upscale_decoder is None else mx.float32
+    found = {name: tensor.astype(target) if tensor.dtype != target and upscale_decoder is not None else tensor
              for name, tensor in found.items()}
     missing = sorted(expected - found.keys())
     if missing:

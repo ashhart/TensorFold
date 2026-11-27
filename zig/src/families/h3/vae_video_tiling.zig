@@ -9,7 +9,7 @@ extern "c" fn fwrite(ptr: *const anyopaque, size: usize, count: usize, file: *an
 extern "c" fn fread(ptr: *anyopaque, size: usize, count: usize, file: *anyopaque) usize;
 
 /// One piece (clip x tile) through the full ViT pass on Metal.
-pub fn decodePiece(d: *Decoder, gpa: std.mem.Allocator, latents: []const f32, depth: usize, height: usize, width: usize, out_rgb_bytes: []u8) !void {
+pub fn decodePiece(d: *Decoder, gpa: std.mem.Allocator, latents: []const f32, depth: usize, height: usize, width: usize, out_rgb: []f32) !void {
     const dim = d.config.dim();
     const voxels = depth * height * width;
     const rows = voxels + d.config.register_tokens + 1;
@@ -98,8 +98,8 @@ pub fn decodePiece(d: *Decoder, gpa: std.mem.Allocator, latents: []const f32, de
     const fused = try d.device.buffer(rows * 2 * d.config.ffn() * 4, mtl.ResourceOptions.shared);
     const gated = try d.device.buffer(rows * d.config.ffn() * 4, mtl.ResourceOptions.shared);
     const rope = try d.device.buffer(rows * 48 * 2 * 4, mtl.ResourceOptions.shared);
-    const rope_h = rope.slice(f32, rows * 48);
-    const rope_s = rope.slice(f32, rows * 48)[rows * 48 ..];
+    const rope_h = rope.slice(f32, rows * 96)[0 .. rows * 48];
+    const rope_s = rope.slice(f32, rows * 96)[rows * 48 ..];
     var pos: usize = 0;
     for (0..depth) |t| {
         for (0..height) |h| {
@@ -171,8 +171,8 @@ pub fn decodePiece(d: *Decoder, gpa: std.mem.Allocator, latents: []const f32, de
 
             // V extraction in the interleaved layout: attended[h][r][i] = qkv[r][h*3*hd + 2*hd + i] ... ... ...
             const rope_buf = try d.device.buffer(rows * 48 * 2 * 4, mtl.ResourceOptions.shared);
-            const rope_cos = rope_buf.slice(f32, rows * 48);
-            const rope_sin = rope_buf.slice(f32, rows * 48)[rows * 48 ..];
+            const rope_cos = rope_buf.slice(f32, rows * 96)[0 .. rows * 48];
+            const rope_sin = rope_buf.slice(f32, rows * 96)[rows * 48 ..];
             var rpos: usize = 0;
             for (0..depth) |t| {
                 for (0..height) |h| {
@@ -385,7 +385,7 @@ pub fn decodePiece(d: *Decoder, gpa: std.mem.Allocator, latents: []const f32, de
     const out_frames = depth * 4;
     const out_h = height * 16;
     const out_w = width * 16;
-    const rgb_dev = try d.device.buffer(out_frames * out_h * out_w * 3, mtl.ResourceOptions.shared);
+    const rgb_dev = try d.device.buffer(out_frames * out_h * out_w * 3 * 4, mtl.ResourceOptions.shared);
     const cb8 = q7.commandBuffer();
     const e8 = cb8.compute(.concurrent);
     e8.setPipeline(d.p[5]);
@@ -400,8 +400,8 @@ pub fn decodePiece(d: *Decoder, gpa: std.mem.Allocator, latents: []const f32, de
     cb8.wait();
     mean_dev.deinit();
     std_dev.deinit();
-    const rgb_bytes = rgb_dev.slice(u8, out_frames * out_h * out_w * 3);
-    @memcpy(out_rgb_bytes, rgb_bytes);
+    const rgb_out = rgb_dev.slice(f32, out_frames * out_h * out_w * 3);
+    @memcpy(out_rgb, rgb_out);
     rgb_dev.deinit();
     proj_dev.deinit();
     w_buf.deinit();
