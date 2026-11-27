@@ -530,6 +530,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.RendezvousDisagree => "NCCL_COMM_ID differs from --master:--master-port: give one of them, or equal values",
         error.MasterTooLong => "--master: too long for NCCL's root address (host:port in 320 bytes); give rank 0's address",
         error.RankMismatch => "the ranks' settings differ (each rank's log names the one): start them alike",
+        error.UnsupportedDsaColumns => "TF_GLM_DSA_COLUMNS=1 needs GLM-5.3-Flash BF16 on exactly two tiled ranks; unset it for replicated weights, other models, TFQ3, full GLM or TF_GLM_MM=0",
         error.Fp8OnPages => "--kv-cache fp8 keeps a window per stream: unset TF_KV_PAGES, or set it to auto or off",
         error.BadKvPages => "TF_KV_PAGES: give auto, on (or 1, all) or off (or 0)",
         error.PoolTooSmall => "this request's prompt needs more KV pages than the whole pool holds, even with every other stream done: shorten the prompt or lower --context to give the pool more room",

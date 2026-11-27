@@ -98,4 +98,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_DFLASH2_ONE_SYNC", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; one synchronization before the same two DFlash2 readback downloads)" },
     .{ .name = "TF_GLM_METAL_EARLY_DRAFT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1: commit built-in MTP drafts early and reuse one-stream absorb outputs; default 0)" },
     .{ .name = "TF_GLM_PREFILL_OVERLAP", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_GLM_DSA_COLUMNS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 shards Flash BF16 DSA q_a|kv_a and indexer.qb output columns over exactly two tiled ranks; unset or blank keeps replicated weights)" },
 };
