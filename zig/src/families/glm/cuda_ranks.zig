@@ -28,6 +28,7 @@ pub const Settings = struct {
     pair_experts: bool = false, // TF_GLM_PAIR_EXPERTS=1: paired chunks share 128-pair NVFP4 routed-expert items (0: two 64-pair passes)
     prefill_overlap: bool = false, // TF_GLM_PREFILL_OVERLAP=1: overlap final-layer tap exchange with next-chunk prep
     index_split: u32 = 2048, // TF_GLM_INDEX_SPLIT: from this position on, rank 0 splits a prompt chunk's indexer rows (0: never)
+    dsa_columns: bool = false, // TF_GLM_DSA_COLUMNS=1: exact Flash BF16 output shards over two tiled ranks
     heat: ?heat.Bands = null, // TF_HEAT_HIGH and TF_HEAT_LOW (upstream's names): a prompt chunk waits on every rank's hottest zone
     layers: u32 = 0, // TF_GLM_LAYERS: the first this many layers only, a thin model for one-GPU checks (0: all)
     dense_bits: u8 = 16, // TF_GLM_DENSE_BITS: the dense linears packed at load to 4, 6 or 8 bits (16: bf16)
@@ -143,24 +144,10 @@ pub const Settings = struct {
             problem.* = "TF_GLM_INDEX_NAN: 0 or 1";
             return error.BadSetting;
         };
-        if (get("TF_GLM_KEEP_SEQS")) |v| {
-            if (std.mem.eql(u8, v, "1")) s.keep_seqs = true else if (std.mem.eql(u8, v, "0")) s.keep_seqs = false else {
-                problem.* = "TF_GLM_KEEP_SEQS: 0 or 1";
-                return error.BadSetting;
-            }
-        }
-        if (get("TF_GLM_PAIR_EXPERTS")) |v| {
-            if (std.mem.eql(u8, v, "1")) s.pair_experts = true else if (std.mem.eql(u8, v, "0")) s.pair_experts = false else {
-                problem.* = "TF_GLM_PAIR_EXPERTS: 0 or 1";
-                return error.BadSetting;
-            }
-        }
-        if (get("TF_GLM_PREFILL_OVERLAP")) |v| {
-            if (std.mem.eql(u8, v, "1")) s.prefill_overlap = true else if (std.mem.eql(u8, v, "0")) s.prefill_overlap = false else {
-                problem.* = "TF_GLM_PREFILL_OVERLAP: 0 or 1";
-                return error.BadSetting;
-            }
-        }
+        if (get("TF_GLM_KEEP_SEQS")) |v| try readFlag(v, &s.keep_seqs, "TF_GLM_KEEP_SEQS: 0 or 1", problem);
+        if (get("TF_GLM_PAIR_EXPERTS")) |v| try readFlag(v, &s.pair_experts, "TF_GLM_PAIR_EXPERTS: 0 or 1", problem);
+        if (get("TF_GLM_PREFILL_OVERLAP")) |v| try readFlag(v, &s.prefill_overlap, "TF_GLM_PREFILL_OVERLAP: 0 or 1", problem);
+        if (get("TF_GLM_DSA_COLUMNS")) |v| try readFlag(v, &s.dsa_columns, "TF_GLM_DSA_COLUMNS: 0 or 1", problem);
         if (get("TF_GLM_OVERLAP_PIECES")) |v| {
             s.pieces = std.fmt.parseInt(u32, v, 10) catch 0;
             if (s.pieces < 1 or s.pieces > 8) {
@@ -288,7 +275,7 @@ pub fn toolPieces(s: *Settings, comptime get: *const fn ([:0]const u8) ?[]const 
 
 /// What every rank must agree on, as bytes the communicator carries.
 pub const Fingerprint = extern struct {
-    layout: u32 = 30, // this struct's version (29, plus prefill_overlap)
+    layout: u32 = 31, // this struct's version (30, plus dsa_columns)
     world: u32,
     rank: u32,
     kv8: u32 = 0,
@@ -296,6 +283,7 @@ pub const Fingerprint = extern struct {
     kv_split: u32 = 0, // TF_GLM_KV_SPLIT: rank 0 books owner classes and every rank checks the ids it sends
     prompt_fixed_k: u32,
     tiled: u32,
+    dsa_columns: u32 = 0, // TF_GLM_DSA_COLUMNS: both ranks load and gather the same backbone output shards
     split: u32, // TF_GLM_PREFILL_REDUCE: 0 gather, 1 split, 2 ring, 4 bi
     kda_wide: u32,
     kda_pad: u32 = 0, // TF_GLM_KDA_PAD: every rank's KDA input rows carry one width
@@ -344,6 +332,7 @@ pub const Fingerprint = extern struct {
         kv_split,
         prompt_fixed_k,
         tiled,
+        dsa_columns,
         split,
         kda_wide,
         kda_pad,
@@ -398,6 +387,7 @@ pub const Fingerprint = extern struct {
             .rank = @intCast(rank),
             .prompt_fixed_k = @intFromBool(s.prompt_fixed_k),
             .tiled = @intFromBool(s.tiled),
+            .dsa_columns = @intFromBool(s.dsa_columns),
             .split = if (!s.split) 0 else if (s.bi) 4 else if (s.ring) 2 else 1,
             .kda_wide = @intFromBool(s.kda_wide),
             .kda_pad = @intFromBool(s.kda_pad),
@@ -441,7 +431,7 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
     for (all, 0..) |f, r| {
         if (f.layout != all[0].layout) return .{ .field = .layout, .rank = r };
         if (f.rank != r) return .{ .field = .rank, .rank = r };
-        const fields = .{ "kv8", "pages", "kv_split", "prompt_fixed_k", "world", "tiled", "split", "kda_wide", "kda_pad", "kv_live_half", "pieces", "pair", "pair_experts", "prefill_overlap", "layers", "mtp", "mtp_chain", "vision", "video_tokens", "max_images", "max_videos", "max_frames", "roce_multi", "roce_wide", "draft_split", "index_share", "dflash2_one_sync", "kv_host", "solo", "index_nan", "keep_seqs", "l2pf", "shared_expert", "gather_post", "bits", "capacity", "heat_high", "heat_low", "kv_host_gib", "config", "program", "checkpoint" };
+        const fields = .{ "kv8", "pages", "kv_split", "prompt_fixed_k", "world", "tiled", "dsa_columns", "split", "kda_wide", "kda_pad", "kv_live_half", "pieces", "pair", "pair_experts", "prefill_overlap", "layers", "mtp", "mtp_chain", "vision", "video_tokens", "max_images", "max_videos", "max_frames", "roce_multi", "roce_wide", "draft_split", "index_share", "dflash2_one_sync", "kv_host", "solo", "index_nan", "keep_seqs", "l2pf", "shared_expert", "gather_post", "bits", "capacity", "heat_high", "heat_low", "kv_host_gib", "config", "program", "checkpoint" };
         inline for (fields) |name| {
             if (!std.mem.eql(u8, std.mem.asBytes(&@field(f, name)), std.mem.asBytes(&@field(all[0], name))))
                 return .{ .field = @field(Fingerprint.Field, name), .rank = r };
@@ -534,6 +524,12 @@ pub fn mediaFingerprint(f: *Fingerprint, limits: @import("cuda_images.zig").Limi
 /// The checkpoint digest a rank sends: its metadata and every shard byte, read again only for a file that changed.
 pub fn artifact(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
     return @import("core").checkpoint_identity.fullIdentity(gpa, io, dir);
+}
+fn readFlag(v: []const u8, out: *bool, msg: []const u8, problem: *[]const u8) !void {
+    if (std.mem.eql(u8, v, "1")) out.* = true else if (std.mem.eql(u8, v, "0")) out.* = false else {
+        problem.* = msg;
+        return error.BadSetting;
+    }
 }
 test {
     _ = @import("cuda_rank_settings_test.zig");
