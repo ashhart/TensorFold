@@ -76,6 +76,9 @@ pub fn scores(e: Entry, i: usize) bool {
     return e.select_owner != null and (e.select_owner.? == i or e.pool_owner != null);
 }
 
+/// Checks that read a forward's picks afterwards (every row, every scoring layer) set this before the model opens.
+pub var keep_picks = false;
+
 pub const Indexed = struct {
     roles: []Entry,
     p: core.sparse_index.Policy,
@@ -84,8 +87,9 @@ pub const Indexed = struct {
     rows: sr.SparseRows,
     topk: cuda.topk_rows.TopkRows,
     att: cuda.sparse_attention.SparseAttention,
-    top: [config.max_layers]u64 = @splat(0), // a scoring layer's picks, i32 [max_rows, topk] (positions past sinks)
-    picked: [config.max_layers]u64 = @splat(0), // a scoring layer's pick counts, i32 [max_rows]
+    top: [config.max_layers]u64 = @splat(0), // a scoring layer's picks, i32 [rows, topk] (positions past sinks)
+    picked: [config.max_layers]u64 = @splat(0), // a scoring layer's pick counts, i32 [rows]
+    whole: [config.max_layers]bool = @splat(false), // its picks kept for every row (max_rows), else a tile's (tile_rows)
     scores: u64 = 0, // a tile's scores, f32 [tile_rows, context], then their counts i32 [tile_rows]
     counts: u64 = 0,
     list: u64 = 0, // a tile's lists, i32 [tile_rows, hk, cap], and counts i32 [tile_rows, hk]
@@ -99,21 +103,22 @@ pub const Indexed = struct {
         errdefer m.gpa.free(roles);
         var x: Indexed = .{ .roles = roles, .p = sparse.policy(c), .heads = try sparse.indexHeads(c), .cap = sparse.capacity(c), .rows = undefined, .topk = undefined, .att = undefined };
         const rows = m.max_rows;
-        // a layer's picks live until its lists: its own layer, or a later layer listing them without scoring
-        var shared: ?[2]u64 = null; // scoring layers whose picks no later layer reads share one pair
+        const t: usize = @min(rows, tile_rows); // usize: @min with a comptime 512 is a u10, and t * 4 wrapped
+        // a layer's picks live until its lists: a tile within its own layer, or every row when a later layer lists them
+        var shared: ?[2]u64 = null; // layers that score and list tile by tile share one tile's pair
         for (roles, 0..) |e, i| if (scores(e, i)) {
-            var read = false;
+            var read = keep_picks;
             for (roles[i + 1 ..], i + 1..) |f, j| read = read or (f.select_owner != null and f.select_owner.? == i and !scores(f, j));
             if (!read) {
-                if (shared == null) shared = .{ try m.alloc(rows * x.p.topk * 4), try m.alloc(rows * 4) };
+                if (shared == null) shared = .{ try m.alloc(t * x.p.topk * 4), try m.alloc(t * 4) };
                 x.top[i] = shared.?[0];
                 x.picked[i] = shared.?[1];
                 continue;
             }
+            x.whole[i] = true;
             x.top[i] = try m.alloc(rows * x.p.topk * 4);
             x.picked[i] = try m.alloc(rows * 4);
         };
-        const t: usize = @min(rows, tile_rows); // usize: @min with a comptime 512 is a u10, and t * 4 wrapped
         x.scores = try m.alloc(t * m.context * 4);
         x.counts = try m.alloc(t * 4);
         x.list = try m.alloc(t * c.kv_heads * x.cap * 4);
@@ -159,11 +164,14 @@ pub const Indexed = struct {
         const e = x.roles[i];
         const own = e.select_owner orelse return error.UnsettledSelectOwner;
         const h = c.heads;
-        const hk = c.kv_heads;
         const qrow = h * c.head_dim * 2;
         const k = x.p.topk;
         var r0: usize = r.from;
         const from = if (scores(e, i)) i else own;
+        if (from == i and !x.whole[i]) { // a tile at a time: its picks go from top-k to its lists while still in L2
+            while (r0 < r.to) : (r0 += tile_rows) try x.tile(s, m, i, r0, @min(tile_rows, r.to - r0), 0, scale);
+            return;
+        }
         if (from == i) while (r0 < r.to) : (r0 += tile_rows) {
             const t: usize = @min(tile_rows, r.to - r0);
             const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = h * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
@@ -171,13 +179,28 @@ pub const Indexed = struct {
             try x.topk.run(s, x.scores, x.counts, x.top[i] + r0 * k * 4, x.picked[i] + r0 * 4, .{ .rows = t, .ld = m.context, .k = k });
         };
         r0 = r.from;
-        while (r0 < r.to) : (r0 += tile_rows) {
-            const t: usize = @min(tile_rows, r.to - r0);
-            const l: sr.Lists = .{ .rows = t, .k = k, .sink = x.p.sink, .local = x.p.local, .hk = hk, .cap = x.cap };
-            try x.rows.runLists(s, m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.top[from] + r0 * k * 4, x.picked[from] + r0 * 4, cache(m, e.kv_owner), x.list, x.lcounts, l);
-            const sh: cuda.sparse_attention.Shape = .{ .rows = t, .h = h, .hk = hk, .cap = x.cap, .keys = cacheRows(m), .stride = hk * c.head_dim, .scale = scale };
-            try x.att.run(s, m.s.q + r0 * qrow, m.k[e.kv_owner], m.v[e.kv_owner], x.list, x.lcounts, m.s.att + r0 * qrow, sh);
+        while (r0 < r.to) : (r0 += tile_rows) try x.tile(s, m, i, r0, @min(tile_rows, r.to - r0), r0, scale);
+    }
+
+    /// Rows [r0, r0 + t): picked here when its layer picks a tile at a time, listed from picks row `at`, attended.
+    fn tile(x: *const Indexed, s: cuda.Stream, m: *const fwd.Model, i: usize, r0: usize, t: usize, at: usize, scale: f32) !void {
+        const c = m.c;
+        const e = x.roles[i];
+        const own = e.select_owner orelse return error.UnsettledSelectOwner;
+        const from = if (scores(e, i)) i else own;
+        const h = c.heads;
+        const hk = c.kv_heads;
+        const qrow = h * c.head_dim * 2;
+        const k = x.p.topk;
+        if (from == i and !x.whole[i]) {
+            const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = h * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
+            try x.rows.runScores(s, m.s.q + r0 * qrow, cache(m, e.index_key_owner.?), m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.scores, x.counts, sh);
+            try x.topk.run(s, x.scores, x.counts, x.top[i], x.picked[i], .{ .rows = t, .ld = m.context, .k = k });
         }
+        const l: sr.Lists = .{ .rows = t, .k = k, .sink = x.p.sink, .local = x.p.local, .hk = hk, .cap = x.cap };
+        try x.rows.runLists(s, m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.top[from] + at * k * 4, x.picked[from] + at * 4, cache(m, e.kv_owner), x.list, x.lcounts, l);
+        const sh: cuda.sparse_attention.Shape = .{ .rows = t, .h = h, .hk = hk, .cap = x.cap, .keys = cacheRows(m), .stride = hk * c.head_dim, .scale = scale };
+        try x.att.run(s, m.s.q + r0 * qrow, m.k[e.kv_owner], m.v[e.kv_owner], x.list, x.lcounts, m.s.att + r0 * qrow, sh);
     }
 };
 
@@ -191,10 +214,17 @@ test "kolibri1_1 indexed: a 512-row tile's buffers are counted in full at 8,192 
     m.planned = 0;
     const x = try Indexed.init(&m);
     defer m.gpa.free(x.roles);
-    // every indexed layer scores and lists its own picks within its layer: one pair of pick buffers for all ten
+    // every indexed layer scores and lists its own picks a tile at a time: one tile's pick buffers for all ten
     const t: usize = tile_rows;
-    const want = (8192 * 2048 * 4 + 8192 * 4) + t * 17408 * 4 + t * 4 + t * 4 * 2184 * 4 + t * 4 * 4;
+    const want = (t * 2048 * 4 + t * 4) + t * 17408 * 4 + t * 4 + t * 4 * 2184 * 4 + t * 4 * 4;
     try std.testing.expectEqual(want, m.planned.?);
+    for (0..m.c.layers) |i| try std.testing.expect(!x.whole[i]);
+    keep_picks = true; // a check reading every row's picks afterwards: each scoring layer keeps its own
+    defer keep_picks = false;
+    m.planned = 0;
+    const y = try Indexed.init(&m);
+    defer m.gpa.free(y.roles);
+    try std.testing.expectEqual(10 * (8192 * 2048 * 4 + 8192 * 4) + want - (t * 2048 * 4 + t * 4), m.planned.?);
 }
 
 test "kolibri1_1 split: rows under 2,184 keys attend every key, rows past it their lists, by position" {
