@@ -40,7 +40,7 @@ fn sharedPrefix(gpu: check.Gpu) !void {
     return @import("contract_qwen_shared_prefix.zig").run(gpu, &.{});
 }
 
-/// The served, paged, pending, learning, lane, TFQ3, SwiGLU and int4 skipped suites of a full run.
+/// The served, paged, pending, learning, lane, TFQ3, dense lean, SwiGLU and int4 skipped suites of a full run.
 const served = [_]back.Suite{
     back.entry("tfq3", @import("tfq3_tests.zig").run),
     back.entry("qwen-served", @import("contract_qwen_served.zig").run),
@@ -49,6 +49,7 @@ const served = [_]back.Suite{
     back.entry("qwen-pending", @import("contract_qwen_pending.zig").run),
     back.entry("qwen-learning", @import("contract_qwen_learning.zig").numerical),
     back.entry("fn-lanes", @import("contract_fn_lanes.zig").run),
+    back.entry("glm-dense-lean", @import("contract_glm_dense_lean.zig").run),
     back.entry("prompt-swiglu", @import("contract_prompt_swiglu.zig").run),
     back.entry("int4-skipped", @import("contract_int4_run.zig").skippedAlone),
 };
