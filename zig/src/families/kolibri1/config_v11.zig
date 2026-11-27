@@ -80,6 +80,15 @@ pub fn extend(c: *Config, o: std.json.ObjectMap, why: *Why) !void {
         }
         c.index.owners[i] = true;
     }
+    if (c.index.heads != c.heads / c.kv_heads) { // the scores read one KV group's query heads (sparse.indexHeads)
+        why.set("index_num_heads {d}: this engine scores with one KV group's {d} query heads", .{ c.index.heads, c.heads / c.kv_heads });
+        return error.UnsupportedLayer;
+    }
+    if (c.index.topk + c.index.local + c.index.sink > c.index.pool) {
+        why.set("index_topk + local + sink {d} past index_pool_size {d}", .{ c.index.topk + c.index.local + c.index.sink, c.index.pool });
+        return error.BadConfig;
+    }
+    // index_compression: the second stage's, past index_pool_size keys, where this engine's context stops
     c.max_context = c.index.pool;
     if (o.get("kv_cache_qat")) |v| if (v != .bool or !v.bool) {
         why.set("kv_cache_qat {f}: this engine keeps indexed layers' K and V as NVFP4, as the checkpoint was trained", .{std.json.fmt(v, .{})});
@@ -179,6 +188,12 @@ test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad
     const mixed = try replaced("\"indexed_attention\"]", "\"full_attention\"]");
     defer std.testing.allocator.free(mixed);
     try refused(mixed, error.UnsupportedLayer, "full_attention");
+    const heads = try replaced("\"index_num_heads\": 12", "\"index_num_heads\": 16");
+    defer std.testing.allocator.free(heads);
+    try refused(heads, error.UnsupportedLayer, "index_num_heads 16");
+    const wide = try replaced("\"index_topk\": 2048", "\"index_topk\": 16300");
+    defer std.testing.allocator.free(wide);
+    try refused(wide, error.BadConfig, "past index_pool_size 16384");
     const bf16 = try replaced("\"kv_cache_qat\": true", "\"kv_cache_qat\": false");
     defer std.testing.allocator.free(bf16);
     try refused(bf16, error.UnsupportedQuantization, "kv_cache_qat false");
