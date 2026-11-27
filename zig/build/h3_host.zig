@@ -41,6 +41,7 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         reads.setEnvironmentVariable("TF_LOAD_PREFETCH", count);
         read_step.dependOn(&reads.step);
     }
+    test_step.dependOn(read_step);
 
     // the stereo WAV writer regression: planar planes interleaved
     const vae_audio = b.createModule(.{ .root_source_file = b.path("zig/src/families/h3/vae_audio.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
