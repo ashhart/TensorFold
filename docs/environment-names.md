@@ -968,6 +968,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_STAGE_TIMEOUT_S` | release, tool, test | other |
 | `TF_STAGE_WORLD` | release, tool, test | other |
 | `TF_STARTUP_RECEIPT` | release, tool | logs |
+| `TF_STEP5_VERIFY_SHARED` | release, tool, test | other |
 | `TF_SURGERY_DUMP` | release, tool, test | logs-content |
 | `TF_TAP_DEBUG` | release, tool, test | logs-content |
 | `TF_TAP_DIAG` | release, tool, test | logs |
