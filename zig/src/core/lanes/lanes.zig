@@ -33,6 +33,7 @@ pub const trim = @import("trim.zig");
 pub const config = @import("config.zig");
 pub const pocket_usage = @import("pocket_usage.zig");
 pub const stream = @import("stream.zig");
+pub const policy_clock = @import("policy_clock.zig");
 pub const backend = @import("backend.zig");
 pub const why = @import("why.zig");
 pub const paged_why = @import("paged_why.zig");

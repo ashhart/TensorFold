@@ -27,6 +27,7 @@ pub fn one(e: *Engine, s: *Stream, plan: Plan, windows: []const be.Window, out: 
             }
         }
     }
+    if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.verify, @import("policy_clock.zig").verifyKey(windows));
     try b.verify(windows, out);
     return true;
 }
@@ -36,6 +37,7 @@ pub fn shared(e: *Engine, plans: *[]Plan, windows: *[]be.Window, out: *[]be.Veri
     const b = e.backend;
     const grow = b.vtable.grow orelse {
         if (plans.*.len == 0) return false;
+        if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.verify, @import("policy_clock.zig").verifyKey(windows.*));
         try b.verify(windows.*, out.*);
         return true;
     };
@@ -74,6 +76,7 @@ pub fn shared(e: *Engine, plans: *[]Plan, windows: *[]be.Window, out: *[]be.Veri
     windows.* = windows.*[0..n];
     out.* = out.*[0..n];
     if (n == 0) return false;
+    if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.verify, @import("policy_clock.zig").verifyKey(windows.*));
     try b.verify(windows.*, out.*);
     return true;
 }
