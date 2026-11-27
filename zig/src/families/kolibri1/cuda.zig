@@ -10,6 +10,7 @@ pub const pack = @import("pack.zig");
 pub const weights = @import("weights.zig");
 pub const tree = @import("tree.zig");
 pub const kernels = @import("kernels.zig");
+pub const audit = @import("audit.zig");
 pub const forward = @import("forward.zig");
 pub const rounds = @import("rounds.zig");
 pub const snap = @import("snap.zig");
@@ -27,6 +28,7 @@ test {
     _ = @import("weights.zig");
     _ = @import("tree.zig");
     _ = @import("kernels.zig");
+    _ = @import("audit.zig");
     _ = @import("forward.zig");
     _ = @import("rounds.zig");
     _ = @import("snap.zig");
