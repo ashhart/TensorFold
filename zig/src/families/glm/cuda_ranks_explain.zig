@@ -48,5 +48,6 @@ pub fn explain(f: Fingerprint.Field) []const u8 {
         .config => "config.json",
         .program => "the executable",
         .checkpoint => "checkpoint metadata or shard bytes",
+        .prefill_trace => "TF_GLM_PREFILL_TRACE",
     };
 }
