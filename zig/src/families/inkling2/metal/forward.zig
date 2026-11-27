@@ -405,7 +405,7 @@ pub fn serialVisitAttend(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scrat
     var enc = e;
     var scope: prof.Profiler.Scope = .{ .encoder = enc };
     conv.declareConvResources(enc, s, &segs);
-    try visit_impl.attendSegments(m, &enc, s, v, &segs, &meta, null, false, null, &scope, 0);
+    try visit_impl.attendSegments(m, &enc, s, v, &segs, &meta, null, false, false, null, &scope, 0);
 }
 
 /// Single-row post-attention conv, residual, router, MoE, and loop stage for the CPU-affine4 serial reference.
