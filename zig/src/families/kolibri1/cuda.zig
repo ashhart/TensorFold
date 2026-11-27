@@ -11,6 +11,8 @@ pub const tree = @import("tree.zig");
 pub const kernels = @import("kernels.zig");
 pub const audit = @import("audit.zig");
 pub const forward = @import("forward.zig");
+pub const sparse = @import("sparse.zig");
+pub const indexed = @import("indexed.zig");
 pub const rounds = @import("rounds.zig");
 pub const snap = @import("snap.zig");
 pub const backend = @import("backend.zig");
@@ -19,6 +21,7 @@ pub const native = @import("native.zig");
 test {
     _ = @import("config.zig");
     _ = @import("config_v11.zig");
+    _ = @import("sparse.zig");
     _ = @import("names.zig");
     _ = @import("fixture.zig");
     _ = @import("ref.zig");
@@ -28,6 +31,7 @@ test {
     _ = @import("kernels.zig");
     _ = @import("audit.zig");
     _ = @import("forward.zig");
+    _ = @import("indexed.zig");
     _ = @import("rounds.zig");
     _ = @import("snap.zig");
     _ = @import("backend.zig");

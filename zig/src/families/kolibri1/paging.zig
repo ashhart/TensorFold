@@ -1,9 +1,12 @@
 //! Kolibri-1's paged full-layer caches: page geometry, the host pool's layout, the window and tree page views.
+const std = @import("std");
 const cuda = @import("cuda");
 const kv = @import("core").kv_pool;
 const fwd = @import("forward.zig");
 
 const Model = fwd.Model;
+const Chain = fwd.Chain;
+const elementsFrom = fwd.elementsFrom;
 const Pages = cuda.window_attention.Pages;
 const page_tokens = fwd.page_tokens;
 const round_rows = fwd.round_rows;
@@ -61,4 +64,18 @@ pub fn pagesFor(m: *const Model, prompt_slot: ?usize) ?Pages {
 pub fn treePages(m: *const Model, table: u64) ?cuda.tree_attention.Pages {
     if (!m.paged) return null;
     return .{ .table = table, .page = m.pageElems(), .tok = page_tokens, .stride = m.perSlot() };
+}
+
+/// Each full layer's cache offsets a chain, K then V, in bf16 elements from `origin`: [layer][chain][2].
+pub fn offsets(m: *Model, s: cuda.Stream, chains: []const Chain, dst: u64) !void {
+    const c = m.c;
+    const per = m.context * c.kv_heads * c.head_dim * 2;
+    const offs = try m.gpa.alloc(i64, c.layers * 2 * chains.len);
+    defer m.gpa.free(offs);
+    for (0..c.layers) |i| for (chains, 0..) |ch, j| {
+        const at = if (m.paged and c.full[i]) 0 else ch.slot * per; // paged: the layer's region, the table's rows
+        offs[(i * chains.len + j) * 2] = elementsFrom(m.origin, m.k[i] + at);
+        offs[(i * chains.len + j) * 2 + 1] = elementsFrom(m.origin, m.v[i] + at);
+    };
+    try m.upload(s, dst, std.mem.sliceAsBytes(offs));
 }

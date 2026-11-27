@@ -6,6 +6,17 @@ const v11_config = @import("config_v11.zig");
 pub const kolibri11 = v11_config;
 
 pub const max_layers = 64;
+
+/// Kolibri 1.1's `index_*` fields as config.json states them (their meaning: sparse.zig, each rule's source there).
+pub const Index = struct {
+    owners: [max_layers]bool = @splat(false), // `index_layers`
+    topk: usize = 0,
+    local: usize = 0,
+    sink: usize = 0,
+    pool: usize = 0, // `index_pool_size`
+    compression: usize = 0,
+    heads: usize = 0, // `index_num_heads`
+};
 pub const max_eos = 4;
 
 /// Why a check refused the checkpoint, kept for the caller's log line (tests read it instead).
@@ -47,7 +58,8 @@ pub const Config = struct {
     dense: [max_layers]bool = @splat(false), // `mlp_only_layers`: a SwiGLU MLP `dense_width` wide, no router
     dense_width: usize = 0,
     kv_from: [max_layers]?u8 = @splat(null), // `kv_source_layers`: reads that layer's cache, no k/v of its own
-    max_context: usize = 0, // 0: none; 1.1: index_topk, where a query attends every key (K and V NVFP4)
+    max_context: usize = 0, // 0: none; 1.1: index_pool_size, the keys one scoring stage covers
+    index: Index = .{}, // 1.1's indexer fields (`index_*`); sparse.zig turns them into core's policy and roles
 
     pub fn qkvDim(self: Config) usize {
         return (self.heads + 2 * self.kv_heads) * self.head_dim;
