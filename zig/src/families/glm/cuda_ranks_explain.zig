@@ -32,6 +32,7 @@ pub fn explain(f: Fingerprint.Field) []const u8 {
         .roce_wide => "TF_ROCE=1 at three ranks or more (the RoCE gather and the drafter split)",
         .draft_split => "TF_GLM_DRAFT_SPLIT=1 at three ranks or more (the drafter split)",
         .index_share => "TF_GLM_INDEX_SHARE",
+        .dflash2_one_sync => "TF_GLM_DFLASH2_ONE_SYNC",
         .kv_host => "TF_GLM_KV_HOST or TF_GLM_KV_HOST_SHARED",
         .kv_host_gib => "TF_GLM_KV_HOST_GIB",
         .solo => "TF_GLM_CHUNK_SOLO",
