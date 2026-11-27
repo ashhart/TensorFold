@@ -8,6 +8,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
 
+- GLM-5.3-Flash on CUDA: opt-in `TF_GLM_NVFP4_PROMPT_R3=1` runs the routed NVFP4 prompt kernels with three resident blocks per SM and shallower staging, keeping every output byte; unset or `0` keeps the original kernels. `tf-cuda-test glm-prompt-gemm-profile` profiles the GLM NVFP4 prompt GEMM shapes with a byte-equality check.
 - Prompt cache: a failed lookup is logged by its error and counted instead of being swallowed, and no longer reports a false keep count (#6133).
 
 - Zero-valued attention head counts and patch sizes in model configs are now rejected with a clear error instead of crashing during load (#6129).
