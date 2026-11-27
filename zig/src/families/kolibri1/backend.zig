@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const fwd = @import("forward.zig");
 const rounds = @import("rounds.zig");
+const indexed = @import("indexed.zig");
 const kern = @import("kernels.zig");
 const snap = @import("snap.zig");
 const limits = @import("context.zig");
@@ -62,7 +63,7 @@ pub const Kolibri = struct {
     meta: cuda.DeviceBuffer, // a draw's first position minus one, a window each
     slot_bufs: []cuda.DeviceBuffer, // a slot's last-row logits, then its rule: two a slot
     next: u64 = 0,
-    steps: []?fwd.Model.Step, // a slot's one-row step, captured at its first use (null: not yet)
+    steps: []?fwd.Model.Step, // a slot's one-row steps under and past the index capacity, captured at first use
     graphed: bool, // TENSORFOLD_KOLIBRI_GRAPHS=0 runs every step and round eager
     rounds: rounds.Rounds, // a decode round of several rows: its shape's graph (graphed)
     pool: ?kv.Pool = null, // paged: the pages every slot leases (attach)
@@ -97,7 +98,7 @@ pub const Kolibri = struct {
             b.* = try cuda.DeviceBuffer.alloc(d, if (i % 2 == 0) v * 4 else @sizeOf(cuda.sample.Rule));
             made += 1;
         }
-        const steps = try gpa.alloc(?fwd.Model.Step, m.slotCap());
+        const steps = try gpa.alloc(?fwd.Model.Step, 2 * m.slotCap());
         @memset(steps, null);
         return .{ .gpa = gpa, .d = d, .m = m, .k = k, .s = s, .free = free, .logits = logits, .logits16 = logits16, .tok = tok, .meta = meta, .slot_bufs = bufs, .steps = steps, .graphed = graphed, .rounds = .{ .engine = .{ .d = d } } };
     }
@@ -422,8 +423,9 @@ pub const Kolibri = struct {
             try x.m.forward(x.ops(), &.{.{ .slot = l.slot, .p0 = l.len, .tokens = &.{token} }}, false, null, x.logits.ptr);
             return x.logits.ptr;
         }
-        const g = &x.steps[l.slot];
-        if (g.* == null) g.* = try x.m.captureStep(x.ops(), l.slot);
+        const past = indexed.pastCap(x.m, l.len);
+        const g = &x.steps[2 * l.slot + @intFromBool(past)];
+        if (g.* == null) g.* = try x.m.captureStep(x.ops(), l.slot, past);
         try x.m.step(x.ops(), &g.*.?, token, l.len);
         return g.*.?.logits;
     }
