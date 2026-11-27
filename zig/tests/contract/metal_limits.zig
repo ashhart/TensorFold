@@ -88,8 +88,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "qwen27 norm steer ")) {
         if (!assemble) return undefined;
-        // the serving specialization: quant_gpu's steer key, on 64-column sums where this GPU has tensor units
-        const q = tf.qwen27.quant_gpu;
+        const q = tf.qwen27.quant_gpu; // serving's steer key: 64-column sums where this GPU has tensor units
         const here = try q.specializedSource(a, try q.steerKey(contract.steer.hidden, if (device.tensorUnits()) 64 else 0));
         return .{ .decl = d, .function = fun, .here = here, .pre_m5 = try q.specializedSource(a, try q.steerKey(contract.steer.hidden, 0)) };
     }
