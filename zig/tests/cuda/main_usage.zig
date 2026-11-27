@@ -227,6 +227,8 @@ pub const usage =
     \\  kolibri11-fp4-cache MODEL IDS Kolibri 1.1: indexed layers keep K and V as NVFP4 (sliding, Kolibri-1: bf16)
     \\  nvfp4-round                 tf_nvfp4_round_kv: K and V rows and cache rows equal core nvfp4_round bit for bit
     \\  kolibri-full MODEL IDS N    Kolibri-1: eager rows, steps, drafted, sampled, shared rounds, cuts and kept states alike
+    \\  kolibri-audit-counts MODEL IDS N D  Kolibri: N prompt and D decode rows' launches per layer, checked by layer kind
+    \\  kolibri-audit-taps MODEL IDS N OUT [INJECT]  Kolibri: one prompt's residuals and detail layers' stages into OUT
     \\  kolibri-pages MODEL TEXT N  Kolibri-1: full layers in pool pages == linear caches, replies and logits
     \\  kolibri-greedy MODEL PROMPTS N OUT  Kolibri-1 greedy from each prompt (JSON id lists): ids and top-2 margins
     \\  kolibri-logits MODEL IDS OUT [PROMPTS]  Kolibri-1's teacher-forced fp32 logits of 2,048 prompt rows; each prompt's last
