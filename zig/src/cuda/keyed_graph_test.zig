@@ -16,8 +16,7 @@ const Fake = struct {
     var eager: usize = 0;
     var destroyed: usize = 0;
     var verdict: abi.ExecUpdateResult = .success;
-    /// cuGraphLaunch fails while set, with 600 (not ready): Driver.check returns that one without the error log
-    /// a test runner counts as a failure, and the cache's cleanup does not depend on which error it was.
+    /// cuGraphLaunch returns 600 (NotReady) without an error log; cleanup must not depend on which error failed.
     var launch_fails = false;
     fn begin(_: abi.Stream, _: abi.CaptureMode) callconv(.c) abi.Result {
         capturing = true;
