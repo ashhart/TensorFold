@@ -42,6 +42,7 @@ pub const Ask = struct {
     op: Op,
     retain: u32 = 0,
     prompt: []const u32 = &.{},
+    salt: ?u64 = null, // drop: the exact cache tenant; masked key words alone are not an identity
     starts: []const u32 = &.{},
     spans: []const [2]u32 = &.{},
     images: []const Image = &.{}, // drop: the request's images without pixels, for a framed family's key

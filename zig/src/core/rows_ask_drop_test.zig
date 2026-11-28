@@ -166,6 +166,11 @@ fn open(g: *fixture.Gate) void {
     g.release.store(true, .release);
 }
 
+fn open_after_settle(g: *fixture.Gate) void {
+    std.Io.sleep(t.io, .fromMilliseconds(11_000), .awake) catch {};
+    g.release.store(true, .release);
+}
+
 test "drop: a write the I/O thread holds lands first, so another conversation's save stays and its own goes" {
     const x = try fixture.Fixture.open("ask-drop", .off, false, 1 << 30);
     defer x.close();
@@ -186,6 +191,25 @@ test "drop: a write the I/O thread holds lands first, so another conversation's 
     try t.expectEqualSlices(u32, theirs[0..601], x.r.states.items[0].tokens);
     try t.expectEqual(@as(usize, 1), fixture.files(x.r.dir, ".st"));
     try t.expectEqual(@as(usize, 1), x.s.entries.items.len);
+}
+
+test "drop: an unrelated write slower than the settle limit still lands" {
+    const x = try fixture.Fixture.open("ask-drop-slow", .off, false, 1 << 30);
+    defer x.close();
+    var hold: fixture.Gate = .{};
+    defer hold.release.store(true, .release);
+    x.r.file_io = hold.io();
+    const theirs = fixture.prompt(22);
+    const unknown = fixture.prompt(23);
+    try x.keep(&theirs, 600);
+    try fixture.Gate.wait(&hold.entered);
+    const opener = try std.Thread.spawn(.{}, open_after_settle, .{&hold});
+    const named = drop(&x.s, &unknown);
+    opener.join();
+    try x.settle();
+    try t.expectEqual(@as(u32, 0), named.dropped + named.disk_dropped + named.shared);
+    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+    try t.expectEqualSlices(u32, theirs[0..601], x.r.states.items[0].tokens);
 }
 
 test "drop: a compact image collision leaves the other exact image state" {
@@ -214,4 +238,54 @@ test "drop: a compact image collision leaves the other exact image state" {
         other_left = true;
     };
     try t.expect(other_left);
+}
+
+test "drop: identical masked cache words delete only the named salt" {
+    var f: fake.Fake = .{ .gpa = a };
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    const words: [3000]u32 = @splat(11);
+    const one: u64 = 0x1111_2222_3333_4444;
+    const two: u64 = 0x5555_6666_7777_8888;
+    f.prompt = &words;
+    f.at = 1000;
+    s.salt = one;
+    try t.expect(s.keep(&words, 1000, null, &.{}, &.{}));
+    f.at = 2000;
+    s.salt = two;
+    try t.expect(s.keep(&words, 2000, null, &.{}, &.{}));
+    s.salt = null;
+    try t.expectEqual(@as(usize, 2), s.entries.items.len);
+    var named: Ask = .{ .op = .drop, .prompt = &words, .salt = one };
+    named.answer(&s, .{});
+    try t.expect(named.done.load(.acquire));
+    try t.expectEqual(@as(u32, 1), named.dropped);
+    try t.expectEqual(@as(usize, 1), s.entries.items.len);
+    try t.expectEqual(@as(?u64, two), s.entries.items[0].salt);
+    s.salt = two;
+    const other = s.find(&words, &.{}, &.{}) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(@as(u32, 2000), other.at);
+}
+
+test "drop: a salted shared survivor reports the same RAM resume as a real lookup" {
+    var f: fake.Fake = .{ .gpa = a };
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    const words: [3000]u32 = @splat(17);
+    const salt: u64 = 0x1234_5678_9abc_def0;
+    f.prompt = &words;
+    f.at = 1000;
+    s.salt = salt;
+    try t.expect(s.keep(&words, 1000, null, &.{}, &.{}));
+    s.entries.items[0].shared = true;
+    s.salt = null;
+    var named: Ask = .{ .op = .drop, .prompt = &words, .salt = salt };
+    named.answer(&s, .{});
+    try t.expect(named.done.load(.acquire));
+    try t.expectEqual(@as(u32, 0), named.dropped);
+    try t.expectEqual(@as(u32, 1), named.shared);
+    try t.expectEqual(@as(u32, 1000), named.out.ram);
+    s.salt = salt;
+    const survivor = s.find(&words, &.{}, &.{}) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(named.out.ram, survivor.at);
 }
