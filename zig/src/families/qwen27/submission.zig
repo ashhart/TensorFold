@@ -25,6 +25,11 @@ fn select(device: anytype, requested: bool, ane_requested: bool) !@typeInfo(@Typ
     return device.queue();
 }
 
+/// A Metal 4 primary already owns every pass; only a Metal 3 primary needs the separate verify queue.
+pub fn separateVerifyQueue(primary: anytype, wanted: bool) bool {
+    return wanted and !primary.isMetal4();
+}
+
 test "Qwen27 selects Metal 4 only when requested and supported" {
     const Fake = struct {
         available: bool,
@@ -53,6 +58,18 @@ test "Qwen27 selects Metal 4 only when requested and supported" {
     attempted = false;
     try std.testing.expectEqual(3, try select(Fake{ .available = false, .attempted = &attempted }, true, false));
     try std.testing.expect(attempted);
+}
+test "Qwen27 whole-queue Metal 4 owns verify without a second queue" {
+    const Primary = struct {
+        metal4: bool,
+
+        pub fn isMetal4(p: @This()) bool {
+            return p.metal4;
+        }
+    };
+    try std.testing.expect(!separateVerifyQueue(Primary{ .metal4 = true }, true));
+    try std.testing.expect(separateVerifyQueue(Primary{ .metal4 = false }, true));
+    try std.testing.expect(!separateVerifyQueue(Primary{ .metal4 = false }, false));
 }
 
 test "Qwen27 submission exposes its Metal queue API on a host" {
