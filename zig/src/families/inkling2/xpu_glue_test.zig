@@ -198,6 +198,8 @@ test "inkling2 xpu glue: embed takes a grid of rows, the row width and eps" {
     try t.expectEqual([3]u32{ 7, 1, 1 }, Mock.launches[0].grid);
     try expectArgs(&.{ p(2), p(4), p(6), p(8), i(2304), .{ .float = 1e-6 } }, Mock.launches[0]);
     try t.expectError(error.Inkling2Rows, G.embed(&kern, 0, 0, ptr(2), ptr(4), ptr(6), ptr(8), 1e-6));
+    try t.expectError(error.Inkling2Eps, G.embed(&kern, 0, 7, ptr(2), ptr(4), ptr(6), ptr(8), 1e-5));
+    try t.expectEqual(@as(usize, 1), Mock.count); // only the first call launched
 }
 
 fn mixOf(rows: u32, blocks: u32) k.Mix {
