@@ -791,7 +791,7 @@ registerInputHistoryIpc({ reserveOperation: () => workspaceMutationGuard.reserve
 registerMessageQuoteIpc({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['input:quotes'] }) })
 registerReadableExportRuntime({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['export:readable'] }) })
 registerDocumentLibraryRuntime({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['documents:library'] }) })
-  registerRequestLogView()
+registerRequestLogView({ defaultPath: () => engineService()?.envOverrides().TENSORFOLD_REQUEST_LOG ?? null })
 const attachmentTextService = createAttachmentTextService({ helperPath: computerHelperPath })
 handle('attachments:textCapability', () => { requireSecurityRole('operator', 'check local text extraction'); return attachmentTextService.getCapability() })
 handle('attachments:extractText', (_event, input) => { requireSecurityRole('operator', 'read text from a selected file'); return attachmentTextService.extract(input) })

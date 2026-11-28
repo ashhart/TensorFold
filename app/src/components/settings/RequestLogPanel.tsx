@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/ipc'
 import { useAuthoredText } from '../../lib/preferences/useAuthoredText'
 import { Button, Input } from '../ui'
@@ -15,25 +15,30 @@ export function RequestLogPanel() {
   const [selected, setSelected] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const readSeq = useRef(0)
 
   const load = useCallback(async (requested?: string) => {
+    const seq = readSeq.current + 1
+    readSeq.current = seq
     setBusy(true)
     setNotice(null)
     try {
       const next = await api.requestLogViewRead(requested ? { path: requested } : {})
+      if (seq !== readSeq.current) return
       setSnapshot(next)
-      if (next.path) setPath(next.path)
-      setSelected(current => (current && next.entries.some(entry => entry.id === current) ? current : next.entries[0]?.id ?? null))
+      setPath(current => (current ? current : next.path ?? ''))
+      setSelected(current => (current && next.entries.some(entry => entry.id === current) ? current : next.entries.at(-1)?.id ?? null))
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error))
+      if (seq === readSeq.current) setNotice(error instanceof Error ? error.message : String(error))
     } finally {
-      setBusy(false)
+      if (seq === readSeq.current) setBusy(false)
     }
   }, [])
 
   useEffect(() => { void load() }, [load])
 
   const entry: RequestLogEntry | null = snapshot?.entries.find(row => row.id === selected) ?? null
+  const rows = [...(snapshot?.entries ?? [])].reverse()
   const state = (row: RequestLogEntry) => (row.status === 0 ? tx('pending') : row.status >= 400 ? tx('Error') : String(row.status))
   const facts = entry ? [
     { name: 'finish_reason', value: entry.finishReason ?? '' },
@@ -61,7 +66,7 @@ export function RequestLogPanel() {
       {snapshot?.read && snapshot.entries.length > 0 && (
         <div className="grid gap-3 md:grid-cols-2">
           <ul aria-label={envName} className="max-h-72 space-y-1 overflow-auto rounded-lg border border-line bg-card p-2">
-            {snapshot.entries.map(row => (
+            {rows.map(row => (
               <li key={row.id}>
                 <button type="button" onClick={() => setSelected(row.id)} aria-current={row.id === selected ? 'true' : undefined} className={`w-full rounded-md px-2 py-1.5 text-left text-[13px] ${row.id === selected ? 'bg-card-2 text-ink' : 'text-ink-2 hover:bg-card-2'}`}>
                   <span className="tabular-nums">{state(row)}</span> · {row.model ?? '—'} · {row.id}
