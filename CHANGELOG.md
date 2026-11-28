@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Sampling: host draws through `gpu_rule.sample` and `gpu_full.plan`, which serve streams that share a round, keep their `top_k` and `top_p` candidates with a bounded heap or a selection instead of sorting every logit in the row, and every draw keeps its token (#3455, fixes #3396).
+
 - Flash Next CUDA: the rows store sizes its staging permit from the served window instead of a fixed 1 GiB, so kept states past about 31K tokens are no longer skipped with `StagingFull` (thanks @shantanugoel).
 
 - Inkling 2 on CUDA: an EXL3 launch that runs a layer's five input projections (q, gate, r, k and v) as one rotation and one linear launch, each member computed exactly as by its own launch, passes gates 1 to 4 of the kernel contract with planted controls; nothing serves it yet (#4874, refs #3476).
