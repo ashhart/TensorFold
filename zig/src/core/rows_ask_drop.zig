@@ -56,7 +56,8 @@ pub fn drop(a: *ask.Ask, s: *pc.Store, keys: ask.Keys) void {
     const r = s.disk;
     if (r) |d| settle(d); // every save lands and is indexed before any state is selected
     for (s.entries.items) |e| if (!e.expired and e.salt == a.salt and selected(s, n, e)) {
-        if (stays(s, n, e.tokens, e.shared)) {
+        const target: Target = .{ .tokens = e.tokens, .salt = e.salt, .frame = e.image_frame, .images = e.images };
+        if (stays(s, n, target, e.shared)) {
             a.shared += 1;
             continue;
         }
@@ -73,7 +74,8 @@ pub fn drop(a: *ask.Ask, s: *pc.Store, keys: ask.Keys) void {
         i -= 1;
         const st = d.states.items[i];
         if (!n.related(st.tokens)) continue;
-        if (stays(s, n, st.tokens, st.shared)) {
+        const target: Target = .{ .tokens = st.tokens, .salt = null };
+        if (stays(s, n, target, st.shared)) {
             a.shared += 1;
             continue;
         }
@@ -84,14 +86,31 @@ pub fn drop(a: *ask.Ask, s: *pc.Store, keys: ask.Keys) void {
     a.freed = held -| d.held();
 }
 
+const Target = struct {
+    tokens: []const u32,
+    salt: ?u64,
+    frame: u32 = 0,
+    images: []const images.Identity = &.{},
+};
+
 /// Whether a state of the conversation stays: past the named prompt only a shared cut; below it, one another uses.
-fn stays(s: *const pc.Store, n: Named, t: []const u32, flagged: bool) bool {
+fn stays(s: *const pc.Store, n: Named, target: Target, flagged: bool) bool {
     if (flagged) return true;
-    if (!n.below(t)) return false;
-    for (s.entries.items) |e| if (!e.expired and prefixOf(t, e.tokens) and others(n, e)) return true;
+    if (!n.below(target.tokens)) return false;
+    for (s.entries.items) |e| if (!e.expired and prefixOf(target.tokens, e.tokens) and
+        compatible(target, e) and others(n, e)) return true;
+    // Disk states have no salt, frame or image identity; they are evidence only for a target with the same absence.
+    if (target.salt != null or target.frame != 0 or target.images.len != 0 or !images.diskSafe(target.tokens)) return false;
     const d = s.disk orelse return false;
-    for (d.states.items) |st| if (prefixOf(t, st.tokens) and (st.shared or !n.related(st.tokens))) return true;
+    for (d.states.items) |st| if (prefixOf(target.tokens, st.tokens) and (st.shared or !n.related(st.tokens))) return true;
     return false;
+}
+
+/// A dependent can resume through this exact target: tenant, frame and stored images agree through their common prefix.
+fn compatible(target: Target, e: *const pc.Entry) bool {
+    if (target.salt != e.salt or target.frame != e.image_frame or e.images.len < target.images.len) return false;
+    for (target.images, 0..) |image, i| if (!std.meta.eql(image, e.images[i])) return false;
+    return e.images.len == target.images.len or e.images[target.images.len].at >= target.tokens.len;
 }
 
 /// A RAM state other conversations use: theirs, a shared cut, or below the prompt a branch point (policy.own's rule).
