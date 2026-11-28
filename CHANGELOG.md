@@ -71,6 +71,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - TFQ3: Flash Next, GLM and the other TFQ3 readers share one copy of the format's span, overlap and packed-size arithmetic in `core/tfq3_format.zig` (format move, piece 2); results and refusals are unchanged (#5341). Thanks @jschmied.
 - Docs: the Qwen3.8-27B recipe notes `TF_DSPINE_WINDOW=4096` as an optional DSpine setting for agent work on the measured RTX PRO 4500 (sm_120), with an RTX 5090's mixed stock-main results by text kind as a caveat; the checkpoint's window stays the default (#PR, refs #2592).
+- Docs: the Qwen3.8-27B recipe notes `TF_DSPINE_WINDOW=4096` as an optional DSpine setting for agent work on the measured RTX PRO 4500 (sm_120), with an RTX 5090's mixed stock-main results by text kind as a caveat; the checkpoint's window stays the default (#5544, refs #2592).
 
 - `tensorfold log` recognises request-log records by the fields each shape must carry instead of by field count, so a record with an extra field no longer splits a request and its reply into two rows (#5492, thanks @devopsfortunato).
 
