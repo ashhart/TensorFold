@@ -445,18 +445,23 @@ pub const Model = struct {
         try m.copy(s, if (out) off else conv, if (out) conv else off, bytes);
     }
 
-    pub fn save(m: *const Model, s: cuda.Stream, at: u32) !*Saved {
+    pub fn blank(m: *const Model, at: u32) !*Saved {
         if (at == 0 or at > m.context) return error.NotAtMark;
-        const gpa = m.gpa;
-        const saved = try gpa.create(Saved);
-        errdefer gpa.destroy(saved);
+        const saved = try m.gpa.create(Saved);
+        errdefer m.gpa.destroy(saved);
         const lp = m.w.c.text.loop.?;
         saved.* = .{ .at = at, .visits = m.w.p.n_visits, .passes = lp.passes, .hidden = m.w.c.text.hidden, .buf = try cuda.DeviceBuffer.alloc(m.d, @intCast(@max(snapshotBytes(m, at), 256))) };
+        errdefer saved.buf.free();
+        return saved;
+    }
+
+    pub fn save(m: *const Model, s: cuda.Stream, at: u32) !*Saved {
+        const saved = try m.blank(at);
+        errdefer m.gpa.destroy(saved);
         errdefer saved.buf.free();
         try m.copyState(s, saved, true);
         return saved;
     }
-
     pub fn restore(m: *const Model, s: cuda.Stream, saved: *const Saved) !void {
         const lp = m.w.c.text.loop.?;
         if (saved.visits != m.w.p.n_visits or saved.passes != lp.passes or saved.hidden != m.w.c.text.hidden)
