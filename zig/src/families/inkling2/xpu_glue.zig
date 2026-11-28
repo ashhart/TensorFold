@@ -1,7 +1,8 @@
 //! Inkling 2's glue on the Intel GPU (glue.cl): the launch plan of embed, mix, conv, router, head and projections.
 const std = @import("std");
 const config = @import("config.zig");
-const proj = @import("xpu_proj.zig");
+/// The projections' tile tables (xpu_proj.zig), for the callers that build a weight.
+pub const proj = @import("xpu_proj.zig");
 
 pub const Ptr = ?*anyopaque;
 
@@ -46,10 +47,23 @@ pub const Geometry = struct {
     vocab: u32,
     unpadded_vocab: u32,
 
-    /// Mini's, the one the single image is compiled for (no -DHIDDEN or -DKV_WIDTH is passed to ocloc).
+    /// The image's two builds: Mini's (no -DHIDDEN or -DKV_WIDTH) and Mini-tiny's (-DHIDDEN=256 -DKV_WIDTH=256).
+    pub const Variant = enum { mini, tiny };
+
+    /// Mini's geometry: the default build.
     pub const compiled: Geometry = .{ .hidden = 2304, .heads = 24, .kv_heads = 8, .experts = 128, .topk = 8, .vocab = 201024, .unpadded_vocab = 200058 };
 
-    /// The geometry of a config's glue; refuses one the compiled image cannot run.
+    /// The Mini-tiny checkpoint's geometry: the second build.
+    pub const compiled_tiny: Geometry = .{ .hidden = 256, .heads = 4, .kv_heads = 2, .experts = 16, .topk = 4, .vocab = 201024, .unpadded_vocab = 200058 };
+
+    /// The build a geometry runs on, or null if neither was compiled for its hidden and key widths.
+    pub fn variant(g: Geometry) ?Variant {
+        if (g.hidden == compiled.hidden and g.kvWidth() == compiled.kvWidth()) return .mini;
+        if (g.hidden == compiled_tiny.hidden and g.kvWidth() == compiled_tiny.kvWidth()) return .tiny;
+        return null;
+    }
+
+    /// The geometry of a config's glue; refuses one no build was compiled for.
     pub fn fromText(t: config.Text) error{Inkling2Geometry}!Geometry {
         const l = t.local;
         if (l.q != t.global.q or l.kv != t.global.kv or l.dim != config.head_dim or t.global.dim != config.head_dim) return error.Inkling2Geometry;
@@ -61,7 +75,7 @@ pub const Geometry = struct {
 
     /// Refuses what the image's constants and the kernels' tiles do not cover: HIDDEN, KV_WIDTH, K and row multiples.
     pub fn check(g: Geometry) error{Inkling2Geometry}!void {
-        if (g.hidden != compiled.hidden or g.kvWidth() != compiled.kvWidth()) return error.Inkling2Geometry;
+        if (g.variant() == null) return error.Inkling2Geometry;
         if (g.heads == 0 or g.kv_heads == 0 or g.queryWidth() % 256 != 0 or g.hidden % 256 != 0) return error.Inkling2Geometry;
         if (g.experts == 0 or g.experts > max_experts or g.topk == 0 or g.topk > g.experts or g.topk > max_picks) return error.Inkling2Geometry;
         if (g.vocab % 16 != 0 or g.unpadded_vocab == 0 or g.unpadded_vocab > g.vocab) return error.Inkling2Geometry;
@@ -185,7 +199,7 @@ pub const Weight = struct { w: Ptr, tiles: Ptr, n_tiles: u32 };
 /// Rows of the final mix whose logits are wanted, staged contiguous at stride hidden in `x`.
 pub const Head = struct { rows: u32, x: Ptr, w: Weight, logits: Ptr, capped: Ptr, best: Ptr, best_id: Ptr, top_v: Ptr, top_id: Ptr };
 
-/// Dev: Context, Module, Kernel, Stream; load, unload, kernel, deinit, dispatch(kernel, stream, grid, args tuple).
+/// Dev: Context, Module, Kernel, Stream; load, unload, kernel, deinit, indirect(ctx, kernel), dispatch(kernel, ...).
 pub fn Glue(comptime Dev: type) type {
     return struct {
         pub const Kernels = struct {
@@ -232,6 +246,8 @@ pub fn Glue(comptime Dev: type) type {
                     @field(k, n[0]) = try Dev.kernel(k.mod, n[1], .{ n[2], 1, 1 });
                     made += 1;
                 }
+                // the key and value convs of one launch reach the value buffers from the key pointers (ConvPair)
+                try Dev.indirect(ctx, k.conv);
                 return k;
             }
 
@@ -304,11 +320,13 @@ pub fn Glue(comptime Dev: type) type {
             });
         }
 
-        /// Distance of `b` from `a` in bf16 elements, as the paired launch addresses the second buffer.
+        /// Distance of `b` from `a` in bf16 elements, as the paired launch addresses the second buffer (0 to 2^32 - 1).
         fn elements(a: Ptr, b: Ptr) error{Inkling2Pair}!i64 {
             if (a == null or b == null) return 0;
             const d = @as(i64, @intCast(@intFromPtr(b))) - @as(i64, @intCast(@intFromPtr(a)));
             if (@rem(d, 2) != 0) return error.Inkling2Pair;
+            // launch.dispatch sets every integer argument as 32 bits: the value buffers lie after the key ones, near
+            if (d < 0 or @divExact(d, 2) > std.math.maxInt(u32)) return error.Inkling2Pair;
             return @divExact(d, 2);
         }
 
