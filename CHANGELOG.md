@@ -9,11 +9,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal: adds opt-in GLP additive control vectors for Qwen3.8-27B through `--glp FILE` and `--glp-alpha`. Startup reports the escaped filename, exact file SHA-256 and that replies are steered. Other modes, unsupported families/backends and malformed files are refused. Saved conversation states include the file hash and applied strength in their identity; older states start cold once after upgrading because the new kernel source also changes their identity. The engine ships no derived vectors or measurement receipts. Implements the GLP format defined by the `weightless` project (@msuiche) (#1835, fixes #1834). Thanks to @BlivionIaG.
 - Qwen3.8-27B on Metal: with `--glp` and MTP drafts both enabled, the control vector's last-layer direction is no longer applied a second time inside the MTP head; the head reads the steered target rows with its own final norm, and output is unchanged without `--glp` (#1835).
 - Metal: adds opt-in GLP additive control vectors for Qwen3.8-27B through `--glp FILE` and `--glp-alpha`. Startup reports the escaped filename, exact file SHA-256 and that replies are steered. Other modes, unsupported families/backends and malformed files are refused. Saved conversation states include the file hash and applied strength in their identity; older states start cold once after upgrading because the new kernel source also changes their identity. The engine ships no derived vectors or measurement receipts. Implements the GLP format defined by the `weightless` project (@msuiche) (#1835, fixes #1834). Thanks to @BlivionIaG.
+- CUDA ERNIE 5.5: the mHC pre step (a row's mixes, Sinkhorn and the collapse's RMSNorm) runs under the kernel contract with planted controls; serving is unchanged (#5301, thanks @Bizuayeu).
+
+- Desktop setup names each installed model's Use action, shows one Continue once connected, preserves focus when readiness replaces the inline Continue, and makes the Connected status legible (#4826) Thanks @taylorarndt for the report.
+
 - Add an off-by-default **Completion sound** preference for focused replies, independent of background notifications and compatible with existing consumers. (#4828) Thanks @taylorarndt for the report.
 
 - CUDA kernel contract: on sm_120 and sm_121 the grouped EXL3 baseline controls (`tf_ctl_exl3_grouped_old_*`, main's loop that gate 3 holds the load-ahead kernels to) work out each lane's word indices once, before the k loop, so nvcc 13.3 gives `contract_controls` one form between identical compiles; the served images are unchanged (#5262, refs #5123).
 
-
+- TFQ3: Flash Next, GLM and the other TFQ3 readers share one copy of the format's span, overlap and packed-size arithmetic in `core/tfq3_format.zig` (format move, piece 2); results and refusals are unchanged (#5341). Thanks @jschmied.
 
 - `tensorfold log` recognises request-log records by the fields each shape must carry instead of by field count, so a record with an extra field no longer splits a request and its reply into two rows (#5492, thanks @devopsfortunato).
 
