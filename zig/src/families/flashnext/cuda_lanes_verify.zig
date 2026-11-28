@@ -61,15 +61,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (n == 1 or cap <= 1) {
                     // TF_FLASHNEXT_GRAPH_TAIL: row-best condition (penalized rows wait until after edit)
                     for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").NS(S).bestFirst(wins[wi].stream.sampling, wins[wi].masks) and !wins[wi].stream.penalties.active();
-                    for (seqs[0..n], ds[0..n], idss[0..n]) |q, d, ids| {
+                    // each lone window lowered and drawn before the next verifies: paged drafts score into one buffer
+                    for (seqs[0..n], ds[0..n], idss[0..n], drafted[at..][0..n], 0..) |q, d, ids, wi, i| {
                         if (d.logit_paged and self.ranks == null) try self.ops().verifyIn(q, d, ids, self.logits.ptr) else try self.ops().verify(q, d, ids);
+                        if (wins[wi].stream.penalties.active()) try self.penalize(wins, drafted[at + i ..][0..1], ds[i..][0..1], false);
+                        try self.ops().draws(d, wins[wi].stream.sampling, wins[wi].masks, out[wi].sampled[0..wins[wi].rows()]);
                     }
-                } else if (self.ranks) |r| {
+                    at += n;
+                    continue;
+                }
+                if (self.ranks) |r| {
                     try r.verifyMany(@TypeOf(self.tri()), self.tri(), seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
                 } else try self.ops().verifyMany(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
                 // penalized windows' rows lowered before any draw reads them (none: nothing runs)
-                if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], n > 1 and cap > 1 and self.ranks == null);
-                if (n > 1 and cap > 1 and self.ranks == null) {
+                if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], self.ranks == null);
+                if (self.ranks == null) {
                     var sms: [round_streams]?mtp.Sampling = undefined;
                     var masks: [round_streams][]const u32 = undefined;
                     var outputs: [round_streams][]u32 = undefined;
