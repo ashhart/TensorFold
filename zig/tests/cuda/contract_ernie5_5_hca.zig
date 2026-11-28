@@ -163,6 +163,7 @@ pub const Compress = struct {
     pub fn reference(self: *Compress, want: []f64, mag: []f64) !void {
         const a = self.rig.gpu.gpa;
         a.free(self.extra);
+        self.extra = &.{};
         self.extra = try a.alloc(f64, want.len);
         const u = 0x1p-24;
         var t: [2 * hh.ratio]f64 = undefined;
