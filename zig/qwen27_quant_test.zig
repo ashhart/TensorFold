@@ -6,6 +6,15 @@ const projection = @import("src/families/qwen27/projection.zig");
 pub const lane_projection = @import("src/core/lane_projection.zig");
 pub const row_projection = @import("src/core/row_projection.zig");
 pub const checkpoint_metal = @import("src/core/checkpoint_metal.zig");
+pub const safetensors = @import("src/core/safetensors.zig");
+pub const checkpoint_file_cache = @import("src/core/checkpoint_file_cache.zig");
+pub const draft_ops = @import("draft_ops");
+pub const bf16_topk = @import("bf16_topk");
+pub const bf16_topk_gpu = @import("bf16_topk_gpu");
+pub const shared_attention = @import("src/core/shared_attention.zig");
+pub const affine4 = @import("src/core/affine4.zig");
+pub const affine4_lane = @import("src/core/affine4_lane.zig");
+pub const checkpoint_host = @import("src/core/checkpoint.zig");
 pub const gpu_profile = @import("src/core/gpu_profile.zig");
 const a = std.testing.allocator;
 const t = std.testing;
@@ -452,4 +461,8 @@ test "qwen27 quant: 5-bit and 6-bit g64 keep v1.3.4's K split on decode and prom
             if (bits == 4) try t.expect(key.slices == p.slices or key.slices == prompt4) else try t.expectEqual(v134, key.slices);
         }
     };
+}
+
+test {
+    _ = @import("src/families/qwen27/dflash/root.zig");
 }

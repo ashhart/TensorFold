@@ -87,8 +87,8 @@ pub const Model = struct {
         const later: ?core.checkpoint_metal.Later = if (mode == .prepared_q4_reference) Backend.linear else null;
         for (shards) |file| try model.checkpoint.addFileSplit(target.device, file, "", null, later);
         model.backend = try Backend.initBound(a, target, &model.checkpoint, c);
-        model.backend.frame.concurrent = try @import("sys").environment.read(bool, "TF_Q27_DRAFT_CONCURRENT", false);
         errdefer model.backend.deinit();
+        model.backend.frame.concurrent = try @import("sys").environment.read(bool, "TF_Q27_DRAFT_CONCURRENT", false);
         model.graph = try loadGraph(a, &model.backend);
         errdefer model.graph.deinit();
         if (mode == .prepared_q4_reference) try model.backend.prepare();
@@ -455,4 +455,38 @@ fn binding(a: std.mem.Allocator, target: backend_mod.Target, prefix: []const u8,
     const s = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".scales" })));
     const b = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".biases" })));
     return ck.validate(w, s, b, format, target.config.vocab, target.config.hidden);
+}
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+test "qwen27 quant: invalid DFlash concurrency flag releases backend resources" {
+    const a = std.testing.allocator;
+    var record: mtl.Record = .{};
+    var checkpoint = core.checkpoint_metal.Checkpoint.init(a);
+    defer checkpoint.deinit();
+    var kernels = @import("../quant_gpu.zig").Kernels{ .allocator = a, .device = record.device() };
+    var kernels_live = true;
+    defer if (kernels_live) kernels.deinit();
+    var config = @import("fixtures.zig").toy;
+    config.head_dim = 32;
+    const target: backend_mod.Target = .{
+        .device = record.device(),
+        .queue = .{},
+        .checkpoint = &checkpoint,
+        .config = .{ .hidden = 64, .vocab = 64, .layers = 64 },
+        .weights = .{ .embed = undefined, .head = .{ .words = .{ .buffer = record.virtual() }, .pairs = .{ .buffer = record.virtual() }, .n = 64, .k = 64, .tile = 32, .slices = 1 } },
+        .kernels = &kernels,
+        .glue = undefined,
+        .dims = undefined,
+    };
+    try std.testing.expectEqual(@as(c_int, 0), setenv("TF_Q27_DRAFT_CONCURRENT", "2", 1));
+    defer _ = unsetenv("TF_Q27_DRAFT_CONCURRENT");
+    const live_before = record.live_bytes;
+    const released_before = record.released;
+    try std.testing.expectError(error.InvalidEnvironment, Model.openBound(a, target, config, &.{}, .bf16_reference));
+    kernels.deinit();
+    kernels_live = false;
+    try std.testing.expectEqual(live_before, record.live_bytes);
+    try std.testing.expect(record.released > released_before);
 }

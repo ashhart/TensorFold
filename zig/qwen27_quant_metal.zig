@@ -4,7 +4,10 @@ const real = @import("real_metal");
 const Self = @This();
 pub const Size = real.Size;
 pub const ResourceOptions = real.ResourceOptions;
+pub const pass_metrics = real.pass_metrics;
 pub const objc = struct {
+    pub const Id = real.objc.Id;
+    pub fn release(_: Id) void {}
     pub const Pool = struct {
         pub fn push() @This() {
             return .{};
@@ -23,6 +26,9 @@ pub const resident = struct {
     pub const fields = real.resident.Fields(Self);
 };
 pub const CompileOptions = struct {
+    math_mode: real.types.MathMode = .safe,
+    math_functions: real.types.MathFunctions = .fast,
+    language: usize = real.types.languageVersion(4, 0),
     pub fn mlx() CompileOptions {
         return .{};
     }
