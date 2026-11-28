@@ -239,6 +239,27 @@ const Slow = struct {
     fn streamDestroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         return 0;
     }
+    /// `pool`'s arena as `mapped.len` pieces, none mapped, through this VMM; counts from zero.
+    fn lazy(s: *@import("cuda_kv_arena.zig").Arena.Pieces, pool: *pages.Pool, mapped: []bool) void {
+        const piece = @import("cuda_kv_arena.zig").piece_bytes;
+        s.vmm.va = pool.arena.buf.ptr;
+        s.vmm.va_len = mapped.len * piece;
+        s.vmm.next = s.vmm.va;
+        s.vmm.granularity = 2 << 20;
+        s.vmm.device = 0;
+        s.vmm.prop = .{};
+        s.vmm.failed = null;
+        s.vmm.api.create = create;
+        s.vmm.api.release = ok64;
+        s.vmm.api.map = map;
+        s.vmm.api.unmap = unmap;
+        s.vmm.api.setAccess = @ptrCast(&access);
+        s.lazy = .{ .base = pool.arena.buf.ptr, .len = pool.arena.buf.len, .piece = piece, .mapped = mapped };
+        pool.arena.pieces = s;
+        caller = std.Thread.getCurrentId();
+        on_caller.store(0, .monotonic);
+        created.store(0, .monotonic);
+    }
 };
 
 test "kv safety: Flash Next open into unmapped pieces beside a running stream waits for the arena's thread, not on a map" {
@@ -261,24 +282,8 @@ test "kv safety: Flash Next open into unmapped pieces beside a running stream wa
         pool.arena.pieces = null;
         pool.deinit();
     };
-    s.vmm.va = pool.arena.buf.ptr;
-    s.vmm.va_len = 6 * arena.piece_bytes;
-    s.vmm.next = s.vmm.va;
-    s.vmm.granularity = 2 << 20;
-    s.vmm.device = 0;
-    s.vmm.prop = .{};
-    s.vmm.failed = null;
-    s.vmm.api.create = Slow.create;
-    s.vmm.api.release = Slow.ok64;
-    s.vmm.api.map = Slow.map;
-    s.vmm.api.unmap = Slow.unmap;
-    s.vmm.api.setAccess = @ptrCast(&Slow.access);
     var mapped: [6]bool = @splat(false);
-    s.lazy = .{ .base = pool.arena.buf.ptr, .len = pool.arena.buf.len, .piece = arena.piece_bytes, .mapped = &mapped };
-    pool.arena.pieces = &s;
-    Slow.caller = std.Thread.getCurrentId();
-    Slow.on_caller.store(0, .monotonic);
-    Slow.created.store(0, .monotonic);
+    Slow.lazy(&s, pool, &mapped);
 
     // alone: no stream can wait, so nothing is posted and the open maps on its own thread, as before
     try std.testing.expect(!pool.waits(320, false));
@@ -371,4 +376,62 @@ test "the window's waits: off, a request near a page boundary posts no page its 
     live = false;
     pool.deinit();
     try Device.released();
+}
+
+test "kv safety: a pieced open beside a running stream posts its scattered state pages and its pages, then maps none" {
+    const arena = @import("cuda_kv_arena.zig");
+    var d = cuda.paging_test_device.Device.driver();
+    d.api.cuCtxGetCurrent = Slow.getCurrent;
+    d.api.cuCtxSetCurrent = Slow.setCurrent;
+    d.api.cuStreamCreate = Slow.streamCreate;
+    d.api.cuStreamDestroy_v2 = Slow.streamDestroy;
+    var e = engine(&d);
+    e.round_graph = .{};
+    defer cuda.completion.drain(&d, e.stream.*, "the test driver must drain before it leaves");
+    const l = try pages.layoutPieces(1024, 256, null, 0);
+    const pb = l.pageBytes();
+    const count = 4 * arena.piece_bytes / pb;
+    const pool = try pages.Pool.init(gpa, &e, l, 1024, null, 2, count);
+    var s: arena.Arena.Pieces = .{ .gpa = gpa, .vmm = undefined, .d = &d, .io = std.testing.io };
+    var live = true;
+    defer if (live) {
+        if (s.ahead) |*x| x.deinit();
+        pool.arena.pieces = null;
+        pool.deinit();
+    };
+    var mapped: [4]bool = @splat(false);
+    Slow.lazy(&s, pool, &mapped);
+    // the store holds every page, then frees every other one of the last piece and the first 8: no run is free
+    const store = try gpa.alloc(u32, count);
+    defer gpa.free(store);
+    try std.testing.expect(pool.pool.hold(store));
+    const freed = try gpa.alloc(bool, count);
+    defer gpa.free(freed);
+    @memset(freed, false);
+    var id = count - 1;
+    while (id * pb >= 3 * arena.piece_bytes) : (id -= 2) freed[id] = true;
+    @memset(freed[0..8], true);
+    for (0..count) |i| if (freed[count - 1 - i]) try pool.pool.drop(@intCast(count - 1 - i)); // page 0 on top
+    try std.testing.expect(pool.pool.findRun(l.statePages()) == null); // no run the state could take: pieces only
+
+    try std.testing.expect(!pool.waits(512, false)); // alone: nothing posted, the open maps on its own thread
+    try std.testing.expect(s.ahead == null and std.mem.indexOfScalar(bool, &mapped, true) == null);
+    try std.testing.expect(pool.waits(512, true)); // beside a stream: its state pages' piece 3 and its pages' piece 0
+    s.ahead.?.settle();
+    try std.testing.expectEqualSlices(bool, &.{ true, false, false, true }, &mapped);
+    try std.testing.expect(!pool.waits(512, true)); // mapped: the open goes on
+    var seq = try pool.open(512);
+    try std.testing.expectEqual(@as(u32, 0), Slow.on_caller.load(.monotonic)); // the open mapped nothing itself
+    try std.testing.expectEqual(l.statePages(), pool.lanes[0].lease.state.items.len);
+    for (pool.lanes[0].lease.state.items) |x| try std.testing.expect(x * pb >= 3 * arena.piece_bytes and freed[x]);
+    try std.testing.expect(pool.close(&seq));
+
+    s.ahead.?.deinit();
+    s.ahead = null;
+    s.lazy.?.unmapAll(.{ .be = s.vmm.backend(), .seek = undefined });
+    for (freed, 0..) |f, x| if (!f) try pool.pool.drop(@intCast(x));
+    try std.testing.expect(pool.pool.idle());
+    pool.arena.pieces = null;
+    live = false;
+    pool.deinit();
 }
