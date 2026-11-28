@@ -7,6 +7,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const cuda = @import("cuda");
         const tk = @import("cuda_tile_kernels.zig");
         const state = @import("cuda_batch_state.zig").NS(S);
+        const wt = @import("cuda_prompt_wt.zig").NS(S);
         const cubin_qmm = state.cubin_qmm;
         const qmm_smem = state.qmm_smem;
         const chain_tpr_smem = state.chain_tpr_smem;
@@ -114,6 +115,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             tfq3: ?cuda.tfq3.Kernels = null,
             /// Opt-in grouped FP16 MMA TFQ3 routed MoE kernels (TF_FLASHNEXT_TFQ3_MMA).
             tfq3_mma: ?cuda.tfq3.moe_mma.Kernels = null,
+            /// The same module's routed experts grouped by expert, for passes past the per-pair kernels' row count.
+            tfq3_experts: ?cuda.tfq3_groups.Experts = null,
             /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
             tfq5: ?cuda.tfq5.Kernels = null,
             /// EXL3 routed experts (1..8 bpw trellis) when serving an EXL3 checkpoint.
@@ -153,6 +156,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.forms = Forms.resolve();
                 k.tfq3 = null;
                 k.tfq3_mma = null;
+                k.tfq3_experts = null;
                 k.tfq5 = null;
                 k.exl3 = null;
                 k.pdl = try @import("cuda_pdl.zig").read(d);
@@ -254,8 +258,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         const busy = chunks.chunkRows() catch state.default_chunk;
                         const solo = chunks.soloRows(busy, true) catch busy;
                         break :blk @max(@as(usize, 512), solo);
-                    } else 512;
-                    try tk_mod.reserve(xrot_rows * 2560, 0, 64 * 10 * 640);
+                    } else state.default_chunk;
+                    // a default prompt chunk's rotated rows at the checkpoint's width, so an expert's rows meet in one launch
+                    try tk_mod.reserve(@max(xrot_rows, state.default_chunk) * wt.dims, 0, 64 * 10 * wt.moe_w);
+                    k.tfq3_experts = try cuda.tfq3_groups.Experts.resolve(&tk_mod);
                     if (k.forms.tfq3_mma) k.tfq3_mma = try cuda.tfq3.moe_mma.Kernels.resolve(tk_mod.mod_moe);
                     k.tfq3 = tk_mod;
                 }
