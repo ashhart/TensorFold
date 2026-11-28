@@ -81,6 +81,34 @@ pub fn templateMessages(srv: *Server, cx: *Cx, messages: Value) errors.Refused!V
     return normalized;
 }
 
+/// ``hidden_tools`` as a list of strings, from the request fields (a chat plan copies it) or a whole body's kwargs.
+fn hiddenTools(fields: Value) ?Value {
+    const list = fields.get("hidden_tools") orelse blk: {
+        const kwargs = fields.get("chat_template_kwargs") orelse return null;
+        break :blk kwargs.get("hidden_tools") orelse return null;
+    };
+    if (list != .array) return null;
+    for (list.array) |item| if (item != .string) return null;
+    return list;
+}
+
+test "hiddenTools: a list of strings from the request fields or the whole body, nothing else" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { body: []const u8, want: ?usize }{
+        .{ .body = "{}", .want = null },
+        .{ .body = "{\"hidden_tools\":[\"a\",\"b\"]}", .want = 2 },
+        .{ .body = "{\"chat_template_kwargs\":{\"hidden_tools\":[\"a\"]}}", .want = 1 },
+        .{ .body = "{\"hidden_tools\":\"a\"}", .want = null },
+        .{ .body = "{\"hidden_tools\":[\"a\",1]}", .want = null },
+    };
+    for (cases) |c| {
+        const got = hiddenTools((try json.parse(a, c.body)).ok);
+        try std.testing.expectEqual(c.want, if (got) |g| g.array.len else null);
+    }
+}
+
 /// The template switches a request renders with.
 pub fn renderOptions(srv: *const Server, cx: *const Cx, tools: []const Value, thinking: bool, effort: ?[]const u8, generation: bool) model_text.RenderOptions {
     return .{
@@ -91,6 +119,7 @@ pub fn renderOptions(srv: *const Server, cx: *const Cx, tools: []const Value, th
         .clear_thinking = cx.clear_thinking,
         .tool_choice = cx.template_fields.get("tool_choice"),
         .response_format = cx.template_fields.get("response_format"),
+        .hidden_tools = hiddenTools(cx.template_fields),
         .images = srv.info.vision != null,
     };
 }
