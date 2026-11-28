@@ -3,6 +3,7 @@ const real = @import("real_metal");
 pub const Device = struct {
     units: bool,
     gen: u32,
+    os_major: ?u32 = null, // simulated macOS major for inventory tests; null preserves legacy assembly behavior
     pub fn tensorUnits(d: Device) bool {
         return d.units;
     }
