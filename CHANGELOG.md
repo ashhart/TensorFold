@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini: `--thinking-budget` and `thinking.budget_tokens` now close thinking at the budget and the model goes on to answer; with no budget, replies are unchanged (#5402). Thanks @fcossutta. Thanks @fcossutta for the report.
+
 - Tests: the CUDA execution-witness test rewrites its cubin with a different size, so it no longer depends on two writes landing in different timestamp ticks (#5522).
 
 - Server: under `--confidential`, errors and log lines carry fixed messages, allowed codes and a request id, never request text (#5348, part of #5176). Thanks to @kotevcode.
