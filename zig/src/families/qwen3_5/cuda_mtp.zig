@@ -222,7 +222,9 @@ pub const Mtp = struct {
         d.stream_bytes = sizes.stream_bytes;
         d.scratch_bytes = sizes.scratch_bytes;
         const hidden_bytes = try weights.checkedMul(d.e.g.hidden, 2);
+        const target_tap_bytes = try weights.checkedMul(try weights.checkedMul(d.taps().len, d.e.tapRows()), hidden_bytes);
         d.step_offset = try weights.checkedAligned(try weights.checkedAdd(try weights.checkedAligned(d.ring_bytes), hidden_bytes));
+        d.stream_bytes = try weights.checkedAdd(d.stream_bytes, target_tap_bytes);
     }
 
     /// The scratch rows, measured (nothing assigned) or assigned from the scratch buffer.
