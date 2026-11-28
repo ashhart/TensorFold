@@ -178,8 +178,7 @@ pub fn enforceWith(a: Allocator, args: cli.Args, env: ?*const std.process.Enviro
     return null;
 }
 
-/// LD_PRELOAD/LD_AUDIT/DYLD_INSERT_LIBRARIES precede main; refusal stops serving but cannot prevent or undo injection.
-/// The refusal, then main's hardening and the output rule once it may start: every serving entry point calls it first.
+/// Pre-main loader injection cannot be undone; refusal, hardening and output confinement follow.
 pub fn enforce(a: Allocator, args: cli.Args, env: ?*const std.process.Environ.Map) !?[]const u8 {
     if (!args.confidential) return null;
     if (try enforceWith(a, args, env, native_ops)) |why| return why;
