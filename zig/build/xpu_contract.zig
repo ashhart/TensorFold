@@ -69,7 +69,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     if (prebuilt) |dir| {
-        for ([_][]const u8{ "glue", "tp", "contract_controls", "contract_gate_controls", "decode", "contract_attn_upstream", "contract_merge_upstream", "flashnext_fp8" }) |name| {
+        for ([_][]const u8{ "glue", "tp", "contract_controls", "contract_gate_controls", "decode", "contract_attn_upstream", "contract_merge_upstream", "flashnext_fp8", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls" }) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
         }
     } else {
@@ -94,7 +94,8 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             const dir = run.addOutputDirectoryArg(b.fmt("ocloc-{s}-run", .{pair[0]}));
             _ = files.addCopyFile(dir.path(b, b.fmt("{s}.bin", .{pair[0]})), b.fmt("{s}.bin", .{pair[0]}));
         }
-        for (contract_images[0..3]) |src| {
+        for (contract_images) |src| {
+            if (std.mem.eql(u8, src.name, "contract_gate_controls")) continue; // built with the other controls above
             _ = files.addCopyFile(object(b, ocloc, device, src), b.fmt("{s}.bin", .{src.name}));
         }
     }
@@ -107,6 +108,9 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const controls align(8) = @embedFile("contract_controls.bin").*;
         \\pub const gate_controls align(8) = @embedFile("contract_gate_controls.bin").*;
         \\pub const flashnext_fp8 align(8) = @embedFile("flashnext_fp8.bin").*;
+        \\pub const inkling2 align(8) = @embedFile("inkling2_attention.bin").*;
+        \\pub const inkling2_upstream align(8) = @embedFile("contract_inkling2_upstream.bin").*;
+        \\pub const inkling2_controls align(8) = @embedFile("contract_inkling2_controls.bin").*;
     ), .target = target, .optimize = optimize });
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
@@ -118,6 +122,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             .{ .name = "xpu", .module = xpu },
             .{ .name = "ze", .module = ze },
             .{ .name = "xpu_contract_images", .module = images },
+            .{ .name = "inkling2_xpu", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_attention.zig"), .target = target, .optimize = optimize }) },
         },
     }) });
     b.step("tf-xpu-contract-run", "Build the XPU kernel-contract runner: gates 1 to 4 and gate 5 live on a card").dependOn(&b.addInstallArtifact(exe, .{}).step);
@@ -138,21 +143,27 @@ pub fn flashnextFp8(b: *std.Build, ocloc: []const u8, device: []const u8) std.Bu
     return run.addOutputDirectoryArg("ocloc-flashnext_fp8").path(b, "flashnext_fp8.bin");
 }
 
-const Source = struct { name: []const u8, path: []const u8 };
+const Source = struct { name: []const u8, path: []const u8, inputs: []const []const u8 = &.{} };
+
+const ink2 = "zig/kernels/xpu/inkling2/";
 const contract_images = [_]Source{
     .{ .name = "decode", .path = "zig/kernels/xpu/qwen27/decode.cl" },
     .{ .name = "contract_attn_upstream", .path = "zig/kernels/xpu/contract_attn_upstream.cl" },
     .{ .name = "contract_merge_upstream", .path = "zig/kernels/xpu/contract_merge_upstream.cl" },
     .{ .name = "contract_gate_controls", .path = "zig/kernels/xpu/contract_gate_controls.cl" },
+    .{ .name = "inkling2_attention", .path = ink2 ++ "attention.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" } },
+    .{ .name = "contract_inkling2_upstream", .path = "zig/kernels/xpu/contract_inkling2_upstream.cl", .inputs = &.{"zig/kernels/xpu/contract_inkling2_upstream_body.cl"} },
+    .{ .name = "contract_inkling2_controls", .path = "zig/kernels/xpu/contract_inkling2_controls.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" } },
 };
 
 fn object(b: *std.Build, ocloc: []const u8, device: []const u8, src: Source) std.Build.LazyPath {
     const run = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
     run.addFileArg(b.path(src.path));
-    const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread -I zig/kernels/xpu/qwen27";
+    const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread -I zig/kernels/xpu/qwen27 -I zig/kernels/xpu/inkling2 -I zig/kernels/xpu";
     run.addArgs(&.{ "-device", device, "-options", opts, "-output_no_suffix", "-output", src.name, "-out_dir" });
     run.setCwd(b.path("."));
     run.addFileInput(b.path("zig/kernels/xpu/qwen27/shape.h"));
+    for (src.inputs) |input| run.addFileInput(b.path(input));
     const dir = run.addOutputDirectoryArg(b.fmt("ocloc-contract-{s}", .{src.name}));
     return dir.path(b, b.fmt("{s}.bin", .{src.name}));
 }
