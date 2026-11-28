@@ -14,7 +14,7 @@ pub fn append(e: anytype, plan: anytype) !?i64 {
     if (!e.snap_drafter or e.drafter == null) return null;
     const from = try span(e, plan);
     // a pass over pass_len ids taps only its last WIN rows (dflash.promptRun): below them the ring holds stale rows
-    return @max(from, @as(i64, @intCast(e.pass_len)) - dflash.WIN);
+    return @min(@max(from, @as(i64, @intCast(e.pass_len)) - dflash.WIN), @as(i64, @intCast(e.cur.st.pos)));
 }
 
 /// The ring as a direct span after the target's MLA, indexer and MTP spans; a restore adds it as its keep did.
@@ -50,6 +50,7 @@ const Fake = struct {
     slot: u32 = 2,
     snap_drafter: bool = false,
     pass_len: usize = 100,
+    cur: struct { st: struct { pos: usize = 6000 } } = .{ .st = .{} },
 };
 
 test "GLM warm turns: snapshots: rank 0's flag adds the ring once, from where the pass tapped, and a restore takes it" {
@@ -79,4 +80,12 @@ test "GLM warm turns: snapshots: rank 0's flag adds the ring once, from where th
     try std.testing.expectEqual(@as(?i64, null), try append(&e, &plan));
     try std.testing.expectError(error.SnapshotShape, span(&e, &plan));
     try std.testing.expectError(error.SnapshotShape, restore(&e, 7));
+}
+
+test "GLM warm turns: snapshots: a shorter resume clamps the ring origin to its kept position" {
+    var d: Fake.Drafter = .{};
+    var e: Fake = .{ .drafter = &d, .snap_drafter = true, .pass_len = 6000 };
+    e.cur.st.pos = 2048;
+    var plan: Fake.Plan = .{};
+    try std.testing.expectEqual(@as(?i64, 2048), try append(&e, &plan));
 }
