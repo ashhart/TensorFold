@@ -179,7 +179,7 @@ pub fn enforceWith(a: Allocator, args: cli.Args, env: ?*const std.process.Enviro
     return null;
 }
 
-/// Pre-main loader injection cannot be undone; refusal, hardening and output confinement follow.
+/// Pre-main loader injection cannot be undone; refusal, hardening, loader and output confinement follow.
 pub fn enforce(a: Allocator, args: cli.Args, env: ?*const std.process.Environ.Map) !?[]const u8 {
     if (!args.confidential) return null;
     if (try enforceWith(a, args, env, native_ops)) |why| return why;
