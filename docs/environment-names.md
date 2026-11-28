@@ -859,6 +859,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_Q35_DFLASH_TRACE` | release, tool, test | writes-content |
 | `TF_Q35_GROUP_PROJ` | release, tool, test | other |
 | `TF_Q35_SKIP_XS` | release, tool, test | other |
+| `TF_QMMF_EXACT_TILE` | release, tool, test | other |
 | `TF_QMMF_HALF_BELOW` | release, tool, test | other |
 | `TF_QMMF_HALF_BN` | release, tool, test | other |
 | `TF_QMMF_PROMPT16_SMALLM` | release, tool, test | other |
