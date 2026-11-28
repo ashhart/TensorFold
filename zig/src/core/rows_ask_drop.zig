@@ -3,6 +3,7 @@ const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const rows = pc.rows;
 const ask = @import("rows_ask.zig");
+const images = @import("cache_images.zig");
 
 /// The named conversation: its cache words as the host's lookups key them (a framed image request's first word apart).
 const Named = struct {
@@ -26,6 +27,17 @@ const Named = struct {
     }
 };
 
+/// A later framed request has a new first word and frame; its earlier words still name the path.
+fn continued(n: Named, e: *const pc.Entry) bool {
+    if (n.related(e.tokens)) return true;
+    return e.image_frame != 0 and e.tokens.len > n.key.len and e.tokens[0] & 0x8000_0000 != 0 and n.with(e.tokens, e.tokens[0], false);
+}
+
+fn selected(s: *const pc.Store, n: Named, e: *const pc.Entry) bool {
+    if (!continued(n, e)) return false;
+    return if (e.tokens.len > n.key.len) images.continues(s, e, @intCast(n.key.len)) else images.matches(s, e);
+}
+
 /// The conversation keyed by `a.prompt` dropped: each of its states no other conversation builds on, then its answer.
 pub fn drop(a: *ask.Ask, s: *pc.Store, keys: ask.Keys) void {
     const frame: u32 = if (keys.frame) |f| (if (a.images.len > 0) f(a.images) else 0) else 0;
@@ -40,7 +52,7 @@ pub fn drop(a: *ask.Ask, s: *pc.Store, keys: ask.Keys) void {
     }
     const r = s.disk;
     if (r) |d| settle(d); // every save lands and is indexed before any state is selected
-    for (s.entries.items) |e| if (!e.expired and e.salt == a.salt and n.related(e.tokens) and @import("cache_images.zig").matches(s, e)) {
+    for (s.entries.items) |e| if (!e.expired and e.salt == a.salt and selected(s, n, e)) {
         if (stays(s, n, e.tokens, e.shared)) {
             a.shared += 1;
             continue;
@@ -51,6 +63,7 @@ pub fn drop(a: *ask.Ask, s: *pc.Store, keys: ask.Keys) void {
     };
     s.collectExpired(); // no request is in flight, so nothing borrows them
     const d = r orelse return;
+    if (a.salt != null) return; // disk states carry no exact salt with which to disambiguate another tenant
     const held = d.held();
     var i = d.states.items.len;
     while (i > 0) {
@@ -80,7 +93,7 @@ fn stays(s: *const pc.Store, n: Named, t: []const u32, flagged: bool) bool {
 
 /// A RAM state other conversations use: theirs, a shared cut, or below the prompt a branch point (policy.own's rule).
 fn others(n: Named, e: *const pc.Entry) bool {
-    return e.shared or !n.related(e.tokens) or (n.below(e.tokens) and e.branched);
+    return e.shared or !continued(n, e) or (n.below(e.tokens) and e.branched);
 }
 
 fn prefixOf(p: []const u32, t: []const u32) bool {

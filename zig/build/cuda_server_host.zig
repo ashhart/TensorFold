@@ -97,7 +97,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     flush.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"prompt cache flush"} })).step);
     const forget = b.step("test-imprint-forget-host", "Forget one conversation: shared states, in flight, who calls");
     const forget_api = b.addTest(.{ .root_module = native_modules.api, .filters = &.{"forget one conversation:"} });
-    const forget_server = b.addTest(.{ .root_module = server_tests, .filters = &.{"imprint forget"} });
+    const forget_server = b.addTest(.{ .root_module = server_tests, .filters = &.{ "imprint forget", "auth scopes: route grants are exact and every other method or resource is refused", "auth scopes HTTP: the conversation forget route needs a full key, a loopback caller's included" } });
     forget.dependOn(&b.addRunArtifact(forget_api).step);
     forget.dependOn(&b.addRunArtifact(forget_server).step);
     b.step("test-drama-cfg-host", "Drama CFG CLI, HTTP and voice transitions without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"CFG"} })).step);

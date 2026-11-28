@@ -8,10 +8,32 @@ const flush = @import("cache_flush.zig");
 const routes = @import("routes.zig");
 const http = @import("http_conn.zig");
 const http_body = @import("http_body.zig");
+const openai = @import("openai.zig");
+const errors = @import("errors.zig");
+const model_text = @import("model_text.zig");
+const warm = @import("warm.zig");
 const Server = @import("server.zig").Server;
 const Allocator = std.mem.Allocator;
 const Ask = api.ImprintAsk;
 const t = std.testing;
+
+/// Concatenated message text gives warm-prefill controls a renderer, unlike ByteText's deliberate template error.
+const Text = struct {
+    const table = blk: {
+        var base = @import("embedding_protocol_test.zig").ByteText.model().vtable.*;
+        base.render = render;
+        break :blk base;
+    };
+    fn model() model_text.Text {
+        return .{ .ctx = undefined, .vtable = &table };
+    }
+    const Rendered = model_text.Error!model_text.Rendered;
+    fn render(_: *anyopaque, a: Allocator, messages: json.Value, _: model_text.RenderOptions, _: *[]const u8) Rendered {
+        var out: std.ArrayList(u8) = .empty;
+        for (messages.array) |m| if (m.strField("content")) |c| try out.appendSlice(a, c);
+        return .{ .text = out.items };
+    }
+};
 
 /// An engine whose flush answers at once with fixed counts, or (`answers` false) holds the ask as long requests would.
 const Engine = struct {
@@ -20,6 +42,9 @@ const Engine = struct {
     takes: bool = false, // with `answers` false: taken by the engine thread, so its caller cannot withdraw it
     held: ?*Ask = null,
     retain_seen: u32 = 0,
+    warm_turns: bool = false,
+    submits: u32 = 0,
+    cancels: std.ArrayList(api.Id) = .empty,
     fn engine(e: *Engine) api.Engine {
         return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .imprint = imprint } };
     }
@@ -42,13 +67,19 @@ const Engine = struct {
         ask.done.store(true, .release);
         return true;
     }
-    fn info(_: *anyopaque) api.Info {
-        return .{};
+    fn info(ctx: *anyopaque) api.Info {
+        const e: *Engine = @ptrCast(@alignCast(ctx));
+        return .{ .warm_turns = e.warm_turns };
     }
-    fn submit(_: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
-        return error.Busy;
+    fn submit(ctx: *anyopaque, id: api.Id, _: *const api.Request, sink: api.Sink) api.SubmitError!void {
+        const e: *Engine = @ptrCast(@alignCast(ctx));
+        e.submits += 1;
+        sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .length } });
     }
-    fn cancel(_: *anyopaque, _: api.Id) void {}
+    fn cancel(ctx: *anyopaque, id: api.Id) void {
+        const e: *Engine = @ptrCast(@alignCast(ctx));
+        e.cancels.append(t.allocator, id) catch {};
+    }
     fn status(_: *anyopaque, out: *api.Status, _: []u32) void {
         out.* = .{};
     }
@@ -58,8 +89,7 @@ const Engine = struct {
 };
 
 fn serve(engine: api.Engine, keys: ?*auth.Store) !*Server {
-    const text = @import("embedding_protocol_test.zig").ByteText.model();
-    return Server.init(t.allocator, t.io, engine, text, .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, keys);
+    return Server.init(t.allocator, t.io, engine, Text.model(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, keys);
 }
 
 /// The bytes a route writes, in place of a socket.
@@ -104,6 +134,17 @@ fn call(srv: *Server, a: Allocator, c: Caller) !struct { status: u16, body: json
 
 fn code(body: json.Value) []const u8 {
     return body.get("error").?.strField("code").?;
+}
+
+/// Finish a reply that began at `began`: its next-turn pass must survive refused and withdrawn cache operations.
+fn nextTurn(srv: *Server, a: Allocator, began: u64) !void {
+    var cx: errors.Cx = .{ .a = a };
+    const body = "{\"messages\": [{\"role\": \"user\", \"content\": \"conversation x\"}]}";
+    const input = try openai.chatInput(srv, &cx, (try json.parse(a, body)).ok);
+    const message = try json.newObject(a);
+    try message.put(a, "role", .{ .string = "assistant" });
+    try message.put(a, "content", .{ .string = "ok" });
+    warm.reply(srv, input, .{ .object = message }, null, false, null, 14, began);
 }
 
 test "security: prompt cache flush: a keyless server answers only a direct loopback caller" {
@@ -185,6 +226,56 @@ test "prompt cache flush: 501 where no store keeps states, and a 503 whose flush
     defer t.allocator.destroy(e.held.?);
     try t.expectEqual(api.ImprintClaim.taken, e.held.?.claim.load(.acquire));
     try t.expect(std.mem.indexOf(u8, taken.body.get("error").?.strField("message").?, "withdrawn") == null);
+}
+
+test "prompt cache flush: a refused flush leaves a pre-existing reply warm-eligible" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{ .warm_turns = true };
+    defer e.cancels.deinit(t.allocator);
+    const bare_srv = try serve(e.bare(), null);
+    defer bare_srv.deinit();
+    try warm.live.track(t.io, 950);
+    defer warm.live.untrack(t.io, 950);
+    const began = warm.forgets.load(.seq_cst);
+    const refused = try call(bare_srv, a, .{});
+    try t.expectEqual(@as(u16, 501), refused.status);
+    try t.expectEqual(began, warm.forgets.load(.seq_cst));
+    try t.expectEqual(@as(usize, 0), e.cancels.items.len);
+    try nextTurn(bare_srv, a, began);
+    try t.expectEqual(@as(u32, 1), e.submits);
+}
+
+test "prompt cache flush: a withdrawn flush leaves a pre-existing reply warm-eligible" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{ .warm_turns = true, .answers = false };
+    defer e.cancels.deinit(t.allocator);
+    const srv = try serve(e.engine(), null);
+    defer srv.deinit();
+    try warm.live.track(t.io, 950);
+    defer warm.live.untrack(t.io, 950);
+    const began = warm.forgets.load(.seq_cst);
+    const withdrawn = try flush.answerRetainingOn(srv, a, 20, 0);
+    defer t.allocator.destroy(e.held.?);
+    try t.expectEqual(@as(u16, 503), withdrawn.status);
+    try t.expectEqual(api.ImprintClaim.withdrawn, e.held.?.claim.load(.acquire));
+    try t.expectEqual(began, warm.forgets.load(.seq_cst));
+    try nextTurn(srv, a, began);
+    try t.expectEqual(@as(u32, 1), e.submits);
+    try t.expectEqual(@as(usize, 0), e.cancels.items.len);
+}
+
+test "prompt cache flush: OOM constructing a 501 releases the ask" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{};
+    var failing = t.FailingAllocator.init(a, .{ .fail_index = 0 });
+    try t.expectError(error.OutOfMemory, flush.answer(t.allocator, t.io, failing.allocator(), e.bare(), 20));
+    try t.expect(failing.has_induced_failure);
 }
 
 test "prompt cache flush: the body retains explicitly, while absent and unrecognized bodies still flush all" {
@@ -365,14 +456,15 @@ test "switch: with --allow-switch a flush during a stop or a switch is still ref
     try t.expectEqual(@as(u32, 0), e.asks); // neither refusal touched the engine
 }
 
-/// Count allocation calls, then fail one chosen call while allowing the reply's later allocations.
-const FailOnce = struct {
+/// Count allocation calls, then fail one chosen call or the first after `armed`, allowing later reply allocations.
+pub const FailOnce = struct {
     child: Allocator,
     calls: usize = 0,
     fail_at: ?usize = null,
+    armed: ?*std.atomic.Value(bool) = null,
     failed: bool = false,
 
-    fn allocator(f: *FailOnce) Allocator {
+    pub fn allocator(f: *FailOnce) Allocator {
         return .{ .ptr = f, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
     }
 
@@ -384,11 +476,13 @@ const FailOnce = struct {
         const f = of(ctx);
         const at = f.calls;
         f.calls += 1;
-        if (f.fail_at) |want| if (at == want) {
+        const chosen = if (f.fail_at) |want| at == want else false;
+        const armed = if (f.armed) |flag| flag.load(.acquire) else false;
+        if (!f.failed and (chosen or armed)) {
             f.failed = true;
             f.fail_at = null;
             return null;
-        };
+        }
         return f.child.rawAlloc(n, alignment, ra);
     }
 

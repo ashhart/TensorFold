@@ -80,12 +80,12 @@ pub fn forgetOne(srv: *Server, conn: *Conn, a: Allocator) void {
     var named = p.request;
     named.prompt = p.request.cacheKey(); // states are kept under it: an image's rows by its content
     const ask = make(srv, .drop, named) catch return conn.sendError(a, 500, "out of memory", null) catch {};
-    @import("warm.zig").forgetting(srv); // no warm pass of a reply running now keeps a state after the drop
     const t0 = std.Io.Clock.awake.now(srv.io);
-    const held = flush.hold(srv.io, a, srv.engine, ask, wait_ms, "forget");
+    var submitted = false;
+    defer if (!submitted) free(srv, ask); // also runs when this void route catches OOM constructing its 501
+    const held = flush.holdOn(srv, a, ask, wait_ms, "forget", &submitted);
     const refused = held catch return conn.sendError(a, 500, "out of memory", null) catch {};
     if (refused) |r| {
-        if (r.status == 501) free(srv, ask);
         return routes.sendValue(conn, a, r.status, r.body); // a 503's ask stays the engine's, leaked rather than freed
     }
     defer free(srv, ask);

@@ -54,17 +54,28 @@ pub const Live = struct {
     }
 };
 
-/// A forget begins: replies running now prefill no next turn, and warm passes in flight are cancelled before it drops.
-pub fn forgetting(srv: *Server) void {
+/// Queue a flush/drop while excluding warm submission until its caller says whether it proceeded or was withdrawn.
+pub fn beginForget(srv: *Server, ask: *api.ImprintAsk) bool {
     submissions.lockUncancelable(srv.io);
-    defer submissions.unlock(srv.io);
-    _ = forgets.fetchAdd(1, .seq_cst);
-    live.mutex.lockUncancelable(srv.io);
-    var cancelled = live.ids;
-    live.ids = .empty;
-    live.mutex.unlock(srv.io);
-    defer cancelled.deinit(live.gpa); // the engine's cancel runs outside the live-list lock
-    for (cancelled.items) |id| srv.engine.cancel(id);
+    if (!srv.engine.imprintAsk(ask)) {
+        submissions.unlock(srv.io);
+        return false;
+    }
+    return true;
+}
+
+/// A taken operation forgets; a withdrawn one never did, so its waiting replies remain warm-eligible.
+pub fn endForget(srv: *Server, proceeded: bool) void {
+    if (proceeded) {
+        _ = forgets.fetchAdd(1, .seq_cst);
+        live.mutex.lockUncancelable(srv.io);
+        var cancelled = live.ids;
+        live.ids = .empty;
+        live.mutex.unlock(srv.io);
+        defer cancelled.deinit(live.gpa); // the engine's cancel runs outside the live-list lock
+        for (cancelled.items) |id| srv.engine.cancel(id);
+    }
+    submissions.unlock(srv.io);
 }
 
 /// Whether the client sends reasoning back: its latest assistant message has `reasoning_content`.
