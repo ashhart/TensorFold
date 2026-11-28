@@ -282,6 +282,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_XPU_MTP` | tool, test | other |
 | `TF_ANE_COLUMNS` | release, tool, test | other |
 | `TF_ATTENTION_PV_FP32` | release, tool, test | other |
+| `TF_BODY_FIXTURE` | release, tool, test | loads |
+| `TF_BODY_GATE_DUMP` | release, tool, test | logs-content |
 | `TF_CACHE_EVICT` | release, tool, test | other |
 | `TF_CACHE_WHY` | release, tool, test | other |
 | `TF_CANONICAL_ROPE` | release, tool, test | other |
@@ -310,7 +312,10 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DFLASH_GRAPH` | release, tool, test | other |
 | `TF_DFLASH_QL_SPAN` | release, tool, test | other |
 | `TF_DORY_COPIES` | release, tool, test | other |
+| `TF_DRAFT_DEBUG` | release, tool, test | logs-content |
+| `TF_DRAFT_F32ACC` | release, tool, test | other |
 | `TF_DRAFT_NODES` | release, tool, test | other |
+| `TF_DRAFT_STATS` | release, tool, test | logs |
 | `TF_DRAIN_S` | release, tool, test | other |
 | `TF_DRAMA_PREFILL_ROWS` | release, tool, test | other |
 | `TF_DRAMA_REFERENCE_CACHE` | release, tool, test | other |
@@ -695,6 +700,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
 | `TF_HIP_GFX12_WMMA` | tool, test | other |
+| `TF_HOLD_PROFILE` | release, tool, test | logs |
 | `TF_HY4_COPIES` | release, tool, test | other |
 | `TF_HY4_DFLY` | release, tool, test | other |
 | `TF_HY4_DFLY_FP8_HEAD` | release, tool, test | other |
@@ -754,6 +760,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_LANE_TRACE` | release, tool, test | writes |
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LFM3_PARALLEL_REPAIR` | release, tool, test | other |
+| `TF_LILICORR_DEVICE` | release, tool, test | other |
+| `TF_LILICORR_FIXTURE` | release, tool, test | loads |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_LORA_CACHE_MIB` | release, tool, test | other |
@@ -863,11 +871,13 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
 | `TF_QWEN_STARTS_MERGE` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
+| `TF_RING_POISON` | release, tool, test | other |
 | `TF_ROCE` | release, tool, test | other |
 | `TF_ROCE_GID_INDEX` | release, tool, test | other |
 | `TF_ROCE_HCA` | release, tool, test | other |
 | `TF_ROCE_MAX_KB` | release, tool, test | other |
 | `TF_ROUND_LOG` | release, tool, test | logs |
+| `TF_ROUND_PROFILE` | release, tool, test | logs |
 | `TF_SHARED_PRICE_LOG` | release, tool, test | logs |
 | `TF_SLIDE_AUTO` | release, tool, test | learns |
 | `TF_SLIDE_AUTO_ALL` | release, tool, test | learns |
@@ -894,12 +904,15 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_SPARK_COPIES` | release, tool, test | other |
 | `TF_SSE_KEEPALIVE_DELTA` | release, tool, test | other |
 | `TF_SSE_KEEPALIVE_S` | release, tool, test | other |
+| `TF_STAGE_DUMP` | release, tool, test | logs-content |
 | `TF_STAGE_PEERS` | release, tool, test | other |
 | `TF_STAGE_RANK` | release, tool, test | other |
 | `TF_STAGE_SECRET_FILE` | release, tool, test | loads |
 | `TF_STAGE_TIMEOUT_S` | release, tool, test | other |
 | `TF_STAGE_WORLD` | release, tool, test | other |
 | `TF_STARTUP_RECEIPT` | release, tool | logs |
+| `TF_SURGERY_DUMP` | release, tool, test | logs-content |
+| `TF_TAP_DEBUG` | release, tool, test | logs-content |
 | `TF_TEST_RECEIPTS` | test | logs |
 | `TF_TFQ5_SHAPE_SPLIT` | release, tool, test | other |
 | `TF_TIMING` | release, tool, test | logs |
@@ -943,6 +956,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
+| `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |
