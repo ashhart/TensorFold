@@ -704,6 +704,7 @@ reports the setting's own value, does not count as logging.
 | `TF_LANE_TRACE` | release, tool, test | writes |
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LILICORR_DEVICE` | release, tool, test | other |
+| `TF_LILICORR_DRAFTER` | release, tool, test | loads |
 | `TF_LILICORR_FIXTURE` | release, tool, test | loads |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
