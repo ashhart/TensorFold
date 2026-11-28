@@ -19,6 +19,8 @@ pub fn steps(b: *std.Build) void {
     const existing = b.addTest(.{ .root_module = cache_debug });
     const prompt_cache = b.step("test-prompt-cache-host", "The snapshot store's existing host suite without a device backend");
     _ = @import("shard_helper.zig").attach(b, prompt_cache, existing, 4);
+    const budget_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"cache budget fallback:"} });
+    b.step("test-prompt-cache-budget-host", "Affordable legal cold checkpoints and exact state reuse without devices").dependOn(&b.addRunArtifact(budget_tests).step);
     const miss_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"miss reasons:"} });
     b.step("test-prompt-cache-miss-host", "Prompt-cache miss attribution without a device backend").dependOn(&b.addRunArtifact(miss_tests).step);
     const paged = b.createModule(.{ .root_source_file = b.path("zig/src/core/prompt_radix.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes_debug }} });
