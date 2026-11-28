@@ -74,7 +74,7 @@ pub const Prompt = struct {
     lean_f32: Function, // and fp32 out
     lean_swiglu: Function, // a gate/up pair on the lean tile, bf16(silu(gate) * up) out
     capability: u32, // SM architecture, paired with the physical count for the qualified mobile path
-    dense_lean: [2]Function = undefined, // optional 64 x 128 tile; GLM selects it only under its own flag
+    dense_lean: [2]?Function = .{ null, null }, // optional 64 x 128 tile; GLM loads it only under its own flag
     sms: usize, // the current device's multiprocessors: prompt_lean's blocks (one a multiprocessor, tiles in turn)
     smallm_enabled: bool = false, // Enabled only when the flag is on and this image/device exposes the qualified kernel.
 
@@ -121,7 +121,8 @@ pub const Prompt = struct {
     /// Same K16 fragments and rounding, independent 64 x 128 tiles, at most two blocks per multiprocessor.
     pub fn denseMatmulOut(p: Prompt, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out) !void {
         if (w.mode != .fp4) return error.FormatMismatch;
-        return run(s, x, ldx, m, w, y, p.dense_lean[if (out == .f32) 1 else 0], .{
+        const f = p.dense_lean[if (out == .f32) 1 else 0] orelse return error.FormatNotLoaded;
+        return run(s, x, ldx, m, w, y, f, .{
             .bm = 64,
             .bn = 128,
             .threads = 256,
@@ -182,11 +183,6 @@ pub const Prompt = struct {
         try lean_f32.allowDynamicShared(leanSharedBytes());
         const lean_swiglu = try mod.function(lean_symbols[2]);
         try lean_swiglu.allowDynamicShared(leanSharedBytes());
-        var dense_lean: [2]Function = undefined;
-        for (&dense_lean, dense_lean_symbols) |*f, symbol| {
-            f.* = try mod.function(symbol);
-            try f.allowDynamicShared(denseLeanSharedBytes());
-        }
         var dev: abi.Device = 0;
         try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
         var sms: c_int = 0;
@@ -200,12 +196,21 @@ pub const Prompt = struct {
             try function.allowDynamicShared(smallmSharedBytes());
             fp8_smallm = function;
         }
-        return .{ .mod = mod, .fp4 = fp4, .fp8 = fp8, .fp8_smallm = fp8_smallm, .fp4_f32 = fp4_f32, .bf16 = bf16, .bf16_f32 = bf16_f32, .lean = lean, .lean_f32 = lean_f32, .lean_swiglu = lean_swiglu, .capability = capability, .dense_lean = dense_lean, .sms = physical_sms, .smallm_enabled = requested and fp8_smallm != null };
+        return .{ .mod = mod, .fp4 = fp4, .fp8 = fp8, .fp8_smallm = fp8_smallm, .fp4_f32 = fp4_f32, .bf16 = bf16, .bf16_f32 = bf16_f32, .lean = lean, .lean_f32 = lean_f32, .lean_swiglu = lean_swiglu, .capability = capability, .sms = physical_sms, .smallm_enabled = requested and fp8_smallm != null };
     }
 
     /// TF_QMMF_PROMPT16_SMALLM from its text: off unless exactly 1, as no served model is qualified on the 16-row tile.
     pub fn smallmRequested() !bool {
         return sys.environment.read(bool, "TF_QMMF_PROMPT16_SMALLM", false);
+    }
+
+    /// GLM's enabled dense-lean path resolves its optional symbols; shared loading does not require them.
+    pub fn loadDenseLean(p: *Prompt) !void {
+        for (&p.dense_lean, dense_lean_symbols) |*slot, symbol| {
+            const f = try p.mod.function(symbol);
+            try f.allowDynamicShared(denseLeanSharedBytes());
+            slot.* = f;
+        }
     }
 
     pub fn unload(p: *Prompt) void {

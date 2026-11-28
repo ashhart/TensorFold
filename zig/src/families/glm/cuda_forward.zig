@@ -80,6 +80,7 @@ pub const Modules = struct {
         m.dense_lean = try @import("cuda_dense_lean.zig").wanted();
         m.prompt = try cuda.nvfp4.Prompt.load(d);
         errdefer m.prompt.unload();
+        if (m.dense_lean) try m.prompt.loadDenseLean();
         m.kda = try kda.Kernels.load(m.mods[0]);
         m.kda.pdl = @import("cuda_pdl.zig").on();
         m.experts = try experts.Kernels.load(d, m.mods[2], @intCast(try ctx.attribute(.multiprocessor_count)), block32);
