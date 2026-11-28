@@ -15,6 +15,7 @@ const same32 = ref.same32;
 const sumIn = ref.sumIn;
 const w32Sum = ref.w32Sum;
 const inverse = ref.inverse;
+const inverseAt = ref.inverseAt;
 const widen = ref.widen;
 const sum = ref.sum;
 const simInverse = ref.simInverse;
@@ -29,6 +30,7 @@ pub const GateCall = struct {
     forget: []const u16,
     gain: []const u16,
     rows: usize,
+    eps: f32 = K.eps,
 
     /// The call's hidden width H, from forget's [H][64].
     pub fn hidden(c: GateCall) usize {
@@ -49,7 +51,7 @@ pub fn gateRow(o: Orders, h: []const f32, m: []const f32, w: Weights, out: []f32
     var wide: [2 * max]f32 = undefined;
     const joined = wide[0 .. 2 * H];
     for ([2][]const f32{ h, m }, 0..) |x, half| {
-        const inv = inverse(sumIn(o.rho, x, x), H);
+        const inv = inverseAt(sumIn(o.rho, x, x), H, o.eps);
         for (joined[half * H ..][0..H], x) |*j, v| j.* = bf.round32(v * inv);
     }
     var zeta: [R]f32 = undefined;
@@ -76,7 +78,7 @@ const GateJob = struct {
 
     pub fn run(j: *GateJob) void {
         const H = j.c.hidden();
-        for (j.lo..j.hi) |t| gateRow(.{}, j.c.h[t * H ..][0..H], j.c.m[t * H ..][0..H], j.w, j.out[t * H ..][0..H]);
+        for (j.lo..j.hi) |t| gateRow(.{ .eps = j.c.eps }, j.c.h[t * H ..][0..H], j.c.m[t * H ..][0..H], j.w, j.out[t * H ..][0..H]);
     }
 };
 
@@ -105,14 +107,14 @@ pub const GateWeights = struct {
 };
 
 /// One row's gate with every sum in `acc` and `order`, the gate's other steps in f32 (gate 4).
-pub fn simGate(acc: Accum, order: Rows, h: []const f64, m: []const f64, w: GateWeights, out: []f64) void {
+pub fn simGate(acc: Accum, order: Rows, h: []const f64, m: []const f64, w: GateWeights, out: []f64, eps: f32) void {
     const H = h.len;
     var wide: [2 * max]f64 = undefined;
     const terms = wide[0 .. 2 * H];
     var full: [2 * max]f32 = undefined;
     const joined = full[0 .. 2 * H];
     for ([2][]const f64{ h, m }, 0..) |x, half| {
-        const inv = simInverse(acc, order, x, terms[0..H]);
+        const inv = simInverse(acc, order, x, terms[0..H], eps);
         for (joined[half * H ..][0..H], x) |*j, v| j.* = bf.round32(@as(f32, @floatCast(v)) * inv);
     }
     var zeta: [R]f32 = undefined;
@@ -297,10 +299,10 @@ fn stressRows(comptime H: usize) !void {
     var sim: [H]f64 = undefined;
     const spec: core.contract.spec.Spec = .{ .name = "", .accum = .f32, .depth = undefined, .out = .f32, .served = &.{} };
     for ([_]Rows{ .sequential, .pairwise, .strided }) |o| {
-        simGate(.f32, o, &hx, &mx, gw, &sim);
+        simGate(.f32, o, &hx, &mx, gw, &sim, K.eps);
         for (want, sim) |x, y| try std.testing.expect(same32(x, @floatCast(y)));
         for ([_]Accum{ .f16, .bf16 }) |acc| {
-            simGate(acc, o, &hx, &mx, gw, &sim);
+            simGate(acc, o, &hx, &mx, gw, &sim, K.eps);
             var worst: f64 = 0;
             for (want, sim) |x, y| worst = @max(worst, @abs(y - x) / core.contract.spec.boundExact(spec, x));
             try std.testing.expect(worst >= 100);

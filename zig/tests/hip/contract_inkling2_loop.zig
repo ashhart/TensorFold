@@ -31,11 +31,13 @@ pub fn run(a: std.mem.Allocator, _: std.Io, profile: Profile) anyerror!g.Tally {
     return t;
 }
 
-/// Every registration, each with its own buffers: the kernels first and the controls after, Mini's width before 256.
+/// Every registration with its own buffers: the kernels, the eps cell, then the controls; Mini's width before 256.
 pub const Set = struct {
     math: [2]math.Math = undefined,
     msgs: [K.widths.len][6]msg.Msg = undefined,
     gates: [K.widths.len][6]gate.Gate = undefined,
+    eps_msg: msg.Msg = undefined,
+    eps_gate: gate.Gate = undefined,
     made: bool = false,
 
     pub fn init(set: *Set, a: std.mem.Allocator, r: *const hip.Runtime, s: hip.Stream, k: *const K.Kernels, profile: Profile, list: *std.ArrayList(g.Kernel)) !void {
@@ -46,6 +48,8 @@ pub const Set = struct {
         for (&set.gates, ref.geometries) |*row, geo| for (row, 0..) |*x, i| {
             x.* = .{ .rig = .{ .a = a, .r = r, .s = s }, .k = k, .geo = geo, .which = @fromBackingInt(@intCast(i)), .profile = profile };
         };
+        set.eps_msg = .{ .rig = .{ .a = a, .r = r, .s = s }, .k = k, .geo = ref.eps_geometry, .profile = profile };
+        set.eps_gate = .{ .rig = .{ .a = a, .r = r, .s = s }, .k = k, .geo = ref.eps_geometry, .profile = profile };
         set.made = true;
         for (&set.math) |*x| try x.init();
         try list.append(a, set.math[0].kernel());
@@ -53,6 +57,8 @@ pub const Set = struct {
             try list.append(a, m[0].kernel());
             try list.append(a, gt[0].kernel());
         }
+        try list.append(a, set.eps_msg.kernel());
+        try list.append(a, set.eps_gate.kernel());
         try list.append(a, set.math[1].kernel());
         for (&set.msgs) |*row| for (row[1..]) |*x| try list.append(a, x.kernel());
         for (&set.gates) |*row| for (row[1..]) |*x| try list.append(a, x.kernel());
@@ -63,6 +69,8 @@ pub const Set = struct {
         for (&set.math) |*x| x.deinit();
         for (&set.msgs) |*row| for (row) |*x| x.deinit();
         for (&set.gates) |*row| for (row) |*x| x.deinit();
+        set.eps_msg.deinit();
+        set.eps_gate.deinit();
         set.made = false;
     }
 };
