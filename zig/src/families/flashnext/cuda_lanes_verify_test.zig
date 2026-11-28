@@ -69,7 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 pub fn draws(o: Ops, d: *mtp.Draft, _: anytype, _: []const u32, _: []u32) !void {
                     o.log.mark('d');
-                    if (!d.logit_paged) return;
+                    if (!d.logit_paged or d.window_scores == 0) return; // the ranks' verify scores elsewhere: not recorded here
                     const i = std.mem.indexOfScalar(u64, &o.log.at, d.window_scores) orelse return error.TestUnexpectedResult;
                     o.log.drawn[o.log.draws] = o.log.score[i];
                     o.log.draws += 1;
