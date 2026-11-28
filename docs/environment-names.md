@@ -264,6 +264,8 @@ reports the setting's own value, does not count as logging.
 | `TENSORFOLD_XPU_MTP` | tool, test | other |
 | `TF_ANE_COLUMNS` | release, tool, test | other |
 | `TF_ATTENTION_PV_FP32` | release, tool, test | other |
+| `TF_BODY_FIXTURE` | release, tool, test | loads |
+| `TF_BODY_GATE_DUMP` | release, tool, test | logs-content |
 | `TF_CACHE_EVICT` | release, tool, test | other |
 | `TF_CACHE_WHY` | release, tool, test | other |
 | `TF_CHECKPOINT_REVISION` | release, tool, test | other |
@@ -284,7 +286,10 @@ reports the setting's own value, does not count as logging.
 | `TF_DFLASH_GRAPH` | release, tool, test | other |
 | `TF_DFLASH_QL_SPAN` | release, tool, test | other |
 | `TF_DORY_COPIES` | release, tool, test | other |
+| `TF_DRAFT_DEBUG` | release, tool, test | logs-content |
+| `TF_DRAFT_F32ACC` | release, tool, test | other |
 | `TF_DRAFT_NODES` | release, tool, test | other |
+| `TF_DRAFT_STATS` | release, tool, test | logs |
 | `TF_DRAIN_S` | release, tool, test | other |
 | `TF_DRAMA_PREFILL_ROWS` | release, tool, test | other |
 | `TF_DRAMA_REFERENCE_CACHE` | release, tool, test | other |
@@ -646,6 +651,7 @@ reports the setting's own value, does not count as logging.
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
+| `TF_HOLD_PROFILE` | release, tool, test | logs |
 | `TF_HY4_COPIES` | release, tool, test | other |
 | `TF_HY4_DFLY` | release, tool, test | other |
 | `TF_HY4_DFLY_FP8_HEAD` | release, tool, test | other |
@@ -697,6 +703,8 @@ reports the setting's own value, does not count as logging.
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
+| `TF_LILICORR_DEVICE` | release, tool, test | other |
+| `TF_LILICORR_FIXTURE` | release, tool, test | loads |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_LORA_CACHE_MIB` | release, tool, test | other |
@@ -780,11 +788,13 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | release, tool, test | other |
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
+| `TF_RING_POISON` | release, tool, test | other |
 | `TF_ROCE` | release, tool, test | other |
 | `TF_ROCE_GID_INDEX` | release, tool, test | other |
 | `TF_ROCE_HCA` | release, tool, test | other |
 | `TF_ROCE_MAX_KB` | release, tool, test | other |
 | `TF_ROUND_LOG` | release, tool, test | logs |
+| `TF_ROUND_PROFILE` | release, tool, test | logs |
 | `TF_SHARED_PRICE_LOG` | release, tool, test | logs |
 | `TF_SLIDE_AUTO` | release, tool, test | learns |
 | `TF_SLIDE_AUTO_ALL` | release, tool, test | learns |
@@ -810,12 +820,15 @@ reports the setting's own value, does not count as logging.
 | `TF_SLIDE_TRACE` | release, tool, test | logs-content |
 | `TF_SPARK_COPIES` | release, tool, test | other |
 | `TF_SSE_KEEPALIVE_S` | release, tool, test | other |
+| `TF_STAGE_DUMP` | release, tool, test | logs-content |
 | `TF_STAGE_PEERS` | release, tool, test | other |
 | `TF_STAGE_RANK` | release, tool, test | other |
 | `TF_STAGE_SECRET_FILE` | release, tool, test | loads |
 | `TF_STAGE_TIMEOUT_S` | release, tool, test | other |
 | `TF_STAGE_WORLD` | release, tool, test | other |
 | `TF_STARTUP_RECEIPT` | release, tool | logs |
+| `TF_SURGERY_DUMP` | release, tool, test | logs-content |
+| `TF_TAP_DEBUG` | release, tool, test | logs-content |
 | `TF_TEST_RECEIPTS` | test | logs |
 | `TF_TIMING` | release, tool, test | logs |
 | `TF_TP_ALLOW_HOST_ONLY` | tool | other |
@@ -854,6 +867,7 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_STATS` | release, tool, test | logs |
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
+| `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |
 | `USERPROFILE` | release, tool, test | writes-content, loads |

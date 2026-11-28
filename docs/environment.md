@@ -81,6 +81,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_WORDS_DUMP` | Exactly `0` or `1`; default off. `1` dumps the target's staged words buffer once |
 | `TF_DRAFT_F32ACC` | Exactly `0` or `1`; default off. `1` runs the drafter module staging's width-mate accumulator face |
 | `TF_LILICORR_DEVICE` | Exactly `0` or `1`; default off. `1` runs the lilicorr hold's score chain on the device |
+| `TF_LILICORR_DRAFTER` | A path without control characters: the live drafter audit's checkpoint directory (unset or blank: the audit is skipped) |
 | `TF_LILICORR_FIXTURE` | A path without control characters: the LiLiCorr golden battery's fixture directory |
 | `TF_BODY_FIXTURE` | A path without control characters: the body fixture gate's fixture directory |
 | `TF_QMMF_HALF_BELOW` | Whole native-size nonnegative block count; zero disables half tiles; default 96, or two blocks per SM with `TF_QMMF_HALF_BN=1` |

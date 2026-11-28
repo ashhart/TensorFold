@@ -4,10 +4,8 @@ const head = @import("cuda_lilicorr_head.zig");
 const walk = @import("cuda_lilicorr_walk.zig");
 
 fn fixtureDir() ?[]const u8 {
-    // through libc like the platform's sys.getenv: the build links it; -lc for the standalone probe
-    const v = std.c.getenv("TF_LILICORR_FIXTURE") orelse return null;
-    const s = std.mem.span(v);
-    return if (s.len == 0) null else s;
+    // the typed reader: unset or blank stays unset, a malformed value refuses the battery like the server's
+    return @import("sys").environment.path("TF_LILICORR_FIXTURE", @import("sys").environment.rawText("TF_LILICORR_FIXTURE")) catch null;
 }
 
 const Fixture = struct {

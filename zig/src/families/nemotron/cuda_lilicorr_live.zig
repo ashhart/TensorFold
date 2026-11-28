@@ -10,9 +10,8 @@ test "the real drafter checkpoint loads and stays sane" {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const gpa = arena.allocator();
-    const dir = std.c.getenv("TF_LILICORR_DRAFTER") orelse return error.SkipZigTest;
-    const d = std.mem.span(dir);
-    if (d.len == 0) return error.SkipZigTest;
+    // the typed reader: unset or blank skips the test, a malformed value is refused like the server's
+    const d = (@import("sys").environment.path("TF_LILICORR_DRAFTER", @import("sys").environment.rawText("TF_LILICORR_DRAFTER")) catch null) orelse return error.SkipZigTest;
     var threaded = std.Io.Threaded.init(gpa, .{});
     defer threaded.deinit();
     const io = threaded.io();
@@ -38,9 +37,8 @@ test "the head's device staging round-trips the real checkpoint" {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const gpa = arena.allocator();
-    const dir = std.c.getenv("TF_LILICORR_DRAFTER") orelse return error.SkipZigTest;
-    const d = std.mem.span(dir);
-    if (d.len == 0) return error.SkipZigTest;
+    // the typed reader: unset or blank skips the test, a malformed value is refused like the server's
+    const d = (@import("sys").environment.path("TF_LILICORR_DRAFTER", @import("sys").environment.rawText("TF_LILICORR_DRAFTER")) catch null) orelse return error.SkipZigTest;
     var threaded = std.Io.Threaded.init(gpa, .{});
     defer threaded.deinit();
     const io = threaded.io();
