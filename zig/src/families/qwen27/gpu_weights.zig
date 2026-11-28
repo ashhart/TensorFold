@@ -421,7 +421,6 @@ pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const
 /// The draft head from `checkpoint`, whose `mtp.*` tensors were added with `repacked` deferral; one rank, 4-bit g64.
 pub fn loadMtp(w: *Weights, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard) !void {
     if (s.ranks != 1) return error.MtpNeedsOneRank;
-    if (s.local.moe()) return error.MtpNeedsDenseModel;
     if (s.global.tied_head) return error.MtpNeedsUntiedHead;
     const c = s.local;
     const prefix: []const u8 = if (checkpoint.has("language_model.mtp.norm.weight")) "language_model." else if (checkpoint.has("mtp.norm.weight")) "" else return error.MissingMtpHead;
@@ -430,12 +429,16 @@ pub fn loadMtp(w: *Weights, device: mtl.Device, checkpoint: *const cp.Checkpoint
     const ws: widths.Widths = .{ .allocator = w.allocator, .layers = &.{}, .embed = widths.uniform, .head = widths.uniform };
     const b = Builder{ .allocator = w.allocator, .device = device, .checkpoint = checkpoint, .prefix = prefix, .owned = &w.owned, .stage = &stage, .runs = &w.runs, .widths = &ws };
     const four: [widths.members]widths.Width = @splat(widths.uniform);
+    var head_widths = four;
+    // the 35B's router and shared-expert gate are 8-bit g64 in the head's file, as in the target's shards
+    head_widths[@backingInt(widths.Member.router)] = .{ .bits = 8, .group = 64 };
+    head_widths[@backingInt(widths.Member.shared_gate)] = .{ .bits = 8, .group = 64 };
     const head: Mtp = .{
         .norm_embed = try b.tensor("mtp.pre_fc_norm_embedding.weight", .bf16, &.{c.hidden}),
         .norm_hidden = try b.tensor("mtp.pre_fc_norm_hidden.weight", .bf16, &.{c.hidden}),
         // the input is [norm_embed(embed(token)), norm_hidden(hidden)]: embedding first, as the file's fc was trained
         .fc = try b.linear(&.{.{ .module = "mtp.fc", .n = c.hidden, .w = widths.uniform }}, 2 * c.hidden),
-        .layer = try b.block(s, "mtp.layers.0.", .attention, four),
+        .layer = try b.block(s, "mtp.layers.0.", .attention, head_widths),
         .norm = try b.tensor("mtp.norm.weight", .bf16, &.{c.hidden}),
     };
     if (device.tensorUnits()) {
