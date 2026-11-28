@@ -281,15 +281,18 @@ pub const Pool = struct {
     pub fn waits(p: *Pool, cap: usize, others: bool) bool {
         // alone, or a piece the thread failed: false; the open maps on its own thread, as before (or fails: LaneMemory)
         if (!others or !p.arena.lazy()) return false;
-        const k = p.layout.runPages();
+        const k = p.layout.statePages();
         const n = p.layout.pages(cap);
         var ids: [2048]u32 = undefined;
         if (n > ids.len or !p.pool.fits(n + k)) return false;
-        const run = p.pool.findRun(k) orelse return false;
+        const held = stateIds(&p.pool, k, p.map != null);
+        if (held.from == held.to) return false; // no run free: the open waits for one (LaneMemory)
         const pb = p.layout.pageBytes();
         var posted = false;
-        if (!p.meet(@as(u64, run) * pb, k * pb, &posted)) return false;
-        for (nextPages(&p.pool, k, ids[0..n])) |id| if (!p.meet(@as(u64, id) * pb, pb, &posted)) return false;
+        if (p.map != null) {
+            for (p.pool.free[0..p.pool.nfree]) |id| if (held.has(id) and !p.meet(@as(u64, id) * pb, pb, &posted)) return false;
+        } else if (!p.meet(@as(u64, held.from) * pb, k * pb, &posted)) return false;
+        for (nextPages(&p.pool, held, ids[0..n])) |id| if (!p.meet(@as(u64, id) * pb, pb, &posted)) return false;
         return posted;
     }
 
@@ -407,12 +410,12 @@ pub const Pool = struct {
         const pb = p.layout.pageBytes();
         const s = p.e.stream.handle;
         if (runs) {
-            const k = @min(p.layout.runPages() * p.lanes.len, p.pool.total());
+            const k = @min(p.layout.statePages() * p.lanes.len, p.pool.total());
             p.arena.ensure((p.pool.total() - k) * pb, k * pb, s) catch return;
         }
         var ids: [1024]u32 = undefined; // two pieces' worth: a request's pages and a keep's held ones
         const n: usize = @intCast(@min(ids.len, @max(1, 2 * @import("cuda_kv_arena.zig").piece_bytes / pb)));
-        for (nextPages(&p.pool, p.layout.runPages(), ids[0..n])) |id| {
+        for (nextPages(&p.pool, stateIds(&p.pool, p.layout.statePages(), p.map != null), ids[0..n])) |id| {
             if (!runs) p.arena.post(@as(u64, id) * pb, pb) else p.arena.ensure(@as(u64, id) * pb, pb, s) catch return;
         }
     }
@@ -464,15 +467,32 @@ test "TF_FLASHNEXT_KV_PAGES: unset, empty or whitespace-only text reads as no pa
     try t.expectError(error.BadFlashNextKvPages, pagingOf(" "));
 }
 
-/// The page ids the free stack hands an open out next, past the run of `run_pages` it claims first, into `out`.
-pub fn nextPages(pool: *const kv.Pool, run_pages: usize, out: []u32) []u32 {
-    const run = if (run_pages > 0) pool.findRun(run_pages) else null;
+/// Free ids in [from, to): those an open takes for its state before its pages.
+pub const Held = struct {
+    from: u32,
+    to: u32,
+
+    pub fn has(h: Held, id: u32) bool {
+        return id >= h.from and id < h.to;
+    }
+};
+
+/// The free ids an open of `k` state pages takes first: its run, or (pieced) takeState's k highest; empty: none.
+pub fn stateIds(pool: *const kv.Pool, k: usize, pieced: bool) Held {
+    if (k == 0) return .{ .from = 0, .to = 0 };
+    if (pieced) return .{ .from = kv.pieces.nthHighest(pool.free[0..pool.nfree], k), .to = std.math.maxInt(u32) };
+    const r = pool.findRun(k) orelse return .{ .from = 0, .to = 0 };
+    return .{ .from = r, .to = r + @as(u32, @intCast(k)) };
+}
+
+/// The page ids the free stack hands an open out next, past the state ids `held` it takes first, into `out`.
+pub fn nextPages(pool: *const kv.Pool, held: Held, out: []u32) []u32 {
     var n: usize = 0;
     var i = pool.nfree;
     while (i > 0 and n < out.len) {
         i -= 1;
         const id = pool.free[i];
-        if (run) |r| if (id >= r and id < r + run_pages) continue;
+        if (held.has(id)) continue;
         out[n] = id;
         n += 1;
     }
@@ -483,12 +503,13 @@ test "mapped ahead: the pages the free stack hands out next, page 0 first, then 
     var pool = try kv.Pool.init(std.testing.allocator, 64, 4096);
     defer pool.deinit();
     var out: [100]u32 = undefined;
-    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2, 3 }, nextPages(&pool, 0, out[0..4]));
+    const none = stateIds(&pool, 0, false);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2, 3 }, nextPages(&pool, none, out[0..4]));
     var held: [5]u32 = undefined;
     try std.testing.expect(pool.hold(&held));
-    try std.testing.expectEqualSlices(u32, &.{ 5, 6, 7, 8 }, nextPages(&pool, 0, out[0..4])); // what a keep leaves next
+    try std.testing.expectEqualSlices(u32, &.{ 5, 6, 7, 8 }, nextPages(&pool, none, out[0..4])); // what a keep leaves next
     for (held) |id| pool.release(id);
-    try std.testing.expectEqual(@as(usize, 64), nextPages(&pool, 0, &out).len);
+    try std.testing.expectEqual(@as(usize, 64), nextPages(&pool, none, &out).len);
     try std.testing.expect(pool.idle());
 }
 
@@ -504,7 +525,7 @@ test "mapped ahead: after a close the next pages are the freed and fresh ones, n
     pool.releaseRun(run, 4); // close: the run back, then the lane's pages
     pool.finish(&l);
     var out: [8]u32 = undefined;
-    const next = nextPages(&pool, 4, &out);
+    const next = nextPages(&pool, stateIds(&pool, 4, false), &out);
     for (next) |id| try std.testing.expect(id < run); // the run the next open claims again is no page it is handed
     try std.testing.expect(std.mem.indexOfScalar(u32, next, 8) != null); // the first fresh page past the keep's
     for (held) |id| pool.release(id);
