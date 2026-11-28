@@ -22,6 +22,8 @@ pub fn steps(b: *std.Build, draft_ids: *std.Build.Module, all: *std.Build.Step) 
     });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_test })).step);
     const canon = @import("cuda_engines.zig").canonModule(b, host, .debug);
+    const verbs = @import("tp.zig").verbsModule(b, host, .debug);
+    const glm_dsa_config = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm_dsa/config.zig"), .target = host, .optimize = .debug });
     const glm_test = b.createModule(.{
         .root_source_file = b.path("zig/src/families/glm/env_defaults_test.zig"),
         .target = host,
@@ -31,6 +33,10 @@ pub fn steps(b: *std.Build, draft_ids: *std.Build.Module, all: *std.Build.Step) 
             .{ .name = "cuda", .module = cuda },
             .{ .name = "heat", .module = mods.heat },
             .{ .name = "core", .module = mods.core },
+            .{ .name = "lanes", .module = mods.lanes },
+            .{ .name = "tp", .module = @import("tp.zig").moduleWith(b, host, .debug, cuda, verbs) },
+            .{ .name = "engine_api", .module = mods.api },
+            .{ .name = "glm_dsa_config", .module = glm_dsa_config },
             .{ .name = "canon", .module = canon },
             .{ .name = "mesh", .module = @import("mesh.zig").module(b, host, .debug, canon) }, // over that one canon
         },
