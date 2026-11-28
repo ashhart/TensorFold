@@ -44,6 +44,7 @@ pub fn records(comptime Record: type) [41]Record {
         .{ .launch = .{ .name = "dense rows tf_dense_rows_4", .symbol = "tf_dense_rows_4", .image = "dense_rows", .threads = 256 }, .usage = .{ .{ .regs = 38, .static = 0, .bound = 256 }, .{ .regs = 38, .static = 0, .bound = 256 }, .{ .regs = 38, .static = 0, .bound = 256 }, .{ .regs = 45, .static = 0, .bound = 256 }, .{ .regs = 45, .static = 0, .bound = 256 } } },
         .{ .launch = .{ .name = "dense rows tf_dense_rows_16", .symbol = "tf_dense_rows_16", .image = "dense_rows", .threads = 256 }, .usage = .{ .{ .regs = 79, .static = 0, .bound = 256 }, .{ .regs = 79, .static = 0, .bound = 256 }, .{ .regs = 79, .static = 0, .bound = 256 }, .{ .regs = 98, .static = 0, .bound = 256 }, .{ .regs = 98, .static = 0, .bound = 256 } } },
         .{ .launch = .{ .name = "dense rows tf_dense_rows_32", .symbol = "tf_dense_rows_32", .image = "dense_rows", .threads = 256 }, .usage = .{ .{ .regs = 127, .static = 0, .bound = 256 }, .{ .regs = 127, .static = 0, .bound = 256 }, .{ .regs = 127, .static = 0, .bound = 256 }, .{ .regs = 180, .static = 0, .bound = 256 }, .{ .regs = 180, .static = 0, .bound = 256 } } },
+        .{ .launch = .{ .name = "dense rows tf_dense_rows_tiled", .symbol = "tf_dense_rows_tiled", .image = "dense_rows", .threads = 256 }, .usage = .{ .{ .regs = 153, .static = 0, .bound = 256 }, .{ .regs = 153, .static = 0, .bound = 256 }, .{ .regs = 153, .static = 0, .bound = 256 }, .{ .regs = 188, .static = 0, .bound = 256 }, .{ .regs = 188, .static = 0, .bound = 256 } } },
     };
 }
 
