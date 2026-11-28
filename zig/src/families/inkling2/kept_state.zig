@@ -152,3 +152,34 @@ test "the walk keeps a sliding layer's window less one and splits a head where i
     try testing.expectEqual(bytes(&v, 6, 11), w.offset);
     try testing.expect(!fits(&.{.{ .k = 0, .v = 0, .heads = 1, .ring = 8, .row = 1, .global = true }}, 6, 9));
 }
+
+test "mixed visit geometries preserve every packed byte across ring wraps" {
+    const visits = [_]Visit{
+        .{ .k = 0, .v = 1000, .heads = 2, .ring = 7, .row = 3, .global = false },
+        .{ .k = 2000, .v = 3000, .heads = 1, .ring = 31, .row = 5, .global = true },
+        .{ .k = 4000, .v = 5000, .heads = 3, .ring = 9, .row = 2, .global = false },
+    };
+    for (1..8) |window| for (0..32) |at| {
+        const w: u32 = @intCast(window);
+        var walk = Walk.init(&visits, w, at);
+        var piece = walk.next();
+        var within: u64 = 0;
+        var offset: u64 = 0;
+        for (visits) |v| for ([_]u64{ v.k, v.v }) |base| for (0..v.heads) |head| {
+            const first = if (v.global) 0 else at -| (window - 1);
+            for (first..at) |row| for (0..v.row) |byte| {
+                const p = piece orelse return error.TestUnexpectedResult;
+                try testing.expectEqual(base + (head * v.ring + row % v.ring) * v.row + byte, p.cache + within);
+                try testing.expectEqual(offset, p.offset + within);
+                within += 1;
+                offset += 1;
+                if (within == p.len) {
+                    piece = walk.next();
+                    within = 0;
+                }
+            };
+        };
+        try testing.expect(piece == null);
+        try testing.expectEqual(offset, bytes(&visits, w, at));
+    };
+}
