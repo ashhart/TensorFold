@@ -191,6 +191,15 @@ fn directorySyncFailurePublishesNothing(synchronous: bool) !void {
     try x.keep(&tokens, 600);
     x.s.remove(0);
     try x.settle();
+    if (comptime platform.windows) {
+        // Windows never syncs directory descriptors: rename publication succeeds and the POSIX fault stays armed.
+        try std.testing.expect(fail_state_directory_sync);
+        try std.testing.expectEqual(@as(u64, 0), x.r.counts.failed);
+        try std.testing.expectEqual(@as(usize, 1), x.r.states.items.len);
+        try std.testing.expectEqual(@as(usize, 1), fixture.files(x.r.dir, ".st"));
+        try std.testing.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
+        return;
+    }
     try std.testing.expect(!fail_state_directory_sync);
     try std.testing.expectEqual(@as(u64, 1), x.r.counts.failed);
     try std.testing.expectEqual(@as(usize, 0), x.r.states.items.len);
