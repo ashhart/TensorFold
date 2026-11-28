@@ -177,6 +177,18 @@ test "the key index keeps the records, order, clock and victims of the linear sc
     try std.testing.expect(o.mine.items.len >= 10);
 }
 
+test "removing an absent key from a fresh empty imprint is a no-op" {
+    const a = std.testing.allocator;
+    var rb: [128]u8 = undefined;
+    const root = try scratch(&rb, "fresh-remove");
+    rmTree(root);
+    defer rmTree(root);
+    var m = try Imprint.open(a, root, 1, cap);
+    defer m.deinit();
+    try m.remove(Imprint.keyOf(&tokensOf(0)));
+    try expectEqual(@as(usize, 0), m.metas.items.len);
+}
+
 test "an add that runs out of memory during its reload leaves records and keys in step; its retry matches" {
     const a = std.testing.allocator;
     var rb: [128]u8 = undefined;

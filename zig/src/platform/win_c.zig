@@ -492,6 +492,11 @@ fn renameEndpoint(dir: fd_t, path: [*:0]const u8, buf: []u8) ?RenameEndpoint {
 }
 
 pub fn renameat(old_dir: fd_t, old: [*:0]const u8, new_dir: fd_t, new: [*:0]const u8) c_int {
+    const old_path = std.mem.span(old);
+    const new_path = std.mem.span(new);
+    const old_trailing = old_path.len > 0 and (old_path[old_path.len - 1] == '/' or old_path[old_path.len - 1] == '\\');
+    const new_trailing = new_path.len > 0 and (new_path[new_path.len - 1] == '/' or new_path[new_path.len - 1] == '\\');
+    if (old_trailing or new_trailing) return fail(.INVAL);
     var old_buf: [4096]u8 = undefined;
     var new_buf: [4096]u8 = undefined;
     const source = renameEndpoint(old_dir, old, &old_buf) orelse return -1;

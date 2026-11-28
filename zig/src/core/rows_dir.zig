@@ -4,9 +4,11 @@ const platform = @import("sys");
 const builtin = @import("builtin");
 
 const RenameAt = *const fn (c_int, [*:0]const u8, c_int, [*:0]const u8) callconv(.c) c_int;
+const UnlinkAt = *const fn (c_int, [*:0]const u8, c_int) callconv(.c) c_int;
 const Fsync = *const fn (c_int) callconv(.c) c_int;
 /// Test-only direct boundaries make publication faults deterministic on every host.
 pub var test_renameat: if (builtin.is_test) ?RenameAt else void = if (builtin.is_test) null else {};
+pub var test_unlinkat: if (builtin.is_test) ?UnlinkAt else void = if (builtin.is_test) null else {};
 pub var test_fsync: if (builtin.is_test) ?Fsync else void = if (builtin.is_test) null else {};
 
 var serial: std.atomic.Value(u64) = .init(0);
@@ -67,7 +69,7 @@ pub fn sync(fd: c_int) !void {
 
 /// `name` removed under the pinned directory; a successful removal is followed by its directory sync.
 pub fn unlink(fd: c_int, name: [*:0]const u8) !void {
-    const rc = platform.c.unlinkat(fd, name, 0);
+    const rc = unlinkRaw(fd, name, 0);
     if (rc != 0 and platform.c.errno(rc) == .NOENT) return;
     if (rc != 0) return error.RowsDir;
     try sync(fd);
@@ -75,11 +77,41 @@ pub fn unlink(fd: c_int, name: [*:0]const u8) !void {
 
 /// A staged leaf made visible under the same pinned directory and its rename made durable.
 pub fn rename(fd: c_int, temporary: [*:0]const u8, destination: [*:0]const u8) !void {
+    var backup_buf: [128]u8 = undefined;
+    var backup: ?[:0]const u8 = null;
+    if (comptime !platform.windows) backup = try linkBackup(fd, destination, &backup_buf);
+    defer if (backup) |name| unlink(fd, name.ptr) catch {};
     if (renameAt(fd, temporary, fd, destination) != 0) return error.RowsDir;
     sync(fd) catch |err| {
-        _ = platform.c.unlinkat(fd, destination, 0);
+        if (backup) |name| {
+            if (renameAt(fd, name.ptr, fd, destination) != 0) {
+                _ = renameAt(fd, destination, fd, temporary);
+                return err;
+            }
+            backup = null;
+            sync(fd) catch {};
+        } else if (renameAt(fd, destination, fd, temporary) != 0) return err;
         return err;
     };
+}
+
+/// Keep the previous inode under an ignored staging name while its public name is replaced.
+fn linkBackup(fd: c_int, destination: [*:0]const u8, buf: *[128]u8) !?[:0]const u8 {
+    for (0..32) |_| {
+        const nonce = serial.fetchAdd(1, .monotonic);
+        const name = std.fmt.bufPrintSentinel(
+            buf,
+            "{s}.rollback.{d}.{d}.part",
+            .{ destination, platform.c.getpid(), nonce },
+            0,
+        ) catch return error.RowsDir;
+        const rc = platform.c.linkat(fd, destination, fd, name.ptr, 0);
+        if (rc == 0) return name;
+        if (platform.c.errno(rc) == .NOENT) return null;
+        if (platform.c.errno(rc) == .EXIST) continue;
+        return error.RowsDir;
+    }
+    return error.RowsDir;
 }
 
 /// The exact file size of `name`, with links refused.
@@ -157,6 +189,10 @@ fn mkdirAt(fd: c_int, name: [*:0]const u8, mode: platform.c.mode_t) c_int {
 fn renameAt(old_fd: c_int, old: [*:0]const u8, new_fd: c_int, new: [*:0]const u8) c_int {
     if (comptime builtin.is_test) if (test_renameat) |hook| return hook(old_fd, old, new_fd, new);
     return platform.c.renameat(old_fd, old, new_fd, new);
+}
+fn unlinkRaw(fd: c_int, name: [*:0]const u8, flags: c_int) c_int {
+    if (comptime builtin.is_test) if (test_unlinkat) |hook| return hook(fd, name, flags);
+    return platform.c.unlinkat(fd, name, @intCast(flags));
 }
 
 fn syncRaw(fd: c_int) c_int {

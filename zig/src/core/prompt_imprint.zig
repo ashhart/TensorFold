@@ -1,6 +1,7 @@
 //! Prompt-cache states on disk (Imprint): a learned harness state outlives the server and serves later fresh sessions.
 const std = @import("std");
 const platform = @import("sys");
+const retry = @import("prompt_imprint_retry.zig");
 const Allocator = std.mem.Allocator;
 
 /// One state on disk: the tokens it read (position plus lookahead), the chunk starts below it, and its bytes.
@@ -264,7 +265,14 @@ pub const Imprint = struct {
         var path: [1100]u8 = undefined;
         const final = try std.fmt.bufPrintSentinel(&path, "{s}/index", .{m.dir}, 0);
         const current = platform.c.open(final, .{ .ACCMODE = .RDWR, .NOFOLLOW = true, .NONBLOCK = true }, @as(platform.c.mode_t, 0));
-        if (current < 0) return error.ImprintWrite;
+        if (current < 0) {
+            if (platform.c.errno(current) != .NOENT) return error.ImprintWrite;
+            for (m.metas.items) |x| free(m.gpa, x);
+            m.metas.clearRetainingCapacity();
+            m.keys.clearRetainingCapacity();
+            m.index_end = 0;
+            return;
+        }
         defer _ = platform.c.close(current);
         m.reload(current) catch |err| switch (err) {
             error.OutOfMemory => return err,
@@ -583,12 +591,12 @@ fn makePath(gpa: Allocator, dir: [:0]const u8) !void {
     for (tmp[1..], 1..) |ch, i| if (ch == '/') {
         tmp[i] = 0;
         const rc = platform.c.mkdir(tmp.ptr, 0o700);
-        if (rc == 0) platform.atomic_file.syncParent(tmp[0..i]) catch return error.ImprintDir;
+        try retry.syncCreatedOrRetry(tmp[0..i], rc == 0);
         tmp[i] = '/';
     };
     const rc = platform.c.mkdir(tmp.ptr, 0o700);
     if (rc != 0 and platform.c.errno(rc) != .EXIST) return error.ImprintDir;
-    if (rc == 0) platform.atomic_file.syncParent(tmp) catch return error.ImprintDir;
+    try retry.syncCreatedOrRetry(tmp, rc == 0);
 }
 
 /// A learned state's file under `imprint.dir`, read whole into a count (the single-rank reclaim).
