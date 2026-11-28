@@ -861,6 +861,30 @@ columns past n; its edges are at 1, 1,023, 1,024 and 1,025 columns. The bf16 row
 class with exact ties between two bf16 values. Eleven controls go red at `shapes`: at each checkpoint, the device's
 `tanhf` for `ztanh`, the cap applied before the bf16 round, x * (1 / cap) for the division and W32 lanes for
 HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation. Inkling 2's short convolutions, their rewind and its router picks have [their own page](kernel-contract-hip-inkling2.md).
+XPU checks Inkling 2's glue on the same card as the named baselines XPU-RMS-S16 (embed and mix norms), XPU-MIX, XPU-ROWDOT
+
+and XPU-ROUTER (router scores and top-k), XPU-TOPK, XPU-CONV, XPU-SOFTCAP, XPU-PICK and XPU-DENSE-DPAS16 (kernels in
+`zig/kernels/xpu/inkling2/glue*.h`, one image built with `-cl-fp32-correctly-rounded-divide-sqrt`; launch plan in
+`families/inkling2/xpu_glue.zig` and `xpu_proj.zig`; registrations in `contract_inkling2_glue{,_case,_rows,_conv,_pick,_proj}.zig`;
+records in `xpu_records_inkling2_glue.zig`). The sums are the device's: a norm's squares add per work-item in column order, then
+`sub_group_reduce_add`, then the 16 sub-group partials in order; the mix's scores, softmax (`exp` and `/`) and weighted sum run
+state by state in order; the conv's four taps are one chain, then `(y + x) / sqrt(5)` or `/ 3`; the router's chains are lane
+strides of eight products, the hardware reduce and six partials in order, then `1 / (1 + exp(-s))`; `ink2_proj` cuts K in eight
+slices, each a chain of k16 DPAS calls from +0, adds the slices in order in fp32 and rounds once to bf16. Every `exp`, `tanh`,
+`rsqrt` and `/` is the device's own, named as it is. The build also has a second image for Mini-tiny (`-DHIDDEN=256 -DKV_WIDTH=256`);
+`Geometry.check` accepts the hidden and key widths of those two builds and no others, with at most 128 experts and 16 picks. Each op has a float64 registration (the DPAS rows against the host model of
+`xe2_dpas.zig`, bit for bit, subnormal and infinite operands among them), a gate 3 comparison with the kernels frozen from the
+`ink-xpu-baseline` engine (`contract_inkling2_glue_upstream.cl`, comments stripped, compiled to the source's machine code but for three module-hash words), and a comparison with its other path: each row alone against the grouped call, each stream alone in windows of 8 against
+its rows together, a rewound state against the log's rows. The frozen copy has Mini's literals, so Mini-tiny's image is checked
+against float64 and its own paths only. Seven planted controls go red at `shapes` (a rounding to bf16 cut in the embed, none in the
+conv's residual, the mix norm's last sub-group partial read as the first, ties to the higher id, the soft cap's divide a multiply
+by the inverse, the last K slice read as the first in the router's scores and in `ink2_proj`). The NaN rule: every non-finite input
+flows as float64 does and gives the baseline's (or the other path's) bytes, payload included; a NaN score never wins a pick, and a
+row with no valid score picks id 0. The plan refuses, before any launch: a conv log over 16 rows a stream, a rewind past 16 rows,
+a key and value pair whose second buffers are not within 2^32 elements after the first (`launch.dispatch` sets integers as 32 bits),
+a mix over 9 states or 3 queries, a projection of more than 32 rows (the prompt's nGEN kernel is not ported: that path is not
+checked), a head of more than 64 rows or whose tiles are not the vocabulary's. The embed does not bound its ids: the engine's open
+does. The engine is not wired: the XPU open still refuses Inkling 2.
 
 HIP names four baselines for Inkling 2's norms and attention residuals; the first two are the loop kernels' W32 sums,
 the same definitions under the same names. In a W32 sum, element e goes to lane (e / 8) % 32 of one wave, each lane's
