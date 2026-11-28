@@ -1,5 +1,6 @@
 //! The prompt-cache store's complete host test suite.
 test {
+    _ = @import("prompt_cache_budget_test.zig");
     _ = @import("prompt_cache_report_test.zig");
     _ = @import("prompt_cache_review_test.zig");
     _ = @import("prompt_cache_promised_test.zig");
