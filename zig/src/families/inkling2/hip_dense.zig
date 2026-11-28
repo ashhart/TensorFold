@@ -1,7 +1,7 @@
 //! Inkling 2's dense bf16 projections on HIP (zig/kernels/hip/inkling2/dense.hip): shapes, checks and launches.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("inkling2_family").config;
+pub const config = @import("inkling2_family").config;
 
 /// HIP-DOT-Q4's chains an output and the contiguous inputs each chain takes a step: input e goes to (e / 32) % 4.
 pub const chains = 4;
