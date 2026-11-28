@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: TFQ3 host-dequantized BF16 slices are freed with the two-byte alignment they were allocated with (#5467, fixes #5459, thanks @devopsfortunato).
+
 - Desktop setup names each installed model's Use action, shows one Continue once connected, preserves focus when readiness replaces the inline Continue, and makes the Connected status legible (#4826) Thanks @taylorarndt for the report.
 
 - Add an off-by-default **Completion sound** preference for focused replies, independent of background notifications and compatible with existing consumers. (#4828) Thanks @taylorarndt for the report.
