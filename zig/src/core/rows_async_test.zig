@@ -16,6 +16,21 @@ fn renameThenFailStateSync(old_fd: c_int, old: [*:0]const u8, new_fd: c_int, new
     if (rc == 0 and std.mem.endsWith(u8, std.mem.sliceTo(new, 0), ".st")) fail_state_directory_sync = true;
     return rc;
 }
+fn renameThenFailUsedSync(old_fd: c_int, old: [*:0]const u8, new_fd: c_int, new: [*:0]const u8) callconv(.c) c_int {
+    const rc = platform.c.renameat(old_fd, old, new_fd, new);
+    if (rc == 0 and std.mem.eql(u8, std.mem.sliceTo(new, 0), "used")) fail_state_directory_sync = true;
+    return rc;
+}
+
+var fail_rollback_unlink = false;
+
+fn failRollbackUnlink(fd: c_int, name: [*:0]const u8, flags: c_int) callconv(.c) c_int {
+    if (fail_rollback_unlink and std.mem.endsWith(u8, std.mem.sliceTo(name, 0), ".st")) {
+        fail_rollback_unlink = false;
+        return platform.c.unlinkat(-1, name, @intCast(flags));
+    }
+    return platform.c.unlinkat(fd, name, @intCast(flags));
+}
 
 fn failArmedDirectorySync(fd: c_int) callconv(.c) c_int {
     if (fail_state_directory_sync) {
@@ -23,6 +38,18 @@ fn failArmedDirectorySync(fd: c_int) callconv(.c) c_int {
         return platform.c.fsync(-1);
     }
     return platform.c.fsync(fd);
+}
+
+var cleanup_directory_syncs: usize = 0;
+
+fn failStateSyncAndTrackCleanup(fd: c_int) callconv(.c) c_int {
+    if (fail_state_directory_sync) {
+        fail_state_directory_sync = false;
+        return platform.c.fsync(-1);
+    }
+    const rc = platform.c.fsync(fd);
+    if (rc == 0) cleanup_directory_syncs += 1;
+    return rc;
 }
 const Gate = struct {
     entered: std.atomic.Value(bool) = .init(false),
@@ -210,14 +237,78 @@ fn directorySyncFailurePublishesNothing(synchronous: bool) !void {
     try std.testing.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".blk"));
     try std.testing.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
 
-    x.s.deinit();
-    x.r.deinit();
-    x.s = pc.Store.init(fixture.a, x.f.snapshots(), .{ .lookahead = 1, .min_prompt = 0, .min_gap = 1 }, 1 << 30);
-    x.r = try rows.attach(fixture.a, &x.s, .{ .root = x.root, .identity = 7, .cap = 1 << 30, .floor = 0, .daily = 1 << 30, .lookahead = 1, .spill = .evicted, .sync_writes = synchronous, .staging_bytes = 1 << 20 });
+    try x.reopen(synchronous);
     try std.testing.expectEqual(@as(usize, 0), x.r.states.items.len);
     try std.testing.expectEqual(@as(usize, 0), x.r.blocks.count());
     try std.testing.expectEqual(@as(u64, 0), x.r.held());
     try std.testing.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".st"));
+}
+
+test "POSIX recency: a failed used replacement preserves the previous value" {
+    if (platform.windows) return error.SkipZigTest;
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const fd = try rowdir.openPath(root);
+    defer rowdir.close(fd);
+    rowdir.writeWord(fd, "used", 41);
+    var used: u64 = 0;
+    try t.expect(rowdir.read(fd, "used", std.mem.asBytes(&used)));
+    try t.expectEqual(@as(u64, 41), used);
+
+    fail_state_directory_sync = false;
+    rowdir.test_renameat = renameThenFailUsedSync;
+    rowdir.test_fsync = failArmedDirectorySync;
+    defer {
+        rowdir.test_renameat = null;
+        rowdir.test_fsync = null;
+    }
+    rowdir.writeWord(fd, "used", 42);
+    try t.expect(!fail_state_directory_sync);
+    used = 0;
+    try t.expect(rowdir.read(fd, "used", std.mem.asBytes(&used)));
+    try t.expectEqual(@as(u64, 41), used);
+}
+
+test "spill I/O: an inline-only save is not admitted after its rollback unlink fails" {
+    if (platform.windows) return error.SkipZigTest;
+    const x = try Fixture.open("rollback-unlink", .evicted, false, 1 << 20);
+    defer x.close();
+    fail_state_directory_sync = false;
+    fail_rollback_unlink = true;
+    cleanup_directory_syncs = 0;
+    rowdir.test_renameat = renameThenFailStateSync;
+    rowdir.test_fsync = failStateSyncAndTrackCleanup;
+    defer {
+        fail_rollback_unlink = false;
+        rowdir.test_renameat = null;
+        rowdir.test_fsync = null;
+        rowdir.test_unlinkat = null;
+    }
+    const tokens = fixture.prompt(51);
+    try x.keep(tokens[0..65], 64);
+    x.s.remove(0);
+    try x.settle();
+    try std.testing.expect(!fail_state_directory_sync);
+    try std.testing.expectEqual(@as(u64, 1), x.r.counts.failed);
+    try std.testing.expectEqual(error.RowsWrite, x.r.failures.records[0].?.err);
+    try std.testing.expectEqual(@as(usize, 0), x.r.states.items.len);
+    try std.testing.expectEqual(@as(usize, 0), x.r.blocks.count());
+    try std.testing.expectEqual(@as(u64, 0), x.r.counts.writes);
+
+    fail_rollback_unlink = false;
+    rowdir.test_renameat = null;
+    rowdir.test_fsync = null;
+    rowdir.test_unlinkat = null;
+    try x.reopen(false);
+    try std.testing.expectEqual(@as(usize, 0), x.r.states.items.len);
+    try std.testing.expectEqual(@as(usize, 0), x.r.blocks.count());
+    try std.testing.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".st"));
+    try std.testing.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".blk"));
+    try std.testing.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
+    try std.testing.expect(cleanup_directory_syncs > 0);
 }
 
 test "spill I/O: the byte permit skips immediately and leaves token state unchanged" {

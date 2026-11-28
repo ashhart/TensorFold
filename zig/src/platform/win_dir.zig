@@ -90,15 +90,21 @@ fn attributes(root: ?HANDLE, units: []const u16, object: *ObjectAttributes, name
 }
 
 fn wideName(buf: *[4096:0]u16, path: [*:0]const u8) ?[]const u16 {
-    const n = std.unicode.wtf8ToWtf16Le(buf[0 .. buf.len - 1], std.mem.span(path)) catch {
+    const bytes = std.mem.span(path);
+    if (bytes.len == 0) {
+        _ = c.fail(.NOENT);
+        return null;
+    }
+    const n = std.unicode.wtf8ToWtf16Le(buf[0 .. buf.len - 1], bytes) catch {
         _ = c.fail(.NAMETOOLONG);
         return null;
     };
-    for (buf[0..n]) |*ch| {
-        if (ch.* == '/') ch.* = '\\';
-    }
-    buf[n] = 0;
-    return buf[0..n];
+    const normalized = std.os.windows.normalizePath(u16, buf[0..n]) catch {
+        _ = c.fail(.INVAL);
+        return null;
+    };
+    buf[normalized] = 0;
+    return buf[0..normalized];
 }
 
 fn closeFailed(handle: HANDLE, cause: c.E) void {
@@ -154,8 +160,8 @@ fn openObject(root: ?HANDLE, units: []const u16, flags: c.O, is_dir: *bool, file
     var name: UnicodeString = undefined;
     var object: ObjectAttributes = undefined;
     // Windows reopens the root itself through an empty relative name, not the POSIX spelling ".".
-    const self = root != null and std.mem.eql(u16, units, &.{'.'});
-    const relative = if (self) units[0..0] else units;
+    const self = root != null and units.len == 0;
+    const relative = units;
     attributes(root, relative, &object, &name);
     if (flags.NOFOLLOW) {
         var network: NetworkInfo = undefined;
@@ -269,7 +275,13 @@ const NativeMutation = struct {
 };
 
 fn classUnsupported(status: i32) bool {
-    return status == @as(i32, @bitCast(@as(u32, 0xc000_0003))); // STATUS_INVALID_INFO_CLASS
+    return switch (status) {
+        @as(i32, @bitCast(@as(u32, 0xc000_0003))), // STATUS_INVALID_INFO_CLASS
+        @as(i32, @bitCast(@as(u32, 0xc000_000d))), // STATUS_INVALID_PARAMETER
+        @as(i32, @bitCast(@as(u32, 0xc000_00bb))), // STATUS_NOT_SUPPORTED
+        => true,
+        else => false,
+    };
 }
 
 pub fn unlinkAt(root: HANDLE, path: [*:0]const u8, removedir: bool) c_int {
@@ -472,6 +484,9 @@ fn fakeRoot() HANDLE {
 }
 
 const unsupported_class: i32 = @bitCast(@as(u32, 0xc000_0003));
+const invalid_parameter_status: i32 = @bitCast(@as(u32, 0xc000_000d)); // FAT32 lacks the extended classes
+const not_supported_status: i32 = @bitCast(@as(u32, 0xc000_00bb)); // an extended flag is unsupported
+const extended_fallback_statuses = [_]i32{ invalid_parameter_status, not_supported_status };
 
 test "Windows rename: unsupported class 65 uses legacy class 10" {
     const t = std.testing;
@@ -483,6 +498,17 @@ test "Windows rename: unsupported class 65 uses legacy class 10" {
     try t.expectEqual(@as(u32, 0x4011_0000), FakeMutation.access);
     try t.expect(FakeMutation.renamed and FakeMutation.destination and !FakeMutation.present);
     try t.expectEqual(@as(usize, 1), FakeMutation.closed);
+}
+
+test "Windows rename: invalid parameter and unsupported flags fall back to class 10" {
+    for (extended_fallback_statuses) |status| {
+        FakeMutation.reset();
+        FakeMutation.primary = status;
+        try std.testing.expectEqual(@as(c_int, 0), renameAtWith(FakeMutation, fakeRoot(), "old", fakeRoot(), "new"));
+        try std.testing.expectEqualSlices(u32, &.{ 65, 10 }, &FakeMutation.classes);
+        try std.testing.expect(FakeMutation.renamed and FakeMutation.destination and !FakeMutation.present);
+        try std.testing.expectEqual(@as(usize, 1), FakeMutation.closed);
+    }
 }
 
 test "Windows rename: ordinary and error controls do not retry" {
@@ -500,11 +526,11 @@ test "Windows rename: ordinary and error controls do not retry" {
     try t.expect(FakeMutation.present and !FakeMutation.destination and !FakeMutation.renamed);
 }
 
-fn expectLegacyDelete(file_attributes: u32, removedir: bool) !void {
+fn expectLegacyDelete(file_attributes: u32, removedir: bool, status: i32) !void {
     const t = std.testing;
     FakeMutation.reset();
     FakeMutation.attributes_ = file_attributes;
-    FakeMutation.primary = unsupported_class;
+    FakeMutation.primary = status;
     try t.expectEqual(@as(c_int, 0), unlinkAtWith(FakeMutation, fakeRoot(), "victim", removedir));
     try t.expectEqualSlices(u32, &.{ 64, 13 }, &FakeMutation.classes);
     try t.expectEqual(@as(u32, 1), FakeMutation.lengths[1]);
@@ -515,11 +541,18 @@ fn expectLegacyDelete(file_attributes: u32, removedir: bool) !void {
 }
 
 test "Windows deletion: unsupported class 64 removes the intended file through class 13" {
-    try expectLegacyDelete(0, false);
+    try expectLegacyDelete(0, false, unsupported_class);
 }
 
 test "Windows deletion: unsupported class 64 removes the intended directory through class 13" {
-    try expectLegacyDelete(0x10, true);
+    try expectLegacyDelete(0x10, true, unsupported_class);
+}
+
+test "Windows deletion: invalid parameter and unsupported flags fall back to class 13" {
+    for (extended_fallback_statuses) |status| {
+        try expectLegacyDelete(0, false, status);
+        try expectLegacyDelete(0x10, true, status);
+    }
 }
 
 test "Windows deletion: ordinary and error controls preserve checks and do not retry" {

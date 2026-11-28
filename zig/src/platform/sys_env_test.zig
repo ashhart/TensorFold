@@ -218,3 +218,123 @@ test "Windows dot reopen scans independently of its parent handle" {
     try t.expectEqual(@as(isize, 8), platform.c.read(file, &bytes, bytes.len));
     try t.expectEqualStrings("contents", &bytes);
 }
+
+test "Windows descriptor-relative opens normalize dot and parent components" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const t = std.testing;
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "state", .data = "descriptor state" });
+    try tmp.dir.createDir(t.io, "sub", .default_dir);
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    const dir = platform.c.open(root.ptr, .{ .DIRECTORY = true }, @as(platform.c.mode_t, 0));
+    try t.expect(dir >= 0);
+    defer _ = platform.c.close(dir);
+    for ([_][:0]const u8{ "./state", "sub/../state" }) |path| {
+        const fd = platform.c.openat(dir, path.ptr, .{ .CLOEXEC = true }, @as(platform.c.mode_t, 0));
+        try t.expect(fd >= 0);
+        defer _ = platform.c.close(fd);
+        var bytes: [16]u8 = undefined;
+        try t.expectEqual(@as(isize, bytes.len), platform.c.read(fd, &bytes, bytes.len));
+        try t.expectEqualStrings("descriptor state", &bytes);
+    }
+}
+
+test "Windows descriptor-relative mutations normalize dot and parent components" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const t = std.testing;
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "state", .data = "remove through a dot" });
+    try tmp.dir.createDir(t.io, "sub", .default_dir);
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    const dir = platform.c.open(root.ptr, .{ .DIRECTORY = true }, @as(platform.c.mode_t, 0));
+    try t.expect(dir >= 0);
+    defer _ = platform.c.close(dir);
+
+    try t.expectEqual(@as(c_int, 0), platform.c.unlinkat(dir, "./state", 0));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "state", .data = "remove through a parent" });
+    try t.expectEqual(@as(c_int, 0), platform.c.unlinkat(dir, "sub/../state", 0));
+
+    try t.expectEqual(@as(c_int, 0), platform.c.mkdirat(dir, "./state", @as(platform.c.mode_t, 0)));
+    try t.expectEqual(@as(c_int, 0), platform.c.unlinkat(dir, "sub/../state", platform.c.AT.REMOVEDIR));
+    try t.expectEqual(@as(c_int, 0), platform.c.mkdirat(dir, "sub/../state", @as(platform.c.mode_t, 0)));
+    try t.expectEqual(@as(c_int, 0), platform.c.unlinkat(dir, "./state", platform.c.AT.REMOVEDIR));
+}
+
+test "Windows descriptor-relative renames normalize both endpoints" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const t = std.testing;
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "state", .data = "old" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "staged", .data = "first replacement" });
+    try tmp.dir.createDir(t.io, "sub", .default_dir);
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    const dir = platform.c.open(root.ptr, .{ .DIRECTORY = true }, @as(platform.c.mode_t, 0));
+    try t.expect(dir >= 0);
+    defer _ = platform.c.close(dir);
+
+    try t.expectEqual(@as(c_int, 0), platform.c.renameat(dir, "./staged", dir, "sub/../state"));
+    const first = try tmp.dir.readFileAlloc(t.io, "state", a, .limited(32));
+    defer a.free(first);
+    try t.expectEqualStrings("first replacement", first);
+
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "staged", .data = "second replacement" });
+    try t.expectEqual(@as(c_int, 0), platform.c.renameat(dir, "sub/../staged", dir, "./state"));
+    const second = try tmp.dir.readFileAlloc(t.io, "state", a, .limited(32));
+    defer a.free(second);
+    try t.expectEqualStrings("second replacement", second);
+}
+
+test "Windows rename rejects a regular source with a trailing separator" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const t = std.testing;
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "plain", .data = "source stays" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "other", .data = "destination stays" });
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    const source = try std.fmt.allocPrintSentinel(a, "{s}/plain/", .{root}, 0);
+    defer a.free(source);
+    const destination = try std.fmt.allocPrintSentinel(a, "{s}/other", .{root}, 0);
+    defer a.free(destination);
+    try t.expect(platform.c.rename(source.ptr, destination.ptr) < 0);
+    const plain = try tmp.dir.readFileAlloc(t.io, "plain", a, .limited(32));
+    defer a.free(plain);
+    try t.expectEqualStrings("source stays", plain);
+    const other = try tmp.dir.readFileAlloc(t.io, "other", a, .limited(32));
+    defer a.free(other);
+    try t.expectEqualStrings("destination stays", other);
+}
+
+test "Windows rename rejects a regular destination with a trailing separator" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const t = std.testing;
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "plain", .data = "source stays" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "other", .data = "destination stays" });
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    const source = try std.fmt.allocPrintSentinel(a, "{s}/plain", .{root}, 0);
+    defer a.free(source);
+    const destination = try std.fmt.allocPrintSentinel(a, "{s}/other/", .{root}, 0);
+    defer a.free(destination);
+    try t.expect(platform.c.rename(source.ptr, destination.ptr) < 0);
+    const plain = try tmp.dir.readFileAlloc(t.io, "plain", a, .limited(32));
+    defer a.free(plain);
+    try t.expectEqualStrings("source stays", plain);
+    const other = try tmp.dir.readFileAlloc(t.io, "other", a, .limited(32));
+    defer a.free(other);
+    try t.expectEqualStrings("destination stays", other);
+}
