@@ -30,12 +30,15 @@ const Named = struct {
 /// A later framed request has a new first word and frame; its earlier words still name the path.
 fn continued(n: Named, e: *const pc.Entry) bool {
     if (n.related(e.tokens)) return true;
-    return e.image_frame != 0 and e.tokens.len > n.key.len and e.tokens[0] & 0x8000_0000 != 0 and n.with(e.tokens, e.tokens[0], false);
+    return e.image_frame != 0 and e.tokens[0] & 0x8000_0000 != 0 and n.with(e.tokens, e.tokens[0], false);
 }
 
 fn selected(s: *const pc.Store, n: Named, e: *const pc.Entry) bool {
     if (!continued(n, e)) return false;
-    return if (e.tokens.len > n.key.len) images.continues(s, e, @intCast(n.key.len)) else images.matches(s, e);
+    if (e.tokens.len > n.key.len) return images.continues(s, e, @intCast(n.key.len));
+    if ((s.image_query == null or s.image_query.?.len == 0) and s.image_frame == 0 and e.image_frame != 0)
+        return images.continues(s, e, @intCast(e.tokens.len));
+    return images.matches(s, e);
 }
 
 /// The conversation keyed by `a.prompt` dropped: each of its states no other conversation builds on, then its answer.

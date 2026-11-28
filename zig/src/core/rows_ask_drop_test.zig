@@ -234,11 +234,56 @@ test "drop: an earlier text turn forgets later image states, including a framed 
     try t.expectEqual(@as(u32, 2), named.dropped);
     try t.expectEqual(@as(usize, 0), s.entries.items.len);
     const cold = try s.lookupUserImages(a, &words, 3000, 2900, 0, 0, &.{}, &.{}, &.{}, &.{later});
+
     defer a.free(cold.marks);
     try t.expect(cold.entry == null);
     const framed_cold = try s.lookupUserFrame(a, &framed_words, 3000, 2900, 0, 0, &.{}, &.{}, &.{}, &.{later}, frame);
     defer a.free(framed_cold.marks);
     try t.expect(framed_cold.entry == null);
+}
+
+test "forget one conversation: a framed state below an earlier text turn and before its first image is forgotten" {
+    var f: fake.Fake = .{ .gpa = a };
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    const words: [3000]u32 = @splat(5);
+    var framed_words = words;
+    const frame: u32 = 42;
+    const later: Image = .{ .pixels = &.{}, .at = 1500, .tokens = 1, .gh = 2, .gw = 2, .hash = 7 };
+    framed_words[0] = pc.framed(words[0], frame);
+    f.prompt = &framed_words;
+    f.at = 500;
+    try t.expect(s.keepBornFrame(&framed_words, 3000, f.at, null, &.{}, &.{}, &.{later}, frame));
+    try t.expectEqual(@as(usize, 0), s.entries.items[0].images.len);
+    const answer = drop(&s, words[0..1000]);
+    try t.expectEqual(@as(u32, 1), answer.dropped);
+    try t.expectEqual(@as(u32, 0), answer.shared);
+    try t.expectEqual(@as(usize, 0), s.entries.items.len);
+    const miss = try s.lookupUserFrame(a, &framed_words, 3000, 2900, 0, 0, &.{}, &.{}, &.{}, &.{later}, frame);
+    defer a.free(miss.marks);
+    try t.expect(miss.entry == null); // a later same-frame turn must be cold
+}
+
+test "forget one conversation: a framed continuation before its first stored image is forgotten" {
+    var f: fake.Fake = .{ .gpa = a };
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    const words: [3000]u32 = @splat(5);
+    var framed_words = words;
+    const frame: u32 = 42;
+    const later: Image = .{ .pixels = &.{}, .at = 1500, .tokens = 1, .gh = 2, .gw = 2, .hash = 7 };
+    framed_words[0] = pc.framed(words[0], frame);
+    f.prompt = &framed_words;
+    f.at = 1200;
+    try t.expect(s.keepBornFrame(&framed_words, 3000, f.at, null, &.{}, &.{}, &.{later}, frame));
+    try t.expectEqual(@as(usize, 0), s.entries.items[0].images.len);
+    const answer = drop(&s, words[0..1000]);
+    try t.expectEqual(@as(u32, 1), answer.dropped);
+    try t.expectEqual(@as(u32, 0), answer.shared);
+    try t.expectEqual(@as(usize, 0), s.entries.items.len);
+    const miss = try s.lookupUserFrame(a, &framed_words, 3000, 2900, 0, 0, &.{}, &.{}, &.{}, &.{later}, frame);
+    defer a.free(miss.marks);
+    try t.expect(miss.entry == null); // the same image/frame lookup must not resume the forgotten prefix
 }
 
 test "drop: a compact image collision leaves the other exact image state" {
@@ -291,6 +336,165 @@ test "drop: identical masked cache words delete only the named salt" {
     s.salt = two;
     const other = s.find(&words, &.{}, &.{}) orelse return error.TestUnexpectedResult;
     try t.expectEqual(@as(u32, 2000), other.at);
+}
+
+test "forget one conversation: a different salt's shared or branched dependent cannot retain a state" {
+    for ([2]bool{ false, true }) |shared| {
+        var f: fake.Fake = .{ .gpa = a };
+        var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+        defer s.deinit();
+        const words: [3000]u32 = @splat(11);
+        const one: u64 = 0x1111_2222_3333_4444;
+        const two: u64 = 0x5555_6666_7777_8888;
+        f.prompt = &words;
+        f.at = 1000;
+        s.salt = one;
+        try t.expect(s.keep(&words, 1000, null, &.{}, &.{}));
+        f.at = 2000;
+        s.salt = two;
+        try t.expect(s.keep(&words, 2000, null, &.{}, &.{}));
+        s.entries.items[1].shared = shared;
+        s.entries.items[1].branched = !shared;
+        var named: Ask = .{ .op = .drop, .prompt = &words, .salt = one };
+        named.answer(&s, .{});
+        try t.expect(named.done.load(.acquire));
+        try t.expectEqual(@as(u32, 1), named.dropped);
+        try t.expectEqual(@as(u32, 0), named.shared);
+        try t.expectEqual(@as(usize, 1), s.entries.items.len);
+        try t.expectEqual(@as(?u64, two), s.entries.items[0].salt);
+    }
+}
+
+test "forget one conversation: a different image's shared or branched dependent cannot retain a state" {
+    for ([2]bool{ false, true }) |shared| {
+        var f: fake.Fake = .{ .gpa = a };
+        var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+        defer s.deinit();
+        const words: [3000]u32 = @splat(11);
+        const first: Image = .{ .pixels = &.{}, .at = 4, .tokens = 1, .gh = 1, .gw = 1, .hash = 7 };
+        const Identity = @import("cache_images.zig").Identity;
+        f.prompt = &words;
+        f.at = 1000;
+        try t.expect(s.keep(&words, 1000, null, &.{}, &.{}));
+        f.at = 2000;
+        try t.expect(s.keep(&words, 2000, null, &.{}, &.{}));
+        for (s.entries.items) |e| {
+            const identity: Identity = .{ .at = first.at, .tokens = first.tokens, .gh = first.gh, .gw = first.gw, .hash = if (e.at == 1000) 7 else 8 };
+            e.images = try a.dupe(Identity, &.{identity});
+        }
+        s.entries.items[1].shared = shared;
+        s.entries.items[1].branched = !shared;
+        var named: Ask = .{ .op = .drop, .prompt = &words, .images = &.{first} };
+        named.answer(&s, .{});
+        try t.expect(named.done.load(.acquire));
+        try t.expectEqual(@as(u32, 1), named.dropped);
+        try t.expectEqual(@as(u32, 0), named.shared);
+        try t.expectEqual(@as(usize, 1), s.entries.items.len);
+        try t.expectEqual(@as(u64, 8), s.entries.items[0].images[0].hash);
+    }
+}
+
+test "forget one conversation: a different frame's branched dependent cannot retain a state" {
+    var f: fake.Fake = .{ .gpa = a };
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    const words: [3000]u32 = @splat(11);
+    var framed_words = words;
+    const first: Image = .{ .pixels = &.{}, .at = 4, .tokens = 1, .gh = 1, .gw = 1, .hash = 7 };
+    framed_words[0] = pc.framed(words[0], 42);
+    f.prompt = &framed_words;
+    f.at = 1000;
+    try t.expect(s.keepBornFrame(&framed_words, 3000, f.at, null, &.{}, &.{}, &.{first}, 42));
+    f.at = 2000;
+    try t.expect(s.keepBornFrame(&framed_words, 3000, f.at, null, &.{}, &.{}, &.{first}, 42));
+    s.entries.items[1].image_frame = 43; // high-bit compact words can collide; the exact frame still differs
+    s.entries.items[1].branched = true;
+    var named: Ask = .{ .op = .drop, .prompt = &words, .images = &.{first} };
+    const Frame = struct {
+        fn get(_: []const Image) u32 {
+            return 42;
+        }
+    };
+    named.answer(&s, .{ .frame = &Frame.get });
+    try t.expect(named.done.load(.acquire));
+    try t.expectEqual(@as(u32, 1), named.dropped);
+    try t.expectEqual(@as(u32, 0), named.shared);
+    try t.expectEqual(@as(usize, 1), s.entries.items.len);
+    try t.expectEqual(@as(u32, 43), s.entries.items[0].image_frame);
+    const miss = try s.lookupUserFrame(a, &framed_words, 3000, 2900, 0, 0, &.{}, &.{}, &.{}, &.{first}, 42);
+    defer a.free(miss.marks);
+    try t.expect(miss.entry == null);
+    const survivor = try s.lookupUserFrame(a, &framed_words, 3000, 2900, 0, 0, &.{}, &.{}, &.{}, &.{first}, 43);
+    defer a.free(survivor.marks);
+    try t.expectEqual(@as(u32, 2000), survivor.entry.?.at);
+    s.release(survivor.entry.?);
+}
+
+test "forget one conversation: a saltless shared disk dependent cannot retain a salted state" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    var f: fake.Fake = .{ .gpa = a };
+    const r = try rows.Rows.open(a, f.snapshots(), options(root));
+    defer r.deinit();
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    s.disk = r;
+    const words: [3000]u32 = @splat(11);
+    const one: u64 = 0x1111_2222_3333_4444;
+    s.salt = one;
+    try keep(&s, &f, r, &words, 1000);
+    s.salt = null;
+    try keep(&s, &f, r, &words, 2000);
+    try t.expectEqual(@as(usize, 2), s.entries.items.len);
+    try t.expectEqual(@as(usize, 1), r.states.items.len);
+    r.states.items[0].shared = true;
+    s.entries.items[1].expired = true; // only the disk dependent can preserve the salted target
+    s.collectExpired();
+    try t.expectEqual(@as(usize, 1), s.entries.items.len);
+    var named: Ask = .{ .op = .drop, .prompt = &words, .salt = one };
+    named.answer(&s, .{});
+    try t.expect(named.done.load(.acquire));
+    try t.expectEqual(@as(u32, 1), named.dropped);
+    try t.expectEqual(@as(u32, 0), named.shared);
+    try t.expectEqual(@as(u32, 0), named.disk_dropped);
+    try t.expectEqual(@as(usize, 0), s.entries.items.len);
+    try t.expectEqual(@as(usize, 1), r.states.items.len);
+}
+
+test "forget one conversation: an unrelated disk dependent cannot retain an image state" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    var f: fake.Fake = .{ .gpa = a };
+    const r = try rows.Rows.open(a, f.snapshots(), options(root));
+    defer r.deinit();
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    s.disk = r;
+    const words: [3000]u32 = @splat(11);
+    var others = words;
+    for (others[1200..]) |*word| word.* = 22;
+    const first: Image = .{ .pixels = &.{}, .at = 4, .tokens = 1, .gh = 1, .gw = 1, .hash = 7 };
+    f.prompt = &words;
+    f.at = 1000;
+    try t.expect(s.keepBornImages(&words, 3000, 1000, null, &.{}, &.{}, &.{first}));
+    try keep(&s, &f, r, &others, 2000);
+    try t.expectEqual(@as(usize, 2), s.entries.items.len);
+    try t.expectEqual(@as(usize, 1), r.states.items.len);
+    s.entries.items[1].expired = true; // only the unrelated disk dependent can preserve the image target
+    s.collectExpired();
+    try t.expectEqual(@as(usize, 1), s.entries.items.len);
+    var named: Ask = .{ .op = .drop, .prompt = &words, .images = &.{first} };
+    named.answer(&s, .{});
+    try t.expect(named.done.load(.acquire));
+    try t.expectEqual(@as(u32, 1), named.dropped);
+    try t.expectEqual(@as(u32, 0), named.shared);
+    try t.expectEqual(@as(u32, 0), named.disk_dropped);
+    try t.expectEqual(@as(usize, 0), s.entries.items.len);
+    try t.expectEqual(@as(usize, 1), r.states.items.len);
 }
 
 test "drop: low-bit salted states stay off disk and a salted drop leaves ambiguous disk states" {
