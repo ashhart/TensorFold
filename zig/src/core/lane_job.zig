@@ -25,6 +25,7 @@ pub const Job = struct {
     fill_began: bool = false, // its first prompt chunk ran
     progress_rows: u32 = 0, // the most prompt rows a progress event has shown (return_progress requests)
     submitted: i96 = 0,
+    forget_generation: u64 = 0, // the host's taken drop/flush generation when this job was submitted
     admitted_ns: ?i96 = null, // first admission only, retained if a background pass later yields
     fill_wait: usize = 0, // chunk choices it has waited since admission or its last chunk
     fill_lent_ns: f64 = 0, // decode time its prompt has lent replies (TENSORFOLD_PREFILL_ORDER=srpt)
