@@ -135,7 +135,7 @@ const Slot = struct { cache: cuda.DeviceBuffer, sites: cuda.DeviceBuffer, backup
 pub const max_slots = 16;
 pub const tap_layers = [4]u32{ 5, 23, 41, 48 };
 
-/// The latest shared forward's row mapping, used to serve the current chunk's target features without copying the whole prompt.
+/// Latest shared-forward row mapping; serves target features without copying the whole prompt.
 pub const FeaturePart = struct { slot: usize, p0: usize, row0: usize, n: usize };
 
 pub const FeatureView = struct { buffer: u64, offset: usize, row_bytes: usize };

@@ -1,4 +1,4 @@
-//! Inkling2 Mini DFlash2 over the native CUDA lane engine: validated load, target-tap absorption and held eight-row blocks.
+//! CUDA DFlash2: validated load, target-tap absorption and held eight-row blocks.
 const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
