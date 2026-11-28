@@ -302,16 +302,8 @@ fn jsonHeader(s: anytype, text: []const u8) Next {
     return .wait;
 }
 
-/// A JSON cut emits its raw written prefix, or one complete argument object through the finished parser.
+/// A JSON cut uses generic whole-reply recovery for every streaming state.
 fn cutJson(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!void {
-    if (s.glm.stage == .json_envelope) {
-        const payload = try std.mem.concat(s.a, u8, &.{ text[s.glm.base..@min(s.glm.json_scan, text.len)], "}" });
-        if (!try s.jsonCall(payload, out)) return;
-        s.state = .glm;
-        s.glm.stage = .json_tail;
-        s.pos = s.glm.json_scan;
-        return;
-    }
     const start = s.glm.base - "<tool_call>".len;
     const calls = try tool_json_cut.cutCalls(s.a, text[start..text.len], s.tools) orelse return;
     if (calls.len != 1) return;

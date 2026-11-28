@@ -479,6 +479,34 @@ test "GLM cut preserves generic refusal of an unoffered second JSON payload" {
     try expectSameCalls(null, try stream.cutCalls(a, cut, tools));
     try expectAgree(a, try std.mem.concat(a, u8, &.{ cut, "x" }), cut.len);
 }
+test "GLM mixed-holder JSON cuts agree with generic, direct and HTTP recovery" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = try toolsOf(a);
+    const second = "<tool_call>{\"function\":{\"name\":\"lookup\"},\"arguments\":{\"q\":\"b\"}";
+    const first = try jsonCall(a, "{\"q\":\"a\"}");
+    for ([_]bool{ false, true }) |with_first| {
+        const cut = if (with_first) try std.mem.concat(a, u8, &.{ first, second }) else second;
+        const expected = try @import("tool_json_cut.zig").cutCalls(a, cut, tools);
+        try expectSameCalls(expected, try stream.cutCalls(a, cut, tools));
+        var s = try Streamer.init(a, tools);
+        var out: std.ArrayList(Value) = .empty;
+        try s.finishCut(cut, &out);
+        const direct_expected = if (expected) |calls| calls else if (with_first)
+            (try tool_parse.parse(a, first, tools, null)).calls
+        else
+            null;
+        if (direct_expected) |calls| {
+            try std.testing.expectEqual(calls.len, headers(out.items));
+            try std.testing.expectEqualStrings(
+                try joined(a, try tool_parse.deltas(a, calls)),
+                try joined(a, out.items),
+            );
+        } else try std.testing.expectEqual(@as(usize, 0), out.items.len);
+        try expectAgree(a, try std.mem.concat(a, u8, &.{ cut, "x" }), cut.len);
+    }
+}
 
 test "GLM cut retains production repeated-key semantics before a JSON cut" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
