@@ -87,12 +87,17 @@ pub const Gate = struct {
 
     pub fn kernel(self: *Gate) g.Kernel {
         const w = @backingInt(self.geo.width);
-        var s: c.Spec = .{ .name = label(self.geo.width, self.which), .accum = .f32, .depth = depth, .out = .f32, .served = if (self.profile == .full) &full[w] else &smoke[w], .nan = .{ .stated = nan_rule } };
+        var s: c.Spec = .{ .name = self.name(), .accum = .f32, .depth = depth, .out = .f32, .served = if (self.profile == .full) &full[w] else &smoke[w], .nan = .{ .stated = nan_rule } };
         s.tiles = .{ .{ .size = K.up_rows }, .{}, .{} }; // rows at 1, 3, 4, 5: an up block's row group and its edges
         return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.which == .served) null else .shapes };
     }
 
     const vt = g.hooks(Gate);
+
+    fn name(self: *const Gate) []const u8 {
+        if (self.geo.eps == K.eps) return label(self.geo.width, self.which);
+        return std.fmt.comptimePrint("inkling2_loop hip tf_ink2_loop_gate_down_w256 + _up_w256 at rms_norm_eps {d} (the kernels take the config's eps)", .{ref.eps_geometry.eps});
+    }
 
     fn hidden(self: *const Gate) usize {
         return self.geo.hidden();
@@ -105,7 +110,7 @@ pub const Gate = struct {
     fn call(self: *const Gate, z: usize) rg.GateCall {
         const H = self.hidden();
         const rows = self.shape.rows;
-        return .{ .h = self.h[z * rows * H ..][0 .. rows * H], .m = self.m[z * rows * H ..][0 .. rows * H], .down = self.down[z * R * 2 * H ..][0 .. R * 2 * H], .forget = self.forget[z * H * R ..][0 .. H * R], .gain = self.gain[z * H * R ..][0 .. H * R], .rows = rows };
+        return .{ .h = self.h[z * rows * H ..][0 .. rows * H], .m = self.m[z * rows * H ..][0 .. rows * H], .down = self.down[z * R * 2 * H ..][0 .. R * 2 * H], .forget = self.forget[z * H * R ..][0 .. H * R], .gain = self.gain[z * H * R ..][0 .. H * R], .rows = rows, .eps = self.geo.eps };
     }
 
     pub fn prepare(self: *Gate, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -177,7 +182,7 @@ pub const Gate = struct {
             for (0..cl.rows) |t| {
                 for (x[0..H], cl.h[t * H ..][0..H]) |*v, f| v.* = f;
                 for (x[H .. 2 * H], cl.m[t * H ..][0..H]) |*v, f| v.* = f;
-                rg.simGate(acc, order, x[0..H], x[H .. 2 * H], gw, out[(z * cl.rows + t) * H ..][0..H]);
+                rg.simGate(acc, order, x[0..H], x[H .. 2 * H], gw, out[(z * cl.rows + t) * H ..][0..H], self.geo.eps);
             }
         }
     }

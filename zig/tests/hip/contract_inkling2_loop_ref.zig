@@ -15,6 +15,9 @@ pub const geometries = [K.widths.len]K.Geometry{
     .{ .width = .w256, .core_layers = 6, .eps = K.eps },
 };
 
+/// A config's own rms_norm_eps at hidden 256, far from both checkpoints' 1e-6: kernels must use the eps given.
+pub const eps_geometry: K.Geometry = .{ .width = .w256, .core_layers = 6, .eps = 0.25 };
+
 /// Two fp32 outputs agree: both NaN, or the same bits.
 pub fn same32(x: f32, y: f32) bool {
     return (std.math.isNan(x) and std.math.isNan(y)) or @as(u32, @bitCast(x)) == @as(u32, @bitCast(y));
@@ -69,14 +72,19 @@ pub fn w32Sum(a: []const f32, b: []const f32) f32 {
     return sumIn(.w32, a, b);
 }
 
-/// rho's inverse from the sum of squares of a row of n: the mean, plus eps, then 1 / sqrt, each an fp32 step.
+/// rho's inverse at both checkpoints' eps.
 pub fn inverse(squares: f32, n: usize) f32 {
+    return inverseAt(squares, n, K.eps);
+}
+
+/// rho's inverse from the sum of squares of a row of n: the mean, plus eps, then 1 / sqrt, each an fp32 step.
+pub fn inverseAt(squares: f32, n: usize, eps: f32) f32 {
     const mean = squares / @as(f32, @floatFromInt(n));
-    return 1 / @sqrt(mean + K.eps);
+    return 1 / @sqrt(mean + eps);
 }
 
 /// Where a call's sums run in another order: rho's sum of squares, and the dots (retrieve's logits, zeta).
-pub const Orders = struct { rho: Order = .w32, dot: Order = .w32 };
+pub const Orders = struct { rho: Order = .w32, dot: Order = .w32, eps: f32 = K.eps };
 
 /// One cross-pass message under HIP-RMS-W32 and HIP-RETRIEVE-W32: rho of both banks, logits, softmax and shares.
 pub fn message(o: Orders, x0: []const f32, x1: []const f32, q: []const f32, out: []f32) void {
@@ -85,7 +93,7 @@ pub fn message(o: Orders, x0: []const f32, x1: []const f32, q: []const f32, out:
     var logit: [2]f32 = undefined;
     for ([2][]const f32{ x0, x1 }, &b, &logit) |x, *wide, *l| {
         const row = wide[0..n];
-        const inv = inverse(sumIn(o.rho, x, x), n);
+        const inv = inverseAt(sumIn(o.rho, x, x), n, o.eps);
         for (row, x) |*v, s| v.* = s * inv;
         l.* = sumIn(o.dot, q, row) * K.queryScale(n);
     }
@@ -108,6 +116,7 @@ pub const MessageCall = struct {
     count: usize,
     rows: usize,
     hidden: usize,
+    eps: f32 = K.eps,
 };
 
 /// Core layer j's query for role r (q, k, v, mlp): q and mlp read q_mlp, k and v read kv, at rows 2j and 2j + 1.
@@ -134,7 +143,7 @@ const MsgJob = struct {
             widen(x[0][0..h], j.c.bank0[t * h ..][0..h]);
             widen(x[1][0..h], j.c.bank1[t * h ..][0..h]);
             for (0..j.c.count) |l| for (0..4) |r| {
-                message(.{}, x[0][0..h], x[1][0..h], query(j.c.*, l, r), j.out[((l * 4 + r) * j.c.rows + t) * h ..][0..h]);
+                message(.{ .eps = j.c.eps }, x[0][0..h], x[1][0..h], query(j.c.*, l, r), j.out[((l * 4 + r) * j.c.rows + t) * h ..][0..h]);
             };
         }
     }
@@ -157,17 +166,17 @@ pub fn sum(acc: Accum, order: Rows, terms: []const f64) f32 {
 }
 
 /// rho's inverse with the sum of squares in `acc` and `order` (gate 4).
-pub fn simInverse(acc: Accum, order: Rows, x: []const f64, terms: []f64) f32 {
+pub fn simInverse(acc: Accum, order: Rows, x: []const f64, terms: []f64, eps: f32) f32 {
     for (terms, x) |*t, v| {
         const a: f32 = @floatCast(v);
         t.* = a * a;
     }
     const mean = sum(acc, order, terms) / @as(f32, @floatFromInt(x.len));
-    return 1 / @sqrt(mean + K.eps);
+    return 1 / @sqrt(mean + eps);
 }
 
 /// One message's outputs with every sum in `acc` and `order`, retrieve's other steps in f32 (gate 4).
-pub fn simMessage(acc: Accum, order: Rows, bank0: []const f64, bank1: []const f64, q: []const f32, out: []f64) void {
+pub fn simMessage(acc: Accum, order: Rows, bank0: []const f64, bank1: []const f64, q: []const f32, out: []f64, eps: f32) void {
     const n = bank0.len;
     var wide: [max]f64 = undefined;
     const terms = wide[0..n];
@@ -175,7 +184,7 @@ pub fn simMessage(acc: Accum, order: Rows, bank0: []const f64, bank1: []const f6
     var logits: [2]f32 = undefined;
     for ([2][]const f64{ bank0, bank1 }, &b, &logits) |x, *full, *l| {
         const row = full[0..n];
-        const inv = simInverse(acc, order, x, terms);
+        const inv = simInverse(acc, order, x, terms, eps);
         for (row, x) |*v, s| v.* = @as(f32, @floatCast(s)) * inv;
         for (terms, q, row) |*t, qv, v| t.* = qv * v;
         l.* = sum(acc, order, terms) * K.queryScale(n);
@@ -355,7 +364,7 @@ test "gate 4's message simulation in f32 equals the W32 message where every sum 
         }
         var sim: [H]f64 = undefined;
         for ([_]Rows{ .sequential, .pairwise, .strided }) |o| {
-            simMessage(.f32, o, &w0, &w1, &q, &sim);
+            simMessage(.f32, o, &w0, &w1, &q, &sim, K.eps);
             for (want, sim) |x, y| try std.testing.expect(same32(x, @floatCast(y)));
         }
     }
@@ -406,4 +415,21 @@ test "messages read each role's query row: q and mlp from q_mlp, k and v from kv
 
 test {
     _ = @import("contract_inkling2_loop_ref_gate.zig");
+}
+
+test "the eps cell's messages differ from the checkpoints' eps, so a kernel that drops its eps fails it" {
+    const H = comptime eps_geometry.hidden();
+    var x: [H]f32 = undefined;
+    var q: [H]f32 = undefined;
+    for (&x, &q, 0..) |*v, *w, i| {
+        v.* = if (i % 2 == 0) 0.5 else -0.25;
+        w.* = 1 / @as(f32, @floatFromInt(i + 1));
+    }
+    var at: [H]f32 = undefined;
+    var usual: [H]f32 = undefined;
+    message(.{ .eps = eps_geometry.eps }, &x, &x, &q, &at);
+    message(.{}, &x, &x, &q, &usual);
+    try std.testing.expect(eps_geometry.eps != K.eps);
+    try std.testing.expect(!std.mem.eql(u8, std.mem.asBytes(&at), std.mem.asBytes(&usual)));
+    try std.testing.expect(inverseAt(1, 1, eps_geometry.eps) != inverse(1, 1));
 }
