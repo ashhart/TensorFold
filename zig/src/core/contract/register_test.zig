@@ -10,6 +10,33 @@ const Probe = struct {
     }
 };
 
+const OwnedProbe = struct {
+    a: std.mem.Allocator,
+    payload: []u8,
+    deinits: *usize,
+
+    fn init(a: std.mem.Allocator, deinits: *usize) !OwnedProbe {
+        return .{ .a = a, .payload = try a.alloc(u8, 16), .deinits = deinits };
+    }
+
+    fn deinit(p: *OwnedProbe) void {
+        p.a.free(p.payload);
+        p.deinits.* += 1;
+    }
+
+    fn kernel(_: *OwnedProbe) gates.Kernel {
+        return .{ .spec = undefined, .ctx = undefined, .vt = undefined };
+    }
+};
+
+fn addOwned(a: std.mem.Allocator, probes: *std.ArrayList(*OwnedProbe), kernels: *std.ArrayList(gates.Kernel), deinits: *usize) !void {
+    const p = try a.create(OwnedProbe);
+    errdefer a.destroy(p);
+    p.* = try OwnedProbe.init(a, deinits);
+    errdefer p.deinit();
+    try register(a, probes, kernels, p, p.kernel());
+}
+
 const Suite = struct {
     probes: std.ArrayList(*Probe) = .empty,
     kernels: std.ArrayList(gates.Kernel) = .empty,
@@ -77,4 +104,40 @@ test "register: takes the lists as pointers or as pointer fields" {
     try register(a, &probes, field.kernels, &probe, probe.kernel());
     try std.testing.expectEqual(@as(usize, 2), probes.items.len);
     try std.testing.expectEqual(@as(usize, 2), kernels.items.len);
+}
+
+test "uocr probe ownership: initialization and either list failure release the object and its payload" {
+    // create (0), initialized payload (1), cases capacity (2), kernels capacity (3), then success.
+    for ([_]usize{ 0, 1, 2, 3, std.math.maxInt(usize) }) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        const a = failing.allocator();
+        var probes: std.ArrayList(*OwnedProbe) = .empty;
+        var kernels: std.ArrayList(gates.Kernel) = .empty;
+        var deinits: usize = 0;
+        {
+            defer {
+                for (probes.items) |p| {
+                    p.deinit();
+                    a.destroy(p);
+                }
+                probes.deinit(a);
+                kernels.deinit(a);
+            }
+            const result = addOwned(a, &probes, &kernels, &deinits);
+            if (fail_index < 4) {
+                try std.testing.expectError(error.OutOfMemory, result);
+                try std.testing.expect(failing.has_induced_failure);
+                try std.testing.expectEqual(@as(usize, 0), probes.items.len);
+                try std.testing.expectEqual(@as(usize, 0), kernels.items.len);
+            } else {
+                try result;
+                try std.testing.expect(!failing.has_induced_failure);
+                try std.testing.expectEqual(@as(usize, 1), probes.items.len);
+                try std.testing.expectEqual(@as(usize, 1), kernels.items.len);
+            }
+        }
+        try std.testing.expectEqual(@as(usize, @intFromBool(fail_index >= 2)), deinits);
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        try std.testing.expectEqual(failing.allocations, failing.deallocations);
+    }
 }
