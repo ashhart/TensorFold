@@ -16,5 +16,4 @@ pub const rules = [_]Rule{
     .{ .name = "TF_LILICORR_DEVICE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 runs the lilicorr hold's score chain on the device)" },
     .{ .name = "TF_LILICORR_FIXTURE", .scope = .cuda, .kind = .path, .forms = "the golden fixture directory's path without control characters" },
     .{ .name = "TF_BODY_FIXTURE", .scope = .cuda, .kind = .path, .forms = "the body fixture directory's path without control characters" },
-    .{ .name = "TF_LILICORR_DRAFTER", .scope = .cuda, .kind = .path, .forms = "the live drafter audit's checkpoint directory without control characters" },
 };
