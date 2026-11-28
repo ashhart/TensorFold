@@ -517,11 +517,7 @@ pub const Process = struct {
 };
 
 test {
-    _ = @import("environment_test.zig");
-    _ = @import("environment_flashnext_test.zig");
-    _ = @import("environment_kv_test.zig");
-    _ = @import("environment_kolibri_test.zig");
-}
-test {
+    _ = .{ @import("environment_test.zig"), @import("environment_flashnext_test.zig") };
+    _ = .{ @import("environment_kv_test.zig"), @import("environment_kolibri_test.zig") };
     _ = @import("environment_prefill_test.zig");
 }
