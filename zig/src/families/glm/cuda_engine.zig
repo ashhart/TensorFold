@@ -27,7 +27,6 @@ const held_shares = @import("cuda_engine_shares.zig");
 const mesh_mod = @import("mesh");
 const window_graph = @import("cuda_window_graph.zig");
 pub const Options = @import("cuda_engine_types.zig").Options;
-
 /// The most drafts a chain holds (decode.DepthPolicy's top depth).
 pub const max_drafts = 15;
 /// A greedy pick as it crosses ranks: (value, id) and padding, so the RoCE gather (16-byte packs) can carry it.
@@ -41,7 +40,6 @@ pub const Prompt = struct { slot: u32, ids: []const u32 };
 /// A shared verify's max rows and streams: under hc_pre's 64-row block change; 16 streams take 2 rows each.
 pub const shared_rows = 32;
 pub const max_shared = 16;
-
 const types = @import("cuda_engine_types.zig");
 const snapshots = @import("cuda_snapshots.zig");
 const prompt_solo = @import("cuda_prompt_solo.zig");
