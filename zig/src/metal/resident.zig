@@ -7,6 +7,8 @@ const cache_fit = runtime.ResidencySet;
 pub const Resident = Owner(runtime);
 pub const Fields = @import("resident_fields.zig").Fields;
 pub const fields = Fields(runtime);
+const tracing = @import("residency_trace.zig");
+pub const trace = tracing;
 
 pub fn Owner(comptime Metal: type) type {
     const mtl = Metal;
@@ -157,6 +159,7 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
         gpa: std.mem.Allocator,
         io: std.Io,
         set: Set,
+        trace: ?*tracing.Trace = null,
         name: []const u8,
         ram: ?u64,
         limit: ?u64 = null,
@@ -185,6 +188,7 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             for (buffers) |b| h.place(b);
             h.place(extra);
             h.set.commit();
+            if (h.trace) |t| t.note("commits");
             return h;
         }
 
@@ -200,6 +204,7 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             if (member.joined) return;
             member.joined = true;
             h.set.add(b);
+            if (h.trace) |t| t.note("joins");
         }
 
         /// `buffers` (those not yet members) wait to join, if they fit beside the set; false: refused, logged.
@@ -238,7 +243,9 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             h.bytes -= m.value.bytes;
             if (m.value.joined) {
                 h.set.remove(b);
+                if (h.trace) |t| t.note("leaves");
                 h.set.commit(); // nothing else is staged, so this drops only the set's reference to `b`
+                if (h.trace) |t| t.note("commits");
                 return;
             }
             for (h.joining.items, 0..) |w, i| if (key(w) == key(b)) {
@@ -254,9 +261,11 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             if (h.joining.items.len == 0) return;
             for (h.joining.items) |b| {
                 h.set.add(b);
+                if (h.trace) |t| t.note("joins");
                 h.members.getPtr(key(b)).?.joined = true;
             }
             h.set.commit();
+            if (h.trace) |t| t.note("commits");
             h.joining.clearRetainingCapacity();
         }
 
@@ -500,3 +509,31 @@ test "residency allocation: repeated later aliases consume room only once and re
 
 pub const Streams = @import("stream_resident.zig").Streams;
 pub const streams = Streams(runtime);
+
+test "residency trace: actual set mutations exclude duplicate, pending and cancelled joins" {
+    const a = std.testing.allocator;
+    const t = try tracing.Trace.create(a, struct {
+        fn now() f64 {
+            return 0;
+        }
+    }.now);
+    defer t.release();
+    const ids: [4]u8 = @splat(0);
+    const scratch: Fake.Buffer = .{ .id = &ids[0], .len = 64 };
+    const one: Fake.Buffer = .{ .id = &ids[1], .len = 64 };
+    const cancelled: Fake.Buffer = .{ .id = &ids[2], .len = 64 };
+    var f: Fake = .{};
+    var h = (try Held(FakeSet, Fake.Buffer).init(a, std.testing.io, .{ .f = &f }, &.{}, scratch, "test", 256 * cache_fit.GiB)).?;
+    defer h.deinit();
+    h.trace = t;
+    try std.testing.expect(h.join(&.{ one, one, cancelled }));
+    h.leave(cancelled);
+    try std.testing.expectEqual(tracing.Counts{}, t.counts);
+    h.flush();
+    h.flush();
+    try std.testing.expect(h.join(&.{one}));
+    try std.testing.expectEqual(tracing.Counts{ .joins = 1, .commits = 1 }, t.counts);
+    h.leave(one);
+    h.leave(one);
+    try std.testing.expectEqual(tracing.Counts{ .joins = 1, .leaves = 1, .commits = 2 }, t.counts);
+}
