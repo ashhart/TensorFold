@@ -92,7 +92,7 @@ pub const Budget = struct {
     fixed: bool = false,
     /// The prompt cache's budget: its snapshot slots and its copied KV.
     cache: u64 = 0,
-    /// Snapshot slots (null: half the cache's bytes in slots); most_snaps at most.
+    /// Snapshot slots (null: half the cache's bytes in slots; 0: none, a family without them); most_snaps at most.
     snaps: ?usize = null,
     /// Rows one stream holds at most (0: no bound): pages past what the paged streams hold at once stay unmade.
     window: u64 = 0,
@@ -116,11 +116,12 @@ pub const Plan = struct {
     taken: u64 = 0, // the cache bytes the windows past the engine's own took before it (0 when it was asked)
 };
 
-/// The prompt cache's split: slots for its snapshots, the rest for their copied KV rows (no slot: no cache).
+/// The prompt cache's split: `named` slots of `snap_bytes` (null: half the cache; 0: none), the rest as copied KV rows.
 pub fn split(cache: u64, snap_bytes: u64, named: ?usize) struct { snaps: usize, copied: u64 } {
     if (snap_bytes == 0) return .{ .snaps = 0, .copied = cache }; // a family without slots: its states are all copies
     const snaps = @min(most_snaps, named orelse cache / 2 / snap_bytes, cache / snap_bytes);
-    return .{ .snaps = @intCast(snaps), .copied = if (snaps > 0) cache - snaps * snap_bytes else 0 };
+    if (snaps == 0) return .{ .snaps = 0, .copied = cache }; // no slot fits or none is declared: the whole cache is copies
+    return .{ .snaps = @intCast(snaps), .copied = cache - snaps * snap_bytes };
 }
 
 /// The pool as room - engine - (lanes - 1) x fixed - snaps x snap_bytes - copied, a page a stream beside it at least.
