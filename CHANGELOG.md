@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA ERNIE 5.5: the mHC pre step (a row's mixes, Sinkhorn and the collapse's RMSNorm) runs under the kernel contract with planted controls; serving is unchanged (#5301, thanks @Bizuayeu).
+
 - Tests: the rows regular-file test no longer shares a temporary path with the block-file test, which made it fail on Windows about one run in three (#5505).
 
 - Flash Next on CUDA with paged KV (`TF_FLASHNEXT_KV_PAGES`) no longer reserves pool snapshot slots it never uses, so the prompt cache keeps its whole budget (#5502, thanks @shantanugoel).
