@@ -509,7 +509,7 @@ pub const Draft = struct {
 pub const copy_match_beside_dspine = support.copy_match_beside_dspine;
 pub const copyMatch = support.copyMatch;
 pub const factsCopyMatch = support.factsCopyMatch;
-pub const timing = support.timing;
+pub const timing = @import("cuda_round_timing.zig").timing;
 
 test {
     _ = weights;
