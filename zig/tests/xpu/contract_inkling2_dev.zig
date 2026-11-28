@@ -22,6 +22,11 @@ pub fn deinit(k: *Kernel) void {
     k.deinit();
 }
 
+/// The convs reach the value buffers from the key pointers: the driver must be told the kernel reads memory by address.
+pub fn indirect(ctx: *const Context, k: Kernel) !void {
+    try @constCast(&ctx.gpu).indirect(k.handle);
+}
+
 pub fn dispatch(k: Kernel, s: Stream, grid: [3]u32, args: anytype) !void {
     return xpu.launch.dispatch(k, s, grid, args);
 }

@@ -19,6 +19,9 @@ pub const window_rows = 512;
 /// The kernel's softmax scale, 1 / sqrt(head_dim) in f32.
 pub const scale: f32 = 0.08838834764831845;
 
+/// The glue plan beside it (xpu_glue.zig): one module for the contract runner.
+pub const glue = @import("xpu_glue.zig");
+
 pub const Ptr = ?*anyopaque;
 
 /// `p` moved `bytes` on.
