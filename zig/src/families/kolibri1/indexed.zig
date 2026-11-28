@@ -5,6 +5,7 @@ const core = @import("core");
 const fwd = @import("forward.zig");
 const config = @import("config.zig");
 const sparse = @import("sparse.zig");
+const audit = @import("audit.zig");
 
 const sr = cuda.sparse_rows;
 const Entry = core.sparse_topology.Entry;
@@ -176,6 +177,7 @@ pub const Indexed = struct {
             const t: usize = @min(tile_rows, r.to - r0);
             const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = h * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
             try x.rows.runScores(s, m.s.q + r0 * qrow, cache(m, e.index_key_owner.?), m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.scores, x.counts, sh);
+            audit.note(.index_scores, t);
             try x.topk.run(s, x.scores, x.counts, x.top[i] + r0 * k * 4, x.picked[i] + r0 * 4, .{ .rows = t, .ld = m.context, .k = k });
         };
         r0 = r.from;
@@ -195,12 +197,14 @@ pub const Indexed = struct {
         if (from == i and !x.whole[i]) {
             const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = h * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
             try x.rows.runScores(s, m.s.q + r0 * qrow, cache(m, e.index_key_owner.?), m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.scores, x.counts, sh);
+            audit.note(.index_scores, t);
             try x.topk.run(s, x.scores, x.counts, x.top[i], x.picked[i], .{ .rows = t, .ld = m.context, .k = k });
         }
         const l: sr.Lists = .{ .rows = t, .k = k, .sink = x.p.sink, .local = x.p.local, .hk = hk, .cap = x.cap };
         try x.rows.runLists(s, m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.top[from] + at * k * 4, x.picked[from] + at * 4, cache(m, e.kv_owner), x.list, x.lcounts, l);
         const sh: cuda.sparse_attention.Shape = .{ .rows = t, .h = h, .hk = hk, .cap = x.cap, .keys = cacheRows(m), .stride = hk * c.head_dim, .scale = scale };
         try x.att.run(s, m.s.q + r0 * qrow, m.k[e.kv_owner], m.v[e.kv_owner], x.list, x.lcounts, m.s.att + r0 * qrow, sh);
+        audit.note(.attn_sparse, t);
     }
 };
 
