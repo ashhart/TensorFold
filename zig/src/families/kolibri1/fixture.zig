@@ -20,12 +20,21 @@ pub const Shape = struct {
     seed: u64 = 0x6b6f6c,
     eos: u32 = 1023,
     split: bool = false, // two shards, layer 1's expert 0 gate in the first and its up and down in the second
+    decisive: bool = false, // routes set by the bias (keys 1 apart), the head the embedding: margins far past noise
 };
 
 /// The parity checkpoint: two sliding layers then a full one, 8 experts top-6 and the shared one.
 pub const parity: Shape = .{};
 /// Two shards splitting one expert (as 30 of 50 released layers do); every tensor a multiple of 16 bytes.
 pub const split: Shape = .{ .full = &.{ false, true }, .experts = 8, .top_k = 2, .vocab = 32, .hidden = 512, .heads = 4, .kv_heads = 1, .width = 128, .window = 3, .eos = 31, .split = true };
+
+/// The exact gate's checkpoints: parity's or wide's geometry, decisive routes and head.
+pub fn decisiveOf(s: Shape) Shape {
+    var x = s;
+    x.decisive = true;
+    x.seed +%= 1;
+    return x;
+}
 
 /// All 384 experts top-6 in one sliding layer: upper expert ids, uneven groups and the real router width.
 pub const wide: Shape = .{ .full = &.{false}, .experts = 384 };
@@ -47,6 +56,13 @@ const Gen = struct {
         const r = g.rng.random();
         for (out) |*o| o.* = toBf16(mean + spread * @as(f32, @floatCast(r.floatNorm(f64))));
         try g.add(name, "BF16", shape, std.mem.sliceAsBytes(out));
+    }
+
+    /// The last bias entry as rank levels: expert e < k at k - e, every other at -(e - k + 1).
+    fn ranks(g: *Gen, k: usize) void {
+        const it = g.list.items;
+        const bias: []u16 = @alignCast(std.mem.bytesAsSlice(u16, @constCast(it[it.len - 1].bytes)));
+        for (bias, 0..) |*b, e| b.* = toBf16(if (e < k) @floatFromInt(k - e) else -@as(f32, @floatFromInt(e - k + 1)));
     }
 
     /// The last router and bias entries' expert 1 made expert 0's: equal logits and keys, ties to the lower id.
@@ -114,8 +130,10 @@ pub fn entries(a: std.mem.Allocator, s: Shape) ![]const fixture.Entry {
         try g.bf16(try std.fmt.allocPrint(a, "{s}self_attn.k_norm.weight", .{p}), &.{s.head_dim}, 1, 0.1);
         for ([_]struct { []const u8, usize, usize }{ .{ "q", qd, d }, .{ "k", kvd, d }, .{ "v", kvd, d }, .{ "o", d, qd } }) |x|
             try g.fp8Proj(try std.fmt.allocPrint(a, "{s}self_attn.{s}_proj", .{ p, x[0] }), x[1], x[2]);
-        try g.bf16(try std.fmt.allocPrint(a, "{s}mlp.gate.weight", .{p}), &.{ s.experts, d }, 0, 1 / @sqrt(@as(f32, @floatFromInt(d))));
+        const spread: f32 = (if (s.decisive) @as(f32, 0.01) else 1) / @sqrt(@as(f32, @floatFromInt(d)));
+        try g.bf16(try std.fmt.allocPrint(a, "{s}mlp.gate.weight", .{p}), &.{ s.experts, d }, 0, spread);
         try g.bf16(try std.fmt.allocPrint(a, "{s}moe.router.expert_bias", .{p}), &.{s.experts}, 0, 0.1);
+        if (s.decisive) g.ranks(s.top_k); // experts 0..k-1 take bias k..1, the rest -1, -2, ...: every key gap about 1
         g.tie(d); // experts 0 and 1 tie exactly in every row: the lower-id rule decides
         for (0..s.experts + 1) |j| {
             const e = if (j < s.experts) try std.fmt.allocPrint(a, "{s}mlp.experts.{d}", .{ p, j }) else try std.fmt.allocPrint(a, "{s}mlp.shared_experts", .{p});
@@ -125,7 +143,9 @@ pub fn entries(a: std.mem.Allocator, s: Shape) ![]const fixture.Entry {
         }
     }
     try g.bf16("model.norm.weight", &.{d}, 1, 0.1);
-    try g.bf16("lm_head.weight", &.{ s.vocab, d }, 0, 1 / @sqrt(@as(f32, @floatFromInt(d))));
+    if (s.decisive) {
+        try g.add("lm_head.weight", "BF16", &.{ s.vocab, d }, g.list.items[0].bytes); // the embedding: a row predicts its own token
+    } else try g.bf16("lm_head.weight", &.{ s.vocab, d }, 0, 1 / @sqrt(@as(f32, @floatFromInt(d))));
     return g.list.items;
 }
 
