@@ -105,7 +105,7 @@ pub const default_max_ctx = 32768;
 
 /// Which streams DFlash2 drafts for: prompts within `max_ctx`; longer prompts use the MTP head.
 pub const Policy = struct {
-    max_ctx: u64 = default_max_ctx,
+    max_ctx: u64 = default_max_ctx, // TF_GLM_DFLASH_MAX_CTX; 0 drafts with DFlash2 at every length
 
     pub fn ok(p: Policy, len: u64) bool {
         return p.max_ctx == 0 or len <= p.max_ctx;
@@ -130,11 +130,12 @@ pub const Rounds = struct {
 
     pub fn init(gpa: std.mem.Allocator, sl: *slots_mod.Slots, model: *model_mod.Model, taps: *taps_mod.Taps) !*Rounds {
         const cut = try confidence();
+        const max_ctx = try @import("sys").environment.read(u64, "TF_GLM_DFLASH_MAX_CTX", default_max_ctx);
         const r = try gpa.create(Rounds);
         errdefer gpa.destroy(r);
         const streams = try gpa.alloc(?*StreamRounds, sl.slots.len);
         @memset(streams, null);
-        r.* = .{ .gpa = gpa, .sl = sl, .model = model, .taps = taps, .streams = streams, .cut = cut };
+        r.* = .{ .gpa = gpa, .sl = sl, .model = model, .taps = taps, .streams = streams, .cut = cut, .policy = .{ .max_ctx = max_ctx } };
         return r;
     }
 
