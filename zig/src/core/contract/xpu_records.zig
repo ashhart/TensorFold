@@ -159,8 +159,8 @@ const qwen27 = [_]Record{
     prefRecord("attn_merge2", 0),
 };
 
-/// Every registered launch: the Qwen3.8-27B glue and attention, then Inkling 2's attention (xpu_records_inkling2.zig).
-pub const records = qwen27 ++ @import("xpu_records_inkling2.zig").records;
+/// Every registered launch: the Qwen3.8-27B glue and attention, then Inkling 2's (xpu_records_inkling2*.zig).
+pub const records = qwen27 ++ @import("xpu_records_inkling2.zig").records ++ @import("xpu_records_inkling2_glue.zig").records;
 
 /// XPU_ATTN_PREF's decode-image launches (attn_pref's 8-query tile: 4096 SLM bytes); no Intel GPU receipt yet.
 fn prefRecord(comptime symbol: []const u8, slm: u32) Record {
