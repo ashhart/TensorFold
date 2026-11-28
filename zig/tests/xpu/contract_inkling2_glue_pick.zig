@@ -85,8 +85,8 @@ pub const router = struct {
     }
 };
 
-const topk_mini = [_]c.Shape{ shp(8, 128, 0), shp(8, 128, 1), shp(1, 128, 1), shp(9, 128, 1), shp(33, 128, 0), shp(300, 128, 1) };
-const topk_tiny = [_]c.Shape{ shp(8, 16, 0), shp(8, 16, 1), shp(33, 16, 1) };
+const topk_mini = [_]c.Shape{ shp(64, 128, 2), shp(8, 128, 0), shp(8, 128, 1), shp(1, 128, 1), shp(9, 128, 1), shp(33, 128, 0), shp(300, 128, 1) };
+const topk_tiny = [_]c.Shape{ shp(64, 16, 2), shp(8, 16, 0), shp(8, 16, 1), shp(33, 16, 1) };
 
 /// The pick in float32: K rounds of the best untaken non-NaN (value, lowest id), else the lowest untaken id.
 fn pickRow(scores: []const f32, bias: []const f32, K: usize, scale: f32, ids: []i32, wts: []f32) void {
@@ -125,18 +125,23 @@ pub const topk = struct {
         return if (tiny) &topk_tiny else &topk_mini;
     }
 
-    // host slots: 0 scores f32 [R][E], 1 bias f32 [E]; the shape's k: 0 a random bias, 1 none (ties stay ties)
+    // host slots: scores f32 [R][E], bias f32 [E]; shape k: 0 random bias, 1 none, 2 none and ties in every row
     pub fn prepare(s: *Case) !bool {
         const E = s.geo.experts;
         const R = s.shape.rows;
-        if (s.shape.n != E or R == 0 or s.shape.k > 1) return false;
+        if (s.shape.n != E or R == 0 or s.shape.k > 2) return false;
         const rng = s.rand();
         const sc = try s.keep(f32, R * E);
         const bias = try s.keep(f32, E);
-        for (bias) |*v| v.* = if (s.shape.k == 0) @floatCast(0.2 * rng.floatNorm(f64)) else 0;
+        for (bias) |*v| v.* = if (s.shape.k == 0) @floatCast(0.2 * rng.floatNorm(f64)) else 0; // k 2: every row ties
         for (0..R) |r| {
             const row = sc[r * E ..][0..E];
             for (row) |*v| v.* = @floatCast(0.01 + 0.98 * rng.float(f64));
+            if (s.shape.k == 2) { // four levels in every row, every third row flat: the ties cover most of the picks
+                for (row) |*v| v.* = @as(f32, @floatFromInt(rng.uintLessThan(u32, 4))) / 4 + 0.125;
+                if (r % 3 == 0) @memset(row, 0.5);
+                continue;
+            }
             switch (r % 4) {
                 1 => for (row) |*v| {
                     v.* = @floor(v.* * 8) / 8 + 0.0625; // eight levels: many ties, the 8th place among them
