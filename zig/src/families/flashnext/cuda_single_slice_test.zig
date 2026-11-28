@@ -5,6 +5,7 @@ const wt = @import("cuda_prompt_wt.zig");
 const parts = @import("cuda_batch_state.zig");
 const batch = @import("cuda_batch.zig");
 const train = @import("cuda_batch_train.zig");
+const moe_native = @import("cuda_moe_native.zig");
 const tiles = @import("cuda_tiles.zig");
 
 const dims = wt.dims;
@@ -253,4 +254,9 @@ test "single slice: a captured write-back keeps the memset zero slice and two sl
     var own_pass: batch.Pass(Owned) = .{ .gpa = a, .io = undefined, .stream = .{ .d = &r.d, .handle = null }, .tri = .{}, .k = &r.k, .s = &r.s, .m = undefined, .seq = undefined, .hooks = undefined };
     try std.testing.expectEqual(tiles.reduced, try own_pass.lane(0x10, 0x20, r.native, 0, r.s.part, n, wt.out_sk));
     try std.testing.expectEqual(@as(usize, 0), Emu.memsets);
+}
+
+test "single slice: only another rank clears the MoE output" {
+    try std.testing.expect(!moe_native.clearsY(1, 0));
+    try std.testing.expect(moe_native.clearsY(2, 0) and moe_native.clearsY(2, 1));
 }
