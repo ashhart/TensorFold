@@ -265,7 +265,6 @@ fn readResidual(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, versio
 
     var file_sha256: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &file_sha256, .{});
-
     return .{
         .file_sha256 = file_sha256,
         .spec_version = residual_version,

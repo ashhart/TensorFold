@@ -137,3 +137,29 @@ test "--glp is refused by name on a checkpoint whose norms are shifted" {
     try std.testing.expect(shiftRefusal(false) == null);
     try std.testing.expectStringStartsWith(shiftRefusal(true) orelse "", "--glp: SenseNova checkpoints shift their norms");
 }
+
+test "checkFit rejects a mismatched snapshot revision on the same Qwen repo while keeping conversions" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = [_]f32{ 1, 0, 0, 0, 0, 0, 0, 0 };
+    const vector: api.glp.Vector = .{
+        .alpha = 1,
+        .hook_point = api.glp.residual_site,
+        .derived_at = api.glp.residual_site,
+        .base_model = "Qwen/Qwen3.8-27B",
+        .base_revision = "aaaa1111bbbb",
+        .method = "",
+        .contrast = "",
+        .width = 8,
+        .layers = &.{.{ .id = 1, .dir = &dir }},
+        .sha256 = @splat(0),
+        .file_sha256 = @splat(0),
+        .transferred = false,
+    };
+    var why: api.glp.Why = .{};
+    try checkFit(vector, 8, "/cache/models--Qwen--Qwen3.8-27B/snapshots/aaaa1111bbbb", a, &why);
+    try checkFit(vector, 8, "/cache/models--mlx-community--Qwen3.8-27B-4bit/snapshots/cccc2222dddd", a, &why);
+    try std.testing.expectError(error.BadGlpVector, checkFit(vector, 8, "/cache/models--Qwen--Qwen3.8-27B/snapshots/cccc2222dddd", a, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), "revision") != null);
+}

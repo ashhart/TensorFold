@@ -234,9 +234,9 @@ fn metal(backend: []const u8) bool {
     return std.mem.eql(u8, backend, "auto") or std.mem.eql(u8, backend, "mlx");
 }
 
-/// The backend that steers DeepSeek-V4.1: the CUDA engine, which `auto` names on Linux; Metal and ROCm carry no vector.
+/// The backend that steers DeepSeek-V4.1: the CUDA engine, which `auto` names on Linux; Metal, ROCm and Vulkan do not.
 fn cuda(backend: []const u8) bool {
-    return std.mem.eql(u8, backend, "cuda") or (builtin.os.tag == .linux and std.mem.eql(u8, backend, "auto"));
+    return std.mem.eql(u8, backend, "cuda") or (builtin.os.tag == .linux and std.mem.eql(u8, backend, "auto") and cli.steers());
 }
 
 /// The engine a backend names, as the operator reads it.
@@ -245,6 +245,7 @@ fn backendName(backend: []const u8) []const u8 {
     if (std.mem.eql(u8, backend, "mlx")) return "Metal";
     if (std.mem.eql(u8, backend, "cuda")) return "CUDA";
     if (std.mem.eql(u8, backend, "rocm")) return "ROCm";
+    if (std.mem.eql(u8, backend, "vulkan")) return "Vulkan";
     return backend;
 }
 
