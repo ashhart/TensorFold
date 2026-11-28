@@ -35,6 +35,11 @@ const Text = struct {
     }
 };
 
+const SubmitGate = struct {
+    entered: std.atomic.Value(bool) = .init(false),
+    release: std.atomic.Value(bool) = .init(false),
+};
+
 /// An engine whose drop answers at once with `dropped` states, recording the ask, the cancels and the warm passes.
 const Engine = struct {
     asks: u32 = 0,
@@ -44,6 +49,9 @@ const Engine = struct {
     key_len: usize = 0,
     dropped: u32 = 0,
     warm_turns: bool = false,
+    gate: ?*SubmitGate = null,
+    warm_retained: std.atomic.Value(bool) = .init(false),
+    answered: std.atomic.Value(bool) = .init(false),
     submits: u32 = 0,
     cancels: std.ArrayList(api.Id) = .empty,
     const without: api.Engine.VTable = .{
@@ -70,6 +78,8 @@ const Engine = struct {
     fn question(ctx: *anyopaque, ask: *Ask) bool {
         const e = cast(ctx);
         e.asks += 1;
+        e.warm_retained.store(false, .release);
+        e.answered.store(true, .release);
         e.op = ask.op;
         e.salt = ask.salt;
         e.key_len = @min(ask.prompt.len, e.key.len);
@@ -84,7 +94,13 @@ const Engine = struct {
         return .{ .warm_turns = cast(ctx).warm_turns, .cache_salt = true };
     }
     fn submit(ctx: *anyopaque, id: api.Id, _: *const api.Request, sink: api.Sink) api.SubmitError!void {
-        cast(ctx).submits += 1;
+        const e = cast(ctx);
+        if (e.gate) |g| {
+            g.entered.store(true, .release);
+            while (!g.release.load(.acquire)) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        e.submits += 1;
+        e.warm_retained.store(true, .release);
         sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .length } });
     }
     fn cancel(ctx: *anyopaque, id: api.Id) void {
@@ -332,4 +348,74 @@ test "imprint forget: warm passes in flight are cancelled, and a reply begun bef
     try t.expectEqual(@as(u32, 1), e.submits); // begun before the forget: no pass keeps its states again
     warm.reply(srv, input, .{ .object = message }, null, false, null, 14, warm.forgets.load(.seq_cst));
     try t.expectEqual(@as(u32, 2), e.submits); // a turn after it warms as before
+}
+
+test "imprint forget: a tracked warm cannot finish after the drop returns" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var gate: SubmitGate = .{};
+    var e: Engine = .{ .warm_turns = true, .gate = &gate };
+    defer e.cancels.deinit(t.allocator);
+    const srv = try serve(e.engine(), null);
+    defer srv.deinit();
+    var cx: errors.Cx = .{ .a = a };
+    const input = try openai.chatInput(srv, &cx, (try json.parse(a, body_x)).ok);
+    const message = try json.newObject(a);
+    try message.put(a, "role", .{ .string = "assistant" });
+    try message.put(a, "content", .{ .string = "ok" });
+    const Race = struct {
+        srv: *Server,
+        a: Allocator,
+        input: @TypeOf(input),
+        message: json.Value,
+        began: u64,
+        status: u16 = 0,
+        err: ?anyerror = null,
+        fn pass(r: *@This()) void {
+            warm.reply(r.srv, r.input, r.message, null, false, null, 14, r.began);
+        }
+        fn forget(r: *@This()) void {
+            const got = call(r.srv, r.a, .{}) catch |err| {
+                r.err = err;
+                return;
+            };
+            r.status = got.status;
+        }
+    };
+    var race: Race = .{ .srv = srv, .a = a, .input = input, .message = .{ .object = message }, .began = warm.forgets.load(.seq_cst) };
+    const passer = try std.Thread.spawn(.{}, Race.pass, .{&race});
+    while (!gate.entered.load(.acquire)) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+    const forgetter = try std.Thread.spawn(.{}, Race.forget, .{&race});
+    var waited: u32 = 0;
+    while (!e.answered.load(.acquire) and waited < 250) : (waited += 1)
+        std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+    gate.release.store(true, .release);
+    passer.join();
+    forgetter.join();
+    if (race.err) |err| return err;
+    try t.expectEqual(@as(u16, 200), race.status);
+    try t.expect(!e.warm_retained.load(.acquire));
+}
+
+test "imprint forget: snapshot allocation failure cannot skip a queued warm's cancellation" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{};
+    defer e.cancels.deinit(t.allocator);
+    const srv = try serve(e.engine(), null);
+    defer srv.deinit();
+    try warm.live.track(t.io, 901);
+    defer warm.live.untrack(t.io, 901);
+    var failing = t.FailingAllocator.init(std.heap.smp_allocator, .{ .fail_index = 0 });
+    const previous = warm.live.gpa;
+    warm.live.gpa = failing.allocator();
+    defer warm.live.gpa = previous;
+    const got = try call(srv, a, .{});
+    try t.expectEqual(@as(u16, 200), got.status);
+    try t.expectEqual(@as(u32, 1), e.asks);
+    const cancelled = std.mem.indexOfScalar(api.Id, e.cancels.items, 901) != null;
+    e.warm_retained.store(!cancelled, .release);
+    try t.expect(!e.warm_retained.load(.acquire));
 }

@@ -33,16 +33,18 @@ pub var forgets: std.atomic.Value(u64) = .init(0);
 /// The warm passes the engine holds, by id, so that a forget can cancel them.
 pub var live: Live = .{};
 
+// Track through post-submit cancellation is atomic against forget: no tracked-unsubmitted gap remains.
+var submissions: std.Io.Mutex = .init;
+
 pub const Live = struct {
     mutex: std.Io.Mutex = .init,
     ids: std.ArrayList(api.Id) = .empty,
-
-    const gpa = std.heap.smp_allocator;
+    gpa: std.mem.Allocator = std.heap.smp_allocator,
 
     pub fn track(l: *Live, io: std.Io, id: api.Id) !void {
         l.mutex.lockUncancelable(io);
         defer l.mutex.unlock(io);
-        try l.ids.append(gpa, id);
+        try l.ids.append(l.gpa, id);
     }
 
     pub fn untrack(l: *Live, io: std.Io, id: api.Id) void {
@@ -54,12 +56,15 @@ pub const Live = struct {
 
 /// A forget begins: replies running now prefill no next turn, and warm passes in flight are cancelled before it drops.
 pub fn forgetting(srv: *Server) void {
+    submissions.lockUncancelable(srv.io);
+    defer submissions.unlock(srv.io);
     _ = forgets.fetchAdd(1, .seq_cst);
     live.mutex.lockUncancelable(srv.io);
-    const ids = Live.gpa.dupe(api.Id, live.ids.items) catch &.{}; // the engine's cancel runs outside this lock
+    var cancelled = live.ids;
+    live.ids = .empty;
     live.mutex.unlock(srv.io);
-    defer Live.gpa.free(ids);
-    for (ids) |id| srv.engine.cancel(id);
+    defer cancelled.deinit(live.gpa); // the engine's cancel runs outside the live-list lock
+    for (cancelled.items) |id| srv.engine.cancel(id);
 }
 
 /// Whether the client sends reasoning back: its latest assistant message has `reasoning_content`.
@@ -130,6 +135,9 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
     if (input.cache_salt != 0) p.request.cache_key = if (srv.info.cache_salt) try @import("cache_salt.zig").salted(a, p.request.cacheKey(), input.cache_salt) else return;
     p.request.salted = input.cache_salt != 0;
     p.request.cache_salt = input.cache_salt;
+    submissions.lockUncancelable(srv.io);
+    defer submissions.unlock(srv.io);
+    if (forgets.load(.seq_cst) != began) return;
     const id = srv.next_id.fetchAdd(1, .monotonic);
     try live.track(srv.io, id);
     srv.engine.submit(id, &p.request, .{ .ctx = p, .event = Pass.event }) catch |e| {
