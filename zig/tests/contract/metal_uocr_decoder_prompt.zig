@@ -223,15 +223,16 @@ pub const Suite = struct {
     pub fn collect(s: *Suite, only: ?[]const u8) !void {
         for ([_]Mutation{ .none, .grouped_wrong_expert }) |m| {
             const x = try s.a.create(Grouped);
+            errdefer s.a.destroy(x);
             x.* = try Grouped.init(s.a, s.device, s.queue, m);
+            errdefer x.deinit();
             const kern = x.kernel();
             if (!k.wanted(only, kern.spec.name)) {
                 x.deinit();
                 s.a.destroy(x);
                 continue;
             }
-            try s.cases.append(s.a, x);
-            try s.kernels.append(s.a, kern);
+            try contract.register(s.a, &s.cases, s.kernels, x, kern);
         }
     }
 
