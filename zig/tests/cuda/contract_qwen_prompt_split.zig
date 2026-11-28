@@ -1,4 +1,5 @@
 //! TF_QWEN_PROMPT_SPLITK's passes against hpattn8(_whole)_kernel<256, 8, 2, 2> on the same rows: every byte equal.
+//! TF_QWEN_PROMPT_SPLITK_VERIFY's diff_kernel counts no word on equal outputs and exactly the planted words otherwise.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -26,9 +27,10 @@ const sym = struct {
     const weights = [2][:0]const u8{ "_ZN16tf_prefill_split13scores_kernelILi1ELb0EEEv" ++ geo ++ "iiPfS7_PjSA_", "_ZN16tf_prefill_split13scores_kernelILi1ELb1EEEv" ++ geo ++ "iiPfS7_PjSA_" };
     const chain = [2][:0]const u8{ "_ZN16tf_prefill_split12chain_kernelILb0EEEv" ++ geo ++ "iPKjS7_S7_PS1_", "_ZN16tf_prefill_split12chain_kernelILb1EEEv" ++ geo ++ "iPKjS7_S7_PS1_" };
     const scan = "_ZN16tf_prefill_split11scan_kernelEPKfPfS2_iii";
+    const diff = "_ZN16tf_prefill_split11diff_kernelEPKtS1_iPj";
 };
 /// Each kernel twice: over a whole window (0) and over pages (1).
-const Fns = struct { tile: [2]cuda.Function, maxima: [2]cuda.Function, weights: [2]cuda.Function, chain: [2]cuda.Function, scan: cuda.Function };
+const Fns = struct { tile: [2]cuda.Function, maxima: [2]cuda.Function, weights: [2]cuda.Function, chain: [2]cuda.Function, scan: cuda.Function, diff: cuda.Function };
 
 const Mode = enum { random, nonfinite };
 /// Cached positions, positions a page, and the chunk sizes run over that cache.
@@ -59,6 +61,8 @@ const Staged = struct {
     pt: u64,
     stats: u64,
     pa: u64,
+    planted: u64,
+    bad: u64,
     most: usize,
 
     fn pageBytes(s: Staged) usize {
@@ -117,6 +121,8 @@ fn stage(rig: *rig_.Rig, a: std.mem.Allocator, c: Case, seed: u64) !Staged {
         .pt = try rig.input(std.mem.sliceAsBytes(ids[0..n])),
         .stats = try rig.scratch(3 * q_heads * tiles * 16 * 4),
         .pa = try rig.scratch(q_heads * tiles * 2048),
+        .planted = try rig.scratch(most * q_heads * hd * 2),
+        .bad = try rig.scratch(4),
         .most = most,
     };
 }
@@ -199,6 +205,42 @@ fn split(rig: *rig_.Rig, s: cuda.Stream, fns: Fns, st: Staged, paged: bool, rows
     }
 }
 
+/// cuda_prompt_split.zig's `same` launch: how many of the `words` bf16 words at `x` and `y` differ.
+fn diffCount(rig: *rig_.Rig, s: cuda.Stream, fns: Fns, st: Staged, x: u64, y: u64, words: usize) !u32 {
+    try rig.zero(st.bad, 4);
+    var a: cuda.Args = .{};
+    inline for (.{ x, y }) |v| a.add(v);
+    a.add(@as(c_int, @intCast(words)));
+    a.add(st.bad);
+    try cuda.launch.launch(fns.diff, .{ .grid = .{ .x = @intCast((words + 255) / 256) }, .block = .{ .x = 256 } }, s, &a);
+    return std.mem.readInt(u32, (try rig.bytes(st.bad, 4))[0..4], .little);
+}
+
+/// A red control's rows at `got`: diff_kernel counts as many differing words as the host does against `old`.
+fn sameCount(rig: *rig_.Rig, s: cuda.Stream, fns: Fns, st: Staged, got: u64, want: u64, old: []const u8, n: usize) !void {
+    const host = hostDiff(try rig.bytes(got, n), old);
+    const counted = try diffCount(rig, s, fns, st, got, want, n / 2);
+    try check.expect(counted == host, "qwen35 prompt split: diff_kernel counted {d} words, the host {d}", .{ counted, host });
+}
+
+/// The bf16 words of `x` and `y` that differ, counted on the host.
+fn hostDiff(x: []const u8, y: []const u8) u32 {
+    var bad: u32 = 0;
+    for (std.mem.bytesAsSlice(u16, x), std.mem.bytesAsSlice(u16, y)) |p, q| bad += @intFromBool(p != q);
+    return bad;
+}
+
+/// `old` with `rows + 2` words changed: a sign bit (so +0 and -0 count), low bits, and the last word of the grid.
+fn plantDiff(a: std.mem.Allocator, old: []const u8, rows: usize) !struct { bytes: []u8, count: u32 } {
+    const out = try a.dupe(u8, old);
+    const w = std.mem.bytesAsSlice(u16, out);
+    const k = rows + 2;
+    const step = (w.len - 1) / k;
+    for (0..k - 1) |i| w[i * step] ^= if (i == 0) 0x8000 else @as(u16, @intCast(1 + i % 0x7f));
+    w[w.len - 1] ^= 0x0001;
+    return .{ .bytes = out, .count = @intCast(k) };
+}
+
 pub fn run(gpu: check.Gpu) !void {
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
@@ -215,7 +257,9 @@ pub fn run(gpu: check.Gpu) !void {
         try fns.weights[i].allowDynamicShared(scores_shared);
     }
     fns.scan = try mod.function(sym.scan);
+    fns.diff = try mod.function(sym.diff);
     var red_short = false;
+    var red_diff = false;
     var red_scan = false;
     for (cases, 0..) |c, ci| {
         var arena = std.heap.ArenaAllocator.init(gpu.gpa);
@@ -238,23 +282,36 @@ pub fn run(gpu: check.Gpu) !void {
                 for (0..5) |_| {
                     try split(&rig, s, fns, st, paged, rows, got, .none);
                     try check.sameBytes("qwen35 prompt split: rows against the tile kernel", try rig.bytes(got, n), old);
+                    const zero = try diffCount(&rig, s, fns, st, got, want, n / 2);
+                    try check.expect(zero == 0, "qwen35 prompt split: diff_kernel counted {d} words on equal rows at {d} keys, {d} rows", .{ zero, c.len, rows });
+                }
+                // planted unequal input: the diff kernel counts exactly the words changed, in either order
+                const p = try plantDiff(a, old, rows);
+                const pb: cuda.DeviceBuffer = .{ .d = gpu.d, .ptr = st.planted, .len = n };
+                try pb.upload(0, p.bytes);
+                for ([2][2]u64{ .{ st.planted, want }, .{ want, st.planted } }) |xy| {
+                    const counted = try diffCount(&rig, s, fns, st, xy[0], xy[1], n / 2);
+                    try check.expect(counted == p.count, "qwen35 prompt split: diff_kernel counted {d} of {d} planted words at {d} keys, {d} rows", .{ counted, p.count, c.len, rows });
+                    red_diff = red_diff or counted != 0;
                 }
                 if (!paged) whole = old else try check.sameBytes("qwen35 prompt split: paged against whole", old, whole);
                 if (c.mode != .random or tiles < 2) continue;
                 // red controls: the last key segment never launched; the weights taken before the scan
                 try split(&rig, s, fns, st, paged, rows, got, .short);
                 const short = !std.mem.eql(u8, try rig.bytes(got, n), old);
+                try sameCount(&rig, s, fns, st, got, want, old, n);
                 try check.expect(short, "qwen35 prompt split: a missing key segment still gave the rows (control missed) at {d} keys, {d} rows", .{ c.len, rows });
                 red_short = red_short or short;
                 try split(&rig, s, fns, st, paged, rows, got, .unscanned);
                 const unscanned = !std.mem.eql(u8, try rig.bytes(got, n), old);
+                try sameCount(&rig, s, fns, st, got, want, old, n);
                 try check.expect(unscanned, "qwen35 prompt split: a skipped scan still gave the rows (control missed) at {d} keys, {d} rows", .{ c.len, rows });
                 red_scan = red_scan or unscanned;
             }
         }
         try check.expect(try rig.intact() and !rig.overlap() and std.mem.eql(u8, before, try rig.inputBytes()), "qwen35 prompt split: a launch changed an input or guard", .{});
-        std.debug.print("PASS qwen35 prompt split {t}: {d} keys, rows {any}, {d}-position pages: bytes of hpattn8 whole and paged, five repeats, guards\n", .{ c.mode, c.len, c.rows, c.ptok });
+        std.debug.print("PASS qwen35 prompt split {t}: {d} keys, rows {any}, {d}-position pages: bytes of hpattn8 whole and paged, five repeats, diff_kernel zero on equal rows and exact on planted words, guards\n", .{ c.mode, c.len, c.rows, c.ptok });
     }
-    try check.expect(red_short and red_scan, "qwen35 prompt split: a control never fired", .{});
-    std.debug.print("PASS qwen35 prompt split: controls RED as planted (missing key segment, skipped scan)\n", .{});
+    try check.expect(red_short and red_scan and red_diff, "qwen35 prompt split: a control never fired", .{});
+    std.debug.print("PASS qwen35 prompt split: controls RED as planted (missing key segment, skipped scan, diff_kernel on planted words)\n", .{});
 }
