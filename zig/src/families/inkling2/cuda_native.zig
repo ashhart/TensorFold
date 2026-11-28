@@ -13,6 +13,7 @@ const cuda_dspark = @import("cuda_dspark.zig");
 
 pub const model_type = "inkling2_loop";
 pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5" };
+pub const kept_view = @import("cuda_disk.zig").View(Owned);
 pub const default_context: i64 = 1_048_576;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = engine.prompt_rows;
