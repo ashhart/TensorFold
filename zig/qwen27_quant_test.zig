@@ -10,6 +10,21 @@ pub const gpu_profile = @import("src/core/gpu_profile.zig");
 const a = std.testing.allocator;
 const t = std.testing;
 
+test "qwen27 quant: prepared inline sums reject malformed schedules before allocation" {
+    const affine = @import("src/core/affine4_lane.zig");
+    const weights: [32 * 64]u16 = @splat(0x3f80);
+    var prepared = try affine.cpu.prepare(a, &weights, 32, 64);
+    defer prepared.deinit();
+    var r: mtl.Record = .{};
+    const order = try lane_projection.RegOrder.init(r.device());
+    defer order.deinit();
+    for ([_]bool{ false, true }) |enabled| for ([_]usize{ 0, 33, std.math.maxInt(usize) }) |sk| {
+        try t.expectError(error.InvalidSchedule, affine.Adapter.initWithInlineSums(a, r.device(), prepared, sk, order, enabled));
+        try t.expectEqual(@as(usize, 0), r.live_bytes);
+        try t.expectEqual(@as(usize, 0), r.count);
+    };
+}
+
 fn matrix(r: *mtl.Record, n: u32) projection.Linear {
     return .{ .words = .{ .buffer = r.virtual() }, .pairs = .{ .buffer = r.virtual() }, .n = n, .k = 5120, .tile = 32, .slices = 1 };
 }
