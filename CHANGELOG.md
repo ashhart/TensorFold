@@ -7,6 +7,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Automatic serving can admit up to 64 parallel streams when each backend's measured cache and drafter budgets allow, with complete fixed-lane and drafted-stream memory accounting (#4821).
 
 - Tests: update Flash Next strict environment switch count to 43 after #3075 and #5415 (#7020).
+- Server: a GLM tool call written as a JSON envelope now streams as `tool_calls` deltas when its `</tool_call>` closer arrives and the payload validates (the header, then its arguments), where the stream sent nothing for it and left the call to the end of the reply; a `max_tokens` cut inside one gives the same calls streamed as whole. Streamed deltas concatenate to exactly the non-streaming response, and generated tokens are unchanged (#5470).
 
 - Serve: `--allow-switch` adds `POST /v1/switch`, which swaps the served checkpoint behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path), and a close proven against the backend's per-domain ledger taken before the model loaded; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816).
 
