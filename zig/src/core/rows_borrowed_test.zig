@@ -126,9 +126,43 @@ test "borrowed spill: an image larger than the whole permit streams before expir
         try t.expectEqual(@as(u64, 1), x.r.counts.writes);
         // The fallback owns a piece, never a permit-sized arena of the complete image.
         try t.expect(x.r.stage.len < x.s.entries.items[0].bytes);
-        if (x.r.worker) |w| try t.expectEqual(@as(u64, 0), w.bytes());
+        // Its retained `stage` scratch (rows_file.stage, aligned 16 KiB) is outside the staging permits.
+        try t.expect(x.r.stage.len >= 1 << 14);
+        if (x.r.worker) |w| {
+            try t.expectEqual(@as(u64, 0), w.bytes());
+            try t.expect(w.bytes() <= rows.write.hostBytes(x.r));
+        }
         try restore(x, &tokens, 2000);
     };
+}
+
+test "borrowed spill: the startup ceiling names the whole-image allowance a spill-off borrow still stages in" {
+    const x = try fixture.Fixture.sized("borrowed-ceiling", .off, false, 6000, 1100);
+    defer x.close();
+    var image = x.r.img.*;
+    image.transient = transient;
+    x.r.img = &image;
+    const allowance = rows.write.slice.evictionAllowance(x.r);
+    try t.expect(allowance > x.r.staging_bytes);
+    try t.expectEqual(x.r.staging_bytes + allowance, rows.write.hostBytes(x.r));
+    var buf: [rows.write.slice.plan_len]u8 = undefined;
+    const plan = rows.write.formatHostPlan(x.r, &buf);
+    try t.expect(std.mem.indexOf(u8, plan, "borrowed whole images") != null);
+    try t.expect(std.mem.indexOf(u8, plan, "one file over the sliced cap may go alone in its pool") != null);
+    var hold: fixture.Gate = .{};
+    defer hold.release.store(true, .release);
+    x.r.file_io = hold.io();
+    const tokens = fixture.prompt(221);
+    try x.keep(&tokens, 1000);
+    try fixture.Gate.wait(&hold.entered);
+    // A borrowed keep stages its whole image past the sliced cap, and the ceiling the plan names covers it.
+    const held = x.r.worker.?.bytes();
+    try t.expect(held > x.r.staging_bytes);
+    try t.expect(x.r.staging_bytes + held <= rows.write.hostBytes(x.r));
+    hold.release.store(true, .release);
+    try x.idle(1);
+    try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
 }
 
 test "borrowed spill: a nontransient family still defers an eviction-only save" {
