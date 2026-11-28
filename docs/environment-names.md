@@ -123,6 +123,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `FZ_ROUND_TIMES` | release, tool, test | logs |
 | `FZ_SETTLE_SYNC` | release, tool, test | other |
 | `FZ_SKIP` | release, tool, test | other |
+| `FZ_TFQ3_SERIAL_ROUTE` | release, tool, test | other |
 | `FZ_TREE` | release, tool, test | other |
 | `FZ_VERIFY_OVERLAP` | release, tool, test | other |
 | `GEMMA_DRAFT_BF16` | release, tool, test | other |
