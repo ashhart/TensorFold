@@ -119,7 +119,7 @@ pub const Metal = struct {
         errdefer gpa.destroy(b);
         b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .ops = ops, .picks = picks, .kept = kept, .draft_slots = try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try slots.adaptiveBlockEnv() } };
         b.pass_profile = platform.c.getenv("TF_Q27_PASS_PROFILE") != null;
-        b.phase_trace = try @import("qwen27_phase_trace.zig").create(gpa, draft != null, runner.model.queue);
+        b.phase_trace = try @import("qwen27_phase_trace.zig").create(gpa, draft != null, runner.model.queue, runner.model.metal4);
         errdefer @import("qwen27_phase_trace.zig").destroy(gpa, b.phase_trace);
         errdefer b.freeContexts();
         if (draft) |d| {

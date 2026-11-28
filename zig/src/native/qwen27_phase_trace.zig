@@ -2,11 +2,11 @@
 const std = @import("std");
 const mtl = @import("metal");
 pub const name = "TF_Q27_PHASE_TRACE";
-pub fn create(a: std.mem.Allocator, draft: bool, queue: mtl.Queue) !?*mtl.phase_trace.Trace {
+pub fn create(a: std.mem.Allocator, draft: bool, queue: mtl.Queue, metal4: ?mtl.Queue) !?*mtl.phase_trace.Trace {
     const on = try @import("sys").environment.read(bool, name, false);
     if (!on or !draft) return null;
     const t = try a.create(mtl.phase_trace.Trace);
-    t.* = .{ .queue = queue.traceKey(), .now = mtl.clock.seconds };
+    t.* = .{ .queue = queue.traceKey(), .verify_queue = if (metal4) |q| q.traceKey() else 0, .now = mtl.clock.seconds };
     return t;
 }
 pub fn destroy(a: std.mem.Allocator, t: ?*mtl.phase_trace.Trace) void {
