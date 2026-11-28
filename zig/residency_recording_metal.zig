@@ -67,6 +67,7 @@ pub const keepalive = struct {
     pub const Target = real.keepalive.TargetFor(Self);
 };
 pub const resident = struct {
+    pub const trace = real.resident.trace;
     pub const Resident = real.resident.Owner(Self);
     pub const fields = real.resident.Fields(Self);
     pub const streams = real.resident.Streams(Self);

@@ -55,6 +55,7 @@ test "residency owner GLM: actual arena slots tower and snapshots match live uni
             _ = try e.arena.buffer(128);
             e.vision = null;
             e.residency = null;
+            e.boundary_trace = null;
             e.residency_enabled = true;
             e.limit = std.mem.zeroes(@TypeOf(e.limit));
             e.c = .{ .hidden = 4, .layers = 1, .run = 1, .kda_heads = 1, .kda_dim = 2, .conv = 3, .mtp = 0, .mla = .empty };
@@ -151,6 +152,7 @@ test "residency owner GLM: zero and a failed bound never publish a set or keepal
             e.vision = null;
             e.dflash = null;
             e.residency = null;
+            e.boundary_trace = null;
             e.residency_enabled = try glm.residency.policy.flag(if (enabled) "1" else "0");
             e.limit = std.mem.zeroes(@TypeOf(e.limit));
             e.limit.asked = true;
