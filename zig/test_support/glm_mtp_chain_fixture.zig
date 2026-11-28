@@ -42,6 +42,11 @@ const Engine = struct {
     mtp_pick: ?cuda.Function,
     m: struct { glue: struct { top1: cuda.Function, top1_sums: cuda.Function } },
     stream: cuda.Stream,
+    waiter: struct {
+        pub fn synchronize(_: @This(), s: cuda.Stream) !void {
+            try s.synchronize();
+        }
+    } = .{},
     group: ?*Group,
     lib: *const cuda.nccl.Library = undefined,
     comm: cuda.nccl.Comm = undefined,
