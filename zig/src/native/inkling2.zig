@@ -197,7 +197,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     }
     const scratch: u64 = st.scratchBytes(st.batch_rows) + st.scratchBytes(st.prompt_rows);
     const load_limit_text = @import("sys").getenv("INKLING2_LOAD_LIMIT_GB");
-    const streams: u64 = @max(o.lanes, 1);
+    const requested_streams: u64 = @max(o.lanes, 1);
+    const min_window: usize = if (o.context) |w| (if (w >= 1 and w <= model.config.text.max_context) @intCast(w) else 1) else 1;
     const draft_fixed = if (drafter) |d| d.streamFixed() else 0;
     const draft_token = if (drafter) |d| d.streamToken() else 0;
     const draft_shared_token = if (drafter) |d| d.sharedToken() else 0;
@@ -213,8 +214,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
                     problem.* = "INKLING2_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
                     return null;
                 };
-                const min_window: usize = if (o.context) |w| (if (w >= 1 and w <= model.config.text.max_context) @intCast(w) else 1) else 1;
-                const min_need = contextStateBytes(min_window, streams, draft_fixed, draft_token, draft_shared_token);
+                const min_need = contextStateBytes(min_window, requested_streams, draft_fixed, draft_token, draft_shared_token);
                 try ds.weights.enableDraftHeadQ4(model, min_need, base_budget);
             },
             .dflash2 => {},
@@ -228,6 +228,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = "INKLING2_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
         return null;
     };
+    const streams = @import("automatic_lanes").fitting(budget, st.cacheBytes(min_window), min_window, requested_streams, o.lanes_fixed, draft_fixed, draft_token, draft_shared_token);
     const fits = longest(budget, model.config.text.max_context, streams, draft_fixed, draft_token, draft_shared_token);
     const window: i64 = o.context orelse @intCast(fits);
     if (contextProblem(window, fits)) |why| {
@@ -253,7 +254,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.markers = .{model.config.image_token};
     const reserved = if (drafter) |d| d.reservedBytes(streams, @intCast(window)) else 0;
     if (reserved > budget) return error.DSparkReservationExceeded;
-    h.metal = try backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = @max(o.lanes, 1), .budget = budget - reserved, .gpu_tokens = gpu_tokens and drafter == null, .images = if (tower != null) .{ .ctx = h, .encode = Host.encode } else null });
+    h.metal = try backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = @intCast(streams), .budget = budget - reserved, .gpu_tokens = gpu_tokens and drafter == null, .images = if (tower != null) .{ .ctx = h, .encode = Host.encode } else null });
     errdefer h.metal.deinit();
     try h.metal.warm();
     h.drafted = null;
@@ -278,7 +279,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, if (h.drafted) |*d| d.backend() else h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = o.lanes, .context_window = @intCast(window), .prefill_step = st.prompt_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true, .draft_sources = .{ .drafter = if (drafter) |d| .{ .kind = d.kind(), .name = o.drafter_name orelse drafter_dir.? } else null } });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = @intCast(streams), .context_window = @intCast(window), .prefill_step = st.prompt_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true, .draft_sources = .{ .drafter = if (drafter) |d| .{ .kind = d.kind(), .name = o.drafter_name orelse drafter_dir.? } else null } });
     if (o.vision) |v| h.host.info_.vision = .{ .ctx = h, .prepare = Host.prepare, .image_token = model.config.image_token, .markers = &h.markers, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .explain = vision.problem };
     h.cache = null;
     h.cache_cap = promptCacheCap(o.prompt_cache_gib, budget);
@@ -482,6 +483,18 @@ test "Inkling native longest context accounts target, streams and shared draft s
     const bare = dspark.Drafter.scoreBytes(1, false) - dspark.Drafter.scoreBytes(0, false);
     try std.testing.expectEqual(@as(u64, 0), bare);
     try std.testing.expectEqual(longest(20 << 30, 262144, 8, fixed, token, 0), longest(20 << 30, 262144, 8, fixed, token, bare));
+}
+
+test "Inkling native automatic admission reduces DFlash2 streams to the complete fit" {
+    const df: AttachedDrafter = .{ .dflash2 = undefined };
+    const budget = contextStateBytes(1, 8, df.streamFixed(), df.streamToken(), df.sharedToken());
+    try std.testing.expect(contextStateBytes(1, 64, df.streamFixed(), df.streamToken(), df.sharedToken()) > budget);
+    const automatic = @import("automatic_lanes").fitting(budget, st.cacheBytes(1), 1, 64, false, df.streamFixed(), df.streamToken(), df.sharedToken());
+    try std.testing.expectEqual(@as(u64, 8), automatic);
+    try std.testing.expect(longest(budget, 256, automatic, df.streamFixed(), df.streamToken(), df.sharedToken()) >= 1);
+    const explicit = @import("automatic_lanes").fitting(budget, st.cacheBytes(1), 1, 64, true, df.streamFixed(), df.streamToken(), df.sharedToken());
+    try std.testing.expectEqual(@as(u64, 64), explicit);
+    try std.testing.expectEqual(@as(usize, 0), longest(budget, 256, explicit, df.streamFixed(), df.streamToken(), df.sharedToken()));
 }
 
 test "Inkling native DFlash2 reservation, prompt_cache_gib bounds, and fitCache eviction" {
