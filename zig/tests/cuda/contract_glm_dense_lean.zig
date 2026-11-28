@@ -116,6 +116,7 @@ pub fn run(gpu: check_.Gpu) !void {
     defer s.deinit();
     var prompt = try Prompt.load(gpu.d);
     defer prompt.unload();
+    try prompt.loadDenseLean();
     var products: [4]Product = undefined;
     for (&products, 0..) |*p, i| {
         p.* = .{ .rig = .{ .gpu = gpu, .s = s }, .prompt = &prompt, .wide = i % 2 == 1, .control = i >= 2 };
@@ -143,6 +144,7 @@ pub fn profile(gpu: check_.Gpu, kind: []const u8, rows: usize) !void {
     defer p.deinit();
     _ = try p.prepare(.{ .rows = rows, .n = if (wide) 4096 else 12288, .k = if (wide) 12288 else 4096 }, .random, 0x487);
     const enabled = try @import("sys").environment.read(bool, "TF_GLM_DENSE_LEAN_TILE", false);
+    if (enabled) try prompt.loadDenseLean();
     try profilePrepared(&p, enabled, kind);
 }
 pub fn profilePrepared(p: *Product, enabled: bool, kind: []const u8) !void {
@@ -163,7 +165,7 @@ pub fn profilePrepared(p: *Product, enabled: bool, kind: []const u8) !void {
     try end.record(s);
     try end.synchronize();
     const ms = try begin.elapsedMs(end);
-    const f = if (enabled) prompt.dense_lean[if (wide) 1 else 0] else if (wide) prompt.lean_f32 else prompt.lean;
+    const f: cuda.Function = if (enabled) prompt.dense_lean[if (wide) 1 else 0] orelse return error.FormatNotLoaded else if (wide) prompt.lean_f32 else prompt.lean;
     const regs = try f.attribute(.num_regs);
     const blocks = try f.occupancy(256, if (enabled) Prompt.denseLeanSharedBytes() else Prompt.leanSharedBytes());
     // Check profile output against the original too; timing is not a qualification gate.
