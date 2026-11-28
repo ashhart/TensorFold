@@ -108,3 +108,48 @@ test "TF_KV_SHARE Metal: an untaught stream neither resumes from nor keeps a tau
     for (lane) |id| pages.pool.release(id);
     try t.expectEqual(@as(usize, 8), pages.pool.available());
 }
+
+test "TF_KV_SHARE Metal: two folded-memory streams of one placeholder prompt neither keep nor resume each other's state" {
+    var pages: Pages = .{ .pool = try kv.Pool.init(gpa, 8, 1) };
+    defer pages.pool.deinit();
+    var b: Backend = .{ .kv_pages = &pages };
+    var store: Store = .{ .pool = &pages.pool, .backend = &b };
+    b.prompts = .{ .ctx = &store, .vtable = &Store.vtable };
+    // lane_stream.open's prompt for a memory: zeros where the snapshot goes, then the tail; two memories, one prompt
+    var ids: [300]u32 = @splat(0);
+    @memset(ids[256..], 9);
+    // memory A: no plan, so no mark to keep its state at
+    var a = try lanes.Stream.init(gpa, .{ .id = "memory a", .prompt = &ids, .max_new = 1, .memory_active = true });
+    defer a.deinit(gpa);
+    var pa = try Pass.begin(&b, &a);
+    try t.expect(!pa.on);
+    try t.expectEqual(@as(usize, 0), pa.marks.len);
+    pa.end(&b, &a, true);
+    // a state of that prompt in the store (as A kept it before the bypass)
+    var lane: [2]u32 = undefined;
+    try t.expect(pages.pool.hold(&lane));
+    var path: [2]u32 = undefined;
+    try t.expectEqual(@as(usize, 2), b.prompts.?.keep(.of(a.prompt()), 256, &a, &lane, &path));
+    for (lane) |id| pages.pool.release(id);
+    // memory B, another snapshot behind the same placeholders: it takes nothing of A's, its own restore decides
+    var mb = try lanes.Stream.init(gpa, .{ .id = "memory b", .prompt = &ids, .max_new = 1, .memory_active = true });
+    defer mb.deinit(gpa);
+    var pb = try Pass.begin(&b, &mb);
+    try t.expect(!pb.on);
+    try t.expectEqual(@as(u32, 0), pb.from);
+    try t.expectEqual(@as(usize, 0), pb.held());
+    try t.expectEqual(@as(?*const anyopaque, null), b.pending);
+    pb.end(&b, &mb, true);
+    try t.expectEqual(@as(usize, 0), store.begins);
+    try t.expectEqual(@as(usize, 0), store.reports);
+    for (lane) |id| try t.expectEqual(@as(u32, 1), pages.pool.holders(id)); // the store's alone
+    // control: the key is one key, so a stream without a memory of that prompt resumes on A's state
+    var plain = try lanes.Stream.init(gpa, .{ .id = "plain", .prompt = &ids, .max_new = 1 });
+    defer plain.deinit(gpa);
+    var c = try Pass.begin(&b, &plain);
+    try t.expectEqual(@as(u32, 256), c.from);
+    try t.expectEqual(@as(usize, 2), c.held());
+    c.end(&b, &plain, false);
+    for (lane) |id| pages.pool.release(id);
+    try t.expectEqual(@as(usize, 8), pages.pool.available());
+}
