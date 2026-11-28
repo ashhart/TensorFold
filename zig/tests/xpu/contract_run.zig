@@ -19,6 +19,7 @@ const flashnext_gdn = @import("contract_flashnext_gdn.zig");
 const flashnext_fp8 = @import("contract_flashnext_fp8.zig");
 const rows_k = @import("contract_inkling2_rows.zig");
 const prep_k = @import("contract_inkling2_prep.zig");
+const glue_k = @import("contract_inkling2_glue.zig");
 
 const g = core.gates;
 
@@ -183,6 +184,14 @@ pub fn main(init: std.process.Init) !u8 {
     var gdn_control = try flashnext_gdn_prefill.Gdn.init(a, &dev, true);
     defer gdn_control.deinit();
     try kernels.append(a, gdn_control.kernel());
+    var glues: [glue_k.registrations.len]glue_k.Case = undefined;
+    var made_glues: usize = 0;
+    defer for (glues[0..made_glues]) |*x| x.deinit();
+    for (glue_k.registrations) |o| {
+        glues[made_glues] = try glue_k.Case.init(a, &dev, o);
+        made_glues += 1;
+        try kernels.append(a, glue_k.kernel(&glues[made_glues - 1], made_glues - 1));
+    }
     var controls: [std.enums.values(controls_k.Which).len]controls_k.Control = undefined;
     for (&controls, std.enums.values(controls_k.Which)) |*x, w| x.* = try controls_k.Control.init(a, &dev, w);
     defer for (&controls) |*x| x.deinit();
