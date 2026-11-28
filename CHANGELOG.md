@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.8-27B-class Metal: the startup memory margin is an eighth of the Metal working set (1-8 GiB) instead of a fixed 8 GiB, and a prompt frame that cannot fit 512 rows steps down to 128, so 16 GB and 24 GB Macs can serve the 4-bit 9B; Macs with a working set of 64 GiB or more keep the 8 GiB margin (#4158, thanks @jayleaton).
+
 - App: models downloaded through the app stay in the list on engine 1.3.0 and later (the parser reads `startup budget:`), and drafter-only checkpoints are hidden from the model picker (#4407; thanks @devopsfortunato).
 
 - CUDA on GB10: `TF_CUDA_QWEN_PROMPT_STAGES2=1` runs two dense-Qwen 4-bit prompt projections as a two-stage kernel, 2.0-2.6% faster prompts on two GB10s with tokens unchanged; off by default (#5352).
