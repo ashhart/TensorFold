@@ -6,7 +6,7 @@ const op = @import("operators.zig");
 const execution = @import("execution.zig");
 const fixtures = @import("fixtures.zig");
 
-const Kind = enum { project, norm, embed, conv, rope, attention, swiglu, head };
+const Kind = enum { project, norm, add, embed, conv, rope, attention, swiglu, head };
 const Plan = struct {
     concurrent: bool,
     handle: u64 = 1,
@@ -52,6 +52,11 @@ const Plan = struct {
     fn norm(ptr: *anyopaque, _: u64, x: op.View, _: op.Norm) !op.View {
         self(ptr).read(x);
         return self(ptr).write(.norm, x.rows, x.width);
+    }
+    fn add(ptr: *anyopaque, _: u64, x: op.View, y: op.View) !op.View {
+        self(ptr).read(x);
+        self(ptr).read(y);
+        return self(ptr).write(.add, x.rows, x.width);
     }
     fn embed(ptr: *anyopaque, _: u64, _: ck.Linear, ids: []const u32) !op.View {
         return self(ptr).write(.embed, @intCast(ids.len), fixtures.toy.hidden);
@@ -120,10 +125,10 @@ const Plan = struct {
     fn overlapNext(ptr: *anyopaque, _: u64) !void {
         self(ptr).overlap = self(ptr).concurrent;
     }
-    const vtable = op.Ops.VTable{ .begin = begin, .release = release, .project = project, .norm = norm, .embed = embed, .conv = conv, .rope = rope, .attention = attention, .swiglu = swiglu, .mask_rows = mask, .head = head, .lattice = lattice, .lattices = lattices, .context_begin = contextBegin, .context_append = append, .context_commit = commit, .context_stage = commit, .context_abort = abort, .stream_append = streamAppend, .overlaps = overlaps, .overlap_next = overlapNext };
     fn ops(p: *Plan) op.Ops {
         return .{ .ptr = p, .vtable = &vtable };
     }
+    const vtable = op.Ops.VTable{ .begin = begin, .release = release, .project = project, .norm = norm, .embed = embed, .conv = conv, .rope = rope, .attention = attention, .swiglu = swiglu, .mask_rows = mask, .head = head, .lattice = lattice, .lattices = lattices, .context_begin = contextBegin, .context_append = append, .context_commit = commit, .context_stage = commit, .context_abort = abort, .stream_append = streamAppend, .add = add, .overlaps = overlaps, .overlap_next = overlapNext };
 };
 
 fn run(g: anytype, concurrent: bool) !Plan {
@@ -159,4 +164,17 @@ test "concurrent draft plan keeps the barrier between linears that share a weigh
     const tied = try run(&g, true);
     try std.testing.expectEqual(separate.barriers + 1, tied.barriers);
     try std.testing.expectEqual(@as(u32, 0), tied.hazards);
+}
+test "concurrent DFlash v1 keeps its head barrier before the top-k consumer" {
+    const a = std.testing.allocator;
+    var store = try fixtures.Store.initConfig(a, fixtures.toy_v1);
+    defer store.deinit();
+    var g = try store.graph(a);
+    defer g.deinit();
+    const off = try run(&g, false);
+    const on = try run(&g, true);
+    try std.testing.expectEqualSlices(u32, &off.counts, &on.counts);
+    try std.testing.expectEqual(@as(u32, 0), off.hazards);
+    try std.testing.expectEqual(@as(u32, 0), on.hazards);
+    try std.testing.expectEqual(off.barriers, on.barriers);
 }

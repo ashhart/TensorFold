@@ -178,7 +178,7 @@ pub fn encodeStreams(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation
     const headed = if (n == 1) block - 1 else rows;
     try masks.check(headed, c.hidden, .bf16);
     const final = try norm(ops, frame, masks, g.norm, c.eps, 1, c.hidden);
-    if (overlaps(ops)) try ops.vtable.overlap_next.?(ops.ptr, frame); // the head and hidden projection read `final` alone
+    if (c.variant == .dflash2 and overlaps(ops)) try ops.vtable.overlap_next.?(ops.ptr, frame); // the head and hidden projection read `final` alone
     const head = try ops.vtable.head(ops.ptr, frame, final);
     if (head.logits.handle == 0 or head.logits.rows != headed or head.logits.dtype != .bf16 or head.logits.width == 0 or head.logits.width > c.vocab or head.logits.stride < head.logits.width) return error.DraftOperatorShape;
     if (head.token_ids) |mapping| try mapping.check(1, head.logits.width, .u32) else if (head.logits.width != c.vocab) return error.DraftCandidateId;
