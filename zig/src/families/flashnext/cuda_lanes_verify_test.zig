@@ -12,6 +12,12 @@ const Log = struct {
     calls: [16]usize = undefined,
     n: usize = 0,
     draw_groups: usize = 0,
+    /// The score buffer as the verifies left it: at each address, the first id of the window scored there.
+    at: [4]u64 = @splat(0),
+    score: [4]u32 = @splat(0),
+    /// What each draw read at its window's scores, in draw order.
+    drawn: [4]u32 = undefined,
+    draws: usize = 0,
     fn add(l: *Log, v: usize) void {
         l.calls[l.n] = v;
         l.n += 1;
@@ -32,9 +38,13 @@ const Owner = struct {
         pub fn verify(o: Ops, _: *prompt.Seq, _: *mtp.Draft, _: []const u32) !void {
             o.log.add(0);
         }
-        pub fn verifyIn(o: Ops, _: *prompt.Seq, _: *mtp.Draft, _: []const u32, out: u64) !void {
-            try t.expectEqual(@as(u64, 0x1000), out);
+        pub fn verifyIn(o: Ops, _: *prompt.Seq, d: *mtp.Draft, ids: []const u32, out: u64) !void {
+            try t.expect(out >= 0x1000 and out < 0x1000 + 4 * prompt.vocabulary * 2); // inside the lanes' buffer
             o.log.add(50);
+            d.window_scores = out; // as cuda_mtp_ops.verifyIn: its draws read the rows written here
+            const i = std.mem.indexOfScalar(u64, &o.log.at, out) orelse std.mem.indexOfScalar(u64, &o.log.at, 0).?;
+            o.log.at[i] = out;
+            o.log.score[i] = ids[0];
         }
         pub fn verifyMany(o: Ops, seqs: []const *prompt.Seq, _: []const *mtp.Draft, _: []const []const u32, _: u64) !void {
             o.log.add(seqs.len);
@@ -42,7 +52,12 @@ const Owner = struct {
         pub fn drawsMany(o: Ops, _: u64, _: []const *mtp.Draft, _: []const ?mtp.Sampling, _: []const []const u32, _: []const []u32) !void {
             o.log.draw_groups += 1;
         }
-        pub fn draws(_: Ops, _: *mtp.Draft, _: anytype, _: []const u32, _: []u32) !void {}
+        pub fn draws(o: Ops, d: *mtp.Draft, _: anytype, _: []const u32, _: []u32) !void {
+            if (!d.logit_paged) return;
+            const i = std.mem.indexOfScalar(u64, &o.log.at, d.window_scores) orelse return error.TestUnexpectedResult;
+            o.log.drawn[o.log.draws] = o.log.score[i];
+            o.log.draws += 1;
+        }
     };
     log: Log = .{},
     lanes_: [4]Lane = .{ .{}, .{}, .{}, .{} },
@@ -78,7 +93,7 @@ fn runPaged(o: *Owner, rows: []const usize, cap: usize, paged: bool) !void {
         out[i] = .{ .sampled = &sampled[i], .drafts = &.{} };
         drafted[i] = i;
         o.lanes_[i].draft.?.logit_paged = paged;
-        row_ids[i] = @splat(1);
+        row_ids[i] = @splat(@as(u32, @intCast(10 + i))); // distinct scores a stream's draw must read back as its own
     }
     o.log = .{};
     try verify.windows(o, wins[0..rows.len], out[0..rows.len], drafted[0..rows.len], row_ids[0..rows.len], cap);
@@ -122,4 +137,15 @@ test "a lone window on a paged draft verifies into the lanes' buffer; a shared p
     o.ranks = &ranks; // with ranks a lone window keeps the plain verify, which refuses a paged draft by name
     try runPaged(&o, &.{4}, 64, true);
     try t.expectEqualSlices(usize, &.{0}, o.log.calls[0..o.log.n]);
+}
+
+test "two one-row paged drafts at TP1 and one window row: each draw reads its own stream's scores, never the last's" {
+    var o: Owner = .{};
+    for ([_]usize{ 0, 1 }) |cap| {
+        try runPaged(&o, &.{ 1, 1 }, cap, true);
+        try t.expectEqualSlices(usize, &.{ 50, 50 }, o.log.calls[0..o.log.n]);
+        try t.expectEqualSlices(u32, &.{ 10, 11 }, o.log.drawn[0..o.log.draws]);
+    }
+    try runPaged(&o, &.{ 1, 1, 1 }, 1, true); // three: the third's scores never reach the first two's draws
+    try t.expectEqualSlices(u32, &.{ 10, 11, 12 }, o.log.drawn[0..o.log.draws]);
 }
