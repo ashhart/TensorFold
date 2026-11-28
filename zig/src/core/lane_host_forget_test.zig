@@ -45,6 +45,7 @@ const Box = struct {
                 b.cached = c;
                 b.asked_at_prefill = asked;
             },
+            .progress => {},
             .logprobs, .prompt_logprobs, .audio => {},
             .tokens => |t| b.tokens.appendSlice(gpa, t) catch {},
             .finished => |f| {
