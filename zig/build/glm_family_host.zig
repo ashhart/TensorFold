@@ -5,6 +5,15 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     // GLM CUDA's startup watcher (named phases, a warning while NCCL init or a load blocks), from cuda.zig's room
     b.step("test-startup-watch-host", "Blocked startup phase warnings without a driver or communicator").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"startup watcher:"} })).step);
     const host = b.graph.host;
+    const tfq_tp = b.step("test-glm-tfq3-tp-host", "TFQ3 partitioning, residual views and rank admission without devices");
+    tfq_tp.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"CUDA TFQ3: TP"} })).step);
+    tfq_tp.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"CUDA TFQ3: TP"} })).step);
+    step.dependOn(tfq_tp);
+    const tfq_load = b.createModule(.{ .root_source_file = b.path("zig/glm_tfq3_tp_load_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "glm", .module = glm }, .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
+    const tfq_load_run = b.addRunArtifact(b.addTest(.{ .root_module = tfq_load }));
+    b.step("test-glm-tfq3-tp-load-host", "Production TFQ3 TP residual checkpoint load without GPU execution").dependOn(&tfq_load_run.step);
+    tfq_tp.dependOn(&tfq_load_run.step);
+
     @import("glm_wide_expert_host.zig").steps(b, cuda, glm, mods.core, step);
     const pdl = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM PDL policy:"} }));
     b.step("test-glm-pdl-policy-host", "GLM PDL environment and compute-capability launch policy without a GPU").dependOn(&pdl.step);

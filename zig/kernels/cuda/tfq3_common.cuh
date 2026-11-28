@@ -217,9 +217,10 @@ template <uint32_t BITS>
 __device__ __forceinline__ void tfq3_mv_range1(
     const uint32_t* __restrict__ w_base, const __half* __restrict__ sc_base,
     uint32_t bc0, uint32_t bc1, const Tfq3Tables* __restrict__ T,
-    const __half* __restrict__ xr, uint32_t lane, int2 home, float& acc0, float& acc1
+    const __half* __restrict__ xr, uint32_t lane, int2 home, float& acc0, float& acc1,
+    uint32_t initial_st = 0u, bool has_initial = false
 ) {
-    uint32_t st = tfq3_init_st<BITS>(w_base, bc0, lane);
+    uint32_t st = has_initial ? initial_st : tfq3_init_st<BITS>(w_base, bc0, lane);
     acc0 = 0.0f; acc1 = 0.0f;
     for (uint32_t bc = bc0; bc < bc1; ++bc) {
         float ba0 = 0.0f, ba1 = 0.0f;

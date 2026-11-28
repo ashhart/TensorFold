@@ -4,14 +4,14 @@
 __device__ __forceinline__ void tfq3_mv1_dispatch(
     uint32_t bits, const uint32_t* __restrict__ w_base, const __half* __restrict__ sc_base,
     uint32_t n_bc, const Tfq3Tables* __restrict__ T, const __half* __restrict__ xr,
-    uint32_t lane, int2 home, float& a0, float& a1
+    uint32_t lane, int2 home, float& a0, float& a1, const uint32_t* seed = nullptr
 ) {
     if (bits == 4u) {
-        tfq3_mv_range1<4u>(w_base, sc_base, 0u, n_bc, T, xr, lane, home, a0, a1);
+        tfq3_mv_range1<4u>(w_base, sc_base, 0u, n_bc, T, xr, lane, home, a0, a1, seed ? seed[lane] : 0u, seed != nullptr);
     } else if (bits == 3u) {
-        tfq3_mv_range1<3u>(w_base, sc_base, 0u, n_bc, T, xr, lane, home, a0, a1);
+        tfq3_mv_range1<3u>(w_base, sc_base, 0u, n_bc, T, xr, lane, home, a0, a1, seed ? seed[lane] : 0u, seed != nullptr);
     } else {
-        tfq3_mv_range1<5u>(w_base, sc_base, 0u, n_bc, T, xr, lane, home, a0, a1);
+        tfq3_mv_range1<5u>(w_base, sc_base, 0u, n_bc, T, xr, lane, home, a0, a1, seed ? seed[lane] : 0u, seed != nullptr);
     }
 }
 
@@ -32,7 +32,8 @@ __global__ void tf_tfq3_moe_gu_swiglu(
     uint32_t top_k,
     uint32_t pick_stride,
     float lim,
-    uint32_t act_mode
+    uint32_t act_mode,
+    uint32_t inter_offset
 ) {
     uint32_t br = blockIdx.x, slot_flat = blockIdx.y;
     uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
@@ -66,10 +67,10 @@ __global__ void tf_tfq3_moe_gu_swiglu(
         tfq3_fwht128_simd4(gv, lane);
         tfq3_fwht128_simd4(uv, lane);
         float4 z;
-        z.x = tfq3_glu(gv.x * tfq3_sgn(0x9E3779B9u, r0 + lane +  0u), uv.x * tfq3_sgn(0x9E3779B9u, r0 + lane +  0u), lim, act_mode) * tfq3_sgn(0x12345678u, r0 + lane +  0u);
-        z.y = tfq3_glu(gv.y * tfq3_sgn(0x9E3779B9u, r0 + lane + 32u), uv.y * tfq3_sgn(0x9E3779B9u, r0 + lane + 32u), lim, act_mode) * tfq3_sgn(0x12345678u, r0 + lane + 32u);
-        z.z = tfq3_glu(gv.z * tfq3_sgn(0x9E3779B9u, r0 + lane + 64u), uv.z * tfq3_sgn(0x9E3779B9u, r0 + lane + 64u), lim, act_mode) * tfq3_sgn(0x12345678u, r0 + lane + 64u);
-        z.w = tfq3_glu(gv.w * tfq3_sgn(0x9E3779B9u, r0 + lane + 96u), uv.w * tfq3_sgn(0x9E3779B9u, r0 + lane + 96u), lim, act_mode) * tfq3_sgn(0x12345678u, r0 + lane + 96u);
+        z.x = tfq3_glu(gv.x * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane +  0u), uv.x * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane +  0u), lim, act_mode) * tfq3_sgn(0x12345678u, r0 + inter_offset + lane +  0u);
+        z.y = tfq3_glu(gv.y * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 32u), uv.y * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 32u), lim, act_mode) * tfq3_sgn(0x12345678u, r0 + inter_offset + lane + 32u);
+        z.z = tfq3_glu(gv.z * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 64u), uv.z * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 64u), lim, act_mode) * tfq3_sgn(0x12345678u, r0 + inter_offset + lane + 64u);
+        z.w = tfq3_glu(gv.w * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 96u), uv.w * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 96u), lim, act_mode) * tfq3_sgn(0x12345678u, r0 + inter_offset + lane + 96u);
         tfq3_fwht128_simd4(z, lane);
         __half* dst = act_rot + static_cast<uint64_t>(slot_flat) * inter + r0;
         dst[lane +  0u] = __float2half(z.x);
@@ -94,7 +95,8 @@ __global__ void tf_tfq3_moe_gu_softcap(
     uint32_t top_k,
     uint32_t pick_stride,
     float gate_cap,
-    float up_cap
+    float up_cap,
+    uint32_t inter_offset
 ) {
     uint32_t br = blockIdx.x, slot_flat = blockIdx.y;
     uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
@@ -128,10 +130,10 @@ __global__ void tf_tfq3_moe_gu_softcap(
         tfq3_fwht128_simd4(gv, lane);
         tfq3_fwht128_simd4(uv, lane);
         float4 z;
-        z.x = tfq3_glu_softcap(gv.x * tfq3_sgn(0x9E3779B9u, r0 + lane +  0u), uv.x * tfq3_sgn(0x9E3779B9u, r0 + lane +  0u), gate_cap, up_cap) * tfq3_sgn(0x12345678u, r0 + lane +  0u);
-        z.y = tfq3_glu_softcap(gv.y * tfq3_sgn(0x9E3779B9u, r0 + lane + 32u), uv.y * tfq3_sgn(0x9E3779B9u, r0 + lane + 32u), gate_cap, up_cap) * tfq3_sgn(0x12345678u, r0 + lane + 32u);
-        z.z = tfq3_glu_softcap(gv.z * tfq3_sgn(0x9E3779B9u, r0 + lane + 64u), uv.z * tfq3_sgn(0x9E3779B9u, r0 + lane + 64u), gate_cap, up_cap) * tfq3_sgn(0x12345678u, r0 + lane + 64u);
-        z.w = tfq3_glu_softcap(gv.w * tfq3_sgn(0x9E3779B9u, r0 + lane + 96u), uv.w * tfq3_sgn(0x9E3779B9u, r0 + lane + 96u), gate_cap, up_cap) * tfq3_sgn(0x12345678u, r0 + lane + 96u);
+        z.x = tfq3_glu_softcap(gv.x * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane +  0u), uv.x * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane +  0u), gate_cap, up_cap) * tfq3_sgn(0x12345678u, r0 + inter_offset + lane +  0u);
+        z.y = tfq3_glu_softcap(gv.y * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 32u), uv.y * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 32u), gate_cap, up_cap) * tfq3_sgn(0x12345678u, r0 + inter_offset + lane + 32u);
+        z.z = tfq3_glu_softcap(gv.z * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 64u), uv.z * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 64u), gate_cap, up_cap) * tfq3_sgn(0x12345678u, r0 + inter_offset + lane + 64u);
+        z.w = tfq3_glu_softcap(gv.w * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 96u), uv.w * tfq3_sgn(0x9E3779B9u, r0 + inter_offset + lane + 96u), gate_cap, up_cap) * tfq3_sgn(0x12345678u, r0 + inter_offset + lane + 96u);
         tfq3_fwht128_simd4(z, lane);
         __half* dst = act_rot + static_cast<uint64_t>(slot_flat) * inter + r0;
         dst[lane +  0u] = __float2half(z.x);
@@ -156,7 +158,8 @@ __global__ void tf_tfq3_moe_down(
     uint32_t top_k,
     uint32_t pick_stride,
     uint32_t out_slot_stride,
-    uint32_t out_f32
+    uint32_t out_f32,
+    uint32_t resume_state
 ) {
     uint32_t br = blockIdx.x, slot_flat = blockIdx.y;
     uint32_t row = slot_flat / top_k, s = slot_flat - row * top_k;
@@ -174,7 +177,8 @@ __global__ void tf_tfq3_moe_down(
 
     __shared__ float tg_y[128];
     float a0, a1;
-    tfq3_mv1_dispatch(bits, wd, sd_p, n_bc, T, ar, lane, home, a0, a1);
+    const uint32_t* seed = (resume_state && em.reserved[1]) ? W + em.reserved[0] + static_cast<uint64_t>(strip) * 32u : nullptr;
+    tfq3_mv1_dispatch(bits, wd, sd_p, n_bc, T, ar, lane, home, a0, a1, seed);
     if ((lane & 9u) == 0u) {
         uint32_t idx = sg * 16u + home.y;
         tg_y[idx] = a0; tg_y[idx + 8u] = a1;

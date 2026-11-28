@@ -211,7 +211,8 @@ pub fn cut(L: anytype, ck: *core.Checkpoint, mods: []const []const u8, parts: []
     switch (got.?) {
         .bf16 => {
             for (parts, mods) |q, m| {
-                const t = try ck.get(try std.fmt.bufPrint(&wb, "{s}.weight", .{m}));
+                const key = try std.fmt.bufPrint(&wb, "{s}.weight", .{m});
+                const t = if (@hasDecl(@TypeOf(L.*), "readTensor")) try L.readTensor(ck, key) else try ck.get(key);
                 if (q.cols) |c| try L.cols(t, c[0], c[1], .bf16) else if (q.rows) |r| try L.rows(t, r[0], r[1], t.dim(0), .bf16) else try L.whole(t, .bf16);
             }
             return .{ .bf16 = try L.put(name, args) };

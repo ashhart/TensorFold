@@ -142,7 +142,8 @@ pub fn dequantToBf16(gpa: std.mem.Allocator, ck: *core.Checkpoint, mod_path: []c
     if (tw.dtype != .u32) return error.UnexpectedTensor;
     const ts = try ck.get(try std.fmt.bufPrint(&buf, "{s}.scales", .{mod_path}));
     const tb = try ck.get(try std.fmt.bufPrint(&buf, "{s}.biases", .{mod_path}));
-    if (ts.dtype != .bf16 or tb.dtype != .bf16 or ts.numel() != tb.numel()) return error.UnexpectedTensor;
+    if ((ts.dtype != .bf16 and ts.dtype != .f16 and ts.dtype != .f32) or
+        (tb.dtype != .bf16 and tb.dtype != .f16 and tb.dtype != .f32) or ts.numel() != tb.numel()) return error.UnexpectedTensor;
     const w_cols = tw.numel() / rows;
     const groups = ts.numel() / rows;
     if (w_cols * rows != tw.numel() or groups * rows != ts.numel() or groups == 0 or cols % groups != 0) return error.UnexpectedTensor;
@@ -153,14 +154,14 @@ pub fn dequantToBf16(gpa: std.mem.Allocator, ck: *core.Checkpoint, mod_path: []c
     const mask: u32 = if (bits == 8) 0xff else 0xf;
     for (0..rows) |r| {
         const wrow = tw.bytes[r * w_cols * 4 ..][0 .. w_cols * 4];
-        const srow = ts.bytes[r * groups * 2 ..][0 .. groups * 2];
-        const brow = tb.bytes[r * groups * 2 ..][0 .. groups * 2];
+        const srow = ts.bytes[r * groups * ts.dtype.size() ..][0 .. groups * ts.dtype.size()];
+        const brow = tb.bytes[r * groups * tb.dtype.size() ..][0 .. groups * tb.dtype.size()];
         for (0..cols) |c| {
             const word = std.mem.readInt(u32, wrow[(c / per_word) * 4 ..][0..4], .little);
             const code: f32 = @floatFromInt((word >> @intCast(bits * (c % per_word))) & mask);
             const g = c / group_size;
-            const sv = bf16f(std.mem.readInt(u16, srow[2 * g ..][0..2], .little));
-            const bv = bf16f(std.mem.readInt(u16, brow[2 * g ..][0..2], .little));
+            const sv = affineScalar(ts.dtype, srow, g);
+            const bv = affineScalar(tb.dtype, brow, g);
             out[r * cols + c] = bf16Of(code * sv + bv);
         }
     }
@@ -394,5 +395,14 @@ pub fn loadMtpExperts(w: *weights.Weights, d: *const cuda.Driver, stream: cuda.S
         .dims = dim,
         .experts = count,
         .limit = c.swiglu_limit,
+    };
+}
+
+fn affineScalar(dtype: core.checkpoint.DType, bytes: []const u8, i: usize) f32 {
+    return switch (dtype) {
+        .bf16 => bf16f(std.mem.readInt(u16, bytes[i * 2 ..][0..2], .little)),
+        .f16 => @floatCast(@as(f16, @bitCast(std.mem.readInt(u16, bytes[i * 2 ..][0..2], .little)))),
+        .f32 => @bitCast(std.mem.readInt(u32, bytes[i * 4 ..][0..4], .little)),
+        else => unreachable,
     };
 }

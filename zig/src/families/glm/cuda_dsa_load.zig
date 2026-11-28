@@ -15,8 +15,9 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const wants: []const formats.Format = if (mtp) &.{ .bf16, .fp8_pb, .mxfp8 } else &.{ .bf16, .fp8_pb };
     var kb: [96]u8 = undefined;
     const kv_name = try std.fmt.bufPrint(&kb, "{s}layers.{d}.self_attn.kv_b_proj", .{ L.prefix, i });
-    const kv_mx = mtp and (try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i})).dtype == .f8_e4m3;
-    try L.format("layers.{d}.self_attn.kv_b_proj", .{i}, if (kv_mx) .mxfp8 else .bf16);
+    const absorbed = @import("cuda_tfq3_tp.zig").hasAbsorbed(L, i);
+    const kv_mx = !absorbed and mtp and (try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i})).dtype == .f8_e4m3;
+    if (!absorbed) try L.format("layers.{d}.self_attn.kv_b_proj", .{i}, if (kv_mx) .mxfp8 else .bf16);
     const kv_wide: ?formats.mxfp8.Mxfp8 = if (kv_mx) try formats.mxfp8.Mxfp8.read(L.ck, kv_name) else null;
     const proj = try formats.cutProj(L, L.prefix, i, &.{ .{ .rel = "self_attn.q_a_proj" }, .{ .rel = "self_attn.kv_a_proj_with_mqa" } }, wants, "layers.{d}.dsa.proj");
     try L.whole(try L.get("layers.{d}.self_attn.q_a_layernorm.weight", .{i}), .bf16);
@@ -25,13 +26,16 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const kv_norm = try L.put("layers.{d}.dsa.kv_norm", .{i});
     const qh = qk + c.rope; // a q head's rows: its latent-path dims, then its roped ones
     const q_b = try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.q_b_proj", .rows = .{ h.lo * qh, h.hi * qh } }}, wants, "layers.{d}.dsa.q_b");
-    const kv_b = try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i});
-    const per = qk + c.v_dim; // a head's kv_b rows: its keys, then its values
-    const total = c.mla_heads * per;
-    for (h.lo..h.hi) |head| try absorbRows(L, kv_wide, kv_b, kv_name, head * per, head * per + qk, total);
-    const wk = try L.put("layers.{d}.dsa.absorb.wk", .{i});
-    for (h.lo..h.hi) |head| try absorbRows(L, kv_wide, kv_b, kv_name, head * per + qk, (head + 1) * per, total);
-    const wv = try L.put("layers.{d}.dsa.absorb.wv", .{i});
+    const kv: [2]u64 = if (absorbed) try @import("cuda_tfq3_tp.zig").loadAbsorbed(L, i) else blk: {
+        const kv_b = try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i});
+        const per = qk + c.v_dim; // a head's kv_b rows: its keys, then its values
+        const total = c.mla_heads * per;
+        for (h.lo..h.hi) |head| try absorbRows(L, kv_wide, kv_b, kv_name, head * per, head * per + qk, total);
+        const wk = try L.put("layers.{d}.dsa.absorb.wk", .{i});
+        for (h.lo..h.hi) |head| try absorbRows(L, kv_wide, kv_b, kv_name, head * per + qk, (head + 1) * per, total);
+        const wv = try L.put("layers.{d}.dsa.absorb.wv", .{i});
+        break :blk .{ wk, wv };
+    };
     const o = try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.o_proj", .cols = .{ h.lo * c.v_dim, h.hi * c.v_dim } }}, wants, "layers.{d}.dsa.o");
     const inv = try ropeInv(L);
     return .{
@@ -39,8 +43,8 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
         .q_norm = q_norm,
         .kv_norm = kv_norm,
         .q_b = q_b,
-        .wk = wk,
-        .wv = wv,
+        .wk = kv[0],
+        .wv = kv[1],
         .o = o,
         .index = if (c.shared.isSet(i)) shared(c) else try index(L, i, mtp, inv),
         .heads = h.len(),

@@ -7,13 +7,11 @@ const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 const memory = @import("memory.zig");
-
 const Driver = driver.Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
 const DeviceBuffer = memory.DeviceBuffer;
-
 /// One dense / non-MoE TFQ3 matrix [n, k] on the device (from a `TFPN` shard).
 pub const DenseWeight = struct {
     words: u64,
@@ -50,6 +48,7 @@ pub const MoeLayer = struct {
     dims: u32,
     inter: u32,
     expert_first: u32 = 0,
+    inter_offset: u32 = 0,
 };
 
 pub const OwnedMoeLayer = struct {
@@ -369,6 +368,7 @@ pub const Kernels = struct {
                         break :blk if (l.has_tfq4) k.moe4_gu_softcap else k.moe_gu_softcap;
                     },
                 };
+                if (!l.has_tfq4) a.add(l.inter_offset);
                 if (l.has_tfq4) a.add(l.table4_kind);
                 try launch_.launch(gu_fn, .{ .grid = .{ .x = l.inter / 128, .y = @intCast(take * top_k) }, .block = .{ .x = 256 } }, stream, &a);
             }
@@ -389,6 +389,7 @@ pub const Kernels = struct {
                 a.add(pick_stride);
                 a.add(out_slot_stride);
                 a.add(@as(u32, @intFromBool(out_f32)));
+                if (!l.has_tfq4) a.add(@as(u32, @intFromBool(l.inter_offset != 0)));
                 if (l.has_tfq4) a.add(l.table4_kind);
                 const dn_fn = if (l.has_tfq4) k.moe4_down else k.moe_down;
                 try launch_.launch(dn_fn, .{ .grid = .{ .x = l.dims / 128, .y = @intCast(take * top_k) }, .block = .{ .x = 256 } }, stream, &a);

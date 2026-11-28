@@ -130,12 +130,15 @@ pub const Engine = struct {
             return err;
         };
         var c = try @import("config_dsa.zig").of(gpa, text);
-        if (is_tfq3) c.enableTfqAlign();
+        if (is_tfq3) {
+            c.enableTfqAlign();
+            try @import("cuda_tfq3_tp.zig").configure(gpa, io, checkpoint, &c, world, text);
+        }
         var stream = try cuda.Stream.init(d, false);
         errdefer stream.deinit();
         const config_hash = try ranks.hashFile(a, io, cfg_path);
         const program_hash = try ranks.hashFile(a, io, "/proc/self/exe");
-        const checkpoint_digest = try ranks.artifact(a, io, checkpoint);
+        const checkpoint_digest = try @import("cuda_tfq3_tp.zig").identity(a, io, checkpoint, is_tfq3 and world > 1);
         var fp = ranks.Fingerprint.of(
             world,
             rank,
@@ -166,7 +169,7 @@ pub const Engine = struct {
         const block32 = if (is_tfq3 or exl3.isExl3(gpa, text)) null else try @import("cuda_experts.zig").wantsBlock32(gpa, text);
         var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3);
         errdefer m.deinit();
-        const pair = prompt_pair.wanted(o.settings.pair, o.settings.solo, world);
+        const pair = @import("cuda_tfq3_tp.zig").paired(is_tfq3, world, prompt_pair.wanted(o.settings.pair, o.settings.solo, world));
         const joint_experts = pair and o.settings.pair_experts;
         var pieces = try fw.Pieces.init(d, o.settings.pieces, pair);
         errdefer pieces.deinit();
