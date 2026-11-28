@@ -160,19 +160,10 @@ fn weight() cuda.qlinear.Affine4 {
 }
 
 test "Draft frames: actual holds group mixed head widths and invalidate drafts on failure" {
-    for ([_]usize{ 8, 16 }) |block| try actualFrame(block);
+    for ([_]usize{ 8, 16 }) |block| try frameCase(block, .{});
 }
-fn actualFrame(block: usize) !void {
-    return frameCase(block, .{});
-}
-const ContextCase = struct { active: bool = false, enabled: bool = false, cached: u32 = 0, depth: u32 = 3, want: ?usize = null, cohort: ?usize = null };
-pub fn contextHoldFrame(cached: u32, depth: u32, want: usize, enabled: bool) !void {
-    return frameCase(16, .{ .active = true, .enabled = enabled, .cached = cached, .depth = depth, .want = want });
-}
-pub fn contextHoldSelectionBase(cohort: usize) !void {
-    return frameCase(16, .{ .active = true, .enabled = true, .cached = 4096, .depth = 3, .want = 8, .cohort = cohort });
-}
-fn frameCase(block: usize, option: ContextCase) !void {
+const ContextCase = struct { active: bool = false, enabled: bool = false, cached: u32 = 0, depth: u32 = 3, want: ?usize = null, cohort: ?usize = null, traced: bool = false };
+pub fn frameCase(block: usize, option: ContextCase) !void {
     const physical = option.want orelse block;
     Record.block = physical;
     const F = q.draft.frame;
@@ -284,6 +275,9 @@ fn frameCase(block: usize, option: ContextCase) !void {
         }
         try d.streams.put(a, it.stream, ctx);
     }
+    var trace_tmp: std.testing.TmpDir = undefined;
+    if (option.traced) try @import("qwen35_draft_trace_host.zig").contextSetup(Record, &d, &trace_tmp);
+    defer if (option.traced) @import("qwen35_draft_trace_host.zig").contextCleanup(&d, &contexts, &trace_tmp);
     const adapter = q.draft.context_hold.adapt(&d, d.drafter(), option.enabled);
     const single = [_]usize{option.cohort orelse 0};
     const counts: []const usize = if (option.cohort != null) &single else if (option.active) &.{ 1, 4, 8 } else &.{ 1, 2, 4, 8, 16, 128 };
@@ -295,6 +289,7 @@ fn frameCase(block: usize, option: ContextCase) !void {
         Record.waits = 0;
         Record.fail = false;
         try adapter.hold(holds[0..count]);
+        if (option.traced) try @import("qwen35_draft_trace_host.zig").contextCheck(physical, contexts[0..count], holds[0..count]);
         try std.testing.expectEqual(@as(usize, 0), d.selection_base);
         try std.testing.expectEqual(@intFromPtr(storage[F.words_at..].ptr), @intFromPtr(d.candidates(1).words.ptr));
         try std.testing.expectEqual(block, d.c.block);
@@ -324,6 +319,7 @@ fn frameCase(block: usize, option: ContextCase) !void {
             }
         }
     }
+    if (option.traced) return;
     Record.fail = true;
     for (contexts[0..8]) |*ctx| ctx.grown = 2;
     Record.waits = 0;

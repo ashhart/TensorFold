@@ -6,6 +6,13 @@ const h = q.draft.context_hold;
 const frame = @import("qwen35_draft_frame_host.zig");
 const t = std.testing;
 
+fn contextHoldFrame(cached: u32, depth: u32, want: usize, enabled: bool) !void {
+    return frame.frameCase(16, .{ .active = true, .enabled = enabled, .cached = cached, .depth = depth, .want = want });
+}
+fn contextHoldSelectionBase(cohort: usize) !void {
+    return frame.frameCase(16, .{ .active = true, .enabled = true, .cached = 4096, .depth = 3, .want = 8, .cohort = cohort });
+}
+
 test "Context hold: requested shallow and deep durations differ" {
     var s: lanes.Stream = undefined;
     s.cached = 4096;
@@ -37,16 +44,16 @@ test "Context hold: cached threshold is exact and applies to every shared member
 }
 
 test "Context hold: actual N15 frame below threshold runs eight rows" {
-    try frame.contextHoldFrame(16383, 3, 8, true);
+    try contextHoldFrame(16383, 3, 8, true);
 }
 
 test "Context hold: actual frame at threshold and deep hold keep sixteen rows" {
-    try frame.contextHoldFrame(16384, 3, 16, true);
-    try frame.contextHoldFrame(4096, 8, 16, true);
+    try contextHoldFrame(16384, 3, 16, true);
+    try contextHoldFrame(4096, 8, 16, true);
 }
 
 test "Context hold: disabled adapter keeps original frame below threshold" {
-    try frame.contextHoldFrame(4096, 3, 16, false);
+    try contextHoldFrame(4096, 3, 16, false);
 }
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
@@ -55,7 +62,7 @@ extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 test "Context hold: exactly one default-off strict setting and original callbacks" {
     const name = "TF_Q35_DFLASH_CONTEXT_HOLD";
     const e = h.environment;
-    try t.expectEqual(@as(usize, 342), e.rules.len);
+    try t.expectEqual(@as(usize, 347), e.rules.len);
     try t.expectEqual(@as(?u64, null), try e.parse(name, null));
     try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
     try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
@@ -99,9 +106,13 @@ test "Context hold: fresh 129K context is long even with zero restored prompt to
 }
 
 test "Context hold: four-stream short hold restores the selection offset before subsequent candidates" {
-    try frame.contextHoldSelectionBase(4);
+    try contextHoldSelectionBase(4);
 }
 
 test "Context hold: eight-stream short hold restores the selection offset before subsequent candidates" {
-    try frame.contextHoldSelectionBase(8);
+    try contextHoldSelectionBase(8);
+}
+
+test "Context hold: short DFlash traces publish physical per-stream snapshots" {
+    try frame.frameCase(16, .{ .active = true, .enabled = true, .cached = 4096, .depth = 3, .want = 8, .cohort = 8, .traced = true });
 }

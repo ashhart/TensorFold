@@ -388,11 +388,11 @@ pub const Draft = struct {
         const per = if (d.c.kind == .dspine) d.c.topk * d.c.topk * 4 else d.c.rank * 2; // a table row, or a projected row
         return .{ .table = d.c.kind == .dspine, .words = d.staged.bytes[words_at + base * lp_words * 4 ..][0 .. rows * lp_words * 4], .projected = d.staged.bytes[hp_at + base * per ..][0 .. rows * per], .topk = d.c.topk, .rank = d.c.rank, .predecessor = d.w.predecessor, .successor = d.w.successor, .sampling = d.drawn.sampling, .position = d.drawn.position };
     }
-    pub fn traceCandidates(d: *Draft, ctx: *const Ctx) tree.Candidates {
+    pub fn traceCandidates(d: *Draft, ctx: *const Ctx, rows: usize) tree.Candidates {
         const saved = d.selection_base;
         d.selection_base = ctx.trace_base;
         defer d.selection_base = saved;
-        return d.candidates(d.c.block - 1);
+        return d.candidates(rows);
     }
 
     pub fn select(d: *Draft, ctx: *Ctx, pending: u32, rows: usize) void {
@@ -471,7 +471,7 @@ pub const Draft = struct {
         if (d.trace) |t| if (d.c.kind == .dflash2) for (items, contexts[0..items.len], 0..) |it, ctx, i| {
             ctx.trace_active = !t.broken and it.lanes == null and it.depth > 0 and ctx.grown > 0;
             if (ctx.trace_active) {
-                ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx), &t.captures[i], it.position, it.pending, it.sampling) catch {
+                ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx, d.c.block - 1), &t.captures[i], it.position, it.pending, it.sampling) catch {
                     ctx.trace_active = false;
                     t.recordDrop();
                 };

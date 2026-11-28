@@ -92,3 +92,33 @@ pub fn run(comptime Record: type, d: *q.draft.Draft, holds: *const [2]lanes.draf
     };
     try std.testing.expectEqualSlices(q.draft.trace.Frontier, &frontier, record.frontier);
 }
+
+pub fn contextSetup(comptime Record: type, d: *q.draft.Draft, tmp: *std.testing.TmpDir) !void {
+    tmp.* = std.testing.tmpDir(.{});
+    _ = try enableTrace(d, tmp.*, "context_hold.jsonl");
+    Record.token_bias = 0;
+}
+
+pub fn contextCleanup(d: *q.draft.Draft, contexts: anytype, tmp: *std.testing.TmpDir) void {
+    for (contexts) |*ctx| ctx.trace_snapshot.deinit(a);
+    q.draft.trace.drop(&d.trace);
+    tmp.cleanup();
+}
+
+pub fn contextCheck(physical: usize, contexts: anytype, holds: anytype) !void {
+    for (contexts, holds, 0..) |ctx, it, i| {
+        const snapshot = &ctx.trace_snapshot;
+        try std.testing.expect(ctx.trace_active);
+        try std.testing.expectEqual(i * (physical - 1), ctx.trace_base);
+        try std.testing.expectEqual((physical - 1) * q.draft.trace.lp_words * 4, snapshot.words.len);
+        try std.testing.expectEqual(it.position, snapshot.position);
+        try std.testing.expectEqual(it.pending, snapshot.pending);
+        try std.testing.expectEqual(@as(usize, 32), snapshot.frontier_len);
+        try std.testing.expectEqual(@as(usize, 32), snapshot.frontier_expected);
+        const words = std.mem.bytesAsSlice(u32, snapshot.words);
+        for (0..physical - 1) |row| {
+            const ids = words[row * q.draft.trace.lp_words + 2 ..][0..2];
+            try std.testing.expectEqualSlices(u32, &.{ @as(u32, @intCast(17 + i)), @as(u32, @intCast(128 + i)) }, @alignCast(ids));
+        }
+    }
+}
