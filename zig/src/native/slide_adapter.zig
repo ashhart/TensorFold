@@ -36,6 +36,13 @@ pub fn pocketUsage(l: anytype) bool {
     return L.Audit != void and l.whole and l.method == .pocket;
 }
 
+/// Final backend and learner capability, before the family applies it to capture.
+pub fn finalPocketUsage(comptime F: type, loaded: anytype, learner_supported: bool) bool {
+    const supported = (if (@hasField(@TypeOf(loaded), "pocket_usage")) loaded.pocket_usage else false) and learner_supported;
+    if (@hasDecl(F, "setUsageEnabled")) F.setUsageEnabled(loaded.ctx, supported);
+    return supported;
+}
+
 /// The hook over `slide`, a backend's learner (its Learner, Example and Lesson): Metal's or CUDA's.
 pub fn Adapter(comptime slide: type) type {
     return struct {

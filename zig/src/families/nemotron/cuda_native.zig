@@ -57,6 +57,10 @@ pub const Options = struct {
 pub fn usageEnabled(o: Options, bolt: bool, latent: usize) bool {
     return @import("lanes").pocket_usage.enabled(o.slide, o.slide_forget) and !bolt and latent == 0;
 }
+pub fn setUsageEnabled(p: *anyopaque, enabled: bool) void {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    own.lanes.usage_enabled = enabled;
+}
 pub const vision = @import("cuda_vision.zig");
 
 /// Thinking budgets the lone driver takes (cuda_lone.zig): above it, the stream goes to the lane core before its cut.
@@ -296,4 +300,13 @@ fn env(name: [:0]const u8) ?[]const u8 {
 /// The tensors this family loads; the early check uses the same vision switch as open().
 pub fn tensorWeightBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, vision_on: bool) !u64 {
     return @import("core").checkpoint_weights.count(a, io, dir, vision_on);
+}
+
+test "pocket usage: final learner capability controls native capture" {
+    var own: Owned = undefined;
+    own.lanes.usage_enabled = true;
+    setUsageEnabled(&own, false);
+    try std.testing.expect(!own.lanes.usage_enabled);
+    setUsageEnabled(&own, true);
+    try std.testing.expect(own.lanes.usage_enabled);
 }

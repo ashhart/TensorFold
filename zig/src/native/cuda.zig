@@ -442,7 +442,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         }.f;
         h.learn = s.hook();
         conversations = s.learner.readsConversations();
-        usage_supported = (if (@hasField(@TypeOf(loaded), "pocket_usage")) loaded.pocket_usage else false) and slide_adapter.pocketUsage(s.learner);
+        usage_supported = slide_adapter.finalPocketUsage(F, loaded, slide_adapter.pocketUsage(s.learner));
     };
     errdefer if (h.slide) |s| {
         h.slide_free.?(gpa, s);
