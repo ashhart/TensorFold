@@ -7,6 +7,7 @@ const loader = @import("loader.zig");
 test {
     _ = @import("config.zig");
     _ = @import("route_window.zig");
+    _ = @import("serve_snapshot_layout.zig");
     _ = @import("attention_slots.zig");
     _ = @import("mla_attention.zig");
     _ = @import("index_groups.zig");
