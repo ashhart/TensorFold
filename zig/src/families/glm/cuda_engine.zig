@@ -135,7 +135,7 @@ pub const Engine = struct {
         errdefer stream.deinit();
         const config_hash = try ranks.hashFile(a, io, cfg_path);
         const program_hash = try ranks.hashFile(a, io, "/proc/self/exe");
-        const checkpoint_digest = try ranks.artifact(a, io, checkpoint);
+        const checkpoint_digest = try @import("cuda_checkpoint_identity.zig").of(a, io, checkpoint, world, is_tfq3);
         var fp = ranks.Fingerprint.of(
             world,
             rank,
@@ -513,3 +513,7 @@ pub const Engine = struct {
         try e.d.check(e.d.api.cuMemcpyDtoDAsync_v2(dst, src, bytes, e.stream.handle), "cuMemcpyDtoDAsync");
     }
 };
+
+test {
+    _ = @import("cuda_checkpoint_identity.zig");
+}
