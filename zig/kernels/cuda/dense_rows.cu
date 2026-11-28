@@ -54,9 +54,57 @@ __device__ __forceinline__ void tile(const __nv_bfloat16* x, int64_t x_stride, c
     }
 }
 
+// tile's sums, RR rows x CC columns a warp: each sum's k order and shuffle tree, so tile<RT>'s bits
+template <int RR, int CC>
+__device__ __forceinline__ void block_tile(const __nv_bfloat16* x, int64_t x_stride, const __nv_bfloat16* w, float* out,
+                                           int64_t out_stride, int rows, int n, int k) {
+    const int lane = threadIdx.x & 31;
+    const int c0 = blockIdx.x * CC;
+    const int r0 = (blockIdx.y * WARPS + (threadIdx.x >> 5)) * RR;
+    if (r0 >= rows) return;
+    float acc[RR][CC];
+#pragma unroll
+    for (int r = 0; r < RR; ++r)
+#pragma unroll
+        for (int c = 0; c < CC; ++c) acc[r][c] = 0.f;
+    for (int k0 = lane * VEC; k0 < k; k0 += 32 * VEC) {
+        float wf[CC][VEC];
+#pragma unroll
+        for (int c = 0; c < CC; ++c) {
+            const int col = c0 + c < n ? c0 + c : n - 1; // a column past n: computed, never stored
+            unpack(*reinterpret_cast<const uint4*>(w + static_cast<int64_t>(col) * k + k0), wf[c]);
+        }
+#pragma unroll
+        for (int r = 0; r < RR; ++r) {
+            if (r0 + r >= rows) break;
+            float xf[VEC];
+            unpack(*reinterpret_cast<const uint4*>(x + (r0 + r) * x_stride + k0), xf);
+#pragma unroll
+            for (int c = 0; c < CC; ++c)
+#pragma unroll
+                for (int i = 0; i < VEC; ++i) acc[r][c] = __fmaf_rn(xf[i], wf[c][i], acc[r][c]);
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < RR; ++r)
+#pragma unroll
+        for (int c = 0; c < CC; ++c) {
+            float v = acc[r][c];
+            for (int m = 16; m > 0; m >>= 1) v = __fadd_rn(v, __shfl_xor_sync(0xFFFFFFFFu, v, m));
+            if (lane == 0 && r0 + r < rows && c0 + c < n) out[(r0 + r) * out_stride + c0 + c] = v;
+        }
+}
+
 }  // namespace tf_dense
 
 using namespace tf_dense;
+
+// A prompt's rows: tf_dense_rows' sums, 8 rows x 8 columns a warp (grid: n / 8 column groups, rows / 64).
+extern "C" __global__ void __launch_bounds__(WARPS * 32) tf_dense_rows_tiled(const __nv_bfloat16* x, long long x_stride,
+                                                                            const __nv_bfloat16* w, float* out,
+                                                                            long long out_stride, int rows, int n, int k) {
+    block_tile<8, 8>(x, x_stride, w, out, out_stride, rows, n, k);
+}
 
 #define TF_DENSE_ROWS(RT)                                                                                              \
     extern "C" __global__ void __launch_bounds__(WARPS * 32) tf_dense_rows_##RT(                                     \
