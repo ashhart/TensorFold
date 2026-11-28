@@ -495,7 +495,41 @@ test "GLM prefill overlap: partial relay and cancelled finish join side before t
     }
 }
 
+fn expectPartialEventFailure(d: *cuda.Driver, fail_event: usize, owned: bool) !void {
+    lifecycle_event_calls = 0;
+    lifecycle_fail_event = fail_event;
+    lifecycle_live_events = 0;
+    lifecycle_live_streams = 0;
+    defer lifecycle_fail_event = null;
+    if (owned) {
+        if (pieces_mod.Pieces.init(d, 1, false, false)) |unexpected| {
+            var p = unexpected;
+            p.deinit();
+            return error.ExpectedEventCreationFailure;
+        } else |_| {}
+        try std.testing.expectEqual(@as(usize, 0), lifecycle_live_streams);
+    } else {
+        var side = try cuda.Stream.init(d, false);
+        defer side.deinit();
+        const of: pieces_mod.Pieces = .{ .count = 1, .side = side, .filled = undefined, .gathered = undefined, .glues = undefined, .shared = undefined, .owns_side = false };
+        if (pieces_mod.Pieces.initTwin(d, &of)) |unexpected| {
+            var p = unexpected;
+            p.deinit();
+            return error.ExpectedEventCreationFailure;
+        } else |_| {}
+        try std.testing.expectEqual(@as(usize, 1), lifecycle_live_streams);
+    }
+    try std.testing.expectEqual(fail_event, lifecycle_event_calls);
+    try std.testing.expectEqual(@as(usize, 0), lifecycle_live_events);
+}
+
 test "GLM prefill overlap: event construction failure and deinit release all CUDA objects" {
+    var d = driver();
+    for ([_]usize{ 2, 3, 4 }) |fail_event| {
+        try expectPartialEventFailure(&d, fail_event, true);
+        try expectPartialEventFailure(&d, fail_event, false);
+    }
+
     const total_events = 4 * pieces_mod.max_pieces + 2;
     lifecycle_event_calls = 0;
     lifecycle_fail_event = total_events;
@@ -506,7 +540,6 @@ test "GLM prefill overlap: event construction failure and deinit release all CUD
         lifecycle_live_events = 0;
         lifecycle_live_streams = 0;
     }
-    var d = driver();
     if (pieces_mod.Pieces.init(&d, 1, false, true)) |unexpected| {
         var p = unexpected;
         p.deinit();
