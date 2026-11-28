@@ -20,6 +20,7 @@ pub fn shorter(s: *const pc.Store, prompt: []const u32, starts: []const u32, spa
 }
 
 fn chooseAt(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry, before: ?u32) Choice {
+    if (s.salt != null) return .{}; // disk rows carry no exact tenant identity
     const r = s.disk orelse return .{};
     const room = capacity(s, have) orelse return .{};
     const from = if (have) |e| e.at else 0;

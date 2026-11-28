@@ -459,6 +459,10 @@ test "forget one conversation: a saltless shared disk dependent cannot retain a 
     try t.expectEqual(@as(u32, 1), named.dropped);
     try t.expectEqual(@as(u32, 0), named.shared);
     try t.expectEqual(@as(u32, 0), named.disk_dropped);
+    try t.expectEqual(@as(u32, 0), named.out.ram);
+    try t.expectEqual(@as(u32, 0), named.out.disk);
+    try t.expectEqual(@as(u64, 0), named.out.disk_bytes);
+    try t.expect(named.out.from == .none);
     try t.expectEqual(@as(usize, 0), s.entries.items.len);
     try t.expectEqual(@as(usize, 1), r.states.items.len);
 }
@@ -524,6 +528,10 @@ test "drop: low-bit salted states stay off disk and a salted drop leaves ambiguo
     try t.expect(named.done.load(.acquire));
     try t.expectEqual(@as(u32, 1), named.dropped);
     try t.expectEqual(@as(u32, 0), named.disk_dropped);
+    try t.expectEqual(@as(u32, 0), named.out.ram);
+    try t.expectEqual(@as(u32, 0), named.out.disk);
+    try t.expectEqual(@as(u64, 0), named.out.disk_bytes);
+    try t.expect(named.out.from == .none);
     try t.expectEqual(@as(usize, 1), r.states.items.len);
     try t.expectEqual(@as(u32, 2500), r.states.items[0].at);
     try t.expectEqual(@as(usize, 2), s.entries.items.len);
