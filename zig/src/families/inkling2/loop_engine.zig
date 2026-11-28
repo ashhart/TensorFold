@@ -133,6 +133,12 @@ const Scratch = struct {
 /// A stream's state (every visit's K/V rows and conv states, its rewind sites, its window's backup and history).
 const Slot = struct { cache: cuda.DeviceBuffer, sites: cuda.DeviceBuffer, backup: cuda.DeviceBuffer, hist: cuda.DeviceBuffer };
 pub const max_slots = 16;
+pub const tap_layers = [4]u32{ 5, 23, 41, 48 };
+
+/// The latest shared forward's row mapping, used to serve the current chunk's target features without copying the whole prompt.
+pub const FeaturePart = struct { slot: usize, p0: usize, row0: usize, n: usize };
+
+pub const FeatureView = struct { buffer: u64, offset: usize, row_bytes: usize };
 
 /// A slot's allocation sizes: its cache layout, four rewind sites a visit, its window's backup and history.
 pub fn slotAllocs(layout: *const loop.CacheLayout, w: *const weights_.Weights) [4]usize {
@@ -157,9 +163,48 @@ pub const Model = struct {
     s: Scratch = undefined,
     taps_buf: ?cuda.DeviceBuffer = null,
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
+    taps: u64 = 0,
+    feature_parts: [max_slots]FeaturePart = undefined,
+    feature_count: usize = 0,
 
     pub fn slotBase(m: *const Model) u64 {
         return m.slots[m.slot].cache.ptr;
+    }
+    /// The current forward's four normalized hidden-state taps, packed [row][tap][hidden] BF16.
+    pub fn prepareTaps(m: *Model) !void {
+        if (m.taps != 0) return error.TapsAlreadyPrepared;
+        m.taps = try m.alloc(prompt_rows * tap_layers.len * m.w.c.text.hidden * 2);
+    }
+
+    pub fn tapRowBytes(m: *const Model) usize {
+        return tap_layers.len * m.w.c.text.hidden * 2;
+    }
+
+    /// One pitched copy leaves all four taps in the drafter's row-major layout on the target stream.
+    pub fn captureTap(m: *Model, s: cuda.Stream, src: u64, rows: usize, row0: usize, channel: usize) !void {
+        if (m.taps == 0 or channel >= tap_layers.len or rows == 0 or row0 > prompt_rows or rows > prompt_rows - row0) return error.BadTapCapture;
+        const width = m.w.c.text.hidden * 2;
+        const transfer: cuda.abi.Memcpy2D = .{
+            .src = src,
+            .src_pitch = width,
+            .dst = m.taps + row0 * m.tapRowBytes() + channel * width,
+            .dst_pitch = m.tapRowBytes(),
+            .width = width,
+            .height = rows,
+        };
+        try m.d.check(m.d.api.cuMemcpy2DAsync_v2(&transfer, s.handle), "cuMemcpy2DAsync target DFlash2 tap");
+    }
+
+    /// Features are valid only for the requested contiguous rows of the most recent shared forward on this stream.
+    pub fn tapFeatures(m: *const Model, slot: usize, start: usize, count: usize) !FeatureView {
+        if (m.taps == 0 or count == 0) return error.DraftFeaturesUnsupported;
+        for (m.feature_parts[0..m.feature_count]) |part| {
+            if (part.slot != slot) continue;
+            if (start < part.p0 or start - part.p0 > part.n or count > part.n - (start - part.p0)) return error.DraftFeatureRows;
+            const row = part.row0 + (start - part.p0);
+            return .{ .buffer = m.taps, .offset = row * m.tapRowBytes(), .row_bytes = m.tapRowBytes() };
+        }
+        return error.DraftFeatureStream;
     }
 
     /// Allocates slots until `n` exist, each with zeroed conv states and its own rewind sites.
@@ -473,3 +518,23 @@ pub const Model = struct {
         m.gpa.destroy(saved);
     }
 };
+
+test "DFlash2 target feature views preserve stream rows and reject stale ranges" {
+    var w: weights_.Weights = undefined;
+    w.c.text.hidden = 2304;
+    var m: Model = .{ .gpa = std.testing.allocator, .d = undefined, .w = &w, .context = 64, .layout = undefined, .taps = 0x1000 };
+    m.feature_count = 2;
+    m.feature_parts[0] = .{ .slot = 1, .p0 = 8, .row0 = 3, .n = 5 };
+    m.feature_parts[1] = .{ .slot = 2, .p0 = 20, .row0 = 8, .n = 2 };
+    const row_bytes = 4 * 2304 * 2;
+    const view = try m.tapFeatures(1, 10, 3);
+    try std.testing.expectEqual(@as(u64, 0x1000), view.buffer);
+    try std.testing.expectEqual(5 * row_bytes, view.offset);
+    try std.testing.expectEqual(row_bytes, view.row_bytes);
+    const other = try m.tapFeatures(2, 21, 1);
+    try std.testing.expectEqual(9 * row_bytes, other.offset);
+    try std.testing.expectError(error.DraftFeatureRows, m.tapFeatures(1, 7, 1));
+    try std.testing.expectError(error.DraftFeatureRows, m.tapFeatures(1, 12, 2));
+    try std.testing.expectError(error.DraftFeatureStream, m.tapFeatures(3, 8, 1));
+    try std.testing.expectError(error.DraftFeaturesUnsupported, m.tapFeatures(1, 8, 0));
+}

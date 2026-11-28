@@ -63,6 +63,11 @@ pub const Loaded = struct {
 fn own(ptr: *anyopaque) *Owned {
     return @ptrCast(@alignCast(ptr));
 }
+pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, bits: u8) !@import("cuda_dflash2.zig").Opened {
+    _ = bits; // The published Mini DFlash2 checkpoint is BF16; its loader validates that layout.
+    const o = own(p);
+    return @import("cuda_dflash2.zig").open(gpa, io, &o.model, &o.kernels, o.stream, dir);
+}
 
 fn release(p: *anyopaque) void {
     const o = own(p);

@@ -59,6 +59,10 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
         }
         rows += n;
     }
+    if (m.taps != 0) {
+        m.feature_count = chains.len;
+        for (parts[0..chains.len], 0..) |part, i| m.feature_parts[i] = .{ .slot = part.slot, .p0 = part.p0, .row0 = part.row0, .n = part.n };
+    }
     if (!record and heads > window_rows * chains.len) return error.BadLoopRows;
     if (head0 + heads > rows) return error.BadLoopRows;
     const ps = parts[0..chains.len];
@@ -89,6 +93,9 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
                 if (vi == tap) try @import("dspark_ops.zig").miniTap(dk, s, partial, m.s.taps, rows, channel, h);
             }
         }
+        if (m.taps != 0) if (std.mem.indexOfScalar(u32, &engine.tap_layers, visit.layer + 1)) |channel| {
+            if (channel < engine.tap_layers.len - 1) try m.captureTap(s, partial, rows, 0, channel);
+        };
         const layer = m.w.p.at(visit.layer);
         const lw = &m.w.layers[visit.layer];
         if (visit.pass >= 2 and visit.layer == lp.core_start) {
@@ -249,12 +256,13 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
         }
     }
 
-    if (heads == 0 and m.s.taps == 0) return;
+    if (heads == 0 and m.s.taps == 0 and m.taps == 0) return;
     try ops.mix(&k.glue, s, m.mixArgs(m.s.blocks[0..n_blocks], partial, m.w.output_query, .{ m.w.norm, m.w.norm, m.w.norm }, m.s.hidden, 1, true, rows));
     if (m.s.taps != 0) {
         const dk = if (k.draft) |*dk| dk else return error.DSparkKernelsMissing;
         try @import("dspark_ops.zig").miniTap(dk, s, m.s.hidden, m.s.taps, rows, dspark.taps.len - 1, h);
     }
+    if (m.taps != 0) try m.captureTap(s, m.s.hidden, rows, 0, engine.tap_layers.len - 1);
     if (heads == 0) return;
     try ops.rowdot(&k.glue, s, m.s.hidden + head0 * h * 2, m.w.unembed, m.s.logits, heads, c.unpadded_vocab, h, false, false);
     try loop_math.roundBf16(&k.loop, s, m.s.logits, m.s.logits, heads * c.unpadded_vocab);
