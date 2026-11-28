@@ -17,13 +17,22 @@ test "inkling2 xpu glue: the geometry is the compiled one, from the config, and 
     defer arena.deinit();
     const a = arena.allocator();
     try t.expectEqual(mini, try k.Geometry.fromText(try textOf(a, fixtures.mini)));
-    // Mini's tiny (hidden 256, 16 experts) is a looped config the compiled image cannot run
-    try t.expectError(error.Inkling2Geometry, k.Geometry.fromText(try textOf(a, fixtures.tiny_mini)));
+    // Mini's tiny (hidden 256, 16 experts) is the second build's
+    const tiny = try k.Geometry.fromText(try textOf(a, fixtures.tiny_mini));
+    try t.expectEqual(k.Geometry.compiled_tiny, tiny);
+    try t.expectEqual(k.Geometry.Variant.tiny, tiny.variant().?);
+    try t.expectEqual(k.Geometry.Variant.mini, mini.variant().?);
     try t.expectError(error.Inkling2Geometry, k.Geometry.fromText(try textOf(a, fixtures.real)));
     var text = try textOf(a, fixtures.mini);
     text.eps = 1e-5;
     try t.expectError(error.Inkling2Geometry, k.Geometry.fromText(text));
-    var g = mini;
+    var g = k.Geometry.compiled_tiny;
+    g.kv_heads = 8; // tiny's width with Mini's key heads: neither build
+    try t.expectError(error.Inkling2Geometry, g.check());
+    g = mini;
+    g.hidden = 256;
+    try t.expectError(error.Inkling2Geometry, g.check());
+    g = mini;
     g.kv_heads = 4;
     try t.expectError(error.Inkling2Geometry, g.check());
     g = mini;
@@ -80,6 +89,7 @@ const Mock = struct {
         live_modules = 0;
         fail_at = 99;
         count = 0;
+        indirect_on = @splat(false);
     }
 
     pub fn load(_: *const Context, _: []const u8) !Module {
@@ -102,6 +112,12 @@ const Mock = struct {
 
     pub fn deinit(_: *Kernel) void {
         live_kernels -= 1;
+    }
+
+    var indirect_on: [16]bool = @splat(false);
+
+    pub fn indirect(_: *const Context, kern: Kernel) !void {
+        indirect_on[kern.id] = true;
     }
 
     pub fn dispatch(kern: Kernel, _: Stream, grid: [3]u32, args: anytype) !void {
@@ -147,9 +163,11 @@ test "inkling2 xpu glue: the loader refuses an empty image or a geometry, names 
     Mock.reset();
     const ctx: u8 = 0;
     try t.expectError(error.BuiltWithoutKernels, G.Kernels.load(&ctx, "", mini));
-    var tiny = mini;
-    tiny.hidden = 256;
-    try t.expectError(error.Inkling2Geometry, G.Kernels.load(&ctx, "image", tiny));
+    var odd = mini;
+    odd.hidden = 512;
+    try t.expectError(error.Inkling2Geometry, G.Kernels.load(&ctx, "image", odd));
+    var small = try G.Kernels.load(&ctx, "image", k.Geometry.compiled_tiny); // the second build's image
+    small.unload();
     try t.expectEqual(@as(usize, 0), Mock.live_modules);
     var kern = try loaded();
     const want = [_][]const u8{ "ink2_embed", "ink2_mix", "ink2_mix_norm", "ink2_conv", "ink2_conv_keep", "ink2_topk", "ink2_softcap", "ink2_top1", "ink2_dense", "ink2_proj" };
@@ -158,6 +176,7 @@ test "inkling2 xpu glue: the loader refuses an empty image or a geometry, names 
         try t.expectEqualStrings(name, Mock.names[n]);
         try t.expectEqual(g, Mock.locals[n][0]);
     }
+    for (Mock.indirect_on[1..11], want) |on, name| try t.expectEqual(std.mem.eql(u8, name, "ink2_conv"), on); // the conv alone
     kern.unload();
     try t.expectEqual(@as(usize, 0), Mock.live_kernels);
     try t.expectEqual(@as(usize, 0), Mock.live_modules);
@@ -340,6 +359,15 @@ test "inkling2 xpu glue: the key and value convs are one launch, the value buffe
     c = pairOf(8);
     c.state[1] = ptr(0x4601);
     try t.expectError(error.Inkling2Pair, G.convKV(&kern, 0, c));
+    c = pairOf(8);
+    c.x[1] = ptr(0xff0); // before the key buffer: a negative distance a 32-bit argument cannot carry
+    try t.expectError(error.Inkling2Pair, G.convKV(&kern, 0, c));
+    c = pairOf(8);
+    c.out[1] = ptr(0x5000 + (1 << 33)); // 2^32 elements on
+    try t.expectError(error.Inkling2Pair, G.convKV(&kern, 0, c));
+    c = pairOf(8);
+    c.out[1] = ptr(0x5000 + (1 << 33) - 2); // the last distance that fits
+    try G.convKV(&kern, 0, c);
     c = pairOf(8);
     c.dyn[1] = null;
     try t.expectError(error.Inkling2Conv, G.convKV(&kern, 0, c));
