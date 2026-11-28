@@ -69,4 +69,5 @@ pub fn verifyShared(e: *Engine, parts: []const Part) !void {
             try e.draw(b.logits + g.row0 * e.share.vocab.len() * 2, g.rows, g.st.pos + 1, p.bits, p.out);
         }
     }
+    @import("cuda_prefill_trace.zig").poll(e.prefill_trace);
 }
