@@ -7,12 +7,10 @@ const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 const abi = @import("abi.zig");
 pub const sk1 = @import("qmmf_sk1.zig");
-
 const Driver = driver.Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
-
 pub const group = 64; // inputs a kernel stage reads
 pub const fused_rows = 256; // rows from which a projection's K slices meet in one block (linear.py FUSED_ROWS)
 const bn = 64;
