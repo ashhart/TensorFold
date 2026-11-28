@@ -375,63 +375,63 @@ export const languagePacks: Readonly<Record<string, Readonly<Record<string, stri
 })
 export const languagePackCoverage: Readonly<Record<string, { present: number; total: number; complete: boolean }>> = Object.freeze({
   "es": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "hi": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "id": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "ja": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "ko": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "la": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "pl": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "ru": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "th": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "vi": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "zh-Hans": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   },
   "zh-Hant": {
-    "present": 4959,
-    "total": 4959,
+    "present": 4961,
+    "total": 4961,
     "complete": true
   }
 })
