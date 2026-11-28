@@ -34,7 +34,7 @@ pub const logit_rows = 64;
 pub const softcap_chunk = 4096;
 /// The widest row ink2_dense chains: 6 sub-groups of 4 chunks of 128 columns.
 pub const dense_columns = 3072;
-/// The kernels fold this epsilon into the mix's norm (ink2_mix): the config must have it.
+/// The kernels fold this epsilon into the mix's norm (ink2_mix): the config (fromText) and embed refuse another.
 pub const mix_eps: f32 = 1e-6;
 
 /// What the image is built for: glue_common.h's HIDDEN and KV_WIDTH, and the shapes its launches take.
@@ -261,6 +261,7 @@ pub fn Glue(comptime Dev: type) type {
         /// Each row's embedding row of its id, normed: bf16 [rows][hidden].
         pub fn embed(k: *const Kernels, s: Dev.Stream, rows: u32, ids: Ptr, table: Ptr, w: Ptr, out: Ptr, eps: f32) !void {
             if (rows == 0) return error.Inkling2Rows;
+            if (eps != mix_eps) return error.Inkling2Eps; // the mix norm has this epsilon written in: one value for the model
             try Dev.dispatch(k.embed, s, .{ rows, 1, 1 }, .{ ids, table, w, out, @as(i32, @intCast(k.geometry.hidden)), eps });
         }
 
