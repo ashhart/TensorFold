@@ -168,14 +168,19 @@ test "startup drops only regular owned temporary names before counting every ide
     for (1..3) |id| {
         var path: [1200]u8 = undefined;
         const dir = try std.fmt.bufPrint(&path, "{s}/{x:0>16}", .{ root, id });
-        for (owned) |name| try std.testing.expect(!exists(dir, name));
+        // Windows retains fresh writer stages by age; POSIX removes them when the fixture PID is gone.
+        for (owned) |name| {
+            const retained = platform.windows and std.mem.eql(u8, name, "used.tmp.123.2");
+            try std.testing.expectEqual(retained, exists(dir, name));
+        }
         for (foreign) |name| try std.testing.expect(exists(dir, name));
     }
     try std.testing.expect(!exists(root, "clock.part"));
-    try std.testing.expect(!exists(root, "clock.tmp.123.0"));
+    try std.testing.expectEqual(platform.windows, exists(root, "clock.tmp.123.0"));
     try std.testing.expect(exists(root, "notes.part"));
     try std.testing.expect(exists(root, "notes.tmp.123.0"));
-    try std.testing.expectEqual(@as(u64, 18), im.others);
+    const expected_others: u64 = if (platform.windows) 4096 + 18 else 18;
+    try std.testing.expectEqual(expected_others, im.others);
 }
 
 test "imprint rewrite preserves a planted legacy temporary link and its target" {
