@@ -3,6 +3,7 @@ const std = @import("std");
 const lanes = @import("lanes");
 const api = @import("engine_api.zig");
 const pc = @import("prompt_cache.zig");
+const cache_fake = @import("rows_fake.zig");
 const LaneHost = api.LaneHost;
 const Request = api.Request;
 const Reason = api.Reason;
@@ -26,7 +27,34 @@ const Snaps = struct {
     }
     const vtable: pc.Snapshots.VTable = .{ .bytes = bytes, .save = save, .restore = restore, .drop = drop };
 };
-
+/// Watches the second drop: the first answer is done, and post-completion submissions need the new generation.
+const Publication = struct {
+    base: pc.Snapshots,
+    host: *LaneHost,
+    first: *const api.ImprintAsk,
+    observed: ?u64 = null,
+    fn of(ptr: *anyopaque) *@This() {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn bytes(ptr: *anyopaque, at: u32) u64 {
+        const p = of(ptr);
+        return p.base.vtable.bytes(p.base.ptr, at);
+    }
+    fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!pc.Saved {
+        const p = of(ptr);
+        return p.base.vtable.save(p.base.ptr, owner, at);
+    }
+    fn restore(ptr: *anyopaque, owner: ?*anyopaque, saved: pc.Saved) anyerror!void {
+        const p = of(ptr);
+        return p.base.vtable.restore(p.base.ptr, owner, saved);
+    }
+    fn drop(ptr: *anyopaque, saved: pc.Saved) void {
+        const p = of(ptr);
+        if (p.first.done.load(.acquire)) p.observed = p.host.forget_generation;
+        p.base.vtable.drop(p.base.ptr, saved);
+    }
+    const vtable: pc.Snapshots.VTable = .{ .bytes = bytes, .save = save, .restore = restore, .drop = drop };
+};
 const Box = struct {
     mutex: std.Io.Mutex = .init,
     tokens: std.ArrayList(u32) = .empty,
@@ -189,6 +217,26 @@ test "forget one conversation: its next turn starts cold with the same tokens, t
     defer yr.tokens.deinit(gpa);
     try std.testing.expect(yr.cached.? >= 8);
     try std.testing.expectEqualSlices(u32, yw.tokens.items, yr.tokens.items);
+}
+
+test "forget one conversation: completion follows its warm-work generation" {
+    var rig: Rig = undefined;
+    try rig.init(null, 0);
+    defer rig.deinit();
+    var memory: cache_fake.Fake = .{ .gpa = gpa, .prompt = &x1, .at = 8 };
+    rig.store.family = memory.snapshots();
+    try std.testing.expect(rig.store.keep(&x1, 8, null, &.{}, &.{}));
+    memory.prompt = &y1;
+    try std.testing.expect(rig.store.keep(&y1, 8, null, &.{}, &.{}));
+    var first: api.ImprintAsk = .{ .op = .drop, .prompt = &x1 };
+    var second: api.ImprintAsk = .{ .op = .drop, .prompt = &y1 };
+    var publication: Publication = .{ .base = memory.snapshots(), .host = &rig.host, .first = &first };
+    rig.store.family = .{ .ptr = &publication, .vtable = &Publication.vtable };
+    try std.testing.expect(rig.host.disk.push(gpa, &first));
+    try std.testing.expect(rig.host.disk.push(gpa, &second));
+    @import("lane_host_rows.zig").answer(&rig.host);
+    try std.testing.expect(first.done.load(.acquire) and second.done.load(.acquire));
+    try std.testing.expectEqual(@as(?u64, 2), publication.observed); // old order: done was visible at generation zero
 }
 
 test "forget one conversation: a turn in flight ends unchanged first, then its states go; arrivals wait, start cold" {

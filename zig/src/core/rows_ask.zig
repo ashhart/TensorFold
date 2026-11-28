@@ -70,9 +70,19 @@ pub const Ask = struct {
     failed: ?anyerror = error.HandoverUnanswered, // null only when the engine did what was asked
     done: std.atomic.Value(bool) = .init(false),
 
+    /// Claim a taken flush/drop before its answer; false when its caller withdrew it first.
+    pub fn take(a: *Ask) bool {
+        return !a.op.holds() or a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) == null;
+    }
+
     /// The engine thread's answer from its kept states (`store` null: it keeps none), keyed as its lookups are.
     pub fn answer(a: *Ask, store: ?*pc.Store, keys: Keys) void {
-        if (a.op.holds() and a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) != null) return; // withdrawn
+        if (!a.take()) return;
+        a.answerTaken(store, keys);
+    }
+
+    /// Answer an ask already claimed by `take`; the caller may publish its generation before completion.
+    pub fn answerTaken(a: *Ask, store: ?*pc.Store, keys: Keys) void {
         defer a.done.store(true, .release);
         const s = store orelse return;
         a.disk = s.disk != null;
@@ -105,7 +115,13 @@ pub const Ask = struct {
     /// The answer from TF_KV_SHARE's store over pool pages: no disk; flush keeps its newest `retain` states.
     pub fn answerShared(a: *Ask, s: *radix.Store) bool {
         if (a.op == .flush and !s.canFlush(a.retain)) return false;
-        if (a.op == .flush and a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) != null) return true;
+        if (!a.take()) return true;
+        return a.answerTakenShared(s);
+    }
+
+    /// Answer a shared-store ask already claimed by `take`.
+    pub fn answerTakenShared(a: *Ask, s: *radix.Store) bool {
+        if (a.op == .flush and !s.canFlush(a.retain)) return false;
         defer a.done.store(true, .release);
         if (a.op == .flush) {
             const c = s.flush(a.retain) catch unreachable;
