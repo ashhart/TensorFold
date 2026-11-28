@@ -47,20 +47,27 @@ pub fn answer(h: *LaneHost) void {
     defer flushes.deinit(h.gpa);
     for (list) |a| a.answer(h.cache, .{ .spans = h.decoded_rows }); // keyed as its lookups are
     var proceeded: u64 = 0;
-    for (flushes.items) |a| {
-        a.answer(h.cache, .{ .spans = h.decoded_rows, .frame = h.frame_key });
-        proceeded += @intFromBool(a.done.load(.acquire)); // taken only: a withdrawn ask never answers or fences warm work
-    }
-    if (flushes.items.len > 0) published(h, proceeded);
+    for (flushes.items) |a| proceeded += @intFromBool(a.take()); // taken only: withdrawn asks never fence warm work
+    if (proceeded > 0) advanced(h, proceeded); // visible before any answer's done: later warm work is not stale
+    for (flushes.items) |a| if (a.claim.load(.acquire) == .taken) {
+        a.answerTaken(h.cache, .{ .spans = h.decoded_rows, .frame = h.frame_key });
+    };
+    if (flushes.items.len > 0) published(h);
 }
 
 const Flushes = std.ArrayList(*api.ImprintAsk);
 
+/// Publish a taken generation before completion so a post-completion submission cannot capture the old one.
+fn advanced(h: *LaneHost, proceeded: u64) void {
+    h.lock();
+    h.forget_generation +%= proceeded;
+    h.unlock();
+}
+
 /// The status copies after a flush or drop, whole at once: an idle planner publishes none until its next round.
-fn published(h: *LaneHost, proceeded: u64) void {
+fn published(h: *LaneHost) void {
     h.lock();
     h.cache_at = 0;
-    h.forget_generation +%= proceeded;
     h.unlock();
     @import("lane_host_status.zig").noteLive(h);
 }

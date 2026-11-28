@@ -46,9 +46,19 @@ pub const Ask = struct {
     claim: std.atomic.Value(Claim) = .init(.queued),
     done: std.atomic.Value(bool) = .init(false),
 
+    /// Claim a taken flush/drop before its answer; false when its caller withdrew it first.
+    pub fn take(a: *Ask) bool {
+        return !a.op.holds() or a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) == null;
+    }
+
     /// The engine thread's answer from its kept states (`store` null: it keeps none), keyed as its lookups are.
     pub fn answer(a: *Ask, store: ?*pc.Store, keys: Keys) void {
-        if (a.op.holds() and a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) != null) return; // withdrawn
+        if (!a.take()) return;
+        a.answerTaken(store, keys);
+    }
+
+    /// Answer an ask already claimed by `take`; the caller may publish its generation before completion.
+    pub fn answerTaken(a: *Ask, store: ?*pc.Store, keys: Keys) void {
         defer a.done.store(true, .release);
         const s = store orelse return;
         a.disk = s.disk != null;
