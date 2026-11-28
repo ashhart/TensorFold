@@ -510,6 +510,7 @@ const groups = [_]Source{
     .{ .path = "inkling2/loop.hip", .strict = true },
     .{ .path = "inkling2/experts.hip", .strict = true },
     .{ .path = "inkling2/dense.hip", .strict = true },
+    .{ .path = "inkling2/logits.hip", .strict = true },
 };
 /// What the group sources include, so an edit to one rebuilds them.
 const headers = [_][]const u8{
