@@ -1,5 +1,4 @@
-//! TF_QWEN_PROMPT_SPLITK's passes against hpattn8(_whole)_kernel<256, 8, 2, 2> on the same rows: every byte equal.
-//! TF_QWEN_PROMPT_SPLITK_VERIFY's diff_kernel counts no word on equal outputs and exactly the planted words otherwise.
+//! TF_QWEN_PROMPT_SPLITK's passes against hpattn8(_whole)_kernel<256, 8, 2, 2>: every byte equal; diff_kernel counts.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
