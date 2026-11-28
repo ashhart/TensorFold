@@ -260,14 +260,25 @@ pub fn isUtility(text: []const u8) bool {
     return false;
 }
 
-/// A documentation-guided code fix must not trigger automatic web pre-research, regardless of capitalization.
+/// Exempt only the documentation-guided clause, preserving independent research requests.
 fn spanishDocumentationGuidedCodeFix(a: Allocator, goal: []const u8) bool {
-    return requestsChange(a, goal) and hasPhrase(goal, &.{
+    if (!requestsChange(a, goal)) return false;
+    const phrases = &.{
         "siguiendo la documentación oficial",
         "siguiendo la DOCUMENTACIÓN OFICIAL",
         "siguiendo la documentacion oficial",
         "siguiendo la DOCUMENTACION OFICIAL",
-    });
+    };
+    if (!hasPhrase(goal, phrases)) return false;
+    const masked = a.dupe(u8, goal) catch return false;
+    defer a.free(masked);
+    for (phrases) |p| {
+        var from: usize = 0;
+        while (std.ascii.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
+            @memset(masked[at .. at + p.len], ' ');
+        }
+    }
+    return !hasPhrase(masked, &spanish_frontier);
 }
 
 /// Classifies `goal`: its kind, its deliverable, and whether current outside knowledge decides it.
@@ -486,6 +497,18 @@ test "Spanish current-version requests trigger web research" {
     try std.testing.expectEqual(Kind.code, fix_from_docs.kind);
     try std.testing.expectEqual(Deliverable.code_change, fix_from_docs.deliverable);
     try std.testing.expect(!fix_from_docs.frontier);
+
+    const combined_web = classify(a, "Corrige el bug siguiendo la DOCUMENTACIÓN OFICIAL de Zig y busca en la web.");
+    try std.testing.expectEqual(Deliverable.code_change, combined_web.deliverable);
+    try std.testing.expect(combined_web.frontier);
+
+    const combined_latest = classify(a, "Corrige el bug siguiendo la DOCUMENTACIÓN OFICIAL de Zig y consulta la última versión.");
+    try std.testing.expectEqual(Deliverable.code_change, combined_latest.deliverable);
+    try std.testing.expect(combined_latest.frontier);
+
+    const combined_notes = classify(a, "Corrige el bug siguiendo la DOCUMENTACION OFICIAL de Zig y busca las notas de version.");
+    try std.testing.expectEqual(Deliverable.code_change, combined_notes.deliverable);
+    try std.testing.expect(combined_notes.frontier);
 
     const local_file = classify(a, "Investiga cómo funciona src/parser.py.");
     try std.testing.expectEqual(Kind.code, local_file.kind);
