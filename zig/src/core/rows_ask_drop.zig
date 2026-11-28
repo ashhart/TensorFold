@@ -124,10 +124,13 @@ fn prefixOf(p: []const u32, t: []const u32) bool {
 
 /// All outstanding writes publish before targeted selection; no unrelated job is fenced.
 fn settle(d: *rows.Rows) void {
-    while (d.worker) |w| {
-        rows.write.reap(d);
-        if (w.pending() == 0) return;
-        rows.write.io.nap();
+    while (rows.write.pending(d)) {
+        if (rows.write.ready(d)) {
+            _ = rows.write.step(d);
+        } else {
+            rows.write.reap(d);
+            rows.write.io.nap();
+        }
     }
 }
 
