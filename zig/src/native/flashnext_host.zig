@@ -31,6 +31,7 @@ const Job = struct {
     restore_ns: i96 = 0, // the cache's lookup and restore before the prompt pass
     keep_ns: i96 = 0, // the cache's saves at the pass's marks
     key: []const u32 = &.{}, // the cache's words for its states: the prompt, or with images its image-keyed words
+    forget_generation: u64 = 0, // the host's taken drop/flush generation when this job was submitted
 };
 /// The engine's thread owns the GPU; requests wait their turn, foreground first, each in arrival order.
 pub const Host = struct {
@@ -66,6 +67,7 @@ pub const Host = struct {
     saved: std.ArrayList(u32) = .empty, // this request's marks the cache kept (speed-up: rank 1 drops the others)
     learned: ?api.prompt_imprint.Imprint = null, // --learn: shared states on disk, read back by later servers
     disk: api.ImprintDisk = .{}, // the Mac app's questions about kept states, and the disk writer's quiet
+    forget_generation: u64 = 0, // taken drops/flushes; captured by every queued job under `mutex`
     served: u64 = 0, // requests taken from the queue: a new one restarts the writer's quiet
     vis: ?*images.Vision = null, // --vision: the image tower and its prompt rows
     const Mark = struct { at: i96, tokens: u64 };
@@ -126,6 +128,7 @@ pub const Host = struct {
         const job = h.gpa.create(Job) catch return error.Busy;
         job.* = .{ .id = id, .request = request, .sink = sink, .queued = h.now() };
         h.lock();
+        job.forget_generation = h.forget_generation;
         defer h.unlock();
         if (h.closing or (if (h.health_source) |source| !source.read(source.ctx) else false)) {
             h.gpa.destroy(job);
@@ -338,11 +341,13 @@ pub const Host = struct {
     /// What a reply finishes with: h.finish frees the job and lets the server free its request, so serve calls it last.
     const Fin = struct { reason: api.Reason = .failed, stats: api.Stats = .{}, message: []const u8 = "" };
 
-    fn serve(h: *Host, job: *Job) void {
+    pub fn serve(h: *Host, job: *Job) void {
+        const r = job.request;
+        if (h.info_.warm_turns and !r.promptOnly() and r.max_tokens == 0 and job.forget_generation != h.forget_generation)
+            return h.finish(job, .cancelled, .{}, "");
         if (job.request.structure != null) return @import("flashnext_constraint.zig").serve(h, job);
         var fin: Fin = .{};
         defer h.finish(job, fin.reason, fin.stats, fin.message); // after every defer below: they read the job and its request
-        const r = job.request;
         job.began = h.now();
         if (h.eng.followsPeer()) {
             emit(job, .{ .prefilled = 0 });
