@@ -16,15 +16,14 @@ pub fn stretch(a: Allocator, input: []const f32, sample_rate: u32, speed: f64) E
 
     const target_f = @round(@as(f64, @floatFromInt(input.len)) / speed);
     const target_len: usize = @max(@as(usize, 1), @as(usize, @intFromFloat(target_f)));
-    if (input.len < 64 or target_len < 64) return linearStretch(a, input, target_len);
 
     var win: usize = @max(@as(usize, 64), (sample_rate * 30) / 1000);
     win = (win + 3) & ~@as(usize, 3);
-    if (win > input.len / 2) win = (input.len / 2) & ~@as(usize, 3);
-    if (win > target_len) win = target_len & ~@as(usize, 3);
-    if (win < 32) return linearStretch(a, input, target_len);
+    const max_win = @min(@max(@as(usize, 1), input.len / 2), target_len);
+    win = @min(win, max_win) & ~@as(usize, 3);
+    if (win == 0) win = max_win;
 
-    const hs = win / 4;
+    const hs = @max(@as(usize, 1), win / 4);
     const tol = @max(hs, sample_rate / 70);
     const max_ana = input.len - win;
     const cstep: usize = @max(@as(usize, 1), sample_rate / 12000);
@@ -43,12 +42,17 @@ pub fn stretch(a: Allocator, input: []const f32, sample_rate: u32, speed: f64) E
     var prev_ana: usize = 0;
     var last_syn: usize = 0;
     var syn_pos: usize = hs;
-    const denom_syn: f64 = @floatFromInt(@max(@as(usize, 1), target_len - win));
+    const final_syn = target_len - win;
+    const denom_syn: f64 = @floatFromInt(@max(@as(usize, 1), final_syn));
     const num_ana: f64 = @floatFromInt(max_ana);
-    var done = (win >= target_len);
+    var done = (final_syn == 0);
+    if (done) {
+        const ana = bestOffset(input, win, 0, max_ana, tol, max_ana, cstep);
+        overlapAdd(out, norm, final_syn, input[ana .. ana + win], window);
+    }
     while (!done) {
-        if (syn_pos + win >= target_len) {
-            syn_pos = target_len - win;
+        if (syn_pos >= final_syn) {
+            syn_pos = final_syn;
             done = true;
         }
         const nom_f = @round(@as(f64, @floatFromInt(syn_pos)) * num_ana / denom_syn);
@@ -142,23 +146,6 @@ fn scoreAt(input: []const f32, win: usize, natural: usize, cand: usize, nom: usi
     return sim - penalty;
 }
 
-fn linearStretch(a: Allocator, input: []const f32, target_len: usize) Allocator.Error![]f32 {
-    const out = try a.alloc(f32, target_len);
-    if (input.len == 1 or target_len == 1) {
-        @memset(out, input[0]);
-        return out;
-    }
-    const scale = @as(f64, @floatFromInt(input.len - 1)) / @as(f64, @floatFromInt(target_len - 1));
-    for (out, 0..) |*y, i| {
-        const pos = @as(f64, @floatFromInt(i)) * scale;
-        const lo: usize = @min(input.len - 1, @as(usize, @intFromFloat(@floor(pos))));
-        const hi: usize = @min(input.len - 1, lo + 1);
-        const frac: f32 = @floatCast(pos - @as(f64, @floatFromInt(lo)));
-        y.* = input[lo] * (1.0 - frac) + input[hi] * frac;
-    }
-    return out;
-}
-
 fn measureZeroCrossingF0(samples: []const f32, sample_rate: u32) f64 {
     const start = samples.len / 10;
     const end = samples.len - samples.len / 10;
@@ -182,7 +169,7 @@ fn measureZeroCrossingF0(samples: []const f32, sample_rate: u32) f64 {
     return @as(f64, @floatFromInt(sample_rate)) / avg_period;
 }
 
-test "WSOLA preserves output length within 1 percent and synthetic f0 within 2 percent" {
+test "WSOLA preserves exact output length and synthetic f0 within 2 percent" {
     const sr: u32 = 44100;
     const dur_samples = sr / 2;
     const f0: f64 = 220.0;
@@ -194,9 +181,8 @@ test "WSOLA preserves output length within 1 percent and synthetic f0 within 2 p
     for ([_]f64{ 0.25, 0.5, 0.75, 1.25, 2.0, 4.0 }) |spd| {
         const stretched = try stretch(std.testing.allocator, input, sr, spd);
         defer std.testing.allocator.free(stretched);
-        const expected_len = @as(f64, @floatFromInt(input.len)) / spd;
-        const len_err = @abs(@as(f64, @floatFromInt(stretched.len)) - expected_len) / expected_len;
-        try std.testing.expect(len_err <= 0.01);
+        const expected_len: usize = @intFromFloat(@round(@as(f64, @floatFromInt(input.len)) / spd));
+        try std.testing.expectEqual(expected_len, stretched.len);
         const measured = measureZeroCrossingF0(stretched, sr);
         const f0_err = @abs(measured - f0) / f0;
         try std.testing.expect(f0_err <= 0.02);
@@ -206,6 +192,68 @@ test "WSOLA preserves output length within 1 percent and synthetic f0 within 2 p
         for (middle) |y| power += @as(f64, y) * y;
         try std.testing.expectApproxEqAbs(0.5 / std.math.sqrt2, std.math.sqrt(power / @as(f64, @floatFromInt(middle.len))), 0.01);
     }
+}
+
+test "WSOLA retains the nonzero suffix when the analysis window equals the output" {
+    var input: [4096]f32 = undefined;
+    @memset(input[0..1024], 0);
+    @memset(input[1024..], 1);
+    const stretched = try stretch(std.testing.allocator, &input, 44100, 4.0);
+    defer std.testing.allocator.free(stretched);
+    try std.testing.expectEqual(@as(usize, 1024), stretched.len);
+    const want: [1024]f32 = @splat(0.5);
+    try std.testing.expectEqualSlices(f32, &want, stretched);
+}
+
+test "WSOLA phase-aligns capped endpoint frames" {
+    const sample_rate: u32 = 44100;
+    const f0: f64 = 150.732421875;
+    var input: [4096]f32 = undefined;
+    for (&input, 0..) |*sample, i| {
+        sample.* = @floatCast(0.5 * @sin(2.0 * std.math.pi * f0 * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(sample_rate))));
+    }
+    const stretched = try stretch(std.testing.allocator, &input, sample_rate, 4.0);
+    defer std.testing.allocator.free(stretched);
+    try std.testing.expectEqual(@as(usize, 1024), stretched.len);
+    try std.testing.expectApproxEqAbs(f0, measureZeroCrossingF0(stretched, sample_rate), f0 * 0.02);
+    var power: f64 = 0;
+    for (stretched) |sample| power += @as(f64, sample) * sample;
+    try std.testing.expectApproxEqAbs(0.5 / std.math.sqrt2, std.math.sqrt(power / @as(f64, @floatFromInt(stretched.len))), 0.01);
+}
+
+test "WSOLA preserves pitch for tiny inputs and outputs" {
+    const sample_rate: u32 = 8000;
+    const f0: f64 = 1000;
+    for ([_]struct { input_len: usize, speed: f64, output_len: usize }{
+        .{ .input_len = 128, .speed = 4.0, .output_len = 32 },
+        .{ .input_len = 32, .speed = 0.25, .output_len = 128 },
+    }) |case| {
+        const input = try std.testing.allocator.alloc(f32, case.input_len);
+        defer std.testing.allocator.free(input);
+        for (input, 0..) |*sample, i| {
+            sample.* = @floatCast(0.5 * @sin(2.0 * std.math.pi * f0 * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(sample_rate))));
+        }
+        const stretched = try stretch(std.testing.allocator, input, sample_rate, case.speed);
+        defer std.testing.allocator.free(stretched);
+        try std.testing.expectEqual(case.output_len, stretched.len);
+        try std.testing.expectApproxEqAbs(f0, measureZeroCrossingF0(stretched, sample_rate), f0 * 0.02);
+    }
+}
+
+test "WSOLA keeps subwindow inputs finite at exact rounded lengths" {
+    for ([_]usize{ 1, 2, 3, 7 }) |input_len| for ([_]f64{ 0.25, 4.0 }) |speed| {
+        const input = try std.testing.allocator.alloc(f32, input_len);
+        defer std.testing.allocator.free(input);
+        for (input, 0..) |*sample, i| sample.* = if (i % 2 == 0) 0.25 else -0.25;
+        const stretched = try stretch(std.testing.allocator, input, 44100, speed);
+        defer std.testing.allocator.free(stretched);
+        const expected_len: usize = @max(@as(usize, 1), @as(usize, @intFromFloat(@round(@as(f64, @floatFromInt(input_len)) / speed))));
+        try std.testing.expectEqual(expected_len, stretched.len);
+        for (stretched) |sample| {
+            try std.testing.expect(std.math.isFinite(sample));
+            if (input_len == 1) try std.testing.expectEqual(@as(f32, 0.25), sample);
+        }
+    };
 }
 
 test "WSOLA rejects non-finite samples and out-of-range speeds and returns exact duplicate at 1.0" {

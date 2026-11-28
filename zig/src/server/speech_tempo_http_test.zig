@@ -94,3 +94,18 @@ test "speech speed: with --speech-speed the reply is the stretched take, its len
         try std.testing.expectApproxEqAbs(@as(f64, 1), ratio, 0.01);
     }
 }
+
+test "speech speed: a capped WSOLA window retains the take's nonzero suffix in the WAV" {
+    var audio: [4096]f32 = undefined;
+    @memset(audio[0..1024], 0);
+    @memset(audio[1024..], 1);
+    const expected_pcm: [1024]f32 = @splat(0.5);
+    const want = try wav(&expected_pcm);
+    defer gpa.free(want);
+    var status: [12]u8 = undefined;
+    const got = try ask(&audio, true, "{\"model\":\"m\",\"input\":\"hi\",\"speed\":4}", &status);
+    defer gpa.free(got);
+    try std.testing.expectEqualStrings("HTTP/1.1 200", &status);
+    try std.testing.expectEqual(@as(usize, 1024), (got.len - speech.wav_header_len) / 2);
+    try std.testing.expectEqualSlices(u8, want, got);
+}
