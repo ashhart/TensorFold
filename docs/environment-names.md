@@ -135,6 +135,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `FZ_VERIFY_OVERLAP` | release, tool, test | other |
 | `GEMMA_DRAFT_BF16` | release, tool, test | other |
 | `GEMMA_DRAFT_TRACE` | release, tool, test | logs-content |
+| `GLM_BOUNDARY_TRACE` | release, tool, test | logs |
 | `GLM_CHUNK` | release, tool, test | other |
 | `GLM_COPY` | release, tool, test | other |
 | `GLM_CUTS` | release, tool, test | other |
