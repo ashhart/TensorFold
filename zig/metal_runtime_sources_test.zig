@@ -43,7 +43,7 @@ test "Metal runtime source compile gate: every family" {
         "[[max_total_threads_per_threadgroup(32)]]\n" ++
         "[[max_total_threads_per_threadgroup(32)]]\n" ++
         "kernel void tf_metal_runtime_compile_planted() {}\n";
-    if (mtl.Library.fromSource(device, planted_control, mtl.CompileOptions.mlx())) |library| {
+    if (mtl.Library.fromSourceNoLog(device, planted_control, mtl.CompileOptions.mlx())) |library| {
         library.deinit();
         failed += 1;
         std.debug.print("FAIL Metal runtime source planted control: compiler accepted duplicate attributes\n", .{});
