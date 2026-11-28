@@ -9,6 +9,12 @@ A kernel's own unit test usually compares a few outputs within one tolerance. Th
 and infinities, whether the bytes repeat, whether every tile edge is covered, whether the sums are really fp32, and
 whether the launch fits every chip we serve.
 
+## Hexagon embedding scale
+
+The V75 test runs one FP32 multiply per element. The input and scale are binary32. The scalar baseline rounds the product once to nearest, ties to even, and encodes a NaN result as `0x7fc00000`. There is no reduction. The grouped implementation issues independent multiplies in groups of four and uses the same arithmetic on the tail.
+
+`zig build test-hexagon-scale-host` runs the bit fixtures and planted controls without the SDK. On the board, the contract compares the grouped kernel with the scalar kernel on the same DSP. The shape cases cover Gemma’s 256- and 2,560-element embeddings, a two-row input and the four-element group boundaries. The controls drop a NaN, damage an output guard and change the last result by one bit. This scalar worker has no GPU launch grid or shared workgroup memory. [Device build and run instructions](../zig/tests/hexagon/sdk/README.md)
+
 ## What a kernel registers
 
 The test of a kernel fills a `contract.spec.Spec` and hands the harness a few hooks (`contract.gates.VTable`, or

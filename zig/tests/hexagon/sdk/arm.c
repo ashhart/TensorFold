@@ -1,0 +1,36 @@
+#include <stdint.h>
+
+#include "contract_call.h"
+#include "tf_scale_contract_rpc.h"
+
+int tf_scale_open(uint64_t *handle) {
+    if (!handle) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    struct remote_rpc_control_unsigned_module request = {.domain = 3, .enable = 1};
+    int status = remote_session_control(DSPRPC_CONTROL_UNSIGNED_MODULE, &request, sizeof(request));
+    if (status) {
+        return status;
+    }
+
+    remote_handle64 remote;
+    status = tf_scale_contract_rpc_open(tf_scale_contract_rpc_URI "&_dom=cdsp", &remote);
+    if (!status) {
+        *handle = remote;
+    }
+    return status;
+}
+
+int tf_scale_contract_run(uint64_t handle, const float *src, float *dst, int count, float scale,
+                          int variant, int fault) {
+    if (!src || !dst || count < 1 || count > TF_SCALE_MAX_ELEMENTS ||
+        variant < 0 || variant > 1 ||
+        fault < 0 || fault > 3 || (fault && variant == 0)) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    return tf_scale_contract_rpc_run(handle, src, count, dst, count, scale, variant, fault);
+}
+
+int tf_scale_close(uint64_t handle) {
+    return tf_scale_contract_rpc_close(handle);
+}
