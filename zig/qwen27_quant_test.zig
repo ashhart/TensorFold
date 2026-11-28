@@ -383,7 +383,7 @@ test "qwen27 quant: production flat MLP retains classic and capacity fallbacks" 
             .{ .buffer = r.virtual(), .offset = 32 },
             .{ .buffer = r.virtual(), .offset = 40 },
         };
-        const selected = flat and units and limit >= 256;
+        const selected = flat and limit >= 256;
         for ([_]u32{ 1, 7, 16, 17 }) |rows| {
             r.count = 0;
             try k.mlp(r.encoder(), refs[0], refs[1], refs[2], refs[3], refs[4], 1024, rows);
