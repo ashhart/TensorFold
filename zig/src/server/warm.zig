@@ -64,7 +64,7 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
         message = .{ .object = copy };
     }
     const clear = input.fields.get("clear_thinking");
-    var cx: errors.Cx = .{ .a = a, .clear_thinking = if (clear != null and clear.? == .bool) clear.?.bool else null };
+    var cx: errors.Cx = .{ .a = a, .clear_thinking = if (clear != null and clear.? == .bool) clear.?.bool else null, .template_fields = input.fields };
     const asked = input.fields.get("reasoning_effort");
     cx.named_effort = @import("fields.zig").namedEffort(if (asked != null and asked.? == .string) asked.?.string else null, srv.effort_levels);
     const warm_prompt = try shared(srv, &cx, input, message, thinking, effort);
