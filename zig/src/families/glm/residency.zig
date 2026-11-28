@@ -1,12 +1,14 @@
 //! GLM's bounded shared residency set, with real keepalive work and later arena ownership.
 const std = @import("std");
 const mtl = @import("metal");
+const platform = @import("sys");
 const Engine = @import("engine.zig").Engine;
 pub const policy = mtl.residency_policy;
 pub const Resident = mtl.resident.Resident;
 
 pub fn wire(e: *Engine, io: std.Io) void {
     e.keepalive_target = .{ .queue = e.queue };
+    if (e.boundary_trace) |t| e.keepalive_target.observer = .{ .ctx = t, .before = idleTrace };
     if (!e.residency_enabled) {
         std.log.info("glm: residency skipped by GLM_RESIDENCY=0", .{});
         return;
@@ -20,7 +22,9 @@ pub fn wire(e: *Engine, io: std.Io) void {
     };
     if (e.residency) |*r| {
         e.arena.follow = r.follow();
+        r.held.trace = e.boundary_trace;
         e.keepalive_target = r.target();
+        if (e.boundary_trace) |t| e.keepalive_target.observer = .{ .ctx = t, .before = idleTrace };
     }
 }
 
@@ -39,10 +43,25 @@ pub fn drop(e: *Engine) void {
     if (e.dflash) |d| d.model.backend.frame.residency = null;
     if (e.residency) |*r| r.deinit();
     e.residency = null;
+    if (e.boundary_trace) |t| t.release();
+    e.boundary_trace = null;
     e.keepalive_target = .{ .queue = e.queue };
 }
 
 /// Add `d`'s weights and model scratch buffers into `e`'s active residency set (`e.residency`).
 pub fn joinDrafter(e: *Engine, list: []const mtl.Buffer) void {
     if (e.residency) |*r| _ = r.tryAddNow(list);
+}
+
+fn idleTrace(ctx: *anyopaque, cb: mtl.CommandBuffer) void {
+    const t: *mtl.resident.trace.Trace = @ptrCast(@alignCast(ctx));
+    t.idle(cb.id, t.now());
+}
+
+pub fn boundaryTrace() !?*mtl.resident.trace.Trace {
+    if (!try platform.environment.read(bool, "GLM_BOUNDARY_TRACE", false)) return null;
+    return mtl.resident.trace.Trace.create(std.heap.c_allocator, mtl.clock.seconds) catch {
+        std.log.warn("glm: boundary trace allocation failed; tracing off", .{});
+        return null;
+    };
 }
