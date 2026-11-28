@@ -62,14 +62,31 @@ pub fn begin(s: *pc.Store, p: Policy, a: std.mem.Allocator, prompt: []const u32,
             try s.shared_keys.append(a, key);
         }
     };
-    reserve(s, p, e, prompt, fitted.items);
+    var marks: []const u32 = try fitted.toOwnedSlice(a);
+    errdefer a.free(marks);
+    if (p == .main) {
+        const endpoint = history; // replay rules are non-planned, so endpointFor is exactly history
+        const requested = endpoint > from and endpoint < prompt.len and
+            (std.mem.indexOfScalar(u32, planned, endpoint) != null or s.family.vtable.bytes(s.family.ptr, endpoint) > s.budget);
+        marks = try pc.budget_fallback.add(s, a, marks, .{
+            .prompt = prompt,
+            .born = @intCast(prompt.len),
+            .from = from,
+            .endpoint = endpoint,
+            .requested = requested,
+            .starts = &.{},
+            .spans = &.{},
+            .restored = e,
+        });
+    }
+    reserve(s, p, e, prompt, marks);
     if (e) |entry| {
         entry.borrowers += 1;
         try s.family.vtable.restore(s.family.ptr, owner, entry.saved);
         s.resumed(entry, prompt, true);
-        reserve(s, p, null, prompt, fitted.items);
+        reserve(s, p, null, prompt, marks);
     }
-    return .{ .from = from, .marks = try fitted.toOwnedSlice(a) };
+    return .{ .from = from, .marks = marks };
 }
 pub fn roomForKeep(s: *pc.Store, prompt: []const u32, at: u32) bool {
     return exists(s, prompt, at) or s.held + s.family.vtable.bytes(s.family.ptr, at) <= s.budget;
