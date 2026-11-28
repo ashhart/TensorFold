@@ -126,11 +126,17 @@ fn checkCase(early: bool, external: bool) !void {
         .i_topk = 16,
         .kpool = 4,
     };
-    e.arena = .{ .device = e.device, .gpa = a };
+    e.arena = .{ .device = e.device, .gpa = a, .dry = true };
     defer e.arena.deinit();
     const initialized = try st.init(&e.arena, &e.c, 256);
     e.s = initialized.state;
     e.sc = initialized.scratch;
+    const host_buffer = try e.device.buffer(@max(e.arena.bytes, 16), mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+    defer host_buffer.deinit();
+    const host_ref: wts.Ref = .{ .buf = host_buffer };
+    var next_id: usize = 0x1000;
+    prepare(&e.s, host_ref, &next_id);
+    prepare(&e.sc, host_ref, &next_id);
 
     var weights: wts.Weights = undefined;
     blank(&weights);
@@ -146,7 +152,6 @@ fn checkCase(early: bool, external: bool) !void {
     weights.mtp = mtp_w;
     var kernels: Kernels = undefined;
     blank(&kernels);
-    var next_id: usize = 0x1000;
     prepare(&weights, e.sc.normed, &next_id);
     prepare(&kernels, e.sc.normed, &next_id);
     e.w = &weights;
@@ -160,6 +165,8 @@ fn checkCase(early: bool, external: bool) !void {
     e.fused_route = true;
     e.early_draft = early;
     var slots = try Slots.init(a, &e, 1);
+    prepare(&slots, host_ref, &next_id);
+    for (slots.slots) |*item| prepare(item, host_ref, &next_id);
     defer slots.deinit(a);
     var external_ctx: u8 = 0;
     if (external) slots.follow = .{ .ctx = &external_ctx, .encode = externalEncode, .land = externalLand };

@@ -20,6 +20,11 @@ pub const Arena = struct {
     follow: ?mtl.ResidencySet.Follow = null,
 
     pub fn buffer(a: *Arena, len: usize) !Ref {
+        if (comptime @import("builtin").os.tag != .macos) {
+            std.debug.assert(a.dry);
+            a.bytes += @max(len, 16);
+            return .{ .buf = .{ .id = undefined } };
+        }
         if (a.dry) {
             a.bytes += @max(len, 16);
             return .{ .buf = .{ .id = undefined } };
