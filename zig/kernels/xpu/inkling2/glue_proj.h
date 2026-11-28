@@ -46,7 +46,7 @@ KERNEL(16 * PKS) void ink2_proj(global const ushort *W, global const Tile *tiles
     const int m = (sg % 2) * 4 + i, l = (q >> 1) * 8 + m;
     if (tl.jl + l >= tl.ld) continue;
     float s = part[0][q][m][lane];
-    for (int p = 1; p < PKS; p++) s += part[p][q][m][lane];
+    for (int p = 1; p < PKS; p++) s += part[SLICE_AT(p, PKS)][q][m][lane];
     out[(long)rows * tl.oc + (long)row * tl.ld + tl.jl + l] = to_bf(s);
   }
 }

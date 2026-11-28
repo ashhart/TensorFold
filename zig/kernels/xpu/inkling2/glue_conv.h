@@ -57,8 +57,8 @@ KERNEL(128) void ink2_conv(global const ushort *x, global const ushort *w, globa
       y = (y + xi) / 2.2360679774997896f;
     }
     if (mode == 0) out[at] = to_bf(y);
-    else if (mode == 1) resid[at] = (base ? bf(base[at]) : 0.0f) + bfr(y);
-    else out[at] = to_bf(resid[at] + bfr(y));
+    else if (mode == 1) resid[at] = (base ? bf(base[at]) : 0.0f) + BFR_Y(y);
+    else out[at] = to_bf(resid[at] + BFR_Y(y));
     h0 = h1; h1 = h2; h2 = xi;
   }
   if (r0 != 0) return;
