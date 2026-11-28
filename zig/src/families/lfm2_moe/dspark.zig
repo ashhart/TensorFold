@@ -73,7 +73,8 @@ pub const Drafter = struct {
     target_single: ?*const lanes.table.Table = null,
     target_shared: ?*const lanes.table.Table = null,
     head_history: admission.History = .{},
-    hold_spent_ms: f64 = 0, // GPU ms of every buffer waited on or settled; drained at round boundaries, never waits to read it
+    // GPU ms of every buffer waited on or settled; drained at round boundaries, never waits to read it
+    hold_spent_ms: f64 = 0,
     encode_cpu_ms: f64 = 0, // native precommit CPU spans, drained with hold_spent_ms without waiting
     event: mtl.Event = undefined,
     signalled: u64 = 0,

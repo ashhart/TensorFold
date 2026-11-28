@@ -17,7 +17,8 @@ pub const Window = struct {
     parents: ?[]const i32, // each row's parent row (row 0: -1) for a tree; null for a chain
     positions: []const u64, // the absolute position each row's draw is keyed at
     early: bool = false, // also draft each row's first head draft behind the verify (speculate_early)
-    masks: []const u32 = &.{}, // structured output: each row's allowed-token bits (rows x words, lanes/grammar.zig); empty: none
+    // structured output: each row's allowed-token bits (rows x words, lanes/grammar.zig); empty: none
+    masks: []const u32 = &.{},
 
     pub fn rows(w: Window) usize {
         return 1 + @as(usize, w.held) + w.tokens.len;
@@ -69,7 +70,8 @@ pub const DraftRequest = struct {
     start: u64, // the cache length the last verify started from
     position: u64, // where the first draft lands (the new cache length + 1)
     depth: u32, // drafts to hold (0: absorb only)
-    prepared: bool = false, // prepare_draft already absorbed these rows; do not consume their taps or first handle twice
+    // prepare_draft already absorbed these rows; do not consume their taps or first handle twice
+    prepared: bool = false,
     early: bool = false, // settle the drafts the verify began (speculate_early) instead of drafting late
     lanes: ?*const Shape = null, // a tree of drafts to hold, each lane its parent's rank-r head token (depth unused)
     plan: ?*const @import("proposal_head.zig").Plan = null,

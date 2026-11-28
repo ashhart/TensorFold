@@ -20,14 +20,17 @@ pub const Facts = struct {
     window_costs: []const Cost = &.{}, // the target's window ms by rows (timed at load), for the depth rule
     lane_costs: []const Cost = &.{}, // the same for the lane planner (Model.lane_costs)
     copy_match: i64 = 0, // matching tokens a copy needs beside this drafter's proposals (0: the target's copy_match)
-    tree_nodes: u32 = 0, // hold() without lanes grows its own tree of up to `depth` nodes, at most this many (tree, chances)
-    chances: bool = false, // chances() gives each held chain draft's chance: verify rows go by them (Model.granted_depth)
+    // hold() without lanes grows its own tree of up to `depth` nodes, at most this many (tree, chances)
+    tree_nodes: u32 = 0,
+    // chances() gives each held chain draft's chance: verify rows go by them (Model.granted_depth)
+    chances: bool = false,
     confidence_floor: ?f64 = null, // with chances: every round drafts the deepest chain and verifies drafts this likely
     slack: u32 = 0, // with chances: drafts a hold offers past the stream's last grant (0: the depth rule's own)
     copy_first: bool = false, // a hold costs a pass of its own: none is asked for a stream with a copy ahead
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // that pass's ms by blocks and depth (timed at load)
     hold_context_costs: []const @import("hold_price.zig").ContextCost = &.{},
-    hold_rows: u32 = 0, // rows one hold pass holds at most, a block as long as its pass's deepest: more run as passes in order (0: no bound)
+    // rows one hold pass holds at most, blocks at deepest pass depth; larger holds run in order (0: unbounded)
+    hold_rows: u32 = 0,
     hold_block_rows: u32 = 0, // minimum query rows per block, independent of the returned proposal depth
 };
 
@@ -52,7 +55,8 @@ pub const Enrollment = struct { streams: usize, heads: usize };
 pub const Drafter = struct {
     kind: []const u8 = "draft model", // descriptive only; the loader identifies the implementation it attached
     proposal_head: ?*const @import("proposal_head.zig").Service = null,
-    hold_timing: ?@import("backend.zig").DraftTiming = null, // nonoverlapping encode CPU + settled GPU ms, consumed once without waiting (null: modeled)
+    // nonoverlapping encode CPU + settled GPU ms, consumed once without waiting (null: modeled)
+    hold_timing: ?@import("backend.zig").DraftTiming = null,
     ptr: *anyopaque,
     vtable: *const VTable,
 

@@ -304,7 +304,8 @@ test "lfm2 dspark: admission provider costs and head-only history seed fresh con
     try std.testing.expectEqualSlices(f64, fresh.head_prior, cloned);
     const seeded = cloned[0];
     provider.vtable.observe_head.?(provider.ptr, &old, 9, 0);
-    try std.testing.expectEqual(seeded, cloned[0]); // a consumer owns its initial rates, not the provider's mutable array
+    // a consumer owns its initial rates, not the provider's mutable array
+    try std.testing.expectEqual(seeded, cloned[0]);
     try std.testing.expect(fresh.head_prior[0] < cloned[0]);
     try std.testing.expectEqual(@as(u64, 0), fresh.depth.?.rounds);
     try std.testing.expectEqual(@as(usize, 0), fresh.depth.?.tried);

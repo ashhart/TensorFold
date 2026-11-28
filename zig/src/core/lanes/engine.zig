@@ -48,7 +48,8 @@ pub const Engine = struct {
     shared_rounds: u64 = 0,
     late: @import("late_draft.zig").State = .{},
     alone: bool = true, // this step has one live stream: its copies may take their ramp
-    lone_kept: [2][lone_costs.bands]?lone_costs.Kept = @splat(@splat(null)), // the newest lone calibrations, greedy then sampled, a band each
+    // the newest lone calibrations, greedy then sampled, a band each
+    lone_kept: [2][lone_costs.bands]?lone_costs.Kept = @splat(@splat(null)),
     steps: u64 = 0,
     grammar_round: @import("grammar_time.zig").Round = .{},
     grammar_workers: @import("grammar_parallel.zig").State = .{},
@@ -231,7 +232,8 @@ pub const Engine = struct {
         if (o.path.len < rows or plan.parents != null or e.backend.keep_full_lone) try e.backend.keep(&windows, &.{o.path});
         const held_levels = s.held_levels;
         const timed_copy = e.cfg.family_mtp and s.drafts and @import("lone_copy.zig").records(e, s, plan.kind);
-        const verified: ?f64 = if (timed_copy) e.clock.elapsedMs(.cost) else null; // its read moves before the head drafts
+        // its read moves before the head drafts
+        const verified: ?f64 = if (timed_copy) e.clock.elapsedMs(.cost) else null;
         if (e.cfg.family_mtp and s.headDrafts()) {
             if (early and o.cut == null) {
                 var w = win.who(s, e.cfg.k.hold_costs.len > 0);

@@ -234,10 +234,14 @@ test "a hold grid prices a batch by its active blocks and deepest, or each strea
     const grid = [_]hold_price.HoldCost{ .{ .streams = 1, .depth = 1, .ms = 3.0 }, .{ .streams = 1, .depth = 2, .ms = 4.0 }, .{ .streams = 2, .depth = 1, .ms = 9.0 }, .{ .streams = 2, .depth = 2, .ms = 14.0 } };
     const Case = struct { batched: bool, free_first: bool, want: [2]u32 };
     const cases = [_]Case{
-        .{ .batched = false, .free_first = true, .want = .{ 1, 1 } }, // the firsts cost nothing; 3 ms a second draft does not pay
-        .{ .batched = false, .free_first = false, .want = .{ 2, 2 } }, // 3 + 3 + 1 + 1 ms for all four: 5 tokens in 18 ms
-        .{ .batched = true, .free_first = true, .want = .{ 1, 1 } }, // a free first holds no block: the second drafts' 3 and 9 ms do not pay
-        .{ .batched = true, .free_first = false, .want = .{ 1, 0 } }, // the second block's 9 ms are too dear: one block of one draft
+        // the firsts cost nothing; 3 ms a second draft does not pay
+        .{ .batched = false, .free_first = true, .want = .{ 1, 1 } },
+        // 3 + 3 + 1 + 1 ms for all four: 5 tokens in 18 ms
+        .{ .batched = false, .free_first = false, .want = .{ 2, 2 } },
+        // a free first holds no block: the second drafts' 3 and 9 ms do not pay
+        .{ .batched = true, .free_first = true, .want = .{ 1, 1 } },
+        // the second block's 9 ms are too dear: one block of one draft
+        .{ .batched = true, .free_first = false, .want = .{ 1, 0 } },
     };
     for (cases) |c| {
         const got = try allocateDrafts(gpa, &.{ 1, 1 }, &probs, &flat, 0.0, 8, .{ .step_ms = 50.0, .batched = c.batched, .free_first = c.free_first, .hold_costs = &grid });

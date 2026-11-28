@@ -164,7 +164,8 @@ test "a futile exploration never fires, and a real recovery is available the mom
         const plans = [_]win.Plan{.{ .stream = &s, .position = 0, .kind = .none }};
         for (0..40) |_| try f.expectBudget(&plans, 0); // well past the 8 / 16 round probe cadence
         f.holds[0].ms = 0.1;
-        try f.expectBudget(&plans, 1); // the saved recovery proposes at once: impossible rounds did not spend or reset it
+        // the saved recovery proposes at once: impossible rounds did not spend or reset it
+        try f.expectBudget(&plans, 1);
         try f.engine.rule.observeDepth(win.who(&s, f.engine.rule.k.hold_costs.len > 0), 1, 1); // the proposal landed
         try f.expectBudget(&plans, 1); // and the recovered hold stays profitable
     }
@@ -425,7 +426,8 @@ test "a live host quote invalidates futile recovery while an unknown route prese
     whos[0] = win.who(&head, f.engine.rule.k.hold_costs.len > 0);
     out = .{ 0, 0 };
     try f.engine.rule.payHoldsBase(&whos, true, &out, @import("hold_price.zig").Base.pending(2));
-    try std.testing.expectEqualSlices(i64, &.{ 0, 0 }, &out); // no fresh rows means no trial, even with an optimistic quote
+    // no fresh rows means no trial, even with an optimistic quote
+    try std.testing.expectEqualSlices(i64, &.{ 0, 0 }, &out);
     try f.engine.rule.budgets(&whos, probe, true, &out);
     try std.testing.expectEqualSlices(i64, &.{ 1, 0 }, &out);
     // A costly sampled head cannot make a different eligible, unobserved route's probe look futile.

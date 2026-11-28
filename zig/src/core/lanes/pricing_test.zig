@@ -369,7 +369,8 @@ const Deferred = struct {
         x.blocks += @intCast(items.len);
         x.window += x.encode_ms;
         x.settled += x.encode_ms;
-        x.pending += price.holdMs(x.head.facts_.hold_costs, items.len, deepest) + 4; // actual GPU time differs from the quote
+        // actual GPU time differs from the quote
+        x.pending += price.holdMs(x.head.facts_.hold_costs, items.len, deepest) + 4;
     }
 
     fn chances(ptr: *anyopaque, s: *sm.Stream, out: []f64) anyerror!bool {
@@ -457,7 +458,8 @@ fn deferredRun(host_ms: f64, seed: ?u64, c: DeferredCase) !void {
     cfg.family_streams = c.shared;
     var engine = Engine.init(gpa, &cfg, wrapped.backend(), fix.clock());
     defer engine.deinit();
-    try engine.rule.observeOverhead(@intCast(c.live), c.live, 10 + host_ms, seed != null, 0); // synthetic baseline, no holds
+    // synthetic baseline, no holds
+    try engine.rule.observeOverhead(@intCast(c.live), c.live, 10 + host_ms, seed != null, 0);
     var streams: [2]sm.Stream = undefined;
     var made: usize = 0;
     defer for (streams[0..made]) |*s| s.deinit(gpa);

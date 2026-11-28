@@ -412,7 +412,8 @@ const product = [_]HoldCost{ .{ .streams = 1, .depth = 1, .ms = 1 }, .{ .streams
 
 test "a hold past the pass's rows is priced as the passes the drafter makes, in stream order" {
     const near = std.testing.expectApproxEqAbs;
-    const deep_first = [_]i64{ 9, 1, 1, 1, 1, 1, 1, 1 }; // three blocks of nine rows fit 32, the other five go in a pass of their own
+    // three blocks of nine rows fit 32, the other five go in a pass of their own
+    const deep_first = [_]i64{ 9, 1, 1, 1, 1, 1, 1, 1 };
     try near(@as(f64, 10), passMs(&flat, 0, 0, &deep_first), 1e-9); // an unbounded pass is one
     try near(@as(f64, 20), passMs(&flat, 32, 0, &deep_first), 1e-9);
     try near(@as(f64, 27 + 5), passMs(&product, 32, 0, &deep_first), 1e-9);
@@ -430,15 +431,18 @@ test "the row limit's boundary: blocks x deepest equal to the rows is one pass, 
     try std.testing.expectApproxEqAbs(@as(f64, 10), passMs(&flat, 32, 0, depths[0..8]), 1e-9); // 8 x 4 = 32
     try std.testing.expectApproxEqAbs(@as(f64, 20), passMs(&flat, 32, 0, &depths), 1e-9); // 9 x 4 = 36: eight, then one
     depths[8] = 3;
-    try std.testing.expectApproxEqAbs(@as(f64, 20), passMs(&flat, 32, 0, &depths), 1e-9); // the ninth block needs a row more than 32 either way
+    // the ninth block needs a row more than 32 either way
+    try std.testing.expectApproxEqAbs(@as(f64, 20), passMs(&flat, 32, 0, &depths), 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 10), passMs(&flat, 36, 0, &depths), 1e-9); // 9 x 4 fits a pass of 36
 }
 
 test "allocated counts price the same passes: charged streams only, past the free node" {
     const near = std.testing.expectApproxEqAbs;
     try near(@as(f64, 27), countsMs(&product, &.{}, 32, 0, &.{ 10, 2, 2 }, &.{}, 1, &.{}), 1e-9); // blocks 9, 1, 1
-    try near(@as(f64, 27), countsMs(&product, &.{}, 32, 0, &.{ 9, 1, 50, 1 }, &.{ true, true, false, true }, 0, &.{}), 1e-9); // a copy's 50 takes no block
-    try near(@as(f64, 0), countsMs(&product, &.{}, 32, 0, &.{ 1, 1, 1 }, &.{}, 1, &.{}), 1e-12); // nothing past the free first
+    // a copy's 50 takes no block
+    try near(@as(f64, 27), countsMs(&product, &.{}, 32, 0, &.{ 9, 1, 50, 1 }, &.{ true, true, false, true }, 0, &.{}), 1e-9);
+    // nothing past the free first
+    try near(@as(f64, 0), countsMs(&product, &.{}, 32, 0, &.{ 1, 1, 1 }, &.{}, 1, &.{}), 1e-12);
     try near(@as(f64, 20), countsMs(&flat, &.{}, 32, 0, &.{ 9, 1, 1, 1, 1, 1, 1, 1 }, &.{}, 0, &.{}), 1e-9);
     try near(@as(f64, 10), countsMs(&flat, &.{}, 0, 0, &.{ 9, 1, 1, 1, 1, 1, 1, 1 }, &.{}, 0, &.{}), 1e-9);
 }
@@ -461,7 +465,8 @@ test "a granted hold stays only while its stream's expected drafts pay for the v
     for (&whos, &states, granted, gains) |*w, *st, g, x| w.* = .{ .state = st, .draft_room = 100, .finished = false, .forced = false, .granted = g, .gain = x };
     var rule: Rule = .{ .gpa = gpa, .k = .{ .hold_costs = &cheap }, .prior = &.{0.8}, .most_drafts = 9, .family_costs = &empty, .shared_costs = &shared, .mtp_step_ms = 0.5, .plain_guard = true, .node_probabilities = true, .granted_depth = true, .batch_rows = 32 };
     defer rule.deinit();
-    try rule.observeOverhead(4, 4, shared.get(4).? + 8.0, false, 0); // 8 ms measured: a hold grid assumes no overhead of its own
+    // 8 ms measured: a hold grid assumes no overhead of its own
+    try rule.observeOverhead(4, 4, shared.get(4).? + 8.0, false, 0);
     // 8 ms overhead: plain 4 / 22; stream 0 then 3 raise the rate (5.8 / 25, 6.7 / 26.5), stream 1 would lower it
     var out = [_]i64{ 4, 4, 0, 3 };
     try rule.payHoldsBase(&whos, false, &out, @import("hold_price.zig").Base.pending(whos.len));

@@ -187,7 +187,8 @@ pub const Scratch = struct {
         out.ids = try mem.alloc(rows * 4);
         out.bad = try mem.alloc(4);
         inline for (.{ "h", "r", "y" }) |name| @field(out, name) = try mem.alloc(rows * c.hidden * 2);
-        out.x = try mem.alloc((rows + attn_rows) * c.hidden * 2); // normalized Q reuses x; prompt attention reads a padded tile
+        // normalized Q reuses x; prompt attention reads a padded tile
+        out.x = try mem.alloc((rows + attn_rows) * c.hidden * 2);
         out.queries = try mem.alloc(rows * c.hidden * 2);
         out.bcx = try mem.alloc(rows * 3 * c.hidden * 2);
         out.k = try mem.alloc(rows * c.kv_heads * c.head_dim * 2);

@@ -274,9 +274,7 @@ pub const Metal = struct {
         stream.cached = 0;
         if (stream.reuse.saved) |saved| { // a kept state of this prompt's prefix: the pass starts there
             const snap: *snapshot.Snap = @ptrCast(@alignCast(saved));
-            // a drafting stream resumes only a state kept with its drafter's context
-            const drafter_less = drafting and snap.draft == null;
-            if (snap.at < ids.len and !drafter_less) if (snapshot.restore(cache, snap)) |_| {
+            if (canResume(snap, ids.len, drafting)) if (snapshot.restore(cache, snap)) |_| {
                 at = snap.at;
             } else |_| {};
             stream.cached = @intCast(at);
@@ -285,6 +283,17 @@ pub const Metal = struct {
         try self.fills.put(self.gpa, stream, .{ .at = at });
         stream.fill_at.store(@intCast(at), .monotonic); // what the restore kept: 0 when none
         return self.fills.getPtr(stream).?;
+    }
+
+    /// Whether `snap` is usable for a prefill pass with `drafting` (a head-drafted stream requires `snap.draft`).
+    fn canResume(snap: *const snapshot.Snap, ids_len: usize, drafting: bool) bool {
+        const drafter_less = drafting and snap.draft == null;
+        return snap.at < ids_len and !drafter_less;
+    }
+
+    /// Whether this stepped prefill keeps drafter taps (`later`): copy-only streams (`head_context == false`) do not.
+    fn stepDrafts(self: *const Metal, stream: *const lanes.Stream) bool {
+        return stream.headDrafts() and self.scratch.taps != null;
     }
 
     /// A pass that failed: its fill and its cache go, as the whole pass's error left them.
@@ -300,7 +309,7 @@ pub const Metal = struct {
     fn prefillStepFn(ptr: *anyopaque, stream: *lanes.Stream, _: u32) !bool {
         const self = cast(ptr);
         // a drafting stream's wrapper absorbs each chunk after the call (featuresFn): its marks keep at the next call
-        const later = stream.drafts and self.scratch.taps != null;
+        const later = self.stepDrafts(stream);
         const f = self.fills.getPtr(stream) orelse try self.opening(stream, later);
         errdefer self.drop(stream);
         const r: Run = .{ .m = self, .cache = try self.cacheOf(stream), .sink = null, .later = later };
@@ -566,4 +575,23 @@ test "shared head costs: an attached LFM2 drafter retains costed copy grants" {
         });
         try lanes.shared_head_cost_check.check(m);
     };
+}
+
+test "lfm2_moe: copy-only stream resumes target-only snapshot under prepared drafter taps" {
+    const gpa = std.testing.allocator;
+    var backend_: Metal = .{ .gpa = gpa, .model = undefined, .options = .{ .capacity = 512 }, .scratch = undefined, .width = st.window_rows };
+    backend_.scratch.taps = .{ .count = 1, .buf = undefined, .gpu_base = 0, .table_at = 0 };
+    var copy_only = try lanes.Stream.init(gpa, .{ .id = "c", .prompt = &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, .max_new = 4, .drafts = true });
+    defer copy_only.deinit(gpa);
+    copy_only.head_context = false;
+    var headed = try lanes.Stream.init(gpa, .{ .id = "h", .prompt = &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, .max_new = 4, .drafts = true });
+    defer headed.deinit(gpa);
+    headed.head_context = true;
+    const target_only: snapshot.Snap = .{ .at = 4, .bytes = &.{}, .draft = null };
+    const with_draft: snapshot.Snap = .{ .at = 4, .bytes = &.{}, .draft = &.{} };
+    try std.testing.expect(!backend_.stepDrafts(&copy_only));
+    try std.testing.expect(Metal.canResume(&target_only, 8, backend_.stepDrafts(&copy_only)));
+    try std.testing.expect(backend_.stepDrafts(&headed));
+    try std.testing.expect(!Metal.canResume(&target_only, 8, backend_.stepDrafts(&headed)));
+    try std.testing.expect(Metal.canResume(&with_draft, 8, backend_.stepDrafts(&headed)));
 }

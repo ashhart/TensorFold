@@ -224,8 +224,8 @@ test "the final shared reservation charges a hold to the head stream alone, over
         var ask: Ask = .{};
         s.streams[0].proposer = .{ .ptr = &ask, .vtable = &.{ .propose = propose, .last_match = match, .priced = true } };
         try s.chain(1, &.{}, 0.9);
-        // stream 0 offers four copied tokens, which take rows but no hold; stream 1 is the head
-        const keep: i64 = if (hold_ms > 0) 0 else 7; // a dear hold does not pay at 8 ms of overhead; a free one keeps the chain
+        // stream 0 offers four copied tokens (no hold); stream 1 keeps the chain only when holds are free
+        const keep: i64 = if (hold_ms > 0) 0 else 7;
         try t.expectEqualSlices(i64, &.{ 0, keep }, try s.budgets());
     }
 }
