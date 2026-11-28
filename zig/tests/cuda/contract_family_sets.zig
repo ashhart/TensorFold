@@ -80,6 +80,7 @@ pub const Sets = struct {
     exl3_mul1_k8: *@import("contract_exl3_mul1_k8.zig").Set,
     exl3_mul1_rot: *@import("contract_exl3_mul1_rot.zig").Set,
     exl3_mul1_prompt: *@import("contract_exl3_mul1_prompt.zig").Set,
+    tfq3_grouped: *@import("contract_tfq3_grouped.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -253,7 +254,14 @@ pub const Sets = struct {
         );
         errdefer exl3_mul1_rot.deinit();
         errdefer exl3_mul1_k8.deinit();
-        const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
+        const exl3_mul1_prompt, const tfq3_grouped = try initPair(
+            @import("contract_exl3_mul1_prompt.zig").Set,
+            @import("contract_tfq3_grouped.zig").Set,
+            gpu,
+            s,
+            a,
+            list,
+        );
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -325,6 +333,7 @@ pub const Sets = struct {
             .exl3_mul1_rot = exl3_mul1_rot,
             .exl3_mul1_prompt = exl3_mul1_prompt,
             .flashnext_scale_idx = flashnext_scale_idx,
+            .tfq3_grouped = tfq3_grouped,
         };
     }
 
@@ -344,6 +353,7 @@ pub const Sets = struct {
         sets.sparse_rows.deinit();
         sets.hy4_mla_paged.deinit();
         sets.hy4_index_paged.deinit();
+        sets.tfq3_grouped.deinit();
         sets.hy4_route_rows.deinit();
         sets.sparse_attn.deinit();
         sets.sparse_pool.deinit();
