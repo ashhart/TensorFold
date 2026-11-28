@@ -65,8 +65,11 @@ pub const Pieces = struct {
         }
         for (&p.filled, &p.gathered, &p.glues, &p.shared) |*a, *b, *g, *s| {
             a.* = try cuda.Event.init(d, false);
+            errdefer a.deinit();
             b.* = try cuda.Event.init(d, false);
+            errdefer b.deinit();
             g.* = try cuda.Event.init(d, false);
+            errdefer g.deinit();
             s.* = try cuda.Event.init(d, false);
             initialized += 1;
         }
