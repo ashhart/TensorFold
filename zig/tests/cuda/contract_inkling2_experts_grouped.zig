@@ -301,8 +301,12 @@ pub const Group = struct {
         const members = try a.alloc(i32, self.maxu() * rows);
         defer a.free(members);
         @memcpy(std.mem.sliceAsBytes(members), try self.rig.bytes(self.base[2], self.maxu() * rows * 4));
+        // Core's members are compact: an expert's run starts after every earlier expert's, not at u * rows.
+        const starts = try a.alloc(usize, used);
+        defer a.free(starts);
         var at: usize = 0;
         for (0..used) |u| {
+            starts[u] = at;
             const old = members[u * rows ..][0..rows];
             const n = std.mem.indexOfScalar(i32, old, -1) orelse rows;
             for (old[0..n]) |code| {
@@ -324,7 +328,7 @@ pub const Group = struct {
             const nmem = items[3 * i + 2];
             const offset = sz[0] + 12 * i;
             std.mem.writeInt(i32, w[offset..][0..4], uids[u], .little);
-            std.mem.writeInt(i32, w[offset + 4 ..][0..4], @as(i32, @intCast(u * rows)) + first, .little);
+            std.mem.writeInt(i32, w[offset + 4 ..][0..4], @as(i32, @intCast(starts[u])) + first, .little);
             std.mem.writeInt(i32, w[offset + 8 ..][0..4], nmem, .little);
         }
         std.mem.writeInt(i32, w[sz[0] + sz[1] ..][0..4], n, .little);
