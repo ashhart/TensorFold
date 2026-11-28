@@ -39,6 +39,7 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     const mm_run = b.addRunArtifact(b.addTest(.{ .root_module = mm_root, .filters = &.{"MiniMax-M3 Metal steps:"} }));
     mm_run.has_side_effects = true;
     b.step("test-minimax-m3-metal-steps-host", "MiniMax-M3 Metal's stepped prompt pass on recording fakes, no GPU").dependOn(&mm_run.step);
+    @import("nemotron_warm_state.zig").tests(b, parent);
 }
 
 pub fn compileHost(b: *std.Build, engine: *std.Build.Module, lanes: *std.Build.Module) void {
