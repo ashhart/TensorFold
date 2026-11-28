@@ -20,7 +20,6 @@ const vocab = wt.vocab;
 const experts_n = wt.experts_n;
 const slots = wt.slots;
 const moe_w = wt.moe_w;
-const tile = wt.tile;
 const q_heads = wt.q_heads;
 const kv_heads = wt.kv_heads;
 const head_dim = wt.head_dim;
@@ -385,7 +384,7 @@ pub const Scratch = struct {
         const head_rows = z.head_rows;
         const pairs = cap * z.slots;
         const nblk = cdiv(pairs, plan_small);
-        const items = cdiv(pairs, tile) + experts_n + 1;
+        const items = cuda.tfq3_groups.planItems(pairs, experts_n);
         var n: usize = 0;
         n += cap * 4 + (cap + 1) * 16;
         n += cap * streams * 4 + cap * wide * 2 * 2 + cap * pss_n * 4 + cap * (low + 4) * 2 + hcPartBytes(cap, z.keep_rows);
@@ -415,7 +414,7 @@ pub const Scratch = struct {
         }
         const pairs = cap * z.slots;
         const nblk = cdiv(pairs, plan_small);
-        const items = cdiv(pairs, tile) + experts_n + 1;
+        const items = cuda.tfq3_groups.planItems(pairs, experts_n);
         s.ids = try s.add(gpa, d, cap * 4);
         // a position every 16 bytes: one a block of att_rows rows, or one a row of a decode round
         s.pos = try s.add(gpa, d, (cap + 1) * 16);

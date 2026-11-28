@@ -1,5 +1,5 @@
 // TensorFold TFQ3 (3/4/5-bit HeatAlloc TFPW) Routed MoE CUDA Kernels (GLM-5.3-Flash & Qwen3.8-Flash-Next).
-#include "tfq3_common.cuh"
+#include "tfq3_moe_grouped.cuh"
 
 __device__ __forceinline__ void tfq3_mv1_dispatch(
     uint32_t bits, const uint32_t* __restrict__ w_base, const __half* __restrict__ sc_base,
@@ -190,6 +190,47 @@ __global__ void tf_tfq3_moe_down(
         tfq3_store(ey, base + lane + 96u, v.w * tfq3_sgn(0x9E3779B9u, r0 + lane + 96u), out_f32);
     }
 }
+
+// The grouped forms: grid (outputs / 128, the plan's item capacity), block 256; blocks past the item count return.
+#define TF_TFQ3_BITS(CALL) \
+    if (em.b_bits == 4u) { CALL(4u); } else if (em.b_bits == 3u) { CALL(3u); } else { CALL(5u); }
+#define TF_TFQ3_ITEM \
+    if (blockIdx.y >= static_cast<uint32_t>(__ldg(counts))) return; \
+    const int* it = items + 3u * blockIdx.y; \
+    Tfq3Item item = {static_cast<uint32_t>(__ldg(&it[0])), static_cast<uint32_t>(__ldg(&it[1])), \
+                     static_cast<uint32_t>(__ldg(&it[2]))}; \
+    Tfq3ExpertMeta em = metas[item.expert]; \
+    extern __shared__ __align__(16) unsigned char smem[];
+
+#define TF_TFQ3_GROUPED(GU, DOWN, R) \
+__global__ void __launch_bounds__(256, 2) GU( \
+    const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas, \
+    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot, const int* __restrict__ items, \
+    const int* __restrict__ counts, const int* __restrict__ members, __half* __restrict__ act_rot, uint32_t dims, \
+    uint32_t inter, uint32_t top_k, uint32_t pick_stride, float lim, uint32_t act_mode) { \
+    TF_TFQ3_ITEM \
+    TF_TFQ3_BITS(TF_TFQ3_GU_##R) \
+} \
+__global__ void __launch_bounds__(256, 2) DOWN( \
+    const uint32_t* __restrict__ W, const __half* __restrict__ scales, const Tfq3ExpertMeta* __restrict__ metas, \
+    const Tfq3Tables* __restrict__ T, const __half* __restrict__ act_rot, const int* __restrict__ items, \
+    const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ ey, uint32_t dims, \
+    uint32_t inter, uint32_t top_k, uint32_t pick_stride, uint32_t out_slot_stride, uint32_t out_f32) { \
+    TF_TFQ3_ITEM \
+    TF_TFQ3_BITS(TF_TFQ3_DOWN_##R) \
+}
+#define TF_TFQ3_GU(B, R) tfq3_group_gu<B, R>(W, scales, em, T, X_rot, item, members, act_rot, dims, inter, top_k, \
+                                             pick_stride, lim, act_mode, smem)
+#define TF_TFQ3_DOWN(B, R) tfq3_group_down<B, R>(W, scales, em, T, act_rot, item, members, ey, dims, inter, top_k, \
+                                                 pick_stride, out_slot_stride, out_f32, smem)
+#define TF_TFQ3_GU_8(B) TF_TFQ3_GU(B, 8u)
+#define TF_TFQ3_GU_16(B) TF_TFQ3_GU(B, 16u)
+#define TF_TFQ3_DOWN_8(B) TF_TFQ3_DOWN(B, 8u)
+#define TF_TFQ3_DOWN_16(B) TF_TFQ3_DOWN(B, 16u)
+
+// whole names as arguments: the symbol test reads them from this source
+TF_TFQ3_GROUPED(tf_tfq3_moe_gu_swiglu_grouped8, tf_tfq3_moe_down_grouped8, 8)
+TF_TFQ3_GROUPED(tf_tfq3_moe_gu_swiglu_grouped16, tf_tfq3_moe_down_grouped16, 16)
 
 // The contract checks the production helper's BF16 SiLU point in both activation branches.
 __global__ void tf_tfq3_glu_contract(float* out) {
