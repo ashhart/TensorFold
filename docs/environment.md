@@ -323,6 +323,18 @@ This is a capacity tradeoff, not a speed claim: attention reads mapped host KV o
 Set `--prompt-cache-gib` explicitly to bound the separate host prompt cache.
 Host-on inference equality and performance on a discrete GPU remain device checks, not host-test results.
 
+The CUDA prefill trace selects the first Qwen CUDA request after setup until stream release, including its target prompt and trailing
+DFlash2/MTP final-row prompt absorb after first-token sampling. Only prompt callbacks are traced. Use one request per process for cold comparisons. It records nested intervals,
+not additive phase totals. Prompt chunks run eager on this path; capture/replay counters report actual driver calls.
+The records use `sequence` and `parent` because completion can arrive out of order. A pending event is polled at
+existing waits and callbacks. Teardown emits unresolved times as null and marks the record incomplete; it adds no wait.
+A captured tap gather has no separate event time; its executed graph is timed by the enclosing absorb interval.
+`layers_run` includes a partially executed final layer; `unread_last_layer` and its skipped output rows name that cut.
+Restored-token/KV/recurrent flags report a successful restore path, not a byte hash of the resulting state.
+Linux RSS and VmHWM are physical process observations, including trace overhead; VmHWM is a lifetime high-water mark.
+CUDA and pinned peaks are owned-buffer counters since their existing last reset, not a sum with RSS or driver-private memory.
+The trace does not reset these counters. Null physical fields and incomplete/event-unavailable rows cannot qualify a run.
+
 ### DeepSeek V4.1 runtime settings
 
 These settings are checked when the DeepSeek family opens, before assets or GPU resources.
