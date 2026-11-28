@@ -39,6 +39,7 @@ const Text = struct {
 const Engine = struct {
     asks: u32 = 0,
     op: ?api.ImprintOp = null,
+    salt: ?u64 = null,
     key: [64]u32 = undefined,
     key_len: usize = 0,
     dropped: u32 = 0,
@@ -70,6 +71,7 @@ const Engine = struct {
         const e = cast(ctx);
         e.asks += 1;
         e.op = ask.op;
+        e.salt = ask.salt;
         e.key_len = @min(ask.prompt.len, e.key.len);
         @memcpy(e.key[0..e.key_len], ask.prompt[0..e.key_len]);
         ask.dropped = e.dropped;
@@ -267,6 +269,7 @@ test "imprint forget: per-key cache salt names the keyed conversation" {
     for ("conversation x", 0..) |ch, i| words[i] = ch;
     const expected = try salts.salted(a, &words, salts.ofRequest(srv, 0, digest));
     try t.expectEqualSlices(u32, expected, e.key[0..e.key_len]);
+    try t.expectEqual(@as(?u64, salts.ofRequest(srv, 0, digest)), e.salt);
 }
 
 test "imprint forget: 501 where no store keeps states, and a model --idle-unload parked answers 503 unloaded" {

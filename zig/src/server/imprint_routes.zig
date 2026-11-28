@@ -100,6 +100,7 @@ fn make(srv: *Server, op: api.ImprintOp, r: api.Request) !*Ask {
     const ask = try srv.gpa.create(Ask);
     ask.* = .{ .op = op };
     errdefer free(srv, ask);
+    ask.salt = r.cacheSalt();
     ask.prompt = try srv.gpa.dupe(u32, askKey(r));
     ask.starts = try srv.gpa.dupe(u32, r.chunks);
     ask.spans = try srv.gpa.dupe([2]u32, r.decode_spans);

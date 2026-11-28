@@ -4,9 +4,6 @@ const pc = @import("prompt_cache.zig");
 const rows = pc.rows;
 const ask = @import("rows_ask.zig");
 
-/// How long saves the I/O thread is writing may take to land; past it the store's fence cancels them.
-const settle_ns: i128 = 10 * std.time.ns_per_s;
-
 /// The named conversation: its cache words as the host's lookups key them (a framed image request's first word apart).
 const Named = struct {
     key: []const u32,
@@ -42,8 +39,8 @@ pub fn drop(a: *ask.Ask, s: *pc.Store, keys: ask.Keys) void {
         s.image_frame = 0;
     }
     const r = s.disk;
-    if (r) |d| if (!settle(d)) rows.write.fence(d); // a save of it still in flight never publishes
-    for (s.entries.items) |e| if (!e.expired and n.related(e.tokens) and @import("cache_images.zig").matches(s, e)) {
+    if (r) |d| settle(d); // every save lands and is indexed before any state is selected
+    for (s.entries.items) |e| if (!e.expired and e.salt == a.salt and n.related(e.tokens) and @import("cache_images.zig").matches(s, e)) {
         if (stays(s, n, e.tokens, e.shared)) {
             a.shared += 1;
             continue;
@@ -90,16 +87,13 @@ fn prefixOf(p: []const u32, t: []const u32) bool {
     return p.len <= t.len and std.mem.eql(u32, t[0..p.len], p);
 }
 
-/// The writes the I/O thread holds land and are indexed (false: some still go after `settle_ns`).
-fn settle(d: *rows.Rows) bool {
-    const until = rows.write.nowNs() + settle_ns;
+/// All outstanding writes publish before targeted selection; no unrelated job is fenced.
+fn settle(d: *rows.Rows) void {
     while (d.worker) |w| {
         rows.write.reap(d);
-        if (w.pending() == 0) return true;
-        if (rows.write.nowNs() >= until) return false;
+        if (w.pending() == 0) return;
         rows.write.io.nap();
     }
-    return true;
 }
 
 /// Where the conversation's next request would now resume, keyed as the host's lookups key it.
@@ -115,5 +109,8 @@ fn resumes(a: *ask.Ask, s: *pc.Store, keys: ask.Keys, frame: u32) void {
         s.image_query = null;
         s.image_frame = 0;
     }
+    const previous_salt = s.salt;
+    s.salt = a.salt;
+    defer s.salt = previous_salt;
     a.out = rows.read.resumable(s, own orelse a.prompt, starts, spans);
 }
