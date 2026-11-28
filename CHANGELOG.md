@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Small EXL3 on Metal: the non-looped 48-layer forward, its Metal ops with kernel-contract gates and launch-limit records, and disk-pack loader and oracle tests; Inkling 2 Mini is unchanged (#5105). Thanks to @trozzelle.
+
 - Sampling: host draws through `gpu_rule.sample` and `gpu_full.plan`, which serve streams that share a round, keep their `top_k` and `top_p` candidates with a bounded heap or a selection instead of sorting every logit in the row, and every draw keeps its token (#3455, fixes #3396).
 
 - Server: `logit_bias` is applied on Qwen3.8-27B and Qwen3.5-MoE on CUDA, Qwen3.5-2B on Metal and Nemotron Parse on HIP: before each draw, greedy or sampled, a listed token's logit gains its value (-100 to 100, at most 300 entries) and exactly -100 bans the token, and drafted replies equal undrafted ones; other engines now refuse a non-empty `logit_bias` with 400 instead of ignoring it, and each `/v1/models` entry's capabilities report `logit_bias` (#3146, closes #3110).
