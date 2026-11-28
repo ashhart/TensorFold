@@ -28,7 +28,6 @@ pub const deviceName = metal_shared.deviceName;
 const prefillStep = metal_shared.prefillStep;
 const modelContext = metal_shared.modelContext;
 const gibBytes = metal_shared.gibBytes;
-pub const metal4 = true;
 pub const backends: []const []const u8 = &.{"metal"};
 pub const metal4 = true;
 /// `tensorfold device`: the share of RAM the load limit grants (cache_fit's ceiling).
