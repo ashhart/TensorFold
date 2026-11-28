@@ -1,5 +1,6 @@
 //! An EXL3 pack's admission on the host: each group's shape, width and codebook as placed, and the refusals.
 const std = @import("std");
+const mtl = @import("metal");
 const host = @import("dsv41");
 const weights = @import("weights.zig");
 const x3w = @import("weights_exl3.zig");
@@ -194,5 +195,65 @@ test "EXL3 admission refusals: wrong format either way, shape, width, marker, tr
         // a shard cut short: its header promises bytes the file does not hold, refused when the pack opens
         const ts = try one(a, g);
         try testing.expectError(error.BadSafetensors, Folder.open(a, ts.items, 100, null));
+    }
+}
+
+fn openF32Words(a: std.mem.Allocator, tmp: *testing.TmpDir, words: []const u32) !host.pack.Pack {
+    const data_len = words.len * 4;
+    const head = try std.fmt.allocPrint(a, "{{\"t\":{{\"dtype\":\"F32\",\"shape\":[{d}],\"data_offsets\":[0,{d}]}}}}", .{ words.len, data_len });
+    const img = try a.alloc(u8, 8 + head.len + data_len);
+    std.mem.writeInt(u64, img[0..8], head.len, .little);
+    @memcpy(img[8..][0..head.len], head);
+    for (words, 0..) |w, i| std.mem.writeInt(u32, img[8 + head.len + 4 * i ..][0..4], w, .little);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "model.safetensors", .data = img });
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    return host.pack.Pack.open(a, testing.io, dir);
+}
+
+test "bf16_exact loader preserves F32 NaN payload high bits and refuses inexact low bits" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const words = [_]u32{ 0x7fc10000, 0x7fc00000, 0xffc10000, 0x80000000, 0x3f800000 };
+    const want = [_]u16{ 0x7fc1, 0x7fc0, 0xffc1, 0x8000, 0x3f80 };
+    var tmp_exact = testing.tmpDir(.{});
+    defer tmp_exact.cleanup();
+    var p_exact = try openF32Words(a, &tmp_exact, &words);
+    defer p_exact.deinit();
+    var l_exact: weights.Loader = .{ .a = a, .pack = &p_exact };
+    const place_exact = try l_exact.add(try p_exact.need("t"), .bf16_exact, 8);
+    const out = try a.alloc(u8, l_exact.size);
+    try l_exact.fill(testing.io, out);
+    for (want, 0..) |expected, i| {
+        const got = std.mem.readInt(u16, out[place_exact.off + 2 * i ..][0..2], .little);
+        try testing.expectEqual(expected, got);
+    }
+
+    var tmp_bad = testing.tmpDir(.{});
+    defer tmp_bad.cleanup();
+    var p_bad = try openF32Words(a, &tmp_bad, &.{0x7fc10001});
+    defer p_bad.deinit();
+    var l_bad: weights.Loader = .{ .a = a, .pack = &p_bad };
+    _ = try l_bad.add(try p_bad.need("t"), .bf16_exact, 8);
+    const out_bad = try a.alloc(u8, l_bad.size);
+    try testing.expectError(error.InexactNative, l_bad.fill(testing.io, out_bad));
+}
+
+test "backing buffer limit reserves arena slot: seven shards fit, eighth is refused" {
+    var l: weights.Loader = .{ .a = testing.allocator, .pack = undefined };
+    const arena_buf: mtl.Buffer = .{ .id = @ptrFromInt(0x1000) };
+    var shards: [weights.max_backing]mtl.Buffer = undefined;
+    for (&shards, 0..) |*s, i| s.* = .{ .id = @ptrFromInt(0x1010 + i * 0x10) };
+    for (shards[0..weights.max_shard_backing]) |s| try l.note(s);
+    try l.note(shards[2]);
+    try testing.expectEqual(@as(u8, weights.max_shard_backing), l.nback);
+    try testing.expectError(error.TooManyBackingBuffers, l.note(shards[weights.max_shard_backing]));
+    var w: weights.Layer = undefined;
+    w.setBacking(arena_buf, &l);
+    const backing = w.backing();
+    try testing.expectEqual(@as(usize, weights.max_backing), backing.len);
+    try testing.expectEqual(arena_buf.id, backing[0].id);
+    for (shards[0..weights.max_shard_backing], 0..) |s, i| {
+        try testing.expectEqual(s.id, backing[i + 1].id);
     }
 }

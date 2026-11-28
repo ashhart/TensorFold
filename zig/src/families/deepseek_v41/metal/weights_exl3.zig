@@ -204,9 +204,7 @@ pub fn load(w: *weights.Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, dev
     w.x3 = try finish(p, arena, table);
     w.arena = arena;
     w.table = table;
-    w.back[0] = arena;
-    @memcpy(w.back[1 .. 1 + l.nback], l.back[0..l.nback]);
-    w.nback = l.nback + 1;
+    w.setBacking(arena, l);
     const none: weights.Fp8 = .{ .w = .{ .buf = arena }, .s = .{ .buf = arena }, .k = 0, .n = 0 };
     inline for (.{ "wq_a", "wkv", "wq_b", "wo_a", "wo_b" }) |f| @field(w, f) = none;
     w.shared = @splat(none);
