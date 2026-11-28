@@ -711,6 +711,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_LINK_WAIT` | release, tool, test | other |
 | `TF_GLM_LOAD_PACK` | release, tool, test | other |
 | `TF_GLM_LOAD_PREFETCH` | release, tool, test | other |
+| `TF_GLM_METAL_EARLY_DRAFT` | release, tool, test | other |
 | `TF_GLM_MM` | release, tool, test | other |
 | `TF_GLM_MOE_DIRECT` | release, tool, test | other |
 | `TF_GLM_OVERLAP_PIECES` | release, tool, test | other |
