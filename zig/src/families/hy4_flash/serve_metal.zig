@@ -6,6 +6,8 @@ const target = @import("metal_model.zig");
 const dfly = @import("metal_draft.zig");
 const index = @import("metal_index.zig");
 const engram = @import("engram.zig");
+pub const snapshot = @import("serve_snapshot.zig");
+pub const snapshot_layout = @import("serve_snapshot_layout.zig");
 const be = lanes.backend;
 
 pub const key_width = 576; // BF16 words in a latent KV slot: 512 latent + 64 rope
@@ -16,6 +18,11 @@ pub const draft_stride: u32 = 2560; // a draft row's keys at most: a recalled li
 
 pub const Options = struct {
     capacity: u32, // slots a stream's caches hold (a multiple of 512)
+};
+
+pub const ReleaseHook = struct {
+    ctx: *anyopaque,
+    kept: *const fn (ctx: *anyopaque, s: *lanes.Stream, stands: u32) void,
 };
 
 /// One stream's caches.
@@ -80,6 +87,7 @@ pub const Metal = struct {
     kept: ?*Cache = null, // the last released stream's caches, for a prompt that shares their prefix
     costs: [max_window]lanes.allocate.Cost = undefined,
     draft_ms: f64 = 0,
+    release_hook: ?ReleaseHook = null, // the conversation store gets the committed reply end before the live cache is parked
     /// The residency set's hook: caches made after the set is built join it.
     follow: ?mtl.ResidencySet.Follow = null,
 
@@ -98,6 +106,7 @@ pub const Metal = struct {
         out.capacity = options.capacity;
         out.caches = .empty;
         out.kept = null;
+        out.release_hook = null;
         out.draft_ms = 0;
         out.follow = null;
         out.model = try target.Model.open(gpa, io, device, dir);
@@ -391,7 +400,7 @@ pub const Metal = struct {
         return @ptrCast(@alignCast(ptr));
     }
 
-    fn cacheOf(self: *Metal, s: *lanes.Stream) !*Cache {
+    pub fn cacheOf(self: *Metal, s: *lanes.Stream) !*Cache {
         return self.caches.get(s) orelse error.UnknownHy4Stream;
     }
 
@@ -435,36 +444,69 @@ pub const Metal = struct {
         const ids = s.prompt();
         if (ids.len == 0 or self.caches.contains(s)) return error.InvalidHy4Prompt;
         if (ids.len + s.max_new + max_window > self.capacity) return error.Hy4ContextFull;
-        // the kept caches, when this prompt starts with their tokens (keep at least one prompt token to run)
+        // Reuse the parked allocation, never its state beside a store restore whose ownership differs.
         var c: *Cache = undefined;
-        var reused: u32 = 0;
         if (self.kept) |k| {
-            var same: usize = 0;
-            const most = @min(k.hist.items.len, ids.len - 1);
-            while (same < most and k.hist.items[same] == ids[same]) same += 1;
-            // the caches are reused either way (fresh pages cost seconds to first touch): only the shared prefix stays
-            if (same < 64) same = 0;
             c = k;
             self.kept = null;
-            c.len = @intCast(same);
-            c.hist.items.len = same;
-            c.nheld = 0;
-            reused = @intCast(same);
         } else c = try self.newCache();
         errdefer {
             c.deinit(self.gpa);
             self.gpa.destroy(c);
+        }
+        var reused: u32 = 0;
+        c.nheld = 0;
+        c.held = @splat(0);
+        if (s.reuse.saved) |saved| {
+            const st: *snapshot.State = @ptrCast(@alignCast(saved));
+            var failed: ?anyerror = null;
+            c.len = 0;
+            c.hist.items.len = 0;
+            if (st.at >= ids.len) {
+                failed = error.SnapshotOutOfStep; // a restored pass runs at least one row, rebuilding DFly2's scratch exactly
+            } else {
+                snapshot.restore(self, c, st) catch |err| {
+                    failed = err;
+                };
+                if (failed == null and !std.mem.eql(u32, c.hist.items, ids[0..st.at])) failed = error.KeptWordsDiffer;
+            }
+            if (failed) |err| {
+                s.reuse_failed = true;
+                s.reuse_error = err;
+                c.len = 0;
+                c.hist.items.len = 0;
+            } else reused = st.at;
+            c.nheld = 0; // held drafts cannot cross the remaining prompt rows; the next draft pass rebuilds them
+            c.held = @splat(0);
+        } else {
+            // The established single in-memory keep: its longest exact prefix, leaving one prompt row to run.
+            var same: usize = 0;
+            const most = @min(c.hist.items.len, ids.len - 1);
+            while (same < most and c.hist.items[same] == ids[same]) same += 1;
+            if (same < 64) same = 0;
+            c.len = @intCast(same);
+            c.hist.items.len = same;
+            reused = @intCast(same);
         }
         try self.caches.put(self.gpa, s, c);
         errdefer _ = self.caches.remove(s);
         s.cached = reused;
         var at: usize = reused;
         while (at < ids.len) {
-            if (s.isCancelled()) return error.Cancelled;
-            const end = @min(ids.len, at + prompt_rows);
+            if (s.isCancelled()) {
+                s.keepInterruptedPrefill(@intCast(at));
+                return error.Cancelled;
+            }
+            var end = @min(ids.len, at + prompt_rows);
+            for (s.reuse.marks) |mark| if (mark > at and mark < end) {
+                end = mark;
+                break;
+            };
             try self.pass(c, ids[at..end], false);
             lanes.prefill_widths.completed(self.gpa, s, end - at);
             at = end;
+            s.fill_at.store(@intCast(at), .monotonic);
+            if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(at)) != null) if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(at));
         }
     }
 
@@ -580,6 +622,7 @@ pub const Metal = struct {
     fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
         const self = cast(ptr);
         const entry = self.caches.fetchRemove(s) orelse return;
+        if (self.release_hook) |hook| hook.kept(hook.ctx, s, entry.value.len);
         if (self.kept) |k| {
             k.deinit(self.gpa);
             self.gpa.destroy(k);
