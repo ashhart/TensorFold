@@ -16,9 +16,9 @@ MANY = re.compile(r'^&\.\{\s*("(?:[^"\\]|\\.)*"\s*,\s*)*"(?:[^"\\]|\\.)*"\s*,?\s
 CONST = re.compile(rf"^(?:\s*pub\s+|)const\s+(\w+)\s*(?::\s*[^=]+)?=\s*{LITERAL}\s*;", re.M)
 # A declaration whose type is an environment map, and the aliases that unwrap or copy one.
 MAP_DECL = re.compile(r"\b(\w+)\s*:\s*[?*\s]*(?:const\s+)?(?:std\.process\.)?Environ\.Map\b")
-MAP_ALIAS = (re.compile(r"\b(?:const|var)\s+(?P<new>\w+)\s*(?::[^=;]+)?=\s*&?(?:[\w.]+\.)?(?P<old>\w+)\s+orelse\b"),
-             re.compile(r"\b(?:const|var)\s+(?P<new>\w+)\s*(?::[^=;]+)?=\s*&?(?:[\w.]+\.)?(?P<old>\w+)\s*;"),
-             re.compile(r"\bif\s*\(\s*(?:[\w.]+\.)?(?P<old>\w+)\s*\)\s*\|\s*\*?(?P<new>\w+)\s*\|"))
+MAP_ALIAS = (re.compile(r"\b(?:const|var)\s+(?P<new>\w+)\s*(?::[^=;]+)?=\s*&?(?P<owner>[\w.]+\.)?(?P<old>\w+)\s+orelse\b"),
+             re.compile(r"\b(?:const|var)\s+(?P<new>\w+)\s*(?::[^=;]+)?=\s*&?(?P<owner>[\w.]+\.)?(?P<old>\w+)\s*;"),
+             re.compile(r"\bif\s*\(\s*(?P<owner>[\w.]+\.)?(?P<old>\w+)\s*\)\s*\|\s*\*?(?P<new>\w+)\s*\|"))
 MAP_TYPE = re.compile(r"^\s*(?:pub\s+)?const\s+(\w+)\s*=\s*(?:std\.process\.)?Environ\.Map\s*;", re.M)
 # A parameter or alias typed as a function from a name to its optional value: calls through it are lookups.
 GETTER_TYPE = r"\*const\s+fn\s*\(\s*\[(?:\*)?(?::0)?\]const\s+u8\s*\)\s*(?:callconv\(\.c\)\s*)?\?\["
@@ -96,8 +96,8 @@ def arguments(code: str, text: str, open_at: int) -> tuple[list[str], int]:
     return [], len(code)
 
 
-def map_names(code: str) -> set[str]:
-    """The identifiers in one file that hold an environment map or Process: declared with its type, or unwrapped."""
+def map_names(code: str, fields: set[str]) -> set[str]:
+    """The identifiers holding an environment map or Process, including typed fields and their unwrapped aliases."""
     held = {"environ_map"}
     if "Environ.Map" in code:
         held |= set(MAP_DECL.findall(code))
@@ -108,7 +108,8 @@ def map_names(code: str) -> set[str]:
     if not any(name in code for name in held):
         return held
     while True:
-        more = {m["new"] for pattern in MAP_ALIAS for m in pattern.finditer(code) if m["old"] in held} - held
+        more = {m["new"] for pattern in MAP_ALIAS for m in pattern.finditer(code)
+                if m["old"] in held or (m["owner"] and m["old"] in fields)} - held
         if not more:
             return held
         held |= more
@@ -202,7 +203,7 @@ def base(src: Source, fields: set[str], consts: dict) -> list[Read]:
             if f"{getter}(" in code:
                 found += calls(src, re.compile(rf"(?<![\w.]){getter}\("), 0, consts)
     if ".get(" in code or ".getPtr(" in code:
-        held = map_names(code)
+        held = map_names(code, fields)
         on_map = lambda m: (m.group(2) in held and not m.group(1)) or (m.group(1) and m.group(2) in fields)
         found += calls(src, MAP_GET, 0, consts, keep=on_map)
     return found
