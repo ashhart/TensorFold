@@ -12,6 +12,7 @@ const pc = api.prompt_cache;
 const cache_fit = @import("cache_fit.zig");
 const cache_setup = @import("flashnext_cache_setup.zig");
 const disk = @import("flashnext_disk.zig");
+const ms = @import("flashnext_host_time.zig").ms;
 const Snaps = @import("flashnext_snaps.zig").Snaps;
 const Resident = @import("resident.zig").Resident;
 const images = @import("flashnext_images.zig");
@@ -425,10 +426,6 @@ pub const Host = struct {
         fin.stats = .{ .rounds = res.rounds, .drafted = res.drafted, .accepted = res.accepted, .min_rows = res.min_rows, .prefill_seconds = if (job.prefilled) |done| @as(f64, @floatFromInt(@as(i64, @intCast(@max(0, done - job.began))))) / 1e9 else null, .queued_seconds = @as(f64, @floatFromInt(@max(0, job.began - job.queued))) / 1e9 };
     }
 };
-
-fn ms(ns: i96) f64 {
-    return @as(f64, @floatFromInt(ns)) / 1e6;
-}
 
 /// --learn's settings: the root, cap, free-disk floor and daily writes, and whether conversations go to disk too.
 pub const Learn = struct { root: []const u8, cap: u64, floor: u64 = 4 << 30, daily: u64 = 32 << 30, conversations: bool = false, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null };
