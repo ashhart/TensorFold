@@ -32,8 +32,8 @@ fn padded(rows: usize) usize {
 /// The groups of a row that write their own partial, four threads to a group.
 const xs_groups = steer.threads / 4;
 
-/// A control's planted fault: a NaN dropped, a wrong normalisation, or the add contracted into one fused multiply-add.
-const Variant = enum { production, nan, norm, contracted };
+/// A control's planted fault: a NaN dropped, a wrong normalisation, a contracted add, or an unguarded zero step.
+const Variant = enum { production, nan, norm, contracted, unguarded };
 
 /// Strengths whose products round, so the add's order shows: a power of two leaves every product exact.
 const ordered_strengths = [_]f32{ 0.1, 0.3 };
@@ -67,6 +67,7 @@ fn source(a: std.mem.Allocator, variant: Variant) ![]u8 {
         // The norm's own division, wrong: the row the model reads changes and the steered row does not.
         .norm => edit(a, text, "total / float(K)", "total"),
         .contracted => edit(a, text, "const float v = step == 0.0f ? hv[i] : (hv[i] + step);", "const float v = step == 0.0f ? hv[i] : fma(ALPHA, d, hv[i]);"),
+        .unguarded => edit(a, text, "const float v = step == 0.0f ? hv[i] : (hv[i] + step);", "const float v = hv[i] + step;"),
     };
 }
 
@@ -260,12 +261,13 @@ pub const Suite = struct {
     queue: mtl.Queue,
     kernels: *std.ArrayList(g.Kernel),
     probes: std.ArrayList(*Probe) = .empty,
-    libs: [4]?mtl.Library = @splat(null),
+    libs: [5]?mtl.Library = @splat(null),
     norm_lib: ?mtl.Library = null,
     norm_pipe: ?mtl.Pipeline = null,
     fault_lib: ?mtl.Library = null,
     fault_pipe: ?mtl.Pipeline = null,
     contracted_pipe: ?mtl.Pipeline = null,
+    unguarded_pipe: ?mtl.Pipeline = null,
 
     /// The family's plain norm kernel, the one the fused kernel's normalisation must agree with.
     fn normPipeline(s: *Suite) !mtl.Pipeline {
@@ -330,6 +332,46 @@ pub const Suite = struct {
             " the contracted add differs in every one\n", .{checked});
     }
 
+    /// Zero-direction and underflow zero-step rows keep `-0.0` bits; an unguarded add turns every element to `+0.0`.
+    fn zeroStepRows(s: *Suite, seed: u64) !void {
+        const unguarded = try s.library(.unguarded);
+        if (s.unguarded_pipe == null) s.unguarded_pipe = try mtl.Pipeline.init(s.device, unguarded, symbol, false);
+        const cases = [_]struct { alpha: f32, dir: f32 }{
+            .{ .alpha = 1.0, .dir = 0.0 },
+            .{ .alpha = 1e-25, .dir = 1e-25 },
+        };
+        var checked: usize = 0;
+        for (s.probes.items) |p| {
+            if (!std.mem.eql(u8, p.spec.name, "qwen27 steer")) continue;
+            defer p.rig.reset();
+            for (cases) |zc| for (p.spec.served, 0..) |shape, i| {
+                if (!try p.load(shape, zc.alpha, .random, seed +% i)) return error.RefusedServedShape;
+                const n = p.rows * width;
+                const hb = p.rig.bytes(p.h, n * 2);
+                const rb = p.rig.bytes(p.residual, n * 2);
+                for (0..n) |j| {
+                    std.mem.writeInt(u16, hb[j * 2 ..][0..2], 0x8000, .little);
+                    std.mem.writeInt(u16, rb[j * 2 ..][0..2], 0x8000, .little);
+                }
+                const db = p.rig.bytes(p.dir, width * 4);
+                for (0..width) |j| std.mem.writeInt(u32, db[j * 4 ..][0..4], @bitCast(zc.dir), .little);
+                try p.run();
+                const kept = p.rig.bytes(p.ho, n * 2);
+                for (0..n) |j| if (std.mem.readInt(u16, kept[j * 2 ..][0..2], .little) != 0x8000) {
+                    return error.ZeroStepLostNegativeZero;
+                };
+                try p.runWith(s.unguarded_pipe.?);
+                const dropped = p.rig.bytes(p.ho, n * 2);
+                for (0..n) |j| if (std.mem.readInt(u16, dropped[j * 2 ..][0..2], .little) != 0x0000) {
+                    return error.UnguardedZeroStepNotCaught;
+                };
+                checked += n;
+            };
+        }
+        std.debug.print("PASS zero-step: {d} elements across zero-direction and underflow preserve -0.0 bit for bit;" ++
+            " the unguarded add drops the sign bit in every one\n", .{checked});
+    }
+
     fn library(s: *Suite, variant: Variant) !mtl.Library {
         const at: usize = @backingInt(variant);
         if (s.libs[at]) |l| return l;
@@ -349,6 +391,7 @@ pub const Suite = struct {
         if (gates and s.probes.items.len > 0) {
             try s.normalisedRows(seed);
             try s.orderedRows(seed);
+            try s.zeroStepRows(seed);
         }
     }
 
@@ -377,5 +420,6 @@ pub const Suite = struct {
         if (s.fault_lib) |lib| lib.deinit();
         if (s.fault_pipe) |pipe| pipe.deinit();
         if (s.contracted_pipe) |pipe| pipe.deinit();
+        if (s.unguarded_pipe) |pipe| pipe.deinit();
     }
 };
