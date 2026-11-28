@@ -411,7 +411,7 @@ pub const Store = struct {
             return err;
         };
         if (e) |entry| entry.borrowers += 1;
-        return .{ .entry = e, .marks = fitted, .miss = miss, .why = reason };
+        return .{ .entry = e, .marks = affordable, .miss = miss, .why = reason };
     }
 
     const reserve = @import("prompt_cache_reserve.zig").reserve;
@@ -595,6 +595,7 @@ pub const Store = struct {
 pub const note = @import("prompt_cache_note.zig").note; // a line on the engine's log (tests stay quiet)
 pub const Seen = @import("prompt_cache_status.zig").Seen;
 pub const status = @import("prompt_cache_status.zig"); // read-only copies for /stats and the dashboard
+pub const budget_fallback = @import("prompt_cache_budget.zig");
 
 test {
     _ = @import("prompt_cache_tests.zig");
