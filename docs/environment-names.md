@@ -679,9 +679,12 @@ reports the setting's own value, does not count as logging.
 | `TF_Q27_POCKET_OFF` | release, tool, test | other |
 | `TF_Q27_PROFILE` | release, tool, test | logs |
 | `TF_Q27_TAIL` | release, tool, test | other |
+| `TF_Q35_ACTIVE_TABLES` | release, tool, test | other |
+| `TF_Q35_CAPTURE` | release, tool, test | other |
 | `TF_Q35_DFLASH_ABSORB_BATCH` | release, tool, test | other |
 | `TF_Q35_DFLASH_TRACE` | release, tool, test | writes-content |
 | `TF_Q35_GROUP_PROJ` | release, tool, test | other |
+| `TF_Q35_SKIP_XS` | release, tool, test | other |
 | `TF_QMMF_HALF_BELOW` | release, tool, test | other |
 | `TF_QMMF_HALF_BN` | release, tool, test | other |
 | `TF_QWEN27_COPIES` | release, tool, test | other |
