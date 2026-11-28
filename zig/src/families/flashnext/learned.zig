@@ -1,7 +1,7 @@
 //! Flash Next's learned prompt states (--learn): a kept state's file on disk, and the probe keying this build's bits.
 const std = @import("std");
 const platform = @import("sys");
-const checked = @import("../../core/snapshot_file.zig");
+const checked = @import("snapshot_file");
 const ks = @import("kernel_sources");
 const snapshot = @import("snapshot.zig");
 const roles_gen = @import("roles_gen.zig");
