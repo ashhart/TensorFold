@@ -297,6 +297,60 @@ fn separation(c: rig.Ctx) !void {
         " two launches on adjacent ranges equal one ({d} fold elements on the model; writer too)", .{edited});
 }
 
+/// Zero-direction and underflow zero-step rows preserve `-0.0` bits across fold and writer.
+fn zeroStep(c: rig.Ctx) !void {
+    const a = c.gpu.gpa;
+    const w = 1032;
+    const xs = 4 * w + 16;
+    const ts = w + 8;
+    const gs = w + 8;
+    const rows = 2;
+    const world = 2;
+    const x = try a.alloc(u16, rows * xs);
+    defer a.free(x);
+    const tap = try a.alloc(u16, rows * ts);
+    defer a.free(tap);
+    const g = try a.alloc(u16, world * rows * gs);
+    defer a.free(g);
+    const d = try a.alloc(f32, w);
+    defer a.free(d);
+    @memset(x, 0x8000);
+    @memset(tap, 0x8000);
+    @memset(g, 0x8000);
+    var xb = try rig.Buf.init(c.gpu, rig.bytes(x));
+    defer xb.free();
+    var tb = try rig.Buf.init(c.gpu, rig.bytes(tap));
+    defer tb.free();
+    var gb = try rig.Buf.init(c.gpu, rig.bytes(g));
+    defer gb.free();
+    var db = try rig.Buf.init(c.gpu, rig.bytes(d));
+    defer db.free();
+    const cases = [_]struct { alpha: f32, dir: f32 }{ .{ .alpha = 1.0, .dir = 0.0 }, .{ .alpha = 1e-25, .dir = 1e-25 } };
+    for (cases) |zc| {
+        @memset(d, zc.dir);
+        try xb.write(rig.bytes(x));
+        try tb.write(rig.bytes(tap));
+        try gb.write(rig.bytes(g));
+        try db.write(rig.bytes(d));
+        try rig.fold(c.ops, xb.ptr(), xs, tb.ptr(), ts, db.ptr(), zc.alpha, rows, w);
+        try rig.writer(c.ops, gb.ptr(), rows * gs, gs, db.ptr(), zc.alpha, rows, w, world);
+        try c.sync();
+        const gx = try xb.read(a);
+        defer a.free(gx);
+        const gt = try tb.read(a);
+        defer a.free(gt);
+        const gg = try gb.read(a);
+        defer a.free(gg);
+        if (!std.mem.eql(u8, gx, rig.bytes(x)) or !std.mem.eql(u8, gt, rig.bytes(tap)) or !std.mem.eql(u8, gg, rig.bytes(g))) {
+            return rig.fail("zero-step (alpha={e}): negative-zero bits were not preserved", .{zc.alpha});
+        }
+        for ([_]rig.Buf{ xb, tb, gb, db }) |b| {
+            if (!try b.guards(a)) return rig.fail("zero-step (alpha={e}): canary guard overwritten", .{zc.alpha});
+        }
+    }
+    check.pass("glp zero-step: zero-direction and underflow rows preserve -0.0 bits across fold and writer", .{});
+}
+
 pub fn run(gpu: check.Gpu, k: *dsv41.Kernels, dir: []const u8) !void {
     try k.loadGlp(gpu.d);
     var stream = try cuda.Stream.init(gpu.d, false); // blocking: ordered after the uploads on the default stream
@@ -311,6 +365,7 @@ pub fn run(gpu: check.Gpu, k: *dsv41.Kernels, dir: []const u8) !void {
     try finalSuite(c, k);
     try refusals(c);
     try alphaZero(c);
+    try zeroStep(c);
     try separation(c);
     try controls.run(c, &ctl);
     try program.run(c, k);
