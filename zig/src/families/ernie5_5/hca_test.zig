@@ -189,13 +189,15 @@ test "attnCheck refuses no heads, keys or chunks, chunks short of the lists' wid
     const no = error.HcaShape;
     try h.attnCheck(.{ .rows = 2, .heads = 64, .w = 8320, .nch = 17 });
     try h.attnCheck(.{ .rows = 0, .heads = 32, .w = 1, .nch = 1 });
+    try h.attnCheck(.{ .rows = 1, .heads = 65535, .w = 1, .nch = 1 }); // the sink merge's grid y at its limit
+    try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 65536, .w = 1, .nch = 1 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 0, .w = 1, .nch = 1 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 0, .nch = 1 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 1, .nch = 0 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 2, .heads = 64, .w = 8320, .nch = 16 })); // 8,192 keys
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 1, .nch = 65536 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32) + 1, .heads = 1, .w = 1, .nch = 1 }));
-    try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32), .heads = 16 * 65535, .w = 1, .nch = 65535 }));
+    try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32), .heads = 65535, .w = 1, .nch = 65535 }));
 }
 
 test "check refuses strides past i64, and ts or os whose furthest offset at these rows would pass it" {

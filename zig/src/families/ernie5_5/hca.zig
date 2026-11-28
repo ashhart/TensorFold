@@ -87,7 +87,7 @@ pub const Attn = struct { rows: usize, heads: usize, w: usize, nch: usize };
 
 /// Grids that fit, chunks that cover a list's width, and the lists' and partials' offsets in the kernels' i64.
 pub fn attnCheck(sh: Attn) error{HcaShape}!void {
-    if (sh.heads == 0 or sh.w == 0 or sh.nch == 0 or sh.nch > 65535 or (sh.heads + 15) / 16 > 65535) return error.HcaShape;
+    if (sh.heads == 0 or sh.w == 0 or sh.nch == 0 or sh.nch > 65535 or sh.heads > 65535) return error.HcaShape;
     if (sh.nch < (sh.w + chunk - 1) / chunk or sh.rows > std.math.maxInt(i32)) return error.HcaShape;
     const most: u64 = std.math.maxInt(i64);
     const per: u64 = @as(u64, sh.heads) * sh.nch * head_dim;
