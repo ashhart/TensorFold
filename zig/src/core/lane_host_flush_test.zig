@@ -83,8 +83,10 @@ const Gate = struct {
     armed: std.atomic.Value(bool) = .init(false),
     inside: std.atomic.Value(bool) = .init(false),
     open: std.atomic.Value(bool) = .init(false),
-    fn chunk(ctx: *anyopaque, _: *lanes.Stream, _: usize) void {
+    warm_chunks: std.atomic.Value(u64) = .init(0),
+    fn chunk(ctx: *anyopaque, stream: *lanes.Stream, _: usize) void {
         const g: *@This() = @ptrCast(@alignCast(ctx));
+        if (stream.max_new == 0) _ = g.warm_chunks.fetchAdd(1, .acq_rel);
         if (!g.armed.swap(false, .acq_rel)) return;
         g.inside.store(true, .release);
         while (!g.open.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
@@ -354,6 +356,63 @@ test "prompt cache flush: a request in flight finishes unchanged and the flush a
     try std.testing.expectEqual(@as(?bool, true), later.flushed_at_prefill);
     try std.testing.expectEqual(@as(?u32, 0), later.cached);
     try std.testing.expectEqualSlices(u32, w.second.items, later.tokens.items);
+}
+
+test "prompt cache flush: a queued warm pass cannot put flushed states back" {
+    var r = try rig();
+    try r.start(true);
+    r.host.advertiseCache(&r.store);
+    defer r.deinit();
+    const e = r.engine();
+    const request: Request = .{ .prompt = &t1, .max_tokens = 12, .history_len = 8 };
+    r.gate.armed.store(true, .release);
+    var foreground: Box = .{};
+    defer foreground.tokens.deinit(gpa);
+    try e.submit(1, &request, .{ .ctx = &foreground, .event = Box.event });
+    try r.gate.entered();
+    const warming: Request = .{ .prompt = t1[0..8], .max_tokens = 0, .background = true };
+    var background: Box = .{};
+    defer background.tokens.deinit(gpa);
+    try e.submit(2, &warming, .{ .ctx = &background, .event = Box.event });
+    var ask: api.ImprintAsk = .{ .op = .flush };
+    try std.testing.expect(e.imprintAsk(&ask));
+    r.gate.open.store(true, .release);
+    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expectEqual(Reason.length, try foreground.wait());
+    try std.testing.expectEqual(Reason.cancelled, try background.wait());
+    try std.testing.expectEqual(@as(u64, 0), r.gate.warm_chunks.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), r.store.entries.items.len);
+    var later = try run(e, 4, &request);
+    defer later.tokens.deinit(gpa);
+    try std.testing.expectEqual(@as(?u32, 0), later.cached);
+    try std.testing.expectEqualSlices(u32, foreground.tokens.items, later.tokens.items);
+}
+
+test "prompt cache flush: a withdrawn operation leaves queued warm work eligible" {
+    var r = try rig();
+    try r.start(true);
+    r.host.advertiseCache(&r.store);
+    r.host.info_.lanes = 1; // the warm queues behind the foreground, not alongside it
+    defer r.deinit();
+    const e = r.engine();
+    const request: Request = .{ .prompt = &t1, .max_tokens = 12, .history_len = 8 };
+    r.gate.armed.store(true, .release);
+    var foreground: Box = .{};
+    defer foreground.tokens.deinit(gpa);
+    try e.submit(1, &request, .{ .ctx = &foreground, .event = Box.event });
+    try r.gate.entered();
+    const warming: Request = .{ .prompt = t1[0..8], .max_tokens = 0, .background = true };
+    var background: Box = .{};
+    defer background.tokens.deinit(gpa);
+    try e.submit(2, &warming, .{ .ctx = &background, .event = Box.event });
+    var ask: api.ImprintAsk = .{ .op = .flush };
+    try std.testing.expect(e.imprintAsk(&ask));
+    try std.testing.expect(ask.withdraw());
+    r.gate.open.store(true, .release);
+    try std.testing.expectEqual(Reason.length, try foreground.wait());
+    try std.testing.expectEqual(Reason.length, try background.wait());
+    try std.testing.expect(!ask.done.load(.acquire));
+    try std.testing.expectEqual(@as(u64, 1), r.gate.warm_chunks.load(.acquire));
 }
 
 test "prompt cache flush: retain one while the newest conversation is in flight" {

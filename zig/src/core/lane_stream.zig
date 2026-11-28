@@ -16,6 +16,9 @@ pub fn freeProposer(h: *LaneHost, job: *Job) void {
 /// An admitted job's stream (its kept prefix looked up, its drafter): false when it failed (the job is finished).
 pub fn open(h: *LaneHost, job: *Job) bool {
     const r = job.request;
+    // A taken drop/flush invalidates warm work queued before it, before any lookup or backend prefill can recreate it.
+    if (h.info_.warm_turns and !r.promptOnly() and r.max_tokens == 0 and job.forget_generation != h.forget_generation)
+        return !h.cancel(job);
     // A family may skip image warm passes before any cache lookup or backend call.
     if (!h.core.backend.warm_images and h.info_.warm_turns and r.background and r.max_tokens == 0 and r.images.len > 0) return !h.cancel(job);
     if (r.scope != 0) { // #2349: the scope's own store or nothing, held before any lookup, keep or warm pass

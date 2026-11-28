@@ -48,8 +48,12 @@ pub fn answer(h: *LaneHost) void {
     defer h.gpa.free(list);
     defer flushes.deinit(h.gpa);
     for (list) |a| if (a.op.handover()) @import("handover_engine.zig").answer(h, a) else reply(h, a, .{ .spans = h.decoded_rows }); // keyed as its lookups are
-    for (flushes.items) |a| reply(h, a, .{ .spans = h.decoded_rows, .frame = h.frame_key });
-    if (flushes.items.len > 0) published(h);
+    var proceeded: u64 = 0;
+    for (flushes.items) |a| {
+        reply(h, a, .{ .spans = h.decoded_rows, .frame = h.frame_key });
+        proceeded += @intFromBool(a.done.load(.acquire)); // taken only: a withdrawn ask never answers or fences warm work
+    }
+    if (flushes.items.len > 0) published(h, proceeded);
 }
 
 const Flushes = std.ArrayList(*api.ImprintAsk);
@@ -65,9 +69,10 @@ fn reply(h: *LaneHost, a: *api.ImprintAsk, keys: @import("rows_ask.zig").Keys) v
 }
 
 /// The status copies after a flush or drop, whole at once: an idle planner publishes none until its next round.
-fn published(h: *LaneHost) void {
+fn published(h: *LaneHost, proceeded: u64) void {
     h.lock();
     h.cache_at = 0;
+    h.forget_generation +%= proceeded;
     h.unlock();
     @import("lane_host_status.zig").noteLive(h);
 }
