@@ -374,11 +374,11 @@ pub const Draft = struct {
         const per = if (d.c.kind == .dspine) d.c.topk * d.c.topk * 4 else d.c.rank * 2; // a table row, or a projected row
         return .{ .table = d.c.kind == .dspine, .words = d.staged.bytes[words_at + base * lp_words * 4 ..][0 .. rows * lp_words * 4], .projected = d.staged.bytes[hp_at + base * per ..][0 .. rows * per], .topk = d.c.topk, .rank = d.c.rank, .predecessor = d.w.predecessor, .successor = d.w.successor, .sampling = d.drawn.sampling, .position = d.drawn.position };
     }
-    pub fn traceCandidates(d: *Draft, ctx: *const Ctx) tree.Candidates {
+    pub fn traceCandidates(d: *Draft, ctx: *const Ctx, rows: usize) tree.Candidates {
         const saved = d.selection_base;
         d.selection_base = ctx.trace_base;
         defer d.selection_base = saved;
-        return d.candidates(d.c.block - 1);
+        return d.candidates(rows);
     }
 
     pub fn select(d: *Draft, ctx: *Ctx, pending: u32, rows: usize) void {
