@@ -3,6 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 const cacheRules = @import("cuda_snaps.zig").cacheRules;
 const warmQuiet = @import("cuda_snaps.zig").warmQuiet;
+const storeRules = @import("cuda_snaps.zig").storeRules;
 
 /// Copies that hold nothing: a store keys its states by tokens and position, all that its plans read.
 const Held = struct {
@@ -120,6 +121,7 @@ test "CUDA warm rules: a warm end stays usable only where a family declares it, 
     // A family's wait and the rule that follows it come from one declaration: a nonzero wait is a waiting family.
     inline for (@import("cuda_families.zig").registry) |F| {
         try std.testing.expectEqual(warmQuiet(F) > 0, cacheRules(F).warm == .waits);
+        try std.testing.expectEqual(@hasDecl(F, "request_starts_warm_quiet") and warmQuiet(F) > 0, storeRules(F, 2, 2048).warm == .waits);
     }
     try std.testing.expect(cacheRules(Both).warm_usable);
     try std.testing.expect(!cacheRules(Ends).warm_usable);

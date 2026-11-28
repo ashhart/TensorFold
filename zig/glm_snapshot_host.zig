@@ -103,8 +103,9 @@ test "GLM snapshots: actual store charges held plus spare pages, evicts and prot
     const budget = 2 * f.e.stateBytes(2048) + 31;
     _ = try glm.native.snap_ready(&f.e, budget);
     const family: pc.Snapshots = .{ .ptr = &f.e, .vtable = &adapter.Snaps(glm.native, null).vtable };
-    var store = pc.Store.init(t.allocator, family, adapter.cacheRules(glm.native), budget);
+    var store = pc.Store.init(t.allocator, family, adapter.storeRules(glm.native, 2, 2048), budget);
     defer store.deinit();
+    try t.expect((store.rules.warm == .waits) == (adapter.warmQuiet(glm.native) > 0));
     const allocs = rec.allocs;
     var prompt: [2049]u32 = @splat(1);
     for (0..9) |i| {
