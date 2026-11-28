@@ -13,4 +13,6 @@ test {
     _ = @import("key_test.zig");
     _ = @import("mhc_test.zig");
     _ = @import("hca_test.zig");
+    _ = @import("synth.zig");
+    _ = @import("synth_test.zig");
 }
