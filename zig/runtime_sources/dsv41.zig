@@ -20,6 +20,8 @@ pub fn add(s: *Set, device: mtl.Device) !void {
 }
 
 pub fn expertUnits(device: mtl.Device) bool {
+    const eligible = device.tensorUnits() and device.generation() == 17;
+    if (device.os_major) |major| return eligible and major >= 27;
     if (@import("builtin").target.os.tag == .macos) return xm.units(device);
-    return device.tensorUnits() and device.generation() == 17;
+    return eligible;
 }
