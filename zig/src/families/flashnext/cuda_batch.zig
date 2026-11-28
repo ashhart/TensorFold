@@ -15,7 +15,6 @@ const batch_lanes = @import("cuda_batch_lanes.zig");
 const tiles = @import("cuda_tiles.zig");
 const tk = @import("cuda_tile_kernels.zig");
 const moe_native = @import("cuda_moe_native.zig");
-const zs = @import("cuda_zero_slice.zig");
 const ops = @import("cuda_batch_ops.zig");
 const split_lane = @import("cuda_split_lane.zig");
 
@@ -114,8 +113,6 @@ pub fn Pass(comptime Tri: type) type {
         prepared: bool = false,
         /// The pending write-back's branch sits in fp32 in moe_f32 (something added to it, or it is kept).
         pending_f32: bool = false,
-        /// This layer's out projection leaves part's other slices alone; its writeback adds the zero slice once.
-        zero_slices: bool = false,
         /// stageWindow queued the pass's uploads (ids, positions, n-gram rows): it launches kernels alone (graphs).
         staged: bool = false,
         /// This round's lanes take their attention in one launch a kernel (batch_lanes, TF_FLASHNEXT_ATTN_LANES).
@@ -125,7 +122,6 @@ pub fn Pass(comptime Tri: type) type {
 
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
-            if (try zs.lane(self.k, self.stream, self.s, self.zero_slices, x, w, part, m, sk)) |one| return one;
             return tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, m, sk, tiles.reducedOk(self.tri));
         }
         pub fn sumSlices(self: *Self, part: u64, out: u64, bf16: bool, n: usize, sk: usize) !void {
@@ -543,21 +539,19 @@ pub fn Pass(comptime Tri: type) type {
                     try self.writeback(0, n);
                     try self.readoutKeep(lw.attn_hc, 0, n, keep.attn_hc);
                 }
-                self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null);
                 if (lw.linear) {
                     try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
                 } else {
                     try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
                 }
                 if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
-                const sl = zs.slices(self.zero_slices, s.cap, n, self.out_slices);
-                self.zero_slices = false;
+                const rs = n * dims;
                 if (layer + 1 == self.m.layers.len and self.unreadTail()) break; // head(.none) reads none of these rows
                 if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
-                    try self.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, lw.mlp_hc.scale.ptr, s.norm, eps, sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+                    try self.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, lw.mlp_hc.scale.ptr, s.norm, eps, rs, n, dims, streams, 4, 1, 1, self.out_slices);
                     try hc.readoutNative(self, lw.mlp_hc, 0, n);
                 } else {
-                    try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+                    try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", rs, n, dims, streams, 4, 1, 1, self.out_slices);
                     try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);
                 }
                 try self.moeBlockKeep(lw, keep);
