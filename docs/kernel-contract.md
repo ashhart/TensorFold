@@ -626,6 +626,79 @@ fp32 and overflow fp16. Five controls go red at `shapes`: gates with the device'
 with rho's squares in one serial chain, with the butterfly reversed, and with each square rounded before its add. The
 launches refuse no rows or more than 2,048, no or more than three gates, and tensors not 16-byte aligned.
 
+HIP-DOT-Q4, the HIP column's serial dot baseline. Input e of a dot goes to chain (e div 32) mod 4, so whole 32-input
+chunks go round the four chains in turn. Each chain starts at +0 and runs ascending in e, one `fmaf(w, x, acc)` a step,
+with bf16 w and x widened exactly. The chains join as (c0 + c1) + (c2 + c3) in plain fp32 adds, and the result is
+rounded once to bf16 (round to nearest even). Nothing else is contracted: its kernels build with `-ffp-contract=off`.
+The order is the same at every row count and route grouping, so no output depends on the rows computed beside it, and
+every faster kernel must give its bytes, with no tolerance.
+
+HIP also checks Inkling 2's routed experts (`inkling2/experts.hip`, `contract_inkling2_experts*.zig`, records in
+`hip_records_inkling2_experts.zig`; `tf-hip-kernel-contract image inkling2_experts`) bit for bit against HIP-DOT-Q4,
+with no float64 bound, first at Inkling 2 Mini's geometry: `tf_ink2_nvfp4_gu` and `tf_ink2_mxfp8_gu` (w13's gate row 2j
+and up row 2j + 1 against a token's 2,304 inputs, then bf16(softcap4(g) * sigmoid(g) * softcap25(u)) on the bf16 g and
+u), `tf_ink2_nvfp4_down` and `tf_ink2_mxfp8_down` (1,152 inputs to 2,304), and `tf_ink2_combine` (a token's eight routes
+from fp32 zero in ascending expert id, then bf16). Weights decode in registers as `families/inkling2/loop_model.zig`
+decodes them: NVFP4 as bf16(E2M1 * E4M3 * (bf16(amax) / bf16(denominator))), MXFP8 as bf16(E4M3 * 2^(scale - 127)), so
+scale 255 is 2^128 (code 0x30 gives 2^127) and not CUDA's infinity. Every gate/up and down dot is HIP-DOT-Q4 over those
+bf16 weights and the bf16 activations; the host model (`q4Dot` in `contract_inkling2_experts_ref.zig`) restates it with
+`@mulAdd(f32)` chains over loop_model's decode, and keeps loop_model's activation and combine. A gate/up or down block
+(256 threads) gives each of its 64 outputs a quad of lanes, lane j running chain j: a lane loads a chunk's 16 code bytes
+(NVFP4; 32 for MXFP8) and its scales, decodes them in registers (NVFP4 through a per-expert LDS table of every scale and
+magnitude), and the quad joins its four chains by two lane exchanges, so an NVFP4 quad reads 64 contiguous bytes of a
+row a load. One pass over an expert's rows serves up to four of its routes, in the same order as one. A reduction of 16
+mod 32 inputs (NVFP4 only) runs its last chunk's first half alone, on 8-byte loads; a NaN output is 0x7fc0. The
+activation runs Zig 0.17's f32 `std.math.tanh` and `@exp` (compiler-rt's expf), ported operation for operation, since
+the device's own tanhf and expf give other bits: `tf_ink2_act_factors` holds both factors to Zig's bits at all 65,536
+bf16 inputs, and a host test shows loop_model's activation is one fp32 product of those factors, rounded once. Two
+one-hot down cells cover every MXFP8 (code, scale) pair and every NVFP4 pair at eight amax values, and four cells give
+each of 4 and 8 tokens' routes its own expert; the MXFP8 cells route to Mini's last experts through a weight base that
+many experts early. Plain cells' reductions also run at 16, 112, 128 and 144 inputs (NVFP4) and 32, 96, 128 and 160
+(MXFP8), around HIP-DOT-Q4's four chunks. Gate 4's stress rows (128 terms of 1.5 * 2^16 * (1 + 2^-7), 129 of -1.5 * 2^16
+and a +1 alone in its scale group) sum exactly in fp32 in any order, overflow fp16 and miss by over 100x in bf16; the
+combine's terms are 2^20, 3, 5, 7, 9, 11, -2^20 and 1. An id past the 128 experts gives a NaN row (gate/up, down) or is
+skipped (combine). Five controls go red at `shapes`: the factors through the device's own tanhf and expf, w13 given as
+gate rows then up rows, one input a bf16 step up, each row's scales read one group late, and the combine's fp32 route
+weights rounded to bf16.
+
+HIP-DOT-Q4's order cells (`contract_inkling2_experts_order.zig`; each projection at both geometries, 1 and 8 tokens)
+plant rows that tell it from the orders a faster or a wrong kernel could run. Their weights are +-1 at unit scale and
+their x values 2^-24, 1 and 64, all in an activation's range. The chains row (+2^-24, +1, +2^-24 and -1 at inputs 0, 32,
+64 and 96) gives 2^-24, where one serial chain and the join ((c0 + c1) + c2) + c3 give 0 and c0 + (c1 + (c2 + c3)) gives
+2^-23. The lanes row (the same terms at 0, 8, 16 and 24) gives 0, where W32 lanes (input e to lane (e div 8) mod 32, a
+butterfly join) give 2^-24. The quarters row (+1 at 8, then +2^-24 and -1 at the first multiple of 128 in a later
+quarter and 8 past it) gives 0, where contiguous quarters give 2^-24, also at 256 inputs. The overflow row (weights
+-1.5 * 2^121, 2^122, -2^120 and a negative fourth against x 64; NVFP4 through an expert whose phi is 2^112) cancels its
+2^128 product in fused steps and is infinite when each product is rounded first; through the activation that is +0
+against 100. A host test runs every order through the real decode and the activation and shows each gives other bits
+than HIP-DOT-Q4 on some row at 2,304, 1,152 and 256 inputs. Six controls a projection and geometry, kernels of the same
+template with one order planted (`tf_ink2_ctl_<order>_<projection>`), go red at `shapes` on the order cells: one
+ascending unfused chain (the serial order), W32 lanes, contiguous quarters, the sequential join, the join c0 + (c1 +
+(c2 + c3)), and unfused products.
+
+The same kernels run at tiny-inkling2-mini's geometry (hidden 256, intermediate 256, 16 experts, top-4; NVFP4 on layers
+0-13 and MXFP8 on 14-17), registered beside Mini's: NVFP4 and MXFP8 gate/up and down at 256 by 256 over 1, 4, 16 and 64
+tokens, the combine at top-4 over 1, 16 and 2,048 tokens, four cells whose routes each read their own expert (1 and 4
+tokens, all 16 experts at 4), and the four order cells. Plain cells hold eight experts, ids 0-7 for NVFP4 and 8-15 for
+MXFP8, and gate 1's id past the experts is 16. At 256 inputs gate 4's stress rows hold 64 terms of 1.5 * 2^16 * (1 +
+2^-6) and 65 of -1.5 * 2^16, and the top-4 combine's terms are 2^20, 35, -2^20 and 1. Each of the nine other cells has
+its own control, red at `shapes`: w13 as gate rows then up rows (NVFP4 gate/up, MXFP8 gate/up with distinct experts),
+one input a bf16 step up (MXFP8 gate/up, MXFP8 down, NVFP4 down with distinct experts), each row's scales read one group
+late (NVFP4 down, NVFP4 gate/up and MXFP8 down with distinct experts) and the combine's fp32 route weights rounded to
+bf16. A compile-time check gives every registration its own name, every tiny-inkling2-mini and order cell a control of
+its own kind, cover and geometry, and every control a cell. Host tests read both checkpoints' config and folded model
+header and check the geometries above.
+
+The launches take their geometry from the checkpoint's config (`hip_experts.geometry`: hidden_size, intermediate_size,
+n_routed_experts and num_experts_per_tok), and `layerFormat` maps each layer's w13 precision to NVFP4 or MXFP8. What
+they cannot serve is refused by name, the message naming the value and the bound: a reduction or output width past
+2,304, the widest the contract proves (`UnsupportedExpertWidth`); more than 16 routes a token (`UnsupportedExpertTopk`);
+more experts than 32-bit signed ids hold (`UnsupportedExpertCount`); softcaps other than the activation's 4 and 25
+(`UnsupportedExpertSoftcap`); and a layer whose experts are neither NVFP4 nor MXFP8 (`UnsupportedExpertFormat`). The
+launches also refuse a reduction not of whole scale groups, an NVFP4 call without amax or denominator and more than
+65,535 routes (`Inkling2ExpertsShape`), and misaligned codes or activations off 16 bytes (`Inkling2ExpertsAlign`).
+Output widths need no multiple: a block masks its outputs past n.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the
