@@ -308,7 +308,8 @@ test "drop: a compact image collision leaves the other exact image state" {
     try t.expect(named.done.load(.acquire));
     try t.expectEqual(@as(u32, 1), named.dropped);
     try t.expectEqual(@as(usize, 1), s.entries.items.len);
-    try t.expectEqual(@as(u64, 8), s.entries.items[0].images[0].hash); // hash 7 went; the exact hash-8 conversation stays
+    // hash 7 went; the exact hash-8 conversation stays
+    try t.expectEqual(@as(u64, 8), s.entries.items[0].images[0].hash);
 }
 
 test "drop: identical masked cache words delete only the named salt" {

@@ -28,7 +28,8 @@ pub fn ask(ctx: *anyopaque, a: *api.ImprintAsk) bool {
     const h: *LaneHost = @ptrCast(@alignCast(ctx));
     h.lock();
     defer h.unlock();
-    if (h.closing.load(.acquire) or (a.op.holds() and h.cache == null) or !h.disk.push(h.gpa, a)) return false; // no store: 501
+    // no store: 501
+    if (h.closing.load(.acquire) or (a.op.holds() and h.cache == null) or !h.disk.push(h.gpa, a)) return false;
     h.wake.signal(h.io);
     return true;
 }

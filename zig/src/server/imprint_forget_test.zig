@@ -473,7 +473,8 @@ test "imprint forget: a tracked asynchronous warm is cancelled before its gated 
     try t.expectEqual(@as(u16, 200), (try call(srv, a, .{})).status);
     try t.expectEqualSlices(api.Id, &.{id}, e.cancels.items);
     try t.expect(e.pending != null); // cancellation did not finish the engine's asynchronous request
-    try t.expect(std.mem.indexOfScalar(api.Id, warm.live.ids.items, id) == null); // forget detached the tracked snapshot
+    // forget detached the tracked snapshot
+    try t.expect(std.mem.indexOfScalar(api.Id, warm.live.ids.items, id) == null);
     gate.release.store(true, .release);
     e.complete();
     try t.expect(e.pending == null);
