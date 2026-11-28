@@ -138,9 +138,8 @@ pub const Engine = struct {
         }
         e.spans = try gpa.alloc(shard.Span, world);
         errdefer gpa.free(e.spans);
-        const iu: usize = if (e.w.is_modelopt) 32 else 128;
-        const vu: usize = if (e.w.is_modelopt) 16 else 128;
-        for (e.spans, 0..) |*sp, q| sp.* = (try shard.Share.ofUnits(&e.c, e.w.padded_vocab, iu, vu, q, world)).vocab;
+        const u = e.w.units();
+        for (e.spans, 0..) |*sp, q| sp.* = (try shard.Share.ofUnits(&e.c, e.w.padded_vocab, u[0], u[1], q, world)).vocab;
         e.graphs = .init(gpa, e.gengine.engine(), .{});
         errdefer e.graphs.deinit();
         e.graphs.name = "inkling2 decode";

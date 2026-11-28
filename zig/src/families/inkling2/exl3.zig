@@ -1,4 +1,5 @@
-//! Inkling 2's EXL3 tensors (exllamav3 1.x, mul1, an inkling2 architecture added to it): rank cuts, grouped experts.
+//! Inkling 2's EXL3 tensors: a whole exllamav3 1.x pack on mul1 (an inkling2 architecture added to it), or a
+//! checkpoint whose routed experts alone are EXL3 on mcg beside BF16 dense weights. Rank cuts, grouped experts.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -7,8 +8,11 @@ const experts_run = @import("experts.zig");
 
 const Tensor = core.checkpoint.Tensor;
 
-/// The mul1 codebook marker's value.
+/// The codebook markers' values: each stored projection names its codebook by one of these i32 scalars.
 const mul1_magic: u32 = 0x83DCD12D;
+const mcg_magic: u32 = 0xCBAC1FED;
+
+pub const Codebook = cuda.exl3.Codebook;
 
 /// What a rank takes of a projection: all of it, its output columns, or its input rows (each a multiple of 128).
 pub const Cut = union(enum) { whole, cols: shard.Span, rows: shard.Span };
@@ -21,8 +25,10 @@ pub const Sink = struct {
     stream: cuda.Stream,
 };
 
-/// config.json's quantization_config: EXL3 from exllamav3 1.x on mul1 (each tensor's width is checked as it loads).
-pub fn admit(gpa: std.mem.Allocator, config_json: []const u8) !void {
+/// config.json's quantization_config, before a tensor is read: EXL3 from exllamav3 1.x on mul1 (a whole pack), or on
+/// mcg (routed experts only, every other tensor the source's; pack_weights checks that the dense tensors are BF16).
+/// Each tensor's width and codebook marker are checked as it loads.
+pub fn admit(gpa: std.mem.Allocator, config_json: []const u8) !Codebook {
     const doc = try std.json.parseFromSlice(std.json.Value, gpa, config_json, .{});
     defer doc.deinit();
     if (doc.value != .object) return error.NotExl3;
@@ -31,17 +37,22 @@ pub fn admit(gpa: std.mem.Allocator, config_json: []const u8) !void {
     const method = q.object.get("quant_method") orelse return error.NotExl3;
     if (method != .string or !std.mem.eql(u8, method.string, "exl3")) return error.NotExl3;
     const book = q.object.get("codebook") orelse return error.UnsupportedExl3;
-    if (book != .string or !std.mem.eql(u8, book.string, "mul1")) return error.UnsupportedExl3;
+    if (book != .string) return error.UnsupportedExl3;
+    if (std.mem.eql(u8, book.string, "mcg")) return .mcg;
+    if (!std.mem.eql(u8, book.string, "mul1")) return error.UnsupportedExl3;
     const version = q.object.get("version") orelse return error.UnsupportedExl3;
     if (version != .string or !std.mem.startsWith(u8, version.string, "1.")) return error.UnsupportedExl3;
+    return .mul1;
 }
 
-/// One stored projection's tensors, checked: trellis [k/16][n/16][16 * bits] i16, the mul1 marker, fp16 suh and svh.
+/// One stored projection's tensors, checked: trellis [k/16][n/16][16 * bits] i16, the mul1 or mcg marker, fp16 suh
+/// and svh.
 pub const Group = struct {
     trellis: Tensor,
     suh: Tensor,
     svh: Tensor,
     halves: u32,
+    codebook: Codebook = .mul1,
 
     fn tile(g: Group) usize {
         return g.halves * 16;
@@ -57,12 +68,14 @@ pub fn group(ck: *core.Checkpoint, base: []const u8, n: usize, k: usize) !Group 
     }
     const halves = t.dim(2) / 8;
     if (halves < 2 or halves > 16) return error.UnsupportedExl3;
-    const marker = try ck.get(try std.fmt.bufPrint(&buf, "{s}.mul1", .{base}));
-    if (marker.dtype != .i32 or marker.bytes.len != 4 or std.mem.readInt(u32, marker.bytes[0..4], .little) != mul1_magic) return error.UnsupportedExl3;
+    const book: Codebook = if (ck.has(try std.fmt.bufPrint(&buf, "{s}.mul1", .{base}))) .mul1 else .mcg;
+    const marker = try ck.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ base, @tagName(book) }));
+    const magic: u32 = if (book == .mul1) mul1_magic else mcg_magic;
+    if (marker.dtype != .i32 or marker.bytes.len != 4 or std.mem.readInt(u32, marker.bytes[0..4], .little) != magic) return error.UnsupportedExl3;
     const suh = try ck.get(try std.fmt.bufPrint(&buf, "{s}.suh", .{base}));
     const svh = try ck.get(try std.fmt.bufPrint(&buf, "{s}.svh", .{base}));
     if (!suh.is(.f16, &.{k}) or !svh.is(.f16, &.{n})) return error.UnexpectedInkling2Tensor;
-    return .{ .trellis = t, .suh = suh, .svh = svh, .halves = @intCast(halves) };
+    return .{ .trellis = t, .suh = suh, .svh = svh, .halves = @intCast(halves), .codebook = book };
 }
 
 /// The cut's shape (k, n) and, appended to `out`, its trellis words, suh and svh in the stored layout.
@@ -97,7 +110,8 @@ pub fn cut(gpa: std.mem.Allocator, g: Group, n: usize, k: usize, c: Cut, out: *s
 /// The stored [n][k] projection under `base`, cut to the rank, on the device for cuda.exl3.Dense.
 pub fn linear(gpa: std.mem.Allocator, ck: *core.Checkpoint, sink: Sink, base: []const u8, n: usize, k: usize, c: Cut) !cuda.exl3.Weight {
     const g = try group(ck, base, n, k);
-    if (cuda.exl3.variantIndex(g.halves, .mul1, 4) == null) return error.UnsupportedExl3;
+    // the dense EXL3 projections are validated on mul1 only (an mcg checkpoint keeps its dense weights BF16)
+    if (g.codebook != .mul1 or cuda.exl3.variantIndex(g.halves, .mul1, 4) == null) return error.UnsupportedExl3;
     var tr: std.ArrayList(u8) = .empty;
     defer tr.deinit(gpa);
     var su: std.ArrayList(u8) = .empty;
@@ -124,7 +138,8 @@ pub fn linear(gpa: std.mem.Allocator, ck: *core.Checkpoint, sink: Sink, base: []
 /// A layer's routed experts on the device and the least and most half-bit widths among their tensors.
 pub const Experts = struct { layer: cuda.exl3_experts.Layer, bits: experts_run.Bits };
 
-/// Layer `i`'s routed experts as one grouped EXL3 layer: gate and up by the rank's columns, down by its rows.
+/// Layer `i`'s routed experts as one grouped EXL3 layer: gate and up by the rank's columns, down by its rows. Every
+/// expert tensor of the layer must be on the same codebook (mul1 or mcg), the one the grouped kernel launches.
 pub fn experts(gpa: std.mem.Allocator, ck: *core.Checkpoint, sink: Sink, prefix: []const u8, i: u32, count: usize, d: usize, inter: usize, span: shard.Span) !Experts {
     const mods = [3][]const u8{ "gate_proj", "up_proj", "down_proj" };
     var ptrs: [3]u64 = undefined;
@@ -133,6 +148,7 @@ pub fn experts(gpa: std.mem.Allocator, ck: *core.Checkpoint, sink: Sink, prefix:
     var svh: [3]u64 = undefined;
     var base_buf: [160]u8 = undefined;
     var bits: experts_run.Bits = .{ .lo = 16, .hi = 0 };
+    var book: ?Codebook = null;
     for (mods, 0..) |mod, m| {
         const down = m == 2;
         const n = if (down) d else inter;
@@ -150,6 +166,11 @@ pub fn experts(gpa: std.mem.Allocator, ck: *core.Checkpoint, sink: Sink, prefix:
         for (0..count) |e| {
             const base = try std.fmt.bufPrint(&base_buf, "{s}layers.{d}.mlp.experts.{d}.{s}", .{ prefix, i, e, mod });
             const g = try group(ck, base, n, k);
+            if (book) |b| if (b != g.codebook) {
+                std.log.err("inkling2: {s} is on {s}, layer {d}'s other experts on {s}", .{ base, @tagName(g.codebook), i, @tagName(b) });
+                return error.UnsupportedExl3;
+            };
+            book = g.codebook;
             at[e] = tr.items.len;
             widths[e] = @intCast(g.halves);
             bits = .{ .lo = @min(bits.lo, g.halves), .hi = @max(bits.hi, g.halves) };
@@ -181,14 +202,16 @@ pub fn experts(gpa: std.mem.Allocator, ck: *core.Checkpoint, sink: Sink, prefix:
         .experts = count,
         .dims = d,
         .width = span.len(),
-        .codebook = .mul1,
+        .codebook = book orelse return error.UnexpectedInkling2Tensor,
     } };
 }
 
-test "exl3: admit takes exllamav3 1.x on mul1 and refuses other codebooks, versions and formats" {
+test "exl3: admit takes exllamav3 1.x on mul1, mcg experts, and refuses other codebooks, versions and formats" {
     const a = std.testing.allocator;
-    try admit(a, "{\"quantization_config\":{\"quant_method\":\"exl3\",\"version\":\"1.6.6\",\"codebook\":\"mul1\"}}");
-    try std.testing.expectError(error.UnsupportedExl3, admit(a, "{\"quantization_config\":{\"quant_method\":\"exl3\",\"version\":\"1.6.6\",\"codebook\":\"mcg\"}}"));
+    try std.testing.expectEqual(Codebook.mul1, try admit(a, "{\"quantization_config\":{\"quant_method\":\"exl3\",\"version\":\"1.6.6\",\"codebook\":\"mul1\"}}"));
+    // 0xSero/Inkling-2-Small-EXL3-4bpw: routed experts on mcg, no version, the dense tensors the source's BF16
+    try std.testing.expectEqual(Codebook.mcg, try admit(a, "{\"quantization_config\":{\"quant_method\":\"exl3\",\"bits\":4.0,\"head_bits\":16,\"codebook\":\"mcg\",\"out_scales\":\"always\"}}"));
+    try std.testing.expectError(error.UnsupportedExl3, admit(a, "{\"quantization_config\":{\"quant_method\":\"exl3\",\"version\":\"1.6.6\",\"codebook\":\"3inst\"}}"));
     try std.testing.expectError(error.UnsupportedExl3, admit(a, "{\"quantization_config\":{\"quant_method\":\"exl3\",\"version\":\"0.9\",\"codebook\":\"mul1\"}}"));
     try std.testing.expectError(error.NotExl3, admit(a, "{\"text_config\":{}}"));
 }
