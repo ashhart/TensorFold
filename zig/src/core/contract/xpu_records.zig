@@ -18,7 +18,7 @@ fn flashnextRecord(comptime symbol: []const u8, threads: u32, slm: u32) Record {
 }
 
 /// Qwen3.8-27B glue and attention, including the replaced pair and the attention-specific shape control.
-pub const records = [_]Record{
+const qwen27 = [_]Record{
     flashnextRecord("fn_moe_up_1", 64, 512),
     flashnextRecord("fn_moe_up_dpas", 256, 8320),
     flashnextRecord("fn_moe_down_1", 64, 256),
@@ -127,6 +127,9 @@ pub const records = [_]Record{
         .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
 };
+
+/// Every registered launch: the Qwen3.8-27B glue and attention, then Inkling 2's attention (xpu_records_inkling2.zig).
+pub const records = qwen27 ++ @import("xpu_records_inkling2.zig").records;
 
 /// Gate 5's planted XPU controls: one for each fit rule the audit must fire.
 pub const controls = [_]Record{
