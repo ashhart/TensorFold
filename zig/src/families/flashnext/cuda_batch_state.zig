@@ -22,7 +22,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const vocab = wt.vocab;
         const experts_n = wt.experts_n;
         const slots = wt.slots;
-        const tile = wt.tile;
         const q_heads = wt.q_heads;
         const kv_heads = wt.kv_heads;
         const head_dim = wt.head_dim;
@@ -370,7 +369,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 const pairs = cap * z.slots;
                 const nblk = cdiv(pairs, plan_small);
-                const items = cdiv(pairs, tile) + experts_n + 1;
+                const items = cuda.tfq3_groups.planItems(pairs, experts_n);
                 s.ids = try s.add(gpa, d, cap * 4);
                 // a position every 16 bytes: one a block of att_rows rows, or one a row of a decode round
                 s.pos = try s.add(gpa, d, (cap + 1) * 16);

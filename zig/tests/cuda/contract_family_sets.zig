@@ -97,6 +97,7 @@ pub const Sets = struct {
     nemochonk_head_screen: *@import("contract_nemochonk_head_screen.zig").Set,
     muse_glimmer: *@import("contract_muse_glimmer_attn.zig").Set,
     sioq_v098: *@import("contract_sioq_v098.zig").Set,
+    tfq3_grouped: *@import("contract_tfq3_grouped.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -313,6 +314,8 @@ pub const Sets = struct {
         errdefer muse_glimmer.deinit();
         const sioq_v098 = try @import("contract_sioq_v098.zig").Set.init(gpu, s, a, list);
         errdefer sioq_v098.deinit();
+        const tfq3_grouped = try @import("contract_tfq3_grouped.zig").Set.init(gpu, s, a, list);
+        errdefer tfq3_grouped.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -401,6 +404,7 @@ pub const Sets = struct {
             .nemochonk_head_screen = nemochonk_head_screen,
             .muse_glimmer = muse_glimmer,
             .sioq_v098 = sioq_v098,
+            .tfq3_grouped = tfq3_grouped,
         };
     }
 
@@ -427,6 +431,7 @@ pub const Sets = struct {
         sets.sparse_rows.deinit();
         sets.hy4_mla_paged.deinit();
         sets.hy4_index_paged.deinit();
+        sets.tfq3_grouped.deinit();
         sets.hy4_route_rows.deinit();
         sets.sparse_attn.deinit();
         sets.sparse_pool.deinit();
