@@ -6,6 +6,7 @@ const affine = @import("metal_affine.zig");
 const columns = @import("metal_delta_slots.zig").Columns;
 const sums = @import("metal_q27_sums.zig");
 const glue = @import("metal_q27_glue.zig");
+const conv = @import("metal_delta_conv_inplace.zig");
 const g = contract.gates;
 const shapes = [_]contract.spec.Shape{
     .{ .rows = 16, .n = 64, .k = 6144 }, .{ .rows = 1, .n = 248320, .k = 64 },
@@ -18,6 +19,7 @@ pub const Suite = struct {
     projections: std.ArrayList(*affine.Proj) = .empty,
     scans: std.ArrayList(*columns.Probe) = .empty,
     glues: std.ArrayList(*glue.Probe) = .empty,
+    convs: std.ArrayList(*conv.Probe) = .empty,
     precision: std.ArrayList(*sums.Probe) = .empty,
     names: std.ArrayList([]u8) = .empty,
     fn label(s: *Suite, a: std.mem.Allocator, comptime fmt: []const u8, args: anytype) ![]const u8 {
@@ -32,6 +34,7 @@ pub const Suite = struct {
         try s.scans.ensureUnusedCapacity(a, 9);
         try s.glues.ensureUnusedCapacity(a, 6);
         try s.projections.ensureUnusedCapacity(a, 16);
+        try s.convs.ensureUnusedCapacity(a, 2);
         for ([_]usize{ 1, 2, 4 }) |slots| for (0..3) |fault| {
             const bad = fault == 1;
             const precision_bad = fault == 2;
@@ -54,6 +57,17 @@ pub const Suite = struct {
             try kernels.append(a, p.kernel());
             s.glues.appendAssumeCapacity(p);
         };
+        for ([_]bool{ false, true }) |bad| {
+            const name = if (bad) "control: qwen27 conv in-place stale taps" else "qwen27 conv in-place";
+            if (!wanted(only, name)) continue;
+            const p = try a.create(conv.Probe);
+            errdefer a.destroy(p);
+            const case = try conv.Case.init(a, d, bad);
+            p.* = .{ .a = a, .rig = .{ .a = a, .device = d, .queue = q }, .case = case };
+            errdefer p.deinit();
+            try kernels.append(a, p.kernel());
+            s.convs.appendAssumeCapacity(p);
+        }
         try s.precision.ensureUnusedCapacity(a, 6);
         for ([_]contract.q27_stack_sums.Kind{ .conv, .norm, .xs }) |kind| for ([_]bool{ false, true }) |bad| {
             const name = try s.label(a, "{s}qwen27 flat sums {t}", .{ if (bad) "control: " else "", kind });
@@ -97,6 +111,11 @@ pub const Suite = struct {
             a.destroy(p);
         }
         s.glues.deinit(a);
+        for (s.convs.items) |p| {
+            p.deinit();
+            a.destroy(p);
+        }
+        s.convs.deinit(a);
         for (s.names.items) |name| a.free(name);
         s.names.deinit(a);
     }

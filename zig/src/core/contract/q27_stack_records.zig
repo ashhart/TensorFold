@@ -3,7 +3,7 @@ const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 pub const records = blk: {
     @setEvalBranchQuota(100_000);
-    var all: [48]M = undefined;
+    var all: [51]M = undefined;
     var at: usize = 0;
     for (1..9) |sk| for ([_]usize{ 8, 16, 24, 32, 40, 48 }) |block| {
         const bytes = (sk - 1) * block * 32 * 4;
@@ -17,6 +17,15 @@ pub const records = blk: {
         .{ .name = "q27 stack mlp xs0 q27_mlp_rows", .threads = 256, .tg_memory = 2048, .reserved = 256 },
         .{ .name = "q27 stack mlp xs1 q27_mlp_rows", .threads = 256, .tg_memory = 2048, .reserved = 256 },
     };
+    const conv = [_]M{
+        .{ .name = "core deltanet tf_delta_gdn_conv_commit", .threads = 32, .tg_memory = 0, .offline = false },
+        .{ .name = "core deltanet tf_delta_gdn_publish_conv", .threads = 32, .tg_memory = 0, .offline = false },
+        .{ .name = "core deltanet tf_delta_gdn_conv_commit_in_place", .threads = 32, .tg_memory = 0, .offline = false },
+    };
+    for (conv) |record| {
+        all[at] = record;
+        at += 1;
+    }
     for (flat) |record| {
         all[at] = record;
         at += 1;
