@@ -3,7 +3,9 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, server: *std.Build.Module, core: *std.Build.Module, living: *std.Build.Module, api: *std.Build.Module, nemotron: *std.Build.Module, all: *std.Build.Step) void {
     const options = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_options.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "engine_api", .module = api }} });
-    b.step("test-pocket-options-host", "Native firing-count flags without device or model access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = options, .filters = &.{"fact usage:"} })).step);
+    const options_run = b.addRunArtifact(b.addTest(.{ .root_module = options, .filters = &.{"fact usage:"} }));
+    b.step("test-pocket-options-host", "Native firing-count flags without device or model access").dependOn(&options_run.step);
+    all.dependOn(&options_run.step);
     const products = b.addRunArtifact(b.addTest(.{ .root_module = nemotron, .filters = &.{"pocket usage:"} }));
     const masks = b.addRunArtifact(b.addTest(.{ .root_module = api.import_table.get("lanes").?, .filters = &.{"pocket usage:"} }));
     const product_step = b.step("test-pocket-usage-host", "Existing CUDA pocket products and bounded masks without kernels");
