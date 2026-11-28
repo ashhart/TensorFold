@@ -54,7 +54,7 @@ KERNEL(WG) void ink2_softcap(global const ushort *x, long ld, global float *out,
   float bv = -INFINITY;
   int bi = 0x7fffffff;
   for (int i = ch * 4096 + lid; i < min(n, (ch + 1) * 4096); i += WG) {
-    const float v = tanh(bf(x[row * ld + i]) / cap) * cap;
+    const float v = tanh(DIV_BY(bf(x[row * ld + i]), cap)) * cap;
     out[row * os + i] = v;
     if (BETTER(v, i, bv, bi)) { bv = v; bi = i; }
   }

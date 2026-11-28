@@ -71,7 +71,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     // one inventory for generation, the prebuilt copy and the embedded module: a mismatch fails a host test
-    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "inkling2_glue" };
+    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "inkling2_glue", "inkling2_glue_tiny", "contract_inkling2_glue_upstream", "contract_inkling2_glue_c_sum", "contract_inkling2_glue_c_round", "contract_inkling2_glue_c_recip", "contract_inkling2_glue_c_tie", "contract_inkling2_glue_c_slice" };
     if (prebuilt) |dir| {
         for (embedded) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
@@ -122,6 +122,13 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const tfq6 align(8) = @embedFile("tfq6.bin").*;
         \\pub const inkling2 align(8) = @embedFile("inkling2_attention.bin").*;
         \\pub const inkling2_glue align(8) = @embedFile("inkling2_glue.bin").*;
+        \\pub const inkling2_glue_tiny align(8) = @embedFile("inkling2_glue_tiny.bin").*;
+        \\pub const contract_inkling2_glue_upstream align(8) = @embedFile("contract_inkling2_glue_upstream.bin").*;
+        \\pub const contract_inkling2_glue_c_sum align(8) = @embedFile("contract_inkling2_glue_c_sum.bin").*;
+        \\pub const contract_inkling2_glue_c_round align(8) = @embedFile("contract_inkling2_glue_c_round.bin").*;
+        \\pub const contract_inkling2_glue_c_recip align(8) = @embedFile("contract_inkling2_glue_c_recip.bin").*;
+        \\pub const contract_inkling2_glue_c_tie align(8) = @embedFile("contract_inkling2_glue_c_tie.bin").*;
+        \\pub const contract_inkling2_glue_c_slice align(8) = @embedFile("contract_inkling2_glue_c_slice.bin").*;
         \\pub const inkling2_upstream align(8) = @embedFile("contract_inkling2_upstream.bin").*;
         \\pub const inkling2_controls align(8) = @embedFile("contract_inkling2_controls.bin").*;
         \\pub const contract_probe align(8) = @embedFile("contract_probe.bin").*;
@@ -216,6 +223,13 @@ const contract_images = [_]Source{
     .{ .name = "inkling2_attention", .path = ink2 ++ "attention.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr },
     .{ .name = "contract_inkling2_upstream", .path = "zig/kernels/xpu/contract_inkling2_upstream.cl", .inputs = &.{"zig/kernels/xpu/contract_inkling2_upstream_body.cl"}, .options = cr },
     .{ .name = "inkling2_glue", .path = ink2 ++ "glue.cl", .inputs = &.{ ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr },
+    .{ .name = "inkling2_glue_tiny", .path = ink2 ++ "glue.cl", .inputs = &.{ ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr ++ " -DHIDDEN=256 -DKV_WIDTH=256" },
+    .{ .name = "contract_inkling2_glue_upstream", .path = "zig/kernels/xpu/contract_inkling2_glue_upstream.cl", .options = cr },
+    .{ .name = "contract_inkling2_glue_c_sum", .path = "zig/kernels/xpu/contract_inkling2_glue_controls.cl", .inputs = &.{ ink2 ++ "glue.cl", ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr ++ " -DFAULT_SUM" },
+    .{ .name = "contract_inkling2_glue_c_round", .path = "zig/kernels/xpu/contract_inkling2_glue_controls.cl", .inputs = &.{ ink2 ++ "glue.cl", ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr ++ " -DFAULT_ROUND" },
+    .{ .name = "contract_inkling2_glue_c_recip", .path = "zig/kernels/xpu/contract_inkling2_glue_controls.cl", .inputs = &.{ ink2 ++ "glue.cl", ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr ++ " -DFAULT_RECIP" },
+    .{ .name = "contract_inkling2_glue_c_tie", .path = "zig/kernels/xpu/contract_inkling2_glue_controls.cl", .inputs = &.{ ink2 ++ "glue.cl", ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr ++ " -DFAULT_TIE" },
+    .{ .name = "contract_inkling2_glue_c_slice", .path = "zig/kernels/xpu/contract_inkling2_glue_controls.cl", .inputs = &.{ ink2 ++ "glue.cl", ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr ++ " -DFAULT_SLICE" },
     .{ .name = "contract_inkling2_controls", .path = "zig/kernels/xpu/contract_inkling2_controls.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr },
     .{ .name = "contract_probe", .path = "zig/kernels/xpu/contract_probe.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr },
     .{ .name = "contract_inkling2_prep_rsqrt", .path = "zig/kernels/xpu/contract_inkling2_prep_controls.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr ++ " -DFAULT_RSQRT" },

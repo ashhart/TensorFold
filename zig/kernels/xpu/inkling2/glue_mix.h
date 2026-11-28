@@ -9,7 +9,7 @@ KERNEL(WG) void ink2_embed(global const int *ids, global const ushort *table, gl
   for (int c = get_local_id(0); c < C; c += WG) s += bf(e[c]) * bf(e[c]); // item i adds columns i, i + 256, ... in order
   s = blk_sum(s, sh);
   const float r = rsqrt(s / C + eps);
-  for (int c = get_local_id(0); c < C; c += WG) out[row * C + c] = to_bf(bf(w[c]) * (bf(e[c]) * r));
+  for (int c = get_local_id(0); c < C; c += WG) out[row * C + c] = OUT_BF(bf(w[c]) * (bf(e[c]) * r));
 }
 
 static inline float entry(int j, int nblk, long at, global const ushort *blocks, long bstride, global const ushort *p16, global const float *p32, long poff) {
@@ -175,13 +175,13 @@ KERNEL(WG) void ink2_mix_norm(global const ushort *p16, global const float *p32,
   for (int q = 0; q < MAXQ; q++) {
     if (q >= nq) break;
     float t = 0.0f; // the 16 sub-group partials in order
-    for (int i = 0; i < (int)get_num_sub_groups(); i++) t += sh[i][q];
+    for (int i = 0; i < (int)get_num_sub_groups(); i++) t += sh[SUM_AT(i, (int)get_num_sub_groups())][q];
     const float r = rsqrt(t / C + eps);
     if (out) {
       for (int k = 0; k < MAXPT; k++) {
         const int c = lid + k * WG;
         if (c >= C) break;
-        out[((long)q * rows + row) * C + c] = to_bf(wn[q][k] * (h[q][k] * r));
+        out[((long)q * rows + row) * C + c] = OUT_BF(wn[q][k] * (h[q][k] * r));
       }
     }
     if (rinv && lid == 0) rinv[(long)q * rows + row] = r;

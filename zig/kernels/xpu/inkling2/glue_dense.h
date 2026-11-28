@@ -27,7 +27,7 @@ KERNEL(96) void ink2_dense(global const ushort *x, global const ushort *W, globa
   barrier(CLK_LOCAL_MEM_FENCE);
   if (sg == 0 && lane < nr) {
     float s = part[0][lane];
-    for (int i = 1; i < 6; i++) s += part[i][lane];
+    for (int i = 1; i < 6; i++) s += part[SLICE_AT(i, 6)][lane];
     if (act == 1) s = 1.0f / (1.0f + exp(-s));
     if (out_bf16) ((global ushort *)out)[(long)(r0 + lane) * J + j] = to_bf(s);
     else ((global float *)out)[(long)(r0 + lane) * J + j] = s;

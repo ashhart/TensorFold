@@ -24,6 +24,25 @@
 #define CONV_LOG 19  // rows of a conv log: three inputs before the window and 16 rows of it
 #define E_MAX 128  // experts ink2_topk holds: 8 chunks of 16 scores a lane
 
+#ifndef BETTER  // the contract plants a tie rule that takes the higher id
+#define BETTER(v, i, bv, bi) ((v) > (bv) || ((v) == (bv) && (i) < (bi)))
+#endif
+#ifndef SUM_AT  // the order the sub-group partials of a work-group are added in
+#define SUM_AT(i, n) (i)
+#endif
+#ifndef SLICE_AT  // the order the K slices of a projection (and the partials of ink2_dense) are added in
+#define SLICE_AT(i, n) (i)
+#endif
+#ifndef OUT_BF  // the rounding of a normed row to bf16
+#define OUT_BF(x) to_bf(x)
+#endif
+#ifndef BFR_Y  // the conv's rounding of its output to bf16 before the residual add
+#define BFR_Y(y) bfr(y)
+#endif
+#ifndef DIV_BY  // the soft cap's divide of a logit by its cap
+#define DIV_BY(v, d) ((v) / (d))
+#endif
+
 static inline float bf(ushort v) { return as_float((uint)v << 16); }
 static inline ushort to_bf(float f) {
   uint u = as_uint(f);
@@ -41,8 +60,6 @@ static inline float blk_sum(float v, local float *sh) {
   if (get_sub_group_local_id() == 0) sh[get_sub_group_id()] = v;
   barrier(CLK_LOCAL_MEM_FENCE);
   float s = 0.0f;
-  for (int i = 0; i < (int)get_num_sub_groups(); i++) s += sh[i];
+  for (int i = 0; i < (int)get_num_sub_groups(); i++) s += sh[SUM_AT(i, (int)get_num_sub_groups())];
   return s;
 }
-
-#define BETTER(v, i, bv, bi) ((v) > (bv) || ((v) == (bv) && (i) < (bi)))
