@@ -298,6 +298,7 @@ pub const Keys = struct {
     pub fn reference(self: *Keys, want: []f64, mag: []f64) !void {
         const a = self.rig.gpu.gpa;
         a.free(self.extra);
+        self.extra = &.{};
         self.extra = try a.alloc(f64, want.len);
         const u = 0x1p-24;
         for (0..self.shape.rows) |r| {
