@@ -129,8 +129,8 @@ pub const Span = kv_arena.Span;
 pub const slotBytes = kv_arena.slotBytes;
 pub const Arena = kv_arena.Arena;
 
-/// A round's rows on the host: positions and slots (int32 for the kernels, usize for the plan), the call table.
-const Host = struct { pos: []i32, slot: []i32, at: []usize, ctab: []i32 };
+const host = @import("cuda_host.zig");
+const Host = host.Host;
 
 /// Checks a round's chains against `ids` and fills the host rows: chain j's rows in order, each slot at most once.
 fn fill(h: Host, table: []const i32, per_slot: usize, slots: usize, context: usize, chains: []const Chain, n: usize) !void {
@@ -228,13 +228,8 @@ pub const Model = struct {
         const execs = try gpa.alloc(?cuda.graph.Exec, round_rows + 1);
         errdefer gpa.free(execs);
         @memset(execs, null);
-        const h: Host = .{
-            .pos = try gpa.alloc(i32, round_rows),
-            .slot = try gpa.alloc(i32, round_rows),
-            .at = try gpa.alloc(usize, round_rows),
-            .ctab = try gpa.alloc(i32, round_rows * arena.per_slot),
-        };
-        return .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .c = c, .context = context, .round_rows = round_rows, .scratch = scratch, .b = b, .gd = gd, .arena = arena, .host = h, .execs = execs, .dense = if (!c.exl3) null else try x3.open(gpa, d, s, w.head, w.layers) };
+        const last = try host.hostAndDense(gpa, d, s, w, round_rows, arena.per_slot);
+        return .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .c = c, .context = context, .round_rows = round_rows, .scratch = scratch, .b = b, .gd = gd, .arena = arena, .host = last.host, .execs = execs, .dense = last.dense };
     }
 
     pub fn deinit(m: *Model) void {
@@ -242,10 +237,7 @@ pub const Model = struct {
         if (m.tap) |*ring| ring.free();
         if (m.dense) |de| x3.close(m.gpa, de);
         m.gpa.free(m.execs);
-        m.gpa.free(m.host.ctab);
-        m.gpa.free(m.host.at);
-        m.gpa.free(m.host.slot);
-        m.gpa.free(m.host.pos);
+        m.host.deinit(m.gpa);
         m.arena.deinit();
         m.gd.deinit();
         m.scratch.free();
