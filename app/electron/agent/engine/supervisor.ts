@@ -157,10 +157,15 @@ export class EngineSupervisor {
   private cortheon = false
   private learning = false
   private greedyOnly = false
+  // The TENSORFOLD_REQUEST_LOG value the running launch was given; null while no server runs.
+  private launchRequestLog: string | null = null
 
   constructor(private readonly deps: SupervisorDeps) {}
 
   get activeRequestCount(): number { return this.activeRequests }
+
+  // The request-log path the running launch was given, captured at its spawn below.
+  get launchedRequestLogPath(): string | null { return this.launchRequestLog }
 
   get memoryLimitBytes(): number { return this.memoryPolicyFor(null).bytes }
 
@@ -416,6 +421,7 @@ export class EngineSupervisor {
 
   private fail(message: string): never {
     this.state = 'failed'
+    this.launchRequestLog = null
     this.message = message
     this.changed()
     throw new Error(message)
@@ -423,6 +429,8 @@ export class EngineSupervisor {
 
   private async start(model: string, signal?: AbortSignal): Promise<LiveEngine> {
     const generation = ++this.generation
+    // The next launch has no effective values until its own environment is captured below.
+    this.launchRequestLog = null
     this.state = 'starting'
     this.model = model
     this.drafter = null
@@ -488,7 +496,8 @@ export class EngineSupervisor {
     const args = ['serve', argument, '--host', '127.0.0.1', '--port', String(port), '--name', model, ...profileArgs, ...(drafterArgument ? ['--drafter', drafterArgument] : []), ...(this.cortheon ? ['--cortheon'] : []), ...(learning ? ['--slide-graph', learning.graphFile, ...(learning.enabled ? ['--slide'] : [])] : [])]
     // Independently reject a stale injected binary prefix as well as the normal serve choice.
     if (!CORTHEON_RELEASE_POLICY.enabled && [...binary.args, ...args].includes('--cortheon')) this.fail(CORTHEON_RELEASE_POLICY.reason)
-    const env = { ...this.deps.env(), TENSORFOLD_API_KEY: apiKey, TENSORFOLD_NO_UPDATE_CHECK: '1' }
+    const env: NodeJS.ProcessEnv = { ...this.deps.env(), TENSORFOLD_API_KEY: apiKey, TENSORFOLD_NO_UPDATE_CHECK: '1' }
+    this.launchRequestLog = typeof env.TENSORFOLD_REQUEST_LOG === 'string' && env.TENSORFOLD_REQUEST_LOG.trim() ? env.TENSORFOLD_REQUEST_LOG.trim() : null
     const child = spawn(binary.command, [...binary.args, ...args], { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     this.child = child
     this.drafter = drafter
@@ -506,6 +515,7 @@ export class EngineSupervisor {
       if (this.child !== child) return
       this.child = null
       this.deps.onPid?.(null)
+      this.launchRequestLog = null
       if (this.state === 'ready') {
         this.state = this.stopping ? 'stopped' : 'failed'
         this.message = this.stopping ? null : exited
@@ -560,6 +570,7 @@ export class EngineSupervisor {
     this.state = state
     this.model = null
     this.drafter = null
+    this.launchRequestLog = null
     this.port = null
     this.apiKey = null
     this.startedAt = null

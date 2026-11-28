@@ -1,0 +1,177 @@
+// Run: node node_modules/jiti/lib/jiti-cli.mjs electron/agent/engine/request-log-launch.test.ts
+//
+// The Activity view follows the running launch's path, not the saved preference map a later save changes.
+import assert from 'node:assert/strict'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { registerRequestLogView } from '../../main/host/request-log-ipc'
+import { EngineService } from './service'
+import { makeHarness, seedModel, waitFor } from './test-fixtures/harness'
+
+const GIB = 1024 ** 3
+const REPO = 'Org/RequestLog'
+
+// The Activity channel accepts only POSIX paths; make the temp file POSIX-shaped on every host.
+function viewPath(file: string): string {
+  const root = path.parse(file).root
+  return `/${file.slice(root.length).split(path.sep).join('/')}`
+}
+
+function logBody(text: string): string {
+  const id = `chatcmpl-${text.replace(/\W/g, '')}`
+  return [
+    JSON.stringify({ type: 'request', id, body: { model: REPO, messages: [] } }),
+    JSON.stringify({ type: 'reply', id, status: 200, text }),
+  ].join('\n')
+}
+
+async function main() {
+  const inherited = process.env.TENSORFOLD_REQUEST_LOG
+  delete process.env.TENSORFOLD_REQUEST_LOG
+  const h = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10' })
+  const A = viewPath(path.join(h.root, 'request-log-a.jsonl'))
+  const B = viewPath(path.join(h.root, 'request-log-b.jsonl'))
+  await fs.writeFile(path.resolve(A), logBody('from A'))
+  await fs.writeFile(path.resolve(B), logBody('from B'))
+  const service = new EngineService({
+    binaryPath: '/fake/tensorfold-native', binary: h.binary, appHome: path.join(h.root, 'launch'),
+    childEnv: h.env, totalMemoryBytes: 32 * GIB, pollMs: 20, emit: () => {},
+  })
+  // Run the real Activity channel without Electron: same handler, same default-path callback.
+  const handlers = new Map<string, (...args: any[]) => any>()
+  registerRequestLogView({
+    defaultPath: () => service.requestLogPath(),
+    handle: ((channel: string, handler: (...args: any[]) => any) => handlers.set(channel, handler)) as any,
+    requireSecurityRole: (() => {}) as any,
+  })
+  const readActivity = async () => {
+    const handler = handlers.get('requestLog:read')
+    assert.ok(handler, 'the Activity channel was registered')
+    return handler({}, {})
+  }
+  try {
+    await seedModel(h.hub, REPO)
+    await service.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
+    await service.load(REPO)
+    await waitFor(() => service.supervisor.status().state === 'ready', 20_000, 'the fake engine to serve')
+    assert.equal(service.requestLogPath(), A, 'a loaded engine answers with its launch-time path')
+    const first = await readActivity()
+    assert.equal(first.path, A, 'Activity reads the launch-time file')
+    assert.equal(first.entries[0]?.text, 'from A', 'Activity shows the running launch\'s records')
+
+    // The saved map moves at once; the running server and the view do not.
+    await service.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: B })
+    assert.equal(service.envOverrides().TENSORFOLD_REQUEST_LOG, B, 'the saved preference holds the new path')
+    assert.equal(service.requestLogPath(), A, 'the running launch keeps the path it was given')
+    const kept = await readActivity()
+    assert.equal(kept.path, A, 'Activity keeps reading the running launch\'s file')
+    assert.equal(kept.entries[0]?.text, 'from A', 'Activity does not switch to the newly saved file')
+
+    // Clearing the override while loaded keeps the running launch's path, not nothing.
+    await service.setEnvOverrides({})
+    assert.deepEqual(service.envOverrides(), {}, 'the saved map is empty after clearing')
+    assert.equal(service.requestLogPath(), A, 'a cleared override still leaves the running launch readable')
+    assert.equal((await readActivity()).path, A, 'Activity still reads the running launch after a clear')
+
+    // The next launch applies the saved map: the new path shows up, and no path shows when empty.
+    await service.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: B })
+    await service.unload()
+    assert.equal(service.supervisor.status().state, 'stopped', 'the model unloaded')
+    assert.equal(service.requestLogPath(), B, 'a stopped engine follows the saved preference')
+    assert.equal((await readActivity()).path, B, 'Activity follows the saved preference once stopped')
+    await service.load(REPO)
+    await waitFor(() => service.supervisor.status().state === 'ready', 20_000, 'the second launch')
+    assert.equal(service.requestLogPath(), B, 'the next launch takes the newly saved path')
+    const next = await readActivity()
+    assert.equal(next.path, B, 'Activity reads the newly saved file after the next launch')
+    assert.equal(next.entries[0]?.text, 'from B', 'Activity shows the next launch\'s records')
+
+    // The child itself saw the same values at each launch, so the view and the file agree.
+    const serves = (await h.records()).filter((row) => row.kind === 'serve')
+    assert.equal(serves.length, 2, 'both launches are recorded')
+    assert.equal(serves[0].requestLog, A, 'the first child was given the old path')
+    assert.equal(serves[1].requestLog, B, 'the second child was given the newly saved path')
+
+    // No override at all: the view reports no path rather than a stale one.
+    await service.unload()
+    await service.setEnvOverrides({})
+    assert.equal(service.requestLogPath(), null, 'without an override or a running launch there is no path')
+    await service.load(REPO)
+    await waitFor(() => service.supervisor.status().state === 'ready', 20_000, 'the third launch')
+    assert.equal(service.requestLogPath(), null, 'a launch without the override leaves the view without a path')
+    const none = await readActivity()
+    assert.equal(none.path, null, 'Activity reports no file when the launch had no override')
+    assert.equal(none.read, false, 'Activity does not read a stale file')
+    await service.unload()
+
+    // Stopped with an empty saved map, the app's own environment governs; whitespace counts as unset.
+    const P = viewPath(path.join(h.root, 'request-log-parent.jsonl'))
+    await fs.writeFile(path.resolve(P), logBody('from the parent environment'))
+    process.env.TENSORFOLD_REQUEST_LOG = P
+    assert.equal(service.requestLogPath(), P, 'a stopped engine with an empty saved map follows the parent environment')
+    assert.equal((await readActivity()).path, P, 'Activity follows the parent environment once stopped')
+    await service.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: ' ' })
+    assert.equal(service.requestLogPath(), P, 'a whitespace-only saved value counts as unset')
+
+    // (a) A running launch without the override ignores the parent environment entirely.
+    await service.setEnvOverrides({})
+    await service.load(REPO)
+    await waitFor(() => service.supervisor.status().state === 'ready', 20_000, 'the launch with no override')
+    const noLog = await readActivity()
+    assert.equal(noLog.path, null, 'the running launch answers no log over the parent environment')
+    assert.equal(noLog.read, false, 'the parent-env file stays unread while the launch has no log')
+    await service.unload()
+    assert.equal((await readActivity()).path, P, 'stopping again returns to the parent environment')
+
+    // (b) A crashed child leaves no stale launch path behind in the next boot's pre-spawn window.
+    const hc = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10', FAKE_SERVE_EXIT_AFTER_MS: '300' })
+    const crashed = new EngineService({
+      binaryPath: '/fake/tensorfold-native', binary: hc.binary, appHome: path.join(hc.root, 'crash'),
+      childEnv: hc.env, totalMemoryBytes: 32 * GIB, pollMs: 20, emit: () => {},
+    })
+    const crashHandlers = new Map<string, (...args: any[]) => any>()
+    registerRequestLogView({
+      defaultPath: () => crashed.requestLogPath(),
+      handle: ((channel: string, handler: (...args: any[]) => any) => { crashHandlers.set(channel, handler) }) as any,
+      requireSecurityRole: (() => {}) as any,
+    })
+    const readCrash = async () => {
+      const handler = crashHandlers.get('requestLog:read')
+      assert.ok(handler, 'the crashed launch registered its Activity channel')
+      return handler({}, {})
+    }
+    try {
+      await seedModel(hc.hub, REPO)
+      await crashed.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
+      await crashed.load(REPO)
+      await waitFor(() => crashed.supervisor.status().state === 'ready', 20_000, 'the crash-prone launch')
+      assert.equal((await readCrash()).path, A, 'the crash-prone launch reads its own file')
+      await waitFor(() => crashed.supervisor.status().state === 'failed', 10_000, 'the crash-prone child to exit')
+      await crashed.setEnvOverrides({})
+      const relaunch = crashed.load(REPO)
+      await waitFor(() => crashed.supervisor.status().state === 'starting', 10_000, 'the pre-spawn window')
+      assert.equal((await readCrash()).path, null, 'the pre-spawn window carries no stale launch path')
+      await relaunch
+      assert.equal((await readCrash()).read, false, 'the relaunched child has no log either, as its saved map is empty')
+      await crashed.unload()
+    } finally {
+      crashed.shutdown()
+      await hc.cleanup()
+    }
+
+    // The production registration must use the launch-aware path, not the saved preference map.
+    const mainApp = await fs.readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '../../main-app.ts'), 'utf8')
+    assert.ok(mainApp.includes('.requestLogPath()'), 'the Activity default path reads the running launch')
+    assert.ok(!mainApp.includes('envOverrides().TENSORFOLD_REQUEST_LOG'), 'the Activity default path never reads the saved map')
+
+    console.log('request-log launch-time tests passed')
+  } finally {
+    if (inherited === undefined) delete process.env.TENSORFOLD_REQUEST_LOG
+    else process.env.TENSORFOLD_REQUEST_LOG = inherited
+    service.shutdown()
+    await h.cleanup()
+  }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1 })
