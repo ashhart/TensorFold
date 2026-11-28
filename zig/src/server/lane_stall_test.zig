@@ -97,6 +97,169 @@ test "lane sentinel HTTP: blocked work withdraws health and admission, counts on
     try t.expect(std.mem.startsWith(u8, wire.bytes.items, "HTTP/1.1 200 "));
     try t.expectEqual(@as(?u64, 1), status.engine_stalls_total);
 }
+/// The first score or packed decision waits as a stuck model call; either path uses the same admission queue.
+const ScoreBlock = struct {
+    entered: std.atomic.Value(bool) = .init(false),
+    release: std.atomic.Value(bool) = .init(false),
+    calls: std.atomic.Value(usize) = .init(0),
+
+    fn of(p: *anyopaque) *@This() {
+        return @ptrCast(@alignCast(p));
+    }
+
+    fn hold(p: *anyopaque) void {
+        const b = of(p);
+        if (b.calls.fetchAdd(1, .acq_rel) != 0) return;
+        b.entered.store(true, .release);
+        while (!b.release.load(.acquire)) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+    }
+
+    fn score(p: *anyopaque, _: []const u32, _: []const u32, logits: []f64, _: bool) anyerror!f64 {
+        hold(p);
+        for (logits, 0..) |*v, i| v.* = @floatFromInt(i + 1);
+        return 0;
+    }
+
+    fn decide(p: *anyopaque, _: []const u32, _: []const []const u32, _: []const usize, _: []const u32, logits: []f64, _: *[]const u8) anyerror!void {
+        hold(p);
+        for (logits, 0..) |*v, i| v.* = @floatFromInt(i + 1);
+    }
+};
+
+const RouteClient = struct {
+    srv: *Server,
+    done: std.atomic.Value(bool) = .init(false),
+    answered: bool = false,
+    err: ?anyerror = null,
+    message: []const u8 = "",
+    message_buf: [128]u8 = undefined,
+    status: u16 = 0,
+    unavailable: bool = false,
+
+    const Route = enum { rerank, decision };
+
+    fn refusal(c: *@This(), cx: *@import("errors.zig").Cx, route: Route, err: anyerror) void {
+        c.err = err;
+        if (cx.message.len <= c.message_buf.len) {
+            @memcpy(c.message_buf[0..cx.message.len], cx.message);
+            c.message = c.message_buf[0..cx.message.len];
+        }
+        c.status = cx.status();
+        if (route != .rerank) return;
+        const body = @import("rerank.zig").errorBody(cx) catch return;
+        const e = body.get("error").?;
+        const code = e.get("code") orelse return;
+        c.unavailable = code == .string and std.mem.eql(u8, code.string, "engine_unavailable");
+    }
+
+    fn run(c: *@This(), route: Route) void {
+        defer c.done.store(true, .release);
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var cx: @import("errors.zig").Cx = .{ .a = a };
+        const json = @import("json");
+        const text = switch (route) {
+            .rerank => "{\"query\":\"q\",\"documents\":[\"d\"]}",
+            .decision => "{\"state\":null,\"questions\":{\"q\":{\"type\":\"choice\",\"instructions\":\"Pick.\",\"criteria\":{\"A\":\"a\",\"B\":\"b\"}}}}",
+        };
+        const body = json.parse(a, text) catch |err| {
+            c.err = err;
+            return;
+        };
+        switch (route) {
+            .rerank => _ = @import("rerank.zig").reply(c.srv, &cx, body.ok, @import("rerank_test.zig").Present{}) catch |err| {
+                c.refusal(&cx, route, err);
+                return;
+            },
+            .decision => _ = @import("systemone.zig").reply(c.srv, &cx, body.ok) catch |err| {
+                c.refusal(&cx, route, err);
+                return;
+            },
+        }
+        c.answered = true;
+    }
+
+    fn rerank(c: *@This()) void {
+        c.run(.rerank);
+    }
+};
+
+test "lane sentinel HTTP: stalled scoring refuses a second rerank and decision, then recovers" {
+    const a = t.allocator;
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 1 }, 1, 0);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var block: ScoreBlock = .{};
+    const plain = target.backend();
+    var vt = plain.vtable.*;
+    vt.score = ScoreBlock.score;
+    vt.decide = ScoreBlock.decide;
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, .{ .ptr = &block, .vtable = &vt }, clock.clock());
+    defer core.deinit();
+    var host = api.LaneHost.init(a, t.io, &core, .{ .lanes = 1 });
+    try host.start();
+    defer host.stop();
+    const engine = host.engine();
+    try engine.vtable.configure_stall.?(engine.ctx, .{ .timeout_ns = 200 * std.time.ns_per_ms, .family = "fixture" });
+    var text: @import("rerank_test.zig").Text = .{};
+    var unused: @import("rerank_test.zig").Scorer = .{ .gpa = a };
+    defer unused.deinit();
+    const srv = try @import("rerank_test.zig").serve(&text, &unused);
+    defer srv.deinit();
+    srv.engine = engine;
+    var first: RouteClient = .{ .srv = srv };
+    var second: RouteClient = .{ .srv = srv };
+    var first_thread: ?std.Thread = null;
+    var second_thread: ?std.Thread = null;
+    defer {
+        block.release.store(true, .release);
+        if (first_thread) |thread| thread.join();
+        if (second_thread) |thread| thread.join();
+    }
+    first_thread = try std.Thread.spawn(.{}, RouteClient.rerank, .{&first});
+    try wait(&block.entered);
+    try wait(&host.stall.unhealthy);
+    second_thread = try std.Thread.spawn(.{}, RouteClient.rerank, .{&second});
+    try wait(&second.done);
+    host.lock();
+    const queued = host.scores.asks.items.len;
+    host.unlock();
+    try t.expectEqual(@as(usize, 0), queued);
+    try t.expect(second.err != null and second.err.? == error.Refused);
+    try t.expect(!second.answered);
+    try t.expectEqualStrings("the rerank engine is unavailable", second.message);
+    try t.expectEqual(@as(u16, 503), second.status);
+    try t.expect(second.unavailable);
+    var decision: RouteClient = .{ .srv = srv };
+    decision.run(.decision);
+    try t.expect(decision.err != null and decision.err.? == error.Refused);
+    try t.expect(!decision.answered);
+    try t.expectEqualStrings("decision scoring failed", decision.message);
+    try t.expectEqual(@as(u16, 500), decision.status);
+    var refused_logits: [2]f64 = undefined;
+    try t.expectError(error.Failed, engine.score(&.{1}, &.{ 7, 9 }, &refused_logits, false));
+    try t.expectEqual(@as(usize, 1), block.calls.load(.acquire));
+    block.release.store(true, .release);
+    first_thread.?.join();
+    first_thread = null;
+    second_thread.?.join();
+    second_thread = null;
+    try t.expect(first.err == null and first.answered);
+    for (0..5000) |_| {
+        if (!host.stall.unhealthy.load(.acquire)) break;
+        std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+    } else return error.TimedOut;
+    var recovered_rerank: RouteClient = .{ .srv = srv };
+    recovered_rerank.run(.rerank);
+    try t.expect(recovered_rerank.err == null and recovered_rerank.answered);
+    var recovered_decision: RouteClient = .{ .srv = srv };
+    recovered_decision.run(.decision);
+    try t.expect(recovered_decision.err == null and recovered_decision.answered);
+    try t.expectEqual(@as(usize, 3), block.calls.load(.acquire));
+}
 
 /// A prompt step that takes `ms` on the engine thread, as a slow device would.
 const Pace = struct {
