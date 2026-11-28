@@ -5,6 +5,7 @@ const json = @import("json");
 const auth = @import("auth.zig");
 const scope = @import("auth_scope.zig");
 const imprint = @import("imprint_routes.zig");
+const flush = @import("cache_flush.zig");
 const openai = @import("openai.zig");
 const errors = @import("errors.zig");
 const routes = @import("routes.zig");
@@ -12,6 +13,7 @@ const warm = @import("warm.zig");
 const http = @import("http_conn.zig");
 const model_text = @import("model_text.zig");
 const ByteText = @import("embedding_protocol_test.zig").ByteText;
+const FailOnce = @import("cache_flush_test.zig").FailOnce;
 const Server = @import("server.zig").Server;
 const Allocator = std.mem.Allocator;
 const Ask = api.ImprintAsk;
@@ -35,23 +37,26 @@ const Text = struct {
     }
 };
 
-const SubmitGate = struct {
-    entered: std.atomic.Value(bool) = .init(false),
+const CompletionGate = struct {
     release: std.atomic.Value(bool) = .init(false),
 };
 
 /// An engine whose drop answers at once with `dropped` states, recording the ask, the cancels and the warm passes.
 const Engine = struct {
+    const Pending = struct { id: api.Id, sink: api.Sink };
     asks: u32 = 0,
+    answers: bool = true,
+    held: ?*Ask = null,
     op: ?api.ImprintOp = null,
     salt: ?u64 = null,
     key: [64]u32 = undefined,
     key_len: usize = 0,
     dropped: u32 = 0,
     warm_turns: bool = false,
-    gate: ?*SubmitGate = null,
+    completion: ?*CompletionGate = null,
+    pending: ?Pending = null,
     warm_retained: std.atomic.Value(bool) = .init(false),
-    answered: std.atomic.Value(bool) = .init(false),
+    refused: std.atomic.Value(bool) = .init(false),
     submits: u32 = 0,
     cancels: std.ArrayList(api.Id) = .empty,
     const without: api.Engine.VTable = .{
@@ -66,11 +71,19 @@ const Engine = struct {
         v.imprint = question;
         break :blk v;
     };
+    const refusing_store: api.Engine.VTable = blk: {
+        var v = without;
+        v.imprint = refuse;
+        break :blk v;
+    };
     fn engine(e: *Engine) api.Engine {
         return .{ .ctx = e, .vtable = &with };
     }
     fn bare(e: *Engine) api.Engine {
         return .{ .ctx = e, .vtable = &without };
+    }
+    fn refusing(e: *Engine) api.Engine {
+        return .{ .ctx = e, .vtable = &refusing_store };
     }
     fn cast(ctx: *anyopaque) *Engine {
         return @ptrCast(@alignCast(ctx));
@@ -79,29 +92,42 @@ const Engine = struct {
         const e = cast(ctx);
         e.asks += 1;
         e.warm_retained.store(false, .release);
-        e.answered.store(true, .release);
         e.op = ask.op;
         e.salt = ask.salt;
         e.key_len = @min(ask.prompt.len, e.key.len);
         @memcpy(e.key[0..e.key_len], ask.prompt[0..e.key_len]);
+        if (!e.answers) {
+            e.held = ask;
+            return true;
+        }
         ask.dropped = e.dropped;
         ask.ram_freed = 4096 * @as(u64, e.dropped);
         ask.disk = true;
         ask.done.store(true, .release);
         return true;
     }
+    fn refuse(ctx: *anyopaque, _: *Ask) bool {
+        cast(ctx).refused.store(true, .release);
+        return false;
+    }
     fn info(ctx: *anyopaque) api.Info {
         return .{ .warm_turns = cast(ctx).warm_turns, .cache_salt = true };
     }
     fn submit(ctx: *anyopaque, id: api.Id, _: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const e = cast(ctx);
-        if (e.gate) |g| {
-            g.entered.store(true, .release);
-            while (!g.release.load(.acquire)) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
-        }
         e.submits += 1;
         e.warm_retained.store(true, .release);
+        if (e.completion != null) {
+            e.pending = .{ .id = id, .sink = sink };
+            return; // the release-controlled finished event leaves this pass tracked across forget
+        }
         sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .length } });
+    }
+    fn complete(e: *Engine) void {
+        if (e.completion) |g| std.debug.assert(g.release.load(.acquire));
+        const p = e.pending orelse return;
+        e.pending = null;
+        p.sink.event(p.sink.ctx, p.id, &.{ .finished = .{ .reason = .length } });
     }
     fn cancel(ctx: *anyopaque, id: api.Id) void {
         cast(ctx).cancels.append(t.allocator, id) catch {};
@@ -142,6 +168,7 @@ const Caller = struct {
     scopes: scope.Scopes = scope.full,
     body: []const u8 = body_x,
     digest: ?[32]u8 = null,
+    fail_after: ?*std.atomic.Value(bool) = null,
 };
 
 /// One forget through the dispatcher, as the connection thread hands it over after the key gate; status and body.
@@ -165,15 +192,30 @@ fn call(srv: *Server, a: Allocator, c: Caller) !struct { status: u16, body: json
         .key_scopes = c.scopes,
         .key_digest = c.digest,
     };
-    routes.dispatch(srv, &conn, a);
+    var fault: FailOnce = .{ .child = a, .armed = c.fail_after };
+    routes.dispatch(srv, &conn, if (c.fail_after != null) fault.allocator() else a);
+    if (c.fail_after != null) try t.expect(fault.failed);
     const out = wire.bytes.items;
     const at = std.mem.indexOf(u8, out, "\r\n\r\n") orelse return error.MissingHttpHead;
     const status = try std.fmt.parseInt(u16, out["HTTP/1.1 ".len..][0..3], 10);
-    return .{ .status = status, .body = (try json.parse(a, out[at + 4 ..])).ok };
+    const parsed: json.Value = switch (try json.parse(a, out[at + 4 ..])) {
+        .ok => |v| v,
+        .err => .null, // the OOM path's plain 500 still has a status to assert
+    };
+    return .{ .status = status, .body = parsed };
 }
 
 fn code(body: json.Value) []const u8 {
     return body.get("error").?.strField("code").?;
+}
+
+fn nextTurn(srv: *Server, a: Allocator, began: u64) !void {
+    var cx: errors.Cx = .{ .a = a };
+    const input = try openai.chatInput(srv, &cx, (try json.parse(a, body_x)).ok);
+    const message = try json.newObject(a);
+    try message.put(a, "role", .{ .string = "assistant" });
+    try message.put(a, "content", .{ .string = "ok" });
+    warm.reply(srv, input, .{ .object = message }, null, false, null, 14, began);
 }
 
 test "security: imprint forget: a keyless server answers only a direct loopback caller" {
@@ -321,6 +363,62 @@ test "imprint forget: 501 where no store keeps states, and a model --idle-unload
     try t.expectEqual(@as(u32, 0), manager.active); // the forget's lease on the engine ended with it
 }
 
+test "imprint forget: a refused drop leaves a pre-existing reply warm-eligible" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{ .warm_turns = true };
+    defer e.cancels.deinit(t.allocator);
+    const bare = try serve(e.bare(), null);
+    defer bare.deinit();
+    try warm.live.track(t.io, 950);
+    defer warm.live.untrack(t.io, 950);
+    const began = warm.forgets.load(.seq_cst);
+    try t.expectEqual(@as(u16, 501), (try call(bare, a, .{})).status);
+    try nextTurn(bare, a, began);
+    try t.expectEqual(@as(u32, 1), e.submits);
+    try t.expectEqual(began, warm.forgets.load(.seq_cst));
+    try t.expectEqual(@as(usize, 0), e.cancels.items.len);
+}
+
+test "imprint forget: a withdrawn drop leaves a pre-existing reply warm-eligible" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{ .warm_turns = true, .answers = false };
+    defer e.cancels.deinit(t.allocator);
+    const srv = try serve(e.engine(), null);
+    defer srv.deinit();
+    try warm.live.track(t.io, 950);
+    defer warm.live.untrack(t.io, 950);
+    const began = warm.forgets.load(.seq_cst);
+    const ask = try srv.gpa.create(Ask);
+    ask.* = .{ .op = .drop };
+    defer srv.gpa.destroy(ask);
+    var submitted = false;
+    const withdrawn = (try flush.holdOn(srv, a, ask, 20, "forget", &submitted)).?;
+    try t.expect(submitted);
+    try t.expectEqual(@as(u16, 503), withdrawn.status);
+    try t.expectEqual(api.ImprintClaim.withdrawn, ask.claim.load(.acquire));
+    try nextTurn(srv, a, began);
+    try t.expectEqual(@as(u32, 1), e.submits);
+    try t.expectEqual(began, warm.forgets.load(.seq_cst));
+    try t.expectEqual(@as(usize, 0), e.cancels.items.len);
+}
+
+test "imprint forget: OOM constructing a 501 releases the ask and all owned request slices" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{};
+    defer e.cancels.deinit(t.allocator);
+    const srv = try serve(e.refusing(), null);
+    defer srv.deinit();
+    const got = try call(srv, a, .{ .fail_after = &e.refused });
+    try t.expectEqual(@as(u16, 500), got.status);
+    try t.expectEqual(@as(u32, 0), e.asks);
+}
+
 test "imprint forget: warm passes in flight are cancelled, and a reply begun before it warms no next turn" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -350,12 +448,12 @@ test "imprint forget: warm passes in flight are cancelled, and a reply begun bef
     try t.expectEqual(@as(u32, 2), e.submits); // a turn after it warms as before
 }
 
-test "imprint forget: a tracked warm cannot finish after the drop returns" {
+test "imprint forget: a tracked asynchronous warm is cancelled before its gated completion" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var gate: SubmitGate = .{};
-    var e: Engine = .{ .warm_turns = true, .gate = &gate };
+    var gate: CompletionGate = .{};
+    var e: Engine = .{ .warm_turns = true, .completion = &gate };
     defer e.cancels.deinit(t.allocator);
     const srv = try serve(e.engine(), null);
     defer srv.deinit();
@@ -364,37 +462,22 @@ test "imprint forget: a tracked warm cannot finish after the drop returns" {
     const message = try json.newObject(a);
     try message.put(a, "role", .{ .string = "assistant" });
     try message.put(a, "content", .{ .string = "ok" });
-    const Race = struct {
-        srv: *Server,
-        a: Allocator,
-        input: @TypeOf(input),
-        message: json.Value,
-        began: u64,
-        status: u16 = 0,
-        err: ?anyerror = null,
-        fn pass(r: *@This()) void {
-            warm.reply(r.srv, r.input, r.message, null, false, null, 14, r.began);
-        }
-        fn forget(r: *@This()) void {
-            const got = call(r.srv, r.a, .{}) catch |err| {
-                r.err = err;
-                return;
-            };
-            r.status = got.status;
-        }
-    };
-    var race: Race = .{ .srv = srv, .a = a, .input = input, .message = .{ .object = message }, .began = warm.forgets.load(.seq_cst) };
-    const passer = try std.Thread.spawn(.{}, Race.pass, .{&race});
-    while (!gate.entered.load(.acquire)) std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
-    const forgetter = try std.Thread.spawn(.{}, Race.forget, .{&race});
-    var waited: u32 = 0;
-    while (!e.answered.load(.acquire) and waited < 250) : (waited += 1)
-        std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
+    warm.reply(srv, input, .{ .object = message }, null, false, null, 14, warm.forgets.load(.seq_cst));
+    defer {
+        gate.release.store(true, .release);
+        e.complete();
+    }
+    try t.expectEqual(@as(u32, 1), e.submits);
+    const id = e.pending.?.id; // submit returned without finished: forget can take submissions while this stays tracked
+    try t.expect(std.mem.indexOfScalar(api.Id, warm.live.ids.items, id) != null);
+    try t.expectEqual(@as(u16, 200), (try call(srv, a, .{})).status);
+    try t.expectEqualSlices(api.Id, &.{id}, e.cancels.items);
+    try t.expect(e.pending != null); // cancellation did not finish the engine's asynchronous request
+    try t.expect(std.mem.indexOfScalar(api.Id, warm.live.ids.items, id) == null); // forget detached the tracked snapshot
     gate.release.store(true, .release);
-    passer.join();
-    forgetter.join();
-    if (race.err) |err| return err;
-    try t.expectEqual(@as(u16, 200), race.status);
+    e.complete();
+    try t.expect(e.pending == null);
+    try t.expect(std.mem.indexOfScalar(api.Id, warm.live.ids.items, id) == null);
     try t.expect(!e.warm_retained.load(.acquire));
 }
 

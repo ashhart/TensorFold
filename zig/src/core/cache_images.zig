@@ -37,6 +37,17 @@ pub fn matches(s: *const pc.Store, e: *const pc.Entry) bool {
     return e.image_frame == s.image_frame and equal(e.images, s.image_query orelse &.{}, @intCast(e.tokens.len));
 }
 
+/// Continue the named request when image identities match through `at`; later images may add a frame.
+pub fn continues(s: *const pc.Store, e: *const pc.Entry, at: u32) bool {
+    var n: usize = 0;
+    for (s.image_query orelse &.{}) |i| if (i.at < at) {
+        if (n == e.images.len or !std.meta.eql(e.images[n], identity(i))) return false;
+        n += 1;
+    };
+    if (n < e.images.len and e.images[n].at < at) return false;
+    return e.image_frame == s.image_frame or e.images.len > n;
+}
+
 /// Store operations run on one engine thread. A scoped query must not nest another image operation.
 pub fn lookupUser(s: *pc.Store, a: Allocator, prompt: []const u32, born: u32, history: u32, rewind: u32, user: u32, shared: []const u32, starts: []const u32, spans: []const modes.Span, images: []const Image) !pc.Lookup {
     return lookupUserFrame(s, a, prompt, born, history, rewind, user, shared, starts, spans, images, 0);

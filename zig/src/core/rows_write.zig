@@ -35,6 +35,7 @@ pub fn imageNoted(s: *const pc.Store, tokens: []const u32) bool {
 
 pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
     if (r.stopped) return;
+    if (e.salt != null) return; // disk names and metadata have no exact tenant identity
     if (e.image_frame != 0 or e.images.len != 0 or !@import("cache_images.zig").diskSafe(e.tokens)) {
         if (!e.image_noted) pc.note("imprint: {d} tokens kept RAM-only (ImageConversation); image states are not written to disk", .{e.at});
         e.image_noted = true;

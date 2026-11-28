@@ -212,6 +212,35 @@ test "drop: an unrelated write slower than the settle limit still lands" {
     try t.expectEqualSlices(u32, theirs[0..601], x.r.states.items[0].tokens);
 }
 
+test "drop: an earlier text turn forgets later image states, including a framed family" {
+    var f: fake.Fake = .{ .gpa = a };
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    const words: [3000]u32 = @splat(11);
+    const later: Image = .{ .pixels = &.{}, .gh = 2, .gw = 2, .at = 1500, .tokens = 1, .hash = 7 };
+    f.prompt = &words;
+    f.at = 2000;
+    try t.expect(s.keepBornImages(&words, 3000, 2000, null, &.{}, &.{}, &.{later}));
+    const frame: u32 = 42;
+    var framed_words = words;
+    framed_words[0] = pc.framed(words[0], frame);
+    f.prompt = &framed_words;
+    f.at = 2500;
+    try t.expect(s.keepBornFrame(&framed_words, 3000, 2500, null, &.{}, &.{}, &.{later}, frame));
+    try t.expectEqual(@as(usize, 2), s.entries.items.len);
+    var named: Ask = .{ .op = .drop, .prompt = words[0..1000] };
+    named.answer(&s, .{});
+    try t.expect(named.done.load(.acquire));
+    try t.expectEqual(@as(u32, 2), named.dropped);
+    try t.expectEqual(@as(usize, 0), s.entries.items.len);
+    const cold = try s.lookupUserImages(a, &words, 3000, 2900, 0, 0, &.{}, &.{}, &.{}, &.{later});
+    defer a.free(cold.marks);
+    try t.expect(cold.entry == null);
+    const framed_cold = try s.lookupUserFrame(a, &framed_words, 3000, 2900, 0, 0, &.{}, &.{}, &.{}, &.{later}, frame);
+    defer a.free(framed_cold.marks);
+    try t.expect(framed_cold.entry == null);
+}
+
 test "drop: a compact image collision leaves the other exact image state" {
     var f: fake.Fake = .{ .gpa = a };
     var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
@@ -232,12 +261,9 @@ test "drop: a compact image collision leaves the other exact image state" {
     var named: Ask = .{ .op = .drop, .prompt = &words, .images = &.{first} };
     named.answer(&s, .{});
     try t.expect(named.done.load(.acquire));
-    try t.expect(named.dropped < 2);
-    var other_left = false;
-    for (s.entries.items) |e| if (!e.expired and e.images.len == 1 and e.images[0].hash == 8) {
-        other_left = true;
-    };
-    try t.expect(other_left);
+    try t.expectEqual(@as(u32, 1), named.dropped);
+    try t.expectEqual(@as(usize, 1), s.entries.items.len);
+    try t.expectEqual(@as(u64, 8), s.entries.items[0].images[0].hash); // hash 7 went; the exact hash-8 conversation stays
 }
 
 test "drop: identical masked cache words delete only the named salt" {
@@ -265,6 +291,46 @@ test "drop: identical masked cache words delete only the named salt" {
     s.salt = two;
     const other = s.find(&words, &.{}, &.{}) orelse return error.TestUnexpectedResult;
     try t.expectEqual(@as(u32, 2000), other.at);
+}
+
+test "drop: low-bit salted states stay off disk and a salted drop leaves ambiguous disk states" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    var f: fake.Fake = .{ .gpa = a };
+    const r = try rows.Rows.open(a, f.snapshots(), options(root));
+    defer r.deinit();
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    s.disk = r;
+    const words: [3000]u32 = @splat(11);
+    const one: u64 = 0x1111_2222_3333_4444;
+    const two: u64 = 0x5555_6666_7777_8888;
+    s.salt = one;
+    try keep(&s, &f, r, &words, 1000);
+    s.salt = two;
+    try keep(&s, &f, r, &words, 2000);
+    s.salt = null;
+    try keep(&s, &f, r, &words, 2500); // the ordinary unsalted disk-deletion control
+    try t.expectEqual(@as(usize, 3), s.entries.items.len);
+    try t.expectEqual(@as(usize, 1), r.states.items.len); // neither low-bit salted state spilled
+    var named: Ask = .{ .op = .drop, .prompt = &words, .salt = one };
+    named.answer(&s, .{});
+    try t.expect(named.done.load(.acquire));
+    try t.expectEqual(@as(u32, 1), named.dropped);
+    try t.expectEqual(@as(u32, 0), named.disk_dropped);
+    try t.expectEqual(@as(usize, 1), r.states.items.len);
+    try t.expectEqual(@as(u32, 2500), r.states.items[0].at);
+    try t.expectEqual(@as(usize, 2), s.entries.items.len);
+    try t.expectEqual(@as(?u64, two), s.entries.items[0].salt);
+    try t.expectEqual(@as(?u64, null), s.entries.items[1].salt);
+    const plain = drop(&s, &words);
+    try t.expectEqual(@as(u32, 1), plain.dropped);
+    try t.expectEqual(@as(u32, 1), plain.disk_dropped);
+    try t.expectEqual(@as(usize, 0), r.states.items.len);
+    try t.expectEqual(@as(usize, 1), s.entries.items.len);
+    try t.expectEqual(@as(?u64, two), s.entries.items[0].salt);
 }
 
 test "drop: a salted shared survivor reports the same RAM resume as a real lookup" {
