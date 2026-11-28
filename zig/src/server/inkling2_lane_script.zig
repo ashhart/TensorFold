@@ -3,7 +3,37 @@ const std = @import("std");
 const api = @import("engine_api");
 const lanes = @import("lanes");
 
+fn grammarAccept(_: *anyopaque, _: u32) !bool {
+    return true;
+}
+
+fn grammarRollback(_: *anyopaque, _: usize) !void {}
+
+fn grammarTerminated(_: *anyopaque) bool {
+    return false;
+}
+
+fn grammarFill(_: *anyopaque, words: []u32) !void {
+    @memset(words, std.math.maxInt(u32));
+}
+
+fn grammarDrafts(_: *anyopaque, _: []u32) !usize {
+    return 0;
+}
+
+fn grammarFree(_: *anyopaque) void {}
+
 pub fn submit(a: std.mem.Allocator, id: api.Id, request: *const api.Request, sink: api.Sink, reply: []const u32, stride: usize) !void {
+    var grammar_state: u8 = 0;
+    var grammar: lanes.grammar.Constraint = undefined;
+    if (request.structure) |st| grammar = .init(.{ .ptr = &grammar_state, .vtable = &.{
+        .accept = grammarAccept,
+        .rollback = grammarRollback,
+        .terminated = grammarTerminated,
+        .fill = grammarFill,
+        .drafts = grammarDrafts,
+        .free = grammarFree,
+    } }, 4, st.after);
     var stream = try lanes.Stream.init(a, .{
         .id = "inkling-required-stop",
         .prompt = request.prompt,
@@ -13,6 +43,7 @@ pub fn submit(a: std.mem.Allocator, id: api.Id, request: *const api.Request, sin
         .think_budget = request.think_budget,
         .think_close = request.think_close,
         .think_end = if (request.think_end) |end| end else -1,
+        .grammar = if (request.structure != null) &grammar else null,
     });
     defer stream.deinit(a);
     var start: usize = 0;
