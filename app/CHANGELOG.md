@@ -8,6 +8,9 @@ See the [engine changelog](../CHANGELOG.md) for engine releases.
 These are highlights from changes merged after Desktop 1.0.0. They are available in builds from
 current source and are awaiting a packaged Desktop release.
 
+- Settings → **Activity** reads the engine request log: each request beside its reply, with tokens,
+  timings and text. [#5541](https://github.com/ashhart/TensorFold/pull/5541)
+
 - With the built-in engine, a conversation's title is generated after the reply finishes, so the title request no longer
   shares the engine with your reply and slows it. [#4072](https://github.com/ashhart/TensorFold/pull/4072) Thanks @AIFlowML.
 - Search in **Current conversation** ignores the project filter from **All saved conversations**.
