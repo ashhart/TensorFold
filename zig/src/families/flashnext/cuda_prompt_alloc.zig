@@ -52,22 +52,7 @@ pub fn zeros(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, 
 fn made(comptime B: type, gpa: std.mem.Allocator, n: usize, src: anytype) ![]B {
     return makeBuffers(B, gpa, n, src, true);
 }
-/// Shared allocation and rollback with explicit filling.
-fn makeBuffers(comptime B: type, gpa: std.mem.Allocator, n: usize, src: anytype, comptime fill: bool) ![]B {
-    const out = try gpa.alloc(B, n);
-    var held: usize = 0;
-    errdefer {
-        if (@hasDecl(@TypeOf(src), "drain")) src.drain();
-        for (out[0..held]) |*b| b.free();
-        gpa.free(out);
-    }
-    while (held < n) {
-        out[held] = try src.make();
-        held += 1; // counted before its fill, so a failed fill frees it with the rest
-        if (fill) try src.fill(&out[held - 1]);
-    }
-    return out;
-}
+const makeBuffers = @import("cuda_buffers.zig").makeBuffers;
 
 test "a failed fill frees the buffer it was filling and every one before it" {
     const Fake = struct {
