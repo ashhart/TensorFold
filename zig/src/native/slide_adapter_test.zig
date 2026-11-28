@@ -200,3 +200,17 @@ test "lesson adapter: usage capability requires an audited whole pocket learner"
     try std.testing.expect(!cap(Fake{ .whole = true, .method = .other }));
     try std.testing.expect(!cap(struct {}{}));
 }
+
+test "lesson adapter: unsupported final usage disables backend capture" {
+    const Family = struct {
+        pub fn setUsageEnabled(ctx: *anyopaque, enabled: bool) void {
+            const capture: *bool = @ptrCast(@alignCast(ctx));
+            capture.* = enabled;
+        }
+    };
+    var capture = true;
+    const loaded = .{ .pocket_usage = true, .ctx = @as(*anyopaque, @ptrCast(&capture)) };
+    const supported = @import("slide_adapter.zig").finalPocketUsage(Family, loaded, false);
+    try std.testing.expect(!supported);
+    try std.testing.expect(!capture);
+}
