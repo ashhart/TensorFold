@@ -86,6 +86,7 @@ pub fn rename(fd: c_int, temporary: [*:0]const u8, destination: [*:0]const u8) !
         if (backup) |name| {
             if (renameAt(fd, name.ptr, fd, destination) != 0) {
                 _ = renameAt(fd, destination, fd, temporary);
+                backup = null; // The recovery name retains the old inode; the caller owns only its staging cleanup.
                 return err;
             }
             backup = null;
@@ -95,13 +96,13 @@ pub fn rename(fd: c_int, temporary: [*:0]const u8, destination: [*:0]const u8) !
     };
 }
 
-/// Keep the previous inode under an ignored staging name while its public name is replaced.
+/// Keep the previous inode under a recovery name that staging cleanup must not discard.
 fn linkBackup(fd: c_int, destination: [*:0]const u8, buf: *[128]u8) !?[:0]const u8 {
     for (0..32) |_| {
         const nonce = serial.fetchAdd(1, .monotonic);
         const name = std.fmt.bufPrintSentinel(
             buf,
-            "{s}.rollback.{d}.{d}.part",
+            "{s}.rollback.{d}.{d}",
             .{ destination, platform.c.getpid(), nonce },
             0,
         ) catch return error.RowsDir;
