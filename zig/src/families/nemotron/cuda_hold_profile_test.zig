@@ -1,7 +1,10 @@
-//! The hold's zero-clock contract (A8): HOLD_PROFILE off zeroes hold_clock_reads; a structural scan gates holdMs.
-//! The F4 extension: the counter control drives the REAL hold path (lr.hold) — disabled, hold writes
-//! none of the ten accumulators and reads no clock; latched on, both move. Fail-before (F4): the
-//! ungated ten-reset block wrote every accumulator through this same pass.
+// The hold's zero-clock contract (A8): HOLD_PROFILE off zeroes hold_clock_reads; a structural scan gates holdMs.
+
+// The F4 extension: the counter control drives the REAL hold path (lr.hold) — disabled, hold writes
+
+// none of the ten accumulators and reads no clock; latched on, both move. Fail-before (F4): the
+
+// ungated ten-reset block wrote every accumulator through this same pass.
 
 const std = @import("std");
 const cuda = @import("cuda");
@@ -140,8 +143,9 @@ const HoldFake = struct {
 
 const staged_bytes = lc.scores_at + lc.scores_bytes + 4096;
 
-/// A zero-GPU Draft the lr.hold entry drives end to end (the state_span arm plus the engine's
-/// embed/draw/attention faces); `staged` rides the caller's allocator, the head weights an arena.
+// A zero-GPU Draft the lr.hold entry drives end to end (the state_span arm plus the engine's
+
+// embed/draw/attention faces); `staged` rides the caller's allocator, the head weights an arena.
 const HoldRig = struct {
     driver: cuda.Driver = undefined,
     ctx_dev: cuda.Context = undefined,
