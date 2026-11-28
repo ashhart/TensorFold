@@ -90,7 +90,9 @@ pub const Steer = struct {
         for (0..k) |i| {
             const d, const x = for (0..1 << 20) |_| {
                 const dir = rng.float(f32) * 2 - 1;
-                const row: u16 = @truncate(@as(u32, @bitCast(-(s.p.alpha * dir))) >> 16);
+                const step = s.p.alpha * dir;
+                if (step == 0) continue;
+                const row: u16 = @truncate(@as(u32, @bitCast(-step)) >> 16);
                 const v = c.fromBf16(row);
                 if (bits(v, s.p.alpha, dir) != fused(v, s.p.alpha, dir)) break .{ dir, row };
             } else return error.OrderInvisible;
