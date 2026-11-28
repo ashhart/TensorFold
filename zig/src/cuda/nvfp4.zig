@@ -71,6 +71,7 @@ pub const Prompt = struct {
     lean: Function, // prompt_lean FP4, bf16 out
     lean_f32: Function, // and fp32 out
     lean_swiglu: Function, // a gate/up pair on the lean tile, bf16(silu(gate) * up) out
+    dense_lean: [2]?Function = .{ null, null }, // optional 64 x 128 tile; GLM loads it only under its own flag
     sms: usize, // the current device's multiprocessors: prompt_lean's blocks (one a multiprocessor, tiles in turn)
 
     pub const Tile = enum { lean, classic };
@@ -104,6 +105,27 @@ pub const Prompt = struct {
         std.fmt.comptimePrint(lean_name, .{1}),
         std.fmt.comptimePrint(lean_name, .{2}),
     };
+
+    pub const dense_lean_symbols = [2][:0]const u8{
+        "_ZN11tf_prompt1611prompt_leanILi0ELi64ELi128ELi2ELi4ELi3ELi0EEEvPK13__nv_bfloat16PKhS5_fPviiiiiiS5_S5_fPKi",
+        "_ZN11tf_prompt1611prompt_leanILi0ELi64ELi128ELi2ELi4ELi3ELi1EEEvPK13__nv_bfloat16PKhS5_fPviiiiiiS5_S5_fPKi",
+    };
+    pub fn denseLeanSharedBytes() u32 {
+        return 3 * (64 * group * 2 + 128 * group / 2 + 128 * 4) + 48;
+    }
+    /// Same K16 fragments and rounding, independent 64 x 128 tiles, at most two blocks per multiprocessor.
+    pub fn denseMatmulOut(p: Prompt, s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, out: qmmf.Out) !void {
+        if (w.mode != .fp4) return error.FormatMismatch;
+        const f = p.dense_lean[if (out == .f32) 1 else 0] orelse return error.FormatNotLoaded;
+        return run(s, x, ldx, m, w, y, f, .{
+            .bm = 64,
+            .bn = 128,
+            .threads = 256,
+            .shared = denseLeanSharedBytes(),
+            .blocks = 2 * p.sms,
+            .lean = true,
+        }, null);
+    }
 
     /// prompt16.cu LeanTile<FP4, 128, 256, 1, 8, 3>::SMEM: three stages, then a full and an empty barrier each.
     pub fn leanSharedBytes() u32 {
@@ -143,6 +165,15 @@ pub const Prompt = struct {
         var sms: c_int = 0;
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
         return .{ .mod = mod, .fp4 = fp4, .fp8 = fp8, .fp4_f32 = fp4_f32, .bf16 = bf16, .bf16_f32 = bf16_f32, .lean = lean, .lean_f32 = lean_f32, .lean_swiglu = lean_swiglu, .sms = @intCast(@max(sms, 1)) };
+    }
+
+    /// GLM's enabled dense-lean path resolves its optional symbols; shared loading does not require them.
+    pub fn loadDenseLean(p: *Prompt) !void {
+        for (&p.dense_lean, dense_lean_symbols) |*slot, symbol| {
+            const f = try p.mod.function(symbol);
+            try f.allowDynamicShared(denseLeanSharedBytes());
+            slot.* = f;
+        }
     }
 
     pub fn unload(p: *Prompt) void {
