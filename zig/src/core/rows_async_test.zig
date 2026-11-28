@@ -542,3 +542,25 @@ test "write-behind: a kept remote state never reaches the disk's queue, and the 
     try x.keep(&tokens, 600); // the engine's own copy, which hides the remote one
     try std.testing.expectEqual(@as(usize, 1), x.r.queue.items.len);
 }
+
+test "POSIX dot reopen scans independently after an earlier scan reached parent EOF" {
+    if (platform.windows) return error.SkipZigTest;
+    const t = std.testing;
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "entry", .data = "contents" });
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    const dir = try rowdir.openPath(root);
+    defer rowdir.close(dir);
+    for (0..2) |_| {
+        const stream = try rowdir.scan(dir);
+        defer _ = platform.c.closedir(stream);
+        var found = false;
+        while (platform.c.readdir(stream)) |entry| {
+            if (std.mem.eql(u8, std.mem.sliceTo(&entry.name, 0), "entry")) found = true;
+        }
+        try t.expect(found);
+    }
+}
