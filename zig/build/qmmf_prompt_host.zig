@@ -9,6 +9,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, st
         const m = b.createModule(.{ .root_source_file = b.path(b.fmt("zig/tests/cuda/{s}", .{file})), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
         sk1.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"QMMF SK1:"} })).step);
     }
+    step.dependOn(sk1);
 
     const isolation = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/qmmf_fused_split_host.zig"),
