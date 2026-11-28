@@ -13,6 +13,7 @@ import { beginComposerDraftPurge, endComposerDraftPurge } from './store/composer
 import { normalizeAgentPresets } from '../shared/bot-policy'
 import { registerReadableExportRuntime } from './main/host/readable-export-runtime'
 import { registerDocumentLibraryRuntime, quiesceDocumentLibrary, resumeDocumentLibrary, purgeDocumentLibrary } from './main/host/document-library-runtime'
+import { registerRequestLogView } from './main/host/request-log-ipc'
 import { registerConversationSearchRuntime } from './main/host/conversation-search-runtime'
 import { recoverInterruptedConnectorDeliveries } from './main/host/connector-outbound-delivery'
 import { stopAllWhatsAppBridges } from './agent/whatsapp-bridge'
@@ -790,6 +791,7 @@ registerInputHistoryIpc({ reserveOperation: () => workspaceMutationGuard.reserve
 registerMessageQuoteIpc({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['input:quotes'] }) })
 registerReadableExportRuntime({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['export:readable'] }) })
 registerDocumentLibraryRuntime({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['documents:library'] }) })
+  registerRequestLogView()
 const attachmentTextService = createAttachmentTextService({ helperPath: computerHelperPath })
 handle('attachments:textCapability', () => { requireSecurityRole('operator', 'check local text extraction'); return attachmentTextService.getCapability() })
 handle('attachments:extractText', (_event, input) => { requireSecurityRole('operator', 'read text from a selected file'); return attachmentTextService.extract(input) })

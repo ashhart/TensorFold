@@ -5,6 +5,7 @@ import { workspaceBackupPreload } from './preload/workspace-backup'
 import { readableExportPreload } from './preload/readable-export'
 import { conversationSearchPreload } from './preload/conversation-search'
 import { documentLibraryPreload } from './preload/document-library'
+import { requestLogViewPreload } from './preload/request-log-view'
 import { googleWorkspacePreload } from './preload/google-workspace'
 import { modelBenchmarkPreload } from './preload/model-benchmark'
 import type { TelegramRemoteConfigInput } from '../shared/telegram-remote'
@@ -49,6 +50,7 @@ const api = {
   ...readableExportPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...conversationSearchPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...documentLibraryPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
+  ...requestLogViewPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...modelBenchmarkPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   verifyTelegram: () => ipcRenderer.invoke('bot:verifyTelegram'),
   configureTelegramRemote: (input: TelegramRemoteConfigInput) => ipcRenderer.invoke('bot:configureTelegramRemote', input),
