@@ -93,6 +93,7 @@ fn runPaged(o: *Owner, rows: []const usize, cap: usize, paged: bool) !void {
         out[i] = .{ .sampled = &sampled[i], .drafts = &.{} };
         drafted[i] = i;
         o.lanes_[i].draft.?.logit_paged = paged;
+        o.lanes_[i].draft.?.window_scores = 0; // a reused draft's last verify is not this run's
         row_ids[i] = @splat(@as(u32, @intCast(10 + i))); // distinct scores a stream's draw must read back as its own
     }
     o.log = .{};
