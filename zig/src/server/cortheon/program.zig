@@ -88,7 +88,7 @@ fn boundary(text: []const u8, at: usize) bool {
 
 /// Whether one of `phrases` appears in `text` on word boundaries, case-insensitively.
 pub fn hasPhrase(text: []const u8, phrases: []const []const u8) bool {
-    inline for (phrases) |p| {
+    for (phrases) |p| {
         var from: usize = 0;
         while (std.ascii.findIgnoreCasePos(text, from, p)) |at| : (from = at + 1) {
             const before_ok = at == 0 or !std.ascii.isAlphanumeric(text[at - 1]) or !std.ascii.isAlphanumeric(p[0]);
@@ -272,7 +272,7 @@ fn spanishDocumentationGuidedCodeFix(a: Allocator, goal: []const u8) bool {
     if (!hasPhrase(goal, phrases)) return false;
     const masked = a.dupe(u8, goal) catch return false;
     defer a.free(masked);
-    for (phrases) |p| {
+    inline for (phrases) |p| {
         var from: usize = 0;
         while (std.ascii.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
             @memset(masked[at .. at + p.len], ' ');
