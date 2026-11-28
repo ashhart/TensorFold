@@ -16,9 +16,9 @@ MANY = re.compile(r'^&\.\{\s*("(?:[^"\\]|\\.)*"\s*,\s*)*"(?:[^"\\]|\\.)*"\s*,?\s
 CONST = re.compile(rf"^(?:\s*pub\s+|)const\s+(\w+)\s*(?::\s*[^=]+)?=\s*{LITERAL}\s*;", re.M)
 # A declaration whose type is an environment map, and the aliases that unwrap or copy one.
 MAP_DECL = re.compile(r"\b(\w+)\s*:\s*[?*\s]*(?:const\s+)?(?:std\.process\.)?Environ\.Map\b")
-MAP_ALIAS = (re.compile(r"\b(?:const|var)\s+(?P<new>\w+)\s*(?::[^=;]+)?=\s*&?(?:[\w.]+\.)?(?P<old>\w+)\s+orelse\b"),
-             re.compile(r"\b(?:const|var)\s+(?P<new>\w+)\s*(?::[^=;]+)?=\s*&?(?:[\w.]+\.)?(?P<old>\w+)\s*;"),
-             re.compile(r"\bif\s*\(\s*(?:[\w.]+\.)?(?P<old>\w+)\s*\)\s*\|\s*\*?(?P<new>\w+)\s*\|"))
+MAP_ALIAS = (re.compile(r"\b(?:const|var)\s+(?P<new>\w+)\s*(?::[^=;]+)?=\s*&?(?P<owner>[\w.]+\.)?(?P<old>\w+)\s+orelse\b"),
+             re.compile(r"\b(?:const|var)\s+(?P<new>\w+)\s*(?::[^=;]+)?=\s*&?(?P<owner>[\w.]+\.)?(?P<old>\w+)\s*;"),
+             re.compile(r"\bif\s*\(\s*(?P<owner>[\w.]+\.)?(?P<old>\w+)\s*\)\s*\|\s*\*?(?P<new>\w+)\s*\|"))
 MAP_TYPE = re.compile(r"^\s*(?:pub\s+)?const\s+(\w+)\s*=\s*(?:std\.process\.)?Environ\.Map\s*;", re.M)
 # A parameter or alias typed as a function from a name to its optional value: calls through it are lookups.
 GETTER_TYPE = r"\*const\s+fn\s*\(\s*\[(?:\*)?(?::0)?\]const\s+u8\s*\)\s*(?:callconv\(\.c\)\s*)?\?\["
@@ -94,14 +94,15 @@ def arguments(code: str, text: str, open_at: int) -> tuple[list[str], int]:
     return [], len(code)
 
 
-def map_names(code: str) -> set[str]:
-    """The identifiers in one file that hold an environment map or Process: declared with its type, or unwrapped."""
+def map_names(code: str, fields: set[str]) -> set[str]:
+    """The identifiers holding an environment map or Process, including typed fields and their unwrapped aliases."""
     held = set(MAP_DECL.findall(code)) | {"environ_map"}
     held |= set(re.findall(r"\b(\w+)\s*:\s*(?:@import\(\"sys\"\)\.|[\w.]*\.)?environment\.Process\b", code))
     for alias in MAP_TYPE.findall(code):
         held |= set(re.findall(rf"\b(\w+)\s*:\s*[?*\s]*(?:const\s+)?{alias}\b", code))
     while True:
-        more = {m["new"] for pattern in MAP_ALIAS for m in pattern.finditer(code) if m["old"] in held} - held
+        more = {m["new"] for pattern in MAP_ALIAS for m in pattern.finditer(code)
+                if m["old"] in held or (m["owner"] and m["old"] in fields)} - held
         if not more:
             return held
         held |= more
@@ -186,7 +187,7 @@ def base(src: Source, fields: set[str], consts: dict) -> list[Read]:
     for method, index in TEST_ENV:
         rx = re.compile(rf"(?<![\w])(?:[\w.]*\.)?(?:{testing})\.environ\.{method}\(")
         found += calls(src, rx, index, consts, test=True)
-    held = map_names(src.code)
+    held = map_names(src.code, fields)
     types = "|".join([GETTER_TYPE] + [rf"{a}\b" for a in GETTER_ALIAS.findall(src.code)])
     for getter in sorted(set(re.findall(rf"\b(\w+)\s*:\s*(?:comptime\s+)?(?:{types})", src.code))):
         found += calls(src, re.compile(rf"(?<![\w.]){getter}\("), 0, consts)

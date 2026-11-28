@@ -107,6 +107,15 @@ pub const Trace = struct {
     }
 };
 
+/// TF_TIMING=1: each call's wall time on stderr.
+pub fn timing(what: []const u8, io: std.Io, t0: std.Io.Timestamp) void {
+    if (!(platform.environment.read(bool, "TF_TIMING", false) catch false)) return;
+    const now = std.Io.Clock.awake.now(io);
+    const ns: f64 = @floatFromInt(t0.durationTo(now).toNanoseconds());
+    const at: f64 = @floatFromInt(@mod(now.toNanoseconds(), 1_000_000_000_000));
+    std.debug.print("[timing] {s} {d:.2} ms at {d:.1}\n", .{ what, ns / 1e6, at / 1e6 });
+}
+
 pub fn configure(a: std.mem.Allocator, g: anytype, extra: ?*attribution.Trace) !struct { on: bool, trace: ?*Trace } {
     const on = Trace.enabled();
     const trace = try Trace.create(a, extra != null or (on and g.hidden == 5120 and g.layers == 64 and g.experts == 0));
@@ -133,7 +142,7 @@ pub fn keep(self: anytype, windows: []const be.Window, paths: []const []const u3
     const attribution_scope = if (comptime @import("profile").round_attribution.enabled) attribution.scope(.keep_rollback) else {};
     defer if (comptime @import("profile").round_attribution.enabled) attribution_scope.end();
     const t0 = std.Io.Clock.awake.now(self.io);
-    defer @import("cuda_draft.zig").timing("keep", self.io, t0);
+    defer timing("keep", self.io, t0);
     for (windows, paths) |w, path| {
         const cache = try self.cacheOf(w.stream);
         if (cache.last == null) continue; // already kept: nothing to roll back

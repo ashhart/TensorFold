@@ -555,13 +555,7 @@ pub fn factsCopyMatch(d: anytype) i64 {
 }
 
 /// TF_TIMING=1: each call's wall time on stderr.
-pub fn timing(what: []const u8, io: std.Io, t0: std.Io.Timestamp) void {
-    if (!(platform.environment.read(bool, "TF_TIMING", false) catch false)) return;
-    const now = std.Io.Clock.awake.now(io);
-    const ns: f64 = @floatFromInt(t0.durationTo(now).toNanoseconds());
-    const at: f64 = @floatFromInt(@mod(now.toNanoseconds(), 1_000_000_000_000));
-    std.debug.print("[timing] {s} {d:.2} ms at {d:.1}\n", .{ what, ns / 1e6, at / 1e6 });
-}
+pub const timing = @import("cuda_round_timing.zig").timing;
 
 test {
     _ = tree;

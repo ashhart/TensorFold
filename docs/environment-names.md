@@ -271,6 +271,11 @@ reports the setting's own value, does not count as logging.
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
+| `TF_CUDA_ROUND_CONDITIONS` | release, tool, test | logs-content |
+| `TF_CUDA_ROUND_HEALTH_NONCE` | release, tool, test | other |
+| `TF_CUDA_ROUND_POLICY_RECORD` | release, tool, test | logs |
+| `TF_CUDA_ROUND_POLICY_REPLAY` | release, tool, test | loads |
+| `TF_CUDA_ROUND_TRACE` | release, tool, test | logs-content |
 | `TF_CUDA_SCHED` | release, tool, test | other |
 | `TF_CUDA_SEGMENTS` | release, tool, test | other |
 | `TF_CUDA_TEST_ATTN_MT2` | release, tool, test | other |

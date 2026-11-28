@@ -137,6 +137,17 @@ class Reads(unittest.TestCase):
         self.assertEqual(names, {"HOME", "USERPROFILE", "https_proxy", "PATH", "TF_BY_CONSTANT", "TMPDIR"})
         self.assertEqual(problems, [])
 
+    def test_an_unwrapped_typed_environment_map_field_is_a_read(self):
+        config = 'const std = @import("std");\npub const Config = struct { environ: ?*const std.process.Environ.Map = null };\n'
+        read = 'pub fn read(srv: anytype) void {\n    if (srv.config.environ) |env|\n        _ = env.get("TF_FIELD_UNWRAPPED");\n}\n'
+        unrelated = 'pub fn read(environ: anytype) void {\n    _ = environ.get("TF_UNRELATED");\n}\n'
+        files = {"zig/src/config.zig": config, "zig/src/read.zig": read, "zig/src/unrelated.zig": unrelated}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(env_lookups, "WRAPPERS", ()), \
+                mock.patch.object(env_lookups, "NAMED", {}):
+            found, problems = env_names.reads(tree(Path(d), files))
+        self.assertEqual({n for r in found for n in r.names}, {"TF_FIELD_UNWRAPPED"})
+        self.assertEqual(problems, [])
+
     def test_a_shaped_literal_no_lookup_reads_needs_an_explanation(self):
         shaped = {"TF_LOOKS_LIKE_ONE": "zig/src/reads.zig:19"}
         found = env_names.problems({}, {}, shaped)
