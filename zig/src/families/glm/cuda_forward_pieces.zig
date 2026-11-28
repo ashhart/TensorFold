@@ -53,13 +53,29 @@ pub const Pieces = struct {
 
     fn make(d: *const cuda.Driver, count: usize, side: cuda.Stream, owns_side: bool, tap_overlap: bool) !Pieces {
         var p: Pieces = .{ .count = count, .side = side, .filled = undefined, .gathered = undefined, .glues = undefined, .shared = undefined, .owns_side = owns_side };
+        var initialized: usize = 0;
+        errdefer {
+            for (p.filled[0..initialized], p.gathered[0..initialized], p.glues[0..initialized], p.shared[0..initialized]) |*a, *b, *g, *s| {
+                a.deinit();
+                b.deinit();
+                g.deinit();
+                s.deinit();
+            }
+            if (owns_side) p.side.deinit();
+        }
         for (&p.filled, &p.gathered, &p.glues, &p.shared) |*a, *b, *g, *s| {
             a.* = try cuda.Event.init(d, false);
             b.* = try cuda.Event.init(d, false);
             g.* = try cuda.Event.init(d, false);
             s.* = try cuda.Event.init(d, false);
+            initialized += 1;
         }
-        if (tap_overlap) p.tap_overlap = .{ .ready = try cuda.Event.init(d, false), .shared = try cuda.Event.init(d, false) };
+        if (tap_overlap) {
+            var ready = try cuda.Event.init(d, false);
+            errdefer ready.deinit();
+            const shared = try cuda.Event.init(d, false);
+            p.tap_overlap = .{ .ready = ready, .shared = shared };
+        }
         return p;
     }
 
@@ -70,7 +86,7 @@ pub const Pieces = struct {
             g.deinit();
             s.deinit();
         }
-        if (p.tap_overlap) |o| {
+        if (p.tap_overlap) |*o| {
             o.ready.deinit();
             o.shared.deinit();
         }
