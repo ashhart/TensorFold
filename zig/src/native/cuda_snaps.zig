@@ -31,6 +31,13 @@ pub fn passRules(comptime F: type, prompt_rows: u32) api.prompt_cache.Rules {
     return rules;
 }
 
+/// Final native-store rules: only a family's opt-in cross-rank request-start implementation warms across TP.
+pub fn storeRules(comptime F: type, tp: u32, prompt_rows: u32) api.prompt_cache.Rules {
+    var rules = passRules(F, prompt_rows);
+    if (tp != 1 and !@hasDecl(F, "request_starts_warm_quiet")) rules.warm = .off;
+    return rules;
+}
+
 // A chunk-invariant family's rows do not depend on where a pass cuts, so it keeps message starts by default.
 fn snapInvariant(comptime F: type) bool {
     return @hasDecl(F, "snap_cut_invariant") and F.snap_cut_invariant;
