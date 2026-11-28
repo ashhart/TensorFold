@@ -386,15 +386,7 @@ pub const Engine = struct {
     }
 
     /// Where a prompt pass of `len` ids starts: 0, or `from`'s position with its kept state restored.
-    fn prefillStart(e: *Engine, len: usize, from: ?Resume) !usize {
-        if (len == 0 or len + fw.window_rows >= e.cur.st.capacity) return error.PromptTooLong;
-        const r = from orelse return 0;
-        if (r.at == 0 or r.at >= len or !prompt_cuts.coldCut(len, e.cur.cuts.items, r.at)) return error.BadResume;
-        const ring = if (e.snaps.get(r.id)) |s| s.drafter_from != null else false; // DFlash2's context kept with it
-        try e.restoreState(r.id);
-        if (!ring) if (e.drafter) |dr| try dr.restart(e.slot, r.at); // the rows before it were never tapped
-        return r.at;
-    }
+    const prefillStart = @import("cuda_engine_prefill.zig").prefillStart;
 
     /// One chunk of a `len`-id prompt pass: `part` from `start` plus the next id; first token at the end, else null.
     pub fn prefillChunk(e: *Engine, part: []const u32, start: usize, len: usize, from: ?Resume, cancel: ?Cancel, marks: ?Marks) !?u32 {
