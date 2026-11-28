@@ -202,6 +202,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 out[i] = .{ .sampled = &sampled_buf[i], .drafts = &.{} };
                 drafted[i] = i;
                 o.lanes_[i].draft.?.logit_paged = opts.paged;
+                o.lanes_[i].draft.?.window_scores = 0; // a reused draft's last verify is not this run's
                 row_ids[i] = @splat(@as(u32, @intCast(10 + i))); // distinct scores a stream's draw must read back as its own
             }
             o.log = .{};
