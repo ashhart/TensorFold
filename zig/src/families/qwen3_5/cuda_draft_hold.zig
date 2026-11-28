@@ -1,7 +1,9 @@
 //! Opt-in short-context proposal passes; the target and N15 tree budget keep their existing rules.
 const std = @import("std");
 const draft = @import("cuda_draft.zig");
-const dr = @import("lanes").drafter;
+const engine = @import("cuda_engine.zig");
+const lanes = @import("lanes");
+const dr = lanes.drafter;
 pub const environment = @import("sys").environment;
 pub const cached_threshold: u32 = 16384;
 pub const setting = "TF_Q35_DFLASH_CONTEXT_HOLD";
@@ -71,5 +73,18 @@ fn hold(p: *anyopaque, items: []const dr.Hold) anyerror!void {
         ctx.* = d.streams.get(it.stream) orelse return error.UnknownStream;
         draft.frame.scan(ctx.*, it.tokens);
     }
-    return draft.frame.forwardBlock(d, items, contexts[0..items.len], block);
+    if (d.trace) |tr| for (contexts[0..items.len], 0..) |ctx, i| {
+        ctx.trace_base = i * (block - 1);
+        tr.captures[i] = .{ .nodes = tr.steps[i * (engine.most_window + 1) * lanes.draft_tree.branch ..][0 .. (engine.most_window + 1) * lanes.draft_tree.branch] };
+    };
+    try draft.frame.forwardBlock(d, items, contexts[0..items.len], block);
+    if (d.trace) |tr| for (items, contexts[0..items.len], 0..) |it, ctx, i| {
+        ctx.trace_active = !tr.broken and it.lanes == null and it.depth > 0 and ctx.grown > 0;
+        if (ctx.trace_active) {
+            ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx, block - 1), &tr.captures[i], it.position, it.pending, it.sampling) catch {
+                ctx.trace_active = false;
+                tr.recordDrop();
+            };
+        }
+    };
 }
