@@ -45,7 +45,8 @@ pub fn continues(s: *const pc.Store, e: *const pc.Entry, at: u32) bool {
         n += 1;
     };
     if (n < e.images.len and e.images[n].at < at) return false;
-    return e.image_frame == s.image_frame or e.images.len > n;
+    return e.image_frame == s.image_frame or e.images.len > n or
+        ((s.image_query == null or s.image_query.?.len == 0) and s.image_frame == 0 and e.image_frame != 0);
 }
 
 /// Store operations run on one engine thread. A scoped query must not nest another image operation.
