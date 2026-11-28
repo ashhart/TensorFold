@@ -395,7 +395,7 @@ pub const Metal = struct {
         for (segments[0..windows.len]) |seg| {
             const last = &seg.cache.last.?;
             last.committed = &self.scratch;
-            seg.cache.tap = self.tapped(seg.cache, last.rows, seg.tap, last.base);
+            if (self.scratch.taps != null) seg.cache.tap = self.tapped(seg.cache, last.rows, seg.tap, last.base);
         }
         const logits = self.scratch.logits.slice(u16, total * c.vocab);
         const best = self.scratch.best.slice(u32, 2 * total);
@@ -403,7 +403,9 @@ pub const Metal = struct {
         for (windows, out) |w, o| {
             if (o.sampled.len != w.rows() or o.drafts.len != w.rows() - 1) return error.InvalidLfmOutputs;
             try draw_timing.drawWindow(drawRow, self.gpa, w, o.sampled, logits[base * c.vocab ..][0 .. w.rows() * c.vocab], best[2 * base ..][0 .. 2 * w.rows()], draw_timing.Monotonic{});
-            @memcpy(o.drafts, self.scratch.ids.slice(u32, base + w.rows())[base + 1 ..][0 .. w.rows() - 1]);
+            if (w.held == 0) {
+                @memcpy(o.drafts, w.tokens);
+            } else @memcpy(o.drafts, self.scratch.ids.slice(u32, base + w.rows())[base + 1 ..][0 .. w.rows() - 1]);
             base += w.rows();
         }
     }
@@ -528,6 +530,7 @@ fn factsFor(width: u32, streams: u32, costs: []const lanes.config.Cost) lanes.Mo
 
 test {
     _ = @import("segments.zig"); // a shared round's table, with the family's tests
+    _ = @import("backend_resume_test.zig");
     try @import("draw_timing_test.zig").check(drawRow);
 }
 

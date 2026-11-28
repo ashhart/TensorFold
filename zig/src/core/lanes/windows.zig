@@ -93,7 +93,7 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
         if (copy.tokens.len > 0 and !extend) {
             p.kind = .copy;
             p.recalled = copy.recalled;
-            p.tokens = try a.dupe(u32, copy.tokens);
+            p.tokens = if (copied != null) copy.tokens else try a.dupe(u32, copy.tokens);
             try cut.prefix(a, &p, @intCast(keep));
         } else if (s.headDrafts() and queued != null) {
             const q = queued.?;
