@@ -13,11 +13,14 @@ const Stream = stream_.Stream;
 const warps = 8;
 /// The launch tiles: rows a tile shares each weight row across.
 const tiles = [_]usize{ 1, 4, 16, 32 };
+/// Rows past which rows() launches tf_dense_rows_tiled (a prompt's, an absorb's): the same bits, weights read less.
+pub const tiled_from = 64;
 
 pub const DenseRows = struct {
     mod: Module,
     fns: [tiles.len]Function,
     scaled_fns: [tiles.len]Function,
+    tiled: Function, // past `tiled_from` rows: 8 rows x 8 columns a warp, the same sums
 
     pub fn load(d: *const Driver) !DenseRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -29,7 +32,7 @@ pub const DenseRows = struct {
             fns[i] = try mod.function(std.fmt.comptimePrint("tf_dense_rows_{d}", .{t}));
             scaled[i] = try mod.function(std.fmt.comptimePrint("tf_dense_rows_scaled_{d}", .{t}));
         }
-        return .{ .mod = mod, .fns = fns, .scaled_fns = scaled };
+        return .{ .mod = mod, .fns = fns, .scaled_fns = scaled, .tiled = try mod.function("tf_dense_rows_tiled") };
     }
 
     pub fn unload(g: *DenseRows) void {
@@ -49,6 +52,7 @@ pub const DenseRows = struct {
     fn rowsWith(g: *const DenseRows, scale: ?u64, s: Stream, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, m: usize, n: usize, k: usize) !void {
         if (k % 8 != 0 or x % 16 != 0 or w % 16 != 0 or x_stride % 8 != 0) return error.Misaligned;
         if (m == 0 or n == 0) return;
+        const wide = scale == null and m > tiled_from;
         const i: usize = if (m == 1) 0 else if (m <= 4) 1 else if (m <= 16) 2 else 3;
         var a: launch_.Args = .{};
         a.add(x);
@@ -60,6 +64,10 @@ pub const DenseRows = struct {
         a.add(@as(i32, @intCast(m)));
         a.add(@as(i32, @intCast(n)));
         a.add(@as(i32, @intCast(k)));
+        if (wide) {
+            const grid: launch_.Dim3 = .{ .x = @intCast((n + 7) / 8), .y = @intCast((m + 63) / 64), .z = 1 };
+            return launch_.launch(g.tiled, .{ .grid = grid, .block = .{ .x = warps * 32 } }, s, &a);
+        }
         const grid: launch_.Dim3 = .{ .x = @intCast((n + warps - 1) / warps), .y = @intCast((m + tiles[i] - 1) / tiles[i]), .z = 1 };
         try launch_.launch(if (scale != null) g.scaled_fns[i] else g.fns[i], .{ .grid = grid, .block = .{ .x = warps * 32 } }, s, &a);
     }
