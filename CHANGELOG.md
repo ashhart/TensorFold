@@ -45,6 +45,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA kernel contract: on sm_120 and sm_121 the grouped EXL3 baseline controls (`tf_ctl_exl3_grouped_old_*`, main's loop that gate 3 holds the load-ahead kernels to) work out each lane's word indices once, before the k loop, so nvcc 13.3 gives `contract_controls` one form between identical compiles; the served images are unchanged (#5262, refs #5123).
 
 - TFQ3: Flash Next, GLM and the other TFQ3 readers share one copy of the format's span, overlap and packed-size arithmetic in `core/tfq3_format.zig` (format move, piece 2); results and refusals are unchanged (#5341). Thanks @jschmied.
+- Docs: the Qwen3.8-27B recipe notes `TF_DSPINE_WINDOW=4096` as an optional DSpine setting for agent work on the measured RTX PRO 4500 (sm_120), with an RTX 5090's mixed stock-main results by text kind as a caveat; the checkpoint's window stays the default (#PR, refs #2592).
 
 - `tensorfold log` recognises request-log records by the fields each shape must carry instead of by field count, so a record with an extra field no longer splits a request and its reply into two rows (#5492, thanks @devopsfortunato).
 
