@@ -75,7 +75,7 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
                 errdefer exec.deinit();
                 try c.map.put(gpa, slot, .{ .key = key, .exec = exec });
             }
-            // The map owns exec from here: a failed first launch takes the entry out, so no destroyed handle stays held.
+            // The map owns exec: a failed first launch removes its entry, so no destroyed handle stays held.
             c.captures += 1;
             if (c.captures % 64 == 1) std.log.info("{s} graphs: {d} captured, {d} updated, {d} replayed, {d} held", .{ @typeName(K), c.captures, c.updates, c.replays, c.map.count() });
             exec.launchOn(stream) catch |err| {
