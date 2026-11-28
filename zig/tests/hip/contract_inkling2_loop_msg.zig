@@ -91,11 +91,16 @@ pub const Msg = struct {
 
     pub fn kernel(self: *Msg) g.Kernel {
         const w = @backingInt(self.geo.width);
-        const s: c.Spec = .{ .name = label(self.geo.width, self.which), .accum = .f32, .depth = depth, .out = .f32, .served = if (self.profile == .full) &full[w] else &smoke[w], .nan = .{ .stated = nan_rule } };
+        const s: c.Spec = .{ .name = self.name(), .accum = .f32, .depth = depth, .out = .f32, .served = if (self.profile == .full) &full[w] else &smoke[w], .nan = .{ .stated = nan_rule } };
         return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.which == .served) null else .shapes };
     }
 
     const vt = g.hooks(Msg);
+
+    fn name(self: *const Msg) []const u8 {
+        if (self.geo.eps == K.eps) return label(self.geo.width, self.which);
+        return std.fmt.comptimePrint("inkling2_loop hip tf_ink2_loop_messages_w256 at rms_norm_eps {d} (the kernel takes the config's eps)", .{ref.eps_geometry.eps});
+    }
 
     fn hidden(self: *const Msg) usize {
         return self.geo.hidden();
@@ -106,7 +111,7 @@ pub const Msg = struct {
     }
 
     fn call(self: *const Msg) ref.MessageCall {
-        return .{ .bank0 = self.bank0, .bank1 = self.bank1, .qm = self.qm, .kv = self.kv, .first = self.first, .count = self.shape.n, .rows = self.shape.rows, .hidden = self.hidden() };
+        return .{ .bank0 = self.bank0, .bank1 = self.bank1, .qm = self.qm, .kv = self.kv, .first = self.first, .count = self.shape.n, .rows = self.shape.rows, .hidden = self.hidden(), .eps = self.geo.eps };
     }
 
     pub fn prepare(self: *Msg, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -168,7 +173,7 @@ pub const Msg = struct {
             for (0..self.shape.n) |j| for (roles) |r| {
                 const row = 2 * (self.first + j) + @intFromBool(r >= 2);
                 const q = (if (r == 0 or r == 3) self.qm else self.kv)[row * H ..][0..H];
-                ref.simMessage(acc, order, x[0..H], x[H..], q, out[((j * 4 + r) * self.shape.rows + t) * H ..][0..H]);
+                ref.simMessage(acc, order, x[0..H], x[H..], q, out[((j * 4 + r) * self.shape.rows + t) * H ..][0..H], self.geo.eps);
             };
         }
     }
