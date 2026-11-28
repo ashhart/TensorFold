@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA on GB10: `TF_CUDA_QWEN_PROMPT_STAGES2=1` runs two dense-Qwen 4-bit prompt projections as a two-stage kernel, 2.0-2.6% faster prompts on two GB10s with tokens unchanged; off by default (#5352).
+
 - Flash Next on CUDA: TFQ3 host-dequantized BF16 slices are freed with the two-byte alignment they were allocated with (#5467, fixes #5459, thanks @devopsfortunato).
 
 
