@@ -366,16 +366,21 @@ pub fn hold(d: *Draft, items: []const Hold) !void {
     }
     // Load head weights if not already loaded Perform full LiLiCorr head call + chain walk instead of top-1 fill
     const hp_t0 = holdStamp();
-    hp_body = 0;
-    hp_sync = 0;
-    hp_emb = 0;
-    hp_score = 0;
-    hp_walk = 0;
-    hp_n = 0;
-    hp_sum = 0;
-    hp_max = 0;
-    hp_d1 = 0;
-    hp_d2 = 0;
+    // the disabled profile is a zero-WRITE gate too (maintainer ask 4/F4): the resets ride the
+
+    // same latch as the clock reads, so a latched-off hold touches no accumulator at all
+    if (holdProfOn()) {
+        hp_body = 0;
+        hp_sync = 0;
+        hp_emb = 0;
+        hp_score = 0;
+        hp_walk = 0;
+        hp_n = 0;
+        hp_sum = 0;
+        hp_max = 0;
+        hp_d1 = 0;
+        hp_d2 = 0;
+    }
     try forward(d, items, contexts[0..items.len]);
     if (holdProfOn()) hp_fwd = holdMs() - hp_t0;
 
