@@ -29,6 +29,7 @@ pub fn run(gpu: Gpu) !void {
     }
     try @import("tfq3_moe_tests.zig").run(gpu, &kernels, stream, tables.ptr);
     try @import("tfq3_moe_mma_tests.zig").run(gpu, &kernels, stream, tables.ptr);
+    try @import("tfq3_groups_tests.zig").run(gpu, &kernels, stream, tables.ptr);
     try @import("tfq4_tests.zig").run(gpu, &kernels, stream, tables.ptr);
     try rowTpCheck(gpu, &kernels, stream, tables.ptr);
     // Last: it grows the scratch, which would change the chunk widths the checks above name.
