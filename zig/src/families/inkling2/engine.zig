@@ -75,23 +75,36 @@ pub const Engine = struct {
         var stream = try cuda.Stream.init(d, false);
         errdefer stream.deinit();
         e.* = .{ .gpa = gpa, .io = io, .d = d, .c = c, .m = try fw.Modules.load(d), .stream = stream, .w = undefined, .shape_p = undefined, .shape_d = undefined, .bp = undefined, .bd = undefined, .capacity = o.capacity, .picks = undefined, .picks_host = &.{}, .smp = undefined, .spans = &.{}, .graphs = undefined, .gengine = .{ .d = d }, .states = .{ .gpa = gpa } };
-        errdefer e.m.deinit(); // e's copy: it holds the prompt projections and the scratch reserve grows
+        errdefer {
+            e.settle();
+            e.m.deinit(); // e's copy: it holds the prompt projections and the scratch reserve grows
+        }
         e.w = try weights.load(gpa, io, d, &e.m.dense, stream, dir, c, rank, world);
-        errdefer e.w.deinit();
+        errdefer {
+            e.settle();
+            e.w.deinit();
+        }
         const heads = e.w.share.heads.len();
         const kv = e.w.share.kv.len();
         e.shape_p = .{ .rows = prompt_rows, .context = o.capacity, .heads = heads, .kv = kv };
         e.shape_d = .{ .rows = shared_rows, .context = o.capacity, .heads = heads, .kv = kv, .ring_rows = prompt_rows };
         errdefer {
+            e.settle();
             for (e.parts.items) |*b| b.free();
             e.parts.deinit(gpa);
         }
         const slots = @max(prompt_rows * heads * prompt_parts, shared_rows * heads * fw.stride(&e.c, o.capacity - 1));
         const shared = try fw.partialsFor(d, &e.parts, gpa, slots);
         e.bp = try fw.Buffers.init(gpa, d, &e.w, e.shape_p, shared);
-        errdefer e.bp.deinit();
+        errdefer {
+            e.settle();
+            e.bp.deinit();
+        }
         e.bd = try fw.Buffers.init(gpa, d, &e.w, e.shape_d, shared);
-        errdefer e.bd.deinit();
+        errdefer {
+            e.settle();
+            e.bd.deinit();
+        }
         for (e.w.layers) |l| for ([_]cuda.exl3.Weight{ l.attn.q, l.attn.k, l.attn.v, l.attn.r, l.attn.gate, l.attn.o }) |x| try e.m.dense.reserve(stream, x);
         try e.m.dense.reserve(stream, e.w.head); // scratch grown now, so nothing allocates inside a graph capture
         const pd = @import("prompt_dense.zig");
@@ -103,13 +116,22 @@ pub const Engine = struct {
         for (e.w.layers) |l| for ([_]cuda.exl3.Weight{ l.attn.k, l.attn.v, l.attn.r }) |x| try e.m.side.dense.reserve(stream, x);
         e.vision = o.vision;
         if (o.vision != null and rank == 0) e.tower = try vision.Tower.load(gpa, io, d, dir, c.vision, pictures.picture_tokens);
-        errdefer if (e.tower) |t| t.deinit();
+        errdefer if (e.tower) |t| {
+            e.settle();
+            t.deinit();
+        };
         e.picks = try cuda.DeviceBuffer.alloc(d, world * pickStride(shared_rows));
-        errdefer e.picks.free();
+        errdefer {
+            e.settle();
+            e.picks.free();
+        }
         e.picks_host = try gpa.alloc(u8, world * pickStride(shared_rows));
         errdefer gpa.free(e.picks_host);
         e.smp = try sampler.Sampler.init(d, e.w.padded_vocab, shared_rows);
-        errdefer e.smp.deinit();
+        errdefer {
+            e.settle();
+            e.smp.deinit();
+        }
         e.spans = try gpa.alloc(shard.Span, world);
         errdefer gpa.free(e.spans);
         for (e.spans, 0..) |*sp, q| sp.* = (try shard.Share.of(&e.c, e.w.padded_vocab, q, world)).vocab;
@@ -117,9 +139,13 @@ pub const Engine = struct {
         errdefer e.graphs.deinit();
         e.graphs.name = "inkling2 decode";
         e.graphs.agree = .{ .ctx = e, .all = agreeAll }; // a capture or room failure on any rank sends every rank eager
-        errdefer cuda.completion.drain(d, e.stream, "inkling2 engine setup did not drain before its buffers were freed");
         try e.stream.synchronize();
         return e;
+    }
+
+    /// Setup's queued work finished before a cleanup frees what it may touch (errdefers run last-registered first).
+    fn settle(e: *Engine) void {
+        cuda.completion.drain(e.d, e.stream, "inkling2 engine setup did not drain before its buffers were freed");
     }
 
     pub fn deinit(e: *Engine) void {
