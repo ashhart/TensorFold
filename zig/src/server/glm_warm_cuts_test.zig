@@ -87,7 +87,7 @@ test "turn starts: GLM's warm pass cuts where the next turn cuts, so a resumed t
         const reply = try a.alloc(u8, n);
         @memset(reply, 'w');
         const said = try message(a, "assistant", reply);
-        warm.reply(srv, input, said, false, null, r.prompt.len);
+        warm.reply(srv, input, said, null, false, null, r.prompt.len);
         try messages.append(a, said);
         try messages.append(a, try message(a, "user", "Next question?"));
     }
