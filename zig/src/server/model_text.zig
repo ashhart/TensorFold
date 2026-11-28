@@ -14,6 +14,8 @@ pub const RenderOptions = struct {
     clear_thinking: ?bool = null,
     tool_choice: ?json.Value = null,
     response_format: ?json.Value = null,
+    /// ``chat_template_kwargs.hidden_tools``, a list of tool names, given to the template as ``hidden_tools``.
+    hidden_tools: ?json.Value = null,
     /// The server serves images: native image parts may render.
     images: bool = false,
     /// Set to the byte where each message's own output starts (sorted); left empty by renderers that can't say.
