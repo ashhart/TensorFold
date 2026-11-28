@@ -100,12 +100,47 @@ fn synchronizeStream(stream: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
     note(.join, stream, null);
     return cuda.abi.success;
 }
+var lifecycle_event_calls: usize = 0;
+var lifecycle_fail_event: ?usize = null;
+var lifecycle_live_events: usize = 0;
+var lifecycle_live_streams: usize = 0;
+
+fn createStream(out: *cuda.abi.Stream, _: c_uint) callconv(.c) cuda.abi.Result {
+    out.* = @ptrFromInt(0x57CEA0);
+    lifecycle_live_streams += 1;
+    return cuda.abi.success;
+}
+
+fn destroyStream(stream: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    std.debug.assert(stream != null and lifecycle_live_streams == 1);
+    lifecycle_live_streams -= 1;
+    return cuda.abi.success;
+}
+
+fn createEvent(out: *cuda.abi.Event, _: c_uint) callconv(.c) cuda.abi.Result {
+    lifecycle_event_calls += 1;
+    if (lifecycle_fail_event == lifecycle_event_calls) return cuda.abi.error_not_ready;
+    out.* = @ptrFromInt(0xE000 + lifecycle_event_calls);
+    lifecycle_live_events += 1;
+    return cuda.abi.success;
+}
+
+fn destroyEvent(event: cuda.abi.Event) callconv(.c) cuda.abi.Result {
+    std.debug.assert(event != null and lifecycle_live_events > 0);
+    lifecycle_live_events -= 1;
+    return cuda.abi.success;
+}
+
 fn driver() cuda.Driver {
     var api: cuda.abi.Api = undefined;
     api.cuMemcpyDtoDAsync_v2 = memcpy;
     api.cuLaunchKernel = launchTap;
     api.cuLaunchKernelEx = @import("cuda_pdl.zig").forwardEx(launchTap);
     api.cuEventRecord = recordEvent;
+    api.cuStreamCreate = createStream;
+    api.cuStreamDestroy_v2 = destroyStream;
+    api.cuEventCreate = createEvent;
+    api.cuEventDestroy_v2 = destroyEvent;
     api.cuStreamWaitEvent = waitEvent;
     api.cuStreamSynchronize = synchronizeStream;
     api.cuGetErrorName = errName;
@@ -458,4 +493,35 @@ test "GLM prefill overlap: partial relay and cancelled finish join side before t
         try std.testing.expectEqual(@as(usize, 2), notes[note_count - 2].stream);
         try std.testing.expectEqual(NoteKind.reuse, notes[note_count - 1].kind);
     }
+}
+
+test "GLM prefill overlap: event construction failure and deinit release all CUDA objects" {
+    const total_events = 4 * pieces_mod.max_pieces + 2;
+    lifecycle_event_calls = 0;
+    lifecycle_fail_event = total_events;
+    lifecycle_live_events = 0;
+    lifecycle_live_streams = 0;
+    defer {
+        lifecycle_fail_event = null;
+        lifecycle_live_events = 0;
+        lifecycle_live_streams = 0;
+    }
+    var d = driver();
+    if (pieces_mod.Pieces.init(&d, 1, false, true)) |unexpected| {
+        var p = unexpected;
+        p.deinit();
+        return error.ExpectedEventCreationFailure;
+    } else |_| {}
+    try std.testing.expectEqual(@as(usize, total_events), lifecycle_event_calls);
+    try std.testing.expectEqual(@as(usize, 0), lifecycle_live_events);
+    try std.testing.expectEqual(@as(usize, 0), lifecycle_live_streams);
+
+    lifecycle_event_calls = 0;
+    lifecycle_fail_event = null;
+    var p = try pieces_mod.Pieces.init(&d, 1, false, true);
+    try std.testing.expectEqual(@as(usize, total_events), lifecycle_live_events);
+    try std.testing.expectEqual(@as(usize, 1), lifecycle_live_streams);
+    p.deinit();
+    try std.testing.expectEqual(@as(usize, 0), lifecycle_live_events);
+    try std.testing.expectEqual(@as(usize, 0), lifecycle_live_streams);
 }
