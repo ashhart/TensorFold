@@ -9,6 +9,16 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal: adds opt-in GLP additive control vectors for Qwen3.8-27B through `--glp FILE` and `--glp-alpha`. Startup reports the escaped filename, exact file SHA-256 and that replies are steered. Other modes, unsupported families/backends and malformed files are refused. Saved conversation states include the file hash and applied strength in their identity; older states start cold once after upgrading because the new kernel source also changes their identity. The engine ships no derived vectors or measurement receipts. Implements the GLP format defined by the `weightless` project (@msuiche) (#1835, fixes #1834). Thanks to @BlivionIaG.
 - Qwen3.8-27B on Metal: with `--glp` and MTP drafts both enabled, the control vector's last-layer direction is no longer applied a second time inside the MTP head; the head reads the steered target rows with its own final norm, and output is unchanged without `--glp` (#1835).
 - Metal: adds opt-in GLP additive control vectors for Qwen3.8-27B through `--glp FILE` and `--glp-alpha`. Startup reports the escaped filename, exact file SHA-256 and that replies are steered. Other modes, unsupported families/backends and malformed files are refused. Saved conversation states include the file hash and applied strength in their identity; older states start cold once after upgrading because the new kernel source also changes their identity. The engine ships no derived vectors or measurement receipts. Implements the GLP format defined by the `weightless` project (@msuiche) (#1835, fixes #1834). Thanks to @BlivionIaG.
+- Qwen3.8-27B-class Metal: the startup memory margin is an eighth of the Metal working set (1-8 GiB) instead of a fixed 8 GiB, and a prompt frame that cannot fit 512 rows steps down to 128, so 16 GB and 24 GB Macs can serve the 4-bit 9B; Macs with a working set of 64 GiB or more keep the 8 GiB margin (#4158, thanks @jayleaton).
+
+- App: models downloaded through the app stay in the list on engine 1.3.0 and later (the parser reads `startup budget:`), and drafter-only checkpoints are hidden from the model picker (#4407; thanks @devopsfortunato).
+
+- CUDA on GB10: `TF_CUDA_QWEN_PROMPT_STAGES2=1` runs two dense-Qwen 4-bit prompt projections as a two-stage kernel, 2.0-2.6% faster prompts on two GB10s with tokens unchanged; off by default (#5352).
+
+- Flash Next on CUDA: TFQ3 host-dequantized BF16 slices are freed with the two-byte alignment they were allocated with (#5467, fixes #5459, thanks @devopsfortunato).
+
+
+
 - GLM CUDA: `--prompt-cache-disk` (and `--learn-conversations`) now keeps full GLM-5.3 conversation states on disk; the image reads the latent row width, pool size and which caches keep index keys from the state, so GLM-5.3-Flash images are unchanged (thanks @bjornmonnens).
 
 - App: the room's Final readiness panel now shows the moderator's final-gate verdict, so it can no longer show all green while the room has not reached FINAL (thanks @devopsfortunato).

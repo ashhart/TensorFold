@@ -515,6 +515,10 @@ export class EngineService {
 
   installed(refresh = false): Promise<EngineInstalledModel[]> { return this.installedModels.list(refresh) }
 
+  private isDrafterOnly(repo: string): Promise<boolean> { return this.installedModels.isDrafterOnly(repo) }
+
+  private unpinnedSnapshot(root: string): Promise<string | null> { return this.installedModels.unpinnedSnapshot(root) }
+
   search(query: string): Promise<HubModelSummary[]> { return this.models.search(query) }
 
   preflight(repo: string, revision: string | null = null): Promise<ModelPreflight> { return this.models.preflight(repo, revision) }
