@@ -532,4 +532,28 @@ test "the absorb keep never underflows a narrow ring and the trim keeps the list
         try t.expectEqual(@as(usize, 1), gathers_a);
         try t.expect(ctx_s.begin == 1270 and ctx_s.end == 1334); // head 36 drop; the pass ends at +64
     }
+    // CELL C (window-240 boundary): tap_rows == max_rows sharp — the pre-cure geometry kept ZERO
+
+    { // rows here (256-256) and underflowed below it; the cure keeps the window whole
+        d.c.window = 240; // the accepted window at the 256-row reserve's edge: no underflow, keep = 240
+        d.tap_rows = 256;
+        g.reset();
+        var ctx_s: lc.Ctx = .{ .ring = ring_buf };
+        var absorb_err: ?anyerror = null;
+        guard_absorb.absorbRows(&d, &ctx_s, 0x6a000000, 1234, 240, null, true) catch |err| {
+            absorb_err = err;
+        };
+        try t.expect(absorb_err == null); // the boundary passes whole: no trim, no panic
+        try t.expect(ctx_s.begin == 1234 and ctx_s.end == 1474); // no dropped head; the pass ends at +240
+        var gathers_c: usize = 0;
+        const taps_h = @intFromPtr(d.fns.gather_taps.handle.?);
+        for (0..g.count) |i| {
+            if (@intFromPtr(g.f_handle[i].?) == taps_h) {
+                try t.expectEqual(@as(i32, 256), g.f_tapn[i]); // the boundary ring rides the launch
+                try t.expectEqual(@as(i64, 1234 + 128 * @as(i64, @intCast(gathers_c))), g.f_start[i]); // the chunk's begin rides the staging split
+                gathers_c += 1;
+            }
+        }
+        try t.expectEqual(@as(usize, 2), gathers_c); // 240 rows in two staging chunks (128 + 112)
+    }
 }

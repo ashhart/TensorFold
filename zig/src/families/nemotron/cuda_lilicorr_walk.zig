@@ -140,3 +140,40 @@ test "the configured band bounds the greedy chain and reads the packed slots (ow
     try std.testing.expectEqual(@as(u32, 101), got.tokens[0]); // the packed slot cand[0 * topk + 1]
     for (got.index) |i| try std.testing.expect(i < 2); // no step of the walked chain leaves the band
 }
+
+// owner F4: the topk-1/8 chain controls — the trio face beside the band-2 cell above.
+
+// band 1: the config packs one column; a padded/unpacked zero must not beat the real negative score.
+
+// band 8: the full-lattice band routes through the pair rows and reads the packed slots.
+
+test "the band-1 config holds against empty padding and the band-8 route reads the packed slots (owner F4 topk)" {
+    const a = std.testing.allocator;
+    const start = try a.alloc(f32, topk);
+    defer a.free(start);
+    const pair = try a.alloc(f32, (slots - 1) * topk * topk);
+    defer a.free(pair);
+    const cand = try a.alloc(u32, slots * topk);
+    defer a.free(cand);
+    // band 1: the packed column's real score is negative; everything the band excludes reads 0.0
+    @memset(start, 0.0);
+    for (pair) |*v| v.* = 0.0;
+    for (cand, 0..) |*v, i| v.* = @intCast(1000 + i);
+    start[0] = -0.5;
+    var got = try chain(start, pair, cand, 1);
+    for (got.index) |i| try std.testing.expectEqual(@as(usize, 0), i); // the padding 0.0 cannot win
+    for (got.tokens, 0..) |tk, sn| try std.testing.expectEqual(@as(u32, @intCast(1000 + sn * topk)), tk);
+    // band 8: the whole lattice is the band; the route (5, 3, 0) rides the pair stride
+    for (start) |*v| v.* = -0.5;
+    for (0..topk) |j| start[j] = if (j == 5) 9.0 else -0.5; // slot 0's packed winner
+    for (pair) |*v| v.* = -0.5;
+    pair[(0 * topk + 5) * topk + 3] = 7.0; // from (0, 5) into slot 1
+    pair[(1 * topk + 3) * topk + 0] = 6.0; // from (1, 3) into slot 2
+    got = try chain(start, pair, cand, topk);
+    try std.testing.expectEqual(@as(usize, 5), got.index[0]);
+    try std.testing.expectEqual(@as(usize, 3), got.index[1]);
+    try std.testing.expectEqual(@as(usize, 0), got.index[2]);
+    try std.testing.expectEqual(@as(u32, 1005), got.tokens[0]); // cand[0 * topk + 5]
+    try std.testing.expectEqual(@as(u32, 1000 + topk + 3), got.tokens[1]);
+    try std.testing.expectEqual(@as(u32, 1000 + 2 * topk), got.tokens[2]);
+}
