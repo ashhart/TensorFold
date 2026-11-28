@@ -311,3 +311,7 @@ test "step5 host: verify shared coalesces routed projections with unchanged per-
     try verifyCase(false, 4, false, true);
     try verifyCase(true, 4, true, true);
 }
+
+test {
+    _ = @import("src/native/step5_verify_flag.zig");
+}
