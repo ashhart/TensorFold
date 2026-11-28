@@ -7,6 +7,20 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal: LFM2.5-24B-A2B can use an explicit DSpark drafter. Request and round costs gate neural work; pre-M5 or unrecognized devices retain target-only execution and cheap copies, and `draft:false` disables neural drafting (#1394). Thanks to @BlivionIaG.
 
 - Kernel contract: adds exact sorted-combine/norm/tap comparisons and float64 BF16 SwiGLU bounds with planted controls for LFM2 (#1394). Thanks to @BlivionIaG.
+- GLM CUDA: `--prompt-cache-disk` (and `--learn-conversations`) now keeps full GLM-5.3 conversation states on disk; the image reads the latent row width, pool size and which caches keep index keys from the state, so GLM-5.3-Flash images are unchanged (thanks @bjornmonnens).
+
+- App: the room's Final readiness panel now shows the moderator's final-gate verdict, so it can no longer show all green while the room has not reached FINAL (thanks @devopsfortunato).
+
+
+
+- CLI: a failed first reply from `tensorfold start` reports the server's refusal text reliably on a loaded machine, with a 30-second bound so unattended runs never hang (#5379).
+
+- Multi-GPU groups: every rank connection (the `fabric/tp` bootstrap, GLM's and Nemotron's liveness lines, the HIP link and the Flash Next pair) proves a shared key with a fresh nonce and an HMAC before its first byte, and a connection that fails is closed without stopping the group; ranks on more than one host need the key from `TF_RANK_SECRET_FILE` or `--rank-secret` (#3041).
+
+- Qwen3.8-27B on Metal (M5): decode and verify rounds take `out_proj`'s group sums from the GDN post and attention merge kernels that write its input, instead of a separate `tf_lane_sums` launch, with the same bits (#2944, closes #2931).
+
+
+
 - CUDA ERNIE 5.5: the mHC pre step (a row's mixes, Sinkhorn and the collapse's RMSNorm) runs under the kernel contract with planted controls; serving is unchanged (#5301, thanks @Bizuayeu).
 
 - Desktop setup names each installed model's Use action, shows one Continue once connected, preserves focus when readiness replaces the inline Continue, and makes the Connected status legible (#4826) Thanks @taylorarndt for the report.
