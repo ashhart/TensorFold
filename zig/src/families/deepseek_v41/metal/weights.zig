@@ -23,6 +23,8 @@ const align_fp8: u32 = 16;
 const align_raw: u32 = 8;
 /// Distinct buffers one layer's addresses and Refs may span (its arena and the mapped shards it touches).
 pub const max_backing = 8;
+/// Distinct mapped shard buffers one layer may read while keeping slot 0 for its arena.
+pub const max_shard_backing = max_backing - 1;
 
 /// A dense FP8 projection: E4M3 codes [n][k] and E8M0 scales [n/32][k/32].
 pub const Fp8 = struct { w: Ref, s: Ref, k: u32, n: u32 };
@@ -102,6 +104,14 @@ pub const Layer = struct {
         l.table.deinit();
     }
 
+    /// Record the layer's arena and the mapped shards noted by `l` without exceeding `max_backing`.
+    pub fn setBacking(w: *Layer, arena: mtl.Buffer, l: *const Loader) void {
+        std.debug.assert(l.nback <= max_shard_backing);
+        w.back[0] = arena;
+        @memcpy(w.back[1 .. 1 + l.nback], l.back[0..l.nback]);
+        w.nback = l.nback + 1;
+    }
+
     /// The buffers a launch reads through addresses (the expert table points into them).
     pub fn backing(l: *const Layer) []const mtl.Buffer {
         return l.back[0..l.nback];
@@ -142,13 +152,13 @@ pub const Loader = struct {
     items: std.ArrayList(Item) = .empty,
     size: usize = 0,
     buf: [256]u8 = undefined,
-    back: [max_backing]mtl.Buffer = undefined,
+    back: [max_shard_backing]mtl.Buffer = undefined,
     nback: u8 = 0,
 
     /// A mapped shard buffer this layer reads, once.
     pub fn note(l: *Loader, b: mtl.Buffer) !void {
         for (l.back[0..l.nback]) |x| if (x.id == b.id) return;
-        if (l.nback == max_backing) return error.TooManyBackingBuffers;
+        if (l.nback == max_shard_backing) return error.TooManyBackingBuffers;
         l.back[l.nback] = b;
         l.nback += 1;
     }
@@ -234,8 +244,14 @@ pub const Loader = struct {
                     .f16 => @floatCast(@as(f16, @bitCast(std.mem.readInt(u16, tmp.items[2 * i ..][0..2], .little)))),
                     else => return error.BadNativeTensor,
                 };
-                if (it.into == .bf16_exact and @as(u32, @bitCast(v)) & 0xffff != 0) return error.InexactNative;
-                if (it.into == .f32) std.mem.writeInt(u32, dst[it.at + 4 * i ..][0..4], @bitCast(v), .little) else std.mem.writeInt(u16, dst[it.at + 2 * i ..][0..2], bf16Round(v), .little);
+                const bits: u32 = @bitCast(v);
+                if (it.into == .bf16_exact and bits & 0xffff != 0) return error.InexactNative;
+                switch (it.into) {
+                    .f32 => std.mem.writeInt(u32, dst[it.at + 4 * i ..][0..4], bits, .little),
+                    .bf16_exact => std.mem.writeInt(u16, dst[it.at + 2 * i ..][0..2], @truncate(bits >> 16), .little),
+                    .bf16 => std.mem.writeInt(u16, dst[it.at + 2 * i ..][0..2], bf16Round(v), .little),
+                    .raw => unreachable,
+                }
             }
         }
     }
@@ -302,9 +318,7 @@ fn loadFp8(w: *Layer, l: *Loader, a: std.mem.Allocator, io: std.Io, device: mtl.
     }
     w.arena = arena;
     w.table = table;
-    w.back[0] = arena;
-    @memcpy(w.back[1 .. 1 + l.nback], l.back[0..l.nback]);
-    w.nback = l.nback + 1;
+    w.setBacking(arena, l);
     w.wq_a = fix(arena, wq_a);
     w.wkv = fix(arena, wkv);
     w.wq_b = fix(arena, wq_b);
