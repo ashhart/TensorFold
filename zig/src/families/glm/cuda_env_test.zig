@@ -25,7 +25,7 @@ const switches = [_]Name{
     .{ .name = "TF_GLM_MOE_DIRECT" },
     .{ .name = "TF_GLM_WIDE_EXPERT_TILE" },
 };
-const counts = [_][:0]const u8{"TF_GLM_DFLASH2_LOG"};
+const counts = [_][:0]const u8{ "TF_GLM_DFLASH2_LOG", "TF_GLM_DFLASH_MAX_CTX" };
 const reals = [_][:0]const u8{"TF_GLM_DRAFT_CONFIDENCE"};
 /// The drafter's opt-in knobs: a weight from 0, a signed weight, a temperature above 0 and a table of chain cuts.
 const draft_knobs = [_][:0]const u8{ "TF_GLM_DRAFT_NOISE", "TF_GLM_DRAFT_EDGE", "TF_GLM_DRAFT_BETA", "TF_GLM_DRAFT_CUTS" };
