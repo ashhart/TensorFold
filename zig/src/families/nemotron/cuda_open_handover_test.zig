@@ -66,6 +66,7 @@ test "the pool hand-over re-opens the released context and a failed put returns 
     var ctx_dev: cuda.Context = .{ .d = &drv, .device = 0, .handle = null };
     var e_dummy: lc.E = undefined;
     e_dummy.ctx = &ctx_dev;
+    const base = cuda.memory.usage(false); // the comparison anchor: acquired minus released = 0
 
     // scope A (the hand-over crest): open → release → re-open re-uses the same context
     {
@@ -117,6 +118,16 @@ test "the pool hand-over re-opens the released context and a failed put returns 
         // guard recycles the live context — parked back when the guard's own pool append can still
 
         // run, dropped whole (nothing stranded) when that append races the same exhausted gpa.
+
+        // This cell pins the PARK arm strictly: the guard's retry capacity sits pre-reserved on
+
+        // the plain allocator before the failing gpa takes over, so the refusal ordinal (the map
+
+        // put's single buffer) cannot re-fire on the guard's own append — std's FailingAllocator
+
+        // advances its index on SUCCESS only, so a bare fail_index re-fails the append and only
+
+        // ever shows the drop arm (this seat's earlier cell graded exactly that drop shape).
         {
             const d2 = try a.create(lc.Draft);
             defer a.destroy(d2);
@@ -126,6 +137,7 @@ test "the pool hand-over re-opens the released context and a failed put returns 
             d2.c = d.c;
             d2.streams = .empty;
             d2.pool = .empty;
+            try d2.pool.ensureTotalCapacity(a, 1); // the guard's append lands in reserved space
             var fa = std.testing.FailingAllocator.init(a, .{ .fail_index = 1 }); // the put refuses
             d2.gpa = fa.allocator();
             d2.e = &e_dummy;
@@ -136,12 +148,9 @@ test "the pool hand-over re-opens the released context and a failed put returns 
             const r2 = openz.openStream(d2, s2);
             try std.testing.expect(std.meta.isError(r2)); // the put refused: no silent open
             try std.testing.expectEqual(@as(usize, 0), d2.streams.count());
-            if (d2.pool.items.len == 0) {
-                try std.testing.expectEqual(@as(usize, 1), Rec.free_calls); // the drop arm: freed once
-            } else {
-                try std.testing.expectEqual(@as(usize, 1), d2.pool.items.len); // the park arm
-                try std.testing.expectEqual(@as(usize, 0), Rec.free_calls); // nothing freed behind it
-            }
+            try std.testing.expectEqual(@as(usize, 1), d2.pool.items.len); // the park arm, strictly
+            try std.testing.expectEqual(@as(usize, 0), Rec.free_calls); // nothing freed behind the guard
+            try std.testing.expectEqual(@as(usize, 1), Rec.alloc_calls); // the fresh create went through
             while (d2.pool.pop()) |pooled| openz.drop(d2, pooled); // the parked arm's context too
             d2.pool.deinit(a);
             d2.streams.deinit(a);
@@ -153,5 +162,6 @@ test "the pool hand-over re-opens the released context and a failed put returns 
         d.pool.deinit(a);
         d.streams.deinit(a);
         try std.testing.expectEqual(@as(usize, 1), Rec.free_calls); // that ring freed exactly once
+        try std.testing.expectEqual(base.device, cuda.memory.usage(false).device); // no strand, no double
     }
 }
