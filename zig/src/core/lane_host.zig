@@ -59,6 +59,7 @@ pub const LaneHost = struct {
     lone_job: ?*Job = null, // the job that driver holds now
     cache_at: i64 = 0, // wall-clock ms of the last full cache and disk copy (republished at 1 Hz at most)
     cache: ?*pc.Store = null, // kept prompt states (engine thread only); the backend restores and saves them
+    forget_generation: u64 = 0, // taken drops/flushes; captured by every queued job under `mutex`
     recall: ?*lanes.recall_store.Store = null, // Recall's record: drafts from earlier requests (lane_host_recall.zig)
     decoded_rows: bool = false, // the backend prefills Request.decode_spans with decoded rows' arithmetic, cache or not
     health: ?api.HealthSource = null,
@@ -215,6 +216,7 @@ pub const LaneHost = struct {
         // written before the lock: a trace line never holds the host's mutex (a refused request's line stays alone)
         if (h.trace) |t| t.line(.{ .t0_ns = job.submitted, .t1_ns = job.submitted, .kind = .submit, .id = id, .rows_to = request.prompt.len });
         h.mutex.lockUncancelable(h.io);
+        job.forget_generation = h.forget_generation;
         defer @import("lane_host_status.zig").publish(h); // a reader sees the queue at once, after the unlock below
         defer h.unlock();
         const unavailable = h.closing.load(.acquire) or (if (h.health) |source| !source.read(source.ctx) else false);

@@ -70,8 +70,10 @@ const Gate = struct {
     armed: std.atomic.Value(bool) = .init(false),
     inside: std.atomic.Value(bool) = .init(false),
     open: std.atomic.Value(bool) = .init(false),
-    fn chunk(ctx: *anyopaque, _: *lanes.Stream, _: usize) void {
+    warm_chunks: std.atomic.Value(u64) = .init(0),
+    fn chunk(ctx: *anyopaque, stream: *lanes.Stream, _: usize) void {
         const g: *@This() = @ptrCast(@alignCast(ctx));
+        if (stream.max_new == 0) _ = g.warm_chunks.fetchAdd(1, .acq_rel);
         if (!g.armed.swap(false, .acq_rel)) return;
         g.inside.store(true, .release);
         while (!g.open.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
@@ -226,6 +228,38 @@ test "forget one conversation: a turn in flight ends unchanged first, then its s
     try std.testing.expectEqual(@as(?bool, true), later.asked_at_prefill);
     try std.testing.expectEqual(@as(?u32, 0), later.cached); // nothing of x left, the third turn's own state included
     try std.testing.expectEqualSlices(u32, b.tokens.items, later.tokens.items); // resumed or cold, the same reply
+}
+
+test "forget one conversation: a queued warm pass cannot put forgotten states back" {
+    var gate: Gate = .{};
+    var rig: Rig = undefined;
+    try rig.init(&gate, 4);
+    rig.host.advertiseCache(&rig.store);
+    defer rig.deinit();
+    try rig.host.start();
+    const e = rig.host.engine();
+    const request: Request = .{ .prompt = &x1, .max_tokens = 12, .history_len = 8 };
+    gate.armed.store(true, .release);
+    var foreground: Box = .{};
+    defer foreground.tokens.deinit(gpa);
+    try e.submit(1, &request, .{ .ctx = &foreground, .event = Box.event });
+    while (!gate.inside.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+    const warming: Request = .{ .prompt = x1[0..8], .max_tokens = 0, .background = true };
+    var warm: Box = .{};
+    defer warm.tokens.deinit(gpa);
+    try e.submit(2, &warming, .{ .ctx = &warm, .event = Box.event });
+    var ask: api.ImprintAsk = .{ .op = .drop, .prompt = &x1 };
+    try std.testing.expect(e.imprintAsk(&ask));
+    gate.open.store(true, .release);
+    try std.testing.expect(ask.wait(io, 5000));
+    try std.testing.expectEqual(Reason.length, foreground.wait());
+    try std.testing.expectEqual(Reason.cancelled, warm.wait());
+    try std.testing.expectEqual(@as(u64, 0), gate.warm_chunks.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), rig.store.entries.items.len);
+    var later = try turn(e, 4, &x1, 8, 12);
+    defer later.tokens.deinit(gpa);
+    try std.testing.expectEqual(@as(?u32, 0), later.cached);
+    try std.testing.expectEqualSlices(u32, foreground.tokens.items, later.tokens.items);
 }
 
 test "forget one conversation: a framed family's image request is named by its framed key; other frames stay" {
