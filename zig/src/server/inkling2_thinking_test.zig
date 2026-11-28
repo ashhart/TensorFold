@@ -171,3 +171,62 @@ test "Inkling 2 thinking budget: native equal and oversized budgets keep the who
         }
     }
 }
+
+fn budgetGrammarBody(a: std.mem.Allocator, extra: []const u8) !json.Value {
+    const text = try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"max_tokens\":256,\"messages\":[{{\"role\":\"user\",\"content\":\"Hi\"}}],\"thinking_budget\":1,\"chat_template_kwargs\":{{\"enable_thinking\":true}},\"return_token_ids\":true{s}}}", .{extra});
+    return (try json.parseText(a, text)).ok;
+}
+
+fn expectTokenIds(a: std.mem.Allocator, got: h.Seen, expected: []const u32) !void {
+    const values = try a.alloc(json.Value, expected.len);
+    for (expected, values) |id, *value| value.* = .{ .int = try std.fmt.allocPrint(a, "{d}", .{id}) };
+    const token_ids = try json.stringify(a, .{ .array = values }, .{ .ascii = false, .compact = true });
+    try t.expectEqualStrings(token_ids, got.token_ids);
+}
+
+fn expectBudgetGrammar(a: std.mem.Allocator, raw: []const u8, body: json.Value) !void {
+    const answer = try h.encodeReply(a, raw);
+    const reply = try std.mem.concat(a, u32, &.{ &.{64}, answer, &.{2} });
+    const end = try h.control(a, "<|end_message|>");
+    const expected = try std.mem.concat(a, u32, &.{ &.{end}, answer, &.{2} });
+    for ([_]bool{ false, true }) |stream| {
+        try body.object.put(a, "stream", .{ .bool = stream });
+        for ([_]usize{ 1, 2, 3, 256 }) |stride| {
+            const got = try h.askLaneBody(a, "release", reply, body, stream, stride);
+            try t.expectEqualStrings("{\"city\":\"Paris\"}", got.content);
+            try expectTokenIds(a, got, expected);
+        }
+    }
+}
+
+test "Inkling 2 thinking budget: a required native call starts after the forced thinking end" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = "<|message_model|>lookup<|content_invoke_tool_json|>{\"name\":\"lookup\",\"args\":{\"q\":1}}<|end_message|>";
+    const body = try budgetGrammarBody(a, h.lookup ++ ",\"tool_choice\":\"required\"");
+    const answer = try h.encodeReply(a, raw);
+    const reply = try std.mem.concat(a, u32, &.{ &.{64}, answer, &.{2} });
+    const expected = try std.mem.concat(a, u32, &.{ &.{try h.control(a, "<|end_message|>")}, answer, &.{2} });
+    for ([_]bool{ false, true }) |stream| {
+        try body.object.put(a, "stream", .{ .bool = stream });
+        for ([_]usize{ 1, 2, 3, 256 }) |stride| {
+            const got = try h.askLaneBody(a, "release", reply, body, stream, stride);
+            try t.expectEqualStrings("lookup", got.names);
+            try t.expectEqualStrings("{\"q\":1}", got.arguments);
+            try t.expectEqualStrings("", got.content);
+            try t.expectEqualStrings("tool_calls", got.finish);
+            try t.expectEqual(@as(i64, 0), got.rejected);
+            try t.expectEqual(@as(usize, 1), got.grammars);
+            try expectTokenIds(a, got, expected);
+        }
+    }
+}
+
+test "Inkling 2 thinking budget: structured output starts after the forced thinking end" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = try budgetGrammarBody(a, ",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"r\",\"schema\":{\"type\":\"object\"}}}");
+    try expectBudgetGrammar(a, "{\"city\":\"Paris\"}<|end_message|>", body);
+}
