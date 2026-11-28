@@ -90,7 +90,7 @@ pub fn refusal(o: api.Open) ?[]const u8 {
 }
 
 fn requestedLanes(o: api.Open) u32 {
-    return @import("automatic_lanes.zig").bounded(o.lanes, o.lanes_fixed, 8);
+    return @import("automatic_lanes").bounded(o.lanes, o.lanes_fixed, 8);
 }
 
 pub fn open(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
