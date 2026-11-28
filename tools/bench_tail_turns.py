@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 import statistics
 import sys
 
@@ -33,15 +34,30 @@ def conversation(messages, user_words, seed):
     return out, state
 
 
+def sha(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def same_turn(a, b):
+    """Token, output and (when either side made one) tool-call hashes all equal."""
+    if token_equal(a, b) is not True or a["output_sha256"] != b.get("output_sha256"):
+        return False
+    if a.get("tool_sha256") is None and b.get("tool_sha256") is None:
+        return True
+    return sha(a.get("tool_sha256")) and a.get("tool_sha256") == b.get("tool_sha256")
+
+
 def qualify(rows, reference=None):
-    """Every turn completed, each later turn reused a prefix, and token hashes equal the reference report's."""
-    if not rows or any(r.get("error") or not r.get("complete") or not r.get("tokens") for r in rows):
+    """Every turn completed with an observed output, each later turn reused a prefix, and token, output and
+    tool-call hashes equal the reference report's turn by turn."""
+    if not rows or any(r.get("error") or not r.get("complete") or not r.get("tokens") or not sha(r.get("output_sha256"))
+                       for r in rows):
         return False
     if any(r["cache_state"] != "reused" for r in rows[1:]):
         return False
     if reference is None:
         return True
-    return len(reference) == len(rows) and all(token_equal(a, b) is True for a, b in zip(reference, rows))
+    return len(reference) == len(rows) and all(same_turn(a, b) for a, b in zip(rows, reference))
 
 
 def main(argv=None):

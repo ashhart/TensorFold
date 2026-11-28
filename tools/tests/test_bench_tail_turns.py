@@ -6,9 +6,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bench_tail_turns
 
 
-def row(state="reused", sha="a" * 64, complete=True):
+def row(state="reused", sha="a" * 64, complete=True, output="c" * 64, tool=None):
     return {"complete": complete, "tokens": 8, "cache_state": state, "token_sha": sha[:12], "token_sha256": sha,
-            "error": None}
+            "output_sha256": output, "tool_sha256": tool, "error": None}
 
 
 class TailTurns(unittest.TestCase):
@@ -31,6 +31,21 @@ class TailTurns(unittest.TestCase):
         self.assertTrue(bench_tail_turns.qualify(rows, [row("cold"), row(), row(sha="b" * 64)]))
         self.assertFalse(bench_tail_turns.qualify(rows, [row("cold"), row(), row()]))
         self.assertFalse(bench_tail_turns.qualify(rows, rows[:2]))
+
+    def test_every_row_needs_an_observed_output(self):
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), row(output=None)]))
+        self.assertFalse(bench_tail_turns.qualify([row("cold", output="short"), row()]))
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), row()], [row("cold"), row(output=None)]))
+
+    def test_equal_tokens_with_another_output_fail(self):
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), row()], [row("cold"), row(output="d" * 64)]))
+
+    def test_tool_calls_must_match_when_present(self):
+        rows = [row("cold"), row(tool="e" * 64)]
+        self.assertTrue(bench_tail_turns.qualify(rows, [row("cold"), row(tool="e" * 64)]))
+        self.assertFalse(bench_tail_turns.qualify(rows, [row("cold"), row(tool="f" * 64)]))
+        self.assertFalse(bench_tail_turns.qualify(rows, [row("cold"), row()]))
+        self.assertFalse(bench_tail_turns.qualify([row("cold"), row()], [row("cold"), row(tool="e" * 64)]))
 
 
 if __name__ == "__main__":
