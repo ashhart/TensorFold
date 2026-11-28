@@ -7,6 +7,8 @@ import type { RequestLogEntry, RequestLogSnapshot } from '../../../shared/reques
 export const defaultLimit = 100
 export const maxLimit = 500
 export const defaultMaxBytes = 4 << 20
+// A single record may be up to the server's 8 MiB record limit, so a window widens to cover it.
+const maxWindowBytes = 16 << 20
 
 function finite(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
@@ -153,25 +155,32 @@ export async function readRequestLog(path: string, options: { limit?: number; ma
     const info = await handle.stat()
     if (!info.isFile()) return { path, read: false, reason: 'The request log is not a regular file.', truncated: false, entries: [] }
     const size = info.size
-    // Read one byte before the window: a window that happens to start on a record boundary keeps it.
-    const from = size > maxBytes ? size - maxBytes - 1 : 0
-    const buffer = Buffer.alloc(size - from)
-    let read = 0
-    while (read < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, read, buffer.length - read, from + read)
-      if (bytesRead === 0) break
-      read += bytesRead
-    }
-    let text = buffer.subarray(0, read).toString('utf8')
-    if (from > 0) {
-      if (text.startsWith('\n')) text = text.slice(1)
-      else {
-        const newline = text.indexOf('\n')
-        text = newline >= 0 ? text.slice(newline + 1) : ''
+    // A record can be wider than the first window: widen until one whole record appears or the file is covered.
+    let window = maxBytes
+    for (;;) {
+      // Read one byte before the window: a window that happens to start on a record boundary keeps it.
+      const from = size > window ? size - window - 1 : 0
+      const buffer = Buffer.alloc(size - from)
+      let read = 0
+      while (read < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, read, buffer.length - read, from + read)
+        if (bytesRead === 0) break
+        read += bytesRead
       }
+      let text = buffer.subarray(0, read).toString('utf8')
+      if (from > 0) {
+        if (text.startsWith('\n')) text = text.slice(1)
+        else {
+          const newline = text.indexOf('\n')
+          text = newline >= 0 ? text.slice(newline + 1) : ''
+        }
+      }
+      const parsed = parseRequestLog(text, limit)
+      if (from === 0 || parsed.entries.length > 0 || window >= maxWindowBytes) {
+        return { path, read: true, reason: null, truncated: from > 0 || parsed.truncated, entries: parsed.entries }
+      }
+      window = Math.min(window * 2, maxWindowBytes)
     }
-    const parsed = parseRequestLog(text, limit)
-    return { path, read: true, reason: null, truncated: from > 0 || parsed.truncated, entries: parsed.entries }
   } catch (error) {
     return failed(path, error)
   } finally {

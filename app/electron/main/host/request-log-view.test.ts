@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseRequestLog, readRequestLog } from './request-log-view'
+import type { RequestLogEntry } from '../../../shared/request-log-view'
 
 const request = (id: string, model = 'qwen3.5-2b') => JSON.stringify({ type: 'request', id, body: { model, messages: [] } })
 const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => JSON.stringify({
@@ -110,26 +111,30 @@ try {
   const large = join(dir, 'large.jsonl')
   await writeFile(large, smallText)
   const newestRecord = reply('chatcmpl-b', 'two')
+  const ids = (entries: RequestLogEntry[]) => entries.map(entry => entry.id)
   const tailRead = await readRequestLog(large, { maxBytes: newestRecord.length + 8 })
   assert.equal(tailRead.read, true)
   assert.equal(tailRead.truncated, true, 'a tail window means earlier records were dropped')
-  assert.equal(tailRead.entries.at(-1)?.text, 'two', 'the newest whole reply survives the window')
-  for (const entry of tailRead.entries) assert.ok(entry.id.startsWith('chatcmpl-'), 'no torn record is parsed as an entry')
+  assert.deepEqual(ids(tailRead.entries), ['chatcmpl-b'], 'only the whole newest record survives the window')
 
-  // --- a window smaller than the last record keeps nothing torn: it reports no entries, not half a record ---
-  const narrow = await readRequestLog(large, { maxBytes: 40 })
-  assert.equal(narrow.read, true)
-  assert.deepEqual(narrow.entries, [])
-  assert.equal(narrow.truncated, true)
+  // --- a record wider than the window widens it instead of reporting an empty log ---
+  const wide = join(dir, 'wide.jsonl')
+  const wideText = JSON.stringify({ type: 'request', id: 'chatcmpl-wide', body: { model: 'glm', messages: [], prompt: 'x'.repeat(200_000) } }) + '\n' + reply('chatcmpl-wide', 'wide reply') + '\n'
+  await writeFile(wide, wideText)
+  const widened = await readRequestLog(wide, { maxBytes: 1024 })
+  assert.equal(widened.read, true)
+  assert.deepEqual(ids(widened.entries), ['chatcmpl-wide'], 'a record wider than the window is still shown')
+  assert.equal(widened.entries[0].text, 'wide reply')
 
-  // --- every window boundary yields whole records only, and never loses the last one ---
+  // --- every window boundary keeps a suffix of the file's records, always including the newest ---
   const boundary = join(dir, 'boundary.jsonl')
   await writeFile(boundary, smallText)
-  for (let maxBytes = 1; maxBytes <= smallText.length; maxBytes += 7) {
+  for (let maxBytes = 1; maxBytes <= smallText.length; maxBytes += 1) {
     const read = await readRequestLog(boundary, { maxBytes })
     assert.equal(read.read, true)
-    for (const entry of read.entries) assert.ok(/^chatcmpl-/.test(entry.id), `window ${maxBytes} parsed a torn record`)
-    if (maxBytes > newestRecord.length) assert.equal(read.entries.at(-1)?.id, 'chatcmpl-b', `window ${maxBytes} lost the newest record`)
+    const kept = ids(read.entries).join(',')
+    assert.ok(['', 'chatcmpl-a', 'chatcmpl-b', 'chatcmpl-a,chatcmpl-b'].includes(kept), `window ${maxBytes} kept ${kept}, which is not a suffix of the file's records`)
+    if (read.entries.length > 0) assert.equal(read.entries.at(-1)?.id, 'chatcmpl-b', `window ${maxBytes} kept ${kept} without the newest record`)
   }
 
   // --- the reader asks for at most the requested entries ---
