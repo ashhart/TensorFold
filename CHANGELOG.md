@@ -21,6 +21,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+- Server: a GLM tool call written as a JSON envelope now streams as `tool_calls` deltas when its `</tool_call>` closer arrives and the payload validates (the header, then its arguments), where the stream sent nothing for it and left the call to the end of the reply; a `max_tokens` cut inside one gives the same calls streamed as whole. Streamed deltas concatenate to exactly the non-streaming response, and generated tokens are unchanged (#5470).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
