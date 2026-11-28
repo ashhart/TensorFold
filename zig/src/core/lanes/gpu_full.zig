@@ -85,7 +85,7 @@ pub fn plan(gpa: Allocator, logits: []const f32, s: Sampling) !Plan {
 /// The nucleus's last token: tf_gpu_sample's sequential sum over `head`, the order's first 1,024, extended past them.
 pub fn nucleus(logits: []const f32, p: Plan, head: []const rule.Cand, top_p: f32) Mark {
     const norm = mass(logits, p, 1.0, -std.math.inf(f32), start, p.top, end, false);
-    const n = head.len;
+    const n = @min(head.len, rule.candidates);
     var cum: f32 = 0.0;
     for (head[0..n]) |c| {
         cum += @exp(c.v - p.m) / norm;
