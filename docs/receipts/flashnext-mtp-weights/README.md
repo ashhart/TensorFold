@@ -59,4 +59,4 @@ Unset against main: U vs M 0 faster, 32 level, 0 slower.
 
 ## Not established
 
-Metal and HIP refusing `mxfp8`, and a CUDA drafter linear stored as anything but BF16 refusing it, are covered by host tests on this head, not run on that hardware or on such a checkpoint: the checkpoint this window ran keeps BF16 `mtp.*` projection rows.
+Metal, HIP and XPU refusing `mxfp8`, and a CUDA drafter linear stored as anything but BF16 refusing it, are covered by host tests on this head, not run on that hardware or on such a checkpoint: the checkpoint this window ran keeps BF16 `mtp.*` projection rows.
