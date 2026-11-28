@@ -38,6 +38,7 @@ pub const Round = struct {
 threadlocal var current: ?*Trace = null;
 pub const Trace = struct {
     queue: usize,
+    verify_queue: usize = 0,
     now: *const fn () f64,
     kind: Kind = .other,
     commands: [max_commands]Command = undefined,
@@ -129,7 +130,8 @@ pub const Trace = struct {
 
 pub fn submitted(cb: anytype) void {
     const t = current orelse return;
-    if (cb.traceQueue() != t.queue) return;
+    const queue = cb.traceQueue();
+    if (queue != t.queue and queue != t.verify_queue) return;
     if (t.n == t.commands.len) {
         t.overflow = true;
         return;
@@ -172,11 +174,12 @@ fn testClock() f64 {
 }
 const Fake = struct {
     use: u32 = 1,
+    queue: usize = 7,
     id: usize = 1,
     gpu: ?[2]f64 = .{ 1, 2 },
-    fn traceQueue(_: @This()) usize {
+    fn traceQueue(f: @This()) usize {
         reads += 1;
-        return 7;
+        return f.queue;
     }
     fn traceKey(f: @This()) usize {
         reads += 1;
@@ -193,6 +196,20 @@ test "phase trace: off never reads clocks/buffers or installs a handler" {
     submitted(Fake{});
     waited(Fake{});
     try std.testing.expectEqual(@as(usize, 0), reads);
+}
+test "phase trace: Metal 3 and Metal 4 verify queues both record" {
+    current = null;
+    reads = 0;
+    var t: Trace = .{ .queue = 7, .verify_queue = 8, .now = testClock };
+    t.begin(.{});
+    defer current = null;
+    t.kind = .target;
+    submitted(Fake{ .id = 1 });
+    submitted(Fake{ .id = 2, .queue = 8 });
+    submitted(Fake{ .id = 3, .queue = 9 });
+    try std.testing.expectEqual(@as(usize, 2), t.n);
+    waited(Fake{ .id = 2, .queue = 8 });
+    try std.testing.expect(t.commands[1].gpu != null);
 }
 test "phase trace: completed times exclude argmax runtime and union covered work" {
     var t: Trace = .{ .queue = 7, .now = testClock };
