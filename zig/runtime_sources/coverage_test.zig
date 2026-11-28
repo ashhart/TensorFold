@@ -159,8 +159,8 @@ test "Metal runtime source coverage: every export is registered or explicitly ex
     defer arena.deinit();
     const a = arena.allocator();
     const sets = [_]inventory.Set{
-        try inventory.generate(a, false, 13),
-        try inventory.generate(a, true, 17),
+        try inventory.generateForOs(a, false, 13, 26),
+        try inventory.generateForOs(a, true, 17, 27),
     };
     var checker = Checker{ .sets = &sets };
     try checker.namespace(sources, "kernel_sources");
@@ -241,4 +241,31 @@ test "Metal runtime source coverage: controls reject an altered prefix" {
     var checker = Checker{ .sets = &.{set} };
     checker.source("fixture.prefix", altered);
     try std.testing.expectEqual(@as(usize, 1), checker.failures);
+}
+
+test "Metal runtime source coverage: simulated macOS 26 and 27 gate tensor-unit experts" {
+    const dsv = @import("dsv41.zig");
+    const xm = @import("../src/families/deepseek_v41/metal/experts_mma.zig");
+    for ([_]struct { major: u32, eligible: bool }{ .{ .major = 26, .eligible = false }, .{ .major = 27, .eligible = true } }) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const device = @import("metal").Device{ .units = true, .gen = 17, .os_major = case.major };
+        try std.testing.expectEqual(case.eligible, dsv.expertUnits(device));
+        const set = try inventory.generateForOs(a, true, 17, case.major);
+        const expected = try xm.source(a, "", &.{}, true);
+        var entries: usize = 0;
+        var origins: usize = 0;
+        for (set.entries.items) |entry| if (std.mem.eql(u8, entry.family, "deepseek-v41") and std.mem.eql(u8, entry.name, "expert-mma-units")) {
+            entries += 1;
+            try std.testing.expectEqualStrings(expected, entry.text);
+            try std.testing.expect(std.meta.eql(entry.options, @import("metal").mlx()));
+        };
+        for (set.origins.items) |origin| if (std.mem.eql(u8, origin.text, sources.dsv41.xunits)) {
+            origins += 1;
+            try std.testing.expect(std.meta.eql(origin.options, @import("metal").mlx()));
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(case.eligible)), entries);
+        try std.testing.expectEqual(@as(usize, @intFromBool(case.eligible)), origins);
+    }
 }
