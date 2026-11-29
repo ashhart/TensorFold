@@ -6,6 +6,7 @@ const ct = @import("contract");
 const rr = @import("rig.zig");
 const q = tf.qwen27;
 const at = q.attention;
+const case_select = @import("q27_mixed_inputs.zig");
 const Ref = q.projection.Ref;
 const D = 256;
 const H = 24;
@@ -217,8 +218,7 @@ pub fn main(init: std.process.Init) !void {
             old.prompt = try at.Attention.promptPipelines(device, oldlib, false);
             now.prompt = try at.Attention.promptPipelines(device, lib, false);
         }
-        for (cases, 0..) |cs, i| {
-            if (!units and cs.rows > 128) continue;
+        for (cases[0..case_select.selectedCaseCount(units, cases.len)], 0..) |cs, i| {
             try runCase(a, device, queue, .{ &old, &now }, units, pages, cs, 0x622000 + i);
             n += 1;
         }

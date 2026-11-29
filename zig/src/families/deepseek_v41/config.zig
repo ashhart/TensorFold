@@ -118,6 +118,19 @@ pub const Config = struct {
         return parse(gpa, bytes);
     }
 
+    pub fn readBound(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, bound: ?*const @import("core").checkpoint_identity.Bound, small: bool) !Config {
+        if (bound) |b| {
+            const bytes = try b.readConfig(gpa);
+            defer gpa.free(bytes);
+            return if (small) parseShapes(gpa, bytes) else parse(gpa, bytes);
+        }
+        const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+        defer gpa.free(path);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
+        defer gpa.free(bytes);
+        return if (small) parseShapes(gpa, bytes) else parse(gpa, bytes);
+    }
+
     /// How far a config.json is read: a full checkpoint, asset metadata, or a small backend checkpoint's shapes.
     const Check = enum { checkpoint, metadata, shapes };
 

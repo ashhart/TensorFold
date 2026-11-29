@@ -198,6 +198,7 @@ test "confidential: every fixed code a producer writes is kept, tied to the file
         .{ .code = "reasoning_loop", .source = @embedFile("loop_stop.zig") },
         .{ .code = "not_supported", .source = @embedFile("cache_flush.zig") },
         .{ .code = "invalid_request_error", .source = @embedFile("cache_flush.zig") },
+        .{ .code = "confidential", .source = @embedFile("auth_scope_reply.zig") },
     };
     for (produced) |p| {
         // the producer still writes the word (as a Zig string or inside an escaped JSON string)

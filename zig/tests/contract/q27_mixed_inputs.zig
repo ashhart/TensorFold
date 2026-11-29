@@ -7,6 +7,11 @@ pub fn stress(x: []u16, w: []u16) void {
     for (0..x.len / 256) |row| x[row * 256 + 255] = 0x5d60; // (7/8) * 2^60
     @memset(w, 0x3f80);
 }
+/// Both mixed-input reader families cover the same cases; non-tensor rows have no 128-row cutoff.
+pub fn selectedCaseCount(units: bool, count: usize) usize {
+    _ = units;
+    return count;
+}
 test "qwen27 mixed: exact square sums distinguish both reduced accumulators in every order" {
     var x: [256]u16 = undefined;
     var w: [256]u16 = undefined;
@@ -22,4 +27,8 @@ test "qwen27 mixed: exact square sums distinguish both reduced accumulators in e
         for ([_]ct.spec.Accum{ .f16, .bf16 }) |acc|
             try std.testing.expect(std.math.isInf(ct.rows.sumIn(acc, order, &terms)));
     }
+}
+
+test "qwen27 mixed: non-tensor byte driver covers the full case matrix" {
+    for ([_]bool{ false, true }) |units| try std.testing.expectEqual(@as(usize, 7), selectedCaseCount(units, 7));
 }
