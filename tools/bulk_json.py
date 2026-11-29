@@ -107,5 +107,13 @@ def redact_payload(value, key):
     if isinstance(value, list):
         return [redact_payload(item, key) for item in value]
     if isinstance(value, dict):
-        return {redact_payload(k, key): redact_payload(v, key) for k, v in value.items()}
+        out = {}
+        for k, v in value.items():
+            name = redact_payload(k, key)
+            unique, suffix = name, 1
+            while unique in out:
+                suffix += 1
+                unique = f"{name}#{suffix}"
+            out[unique] = redact_payload(v, key)
+        return out
     return value

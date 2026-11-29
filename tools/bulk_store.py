@@ -126,7 +126,7 @@ class Ledger:
                 break
             record = loads(raw)
             if not isinstance(record, dict) or set(record) != \
-                    {"id", "custom_id", "response", "error", "elapsed_s", "_tensorfold", "_sha256"}:
+                    {"id", "custom_id", "response", "error", "elapsed_s", "_failed", "_tensorfold", "_sha256"}:
                 raise ValueError("invalid result record")
             checksum = record.pop("_sha256")
             if not isinstance(checksum, str) or not hmac.compare_digest(checksum, digest(record)):
@@ -147,13 +147,15 @@ class Ledger:
             if type(elapsed) not in (int, float) or elapsed < 0 \
                     or (record["response"] is None) == (record["error"] is None):
                 raise ValueError("invalid result outcome")
+            if type(record["_failed"]) is not bool:
+                raise ValueError("invalid recorded failure outcome")
             if record["response"] is not None:
                 response = record["response"]
                 if not isinstance(response, dict) or type(response.get("status_code")) is not int \
                         or not 100 <= response["status_code"] <= 599:
                     raise ValueError("invalid response status")
             self.count += 1
-            self.failed += self.failure(record)
+            self.failed += record["_failed"]
 
     @staticmethod
     def failure(record):
@@ -163,6 +165,7 @@ class Ledger:
     def append(self, index, response, error, elapsed):
         if index != self.count:
             raise ValueError("result order violated")
+        failed = self.failure({"response": response, "error": error})
         row_sha, item = self.plan.row(index)
         if response is not None:
             response = {"status_code": response["status_code"],
@@ -170,7 +173,7 @@ class Ledger:
                         "request_id": redact_payload(response.get("request_id"), self.key)}
         record = {"id": f"batch_req_{self.salt}_{index}",
                   "custom_id": redact_payload(item["custom_id"], self.key),
-                  "response": response, "error": error, "elapsed_s": elapsed,
+                  "response": response, "error": error, "elapsed_s": elapsed, "_failed": failed,
                   "_tensorfold": self.binding(index, row_sha)}
         record["_sha256"] = digest(record)
         raw = dumps(record) + b"\n"
@@ -180,7 +183,7 @@ class Ledger:
         self.file.flush()
         os.fsync(self.file.fileno())
         self.count += 1
-        self.failed += self.failure(record)
+        self.failed += failed
 
     def close(self):
         self.file.close()
