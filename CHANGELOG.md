@@ -913,6 +913,8 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - Prompt cache: a state the disk tier recalls within `min_gap` under the rewind point becomes the rewind state, so the store no longer keeps a second copy of the rewind beside it (about 684 MiB less in the RAM tier per rewind turn at 21k tokens, same replies) (#5738). Thanks to @BadAd84.
 - CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer pays those memsets; output is bit-identical.
 
+- CUDA: `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a Flash Next pass's time by part, from CUDA events on the stream; `TF_FLASHNEXT_PROFILE` is unchanged.
+
 ## 1.3.7
 
 - Metal: source rewriters no longer give a kernel a second threadgroup-size attribute, which made the M5 compiler refuse whole libraries (Flash Next's SSD 4-bit group-32 prompt path among them) (#5376).

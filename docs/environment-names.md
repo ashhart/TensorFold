@@ -561,6 +561,7 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_PLE_IO` | release, tool, test | other |
 | `TF_FLASHNEXT_PREFILL_MTP_LEAN` | release, tool, test | other |
 | `TF_FLASHNEXT_PROFILE` | release, tool, test | logs |
+| `TF_FLASHNEXT_ROUND_PROFILE` | release, tool, test | logs |
 | `TF_FLASHNEXT_PROMPT` | release, tool, test | other |
 | `TF_FLASHNEXT_PROMPT_BF16` | release, tool, test | other |
 | `TF_FLASHNEXT_PROMPT_EXPERT_TILE` | release, tool, test | other |

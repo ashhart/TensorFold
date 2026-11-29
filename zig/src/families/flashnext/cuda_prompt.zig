@@ -93,6 +93,7 @@ pub const seqBytesPaged = sizes.seqBytesPaged;
 pub const pooledBytes = sizes.pooledBytes;
 const Heads = @import("cuda_heads.zig").Heads;
 const round_graph = @import("cuda_round_graph.zig");
+const round_prof = @import("cuda_round_prof.zig");
 const pages = @import("cuda_pages.zig");
 /// One loaded checkpoint: the embedding table, every layer, the mixer and head, and the batched pass's scratch.
 pub const Engine = struct {
@@ -133,6 +134,8 @@ pub const Engine = struct {
     taught_rows: u64 = 0,
     /// The routing and shared widths config.json selects (cuda_widths.zig); the scratch is sized and laid out by them.
     widths: @import("cuda_widths.zig").Widths = @import("cuda_widths.zig").default,
+    /// The pass's part profiler: present only under TF_FLASHNEXT_ROUND_PROFILE, and then the graph paths stand down.
+    prof: ?round_prof.Prof = null,
     pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8) !*Engine {
         return initRank(gpa, io, driver, stream, model_dir, 1, 0);
     }
@@ -233,10 +236,13 @@ pub const Engine = struct {
         e.scores = null;
         e.chunk = chunk;
         e.busy_chunk = busy;
+        e.prof = null;
+        if (batch.Kernels.roundProfile()) e.prof = try round_prof.Prof.init(driver, stream.*);
         return e;
     }
 
     pub fn deinit(e: *Engine) void {
+        if (e.prof) |*p| p.deinit();
         e.round_graph.clear();
         e.graphs.clear(e.gpa);
         e.pockets.deinit();
@@ -417,8 +423,9 @@ pub const Engine = struct {
             .m = if (seq.untaught) e.shipped() else e.model(),
             .seq = seq.view(scores),
             .hooks = hooks,
+            .prof = if (e.prof) |*p| p else null,
         };
-        if (try @import("cuda_prompt_windows.zig").forwardGraph(e, Tri, &p, seq, ids, hooks)) return;
+        if (e.prof == null and try @import("cuda_prompt_windows.zig").forwardGraph(e, Tri, &p, seq, ids, hooks)) return;
         if (hooks.tail) |t| try t.first(e.stream.*);
         var at: usize = 0;
         while (at < ids.len) {
@@ -472,11 +479,12 @@ pub const Engine = struct {
             .seq = rows[0].seq,
             .lanes = rows,
             .hooks = .{ .logits = .all, .logits_out = out },
+            .prof = if (e.prof) |*p| p else null,
         };
         const has_media = for (seqs) |q| {
             if (q.media != null) break true;
         } else false;
-        if (e.collective != null and round_graph.enabled() and !has_media and e.layers[0].dense_cut == null) {
+        if (e.prof == null and e.collective != null and round_graph.enabled() and !has_media and e.layers[0].dense_cut == null) {
             const key = try round_graph.Key.init(seqs, s.ids, scores, out);
             e.collective.?.round_graph = &e.round_graph;
             try e.round_graph.run(key, &p, ids);
