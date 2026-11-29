@@ -64,7 +64,7 @@ __device__ void head_norm_rope(const uint16_t* src, const uint16_t* weight, uint
     const float angle = (float)pos / powf(theta, (float)(2 * i) / 128.f);
     const float c = bf(rb(cosf(angle))), s = bf(rb(sinf(angle)));
     const float rot = d < 64 ? -nrm[d + 64] : nrm[d - 64];
-    dst[d] = rb(rb(nrm[d] * c) + rb(rot * s));
+    dst[d] = rb(bf(rb(nrm[d] * c)) + bf(rb(rot * s)));
   }
 }
 }  // namespace
@@ -147,7 +147,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_conv(
   const float c0 = bf(rb(bf(base[a.side * 2 * a.width + ch]) + bf(d[group])));
   const float c1 = bf(rb(bf(base[(a.side * 2 + 1) * a.width + ch]) + bf(d[a.groups + group])));
   float y = bf(rb(c0 * bf(x[(size_t)r * a.width + ch])));
-  if (r % a.block >= 1) y = bf(rb(y + rb(c1 * bf(x[(size_t)(r - 1) * a.width + ch]))));
+  if (r % a.block >= 1) y = bf(rb(y + bf(rb(c1 * bf(x[(size_t)(r - 1) * a.width + ch])))));
   out[(size_t)r * a.width + ch] = rb(y);
 }
 
@@ -245,7 +245,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_ink2_df2_attend(
       const uint16_t* vp = (base + j < a.retained ? v_ring : vb) + off;
       const V4 x = seen ? load4(vp + lane * 4) : V4{0.f, 0.f, 0.f, 0.f};
 #pragma unroll
-      for (int g = 0; g < G; ++g) out[g] = fma4(out[g], __shfl_sync(0xffffffffu, p[g], j), x);
+      for (int g = 0; g < G; ++g) out[g] = fma4(x, __shfl_sync(0xffffffffu, p[g], j), out[g]);
     }
   }
 #pragma unroll
@@ -276,7 +276,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_ink2_df2_attend_merge(
     const float w = expf(p[HD] - maximum);
     total = __fmaf_rn(p[HD + 1], w, total);
     const float4 v = *reinterpret_cast<const float4*>(p + lane * 4);
-    acc = fma4(acc, w, {v.x, v.y, v.z, v.w});
+    acc = fma4({v.x, v.y, v.z, v.w}, w, acc);
   }
   const size_t qi = ((size_t)row * QH + head) * HD + lane * 4;
   if (total == 0.f) store4(out + qi, {0.f, 0.f, 0.f, 0.f});

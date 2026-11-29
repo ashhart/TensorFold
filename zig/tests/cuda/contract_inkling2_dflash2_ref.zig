@@ -151,6 +151,7 @@ pub fn computeReference(kind: Kind, shape: c.Shape, attend_args: ops.AttendArgs,
                         for (0..D) |d| want[o_base + d] = acc[d];
                         want[o_base + D] = max_s;
                         want[o_base + D + 1] = tot;
+                        @memset(want[o_base + D + 2 .. o_base + PART], 0);
                     }
                 };
             }
@@ -285,6 +286,7 @@ pub fn checkNumeric(kind: Kind, shape: c.Shape, want: []const f64, bytes: []cons
     }
     const is_f32 = kind == .embed or kind == .attend;
     for (want, 0..) |w, i| {
+        if (kind == .attend and i % PART >= D + 2) continue;
         if (is_f32) {
             const got = c.read(.f32, bytes, i);
             if (std.math.isNan(w)) {
