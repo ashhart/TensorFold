@@ -238,10 +238,11 @@ pub const Probe = struct {
     pub fn replaced(self: *Probe) ![]const u8 {
         const rows = self.shape.rows;
         const out = try self.rig.scratch(rows * p.hidden * 4);
+        const m_step = if (self.split) m_stride else p.hidden;
         const pass = self.rig.begin();
         for (0..rows) |i| {
             const h: host.Ref = .{ .buf = self.refs[0].buf, .off = self.refs[0].off + i * p.hidden * 4 };
-            const m: host.Ref = .{ .buf = self.refs[1].buf, .off = self.refs[1].off + i * m_stride * 4 };
+            const m: host.Ref = .{ .buf = self.refs[1].buf, .off = self.refs[1].off + i * m_step * 4 };
             const y: host.Ref = .{ .buf = out.buf, .off = out.off + i * p.hidden * 4 };
             host.gates(&self.pipes, pass.e, h, m, at(self.refs[2]), at(self.refs[3]), at(self.refs[4]), y, 1);
         }
