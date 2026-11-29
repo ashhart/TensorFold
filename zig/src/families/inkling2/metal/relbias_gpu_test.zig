@@ -159,13 +159,13 @@ fn dummyRef() attention.Ref {
     return .{ .buf = .{ .id = @ptrFromInt(0x9000) } };
 }
 
-fn record(k: *const attention.Kernels, rows: usize, min_context: u32, decode: bool) !Recorder {
+fn record(k: *const attention.Kernels, rows: usize, context: usize, min_context: u32, decode: bool) !Recorder {
     var rec: Recorder = .{};
-    const layer = ap.Layer.global(32768);
-    const r = ap.Rows{ .rows = @intCast(rows), .heads = rb.heads, .kv_heads = rb.kv_heads, .last_pos = 32767, .streams = 1 };
+    const layer = ap.Layer.global(@intCast(context));
+    const r = ap.Rows{ .rows = @intCast(rows), .heads = rb.heads, .kv_heads = rb.kv_heads, .last_pos = @intCast(context - 1), .streams = 1 };
     const ref = dummyRef();
     const meta = attention.RowMeta{ .pos = ref, .seg_of = ref, .segs = ref };
-    try attention.attendReusable(k, &rec, r, layer, 2, 0, meta, ref, .{ .k = ref, .v = ref }, ref, ref, ref, ref, ref, ref, ref, min_context, 1, false, decode, ref);
+    try attention.attendReusable(k, &rec, r, layer, ap.slotsFor(layer, context), 0, meta, ref, .{ .k = ref, .v = ref }, ref, ref, ref, ref, ref, ref, ref, min_context, 1, false, decode, ref);
     return rec;
 }
 
@@ -178,7 +178,7 @@ test "relative-bias production dispatcher records table scalar GQA merge and opt
     k.decode_gqa = dummyPipeline(5);
     k.merge = dummyPipeline(6);
     k.prompt = dummyPipeline(7);
-    const scalar = try record(&k, 1, 32768, true);
+    const scalar = try record(&k, 1, 32768, 32768, true);
     try t.expectEqual(@as(usize, 3), scalar.count);
     try t.expectEqual(k.rel_table.id, scalar.launches[0].pipe.id);
     try t.expectEqual(@as(u16, 15), scalar.launches[0].buffers);
@@ -193,17 +193,33 @@ test "relative-bias production dispatcher records table scalar GQA merge and opt
     try t.expectEqual(k.merge.id, scalar.launches[2].pipe.id);
     try t.expectEqual(@as(usize, 6), scalar.launches[2].arg_slot);
     try t.expectEqual(@as(usize, 24), scalar.launches[2].arg_bytes);
-    const gqa = try record(&k, 2, 32768, true);
+    const gqa = try record(&k, 2, 32768, 32768, true);
     try t.expectEqual(@as(usize, 3), gqa.count);
     try t.expectEqual(k.decode_gqa_cached.id, gqa.launches[1].pipe.id);
     try t.expectEqual([3]usize{ 16, 2, 1 }, .{ gqa.launches[1].grid.width, gqa.launches[1].grid.height, gqa.launches[1].grid.depth });
-    const old = try record(&k, 1, 0, true);
+    const old = try record(&k, 1, 32768, 0, true);
     try t.expectEqual(@as(usize, 2), old.count);
     try t.expectEqual(k.prompt.id, old.launches[0].pipe.id);
     try t.expectEqual(@as(u16, 255), old.launches[0].buffers);
     try t.expectEqual(@as(usize, 8), old.launches[0].arg_slot);
     try t.expectEqual(@as(usize, 28), old.launches[0].arg_bytes);
-    const prompt = try record(&k, 1, 1, false);
+    const prompt = try record(&k, 1, 32768, 1, false);
     try t.expectEqual(@as(usize, 2), prompt.count);
     try t.expectEqual(k.prompt.id, prompt.launches[0].pipe.id);
+}
+
+test "resumed multi-row prefill keeps zero slots and the uncached prompt path" {
+    var k: attention.Kernels = undefined;
+    k.rel_table = dummyPipeline(1);
+    k.decode_cached = dummyPipeline(2);
+    k.decode_gqa_cached = dummyPipeline(3);
+    k.merge = dummyPipeline(6);
+    k.prompt = dummyPipeline(7);
+    const resumed = try record(&k, 32, 245792, 32768, false);
+    try t.expectEqual(@as(usize, 2), resumed.count);
+    try t.expectEqual(k.prompt.id, resumed.launches[0].pipe.id);
+    try t.expectEqual(@as(u16, 255), resumed.launches[0].buffers);
+    try t.expectEqual(@as(usize, 8), resumed.launches[0].arg_slot);
+    try t.expectEqual(@as(usize, 28), resumed.launches[0].arg_bytes);
+    try t.expectEqual(k.merge.id, resumed.launches[1].pipe.id);
 }
