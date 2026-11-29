@@ -10,6 +10,7 @@ test {
     _ = @import("catalog_test.zig");
     inline for (.{ @import("cuda_export_gpu.zig"), @import("cuda_export_lane.zig"), @import("cuda_export_lane.zig").Export }) |m| std.testing.refAllDecls(m); // the hand-off export's device side compiles
     _ = @import("cuda_format.zig");
+    _ = @import("cuda_export_gpu.zig");
     _ = @import("cuda_export_lane.zig");
     _ = @import("phases_timed.zig");
     _ = @import("launch_bounds_test.zig");

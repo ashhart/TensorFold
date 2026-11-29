@@ -95,16 +95,23 @@ pub fn capture(gpa: std.mem.Allocator, ss: *sg.Sessions, at: u64) !*Capture {
         pg.* = .{ .layer = layer, .comp = comp_bytes, .index = index_bytes };
     }
     c.bufs = try bufs.toOwnedSlice(gpa);
-    c.st = .{
+    const idx: ex.IndexFormat = if (kx.layout.opts.index == .fp8) .fp8 else .bf16;
+    const dec = if (replay) try ced.decoderStart(f.cfg) else cx.State.none;
+    c.st = capturedState(at, snap.ds_rows, idx, c.pieces, c.pages, replay, dec);
+    return c;
+}
+
+/// Export state assembled from `capture`: replay clamps drafter valid rows to what replay wrote (`ced.keep`).
+pub fn capturedState(at: u64, snap_ds_rows: u64, index_format: ex.IndexFormat, pieces: []const cx.Piece, pages: []const cx.Pages, replay: bool, decoder_from: u32) cx.State {
+    return .{
         .pos = at,
-        .ds_rows = snap.ds_rows,
-        .index_format = if (kx.layout.opts.index == .fp8) ex.IndexFormat.fp8 else ex.IndexFormat.bf16,
-        .pieces = c.pieces,
-        .pages = c.pages,
-        .decoder_from = if (replay) try ced.decoderStart(f.cfg) else cx.State.none,
+        .ds_rows = if (replay) @min(snap_ds_rows, ced.keep) else snap_ds_rows,
+        .index_format = index_format,
+        .pieces = pieces,
+        .pages = pages,
+        .decoder_from = if (replay) decoder_from else cx.State.none,
         .replay_rows = if (replay) ced.keep else 0,
     };
-    return c;
 }
 
 /// The `cuda_export.Source` over the engine's session store.
@@ -126,3 +133,88 @@ pub const Source = struct {
         c.deinit();
     }
 };
+
+fn snapFromWorld(arena: std.mem.Allocator, w: anytype) !struct { pieces: []cx.Piece, pages: []cx.Pages } {
+    const g = @import("handoff/geometry.zig");
+    var list: std.ArrayList(cx.Piece) = .empty;
+    for (w.cuda.swa, 0..) |ring, l| {
+        try list.append(arena, .{ .role = try std.fmt.allocPrint(arena, "s.L{d}.swa.v", .{l}), .bytes = try arena.dupe(u8, ring.?.values) });
+        try list.append(arena, .{ .role = try std.fmt.allocPrint(arena, "s.L{d}.swa.s", .{l}), .bytes = try arena.dupe(u8, ring.?.scales) });
+        if (g.release.sourceIndex(@intCast(l))) |si| if (g.release.sources[si].ratio == 2)
+            try list.append(arena, .{ .role = try std.fmt.allocPrint(arena, "s.L{d}.carry", .{l}), .bytes = try arena.dupe(u8, w.cuda.carries[si]) });
+    }
+    for (w.cuda.drafter, 0..) |ring, i| {
+        try list.append(arena, .{ .role = try std.fmt.allocPrint(arena, "s.L{d}.ring.v", .{g.release.layers + i}), .bytes = try arena.dupe(u8, ring.values) });
+        try list.append(arena, .{ .role = try std.fmt.allocPrint(arena, "s.L{d}.ring.s", .{g.release.layers + i}), .bytes = try arena.dupe(u8, ring.scales) });
+    }
+    const pages = try arena.alloc(cx.Pages, g.release.sources.len);
+    for (g.release.sources, w.cuda.sources, pages) |src, st, *p| p.* = .{ .layer = src.layer, .comp = st.comp.ranks[0], .index = st.index.ranks[0] };
+    return .{ .pieces = list.items, .pages = pages };
+}
+
+test "capturedState clears reused-slot stale oldest drafter and decoder rows under post-reset snap.ds_rows" {
+    const gpa = std.testing.allocator;
+    const g = @import("handoff/geometry.zig");
+    const s = @import("handoff/synth.zig");
+    const kv = @import("kv");
+    const p2 = @import("handoff/p2.zig");
+    const d: u32 = 20;
+    inline for (.{ 2, 100, 127, 128, 129, 300, 520 }) |upto| {
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const want_rows: u32 = @intCast(@min(upto, g.release.window));
+        const snap_ds_rows = kv.sess.dsRows(upto, 0, g.release.window);
+        try std.testing.expectEqual(@as(u64, want_rows), snap_ds_rows);
+        const w = try s.make(arena, .{ .upto = upto, .ds_rows = want_rows, .seed = upto * 11 + 3 });
+        const snap = try snapFromWorld(arena, w);
+        const tokens = try arena.alloc(u32, upto);
+        for (tokens, 0..) |*t, i| t.* = @intCast(i * 3 + 1);
+        const stale: u64 = (@as(u64, upto) -| 128) % 256;
+        const poisoned = try arena.dupe(cx.Piece, snap.pieces);
+        if (upto >= 128) {
+            const unguarded = try arena.dupe(cx.Piece, snap.pieces);
+            for (poisoned, unguarded) |*pc, *uc| {
+                const dot = std.mem.indexOfScalarPos(u8, pc.role, 3, '.') orelse continue;
+                const layer = std.fmt.parseInt(u32, pc.role[3..dot], 10) catch continue;
+                const rest = pc.role[dot + 1 ..];
+                const is_dec_swa = layer >= d and std.mem.startsWith(u8, rest, "swa");
+                const is_ds_ring = layer >= g.release.layers and std.mem.startsWith(u8, rest, "ring");
+                if (!is_dec_swa and !is_ds_ring) continue;
+                pc.bytes = try arena.dupe(u8, pc.bytes);
+                if (std.mem.endsWith(u8, rest, ".v")) {
+                    @memset(pc.bytes[stale * g.cuda_values_bytes ..][0..g.cuda_values_bytes], 0x3c);
+                } else {
+                    @memset(pc.bytes[stale * g.cuda_scale_bytes ..][0..g.cuda_scale_bytes], 0x7f);
+                }
+                uc.bytes = try arena.dupe(u8, pc.bytes);
+            }
+            const bad_st = capturedState(upto, snap_ds_rows, .fp8, unguarded, snap.pages, false, d);
+            const bad_built = try cx.build(gpa, @splat(2), tokens, bad_st);
+            defer bad_built.deinit(gpa);
+            var leaked_ring = true;
+            for (bad_built.exp.layers, bad_built.exp.sources) |la, sa| {
+                if (la.index == g.release.layers) leaked_ring = std.mem.allEqual(u8, sa.parts[0][0..1024], 0);
+            }
+            try std.testing.expect(!leaked_ring);
+        }
+        const rep_st = capturedState(upto, snap_ds_rows, .fp8, poisoned, snap.pages, true, d);
+        try std.testing.expectEqual(@min(upto, ced.keep), rep_st.ds_rows);
+        const built = try cx.build(gpa, @splat(1), tokens, rep_st);
+        defer built.deinit(gpa);
+        const fresh_built = try cx.build(gpa, @splat(1), tokens, capturedState(upto, snap_ds_rows, .fp8, snap.pieces, snap.pages, true, d));
+        defer fresh_built.deinit(gpa);
+        for (built.exp.layers, built.exp.sources, fresh_built.exp.sources) |la, sa, sb| {
+            for (la.parts, sa.parts, sb.parts) |part, got, ref| {
+                const is_replay_ring = (std.mem.eql(u8, part.name, "swa") and la.index >= d) or std.mem.eql(u8, part.name, "ring");
+                if (is_replay_ring and upto >= 128) {
+                    try std.testing.expect(std.mem.allEqual(u8, got[0..1024], 0));
+                    try std.testing.expectEqualSlices(u8, ref[1024..], got[1024..]);
+                } else {
+                    try std.testing.expectEqualSlices(u8, ref, got);
+                }
+            }
+        }
+        try p2.check(arena, .{ .upto = upto, .ds_rows = want_rows }, built.exp.toManifest("dsv41-test", 0, 1));
+    }
+}

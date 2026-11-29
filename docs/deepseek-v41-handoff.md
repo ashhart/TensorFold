@@ -48,10 +48,16 @@ off-grid row with `error.NotExact` rather than rounding.
   shard 0 carries `swa`, `carry`, `ring` and its pages, the others only their `comp`/`ixk` pages. The decoder pulls every
   shard into one import.
 * The CUDA snapshot must hold the rings of every layer; a state without one is an error (`MissingRing`), never zeros.
-  Replay prefill (`TF_DSV41_PREFILL=replay`) is exported: the cut stands after the decoder replay, so the live slot holds the
-  decoder layers' rings (the last 127 positions the replay wrote). The window's oldest position of those layers was never
-  written by the replay (the next token does not read it) and is zero in the export. The drafter's rings of a replay-mode
-  slot stand outside the snapshot and are read at the cut.
+  Replay prefill (`TF_DSV41_PREFILL=replay`) is exported at the cut after the 127-row decoder replay with the following
+  exact region-by-region replay-native contract:
+  * **Encoder SWA (`0..19`), `carry` (`2, 8, 14`), `comp`/`ixk` pages**: byte-equal to full prefill.
+  * **First decoder layer SWA (`20`)**: oldest window row (`upto - 128` when `upto >= 128`) is unwritten by replay and zeroed;
+    rows `[upto - min(upto, 127), upto)` read the exact encoder stash and match full prefill byte-for-byte.
+  * **Later decoder layers SWA (`21..39`) and drafter rings (`40..42`)**: oldest window row (`upto - 128` when `upto >= 128`)
+    is zeroed (`ds_rows` is clamped to the replay-written count `min(snap.ds_rows, 127)` so reused slots never export a stale
+    oldest row); rows `[upto - min(upto, 127), upto)` hold the exact replay-native baseline produced by the 127-row decoder
+    replay (byte-equal to full prefill when `upto <= 127`, and matching the bounded replay baseline when `upto > 127`).
+  * Piece-wise plain matches whole plain byte-for-byte; piece-wise replay and reused replay slots match fresh replay byte-for-byte.
 
 ## What a reader does
 

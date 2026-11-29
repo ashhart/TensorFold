@@ -236,3 +236,62 @@ test "TimedTarget forwards handoff arm callbacks and disarming across prefill" {
     tgt.arm(2, null);
     try std.testing.expect(stub.armed == null);
 }
+
+test "TimedTarget forwards begin, piece, finish, and piece-wise handoff arm cut" {
+    const PieceStub = struct {
+        armed: ?iface.Target.Cut = null,
+        begun: bool = false,
+        pieces_seen: u32 = 0,
+        cuts: u32 = 0,
+        fn target(st: *@This()) iface.Target {
+            return .{ .ptr = st, .vtable = &.{ .prefill = doPrefill, .window = doWindow, .keep = doKeep, .taps = doTaps, .release = doRelease, .begin = doBegin, .piece = doPiece, .finish = doFinish, .arm = doArm } };
+        }
+        fn doPrefill(_: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
+            return 1;
+        }
+        fn doWindow(_: *anyopaque, _: []const iface.Segment, _: [][]u32) anyerror!void {}
+        fn doKeep(_: *anyopaque, _: u32, _: []const u32) anyerror!void {}
+        fn doTaps(_: *anyopaque, _: u32) iface.Taps {
+            return .{ .address = 0, .rows = 0, .stride = 0 };
+        }
+        fn doRelease(_: *anyopaque, _: u32) void {}
+        fn doBegin(ptr: *anyopaque, _: u32, _: []const u32) anyerror!iface.Target.Begun {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.begun = true;
+            st.armed = null;
+            return .{};
+        }
+        fn doPiece(ptr: *anyopaque, _: u32, _: []const u32, _: u64, _: u64, _: bool) anyerror!void {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.pieces_seen += 1;
+        }
+        fn doFinish(ptr: *anyopaque, _: u32, _: []const u32, _: ?lanes.Sampling, _: u64) anyerror!u32 {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            if (st.armed) |c| {
+                st.armed = null;
+                c.run(c.ptr);
+            }
+            return 9;
+        }
+        fn doArm(ptr: *anyopaque, _: u32, cut: ?iface.Target.Cut) void {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.armed = cut;
+        }
+        fn hitCut(ptr: *anyopaque) void {
+            const st: *@This() = @ptrCast(@alignCast(ptr));
+            st.cuts += 1;
+        }
+    };
+    var stub: PieceStub = .{};
+    var phases: ph.Phases = .{ .mode = .wall, .t0 = 1 };
+    var tt: TimedTarget = .{ .inner = stub.target(), .p = &phases, .gpa = std.testing.allocator, .io = std.testing.io };
+    const tgt = tt.target();
+    _ = try tgt.begin(1, &.{ 10, 11, 12 });
+    tgt.arm(1, .{ .ptr = &stub, .run = PieceStub.hitCut });
+    try tgt.piece(1, &.{ 10, 11, 12 }, 0, 2, false);
+    try std.testing.expectEqual(@as(u32, 0), stub.cuts);
+    try std.testing.expectEqual(@as(u32, 9), try tgt.finish(1, &.{ 10, 11, 12 }, null, 0));
+    try std.testing.expect(stub.begun);
+    try std.testing.expectEqual(@as(u32, 1), stub.pieces_seen);
+    try std.testing.expectEqual(@as(u32, 1), stub.cuts);
+}

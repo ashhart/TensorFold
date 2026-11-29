@@ -40,14 +40,11 @@ pub const Produce = struct {
     held: std.AutoHashMapUnmanaged([16]u8, *Held) = .empty,
     lock: std.atomic.Mutex = .unlocked, // `held`: the engine thread adds, the serving thread releases
     streams: std.atomic.Value(u32) = .init(0), // reads under way (HTTP): the producer stops after them
-<<<<<<< HEAD
     building: std.atomic.Value(u32) = .init(0), // exports converting on their own threads (`exportedBg`)
     pending: std.AutoHashMapUnmanaged([16]u8, void) = .empty, // their ids, under `lock`: a reader waits for them
-=======
     stopping: std.atomic.Value(bool) = .init(false),
     read_hook: ?*const fn (?*anyopaque) void = null,
     read_hook_ctx: ?*anyopaque = null,
->>>>>>> origin/pr/dsv41-handoff-cuda-produce
     dump_fault: ?DumpStep = null, // a test's seam: the dump step that fails
 
     /// The most exports converting at once; one more converts on the caller's thread.
