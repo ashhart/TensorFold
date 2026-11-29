@@ -4,6 +4,7 @@ const hip = @import("hip");
 const config = @import("config.zig");
 const plan_ = @import("plan.zig");
 const loop = @import("loop.zig");
+const snapshot = @import("hip_snapshot.zig");
 const engine = @import("hip_engine.zig");
 const config_test = @import("config_test.zig");
 const t = std.testing;
@@ -27,6 +28,9 @@ pub const Fake = struct {
     /// The allocation (counted from 0) that fails, for refusal paths.
     pub var fail_alloc: ?usize = null;
     var n_allocs: usize = 0;
+    /// The device copy (counted from 0) that fails.
+    pub var fail_copy: ?usize = null;
+    var n_copies: usize = 0;
 
     fn record(c: Call) void {
         calls.append(t.allocator, c) catch @panic("test call list");
@@ -60,6 +64,8 @@ pub const Fake = struct {
     }
 
     fn copy(dst: hip.abi.DevicePtr, src: hip.abi.DevicePtr, n: usize, s: hip.abi.Stream) callconv(.c) hip.abi.Result {
+        defer n_copies += 1;
+        if (fail_copy) |f| if (f == n_copies) return 1;
         record(.{ .copy = .{ .dst = @intFromPtr(dst), .src = @intFromPtr(src), .n = n, .stream = @intFromPtr(s) } });
         if (backed) @memcpy(@as([*]u8, @ptrCast(dst.?))[0..n], @as([*]const u8, @ptrCast(src.?))[0..n]);
         return 0;
@@ -98,6 +104,8 @@ pub const Fake = struct {
         next = 1 << 40;
         fail_alloc = null;
         n_allocs = 0;
+        fail_copy = null;
+        n_copies = 0;
     }
 
     pub fn count(comptime tag: std.meta.Tag(Call)) usize {
@@ -141,6 +149,30 @@ pub fn pattern(out: []u8, seed: u64) void {
         w.* = z ^ (z >> 31);
     }
     for (out[out.len / 8 * 8 ..], 0..) |*b, i| b.* = @truncate(seed +% i);
+}
+
+/// A restore at `at` into `out` (old bytes), from positions, not the walk: kept rows at position mod ring, all conv.
+pub fn restoredReference(c: *const config.Text, p: *const plan_.Plan, from_layout: *const loop.CacheLayout, from: []const u8, to_layout: *const loop.CacheLayout, out: []u8, at: u64) void {
+    for (p.visits[0..p.n_visits]) |visit| {
+        const layer = p.at(visit.layer);
+        const rb: u64 = @as(u64, layer.heads.dim) * 2;
+        const kv: u64 = layer.heads.kv;
+        const src = from_layout.at(visit.cache_slot);
+        const dst = to_layout.at(visit.cache_slot);
+        const ring_src = src.kv_bytes / (2 * kv * rb);
+        const ring_dst = dst.kv_bytes / (2 * kv * rb);
+        const keep: u64 = if (layer.kind == .global) at else @min(at, c.window - 1);
+        for (0..2) |half| for (0..kv) |head| {
+            var pos = at - keep;
+            while (pos < at) : (pos += 1) {
+                const s = src.kv_offset + half * src.kv_bytes / 2 + (head * ring_src + pos % ring_src) * rb;
+                const d = dst.kv_offset + half * dst.kv_bytes / 2 + (head * ring_dst + pos % ring_dst) * rb;
+                @memcpy(out[d..][0..rb], from[s..][0..rb]);
+            }
+        };
+    }
+    const conv = from_layout.at(0).conv_offset;
+    @memcpy(out[to_layout.at(0).conv_offset..to_layout.bytes], from[conv..from_layout.bytes]);
 }
 
 const stream_handle: usize = 0x5000;
@@ -280,6 +312,17 @@ test "inkling2 hip state: addSlots, reset and drop keep their counts and touch o
     pattern(want, 7);
     @memset(want[@intCast(conv0)..], 0);
     try t.expectEqualSlices(u8, want, cache2);
+    // a snapshot is one allocation; drop waits for the stream, then frees it
+    const saved = try m.save(s, 100);
+    try t.expectEqual(allocs_init + 11, Fake.count(.alloc));
+    try t.expectEqual(@as(usize, @intCast(m.snapshotBytes(100))), saved.buf.len);
+    const frees = Fake.count(.free);
+    at = Fake.calls.items.len;
+    const buf = saved.buf.base();
+    m.drop(s, saved);
+    try t.expectEqual(Call{ .sync = stream_handle }, Fake.calls.items[at]);
+    try t.expectEqual(Call{ .free = buf }, Fake.calls.items[at + 1]);
+    try t.expectEqual(frees + 1, Fake.count(.free));
     // deinit frees every buffer the model holds: scratch and three slots of five
     m.deinit();
     try t.expectEqual(Fake.count(.alloc), Fake.count(.free));
@@ -320,6 +363,147 @@ test "inkling2 hip state: a slot's rewind sites name its own conv states, histor
         try t.expectEqual(@as(i64, @intCast(m.slots[i].backup.len - 3 * h * 4)), last.backup);
         try t.expectEqual(@as(i64, @intCast(m.slots[i].hist.len - 16 * h * 4)), last.hist);
     }
+}
+
+test "inkling2 hip state: snapshotBytes is the cache layout's conv bytes plus the kept rows, as on CUDA" {
+    var shape: Shape = undefined;
+    try shape.init(config_test.mini);
+    defer shape.deinit();
+    Fake.reset(false);
+    defer Fake.reset(false);
+    var rt = Fake.runtime();
+    var m = try engine.Model.init(t.allocator, &rt, stream(&rt), &shape.w, 1_048_576);
+    defer m.deinit();
+    // the whole layout is what loop.zig's snapshot and the slot's cache allocation both count
+    try t.expectEqual(@as(u64, 34_866_888_704), loop.snapshotBytes(&m.layout));
+    try t.expectEqual(loop.snapshotBytes(&m.layout), m.slots[0].cache.len);
+    // the compact snapshot keeps only what a forward can read again
+    for ([_]u32{ 1, 1023, 1024, 4096, 1_048_576 }) |at| {
+        try t.expectEqual(snapshot.bytes(&shape.w.c.text, &shape.w.p, &m.layout, at), m.snapshotBytes(at));
+        try t.expectEqual(@as(u64, 3_833_856) + 40 * 2 * @as(u64, @min(at, 1023)) * 2048 + 8 * 2 * @as(u64, at) * 2048, m.snapshotBytes(at));
+    }
+}
+
+test "inkling2 hip state: save and restore copy the walk's pieces on the stream, split at the ring wrap" {
+    var shape: Shape = undefined;
+    try shape.init(config_test.tiny_mini);
+    defer shape.deinit();
+    Fake.reset(false);
+    defer Fake.reset(false);
+    var rt = Fake.runtime();
+    const s = stream(&rt);
+    var m = try engine.Model.init(t.allocator, &rt, s, &shape.w, 8192);
+    defer m.deinit();
+    const at: u32 = 2176 + 50;
+    const Pieces = struct {
+        list: std.ArrayList(snapshot.Piece) = .empty,
+        pub fn piece(x: *@This(), p: snapshot.Piece) !void {
+            try x.list.append(t.allocator, p);
+        }
+    };
+    var walked: Pieces = .{};
+    defer walked.list.deinit(t.allocator);
+    _ = try snapshot.walk(&shape.w.c.text, &shape.w.p, &m.layout, at, &walked);
+    const cache = m.slots[0].cache.base();
+    var mark = Fake.calls.items.len;
+    const saved = try m.save(s, at);
+    defer m.drop(s, saved);
+    try t.expectEqual(Call{ .alloc = @intCast(m.snapshotBytes(at)) }, Fake.calls.items[mark]);
+    const copies = Fake.calls.items[mark + 1 ..];
+    try t.expectEqual(walked.list.items.len, copies.len);
+    for (walked.list.items, copies) |p, c| try t.expectEqual(Call{ .copy = .{ .dst = saved.buf.base() + p.saved, .src = cache + p.slot, .n = @intCast(p.len), .stream = stream_handle } }, c);
+    // the first visit slides: 77 rows to the ring's end, then 50 from its start
+    try t.expectEqual(@as(usize, 77 * 256), copies[0].copy.n);
+    try t.expectEqual(@as(usize, 50 * 256), copies[1].copy.n);
+    try t.expectEqual(cache, copies[1].copy.src);
+    // restore runs the same pieces the other way, into the current slot
+    try m.addSlots(s, 2);
+    m.slot = 1;
+    mark = Fake.calls.items.len;
+    try m.restore(s, saved);
+    const back = Fake.calls.items[mark..];
+    try t.expectEqual(walked.list.items.len, back.len);
+    for (walked.list.items, back) |p, c| try t.expectEqual(Call{ .copy = .{ .dst = m.slots[1].cache.base() + p.slot, .src = saved.buf.base() + p.saved, .n = @intCast(p.len), .stream = stream_handle } }, c);
+}
+
+test "inkling2 hip state: a restored state equals the saved one byte for byte, in its slot and at another capacity" {
+    var shape: Shape = undefined;
+    try shape.init(config_test.tiny_mini);
+    defer shape.deinit();
+    Fake.reset(true);
+    defer Fake.reset(false);
+    var rt = Fake.runtime();
+    const s = stream(&rt);
+    var a = try engine.Model.init(t.allocator, &rt, s, &shape.w, 4096);
+    defer a.deinit();
+    var b = try engine.Model.init(t.allocator, &rt, s, &shape.w, 2300);
+    defer b.deinit();
+    const n: usize = @intCast(a.layout.bytes);
+    const cache = Fake.bytes(a.slots[0].cache.base(), n);
+    const original = try t.allocator.alloc(u8, n);
+    defer t.allocator.free(original);
+    const want = try t.allocator.alloc(u8, n);
+    defer t.allocator.free(want);
+    pattern(cache, 0x1151);
+    @memcpy(original, cache);
+    for ([_]u32{ 1, 127, 2176 + 50, 4096 }) |at| {
+        const saved = try a.save(s, at);
+        defer a.drop(s, saved);
+        @memset(cache, 0xa5);
+        try a.restore(s, saved);
+        @memset(want, 0xa5);
+        restoredReference(&shape.w.c.text, &shape.w.p, &a.layout, original, &a.layout, want, at);
+        try t.expectEqualSlices(u8, want, cache);
+        @memcpy(cache, original);
+        // another capacity: 2,300 positions, a global ring of 2,304 and a sliding one of 2,176
+        if (at > b.context) {
+            try t.expectError(error.BadLoopSnapshot, b.restore(s, saved));
+            continue;
+        }
+        const other = Fake.bytes(b.slots[0].cache.base(), @intCast(b.layout.bytes));
+        pattern(other, 0x5b);
+        const before = try t.allocator.dupe(u8, other);
+        defer t.allocator.free(before);
+        const want_b = try t.allocator.dupe(u8, before);
+        defer t.allocator.free(want_b);
+        try b.restore(s, saved);
+        restoredReference(&shape.w.c.text, &shape.w.p, &a.layout, original, &b.layout, want_b, at);
+        try t.expectEqualSlices(u8, want_b, other);
+    }
+}
+
+test "inkling2 hip state: a snapshot of another model, past the context or too short is refused by name" {
+    var mini: Shape = undefined;
+    try mini.init(config_test.mini);
+    defer mini.deinit();
+    var tiny: Shape = undefined;
+    try tiny.init(config_test.tiny_mini);
+    defer tiny.deinit();
+    Fake.reset(false);
+    defer Fake.reset(false);
+    var rt = Fake.runtime();
+    const s = stream(&rt);
+    var a = try engine.Model.init(t.allocator, &rt, s, &tiny.w, 4096);
+    defer a.deinit();
+    var b = try engine.Model.init(t.allocator, &rt, s, &mini.w, 4096);
+    defer b.deinit();
+    const saved = try a.save(s, 300);
+    defer a.drop(s, saved);
+    const mark = Fake.calls.items.len;
+    try t.expectError(error.StateOfAnotherModel, b.restore(s, saved));
+    try t.expectError(error.NotAtMark, a.save(s, 0));
+    try t.expectError(error.NotAtMark, a.save(s, 4097));
+    const short = saved.buf.len;
+    saved.buf.len = @intCast(a.snapshotBytes(300) - 1);
+    try t.expectError(error.BadLoopSnapshot, a.restore(s, saved));
+    saved.buf.len = short;
+    saved.at = 4097;
+    try t.expectError(error.BadLoopSnapshot, a.restore(s, saved));
+    saved.at = 300;
+    try t.expectEqual(mark, Fake.calls.items.len); // nothing reached the runtime
+    try t.expectEqualStrings("inkling2_loop: a saved prompt state belongs to another model and was not restored", engine.explain(error.StateOfAnotherModel).?);
+    try t.expectEqualStrings("inkling2_loop: a saved prompt state does not fit this stream's context or size and was not restored", engine.explain(error.BadLoopSnapshot).?);
+    try t.expectEqualStrings("inkling2_loop: a prompt state is saved only at a position from 1 to the stream's context", engine.explain(error.NotAtMark).?);
 }
 
 test "inkling2 hip state: a context past text_config.model_max_length, or none, is refused before any allocation" {
@@ -382,4 +566,27 @@ test "inkling2 hip state: a failed allocation frees what init already holds" {
         try t.expectError(error.HipFailed, engine.Model.init(t.allocator, &rt, stream(&rt), &shape.w, 4096));
         try t.expectEqual(Fake.count(.alloc), Fake.count(.free));
     }
+}
+
+test "inkling2 hip state: a save whose copy fails waits for the stream, then frees its buffer" {
+    var shape: Shape = undefined;
+    try shape.init(config_test.tiny_mini);
+    defer shape.deinit();
+    Fake.reset(false);
+    defer Fake.reset(false);
+    var rt = Fake.runtime();
+    const s = stream(&rt);
+    var m = try engine.Model.init(t.allocator, &rt, s, &shape.w, 4096);
+    try t.expectEqual(@as(usize, 0), Fake.count(.copy)); // init uploads and fills, it copies nothing
+    Fake.fail_copy = 5;
+    const mark = Fake.calls.items.len;
+    try t.expectError(error.HipFailed, m.save(s, 300));
+    const tail = Fake.calls.items[mark..];
+    try t.expectEqual(@as(usize, 1 + 5 + 2), tail.len);
+    try t.expectEqual(Call{ .alloc = @intCast(m.snapshotBytes(300)) }, tail[0]);
+    for (tail[1..6]) |c| try t.expect(c == .copy);
+    try t.expectEqual(Call{ .sync = stream_handle }, tail[6]);
+    try t.expectEqual(Call{ .free = tail[1].copy.dst }, tail[7]);
+    m.deinit();
+    try t.expectEqual(Fake.count(.alloc), Fake.count(.free));
 }

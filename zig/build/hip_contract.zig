@@ -61,8 +61,8 @@ pub fn steps(b: *std.Build, o: Options) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
     }) }));
-    const ink_state = b.addRunArtifact(b.addTest(.{ .root_module = state(b, b.graph.host, .Debug, o.host, "zig/src/families/inkling2/hip_engine.zig"), .filters = &.{"inkling2 hip state:"} }));
-    b.step("test-inkling2-hip-state-host", "Inkling 2 Mini's HIP stream state: sizes, slots and refusals over a recording runtime").dependOn(&ink_state.step);
+    const ink_state = b.addRunArtifact(b.addTest(.{ .root_module = state(b, b.graph.host, .Debug, o.host, "zig/src/families/inkling2/hip_engine.zig"), .filters = &.{ "inkling2 hip state:", "hip snapshot walk:" } }));
+    b.step("test-inkling2-hip-state-host", "Inkling 2 Mini's HIP stream state: sizes, slots, refusals and snapshot copies over a recording runtime").dependOn(&ink_state.step);
     const ink_step = b.step("test-inkling2-hip-host", "Inkling 2's HIP attention plan, contract layouts, serve-flag refusals, text weights and stream state without a device");
     for ([_]*std.Build.Step{ &ink_plan.step, &ink_layout.step, &ink_refusals.step, &ink_weights.step, &ink_state.step }) |st| {
         ink_step.dependOn(st);
@@ -92,6 +92,13 @@ pub fn steps(b: *std.Build, o: Options) void {
         experts_step.dependOn(st);
         o.test_step.dependOn(st);
     }
+    // the device check compiles in `test`; only its own step runs it, on the GPU
+    const ink_device = b.addTest(.{ .root_module = state(b, o.target, .ReleaseSafe, o.host, "zig/src/families/inkling2/hip_snapshot_test.zig"), .filters = &.{"inkling2 hip snapshots on gfx1151:"} });
+    o.test_step.dependOn(&ink_device.step);
+    b.step("inkling2-hip-state-build", "Compile the Inkling 2 Mini HIP snapshot check without running it").dependOn(&ink_device.step);
+    const ink_device_run = b.addRunArtifact(ink_device);
+    ink_device_run.has_side_effects = true;
+    b.step("inkling2-hip-state-test", "Inkling 2 Mini HIP stream snapshots saved, clobbered and restored byte for byte on the GPU").dependOn(&ink_device_run.step);
     const source = b.path("zig/kernels/hip/contract_controls.hip");
     const own = hip.compile(b, o.hipcc, o.arch, source, "contract_controls.hsaco");
     const exe = runner(b, o.target, o.optimize, o.gpu, o.lighton_gpu, controls(b, o.arch, own));
