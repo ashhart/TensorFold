@@ -18,6 +18,7 @@ test {
     _ = @import("cuda_export_lane_test.zig");
     _ = @import("cuda_export_end_test.zig");
     _ = @import("cuda_format.zig");
+    _ = @import("cuda_export_gpu.zig");
     _ = @import("cuda_export_lane.zig");
     _ = @import("phases_timed.zig");
     _ = @import("launch_bounds_test.zig");
