@@ -31,6 +31,7 @@ pub fn View(comptime Owner: type) type {
 
         pub fn setWords(st: *State, w: Words) !void {
             const at = try word(w.at);
+            if (at != st.at) return error.KeptWordsDiffer;
             const visits = try word(w.visits);
             const passes = try word(w.passes);
             const hidden = try word(w.hidden);
@@ -92,13 +93,15 @@ test "Inkling disk words preserve all snapshot metadata and reject overflow" {
     var st: engine.Model.Saved = .{ .at = 81, .visits = 48, .passes = 3, .hidden = 2048, .buf = undefined };
     const words = V.wordsOf(&st);
     try std.testing.expectEqual(@as(u64, 81), words.at);
-    var restored: engine.Model.Saved = .{ .at = 0, .visits = 0, .passes = 0, .hidden = 0, .buf = undefined };
+    var restored: engine.Model.Saved = .{ .at = 81, .visits = 0, .passes = 0, .hidden = 0, .buf = undefined };
     try V.setWords(&restored, words);
     try std.testing.expectEqual(st.at, restored.at);
     try std.testing.expectEqual(st.visits, restored.visits);
     try std.testing.expectEqual(st.passes, restored.passes);
     try std.testing.expectEqual(st.hidden, restored.hidden);
     try std.testing.expectError(error.KeptWordsDiffer, V.setWords(&restored, .{ .at = std.math.maxInt(u32) + 1, .visits = 0, .passes = 0, .hidden = 0 }));
+    try std.testing.expectError(error.KeptWordsDiffer, V.setWords(&restored, .{ .at = 80, .visits = 48, .passes = 3, .hidden = 2048 }));
+    try std.testing.expectEqual(@as(u32, 81), restored.at);
 }
 
 test "Inkling disk parts cover the complete compact snapshot" {
