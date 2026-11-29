@@ -82,76 +82,7 @@ test "Draft frames: a common frame stages each stream's own ring positions and p
     }
 }
 
-const Record = struct {
-    const HeadProjection = struct { columns: c_int, rows: c_int };
-    var counts: [16]usize = @splat(0);
-    var max_rows: u32 = 0;
-    var uploads: usize = 0;
-    pub var downloads: usize = 0;
-    var waits: usize = 0;
-    pub var fail: bool = false;
-    var last_norm_input: u64 = 0;
-    pub var token_bias: u32 = 0;
-    var block: usize = 8;
-    pub var staged_words: usize = 0;
-    var head_projections: [8]HeadProjection = undefined;
-    var head_projection_count: usize = 0;
-    fn launch(f: cuda.abi.Function, x: c_uint, _: c_uint, z: c_uint, threads: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
-        const id = @intFromPtr(f);
-        if (id < counts.len) counts[id] += 1;
-        if (id == 13) last_norm_input = @as(*const u64, @ptrCast(@alignCast(args.?[0].?))).*;
-        if (id == 1) max_rows = @max(max_rows, x);
-        if (id == 14) {
-            const parts = @as(*const cuda.qlinear.Parts, @ptrCast(@alignCast(args.?[2].?))).*;
-            const columns = parts.p[0].n;
-            if (columns > 256) {
-                head_projections[head_projection_count] = .{
-                    .columns = columns,
-                    .rows = @as(*const c_int, @ptrCast(@alignCast(args.?[3].?))).*,
-                };
-                head_projection_count += 1;
-            }
-        }
-        if (id == 5) {
-            std.debug.assert(z == 9 and threads == 128);
-            if (fail) return cuda.abi.error_not_ready;
-        }
-        return cuda.abi.success;
-    }
-    fn upload(_: u64, _: ?*const anyopaque, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        uploads += 1;
-        return cuda.abi.success;
-    }
-    fn copyDevice(_: u64, _: u64, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        return cuda.abi.success;
-    }
-    fn copy2d(_: *const cuda.abi.Memcpy2D, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        return cuda.abi.success;
-    }
-    fn download(dst: ?*anyopaque, _: u64, bytes: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        const data = @as([*]u8, @ptrCast(dst.?))[0..bytes];
-        @memset(data, 0);
-        const at = @intFromPtr(data.ptr);
-        const word_download = if (staged_words == 0) downloads == 0 else at >= staged_words and at < staged_words + q.draft.frame.max_rows * 43 * 4;
-        if (word_download) {
-            const words = std.mem.bytesAsSlice(u32, data);
-            const base = if (staged_words == 0) 0 else (@intFromPtr(data.ptr) - staged_words) / 4;
-            for (0..words.len / 43) |local| {
-                const row = base / 43 + local;
-                words[local * 43 + 2] = @intCast(17 + Record.token_bias + row / (block - 1));
-                words[local * 43 + 3] = @intCast(128 + Record.token_bias + row / (block - 1));
-                words[local * 43 + 22] = @bitCast(@as(f32, 1) + @as(f32, @floatFromInt(Record.token_bias)));
-                words[local * 43 + 23] = @bitCast(@as(f32, @floatFromInt(Record.token_bias)));
-            }
-        }
-        downloads += 1;
-        return cuda.abi.success;
-    }
-    fn wait(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        waits += 1;
-        return cuda.abi.success;
-    }
-};
+const Record = @import("qwen35_draft_record_host.zig").Record;
 fn function(d: *const cuda.Driver, id: usize) cuda.Function {
     return .{ .d = d, .handle = @ptrFromInt(id) };
 }
@@ -160,10 +91,12 @@ fn weight() cuda.qlinear.Affine4 {
 }
 
 test "Draft frames: actual holds group mixed head widths and invalidate drafts on failure" {
-    for ([_]usize{ 8, 16 }) |block| try actualFrame(block);
+    for ([_]usize{ 8, 16 }) |block| try frameCase(block, .{});
 }
-fn actualFrame(block: usize) !void {
-    Record.block = block;
+const ContextCase = struct { active: bool = false, enabled: bool = false, cached: u32 = 0, depth: u32 = 3, want: ?usize = null, cohort: ?usize = null, traced: bool = false };
+pub fn frameCase(block: usize, option: ContextCase) !void {
+    const physical = option.want orelse block;
+    Record.block = physical;
     const F = q.draft.frame;
     var driver: cuda.Driver = undefined;
     driver.api.cuLaunchKernel = Record.launch;
@@ -223,6 +156,7 @@ fn actualFrame(block: usize) !void {
     d.tree_nodes = try q.draft.tree.nodes(); // as Draft.init reads it
     d.streams = .empty;
     d.trace = null;
+    d.graphs = .{ .on = option.active };
     defer d.streams.deinit(a);
     d.selection_base = 0;
     inline for (@typeInfo(@TypeOf(d.fns)).@"struct".field_names) |name| @field(d.fns, name) = function(&driver, 10);
@@ -256,23 +190,43 @@ fn actualFrame(block: usize) !void {
     try std.testing.expect(d.hp + F.max_streams * d.c.block * d.c.rank * 2 <= d.scratch.ptr + measured);
     try std.testing.expect(d.po + F.max_streams * d.c.block * d.c.heads * d.c.chunks() * 128 * 4 <= d.scratch.ptr + measured);
     var contexts: [128]q.draft.Ctx = undefined;
+    var real_streams: [128]lanes.Stream = undefined;
     var holds: [128]lanes.drafter.Hold = undefined;
     const shape: lanes.shape.Shape = .{ .parents = @constCast(&[_]i32{ -1, -1, 0, 1, 2, 2, 3 }), .depths = @constCast(&[_]u8{ 0, 0, 1, 1, 2, 2, 2 }), .ranks = @constCast(&[_]u8{ 0, 1, 0, 1, 0, 1, 0 }), .expected = 0 };
     for (&contexts, &holds, 0..) |*ctx, *it, i| {
         ctx.* = .{ .ring = .{ .d = &driver, .ptr = 0x400000 + i * 0x1000, .len = 1 }, .begin = i, .end = 2048 + i };
         it.* = .{ .stream = @ptrFromInt(0x1000 + i * @alignOf(lanes.Stream)), .pending = @intCast(i), .position = 2049 + i, .depth = @intCast(1 + i % 7), .lanes = if (i % 2 == 0) &shape else null };
+        if (option.active) {
+            real_streams[i].cached = 0; // a cold prompt has no restored cache hits, even at a long context
+            ctx.end = option.cached;
+            it.position = @as(u64, option.cached) + 1;
+            it.stream = &real_streams[i];
+            it.depth = option.depth;
+            it.lanes = null;
+        }
         try d.streams.put(a, it.stream, ctx);
     }
-    for ([_]usize{ 1, 2, 4, 8, 16, 128 }) |count| {
+    var trace_tmp: std.testing.TmpDir = undefined;
+    if (option.traced) try @import("qwen35_draft_trace_host.zig").contextSetup(Record, &d, &trace_tmp);
+    defer if (option.traced) @import("qwen35_draft_trace_host.zig").contextCleanup(&d, &contexts, &trace_tmp);
+    const adapter = q.draft.context_hold.adapt(&d, d.drafter(), option.enabled);
+    const single = [_]usize{option.cohort orelse 0};
+    const counts: []const usize = if (option.cohort != null) &single else if (option.active) &.{ 1, 4, 8 } else &.{ 1, 2, 4, 8, 16, 128 };
+    for (counts) |count| {
         Record.counts = @splat(0);
         Record.max_rows = 0;
         Record.uploads = 0;
         Record.downloads = 0;
         Record.waits = 0;
         Record.fail = false;
-        try d.drafter().hold(holds[0..count]);
+        try adapter.hold(holds[0..count]);
+        if (option.traced) try @import("qwen35_draft_trace_host.zig").contextCheck(physical, contexts[0..count], holds[0..count]);
+        try std.testing.expectEqual(@as(usize, 0), d.selection_base);
+        try std.testing.expectEqual(@intFromPtr(storage[F.words_at..].ptr), @intFromPtr(d.candidates(1).words.ptr));
+        try std.testing.expectEqual(block, d.c.block);
+        try std.testing.expectEqual(option.active, d.graphs.on);
         try std.testing.expectEqual(@as(usize, 0), Record.counts[11]);
-        try std.testing.expectEqual(@as(u32, @intCast(count * block)), Record.max_rows);
+        try std.testing.expectEqual(@as(u32, @intCast(count * physical)), Record.max_rows);
         for ([_]usize{ 1, 5, 6, 9, 12 }) |id| try std.testing.expectEqual(@as(usize, 1), Record.counts[id]);
         try std.testing.expectEqual(@as(usize, if (count == 1) 0 else 1), Record.counts[4]);
         try std.testing.expectEqual(if (count == 1) d.h + d.c.hidden * 2 else d.h2, Record.last_norm_input);
@@ -287,6 +241,7 @@ fn actualFrame(block: usize) !void {
             const held: usize = if (it.lanes != null) 7 else if (limit > 0) ctx.grown else @min(it.depth, block - 1);
             try std.testing.expectEqual(held, ctx.held_n);
             if (limit > 0 and it.lanes == null and it.depth > 0) try std.testing.expect(ctx.grown > 0);
+            if (option.active) try std.testing.expectEqual(@as(usize, 15), ctx.grown);
             for (ctx.held[0..ctx.held_n], 0..) |token, row| {
                 if (it.lanes == null and ctx.grown > 0) {
                     try std.testing.expect(token == 17 + i or token == 128 + i);
@@ -295,10 +250,14 @@ fn actualFrame(block: usize) !void {
             }
         }
     }
+    if (option.traced) return;
     Record.fail = true;
     for (contexts[0..8]) |*ctx| ctx.grown = 2;
     Record.waits = 0;
-    try std.testing.expectError(error.NotReady, d.drafter().hold(holds[0..8]));
+    try std.testing.expectError(error.NotReady, adapter.hold(holds[0..8]));
+    try std.testing.expectEqual(@as(usize, 0), d.selection_base);
+    try std.testing.expectEqual(block, d.c.block);
+    try std.testing.expectEqual(option.active, d.graphs.on);
     try std.testing.expectEqual(@as(usize, 1), Record.waits);
     for (contexts[0..8]) |ctx| {
         try std.testing.expectEqual(@as(usize, 0), ctx.held_n);
@@ -368,12 +327,17 @@ fn actualFrame(block: usize) !void {
 }
 
 fn traceRounds(d: *q.draft.Draft, contexts: []q.draft.Ctx, source: []lanes.drafter.Hold) !void {
+    const prior_block = Record.block;
+    Record.block = 16;
+    defer Record.block = prior_block;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var first = try lanes.Stream.init(a, .{ .id = "first", .prompt = &.{1}, .max_new = 8 });
     defer first.deinit(a);
     var second = try lanes.Stream.init(a, .{ .id = "second", .prompt = &.{1}, .max_new = 8 });
     defer second.deinit(a);
+    contexts[0].end = 2048;
+    contexts[1].end = 2049;
     try d.streams.put(a, &first, &contexts[0]);
     try d.streams.put(a, &second, &contexts[1]);
     defer {
@@ -386,6 +350,9 @@ fn traceRounds(d: *q.draft.Draft, contexts: []q.draft.Ctx, source: []lanes.draft
     holds[0].lanes = null;
     holds[0].depth = 1;
     holds[1].depth = 1;
+    // The shared trace fixture absorbs at 2048, independent of the context-hold cell.
+    holds[0].position = 2049;
+    holds[1].position = 2050;
     holds[0].sampling = .{ .seed = 0x123456789abcdef, .temperature = 0.75 };
     holds[1].sampling = .{ .seed = 0x76543210, .temperature = 1.25 };
     try @import("qwen35_draft_trace_host.zig").run(Record, d, &holds, tmp);

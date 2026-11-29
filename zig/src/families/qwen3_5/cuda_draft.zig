@@ -29,6 +29,7 @@ pub const frame = @import("cuda_draft_frame.zig");
 pub const memory = @import("cuda_draft_memory.zig");
 pub const spine = @import("cuda_dspine_frame.zig");
 pub const graphs = @import("cuda_draft_graphs.zig");
+pub const context_hold = @import("cuda_draft_hold.zig");
 const Fns = struct { gather_taps: cuda.Function, gather_rows: cuda.Function, dyn_conv: cuda.Function, norm_rope: cuda.Function, ring_put: cuda.Function, attn: cuda.Function, dyn_conv_batch: cuda.Function, norm_rope_batch: cuda.Function, mask_rows: cuda.Function, attn_partial: cuda.Function, attn_merge: cuda.Function };
 
 /// qwen35_draft.cu's TapRows.
@@ -387,11 +388,11 @@ pub const Draft = struct {
         const per = if (d.c.kind == .dspine) d.c.topk * d.c.topk * 4 else d.c.rank * 2; // a table row, or a projected row
         return .{ .table = d.c.kind == .dspine, .words = d.staged.bytes[words_at + base * lp_words * 4 ..][0 .. rows * lp_words * 4], .projected = d.staged.bytes[hp_at + base * per ..][0 .. rows * per], .topk = d.c.topk, .rank = d.c.rank, .predecessor = d.w.predecessor, .successor = d.w.successor, .sampling = d.drawn.sampling, .position = d.drawn.position };
     }
-    pub fn traceCandidates(d: *Draft, ctx: *const Ctx) tree.Candidates {
+    pub fn traceCandidates(d: *Draft, ctx: *const Ctx, rows: usize) tree.Candidates {
         const saved = d.selection_base;
         d.selection_base = ctx.trace_base;
         defer d.selection_base = saved;
-        return d.candidates(d.c.block - 1);
+        return d.candidates(rows);
     }
 
     pub fn select(d: *Draft, ctx: *Ctx, pending: u32, rows: usize) void {
@@ -404,30 +405,14 @@ pub const Draft = struct {
         ctx.held_n = shape.parents.len;
     }
 
-    pub fn selectHold(d: *Draft, ctx: *Ctx, it: dr.Hold) !void {
-        const rows = d.c.block - 1;
-        ctx.grown = 0;
-        // a sampled hold's candidates ranked as its target draw ranks them (its seed, each draft's position)
-        d.drawn = .{ .sampling = it.sampling, .position = it.position };
-        defer d.drawn = .{};
-        if (it.lanes) |shape| return d.selectLanes(ctx, it.pending, rows, shape);
-        const limit = if (d.c.block == 16) d.tree_nodes else 0;
-        if (limit > 0) {
-            // the whole budget whenever drafts are asked: the block's forward costs the same at any depth
-            const n = if (it.depth == 0) 0 else limit;
-            const capture: ?*tree.GrowTrace = if (d.trace == null or d.trace.?.captures.len == 0) null else &d.trace.?.captures[ctx.trace_base / (d.c.block - 1)];
-            ctx.grown = tree.growTraced(d.candidates(rows), it.pending, rows, n, &ctx.held, &ctx.parents, &ctx.own, capture);
-            ctx.held_n = ctx.grown;
-        } else {
-            d.select(ctx, it.pending, rows);
-            ctx.held_n = @min(it.depth, rows);
-        }
-    }
+    pub const selectHold = context_hold.selectHold;
+    pub const selectHoldBlock = context_hold.selectHoldBlock;
 
     // the Drafter contract
     pub const drafter_vtable: dr.Drafter.VTable = .{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn, .tree = treeFn, .chances = chancesFn };
     pub fn drafter(d: *Draft) dr.Drafter {
-        return @import("cuda_prefill_trace.zig").wrapDrafter(d, .{ .kind = if (d.c.kind == .dspine) "DSpine" else "DFlash2", .ptr = d, .vtable = &drafter_vtable });
+        const original = context_hold.adapt(d, .{ .kind = if (d.c.kind == .dspine) "DSpine" else "DFlash2", .ptr = d, .vtable = &drafter_vtable }, context_hold.enabled());
+        return @import("cuda_prefill_trace.zig").wrapDrafter(d, original);
     }
 
     fn cast(p: *anyopaque) *Draft {
@@ -486,7 +471,7 @@ pub const Draft = struct {
         if (d.trace) |t| if (d.c.kind == .dflash2) for (items, contexts[0..items.len], 0..) |it, ctx, i| {
             ctx.trace_active = !t.broken and it.lanes == null and it.depth > 0 and ctx.grown > 0;
             if (ctx.trace_active) {
-                ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx), &t.captures[i], it.position, it.pending, it.sampling) catch {
+                ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx, d.c.block - 1), &t.captures[i], it.position, it.pending, it.sampling) catch {
                     ctx.trace_active = false;
                     t.recordDrop();
                 };
