@@ -78,16 +78,22 @@ test "comp rows: a NaN code, the NaN scale byte or a non-finite RoPE value is re
     try std.testing.expectError(error.BadKvRow, c.decodeRecord(&rec, &out));
 }
 
-test "scale bytes decode as powers of two across the byte's range, subnormal products rounding as bf16 does" {
+test "scale bytes decode exact powers of two across the byte's range and refuse inexact or overflowing products" {
     var rec: [g.cuda_record_bytes]u8 = @splat(0);
     var out: [512]u16 = undefined;
-    rec[0] = 0x38; // 1.0 (e = 7, m = 0)
+    rec[0] = 0x38; // 1.0 (e = 7, m = 0): exact in bf16 for all 2^(sb - 127), including subnormal 2^-127
     for ([_]u8{ 0, 1, 100, 127, 200, 254 }) |sb| {
         rec[g.cuda_values_bytes] = sb;
         try c.decodeRecord(&rec, &out);
         const want = c.f32ToBf16(@floatCast(std.math.pow(f64, 2, @as(f64, @floatFromInt(@as(i32, sb) - 127)))));
         try std.testing.expectEqual(want, out[0]);
     }
+    rec[0] = 0x01; // 2^-9 * 2^-127 = 2^-136 underflows bf16 subnormals
+    rec[g.cuda_values_bytes] = 0;
+    try std.testing.expectError(error.BadKvRow, c.decodeRecord(&rec, &out));
+    rec[0] = 0x7e; // 448 * 2^127 overflows bf16
+    rec[g.cuda_values_bytes] = 254;
+    try std.testing.expectError(error.BadKvRow, c.decodeRecord(&rec, &out));
 }
 
 test "index rows: fp8 codes times the fp32 scale, exactly; a non-finite scale or NaN code is refused" {
@@ -107,6 +113,13 @@ test "index rows: fp8 codes times the fp32 scale, exactly; a non-finite scale or
     try std.testing.expectError(error.BadIndexRow, c.decodeIndexFp8(&row, &out));
     std.mem.writeInt(u32, row[128..][0..4], 0x3f800000, .little);
     row[5] = 0xff;
+    try std.testing.expectError(error.BadIndexRow, c.decodeIndexFp8(&row, &out));
+    row[5] = 0;
+    row[0] = 0x39; // 1.125 * (1 + 2^-6) needs 9 mantissa bits: refused as inexact bf16
+    std.mem.writeInt(u32, row[128..][0..4], @bitCast(@as(f32, 1.0 + 0x1p-6)), .little);
+    try std.testing.expectError(error.BadIndexRow, c.decodeIndexFp8(&row, &out));
+    row[0] = 0x7e; // 448 * 2^127 overflows bf16
+    std.mem.writeInt(u32, row[128..][0..4], @bitCast(@as(f32, 0x1p127)), .little);
     try std.testing.expectError(error.BadIndexRow, c.decodeIndexFp8(&row, &out));
 }
 
