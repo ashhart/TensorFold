@@ -20,6 +20,7 @@ test "confidential: off by default, and a plain start with HOME, PATH and HF_* s
     const a = arena.allocator();
     var env: std.process.Environ.Map = .init(a);
     try env.put("TENSORFOLD_REQUEST_LOG", "/tmp/log");
+    try env.put("LD_LIBRARY_PATH", "/tmp/loader");
     try t.expect(!(try parse(a, &.{"m"})).confidential);
     try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, try parse(a, &.{"m"}), &env));
     var clean: std.process.Environ.Map = .init(a);
@@ -27,6 +28,18 @@ test "confidential: off by default, and a plain start with HOME, PATH and HF_* s
     const on = try parse(a, &.{ "m", "--confidential", "--dashboard", "--prompt-cache-gib", "0" });
     try t.expect(on.confidential);
     try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, on, &clean));
+}
+
+test "confidential mode: engine open keeps no prompt prefix or checkpoint state" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const plain = try cli.request(a, "d", "t", .{ .prompt_cache_gib = 4, .checkpoint_slots = 3 });
+    try t.expectEqual(@as(?f64, 4), plain.prompt_cache_gib);
+    try t.expectEqual(@as(?i64, 3), plain.keep);
+    const on = try cli.request(a, "d", "t", .{ .confidential = true, .prompt_cache_gib = 4, .checkpoint_slots = 3 });
+    try t.expectEqual(@as(?f64, 0), on.prompt_cache_gib);
+    try t.expectEqual(@as(?i64, null), on.keep);
 }
 
 test "confidential: each flag that keeps or sends request content names itself" {
@@ -37,6 +50,7 @@ test "confidential: each flag that keeps or sends request content names itself" 
     var env: std.process.Environ.Map = .init(a);
     const cases = [_]struct { flag: []const u8, argv: []const []const u8 }{
         .{ .flag = "--record", .argv = &.{ "--record", "/tmp/rows" } },
+        .{ .flag = "--prompt-cache-gib", .argv = &.{ "--prompt-cache-gib", "2" } },
         .{ .flag = "--prompt-cache-disk or --learn-conversations", .argv = &.{ "--prompt-cache-disk", "/tmp/kept" } },
         .{ .flag = "--prompt-cache-disk or --learn-conversations", .argv = &.{"--learn-conversations"} },
         .{ .flag = "--learn", .argv = &.{"--learn"} },
@@ -57,7 +71,8 @@ test "confidential: each flag that keeps or sends request content names itself" 
         const why = (try confidential.refusal(a, args, &env)).?;
         try t.expect(std.mem.indexOf(u8, why, c.flag) != null);
     }
-    // as parsed where the build serves it: --fsr-route-trace is a macOS flag
+    // GPU-only flags use direct Args here: this native host build does not serve all of them.
+    try t.expectEqualStrings("--checkpoint-slots", confidential.kept(.{ .confidential = true, .checkpoint_slots = 1 }).?);
     try t.expectEqualStrings("--fsr-route-trace", confidential.kept(.{ .confidential = true, .fsr_trace = "/tmp/trace" }).?);
 }
 
@@ -72,25 +87,224 @@ test "confidential: every TensorFold and loader variable set is named, sorted, a
     try env.put("TENSORFOLD_REQUEST_LOG", "secret-value-2");
     try env.put("MCDMA_RPC_LIBRARY", "secret-value-3");
     try env.put("DYLD_INSERT_LIBRARIES", "secret-value-4");
+    try env.put("LD_LIBRARY_PATH", "secret-value-5");
     try env.put("HF_HUB_CACHE", "/tmp/hub");
     const why = (try confidential.refusal(a, try parse(a, &.{ "m", "--confidential" }), &env)).?;
-    try t.expect(std.mem.endsWith(u8, why, "unset DYLD_INSERT_LIBRARIES, MCDMA_RPC_LIBRARY, TENSORFOLD_REQUEST_LOG, TF_TIMING"));
+    try t.expect(std.mem.endsWith(u8, why, "unset DYLD_INSERT_LIBRARIES, LD_LIBRARY_PATH, MCDMA_RPC_LIBRARY, TENSORFOLD_REQUEST_LOG, TF_TIMING"));
     try t.expect(std.mem.indexOf(u8, why, "secret-value") == null);
-    for ([_][]const u8{ "FZ_X", "GLM_X", "XPU_DUMP", "TF_NCCL_LIB", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT" }) |name| {
+    for ([_][]const u8{
+        "FZ_X",            "GLM_X",      "XPU_DUMP", "TF_NCCL_LIB",    "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "DYLD_INSERT_LIBRARIES",
+        "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT", "LD_ORIGIN_PATH", "LD_HWCAP_MASK",     "LD_BIND_NOW",                "GLIBC_TUNABLES",
+    }) |name| for ([_][]const u8{ "v", "" }) |value| {
         var one: std.process.Environ.Map = .init(a);
-        try one.put(name, "v");
+        try one.put(name, value);
         const named = try confidential.settings(a, &one);
         try t.expectEqual(@as(usize, 1), named.len);
         try t.expectEqualStrings(name, named[0]);
-    }
+    };
 }
 
-test "confidential: no core dumps, soft and hard, and on Linux not dumpable" {
+test "confidential: accelerator plugin and kernel paths refuse empty values too" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const names = [_][]const u8{
+        "NCCL_TUNER_PLUGIN", "NCCL_PROFILER_PLUGIN",    "NCCL_NET_PLUGIN",         "NCCL_COLLNET_PLUGIN",       "NCCL_EXAMPLE_PLUGIN",          "NCCL_NET_LIBRARY",
+        "ZE_DRIVERS",        "ZE_LIBRARY_PATH",         "ROCBLAS_TENSILE_LIBRARY", "HIPBLASLT_TENSILE_LIBRARY", "HIPBLASLT_EXTOP_LIBRARY_PATH", "MIOPEN_DEVICE_LIB_PATH",
+        "MIOPEN_COMPILER",   "MIOPEN_CUSTOM_CACHE_DIR", "MIOPEN_KERNELS_PATH",     "MIOPEN_CACHE_DIR",          "MIOPEN_GCN_ASM_PATH",
+    };
+    for (names) |name| for ([_][]const u8{ "v", "" }) |value| {
+        var one: std.process.Environ.Map = .init(a);
+        try one.put(name, value);
+        const named = try confidential.settings(a, &one);
+        try t.expectEqual(@as(usize, 1), named.len);
+        try t.expectEqualStrings(name, named[0]);
+    };
+}
+
+test "confidential: tuning controls and MIOpen performance databases stay allowed" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var allowed: std.process.Environ.Map = .init(a);
+    for ([_][]const u8{ "NCCL_ALGO", "NCCL_PROTO", "NCCL_COMM_ID", "ZE_AFFINITY_MASK", "ROCBLAS_LAYER", "HIPBLASLT_LOG_LEVEL", "HIPBLASLT_TUNING_FILE", "MIOPEN_SYSTEM_DB_PATH", "MIOPEN_USER_DB_PATH" }) |name| try allowed.put(name, "v");
+    try t.expectEqual(@as(usize, 0), (try confidential.settings(a, &allowed)).len);
+}
+
+const TestOps = struct {
+    const Failure = enum { none, status, core, dump, lock_limit, lock_unsupported };
+    var status: []const u8 = "Name:\ttest\nTracerPid:\t0\n";
+    var second_status: ?[]const u8 = null;
+    var status_reads: u8 = 0;
+    var failure: Failure = .none;
+    var step: u8 = 0;
+
+    fn reset() void {
+        status = "Name:\ttest\nTracerPid:\t0\n";
+        second_status = null;
+        status_reads = 0;
+        failure = .none;
+        step = 0;
+    }
+
+    fn afterStatus() u8 {
+        return if (comptime builtin.os.tag == .linux) 1 else 0;
+    }
+
+    fn afterAll() u8 {
+        return afterStatus() + 3;
+    }
+
+    pub fn tracerStatus(buf: []u8) ![]const u8 {
+        const second = status_reads != 0;
+        if (!second and step != 0) return error.WrongOrder;
+        if (second and step != afterStatus() + 2) return error.WrongOrder;
+        status_reads += 1;
+        if (!second) step = 1;
+        if (failure == .status) return error.TracerStatusUnavailable;
+        const current = if (second) second_status orelse status else status;
+        if (current.len > buf.len) return error.TracerStatusUnavailable;
+        @memcpy(buf[0..current.len], current);
+        return buf[0..current.len];
+    }
+
+    pub fn coreLimit() !void {
+        if (step != afterStatus()) return error.WrongOrder;
+        step += 1;
+        if (failure == .core) return error.InjectedCoreLimit;
+        if (second_status != null) return;
+        return confidential.native_ops.coreLimit();
+    }
+
+    pub fn noDump() !void {
+        if (step != afterStatus() + 1) return error.WrongOrder;
+        step += 1;
+        if (failure == .dump) return error.Undumpable;
+        if (second_status != null) return;
+        return confidential.native_ops.noDump();
+    }
+
+    pub fn denyAttach() !void {
+        if (step != afterStatus() + 1) return error.WrongOrder;
+        step += 1;
+        if (failure == .dump) return error.DenyAttach;
+        return confidential.native_ops.denyAttach();
+    }
+
+    pub fn lockMemory() !void {
+        if (step != afterStatus() + 2) return error.WrongOrder;
+        step += 1;
+        if (failure == .lock_limit) return error.LockedMemoryLimitExceeded;
+        if (failure == .lock_unsupported) return error.UnsupportedOperation;
+    }
+};
+
+test "confidential: no core dumps, dumpability hardening and memory locking happen in order" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
-    try confidential.harden(); // lowers this test process's own limits and attach rights, which a test run never needs
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    defer TestOps.reset();
+    try t.expectEqual(@as(?[]const u8, null), try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps));
     const after = try std.posix.getrlimit(.CORE);
     try t.expect(after.cur == 0 and after.max == 0);
     if (builtin.os.tag == .linux) try t.expectEqual(@as(usize, 0), std.os.linux.prctl(@backingInt(std.os.linux.PR.GET_DUMPABLE), 0, 0, 0, 0));
+    try t.expectEqual(TestOps.afterAll(), TestOps.step);
+}
+
+test "confidential: an existing tracer refuses startup before dumpability or memory locking" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    TestOps.status = "Name:\ttest\nTracerPid:\t4321\n";
+    const why = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, why, "existing tracer") != null);
+    try t.expect(std.mem.indexOf(u8, why, "TracerPid") != null);
+    try t.expectEqual(@as(u8, 1), TestOps.step);
+}
+
+test "confidential: a tracer on the second read refuses before memory locking" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    TestOps.second_status = "Name:\ttest\nTracerPid:\t42\n";
+    const why = try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps);
+    try t.expect(why != null);
+    try t.expect(std.mem.indexOf(u8, why.?, "existing tracer") != null);
+    try t.expectEqual(@as(u8, 2), TestOps.status_reads);
+    try t.expectEqual(TestOps.afterStatus() + 2, TestOps.step);
+}
+
+test "confidential: unknown tracer state and memory-lock failure are clear refusals" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    TestOps.status = "Name:\ttest\n";
+    const invalid = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, invalid, "invalid TracerPid") != null);
+    try t.expectEqual(@as(u8, 1), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .status;
+    const unreadable = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, unreadable, "could not read /proc/self/status") != null);
+    try t.expectEqual(@as(u8, 1), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .lock_limit;
+    const limited = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, limited, "RLIMIT_MEMLOCK") != null);
+    try t.expectEqual(TestOps.afterAll(), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .lock_unsupported;
+    const unsupported = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, unsupported, "cannot lock process memory") != null);
+    try t.expectEqual(TestOps.afterAll(), TestOps.step);
+}
+
+test "confidential: core-limit and dumpability failures stop before memory locking" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    TestOps.failure = .core;
+    const core = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, core, "RLIMIT_CORE") != null);
+    try t.expectEqual(@as(u8, 2), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .dump;
+    const dump = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, dump, "non-dumpable") != null);
+    try t.expectEqual(@as(u8, 3), TestOps.step);
+}
+
+test "confidential: non-confidential startup does no process hardening" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    try t.expectEqual(@as(?[]const u8, null), try confidential.enforceWith(a, .{}, &env, TestOps));
+    try t.expectEqual(@as(u8, 0), TestOps.step);
+}
+
+test "confidential: TracerPid parsing is exact and fails closed" {
+    try t.expectEqual(@as(u32, 0), try confidential.tracerPid("Name:\ttest\nTracerPid:\t0\n"));
+    try t.expectEqual(@as(u32, 1234), try confidential.tracerPid("TracerPid: 1234\r\n"));
+    for ([_][]const u8{ "", "Name:\ttest\n", "TracerPid:\n", "TracerPid:x\n", "TracerPid:0 junk\n", "TracerPid:4294967296\n", "TracerPid:0\nTracerPid:1\n" }) |status| {
+        try t.expectError(error.TracerStatusInvalid, confidential.tracerPid(status));
+    }
 }
 
 test "confidential: the GPU drivers' dump, injection and capture variables are refused" {
@@ -190,4 +404,18 @@ test "confidential: the shared path refuses before a bad key file or a bad setti
     defer _ = unsetenv("TF_DSV41_TOOL_GRAMMAR");
     try t.expectEqual(@as(u8, 1), @import("serve.zig").run(t.allocator, t.io, .{ .port = 0 }, setup));
     try t.expectEqual(@as(u8, 2), @import("serve.zig").run(t.allocator, t.io, .{ .confidential = true, .port = 0 }, setup));
+}
+
+test "confidential: GEMMA_DRAFT_TRACE, which logs content by presence, is refused set to 1 or empty" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "1", "" }) |v| {
+        var env: std.process.Environ.Map = .init(a);
+        try env.put("GEMMA_DRAFT_TRACE", v);
+        // the control: without the flag it is the engine's own setting
+        try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, .{}, &env));
+        const why = (try confidential.refusal(a, .{ .confidential = true }, &env)).?;
+        try t.expect(std.mem.endsWith(u8, why, "unset GEMMA_DRAFT_TRACE"));
+    }
 }

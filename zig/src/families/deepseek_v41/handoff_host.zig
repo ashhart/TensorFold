@@ -10,6 +10,8 @@ test {
     _ = @import("cuda_export_test.zig");
     _ = @import("handoff_file_test.zig");
     _ = @import("cuda_export_serve_test.zig");
+    _ = @import("cuda_export_serve_bg_test.zig");
+    _ = @import("cuda_export_serve_split_test.zig");
     _ = @import("cuda_export_stream_test.zig");
     _ = @import("cuda_export_serve_stream_test.zig");
 }

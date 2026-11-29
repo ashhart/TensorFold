@@ -27,6 +27,7 @@ test {
     _ = @import("kimi_stream_test.zig");
     _ = @import("kimi_http_test.zig");
     _ = @import("inkling2_chat_test.zig");
+    _ = @import("inkling2_call_ids_test.zig");
     _ = @import("inkling2_reply_test.zig");
     _ = @import("inkling2_boundary_test.zig");
     _ = @import("inkling2_ks51_test.zig");
@@ -99,10 +100,12 @@ test {
     _ = @import("auth.zig");
     _ = @import("cli.zig");
     _ = @import("cli_test.zig");
+    _ = @import("cli_gpu_flags.zig");
     _ = @import("cli_profile_test.zig");
     _ = @import("compact_at_cli_test.zig");
     _ = @import("toml_flat_test.zig");
     _ = @import("cli_config_test.zig");
+    _ = @import("cli_backend_test.zig");
     _ = @import("unix_socket_cli_test.zig");
     _ = @import("listen_fd_test.zig");
     _ = @import("effort_cli_audit_test.zig");
@@ -175,6 +178,8 @@ test {
     _ = @import("tool_nonfinite_text_test.zig");
     _ = @import("tool_schema_names_test.zig");
     _ = @import("tool_cut_test.zig");
+    _ = @import("tool_finish_test.zig");
+    _ = @import("tool_finish_routes_test.zig");
     _ = @import("tool_args_close.zig");
     _ = @import("tool_json_cut.zig");
     _ = @import("tool_json_cut_routes_test.zig");
@@ -187,6 +192,7 @@ test {
     _ = @import("logprobs_test.zig");
     _ = @import("logprob_parts_test.zig");
     _ = @import("completion_echo_test.zig");
+    _ = @import("kept_probs.zig");
     _ = @import("limit_pins_test.zig");
     _ = @import("flag_deps_test.zig");
     _ = @import("think_split_test.zig");
@@ -214,6 +220,8 @@ test {
     _ = @import("hf_eos_http_test.zig");
     _ = @import("eos_phase.zig");
     _ = @import("token_stream_test.zig");
+    _ = @import("prompt_progress.zig");
+    _ = @import("prompt_progress_test.zig");
     _ = @import("reply_gpu_seconds_test.zig");
     _ = @import("spark_wire.zig");
     _ = @import("spark_wire_test.zig");
@@ -388,6 +396,8 @@ test {
     _ = @import("audio_out.zig");
     _ = @import("flac.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_format_http_test.zig"); // over a Unix socket pair
+    _ = @import("prefill.zig");
+    _ = @import("prefill_test.zig");
     _ = @import("grafana_dashboard_test.zig");
     _ = @import("ocr/types_test.zig");
     _ = @import("ocr/geometry_test.zig");
@@ -417,4 +427,6 @@ test {
     _ = @import("witness_race_test.zig");
     _ = @import("witness_reply_test.zig");
     _ = @import("confidential_test.zig");
+    _ = @import("confidential_output_test.zig");
+    _ = @import("confidential_frames_test.zig");
 }

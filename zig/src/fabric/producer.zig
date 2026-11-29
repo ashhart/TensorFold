@@ -18,9 +18,11 @@ pub const Export = struct {
     frames: []frames.Frame = &.{},
     /// a streamed export, whose parts are converted while its prompt still prefills (null: whole from the start)
     progress: ?*Progress = null,
+    recurrent: bool = false,
 
-    /// Protocol 2 when a layer is recurrent, so a protocol 1 decoder refuses it; else protocol 1, byte for byte.
+    /// Protocol 2 when recurrent or any layer is recurrent, so an empty follower shard stays protocol 2.
     pub fn protocol(e: *const Export) u16 {
+        if (e.recurrent) return wire.recurrent_version;
         for (e.layers) |l| if (l.kind == .recurrent) return wire.recurrent_version;
         return wire.version;
     }
@@ -367,4 +369,9 @@ test "checksum options follow Python truthiness" {
     try std.testing.expect(!try checksumOption(gpa, "{\"checksum\": 0}"));
     try std.testing.expect(try checksumOption(gpa, "not json"));
     try std.testing.expectError(error.OptionsNotObject, checksumOption(gpa, "[1]"));
+}
+
+test "a recurrent Export with zero layers keeps protocol 2" {
+    const e: Export = .{ .handoff = @splat(1), .tokens = &.{42}, .first_token = 0, .tokens_per_row = 1, .layers = &.{}, .sources = &.{}, .recurrent = true };
+    try std.testing.expectEqual(@as(u16, 2), e.protocol());
 }

@@ -155,7 +155,8 @@ pub fn cudaOf(arena: std.mem.Allocator, st: State, ds_rows: *u32) Error!ex.Cuda 
         const want: u32 = @intCast(@min(st.pos, geo.window));
         if (want > drows) return error.BadSnapshot;
         ds_rows.* = want;
-        const valid = @min(st.ds_rows, want);
+        const replay_cap: u64 = if (st.replay_rows > 0) st.replay_rows else want;
+        const valid = @min(@min(st.ds_rows, want), replay_cap);
         for (drafter) |r| clearRows(r, drows, st.pos - want, st.pos - valid);
     }
     return out;
@@ -176,7 +177,7 @@ pub fn build(gpa: std.mem.Allocator, id: [16]u8, tokens: []const u32, st: State)
     var bytes: u64 = 0;
     for (parts) |p| bytes += p.bytes.len;
     const laid = try p2.layers(a, parts);
-    b.exp = .{ .handoff = id, .tokens = try a.dupe(u32, tokens), .first_token = 0, .tokens_per_row = 1, .layers = laid.layers, .sources = laid.sources };
+    b.exp = .{ .handoff = id, .tokens = try a.dupe(u32, tokens), .first_token = 0, .tokens_per_row = 1, .layers = laid.layers, .sources = laid.sources, .recurrent = true };
     b.bytes = bytes;
     b.parts = &.{};
     return b;
