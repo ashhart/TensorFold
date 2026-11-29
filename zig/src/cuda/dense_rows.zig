@@ -94,8 +94,17 @@ pub const DenseRows = struct {
         }
         const use_c = g.use_cols and g.c_ok[i];
         const per_block = warps * (if (use_c) cols[i] else 1);
-        const grid: launch_.Dim3 = .{ .x = @intCast((n + per_block - 1) / per_block), .y = @intCast((m + tiles[i] - 1) / tiles[i]), .z = 1 };
-        const f = if (use_c) (if (scale != null) g.c_scaled_fns[i] else g.c_fns[i]) else if (scale != null) g.scaled_fns[i] else g.fns[i];
+        const grid: launch_.Dim3 = .{
+            .x = @intCast((n + per_block - 1) / per_block),
+            .y = @intCast((m + tiles[i] - 1) / tiles[i]),
+            .z = 1,
+        };
+        const f = if (use_c)
+            (if (scale != null) g.c_scaled_fns[i] else g.c_fns[i])
+        else if (scale != null)
+            g.scaled_fns[i]
+        else
+            g.fns[i];
         try launch_.launch(f, .{ .grid = grid, .block = .{ .x = warps * 32 } }, s, &a);
     }
 };
