@@ -51,8 +51,12 @@ pub const Metal = struct {
     profile: ?prof.Profiler = null,
     pub var fail_first_draw_for_test: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
 
+    fn profilingEnabled() !bool {
+        return @import("sys").environment.read(bool, "TF_INK2_PROF", false);
+    }
+
     pub fn init(gpa: std.mem.Allocator, model: *Model, options: Options) !*Metal {
-        const profiling = try @import("sys").environment.value(bool, "TF_INK2_PROF", null, false);
+        const profiling = try profilingEnabled();
         const out = try gpa.create(Metal);
         errdefer gpa.destroy(out);
         var scratch = try st.Scratch.init(model.device, st.batch_rows);
@@ -484,4 +488,28 @@ pub const Metal = struct {
 
 fn gib(bytes: u64) f64 {
     return @as(f64, @floatFromInt(bytes)) / (1 << 30);
+}
+
+test "profiler reads TF_INK2_PROF from the process environment" {
+    const sys = @import("sys");
+    const name = "TF_INK2_PROF";
+    const previous = if (sys.getenv(name)) |raw| try std.testing.allocator.dupeZ(u8, raw) else null;
+    defer {
+        if (previous) |saved| {
+            _ = sys.env.setenv(name, saved.ptr, 1);
+            std.testing.allocator.free(saved);
+        } else {
+            _ = sys.env.unsetenv(name);
+        }
+    }
+    _ = sys.env.unsetenv(name);
+    try std.testing.expect(!try Metal.profilingEnabled());
+    _ = sys.env.setenv(name, "", 1);
+    try std.testing.expect(!try Metal.profilingEnabled());
+    _ = sys.env.setenv(name, "0", 1);
+    try std.testing.expect(!try Metal.profilingEnabled());
+    _ = sys.env.setenv(name, "1", 1);
+    try std.testing.expect(try Metal.profilingEnabled());
+    _ = sys.env.setenv(name, "bad", 1);
+    try std.testing.expectError(error.InvalidEnvironment, Metal.profilingEnabled());
 }
