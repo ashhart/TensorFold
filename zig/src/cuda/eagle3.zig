@@ -249,8 +249,8 @@ pub const Eagle3 = struct {
         }
     }
 
-    /// A stream's kept rows (positions rising) and their taps [rows.len, taps * hidden] bf16 (a target's buffer).
-    pub const Part = struct { rows: []const Row, taps: u64, end: u64 = 0 }; // end: later rows read on to here (a prompt's)
+    /// A stream's kept rows (positions rising), their taps [rows.len, taps * hidden] bf16; end: rows read to here.
+    pub const Part = struct { rows: []const Row, taps: u64, end: u64 = 0 };
 
     /// Every part's rows read (Dims.firstNeeded on) in as few passes as fit; each slot's last output kept.
     pub fn absorbMany(x: *Eagle3, parts: []const Part) !void {
