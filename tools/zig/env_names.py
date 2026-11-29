@@ -166,6 +166,7 @@ def named(src: er.Source, given: tuple[str, ...] | str, srcs: list[er.Source]) -
     if given == "registry":
         text += next(s.text for s in srcs if s.rel == "zig/src/platform/environment_safe_rules.zig")
         text += next(s.text for s in srcs if s.rel == "zig/src/platform/environment_dsv41_rules.zig")
+        text += next(s.text for s in srcs if s.rel == "zig/src/platform/environment_glm_rules.zig")
         text += next((s.text for s in srcs if s.rel == "zig/src/platform/environment_nemotron_rules.zig"), "")
         text += next((s.text for s in srcs if s.rel == "zig/src/platform/environment_stage_rules.zig"), "")
         return tuple(re.findall(r'\.name = "([A-Za-z0-9_]+)"', text))
