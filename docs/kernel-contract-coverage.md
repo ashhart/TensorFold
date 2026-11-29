@@ -483,4 +483,3 @@ expand_v forms reading the next head's weights, the chunks the next head's queri
 page z as chunk z, the per-rank merge one chunk short, and the sink merge with every sink left out). The sink merge's
 body is Hy4-flash's (`tf_hy4_attend_merge`, which now instantiates it from `common/mla.cuh` in its own image), and
 `tf-cuda-test mla-sink` checks the two give the same bytes at Hy4-flash's shapes.
-
