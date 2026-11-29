@@ -16,8 +16,9 @@ fn bf16f(b: []const u8, i: usize) f32 {
     return @bitCast(@as(u32, std.mem.readInt(u16, b[2 * i ..][0..2], .little)) << 16);
 }
 
-/// Returns true if `dir` is a Flash Next TFQ3/TFQ4 checkpoint (`pw_v3` or `pw_v4_e8p` tables + `layer_00.tffpw`).
+/// Returns true if `dir` is a Flash Next TFQ3/TFQ4/TFQ5 checkpoint (`pw_v5`/`pw_v3`/`pw_v4` tables + layer 0 shard).
 pub fn isTfq3(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+    if (cuda.tfq5.hasMoeLayer(gpa, io, dir, 0)) return true;
     const has_tbl = cuda.tfq3_format.hasTables(gpa, io, dir) or cuda.tfq3_format.hasTfq4Tables(gpa, io, dir);
     return has_tbl and cuda.tfq3_format.hasRecords(gpa, io, dir, "layer_00.tffpw", cuda.tfq3_format.magic_tfpw);
 }
@@ -29,10 +30,22 @@ pub fn expectedLayer(root: []const u8) !?u32 {
     return try std.fmt.parseInt(u32, root[prefix.len..], 10);
 }
 
-/// Resolves the `.tffpw` file for decoder or MTP layer `root`, or null if absent.
+/// Resolves the `.tffp5` or `.tffpw` shard for decoder or MTP layer `root`, or null if absent.
 pub fn layerFile(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, root: []const u8) ?[]u8 {
+    var name_buf: [40]u8 = undefined;
+    if (cuda.tfq5.hasTables(gpa, io, dir)) {
+        const f5: ?[]const u8 = if (std.mem.startsWith(u8, root, "language_model.model.layers.")) blk: {
+            const idx = std.fmt.parseInt(u32, root["language_model.model.layers.".len..], 10) catch break :blk null;
+            break :blk std.fmt.bufPrint(&name_buf, "moe_L{d:0>2}.tffp5", .{idx}) catch null;
+        } else if (std.mem.startsWith(u8, root, "language_model.mtp.layers.")) blk: {
+            const idx = std.fmt.parseInt(u32, root["language_model.mtp.layers.".len..], 10) catch break :blk null;
+            break :blk std.fmt.bufPrint(&name_buf, "moe_mtp_{d:0>2}.tffp5", .{idx}) catch null;
+        } else null;
+        if (f5) |fname| if (cuda.tfq3_format.hasFile(gpa, io, dir, fname)) {
+            return std.fs.path.join(gpa, &.{ dir, fname }) catch null;
+        };
+    }
     if (!cuda.tfq3_format.hasTables(gpa, io, dir) and !cuda.tfq3_format.hasTfq4Tables(gpa, io, dir)) return null;
-    var name_buf: [32]u8 = undefined;
     const fname: []const u8 = if (std.mem.startsWith(u8, root, "language_model.model.layers.")) blk: {
         const idx = std.fmt.parseInt(u32, root["language_model.model.layers.".len..], 10) catch return null;
         break :blk std.fmt.bufPrint(&name_buf, "layer_{d:0>2}.tffpw", .{idx}) catch return null;
@@ -251,19 +264,33 @@ pub fn loadMixedRank(
     const routed = @import("cuda_modelopt_experts.zig");
     const projections = @import("cuda_projection_load.zig");
     const range = try tp.computeExpertRange(wt.experts_n, @intCast(world), @intCast(rank));
+    const is_tfq5 = std.mem.endsWith(u8, tffpw_path, ".tffp5");
     var tables: ?cuda.DeviceBuffer = null;
-    if (cuda.tfq3_format.hasTables(gpa, store.io, store.dir)) {
-        tables = try cuda.tfq3.uploadTables(gpa, store.io, d, store.dir);
+    var tables4: ?cuda.tfq4.UploadedTables = null;
+    var moe_layer: ?cuda.tfq3.OwnedMoeLayer = null;
+    var tables5: ?cuda.tfq5.UploadedTables = null;
+    var moe_layer5: ?cuda.tfq5.OwnedMoeLayer = null;
+    errdefer {
+        if (moe_layer5) |*m| m.deinit();
+        if (tables5) |*t| t.deinit();
+        if (moe_layer) |*m| m.deinit();
+        if (tables4) |*t4| t4.free();
+        if (tables) |*t| t.free();
     }
-    errdefer if (tables) |*t| t.free();
-    var tables4 = try cuda.tfq4.uploadTablesOptional(gpa, store.io, d, store.dir);
-    errdefer if (tables4) |*t4| t4.free();
-    if (tables == null and tables4 == null) return error.MissingTfq3Tables;
-    const t3_ptr: u64 = if (tables) |t| t.ptr else 0;
-    const t4_ptr: u64 = if (tables4) |t4| t4.lutPtr() else 0;
-    const t4_kind: u32 = if (tables4) |t4| t4.table_kind else 0;
-    var moe_layer = try cuda.tfq3_tp.uploadTfpwLayerExpertSlice(gpa, store.io, d, tffpw_path, t3_ptr, t4_ptr, t4_kind, wt.experts_n, wt.dims, wt.moe_w, expected_layer, @intCast(world), @intCast(rank));
-    errdefer moe_layer.deinit();
+    if (is_tfq5) {
+        tables5 = try cuda.tfq5.uploadTables(gpa, store.io, d, store.dir);
+        moe_layer5 = try cuda.tfq5.moe_rt.uploadMoePathSlice(gpa, store.io, d, tables5.?, tffpw_path, wt.experts_n, wt.dims, wt.moe_w, world, rank);
+    } else {
+        if (cuda.tfq3_format.hasTables(gpa, store.io, store.dir)) {
+            tables = try cuda.tfq3.uploadTables(gpa, store.io, d, store.dir);
+        }
+        tables4 = try cuda.tfq4.uploadTablesOptional(gpa, store.io, d, store.dir);
+        if (tables == null and tables4 == null) return error.MissingTfq3Tables;
+        const t3_ptr: u64 = if (tables) |t| t.ptr else 0;
+        const t4_ptr: u64 = if (tables4) |t4| t4.lutPtr() else 0;
+        const t4_kind: u32 = if (tables4) |t4| t4.table_kind else 0;
+        moe_layer = try cuda.tfq3_tp.uploadTfpwLayerExpertSlice(gpa, store.io, d, tffpw_path, t3_ptr, t4_ptr, t4_kind, wt.experts_n, wt.dims, wt.moe_w, expected_layer, @intCast(world), @intCast(rank));
+    }
     var shared: [3]wt.Q4 = @splat(wt.Q4.empty(d));
     errdefer for (&shared) |*p| p.free();
     var buf: [256]u8 = undefined;
@@ -285,6 +312,8 @@ pub fn loadMixedRank(
         .tfq3 = moe_layer,
         .tfq3_tables = tables,
         .tfq4_tables = tables4,
+        .tfq5 = moe_layer5,
+        .tfq5_tables = tables5,
         .shared = shared,
         .rank = rank,
         .shared_width = geometry.width,
@@ -303,8 +332,9 @@ pub fn deviceWeightBytesRank(gpa: std.mem.Allocator, io: std.Io, dir: []const u8
     if (world == 0 or rank >= world) return error.BadRank;
     var total: u64 = 12 << 30;
     var name_buf: [32]u8 = undefined;
+    const is_tfq5 = cuda.tfq5.hasMoeLayer(gpa, io, dir, 0);
     for (0..wt.layers_n) |i| {
-        const fname = try std.fmt.bufPrint(&name_buf, "layer_{d:0>2}.tffpw", .{i});
+        const fname = if (is_tfq5) try std.fmt.bufPrint(&name_buf, "moe_L{d:0>2}.tffp5", .{i}) else try std.fmt.bufPrint(&name_buf, "layer_{d:0>2}.tffpw", .{i});
         const p = try std.fs.path.join(gpa, &.{ dir, fname });
         defer gpa.free(p);
         const f = std.Io.Dir.cwd().openFile(io, p, .{}) catch continue;
@@ -312,7 +342,7 @@ pub fn deviceWeightBytesRank(gpa: std.mem.Allocator, io: std.Io, dir: []const u8
         total += (try f.length(io) + world - 1) / world;
     }
     if (drafts and rank == 0) {
-        const p = try std.fs.path.join(gpa, &.{ dir, "mtp_00.tffpw" });
+        const p = try std.fs.path.join(gpa, &.{ dir, if (is_tfq5) "moe_mtp_00.tffp5" else "mtp_00.tffpw" });
         defer gpa.free(p);
         if (std.Io.Dir.cwd().openFile(io, p, .{})) |f| {
             defer f.close(io);

@@ -58,6 +58,8 @@ pub const Modules = struct {
     q4: q4.Kernels,
     mla: ?cuda.mla.Mla, // `roped` (Config.rope: full GLM-5.3's 576-wide latent rows): the roped MLA image
     tfq3: ?cuda.tfq3.Kernels = null,
+    tfq5: ?cuda.tfq5.Kernels = null,
+    tfq5_prefill: cuda.tfq5.PrefillKind = .fp16,
 
     /// `block32`: a csf0_v1 checkpoint's block 32 experts' image too, for its codes' values (experts.wantsBlock32).
     pub fn load(d: *const cuda.Driver, ctx: *const cuda.Context, block32: ?cuda.experts32.Values, roped: bool, with_tfq3: bool) !Modules {
@@ -91,12 +93,20 @@ pub const Modules = struct {
         m.mla = if (roped) try cuda.mla.Mla.load(d) else null;
         errdefer if (m.mla) |*x| x.unload();
         m.tfq3 = null;
+        m.tfq5 = null;
+        m.tfq5_prefill = if ((try ctx.capability()) >= 89) .fp8 else .fp16;
         errdefer if (m.tfq3) |*x| x.unload();
+        errdefer if (m.tfq5) |*x| x.unload();
         if (with_tfq3) {
             var tk = try cuda.tfq3.Kernels.load(d);
             errdefer tk.unload();
             try tk.reserve(512 * 16384, 64 * 34816 * 8, 64 * 8 * 2048);
             m.tfq3 = tk;
+            var tk5 = try cuda.tfq5.Kernels.load(d);
+            errdefer tk5.unload();
+            try tk5.reserve(512 * 16384, 8 * 154880 * 8);
+            try tk5.reserveMoe(64 * 8 * 2048);
+            m.tfq5 = tk5;
         }
         m.index = null;
         errdefer if (m.index) |*x| x.unload();
@@ -135,6 +145,7 @@ pub const Modules = struct {
         if (m.index) |*x| x.unload();
         if (m.dscore) |*x| x.unload();
         if (m.mla) |*x| x.unload();
+        if (m.tfq5) |*x| x.unload();
         if (m.tfq3) |*x| x.unload();
         m.exl3.unload();
         for (&m.mods) |*x| x.unload();
@@ -199,7 +210,7 @@ pub const Forward = struct {
     }
 
     pub fn set(f: *const Forward) glue.Set {
-        return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .tfq3 = if (f.m.tfq3) |*x| x else null };
+        return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill };
     }
 
     /// The layer sums' boundary (cuda_boundary.zig): every rank's fp32 partial into every gathered buffer.
@@ -291,7 +302,7 @@ pub const Forward = struct {
     }
 
     pub fn moeKernels(f: *const Forward) moe.Kernels {
-        return .{ .set = f.set(), .experts = &f.m.experts, .exl3 = &f.m.exl3, .tfq3 = if (f.m.tfq3) |*x| x else null, .put_slot = f.m.put_slot, .prof = f.prof, .direct = f.m.moe_direct };
+        return .{ .set = f.set(), .experts = &f.m.experts, .exl3 = &f.m.exl3, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .put_slot = f.m.put_slot, .prof = f.prof, .direct = f.m.moe_direct };
     }
 
     pub const Site = enum { mixer, ffn };

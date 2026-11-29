@@ -139,7 +139,7 @@ zig/src/families/flashnext/cuda_launch.zig	d3a4157ae546144e70010ef46f0d294256aa5
 zig/src/families/flashnext/cuda_media.zig	394601e8a807f5516f501efcaefa6fb3308f392ee322db7296b11c90814f8eea	raw
 zig/src/families/flashnext/cuda_media_test.zig	4292f8f7c8f8bf4efd0dfaaa5a6c63e11568f85534127a0ce9feb0ab0be05120	raw
 zig/src/families/flashnext/cuda_mix.zig	248a2a86b3f377531f5b713c408ba99f73604510f4afe34ffae52615d5863c2c	raw
-zig/src/families/flashnext/cuda_mixed_experts.zig	92650dcb50fd2cf1618ad1a72b1d421c93d5fff31b226b94c4632aeda79cf01d	raw	#3368 (the shared expert's width read from its gate_proj rows, widths other than 640 and 1280 refused by name; default-shape replies unchanged); #5442: hybrid TFQ4 cold experts uploaded via uploadTfpwLayerHybrid; pure TFQ3 unchanged
+zig/src/families/flashnext/cuda_mixed_experts.zig	1651964797e673142d56fdb993e27a28fa5428e3465094a456418a8457425511	raw	#3368 (the shared expert's width read from its gate_proj rows, widths other than 640 and 1280 refused by name; default-shape replies unchanged); #5442: hybrid TFQ4 cold experts uploaded via uploadTfpwLayerHybrid; pure TFQ3 unchanged; TFQ5: optional tfq5 routed MoE layer field (TFQ3/TFQ4/NVFP4 unchanged)
 zig/src/families/flashnext/cuda_mlp.zig	8224a28003487487e69eb669be11eaafafdb1ce0bc4c5e57024cef0a6a29e66f	raw
 zig/src/families/flashnext/cuda_modelopt_experts.zig	de779975629770b33ad5c0ebf9aa6e334f7a98f173a452d2b7c33b50a08d968e	raw
 zig/src/families/flashnext/cuda_moe.zig	87ba75343c1d228800ed9fcc6d933f1175df172c008e14a8c7a64ff7011bed44	raw
