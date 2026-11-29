@@ -10,6 +10,7 @@ const modelopt = @import("modelopt.zig");
 const loop_math = @import("loop_math_cuda.zig");
 const round = @import("loop_round.zig");
 const dspark = @import("dspark.zig");
+const kept_state = @import("kept_state.zig");
 
 pub const prompt_rows: usize = 2048;
 pub const window_rows: usize = 16;
