@@ -30,6 +30,7 @@ fn pinned(gpu: Gpu, model: []const u8) !kolibri1.Config {
 pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
     const ids = try lt.readIds(gpu, ids_file);
     defer gpu.gpa.free(ids);
+    if (ids.len < 6000) return error.ShortIds; // the run below reads 6,000 IDs
     var rig: lt.Rig = undefined;
     indexed.keep_picks = true; // every row's picks read back below
     defer indexed.keep_picks = false;
