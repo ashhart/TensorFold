@@ -1,10 +1,11 @@
-//! Inkling 2 Mini's per-stream state on one HIP rank: loop_engine.zig's Model without the forward.
+//! Inkling 2 Mini's per-stream state and prompt snapshots on one HIP rank: loop_engine.zig's Model without the forward.
 const std = @import("std");
 const hip = @import("hip");
 const config = @import("config.zig");
 const loop = @import("loop.zig");
 const attention = @import("hip_attention.zig");
 const hip_weights = @import("hip_weights.zig");
+const snapshot = @import("hip_snapshot.zig");
 
 pub const Weights = hip_weights.Weights;
 pub const prompt_rows: usize = 2048;
@@ -168,6 +169,9 @@ pub fn explain(err: anyerror) ?[]const u8 {
         error.UnsupportedLoopGateRank => "inkling2_loop: the loop's gates have rank 64 (loop_config.gate_rank); this config names another",
         error.UnsupportedInkling2KvWidths => "inkling2_loop: every visit's k and v convolutions take the sliding layers' key/value width; this config's global layers have another",
         error.Inkling2TooManyStreams => "inkling2_loop: the HIP engine holds at most 16 streams; lower --parallel",
+        error.StateOfAnotherModel => "inkling2_loop: a saved prompt state belongs to another model and was not restored",
+        error.BadLoopSnapshot => "inkling2_loop: a saved prompt state does not fit this stream's context or size and was not restored",
+        error.NotAtMark => "inkling2_loop: a prompt state is saved only at a position from 1 to the stream's context",
         else => null,
     };
 }
@@ -180,7 +184,7 @@ pub const Model = struct {
     layout: loop.CacheLayout,
     slots: [max_slots]Slot = undefined,
     n_slots: usize = 0,
-    slot: usize = 0, // the slot resets use; forwards share the scratch
+    slot: usize = 0, // the slot snapshots and resets use; forwards share the scratch
     s: Scratch = .{},
     buffers: std.ArrayList(hip.DeviceBuffer) = .empty,
 
@@ -303,13 +307,82 @@ pub const Model = struct {
         return at;
     }
 
+    fn copy(m: *const Model, s: hip.Stream, dst: u64, src: u64, n: usize) !void {
+        try hip.runtime.check(m.r.api.hipMemcpyDtoDAsync(@ptrFromInt(dst), @ptrFromInt(src), n, s.handle));
+    }
+
     /// Zeroes the current slot's conv states; its K/V rows are read only at positions a forward wrote.
     pub fn reset(m: *const Model, s: hip.Stream) !void {
         const conv = m.layout.at(0).conv_offset;
         try hip.runtime.check(m.r.api.hipMemsetAsync(@ptrFromInt(m.slotBase() + conv), 0, @intCast(m.layout.bytes - conv), s.handle));
     }
+
+    pub const Saved = struct {
+        at: u32,
+        visits: u32,
+        passes: u32,
+        hidden: u32,
+        buf: hip.DeviceBuffer,
+    };
+
+    /// Compact bytes for all kept K/V rows and every conv state of all visits (hip_snapshot.zig).
+    pub fn snapshotBytes(m: *const Model, at: usize) u64 {
+        return snapshot.bytes(&m.w.c.text, &m.w.p, &m.layout, at);
+    }
+
+    /// Each piece of hip_snapshot's walk as one device copy on `s`, out to the snapshot or back into the slot.
+    const Copies = struct {
+        m: *const Model,
+        s: hip.Stream,
+        slot: u64,
+        saved: u64,
+        out: bool,
+
+        pub fn piece(x: *const Copies, p: snapshot.Piece) !void {
+            const dev = x.slot + p.slot;
+            const buf = x.saved + p.saved;
+            try x.m.copy(x.s, if (x.out) buf else dev, if (x.out) dev else buf, @intCast(p.len));
+        }
+    };
+
+    fn copyState(m: *const Model, s: hip.Stream, saved: *const Saved, out: bool) !void {
+        const copies: Copies = .{ .m = m, .s = s, .slot = m.slotBase(), .saved = saved.buf.base(), .out = out };
+        _ = try snapshot.walk(&m.w.c.text, &m.w.p, &m.layout, saved.at, &copies);
+    }
+
+    /// The current slot's state at `at` into a new device buffer, queued on `s`.
+    pub fn save(m: *const Model, s: hip.Stream, at: u32) !*Saved {
+        if (at == 0 or at > m.context) return error.NotAtMark;
+        const saved = try m.gpa.create(Saved);
+        errdefer m.gpa.destroy(saved);
+        const lp = m.w.c.text.loop.?;
+        saved.* = .{ .at = at, .visits = m.w.p.n_visits, .passes = lp.passes, .hidden = m.w.c.text.hidden, .buf = try hip.DeviceBuffer.alloc(m.r, @intCast(@max(m.snapshotBytes(at), 256))) };
+        errdefer {
+            s.synchronize() catch {}; // copies already queued may still write the buffer
+            saved.buf.free();
+        }
+        try m.copyState(s, saved, true);
+        return saved;
+    }
+
+    /// `saved` into the current slot, queued on `s`; any capacity that holds its position takes it.
+    pub fn restore(m: *const Model, s: hip.Stream, saved: *const Saved) !void {
+        const lp = m.w.c.text.loop.?;
+        if (saved.visits != m.w.p.n_visits or saved.passes != lp.passes or saved.hidden != m.w.c.text.hidden)
+            return error.StateOfAnotherModel;
+        if (saved.at == 0 or saved.at > m.context or saved.buf.len < m.snapshotBytes(saved.at)) return error.BadLoopSnapshot;
+        try m.copyState(s, saved, false);
+    }
+
+    /// Waits for `s`, then frees the snapshot.
+    pub fn drop(m: *const Model, s: hip.Stream, saved: *Saved) void {
+        s.synchronize() catch {};
+        saved.buf.free();
+        m.gpa.destroy(saved);
+    }
 };
 
 test {
     _ = @import("hip_engine_test.zig");
+    _ = @import("hip_snapshot.zig");
 }
