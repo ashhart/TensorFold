@@ -375,7 +375,7 @@ pub const Engine = struct {
 
     /// The engine's prompt-pass family, in its own file: decode.prefill, its start and one chunk.
     pub const prefill = @import("cuda_engine_prefill.zig").prefill;
-    const prefillStart = @import("cuda_engine_prefill.zig").prefillStart;
+    pub const prefillStart = @import("cuda_engine_prefill.zig").prefillStart;
     pub const prefillChunk = @import("cuda_engine_prefill.zig").prefillChunk;
 
     pub const gate = @import("cuda_engine_gate.zig").gate;
