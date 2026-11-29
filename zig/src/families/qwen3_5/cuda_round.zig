@@ -43,8 +43,7 @@ pub fn forwardStates(e: anytype, i: usize, c: anytype) ![4]u64 {
     const t = try c.stateTable(e);
     const n = States.bytes(e.g);
     const at = states_at + i * n;
-    const was = e.forward_from[i];
-    if (was == null or !std.mem.eql(u64, &was.?, &t.from.?)) {
+    if (!std.meta.eql(e.forward_from[i], t.from)) {
         try e.tables.copyFrom(at, t.dev.ptr, n, e.stream.handle);
         e.forward_from[i] = t.from;
     }
