@@ -271,7 +271,11 @@ reports the setting's own value, does not count as logging.
 | `TF_COOP_SPLIT` | release, tool, test | other |
 | `TF_COST_KEY_TRACE` | release, tool, test | logs |
 | `TF_CUDA_CARVEOUT` | release, tool, test | other |
+| `TF_CUDA_CARVEOUT_KEY` | release, tool, test | other |
+| `TF_CUDA_CARVEOUT_KEY_FILE` | release, tool, test | loads |
 | `TF_CUDA_CARVEOUT_MIB` | release, tool, test | other |
+| `TF_CUDA_CARVEOUT_SOCKET` | release, tool, test | loads |
+| `TF_CUDA_CARVEOUT_SOURCE` | release, tool, test | other |
 | `TF_CUDA_DEVICE` | release, tool, test | other |
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
