@@ -1,4 +1,4 @@
-//! ERNIE 5.5's VHA (ernie5_5/hca.cu) under the contract: a token's 64 heads mixed, o + V (U^T o), against float64.
+//! ERNIE 5.5's VHA (ernie5_5/hca.cu) under the contract: o + V (U^T o) against float64, and its two ranks' parts.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -162,11 +162,160 @@ pub const Vha = struct {
     }
 };
 
+/// A planted fault of the two-rank form (its controls), in the launches only: the parts run as they are.
+pub const Plant = enum { none, no_reduce, at16 };
+
+pub const SplitEntry = struct { name: []const u8, plant: Plant = .none };
+
+pub const splits = [_]SplitEntry{
+    .{ .name = "cuda ernie5_5 hca tf_ernie55_vha_z_part and tf_ernie55_vha_out_part (two ranks of 32 heads, z summed between)" },
+    .{ .name = "control: ernie5_5 vha at two ranks without the all-reduce, each rank's outputs from its own z", .plant = .no_reduce },
+    .{ .name = "control: ernie5_5 vha at two ranks split at head 16, not 32", .plant = .at16 },
+};
+
+pub fn splitSpec(e: SplitEntry) c.Spec {
+    const tiles = [3]c.Tile{ .{}, .{ .size = ernie.threads }, .{} };
+    return .{ .name = e.name, .accum = .f32, .depth = depth, .out = .bf16, .tiles = tiles, .replaces = "tf_ernie55_vha", .nan = .{ .stated = "tf_ernie55_vha's bytes, non-finite outputs included" }, .served = if (e.plant == .none) served else served[0..1] };
+}
+
+/// tf_ernie55_vha's bytes at two ranks: each z from 0, the two added in fp32 on the host (an all-reduce), each output.
+pub const Split = struct {
+    rig: rig_.Rig,
+    entry: SplitEntry,
+    whole: Vha, // tf_ernie55_vha on the same inputs: the bytes to equal, the float64 reference and gate 4's sums
+    fz: cuda.Function,
+    fo: cuda.Function,
+    cut: usize = nh / 2, // rank 0's heads, 0 .. cut; rank 1's, cut .. 64
+    o: [2]u64 = @splat(0), // each rank's o, [rows][n][d]
+    u: u64 = 0, // [64][16] bf16: a rank's rows from its first head
+    v: u64 = 0,
+    z: [2]u64 = @splat(0), // each rank's z, fp32 [rows x d][16]
+    zs: u64 = 0, // their sum
+    part: [2]u64 = @splat(0), // each rank's outputs, [rows][n][d]
+    out: u64 = 0, // [rows][64][d]
+    msg: [160]u8 = undefined,
+
+    const vt = g.hooks(Split);
+
+    pub fn kernel(self: *Split) g.Kernel {
+        return .{ .spec = splitSpec(self.entry), .ctx = self, .vt = &vt, .control = if (self.entry.plant == .none) null else .shapes };
+    }
+
+    pub fn deinit(self: *Split) void {
+        self.whole.deinit();
+        self.rig.deinit();
+    }
+
+    fn first(self: *const Split, r: usize) usize {
+        return if (r == 0) 0 else self.cut;
+    }
+
+    fn heads(self: *const Split, r: usize) usize {
+        return if (r == 0) self.cut else nh - self.cut;
+    }
+
+    /// tf_ernie55_vha's inputs (Vha.prepare), each rank's heads of o copied apart, U and V whole.
+    pub fn prepare(self: *Split, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        if (!try self.whole.prepare(shape, fill, seed)) return false;
+        self.rig.reset();
+        self.cut = if (self.entry.plant == .at16) 16 else nh / 2;
+        const a = self.rig.gpu.gpa;
+        const rows = shape.rows;
+        const d = shape.n;
+        for (0..2) |r| {
+            const n = self.heads(r);
+            const mine = try a.alloc(u16, rows * n * d);
+            defer a.free(mine);
+            for (0..rows) |t| for (0..n) |h| @memcpy(mine[(t * n + h) * d ..][0..d], self.whole.o[(t * nh + self.first(r) + h) * d ..][0..d]);
+            self.o[r] = try self.rig.input(std.mem.sliceAsBytes(mine));
+            self.z[r] = try self.rig.scratch(rows * d * nr * 4);
+            self.part[r] = try self.rig.scratch(mine.len * 2);
+        }
+        var bits: [2][nh * nr]u16 = undefined;
+        for (&bits, [2]*const [nh * nr]f64{ &self.whole.u, &self.whole.v }) |*b, vals| for (b, vals) |*x, y| {
+            x.* = c.toBf16(@floatCast(y));
+        };
+        self.u = try self.rig.input(std.mem.sliceAsBytes(&bits[0]));
+        self.v = try self.rig.input(std.mem.sliceAsBytes(&bits[1]));
+        self.zs = try self.rig.scratch(rows * d * nr * 4);
+        self.out = try self.rig.output(self.whole.o.len * 2);
+        return true;
+    }
+
+    fn upload(self: *Split, ptr: u64, data: []const u8) !void {
+        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = ptr, .len = data.len }).upload(0, data);
+    }
+
+    pub fn run(self: *Split) !void {
+        const rows = self.whole.shape.rows;
+        const d = self.whole.shape.n;
+        const s = self.rig.s;
+        const a = self.rig.gpu.gpa;
+        for (0..2) |r| try ernie.vhaZPartWith(self.fz, s, self.o[r], self.u + self.first(r) * nr * 2, self.z[r], rows, d, self.heads(r));
+        const zn = rows * d * nr;
+        if (self.entry.plant != .no_reduce) {
+            const sum = try a.alloc(f32, zn);
+            defer a.free(sum);
+            @memcpy(std.mem.sliceAsBytes(sum), try self.rig.bytes(self.z[0], zn * 4));
+            const hi = try a.alloc(f32, zn);
+            defer a.free(hi);
+            @memcpy(std.mem.sliceAsBytes(hi), try self.rig.bytes(self.z[1], zn * 4));
+            for (sum, hi) |*x, y| x.* += y;
+            try self.upload(self.zs, std.mem.sliceAsBytes(sum));
+        }
+        for (0..2) |r| {
+            const zr = if (self.entry.plant == .no_reduce) self.z[r] else self.zs;
+            try ernie.vhaOutPartWith(self.fo, s, self.o[r], self.v + self.first(r) * nr * 2, zr, self.part[r], rows, d, self.heads(r));
+        }
+        const all = try a.alloc(u16, rows * nh * d);
+        defer a.free(all);
+        for (0..2) |r| {
+            const n = self.heads(r);
+            const mine = try a.alloc(u16, rows * n * d);
+            defer a.free(mine);
+            @memcpy(std.mem.sliceAsBytes(mine), try self.rig.bytes(self.part[r], mine.len * 2));
+            for (0..rows) |t| for (0..n) |h| @memcpy(all[(t * nh + self.first(r) + h) * d ..][0..d], mine[(t * n + h) * d ..][0..d]);
+        }
+        try self.upload(self.out, std.mem.sliceAsBytes(all));
+        try s.synchronize();
+    }
+
+    /// The kernel it replaces on the same inputs.
+    pub fn replaced(self: *Split) ![]const u8 {
+        try self.whole.run();
+        return self.whole.rig.bytes(self.whole.out, self.whole.count() * 2);
+    }
+
+    /// Gate 1: tf_ernie55_vha's bytes, with some output non-finite so the planted values reach it.
+    pub fn check(self: *Split, _: g.Gate) !?[]const u8 {
+        const a = self.rig.gpu.gpa;
+        const got = try a.dupe(u8, try self.rig.outputBytes());
+        defer a.free(got);
+        const want = try self.replaced();
+        if (std.mem.indexOfDiff(u8, got, want)) |at| return try std.fmt.bufPrint(&self.msg, "byte {d} of {d} differs from tf_ernie55_vha's", .{ at, got.len });
+        for (0..self.count()) |i| if (c.classOf(c.read(.bf16, got, i)) != .finite) return null;
+        return try std.fmt.bufPrint(&self.msg, "no output is non-finite: the planted values prove nothing", .{});
+    }
+
+    pub fn count(self: *Split) usize {
+        return self.whole.count();
+    }
+
+    pub fn reference(self: *Split, want: []f64, mag: []f64) !void {
+        return self.whole.reference(want, mag);
+    }
+
+    pub fn simulate(self: *Split, acc: c.Accum, order: g.Order, out: []f64) !void {
+        return self.whole.simulate(acc, order, out);
+    }
+};
+
 /// Every registration, on the heap: the gates hold pointers to them.
 pub const Set = struct {
     gpa: std.mem.Allocator,
     hca: ernie.Hca,
     items: [entries.len]Vha = undefined,
+    two: [splits.len]Split = undefined,
 
     /// The set, its kernels appended to `list` (each control after the kernel it breaks).
     pub fn init(gpu: check_.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -176,12 +325,17 @@ pub const Set = struct {
         errdefer m.unload();
         set.* = .{ .gpa = gpu.gpa, .hca = m };
         for (&set.items, entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = try set.hca.mod.function(e.symbol) };
+        const fz = try set.hca.mod.function("tf_ernie55_vha_z_part");
+        const fo = try set.hca.mod.function("tf_ernie55_vha_out_part");
+        for (&set.two, splits) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .whole = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = entries[0], .f = set.items[0].f }, .fz = fz, .fo = fo };
         for (&set.items) |*x| try list.append(a, x.kernel());
+        for (&set.two) |*x| try list.append(a, x.kernel());
         return set;
     }
 
     pub fn deinit(set: *Set) void {
         for (&set.items) |*x| x.deinit();
+        for (&set.two) |*x| x.deinit();
         set.hca.unload();
         set.gpa.destroy(set);
     }
@@ -204,6 +358,7 @@ pub fn run(gpu: check_.Gpu) !void {
 
 test "every control is named one, and only the controls plant a fault" {
     for (entries) |e| try std.testing.expectEqual(e.fault != .none, std.mem.startsWith(u8, e.name, "control: "));
+    for (splits) |e| try std.testing.expectEqual(e.plant != .none, std.mem.startsWith(u8, e.name, "control: "));
 }
 
 test "the served shapes fit the launch, at HCA's 512 and DSA's 256 dims" {

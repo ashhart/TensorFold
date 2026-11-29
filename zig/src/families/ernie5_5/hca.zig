@@ -164,6 +164,12 @@ pub fn vhaCheck(rows: usize, d: usize) error{HcaShape}!void {
     if (cols > @as(u64, std.math.maxInt(i32)) * 256) return error.HcaShape;
 }
 
+/// A rank's part of VHA: vhaCheck's rows and width, over 1 to 64 of the heads.
+pub fn vhaPartCheck(rows: usize, d: usize, n: usize) error{HcaShape}!void {
+    if (n == 0 or n > vha_heads) return error.HcaShape;
+    try vhaCheck(rows, d);
+}
+
 /// Float64 sums in order.
 pub const exact = struct {
     pub fn of(_: @This(), t: []const f64) f64 {

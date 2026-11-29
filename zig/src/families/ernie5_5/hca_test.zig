@@ -322,6 +322,17 @@ test "vhaCheck refuses a width of 0 or past i32, columns past the grid of 256-th
     try std.testing.expectError(no, h.vhaCheck(std.math.maxInt(usize), 2));
 }
 
+test "vhaPartCheck takes 1 to 64 heads at vhaCheck's shapes, and refuses no heads, 65, and vhaCheck's refusals" {
+    const no = error.HcaShape;
+    try h.vhaPartCheck(4, 512, 1);
+    try h.vhaPartCheck(4, 256, 32);
+    try h.vhaPartCheck(65536, 512, 64);
+    try std.testing.expectError(no, h.vhaPartCheck(4, 512, 0));
+    try std.testing.expectError(no, h.vhaPartCheck(4, 512, 65));
+    try std.testing.expectError(no, h.vhaPartCheck(4, 0, 32));
+    try std.testing.expectError(no, h.vhaPartCheck(@as(usize, std.math.maxInt(i32)) / 2 + 1, 512, 32));
+}
+
 fn hcaFreq() [h.rope / 2]f32 {
     var freq: [h.rope / 2]f32 = undefined;
     for (&freq, 0..) |*f, l| f.* = @floatCast(std.math.pow(f64, 160000, -@as(f64, @floatFromInt(2 * l)) / h.rope));

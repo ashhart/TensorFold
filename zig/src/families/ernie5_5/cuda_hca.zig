@@ -108,6 +108,28 @@ pub fn vhaWith(f: cuda.Function, s: cuda.Stream, o: u64, u: u64, v: u64, out: u6
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast((cols + threads - 1) / threads) }, .block = .{ .x = threads } }, s, &a);
 }
 
+/// `f`, tf_ernie55_vha_z_part: n heads' o ([rows][n][d]) and U into z (fp32 [rows x d][16]) from 0, vhaWith's grid.
+pub fn vhaZPartWith(f: cuda.Function, s: cuda.Stream, o: u64, u: u64, z: u64, rows: usize, d: usize, n: usize) !void {
+    try partLaunch(f, s, .{ o, u, z }, rows, d, n);
+}
+
+/// `f`, tf_ernie55_vha_out_part: n heads' outputs ([rows][n][d]) from the summed z and their V rows, as vhaWith's grid.
+pub fn vhaOutPartWith(f: cuda.Function, s: cuda.Stream, o: u64, v: u64, z: u64, out: u64, rows: usize, d: usize, n: usize) !void {
+    try partLaunch(f, s, .{ o, v, z, out }, rows, d, n);
+}
+
+fn partLaunch(f: cuda.Function, s: cuda.Stream, ptrs: anytype, rows: usize, d: usize, n: usize) !void {
+    try hca.vhaPartCheck(rows, d, n);
+    const cols = rows * d;
+    if (cols == 0) return;
+    var a: cuda.Args = .{};
+    inline for (ptrs) |p| a.add(p);
+    a.add(@as(i64, @intCast(cols)));
+    a.add(@as(c_int, @intCast(d)));
+    a.add(@as(c_int, @intCast(n)));
+    try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast((cols + threads - 1) / threads) }, .block = .{ .x = threads } }, s, &a);
+}
+
 /// `f`, tf_ernie55_inv_rope or an entry of the image with its arguments, a token a block.
 pub fn invRopeWith(f: cuda.Function, s: cuda.Stream, in: u64, freq: u64, pos: u64, out: u64, rows: usize) !void {
     try hca.invCheck(rows);
