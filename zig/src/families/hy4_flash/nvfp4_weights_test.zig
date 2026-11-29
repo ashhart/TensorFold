@@ -9,6 +9,7 @@ const Entry = struct { dtype: nvfp4.DType, shape: [4]usize, rank: u8, seen: bool
 const Sample = struct {
     entries: std.StringHashMapUnmanaged(Entry) = .empty,
     asked: usize = 0,
+    rejected_buffer: [200]u8 = undefined,
     rejected: ?[]const u8 = null,
 
     fn load(self: *Sample, a: std.mem.Allocator, text: []const u8) !void {
@@ -36,7 +37,8 @@ const Sample = struct {
         if (entry.seen) return error.AskedTwice;
         entry.seen = true;
         if (entry.dtype != dtype or !std.mem.eql(usize, entry.shape[0..entry.rank], shape)) {
-            self.rejected = name;
+            @memcpy(self.rejected_buffer[0..name.len], name);
+            self.rejected = self.rejected_buffer[0..name.len];
             return error.UnexpectedTensor;
         }
     }
