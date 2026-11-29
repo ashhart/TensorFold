@@ -113,7 +113,7 @@ test "the launch-bound method is the backend's default and every knob still over
     try t_.expectEqual(cm.Stat.median, m.stat);
     try t_.expectEqual(@as(u32, 1), m.warm);
     Env.pairs = &.{.{ "TF_DSV41_CALIB_BUDGET_MS", "x" }};
-    try t_.expectError(error.InvalidCharacter, cm.methodFrom(&Env.get, cm.launch_bound));
+    try t_.expectError(error.InvalidEnvironment, cm.methodFrom(&Env.get, cm.launch_bound));
 }
 
 /// What a window of `rows` rows over `slots` slots costs on a launch-bound model: two launches past 16 rows.
