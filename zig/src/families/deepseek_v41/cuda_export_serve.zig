@@ -40,6 +40,9 @@ pub const Produce = struct {
     held: std.AutoHashMapUnmanaged([16]u8, *Held) = .empty,
     lock: std.atomic.Mutex = .unlocked, // `held`: the engine thread adds, the serving thread releases
     streams: std.atomic.Value(u32) = .init(0), // reads under way (HTTP): the producer stops after them
+    stopping: std.atomic.Value(bool) = .init(false),
+    read_hook: ?*const fn (?*anyopaque) void = null,
+    read_hook_ctx: ?*anyopaque = null,
     dump_fault: ?DumpStep = null, // a test's seam: the dump step that fails
 
     /// The steps of a dump after its tokens are written, each a place a test makes it fail.
@@ -81,11 +84,12 @@ pub const Produce = struct {
 
     /// Stops serving and frees every export still held; the server's socket timeouts bound a read under way.
     pub fn stop(p: *Produce) void {
+        p.stopping.store(true, .seq_cst);
         if (p.thread) |t| {
             p.serving.stop.store(true, .release);
             t.join();
         }
-        while (p.streams.load(.acquire) > 0) std.Io.sleep(p.io, .fromMilliseconds(1), .awake) catch {};
+        while (p.streams.load(.seq_cst) > 0) std.Io.sleep(p.io, .fromMilliseconds(1), .awake) catch {};
         var it = p.held.valueIterator();
         while (it.next()) |h| release(p, h.*);
         p.held.deinit(p.gpa);
@@ -184,11 +188,23 @@ pub const Produce = struct {
         }
     };
 
-    /// The held export under `id`. `NotHeld`: never held, released or expired. `Refused`: it failed (`why` says why).
+    /// The held export under `id`. `NotHeld`: never held, stopping, released or expired. `Refused`: it failed.
     pub fn read(p: *Produce, id: [16]u8, why: *[]const u8) error{ NotHeld, Refused, OutOfMemory, Unreadable }!*Reading {
+        // Count every opening reader from entry through pin or refusal so stop never frees under it.
+        _ = p.streams.fetchAdd(1, .seq_cst);
+        var counted = true;
+        errdefer if (counted) {
+            _ = p.streams.fetchSub(1, .seq_cst);
+        };
+        if (p.stopping.load(.seq_cst)) return error.NotHeld;
+        if (p.read_hook) |hook| hook(p.read_hook_ctx);
         p.sweep();
         const failed_why: ?[]const u8 = if (p.table.get(id)) |e| (if (e == .failed) e.failed else null) else null;
         while (!p.lock.tryLock()) std.atomic.spinLoopHint();
+        if (p.stopping.load(.acquire)) {
+            p.lock.unlock();
+            return error.NotHeld;
+        }
         const held = p.held.get(id) orelse {
             p.lock.unlock();
             why.* = failed_why orelse return error.NotHeld;
@@ -196,7 +212,7 @@ pub const Produce = struct {
         };
         held.pins += 1;
         p.lock.unlock();
-        _ = p.streams.fetchAdd(1, .acq_rel);
+        counted = false;
         errdefer p.unlease(held);
         const r = try p.gpa.create(Reading);
         errdefer p.gpa.destroy(r);
@@ -211,7 +227,7 @@ pub const Produce = struct {
         const last = h.pins == 0 and h.gone;
         p.lock.unlock();
         if (last) release(p, h);
-        _ = p.streams.fetchSub(1, .acq_rel);
+        _ = p.streams.fetchSub(1, .seq_cst);
     }
 
     /// The decoder is done with `id` (`DELETE /v1/handoff/<id>`): its export is released now. False when none was held.
@@ -272,6 +288,7 @@ pub const Produce = struct {
     fn admit(p: *Produce, id: [16]u8, held: *Held, pinned: bool) !void {
         while (!p.lock.tryLock()) std.atomic.spinLoopHint();
         defer p.lock.unlock();
+        if (p.stopping.load(.acquire)) return error.HandoffStopping;
         if (p.held.contains(id)) return error.HandoffHeld; // a reused id: the export already held stays
         try p.held.ensureUnusedCapacity(p.gpa, 1);
         try p.table.addSized(id, &held.name, .{ .ready = &held.built.exp }, held.built.bytes);

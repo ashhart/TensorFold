@@ -133,6 +133,15 @@ pub fn keeps(job: *const Job, at: u32) bool {
     return store.usable(at, job.request.chunks);
 }
 
+/// A handoff whose job is finishing without its state: notify the exporter once, including on prefill cancel.
+pub fn closed(job: *Job) void {
+    const h = job.request.handoff orelse return;
+    const x = job.host.exporter orelse return;
+    if (job.exported) return;
+    job.exported = true;
+    x.failed(x.ptr, h, "the prompt pass ended before its state was saved");
+}
+
 /// A handoff whose pass ended (or never ran) without its state: the decoder hears so rather than waiting it out.
 pub fn unexported(job: *Job) void {
     const h = job.request.handoff orelse return;

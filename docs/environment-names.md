@@ -378,6 +378,7 @@ reports the setting's own value, does not count as logging.
 | `TF_DSV41_GRAPH_LOG` | tool, test | logs |
 | `TF_DSV41_GRAPH_ROWS_MAX` | tool, test | other |
 | `TF_DSV41_GREEDY_GPU` | tool, test | other |
+| `TF_DSV41_HANDOFF_DUMP` | tool, test | writes-content |
 | `TF_DSV41_IMAGES` | tool, test | other |
 | `TF_DSV41_INDEX_BOUND` | tool, test | other |
 | `TF_DSV41_INDEX_BUDGET_MIB` | tool, test | other |

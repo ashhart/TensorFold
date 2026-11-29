@@ -74,7 +74,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = model.asset_names.unset;
         return null;
     });
-    const s = Served.openExporting(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.remote_prefill.produce, problem) catch |e| {
+    const s = Served.openExportingWith(a, gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.remote_prefill.produce, problem) catch |e| {
         if (e == error.ExportRefused) return null; // `problem` says what to change
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
@@ -114,10 +114,19 @@ pub const Served = struct {
 
     /// `open` that also exports hand-offs (over `produce`'s link or TF_DSV41_HANDOFF_DUMP); else `ExportRefused`.
     pub fn openExporting(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, produce: ?[]const u8, problem: *[]const u8) !*Served {
-        // a hand-off's checkpoint stamped before the load reads a byte: its name then binds what the load read
-        var stamps = if (produce != null or (try xl.dumpDir(problem)) != null) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, dir) else null;
+        return openExportingWith(gpa, gpa, io, dir, assets, drafts, context, prompt_cache_gib, produce, problem);
+    }
+
+    fn openExportingWith(err_alloc: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, produce: ?[]const u8, problem: *[]const u8) !*Served {
+        const dump = try xl.dumpDir(problem);
+        // a hand-off's checkpoint stamped before the load reads a byte: Model reads those descriptors
+        var stamps = if (produce != null or dump != null) (@import("core").checkpoint_identity.Bound.stamp(gpa, io, dir) catch |err| {
+            problem.* = try std.fmt.allocPrint(err_alloc, "the hand-off export: cannot inspect {s} before loading ({s})", .{ dir, @errorName(err) });
+            return error.ExportRefused;
+        }) else null;
         defer if (stamps) |*b| b.deinit();
-        const m = try model.Model.open(gpa, io, dir, assets, .{ .drafts = drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa), .prompt_cache_gib = prompt_cache_gib });
+        const bound_ptr: ?*const @import("core").checkpoint_identity.Bound = if (stamps) |*b| b else null;
+        const m = try model.Model.open(gpa, io, dir, assets, .{ .drafts = drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa), .prompt_cache_gib = prompt_cache_gib, .bound = bound_ptr });
         errdefer m.close();
         if (m.rank() != 0) return error.NotRankZero; // the other ranks run `tf-dsv41 follow`
         const s = try gpa.create(Served);
@@ -204,7 +213,7 @@ pub const Served = struct {
         }
         // the export before the host starts: a handoff request finds its exporter at admission
         s.exporting = null;
-        if (try s.exportOpen(if (stamps) |*b| b else null, produce, problem)) |x| {
+        if (try s.exportOpen(err_alloc, bound_ptr, produce, problem)) |x| {
             s.exporting = x;
             s.host.exporter = x.exporter();
         }
@@ -215,10 +224,10 @@ pub const Served = struct {
     }
 
     /// The hand-off exporter when `--mcdma-produce` or TF_DSV41_HANDOFF_DUMP stamped the checkpoint; else null.
-    fn exportOpen(s: *Served, stamps: ?*const @import("core").checkpoint_identity.Bound, link: ?[]const u8, problem: *[]const u8) !?*xl.Export {
+    fn exportOpen(s: *Served, err_alloc: Allocator, stamps: ?*const @import("core").checkpoint_identity.Bound, link: ?[]const u8, problem: *[]const u8) !?*xl.Export {
         const b = stamps orelse return null;
         const checkpoint = b.name(s.arena.allocator()) catch |err| {
-            problem.* = try std.fmt.allocPrint(s.arena.allocator(), "the hand-off export: no name binds the checkpoint this server loaded ({s}): a file changed since the load began, or a shard cannot be read or checked", .{@errorName(err)});
+            problem.* = try std.fmt.allocPrint(err_alloc, "the hand-off export: no name binds the checkpoint this server loaded ({s}): a file changed since the load began, or a shard cannot be read or checked", .{@errorName(err)});
             return error.ExportRefused;
         };
         return (try xl.Export.open(s.gpa, s.io, s.m, s.sched != null, link, checkpoint, problem)) orelse error.ExportRefused;
