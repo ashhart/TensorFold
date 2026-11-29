@@ -1,0 +1,507 @@
+{
+  "family": "qwen35",
+  "sources": [
+    "zig/src/families/qwen3_5/cuda*.zig",
+    "zig/src/families/qwen3_5/backend/hip/engine/native.zig",
+    "zig/src/families/qwen3_5/backend/vulkan/forward.zig",
+    "zig/src/families/qwen27/*.zig",
+    "zig/src/families/qwen27/dflash/*.zig",
+    "zig/src/native/qwen35.zig",
+    "zig/src/native/qwen27*.zig",
+    "zig/src/native/cuda.zig",
+    "zig/src/native/cuda_snaps.zig",
+    "zig/src/native/cuda_pool_after_warmup.zig",
+    "zig/src/core/prompt_cache_others.zig",
+    "zig/src/core/lane_cache_queue.zig",
+    "zig/src/core/gpu_profile.zig",
+    "zig/src/core/lanes/draft_tree.zig",
+    "zig/src/cuda/affine4_kernels.zig",
+    "zig/src/cuda/experts.zig",
+    "zig/src/cuda/qmmf_half.zig",
+    "zig/src/cuda/sm120_test_override.zig"
+  ],
+  "switches": [
+    {
+      "name": "TF_QWEN35_ATTN_ALL_ROWS", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host parseAllRows plus rowsOnly; kernel execution on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_attention.zig:5",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_CUDA_QWEN_PROMPT_STAGES2", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host strict reader and stages2_shape; qualifying affine-4 tile on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_engine.zig:258",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_CUDA_TEST_ATTN_MT2", "kind": "lenient", "backends": ["cuda"],
+      "default": null, "host": "host sm120_test_override.enabled plus cuda_mt2.shape; SM120 kernel on CUDA",
+      "selector": "zig/src/cuda/sm120_test_override.zig:26",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_CUDA_TEST_MLP128", "kind": "environment", "backends": ["cuda"],
+      "default": null, "host": "host sm120_test_override.enabled plus mlp128_rows; SM120 recording and device tile",
+      "selector": "zig/src/cuda/affine4_kernels.zig:64",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_PDL", "kind": "environment", "backends": ["cuda"],
+      "default": null, "host": "host nullable reader plus cuda_launch_config; production reader is atomic-cached, so raw injection avoids stale state",
+      "selector": "zig/src/families/qwen3_5/cuda_pdl.zig:19",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_PROMPT_SPLITK", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host strict value, split/tile planning and scratchBytes; cached mode is not mutated globally",
+      "selector": "zig/src/families/qwen3_5/cuda_prompt_split.zig:49",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_PROMPT_SPLITK_VERIFY", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host verification reader and split/tile comparison dispatch",
+      "selector": "zig/src/families/qwen3_5/cuda_prompt_split.zig:54",
+      "requires": {"env": {"TF_QWEN_PROMPT_SPLITK": "1"}},
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_Q35_GROUP_PROJ", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host on/load cluster admission and recording dispatch; CUDA ModelOpt execution",
+      "selector": "zig/src/families/qwen3_5/cuda_group_proj.zig:10",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QMMF_HALF_BN", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host qmmf_half.on plus real half-tile launch indexing",
+      "selector": "zig/src/cuda/qmmf_half.zig:20",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QMMF_HALF_BELOW", "kind": "environment", "backends": ["cuda"],
+      "default": null, "host": "host below threshold reader plus QMMF index and launch shape",
+      "selector": "zig/src/cuda/qmmf_half.zig:23",
+      "requires": {"env": {"TF_QMMF_HALF_BN": "1"}},
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}, {"value": "340", "expect": "equal"}]
+    },
+    {
+      "name": "TF_NVFP4_DECODE_WARPS", "kind": "environment", "backends": ["cuda"],
+      "default": "4", "host": "host Nvfp4Experts.decodeWarps parser and independent-tile configuration",
+      "selector": "zig/src/cuda/experts.zig:382",
+      "alternatives": [{"value": "1", "expect": "equal"}, {"value": "4", "expect": "equal"}]
+    },
+    {
+      "name": "TF_MTP_DRAFTS", "kind": "environment", "backends": ["cuda", "metal"],
+      "default": "3", "host": "raw production depth resolver plus deterministic one-layer CUDA Engine/Mtp run; Metal clamps 1..max_depth",
+      "selector": "zig/src/families/qwen3_5/cuda_mtp.zig:120",
+      "alternatives": [{"value": "1", "expect": "equal", "reason": "Changes offered draft depth and acceptance counters; target replies must remain exact."}, {"value": "4", "expect": "equal", "reason": "Changes offered draft depth and acceptance counters; target replies must remain exact."}]
+    },
+    {
+      "name": "TF_MTP_BATCH", "kind": "environment", "backends": ["cuda"],
+      "default": "1", "host": "deterministic coupled rig through production batch reader resolution; batch_passes reaches batching",
+      "selector": "zig/src/families/qwen3_5/cuda_mtp.zig:130",
+      "alternatives": [{"value": "0", "expect": "equal", "reason": "Serial versus batched draft work changes counters, not target replies."}]
+    },
+    {
+      "name": "TF_MTP_TREES", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "deterministic coupled rig through production tree reader resolution; draw_rows_total reaches sampled trees",
+      "selector": "zig/src/families/qwen3_5/cuda_mtp.zig:127",
+      "alternatives": [{"value": "1", "expect": "equal", "reason": "Tree candidates and acceptance counters differ while target replies stay exact."}]
+    },
+    {
+      "name": "TF_DRAFT_NODES", "kind": "environment", "backends": ["cuda"],
+      "default": "15", "host": "host raw nodes reader clipped by the real window and tree walker",
+      "selector": "zig/src/core/lanes/draft_tree.zig:83",
+      "alternatives": [{"value": "0", "expect": "equal", "reason": "Chain versus tree proposals change draft counters, not target semantics."}, {"value": "63", "expect": "equal", "reason": "Tree width changes draft candidates and counters, not target semantics."}]
+    },
+    {
+      "name": "TF_NO_TREES", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host noTrees raw reader plus DFlash facts and tree admission",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_tree.zig:14",
+      "alternatives": [{"value": "1", "expect": "equal", "reason": "Disabling trees changes draft proposals and counters, not target semantics."}]
+    },
+    {
+      "name": "TF_DSPINE_WINDOW", "kind": "environment", "backends": ["cuda"],
+      "default": null, "host": "host parseRaw and exact config/window admission; DSpine CUDA execution",
+      "selector": "zig/src/families/qwen3_5/cuda_dspine_config.zig:20",
+      "alternatives": [{"value": "16", "expect": "equal"}, {"value": "256", "expect": "equal"}]
+    },
+    {
+      "name": "TF_DFLASH_GRAPH", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host strict value and existing CUDA graph recording harness; traced/learning/pocket ineligibility preserved",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_graphs.zig:8",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_DFLASH_QL_SPAN", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host enabled plus production span views; ModelOpt device execution",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_ql_span.zig:8",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_DRAFT_FULL_HEAD", "kind": "environment", "backends": ["cuda"],
+      "default": "1", "host": "host fullHeadEnabled plus mixedHeadEligible; split/full proposal paths preserve target replies",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_support.zig:38",
+      "alternatives": [{"value": "0", "expect": "equal", "reason": "Split versus full DFlash head changes proposal implementation and counters, not target replies."}]
+    },
+    {
+      "name": "TF_Q35_DFLASH_ABSORB_BATCH", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host on plus absorb.batches eligibility on real production Absorb rows",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_absorb.zig:13",
+      "alternatives": [{"value": "1", "expect": "equal", "reason": "Shared absorb scheduling changes draft work/counters, not target replies."}]
+    },
+    {
+      "name": "TF_QWEN35_CHUNK_SOLO", "kind": "environment", "backends": ["cuda"],
+      "default": null, "host": "host rowsOf exact 4096/8192 selector plus scratchRows/passRows planning",
+      "selector": "zig/src/families/qwen3_5/cuda_solo.zig:16",
+      "alternatives": [{"value": "4096", "expect": "equal"}, {"value": "8192", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_KV_PAGES", "kind": "lenient", "backends": ["cuda"],
+      "default": null, "host": "host validPage/pagedLayout and Cache admission; real raw profile value",
+      "selector": "zig/src/families/qwen3_5/cuda_pages.zig:14",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "256", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_KV_PAGES_ALL", "kind": "lenient", "backends": ["cuda"],
+      "default": null, "host": "host enginePaged raw comparison and paged/whole admission",
+      "selector": "zig/src/families/qwen3_5/cuda_pages.zig:34",
+      "requires": {"env": {"TF_QWEN_KV_PAGES": "256"}},
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_KV_SHARE", "kind": "lenient", "backends": ["cuda"],
+      "default": null, "host": "host sharedPrefixCount raw value plus startup/page compatibility",
+      "selector": "zig/src/families/qwen3_5/cuda_prefix.zig:14",
+      "requires": {"env": {"TF_QWEN_KV_PAGES": "256"}},
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "4", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_KV_HOST", "kind": "lenient", "backends": ["cuda"],
+      "default": null, "host": "host mapped raw comparison, geometry/refusal and allocation-failure tests; mapped KV execution on discrete CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_kv_host.zig:5",
+      "requires": {"env": {"TF_QWEN_KV_PAGES": "256", "TF_QWEN_KV_PAGES_ALL": "1"}},
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_KV_HOST_GIB", "kind": "environment", "backends": ["cuda"],
+      "default": null, "host": "host bytes raw budget parsing and allocation refusal boundaries",
+      "selector": "zig/src/families/qwen3_5/cuda_kv_host.zig:11",
+      "requires": {"env": {"TF_QWEN_KV_HOST": "1", "TF_QWEN_KV_PAGES": "256", "TF_QWEN_KV_PAGES_ALL": "1"}},
+      "alternatives": [{"value": "1", "expect": "equal"}, {"value": "64", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_KV_PAGE_TEST", "kind": "environment", "backends": ["cuda"],
+      "default": null, "host": "host testPage debug override plus runtime page validation and SM110 refusal",
+      "selector": "zig/src/families/qwen3_5/cuda_cache.zig:73",
+      "alternatives": [{"value": "1", "expect": "equal"}, {"value": "256", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_KV_SNAPSHOT_GPU", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host snapshotOnGpu profile comparison and shared-prefix placement policy",
+      "selector": "zig/src/families/qwen3_5/cuda_prefix.zig:70",
+      "requires": {"env": {"TF_QWEN_KV_PAGES": "256", "TF_QWEN_KV_SHARE": "4"}},
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_KEEP_LATE", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host nullable strict reader and cache scan semantics; raw injection avoids the production one-time cache",
+      "selector": "zig/src/families/qwen3_5/cuda_cache.zig:19",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN_REQUEST_STARTS", "kind": "lenient", "backends": ["cuda"],
+      "default": null, "host": "host requestStarts raw comparison and cuts/resume startup compatibility",
+      "selector": "zig/src/families/qwen3_5/cuda_request_starts.zig:5",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "different", "reason": "Message-start prompt cuts change resume arithmetic; the profile records a six-turn reply difference rather than blanket token equality."}]
+    },
+    {
+      "name": "TF_CACHE_EVICT", "kind": "environment", "backends": ["cuda"],
+      "default": "main", "host": "host prompt_cache_decay.fromText and real cache victim/resume queue",
+      "selector": "zig/src/core/prompt_cache_decay.zig:12",
+      "alternatives": [{"value": "decayed_resume", "expect": "different", "reason": "Eviction and resumed-cache selection can discard context and intentionally change later reply tokens."}]
+    },
+    {
+      "name": "TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS", "kind": "environment", "backends": ["cuda"],
+      "default": null, "host": "host prompt_cache_others.wanted/fromEnv plus real victim policy",
+      "selector": "zig/src/core/prompt_cache_others.zig:9",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "different", "reason": "Cross-conversation retention/eviction can remove resumable prior context and change later reply tokens."}]
+    },
+    {
+      "name": "TF_PROMPT_INTERMEDIATE", "kind": "environment", "backends": ["cuda"],
+      "default": "0", "host": "host profile-backed intermediate snapshot policy and real lane cache queue",
+      "selector": "zig/src/native/cuda_snaps.zig:14",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN35_CUDA_MT2_DECODE_SHAPE", "kind": "family", "backends": ["cuda"],
+      "default": "tile", "host": "host cuda_mt2.shape/use_mt2 qualification across prompt, cache, row and dtype gates",
+      "selector": "zig/src/families/qwen3_5/cuda_shapes.zig:35",
+      "alternatives": [{"value": "mt2", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN35_CUDA_MLP128_PANEL", "kind": "family", "backends": ["cuda"],
+      "default": "group64", "host": "host mlp128_rows exact 1..16 rows, n17408/k5120/sk1 gate and recording indices",
+      "selector": "zig/src/cuda/affine4_kernels.zig:446",
+      "alternatives": [{"value": "mlp128", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN35_CUDA_GROUP_PROJ_CLUSTERS", "kind": "family", "backends": ["cuda"],
+      "default": "separate", "host": "host cuda_group_proj.load cluster and ModelOpt capability admission",
+      "selector": "zig/src/families/qwen3_5/cuda_group_proj.zig:16",
+      "alternatives": [{"value": "grouped_sm90", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN35_CUDA_RECURRENT_GEOMETRY", "kind": "family", "backends": ["cuda"],
+      "default": "generic", "host": "host recurrent.enabled exact v48/k16/deltas48 dense27 geometry",
+      "selector": "zig/src/families/qwen3_5/cuda_recurrent.zig:9",
+      "alternatives": [{"value": "dense27", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN35_METAL_KV_PAGES", "kind": "environment", "backends": ["metal"],
+      "default": "0", "host": "host strict flag and KV-page configuration reader; Metal model execution",
+      "selector": "zig/src/native/qwen35.zig:51",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN35_CHUNK", "kind": "environment", "backends": ["metal"],
+      "default": "128", "host": "host strict chunk value, served-context bound and chunk planning",
+      "selector": "zig/src/native/qwen35.zig:59",
+      "alternatives": [{"value": "1", "expect": "equal"}, {"value": "256", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN27_METAL_KV_PAGES", "kind": "environment", "backends": ["metal"],
+      "default": "0", "host": "host strict flag and 256-row KV-page layout policy; Metal buffers on device",
+      "selector": "zig/src/families/qwen27/kv_pages.zig:9",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_Q27_FLAT_GLUE", "kind": "environment", "backends": ["metal"],
+      "default": "1", "host": "host setFlatGlue policy plus flat/general selector gates; both globals restored after every case",
+      "selector": "zig/src/families/qwen27/decode_round.zig:44",
+      "alternatives": [{"value": "0", "expect": "equal"}]
+    },
+    {
+      "name": "TF_Q27_QK", "kind": "environment", "backends": ["metal"],
+      "default": null, "host": "device-only: runtime Metal shader compilation chooses qk versus tf_lane_reg; no portable compiler/recording entrypoint",
+      "selector": "zig/src/families/qwen27/gpu_weights.zig:450",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN27_SHARED_PREFIX", "kind": "environment", "backends": ["metal"],
+      "default": "1", "host": "host simd_attention.sharedPrefix raw reader plus M5/tensor-unit invariant",
+      "selector": "zig/src/families/qwen27/simd_attention.zig:64",
+      "alternatives": [{"value": "0", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN27_JOIN", "kind": "environment", "backends": ["metal"],
+      "default": "1", "host": "device-only: attention_join.build constructs the Metal pre-M5 pipeline; no portable join compiler",
+      "selector": "zig/src/families/qwen27/attention_join.zig:16",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_Q27_METAL4", "kind": "environment", "backends": ["metal"],
+      "default": null, "host": "host nullable flag with explicit tensorUnits default; real verify queue on Metal",
+      "selector": "zig/src/families/qwen27/model.zig:288",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_METAL4", "kind": "environment", "backends": ["metal"],
+      "default": "0", "host": "host submission primary-queue policy with fake queues plus strict flag; real Metal4 queues on device",
+      "selector": "zig/src/families/qwen27/submission.zig:9",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_Q27_KV_GROW", "kind": "environment", "backends": ["metal"],
+      "default": "0", "host": "host kv_grow.parse, rows Held and pages capacity arithmetic",
+      "selector": "zig/src/families/qwen27/kv_grow.zig:6",
+      "alternatives": [{"value": "16", "expect": "equal"}, {"value": "256", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN27_WINDOW", "kind": "environment", "backends": ["metal"],
+      "default": "16", "host": "host qwen27_window.window/proposal/chunks plus copies and lane policies",
+      "selector": "zig/src/native/qwen27_window.zig:18",
+      "alternatives": [{"value": "32", "expect": "equal"}, {"value": "64", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN27_COPIES", "kind": "environment", "backends": ["metal"],
+      "default": null, "host": "host qwen27_window.copies nullable default and enabled proposal geometry",
+      "selector": "zig/src/native/qwen27_window.zig:11",
+      "alternatives": [{"value": "0", "expect": "equal", "reason": "Copied-row scheduling can change draft counters; target replies are compared separately."}, {"value": "1", "expect": "equal", "reason": "Copied-row scheduling can change draft counters; target replies are compared separately."}]
+    },
+    {
+      "name": "TF_QWEN27_LANES", "kind": "environment", "backends": ["metal"],
+      "default": null, "host": "host qwen27_window.serial nullable lane policy; replies compared independently of draft counters",
+      "selector": "zig/src/native/qwen27_window.zig:53",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_Q27_COPY_ROWS", "kind": "environment", "backends": ["metal"],
+      "default": "48", "host": "host strict copy cap and qwen27_window.proposal geometry",
+      "selector": "zig/src/native/qwen27_slots.zig:531",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "16", "expect": "equal"}]
+    },
+    {
+      "name": "TF_Q27_DRAFT_SLOTS", "kind": "environment", "backends": ["metal"],
+      "default": "8", "host": "host qwen27_drafts.slotsEnv raw reader and 1..max_streams clamping",
+      "selector": "zig/src/native/qwen27_drafts.zig:174",
+      "alternatives": [{"value": "1", "expect": "equal"}, {"value": "128", "expect": "equal"}]
+    },
+    {
+      "name": "TF_Q27_DFLASH_ADAPTIVE_BLOCK", "kind": "environment", "backends": ["metal"],
+      "default": "0", "host": "host slots.adaptiveBlockEnv raw reader plus drafts_block.adaptive Rule",
+      "selector": "zig/src/native/qwen27_slots.zig:230",
+      "alternatives": [{"value": "1", "expect": "equal", "reason": "Adaptive 8/16-row blocks change proposals and scheduling, not target semantics."}]
+    },
+    {
+      "name": "TF_Q27_DFLASH_ABSORB_BATCH", "kind": "environment", "backends": ["metal"],
+      "default": "0", "host": "host absorb_batch.batches shared-round scheduler with raw flag resolution",
+      "selector": "zig/src/families/qwen27/dflash/absorb_batch.zig:32",
+      "alternatives": [{"value": "1", "expect": "equal", "reason": "Shared absorb scheduling changes draft counters and performance, not target replies."}]
+    },
+    {
+      "name": "TF_Q27_MTP_GPU_PICK", "kind": "environment", "backends": ["metal"],
+      "default": "0", "host": "host strict flag plus production mtp_pick.fused recording and chance decision",
+      "selector": "zig/src/families/qwen27/mtp_pick.zig:1",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN27_MESSAGE_STARTS", "kind": "environment", "backends": ["metal"],
+      "default": "0", "host": "host resume.messageStarts raw serialized reader plus host resume/cut policy",
+      "selector": "zig/src/native/qwen27_resume.zig:112",
+      "alternatives": [{"value": "1", "expect": "equal"}]
+    },
+    {
+      "name": "TF_QWEN27_SLOT_RESUME", "kind": "environment", "backends": ["metal"],
+      "default": "1", "host": "host slots.slotResumeEnv raw reader and slot-0 resume policy; fresh/resumed semantics on device",
+      "selector": "zig/src/native/qwen27_slots.zig:225",
+      "alternatives": [{"value": "0", "expect": "equal"}]
+    },
+    {
+      "name": "TF_PROMPT_ROWS", "kind": "environment", "backends": ["metal"],
+      "default": null, "host": "host prompt_rows.requested and lastOutputQualified exact multiple/frame bounds",
+      "selector": "zig/src/families/qwen27/prompt_rows.zig:6",
+      "alternatives": [{"value": "128", "expect": "equal"}, {"value": "2048", "expect": "equal"}]
+    },
+    {
+      "name": "TF_ANE_COLUMNS", "kind": "environment", "backends": ["metal"],
+      "default": null, "host": "host ane_policy.requestedOnChip plus single-rank dense qualification",
+      "selector": "zig/src/families/qwen27/ane_policy.zig:6",
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "3072", "expect": "different", "reason": "ANE/GPU numerical precision and accumulation order can change emitted tokens; profile marks exact_output_qualified false."}]
+    },
+    {
+      "name": "TF_MTP_PLAIN_GUARD", "kind": "environment", "backends": ["metal"],
+      "default": "1", "host": "host strict plain_guard configuration value applied to looped Qwen27/SenseNova lane facts",
+      "selector": "zig/src/families/qwen27/sn_mtp.zig:144",
+      "alternatives": [{"value": "0", "expect": "equal", "reason": "Plain-round fallback changes draft scheduling/counters but not target semantics."}]
+    },
+    {
+      "name": "QWEN27_METAL_JOIN_GEOMETRY", "kind": "family", "backends": ["metal"],
+      "default": "m5_or_tensor_units", "host": "device-only: pre-M5, non-tensor-unit, group<=8 join selection constructs Metal pipelines",
+      "selector": "zig/src/families/qwen27/attention_join.zig:16",
+      "alternatives": [{"value": "pre_m5_group_le_8", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN27_METAL_FLAT_GDN_SHAPE", "kind": "family", "backends": ["metal"],
+      "default": "generic", "host": "device-only: Round.usesVectors is private and the host graph has no flat/general pipeline recorder; Metal kernels run on device",
+      "selector": "zig/src/families/qwen27/gdn.zig:125",
+      "alternatives": [{"value": "flat_128x128_taps4", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN27_METAL_ANE_DENSE_SINGLE_RANK", "kind": "family", "backends": ["metal"],
+      "default": "not_single_rank", "host": "host ane_policy plus dense/single-rank model eligibility arithmetic",
+      "selector": "zig/src/families/qwen27/ane_policy.zig:20",
+      "alternatives": [{"value": "single_rank_dense", "expect": "different", "reason": "Eligibility routes the dense MLP through ANE precision/accumulation, which may change emitted tokens."}]
+    },
+    {
+      "name": "QWEN35_VULKAN_ACT_KIND", "kind": "family", "backends": ["vulkan"],
+      "default": "f32", "host": "external-host: Vulkan engine.zig:393-397 checks actKind for all 24 layers in the existing Vulkan host target",
+      "selector": "zig/src/families/qwen3_5/backend/vulkan/forward.zig:18",
+      "alternatives": [{"value": "bf16", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN35_VULKAN_PROJECT_TILED", "kind": "family", "backends": ["vulkan"],
+      "default": "project", "host": "device-only: private Core.project dispatches Quant.tiled to Vulkan Q4 projectTiled; no portable public dispatch recorder",
+      "selector": "zig/src/families/qwen3_5/backend/vulkan/forward.zig:48",
+      "alternatives": [{"value": "projectTiled", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN35_VULKAN_PREFILL_MODE", "kind": "family", "backends": ["vulkan"],
+      "default": "whole", "host": "device-only: Vulkan model probe sequential-prefill executes the Vulkan engine; there is no portable model runner",
+      "selector": "zig/tests/vulkan/qwen35_model_probe.zig:17",
+      "alternatives": [{"value": "sequential-prefill", "expect": "equal"}]
+    },
+    {
+      "name": "QWEN35_VULKAN_ORACLE_MODE", "kind": "family", "backends": ["vulkan"],
+      "default": "greedy", "host": "device-only: Vulkan model probe teacher-forced oracle executes the Vulkan engine twice with reset",
+      "selector": "zig/tests/vulkan/qwen35_model_probe.zig:17",
+      "alternatives": [{"value": "teacher-forced", "expect": "equal"}]
+    },
+    {
+      "name": "TF_CUDA_SEGMENTS", "kind": "environment", "backends": ["cuda"],
+      "default": "1", "host": "host native CUDA segment setting and prompt-chunk dispatch contract",
+      "selector": "zig/src/native/cuda.zig:217",
+      "alternatives": [{"value": "2", "expect": "equal"}]
+    },
+    {
+      "name": "TF_KV_SHARE", "kind": "lenient", "backends": ["cuda"],
+      "default": null, "host": "host shared-prefix alias count with paged layout and startup compatibility",
+      "selector": "zig/src/families/qwen3_5/cuda_prefix.zig:14; zig/src/platform/environment.zig:469",
+      "requires": {"env": {"TF_QWEN_KV_PAGES": "256"}},
+      "alternatives": [{"value": "0", "expect": "equal"}, {"value": "4", "expect": "equal"}]
+    }
+  ],
+  "non_selectors": [
+    {"name": "TF_TIMING", "kind": "environment", "reason": "Wall-clock timing and logging only; no execution-path or model semantics selector."},
+    {"name": "TF_QWEN_POOL_LOG", "kind": "environment", "reason": "Pool census diagnostics only."},
+    {"name": "TF_COST_KEY_TRACE", "kind": "environment", "reason": "Cost-key component logging only."},
+    {"name": "TF_CUDA_PREFILL_TRACE", "kind": "environment", "reason": "Prompt-stage ledger recording only; does not select a different kernel."},
+    {"name": "TF_QWEN_GRAPH_STATS", "kind": "environment", "reason": "Per-width CUDA graph counters only; graph replay itself is TF_DFLASH_GRAPH."},
+    {"name": "TF_Q35_DFLASH_TRACE", "kind": "environment", "reason": "JSONL diagnostic/proposal recording destination, not an execution selector."},
+    {"name": "TF_Q27_PHASE_TRACE", "kind": "environment", "reason": "Draft-round GPU/host timestamps only."},
+    {"name": "TF_Q27_PROFILE", "kind": "lenient", "reason": "Raw profiling cadence; diagnostics only."},
+    {"name": "TF_Q27_PASS_PROFILE", "kind": "lenient", "reason": "Presence-gated counting allocator/pass profile; diagnostics only."},
+    {"name": "TF_Q27_POCKET_DECOUPLE", "kind": "lenient", "reason": "Learning diagnostic projection/decoupling report, not a serving selector."},
+    {"name": "TF_Q27_GEMM", "kind": "environment", "reason": "CUDA learning/backward GEMM tile selector only."},
+    {"name": "TF_Q27_TAIL", "kind": "environment", "reason": "Disables learning tail rows and can change learned weights; not inference execution."},
+    {"name": "TF_SLIDE_FIT_GIB", "kind": "environment", "reason": "Learning workspace resource bound, not serving execution."},
+    {"name": "TF_SLIDE_FIT_REDUCE", "kind": "lenient", "reason": "Raw learning-only reduction path, not serving execution."},
+    {"name": "TF_Q27_POCKET_OFF", "kind": "environment", "reason": "Learning-only neuron ablation intentionally changes model outputs, not an alternative implementation."},
+    {"name": "TF_CUDA_POOL_AFTER_WARMUP", "kind": "environment", "reason": "Idle DFlash pool resize/rollback resource lifecycle, not an arithmetic path selector."},
+    {"name": "TF_Q27_IDLE_RELEASE", "kind": "environment", "reason": "Quiet-time weight release/snapshot resource lifecycle only."},
+    {"name": "TF_QWEN27_TIED_HEAD", "kind": "environment", "reason": "Checkpoint interpretation/admission selects where tied weights are read, not a same-model kernel path."},
+    {"name": "TENSORFOLD_MEMORY_RESERVE_GIB", "kind": "environment", "reason": "Generic HIP device-memory admission reserve; resource setting only."},
+    {"name": "TENSORFOLD_HIP_MEMORY_LIMIT_GB", "kind": "environment", "reason": "Generic HIP device-memory admission limit; resource setting only."},
+    {"name": "TF_QWEN27_FIT_RAM_BYTES", "kind": "lenient", "reason": "Raw host-test RAM fitting resource bound."},
+    {"name": "TF_QWEN27_FIT_FOOTPRINT_BYTES", "kind": "lenient", "reason": "Raw host-test footprint resource bound."},
+    {"name": "TF_QWEN27_WORKING_SET_BYTES", "kind": "lenient", "reason": "Raw host-test working-set resource bound."},
+    {"name": "TF_QWEN27_DIR", "kind": "lenient", "reason": "Raw checkpoint fixture directory for host tests, not a serving execution switch."},
+    {"name": "TF_QWEN27_MTP_DIR", "kind": "lenient", "reason": "Raw MTP checkpoint fixture directory for host tests."},
+    {"name": "TF_QWEN27_MTP_PROMPT", "kind": "lenient", "reason": "Raw host-test prompt fixture input, not a backend path selector."},
+    {"name": "TF_QWEN_DIR", "kind": "lenient", "reason": "Raw checkpoint fixture directory for Qwen host tests."},
+    {"name": "TF_LOAD_DIRECT", "kind": "lenient", "reason": "Shared checkpoint I/O prefetch policy/performance setting, not a Qwen execution selector."},
+    {"name": "TENSORFOLD_PREFILL_SHARE", "kind": "environment", "reason": "Shared cross-family lane scheduler share rather than a Qwen-specific kernel/backend selector; scheduling equality is covered by core lane-host tests."},
+    {"name": "TENSORFOLD_CUDA_KERNELS", "kind": "environment", "reason": "External captured-kernel asset source; native family kernel dispatch is covered separately and equivalent captured packs require a lead-supplied fixture."},
+    {"name": "TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "kind": "environment", "reason": "CUDA memory budget cap, not a kernel arithmetic or dispatch selector."},
+    {"name": "TENSORFOLD_LFM2_KV_PAGES", "kind": "environment", "reason": "LFM2 family setting, not a Qwen path."},
+    {"name": "TENSORFOLD_UNIFIED_HOST_COUNTS", "kind": "environment", "reason": "Unified-memory accounting input, not a model kernel path."},
+    {"name": "TF_CUDA_DEVICE", "kind": "environment", "reason": "Physical CUDA device ordinal, not an alternative kernel implementation."},
+    {"name": "TF_CUDA_SCHED", "kind": "environment", "reason": "Host-thread GPU wait policy only; no model kernel arithmetic is selected."},
+    {"name": "TF_FLASHNEXT_CHUNK", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_FACT_ROWS", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_GDN_CHAIN_TPR", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_GDN_FUSED", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_GPU_TOPK", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_HC_FUSE", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_KEEP_INPASS", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_PROMPT_BF16", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_READOUT_FUSED", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_FLASHNEXT_READOUT_ROWS", "kind": "environment", "reason": "Flash Next family setting, not a Qwen path."},
+    {"name": "TF_GLM_CONTEXT_CEILING", "kind": "environment", "reason": "GLM family context bound, not a Qwen path."},
+    {"name": "TF_GLM_RANK", "kind": "environment", "reason": "GLM distributed-rank configuration, not a Qwen path."},
+    {"name": "TF_GLM_WORLD", "kind": "environment", "reason": "GLM distributed-world configuration, not a Qwen path."},
+    {"name": "TF_MINIMAX_RANK", "kind": "environment", "reason": "MiniMax distributed-rank configuration, not a Qwen path."},
+    {"name": "TF_MINIMAX_WORLD", "kind": "environment", "reason": "MiniMax distributed-world configuration, not a Qwen path."},
+    {"name": "TF_NEMOTRON_WORLD", "kind": "environment", "reason": "Nemotron distributed-world configuration, not a Qwen path."},
+    {"name": "TF_SLIDE_POCKET_KEY", "kind": "environment", "reason": "Learning/pocket identity key, not a serving execution selector."}
+  ]
+}

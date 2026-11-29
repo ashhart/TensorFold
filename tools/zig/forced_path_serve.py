@@ -1,0 +1,305 @@
+"""Force path switches through real servers and compare native output token IDs."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+KNOBS = ("TF_", "TENSORFOLD_")
+
+
+def first_difference(base: list[int], other: list[int]) -> int | None:
+    """The first differing token index, including a different-length suffix."""
+    if base == other:
+        return None
+    return next((i for i, (a, b) in enumerate(zip(base, other)) if a != b), min(len(base), len(other)))
+
+
+
+
+def case_value(case: dict) -> str:
+    if "value" in case:
+        return "unset" if case["value"] is None else str(case["value"])
+    forced = {key: case[key] for key in ("env", "args", "request") if key in case}
+    return json.dumps(forced, sort_keys=True, separators=(",", ":"))
+
+
+def forced_environment(case: dict, switch: dict) -> dict[str, str]:
+    scrub = set(switch.get("scrub_env", ()))
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(KNOBS) and key not in scrub}
+    env.update({key: str(value) for key, value in case.get("env", {}).items()})
+    if switch.get("kind", "environment") in ("environment", "lenient") and "value" in case:
+        if case["value"] is None:
+            env.pop(switch["name"], None)
+        else:
+            env[switch["name"]] = str(case["value"])
+    return env
+
+def effective_case(switch: dict, case: dict) -> dict:
+    """Apply identical prerequisites to a baseline and its forced alternative."""
+    requires = switch.get("requires", {})
+    merged = {**requires, **case}
+    for key in ("env", "request"):
+        if key in requires or key in case:
+            merged[key] = {**requires.get(key, {}), **case.get(key, {})}
+    if "args" in requires or "args" in case:
+        merged["args"] = [*requires.get("args", []), *case.get("args", [])]
+    return merged
+
+
+def key_value(text: str) -> tuple[str, str]:
+    key, separator, value = text.partition("=")
+    if not separator or not key:
+        raise argparse.ArgumentTypeError("expected KEY=VALUE")
+    return key, value
+
+
+
+def result_line(switch: dict, case: dict, base: dict | None, other: dict | None, error: str | None = None) -> tuple[str, bool]:
+    """One line per alternative; the boolean says whether its declared outcome held."""
+    label = f"{switch['family']}:{switch['backend']} {switch['name']}={case_value(case)}"
+    if error is not None:
+        return f"{label} DIFFERENT first=unavailable error={error}", False
+    assert base is not None and other is not None
+    difference = first_difference(base["ids"], other["ids"])
+    expected = case.get("expect", "equal")
+    reason = case.get("reason", "")
+    if difference is None:
+        if expected == "different":
+            return f"{label} equal UNEXPECTED: documented difference absent: {reason}", False
+        return f"{label} equal token_sha256={other['sha256']} tokens={len(other['ids'])}", True
+    index = difference
+    a = str(base["ids"][index]) if index < len(base["ids"]) else "end"
+    b = str(other["ids"][index]) if index < len(other["ids"]) else "end"
+    suffix = f" expected={reason}" if expected == "different" else " UNEXPECTED"
+    return f"{label} DIFFERENT first={index} default={a} alternative={b}{suffix}", expected == "different"
+
+
+def run_switches(switches: list[dict], visit) -> int:
+    """Run one prerequisite-matched baseline per selector, then every alternative."""
+    bad = 0
+    for switch in switches:
+        requires = switch.get("requires", {})
+        try:
+            base = visit(switch, requires)
+            base_error = None
+        except Exception as error:  # noqa: BLE001 - every alternative still needs an output row
+            base = None
+            base_error = "default: " + str(error).replace("\n", " ")[:300]
+        for case in switch["alternatives"]:
+            if base_error is not None:
+                line, ok = result_line(switch, case, None, None, base_error)
+            else:
+                try:
+                    other = visit(switch, effective_case(switch, case))
+                    line, ok = result_line(switch, case, base, other)
+                except Exception as error:  # noqa: BLE001 - independent switches continue
+                    line, ok = result_line(switch, case, base, None, str(error).replace("\n", " ")[:300])
+            print(line, flush=True)
+            bad += not ok
+    print(f"forced-path sweep: {sum(len(s['alternatives']) for s in switches)} alternatives, {bad} failures", flush=True)
+    return int(bool(bad))
+
+def selected_switches(table: Path, family: str, backend: str, direct: bool = False) -> list[dict]:
+    document = json.loads(table.read_text())
+    if document.get("version") != 1:
+        raise ValueError("forced-path table version must be 1")
+    found = []
+    for switch in document["switches"]:
+        if switch["family"] != family or backend not in switch["backends"]:
+            continue
+        if not switch["alternatives"]:
+            raise ValueError(f"{switch['name']} has no alternative for {backend}")
+        family_selector = switch.get("kind") == "family"
+        serve_modes = []
+        for case in switch["alternatives"]:
+            if case.get("expect") == "different" and not case.get("reason"):
+                raise ValueError(f"{switch['name']} has a token difference without a reason")
+            if case.get("expect", "equal") not in ("equal", "different"):
+                raise ValueError(f"{switch['name']} has unknown expectation {case.get('expect')}")
+            if family_selector:
+                effective = effective_case(switch, case)
+                serve_modes.append(bool(effective.get("args") or effective.get("request")))
+        direct_mode = family_selector and not any(serve_modes)
+        if family_selector and any(serve_modes) and not all(serve_modes):
+            raise ValueError(f"{switch['name']} mixes server and direct family forcing")
+        if direct_mode and not direct:
+            raise ValueError(f"{switch['name']} family alternative has no real server forcing; supply --device-root")
+        found.append({**switch, "backend": backend, "direct": direct_mode,
+                      "scrub_env": document.get("scrub_env", [])})
+    if not found:
+        raise ValueError(f"no {family} switches for {backend}")
+    return found
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def parse_reply(reply: dict) -> dict:
+    """Require the native IDs and full hash that prove exact token equality."""
+    try:
+        runtime = reply["tensorfold"]
+        ids = runtime["token_ids"]
+        sha = runtime["token_sha256"]
+        if not isinstance(ids, list) or not all(type(token) is int and token >= 0 for token in ids):
+            raise ValueError("invalid token_ids")
+        if not isinstance(sha, str) or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+            raise ValueError("invalid token_sha256")
+        expected_sha = hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()
+        if sha != expected_sha:
+            raise ValueError("token_sha256 does not match token_ids")
+        if reply["usage"]["completion_tokens"] != len(ids):
+            raise ValueError("completion_tokens and token_ids differ")
+        return {"ids": ids, "sha256": sha}
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError(f"invalid native token reply: {error}") from error
+
+class DirectRunner:
+    """Invoke one real-kernel selector arm and validate its native token receipt."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.fixed_env = dict(args.env)
+
+    def call(self, switch: dict, case: dict) -> dict:
+        args = self.args
+        command = [str(args.device_root), "--backend", switch["backend"], "--switch", switch["name"],
+                   "--checkpoint", args.checkpoint, "--prompt", args.prompt, "--max-tokens", str(args.max_tokens)]
+        if case.get("value") is not None:
+            command.extend(("--value", str(case["value"])))
+        elif "value" in case:
+            command.append("--unset")
+        env = forced_environment(case, switch)
+        env.update(self.fixed_env)
+        result = subprocess.run(command, capture_output=True, text=True, env=env,
+                                timeout=args.request_timeout, check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"direct runner exited {result.returncode}: {result.stderr.strip()[-300:]}")
+        lines = result.stdout.splitlines()
+        if not lines:
+            raise RuntimeError("direct runner returned no JSON receipt")
+        try:
+            reply = json.loads(lines[-1])
+            runtime = reply["tensorfold"]
+            expected = case["value"] if "value" in case else switch["default"]
+            if runtime.get("forced_switch") != switch["name"] or runtime.get("forced_value") != expected:
+                raise ValueError("direct receipt does not match the forced selector/value")
+            if not runtime.get("dispatch"):
+                raise ValueError("direct receipt has no dispatch evidence")
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise RuntimeError(f"invalid direct token receipt: {error}") from error
+        return parse_reply(reply)
+
+
+class Server:
+    """One real native server per forced case, with only that case's TF environment."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.temp = tempfile.TemporaryDirectory(prefix="forced-path-sweep-")
+
+    def close(self) -> None:
+        self.temp.cleanup()
+
+    def serve_argv(self, switch: dict, case: dict) -> list[str]:
+        a = self.args
+        return [a.binary, "serve", a.checkpoint, "--name", "forced-path-sweep", "--host", "127.0.0.1",
+                "--port", str(a.port), *a.serve_arg, *case.get("args", [])]
+
+    def call(self, switch: dict, case: dict) -> dict:
+        a = self.args
+        env = forced_environment(case, switch)
+        env.update({key: str(value) for key, value in a.env})
+        log_path = Path(self.temp.name) / "server.log"
+        with log_path.open("wb") as log:
+            process = subprocess.Popen(self.serve_argv(switch, case), env=env, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                deadline = time.monotonic() + a.ready_timeout
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        raise RuntimeError(f"server exited {process.returncode}")
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{a.port}/v1/models", timeout=2):
+                            break
+                    except (OSError, urllib.error.URLError):
+                        time.sleep(0.25)
+                else:
+                    raise RuntimeError(f"server not ready after {a.ready_timeout}s")
+                body = {"model": "forced-path-sweep", "messages": [{"role": "user", "content": a.prompt}],
+                        "temperature": 0, "max_tokens": a.max_tokens, "return_token_ids": True, "stream": False,
+                        **case.get("request", {})}
+                request = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions",
+                                                 data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=a.request_timeout) as response:
+                    reply = json.loads(response.read())
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=20)
+        return parse_reply(reply)
+
+
+def arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--table", type=Path, default=Path("zig/tests/fixtures/forced-path-sweep.json"))
+    parser.add_argument("--family", choices=("qwen35", "inkling2"), required=True)
+    parser.add_argument("--backend", choices=("cuda", "metal", "hip", "vulkan"), required=True)
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--binary", default="zig-out/bin/tensorfold")
+    parser.add_argument("--device-root", type=Path, help="real-kernel executable for non-environment family selectors")
+    parser.add_argument("--prompt", default="Name one chemical element.")
+    parser.add_argument("--max-tokens", type=int, default=8)
+    parser.add_argument("--port", type=int, default=free_port())
+    parser.add_argument("--ready-timeout", type=float, default=1800)
+    parser.add_argument("--request-timeout", type=float, default=600)
+    parser.add_argument("--env", action="append", default=[], type=key_value,
+                        help="fixed KEY=VALUE needed by this checkpoint, after the clean TF environment")
+    parser.add_argument("--serve-arg", action="append", default=[], help="one extra native serve argument; repeat as needed")
+    args = parser.parse_args(argv)
+    if args.max_tokens < 1 or args.ready_timeout <= 0 or args.request_timeout <= 0:
+        parser.error("token and timeout values must be positive")
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = arguments(argv)
+    switches = selected_switches(args.table, args.family, args.backend, direct=args.device_root is not None)
+    collisions = set(dict(args.env)) & {switch["name"] for switch in switches}
+    if collisions:
+        print(f"--env cannot override forced switches: {sorted(collisions)}", file=sys.stderr)
+        return 2
+    server = Server(args)
+    direct = DirectRunner(args) if args.device_root is not None else None
+
+    def visit(switch: dict, case: dict) -> dict:
+        if switch["direct"]:
+            assert direct is not None
+            return direct.call(switch, case)
+        return server.call(switch, case)
+
+    try:
+        return run_switches(switches, visit)
+    finally:
+        server.close()
+
+if __name__ == "__main__":
+    raise SystemExit(main())
