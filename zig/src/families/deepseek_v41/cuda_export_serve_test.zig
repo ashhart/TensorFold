@@ -13,10 +13,10 @@ const serve = @import("cuda_export_serve.zig");
 
 const gpa = std.testing.allocator;
 const io = std.testing.io;
-const model = "dsv41-test";
+pub const model = "dsv41-test";
 
 /// A source whose state is a synthetic world's; counts what it hands out and gets back.
-const Fake = struct {
+pub const Fake = struct {
     arena: std.heap.ArenaAllocator,
     snap: cxt.Snap,
     pos: u64,
@@ -26,12 +26,12 @@ const Fake = struct {
     shard: u32 = 0,
     shards: u32 = 1,
 
-    fn init(upto: u64) !*Fake {
+    pub fn init(upto: u64) !*Fake {
         return initShard(upto, 0, 1);
     }
 
     /// Shard `shard` of `shards` KV_SPLIT producers of one synthetic world.
-    fn initShard(upto: u64, shard: u32, shards: u32) !*Fake {
+    pub fn initShard(upto: u64, shard: u32, shards: u32) !*Fake {
         const f = try gpa.create(Fake);
         f.* = .{ .arena = .init(gpa), .snap = undefined, .pos = upto, .shard = shard, .shards = shards };
         errdefer f.arena.deinit();
@@ -44,12 +44,12 @@ const Fake = struct {
         return f;
     }
 
-    fn deinit(f: *Fake) void {
+    pub fn deinit(f: *Fake) void {
         f.arena.deinit();
         gpa.destroy(f);
     }
 
-    fn source(f: *Fake) cx.Source {
+    pub fn source(f: *Fake) cx.Source {
         return .{ .ptr = f, .take = take, .release = release };
     }
 
@@ -69,15 +69,15 @@ const Fake = struct {
     }
 };
 
-fn tokensOf(arena: std.mem.Allocator, n: u64) ![]u32 {
+pub fn tokensOf(arena: std.mem.Allocator, n: u64) ![]u32 {
     const t = try arena.alloc(u32, n);
     for (t, 0..) |*x, i| x.* = @intCast(i * 11 + 2);
     return t;
 }
 
-fn target(arena: std.mem.Allocator) !metal.Packed {
+pub fn target(arena: std.mem.Allocator) !metal.Packed {
     const probe: metal.Packed = .{ .live = &.{}, .storage = &.{}, .layers = 43, .capacity = 1024 };
-    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, metal.Packed.storageBytes(1024)), .layers = 43, .capacity = 1024 };
+    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, probe.storageBytesOf()), .layers = 43, .capacity = 1024 };
 }
 
 test "a handoff dumped to a directory replays into the importer; the tokens and no partial file sit beside it" {
@@ -302,42 +302,6 @@ test "an export converted off the engine thread is awaited by its reader, and st
     try std.testing.expectEqual(@as(u32, 4), fake.released);
 }
 
-test "a KV_SPLIT pair's producers each dump their shard under one id, and the importer takes both" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const upto: u64 = 700;
-    const tokens = try tokensOf(a, upto);
-    const id: [16]u8 = @splat(0x44);
-    const shape: plan.Shape = .{ .upto = upto, .ds_rows = 128, .shards = 2, .split = true };
-    const via = try target(a);
-    var imp = try im.Import.init(a, shape, .{ .@"packed" = via }, .{});
-    for (0..2) |k| {
-        const fake = try Fake.initShard(upto, @intCast(k), 2);
-        defer fake.deinit();
-        const dump = try std.fmt.allocPrint(a, "{s}/shard{d}", .{ dir, k });
-        var problem: []const u8 = "";
-        const p = try serve.Produce.open(gpa, io, fake.source(), .{ .dump = dump, .model = model, .shard = @intCast(k), .shards = 2 }, &problem);
-        defer p.stop();
-        p.exported(id, tokens, try p.save(upto));
-        var name_buf: [32 + file.extension.len]u8 = undefined;
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dump, file.fileName(&name_buf, id) }), a, .limited(64 << 20));
-        var sink: p2.ShardSink = .{ .imp = &imp, .shard = @intCast(k) };
-        var reason: fabric.decoder.Reason = .{};
-        // a shard's stream is for its own rank and the pair's size only
-        try std.testing.expectError(error.Mismatch, file.pull(a, bytes, .{ .model = model, .tokens = tokens, .protocol = 2 }, sink.sink(), &reason));
-        const got = try file.pull(a, bytes, .{ .model = model, .tokens = tokens, .protocol = 2, .tp_rank = k, .tp_size = 2 }, sink.sink(), &reason);
-        var sh = shape;
-        sh.shard = @intCast(k);
-        try p2.check(a, sh, got.manifest);
-    }
-    const done = try imp.complete();
-    try std.testing.expectEqual(upto, done.upto);
-}
-
 test "an HTTP producer that also dumps writes an admitted export's file, and one refused at the cap leaves only its reason" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -529,4 +493,64 @@ test "a dump under an id an earlier export holds is refused, and that export's f
         try std.testing.expectEqualSlices(u8, kept_tokens, (try fileOf(a, dump, id, ".tokens.json")).?);
         try std.testing.expectEqual(@as(usize, 3), try entries(tmp.dir));
     }
+}
+
+const OpenPause = struct {
+    entered: std.atomic.Value(bool) = .init(false),
+    release: std.atomic.Value(bool) = .init(false),
+    stop_done: std.atomic.Value(bool) = .init(false),
+    read_err: ?anyerror = null,
+
+    fn hook(ctx: ?*anyopaque) void {
+        const g: *OpenPause = @ptrCast(@alignCast(ctx.?));
+        g.entered.store(true, .release);
+        while (!g.release.load(.acquire)) std.atomic.spinLoopHint();
+    }
+
+    fn reader(g: *OpenPause, p: *serve.Produce, id: [16]u8) void {
+        var why: []const u8 = "";
+        if (p.read(id, &why)) |r| {
+            r.close();
+        } else |err| {
+            g.read_err = err;
+        }
+    }
+
+    fn stopper(g: *OpenPause, p: *serve.Produce) void {
+        p.stop();
+        g.stop_done.store(true, .release);
+    }
+};
+
+test "stop waits for an opening reader before pinning and rejects new reads while stopping" {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const fake = try Fake.init(40);
+    defer fake.deinit();
+    var problem: []const u8 = "";
+    const p = try serve.Produce.open(gpa, io, fake.source(), .{ .http = true, .model = model, .ttl_ns = std.time.ns_per_hour }, &problem);
+    const id: [16]u8 = @splat(0x88);
+    p.exported(id, try tokensOf(arena_state.allocator(), 40), try p.save(40));
+
+    var pause: OpenPause = .{};
+    p.read_hook = OpenPause.hook;
+    p.read_hook_ctx = &pause;
+
+    const rd = try std.Thread.spawn(.{}, OpenPause.reader, .{ &pause, p, id });
+    while (!pause.entered.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+    const st = try std.Thread.spawn(.{}, OpenPause.stopper, .{ &pause, p });
+    std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
+    // Fail-before teardown check: stop must not complete while the opening reader is paused before pin.
+    try std.testing.expect(!pause.stop_done.load(.acquire));
+
+    // Clear the hook so a new concurrent read during stopping does not block, and must fail NotHeld.
+    p.read_hook = null;
+    var why: []const u8 = "";
+    try std.testing.expectError(error.NotHeld, p.read(id, &why));
+
+    pause.release.store(true, .release);
+    rd.join();
+    st.join();
+    try std.testing.expectEqual(@as(?anyerror, error.NotHeld), pause.read_err);
+    try std.testing.expectEqual(fake.taken, fake.released);
 }
