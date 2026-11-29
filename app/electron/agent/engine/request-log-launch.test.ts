@@ -27,6 +27,21 @@ function logBody(text: string): string {
   ].join('\n')
 }
 
+// A pending regression must fail the run, not let Node exit 0 with no assertions reached.
+async function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | null = null
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} did not finish within ${ms} ms`)), ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 async function main() {
   const inherited = process.env.TENSORFOLD_REQUEST_LOG
   delete process.env.TENSORFOLD_REQUEST_LOG
@@ -198,7 +213,9 @@ async function main() {
       await seedModel(hp.hub, REPO)
       await partial.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
       const startedAt = Date.now()
-      await assert.rejects(() => partial.load(REPO), /context check|exited|cancelled/i, 'a partial /tokenize rejects the load')
+      const partialLoad = assert.rejects(() => partial.load(REPO), /context check|exited|cancelled/i, 'a partial /tokenize rejects the load')
+      partialLoad.catch(() => {}) // the deadline owns the failure if the load never settles
+      await withDeadline(partialLoad, 1900, 'the partial /tokenize load')
       assert.ok(Date.now() - startedAt < 1900, 'the partial response settles well before the 2s request timeout')
       assert.ok((await hp.records()).some((row) => row.kind === 'tokenize'), 'the /tokenize route was hit')
       assert.notEqual(partial.supervisor.status().state, 'ready', 'a child that died at /tokenize never reaches ready')
