@@ -29,6 +29,7 @@ test "dense serving: owned CUDA images retain their reviewed lane and decode byt
 }
 test "dense serving: owned launches and projections retain their reviewed argument sequence" {
     const source = @embedFile("src/families/qwen3_5/cuda_engine.zig") ++
+        @embedFile("src/families/qwen3_5/cuda_engine_launch.zig") ++
         @embedFile("src/families/qwen3_5/cuda_scan.zig") ++
         @embedFile("src/families/qwen3_5/cuda_forward.zig");
     const prefixes = [_][]const u8{ "try e.run(e.fns.", "try e.runPdl(e.fns.", "try e.run(scan,", "try e.proj(", "try e.norm(", "try mhc." };
