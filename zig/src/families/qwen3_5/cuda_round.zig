@@ -43,9 +43,10 @@ pub fn forwardStates(e: anytype, i: usize, c: anytype) ![4]u64 {
     const t = try c.stateTable(e);
     const n = States.bytes(e.g);
     const at = states_at + i * n;
-    if (!std.meta.eql(e.forward_from[i], t.from)) {
+    if (t.version == 0) return error.MissingQwenStates;
+    if (e.forward_from[i] != t.version) {
         try e.tables.copyFrom(at, t.dev.ptr, n, e.stream.handle);
-        e.forward_from[i] = t.from;
+        e.forward_from[i] = t.version;
     }
     return States.parts(e.tables.ptr + at, e.g);
 }
