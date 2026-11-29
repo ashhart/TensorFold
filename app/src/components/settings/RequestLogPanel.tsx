@@ -7,6 +7,14 @@ import type { RequestLogEntry, RequestLogSnapshot } from '../../../shared/reques
 // The environment variable the engine reads; the panel shows the file it names.
 const envName = 'TENSORFOLD_REQUEST_LOG'
 
+// Pure path-field state, shared with the regression test: a typed value is a custom override,
+// a blank one drops the flag so the next refresh shows the server-resolved default again.
+export const markTypedPath = (value: string): boolean => value.trim().length > 0
+export const typedPathOverride = (edited: boolean, value: string): string | undefined =>
+  edited ? value.trim() || undefined : undefined
+export const displayedPath = (edited: boolean, current: string, resultPath: string | null): string =>
+  edited ? current : resultPath ?? ''
+
 // A read-only view of the request log: the requests it recorded and the reply beside each one.
 export function RequestLogPanel() {
   const tx = useAuthoredText()
@@ -29,7 +37,7 @@ export function RequestLogPanel() {
       const next = await api.requestLogViewRead(requested ? { path: requested } : {})
       if (seq !== readSeq.current) return
       setSnapshot(next)
-      setPath(current => (edited.current ? current : next.path ?? ''))
+      setPath(current => displayedPath(edited.current, current, next.path))
       setSelected(current => (current && next.entries.some(entry => entry.id === current) ? current : next.entries.at(-1)?.id ?? null))
     } catch (error) {
       if (seq === readSeq.current) setNotice(error instanceof Error ? error.message : String(error))
@@ -59,9 +67,9 @@ export function RequestLogPanel() {
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
         <div className="min-w-0 flex-1">
-          <Input value={path} onChange={event => { const next = event.target.value; edited.current = next.trim().length > 0; setPath(next) }} placeholder={envName} aria-label={envName} />
+          <Input value={path} onChange={event => { const next = event.target.value; edited.current = markTypedPath(next); setPath(next) }} placeholder={envName} aria-label={envName} />
         </div>
-        <Button variant="default" onClick={() => void load(edited.current ? path.trim() || undefined : undefined)} disabled={busy}>{busy ? tx('Reading') : tx('Refresh')}</Button>
+        <Button variant="default" onClick={() => void load(typedPathOverride(edited.current, path))} disabled={busy}>{busy ? tx('Reading') : tx('Refresh')}</Button>
       </div>
       {notice && <div role="alert" className="rounded-lg border border-line bg-card-2 px-3 py-2 text-[13px] text-ink-2">{notice}</div>}
       {snapshot && !snapshot.read && <div className="rounded-lg border border-line bg-card-2 px-3 py-2 text-[13px] text-ink-2">{snapshot.reason ?? tx('None')}</div>}

@@ -218,6 +218,17 @@ async function serveCommand(args) {
     }
     if (req.method === 'POST' && req.url === '/tokenize') {
       record({ kind: 'tokenize' })
+      // Deterministic /tokenize fates for the startup probes, fired on the request itself.
+      if (env.FAKE_TOKENIZE_PARTIAL) {
+        // Put the headers and a partial body on the wire first (write callback = flushed), then
+        // drop the socket: the client sees an incomplete response, not a bare connection reset.
+        res.flushHeaders()
+        res.write('{"count":1,"max_model_l', () => {
+          setTimeout(() => { res.socket?.destroy(); process.exit(1) }, 25)
+        })
+        return
+      }
+      if (env.FAKE_TOKENIZE_STALL) return // never answer: the request must time out or abort
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ count: 1, max_model_len: context, tokens: [1] }))
       return

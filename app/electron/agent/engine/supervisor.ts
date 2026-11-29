@@ -92,17 +92,24 @@ function engineJson(port: number, apiKey: string, method: 'GET' | 'POST', path: 
   return new Promise((resolve) => {
     const payload = body === undefined ? undefined : JSON.stringify(body)
     const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}`, ...(payload ? { 'Content-Type': 'application/json' } : {}) }
+    let settled = false
+    const settle = (value: { ok: boolean; doc: any | null }) => { if (!settled) { settled = true; resolve(value) } }
     const req = http.request({ host: '127.0.0.1', port, path, method, headers, timeout: timeoutMs }, (res) => {
       let text = ''
       res.setEncoding('utf8')
       res.on('data', (chunk) => { if (text.length < 65_536) text += chunk })
       res.on('end', () => {
-        if (res.statusCode !== 200) return resolve({ ok: true, doc: null })
-        try { resolve({ ok: true, doc: JSON.parse(text) }) } catch { resolve({ ok: true, doc: null }) }
+        if (res.statusCode !== 200) return settle({ ok: true, doc: null })
+        try { settle({ ok: true, doc: JSON.parse(text) }) } catch { settle({ ok: true, doc: null }) }
       })
+      // A child that dies mid-response never fires 'end': settle on the stream's own fate instead
+      // of waiting for the timeout, so a starting server never sits on a dead port.
+      res.once('aborted', () => settle({ ok: false, doc: null }))
+      res.once('error', () => settle({ ok: false, doc: null }))
+      res.once('close', () => { if (!res.complete) settle({ ok: false, doc: null }) })
     })
     req.on('timeout', () => req.destroy(new Error('Engine request timed out.')))
-    req.on('error', () => resolve({ ok: false, doc: null }))
+    req.on('error', () => settle({ ok: false, doc: null }))
     req.end(payload)
   })
 }
@@ -559,7 +566,13 @@ export class EngineSupervisor {
     const context = await readContextWindow(port, apiKey, model, models)
     // A dead child fails the /tokenize request at the transport level, which is not the same as a
     // live server that reports no limit: only the first one refuses the ready transition.
-    if (!context.ok) this.fail(exited ?? `${model} stopped answering during the context check.`)
+    if (!context.ok) {
+      // Nothing will answer this port now: take the child down with the failed start so no orphan
+      // keeps serving /v1/models behind a rejected load. stopNow owns the bounded teardown
+      // (SIGTERM, then SIGKILL on the stop grace) and clears the endpoint fields itself.
+      if (this.child === child) await this.stopNow('stopped', null)
+      this.fail(exited ?? `${model} stopped answering during the context check.`)
+    }
     if (exited || !this.child || generation !== this.generation) this.fail(exited ?? 'Engine start was cancelled.')
     this.contextTokens = context.contextWindow
     this.state = 'ready'
