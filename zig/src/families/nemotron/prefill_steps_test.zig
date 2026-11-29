@@ -376,6 +376,42 @@ test "Nemotron Metal steps: a stepped pass ends a chunk at each store mark and g
     try t.expectEqual(@as(usize, 1), store.ends); // ended once: the forget after the cancel finds no pass
 }
 
+test "Nemotron Metal steps: Bolt's 16-row chunks with the store's marks on the 256-row grid cut as a cold pass" {
+    const ids: [600]u32 = @splat(7);
+    var q: Queue = .{};
+    defer q.deinit();
+    var empty = true;
+    // cold, no store: Bolt's 16-row cuts
+    var cold_log: std.ArrayList(Event) = .empty;
+    defer cold_log.deinit(gpa);
+    var cold_map: pass.Steps = .{};
+    defer cold_map.at.deinit(gpa);
+    var a = try lanes.Stream.init(gpa, .{ .id = "a", .prompt = &ids, .max_new = 1 });
+    defer a.deinit(gpa);
+    const cold: Ops = .{ .log = &cold_log, .map = &cold_map, .queue = &q, .cap_rows = 16, .loads_on_empty = &empty };
+    while (!try pass.step(&q, cold, &a)) {}
+    const want_cuts = try chunksOf(cold_log.items);
+    defer gpa.free(want_cuts);
+    for (want_cuts) |c| try t.expect(c[1] <= 16);
+    // the store's marks on its 256-row grid (kv_prompts.shareGrid(16, 256)): no new seam, a keep at each
+    var log: std.ArrayList(Event) = .empty;
+    defer log.deinit(gpa);
+    var map: pass.Steps = .{};
+    defer map.at.deinit(gpa);
+    var store: Store = .{ .marks = &.{ 256, 512 } };
+    var s = try lanes.Stream.init(gpa, .{ .id = "s", .prompt = &ids, .max_new = 1 });
+    defer s.deinit(gpa);
+    const ops: Ops = .{ .log = &log, .map = &map, .queue = &q, .cap_rows = 16, .loads_on_empty = &empty, .store = &store };
+    while (!try pass.step(&q, ops, &s)) {}
+    const got = try chunksOf(log.items);
+    defer gpa.free(got);
+    try t.expectEqualSlices([2]usize, want_cuts, got);
+    var marked: std.ArrayList(usize) = .empty;
+    defer marked.deinit(gpa);
+    for (log.items) |e| if (e == .mark) try marked.append(gpa, e.mark);
+    try t.expectEqualSlices(usize, &.{ 256, 512 }, marked.items);
+}
+
 /// The lanes fake with Nemotron's stepping in front (cap 4), every chunk, load and decode logged.
 const Gem = struct {
     fake: lanes.fake.Fake,

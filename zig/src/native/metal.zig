@@ -262,7 +262,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const share = paged != null and try tf.kv_prompts.sharing() > 0; // TF_KV_SHARE: prompts kept as pool pages
     h.prompts = null;
     if (share and plan.budget_bytes > 0) {
-        h.prompts = try prompt_pages.Adapter.openOnGrid(nemotron.snapshot.Shared, gpa, h.metal, @intCast(paged.?.layout.page_tokens), @intCast(h.metal.o.chunk), a, problem);
+        h.prompts = try prompt_pages.Adapter.openOnGrid(nemotron.snapshot.Shared, gpa, h.metal, @intCast(paged.?.layout.page_tokens), @intCast(h.metal.o.chunk));
         h.host.disk.shared = &h.prompts.?.store; // flushes, imprint asks and moved weights reach its states
         h.host.info_.prompt_cache = true;
     } else if (plan.budget_bytes > 0) {
