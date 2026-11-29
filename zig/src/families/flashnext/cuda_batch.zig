@@ -15,6 +15,7 @@ const batch_lanes = @import("cuda_batch_lanes.zig");
 const tiles = @import("cuda_tiles.zig");
 const tk = @import("cuda_tile_kernels.zig");
 const moe_native = @import("cuda_moe_native.zig");
+const round_prof = @import("cuda_round_prof.zig");
 const ops = @import("cuda_batch_ops.zig");
 const split_lane = @import("cuda_split_lane.zig");
 
@@ -117,6 +118,8 @@ pub fn Pass(comptime Tri: type) type {
         staged: bool = false,
         /// This round's lanes take their attention in one launch a kernel (batch_lanes, TF_FLASHNEXT_ATTN_LANES).
         lanes_attn: bool = false,
+        /// The engine's part profiler (TF_FLASHNEXT_ROUND_PROFILE): null unless the switch is on.
+        prof: ?*round_prof.Prof = null,
 
         // ---- launches ----------------------------------------------------------------------------------------
 
@@ -489,9 +492,12 @@ pub fn Pass(comptime Tri: type) type {
             const s = self.s;
             const n = ids.len;
             const t0 = std.Io.Clock.awake.now(self.io).toNanoseconds();
-            defer if (Kernels.profile()) {
+            const prof = self.prof;
+            defer if (Kernels.profile() or prof != null) {
                 self.complete() catch {};
-                std.debug.print("batch: {d} rows at {d} in {d:.1} ms\n", .{ n, pos0, @as(f64, @floatFromInt(std.Io.Clock.awake.now(self.io).toNanoseconds() - t0)) / 1e6 });
+                const wall = @as(f64, @floatFromInt(std.Io.Clock.awake.now(self.io).toNanoseconds() - t0)) / 1e6;
+                if (Kernels.profile()) std.debug.print("batch: {d} rows at {d} in {d:.1} ms\n", .{ n, pos0, wall });
+                if (prof) |p| p.finish(.head, n, wall);
             };
             if (n == 0 or n > s.cap) return error.UnexpectedTensor;
             if (self.lanes.len > 0) {
@@ -503,6 +509,7 @@ pub fn Pass(comptime Tri: type) type {
             self.pos0 = pos0;
             self.pending = null;
             self.pending_f32 = false;
+            if (prof) |p| p.begin();
             // the gather writes the scratch's pinned rows, so the last pass's uploads must have read them first
             if (!self.prepared and !self.staged) try s.ready();
             const emb = s.hostEmb(n);
@@ -511,12 +518,8 @@ pub fn Pass(comptime Tri: type) type {
             var thread: ?std.Thread = if (self.prepared or self.staged) null else try std.Thread.spawn(.{}, Gather.main, .{&gather});
             defer if (thread) |th| th.join();
             if (!self.staged) try self.stage(ids);
-            if (self.m.table_dense) {
-                try self.tri.embedDense(s.ids, self.m.table_w, s.h, dims, streams, n);
-            } else {
-                try self.tri.embed(s.ids, self.m.table_w, self.m.table_s, self.m.table_b, s.h, dims, streams, n);
-            }
-            try @import("cuda_media.zig").inject(self.seq.media, self.lanes, self.stream, s.h, self.pos0, n);
+            try @import("cuda_batch_input.zig").embed(self, n);
+            if (prof) |p| p.mark(.input);
             for (self.m.layers, 0..) |*lw, layer| {
                 const keep: LayerKeep = if (self.hooks.keep) |kp| kp.layers[layer] else .{};
                 if (layer == ple_layer) {
@@ -524,13 +527,10 @@ pub fn Pass(comptime Tri: type) type {
                     thread = null;
                     if (gather.failed) |err| return err;
                     if (Kernels.profile()) std.debug.print("batch: {d} rows' n-gram rows gathered on the host in {d:.1} ms\n", .{ n, @as(f64, @floatFromInt(gather.ns)) / 1e6 });
-                    if (!self.staged) {
-                        try self.upload(s.ple_emb, std.mem.sliceAsBytes(emb));
-                        try self.upload(s.ple_xs, std.mem.sliceAsBytes(xs));
-                        if (!self.prepared) try s.uploaded();
-                    }
+                    try @import("cuda_batch_input.zig").uploadNgrams(self, emb, xs);
                     if (self.pending != null) try self.writeback(0, n);
                     try self.pleBlock(lw, ids);
+                    if (prof) |p| p.mark(.input);
                 }
                 if (hc.fuses(self, lw.attn_hc, n, keep.attn_hc)) {
                     try hc.writebackNorm(self, lw.attn_hc, 0, n);
@@ -544,9 +544,10 @@ pub fn Pass(comptime Tri: type) type {
                 } else {
                     try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
                 }
+                if (prof) |p| p.mark(.attn);
                 if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
                 const rs = n * dims;
-                if (layer + 1 == self.m.layers.len and self.unreadTail()) break; // head(.none) reads none of these rows
+                if (layer + 1 == self.m.layers.len and @import("cuda_batch_input.zig").unreadTail(self)) break; // head(.none) reads none of these rows
                 if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
                     try self.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, lw.mlp_hc.scale.ptr, s.norm, eps, rs, n, dims, streams, 4, 1, 1, self.out_slices);
                     try hc.readoutNative(self, lw.mlp_hc, 0, n);
@@ -554,17 +555,13 @@ pub fn Pass(comptime Tri: type) type {
                     try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", rs, n, dims, streams, 4, 1, 1, self.out_slices);
                     try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);
                 }
+                if (prof) |p| p.mark(.readout);
                 try self.moeBlockKeep(lw, keep);
                 try self.moeAdds(layer, keep);
+                if (prof) |p| p.mark(.moe);
                 self.pending = layer;
             }
             try self.head(logits_host);
-        }
-
-        /// A non-final prompt chunk on one rank that nothing taps: its last layer's MLP stream and experts go unread.
-        fn unreadTail(self: *const Self) bool {
-            const h = self.hooks;
-            return self.m.collective == null and h.logits == .none and h.streams == 0 and h.keep == null and h.moe_add == null;
         }
 
         pub fn complete(self: *Self) !void {
