@@ -70,7 +70,7 @@ fn experts(c: *const Text, i: u32, prec: plan.Precision, sink: anytype) !void {
         const r = rows[n][0];
         const k = rows[n][1];
         switch (prec) {
-            .exl3, .tfq3 => {},
+            .exl3, .tfq3, .tfq5 => {},
             .nvfp4 => {
                 try put(sink, "model.llm.layers.{d}.mlp.experts." ++ w ++ "_weight", L, .u8, &.{ e, r, k / 2 });
                 try put(sink, "model.llm.layers.{d}.mlp.experts." ++ w ++ "_weight_scale", L, .f8_e4m3, &.{ e, r, k / 16 });
@@ -234,10 +234,31 @@ fn hasLayerTfpw(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer: usiz
         std.mem.readInt(u32, h[12..16], .little) != 0;
 }
 
-/// Directory-aware expert precision detection: w13_weight (NVFP4/MXFP8), else TFPW v3 shards + pw_v3_tables.bin.
+fn hasTfq5Tables(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+    const path = std.fs.path.join(gpa, &.{ dir, "pw_v5_tables.bin" }) catch return false;
+    defer gpa.free(path);
+    std.Io.Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
+fn hasLayerTfp5(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer: usize) bool {
+    var fname_buf: [32]u8 = undefined;
+    const fname = std.fmt.bufPrint(&fname_buf, "moe_L{d:0>2}.tffp5", .{layer}) catch return false;
+    const path = std.fs.path.join(gpa, &.{ dir, fname }) catch return false;
+    defer gpa.free(path);
+    const f = std.Io.Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer f.close(io);
+    var h: [8]u8 = undefined;
+    if ((f.readPositionalAll(io, &h, 0) catch return false) != h.len) return false;
+    return std.mem.readInt(u32, h[0..4], .little) == tfq3_format.tfq5.magic_tfp5 and
+        std.mem.readInt(u32, h[4..8], .little) == tfq3_format.tfq5.format_version;
+}
+
+/// Directory-aware expert precision detection: w13_weight (NVFP4/MXFP8), TFQ5 (`moe_L*.tffp5`), or TFQ3 TFPW.
 pub fn precisionsWithDir(gpa: std.mem.Allocator, io: std.Io, entries: st.Header, layers: u32, dir: []const u8, out: []plan.Precision) !void {
     if (out.len < layers) return error.PrecisionCount;
     var any_tfq3 = false;
+    var any_tfq5 = false;
     for (0..layers) |i| {
         var buf: [96]u8 = undefined;
         const name = try std.fmt.bufPrint(&buf, "model.llm.layers.{d}.mlp.experts.w13_weight", .{i});
@@ -247,6 +268,9 @@ pub fn precisionsWithDir(gpa: std.mem.Allocator, io: std.Io, entries: st.Header,
                 .f8_e4m3 => .mxfp8,
                 else => return error.ExpertFormat,
             };
+        } else if (hasLayerTfp5(gpa, io, dir, i)) {
+            out[i] = .tfq5;
+            any_tfq5 = true;
         } else if (hasLayerTfpw(gpa, io, dir, i)) {
             out[i] = .tfq3;
             any_tfq3 = true;
@@ -254,6 +278,7 @@ pub fn precisionsWithDir(gpa: std.mem.Allocator, io: std.Io, entries: st.Header,
             return error.NoExperts;
         }
     }
+    if (any_tfq5 and !hasTfq5Tables(gpa, io, dir)) return error.MissingTfq5Tables;
     if (any_tfq3 and !hasAnyTablesFile(gpa, io, dir)) return error.MissingTfq3Tables;
 }
 

@@ -15,6 +15,7 @@ const b16 = @import("cuda_b16.zig");
 const projection = @import("cuda_proj.zig");
 const glue = @import("cuda_glue.zig");
 const deq = @import("cuda_tfq3_dequant.zig");
+const tfq5_mod = @import("cuda_tfq5.zig");
 
 const tp = cuda.tfq3_format.tfq_tp;
 const bf16f = deq.bf16f;
@@ -27,16 +28,18 @@ const stackDequant = deq.stackDequant;
 const stackDequantSliced = deq.stackDequantSliced;
 const tryLoadFp8gSlice = deq.tryLoadFp8gSlice;
 
-/// Draft vocabulary projection shared by MTP and DFlash2: Q4 (NVFP4/EXL3), TFQ3, or BF16 lm_head (zero extra VRAM).
+/// Draft vocabulary projection shared by MTP and DFlash2: Q4 (NVFP4/EXL3), TFQ3, TFQ5, or BF16 lm_head.
 pub const DraftHead = union(enum) {
     q4: q4.Q4,
     tfq3: cuda.tfq3.DenseWeight,
+    tfq5: cuda.tfq5.DenseWeight,
     bf16: struct { w: u64, n: usize, k: usize },
 
     pub fn outputs(h: DraftHead) usize {
         return switch (h) {
             .q4 => |q| q.n,
             .tfq3 => |w| w.n,
+            .tfq5 => |w| w.n,
             .bf16 => |b| b.n,
         };
     }
@@ -54,6 +57,10 @@ pub const DraftHead = union(enum) {
                 const tk = tfq3k orelse return error.FormatNotLoaded;
                 try tk.dense(stream, w, x, w.k, out, w.n, rows, false);
             },
+            .tfq5 => |w| {
+                const tk = set.tfq5 orelse return error.FormatNotLoaded;
+                try tk.dense(stream, w, x, w.k, out, w.n, rows, false, false, set.tfq5_prefill);
+            },
             .bf16 => |b| {
                 try b16.matmul(set, stream, x, b.k, b.w, out, 0, rows, b.n, b.k, false);
             },
@@ -67,8 +74,9 @@ pub fn hasNonMoe(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
         cuda.tfq3_format.hasRecords(gpa, io, dir, "nonmoe.tffpw", cuda.tfq3_format.magic_tfpn);
 }
 
-/// Returns true if `dir` is a GLM TFQ3/TFQ4 checkpoint (`pw_v3_tables.bin` or `pw_v4_e8p_tables.bin` plus shards).
+/// Returns true if `dir` is a GLM TFQ3/TFQ4/TFQ5 checkpoint (`pw_v*_tables.bin` plus `.tffpw`/`.tffp5` shards).
 pub fn isTfq3(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+    if (tfq5_mod.isTfq5(gpa, io, dir)) return true;
     const has_tbl = cuda.tfq3_format.hasTables(gpa, io, dir) or cuda.tfq3_format.hasTfq4Tables(gpa, io, dir);
     return has_tbl and
         (cuda.tfq3_format.hasRecords(gpa, io, dir, "nonmoe.tffpw", cuda.tfq3_format.magic_tfpn) or
@@ -92,7 +100,7 @@ pub fn validateTfqShare(c: cfg.Config, share: shard.Share) !void {
     _ = try tp.validateAlignedSlice(c.vocab, @intCast(share.vocab.lo), @intCast(share.vocab.len()));
 }
 
-/// Device buffers owning optional `pw_v3_tables.bin`/`pw_v4_e8p_tables.bin`, `nonmoe.tffpw`, and `layer_XX.tffpw`.
+/// Device buffers owning optional TFQ3/TFQ4/TFQ5 tables, dense stores, and rank-sliced MoE layers.
 pub const Store = struct {
     tables: cuda.DeviceBuffer,
     tables4: ?cuda.tfq4.UploadedTables = null,
@@ -100,6 +108,7 @@ pub const Store = struct {
     nonmoe_path: ?[]u8 = null,
     row_tp_bufs: std.ArrayList(cuda.DeviceBuffer) = .empty,
     layers: std.ArrayList(cuda.tfq3.OwnedMoeLayer) = .empty,
+    tfq5: ?tfq5_mod.Store5 = null,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8) !*Store {
         const s = try gpa.create(Store);
@@ -111,7 +120,9 @@ pub const Store = struct {
         errdefer tables.free();
         var tables4 = try cuda.tfq4.uploadTablesOptional(gpa, io, d, dir);
         errdefer if (tables4) |*t4| t4.free();
-        if (tables.ptr == 0 and tables4 == null) return error.MissingTfq3Tables;
+        var st5: ?tfq5_mod.Store5 = if (tfq5_mod.isTfq5(gpa, io, dir)) try tfq5_mod.Store5.open(gpa, io, d, dir) else null;
+        errdefer if (st5) |*x| x.deinit(gpa);
+        if (tables.ptr == 0 and tables4 == null and st5 == null) return error.MissingTfq3Tables;
         var nonmoe: ?cuda.tfq3.TfpnStore = null;
         var nonmoe_path: ?[]u8 = null;
         errdefer if (nonmoe_path) |p| gpa.free(p);
@@ -119,7 +130,7 @@ pub const Store = struct {
             nonmoe = try cuda.tfq3.TfpnStore.loadFileWithTables(gpa, io, d, dir, "nonmoe.tffpw", tables.ptr);
             nonmoe_path = try std.fs.path.join(gpa, &.{ dir, "nonmoe.tffpw" });
         }
-        s.* = .{ .tables = tables, .tables4 = tables4, .nonmoe = nonmoe, .nonmoe_path = nonmoe_path };
+        s.* = .{ .tables = tables, .tables4 = tables4, .nonmoe = nonmoe, .nonmoe_path = nonmoe_path, .tfq5 = st5 };
         return s;
     }
 
@@ -188,6 +199,7 @@ pub const Store = struct {
     }
 
     pub fn deinit(s: *Store, gpa: std.mem.Allocator) void {
+        if (s.tfq5) |*x| x.deinit(gpa);
         for (s.layers.items) |*l| l.deinit();
         s.layers.deinit(gpa);
         for (s.row_tp_bufs.items) |*b| b.free();
@@ -229,8 +241,10 @@ fn loadProjSlice(
 ) !projection.Proj {
     if (tfq3_name) |name| {
         if (c_lo == 0 and c_hi == full_cols) {
+            if (st.tfq5) |*s5| if (try s5.findRowSlice(name, full_rows, full_cols, r_lo, r_hi)) |dw| return .{ .tfq5 = dw };
             if (try st.findRowSlice(name, full_rows, full_cols, r_lo, r_hi)) |dw| return .{ .tfq3 = dw };
         } else if (r_lo == 0 and r_hi == full_rows) {
+            if (st.tfq5) |*s5| if (try s5.findColSlice(w.gpa, io, d, name, full_rows, full_cols, c_lo, c_hi)) |dw| return .{ .tfq5 = dw };
             if (try st.findColSlice(w.gpa, io, d, name, full_rows, full_cols, c_lo, c_hi)) |dw| return .{ .tfq3 = dw };
         }
     }
@@ -268,10 +282,20 @@ fn loadKda(w: *weights.Weights, io: std.Io, d: *const cuda.Driver, ck: *core.Che
     const r_hi = hs.hi * dk;
     const r_len = r_hi - r_lo;
     var b: [6][192]u8 = undefined;
+    const q5 = if (st.tfq5) |*s5| try s5.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.self_attn.q_proj", .{i}), all, c.hidden, r_lo, r_hi) else null;
+    const k5 = if (st.tfq5) |*s5| try s5.findRowSlice(try std.fmt.bufPrint(&b[1], "layers.{d}.self_attn.k_proj", .{i}), all, c.hidden, r_lo, r_hi) else null;
+    const v5 = if (st.tfq5) |*s5| try s5.findRowSlice(try std.fmt.bufPrint(&b[2], "layers.{d}.self_attn.v_proj", .{i}), all, c.hidden, r_lo, r_hi) else null;
     const tq = try st.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.self_attn.q_proj", .{i}), all, c.hidden, r_lo, r_hi);
-    const tk = try st.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.self_attn.k_proj", .{i}), all, c.hidden, r_lo, r_hi);
-    const tv = try st.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.self_attn.v_proj", .{i}), all, c.hidden, r_lo, r_hi);
-    const proj: kda_block.In = if (tq != null and tk != null and tv != null) blk: {
+    const tk = try st.findRowSlice(try std.fmt.bufPrint(&b[1], "layers.{d}.self_attn.k_proj", .{i}), all, c.hidden, r_lo, r_hi);
+    const tv = try st.findRowSlice(try std.fmt.bufPrint(&b[2], "layers.{d}.self_attn.v_proj", .{i}), all, c.hidden, r_lo, r_hi);
+    const proj: kda_block.In = if (q5 != null and k5 != null and v5 != null) blk: {
+        const parts = [_]deq.SlicePart{
+            .{ .mod = try std.fmt.bufPrint(&b[0], "{s}layers.{d}.self_attn.f_a_proj", .{ pfx, i }), .full_rows = dk, .r_lo = 0, .r_hi = dk },
+            .{ .mod = try std.fmt.bufPrint(&b[1], "{s}layers.{d}.self_attn.g_a_proj", .{ pfx, i }), .full_rows = dk, .r_lo = 0, .r_hi = dk },
+            .{ .mod = try std.fmt.bufPrint(&b[2], "{s}layers.{d}.self_attn.b_proj", .{ pfx, i }), .full_rows = c.kda_heads, .r_lo = hs.lo, .r_hi = hs.hi },
+        };
+        break :blk .{ .tfq5_split = .{ .q = q5.?, .k = k5.?, .v = v5.?, .rest = try stackDequantSliced(w, d, ck, &parts, 0, c.hidden, 0, c.hidden) } };
+    } else if (tq != null and tk != null and tv != null) blk: {
         const parts = [_]deq.SlicePart{
             .{ .mod = try std.fmt.bufPrint(&b[0], "{s}layers.{d}.self_attn.f_a_proj", .{ pfx, i }), .full_rows = dk, .r_lo = 0, .r_hi = dk },
             .{ .mod = try std.fmt.bufPrint(&b[1], "{s}layers.{d}.self_attn.g_a_proj", .{ pfx, i }), .full_rows = dk, .r_lo = 0, .r_hi = dk },
@@ -404,7 +428,7 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st
         "model."
     else
         "model.language_model.";
-    const use_nonmoe = st.nonmoe != null;
+    const use_nonmoe = st.nonmoe != null or (st.tfq5 != null and st.tfq5.?.dense != null);
     w.layers = try gpa.alloc(weights.Layer, layer_ids.len);
     var b: [2][192]u8 = undefined;
     for (layer_ids, w.layers) |i, *out_l| {
@@ -416,10 +440,13 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st
         };
         const ffn: weights.Ffn = if (!c.isMoe(i)) blk: {
             const ds = share.dense;
+            const g5 = if (st.tfq5) |*s5| try s5.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.gate_proj", .{i}), c.dense_inter, c.hidden, ds.lo, ds.hi) else null;
+            const up5 = if (st.tfq5) |*s5| try s5.findRowSlice(try std.fmt.bufPrint(&b[1], "layers.{d}.mlp.up_proj", .{i}), c.dense_inter, c.hidden, ds.lo, ds.hi) else null;
+            const d5 = if (st.tfq5) |*s5| try s5.findColSlice(gpa, io, d, try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.down_proj", .{i}), c.hidden, c.dense_inter, ds.lo, ds.hi) else null;
             const tg = try st.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.gate_proj", .{i}), c.dense_inter, c.hidden, ds.lo, ds.hi);
             const tu = try st.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.up_proj", .{i}), c.dense_inter, c.hidden, ds.lo, ds.hi);
             const td = try st.findColSlice(gpa, io, d, try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.down_proj", .{i}), c.hidden, c.dense_inter, ds.lo, ds.hi);
-            const mw: mlp.Weights = if (tg != null and tu != null and td != null) .{ .tfq3 = .{ .gate = tg.?, .up = tu.?, .down = td.? } } else .{ .bf16 = .{
+            const mw: mlp.Weights = if (g5 != null and up5 != null and d5 != null) .{ .tfq5 = .{ .gate = g5.?, .up = up5.?, .down = d5.? } } else if (tg != null and tu != null and td != null) .{ .tfq3 = .{ .gate = tg.?, .up = tu.?, .down = td.? } } else .{ .bf16 = .{
                 .gu = try stackDequantSliced(&w, d, &ck, &.{
                     .{ .mod = try std.fmt.bufPrint(&b[0], "{s}layers.{d}.mlp.gate_proj", .{ pfx, i }), .full_rows = c.dense_inter, .r_lo = ds.lo, .r_hi = ds.hi },
                     .{ .mod = try std.fmt.bufPrint(&b[1], "{s}layers.{d}.mlp.up_proj", .{ pfx, i }), .full_rows = c.dense_inter, .r_lo = ds.lo, .r_hi = ds.hi },
@@ -431,20 +458,25 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st
             break :blk .{ .dense = .{ .w = mw, .width = ds.len(), .dims = c.hidden, .limit = c.swiglu_limit } };
         } else blk: {
             const ss = share.shared;
+            const sg5 = if (st.tfq5) |*s5| try s5.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.shared_experts.gate_proj", .{i}), c.shared_inter, c.hidden, ss.lo, ss.hi) else null;
+            const su5 = if (st.tfq5) |*s5| try s5.findRowSlice(try std.fmt.bufPrint(&b[1], "layers.{d}.mlp.shared_experts.up_proj", .{i}), c.shared_inter, c.hidden, ss.lo, ss.hi) else null;
             const sg = try st.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.shared_experts.gate_proj", .{i}), c.shared_inter, c.hidden, ss.lo, ss.hi);
             const su = try st.findRowSlice(try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.shared_experts.up_proj", .{i}), c.shared_inter, c.hidden, ss.lo, ss.hi);
-            const shared_gu: projection.Proj = if (sg != null and su != null) .{ .tfq3_pair = .{ sg.?, su.? } } else .{
+            const shared_gu: projection.Proj = if (sg5 != null and su5 != null) .{ .tfq5_pair = .{ sg5.?, su5.? } } else if (sg != null and su != null) .{ .tfq3_pair = .{ sg.?, su.? } } else .{
                 .bf16 = try stackDequantSliced(&w, d, &ck, &.{
                     .{ .mod = try std.fmt.bufPrint(&b[0], "{s}layers.{d}.mlp.shared_experts.gate_proj", .{ pfx, i }), .full_rows = c.shared_inter, .r_lo = ss.lo, .r_hi = ss.hi },
                     .{ .mod = try std.fmt.bufPrint(&b[1], "{s}layers.{d}.mlp.shared_experts.up_proj", .{ pfx, i }), .full_rows = c.shared_inter, .r_lo = ss.lo, .r_hi = ss.hi },
                 }, 0, c.hidden, 0, c.hidden),
             };
             const shared_down = try loadProjSlice(&w, io, d, &ck, st, tools, try std.fmt.bufPrint(&b[0], "layers.{d}.mlp.shared_experts.down_proj", .{i}), try std.fmt.bufPrint(&b[1], "{s}layers.{d}.mlp.shared_experts.down_proj", .{ pfx, i }), c.hidden, c.shared_inter, 0, c.hidden, ss.lo, ss.hi);
+            const moe5 = if (st.tfq5) |*s5| try s5.loadMoeLayer(gpa, io, d, dir, i, c.experts, c.hidden, c.moe_inter, @intCast(share.world), @intCast(share.rank)) else null;
+            const moe3 = if (moe5 == null) try st.loadMoeLayer(gpa, io, d, dir, i, c.experts, c.hidden, c.moe_inter, @intCast(share.world), @intCast(share.rank)) else null;
             break :blk .{ .moe = .{
                 .router = try uploadBuf(&w, d, (try checkedRouterWeight(try ck.get(try std.fmt.bufPrint(&b[0], "{s}layers.{d}.mlp.gate.weight", .{ pfx, i })), c.experts, c.hidden)).bytes),
                 .bias = try uploadF32(&w, d, try checkedRouterBias(try ck.get(try std.fmt.bufPrint(&b[0], "{s}layers.{d}.mlp.gate.e_score_correction_bias", .{ pfx, i })), c.experts)),
                 .routed = .{ .format = .nvfp4, .up = 0, .down = 0, .width = c.moe_inter, .dims = c.hidden, .experts = c.experts, .limit = c.swiglu_limit },
-                .tfq3 = try st.loadMoeLayer(gpa, io, d, dir, i, c.experts, c.hidden, c.moe_inter, @intCast(share.world), @intCast(share.rank)),
+                .tfq3 = moe3,
+                .tfq5 = moe5,
                 .count = c.experts,
                 .shared_gu = shared_gu,
                 .shared_down = shared_down,
@@ -469,7 +501,11 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st
     w.norm = try uploadNorm(&w, d, &ck, try std.fmt.bufPrint(&b[0], "{s}norm.weight", .{pfx}), c.hidden);
     const vs = share.vocab;
     var draft_head: DraftHead = undefined;
-    if (try st.findRowSlice("lm_head", c.vocab, c.hidden, vs.lo, vs.hi)) |lm_head| {
+    const lm5 = if (st.tfq5) |*s5| try s5.findRowSlice("lm_head", c.vocab, c.hidden, vs.lo, vs.hi) else null;
+    if (lm5) |lm_head| {
+        w.head = .{ .tfq5 = lm_head };
+        draft_head = .{ .tfq5 = lm_head };
+    } else if (try st.findRowSlice("lm_head", c.vocab, c.hidden, vs.lo, vs.hi)) |lm_head| {
         w.head = .{ .tfq3 = lm_head };
         draft_head = .{ .tfq3 = lm_head };
     } else {

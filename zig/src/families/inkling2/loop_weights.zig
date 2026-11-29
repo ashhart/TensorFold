@@ -20,6 +20,7 @@ pub const Layer = struct {
     router_bias: u64,
     experts: modelopt.Layer,
     tfq3_experts: ?cuda.tfq3.MoeLayer = null,
+    tfq5_experts: ?cuda.tfq5.MoeLayer = null,
     controllers: [4]Controller,
 };
 
@@ -41,13 +42,22 @@ pub const Weights = struct {
     tfq3_tables: ?cuda.DeviceBuffer = null,
     tfq4_tables: ?cuda.tfq4.UploadedTables = null,
     tfq3_layers: std.ArrayList(cuda.tfq3.OwnedMoeLayer) = .empty,
+    tfq5_tables: ?cuda.tfq5.UploadedTables = null,
+    tfq5_layers: std.ArrayList(cuda.tfq5.OwnedMoeLayer) = .empty,
     bytes: usize = 0,
 
     pub fn hasTfq3(w: *const Weights) bool {
         return w.tfq3_tables != null or w.tfq4_tables != null or w.tfq3_layers.items.len > 0;
     }
 
+    pub fn hasTfq5(w: *const Weights) bool {
+        return w.tfq5_tables != null or w.tfq5_layers.items.len > 0;
+    }
+
     pub fn deinit(w: *Weights) void {
+        for (w.tfq5_layers.items) |*l| l.deinit();
+        w.tfq5_layers.deinit(w.gpa);
+        if (w.tfq5_tables) |*t| t.deinit();
         for (w.tfq3_layers.items) |*l| l.deinit();
         w.tfq3_layers.deinit(w.gpa);
         if (w.tfq4_tables) |*t| t.free();
@@ -74,7 +84,17 @@ const Loader = struct {
 
     pub fn experts(l: *Loader, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, i: u32, out: *Layer) !void {
         out.tfq3_experts = null;
-        if (p.layers[i].precision == .tfq3) {
+        out.tfq5_experts = null;
+        if (p.layers[i].precision == .tfq5) {
+            out.experts = std.mem.zeroes(modelopt.Layer);
+            const t5 = l.w.tfq5_tables orelse return error.MissingTfq5Tables;
+            var owned = try cuda.tfq5.uploadMoeLayerSlice(l.w.gpa, l.io.?, l.d, t5, l.dir.?, i, c.text.experts, c.text.hidden, c.text.expert_inter, l.world, l.rank);
+            errdefer owned.deinit();
+            const layer_bytes = owned.bytes;
+            try l.w.tfq5_layers.append(l.w.gpa, owned);
+            out.tfq5_experts = owned.layer;
+            l.w.bytes += layer_bytes;
+        } else if (p.layers[i].precision == .tfq3) {
             out.experts = std.mem.zeroes(modelopt.Layer);
             var fname_buf: [32]u8 = undefined;
             const fname = try std.fmt.bufPrint(&fname_buf, "layer_{d:0>2}.tffpw", .{i});
@@ -152,14 +172,16 @@ fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: 
     if (c.text.loop == null) return error.Inkling2LoopRequired;
     if (world > 1) _ = try cuda.tfq3_format.tfq_tp.computeExpertRange(c.text.experts, world, rank);
     var any_tfq3 = false;
+    var any_tfq5 = false;
     for (p.layers[0..c.text.layers]) |layer| {
         switch (layer.precision) {
             .nvfp4, .mxfp8 => {},
             .tfq3 => any_tfq3 = true,
+            .tfq5 => any_tfq5 = true,
             .exl3 => return error.UnsupportedExpertFormat,
         }
     }
-    if (any_tfq3 and (io_opt == null or dir_opt == null)) return error.UnsupportedExpertFormat;
+    if ((any_tfq3 or any_tfq5) and (io_opt == null or dir_opt == null)) return error.UnsupportedExpertFormat;
     const total = try checkpointBytes(ck);
     var arena = try cuda.DeviceBuffer.alloc(d, @max(total, 256));
     var w: Weights = .{ .gpa = gpa, .c = c.*, .p = p };
@@ -168,6 +190,11 @@ fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: 
         arena.free();
         return err;
     };
+    if (any_tfq5) {
+        const t5 = try cuda.tfq5.uploadTables(gpa, io_opt.?, d, dir_opt.?);
+        w.tfq5_tables = t5;
+        w.bytes += t5.buf.len;
+    }
     if (any_tfq3) {
         if (cuda.tfq3_format.hasTables(gpa, io_opt.?, dir_opt.?)) {
             const tables = try cuda.tfq3.uploadTables(gpa, io_opt.?, d, dir_opt.?);

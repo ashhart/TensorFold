@@ -23,6 +23,9 @@ pub const Set = struct {
     mla: ?*const cuda.mla.Mla = null,
     /// TFQ3 (3/4/5-bit 2D-FWHT) dense matmul kernels when loaded for a TFQ3 checkpoint.
     tfq3: ?*const cuda.tfq3.Kernels = null,
+    /// TFQ5 (1.5..5.0 bpw Gaussian Trellis) dense matmul kernels when loaded for a TFQ5 checkpoint.
+    tfq5: ?*const cuda.tfq5.Kernels = null,
+    tfq5_prefill: cuda.tfq5.PrefillKind = .fp16,
 };
 
 /// A hidden-size norm's weight: bf16, or float32 (FP4-Local's) read as float32 by the _f32w kernels.
