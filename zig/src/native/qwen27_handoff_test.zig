@@ -308,7 +308,7 @@ test "qwen27 hand-off: a checkpoint replaced after its stamps, before the load, 
     try t.expect(h.link == null and h.host.remote == null);
 }
 
-test "qwen27 hand-off: consumer A->B->A openModelBound refuses swap and attaches no link or source" {
+test "qwen27 hand-off: consumer A->B->A openModelBound refusal and in-place rewrites never attach wrong identity" {
     const io = t.io;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
@@ -324,19 +324,55 @@ test "qwen27 hand-off: consumer A->B->A openModelBound refuses swap and attaches
     try landShard(io, d_b, 2);
     d_b.close(io);
     const dir_a = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/a", .{tmp.sub_path});
+    const flags: Remote.Flags = .{ .url = "http://localhost", .link = "test" };
+
+    // Swap A->B before load: bound loader refuses, and attach with real &bound refuses without attaching.
     var bound = try tf.checkpoint_identity.Bound.stamp(gpa, io, dir_a);
     defer bound.deinit();
     try std.Io.Dir.rename(tmp.dir, "a", tmp.dir, "a_aside", io);
     try std.Io.Dir.rename(tmp.dir, "b", tmp.dir, "a", io);
     try t.expectError(error.CheckpointChanged, tf.Checkpoint.openModelBound(gpa, io, &bound));
-    try std.Io.Dir.rename(tmp.dir, "a", tmp.dir, "b", io);
-    try std.Io.Dir.rename(tmp.dir, "a_aside", tmp.dir, "a", io);
     var h: Attached = .{};
     var why: []const u8 = "";
-    const flags: Remote.Flags = .{ .url = "http://localhost", .link = "test" };
-    try t.expectError(error.CheckpointUnbound, remote.attach(&h, io, a, flags, null, undefined, &why));
+    try t.expectError(error.CheckpointChanged, remote.attach(&h, io, a, flags, &bound, undefined, &why));
     try t.expect(h.link == null and h.host.remote == null and h.host.resume_peek == null);
-    var ck = try tf.Checkpoint.openModelBound(gpa, io, &bound);
+    try std.Io.Dir.rename(tmp.dir, "a", tmp.dir, "b", io);
+    try std.Io.Dir.rename(tmp.dir, "a_aside", tmp.dir, "a", io);
+
+    // Pre-load in-place rewrite A->B->A: loader refuses and poisons Bound so attach still refuses after restore.
+    {
+        var p_bound = try tf.checkpoint_identity.Bound.stamp(gpa, io, dir_a);
+        defer p_bound.deinit();
+        var da = try tmp.dir.openDir(io, "a", .{});
+        defer da.close(io);
+        try landShard(io, da, 2);
+        try t.expectError(error.CheckpointChanged, tf.Checkpoint.openModelBound(gpa, io, &p_bound));
+        try landShard(io, da, 1);
+        var h2: Attached = .{};
+        try t.expectError(error.CheckpointChanged, remote.attach(&h2, io, a, flags, &p_bound, undefined, &why));
+        try t.expect(h2.link == null and h2.host.remote == null and h2.host.resume_peek == null);
+    }
+
+    // Post-open in-place A->B->A: snapshot keeps consumed A even if disk temporarily holds B.
+    var bound2 = try tf.checkpoint_identity.Bound.stamp(gpa, io, dir_a);
+    defer bound2.deinit();
+    var ck = try tf.Checkpoint.openModelBound(gpa, io, &bound2);
     defer ck.close();
+    var da2 = try tmp.dir.openDir(io, "a", .{});
+    defer da2.close(io);
+    const sf = try da2.openFile(io, "model.safetensors", .{ .mode = .read_write });
+    defer sf.close(io);
+    var orig: [512]u8 = undefined;
+    const n = try sf.readPositionalAll(io, &orig, 0);
+    var mod: [512]u8 = undefined;
+    @memcpy(mod[0..n], orig[0..n]);
+    mod[n - 1] ^= 0xff;
+    try sf.writePositionalAll(io, mod[0..n], 0);
     try t.expectEqualSlices(u8, &@as([64]u8, @splat(1)), (try ck.get("m.w.weight")).bytes);
+    try sf.writePositionalAll(io, orig[0..n], 0);
+    if (bound2.name(a)) |got| {
+        try t.expect(std.mem.startsWith(u8, got, "checkpoint-"));
+    } else |err| {
+        try t.expectEqual(error.CheckpointChanged, err);
+    }
 }
