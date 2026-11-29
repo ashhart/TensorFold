@@ -65,7 +65,8 @@ const Copies = struct {
             self.part(b, e, &off, b.pool.ssm[m], self.slot * ssmBytes(c), ssmBytes(c));
         }
         const n = rowBytes(c, self.snap.at);
-        const kvs = if (self.snap.pages) 0 else self.c.attentions + @intFromBool(self.c.mtp != null); // TF_KV_SHARE: shared
+        // TF_KV_SHARE: a paged state copies no attention rows, they stay in the shared pages
+        const kvs = if (self.snap.pages) 0 else self.c.attentions + @intFromBool(self.c.mtp != null);
         for (0..kvs) |i| {
             const kv = if (i < self.c.attentions) self.c.kv[i] else self.c.mtp.?;
             if (!self.into) @import("kv_pages.zig").holds(kv, self.snap.at);
