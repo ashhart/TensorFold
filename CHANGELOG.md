@@ -712,6 +712,8 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Hunyuan-4 Flash CUDA gains paged sparse-indexer kernels with causal selection, exact pooled-score paging contracts and 43 planted controls (#5095). Thanks to @GrgaPalcic.
 
+- Hy4-flash on Metal: a completed reply's exact cache snapshot is taken before its live stream is released, so a later conversation turn can restore it; a startup failure after the disk store attaches also frees the RAM entries before their disk rows instead of stopping the writer through a freed pointer (#5648).
+
 - Server: a list of strings in `chat_template_kwargs.hidden_tools` now reaches the chat template as `hidden_tools`, so a template that filters its tool block by it shows only the chosen schemas; templates that do not read it render as before (#5537). Thanks to @hieulengoc.
 
 - Server: `POST /v1/audio/speech` accepts `speed` absent, `null` or `1` and sends the same audio as before, where it used to refuse any `speed`; with the new `--speech-speed` flag (off by default), a `speed` from 0.25 to 4 stretches the finished take to its length divided by `speed` with its pitch kept, and a streamed reply takes speed 1 only (#3137).
