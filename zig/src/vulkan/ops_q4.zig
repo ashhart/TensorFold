@@ -113,8 +113,7 @@ pub fn tileImage(act_f32: bool, m: u64) TileImage {
     return if (m >= tile_rows) .tile_rows else .tile;
 }
 
-/// The rows image's X workgroup count for an m x n grid at `local` threads; the
-/// dispatch is refused past `max_x_groups`, so the previous tile image must serve.
+/// Rows image X groups for an m x n grid; past max_x_groups, the previous tile image must serve.
 pub fn rowsGroups(m: u64, n: u64, local: u64) u64 {
     const threads = (m + tile_rows - 1) / tile_rows * ((n + 31) / 32 * 16);
     return (threads + local - 1) / local;
@@ -334,8 +333,7 @@ test "the tile image follows the activation kind and the chunk rows" {
 }
 
 test "the rows image yields to the tile when its grid cannot fit the X limit" {
-    // Synthena's synthetic case: bf16, aligned, m=4194304 n=1 k=64, X limit 65,535.
-    // The rows image needs 65,536 groups and is refused; the tile image's 16,384 fit.
+    // BF16 aligned m=4194304, n=1, k=64: rows needs 65,536 groups; tile's 16,384 fit.
     try testing.expectEqual(@as(u64, 65536), rowsGroups(4194304, 1, 256));
     try testing.expectEqual(TileImage.tile, tileImageFits(false, 4194304, 1, 256, 65535));
     try testing.expectEqual(TileImage.tile_rows, tileImageFits(false, 4194304, 1, 256, 65536));
