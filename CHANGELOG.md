@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: `--confidential` starts on macOS when the system's swap is encrypted, read from `vm.swapusage` in place of `mlockall`, which Darwin lacks, and refuses with a fixed message when it is off or unreadable (#5641, refs #5638). Thanks to @kotevcode.
+
 - TFQ3: PWV3 tables declare absolute row signs; an unmarked GLM `nonmoe.tffpw` record over 16384 rows is now refused before upload, naming the record and how to re-encode it, instead of decoding with possibly wrong signs; other families and routed experts load as before (#5630). Thanks @jbrownfield for the report.
 
 - Inkling 2 Mini on Metal: DFlash2 drafting now uses the shared adaptive draft-length rules (per-slot walk chances, fixed-block slack, copy-first and per-lane proposal clearing), so draft lengths follow each slot; drafted tokens match plain decoding (#5619, refs #3621).
