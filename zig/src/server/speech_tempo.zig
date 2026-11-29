@@ -28,10 +28,11 @@ pub fn stretch(a: Allocator, input: []const f32, sample_rate: u32, speed: f64) E
     const max_ana = input.len - win;
     const cstep: usize = @max(@as(usize, 1), sample_rate / 12000);
 
-    const out = try a.alloc(f32, target_len);
-    errdefer a.free(out);
+    // f64 sums keep overlapping finite f32 samples from overflowing before normalization.
+    const out = try a.alloc(f64, target_len);
+    defer a.free(out);
     @memset(out, 0);
-    const norm = try a.alloc(f32, target_len);
+    const norm = try a.alloc(f64, target_len);
     defer a.free(norm);
     @memset(norm, 0);
     const window = try a.alloc(f32, win);
@@ -67,10 +68,12 @@ pub fn stretch(a: Allocator, input: []const f32, sample_rate: u32, speed: f64) E
         last_syn = syn_pos;
         syn_pos += hs;
     }
-    for (out, norm) |*y, w| {
-        if (w > 1e-9) y.* /= w;
+    const result = try a.alloc(f32, target_len);
+    for (out, norm, result) |y, w, *r| {
+        const v = if (w > 1e-9) y / w else y;
+        r.* = @floatCast(v);
     }
-    return out;
+    return result;
 }
 
 fn fillHann(window: []f32) void {
@@ -82,10 +85,10 @@ fn fillHann(window: []f32) void {
     }
 }
 
-fn overlapAdd(out: []f32, norm: []f32, syn_pos: usize, frame: []const f32, window: []const f32) void {
+fn overlapAdd(out: []f64, norm: []f64, syn_pos: usize, frame: []const f32, window: []const f32) void {
     for (0..window.len) |i| {
-        const w = window[i];
-        out[syn_pos + i] += frame[i] * w;
+        const w: f64 = window[i];
+        out[syn_pos + i] += @as(f64, frame[i]) * w;
         norm[syn_pos + i] += w;
     }
 }
@@ -268,4 +271,11 @@ test "WSOLA rejects non-finite samples and out-of-range speeds and returns exact
     try std.testing.expectError(error.InvalidSpeed, stretch(std.testing.allocator, &ok, sr, 0.24));
     try std.testing.expectError(error.InvalidSpeed, stretch(std.testing.allocator, &ok, sr, 4.01));
     try std.testing.expectError(error.InvalidSpeed, stretch(std.testing.allocator, &ok, sr, std.math.nan(f64)));
+}
+
+test "WSOLA overlap sums stay finite for extreme finite samples" {
+    const input: [128]f32 = @splat(std.math.floatMax(f32));
+    const stretched = try stretch(std.testing.allocator, &input, 44100, 2.0);
+    defer std.testing.allocator.free(stretched);
+    for (stretched) |sample| try std.testing.expect(std.math.isFinite(sample));
 }
