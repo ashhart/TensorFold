@@ -206,14 +206,22 @@ test "TF_KV_SHARE Metal: the keep call site asks with the request's starts (Pass
     const starts = [_]u32{ 16, 300, 540 }; // a shifted schedule: 256 is no seam of it
     var s = try lanes.Stream.init(gpa, .{ .id = "k", .prompt = &ids, .max_new = 1, .chunks = &starts });
     defer s.deinit(gpa);
-    var mine = [_]u32{ 0, 1 };
     var path: [2]u32 = undefined;
+    // the stream holds its pages (the lane's), then keeps them: the store's keep retains each once more
+    var mine: [2]u32 = undefined;
+    try t.expect(pages.pool.hold(&mine));
     _ = Pass.keepInStore(&b, &s, 256, &mine, &path);
     try t.expectEqual(@as(usize, 1), store.keeps);
     try t.expectEqualSlices(u32, &starts, store.keep_starts); // the keep carries the stream's starts, not the grid's
+    for (mine) |id| pages.pool.release(id); // the stream ends: the store's holds remain
+    for (mine) |id| pages.pool.release(id); // and the store lets its holds go at the test's end
     // control: the stream without starts keeps on the grid
     var g = try lanes.Stream.init(gpa, .{ .id = "g", .prompt = &ids, .max_new = 1 });
     defer g.deinit(gpa);
-    _ = Pass.keepInStore(&b, &g, 256, &mine, &path);
+    var mine2: [2]u32 = undefined;
+    try t.expect(pages.pool.hold(&mine2));
+    _ = Pass.keepInStore(&b, &g, 256, &mine2, &path);
     try t.expectEqual(@as(usize, 0), store.keep_starts.len);
+    for (mine2) |id| pages.pool.release(id);
+    for (mine2) |id| pages.pool.release(id);
 }
