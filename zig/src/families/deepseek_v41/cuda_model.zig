@@ -223,7 +223,7 @@ pub const Model = struct {
         var so = try sg.optionsFromEnv();
         // rank 0's --prompt-cache-gib (or variable) on every rank: one resident limit, the same evictions
         so.resident_bytes = try @import("session_budget.zig").agree(&m.session.plan, so.resident_bytes, o.prompt_cache_gib);
-        m.cfg = if (o.bound) |b| try Config.parse(gpa, try b.readConfig(a)) else try Config.read(gpa, io, pack_dir);
+        m.cfg = try Config.readBound(gpa, io, pack_dir, o.bound, false);
         // the release's FP8 blocks parse (Metal runs them); refused here, before any pack or launch on CUDA
         if (@import("cuda_format.zig").problem(&m.cfg)) |text| {
             if (!quiet) std.log.err("{s}", .{text});

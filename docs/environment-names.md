@@ -261,6 +261,7 @@ reports the setting's own value, does not count as logging.
 | `TF_ANE_COLUMNS` | release, tool, test | other |
 | `TF_ATTENTION_PV_FP32` | release, tool, test | other |
 | `TF_CACHE_EVICT` | release, tool, test | other |
+| `TF_CACHE_WHY` | release, tool, test | other |
 | `TF_CHECKPOINT_REVISION` | release, tool, test | other |
 | `TF_COMM_BACKEND` | release, tool, test | other |
 | `TF_COOP_SPLIT` | release, tool, test | other |
@@ -648,7 +649,7 @@ reports the setting's own value, does not count as logging.
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
-| `TF_METAL4` | tool, test | other |
+| `TF_METAL4` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |
 | `TF_MINIMAX_GRAPHS` | release, tool, test | other |

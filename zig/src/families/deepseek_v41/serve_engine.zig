@@ -74,7 +74,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = model.asset_names.unset;
         return null;
     });
-    const s = Served.openExportingWith(a, gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.remote_prefill.produce, problem) catch |e| {
+    const s = Served.openWith(a, gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, o.remote_prefill.produce, o.remote_prefill.on(), problem) catch |e| {
         if (e == error.ExportRefused) return null; // `problem` says what to change
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
@@ -114,13 +114,15 @@ pub const Served = struct {
 
     /// `open` that also exports hand-offs (over `produce`'s link or TF_DSV41_HANDOFF_DUMP); else `ExportRefused`.
     pub fn openExporting(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, produce: ?[]const u8, problem: *[]const u8) !*Served {
-        return openExportingWith(gpa, gpa, io, dir, assets, drafts, context, prompt_cache_gib, produce, problem);
+        return openWith(gpa, gpa, io, dir, assets, drafts, context, prompt_cache_gib, produce, false, problem);
     }
 
-    fn openExportingWith(err_alloc: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, produce: ?[]const u8, problem: *[]const u8) !*Served {
+    fn openWith(err_alloc: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, produce: ?[]const u8, remote_prefill_on: bool, problem: *[]const u8) !*Served {
         const dump = try xl.dumpDir(problem);
-        // a hand-off's checkpoint stamped before the load reads a byte: Model reads those descriptors
-        var stamps = if (produce != null or dump != null) (@import("core").checkpoint_identity.Bound.stamp(gpa, io, dir) catch |err| {
+        const exporting = produce != null or dump != null;
+        // stamp once before Model reads a byte when exporting or receiving hand-offs
+        var stamps = if (exporting or remote_prefill_on) (@import("core").checkpoint_identity.Bound.stamp(gpa, io, dir) catch |err| {
+            if (!exporting) return err;
             problem.* = try std.fmt.allocPrint(err_alloc, "the hand-off export: cannot inspect {s} before loading ({s})", .{ dir, @errorName(err) });
             return error.ExportRefused;
         }) else null;
@@ -213,10 +215,12 @@ pub const Served = struct {
         }
         // the export before the host starts: a handoff request finds its exporter at admission
         s.exporting = null;
-        if (try s.exportOpen(err_alloc, bound_ptr, produce, problem)) |x| {
-            s.exporting = x;
-            s.host.exporter = x.exporter();
-        }
+        if (exporting) {
+            if (try s.exportOpen(err_alloc, bound_ptr, produce, problem)) |x| {
+                s.exporting = x;
+                s.host.exporter = x.exporter();
+            }
+        } else if (bound_ptr) |b| try b.referenced();
         errdefer if (s.exporting) |x| x.stop();
         try s.host.start();
         s.rec = Recorder.init(gpa, io, s.host.engine());
