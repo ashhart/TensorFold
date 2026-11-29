@@ -41,18 +41,23 @@ pub const DenseRows = struct {
 
     /// out [m, n] fp32 = x [m, k] bf16 times w [n, k] bf16 transposed; strides in elements, k % 8 == 0, 16 B aligned.
     pub fn rows(g: *const DenseRows, s: Stream, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, m: usize, n: usize, k: usize) !void {
-        return g.rowsWith(null, s, x, x_stride, w, out, out_stride, m, n, k);
+        return g.rowsWith(null, false, s, x, x_stride, w, out, out_stride, m, n, k);
+    }
+
+    /// rows in tf_dense_rows_tiled at any row count (the same bits): a caller whose rounds pass 16 rows.
+    pub fn rowsTiled(g: *const DenseRows, s: Stream, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, m: usize, n: usize, k: usize) !void {
+        return g.rowsWith(null, true, s, x, x_stride, w, out, out_stride, m, n, k);
     }
 
     /// rows with the scaled epilogue: out = fp32(bf16(x . w[n])) * scale[n], scale fp32 [n] (Dory's logits).
     pub fn rowsScaled(g: *const DenseRows, s: Stream, x: u64, x_stride: usize, w: u64, scale: u64, out: u64, out_stride: usize, m: usize, n: usize, k: usize) !void {
-        return g.rowsWith(scale, s, x, x_stride, w, out, out_stride, m, n, k);
+        return g.rowsWith(scale, false, s, x, x_stride, w, out, out_stride, m, n, k);
     }
 
-    fn rowsWith(g: *const DenseRows, scale: ?u64, s: Stream, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, m: usize, n: usize, k: usize) !void {
+    fn rowsWith(g: *const DenseRows, scale: ?u64, tiled: bool, s: Stream, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, m: usize, n: usize, k: usize) !void {
         if (k % 8 != 0 or x % 16 != 0 or w % 16 != 0 or x_stride % 8 != 0) return error.Misaligned;
         if (m == 0 or n == 0) return;
-        const wide = scale == null and m > tiled_from;
+        const wide = scale == null and (tiled or m > tiled_from);
         const i: usize = if (m == 1) 0 else if (m <= 4) 1 else if (m <= 16) 2 else 3;
         var a: launch_.Args = .{};
         a.add(x);
