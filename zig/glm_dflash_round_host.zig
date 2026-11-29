@@ -187,6 +187,8 @@ fn recordRound(one_sync: bool) !Round {
     e.m.mm.reduce = .{ .d = &d, .handle = @ptrFromInt(101) };
     e.m.mm.pdl = false;
     e.m.mm.prompt_fixed_k = false;
+    e.m.tiled = false;
+    e.m.packs = null;
     e.m.q4.group = .{ .d = &d, .handle = @ptrFromInt(102) };
     e.m.q4.gb10 = false;
     e.m.tfq3 = null;
