@@ -1,0 +1,1 @@
+- Flash Next TFQ3 on CUDA: passes of more than 16 rows group the routed experts by expert and decode an expert's weights once for several rows, so cold prompts read about three times faster on a GB10, with the same output bytes (#5602).
