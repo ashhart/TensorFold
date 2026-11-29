@@ -85,6 +85,21 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const profile_run = b.addRunArtifact(b.addTest(.{ .root_module = profile_module }));
     b.step("test-inkling2-profile-host", "Inkling 2 profiler counters and unchanged disabled recording-Metal sequence").dependOn(&profile_run.step);
     test_step.dependOn(&profile_run.step);
+    const forced_module = module(b, target, .Debug, "zig/inkling2_forced_path_host.zig");
+    const portable_core = forced_module.import_table.get("core").?;
+    const metal_core = b.createModule(.{ .root_source_file = b.path("zig/src/tensorfold.zig"), .target = target, .optimize = .Debug });
+    metal_core.addImport("core", metal_core);
+    for ([_][]const u8{ "metal", "kernel_sources", "inkling2_metal", "inkling2_metal_ref", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_tree_plan", "inkling2_small_ops_plan", "lanes", "living", "engine_api" }) |name| {
+        if (forced_module.import_table.get(name)) |dependency| metal_core.addImport(name, dependency);
+    }
+    forced_module.addImport("core", metal_core);
+    forced_module.addImport("forced_path_switches", b.createModule(.{ .root_source_file = b.path("zig/src/platform/forced_path_switches.zig"), .target = target, .optimize = .Debug }));
+    forced_module.addImport("cuda", @import("cuda_runtime.zig").runtime(b, target, .Debug, &.{}));
+    forced_module.addImport("hip", @import("hip.zig").hostRuntime(b, target, .Debug, portable_core));
+    const forced_run = b.addRunArtifact(b.addTest(.{ .root_module = forced_module }));
+    const forced_step = b.step("test-inkling2-forced-path-host", "Inkling 2 path selectors and seeded two-layer output bytes without GPU execution");
+    forced_step.dependOn(&forced_run.step);
+    test_step.dependOn(forced_step);
 
     // The metal module reaches Darwin-only std.c, so these tests run on macOS only, like main's Metal steps.
     if (target.result.os.tag == .macos) {

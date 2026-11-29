@@ -290,6 +290,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     }
     const native = server(b, target, gpu, build_options);
     b.step("native-hip", "tensorfold-native with the HIP engines into zig-out/native-hip/bin (-Dhip-arch)").dependOn(&b.addInstallArtifact(native, .{ .dest_dir = .{ .override = .{ .custom = "native-hip/bin" } } }).step);
+    @import("forced_paths.zig").hipDevices(b, target, optimize, gpu, native);
     @import("hip_contract.zig").steps(b, .{
         .target = target,
         .optimize = optimize,
@@ -318,9 +319,7 @@ pub const Engine = struct {
     lighton: *std.Build.Module,
     native: *std.Build.Module,
 };
-/// The HIP backend, the Qwen3.5 family over it and the native engines, on `kernels` (a stub on the host).
-pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, kernels: *std.Build.Module, hip_include: ?[]const u8) Engine {
-    const core = coreModule(b, target);
+fn runtimeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, kernels: *std.Build.Module, core: *std.Build.Module, hip_include: ?[]const u8) *std.Build.Module {
     const hip = b.createModule(.{ .root_source_file = b.path("zig/src/hip/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
     hip.addImport("core", core);
     hip.addImport("hip_kernels", kernels);
@@ -329,6 +328,13 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
         hip.addIncludePath(.{ .cwd_relative = dir });
         hip.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch.c"), .flags = &.{"-D__HIP_PLATFORM_AMD__"} });
     }
+    return hip;
+}
+
+/// The HIP backend, the Qwen3.5 family over it and the native engines, on `kernels` (a stub on the host).
+pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, kernels: *std.Build.Module, hip_include: ?[]const u8) Engine {
+    const core = coreModule(b, target);
+    const hip = runtimeModule(b, target, optimize, kernels, core, hip_include);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const serve = b.createModule(.{
@@ -537,6 +543,12 @@ fn compileSource(b: *std.Build, cc: Hipcc, arch: []const u8, source: LazyPath, o
     const object = run.addOutputFileArg(out);
     run.addFileArg(source);
     return object;
+}
+
+/// GPU-free HIP runtime over the existing empty host images; selector tests never execute these images.
+pub fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) *std.Build.Module {
+    const kernels = b.createModule(.{ .root_source_file = b.addWriteFiles().add("kernels.zig", stub) });
+    return runtimeModule(b, target, optimize, kernels, core, null);
 }
 
 /// The backend-neutral core (checkpoint formats, the kernel registry), as the other backends import it.
