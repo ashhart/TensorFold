@@ -8,6 +8,7 @@ const Config = @import("config.zig").Config;
 pub const Ref = @import("projection.zig").Ref;
 const Frame = @import("gpu_frame.zig").Frame;
 const ane_mlp = @import("ane_mlp.zig");
+const norm_steer = @import("norm_steer_gpu.zig");
 
 pub const Mixer = struct {
     ptr: *anyopaque,
@@ -129,7 +130,7 @@ pub const Stages = struct {
         // The direction for the block before this one rides along with the norm that adds that block's output.
         const dir = if (s.pending != null) s.direction(index - 1) else null;
         if (dir) |d| {
-            try m.kernels.normSteer(e, s.hidden, s.pending.?, wts.ref(layer.norm), f.get(.eps), f.get(.dims), s.residual, f.get(.input), f.get(.sums), d.buffer, d.alpha, h, s.rows);
+            try norm_steer.encode(&m.kernels, d.plan, e, s.hidden, s.pending.?, wts.ref(layer.norm), f.get(.eps), f.get(.dims), s.residual, f.get(.input), f.get(.sums), d.buffer, h, s.rows);
         } else {
             try m.kernels.normShift(e, s.hidden, s.pending, wts.ref(layer.norm), f.get(.eps), f.get(.dims), s.residual, f.get(.input), f.get(.sums), h, s.rows, m.config.shift_norms);
         }
@@ -298,7 +299,7 @@ pub const Stages = struct {
         // The last block's output is layer `layers - 1`, and the direction for it rides along with the norm.
         const dir = if (pending != null) s.direction(m.config.layers - 1) else null;
         if (dir) |d| {
-            try m.kernels.normSteer(e, t.at(s.hidden, h), pending.?, wts.ref(s.norm orelse m.weights.norm), f.get(.eps), t.dims, t.at(s.residual, h), t.at(f.get(.input), h), t.sums(f.get(.sums)), d.buffer, d.alpha, h, t.n);
+            try norm_steer.encode(&m.kernels, d.plan, e, t.at(s.hidden, h), pending.?, wts.ref(s.norm orelse m.weights.norm), f.get(.eps), t.dims, t.at(s.residual, h), t.at(f.get(.input), h), t.sums(f.get(.sums)), d.buffer, h, t.n);
         } else {
             try m.kernels.normShift(e, t.at(s.hidden, h), pending, wts.ref(s.norm orelse m.weights.norm), f.get(.eps), t.dims, t.at(s.residual, h), t.at(f.get(.input), h), t.sums(f.get(.sums)), h, t.n, m.config.shift_norms);
         }
@@ -345,13 +346,13 @@ pub const Stages = struct {
         if (!s.steer) return null;
         const plan = s.model.steer orelse return null;
         const buffer = plan.dir(@intCast(layer)) orelse return null;
-        return .{ .buffer = buffer, .alpha = plan.alpha };
+        return .{ .plan = plan, .buffer = buffer };
     }
 
-    /// A direction on the device with the strength it is added at.
+    /// A direction on the device and the plan it belongs to, whose alpha it is added at.
     pub const Direction = struct {
+        plan: *@import("steer.zig").Plan,
         buffer: mtl.Buffer,
-        alpha: f32,
     };
 };
 

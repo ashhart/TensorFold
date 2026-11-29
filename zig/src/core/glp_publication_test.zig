@@ -142,9 +142,16 @@ fn readReasonWithBadKey(a: std.mem.Allocator, base_model: []const u8, bad_key: [
     }
 }
 
-test "non-string base model or revision keys are refused instead of skipped" {
+test "non-string executable metadata keys are refused instead of skipped" {
     const a = std.testing.allocator;
-    const keys = [_][]const u8{ "glp.base_model", "general.base_model.0.repo_url", "glp.base_revision" };
+    const keys = [_][]const u8{
+        "glp.base_model",
+        "general.base_model.0.repo_url",
+        "glp.base_revision",
+        "glp.hook_point",
+        "glp.derived_at",
+        "glp.layer_ids_zero_based",
+    };
     for (keys) |bad_key| {
         for ([_][]const u8{ "Qwen/Qwen3.8-27B", "" }) |model| {
             const why = try readReasonWithBadKey(a, model, bad_key);
