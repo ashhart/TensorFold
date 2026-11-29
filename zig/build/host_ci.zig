@@ -65,6 +65,7 @@ const linux_compile = [_][]const u8{
     "compile-recurrent-bookkeeping-host",
     "compile-release-paths-host",
     "dsv41-prefill-heads",
+    "dsv41-prefill-contract",
 };
 
 const linux_deepseek = [_][]const u8{
@@ -144,6 +145,7 @@ const linux_host = [_][]const u8{
     "test-dsv41-assets-host",
     "test-dsv41-bounds-host",
     "test-dsv41-cuda-host",
+    "test-dsv41-prefill-contract-host",
     "test-dsv41-engram-alloc",
     "test-dsv41-env-host",
     "test-dsv41-kv",

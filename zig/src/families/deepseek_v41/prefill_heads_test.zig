@@ -80,6 +80,7 @@ test "prefill heads: world four emits and plans the padded 32-head operation" {
 
 test {
     _ = @import("prefill_heads_copy_test.zig");
+    _ = @import("prefill_contract_ref.zig");
 }
 
 test "prefill heads: several segments preserve row0 and group strides before the output projection" {

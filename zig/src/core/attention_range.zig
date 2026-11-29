@@ -53,6 +53,11 @@ pub fn prompt(d: usize, n: usize, p32: bool) Form {
 
 /// A head over n keys (k, v [n][d]): `point` float64's output, `half` how far fp32 may land (w, tau: n scratch).
 pub fn head(q: []const f64, k: []const f64, v: []const f64, n: usize, d: usize, scale: f64, f: Form, w: []f64, tau: []f64, point: []f64, half: []f64) void {
+    headSink(q, k, v, n, d, scale, f, null, w, tau, point, half);
+}
+
+/// `head` with a sink: a score of its own whose weight joins l and whose value is 0 (null: no sink, `head` itself).
+pub fn headSink(q: []const f64, k: []const f64, v: []const f64, n: usize, d: usize, scale: f64, f: Form, sink: ?f64, w: []f64, tau: []f64, point: []f64, half: []f64) void {
     var m: f64 = -std.math.inf(f64);
     var dmax: f64 = 0;
     for (0..n) |j| {
@@ -67,17 +72,25 @@ pub fn head(q: []const f64, k: []const f64, v: []const f64, n: usize, d: usize, 
         m = if (f.nan_max and (std.math.isNan(w[j]) or std.math.isNan(m))) std.math.nan(f64) else @max(m, w[j]);
         if (std.math.isFinite(tau[j])) dmax = @max(dmax, tau[j]);
     }
+    if (sink) |sv| m = @max(m, sv);
     var l: f64 = 0;
     var tmax: f64 = 0;
     var vmax: f64 = 0;
     for (w[0..n], tau[0..n]) |*p, *t| {
         const x = (m - p.*) + 2 * dmax; // |the computed s_j - max| at most
-        var e = t.* + u * x + if (f.exp_ulps) |c| (c[0] + c[1] * x) * 0x1p-23 else if (f.fast_exp) (3 + 1.2 * x) * 0x1p-23 else 0x1p-22;
-        if (f.chunk_exp) e += 0x1p-22 + u * x;
         p.* = @exp(p.* - m);
         l += p.*;
-        t.* = std.math.expm1(e);
+        t.* = std.math.expm1(expError(f, t.*, x));
         if (std.math.isFinite(t.*)) tmax = @max(tmax, t.*);
+    }
+    // the sink's weight: no dot, only its exp, and a value of 0
+    var ws: f64 = 0;
+    var ts: f64 = 0;
+    if (sink) |sv| {
+        ws = @exp(sv - m);
+        l += ws;
+        ts = std.math.expm1(expError(f, 0, (m - sv) + 2 * dmax));
+        if (std.math.isFinite(ts)) tmax = @max(tmax, ts);
     }
     for (v[0 .. n * d]) |x| if (std.math.isFinite(x)) {
         vmax = @max(vmax, @abs(x));
@@ -97,10 +110,12 @@ pub fn head(q: []const f64, k: []const f64, v: []const f64, n: usize, d: usize, 
         var r: f64 = 0;
         var dv: f64 = 0;
         for (0..n) |j| {
+            if (w[j] == 0) continue; // weight 0 (score -inf): an infinite value made point NaN above; skip its unbounded tau
             const x = v[j * d + e];
             r += w[j] * @abs(x);
             dv += w[j] * tau[j] * @abs(x - o);
         }
+        if (ws != 0) dv += ws * ts * @abs(o);
         r /= l;
         dv /= l;
         const e1 = dv / (1 - tmax);
@@ -108,6 +123,13 @@ pub fn head(q: []const f64, k: []const f64, v: []const f64, n: usize, d: usize, 
         const base = @abs(o) + e1 + en;
         half[e] = (e1 + en + (gamma(f.den) + f.div * u) * base) * (1 + 0x1p-20) + tiny;
     }
+}
+
+/// A weight's error before expm1: its score's spread `t` plus its exp's at |s - max| <= x.
+fn expError(f: Form, t: f64, x: f64) f64 {
+    var e = t + u * x + if (f.exp_ulps) |c| (c[0] + c[1] * x) * 0x1p-23 else if (f.fast_exp) (3 + 1.2 * x) * 0x1p-23 else 0x1p-22;
+    if (f.chunk_exp) e += 0x1p-22 + u * x;
+    return e;
 }
 
 /// P's cut after `head` (w, tau as it left them): each p only shrinks, so positive values move o down, negative up.
