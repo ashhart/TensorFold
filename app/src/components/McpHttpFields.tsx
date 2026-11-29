@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { McpServerConfig } from '../lib/types'
 import { useAuthoredText } from '../lib/preferences/useAuthoredText'
 import { Input, Button, Toggle } from './ui'
@@ -7,8 +8,14 @@ export function McpHttpFields({ draft, change }: {
   change: (patch: Partial<McpServerConfig>) => void
 }) {
   const tx = useAuthoredText()
+  const [renameRefused, setRenameRefused] = useState(false)
   const entries = Object.entries(draft.headers ?? {})
   const header = (index: number, key: string, value: string) => {
+    if (key !== entries[index]?.[0] && (value === '••••••••' || value === '[set]')) {
+      setRenameRefused(true)
+      return
+    }
+    setRenameRefused(false)
     const next = entries.map(([name, text], i) => i === index ? [key, value] : [name, text])
     if (next.some(([name], i) => i !== index && name.toLowerCase() === key.toLowerCase())) return
     change({ headers: Object.fromEntries(next) })
@@ -34,6 +41,7 @@ export function McpHttpFields({ draft, change }: {
         {tx('Remove')}
       </Button>
     </div>)}
+    {renameRefused && <p role="alert" className="text-[12px] text-danger">{tx('Re-enter the saved header value before renaming the header.')}</p>}
     <Button size="sm" variant="ghost" disabled={entries.length >= 32} onClick={() => {
       let name = 'authorization', index = 1
       while (entries.some(([key]) => key.toLowerCase() === name)) name = `x-header-${index++}`
