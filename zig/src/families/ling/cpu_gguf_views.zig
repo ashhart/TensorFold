@@ -17,13 +17,8 @@ pub fn expert(t: g.Tensor, index: usize) !g.Tensor {
 }
 
 pub fn row(t: g.Tensor, index: usize) !g.Tensor {
-    if (t.rank != 2 or index >= t.shape[1] or t.shape[1] == 0 or t.bytes.len != t.len or t.len % t.shape[1] != 0) return error.BadLingGgufRow;
-    const bytes = t.len / @as(usize, @intCast(t.shape[1]));
-    var out = t;
-    out.shape[1] = 1;
-    out.offset = std.math.add(usize, out.offset, index * bytes) catch return error.BadLingGgufRow;
-    out.len = bytes;
-    out.bytes = t.bytes[index * bytes ..][0..bytes];
+    var out = t.row(index) catch return error.BadLingGgufRow;
+    out.rank = 2;
     return out;
 }
 
