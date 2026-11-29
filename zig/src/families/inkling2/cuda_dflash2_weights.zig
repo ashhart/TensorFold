@@ -3,7 +3,6 @@ const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
 const cfg = @import("cuda_dflash2_config.zig");
-const target_weights = @import("weights.zig");
 pub const tensor_count = 6 + 15 * cfg.layers_n;
 
 pub const Conv = struct { base: u64 = 0, proj: u64 = 0 };
@@ -60,9 +59,19 @@ pub const Weights = struct {
         return w.put((try ck.expect(text, .bf16, dims)).bytes);
     }
 
+    /// All drafter tensors occupy one arena, with each tensor's start 256-byte aligned.
+    fn checkpointBytes(ck: *const core.Checkpoint) !usize {
+        var total: usize = 0;
+        for (ck.files.items) |file| for (file.names.values()) |entry| {
+            const padded = std.mem.alignForward(usize, entry.end - entry.begin, 256);
+            total = try std.math.add(usize, total, padded);
+        };
+        return total;
+    }
+
     pub fn load(d: *const cuda.Driver, ck: *core.Checkpoint) !Weights {
-        const total = try target_weights.checkpointBytes(ck);
-        var w: Weights = .{ .arena = try cuda.DeviceBuffer.alloc(d, @max(total + tensor_count * 256, 256)) };
+        const total = try checkpointBytes(ck);
+        var w: Weights = .{ .arena = try cuda.DeviceBuffer.alloc(d, @max(total, 256)) };
         errdefer w.deinit();
         w.fc = try w.tensor(ck, "fc.weight", .{}, &.{ cfg.hidden, 4 * cfg.hidden });
         w.hidden_norm = try w.tensor(ck, "hidden_norm.weight", .{}, &.{cfg.hidden});
@@ -100,4 +109,19 @@ test "DFlash2 weight arena covers every uploaded tensor's alignment" {
     }
     try std.testing.expectEqual(tensor_count * 256 - 255, w.used);
     try std.testing.expectError(error.DFlash2WeightsOverflow, w.alloc(256));
+}
+
+test "DFlash2 checkpoint sizing includes unscoped drafter tensors" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var names: core.safetensors.Header = .empty;
+    try names.put(arena.allocator(), "fc.weight", .{ .dtype = .bf16, .rank = 0, .shape = @splat(1), .begin = 0, .end = 1 });
+    try names.put(arena.allocator(), "layers.0.input_layernorm.weight", .{ .dtype = .bf16, .rank = 0, .shape = @splat(1), .begin = 256, .end = 258 });
+    var file: core.safetensors.File = undefined;
+    file.names = names;
+    var ck: core.Checkpoint = .{ .gpa = std.testing.allocator, .io = std.testing.io };
+    defer ck.files.deinit(std.testing.allocator);
+    defer ck.used.deinit(std.testing.allocator);
+    try ck.files.append(std.testing.allocator, file);
+    try std.testing.expectEqual(@as(usize, 512), Weights.checkpointBytes(&ck));
 }
