@@ -20,3 +20,4 @@
 #include "contract_hy4_engram_fp8_controls.cuh"
 #include "contract_mhc_controls.cuh"
 #include "contract_hy4_mla_paged_controls.cuh"
+#include "contract_hy4_index_paged_controls.cuh"
