@@ -12,7 +12,7 @@ fn refuse(why: *Why, comptime fmt: []const u8, args: anytype) Error {
 }
 
 /// The text a key holds, null when the key is absent; a key of another type is refused, not skipped.
-fn text(file: gguf.File, key: []const u8, why: *Why) Error!?[]const u8 {
+pub fn text(file: gguf.File, key: []const u8, why: *Why) Error!?[]const u8 {
     const v = file.find(key) orelse return null;
     return switch (v) {
         .string => |s| s,
@@ -20,12 +20,16 @@ fn text(file: gguf.File, key: []const u8, why: *Why) Error!?[]const u8 {
     };
 }
 
-/// Base model and revision strings from a residual file, refusing any present non-string value.
-pub fn baseIdentity(file: gguf.File, why: *Why) Error!struct { model: []const u8, revision: []const u8 } {
-    const base_model = try text(file, "glp.base_model", why);
-    const repo_url = try text(file, "general.base_model.0.repo_url", why);
-    const base_revision = try text(file, "glp.base_revision", why);
-    return .{ .model = base_model orelse repo_url orelse "", .revision = base_revision orelse "" };
+/// Refuse any GGUF file that repeats a metadata key so a later invalid or conflicting value cannot be hidden.
+pub fn checkDuplicateKeys(a: std.mem.Allocator, file: gguf.File, why: *Why) Error!void {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(a);
+    try seen.ensureTotalCapacity(a, @intCast(file.entries.len));
+    for (file.entries) |e| {
+        if (seen.getOrPutAssumeCapacity(e.key).found_existing) {
+            return refuse(why, "the file holds the key \"{f}\" twice", .{std.zig.fmtString(e.key)});
+        }
+    }
 }
 
 /// The unsigned integer a key holds, null when the key is absent; text, a float or a negative number is refused.
@@ -51,20 +55,14 @@ fn directionId(name: []const u8, why: *Why) Error!u32 {
     return std.fmt.parseInt(u32, tail, 10) catch return refuse(why, "\"{f}\" names a layer past 32 bits", .{std.zig.fmtString(name)});
 }
 
-/// Keys that carry another reading of the file, or an interpretation this reader lacks, and a key given twice.
-fn checkKeys(a: std.mem.Allocator, file: gguf.File, why: *Why) Error!void {
-    var seen: std.StringHashMapUnmanaged(void) = .empty;
-    defer seen.deinit(a);
-    try seen.ensureTotalCapacity(a, @intCast(file.entries.len));
+/// Keys that carry another reading of the file or an interpretation this reader lacks.
+fn checkKeys(file: gguf.File, why: *Why) Error!void {
     for (file.entries) |e| {
         if (std.mem.startsWith(u8, e.key, "dspark.")) {
             return refuse(why, "the file carries dspark.* keys: a pre-GLP internal build, to be re-exported as GLP", .{});
         }
         if (std.mem.eql(u8, e.key, "glp.dir_scales") or std.mem.eql(u8, e.key, "glp.layer_scales")) {
             return refuse(why, "the file carries {s}: per-direction and per-layer scales are not implemented", .{e.key});
-        }
-        if (seen.getOrPutAssumeCapacity(e.key).found_existing) {
-            return refuse(why, "the file holds the key \"{f}\" twice", .{std.zig.fmtString(e.key)});
         }
     }
 }
@@ -160,7 +158,7 @@ fn digest(file: gguf.File) ?[32]u8 {
 }
 
 /// The base checkpoint as the file names it: the repo id and the commit pin, either empty when unnamed.
-const Base = struct { repo: []const u8 = "", revision: []const u8 = "" };
+pub const Base = struct { repo: []const u8 = "", revision: []const u8 = "" };
 
 /// The base model GGUF's own keys name: one repo, by URL or by organization and name, and its version.
 fn canonicalBase(a: std.mem.Allocator, file: gguf.File, why: *Why) Error!Base {
@@ -191,7 +189,7 @@ fn canonicalBase(a: std.mem.Allocator, file: gguf.File, why: *Why) Error!Base {
 }
 
 /// The base checkpoint: GGUF's keys, and glp.base_model and glp.base_revision where named too; they must agree.
-fn baseOf(a: std.mem.Allocator, file: gguf.File, why: *Why) Error!Base {
+pub fn baseOf(a: std.mem.Allocator, file: gguf.File, why: *Why) Error!Base {
     var base = try canonicalBase(a, file, why);
     if (try text(file, "glp.base_model", why)) |own| if (own.len > 0) {
         const repo = glp.repoId(own);
@@ -213,7 +211,7 @@ fn baseOf(a: std.mem.Allocator, file: gguf.File, why: *Why) Error!Base {
 
 /// Read the version 3 file the container `file` holds and accept it, or refuse it; `bytes` are the file's own.
 pub fn read(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, why: *Why) Error!glp.Vector {
-    try checkKeys(a, file, why);
+    try checkKeys(file, why);
     const hook = try declared(file, why);
     const alpha = try alphaDefault(file, why);
     const found = try directions(a, file, why);
