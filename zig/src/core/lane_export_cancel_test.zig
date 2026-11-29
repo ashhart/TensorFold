@@ -68,3 +68,73 @@ test "handoff: a request cancelled by its cut takes no snapshot and exports noth
     try t.expectEqual(@as(?usize, null), gone.tokens); // no snapshot was taken, none handed to the exporter
     try t.expectEqual(@as(?usize, null), gone.kept);
 }
+
+const CancelBeforeCut = struct {
+    releases: u32 = 0,
+    reason: ?api.Reason = null,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn check(_: *anyopaque) bool {
+        return true;
+    }
+
+    fn onPrefill(ctx: *anyopaque, s: *lanes.Stream, _: usize) void {
+        s.cancel_check = .{ .ptr = ctx, .check = check };
+    }
+
+    fn onRelease(ctx: *anyopaque, _: *lanes.Stream) void {
+        const self: *@This() = @ptrCast(@alignCast(ctx));
+        self.releases += 1;
+    }
+
+    fn onEvent(ctx: *anyopaque, _: api.Id, ev: *const api.Event) void {
+        const self: *@This() = @ptrCast(@alignCast(ctx));
+        switch (ev.*) {
+            .finished => |f| {
+                self.reason = f.reason;
+                self.done.store(true, .release);
+            },
+            else => {},
+        }
+    }
+};
+
+fn cancelDuringPrefill(chunked: bool) !void {
+    var cfg = try lanes.Config.init(t.allocator, .{}, 1, 0);
+    defer cfg.deinit(t.allocator);
+    var state: CancelBeforeCut = .{};
+    var fake: lanes.fake.Fake = .{
+        .gpa = t.allocator,
+        .prefill_chunks = 3,
+        .prefill_hook = CancelBeforeCut.onPrefill,
+        .prefill_hook_ctx = &state,
+        .release_hook = CancelBeforeCut.onRelease,
+        .release_hook_ctx = &state,
+    };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    const be = if (chunked) fake.stepped() else fake.backend();
+    var core = lanes.Engine.init(t.allocator, &cfg, be, clock.clock());
+    defer core.deinit();
+    var exp: rt.Exp = .{ .fake = &fake };
+    var host = api.LaneHost.init(t.allocator, t.io, &core, .{ .lanes = 1 });
+    host.exporter = exp.exporter();
+    try host.start();
+    defer host.stop();
+    try host.engine().submit(1, &.{ .prompt = &rt.six, .max_tokens = 8, .handoff = rt.id }, .{ .ctx = &state, .event = CancelBeforeCut.onEvent });
+    const until = std.Io.Clock.awake.now(t.io).toNanoseconds() + 5 * std.time.ns_per_s;
+    while (!state.done.load(.acquire)) {
+        if (std.Io.Clock.awake.now(t.io).toNanoseconds() > until) return error.ExportFixtureTimeout;
+        try std.Io.sleep(t.io, .fromMilliseconds(1), .awake);
+    }
+    try t.expectEqual(api.Reason.cancelled, state.reason.?);
+    try t.expectEqual(@as(u32, 1), exp.calls);
+    try t.expect(exp.why != null);
+    try t.expectEqual(@as(?usize, null), exp.tokens);
+    try t.expectEqual(@as(u32, 1), state.releases);
+}
+
+test "handoff: cancelling during whole or chunked prefill notifies exporter once and releases backend once" {
+    try cancelDuringPrefill(false);
+    try cancelDuringPrefill(true);
+}
