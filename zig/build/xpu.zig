@@ -155,6 +155,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         fn_runner.addImport("xpu_tp", tp_mod);
         fn_runner.addImport("core", runner_core);
         fn_runner.addImport("ze", ze_mod);
+        fn_runner.addImport("device_id", device_id_mod);
         const fn_exe = b.addExecutable(.{ .name = "xpu-flashnext", .root_module = fn_runner });
         b.step("xpu-flashnext", "Build the Qwen3.8 Flash Next XPU TP={1,2,4} forward & MTP runner").dependOn(&b.addInstallArtifact(fn_exe, .{}).step);
     }
