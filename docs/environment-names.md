@@ -271,6 +271,7 @@ reports the setting's own value, does not count as logging.
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
+| `TF_CUDA_QWEN_PROMPT_STAGES2` | release, tool, test | other |
 | `TF_CUDA_SCHED` | release, tool, test | other |
 | `TF_CUDA_SEGMENTS` | release, tool, test | other |
 | `TF_CUDA_TEST_ATTN_MT2` | release, tool, test | other |
@@ -676,6 +677,7 @@ reports the setting's own value, does not count as logging.
 | `TF_Q27_GEMM` | release, tool, test | other |
 | `TF_Q27_IDLE_RELEASE` | release, tool, test | writes |
 | `TF_Q27_KV_GROW` | release, tool, test | other |
+| `TF_Q27_METAL4` | release, tool, test | other |
 | `TF_Q27_MTP_GPU_PICK` | release, tool, test | other |
 | `TF_Q27_PASS_PROFILE` | release, tool, test | logs |
 | `TF_Q27_POCKET_OFF` | release, tool, test | other |
