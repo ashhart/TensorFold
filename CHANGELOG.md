@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Start: each platform's quick start is one command into managed `start --check`, and Windows now uses the managed start path instead of refusing it; no inference path changes (#5589, part of #3626).
+
 - CUDA: the captured-kernel loaders, generic and DeepSeek-V4.1, refuse a spec by kernel name with `error.PdlMismatch` when its launch `pdl` disagrees with its `PDL` constant (a spec with no `PDL` constant may launch only without PDL, and a malformed one is refused), checking every spec before any module loads; matching specs load and launch as before (#2899, refs #2715).
 
 - Metal: opt-in GLP additive control vectors for Qwen3.8-27B through `--glp FILE` and `--glp-alpha`, in the GLP format of the `weightless` project; startup reports the escaped filename, the file's SHA-256 and that replies are steered, other modes and malformed files are refused, saved conversation states carry the file hash and strength in their identity, and output is unchanged without `--glp` (#1835, fixes #1834). Thanks @BlivionIaG.
