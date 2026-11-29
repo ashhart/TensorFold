@@ -1,4 +1,4 @@
-//! Inkling 2's HIP convs and their rewind (the inkling2_conv image), from the code objects for all four chips.
+//! Inkling 2's HIP convs, rewind and router (the inkling2_conv image), from the code objects for all four chips.
 const std = @import("std");
 const hip_records = @import("hip_records.zig");
 const limits = @import("limits.zig");
@@ -8,7 +8,7 @@ fn launch(comptime symbol: []const u8, threads: u32) limits.HipLaunch {
     return .{ .name = "inkling2_conv " ++ symbol, .symbol = symbol, .image = "inkling2_conv", .threads = threads };
 }
 
-pub const records = [11]Record{
+pub const records = [18]Record{
     .{ .launch = launch("tf_ink2_conv", 256), .usage = .{ .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_conv_ctl_x_first", 256), .usage = .{ .{ .vgprs = 31, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_conv_ctl_reversed", 256), .usage = .{ .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 29, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
@@ -20,9 +20,16 @@ pub const records = [11]Record{
     .{ .launch = launch("tf_ink2_conv_ctl_state_late", 256), .usage = .{ .{ .vgprs = 31, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 30, .sgprs = 54, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_conv_rewind", 256), .usage = .{ .{ .vgprs = 7, .sgprs = 18, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 7, .sgprs = 18, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 7, .sgprs = 18, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 7, .sgprs = 16, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_conv_rewind_ctl_late", 256), .usage = .{ .{ .vgprs = 7, .sgprs = 18, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 7, .sgprs = 18, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 7, .sgprs = 18, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 7, .sgprs = 16, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
+    .{ .launch = launch("tf_ink2_route", 256), .usage = .{ .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
+    .{ .launch = launch("tf_ink2_route_ctl_high_id", 256), .usage = .{ .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
+    .{ .launch = launch("tf_ink2_route_ctl_nan_last", 256), .usage = .{ .{ .vgprs = 61, .sgprs = 38, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 38, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 38, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 38, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
+    .{ .launch = launch("tf_ink2_route_ctl_sel_den", 256), .usage = .{ .{ .vgprs = 64, .sgprs = 50, .lds = 16384, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 64, .sgprs = 50, .lds = 16384, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 64, .sgprs = 50, .lds = 16384, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 64, .sgprs = 50, .lds = 16384, .private = 0, .bound = 256, .wave = 32 } } },
+    .{ .launch = launch("tf_ink2_route_ctl_eps_first", 256), .usage = .{ .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
+    .{ .launch = launch("tf_ink2_route_ctl_sel_order", 256), .usage = .{ .{ .vgprs = 49, .sgprs = 50, .lds = 16384, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 49, .sgprs = 50, .lds = 16384, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 49, .sgprs = 50, .lds = 16384, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 49, .sgprs = 50, .lds = 16384, .private = 0, .bound = 256, .wave = 32 } } },
+    .{ .launch = launch("tf_ink2_route_ctl_expf", 256), .usage = .{ .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 61, .sgprs = 50, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
 };
 
-test "Inkling 2 HIP conv launch records cover the convs, the rewind and their controls on all served chips" {
-    try std.testing.expectEqual(@as(usize, 11), records.len);
+test "Inkling 2 HIP conv launch records cover the convs, the rewind, the router and their controls on all served chips" {
+    try std.testing.expectEqual(@as(usize, 18), records.len);
     try std.testing.expectEqual(@as(usize, 0), try hip_records.check(std.testing.allocator, &records, false));
 }

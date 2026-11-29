@@ -134,7 +134,7 @@ pub fn steps(b: *std.Build, o: Options) void {
             .{ .name = "inkling2_conv_hip", .module = inkling2Conv(b, b.graph.host, .Debug, o.host, conv_dense) },
         },
     }) }));
-    const conv_step = b.step("test-inkling2-conv-hip-host", "Inkling 2's HIP conv and rewind launches and their host models without a device");
+    const conv_step = b.step("test-inkling2-conv-hip-host", "Inkling 2's HIP conv, rewind and router launches and their host models without a device");
     for ([_]*std.Build.Step{ &conv_plan.step, &conv_ref.step }) |st| {
         conv_step.dependOn(st);
         o.test_step.dependOn(st);
@@ -209,7 +209,7 @@ fn inkling2Logits(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
 }
 
-/// Inkling 2's HIP convs and rewind over `hip_mod` and `dense_mod`, whose `config` is the family's.
+/// Inkling 2's HIP convs, rewind and router over `hip_mod` and `dense_mod`, whose `config` is the family's.
 fn inkling2Conv(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, dense_mod: *std.Build.Module) *std.Build.Module {
     const root = b.path("zig/src/families/inkling2/hip_conv.zig");
     const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_dense_hip", .module = dense_mod } };
