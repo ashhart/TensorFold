@@ -17,6 +17,7 @@ pub fn open(h: anytype, comptime F: type, gpa: Allocator, loaded: anytype, o: ap
         const copies: pc.Snapshots = .{ .ptr = loaded.target, .vtable = &snaps.Snaps(F, image).vtable };
         const rules = snaps.storeRules(F, o.tp, @import("cuda_startup.zig").rows(F, loaded));
         store.* = pc.Store.init(gpa, copies, rules, if (@hasDecl(F, "snap_slots")) cache else try snaps.cacheBudget(F, loaded.target, cache));
+        if (@hasDecl(F, "snap_link")) F.snap_link(loaded.target, store);
         errdefer {
             const disk = store.disk;
             store.deinit();
