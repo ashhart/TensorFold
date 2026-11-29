@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: the Qwen27 mixed-input Metal byte checks now run their 2,048-row cases on GPUs without tensor units too (#5587, fixes #2940).
+
 - Server: `--confidential` refuses image, video and PDF input and loads libraries only from the engine's folder, system folders or listed CUDA names (#5344, part of #5176). Thanks to @kotevcode.
 
 - Qwen3.5 on CUDA can select BF16 input-embedding residency for ModelOpt and compressed-tensors NVFP4 checkpoints; `auto` uses host rows when device-memory admission requires them, while `device` and `host` request explicit placement (issue #4942, PR #5052).
@@ -24,14 +26,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Sampling: host draws through `gpu_rule.sample` and `gpu_full.plan`, which serve streams that share a round, keep their `top_k` and `top_p` candidates with a bounded heap or a selection instead of sorting every logit in the row, and every draw keeps its token (#3455, fixes #3396).
 
-
-
 - Tests: ERNIE 5.5's window-merge host test frees its token buffer when the count buffer's allocation fails (thanks @Bizuayeu).
 
 - Qwen3.8-27B on Metal: `TF_Q27_PHASE_TRACE` (off by default) writes one timing line per drafted round, with Metal command-buffer times around verify, drafter head and pick, for profiling; output is unchanged (#5171).
 
 - Serve: with `--execution-witness` and `--confidential`, the witness snapshot and each reply's binding carry `"confidential": true` and the preparation hash binds the flag; witnesses without `--confidential` are unchanged (thanks @kotevcode).
-- Tests: the Qwen27 mixed-input Metal byte checks now run their 2,048-row cases on GPUs without tensor units too (#N, fixes #2940).
 
 - `tools/bench_cache_agents.py run --trace agent_edits` replays agent conversations after a history edit: at the midpoint each conversation's first user message is rewritten and its history regrown (#5450, thanks @devopsfortunato).
 
