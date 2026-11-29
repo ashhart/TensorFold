@@ -200,6 +200,19 @@ async function main() {
     assert.equal(service.requestLogPath(), B, 'the padded value reads as its trimmed path')
     const paddedServe = (await h.records()).filter((row) => row.kind === 'serve').at(-1)
     assert.equal(paddedServe.requestLog, B, 'the child was spawned with the same trimmed path the view reads')
+    assert.equal((await readActivity()).path, B, 'Activity reads the padded launch as the same trimmed path')
+    await service.unload()
+
+    // (2b) A whitespace-only saved value is no log for both the child and Activity, even with the parent env set.
+    await service.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: ' ' })
+    await service.load(REPO)
+    await waitFor(() => service.supervisor.status().state === 'ready', 20_000, 'the whitespace-only launch')
+    const whitespaceServe = (await h.records()).filter((row) => row.kind === 'serve').at(-1)
+    assert.equal(whitespaceServe.requestLog, null, 'the child was not given a whitespace path')
+    assert.equal(service.requestLogPath(), null, 'a whitespace-only launch reports no path')
+    const whitespaceActivity = await readActivity()
+    assert.equal(whitespaceActivity.path, null, 'Activity reports no log for the whitespace-only launch')
+    assert.equal(whitespaceActivity.read, false, 'Activity does not read the parent file for a whitespace-only launch')
     await service.unload()
 
     // (3a) /tokenize sends partial bytes and destroys the socket: the load rejects promptly,
@@ -269,12 +282,13 @@ async function main() {
     // Initial default A -> typed override C is what Refresh resends -> cleared to blank omits the
     // override and the field follows the new server default B.
     let serverDefault = A
+    const longError = 'x'.repeat(200)
     const calls: Array<{ path?: string }> = []
     ;(globalThis as { window?: { tensorfoldStudio?: unknown } }).window!.tensorfoldStudio = {
       requestLogViewRead: async (input?: { path?: string }) => {
         calls.push(input ?? {})
         const path = input?.path ?? serverDefault
-        return { path, read: true, reason: null, truncated: false, entries: [{ id: 'chatcmpl-1', status: 200 }] }
+        return { path, read: true, reason: null, truncated: false, entries: [{ id: 'chatcmpl-1', status: 200, error: longError }] }
       },
     }
     // An absolute alias keeps the stub resolvable from every importing directory (jiti resolves
@@ -305,6 +319,16 @@ async function main() {
         if (out.el) return
       }
     }
+    const errorWrapped = (node: unknown): boolean => {
+      const items = Array.isArray(node) ? node : [node]
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue
+        const el = item as { props?: { className?: string; children?: unknown } }
+        if (el.props?.children === longError && typeof el.props.className === 'string' && el.props.className.split(/\s+/).includes('break-words')) return true
+        if (errorWrapped(el.props?.children)) return true
+      }
+      return false
+    }
     const render = () => { stub.startRender(); return (RequestLogPanel as unknown as () => unknown)() }
     const control = (name: string) => {
       const found = { el: null as Elm | null }
@@ -328,6 +352,7 @@ async function main() {
     await waitFor(() => calls.length >= 3, 2_000, 'the cleared read')
     assert.equal(calls[2].path, undefined, 'clearing the input drops the override from the request')
     assert.equal(control('Input').value, B, 'the cleared field follows the new server default B')
+    assert.equal(errorWrapped(render()), true, 'the long reply error gets the break-words treatment')
 
     console.log('request-log launch-time tests passed')
   } finally {

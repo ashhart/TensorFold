@@ -86,8 +86,7 @@ export async function freeLoopbackPort(): Promise<number> {
   })
 }
 
-// One JSON request to the engine with the launch key. `ok` is false only for a transport or
-// timeout failure — a completed response, even non-200 or unparseable, counts as an answer.
+// One JSON request with the launch key; ok is false only for a transport or timeout failure.
 function engineJson(port: number, apiKey: string, method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = 2000): Promise<{ ok: boolean; doc: any | null }> {
   return new Promise((resolve) => {
     const payload = body === undefined ? undefined : JSON.stringify(body)
@@ -102,8 +101,7 @@ function engineJson(port: number, apiKey: string, method: 'GET' | 'POST', path: 
         if (res.statusCode !== 200) return settle({ ok: true, doc: null })
         try { settle({ ok: true, doc: JSON.parse(text) }) } catch { settle({ ok: true, doc: null }) }
       })
-      // A child that dies mid-response never fires 'end': settle on the stream's own fate instead
-      // of waiting for the timeout, so a starting server never sits on a dead port.
+      // A child that dies mid-response never fires 'end': settle on the stream's fate, not the timeout.
       res.once('aborted', () => settle({ ok: false, doc: null }))
       res.once('error', () => settle({ ok: false, doc: null }))
       res.once('close', () => { if (!res.complete) settle({ ok: false, doc: null }) })
@@ -124,9 +122,7 @@ function positiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
-// The served prompt-plus-reply limit: /v1/models reports max_model_len when the engine has one;
-// otherwise /tokenize's max_model_len (null there means no limit is set). A false `ok` means the
-// request never got an HTTP answer at all (the child died), unlike a valid answer of 'no limit'.
+// The served prompt-plus-reply limit; ok:false means no HTTP answer, unlike a valid 'no limit'.
 export async function readContextWindow(port: number, apiKey: string, model: string, models: { data: any[] } | null): Promise<{ ok: boolean; contextWindow: number | null }> {
   const entry = models?.data.find((m) => m?.id === model) ?? models?.data[0]
   const listed = positiveInt(entry?.max_model_len) ?? positiveInt(entry?.context_length)
@@ -432,12 +428,7 @@ export class EngineSupervisor {
   private fail(message: string): never {
     this.state = 'failed'
     this.launchRequestLog = null
-    // Nothing serves these any more: keep them null so no caller reuses a dead endpoint.
-    this.port = null
-    this.apiKey = null
-    this.model = null
-    this.drafter = null
-    this.contextTokens = null
+    this.port = null; this.apiKey = null; this.model = null; this.drafter = null; this.contextTokens = null // nothing serves these now
     this.message = message
     this.changed()
     throw new Error(message)
@@ -445,8 +436,7 @@ export class EngineSupervisor {
 
   private async start(model: string, signal?: AbortSignal): Promise<LiveEngine> {
     const generation = ++this.generation
-    // The next launch has no effective values until its own environment is captured below.
-    this.launchRequestLog = null
+    this.launchRequestLog = null // no effective value until this launch captures its environment
     this.state = 'starting'
     this.model = model
     this.drafter = null
@@ -513,11 +503,9 @@ export class EngineSupervisor {
     // Independently reject a stale injected binary prefix as well as the normal serve choice.
     if (!CORTHEON_RELEASE_POLICY.enabled && [...binary.args, ...args].includes('--cortheon')) this.fail(CORTHEON_RELEASE_POLICY.reason)
     const env: NodeJS.ProcessEnv = { ...this.deps.env(), TENSORFOLD_API_KEY: apiKey, TENSORFOLD_NO_UPDATE_CHECK: '1' }
-    // The child and the activity view must name one file, so normalise the value in the map the
-    // child is spawned with: trim it, or drop it so both see the same 'no request log'.
+    // The child and the activity view must name one file: trim the value, or drop it when blank.
     const declaredLog = typeof env.TENSORFOLD_REQUEST_LOG === 'string' ? env.TENSORFOLD_REQUEST_LOG.trim() : ''
-    if (declaredLog) env.TENSORFOLD_REQUEST_LOG = declaredLog
-    else delete env.TENSORFOLD_REQUEST_LOG
+    if (declaredLog) env.TENSORFOLD_REQUEST_LOG = declaredLog; else delete env.TENSORFOLD_REQUEST_LOG
     this.launchRequestLog = declaredLog || null
     const child = spawn(binary.command, [...binary.args, ...args], { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     this.child = child
@@ -564,12 +552,9 @@ export class EngineSupervisor {
     }
     if (exited || !this.child || generation !== this.generation) this.fail(exited ?? 'Engine start was cancelled.')
     const context = await readContextWindow(port, apiKey, model, models)
-    // A dead child fails the /tokenize request at the transport level, which is not the same as a
-    // live server that reports no limit: only the first one refuses the ready transition.
+    // A dead child fails /tokenize at the transport level; that is not a live server with no limit.
     if (!context.ok) {
-      // Nothing will answer this port now: take the child down with the failed start so no orphan
-      // keeps serving /v1/models behind a rejected load. stopNow owns the bounded teardown
-      // (SIGTERM, then SIGKILL on the stop grace) and clears the endpoint fields itself.
+      // A failed probe takes the child down with the start; stopNow owns the bounded teardown.
       if (this.child === child) await this.stopNow('stopped', null)
       this.fail(exited ?? `${model} stopped answering during the context check.`)
     }
