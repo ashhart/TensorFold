@@ -28,6 +28,7 @@ test {
     _ = @import("mla_paged_cuda.zig");
     _ = @import("mla_c1_cuda.zig");
     _ = @import("mla_c2_cuda.zig");
+    _ = @import("index_paged_cuda.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("bf16_rows_test.zig");
 }
 
