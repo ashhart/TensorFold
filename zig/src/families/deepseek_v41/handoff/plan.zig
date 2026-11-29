@@ -75,7 +75,7 @@ pub const Shape = struct {
 
     pub fn check(s: Shape) error{ BadGeometry, BadShape }!void {
         try s.geo.check();
-        if (s.upto == 0 or s.upto > 1 << 20 or s.chunk == 0) return error.BadShape;
+        if (s.upto == 0 or s.upto > 1 << 20 or s.chunk == 0 or s.chunk > chunk_bytes) return error.BadShape;
         if (s.shards == 0 or s.shards > max_world or s.shard >= s.shards) return error.BadShape;
         if (s.split != (s.shards > 1)) return error.BadShape;
         if (s.ds_rows > @min(s.upto, s.geo.window)) return error.BadShape;

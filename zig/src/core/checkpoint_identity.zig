@@ -397,7 +397,7 @@ pub const Bound = struct {
     entries: []const Entry, // config.json, the index, then each shard in Content's order
     shard_from: usize,
 
-    const Entry = struct { name: []const u8, file: ?Io.File };
+    const Entry = struct { name: []const u8, file: ?Io.File, key: ?digest_cache.Key };
 
     pub fn stamp(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Bound {
         return stampWithCache(gpa, io, dir, null);
@@ -417,11 +417,13 @@ pub const Bound = struct {
         b.dir = try a.dupe(u8, dir);
         const names = try shards(a, io, dir, null);
         const entries = try a.alloc(Bound.Entry, names.len + 2);
-        entries[0] = try openEntry(a, io, dir, "config.json");
-        entries[1] = try openEntry(a, io, dir, "model.safetensors.index.json");
-        b.shard_from = 2;
-        var opened: usize = 2;
+        var opened: usize = 0;
         errdefer for (entries[0..opened]) |e| if (e.file) |f| f.close(io);
+        entries[0] = try openEntry(a, io, dir, "config.json");
+        opened = 1;
+        entries[1] = try openEntry(a, io, dir, "model.safetensors.index.json");
+        opened = 2;
+        b.shard_from = 2;
         for (names, 0..) |shard_name, i| {
             entries[2 + i] = try openEntry(a, io, dir, shard_name);
             opened += 1;
@@ -457,6 +459,7 @@ pub const Bound = struct {
             bytes.update(e.name);
             bytes.update(&got);
         }
+        try b.referenced();
         var h = Sha256.init(.{});
         h.update("TensorFold full checkpoint v1");
         h.update(&metadata);
@@ -496,9 +499,8 @@ pub const Bound = struct {
             };
             defer now.close(b.io);
             const was = e.file orelse return error.CheckpointChanged; // stamped absent, now present
-            const x = try digest_cache.Key.of(was, b.io);
-            const y = try digest_cache.Key.of(now, b.io);
-            if (x.device != y.device or x.inode != y.inode or x.size != y.size or x.ctime != y.ctime)
+            const x = e.key orelse return error.CheckpointChanged;
+            if (!x.equal(try digest_cache.Key.of(was, b.io)) or !x.equal(try digest_cache.Key.of(now, b.io)))
                 return error.CheckpointChanged;
         }
     }
@@ -547,8 +549,9 @@ fn hashHandle(b: *const Bound, file: Io.File, h: *Sha256, buf: []u8) !void {
 fn openEntry(a: std.mem.Allocator, io: Io, dir: []const u8, name: []const u8) !Bound.Entry {
     const path = try std.fs.path.join(a, &.{ dir, name });
     const own = try a.dupe(u8, name);
-    const file = Io.Dir.cwd().openFile(io, path, .{}) catch |e| return if (e == error.FileNotFound) Bound.Entry{ .name = own, .file = null } else e;
-    return .{ .name = own, .file = file };
+    const file = Io.Dir.cwd().openFile(io, path, .{}) catch |e| return if (e == error.FileNotFound) Bound.Entry{ .name = own, .file = null, .key = null } else e;
+    errdefer file.close(io);
+    return .{ .name = own, .file = file, .key = try digest_cache.Key.of(file, io) };
 }
 
 test {

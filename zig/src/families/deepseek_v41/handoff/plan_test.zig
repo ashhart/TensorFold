@@ -35,6 +35,11 @@ test "a shape is refused when its pieces do not fit together" {
     try std.testing.expectError(error.BadShape, shapeOf((1 << 20) + 1, 0, 1).check());
     try std.testing.expectError(error.BadShape, shapeOf(10, 2, 2).check());
     try std.testing.expectError(error.BadShape, shapeOf(10, 0, 9).check());
+    var bad_chunk = shapeOf(10, 0, 1);
+    bad_chunk.chunk = 4 << 20;
+    try std.testing.expectError(error.BadShape, bad_chunk.check());
+    bad_chunk.chunk = std.math.maxInt(u64);
+    try std.testing.expectError(error.BadShape, bad_chunk.check());
     var s = shapeOf(10, 0, 1);
     s.split = true; // split with one producer
     try std.testing.expectError(error.BadShape, s.check());
