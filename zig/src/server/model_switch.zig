@@ -9,6 +9,7 @@ const cli_args = @import("cli_args.zig");
 const idle_unload = @import("idle_unload.zig");
 const sizing = @import("model_switch_sizing.zig");
 const switch_text = @import("model_switch_text.zig");
+const Generation = @import("model_switch_generation.zig").Generation;
 const model_text = @import("model_text.zig");
 const cancel_ids = @import("cancel_ids.zig");
 const auth_scope_reply = @import("auth_scope_reply.zig");
@@ -40,11 +41,21 @@ pub const default_drain_s: u64 = 120;
 /// The drain's straggler polls after the halt, as the restart drain's 100 × 20 ms.
 const straggler_polls: u32 = 100;
 
-/// The release rule: the host gains at least half of what `/memory` reported; the rest may stay in page cache.
-pub fn releasedEnough(baseline: u64, released: u64, measured: bool) bool {
-    if (baseline == 0) return true; // the engine reported no counters: nothing to verify
-    return measured and released >= baseline / 2;
-}
+/// A sequence's own readings, published with its outcome and kept across a retry.
+pub const Readings = struct {
+    /// What /memory reported for the outgoing model before its close.
+    baseline_bytes: u64 = 0,
+    /// What this process's footprint gave back across the close.
+    released_bytes: u64 = 0,
+    /// The close's release is proven, or there was nothing resident to release.
+    release_ok: bool = false,
+    /// The sequence already closed its resident engine: a retry has nothing left to close.
+    engine_closed: bool = false,
+    /// This process's footprint just before the close: the released bytes are measured against it.
+    pre_footprint: u64 = 0,
+    /// The baselines have been captured for this sequence.
+    started: bool = false,
+};
 
 /// The switch's state and readings; null means `--allow-switch` is off and every byte stays main's.
 pub const Switch = struct {
@@ -53,51 +64,38 @@ pub const Switch = struct {
     busy: std.atomic.Value(bool) = .init(false),
     /// Guards `srv.engine`'s lifetime and the metadata published with it: writers hold it, status reads take it.
     mutex: std.Io.Mutex = .init,
-    /// The served name, folder and family, each in the buffer below that owns its bytes.
-    model: []const u8 = "",
-    dir: []const u8 = "",
-    model_type: []const u8 = "",
-    /// The startup folder and family: what a candidate's text and drafter are compared against.
-    startup_dir: []const u8 = "",
-    startup_type: []const u8 = "",
-    /// The running text, so a candidate is compared with what this server actually renders.
-    text: ?model_text.Text = null,
+    /// The served generation; immutable once published, replaced only together with the engine it describes.
+    gen: ?*Generation = null,
+    /// Every generation this process published, freed at shutdown: a retired one may still be named by config.
+    gens: std.ArrayListUnmanaged(*Generation) = .empty,
+    /// The startup text's identity: the server's text never changes, so later candidates are compared with it.
+    live: switch_text.Identity = .{},
     /// --chat-template was given: the template is that file, not the checkpoint's.
     template_fixed: bool = false,
     args: cli_args.Args = .{},
     re: idle_unload.Reopen,
+    /// The pre-load reading this process started from: the release rule's durable baseline.
+    baseline: ?sizing.Baseline = null,
     /// TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S, read once at startup.
     drain_s: u64 = default_drain_s,
-    /// The pre-load baseline: the resident model's device bytes, captured once and kept across loads and retries.
-    baseline_bytes: u64 = 0,
-    /// A sequence is under way: its baseline and free-memory start stay put until a switch is READY again.
-    baseline_set: bool = false,
-    /// The host's free bytes before the sequence's first close, and the gain measured against them since.
-    free_at_start: ?u64 = null,
-    released_bytes: u64 = 0,
-    /// Both readings were taken: the rule had something to compare.
-    measured: bool = false,
-    /// This sequence's release is proven (or the engine reported nothing to release).
-    release_ok: bool = false,
-    /// The sequence already closed its resident engine: a retry has nothing left to close.
-    engine_closed: bool = false,
+    readings: Readings = .{},
     /// The last failed step's words; empty while ready.
     problem: []const u8 = "",
     /// A build's family limit: true when this binary serves `model_type` (`engines.servesFamily`).
     family_ok: ?*const fn (model_type: []const u8) bool = null,
-    /// The free-memory probe; null reads this host.
+    /// The host free-memory probe; null reads this host.
     probe: ?sizing.Probe = null,
+    /// The process footprint probe; null reads this host.
+    footprint_probe: ?sizing.Probe = null,
+    /// The stand-in maker; null allocates one. A test can make it fail to prove A is never relabeled.
+    stand_in_make: ?*const fn (*Server) ?*idle_unload.Stub = null,
     /// The states this switch passed through, oldest first: the host tests read the sequence.
     history: [8]State = .{ .ready, .ready, .ready, .ready, .ready, .ready, .ready, .ready },
     history_len: usize = 0,
     /// The stand-in the server holds while the engine is closed and no idle-unload manager owns one.
     stand_in: ?*idle_unload.Stub = null,
-    /// The served name, folder, family and problem, copied here: a request's arena dies with its reply.
-    name_buf: [512]u8 = undefined,
-    dir_buf: [std.fs.max_path_bytes]u8 = undefined,
-    type_buf: [128]u8 = undefined,
+    /// The last failure's words live here: a request arena and a candidate's scratch both die before it.
     problem_buf: [1024]u8 = undefined,
-    ids_buf: [1][]const u8 = undefined,
 };
 
 fn setState(sw: *Switch, s: State) void {
@@ -108,11 +106,19 @@ fn setState(sw: *Switch, s: State) void {
     }
 }
 
-/// Copies `text` into the switch's own problem buffer, truncating it: the words outlive the request arena.
+/// Copies `text` into the switch's own buffer: the words outlive the request arena and the candidate scratch.
 fn setProblem(sw: *Switch, text: []const u8) void {
     const n = @min(text.len, sw.problem_buf.len);
     @memcpy(sw.problem_buf[0..n], text[0..n]);
     sw.problem = sw.problem_buf[0..n];
+}
+
+/// Ends the attempt with `text` as its standing problem, published under the switch's lock.
+fn failState(srv: *Server, sw: *Switch, s: State, text: []const u8) void {
+    sw.mutex.lockUncancelable(srv.io);
+    defer sw.mutex.unlock(srv.io);
+    setProblem(sw, text);
+    setState(sw, s);
 }
 
 /// Whether the server is between models: the gate refuses inference, and status reads skip the engine.
@@ -120,7 +126,7 @@ pub fn switching(sw: *const Switch) bool {
     return sw.state.load(.acquire) != .ready;
 }
 
-/// Takes the engine lock for a status read; true: a switch holds it, so skip the engine.
+/// Takes the engine lock for a status read; true: a switch holds it, so skip the engine and its metadata.
 pub fn lockRead(srv: *Server) bool {
     const sw = srv.switch_state orelse return false;
     sw.mutex.lockUncancelable(srv.io);
@@ -132,21 +138,23 @@ pub fn unlockRead(srv: *Server) void {
     if (srv.switch_state) |sw| sw.mutex.unlock(srv.io);
 }
 
-/// The compact object every reply about a switch carries: one shape for the route, /health and /v1/load.
+/// The compact object every reply carries, one shape for the route, /health and /v1/load; the caller holds `sw.mutex`.
 pub fn object(a: Allocator, sw: *const Switch) !json.Value {
     const o = try json.newObject(a);
     try o.put(a, "object", .{ .string = "model_switch" });
     try o.put(a, "state", .{ .string = @tagName(sw.state.load(.acquire)) });
-    try o.put(a, "model", .{ .string = sw.model });
-    try o.put(a, "baseline_bytes", try json.intValue(a, sw.baseline_bytes));
-    try o.put(a, "released_bytes", try json.intValue(a, sw.released_bytes));
+    try o.put(a, "model", .{ .string = if (sw.gen) |g| g.name else "" });
+    try o.put(a, "baseline_bytes", try json.intValue(a, sw.readings.baseline_bytes));
+    try o.put(a, "released_bytes", try json.intValue(a, sw.readings.released_bytes));
     if (sw.problem.len > 0) try o.put(a, "problem", .{ .string = sw.problem });
     return .{ .object = o };
 }
 
-/// `/v1/models`' ids: the served name alone while READY, nothing while a switch runs.
-pub fn modelIds(sw: *const Switch, serving: []const []const u8) []const []const u8 {
-    return if (switching(sw)) &.{} else serving;
+/// The ids this server serves while READY, and none during a switch; the caller holds the lock.
+pub fn modelIds(sw: *const Switch) []const []const u8 {
+    if (switching(sw)) return &.{};
+    const g = sw.gen orelse return &.{};
+    return g.idsOf();
 }
 
 /// The one bounded gauge: the state the switch is in, as its label, always 1.
@@ -175,6 +183,26 @@ fn failRequest(conn: *Conn, a: Allocator, code: u16, message: []const u8, name: 
     routes.sendValue(conn, a, code, errorBody(a, message, "invalid_request_error", name) catch return);
 }
 
+/// The candidate staged for this call: every byte lives in its own arena, never in the served metadata.
+const Stage = struct {
+    arena: std.heap.ArenaAllocator,
+    dir: []const u8 = "",
+    model_type: []const u8 = "",
+    plan: sizing.Plan = .{},
+    text: switch_text.Identity = .{},
+    hold: ?api.originals.Hold = null,
+    gen: ?*Generation = null,
+
+    fn init(gpa: Allocator) Stage {
+        return .{ .arena = .init(gpa) };
+    }
+
+    fn deinit(s: *Stage) void {
+        if (s.gen) |g| g.destroy();
+        s.arena.deinit();
+    }
+};
+
 /// POST /v1/switch: `{"model": "NAME"}`, an admin/full key or a loopback caller, answered with the switch object.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     const sw = srv.switch_state orelse return;
@@ -193,94 +221,75 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     if (sw.busy.swap(true, .acq_rel)) return fail(conn, a, 409, "a model switch is already in progress", "concurrent_switch");
     defer sw.busy.store(false, .release);
 
-    var problem: []const u8 = "";
-    const resolved = hub.resolve(a, srv.io, srv.config.environ, model, &problem) catch {
-        return fail(conn, a, 500, "out of memory", "out_of_memory");
-    } orelse return failRequest(conn, a, 400, problem, "unknown_model");
-    if (resolved.len == 0 or resolved.len > sw.dir_buf.len)
-        return failRequest(conn, a, 400, "the checkpoint folder's path is too long for this server", "invalid_request");
-    @memcpy(sw.dir_buf[0..resolved.len], resolved); // the folder outlives this reply: the idle reload reads it later
-    const dir = sw.dir_buf[0..resolved.len];
-    const shape = sizing.readShape(a, srv.io, dir, sw.args) catch |e| switch (e) {
-        error.OutOfMemory => return fail(conn, a, 500, "out of memory", "out_of_memory"),
-        error.NoWeights => return failRequest(conn, a, 400, "the folder holds no .safetensors or .gguf weights", "not_a_checkpoint"),
-        error.NoConfig => return failRequest(conn, a, 400, "the folder holds no readable config.json; a switch opens a checkpoint, not a bare folder", "not_a_checkpoint"),
-        else => return failRequest(conn, a, 400, "the checkpoint folder could not be read", "not_a_checkpoint"),
-    };
-    const model_type = if (shape.model_type.len > 0 and shape.model_type.len <= sw.type_buf.len) blk: {
-        @memcpy(sw.type_buf[0..shape.model_type.len], shape.model_type);
-        break :blk sw.type_buf[0..shape.model_type.len];
-    } else return failRequest(conn, a, 400, "this build serves no family for the checkpoint's model_type", "unsupported_family");
-    if (sw.family_ok) |known| if (!known(model_type))
-        return failRequest(conn, a, 400, std.fmt.allocPrint(a, "this build serves no family for model_type '{s}'", .{model_type}) catch "this build serves no such family", "unsupported_family");
-    const shares_text = switch_text.same(a, srv.io, sw.startup_dir, dir, sw.template_fixed, sw.text) catch
-        return fail(conn, a, 500, "out of memory", "out_of_memory");
-    if (!shares_text) return failRequest(conn, a, 400, "the candidate's tokenizer.json, tokenizer_config.json or chat template differs: a switch keeps this server's text, so both checkpoints must share it", "tokenizer_mismatch");
-    // pre-flight sizing before any teardown, at the configuration a cold start of the candidate would use
-    if (shape.context == 0) return fail(conn, a, 503, "the candidate's config.json names no context window and --context was not given: its KV cannot be sized, and the current model keeps serving", "model_capacity_unknown");
-    var sized = shape;
-    sized.drafter = sizing.drafterBytes(srv.io, sw.args, sw.startup_type, model_type);
-    const needed = sizing.need(sized, sw.args);
-    const capacity: sizing.Capacity = .{
-        .host_free = probeValue(sw, srv.io),
-        .device_limit = deviceLimit(srv),
-        .release = deviceBytes(srv),
-    };
-    switch (sizing.admit(needed, capacity)) {
-        .fits => {},
-        .host => |budget| {
-            const message = std.fmt.allocPrint(a, "the candidate needs about {d} MiB ({s}), and this host has {d} MiB free plus {d} MiB the current model releases; the current model keeps serving", .{ needed >> 20, sized.describe(a) catch "its weights", capacity.host_free.? >> 20, capacity.release >> 20 }) catch "the candidate does not fit this host";
-            log.line("switch: refused: {d} MiB needed against {d} MiB available", .{ needed >> 20, budget >> 20 });
-            return fail(conn, a, 413, message, "model_does_not_fit");
-        },
-        .device => |limit| {
-            const message = std.fmt.allocPrint(a, "the candidate would need about {d} MiB and this device holds {d} MiB: it can never fit, and the current model keeps serving", .{ needed >> 20, limit >> 20 }) catch "the candidate does not fit this device";
-            return fail(conn, a, 413, message, "model_does_not_fit");
-        },
-        .unevaluable => return fail(conn, a, 503, "this host does not report its free memory, so the candidate's fit cannot be checked; the current model keeps serving", "model_capacity_unknown"),
-    }
+    var stage = Stage.init(srv.gpa);
+    defer stage.deinit();
+    if (stageCandidate(srv, sw, &stage, a, model)) |why| return why.send(conn, a);
+
     // the stand-in must exist before any teardown, or the server would hold a closed engine
     if (srv.idle_manager == null and sw.stand_in == null) {
-        sw.stand_in = idle_unload.standIn(srv.gpa, srv.info);
+        sw.stand_in = makeStandIn(srv, sw);
         if (sw.stand_in == null) return fail(conn, a, 500, "out of memory: the switch did not start", "out_of_memory");
     }
-    if (!sw.baseline_set) sw.history_len = 0; // a fresh sequence records its own steps, from DRAINING on
+    if (!sw.readings.started) sw.history_len = 0;
     setState(sw, .draining);
-    drainInFlight(srv, sw);
-    if (inFlight(srv) > 0) {
-        // the deadline passed with a reply still running: closing now would race it, so nothing is torn down
-        failState(srv, sw, .ready, "the drain deadline passed with a reply still in progress: the current model keeps serving");
-        log.line("switch: refused: {d} reply(s) still in progress after {d} s", .{ inFlight(srv), sw.drain_s });
-        return fail(conn, a, 503, sw.problem, "switch_drain_timeout");
+    const drain = drainInFlight(srv, sw);
+    if (!drain.clear) {
+        // a terminal halt leaves no live engine to report ready, and a live reply is never closed under
+        return refuse(conn, a, sw, srv, .switch_failed, "the drain deadline passed with a reply still in progress: the engine was halted and the current model is not reported ready", "switch_drain_timeout");
     }
-    // the sequence's own baseline, taken once the drain settled: a reply's own memory must not count as the model's
-    begin(srv, sw, .{ .release = deviceBytes(srv), .host_free = probeValue(sw, srv.io) });
+    if (srv.draining.load(.seq_cst)) return refuse(conn, a, sw, srv, .switch_failed, "the server stopped during the switch: the candidate was not loaded", "server_restarting");
+    beginReadings(sw, srv);
     setState(sw, .unloading);
-    closeEngine(srv, sw);
-    const release = measureRelease(sw, srv.io);
-    if (!release.ok) {
-        failState(srv, sw, .switch_failed, release.why);
-        log.line("switch: SWITCH_FAILED ({s})", .{sw.problem});
-        return fail(conn, a, 503, sw.problem, "model_memory_not_released");
+    if (!closeOutgoing(srv, sw)) {
+        return refuse(conn, a, sw, srv, .ready, "the outgoing engine could not be closed: the current model keeps serving", "model_not_closed");
+    }
+    if (!proveRelease(srv, sw)) {
+        return refuse(conn, a, sw, srv, .switch_failed, "the outgoing model's memory did not return to the pre-load baseline: nothing loads until a fresh close is proven", "model_memory_not_released");
     }
     setState(sw, .loading);
-    var opened_problem: []const u8 = "";
-    openCandidate(srv, sw, a, dir, model_type, &opened_problem) catch |e| {
-        failState(srv, sw, .switch_failed, if (opened_problem.len > 0) opened_problem else "the candidate could not be opened");
+    var opened_why: []const u8 = "";
+    const opened = openCandidate(srv, sw, &stage, a, &opened_why) catch |e| {
+        setProblemLocked(srv, sw, if (opened_why.len > 0) opened_why else "the candidate could not be opened");
+        setStateLocked(srv, sw, .switch_failed);
         log.line("switch: SWITCH_FAILED ({s})", .{sw.problem});
         return fail(conn, a, 503, sw.problem, if (e == error.VerifyFailed) "model_switch_verify_failed" else "model_switch_load_failed");
     };
-    // READY: the new name, folder, family and listing publish together, under the engine's own lock
-    const name = hub.servedName("", model, dir);
-    if (name.len == 0 or name.len > sw.name_buf.len)
-        return fail(conn, a, 500, "the candidate's served name is too long for this server", "invalid_request");
-    @memcpy(sw.name_buf[0..name.len], name);
-    publish(srv, sw, sw.name_buf[0..name.len], dir, model_type);
-    log.line("switch: serving {s} from {s}", .{ sw.model, sw.dir });
+    _ = opened;
+    commit(srv, sw, &stage);
+    log.line("switch: serving {s} from {s}", .{ sw.gen.?.name, sw.gen.?.dir });
     sw.mutex.lockUncancelable(srv.io);
     const reply = object(a, sw) catch null;
     sw.mutex.unlock(srv.io);
     routes.sendValue(conn, a, 200, reply orelse return);
+}
+
+const Why = struct {
+    code: u16,
+    message: []const u8,
+    name: []const u8,
+    fn send(w: Why, conn: *Conn, a: Allocator) void {
+        if (w.code == 400) return failRequest(conn, a, w.code, w.message, w.name);
+        fail(conn, a, w.code, w.message, w.name);
+    }
+};
+
+/// Ends a refused or failed attempt: the problem and state publish together, then the 503.
+fn refuse(conn: *Conn, a: Allocator, sw: *Switch, srv: *Server, s: State, text: []const u8, name: []const u8) void {
+    failState(srv, sw, s, text);
+    log.line("switch: refused ({s}): {s}", .{ name, sw.problem });
+    return fail(conn, a, 503, sw.problem, name);
+}
+
+fn setProblemLocked(srv: *Server, sw: *Switch, text: []const u8) void {
+    sw.mutex.lockUncancelable(srv.io);
+    setProblem(sw, text);
+    sw.mutex.unlock(srv.io);
+}
+
+fn setStateLocked(srv: *Server, sw: *Switch, s: State) void {
+    sw.mutex.lockUncancelable(srv.io);
+    setState(sw, s);
+    sw.mutex.unlock(srv.io);
 }
 
 const Wanted = union(enum) { ok: []const u8, bad: []const u8 };
@@ -300,150 +309,192 @@ fn requestModel(a: Allocator, raw: []const u8) Wanted {
     return .{ .ok = m.string };
 }
 
-/// A sequence's first attempt captures the real pre-load baseline and the host's free bytes; a retry keeps them.
-fn begin(srv: *Server, sw: *Switch, capacity: sizing.Capacity) void {
-    if (sw.baseline_set) return;
-    sw.mutex.lockUncancelable(srv.io);
-    defer sw.mutex.unlock(srv.io);
-    sw.baseline_set = true;
-    sw.baseline_bytes = capacity.release;
-    sw.free_at_start = capacity.host_free;
-    sw.released_bytes = 0;
-    sw.measured = false;
-    sw.release_ok = capacity.release == 0; // nothing reported: nothing to verify
-    sw.engine_closed = residentGone(srv);
-    sw.problem = "";
-}
-
-/// Ends the attempt with `text` as its standing problem, published under the switch's lock.
-fn failState(srv: *Server, sw: *Switch, s: State, text: []const u8) void {
-    sw.mutex.lockUncancelable(srv.io);
-    defer sw.mutex.unlock(srv.io);
-    setProblem(sw, text);
-    setState(sw, s);
-}
-
-const Release = struct { ok: bool, why: []const u8 };
-
-/// The close's rule on the live numbers: half the baseline must come back, and a reading that fails is no pass.
-fn measureRelease(sw: *Switch, io: std.Io) Release {
-    if (sw.release_ok) return .{ .ok = true, .why = "" }; // nothing resident, or nothing reported
-    const after = probeValue(sw, io);
-    sw.measured = sw.free_at_start != null and after != null;
-    sw.released_bytes = if (sw.measured) after.? -| sw.free_at_start.? else 0;
-    if (!sw.measured) return .{ .ok = false, .why = "the host's free memory could not be read across the close: its release cannot be verified, so nothing loads" };
-    if (releasedEnough(sw.baseline_bytes, sw.released_bytes, true)) {
-        sw.release_ok = true;
-        return .{ .ok = true, .why = "" };
+/// Prepares the candidate: its folder, plan, text identity, folder hold and generation, all before any teardown.
+fn stageCandidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: []const u8) ?Why {
+    var problem: []const u8 = "";
+    const resolved = hub.resolve(a, srv.io, srv.config.environ, model, &problem) catch
+        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    if (resolved == null) return .{ .code = 400, .message = problem, .name = "unknown_model" };
+    stage.dir = stage.arena.allocator().dupe(u8, resolved.?) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    const sa = stage.arena.allocator();
+    stage.plan = sizing.plan(sa, srv.io, stage.dir, sw.args, 0) catch |e| switch (e) {
+        error.OutOfMemory => return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" },
+        else => return .{ .code = 400, .message = sizing.planProblem(e), .name = "not_a_checkpoint" },
+    };
+    stage.model_type = sa.dupe(u8, stage.plan.model_type) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    const live_type = if (sw.gen) |g| g.model_type else "";
+    // v1 keeps this server's text, sampling and family defaults: a candidate of another family has no such plan
+    if (!std.mem.eql(u8, stage.model_type, live_type))
+        return .{ .code = 400, .message = sa.dupe(u8, std.fmt.allocPrint(sa, "this server serves the family '{s}'; a v1 switch keeps its text, EOS and drafter, so a candidate must be of the same family", .{live_type}) catch "the candidate is of another family") catch "the candidate is of another family", .name = "unsupported_family" };
+    if (sw.family_ok) |known| if (!known(stage.model_type))
+        return .{ .code = 400, .message = "this build serves no family for the checkpoint's model_type", .name = "unsupported_family" };
+    if (placeable(sw, stage.plan)) |why| return why;
+    // the candidate's text, resolved exactly as hf_text resolves the served one, against the pinned live text
+    const resolved_text = switch_text.resolve(sa, srv.gpa, srv.io, stage.dir, stage.model_type) catch
+        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    stage.text = resolved_text orelse
+        return .{ .code = 400, .message = "the candidate's tokenizer cannot be read, so its text cannot be compared", .name = "tokenizer_mismatch" };
+    const same_text = switch_text.same(sa, sw.live, stage.text, sw.template_fixed) catch
+        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    if (!same_text) return .{ .code = 400, .message = "the candidate's tokenizer, EOS or chat template differs: a switch keeps this server's text, so both checkpoints must serve it", .name = "tokenizer_mismatch" };
+    // the drafter the reopen receives is the startup one: price it, or refuse when it cannot be read
+    if (sw.args.drafter) |d| {
+        if (!sw.args.no_drafts) stage.plan.drafter = sizing.drafterWeights(srv.io, d) catch
+            return .{ .code = 503, .message = "the startup drafter's weights cannot be read, so the candidate's fit cannot be planned", .name = "model_capacity_unknown" };
     }
-    return .{ .ok = false, .why = "the outgoing model's memory did not return: the close left more than half of the bytes /memory reported for it, so nothing loads" };
+    // a parked model whose park never proved its release must not be loaded over: that needs an operator restart
+    if (srv.idle_manager) |m| if (m.isParked() and !idle_unload.parkProven(m))
+        return .{ .code = 503, .message = "the parked model's memory was not proven released: restart the server before switching", .name = "model_memory_not_released" };
+    // the same model-folder hold the cold start takes, kept while the candidate is opened and serves
+    stage.hold = api.originals.serving(sa, stage.dir, false, &problem) catch
+        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    // a folder that cannot be locked is served unheld, exactly as the cold start serves it
+    if (stage.hold == null and problem.len > 0) log.line("{s}", .{problem});
+    // a retry after a failed open must re-prove the host is still at the pre-load baseline
+    if (sw.readings.started and sw.readings.engine_closed and sw.readings.release_ok) {
+        if (footprintValue(sw, srv.io)) |now| {
+            if (sw.baseline) |baseline| if (!sizing.releasedToBaseline(baseline, now))
+                return .{ .code = 503, .message = "a failed candidate left memory behind: this host is not back at its pre-load baseline, so nothing loads", .name = "model_memory_not_released" };
+        }
+    }
+    // fit: this host's room plus what the resident model will give back, from taken readings only
+    if (sw.baseline == null)
+        return .{ .code = 503, .message = "this server has no pre-load reading to compare a close against, so a switch cannot verify the release", .name = "model_capacity_unknown" };
+    const now_free = probeValue(sw, srv.io) orelse
+        return .{ .code = 503, .message = "this host does not report its free memory, so the candidate's fit cannot be planned", .name = "model_capacity_unknown" };
+    const now_footprint = footprintValue(sw, srv.io) orelse
+        return .{ .code = 503, .message = "this process does not report its own footprint, so the outgoing model's release cannot be verified", .name = "model_capacity_unknown" };
+    // what the close gives back: this process's growth since the pre-load baseline, at most what the model reports
+    const reclaimable = if (sw.baseline) |baseline| @min(now_footprint -| baseline.footprint, deviceBytes(srv)) else 0;
+    sizing.admit(stage.plan.need(), now_free, reclaimable) catch {
+        const message = std.fmt.allocPrint(sa, "the candidate needs about {d} MiB ({s}), and this host has {d} MiB free plus {d} MiB the current model holds; the current model keeps serving", .{ stage.plan.need() >> 20, stage.plan.describe(sa) catch "its weights", now_free >> 20, reclaimable >> 20 }) catch "the candidate does not fit this host";
+        return .{ .code = 413, .message = message, .name = "model_does_not_fit" };
+    };
+    stage.gen = Generation.create(srv.gpa) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    const name = hub.servedName("", model, stage.dir);
+    stage.gen.?.adopt(.{ .name = name, .dir = stage.dir, .model_type = stage.model_type, .text = stage.text, .hold = stage.hold }) catch
+        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    return null;
 }
 
-/// The free-memory reading this switch uses: the test's probe, else this host's.
-fn probeValue(sw: *Switch, io: std.Io) ?u64 {
-    const p = sw.probe orelse return sizing.hostFree(io);
-    return p(io);
+/// A placement this v1 cannot re-plan (tensor parallel, vision) is refused before any teardown.
+fn placeable(sw: *Switch, plan: sizing.Plan) ?Why {
+    if (sw.args.tp > 1 or sw.args.rank > 0)
+        return .{ .code = 400, .message = "a switch does not re-plan tensor parallelism: start the server with the candidate's --tp and --rank", .name = "unsupported_placement" };
+    if (sw.args.vision and !plan.vision)
+        return .{ .code = 400, .message = "the server runs with --vision and the candidate carries no vision tower", .name = "unsupported_placement" };
+    return null;
 }
 
-/// The device bytes `/memory` reports for the resident model (active + cache); 0 when it keeps none.
-fn deviceBytes(srv: *Server) u64 {
-    const mem = readMemory(srv) orelse return 0;
-    return mem.active +| mem.cache;
-}
+/// The drain's outcome: clear is false when a reply outlived the deadline and the halt left it running.
+const Drain = struct { clear: bool, halted: bool };
 
-/// The device's own capacity, when the engine reports one: a discrete GPU's ceiling under the host's RAM.
-fn deviceLimit(srv: *Server) ?u64 {
-    const mem = readMemory(srv) orelse return null;
-    return mem.limit;
-}
-
-/// The resident engine's counters, under the manager's lock when one runs, else read directly.
-fn readMemory(srv: *Server) ?api.Memory {
-    if (srv.idle_manager) |m| return m.readMemory(srv, false);
-    return srv.engine.memory(false);
-}
-
-/// Whether no resident engine is left to close: an idle-parked server's engine is already gone.
-fn residentGone(srv: *Server) bool {
-    if (srv.idle_manager) |m| return m.isParked();
-    return false;
-}
-
-/// The drain: replies fall to zero by the deadline; stragglers get one halt with the switch's reason, then a wait.
-fn drainInFlight(srv: *Server, sw: *Switch) void {
+fn drainInFlight(srv: *Server, sw: *Switch) Drain {
     const io = srv.io;
     const deadline = @as(i96, @intCast(sw.drain_s)) * std.time.ns_per_s + std.Io.Clock.awake.now(io).toNanoseconds();
     while (inFlight(srv) > 0 and std.Io.Clock.awake.now(io).toNanoseconds() < deadline)
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
-    if (inFlight(srv) == 0) return;
+    if (inFlight(srv) == 0) return .{ .clear = true, .halted = false };
     log.line("switch: drain deadline with {d} reply(s) in progress: they end \"{s}\"", .{ inFlight(srv), cancel_reason });
     if (srv.idle_manager) |m| idle_unload.haltHeld(m, cancel_reason) else if (sw.re.halt_held) |h| h(sw.re.ctx, cancel_reason);
     var waited: u32 = 0;
     while (inFlight(srv) > 0 and waited < straggler_polls) : (waited += 1)
         std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
+    return .{ .clear = inFlight(srv) == 0, .halted = true };
 }
 
 fn inFlight(srv: *Server) u32 {
     return srv.generating.load(.seq_cst);
 }
 
-/// Closes the outgoing engine through the idle-unload close path, with a stand-in published for the status routes.
-fn closeEngine(srv: *Server, sw: *Switch) void {
-    if (sw.engine_closed) return; // an earlier attempt in this sequence already closed it
+/// Captures the sequence's durable readings before its first close; a retry keeps them.
+fn beginReadings(sw: *Switch, srv: *Server) void {
+    if (sw.readings.started) return;
+    sw.mutex.lockUncancelable(srv.io);
+    defer sw.mutex.unlock(srv.io);
+    sw.readings.started = true;
+    sw.readings.baseline_bytes = deviceBytes(srv);
+    sw.readings.pre_footprint = footprintValue(sw, srv.io) orelse 0;
+    sw.readings.released_bytes = 0;
+    sw.readings.engine_closed = residentGone(srv);
+    sw.readings.release_ok = sw.readings.engine_closed; // nothing resident: nothing to verify
+    sw.problem = "";
+}
+
+/// Closes the outgoing engine through the idle-unload close path; false: it could not close, so A still serves.
+fn closeOutgoing(srv: *Server, sw: *Switch) bool {
+    if (sw.readings.engine_closed) return true;
     srv.stopKeepalive();
     sw.mutex.lockUncancelable(srv.io);
     defer sw.mutex.unlock(srv.io);
     if (srv.idle_manager) |m| {
-        _ = idle_unload.parkNow(m); // the manager's own close and stand-in; a parked engine has nothing to close
-        sw.engine_closed = true;
-        return;
+        sw.readings.engine_closed = switch (idle_unload.closeForSwitch(m)) {
+            .closed, .nothing_resident => true,
+            .stay_resident => false,
+        };
+        return sw.readings.engine_closed;
     }
     srv.load.detach(false);
-    srv.load.markParked(); // the engine is gone until the candidate publishes, as after an idle park
+    srv.load.markParked();
     if (sw.stand_in) |stub| srv.engine = stub.engine();
     sw.re.close_held(sw.re.ctx);
-    sw.engine_closed = true;
+    sw.readings.engine_closed = true;
+    return true;
 }
 
-/// VERIFYING: the opened engine must name itself before anything publishes, on the manager's path and the direct one.
-fn verify(ctx: *anyopaque, opened: api.Opened) bool {
-    const sw: *Switch = @ptrCast(@alignCast(ctx));
-    setState(sw, .verifying);
-    return opened.engine.info().name.len > 0;
+/// The release rule on this process's own footprint: the close must come back to the pre-load baseline.
+fn proveRelease(srv: *Server, sw: *Switch) bool {
+    if (sw.readings.release_ok) return true;
+    const proven = if (srv.idle_manager) |m| idle_unload.parkProven(m) else releaseProven(sw, srv.io);
+    sw.mutex.lockUncancelable(srv.io);
+    defer sw.mutex.unlock(srv.io);
+    sw.readings.release_ok = proven;
+    if (proven) {
+        const after = footprintValue(sw, srv.io) orelse 0;
+        sw.readings.released_bytes = sw.readings.pre_footprint -| after;
+    }
+    return proven;
 }
 
-/// The candidate's open: the manager's reload when one runs, else the same steps on the switch's own stand-in.
-fn openCandidate(srv: *Server, sw: *Switch, a: Allocator, dir: []const u8, model_type: []const u8, problem: *[]const u8) !void {
+fn releaseProven(sw: *Switch, io: std.Io) bool {
+    const baseline = sw.baseline orelse return false; // no pre-load reading: the release cannot be verified
+    return sizing.releasedToBaseline(baseline, footprintValue(sw, io));
+}
+
+/// Opens and verifies the candidate; its error carries only borrow-free words because the scratch dies here.
+fn openCandidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, why: *[]const u8) !?api.Opened {
+    const g = stage.gen.?;
     if (srv.idle_manager) |m| {
-        idle_unload.reloadAt(m, srv, a, dir, model_type, problem, .{ .ctx = sw, .check = verify }) catch |e| switch (e) {
+        var outcome: idle_unload.ReloadOutcome = .opened;
+        idle_unload.reloadAt(m, srv, a, g.dir, g.model_type, why, .{ .ctx = sw, .check = verify }, &outcome) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EngineOpenFailed => return error.LoadFailed,
-            // the verify callback sets VERIFYING before it checks: a failure past it is the verify's
             error.ReloadFailed => return if (sw.state.load(.acquire) == .verifying) error.VerifyFailed else error.LoadFailed,
         };
-        sw.engine_closed = false;
-        return;
+        if (outcome != .opened) return error.AlreadyResident; // a concurrent reload won: this switch does not relabel it
+        return null;
     }
     const re = sw.re;
     const scratch = srv.gpa.create(std.heap.ArenaAllocator) catch return error.OutOfMemory;
     scratch.* = .init(srv.gpa);
-    errdefer @import("idle_unload_closer.zig").destroyScratch(scratch);
-    var why: []const u8 = "";
-    const opened = (re.open(re.ctx, scratch.allocator(), srv.gpa, srv.io, dir, model_type, sw.args, &why) catch {
-        problem.* = why;
+    var keep = false;
+    defer if (!keep) @import("idle_unload_closer.zig").destroyScratch(scratch);
+    var opened_why: []const u8 = "";
+    const opened = (re.open(re.ctx, scratch.allocator(), srv.gpa, srv.io, g.dir, g.model_type, sw.args, &opened_why) catch {
+        why.* = try a.dupe(u8, opened_why); // copied while the source allocator is still alive
         return error.LoadFailed;
     }) orelse {
-        problem.* = if (why.len > 0) why else "the candidate could not be opened";
+        why.* = try a.dupe(u8, if (opened_why.len > 0) opened_why else "the candidate could not be opened");
         return error.LoadFailed;
     };
     if (srv.recall) |record| if (!opened.engine.attachRecall(record)) {
         opened.close(opened.ctx);
-        problem.* = "the candidate does not draft from the recall record";
+        why.* = "the candidate does not draft from the recall record";
         return error.VerifyFailed;
     };
     if (!verify(sw, opened)) {
         opened.close(opened.ctx);
-        problem.* = "the candidate engine does not name itself";
+        why.* = "the candidate engine does not name itself";
         return error.VerifyFailed;
     }
     var info = opened.engine.info();
@@ -462,112 +513,76 @@ fn openCandidate(srv: *Server, sw: *Switch, a: Allocator, dir: []const u8, model
     if (srv.witness) |w| w.bump(info);
     srv.load.attach(opened.engine);
     re.replace(re.ctx, opened, scratch);
+    keep = true;
     sw.stand_in = null;
-    sw.engine_closed = false;
+    sw.readings.engine_closed = false;
     if (old) |stub| idle_unload.destroyStandIn(srv.gpa, stub);
+    return opened;
 }
 
-/// READY: the served name, folder, family and listing publish together under the switch's lock.
-fn publish(srv: *Server, sw: *Switch, model: []const u8, dir: []const u8, model_type: []const u8) void {
+/// VERIFYING: the opened engine must name itself before anything publishes, on the manager's path and the direct one.
+fn verify(ctx: *anyopaque, opened: api.Opened) bool {
+    const sw: *Switch = @ptrCast(@alignCast(ctx));
+    setState(sw, .verifying);
+    return opened.engine.info().name.len > 0;
+}
+
+/// READY: the generation and the config that names it publish together under the switch's lock.
+fn commit(srv: *Server, sw: *Switch, stage: *Stage) void {
+    const g = stage.gen.?;
+    stage.gen = null; // owned by the switch from here
     sw.mutex.lockUncancelable(srv.io);
     defer sw.mutex.unlock(srv.io);
-    sw.model = model;
-    sw.dir = dir;
-    sw.model_type = model_type;
-    sw.ids_buf[0] = sw.model;
-    srv.config.served_name = sw.model;
-    srv.config.model_ids = &sw.ids_buf;
-    srv.config.model_dir = sw.dir;
-    sw.problem = "";
-    sw.baseline_set = false; // the next switch takes its own baseline from this resident model
-    sw.baseline_bytes = 0;
-    sw.free_at_start = null;
-    sw.released_bytes = 0;
-    sw.measured = false;
-    sw.release_ok = false;
+    sw.gens.append(srv.gpa, g) catch {};
+    sw.gen = g;
+    srv.config.served_name = g.name;
+    srv.config.model_ids = g.idsOf();
+    srv.config.model_dir = g.dir;
+    setProblem(sw, "");
+    sw.readings = .{};
     setState(sw, .ready);
 }
 
-/// What serve.run knows at startup about the model it serves: the facts a switch publishes and compares against.
-pub const Startup = struct {
-    served: []const u8,
-    dir: []const u8,
-    model_type: []const u8,
-    text: model_text.Text,
-    family_ok: ?*const fn (model_type: []const u8) bool = null,
-    environ: ?*const std.process.Environ.Map = null,
-};
-
-/// Publishes the switch state `--allow-switch` adds, reusing a caller's `existing` (host tests) or allocating one.
-pub fn install(srv: *Server, existing: ?*Switch, args: cli_args.Args, re: idle_unload.Reopen, startup: Startup) void {
-    const sw = existing orelse blk: {
-        const held = srv.gpa.create(Switch) catch {
-            log.line("--allow-switch: out of memory; the switch route stays off", .{});
-            return;
-        };
-        held.* = .{ .re = re }; // gpa.create hands back undefined bytes: every field starts at its default
-        srv.switch_owned = true;
-        break :blk held;
-    };
-    sw.args = args;
-    sw.re = re;
-    sw.startup_dir = startup.dir;
-    sw.startup_type = startup.model_type;
-    sw.dir = startup.dir;
-    sw.model_type = startup.model_type;
-    sw.text = startup.text;
-    sw.template_fixed = args.chat_template != null;
-    if (sw.model.len == 0) sw.model = startup.served;
-    sw.family_ok = startup.family_ok;
-    sw.drain_s = drainSeconds(startup.environ);
-    srv.switch_state = sw;
+/// The free-memory reading this switch uses: the test's probe, else this host's.
+fn probeValue(sw: *Switch, io: std.Io) ?u64 {
+    const p = sw.probe orelse return sizing.hostFree(io);
+    return p(io);
 }
 
-/// Removes the switch before the process's last readers and the idle manager's own slices go; safe to call twice.
-pub fn detach(srv: *Server) void {
-    const sw = srv.switch_state orelse return;
-    srv.switch_state = null;
-    idle_unload.stopServer(srv); // the manager may name a slice in this switch's buffers: stop it first
-    if (sw.stand_in) |stub| idle_unload.destroyStandIn(srv.gpa, stub);
-    if (srv.switch_owned) srv.gpa.destroy(sw);
-    srv.switch_owned = false;
+/// The process-footprint reading this switch uses: the test's probe, else this host's own process.
+fn footprintValue(sw: *Switch, io: std.Io) ?u64 {
+    const p = sw.footprint_probe orelse return sizing.footprint(io);
+    return p(io);
 }
 
-/// Waits for an accepted switch to finish before shutdown touches the engine it may be swapping; false: still busy.
-pub fn settle(srv: *Server, io: std.Io) bool {
-    const sw = srv.switch_state orelse return true;
-    var waited: u32 = 0;
-    while (sw.busy.load(.acquire) and waited < 600) : (waited += 1)
-        std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
-    return !sw.busy.load(.acquire);
+/// The device bytes `/memory` reports for the resident model (active + cache); 0 when it keeps none.
+fn deviceBytes(srv: *Server) u64 {
+    const mem = readMemory(srv) orelse return 0;
+    return mem.active +| mem.cache;
 }
 
-/// The status every surface reads while a switch holds the engine lock: no closed-engine read reaches a caller.
-pub fn readStatus(srv: *Server, out: *api.Status, stream_tokens: []u32) void {
-    const held = lockRead(srv);
-    defer unlockRead(srv);
-    if (held) {
-        out.* = .{ .healthy = false }; // between models: the stand-in's honest answer, and no closed-engine read
-        return;
-    }
-    if (srv.idle_manager) |m| return m.readStatus(srv, out, stream_tokens);
-    srv.engine.status(out, stream_tokens);
+/// The resident engine's counters, under the manager's lock when one runs, else read directly.
+fn readMemory(srv: *Server) ?api.Memory {
+    if (srv.idle_manager) |m| return m.readMemory(srv, false);
+    return srv.engine.memory(false);
 }
 
-/// TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S through the strict table, read once at startup; unset or blank keeps 120 s.
-pub fn drainSeconds(environ: ?*const std.process.Environ.Map) u64 {
-    const raw = if (environ) |m| m.get("TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S") else null;
-    return @import("sys").environment.value(u64, "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", raw, default_drain_s) catch default_drain_s;
+/// Whether no resident engine is left to close: an idle-parked server's engine is already gone.
+fn residentGone(srv: *Server) bool {
+    if (srv.idle_manager) |m| return m.isParked();
+    return false;
 }
 
-/// Whether the server can still serve: ready and a transition are ok (the server answers), a failed switch is not.
-pub fn healthy(sw: *const Switch) bool {
-    return sw.state.load(.acquire) != .switch_failed;
+fn makeStandIn(srv: *Server, sw: *Switch) ?*idle_unload.Stub {
+    if (sw.stand_in_make) |f| return f(srv);
+    return idle_unload.standIn(srv.gpa, srv.info);
 }
 
 test {
     _ = @import("model_switch_sizing.zig");
     _ = @import("model_switch_text.zig");
+    _ = @import("model_switch_generation.zig");
+    _ = @import("model_switch_fixture.zig");
     _ = @import("model_switch_test.zig");
     _ = @import("model_switch_states_http_test.zig");
 }

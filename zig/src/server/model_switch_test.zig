@@ -1,499 +1,54 @@
-//! `--allow-switch` host fixture (#4816): stub models, two checkpoints and the reopen path, over real loopback HTTP.
+//! The switch's pure pieces (#4816): one owned generation, its readings and the production defaults.
 const std = @import("std");
-const api = @import("engine_api");
-const json = @import("json");
-const cli = @import("cli.zig");
-const serve = @import("serve.zig");
 const model_switch = @import("model_switch.zig");
-const drain_test = @import("drain_test.zig");
-const closer = @import("idle_unload_closer.zig");
-const posix = @import("sys").posix;
+const Generation = @import("model_switch_generation.zig").Generation;
 const t = std.testing;
-const Allocator = std.mem.Allocator;
-
-/// The bytes-as-tokens text every stub server serves (the drain fixture's own).
-var text_stub: drain_test.TestText = .{};
-
-/// The free-memory cell every test's probe reads: a switch's sizing and its close both see this number.
-pub var fake_free: std.atomic.Value(u64) = .init(0);
-/// A host that reports no free memory: the pre-flight cannot evaluate the candidate.
-pub var no_probe: std.atomic.Value(bool) = .init(false);
-/// The engine's halt does nothing: a reply outlives the drain deadline (the forced-drain regression).
-pub var halt_ignored: std.atomic.Value(bool) = .init(false);
-
-fn fakeProbe(_: std.Io) ?u64 {
-    if (no_probe.load(.acquire)) return null;
-    return fake_free.load(.acquire);
-}
-
-/// A stub model: one letter a token, so two models differ and one always answers alike; `@hold` waits for the test.
-pub const Model = struct {
-    gpa: Allocator,
-    io: std.Io,
-    name: []const u8,
-    letter: u8,
-    /// what /memory reports as this engine's active bytes (0: an engine with no counters)
-    memory_bytes: u64 = 0,
-    /// what /memory reports as the device's own capacity (null: the engine names none)
-    memory_limit: ?u64 = null,
-    /// tokens this model answers a plain prompt with (models differ in length as well as bytes)
-    count: usize = 4,
-    calls: std.atomic.Value(u32) = .init(0),
-    active: std.atomic.Value(u32) = .init(0),
-    halted: std.atomic.Value(bool) = .init(false),
-    halts: std.atomic.Value(u32) = .init(0),
-    cancelled: std.atomic.Value(u64) = .init(0),
-    closes: std.atomic.Value(u32) = .init(0),
-    release: std.atomic.Value(bool) = .init(false),
-    reason: []const u8 = "",
-
-    fn engine(m: *Model) api.Engine {
-        return .{ .ctx = m, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memoryFn } };
-    }
-
-    fn cast(ctx: *anyopaque) *Model {
-        return @ptrCast(@alignCast(ctx));
-    }
-
-    fn info(_: *anyopaque) api.Info {
-        return .{ .context_window = 4096, .name = "stub" };
-    }
-
-    fn status(ctx: *anyopaque, out: *api.Status, _: []u32) void {
-        const m = cast(ctx);
-        out.* = .{ .healthy = !m.halted.load(.acquire), .running = m.active.load(.acquire) };
-    }
-
-    fn memoryFn(ctx: *anyopaque, _: bool) ?api.Memory {
-        const m = cast(ctx);
-        if (m.memory_bytes == 0) return null;
-        return .{ .active = m.memory_bytes, .limit = m.memory_limit };
-    }
-
-    fn cancel(ctx: *anyopaque, id: api.Id) void {
-        cast(ctx).cancelled.store(id, .release);
-    }
-
-    fn submit(ctx: *anyopaque, id: api.Id, r: *const api.Request, sink: api.Sink) api.SubmitError!void {
-        const m = cast(ctx);
-        _ = m.calls.fetchAdd(1, .acq_rel);
-        _ = m.active.fetchAdd(1, .acq_rel);
-        const th = std.Thread.spawn(.{}, run, .{ m, id, r, sink }) catch {
-            _ = m.active.fetchSub(1, .acq_rel);
-            return error.Busy;
-        };
-        th.detach();
-    }
-
-    fn run(m: *Model, id: api.Id, r: *const api.Request, sink: api.Sink) void {
-        defer _ = m.active.fetchSub(1, .acq_rel);
-        var arena = std.heap.ArenaAllocator.init(m.gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const prompt = a.alloc(u8, r.prompt.len) catch return finished(m, id, sink);
-        for (r.prompt, prompt) |p, *b| b.* = @truncate(p);
-        if (std.mem.indexOf(u8, prompt, "@hold") != null) {
-            while (!m.release.load(.acquire)) {
-                if (m.halted.load(.acquire)) return finished(m, id, sink);
-                if (m.cancelled.load(.acquire) == id) return sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .cancelled } });
-                std.Io.sleep(m.io, .fromMilliseconds(5), .awake) catch {};
-            }
-        }
-        const slow = std.mem.indexOf(u8, prompt, "@slow") != null;
-        sink.event(sink.ctx, id, &.{ .prefilled = 0 });
-        var n: usize = 0;
-        while (true) : (n += 1) {
-            if (m.halted.load(.acquire)) return finished(m, id, sink);
-            if (m.cancelled.load(.acquire) == id) return sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .cancelled } });
-            if (!slow and n == m.count) return sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
-            sink.event(sink.ctx, id, &.{ .tokens = &.{m.letter} });
-            std.Io.sleep(m.io, .fromMilliseconds(10), .awake) catch {};
-        }
-    }
-
-    fn finished(m: *Model, id: api.Id, sink: api.Sink) void {
-        sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .failed, .message = m.reason } });
-    }
-
-    /// A halt is a round boundary: every reply has ended before it returns, as the drain expects.
-    fn haltOpened(ctx: *anyopaque, reason: []const u8) void {
-        if (halt_ignored.load(.acquire)) return; // a test's engine that keeps working past the halt
-        const m = cast(ctx);
-        m.reason = reason;
-        _ = m.halts.fetchAdd(1, .monotonic);
-        m.halted.store(true, .release);
-        while (m.active.load(.acquire) > 0) std.Io.sleep(m.io, .fromMilliseconds(1), .awake) catch {};
-    }
-};
-
-/// The checkpoint fixture: four folders under one temp root, the models behind them, and the reopen path.
-pub const Fixture = struct {
-    gpa: Allocator,
-    io: std.Io,
-    root: []const u8,
-    a_dir: []const u8,
-    a: Model,
-    b: Model,
-    big: Model,
-    other: Model,
-    current: *Model = undefined,
-    /// the close returns this model's memory to the probe cell
-    release_on_close: std.atomic.Value(bool) = .init(true),
-    opened: std.atomic.Value(u32) = .init(0),
-    closed: std.atomic.Value(u32) = .init(0),
-    /// hold every open until cleared: the switch stands in LOADING for the 409 and 503 checks
-    hold_open: std.atomic.Value(bool) = .init(false),
-    /// make the next open fail the way a missing shard does
-    fail_open: std.atomic.Value(bool) = .init(false),
-
-    pub fn init(gpa: Allocator, io: std.Io, tmp: *std.testing.TmpDir) !Fixture {
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const root = try gpa.dupe(u8, buf[0..try tmp.dir.realPath(io, &buf)]);
-        no_probe.store(false, .release);
-        halt_ignored.store(false, .release);
-        try writeCheckpoint(tmp, io, "model-a", "{\"vocab\":{\"a\":0}}", 4096);
-        try writeCheckpoint(tmp, io, "model-b", "{\"vocab\":{\"a\":0}}", 4096);
-        try writeCheckpoint(tmp, io, "model-big", "{\"vocab\":{\"a\":0}}", 4_000_000);
-        // the odd one out: the same weights, a different tokenizer, which a v1 switch must refuse
-        try writeCheckpoint(tmp, io, "model-other", "{\"vocab\":{\"z\":0}}", 4096);
-        return .{
-            .gpa = gpa,
-            .io = io,
-            .root = root,
-            .a_dir = try std.fs.path.join(gpa, &.{ root, "model-a" }),
-            .a = .{ .gpa = gpa, .io = io, .name = "model-a", .letter = 'A' },
-            .b = .{ .gpa = gpa, .io = io, .name = "model-b", .letter = 'B', .count = 6 },
-            .big = .{ .gpa = gpa, .io = io, .name = "model-big", .letter = 'G' },
-            .other = .{ .gpa = gpa, .io = io, .name = "model-other", .letter = 'O' },
-        };
-    }
-
-    pub fn deinit(fx: *Fixture) void {
-        fx.gpa.free(fx.a_dir);
-        fx.gpa.free(fx.root);
-    }
-
-    pub fn dir(fx: *const Fixture, a: Allocator, name: []const u8) ![]const u8 {
-        return std.fs.path.join(a, &.{ fx.root, name });
-    }
-
-    fn modelFor(fx: *Fixture, dir_path: []const u8) ?*Model {
-        const base = std.fs.path.basename(dir_path);
-        for ([_]*Model{ &fx.a, &fx.b, &fx.big, &fx.other }) |m| if (std.mem.eql(u8, m.name, base)) return m;
-        return null;
-    }
-
-    fn reopen(fx: *Fixture) @import("idle_unload.zig").Reopen {
-        return .{ .ctx = fx, .open = open, .close_held = closeHeld, .replace = replace, .halt_held = haltHeld };
-    }
-
-    fn cast(ctx: *anyopaque) *Fixture {
-        return @ptrCast(@alignCast(ctx));
-    }
-
-    fn open(ctx: *anyopaque, a: Allocator, gpa: Allocator, io: std.Io, dir_path: []const u8, model_type: []const u8, args: cli.Args, problem: *[]const u8) anyerror!?api.Opened {
-        _ = .{ a, gpa, io, model_type, args };
-        const fx = cast(ctx);
-        _ = fx.opened.fetchAdd(1, .acq_rel);
-        while (fx.hold_open.load(.acquire)) std.Io.sleep(fx.io, .fromMilliseconds(5), .awake) catch {};
-        if (fx.fail_open.swap(false, .acq_rel)) {
-            problem.* = "the candidate's shard is missing";
-            return null;
-        }
-        const m = fx.modelFor(dir_path) orelse {
-            problem.* = "the test has no such model";
-            return null;
-        };
-        fx.current = m;
-        m.halted.store(false, .release);
-        m.cancelled.store(0, .release);
-        m.release.store(false, .release);
-        return .{ .engine = m.engine(), .close = closeOpened, .ctx = m, .halt = Model.haltOpened };
-    }
-
-    fn closeOpened(ctx: *anyopaque) void {
-        _ = Model.cast(ctx).closes.fetchAdd(1, .monotonic);
-    }
-
-    fn closeHeld(ctx: *anyopaque) void {
-        const fx = cast(ctx);
-        _ = fx.closed.fetchAdd(1, .acq_rel);
-        const m = fx.current;
-        _ = m.closes.fetchAdd(1, .monotonic);
-        if (fx.release_on_close.load(.acquire)) _ = fake_free.fetchAdd(m.memory_bytes, .acq_rel);
-    }
-
-    fn replace(ctx: *anyopaque, opened: api.Opened, scratch: *std.heap.ArenaAllocator) void {
-        const fx = cast(ctx);
-        fx.current = Model.cast(opened.ctx);
-        closer.destroyScratch(scratch);
-    }
-
-    fn haltHeld(ctx: *anyopaque, reason: []const u8) void {
-        Model.haltOpened(cast(ctx).current, reason);
-    }
-
-    fn stopClose(ctx: *anyopaque) void {
-        closeOpened(ctx);
-    }
-};
-
-/// Writes one more file into a checkpoint folder the fixture made, as a real cache's own tokenizer files would be.
-pub fn writeInto(fx: *const Fixture, io: std.Io, name: []const u8, file: []const u8, data: []const u8) !void {
-    const path = try std.fs.path.join(fx.gpa, &.{ fx.root, name, file });
-    defer fx.gpa.free(path);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
-}
-
-fn writeCheckpoint(tmp: *std.testing.TmpDir, io: std.Io, name: []const u8, tokenizer: []const u8, context: anytype) !void {
-    try tmp.dir.createDirPath(io, name);
-    var path: [160]u8 = undefined;
-    var data: [256]u8 = undefined;
-    const config = try std.fmt.bufPrint(&data, "{{\"model_type\":\"stub\",\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":2,\"head_dim\":8,\"max_position_embeddings\":{d}}}", .{context});
-    try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&path, "{s}/config.json", .{name}), .data = config });
-    try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&path, "{s}/model.safetensors", .{name}), .data = "\x00\x00\x00\x00" });
-    try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&path, "{s}/tokenizer.json", .{name}), .data = tokenizer });
-}
-
-/// Whether the server says its engine is parked, read from the public ledger (no internal state needed).
-pub fn isParked(a: Allocator, io: std.Io, port: u16) bool {
-    const reply = request(a, io, port, "GET", "/v1/load", "", "") catch return false;
-    return std.mem.indexOf(u8, reply.body, "\"parked\": true") != null;
-}
-
-/// Waits for the idle unload's own park, through the ledger it publishes; panics when it never comes.
-pub fn waitParked(a: Allocator, io: std.Io, port: u16) void {
-    var waited: usize = 0;
-    while (!isParked(a, io, port)) : (waited += 1) {
-        if (waited == 500) @panic("the idle unload did not park the engine");
-        std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
-    }
-}
-
-/// A wait condition over one model's in-flight reply, or over a fixture's own open count.
-pub const Cells = struct {
-    pub var model: ?*Model = null;
-    pub var opened: ?*Fixture = null;
-    pub fn activeOne() bool {
-        return Cells.model.?.active.load(.acquire) == 1;
-    }
-    pub fn oneOpen() bool {
-        return Cells.opened.?.opened.load(.acquire) == 1;
-    }
-};
-
-/// A wait condition over the switch's published state, for a test that holds a step open.
-pub const Watched = struct {
-    pub var sw: ?*model_switch.Switch = null;
-    pub var state: model_switch.State = .ready;
-    fn at() bool {
-        return Watched.sw.?.state.load(.acquire) == Watched.state;
-    }
-    pub fn see(it: *model_switch.Switch, want: model_switch.State, io: std.Io) void {
-        Watched.sw = it;
-        Watched.state = want;
-        waitUntil(io, Watched.at);
-    }
-};
-
-/// Waits (1 ms a turn) for `cond`; a fixture that never gets there fails the test rather than hanging it.
-pub fn waitUntil(io: std.Io, comptime cond: fn () bool) void {
-    var waited: usize = 0;
-    while (!cond()) : (waited += 1) {
-        if (waited == 20_000) @panic("the fixture did not reach its condition");
-        std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
-    }
-}
-
-pub const Reply = struct { status: u16, head: []const u8, body: []const u8 };
-/// One request on its own connection, the whole response read; `key` adds a bearer when non-empty.
-pub fn request(a: Allocator, io: std.Io, port: u16, method: []const u8, path: []const u8, body: []const u8, key: []const u8) !Reply {
-    const addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(port) };
-    const stream = try addr.connect(io, .{ .mode = .stream });
-    defer stream.close(io);
-    const auth = if (key.len > 0) try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n", .{key}) else "";
-    const head = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: localhost\r\n{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ method, path, auth, body.len, body });
-    var wbuf: [4096]u8 = undefined;
-    var w = std.Io.net.Stream.Writer.init(stream, io, &wbuf);
-    try w.interface.writeAll(head);
-    try w.interface.flush();
-    var rbuf: [16384]u8 = undefined;
-    var r = std.Io.net.Stream.Reader.init(stream, io, &rbuf);
-    const text = try r.interface.allocRemaining(a, .limited(1 << 22));
-    const split = std.mem.indexOf(u8, text, "\r\n\r\n") orelse return error.Head;
-    var payload: []const u8 = text[split + 4 ..];
-    if (std.mem.indexOf(u8, text[0..split], "chunked") != null) payload = try unchunk(a, payload);
-    return .{ .status = try std.fmt.parseInt(u16, text[9..12], 10), .head = text[0..split], .body = payload };
-}
-
-fn unchunk(a: Allocator, s: []const u8) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    while (i < s.len) {
-        const eol = std.mem.indexOfPos(u8, s, i, "\r\n") orelse break;
-        const n = try std.fmt.parseInt(usize, std.mem.trim(u8, s[i..eol], " "), 16);
-        if (n == 0) break;
-        try out.appendSlice(a, s[eol + 2 .. eol + 2 + n]);
-        i = eol + 2 + n + 2;
-    }
-    return out.items;
-}
-
-pub const Runner = struct {
-    gpa: Allocator,
-    code: u8 = 255,
-};
-
-fn runServer(x: *Runner, gpa: Allocator, io: std.Io, args: cli.Args, setup: serve.Setup) void {
-    x.code = serve.run(gpa, io, args, setup);
-}
-
-pub const Server = struct {
-    thread: std.Thread,
-    port: u16,
-    code: *u8,
-    runner: *Runner,
-};
-
-/// `serve.run` on its own thread with the fixture's models; `sw` is the caller's switch state.
-pub fn start(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw: *model_switch.Switch) !Server {
-    sw.* = .{
-        .re = fx.reopen(),
-        .model = "model-a",
-        .probe = fakeProbe,
-        .drain_s = model_switch.drainSeconds(env),
-    };
-    return launch(fx, env, args_in, sw);
-}
-
-/// `serve.run` with `switch_state` unset: the production allocation `--allow-switch` makes for itself.
-pub fn startOwned(fx: *Fixture, env: *std.process.Environ.Map) !Server {
-    return launch(fx, env, switchArgs(), null);
-}
-
-pub fn switchArgs() cli.Args {
-    var args: cli.Args = .{ .allow_switch = true };
-    args.no_drafts = true;
-    args.keep_warm = 0;
-    return args;
-}
-
-fn launch(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw: ?*model_switch.Switch) !Server {
-    drain_test.listen_port.store(0, .release);
-    fx.current = &fx.a; // every server starts on model A, the fixture's own engine
-    var args = args_in;
-    args.host = "127.0.0.1";
-    args.port = 0;
-    args.thinking = false; // the stub's bytes are the answer, not reasoning
-    const served = try fx.gpa.create(Runner);
-    served.* = .{ .gpa = fx.gpa };
-    const setup: serve.Setup = .{
-        .engine = fx.a.engine(),
-        .text = drain_test.TestText.text(&text_stub),
-        .served = "model-a",
-        .model_dir = fx.a_dir,
-        .model_type = "stub",
-        .reopen = fx.reopen(),
-        .environ = env,
-        .on_listen = drain_test.onListen,
-        .stop = .{ .ctx = &fx.a, .close = Fixture.stopClose, .halt = Model.haltOpened },
-        .switch_state = sw,
-    };
-    const thread = try std.Thread.spawn(.{}, runServer, .{ served, fx.gpa, fx.io, args, setup });
-    while (drain_test.listen_port.load(.acquire) == 0) std.Io.sleep(fx.io, .fromMilliseconds(2), .awake) catch {};
-    return .{ .thread = thread, .port = drain_test.listen_port.load(.acquire), .code = &served.code, .runner = served };
-}
-
-pub fn startSwitch(fx: *Fixture, env: *std.process.Environ.Map, sw: *model_switch.Switch) !Server {
-    return start(fx, env, switchArgs(), sw);
-}
-
-pub fn stop(srv: Server) u8 {
-    posix.raise(.TERM) catch {};
-    srv.thread.join();
-    const code = srv.code.*;
-    srv.runner.gpa.destroy(srv.runner);
-    return code;
-}
-
-pub const Background = struct {
-    a: Allocator,
-    io: std.Io,
-    port: u16,
-    path: []const u8,
-    body: []const u8,
-    key: []const u8 = "",
-    reply: ?Reply = null,
-    failed: bool = false,
-    pub fn run(b: *Background) void {
-        b.reply = request(b.a, b.io, b.port, "POST", b.path, b.body, b.key) catch {
-            b.failed = true;
-            return;
-        };
-    }
-};
-
-pub fn chatBody(a: Allocator, marker: []const u8, stream: bool) ![]const u8 {
-    return std.fmt.allocPrint(a, "{{\"messages\":[{{\"role\":\"user\",\"content\":\"go {s}\"}}],\"stream\":{},\"max_tokens\":64}}", .{ marker, stream });
-}
-
-pub fn switchBody(a: Allocator, name: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(a, "{{\"model\":{s}}}", .{try json.quote(a, name, .{})});
-}
-
-pub fn expectStatus(r: Reply, code: u16) !void {
-    if (r.status != code) {
-        std.debug.print("expected {d}, got {d}: {s}\n", .{ code, r.status, r.body[0..@min(r.body.len, 400)] });
-        return error.UnexpectedStatus;
-    }
-}
-
-/// The error body's message, as a failed reply carries it.
-pub fn errorMessage(a: Allocator, body: []const u8) ?[]const u8 {
-    const parsed = json.parse(a, body) catch return null;
-    const v = switch (parsed) {
-        .ok => |x| x,
-        .err => return null,
-    };
-    return (v.get("error") orelse return null).strField("message");
-}
-
-/// The reply's message text, as the OpenAI shape carries it.
-pub fn messageContent(a: Allocator, body: []const u8) ?[]const u8 {
-    const parsed = json.parse(a, body) catch return null;
-    const v = switch (parsed) {
-        .ok => |x| x,
-        .err => return null,
-    };
-    const choices = (v.get("choices") orelse return null).items() orelse return null;
-    if (choices.len == 0) return null;
-    return (choices[0].get("message") orelse return null).strField("content");
-}
-
-test "switch: the object, the listing and the health gate are pure and stable" {
+test "switch: the object, the listing and the health gate describe one owned generation" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const gen = try Generation.create(t.allocator);
+    defer gen.destroy();
+    try gen.adopt(.{ .name = "m", .dir = "/models/m", .model_type = "stub" });
     var sw: model_switch.Switch = .{
         .re = .{ .ctx = undefined, .open = undefined, .close_held = undefined, .replace = undefined },
-        .model = "m",
-        .baseline_bytes = 100,
-        .released_bytes = 60,
+        .gen = gen,
+        .readings = .{ .baseline_bytes = 100, .released_bytes = 60 },
     };
     const obj = try model_switch.object(a, &sw);
     try t.expectEqualStrings("model_switch", obj.strField("object").?);
     try t.expectEqualStrings("ready", obj.strField("state").?);
+    try t.expectEqualStrings("m", obj.strField("model").?);
     try t.expect(obj.get("problem") == null);
     sw.problem = "why";
     try t.expectEqualStrings("why", (try model_switch.object(a, &sw)).strField("problem").?);
     // a switch between models lists nothing until it is READY again
     sw.state.store(.unloading, .release);
-    try t.expectEqual(@as(usize, 0), model_switch.modelIds(&sw, &.{"m"}).len);
+    try t.expectEqual(@as(usize, 0), model_switch.modelIds(&sw).len);
     sw.state.store(.ready, .release);
-    try t.expectEqual(@as(usize, 1), model_switch.modelIds(&sw, &.{"m"}).len);
-    try t.expect(model_switch.healthy(&sw));
+    try t.expectEqual(@as(usize, 1), model_switch.modelIds(&sw).len);
+    try t.expectEqualStrings("m", model_switch.modelIds(&sw)[0]);
+    try t.expect(@import("model_switch_install.zig").healthy(&sw));
     sw.state.store(.switch_failed, .release);
-    try t.expect(!model_switch.healthy(&sw));
+    try t.expect(!@import("model_switch_install.zig").healthy(&sw));
+}
+
+test "switch: a generation owns its own bytes, so a staged candidate can never restage the served model" {
+    var stage = std.heap.ArenaAllocator.init(t.allocator);
+    defer stage.deinit();
+    const a = stage.allocator();
+    const served = try Generation.create(t.allocator);
+    defer served.destroy();
+    try served.adopt(.{ .name = "model-b", .dir = a.dupe(u8, "/models/model-b") catch unreachable, .model_type = "stub" });
+    const staged = try Generation.create(t.allocator);
+    defer staged.destroy();
+    var path: [256]u8 = undefined;
+    @memcpy(path[0..10], "/models/ca");
+    try staged.adopt(.{ .name = "model-c", .dir = path[0..10], .model_type = "stub" });
+    // the served generation keeps its own length and bytes while the staged one is discarded
+    try t.expectEqualStrings("model-b", served.name);
+    try t.expectEqualStrings("/models/model-b", served.dir);
+    try t.expect(served.idsOf().len == 1 and std.mem.eql(u8, served.idsOf()[0], "model-b"));
 }
 
 test "switch: a switch is claimed once, names its state and starts from the production defaults" {
@@ -502,18 +57,12 @@ test "switch: a switch is claimed once, names its state and starts from the prod
     try t.expect(sw.busy.swap(true, .acq_rel) == false);
     try t.expect(sw.busy.swap(true, .acq_rel) == true);
     // `gpa.create` hands back undefined bytes: every field a switch reads before its first write keeps this default
-    try t.expectEqual(@as(u64, 0), sw.baseline_bytes);
-    try t.expectEqual(@as(u64, 0), sw.released_bytes);
-    try t.expect(!sw.baseline_set and !sw.engine_closed and !sw.measured and !sw.release_ok);
-    try t.expect(sw.history_len == 0 and sw.problem.len == 0 and sw.model.len == 0 and sw.dir.len == 0);
+    try t.expect(sw.gen == null and sw.gens.items.len == 0);
+    try t.expectEqual(@as(u64, 0), sw.readings.baseline_bytes);
+    try t.expectEqual(@as(u64, 0), sw.readings.released_bytes);
+    try t.expect(!sw.readings.started and !sw.readings.engine_closed and !sw.readings.release_ok);
+    try t.expect(sw.history_len == 0 and sw.problem.len == 0 and sw.baseline == null);
     sw.state.store(.draining, .release);
     try t.expect(model_switch.switching(&sw));
     try t.expectEqual(model_switch.State.draining, sw.state.load(.acquire));
-}
-
-test "switch: the release rule needs half the reported bytes, and nothing when none are reported" {
-    try t.expect(model_switch.releasedEnough(0, 0, false));
-    try t.expect(model_switch.releasedEnough(1000, 500, true));
-    try t.expect(!model_switch.releasedEnough(1000, 499, true));
-    try t.expect(!model_switch.releasedEnough(1000, 1000, false)); // a reading that could not be taken never passes
 }
