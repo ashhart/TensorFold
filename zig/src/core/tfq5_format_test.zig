@@ -230,3 +230,134 @@ test "TFQ5: PWV5 and TFP5 validators reject corruption, bad rates, bad dims, and
     bad[tfq5.align_16k * 3] ^= 0x80;
     try std.testing.expectError(error.Tfq5ChecksumMismatch, tfq5.validateTfp5Shard(bad));
 }
+
+test "TFQ5: FLAG_PER_ROWBLK_RATE mixed parser, validation, dequantizeMixed, and matvecRefMixed parity" {
+    const alloc = std.testing.allocator;
+    const pw = tfq5.buildCanonicalPwV5();
+    const r: u32 = 384;
+    const c: u32 = 256;
+    const rates = [_]u8{ 3, 6, 10 };
+    const bm = try tfq5.mixed.packRowblkMeta(alloc, &rates, c);
+    defer alloc.free(bm);
+    try std.testing.expectEqual(@as(usize, 8 + 4 * 8), bm.len);
+
+    const offs = std.mem.bytesAsSlice(u64, bm[8..]);
+    const word_count: usize = @intCast(offs[3]);
+    const sc_count: usize = @intCast(tfq5.matScales(r, c));
+    var prng = std.Random.DefaultPrng.init(0x54465135A5);
+    const rng = prng.random();
+    const words = try alloc.alloc(u32, word_count);
+    defer alloc.free(words);
+    for (words) |*w| w.* = rng.int(u32);
+    const scales = try alloc.alloc(u16, sc_count);
+    defer alloc.free(scales);
+    for (scales) |*s| s.* = @bitCast(@as(f16, @floatCast(0.05 + rng.float(f32) * 0.2)));
+    const su = try alloc.alloc(u16, c);
+    defer alloc.free(su);
+    for (su) |*s| s.* = @bitCast(@as(f16, @floatCast(0.6 + rng.float(f32) * 0.8)));
+    const sv = try alloc.alloc(u16, r);
+    defer alloc.free(sv);
+    for (sv) |*s| s.* = @bitCast(@as(f16, @floatCast(0.6 + rng.float(f32) * 0.8)));
+
+    const off_meta: u64 = 64;
+    const block_meta_off: u64 = 64 + 128;
+    const off_scales: u64 = tfq5.align_16k;
+    const off_su_sv: u64 = tfq5.align_16k * 2;
+    const off_weights: u64 = tfq5.align_16k * 3;
+    const total_size: usize = @intCast(tfq5.alignUp16k(off_weights + word_count * 4));
+    const buf = try alloc.alloc(u8, total_size);
+    defer alloc.free(buf);
+    @memset(buf, 0);
+
+    const hdr: tfq5.Tfp5Header = .{
+        .magic = tfq5.magic_tfp5,
+        .version = tfq5.format_version,
+        .num_tensors = 1,
+        .flags = 0,
+        .off_meta = off_meta,
+        .off_scales = off_scales,
+        .off_su_sv = off_su_sv,
+        .off_weights = off_weights,
+        .total_scale_halfs = sc_count,
+        .total_weight_words = word_count,
+    };
+    @memcpy(buf[0..64], std.mem.asBytes(&hdr));
+    var meta: tfq5.Tfp5TensorMeta = std.mem.zeroes(tfq5.Tfp5TensorMeta);
+    const nm = "layers.0.self_attn.q_proj";
+    @memcpy(meta.name[0..nm.len], nm);
+    meta.r = r;
+    meta.c = c;
+    meta.orig_r = r;
+    meta.orig_c = c;
+    meta.rate_x2 = 0;
+    meta.flags = tfq5.flag_has_su | tfq5.flag_has_sv | tfq5.flag_per_rowblk_rate;
+    meta.sc_off = 0;
+    meta.su_off = 0;
+    meta.sv_off = c;
+    meta.word_off = 0;
+    meta.word_count = word_count;
+    meta.weight_xxh64 = std.hash.XxHash64.hash(0, std.mem.sliceAsBytes(words));
+    meta.block_meta_off = block_meta_off;
+    @memcpy(buf[@intCast(off_meta)..][0..128], std.mem.asBytes(&meta));
+    @memcpy(buf[@intCast(block_meta_off)..][0..bm.len], bm);
+    @memcpy(buf[@intCast(off_scales)..][0 .. sc_count * 2], std.mem.sliceAsBytes(scales));
+    @memcpy(buf[@intCast(off_su_sv)..][0 .. c * 2], std.mem.sliceAsBytes(su));
+    @memcpy(buf[@intCast(off_su_sv + c * 2)..][0 .. r * 2], std.mem.sliceAsBytes(sv));
+    @memcpy(buf[@intCast(off_weights)..][0 .. word_count * 4], std.mem.sliceAsBytes(words));
+
+    const shard = try tfq5.validateTfp5Shard(buf);
+    const got_m = shard.find(nm) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(got_m.isMixed());
+    const rm = shard.rowblkMeta(got_m) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualSlices(u8, &rates, rm.rates);
+
+    const w_dense = try alloc.alloc(f64, @as(usize, r) * @as(usize, c));
+    defer alloc.free(w_dense);
+    try tfq5.dequantizeMixed(words, scales, r, c, rm.rates, rm.word_offs, &pw.lut_fp16, su, sv, w_dense);
+
+    const x = try alloc.alloc(f32, c);
+    defer alloc.free(x);
+    for (x) |*v| v.* = rng.float(f32) * 2.0 - 1.0;
+    const y_ref = try alloc.alloc(f64, r);
+    defer alloc.free(y_ref);
+    try tfq5.matvecRefMixed(words, scales, r, c, rm.rates, rm.word_offs, &pw.lut_fp16, su, sv, x, y_ref);
+    for (0..r) |row| {
+        var dot: f64 = 0.0;
+        for (0..c) |col| dot += w_dense[row * c + col] * @as(f64, x[col]);
+        try std.testing.expectApproxEqAbs(dot, y_ref[row], 1e-11);
+    }
+
+    const bad = try alloc.dupe(u8, buf);
+    defer alloc.free(bad);
+    bad[@intCast(block_meta_off + 3)] = 1;
+    try std.testing.expectError(error.InvalidTfq5Shard, tfq5.validateTfp5Shard(bad));
+    bad[@intCast(block_meta_off + 3)] = 0;
+
+    bad[@intCast(block_meta_off + 1)] = 11;
+    try std.testing.expectError(error.InvalidTfq5Rate, tfq5.validateTfp5Shard(bad));
+    bad[@intCast(block_meta_off + 1)] = 6;
+
+    std.mem.writeInt(u64, bad[@intCast(block_meta_off + 16)..][0..8], 123, .little);
+    try std.testing.expectError(error.InvalidTfq5Shard, tfq5.validateTfp5Shard(bad));
+    @memcpy(bad[@intCast(block_meta_off)..][0..bm.len], bm);
+
+    const mp: *align(1) tfq5.Tfp5TensorMeta = @ptrCast(bad[64..][0..128]);
+    mp.rate_x2 = 6;
+    try std.testing.expectError(error.InvalidTfq5Rate, tfq5.validateTfp5Shard(bad));
+    mp.rate_x2 = 0;
+    mp.block_meta_off = block_meta_off + 4;
+    try std.testing.expectError(error.InvalidTfq5Shard, tfq5.validateTfp5Shard(bad));
+}
+
+test "TFQ5: MoE tensor name parsing covers compact and HuggingFace spellings" {
+    const g = tfq5.mixed.parseMoeTensorName("e7.gate") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 7), g.expert);
+    try std.testing.expectEqual(tfq5.mixed.MoeProj.gate, g.proj);
+    const u = tfq5.mixed.parseMoeTensorName("layers.4.mlp.experts.12.up_proj.weight") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 12), u.expert);
+    try std.testing.expectEqual(tfq5.mixed.MoeProj.up, u.proj);
+    const d = tfq5.mixed.parseMoeTensorName("experts.0.w2") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 0), d.expert);
+    try std.testing.expectEqual(tfq5.mixed.MoeProj.down, d.proj);
+    try std.testing.expect(tfq5.mixed.parseMoeTensorName("layers.0.self_attn.q_proj") == null);
+}

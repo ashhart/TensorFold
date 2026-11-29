@@ -245,3 +245,63 @@ test "TFQ3 TP: TP=2 and TP=4 Col-TP and Row-TP preserve words, scales, and prede
         }
     }
 }
+
+test "TFQ5 TP: mixed-rowblk FLAG_PER_ROWBLK_RATE Col-TP and Row-TP match full matrix bit-for-bit" {
+    const alloc = std.testing.allocator;
+    const pw = tfq5.buildCanonicalPwV5();
+    const r: u32 = 512;
+    const c: u32 = 512;
+    const rates = [_]u8{ 3, 5, 7, 10 };
+    const bm = try tfq5.mixed.packRowblkMeta(alloc, &rates, c);
+    defer alloc.free(bm);
+    const offs = std.mem.bytesAsSlice(u64, bm[8..]);
+    const n_words: usize = @intCast(offs[4]);
+    const n_scales: usize = @intCast(tfq5.matScales(r, c));
+
+    var prng = std.Random.DefaultPrng.init(0x74703555);
+    const rng = prng.random();
+    const words = try alloc.alloc(u32, n_words);
+    defer alloc.free(words);
+    for (words) |*w| w.* = rng.int(u32);
+    const scales = try alloc.alloc(u16, n_scales);
+    defer alloc.free(scales);
+    for (scales) |*s| s.* = @bitCast(@as(f16, @floatCast(0.05 + rng.float(f32) * 0.2)));
+    const su = try alloc.alloc(u16, c);
+    defer alloc.free(su);
+    for (su) |*s| s.* = @bitCast(@as(f16, @floatCast(0.5 + rng.float(f32) * 1.0)));
+    const sv = try alloc.alloc(u16, r);
+    defer alloc.free(sv);
+    for (sv) |*s| s.* = @bitCast(@as(f16, @floatCast(0.5 + rng.float(f32) * 1.0)));
+
+    const full_w = try alloc.alloc(f64, @as(usize, r) * @as(usize, c));
+    defer alloc.free(full_w);
+    try tfq5.dequantizeMixed(words, scales, r, c, &rates, offs, &pw.lut_fp16, su, sv, full_w);
+
+    for ([_]u32{ 2, 4 }) |world| {
+        const recon_col = try alloc.alloc(f64, @as(usize, r) * @as(usize, c));
+        defer alloc.free(recon_col);
+        const recon_row = try alloc.alloc(f64, @as(usize, r) * @as(usize, c));
+        defer alloc.free(recon_row);
+        for (0..world) |rk| {
+            const rr = try tp.computeEvenRange(r, world, @intCast(rk));
+            var cs = try tp.sliceTfq5ColMixed(alloc, words, scales, &rates, offs, su, sv, r, c, rr);
+            defer cs.deinit(alloc);
+            const p_col = try alloc.alloc(f64, @as(usize, cs.r) * @as(usize, cs.c));
+            defer alloc.free(p_col);
+            try tfq5.dequantizeMixed(cs.words, cs.scales, cs.r, cs.c, cs.rowblk_rates, cs.rowblk_word_offs, &pw.lut_fp16, cs.su, cs.sv, p_col);
+            @memcpy(recon_col[@as(usize, rr.start) * @as(usize, c) ..][0..p_col.len], p_col);
+
+            const cr = try tp.computeEvenRange(c, world, @intCast(rk));
+            var rs = try tp.sliceTfq5RowMixed(alloc, words, scales, &rates, offs, su, sv, r, c, cr);
+            defer rs.deinit(alloc);
+            const p_row = try alloc.alloc(f64, @as(usize, rs.r) * @as(usize, rs.c));
+            defer alloc.free(p_row);
+            try tfq5.dequantizeMixed(rs.words, rs.scales, rs.r, rs.c, rs.rowblk_rates, rs.rowblk_word_offs, &pw.lut_fp16, rs.su, rs.sv, p_row);
+            for (0..r) |row| {
+                @memcpy(recon_row[row * @as(usize, c) + cr.start ..][0..cr.count], p_row[row * @as(usize, cr.count) ..][0..cr.count]);
+            }
+        }
+        try std.testing.expectEqualSlices(f64, full_w, recon_col);
+        try std.testing.expectEqualSlices(f64, full_w, recon_row);
+    }
+}
