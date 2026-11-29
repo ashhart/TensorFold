@@ -9,7 +9,6 @@ const tree = @import("tree.zig");
 const kvp = @import("kv_pages.zig");
 const lesson_route = @import("living").lesson_route;
 const max_blocks = @import("learn_shape.zig").max_blocks;
-
 const Buffer = mtl.Buffer;
 const Enc = fwd.Enc;
 const Forward = fwd.Forward;
