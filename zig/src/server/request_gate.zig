@@ -24,6 +24,7 @@ pub const Held = struct {
     group: RouteGroup,
     lease: ?admission.Lease = null,
     owned: bool = true, // false once `take` moved the counts and lease out: `release` then does nothing
+    began: bool = false, // the idle manager's `begin` ran: `release` must `end` it
 
     /// The counts and lease, moved to a holder that outlives the route (a background response, until it ends).
     pub fn take(h: *Held) Held {
@@ -37,7 +38,7 @@ pub const Held = struct {
         if (!h.owned) return;
         h.owned = false;
         if (h.lease) |*lease| lease.release();
-        if (h.srv.idle_manager) |m| m.end();
+        if (h.began) if (h.srv.idle_manager) |m| m.end();
         h.srv.load.leave(h.group);
         _ = h.srv.generating.fetchSub(1, .seq_cst);
     }
@@ -71,18 +72,21 @@ pub fn enter(srv: *Server, a: Allocator, key_digest: ?[32]u8, group: RouteGroup,
     // counted before the drain flag is read: a stop that sees no request in progress sees every later one refused
     _ = srv.generating.fetchAdd(1, .seq_cst);
     srv.load.enter(group);
-    if (srv.idle_manager) |m| m.begin(); // engine work starts: the idle window restarts at this route's end
     var e: Entered = .{ .held = .{ .srv = srv, .group = group }, .refusal = null };
     if (@import("builtin").is_test) if (@import("routes.zig").counted_hook) |h| h();
     if (srv.draining.load(.seq_cst)) {
         e.refusal = .draining;
         return e;
     }
-    // --allow-switch: a switch in progress holds the same ground the drain does (#4816)
+    // --allow-switch: a switch holds the drain's ground, and a request it refuses neither wakes nor rearms idle (#4816)
     if (srv.switch_state) |sw| if (@import("model_switch.zig").switching(sw)) {
         e.refusal = .switching;
         return e;
     };
+    if (srv.idle_manager) |m| {
+        m.begin(); // engine work starts: the idle window restarts at this route's end
+        e.held.began = true;
+    }
     // --max-inflight and the rest, when set: a reservation for the whole reply, taken before the body is read
     if (srv.config.admission.enabled()) switch (srv.admission.acquire(srv.io, srv.config.admission, key_digest)) {
         .accepted => |lease| e.held.lease = lease,
