@@ -12,6 +12,18 @@ fn edit(kind: p.Kind) Edit {
     };
 }
 
+const chains_edit: Edit = .{
+    .from = "dots[1] = ink_loop_pair(dots[1], cur1[i].y, xv.y);\n      dots[0] = ink_loop_pair(dots[0], cur0[i].z, xv.z);\n      dots[1] = ink_loop_pair(dots[1], cur1[i].z, xv.z);",
+    .to = "dots[1] = ink_loop_pair(dots[1], cur1[i].z, xv.z);\n      dots[0] = ink_loop_pair(dots[0], cur0[i].z, xv.z);\n      dots[1] = ink_loop_pair(dots[1], cur1[i].y, xv.y);",
+};
+
+pub fn chainsSource(a: std.mem.Allocator, production: []const u8) ![]u8 {
+    if (std.mem.count(u8, production, chains_edit.from) != 1) return error.ControlEditMissing;
+    return std.mem.replaceOwned(u8, a, production, chains_edit.from, chains_edit.to);
+}
+
+pub const chains_name = "control: metal inkling2 loop gates chains2 tf_inkling2_loop_gates_chains2";
+
 pub fn source(a: std.mem.Allocator, production: []const u8, kind: p.Kind) ![]u8 {
     const e = edit(kind);
     if (std.mem.count(u8, production, e.from) != 1) return error.ControlEditMissing;
@@ -23,6 +35,15 @@ pub fn name(kind: p.Kind) []const u8 {
         .messages => "control: metal inkling2 loop messages tf_inkling2_loop_messages",
         .gates => "control: metal inkling2 loop gates tf_inkling2_loop_gates",
     };
+}
+
+test "the paired gate control swaps one adjacent pair and applies exactly once" {
+    const production = @import("inkling2_metal").loop;
+    const a = std.testing.allocator;
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, production, chains_edit.from));
+    const changed = try chainsSource(a, production);
+    defer a.free(changed);
+    try std.testing.expectError(error.ControlEditMissing, chainsSource(a, changed));
 }
 
 test "every loop control applies once and changes only its arithmetic anchor" {
