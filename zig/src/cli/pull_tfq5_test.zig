@@ -232,7 +232,7 @@ test "pull tfq5: named profiles, GiB budget planning, and sensitivity ordering" 
     try std.testing.expectEqual(@as(u8, 6), home.rates[1]); // down_proj (down)
     try std.testing.expectEqual(@as(u8, 4), home.rates[2]); // gate_proj (gate)
 
-    // Tier aliases: `balanced` & `tfq-balanced` fall back cleanly to `home` in older manifests, and grade `30` == `3.0b`.
+    // Tier aliases (`balanced` -> legacy `home`) and codec grade (`30` -> `3.0b`).
     const bal = try plan.resolveAllocation(a, m, "tfq-balanced", .{});
     try std.testing.expectEqualSlices(u8, home.rates, bal.rates);
     const g30 = try plan.resolveAllocation(a, m, "30", .{});
