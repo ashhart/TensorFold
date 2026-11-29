@@ -472,6 +472,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "kolibri11-forced")) return kolibri11_sparse.forced(gpu, rest);
     if (std.mem.eql(u8, cmd, "nvfp4-round")) return @import("nvfp4_round_tests.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "kolibri-full")) return kolibri_tests.full(gpu, try arg(rest, 0), try arg(rest, 1), try arg(rest, 2));
+    if (std.mem.eql(u8, cmd, "kolibri-drafter-resume")) return @import("kolibri_drafter_tests.zig").resumed(gpu, try arg(rest, 0), try arg(rest, 1), try arg(rest, 2), try arg(rest, 3));
     if (std.mem.eql(u8, cmd, "kolibri-audit-counts")) return @import("kolibri_audit.zig").counts(gpu, rest);
     if (std.mem.eql(u8, cmd, "kolibri-audit-taps")) return @import("kolibri_audit.zig").taps(gpu, rest);
     if (std.mem.eql(u8, cmd, "kolibri11-attn-ref")) return @import("kolibri11_attn_ref.zig").run(gpu, try arg(rest, 0), try arg(rest, 1), try arg(rest, 2));
