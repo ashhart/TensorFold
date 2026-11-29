@@ -380,7 +380,7 @@ test "environment: TENSORFOLD_PARALLEL takes the flag over the setting, blank ke
 }
 
 test "environment: a malformed calibration setting stops a Metal start naming the setting, its text and the accepted forms" {
-    const metal: e.Flags = .{ .metal = true };
+    const metal: e.Flags = .{ .metal = true, .dsv41 = true };
     const bad = [_]struct { name: []const u8, raw: []const u8 }{
         .{ .name = "TF_DSV41_CALIB_BUDGET_MS", .raw = "abc" },
         .{ .name = "TF_DSV41_CALIB_BUDGET_MS", .raw = "600001" },
