@@ -16,6 +16,7 @@ pub const sparse = @import("sparse.zig");
 pub const indexed = @import("indexed.zig");
 pub const rounds = @import("rounds.zig");
 pub const snap = @import("snap.zig");
+pub const paging = @import("paging.zig");
 pub const taps = @import("taps.zig");
 pub const drafter = @import("drafter.zig");
 pub const row_costs = @import("row_costs.zig");

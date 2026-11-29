@@ -230,6 +230,7 @@ pub const usage =
     \\  kolibri11-fp4-cache MODEL IDS Kolibri 1.1: indexed layers keep K and V as NVFP4 (sliding, Kolibri-1: bf16)
     \\  nvfp4-round                 tf_nvfp4_round_kv: K and V rows and cache rows equal core nvfp4_round bit for bit
     \\  kolibri-full MODEL IDS N    Kolibri-1: eager rows, steps, drafted, sampled, shared rounds, cuts and kept states alike
+    \\  kolibri-drafter-resume MODEL DRAFTER IDS N  Kolibri-1's EAGLE-3 drafter resumed from a kept state reads its own rows only
     \\  kolibri-audit-counts MODEL IDS N D  Kolibri: N prompt and D decode rows' launches per layer, checked by layer kind
     \\  kolibri-audit-taps MODEL IDS N OUT [INJECT]  Kolibri: one prompt's residuals and detail layers' stages into OUT
     \\  kolibri11-attn-ref MODEL IDS N  Kolibri 1.1: the last cache reader and its owner's attention vs float64
