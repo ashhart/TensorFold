@@ -161,7 +161,7 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
     if (loop.plan.splitRows(rows))
         glue.routerSplit(&m.glue, e.*, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_scores, 0), at(s.route_ids, 0), at(s.route_weights, 0), @intCast(rows))
     else
-        glue.router(&m.glue, e.*, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_ids, 0), at(s.route_weights, 0), @intCast(rows));
+        glue.encodeRouter(mtl.ComputeEncoder, &m.glue, e.*, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_ids, 0), at(s.route_weights, 0), @intCast(rows), m.serial_chains);
     e.barrier();
     try transition(m, s, segments, fused, trace, scope, e, .mlp, visit_index);
     try routedExperts(m, e.*, s, v.layer, rows);

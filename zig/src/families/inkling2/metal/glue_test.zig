@@ -331,6 +331,15 @@ test "expert pick uses sorted IDs and combine accumulates those experts from FP3
     try near(2 * p.sigmoid(-3), p.sigmoid(-3) * 2);
 }
 
+test "paired router has one reserved symbol and an exact launch record" {
+    const record = records[records.len - 1];
+    try t.expectEqualStrings("metal inkling2 glue router chains2 tf_inkling2_router_chains2", record.name);
+    try t.expectEqual(@as(u32, 256), record.threads);
+    try t.expectEqual(record.threads, record.reserved);
+    try t.expectEqual(@as(u32, 1616), record.tg_memory);
+    try expectMaxThreads(256, "tf_inkling2_router_chains2");
+}
+
 test "glue ownership: the production teardown releases every pipeline exactly once" {
     const glue = @import("glue.zig");
     const mtl = @import("metal");

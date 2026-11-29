@@ -96,7 +96,7 @@ pub fn gates(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, h: Ref, 
     switch (explain.reportGate(rows, m.loop.gates_mma != null)) {
         .mma => return loop.gatesRows(&m.loop, e, l(h), l(msg), stride, l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), @intCast(rows)),
         .scalar => {
-            for (0..rows) |_| loop.gates(&m.loop, e, l(h), l(msg), l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), 1);
+            for (0..rows) |_| loop.encodeGates(mtl.ComputeEncoder, &m.loop, e, l(h), l(msg), l(r(c.down)), l(r(c.forget)), l(r(c.gain)), l(out), 1, m.serial_chains);
             return;
         },
         .split => {},

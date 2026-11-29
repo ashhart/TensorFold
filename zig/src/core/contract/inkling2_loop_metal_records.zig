@@ -10,4 +10,5 @@ pub const records = [_]M{
     .{ .name = "metal inkling2 loop roles_zeta tf_inkling2_loop_roles_zeta", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "metal inkling2 loop roles_blend tf_inkling2_loop_roles_blend", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "metal inkling2 loop gates roles tf_inkling2_loop_gates_roles", .threads = 256, .tg_memory = 9552, .reserved = 256 },
+    .{ .name = "metal inkling2 loop gates chains2 tf_inkling2_loop_gates_chains2", .threads = 256, .tg_memory = 9552, .reserved = 256 },
 };
