@@ -539,6 +539,8 @@ pub const Suite = struct {
             .pool_segs = try rig_.pipeline(s.device, sources.dsv41.compress, "tf_dsv41_c_pool2_segs"),
             .rt_segs = try rig_.pipeline(s.device, sources.dsv41.compress, "tf_dsv41_c_fp4rt_segs"),
             .pack_segs = try rig_.pipeline(s.device, sources.dsv41.compress, "tf_dsv41_c_fp4pack_segs"),
+            .copy_bf16 = try rig_.pipeline(s.device, sources.dsv41.compress, "tf_dsv41_c_copy_bf16"),
+            .copy_bf16_segs = try rig_.pipeline(s.device, sources.dsv41.compress, "tf_dsv41_c_copy_bf16_segs"),
         };
         defer old.deinit();
         var cases: usize = 0;
