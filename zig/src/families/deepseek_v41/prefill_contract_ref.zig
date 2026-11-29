@@ -5,6 +5,7 @@ const c = core.contract.spec;
 const rows_ = core.contract.rows;
 const ar = core.attention_range;
 const bfr = core.bf16_round;
+const pages = @import("prefill_contract_pages.zig");
 
 pub const D = 512;
 pub const window = 128;
@@ -39,8 +40,8 @@ pub fn dequant(values: []const u8, scales: []const u8, out: []f64) void {
     for (0..D - nope) |j| out[nope + j] = c.fromBf16(std.mem.readInt(u16, values[nope + 2 * j ..][0..2], .little));
 }
 
-/// A share's rank (heads, world, rank) and the launch's constexprs that vary: compressed rows on, the ring.
-pub const Opts = struct { heads: usize, comp: bool, ring: usize };
+/// A share's heads and the launch's varying constexprs: compressed rows on, the ring, PSH (0: one flat buffer).
+pub const Opts = struct { heads: usize, comp: bool, ring: usize, psh: u5 = 0 };
 
 /// The rounding points of one `_fused` row over n keys (attention_range's terms, counted for this kernel).
 pub fn form(n: usize, p_rel: f64) ar.Form {
@@ -119,7 +120,7 @@ pub const Fix = struct {
         return f.pos0 + @as(i32, @intCast(r));
     }
 
-    fn randomRow(values: []u8, scales: []u8, rng: std.Random) void {
+    pub fn randomRow(values: []u8, scales: []u8, rng: std.Random) void {
         for (0..7) |t| scales[t] = @intCast(119 + rng.uintLessThan(u8, 3)); // 2^-8 to 2^-6: values to 1.75, 3.5 or 7
         scales[7] = 0;
         for (values[0..nope]) |*v| {
@@ -157,6 +158,8 @@ pub const Fix = struct {
             f.cnt[r] = @intCast(if (r % 3 == 1 and f.ncomp > 0 and mode == .random) f.ncomp - 1 else f.ncomp);
             const list = f.tok[r * max_selected ..][0..max_selected];
             for (list, 0..) |*t, i| t.* = if (i >= f.cnt[r]) pool_rows - 1 else if (mode == .random and rng.uintLessThan(u32, 7) == 0) -1 else @intCast(rng.uintLessThan(usize, pool_rows));
+            // paged: every third row's list opens on the page edges, then the pool's first and last rows
+            if (f.o.psh > 0 and mode == .random and r % 3 == 0) pages.openOnEdges(list[0..@intCast(f.cnt[r])], f.o.psh);
         }
         if (mode == .stress) try f.stress(rng);
         if (mode == .nonfinite) f.plant();
