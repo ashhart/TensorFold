@@ -168,7 +168,7 @@ fn offlineSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Modu
 }
 
 fn attachOffline(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module) void {
-    const all = b.top_level_steps.get("compile-kernels-all") orelse return;
+    const all = b.top_level_steps.get("compile-kernels-all") orelse @panic("compile-kernels-all must be registered before Metal setup");
     if (b.graph.host.result.os.tag != .macos) return;
     if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "-f", "metal" }, .{ .stderr_behavior = .ignore }) != .success) {
         all.step.dependOn(&b.addSystemCommand(&.{ "python3", "tools/zig/gpu_compile.py", "skip", "Metal: macOS metal compiler not found" }).step);
