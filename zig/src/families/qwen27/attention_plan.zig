@@ -59,7 +59,8 @@ pub const Geometry = struct {
         // The GQA group is a shader constant: 6 (24/4, 12/2 on a rank), or on one Mac 16 (32/2), 4 (16/4) or 8 (16/2).
         if (g.dim != 256 or g.rotary != 64 or g.heads == 0 or g.kv_heads == 0 or g.heads % g.kv_heads != 0) return error.TargetAttentionShape;
         const one_mac = (g.heads == 32 and g.kv_heads == 2) or (g.heads == 16 and g.kv_heads == 4) or (g.heads == 16 and g.kv_heads == 2);
-        const small = g.whole_attention and g.heads == 8 and g.kv_heads == 2; // the tied 0.8B: the same group-4 shader build as the 9B
+        const small = g.whole_attention and g.heads == 8 and g.kv_heads == 2;
+        // the tied 0.8B: the same group-4 shader build as the 9B
         if (g.heads / g.kv_heads != 6 and !one_mac and !small) return error.TargetAttentionShape;
     }
     pub fn promptRows(g: Geometry, requested: u32) u32 {
