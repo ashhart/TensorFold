@@ -5,7 +5,6 @@ const json = @import("json");
 const log = @import("log.zig");
 const cli_args = @import("cli_args.zig");
 const idle_unload = @import("idle_unload.zig");
-const sizing = @import("model_switch_sizing.zig");
 const switch_text = @import("model_switch_text.zig");
 const Generation = @import("model_switch_generation.zig").Generation;
 const model_text = @import("model_text.zig");
@@ -24,7 +23,9 @@ pub const Startup = struct {
     identity: ?switch_text.Identity = null,
     family_ok: ?*const fn (model_type: []const u8) bool = null,
     environ: ?*const std.process.Environ.Map = null,
-    baseline: ?sizing.Baseline = null,
+    owned_baseline: ?api.Owned = null,
+    plan_make: ?*const fn (a: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan = null,
+    owned: ?*const fn () api.Owned = null,
 };
 
 /// Publishes the switch state `--allow-switch` adds, reusing a caller's `existing` (host tests) or allocating one.
@@ -43,7 +44,9 @@ pub fn install(srv: *Server, existing: ?*model_switch.Switch, args: cli_args.Arg
     sw.template_fixed = args.chat_template != null;
     sw.family_ok = startup.family_ok;
     sw.drain_s = drainSeconds(startup.environ);
-    if (sw.baseline == null) sw.baseline = startup.baseline;
+    if (sw.owned_baseline == null) sw.owned_baseline = startup.owned_baseline;
+    if (sw.plan_make == null) sw.plan_make = startup.plan_make;
+    if (sw.owned == null) sw.owned = startup.owned;
     // the first generation owns the startup name, folder, family and text identity, as later ones own theirs
     const gen = Generation.create(srv.gpa) catch {
         log.line("--allow-switch: out of memory; the switch route stays off", .{});

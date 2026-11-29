@@ -215,12 +215,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (witness_binary) |b| b.close(io);
     const witness_text = if (args.execution_witness) witness.stampText(gpa, io, dir, args.chat_template) else null;
     defer if (witness_text) |w| w.deinit();
-    // --allow-switch: the same-domain reading a later close must return to (this process's footprint, this host's room)
-    const baseline: ?@import("model_switch_sizing.zig").Baseline = if (args.allow_switch) blk: {
-        const foot = @import("model_switch_sizing.zig").footprint(io) orelse break :blk null;
-        const free = @import("model_switch_sizing.zig").hostFree(io) orelse break :blk null;
-        break :blk .{ .footprint = foot, .host_free = free };
-    } else null;
+    // --allow-switch: the backend's own ledger before the model loads: the per-domain baseline a close must return to
+    const owned_baseline: ?api.Owned = if (args.allow_switch) if (engines.owned) |read| read() else null else null;
     const up = startup.both(io, loadText, .{ gpa, io, dir, args.chat_template, text_arena.allocator(), &text_problem }, openEngine, .{ a, gpa, io, dir, model_type, &args, draft.automatic, &problem }) catch |e| {
         if (text_problem.len > 0) return fail(text_problem);
         if (problem.len > 0) return fail(problem); // an engine that failed after saying why
@@ -262,7 +258,9 @@ pub fn main(init: std.process.Init) !u8 {
         .witness_text = witness_text,
         .listener = inherited,
         .family_ok = engines.servesFamily,
-        .baseline = baseline,
+        .owned_baseline = owned_baseline,
+        .plan_make = engines.plan,
+        .owned = engines.owned,
         .text_identity = up.text.identity(a) catch null,
     });
 }

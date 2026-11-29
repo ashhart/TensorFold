@@ -117,8 +117,11 @@ pub const Setup = struct {
     switch_state: ?*@import("model_switch.zig").Switch = null,
     /// The build's family limit for a switch's candidate (`engines.servesFamily`); null: the open decides.
     family_ok: ?*const fn (model_type: []const u8) bool = null,
-    /// This process's footprint and this host's room before the load: a switch's release rule compares with it.
-    baseline: ?@import("model_switch_sizing.zig").Baseline = null,
+    /// The backend's per-domain ledger before the load: a switch's and the park's release rule compares with it.
+    owned_baseline: ?api.Owned = null,
+    /// The backend planner and ledger a switch and the idle park consume; null: the engines module provides them.
+    plan_make: ?*const fn (a: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan = null,
+    owned: ?*const fn () api.Owned = null,
     /// The live tokenizer's identity `main` built the served text from; a switch's candidate must match it.
     text_identity: ?[32]u8 = null,
     /// A host test's fully resolved text identity, which stands in for the live text (`--allow-switch` tests).
@@ -295,7 +298,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     defer if (srv.witness) |w| w.deinit();
     srv.load.attach(srv.engine);
     srv.recall = s.recall;
-    switch (idle_unload.startServer(srv, args, s.reopen, s.model_dir, s.model_type, s.baseline, s.idle_stub_make)) {
+    switch (idle_unload.startServer(srv, args, s.reopen, s.model_dir, s.model_type, s.owned_baseline, s.owned, s.idle_stub_make)) {
         .disabled, .enabled => {},
         .no_reopen => log.line("idle unload off: this server has no reopen path", .{}),
         .out_of_memory => log.line("out of memory: idle unload stays off", .{}),
@@ -304,7 +307,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     // --allow-switch: the switch route and the state the status routes add; without it, null and no change
     const model_switch = @import("model_switch.zig");
     if (args.allow_switch) if (s.reopen) |re|
-        @import("model_switch_install.zig").install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .text_identity = s.text_identity, .identity = s.switch_identity, .family_ok = s.family_ok, .environ = s.environ, .baseline = s.baseline })
+        @import("model_switch_install.zig").install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .text_identity = s.text_identity, .identity = s.switch_identity, .family_ok = s.family_ok, .environ = s.environ, .owned_baseline = s.owned_baseline, .plan_make = s.plan_make, .owned = s.owned })
     else
         log.line("--allow-switch: this server has no reopen path; the switch route stays off", .{});
     defer @import("model_switch_install.zig").detach(srv);

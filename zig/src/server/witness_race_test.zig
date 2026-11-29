@@ -129,7 +129,7 @@ test "execution witness: a reader through park and reload cycles never sees a mi
     srv.witness = state;
     state.start(srv);
     try t.expect(fixture.settled(state, srv).result == .known);
-    try t.expectEqual(idle.Startup.enabled, idle.startServer(srv, .{ .idle_unload = 3600 }, race.reopen(), "d", "t", null, null));
+    try t.expectEqual(idle.Startup.enabled, idle.startServer(srv, .{ .idle_unload = 3600 }, race.reopen(), "d", "t", null, null, null));
     defer idle.stopServer(srv);
     const m = srv.idle_manager.?;
     const reading = try std.Thread.spawn(.{}, Race.reader, .{ &race, state, srv });
