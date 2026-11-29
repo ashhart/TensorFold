@@ -53,7 +53,7 @@ handle('mcp:saveServer', async (_e, input: Partial<McpServerConfig>) => {
   const normalized = existing
     ? normalizeServerConfig({ ...existing, ...input, updatedAt: Date.now() })
     : createMcpServer(input)
-  const next = mergeMcpServerSecrets(normalized, existing, input)
+  const next = mergeMcpServerSecrets(normalized, existing)
   if (next.transport === 'streamable_http') next.url = mcpHttpUrl(next.url, next.allowPrivateNetwork === true)
   store.mcpServers = existing
     ? store.mcpServers.map((server) => server.id === next.id ? next : server)
