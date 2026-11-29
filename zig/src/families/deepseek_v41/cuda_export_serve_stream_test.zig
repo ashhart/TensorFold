@@ -298,3 +298,66 @@ test "a streamed export refused at the cap is never leased by the engine racing 
     }
     try std.testing.expectEqual(@as(usize, 1), p.held.count());
 }
+
+var test_clock_ns: u64 = 1_000_000_000;
+fn fakeClock() u64 {
+    return test_clock_ns;
+}
+
+test "active prefill stream exceeding TTL stays alive while decoder waits on PULL, then expires idle after cut" {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const fake = try t.Fake.init(upto);
+    defer fake.deinit();
+    test_clock_ns = 1_000_000_000;
+    var p: serve.Produce = .{
+        .gpa = gpa,
+        .io = io,
+        .source = fake.source(),
+        .opts = .{ .link = "tf-test", .model = "dsv41-test", .ttl_ns = 120 * std.time.ns_per_s },
+        .table = .{ .gpa = gpa, .ttl_ns = 120 * std.time.ns_per_s, .clock = fakeClock },
+    };
+    defer cleanup(&p);
+    const tokens = try t.tokensOf(a, upto);
+    const id: [16]u8 = @splat(0x7a);
+    var spy: Spy = undefined;
+    try begin(&p, &spy, id, tokens);
+    var d: Decoder = undefined;
+    try d.init(&p);
+    defer d.deinit();
+    var said: []const u8 = "";
+    try std.testing.expectEqual(fabric.wire.Kind.manifest, try d.ask(.open, id, 0, &said));
+    try std.testing.expectEqual(fabric.wire.Kind.wait, try d.ask(.pull, id, 0, &said));
+
+    // Prefill outlasts the 120s TTL: sweep must NOT reap the active stream while decoder waits.
+    test_clock_ns += 300 * std.time.ns_per_s;
+    p.sweep();
+    try std.testing.expectEqual(@as(usize, 1), p.held.count());
+    try std.testing.expect(p.table.held_bytes > 0);
+    try std.testing.expectEqual(fabric.wire.Kind.wait, try d.ask(.pull, id, 0, &said));
+    test_clock_ns += 300 * std.time.ns_per_s;
+    p.sweep();
+    try std.testing.expectEqual(fabric.wire.Kind.wait, try d.ask(.pull, id, 0, &said));
+
+    // Complete at the cut: whole export stays held, pulls all DATA frames matching non-streamed cx.build.
+    p.exportedBg(id, tokens, try p.save(upto));
+    const entry = p.table.get(id).?.ready;
+    try std.testing.expect(entry.progress.?.whole.load(.acquire));
+    test_clock_ns += 60 * std.time.ns_per_s;
+    p.sweep();
+    try std.testing.expectEqual(@as(usize, 1), p.held.count());
+    try std.testing.expectEqual(fabric.wire.Kind.data, try d.ask(.pull, id, 0, &said));
+    const saved = try p.save(upto);
+    const want = try cx.build(gpa, id, tokens, saved.cap.state);
+    defer want.deinit(gpa);
+    p.drop(saved);
+    for (want.exp.sources, entry.sources) |x, y| for (x.parts, y.parts) |u, v| try std.testing.expectEqualSlices(u8, u, v);
+
+    // After cut completes and goes idle past TTL with no pulls, sweep expires and frees it.
+    test_clock_ns += 200 * std.time.ns_per_s;
+    p.sweep();
+    try std.testing.expectEqual(@as(usize, 0), p.held.count());
+    try std.testing.expectEqual(@as(u64, 0), p.table.held_bytes);
+    try std.testing.expectEqual(fabric.wire.Kind.@"error", try d.ask(.pull, id, 0, &said));
+}
