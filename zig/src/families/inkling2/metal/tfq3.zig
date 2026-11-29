@@ -69,7 +69,7 @@ pub const Error = error{
     Tfq3ChecksumMismatch,
     UnevenTpExperts,
     BadTpRank,
-};
+} || format.row_signs.Error;
 
 pub const Span = struct { off: usize, len: usize };
 
@@ -183,6 +183,7 @@ pub fn validateTables(bytes: []const u8) Error!void {
     const magic = std.mem.readInt(u32, bytes[0..4], .little);
     const version = std.mem.readInt(u32, bytes[4..8], .little);
     if (magic != magic_tables or version != format_version) return error.InvalidTfq3Tables;
+    _ = try format.row_signs.fromTables(bytes);
     for (0..6) |i| {
         const v: f32 = @bitCast(std.mem.readInt(u32, bytes[8 + i * 4 ..][0..4], .little));
         if (!std.math.isFinite(v)) return error.InvalidTfq3Tables;

@@ -2,6 +2,7 @@
 const std = @import("std");
 
 const format = @import("tfq3_format");
+pub const row_signs = format.row_signs;
 pub const tfq4 = format.tfq4;
 pub const tfq5 = format.tfq5;
 pub const tfq_tp = format.tfq_tp;
@@ -71,6 +72,7 @@ pub fn validateTables(bytes: []const u8) !void {
     const magic = std.mem.readInt(u32, bytes[0..4], .little);
     const ver = std.mem.readInt(u32, bytes[4..8], .little);
     if (magic != magic_tables or ver != format_version) return error.InvalidTfq3Tables;
+    _ = try row_signs.fromTables(bytes);
     for (0..6) |i| {
         const v: f32 = @bitCast(std.mem.readInt(u32, bytes[8 + i * 4 ..][0..4], .little));
         if (!std.math.isFinite(v)) return error.InvalidTfq3Tables;

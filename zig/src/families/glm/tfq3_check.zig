@@ -2,6 +2,7 @@
 const std = @import("std");
 
 const format = @import("tfq3_format");
+pub const row_signs = format.row_signs;
 
 pub const magic_layer = format.magic_layer;
 pub const magic_nonmoe = format.magic_nonmoe;
@@ -53,7 +54,7 @@ pub const Error = error{
     Tfq3RecordShape, // a nonmoe.tffpw record whose rows or columns are not the model's for its name
     Tfq3RecordSlice, // a nonmoe.tffpw record the model would read only part of
     Tfq3TensorParallel, // TFQ3 files with --tp: their records are whole tensors, never a rank's share
-};
+} || row_signs.Error;
 
 pub const Span = format.Span;
 
@@ -108,6 +109,7 @@ pub fn tables(bytes: []const u8) Error!void {
     if (bytes.len < 8) return error.Tfq3Truncated;
     if (std.mem.readInt(u32, bytes[0..4], .little) != magic_v3_tables or std.mem.readInt(u32, bytes[4..8], .little) != format_version) return error.UnsupportedQuantization;
     if (bytes.len < tables_bytes) return error.Tfq3Table;
+    _ = try row_signs.fromTables(bytes);
     for (0..6) |i| if (!std.math.isFinite(try read(f32, bytes, 8 + 4 * i))) return error.Tfq3Table;
     var at: usize = 64; // lut3, lut4, lut5 and the three c64 tables, all halves
     while (at < tables_bytes) : (at += 2) if (!finiteHalf(std.mem.readInt(u16, bytes[at..][0..2], .little))) return error.Tfq3Table;
@@ -172,9 +174,17 @@ pub fn nonMoeRecords(meta: []const u8, l: NonMoeLayout, words: usize, halfs: usi
 
 /// nonmoe.tffpw: its header, records, and both GPU sections, before any of them is read through a pointer.
 pub fn nonMoe(bytes: []const u8) Error!NonMoeLayout {
+    return nonMoeDeclared(bytes, .unmarked);
+}
+
+pub fn nonMoeDeclared(bytes: []const u8, encoding: row_signs.Encoding) Error!NonMoeLayout {
     var words: usize = undefined;
     var halfs: usize = undefined;
     const out = try nonMoeHeader(bytes, bytes.len, &words, &halfs);
+    for (0..out.count) |i| {
+        const m = try read(NonMoeTensorMeta, bytes, out.metas.off + i * @sizeOf(NonMoeTensorMeta));
+        try row_signs.checkGlmNonMoe(encoding, m.nameSlice(), m.R, m.C, m.b_bits);
+    }
     try nonMoeRecords(bytes[out.metas.off..][0..out.metas.len], out, words, halfs, false);
     return out;
 }
