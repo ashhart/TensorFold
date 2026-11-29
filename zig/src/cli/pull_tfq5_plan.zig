@@ -84,7 +84,7 @@ pub const ProfileSpec = union(enum) {
     preset: []const u8,
 };
 
-/// Parses `--tfq` / `--tfq5` value: RAM budget (`512g`, `96gb`), codec grade (`45`, `tfq-40`, `25`), uniform rate (`2.5b`), or tier (`ultra`, `pro`, `balanced`, `compact`, `micro`).
+/// Parses `--tfq` / `--tfq5`: RAM budget (`512g`), grade (`45`/`tfq-40`), rate (`2.5b`), or tier (`ultra`..`micro`).
 pub fn parseProfileSpec(raw: []const u8) !ProfileSpec {
     const s = std.mem.trim(u8, raw, " \t\r\n");
     if (s.len == 0 or s.len > 64) return error.BadTfq5Profile;
