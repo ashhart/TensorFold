@@ -123,7 +123,7 @@ pub fn readConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, target: *
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
     defer gpa.free(bytes);
     const c = try Config.parse(gpa, bytes);
-    if (target.text.hidden != hidden or target.text.layers != 48 or target.text.vocab != padded_vocab or target.text.unpadded_vocab != valid_vocab)
+    if (target.text.hidden != hidden or target.text.visitCount() != 48 or target.text.vocab != padded_vocab or target.text.unpadded_vocab != valid_vocab)
         return error.DFlash2TargetMismatch;
     const mtp = target.mtp orelse return error.DFlash2TargetMismatch;
     if (mtp.taps_n != taps_n or !std.mem.eql(u32, mtp.taps[0..mtp.taps_n], &c.taps)) return error.DFlash2TargetMismatch;
@@ -150,4 +150,18 @@ test "CUDA DFlash2 config accepts only the served geometry" {
     const other = try std.mem.replaceOwned(u8, std.testing.allocator, valid, "\"architectures\":[\"DFlash2DraftModel\"]", "\"architectures\":[\"OtherDraftModel\"]");
     defer std.testing.allocator.free(other);
     try std.testing.expectError(error.NotDFlash2Config, Config.parse(std.testing.allocator, other));
+}
+
+test "CUDA DFlash2 target compatibility counts scheduled visits, not physical layers" {
+    var why: target_config.Why = .{};
+    const target = try target_config.parse(std.testing.allocator, @import("config_test.zig").mini, &why);
+    try std.testing.expectEqual(@as(u32, 24), target.text.layers);
+    try std.testing.expectEqual(@as(u32, 48), target.text.visitCount());
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = valid });
+    const dir = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer std.testing.allocator.free(dir);
+    const c = try readConfig(std.testing.allocator, std.testing.io, dir, &target);
+    try std.testing.expectEqual(engine.tap_layers, c.taps);
 }
