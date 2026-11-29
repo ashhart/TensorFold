@@ -52,6 +52,11 @@ pub fn identity(a: Allocator, args: cli.Args) build_identity.Identity {
     return build_identity.of(native, a, @import("build_options").version, args.device);
 }
 
+/// The backend's non-loading admission plan for a checkpoint; null: this backend has no planner (#4816).
+pub const plan: ?*const fn (a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan = if (@hasDecl(native, "plan")) native.plan else null;
+/// The backend's process-owned ledger, per domain; null: this backend keeps none (#4816).
+pub const owned: ?*const fn () api.Owned = if (@hasDecl(native, "owned")) native.owned else null;
+
 /// Whether this binary serves `model_type`: a model switch's pre-flight family limit (#4816).
 pub fn servesFamily(model_type: []const u8) bool {
     for (native.families) |f| if (std.mem.eql(u8, f.model_type, model_type)) return true;
