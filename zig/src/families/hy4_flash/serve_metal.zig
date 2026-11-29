@@ -555,7 +555,9 @@ pub const Metal = struct {
     fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
         const self = cast(ptr);
         const entry = self.caches.fetchRemove(s) orelse return;
-        if (self.release_hook) |hook| hook.kept(hook.ctx, s, entry.value.len);
+        if (self.release_hook) |hook| {
+            if (s.finished and s.reason != .cancelled and s.reason != .@"error") hook.kept(hook.ctx, s, entry.value.len);
+        }
         if (self.kept) |k| {
             k.deinit(self.gpa);
             self.gpa.destroy(k);
