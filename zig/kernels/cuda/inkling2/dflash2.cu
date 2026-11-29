@@ -245,7 +245,11 @@ extern "C" __global__ void __launch_bounds__(32) tf_ink2_df2_attend(
       const uint16_t* vp = (base + j < a.retained ? v_ring : vb) + off;
       const V4 x = seen ? load4(vp + lane * 4) : V4{0.f, 0.f, 0.f, 0.f};
 #pragma unroll
-      for (int g = 0; g < G; ++g) out[g] = fma4(x, __shfl_sync(0xffffffffu, p[g], j), out[g]);
+      for (int g = 0; g < G; ++g) {
+        const float weight = __shfl_sync(0xffffffffu, p[g], j);
+        out[g] = {__fmaf_rn(weight, x.x, out[g].x), __fmaf_rn(weight, x.y, out[g].y),
+                  __fmaf_rn(weight, x.z, out[g].z), __fmaf_rn(weight, x.w, out[g].w)};
+      }
     }
   }
 #pragma unroll
