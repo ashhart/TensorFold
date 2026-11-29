@@ -5,6 +5,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const Io = std.Io;
 const digest_cache = @import("digest_cache.zig");
 const id = @import("checkpoint_identity.zig");
+const tfq3 = @import("tfq3_format");
 
 /// A hand-off checkpoint opened before its load: `name` and loaders consume these stamped byte streams, not pathnames.
 pub const Bound = struct {
@@ -13,6 +14,8 @@ pub const Bound = struct {
     dir: []const u8,
     entries: []const Entry, // config.json, the index, then each shard in Content's order
     shard_from: usize,
+    has_tfq3: bool = false,
+    poisoned: *std.atomic.Value(bool),
 
     const Entry = struct {
         name: []const u8,
@@ -35,9 +38,10 @@ pub const Bound = struct {
             arena.deinit();
             gpa.destroy(arena);
         }
-        var b: Bound = .{ .arena = arena, .io = io, .dir = undefined, .entries = &.{}, .shard_from = 0 };
         const a = arena.allocator();
-        b.dir = try a.dupe(u8, dir);
+        const poisoned = try a.create(std.atomic.Value(bool));
+        poisoned.* = .init(false);
+        var b: Bound = .{ .arena = arena, .io = io, .dir = try a.dupe(u8, dir), .entries = &.{}, .shard_from = 0, .has_tfq3 = hasTfq3(a, io, dir), .poisoned = poisoned };
         var prefix: [2]Entry = undefined;
         var prefix_open: usize = 0;
         errdefer for (prefix[0..prefix_open]) |e| if (e.file) |f| f.close(io);
@@ -81,19 +85,37 @@ pub const Bound = struct {
         return if (b.entries[1].stamp_bytes) |bytes| try a.dupe(u8, bytes) else null;
     }
 
+    pub fn markTampered(b: *const Bound) void {
+        b.poisoned.store(true, .release);
+    }
+
     pub fn verifyShardBytes(b: *const Bound, i: usize, bytes: []const u8) !void {
-        const want = b.entries[b.shard_from + i].stamp_sha orelse return error.CheckpointChanged;
+        if (b.poisoned.load(.acquire)) return error.CheckpointChanged;
+        const want = b.entries[b.shard_from + i].stamp_sha orelse {
+            b.markTampered();
+            return error.CheckpointChanged;
+        };
         var got: [32]u8 = undefined;
         Sha256.hash(bytes, &got, .{});
-        if (!std.mem.eql(u8, &got, &want)) return error.CheckpointChanged;
+        if (!std.mem.eql(u8, &got, &want)) {
+            b.markTampered();
+            return error.CheckpointChanged;
+        }
     }
 
     pub fn verifyShardHandle(b: *const Bound, i: usize, file: Io.File) !void {
-        const want = b.entries[b.shard_from + i].stamp_sha orelse return error.CheckpointChanged;
+        if (b.poisoned.load(.acquire)) return error.CheckpointChanged;
+        const want = b.entries[b.shard_from + i].stamp_sha orelse {
+            b.markTampered();
+            return error.CheckpointChanged;
+        };
         var buf: [64 * 1024]u8 = undefined;
         var h = Sha256.init(.{});
         try hashHandle(b.io, file, &h, &buf);
-        if (!std.mem.eql(u8, &h.finalResult(), &want)) return error.CheckpointChanged;
+        if (!std.mem.eql(u8, &h.finalResult(), &want)) {
+            b.markTampered();
+            return error.CheckpointChanged;
+        }
     }
 
     pub fn dupShard(b: *const Bound, i: usize) !Io.File {
@@ -120,8 +142,9 @@ pub const Bound = struct {
         return out;
     }
 
-    /// The name of the stamped byte streams; refuses if any file or consumed stream changed since stamp.
+    /// The name of the stamped byte streams; refuses if TFQ3 or any file/consumed stream changed since stamp.
     pub fn name(b: *const Bound, a: std.mem.Allocator) ![]const u8 {
+        if (b.has_tfq3 or hasTfq3(b.arena.allocator(), b.io, b.dir)) return error.Tfq3HandoffUnsupported;
         try b.referenced();
         const metadata = try b.meta();
         const blobs = try id.blobHashes(a, b.io, b.dir, try b.shardNames());
@@ -129,11 +152,17 @@ pub const Bound = struct {
         const buf = try a.alloc(u8, 8 << 20);
         for (b.entries[b.shard_from..], 0..) |e, i| {
             const f = e.file orelse return error.FileNotFound;
-            const stamped = e.stamp_sha orelse return error.CheckpointChanged;
+            const stamped = e.stamp_sha orelse {
+                b.markTampered();
+                return error.CheckpointChanged;
+            };
             var one = Sha256.init(.{});
             try hashHandle(b.io, f, &one, buf);
             const got = one.finalResult();
-            if (!std.mem.eql(u8, &got, &stamped)) return error.CheckpointChanged;
+            if (!std.mem.eql(u8, &got, &stamped)) {
+                b.markTampered();
+                return error.CheckpointChanged;
+            }
             if (blobs[i]) |want| if (!std.mem.eql(u8, &got, &want)) return error.ShardBytesDiffer;
             bytes.update(e.name);
             bytes.update(&got);
@@ -164,6 +193,7 @@ pub const Bound = struct {
 
     /// Each path resolves to the same file object and exact stamped byte stream (defeating same-tick rewrites).
     pub fn referenced(b: *const Bound) !void {
+        if (b.poisoned.load(.acquire)) return error.CheckpointChanged;
         const a = b.arena.allocator();
         var buf: [64 * 1024]u8 = undefined;
         for (b.entries, 0..) |e, idx| {
@@ -184,11 +214,17 @@ pub const Bound = struct {
             var one = Sha256.init(.{});
             const check_file = if (idx < b.shard_from) now else was;
             try hashHandle(b.io, check_file, &one, &buf);
-            if (!std.mem.eql(u8, &one.finalResult(), &want)) return error.CheckpointChanged;
+            if (!std.mem.eql(u8, &one.finalResult(), &want)) {
+                b.markTampered();
+                return error.CheckpointChanged;
+            }
             if (idx < b.shard_from) {
                 var two = Sha256.init(.{});
                 try hashHandle(b.io, was, &two, &buf);
-                if (!std.mem.eql(u8, &two.finalResult(), &want)) return error.CheckpointChanged;
+                if (!std.mem.eql(u8, &two.finalResult(), &want)) {
+                    b.markTampered();
+                    return error.CheckpointChanged;
+                }
             }
         }
     }
@@ -250,4 +286,24 @@ fn openShardEntry(a: std.mem.Allocator, io: Io, dir: []const u8, name: []const u
     var h = Sha256.init(.{});
     try hashHandle(io, file, &h, buf);
     return .{ .name = own, .file = file, .key = key, .stamp_sha = h.finalResult() };
+}
+
+fn hasTfq3(a: std.mem.Allocator, io: Io, dir: []const u8) bool {
+    const tables = std.fs.path.join(a, &.{ dir, "pw_v3_tables.bin" }) catch return false;
+    Io.Dir.cwd().access(io, tables, .{}) catch return false;
+    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return false;
+    defer d.close(io);
+    var it = d.iterate();
+    while (it.next(io) catch return false) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".tffpw")) continue;
+        const f = d.openFile(io, entry.name, .{}) catch continue;
+        defer f.close(io);
+        var h: [16]u8 = undefined;
+        if ((f.readPositionalAll(io, &h, 0) catch continue) != h.len) continue;
+        const magic = std.mem.readInt(u32, h[0..4], .little);
+        if (std.mem.readInt(u32, h[4..8], .little) != tfq3.format_version) continue;
+        const count_at: usize = if (magic == tfq3.magic_layer) 12 else if (magic == tfq3.magic_nonmoe) 8 else continue;
+        if (std.mem.readInt(u32, h[count_at..][0..4], .little) != 0) return true;
+    }
+    return false;
 }
