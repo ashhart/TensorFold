@@ -1,0 +1,385 @@
+//! Inkling 2 Mini's HIP stream state without a device: a runtime that records every call, optionally over host bytes.
+const std = @import("std");
+const hip = @import("hip");
+const config = @import("config.zig");
+const plan_ = @import("plan.zig");
+const loop = @import("loop.zig");
+const engine = @import("hip_engine.zig");
+const config_test = @import("config_test.zig");
+const t = std.testing;
+
+/// One runtime call as the engine made it; addresses are what `alloc` handed out.
+pub const Call = union(enum) {
+    alloc: usize,
+    free: u64,
+    upload: struct { dst: u64, n: usize },
+    copy: struct { dst: u64, src: u64, n: usize, stream: usize },
+    fill: struct { dst: u64, value: u8, n: usize, stream: usize },
+    sync: usize,
+};
+
+/// A runtime whose allocations are addresses (`backed` false) or host bytes (`backed` true) and whose calls are kept.
+pub const Fake = struct {
+    pub var calls: std.ArrayList(Call) = .empty;
+    pub var backed = false;
+    var next: u64 = 1 << 40;
+    var live: std.AutoHashMapUnmanaged(u64, []u8) = .empty;
+    /// The allocation (counted from 0) that fails, for refusal paths.
+    pub var fail_alloc: ?usize = null;
+    var n_allocs: usize = 0;
+
+    fn record(c: Call) void {
+        calls.append(t.allocator, c) catch @panic("test call list");
+    }
+
+    fn alloc(out: *hip.abi.DevicePtr, n: usize) callconv(.c) hip.abi.Result {
+        defer n_allocs += 1;
+        if (fail_alloc) |f| if (f == n_allocs) return 2;
+        record(.{ .alloc = n });
+        if (backed) {
+            const mem = std.heap.page_allocator.alloc(u8, n) catch return 2;
+            live.put(t.allocator, @intFromPtr(mem.ptr), mem) catch return 2;
+            out.* = mem.ptr;
+        } else {
+            out.* = @ptrFromInt(next);
+            next += std.mem.alignForward(u64, n, 1 << 21);
+        }
+        return 0;
+    }
+
+    fn free(p: hip.abi.DevicePtr) callconv(.c) hip.abi.Result {
+        record(.{ .free = @intFromPtr(p) });
+        if (live.fetchRemove(@intFromPtr(p))) |kv| std.heap.page_allocator.free(kv.value);
+        return 0;
+    }
+
+    fn upload(dst: hip.abi.DevicePtr, src: [*]const u8, n: usize) callconv(.c) hip.abi.Result {
+        record(.{ .upload = .{ .dst = @intFromPtr(dst), .n = n } });
+        if (backed) @memcpy(@as([*]u8, @ptrCast(dst.?))[0..n], src[0..n]);
+        return 0;
+    }
+
+    fn copy(dst: hip.abi.DevicePtr, src: hip.abi.DevicePtr, n: usize, s: hip.abi.Stream) callconv(.c) hip.abi.Result {
+        record(.{ .copy = .{ .dst = @intFromPtr(dst), .src = @intFromPtr(src), .n = n, .stream = @intFromPtr(s) } });
+        if (backed) @memcpy(@as([*]u8, @ptrCast(dst.?))[0..n], @as([*]const u8, @ptrCast(src.?))[0..n]);
+        return 0;
+    }
+
+    fn fill(dst: hip.abi.DevicePtr, value: c_int, n: usize, s: hip.abi.Stream) callconv(.c) hip.abi.Result {
+        record(.{ .fill = .{ .dst = @intFromPtr(dst), .value = @intCast(value), .n = n, .stream = @intFromPtr(s) } });
+        if (backed) @memset(@as([*]u8, @ptrCast(dst.?))[0..n], @intCast(value));
+        return 0;
+    }
+
+    fn sync(s: hip.abi.Stream) callconv(.c) hip.abi.Result {
+        record(.{ .sync = @intFromPtr(s) });
+        return 0;
+    }
+
+    pub fn runtime() hip.Runtime {
+        var r: hip.Runtime = .{ .lib = undefined, .api = undefined };
+        r.api.hipMalloc = alloc;
+        r.api.hipFree = free;
+        r.api.hipMemcpyHtoD = upload;
+        r.api.hipMemcpyDtoDAsync = copy;
+        r.api.hipMemsetAsync = fill;
+        r.api.hipStreamSynchronize = sync;
+        return r;
+    }
+
+    pub fn reset(with_memory: bool) void {
+        calls.deinit(t.allocator);
+        calls = .empty;
+        var it = live.valueIterator();
+        while (it.next()) |v| std.heap.page_allocator.free(v.*);
+        live.deinit(t.allocator);
+        live = .empty;
+        backed = with_memory;
+        next = 1 << 40;
+        fail_alloc = null;
+        n_allocs = 0;
+    }
+
+    pub fn count(comptime tag: std.meta.Tag(Call)) usize {
+        var n: usize = 0;
+        for (calls.items) |c| n += @intFromBool(c == tag);
+        return n;
+    }
+
+    /// The bytes of a backed allocation from its device address on.
+    pub fn bytes(addr: u64, n: usize) []u8 {
+        return @as([*]u8, @ptrFromInt(addr))[0..n];
+    }
+};
+
+/// A checkpoint's config and plan, and weights that carry only them (the state reads nothing else).
+pub const Shape = struct {
+    arena: std.heap.ArenaAllocator,
+    w: engine.Weights,
+
+    pub fn init(s: *Shape, json: []const u8) !void {
+        s.arena = .init(t.allocator);
+        errdefer s.arena.deinit();
+        var why: config.Why = .{};
+        s.w = undefined;
+        s.w.c = try config.parse(s.arena.allocator(), json, &why);
+        var prec: [config.max_layers]plan_.Precision = @splat(.nvfp4);
+        s.w.p = try plan_.build(&s.w.c.text, prec[0..s.w.c.text.layers]);
+    }
+
+    pub fn deinit(s: *Shape) void {
+        s.arena.deinit();
+    }
+};
+
+/// The 64-bit words of a seeded pattern, word i from `seed` and i.
+pub fn pattern(out: []u8, seed: u64) void {
+    for (std.mem.bytesAsSlice(u64, @as([]align(8) u8, @alignCast(out[0 .. out.len / 8 * 8]))), 0..) |*w, i| {
+        var z = seed +% (@as(u64, i) +% 1) *% 0x9e3779b97f4a7c15;
+        z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9;
+        z = (z ^ (z >> 27)) *% 0x94d049bb133111eb;
+        w.* = z ^ (z >> 31);
+    }
+    for (out[out.len / 8 * 8 ..], 0..) |*b, i| b.* = @truncate(seed +% i);
+}
+
+const stream_handle: usize = 0x5000;
+
+fn stream(r: *const hip.Runtime) hip.Stream {
+    return .{ .r = r, .handle = @ptrFromInt(stream_handle) };
+}
+
+test "inkling2 hip state: a stream's bytes on Mini and tiny-inkling2-mini at 8K, 32K, 128K and 1M" {
+    const contexts = [_]u32{ 8192, 32768, 131072, 1_048_576 };
+    const layouts = [2][4]u64{
+        .{ 775_585_792, 1_580_892_160, 4_802_117_632, 34_866_888_704 },
+        .{ 98_017_280, 223_846_400, 727_162_880, 5_424_783_360 },
+    };
+    // past the cache: rewind sites, the conv backup, the window's history and the last-logits row
+    const past = [2][4]u64{ .{ 6_144, 3_833_856, 20_447_232, 800_232 }, .{ 3_840, 368_640, 1_966_080, 800_232 } };
+    const streams = [2][4]u64{
+        .{ 800_673_256, 1_605_979_624, 4_827_205_096, 34_891_976_168 },
+        .{ 101_156_072, 226_985_192, 730_301_672, 5_427_922_152 },
+    };
+    for ([_][]const u8{ config_test.mini, config_test.tiny_mini }, 0..) |json, i| {
+        var shape: Shape = undefined;
+        try shape.init(json);
+        defer shape.deinit();
+        for (contexts, 0..) |context, j| {
+            Fake.reset(false);
+            defer Fake.reset(false);
+            var rt = Fake.runtime();
+            var m = try engine.Model.init(t.allocator, &rt, stream(&rt), &shape.w, context);
+            defer m.deinit();
+            try t.expectEqual(layouts[i][j], m.layout.bytes);
+            try t.expectEqual(streams[i][j], engine.streamBytes(&m));
+            // what the next stream allocates, call by call: the cache layout, then the four buffers past it
+            const before = Fake.calls.items.len;
+            try m.addSlots(stream(&rt), 2);
+            var sizes: std.ArrayList(usize) = .empty;
+            defer sizes.deinit(t.allocator);
+            for (Fake.calls.items[before..]) |c| if (c == .alloc) try sizes.append(t.allocator, c.alloc);
+            try t.expectEqualSlices(usize, &.{ layouts[i][j], past[i][0], past[i][1], past[i][2], past[i][3] }, sizes.items);
+            var sum: u64 = 0;
+            for (sizes.items) |n| sum += n;
+            try t.expectEqual(engine.streamBytes(&m), sum);
+            try t.expectEqual(@as(usize, 2), m.n_slots);
+        }
+    }
+}
+
+test "inkling2 hip state: the forward's shared scratch, allocated once at init" {
+    const contexts = [_]u32{ 8192, 32768, 131072, 1_048_576 };
+    const want = [2][4]u64{
+        .{ 848_778_624, 848_778_624, 925_455_744, 2_356_761_984 },
+        .{ 186_783_104, 186_783_104, 212_342_144, 450_893_184 },
+    };
+    for ([_][]const u8{ config_test.mini, config_test.tiny_mini }, want) |json, row| {
+        var shape: Shape = undefined;
+        try shape.init(json);
+        defer shape.deinit();
+        for (contexts, row) |context, bytes_want| {
+            Fake.reset(false);
+            defer Fake.reset(false);
+            var rt = Fake.runtime();
+            var m = try engine.Model.init(t.allocator, &rt, stream(&rt), &shape.w, context);
+            defer m.deinit();
+            try t.expectEqual(bytes_want, engine.scratchBytes(&shape.w.c.text, context));
+            // 48 scratch buffers, then the first stream's five
+            try t.expectEqual(@as(usize, 48 + 5), Fake.count(.alloc));
+            var sum: u64 = 0;
+            for (Fake.calls.items[0..48]) |c| sum += c.alloc;
+            try t.expectEqual(bytes_want, sum);
+            try t.expectEqual(@as(usize, 48), m.buffers.items.len);
+        }
+    }
+}
+
+test "inkling2 hip state: the rewind-site entry is conv.hip's 32 bytes, as U4 and ops.cu lay it out" {
+    try t.expectEqual(@as(usize, 32), @sizeOf(engine.RewindSite));
+    try t.expectEqual(@as(usize, 0), @offsetOf(engine.RewindSite, "state"));
+    try t.expectEqual(@as(usize, 8), @offsetOf(engine.RewindSite, "hist"));
+    try t.expectEqual(@as(usize, 16), @offsetOf(engine.RewindSite, "backup"));
+    try t.expectEqual(@as(usize, 24), @offsetOf(engine.RewindSite, "c"));
+    try t.expectEqual(@as(usize, 28), @offsetOf(engine.RewindSite, "pad"));
+}
+
+test "inkling2 hip state: addSlots, reset and drop keep their counts and touch only their slot" {
+    var shape: Shape = undefined;
+    try shape.init(config_test.tiny_mini);
+    defer shape.deinit();
+    Fake.reset(true);
+    defer Fake.reset(false);
+    var rt = Fake.runtime();
+    const s = stream(&rt);
+    var m = try engine.Model.init(t.allocator, &rt, s, &shape.w, 4096);
+    const allocs_init = Fake.count(.alloc);
+    try t.expectEqual(@as(usize, 1), m.n_slots);
+    const conv0 = m.layout.at(0).conv_offset;
+    const conv_bytes: usize = @intCast(m.layout.bytes - conv0);
+    // a new slot uploads its site table, zeroes its conv states on the stream, then waits for the stream
+    var at = Fake.calls.items.len;
+    try m.addSlots(s, 3);
+    try t.expectEqual(@as(usize, 3), m.n_slots);
+    try t.expectEqual(allocs_init + 10, Fake.count(.alloc));
+    for (1..3) |i| {
+        var seen: [3]bool = @splat(false);
+        for (Fake.calls.items[at..]) |c| switch (c) {
+            .upload => |u| if (u.dst == m.slots[i].sites.base()) {
+                try t.expectEqual(@as(usize, 30 * 4 * 32), u.n);
+                seen[0] = true;
+            },
+            .fill => |f| if (f.dst == m.slots[i].cache.base() + conv0) {
+                try t.expectEqual(Call{ .fill = .{ .dst = f.dst, .value = 0, .n = conv_bytes, .stream = stream_handle } }, c);
+                seen[1] = true;
+            },
+            .sync => |h| seen[2] = seen[2] or h == stream_handle,
+            else => {},
+        };
+        try t.expectEqualSlices(bool, &.{ true, true, true }, &seen);
+    }
+    try t.expectEqual(@as(usize, 0), m.slot); // addSlots puts the current slot back
+    // a count the model already has allocates nothing; past 16 streams is refused before any allocation
+    at = Fake.calls.items.len;
+    try m.addSlots(s, 2);
+    try t.expectEqual(at, Fake.calls.items.len);
+    try t.expectError(error.Inkling2TooManyStreams, m.addSlots(s, 17));
+    try t.expectEqual(at, Fake.calls.items.len);
+    try t.expectEqual(@as(usize, 3), m.n_slots);
+    try t.expectEqualStrings("inkling2_loop: the HIP engine holds at most 16 streams; lower --parallel", engine.explain(error.Inkling2TooManyStreams).?);
+    // reset zeroes the current slot's conv states and nothing else
+    m.slot = 2;
+    const cache2 = Fake.bytes(m.slots[2].cache.base(), @intCast(m.layout.bytes));
+    pattern(cache2, 7);
+    at = Fake.calls.items.len;
+    try m.reset(s);
+    try t.expectEqual(@as(usize, 1), Fake.calls.items.len - at);
+    try t.expectEqual(Call{ .fill = .{ .dst = m.slots[2].cache.base() + conv0, .value = 0, .n = conv_bytes, .stream = stream_handle } }, Fake.calls.items[at]);
+    const want = try t.allocator.alloc(u8, cache2.len);
+    defer t.allocator.free(want);
+    pattern(want, 7);
+    @memset(want[@intCast(conv0)..], 0);
+    try t.expectEqualSlices(u8, want, cache2);
+    // deinit frees every buffer the model holds: scratch and three slots of five
+    m.deinit();
+    try t.expectEqual(Fake.count(.alloc), Fake.count(.free));
+}
+
+test "inkling2 hip state: a slot's rewind sites name its own conv states, history and backup" {
+    var shape: Shape = undefined;
+    try shape.init(config_test.mini);
+    defer shape.deinit();
+    Fake.reset(true);
+    defer Fake.reset(false);
+    var rt = Fake.runtime();
+    const s = stream(&rt);
+    var m = try engine.Model.init(t.allocator, &rt, s, &shape.w, 64);
+    defer m.deinit();
+    try m.addSlots(s, 2);
+    const kv: u64 = 8 * 128;
+    const h: u64 = 2304;
+    const widths = [4]u64{ kv, kv, h, h };
+    for (0..2) |i| {
+        const table = std.mem.bytesAsSlice(engine.RewindSite, @as([]align(8) u8, @alignCast(Fake.bytes(m.slots[i].sites.base(), 48 * 4 * 32))));
+        for (0..48) |v| {
+            var state = m.slots[i].cache.base() + m.layout.at(@intCast(v)).conv_offset;
+            var hist: u64 = v * 16 * (2 * kv + 2 * h) * 4;
+            for (0..4) |site| {
+                const e = table[v * 4 + site];
+                try t.expectEqual(state, e.state);
+                try t.expectEqual(@as(i64, @intCast(hist)), e.hist);
+                try t.expectEqual(@as(i64, @intCast(state - (m.slots[i].cache.base() + m.layout.at(0).conv_offset))), e.backup);
+                try t.expectEqual(@as(i32, @intCast(widths[site])), e.c);
+                try t.expectEqual(@as(i32, 0), e.pad);
+                state += 3 * widths[site] * 4;
+                hist += 16 * widths[site] * 4;
+            }
+        }
+        // the backup offsets end at the backup's size, the history offsets at the history's
+        const last = table[48 * 4 - 1];
+        try t.expectEqual(@as(i64, @intCast(m.slots[i].backup.len - 3 * h * 4)), last.backup);
+        try t.expectEqual(@as(i64, @intCast(m.slots[i].hist.len - 16 * h * 4)), last.hist);
+    }
+}
+
+test "inkling2 hip state: a context past text_config.model_max_length, or none, is refused before any allocation" {
+    for ([_][]const u8{ config_test.mini, config_test.tiny_mini }) |json| {
+        var shape: Shape = undefined;
+        try shape.init(json);
+        defer shape.deinit();
+        try t.expectEqual(@as(u32, 1_048_576), shape.w.c.text.max_context);
+        for ([_]usize{ 0, 1_048_577, 1 << 33 }) |context| {
+            Fake.reset(false);
+            defer Fake.reset(false);
+            var rt = Fake.runtime();
+            try t.expectError(error.Inkling2ContextOutOfRange, engine.Model.init(t.allocator, &rt, stream(&rt), &shape.w, context));
+            try t.expectEqual(@as(usize, 0), Fake.calls.items.len);
+        }
+        Fake.reset(false);
+        defer Fake.reset(false);
+        var rt = Fake.runtime();
+        var m = try engine.Model.init(t.allocator, &rt, stream(&rt), &shape.w, 1_048_576);
+        m.deinit();
+    }
+    try t.expectEqualStrings("inkling2_loop: --context must be at least 1 and at most config.json's text_config.model_max_length; serve with a --context in that range", engine.explain(error.Inkling2ContextOutOfRange).?);
+}
+
+test "inkling2 hip state: configs the state cannot follow are refused by name before any allocation" {
+    const gate = try std.mem.replaceOwned(u8, t.allocator, config_test.mini, "\"gate_rank\": 64", "\"gate_rank\": 32");
+    defer t.allocator.free(gate);
+    try t.expect(!std.mem.eql(u8, gate, config_test.mini));
+    const kv = try std.mem.replaceOwned(u8, t.allocator, config_test.tiny_mini, "\"num_key_value_heads\": 2", "\"num_key_value_heads\": 4");
+    defer t.allocator.free(kv);
+    try t.expect(!std.mem.eql(u8, kv, config_test.tiny_mini));
+    const cases = [_]struct { json: []const u8, err: anyerror, says: []const u8 }{
+        .{ .json = config_test.real, .err = error.Inkling2LoopRequired, .says = "inkling2_loop: the HIP engine serves looped checkpoints only (text_config.loop_config); this config has no loop" },
+        .{ .json = gate, .err = error.UnsupportedLoopGateRank, .says = "inkling2_loop: the loop's gates have rank 64 (loop_config.gate_rank); this config names another" },
+        .{ .json = kv, .err = error.UnsupportedInkling2KvWidths, .says = "inkling2_loop: every visit's k and v convolutions take the sliding layers' key/value width; this config's global layers have another" },
+    };
+    for (cases) |case| {
+        var shape: Shape = undefined;
+        try shape.init(case.json);
+        defer shape.deinit();
+        Fake.reset(false);
+        defer Fake.reset(false);
+        var rt = Fake.runtime();
+        try t.expectError(case.err, engine.Model.init(t.allocator, &rt, stream(&rt), &shape.w, 4096));
+        try t.expectEqual(@as(usize, 0), Fake.calls.items.len);
+        try t.expectEqualStrings(case.says, engine.explain(case.err).?);
+    }
+    try t.expectEqual(@as(?[]const u8, null), engine.explain(error.OutOfMemory));
+}
+
+test "inkling2 hip state: a failed allocation frees what init already holds" {
+    var shape: Shape = undefined;
+    try shape.init(config_test.tiny_mini);
+    defer shape.deinit();
+    for ([_]usize{ 0, 47, 48, 52 }) |fail| {
+        Fake.reset(false);
+        defer Fake.reset(false);
+        Fake.fail_alloc = fail;
+        var rt = Fake.runtime();
+        try t.expectError(error.HipFailed, engine.Model.init(t.allocator, &rt, stream(&rt), &shape.w, 4096));
+        try t.expectEqual(Fake.count(.alloc), Fake.count(.free));
+    }
+}
