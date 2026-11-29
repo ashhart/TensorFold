@@ -83,10 +83,8 @@ TF_DENSE_ROWS_SCALED(4)
 TF_DENSE_ROWS_SCALED(16)
 TF_DENSE_ROWS_SCALED(32)
 namespace tf_dense {
-// column-batched tiles: a warp works COLS output columns a pass, so each x chunk is
-// fetched once per COLS columns instead of once per column. The FMA order per
-// (row, column) is unchanged, so outputs are bit-identical to tile<RT>.
-template <int RT, int COLS, bool SCALED = false>
+// Column-batched tiles fetch each x chunk once per COLS columns; FMA order and tile<RT> outputs are unchanged.
+template <int RT, int COLS, bool SCALED = false, bool REORDERED = false>
 __device__ __forceinline__ void tile_c(const __nv_bfloat16* x, int64_t x_stride, const __nv_bfloat16* w, float* out,
                                        int64_t out_stride, int rows, int n, int k, const float* scale = nullptr) {
     const int lane = threadIdx.x & 31;
@@ -124,8 +122,13 @@ __device__ __forceinline__ void tile_c(const __nv_bfloat16* x, int64_t x_stride,
     for (int r = 0; r < RT; ++r) {
 #pragma unroll
         for (int c = 0; c < COLS; ++c) {
+            if (c >= ncol) break;  // no reduction or scale read for a discarded output column
             float v = acc[r][c];
-            for (int m = 16; m > 0; m >>= 1) v = __fadd_rn(v, __shfl_xor_sync(0xFFFFFFFFu, v, m));
+            if constexpr (REORDERED) {
+                for (int m = 1; m < 32; m <<= 1) v = __fadd_rn(v, __shfl_xor_sync(0xFFFFFFFFu, v, m));
+            } else {
+                for (int m = 16; m > 0; m >>= 1) v = __fadd_rn(v, __shfl_xor_sync(0xFFFFFFFFu, v, m));
+            }
             if constexpr (SCALED) v = __fmul_rn(__bfloat162float(__float2bfloat16_rn(v)), scale[col0 + c]);
             if (lane == 0 && r0 + r < rows && col0 + c < n) out[(r0 + r) * out_stride + col0 + c] = v;
         }
@@ -140,16 +143,15 @@ using namespace tf_dense;
     extern "C" __global__ void __launch_bounds__(WARPS * 32) tf_dense_rows_c##COLS##_##RT(                            \
         const __nv_bfloat16* x, long long x_stride, const __nv_bfloat16* w, float* out, long long out_stride,          \
         int rows, int n, int k) {                                                                                      \
-        tile_c<RT, COLS>(x, x_stride, w, out, out_stride, rows, n, k);                                                   \
+        tile_c<RT, COLS>(x, x_stride, w, out, out_stride, rows, n, k); \
     }                                                                                                                  \
     extern "C" __global__ void __launch_bounds__(WARPS * 32) tf_dense_rows_scaled_c##COLS##_##RT(                     \
         const __nv_bfloat16* x, long long x_stride, const __nv_bfloat16* w, const float* scale, float* out,           \
-        long long out_stride, int rows, int n, int k) {                                                                  \
-        tile_c<RT, COLS, true>(x, x_stride, w, out, out_stride, rows, n, k, scale);                                      \
+        long long out_stride, int rows, int n, int k) { \
+        tile_c<RT, COLS, true>(x, x_stride, w, out, out_stride, rows, n, k, scale); \
     }
 
-// acc registers stay <= 32 and the weight window stays <= 32: the launch
-// tile names embed the column count so the host keeps the same m->tile table.
+// Register use stays within 32 accumulators and weights; column-named tiles preserve the host row-count table.
 TF_DENSE_ROWS_C(1, 4)
 TF_DENSE_ROWS_C(4, 4)
 TF_DENSE_ROWS_C(16, 4)

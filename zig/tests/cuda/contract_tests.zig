@@ -6,6 +6,7 @@ const nemotron = @import("nemotron");
 const options = @import("contract_options");
 const check = @import("check.zig");
 const rows_k = @import("contract_rows.zig");
+const dense_rows_k = @import("contract_dense_rows.zig");
 const tail_k = @import("contract_norms_tail.zig");
 const tiles_k = @import("contract_rms_tiles.zig");
 const dory_k = @import("contract_dory.zig");
@@ -455,8 +456,18 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     for (&combines) |*x| try kernels.append(a, x.kernel());
     var dense_fns = try cuda.dense_rows.DenseRows.load(gpu.d);
     defer dense_fns.unload();
-    var denses: [moe_k.dense_tiles.len]moe_k.DenseRows = undefined;
-    for (&denses, 0..) |*x, i| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .tile = i, .g = &dense_fns };
+    var denses: [moe_k.dense_tiles.len * 3]dense_rows_k.DenseRows = undefined;
+    for (&denses, 0..) |*x, i| {
+        const tile = i % moe_k.dense_tiles.len;
+        const mode: dense_rows_k.DenseMode = @fromBackingInt(@intCast(i / moe_k.dense_tiles.len));
+        const v = dense_rows_k.dense_variants[tile];
+        const f: ?cuda.Function = switch (mode) {
+            .original => null,
+            .columns => try dense_fns.mod.function(v.symbol),
+            .control => try mods[5].function(v.control_symbol),
+        };
+        x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .tile = tile, .g = &dense_fns, .mode = mode, .f = f };
+    }
     defer for (&denses) |*x| x.deinit();
     for (&denses) |*x| try kernels.append(a, x.kernel());
     var elementwise: elementwise_k.Set = .{};
