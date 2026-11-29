@@ -184,6 +184,7 @@ reports the setting's own value, does not count as logging.
 | `NCCL_DEBUG` | release, tool, test | logs |
 | `NCCL_DEBUG_FILE` | release, tool, test | writes |
 | `NCCL_DEBUG_SUBSYS` | release, tool, test | logs |
+| `NCCL_GRAPH_FILE` | release, tool, test | other |
 | `NCCL_IB_HCA` | release, tool, test | other |
 | `NCCL_IB_TC` | release, tool, test | other |
 | `NCCL_MAX_NCHANNELS` | release, tool, test | other |
@@ -645,9 +646,21 @@ reports the setting's own value, does not count as logging.
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
+| `TF_HY4_COPIES` | release, tool, test | other |
+| `TF_HY4_DFLY` | release, tool, test | other |
+| `TF_HY4_DFLY_FP8_HEAD` | release, tool, test | other |
+| `TF_HY4_DFLY_GRAPH` | release, tool, test | other |
 | `TF_HY4_DRAFT_BITS` | release, tool, test | other |
 | `TF_HY4_ENGRAM` | release, tool, test | other |
+| `TF_HY4_ENGRAM_CACHE` | release, tool, test | other |
+| `TF_HY4_ENGRAM_DIR` | release, tool, test | loads |
+| `TF_HY4_ENGRAM_MODE` | release, tool, test | other |
+| `TF_HY4_KV_PAGES` | release, tool, test | other |
+| `TF_HY4_LAYERS` | release, tool, test | other |
 | `TF_HY4_MEM_FLOOR_GIB` | tool, test | other |
+| `TF_HY4_PROF` | release, tool, test | logs |
+| `TF_HY4_SHARD_REP` | release, tool, test | other |
+| `TF_HY4_SWA_GRAPH` | release, tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
