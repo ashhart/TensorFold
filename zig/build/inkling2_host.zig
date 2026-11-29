@@ -49,6 +49,18 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     test_step.dependOn(&owners.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/families/inkling2/host_test.zig") }));
     b.step("test-inkling2-host", "Inkling 2 family package: config, weight map, layer plan, chat template and tokenizer").dependOn(&run.step);
+    const recording_metal = b.createModule(.{ .root_source_file = b.path("zig/gemma4_recording_metal.zig"), .target = target, .optimize = .Debug });
+    const recording_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target, .optimize = .Debug });
+    const recording = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{ .root_source_file = b.path("zig/inkling2_expert_recording_host.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{
+            .{ .name = "metal", .module = recording_metal },
+            .{ .name = "kernel_sources", .module = recording_sources },
+            .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").module(b, target, .Debug, recording_sources) },
+        } }),
+        .filters = &.{"recording GU dispatch"},
+    }));
+    b.step("test-inkling2-gu-recording-host", "GU recording selects paired kernels by default and serial kernels on opt-out").dependOn(&recording.step);
+    test_step.dependOn(&recording.step);
     test_step.dependOn(&run.step);
     const reset = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_reset_production_host_test.zig"), .filters = &.{"production reset "} }));
     b.step("test-inkling2-reset-production-host", "Inkling 2 reset constructor and cached AR wrappers with independent scalar output checks").dependOn(&reset.step);

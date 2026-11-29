@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const src = @import("inkling2_metal");
 const plan = @import("experts_plan.zig");
+const sys = @import("sys");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 pub const Format = plan.Format;
@@ -20,6 +21,8 @@ pub const Operation = enum {
     nvfp4_down_grouped,
     mxfp8_gu_grouped,
     mxfp8_down_grouped,
+    nvfp4_gu_serial,
+    mxfp8_gu_serial,
 };
 
 pub const function_names = [_][:0]const u8{
@@ -35,6 +38,8 @@ pub const function_names = [_][:0]const u8{
     "tf_ink2_nvfp4_down_grouped",
     "tf_ink2_mxfp8_gu_grouped",
     "tf_ink2_mxfp8_down_grouped",
+    "tf_ink2_nvfp4_gu_serial",
+    "tf_ink2_mxfp8_gu_serial",
 };
 
 /// The grouping launch, then gate-up and down for each format, on simdgroup matrices.
@@ -53,6 +58,7 @@ pub const Globals = struct { amax: Ref, denominator: Ref };
 
 pub const Pipelines = struct {
     entries: [function_names.len]mtl.Pipeline,
+    interleave_gu: bool = true,
     /// Each expert's count, then its route pairs: launches in one encoder run in order, so they share it.
     groups: ?mtl.Buffer = null,
     mma: ?[mma_names.len]mtl.Pipeline = null,
@@ -60,6 +66,7 @@ pub const Pipelines = struct {
 
     pub fn load(device: mtl.Device) !Pipelines {
         var out = try loadSource(device, src.experts);
+        out.interleave_gu = try sys.environment.read(bool, "TF_INKLING2_GU_INTERLEAVE", true);
         errdefer out.deinit();
         try out.loadMma(device, src.experts_mma);
         return out;
@@ -122,6 +129,13 @@ pub const Pipelines = struct {
     }
 };
 
+pub fn guOperation(interleave: bool, format: Format) Operation {
+    return switch (format) {
+        .nvfp4 => if (interleave) .nvfp4_gu else .nvfp4_gu_serial,
+        .mxfp8 => if (interleave) .mxfp8_gu else .mxfp8_gu_serial,
+    };
+}
+
 fn args(c: Call) plan.MatrixArgs {
     return .{ .k = c.k, .n = c.n, .topk = c.topk, .experts = c.experts };
 }
@@ -136,28 +150,37 @@ fn launch(p: *const Pipelines, e: mtl.ComputeEncoder, op: Operation, groups: u32
 }
 
 /// Products and combine: groups along outputs (x) by route pairs or tokens (y); 16-byte words need 16-byte offsets.
-fn launchGrid(p: *const Pipelines, e: mtl.ComputeEncoder, op: Operation, g: plan.Geometry, words: []const Ref) !void {
+fn launchGrid(p: anytype, e: anytype, op: Operation, g: plan.Geometry, words: []const Ref) !void {
     for (words) |r| if (r.off % 16 != 0) return error.ExpertAlignment;
     e.setPipeline(p.get(op));
     e.dispatchGroups(mtl.Size.of(g.blocks, g.groups, 1), mtl.Size.of(g.threads, 1, 1));
 }
 
 /// Packed NVFP4 GU: X [rows,k], ids [rows,topk], Y [rows*topk,n].
-pub fn nvfp4Gu(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, scales: Ref, amax: Ref, denominator: Ref, ids: Ref, out: Ref, c: Call) !void {
+pub fn encodeNvfp4Gu(comptime PipelineSet: type, p: *const PipelineSet, e: anytype, x: Ref, w: Ref, scales: Ref, amax: Ref, denominator: Ref, ids: Ref, out: Ref, c: Call) !void {
     if (c.format != .nvfp4) return error.WrongExpertFormat;
     try plan.check(c);
     for ([_]Ref{ x, w, scales, amax, denominator, ids, out }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
     e.setValue(args(c), 7);
-    try launchGrid(p, e, .nvfp4_gu, plan.geometry(c), &.{ x, w });
+    try launchGrid(p, e, guOperation(p.interleave_gu, .nvfp4), plan.geometry(c), &.{ x, w });
+}
+
+/// Packed NVFP4 GU: X [rows,k], ids [rows,topk], Y [rows*topk,n].
+pub fn nvfp4Gu(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, scales: Ref, amax: Ref, denominator: Ref, ids: Ref, out: Ref, c: Call) !void {
+    return encodeNvfp4Gu(Pipelines, p, e, x, w, scales, amax, denominator, ids, out, c);
 }
 
 /// Packed MXFP8 GU with UE8M0 scales per row/block32.
-pub fn mxfp8Gu(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, scales: Ref, ids: Ref, out: Ref, c: Call) !void {
+pub fn encodeMxfp8Gu(comptime PipelineSet: type, p: *const PipelineSet, e: anytype, x: Ref, w: Ref, scales: Ref, ids: Ref, out: Ref, c: Call) !void {
     if (c.format != .mxfp8) return error.WrongExpertFormat;
     try plan.check(c);
     for ([_]Ref{ x, w, scales, ids, out }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
     e.setValue(args(c), 5);
-    try launchGrid(p, e, .mxfp8_gu, plan.geometry(c), &.{ x, w });
+    try launchGrid(p, e, guOperation(p.interleave_gu, .mxfp8), plan.geometry(c), &.{ x, w });
+}
+
+pub fn mxfp8Gu(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, scales: Ref, ids: Ref, out: Ref, c: Call) !void {
+    return encodeMxfp8Gu(Pipelines, p, e, x, w, scales, ids, out, c);
 }
 
 pub fn nvfp4Down(p: *const Pipelines, e: mtl.ComputeEncoder, act: Ref, w: Ref, scales: Ref, amax: Ref, denominator: Ref, ids: Ref, out: Ref, c: Call) !void {

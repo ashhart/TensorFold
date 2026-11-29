@@ -24,10 +24,11 @@ pub const Variant = enum {
     grid,
     grid_block,
     grid_pair,
+    grid_order,
     unsorted,
 
     fn isGrid(v: Variant) bool {
-        return v == .grid or v == .grid_block or v == .grid_pair or v == .unsorted;
+        return v == .grid or v == .grid_block or v == .grid_pair or v == .grid_order or v == .unsorted;
     }
 };
 
@@ -100,9 +101,9 @@ pub fn spec(k: Kind, control: bool) c.Spec {
         .sums = if (k == .combine) .{ .f16 = 0, .bf16 = 100, .why = "bounded cancellation is exact in fp32 but loses its residual in bf16" } else .{ .f16 = 0, .bf16 = 0, .why = "independent FP64 terms and explicit BF16 nodes" },
     };
 }
-
 fn gridName(k: Kind, v: Variant) []const u8 {
     if (v == .unsorted) return "metal inkling2 experts tf_ink2_combine unsorted ids";
+    if (v == .grid_order) return if (k == .nv_gu) "control: metal inkling2 experts tf_ink2_nvfp4_gu chain step out of order" else "control: metal inkling2 experts tf_ink2_mxfp8_gu chain step out of order";
     const names: [3][]const u8 = switch (k) {
         .nv_gu => .{ "metal inkling2 experts tf_ink2_nvfp4_gu grid against main", "control: metal inkling2 experts tf_ink2_nvfp4_gu output block dropped", "control: metal inkling2 experts tf_ink2_nvfp4_gu pair index halved" },
         .nv_down => .{ "metal inkling2 experts tf_ink2_nvfp4_down grid against main", "control: metal inkling2 experts tf_ink2_nvfp4_down output block dropped", "control: metal inkling2 experts tf_ink2_nvfp4_down pair index halved" },
@@ -113,7 +114,6 @@ fn gridName(k: Kind, v: Variant) []const u8 {
     };
     return names[if (v == .grid_block) 1 else if (v == .grid_pair) 2 else 0];
 }
-
 /// A grid cell: output blocks with tails, Mini's widths and 64 rows, every output byte against main's kernel.
 pub fn gridSpec(k: Kind, v: Variant) c.Spec {
     var s = spec(k, false);
@@ -170,6 +170,7 @@ pub const Probe = struct {
         const m: controls.Mutation = switch (v) {
             .grid_block => .grid_block_drop,
             .grid_pair => .grid_pair_index,
+            .grid_order => if (kind == .nv_gu) .nv_chain_order else .mx_chain_order,
             else => .none,
         };
         const text = try controls.apply(a, m);
@@ -346,6 +347,7 @@ pub const Probe = struct {
                 if (nv) p.scales[0] = 0x7f else p.w[0] = 0x7f;
             }
         }
+        if (p.variant == .grid_order) controls.fixture.plant(nv, p.x, p.w, p.scales, p.amax, p.denominator, shape.k);
         const out = try p.rig.output(p.count() * 2);
         if (k == .combine) {
             p.refs[0] = try p.rig.input(std.mem.sliceAsBytes(p.x));
@@ -551,7 +553,8 @@ pub const Suite = struct {
             s.made += 1;
             try s.kernels.append(s.a, s.probes[s.made - 1].kernel());
         };
-        for (grid_kinds) |kind| for ([_]Variant{ .grid, .grid_block, .grid_pair }) |v| {
+        for (grid_kinds) |kind| for ([_]Variant{ .grid, .grid_block, .grid_pair, .grid_order }) |v| {
+            if (v == .grid_order and !isGu(kind)) continue;
             if (only) |needle| if (std.mem.indexOf(u8, gridSpec(kind, v).name, needle) == null) continue;
             s.probes[s.made] = try Probe.initGrid(s.a, s.device, s.queue, kind, v);
             s.made += 1;
@@ -567,10 +570,11 @@ pub const Suite = struct {
     }
 };
 
-test "grid cells: the five changed operations, each against main, with two grid controls, under the experts filter" {
-    var names: [grid_kinds.len * 3][]const u8 = undefined;
+test "grid cells: five operations against main, with grid controls and GU chain-order controls" {
+    var names: [grid_kinds.len * 3 + 2][]const u8 = undefined;
     var made: usize = 0;
-    for (grid_kinds) |kind| for ([_]Variant{ .grid, .grid_block, .grid_pair }) |v| {
+    for (grid_kinds) |kind| for ([_]Variant{ .grid, .grid_block, .grid_pair, .grid_order }) |v| {
+        if (v == .grid_order and !isGu(kind)) continue;
         const s = gridSpec(kind, v);
         try std.testing.expect(s.replaces != null);
         try std.testing.expect(std.mem.indexOf(u8, s.name, "metal inkling2 experts ") != null);

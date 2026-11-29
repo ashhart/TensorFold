@@ -147,6 +147,45 @@ inline float ink2_dot_nv(device const uchar* w, device const uchar* scales,
   return sum;
 }
 
+// Paired rows prefetch weights and interleave two chains with unchanged serial FP32 order.
+inline float2 ink2_dot2_nv(device const uchar* gw, device const uchar* gs,
+                           device const uchar* uw, device const uchar* us,
+                           device const bfloat* x, float phi, uint k) {
+  float2 sums = float2(0.0f);
+  const uint blocks = k / 16u;
+  uint2 gc = *(device const uint2*)gw, uc = *(device const uint2*)uw;
+  float gscale = ink2_e4m3_scale(gs[0]), uscale = ink2_e4m3_scale(us[0]);
+  for (uint b = 0; b < blocks; ++b) {
+    const uint4 xa = *(device const uint4*)(x + 16u * b), xb = *(device const uint4*)(x + 16u * b + 8u);
+    uint2 gc1 = gc, uc1 = uc;
+    float gscale1 = gscale, uscale1 = uscale;
+    if (b + 1u < blocks) {
+      gc1 = *(device const uint2*)(gw + 8u * (b + 1u));
+      uc1 = *(device const uint2*)(uw + 8u * (b + 1u));
+      gscale1 = ink2_e4m3_scale(gs[b + 1u]);
+      uscale1 = ink2_e4m3_scale(us[b + 1u]);
+    }
+    sums.x = ink2_nv_byte(sums.x, gc.x & 255u, gscale, phi, ink2_bf2(xa.x));
+    sums.y = ink2_nv_byte(sums.y, uc.x & 255u, uscale, phi, ink2_bf2(xa.x));
+    sums.x = ink2_nv_byte(sums.x, (gc.x >> 8u) & 255u, gscale, phi, ink2_bf2(xa.y));
+    sums.y = ink2_nv_byte(sums.y, (uc.x >> 8u) & 255u, uscale, phi, ink2_bf2(xa.y));
+    sums.x = ink2_nv_byte(sums.x, (gc.x >> 16u) & 255u, gscale, phi, ink2_bf2(xa.z));
+    sums.y = ink2_nv_byte(sums.y, (uc.x >> 16u) & 255u, uscale, phi, ink2_bf2(xa.z));
+    sums.x = ink2_nv_byte(sums.x, gc.x >> 24u, gscale, phi, ink2_bf2(xa.w));
+    sums.y = ink2_nv_byte(sums.y, uc.x >> 24u, uscale, phi, ink2_bf2(xa.w));
+    sums.x = ink2_nv_byte(sums.x, gc.y & 255u, gscale, phi, ink2_bf2(xb.x));
+    sums.y = ink2_nv_byte(sums.y, uc.y & 255u, uscale, phi, ink2_bf2(xb.x));
+    sums.x = ink2_nv_byte(sums.x, (gc.y >> 8u) & 255u, gscale, phi, ink2_bf2(xb.y));
+    sums.y = ink2_nv_byte(sums.y, (uc.y >> 8u) & 255u, uscale, phi, ink2_bf2(xb.y));
+    sums.x = ink2_nv_byte(sums.x, (gc.y >> 16u) & 255u, gscale, phi, ink2_bf2(xb.z));
+    sums.y = ink2_nv_byte(sums.y, (uc.y >> 16u) & 255u, uscale, phi, ink2_bf2(xb.z));
+    sums.x = ink2_nv_byte(sums.x, gc.y >> 24u, gscale, phi, ink2_bf2(xb.w));
+    sums.y = ink2_nv_byte(sums.y, uc.y >> 24u, uscale, phi, ink2_bf2(xb.w));
+    gc = gc1; uc = uc1; gscale = gscale1; uscale = uscale1;
+  }
+  return sums;
+}
+
 // Four E4M3 bytes, columns 4i to 4i + 3, added in order; the FP16 route gives e4m3 / 256, 2^(scale - 119) restores it.
 inline float ink2_mx_word(float sum, uint word, float factor, float2 x01, float2 x23) {
   const uint even = word & 0x00ff00ffu, odd = (word >> 8u) & 0x00ff00ffu;
@@ -159,12 +198,16 @@ inline float ink2_mx_word(float sum, uint word, float factor, float2 x01, float2
 }
 
 // A block of 32 columns: scales 24 to 230 with no NaN code take the word route, the rest decode as ink2_mx_weight.
-inline float ink2_mx_block(float sum, device const uchar* w, uint scale, device const bfloat* x) {
-  const uint4 q0 = *(device const uint4*)w, q1 = *(device const uint4*)(w + 16);
+inline uchar ink2_mx_byte(uint4 q0, uint4 q1, uint j) {
+  const uint word = j < 16u ? q0[j / 4u] : q1[(j - 16u) / 4u];
+  return uchar((word >> (8u * (j & 3u))) & 255u);
+}
+
+inline float ink2_mx_block_loaded(float sum, uint4 q0, uint4 q1, uint scale, device const bfloat* x) {
   uint nan = 0u;
   for (uint i = 0; i < 4u; ++i) nan |= ((q0[i] & 0x7f7f7f7fu) + 0x01010101u) | ((q1[i] & 0x7f7f7f7fu) + 0x01010101u);
   if (scale - 24u > 206u || (nan & 0x80808080u) != 0u) {
-    for (uint j = 0; j < 32u; ++j) sum += ink2_mx_weight(w[j], uchar(scale)) * float(x[j]);
+    for (uint j = 0; j < 32u; ++j) sum += ink2_mx_weight(ink2_mx_byte(q0, q1, j), uchar(scale)) * float(x[j]);
     return sum;
   }
   const float factor = as_type<float>((scale + 8u) << 23u);
@@ -180,10 +223,40 @@ inline float ink2_mx_block(float sum, device const uchar* w, uint scale, device 
   return ink2_mx_word(sum, q1.w, factor, ink2_bf2(xd.z), ink2_bf2(xd.w));
 }
 
+inline float ink2_mx_block(float sum, device const uchar* w, uint scale, device const bfloat* x) {
+  const uint4 q0 = *(device const uint4*)w, q1 = *(device const uint4*)(w + 16);
+  return ink2_mx_block_loaded(sum, q0, q1, scale, x);
+}
+
 inline float ink2_dot_mx(device const uchar* w, device const uchar* scales, device const bfloat* x, uint k) {
   float sum = 0.0f;
   for (uint b = 0; b < k / 32u; ++b) sum = ink2_mx_block(sum, w + 32u * b, scales[b], x + 32u * b);
   return sum;
+}
+
+inline float2 ink2_dot2_mx(device const uchar* gw, device const uchar* gs,
+                           device const uchar* uw, device const uchar* us,
+                           device const bfloat* x, uint k) {
+  float2 sums = float2(0.0f);
+  const uint blocks = k / 32u;
+  uint4 g0 = *(device const uint4*)gw, g1 = *(device const uint4*)(gw + 16);
+  uint4 u0 = *(device const uint4*)uw, u1 = *(device const uint4*)(uw + 16);
+  uint gscale = gs[0], uscale = us[0];
+  for (uint b = 0; b < blocks; ++b) {
+    uint4 g01 = g0, g11 = g1, u01 = u0, u11 = u1;
+    uint gscale1 = gscale, uscale1 = uscale;
+    if (b + 1u < blocks) {
+      g01 = *(device const uint4*)(gw + 32u * (b + 1u));
+      g11 = *(device const uint4*)(gw + 32u * (b + 1u) + 16);
+      u01 = *(device const uint4*)(uw + 32u * (b + 1u));
+      u11 = *(device const uint4*)(uw + 32u * (b + 1u) + 16);
+      gscale1 = gs[b + 1u]; uscale1 = us[b + 1u];
+    }
+    sums.x = ink2_mx_block_loaded(sums.x, g0, g1, gscale, x + 32u * b);
+    sums.y = ink2_mx_block_loaded(sums.y, u0, u1, uscale, x + 32u * b);
+    g0 = g01; g1 = g11; u0 = u01; u1 = u11; gscale = gscale1; uscale = uscale1;
+  }
+  return sums;
 }
 
 inline float ink2_cap(float x, float cap) {
@@ -203,7 +276,47 @@ inline bfloat ink2_act(float gate_dot, float up_dot) {
     device const float* denominator [[buffer(4)]], device const int* ids [[buffer(5)]],
     device bfloat* Y [[buffer(6)]], constant Ink2MatrixArgs& a [[buffer(7)]],
     uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
-  // One thread an output: threadgroup x is 32 outputs, y the route pair; each dot is the serial chain above.
+  // One thread an output: paired dots retain their own serial chains while independent steps overlap.
+  const uint n = tg.x * 32u + lane, group = tg.y;
+  if (n >= a.n) return;
+  const uint token = group / a.topk, expert = uint(ids[group]);
+  const ulong expert_w = ulong(expert) * 2u * a.n * (a.k / 2u);
+  const ulong expert_s = ulong(expert) * 2u * a.n * (a.k / 16u);
+  const float phi = ink2_phi(amax, denominator, expert);
+  const uint gr = 2u * n, ur = gr + 1u;
+  const float2 gu = ink2_dot2_nv(W + expert_w + ulong(gr) * (a.k / 2u),
+                                 S + expert_s + ulong(gr) * (a.k / 16u),
+                                 W + expert_w + ulong(ur) * (a.k / 2u),
+                                 S + expert_s + ulong(ur) * (a.k / 16u), X + ulong(token) * a.k, phi, a.k);
+  Y[group * a.n + n] = ink2_act(gu.x, gu.y);
+}
+
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_ink2_mxfp8_gu(
+    device const bfloat* X [[buffer(0)]], device const uchar* W [[buffer(1)]],
+    device const uchar* S [[buffer(2)]], device const int* ids [[buffer(3)]],
+    device bfloat* Y [[buffer(4)]], constant Ink2MatrixArgs& a [[buffer(5)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  // One thread an output: paired dots retain their own serial chains while independent steps overlap.
+  const uint n = tg.x * 32u + lane, group = tg.y;
+  if (n >= a.n) return;
+  const uint token = group / a.topk, expert = uint(ids[group]);
+  const ulong expert_w = ulong(expert) * 2u * a.n * a.k;
+  const ulong expert_s = ulong(expert) * 2u * a.n * (a.k / 32u);
+  const uint gr = 2u * n, ur = gr + 1u;
+  const float2 gu = ink2_dot2_mx(W + expert_w + ulong(gr) * a.k,
+                                 S + expert_s + ulong(gr) * (a.k / 32u),
+                                 W + expert_w + ulong(ur) * a.k,
+                                 S + expert_s + ulong(ur) * (a.k / 32u), X + ulong(token) * a.k, a.k);
+  Y[group * a.n + n] = ink2_act(gu.x, gu.y);
+}
+
+// Opt-out entries retain main's two separate serial gate and up calls byte for byte.
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_ink2_nvfp4_gu_serial(
+    device const bfloat* X [[buffer(0)]], device const uchar* W [[buffer(1)]],
+    device const uchar* S [[buffer(2)]], device const float* amax [[buffer(3)]],
+    device const float* denominator [[buffer(4)]], device const int* ids [[buffer(5)]],
+    device bfloat* Y [[buffer(6)]], constant Ink2MatrixArgs& a [[buffer(7)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
   const uint n = tg.x * 32u + lane, group = tg.y;
   if (n >= a.n) return;
   const uint token = group / a.topk, expert = uint(ids[group]);
@@ -218,12 +331,11 @@ inline bfloat ink2_act(float gate_dot, float up_dot) {
   Y[group * a.n + n] = ink2_act(g, u);
 }
 
-[[kernel, max_total_threads_per_threadgroup(32)]] void tf_ink2_mxfp8_gu(
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_ink2_mxfp8_gu_serial(
     device const bfloat* X [[buffer(0)]], device const uchar* W [[buffer(1)]],
     device const uchar* S [[buffer(2)]], device const int* ids [[buffer(3)]],
     device bfloat* Y [[buffer(4)]], constant Ink2MatrixArgs& a [[buffer(5)]],
     uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
-  // One thread an output: threadgroup x is 32 outputs, y the route pair; each dot is the serial chain above.
   const uint n = tg.x * 32u + lane, group = tg.y;
   if (n >= a.n) return;
   const uint token = group / a.topk, expert = uint(ids[group]);

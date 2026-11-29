@@ -1,6 +1,7 @@
 //! Count-checked M3 source mutations: every shader entry has a genuine arithmetic control.
 const std = @import("std");
 const src = @import("inkling2_metal");
+pub const fixture = @import("metal_inkling2_expert_chain_fixture.zig");
 const g = @import("contract").gates;
 
 pub const Mutation = enum {
@@ -15,6 +16,8 @@ pub const Mutation = enum {
     /// Grid faults, each in all five grid kernels; a grid cell's control runs one of them against main's bytes.
     grid_block_drop,
     grid_pair_index,
+    nv_chain_order,
+    mx_chain_order,
     expert_group_drop_last,
     grouped_block_drop,
     grouped_tile_drop,
@@ -34,6 +37,8 @@ pub const Mutation = enum {
             .combine_slot_order => "control: metal inkling2 experts tf_ink2_combine route-slot order",
             .grid_block_drop => "control: metal inkling2 experts output block dropped",
             .grid_pair_index => "control: metal inkling2 experts pair index halved",
+            .nv_chain_order => "control: metal inkling2 experts NVFP4 GU accumulation reversed",
+            .mx_chain_order => "control: metal inkling2 experts MXFP8 GU accumulation reversed",
             .expert_group_drop_last => "control: metal inkling2 experts tf_ink2_expert_group tile dropped",
             .grouped_block_drop => "control: metal inkling2 experts grouped output block dropped",
             .grouped_tile_drop => "control: metal inkling2 experts grouped tile pair dropped",
@@ -65,6 +70,20 @@ pub const Mutation = enum {
             .grid_block_drop => .{ .from = "if (n >= a.n) return;", .to = "if (n >= a.n || tg.x > 0u) return;" },
             // two route pairs (tokens) write one row, and the other stays unwritten
             .grid_pair_index => .{ .from = "group = tg.y;", .to = "group = tg.y / 2u;" },
+            .nv_chain_order => .{
+                .from = "    sums.x = ink2_nv_byte(sums.x, (gc.x >> 8u) & 255u, gscale, phi, ink2_bf2(xa.y));\n" ++
+                    "    sums.y = ink2_nv_byte(sums.y, (uc.x >> 8u) & 255u, uscale, phi, ink2_bf2(xa.y));\n" ++
+                    "    sums.x = ink2_nv_byte(sums.x, (gc.x >> 16u) & 255u, gscale, phi, ink2_bf2(xa.z));",
+                .to = "    sums.x = ink2_nv_byte(sums.x, (gc.x >> 16u) & 255u, gscale, phi, ink2_bf2(xa.z));\n" ++
+                    "    sums.y = ink2_nv_byte(sums.y, (uc.x >> 8u) & 255u, uscale, phi, ink2_bf2(xa.y));\n" ++
+                    "    sums.x = ink2_nv_byte(sums.x, (gc.x >> 8u) & 255u, gscale, phi, ink2_bf2(xa.y));",
+            },
+            .mx_chain_order => .{
+                .from = "  sum += (w13.x * factor) * x01.y;\n" ++
+                    "  sum += (w02.y * factor) * x23.x;",
+                .to = "  sum += (w02.y * factor) * x23.x;\n" ++
+                    "  sum += (w13.x * factor) * x01.y;",
+            },
             .expert_group_drop_last => .{ .from = "if (tid == 0u) group_buf[0] = base_offsets[1];", .to = "if (tid == 0u) group_buf[0] = base_offsets[1] - 1u;" },
             .grouped_block_drop => .{ .from = "if (tile_id >= group_buf[0]) return;", .to = "if (tile_id >= group_buf[0] || tg.x > 0u) return;" },
             .grouped_tile_drop => .{ .from = ", len = ((item >> 28u) & 0xfu) + 1u;", .to = ", len = 1u;" },
@@ -79,9 +98,10 @@ pub fn apply(a: std.mem.Allocator, m: Mutation) ![]u8 {
     if (m == .none) return a.dupe(u8, src.experts);
     const change = m.edit();
     const expected: usize = switch (m) {
-        .nv_down_phi, .grouped_tile_drop, .grouped_block_drop => 4,
-        .grid_block_drop, .grid_pair_index => 5,
-        .nv_gu_up, .mx_gu_up => 2,
+        .nv_down_phi => 5,
+        .grouped_tile_drop, .grouped_block_drop => 4,
+        .grid_block_drop, .grid_pair_index => 7,
+        .nv_gu_up, .mx_gu_up => 4,
         else => 1,
     };
     if (std.mem.count(u8, src.experts, change.from) != expected) return error.ControlEditCount;
@@ -104,7 +124,7 @@ test "every expert control edits exactly its planted arithmetic" {
     try std.testing.expectEqualStrings(src.experts, plain);
 }
 
-test "expert source exports all twelve entries and has no activation quantizer" {
+test "expert source exports all fourteen entries and has no activation quantizer" {
     for ([_][]const u8{
         "tf_ink2_nvfp4_gu",
         "tf_ink2_nvfp4_down",
@@ -118,6 +138,8 @@ test "expert source exports all twelve entries and has no activation quantizer" 
         "tf_ink2_nvfp4_down_grouped",
         "tf_ink2_mxfp8_gu_grouped",
         "tf_ink2_mxfp8_down_grouped",
+        "tf_ink2_nvfp4_gu_serial",
+        "tf_ink2_mxfp8_gu_serial",
     }) |name|
         try std.testing.expect(std.mem.indexOf(u8, src.experts, name) != null);
     try std.testing.expect(std.mem.indexOf(u8, src.experts, "never quantize an activation") != null);
@@ -128,10 +150,10 @@ test "inkling2 experts: one thread an output, and each dot stays the serial chai
     const text = src.experts;
     // no lane loops over outputs; solo (32), grouped (64), and combine (128) each take one output a thread
     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, text, "for (uint n = lane; n < a.n; n += 32u)"));
-    try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, text, "const uint n = tg.x * 32u + lane"));
+    try std.testing.expectEqual(@as(usize, 6), std.mem.count(u8, text, "const uint n = tg.x * 32u + lane"));
     try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, text, "tg.x * 64u"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "const uint n = tg.x * 128u + tid;"));
-    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, text, "if (n >= a.n) return;"));
+    try std.testing.expectEqual(@as(usize, 7), std.mem.count(u8, text, "if (n >= a.n) return;"));
     // the two dots: one FP32 chain from column 0 up, products rounded before each add, no lane reduction
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "for (uint b = 0; b < k / 16u; ++b)"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "for (uint b = 0; b < k / 32u; ++b)"));
