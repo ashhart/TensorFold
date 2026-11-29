@@ -107,7 +107,7 @@ pub const Harness = struct {
         srv.load.attach(srv.engine); // as serve does: the resident engine is the ledger's producer
         var args: cli.Args = .{};
         args.idle_unload = idle_s;
-        if (idle_unload.startServer(srv, args, self.reopen(), "d", "t") != .enabled)
+        if (idle_unload.startServer(srv, args, self.reopen(), "d", "t", null, null) != .enabled)
             return error.OutOfMemory;
         self.man = srv.idle_manager;
     }

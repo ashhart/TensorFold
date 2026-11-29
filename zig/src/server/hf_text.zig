@@ -28,6 +28,25 @@ pub fn schemaPrompt(value: ?[]const u8) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_SCHEMA_PROMPT", value, true);
 }
 
+/// Shared model/generation EOS plus the tokenizer's declared chat end, the tokens a reply stops on.
+pub fn eosIdsFor(a: Allocator, tok: *const tokenizer.Tokenizer, model: std.json.Value, generation: std.json.Value, config: std.json.Value, vocab: usize) ![]const u32 {
+    const bound = try tokenizer.eos.vocabulary(model, vocab);
+    const ids = try tokenizer.eos.resolve(a, model, generation, bound);
+    defer a.free(ids);
+    var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, ids);
+    if (config == .object) if (config.object.get("eos_token")) |e| {
+        const piece = switch (e) {
+            .string => |value| value,
+            .object => |o| if (o.get("content")) |c| (if (c == .string) c.string else "") else "",
+            else => "",
+        };
+        if (tok.specialTokenId(piece)) |id| try tokenizer.eos.appendId(a, &out, id, bound);
+    };
+    return out.toOwnedSlice(a);
+}
+
 pub const HfText = struct {
     gpa: Allocator,
     arena: std.heap.ArenaAllocator,
@@ -180,21 +199,7 @@ pub const HfText = struct {
 
     /// Shared model/generation EOS, plus the tokenizer's chat end when declared.
     fn eosIds(t: *HfText, a: Allocator, model: std.json.Value, generation: std.json.Value, config: std.json.Value, vocab: usize) ![]const u32 {
-        const bound = try tokenizer.eos.vocabulary(model, vocab);
-        const ids = try tokenizer.eos.resolve(a, model, generation, bound);
-        defer a.free(ids);
-        var out: std.ArrayList(u32) = .empty;
-        errdefer out.deinit(a);
-        try out.appendSlice(a, ids);
-        if (config == .object) if (config.object.get("eos_token")) |e| {
-            const piece = switch (e) {
-                .string => |value| value,
-                .object => |o| if (o.get("content")) |c| (if (c == .string) c.string else "") else "",
-                else => "",
-            };
-            if (t.tok.specialTokenId(piece)) |id| try tokenizer.eos.appendId(a, &out, id, bound);
-        };
-        return out.toOwnedSlice(a);
+        return eosIdsFor(a, &t.tok, model, generation, config, vocab);
     }
 
     /// The tokens ``add_special_tokens`` adds: TemplateProcessing's single template, or Bert and Roberta's cls and sep.
