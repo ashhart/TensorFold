@@ -16,39 +16,11 @@ const switchBody = fixture.switchBody;
 const expectStatus = fixture.expectStatus;
 const messageContent = fixture.messageContent;
 const errorMessage = fixture.errorMessage;
+
+const Watched = fixture.Watched;
+const Cells = fixture.Cells;
+const waitFor = fixture.waitUntil;
 const t = std.testing;
-
-const Watched = struct {
-    var sw: ?*model_switch.Switch = null;
-    var state: model_switch.State = .ready;
-    fn at() bool {
-        return Watched.sw.?.state.load(.acquire) == Watched.state;
-    }
-    fn see(it: *model_switch.Switch, want: model_switch.State, io: std.Io) void {
-        Watched.sw = it;
-        Watched.state = want;
-        waitFor(io, Watched.at);
-    }
-};
-
-const Cells = struct {
-    var opened: ?*Fixture = null;
-    var model: ?*fixture.Model = null;
-    fn oneOpen() bool {
-        return Cells.opened.?.opened.load(.acquire) == 1;
-    }
-    fn activeOne() bool {
-        return Cells.model.?.active.load(.acquire) == 1;
-    }
-};
-
-fn waitFor(io: std.Io, comptime cond: fn () bool) void {
-    var waited: usize = 0;
-    while (!cond()) : (waited += 1) {
-        if (waited == 20_000) @panic("the fixture did not reach its condition");
-        std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
-    }
-}
 
 test "switch: a whole switch walks READY -> DRAINING -> UNLOADING -> LOADING -> VERIFYING -> READY and the surfaces follow" {
     const gpa = t.allocator;
@@ -102,7 +74,7 @@ test "switch: a whole switch walks READY -> DRAINING -> UNLOADING -> LOADING -> 
     // the new model answers with its own bytes
     const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
     try expectStatus(chat, 200);
-    try t.expectEqualStrings("BBBB", messageContent(a, chat.body).?);
+    try t.expectEqualStrings("BBBBBB", messageContent(a, chat.body).?);
 }
 
 test "switch: a candidate that does not fit is a 413 no-op and the current model keeps serving" {
@@ -255,7 +227,7 @@ test "switch: while one runs, a second switch is a 409 and inference is a 503 en
     try expectStatus(first.reply.?, 200);
     const after = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
     try expectStatus(after, 200);
-    try t.expectEqualStrings("BBBB", messageContent(a, after.body).?);
+    try t.expectEqualStrings("BBBBBB", messageContent(a, after.body).?);
 }
 
 test "switch: an in-flight reply finishes before the unload, and a straggler ends \"cancelled by model switch\"" {
@@ -317,7 +289,7 @@ test "switch: an in-flight reply finishes before the unload, and a straggler end
     }
 }
 
-test "switch: the memory rule fails closed when the close returns nothing, and a retry after it succeeds" {
+test "switch: an incomplete release fails closed, keeps its baseline and a retry never loads over it" {
     const gpa = t.allocator;
     const io = t.io;
     var tmp = t.tmpDir(.{});
@@ -360,12 +332,52 @@ test "switch: the memory rule fails closed when the close returns nothing, and a
     try expectStatus(inference, 503);
     try t.expect(std.mem.indexOf(u8, inference.body, "engine_switching") != null);
 
-    // a retry is safe: the engine is already closed, so the baseline is 0 and the close passes
+    // the real pre-load baseline is kept: the retry sees no return either and refuses again, loading nothing
     fx.release_on_close.store(true, .release);
+    const retried = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
+    try expectStatus(retried, 503);
+    try t.expect(std.mem.indexOf(u8, retried.body, "model_memory_not_released") != null);
+    try t.expectEqual(@as(u64, 256 << 20), sw.baseline_bytes); // not reset to the closed engine's zero
+    try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    try t.expectEqual(model_switch.State.switch_failed, sw.state.load(.acquire));
+}
+
+test "switch: a verified close that then fails to load may be retried" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fake_free.store(64 << 30, .release);
+    fx.a.memory_bytes = 256 << 20; // a close that does return A's memory
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    const b_dir = try fx.dir(a, "model-b");
+    fx.fail_open.store(true, .release);
+
+    const failed = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
+    try expectStatus(failed, 503);
+    try t.expect(std.mem.indexOf(u8, failed.body, "model_switch_load_failed") != null);
+    try t.expectEqual(@as(u64, 256 << 20), sw.baseline_bytes);
+    try t.expectEqual(@as(u64, 256 << 20), sw.released_bytes); // the close returned it: retained for the retry
+    try t.expect(sw.release_ok);
+    try t.expectEqual(@as(u32, 1), fx.opened.load(.acquire)); // the failed open counted
+
+    // the release stands: a retry opens the candidate and serves it
     const retried = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
     try expectStatus(retried, 200);
     try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
-    try t.expectEqual(@as(u32, 1), fx.opened.load(.acquire));
+    try t.expectEqual(@as(u32, 2), fx.opened.load(.acquire));
+    const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try t.expectEqualStrings("BBBBBB", messageContent(a, chat.body).?);
 }
 
 test "switch: a load failure fails closed and keeps the server diagnosable" {
@@ -457,7 +469,7 @@ test "switch: with --idle-unload the manager's own close and reopen serve the sw
     try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
     // the manager published the new engine: it answers, and the old one closed once through its own path
     const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
-    try t.expectEqualStrings("BBBB", messageContent(a, chat.body).?);
+    try t.expectEqualStrings("BBBBBB", messageContent(a, chat.body).?);
     try t.expect(fx.closed.load(.acquire) >= 1);
     const models = try request(a, io, srv.port, "GET", "/v1/models", "", "");
     try t.expect(std.mem.indexOf(u8, models.body, "\"id\": \"model-b\"") != null);
@@ -485,6 +497,7 @@ test "switch: away and back gives model A the exact tokens a fresh server serves
     defer t.expectEqual(@as(u8, 0), stop(fresh)) catch @panic("the server did not stop cleanly");
     const reference = try request(a, io, fresh.port, "POST", "/v1/chat/completions", body, "");
     try expectStatus(reference, 200);
+    try t.expectEqualStrings("AAAA", messageContent(a, reference.body).?); // A's own bytes, not B's six
 
     // 2. another server switched away to B and back to A, asked the same question
     fx.opened.store(0, .release);
@@ -493,14 +506,18 @@ test "switch: away and back gives model A the exact tokens a fresh server serves
     const srv = try startSwitch(&fx, &env, &sw);
     defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
     try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), ""), 200);
+    const away = try request(a, io, srv.port, "POST", "/v1/chat/completions", body, "");
+    try t.expectEqualStrings("BBBBBB", messageContent(a, away.body).?); // the away model really answered
     try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-a")), ""), 200);
     const after = try request(a, io, srv.port, "POST", "/v1/chat/completions", body, "");
     try expectStatus(after, 200);
-    // the same tokens: the message content and the completion count match byte for byte
+    // the same tokens: the message content and the completion count match byte for byte, so the wrong model shows
     const ref = (try json.parse(a, reference.body)).ok;
     const got = (try json.parse(a, after.body)).ok;
     try t.expectEqualStrings(ref.get("choices").?.items().?[0].get("message").?.strField("content").?, got.get("choices").?.items().?[0].get("message").?.strField("content").?);
     try t.expectEqual(ref.get("usage").?.get("completion_tokens").?.int64().?, got.get("usage").?.get("completion_tokens").?.int64().?);
+    try t.expectEqualStrings("AAAA", messageContent(a, after.body).?);
     const models = try request(a, io, srv.port, "GET", "/v1/models", "", "");
     try t.expect(std.mem.indexOf(u8, models.body, "\"id\": \"model-a\"") != null);
+    try t.expect(std.mem.indexOf(u8, models.body, "\"id\": \"model-b\"") == null);
 }

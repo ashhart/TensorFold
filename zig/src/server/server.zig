@@ -104,6 +104,8 @@ pub const Server = struct {
     idle_manager: ?*idle_unload.Manager = null,
     /// --allow-switch: the model switch's state and readings; null keeps every route byte-identical (#4816).
     switch_state: ?*@import("model_switch.zig").Switch = null,
+    /// --allow-switch: `switch_state` is this process's own allocation, freed with the server (#4816).
+    switch_owned: bool = false,
     preparing: std.atomic.Value(i64) = .init(0),
     speech_inflight: std.atomic.Value(u32) = .init(0),
     arena: std.heap.ArenaAllocator,

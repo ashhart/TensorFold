@@ -31,7 +31,7 @@ pub const Manager = struct {
     io: std.Io,
     args: cli.Args,
     re: Reopen,
-    /// The checkpoint folder and its model_type, read once at startup.
+    /// The checkpoint folder and its model_type: startup's own, or the switch's buffers, which outlive the manager.
     dir: []const u8,
     model_type: []const u8,
     /// Seconds of idle past the last engine-using request before the engine closes; the timer re-arms forever.
@@ -209,12 +209,17 @@ fn park(m: *Manager) void {
 /// A caller's own check of a reopened engine before it publishes (`--allow-switch`'s VERIFYING).
 pub const Verify = struct { ctx: *anyopaque, check: *const fn (ctx: *anyopaque, opened: api.Opened) bool };
 
-/// Parks the engine now, on the timer's own path, for a caller that holds the server (`--allow-switch`).
-pub fn parkNow(m: *Manager) void {
+/// Parks the engine now on the timer's path for a caller that holds the server; true: it closed a resident one.
+pub fn parkNow(m: *Manager) bool {
     m.mutex.lockUncancelable(m.io);
+    if (m.state != .resident or m.parked) {
+        m.mutex.unlock(m.io);
+        return false;
+    }
     m.state = .unloading;
     m.mutex.unlock(m.io);
     park(m);
+    return true;
 }
 
 /// A request's reload: the parked request drives the reopen; every fallible step runs before the engine publishes.
@@ -222,7 +227,7 @@ pub fn reload(m: *Manager, srv: *server_mod.Server, reply: Allocator, problem_ou
     return reloadAt(m, srv, reply, m.dir, m.model_type, problem_out, null);
 }
 
-/// `reload` for another checkpoint too (a model switch), with the caller's verify step before the publish.
+/// `reload` for another checkpoint too, with the caller's verify; on success `dir` and `model_type` are the manager's.
 pub fn reloadAt(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []const u8, model_type: []const u8, problem_out: *[]const u8, verify: ?Verify) error{ OutOfMemory, ReloadFailed, EngineOpenFailed }!void {
     m.mutex.lockUncancelable(m.io);
     while (m.state == .loading) {
@@ -292,6 +297,8 @@ pub fn reloadAt(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []c
     m.state = .resident;
     m.halt_sent = false;
     m.last_activity_ns = now(m.io);
+    m.dir = dir; // the parked reload and the timer reopen this checkpoint from now on
+    m.model_type = model_type;
     srv.engine = opened.engine;
     srv.info = info;
     if (srv.witness) |w| w.bump(info); // the new engine's facts and epoch publish under one lock; its hashing starts

@@ -1,14 +1,15 @@
 //! `POST /v1/switch` (#4816): swap this server's checkpoint on demand with `--allow-switch`.
 const std = @import("std");
-const builtin = @import("builtin");
 const api = @import("engine_api");
 const json = @import("json");
-const cli = @import("cli.zig");
 const log = @import("log.zig");
 const hub = @import("hub.zig");
 const routes = @import("routes.zig");
 const cli_args = @import("cli_args.zig");
 const idle_unload = @import("idle_unload.zig");
+const sizing = @import("model_switch_sizing.zig");
+const switch_text = @import("model_switch_text.zig");
+const model_text = @import("model_text.zig");
 const cancel_ids = @import("cancel_ids.zig");
 const auth_scope_reply = @import("auth_scope_reply.zig");
 const Server = @import("server.zig").Server;
@@ -39,52 +40,63 @@ pub const default_drain_s: u64 = 120;
 /// The drain's straggler polls after the halt, as the restart drain's 100 × 20 ms.
 const straggler_polls: u32 = 100;
 
-/// How much of `baseline_bytes` must come back: half, the rest allowed to page cache and allocator retention.
+/// The release rule: the host gains at least half of what `/memory` reported; the rest may stay in page cache.
 pub fn releasedEnough(baseline: u64, released: u64, measured: bool) bool {
     if (baseline == 0) return true; // the engine reported no counters: nothing to verify
     return measured and released >= baseline / 2;
 }
-
-/// This host's free bytes, the number the sizing and the close's rule both use; null where it cannot be read.
-pub const Probe = *const fn (io: std.Io) ?u64;
 
 /// The switch's state and readings; null means `--allow-switch` is off and every byte stays main's.
 pub const Switch = struct {
     state: std.atomic.Value(State) = .init(.ready),
     /// One accepted call at a time: a second one gets 409 while it stands.
     busy: std.atomic.Value(bool) = .init(false),
-    /// Guards `srv.engine`'s lifetime: the close and the publish hold it, the status reads take it.
+    /// Guards `srv.engine`'s lifetime and the metadata published with it: writers hold it, status reads take it.
     mutex: std.Io.Mutex = .init,
-    /// The served name after the last switch, and the folder it came from.
+    /// The served name, folder and family, each in the buffer below that owns its bytes.
     model: []const u8 = "",
     dir: []const u8 = "",
     model_type: []const u8 = "",
-    /// The startup folder, whose tokenizer and template a switch must share: v1 swaps the engine, not the text.
+    /// The startup folder and family: what a candidate's text and drafter are compared against.
     startup_dir: []const u8 = "",
+    startup_type: []const u8 = "",
+    /// The running text, so a candidate is compared with what this server actually renders.
+    text: ?model_text.Text = null,
+    /// --chat-template was given: the template is that file, not the checkpoint's.
+    template_fixed: bool = false,
     args: cli_args.Args = .{},
     re: idle_unload.Reopen,
     /// TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S, read once at startup.
     drain_s: u64 = default_drain_s,
-    /// The device bytes `/memory` reports for the outgoing model, read before the close.
+    /// The pre-load baseline: the resident model's device bytes, captured once and kept across loads and retries.
     baseline_bytes: u64 = 0,
-    /// The free bytes this host gained across the close.
+    /// A sequence is under way: its baseline and free-memory start stay put until a switch is READY again.
+    baseline_set: bool = false,
+    /// The host's free bytes before the sequence's first close, and the gain measured against them since.
+    free_at_start: ?u64 = null,
     released_bytes: u64 = 0,
-    /// Whether both free-memory readings were taken (false: the rule had nothing to compare).
+    /// Both readings were taken: the rule had something to compare.
     measured: bool = false,
+    /// This sequence's release is proven (or the engine reported nothing to release).
+    release_ok: bool = false,
+    /// The sequence already closed its resident engine: a retry has nothing left to close.
+    engine_closed: bool = false,
     /// The last failed step's words; empty while ready.
     problem: []const u8 = "",
     /// A build's family limit: true when this binary serves `model_type` (`engines.servesFamily`).
     family_ok: ?*const fn (model_type: []const u8) bool = null,
     /// The free-memory probe; null reads this host.
-    probe: ?Probe = null,
+    probe: ?sizing.Probe = null,
     /// The states this switch passed through, oldest first: the host tests read the sequence.
     history: [8]State = .{ .ready, .ready, .ready, .ready, .ready, .ready, .ready, .ready },
     history_len: usize = 0,
     /// The stand-in the server holds while the engine is closed and no idle-unload manager owns one.
     stand_in: ?*idle_unload.Stub = null,
-    /// The served name and folder, copied here: the request's arena dies with its reply.
+    /// The served name, folder, family and problem, copied here: a request's arena dies with its reply.
     name_buf: [512]u8 = undefined,
-    dir_buf: [4096]u8 = undefined,
+    dir_buf: [std.fs.max_path_bytes]u8 = undefined,
+    type_buf: [128]u8 = undefined,
+    problem_buf: [1024]u8 = undefined,
     ids_buf: [1][]const u8 = undefined,
 };
 
@@ -94,6 +106,13 @@ fn setState(sw: *Switch, s: State) void {
         sw.history[sw.history_len] = s;
         sw.history_len += 1;
     }
+}
+
+/// Copies `text` into the switch's own problem buffer, truncating it: the words outlive the request arena.
+fn setProblem(sw: *Switch, text: []const u8) void {
+    const n = @min(text.len, sw.problem_buf.len);
+    @memcpy(sw.problem_buf[0..n], text[0..n]);
+    sw.problem = sw.problem_buf[0..n];
 }
 
 /// Whether the server is between models: the gate refuses inference, and status reads skip the engine.
@@ -166,115 +185,176 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     }
     // a server that is stopping takes no switch: the drain owns its engine from here
     if (srv.draining.load(.seq_cst)) return fail(conn, a, 503, "the server is stopping: no switch starts now", "server_restarting");
-    var model: []const u8 = "";
-    if (raw.len == 0) return failRequest(conn, a, 400, "the body must be {\"model\": \"NAME\"}", "invalid_request");
-    switch (json.parse(a, raw) catch {
-        return failRequest(conn, a, 400, "the body must be {\"model\": \"NAME\"}", "invalid_request");
-    }) {
-        .ok => |v| {
-            if (v != .object) return failRequest(conn, a, 400, "the body must be {\"model\": \"NAME\"}", "invalid_request");
-            const m = v.get("model") orelse return failRequest(conn, a, 400, "the body must be {\"model\": \"NAME\"}", "invalid_request");
-            if (m != .string) return failRequest(conn, a, 400, "model must be a string", "invalid_request");
-            model = m.string;
-        },
-        .err => |message| return failRequest(conn, a, 400, message, "invalid_request"),
-    }
-    if (model.len == 0) return failRequest(conn, a, 400, "model must name a checkpoint folder or a cached repo id", "invalid_request");
+    const model: []const u8 = switch (requestModel(a, raw)) {
+        .bad => |why| return failRequest(conn, a, 400, why, "invalid_request"),
+        .ok => |m| m,
+    };
     // one accepted call at a time, and a failed switch may be retried: both are the busy flag's business
     if (sw.busy.swap(true, .acq_rel)) return fail(conn, a, 409, "a model switch is already in progress", "concurrent_switch");
     defer sw.busy.store(false, .release);
 
     var problem: []const u8 = "";
-    const dir = hub.resolve(a, srv.io, srv.config.environ, model, &problem) catch {
+    const resolved = hub.resolve(a, srv.io, srv.config.environ, model, &problem) catch {
         return fail(conn, a, 500, "out of memory", "out_of_memory");
     } orelse return failRequest(conn, a, 400, problem, "unknown_model");
-    if (dir.len == 0 or dir.len > sw.dir_buf.len)
+    if (resolved.len == 0 or resolved.len > sw.dir_buf.len)
         return failRequest(conn, a, 400, "the checkpoint folder's path is too long for this server", "invalid_request");
-    const shape = readShape(a, srv.io, dir, sw.args) catch |e| switch (e) {
+    @memcpy(sw.dir_buf[0..resolved.len], resolved); // the folder outlives this reply: the idle reload reads it later
+    const dir = sw.dir_buf[0..resolved.len];
+    const shape = sizing.readShape(a, srv.io, dir, sw.args) catch |e| switch (e) {
         error.OutOfMemory => return fail(conn, a, 500, "out of memory", "out_of_memory"),
         error.NoWeights => return failRequest(conn, a, 400, "the folder holds no .safetensors or .gguf weights", "not_a_checkpoint"),
         error.NoConfig => return failRequest(conn, a, 400, "the folder holds no readable config.json; a switch opens a checkpoint, not a bare folder", "not_a_checkpoint"),
         else => return failRequest(conn, a, 400, "the checkpoint folder could not be read", "not_a_checkpoint"),
     };
-    if (sw.family_ok) |known| if (!known(shape.model_type))
-        return failRequest(conn, a, 400, std.fmt.allocPrint(a, "this build serves no family for model_type '{s}'", .{shape.model_type}) catch "this build serves no such family", "unsupported_family");
-    const shared_text = sameText(a, srv.io, sw.startup_dir, dir) catch return fail(conn, a, 500, "out of memory", "out_of_memory");
-    if (!shared_text) return failRequest(conn, a, 400, "the candidate's tokenizer.json or chat template differs: a switch keeps this server's text, so both checkpoints must share it", "tokenizer_mismatch");
-
-    // pre-flight sizing before any teardown: weights, KV and a reserve against free plus the close's return.
-    const need = estimate(shape, sw.args);
-    const baseline = deviceBytes(srv);
-    const free_before = probeValue(sw, srv.io);
-    if (free_before) |free| {
-        const budget = free +| baseline;
-        if (need > budget) {
-            const message = std.fmt.allocPrint(a, "the candidate needs about {d} MiB ({s}), and this host has {d} MiB free plus {d} MiB the current model releases; the current model keeps serving", .{ need >> 20, shape.describe(a) catch "its weights", free >> 20, baseline >> 20 }) catch "the candidate does not fit this host";
+    const model_type = if (shape.model_type.len > 0 and shape.model_type.len <= sw.type_buf.len) blk: {
+        @memcpy(sw.type_buf[0..shape.model_type.len], shape.model_type);
+        break :blk sw.type_buf[0..shape.model_type.len];
+    } else return failRequest(conn, a, 400, "this build serves no family for the checkpoint's model_type", "unsupported_family");
+    if (sw.family_ok) |known| if (!known(model_type))
+        return failRequest(conn, a, 400, std.fmt.allocPrint(a, "this build serves no family for model_type '{s}'", .{model_type}) catch "this build serves no such family", "unsupported_family");
+    const shares_text = switch_text.same(a, srv.io, sw.startup_dir, dir, sw.template_fixed, sw.text) catch
+        return fail(conn, a, 500, "out of memory", "out_of_memory");
+    if (!shares_text) return failRequest(conn, a, 400, "the candidate's tokenizer.json, tokenizer_config.json or chat template differs: a switch keeps this server's text, so both checkpoints must share it", "tokenizer_mismatch");
+    // pre-flight sizing before any teardown, at the configuration a cold start of the candidate would use
+    if (shape.context == 0) return fail(conn, a, 503, "the candidate's config.json names no context window and --context was not given: its KV cannot be sized, and the current model keeps serving", "model_capacity_unknown");
+    var sized = shape;
+    sized.drafter = sizing.drafterBytes(srv.io, sw.args, sw.startup_type, model_type);
+    const needed = sizing.need(sized, sw.args);
+    const capacity: sizing.Capacity = .{
+        .host_free = probeValue(sw, srv.io),
+        .device_limit = deviceLimit(srv),
+        .release = deviceBytes(srv),
+    };
+    switch (sizing.admit(needed, capacity)) {
+        .fits => {},
+        .host => |budget| {
+            const message = std.fmt.allocPrint(a, "the candidate needs about {d} MiB ({s}), and this host has {d} MiB free plus {d} MiB the current model releases; the current model keeps serving", .{ needed >> 20, sized.describe(a) catch "its weights", capacity.host_free.? >> 20, capacity.release >> 20 }) catch "the candidate does not fit this host";
+            log.line("switch: refused: {d} MiB needed against {d} MiB available", .{ needed >> 20, budget >> 20 });
             return fail(conn, a, 413, message, "model_does_not_fit");
-        }
+        },
+        .device => |limit| {
+            const message = std.fmt.allocPrint(a, "the candidate would need about {d} MiB and this device holds {d} MiB: it can never fit, and the current model keeps serving", .{ needed >> 20, limit >> 20 }) catch "the candidate does not fit this device";
+            return fail(conn, a, 413, message, "model_does_not_fit");
+        },
+        .unevaluable => return fail(conn, a, 503, "this host does not report its free memory, so the candidate's fit cannot be checked; the current model keeps serving", "model_capacity_unknown"),
     }
     // the stand-in must exist before any teardown, or the server would hold a closed engine
     if (srv.idle_manager == null and sw.stand_in == null) {
         sw.stand_in = idle_unload.standIn(srv.gpa, srv.info);
         if (sw.stand_in == null) return fail(conn, a, 500, "out of memory: the switch did not start", "out_of_memory");
     }
-    sw.baseline_bytes = baseline;
-    sw.released_bytes = 0;
-    sw.measured = false;
-    sw.problem = "";
-    sw.history_len = 0;
-    // DRAINING: new inference gets 503 engine_switching; the replies in flight finish or the deadline halts them
+    if (!sw.baseline_set) sw.history_len = 0; // a fresh sequence records its own steps, from DRAINING on
     setState(sw, .draining);
     drainInFlight(srv, sw);
-    // UNLOADING: the idle-unload close path, then the memory rule on live counters
+    if (inFlight(srv) > 0) {
+        // the deadline passed with a reply still running: closing now would race it, so nothing is torn down
+        failState(srv, sw, .ready, "the drain deadline passed with a reply still in progress: the current model keeps serving");
+        log.line("switch: refused: {d} reply(s) still in progress after {d} s", .{ inFlight(srv), sw.drain_s });
+        return fail(conn, a, 503, sw.problem, "switch_drain_timeout");
+    }
+    // the sequence's own baseline, taken once the drain settled: a reply's own memory must not count as the model's
+    begin(srv, sw, .{ .release = deviceBytes(srv), .host_free = probeValue(sw, srv.io) });
     setState(sw, .unloading);
     closeEngine(srv, sw);
-    const free_after = probeValue(sw, srv.io);
-    sw.measured = free_before != null and free_after != null;
-    sw.released_bytes = if (free_before) |before| (if (free_after) |after| after -| before else 0) else 0;
-    if (!releasedEnough(baseline, sw.released_bytes, sw.measured)) {
-        sw.problem = "the outgoing model's memory did not return: the close left more than half of the bytes /memory reported for it";
-        setState(sw, .switch_failed);
-        log.line("switch: SWITCH_FAILED (the close did not return {d} MiB; nothing loads)", .{baseline >> 20});
+    const release = measureRelease(sw, srv.io);
+    if (!release.ok) {
+        failState(srv, sw, .switch_failed, release.why);
+        log.line("switch: SWITCH_FAILED ({s})", .{sw.problem});
         return fail(conn, a, 503, sw.problem, "model_memory_not_released");
     }
-    // LOADING, then VERIFYING: the reopen path, the same one an idle reload takes
     setState(sw, .loading);
-    const model_type = if (shape.model_type.len > 0) shape.model_type else sw.model_type;
     var opened_problem: []const u8 = "";
     openCandidate(srv, sw, a, dir, model_type, &opened_problem) catch |e| {
-        sw.problem = if (opened_problem.len > 0) opened_problem else "the candidate could not be opened";
-        setState(sw, .switch_failed);
+        failState(srv, sw, .switch_failed, if (opened_problem.len > 0) opened_problem else "the candidate could not be opened");
         log.line("switch: SWITCH_FAILED ({s})", .{sw.problem});
         return fail(conn, a, 503, sw.problem, if (e == error.VerifyFailed) "model_switch_verify_failed" else "model_switch_load_failed");
     };
-    // READY: the new name, folder and listing publish together
-    sw.model = hub.servedName("", model, dir);
-    @memcpy(sw.name_buf[0..sw.model.len], sw.model);
-    @memcpy(sw.dir_buf[0..dir.len], dir);
-    sw.model = sw.name_buf[0..sw.model.len];
-    sw.dir = sw.dir_buf[0..dir.len];
-    sw.model_type = model_type;
-    sw.problem = "";
-    sw.ids_buf[0] = sw.model;
-    srv.config.served_name = sw.model;
-    srv.config.model_ids = &sw.ids_buf;
-    srv.config.model_dir = sw.dir;
-    setState(sw, .ready);
+    // READY: the new name, folder, family and listing publish together, under the engine's own lock
+    const name = hub.servedName("", model, dir);
+    if (name.len == 0 or name.len > sw.name_buf.len)
+        return fail(conn, a, 500, "the candidate's served name is too long for this server", "invalid_request");
+    @memcpy(sw.name_buf[0..name.len], name);
+    publish(srv, sw, sw.name_buf[0..name.len], dir, model_type);
     log.line("switch: serving {s} from {s}", .{ sw.model, sw.dir });
-    routes.sendValue(conn, a, 200, object(a, sw) catch return);
+    sw.mutex.lockUncancelable(srv.io);
+    const reply = object(a, sw) catch null;
+    sw.mutex.unlock(srv.io);
+    routes.sendValue(conn, a, 200, reply orelse return);
+}
+
+const Wanted = union(enum) { ok: []const u8, bad: []const u8 };
+
+/// The request's `{"model": "NAME"}`; the words to refuse it with, else the name.
+fn requestModel(a: Allocator, raw: []const u8) Wanted {
+    if (raw.len == 0) return .{ .bad = "the body must be {\"model\": \"NAME\"}" };
+    const parsed = json.parse(a, raw) catch return .{ .bad = "the body must be {\"model\": \"NAME\"}" };
+    const v = switch (parsed) {
+        .ok => |x| x,
+        .err => |message| return .{ .bad = message },
+    };
+    if (v != .object) return .{ .bad = "the body must be {\"model\": \"NAME\"}" };
+    const m = v.get("model") orelse return .{ .bad = "the body must be {\"model\": \"NAME\"}" };
+    if (m != .string) return .{ .bad = "model must be a string" };
+    if (m.string.len == 0) return .{ .bad = "model must name a checkpoint folder or a cached repo id" };
+    return .{ .ok = m.string };
+}
+
+/// A sequence's first attempt captures the real pre-load baseline and the host's free bytes; a retry keeps them.
+fn begin(srv: *Server, sw: *Switch, capacity: sizing.Capacity) void {
+    if (sw.baseline_set) return;
+    sw.mutex.lockUncancelable(srv.io);
+    defer sw.mutex.unlock(srv.io);
+    sw.baseline_set = true;
+    sw.baseline_bytes = capacity.release;
+    sw.free_at_start = capacity.host_free;
+    sw.released_bytes = 0;
+    sw.measured = false;
+    sw.release_ok = capacity.release == 0; // nothing reported: nothing to verify
+    sw.engine_closed = residentGone(srv);
+    sw.problem = "";
+}
+
+/// Ends the attempt with `text` as its standing problem, published under the switch's lock.
+fn failState(srv: *Server, sw: *Switch, s: State, text: []const u8) void {
+    sw.mutex.lockUncancelable(srv.io);
+    defer sw.mutex.unlock(srv.io);
+    setProblem(sw, text);
+    setState(sw, s);
+}
+
+const Release = struct { ok: bool, why: []const u8 };
+
+/// The close's rule on the live numbers: half the baseline must come back, and a reading that fails is no pass.
+fn measureRelease(sw: *Switch, io: std.Io) Release {
+    if (sw.release_ok) return .{ .ok = true, .why = "" }; // nothing resident, or nothing reported
+    const after = probeValue(sw, io);
+    sw.measured = sw.free_at_start != null and after != null;
+    sw.released_bytes = if (sw.measured) after.? -| sw.free_at_start.? else 0;
+    if (!sw.measured) return .{ .ok = false, .why = "the host's free memory could not be read across the close: its release cannot be verified, so nothing loads" };
+    if (releasedEnough(sw.baseline_bytes, sw.released_bytes, true)) {
+        sw.release_ok = true;
+        return .{ .ok = true, .why = "" };
+    }
+    return .{ .ok = false, .why = "the outgoing model's memory did not return: the close left more than half of the bytes /memory reported for it, so nothing loads" };
 }
 
 /// The free-memory reading this switch uses: the test's probe, else this host's.
 fn probeValue(sw: *Switch, io: std.Io) ?u64 {
-    const p = sw.probe orelse return hostFree(io);
+    const p = sw.probe orelse return sizing.hostFree(io);
     return p(io);
 }
 
 /// The device bytes `/memory` reports for the resident model (active + cache); 0 when it keeps none.
 fn deviceBytes(srv: *Server) u64 {
-    const mem = readMemory(srv);
-    if (mem) |m| return m.active +| m.cache;
-    return 0;
+    const mem = readMemory(srv) orelse return 0;
+    return mem.active +| mem.cache;
+}
+
+/// The device's own capacity, when the engine reports one: a discrete GPU's ceiling under the host's RAM.
+fn deviceLimit(srv: *Server) ?u64 {
+    const mem = readMemory(srv) orelse return null;
+    return mem.limit;
 }
 
 /// The resident engine's counters, under the manager's lock when one runs, else read directly.
@@ -283,86 +363,10 @@ fn readMemory(srv: *Server) ?api.Memory {
     return srv.engine.memory(false);
 }
 
-/// The candidate's shape: its weight bytes, the KV its context and streams need, and its family.
-const Shape = struct {
-    weights: u64 = 0,
-    context: u64 = 0,
-    layers: u64 = 0,
-    kv_heads: u64 = 0,
-    head_dim: u64 = 0,
-    model_type: []const u8 = "",
-
-    fn describe(s: Shape, a: Allocator) ![]const u8 {
-        if (s.context == 0) return std.fmt.allocPrint(a, "{d} MiB of weights", .{s.weights >> 20});
-        return std.fmt.allocPrint(a, "{d} MiB of weights and a {d}-token KV", .{ s.weights >> 20, s.context });
-    }
-};
-
-/// The checkpoint's weight bytes and its config.json's KV shape; a folder without either is refused.
-fn readShape(a: Allocator, io: std.Io, dir: []const u8, args: cli_args.Args) !Shape {
-    var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return error.NoWeights;
-    defer d.close(io);
-    var it = d.iterate();
-    var sum: u64 = 0;
-    var found: usize = 0;
-    while (try it.next(io)) |e| {
-        if (e.kind != .file) continue;
-        if (!std.mem.endsWith(u8, e.name, ".safetensors") and !std.mem.endsWith(u8, e.name, ".gguf")) continue;
-        const full = try std.fmt.allocPrint(a, "{s}{c}{s}", .{ dir, std.fs.path.sep, e.name });
-        const st = try std.Io.Dir.cwd().statFile(io, full, .{});
-        sum +|= st.size;
-        found += 1;
-    }
-    if (found == 0) return error.NoWeights;
-    const text = std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}{c}config.json", .{ dir, std.fs.path.sep }), a, .limited(1 << 20)) catch return error.NoConfig;
-    const parsed = json.parse(a, text) catch return error.NoConfig;
-    const v = switch (parsed) {
-        .ok => |x| x,
-        .err => return error.NoConfig,
-    };
-    if (v != .object) return error.NoConfig;
-    const model_type = v.strField("model_type") orelse return error.NoConfig;
-    if (model_type.len == 0 or std.mem.eql(u8, model_type, "unknown")) return error.NoConfig;
-    const layers = intField(v, "num_hidden_layers") orelse 0;
-    const heads = intField(v, "num_attention_heads") orelse 0;
-    const kv_heads = intField(v, "num_key_value_heads") orelse heads;
-    const head_dim = intField(v, "head_dim") orelse (if (heads > 0) (intField(v, "hidden_size") orelse 0) / heads else 0);
-    const configured = intField(v, "max_position_embeddings") orelse intField(v, "model_max_length") orelse 0;
-    const context = if (args.context) |c| @as(u64, @intCast(@max(c, 0))) else configured;
-    return .{ .weights = sum, .context = context, .layers = layers, .kv_heads = kv_heads, .head_dim = head_dim, .model_type = model_type };
-}
-
-fn intField(v: json.Value, name: []const u8) ?u64 {
-    const f = v.get(name) orelse return null;
-    const n = f.int64() orelse return null;
-    return if (n > 0) @intCast(n) else 0;
-}
-
-/// What the candidate must hold: weights, its KV (K and V, f16 unless --kv-cache fp8) and a reserve.
-pub fn estimate(s: Shape, args: cli_args.Args) u64 {
-    const streams = std.fmt.parseInt(u64, args.parallel, 10) catch 1;
-    const elem: u64 = if (std.mem.eql(u8, args.kv_cache, "fp8")) 1 else 2;
-    const kv = streams *| s.context *| s.layers *| s.kv_heads *| s.head_dim *| 2 *| elem;
-    return s.weights +| kv +| @import("sys").memory_policy.margin;
-}
-
-/// Whether the candidate shares the serving tokenizer and template: a v1 switch replaces the engine, not the text.
-fn sameText(a: Allocator, io: std.Io, startup: []const u8, dir: []const u8) !bool {
-    for ([_][]const u8{ "tokenizer.json", "chat_template.jinja" }) |name| {
-        const ours = try readMaybe(a, io, startup, name);
-        const theirs = try readMaybe(a, io, dir, name);
-        if (ours == null and theirs == null) continue; // neither names one: nothing to compare
-        const x = ours orelse return false; // the served text reads one this candidate lacks
-        const y = theirs orelse return false;
-        if (!std.mem.eql(u8, x, y)) return false;
-    }
-    return true;
-}
-
-fn readMaybe(a: Allocator, io: std.Io, dir: []const u8, name: []const u8) !?[]const u8 {
-    if (dir.len == 0) return null;
-    const full = try std.fmt.allocPrint(a, "{s}{c}{s}", .{ dir, std.fs.path.sep, name });
-    return std.Io.Dir.cwd().readFileAlloc(io, full, a, .limited(64 << 20)) catch null;
+/// Whether no resident engine is left to close: an idle-parked server's engine is already gone.
+fn residentGone(srv: *Server) bool {
+    if (srv.idle_manager) |m| return m.isParked();
+    return false;
 }
 
 /// The drain: replies fall to zero by the deadline; stragglers get one halt with the switch's reason, then a wait.
@@ -385,17 +389,20 @@ fn inFlight(srv: *Server) u32 {
 
 /// Closes the outgoing engine through the idle-unload close path, with a stand-in published for the status routes.
 fn closeEngine(srv: *Server, sw: *Switch) void {
+    if (sw.engine_closed) return; // an earlier attempt in this sequence already closed it
     srv.stopKeepalive();
     sw.mutex.lockUncancelable(srv.io);
     defer sw.mutex.unlock(srv.io);
     if (srv.idle_manager) |m| {
-        idle_unload.parkNow(m);
+        _ = idle_unload.parkNow(m); // the manager's own close and stand-in; a parked engine has nothing to close
+        sw.engine_closed = true;
         return;
     }
     srv.load.detach(false);
     srv.load.markParked(); // the engine is gone until the candidate publishes, as after an idle park
     if (sw.stand_in) |stub| srv.engine = stub.engine();
     sw.re.close_held(sw.re.ctx);
+    sw.engine_closed = true;
 }
 
 /// VERIFYING: the opened engine must name itself before anything publishes, on the manager's path and the direct one.
@@ -414,6 +421,7 @@ fn openCandidate(srv: *Server, sw: *Switch, a: Allocator, dir: []const u8, model
             // the verify callback sets VERIFYING before it checks: a failure past it is the verify's
             error.ReloadFailed => return if (sw.state.load(.acquire) == .verifying) error.VerifyFailed else error.LoadFailed,
         };
+        sw.engine_closed = false;
         return;
     }
     const re = sw.re;
@@ -455,54 +463,95 @@ fn openCandidate(srv: *Server, sw: *Switch, a: Allocator, dir: []const u8, model
     srv.load.attach(opened.engine);
     re.replace(re.ctx, opened, scratch);
     sw.stand_in = null;
+    sw.engine_closed = false;
     if (old) |stub| idle_unload.destroyStandIn(srv.gpa, stub);
 }
 
-/// This host's free bytes: available physical memory on Windows, `paced_read`'s room on a Mac, MemAvailable on Linux.
-fn hostFree(io: std.Io) ?u64 {
-    if (comptime builtin.os.tag == .windows) return windowsFree();
-    if (comptime builtin.os.tag == .macos) {
-        const paced = @import("core").paced_read;
-        const mem = paced.memory() orelse return null;
-        return mem.room();
-    }
-    if (comptime builtin.os.tag == .linux) return procFree(io);
-    return null;
+/// READY: the served name, folder, family and listing publish together under the switch's lock.
+fn publish(srv: *Server, sw: *Switch, model: []const u8, dir: []const u8, model_type: []const u8) void {
+    sw.mutex.lockUncancelable(srv.io);
+    defer sw.mutex.unlock(srv.io);
+    sw.model = model;
+    sw.dir = dir;
+    sw.model_type = model_type;
+    sw.ids_buf[0] = sw.model;
+    srv.config.served_name = sw.model;
+    srv.config.model_ids = &sw.ids_buf;
+    srv.config.model_dir = sw.dir;
+    sw.problem = "";
+    sw.baseline_set = false; // the next switch takes its own baseline from this resident model
+    sw.baseline_bytes = 0;
+    sw.free_at_start = null;
+    sw.released_bytes = 0;
+    sw.measured = false;
+    sw.release_ok = false;
+    setState(sw, .ready);
 }
 
-const MemoryStatusEx = extern struct {
-    dwLength: u32 = 0,
-    dwMemoryLoad: u32 = 0,
-    ullTotalPhys: u64 = 0,
-    ullAvailPhys: u64 = 0,
-    ullTotalPageFile: u64 = 0,
-    ullAvailPageFile: u64 = 0,
-    ullTotalVirtual: u64 = 0,
-    ullAvailVirtual: u64 = 0,
-    ullAvailExtendedVirtual: u64 = 0,
+/// What serve.run knows at startup about the model it serves: the facts a switch publishes and compares against.
+pub const Startup = struct {
+    served: []const u8,
+    dir: []const u8,
+    model_type: []const u8,
+    text: model_text.Text,
+    family_ok: ?*const fn (model_type: []const u8) bool = null,
+    environ: ?*const std.process.Environ.Map = null,
 };
 
-extern "kernel32" fn GlobalMemoryStatusEx(lpBuffer: *MemoryStatusEx) callconv(.winapi) c_int;
-
-/// Windows' available physical memory: what a load can take without swapping.
-fn windowsFree() ?u64 {
-    var s: MemoryStatusEx = .{};
-    s.dwLength = @sizeOf(MemoryStatusEx);
-    if (GlobalMemoryStatusEx(&s) == 0) return null;
-    return s.ullAvailPhys;
+/// Publishes the switch state `--allow-switch` adds, reusing a caller's `existing` (host tests) or allocating one.
+pub fn install(srv: *Server, existing: ?*Switch, args: cli_args.Args, re: idle_unload.Reopen, startup: Startup) void {
+    const sw = existing orelse blk: {
+        const held = srv.gpa.create(Switch) catch {
+            log.line("--allow-switch: out of memory; the switch route stays off", .{});
+            return;
+        };
+        held.* = .{ .re = re }; // gpa.create hands back undefined bytes: every field starts at its default
+        srv.switch_owned = true;
+        break :blk held;
+    };
+    sw.args = args;
+    sw.re = re;
+    sw.startup_dir = startup.dir;
+    sw.startup_type = startup.model_type;
+    sw.dir = startup.dir;
+    sw.model_type = startup.model_type;
+    sw.text = startup.text;
+    sw.template_fixed = args.chat_template != null;
+    if (sw.model.len == 0) sw.model = startup.served;
+    sw.family_ok = startup.family_ok;
+    sw.drain_s = drainSeconds(startup.environ);
+    srv.switch_state = sw;
 }
 
-fn procFree(io: std.Io) ?u64 {
-    const text = std.Io.Dir.cwd().readFileAlloc(io, "/proc/meminfo", std.heap.page_allocator, .limited(64 << 10)) catch return null;
-    defer std.heap.page_allocator.free(text);
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (!std.mem.startsWith(u8, line, "MemAvailable:")) continue;
-        const rest = std.mem.trim(u8, line["MemAvailable:".len..], " \t");
-        const kb = std.fmt.parseInt(u64, std.mem.trimRight(u8, rest, " kK"), 10) catch return null;
-        return kb *| 1024;
+/// Removes the switch before the process's last readers and the idle manager's own slices go; safe to call twice.
+pub fn detach(srv: *Server) void {
+    const sw = srv.switch_state orelse return;
+    srv.switch_state = null;
+    idle_unload.stopServer(srv); // the manager may name a slice in this switch's buffers: stop it first
+    if (sw.stand_in) |stub| idle_unload.destroyStandIn(srv.gpa, stub);
+    if (srv.switch_owned) srv.gpa.destroy(sw);
+    srv.switch_owned = false;
+}
+
+/// Waits for an accepted switch to finish before shutdown touches the engine it may be swapping; false: still busy.
+pub fn settle(srv: *Server, io: std.Io) bool {
+    const sw = srv.switch_state orelse return true;
+    var waited: u32 = 0;
+    while (sw.busy.load(.acquire) and waited < 600) : (waited += 1)
+        std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
+    return !sw.busy.load(.acquire);
+}
+
+/// The status every surface reads while a switch holds the engine lock: no closed-engine read reaches a caller.
+pub fn readStatus(srv: *Server, out: *api.Status, stream_tokens: []u32) void {
+    const held = lockRead(srv);
+    defer unlockRead(srv);
+    if (held) {
+        out.* = .{ .healthy = false }; // between models: the stand-in's honest answer, and no closed-engine read
+        return;
     }
-    return null;
+    if (srv.idle_manager) |m| return m.readStatus(srv, out, stream_tokens);
+    srv.engine.status(out, stream_tokens);
 }
 
 /// TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S through the strict table, read once at startup; unset or blank keeps 120 s.
@@ -516,38 +565,9 @@ pub fn healthy(sw: *const Switch) bool {
     return sw.state.load(.acquire) != .switch_failed;
 }
 
-// A drain timeout is registered in the environment's strict table, so a typo is refused at startup.
-test "model switch: a switch is claimed once and names its state" {
-    var sw: Switch = .{ .re = .{ .ctx = undefined, .open = undefined, .close_held = undefined, .replace = undefined } };
-    try std.testing.expect(!switching(&sw));
-    try std.testing.expect(sw.busy.swap(true, .acq_rel) == false);
-    try std.testing.expect(sw.busy.swap(true, .acq_rel) == true);
-    setState(&sw, .draining);
-    try std.testing.expect(switching(&sw));
-    try std.testing.expectEqual(State.draining, sw.state.load(.acquire));
-    try std.testing.expectEqual(@as(usize, 1), sw.history_len);
-}
-
-test "model switch: the memory rule needs half the reported bytes, and nothing when none are reported" {
-    try std.testing.expect(releasedEnough(0, 0, false));
-    try std.testing.expect(releasedEnough(1000, 500, true));
-    try std.testing.expect(!releasedEnough(1000, 499, true));
-    try std.testing.expect(!releasedEnough(1000, 1000, false)); // a reading that could not be taken never passes
-}
-
-test "model switch: the estimate adds weights, the KV for the streams and context, and a reserve" {
-    const shape: Shape = .{ .weights = 1000, .context = 4096, .layers = 2, .kv_heads = 2, .head_dim = 8 };
-    const bf16 = estimate(shape, .{ .parallel = "1", .kv_cache = "bf16" });
-    // 1 stream × 4096 × 2 layers × 2 heads × 8 × 2 (K and V) × 2 bytes = 1 MiB of KV, plus the reserve
-    try std.testing.expectEqual(@as(u64, 1000 + 4096 * 2 * 2 * 8 * 2 * 2 + @import("sys").memory_policy.margin), bf16);
-    const fp8 = estimate(shape, .{ .parallel = "1", .kv_cache = "fp8" });
-    try std.testing.expect(fp8 < bf16);
-    const two = estimate(shape, .{ .parallel = "2", .kv_cache = "bf16" });
-    try std.testing.expectEqual(bf16 + 4096 * 2 * 2 * 8 * 2 * 2, two);
-    const unknown_streams = estimate(shape, .{ .parallel = "auto", .kv_cache = "bf16" });
-    try std.testing.expectEqual(bf16, unknown_streams);
-}
-
 test {
+    _ = @import("model_switch_sizing.zig");
+    _ = @import("model_switch_text.zig");
     _ = @import("model_switch_test.zig");
+    _ = @import("model_switch_states_http_test.zig");
 }
