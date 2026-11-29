@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- TFQ3: PWV3 tables declare absolute row signs; an unmarked GLM `nonmoe.tffpw` record over 16384 rows is now refused before upload, naming the record and how to re-encode it, instead of decoding with possibly wrong signs; other families and routed experts load as before (#5630). Thanks @jbrownfield for the report.
+
 - Living Weights: with `--slide` and `--slide-forget`, the server counts how often each learned fact fires in successful requests and keeps the counts and pins in the folder; `POST /v1/slide/facts/ID/pin` pins or unpins a fact, and a lesson that finds the pocket full retires the least-used unpinned fact through the checked delete before it retries; without `--slide-forget` nothing new is counted or written (#2026).
 
 - Qwen3.8-27B on CUDA with `--kv-cache fp8`: `TF_QWEN_PROMPT_SPLITK=1` (off by default) runs a prompt chunk of at most 64 rows through split passes that spread the cached keys over every SM, so a short turn after a long kept conversation reaches its first token sooner; outputs are byte-identical to the tile kernel's, and `TF_QWEN_PROMPT_SPLITK_VERIFY=1` checks every such chunk against it (#5507, refs #5309).
@@ -11,7 +13,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - App: the request log shows each request beside its reply, and a reply read from the log keeps its request and model (#5541, refs #3666).
 
 - Server, Qwen3.5 and GLM: the three busiest 600-line sources (the start-CLI tests, Qwen3.5's CUDA engine launch wrappers, GLM's CUDA engine prompt pass) split into their own files, leaving room under the cap; no call site changes (#5583).
-- TFQ3: declare absolute row signs in PWV3 tables; refuse ambiguous unmarked GLM nonmoe records over 16384 rows before upload, with a named remedy to re-encode using a TFQ converter that writes TRS1/ABSOLUTE. Other families and routed experts retain their existing admission and arithmetic (#5456).
 
 - Start: each platform's quick start is one command into managed `start --check`, and Windows now uses the managed start path instead of refusing it; no inference path changes (#5589, part of #3626).
 
