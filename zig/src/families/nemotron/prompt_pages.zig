@@ -65,6 +65,11 @@ pub const Pass = struct {
         p.keep(b, s, c, at) catch |e| std.log.warn("nemotron: prompt pages not kept: {s}", .{@errorName(e)});
     }
 
+    /// The store's keep of `s`'s rows to `at`: its question carries the request's starts (the one call site).
+    pub fn keepInStore(b: anytype, s: *lanes.Stream, at: usize, mine: []u32, path: []u32) usize {
+        return b.prompts.?.keep(query(s), @intCast(at), @ptrCast(s), mine, path);
+    }
+
     fn keep(p: *Pass, b: *Metal, s: *lanes.Stream, c: *st.Cache, at: usize) !void {
         const pg = c.kv[0].paged orelse return error.NotPaged;
         const n = at / kvp.page_tokens;
@@ -72,7 +77,7 @@ pub const Pass = struct {
         defer b.gpa.free(mine);
         const path = try b.gpa.alloc(u32, n);
         defer b.gpa.free(path);
-        const shared = b.prompts.?.keep(query(s), @intCast(at), @ptrCast(s), mine, path);
+        const shared = keepInStore(b, s, at, mine, path);
         if (shared == n) p.kept += 1;
         if (std.mem.eql(u32, mine[0..shared], path[0..shared])) return;
         try b.drain(); // the chunk in flight writes the lane's pages: none goes back while it may
