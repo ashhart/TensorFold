@@ -56,13 +56,7 @@ pub fn releaseIndexKey(x: *const [128]u16, out: *[68]u8) Error!void {
     const inv6: f32 = 1.0 / 6.0;
     for (0..4) |g| {
         const blk = x[32 * g ..][0..32];
-        var bad = false;
-        for (blk) |v| bad = bad or !c.finiteBf16(v);
-        if (bad) {
-            @memset(out[16 * g ..][0..16], 0);
-            out[64 + g] = 255;
-            continue;
-        }
+        for (blk) |v| if (!c.finiteBf16(v)) return error.NotExact;
         const e = log2Ceil(@max(amaxOf(blk), min_e8) * inv6);
         const inv = @as(f32, @bitCast(@as(u32, @intCast(-e + 127)) << 23));
         for (0..16) |j| {
@@ -81,6 +75,7 @@ pub fn releaseIndexKey(x: *const [128]u16, out: *[68]u8) Error!void {
 pub fn window(x: *const [512]u16, out: *[528]u8) Error!void {
     for (0..16) |g| {
         const blk = x[32 * g ..][0..32];
+        for (blk) |v| if (!c.finiteBf16(v)) return error.NotExact;
         const e = log2Ceil(@max(amaxOf(blk), 1e-4) / 448.0);
         const scale = std.math.ldexp(@as(f32, 1), e);
         for (blk, 0..) |v, j| out[32 * g + j] = e4code(c.bf16ToF32(v) / scale);
@@ -95,6 +90,7 @@ pub fn window(x: *const [512]u16, out: *[528]u8) Error!void {
 pub fn mainRow(x: *const [512]u16, out: *[288]u8) Error!void {
     for (0..32) |g| {
         const blk = x[16 * g ..][0..16];
+        for (blk) |v| if (!c.finiteBf16(v)) return error.NotExact;
         const sc = e4code(@max(amaxOf(blk), 6.0 * 0x1p-9) / 6.0);
         const scale = c.e4m3(sc);
         for (0..8) |j| {
@@ -113,6 +109,7 @@ pub fn mainRow(x: *const [512]u16, out: *[288]u8) Error!void {
 pub fn index(x: *const [128]u16, out: *[68]u8) Error!void {
     for (0..4) |g| {
         const blk = x[32 * g ..][0..32];
+        for (blk) |v| if (!c.finiteBf16(v)) return error.NotExact;
         const e = log2Ceil(@max(amaxOf(blk), min_e8) / 6.0);
         const scale = std.math.ldexp(@as(f32, 1), e);
         for (0..16) |j| {

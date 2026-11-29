@@ -41,24 +41,38 @@ pub const Pack = struct {
     names: std.StringArrayHashMapUnmanaged(Info) = .empty,
     /// the index's weight map (name -> shard); when set, names another shard owns are skipped
     owner: std.StringHashMapUnmanaged([]const u8) = .empty,
+    bound: ?*const core.checkpoint_identity.Bound = null,
+    bound_indices: std.ArrayList(usize) = .empty,
+    cache: ?*ActiveCache = null,
+
+    const ActiveCache = struct {
+        lock: std.atomic.Mutex = .unlocked,
+        file: ?usize = null,
+        bytes: ?[]u8 = null,
+    };
 
     pub fn init(gpa: std.mem.Allocator) Pack {
         return .{ .arena = std.heap.ArenaAllocator.init(gpa) };
     }
 
     pub fn deinit(p: *Pack) void {
+        if (p.cache) |c| if (c.bytes) |b| p.arena.child_allocator.free(b);
         if (p.io) |io| for (p.handles.items) |f| f.close(io);
         p.arena.deinit();
         p.* = undefined;
     }
 
-    /// Every shard bound by `bound`, read through its already-opened descriptors without reopening pathnames.
+    /// Every shard bound by `bound`, verified against an immutable snapshot without reading mutable pathnames.
     pub fn openBound(gpa: std.mem.Allocator, io: Io, bound: *const core.checkpoint_identity.Bound) !Pack {
         try bound.referenced();
         var p = init(gpa);
         p.io = io;
+        p.bound = bound;
         errdefer p.deinit();
         const a = p.arena.allocator();
+        const cache = try a.create(ActiveCache);
+        cache.* = .{};
+        p.cache = cache;
         p.dir = try a.dupe(u8, bound.dir);
         if (try bound.readIndex(a)) |text| try p.useIndex(text);
         const shards = try bound.shardNames();
@@ -72,13 +86,30 @@ pub const Pack = struct {
                 else => return e,
             };
             errdefer file.close(io);
-            try bound.verifyShardHandle(i, file);
+            const buf = try readAllFile(gpa, io, file);
+            errdefer gpa.free(buf);
+            try bound.verifyShardBytes(i, buf);
+            const hdr_len = try st.headerSize(std.mem.readInt(u64, buf[0..8], .little), buf.len);
             try p.handles.ensureUnusedCapacity(a, 1);
-            try p.readFileHeader(a, io, name, file);
+            try p.bound_indices.ensureUnusedCapacity(a, 1);
+            try p.addHeader(name, buf[8..][0..hdr_len], buf.len - 8 - hdr_len);
+            p.bound_indices.appendAssumeCapacity(i);
             p.handles.appendAssumeCapacity(file);
+            if (cache.bytes) |old| gpa.free(old);
+            cache.file = p.handles.items.len - 1;
+            cache.bytes = buf;
         }
         try bound.referenced();
         return p;
+    }
+
+    fn readAllFile(gpa: std.mem.Allocator, io: Io, file: Io.File) ![]u8 {
+        const len = std.math.cast(usize, try file.length(io)) orelse return error.BadSafetensors;
+        if (len < 8) return error.BadSafetensors;
+        const buf = try gpa.alloc(u8, len);
+        errdefer gpa.free(buf);
+        if (try file.readPositionalAll(io, buf, 0) != len) return error.ShortRead;
+        return buf;
     }
 
     /// Every shard's header in `dir`: the index's weight map if present, else every *.safetensors file.
@@ -259,6 +290,27 @@ pub const Pack = struct {
         if (bytes == 0) return;
         if (info.file >= p.handles.items.len) return error.HeaderOnlyPack;
         const file = p.handles.items[info.file];
+        if (p.bound) |b| {
+            const c = p.cache.?;
+            while (!c.lock.tryLock()) std.atomic.spinLoopHint();
+            defer c.lock.unlock();
+            if (c.file != info.file or c.bytes == null) {
+                const buf = try readAllFile(p.arena.child_allocator, io, file);
+                errdefer p.arena.child_allocator.free(buf);
+                try b.verifyShardBytes(p.bound_indices.items[info.file], buf);
+                if (c.bytes) |old| p.arena.child_allocator.free(old);
+                c.file = info.file;
+                c.bytes = buf;
+            }
+            const src = c.bytes.?[info.start..];
+            if (span.count <= 1) {
+                @memcpy(out, src[@intCast(span.offset)..][0..out.len]);
+                return;
+            }
+            const len: usize = @intCast(span.len);
+            for (0..@intCast(span.count)) |i| @memcpy(out[i * len ..][0..len], src[@intCast(span.at(i))..][0..len]);
+            return;
+        }
         if (span.count <= 1) {
             if (try file.readPositionalAll(io, out, info.start + span.offset) != out.len) return error.ShortRead;
             dropCache(file, info.start + span.offset, out.len);
@@ -490,8 +542,11 @@ test "bound pack same-tick in-place rewrite: refuses openBound and bound.name wi
     try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = st0.mtime } });
     // Consumer control: openBound rejects the same-tick rewrite.
     try testing.expectError(error.CheckpointChanged, Pack.openBound(a, io, &bound));
-    // Producer control: bound.name rejects the same-tick rewrite even after restoring timestamp.
+    // Producer control: bound.name rejects the same-tick rewrite even after restore.
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
+    try testing.expectError(error.CheckpointChanged, bound.name(arena.allocator()));
+    try f.writePositionalAll(io, img_a, 0);
+    try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = st0.mtime } });
     try testing.expectError(error.CheckpointChanged, bound.name(arena.allocator()));
 }
