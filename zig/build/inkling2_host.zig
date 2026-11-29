@@ -53,6 +53,13 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     b.step("test-inkling2-reset-production-host", "Inkling 2 reset constructor and cached AR wrappers with independent scalar output checks").dependOn(&reset.step);
     test_step.dependOn(&reset.step);
 
+    const recording = b.createModule(.{ .root_source_file = b.path("zig/gemma4_recording_metal.zig"), .target = target, .optimize = .Debug });
+    const profile_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/profile_test.zig"), .target = target, .optimize = .Debug });
+    profile_module.addImport("metal", recording);
+    const profile_run = b.addRunArtifact(b.addTest(.{ .root_module = profile_module }));
+    b.step("test-inkling2-profile-host", "Inkling 2 profiler counters and unchanged disabled recording-Metal sequence").dependOn(&profile_run.step);
+    test_step.dependOn(&profile_run.step);
+
     // The metal module reaches Darwin-only std.c, so these tests run on macOS only, like main's Metal steps.
     if (target.result.os.tag == .macos) {
         const metal_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_metal_host_test.zig") }));
