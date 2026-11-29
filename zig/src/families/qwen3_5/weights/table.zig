@@ -278,8 +278,13 @@ pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
             total += deviceSize(kv.key_ptr.*, kv.value_ptr.*);
         }
     }
-    // count the head exactly once, from whichever source the loader selects
-    if (files.mtpSource()) |source| {
+    // count the head exactly once: one entry per tensor, as `Table.open` maps repeated names
+    if (try files.mtpSource(gpa, io)) |source| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var bytes = std.StringHashMapUnmanaged(u64).empty;
+        defer bytes.deinit(a);
         for (source.paths) |path| {
             var shard = try Shard.open(gpa, io, path);
             defer shard.close(io);
@@ -288,9 +293,12 @@ pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
                 const key = kv.key_ptr.*;
                 const name = if (source.side) stripPrefix(key) else key;
                 if (!isMtpKey(name)) continue;
-                total += deviceSize(name, kv.value_ptr.*);
+                const gop = try bytes.getOrPut(a, try a.dupe(u8, name));
+                gop.value_ptr.* = deviceSize(name, kv.value_ptr.*);
             }
         }
+        var bit = bytes.valueIterator();
+        while (bit.next()) |v| total += v.*;
     }
     return total;
 }

@@ -179,9 +179,12 @@ pub const Checkpoint = struct {
     /// The MTP layer from an MTP side file or the model's own shards; null when absent.
     pub fn mtp(c: *const Checkpoint) !?host.Mtp {
         if (c.config.quant == .bf16 and !c.config.modelopt) {
-            if (c.spec().mtp_layers == 0 and c.files.side.len == 0) return null;
-            std.log.err("a bf16 checkpoint's MTP head is not read: its config declares {d} MTP layers", .{c.spec().mtp_layers});
-            return error.UnexpectedTensor;
+            const present = c.main.has("mtp.norm_e.weight") or c.main.has("mtp.pre_fc_norm_embedding.weight") or c.files.side.len > 0;
+            if (!present) return null;
+            if (c.spec().mtp_layers > 0) {
+                std.log.err("a bf16 checkpoint's MTP head is not read: its config declares {d} MTP layers", .{c.spec().mtp_layers});
+                return error.UnexpectedTensor;
+            }
         }
         // One source object, selected by presence: a side shard set wins, else the main table's own head.
         var opened: ?Table = null;
