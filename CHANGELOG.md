@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal Qwen3.8-27B: `TF_METAL4=1` now also sends the Qwen3.8-27B decode round (target verify and DFlash2 draft) through Metal 4 command buffers and argument tables on macOS 26, with the same kernels in the same order (#4563).
+
 - Tests: `zig build test-metal-compile` now runs in pull-request macOS CI and compiles every runtime Metal source with its loader's options and defines; exact host provenance rejects unregistered exports, wrong compiler options or altered prefixes, with a planted duplicate-attribute compiler failure (refs #4593).
 
 - Hy4 Flash CUDA gains paged absorbed MLA and C1/C2 kernels with exact paging/indexed-list contracts and five-SM launch records (#5109). Thanks to @GrgaPalcic.
