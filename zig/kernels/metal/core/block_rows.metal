@@ -8,6 +8,10 @@ using namespace metal;
 #define TF_CTL 0 // planted faults: 1 next block's scale, 2 codes' sign dropped, 3 gate and up swapped
 #endif
 
+#ifndef TF_OUT
+#define TF_OUT float
+#endif
+
 struct TfRowsArgs {
   uint rows, k, n, ldx, ldy; // x rows of k (stride ldx), y rows of n (stride ldy)
   uint bf16; // 1: bf16 weights, scales unused
