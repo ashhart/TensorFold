@@ -275,6 +275,12 @@ fn engineVersion() u64 {
     return h.final();
 }
 
+/// A pair host's stream gate and seam wiring in one call: the stream count refuses, then `wire` binds the picks buffer.
+pub fn admitStreams(gpa: std.mem.Allocator, h: anytype, p: *Pair, streams: u32, device: mtl.Device, why: *[]const u8) !void {
+    try @import("qwen27_pair_flags.zig").refuseStreams(true, streams, why);
+    try wire(gpa, h, p, device);
+}
+
 /// The picks live where the head seam writes them, so the lane backend reads them rather than a local argmax.
 pub fn wire(gpa: std.mem.Allocator, h: anytype, p: *Pair, device: mtl.Device) !void {
     const lb = @import("qwen27_lanes.zig");
