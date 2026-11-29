@@ -216,7 +216,7 @@ pub const Drafted = struct {
         }
         const lane = x.lanes.getPtr(s).?;
         const from = lane.stepped orelse passFrom(s); // a resumed pass starts at its kept state, or re-runs it
-        const to: u64 = if (done) s.prompt().len else s.fill_at.load(.monotonic);
+        const to: u64 = if (done) s.prompt().len else if (s.fed > 0) s.fed else s.fill_at.load(.monotonic);
         lane.stepped = if (done) null else to;
         if (!drafting(s) or x.restored(s)) return done;
         if (to > from and x.waits(s, from, done)) {
