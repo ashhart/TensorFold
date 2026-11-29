@@ -118,7 +118,10 @@ pub const Lane = struct {
     from: u64 = 0,
     end: u64 = 0,
     held: [w.block_size - 1]u32 = @splat(0),
+    probs: [w.block_size - 1]f32 = @splat(0),
     held_len: u32 = 0,
+    probs_valid: bool = false,
+    sampled: bool = false,
 
     pub fn init(device: mtl.Device) !Lane {
         var l: Lane = .{ .k = undefined, .v = undefined };
@@ -153,6 +156,8 @@ pub fn clearLane(lane: *Lane) void {
     lane.from = 0;
     lane.end = 0;
     lane.held_len = 0;
+    lane.probs_valid = false;
+    lane.sampled = false;
 }
 
 /// Resolve an unabsorbed prompt-end or multi-stream tail tap row when `lane_end + 1 == at_pos`.
