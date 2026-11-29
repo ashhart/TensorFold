@@ -5,7 +5,7 @@ const cli = @import("cli.zig");
 const Allocator = std.mem.Allocator;
 
 /// TensorFold's settings and the loader's injection variables; HOME, PATH, TMPDIR and HF_* stay allowed.
-const prefixes = [_][]const u8{ "TENSORFOLD_", "TF_", "FZ_", "GLM_", "MCDMA_", "XPU_", "DYLD_", "LD_", "GLIBC_TUNABLES" } ++ gpu;
+const prefixes = [_][]const u8{ "TENSORFOLD_", "TF_", "FZ_", "GLM_", "GEMMA_", "MCDMA_", "XPU_", "DYLD_", "LD_", "GLIBC_TUNABLES" } ++ gpu;
 
 /// The GPU drivers' device-memory dumps, profiler injection, and Metal capture, validation and device wrappers.
 const gpu = [_][]const u8{
@@ -178,7 +178,10 @@ pub fn enforceWith(a: Allocator, args: cli.Args, env: ?*const std.process.Enviro
     return null;
 }
 
-/// LD_PRELOAD/LD_AUDIT/DYLD_INSERT_LIBRARIES precede main; refusal stops serving but cannot prevent or undo injection.
+/// Pre-main loader injection cannot be undone; refusal, hardening and output confinement follow.
 pub fn enforce(a: Allocator, args: cli.Args, env: ?*const std.process.Environ.Map) !?[]const u8 {
-    return enforceWith(a, args, env, native_ops);
+    if (!args.confidential) return null;
+    if (try enforceWith(a, args, env, native_ops)) |why| return why;
+    @import("confidential_output.zig").confine();
+    return null;
 }
