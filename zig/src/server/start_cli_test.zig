@@ -220,7 +220,12 @@ const DownloadInterrupt = struct {
 fn forkedDownload() !?u32 {
     const pid = platform.c.fork();
     if (pid < 0) return error.SkipZigTest;
-    if (pid == 0) platform.c._exit(DownloadInterrupt.body());
+    if (pid == 0) {
+        // Background queue runners may ignore Ctrl-C; a fresh CLI inherits the default action.
+        const default: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+        std.posix.sigaction(.INT, &default, null);
+        platform.c._exit(DownloadInterrupt.body());
+    }
     var status: c_int = 0;
     var waited: u32 = 0;
     while (waited < 5000) : (waited += 10) {
