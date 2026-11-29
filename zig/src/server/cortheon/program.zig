@@ -506,6 +506,10 @@ test "Spanish current-version requests trigger web research" {
     try std.testing.expectEqual(Deliverable.code_change, combined_latest.deliverable);
     try std.testing.expect(combined_latest.frontier);
 
+    const combined_unaccented_latest = classify(a, "Corrige el bug siguiendo la DOCUMENTACIÓN OFICIAL de Zig y consulta la ultima version.");
+    try std.testing.expectEqual(Deliverable.code_change, combined_unaccented_latest.deliverable);
+    try std.testing.expect(combined_unaccented_latest.frontier);
+
     const combined_notes = classify(a, "Corrige el bug siguiendo la DOCUMENTACION OFICIAL de Zig y busca las notas de version.");
     try std.testing.expectEqual(Deliverable.code_change, combined_notes.deliverable);
     try std.testing.expect(combined_notes.frontier);
