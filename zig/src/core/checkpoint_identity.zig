@@ -451,6 +451,17 @@ pub const Bound = struct {
 
     pub fn dupShard(b: *const Bound, i: usize) !Io.File {
         const f = b.entries[b.shard_from + i].file orelse return error.FileNotFound;
+        if (builtin.os.tag == .windows) {
+            const w = std.os.windows;
+            const K = struct {
+                extern "kernel32" fn GetCurrentProcess() callconv(.winapi) w.HANDLE;
+                extern "kernel32" fn DuplicateHandle(src_proc: w.HANDLE, src: w.HANDLE, dst_proc: w.HANDLE, dst: *w.HANDLE, access: u32, inherit: c_int, opts: u32) callconv(.winapi) c_int;
+            };
+            const cur = K.GetCurrentProcess();
+            var dup: w.HANDLE = undefined;
+            if (K.DuplicateHandle(cur, f.handle, cur, &dup, 0, 0, w.DUPLICATE_SAME_ACCESS) == 0) return error.Unexpected;
+            return .{ .handle = dup, .flags = f.flags };
+        }
         const fd = std.c.fcntl(f.handle, std.posix.F.DUPFD_CLOEXEC, @as(c_int, 0));
         if (fd < 0) return error.Unexpected;
         return .{ .handle = @intCast(fd), .flags = f.flags };
