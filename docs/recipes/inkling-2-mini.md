@@ -44,8 +44,12 @@ Both hosts run the server with the same flags; rank 0 answers the API.
 ```bash
 # on each host, RANK 0 on the head and 1 on the worker
 TF_INKLING2_RANK=$RANK TF_INKLING2_WORLD=2 NCCL_COMM_ID=<head address>:<port> TF_ROCE=1 \
-  tensorfold-native serve /model --name Inkling-2-Mini --context 1048576 --parallel 1 --vision --no-drafts
+  tensorfold-native serve /model --name Inkling-2-Mini --context 1048576 --parallel 1 --vision --no-drafts \
+  --rank-secret rank.key
 ```
+
+The two ranks prove a shared key before they exchange anything, so put the same owner-only `rank.key` on both hosts.
+See [Ranks on more than one host](../../SECURITY.md#ranks-on-more-than-one-host).
 
 `--context 131072 --parallel 4` gives four streams of 128K. The KV cache is bf16. The bundled DSpark drafter
 (`mtp.safetensors`) is not read yet, so every stream decodes one token a step.
