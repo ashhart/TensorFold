@@ -490,6 +490,7 @@ pub fn run(gpu: check.Gpu) !void {
         }
     }
     check.pass("ernie5_5-layer-hca: {d} tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and six stages, its control (rank 1's z from 0) off in {d} outputs; against float64 at the vendor's roundings {d} of {d} bf16 outputs equal, |error| / row RMS mean {e:.3} max {e:.3}", .{ T, ctl, same, out.len, sum / @as(f64, @floatFromInt(out.len)), worst });
+    try stages(a, &w, &rig, d, h, &freq, scale);
 }
 
 /// The block in float64 from the same weights and h, bf16 where the vendor stores bf16 (q's norm and rope rounded once).
@@ -595,6 +596,158 @@ fn reference(a: std.mem.Allocator, w: *const Weights, h: []const u16, freq: *con
     const gl = try proj(a, qr, q_lora, w.gate, true);
     for (z, gl) |*zv, g| zv.* = bfr(zv.* * bfr(1 / (1 + @exp(-g))));
     return proj(a, z, groups * o_lora, w.wb, true);
+}
+
+/// bf16 device values as float64.
+fn devF64(a: std.mem.Allocator, rig: *rig_.Rig, ptr: u64, n: usize) ![]f64 {
+    const b = std.mem.bytesAsSlice(u16, try rig.bytes(ptr, n * 2));
+    const out = try a.alloc(f64, n);
+    for (out, b) |*o, v| o.* = bf(v);
+    return out;
+}
+
+/// A stage's device output against float64 from the device's own inputs: equal bf16, and |error| / row RMS.
+fn stage(name: []const u8, got: []const f64, want: []const f64, width: usize) void {
+    var same: usize = 0;
+    var worst: f64 = 0;
+    var sum: f64 = 0;
+    for (0..got.len / width) |r| {
+        var sq: f64 = 0;
+        for (want[r * width ..][0..width]) |v| sq += v * v;
+        const rr = @sqrt(sq / @as(f64, @floatFromInt(width)));
+        for (got[r * width ..][0..width], want[r * width ..][0..width]) |g, v| {
+            same += @intFromBool(c.toBf16(@floatCast(v)) == c.toBf16(@floatCast(g)));
+            const e = if (rr > 0) @abs(g - v) / rr else @abs(g - v);
+            worst = @max(worst, e);
+            sum += e;
+        }
+    }
+    const n: f64 = @floatFromInt(got.len);
+    std.debug.print("stage {s}: {d} of {d} bf16 equal to float64 from the device's inputs, |error| / row RMS mean {e:.3} max {e:.3}\n", .{ name, same, got.len, sum / n, worst });
+}
+
+/// Each stage in float64 from the device's bf16 (fp32 for the compressor's projections) inputs to it, at the
+/// vendor's roundings: where the end's agreement with `reference` is lost. A report, not a gate.
+fn stages(a: std.mem.Allocator, w: *const Weights, rig: *rig_.Rig, dd: anytype, h: []const u16, freq: *const [hh.rope / 2]f32, scale: f32) !void {
+    const hf = try a.alloc(f64, h.len);
+    for (hf, h) |*o, v| o.* = bf(v);
+    stage("q_down", try devF64(a, rig, dd.qr, T * q_lora), try proj(a, hf, hidden, w.q_down, true), q_lora);
+    stage("kv", try devF64(a, rig, dd.kv, T * hd), try proj(a, hf, hidden, w.kv, true), hd);
+    const qr = try devF64(a, rig, dd.qr, T * q_lora);
+    normRows(qr, q_lora, w.q_norm);
+    const qrn = try devF64(a, rig, dd.qrn, T * q_lora);
+    stage("q_down's norm", qrn, qr, q_lora);
+    const kv = try devF64(a, rig, dd.kv, T * hd);
+    normRows(kv, hd, w.kv_norm);
+    const kvn = try devF64(a, rig, dd.kvn, T * hd);
+    stage("kv's norm", kvn, kv, hd);
+    stage("q_up", try devF64(a, rig, dd.q, T * heads * hd), try proj(a, qrn, q_lora, w.q_up, true), hd);
+    // q's norm and turn rounded once, as the vendor's (the device rounds after each)
+    const q = try devF64(a, rig, dd.q, T * heads * hd);
+    for (0..T * heads) |i| {
+        const x: *[hd]f64 = q[i * hd ..][0..hd];
+        var sq: f64 = 0;
+        for (x) |v| sq += v * v;
+        const rs = 1 / @sqrt(sq / hd + eps);
+        for (x) |*v| v.* *= rs;
+        hh.turn(x, freq, @intCast(i / heads));
+        for (x) |*v| v.* = bfr(v.*);
+    }
+    const qn = try devF64(a, rig, dd.qn, T * heads * hd);
+    stage("q's norm and turn", qn, q, hd);
+    // the store: the window's keys from the device's kvn, the compressed rows from its fp32 projections
+    const store = try devF64(a, rig, dd.store, (comp + T) * hd);
+    for (0..T) |t| {
+        const row: *[hd]f64 = kvn[t * hd ..][0..hd];
+        hh.turn(row, freq, @intCast(t));
+        for (row[hh.nope..]) |*v| v.* = bfr(v.*);
+    }
+    stage("the window's keys", store[comp * hd ..], kvn, hd);
+    const st = std.mem.bytesAsSlice(f32, try a.dupe(u8, try rig.bytes(dd.st, T * 2 * hd * 4)));
+    const kvs = try a.alloc(f64, T * hd);
+    const score = try a.alloc(f64, T * hd);
+    for (0..T) |t| for (0..hd) |ch| {
+        kvs[t * hd + ch] = st[t * 2 * hd + ch];
+        score[t * hd + ch] = st[t * 2 * hd + hd + ch];
+    };
+    const cw = try a.alloc(f64, hd);
+    for (cw, w.c_norm) |*o, v| o.* = bf(v);
+    const crow = try a.alloc(f64, comp * hd);
+    var tmp: [2 * hh.ratio]f64 = undefined;
+    for (0..comp) |j| {
+        const row: *[hd]f64 = crow[j * hd ..][0..hd];
+        hh.compress(kvs[j * hh.ratio * hd ..][0 .. hh.ratio * hd], score[j * hh.ratio * hd ..][0 .. hh.ratio * hd], w.ape, cw[0..hd], freq, @intCast(j * hh.ratio), eps, hh.exact, &tmp, row);
+        for (row) |*v| v.* = bfr(v.*);
+    }
+    stage("the compressor", store[0 .. comp * hd], crow, hd);
+    // attention from the device's q and store
+    const o = try a.alloc(f64, T * heads * hd);
+    const keys = try a.alloc(f64, hh.keys(T - 1) * hd);
+    const tt = try a.alloc(f64, 4 * hh.keys(T - 1) + 1 + hd);
+    for (0..T) |r| {
+        const n = hh.keys(r);
+        const ws: usize = @intCast(hh.windowStart(r));
+        var j: usize = 0;
+        for (ws..r + 1) |p| {
+            @memcpy(keys[j * hd ..][0..hd], store[(comp + p) * hd ..][0..hd]);
+            j += 1;
+        }
+        for (0..hh.compressedRows(r)) |cr| {
+            @memcpy(keys[j * hd ..][0..hd], store[cr * hd ..][0..hd]);
+            j += 1;
+        }
+        for (0..heads) |hi| {
+            const out: *[hd]f64 = o[(r * heads + hi) * hd ..][0..hd];
+            hh.attend(qn[(r * heads + hi) * hd ..][0..hd], keys[0 .. n * hd], w.sinks[hi], scale, hh.exact, tt, out);
+            for (out) |*v| v.* = bfr(v.*);
+        }
+    }
+    const od = try devF64(a, rig, dd.o, T * heads * hd);
+    stage("attention", od, o, hd);
+    // VHA from the device's attention, the turn back from its VHA
+    var u: [hh.vha_heads * hh.vha_rank]f64 = undefined;
+    var vv: [hh.vha_heads * hh.vha_rank]f64 = undefined;
+    for (&u, w.u) |*x, b| x.* = bf(b);
+    for (&vv, w.v) |*x, b| x.* = bf(b);
+    const mixed = try a.alloc(f64, T * heads * hd);
+    var col: [heads]f64 = undefined;
+    var mx: [heads]f64 = undefined;
+    var vt: [heads]f64 = undefined;
+    for (0..T) |r| for (0..hd) |di| {
+        for (&col, 0..) |*x, hi| x.* = od[(r * heads + hi) * hd + di];
+        hh.vha(&col, &u, &vv, hh.exact, &vt, &mx);
+        for (mx, 0..) |x, hi| mixed[(r * heads + hi) * hd + di] = bfr(x);
+    };
+    const ov = try devF64(a, rig, dd.ov, T * heads * hd);
+    stage("VHA", ov, mixed, hd);
+    for (0..T * heads) |i| {
+        const x: *[hd]f64 = ov[i * hd ..][0..hd];
+        hh.turnBack(x, freq, @intCast(i / heads));
+        for (x) |*v| v.* = bfr(v.*);
+    }
+    const oi = try devF64(a, rig, dd.oi, T * heads * hd);
+    stage("turn back", oi, ov, hd);
+    // wo_a by groups, the gate, the out gate, wo_b, each from the device's inputs
+    const z = try a.alloc(f64, T * groups * o_lora);
+    const gk = (heads / groups) * hd;
+    const wrow = try a.alloc(f64, gk);
+    for (0..groups) |g| for (0..o_lora) |n| {
+        for (wrow, 0..) |*x, k| x.* = w.wa.at(g * o_lora + n, k);
+        for (0..T) |r| {
+            var acc: f64 = 0;
+            for (oi[r * heads * hd + g * gk ..][0..gk], wrow) |v, wv| acc += v * wv;
+            z[r * groups * o_lora + g * o_lora + n] = bfr(acc);
+        }
+    };
+    const zd = try devF64(a, rig, dd.z, T * groups * o_lora);
+    stage("wo_a", zd, z, o_lora);
+    const gd = try devF64(a, rig, dd.g, T * groups * o_lora);
+    stage("gate", gd, try proj(a, qrn, q_lora, w.gate, true), o_lora);
+    const y = try a.alloc(f64, T * groups * o_lora);
+    for (y, zd, gd) |*yv, zv, g| yv.* = bfr(zv * bfr(1 / (1 + @exp(-g))));
+    const yd = try devF64(a, rig, dd.y, T * groups * o_lora);
+    stage("out gate", yd, y, o_lora);
+    stage("wo_b", try devF64(a, rig, dd.out, T * hidden), try proj(a, yd, groups * o_lora, w.wb, true), hidden);
 }
 
 /// x [T, k] times m's rows, each sum in float64, rounded to bf16 when `round`.
