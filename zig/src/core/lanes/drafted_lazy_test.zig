@@ -114,7 +114,7 @@ test "lazy absorb: a stream that never holds flushes at the owed limit, past the
     }
 }
 
-test "lazy absorb: through the engine, a lazy drafter's prompt rows at the first draft and owed rows give the same rounds" {
+test "lazy absorb: through the engine, a lazy drafter's prompt rows and owed rows give the same rounds" {
     const dt = @import("drafted_test.zig");
     const cases = [_]dt.Case{ .{ .prompt = &dt.p1, .max_new = 60 }, .{ .prompt = &dt.long, .sampling = dt.sampled, .max_new = 50 } };
     const eager = try dt.run(&cases, .wrapped, true);
@@ -126,7 +126,7 @@ test "lazy absorb: through the engine, a lazy drafter's prompt rows at the first
     for (eager.tokens, lazy.tokens) |a, b| try std.testing.expectEqualSlices(u32, a, b);
     try std.testing.expectEqual(eager.drafted, lazy.drafted);
     try std.testing.expectEqual(eager.accepted, lazy.accepted);
-    try std.testing.expect(lazy.head.prompt_rows > 0); // the prompts' rows reached the drafter, at the first draft
+    try std.testing.expect(lazy.head.prompt_rows > 0); // the prompts' rows reached the drafter
 }
 
 /// Absorb calls of a 40-token prompt pass into an eager drafter for a reply of `max_new` tokens.
@@ -180,8 +180,8 @@ const Steps = struct {
     }
 };
 
-/// Absorb calls during the stepped prompt pass, then what the first draft starts at, for a target holding from `held`.
-fn steppedRun(held: ?u64) !struct { during: u32, first: u64, refused: u32 } {
+/// Absorb calls during the stepped prompt pass, a first round of `depth`'s, and where its absorb starts (null: none).
+fn steppedRun(held: ?u64, depth: u32) !struct { during: u32, after: u32, first: ?u64, refused: u32 } {
     var t: Steps = .{ .held = held };
     for (&t.ring.tokens, 0..) |*v, p| v.* = @intCast((p * 7 + 3) % 97);
     var fd: FakeDrafter = .{};
@@ -197,17 +197,24 @@ fn steppedRun(held: ?u64) !struct { during: u32, first: u64, refused: u32 } {
     defer b.release(&s);
     const during = fd.absorbs;
     fd.first_start = null;
-    try b.draft(&.{.{ .stream = &s, .follow = &.{}, .first = .{ .value = t.ring.tokens[600] }, .rows = null, .start = 600, .position = 601, .depth = 1 }});
-    return .{ .during = during, .first = fd.first_start.?, .refused = t.ring.refused };
+    try b.draft(&.{.{ .stream = &s, .follow = &.{}, .first = .{ .value = t.ring.tokens[600] }, .rows = null, .start = 600, .position = 601, .depth = depth }});
+    return .{ .during = during, .after = fd.absorbs - during, .first = fd.first_start, .refused = t.ring.refused };
 }
 
-test "lazy absorb: earlier prompt chunks wait for the first draft only where the target holds their rows" {
-    const slab = try steppedRun(599 - 200); // a slab from the reach on: nothing absorbed before the first token
-    try std.testing.expectEqual(@as(u32, 0), slab.during);
-    try std.testing.expectEqual(@as(u64, 599 - 200), slab.first);
+test "lazy absorb: the prompt's reach is absorbed before the first token, in one call where the target holds it" {
+    const slab = try steppedRun(599 - 200, 1); // a slab from the reach on: earlier chunks wait for the last chunk
+    try std.testing.expectEqual(@as(u32, 1), slab.during);
+    try std.testing.expectEqual(@as(u64, 599), slab.first.?); // the first round absorbs the prompt's last row alone
     try std.testing.expectEqual(@as(u32, 0), slab.refused);
-    const none = try steppedRun(null); // no slab: earlier chunks absorbed at their pass, the last at the first draft
+    const none = try steppedRun(null, 1); // no slab: each chunk's rows in the reach at its pass
     try std.testing.expectEqual(@as(u32, 2), none.during);
-    try std.testing.expectEqual(@as(u64, 400), none.first);
+    try std.testing.expectEqual(@as(u64, 599), none.first.?);
     try std.testing.expectEqual(@as(u32, 0), none.refused);
+}
+
+test "lazy absorb: a first round of no drafts absorbs nothing, the prompt's last row owed to the next hold" {
+    const plain = try steppedRun(599 - 200, 0);
+    try std.testing.expectEqual(@as(u32, 1), plain.during);
+    try std.testing.expectEqual(@as(u32, 0), plain.after);
+    try std.testing.expectEqual(@as(?u64, null), plain.first);
 }
