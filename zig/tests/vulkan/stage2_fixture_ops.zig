@@ -60,7 +60,7 @@ pub const AddCase = struct { name: []const u8, elems: usize, at: Offsets = .{}, 
 pub const add_cases = [_]AddCase{
     .{ .name = "random 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 } },
     .{ .name = "cancel 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .cancel },
-    .{ .name = "classes 28", .elems = 28, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
+    .{ .name = "classes 32", .elems = 32, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
 };
 
 /// Planted classes-case inputs; every pair is exercised (elems == len).
@@ -98,6 +98,13 @@ pub const class_pairs = [_][2]u16{
     // subnormal term, so a hardware add that flushes it answers 0x0400.
     .{ 0x0400, 0x0041 }, // exp 8 + subnormal 65 ulp -> 0x0401
     .{ 0x0041, 0x0400 }, // same, operands swapped -> 0x0401
+    // Smallest normal plus smallest subnormal, both signs and both orders:
+    // the exact sums are 129/128 of the minimum normal, so a sign-field
+    // placement bug in the mixed path answers with the wrong sign.
+    .{ 0x0080, 0x0001 }, // +min-normal + +min-subnormal -> 0x0081
+    .{ 0x0001, 0x0080 }, // same, swapped -> 0x0081
+    .{ 0x8080, 0x8001 }, // -min-normal + -min-subnormal -> 0x8081
+    .{ 0x8001, 0x8080 }, // same, swapped -> 0x8081
 };
 
 pub const Add = struct {

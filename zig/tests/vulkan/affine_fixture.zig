@@ -45,6 +45,11 @@ pub const spec: c.Spec = .{ .name = "vulkan qmm_f32 affine q4 g64", .accum = .f3
 /// The probe's compiled SPIR-V must declare the same widths; probe.zig fails when they differ.
 pub const binding_bytes = [_]u32{ 4, 4, 2, 2, 4 };
 
+/// The widths a qmm.comp built without -DACT_F32 would declare: the deliberate mismatch
+/// control. probe.zig compares the compiled shader's binding_bytes against the fixture's
+/// before it builds the pipeline, so a build disagreeing with this fixture refuses early.
+pub const wrong_binding_bytes = [_]u32{ 2, 4, 2, 2, 2 };
+
 const served = blk: {
     var s: [cases.len]c.Shape = undefined;
     for (cases, &s) |case, *x| x.* = case.shape;
@@ -283,6 +288,13 @@ test "vulkan qmm fixture: push constants carry MLX's routing, bases apart and on
     const g = try Fixture.init(testing.allocator, cases[1], 1);
     defer g.deinit();
     try testing.expectEqual(@as(u32, 4), g.groupCount());
+}
+
+test "vulkan qmm fixture: the binding-width control disagrees with a no-ACT_F32 build" {
+    // wrong_binding_bytes stands in for a compiled shader that dropped -DACT_F32:
+    // the probe compares it against binding_bytes and refuses before dispatch.
+    try testing.expect(!std.mem.eql(u32, &binding_bytes, &wrong_binding_bytes));
+    try testing.expectEqualSlices(u32, &.{ 4, 4, 2, 2, 4 }, &binding_bytes);
 }
 
 test "vulkan qmm fixture: Q4 words low nibble first, k / 8 words a row from the w base" {
