@@ -41,7 +41,7 @@ fn tokensOf(arena: std.mem.Allocator, n: u64) ![]u32 {
 
 fn target(arena: std.mem.Allocator, capacity: u32) !metal.Packed {
     const probe: metal.Packed = .{ .live = &.{}, .storage = &.{}, .layers = 43, .capacity = capacity };
-    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, metal.Packed.storageBytes(capacity)), .layers = 43, .capacity = capacity };
+    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, probe.storageBytesOf()), .layers = 43, .capacity = capacity };
 }
 
 /// Every part of the export's sources in manifest order.

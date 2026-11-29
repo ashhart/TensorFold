@@ -66,7 +66,7 @@ fn tokensOf(arena: std.mem.Allocator, n: u64) ![]u32 {
 
 fn target(arena: std.mem.Allocator) !metal.Packed {
     const probe: metal.Packed = .{ .live = &.{}, .storage = &.{}, .layers = 43, .capacity = 1024 };
-    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, metal.Packed.storageBytes(1024)), .layers = 43, .capacity = 1024 };
+    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, probe.storageBytesOf()), .layers = 43, .capacity = 1024 };
 }
 
 test "a handoff dumped to a directory replays into the importer; the tokens and no partial file sit beside it" {
@@ -482,4 +482,64 @@ test "a dump under an id an earlier export holds is refused, and that export's f
         try std.testing.expectEqualSlices(u8, kept_tokens, (try fileOf(a, dump, id, ".tokens.json")).?);
         try std.testing.expectEqual(@as(usize, 3), try entries(tmp.dir));
     }
+}
+
+const OpenPause = struct {
+    entered: std.atomic.Value(bool) = .init(false),
+    release: std.atomic.Value(bool) = .init(false),
+    stop_done: std.atomic.Value(bool) = .init(false),
+    read_err: ?anyerror = null,
+
+    fn hook(ctx: ?*anyopaque) void {
+        const g: *OpenPause = @ptrCast(@alignCast(ctx.?));
+        g.entered.store(true, .release);
+        while (!g.release.load(.acquire)) std.atomic.spinLoopHint();
+    }
+
+    fn reader(g: *OpenPause, p: *serve.Produce, id: [16]u8) void {
+        var why: []const u8 = "";
+        if (p.read(id, &why)) |r| {
+            r.close();
+        } else |err| {
+            g.read_err = err;
+        }
+    }
+
+    fn stopper(g: *OpenPause, p: *serve.Produce) void {
+        p.stop();
+        g.stop_done.store(true, .release);
+    }
+};
+
+test "stop waits for an opening reader before pinning and rejects new reads while stopping" {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const fake = try Fake.init(40);
+    defer fake.deinit();
+    var problem: []const u8 = "";
+    const p = try serve.Produce.open(gpa, io, fake.source(), .{ .http = true, .model = model, .ttl_ns = std.time.ns_per_hour }, &problem);
+    const id: [16]u8 = @splat(0x88);
+    p.exported(id, try tokensOf(arena_state.allocator(), 40), try p.save(40));
+
+    var pause: OpenPause = .{};
+    p.read_hook = OpenPause.hook;
+    p.read_hook_ctx = &pause;
+
+    const rd = try std.Thread.spawn(.{}, OpenPause.reader, .{ &pause, p, id });
+    while (!pause.entered.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+    const st = try std.Thread.spawn(.{}, OpenPause.stopper, .{ &pause, p });
+    std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
+    // Fail-before teardown check: stop must not complete while the opening reader is paused before pin.
+    try std.testing.expect(!pause.stop_done.load(.acquire));
+
+    // Clear the hook so a new concurrent read during stopping does not block, and must fail NotHeld.
+    p.read_hook = null;
+    var why: []const u8 = "";
+    try std.testing.expectError(error.NotHeld, p.read(id, &why));
+
+    pause.release.store(true, .release);
+    rd.join();
+    st.join();
+    try std.testing.expectEqual(@as(?anyerror, error.NotHeld), pause.read_err);
+    try std.testing.expectEqual(fake.taken, fake.released);
 }

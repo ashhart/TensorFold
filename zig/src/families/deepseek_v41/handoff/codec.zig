@@ -30,17 +30,20 @@ pub fn ue8m0(byte: u8) ?f64 {
     return std.math.ldexp(@as(f64, 1), @as(i32, byte) - 127);
 }
 
-fn scaled(code: u8, scale: f64) !u16 {
+fn scaledErr(code: u8, scale: f64, comptime err: Error) Error!u16 {
     const v = e4m3(code);
-    if (std.math.isNan(v)) return error.BadKvRow;
-    return f32ToBf16(@floatCast(@as(f64, v) * scale));
+    if (std.math.isNan(v)) return err;
+    const prod = @as(f64, v) * scale;
+    const bf = f32ToBf16(@floatCast(prod));
+    if (!finiteBf16(bf) or @as(f64, bf16ToF32(bf)) != prod) return err;
+    return bf;
 }
 
 /// One comp / ring row (576 value bytes, 8 scale bytes) as 512 bf16 values.
 pub fn decodeComp(values: *const [g.cuda_values_bytes]u8, scales: *const [g.cuda_scale_bytes]u8, out: *[512]u16) Error!void {
     for (0..g.cuda_tiles) |t| {
         const s = ue8m0(scales[t]) orelse return error.BadKvRow;
-        for (t * g.cuda_tile..(t + 1) * g.cuda_tile) |d| out[d] = try scaled(values[d], s);
+        for (t * g.cuda_tile..(t + 1) * g.cuda_tile) |d| out[d] = try scaledErr(values[d], s, error.BadKvRow);
     }
     for (0..64) |j| {
         const v = std.mem.readInt(u16, values[g.cuda_nope + 2 * j ..][0..2], .little);
@@ -62,11 +65,7 @@ pub fn decodeRecord(rec: *const [g.cuda_record_bytes]u8, out: *[512]u16) Error!v
 pub fn decodeIndexFp8(row: *const [g.cuda_index_fp8_bytes]u8, out: *[128]u16) Error!void {
     const scale: f32 = @bitCast(std.mem.readInt(u32, row[128..][0..4], .little));
     if (!std.math.isFinite(scale)) return error.BadIndexRow;
-    for (0..128) |d| {
-        const v = e4m3(row[d]);
-        if (std.math.isNan(v)) return error.BadIndexRow;
-        out[d] = f32ToBf16(@floatCast(@as(f64, v) * scale));
-    }
+    for (0..128) |d| out[d] = try scaledErr(row[d], scale, error.BadIndexRow);
 }
 
 /// A bf16 index row (256 bytes, little-endian) as 128 bf16 values.

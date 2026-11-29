@@ -12,18 +12,23 @@ pub const Error = error{ BadGeometry, BadShape, OutOfMemory, NoDrafterRings, Tar
 pub fn build(arena: std.mem.Allocator, shape: plan.Shape, p: metal.Packed) Error![]ex.Part {
     if (shape.ds_rows != 0) return error.NoDrafterRings;
     const geo = shape.geo;
-    if (shape.upto > p.capacity or p.live.len < p.liveBytes() or p.storage.len < metal.Packed.storageBytes(p.capacity)) return error.TargetTooSmall;
+    if (shape.upto > p.capacity or p.live.len < p.liveBytes() or p.storage.len < p.storageBytesOf()) return error.TargetTooSmall;
     const list = try plan.specs(arena, shape);
     const parts = try arena.alloc(ex.Part, list.len);
     for (list, parts) |spec, *part| {
         part.* = .{ .spec = spec, .bytes = try arena.alloc(u8, @intCast(spec.bytes())) };
         switch (spec.kind) {
             .swa => for (0..spec.rows) |i| {
-                const pos = shape.upto - spec.rows + i;
-                const at = (@as(usize, spec.layer) * metal.Packed.window + @as(usize, @intCast(pos % metal.Packed.window))) * metal.Packed.ring_stride;
-                var row: [512]u16 = undefined;
-                fp4.unpackWindow(p.live[at..][0..metal.Packed.ring_stride], &row);
-                c.storeRow(512, &row, part.bytes[i * 1024 ..]);
+                const pos = shape.upto - shape.windowRows() + spec.first_page + i;
+                const at = (@as(usize, spec.layer) * metal.Packed.window + @as(usize, @intCast(pos % metal.Packed.window))) * p.ringStride();
+                switch (p.format) {
+                    .bf16 => @memcpy(part.bytes[i * 1024 ..][0..1024], p.live[at..][0..metal.Packed.ring_bf16_stride]),
+                    .fp4 => {
+                        var row: [512]u16 = undefined;
+                        fp4.unpackWindow(p.live[at..][0..metal.Packed.ring_stride], &row);
+                        c.storeRow(512, &row, part.bytes[i * 1024 ..]);
+                    },
+                }
             },
             .carry => carry(part.bytes, p, geo.sourceIndex(spec.layer).?, shape.upto),
             .comp, .ixk => {
@@ -33,15 +38,27 @@ pub fn build(arena: std.mem.Allocator, shape: plan.Shape, p: metal.Packed) Error
                 while (it.next()) |run| for (0..run.n) |k| {
                     const r: usize = @intCast(run.row + k);
                     if (spec.kind == .comp) {
-                        var row: [512]u16 = undefined;
-                        fp4.unpackMain(p.storage[p.mainOff(src) + r * metal.Packed.main_stride ..][0..metal.Packed.main_stride], &row);
-                        c.storeRow(512, &row, part.bytes[at..]);
+                        const off = p.mainOff(src) + r * p.mainStride();
+                        switch (p.format) {
+                            .bf16 => @memcpy(part.bytes[at..][0..1024], p.storage[off..][0..metal.Packed.main_bf16_stride]),
+                            .fp4 => {
+                                var row: [512]u16 = undefined;
+                                fp4.unpackMain(p.storage[off..][0..metal.Packed.main_stride], &row);
+                                c.storeRow(512, &row, part.bytes[at..]);
+                            },
+                        }
                         at += 1024;
                     } else {
-                        var row: [128]u16 = undefined;
-                        const base = p.mainOff(src) + @as(usize, p.capacity / metal.Packed.ratios[src]) * metal.Packed.main_stride;
-                        fp4.unpackIndex(p.storage[base + r * metal.Packed.index_stride ..][0..metal.Packed.index_stride], &row);
-                        c.storeRow(128, &row, part.bytes[at..]);
+                        const base = p.mainOff(src) + @as(usize, p.capacity / metal.Packed.ratios[src]) * p.mainStride();
+                        const off = base + r * p.indexStride();
+                        switch (p.format) {
+                            .bf16 => @memcpy(part.bytes[at..][0..256], p.storage[off..][0..metal.Packed.index_bf16_stride]),
+                            .fp4 => {
+                                var row: [128]u16 = undefined;
+                                fp4.unpackIndex(p.storage[off..][0..metal.Packed.index_stride], &row);
+                                c.storeRow(128, &row, part.bytes[at..]);
+                            },
+                        }
                         at += 256;
                     }
                 };

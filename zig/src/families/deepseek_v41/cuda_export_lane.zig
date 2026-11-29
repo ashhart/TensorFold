@@ -12,12 +12,12 @@ const log = std.log.scoped(.dsv41);
 /// Where the exports are written when set: a directory (TF_DSV41_HANDOFF_DUMP).
 pub const dump_env: [:0]const u8 = "TF_DSV41_HANDOFF_DUMP";
 
-/// The dump directory, or null when unset or blank; a malformed value sets `problem` and fails.
-pub fn dumpDir(problem: *[]const u8) !?[]const u8 {
+/// The dump directory, or null when unset or blank; a malformed value sets `problem` and returns `ExportRefused`.
+pub fn dumpDir(problem: *[]const u8) error{ExportRefused}!?[]const u8 {
     const env = @import("sys").environment;
     return env.path(dump_env, (env.Process{}).get(dump_env)) catch {
         problem.* = "TF_DSV41_HANDOFF_DUMP is malformed: it must be a directory path without control characters";
-        return error.InvalidEnvironment;
+        return error.ExportRefused;
     };
 }
 
@@ -26,23 +26,31 @@ pub const Export = struct {
     source: gpu.Source,
     produce: *serve.Produce,
 
-    /// The exporter for `m`, or null with `problem` set; `link` is a `--mcdma-produce` name or `http`.
+    /// The exporter for `m`, or `error.ExportRefused` with `problem` preserved; null when neither flag is set.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, m: *model.Model, link: ?[]const u8, checkpoint: []const u8, problem: *[]const u8) !?*Export {
         const dump: []const u8 = (try dumpDir(problem)) orelse "";
         if (link == null and dump.len == 0) return null;
         if (gpu.refusal(m)) |why| {
             problem.* = why;
-            return null;
+            return error.ExportRefused;
         }
+        return try openWithSource(gpa, io, .{ .ss = m.sessions.? }, link, dump, checkpoint, problem);
+    }
+
+    fn openWithSource(gpa: std.mem.Allocator, io: std.Io, source: gpu.Source, link: ?[]const u8, dump: []const u8, checkpoint: []const u8, problem: *[]const u8) !*Export {
         const cap = @import("sys").environment.read(u64, "TF_PRODUCE_HELD_GIB", 32) catch {
             problem.* = "--mcdma-produce: TF_PRODUCE_HELD_GIB is malformed; the line above names its forms";
-            return error.InvalidEnvironment;
+            return error.ExportRefused;
         };
         const http = if (link) |l| std.mem.eql(u8, l, api.LaneHost.Remote.http_link) else false;
         const x = try gpa.create(Export);
         errdefer gpa.destroy(x);
-        x.* = .{ .gpa = gpa, .source = .{ .ss = m.sessions.? }, .produce = undefined };
-        x.produce = try serve.Produce.open(gpa, io, x.source.source(), .{ .link = if (http) null else link, .http = http, .dump = if (dump.len > 0) dump else null, .model = checkpoint, .held_bytes = cap << 30 }, problem);
+        x.* = .{ .gpa = gpa, .source = source, .produce = undefined };
+        x.produce = serve.Produce.open(gpa, io, x.source.source(), .{ .link = if (http) null else link, .http = http, .dump = if (dump.len > 0) dump else null, .model = checkpoint, .held_bytes = cap << 30 }, problem) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            if (problem.*.len == 0) problem.* = @errorName(err);
+            return error.ExportRefused;
+        };
         log.info("dsv41 handoff export: {s}{s}{s}", .{ if (link) |l| l else "no link", if (dump.len > 0) ", files under " else "", dump });
         return x;
     }
@@ -110,3 +118,24 @@ pub const Export = struct {
         self(ptr).produce.failed(h.id, why);
     }
 };
+
+test "producer startup errors map to ExportRefused while keeping actionable problem text" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var problem: []const u8 = "";
+    const missing = Export.openWithSource(gpa, io, .{ .ss = undefined }, "nonexistent-mcdma-link", "", "m", &problem);
+    try std.testing.expectError(error.ExportRefused, missing);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "mcdma-rpcd") != null or std.mem.indexOf(u8, problem, "Linux") != null);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    try tmp.dir.writeFile(io, .{ .sub_path = "blocker", .data = "x" });
+    const bad_dir = try std.fs.path.join(gpa, &.{ base, "blocker", "sub" });
+    defer gpa.free(bad_dir);
+    problem = "";
+    const bad_dump = Export.openWithSource(gpa, io, .{ .ss = undefined }, null, bad_dir, "m", &problem);
+    try std.testing.expectError(error.ExportRefused, bad_dump);
+    try std.testing.expectEqualStrings("TF_DSV41_HANDOFF_DUMP: the directory cannot be made", problem);
+}

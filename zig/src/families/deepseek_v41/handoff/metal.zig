@@ -14,6 +14,11 @@ pub const Release = struct {
     layers: []const Layer,
     /// each drafter stage's slot ring: at least ds_window rows of head_dim bf16
     drafter: []const []u8 = &.{},
+    /// bytes per index-key row (256 exact bf16 default matching Slot.initExactKeys; 68 legacy E2M1)
+    keys_stride: u32 = keys_bf16_stride,
+
+    pub const keys_fp4_stride: u32 = 68;
+    pub const keys_bf16_stride: u32 = 256;
 
     pub const Layer = struct {
         window: []u8,
@@ -24,37 +29,70 @@ pub const Release = struct {
 };
 
 pub const Packed = struct {
+    pub const Format = enum { fp4, bf16 };
+
     live: []u8,
     storage: []u8,
     /// 40 (backbone rings) or 43 (with the drafter's)
     layers: u32,
     /// rows of the ratio-1 owner (an owner of ratio r holds capacity / r)
     capacity: u32,
+    /// .bf16 (default) preserves every CUDA row bit-for-bit; .fp4 is legacy requantised E4M3/E2M1 (exact-only)
+    format: Format = .bf16,
 
     pub const ring_stride = 528;
     pub const main_stride = 288;
     pub const index_stride = 68;
+    pub const ring_bf16_stride = 512 * 2;
+    pub const main_bf16_stride = 512 * 2;
+    pub const index_bf16_stride = 128 * 2;
     pub const window = 128;
     pub const capture_rows = 8;
     pub const owners = [_]u32{ 2, 8, 14, 20 };
     pub const ratios = [_]u32{ 2, 2, 2, 1 };
 
+    pub fn ringStrideFor(format: Format) usize {
+        return if (format == .bf16) ring_bf16_stride else ring_stride;
+    }
+    pub fn mainStrideFor(format: Format) usize {
+        return if (format == .bf16) main_bf16_stride else main_stride;
+    }
+    pub fn indexStrideFor(format: Format) usize {
+        return if (format == .bf16) index_bf16_stride else index_stride;
+    }
+    pub fn ringStride(p: Packed) usize {
+        return ringStrideFor(p.format);
+    }
+    pub fn mainStride(p: Packed) usize {
+        return mainStrideFor(p.format);
+    }
+    pub fn indexStride(p: Packed) usize {
+        return indexStrideFor(p.format);
+    }
     pub fn ringBytes(p: Packed) usize {
-        return @as(usize, p.layers) * window * ring_stride;
+        return @as(usize, p.layers) * window * p.ringStride();
     }
     pub const partial_bytes = 7 * 2 * 512 * 4;
     pub const capture_bytes = capture_rows * 2 * 512 * 4;
     pub fn liveBytes(p: Packed) usize {
         return p.ringBytes() + partial_bytes + owners.len * capture_bytes;
     }
-    pub fn storageBytes(capacity: u32) usize {
+    pub fn storageBytesFor(format: Format, capacity: u32) usize {
         var n: usize = 0;
-        for (ratios) |r| n += @as(usize, capacity / r) * (main_stride + index_stride);
+        const row = mainStrideFor(format) + indexStrideFor(format);
+        for (ratios) |r| n += @as(usize, capacity / r) * row;
         return n;
+    }
+    pub fn storageBytes(capacity: u32) usize {
+        return storageBytesFor(.fp4, capacity);
+    }
+    pub fn storageBytesOf(p: Packed) usize {
+        return storageBytesFor(p.format, p.capacity);
     }
     pub fn mainOff(p: Packed, id: usize) usize {
         var off: usize = 0;
-        for (ratios[0..id]) |r| off += @as(usize, p.capacity / r) * (main_stride + index_stride);
+        const row = p.mainStride() + p.indexStride();
+        for (ratios[0..id]) |r| off += @as(usize, p.capacity / r) * row;
         return off;
     }
     pub fn partialOff(p: Packed, id: usize) usize {
@@ -76,6 +114,7 @@ pub const Layout = union(enum) {
         switch (l) {
             .release => |r| {
                 if (r.layers.len != geo.layers or r.window_slots == 0 or r.ds_window == 0) return error.LayoutMismatch;
+                if (r.keys_stride != Release.keys_fp4_stride and r.keys_stride != Release.keys_bf16_stride) return error.LayoutMismatch;
                 // a logical ring shorter than the window would overwrite retained rows and still report them landed
                 if (r.window_slots < geo.window or (r.drafter.len > 0 and r.ds_window < geo.window)) return error.RingTooSmall;
                 for (r.layers, 0..) |layer, i| {
@@ -83,7 +122,7 @@ pub const Layout = union(enum) {
                     @memset(layer.window, 0);
                     const src = geo.sourceIndex(@intCast(i)) orelse continue;
                     const rows: usize = @intCast(geo.rowsOf(src, upto));
-                    if (layer.pool.len < rows * 1024 or layer.keys.len < rows * 68) return error.TargetTooSmall;
+                    if (layer.pool.len < rows * 1024 or layer.keys.len < rows * r.keys_stride) return error.TargetTooSmall;
                     if (geo.sources[src].ratio == 2) {
                         if (layer.carry.len < 4 * 512 * 4) return error.TargetTooSmall;
                         @memset(layer.carry[0 .. 2 * 512 * 4], 0);
@@ -96,7 +135,7 @@ pub const Layout = union(enum) {
                 if (geo.window != Packed.window or geo.head_dim != 512 or geo.sources.len != Packed.owners.len) return error.LayoutMismatch;
                 for (geo.sources, Packed.owners, Packed.ratios) |s, o, r| if (s.layer != o or s.ratio != r) return error.LayoutMismatch;
                 if ((p.layers != 40 and p.layers != 43) or p.layers < geo.layers or p.capacity == 0) return error.LayoutMismatch;
-                if (upto > p.capacity or p.live.len < p.liveBytes() or p.storage.len < Packed.storageBytes(p.capacity)) return error.TargetTooSmall;
+                if (upto > p.capacity or p.live.len < p.liveBytes() or p.storage.len < p.storageBytesOf()) return error.TargetTooSmall;
                 @memset(p.live[0..p.liveBytes()], 0);
             },
         }
@@ -130,25 +169,46 @@ pub const Layout = union(enum) {
     }
 
     fn ring(p: Packed, layer: u32, pos: u64, row: *const [512]u16) Error!void {
-        const at = (@as(usize, layer) * Packed.window + @as(usize, @intCast(pos % Packed.window))) * Packed.ring_stride;
-        try fp4.window(row, p.live[at..][0..Packed.ring_stride]);
+        const at = (@as(usize, layer) * Packed.window + @as(usize, @intCast(pos % Packed.window))) * p.ringStride();
+        switch (p.format) {
+            .bf16 => c.storeRow(512, row, p.live[at..][0..Packed.ring_bf16_stride]),
+            .fp4 => try fp4.window(row, p.live[at..][0..Packed.ring_stride]),
+        }
     }
 
     /// Compressed latent row `r` of source `src`.
     pub fn setPool(l: Layout, geo: g.Geometry, src: u32, r: u64, row: *const [512]u16) Error!void {
         switch (l) {
             .release => |rl| c.storeRow(512, row, rl.layers[geo.sources[src].layer].pool[@as(usize, @intCast(r)) * 1024 ..]),
-            .@"packed" => |p| try fp4.mainRow(row, p.storage[p.mainOff(src) + @as(usize, @intCast(r)) * Packed.main_stride ..][0..Packed.main_stride]),
+            .@"packed" => |p| {
+                const off = p.mainOff(src) + @as(usize, @intCast(r)) * p.mainStride();
+                switch (p.format) {
+                    .bf16 => c.storeRow(512, row, p.storage[off..][0..Packed.main_bf16_stride]),
+                    .fp4 => try fp4.mainRow(row, p.storage[off..][0..Packed.main_stride]),
+                }
+            },
         }
     }
 
     /// Index key row `r` of source `src`.
     pub fn setIndex(l: Layout, geo: g.Geometry, src: u32, r: u64, row: *const [128]u16) Error!void {
         switch (l) {
-            .release => |rl| try fp4.releaseIndexKey(row, rl.layers[geo.sources[src].layer].keys[@as(usize, @intCast(r)) * 68 ..][0..68]),
+            .release => |rl| {
+                const dst = rl.layers[geo.sources[src].layer].keys;
+                const row_i: usize = @intCast(r);
+                if (rl.keys_stride == Release.keys_bf16_stride) {
+                    c.storeRow(128, row, dst[row_i * Release.keys_bf16_stride ..][0..Release.keys_bf16_stride]);
+                } else {
+                    try fp4.releaseIndexKey(row, dst[row_i * Release.keys_fp4_stride ..][0..Release.keys_fp4_stride]);
+                }
+            },
             .@"packed" => |p| {
                 const rows: usize = p.capacity / Packed.ratios[src];
-                try fp4.index(row, p.storage[p.mainOff(src) + rows * Packed.main_stride + @as(usize, @intCast(r)) * Packed.index_stride ..][0..Packed.index_stride]);
+                const off = p.mainOff(src) + rows * p.mainStride() + @as(usize, @intCast(r)) * p.indexStride();
+                switch (p.format) {
+                    .bf16 => c.storeRow(128, row, p.storage[off..][0..Packed.index_bf16_stride]),
+                    .fp4 => try fp4.index(row, p.storage[off..][0..Packed.index_stride]),
+                }
             },
         }
     }

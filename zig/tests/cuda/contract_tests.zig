@@ -15,6 +15,7 @@ const glm_router_k = @import("contract_glm_router.zig");
 const mm_k = @import("contract_mm.zig");
 const prefill_many_k = @import("contract_qmm_prefill_many.zig");
 const prefill_tile22_k = @import("contract_qmm_prefill_tile22.zig");
+const prefill_stages2_k = @import("contract_qmm_prefill_stages2.zig");
 const mx_k = @import("contract_mxfp8.zig");
 const half_k = @import("contract_lane_half.zig");
 const wide_k = @import("contract_projection_f32.zig");
@@ -67,15 +68,18 @@ const images = struct {
     pub const controls align(16) = @embedFile("fatbin_contract_controls").*;
 };
 
-/// Gates 1-4 on every registered CUDA kernel and each control at its own gate, then gate 5; `only`: contract_after.zig.
-pub fn run(gpu: check.Gpu, only: []const []const u8) !void {
+/// Gates 1-4 on every registered CUDA kernel and each control at its own gate, then gate 5; `args`: contract_shard.zig.
+pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
+    const opt = try @import("contract_shard.zig").parse(gpu.gpa, args);
+    defer opt.deinit(gpu.gpa);
     var t0: i96 = undefined;
-    const t = try registered(gpu, only, &t0);
-    try @import("contract_finish.zig").run(gpu, only, t, t0);
+    var listed: usize = undefined;
+    const t = try registered(gpu, opt, &t0, &listed);
+    try @import("contract_finish.zig").run(gpu, opt, t, listed, t0);
 }
 
 // The registered owners and modules end here, before the standalone suites allocate their working sets.
-fn registered(gpu: check.Gpu, only: []const []const u8, t0: *i96) !g.Tally {
+fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i96, listed: *usize) !g.Tally {
     const a = gpu.gpa;
     if (!kk.available) return error.BuiltWithoutKernels;
     if (!options.controls) {
@@ -223,6 +227,9 @@ fn registered(gpu: check.Gpu, only: []const []const u8, t0: *i96) !g.Tally {
     var prefill_tile22 = prefill_tile22_k.Registrations.init(gpu, s, &affine4);
     defer prefill_tile22.deinit();
     try prefill_tile22.append(cap, a, &kernels);
+    var prefill_stages2 = prefill_stages2_k.Registrations.init(gpu, s, &affine4, mods[2]);
+    defer prefill_stages2.deinit();
+    try prefill_stages2.append(cap, a, &kernels);
     var mx = [_]mx_k.Product{
         .{ .rig = .{ .gpu = gpu, .s = s }, .lane = &lane, .clusters = true },
         .{ .rig = .{ .gpu = gpu, .s = s }, .lane = &lane_reduce, .clusters = false },
@@ -561,10 +568,5 @@ fn registered(gpu: check.Gpu, only: []const []const u8, t0: *i96) !g.Tally {
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one
     const int4 = try @import("contract_int4_run.zig").Set.init(gpu, s, a, &kernels);
     defer int4.deinit();
-    var t: g.Tally = .{};
-    try @import("contract_dump.zig").run(a, kernels.items);
-    t0.* = check.now(gpu.io);
-    @import("contract_after.zig").keep(&kernels, only);
-    try g.runAll(a, kernels.items, 0x6b63, &t);
-    return t;
+    return @import("contract_after.zig").gates(gpu, &kernels, opt, t0, listed);
 }
