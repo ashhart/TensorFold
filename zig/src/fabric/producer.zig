@@ -108,6 +108,13 @@ pub const Table = struct {
         return if (t.held.get(handoff)) |h| h.entry else null;
     }
 
+    /// Renews `handoff`'s lease timestamp so active pulls or cut completion reset the TTL window.
+    pub fn touch(t: *Table, handoff: [16]u8) void {
+        t.hold();
+        defer t.lock.unlock();
+        if (t.held.getPtr(handoff)) |h| h.added = t.clock();
+    }
+
     /// Release a handoff; its request is reported finished so its pages can be freed.
     pub fn finish(t: *Table, handoff: [16]u8) !void {
         t.hold();
@@ -132,13 +139,21 @@ pub const Table = struct {
         try t.finished.append(t.gpa, h.value.request);
     }
 
+    fn activeStream(entry: Entry) bool {
+        return switch (entry) {
+            .ready => |e| if (e.progress) |pg| !pg.whole.load(.acquire) and !pg.broken.load(.acquire) else false,
+            .failed => false,
+        };
+    }
+
     pub fn expire(t: *Table) !void {
         t.hold();
         defer t.lock.unlock();
         const now = t.clock();
         var i: usize = 0;
         while (i < t.held.count()) {
-            if (now - t.held.values()[i].added > t.ttl_ns) {
+            const v = t.held.values()[i];
+            if (!activeStream(v.entry) and now >= v.added and now - v.added > t.ttl_ns) {
                 try t.finishHeld(t.held.keys()[i]);
             } else i += 1;
         }
@@ -257,8 +272,12 @@ pub const Responder = struct {
         if (h.frame >= e.frames.len) return r.noFrame(seq, h);
         if (e.progress) |pg| {
             if (pg.broken.load(.acquire)) return r.reply(seq, .@"error", h.handoff, pg.reason(), 0);
-            if (!pg.isReady(h.frame)) return r.reply(seq, .wait, h.handoff, "", 0);
+            if (!pg.isReady(h.frame)) {
+                r.table.touch(h.handoff);
+                return r.reply(seq, .wait, h.handoff, "", 0);
+            }
         }
+        r.table.touch(h.handoff);
         const f = e.frames[h.frame];
         const area = r.out.area[wire.header_bytes..];
         const nbytes = try e.sources[f.position].gather(f.row_start, f.rows, area);

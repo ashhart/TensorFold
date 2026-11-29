@@ -177,7 +177,7 @@ pub const Produce = struct {
     }
 
     /// Frees exports past their time and those the decoder released (a link's serving thread runs this each ms).
-    fn sweep(p: *Produce) void {
+    pub fn sweep(p: *Produce) void {
         var done: std.ArrayList([]const u8) = .empty;
         defer done.deinit(p.gpa);
         p.table.expire() catch {};
@@ -407,6 +407,7 @@ pub const Produce = struct {
         defer p.drop(saved);
         _ = h.feeder.?.drain(h.feeder.?.ptr);
         cx.complete(h.built, saved.cap.state) catch |err| return p.failStream(h, id, @errorName(err));
+        p.table.touch(id);
         log.info("handoff {x}: {d} tokens, {d} parts streamed ({d} MiB)", .{ &id, tokens.len, h.built.parts.len, h.built.bytes >> 20 });
         if (p.opts.dump != null) p.dump(h.built, tokens) catch |err| log.warn("handoff {x}: not written to a file ({t})", .{ &id, err });
     }

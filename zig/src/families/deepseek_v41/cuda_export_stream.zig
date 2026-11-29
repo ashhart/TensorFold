@@ -13,6 +13,12 @@ const stage_bytes: usize = 2 * plan.chunk_bytes;
 /// One finished segment: the fence after its writes, the position the prompt stands at, and the slot's physical pages.
 pub const Job = struct { fence: u64, pos: u64, pages: []u32 };
 
+/// Optional host readback override used by tests to drive real Stream worker threads without a CUDA device.
+pub const Readback = struct {
+    ptr: *anyopaque,
+    step: *const fn (ptr: *anyopaque, s: *Stream, job: Job) anyerror!void,
+};
+
 pub const Stream = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -27,6 +33,7 @@ pub const Stream = struct {
     terminal: bool = false, // the worker has ended: a job queued now would never be taken (`lock`'s)
     slot: usize = 0, // the slot the engine fed `progress` from (its address; the engine thread's)
     converted: []bool,
+    readback: ?Readback = null,
 
     /// A stream feeding `built`'s paged parts from `kx`'s pool; the pool's pages are read for each `progress`.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, kx: *kvs.Kv, built: *cx.Built) !*Stream {
@@ -37,6 +44,11 @@ pub const Stream = struct {
         @memset(s.converted, false);
         s.thread = try std.Thread.spawn(.{}, run, .{s});
         return s;
+    }
+
+    /// Spawns the background conversion worker for a pre-initialized Stream (e.g. a host Readback test).
+    pub fn spawn(s: *Stream) !void {
+        s.thread = try std.Thread.spawn(.{}, run, .{s});
     }
 
     /// Stops the worker and frees the stream; its export's parts are no longer written.
@@ -131,6 +143,17 @@ pub const Stream = struct {
     }
 
     fn work(s: *Stream) !void {
+        if (s.readback) |rb| {
+            while (s.next()) |job| {
+                defer {
+                    s.gpa.free(job.pages);
+                    _ = s.queued.fetchSub(1, .acq_rel);
+                }
+                if (s.closing.load(.acquire)) return;
+                try rb.step(rb.ptr, s, job);
+            }
+            return;
+        }
         const dev = &s.kx.dev;
         try dev.ctx.makeCurrent();
         var stream = try cuda.Stream.init(dev.d, true);
