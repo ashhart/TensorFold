@@ -81,7 +81,7 @@ pub fn run(comptime L: type, backend: anytype) !void {
         const drafter = adapter.wrapDrafter(&d, .{ .ptr = &d, .vtable = &Draft.table });
         var drafted = try lanes.drafted.Drafted.init(t.allocator, adapter.wrapBackend(L, target), drafter);
         defer drafted.deinit();
-        try drafted.lanes.put(t.allocator, &stream, .{});
+        try drafted.lanes.put(t.allocator, &stream, .{ .opened = true });
         try drafter.open(&stream);
         const b = drafted.backend();
         const drawn = if (with_mask) try b.vtable.first_masked.?(b.ptr, &stream, tokens.len, &.{1}) else try b.first(&stream, tokens.len);
