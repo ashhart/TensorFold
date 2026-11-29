@@ -60,7 +60,7 @@ pub const AddCase = struct { name: []const u8, elems: usize, at: Offsets = .{}, 
 pub const add_cases = [_]AddCase{
     .{ .name = "random 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 } },
     .{ .name = "cancel 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .cancel },
-    .{ .name = "classes 20", .elems = 20, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
+    .{ .name = "classes 31", .elems = 31, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
 };
 
 /// Planted classes-case inputs; every pair is exercised (elems == len).
@@ -85,7 +85,69 @@ pub const class_pairs = [_][2]u16{
     .{ 0x4f00, 0xb080 }, // 2^31 - 2^-29, huge spread: f32 rounds to 2^31
     .{ 0x42f6, 0xc2f6 }, // ±123 -> +0
     .{ 0x3f00, 0xc000 }, // 0.5 + -2 -> -1.5 exact
+    // The exponent-8/9 bound of the shader's exact-integer add, and the pairs that
+    // wrapped before it was bounded: 0x0500 + 0x0500 answered +0 for 0x0580.
+    .{ 0x0400, 0x0400 }, // exponent 8 same-sign at the integer window's top -> 0x0480
+    .{ 0x047f, 0x047f }, // exponent 8, full significands: the old i32 sum wrapped -> 0x04ff
+    .{ 0x0480, 0x0480 }, // exponent 9 doubled: the first pair above the bound -> 0x0500
+    .{ 0x0500, 0x0500 }, // the reported overflow pair: exponent 10 doubled -> 0x0580
+    .{ 0x04ff, 0x04ff }, // exponent 9, full significands doubled -> 0x057f
+    .{ 0x0400, 0x0040 }, // exponent 8 + exactly half an ulp -> tie keeps 0x0400
+    .{ 0x0400, 0x0041 }, // exponent 8 + just over half an ulp -> 0x0401
+    .{ 0x0400, 0x8040 }, // exponent 8 - half an ulp -> 127.5 ties to even -> 0x0400
+    .{ 0x0400, 0x8041 }, // exponent 8 - just over half an ulp -> 0x03ff
+    .{ 0x0400, 0x83ff }, // exponent 8 near-cancel -> bf16 subnormal 0x0040 (flush loses it)
+    .{ 0x0400, 0x03ff }, // exponent 8 + exponent 7 top -> a 255.5-ulp tie carries -> 0x0480
 };
+
+/// Host mirror of binary_vec.comp's bf16_add_bits: the exact-integer add bounded to
+/// exponent <= 8, the f32 path above (pairs there keep F32-normal sums even under
+/// cancellation, so the hardware add stays exact). Unsigned magnitudes inside the
+/// bound cannot reach bit 31, so same-sign sums cannot wrap. Returns F32 bits.
+pub fn addBits(ha: u16, hb: u16) u32 {
+    const ua: u32 = ha;
+    const ub: u32 = hb;
+    const ea = (ua >> 7) & 0xff;
+    const eb = (ub >> 7) & 0xff;
+    if (ea > 8 or eb > 8) {
+        return @bitCast(c.fromBf16(ha) + c.fromBf16(hb));
+    }
+    const siga: u32 = if (ea == 0) ua & 0x7f else 0x80 | (ua & 0x7f);
+    const sigb: u32 = if (eb == 0) ub & 0x7f else 0x80 | (ub & 0x7f);
+    const va = siga << @intCast(if (ea == 0) @as(u32, 16) else ea + 15);
+    const vb = sigb << @intCast(if (eb == 0) @as(u32, 16) else eb + 15);
+    var sgn: u32 = undefined;
+    var mag: u32 = undefined;
+    if ((ua ^ ub) & 0x8000 == 0) {
+        sgn = (ua & 0x8000) << 16;
+        mag = va + vb;
+    } else {
+        sgn = ((if (va >= vb) ua else ub) & 0x8000) << 16;
+        mag = if (va > vb) va - vb else vb - va;
+    }
+    if (mag == 0) {
+        // -0 + -0 -> -0; every other exact-zero sum is +0.
+        return (ua & ub & 0x8000) << 16;
+    }
+    const p: u5 = @intCast(31 - @clz(mag));
+    if (p < 23) {
+        // F32 subnormal: the micro-unit value IS the mantissa field.
+        return sgn | mag;
+    }
+    var efield: u32 = @as(u32, p) - 22;
+    const drop: u5 = p - 23;
+    var keep = mag >> drop;
+    const rem = mag & ((@as(u32, 1) << drop) - 1);
+    const halfway = if (drop == 0) 0 else @as(u32, 1) << (drop - 1);
+    if (rem > halfway or (drop > 0 and rem == halfway and keep & 1 != 0)) {
+        keep += 1;
+        if (keep == 1 << 24) {
+            keep >>= 1;
+            efield += 1;
+        }
+    }
+    return sgn | (efield << 23) | (keep & 0x7fffff);
+}
 
 pub const Add = struct {
     a: std.mem.Allocator,

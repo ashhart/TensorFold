@@ -83,6 +83,10 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout_ms: u64) !b
     const layout: dispatch.Layout = .{ .bindings = 5, .push_bytes = @sizeOf(fx.Params), .writes = 1 << 4 };
     var pipe = try dispatch.Pipeline.init(&dev, &shaders.qmm, layout);
     defer pipe.deinit();
+    if (!std.mem.eql(u32, &shaders.binding_bytes, &fx.binding_bytes)) {
+        std.debug.print("FAIL fixture: compiled qmm binding widths {any}, the fixture uploads {any}\n", .{ shaders.binding_bytes, fx.binding_bytes });
+        return false;
+    }
     if (!std.mem.eql(u32, &pipe.local, &[_]u32{ fx.local_size_x, 1, 1 })) {
         std.debug.print("FAIL pipeline: qmm.spv LocalSize {any}, the fixture dispatches {d}x1x1\n", .{ pipe.local, fx.local_size_x });
         return false;
