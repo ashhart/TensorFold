@@ -17,16 +17,23 @@ between the hosts; they become NCCL's root (`NCCL_COMM_ID`, which may be set ins
 ([placement](../multi-rank-receipts.md)). `TF_GLM_RANK` and `TF_GLM_WORLD` still place a rank as aliases of `--rank` and `--tp` for one release; the start-up warning names the release that refuses them
 with the flag to use; a flag and an alias that differ refuse. Give every rank the same arguments: before the weights load
 the ranks compare their settings, model and build, and name the field and rank that differ. `--context` takes a
-positive limit for GLM. On two GB10s, with 192.0.2.1 as rank 0's address on their direct link:
+positive limit for GLM. Cross-host ranks also need the same owner-only secret file on every host
+([rank authentication](../../SECURITY.md#ranks-on-more-than-one-host)). Generate it once, copy it privately to the other
+host, and use that same file on both ranks. On two GB10s, with 192.0.2.1 as rank 0's address on their direct link:
 
 ```bash
 tensorfold pull nvidia/GLM-5.3-Flash-NVFP4@423acf37583782c51c142d145aef733d72943d93
+# on rank 0; copy rank.key privately to rank 1
+umask 077
+head -c 32 /dev/urandom | base64 > rank.key
+# on both hosts
+chmod 600 rank.key
 # on rank 1
 tensorfold serve nvidia/GLM-5.3-Flash-NVFP4 --tp 2 --rank 1 --master 192.0.2.1 --master-port 29583 \
-  --context 245760 --parallel 1
+  --rank-secret "$PWD/rank.key" --context 245760 --parallel 1
 # on rank 0 (192.0.2.1)
 tensorfold serve nvidia/GLM-5.3-Flash-NVFP4 --tp 2 --rank 0 --master 192.0.2.1 --master-port 29583 \
-  --context 245760 --parallel 1
+  --rank-secret "$PWD/rank.key" --context 245760 --parallel 1
 ```
 
 Set `NCCL_SOCKET_IFNAME` and `NCCL_IB_HCA` for the link between the hosts as NCCL documents them. Each rank keeps a
