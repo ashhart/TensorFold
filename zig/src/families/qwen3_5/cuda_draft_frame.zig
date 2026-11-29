@@ -205,7 +205,7 @@ pub fn mixedHeadEligible(h: layers.Proj, contexts: []const *draft.Ctx) bool {
     const supported = switch (h) {
         .a4 => |q| q.n == spans[1][1] and q.k % 64 == 0,
         .x3 => |q| q.n == spans[1][1] and q.k % 128 == 0,
-        .an, .ql, .tfq3, .bf => false,
+        .an, .ql, .tfq3, .tfq5, .bf => false,
     };
     if (!supported) return false;
     var wide = false;
@@ -459,6 +459,13 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
             const first_w = q.sliceRows(0, @intCast(spans[0][1])) catch return full(d, x, logits, rows);
             const tail_w = q.sliceRows(tfq3_tail_at, @intCast(spans[1][1] - tfq3_tail_at)) catch return full(d, x, logits, rows);
             break :blk .{ .{ .tfq3 = first_w }, .{ .tfq3 = tail_w }, tfq3_tail_at };
+        },
+        .tfq5 => |q| blk: {
+            if (q.n != spans[1][1] or q.k % 128 != 0) return full(d, x, logits, rows);
+            const tfq5_tail_at: u32 = @intCast(spans[1][0] / 128 * 128);
+            const first_w = q.sliceRows(0, @intCast(spans[0][1])) catch return full(d, x, logits, rows);
+            const tail_w = q.sliceRows(tfq5_tail_at, @intCast(spans[1][1] - tfq5_tail_at)) catch return full(d, x, logits, rows);
+            break :blk .{ .{ .tfq5 = first_w }, .{ .tfq5 = tail_w }, tfq5_tail_at };
         },
         .an, .bf => return full(d, x, logits, rows),
     };
