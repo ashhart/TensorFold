@@ -44,7 +44,10 @@ pub const Layers = struct {
         var l: Layers = .{ .gpa = gpa, .pair = .init(gpa, readers) };
         const files = ck.files.items;
         if (builtin.os.tag != .linux or readers == 0 or !gather.enabled() or files.len > gather.max_sources) return l;
-        for (files, l.sources[0..files.len]) |*f, *s| s.* = .{ .path = f.path, .memory = f.map.memory };
+        for (files, l.sources[0..files.len]) |*f, *s| {
+            if (f.snapshot != null) return l;
+            s.* = .{ .path = f.path, .memory = f.map.memory };
+        }
         l.n = files.len;
         l.ck = ck;
         return l;

@@ -304,3 +304,38 @@ test "stamp closes opened handles when an opened shard fails Key.of" {
     try d.createDir(io, "bad.safetensors", .default_dir);
     try std.testing.expectError(error.DigestNotRegular, Bound.stamp(std.testing.allocator, io, try pathOf(a, c.tmp, "bad")));
 }
+
+test "post-open in-place A->B->A keeps immutable snapshot bytes of A, while pre-open tamper poisons restore" {
+    const io = std.testing.io;
+    var c: Case = .init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try checkpoint(io, c.tmp.dir, "a", null);
+    var d = try c.tmp.dir.openDir(io, "a", .{});
+    defer d.close(io);
+    const f = try d.openFile(io, "model.safetensors", .{ .mode = .read_write });
+    defer f.close(io);
+    const dir = try pathOf(a, c.tmp, "a");
+    var bound = try Bound.stamp(std.testing.allocator, io, dir);
+    defer bound.deinit();
+    var ck = try @import("checkpoint.zig").Checkpoint.openModelBound(std.testing.allocator, io, &bound);
+    defer ck.close();
+    var buf_b: [8 + head.len + 4096]u8 = undefined;
+    try f.writePositionalAll(io, shard(&buf_b, 2049), 0);
+    var buf_a: [8 + head.len + 4096]u8 = undefined;
+    const want_a = shard(&buf_a, null)[8 + head.len ..];
+    try std.testing.expectEqualSlices(u8, want_a, (try ck.get("m.layers.0.w.weight")).bytes);
+    // Restore: either refuses on mtime/ctime change or names A matching consumed snapshot; never names B.
+    try f.writePositionalAll(io, &buf_a, 0);
+    if (bound.name(a)) |got| {
+        try std.testing.expectEqualStrings(try c.id("a"), got);
+    } else |err| {
+        try std.testing.expectEqual(error.CheckpointChanged, err);
+    }
+    var poisoned = try Bound.stamp(std.testing.allocator, io, dir);
+    defer poisoned.deinit();
+    try f.writePositionalAll(io, shard(&buf_b, 2049), 0);
+    try std.testing.expectError(error.CheckpointChanged, @import("checkpoint.zig").Checkpoint.openModelBound(std.testing.allocator, io, &poisoned));
+    try f.writePositionalAll(io, &buf_a, 0);
+    try std.testing.expectError(error.CheckpointChanged, poisoned.name(a));
+}
