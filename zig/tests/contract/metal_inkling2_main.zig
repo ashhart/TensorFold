@@ -6,7 +6,7 @@ const g = @import("contract").gates;
 pub const Suites = struct {
     attention: @import("metal_inkling2_attention.zig").Suite,
     attention_gqa: @import("metal_inkling2_attention_gqa.zig").Suite,
-    glue: @import("metal_inkling2_glue.zig").Suite,
+    glue: @import("metal_inkling2_glue_suite.zig").Suite,
     logits: @import("metal_inkling2_logits.zig").Suite,
     experts: @import("metal_inkling2_experts.zig").Suite,
     mma: @import("metal_inkling2_mma.zig").Suite,
