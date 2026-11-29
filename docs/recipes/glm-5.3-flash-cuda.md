@@ -346,3 +346,9 @@ The arithmetic bodies live in `zig/kernels/cuda/common/kda.cuh`; no reduction or
 projection dispatch. Host tests do not prove machine-code identity: before landing, run the complete
 [CUDA SASS comparison](cuda-sass-identity.md) against the parent before extraction, then `tf-cuda-test glm-ref`
 for the independent FP64, fused/wide and replay checks, and the complete CUDA kernel contract.
+
+## Decode gather post
+
+`TF_GLM_GATHER_POST=1` (default) lets a two-rank RoCE gather fold its FP32 shards rank 0 first and run HC post, or the DSA-only residual add, in the gather tail. The BF16 branch conversion and HC multiply/FMA order match the separate kernels. Decode windows up to 32 rows use this path; prefill, NCCL-only collectives, other rank counts and older images without `roce_gather_post` retain the separate post. Set `TF_GLM_GATHER_POST=0` on every rank to compare them. The switch participates in rank agreement and the lane-cost cache identity.
+
+Before performance qualification, build the CUDA runner with the release nvcc, run the `GLM TP2` replacement contracts and their own-shard-twice controls, and inspect the pending `roce_gather_post` resource record. The contracts seed the real gather protocol on one GPU; they do not replace a two-machine RoCE run. Compare exact tokens for code and chat, one and two streams, with the same checkpoint, prompts, seeds and cache state on both ranks.

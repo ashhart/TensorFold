@@ -165,7 +165,7 @@ pub const Pieces = pieces_mod.Pieces;
 pub const Exchange = union(enum) {
     local,
     // collective: the boundary's gathers through it (the group's RoCE route once installed); side streams stay raw
-    nccl: struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, collective: ?@import("tp").Collective = null },
+    nccl: struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, collective: ?@import("tp").Collective = null, gather_post: ?*@import("cuda").roce.Gather = null },
 };
 
 /// One rank of the forward: its weights, its sequence's caches, the window's buffers.
@@ -460,19 +460,19 @@ pub const Forward = struct {
             }
             if (f.prof) |p| p.mark(f.stream, if (f.ranks[0].w.layers[j].mixer == .kda) .kda else .mla);
             if (pf) |p| try p.fork(f.stream, j, .f);
-            try f.resolve(R);
+            const fused_a = try @import("cuda_boundary.zig").resolvePost(f, R);
             if (f.prof) |p| p.mark(f.stream, .gather_a);
             prof_mod.context(f.prof, j, null, .ffn);
             for (f.ranks) |r| {
                 const l = r.w.layers[j];
-                try f.post(r, R);
+                if (!fused_a) try f.post(r, R);
                 try f.pre(r, l.ffn_hc, l.post_norm, R);
                 try f.ffn(r, l, R, slot(r, R));
             }
             if (f.prof) |p| p.mark(f.stream, if (f.ranks[0].w.layers[j].ffn == .dense) .dense else .shared); // MoE: its fill
             if (pf) |p| try p.fork(f.stream, j, .n);
-            try f.resolve(R);
-            for (f.ranks) |r| try f.post(r, R);
+            const fused_b = try @import("cuda_boundary.zig").resolvePost(f, R);
+            if (!fused_b) for (f.ranks) |r| try f.post(r, R);
             if (f.taps) |t| try t.at(f.stream, j, f.ranks[0].b.x, 0, R);
             if (f.prof) |p| p.mark(f.stream, .gather_b);
             switch (f.ranks[0].w.layers[j].mixer) {
