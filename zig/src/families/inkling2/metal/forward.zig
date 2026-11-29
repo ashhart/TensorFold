@@ -16,6 +16,9 @@ const state = @import("state.zig");
 const sample = @import("sample.zig");
 const model_file = @import("model.zig");
 const Model = model_file.Model;
+const commit = @import("commit.zig");
+const final_plan = @import("final_plan.zig");
+
 pub const Ref = state.Ref;
 pub const RowMeta = attention.RowMeta;
 pub const Draw = sample.Draw;
@@ -32,21 +35,13 @@ pub const Options = struct {
     meta: ?attention.RowMeta = null,
     draw: ?Draw = null,
     draws: []const ?Draw = &.{},
-    flight: ?*mtl.CommandBuffer = null,
+    flight: ?*commit.Set(mtl) = null,
     taps: ?state.Ref = null,
     images: []const ImageRows = &.{},
 };
-pub const FinalPlan = struct { work_rows: usize, logits_rows: usize, logits_row: usize, capture_rows: usize };
-/// Features normalize all rows; without full logits, only the last unembeds. taps=null preserves the original plan.
-pub fn finalPlan(rows: usize, all: bool, taps: bool) FinalPlan {
-    std.debug.assert(rows > 0);
-    return .{
-        .work_rows = if (all or taps) rows else 1,
-        .logits_rows = if (all) rows else 1,
-        .logits_row = if (!all and taps) rows - 1 else 0,
-        .capture_rows = if (taps) rows else 0,
-    };
-}
+
+pub const FinalPlan = final_plan.FinalPlan;
+pub const finalPlan = final_plan.finalPlan;
 
 const RArgs = extern struct { count: u32, boundary: u32 = 0 };
 const NormArgs = extern struct { rows: u32, width: u32, heads: u32 = 0, bits: u32 = 0, group: u32 = 0, eps: f32 };
@@ -552,7 +547,9 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     if (use_fused_conv) conv.prepareConvTables(m, s, segments);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const cb = m.queue.commandBuffer();
+    var committed: commit.Set(mtl) = .{};
+    errdefer committed.abort();
+    var cb = m.queue.commandBuffer();
     var need_backup = false;
     for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) {
         need_backup = true;
@@ -562,7 +559,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) seg.cache.backupBlit(blit);
         blit.end();
     }
-    const e = cb.compute(.serial);
+    var e = cb.compute(.serial);
     if (use_fused_conv) conv.declareConvResources(e, s, segments);
     glue.embedNorm(&m.glue, e, options.ids orelse at(s.ids, 0), r(m.weights.embed), r(m.weights.embed_norm), at(s.p, 0), @intCast(rows));
     for (options.images) |im| copyBf16(m, e, at(im.buf, im.off), at(s.p, im.row * state.hidden * 2), im.rows * state.hidden);
@@ -572,23 +569,22 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v);
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
         try visit(m, e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode);
+        if (commit.pieceBoundary(vi, visits.len, m.commit_visits)) try commit.submit(mtl, &committed, &cb, &e, m.queue, true);
     }
     if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
     const logits = if (options.all) at(s.logits_all, 0) else at(segments[0].cache.logits, 0);
     glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
     sample.encodeForwardDraw(m, e, s, logits, options.draw, options.draws, m.config.text.unpadded_vocab);
     commitFullHistories(m, e, s, segments, seg_meta[0..segments.len]);
-    e.end();
-    cb.commit();
+    try commit.submit(mtl, &committed, &cb, &e, m.queue, false);
     for (segments) |seg| if (seg.cache.pending != null) {
         seg.cache.conv_backed_up = true;
     };
     if (options.flight) |flight| {
-        flight.* = cb.retain();
+        committed.moveTo(flight);
         return;
     }
-    cb.wait();
-    if (cb.failure()) |msg| {
+    if (committed.wait()) |msg| {
         std.log.err("inkling2_loop forward: {s}", .{msg});
         return error.GpuFailed;
     }
