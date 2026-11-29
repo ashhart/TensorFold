@@ -1,4 +1,4 @@
-//! Inkling 2's CUDA kernels under the contract: attention, glue, experts, tower, projection groups and loop, with controls.
+//! Inkling 2 CUDA contracts: attention, glue, experts, tower, projection groups and loop, with controls.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
