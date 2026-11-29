@@ -20,7 +20,8 @@ fn onSignal(sig: posix.SIG) callconv(.c) void {
         abandon();
         const default: posix.Sigaction = .{ .handler = .{ .handler = posix.SIG.DFL }, .mask = posix.sigemptyset(), .flags = 0 };
         posix.sigaction(.INT, &default, null);
-        posix.raise(.INT) catch {};
+        // Only this callback returns to the OS default; POSIX re-raises into the installed default.
+        if (comptime builtin.os.tag == .windows) posix.returnIntToDefault() else posix.raise(.INT) catch {};
     };
 }
 
@@ -94,4 +95,17 @@ pub fn abandon() void {
         const fd = tty_fd.swap(-1, .acq_rel);
         if (fd >= 0) _ = platform.c.tcsetattr(fd, .NOW, &tty_saved);
     }
+}
+
+test "a second benchmark Ctrl-C returns to the Windows default console handler" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    reset();
+    install();
+    defer {
+        restore();
+        reset();
+    }
+    try std.testing.expectEqual(@as(c_int, 1), posix.consoleEvent(0));
+    try std.testing.expect(requested() == .INT);
+    try std.testing.expectEqual(@as(c_int, 0), posix.consoleEvent(0));
 }
