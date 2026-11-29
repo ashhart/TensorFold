@@ -229,6 +229,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 quantizes Inkling 2 Mini's draft head to 4-bit affine groups of 64 at load when memory allows; target verification keeps BF16; default 0)" },
     .{ .name = "TF_INKLING2_BATCH_RESET", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 batches Inkling 2 Mini's reset bank copies and cached attention-reset rows without changing their arithmetic; default 0)" },
     .{ .name = "TF_INKLING2_FEWER_LAUNCHES", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; 1 fuses Inkling 2 visit projections and decode role gates into fewer launches)" },
+    .{ .name = "TF_INKLING2_METAL_SERIAL", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 keeps Inkling 2 Mini's original one-row router and loop-gate kernels; unset or blank is 0)" },
     .{ .name = "TF_QWEN35_CHUNK", .scope = .metal, .kind = .size, .min = 1, .forms = "whole prompt rows a prefill pass, 1 to the served context window (default 128)" },
     .{ .name = "TF_UOCR_GROUPED_PROMPT", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 groups Unlimited-OCR-2 prompt projections by expert with unchanged output bytes; default 0)" },
     .{ .name = "TF_Q35_SKIP_XS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 skips unread ModelOpt norm and glue group-sum writes)" },

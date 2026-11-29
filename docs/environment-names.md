@@ -748,6 +748,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_INKLING2_DRAFT_HEAD_Q4` | release, tool, test | other |
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
 | `TF_INKLING2_FEWER_LAUNCHES` | release, tool, test | other |
+| `TF_INKLING2_METAL_SERIAL` | release, tool, test | other |
 | `TF_INKLING2_PREFILL_CHUNKS` | release, tool, test | other |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
 | `TF_INKLING2_UNIT_SUMS` | release, tool, test | other |

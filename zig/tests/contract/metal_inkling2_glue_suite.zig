@@ -15,6 +15,7 @@ const glue = @import("metal_inkling2_glue.zig");
 const Probe = glue.Probe;
 const segments_label = glue.segments_label;
 const split_label = glue.split_label;
+const chains_label = glue.chains_label;
 
 pub const Suite = struct {
     a: std.mem.Allocator,
@@ -30,9 +31,12 @@ pub const Suite = struct {
         kind: p.Kind,
         text: []const u8,
         split: bool = false,
+        chains2: bool = false,
 
         fn initProbe(ctx: InitCtx) !Probe {
-            return if (ctx.split)
+            return if (ctx.chains2)
+                Probe.initChains2(ctx.s.a, ctx.s.device, ctx.s.queue, ctx.text)
+            else if (ctx.split)
                 Probe.initSplit(ctx.s.a, ctx.s.device, ctx.s.queue, ctx.text)
             else
                 Probe.initSource(ctx.s.a, ctx.s.device, ctx.s.queue, ctx.kind, ctx.text);
@@ -82,6 +86,14 @@ pub const Suite = struct {
         try controls.addAcquired(Probe, InitCtx, s.a, &s.probes, s.kernels, .{ .s = s, .kind = .router, .text = text }, InitCtx.initProbe, null, name);
     }
 
+    fn addChains2(s: *Suite, control: bool, only: ?[]const u8) !void {
+        const name = if (control) controls.chains_name else chains_label;
+        if (only) |filter| if (std.mem.indexOf(u8, name, filter) == null) return;
+        const owned = if (control) try controls.chainsSource(s.a, sources.glue) else null;
+        defer if (owned) |buf| s.a.free(buf);
+        try controls.addAcquired(Probe, InitCtx, s.a, &s.probes, s.kernels, .{ .s = s, .kind = .router, .text = owned orelse sources.glue, .chains2 = true }, InitCtx.initProbe, null, if (control) name else null);
+    }
+
     fn addSplit(s: *Suite, control: ?split_controls.Control, only: ?[]const u8) !void {
         const name = if (control) |x| split_controls.name(x) else split_label;
         if (only) |filter| if (std.mem.indexOf(u8, name, filter) == null) return;
@@ -105,6 +117,8 @@ pub const Suite = struct {
             try s.add(kind, false, only);
             try s.add(kind, true, only);
         }
+        try s.addChains2(false, only);
+        try s.addChains2(true, only);
         try s.addSegments(false, only);
         try s.addSegments(true, only);
         try s.addSplit(null, only);

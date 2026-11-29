@@ -288,6 +288,8 @@ pub const Model = struct {
     runtime: [runtime_names.len]mtl.Pipeline,
     batch_reset: bool = false,
     sample: sample_file.SamplePipelines,
+    /// One-row router and loop gates use their original serial chains when true.
+    serial_chains: bool = false,
     tfq3_tables: ?mtl.Buffer = null,
     tfq4_tables: ?ink2_tfq3.LoadedTables4 = null,
     tfq3_maps: std.ArrayList(ink2_tfq3.MappedShard) = .empty,
@@ -330,6 +332,7 @@ pub const Model = struct {
         m.relbias_min = try env.read(u32, "TF_INKLING2_RELBIAS", attention.relbias.default_min_context);
         m.commit_visits = try commit.visitsFromEnv();
         m.matvec_outputs = try mv.readCount();
+        m.serial_chains = try env.read(bool, glue.serial_env, false);
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         m.queue = try m.device.queue();
