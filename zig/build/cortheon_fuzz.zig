@@ -24,4 +24,15 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, api: *Module, tokeni
     _ = @import("server.zig").addTo(b, harness.root_module, target, optimize);
     const step = b.step("fuzz-cortheon", "Cortheon's page, link, search and filter readers under the fuzz harness");
     step.dependOn(&b.addRunArtifact(harness).step);
+    const host = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/cortheon_host_test.zig"),
+        .target = target,
+        .optimize = .debug,
+        .link_libc = true,
+    });
+    for (harness.root_module.import_table.keys(), harness.root_module.import_table.values()) |name, module|
+        host.addImport(name, module);
+    const tests = b.addTest(.{ .root_module = host, .filters = &.{"cortheon."} });
+    b.step("test-cortheon-host", "Cortheon routing, research and scripted server checks with a fake web")
+        .dependOn(&b.addRunArtifact(tests).step);
 }
