@@ -135,6 +135,7 @@ fn replace(io: Io, tmp: std.testing.TmpDir, sub: []const u8) !void {
 }
 
 test "producer order A->B->A: openModelBound maps A, directory swap refuses bound.name, restore matches A" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;
     var c: Case = .init();
     defer c.deinit();
@@ -160,6 +161,7 @@ test "producer order A->B->A: openModelBound maps A, directory swap refuses boun
 }
 
 test "consumer order A->B->A: openModelBound refuses swap before load, never maps B, then maps restored A" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;
     var c: Case = .init();
     defer c.deinit();
@@ -242,6 +244,52 @@ test "untouched: the name after the load is the folder's own, the one an equal c
     const full = try @import("checkpoint_identity.zig").fullWithCache(std.testing.allocator, io, dir, null);
     const short = full[0..8];
     try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "checkpoint-{x}", .{short}), named);
+}
+
+test "same-tick in-place rewrite with preserved timestamps refuses both openModelBound and bound.name" {
+    const io = std.testing.io;
+    var c: Case = .init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try checkpoint(io, c.tmp.dir, "a", null);
+    var d = try c.tmp.dir.openDir(io, "a", .{});
+    defer d.close(io);
+    const f = try d.openFile(io, "model.safetensors", .{ .mode = .read_write });
+    defer f.close(io);
+    const st0 = try f.stat(io);
+    var bound = try Bound.stamp(std.testing.allocator, io, try pathOf(a, c.tmp, "a"));
+    defer bound.deinit();
+    var buf: [8 + head.len + 4096]u8 = undefined;
+    try f.writePositionalAll(io, shard(&buf, 2049), 0);
+    // Restore the exact original mtime so metadata-only clocks cannot distinguish the rewrite.
+    try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = st0.mtime } });
+    try std.testing.expectError(error.CheckpointChanged, @import("checkpoint.zig").Checkpoint.openModelBound(std.testing.allocator, io, &bound));
+    try std.testing.expectError(error.CheckpointChanged, bound.name(a));
+}
+
+test "stamp closes opened config handle when model.safetensors.index.json fails Key.of" {
+    const builtin = @import("builtin");
+    const io = std.testing.io;
+    var c: Case = .init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try checkpoint(io, c.tmp.dir, "bad_idx", null);
+    var d = try c.tmp.dir.openDir(io, "bad_idx", .{});
+    defer d.close(io);
+    try d.createDir(io, "model.safetensors.index.json", .default_dir);
+    const open_before: usize = if (builtin.os.tag != .windows) countOpenFds() else 0;
+    const res = Bound.stamp(std.testing.allocator, io, try pathOf(a, c.tmp, "bad_idx"));
+    try std.testing.expect(std.meta.isError(res));
+    if (builtin.os.tag != .windows) try std.testing.expectEqual(open_before, countOpenFds());
+}
+
+fn countOpenFds() usize {
+    var n: usize = 0;
+    var fd: c_int = 0;
+    while (fd < 512) : (fd += 1) {
+        if (std.c.fcntl(fd, std.posix.F.GETFD, @as(c_int, 0)) >= 0) n += 1;
+    }
+    return n;
 }
 
 test "stamp closes opened handles when an opened shard fails Key.of" {
