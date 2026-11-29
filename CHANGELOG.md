@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: the Hy4-flash NVFP4 weights host test asserts its expected BF16 rejection instead of printing it as a mismatch.
+
 - CUDA: Flash Next's `FZ_` switches take exactly `0` or `1`, and malformed `TF_FLASHNEXT_*` settings are refused at startup by name with their accepted forms, before the loader takes a stream (#3512).
 
 - Server: `--confidential` starts on macOS when the system's swap is encrypted, read from `vm.swapusage` in place of `mlockall`, which Darwin lacks, and refuses with a fixed message when it is off or unreadable (#5641, refs #5638). Thanks to @kotevcode.
