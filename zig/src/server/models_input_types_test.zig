@@ -47,6 +47,7 @@ pub fn server(vision: ?api.Vision, video_decoder: bool) Server {
     srv.info = .{ .vision = vision };
     srv.config = .{ .served_name = "model", .model_ids = &.{ "model", "alias" } };
     srv.idle_manager = null;
+    srv.switch_state = null; // no --allow-switch: the listing is main's own
     srv.thinking_switch = false;
     srv.effort_levels = &.{};
     srv.think_close = &.{};

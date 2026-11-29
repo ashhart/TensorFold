@@ -52,6 +52,12 @@ pub fn identity(a: Allocator, args: cli.Args) build_identity.Identity {
     return build_identity.of(native, a, @import("build_options").version, args.device);
 }
 
+/// Whether this binary serves `model_type`: a model switch's pre-flight family limit (#4816).
+pub fn servesFamily(model_type: []const u8) bool {
+    for (native.families) |f| if (std.mem.eql(u8, f.model_type, model_type)) return true;
+    return false;
+}
+
 /// The engine for the checkpoint in ``dir``, or null with ``problem`` set.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_type: []const u8, args: cli.Args, problem: *[]const u8) !?Opened {
     if (try environment(a, args)) |why| {

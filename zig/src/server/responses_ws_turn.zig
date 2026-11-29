@@ -170,6 +170,7 @@ fn warm(s: *Session, a: Allocator, cx: *Cx, body: Value, t: translate_mod.Reques
 fn gateProblem(a: Allocator, r: request_gate.Refusal) Problem {
     return switch (r) {
         .draining => .{ .status = 503, .kind = "server_error", .code = wait.restarting.code, .message = wait.restarting.message },
+        .switching => .{ .status = 503, .kind = "server_error", .code = wait.engine_switching.code, .message = wait.engine_switching.message },
         .overloaded => |o| .{ .status = 429, .kind = "rate_limit_error", .code = admission.code(o.reason), .message = admission.message(o.reason) },
         .model_kind => |text| Problem.fromBody(a, 400, text),
         .waiting => |w| blk: {

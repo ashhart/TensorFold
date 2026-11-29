@@ -206,8 +206,24 @@ fn park(m: *Manager) void {
     log.line("idle unload: the engine is closed; the next request reloads it", .{});
 }
 
+/// A caller's own check of a reopened engine before it publishes (`--allow-switch`'s VERIFYING).
+pub const Verify = struct { ctx: *anyopaque, check: *const fn (ctx: *anyopaque, opened: api.Opened) bool };
+
+/// Parks the engine now, on the timer's own path, for a caller that holds the server (`--allow-switch`).
+pub fn parkNow(m: *Manager) void {
+    m.mutex.lockUncancelable(m.io);
+    m.state = .unloading;
+    m.mutex.unlock(m.io);
+    park(m);
+}
+
 /// A request's reload: the parked request drives the reopen; every fallible step runs before the engine publishes.
 pub fn reload(m: *Manager, srv: *server_mod.Server, reply: Allocator, problem_out: *[]const u8) error{ OutOfMemory, ReloadFailed, EngineOpenFailed }!void {
+    return reloadAt(m, srv, reply, m.dir, m.model_type, problem_out, null);
+}
+
+/// `reload` for another checkpoint too (a model switch), with the caller's verify step before the publish.
+pub fn reloadAt(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []const u8, model_type: []const u8, problem_out: *[]const u8, verify: ?Verify) error{ OutOfMemory, ReloadFailed, EngineOpenFailed }!void {
     m.mutex.lockUncancelable(m.io);
     while (m.state == .loading) {
         m.cond.waitUncancelable(m.io, &m.mutex); // one reload at a time: the others wait for publish or failure
@@ -232,7 +248,7 @@ pub fn reload(m: *Manager, srv: *server_mod.Server, reply: Allocator, problem_ou
     scratch.* = .init(m.gpa);
     errdefer @import("idle_unload_closer.zig").destroyScratch(scratch);
     var problem: []const u8 = "";
-    const opened = (m.re.open(m.re.ctx, scratch.allocator(), m.gpa, m.io, m.dir, m.model_type, m.args, &problem) catch {
+    const opened = (m.re.open(m.re.ctx, scratch.allocator(), m.gpa, m.io, dir, model_type, m.args, &problem) catch {
         problem_out.* = try reply.dupe(u8, problem);
         return error.EngineOpenFailed;
     }) orelse {
@@ -248,6 +264,11 @@ pub fn reload(m: *Manager, srv: *server_mod.Server, reply: Allocator, problem_ou
         problem_out.* = "the reopened engine does not draft from the recall record; send the request again";
         return error.ReloadFailed;
     }
+    if (verify) |v| if (!v.check(v.ctx, opened)) { // the caller's own check, before anything publishes
+        opened.close(opened.ctx);
+        problem_out.* = "the reopened engine did not verify";
+        return error.ReloadFailed;
+    };
     var info = opened.engine.info();
     info.thinking_switch = srv.info.thinking_switch; // the chat template's facts, read once at start-up, not the engine's
     info.thinking_applicable = srv.info.thinking_applicable;
@@ -343,11 +364,11 @@ pub fn stopServer(srv: *server_mod.Server) void {
 }
 
 /// The parked stand-in: refuses every submit, reports the server unavailable, holds no weights.
-const Stub = struct {
+pub const Stub = struct {
     gpa: Allocator,
     info: api.Info,
 
-    fn engine(s: *Stub) api.Engine {
+    pub fn engine(s: *Stub) api.Engine {
         return .{ .ctx = s, .vtable = &.{
             .info = infoFn,
             .submit = submitFn,
@@ -375,6 +396,18 @@ const Stub = struct {
         return null;
     }
 };
+
+/// A stand-in for a server whose engine a caller closes outside the timer (a model switch), holding no weights.
+pub fn standIn(gpa: Allocator, info: api.Info) ?*Stub {
+    const stub = gpa.create(Stub) catch return null;
+    stub.* = .{ .gpa = gpa, .info = info };
+    return stub;
+}
+
+/// Frees a stand-in once the new engine has published (it holds no weights).
+pub fn destroyStandIn(gpa: Allocator, stub: *Stub) void {
+    gpa.destroy(stub);
+}
 
 test {
     _ = @import("idle_unload_cases.zig");
