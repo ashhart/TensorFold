@@ -20,7 +20,7 @@ pub const Dory = struct {
     act: [std.enums.values(act_k.Which).len]act_k.Act = undefined,
     acts: usize = 0,
     dense_rows: ?cuda.dense_rows.DenseRows = null,
-    dense: [dense_k.tiles.len]dense_k.Scaled = undefined,
+    dense: [dense_k.tiles.len * 3]dense_k.Scaled = undefined,
     denses: usize = 0,
 
     /// Every Dory registration onto `kernels`; the controls' symbols from the contract_controls image `ctl_mod`.
@@ -46,7 +46,15 @@ pub const Dory = struct {
         for (&self.act) |*t| try kernels.append(a, t.kernel());
         self.dense_rows = try cuda.dense_rows.DenseRows.load(gpu.d);
         for (&self.dense, 0..) |*t, i| {
-            t.* = .{ .rig = .{ .gpu = gpu, .s = s }, .tile = i, .g = &self.dense_rows.? };
+            const tile = i % dense_k.tiles.len;
+            const mode: dense_k.Mode = @fromBackingInt(@intCast(i / dense_k.tiles.len));
+            const v = dense_k.variants[tile];
+            const f: ?cuda.Function = switch (mode) {
+                .original => null,
+                .columns => try self.dense_rows.?.mod.function(v.symbol),
+                .control => try ctl_mod.function(v.control_symbol),
+            };
+            t.* = .{ .rig = .{ .gpu = gpu, .s = s }, .tile = tile, .g = &self.dense_rows.?, .mode = mode, .f = f };
             self.denses += 1;
         }
         for (&self.dense) |*t| try kernels.append(a, t.kernel());
