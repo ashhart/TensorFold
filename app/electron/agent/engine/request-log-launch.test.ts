@@ -160,10 +160,88 @@ async function main() {
       await hc.cleanup()
     }
 
+    // (1) A missing resolver or an 'no engine service yet' answer falls back to the parent env,
+    // while a running launch's definitive null does not.
+    const bare = new Map<string, (...args: any[]) => any>()
+    registerRequestLogView({
+      handle: ((channel: string, handler: (...args: any[]) => any) => { bare.set(channel, handler) }) as any,
+      requireSecurityRole: (() => {}) as any,
+    })
+    const noService = new Map<string, (...args: any[]) => any>()
+    registerRequestLogView({
+      defaultPath: () => undefined,
+      handle: ((channel: string, handler: (...args: any[]) => any) => { noService.set(channel, handler) }) as any,
+      requireSecurityRole: (() => {}) as any,
+    })
+    assert.equal((await bare.get('requestLog:read')!({}, {})).path, P, 'no resolver at all: the parent environment names the file')
+    assert.equal((await noService.get('requestLog:read')!({}, {})).path, P, 'an undefined answer (no engine service yet) keeps the parent environment')
+
+    // (2) The child is spawned with the very value the view reads, even when the saved value was padded.
+    await service.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: ` ${B} ` })
+    await service.load(REPO)
+    await waitFor(() => service.supervisor.status().state === 'ready', 20_000, 'the padded launch')
+    assert.equal(service.requestLogPath(), B, 'the padded value reads as its trimmed path')
+    const paddedServe = (await h.records()).filter((row) => row.kind === 'serve').at(-1)
+    assert.equal(paddedServe.requestLog, B, 'the child was spawned with the same trimmed path the view reads')
+    await service.unload()
+
+    // (3) A child that dies during the context probe never leaves the supervisor 'ready' without one.
+    const hd = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10', FAKE_SERVE_EXIT_AFTER_MS: '1', FAKE_MODELS_NO_CONTEXT: '1' })
+    const dying = new EngineService({
+      binaryPath: '/fake/tensorfold-native', binary: hd.binary, appHome: path.join(hd.root, 'dying'),
+      childEnv: hd.env, totalMemoryBytes: 32 * GIB, pollMs: 20, emit: () => {},
+    })
+    try {
+      await seedModel(hd.hub, REPO)
+      await dying.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
+      // The dying child makes its own load refuse; that is the point of the guard below.
+      await assert.rejects(() => dying.load(REPO), /exited|cancelled/i)
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      const after = dying.supervisor.status()
+      // The ready transition never fires for an exited child: the probe guard refuses it.
+      assert.notEqual(after.state, 'ready', 'a child that died during the probe never leaves the supervisor ready')
+      assert.equal(dying.supervisor.live(), null, 'no endpoint is offered for an exited child')
+      assert.equal(dying.requestLogPath(), A, 'the saved preference governs once the supervisor no longer runs')
+    } finally {
+      dying.shutdown()
+      await hd.cleanup()
+    }
+
+    // (1)+(2) A child that dies at the /tokenize step rejects the load and leaves no endpoint behind.
+    const ht = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10', FAKE_SERVE_EXIT_AFTER_MS: '1', FAKE_MODELS_NO_CONTEXT: '1' })
+    const probing = new EngineService({
+      binaryPath: '/fake/tensorfold-native', binary: ht.binary, appHome: path.join(ht.root, 'probe'),
+      childEnv: ht.env, totalMemoryBytes: 32 * GIB, pollMs: 20, emit: () => {},
+    })
+    try {
+      await seedModel(ht.hub, REPO)
+      await probing.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
+      await assert.rejects(() => probing.load(REPO), /exited|cancelled|context check/i, 'a dead child at /tokenize rejects the load')
+      const probed = probing.supervisor.status()
+      assert.notEqual(probed.state, 'ready', 'a child that died at /tokenize never reaches ready')
+      assert.equal(probed.port, null, 'the dead endpoint is not retained')
+      assert.equal(probed.model, null, 'no model is claimed for a dead child')
+      assert.equal(probed.contextTokens, null, 'no context window is invented for a dead child')
+      assert.equal(probing.supervisor.launchedRequestLogPath, null, 'the dead launch leaves no stale path behind')
+      assert.equal(probing.requestLogPath(), A, 'with the supervisor stopped the saved preference governs again')
+    } finally {
+      probing.shutdown()
+      await ht.cleanup()
+    }
+
     // The production registration must use the launch-aware path, not the saved preference map.
-    const mainApp = await fs.readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '../../main-app.ts'), 'utf8')
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const mainApp = await fs.readFile(path.join(here, '../../main-app.ts'), 'utf8')
     assert.ok(mainApp.includes('.requestLogPath()'), 'the Activity default path reads the running launch')
     assert.ok(!mainApp.includes('envOverrides().TENSORFOLD_REQUEST_LOG'), 'the Activity default path never reads the saved map')
+    assert.ok(mainApp.includes('engineService()?.requestLogPath() })'), 'an absent service answers undefined so the parent environment still governs')
+    // (4) The panel's Refresh resends only a path the human typed, never the auto-filled default.
+    const panel = await fs.readFile(path.join(here, '../../../src/components/settings/RequestLogPanel.tsx'), 'utf8')
+    assert.ok(panel.includes('const edited = useRef(false)'), 'the panel tracks whether the human typed a path')
+    assert.ok(panel.includes('edited.current = next.trim().length > 0; setPath(next)') || panel.includes('edited.current = next.trim().length > 0'), 'typing marks the path as a custom override')
+    assert.ok(panel.includes('load(edited.current ? path.trim() || undefined : undefined)'), 'Refresh resends a typed path and otherwise takes the server default')
+    assert.ok(panel.includes("edited.current ? current : next.path ?? ''"), 'the auto-filled display follows the server answer until the human types')
+    assert.ok(panel.includes('edited.current = next.trim().length > 0'), 'clearing the input back to blank returns the field to the server default')
 
     console.log('request-log launch-time tests passed')
   } finally {
