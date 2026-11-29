@@ -576,7 +576,7 @@ test "qwen27 quant: 5-, 6- and 8-bit g64 keep v1.3.4's K split on decode and pro
     };
 }
 
-test "qwen27 quant: TFQ3 five-row split decode retains two decode chunks" {
+test "qwen27 quant: TFQ3 five-row decode closes chunk and encoder boundaries" {
     const dispatch = @import("src/families/qwen27/tfq3_dispatch.zig");
     var r: mtl.Record = .{};
     var pipes = try dispatch.Pipes.initUnits(a, r.device(), false);
@@ -589,6 +589,12 @@ test "qwen27 quant: TFQ3 five-row split decode retains two decode chunks" {
     r.count = 0;
     try dispatch.encodeTfq3(&pipes, r.encoder(), tf, 3, 256, 1024, .{ .buffer = r.virtual() }, 1024, .{ .buffer = r.virtual() }, 256, 5);
     try t.expectEqual(@as(usize, 6), r.count);
+    try t.expectEqual(@as(usize, 6), r.barriers);
+    r.count = 0;
+    r.barriers = 0;
+    try dispatch.encodeTfq3(&pipes, r.encoder(), tf, 3, 256, 512, .{ .buffer = r.virtual() }, 512, .{ .buffer = r.virtual() }, 256, 5);
+    try t.expectEqual(@as(usize, 4), r.count);
+    try t.expectEqual(@as(usize, 4), r.barriers);
 }
 
 test {
