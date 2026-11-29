@@ -297,9 +297,21 @@ pub const Kolibri = struct {
             l.sampled = true;
         }
         s.cached = 0;
+        s.rebuilt = null;
         l.fill = if (x.prompts != null) try x.resumeShared(s, l) else x.resumeAt(s, l, p.len);
         s.fill_at.store(@intCast(l.fill.?), .monotonic);
+        if (x.rebuild(s)) |from| l.fill = from;
         return l;
+    }
+
+    /// A drafted stream's restore inside the slab's rows: re-run from the slab's first, the drafter's taps as cold.
+    fn rebuild(x: *const Kolibri, s: *Stream) ?u32 {
+        if (s.cached == 0 or !s.drafts or s.max_new < 2 or x.taps.slab == null) return null;
+        const from: u32 = @intCast(s.prompt().len -| tap.slab_rows);
+        if (from >= s.cached) return null; // the pass from the restore fills the whole slab already
+        if (from -| x.m.c.window < s.cached -| x.m.ring) return null; // a key the re-run reads is gone: fillers instead
+        s.rebuilt = from;
+        return from;
     }
 
     /// The kept state's position, restored into the slot (0: none, or not this prompt's); any row resumes exactly.
@@ -339,29 +351,29 @@ pub const Kolibri = struct {
         const p = s.prompt();
         const at = l.fill.?;
         if (s.isCancelled()) {
-            s.keepInterruptedPrefill(@intCast(at));
+            s.keepInterruptedPrefill(@intCast(@max(at, s.cached)));
             return error.Cancelled;
         }
         var end = @min(p.len, (at / prompt_rows + 1) * prompt_rows);
         const marks = if (x.prompts != null) l.marks else s.reuse.marks;
-        for (marks) |mk| if (mk > at and mk < end) {
+        for (marks) |mk| if (mk > @max(at, s.cached) and mk < end) {
             end = mk;
         };
         const ch: fwd.Chain = .{ .slot = l.slot, .p0 = at, .tokens = p[at..end] };
         try x.m.forward(x.ops(), &.{ch}, true, null, l.last);
         try x.taps.keptPrompt(x.gpa, x.m, x.s, ch, p.len);
-        s.fill_at.store(@intCast(end), .monotonic);
+        s.fill_at.store(@intCast(@max(end, s.cached)), .monotonic);
         const done = end == p.len;
         l.fill = if (done) null else end;
         if (done) l.len = p.len;
         if (x.prompts) |pr| {
-            if (!done and std.mem.indexOfScalar(u32, l.marks, @intCast(end)) != null) x.keepPages(pr, s, l, end) catch |e| {
+            if (!done and end > s.cached and std.mem.indexOfScalar(u32, l.marks, @intCast(end)) != null) x.keepPages(pr, s, l, end) catch |e| {
                 std.log.warn("kolibri1: prompt pages not kept: {s}", .{@errorName(e)});
             };
             if (done) pr.report(p.len, s.cached, l.kept);
             return done;
         }
-        if (s.reuse.hook) |hk| if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null) hk.at(hk.ptr, s, @intCast(end));
+        if (s.reuse.hook) |hk| if (end > s.cached and std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null) hk.at(hk.ptr, s, @intCast(end));
         return done;
     }
 
@@ -382,7 +394,7 @@ pub const Kolibri = struct {
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) !void {
         const l = self(ptr).lanes.getPtr(s) orelse return;
-        if (l.fill) |at| s.keepInterruptedPrefill(@intCast(at));
+        if (l.fill) |at| s.keepInterruptedPrefill(@intCast(@max(at, s.cached)));
     }
 
     fn handle(x: *Kolibri) usize {

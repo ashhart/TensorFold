@@ -319,7 +319,7 @@ pub const Drafter = struct {
     }
 
     pub fn drafter(x: *Drafter) dr.Drafter {
-        return .{ .kind = "EAGLE-3", .lazy = true, .ptr = x, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn } };
+        return .{ .kind = "EAGLE-3", .lazy = true, .fresh_only = true, .ptr = x, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn } };
     }
 
     fn cast(ptr: *anyopaque) *Drafter {
@@ -374,7 +374,8 @@ pub const Drafter = struct {
         for (items) |it| {
             const f = it.features;
             if (f.rows == 0) continue;
-            const end = it.stream.prompt().len -| 1; // a prompt chunk's rows a window before the prompt's last are never read
+            // a prompt chunk's rows a window before the prompt's last are never read
+            const end = it.stream.prompt().len -| 1;
             try parts.append(x.gpa, .{ .rows = rows.items[at..][0..f.rows], .taps = f.buffer + f.offset, .end = end });
             at += f.rows;
             const l = x.lanes.getPtr(it.stream).?;
