@@ -110,6 +110,8 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_Q27_TAIL", .scope = .cuda, .kind = .word, .words = &.{"off"}, .forms = "off (default: each nudged sequence's tail rows)" },
     .{ .name = "TF_Q27_GEMM", .scope = .cuda, .kind = .word, .words = &.{"narrow"}, .forms = "narrow (default: 128x128 tiles)" },
     .{ .name = "TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS", .scope = .cuda, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .scope = .common, .kind = .flag, .forms = "0 or 1 (1 writes a chained page only after its second keep; default 0)" },
+    .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .scope = .common, .kind = .size, .min = 1, .max = std.math.maxInt(u64) / (1024 * 1024), .forms = "whole MiB of free memory required to retain checked SSD payloads in RAM (unset: cache off)" },
     .{ .name = "TF_PROMPT_INTERMEDIATE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_Q35_DFLASH_ABSORB_BATCH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_Q35_DFLASH_TRACE", .scope = .cuda, .kind = .path, .forms = "a JSONL output path without control characters (unset or blank: no DFlash proposal trace)" },

@@ -248,6 +248,8 @@ reports the setting's own value, does not count as logging.
 | `TENSORFOLD_RESTORE_PREFETCH` | release, tool, test | other |
 | `TENSORFOLD_RESTORE_PREFETCH_GIB` | release, tool, test | other |
 | `TENSORFOLD_RESTORE_PREFETCH_MS` | release, tool, test | other |
+| `TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB` | release, tool, test | other |
+| `TENSORFOLD_ROWS_SECOND_SIGHT` | release, tool, test | other |
 | `TENSORFOLD_ROWS_SYNC` | release, tool, test | other |
 | `TENSORFOLD_SEED_SALT` | release, tool, test | other |
 | `TENSORFOLD_SPARK25_KV_PAGES` | release, tool, test | other |
