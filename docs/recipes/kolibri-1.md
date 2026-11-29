@@ -101,19 +101,23 @@ allocated: about 0.44 GiB with one stream, plus a 23 MiB slot for each further s
 the first stream's paged window). `--parallel 1`, `2` and `3` time the rounds their slots can take.
 
 GB10, 24 prompts of 256 tokens, a distinct prompt per stream. Each stream count ran alone, every run on a freshly
-started server (page cache dropped before each start): a noise floor from 3 rounds of main against itself, then 5
+started server (page cache dropped before each start): a noise floor from a round of main against itself, then 3
 rounds of A-B-B-A with main's copy drafts as A. Every run of both arms gave the same replies.
 
 | cell | copy drafts | with `--drafter` | median gap | noise floor | rounds worse |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 stream, greedy, tok/s | 51.3 | 65.4 | +27.9 % | 0.6 % | 0 of 5 |
-| 1 stream, default sampling, tok/s | 52.6 | 69.5 | +32.1 % | 0.8 % | 0 of 5 |
-| 4 streams, tok/s | 108.7 | 113.2 | +4.1 % | 0.4 % | 0 of 5 |
-| 8 streams, tok/s | 139.1 | 136.5 | -1.9 % | 1.4 % | 5 of 5 |
-| cold 7,900-token prompt, first token, s | 3.64 | 5.16 | -41.8 % | 0.5 % | 5 of 5 |
+| 1 stream, greedy, tok/s | 51.3 | 65.7 | +27.9 % | 0.33 % | 0 of 3 |
+| 1 stream, default sampling, tok/s | 52.7 | 65.8 | +24.4 % | 0.02 % | 0 of 3 |
+| 4 streams, tok/s | 109.3 | 114.1 | +4.1 % | 0.02 % | 0 of 3 |
+| 8 streams, tok/s | 140.5 | 138.8 | -1.1 % | 0.53 % | 3 of 3 |
+| cold 7,899-token prompt, first token, s | 3.635 | 1.976 | +45.7 % | 0.04 % | 0 of 3 |
+| same prompt, first to second token, s | 0.021 | 0.079 | -283 % | 2.38 % | 3 of 3 |
 
-Tokens a round: 1.07 with copy drafts; with the drafter about 2.0, 1.63 and 1.66 at 1, 4 and 8 streams.
+Tokens a round: 1.07 with copy drafts; with the drafter 1.96, 1.54 and 1.63 at 1, 4 and 8 streams.
 
-Two cells are slower. At 8 streams, the drafter's absorb pass (it reads the drafter's weights every round, about
-1 ms) costs more than the drafts gain. On a cold prompt, the drafter absorbs every prompt row in 32-row
-`dense_rows` tiles, about 0.19 ms a row (1.4 of the 1.5 s, by nsys).
+The drafter absorbs a prompt's rows after its first token, before its first draft: the first token comes 1.66 s
+sooner, the second 58 ms later, so the second token of a cold prompt still lands 1.6 s sooner (2.05 against 3.66 s).
+At 8 streams the absorb pass of each round (it reads the drafter's weights, about 1 ms) costs more than the drafts
+gain. A prompt-cache hit keeps its restore: the drafter's state is rebuilt from the prompt's first row when the
+prompt fits its 2,048-row window and the restore lies within the target's sliding window (512 rows); other restores
+inside the drafter's window draft fillers, and their replies are a cold prompt's.
