@@ -21,7 +21,8 @@ python3 tools/bulk_openai.py http://127.0.0.1:8080 requests.jsonl results.jsonl 
 
 Use `--api-key-env TF_BENCH_KEY` to read a credential from that environment variable. Credentials are never accepted
 in a URL or copied into request metadata. Explicit output bodies are retained, with the selected credential
-redacted from returned payloads. Treat input and result files as sensitive application data.
+redacted from returned payloads. If redaction makes dictionary keys collide, numeric suffixes retain every entry
+without restoring the credential text. Treat input and result files as sensitive application data.
 
 Supported paths are `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/rerank`,
 `/v2/rerank`, `/v1/score` and `/v1/decisions`. Responses must be foreground, nonstreamed responses. These paths are
@@ -56,7 +57,9 @@ and input/output aliases and symlink result files are refused.
 
 A torn final record is refused unless `--resume --repair-tail` explicitly permits truncating only that incomplete
 last line. Any preceding corrupt or mismatched record still refuses the run. Complete HTTP errors and transport
-failures stay committed and are not retried. To retry failures, deliberately create a new input and result file.
+failures stay committed and are not retried. Failure classification uses the unredacted response and is stored as
+a checksummed `_failed` boolean; resume uses that outcome even when redaction changed a returned `error` key.
+To retry failures, deliberately create a new input and result file.
 
 There is no server idempotency guarantee. If a process stops after the server executes a request but before the
 result is committed, resuming can execute that uncommitted request again. Do not use this client to repeat
