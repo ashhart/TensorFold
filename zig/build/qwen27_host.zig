@@ -25,6 +25,8 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     const dflash_argmax = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen27_dflash_argmax_host.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{ .{ .name = "metal", .module = recording_metal }, .{ .name = "core", .module = recording_core } } }) }));
     b.step("test-qwen27-dflash-argmax-host", "DFlash2 matcher keeps main's one-pass argmax without a device").dependOn(&dflash_argmax.step);
     test_step.dependOn(&dflash_argmax.step);
+    const phase_trace = b.createModule(.{ .root_source_file = b.path("zig/src/metal/phase_trace.zig"), .target = b.graph.host });
+    b.step("test-qwen27-phase-trace-host", "Timestamp arithmetic and disabled trace without GPU work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = phase_trace })).step);
     const metrics = b.createModule(.{ .root_source_file = b.path("zig/src/metal/pass_metrics.zig"), .target = b.graph.host });
     b.step("test-qwen27-pass-metrics-host", "Pass timing and forwarding allocator without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metrics })).step);
     const mtp_flags = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_mtp_flags.zig"), .target = b.graph.host }) }));

@@ -688,6 +688,7 @@ reports the setting's own value, does not count as logging.
 | `TF_Q27_METAL4` | release, tool, test | other |
 | `TF_Q27_MTP_GPU_PICK` | release, tool, test | other |
 | `TF_Q27_PASS_PROFILE` | release, tool, test | logs |
+| `TF_Q27_PHASE_TRACE` | release, tool, test | logs |
 | `TF_Q27_POCKET_OFF` | release, tool, test | other |
 | `TF_Q27_PROFILE` | release, tool, test | logs |
 | `TF_Q27_QK` | release, tool, test | other |
