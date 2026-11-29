@@ -209,6 +209,34 @@ class ResumeTests(Workspace):
         self.assertEqual(len(record["_sha256"]), 64)
         self.assertEqual(self.ledger(plan, resume=True, key="e").count, 1)
 
+    def test_redacted_api_error_is_failure_on_fresh_run_and_resume(self):
+        args = ["http://127.0.0.1:1", str(self.source), str(self.output)]
+        response = {"status_code": 200, "body": {"error": {"code": "bad"}}, "request_id": None}
+        with patch("bulk_openai.read_api_key", return_value="e"), patch("bulk_openai.Client") as client:
+            client.return_value.post.return_value = response
+            self.assertEqual(main(args), 1)
+            record = json.loads(self.output.read_text())
+            self.assertIs(record["_failed"], True)
+            self.assertNotIn("error", record["response"]["body"])
+            client.reset_mock()
+            self.assertEqual(main(args + ["--resume"]), 1)
+            client.assert_not_called()
+
+    def test_redaction_collisions_retain_keys_on_fresh_run_and_resume(self):
+        args = ["http://127.0.0.1:1", str(self.source), str(self.output)]
+        body = {"e": 1, "[REDACTED]": 2, "[REDACTED]#2": 3}
+        response = {"status_code": 200, "body": body, "request_id": None}
+        with patch("bulk_openai.read_api_key", return_value="e"), patch("bulk_openai.Client") as client:
+            client.return_value.post.return_value = response
+            self.assertEqual(main(args), 0)
+            returned = json.loads(self.output.read_text())["response"]["body"]
+            self.assertEqual(len(returned), len(body))
+            self.assertEqual(sorted(returned.values()), [1, 2, 3])
+            self.assertNotIn("e", returned)
+            client.reset_mock()
+            self.assertEqual(main(args + ["--resume"]), 0)
+            client.assert_not_called()
+
 
 class TransportTests(Workspace):
     def test_ordered_results_and_bounded_concurrency(self):
