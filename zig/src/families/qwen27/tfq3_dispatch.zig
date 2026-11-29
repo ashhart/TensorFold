@@ -216,7 +216,7 @@ pub fn encodeTfq3(
             e.dispatchGroups(mtl.Size.of(n / 128, (take + 31) / 32, 1), mtl.Size.of(128, 1, 1));
         }
         done += take;
-        if (done < rows) e.barrier();
+        e.barrier();
     }
 }
 
