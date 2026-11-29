@@ -10,13 +10,14 @@ const launch = @import("cuda_launch.zig");
 const slide_adapter = @import("slide_adapter.zig");
 const device_cli = @import("cuda_device.zig");
 const registry = @import("cuda_families.zig").registry;
+/// The plan's shape (its domains and the checkpoint's own tower) lives where every host can test it.
+const plan_shape = @import("cuda_plan_shape.zig");
 const Allocator = std.mem.Allocator;
 
-/// A family's resolved placement and window, before any driver work.
-pub const Resolved = struct { open: api.Open, window: i64 };
-
-/// A family's weight plan and the device pool it would allocate into.
-pub const Weighed = struct { weights: u64, pool: budget.Pool, held: u64 };
+pub const Resolved = plan_shape.Resolved;
+pub const Weighed = plan_shape.Weighed;
+pub const shape = plan_shape.shape;
+const vision = plan_shape.vision;
 
 /// The placement and window the cold path opens with: aliases resolved, family refusals applied, the window clamped.
 pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?Resolved {
@@ -61,41 +62,49 @@ pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, prob
 pub fn weigh(comptime F: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, problem: *[]const u8) !?Weighed {
     const pool = try family_memory.pool(a, io, ctx, problem) orelse return null;
     const weights = try family_memory.weights(F, a, io, o, problem) orelse return null;
-    return .{ .weights = weights, .pool = pool, .held = cuda.usage(false).device };
-}
-
-/// The typed plan: placement, window, weights and the per-domain pool; loading still establishes the KV and staging.
-pub fn shape(r: Resolved, w: Weighed) api.Plan {
-    const usage = cuda.usage(false);
-    return .{
-        .open = r.open,
-        .context = @intCast(@max(r.window, 0)),
-        .weights = w.weights,
-        .device_need = w.weights, // the one device allocation the pre-load path can prove
-        .host_need = 0,
-        .device = .{ .capacity = w.pool.total, .available = w.pool.free, .owned = w.held, .limit = w.pool.limit, .reserve = w.pool.reserve },
-        // pinned host buffers are the one host-side allocation the ledger counts before loading
-        .host = .{ .owned = usage.host },
-        .release = .cuda_process_ledger,
-        .persistent = 0, // the process ledger counts live buffers; a clean close returns them all
-        .unavailable = "the per-stream KV, staging and stream count are established by the family at load, so a switch cannot plan them before teardown",
-    };
+    return .{ .weights = weights, .pool = pool, .held = cuda.usage(false).device, .host = budget.hostMemory(a, io) };
 }
 
 /// The plan for `asked` on this build, read from a short-lived primary-context retain; null with `problem` set.
 pub fn plan(a: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?api.Plan {
-    const at = @import("cuda_alias.zig").which(asked.model_type) orelse {
-        problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{asked.model_type});
+    // the same startup checks the cold path runs, in its own order: a switch never plans what `open` refuses
+    if (try refusals.startup(a, asked, problem)) return null;
+    if (@import("save_admission.zig").refused(io, asked.dir, problem)) return null;
+    const moss_image = @import("moss_image_spec.zig").recognize(a, io, asked.dir);
+    const targets: refusals.Targets = .{ .built_sm = cuda.kernels.built_sm, .sms = cuda.kernels.target_sms };
+    if (try refusals.sm110Startup(a, io, asked, moss_image, targets, device_cli.selectedCapability, problem)) return null;
+    if (refusals.backend(asked)) |why| {
+        problem.* = why;
         return null;
-    };
+    }
+    const at = @import("cuda_alias.zig").which(asked.model_type) orelse
+        return unsupported(a, asked, moss_image, problem);
     inline for (registry, 0..) |F, k| if (at == k) return planWith(F, a, io, asked, problem);
-    problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{asked.model_type});
+    return unsupported(a, asked, moss_image, problem);
+}
+
+/// The families `cuda.open` serves outside the registration table: their own opens price them, so a switch cannot.
+fn unsupported(a: Allocator, asked: api.Open, moss_image: bool, problem: *[]const u8) ?api.Plan {
+    const reason: ?[]const u8 = if (moss_image)
+        "this checkpoint serves pictures rather than tokens: its plan is established by its own open, so a switch cannot plan it before teardown"
+    else if (@import("cuda_open.zig").specialType(asked.model_type) or std.mem.eql(u8, asked.model_type, "qwen3"))
+        "this family opens outside the CUDA registration table: its weights are priced by its own open, so a switch cannot plan it before teardown"
+    else
+        null;
+    if (reason) |why| {
+        problem.* = why;
+        return null;
+    }
+    problem.* = std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{asked.model_type}) catch "this build has no CUDA backend for that checkpoint";
     return null;
 }
 
 fn planWith(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?api.Plan {
     const r = (try resolve(F, a, io, asked, problem)) orelse return null;
-    const device = try device_cli.setting(a, r.open.device, "TF_CUDA_DEVICE", 0, problem) orelse return null;
+    // the plan's open is the checkpoint's own: `--vision` counts only where the checkpoint declares a tower (#4816)
+    var open = r.open;
+    if (open.vision != null) open.vision = try vision(a, io, open, problem) orelse return null;
+    const device = try device_cli.setting(a, open.device, "TF_CUDA_DEVICE", 0, problem) orelse return null;
     var driver = cuda.Driver.open() catch |e| {
         problem.* = try std.fmt.allocPrint(a, "no CUDA driver ({s})", .{@errorName(e)});
         return null;
@@ -111,8 +120,8 @@ fn planWith(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, problem
         return null;
     };
     defer view.deinit();
-    const w = (try weigh(F, a, io, &view.ctx, r.open, problem)) orelse return null;
-    return shape(r, w);
+    const w = (try weigh(F, a, io, &view.ctx, open, problem)) orelse return null;
+    return shape(.{ .open = open, .window = r.window }, w);
 }
 
 /// The bytes this process's CUDA ledger says are live now, per domain: the release evidence a close is checked against.
@@ -121,27 +130,21 @@ pub fn owned() api.Owned {
     return .{ .device = u.device, .host = u.host };
 }
 
-test "plan shape: the device domain carries the pool's capacity, free bytes, limit and reserve" {
-    const r: Resolved = .{ .open = .{ .dir = "x", .model_type = "stub" }, .window = 4096 };
-    const w: Weighed = .{ .weights = 3 << 30, .held = 1 << 30, .pool = .{ .free = 20 << 30, .total = 24 << 30, .reserve = 2 << 30, .limit = 22 << 30, .unified = false } };
-    const p = shape(r, w);
-    try std.testing.expectEqual(@as(u64, 4096), p.context);
-    try std.testing.expectEqual(@as(u64, 3 << 30), p.device_need);
-    try std.testing.expectEqual(@as(?u64, 24 << 30), p.device.capacity);
-    try std.testing.expectEqual(@as(?u64, 20 << 30), p.device.available);
-    try std.testing.expectEqual(@as(?u64, 22 << 30), p.device.limit);
-    try std.testing.expectEqual(@as(u64, 2 << 30), p.device.reserve);
-    try std.testing.expectEqual(api.Release.cuda_process_ledger, p.release);
-    // 20 free less the 2 GiB reserve, under the 22 GiB limit from the 1 GiB already owned
-    try std.testing.expectEqual(@as(?u64, 18 << 30), p.device.room());
-    // the per-stream KV and staging are not planned before a load: a switch must not treat the plan as fit
-    try std.testing.expect(p.unavailable.len > 0);
-}
-
-test "plan shape: a device plan past its room is visible before any teardown" {
-    const r: Resolved = .{ .open = .{ .dir = "x", .model_type = "stub" }, .window = 4096 };
-    const small: Weighed = .{ .weights = 5 << 30, .held = 0, .pool = .{ .free = 6 << 30, .total = 12 << 30, .reserve = 2 << 30, .limit = null, .unified = false } };
-    const p = shape(r, small);
-    try std.testing.expectEqual(@as(?u64, 4 << 30), p.device.room());
-    try std.testing.expect(p.device_need > p.device.room().?); // 5 GiB of weights against 4 GiB of room is refused
+test "plan: a family outside the registration table is refused by name before any driver" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    for ([_][]const u8{ "qwen3", "qwen4", "fish_omni", "zonos3", "lfm2_vl", "not_a_family" }) |model_type| {
+        var problem: []const u8 = "";
+        const made = try plan(a, io, .{ .dir = dir, .model_type = model_type }, &problem);
+        try std.testing.expect(made == null);
+        try std.testing.expect(problem.len > 0);
+        // the four the table does not hold say so; an unknown name says the build has no backend
+        const outside = !std.mem.eql(u8, model_type, "not_a_family");
+        try std.testing.expectEqual(outside, std.mem.indexOf(u8, problem, "outside the CUDA registration table") != null);
+    }
 }
