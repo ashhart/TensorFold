@@ -133,13 +133,14 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                     try e.promptAttention(@intCast(ai), t0, total);
                 } else {
                     const args = .{ geo, e.qn, t_segs, t_rows, t_anc, @as(c_int, ai), t_params, @as(f32, 1.0 / 16.0), e.pm, e.pl, e.po };
-                    const tile_rows: usize = if (shape.mt2) 32 / group else 64 / group;
+                    const tile_rows = attention.tileRows(shape, group);
                     const groups = (total + tile_rows - 1) / tile_rows;
                     const rows_args = .{ geo, e.qn, t_segs, t_rows, t_anc, @as(c_int, ai), t_params, @as(f32, 1.0 / 16.0), @as(c_int, @intCast(total)), e.pm, e.pl, e.po };
                     if (e.kv8) {
-                        try launch(e, if (shape.paged) e.fp8.attn_partial else e.fp8.attn_partial8_whole, sig.attn_partial8, .{ total, max_chunks, g.kv_heads }, .{ 128, 1, 1 }, args);
-                        const rows_fn = if (shape.mt2) (if (shape.paged) e.mt2.paged else e.mt2.whole) else (if (shape.join) e.fp8.attn_rows_join else if (shape.paged) e.fp8.attn_rows else e.fp8.attn_rows8_whole);
-                        try launch(e, rows_fn, sig.attn_rows8, .{ groups, max_chunks, g.kv_heads }, .{ if (shape.mt2) @as(usize, 128) else 256, 1, 1 }, rows_args);
+                        const partial_fn = attention.partial8(shape, .{ .paged = e.fp8.attn_partial, .whole = e.fp8.attn_partial8_whole });
+                        try launch(e, partial_fn, sig.attn_partial8, .{ total, max_chunks, g.kv_heads }, .{ 128, 1, 1 }, args);
+                        const rows_fn = attention.rows8(shape, .{ .w2whole = e.mt2.w2whole, .mt2_paged = e.mt2.paged, .mt2_whole = e.mt2.whole, .join = e.fp8.attn_rows_join, .paged = e.fp8.attn_rows, .whole = e.fp8.attn_rows8_whole });
+                        try launch(e, rows_fn, sig.attn_rows8, .{ groups, max_chunks, g.kv_heads }, .{ attention.rows8Threads(shape), 1, 1 }, rows_args);
                     } else {
                         const rows_only = attention.rowsOnly(e.attention_all_rows, prompt, total);
                         const bf16_rows_args = .{ geo, e.qn, t_segs, t_rows, t_anc, @as(c_int, ai), t_params, @as(f32, 1.0 / 16.0), @as(c_int, @intCast(total)), e.pm, e.pl, e.po, rows_only };

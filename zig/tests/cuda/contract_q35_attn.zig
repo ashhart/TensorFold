@@ -29,9 +29,9 @@ const Ancestor = extern struct { bits: u64, depth: u32, chain: u32 };
 
 pub const Cache = enum { bf16, fp8 };
 
-/// A registered form: cache/layout controls, optional wrong-output control, and the exact all-length BF16 opt-in.
-pub const Form = struct { cache: Cache, control: bool = false, mt2: bool = false, whole: bool = false, all_rows: bool = false };
-pub const forms = [_]Form{ .{ .cache = .bf16 }, .{ .cache = .fp8 }, .{ .cache = .bf16, .control = true }, .{ .cache = .fp8, .mt2 = true }, .{ .cache = .fp8, .mt2 = true, .whole = true }, .{ .cache = .bf16, .all_rows = true } };
+/// A registered form: cache/layout, a wrong-output control, the all-length BF16 opt-in and TF_QWEN_DECODE_W2's tile.
+pub const Form = struct { cache: Cache, control: bool = false, mt2: bool = false, w2: bool = false, whole: bool = false, all_rows: bool = false };
+pub const forms = [_]Form{ .{ .cache = .bf16 }, .{ .cache = .fp8 }, .{ .cache = .bf16, .control = true }, .{ .cache = .fp8, .mt2 = true }, .{ .cache = .fp8, .mt2 = true, .whole = true }, .{ .cache = .bf16, .all_rows = true }, .{ .cache = .fp8, .w2 = true, .whole = true }, .{ .cache = .fp8, .w2 = true, .whole = true, .control = true } };
 
 /// A row's merged output sums every key it sees, then the chunks' partials (at most 64).
 fn keyChain(s: c.Shape) usize {
@@ -45,18 +45,21 @@ const stress_keys = 2048;
 const nan_key = "a NaN key in one of a row's several chunks leaves the row finite: tf_q35_attn_merge skips that chunk";
 
 pub fn spec(f: Form) c.Spec {
-    const name = if (f.all_rows) "cuda qwen35 opt-in all-length BF16 rows attention" else if (f.mt2) (if (f.whole) "cuda qwen35 MT2 fp8 whole attention" else "cuda qwen35 MT2 fp8 paged attention") else switch (f.cache) {
+    const name = if (f.w2) (if (f.control) "control qwen35 w2 fp8 whole attention dropping each row's last chunk" else "cuda qwen35 w2 fp8 whole attention (TF_QWEN_DECODE_W2)") else if (f.all_rows) "cuda qwen35 opt-in all-length BF16 rows attention" else if (f.mt2) (if (f.whole) "cuda qwen35 MT2 fp8 whole attention" else "cuda qwen35 MT2 fp8 paged attention") else switch (f.cache) {
         .bf16 => if (f.control) "control qwen35 attention dropping each row's last chunk" else "cuda qwen35 decode attention, bf16 cache (tf_q35_attn_partial, tf_q35_attn_merge)",
         .fp8 => "cuda qwen35 decode attention, fp8 cache (tf_q35_attn_partial8, tf_q35_attn_merge)",
     };
     // Required opt-in cells plus the established short/long, multi-window, prompt-chain and MT2 coverage.
-    const served: []const c.Shape = if (f.all_rows) &.{
+    const served: []const c.Shape = if (f.w2 and f.control) &.{.{ .rows = 8, .n = qh, .k = 9000 }} else if (f.w2) &.{
+        .{ .rows = 6, .n = qh, .k = 139264 },  .{ .rows = 7, .n = qh, .k = 139265 }, .{ .rows = 8, .n = qh, .k = 150000 }, .{ .rows = 9, .n = qh, .k = 141000 },
+        .{ .rows = 10, .n = qh, .k = 140001 }, .{ .rows = 10, .n = qh, .k = 8192 },  .{ .rows = 1, .n = qh, .k = 700 },    .{ .rows = 16, .n = qh, .k = 65535 },
+    } else if (f.all_rows) &.{
         .{ .rows = 1, .n = qh, .k = 512 },   .{ .rows = 4, .n = qh, .k = 512 },   .{ .rows = 8, .n = qh, .k = 512 },   .{ .rows = 16, .n = qh, .k = 512 },
         .{ .rows = 1, .n = qh, .k = 2048 },  .{ .rows = 4, .n = qh, .k = 2048 },  .{ .rows = 8, .n = qh, .k = 2048 },  .{ .rows = 16, .n = qh, .k = 2048 },
         .{ .rows = 1, .n = qh, .k = 7168 },  .{ .rows = 4, .n = qh, .k = 7168 },  .{ .rows = 8, .n = qh, .k = 7168 },  .{ .rows = 16, .n = qh, .k = 7168 },
         .{ .rows = 1, .n = qh, .k = 16384 }, .{ .rows = 4, .n = qh, .k = 16384 }, .{ .rows = 8, .n = qh, .k = 16384 }, .{ .rows = 16, .n = qh, .k = 16384 },
     } else if (f.mt2) &.{ .{ .rows = 1, .n = qh, .k = 512 }, .{ .rows = 1, .n = qh, .k = 8191 }, .{ .rows = 1, .n = qh, .k = 8192 }, .{ .rows = 3, .n = qh, .k = 32768 }, .{ .rows = 5, .n = qh, .k = 9000 }, .{ .rows = 6, .n = qh, .k = 9000 }, .{ .rows = 16, .n = qh, .k = 65535 }, .{ .rows = 1, .n = qh, .k = 122779 } } else &.{ .{ .rows = 16, .n = qh, .k = 2100 }, .{ .rows = 64, .n = qh, .k = 700 }, .{ .rows = 128, .n = qh, .k = 300 }, .{ .rows = 16, .n = qh, .k = 9000 }, .{ .rows = 64, .n = qh, .k = 9000 } };
-    return .{ .name = name, .accum = .f32, .depth = keyChain, .ops = 3, .out = .bf16, .replaces = if (f.mt2) "the four-MMA FP8 row tile" else "the chunk-major grid (each row alone)", .tiles = .{ .{ .size = if (f.mt2) 32 / group else width }, .{}, .{ .size = 128 } }, .served = served, .sums = .{ .why = attn.why }, .known = .{ .gate = .nonfinite, .finding = nan_key } };
+    return .{ .name = name, .accum = .f32, .depth = keyChain, .ops = 3, .out = .bf16, .replaces = if (f.mt2) "the four-MMA FP8 row tile" else if (f.w2) "tf_q35_attn_rows8_whole's row tile (a warp a 16-line m-tile)" else "the chunk-major grid (each row alone)", .tiles = .{ .{ .size = if (f.mt2) 32 / group else if (f.w2) 64 / group else width }, .{}, .{ .size = 128 } }, .served = served, .sums = .{ .why = attn.why }, .known = .{ .gate = .nonfinite, .finding = nan_key } };
 }
 
 pub const Q35 = struct {
@@ -83,7 +86,7 @@ pub const Q35 = struct {
 
     pub fn init(rig: rig_.Rig, form: Form, bf16: cuda.Module, fp8: cuda.Module) !Q35 {
         const partial = try if (form.cache == .fp8) fp8.function("tf_q35_attn_partial8") else bf16.function("tf_q35_attn_partial");
-        const long_rows = try if (form.mt2) fp8.function(if (form.whole) "tf_q35_attn_rows8_mt2_whole" else "tf_q35_attn_rows8_mt2") else if (form.cache == .fp8) fp8.function("tf_q35_attn_rows8") else bf16.function("tf_q35_attn_rows");
+        const long_rows = try if (form.w2) fp8.function("tf_q35_attn_rows8_w2_whole") else if (form.mt2) fp8.function(if (form.whole) "tf_q35_attn_rows8_mt2_whole" else "tf_q35_attn_rows8_mt2") else if (form.cache == .fp8) fp8.function("tf_q35_attn_rows8") else bf16.function("tf_q35_attn_rows");
         if (form.cache == .bf16) {
             try partial.allowDynamicShared(attn_tiles);
             try long_rows.allowDynamicShared(attn_tiles);
@@ -326,7 +329,7 @@ pub const Q35 = struct {
         if (!rows_only) try cuda.launch.launch(self.partial, .{ .grid = .{ .x = @intCast(n), .y = @intCast(z), .z = kvh }, .block = .{ .x = 128 }, .shared = shared }, self.rig.s, &args);
         const tile: usize = if (self.form.mt2) 32 / group else 64 / group;
         const groups = (n + tile - 1) / tile;
-        try cuda.launch.launch(self.long_rows, .{ .grid = .{ .x = @intCast(groups), .y = @intCast(z), .z = kvh }, .block = .{ .x = if (self.form.mt2) @as(u32, 128) else 256 }, .shared = shared }, self.rig.s, &rows_args);
+        try cuda.launch.launch(self.long_rows, .{ .grid = .{ .x = @intCast(groups), .y = @intCast(z), .z = kvh }, .block = .{ .x = if (self.form.mt2 or self.form.w2) @as(u32, 128) else 256 }, .shared = shared }, self.rig.s, &rows_args);
     }
 
     fn launchMerge(self: *Q35, p: [3]u64, out: u64) !void {
@@ -346,12 +349,15 @@ pub const Q35 = struct {
         const p = self.base[0..3].*;
         const original = self.long_rows;
         const mt2 = self.form.mt2;
+        const w2 = self.form.w2;
         defer {
             self.long_rows = original;
             self.form.mt2 = mt2;
+            self.form.w2 = w2;
         }
         self.long_rows = self.original_rows;
         self.form.mt2 = false;
+        self.form.w2 = false;
         for (0..self.shape.rows) |m| try self.launchPartial(1, m, maxch, p);
         try self.launchMerge(p, self.base[3]);
         return self.rig.bytes(self.base[3], self.count() * 2);
