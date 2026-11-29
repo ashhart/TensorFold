@@ -63,6 +63,7 @@ pub fn build(gpa: std.mem.Allocator) !*model_.Model {
     for (&precisions, 0..) |*p, i| p.* = if (i < 20) .nvfp4 else .mxfp8;
     m.weight_plan = try layer_plan.build(&m.config.text, &precisions);
     m.matvec_outputs = .four;
+    m.serial_chains = false;
     try m.initPipelines();
     errdefer {
         m.sample.deinit();
