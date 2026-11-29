@@ -92,6 +92,7 @@ pub const cuda_pending = @import("qwen_exlr8_records.zig").cuda ++ @import("exlr
     @import("registry_media.zig").cuda_pending ++
     @import("h3_image_cuda_records.zig").records;
 pub const metal_before = @import("fsr_records.zig").metal ++
+    @import("tfq3_records.zig").metal ++
     @import("scale_index_records.zig").metal ++
     @import("lfm3_records.zig").metal;
 pub const all_metal = @import("exlr8_records.zig").metal ++ @import("penalties_records.zig").records ++

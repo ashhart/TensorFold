@@ -24,6 +24,7 @@ const flash_pool = @import("metal_flashnext_pool.zig");
 const flash = @import("metal_flashnext.zig");
 const fsr = @import("metal_fsr.zig");
 const flash_index = @import("metal_flashnext_index.zig");
+const tfq3_dedup = @import("metal_flashnext_tfq3_dedup.zig");
 const gemma = @import("metal_gemma4.zig");
 const gemma_embed = @import("metal_gemma4_embed.zig");
 const gemma_mixed = @import("metal_gemma4_mixed.zig");
@@ -224,6 +225,18 @@ pub fn main(init: std.process.Init) !u8 {
         index_probes[index_made] = .{ .a = a, .device = device, .queue = queue, .control = control };
         index_made += 1;
         try kernels.append(a, index_probes[index_made - 1].kernel());
+    }
+    var dedup_probes: [std.enums.values(tfq3_dedup.Control).len]tfq3_dedup.Dedup = undefined;
+    var dedup_made: usize = 0;
+    defer for (dedup_probes[0..dedup_made]) |*probe| probe.deinit();
+    for (std.enums.values(tfq3_dedup.Control)) |control| {
+        if (!wanted(o, tfq3_dedup.name(control))) continue;
+        dedup_probes[dedup_made] = tfq3_dedup.Dedup.init(a, device, queue, control) catch |err| {
+            try kernels.append(a, .{ .spec = tfq3_dedup.spec(control), .ctx = undefined, .vt = undefined, .control = tfq3_dedup.gate(control), .init_error = err });
+            continue;
+        };
+        dedup_made += 1;
+        try kernels.append(a, dedup_probes[dedup_made - 1].kernel());
     }
     var d3norm: ?drama3_k.Norm = null;
     defer if (d3norm) |*n| n.deinit();
