@@ -4,11 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server, Qwen3.5 and GLM: the three busiest 600-line sources (the start-CLI tests, Qwen3.5's CUDA engine launch wrappers, GLM's CUDA engine prompt pass) split into their own files, leaving room under the cap; no call site changes (#5583).
+
 - Inkling 2 Small EXL3 on Metal: the non-looped 48-layer forward, its Metal ops with kernel-contract gates and launch-limit records, and disk-pack loader and oracle tests; Inkling 2 Mini is unchanged (#5105). Thanks to @trozzelle.
 
 - Qwen3.8-27B on Metal: prompt-attention threadgroups whose keys all lie past the causal edge write empty partials and return before any barrier, and other chunks stop their key loop at that row's last 32-key tile, so a prompt pass stops reading keys every row masks out; partials, mixer bytes and outputs match the old kernels' (#2926).
-
-
 
 - Qwen3.5 on CUDA: DFlash2 drafting with ModelOpt `.ql` heads splits a hold of 18 or more streams into frames under the fused 256-row limit, so those streams get drafts instead of a refusal; drafted tokens match plain decoding (#4682).
 
@@ -25,8 +25,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Tests: three 600-line test files (KP50 pull containment, request journal, Inkling 2 ModelOpt contract fixture) split under the cap; test names and production code unchanged (#5600).
 
 - Prompt cache: each finished request's done line names why its prompt resumed no further (`cache=<reason>` of 18, with `at=<N> lost=<L>`), and /metrics adds `tensorfold:prompt_cache_lookups_total{reason}` and `tensorfold:prompt_cache_lost_tokens_total{reason}`; opt-in `TF_CACHE_WHY=1` also adds `tensorfold.prompt_cache` to each reply, off by default because the reason is measured against every client's kept prompts, so it suits a single-user server. The paged radix store and DeepSeek-V4.1's session store follow in step 2 (#3703, for #3686).
-
-
 
 - Tests: `metal_limits.zig`'s family resolver arms move into `metal_family_limits.zig` to stay under the 600-line cap; every launch resolves as before (#5571).
 
@@ -59,9 +57,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tools/bench_cache_agents.py run --trace agent_edits` replays agent conversations after a history edit: at the midpoint each conversation's first user message is rewritten and its history regrown (#5450, thanks @devopsfortunato).
 
 - MiniMax-H3-Image on Metal: edits run end to end with TensorFold's own tools: Qwen3-VL's vision tower takes opt-in DeepStack taps, and `tf-h3-image-vision` reads a reference image and writes its prompt rows and DeepStack features; Qwen 3.5 checkpoints load exactly as before (#2810).
-
-
-- Server, Qwen3.5 and GLM: the three busiest 600-line sources (the start-CLI tests, Qwen3.5's CUDA engine launch wrappers, GLM's CUDA engine prompt pass) split into their own files, leaving room under the cap; no call site changes (#5583).
 
 - Metal: the bf16 SiLU and the tanh GELU's inner term come from one shader source shared by the core, Qwen vision, Gemma 4 vision and Llama glue kernels; outputs are unchanged (#5204, thanks @jschmied).
 
