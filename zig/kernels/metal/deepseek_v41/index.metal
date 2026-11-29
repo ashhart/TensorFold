@@ -198,7 +198,8 @@ struct TfIxDecShared {
   float wf[IH];
 };
 
-// Decode's few rows: eight simdgroups share a row's decoded query and score a key each in turn, the same bits as above.
+// Decode and BF16-key rows: eight simdgroups share a row's decoded query and score a key each in turn.
+template <bool BF16>
 inline void tf_ix_dec_row(const device uchar* Q, const device uchar* QS, const device bfloat* W, const device uchar* IK,
                           device float* S, const device uchar* CM, TfDsv41IxArgs a, uint2 tg, uint t, uint lane,
                           uint sg, uint sgs, threadgroup TfIxDecShared& sh) {
@@ -228,20 +229,35 @@ inline void tf_ix_dec_row(const device uchar* Q, const device uchar* QS, const d
       continue;
     }
     const device uchar* ik = IK + size_t(key) * a.ik_stride;
-    const device uchar* ks = ik + ID / 2u; // a key's row: 64 FP4 bytes then its 4 e8m0 scales
     float p[4];
     for (uint q = 0; q < 4u; ++q) {
 #if TF_CTL == 3 // gate 4's control: the group sums accumulated in half
       half h = 0.0h;
-      for (uint i = 32u * q; i < 32u * q + 32u; ++i) h += half(qh[i]) * half(tf_ix_e2m1((ik[i >> 1] >> (4u * (i & 1u))) & 0xFu));
+      if (BF16) {
+        const device bfloat* bk = (const device bfloat*)ik;
+        for (uint i = 32u * q; i < 32u * q + 32u; ++i) h += half(qh[i]) * half(float(bk[i]));
+      } else {
+        for (uint i = 32u * q; i < 32u * q + 32u; ++i) h += half(qh[i]) * half(tf_ix_e2m1((ik[i >> 1] >> (4u * (i & 1u))) & 0xFu));
+      }
       p[q] = float(h);
 #else
       float acc = 0.0f;
-      for (uint i = 32u * q; i < 32u * q + 32u; ++i) acc += qh[i] * tf_ix_e2m1((ik[i >> 1] >> (4u * (i & 1u))) & 0xFu);
+      if (BF16) {
+        const device bfloat* bk = (const device bfloat*)ik;
+        for (uint i = 32u * q; i < 32u * q + 32u; ++i) acc += qh[i] * float(bk[i]);
+      } else {
+        for (uint i = 32u * q; i < 32u * q + 32u; ++i) acc += qh[i] * tf_ix_e2m1((ik[i >> 1] >> (4u * (i & 1u))) & 0xFu);
+      }
       p[q] = acc;
 #endif
     }
-    const float prod = ((p[0] * tf_ix_e8m0(ks[0])) + (p[1] * tf_ix_e8m0(ks[1]))) + ((p[2] * tf_ix_e8m0(ks[2])) + (p[3] * tf_ix_e8m0(ks[3])));
+    float prod;
+    if (BF16) {
+      prod = (p[0] + p[1]) + (p[2] + p[3]);
+    } else {
+      const device uchar* ks = ik + ID / 2u; // a key's row: 64 FP4 bytes then its 4 e8m0 scales
+      prod = ((p[0] * tf_ix_e8m0(ks[0])) + (p[1] * tf_ix_e8m0(ks[1]))) + ((p[2] * tf_ix_e8m0(ks[2])) + (p[3] * tf_ix_e8m0(ks[3])));
+    }
     const float term = tf_ix_relu(prod) * wh;
     float acc = 0.0f;
 #if TF_CTL == 2 // gate 3's control: the head fold in reverse, and head 0 (the last one folded) dropped
@@ -263,12 +279,18 @@ inline void tf_ix_dec_row(const device uchar* Q, const device uchar* QS, const d
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_ix_scores_dec(TF_IX_DEC_ARGS,
                                                                               const device uchar* IK [[buffer(3)]]) {
   threadgroup TfIxDecShared sh;
-  tf_ix_dec_row(Q, QS, W, IK, S, CM, a, tg, t, lane, sg, sgs, sh);
+  tf_ix_dec_row<false>(Q, QS, W, IK, S, CM, a, tg, t, lane, sg, sgs, sh);
 }
 
-// Decode rows of several slots: row tg.y scores its slot's keys from its slot's first row on; control 6: slot 0's keys.
-[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_ix_scores_dec_segs(
-    TF_IX_DEC_ARGS, const device TfDsv41Seg* SG [[buffer(7)]], const device int* RS [[buffer(8)]]) {
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_ix_scores_dec_bf16(
+    TF_IX_DEC_ARGS, const device uchar* IK [[buffer(3)]]) {
+  threadgroup TfIxDecShared sh;
+  tf_ix_dec_row<true>(Q, QS, W, IK, S, CM, a, tg, t, lane, sg, sgs, sh);
+}
+
+template <bool BF16>
+inline void tf_ix_dec_segs_run(TF_IX_DEC_ARGS, const device TfDsv41Seg* SG, const device int* RS,
+                               threadgroup TfIxDecShared& sh) {
   if (tg.y >= a.rows) return;
   const TfDsv41Seg s = SG[RS[tg.y]];
   if (tg.x * a.chunk >= s.nkeys) return; // past this slot's keys: the launch is as wide as its widest slot
@@ -277,8 +299,20 @@ inline void tf_ix_dec_row(const device uchar* Q, const device uchar* QS, const d
   b.keys = s.nkeys;
   b.start = s.start;
   const size_t r0 = s.base;
-  threadgroup TfIxDecShared sh;
   const device uchar* ik = SG[TF_CTL == 6 ? 0 : RS[tg.y]].ikeys;
-  tf_ix_dec_row(Q + r0 * QROW, QS + r0 * QSROW, W + r0 * a.w_stride, ik, S + r0 * a.out_stride, CM + r0 * a.mask_stride, b,
-                uint2(tg.x, tg.y - s.base), t, lane, sg, sgs, sh);
+  tf_ix_dec_row<BF16>(Q + r0 * QROW, QS + r0 * QSROW, W + r0 * a.w_stride, ik, S + r0 * a.out_stride,
+                      CM + r0 * a.mask_stride, b, uint2(tg.x, tg.y - s.base), t, lane, sg, sgs, sh);
+}
+
+// Decode rows of several slots: row tg.y scores its slot's keys from its slot's first row on; control 6: slot 0's keys.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_ix_scores_dec_segs(
+    TF_IX_DEC_ARGS, const device TfDsv41Seg* SG [[buffer(7)]], const device int* RS [[buffer(8)]]) {
+  threadgroup TfIxDecShared sh;
+  tf_ix_dec_segs_run<false>(Q, QS, W, S, CM, a, tg, t, lane, sg, sgs, SG, RS, sh);
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_ix_scores_dec_segs_bf16(
+    TF_IX_DEC_ARGS, const device TfDsv41Seg* SG [[buffer(7)]], const device int* RS [[buffer(8)]]) {
+  threadgroup TfIxDecShared sh;
+  tf_ix_dec_segs_run<true>(Q, QS, W, S, CM, a, tg, t, lane, sg, sgs, SG, RS, sh);
 }
