@@ -214,8 +214,8 @@ pub fn skeleton(gpa: std.mem.Allocator, id: [16]u8, tokens: []const u32, shape: 
     return b;
 }
 
-/// The parts a `skeleton` export has not converted yet, converted from `st`; then the export is whole.
-pub fn complete(b: *Built, st: State) Error!void {
+/// Converts every remaining part of `b` from `st` without flipping `progress.whole` yet.
+pub fn completeParts(b: *Built, st: State) Error!void {
     const progress = b.exp.progress.?;
     var ds: u32 = 0;
     const cuda = try cudaOf(b.arena.allocator(), st, &ds);
@@ -226,7 +226,12 @@ pub fn complete(b: *Built, st: State) Error!void {
         try ex.convert(p, b.shape, cuda);
         progress.mark(i);
     }
-    progress.whole.store(true, .release);
+}
+
+/// The parts a `skeleton` export has not converted yet, converted from `st`; then the export is whole.
+pub fn complete(b: *Built, st: State) Error!void {
+    try completeParts(b, st);
+    b.exp.progress.?.whole.store(true, .release);
 }
 
 /// The bytes of the parts a hand-off at `upto` tokens holds (what `build` allocates), for the table's cap.

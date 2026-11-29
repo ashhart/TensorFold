@@ -109,11 +109,34 @@ pub const Table = struct {
         return if (t.held.get(handoff)) |h| h.entry else null;
     }
 
-    /// Renews `handoff`'s lease timestamp so active pulls or cut completion reset the TTL window.
+    /// Renews `handoff`'s lease timestamp so active pulls reset the TTL window.
     pub fn touch(t: *Table, handoff: [16]u8) void {
         t.hold();
         defer t.lock.unlock();
         if (t.held.getPtr(handoff)) |h| h.added = t.clock();
+    }
+
+    /// Marks streamed `handoff` whole and renews its TTL atomically under `t.lock`.
+    pub fn completeStream(t: *Table, handoff: [16]u8) void {
+        t.hold();
+        defer t.lock.unlock();
+        const h = t.held.getPtr(handoff) orelse return;
+        if (h.entry == .ready) {
+            if (h.entry.ready.progress) |pg| pg.whole.store(true, .release);
+        }
+        h.added = t.clock();
+    }
+
+    /// Marks `pg` broken, installs `why` as the failed entry, and renews TTL atomically under `t.lock`.
+    pub fn failStream(t: *Table, handoff: [16]u8, pg: ?*Progress, why: []const u8) !void {
+        t.hold();
+        defer t.lock.unlock();
+        if (pg) |p| p.fail(why);
+        const h = t.held.getPtr(handoff) orelse return;
+        if (h.entry == .failed) return;
+        try t.finished.append(t.gpa, h.request);
+        t.held_bytes -= h.bytes;
+        h.* = .{ .entry = .{ .failed = why }, .request = "failed", .added = t.clock() };
     }
 
     /// Release a handoff; its request is reported finished so its pages can be freed.
