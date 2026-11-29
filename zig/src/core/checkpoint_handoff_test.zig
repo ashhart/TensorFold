@@ -134,32 +134,50 @@ fn replace(io: Io, tmp: std.testing.TmpDir, sub: []const u8) !void {
     try Io.Dir.rename(d, "model.safetensors.new", d, "model.safetensors", io);
 }
 
-test "producer order: A loaded, then B put in its place before the name: refused, never B's name" {
+test "producer order A->B->A: openModelBound maps A, directory swap refuses bound.name, restore matches A" {
     const io = std.testing.io;
     var c: Case = .init();
     defer c.deinit();
     const a = c.arena.allocator();
     try checkpoint(io, c.tmp.dir, "a", null);
-    var bound = try Bound.stamp(std.testing.allocator, io, try pathOf(a, c.tmp, "a"));
+    try checkpoint(io, c.tmp.dir, "b", 2049);
+    const dir_a = try pathOf(a, c.tmp, "a");
+    var bound = try Bound.stamp(std.testing.allocator, io, dir_a);
     defer bound.deinit();
+    var ck = try @import("checkpoint.zig").Checkpoint.openModelBound(std.testing.allocator, io, &bound);
+    defer ck.close();
     var buf: [8 + head.len + 4096]u8 = undefined;
-    try std.testing.expectEqualSlices(u8, shard(&buf, null), try load(a, io, &bound));
-    try replace(io, c.tmp, "a");
+    const want_a = shard(&buf, null)[8 + head.len ..];
+    try std.testing.expectEqualSlices(u8, want_a, (try ck.get("m.layers.0.w.weight")).bytes);
+    try Io.Dir.rename(c.tmp.dir, "a", c.tmp.dir, "a_aside", io);
+    try Io.Dir.rename(c.tmp.dir, "b", c.tmp.dir, "a", io);
+    // Bound loader stays on A's bytes while the renamed path holds B, and producer refuses to publish.
+    try std.testing.expectEqualSlices(u8, want_a, (try ck.get("m.layers.0.w.weight")).bytes);
     try std.testing.expectError(error.CheckpointChanged, bound.name(a));
+    try Io.Dir.rename(c.tmp.dir, "a", c.tmp.dir, "b", io);
+    try Io.Dir.rename(c.tmp.dir, "a_aside", c.tmp.dir, "a", io);
+    try std.testing.expectEqualStrings(try c.id("a"), try bound.name(a));
 }
 
-test "consumer order: A stamped, then B put in its place before the load: refused, never A's name over B" {
+test "consumer order A->B->A: openModelBound refuses swap before load, never maps B, then maps restored A" {
     const io = std.testing.io;
     var c: Case = .init();
     defer c.deinit();
     const a = c.arena.allocator();
     try checkpoint(io, c.tmp.dir, "a", null);
-    var bound = try Bound.stamp(std.testing.allocator, io, try pathOf(a, c.tmp, "a"));
+    try checkpoint(io, c.tmp.dir, "b", 2049);
+    const dir_a = try pathOf(a, c.tmp, "a");
+    var bound = try Bound.stamp(std.testing.allocator, io, dir_a);
     defer bound.deinit();
-    try replace(io, c.tmp, "a");
+    try Io.Dir.rename(c.tmp.dir, "a", c.tmp.dir, "a_aside", io);
+    try Io.Dir.rename(c.tmp.dir, "b", c.tmp.dir, "a", io);
+    try std.testing.expectError(error.CheckpointChanged, @import("checkpoint.zig").Checkpoint.openModelBound(std.testing.allocator, io, &bound));
+    try Io.Dir.rename(c.tmp.dir, "a", c.tmp.dir, "b", io);
+    try Io.Dir.rename(c.tmp.dir, "a_aside", c.tmp.dir, "a", io);
+    var ck = try @import("checkpoint.zig").Checkpoint.openModelBound(std.testing.allocator, io, &bound);
+    defer ck.close();
     var buf: [8 + head.len + 4096]u8 = undefined;
-    try std.testing.expectEqualSlices(u8, shard(&buf, null), try load(a, io, &bound));
-    try std.testing.expectError(error.CheckpointChanged, bound.name(a));
+    try std.testing.expectEqualSlices(u8, shard(&buf, null)[8 + head.len ..], (try ck.get("m.layers.0.w.weight")).bytes);
 }
 
 test "in place: A's shard rewritten with B's bytes after the load (same inode and size): refused" {
