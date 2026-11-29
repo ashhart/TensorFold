@@ -787,6 +787,48 @@ class with exact ties between two bf16 values. Eleven controls go red at `shapes
 `tanhf` for `ztanh`, the cap applied before the bf16 round, x * (1 / cap) for the division and W32 lanes for
 HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation.
 
+HIP names three baselines for Inkling 2's short convolutions. HIP-CONV-S4 takes a static conv's four bf16 taps (stored
+[C][4], oldest input first) against a channel's last three inputs and x: from +0, one `fmaf(w, a, s)` a tap in stored
+order (the oldest input first, x last), then + x, then a correctly rounded division by binary32(sqrt 5), 0x400f1bbd.
+HIP-CONV-D4 is a global layer's k and v conv: lag l's weight is the bf16 static_w[l][c] plus the bf16 tap of the
+channel's head for that row (the dense projections' bf16 taps) in one f32 add, the taps go in lag order (x first, the
+oldest input last), then + x and a division by 3. HIP-RESID names the three epilogues: mode y stores bf16(y); mode t
+stores t = f32(p) + bf16(y), or bf16(y) itself at a block boundary, so a -0 stays -0; mode p stores bf16(t + bf16(y)).
+Every bf16 rounds to nearest even and every NaN to 0x7fc0.
+
+HIP checks Inkling 2's convs and their rewind (`inkling2/conv.hip`, `contract_inkling2_conv*.zig`, records in
+`hip_records_inkling2_conv.zig`; `tf-hip-kernel-contract image inkling2_conv`), in their own group. `tf_ink2_conv` takes
+one or two sites (a layer's k and v, or its attention or MLP conv) over up to 2,048 rows of one stream: x bf16
+[rows][C], the f32 state [3][C] of the last three inputs, oldest first, read and written in place, the weights, a
+dynamic site's taps bf16 [rows][heads][4], mode t's p (none at a boundary), the f32 t, the bf16 out, and when recording
+each row's input in an f32 hist [rows][C]. A block walks 32 rows in order and a later block reads the three inputs
+before its first row again, so no output depends on how a call's rows are blocked; block 0 leaves the state at the
+call's last three inputs. `tf_ink2_conv_rewind` sets each site of a slot's table (its state, and byte offsets of its
+rows in a backup and a hist) to the last three of the backup's three inputs and its first kept hist rows, 0 to 16 of
+them: a copy. `hip_conv.zig`'s `geometry` reads hidden_size and both layer kinds' num_key_value_heads x head_dim from
+the parsed config, with a global layer's key heads, so each head's channels share its taps; config.zig already refuses a
+conv of other than 4 taps. The launches refuse no sites or more than two, no rows or more than 2,048, a site of no
+channels, without x, state or weights or what its mode writes, of a mode past p, with x and out overlapping past 32
+rows, or a dynamic site whose channels are not a whole number a head, and a rewind of no sites, no channels or more
+than 16 kept rows (`Inkling2ConvShape`); and a bf16 base off 2 bytes, an f32 base off 4 or a rewind table off 8
+(`Inkling2ConvAlign`). The host model in
+`contract_inkling2_conv_ref.zig` restates the baselines with `@mulAdd(f32)`, f32 division and one row after another, and
+`check` compares every output's bits (t's NaN as a class) and every state, hist and rewound word. The cells cover
+Inkling 2 Mini's and tiny-inkling2-mini's sliding and global k and v convs (1,024 and 256 channels, 8 and 2 heads),
+their attention conv with one site past a boundary and one at it, and their MLP conv (2,304 and 256 channels) at 1, 3,
+16, 64 and 2,048 rows, recording up to 16 rows, with edges at 31, 32 and 33 rows and at 1, 255, 256 and 257 channels;
+and a slot's 192 and 120 rewind sites keeping 0, 1, 2, 3, 15 and 16 rows. Row 0's state holds the cells. In a static
+site: a chain cell (inputs 2^24, 1 and -2^24, then x = 1, weights 1) gives 2 / sqrt 5 in stored order, 3 / sqrt 5 with
+the taps reversed and 1 / sqrt 5 with x added first; an overflow cell ends at 2^127 / sqrt 5 through `fmaf` and at inf
+with the products rounded first; a cell whose y is -0, which a boundary's t keeps; a cell whose v / sqrt 5 is a bf16 tie
+and v * (1 / sqrt 5) just past it; and a mode p cell where t + bf16(y) and t + y round apart. In a global layer: a cell
+whose weights 1 + 2^-20 and -1 - 2^-20 are not bf16, so `fmaf` leaves -2^-27 where bf16 weights or products rounded
+first leave 0, then the chain and division cells in head 1. Gate 4 runs a conv's sites in mode t at a boundary on a row
+whose products and x are +1, +2^16, +1, -2^16 and -1: exact in fp32 in any order, an overflow in fp16 and the ones lost
+in bf16. Eighteen controls go red at `shapes`, at each checkpoint: x added first, the taps reversed, x * (1 / sqrt 5)
+for the division, products rounded before their add, dynamic weights rounded to bf16, y added unrounded, +0 added at a
+boundary, the state kept one row behind, and a rewind reading one row past the kept ones.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the
