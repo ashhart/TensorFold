@@ -180,7 +180,7 @@ pub const Fixture = struct {
 
 fn poisoned(a: std.mem.Allocator, comptime T: type, base: usize, len: usize) ![]T {
     const buf = try a.alloc(T, base + len + tail);
-    @memset(buf, if (T == u32) 0xffff_ffff else @bitCast(poison));
+    @memset(buf, if (T == u32) 0xffff_ffff else if (T == u16) @as(u16, @truncate(poison >> 16)) else @bitCast(poison));
     return buf;
 }
 
@@ -218,8 +218,8 @@ fn replay(f: Fixture, sums: Sums, got: []f32) void {
         var acc: f32 = 0;
         var half: f16 = 0;
         for (0..s.k) |i| {
-            const sc = f.scales[at.scales + j * groups + i / group];
-            const b = f.biases[at.biases + j * groups + i / group];
+            const sc: f32 = c.fromBf16(f.scales[at.scales + j * groups + i / group]);
+            const b: f32 = c.fromBf16(f.biases[at.biases + j * groups + i / group]);
             const word = f.w[at.w + j * s.k / 8 + i / 8];
             const q: f32 = @floatFromInt((word >> @intCast(4 * (i % 8))) & 0xf);
             const x = f.x[at.x + r * s.k + i];
@@ -386,7 +386,10 @@ test "vulkan qmm fixture: finite and repeatable for a seed; cancel mixes scale s
         defer f.deinit();
         const g = try Fixture.init(a, case, 5);
         defer g.deinit();
-        for ([_][2][]const f32{ .{ f.x, g.x }, .{ f.scales, g.scales }, .{ f.biases, g.biases }, .{ f.out, g.out } }) |p| {
+        for ([_][2][]const f32{ .{ f.x, g.x }, .{ f.out, g.out } }) |p| {
+            try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(p[0]), std.mem.sliceAsBytes(p[1]));
+        }
+        for ([_][2][]const u16{ .{ f.scales, g.scales }, .{ f.biases, g.biases } }) |p| {
             try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(p[0]), std.mem.sliceAsBytes(p[1]));
         }
         try testing.expectEqualSlices(u32, f.w, g.w);
@@ -395,7 +398,7 @@ test "vulkan qmm fixture: finite and repeatable for a seed; cancel mixes scale s
     const f = try Fixture.init(a, cases[3], 5);
     defer f.deinit();
     var signs = [2]bool{ false, false };
-    for (f.scales[f.case.at.scales..][0..f.q.scales.len]) |v| signs[@intFromBool(v < 0)] = true;
+    for (f.scales[f.case.at.scales..][0..f.q.scales.len]) |v| signs[@intFromBool((v & 0x8000) != 0)] = true;
     try testing.expect(signs[0] and signs[1]);
     for (f.want, f.mag) |w, m| try testing.expect(@abs(w) * 8 < m);
 }
