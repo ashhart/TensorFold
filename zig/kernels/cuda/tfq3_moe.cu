@@ -199,4 +199,22 @@ __global__ void tf_tfq3_glu_contract(float* out) {
     }
 }
 
+// Remaps global routed expert ids into [0, count) for this TP rank, setting non-owned ids to -1.
+__global__ void tf_tfq3_moe_own_picks(
+    const int32_t* __restrict__ picks_in,
+    int32_t* __restrict__ picks_out,
+    uint32_t total,
+    uint32_t first,
+    uint32_t count
+) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= total) return;
+    int32_t id = picks_in[i];
+    if (id >= static_cast<int32_t>(first) && id < static_cast<int32_t>(first + count)) {
+        picks_out[i] = id - static_cast<int32_t>(first);
+    } else {
+        picks_out[i] = -1;
+    }
+}
+
 } // extern "C"
