@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: the Inkling 2 Router kernel-contract gate's baseline now uses the compact per-expert item offsets the Router writes, so the gate passes on main; test-only (#5565). Thanks to @jschmied.
+
 - Serve: with `--execution-witness` and `--confidential`, the witness snapshot and each reply's binding carry `"confidential": true` and the preparation hash binds the flag; witnesses without `--confidential` are unchanged (thanks @kotevcode).
 
 - `tools/bench_cache_agents.py run --trace agent_edits` replays agent conversations after a history edit: at the midpoint each conversation's first user message is rewritten and its history regrown (#5450, thanks @devopsfortunato).
