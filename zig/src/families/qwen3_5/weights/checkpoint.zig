@@ -176,33 +176,30 @@ pub const Checkpoint = struct {
         return .{ .arena = arena, .body = body };
     }
 
-    /// The MTP layer from `mtp*.safetensors` or the model's own shards; null when absent.
+    /// The MTP layer from an MTP side file or the model's own shards; null when absent.
     pub fn mtp(c: *const Checkpoint) !?host.Mtp {
         if (c.config.quant == .bf16 and !c.config.modelopt) {
-            if (c.spec().mtp_layers == 0) return null;
+            if (c.spec().mtp_layers == 0 and c.files.side.len == 0) return null;
             std.log.err("a bf16 checkpoint's MTP head is not read: its config declares {d} MTP layers", .{c.spec().mtp_layers});
             return error.UnexpectedTensor;
         }
-        const own = c.main.has("mtp.norm_e.weight") or c.main.has("mtp.pre_fc_norm_embedding.weight");
+        // One source object, selected by presence: a side shard set wins, else the main table's own head.
         var opened: ?Table = null;
         errdefer if (opened) |*o| o.close(c.io);
         var t: *const Table = &c.main;
+        var source: table.MtpSource = .{ .paths = &.{}, .side = false };
+        const own = c.main.has("mtp.norm_e.weight") or c.main.has("mtp.pre_fc_norm_embedding.weight");
         if (!own) {
-            // the head ships apart (`mtp*.safetensors`), or in a model shard the index keeps it in when declared
-            const declared = c.config.modelopt or c.spec().mtp_layers > 0;
-            const shard_sets = if (declared) [_][]const []const u8{ c.files.side, c.files.model } else [_][]const []const u8{ c.files.side, &.{} };
-            for (shard_sets) |shards| {
-                if (shards.len == 0) continue;
-                var cand = try Table.open(c.gpa, c.io, shards, "language_model.", c.config.quant);
-                cand.modelopt = c.config.modelopt;
-                if (cand.has("mtp.norm_e.weight") or cand.has("mtp.pre_fc_norm_embedding.weight")) {
-                    opened = cand;
-                    t = &opened.?;
-                    break;
-                }
+            const candidate = try c.files.mtpSource(c.gpa, c.io) orelse return null;
+            var cand = try Table.open(c.gpa, c.io, candidate.paths, if (candidate.side) "language_model." else "", c.config.quant);
+            cand.modelopt = c.config.modelopt;
+            if (!cand.has("mtp.norm_e.weight") and !cand.has("mtp.pre_fc_norm_embedding.weight")) {
                 cand.close(c.io);
+                return null;
             }
-            if (opened == null) return null;
+            opened = cand;
+            t = &opened.?;
+            source = candidate;
         }
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         errdefer arena.deinit();
@@ -210,12 +207,12 @@ pub const Checkpoint = struct {
         m.arena = arena;
         m.owned = opened;
         m.io = c.io;
-        // the head read through `opened`: the main table's own `mtp` names and a side file's leftovers
-        if (opened != null) {
+        // the head read through its source: a side file's leftovers, or the main table's own `mtp` names
+        if (source.side) {
             c.main.skip("mtp.");
             c.main.skip("language_model.mtp.");
         }
-        if (c.files.side.len > 0 and opened.?.unused() != 0) return error.UnusedQwen35Tensors;
+        if (opened) |*o| if (o.unused() != 0) return error.UnusedQwen35Tensors;
         return m;
     }
 

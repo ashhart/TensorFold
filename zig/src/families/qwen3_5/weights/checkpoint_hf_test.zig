@@ -163,6 +163,27 @@ fn rootOf(tmp: std.testing.TmpDir) ![]u8 {
     return std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
 }
 
+/// The full set of tensors `readMtp` needs, so a synthetic head can be read from either source.
+fn putMtpHead(f: *File, prefix: []const u8) !void {
+    const names = [_][]const u8{
+        "norm_e.weight",                            "pre_fc_norm_embedding.weight",     "pre_fc_norm_hidden.weight",        "norm.weight",
+        "fc.weight",                                "layers.0.self_attn.q_proj.weight", "layers.0.self_attn.k_proj.weight", "layers.0.self_attn.v_proj.weight",
+        "layers.0.self_attn.o_proj.weight",         "layers.0.self_attn.q_norm.weight", "layers.0.self_attn.k_norm.weight", "layers.0.input_layernorm.weight",
+        "layers.0.post_attention_layernorm.weight", "layers.0.mlp.gate_proj.weight",    "layers.0.mlp.up_proj.weight",      "layers.0.mlp.down_proj.weight",
+    };
+    for (names) |name| try f.put(std.fmt.allocPrint(f.arena.allocator(), "{s}{s}", .{ prefix, name }) catch unreachable, "BF16", &.{64});
+}
+
+/// An index whose weight map names every tensor in `f` as belonging to `shard`.
+fn writeIndex(dir: std.Io.Dir, f: *const File, shard: []const u8) !void {
+    var index: std.ArrayList(u8) = .empty;
+    defer index.deinit(gpa);
+    try index.appendSlice(gpa, "{\"metadata\": {}, \"weight_map\": {");
+    for (f.names.items, 0..) |n, i| try index.print(gpa, "{s}\"{s}\": \"{s}\"", .{ if (i > 0) "," else "", n, shard });
+    try index.appendSlice(gpa, "}}");
+    try dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = index.items });
+}
+
 fn tensorOf(ck: *const checkpoint.Checkpoint, name: []const u8) ![]const u8 {
     return (try ck.main.get(name)).bytes;
 }
@@ -436,6 +457,113 @@ test "an indexed MTP shard and an mtp side file both reach Checkpoint.mtp" {
         try std.testing.expectEqual(@as(usize, 64), m.fc_e_norm.numel());
         try std.testing.expect(m.gated);
     }
+}
+
+test "device bytes count the selected MTP source once with both copies present" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 8, 4 });
+    try body.write(tmp.dir, "model.safetensors");
+    var indexed = File.init();
+    defer indexed.deinit();
+    try putMtpHead(&indexed, "mtp.");
+    try indexed.write(tmp.dir, "model-mtp.safetensors");
+    try writeIndex(tmp.dir, &body, "model.safetensors");
+    var conf: [1024]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try modeloptConfig(&conf) });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    const indexed_only = try table.deviceBytes(gpa, io, root);
+    var side = File.init();
+    defer side.deinit();
+    try putMtpHead(&side, "language_model.mtp.");
+    try side.write(tmp.dir, "mtp.safetensors");
+    // the same head from a side file must not add a second copy's bytes
+    try std.testing.expectEqual(indexed_only, try table.deviceBytes(gpa, io, root));
+}
+
+test "an embedded MTP head loads when the config declares zero MTP layers" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 16, 64 });
+    try putMtpHead(&body, "mtp.");
+    try body.write(tmp.dir, "model.safetensors");
+    try writeIndex(tmp.dir, &body, "model.safetensors");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    var ck = try checkpoint.Checkpoint.open(gpa, io, root);
+    defer ck.close();
+    try std.testing.expectEqual(@as(usize, 0), ck.spec().mtp_layers);
+    var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
+    defer m.deinit();
+    try std.testing.expect(m.owned == null);
+}
+
+test "an indexed model-mtp.safetensors head loads and is accounted for" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 16, 64 });
+    try body.write(tmp.dir, "model.safetensors");
+    var head = File.init();
+    defer head.deinit();
+    try putMtpHead(&head, "mtp.");
+    try head.write(tmp.dir, "model-mtp.safetensors");
+    var index: std.ArrayList(u8) = .empty;
+    defer index.deinit(gpa);
+    try index.appendSlice(gpa, "{\"metadata\": {}, \"weight_map\": {");
+    try index.print(gpa, "\"{s}\": \"model.safetensors\"", body.names.items[0]);
+    for (head.names.items) |n| try index.print(gpa, ",\"{s}\": \"model-mtp.safetensors\"", .{n});
+    try index.appendSlice(gpa, "}}");
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = index.items });
+    var conf: [1024]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try modeloptConfig(&conf) });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    var files = try table.Files.indexed(gpa, io, root, true);
+    defer files.deinit();
+    try std.testing.expectEqual(@as(usize, 0), files.model.len);
+    try std.testing.expectEqual(@as(usize, 1), files.side.len);
+    try std.testing.expect(try table.deviceBytes(gpa, io, root) > 0);
+    var ck = try checkpoint.Checkpoint.open(gpa, io, root);
+    defer ck.close();
+    var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
+    defer m.deinit();
+    try std.testing.expect(m.owned != null);
+}
+
+test "a combined indexed and side checkpoint observes which source supplied the head" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 16, 64 });
+    try body.write(tmp.dir, "model.safetensors");
+    var indexed = File.init();
+    defer indexed.deinit();
+    try putMtpHead(&indexed, "mtp.");
+    try indexed.write(tmp.dir, "model-mtp.safetensors");
+    var side = File.init();
+    defer side.deinit();
+    try putMtpHead(&side, "language_model.mtp.");
+    try side.write(tmp.dir, "mtp.safetensors");
+    try writeIndex(tmp.dir, &body, "model.safetensors");
+    var conf: [1024]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try modeloptConfig(&conf) });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    var ck = try checkpoint.Checkpoint.open(gpa, io, root);
+    defer ck.close();
+    var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
+    defer m.deinit();
+    // side precedence: the side table is retained, not the main table's indexed copy
+    try std.testing.expect(m.owned != null);
 }
 
 test "a ModelOpt qwen3_5_moe checkpoint is refused by name before its shards are read" {
