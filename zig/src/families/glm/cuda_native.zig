@@ -412,20 +412,19 @@ fn finishRank(a: OpenArgs) !Loaded {
 /// The rounded pages for a committed prefix, including the head's possible verify window.
 pub fn snap_bytes(ptr: *anyopaque, at: u32) u64 {
     const e: *engine.Engine = @ptrCast(@alignCast(ptr));
-    return e.stateBytes(at);
+    return snapshots.residentBytes(e, at);
 }
 
 /// The first legal chunk mark, with the same page rounding and possible head window used by cache admission.
 pub fn snap_min_bytes(ptr: *anyopaque) u64 {
     return snap_bytes(ptr, snap_grid);
 }
-
+pub const snap_link = snapshots.link;
 /// Reserve every spare page inside the admitted cache budget before requests can enter either rank.
 pub fn snap_ready(ptr: *engine.Engine, budget: u64) !u64 {
     if (ptr.snap_setup) |s| try s.run(s.ptr, budget) else try ptr.prepareSnapshots(budget);
     return 0; // the store accounts both held and spare pages through its vtable
 }
-
 fn readySnapshots(ptr: *anyopaque, budget: u64) !void {
     const own: *Owned = @ptrCast(@alignCast(ptr));
     const x: follow.Leader = .{ .e = own.e, .link = &own.link }; // its steps wake the ranks asleep on their lines
@@ -463,6 +462,7 @@ pub fn snap_save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaq
     const k = try e.gpa.create(engine.Kept);
     errdefer e.gpa.destroy(k);
     k.* = .{ .id = try e.keepState(), .at = at, .below = @import("cuda_prompt_cuts.zig").below(e.cur.cuts.items, at) };
+    e.snaps.getPtr(k.id).?.owner = k;
     return k;
 }
 

@@ -24,10 +24,11 @@ pub const Seq = struct {
     resume_pin: ?u64 = null, // rank 0 holds a deferred restore through admission, or until cancellation
 };
 
-/// One rank's copy of a kept prompt state: the state arena's bytes and the host fields beside them.
+/// Kept prompt state bytes; `home` names a finished slot that still owns its latent prefix rows.
 pub const Snap = struct {
     lease: @import("cuda_snapshot_pages.zig").Lease,
     len: usize,
+    full_len: usize = 0,
     pos: usize,
     mtp_len: usize,
     cur: []u1,
@@ -37,6 +38,8 @@ pub const Snap = struct {
     shared_ids: []u32 = &.{}, // actual full pages produced with this snapshot's chunk schedule
     borrows: u32 = 0,
     retired: bool = false,
+    home: ?u32 = null,
+    owner: ?*anyopaque = null,
 };
 
 /// Where a prompt pass resumes: a kept state (every rank holds `id`) at `at`, a cold pass's cut (cuda_prompt_cuts).

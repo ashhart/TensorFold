@@ -8,6 +8,7 @@ pub fn explain(f: Fingerprint.Field) []const u8 {
         .world => "the ranks were started with different world sizes",
         .index_nan => "TF_GLM_INDEX_NAN",
         .keep_seqs => "TF_GLM_KEEP_SEQS",
+        .kept_slot => "TF_GLM_KEPT_SLOT",
         .kv8 => "--kv-cache fp8",
         .pages => "TF_KV_PAGES (unset or auto pages from two ranks)",
         .kv_split => "TF_GLM_KV_SPLIT",
