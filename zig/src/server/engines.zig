@@ -97,7 +97,7 @@ pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_t
 }
 
 /// The engine's request with this build's release, by which a CUDA family's rank aliases retire.
-fn released(a: Allocator, dir: []const u8, model_type: []const u8, args: cli.Args) !api.Open {
+pub fn released(a: Allocator, dir: []const u8, model_type: []const u8, args: cli.Args) !api.Open {
     var o = try cli.request(a, dir, model_type, args);
     o.release = @import("build_options").version;
     // #3619: sessions spill to SSD by default where the family keeps an exact image; named flags keep their refusals.
