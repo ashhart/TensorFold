@@ -71,6 +71,23 @@ The native engine carries that adaptation. `zig/kernels/metal/qwen3_5/gdn_pre.me
 `zig/kernels/metal/core/deltanet.metal` and Flash Next's `zig/kernels/metal/flashnext/q4_gdn_*.metal` run the same
 model math.
 
+## omarchy-mlx Vulkan shaders
+
+Nine native Vulkan compute shaders under `zig/kernels/vulkan/` derive from
+[omarchy-mlx](https://github.com/joshuaswarren/omarchy-mlx)'s Metal shaders, MIT License,
+Copyright © 2026 Joshua Warren (see [the license text](LICENSES/mlx-omarchy-MIT.txt)).
+Each header pins its source file and commit:
+
+- `binary_vec.comp` from `overlay/mlx/backend/omarchy/shaders/binary_vec.comp` at `94e1f535bc3f`
+- `conv_dw1d.comp` from `overlay/mlx/backend/omarchy/shaders/conv_dw1d.comp` at `7addbbe9d2ff`
+- `fast_norm.comp` from `overlay/mlx/backend/omarchy/shaders/fast_norm.comp` at `8d9aaa2db04a`
+- `fast_norm_gated.comp` from `overlay/mlx/backend/omarchy/shaders/fast_norm_gated.comp` at `69ab4cfc3f6c`
+- `fast_rope.comp` from `overlay/mlx/backend/omarchy/shaders/fast_rope.comp` at `de34407c136e`
+- `gated_delta_decode.comp` from `overlay/mlx/backend/omarchy/shaders/gated_delta_decode.comp` at `16c800c7e89d`
+- `gated_delta_prefill_oracle.comp` from `overlay/mlx/backend/omarchy/shaders/gated_delta_prefill.comp` at `7d3f69ff2010`
+- `gdn_conv_decode.comp` from `overlay/mlx/backend/omarchy/shaders/gdn_conv_decode.comp` at `69ab4cfc3f6c`
+- `swiglu.comp` from `overlay/mlx/backend/omarchy/shaders/swiglu.comp` at `98650249f97f`
+
 ## Qwen Flash Next
 
 The n-gram ID helpers translate Hugging Face transformers' `models/qwen4_exp/modeling_qwen4_exp.py` with renamed
