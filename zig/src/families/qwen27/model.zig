@@ -167,7 +167,7 @@ pub const Model = struct {
         const prefixes: []const []const u8 = if (shard.local.looped) &sn_prefixes else &.{"language_model."};
         // projections stay in the files until load repacks them: the weights live once, in their lane layouts
         if (bound) |b| {
-            for (0..b.shardCount()) |i| try m.checkpoint.addHandleSplitPrefixes(m.device, try b.dupShard(i), "", prefixes, repacked);
+            for (0..b.shardCount()) |i| try m.checkpoint.addBoundSplitPrefixes(m.device, b, i, "", prefixes, repacked);
         } else {
             const files = try core.checkpoint_host.shardFiles(a, io, dir);
             defer core.checkpoint_host.freeShardFiles(a, files);
