@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Desktop: choosing a control vector file applies it through the same serialized engine-settings change as the strength and the on/off state, so a pick made while one of those is still pending keeps all three (#1951).
 
+- Qwen3.8-27B on CUDA with `--kv-cache fp8`: `TF_QWEN_PROMPT_SPLITK=1` (off by default) runs a prompt chunk of at most 64 rows through split passes that spread the cached keys over every SM, so a short turn after a long kept conversation reaches its first token sooner; outputs are byte-identical to the tile kernel's, and `TF_QWEN_PROMPT_SPLITK_VERIFY=1` checks every such chunk against it (#5507, refs #5309).
+
 - App: the request log shows each request beside its reply, and a reply read from the log keeps its request and model (#5541, refs #3666).
 
 - Server, Qwen3.5 and GLM: the three busiest 600-line sources (the start-CLI tests, Qwen3.5's CUDA engine launch wrappers, GLM's CUDA engine prompt pass) split into their own files, leaving room under the cap; no call site changes (#5583).
