@@ -16,7 +16,6 @@ const state = @import("state.zig");
 const sample = @import("sample.zig");
 const model_file = @import("model.zig");
 const Model = model_file.Model;
-
 pub const Ref = state.Ref;
 pub const RowMeta = attention.RowMeta;
 pub const Draw = sample.Draw;
@@ -503,6 +502,7 @@ fn checkImages(m: *const Model, ids: []const u32, segments: usize, options: Opti
 }
 
 pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, ids: []const u32, options: Options) !void {
+    if (comptime @import("builtin").is_test and @hasDecl(mtl, "recordForward")) return mtl.recordForward(m, s, segments, ids, options, sample.encodeForwardDraw);
     const rows = ids.len;
     if (rows == 0 or rows > s.rows or segments.len == 0 or segments.len > state.max_segments or (!options.all and segments.len != 1)) return error.Inkling2RowsExceeded;
     const final = try sample.validatedFinalPlan(finalPlan(rows, options.all, options.taps != null), options.meta != null and (segments.len != 1 or rows != 1 or segments[0].parents != null), options.draw, options.draws, options.all, segments.len);

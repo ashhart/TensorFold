@@ -9,7 +9,7 @@ const Model = @import("model.zig").Model;
 const snapshot = @import("snapshot.zig");
 const img = @import("images.zig");
 const drafter_snap = @import("drafter_snap.zig");
-const cfg = @import("../config.zig");
+const policy = @import("gpu_tokens_policy.zig");
 const draws = @import("draw.zig");
 const flight = @import("flight.zig");
 const sample = @import("sample.zig");
@@ -18,19 +18,12 @@ const be = lanes.backend;
 pub const DrafterHandle = drafter_snap.Drafter;
 pub const SavedSnap = drafter_snap.Saved;
 
-pub const Options = struct { capacity: usize, streams: u32 = 4, budget: u64, images: ?img.Encoder = null, gpu_tokens: bool = false };
+pub const Options = policy.Options;
+pub const validateTaps = policy.validateTaps;
 const shared_widths = [_]usize{ 24, 32, 48, 64 };
 
 /// The prompt cache gets the bytes left by live streams and never evicts the state being restored.
 pub const Room = struct { ctx: *anyopaque, fit: *const fn (ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void };
-
-/// Mini's DSpark ABI is fixed: four visit taps in checkpoint order.
-pub fn validateTaps(c: *const cfg.Config, taps: []const u32) !void {
-    const mtp = c.mtp orelse return error.UnsupportedInkling2Taps;
-    const expected = [_]u32{ 5, 23, 41, 48 };
-    if (mtp.taps_n != expected.len or !std.mem.eql(u32, mtp.taps[0..mtp.taps_n], &expected) or !std.mem.eql(u32, taps, &expected))
-        return error.UnsupportedInkling2Taps;
-}
 
 pub const Metal = struct {
     gpa: std.mem.Allocator,
@@ -91,7 +84,7 @@ pub const Metal = struct {
     }
 
     pub fn facts(self: *const Metal) lanes.Model {
-        return .{ .exact_width = st.window_rows, .gpu_tokens = self.options.gpu_tokens, .hidden_rows = true, .batch_rows = st.batch_rows, .mtp = false, .speculate = false, .speculate_early = false, .drafts = 1, .max_streams = self.options.streams, .streams_exact = true, .window_costs = self.costs[0..self.timed], .shared_costs = self.shared[0..self.shared_timed] };
+        return .{ .exact_width = st.window_rows, .gpu_tokens = policy.target(self.options.gpu_tokens, self.prepared, self.drafter != null), .hidden_rows = true, .batch_rows = st.batch_rows, .mtp = false, .speculate = false, .speculate_early = false, .drafts = 1, .max_streams = self.options.streams, .streams_exact = true, .window_costs = self.costs[0..self.timed], .shared_costs = self.shared[0..self.shared_timed] };
     }
 
     fn prepareFn(ptr: *anyopaque, taps: []const u32) !void {
@@ -160,6 +153,7 @@ pub const Metal = struct {
     }
 
     fn draw(self: *Metal, l: []const f32, sampling: ?lanes.Sampling, position: u64, mask: []const u32) !u32 {
+        if (comptime @hasDecl(mtl, "recordHostDraw")) mtl.recordHostDraw(self.model.device);
         return draws.draw(self.gpa, l, self.values, sampling, position, mask);
     }
 
@@ -363,7 +357,7 @@ pub const Metal = struct {
         try self.ring.drain();
         const cache = try self.cacheOf(stream);
         if (position != cache.len or cache.pending != null) return error.InvalidInklingPosition;
-        if (!self.options.gpu_tokens or mask.len > 0) return self.ring.put(try self.draw(self.logits(cache), stream.sampling, position, mask));
+        if (!policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream) or mask.len > 0) return self.ring.put(try self.draw(self.logits(cache), stream.sampling, position, mask));
         return self.ring.drawSync(.{ self, cache.logits, sample.drawHow(stream.sampling, position) }, drawFirstSlot);
     }
 
@@ -373,7 +367,7 @@ pub const Metal = struct {
         const cache = try self.cacheOf(stream);
         if (position != cache.len + 1 or cache.pending != null) return error.InvalidInklingPosition;
         if (cache.len + 1 > cache.capacity) return error.Inkling2ContextFull;
-        if (!self.options.gpu_tokens) {
+        if (!policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, stream)) {
             try self.ring.drain();
             const token = switch (what) {
                 .handle => |h| try self.ring.read(h, self.vocab()),
@@ -455,7 +449,7 @@ pub const Metal = struct {
             } else {
                 for (w.positions, 0..) |p, r| if (p != cache.len + r + 1) return error.InvalidInklingPosition;
             }
-            if (self.options.gpu_tokens and w.masks.len == 0) {
+            if (policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, w.stream) and w.masks.len == 0) {
                 for (w.positions, 0..) |p, r| {
                     draw_ops[total + r] = .{ .how = sample.drawHow(w.stream.sampling, p), .out = .{ .buf = self.scratch.picks, .off = (total + r) * 4 } };
                 }
@@ -484,7 +478,7 @@ pub const Metal = struct {
             seg.cache.logits_base = base;
             seg.cache.logits_gen = verify_gen;
             @memcpy(o.drafts, w.tokens);
-            if (self.options.gpu_tokens and w.masks.len == 0) {
+            if (policy.request(self.options.gpu_tokens, self.prepared, self.drafter != null, w.stream) and w.masks.len == 0) {
                 @memcpy(o.sampled, picks[base..][0..seg.rows]);
                 if (o.rows.len == seg.rows) for (0..seg.rows) |r| {
                     o.rows[r] = draws.logprobRow(all[(base + r) * self.vocab() ..][0..self.vocab()], o.sampled[r], w.stream.logprobs orelse 0);
