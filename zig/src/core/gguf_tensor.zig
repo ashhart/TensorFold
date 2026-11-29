@@ -53,6 +53,26 @@ pub const Tensor = struct {
     len: usize,
     bytes: []const u8 = &.{},
 
+    /// Borrow one row of a matrix as a rank-one tensor. The original bytes must remain alive.
+    pub fn row(t: Tensor, index: usize) error{InvalidTensorRow}!Tensor {
+        if (t.rank != 2 or index >= t.shape[1] or t.bytes.len != t.len) return error.InvalidTensorRow;
+        const width = std.math.cast(usize, t.shape[0]) orelse return error.InvalidTensorRow;
+        const rows = std.math.cast(usize, t.shape[1]) orelse return error.InvalidTensorRow;
+        const layout = t.kind.block();
+        if (width == 0 or width % layout.values != 0) return error.InvalidTensorRow;
+        const stride = std.math.mul(usize, width / layout.values, layout.bytes) catch return error.InvalidTensorRow;
+        if (t.len / rows != stride or t.len % rows != 0) return error.InvalidTensorRow;
+
+        const start = index * stride;
+        var out = t;
+        out.rank = 1;
+        out.shape = .{ width, 1, 1, 1 };
+        out.offset = std.math.add(usize, t.offset, start) catch return error.InvalidTensorRow;
+        out.len = stride;
+        out.bytes = t.bytes[start..][0..stride];
+        return out;
+    }
+
     pub fn read(c: *meta.Cursor) !Tensor {
         const name = try c.string();
         if (name.len == 0 or std.mem.indexOfScalar(u8, name, 0) != null) return error.InvalidTensorName;
