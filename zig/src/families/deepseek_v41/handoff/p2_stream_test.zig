@@ -140,7 +140,7 @@ fn pull(a: std.mem.Allocator, arena: std.mem.Allocator, mode: Mode, tap: *Tap) !
 
 fn target(arena: std.mem.Allocator) !metal.Packed {
     const probe: metal.Packed = .{ .live = &.{}, .storage = &.{}, .layers = 43, .capacity = 1024 };
-    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, metal.Packed.storageBytes(1024)), .layers = 43, .capacity = 1024 };
+    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, probe.storageBytesOf()), .layers = 43, .capacity = 1024 };
 }
 
 /// The import of the whole export built directly, the reference a pulled one must equal.

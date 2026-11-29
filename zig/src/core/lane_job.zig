@@ -61,6 +61,7 @@ pub const Job = struct {
     ticket: ?*@import("lane_remote.zig").Ticket = null, // its fill under way while it is queued
     remote_looked: bool = false, // queued, it was weighed for a remote fill once
     exported: bool = false, // a handoff request's state went to the exporter (or its failure did)
+    export_owner: u64 = 0, // unique request instance id binding stream ownership across reused handoff ids
     cut: [1]u32 = .{0}, // a handoff request's one chunk start: its prompt's last token
 
     /// Record first admission once (a family planner's too, a yielding background pass's kept) and clear its wait.
