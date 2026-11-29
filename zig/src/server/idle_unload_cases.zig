@@ -8,10 +8,10 @@ test "the manager stays off for 0 and negative idle seconds" {
     var args: cli.Args = .{};
     args.idle_unload = 0;
     const re: idle_unload.Reopen = .{ .ctx = undefined, .open = undefined, .close_held = undefined, .replace = undefined };
-    const m = idle_unload.start(std.testing.allocator, std.testing.io, args, re, "d", "t", null, null, null);
+    const m = idle_unload.start(std.testing.allocator, std.testing.io, args, re, "d", "t", null, null, null, null);
     try std.testing.expect(m == null);
     args.idle_unload = -5;
-    try std.testing.expect(idle_unload.start(std.testing.allocator, std.testing.io, args, re, "d", "t", null, null, null) == null);
+    try std.testing.expect(idle_unload.start(std.testing.allocator, std.testing.io, args, re, "d", "t", null, null, null, null) == null);
 }
 
 test "a one-second window parks the engine without a request; the timer does not re-close" {
