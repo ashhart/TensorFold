@@ -732,6 +732,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
+| `TF_LFM3_PARALLEL_REPAIR` | release, tool, test | other |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_LORA_CACHE_MIB` | release, tool, test | other |
