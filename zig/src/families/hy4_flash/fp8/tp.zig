@@ -102,7 +102,68 @@ pub const OpenOptions = struct {
     device: u32 = 0,
 };
 
-pub const Session = struct {
+pub const Session = if (builtin.os.tag == .linux) LinuxSession else StubSession;
+
+const StubSession = struct {
+    gpa: std.mem.Allocator = undefined,
+    rank: usize = 0,
+    world: usize = 1,
+    full_mesh: bool = false,
+
+    pub fn open(_: std.mem.Allocator, _: std.Io, _: *const cuda.Driver, _: OpenOptions, _: Identity) !*StubSession {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn close(_: *StubSession) void {}
+
+    pub fn agreeRoom(_: *StubSession, _: *const cuda.Driver, local: u64) !struct { min: u64, peer: ?PeerRoom } {
+        return .{ .min = local, .peer = null };
+    }
+
+    pub fn agreeOk(_: *StubSession, _: *const cuda.Driver, _: cuda.Stream, _: u64, ok: bool) !bool {
+        return ok;
+    }
+
+    pub fn gatherBytes(_: *const StubSession, _: usize) usize {
+        return 0;
+    }
+
+    pub fn sumRankOrder(_: *StubSession, _: cuda.Stream, _: u64, _: u64, _: u64, _: usize) !void {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn gatherLogits(_: *StubSession, _: cuda.Stream, _: u64, _: usize, _: u64, _: usize) !void {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn gatherArgmax(_: *StubSession, _: cuda.Stream, _: u64, _: u64, _: usize) !void {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn gatherBf16(_: *StubSession, _: cuda.Stream, _: u64, _: u64, _: usize) !void {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn exchangeF32(_: *StubSession, _: cuda.Stream, _: u64, _: u64, _: usize) !void {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn broadcastFrom0(_: *StubSession, _: cuda.Stream, _: u64, _: usize) !void {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn send(_: *StubSession, _: []const i64) !void {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn recvGrow(_: *StubSession, _: *std.ArrayList(i64)) error{ Hy4UnsupportedWorld, PeerClosed }![]i64 {
+        return error.Hy4UnsupportedWorld;
+    }
+
+    pub fn check(_: *StubSession) !void {}
+};
+
+const LinuxSession = struct {
     gpa: std.mem.Allocator,
     rank: usize,
     world: usize,
@@ -111,7 +172,7 @@ pub const Session = struct {
     sum_mod: cuda.rank_scatter.RankScatter,
     full_mesh: bool = true,
 
-    pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, opts: OpenOptions, mine: Identity) !*Session {
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, opts: OpenOptions, mine: Identity) !*LinuxSession {
         if (opts.world != 2 and opts.world != 4) return error.Hy4UnsupportedWorld;
         if (opts.rank >= opts.world) return error.BadRank;
         var cfg = try tp.Config.fromEnvFor(@intCast(opts.world), @intCast(opts.rank));
@@ -134,7 +195,7 @@ pub const Session = struct {
         if (profile.lookup("TF_TP_ROCE_RELAY_MAX_KB") == null and cfg.roce_relay) {
             cfg.roce_relay_max_bytes = 512 * 1024;
         }
-        const s = try gpa.create(Session);
+        const s = try gpa.create(LinuxSession);
         errdefer gpa.destroy(s);
         const sum_mod = try cuda.rank_scatter.RankScatter.load(d);
         s.* = .{ .gpa = gpa, .rank = opts.rank, .world = opts.world, .inner = undefined, .image_owned = owned_img, .sum_mod = sum_mod };
@@ -148,7 +209,7 @@ pub const Session = struct {
         return s;
     }
 
-    pub fn close(s: *Session) void {
+    pub fn close(s: *LinuxSession) void {
         if (s.rank == 0) s.send(&.{@backingInt(Op.stop)}) catch {};
         s.inner.close();
         s.sum_mod.unload();
@@ -157,11 +218,11 @@ pub const Session = struct {
         gpa.destroy(s);
     }
 
-    pub fn comm(s: *Session) tp.Collective {
+    pub fn comm(s: *LinuxSession) tp.Collective {
         return s.inner.comm();
     }
 
-    fn verifyIdentity(s: *Session, d: *const cuda.Driver, mine: Identity) !void {
+    fn verifyIdentity(s: *LinuxSession, d: *const cuda.Driver, mine: Identity) !void {
         const sz = @sizeOf(Identity);
         var stream = try cuda.Stream.init(d, true);
         defer stream.deinit();
@@ -180,7 +241,7 @@ pub const Session = struct {
     }
 
     /// Exchanges every rank's post-load memory room and returns the smallest peer room (plus agreed minimum).
-    pub fn agreeRoom(s: *Session, d: *const cuda.Driver, local: u64) !struct { min: u64, peer: ?PeerRoom } {
+    pub fn agreeRoom(s: *LinuxSession, d: *const cuda.Driver, local: u64) !struct { min: u64, peer: ?PeerRoom } {
         var stream = try cuda.Stream.init(d, true);
         defer stream.deinit();
         var dev = try cuda.DeviceBuffer.alloc(d, (1 + s.world) * 8);
@@ -202,7 +263,7 @@ pub const Session = struct {
     }
 
     /// Votes across all ranks whether an allocation succeeded so no rank mutates state on partial failure.
-    pub fn agreeOk(s: *Session, d: *const cuda.Driver, stream: cuda.Stream, scratch_ptr: u64, ok: bool) !bool {
+    pub fn agreeOk(s: *LinuxSession, d: *const cuda.Driver, stream: cuda.Stream, scratch_ptr: u64, ok: bool) !bool {
         const word: u32 = @intFromBool(ok);
         const src = scratch_ptr;
         const dst = scratch_ptr + 16;
@@ -218,14 +279,14 @@ pub const Session = struct {
     }
 
     /// Scratch bytes `sumRankOrder` needs in `gather_buf` for calls up to `max_count` floats (`0` at `world == 2`).
-    pub fn gatherBytes(s: *const Session, max_count: usize) usize {
+    pub fn gatherBytes(s: *const LinuxSession, max_count: usize) usize {
         if (s.world <= 2) return 0;
         if (!s.full_mesh) return s.world * max_count * 4;
         return max_count * 4;
     }
 
     /// Rank-order fp32 sum: `allReduce` at world 2, `RankScatter` + `allGather` on wide world-4 seams, else gather.
-    pub fn sumRankOrder(s: *Session, stream: cuda.Stream, src_ptr: u64, gather_buf: u64, dst_ptr: u64, count: usize) !void {
+    pub fn sumRankOrder(s: *LinuxSession, stream: cuda.Stream, src_ptr: u64, gather_buf: u64, dst_ptr: u64, count: usize) !void {
         if (count == 0) return;
         const c = s.comm();
         if (s.world == 2) return c.allReduce(src_ptr, dst_ptr, count, .f32, .sum, stream.handle);
@@ -240,12 +301,12 @@ pub const Session = struct {
     }
 
     /// Full-mesh world 4: point-to-point `RankScatter` + `allGather`; switchless rings use ring `allGather` instead.
-    fn scatterSum(s: *const Session, count: usize) bool {
+    fn scatterSum(s: *const LinuxSession, count: usize) bool {
         return s.world >= 4 and s.full_mesh and count % s.world == 0;
     }
 
     /// Gathers each rank's `[rows, vocab_local]` fp32 logits into `[rows, vocab]` on `stream`.
-    pub fn gatherLogits(s: *Session, stream: cuda.Stream, local_ptr: u64, vocab_local: usize, full_ptr: u64, rows: usize) !void {
+    pub fn gatherLogits(s: *LinuxSession, stream: cuda.Stream, local_ptr: u64, vocab_local: usize, full_ptr: u64, rows: usize) !void {
         const c = s.comm();
         const vocab = vocab_local * s.world;
         for (0..rows) |r| {
@@ -254,39 +315,39 @@ pub const Session = struct {
     }
 
     /// Gathers each rank's `[rows][2]` u32 local argmax `{max_bits, global_id}` into `[world][rows][2]` in one call.
-    pub fn gatherArgmax(s: *Session, stream: cuda.Stream, local_ptr: u64, full_ptr: u64, rows: usize) !void {
+    pub fn gatherArgmax(s: *LinuxSession, stream: cuda.Stream, local_ptr: u64, full_ptr: u64, rows: usize) !void {
         if (rows == 0) return;
         try s.comm().allGather(local_ptr, full_ptr, rows * 2, .i32, stream.handle);
     }
 
     /// Gathers `count_bf16` (even) bf16 elements from each rank into `[world, count_bf16]` via i32 allGather.
-    pub fn gatherBf16(s: *Session, stream: cuda.Stream, local_ptr: u64, full_ptr: u64, count_bf16: usize) !void {
+    pub fn gatherBf16(s: *LinuxSession, stream: cuda.Stream, local_ptr: u64, full_ptr: u64, count_bf16: usize) !void {
         if (count_bf16 == 0) return;
         try s.comm().allGather(local_ptr, full_ptr, count_bf16 / 2, .i32, stream.handle);
     }
 
     /// Exchanges `count_f32` fp32 elements directly with the peer rank (`world == 2`) via `tp_roce` / NCCL exchange.
-    pub fn exchangeF32(s: *Session, stream: cuda.Stream, send_ptr: u64, recv_ptr: u64, count_f32: usize) !void {
+    pub fn exchangeF32(s: *LinuxSession, stream: cuda.Stream, send_ptr: u64, recv_ptr: u64, count_f32: usize) !void {
         if (count_f32 == 0) return;
         const peer: u32 = @intCast(1 - s.rank);
         try s.comm().exchange(send_ptr, recv_ptr, count_f32, .f32, peer, stream.handle);
     }
 
     /// Streams `byte_len` device bytes from rank 0 (`ptr`) into every follower rank's `ptr` via ring `ncclBroadcast`.
-    pub fn broadcastFrom0(s: *Session, stream: cuda.Stream, ptr: u64, byte_len: usize) !void {
+    pub fn broadcastFrom0(s: *LinuxSession, stream: cuda.Stream, ptr: u64, byte_len: usize) !void {
         if (byte_len == 0 or s.world <= 1) return;
         try s.inner.lib.check(s.inner.lib.api.ncclBroadcast(ptr, ptr, byte_len, .u8, 0, s.inner.nccl.comm, stream.handle), "ncclBroadcast");
     }
 
-    pub fn send(s: *Session, words: []const i64) !void {
+    pub fn send(s: *LinuxSession, words: []const i64) !void {
         try s.inner.plan.send(words);
     }
 
-    pub fn recvGrow(s: *Session, buf: *std.ArrayList(i64)) ![]i64 {
+    pub fn recvGrow(s: *LinuxSession, buf: *std.ArrayList(i64)) ![]i64 {
         return s.inner.plan.recvGrow(s.gpa, buf);
     }
 
-    pub fn check(s: *Session) !void {
+    pub fn check(s: *LinuxSession) !void {
         try s.comm().check();
     }
 };
