@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA: opt-in batched DSpark drafts with `--drafter` (the checkpoint's bundled MTP head, up to four draft streams per verify); without `--drafter` served output is unchanged (#5346). Thanks to @plotarmordev.
+
 - Serve: with `--execution-witness` and `--confidential`, the witness snapshot and each reply's binding carry `"confidential": true` and the preparation hash binds the flag; witnesses without `--confidential` are unchanged (thanks @kotevcode).
 
 - `tools/bench_cache_agents.py run --trace agent_edits` replays agent conversations after a history edit: at the midpoint each conversation's first user message is rewritten and its history regrown (#5450, thanks @devopsfortunato).
