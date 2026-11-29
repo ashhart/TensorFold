@@ -111,10 +111,9 @@ __device__ __forceinline__ void vha(const __nv_bfloat16* __restrict__ o, const _
     }
 }
 
-// A part of n heads (o [tokens][n][d], U [n][16]): vha's z chain over them, from zin's z (fp32 [cols][16]) or 0.
+// A part of n heads (o [tokens][n][d], U [n][16]): vha's z chain over them from 0, into zout (fp32 [cols][16]).
 __device__ __forceinline__ void vha_z_part(const __nv_bfloat16* __restrict__ o, const __nv_bfloat16* __restrict__ u,
-                                           const float* __restrict__ zin, float* __restrict__ zout, long long cols,
-                                           int d, int n) {
+                                           float* __restrict__ zout, long long cols, int d, int n) {
     __shared__ float su[VH * VR];
     for (int k = threadIdx.x; k < n * VR; k += blockDim.x) su[k] = __bfloat162float(u[k]);
     __syncthreads();
@@ -123,7 +122,7 @@ __device__ __forceinline__ void vha_z_part(const __nv_bfloat16* __restrict__ o, 
     const long long base = i / d * n * d + i % d;
     float z[VR];
 #pragma unroll
-    for (int r = 0; r < VR; ++r) z[r] = zin ? zin[i * VR + r] : 0.0f;
+    for (int r = 0; r < VR; ++r) z[r] = 0.0f;
     for (int h = 0; h < n; ++h) {
         const float a = __bfloat162float(o[base + static_cast<long long>(h) * d]);
 #pragma unroll
@@ -296,11 +295,11 @@ extern "C" __global__ void __launch_bounds__(256)
     ernie55h::turn_back<ernie55h::next_position>(x, freq, pos, out);
 }
 
-// A rank's part of VHA (n of the 64 heads, U at its heads' rows): z continued from zin (null: from 0) into zout.
+// A rank's part of VHA's z (n of the 64 heads, U at its heads' rows), from 0: an all-reduce sums the ranks' parts.
 extern "C" __global__ void __launch_bounds__(256)
     tf_ernie55_vha_z_part(const __nv_bfloat16* __restrict__ o, const __nv_bfloat16* __restrict__ u,
-                          const float* __restrict__ zin, float* __restrict__ zout, long long cols, int d, int n) {
-    ernie55h::vha_z_part(o, u, zin, zout, cols, d, n);
+                          float* __restrict__ zout, long long cols, int d, int n) {
+    ernie55h::vha_z_part(o, u, zout, cols, d, n);
 }
 
 // A rank's part of VHA's outputs from the whole z (fp32 [cols][16]), V at its heads' rows.
