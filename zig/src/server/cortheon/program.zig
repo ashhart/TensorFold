@@ -1,6 +1,7 @@
 //! A task's Cortheon program: its kind, its deliverable, whether outside knowledge decides it, and the stage note.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const phrase = @import("phrase.zig");
 
 pub const Kind = enum { code, research, documents, decision, general };
 
@@ -90,7 +91,7 @@ fn boundary(text: []const u8, at: usize) bool {
 pub fn hasPhrase(text: []const u8, phrases: []const []const u8) bool {
     for (phrases) |p| {
         var from: usize = 0;
-        while (std.ascii.findIgnoreCasePos(text, from, p)) |at| : (from = at + 1) {
+        while (phrase.findIgnoreCasePos(text, from, p)) |at| : (from = at + 1) {
             const before_ok = at == 0 or !std.ascii.isAlphanumeric(text[at - 1]) or !std.ascii.isAlphanumeric(p[0]);
             const end = at + p.len;
             const after_ok = !std.ascii.isAlphanumeric(p[p.len - 1]) or boundary(text, end);
@@ -137,7 +138,7 @@ fn requestsChange(a: Allocator, goal: []const u8) bool {
     defer a.free(masked);
     for (negated_change) |p| {
         var from: usize = 0;
-        while (std.ascii.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
+        while (phrase.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
             @memset(masked[at .. at + p.len], ' ');
         }
     }
@@ -274,7 +275,7 @@ fn spanishDocumentationGuidedCodeFix(a: Allocator, goal: []const u8) bool {
     defer a.free(masked);
     inline for (phrases) |p| {
         var from: usize = 0;
-        while (std.ascii.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
+        while (phrase.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
             @memset(masked[at .. at + p.len], ' ');
         }
     }
@@ -549,4 +550,29 @@ test "Spanish current-version requests trigger web research" {
     try std.testing.expectEqual(Kind.code, code_fix_with_docs_ascii_upper.kind);
     try std.testing.expectEqual(Deliverable.code_change, code_fix_with_docs_ascii_upper.deliverable);
     try std.testing.expect(!code_fix_with_docs_ascii_upper.frontier);
+}
+
+test "an accented-capital version request keeps lowercase Spanish research routing" {
+    const lower = classify(std.testing.allocator, "¿Cuál es la última versión de Zig?");
+    const upper = classify(std.testing.allocator, "¿Cuál es la última VERSIÓN de Zig?");
+    try std.testing.expectEqual(Kind.research, lower.kind);
+    try std.testing.expect(lower.frontier);
+    try std.testing.expectEqualDeep(lower, upper);
+}
+
+test "accented-capital investigation keeps lowercase Spanish research routing" {
+    const lower = classify(std.testing.allocator, "investigación del proyecto.");
+    const upper = classify(std.testing.allocator, "INVESTIGACIÓN del proyecto.");
+    try std.testing.expectEqual(Kind.research, lower.kind);
+    try std.testing.expectEqualDeep(lower, upper);
+}
+
+test "mixed accented casing keeps documentation-guided code fixes and independent research separate" {
+    const a = std.testing.allocator;
+    const guided = classify(a, "Corrige el bug siguiendo la DocumentaciÓN oficial de Zig.");
+    try std.testing.expectEqual(Deliverable.code_change, guided.deliverable);
+    try std.testing.expect(!guided.frontier);
+    const independent = classify(a, "Corrige el bug siguiendo la DocumentaciÓN oficial de Zig y consulta la última VERSIÓN.");
+    try std.testing.expectEqual(Deliverable.code_change, independent.deliverable);
+    try std.testing.expect(independent.frontier);
 }
