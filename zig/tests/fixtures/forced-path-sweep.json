@@ -1,0 +1,2382 @@
+{
+  "version": 1,
+  "scrub_env": [
+    "INKLING2_LOAD_LIMIT_GB",
+    "TENSORFOLD_CUDA_KERNELS",
+    "TENSORFOLD_CUDA_MEMORY_LIMIT_GB",
+    "TENSORFOLD_HIP_MEMORY_LIMIT_GB",
+    "TENSORFOLD_LFM2_KV_PAGES",
+    "TENSORFOLD_MEMORY_RESERVE_GIB",
+    "TENSORFOLD_PREFILL_SHARE",
+    "TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS",
+    "TENSORFOLD_UNIFIED_HOST_COUNTS",
+    "TF_ANE_COLUMNS",
+    "TF_CACHE_EVICT",
+    "TF_COST_KEY_TRACE",
+    "TF_CUDA_DEVICE",
+    "TF_CUDA_POOL_AFTER_WARMUP",
+    "TF_CUDA_PREFILL_TRACE",
+    "TF_CUDA_QWEN_PROMPT_STAGES2",
+    "TF_CUDA_SCHED",
+    "TF_CUDA_SEGMENTS",
+    "TF_CUDA_TEST_ATTN_MT2",
+    "TF_CUDA_TEST_MLP128",
+    "TF_DFLASH_GRAPH",
+    "TF_DFLASH_QL_SPAN",
+    "TF_DRAFT_NODES",
+    "TF_DSPINE_WINDOW",
+    "TF_FLASHNEXT_CHUNK",
+    "TF_FLASHNEXT_FACT_ROWS",
+    "TF_FLASHNEXT_GDN_CHAIN_TPR",
+    "TF_FLASHNEXT_GDN_FUSED",
+    "TF_FLASHNEXT_GPU_TOPK",
+    "TF_FLASHNEXT_HC_FUSE",
+    "TF_FLASHNEXT_KEEP_INPASS",
+    "TF_FLASHNEXT_PROMPT_BF16",
+    "TF_FLASHNEXT_READOUT_FUSED",
+    "TF_FLASHNEXT_READOUT_ROWS",
+    "TF_GLM_CONTEXT_CEILING",
+    "TF_GLM_RANK",
+    "TF_GLM_WORLD",
+    "TF_INKLING2_CKPT",
+    "TF_INKLING2_DIR",
+    "TF_INKLING2_DRAFT_HEAD_Q4",
+    "TF_INKLING2_DSPARK_DIR",
+    "TF_INKLING2_EXL3_ALT_DIR",
+    "TF_INKLING2_EXL3_DIR",
+    "TF_INKLING2_METAL_DIR",
+    "TF_INKLING2_REAL",
+    "TF_INKLING2_TINY",
+    "TF_KV_SHARE",
+    "TF_LOAD_DIRECT",
+    "TF_METAL4",
+    "TF_MINIMAX_RANK",
+    "TF_MINIMAX_WORLD",
+    "TF_MTP_BATCH",
+    "TF_MTP_DRAFTS",
+    "TF_MTP_PLAIN_GUARD",
+    "TF_MTP_TREES",
+    "TF_NEMOTRON_WORLD",
+    "TF_NO_TREES",
+    "TF_NVFP4_DECODE_WARPS",
+    "TF_PROMPT_INTERMEDIATE",
+    "TF_PROMPT_ROWS",
+    "TF_Q27_COPY_ROWS",
+    "TF_Q27_DFLASH_ABSORB_BATCH",
+    "TF_Q27_DFLASH_ADAPTIVE_BLOCK",
+    "TF_Q27_DRAFT_SLOTS",
+    "TF_Q27_FLAT_GLUE",
+    "TF_Q27_GEMM",
+    "TF_Q27_IDLE_RELEASE",
+    "TF_Q27_KV_GROW",
+    "TF_Q27_METAL4",
+    "TF_Q27_MTP_GPU_PICK",
+    "TF_Q27_PASS_PROFILE",
+    "TF_Q27_PHASE_TRACE",
+    "TF_Q27_POCKET_DECOUPLE",
+    "TF_Q27_POCKET_OFF",
+    "TF_Q27_PROFILE",
+    "TF_Q27_QK",
+    "TF_Q27_TAIL",
+    "TF_Q35_DFLASH_ABSORB_BATCH",
+    "TF_Q35_DFLASH_TRACE",
+    "TF_Q35_GROUP_PROJ",
+    "TF_QMMF_HALF_BELOW",
+    "TF_QMMF_HALF_BN",
+    "TF_QWEN27_COPIES",
+    "TF_QWEN27_DIR",
+    "TF_QWEN27_FIT_FOOTPRINT_BYTES",
+    "TF_QWEN27_FIT_RAM_BYTES",
+    "TF_QWEN27_JOIN",
+    "TF_QWEN27_LANES",
+    "TF_QWEN27_MESSAGE_STARTS",
+    "TF_QWEN27_METAL_KV_PAGES",
+    "TF_QWEN27_MTP_DIR",
+    "TF_QWEN27_MTP_PROMPT",
+    "TF_QWEN27_SHARED_PREFIX",
+    "TF_QWEN27_SLOT_RESUME",
+    "TF_QWEN27_TIED_HEAD",
+    "TF_QWEN27_WINDOW",
+    "TF_QWEN27_WORKING_SET_BYTES",
+    "TF_QWEN35_ATTN_ALL_ROWS",
+    "TF_QWEN35_CHUNK",
+    "TF_QWEN35_CHUNK_SOLO",
+    "TF_QWEN35_METAL_KV_PAGES",
+    "TF_QWEN_DIR",
+    "TF_QWEN_DRAFT_FULL_HEAD",
+    "TF_QWEN_GRAPH_STATS",
+    "TF_QWEN_KEEP_LATE",
+    "TF_QWEN_KV_HOST",
+    "TF_QWEN_KV_HOST_GIB",
+    "TF_QWEN_KV_PAGES",
+    "TF_QWEN_KV_PAGES_ALL",
+    "TF_QWEN_KV_PAGE_TEST",
+    "TF_QWEN_KV_SHARE",
+    "TF_QWEN_KV_SNAPSHOT_GPU",
+    "TF_QWEN_PDL",
+    "TF_QWEN_POOL_LOG",
+    "TF_QWEN_PROMPT_SPLITK",
+    "TF_QWEN_PROMPT_SPLITK_VERIFY",
+    "TF_QWEN_REQUEST_STARTS",
+    "TF_SLIDE_FIT_GIB",
+    "TF_SLIDE_FIT_REDUCE",
+    "TF_SLIDE_POCKET_KEY",
+    "TF_TIMING"
+  ],
+  "switches": [
+    {
+      "name": "INKLING2_ATTENTION_PATH",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "decode",
+      "host": "attention-path",
+      "selector": "zig/src/families/inkling2/metal/attention_plan.zig:73-80,91-129",
+      "alternatives": [
+        {
+          "value": "decode_gqa"
+        },
+        {
+          "value": "prompt"
+        },
+        {
+          "value": "sliding_prompt"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_ATTENTION_SEGMENT_PATH",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "ordinary",
+      "host": "attention-segments",
+      "selector": "zig/src/families/inkling2/metal/attention_plan.zig:131-219; zig/src/families/inkling2/metal/forward.zig:261-331",
+      "alternatives": [
+        {
+          "value": "batched"
+        },
+        {
+          "value": "tree"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_CONVOLUTION_HISTORY",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "commit_fused",
+      "host": "convolution-history",
+      "selector": "zig/src/families/inkling2/metal/forward.zig:229-259,487-492; zig/src/families/inkling2/metal/tree_plan.zig:82-145",
+      "alternatives": [
+        {
+          "value": "post_conv_static"
+        },
+        {
+          "value": "tree_replay"
+        },
+        {
+          "value": "batched_segments"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_CONVOLUTION_STATE",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "dynamic_stream",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/forward.zig:229-259,333-374; zig/src/families/inkling2/metal/forward_conv.zig:147-251",
+      "alternatives": [
+        {
+          "value": "static_tree"
+        },
+        {
+          "value": "static_wide"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_CUDA_ATTENTION_PARTIALS",
+      "kind": "family",
+      "backends": [
+        "cuda",
+        "hip"
+      ],
+      "default": "split",
+      "host": "cuda-attention-partials",
+      "selector": "zig/src/families/inkling2/kernels.zig:178-220; zig/src/families/inkling2/hip_attention.zig:168-220",
+      "alternatives": [
+        {
+          "value": "unsplit"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_DRAFTER_KIND",
+      "kind": "family",
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "default": "none",
+      "host": "device-only",
+      "selector": "zig/src/native/inkling2.zig:17-31,112-151; zig/src/families/inkling2/cuda_native.zig:28-46,70-99",
+      "alternatives": [
+        {
+          "value": "dspark",
+          "expect": "different",
+          "reason": "DSpark has distinct draft proposals and acceptance behavior; target-only deterministic output is the valid cross-drafter comparison"
+        },
+        {
+          "value": "dflash2",
+          "expect": "different",
+          "reason": "DFlash2 has distinct draft proposals and acceptance behavior; target-only deterministic output is the valid cross-drafter comparison"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_DRAW_BACKEND",
+      "kind": "family",
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "default": "host",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/draw.zig:19-67",
+      "alternatives": [
+        {
+          "value": "gpu"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_DRAW_MODE",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "greedy",
+      "host": "draw-mode",
+      "selector": "zig/src/families/inkling2/metal/sample.zig:44-66,69-140",
+      "alternatives": [
+        {
+          "value": "full"
+        },
+        {
+          "value": "topk"
+        },
+        {
+          "value": "rule_1024"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_EXPERT_KERNEL",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "nvfp4_gu",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/experts.zig:10-38,126-294",
+      "alternatives": [
+        {
+          "value": "nvfp4_down"
+        },
+        {
+          "value": "mxfp8_gu"
+        },
+        {
+          "value": "mxfp8_down"
+        },
+        {
+          "value": "nvfp4_quantize"
+        },
+        {
+          "value": "mxfp8_quantize"
+        },
+        {
+          "value": "combine"
+        },
+        {
+          "value": "expert_group"
+        },
+        {
+          "value": "nvfp4_gu_grouped"
+        },
+        {
+          "value": "nvfp4_down_grouped"
+        },
+        {
+          "value": "mxfp8_gu_grouped"
+        },
+        {
+          "value": "mxfp8_down_grouped"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_EXPERT_OPERATION",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "direct",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/forward.zig:373-425; zig/src/families/inkling2/metal/experts.zig:10-48,126-294",
+      "alternatives": [
+        {
+          "value": "grouped"
+        },
+        {
+          "value": "mma"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_EXPERT_PRECISION",
+      "kind": "family",
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "default": "nvfp4",
+      "host": "expert-plan",
+      "selector": "zig/src/families/inkling2/plan.zig:5-20,75-105; zig/src/families/inkling2/metal/forward.zig:373-425",
+      "alternatives": [
+        {
+          "value": "mxfp8",
+          "expect": "different",
+          "reason": "Checkpoint quantization representations are approximations, not interchangeable arithmetic toggles"
+        },
+        {
+          "value": "exl3",
+          "expect": "different",
+          "reason": "Checkpoint quantization representations are approximations, not interchangeable arithmetic toggles"
+        },
+        {
+          "value": "tfq3",
+          "expect": "different",
+          "reason": "Checkpoint quantization representations are approximations, not interchangeable arithmetic toggles"
+        },
+        {
+          "value": "tfq5",
+          "expect": "different",
+          "reason": "Checkpoint quantization representations are approximations, not interchangeable arithmetic toggles"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_GPU_TOKENS",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "false",
+      "host": "gpu-token-facts",
+      "selector": "zig/src/families/inkling2/metal/backend.zig:21,58-68,93-95,162-185",
+      "alternatives": [
+        {
+          "value": "true"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_INPUT_FUSION",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "separate",
+      "host": "fusion-plan",
+      "selector": "zig/src/families/inkling2/metal/forward.zig:165-226,467-476",
+      "alternatives": [
+        {
+          "value": "fused_ar"
+        },
+        {
+          "value": "fused_ar_norm"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_METAL_DENSE_MMA",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "mma",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/dense.zig:24-54; zig/src/families/inkling2/metal/forward.zig:141-163",
+      "alternatives": [
+        {
+          "value": "tiled",
+          "expect": "equal",
+          "reason": "Tensor-core and portable tiled kernels implement the same dense projection arithmetic up to documented rounding"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_METAL_DENSE_PATH",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "matvec1",
+      "host": "dense-dispatch",
+      "selector": "zig/src/families/inkling2/metal/dense.zig:22-112; zig/src/families/inkling2/metal/forward.zig:121-163; zig/src/families/inkling2/metal/small_forward.zig:53-61,108-130",
+      "alternatives": [
+        {
+          "value": "matvec2"
+        },
+        {
+          "value": "matvec4"
+        },
+        {
+          "value": "matvec8"
+        },
+        {
+          "value": "matvec16"
+        },
+        {
+          "value": "matvec32"
+        },
+        {
+          "value": "mma"
+        },
+        {
+          "value": "tiled"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_MODEL_FAMILY",
+      "kind": "family",
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "default": "small",
+      "host": "model-config",
+      "selector": "zig/src/families/inkling2/config.zig:431-479; zig/src/families/inkling2/metal/model.zig:90-103; zig/src/families/inkling2/metal/small_model.zig:423-440",
+      "alternatives": [
+        {
+          "value": "mini_loop",
+          "expect": "different",
+          "reason": "Small and Mini/Loop are different checkpoint architectures and weights, not execution-only aliases"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_ROUTER_PATH",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "fused",
+      "host": "router-plan",
+      "selector": "zig/src/families/inkling2/metal/loop_plan.zig:15-18; zig/src/families/inkling2/metal/forward.zig:461-464; zig/src/families/inkling2/metal/glue.zig:273-294",
+      "alternatives": [
+        {
+          "value": "split"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_SMALL_EXL3_ROWS",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "rows1x2",
+      "host": "exl3-row-plan",
+      "selector": "zig/src/families/inkling2/metal/small_forward.zig:202-233; zig/src/core/exl3_projection.zig:139-220,391-408",
+      "alternatives": [
+        {
+          "value": "rows1x4"
+        },
+        {
+          "value": "rows1x8"
+        },
+        {
+          "value": "rows2x8"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_SMALL_LAYOUT",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "single_dense",
+      "host": "small-layout",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:393-477; zig/src/families/inkling2/exl3_pack.zig:14,45-56,355-372",
+      "alternatives": [
+        {
+          "value": "split_dense"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_VISION_GEMM_KIND",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "bf16_nt",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/vision_gemm.zig:15-19,66-104",
+      "alternatives": [
+        {
+          "value": "bf16f_nt"
+        },
+        {
+          "value": "score_nt"
+        },
+        {
+          "value": "prob_nn"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_VISION_SMALL_ROWS",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "tiled",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/vision_gemm.zig:34-55,66-92",
+      "alternatives": [
+        {
+          "value": "rows"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "INKLING2_VISION_TILE_LAYOUT",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "aligned_m_n",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/vision_gemm.zig:39-46,82-92",
+      "alternatives": [
+        {
+          "value": "ragged_m"
+        },
+        {
+          "value": "ragged_n"
+        },
+        {
+          "value": "ragged_m_n"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_DRAFT_HEAD_Q4",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "q4-env-parser",
+      "selector": "zig/src/families/inkling2/metal/draft_head_q4.zig:48-50,99-104; zig/src/families/inkling2/metal/dspark_kernels.zig:58-104",
+      "alternatives": [
+        {
+          "value": null
+        },
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "Q4 affine draft unembedding is explicitly approximate and can change draft proposals, acceptance, and sampled final tokens; target math is unchanged"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "QWEN27_METAL_ANE_DENSE_SINGLE_RANK",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "not_single_rank",
+      "host": "host ane_policy plus dense/single-rank model eligibility arithmetic",
+      "selector": "zig/src/families/qwen27/ane_policy.zig:20",
+      "alternatives": [
+        {
+          "value": "single_rank_dense",
+          "expect": "different",
+          "reason": "Eligibility routes the dense MLP through ANE precision/accumulation, which may change emitted tokens."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN27_METAL_FLAT_GDN_SHAPE",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "generic",
+      "host": "device-only: Round.usesVectors is private and the host graph has no flat/general pipeline recorder; Metal kernels run on device",
+      "selector": "zig/src/families/qwen27/gdn.zig:125",
+      "alternatives": [
+        {
+          "value": "flat_128x128_taps4",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN27_METAL_JOIN_GEOMETRY",
+      "kind": "family",
+      "backends": [
+        "metal"
+      ],
+      "default": "m5_or_tensor_units",
+      "host": "device-only: pre-M5, non-tensor-unit, group<=8 join selection constructs Metal pipelines",
+      "selector": "zig/src/families/qwen27/attention_join.zig:16",
+      "alternatives": [
+        {
+          "value": "pre_m5_group_le_8",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN35_CUDA_GROUP_PROJ_CLUSTERS",
+      "kind": "family",
+      "backends": [
+        "cuda"
+      ],
+      "default": "separate",
+      "host": "host cuda_group_proj.load cluster and ModelOpt capability admission",
+      "selector": "zig/src/families/qwen3_5/cuda_group_proj.zig:16",
+      "alternatives": [
+        {
+          "value": "grouped_sm90",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN35_CUDA_MLP128_PANEL",
+      "kind": "family",
+      "backends": [
+        "cuda"
+      ],
+      "default": "group64",
+      "host": "host mlp128_rows exact 1..16 rows, n17408/k5120/sk1 gate and recording indices",
+      "selector": "zig/src/cuda/affine4_kernels.zig:446",
+      "alternatives": [
+        {
+          "value": "mlp128",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN35_CUDA_MT2_DECODE_SHAPE",
+      "kind": "family",
+      "backends": [
+        "cuda"
+      ],
+      "default": "tile",
+      "host": "host cuda_mt2.shape/use_mt2 qualification across prompt, cache, row and dtype gates",
+      "selector": "zig/src/families/qwen3_5/cuda_shapes.zig:35",
+      "alternatives": [
+        {
+          "value": "mt2",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN35_CUDA_RECURRENT_GEOMETRY",
+      "kind": "family",
+      "backends": [
+        "cuda"
+      ],
+      "default": "generic",
+      "host": "host recurrent.enabled exact v48/k16/deltas48 dense27 geometry",
+      "selector": "zig/src/families/qwen3_5/cuda_recurrent.zig:9",
+      "alternatives": [
+        {
+          "value": "dense27",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN35_VULKAN_ACT_KIND",
+      "kind": "family",
+      "backends": [
+        "vulkan"
+      ],
+      "default": "f32",
+      "host": "external-host: Vulkan engine.zig:393-397 checks actKind for all 24 layers in the existing Vulkan host target",
+      "selector": "zig/src/families/qwen3_5/backend/vulkan/forward.zig:18",
+      "alternatives": [
+        {
+          "value": "bf16",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN35_VULKAN_ORACLE_MODE",
+      "kind": "family",
+      "backends": [
+        "vulkan"
+      ],
+      "default": "greedy",
+      "host": "device-only: Vulkan model probe teacher-forced oracle executes the Vulkan engine twice with reset",
+      "selector": "zig/tests/vulkan/qwen35_model_probe.zig:17",
+      "alternatives": [
+        {
+          "value": "teacher-forced",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN35_VULKAN_PREFILL_MODE",
+      "kind": "family",
+      "backends": [
+        "vulkan"
+      ],
+      "default": "whole",
+      "host": "device-only: Vulkan model probe sequential-prefill executes the Vulkan engine; there is no portable model runner",
+      "selector": "zig/tests/vulkan/qwen35_model_probe.zig:17",
+      "alternatives": [
+        {
+          "value": "sequential-prefill",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "QWEN35_VULKAN_PROJECT_TILED",
+      "kind": "family",
+      "backends": [
+        "vulkan"
+      ],
+      "default": "project",
+      "host": "device-only: private Core.project dispatches Quant.tiled to Vulkan Q4 projectTiled; no portable public dispatch recorder",
+      "selector": "zig/src/families/qwen3_5/backend/vulkan/forward.zig:48",
+      "alternatives": [
+        {
+          "value": "projectTiled",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host prompt_cache_others.wanted/fromEnv plus real victim policy",
+      "selector": "zig/src/core/prompt_cache_others.zig:9",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "Cross-conversation retention/eviction can remove resumable prior context and change later reply tokens."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_ANE_COLUMNS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "host ane_policy.requestedOnChip plus single-rank dense qualification",
+      "selector": "zig/src/families/qwen27/ane_policy.zig:6",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "3072",
+          "expect": "different",
+          "reason": "ANE/GPU numerical precision and accumulation order can change emitted tokens; profile marks exact_output_qualified false."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CACHE_EVICT",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "main",
+      "host": "host prompt_cache_decay.fromText and real cache victim/resume queue",
+      "selector": "zig/src/core/prompt_cache_decay.zig:12",
+      "alternatives": [
+        {
+          "value": "decayed_resume",
+          "expect": "different",
+          "reason": "Eviction and resumed-cache selection can discard context and intentionally change later reply tokens."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_QWEN_PROMPT_STAGES2",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host strict reader and stages2_shape; qualifying affine-4 tile on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_engine.zig:258",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_SEGMENTS",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "1",
+      "host": "host native CUDA segment setting and prompt-chunk dispatch contract",
+      "selector": "zig/src/native/cuda.zig:217",
+      "alternatives": [
+        {
+          "value": "2",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_TEST_ATTN_MT2",
+      "kind": "lenient",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host sm120_test_override.enabled plus cuda_mt2.shape; SM120 kernel on CUDA",
+      "selector": "zig/src/cuda/sm120_test_override.zig:26",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_TEST_MLP128",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host sm120_test_override.enabled plus mlp128_rows; SM120 recording and device tile",
+      "selector": "zig/src/cuda/affine4_kernels.zig:64",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_DFLASH_GRAPH",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host strict value and existing CUDA graph recording harness; traced/learning/pocket ineligibility preserved",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_graphs.zig:8",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_DFLASH_QL_SPAN",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host enabled plus production span views; ModelOpt device execution",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_ql_span.zig:8",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_DRAFT_NODES",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "15",
+      "host": "host raw nodes reader clipped by the real window and tree walker",
+      "selector": "zig/src/core/lanes/draft_tree.zig:83",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal",
+          "reason": "Chain versus tree proposals change draft counters, not target semantics."
+        },
+        {
+          "value": "63",
+          "expect": "equal",
+          "reason": "Tree width changes draft candidates and counters, not target semantics."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_DSPINE_WINDOW",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host parseRaw and exact config/window admission; DSpine CUDA execution",
+      "selector": "zig/src/families/qwen3_5/cuda_dspine_config.zig:20",
+      "alternatives": [
+        {
+          "value": "16",
+          "expect": "equal"
+        },
+        {
+          "value": "256",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_KV_SHARE",
+      "kind": "lenient",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host shared-prefix alias count with paged layout and startup compatibility",
+      "selector": "zig/src/families/qwen3_5/cuda_prefix.zig:14; zig/src/platform/environment.zig:469",
+      "requires": {
+        "env": {
+          "TF_QWEN_KV_PAGES": "256"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "4",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_METAL4",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host submission primary-queue policy with fake queues plus strict flag; real Metal4 queues on device",
+      "selector": "zig/src/families/qwen27/submission.zig:9",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_MTP_BATCH",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "1",
+      "host": "deterministic coupled rig through production batch reader resolution; batch_passes reaches batching",
+      "selector": "zig/src/families/qwen3_5/cuda_mtp.zig:130",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal",
+          "reason": "Serial versus batched draft work changes counters, not target replies."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_MTP_DRAFTS",
+      "kind": "environment",
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "default": "3",
+      "host": "raw production depth resolver plus deterministic one-layer CUDA Engine/Mtp run; Metal clamps 1..max_depth",
+      "selector": "zig/src/families/qwen3_5/cuda_mtp.zig:120",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Changes offered draft depth and acceptance counters; target replies must remain exact."
+        },
+        {
+          "value": "4",
+          "expect": "equal",
+          "reason": "Changes offered draft depth and acceptance counters; target replies must remain exact."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_MTP_PLAIN_GUARD",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "host strict plain_guard configuration value applied to looped Qwen27/SenseNova lane facts",
+      "selector": "zig/src/families/qwen27/sn_mtp.zig:144",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal",
+          "reason": "Plain-round fallback changes draft scheduling/counters but not target semantics."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_MTP_TREES",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "deterministic coupled rig through production tree reader resolution; draw_rows_total reaches sampled trees",
+      "selector": "zig/src/families/qwen3_5/cuda_mtp.zig:127",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Tree candidates and acceptance counters differ while target replies stay exact."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_NO_TREES",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host noTrees raw reader plus DFlash facts and tree admission",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_tree.zig:14",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Disabling trees changes draft proposals and counters, not target semantics."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_NVFP4_DECODE_WARPS",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "4",
+      "host": "host Nvfp4Experts.decodeWarps parser and independent-tile configuration",
+      "selector": "zig/src/cuda/experts.zig:382",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "4",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_PROMPT_INTERMEDIATE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host profile-backed intermediate snapshot policy and real lane cache queue",
+      "selector": "zig/src/native/cuda_snaps.zig:14",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_PROMPT_ROWS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "host prompt_rows.requested and lastOutputQualified exact multiple/frame bounds",
+      "selector": "zig/src/families/qwen27/prompt_rows.zig:6",
+      "alternatives": [
+        {
+          "value": "128",
+          "expect": "equal"
+        },
+        {
+          "value": "2048",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_COPY_ROWS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "48",
+      "host": "host strict copy cap and qwen27_window.proposal geometry",
+      "selector": "zig/src/native/qwen27_slots.zig:531",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "16",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_DFLASH_ABSORB_BATCH",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host absorb_batch.batches shared-round scheduler with raw flag resolution",
+      "selector": "zig/src/families/qwen27/dflash/absorb_batch.zig:32",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Shared absorb scheduling changes draft counters and performance, not target replies."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_DFLASH_ADAPTIVE_BLOCK",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host slots.adaptiveBlockEnv raw reader plus drafts_block.adaptive Rule",
+      "selector": "zig/src/native/qwen27_slots.zig:230",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Adaptive 8/16-row blocks change proposals and scheduling, not target semantics."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_DRAFT_SLOTS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "8",
+      "host": "host qwen27_drafts.slotsEnv raw reader and 1..max_streams clamping",
+      "selector": "zig/src/native/qwen27_drafts.zig:174",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "128",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_FLAT_GLUE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "host setFlatGlue policy plus flat/general selector gates; both globals restored after every case",
+      "selector": "zig/src/families/qwen27/decode_round.zig:44",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_KV_GROW",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host kv_grow.parse, rows Held and pages capacity arithmetic",
+      "selector": "zig/src/families/qwen27/kv_grow.zig:6",
+      "alternatives": [
+        {
+          "value": "16",
+          "expect": "equal"
+        },
+        {
+          "value": "256",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_METAL4",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "host nullable flag with explicit tensorUnits default; real verify queue on Metal",
+      "selector": "zig/src/families/qwen27/model.zig:288",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_MTP_GPU_PICK",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag plus production mtp_pick.fused recording and chance decision",
+      "selector": "zig/src/families/qwen27/mtp_pick.zig:1",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_QK",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "device-only: runtime Metal shader compilation chooses qk versus tf_lane_reg; no portable compiler/recording entrypoint",
+      "selector": "zig/src/families/qwen27/gpu_weights.zig:450",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q35_DFLASH_ABSORB_BATCH",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host on plus absorb.batches eligibility on real production Absorb rows",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_absorb.zig:13",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Shared absorb scheduling changes draft work/counters, not target replies."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q35_GROUP_PROJ",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host on/load cluster admission and recording dispatch; CUDA ModelOpt execution",
+      "selector": "zig/src/families/qwen3_5/cuda_group_proj.zig:10",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QMMF_HALF_BELOW",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host below threshold reader plus QMMF index and launch shape",
+      "selector": "zig/src/cuda/qmmf_half.zig:23",
+      "requires": {
+        "env": {
+          "TF_QMMF_HALF_BN": "1"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "340",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QMMF_HALF_BN",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host qmmf_half.on plus real half-tile launch indexing",
+      "selector": "zig/src/cuda/qmmf_half.zig:20",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_COPIES",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "host qwen27_window.copies nullable default and enabled proposal geometry",
+      "selector": "zig/src/native/qwen27_window.zig:11",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal",
+          "reason": "Copied-row scheduling can change draft counters; target replies are compared separately."
+        },
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Copied-row scheduling can change draft counters; target replies are compared separately."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_JOIN",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "device-only: attention_join.build constructs the Metal pre-M5 pipeline; no portable join compiler",
+      "selector": "zig/src/families/qwen27/attention_join.zig:16",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_LANES",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "host qwen27_window.serial nullable lane policy; replies compared independently of draft counters",
+      "selector": "zig/src/native/qwen27_window.zig:53",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_MESSAGE_STARTS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host resume.messageStarts raw serialized reader plus host resume/cut policy",
+      "selector": "zig/src/native/qwen27_resume.zig:112",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_METAL_KV_PAGES",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag and 256-row KV-page layout policy; Metal buffers on device",
+      "selector": "zig/src/families/qwen27/kv_pages.zig:9",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_SHARED_PREFIX",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "host simd_attention.sharedPrefix raw reader plus M5/tensor-unit invariant",
+      "selector": "zig/src/families/qwen27/simd_attention.zig:64",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_SLOT_RESUME",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "host slots.slotResumeEnv raw reader and slot-0 resume policy; fresh/resumed semantics on device",
+      "selector": "zig/src/native/qwen27_slots.zig:225",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_WINDOW",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "16",
+      "host": "host qwen27_window.window/proposal/chunks plus copies and lane policies",
+      "selector": "zig/src/native/qwen27_window.zig:18",
+      "alternatives": [
+        {
+          "value": "32",
+          "expect": "equal"
+        },
+        {
+          "value": "64",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_ATTN_ALL_ROWS",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host parseAllRows plus rowsOnly; kernel execution on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_attention.zig:5",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_CHUNK",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "128",
+      "host": "host strict chunk value, served-context bound and chunk planning",
+      "selector": "zig/src/native/qwen35.zig:59",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "256",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_CHUNK_SOLO",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host rowsOf exact 4096/8192 selector plus scratchRows/passRows planning",
+      "selector": "zig/src/families/qwen3_5/cuda_solo.zig:16",
+      "alternatives": [
+        {
+          "value": "4096",
+          "expect": "equal"
+        },
+        {
+          "value": "8192",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_METAL_KV_PAGES",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "host strict flag and KV-page configuration reader; Metal model execution",
+      "selector": "zig/src/native/qwen35.zig:51",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_DRAFT_FULL_HEAD",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "1",
+      "host": "host fullHeadEnabled plus mixedHeadEligible; split/full proposal paths preserve target replies",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_support.zig:38",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal",
+          "reason": "Split versus full DFlash head changes proposal implementation and counters, not target replies."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_KEEP_LATE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host nullable strict reader and cache scan semantics; raw injection avoids the production one-time cache",
+      "selector": "zig/src/families/qwen3_5/cuda_cache.zig:19",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_KV_HOST",
+      "kind": "lenient",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host mapped raw comparison, geometry/refusal and allocation-failure tests; mapped KV execution on discrete CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_kv_host.zig:5",
+      "requires": {
+        "env": {
+          "TF_QWEN_KV_PAGES": "256",
+          "TF_QWEN_KV_PAGES_ALL": "1"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_KV_HOST_GIB",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host bytes raw budget parsing and allocation refusal boundaries",
+      "selector": "zig/src/families/qwen3_5/cuda_kv_host.zig:11",
+      "requires": {
+        "env": {
+          "TF_QWEN_KV_HOST": "1",
+          "TF_QWEN_KV_PAGES": "256",
+          "TF_QWEN_KV_PAGES_ALL": "1"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "64",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_KV_PAGES",
+      "kind": "lenient",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host validPage/pagedLayout and Cache admission; real raw profile value",
+      "selector": "zig/src/families/qwen3_5/cuda_pages.zig:14",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "256",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_KV_PAGES_ALL",
+      "kind": "lenient",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host enginePaged raw comparison and paged/whole admission",
+      "selector": "zig/src/families/qwen3_5/cuda_pages.zig:34",
+      "requires": {
+        "env": {
+          "TF_QWEN_KV_PAGES": "256"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_KV_PAGE_TEST",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host testPage debug override plus runtime page validation and SM110 refusal",
+      "selector": "zig/src/families/qwen3_5/cuda_cache.zig:73",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        },
+        {
+          "value": "256",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_KV_SHARE",
+      "kind": "lenient",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host sharedPrefixCount raw value plus startup/page compatibility",
+      "selector": "zig/src/families/qwen3_5/cuda_prefix.zig:14",
+      "requires": {
+        "env": {
+          "TF_QWEN_KV_PAGES": "256"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "4",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_KV_SNAPSHOT_GPU",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host snapshotOnGpu profile comparison and shared-prefix placement policy",
+      "selector": "zig/src/families/qwen3_5/cuda_prefix.zig:70",
+      "requires": {
+        "env": {
+          "TF_QWEN_KV_PAGES": "256",
+          "TF_QWEN_KV_SHARE": "4"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_PDL",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host nullable reader plus cuda_launch_config; production reader is atomic-cached, so raw injection avoids stale state",
+      "selector": "zig/src/families/qwen3_5/cuda_pdl.zig:19",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_PROMPT_SPLITK",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host strict value, split/tile planning and scratchBytes; cached mode is not mutated globally",
+      "selector": "zig/src/families/qwen3_5/cuda_prompt_split.zig:49",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_PROMPT_SPLITK_VERIFY",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host verification reader and split/tile comparison dispatch",
+      "selector": "zig/src/families/qwen3_5/cuda_prompt_split.zig:54",
+      "requires": {
+        "env": {
+          "TF_QWEN_PROMPT_SPLITK": "1"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_REQUEST_STARTS",
+      "kind": "lenient",
+      "backends": [
+        "cuda"
+      ],
+      "default": null,
+      "host": "host requestStarts raw comparison and cuts/resume startup compatibility",
+      "selector": "zig/src/families/qwen3_5/cuda_request_starts.zig:5",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "Message-start prompt cuts change resume arithmetic; the profile records a six-turn reply difference rather than blanket token equality."
+        }
+      ],
+      "family": "qwen35"
+    }
+  ],
+  "non_selectors": [
+    {
+      "name": "INKLING2_LOAD_LIMIT_GB",
+      "kind": "lenient",
+      "reason": "Operational residency and context memory cap in native/inkling2.zig; changes admission and budgets, never kernel arithmetic",
+      "family": "inkling2"
+    },
+    {
+      "name": "TENSORFOLD_CUDA_KERNELS",
+      "kind": "environment",
+      "reason": "Global CUDA kernel-source override rejected by the Inkling native engine, not an Inkling family path selector",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_CKPT",
+      "kind": "lenient",
+      "reason": "Real checkpoint manifest fixture path used to exercise single-directory and split Small layouts, not kernel dispatch",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_DIR",
+      "kind": "lenient",
+      "reason": "Real Small reference model directory used by model and forward tests, not a production arithmetic selector",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_DSPARK_DIR",
+      "kind": "lenient",
+      "reason": "DSpark checkpoint fixture directory used by native admission tests; drafter selection is covered separately",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_EXL3_ALT_DIR",
+      "kind": "lenient",
+      "reason": "Alternative EXL3 source/shard-layout fixture path used only by small_forward_test.zig for equality tests",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_EXL3_DIR",
+      "reason": "Test-only checkpoint path consumed by small_oracle_test.zig; it selects fixture weights and never selects production kernel arithmetic or dispatch",
+      "kind": "environment",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_METAL_DIR",
+      "kind": "lenient",
+      "reason": "Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_REAL",
+      "kind": "lenient",
+      "reason": "Real Mini checkpoint directory consumed by names_test.zig header comparisons, not an execution selector",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_TINY",
+      "kind": "lenient",
+      "reason": "Tiny model/header fixture directory used by names_test.zig, not an execution-path switch",
+      "family": "inkling2"
+    },
+    {
+      "name": "TENSORFOLD_CUDA_KERNELS",
+      "kind": "environment",
+      "reason": "External captured-kernel asset source; native family kernel dispatch is covered separately and equivalent captured packs require a lead-supplied fixture.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TENSORFOLD_CUDA_MEMORY_LIMIT_GB",
+      "kind": "environment",
+      "reason": "CUDA memory budget cap, not a kernel arithmetic or dispatch selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TENSORFOLD_HIP_MEMORY_LIMIT_GB",
+      "kind": "environment",
+      "reason": "Generic HIP device-memory admission limit; resource setting only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TENSORFOLD_LFM2_KV_PAGES",
+      "kind": "environment",
+      "reason": "LFM2 family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TENSORFOLD_MEMORY_RESERVE_GIB",
+      "kind": "environment",
+      "reason": "Generic HIP device-memory admission reserve; resource setting only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TENSORFOLD_PREFILL_SHARE",
+      "kind": "environment",
+      "reason": "Shared cross-family lane scheduler share rather than a Qwen-specific kernel/backend selector; scheduling equality is covered by core lane-host tests.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TENSORFOLD_UNIFIED_HOST_COUNTS",
+      "kind": "environment",
+      "reason": "Unified-memory accounting input, not a model kernel path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_COST_KEY_TRACE",
+      "kind": "environment",
+      "reason": "Cost-key component logging only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_DEVICE",
+      "kind": "environment",
+      "reason": "Physical CUDA device ordinal, not an alternative kernel implementation.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_POOL_AFTER_WARMUP",
+      "kind": "environment",
+      "reason": "Idle DFlash pool resize/rollback resource lifecycle, not an arithmetic path selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_PREFILL_TRACE",
+      "kind": "environment",
+      "reason": "Prompt-stage ledger recording only; does not select a different kernel.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_CUDA_SCHED",
+      "kind": "environment",
+      "reason": "Host-thread GPU wait policy only; no model kernel arithmetic is selected.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_CHUNK",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_FACT_ROWS",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_GDN_CHAIN_TPR",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_GDN_FUSED",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_GPU_TOPK",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_HC_FUSE",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_KEEP_INPASS",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_PROMPT_BF16",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_READOUT_FUSED",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_FLASHNEXT_READOUT_ROWS",
+      "kind": "environment",
+      "reason": "Flash Next family setting, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_GLM_CONTEXT_CEILING",
+      "kind": "environment",
+      "reason": "GLM family context bound, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_GLM_RANK",
+      "kind": "environment",
+      "reason": "GLM distributed-rank configuration, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_GLM_WORLD",
+      "kind": "environment",
+      "reason": "GLM distributed-world configuration, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_LOAD_DIRECT",
+      "kind": "lenient",
+      "reason": "Shared checkpoint I/O prefetch policy/performance setting, not a Qwen execution selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_MINIMAX_RANK",
+      "kind": "environment",
+      "reason": "MiniMax distributed-rank configuration, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_MINIMAX_WORLD",
+      "kind": "environment",
+      "reason": "MiniMax distributed-world configuration, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_NEMOTRON_WORLD",
+      "kind": "environment",
+      "reason": "Nemotron distributed-world configuration, not a Qwen path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_GEMM",
+      "kind": "environment",
+      "reason": "CUDA learning/backward GEMM tile selector only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_IDLE_RELEASE",
+      "kind": "environment",
+      "reason": "Quiet-time weight release/snapshot resource lifecycle only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PASS_PROFILE",
+      "kind": "lenient",
+      "reason": "Presence-gated counting allocator/pass profile; diagnostics only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PHASE_TRACE",
+      "kind": "environment",
+      "reason": "Draft-round GPU/host timestamps only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_POCKET_DECOUPLE",
+      "kind": "lenient",
+      "reason": "Learning diagnostic projection/decoupling report, not a serving selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_POCKET_OFF",
+      "kind": "environment",
+      "reason": "Learning-only neuron ablation intentionally changes model outputs, not an alternative implementation.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_PROFILE",
+      "kind": "lenient",
+      "reason": "Raw profiling cadence; diagnostics only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_TAIL",
+      "kind": "environment",
+      "reason": "Disables learning tail rows and can change learned weights; not inference execution.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q35_DFLASH_TRACE",
+      "kind": "environment",
+      "reason": "JSONL diagnostic/proposal recording destination, not an execution selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_DIR",
+      "kind": "lenient",
+      "reason": "Raw checkpoint fixture directory for host tests, not a serving execution switch.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_FIT_FOOTPRINT_BYTES",
+      "kind": "lenient",
+      "reason": "Raw host-test footprint resource bound.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_FIT_RAM_BYTES",
+      "kind": "lenient",
+      "reason": "Raw host-test RAM fitting resource bound.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_MTP_DIR",
+      "kind": "lenient",
+      "reason": "Raw MTP checkpoint fixture directory for host tests.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_MTP_PROMPT",
+      "kind": "lenient",
+      "reason": "Raw host-test prompt fixture input, not a backend path selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_TIED_HEAD",
+      "kind": "environment",
+      "reason": "Checkpoint interpretation/admission selects where tied weights are read, not a same-model kernel path.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN27_WORKING_SET_BYTES",
+      "kind": "lenient",
+      "reason": "Raw host-test working-set resource bound.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_DIR",
+      "kind": "lenient",
+      "reason": "Raw checkpoint fixture directory for Qwen host tests.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_GRAPH_STATS",
+      "kind": "environment",
+      "reason": "Per-width CUDA graph counters only; graph replay itself is TF_DFLASH_GRAPH.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_POOL_LOG",
+      "kind": "environment",
+      "reason": "Pool census diagnostics only.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_SLIDE_FIT_GIB",
+      "kind": "environment",
+      "reason": "Learning workspace resource bound, not serving execution.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_SLIDE_FIT_REDUCE",
+      "kind": "lenient",
+      "reason": "Raw learning-only reduction path, not serving execution.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_SLIDE_POCKET_KEY",
+      "kind": "environment",
+      "reason": "Learning/pocket identity key, not a serving execution selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_TIMING",
+      "kind": "environment",
+      "reason": "Wall-clock timing and logging only; no execution-path or model semantics selector.",
+      "family": "qwen35"
+    }
+  ]
+}
