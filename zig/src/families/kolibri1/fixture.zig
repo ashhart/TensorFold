@@ -36,6 +36,66 @@ pub fn decisiveOf(s: Shape) Shape {
     return x;
 }
 
+/// The seed of the selftest's prompt ids, which the Metal and CUDA arms both draw with `prompt`.
+pub const prompt_seed = 0x4b31;
+
+/// Token ids below `vocab` from `r`: the prompt every arm runs over these checkpoints.
+pub fn prompt(r: std.Random, out: []u32, vocab: usize) void {
+    for (out) |*t| t.* = r.uintLessThan(u32, @intCast(vocab));
+}
+
+/// sha256 over `dir`'s config.json then model.safetensors: two boxes wrote the same checkpoint iff these match.
+pub fn digest(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) ![32]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    for ([_][]const u8{ "config.json", "model.safetensors" }) |name| {
+        const bytes = try dir.readFileAlloc(io, name, gpa, .limited(1 << 32));
+        defer gpa.free(bytes);
+        h.update(bytes);
+    }
+    return h.finalResult();
+}
+
+/// The cross-backend run over these checkpoints (CUDA `kolibri-fixture`, Metal `against`): one prompt, two arms.
+pub const dump = struct {
+    pub const tokens_n = 640; // past one 576-key ring of 16-row calls, as the selftest
+    pub const chunk = 16; // B: 16-row calls, then one row at a time from `singles`
+    pub const singles = 592;
+    pub const cases = [_]struct { name: []const u8, shape: Shape, exact: bool }{
+        .{ .name = "parity", .shape = parity, .exact = false },
+        .{ .name = "parity-exact", .shape = decisiveOf(parity), .exact = true },
+        .{ .name = "wide", .shape = wide, .exact = false },
+        .{ .name = "wide-exact", .shape = decisiveOf(wide), .exact = true },
+    };
+};
+
+/// A route slot no backend writes: route buffers start filled with it, so a missed copy shows.
+pub const poison: u32 = 0xffff_ffff;
+
+/// The first row (layer-major, `[layer][row][top_k + 1]`) that is not a route: unwritten, an id past the experts,
+/// a repeat, or the shared slot (id `experts`) anywhere but last.
+pub fn badRoute(routes: []const u32, rows: usize, top_k: usize, experts: usize) ?struct { layer: usize, row: usize } {
+    const slots = top_k + 1;
+    for (0..routes.len / (rows * slots)) |l| for (0..rows) |r| {
+        const p = routes[(l * rows + r) * slots ..][0..slots];
+        var ok = p[top_k] == experts;
+        for (p[0..top_k], 0..) |e, i| {
+            if (e >= experts or std.mem.indexOfScalar(u32, p[0..i], e) != null) ok = false;
+        }
+        if (!ok) return .{ .layer = l, .row = r };
+    };
+    return null;
+}
+
+/// Each row's argmax (equal logits: the lower id), or the first row holding a NaN or an infinity.
+pub fn argmaxRows(logits: []const f32, vocab: usize, out: []u32) ?usize {
+    for (out, 0..) |*t, r| {
+        const row = logits[r * vocab ..][0..vocab];
+        for (row) |x| if (!std.math.isFinite(x)) return r;
+        t.* = @intCast(std.mem.indexOfMax(f32, row));
+    }
+    return null;
+}
+
 /// All 384 experts top-6 in one sliding layer: upper expert ids, uneven groups and the real router width.
 pub const wide: Shape = .{ .full = &.{false}, .experts = 384 };
 
@@ -235,4 +295,28 @@ test "Kolibri fixture: the split checkpoint puts layer 1's expert 0 gate and up 
     };
     try testing.expect(in.file(&ck, e.gate.w) != in.file(&ck, e.up.w));
     try testing.expectEqual(in.file(&ck, m.layers[0].experts[0].gate.w), in.file(&ck, m.layers[0].experts[0].down.w));
+}
+
+test "Kolibri fixture: a dump's routes and logits are refused at the first unwritten, invalid or non-finite row" {
+    // two layers x two rows of top-2 + shared (id 4): every refusal names its row
+    var r = [_]u32{ 0, 1, 4, 2, 3, 4, 1, 0, 4, 3, 2, 4 };
+    try testing.expect(badRoute(&r, 2, 2, 4) == null);
+    for ([_]struct { at: usize, v: u32, layer: usize, row: usize }{
+        .{ .at = 4, .v = poison, .layer = 0, .row = 1 }, // unwritten
+        .{ .at = 7, .v = 1, .layer = 1, .row = 0 }, // a repeat
+        .{ .at = 9, .v = 4, .layer = 1, .row = 1 }, // the shared id in a routed slot
+        .{ .at = 11, .v = 3, .layer = 1, .row = 1 }, // no shared slot last
+    }) |x| {
+        var bad = r;
+        bad[x.at] = x.v;
+        const got = badRoute(&bad, 2, 2, 4).?;
+        try testing.expectEqual(x.layer, got.layer);
+        try testing.expectEqual(x.row, got.row);
+    }
+    var lg = [_]f32{ 1, 3, 3, 0, 2, 1 };
+    var t: [2]u32 = undefined;
+    try testing.expect(argmaxRows(&lg, 3, &t) == null);
+    try testing.expectEqual([2]u32{ 1, 1 }, t); // equal logits: the lower id
+    lg[4] = std.math.nan(f32);
+    try testing.expectEqual(@as(?usize, 1), argmaxRows(&lg, 3, &t));
 }
