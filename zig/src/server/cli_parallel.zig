@@ -1,4 +1,4 @@
-//! ``--parallel``: how many lanes a server asks for, and whether it named a number or "auto".
+//! Parsing for --parallel, shared by argument validation and engine requests.
 const std = @import("std");
 
 /// ``--parallel``: "auto" is up to 8 requests at once; a number caps it.

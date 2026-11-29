@@ -606,6 +606,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `stream_options.include_usage` | Usage in its own final event with `"choices": []`, not on the finish event | Both |
 | `stream_options.tensorfold_token_stream_version` | Opt in to version 1's exact incremental token IDs and semantic anchors on chat or completions streams | Native |
 | `chat_template_kwargs.enable_thinking` | Template thinking toggle; explicit off returns HTTP 400 when a thinking tokenizer has neither a template switch nor a closable generation prefix; omitted switches keep working. `chat_template_kwargs.thinking` (`true`/`false` or `{"type": "enabled"}`/`{"type": "disabled"}`, as DeepSeek-V4 clients send it) is read the same way when `enable_thinking` is absent; other values are ignored | Both |
+| `chat_template_kwargs.hidden_tools` | A list of tool names the template may leave out of its tool block (the template reads `hidden_tools`; the request still lists the tools, so calls to them parse). Ignored unless a list of strings; a template that does not read it renders as before | Both |
 | `thinking` | Top-level toggle, the same forms as `chat_template_kwargs.thinking`; read only when the kwargs set neither toggle, so the kwargs win. Enabling it clears a `reasoning_effort` of `none`, so the template's default effort applies | Both |
 | `continue_final_message` | True: the reply continues the final assistant message instead of opening a turn, with `add_generation_prompt` false or unset beside it; see [Continuing a final assistant message](#continuing-a-final-assistant-message) | Native |
 | `draft` | False selects the serial reference; CUDA rejects it if the engine has no serial switch | Both |
@@ -1426,6 +1427,14 @@ refusals, each an HTTP 400 `invalid_request_error`:
 An over-long input is named before the batch limit is checked, so a client learns that the input itself is too long,
 not that the batch is too full. `dimensions` crops each vector to that many leading values and renormalizes it; a
 model with Matryoshka (MRL) widths takes any width in its declared range (32 to 4,096 for Qwen3-Embedding-8B).
+
+## Speech speed
+
+`POST /v1/audio/speech` takes `speed`. Absent, `null` or `1` sends the take exactly as before. Any other value needs
+the server's `--speech-speed` flag (off by default) and a number from 0.25 to 4: the finished take is stretched to its
+length divided by `speed` with waveform-similarity overlap-add (WSOLA) before it is encoded, so the pitch stays. A
+streamed reply (`stream: true`) takes only speed 1. Without the flag, other values are refused with HTTP 400 and the
+flag's name. The stretch runs on the server's CPU after synthesis, in time that grows with the stretched length.
 
 ## Responses
 
