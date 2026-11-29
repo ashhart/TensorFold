@@ -47,7 +47,8 @@ __device__ __forceinline__ void TF_Q35_K(q35_slots)(Geo geo, const __nv_bfloat16
     const size_t at = ((size_t)hv * DK + dv0) * DK + PT * dk;  // row r's entries are r * DK further
 #if TF_Q35_TABLE
     float* st = rec_of(T, layer) + at;
-    float* const before = before_rec(geo, T, layer) + at;  // entry loaded with the recurrence's
+    // the rollback entry is loaded with the recurrence's; zero (no copy) is tested before any offset is formed
+    float* const before_base = before_rec(geo, T, layer);
 #else
     float* st = reinterpret_cast<float*>(sg.rec) + (size_t)layer * geo.rec() + at;
 #endif
@@ -87,12 +88,17 @@ __device__ __forceinline__ void TF_Q35_K(q35_slots)(Geo geo, const __nv_bfloat16
             }
         }
     }
-    if (sg.rows == 1 && sg.before != 0)
+#if TF_Q35_TABLE
+    const bool undo = sg.rows == 1 && sg.before != 0 && before_base != 0;
+#else
+    const bool undo = sg.rows == 1 && sg.before != 0;
+#endif
+    if (undo)
 #pragma unroll
         for (int r = 0; r < R; ++r)
 #if TF_Q35_TABLE
 #pragma unroll
-            for (int i = 0; i < PT; ++i) before[r * DK + i] = root[r][i];
+            for (int i = 0; i < PT; ++i) before_base[at + r * DK + i] = root[r][i];
 #else
 #pragma unroll
             for (int i = 0; i < PT; ++i) reinterpret_cast<float*>(sg.before)[(size_t)layer * geo.rec() + at + r * DK + i] = root[r][i];
