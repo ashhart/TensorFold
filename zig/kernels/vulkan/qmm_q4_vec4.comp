@@ -17,13 +17,18 @@ float bf16_pair(uint word, uint lane) {
 }
 
 // Round-to-nearest-even f32 -> bf16: add 0x7fff + the kept lsb, then truncate;
-// a NaN keeps its class with the quiet bit set.
+// Round an f32 accumulator to BF16, ties to even: the high half-word is kept,
+// and the low half rounds it up past the half-way point, or on a tie when the
+// kept lsb is odd. A NaN keeps its sign and class with the quiet bit raised.
 uint16_t bf16_store(float value) {
   uint bits = floatBitsToUint(value);
-  if (isnan(value)) {
-    return uint16_t((bits >> 16u) | 0x0040u);
+  uint high = bits >> 16u;
+  if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u) {
+    return uint16_t(high | 0x0040u);
   }
-  return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+  uint low = bits & 0xffffu;
+  bool up = low > 0x8000u || (low == 0x8000u && (high & 1u) != 0u);
+  return uint16_t(high + (up ? 1u : 0u));
 }
 
 layout(local_size_x = 256) in;
