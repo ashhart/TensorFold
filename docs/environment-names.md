@@ -728,6 +728,7 @@ reports the setting's own value, does not count as logging.
 | `TF_ROCE_GID_INDEX` | release, tool, test | other |
 | `TF_ROCE_HCA` | release, tool, test | other |
 | `TF_ROCE_MAX_KB` | release, tool, test | other |
+| `TF_ROUTE_TAP` | release, tool, test | writes-content |
 | `TF_ROUND_LOG` | release, tool, test | logs |
 | `TF_SHARED_PRICE_LOG` | release, tool, test | logs |
 | `TF_SLIDE_AUTO` | release, tool, test | learns |

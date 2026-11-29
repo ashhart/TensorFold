@@ -89,6 +89,8 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/cli/pull_auth.zig", "environment.path(name,hub.envValue(env,name))"): ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
     ("zig/src/cli/pull_auth.zig", "hub.envValue(env,name)"): ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
     ("zig/src/core/lane_host_env.zig", "get(name)"): ("TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET"),
+    ("zig/src/core/route_tap.zig", ".environment.Process.get(.{},env_name)"): ("TF_ROUTE_TAP",),
+    ("zig/src/core/route_tap.zig", ".environment.path(env_name,envPath())"): ("TF_ROUTE_TAP",),
     ("zig/src/core/profile.zig", "std.c.getenv(entry(id).name())"): "profile",
     ("zig/src/cuda/p2p_nccl_log.zig", "env.get(v)"): "list:vars",
     ("zig/src/cuda/p2p_report.zig", "f.env.get(s)"): "list:settings",
