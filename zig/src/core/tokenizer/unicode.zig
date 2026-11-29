@@ -319,12 +319,13 @@ test "canonical normalization" {
 
 test "stable prefix needs no per-codepoint scratch before a composing suffix" {
     const prefix: [8192]u8 = @splat('x');
+    var storage: [2 * prefix.len]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
     for ([_]Form{ .nfc, .nfd, .nfkc, .nfkd }) |form| {
-        var storage: [2 * prefix.len]u8 = undefined;
-        var fixed = std.heap.FixedBufferAllocator.init(&storage);
         const result = try normalize(fixed.allocator(), prefix ++ "e\u{301}", form);
         try std.testing.expectEqualStrings(&prefix, result[0..prefix.len]);
         try std.testing.expectEqualStrings(if (form == .nfc or form == .nfkc) "é" else "e\u{301}", result[prefix.len..]);
+        fixed.reset();
     }
 }
 
