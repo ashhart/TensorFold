@@ -298,6 +298,7 @@ pub fn loadV3Tables(
     const m = (try mapFile(dir, "pw_v3_tables.bin", 16384)) orelse return null;
     errdefer std.posix.munmap(m.bytes);
     try check.tables(m.file());
+    try check.row_signs.glmNonMoeDirectory(std.Io.Threaded.global_single_threaded.io(), dir);
     const all = try check.span(m.len, 0, m.len, true);
     if (dry) {
         std.posix.munmap(m.bytes);
@@ -325,7 +326,8 @@ pub fn loadNonMoe(
 ) !?NonMoe {
     const m = (try mapFile(dir, "nonmoe.tffpw", @sizeOf(NonMoeHeader))) orelse return null;
     errdefer std.posix.munmap(m.bytes);
-    const at = try check.nonMoe(m.file());
+    const encoding = try check.row_signs.readDirectory(std.Io.Threaded.global_single_threaded.io(), dir);
+    const at = try check.nonMoeDeclared(m.file(), encoding);
     const tb = tables_buf orelse return error.UnsupportedQuantization; // its rows decode through the shared table
     const metas = try arena.alloc(NonMoeTensorMeta, at.count);
     @memcpy(std.mem.sliceAsBytes(metas), m.file()[at.metas.off..][0..at.metas.len]);

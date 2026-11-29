@@ -11,6 +11,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - App: the request log shows each request beside its reply, and a reply read from the log keeps its request and model (#5541, refs #3666).
 
 - Server, Qwen3.5 and GLM: the three busiest 600-line sources (the start-CLI tests, Qwen3.5's CUDA engine launch wrappers, GLM's CUDA engine prompt pass) split into their own files, leaving room under the cap; no call site changes (#5583).
+- TFQ3: declare absolute row signs in PWV3 tables; refuse ambiguous unmarked GLM nonmoe records over 16384 rows before upload, with a named remedy to re-encode using a TFQ converter that writes TRS1/ABSOLUTE. Other families and routed experts retain their existing admission and arithmetic (#5456).
 
 - Start: each platform's quick start is one command into managed `start --check`, and Windows now uses the managed start path instead of refusing it; no inference path changes (#5589, part of #3626).
 

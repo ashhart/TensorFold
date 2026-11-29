@@ -450,3 +450,55 @@ test "KR135.16: inspect refuses a missing explicitly named converter" {
     try std.testing.expectEqual(@as(usize, 0), cap.spawns);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "OK") == null);
 }
+
+test "TFQ3 row signs: encoder writes ABSOLUTE at the shared wire offsets" {
+    const enc = @import("tfq3_encode.zig");
+    const table = enc.generateTables();
+    const bytes = std.mem.asBytes(&table);
+    try std.testing.expectEqual(@as(u32, 0x31535254), std.mem.readInt(u32, bytes[32..36], .little));
+    try std.testing.expectEqual(@as(u32, 1), std.mem.readInt(u32, bytes[36..40], .little));
+    try std.testing.expectEqual(@as(usize, 16384), bytes.len);
+}
+
+test "TFQ3 row signs: generic inspect reports declaration without rejecting unmarked large records" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    var tbl = encode.generateTables();
+    const table_bytes = std.mem.asBytes(&tbl);
+    @memset(table_bytes[32..40], 0);
+    try tmp.dir.writeFile(io, .{ .sub_path = "pw_v3_tables.bin", .data = table_bytes });
+    // Retain the valid, section-aligned 8320-row inspection control from the earlier declaration tests.
+    const rows = 8320;
+    const words = rows * 128 / 8;
+    const bytes = try a.alloc(u8, std.mem.alignForward(usize, 32768 + words * 4, 16384));
+    defer a.free(bytes);
+    @memset(bytes, 0);
+    const f = @import("glm_tfq3_check").tfq3_check;
+    const h: f.NonMoeHeader = .{ .magic = f.magic_nonmoe, .version = 3, .num_tensors = 1, .pad0 = 0, .off_meta = 128, .off_scales = 16384, .off_weights = 32768, .total_scale_halfs = rows / 128, .total_weight_words = words, .pad1 = 0 };
+    var m = std.mem.zeroes(f.NonMoeTensorMeta);
+    @memcpy(m.name[0..7], "lm_head");
+    m.R = rows;
+    m.C = 128;
+    m.b_bits = 4;
+    m.word_count = words;
+    @memcpy(bytes[0..64], std.mem.asBytes(&h));
+    @memcpy(bytes[128..256], std.mem.asBytes(&m));
+    try tmp.dir.writeFile(io, .{ .sub_path = "nonmoe.tffpw", .data = bytes });
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var err: std.Io.Writer.Allocating = .init(a);
+    defer err.deinit();
+    const inspect = @import("tfq3_cli_inspect.zig");
+    try std.testing.expectEqual(@as(u8, 0), try inspect.run(a, io, &out.writer, &err.writer, dir));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "row_signs=unmarked") != null);
+    try std.testing.expectEqual(@as(usize, 0), err.written().len);
+    std.mem.writeInt(u32, table_bytes[32..36], 0x31535254, .little);
+    std.mem.writeInt(u32, table_bytes[36..40], 1, .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "pw_v3_tables.bin", .data = table_bytes });
+    try std.testing.expectEqual(@as(u8, 0), try inspect.run(a, io, &out.writer, &err.writer, dir));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "row_signs=absolute") != null);
+}
