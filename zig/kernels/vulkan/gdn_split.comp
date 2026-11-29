@@ -67,7 +67,7 @@ uint16_t bf16_store(float value) {
 }
 
 
-// Match Ash8c Metal gdn_pre lane 0: bf16-round s and softplus; keep g f32.
+// Match the oracle Metal gdn_pre lane 0: bf16-round s and softplus; keep g f32.
 vec2 oracle_gate(float a_in, float b_in, float a_log, float dt_in) {
   float s = SPLIT_RND(a_in + dt_in);
   float sp = SPLIT_RND(max(s, 0.0f) + log(1.0f + exp(-abs(s))));

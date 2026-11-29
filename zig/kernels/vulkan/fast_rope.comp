@@ -1,3 +1,6 @@
+// From omarchy-mlx overlay/mlx/backend/omarchy/shaders/fast_rope.comp at de34407c136e.
+// Copyright © 2026 Joshua Warren; MIT License, full text in LICENSES/mlx-omarchy-MIT.txt.
+
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_16bit_storage : require

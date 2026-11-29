@@ -136,6 +136,7 @@ pub const Ops = struct {
     /// Destroys the pipelines and the dummy; call only after the last submission using them returned success.
     pub fn deinit(o: *Ops) void {
         o.qmm_bf16.deinit();
+        o.qmm_f32.deinit();
         o.qmm_q4_vec4.deinit();
         o.dequant_bf16.deinit();
         o.gather_u32.deinit();
