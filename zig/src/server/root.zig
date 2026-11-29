@@ -350,6 +350,7 @@ test {
     _ = @import("slide_shrink_test.zig");
     _ = @import("slide_correction_test.zig");
     _ = @import("benchmark_form_factor_test.zig");
+    _ = @import("cache_why_test.zig");
 }
 
 test {
@@ -428,4 +429,5 @@ test {
     _ = @import("confidential_test.zig");
     _ = @import("confidential_output_test.zig");
     _ = @import("confidential_frames_test.zig");
+    _ = @import("confidential_libraries_test.zig");
 }
