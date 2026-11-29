@@ -7,6 +7,7 @@ const Rig = @import("contract_rig.zig").Rig;
 const Profile = @import("contract_entry.zig").Profile;
 const ref = @import("contract_inkling2_conv_ref.zig");
 const rewinds = @import("contract_inkling2_conv_rewind.zig");
+const routes = @import("contract_inkling2_conv_route.zig");
 const bf = @import("bf16_round");
 
 const c = core.contract.spec;
@@ -473,6 +474,7 @@ pub const Set = struct {
     conv_controls: [ref.geometries.len][8]Conv = undefined,
     rewinds: [ref.geometries.len]rewinds.Rewind = undefined,
     rewind_controls: [ref.geometries.len]rewinds.Rewind = undefined,
+    route: routes.Set = .{},
     made: bool = false,
 
     pub fn init(set: *Set, a: std.mem.Allocator, r: *const hip.Runtime, s: hip.Stream, k: *const K.Kernels, profile: Profile, list: *std.ArrayList(g.Kernel)) !void {
@@ -488,11 +490,14 @@ pub const Set = struct {
             x.* = .{ .rig = rig, .k = k, .geo = gi, .profile = profile };
             y.* = .{ .rig = rig, .k = k, .geo = gi, .which = .late, .profile = profile };
         }
+        set.route.make(rig, k, profile);
         set.made = true;
         for (&set.convs) |*row| for (row) |*x| try list.append(a, x.kernel());
         for (&set.rewinds) |*x| try list.append(a, x.kernel());
+        try set.route.served(a, list);
         for (&set.conv_controls) |*row| for (row) |*x| try list.append(a, x.kernel());
         for (&set.rewind_controls) |*x| try list.append(a, x.kernel());
+        try set.route.controls(a, list);
     }
 
     pub fn deinit(set: *Set) void {
@@ -501,6 +506,7 @@ pub const Set = struct {
         for (&set.conv_controls) |*row| for (row) |*x| x.deinit();
         for (&set.rewinds) |*x| x.deinit();
         for (&set.rewind_controls) |*x| x.deinit();
+        set.route.deinit();
         set.made = false;
     }
 };

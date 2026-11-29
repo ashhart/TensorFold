@@ -1,4 +1,5 @@
-// Inkling 2's short convolutions on HIP under HIP-CONV-S4/D4 and HIP-RESID, and their rewind.
+// Inkling 2's short convolutions on HIP under HIP-CONV-S4/D4 and HIP-RESID, their rewind, and the router's picks.
+#include "inkling2/route.hpp"
 #include "inkling2/zmath.hpp"
 
 namespace ink2c {
@@ -159,8 +160,15 @@ __device__ __forceinline__ void rewind(const RewindSite* sites, const char* back
         name(const ink2c::RewindSite* sites, const char* backup, const char* hist, int kept) {                     \
         ink2c::rewind<plant>(sites, backup, hist, kept);                                                           \
     }
+// Grid (rows / 8), blocks of 256: a wave a row of dots f32 [rows][experts]; ids and weights [rows][topk].
+#define INK2_ROUTE(name, plant)                                                                                    \
+    extern "C" __global__ void __launch_bounds__(ink2r::kThreads) name(const float* dots, const float* bias, int* ids, \
+                                                                       float* weights, int rows, int experts,     \
+                                                                       int topk, float scale) {                   \
+        ink2r::route<plant>(dots, bias, ids, weights, rows, experts, topk, scale);                                 \
+    }
 
-// Each kernel, then the contract's controls (hip_conv.zig's Plant and RewindPlant order).
+// Each kernel, then the contract's controls (hip_conv.zig's Plant, RewindPlant and RoutePlant order).
 INK2_CONV(tf_ink2_conv, ink2c::kServed)
 INK2_CONV(tf_ink2_conv_ctl_x_first, ink2c::kXFirst)
 INK2_CONV(tf_ink2_conv_ctl_reversed, ink2c::kReversed)
@@ -172,3 +180,10 @@ INK2_CONV(tf_ink2_conv_ctl_zero_base, ink2c::kZeroBase)
 INK2_CONV(tf_ink2_conv_ctl_state_late, ink2c::kStateLate)
 INK2_REWIND(tf_ink2_conv_rewind, ink2c::kKeep)
 INK2_REWIND(tf_ink2_conv_rewind_ctl_late, ink2c::kLate)
+INK2_ROUTE(tf_ink2_route, ink2r::kServed)
+INK2_ROUTE(tf_ink2_route_ctl_high_id, ink2r::kHighId)
+INK2_ROUTE(tf_ink2_route_ctl_nan_last, ink2r::kNanLast)
+INK2_ROUTE(tf_ink2_route_ctl_sel_den, ink2r::kSelDen)
+INK2_ROUTE(tf_ink2_route_ctl_eps_first, ink2r::kEpsFirst)
+INK2_ROUTE(tf_ink2_route_ctl_sel_order, ink2r::kSelOrder)
+INK2_ROUTE(tf_ink2_route_ctl_expf, ink2r::kExpf)

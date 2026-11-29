@@ -1,4 +1,4 @@
-//! The HIP convs' host models: HIP-CONV-S4/D4 under HIP-RESID and the rewind; their cells and gate 4's rows.
+//! Host models of HIP-CONV-S4/D4 under HIP-RESID, the rewind, HIP-SIGMOID-Z and HIP-ROUTE-ID, and their cells.
 const std = @import("std");
 const bf = @import("bf16_round");
 const core = @import("core");
@@ -9,8 +9,8 @@ const Rows = core.contract.rows.Order;
 
 /// The contract's geometries: Inkling 2 Mini's and tiny-inkling2-mini's, as hip_conv_test.zig reads each config.
 pub const geometries = [2]K.Geometry{
-    .{ .hidden = 2304, .local_kv = 1024, .global_kv = 1024, .global_heads = 8, .visits = 48 },
-    .{ .hidden = 256, .local_kv = 256, .global_kv = 256, .global_heads = 2, .visits = 30 },
+    .{ .hidden = 2304, .local_kv = 1024, .global_kv = 1024, .global_heads = 8, .experts = 128, .topk = 8, .scale = 8, .visits = 48 },
+    .{ .hidden = 256, .local_kv = 256, .global_kv = 256, .global_heads = 2, .experts = 16, .topk = 4, .scale = 8, .visits = 30 },
 };
 
 /// binary32(sqrt 5), HIP-CONV-S4's divisor; HIP-CONV-D4 divides by 3.
@@ -119,6 +119,65 @@ pub fn rewind(p: K.RewindPlant, c: usize, backup: []const f32, hist: []const f32
     }
 }
 
+/// HIP-SIGMOID-Z: 1 / (1 + zexp(-d)), zmath.hpp's zexp being Zig 0.17's f32 @exp, the division correctly rounded.
+pub fn sigmoid(d: f32) f32 {
+    return 1 / (1 + @exp(-d));
+}
+
+/// HIP-ROUTE-ID's rank: v at i before bv at bi if only v is NaN, both are and i < bi, v > bv, or equal at a lower id.
+pub fn before(p: K.RoutePlant, v: f32, i: usize, bv: f32, bi: usize) bool {
+    const vn = std.math.isNan(v);
+    const bn = std.math.isNan(bv);
+    if (p == .nan_last) {
+        if (vn != bn) return bn; // a total order with every NaN after every number
+        if (vn) return i < bi;
+    } else {
+        if (vn != bn) return vn;
+        if (vn) return i < bi;
+    }
+    return v > bv or (v == bv and (if (p == .high_id) i > bi else i < bi));
+}
+
+/// The denominator's epsilon, binary32(1e-20).
+pub const eps: f32 = 1e-20;
+
+/// One route as the host model takes it: f32 dots [rows][experts] and the f32 bias; ids and weights are [rows][topk].
+pub const Route = struct { dots: []const f32, bias: []const f32, rows: usize, experts: usize, topk: usize, scale: f32 };
+
+/// Each row's top-k under HIP-ROUTE-ID, stored in ascending id, weighted (score / den) * scale under HIP-SIGMOID-Z.
+pub fn route(p: K.RoutePlant, c: Route, ids: []i32, weights: []f32) void {
+    var score: [K.max_experts]f32 = undefined;
+    var key: [K.max_experts]f32 = undefined;
+    for (0..c.rows) |r| {
+        const d = c.dots[r * c.experts ..][0..c.experts];
+        for (d, 0..) |v, e| {
+            score[e] = sigmoid(v);
+            key[e] = score[e] + c.bias[e];
+        }
+        var taken: [K.max_experts]bool = @splat(false);
+        var sel: [K.max_topk]usize = undefined;
+        for (sel[0..c.topk]) |*pick| {
+            var best: ?usize = null;
+            for (0..c.experts) |e| {
+                if (taken[e]) continue;
+                if (best == null or before(p, key[e], e, key[best.?], best.?)) best = e;
+            }
+            pick.* = best.?;
+            taken[best.?] = true;
+        }
+        var sorted = sel;
+        std.mem.sort(usize, sorted[0..c.topk], {}, std.sort.asc(usize));
+        var den: f32 = if (p == .eps_first) eps else 0;
+        for ((if (p == .sel_den or p == .sel_order) sel else sorted)[0..c.topk]) |e| den += score[e];
+        if (p != .eps_first) den += eps;
+        const stored = if (p == .sel_order) sel else sorted;
+        for (stored[0..c.topk], 0..) |e, j| {
+            ids[r * c.topk + j] = @intCast(e);
+            weights[r * c.topk + j] = score[e] / den * c.scale;
+        }
+    }
+}
+
 // The conv cells: channel c's three earlier inputs (its state), its four static weights and its x at row 0.
 pub const Cell = struct { h: [3]f32, w: [4]f32, x: f32, taps: [4]f32 = @splat(0) };
 
@@ -159,6 +218,40 @@ pub fn simulate(acc: Accum, order: Rows, tp: Taps, x: f32, terms: *[5]f64) f32 {
     terms[4] = x;
     return roundbf(@as(f32, @floatCast(core.contract.rows.sumIn(acc, order, terms))) / tp.div);
 }
+
+// The router's cells: rows 0 to 4 of a call, each over the call's experts, with `bias` below.
+
+/// The bias every route call shares: five values a sixteenth apart, so equal keys come in groups.
+pub fn bias(e: usize) f32 {
+    return @as(f32, @floatFromInt(@as(i32, @intCast((e * 7) % 5)) - 2)) / 16;
+}
+
+/// Dots where gfx1151's expf (ROCm's ocml) and zexp give different sigmoids.
+pub const expf_dots = [_]u32{ 0x3ea5f266, 0x3ea5f389, 0x3ea5f6f2, 0x3ea9b28c, 0x3ea9b656, 0x3e904e69, 0x3e942181, 0x3e942305 };
+
+/// Cell row r's dots: 0 ties, 1 two NaNs, 2 a 1 at the last id over tiny ones, 3 all 3.87e-21, 4 the expf dots.
+pub fn cellRow(row: usize, d: []f32) void {
+    const n = d.len;
+    switch (row) {
+        0 => @memset(d, 0),
+        1 => {
+            d[1] = std.math.nan(f32);
+            d[n - 3] = -std.math.nan(f32);
+        },
+        2 => {
+            @memset(d, -17.33);
+            d[n - 1] = 30;
+        },
+        3 => @memset(d, -47),
+        4 => {
+            @memset(d, -30);
+            for (expf_dots, 0..) |v, e| d[e] = @bitCast(v);
+        },
+        else => {},
+    }
+}
+
+pub const cell_rows = 5;
 
 const t = std.testing;
 
@@ -323,6 +416,102 @@ test "a rewind keeps the last three of the backup and the kept rows; the late co
     try t.expectEqualSlices(f32, hist[0..6], &st);
     rewind(.late, c, &backup, &hist, 2, &st);
     try t.expectEqualSlices(f32, &.{ 10, 11, 12, 13, 14, 15 }, &st);
+}
+
+test "HIP-SIGMOID-Z is 1 / (1 + Zig's f32 @exp(-d)): 0.5 at 0, 1 past 17, 0 at -inf, NaN for NaN" {
+    try t.expectEqual(@as(f32, 0.5), sigmoid(0));
+    try t.expectEqual(@as(f32, 1), sigmoid(30));
+    try t.expectEqual(@as(f32, 1), sigmoid(std.math.inf(f32)));
+    try t.expectEqual(@as(u32, 0), bits(sigmoid(-std.math.inf(f32))));
+    try t.expect(std.math.isNan(sigmoid(std.math.nan(f32))));
+    const d: f32 = 1.234567;
+    try t.expectEqual(bits(1 / (1 + @exp(-d))), bits(sigmoid(d)));
+}
+
+/// One route row of `e` experts at each geometry's pick count, through `p`.
+fn routeRow(p: K.RoutePlant, g: K.Geometry, row: usize, ids: []i32, w: []f32) void {
+    var d: [K.max_experts]f32 = undefined;
+    var prng = std.Random.DefaultPrng.init(row);
+    for (d[0..g.experts]) |*v| v.* = prng.random().floatNorm(f32) * 2;
+    cellRow(row, d[0..g.experts]);
+    var b: [K.max_experts]f32 = undefined;
+    for (b[0..g.experts], 0..) |*v, e| v.* = bias(e);
+    route(p, .{ .dots = d[0..g.experts], .bias = b[0..g.experts], .rows = 1, .experts = g.experts, .topk = g.topk, .scale = g.scale }, ids, w);
+}
+
+test "HIP-ROUTE-ID ranks equal keys by the lower id: the tie row's picks, which ties to the higher id miss" {
+    for (geometries) |g| {
+        var ids: [K.max_topk]i32 = undefined;
+        var w: [K.max_topk]f32 = undefined;
+        routeRow(.served, g, 0, &ids, &w);
+        const want: []const i32 = if (g.experts == 128) &.{ 2, 7, 12, 17, 22, 27, 32, 37 } else &.{ 2, 4, 7, 12 };
+        try t.expectEqualSlices(i32, want, ids[0..g.topk]);
+        for (w[0..g.topk]) |v| try t.expectEqual(bits(@as(f32, 0.5) / (@as(f32, @floatFromInt(g.topk)) * 0.5 + eps) * 8), bits(v));
+        var hi: [K.max_topk]i32 = undefined;
+        routeRow(.high_id, g, 0, &hi, &w);
+        try t.expect(!std.mem.eql(i32, ids[0..g.topk], hi[0..g.topk]));
+    }
+}
+
+test "HIP-ROUTE-ID ranks a NaN key ahead of every number, the lower id first; NaN-last picks others" {
+    for (geometries) |g| {
+        var ids: [K.max_topk]i32 = undefined;
+        var w: [K.max_topk]f32 = undefined;
+        routeRow(.served, g, 1, &ids, &w);
+        for ([_]i32{ 1, @intCast(g.experts - 3) }) |e| try t.expect(std.mem.indexOfScalar(i32, ids[0..g.topk], e) != null);
+        for (w[0..g.topk]) |v| try t.expect(std.math.isNan(v));
+        var last: [K.max_topk]i32 = undefined;
+        routeRow(.nan_last, g, 1, &last, &w);
+        try t.expect(std.mem.indexOfScalar(i32, last[0..g.topk], 1) == null);
+    }
+}
+
+test "HIP-ROUTE-ID stores the picks in ascending id; selection order stores them otherwise" {
+    for (geometries) |g| {
+        var ids: [K.max_topk]i32 = undefined;
+        var w: [K.max_topk]f32 = undefined;
+        for (0..8) |row| {
+            routeRow(.served, g, row, &ids, &w);
+            for (ids[1..g.topk], ids[0 .. g.topk - 1]) |a, b| try t.expect(a > b);
+        }
+        routeRow(.sel_order, g, 2, &ids, &w);
+        try t.expectEqual(@as(i32, @intCast(g.experts - 1)), ids[0]); // the score of 1 is picked first
+    }
+}
+
+test "HIP-ROUTE-ID's denominator sums from +0 in ascending id, then adds 1e-20; selection order and 1e-20 first miss" {
+    try t.expectEqual(@as(u32, 0x1e3ce508), bits(eps));
+    for (geometries) |g| {
+        var ids: [K.max_topk]i32 = undefined;
+        var w: [K.max_topk]f32 = undefined;
+        var other: [K.max_topk]f32 = undefined;
+        routeRow(.served, g, 2, &ids, &w);
+        const tiny = sigmoid(-17.33);
+        var den: f32 = 0;
+        for (0..g.topk - 1) |_| den += tiny;
+        den = den + 1 + eps;
+        try t.expectEqual(bits(1 / den * 8), bits(w[g.topk - 1]));
+        try t.expect(bits(den) > bits(@as(f32, 1)));
+        routeRow(.sel_den, g, 2, &ids, &other);
+        try t.expect(bits(w[g.topk - 1]) != bits(other[g.topk - 1]));
+        routeRow(.served, g, 3, &ids, &w);
+        const same = sigmoid(-47);
+        den = 0;
+        for (0..g.topk) |_| den += same;
+        den += eps;
+        try t.expectEqual(bits(same / den * 8), bits(w[0]));
+        routeRow(.eps_first, g, 3, &ids, &other);
+        try t.expect(bits(w[0]) != bits(other[0]));
+    }
+}
+
+test "the expf row's dots are picked at both geometries, so each weight carries its sigmoid" {
+    for (geometries) |g| {
+        var ids: [K.max_topk]i32 = undefined;
+        var w: [K.max_topk]f32 = undefined;
+        routeRow(.served, g, 4, &ids, &w);
+        for (ids[0..g.topk]) |e| try t.expect(e < expf_dots.len);
+    }
 }
 
 test "gate 4's stress rows are exact in fp32 in every order and miss far in bf16 and fp16" {
