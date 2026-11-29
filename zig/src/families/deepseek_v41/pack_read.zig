@@ -11,6 +11,7 @@ pub const Reader = struct {
     io: Io,
     file: union(enum) { direct: direct.File, buffered: Io.File },
     scratch: direct.Buffer = &.{},
+    owns_file: bool = true,
 
     /// Direct only when `enabled` and the file system took O_DIRECT; otherwise one buffered read per call, as before.
     pub fn open(gpa: std.mem.Allocator, io: Io, path: [:0]const u8, enabled: bool) !Reader {
@@ -22,11 +23,15 @@ pub const Reader = struct {
         return .{ .gpa = gpa, .io = io, .file = .{ .buffered = try Io.Dir.cwd().openFile(io, path, .{}) } };
     }
 
+    pub fn fromHandle(gpa: std.mem.Allocator, io: Io, handle: Io.File) Reader {
+        return .{ .gpa = gpa, .io = io, .file = .{ .buffered = handle }, .owns_file = false };
+    }
+
     pub fn close(r: *Reader) void {
-        switch (r.file) {
+        if (r.owns_file) switch (r.file) {
             .direct => |*f| f.close(),
             .buffered => |f| f.close(r.io),
-        }
+        };
         if (r.scratch.len > 0) r.gpa.free(r.scratch);
         r.* = undefined;
     }
