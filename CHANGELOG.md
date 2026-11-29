@@ -4,6 +4,16 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 prefill hand-off: a `--mcdma-produce` server exports the prompt state while the prompt prefills, and the decoder's pull accepts a streamed export; the exported bytes are unchanged and a decoder that does not ask for it still waits for the whole export (#3729).
+
+- DeepSeek-V4.1 on CUDA: a split KV pool (`TF_DSV41_KV_SPLIT`) is exported by shard on a `--mcdma-produce` server, each rank on its own link (`TF_DSV41_PRODUCE_LINK` on the followers) (#3567).
+
+- DeepSeek-V4.1 on CUDA: a `--mcdma-produce` server also exports a hand-off request's state under `TF_DSV41_PREFILL=replay` and `TF_DSV41_PREFILL_PIECES`, and converts the snapshot to the protocol's parts off the engine thread; an export converted inline, when both converters are busy, is admitted under the cap before any reader can see it as well (#3566).
+
+- DeepSeek-V4.1 on CUDA: `--mcdma-produce LINK` (or `http`) exports a hand-off request's prompt state at its cut, and `GET /v1/handoff/<id>` serves it over the server's own port, also while `TF_DSV41_TRACE_TOKENS` traces tokens; an export is admitted under `TF_PRODUCE_HELD_GIB` before any reader can see it or its `TF_DSV41_HANDOFF_DUMP` file is written, and a request cancelled by its cut leaves no held export; a dump that fails removes the token and partial files it wrote, and a dump under an id an earlier dump holds is refused, that dump's files kept. The export's checkpoint name binds the files the server loaded (stamped before the load, named after it), and a checkpoint file replaced or rewritten in between refuses the export at start. Nothing is exported unless the flag is given (#3565).
+- DeepSeek-V4.1 prefill hand-off (Metal landing): adds exact 256-byte BF16 index-key landing and Metal consumers (`Slot.initExactKeys`, `tf_dsv41_ix_scores_dec_bf16`, `tf_dsv41_ix_scores_dec_segs_bf16`, `tf_dsv41_c_copy_bf16*`) plus exact `.bf16` `Packed` layout so real off-grid CUDA exports land bit-identically across both layouts, while keeping legacy `.fp4`/68-byte exact-grid refusals, split `swa`/`ring` chunk offsets, and `f32` carry finiteness validation (#3564).
+- DeepSeek-V4.1 prefill hand-off: the host-only library that turns a CUDA prompt state into the neutral bf16/f32 parts of the hand-off and back (record codecs, FP4 packers that refuse a row their format cannot hold exactly, the part plan); nothing calls it yet. The checkpoint name both ends of a hand-off compare now hashes every shard byte as well as the config, index and headers, read from the descriptors the load itself opens, and a server started for a hand-off refuses to start when its checkpoint cannot be read or checked. The name binds what the load read: each file is opened once before the load, the name is hashed from those same descriptors, no digest cache stands between them, and a name that no longer resolves to the device, inode, size and change time opened under it refuses the start instead of naming another checkpoint (#3563).
+
 - Server, Qwen3.5 and GLM: the three busiest 600-line sources (the start-CLI tests, Qwen3.5's CUDA engine launch wrappers, GLM's CUDA engine prompt pass) split into their own files, leaving room under the cap; no call site changes (#5583).
 
 - Start: each platform's quick start is one command into managed `start --check`, and Windows now uses the managed start path instead of refusing it; no inference path changes (#5589, part of #3626).
@@ -379,6 +389,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA kernels: an `mxfp4` format for grouped experts reads a checkpoint's MXFP4 expert weights as stored (E2M1 codes, low nibble first, and one E8M0 scale per 32 inputs), decodes each weight to bf16 in registers and runs the bf16 experts' chain, so its fp32 and bf16 downs, in the decode and prompt forms, give the bf16 experts' bytes on the host-decoded weights; up is not built, and no served checkpoint selects it yet (it is written for ERNIE 5.5, refs #4926); every other expert format is unchanged (#5042). Thanks to @Bizuayeu.
 
 - Internal: twenty-nine more settings, mostly DeepSeek-V4.1 CUDA and DSpark ones, read through the environment registry with the same accepted values; the lean count drops from 152 to 123 (#5152).
+
 
 - Core and CUDA: exact row top-k, sparse-index scores and block summaries for sparse indexers, with kernel contracts on every release SM; no family uses them yet, so served output is unchanged (#5051). Thanks to @jschmied.
 
@@ -811,6 +822,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Lane host: score requests and server shutdown wait on their own conditions, so neither can hang when a timed waiter on a shared condition times out with a wake pending (#4690).
 
 - Flash Next on Metal: `TF_FN_GX_GATEUP_MB2=1` (opt-in) decodes each expert's gate/up weights once for two rows; about 2% faster at 4 code streams on an M5 Ultra, tokens unchanged (refs #1486).
+
+- Qwen3.8-27B: a GB10 can work through the long start of a prompt and hand the state to a Mac over ConnectX; the Mac finishes the prompt and writes the reply. Off unless the Mac is started with `--prefill-from` and `--mcdma-link` and the GB10 with `--mcdma-produce`. On a 120,832-token first message the first token came after 136 s instead of 385 s on an M5 Max; a GB10 serving the chat alone was quicker still. Replies can differ from the Mac's own where the top two choices are close (#2648, step 2b of #1594).
 
 - Docs: AGENTS.md, CONTRIBUTING.md and the ATC instructions say what installing ATC does and pin it to a tag, explain what a public check-in sends, and have agents ask before one: without the human's yes they pass `--local` (#4235). Thanks to @squirtymcgirt.
 

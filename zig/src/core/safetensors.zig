@@ -215,6 +215,8 @@ pub const File = struct {
     data: usize,
     names: Header,
     arena: std.heap.ArenaAllocator,
+    snapshot: ?[]align(std.heap.page_size_min) u8 = null,
+    snapshot_gpa: ?std.mem.Allocator = null,
 
     pub fn open(gpa: std.mem.Allocator, io: Io, path: []const u8) !File {
         return openPrefix(gpa, io, path, null);
@@ -224,18 +226,49 @@ pub const File = struct {
     }
     /// The file with only names under `prefixes` indexed (an empty list: every name).
     pub fn openPrefixes(gpa: std.mem.Allocator, io: Io, path: []const u8, prefixes: []const []const u8) !File {
-        var file = try Io.Dir.cwd().openFile(io, path, .{});
-        errdefer file.close(io);
-        const len = std.math.cast(usize, try file.length(io)) orelse return error.BadSafetensors;
+        return openHandlePrefixes(gpa, io, try Io.Dir.cwd().openFile(io, path, .{}), path, prefixes);
+    }
+
+    /// As `openPrefixes`, taking ownership of an already-opened descriptor (`label` recorded in `.path`).
+    pub fn openHandlePrefixes(gpa: std.mem.Allocator, io: Io, file: Io.File, label: []const u8, prefixes: []const []const u8) !File {
+        var owned = file;
+        errdefer owned.close(io);
+        const len = std.math.cast(usize, try owned.length(io)) orelse return error.BadSafetensors;
         if (len < 8) return error.BadSafetensors;
-        var map = try Io.File.MemoryMap.create(io, file, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
+        var map = try Io.File.MemoryMap.create(io, owned, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
         errdefer map.destroy(io);
         const header_len = try headerSize(std.mem.readInt(u64, map.memory[0..8], .little), len);
         var arena = std.heap.ArenaAllocator.init(gpa);
         errdefer arena.deinit();
         const names = try parseHeaderPrefixes(arena.allocator(), map.memory[8..][0..header_len], len - 8 - header_len, prefixes);
-        const own = try arena.allocator().dupeSentinel(u8, path, 0);
-        return .{ .path = own, .file = file, .map = map, .data = 8 + header_len, .names = names, .arena = arena };
+        const own = try arena.allocator().dupeSentinel(u8, label, 0);
+        return .{ .path = own, .file = owned, .map = map, .data = 8 + header_len, .names = names, .arena = arena };
+    }
+
+    /// As `openHandlePrefixes`, reading into an immutable private buffer and closing the descriptor immediately.
+    pub fn openHandleSnapshot(gpa: std.mem.Allocator, io: Io, file: Io.File, label: []const u8, prefixes: []const []const u8) !File {
+        var owned = file;
+        defer owned.close(io);
+        const len = std.math.cast(usize, try owned.length(io)) orelse return error.BadSafetensors;
+        if (len < 8) return error.BadSafetensors;
+        const snap = try gpa.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), len);
+        errdefer gpa.free(snap);
+        if (try owned.readPositionalAll(io, snap, 0) != len) return error.BadSafetensors;
+        const header_len = try headerSize(std.mem.readInt(u64, snap[0..8], .little), len);
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        errdefer arena.deinit();
+        const names = try parseHeaderPrefixes(arena.allocator(), snap[8..][0..header_len], len - 8 - header_len, prefixes);
+        const own = try arena.allocator().dupeSentinel(u8, label, 0);
+        return .{
+            .path = own,
+            .file = undefined,
+            .map = .{ .file = undefined, .offset = 0, .memory = snap, .section = null },
+            .data = 8 + header_len,
+            .names = names,
+            .arena = arena,
+            .snapshot = snap,
+            .snapshot_gpa = gpa,
+        };
     }
 
     pub fn close(self: *File, io: Io) void {
@@ -248,6 +281,12 @@ pub const File = struct {
     }
 
     fn finish(self: *File, io: Io, copied: bool) void {
+        if (self.snapshot) |snap| {
+            self.snapshot_gpa.?.free(snap);
+            self.arena.deinit();
+            self.* = undefined;
+            return;
+        }
         self.map.destroy(io);
         if (copied) @import("checkpoint_file_cache.zig").release(self.file.handle);
         self.file.close(io);
@@ -262,7 +301,7 @@ pub const File = struct {
 
     /// `release`, with `keep`'s bytes (parts of this mapping read later) left in the pages they live in.
     pub fn releaseExcept(self: *const File, keep: []const []const u8, scratch: std.mem.Allocator) void {
-        if (@import("builtin").os.tag != .linux) return;
+        if (self.snapshot != null or @import("builtin").os.tag != .linux) return;
         // a map that fell back to a heap copy (no mmap) holds the only bytes: DONTNEED would zero them
         const mem = self.map.memory;
         // page-cache advice goes through checkpoint_drop, which holds it until every TP rank has loaded
@@ -276,7 +315,7 @@ pub const File = struct {
 
     /// `bytes` (part of this file's mapping) marked read in no order, e.g. a table's rows; Linux only.
     pub fn adviseRandom(self: *const File, bytes: []const u8) void {
-        if (@import("builtin").os.tag != .linux or bytes.len == 0) return;
+        if (self.snapshot != null or @import("builtin").os.tag != .linux or bytes.len == 0) return;
         // a map that fell back to a heap copy has no file pages to advise
         if (self.map.section == null) return;
         const page = std.heap.pageSize();
