@@ -6,11 +6,7 @@ var state: std.atomic.Value(u8) = .init(0); // 0: unread, 1: off, 2: on
 fn enabled() bool {
     const cached = state.load(.monotonic);
     if (cached != 0) return cached == 2;
-    const raw = std.mem.span(std.c.getenv("TF_INK2_ROUND_TRACE") orelse {
-        state.store(1, .monotonic);
-        return false;
-    });
-    const on = std.mem.eql(u8, raw, "1");
+    const on = @import("sys").environment.read(bool, "TF_INK2_ROUND_TRACE", false) catch false;
     state.store(if (on) 2 else 1, .monotonic);
     return on;
 }
