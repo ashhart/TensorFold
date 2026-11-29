@@ -113,6 +113,10 @@ pub const Setup = struct {
     witness_text: ?*const @import("witness_parts.zig").Text = null,
     /// --listen-fd's socket as `main` took it before the load, with the parent it recorded then; null: `run` takes it.
     listener: ?listener_mod.Listener = null,
+    /// A model switch the caller built (`--allow-switch` tests read its state); null: `run` builds one.
+    switch_state: ?*@import("model_switch.zig").Switch = null,
+    /// The build's family limit for a switch's candidate (`engines.servesFamily`); null: the open decides.
+    family_ok: ?*const fn (model_type: []const u8) bool = null,
 };
 
 /// `halt` (optional) ends the rounds at a boundary at the drain's deadline, so `close` never meets a running round.
@@ -289,6 +293,37 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .out_of_memory => log.line("out of memory: idle unload stays off", .{}),
     }
     defer idle_unload.stopServer(srv);
+    // --allow-switch: the switch route and the state the status routes add; without it, null and no change
+    const model_switch = @import("model_switch.zig");
+    var owns_switch = false;
+    if (args.allow_switch) {
+        if (s.reopen) |re| {
+            const sw = s.switch_state orelse blk: {
+                const held = srv.gpa.create(model_switch.Switch) catch {
+                    log.line("--allow-switch: out of memory; the switch route stays off", .{});
+                    break :blk null;
+                };
+                owns_switch = true;
+                break :blk held;
+            };
+            if (sw) |it| {
+                it.args = args;
+                it.re = re;
+                it.startup_dir = s.model_dir;
+                it.dir = s.model_dir;
+                it.model_type = s.model_type;
+                if (it.model.len == 0) it.model = s.served;
+                it.family_ok = s.family_ok;
+                it.drain_s = model_switch.drainSeconds(s.environ);
+                srv.switch_state = it;
+            }
+        } else log.line("--allow-switch: this server has no reopen path; the switch route stays off", .{});
+    }
+    defer if (srv.switch_state) |sw| {
+        srv.switch_state = null;
+        if (sw.stand_in) |stub| idle_unload.destroyStandIn(srv.gpa, stub);
+        if (owns_switch) srv.gpa.destroy(sw);
+    };
     if (srv.config.loop_guard and !srv.info.capability(.loop_guard)) {
         std.debug.print("tensorfold: {s} is not supported by this native engine\n", .{if (args.loop_guard_stop) "--loop-guard-stop" else "--loop-guard"});
         return 2;
@@ -337,6 +372,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         log.line("thinking on (the chat template's default): replies reason in reasoning_content before the answer in content, and max_tokens {s}. --no-thinking turns it off; a request can send chat_template_kwargs {{\"enable_thinking\": false}}", .{if (reserved) "limits the answer, the reasoning taking up to --thinking-reserve tokens more" else "counts both"});
     if (s.recall) |r| recall_routes.line(r);
     if (srv.idle_manager != null) log.line("idle unload on: the engine closes after {d} s idle and the next request reloads it (a full model load)", .{args.idle_unload});
+    if (srv.switch_state) |sw| log.line("model switch on: POST {s} swaps this server's checkpoint, {d} s drain (its state rides /health, /v1/load and /metrics)", .{ model_switch.path, sw.drain_s });
     if (srv.cortheon) |c| log.line("cortheon on: chat requests get Cortheon's reasoning program, web research before building, and cortheon_search/cortheon_fetch run here ({s}); a request can send \"cortheon\": false", .{c.engine});
     if (srv.witness) |w| log.line("execution witness on: GET {s} with a read key{s}{s}", .{ witness.path, if (w.excluded != null) "; unknown while serving with " else "", w.excluded orelse "" });
     live.columns_env = env(s, "COLUMNS");

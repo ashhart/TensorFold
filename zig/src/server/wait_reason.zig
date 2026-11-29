@@ -10,6 +10,8 @@ pub const restarting: Wait = .{ .code = "server_restarting", .message = "server 
 pub const loading: Wait = .{ .code = "engine_loading", .message = "the model is loading; retry shortly" };
 /// A parked engine's reload was attempted and failed; the next request tries it again.
 pub const reload_failed: Wait = .{ .code = "engine_reload_failed", .message = "the model could not reload; retry shortly" };
+/// A model switch is under way: no new work until it ends (the --allow-switch server's own wait).
+pub const engine_switching: Wait = .{ .code = "engine_switching", .message = "the model is switching; retry shortly" };
 
 /// The problem an idle reload reports while the engine is still unloading.
 pub const unloading_problem = "the engine is still unloading; send the request again";
@@ -20,7 +22,7 @@ pub const engine_unavailable = "engine_unavailable";
 pub const memory_pressure = "memory_pressure";
 
 /// Every server wait and capacity code, in one bounded set.
-pub const all = [_]Wait{ restarting, loading, reload_failed };
+pub const all = [_]Wait{ restarting, loading, reload_failed, engine_switching };
 pub const capacity_codes = [_][]const u8{ engine_busy, engine_unavailable, memory_pressure };
 
 /// The OpenAI-shaped wait body: the message, its type and the wait's code.

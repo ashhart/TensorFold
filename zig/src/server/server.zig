@@ -102,6 +102,8 @@ pub const Server = struct {
     keepalive: ?*api.keepalive.Keepalive = null,
     /// The idle-unload manager (--idle-unload); null when off. Its thread parks the engine; a wake reloads it.
     idle_manager: ?*idle_unload.Manager = null,
+    /// --allow-switch: the model switch's state and readings; null keeps every route byte-identical (#4816).
+    switch_state: ?*@import("model_switch.zig").Switch = null,
     preparing: std.atomic.Value(i64) = .init(0),
     speech_inflight: std.atomic.Value(u32) = .init(0),
     arena: std.heap.ArenaAllocator,

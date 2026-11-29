@@ -149,6 +149,14 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, flush.path)) { // an admin action outside admission: it waits for requests, holding no slot
         return flush.post(srv, conn, a);
     }
+    // --allow-switch: an admin action outside admission, refused nowhere else when the flag is off (404)
+    if (srv.switch_state != null and std.mem.eql(u8, route, @import("model_switch.zig").path)) {
+        const raw: []const u8 = if (http_body.read(conn, a, http_body.limit)) |body| switch (body) {
+            .ok => |b| b,
+            .refused => "",
+        } else |_| "";
+        return @import("model_switch.zig").post(srv, conn, a, raw);
+    }
     for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) return tokens.post(srv, conn, a, route);
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");
@@ -211,6 +219,7 @@ fn refuse(conn: *Conn, a: Allocator, anthropic_shape: bool, refusal: request_gat
     if (refusal != .overloaded) discardBody(conn, a);
     switch (refusal) {
         .draining => draining(conn, anthropic_shape),
+        .switching => waiting(conn, anthropic_shape, wait.engine_switching),
         .overloaded => |r| overloaded(conn, anthropic_shape, r),
         .model_kind => |body| conn.sendJson(400, body),
         .waiting => |w| {

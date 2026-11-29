@@ -255,6 +255,7 @@ reports the setting's own value, does not count as logging.
 | `TENSORFOLD_SEED_SALT` | release, tool, test | other |
 | `TENSORFOLD_SPARK25_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_SPARK_GRAPHS` | release, tool, test | other |
+| `TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` | release, tool, test | other |
 | `TENSORFOLD_TOOL_GRAMMAR` | release, tool, test | other |
 | `TENSORFOLD_TOOL_ID_KEY_FILE` | release, tool, test | loads |
 | `TENSORFOLD_UNIFIED_HOST_COUNTS` | release, tool, test | other |
