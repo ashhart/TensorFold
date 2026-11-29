@@ -287,3 +287,29 @@ test "TF_KV_SHARE lane host: a shifted chunk schedule neither keeps nor resumes 
     try t.expectEqual(@as(u32, 0), try f.whereFrom(&long, &shifted));
     try t.expectEqual(@as(u32, 16), try f.where(&long));
 }
+
+test "TF_KV_SHARE lane host: an aligned schedule keeps a seam and resumes there, nonzero, while the shifted one does not" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.store.deinit();
+    f.store = try radix.Store.init(gpa, f.family.snapshots(), f.pool.pages(), .{ .page = 4, .planned = true, .grid = 8 });
+    f.store.limit(.{ .pages = 8, .snaps = 4 });
+    var long: [20]u32 = undefined;
+    for (&long, 1..) |*w, i| w.* = @intCast(i);
+    const aligned = [_]u32{ 8, 16 }; // seams on the page edge: 8 and 16 are both 4-token page edges
+    const q: radix.Query = .{ .key = &long, .prompt_len = long.len, .starts = &aligned };
+    const ids = [2]u32{ 0, 1 };
+    for (ids) |id| Pool.retain(&f.pool, id);
+    var path: [2]u32 = undefined;
+    var owner: u8 = 0;
+    try t.expect(f.store.keep(q, 8, &owner, &ids, &path).held); // 8 is a seam of this schedule: kept
+    for (ids) |id| Pool.release(&f.pool, id);
+    // resume leg: the same schedule resumes at 8, nonzero, and the store hands back its pages
+    const found = f.store.find(q) orelse return error.TestUnexpectedResult;
+    try t.expectEqual(@as(u32, 8), found.at());
+    // the imprint ask with the same starts answers the same nonzero resume, with the schedule's own starts
+    try t.expectEqual(@as(u32, 8), try f.whereFrom(&long, &aligned));
+    // the shifted schedule does not resume there (its seams are 1 and 9 and 17)
+    try t.expect(f.store.find(.{ .key = &long, .prompt_len = long.len, .starts = &.{ 1, 9, 17 } }) == null);
+}
