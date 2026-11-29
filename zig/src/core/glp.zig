@@ -147,6 +147,7 @@ fn digest(file: gguf.File, only_directions: bool) ?[32]u8 {
 pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
     if (bytes.len < 8) return refuse(why, "the file is too short to be a control vector", .{});
     const file = try parseContainer(a, bytes, why);
+    try paired.checkDuplicateKeys(a, file, why);
     const version: ?u64 = if (file.find("glp.spec_version") == null) null else file.num("glp.spec_version") orelse
         return refuse(why, "glp.spec_version is not an unsigned integer", .{});
     if (version == paired_version) return paired.read(a, bytes, file, why);
@@ -268,7 +269,7 @@ fn readResidual(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, versio
     return .{
         .file_sha256 = file_sha256,
         .spec_version = residual_version,
-        .digest_claimed = file.str("glp.content_sha256") != null,
+        .digest_claimed = claimed_sha != null,
         .alpha = if (file.find("glp.alpha_default")) |v| switch (v) {
             .f32v => |x| x,
             .f64v => |x| @floatCast(x),

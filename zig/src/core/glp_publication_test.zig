@@ -180,3 +180,120 @@ test "valid string revision still rejects a mismatched snapshot revision" {
     try std.testing.expectError(error.BadGlpVector, glp.checkRevision(read.vector, "Qwen/Qwen3.8-27B", "0000000000000000000000000000000000000000", &why));
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "revision") != null);
 }
+
+fn readWithCustomEntries(a: std.mem.Allocator, extra: []const gguf.Entry, drop: []const []const u8, why: *glp.Why) !glp.Vector {
+    const dir = try t.unitDir(a, 8, 0);
+    defer a.free(dir);
+    const layers = [_]glp.Layer{.{ .id = 10, .dir = dir }};
+    const base_bytes = try glp.write(a, .{ .layers = &layers });
+    defer a.free(base_bytes);
+    var parsed = try t.parseFile(a, base_bytes);
+    defer parsed.deinit();
+    var entries: std.ArrayList(gguf.Entry) = .empty;
+    defer entries.deinit(a);
+    outer: for (parsed.file.entries) |e| {
+        for (drop) |d| if (std.mem.eql(u8, e.key, d)) continue :outer;
+        try entries.append(a, e);
+    }
+    try entries.appendSlice(a, extra);
+    var tensors: std.ArrayList(gguf.OutTensor) = .empty;
+    defer tensors.deinit(a);
+    for (parsed.file.tensors) |ten| {
+        try tensors.append(a, .{ .name = ten.name, .dims = ten.dims, .kind = ten.kind, .data = parsed.file.bytesOf(ten).? });
+    }
+    const forged = try gguf.write(a, entries.items, tensors.items);
+    return glp.read(a, forged, why);
+}
+
+test "residual files merge canonical base identity and empty GLP fields fall back to canonical" {
+    const a = std.testing.allocator;
+    const rev = "ed40e7da625f594fc9c4990f5f66be24873c22d7";
+    const drop_glp = [_][]const u8{ "glp.base_model", "glp.base_revision" };
+    {
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        var why: glp.Why = .{};
+        const v = try readWithCustomEntries(arena.allocator(), &.{
+            .{ .key = "general.base_model.0.repo_url", .value = .{ .string = "https://huggingface.co/thinkingmachines/Inkling-2-Mini" } },
+            .{ .key = "general.base_model.0.version", .value = .{ .string = rev } },
+        }, &drop_glp, &why);
+        try std.testing.expectEqualStrings("thinkingmachines/Inkling-2-Mini", v.base_model);
+        try std.testing.expectEqualStrings(rev, v.base_revision);
+        try std.testing.expectError(error.BadGlpVector, glp.checkPairedRevision(v, "0000000000000000000000000000000000000000", &why));
+    }
+    {
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        var why: glp.Why = .{};
+        const v = try readWithCustomEntries(arena.allocator(), &.{
+            .{ .key = "general.base_model.0.organization", .value = .{ .string = "thinkingmachines" } },
+            .{ .key = "general.base_model.0.name", .value = .{ .string = "Inkling-2-Mini" } },
+            .{ .key = "general.base_model.0.version", .value = .{ .string = rev } },
+            .{ .key = "glp.base_model", .value = .{ .string = "" } },
+            .{ .key = "glp.base_revision", .value = .{ .string = "" } },
+        }, &drop_glp, &why);
+        try std.testing.expectEqualStrings("thinkingmachines/Inkling-2-Mini", v.base_model);
+        try std.testing.expectEqualStrings(rev, v.base_revision);
+    }
+}
+
+test "residual files refuse conflicting, over-counted, wrong-typed, or duplicate identity keys" {
+    const a = std.testing.allocator;
+    const rev = "ed40e7da625f594fc9c4990f5f66be24873c22d7";
+    const drop_glp = [_][]const u8{ "glp.base_model", "glp.base_revision" };
+    const cases = [_]struct { extra: []const gguf.Entry, drop: []const []const u8 }{
+        .{
+            .extra = &.{
+                .{ .key = "general.base_model.0.repo_url", .value = .{ .string = "https://huggingface.co/thinkingmachines/Inkling-2-Mini" } },
+                .{ .key = "glp.base_model", .value = .{ .string = "Qwen/Qwen3.8-27B" } },
+            },
+            .drop = &drop_glp,
+        },
+        .{
+            .extra = &.{
+                .{ .key = "general.base_model.0.version", .value = .{ .string = rev } },
+                .{ .key = "glp.base_revision", .value = .{ .string = "1111111111111111111111111111111111111111" } },
+            },
+            .drop = &drop_glp,
+        },
+        .{
+            .extra = &.{
+                .{ .key = "general.base_model.count", .value = .{ .u32v = 2 } },
+            },
+            .drop = &drop_glp,
+        },
+        .{
+            .extra = &.{
+                .{ .key = "general.base_model.count", .value = .{ .u32v = 0 } },
+                .{ .key = "general.base_model.0.name", .value = .{ .string = "Inkling-2-Mini" } },
+            },
+            .drop = &drop_glp,
+        },
+        .{
+            .extra = &.{
+                .{ .key = "general.base_model.0.version", .value = .{ .u32v = 7 } },
+            },
+            .drop = &drop_glp,
+        },
+        .{
+            .extra = &.{
+                .{ .key = "glp.base_revision", .value = .{ .string = rev } },
+                .{ .key = "glp.base_revision", .value = .{ .u32v = 7 } },
+            },
+            .drop = &drop_glp,
+        },
+        .{
+            .extra = &.{
+                .{ .key = "glp.base_revision", .value = .{ .string = rev } },
+                .{ .key = "glp.base_revision", .value = .{ .string = "1111111111111111111111111111111111111111" } },
+            },
+            .drop = &drop_glp,
+        },
+    };
+    for (cases) |c| {
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        var why: glp.Why = .{};
+        try std.testing.expectError(error.BadGlpVector, readWithCustomEntries(arena.allocator(), c.extra, c.drop, &why));
+    }
+}
