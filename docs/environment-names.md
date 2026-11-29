@@ -380,6 +380,7 @@ reports the setting's own value, does not count as logging.
 | `TF_DSV41_GRAPH_LOG` | tool, test | logs |
 | `TF_DSV41_GRAPH_ROWS_MAX` | tool, test | other |
 | `TF_DSV41_GREEDY_GPU` | tool, test | other |
+| `TF_DSV41_HANDOFF_DUMP` | tool, test | writes-content |
 | `TF_DSV41_IMAGES` | tool, test | other |
 | `TF_DSV41_INDEX_BOUND` | tool, test | other |
 | `TF_DSV41_INDEX_BUDGET_MIB` | tool, test | other |
@@ -669,6 +670,13 @@ reports the setting's own value, does not count as logging.
 | `TF_NO_TREES` | release, tool, test | other |
 | `TF_NVFP4_DECODE_WARPS` | release, tool, test | other |
 | `TF_POLICY` | tool, test | other |
+| `TF_PREFILL_AHEAD` | release, tool, test | other |
+| `TF_PREFILL_API_KEY_FILE` | release, tool, test | loads |
+| `TF_PREFILL_CHUNK` | release, tool, test | other |
+| `TF_PREFILL_KEEP` | release, tool, test | other |
+| `TF_PREFILL_MIN` | release, tool, test | other |
+| `TF_PREFILL_TIMEOUT_S` | release, tool, test | other |
+| `TF_PRODUCE_HELD_GIB` | release, tool, test | other |
 | `TF_PROMPT_INTERMEDIATE` | release, tool, test | other |
 | `TF_PROMPT_ROWS` | release, tool, test | other |
 | `TF_Q27_COPY_ROWS` | release, tool, test | other |
