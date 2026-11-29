@@ -55,11 +55,12 @@ def post(out, residual, post_mix, comb):
 
 
 def hc_head(residual, fn, scale, base, norm_w, cfg):
-    """The last streams into one row, normed: sigmoid weights over x rsqrt(mean + eps), vLLM's hc_head as served."""
+    """The last streams in one row (vLLM's hc_head, sigmoid weights over x rsqrt(mean + eps)), then norm_w if given."""
     x = residual.reshape(len(residual), -1)
     r = 1 / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + cfg.rms_eps)
     weights = sigmoid((x @ fn.T) * r * scale[0] + base) + cfg.hc_eps
-    return rms_norm((weights[..., None] * residual).sum(axis=1), norm_w, cfg.rms_eps)
+    row = (weights[..., None] * residual).sum(axis=1)
+    return row if norm_w is None else rms_norm(row, norm_w, cfg.rms_eps)
 
 
 def multimax(logits, ranges, ts):
