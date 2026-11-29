@@ -314,6 +314,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CUDA_VOLTA_FP16` | release, tool, test | other |
 | `TF_DENSE_DECODE_GRAPH` | release, tool, test | other |
 | `TF_DENSE_PROMPT_BF16` | release, tool, test | other |
+| `TF_DENSE_ROWS_COLS` | release, tool, test | other |
 | `TF_DFLASH_GRAPH` | release, tool, test | other |
 | `TF_DFLASH_QL_SPAN` | release, tool, test | other |
 | `TF_DORY_COPIES` | release, tool, test | other |
