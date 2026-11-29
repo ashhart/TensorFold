@@ -489,6 +489,7 @@ const familyInfo = @import("cuda_family_info.zig").familyInfo;
 
 test {
     _ = @import("cuda_qwen_host_test.zig");
+    _ = @import("cuda_plan.zig"); // the switch's non-loading plan and its own shape/vision tests
     _ = @import("cuda_family_info.zig");
     _ = @import("cuda_alias.zig");
     _ = @import("moss_image_host_test.zig");

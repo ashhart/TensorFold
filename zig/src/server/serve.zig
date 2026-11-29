@@ -432,7 +432,11 @@ fn openUnix(a: std.mem.Allocator, path: []const u8) ?listener_mod.Listener {
 fn drain(srv: *server_mod.Server, io: std.Io, stop: ?EngineStop, drain_s: f64) void {
     srv.draining.store(true, .seq_cst); // a running switch sees this before any teardown and aborts with the model resident
     // a switch owns the engine while it runs: let it finish before this shutdown halts or closes anything
-    _ = @import("model_switch_install.zig").settle(srv, io);
+    if (!@import("model_switch_install.zig").settle(srv, io)) {
+        // the switch still owns the engine and its unload boundary: halting here would race that teardown
+        log.line("shutting down: a model switch is still running; its engine is left to the switch and the process exit", .{});
+        return;
+    }
     const signals = stop_count.load(.acquire);
     log.line("shutting down ({s}): draining: new requests get 503; {d} request(s) in progress may finish within {d:.1} s", .{ signalName(stop_signal.load(.acquire)), srv.generating.load(.seq_cst), drain_s });
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();

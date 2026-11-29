@@ -25,8 +25,11 @@ const ManifestParts = struct {
 
 pub fn manifestRoute(srv: *Server, conn: *Conn, a: Allocator) !void {
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    // an empty map lives in this frame: the parts below only borrow it, and it outlives them all
+    const none: std.process.Environ.Map = .init(a);
+    const env: *const std.process.Environ.Map = srv.config.environ orelse &none;
     _ = model_switch.lockRead(srv);
-    const built = manifestParts(srv, a);
+    const built = manifestParts(srv, a, env);
     model_switch.unlockRead(srv);
     const p = try built;
     if (p.switch_obj) |switch_obj| {
@@ -38,23 +41,23 @@ pub fn manifestRoute(srv: *Server, conn: *Conn, a: Allocator) !void {
     routes.sendValue(conn, a, 200, try manifest.serveDocument(a, srv.io, p.env, p.version, p.backend, p.dir, p.loaded));
 }
 
-fn manifestParts(srv: *Server, a: Allocator) !ManifestParts {
-    const loaded = if (srv.idle_manager) |m| try m.readBenchmark(srv, a) else try api.Benchmark.copy(a, srv.info);
-    const none: std.process.Environ.Map = .init(a);
+/// The caller holds the switch's read lock: the state is checked before a field of the served model is copied.
+fn manifestParts(srv: *Server, a: Allocator, env: *const std.process.Environ.Map) !ManifestParts {
     if (srv.switch_state) |sw| if (model_switch.switching(sw)) return .{
         .dir = "",
         .version = srv.config.identity.version,
         .backend = srv.config.identity.backend,
-        .env = srv.config.environ orelse &none,
-        .loaded = loaded,
+        .env = env,
+        .loaded = .{},
         .switch_obj = try model_switch.object(a, sw),
         .healthy = model_switch_install.healthy(sw),
     };
+    const loaded = if (srv.idle_manager) |m| try m.readBenchmark(srv, a) else try api.Benchmark.copy(a, srv.info);
     return .{
         .dir = try a.dupe(u8, srv.config.model_dir),
         .version = srv.config.identity.version,
         .backend = srv.config.identity.backend,
-        .env = srv.config.environ orelse &none,
+        .env = env,
         .loaded = loaded,
     };
 }

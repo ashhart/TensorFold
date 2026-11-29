@@ -3,15 +3,13 @@ const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
 const log = @import("log.zig");
-const hub = @import("hub.zig");
 const routes = @import("routes.zig");
 const cli_args = @import("cli_args.zig");
-const cli = @import("cli.zig");
 const idle_unload = @import("idle_unload.zig");
 const admission = @import("model_switch_admission.zig");
 const switch_text = @import("model_switch_text.zig");
 const Generation = @import("model_switch_generation.zig").Generation;
-const model_text = @import("model_text.zig");
+const stage_mod = @import("model_switch_stage.zig");
 const cancel_ids = @import("cancel_ids.zig");
 const auth_scope_reply = @import("auth_scope_reply.zig");
 const Server = @import("server.zig").Server;
@@ -67,8 +65,8 @@ pub const Switch = struct {
     mutex: std.Io.Mutex = .init,
     /// The served generation; immutable once published, replaced only together with the engine it describes.
     gen: ?*Generation = null,
-    /// Every generation this process published, freed at shutdown: a retired one may still be named by config.
-    gens: std.ArrayListUnmanaged(*Generation) = .empty,
+    /// Every generation this process published, newest first, all freed at shutdown: a link, so publishing cannot fail.
+    gens: ?*Generation = null,
     /// The startup text's identity: the server's text never changes, so later candidates are compared with it.
     live: switch_text.Identity = .{},
     /// --chat-template was given: the template is that file, not the checkpoint's.
@@ -168,14 +166,7 @@ pub fn renderMetric(w: *std.Io.Writer, sw: *const Switch) !void {
 }
 
 fn errorBody(a: Allocator, message: []const u8, kind: []const u8, code: []const u8) !json.Value {
-    const err = try json.newObject(a);
-    try err.put(a, "message", .{ .string = message });
-    try err.put(a, "type", .{ .string = kind });
-    try err.put(a, "param", .null);
-    try err.put(a, "code", .{ .string = code });
-    const o = try json.newObject(a);
-    try o.put(a, "error", .{ .object = err });
-    return .{ .object = o };
+    return routes.errorValue(a, message, kind, code);
 }
 
 fn fail(conn: *Conn, a: Allocator, code: u16, message: []const u8, name: []const u8) void {
@@ -185,26 +176,6 @@ fn fail(conn: *Conn, a: Allocator, code: u16, message: []const u8, name: []const
 fn failRequest(conn: *Conn, a: Allocator, code: u16, message: []const u8, name: []const u8) void {
     routes.sendValue(conn, a, code, errorBody(a, message, "invalid_request_error", name) catch return);
 }
-
-/// The candidate staged for this call: every byte lives in its own arena, never in the served metadata.
-const Stage = struct {
-    arena: std.heap.ArenaAllocator,
-    dir: []const u8 = "",
-    model_type: []const u8 = "",
-    plan: ?api.Plan = null,
-    text: switch_text.Identity = .{},
-    hold: ?api.originals.Hold = null,
-    gen: ?*Generation = null,
-
-    fn init(gpa: Allocator) Stage {
-        return .{ .arena = .init(gpa) };
-    }
-
-    fn deinit(s: *Stage) void {
-        if (s.gen) |g| g.destroy();
-        s.arena.deinit();
-    }
-};
 
 /// POST /v1/switch: `{"model": "NAME"}`, an admin/full key or a loopback caller, answered with the switch object.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
@@ -224,9 +195,9 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     if (sw.busy.swap(true, .acq_rel)) return fail(conn, a, 409, "a model switch is already in progress", "concurrent_switch");
     defer sw.busy.store(false, .release);
 
-    var stage = Stage.init(srv.gpa);
+    var stage = stage_mod.Stage.init(srv.gpa);
     defer stage.deinit();
-    if (stageCandidate(srv, sw, &stage, a, model)) |why| return why.send(conn, a);
+    if (stage_mod.candidate(srv, sw, &stage, a, model)) |why| return why.send(conn, a);
 
     // the stand-in must exist before any teardown, or the server would hold a closed engine
     if (srv.idle_manager == null and sw.stand_in == null) {
@@ -244,7 +215,10 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     beginReadings(sw, srv);
     setState(sw, .unloading);
     if (!closeOutgoing(srv, sw)) {
-        return refuse(conn, a, sw, srv, .ready, "the outgoing engine could not be closed: the current model keeps serving", "model_not_closed");
+        // nothing was closed: A keeps serving, and the next call starts from a clean, reading-free state
+        resetAttempt(srv, sw);
+        log.line("switch: refused (model_not_closed): the outgoing engine could not be closed", .{});
+        return fail(conn, a, 503, "the outgoing engine could not be closed: the current model keeps serving", "model_not_closed");
     }
     if (!proveRelease(srv, sw)) {
         return refuse(conn, a, sw, srv, .switch_failed, "the outgoing model's memory did not return to the pre-load baseline: nothing loads until a fresh close is proven", "model_memory_not_released");
@@ -252,29 +226,17 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     setState(sw, .loading);
     var opened_why: []const u8 = "";
     const opened = openCandidate(srv, sw, &stage, a, &opened_why) catch |e| {
-        setProblemLocked(srv, sw, if (opened_why.len > 0) opened_why else "the candidate could not be opened");
-        setStateLocked(srv, sw, .switch_failed);
+        // the words and the state publish together, under one lock, from the request's own scratch
+        failState(srv, sw, .switch_failed, if (opened_why.len > 0) opened_why else "the candidate could not be opened");
         log.line("switch: SWITCH_FAILED ({s})", .{sw.problem});
         return fail(conn, a, 503, sw.problem, if (e == error.VerifyFailed) "model_switch_verify_failed" else "model_switch_load_failed");
     };
     _ = opened;
-    commit(srv, sw, &stage);
+    // the reply carries this sequence's readings, so it is built before they are cleared for the next call
+    const reply = commit(srv, sw, &stage, a);
     log.line("switch: serving {s} from {s}", .{ sw.gen.?.name, sw.gen.?.dir });
-    sw.mutex.lockUncancelable(srv.io);
-    const reply = object(a, sw) catch null;
-    sw.mutex.unlock(srv.io);
     routes.sendValue(conn, a, 200, reply orelse return);
 }
-
-const Why = struct {
-    code: u16,
-    message: []const u8,
-    name: []const u8,
-    fn send(w: Why, conn: *Conn, a: Allocator) void {
-        if (w.code == 400) return failRequest(conn, a, w.code, w.message, w.name);
-        fail(conn, a, w.code, w.message, w.name);
-    }
-};
 
 /// Ends a refused or failed attempt: the problem and state publish together, then the 503.
 fn refuse(conn: *Conn, a: Allocator, sw: *Switch, srv: *Server, s: State, text: []const u8, name: []const u8) void {
@@ -283,16 +245,14 @@ fn refuse(conn: *Conn, a: Allocator, sw: *Switch, srv: *Server, s: State, text: 
     return fail(conn, a, 503, sw.problem, name);
 }
 
-fn setProblemLocked(srv: *Server, sw: *Switch, text: []const u8) void {
+/// A refusal that leaves A serving keeps nothing of the attempt: the next call captures fresh readings.
+fn resetAttempt(srv: *Server, sw: *Switch) void {
     sw.mutex.lockUncancelable(srv.io);
-    setProblem(sw, text);
-    sw.mutex.unlock(srv.io);
-}
-
-fn setStateLocked(srv: *Server, sw: *Switch, s: State) void {
-    sw.mutex.lockUncancelable(srv.io);
-    setState(sw, s);
-    sw.mutex.unlock(srv.io);
+    defer sw.mutex.unlock(srv.io);
+    sw.readings = .{};
+    sw.plan = null;
+    setProblem(sw, "");
+    setState(sw, .ready);
 }
 
 const Wanted = union(enum) { ok: []const u8, bad: []const u8 };
@@ -312,90 +272,6 @@ fn requestModel(a: Allocator, raw: []const u8) Wanted {
     return .{ .ok = m.string };
 }
 
-/// Prepares the candidate: its folder, the backend's own non-loading plan, text identity, folder hold and generation.
-fn stageCandidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: []const u8) ?Why {
-    var problem: []const u8 = "";
-    const resolved = hub.resolve(a, srv.io, srv.config.environ, model, &problem) catch
-        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
-    if (resolved == null) return .{ .code = 400, .message = problem, .name = "unknown_model" };
-    stage.dir = stage.arena.allocator().dupe(u8, resolved.?) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
-    const sa = stage.arena.allocator();
-    // the backend's own planner: the same one the cold path opens with, over this server's effective arguments
-    const make = sw.plan_make orelse return .{ .code = 503, .message = "this build's backend has no non-loading checkpoint planner, so a switch cannot admit a candidate", .name = "model_plan_unavailable" };
-    const candidate_type = candidateModelType(sa, srv.io, stage.dir, &problem) orelse
-        return .{ .code = 400, .message = if (problem.len > 0) problem else "the checkpoint folder holds no readable config.json", .name = "not_a_checkpoint" };
-    const open = cli.request(sa, stage.dir, candidate_type, sw.args) catch |e| switch (e) {
-        error.OutOfMemory => return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" },
-        else => return .{ .code = 400, .message = "the candidate's checkpoint request could not be built", .name = "not_a_checkpoint" },
-    };
-    const made = make(sa, srv.io, open, &problem) catch |e| switch (e) {
-        error.OutOfMemory => return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" },
-        else => return .{ .code = 503, .message = "the candidate's plan could not be computed", .name = "model_plan_unavailable" },
-    };
-    const plan = made orelse
-        return .{ .code = 503, .message = if (problem.len > 0) problem else "the candidate's plan cannot be established", .name = "model_plan_unavailable" };
-    stage.plan = plan;
-    stage.model_type = sa.dupe(u8, plan.open.model_type) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
-    const live_type = if (sw.gen) |g| g.model_type else "";
-    // v1 keeps this server's text, sampling and family defaults: a candidate of another family has no such plan
-    if (!std.mem.eql(u8, stage.model_type, live_type))
-        return .{ .code = 400, .message = sa.dupe(u8, std.fmt.allocPrint(sa, "this server serves the family '{s}'; a v1 switch keeps its text, EOS and drafter, so a candidate must be of the same family", .{live_type}) catch "the candidate is of another family") catch "the candidate is of another family", .name = "unsupported_family" };
-    if (sw.family_ok) |known| if (!known(stage.model_type))
-        return .{ .code = 400, .message = "this build serves no family for the checkpoint's model_type", .name = "unsupported_family" };
-    // a configured drafter is priced at load by the family, not by the plan: never treat its bytes as free
-    if (sw.args.drafter != null and !sw.args.no_drafts)
-        return .{ .code = 503, .message = "the startup drafter's own bytes are priced by the family at load, so a candidate cannot be planned against them", .name = "model_plan_unavailable" };
-    // the placement and vision tower the backend actually resolved, not the raw flags
-    if (plan.open.tp > 1 or plan.open.rank > 0)
-        return .{ .code = 400, .message = "the candidate resolves to a multi-rank placement, which a switch does not re-plan", .name = "unsupported_placement" };
-    if ((plan.open.vision != null) != (srv.info.vision != null))
-        return .{ .code = 400, .message = "the candidate's resolved vision tower differs from the serving model's", .name = "unsupported_placement" };
-    // the candidate's text, resolved exactly as hf_text resolves the served one, against the pinned live text
-    const resolved_text = switch_text.resolve(sa, srv.gpa, srv.io, stage.dir, stage.model_type) catch
-        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
-    stage.text = resolved_text orelse
-        return .{ .code = 400, .message = "the candidate's tokenizer cannot be read, so its text cannot be compared", .name = "tokenizer_mismatch" };
-    const same_text = switch_text.same(sa, sw.live, stage.text, sw.template_fixed) catch
-        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
-    if (!same_text) return .{ .code = 400, .message = "the candidate's tokenizer, EOS or chat template differs: a switch keeps this server's text, so both checkpoints must serve it", .name = "tokenizer_mismatch" };
-    // a parked model whose park never proved its release must not be loaded over: that needs an operator restart
-    if (srv.idle_manager) |m| if (m.isParked() and !idle_unload.parkProven(m))
-        return .{ .code = 503, .message = "the parked model's memory was not proven released: restart the server before switching", .name = "model_memory_not_released" };
-    // a retry after a failed open must re-prove the backend ledger is back at its pre-load baseline
-    if (sw.readings.started and sw.readings.engine_closed and sw.readings.release_ok) {
-        if (sw.owned_baseline) |baseline| if (sw.owned) |read| if (!admission.releaseProven(baseline, read(), plan.persistent))
-            return .{ .code = 503, .message = "a failed candidate left memory behind: the backend ledger is not back at its pre-load baseline, so nothing loads", .name = "model_memory_not_released" };
-    }
-    if (sw.owned_baseline == null)
-        return .{ .code = 503, .message = "this server has no backend ledger from before the model loaded, so a close cannot be proven", .name = "model_capacity_unknown" };
-    switch (admission.verdict(plan)) {
-        .fit => {},
-        .unavailable => return .{ .code = 503, .message = if (plan.unavailable.len > 0 and plan.release != .none) plan.unavailable else admission.reason(.unavailable), .name = "model_plan_unavailable" },
-        .placement => return .{ .code = 400, .message = admission.reason(.placement), .name = "unsupported_placement" },
-        .too_large_device => return .{ .code = 413, .message = std.fmt.allocPrint(sa, "the candidate needs {d} MiB on the device and {d} MiB of its room is free; the current model keeps serving", .{ plan.device_need >> 20, (plan.device.room() orelse 0) >> 20 }) catch "the candidate does not fit the device", .name = "model_does_not_fit" },
-        .too_large_host => return .{ .code = 413, .message = std.fmt.allocPrint(sa, "the candidate needs {d} MiB on the host and {d} MiB of its room is free; the current model keeps serving", .{ plan.host_need >> 20, (plan.host.room() orelse 0) >> 20 }) catch "the candidate does not fit this host", .name = "model_does_not_fit" },
-    }
-    sw.plan = plan; // the release rule's documented persistent allowance comes from this candidate
-    // the same model-folder hold the cold start takes, kept while the candidate is opened and serves
-    stage.hold = api.originals.serving(sa, stage.dir, sw.args.slide, &problem) catch
-        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
-    // a folder that cannot be locked is served unheld, exactly as the cold start serves it
-    if (stage.hold == null and problem.len > 0) log.line("{s}", .{problem});
-    stage.gen = Generation.create(srv.gpa) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
-    const name = hub.servedName("", model, stage.dir);
-    stage.gen.?.adopt(.{ .name = name, .dir = stage.dir, .model_type = stage.model_type, .text = stage.text, .hold = stage.hold }) catch
-        return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
-    return null;
-}
-
-/// The candidate's own model_type from its config.json, as a cold start reads it before `cli.request`.
-fn candidateModelType(a: Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) ?[]const u8 {
-    const bytes = (@import("checkpoint_config").read(a, io, dir, problem) catch return null) orelse return null;
-    const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return null;
-    if (doc != .object) return null;
-    const t = doc.object.get("model_type") orelse return null;
-    return if (t == .string) t.string else null;
-}
 /// The drain's outcome: clear is false when a reply outlived the deadline and the halt left it running.
 const Drain = struct { clear: bool, halted: bool };
 
@@ -420,36 +296,47 @@ fn inFlight(srv: *Server) u32 {
 /// Captures the sequence's durable readings before its first close; a retry keeps them.
 fn beginReadings(sw: *Switch, srv: *Server) void {
     if (sw.readings.started) return;
+    // a close the timer already started finishes first: nothing below is read until `close_held` returned
+    const gone = residentGone(srv);
+    const baseline = deviceBytes(srv);
+    const pre_owned = if (sw.owned) |read| read() else api.Owned{};
     sw.mutex.lockUncancelable(srv.io);
     defer sw.mutex.unlock(srv.io);
+    if (sw.readings.started) return;
     sw.readings.started = true;
-    sw.readings.baseline_bytes = deviceBytes(srv);
-    sw.readings.pre_owned = if (sw.owned) |read| read() else .{};
+    sw.readings.baseline_bytes = baseline;
+    sw.readings.pre_owned = pre_owned;
     sw.readings.released_bytes = 0;
-    sw.readings.engine_closed = residentGone(srv);
+    sw.readings.engine_closed = gone;
     sw.readings.release_ok = false; // proven against the backend ledger after this close
     sw.problem = "";
 }
 
-/// Closes the outgoing engine through the idle-unload close path; false: it could not close, so A still serves.
+/// Closes the outgoing engine; false: A still serves. The teardown runs with the switch's lock released.
 fn closeOutgoing(srv: *Server, sw: *Switch) bool {
-    if (sw.readings.engine_closed) return true;
-    srv.stopKeepalive();
     sw.mutex.lockUncancelable(srv.io);
-    defer sw.mutex.unlock(srv.io);
+    const done = sw.readings.engine_closed;
+    sw.mutex.unlock(srv.io);
+    if (done) return true;
+    srv.stopKeepalive();
+    var closed = false;
     if (srv.idle_manager) |m| {
-        sw.readings.engine_closed = switch (idle_unload.closeForSwitch(m)) {
+        const allowance = if (sw.plan) |p| p.persistent else 0;
+        closed = switch (idle_unload.closeForSwitch(m, allowance)) {
             .closed, .nothing_resident => true,
             .stay_resident => false,
         };
-        return sw.readings.engine_closed;
+    } else {
+        srv.load.detach(false);
+        srv.load.markParked();
+        if (sw.stand_in) |stub| srv.engine = stub.engine();
+        sw.re.close_held(sw.re.ctx);
+        closed = true;
     }
-    srv.load.detach(false);
-    srv.load.markParked();
-    if (sw.stand_in) |stub| srv.engine = stub.engine();
-    sw.re.close_held(sw.re.ctx);
-    sw.readings.engine_closed = true;
-    return true;
+    sw.mutex.lockUncancelable(srv.io);
+    sw.readings.engine_closed = closed;
+    sw.mutex.unlock(srv.io);
+    return closed;
 }
 
 /// The release rule reads the backend ledger again on every attempt: a retry after a failed open needs a fresh proof.
@@ -467,7 +354,7 @@ fn proveRelease(srv: *Server, sw: *Switch) bool {
 }
 
 /// Opens and verifies the candidate; its error carries only borrow-free words because the scratch dies here.
-fn openCandidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, why: *[]const u8) !?api.Opened {
+fn openCandidate(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocator, why: *[]const u8) !?api.Opened {
     const g = stage.gen.?;
     if (srv.idle_manager) |m| {
         var outcome: idle_unload.ReloadOutcome = .opened;
@@ -532,21 +419,27 @@ fn verify(ctx: *anyopaque, opened: api.Opened) bool {
     return opened.engine.info().name.len > 0;
 }
 
-/// READY: the generation and the config that names it publish together under the switch's lock.
-fn commit(srv: *Server, sw: *Switch, stage: *Stage) void {
+/// READY: the generation publishes with its config, and the reply carries this sequence's readings before they clear.
+fn commit(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocator) ?json.Value {
     const g = stage.gen.?;
     stage.gen = null; // owned by the switch from here
+    // the new model's documented persistent pools are what its own later parks may keep charged
+    const allowance = if (sw.plan) |p| p.persistent else 0;
+    if (srv.idle_manager) |m| idle_unload.notePersistent(m, allowance);
     sw.mutex.lockUncancelable(srv.io);
     defer sw.mutex.unlock(srv.io);
-    sw.gens.append(srv.gpa, g) catch {};
+    g.next = sw.gens; // a link, not an allocation: publishing a generation can never fail on memory
+    sw.gens = g;
     sw.gen = g;
     srv.config.served_name = g.name;
     srv.config.model_ids = g.idsOf();
     srv.config.model_dir = g.dir;
     setProblem(sw, "");
+    setState(sw, .ready);
+    const reply = object(a, sw) catch null;
     sw.readings = .{};
     sw.plan = null;
-    setState(sw, .ready);
+    return reply;
 }
 
 /// The device bytes `/memory` reports for the resident model (active + cache); 0 when it keeps none.
@@ -561,9 +454,9 @@ fn readMemory(srv: *Server) ?api.Memory {
     return srv.engine.memory(false);
 }
 
-/// Whether no resident engine is left to close: an idle-parked server's engine is already gone.
+/// Whether no resident engine is left to close, waiting out a close the timer started: its bytes return at its end.
 fn residentGone(srv: *Server) bool {
-    if (srv.idle_manager) |m| return m.isParked();
+    if (srv.idle_manager) |m| return idle_unload.parkedSettled(m);
     return false;
 }
 
@@ -579,4 +472,5 @@ test {
     _ = @import("model_switch_fixture.zig");
     _ = @import("model_switch_test.zig");
     _ = @import("model_switch_states_http_test.zig");
+    _ = @import("model_switch_review_http_test.zig");
 }

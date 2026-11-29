@@ -67,7 +67,13 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
             return slide_forget.route(srv, conn, a, route[fact_path.len..]);
         }
         if (std.mem.eql(u8, route, recall.path)) return recall.empty(srv, conn, a);
-        if (std.mem.eql(u8, route, "/v1/imprint")) return imprint.forget(srv, conn, a);
+        // forgotten states are the engine's memory: counted, and refused while it unloads or reloads (#4816)
+        if (std.mem.eql(u8, route, "/v1/imprint")) {
+            const model_switch_install = @import("model_switch_install.zig");
+            if (model_switch_install.enter(srv)) |why| return leaseRefusal(conn, a, why);
+            defer model_switch_install.leave(srv);
+            return imprint.forget(srv, conn, a);
+        }
         if (srv.config.voice.manage and std.mem.startsWith(u8, route, voice_path)) return voice_routes.delete(srv, conn, a, route[voice_path.len..]);
         if (std.mem.eql(u8, route, handover_routes.delete_path)) {
             if (srv.config.handover) return handover_routes.delete(srv, conn, a);
@@ -100,6 +106,18 @@ pub fn sendValue(conn: *Conn, a: Allocator, code: u16, payload: json.Value) void
     conn.sendJson(code, body);
 }
 
+/// The API's own error shape: message, type, param and code, wrapped in ``{"error": ...}``.
+pub fn errorValue(a: Allocator, message: []const u8, kind: []const u8, code: []const u8) !json.Value {
+    const err = try json.newObject(a);
+    try err.put(a, "message", .{ .string = message });
+    try err.put(a, "type", .{ .string = kind });
+    try err.put(a, "param", .null);
+    try err.put(a, "code", .{ .string = code });
+    const o = try json.newObject(a);
+    try o.put(a, "error", .{ .object = err });
+    return .{ .object = o };
+}
+
 pub fn unknown(conn: *Conn, a: Allocator) void {
     const message = std.fmt.allocPrint(a, "unknown path {s}", .{conn.requestPath(a)}) catch return;
     const body = std.fmt.allocPrint(a, "{{\"error\": {{\"message\": {s}}}}}", .{json.quote(a, message, .{}) catch return}) catch return;
@@ -109,6 +127,11 @@ pub fn unknown(conn: *Conn, a: Allocator) void {
 fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     const route = auth.routePath(conn.path);
     if (std.mem.eql(u8, route, "/v1/voices")) {
+        // the listing names the resident engine's voices: a switch between models owns it (#4816)
+        const model_switch = @import("model_switch.zig");
+        const held = model_switch.lockRead(srv);
+        defer model_switch.unlockRead(srv);
+        if (held) return waiting(conn, false, wait.engine_switching);
         if (srv.info.speech == null) return unknown(conn, a);
         const value = @import("speech_voices.zig").listing(srv, a) catch return;
         return sendValue(conn, a, 200, value);
@@ -132,7 +155,14 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/myelin/export-pckg")) return myelin_routes.exportPckg(srv, conn, a);
     if (std.mem.eql(u8, route, "/slide")) return slide.view(srv, conn, a);
     if (std.mem.startsWith(u8, route, "/slide/")) return slide.script(srv, conn, a, route["/slide/".len..]);
-    if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.graph(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/slide/graph")) {
+        // the graph is read out of the resident engine: a switch between models owns it (#4816)
+        const model_switch = @import("model_switch.zig");
+        const held = model_switch.lockRead(srv);
+        defer model_switch.unlockRead(srv);
+        if (held) return waiting(conn, false, wait.engine_switching);
+        return slide.graph(srv, conn, a);
+    }
     if (std.mem.eql(u8, route, "/v1/slide/inflight")) return @import("slide_memory.zig").inflightStatus(srv, conn, a);
     if (std.mem.eql(u8, route, recall.path)) return recall.get(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/benchmark/manifest")) return status.manifestRoute(srv, conn, a) catch {};

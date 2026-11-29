@@ -57,7 +57,7 @@ test "switch: a switch is claimed once, names its state and starts from the prod
     try t.expect(sw.busy.swap(true, .acq_rel) == false);
     try t.expect(sw.busy.swap(true, .acq_rel) == true);
     // `gpa.create` hands back undefined bytes: every field a switch reads before its first write keeps this default
-    try t.expect(sw.gen == null and sw.gens.items.len == 0);
+    try t.expect(sw.gen == null and sw.gens == null);
     try t.expectEqual(@as(u64, 0), sw.readings.baseline_bytes);
     try t.expectEqual(@as(u64, 0), sw.readings.released_bytes);
     try t.expect(!sw.readings.started and !sw.readings.engine_closed and !sw.readings.release_ok);
