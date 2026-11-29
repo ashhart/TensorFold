@@ -19,7 +19,7 @@ fn release(arena: std.mem.Allocator, upto: u64, window_slots: u32, ds_window: u3
         if (geo.sourceIndex(@intCast(i))) |si| {
             const rows: usize = @intCast(geo.rowsOf(si, upto) + 1);
             l.pool = try arena.alloc(u8, rows * 1024);
-            l.keys = try arena.alloc(u8, rows * 68);
+            l.keys = try arena.alloc(u8, rows * metal.Release.keys_bf16_stride);
             l.carry = try arena.alloc(u8, 4 * 2048);
         }
     }

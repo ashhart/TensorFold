@@ -31,18 +31,15 @@ index keys as 132 bytes (128 e4m3 and a power-of-two fp32 scale). The Metal engi
 
 | engine | window | pool row | index key |
 |---|---|---|---|
-| release lane (`metal/kv.zig`) | bf16, mirrored over `window + 16` slots | bf16 | 68 B (E2M1 + E8M0, 32-blocks) |
-| served lane (the EXL3 Metal lane) | 528 B (fp8 e4m3 + UE8M0, 32-blocks), slot `pos % 128` | 288 B (E2M1 + E4M3, 16-blocks) | 68 B |
+| release lane (`metal/kv.zig` `Slot.initExactKeys`) | bf16 (1024 B), mirrored over `window + 16` slots | bf16 (1024 B) | 256 B bf16 (default `keys_stride = 256`; legacy 68 B opt-in) |
+| served lane (`metal.Packed`) | bf16 1024 B (`.bf16`, default; legacy 528 B opt-in) | bf16 1024 B (`.bf16`; legacy 288 B opt-in) | 256 B bf16 (`.bf16`; legacy 68 B opt-in) |
 
-So the conversion is not a memcpy. CUDA fp8 decodes to bf16 exactly (a product of an e4m3 value and a power of two), the
-neutral form loses nothing, and the importer packs it with scalar mirrors of each Metal packer (`fp4.zig`). A packer
-returns `error.NotExact` instead of a row the lane's format would hold with other values, so a hand-off lands only when
-it is lossless there; a row off the format's grid is refused rather than rounded, and the slot is never published.
-
-A real CUDA export of this checkpoint is not on those grids. Its index keys (e4m3, 3 mantissa bits) do not fit the 68 B
-E2M1 key, so both layouts (`release`, `packed`) refuse them with `NotExact`. `packed` also refuses the window and drafter
-rows (the 64 bf16 RoPE dims do not fit the fp8 window) and the comp rows (e4m3 NoPE codes do not fit the 288 B fp4 row).
-Exact-only stays: such an export does not land on the Metal engines.
+CUDA fp8 decodes to bf16 without loss only when every scaled element fits bf16 exactly (`codec.zig` rejects inexact rows).
+With default exact-bf16 landing (`Release.keys_stride = 256`, `Packed.format = .bf16`), real CUDA exports—including E4M3
+index keys, 64-dim bf16 RoPE tails, and off-E2M1 compressor blocks—land bit-for-bit, and Metal index consumers
+(`tf_dsv41_ix_scores_dec_bf16`, `tf_dsv41_ix_scores_dec_segs_bf16`, `tf_dsv41_c_copy_bf16*`) read the 256 B bf16 keys
+directly without rounding or tolerance. Legacy 68 B / `.fp4` modes keep scalar mirrors (`fp4.zig`) that refuse any
+off-grid row with `error.NotExact` rather than rounding.
 
 ## Shards
 
@@ -58,7 +55,7 @@ Exact-only stays: such an export does not land on the Metal engines.
   byte. Nothing falls back to a wrong layout.
 * **Protocol 2 reader** (`fabric.decoder.pull` with `protocol = 2`): receives each part as a recurrent-layer part
   (`rows = 1`, `row_start` = part index). `p2.ShardSink` maps it to `Import.put`, which accepts exactly the parts of the
-  plan its shape implies (name, dtype, shape, byte length; duplicates and unknown parts refused; every row finite).
+  plan its shape implies (name, dtype, shape, byte length; duplicates and unknown parts refused; every bf16 row and f32 carry finite).
   `Import.complete()` fails (`Incomplete`) until every part has landed. A release layout whose window ring or drafter
   ring holds fewer rows than the window is refused at `Import.init` (`RingTooSmall`), before any row lands.
 * The decoder builds the shape itself: `upto` from the prompt it pulls, `shards` from its link set, the drafter rows
@@ -76,6 +73,5 @@ Exact-only stays: such an export does not land on the Metal engines.
 
 `zig build test-dsv41-handoff` (host only): codec exhaustively against independent tables, packers against independent
 f64 references, plan partitions, export-to-import round trips for both Metal layouts (replicated, split 2 and 3 shards,
-short, odd and even `upto`; their rows are generated on the Metal grids, not CUDA output), a CUDA-like index key refused
-by both layouts, protocol 2 end to end over the fake link, and layout guards that fail when an engine's constants
+split `swa`/`ring` parts, short, odd and even `upto` with both real off-grid CUDA exports in `.bf16`/256 B mode and on-grid legacy `.fp4`/68 B controls), poisoned-carry `NonFinite` controls and legacy `.fp4`/68 B `NotExact` refusals, protocol 2 end to end over the fake link, and layout guards that fail when an engine's constants
 change. `compile-dsv41-handoff-aarch64-linux` / `-macos` compile the tests for the targets.
