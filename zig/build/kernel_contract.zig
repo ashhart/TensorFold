@@ -64,6 +64,27 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-inkling2-controls-host", "Inkling 2 Mini source controls plant one fault without a Metal compiler").dependOn(&inkling_controls.step);
     step.dependOn(&inkling_controls.step);
+    const chain_metal = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/inkling2_chain_metal.zig") });
+    const chain_ref = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/metal/ref.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "metal", .module = chain_metal }},
+    });
+    const chain_dispatch = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/metal/chain_dispatch_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{
+            .{ .name = "metal", .module = chain_metal },
+            .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").standalone(b, b.graph.host, .debug) },
+            .{ .name = "inkling2_glue_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") }) },
+            .{ .name = "inkling2_loop_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/loop_plan.zig") }) },
+            .{ .name = "inkling2_metal_ref", .module = chain_ref },
+        },
+    }) }));
+    b.step("test-inkling2-chains-host", "Inkling paired router and gate selectors record exact pipelines and launch shapes").dependOn(&chain_dispatch.step);
+    step.dependOn(&chain_dispatch.step);
     const mapping_stub = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_mapping_host.zig") });
     const llama_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_llama_controls.zig"),

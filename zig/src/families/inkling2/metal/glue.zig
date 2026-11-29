@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const sources = @import("inkling2_metal");
 pub const plan = @import("inkling2_glue_plan");
 const reset = @import("inkling2_glue_plan").reset_batch;
+pub const serial_env = "TF_INKLING2_METAL_SERIAL";
 
 pub const hidden: u32 = 2304;
 pub const experts: u32 = 128;
@@ -28,6 +29,7 @@ pub const Pipelines = struct {
     kv_conv_dynamic: mtl.Pipeline,
     conv_dynamic_segs: mtl.Pipeline,
     router: mtl.Pipeline,
+    router_chains2: mtl.Pipeline,
     route_scores: mtl.Pipeline,
     route_select: mtl.Pipeline,
     swiglu: mtl.Pipeline,
@@ -48,7 +50,7 @@ pub const Pipelines = struct {
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
-        var pipes: [26]mtl.Pipeline = undefined;
+        var pipes: [27]mtl.Pipeline = undefined;
         var made: usize = 0;
         errdefer for (pipes[0..made]) |pipe| pipe.deinit();
         for ([_][]const u8{
@@ -78,7 +80,8 @@ pub const Pipelines = struct {
             "tf_inkling2_attn_partial_ar_norm",
             "tf_inkling2_mlp_partial_ar_norm",
             "tf_ink2_argmax",
-        }, [_]usize{ 256, 256, 256, 256, 256, 256, 32, 256, 32, 256, 256, 32, 32, 32, 32, 32, 32, 128, 128, 128, 256, 256, 256, 256, 256, 1024 }, &pipes) |name, req_threads, *pipe| {
+            "tf_inkling2_router_chains2",
+        }, [_]usize{ 256, 256, 256, 256, 256, 256, 32, 256, 32, 256, 256, 32, 32, 32, 32, 32, 32, 128, 128, 128, 256, 256, 256, 256, 256, 1024, 256 }, &pipes) |name, req_threads, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
             if (pipe.maxThreads() < req_threads) return error.GlueThreads;
@@ -115,6 +118,7 @@ pub const Pipelines = struct {
             .argmax = pipes[25],
             .dense4 = d4,
             .dense6 = d6,
+            .router_chains2 = pipes[26],
         };
     }
     fn loadSet(comptime N: usize, device: mtl.Device, lib: mtl.Library, names: [N][:0]const u8, req_threads: [N]usize) ![N]mtl.Pipeline {
@@ -308,13 +312,18 @@ pub fn convDynamicKv(
 }
 
 const RouteArgs = extern struct { rows: u32 };
-/// Router IDs and weights are sorted by ascending expert index for the deterministic expert sum.
-pub fn router(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: Ref, bias: Ref, ids: Ref, weights: Ref, rows: u32) void {
+/// Router sorts IDs by expert index; `serial` picks main's kernel, false two exact chains a thread.
+pub fn encodeRouter(comptime Encoder: type, p: *const Pipelines, e: Encoder, x: Ref, weight: Ref, bias: Ref, ids: Ref, weights: Ref, rows: u32, serial: bool) void {
     std.debug.assert(rows > 0);
-    e.setPipeline(p.router);
+    e.setPipeline(if (serial) p.router else p.router_chains2);
     inline for (.{ x, weight, bias, ids, weights }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(RouteArgs{ .rows = rows }, 5);
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+}
+
+/// Main's original serial router, used as the byte reference and by explicit device probes.
+pub fn router(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: Ref, bias: Ref, ids: Ref, weights: Ref, rows: u32) void {
+    encodeRouter(mtl.ComputeEncoder, p, e, x, weight, bias, ids, weights, rows, true);
 }
 
 /// `router`'s bits in two launches, a thread an (expert, row) score then a thread a row; scores: [rows][128] F32.
