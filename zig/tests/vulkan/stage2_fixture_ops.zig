@@ -60,7 +60,7 @@ pub const AddCase = struct { name: []const u8, elems: usize, at: Offsets = .{}, 
 pub const add_cases = [_]AddCase{
     .{ .name = "random 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 } },
     .{ .name = "cancel 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .cancel },
-    .{ .name = "classes 26", .elems = 26, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
+    .{ .name = "classes 28", .elems = 28, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
 };
 
 /// Planted classes-case inputs; every pair is exercised (elems == len).
@@ -94,6 +94,10 @@ pub const class_pairs = [_][2]u16{
     .{ 0x0500, 0x0500 }, // exp 10 doubled, wrapped to +0 pre-fix -> 0x0580
     .{ 0x0500, 0x8500 }, // exp 10 cancellation -> +0
     .{ 0x0600, 0x0200 }, // exp 12 + exp 4: half-ulp tie rounds to even -> 0x0600
+    // Mixed normal/subnormal in both operand orders: the exact sum needs the
+    // subnormal term, so a hardware add that flushes it answers 0x0400.
+    .{ 0x0400, 0x0041 }, // exp 8 + subnormal 65 ulp -> 0x0401
+    .{ 0x0041, 0x0400 }, // same, operands swapped -> 0x0401
 };
 
 pub const Add = struct {
