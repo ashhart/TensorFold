@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hy4-flash CUDA gains paged sparse-indexer kernels with causal selection, exact pooled-score paging contracts and 43 planted controls (#5095). Thanks to @GrgaPalcic.
+
 - Server: `POST /v1/audio/speech` accepts `speed` absent, `null` or `1` and sends the same audio as before, where it used to refuse any `speed`; with the new `--speech-speed` flag (off by default), a `speed` from 0.25 to 4 stretches the finished take to its length divided by `speed` with its pitch kept, and a streamed reply takes speed 1 only (#3137).
 
 - Server: under `--confidential`, every key's Responses API calls are stateless, so no reply is kept for a later read (#5186).
