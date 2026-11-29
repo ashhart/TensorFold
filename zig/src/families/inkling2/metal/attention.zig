@@ -86,12 +86,14 @@ pub const Kernels = struct {
             .rel_table = pipes[12],
             .decode_cached = pipes[13],
             .decode_gqa_cached = pipes[14],
+            .units = units,
         };
     }
     pub fn deinit(k: *Kernels) void {
         k.rel_table.deinit();
         k.decode_cached.deinit();
         k.decode_gqa_cached.deinit();
+        k.prompt_tree_tail.deinit();
         k.prompt_tree_prefix.deinit();
         k.prompt.deinit();
         k.merge.deinit();

@@ -383,7 +383,7 @@ pub const Metal = struct {
             const generation = if (self.prepared) self.nextTapGeneration() else 0;
             const taps: ?st.Ref = if (self.prepared) .{ .buf = self.scratch.taps.? } else null;
             _ = self.nextVerifyGeneration();
-            try fwd.run(self.model, &self.scratch, cache, &.{token}, .{ .taps = taps });
+            try fwd.run(self.model, &self.scratch, cache, &.{token}, .{ .taps = taps, .decode = true });
             if (self.prepared) cache.tap = .{ .buf = self.scratch.taps, .start = @intCast(cache.len), .rows = 1, .gen = generation };
             cache.len += 1;
             return self.ring.put(try self.draw(self.logits(cache), stream.sampling, position, &.{}));
@@ -407,6 +407,7 @@ pub const Metal = struct {
         try fwd.run(self.model, &self.scratch, cache, &.{0}, .{
             .ids = self.ring.slotOf(in),
             .meta = self.ring.setMeta(out, cache.len),
+            .decode = true,
             .draw = .{ .how = sample.drawHow(stream.sampling, position), .out = self.ring.slotOf(out) },
             .flight = &cb,
             .taps = taps,

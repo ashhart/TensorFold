@@ -28,6 +28,7 @@ const SegMeta = struct { is_tree: bool = false, max_depth: u32 = 0 };
 pub const ImageRows = struct { row: u32, rows: u32, buf: mtl.Buffer, off: usize = 0 };
 pub const Options = struct {
     all: bool = false,
+    decode: bool = false,
     ids: ?Ref = null,
     meta: ?attention.RowMeta = null,
     draw: ?Draw = null,
@@ -36,9 +37,7 @@ pub const Options = struct {
     taps: ?state.Ref = null,
     images: []const ImageRows = &.{},
 };
-
 pub const FinalPlan = struct { work_rows: usize, logits_rows: usize, logits_row: usize, capture_rows: usize };
-
 /// Features normalize all rows; without full logits, only the last unembeds. taps=null preserves the original plan.
 pub fn finalPlan(rows: usize, all: bool, taps: bool) FinalPlan {
     std.debug.assert(rows > 0);
@@ -254,7 +253,7 @@ fn staticPostConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cac
     }
 }
 
-fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta) !void {
+fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta, decode: bool) !void {
     const fused = fusedConv(segments, seg_meta);
     if (fused) conv.fusedAttention(m, e, s, v, segments);
     const prep = ap.Prep{ .qk_clip = m.config.text.qk_clip, .rel_clip = m.config.text.rel_clip, .floor = @floatFromInt(m.config.text.log_floor), .alpha = m.config.text.log_alpha, .eps = m.config.text.eps };
@@ -293,8 +292,8 @@ fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
     for (segments, seg_meta, 0..) |seg, sm, si| {
         const rows = seg.rows;
         const cache = seg.cache;
-        const layer = specs[si].layer;
         const start = cache.len;
+        const layer = specs[si].layer;
         const last_pos = specs[si].last_pos;
         const rr = ap.Rows{ .rows = @intCast(rows), .heads = 24, .kv_heads = 8, .last_pos = last_pos, .streams = 1 };
         const meta = meta_override orelse attention.RowMeta{
@@ -320,7 +319,7 @@ fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
             const stride = ap.slotsFor(layer, @as(usize, last_pos) + 1);
             if (stride > state.max_attention_stride) return error.Inkling2Partials;
             attention.prep(&m.attention, e, rr, layer, prep, meta, raw_refs, scale_refs, q_ref, rel_ref, kv);
-            try attention.attendReusable(&m.attention, e, rr, layer, stride, 0, meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref, m.relbias_min, segments.len, false, start != 0, a(at(s.rel_bias, 0)));
+            try attention.attendReusable(&m.attention, e, rr, layer, stride, 0, meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref, m.relbias_min, segments.len, false, decode, a(at(s.rel_bias, 0)));
         }
         base += rows;
     }
@@ -419,7 +418,7 @@ fn routedExperts(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, laye
     try experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
 }
 
-fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta) !void {
+fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool) !void {
     const lp = m.weight_plan.at(v.layer);
     const gated = v.hasMessages();
     if (taps) |to| {
@@ -443,7 +442,7 @@ fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const la
     project(m, e, w.attn.wr, at(s.q_norm, 0), at(s.rel_raw, 0), rows);
     project(m, e, w.attn.sink, at(s.q_norm, 0), at(s.sink, 0), rows);
     project(m, e, w.attn.gate, at(s.q_norm, 0), at(s.gate, 0), rows);
-    try attendSegments(m, e, s, v, segments, seg_meta, meta_override);
+    try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode);
     project(m, e, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     postConv(m, e, s, segments, seg_meta, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0));
     const boundary: u32 = if (lp.boundary) lp.blocks_in + 1 else 0;
@@ -572,7 +571,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         const prev_fused = vi > 0 and canPreFuse(v);
         const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v);
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
-        try visit(m, e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta);
+        try visit(m, e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode);
     }
     if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
     const logits = if (options.all) at(s.logits_all, 0) else at(segments[0].cache.logits, 0);
