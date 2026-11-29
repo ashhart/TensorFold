@@ -2,6 +2,7 @@
 const std = @import("std");
 const sse = @import("benchmark_sse.zig");
 const credential = @import("sys").credential;
+const builtin = @import("builtin");
 const posix = std.posix;
 
 /// A line past this length is withheld through its newline instead of waiting for more.
@@ -11,6 +12,7 @@ pub const Sink = struct {
     io: std.Io,
     log: std.Io.File,
     read_fd: posix.fd_t,
+    read_file: std.Io.File,
     /// The child's stdout and stderr; the parent closes its own copy once the child holds it.
     child: std.Io.File,
     secrets: []const []const u8,
@@ -33,12 +35,14 @@ pub const Sink = struct {
     pub fn open(gpa: std.mem.Allocator, io: std.Io, log: std.Io.File, secrets: []const []const u8, served: []const u8) !*Sink {
         var fds: [2]posix.fd_t = undefined;
         if (std.c.pipe(&fds) != 0) return error.PipeFailed;
-        for (fds) |fd| _ = std.c.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC));
+        if (comptime builtin.os.tag != .windows) {
+            for (fds) |fd| _ = std.c.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC));
+        }
         const s = gpa.create(Sink) catch |e| {
             for (fds) |fd| _ = std.c.close(fd);
             return e;
         };
-        s.* = .{ .io = io, .log = log, .read_fd = fds[0], .child = .{ .handle = fds[1], .flags = .{ .nonblocking = false } }, .secrets = secrets, .served = served };
+        s.* = .{ .io = io, .log = log, .read_fd = fds[0], .read_file = .{ .handle = fds[0], .flags = .{ .nonblocking = false } }, .child = .{ .handle = fds[1], .flags = .{ .nonblocking = false } }, .secrets = secrets, .served = served };
         return s;
     }
 
@@ -118,7 +122,6 @@ pub const Sink = struct {
         defer held.deinit(std.heap.page_allocator);
         var over = false; // the current line passed hold_limit: nothing more of it is kept or written
         var buf: [64 << 10]u8 = undefined;
-        var fds = [_]posix.pollfd{.{ .fd = s.read_fd, .events = posix.POLL.IN, .revents = 0 }};
         var after_stop: u32 = 0;
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
@@ -133,13 +136,22 @@ pub const Sink = struct {
             }
             const stopping = s.stop.load(.acquire);
             if (stopping) after_stop += 1;
-            const ready = posix.poll(&fds, if (stopping) 0 else 100) catch break;
-            if (ready == 0) {
-                if (stopping) break;
-                continue;
+            var n: usize = undefined;
+            if (comptime builtin.os.tag == .windows) {
+                n = s.read_file.readStreaming(s.io, &.{buf[0..]}) catch |e| switch (e) {
+                    error.EndOfStream => 0,
+                    else => break,
+                };
+            } else {
+                var fds = [_]posix.pollfd{.{ .fd = s.read_fd, .events = posix.POLL.IN, .revents = 0 }};
+                const ready = posix.poll(&fds, if (stopping) 0 else 100) catch break;
+                if (ready == 0) {
+                    if (stopping) break;
+                    continue;
+                }
+                if (after_stop > 256) break; // a writer that never pauses cannot hold the stop
+                n = posix.read(s.read_fd, &buf) catch break;
             }
-            if (after_stop > 256) break; // a writer that never pauses cannot hold the stop
-            const n = posix.read(s.read_fd, &buf) catch break;
             if (n == 0) break;
             if (s.secrets.len == 0) s.append(buf[0..n]);
             var rest = buf[0..n];
