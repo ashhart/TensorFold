@@ -25,7 +25,7 @@ pub fn prefill(e: *Engine, ids: []const u32, from: ?Resume, cancel: ?Cancel, mar
 }
 
 /// Where a prompt pass of `len` ids starts: 0, or `from`'s position with its kept state restored.
-fn prefillStart(e: *Engine, len: usize, from: ?Resume) !usize {
+pub fn prefillStart(e: *Engine, len: usize, from: ?Resume) !usize {
     if (len == 0 or len + fw.window_rows >= e.cur.st.capacity) return error.PromptTooLong;
     const r = from orelse return 0;
     if (r.at == 0 or r.at >= len or !prompt_cuts.coldCut(len, e.cur.cuts.items, r.at)) return error.BadResume;

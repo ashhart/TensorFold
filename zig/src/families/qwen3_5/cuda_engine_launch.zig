@@ -54,7 +54,7 @@ pub fn embed(e: *Engine, ids: u64, out: u64, rows: usize, params: u64) !void {
     try e.run(f, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ ids, e.embed_w, e.embed_s, e.embed_b, out, @as(c_int, @intCast(e.g.hidden)), params });
 }
 /// Logits rows first..first + n's greedy tokens into toks: the highest logit, ties to the lower id.
-fn argmax(e: *Engine, first: usize, n: usize, toks: u64) !void {
+pub fn argmax(e: *Engine, first: usize, n: usize, toks: u64) !void {
     if (n == 0) return;
     const slices = argmaxSlices(e.g.vocab);
     const pv = e.amax;
