@@ -307,3 +307,36 @@ test "qwen27 hand-off: a checkpoint replaced after its stamps, before the load, 
     try t.expectError(error.CheckpointUnbound, remote.attach(&h, io, a, flags, null, undefined, &why));
     try t.expect(h.link == null and h.host.remote == null);
 }
+
+test "qwen27 hand-off: consumer A->B->A openModelBound refuses swap and attaches no link or source" {
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d_a = try tmp.dir.createDirPathOpen(io, "a", .{});
+    try d_a.writeFile(io, .{ .sub_path = "config.json", .data = "{\"hidden_size\": 8}" });
+    try landShard(io, d_a, 1);
+    d_a.close(io);
+    var d_b = try tmp.dir.createDirPathOpen(io, "b", .{});
+    try d_b.writeFile(io, .{ .sub_path = "config.json", .data = "{\"hidden_size\": 8}" });
+    try landShard(io, d_b, 2);
+    d_b.close(io);
+    const dir_a = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/a", .{tmp.sub_path});
+    var bound = try tf.checkpoint_identity.Bound.stamp(gpa, io, dir_a);
+    defer bound.deinit();
+    try std.Io.Dir.rename(tmp.dir, "a", tmp.dir, "a_aside", io);
+    try std.Io.Dir.rename(tmp.dir, "b", tmp.dir, "a", io);
+    try t.expectError(error.CheckpointChanged, tf.Checkpoint.openModelBound(gpa, io, &bound));
+    try std.Io.Dir.rename(tmp.dir, "a", tmp.dir, "b", io);
+    try std.Io.Dir.rename(tmp.dir, "a_aside", tmp.dir, "a", io);
+    var h: Attached = .{};
+    var why: []const u8 = "";
+    const flags: Remote.Flags = .{ .url = "http://localhost", .link = "test" };
+    try t.expectError(error.CheckpointUnbound, remote.attach(&h, io, a, flags, null, undefined, &why));
+    try t.expect(h.link == null and h.host.remote == null and h.host.resume_peek == null);
+    var ck = try tf.Checkpoint.openModelBound(gpa, io, &bound);
+    defer ck.close();
+    try t.expectEqualSlices(u8, &@as([64]u8, @splat(1)), (try ck.get("m.w.weight")).bytes);
+}
