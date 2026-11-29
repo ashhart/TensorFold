@@ -24,13 +24,14 @@ pub const Kernels = struct {
     sample_mod: cuda.Module,
     draws: cuda.sample.Draws,
     tfq3: ?cuda.tfq3.Kernels = null,
+    tfq5: ?cuda.tfq5.Kernels = null,
     draft: ?dspark.Kernels = null,
 
     pub fn load(ctx: *const cuda.Context) !Kernels {
-        return loadWith(ctx, false, 0, 0, 0);
+        return loadWith(ctx, false, false, 0, 0, 0);
     }
 
-    pub fn loadWith(ctx: *const cuda.Context, has_tfq3: bool, hidden: usize, topk: usize, expert_inter: usize) !Kernels {
+    pub fn loadWith(ctx: *const cuda.Context, has_tfq3: bool, has_tfq5: bool, hidden: usize, topk: usize, expert_inter: usize) !Kernels {
         const d = ctx.d;
         var glue = try ops.Kernels.load(d);
         errdefer glue.unload();
@@ -51,6 +52,14 @@ pub const Kernels = struct {
             try tk.reserve(256 * hidden, 0, 256 * topk * expert_inter);
             tfq3 = tk;
         }
+        var tfq5: ?cuda.tfq5.Kernels = null;
+        errdefer if (tfq5) |*tk| tk.unload();
+        if (has_tfq5) {
+            var tk = try cuda.tfq5.Kernels.load(d);
+            errdefer tk.unload();
+            try tk.reserveMoe(256 * topk * expert_inter);
+            tfq5 = tk;
+        }
         return .{
             .glue = glue,
             .attn = attn,
@@ -59,10 +68,12 @@ pub const Kernels = struct {
             .sample_mod = sample_mod,
             .draws = try cuda.sample.Draws.resolve(sample_mod),
             .tfq3 = tfq3,
+            .tfq5 = tfq5,
         };
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.tfq5) |*tk| tk.unload();
         if (k.tfq3) |*tk| tk.unload();
         k.sample_mod.unload();
         if (k.draft) |*draft| draft.unload();

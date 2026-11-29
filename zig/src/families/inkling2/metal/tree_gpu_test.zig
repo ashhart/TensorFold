@@ -174,6 +174,10 @@ pub fn buildSyntheticModel() !*model_.Model {
     m.tfq3_bufs = .empty;
     m.tfq3_pipes = null;
     m.tfq3_bytes = 0;
+    m.tfq5_tables = null;
+    m.tfq5_layers = .empty;
+    m.tfq5_pipes = null;
+    m.tfq5_bytes = 0;
     var precisions: [24]layer_plan.Precision = undefined;
     for (&precisions, 0..) |*p, i| p.* = if (i < 20) .nvfp4 else .mxfp8;
     m.weight_plan = try layer_plan.build(&m.config.text, &precisions);
@@ -287,6 +291,7 @@ pub fn buildSyntheticModel() !*model_.Model {
         else
             .{ .weight = makeTensor(mx_buf, 0, .f8_e4m3, &.{ 128, 2304, 1152 }), .scale = makeTensor(mx_sc_buf, 0, .u8, &.{ 128, 2304, 36 }) };
         l.tfq3 = null;
+        l.tfq5 = null;
         l.controllers = null;
         if (i >= 6 and i < 18) l.controllers = @splat(.{
             .down = makeTensor(dense_pool, 0, .bf16, &.{ 64, 4608 }),

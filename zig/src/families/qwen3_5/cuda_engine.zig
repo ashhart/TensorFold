@@ -14,6 +14,7 @@ const profile = @import("cuda_startup_profile.zig");
 const modelopt = @import("cuda_modelopt.zig");
 const x3w = @import("cuda_exl3_weights.zig");
 const tfq3w = @import("cuda_tfq3_weights.zig");
+const tfq5w = @import("cuda_tfq5_weights.zig");
 const hosted = @import("cuda_host_embed.zig");
 const MtpPromptModule = @import("cuda_mtp_prompt.zig");
 pub const PromptTapMode = MtpPromptModule.Mode;
@@ -109,6 +110,7 @@ pub const Engine = struct {
     host_embed: ?cuda.HostBuffer = null, // BF16 rows in mapped host memory when selected or explicitly requested
     kit: ?*x3w.Kit = null, // EXL3 checkpoint kernels (g.exl3)
     tfq3: ?*tfq3w.Kit = null, // TFQ3 checkpoint kernels and shards (g.tfq3)
+    tfq5: ?*tfq5w.Kit = null, // TFQ5 checkpoint kernels and shards (g.tfq5)
     head: Proj,
     final_norm: u64,
     mhc: @import("cuda_mhc.zig").Runtime,
@@ -196,6 +198,7 @@ pub const Engine = struct {
         e.taught = 0;
         e.kit = null;
         e.tfq3 = null;
+        e.tfq5 = null;
         e.d = d;
         e.g = g;
         e.mhc = .{};
@@ -279,14 +282,8 @@ pub const Engine = struct {
         errdefer gpa.free(e.steps);
         e.layers = try gpa.alloc(Layer, g.layers);
         errdefer gpa.free(e.layers);
-        if (g.exl3) {
-            e.kit = try x3w.Kit.init(gpa, d, g, S.passRows(e));
-            errdefer e.kit.?.deinit(gpa);
-            try x3w.load(e, &ck);
-        } else if (g.tfq3) {
-            e.tfq3 = try tfq3w.Kit.init(gpa, io, d, dir, g);
-            errdefer e.tfq3.?.deinit(gpa);
-            try tfq3w.load(e, &ck);
+        if (g.exl3 or g.tfq3 or g.tfq5) {
+            try tfq5w.loadQuantized(e, gpa, io, d, dir, g, &ck, @intCast(10 * major + minor), S.passRows(e));
         } else {
             // each projection as stored, packed from here; freed before the server counts what streams can use
             var stage = try DeviceBuffer.alloc(d, weights.stageBytes(g));
@@ -328,6 +325,7 @@ pub const Engine = struct {
         @import("cuda_rope_table.zig").free(e);
         if (e.kit) |k| k.deinit(e.gpa);
         if (e.g.tfq3) if (e.tfq3) |t| t.deinit(e.gpa);
+        if (e.g.tfq5) if (e.tfq5) |t| t.deinit(e.gpa);
         e.pockets.deinit();
         var it = e.graphs.valueIterator();
         while (it.next()) |x| x.deinit();

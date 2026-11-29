@@ -78,6 +78,7 @@ fn measure(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?
     const format_supported = supported(e.g);
     if (refusesUnsupportedOverride(format_supported, fit)) return error.EmbeddingResidencyUnsupported;
     if (!format_supported) {
+        if (e.g.tfq5) return measureTfq5(e, io, ctx, ck, fit);
         if (e.g.tfq3) return measureTfq3(e, io, ctx, ck, fit);
         return if (e.g.exl3) try @import("cuda_exl3_weights.zig").measure(e, ck) else weights.total(e.g);
     }
@@ -149,6 +150,23 @@ fn measureTfq3(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fi
     if (!shouldMap(unified, .auto, f.room, required)) return bytes;
     if (!(try allocateHost(e, f, e.g.vocab * e.g.hidden * 2, "TFQ3"))) return bytes;
     return tfq3w.measure(e, ck);
+}
+
+fn measureTfq5(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit) !usize {
+    const tfq5w = @import("cuda_tfq5_weights.zig");
+    const bytes = try tfq5w.measure(e, ck);
+    const f = fit orelse return bytes;
+    if (f.residency != .auto or autoRoomUnknown(f)) return bytes;
+    const unified = (try ctx.attribute(.integrated)) != 0;
+    if (unified or !tfq5w.hasBf16Embed(ck, e.g)) return bytes;
+    const stream = e.streamBytes(f.context);
+    const beside = if (f.drafter) |dir| try drafter(e, io, dir) else 0;
+    const pending = try startupPending(e, f);
+    const extra_shards = tfq5w.shardBytes(e.gpa, io, e.dir);
+    const required = @as(u64, @intCast(bytes)) +| extra_shards +| @as(u64, @intCast(pending)) +| generic_overhead +| @as(u64, @intCast(stream)) +| beside;
+    if (!shouldMap(unified, .auto, f.room, required)) return bytes;
+    if (!(try allocateHost(e, f, e.g.vocab * e.g.hidden * 2, "TFQ5"))) return bytes;
+    return tfq5w.measure(e, ck);
 }
 
 const MtpRequirements = struct { peak: usize = 0, resident: usize = 0, target_taps: usize = 0 };

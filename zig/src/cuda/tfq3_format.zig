@@ -3,6 +3,8 @@ const std = @import("std");
 
 const format = @import("tfq3_format");
 pub const tfq4 = format.tfq4;
+pub const tfq5 = format.tfq5;
+pub const tfq_tp = format.tfq_tp;
 
 pub const magic_tables = format.magic_tables;
 pub const magic_tfpn = format.magic_nonmoe;

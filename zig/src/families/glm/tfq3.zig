@@ -81,9 +81,15 @@ pub const NonMoe = struct {
     }
 
     pub fn runOf(self: *const NonMoe, pm: *const NonMoeTensorMeta, row: usize, n: usize) affine.Run {
+        return self.runOfSlice(pm, 0, row, n);
+    }
+
+    pub fn runOfSlice(self: *const NonMoe, pm: *const NonMoeTensorMeta, lo: usize, row: usize, n: usize) affine.Run {
+        const w_add: usize = (lo / 16) * (pm.C / 128) * (pm.b_bits * 2 * 32);
+        const s_add: usize = (lo / 128) * (pm.C / 128);
         return .{
-            .w = .{ .buf = self.weights, .off = @intCast(pm.word_off * 4) },
-            .s = .{ .buf = self.scales, .off = @as(usize, pm.sc_off) * 2 },
+            .w = .{ .buf = self.weights, .off = (@as(usize, @intCast(pm.word_off)) + w_add) * 4 },
+            .s = .{ .buf = self.scales, .off = (@as(usize, pm.sc_off) + s_add) * 2 },
             .b = .{ .buf = self.tables, .off = 0 },
             .row = @intCast(row),
             .n = @intCast(n),

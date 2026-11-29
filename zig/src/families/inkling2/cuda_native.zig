@@ -12,7 +12,7 @@ const dspark = @import("dspark.zig");
 const cuda_dspark = @import("cuda_dspark.zig");
 
 pub const model_type = "inkling2_loop";
-pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3" };
+pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5" };
 pub const default_context: i64 = 1_048_576;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = engine.prompt_rows;
@@ -117,7 +117,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer w.deinit();
     if (ck.unused() != 0) return error.UnusedCheckpointTensor;
     ck.release();
-    var k = try engine.Kernels.loadWith(ctx, w.hasTfq3(), c.text.hidden, c.text.topk, c.text.expert_inter);
+    var k = try engine.Kernels.loadWith(ctx, w.hasTfq3(), w.hasTfq5(), c.text.hidden, c.text.topk, c.text.expert_inter);
     errdefer k.deinit();
     var stream = try cuda.Stream.init(ctx.d, true);
     errdefer stream.deinit();
