@@ -45,11 +45,13 @@ fn unavailable(conn: *Conn, a: Allocator, status: api.Status) !void {
     return conn.sendJson(503, "{\"status\": \"unavailable\"}");
 }
 
-/// The health body while a model switch runs: the state and the live count, 503 once a step failed closed.
+/// The health body while a model switch runs: keyed servers keep the bare status, the open body adds the state.
 fn switchHealth(srv: *Server, conn: *Conn, a: Allocator, sw: *@import("model_switch.zig").Switch) !void {
     const model_switch = @import("model_switch.zig");
-    const o = try json.newObject(a);
     const ok = model_switch.healthy(sw);
+    // a keyed /health names nothing about the model in any state, a switch's included (#4816)
+    if (srv.keys) |k| if (k.enabled()) return conn.sendJson(if (ok) 200 else 503, if (ok) "{\"status\": \"ok\"}" else "{\"status\": \"unavailable\"}");
+    const o = try json.newObject(a);
     try o.put(a, "status", .{ .string = if (ok) "ok" else "unavailable" });
     try o.put(a, "model", .{ .string = srv.config.served_name });
     const live_body = try json.newObject(a);
@@ -107,6 +109,16 @@ pub fn openHealth(srv: *Server, a: Allocator, reset_peak: bool) !Value {
 /// Facts an attached benchmark may copy. A missing or rejected manifest leaves the run unranked.
 pub fn manifestRoute(srv: *Server, conn: *Conn, a: Allocator) !void {
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    // --allow-switch: between models the folder and the engine's facts are in flux, so no manifest is published
+    const model_switch = @import("model_switch.zig");
+    const held = model_switch.lockRead(srv);
+    defer model_switch.unlockRead(srv);
+    if (held) {
+        const o = try json.newObject(a);
+        try o.put(a, "status", .{ .string = if (model_switch.healthy(srv.switch_state.?)) "switching" else "unavailable" });
+        try o.put(a, "switch", try model_switch.object(a, srv.switch_state.?));
+        return routes.sendValue(conn, a, 503, .{ .object = o });
+    }
     const loaded = if (srv.idle_manager) |m| try m.readBenchmark(srv, a) else try api.Benchmark.copy(a, srv.info);
     const none: std.process.Environ.Map = .init(a);
     const env = srv.config.environ orelse &none;
@@ -115,16 +127,22 @@ pub fn manifestRoute(srv: *Server, conn: *Conn, a: Allocator) !void {
 }
 
 pub fn models(srv: *Server, conn: *Conn, a: Allocator) !void {
+    // --allow-switch: the listing names the served model only while READY, from one coherent read
+    const model_switch = @import("model_switch.zig");
+    _ = model_switch.lockRead(srv); // held to the reply: the ids below and the served name publish together
+    defer model_switch.unlockRead(srv);
     const o = try json.newObject(a);
     try o.put(a, "object", .{ .string = "list" });
-    // --allow-switch: the listing names the served model only while READY
-    const ids = if (srv.switch_state) |sw| @import("model_switch.zig").modelIds(sw, srv.config.model_ids) else srv.config.model_ids;
+    const ids = if (srv.switch_state) |sw| model_switch.modelIds(sw, srv.config.model_ids) else srv.config.model_ids;
     try o.put(a, "data", .{ .array = try entries(srv, a, ids) });
     routes.sendValue(conn, a, 200, .{ .object = o });
 }
 
 /// GET /v1/models/{id}: the listing's entry for a served id or alias, `raw` percent-decoded; else 404 model_not_found.
 pub fn model(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) !void {
+    const model_switch = @import("model_switch.zig");
+    _ = model_switch.lockRead(srv); // held to the reply: the ids below publish with the engine
+    defer model_switch.unlockRead(srv);
     const id = (try percentDecode(a, raw)) orelse raw; // a % that escapes no hex pair is read as written
     for (srv.config.model_ids) |known| {
         if (std.mem.eql(u8, known, id)) return routes.sendValue(conn, a, 200, (try entries(srv, a, &.{known}))[0]);
