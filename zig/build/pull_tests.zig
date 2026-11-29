@@ -43,6 +43,15 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     }) }));
     test_step.dependOn(&security.step);
     b.step("test-pull-security-host", "Credential, metadata, cache and artifact-body containment against a local fake hub").dependOn(&security.step);
+    const tfq5_pull = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/pull_tfq5_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
+    }) }));
+    test_step.dependOn(&tfq5_pull.step);
+    b.step("test-pull-tfq5-host", "TFQ5 multi-profile puller: presets, GiB budgets, TP byte ranges, mixed-rowblk and XXH64 checks").dependOn(&tfq5_pull.step);
 }
 
 pub fn compile(b: *std.Build, target: std.Build.ResolvedTarget, draft_ids: *std.Build.Module) void {
