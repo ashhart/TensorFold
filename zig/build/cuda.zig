@@ -150,6 +150,11 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     for ([_]struct { []const u8, *std.Build.Module }{ .{ "dots_mocr_cuda", dots }, .{ "cuda_dense", dots.import_table.get("cuda_dense").? } }) |m| runner.addImport(m[0], m[1]);
     runner.addImport("moss_image_cuda", b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda_kernels.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
     runner.addImport("prompt_pages", b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_prompt_pages.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = mods.api }, .{ .name = "core", .module = mods.core } } })); // TF_KV_SHARE's store, for the pages checks
+    // ERNIE 5.5 contract metadata and references over the runner's imports, without a GPU.
+    const ernie_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_ernie5_5_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    var runner_imports = runner.import_table.iterator();
+    while (runner_imports.next()) |e| ernie_contract.addImport(e.key_ptr.*, e.value_ptr.*);
+    b.step("test-ernie5_5-contract-host", "ERNIE 5.5 contract host tests without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ernie_contract })).step);
     const runner_exe = b.addExecutable(.{ .name = "tf-cuda-test", .root_module = runner });
     @import("qwen_prompt_stages2.zig").consumers(b, runner);
     b.installArtifact(runner_exe);
@@ -349,6 +354,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const shard_tests = b.createModule(.{ .root_source_file = b.path("zig/src/living_shards_test.zig"), .target = host, .optimize = .debug, .link_libc = true });
     shard_tests.addImport("living", mods.living);
     b.step("test-living-shards-host", "Quantized save and reopen through actual shard writer").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shard_tests })).step);
+    if (b.top_level_steps.get("test-ernie5_5-contract-host")) |t| step.dependOn(&t.step);
     @import("cuda_contract_host.zig").steps(b, host, cuda, mods, step);
     @import("cuda_int4_host.zig").steps(b, host, cuda, mods.core);
     const bolt = b.step("test-bolt-host", "Nemotron Bolt and shared lane host contracts");
