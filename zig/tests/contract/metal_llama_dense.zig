@@ -27,6 +27,7 @@ pub const Matvec = struct {
     lib: mtl.Library,
     pipe: mtl.Pipeline,
     per: u32,
+    outputs: u32,
     mutation: controls.Mutation,
     name: []const u8,
     served: [2]c.Shape,
@@ -38,9 +39,14 @@ pub const Matvec = struct {
     y: rig_.Ref = undefined,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, per: u32, mutation: controls.Mutation) !Matvec {
+        return initOut(a, device, queue, per, 1, mutation);
+    }
+
+    pub fn initOut(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, per: u32, outputs: u32, mutation: controls.Mutation) !Matvec {
+        if ((per != 1 and outputs != 1) or (outputs != 1 and outputs != 2 and outputs != 4 and outputs != 8)) return error.InvalidMatvecOutputs;
         const lib = try controls.glueLibrary(device, a, mutation);
         errdefer lib.deinit();
-        const name = try std.fmt.allocPrint(a, "llama glue ll_matvec_{d}", .{per});
+        const name = if (outputs == 1) try std.fmt.allocPrint(a, "llama glue ll_matvec_{d}", .{per}) else try std.fmt.allocPrint(a, "llama glue ll_matvec_{d}_o{d}", .{ per, outputs });
         errdefer a.free(name);
         const fun = name[std.mem.lastIndexOfScalar(u8, name, ' ').? + 1 ..];
         const tail_rows: u32 = switch (per) {
@@ -49,7 +55,7 @@ pub const Matvec = struct {
             32 => 17,
             else => per,
         };
-        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .lib = lib, .pipe = try llama.pipelineOf(lib, device, fun), .per = per, .mutation = mutation, .name = name, .served = .{ .{ .rows = per, .n = 1024, .k = G33.intermediate }, .{ .rows = tail_rows, .n = G33.hidden, .k = G3.hidden } } };
+        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .lib = lib, .pipe = try llama.pipelineOf(lib, device, fun), .per = per, .outputs = outputs, .mutation = mutation, .name = name, .served = .{ .{ .rows = per, .n = 1024, .k = G33.intermediate }, .{ .rows = tail_rows, .n = G33.hidden, .k = G3.hidden } } };
     }
 
     fn drop(p: *Matvec) void {
@@ -70,7 +76,7 @@ pub const Matvec = struct {
 
     /// The same pipeline registered for another family that runs it, at that family's shapes and under its label.
     pub fn retarget(p: *Matvec, label: []const u8, served: [2]c.Shape) !void {
-        const name = try std.fmt.allocPrint(p.a, "{s} ll_matvec_{d}", .{ label, p.per });
+        const name = if (p.outputs == 1) try std.fmt.allocPrint(p.a, "{s} ll_matvec_{d}", .{ label, p.per }) else try std.fmt.allocPrint(p.a, "{s} ll_matvec_{d}_o{d}", .{ label, p.per, p.outputs });
         p.a.free(p.name);
         p.name = name;
         p.served = served;
@@ -79,7 +85,7 @@ pub const Matvec = struct {
     const vt = g.hooks(Matvec);
 
     pub fn kernel(p: *Matvec) g.Kernel {
-        return controls.mark(.{ .spec = .{ .name = p.name, .accum = .f32, .depth = matvecDepth, .out = .bf16, .tiles = .{ .{ .size = p.per, .step = 1, .min = 1 }, .{ .size = 8, .step = 1, .min = 1 }, .{ .size = 256, .step = 8, .min = 8 } }, .served = &p.served }, .ctx = p, .vt = &vt }, p.mutation);
+        return controls.mark(.{ .spec = .{ .name = p.name, .accum = .f32, .depth = matvecDepth, .out = .bf16, .tiles = .{ .{ .size = p.per, .step = 1, .min = 1 }, .{ .size = 8 * p.outputs, .step = 1, .min = 1 }, .{ .size = 256, .step = 8, .min = 8 } }, .served = &p.served }, .ctx = p, .vt = &vt }, p.mutation);
     }
 
     pub fn prepare(p: *Matvec, s: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -113,7 +119,7 @@ pub const Matvec = struct {
             e.setBuffer(p.w.buf, p.w.off, 1);
             e.setValue(MArgs{ .rows = here, .n = @intCast(s.n), .k = @intCast(s.k), .ldy = @intCast(s.n) }, 2);
             e.setBuffer(p.y.buf, p.y.off + at * s.n * 2, 3);
-            e.dispatchGroups(mtl.Size.of((s.n + 7) / 8, 1, 1), mtl.Size.of(256, 1, 1));
+            e.dispatchGroups(mtl.Size.of((s.n + 8 * p.outputs - 1) / (8 * p.outputs), 1, 1), mtl.Size.of(256, 1, 1));
         }
         try p.rig.finish(pass);
     }

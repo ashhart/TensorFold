@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const ink2_src = @import("inkling2_metal");
 const ck = @import("../../../core/checkpoint_metal.zig");
+const mv = @import("../../../core/bf16_matvec.zig");
 const dense = @import("dense.zig");
 const attention_dense = @import("forward_attention_dense.zig");
 const fwd = @import("forward.zig");
@@ -11,7 +12,7 @@ const model_file = @import("model.zig");
 const state = @import("state.zig");
 const t = std.testing;
 
-const FakeModel = struct { dense: [6]u32 = .{ 1, 2, 4, 8, 16, 32 } };
+const FakeModel = struct { dense: [6]u32 = .{ 1, 2, 4, 8, 16, 32 }, dense_multi: [3]u32 = .{ 101, 104, 108 }, matvec_outputs: mv.Count = .four };
 
 const Launch = struct {
     variant_rows: u32 = 0,
@@ -75,7 +76,7 @@ fn fromBf16(h: u16) f32 {
     return @bitCast(@as(u32, h) << 16);
 }
 
-test "dense ceiling pow2 dispatch reads weights once up to 32 rows and twice up to 64" {
+test "dense output counts select exact pipelines and grids for one row, legacy variants for wider windows" {
     const n: usize = 3072;
     const k: usize = 2304;
     const w_off: usize = 512;
@@ -89,33 +90,41 @@ test "dense ceiling pow2 dispatch reads weights once up to 32 rows and twice up 
         .shape = .{ n, k, 1, 1, 1 },
         .rank = 2,
     };
-    const model = FakeModel{};
-    var zero_rec = Recorder{};
-    fwd.encodeDense(*Recorder, &model, &zero_rec, weight, .{ .buf = dummyBuf(2), .off = x_off }, .{ .buf = dummyBuf(3), .off = y_off }, 0);
-    try t.expectEqual(@as(usize, 0), zero_rec.count);
+    for ([_]mv.Count{ .one, .two, .four, .eight }) |outputs| {
+        const model = FakeModel{ .matvec_outputs = outputs };
+        var zero_rec = Recorder{};
+        fwd.encodeDense(*Recorder, &model, &zero_rec, weight, .{ .buf = dummyBuf(2), .off = x_off }, .{ .buf = dummyBuf(3), .off = y_off }, 0);
+        try t.expectEqual(@as(usize, 0), zero_rec.count);
 
-    for (1..65) |rows| {
-        var rec = Recorder{};
-        fwd.encodeDense(*Recorder, &model, &rec, weight, .{ .buf = dummyBuf(2), .off = x_off }, .{ .buf = dummyBuf(3), .off = y_off }, rows);
-        const want_dispatches: usize = if (rows <= 32) 1 else 2;
-        try t.expectEqual(want_dispatches, rec.count);
-        var covered: usize = 0;
-        for (rec.launches[0..rec.count]) |launch| {
-            const left = rows - covered;
-            const take = @min(left, 32);
-            try t.expectEqual(expectedVariantRows(take), launch.variant_rows);
-            try t.expectEqual(@as(u32, @intCast(take)), launch.args.rows);
-            try t.expectEqual(@as(u32, n), launch.args.n);
-            try t.expectEqual(@as(u32, k), launch.args.k);
-            try t.expectEqual(@as(u32, n), launch.args.ldy);
-            try t.expectEqual(x_off + covered * k * 2, launch.x_off);
-            try t.expectEqual(w_off, launch.w_off);
-            try t.expectEqual(y_off + covered * n * 2, launch.y_off);
-            try t.expectEqual((n + 7) / 8, launch.groups.width);
-            try t.expectEqual(@as(usize, 256), launch.threads.width);
-            covered += take;
+        for (1..65) |rows| {
+            var rec = Recorder{};
+            fwd.encodeDense(*Recorder, &model, &rec, weight, .{ .buf = dummyBuf(2), .off = x_off }, .{ .buf = dummyBuf(3), .off = y_off }, rows);
+            const want_dispatches: usize = if (rows <= 32) 1 else 2;
+            try t.expectEqual(want_dispatches, rec.count);
+            var covered: usize = 0;
+            for (rec.launches[0..rec.count]) |launch| {
+                const left = rows - covered;
+                const take = @min(left, 32);
+                const want_pipe: u32 = if (take == 1) switch (outputs) {
+                    .one => model.dense[0],
+                    .two => model.dense_multi[0],
+                    .four => model.dense_multi[1],
+                    .eight => model.dense_multi[2],
+                } else expectedVariantRows(take);
+                try t.expectEqual(want_pipe, launch.variant_rows);
+                try t.expectEqual(@as(u32, @intCast(take)), launch.args.rows);
+                try t.expectEqual(@as(u32, n), launch.args.n);
+                try t.expectEqual(@as(u32, k), launch.args.k);
+                try t.expectEqual(@as(u32, n), launch.args.ldy);
+                try t.expectEqual(x_off + covered * k * 2, launch.x_off);
+                try t.expectEqual(w_off, launch.w_off);
+                try t.expectEqual(y_off + covered * n * 2, launch.y_off);
+                try t.expectEqual(mv.groups(n, mv.forRows(take, outputs)), launch.groups.width);
+                try t.expectEqual(@as(usize, 256), launch.threads.width);
+                covered += take;
+            }
+            try t.expectEqual(rows, covered);
         }
-        try t.expectEqual(rows, covered);
     }
 }
 
@@ -174,7 +183,7 @@ test "dense_tiled shader guards bounds, tail rows, and 256-thread reservation" {
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, src, "acc1[r] += dot(w1_lo, x0) + dot(w1_hi, x1);"));
 }
 
-const GpuModel = struct { dense: [6]mtl.Pipeline };
+const GpuModel = struct { dense: [6]mtl.Pipeline, dense_multi: [3]mtl.Pipeline, matvec_outputs: mv.Count = .four };
 
 fn loadDensePipelines(device: mtl.Device) !GpuModel {
     const lib = try mtl.Library.fromSource(device, sources.spark25_glue, .{
@@ -190,6 +199,12 @@ fn loadDensePipelines(device: mtl.Device) !GpuModel {
         const name = try std.fmt.bufPrintSentinel(&buf, "sp_matvec_{d}", .{rows}, 0);
         m.dense[i] = try mtl.Pipeline.init(device, lib, name, false);
         made += 1;
+    }
+    var made_multi: usize = 0;
+    errdefer for (m.dense_multi[0..made_multi]) |p| p.deinit();
+    for (dense.multi_names, 0..) |name, i| {
+        m.dense_multi[i] = try mtl.Pipeline.init(device, lib, name, false);
+        made_multi += 1;
     }
     return m;
 }
@@ -281,6 +296,7 @@ test "sp_matvec non-power-of-two rows are bit-equal to matvec_1 on tight X buffe
     defer queue.deinit();
     const model = try loadDensePipelines(device);
     defer for (model.dense) |p| p.deinit();
+    defer for (model.dense_multi) |p| p.deinit();
 
     // Zero rows on every pipeline must neither fault nor write to the poisoned output buffer.
     {
@@ -293,7 +309,8 @@ test "sp_matvec non-power-of-two rows are bit-equal to matvec_1 on tight X buffe
         @memset(x_one.slice(u16, 512), toBf16(1.0));
         @memset(w_one.slice(u16, 64 * 512), toBf16(1.0));
         @memset(y_one.slice(u8, 64 * 2), 0xff);
-        for (model.dense) |pipe| {
+        for (0..model.dense.len + model.dense_multi.len) |i| {
+            const pipe = if (i < model.dense.len) model.dense[i] else model.dense_multi[i - model.dense.len];
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = queue.commandBuffer();
@@ -319,6 +336,24 @@ test "sp_matvec non-power-of-two rows are bit-equal to matvec_1 on tight X buffe
     }
     for ([_]usize{ 3, 5, 6, 7, 9, 15, 17, 31 }) |rows| {
         try checkShapeExact(device, queue, &model, rows, 72, 512, true);
+    }
+}
+
+test "sp_matvec one-row output variants are byte-equal on served widths and unaligned column tails" {
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var model = try loadDensePipelines(device);
+    defer for (model.dense) |p| p.deinit();
+    defer for (model.dense_multi) |p| p.deinit();
+
+    for ([_]mv.Count{ .one, .two, .four, .eight }) |outputs| {
+        model.matvec_outputs = outputs;
+        for ([_]usize{ 1, 7, 9, 23, 24, 31, 32, 33, 63, 64, 65, 72, 73, 144 }) |n| {
+            try checkShapeExact(device, queue, &model, 1, n, 256, false);
+        }
+        try checkShapeExact(device, queue, &model, 1, 73, 512, true);
     }
 }
 
@@ -395,6 +430,7 @@ test "tf_ink2_dense_tiled is bit-equal to matvec_1 on tight X buffers across all
     defer queue.deinit();
     const model = try loadDensePipelines(device);
     defer for (model.dense) |p| p.deinit();
+    defer for (model.dense_multi) |p| p.deinit();
     const tiled = try dense.Tiled.loadSource(device, ink2_src.dense_tiled);
     defer tiled.deinit();
 
