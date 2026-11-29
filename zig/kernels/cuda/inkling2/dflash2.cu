@@ -223,15 +223,14 @@ extern "C" __global__ void __launch_bounds__(32) tf_ink2_df2_attend(
 #pragma unroll
     for (int g = 0; g < G; ++g) {
       float score = live ? dot[g] * a.scale : -CUDART_INF_F;
-      bool nan = isnan(maximum[g]);
-      float mx = maximum[g];
+      bool nan = isnan(maximum[g]) || __any_sync(0xffffffffu, isnan(score));
+      float mx = score;
 #pragma unroll
       for (int o = 16; o > 0; o >>= 1) {
         const float other = __shfl_xor_sync(0xffffffffu, mx, o);
-        nan |= __any_sync(0xffffffffu, isnan(score));
         mx = fmaxf(mx, other);
       }
-      const float next = nan ? CUDART_NAN_F : mx;
+      const float next = nan ? CUDART_NAN_F : fmaxf(maximum[g], mx);
       const float old_w = maximum[g] == -CUDART_INF_F ? 0.f : expf(maximum[g] - next);
       p[g] = live ? expf(score - next) : 0.f;
       total[g] = __fmaf_rn(total[g], old_w, warp_sum(p[g]));
