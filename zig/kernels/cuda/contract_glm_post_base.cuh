@@ -76,3 +76,25 @@ extern "C" __global__ void tf_ctl_glm_hc_post_base(const __nv_bfloat16* x, __nv_
   e571_post_base::ranks8(g, rs, r * d + c, world, branch);
   e571_post_base::hc_post_tail(x, xout, post, comb, d, c, branch);
 }
+
+
+extern "C" __global__ void tf_ctl_glm_combine_base(
+        const void* y, int y_f32, const float* wts, float* out, int64_t d, int slots) {
+  const int64_t c = e571_post_base::col8();
+  if (c >= d) return;
+  const int64_t r = blockIdx.x;
+  float a[8] = {};
+  for (int k = 0; k < slots; ++k) {
+    const int64_t i = (r * slots + k) * d + c;
+    float v[8];
+    if (y_f32)
+      e571_post_base::ld8(static_cast<const float*>(y) + i, v);
+    else
+      e571_post_base::ld8(static_cast<const __nv_bfloat16*>(y) + i, v);
+    const float w = wts[r * slots + k];
+    for (int j = 0; j < 8; ++j) a[j] = __fmaf_rn(v[j], w, a[j]);
+  }
+  float* o = out + r * d + c;
+  *reinterpret_cast<float4*>(o) = make_float4(a[0], a[1], a[2], a[3]);
+  *reinterpret_cast<float4*>(o + 4) = make_float4(a[4], a[5], a[6], a[7]);
+}

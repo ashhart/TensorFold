@@ -240,7 +240,7 @@ pub const Case = struct {
 };
 
 const Entry = struct { hc: bool, rank: u8, stripes: u32, bad: bool, name: []const u8 };
-const entries = blk: {
+pub const entries = blk: {
     var values: [16]Entry = undefined;
     var i: usize = 0;
     for ([_]bool{ true, false }) |hc| for (0..2) |rank| for ([_]u32{ 1, 2 }) |stripes| for ([_]bool{ false, true }) |bad| {

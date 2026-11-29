@@ -89,3 +89,29 @@ test "GLM gather post: strict default-on setting and every-rank agreement" {
     const all = [_]Fingerprint{ Fingerprint.of(2, 0, .{}, 8192, true, @splat(0), @splat(0), @splat(0)), Fingerprint.of(2, 1, off, 8192, true, @splat(0), @splat(0), @splat(0)) };
     try std.testing.expectEqual(Mismatch{ .field = .gather_post, .rank = 1 }, mismatch(&all).?);
 }
+
+test "GLM shared expert: strict default-on setting and every-rank agreement" {
+    const Reader = struct {
+        fn absent(_: [:0]const u8) ?[]const u8 {
+            return null;
+        }
+        fn off(key: [:0]const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, key, "TF_GLM_SHARED_EXPERT")) "0" else null;
+        }
+        fn on(key: [:0]const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, key, "TF_GLM_SHARED_EXPERT")) "1" else null;
+        }
+        fn bad(key: [:0]const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, key, "TF_GLM_SHARED_EXPERT")) "2" else null;
+        }
+    };
+    var problem: []const u8 = "";
+    try std.testing.expect((try Settings.read(Reader.absent, &problem)).shared_expert);
+    try std.testing.expect((try Settings.read(Reader.on, &problem)).shared_expert);
+    const off = try Settings.read(Reader.off, &problem);
+    try std.testing.expect(!off.shared_expert);
+    try std.testing.expectError(error.BadSetting, Settings.read(Reader.bad, &problem));
+    try std.testing.expectEqualStrings("TF_GLM_SHARED_EXPERT: 0 or 1", problem);
+    const all = [_]Fingerprint{ Fingerprint.of(2, 0, .{}, 8192, true, @splat(0), @splat(0), @splat(0)), Fingerprint.of(2, 1, off, 8192, true, @splat(0), @splat(0), @splat(0)) };
+    try std.testing.expectEqual(Mismatch{ .field = .shared_expert, .rank = 1 }, mismatch(&all).?);
+}
