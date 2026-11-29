@@ -139,6 +139,16 @@ pub fn invRopeWith(f: cuda.Function, s: cuda.Stream, in: u64, freq: u64, pos: u6
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = threads } }, s, &a);
 }
 
+/// `f`, tf_ernie55_inv_rope_heads: rows of n heads (bf16 [rows][n][512]) turned back, a token a block.
+pub fn invRopeHeadsWith(f: cuda.Function, s: cuda.Stream, in: u64, freq: u64, pos: u64, out: u64, rows: usize, n: usize) !void {
+    try hca.invHeadsCheck(rows, n);
+    if (rows == 0) return;
+    var a: cuda.Args = .{};
+    inline for (.{ in, freq, pos, out }) |p| a.add(p);
+    a.add(@as(c_int, @intCast(n)));
+    try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = threads } }, s, &a);
+}
+
 /// `f`, tf_ernie55_out_gate or an entry of the image with its arguments, 8 values a thread.
 pub fn outGateWith(f: cuda.Function, s: cuda.Stream, z: u64, g: u64, out: u64, n: usize) !void {
     try hca.gateCheck(n);
