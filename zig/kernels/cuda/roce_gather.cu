@@ -1,6 +1,7 @@
 // One-shot RoCE all-gather after b12x (github.com/local-inference-lab/b12x, Apache-2.0): docs/roce-gather.md.
 
 #include <stdint.h>
+#include "common/glm_post.cuh"
 
 namespace {
 
@@ -47,9 +48,10 @@ __device__ __forceinline__ void fence_gpu() { asm volatile("fence.sc.gpu;" ::: "
 }  // namespace
 
 // in: this rank's shard (16-byte packs); out: every rank's in rank order; recv and flags: by peer number.
-extern "C" __global__ void __launch_bounds__(512) roce_gather(
+template<bool POST>
+__device__ __forceinline__ void gather_body(
     const uint4* __restrict__ in, uint4* __restrict__ out, int packs, int rank, char* recv, char* flags, char* send,
-    uint32_t* ctrl, long long slot_bytes, uint32_t* counters, int klass, uint32_t spin_limit, int n_hca, int world) {
+    uint32_t* ctrl, long long slot_bytes, uint32_t* counters, int klass, uint32_t spin_limit, int n_hca, int world, const __nv_bfloat16* x, __nv_bfloat16* xout, const float* post, const float* comb, int d, int hc) {
     const int tid = threadIdx.x;
     const int peers = world - 1;
     uint32_t* stage = counters + 2 + klass;
@@ -86,13 +88,35 @@ extern "C" __global__ void __launch_bounds__(512) roce_gather(
     }
     __syncthreads();
     if (ld_relaxed_gpu(counters + K_POISON) == 0u) {  // 4. every shard in rank order: this one from in, each peer's from its slot
-        uint4* own_out = out + (long long)rank * packs;
-        for (int i = at; i < packs; i += stride) {
-            own_out[i] = in[i];
-            for (int p = 0; p < peers; ++p) {
-                const int r = p < rank ? p : p + 1;
-                const uint4* theirs = reinterpret_cast<const uint4*>(recv + ((long long)slot * peers + p) * slot_bytes);
-                (out + (long long)r * packs)[i] = ld_relaxed_sys4(theirs + i);
+        if constexpr (!POST) {
+            uint4* own_out = out + (long long)rank * packs;
+            for (int i = at; i < packs; i += stride) {
+                own_out[i] = in[i];
+                for (int p = 0; p < peers; ++p) {
+                    const int r = p < rank ? p : p + 1;
+                    const uint4* theirs = reinterpret_cast<const uint4*>(recv + ((long long)slot * peers + p) * slot_bytes);
+                    (out + (long long)r * packs)[i] = ld_relaxed_sys4(theirs + i);
+                }
+            }
+        } else {
+            const uint4* peer = reinterpret_cast<const uint4*>(recv + (long long)slot * slot_bytes);
+            for (int i = at * 8; i < packs * 4; i += stride * 8) {
+                float own[8], other[8], branch[8];
+                glm_glue::ld8(reinterpret_cast<const float*>(in) + i, own);
+                const uint4 u = ld_relaxed_sys4(peer + i / 4), v = ld_relaxed_sys4(peer + i / 4 + 1);
+                other[0] = __uint_as_float(u.x), other[1] = __uint_as_float(u.y);
+                other[2] = __uint_as_float(u.z), other[3] = __uint_as_float(u.w);
+                other[4] = __uint_as_float(v.x), other[5] = __uint_as_float(v.y);
+                other[6] = __uint_as_float(v.z), other[7] = __uint_as_float(v.w);
+                for (int j = 0; j < 8; ++j) branch[j] = rank == 0 ? __fadd_rn(own[j], other[j]) : __fadd_rn(other[j], own[j]);
+                if (hc) {
+                    glm_glue::hc_post_tail(x, xout, post, comb, d, i / d, i % d, branch);
+                } else {
+                    float value[8];
+                    glm_glue::ld8(x + i, value);
+                    for (int j = 0; j < 8; ++j) value[j] = __fadd_rn(value[j], glm_triton::rbf(branch[j]));
+                    glm_glue::st8(xout + i, value);
+                }
             }
         }
     }
@@ -102,4 +126,18 @@ extern "C" __global__ void __launch_bounds__(512) roce_gather(
         fence_gpu();
         if (ld_relaxed_sys(ctrl + C_ERROR) == 0u) st_release_gpu(counters + K_EPOCH, seq);
     }
+}
+
+extern "C" __global__ void __launch_bounds__(512) roce_gather(
+    const uint4* in, uint4* out, int packs, int rank, char* recv, char* flags, char* send,
+    uint32_t* ctrl, long long slot_bytes, uint32_t* counters, int klass, uint32_t spin_limit, int n_hca, int world) {
+    gather_body<false>(in, out, packs, rank, recv, flags, send, ctrl, slot_bytes, counters, klass, spin_limit, n_hca, world, nullptr, nullptr, nullptr, nullptr, 0, 0);
+}
+
+// TP2 decode: identical rank sum and post arithmetic after the same stripe flags, without gathered copies.
+extern "C" __global__ void __launch_bounds__(512) roce_gather_post(
+    const uint4* in, uint4* out, int packs, int rank, char* recv, char* flags, char* send,
+    uint32_t* ctrl, long long slot_bytes, uint32_t* counters, int klass, uint32_t spin_limit, int n_hca, int world,
+    const __nv_bfloat16* x, __nv_bfloat16* xout, const float* post, const float* comb, int d, int hc) {
+    gather_body<true>(in, out, packs, rank, recv, flags, send, ctrl, slot_bytes, counters, klass, spin_limit, n_hca, world, x, xout, post, comb, d, hc);
 }

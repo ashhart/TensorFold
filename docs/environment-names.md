@@ -590,6 +590,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_DSCORES` | release, tool, test | other |
 | `TF_GLM_DSEL` | release, tool, test | other |
 | `TF_GLM_EXPERT_FORM` | release, tool, test | other |
+| `TF_GLM_GATHER_POST` | release, tool, test | other |
 | `TF_GLM_HEAD_BITS` | release, tool, test | other |
 | `TF_GLM_HOST_CACHE` | release, tool, test | other |
 | `TF_GLM_INDEX_CUDA` | release, tool, test | other |
@@ -721,9 +722,9 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN_KV_SHARE` | release, tool, test | other |
 | `TF_QWEN_KV_SNAPSHOT_GPU` | release, tool, test | other |
 | `TF_QWEN_PDL` | release, tool, test | other |
+| `TF_QWEN_POOL_LOG` | release, tool, test | logs |
 | `TF_QWEN_PROMPT_SPLITK` | release, tool, test | other |
 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | release, tool, test | other |
-| `TF_QWEN_POOL_LOG` | release, tool, test | logs |
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
 | `TF_ROCE` | release, tool, test | other |
