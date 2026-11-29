@@ -184,20 +184,23 @@ pub const Engine = struct {
     pub const mpos_at = Round.mpos_at;
     const tables_len = Round.bytes;
     pub fn init(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32) !*Engine {
-        return initStage(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops);
+        return initStageBound(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, null);
     }
     /// `init` with --variant: the manifest an EXLR8 folder serves (null: the release default).
     pub fn initVariant(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32, variant: ?[]const u8) !*Engine {
-        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, variant);
+        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, variant, null);
     }
     /// One engine, or with `span` a pipeline stage holding only its layers' weights and state (RFC #2005).
     pub fn initStage(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32) !*Engine {
-        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, span, loops, null);
+        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, span, loops, null, null);
     }
-    fn initFull(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, variant: ?[]const u8) !*Engine {
+    pub fn initStageBound(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, bound: ?*const core.checkpoint_identity.Bound) !*Engine {
+        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, span, loops, null, bound);
+    }
+    pub fn initFull(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, variant: ?[]const u8, bound: ?*const core.checkpoint_identity.Bound) !*Engine {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         const started = profile.now(io);
-        var g = try stage_fwd.geometry(try Geometry.read(gpa, io, dir), span);
+        var g = try stage_fwd.geometry(try @import("cuda_engine_tail.zig").readGeometry(gpa, io, dir, bound), span);
         if (loops) |n| g = try g.withLoops(n);
         var ex_why: @import("qwen_exlr8").plan.Problem = .{};
         const ex = @import("cuda_exlr8.zig").Reader.open(gpa, io, dir, variant, &ex_why) catch |err| {
@@ -273,7 +276,7 @@ pub const Engine = struct {
         errdefer e.stream.deinit();
         if (span != null) e.boundary = try cuda.HostBuffer.alloc(d, stage_fwd.bytes(g.hidden, grid_rows));
         errdefer if (e.boundary) |*b| b.free();
-        var ck = if (ex != null) core.Checkpoint{ .gpa = gpa, .io = io } else try core.Checkpoint.openModel(gpa, io, dir);
+        var ck = if (ex != null) core.Checkpoint{ .gpa = gpa, .io = io } else try core.Checkpoint.openModelMaybeBound(gpa, io, dir, bound);
         defer core.checkpoint.cache.close(&ck);
         e.arena = if (ex) |r| blk: {
             e.host_embed = null;
@@ -312,21 +315,13 @@ pub const Engine = struct {
             e.exlr8 = try @import("cuda_exlr8.zig").Kit.init(gpa, io, d, r);
             ex_owned = true;
             try @import("cuda_exlr8_weights.zig").load(e, r);
-        } else if (g.exl3 or g.tfq3 or g.tfq5) {
-            try tfq5w.loadQuantized(e, gpa, io, d, dir, g, &ck, @intCast(10 * major + minor), S.passRows(e));
-        } else {
-            // each projection as stored, packed from here; freed before the server counts what streams can use
-            var stage = try DeviceBuffer.alloc(d, weights.stageBytes(g));
-            defer stage.free();
-            try weights.load(e, &ck, &stage);
-        }
+        } else try @import("cuda_engine_tail.zig").loadWeights(e, io, dir, &ck, @intCast(10 * major + minor));
         if (e.mo) |*m| try m.reserveParts(e);
-        try @import("cuda_engine_tail.zig").finish(e, io, started);
+        try @import("cuda_engine_tail.zig").finishBound(e, io, started, bound);
         return e;
     }
     pub fn finishWarm(e: *Engine, io: std.Io, started: i96) !void {
-        const warm_start = profile.now(io);
-        e.startup = .{ .load = warm_start - started };
+        e.startup = .{ .load = profile.now(io) - started };
         errdefer recurrent.shutdown(e);
         e.startup.add(try profile.withCache(e.gpa, io, e, Cache));
     }
