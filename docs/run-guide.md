@@ -5,23 +5,19 @@ Which checkpoints run on which machines is in [supported models](supported-model
 
 ## Platform setup
 
-The quick start serves Qwen3.5-2B, the small 4-bit checkpoint checked on Metal and a GB10. Its commands download its
-pinned revision, then serve it as `local-model`. Model weights have their own licenses.
-Reviewing or benchmarking TensorFold? [Evaluating TensorFold](evaluating.md) covers pinning, signature checks,
-a container and the tests that need no GPU.
+Follow your platform's one-command quick start; it installs or builds TensorFold, chooses a fitting pinned checkpoint,
+asks before downloading, enters managed `start --check`, serves the model and checks one reply:
 
-- **Mac with Apple Silicon:** install with Homebrew (`brew install ashhart/tensorfold/tensorfold`). The
-  [runbook](../RUNBOOK.md#macos-installation) covers macOS installation in more detail.
-- **Linux with an NVIDIA GPU:** use the release archive for your CPU: `linux-aarch64` on a GB10, `linux-x86_64` on an x86_64 host.
-  It needs glibc 2.28 or newer and NVIDIA driver R580 or newer (CUDA 13.0), providing `libcuda.so.1`. Keep the archive's directories together.
-  Its kernels are built with CUDA 13, so TensorFold refuses an older driver at startup; `nvidia-smi` shows the installed one.
-  See the [CUDA runbook](../RUNBOOK.md#linux-and-cuda) for runtime libraries and supported GPUs.
-  The archive's binary is `tensorfold-native`; the quick start defines a `tensorfold` shell function that calls it.
-- **Windows with an NVIDIA GPU:** `tensorfold start` is not available there yet. Follow [the native Windows guide](WINDOWS.md).
+- [Mac with Apple Silicon](../README.md#mac-with-apple-silicon)
+- [Linux with an NVIDIA GPU](../README.md#linux-with-an-nvidia-gpu)
+- [Windows with an NVIDIA GPU](../README.md#windows-with-an-nvidia-gpu)
+
+Model weights have their own licenses. Reviewing or benchmarking TensorFold? [Evaluating TensorFold](evaluating.md)
+covers pinning, signature checks, a container and the tests that need no GPU.
 
 ## Select, download and prove a model
 
-Or let TensorFold choose on macOS and Linux with `tensorfold start --check`. It prints the selected model and download
+`tensorfold start --check` chooses on macOS, Linux and Windows. It prints the selected model and download
 size and asks before downloading. The check prints one reply and stops the server. Selection uses the same machine probe
 and registry as `tensorfold models`, choosing the largest fully pinned checkpoint that fits and `tensorfold pull` can install.
 `--yes` gives download consent explicitly. Without it, a non-interactive run stops before any download; an interactive
@@ -40,15 +36,15 @@ waits 600 seconds plus 6 for every GB of weights past 20 GB, at most 3600.
 No existing `serve` default or flag changes.
 
 ## Send a request
-Leave the server running. In another terminal, on either platform, send the persistent credential below. For a
-comma-separated `TENSORFOLD_API_KEY`, substitute one accepted entry for the whole value in the Authorization header.
-An unauthenticated manual `serve` does not need a key:
+Leave the server running. In another terminal, replace `<served-name>` with its name from `/v1/models` and send the
+persistent credential below. For a comma-separated `TENSORFOLD_API_KEY`, substitute one accepted entry for the whole
+value in the Authorization header. An unauthenticated manual `serve` does not need a key:
 
 ```sh
 curl -fsS http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer ${TENSORFOLD_API_KEY}" \
-  -d '{"model":"local-model","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":128,"temperature":0}'
+  -d '{"model":"<served-name>","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":128,"temperature":0}'
 ```
 
 The API also serves completions, Responses and Anthropic Messages. `/v1/models` lists the served name.
