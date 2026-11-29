@@ -232,6 +232,25 @@ pub fn sharedGeometry(gate_rows: usize) !SharedGeometry {
 
 /// Loads a TFQ3/TFQ4 hybrid `.tffpw` routed-expert layer and its native shared expert into `mixed.Owned`.
 pub fn loadMixed(gpa: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, mlp_root: []const u8, tffpw_path: []const u8, expected_layer: ?u32) !mixed.Owned {
+    return loadMixedRank(gpa, d, store, mlp_root, tffpw_path, expected_layer, 1, 0, false);
+}
+
+/// Loads one TP rank's routed expert slice `[first, first+count)` from `.tffpw` plus the rank's shared expert.
+pub fn loadMixedRank(
+    gpa: std.mem.Allocator,
+    d: *cuda.Driver,
+    store: *wt.Store,
+    mlp_root: []const u8,
+    tffpw_path: []const u8,
+    expected_layer: ?u32,
+    world: usize,
+    rank: usize,
+    split_shared: bool,
+) !mixed.Owned {
+    const tp = cuda.tfq3_format.tfq_tp;
+    const routed = @import("cuda_modelopt_experts.zig");
+    const projections = @import("cuda_projection_load.zig");
+    const range = try tp.computeExpertRange(wt.experts_n, @intCast(world), @intCast(rank));
     var tables: ?cuda.DeviceBuffer = null;
     if (cuda.tfq3_format.hasTables(gpa, store.io, store.dir)) {
         tables = try cuda.tfq3.uploadTables(gpa, store.io, d, store.dir);
@@ -243,33 +262,46 @@ pub fn loadMixed(gpa: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, mlp_
     const t3_ptr: u64 = if (tables) |t| t.ptr else 0;
     const t4_ptr: u64 = if (tables4) |t4| t4.lutPtr() else 0;
     const t4_kind: u32 = if (tables4) |t4| t4.table_kind else 0;
-    var moe_layer = try cuda.tfq3.uploadTfpwLayerHybrid(store.io, d, tffpw_path, t3_ptr, t4_ptr, t4_kind, wt.experts_n, wt.dims, wt.moe_w, expected_layer);
+    var moe_layer = try cuda.tfq3_tp.uploadTfpwLayerExpertSlice(gpa, store.io, d, tffpw_path, t3_ptr, t4_ptr, t4_kind, wt.experts_n, wt.dims, wt.moe_w, expected_layer, @intCast(world), @intCast(rank));
     errdefer moe_layer.deinit();
     var shared: [3]wt.Q4 = @splat(wt.Q4.empty(d));
     errdefer for (&shared) |*p| p.free();
     var buf: [256]u8 = undefined;
     const gate_key = try std.fmt.bufPrint(&buf, "{s}.shared_expert.gate_proj.weight", .{mlp_root});
     const geometry = try sharedGeometry((try store.tensor(gate_key)).dim(0));
-    for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, geometry.projections, 0..) |name, shape, i| {
-        const key = try std.fmt.bufPrint(&buf, "{s}.shared_expert.{s}", .{ mlp_root, name });
-        shared[i] = try loadNativeShared(gpa, d, store, key, shape[0], shape[1]);
+    if (rank == 0 or split_shared) {
+        for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, geometry.projections, 0..) |name, shape, i| {
+            const key = try std.fmt.bufPrint(&buf, "{s}.shared_expert.{s}", .{ mlp_root, name });
+            shared[i] = if (split_shared)
+                try projections.loadCut(gpa, d, store, key, shape[0], shape[1], try routed.Cut.init(shape[0], world, rank), .rows)
+            else
+                try loadNativeShared(gpa, d, store, key, shape[0], shape[1]);
+            if (shared[i].native == null) return error.UnsupportedQuantization;
+        }
     }
     const zero: cuda.DeviceBuffer = .{ .d = d, .ptr = 0, .len = 0 };
     return .{
-        .experts = .{ .up = zero, .down = zero, .up_scale = zero, .down_scale = zero, .width = wt.moe_w, .dims = wt.dims, .count = wt.experts_n },
+        .experts = .{ .up = zero, .down = zero, .up_scale = zero, .down_scale = zero, .width = wt.moe_w, .dims = wt.dims, .count = range.count, .first = range.start },
         .tfq3 = moe_layer,
         .tfq3_tables = tables,
         .tfq4_tables = tables4,
         .shared = shared,
-        .rank = 0,
+        .rank = rank,
         .shared_width = geometry.width,
-        .world = 1,
+        .world = world,
+        .split_shared = split_shared,
     };
 }
 
 /// Resident GPU byte estimate for a Flash Next TFQ3 checkpoint (layers + non-MoE BF16 + optional MTP).
 pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, drafts: bool) !u64 {
-    var total: u64 = 12 << 30; // dequantized non-MoE BF16 weights + tables + scratch
+    return deviceWeightBytesRank(gpa, io, dir, 1, 0, drafts);
+}
+
+/// Per-rank resident GPU byte estimate for a Flash Next TFQ3 checkpoint at `--tp world`.
+pub fn deviceWeightBytesRank(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
+    if (world == 0 or rank >= world) return error.BadRank;
+    var total: u64 = 12 << 30;
     var name_buf: [32]u8 = undefined;
     for (0..wt.layers_n) |i| {
         const fname = try std.fmt.bufPrint(&name_buf, "layer_{d:0>2}.tffpw", .{i});
@@ -277,9 +309,9 @@ pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dr
         defer gpa.free(p);
         const f = std.Io.Dir.cwd().openFile(io, p, .{}) catch continue;
         defer f.close(io);
-        total += try f.length(io);
+        total += (try f.length(io) + world - 1) / world;
     }
-    if (drafts) {
+    if (drafts and rank == 0) {
         const p = try std.fs.path.join(gpa, &.{ dir, "mtp_00.tffpw" });
         defer gpa.free(p);
         if (std.Io.Dir.cwd().openFile(io, p, .{})) |f| {
@@ -342,4 +374,26 @@ test "TFQ3 matrix bytes keep their u16 alignment, so every caller's free matches
     try std.testing.expectEqual(bf16Of(31 * 2.0 - 3.0), words[31]);
     try std.testing.expectEqual(bf16Of(-3.0), words[32]); // the second row dequantizes on its own
     try std.testing.expectEqual(bf16Of(31 * 2.0 - 3.0), words[63]);
+}
+
+test "FlashNext CUDA TFQ3 TP=2 splits routed expert bytes evenly and assigns MTP to rank 0" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const layer_data = try a.alloc(u8, 4096);
+    defer a.free(layer_data);
+    @memset(layer_data, 0);
+    try tmp.dir.writeFile(io, .{ .sub_path = "layer_00.tffpw", .data = layer_data });
+    try tmp.dir.writeFile(io, .{ .sub_path = "mtp_00.tffpw", .data = layer_data[0..2048] });
+
+    const b1 = try deviceWeightBytesRank(a, io, dir, 1, 0, true);
+    const r0 = try deviceWeightBytesRank(a, io, dir, 2, 0, true);
+    const r1 = try deviceWeightBytesRank(a, io, dir, 2, 1, true);
+    try std.testing.expectEqual(@as(u64, (12 << 30) + 4096 + 2048 + (1 << 30)), b1);
+    try std.testing.expectEqual(@as(u64, (12 << 30) + 2048 + 2048 + (1 << 30)), r0);
+    try std.testing.expectEqual(@as(u64, (12 << 30) + 2048), r1);
+    try std.testing.expectError(error.BadRank, deviceWeightBytesRank(a, io, dir, 2, 2, false));
 }

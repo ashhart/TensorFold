@@ -88,7 +88,13 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
     if (l.exl3) |w| return exl3.run(k.exl3, k.experts, stream, w, s.x3, s.plan, x, x_stride, s.pick, slots, rows, l.count, d, l.routed.width, l.routed.limit, prompt, s.ey, s.eact);
     if (l.tfq3) |tl| {
         const tk = k.tfq3 orelse return error.FormatNotLoaded;
-        return tk.moe(stream, tl, x, x_stride, s.pick, @intCast(slots), s.ey, @intCast(slots), rows, @intCast(l.top_k), l.routed.limit, 0, true);
+        var picks_ptr = s.pick;
+        if (tl.expert_first != 0 or tl.experts < l.count) {
+            try stream.d.check(stream.d.api.cuMemsetD8Async(s.ey, 0, rows * slots * d * 4, stream.handle), "cuMemsetD8Async");
+            try cuda.tfq3_tp.remapOwnPicks(tk, stream, s.pick, s.plan.members, rows * slots, tl.expert_first, tl.experts);
+            picks_ptr = s.plan.members;
+        }
+        return tk.moe(stream, tl, x, x_stride, picks_ptr, @intCast(slots), s.ey, @intCast(slots), rows, @intCast(l.top_k), l.routed.limit, 0, true);
     }
     const plan: experts.Plan = .{ .route = s.plan, .slots = slots, .experts = l.count + 1, .prompt = prompt, .fact = !prompt and k.experts.factored(rows) and l.routed.format == .nvfp4 };
     try experts.route(k.experts, stream, s.pick, rows * slots, plan);

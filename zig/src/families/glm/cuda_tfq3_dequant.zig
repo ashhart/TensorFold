@@ -21,13 +21,19 @@ pub fn uploadBuf(w: *weights.Weights, d: *const cuda.Driver, bytes: []const u8) 
     return buf.ptr;
 }
 
-pub fn uploadF32(w: *weights.Weights, d: *const cuda.Driver, t: core.checkpoint.Tensor) !u64 {
-    if (t.dtype == .f32) return uploadBuf(w, d, t.bytes);
+pub fn uploadF32Slice(w: *weights.Weights, d: *const cuda.Driver, t: core.checkpoint.Tensor, lo: usize, hi: usize) !u64 {
+    if (lo > hi or hi > t.numel()) return error.UnexpectedTensor;
+    const n = hi - lo;
+    if (t.dtype == .f32) return uploadBuf(w, d, t.bytes[lo * 4 .. hi * 4]);
     if (t.dtype != .bf16) return error.UnexpectedTensor;
-    const out = try w.gpa.alloc(f32, t.numel());
+    const out = try w.gpa.alloc(f32, n);
     defer w.gpa.free(out);
-    for (out, 0..) |*o, i| o.* = bf16f(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little));
+    for (out, 0..) |*o, i| o.* = bf16f(std.mem.readInt(u16, t.bytes[2 * (lo + i) ..][0..2], .little));
     return uploadBuf(w, d, std.mem.sliceAsBytes(out));
+}
+
+pub fn uploadF32(w: *weights.Weights, d: *const cuda.Driver, t: core.checkpoint.Tensor) !u64 {
+    return uploadF32Slice(w, d, t, 0, t.numel());
 }
 
 pub fn uploadNorm(w: *weights.Weights, d: *const cuda.Driver, ck: *core.Checkpoint, key: []const u8, hidden: usize) !glue.Norm {
@@ -187,8 +193,105 @@ pub fn stackDequantPadded(
     return uploadBuf(w, d, std.mem.sliceAsBytes(out));
 }
 
+pub const SlicePart = struct {
+    mod: []const u8,
+    full_rows: usize,
+    r_lo: usize,
+    r_hi: usize,
+};
+
+/// Dequantizes and stacks row/column slices `[r_lo..r_hi, c_lo..c_hi)` into a padded BF16 matrix.
+pub fn stackDequantSliced(
+    w: *weights.Weights,
+    d: *const cuda.Driver,
+    ck: *core.Checkpoint,
+    parts: []const SlicePart,
+    pad_rows: usize,
+    full_cols: usize,
+    c_lo: usize,
+    c_hi: usize,
+) !u64 {
+    if (c_lo >= c_hi or c_hi > full_cols) return error.UnexpectedTensor;
+    const cols = c_hi - c_lo;
+    var sum_rows: usize = 0;
+    for (parts) |p| {
+        if (p.r_lo >= p.r_hi or p.r_hi > p.full_rows) return error.UnexpectedTensor;
+        sum_rows += p.r_hi - p.r_lo;
+    }
+    const total_rows = @max(sum_rows, pad_rows);
+    const out = try w.gpa.alloc(u16, total_rows * cols);
+    defer w.gpa.free(out);
+    var at: usize = 0;
+    for (parts) |p| {
+        const full = try dequantToBf16(w.gpa, ck, p.mod, p.full_rows, full_cols);
+        defer w.gpa.free(full);
+        for (p.r_lo..p.r_hi) |r| {
+            @memcpy(out[at * cols ..][0..cols], full[r * full_cols + c_lo ..][0..cols]);
+            at += 1;
+        }
+    }
+    if (total_rows > sum_rows) @memset(out[sum_rows * cols ..], 0);
+    return uploadBuf(w, d, std.mem.sliceAsBytes(out));
+}
+
 pub fn stackDequant(w: *weights.Weights, d: *const cuda.Driver, ck: *core.Checkpoint, mods: []const []const u8, row_counts: []const usize, cols: usize) !u64 {
     return stackDequantPadded(w, d, ck, mods, row_counts, 0, cols);
+}
+
+/// Uploads a sliced block-FP8 projection `[r_lo..r_hi, c_lo..c_hi)` onto the FP8G lane when 128-aligned.
+pub fn tryLoadFp8gSlice(
+    w: *weights.Weights,
+    d: *const cuda.Driver,
+    ck: *core.Checkpoint,
+    tools: weights.Tools,
+    ck_mod: []const u8,
+    full_rows: usize,
+    full_cols: usize,
+    r_lo: usize,
+    r_hi: usize,
+    c_lo: usize,
+    c_hi: usize,
+) !?cuda.qmmf.Weight {
+    if (r_lo >= r_hi or r_hi > full_rows or c_lo >= c_hi or c_hi > full_cols) return null;
+    if ((r_lo % 128) != 0 or (c_lo % 128) != 0) return null;
+    const rows = r_hi - r_lo;
+    const cols = c_hi - c_lo;
+    if (cols == 0 or cols % cuda.fp8.group != 0) return null;
+    const npad = cuda.fp8.padded(rows);
+    if (rows > std.math.maxInt(c_int) or cols > std.math.maxInt(c_int) or npad > std.math.maxInt(c_int)) return null;
+    var buf: [240]u8 = undefined;
+    const w_name = try std.fmt.bufPrint(&buf, "{s}.weight", .{ck_mod});
+    if (!ck.has(w_name)) return null;
+    const tw = try ck.get(w_name);
+    if (tw.dtype != .f8_e4m3) return null;
+    if (tw.numel() != full_rows * full_cols or tw.bytes.len != full_rows * full_cols) return error.UnexpectedTensor;
+    const stub = cuda.fp8.weight(0, 0, rows, cols);
+    projection.fits(tools.lane, stub) catch return null;
+    const full_scales = (try readBlockFp8Scales(w.gpa, ck, ck_mod, full_rows, full_cols)) orelse return null;
+    defer w.gpa.free(full_scales);
+
+    const sub_codes = try w.gpa.alloc(u8, rows * cols);
+    defer w.gpa.free(sub_codes);
+    for (0..rows) |r| @memcpy(sub_codes[r * cols ..][0..cols], tw.bytes[(r_lo + r) * full_cols + c_lo ..][0..cols]);
+
+    const full_cb = (full_cols + 127) / 128;
+    const rb = (rows + 127) / 128;
+    const cb = (cols + 127) / 128;
+    const sub_scales = try w.gpa.alloc(f32, rb * cb);
+    defer w.gpa.free(sub_scales);
+    for (0..rb) |br| {
+        @memcpy(sub_scales[br * cb ..][0..cb], full_scales[(r_lo / 128 + br) * full_cb + (c_lo / 128) ..][0..cb]);
+    }
+
+    const packed_codes = try w.gpa.alloc(u8, npad * cols);
+    defer w.gpa.free(packed_codes);
+    cuda.fp8.packCodes(packed_codes, sub_codes, rows, cols);
+    const packed_scales = try w.gpa.alloc(f32, npad * (cols / cuda.fp8.group));
+    defer w.gpa.free(packed_scales);
+    cuda.fp8.packScales(packed_scales, sub_scales, rows, cols);
+    const c_ptr = try uploadBuf(w, d, packed_codes);
+    const s_ptr = try uploadBuf(w, d, std.mem.sliceAsBytes(packed_scales));
+    return cuda.fp8.weight(c_ptr, s_ptr, rows, cols);
 }
 
 /// Uploads a block-FP8 projection onto the FP8G lane when source is `f8_e4m3` + block scales and `tools.lane` fits.
@@ -201,36 +304,16 @@ pub fn tryLoadFp8g(
     rows: usize,
     cols: usize,
 ) !?cuda.qmmf.Weight {
-    if (rows == 0 or cols == 0 or cols % cuda.fp8.group != 0) return null;
-    const npad = cuda.fp8.padded(rows);
-    if (rows > std.math.maxInt(c_int) or cols > std.math.maxInt(c_int) or npad > std.math.maxInt(c_int)) return null;
-    var buf: [240]u8 = undefined;
-    const w_name = try std.fmt.bufPrint(&buf, "{s}.weight", .{ck_mod});
-    if (!ck.has(w_name)) return null;
-    const tw = try ck.get(w_name);
-    if (tw.dtype != .f8_e4m3) return null;
-    if (tw.numel() != rows * cols or tw.bytes.len != rows * cols) return error.UnexpectedTensor;
-    const stub = cuda.fp8.weight(0, 0, rows, cols);
-    projection.fits(tools.lane, stub) catch return null;
-    const scales = (try readBlockFp8Scales(w.gpa, ck, ck_mod, rows, cols)) orelse return null;
-    defer w.gpa.free(scales);
-    const packed_codes = try w.gpa.alloc(u8, npad * cols);
-    defer w.gpa.free(packed_codes);
-    cuda.fp8.packCodes(packed_codes, tw.bytes, rows, cols);
-    const packed_scales = try w.gpa.alloc(f32, npad * (cols / cuda.fp8.group));
-    defer w.gpa.free(packed_scales);
-    cuda.fp8.packScales(packed_scales, scales, rows, cols);
-    const c_ptr = try uploadBuf(w, d, packed_codes);
-    const s_ptr = try uploadBuf(w, d, std.mem.sliceAsBytes(packed_scales));
-    return cuda.fp8.weight(c_ptr, s_ptr, rows, cols);
+    return tryLoadFp8gSlice(w, d, ck, tools, ck_mod, rows, cols, 0, rows, 0, cols);
 }
 
 /// Dequantizes MTP routed experts and repacks them to NVFP4 on GPU for CUDA speculative drafting.
 pub fn loadMtpExperts(w: *weights.Weights, d: *const cuda.Driver, stream: cuda.Stream, tools: weights.Tools, ck: *core.Checkpoint, pfx: []const u8, i: u32) !cuda.experts.Layer {
     const qk = tools.quant orelse return error.NoQuantizer;
     const c = &w.config;
+    const cut = try w.share.moeAt(c, i);
     const dim: usize = c.hidden;
-    const ni: usize = c.moe_inter;
+    const ni: usize = cut.len();
     const count: usize = c.experts;
     const up_len = X.bytes(1, ni, dim, 2) / 4;
     const down_len = X.bytes(1, dim, ni, 1) / 4;
@@ -267,9 +350,15 @@ pub fn loadMtpExperts(w: *weights.Weights, d: *const cuda.Driver, stream: cuda.S
             const k = if (m < 2) dim else ni;
             for (0..ec) |j| {
                 const mp = try std.fmt.bufPrint(&nb, "{s}layers.{d}.mlp.experts.{d}." ++ proj, .{ pfx, i, e0 + j });
-                const rows = try dequantToBf16(w.gpa, ck, mp, n, k);
-                defer w.gpa.free(rows);
-                @memcpy(stage[j * n * k ..][0 .. n * k], rows);
+                const full = try dequantToBf16(w.gpa, ck, mp, if (m < 2) c.moe_inter else dim, if (m < 2) dim else c.moe_inter);
+                defer w.gpa.free(full);
+                if (m < 2) {
+                    @memcpy(stage[j * n * k ..][0 .. n * k], full[cut.lo * dim ..][0 .. ni * dim]);
+                } else {
+                    for (0..dim) |r| {
+                        @memcpy(stage[j * n * k + r * ni ..][0..ni], full[r * c.moe_inter + cut.lo ..][0..ni]);
+                    }
+                }
             }
             try wb.upload(0, std.mem.sliceAsBytes(stage[0 .. ec * n * k]));
             try quant.nvfp4(qk, stream, wb.ptr, ec, n, k, cb.ptr, sb.ptr, gb.ptr);
