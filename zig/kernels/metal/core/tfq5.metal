@@ -126,7 +126,7 @@ inline void tfq5_decode_splitk_impl(
     const device half* su, const device half* sv, const device uchar* X,
     device uchar* Y, device float* partials, constant TfTfq5Params& p,
     threadgroup float* s_xrot, threadgroup float* s_yrot,
-    uint sg, uint lane, uint3 tg) {
+    ulong row_word_base, uint sg, uint lane, uint3 tg) {
   constexpr uint tw = 4u * RATE_X2;
   constexpr uint bw = 64u * tw;
 
@@ -161,7 +161,7 @@ inline void tfq5_decode_splitk_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     const ulong blk_idx = ulong(br) * nbc + bc;
-    const device uint* blk_w = words + blk_idx * bw;
+    const device uint* blk_w = words + row_word_base + ulong(bc) * bw;
     const float fsc = float(scales[blk_idx]);
     float blo[R], bhi[R];
     TF_UNROLL
@@ -239,7 +239,7 @@ inline void tfq5_prompt_nax_impl(
     const device uint* words, const device half* scales, constant half* lut2048,
     const device half* sv, const device half* x_rot, device uchar* Y,
     constant TfTfq5Params& p, threadgroup TfTfq5PromptSm& sm,
-    uint sg, uint lane, uint tid, uint2 tg) {
+    ulong row_word_base, uint sg, uint lane, uint tid, uint2 tg) {
   constexpr uint tw = 4u * RATE_X2;
   constexpr uint bw = 64u * tw;
   constexpr int PLD = 136;
@@ -270,7 +270,7 @@ inline void tfq5_prompt_nax_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     const ulong blk_idx = ulong(br) * nbc + bc;
-    const device uint* blk_w = words + blk_idx * bw;
+    const device uint* blk_w = words + row_word_base + ulong(bc) * bw;
     tfp::frag<float> part[4] = {
         tfp::frag<float>(0.0f), tfp::frag<float>(0.0f), tfp::frag<float>(0.0f), tfp::frag<float>(0.0f)};
 
@@ -345,7 +345,8 @@ kernel void tf_tfq5_decode1_r##R( \
     uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) { \
   threadgroup float s_xrot[128]; \
   threadgroup float s_yrot[128]; \
-  tfq5_decode_splitk_impl<R, 1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, sg, lane, tg); \
+  const ulong row_w = ulong(tg.x) * (p.C >> 7) * (256ul * R); \
+  tfq5_decode_splitk_impl<R, 1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); \
 } \
 kernel void tf_tfq5_decode4_r##R( \
     const device uint* words [[buffer(0)]], const device half* scales [[buffer(1)]], \
@@ -356,7 +357,8 @@ kernel void tf_tfq5_decode4_r##R( \
     uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) { \
   threadgroup float s_xrot[4 * 128]; \
   threadgroup float s_yrot[4 * 128]; \
-  tfq5_decode_splitk_impl<R, 4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, sg, lane, tg); \
+  const ulong row_w = ulong(tg.x) * (p.C >> 7) * (256ul * R); \
+  tfq5_decode_splitk_impl<R, 4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); \
 } \
 kernel void tf_tfq5_prompt_nax_r##R( \
     const device uint* words [[buffer(0)]], const device half* scales [[buffer(1)]], \
@@ -366,7 +368,8 @@ kernel void tf_tfq5_prompt_nax_r##R( \
     uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]], \
     uint2 tg [[threadgroup_position_in_grid]]) { \
   threadgroup TfTfq5PromptSm sm; \
-  tfq5_prompt_nax_impl<R>(words, scales, lut2048, sv, x_rot, Y, p, sm, sg, lane, tid, tg); \
+  const ulong row_w = ulong(tg.x) * (p.C >> 7) * (256ul * R); \
+  tfq5_prompt_nax_impl<R>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); \
 }
 
 DEFINE_TFQ5_METAL_RATE(3)
@@ -377,3 +380,80 @@ DEFINE_TFQ5_METAL_RATE(7)
 DEFINE_TFQ5_METAL_RATE(8)
 DEFINE_TFQ5_METAL_RATE(9)
 DEFINE_TFQ5_METAL_RATE(10)
+
+// Per-128-row-block mixed rate (FLAG_PER_ROWBLK_RATE) Split-K decode (R=1, R=4) and BM=64 NAX prefill.
+kernel void tf_tfq5_decode1_mixed(
+    const device uint* words [[buffer(0)]], const device half* scales [[buffer(1)]],
+    constant half* lut2048 [[buffer(2)]], const device half* su [[buffer(3)]],
+    const device half* sv [[buffer(4)]], const device uchar* X [[buffer(5)]],
+    device uchar* Y [[buffer(6)]], device float* partials [[buffer(7)]],
+    constant TfTfq5Params& p [[buffer(8)]], const device uchar* rowblk_rates [[buffer(9)]],
+    const device ulong* rowblk_word_offs [[buffer(10)]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+    uint3 tg [[threadgroup_position_in_grid]]) {
+  threadgroup float s_xrot[128];
+  threadgroup float s_yrot[128];
+  const uint r2 = uint(rowblk_rates[tg.x]);
+  const ulong row_w = rowblk_word_offs[tg.x];
+  switch (r2) {
+    case 3u:  tfq5_decode_splitk_impl<3,  1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 4u:  tfq5_decode_splitk_impl<4,  1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 5u:  tfq5_decode_splitk_impl<5,  1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 6u:  tfq5_decode_splitk_impl<6,  1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 7u:  tfq5_decode_splitk_impl<7,  1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 8u:  tfq5_decode_splitk_impl<8,  1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 9u:  tfq5_decode_splitk_impl<9,  1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 10u: tfq5_decode_splitk_impl<10, 1>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    default: break;
+  }
+}
+
+kernel void tf_tfq5_decode4_mixed(
+    const device uint* words [[buffer(0)]], const device half* scales [[buffer(1)]],
+    constant half* lut2048 [[buffer(2)]], const device half* su [[buffer(3)]],
+    const device half* sv [[buffer(4)]], const device uchar* X [[buffer(5)]],
+    device uchar* Y [[buffer(6)]], device float* partials [[buffer(7)]],
+    constant TfTfq5Params& p [[buffer(8)]], const device uchar* rowblk_rates [[buffer(9)]],
+    const device ulong* rowblk_word_offs [[buffer(10)]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+    uint3 tg [[threadgroup_position_in_grid]]) {
+  threadgroup float s_xrot[4 * 128];
+  threadgroup float s_yrot[4 * 128];
+  const uint r2 = uint(rowblk_rates[tg.x]);
+  const ulong row_w = rowblk_word_offs[tg.x];
+  switch (r2) {
+    case 3u:  tfq5_decode_splitk_impl<3,  4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 4u:  tfq5_decode_splitk_impl<4,  4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 5u:  tfq5_decode_splitk_impl<5,  4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 6u:  tfq5_decode_splitk_impl<6,  4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 7u:  tfq5_decode_splitk_impl<7,  4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 8u:  tfq5_decode_splitk_impl<8,  4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 9u:  tfq5_decode_splitk_impl<9,  4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    case 10u: tfq5_decode_splitk_impl<10, 4>(words, scales, lut2048, su, sv, X, Y, partials, p, s_xrot, s_yrot, row_w, sg, lane, tg); break;
+    default: break;
+  }
+}
+
+kernel void tf_tfq5_prompt_nax_mixed(
+    const device uint* words [[buffer(0)]], const device half* scales [[buffer(1)]],
+    constant half* lut2048 [[buffer(2)]], const device half* sv [[buffer(3)]],
+    const device half* x_rot [[buffer(4)]], device uchar* Y [[buffer(5)]],
+    constant TfTfq5Params& p [[buffer(6)]], const device uchar* rowblk_rates [[buffer(7)]],
+    const device ulong* rowblk_word_offs [[buffer(8)]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+    uint tid [[thread_index_in_threadgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+  threadgroup TfTfq5PromptSm sm;
+  const uint r2 = uint(rowblk_rates[tg.x]);
+  const ulong row_w = rowblk_word_offs[tg.x];
+  switch (r2) {
+    case 3u:  tfq5_prompt_nax_impl<3>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); break;
+    case 4u:  tfq5_prompt_nax_impl<4>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); break;
+    case 5u:  tfq5_prompt_nax_impl<5>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); break;
+    case 6u:  tfq5_prompt_nax_impl<6>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); break;
+    case 7u:  tfq5_prompt_nax_impl<7>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); break;
+    case 8u:  tfq5_prompt_nax_impl<8>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); break;
+    case 9u:  tfq5_prompt_nax_impl<9>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); break;
+    case 10u: tfq5_prompt_nax_impl<10>(words, scales, lut2048, sv, x_rot, Y, p, sm, row_w, sg, lane, tid, tg); break;
+    default: break;
+  }
+}

@@ -1,6 +1,13 @@
 //! TFQ5 (`PWV5` v5 + `TFP5` v5, 1.5..5.0 bpw Weyl-Golden-Angle Gaussian Trellis) format, validators, and CPU ref.
 const std = @import("std");
 pub const tables = @import("tfq5_tables.zig");
+pub const mixed = @import("tfq5_mixed.zig");
+pub const RowblkMeta = mixed.RowblkMeta;
+pub const ExpertMeta = mixed.ExpertMeta;
+pub const MoeActMode = mixed.MoeActMode;
+pub const rowblkMetaBytes = mixed.rowblkMetaBytes;
+pub const dequantizeMixed = mixed.dequantizeMixed;
+pub const matvecRefMixed = mixed.matvecRefMixed;
 
 pub const magic_pwv5: u32 = 0x35565750;
 pub const magic_tfp5: u32 = 0x35504654;
@@ -84,17 +91,17 @@ pub const Tfp5TensorMeta = extern struct {
     pub fn origR(self: *align(1) const Tfp5TensorMeta) u32 {
         return if (self.orig_r != 0) self.orig_r else self.r;
     }
-
     pub fn origC(self: *align(1) const Tfp5TensorMeta) u32 {
         return if (self.orig_c != 0) self.orig_c else self.c;
     }
-
     pub fn hasSu(self: *align(1) const Tfp5TensorMeta) bool {
         return (self.flags & flag_has_su) != 0;
     }
-
     pub fn hasSv(self: *align(1) const Tfp5TensorMeta) bool {
         return (self.flags & flag_has_sv) != 0;
+    }
+    pub fn isMixed(self: *align(1) const Tfp5TensorMeta) bool {
+        return (self.flags & flag_per_rowblk_rate) != 0;
     }
 };
 
@@ -130,6 +137,7 @@ pub const PwV5TablesInfo = struct {
 };
 
 pub const Tfp5Shard = struct {
+    bytes: []const u8,
     header: Tfp5Header,
     metas: []align(1) const Tfp5TensorMeta,
     scales: []align(1) const u16,
@@ -140,27 +148,21 @@ pub const Tfp5Shard = struct {
         for (self.metas) |*m| if (std.mem.eql(u8, m.nameSlice(), name)) return m;
         return null;
     }
-
     pub fn tensorWords(self: Tfp5Shard, m: *align(1) const Tfp5TensorMeta) []align(1) const u32 {
-        const off: usize = @intCast(m.word_off);
-        const len: usize = @intCast(m.word_count);
-        return self.weights[off..][0..len];
+        return self.weights[@intCast(m.word_off)..][0..@intCast(m.word_count)];
     }
-
     pub fn tensorScales(self: Tfp5Shard, m: *align(1) const Tfp5TensorMeta) []align(1) const u16 {
-        const off: usize = m.sc_off;
-        const len: usize = @intCast(matScales(m.r, m.c));
-        return self.scales[off..][0..len];
+        return self.scales[m.sc_off..][0..@intCast(matScales(m.r, m.c))];
     }
-
     pub fn tensorSu(self: Tfp5Shard, m: *align(1) const Tfp5TensorMeta) ?[]align(1) const u16 {
-        if (!m.hasSu()) return null;
-        return self.su_sv[m.su_off..][0..m.c];
+        return if (m.hasSu()) self.su_sv[m.su_off..][0..m.c] else null;
     }
-
     pub fn tensorSv(self: Tfp5Shard, m: *align(1) const Tfp5TensorMeta) ?[]align(1) const u16 {
-        if (!m.hasSv()) return null;
-        return self.su_sv[m.sv_off..][0..m.r];
+        return if (m.hasSv()) self.su_sv[m.sv_off..][0..m.r] else null;
+    }
+    pub fn rowblkMeta(self: Tfp5Shard, m: *align(1) const Tfp5TensorMeta) ?RowblkMeta {
+        if (!m.isMixed()) return null;
+        return mixed.validateRowblkMeta(self.bytes, m.block_meta_off, m.r, m.c, m.word_count) catch null;
     }
 };
 
@@ -278,20 +280,23 @@ pub fn validateTfp5Shard(bytes: []const u8) Error!Tfp5Shard {
     const raw_su_sv = bytes[@intCast(h.off_su_sv)..@intCast(h.off_weights)];
     const raw_weights = bytes[@intCast(h.off_weights)..@intCast(w_end)];
 
+    const susv_end = try mixed.susvUsedEnd(h.off_su_sv, metas);
     for (metas) |*m| {
         if (m.nameSlice().len == 0) return error.InvalidTfq5Shard;
         if (m.r == 0 or m.c == 0 or (m.r % 128) != 0 or (m.c % 128) != 0) return error.InvalidTfq5Geometry;
         if (m.orig_r > m.r or m.orig_c > m.c) return error.InvalidTfq5Geometry;
-        if ((m.flags & flag_per_rowblk_rate) != 0) return error.InvalidTfq5Rate;
-        if (m.block_meta_off != 0) return error.InvalidTfq5Shard;
-
-        const ew = try tensorU32Words(m.r, m.c, m.rate_x2);
+        if (m.isMixed()) {
+            if (m.rate_x2 != 0) return error.InvalidTfq5Rate;
+            try mixed.checkBlockMetaNonOverlap(h, m, meta_end, sc_end, susv_end, w_end);
+            _ = try mixed.validateRowblkMeta(bytes, m.block_meta_off, m.r, m.c, m.word_count);
+        } else {
+            if (m.block_meta_off != 0) return error.InvalidTfq5Shard;
+            if (m.word_count != try tensorU32Words(m.r, m.c, m.rate_x2)) return error.InvalidTfq5Shard;
+        }
         const es = matScales(m.r, m.c);
         const w_last = std.math.add(u64, m.word_off, m.word_count) catch return error.Tfq5Overflow;
         const s_last = std.math.add(u64, m.sc_off, es) catch return error.Tfq5Overflow;
-        if (m.word_count != ew or w_last > h.total_weight_words or s_last > h.total_scale_halfs) {
-            return error.InvalidTfq5Shard;
-        }
+        if (w_last > h.total_weight_words or s_last > h.total_scale_halfs) return error.InvalidTfq5Shard;
         if (m.hasSu()) {
             if (m.su_off == no_vec) return error.InvalidTfq5Shard;
             const end = std.math.add(u64, m.su_off, m.c) catch return error.Tfq5Overflow;
@@ -312,6 +317,7 @@ pub fn validateTfp5Shard(bytes: []const u8) Error!Tfp5Shard {
     }
 
     return .{
+        .bytes = bytes,
         .header = h,
         .metas = metas,
         .scales = std.mem.bytesAsSlice(u16, raw_scales),

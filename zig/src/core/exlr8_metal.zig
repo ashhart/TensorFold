@@ -5,6 +5,7 @@ pub const projection = @import("exlr8_projection.zig");
 pub const prompt = @import("exlr8_prompt.zig");
 pub const dense_gpu = @import("exlr8_dense_gpu.zig");
 pub const tfq5 = @import("tfq5_metal.zig");
+pub const tfq5_store = @import("tfq5_metal_store.zig");
 
 test {
     _ = projection;

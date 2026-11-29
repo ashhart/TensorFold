@@ -6,6 +6,7 @@ const fmt = cuda.tfq3_format;
 const tf5fmt = fmt.tfq5;
 const tp = fmt.tfq_tp;
 const tf5 = cuda.tfq5;
+const mixed_tests = @import("tfq5_mixed_tests.zig");
 
 fn cosine(a: []const f64, b: []const f64) f64 {
     var dot: f64 = 0;
@@ -306,6 +307,8 @@ pub fn run(gpu: check.Gpu) !void {
         try testRateParity(gpu, &k5, tables, stream, sm, @intCast(r_usize));
     }
     try testTpGpuParity(gpu, &k5, tables, stream);
+    try mixed_tests.testMixedRowblkParity(gpu, &k5, tables, stream, sm);
+    try mixed_tests.testMoeParity(gpu, &k5, tables, stream);
 }
 
 pub fn bench(gpu: check.Gpu) !void {

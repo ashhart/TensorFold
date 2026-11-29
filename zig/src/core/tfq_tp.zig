@@ -447,6 +447,12 @@ pub fn sliceTfq3Row(
     };
 }
 
+pub const mixed = @import("tfq_tp_mixed.zig");
+pub const Tfq5MixedShard = mixed.Tfq5MixedShard;
+pub const colSpanTfq5Mixed = mixed.colSpanTfq5Mixed;
+pub const sliceTfq5ColMixed = mixed.sliceTfq5ColMixed;
+pub const sliceTfq5RowMixed = mixed.sliceTfq5RowMixed;
+
 test {
     _ = @import("tfq_tp_test.zig");
 }
