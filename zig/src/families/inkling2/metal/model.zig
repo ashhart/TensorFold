@@ -7,6 +7,7 @@ const layer_plan = @import("../plan.zig");
 const ck = @import("../../../core/checkpoint_metal.zig");
 const shards = @import("core").checkpoint_host;
 const attention = @import("attention.zig");
+const commit = @import("commit.zig");
 const glue = @import("glue.zig");
 const experts = @import("experts.zig");
 const loop = @import("loop.zig");
@@ -254,6 +255,7 @@ pub const Model = struct {
     checkpoint: ck.Checkpoint,
     weights: Weights,
     weight_plan: layer_plan.Plan,
+    commit_visits: u8 = commit.default_visits,
     attention: attention.Kernels,
     relbias_min: u32,
     glue: glue.Pipelines,
@@ -308,6 +310,7 @@ pub const Model = struct {
         try admitConfig(&m.config);
         m.batch_reset = try sys.environment.read(bool, "TF_INKLING2_BATCH_RESET", false);
         m.relbias_min = try env.read(u32, "TF_INKLING2_RELBIAS", attention.relbias.default_min_context);
+        m.commit_visits = try commit.visitsFromEnv();
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         m.queue = try m.device.queue();

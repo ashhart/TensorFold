@@ -287,6 +287,9 @@ Not in the table: `h3` (MiniMax H3 denoising blocks), `drama3` (speech), `moss_i
 the HIP OCR families `dots_mocr` and `glm_ocr`. They are not autoregressive text servers on the lane host, so few rows
 apply.
 
+Inkling 2 Mini also has no column. Ordered Metal forward piece commits are prepared with eight visits per piece;
+`TF_INKLING2_COMMIT_VISITS=0` retains one commit. Encoder order is unchanged; device speed is still unmeasured.
+
 ## Rough gain
 
 A rough size of each optimization's effect where it applies, before measuring a family: `low` under 3 %, `medium`

@@ -5,6 +5,7 @@ test {
     _ = @import("attention_test.zig");
     _ = @import("relbias_test.zig");
     _ = @import("explain_test.zig");
+    _ = @import("commit_test.zig");
     _ = @import("dense_tail_test.zig");
     _ = @import("glue_test.zig");
     _ = @import("experts_test.zig");

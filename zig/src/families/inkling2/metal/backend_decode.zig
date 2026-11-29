@@ -5,6 +5,7 @@ const st = @import("state.zig");
 const fwd = @import("forward.zig");
 const sample = @import("sample.zig");
 const flight = @import("flight.zig");
+const commit = @import("commit.zig");
 const be = lanes.backend;
 const mtl = @import("metal");
 const draws = @import("draw.zig");
@@ -75,17 +76,17 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
         .value => |v| try self.ring.takeWrite(v),
     };
     const out = try self.ring.take();
-    var cb: mtl.CommandBuffer = undefined;
+    var pieces: commit.Set(mtl) = .{};
     try fwd.run(self.model, &self.scratch, cache, &.{0}, .{
         .ids = self.ring.slotOf(in),
         .meta = self.ring.setMeta(out, cache.len),
         .decode = true,
         .draw = .{ .how = sample.drawHow(stream.sampling, position), .out = self.ring.slotOf(out) },
-        .flight = &cb,
+        .flight = &pieces,
         .taps = taps,
         .profile = profiler(self),
     });
-    self.ring.flights.appendAssumeCapacity(.{ .end = out + 1, .cb = cb });
+    self.ring.flights.appendAssumeCapacity(.{ .end = out + 1, .pieces = pieces });
     if (self.prepared) cache.tap = .{ .buf = self.scratch.taps, .start = @intCast(cache.len), .rows = 1, .gen = generation };
     cache.len += 1;
     finish(self, decode_start);
