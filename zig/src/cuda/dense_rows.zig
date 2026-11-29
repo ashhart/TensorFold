@@ -18,6 +18,10 @@ pub const DenseRows = struct {
     mod: Module,
     fns: [tiles.len]Function,
     scaled_fns: [tiles.len]Function,
+    c_fns: [tiles.len]Function = undefined,
+    c_scaled_fns: [tiles.len]Function = undefined,
+    c_ok: [tiles.len]bool = .{ false, false, false, false },
+    use_cols: bool = false,
 
     pub fn load(d: *const Driver) !DenseRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -29,8 +33,23 @@ pub const DenseRows = struct {
             fns[i] = try mod.function(std.fmt.comptimePrint("tf_dense_rows_{d}", .{t}));
             scaled[i] = try mod.function(std.fmt.comptimePrint("tf_dense_rows_scaled_{d}", .{t}));
         }
-        return .{ .mod = mod, .fns = fns, .scaled_fns = scaled };
+        var c_fns: [tiles.len]Function = fns;
+        var c_scaled: [tiles.len]Function = scaled;
+        var c_ok: [tiles.len]bool = .{ false, false, false, false };
+        if (@import("sys").environment.read(bool, "TF_DENSE_ROWS_COLS", false) catch false) {
+            inline for (tiles, cols, 0..) |t, c, i| {
+                const uf = mod.function(std.fmt.comptimePrint("tf_dense_rows_c{d}_{d}", .{ c, t })) catch null;
+                const sf = mod.function(std.fmt.comptimePrint("tf_dense_rows_scaled_c{d}_{d}", .{ c, t })) catch null;
+                if (uf != null and sf != null) {
+                    c_fns[i] = uf.?;
+                    c_scaled[i] = sf.?;
+                    c_ok[i] = true;
+                }
+            }
+        }
+        return .{ .mod = mod, .fns = fns, .scaled_fns = scaled, .c_fns = c_fns, .c_scaled_fns = c_scaled, .c_ok = c_ok, .use_cols = true };
     }
+    const cols = [_]usize{ 4, 4, 4, 2 };
 
     pub fn unload(g: *DenseRows) void {
         g.mod.unload();
@@ -60,7 +79,10 @@ pub const DenseRows = struct {
         a.add(@as(i32, @intCast(m)));
         a.add(@as(i32, @intCast(n)));
         a.add(@as(i32, @intCast(k)));
-        const grid: launch_.Dim3 = .{ .x = @intCast((n + warps - 1) / warps), .y = @intCast((m + tiles[i] - 1) / tiles[i]), .z = 1 };
-        try launch_.launch(if (scale != null) g.scaled_fns[i] else g.fns[i], .{ .grid = grid, .block = .{ .x = warps * 32 } }, s, &a);
+        const use_c = g.use_cols and g.c_ok[i];
+        const per_block = warps * (if (use_c) cols[i] else 1);
+        const grid: launch_.Dim3 = .{ .x = @intCast((n + per_block - 1) / per_block), .y = @intCast((m + tiles[i] - 1) / tiles[i]), .z = 1 };
+        const f = if (use_c) (if (scale != null) g.c_scaled_fns[i] else g.c_fns[i]) else if (scale != null) g.scaled_fns[i] else g.fns[i];
+        try launch_.launch(f, .{ .grid = grid, .block = .{ .x = warps * 32 } }, s, &a);
     }
 };
