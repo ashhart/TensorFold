@@ -96,7 +96,7 @@ uint bf16_add_mixed(uint hn, uint hs) {
     // dominates, so its sign is the result's.
     int t = int((0x80u | (hn & 0x7fu)) << (en - 1u));
     t += (((hn ^ hs) & 0x8000u) != 0u) ? -int(hs & 0x7fu) : int(hs & 0x7fu);
-    return pack_f32(hn & 0x8000u, uint(t), 16u);
+    return pack_f32((hn & 0x8000u) << 16u, uint(t), 16u);
 }
 
 // Exact IEEE add of two BF16 operands; returns the F32 bit pattern of the
