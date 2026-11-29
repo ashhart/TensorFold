@@ -39,6 +39,7 @@ pub const triton = @import("triton.zig");
 pub const aot = @import("aot.zig");
 pub const aot_pdl = @import("aot_pdl.zig");
 pub const kernels = @import("kernels.zig");
+pub const affine4_kernels = @import("affine4_kernels.zig");
 pub const qmmf_shared = @import("qmmf_shared.zig");
 pub const qmmf = @import("qmmf.zig");
 pub const qmmf_part_bytes = @import("qmmf_part_bytes.zig");
