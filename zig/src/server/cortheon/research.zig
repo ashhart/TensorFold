@@ -251,7 +251,7 @@ test "automatic pre-research budget adapts to the configured context window" {
     try std.testing.expectEqual(@as(usize, max_queries), presearchBudget(small_context_window + 1).queries);
     try std.testing.expectEqual(@as(usize, max_pages), presearchBudget(32768).pages);
     try std.testing.expect(std.mem.indexOf(u8, plannerPrompt(4096), "one concise web search query") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plannerPrompt(32768), "up to three") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plannerPrompt(32768), "up to 3 short queries") != null);
 }
 
 test "planner replies become clean queries; a goal becomes one when the planner gives none" {
