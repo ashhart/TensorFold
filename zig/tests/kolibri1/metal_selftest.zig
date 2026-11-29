@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const core = @import("core");
 const k1 = @import("kolibri1_metal");
 const exact = @import("metal_exact.zig");
+const vs = @import("metal_against.zig");
 
 const fwd = k1.forward;
 
@@ -12,6 +13,10 @@ const usage =
     \\  DIR    holds the seeded checkpoint (written when DIR has no config.json; default kolibri1-selftest)
     \\  plant  a planted fault: glue:1-3, rows:1-3 or moe:1-3 in the kernels; swap:1 or route:1 on a copy of
     \\         Metal's outputs for the exact gate (one row's token, one row's route); the run must fail (exit 1)
+    \\       tf-kolibri-metal against DUMP [--dir BASE] [--plant BLOCK:N]
+    \\  DUMP   a CUDA `kolibri-fixture` dump: its checkpoints rewritten under BASE (default kolibri1-against) and
+    \\         matched by sha256; every token and route must equal CUDA's on the -exact cases (others: info);
+    \\         plant glue/rows/moe as above, or token:1 / route:1 on the copy of CUDA's dump
     \\Exit 0: every gate passed; 1: a gate failed; 2: usage or setup.
     \\
 ;
@@ -135,10 +140,41 @@ fn plant(text: []const u8) !Plant {
     return error.Usage;
 }
 
+fn against(init: std.process.Init, args: []const [:0]const u8) !u8 {
+    var base: []const u8 = "kolibri1-against";
+    var ctl: fwd.Ctl = .{};
+    var host: vs.Plant = .none;
+    var i: usize = 1;
+    while (i + 1 < args.len) : (i += 2) {
+        if (std.mem.eql(u8, args[i], "--dir")) {
+            base = args[i + 1];
+        } else if (std.mem.eql(u8, args[i], "--plant")) {
+            if (std.mem.eql(u8, args[i + 1], "token:1")) host = .token else if (std.mem.eql(u8, args[i + 1], "route:1")) host = .route else {
+                const p = plant(args[i + 1]) catch return usageExit();
+                if (p.host != .none) return usageExit();
+                ctl = p.ctl;
+            }
+        } else return usageExit();
+    }
+    if (i != args.len) return usageExit();
+    var arena: std.heap.ArenaAllocator = .init(init.gpa);
+    defer arena.deinit();
+    const ok = try vs.run(arena.allocator(), init.gpa, init.io, args[0], base, ctl, host);
+    const planted = ctl.glue + ctl.rows + ctl.moe != 0 or host != .none;
+    std.debug.print("{s} kolibri1 metal against cuda{s}\n", .{ if (ok) "PASS" else "FAIL", if (planted) " (planted)" else "" });
+    return if (ok) 0 else 1;
+}
+
+fn usageExit() u8 {
+    std.debug.print("{s}", .{usage});
+    return 2;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len >= 3 and std.mem.eql(u8, args[1], "against")) return against(init, args[2..]);
     if (args.len < 2 or !std.mem.eql(u8, args[1], "selftest")) {
         std.debug.print("{s}", .{usage});
         return 2;
@@ -175,9 +211,9 @@ pub fn main(init: std.process.Init) !u8 {
     var w = try k1.weights.load(gpa, io, device, dir_path);
     defer w.deinit();
     const c = w.config;
-    var prng = std.Random.DefaultPrng.init(0x4b31);
+    var prng = std.Random.DefaultPrng.init(k1.fixture.prompt_seed);
     const ids = try a.alloc(u32, tokens_n);
-    for (ids) |*t| t.* = prng.random().uintLessThan(u32, @intCast(c.vocab));
+    k1.fixture.prompt(prng.random(), ids, c.vocab);
     const other = try a.dupe(u32, ids);
     for (other[prefix..]) |*t| t.* = prng.random().uintLessThan(u32, @intCast(c.vocab));
 
