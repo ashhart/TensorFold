@@ -54,13 +54,15 @@ pub const Produce = struct {
     streams: std.atomic.Value(u32) = .init(0), // reads under way (HTTP): the producer stops after them
     building: std.atomic.Value(u32) = .init(0), // exports converting on their own threads (`exportedBg`)
     pending: std.AutoHashMapUnmanaged([16]u8, void) = .empty, // their ids, under `lock`: a reader waits for them
-
-    /// The most exports converting at once; one more converts on the caller's thread.
-    pub const max_building: u32 = 2;
     stopping: std.atomic.Value(bool) = .init(false),
     read_hook: ?*const fn (?*anyopaque) void = null,
     read_hook_ctx: ?*anyopaque = null,
+    cut_hook: ?*const fn (?*anyopaque) void = null,
+    cut_hook_ctx: ?*anyopaque = null,
     dump_fault: ?DumpStep = null, // a test's seam: the dump step that fails
+
+    /// The most exports converting at once; one more converts on the caller's thread.
+    pub const max_building: u32 = 2;
 
     /// The steps of a dump after its tokens are written, each a place a test makes it fail.
     pub const DumpStep = enum { create, write, flush, rename };
@@ -403,21 +405,22 @@ pub const Produce = struct {
         defer p.unlease(h);
         defer p.drop(saved);
         _ = h.feeder.?.drain(h.feeder.?.ptr);
-        cx.complete(h.built, saved.cap.state) catch |err| return p.failStream(h, id, @errorName(err));
-        p.table.touch(id);
+        cx.completeParts(h.built, saved.cap.state) catch |err| return p.failStream(h, id, @errorName(err));
+        if (p.cut_hook) |hook| hook(p.cut_hook_ctx);
+        p.table.completeStream(id);
         log.info("handoff {x}: {d} tokens, {d} parts streamed ({d} MiB)", .{ &id, tokens.len, h.built.parts.len, h.built.bytes >> 20 });
         if (p.opts.dump != null) p.dump(h.built, tokens) catch |err| log.warn("handoff {x}: not written to a file ({t})", .{ &id, err });
     }
 
-    /// Streamed export `h` (pinned by the caller) fails now: feeder stopped, bytes off the cap, OPEN/PULL told `why`.
+    /// Streamed export `h` (pinned by the caller) fails now: feeder stopped, failure & TTL published atomically.
     fn failStream(p: *Produce, h: *Held, id: [16]u8, why: []const u8) void {
-        h.built.exp.progress.?.fail(why); // a PULL already past the table's lookup answers with the failure
         while (!p.lock.tryLock()) std.atomic.spinLoopHint();
         const feeder = h.feeder;
         h.feeder = null; // no lease reaches it again, and `release` has nothing left to stop
         p.lock.unlock();
         if (feeder) |f| f.stop(f.ptr);
-        p.table.fail(id, why) catch {}; // the serving thread frees the export once it reaps its request
+        if (p.cut_hook) |hook| hook(p.cut_hook_ctx);
+        p.table.failStream(id, h.built.exp.progress, why) catch {};
     }
 
     fn convert(p: *Produce, id: [16]u8, tokens: []u32, saved: *Saved) void {

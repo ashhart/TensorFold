@@ -361,3 +361,84 @@ test "active prefill stream exceeding TTL stays alive while decoder waits on PUL
     try std.testing.expectEqual(@as(u64, 0), p.table.held_bytes);
     try std.testing.expectEqual(fabric.wire.Kind.@"error", try d.ask(.pull, id, 0, &said));
 }
+
+fn sweepHook(ctx: ?*anyopaque) void {
+    const p: *serve.Produce = @ptrCast(@alignCast(ctx.?));
+    test_clock_ns += 300 * std.time.ns_per_s;
+    p.sweep();
+}
+
+test "synchronized cut versus expiry publishes whole export atomically without losing to sweep" {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const fake = try t.Fake.init(upto);
+    defer fake.deinit();
+    test_clock_ns = 1_000_000_000;
+    var p: serve.Produce = .{
+        .gpa = gpa,
+        .io = io,
+        .source = fake.source(),
+        .opts = .{ .link = "tf-test", .model = "dsv41-test", .ttl_ns = 120 * std.time.ns_per_s },
+        .table = .{ .gpa = gpa, .ttl_ns = 120 * std.time.ns_per_s, .clock = fakeClock },
+    };
+    defer cleanup(&p);
+    p.cut_hook = sweepHook;
+    p.cut_hook_ctx = &p;
+    const tokens = try t.tokensOf(a, upto);
+    const id: [16]u8 = @splat(0x7b);
+    var spy: Spy = undefined;
+    try begin(&p, &spy, id, tokens);
+    var d: Decoder = undefined;
+    try d.init(&p);
+    defer d.deinit();
+    var said: []const u8 = "";
+    try std.testing.expectEqual(fabric.wire.Kind.manifest, try d.ask(.open, id, 0, &said));
+
+    // Cut hook fires an expiry sweep 300s after start between part completion and table.completeStream.
+    p.exportedBg(id, tokens, try p.save(upto));
+    p.sweep();
+    try std.testing.expectEqual(@as(usize, 1), p.held.count());
+    try std.testing.expect(p.table.get(id).?.ready.progress.?.whole.load(.acquire));
+    try std.testing.expectEqual(fabric.wire.Kind.data, try d.ask(.pull, id, 0, &said));
+    try std.testing.expect(p.discard(id));
+}
+
+test "synchronized failure versus expiry publishes reason atomically without losing to sweep" {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const fake = try t.Fake.init(upto);
+    defer fake.deinit();
+    test_clock_ns = 1_000_000_000;
+    var p: serve.Produce = .{
+        .gpa = gpa,
+        .io = io,
+        .source = fake.source(),
+        .opts = .{ .link = "tf-test", .model = "dsv41-test", .ttl_ns = 120 * std.time.ns_per_s },
+        .table = .{ .gpa = gpa, .ttl_ns = 120 * std.time.ns_per_s, .clock = fakeClock },
+    };
+    defer cleanup(&p);
+    p.cut_hook = sweepHook;
+    p.cut_hook_ctx = &p;
+    const tokens = try t.tokensOf(a, upto);
+    const id: [16]u8 = @splat(0x7c);
+    var spy: Spy = undefined;
+    try begin(&p, &spy, id, tokens);
+    var d: Decoder = undefined;
+    try d.init(&p);
+    defer d.deinit();
+    var said: []const u8 = "";
+    try std.testing.expectEqual(fabric.wire.Kind.manifest, try d.ask(.open, id, 0, &said));
+
+    // Failure hook fires an expiry sweep 300s after start between feeder.stop() and table.failStream.
+    const why = "cancelled past TTL before cut";
+    p.failed(id, why);
+    p.sweep();
+    try std.testing.expectEqualStrings(why, p.table.get(id).?.failed);
+    try std.testing.expectEqual(fabric.wire.Kind.@"error", try d.ask(.pull, id, 0, &said));
+    try std.testing.expectEqualStrings(why, said);
+    test_clock_ns += 200 * std.time.ns_per_s;
+    p.sweep();
+    try std.testing.expect(p.table.get(id) == null);
+}
