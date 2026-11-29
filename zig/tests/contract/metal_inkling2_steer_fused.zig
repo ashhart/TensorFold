@@ -51,9 +51,12 @@ pub const Probe = struct {
     const vt = g.hooks(Probe);
     /// rows, queries in n, sources in k: decode and verify rows, the deepest mixes, and whole prompt chunks
     pub const served = [_]c.Shape{
-        .{ .rows = 1, .n = hidden, .k = 1 },       .{ .rows = 3, .n = 2 * hidden, .k = 2 }, .{ .rows = 5, .n = 3 * hidden, .k = 3 },
-        .{ .rows = 8, .n = hidden, .k = 4 },       .{ .rows = 2, .n = 2 * hidden, .k = 5 }, .{ .rows = 32, .n = hidden, .k = 5 },
-        .{ .rows = 256, .n = 2 * hidden, .k = 3 }, .{ .rows = 256, .n = hidden, .k = 5 },
+        .{ .rows = 1, .n = hidden, .k = 1 },     .{ .rows = 4, .n = hidden, .k = 3 },
+        .{ .rows = 8, .n = hidden, .k = 4 },     .{ .rows = 32, .n = hidden, .k = 5 },
+        .{ .rows = 256, .n = hidden, .k = 5 },   .{ .rows = 3, .n = 2 * hidden, .k = 2 },
+        .{ .rows = 2, .n = 2 * hidden, .k = 5 }, .{ .rows = 256, .n = 2 * hidden, .k = 3 },
+        .{ .rows = 3, .n = 3 * hidden, .k = 2 }, .{ .rows = 5, .n = 3 * hidden, .k = 3 },
+        .{ .rows = 5, .n = 3 * hidden, .k = 4 }, .{ .rows = 8, .n = 3 * hidden, .k = 5 },
     };
 
     fn depth(_: c.Shape) usize {
