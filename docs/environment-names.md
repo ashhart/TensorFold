@@ -643,6 +643,7 @@ reports the setting's own value, does not count as logging.
 | `TF_HY4_ENGRAM` | release, tool, test | other |
 | `TF_HY4_MEM_FLOOR_GIB` | tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
+| `TF_INK2_GPU_TOKENS` | release, tool, test | other |
 | `TF_INKLING2_BATCH_RESET` | release, tool, test | other |
 | `TF_INKLING2_DRAFT_HEAD_Q4` | release, tool, test | other |
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
