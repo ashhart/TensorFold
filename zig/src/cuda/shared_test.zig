@@ -91,6 +91,21 @@ const Fake = struct {
     }
 };
 
+test "Context.view retains the primary, makes it current, then restores the thread's own and drops the retain" {
+    var d = Fake.driver(stale, 3);
+    source.setCurrent(stale);
+    defer source.setCurrent(null);
+    var v = try Context.view(&d, 2);
+    try std.testing.expectEqual(Fake.primary(7), v.ctx.handle); // ordinal 2 names device 7
+    try std.testing.expectEqual(Fake.primary(7), Fake.current);
+    try std.testing.expectEqual(@as(usize, 1), Fake.retains);
+    try std.testing.expectEqual(stale, source.current()); // a plan claims no copy source of its own
+    v.deinit();
+    try std.testing.expectEqual(stale, Fake.current); // the thread's own context is what it was
+    try std.testing.expectEqual(@as(usize, 1), Fake.releases);
+    try std.testing.expectEqual(@as(abi.Device, 7), Fake.released);
+}
+
 test "Context.shared keeps the host's current primary context, on its own device, and makes nothing current" {
     var d = Fake.driver(Fake.primary(3), 3);
     source.setCurrent(stale);

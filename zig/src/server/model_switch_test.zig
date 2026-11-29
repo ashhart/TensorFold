@@ -61,7 +61,7 @@ test "switch: a switch is claimed once, names its state and starts from the prod
     try t.expectEqual(@as(u64, 0), sw.readings.baseline_bytes);
     try t.expectEqual(@as(u64, 0), sw.readings.released_bytes);
     try t.expect(!sw.readings.started and !sw.readings.engine_closed and !sw.readings.release_ok);
-    try t.expect(sw.history_len == 0 and sw.problem.len == 0 and sw.baseline == null);
+    try t.expect(sw.history_len == 0 and sw.problem.len == 0 and sw.owned_baseline == null);
     sw.state.store(.draining, .release);
     try t.expect(model_switch.switching(&sw));
     try t.expectEqual(model_switch.State.draining, sw.state.load(.acquire));

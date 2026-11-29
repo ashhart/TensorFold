@@ -9,7 +9,7 @@ const start = fixture.start;
 const startSwitch = fixture.startSwitch;
 const stop = fixture.stop;
 const request = fixture.request;
-const fake_free = &fixture.fake_free;
+
 const Background = fixture.Background;
 const chatBody = fixture.chatBody;
 const switchBody = fixture.switchBody;
@@ -29,7 +29,6 @@ test "switch: a whole switch walks READY -> DRAINING -> UNLOADING -> LOADING -> 
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -82,7 +81,8 @@ test "switch: a candidate that does not fit is a 413 no-op and the current model
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(1 << 20, .release); // a single MiB free: the candidate's reserve cannot fit
+    fixture.device_free = 1 << 20; // a single MiB free on the device: the candidate cannot fit
+    fixture.plan_device_need = 4 << 30; // and it needs 4 GiB of device bytes
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -113,7 +113,6 @@ test "switch: without --allow-switch the route is unknown and no switch field, g
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -147,7 +146,6 @@ test "switch: keys gate it (no key, read scope), an admin key switches, and keye
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -185,7 +183,6 @@ test "switch: while one runs, a second switch is a 409 and inference is a 503 en
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -242,7 +239,6 @@ test "switch: an in-flight reply finishes before the unload, and a straggler end
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -299,7 +295,6 @@ test "switch: an incomplete release fails closed, and neither a retry nor unrela
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     // the outgoing model reports 16 GiB and its close gives back only 8: the process keeps the other half
     fx.a.memory_bytes = 16 << 30;
     fx.refund = 8 << 30;
@@ -330,8 +325,8 @@ test "switch: an incomplete release fails closed, and neither a retry nor unrela
     try expectStatus(inference, 503);
     try t.expect(std.mem.indexOf(u8, inference.body, "engine_switching") != null);
 
-    // an unrelated process freeing this host's memory is not this model's release: the footprint is unchanged
-    _ = fake_free.fetchAdd(16 << 30, .release);
+    // an unrelated process freeing this host's memory is not this model's release: the backend ledger is unchanged
+    fixture.host_free +|= 16 << 30;
     const retried = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
     try expectStatus(retried, 503);
     try t.expect(std.mem.indexOf(u8, retried.body, "model_memory_not_released") != null);
@@ -347,7 +342,6 @@ test "switch: a verified close that then fails to load may be retried" {
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     fx.a.memory_bytes = 256 << 20; // a close that does return A's memory
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
@@ -384,7 +378,6 @@ test "switch: a load failure fails closed and keeps the server diagnosable" {
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -418,7 +411,6 @@ test "switch: a tokenizer the server does not serve is refused before any teardo
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -445,7 +437,6 @@ test "switch: a refused C after A to B leaves B serving while resident, parked a
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -498,7 +489,6 @@ test "switch: with --idle-unload the manager's own close and reopen serve the sw
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -530,7 +520,6 @@ test "switch: away and back gives model A the exact tokens a fresh server serves
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
