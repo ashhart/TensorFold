@@ -68,23 +68,29 @@ pub fn renderConnections(w: *std.Io.Writer, open: u32) !void {
 
 /// GET /v1/load: the whole ledger as one object from one read; a group no host fills leaves its keys out.
 pub fn get(srv: anytype, conn: anytype, a: Allocator) void {
-    const snap = srv.load.read();
-    // --allow-switch: the switch object and the served name come from one coherent read
+    // --allow-switch: the ledger, the served name and the switch object come from one lock-held read
     const model_switch = @import("model_switch.zig");
     const held = model_switch.lockRead(srv);
-    defer model_switch.unlockRead(srv);
+    const snap = srv.load.read();
+    const built = body(srv, a, snap, held);
+    model_switch.unlockRead(srv);
+    const value = built catch return;
+    conn.quiet_log = true;
+    @import("routes.zig").sendValue(conn, a, 200, value);
+}
+
+/// The load object built under the switch's lock; the caller sends it after releasing the lock.
+fn body(srv: anytype, a: Allocator, snap: ledger.Snapshot, held: bool) Allocator.Error!Value {
+    const model_switch = @import("model_switch.zig");
     const now_s = @as(f64, @floatFromInt(std.Io.Clock.real.now(srv.io).toNanoseconds())) / 1e9;
-    const body = object(a, snap, now_s, srv.config.served_name) catch return;
-    if (srv.switch_state) |sw| {
-        const value = model_switch.object(a, sw) catch return;
-        body.object.put(a, "switch", value) catch return;
-    }
+    const name = if (srv.switch_state) |sw| (if (sw.gen) |g| g.name else srv.config.served_name) else srv.config.served_name;
+    const out = try object(a, snap, now_s, name);
+    if (srv.switch_state) |sw| try out.object.put(a, "switch", try model_switch.object(a, sw));
     if (!snap.parked and !held) {
         const info = if (srv.idle_manager) |m| m.readInfo(srv) else srv.info;
-        @import("draft_kv.zig").put(a, body.object, info.draft_kv) catch return;
+        try @import("draft_kv.zig").put(a, out.object, info.draft_kv);
     }
-    conn.quiet_log = true;
-    @import("routes.zig").sendValue(conn, a, 200, body);
+    return out;
 }
 
 /// The `/v1/load` object; `now_s` is the read's wall time.

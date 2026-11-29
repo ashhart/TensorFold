@@ -96,14 +96,13 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     } else |_| "";
     // --idle-unload: a resident engine is not parked under the flush; a parked one is not loaded for it
     const idle = srv.idle_manager;
-    // --allow-switch: the engine is being replaced, so no prompt state can answer this now
-    const model_switch = @import("model_switch.zig");
-    const held = model_switch.lockRead(srv);
-    defer model_switch.unlockRead(srv);
-    if (held) {
+    // --allow-switch: the lease keeps a switch that starts after this check from closing the engine under the flush
+    const model_switch_install = @import("model_switch_install.zig");
+    if (model_switch_install.enter(srv)) |_| {
         const message = "a model switch is under way: the prompt cache is not available; retry shortly";
         return routes.sendValue(conn, a, 503, failure(a, message, "server_error", "engine_switching") catch return);
     }
+    defer model_switch_install.leave(srv);
     if (idle) |m| m.begin();
     defer if (idle) |m| m.end();
     if (idle) |m| if (m.isParked()) {

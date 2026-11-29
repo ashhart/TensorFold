@@ -57,9 +57,15 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
         const route = auth.routePath(conn.path);
         const local = @import("keyless_local.zig");
         if (local.deleting(srv, route)) |what| if (!local.allows(srv, conn)) return local.refuse(conn, a, what, delete_body);
-        if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.forget(srv, conn, a);
-        if (std.mem.eql(u8, route, "/v1/slide/facts")) return @import("slide_forget_many.zig").route(srv, conn, a);
-        if (std.mem.startsWith(u8, route, fact_path)) return slide_forget.route(srv, conn, a, route[fact_path.len..]);
+        // the folded-memory deletes borrow the engine's memory vtable: counted, and refused like inference
+        if (std.mem.eql(u8, route, "/v1/slide/graph") or std.mem.eql(u8, route, "/v1/slide/facts") or std.mem.startsWith(u8, route, fact_path)) {
+            const model_switch_install = @import("model_switch_install.zig");
+            if (model_switch_install.enter(srv)) |why| return leaseRefusal(conn, a, why);
+            defer model_switch_install.leave(srv);
+            if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.forget(srv, conn, a);
+            if (std.mem.eql(u8, route, "/v1/slide/facts")) return @import("slide_forget_many.zig").route(srv, conn, a);
+            return slide_forget.route(srv, conn, a, route[fact_path.len..]);
+        }
         if (std.mem.eql(u8, route, recall.path)) return recall.empty(srv, conn, a);
         if (std.mem.eql(u8, route, "/v1/imprint")) return imprint.forget(srv, conn, a);
         if (srv.config.voice.manage and std.mem.startsWith(u8, route, voice_path)) return voice_routes.delete(srv, conn, a, route[voice_path.len..]);
@@ -176,7 +182,13 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         } else |_| "";
         return @import("model_switch.zig").post(srv, conn, a, raw);
     }
-    for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) return tokens.post(srv, conn, a, route);
+    // token and apply-template routes borrow the text and media expanders: counted, and refused like inference
+    for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) {
+        const model_switch_install = @import("model_switch_install.zig");
+        if (model_switch_install.enter(srv)) |why| return leaseRefusal(conn, a, why);
+        defer model_switch_install.leave(srv);
+        return tokens.post(srv, conn, a, route);
+    };
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");
     const is_images = std.mem.eql(u8, route, "/v1/images/generations");
@@ -284,6 +296,15 @@ pub fn draining(conn: *Conn, anthropic_shape: bool) void {
 pub fn waiting(conn: *Conn, anthropic_shape: bool, w: wait.Wait) void {
     var buf: [512]u8 = undefined;
     sendDraining(conn, if (anthropic_shape) wait.anthropicBody(&buf, w) else wait.body(&buf, w));
+}
+
+/// An admin route's lease refusal: the same 503 shapes the gate sends for inference.
+fn leaseRefusal(conn: *Conn, a: Allocator, why: @import("model_switch_install.zig").LeaseError) void {
+    discardBody(conn, a);
+    switch (why) {
+        .draining => draining(conn, false),
+        .switching => waiting(conn, false, wait.engine_switching),
+    }
 }
 
 /// 503 with Retry-After and Connection: close, `body` as JSON.
