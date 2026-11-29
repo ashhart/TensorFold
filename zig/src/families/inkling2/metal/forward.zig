@@ -393,7 +393,7 @@ fn routedExperts(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, laye
         try experts.group(&m.experts, e, x(at(s.route_ids, 0)), gu_call);
         try experts.mma(&m.experts, e, false, x(at(s.mlp_normed, 0)), x(r(w.gu.weight)), x(r(w.gu.scale)), gu_globals, x(at(s.gu, 0)), gu_call);
         try experts.mma(&m.experts, e, true, x(at(s.gu, 0)), x(r(w.down.weight)), x(r(w.down.scale)), down_globals, x(at(s.down, 0)), down_call);
-    } else if (rows >= 2) {
+    } else if (experts.groupedDecode(rows, m.experts.one_row_grouped)) {
         var row0: usize = 0;
         while (row0 < rows) {
             const take: usize = @min(rows - row0, experts.max_grouped_rows);

@@ -46,6 +46,7 @@ const mma_cap: u32 = 256;
 /// A chunk of at least this many rows takes the simdgroup-matrix kernels.
 pub const mma_rows: u32 = 16;
 pub const max_grouped_rows: u32 = plan.max_grouped_rows;
+pub const groupedDecode = plan.groupedDecode;
 
 const MmaGroupArgs = extern struct { pairs: u32, experts: u32, cap: u32 };
 const MmaArgs = extern struct { k: u32, n: u32, topk: u32, cap: u32 };
@@ -53,6 +54,8 @@ pub const Globals = struct { amax: Ref, denominator: Ref };
 
 pub const Pipelines = struct {
     entries: [function_names.len]mtl.Pipeline,
+    /// TF_INKLING2_ONE_ROW_GROUPED=0 keeps decode on the scalar per-pair kernels.
+    one_row_grouped: bool = true,
     /// Each expert's count, then its route pairs: launches in one encoder run in order, so they share it.
     groups: ?mtl.Buffer = null,
     mma: ?[mma_names.len]mtl.Pipeline = null,
@@ -61,6 +64,7 @@ pub const Pipelines = struct {
         var out = try loadSource(device, src.experts);
         errdefer out.deinit();
         try out.loadMma(device, src.experts_mma);
+        out.one_row_grouped = try @import("sys").environment.read(bool, "TF_INKLING2_ONE_ROW_GROUPED", true);
         return out;
     }
 

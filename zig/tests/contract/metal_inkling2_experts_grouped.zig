@@ -51,8 +51,9 @@ pub const GroupProbe = struct {
                 .depth = noDepth,
                 .out = .raw,
                 .nan = .{ .stated = "buckets route pairs by ascending expert ID into <= 8-pair work items preserving pair order" },
-                .tiles = .{ .{ .size = 8, .step = 1, .min = 2 }, .{}, .{} },
+                .tiles = .{ .{ .size = 8, .step = 1, .min = 1 }, .{}, .{} },
                 .served = &.{
+                    .{ .rows = 1, .n = 128, .k = 8 },
                     .{ .rows = 2, .n = 128, .k = 8 },
                     .{ .rows = 4, .n = 128, .k = 8 },
                     .{ .rows = 8, .n = 128, .k = 8 },
@@ -144,7 +145,7 @@ pub const GroupProbe = struct {
 };
 
 pub const Kind = enum { nv_gu, nv_down, mx_gu, mx_down };
-pub const ControlKind = enum { plain, block_drop, tile_drop, arith };
+pub const ControlKind = enum { plain, block_drop, tile_drop, pair_order, arith };
 
 pub const GemmProbe = struct {
     a: std.mem.Allocator,
@@ -170,6 +171,7 @@ pub const GemmProbe = struct {
             .plain => .none,
             .block_drop => .grouped_block_drop,
             .tile_drop => .grouped_tile_drop,
+            .pair_order => .grouped_pair_order,
             .arith => switch (kind) {
                 .nv_gu => .grouped_nv_gu_up,
                 .nv_down => .nv_down_phi,
@@ -218,6 +220,7 @@ pub const GemmProbe = struct {
                 .mx_gu => "metal inkling2 experts tf_ink2_mxfp8_gu_grouped",
                 .mx_down => "metal inkling2 experts tf_ink2_mxfp8_down_grouped",
             },
+            .pair_order => controls.Mutation.grouped_pair_order.name(),
             .block_drop => switch (kind) {
                 .nv_gu => "control: metal inkling2 experts tf_ink2_nvfp4_gu_grouped output block dropped",
                 .nv_down => "control: metal inkling2 experts tf_ink2_nvfp4_down_grouped output block dropped",
@@ -250,8 +253,10 @@ pub const GemmProbe = struct {
                 .mids = if (gu) 3 else 0,
                 .out = .bf16,
                 .replaces = "main's kernel on its one-group-a-pair launch (5e390519d0)",
-                .tiles = .{ .{ .size = 8, .step = 1, .min = 2 }, .{ .size = 64 }, .{} },
+                .tiles = .{ .{ .size = 8, .step = 1, .min = 1 }, .{ .size = 64 }, .{} },
                 .served = if (gu) &.{
+                    .{ .rows = 1, .n = 65, .k = 64 },
+                    .{ .rows = 1, .n = 1152, .k = 2304 },
                     .{ .rows = 2, .n = 65, .k = 64 },
                     .{ .rows = 2, .n = 65, .k = 2304 },
                     .{ .rows = 4, .n = 1152, .k = 2304 },
@@ -260,6 +265,8 @@ pub const GemmProbe = struct {
                     .{ .rows = 32, .n = 65, .k = 64 },
                     .{ .rows = 64, .n = 1152, .k = 2304 },
                 } else &.{
+                    .{ .rows = 1, .n = 65, .k = 64 },
+                    .{ .rows = 1, .n = 2304, .k = 1152 },
                     .{ .rows = 2, .n = 65, .k = 64 },
                     .{ .rows = 2, .n = 65, .k = 1152 },
                     .{ .rows = 4, .n = 2304, .k = 1152 },
@@ -307,7 +314,7 @@ pub const GemmProbe = struct {
     }
 
     pub fn prepare(p: *GemmProbe, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (shape.rows < 2 or shape.rows > 64 or shape.n == 0 or shape.n > 2304 or shape.k == 0 or shape.k > max_terms or shape.k % 32 != 0) return false;
+        if (shape.rows < 1 or shape.rows > 64 or shape.n == 0 or shape.n > 2304 or shape.k == 0 or shape.k > max_terms or shape.k % 32 != 0) return false;
         p.clear();
         p.shape = shape;
         const nv = isNv(p.kind);

@@ -18,6 +18,7 @@ pub const Mutation = enum {
     expert_group_drop_last,
     grouped_block_drop,
     grouped_tile_drop,
+    grouped_pair_order,
     grouped_nv_gu_up,
     grouped_mx_gu_up,
     grouped_mx_down_scale,
@@ -37,6 +38,7 @@ pub const Mutation = enum {
             .expert_group_drop_last => "control: metal inkling2 experts tf_ink2_expert_group tile dropped",
             .grouped_block_drop => "control: metal inkling2 experts grouped output block dropped",
             .grouped_tile_drop => "control: metal inkling2 experts grouped tile pair dropped",
+            .grouped_pair_order => "control: metal inkling2 experts grouped route pair order",
             .grouped_nv_gu_up => "control: metal inkling2 experts tf_ink2_nvfp4_gu_grouped up row",
             .grouped_mx_gu_up => "control: metal inkling2 experts tf_ink2_mxfp8_gu_grouped up row",
             .grouped_mx_down_scale => "control: metal inkling2 experts tf_ink2_mxfp8_down_grouped scale",
@@ -68,6 +70,7 @@ pub const Mutation = enum {
             .expert_group_drop_last => .{ .from = "if (tid == 0u) group_buf[0] = base_offsets[1];", .to = "if (tid == 0u) group_buf[0] = base_offsets[1] - 1u;" },
             .grouped_block_drop => .{ .from = "if (tile_id >= group_buf[0]) return;", .to = "if (tile_id >= group_buf[0] || tg.x > 0u) return;" },
             .grouped_tile_drop => .{ .from = ", len = ((item >> 28u) & 0xfu) + 1u;", .to = ", len = 1u;" },
+            .grouped_pair_order => .{ .from = "const uint p = pair_map[offset + tid];", .to = "const uint p = pair_map[offset + tid] ^ 1u;" },
             .grouped_nv_gu_up => .{ .from = "const uint nv_up = GU ? PLANE_STRIDE : 0u,", .to = "const uint nv_up = 0u," },
             .grouped_mx_gu_up => .{ .from = "const uint mx_up = GU ? PLANE_STRIDE : 0u,", .to = "const uint mx_up = 0u," },
             .grouped_mx_down_scale => .{ .from = "mx_s_bytes = a.k >> 5u;", .to = "mx_s_bytes = a.k >> 4u;" },
@@ -79,7 +82,7 @@ pub fn apply(a: std.mem.Allocator, m: Mutation) ![]u8 {
     if (m == .none) return a.dupe(u8, src.experts);
     const change = m.edit();
     const expected: usize = switch (m) {
-        .nv_down_phi, .grouped_tile_drop, .grouped_block_drop => 4,
+        .nv_down_phi, .grouped_tile_drop, .grouped_block_drop, .grouped_pair_order => 4,
         .grid_block_drop, .grid_pair_index => 5,
         .nv_gu_up, .mx_gu_up => 2,
         else => 1,

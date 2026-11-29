@@ -82,6 +82,11 @@ pub fn check(c: Call) !void {
         return error.BadExpertBlock;
 }
 
+/// The grouped launch tier below the MMA path; one-row grouping is selectable.
+pub fn groupedDecode(rows: usize, one_row_grouped: bool) bool {
+    return rows >= 2 or (rows == 1 and one_row_grouped);
+}
+
 pub fn checkGrouped(c: Call) !void {
     try check(c);
     const pairs = std.math.mul(u32, c.rows, c.topk) catch return error.BadExpertShape;

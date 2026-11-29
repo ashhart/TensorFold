@@ -166,3 +166,26 @@ test "grouped expert tile upper bound, buffer sizing and ABI layouts hold across
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(p.GroupArgs));
     try std.testing.expectEqual(@as(usize, 20), @sizeOf(p.GroupedMatrixArgs));
 }
+
+const DecodeOp = enum { scalar_gu, scalar_down, group, grouped_gu, grouped_down, combine };
+const Recording = struct {
+    ops: [4]DecodeOp,
+    len: usize,
+    fn slice(r: *const Recording) []const DecodeOp {
+        return r.ops[0..r.len];
+    }
+};
+fn recordDecode(rows: usize, one_row_grouped: bool) Recording {
+    if (p.groupedDecode(rows, one_row_grouped))
+        return .{ .ops = .{ .group, .grouped_gu, .grouped_down, .combine }, .len = 4 };
+    return .{ .ops = .{ .scalar_gu, .scalar_down, .combine, .combine }, .len = 3 };
+}
+
+test "one-row decode records grouped experts by default and scalar experts when opted out" {
+    const one = recordDecode(1, true);
+    const opted_out = recordDecode(1, false);
+    const pair = recordDecode(2, false);
+    try std.testing.expectEqualSlices(DecodeOp, &.{ .group, .grouped_gu, .grouped_down, .combine }, one.slice());
+    try std.testing.expectEqualSlices(DecodeOp, &.{ .scalar_gu, .scalar_down, .combine }, opted_out.slice());
+    try std.testing.expectEqualSlices(DecodeOp, &.{ .group, .grouped_gu, .grouped_down, .combine }, pair.slice());
+}
