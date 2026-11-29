@@ -125,6 +125,7 @@ try {
   assert.equal(widened.read, true)
   assert.deepEqual(ids(widened.entries), ['chatcmpl-wide'], 'a record wider than the window is still shown')
   assert.equal(widened.entries[0].text, 'wide reply')
+  assert.equal(widened.entries[0].model, 'glm', 'a reply in the tail widens the window until its request is recovered')
 
   // --- every window boundary keeps a suffix of the file's records, always including the newest ---
   const boundary = join(dir, 'boundary.jsonl')
