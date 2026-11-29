@@ -82,7 +82,8 @@ fn prepareClassic(
     prompt: bool,
 ) !bool {
     if (!fusedRoute(k, l, rows, prompt)) {
-        try prepare(k, stream, l, s, x, x_stride, rows, s.pick, null);
+        const flat_picks = if (direct(k, l, rows, prompt)) s.x3.picks else null;
+        try prepare(k, stream, l, s, x, x_stride, rows, s.pick, flat_picks);
         return false;
     }
     const factored = k.experts.factored(rows) and l.routed.format == .nvfp4;
@@ -228,10 +229,12 @@ test {
 
 const RouteCapture = struct {
     var ids: [8]u64 = @splat(0);
+    var flat: [8]u64 = @splat(0);
     var count: usize = 0;
 
     fn clear() void {
         ids = @splat(0);
+        flat = @splat(0);
         count = 0;
     }
 
@@ -245,10 +248,11 @@ const RouteCapture = struct {
         _: c_uint,
         _: c_uint,
         _: cuda.abi.Stream,
-        _: ?[*]?*anyopaque,
+        params: ?[*]?*anyopaque,
         _: ?[*]?*anyopaque,
     ) callconv(.c) cuda.abi.Result {
         ids[count] = @intFromPtr(f);
+        flat[count] = if (@intFromPtr(f) == 4) @as(*align(1) const u64, @ptrCast(params.?[8].?)).* else 0;
         count += 1;
         return cuda.abi.success;
     }
@@ -270,6 +274,8 @@ test "GLM fused router, select and plan launch once; opt-out restores all four" 
     var k: Kernels = undefined;
     k.set = .{ .glue = &raw, .router_fused = true };
     k.experts = &ex;
+    k.direct = false;
+    k.prof = null;
     var l: Layer = undefined;
     l.exl3 = null;
     l.tfq3 = null;
@@ -298,4 +304,46 @@ test "GLM fused router, select and plan launch once; opt-out restores all four" 
     const plan: experts.Plan = .{ .route = s.plan, .slots = 9, .experts = 289, .prompt = false, .fact = false };
     try experts.route(&ex, stream, s.pick, 72, plan);
     try std.testing.expectEqualSlices(u64, &.{ 2, 3, 4, 5 }, RouteCapture.ids[0..RouteCapture.count]);
+}
+
+test "GLM fused router: direct EXL3 fallback keeps flat picks only when direct" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = RouteCapture.launch;
+    d.api.cuLaunchKernelEx = @import("cuda_pdl.zig").forwardEx(RouteCapture.launch);
+    const stream: cuda.Stream = .{ .d = &d, .handle = null };
+    var raw: glue.Kernels = undefined;
+    raw.router_tile = .{ .d = &d, .handle = @ptrFromInt(2) };
+    raw.slice_sum = .{ .d = &d, .handle = @ptrFromInt(3) };
+    raw.topk = .{ .d = &d, .handle = @ptrFromInt(4) };
+    var k: Kernels = undefined;
+    k.set = .{ .glue = &raw, .router_fused = false };
+    k.direct = true;
+    k.prof = null;
+    var l: Layer = undefined;
+    l.exl3 = std.mem.zeroes(exl3.Experts);
+    l.tfq3 = null;
+    l.tfq5 = null;
+    l.top_k = 8;
+    l.count = 288;
+    l.routed.dims = 4096;
+    l.router = 0x1000;
+    l.bias = 0x2000;
+    l.scale = 1;
+    l.norm = true;
+    var s: Scratch = undefined;
+    s.mlog = 0x3000;
+    s.router_part = 0x4000;
+    s.pick = 0x5000;
+    s.wts = 0x6000;
+    s.x3.picks = 0xd000;
+
+    RouteCapture.clear();
+    try std.testing.expect(!try prepareClassic(k, stream, l, s, 0xc000, 4096, 1, false));
+    try std.testing.expectEqualSlices(u64, &.{ 2, 3, 4 }, RouteCapture.ids[0..RouteCapture.count]);
+    try std.testing.expectEqual(@as(u64, 0xd000), RouteCapture.flat[2]);
+    k.direct = false;
+    RouteCapture.clear();
+    try std.testing.expect(!try prepareClassic(k, stream, l, s, 0xc000, 4096, 1, false));
+    try std.testing.expectEqualSlices(u64, &.{ 2, 3, 4 }, RouteCapture.ids[0..RouteCapture.count]);
+    try std.testing.expectEqual(@as(u64, 0), RouteCapture.flat[2]);
 }

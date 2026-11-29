@@ -22,7 +22,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     @import("glm_wide_expert_host.zig").steps(b, cuda, glm, mods.core, step);
     const pdl = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM PDL policy:"} }));
     b.step("test-glm-pdl-policy-host", "GLM PDL environment and compute-capability launch policy without a GPU").dependOn(&pdl.step);
-    const launch_filters: []const []const u8 = &.{ "GLM split-K last block:", "GLM fused router:", "GLM strict env:" };
+    const launch_filters: []const []const u8 = &.{ "GLM split-K last block:", "GLM fused router", "GLM strict env:" };
     const launch_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = launch_filters }));
     b.step("test-glm-launch-host", "GLM launch-cut oracles without devices").dependOn(&launch_run.step);
     step.dependOn(&pdl.step);
