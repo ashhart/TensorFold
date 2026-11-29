@@ -139,7 +139,7 @@ def build_slave_server(
     mgr = rank_manager or RankManager()
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def _send(self, code: int, payload: dict[str, Any]) -> None:
@@ -165,7 +165,7 @@ def build_slave_server(
             raw = self.rfile.read(min(n, 2 * 1024 * 1024))
             return json.loads(raw.decode("utf-8")) if raw else {}
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             u = urlsplit(self.path)
             if u.path == "/api/slave/health":
                 self._send(200, {"ok": True, "mode": "slave", "version": __version__, "time": time.time()})
@@ -181,7 +181,7 @@ def build_slave_server(
             else:
                 self._send(404, {"detail": "not found"})
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             u = urlsplit(self.path)
             if not self._auth_ok():
                 return

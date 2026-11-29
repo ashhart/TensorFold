@@ -49,7 +49,7 @@ def install(app, studio: ClusterStudio) -> None:
                 slave_port=int(body.get("slave_port") or 8091),
                 slave_host=str(body["slave_host"]).strip() if body.get("slave_host") else None,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/cluster/nodes")
@@ -103,7 +103,7 @@ def install(app, studio: ClusterStudio) -> None:
                 pp_override=int(body["pp"]) if body.get("pp") else None,
                 custom_weights=body.get("custom_weights"),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/cluster/deploy")
@@ -123,7 +123,7 @@ def install(app, studio: ClusterStudio) -> None:
                 serve_host=str(body.get("serve_host") or "127.0.0.1").strip(),
                 api_key=str(body["api_key"]).strip() if body.get("api_key") else None,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/cluster/stop")
@@ -141,7 +141,7 @@ def install(app, studio: ClusterStudio) -> None:
             raise HTTPException(400, "model_path is required")
         try:
             return studio.sync_model_to_slaves(model_path, body.get("node_ids"))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/cluster/benchmark")
@@ -154,7 +154,7 @@ def install(app, studio: ClusterStudio) -> None:
                 label=body.get("label"),
                 engine_url=body.get("engine_url"),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/cluster/benchmarks/record")

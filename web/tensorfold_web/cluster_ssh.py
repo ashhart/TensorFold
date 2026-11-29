@@ -300,7 +300,7 @@ def bootstrap_slave(studio,
     token_rel = f".config/tensorfold/slave-{slave_port}.token"
     cert_rel = f".config/tensorfold/tls/slave-{slave_port}.crt"
     key_rel = f".config/tensorfold/tls/slave-{slave_port}.key"
-    _push_remote_file(ssh_cmd, token_rel, f"{node_token}\n".encode("utf-8"), "600")
+    _push_remote_file(ssh_cmd, token_rel, f"{node_token}\n".encode(), "600")
     _push_remote_file(ssh_cmd, cert_rel, tls_cert_path.read_bytes(), "644")
     _push_remote_file(ssh_cmd, key_rel, tls_key_path.read_bytes(), "600")
 

@@ -16,7 +16,8 @@ import httpx
 
 from . import cluster_ops, cluster_plan, cluster_ssh
 from . import settings as settings_mod
-from .cluster_plan import GLM53_FULL_INDEXER_LAYERS, is_glm53_full_layer as _is_glm53_full_layer
+from .cluster_plan import GLM53_FULL_INDEXER_LAYERS
+from .cluster_plan import is_glm53_full_layer as _is_glm53_full_layer
 from .cluster_telemetry import RankManager, collect_local_telemetry
 from .cluster_tls import ensure_cluster_ca, is_loopback_url, normalize_and_validate_slave_url
 
@@ -31,7 +32,7 @@ NODE_PALETTE = [
     "#a855f7",
 ]
 
-__all__ = ["ClusterStudio", "GLM53_FULL_INDEXER_LAYERS", "NODE_PALETTE", "_is_glm53_full_layer"]
+__all__ = ["GLM53_FULL_INDEXER_LAYERS", "NODE_PALETTE", "ClusterStudio", "_is_glm53_full_layer"]
 
 
 class ClusterStudio:

@@ -19,7 +19,7 @@ def _snap_even(val: int, lo: int, hi: int) -> int:
 
 
 def _snap_mult(val: int, mult: int, lo: int, hi: int) -> int:
-    return max(lo, min(hi, int(round(val / mult)) * mult))
+    return max(lo, min(hi, round(val / mult) * mult))
 
 
 def build_mesh_links(studio, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -100,7 +100,7 @@ def model_geometry(studio, model_path: str) -> dict[str, Any]:
         if st_sz > 0:
             total_weight_bytes = st_sz
     if total_weight_bytes == 0:
-        total_weight_bytes = int(703.77 * (1024**3)) if model_type == "glm_moe_dsa" else int(32 * (1024**3))
+        total_weight_bytes = int(703.77 * (1024**3)) if model_type == "glm_moe_dsa" else 32 * (1024**3)
 
     # Per-token KV cache bytes per layer (GLM-5.3 MLA latent 576 bf16 + indexer K 128 fp8).
     if model_type == "glm_moe_dsa":
@@ -219,7 +219,7 @@ def plan_cluster(studio,
     acc_w = 0.0
     for s in range(pp - 1):
         acc_w += stage_weights[s]
-        target_l = int(round(n_layers * (acc_w / stage_total_w)))
+        target_l = round(n_layers * (acc_w / stage_total_w))
         target_l = max(layer_bounds[-1] + 1, min(n_layers - (pp - 1 - s), target_l))
         if geo["model_type"] == "glm_moe_dsa":
             # Snap to nearest full DSA indexer layer >= layer_bounds[-1] + 1
@@ -248,20 +248,20 @@ def plan_cluster(studio,
         frac_hi = sum(grp_w[: tp_r + 1]) / grp_sum
 
         # Snap heads to even (required by GLM-5.3 kv_b_proj 128-row FP8 blocks)
-        h_lo = 0 if tp_r == 0 else _snap_even(int(round(geo["num_heads"] * frac_lo)), 2, geo["num_heads"] - 2)
-        h_hi = geo["num_heads"] if tp_r == tp - 1 else _snap_even(int(round(geo["num_heads"] * frac_hi)), h_lo + 2, geo["num_heads"] - 2 * (tp - 1 - tp_r))
+        h_lo = 0 if tp_r == 0 else _snap_even(round(geo["num_heads"] * frac_lo), 2, geo["num_heads"] - 2)
+        h_hi = geo["num_heads"] if tp_r == tp - 1 else _snap_even(round(geo["num_heads"] * frac_hi), h_lo + 2, geo["num_heads"] - 2 * (tp - 1 - tp_r))
 
         # Snap MoE intermediate channels to 128 (FP8 block-128 aligned)
-        m_lo = 0 if tp_r == 0 else _snap_mult(int(round(geo["moe_intermediate"] * frac_lo)), 128, 128, geo["moe_intermediate"] - 128)
-        m_hi = geo["moe_intermediate"] if tp_r == tp - 1 else _snap_mult(int(round(geo["moe_intermediate"] * frac_hi)), 128, m_lo + 128, geo["moe_intermediate"] - 128 * (tp - 1 - tp_r))
+        m_lo = 0 if tp_r == 0 else _snap_mult(round(geo["moe_intermediate"] * frac_lo), 128, 128, geo["moe_intermediate"] - 128)
+        m_hi = geo["moe_intermediate"] if tp_r == tp - 1 else _snap_mult(round(geo["moe_intermediate"] * frac_hi), 128, m_lo + 128, geo["moe_intermediate"] - 128 * (tp - 1 - tp_r))
 
         # Snap dense MLP channels to 128
-        d_lo = 0 if tp_r == 0 else _snap_mult(int(round(geo["dense_intermediate"] * frac_lo)), 128, 128, geo["dense_intermediate"] - 128)
-        d_hi = geo["dense_intermediate"] if tp_r == tp - 1 else _snap_mult(int(round(geo["dense_intermediate"] * frac_hi)), 128, d_lo + 128, geo["dense_intermediate"] - 128 * (tp - 1 - tp_r))
+        d_lo = 0 if tp_r == 0 else _snap_mult(round(geo["dense_intermediate"] * frac_lo), 128, 128, geo["dense_intermediate"] - 128)
+        d_hi = geo["dense_intermediate"] if tp_r == tp - 1 else _snap_mult(round(geo["dense_intermediate"] * frac_hi), 128, d_lo + 128, geo["dense_intermediate"] - 128 * (tp - 1 - tp_r))
 
         # Snap vocab rows to 128
-        v_lo = 0 if tp_r == 0 else _snap_mult(int(round(geo["vocab_size"] * frac_lo)), 128, 128, geo["vocab_size"] - 128)
-        v_hi = geo["vocab_size"] if tp_r == tp - 1 else _snap_mult(int(round(geo["vocab_size"] * frac_hi)), 128, v_lo + 128, geo["vocab_size"] - 128 * (tp - 1 - tp_r))
+        v_lo = 0 if tp_r == 0 else _snap_mult(round(geo["vocab_size"] * frac_lo), 128, 128, geo["vocab_size"] - 128)
+        v_hi = geo["vocab_size"] if tp_r == tp - 1 else _snap_mult(round(geo["vocab_size"] * frac_hi), 128, v_lo + 128, geo["vocab_size"] - 128 * (tp - 1 - tp_r))
 
         # Memory accounting for this rank
         layer_share = (l1 - l0) / max(1, n_layers)

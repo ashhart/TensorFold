@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import secrets
 import threading
@@ -119,7 +120,7 @@ def deploy_cluster(studio,
     if master_rp is not None:
         try:
             start_one(master_rp)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             studio.stop_cluster()
             raise RuntimeError(f"Failed to start Master rank 0: {exc}") from exc
 
@@ -141,15 +142,11 @@ def deploy_cluster(studio,
         "plan": plan,
     }
     if studio.on_engine_url:
-        try:
-            studio.on_engine_url(f"http://127.0.0.1:{serve_port}", effective_api_key)
-        except TypeError:
+        with contextlib.suppress(Exception):
             try:
+                studio.on_engine_url(f"http://127.0.0.1:{serve_port}", effective_api_key)
+            except TypeError:
                 studio.on_engine_url(f"http://127.0.0.1:{serve_port}")
-            except Exception:  # noqa: BLE001
-                pass
-        except Exception:  # noqa: BLE001
-            pass
     return studio._active_deployment
 
 
@@ -200,9 +197,11 @@ def probe_all_links(studio) -> dict[str, Any]:
                 via_a = f"{link['a_iface']}/{link['b_ip']}"
                 via_b = f"{link['b_iface']}/{link['a_ip']}"
 
-                def run_side(nid: str, dev: str, via: str, rank: int) -> dict[str, Any]:
+                def run_side(nid: str, dev: str, via: str, rank: int, probe_port: int = port) -> dict[str, Any]:
                     if nid == "master":
-                        return probe_rdma_link(dev, via, port=port, rank=rank, rounds=16, seconds=1, peer_port=port)
+                        return probe_rdma_link(
+                            dev, via, port=probe_port, rank=rank, rounds=16, seconds=1, peer_port=probe_port
+                        )
                     rn = reg_nodes.get(nid)
                     if not rn:
                         return {"ok": False, "error": "node missing"}
@@ -215,11 +214,11 @@ def probe_all_links(studio) -> dict[str, Any]:
                             json_body={
                                 "device": dev,
                                 "via": via,
-                                "port": port,
+                                "port": probe_port,
                                 "rank": rank,
                                 "rounds": 16,
                                 "seconds": 1,
-                                "peer_port": port,
+                                "peer_port": probe_port,
                             },
                             timeout=25.0,
                         )

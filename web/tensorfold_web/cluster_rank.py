@@ -57,7 +57,7 @@ def _validate_rank_env(raw_env: Any) -> dict[str, str]:
     if raw_env is None:
         return {}
     if not isinstance(raw_env, dict):
-        raise ValueError("rank env must be a mapping")
+        raise TypeError("rank env must be a mapping")
     cleaned: dict[str, str] = {}
     for k, v in raw_env.items():
         key = str(k)
@@ -179,11 +179,7 @@ class RankManager:
             _write_secret_file(key_path, f"{api_key}\n")
             cmd.extend(["--api-key-file", str(key_path)])
         settings_path = None
-        if rank_settings and world > 1:
-            settings_path = self.state_dir / f"rank{rank}.json"
-            settings_path.write_text(json.dumps(rank_settings, indent=2))
-            cmd.extend(["--speed-up", str(settings_path)])
-        elif rank_settings and world == 1 and spec.get("force_settings"):
+        if rank_settings and (world > 1 or (world == 1 and spec.get("force_settings"))):
             settings_path = self.state_dir / f"rank{rank}.json"
             settings_path.write_text(json.dumps(rank_settings, indent=2))
             cmd.extend(["--speed-up", str(settings_path)])

@@ -205,7 +205,7 @@ def _rdma_and_tb5_interfaces() -> tuple[list[dict[str, Any]], list[dict[str, Any
         m_hca = re.match(r"^hca_id:\s+(\S+)", line.strip())
         if m_hca:
             cur = m_hca.group(1)
-            iface = cur[5:] if cur.startswith("rdma_") else cur
+            iface = cur.removeprefix("rdma_")
             rdma_devices[iface] = {
                 "device": cur,
                 "iface": iface,
@@ -223,7 +223,7 @@ def _rdma_and_tb5_interfaces() -> tuple[list[dict[str, Any]], list[dict[str, Any
             continue
         if cur is None:
             continue
-        iface = cur[5:] if cur.startswith("rdma_") else cur
+        iface = cur.removeprefix("rdma_")
         if "state:" in line:
             m_st = re.search(r"state:\s+(\S+)", line)
             if m_st:

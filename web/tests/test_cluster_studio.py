@@ -16,7 +16,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tensorfold_web import cli as cli_mod
-from tensorfold_web import cluster_rank, cluster_ssh, settings as settings_mod, slave as slave_mod
+from tensorfold_web import cluster_rank, cluster_ssh
+from tensorfold_web import settings as settings_mod
+from tensorfold_web import slave as slave_mod
 from tensorfold_web.cluster_studio import ClusterStudio, _is_glm53_full_layer
 from tensorfold_web.cluster_tls import issue_worker_cert
 from tensorfold_web.server import create_app
@@ -197,16 +199,28 @@ def test_worker_sync_bundle_runs_standalone(tmp_path: Path):
         pythons.append("/usr/bin/python3")
     for py in pythons:
         # -S suppresses site-packages so only stdlib + isolated_root are importable
-        res_help = subprocess.run([py, "-S", "-m", "tensorfold_web.slave", "--help"], env=env, capture_output=True, text=True, timeout=10)
+        res_help = subprocess.run(
+            [py, "-S", "-m", "tensorfold_web.slave", "--help"],
+            check=False,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
         assert res_help.returncode == 0, f"{py} --help failed: {res_help.stderr}"
         assert "--tls-cert" in res_help.stdout and "--token-file" in res_help.stdout
         res_imp = subprocess.run(
             [
-                py, "-S", "-c",
-                "from tensorfold_web.slave import build_slave_server, serve_slave_stdlib; "
-                "from tensorfold_web.cluster_telemetry import RankManager, collect_local_telemetry; "
-                "print('BUNDLE_OK')",
+                py,
+                "-S",
+                "-c",
+                (
+                    "from tensorfold_web.slave import build_slave_server, serve_slave_stdlib; "
+                    "from tensorfold_web.cluster_telemetry import RankManager, collect_local_telemetry; "
+                    "print('BUNDLE_OK')"
+                ),
             ],
+            check=False,
             env=env,
             capture_output=True,
             text=True,
