@@ -136,6 +136,9 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
         d.decode(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
         return out;
     }
+    if (!@import("core").resource_limits.enabled() and payload.len > max * 3) {
+        return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
+    }
     var decoded: usize = 0;
     var i: usize = 0;
     while (i < payload.len) : (i += 1) {
