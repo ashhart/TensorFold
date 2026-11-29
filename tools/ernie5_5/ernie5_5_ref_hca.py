@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ernie5_5_ref_formats import fp32 as fp32_round
+
 
 @dataclass(frozen=True)
 class HcaConfig:
@@ -44,23 +46,32 @@ def rms_norm(x, w, eps):
     return y if w is None else y * w
 
 
-def yarn_inv_freq(theta, rope_dim, factor, original, beta_fast, beta_slow):
-    """DeepSeek's YaRN inverse frequencies (mscale 1): interpolated past beta_slow's dim, kept below beta_fast's."""
-    base = theta ** (np.arange(0, rope_dim, 2) / rope_dim)
-    extra, inter = 1 / base, 1 / (factor * base)
+def yarn_inv_freq(theta, rope_dim, factor, original, beta_fast, beta_slow, fp32=False):
+    """DeepSeek's YaRN inverse frequencies (mscale 1): interpolated past beta_slow's dim, kept below beta_fast's.
+    fp32: vLLM's float32 steps (DeepseekScalingRotaryEmbedding), each rounded once, as float32 for turn's table."""
+    c = fp32_round if fp32 else (lambda v: v)
+    base = c(theta ** c(np.arange(0, rope_dim, 2) / rope_dim))
+    extra, inter = c(1 / base), c(1 / c(factor * base))
 
     def dim(rotations):
         return rope_dim * np.log(original / (rotations * 2 * np.pi)) / (2 * np.log(theta))
     low, high = max(np.floor(dim(beta_fast)), 0), min(np.ceil(dim(beta_slow)), rope_dim - 1)
-    keep = 1 - np.clip((np.arange(rope_dim // 2) - low) / (high - low if high != low else 0.001), 0, 1)
-    return inter * (1 - keep) + extra * keep
+    keep = c(1 - np.clip(c((np.arange(rope_dim // 2) - low) / (high - low if high != low else 0.001)), 0, 1))
+    out = c(c(inter * c(1 - keep)) + c(extra * keep))
+    return out.astype(np.float32) if fp32 else out
 
 
 def turn(x, inv_freq, pos, inverse=False):
-    """GPT-J's pairs (2i, 2i + 1) of x's last 2 len(inv_freq) columns turned by pos inv_freq[i]; pos per row of x."""
+    """GPT-J's pairs (2i, 2i + 1) of x's last 2 len(inv_freq) columns turned by pos inv_freq[i]; pos per row of x.
+    A float32 inv_freq turns by vLLM's float32 cos_sin_cache: the angle and its cos and sin each rounded to float32."""
     r = 2 * len(inv_freq)
-    a = np.asarray(pos, dtype=np.float64)[..., None] * inv_freq
-    cos, sin = np.cos(a), -np.sin(a) if inverse else np.sin(a)
+    if inv_freq.dtype == np.float32:
+        a = (np.asarray(pos, dtype=np.float32)[..., None] * inv_freq).astype(np.float64)
+        cos, sin = fp32_round(np.cos(a)), fp32_round(np.sin(a))
+    else:
+        a = np.asarray(pos, dtype=np.float64)[..., None] * inv_freq
+        cos, sin = np.cos(a), np.sin(a)
+    sin = -sin if inverse else sin
     out = np.array(x, dtype=np.float64)
     even, odd = out[..., -r::2].copy(), out[..., -r + 1::2].copy()
     out[..., -r::2] = even * cos - odd * sin
@@ -105,9 +116,10 @@ def hca_out(o, qr, w, cfg, inv_freq, pos, r):
 
 def hca_block(h, w, cfg, r=None):
     """The block for h's rows at positions 0 .. len(h) - 1, weights by role as float64; r rounds the stored points."""
+    table = r is not None  # with the vendor's storage points, its float32 rope table too
     r = r or (lambda x: x)  # the vendor's bf16 storage points when r is given (ernie5_5_ref_formats.bf16)
     pos = np.arange(len(h))
-    inv_freq = yarn_inv_freq(cfg.theta, cfg.rope_dim, cfg.factor, cfg.original, cfg.beta_fast, cfg.beta_slow)
+    inv_freq = yarn_inv_freq(cfg.theta, cfg.rope_dim, cfg.factor, cfg.original, cfg.beta_fast, cfg.beta_slow, table)
     qr, q, window = hca_qkv(h, w, cfg, inv_freq, pos, r)
     comp = r(compress(h, w, cfg, inv_freq))
     o = np.empty(q.shape)
