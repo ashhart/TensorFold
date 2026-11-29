@@ -327,6 +327,7 @@ const macos_fast = [_][]const u8{
     "test-flashnext-ssd-budget-host",
     "test-flashnext-ssd-review-host",
     "check-qwen27-speed-host",
+    "test-qwen27-metal4-host",
     "test-cluster-membership-host",
     "test-glm-disk-charge-host",
     "test-living-metal-host",

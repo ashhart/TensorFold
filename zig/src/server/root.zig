@@ -124,6 +124,8 @@ test {
     _ = @import("drama_cfg.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_cfg_test.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_stream_test.zig"); // over a Unix socket pair
+    if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_tempo_http_test.zig");
+    if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_zonos_tempo_http_test.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_generations_test.zig"); // over a Unix socket pair
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_lane_release_test.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_voices_test.zig");
@@ -351,6 +353,7 @@ test {
     _ = @import("slide_shrink_test.zig");
     _ = @import("slide_correction_test.zig");
     _ = @import("benchmark_form_factor_test.zig");
+    _ = @import("cache_why_test.zig");
 }
 
 test {
@@ -398,6 +401,8 @@ test {
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_format_http_test.zig"); // over a Unix socket pair
     _ = @import("prefill.zig");
     _ = @import("prefill_test.zig");
+    _ = @import("speech_cli.zig");
+    _ = @import("speech_tempo.zig");
     _ = @import("grafana_dashboard_test.zig");
     _ = @import("ocr/types_test.zig");
     _ = @import("ocr/geometry_test.zig");
@@ -429,4 +434,5 @@ test {
     _ = @import("confidential_test.zig");
     _ = @import("confidential_output_test.zig");
     _ = @import("confidential_frames_test.zig");
+    _ = @import("confidential_libraries_test.zig");
 }

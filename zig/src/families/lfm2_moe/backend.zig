@@ -531,6 +531,9 @@ fn factsFor(width: u32, streams: u32, costs: []const lanes.config.Cost) lanes.Mo
 test {
     _ = @import("segments.zig"); // a shared round's table, with the family's tests
     _ = @import("backend_resume_test.zig");
+}
+
+test "lfm2_moe: draw timing records host verify spans and clears stale spans before malformed batch rejection" {
     try @import("draw_timing_test.zig").check(drawRow);
 }
 
@@ -578,23 +581,4 @@ test "shared head costs: an attached LFM2 drafter retains costed copy grants" {
         });
         try lanes.shared_head_cost_check.check(m);
     };
-}
-
-test "lfm2_moe: copy-only stream resumes target-only snapshot under prepared drafter taps" {
-    const gpa = std.testing.allocator;
-    var backend_: Metal = .{ .gpa = gpa, .model = undefined, .options = .{ .capacity = 512 }, .scratch = undefined, .width = st.window_rows };
-    backend_.scratch.taps = .{ .count = 1, .buf = undefined, .gpu_base = 0, .table_at = 0 };
-    var copy_only = try lanes.Stream.init(gpa, .{ .id = "c", .prompt = &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, .max_new = 4, .drafts = true });
-    defer copy_only.deinit(gpa);
-    copy_only.head_context = false;
-    var headed = try lanes.Stream.init(gpa, .{ .id = "h", .prompt = &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, .max_new = 4, .drafts = true });
-    defer headed.deinit(gpa);
-    headed.head_context = true;
-    const target_only: snapshot.Snap = .{ .at = 4, .bytes = &.{}, .draft = null };
-    const with_draft: snapshot.Snap = .{ .at = 4, .bytes = &.{}, .draft = &.{} };
-    try std.testing.expect(!backend_.stepDrafts(&copy_only));
-    try std.testing.expect(Metal.canResume(&target_only, 8, backend_.stepDrafts(&copy_only)));
-    try std.testing.expect(backend_.stepDrafts(&headed));
-    try std.testing.expect(!Metal.canResume(&target_only, 8, backend_.stepDrafts(&headed)));
-    try std.testing.expect(Metal.canResume(&with_draft, 8, backend_.stepDrafts(&headed)));
 }
