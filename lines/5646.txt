@@ -1,0 +1,1 @@
+- XPU: `zig build xpu-qwen27` builds again — the runner module in `zig/build/xpu.zig` now imports `device_id`, as `zig/src/xpu/qwen27.zig` reads it, so the Qwen3.8-27B XPU forward runner compiles instead of stopping at `no module named 'device_id'` (#5646, fixes #5629).
