@@ -239,12 +239,15 @@ pub fn read(fd: socket_t, buf: []u8) error{ ConnectionResetByPeer, WouldBlock }!
 
 // ---- processes ----
 
+pub const pid_t = ?std.process.Child.Id;
+
 extern "kernel32" fn TerminateProcess(process: *anyopaque, code: c_uint) callconv(.winapi) c_int;
 
 /// kill for a spawned child's handle: TERM ends it with exit code 1; HUP and the rest have no Windows equivalent.
-pub fn kill(process: std.os.windows.HANDLE, sig: SIG) error{ Unsupported, Unexpected }!void {
+pub fn kill(process: pid_t, sig: SIG) error{ Unsupported, Unexpected }!void {
     if (sig != .TERM) return error.Unsupported;
-    if (TerminateProcess(process, 1) == 0) return error.Unexpected;
+    const handle = process orelse return error.Unexpected;
+    if (TerminateProcess(handle, 1) == 0) return error.Unexpected;
 }
 
 // ---- signals: console control events ----
