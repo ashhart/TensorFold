@@ -115,7 +115,8 @@ try {
   const tailRead = await readRequestLog(large, { maxBytes: newestRecord.length + 8 })
   assert.equal(tailRead.read, true)
   assert.equal(tailRead.truncated, true, 'a tail window means earlier records were dropped')
-  assert.deepEqual(ids(tailRead.entries), ['chatcmpl-b'], 'only the whole newest record survives the window')
+  assert.deepEqual(ids(tailRead.entries), ['chatcmpl-b'], 'the newest record survives and the window stops once its request is back')
+  assert.equal(tailRead.entries[0].model, 'qwen3.5-2b', 'the widened entry recovers the request model reply-only parsing would lose')
 
   // --- a record wider than the window widens it instead of reporting an empty log ---
   const wide = join(dir, 'wide.jsonl')

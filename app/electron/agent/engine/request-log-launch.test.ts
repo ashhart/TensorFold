@@ -200,7 +200,9 @@ async function main() {
     assert.equal(service.requestLogPath(), B, 'the padded value reads as its trimmed path')
     const paddedServe = (await h.records()).filter((row) => row.kind === 'serve').at(-1)
     assert.equal(paddedServe.requestLog, B, 'the child was spawned with the same trimmed path the view reads')
-    assert.equal((await readActivity()).path, B, 'Activity reads the padded launch as the same trimmed path')
+    const paddedActivity = await readActivity()
+    assert.equal(paddedActivity.path, B, 'Activity reads the padded launch as the same trimmed path')
+    assert.equal(paddedActivity.entries[0]?.text, 'from B', 'Activity shows the padded launch file\'s record')
     await service.unload()
 
     // (2b) A whitespace-only saved value is no log for both the child and Activity, even with the parent env set.
@@ -210,9 +212,11 @@ async function main() {
     const whitespaceServe = (await h.records()).filter((row) => row.kind === 'serve').at(-1)
     assert.equal(whitespaceServe.requestLog, null, 'the child was not given a whitespace path')
     assert.equal(service.requestLogPath(), null, 'a whitespace-only launch reports no path')
+    assert.equal(service.supervisor.launchedRequestLogPath, null, 'the launch captured no path')
     const whitespaceActivity = await readActivity()
     assert.equal(whitespaceActivity.path, null, 'Activity reports no log for the whitespace-only launch')
     assert.equal(whitespaceActivity.read, false, 'Activity does not read the parent file for a whitespace-only launch')
+    assert.deepEqual(whitespaceActivity.entries, [], 'Activity shows no records for a whitespace-only launch')
     await service.unload()
 
     // (3a) /tokenize sends partial bytes and destroys the socket: the load rejects promptly,
@@ -279,8 +283,8 @@ async function main() {
       tensorfoldStudio: { requestLogViewRead: async () => ({ path: null, read: false, reason: null, truncated: false, entries: [] }) },
     }
     ;(globalThis as { localStorage?: unknown }).localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} }
-    // Initial default A -> typed override C is what Refresh resends -> cleared to blank omits the
-    // override and the field follows the new server default B.
+    // Initial default A -> an untouched Refresh follows the new server default B -> typed override C
+    // is what Refresh resends -> cleared to blank omits the override and follows the server again.
     let serverDefault = A
     const longError = 'x'.repeat(200)
     const calls: Array<{ path?: string }> = []
@@ -341,16 +345,20 @@ async function main() {
     await waitFor(() => calls.length >= 1, 2_000, 'the first read')
     assert.equal(calls[0].path, undefined, 'the first read uses the server default')
     assert.equal(control('Input').value, A, 'the field starts on the server default A')
-    control('Input')!.onChange!({ target: { value: C } })
     serverDefault = B
     control('Button')!.onClick!()
-    await waitFor(() => calls.length >= 2, 2_000, 'the override read')
-    assert.equal(calls[1].path, C, 'Refresh resends the typed override C')
+    await waitFor(() => calls.length >= 2, 2_000, 'the untouched Refresh read')
+    assert.deepEqual(calls[1], {}, 'an untouched Refresh sends no path, so the launch-aware default answers')
+    assert.equal(control('Input').value, B, 'the untouched field follows the new server default B')
+    control('Input')!.onChange!({ target: { value: C } })
+    control('Button')!.onClick!()
+    await waitFor(() => calls.length >= 3, 2_000, 'the override read')
+    assert.equal(calls[2].path, C, 'Refresh resends the typed override C')
     assert.equal(control('Input').value, C, 'the typed value is not overwritten by the server default')
     control('Input')!.onChange!({ target: { value: '' } })
     control('Button')!.onClick!()
-    await waitFor(() => calls.length >= 3, 2_000, 'the cleared read')
-    assert.equal(calls[2].path, undefined, 'clearing the input drops the override from the request')
+    await waitFor(() => calls.length >= 4, 2_000, 'the cleared read')
+    assert.deepEqual(calls[3], {}, 'clearing the input drops the override from the request')
     assert.equal(control('Input').value, B, 'the cleared field follows the new server default B')
     assert.equal(errorWrapped(render()), true, 'the long reply error gets the break-words treatment')
 
