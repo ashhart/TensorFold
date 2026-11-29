@@ -427,4 +427,7 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_MAX_PDF_PAGES", .raw = "1", .n = 1 },
     .{ .name = "TF_Q27_PHASE_TRACE", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_PHASE_TRACE", .raw = "1", .n = 1 },
+    .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "0", .n = 0 },
+    .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
+    .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
 };
