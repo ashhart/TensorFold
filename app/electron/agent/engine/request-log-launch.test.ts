@@ -2,12 +2,13 @@
 //
 // The Activity view follows the running launch's path, not the saved preference map a later save changes.
 import assert from 'node:assert/strict'
+import { createJiti } from 'jiti'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { registerRequestLogView } from '../../main/host/request-log-ipc'
 import { EngineService } from './service'
-import { makeHarness, seedModel, waitFor } from './test-fixtures/harness'
+import { makeHarness, processAlive, seedModel, waitFor } from './test-fixtures/harness'
 
 const GIB = 1024 ** 3
 const REPO = 'Org/RequestLog'
@@ -32,6 +33,7 @@ async function main() {
   const h = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10' })
   const A = viewPath(path.join(h.root, 'request-log-a.jsonl'))
   const B = viewPath(path.join(h.root, 'request-log-b.jsonl'))
+  const C = '/override/custom-path.jsonl'
   await fs.writeFile(path.resolve(A), logBody('from A'))
   await fs.writeFile(path.resolve(B), logBody('from B'))
   const service = new EngineService({
@@ -185,48 +187,50 @@ async function main() {
     assert.equal(paddedServe.requestLog, B, 'the child was spawned with the same trimmed path the view reads')
     await service.unload()
 
-    // (3) A child that dies during the context probe never leaves the supervisor 'ready' without one.
-    const hd = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10', FAKE_SERVE_EXIT_AFTER_MS: '1', FAKE_MODELS_NO_CONTEXT: '1' })
-    const dying = new EngineService({
-      binaryPath: '/fake/tensorfold-native', binary: hd.binary, appHome: path.join(hd.root, 'dying'),
-      childEnv: hd.env, totalMemoryBytes: 32 * GIB, pollMs: 20, emit: () => {},
+    // (3a) /tokenize sends partial bytes and destroys the socket: the load rejects promptly,
+    // the /tokenize route was hit, and no endpoint or stale path survives.
+    const hp = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10', FAKE_MODELS_NO_CONTEXT: '1', FAKE_TOKENIZE_PARTIAL: '1' })
+    const partial = new EngineService({
+      binaryPath: '/fake/tensorfold-native', binary: hp.binary, appHome: path.join(hp.root, 'partial'),
+      childEnv: hp.env, totalMemoryBytes: 32 * GIB, pollMs: 20, emit: () => {},
     })
     try {
-      await seedModel(hd.hub, REPO)
-      await dying.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
-      // The dying child makes its own load refuse; that is the point of the guard below.
-      await assert.rejects(() => dying.load(REPO), /exited|cancelled/i)
-      await new Promise((resolve) => setTimeout(resolve, 80))
-      const after = dying.supervisor.status()
-      // The ready transition never fires for an exited child: the probe guard refuses it.
-      assert.notEqual(after.state, 'ready', 'a child that died during the probe never leaves the supervisor ready')
-      assert.equal(dying.supervisor.live(), null, 'no endpoint is offered for an exited child')
-      assert.equal(dying.requestLogPath(), A, 'the saved preference governs once the supervisor no longer runs')
+      await seedModel(hp.hub, REPO)
+      await partial.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
+      const startedAt = Date.now()
+      await assert.rejects(() => partial.load(REPO), /context check|exited|cancelled/i, 'a partial /tokenize rejects the load')
+      assert.ok(Date.now() - startedAt < 1900, 'the partial response settles well before the 2s request timeout')
+      assert.ok((await hp.records()).some((row) => row.kind === 'tokenize'), 'the /tokenize route was hit')
+      assert.notEqual(partial.supervisor.status().state, 'ready', 'a child that died at /tokenize never reaches ready')
+      assert.equal(partial.supervisor.status().port, null, 'the dead endpoint is not retained')
+      assert.equal(partial.supervisor.launchedRequestLogPath, null, 'the dead launch leaves no stale path behind')
+      assert.equal(partial.requestLogPath(), A, 'with the supervisor stopped the saved preference governs again')
     } finally {
-      dying.shutdown()
-      await hd.cleanup()
+      partial.shutdown()
+      await hp.cleanup()
     }
 
-    // (1)+(2) A child that dies at the /tokenize step rejects the load and leaves no endpoint behind.
-    const ht = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10', FAKE_SERVE_EXIT_AFTER_MS: '1', FAKE_MODELS_NO_CONTEXT: '1' })
-    const probing = new EngineService({
-      binaryPath: '/fake/tensorfold-native', binary: ht.binary, appHome: path.join(ht.root, 'probe'),
-      childEnv: ht.env, totalMemoryBytes: 32 * GIB, pollMs: 20, emit: () => {},
+    // (3b) /tokenize stalls past the request timeout: the load rejects and the child is taken down,
+    // so its /v1/models port answers nothing any more.
+    const hst = await makeHarness({ FAKE_PULL_FILES: '2', FAKE_PULL_SIZE: '262144', FAKE_PULL_DELAY_MS: '10', FAKE_MODELS_NO_CONTEXT: '1', FAKE_TOKENIZE_STALL: '1', FAKE_SERVE_IGNORE_TERM: '1' })
+    const stalled2 = new EngineService({
+      binaryPath: '/fake/tensorfold-native', binary: hst.binary, appHome: path.join(hst.root, 'stalled'),
+      childEnv: hst.env, totalMemoryBytes: 32 * GIB, pollMs: 20, emit: () => {},
     })
     try {
-      await seedModel(ht.hub, REPO)
-      await probing.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
-      await assert.rejects(() => probing.load(REPO), /exited|cancelled|context check/i, 'a dead child at /tokenize rejects the load')
-      const probed = probing.supervisor.status()
-      assert.notEqual(probed.state, 'ready', 'a child that died at /tokenize never reaches ready')
-      assert.equal(probed.port, null, 'the dead endpoint is not retained')
-      assert.equal(probed.model, null, 'no model is claimed for a dead child')
-      assert.equal(probed.contextTokens, null, 'no context window is invented for a dead child')
-      assert.equal(probing.supervisor.launchedRequestLogPath, null, 'the dead launch leaves no stale path behind')
-      assert.equal(probing.requestLogPath(), A, 'with the supervisor stopped the saved preference governs again')
+      await seedModel(hst.hub, REPO)
+      await stalled2.setEnvOverrides({ TENSORFOLD_REQUEST_LOG: A })
+      await assert.rejects(() => stalled2.load(REPO), /context check|exited|cancelled/i, 'a stalled /tokenize rejects the load')
+      assert.ok((await hst.records()).some((row) => row.kind === 'tokenize'), 'the stalled /tokenize route was hit')
+      assert.equal(stalled2.supervisor.status().port, null, 'the stalled endpoint is not retained')
+      assert.equal(stalled2.supervisor.launchedRequestLogPath, null, 'the stalled launch leaves no stale path behind')
+      // The failed probe must take the spawned child down with it: no orphan keeps running.
+      const stallServe = (await hst.records()).filter((row) => row.kind === 'serve').at(-1)
+      // The stalled child ignores SIGTERM, so this proves the bounded SIGKILL escalation fires.
+      await waitFor(() => !processAlive(stallServe.pid), 15_000, 'the stalled child to be taken down')
     } finally {
-      probing.shutdown()
-      await ht.cleanup()
+      stalled2.shutdown()
+      await hst.cleanup()
     }
 
     // The production registration must use the launch-aware path, not the saved preference map.
@@ -235,13 +239,78 @@ async function main() {
     assert.ok(mainApp.includes('.requestLogPath()'), 'the Activity default path reads the running launch')
     assert.ok(!mainApp.includes('envOverrides().TENSORFOLD_REQUEST_LOG'), 'the Activity default path never reads the saved map')
     assert.ok(mainApp.includes('engineService()?.requestLogPath() })'), 'an absent service answers undefined so the parent environment still governs')
-    // (4) The panel's Refresh resends only a path the human typed, never the auto-filled default.
-    const panel = await fs.readFile(path.join(here, '../../../src/components/settings/RequestLogPanel.tsx'), 'utf8')
-    assert.ok(panel.includes('const edited = useRef(false)'), 'the panel tracks whether the human typed a path')
-    assert.ok(panel.includes('edited.current = next.trim().length > 0; setPath(next)') || panel.includes('edited.current = next.trim().length > 0'), 'typing marks the path as a custom override')
-    assert.ok(panel.includes('load(edited.current ? path.trim() || undefined : undefined)'), 'Refresh resends a typed path and otherwise takes the server default')
-    assert.ok(panel.includes("edited.current ? current : next.path ?? ''"), 'the auto-filled display follows the server answer until the human types')
-    assert.ok(panel.includes('edited.current = next.trim().length > 0'), 'clearing the input back to blank returns the field to the server default')
+    // (4) The panel needs a minimal window for its ipc import; drive its real handlers below.
+    ;(globalThis as { window?: unknown }).window ??= {
+      dispatchEvent() {},
+      addEventListener() {},
+      removeEventListener() {},
+      location: { href: 'https://host.example/' },
+      // A stub bridge so ipc.ts stops before the browser-demo bootstrap when the panel imports it.
+      tensorfoldStudio: { requestLogViewRead: async () => ({ path: null, read: false, reason: null, truncated: false, entries: [] }) },
+    }
+    ;(globalThis as { localStorage?: unknown }).localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} }
+    // Initial default A -> typed override C is what Refresh resends -> cleared to blank omits the
+    // override and the field follows the new server default B.
+    let serverDefault = A
+    const calls: Array<{ path?: string }> = []
+    ;(globalThis as { window?: { tensorfoldStudio?: unknown } }).window!.tensorfoldStudio = {
+      requestLogViewRead: async (input?: { path?: string }) => {
+        calls.push(input ?? {})
+        const path = input?.path ?? serverDefault
+        return { path, read: true, reason: null, truncated: false, entries: [{ id: 'chatcmpl-1', status: 200 }] }
+      },
+    }
+    // An absolute alias keeps the stub resolvable from every importing directory (jiti resolves
+    // relative aliases against each importer).
+    const stubPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'test-fixtures', 'panel-react-stub.mjs')
+    const jiti = createJiti(__filename, {
+      jsx: { runtime: 'automatic' },
+      moduleCache: false,
+      tryNative: false,
+      // Aliasing zustand as well keeps the store read inside the same stubbed hook graph.
+      alias: {
+        'react/jsx-runtime': path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../node_modules/react/jsx-runtime.js'),
+        react: stubPath,
+        zustand: stubPath,
+      },
+    })
+    const stub = await jiti.import<{ startRender(): void; resetPanel(): void }>('./test-fixtures/panel-react-stub.mjs')
+    const { RequestLogPanel } = await jiti.import<typeof import('../../../src/components/settings/RequestLogPanel')>('../../../src/components/settings/RequestLogPanel.tsx')
+    type Elm = { props?: { value?: string; onChange?: (e: { target: { value: string } }) => void; onClick?: () => void } }
+    const walk = (node: unknown, name: string, out: { el: Elm | null }): void => {
+      const items = Array.isArray(node) ? node : [node]
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue
+        const el = item as { type?: { name?: string } | string; props?: { children?: unknown } }
+        const type = el.type
+        if (type && typeof type !== 'string' && type.name === name) { out.el = el as Elm; return }
+        walk(el.props?.children, name, out)
+        if (out.el) return
+      }
+    }
+    const render = () => { stub.startRender(); return (RequestLogPanel as unknown as () => unknown)() }
+    const control = (name: string) => {
+      const found = { el: null as Elm | null }
+      walk(render(), name, found)
+      assert.ok(found.el, `${name} rendered`)
+      return found.el!.props!
+    }
+    stub.resetPanel(); calls.length = 0
+    render() // the mount effect fires during the first render
+    await waitFor(() => calls.length >= 1, 2_000, 'the first read')
+    assert.equal(calls[0].path, undefined, 'the first read uses the server default')
+    assert.equal(control('Input').value, A, 'the field starts on the server default A')
+    control('Input')!.onChange!({ target: { value: C } })
+    serverDefault = B
+    control('Button')!.onClick!()
+    await waitFor(() => calls.length >= 2, 2_000, 'the override read')
+    assert.equal(calls[1].path, C, 'Refresh resends the typed override C')
+    assert.equal(control('Input').value, C, 'the typed value is not overwritten by the server default')
+    control('Input')!.onChange!({ target: { value: '' } })
+    control('Button')!.onClick!()
+    await waitFor(() => calls.length >= 3, 2_000, 'the cleared read')
+    assert.equal(calls[2].path, undefined, 'clearing the input drops the override from the request')
+    assert.equal(control('Input').value, B, 'the cleared field follows the new server default B')
 
     console.log('request-log launch-time tests passed')
   } finally {
