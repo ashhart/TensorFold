@@ -103,3 +103,31 @@ test "a silent config keeps the pending identity (owner A5, the served LiLiCorr 
     try std.testing.expect(z.parallel_declared); // declared 0 is a declaration, not silence
     try std.testing.expectEqual(@as(u32, 0), dcfg.row0Token(&z, 7));
 }
+
+test "draft config declaration: three-layer checkpoint rejects" {
+    const a = std.testing.allocator;
+    const cfg = try std.mem.replaceOwned(u8, a, lilicorr_band_config, "\"lilicorr_candidate_topk\": 4", "\"lilicorr_candidate_topk\": 4,\"lilicorr_num_layers\":3");
+    defer a.free(cfg);
+    try std.testing.expectError(error.UnsupportedDraftConfig, dcfg.Config.parse(a, cfg, band_target));
+}
+
+test "draft config declaration: epsilon 2e-4 rejects" {
+    const a = std.testing.allocator;
+    const cfg = try std.mem.replaceOwned(u8, a, lilicorr_band_config, "\"lilicorr_candidate_topk\": 4", "\"lilicorr_candidate_topk\": 4,\"lilicorr_vector_eps\":0.0002");
+    defer a.free(cfg);
+    try std.testing.expectError(error.UnsupportedDraftConfig, dcfg.Config.parse(a, cfg, band_target));
+}
+
+test "draft config declaration: two-layer with 1e-4 passes" {
+    const a = std.testing.allocator;
+    const cfg = try std.mem.replaceOwned(u8, a, lilicorr_band_config, "\"lilicorr_candidate_topk\": 4", "\"lilicorr_candidate_topk\": 4,\"lilicorr_num_layers\":2,\"lilicorr_vector_eps\":0.0001");
+    defer a.free(cfg);
+    const c = try dcfg.Config.parse(a, cfg, band_target);
+    try std.testing.expectEqual(dcfg.Kind.lilicorr, c.kind);
+}
+
+test "draft config declaration: absent declarations pass" {
+    const a = std.testing.allocator;
+    const c = try dcfg.Config.parse(a, lilicorr_band_config, band_target);
+    try std.testing.expectEqual(dcfg.Kind.lilicorr, c.kind);
+}
