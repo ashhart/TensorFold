@@ -76,7 +76,7 @@ pub const Import = struct {
             .swa => for (0..spec.rows) |i| {
                 const row = c.loadRow(512, bytes[i * 1024 ..]);
                 try finite(&row);
-                try im.layout.setWindow(spec.layer, sh.upto - spec.rows + i, &row);
+                try im.layout.setWindow(spec.layer, sh.upto - sh.windowRows() + spec.first_page + i, &row);
             },
             .ring => {
                 if (!im.opts.drafter or !im.layout.hasDrafter(geo.mtp_layers)) return;
@@ -84,10 +84,13 @@ pub const Import = struct {
                 for (0..spec.rows) |i| {
                     const row = c.loadRow(512, bytes[i * 1024 ..]);
                     try finite(&row);
-                    try im.layout.setDrafter(spec.layer - geo.layers, sh.upto - spec.rows + i, &row, geo.layers);
+                    try im.layout.setDrafter(spec.layer - geo.layers, sh.upto - sh.ds_rows + spec.first_page + i, &row, geo.layers);
                 }
             },
-            .carry => im.layout.setCarry(geo, geo.sourceIndex(spec.layer).?, sh.upto, bytes[0..2048], bytes[2048..4096]),
+            .carry => {
+                try finiteF32(bytes);
+                im.layout.setCarry(geo, geo.sourceIndex(spec.layer).?, sh.upto, bytes[0..2048], bytes[2048..4096]);
+            },
             .comp, .ixk => {
                 const src = geo.sourceIndex(spec.layer).?;
                 var it = plan.partPages(sh, src, spec.kind, spec.first_page).?;
@@ -111,6 +114,13 @@ pub const Import = struct {
 
     fn finite(row: []const u16) Error!void {
         for (row) |v| if (!c.finiteBf16(v)) return error.NonFinite;
+    }
+
+    fn finiteF32(bytes: []const u8) Error!void {
+        for (0..bytes.len / 4) |i| {
+            const v: f32 = @bitCast(std.mem.readInt(u32, bytes[4 * i ..][0..4], .little));
+            if (!std.math.isFinite(v)) return error.NonFinite;
+        }
     }
 
     pub fn complete(im: *const Import) Error!Result {

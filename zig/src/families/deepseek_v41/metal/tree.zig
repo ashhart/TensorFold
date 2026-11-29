@@ -391,7 +391,8 @@ pub fn copyRows(c: *const Config, dst: *const kv.Slot, src: *const kv.Slot, from
             const lo: usize = @min(all, from / ratio);
             const hi: usize = @min(all, to / ratio + 1);
             @memcpy(kv.poolBytes(&d, hi * row)[lo * row ..], kv.poolBytes(&s, hi * row)[lo * row ..]);
-            const kb = kv.index_key_bytes;
+            const kb = d.key_bytes;
+            std.debug.assert(kb == s.key_bytes);
             @memcpy(kv.keysBytes(&d, hi * kb)[lo * kb ..], kv.keysBytes(&s, hi * kb)[lo * kb ..]);
         }
         if (d.carry) |dc| @memcpy(dc.contents()[0..dc.length()], s.carry.?.contents()[0..dc.length()]);

@@ -58,8 +58,13 @@ pub fn layers(arena: std.mem.Allocator, parts: []const export_cuda.Part) !Built 
 pub fn shapeOf(geo: @import("geometry.zig").Geometry, m: manifest.Manifest) Error!plan.Shape {
     if (m.protocol != fabric.wire.recurrent_version or m.tp_size > plan.max_world) return error.BadManifest;
     var ds_rows: u32 = 0;
-    for (m.layers) |l| if (l.index >= geo.layers and l.parts.len > 0 and l.parts[0].shape.len == 2) {
-        ds_rows = std.math.cast(u32, l.parts[0].shape[0]) orelse return error.BadManifest;
+    for (m.layers) |l| if (l.index >= geo.layers and l.parts.len > 0) {
+        var rows: u64 = 0;
+        for (l.parts) |pt| {
+            if (pt.shape.len != 2) return error.BadManifest;
+            rows += pt.shape[0];
+        }
+        ds_rows = std.math.cast(u32, rows) orelse return error.BadManifest;
     };
     return .{ .geo = geo, .upto = m.prompt_tokens, .shard = @intCast(m.tp_rank), .shards = @intCast(m.tp_size), .split = m.tp_size > 1, .ds_rows = ds_rows };
 }

@@ -12,7 +12,7 @@ const s = @import("synth.zig");
 const geo = g.release;
 const chunk: u64 = 70 << 10; // small parts, so a few pages cut several windows
 
-const Case = struct { upto: u64, world: u32 = 1, split: bool = false, index: ex.IndexFormat = .fp8, ds_rows: u32 = 0 };
+const Case = struct { upto: u64, world: u32 = 1, split: bool = false, index: ex.IndexFormat = .fp8, ds_rows: u32 = 0, keys_stride: u32 = metal.Release.keys_bf16_stride, packed_format: metal.Packed.Format = .bf16, real_cuda: bool = true };
 
 fn shapeFor(cs: Case, shard: u32) plan.Shape {
     return .{ .upto = cs.upto, .shard = shard, .shards = cs.world, .split = cs.split, .ds_rows = cs.ds_rows, .chunk = chunk };
@@ -43,6 +43,7 @@ test "release layout: every landed byte is the independent expectation, everythi
         Case{ .upto = 517, .world = 2, .split = true, .index = .bf16 },
         Case{ .upto = 1200, .world = 3, .split = true, .ds_rows = 77 },
         Case{ .upto = 1200, .index = .bf16, .ds_rows = 5 },
+        Case{ .upto = 130, .ds_rows = 9, .keys_stride = metal.Release.keys_fp4_stride, .real_cuda = false },
     }) |cs| try releaseCase(cs);
 }
 
@@ -50,7 +51,7 @@ fn releaseCase(cs: Case) !void {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const w = try s.make(arena, .{ .upto = cs.upto, .world = cs.world, .split = cs.split, .index = cs.index, .ds_rows = cs.ds_rows, .seed = cs.upto + cs.world });
+    const w = try s.make(arena, .{ .upto = cs.upto, .world = cs.world, .split = cs.split, .index = cs.index, .ds_rows = cs.ds_rows, .seed = cs.upto + cs.world, .real_cuda = cs.real_cuda });
     const slots = 144;
     const layers = try arena.alloc(metal.Release.Layer, geo.layers);
     for (layers, 0..) |*l, i| {
@@ -59,7 +60,7 @@ fn releaseCase(cs: Case) !void {
         if (geo.sourceIndex(@intCast(i))) |si| {
             const rows: usize = @intCast(geo.rowsOf(si, cs.upto) + 1); // poolRows: one spare
             l.pool = try arena.alloc(u8, rows * 1024);
-            l.keys = try arena.alloc(u8, rows * 68);
+            l.keys = try arena.alloc(u8, rows * cs.keys_stride);
             @memset(l.pool, 0x77);
             @memset(l.keys, 0x77);
             l.carry = try arena.alloc(u8, 4 * 2048);
@@ -72,7 +73,7 @@ fn releaseCase(cs: Case) !void {
         @memset(d.*, 0x33);
     }
     var rng = s.Rng.init(cs.upto);
-    var imp = try im.Import.init(arena, shapeFor(cs, 0), .{ .release = .{ .layers = layers, .drafter = drafter } }, .{});
+    var imp = try im.Import.init(arena, shapeFor(cs, 0), .{ .release = .{ .layers = layers, .drafter = drafter, .keys_stride = cs.keys_stride } }, .{});
     try std.testing.expectError(error.Incomplete, imp.complete());
     try land(arena, cs, w, &imp, &rng);
     const res = try imp.complete();
@@ -98,9 +99,15 @@ fn releaseCase(cs: Case) !void {
         for (0..@intCast(rows)) |r| {
             bytesOf(w.truth.comp[si][r * 512 ..][0..512], &want);
             try std.testing.expectEqualSlices(u8, &want, l.pool[r * 1024 ..][0..1024]);
-            var key: [68]u8 = undefined;
-            try fp4.releaseIndexKey(w.truth.idx[si][r * 128 ..][0..128], &key);
-            try std.testing.expectEqualSlices(u8, &key, l.keys[r * 68 ..][0..68]);
+            if (cs.keys_stride == metal.Release.keys_bf16_stride) {
+                var key: [256]u8 = undefined;
+                c.storeRow(128, w.truth.idx[si][r * 128 ..][0..128], &key);
+                try std.testing.expectEqualSlices(u8, &key, l.keys[r * 256 ..][0..256]);
+            } else {
+                var key: [68]u8 = undefined;
+                try fp4.releaseIndexKey(w.truth.idx[si][r * 128 ..][0..128], &key);
+                try std.testing.expectEqualSlices(u8, &key, l.keys[r * 68 ..][0..68]);
+            }
         }
         try std.testing.expect(std.mem.allEqual(u8, l.pool[@intCast(rows * 1024)..], 0x77)); // rows past the prefix untouched
         if (geo.sources[si].ratio == 2) {
@@ -124,13 +131,14 @@ fn releaseCase(cs: Case) !void {
     }
 }
 
-test "served-lane layout: fp8 window rows, fp4 main and index rows, partials and capture where the engine reads them" {
+test "served-lane layout: exact bf16 real CUDA rows and legacy fp4 rows, partials and capture where the engine reads them" {
     inline for (.{
         Case{ .upto = 1 },
         Case{ .upto = 3, .ds_rows = 3 },
         Case{ .upto = 300, .ds_rows = 128 },
         Case{ .upto = 517, .world = 2, .split = true },
         Case{ .upto = 1200, .world = 2, .split = true, .index = .bf16, .ds_rows = 9 },
+        Case{ .upto = 300, .ds_rows = 9, .packed_format = .fp4, .real_cuda = false },
     }) |cs| try packedCase(cs);
 }
 
@@ -138,9 +146,10 @@ fn packedCase(cs: Case) !void {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const w = try s.make(arena, .{ .upto = cs.upto, .world = cs.world, .split = cs.split, .index = cs.index, .ds_rows = cs.ds_rows, .seed = cs.upto * 7 + cs.world });
+    const w = try s.make(arena, .{ .upto = cs.upto, .world = cs.world, .split = cs.split, .index = cs.index, .ds_rows = cs.ds_rows, .seed = cs.upto * 7 + cs.world, .real_cuda = cs.real_cuda });
     const capacity: u32 = 2048;
-    const pk: metal.Packed = .{ .live = try arena.alloc(u8, (metal.Packed{ .live = &.{}, .storage = &.{}, .layers = 43, .capacity = capacity }).liveBytes()), .storage = try arena.alloc(u8, metal.Packed.storageBytes(capacity)), .layers = 43, .capacity = capacity };
+    const probe: metal.Packed = .{ .live = &.{}, .storage = &.{}, .layers = 43, .capacity = capacity, .format = cs.packed_format };
+    const pk: metal.Packed = .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, probe.storageBytesOf()), .layers = 43, .capacity = capacity, .format = cs.packed_format };
     @memset(pk.live, 0xEE);
     @memset(pk.storage, 0x77);
     var rng = s.Rng.init(cs.upto);
@@ -150,44 +159,68 @@ fn packedCase(cs: Case) !void {
 
     const P = metal.Packed;
     const wrows = @min(cs.upto, geo.window);
-    var ringrow: [528]u8 = undefined;
+    const rs = pk.ringStride();
+    const ms = pk.mainStride();
+    const ks = pk.indexStride();
+    var bf_ring: [1024]u8 = undefined;
+    var fp4_ring: [528]u8 = undefined;
     for (0..40) |li| {
         var live: [128]bool = @splat(false);
         for (0..wrows) |i| {
             const pos = cs.upto - wrows + i;
-            try fp4.window(w.truth.swa[li][i * 512 ..][0..512], &ringrow);
-            const at = (li * 128 + pos % 128) * 528;
-            try std.testing.expectEqualSlices(u8, &ringrow, pk.live[at..][0..528]);
+            const at = (li * 128 + pos % 128) * rs;
+            if (cs.packed_format == .bf16) {
+                c.storeRow(512, w.truth.swa[li][i * 512 ..][0..512], &bf_ring);
+                try std.testing.expectEqualSlices(u8, &bf_ring, pk.live[at..][0..rs]);
+            } else {
+                try fp4.window(w.truth.swa[li][i * 512 ..][0..512], &fp4_ring);
+                try std.testing.expectEqualSlices(u8, &fp4_ring, pk.live[at..][0..rs]);
+            }
             live[pos % 128] = true;
         }
-        for (live, 0..) |on, slot| if (!on) try std.testing.expect(std.mem.allEqual(u8, pk.live[(li * 128 + slot) * 528 ..][0..528], 0));
+        for (live, 0..) |on, slot| if (!on) try std.testing.expect(std.mem.allEqual(u8, pk.live[(li * 128 + slot) * rs ..][0..rs], 0));
     }
     for (0..3) |stage| for (0..cs.ds_rows) |i| {
         const pos = cs.upto - cs.ds_rows + i;
-        try fp4.window(w.truth.ds[stage][i * 512 ..][0..512], &ringrow);
-        try std.testing.expectEqualSlices(u8, &ringrow, pk.live[((40 + stage) * 128 + pos % 128) * 528 ..][0..528]);
+        const at = ((40 + stage) * 128 + pos % 128) * rs;
+        if (cs.packed_format == .bf16) {
+            c.storeRow(512, w.truth.ds[stage][i * 512 ..][0..512], &bf_ring);
+            try std.testing.expectEqualSlices(u8, &bf_ring, pk.live[at..][0..rs]);
+        } else {
+            try fp4.window(w.truth.ds[stage][i * 512 ..][0..512], &fp4_ring);
+            try std.testing.expectEqualSlices(u8, &fp4_ring, pk.live[at..][0..rs]);
+        }
     };
     var main_off: usize = 0;
     for (geo.sources, 0..) |src, si| {
         const cap_rows: usize = capacity / src.ratio;
         const rows: usize = @intCast(geo.rowsOf(@intCast(si), cs.upto));
-        var m: [288]u8 = undefined;
-        var key: [68]u8 = undefined;
+        var mb: [1024]u8 = undefined;
+        var mf: [288]u8 = undefined;
+        var kb: [256]u8 = undefined;
+        var kf: [68]u8 = undefined;
         for (0..rows) |r| {
-            try fp4.mainRow(w.truth.comp[si][r * 512 ..][0..512], &m);
-            try std.testing.expectEqualSlices(u8, &m, pk.storage[main_off + r * 288 ..][0..288]);
-            try fp4.index(w.truth.idx[si][r * 128 ..][0..128], &key);
-            try std.testing.expectEqualSlices(u8, &key, pk.storage[main_off + cap_rows * 288 + r * 68 ..][0..68]);
+            if (cs.packed_format == .bf16) {
+                c.storeRow(512, w.truth.comp[si][r * 512 ..][0..512], &mb);
+                try std.testing.expectEqualSlices(u8, &mb, pk.storage[main_off + r * ms ..][0..ms]);
+                c.storeRow(128, w.truth.idx[si][r * 128 ..][0..128], &kb);
+                try std.testing.expectEqualSlices(u8, &kb, pk.storage[main_off + cap_rows * ms + r * ks ..][0..ks]);
+            } else {
+                try fp4.mainRow(w.truth.comp[si][r * 512 ..][0..512], &mf);
+                try std.testing.expectEqualSlices(u8, &mf, pk.storage[main_off + r * ms ..][0..ms]);
+                try fp4.index(w.truth.idx[si][r * 128 ..][0..128], &kf);
+                try std.testing.expectEqualSlices(u8, &kf, pk.storage[main_off + cap_rows * ms + r * ks ..][0..ks]);
+            }
         }
-        try std.testing.expect(std.mem.allEqual(u8, pk.storage[main_off + rows * 288 ..][0 .. (cap_rows - rows) * 288], 0x77));
-        main_off += cap_rows * (288 + 68);
+        try std.testing.expect(std.mem.allEqual(u8, pk.storage[main_off + rows * ms ..][0 .. (cap_rows - rows) * ms], 0x77));
+        main_off += cap_rows * (ms + ks);
         if (src.ratio == 2) {
             const slot: usize = @intCast((cs.upto - 1) % 2);
-            var part_off: usize = 43 * 128 * 528;
+            var part_off: usize = 43 * 128 * rs;
             for (P.ratios[0..si]) |r| part_off += 2 * r * 2048;
             try std.testing.expectEqualSlices(u8, w.cuda.carries[si][0..2048], pk.live[part_off + slot * 2048 ..][0..2048]);
             try std.testing.expectEqualSlices(u8, w.cuda.carries[si][2048..4096], pk.live[part_off + (2 + slot) * 2048 ..][0..2048]);
-            const cap = 43 * 128 * 528 + P.partial_bytes + si * P.capture_bytes + @as(usize, @intCast((cs.upto - 1) % 8)) * 4096;
+            const cap = 43 * 128 * rs + P.partial_bytes + si * P.capture_bytes + @as(usize, @intCast((cs.upto - 1) % 8)) * 4096;
             try std.testing.expectEqualSlices(u8, w.cuda.carries[si][0..2048], pk.live[cap..][0..2048]);
             try std.testing.expectEqualSlices(u8, w.cuda.carries[si][2048..4096], pk.live[cap + 2048 ..][0..2048]);
         }
@@ -203,7 +236,7 @@ test "the importer refuses a wrong, repeated, out-of-shape or non-finite part, a
     const layers = try arena.alloc(metal.Release.Layer, geo.layers);
     for (layers, 0..) |*l, i| {
         l.* = .{ .window = try arena.alloc(u8, 2 * 144 * 1024) };
-        if (geo.sourceIndex(@intCast(i)) != null) l.* = .{ .window = l.window, .pool = try arena.alloc(u8, 301 * 1024), .keys = try arena.alloc(u8, 301 * 68), .carry = try arena.alloc(u8, 4 * 2048) };
+        if (geo.sourceIndex(@intCast(i)) != null) l.* = .{ .window = l.window, .pool = try arena.alloc(u8, 301 * 1024), .keys = try arena.alloc(u8, 301 * metal.Release.keys_bf16_stride), .carry = try arena.alloc(u8, 4 * 2048) };
     }
     const drafter = try arena.alloc([]u8, 3);
     for (drafter) |*d| d.* = try arena.alloc(u8, 128 * 1024);
@@ -241,7 +274,8 @@ test "a layout without drafter rings, or a caller who declines them, drops them 
     const cs: Case = .{ .upto = 140, .ds_rows = 6 };
     const w = try s.make(arena, .{ .upto = 140, .ds_rows = 6 });
     const capacity: u32 = 256;
-    const pk: metal.Packed = .{ .live = try arena.alloc(u8, (metal.Packed{ .live = &.{}, .storage = &.{}, .layers = 40, .capacity = capacity }).liveBytes()), .storage = try arena.alloc(u8, metal.Packed.storageBytes(capacity)), .layers = 40, .capacity = capacity };
+    const probe: metal.Packed = .{ .live = &.{}, .storage = &.{}, .layers = 40, .capacity = capacity };
+    const pk: metal.Packed = .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, probe.storageBytesOf()), .layers = 40, .capacity = capacity };
     var rng = s.Rng.init(1);
     var imp = try im.Import.init(arena, shapeFor(cs, 0), .{ .@"packed" = pk }, .{});
     try land(arena, cs, w, &imp, &rng);
