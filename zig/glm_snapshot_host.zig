@@ -31,6 +31,7 @@ test "GLM snapshots: a short prefix fits 4 GiB even with a 524288-token configur
     e.share_pages = false;
     e.c = w.config;
     e.mtp, e.snap_drafter = .{ true, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
+    e.resident_snaps = false; // this sizing case measures full copies
     e.capacity = seq.st.capacity;
     for ([_]u32{ 2048, 34816, 266240 }) |at| {
         std.debug.print("GLM snapshot sizing rank=0 world=2 at={d} bytes={d} arena={d}\n", .{ at, glm.native.snap_bytes(&e, at), seq.st.arena.buf.len });
@@ -51,6 +52,7 @@ test {
     _ = @import("glm_snapshot_budget_host.zig");
     _ = @import("glm_snapshot_host_ram.zig");
     _ = @import("glm_snapshot_regions_host.zig");
+    _ = @import("glm_kept_slot_host.zig");
 }
 const pc = @import("engine_api").prompt_cache;
 const adapter = @import("copies");
@@ -418,6 +420,7 @@ test "GLM snapshots: 0.3 GiB fits the first default TP2 prefix at 256K but not a
     e.local = &.{};
     e.c = w.config;
     e.mtp, e.snap_drafter = .{ true, false }; // the MTP head, no DFlash2 ring (cuda_drafter_snap)
+    e.resident_snaps = false; // this sizing case measures full copies
     e.capacity = seq.st.capacity;
     const minimum = glm.native.snap_min_bytes(&e);
     const budget: u64 = 322122547;

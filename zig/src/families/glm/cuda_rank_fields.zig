@@ -5,6 +5,7 @@ pub const Field = enum {
     world,
     index_nan,
     keep_seqs,
+    kept_slot,
     kv8,
     pages,
     kv_split,
