@@ -20,6 +20,7 @@ pub const Driver = struct {
         d.api.cuMemAlloc_v2 = alloc;
         d.api.cuMemFree_v2 = free;
         d.api.cuMemsetD8_v2 = zero;
+        d.api.cuMemsetD8Async = zeroAsync;
         d.api.cuMemcpyDtoDAsync_v2 = copy;
         d.api.cuMemHostAlloc = hostAlloc;
         d.api.cuMemHostGetDevicePointer_v2 = hostDevice;
@@ -76,6 +77,9 @@ pub const Driver = struct {
     fn zero(ptr: u64, v: u8, n: usize) callconv(.c) cuda.abi.Result {
         @memset(bytes(ptr, n), v);
         return 0;
+    }
+    fn zeroAsync(ptr: u64, v: u8, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        return zero(ptr, v, n);
     }
     fn copy(dst: u64, src: u64, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         copies += 1;
