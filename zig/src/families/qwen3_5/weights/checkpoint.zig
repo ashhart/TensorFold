@@ -215,7 +215,7 @@ pub const Checkpoint = struct {
             c.main.skip("mtp.");
             c.main.skip("language_model.mtp.");
         }
-        if (side.len > 0 and opened.?.unused() != 0) return error.UnusedQwen35Tensors;
+        if (c.files.side.len > 0 and opened.?.unused() != 0) return error.UnusedQwen35Tensors;
         return m;
     }
 
