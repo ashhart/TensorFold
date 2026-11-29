@@ -197,11 +197,20 @@ test "pull tfq5: flag, profile, node, and XXH64 vectors" {
     try std.testing.expectEqualStrings("96g", o.profile);
     try std.testing.expectEqual(@as(u32, 1), o.node.rank);
     try std.testing.expectEqual(@as(u32, 2), o.node.world);
+    const o_tfq = (try pull_tfq5.parseFlags(&.{ "--tfq", "ultra", "--dir", "/tmp/out2" })).?;
+    try std.testing.expectEqualStrings("ultra", o_tfq.profile);
     const p1 = try plan.parseProfileSpec("2.5b");
     try std.testing.expectEqual(@as(u8, 5), p1.uniform_rate_x2);
+    const p_g45 = try plan.parseProfileSpec("tfq-45");
+    try std.testing.expectEqual(@as(u8, 9), p_g45.uniform_rate_x2);
+    const p_g40 = try plan.parseProfileSpec("40");
+    try std.testing.expectEqual(@as(u8, 8), p_g40.uniform_rate_x2);
+    const p_tier = try plan.parseProfileSpec("TFQ-Ultra");
+    try std.testing.expectEqualStrings("Ultra", p_tier.preset);
     const p2 = try plan.parseProfileSpec("96g");
     try std.testing.expectApproxEqAbs(@as(f64, 96.0), p2.budget_gib, 1e-6);
     try std.testing.expectError(error.BadFlags, pull_tfq5.parseFlags(&.{ "--tfq5", "home" }));
+    try std.testing.expectError(error.BadFlags, pull_tfq5.parseFlags(&.{ "--tfq", "ultra" }));
     try std.testing.expectError(error.BadFlags, pull_tfq5.parseFlags(&.{ "--tfq5", "home", "--node", "2/2", "--dir", "/tmp/x" }));
     try std.testing.expectError(error.BadTfq5Profile, plan.parseProfileSpec("0g"));
     try std.testing.expectError(error.BadTfq5Profile, plan.parseProfileSpec("6.0b"));
@@ -222,6 +231,12 @@ test "pull tfq5: named profiles, GiB budget planning, and sensitivity ordering" 
     try std.testing.expectEqual(@as(u8, 8), home.rates[0]); // q_proj (attn)
     try std.testing.expectEqual(@as(u8, 6), home.rates[1]); // down_proj (down)
     try std.testing.expectEqual(@as(u8, 4), home.rates[2]); // gate_proj (gate)
+
+    // Tier aliases: `balanced` & `tfq-balanced` fall back cleanly to `home` in older manifests, and grade `30` == `3.0b`.
+    const bal = try plan.resolveAllocation(a, m, "tfq-balanced", .{});
+    try std.testing.expectEqualSlices(u8, home.rates, bal.rates);
+    const g30 = try plan.resolveAllocation(a, m, "30", .{});
+    for (g30.rates) |r| try std.testing.expectEqual(@as(u8, 6), r);
 
     const uni = try plan.resolveAllocation(a, m, "3.0b", .{});
     for (uni.rates) |r| try std.testing.expectEqual(@as(u8, 6), r);
