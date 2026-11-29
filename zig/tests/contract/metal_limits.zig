@@ -14,7 +14,7 @@ const registry = contract.registry;
 pub const Launch = struct { decl: limits.MetalLaunch, function: []const u8, here: []const u8, pre_m5: []const u8 };
 
 /// The pre-M5 text of a source that includes nax.h (frags.source's branch for GPUs without tensor units).
-fn preM5(a: std.mem.Allocator, head: []const u8, text: []const u8) ![]u8 {
+pub fn preM5(a: std.mem.Allocator, head: []const u8, text: []const u8) ![]u8 {
     const body = try std.mem.replaceOwned(u8, a, text, "#include \"../nax.h\"", sources.nax);
     defer a.free(body);
     return std.mem.concat(a, u8, &.{ head, "#define TF_SIMD_FRAGS 1\n", body });
@@ -229,113 +229,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const t = try @import("metal_flint.zig").limitsText(a, device, d.name);
         return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
     }
-    if (std.mem.startsWith(u8, d.name, "metal inkling2 vision ")) {
-        if (!assemble) return undefined;
-        const raw = @import("inkling2_metal").vision;
-        return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, raw), .pre_m5 = try preM5(a, "", raw) };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark ")) {
-        if (!assemble) return undefined;
-        const m = @import("inkling2_metal");
-        const here = if (device.tensorUnits()) m.inkling2_dspark else m.inkling2_dspark_pre_m5;
-        return .{ .decl = d, .function = fun, .here = here, .pre_m5 = m.inkling2_dspark_pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal inkling2 ")) {
-        if (!assemble) return undefined;
-        const body = if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark "))
-            @import("inkling2_metal").inkling2_dspark
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 dflash2 "))
-            @import("inkling2_metal").inkling2_dflash2
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 runtime "))
-            @import("inkling2_metal").runtime
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 tree "))
-            @import("inkling2_metal").tree
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 loop "))
-            @import("inkling2_metal").loop
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 experts "))
-            @import("inkling2_metal").experts
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma tf_ink2_dense"))
-            @import("inkling2_metal").dense_mma
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 dense "))
-            @import("inkling2_metal").dense_tiled
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma tf_inkling2_loop"))
-            @import("inkling2_metal").loop_mma
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma "))
-            @import("inkling2_metal").experts_mma
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 glue "))
-            @import("inkling2_metal").glue
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 sample tf_ink2_"))
-            @import("inkling2_metal").sample
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 sample "))
-            sources.nemotron_sample
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 prompt "))
-            @import("inkling2_metal").prompt_attention
-        else
-            @import("inkling2_metal").attention;
-        const pre_m5 = if (std.mem.startsWith(u8, d.name, "metal inkling2 prompt ")) @import("inkling2_metal").prompt_attention_pre_m5 else body;
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "lfm2 masked prompt ")) {
-        if (!assemble) return undefined;
-        const body = try tf.lfm2_moe.source.prompt(device, a, true);
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
-    }
-    if (std.mem.startsWith(u8, d.name, "tree round picks ")) {
-        if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.core_tree_round, .pre_m5 = sources.core_tree_round };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal lfm2 ")) {
-        if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.lfm2, .pre_m5 = sources.lfm2 };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal ling route ")) {
-        if (!assemble) return undefined;
-        const body = @import("ling_metal").route;
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal ling mla ")) {
-        if (!assemble) return undefined;
-        const body = @import("ling_metal").mla;
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
-    }
-    if (std.mem.startsWith(u8, d.name, "nemotron paged ")) {
-        if (!assemble) return undefined;
-        return pagedLaunch(a, device, d, fun);
-    }
-    if (std.mem.startsWith(u8, d.name, "nemotron attention ")) {
-        if (!assemble) return undefined;
-        return attentionLaunch(a, device, d, fun);
-    }
-    if (std.mem.startsWith(u8, d.name, "minimax_m3 ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_minimax.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "uocr ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_uocr.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "ricursive ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_ricursive_all.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "spark25 attention ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_spark25_attention.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "gemma4 ") and has(d.name, " attention ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_gemma4_attention.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "drama3 ")) {
-        if (!assemble) return undefined;
-        const text_d3 = try @import("metal_drama3.zig").source(a, d.name);
-        return .{ .decl = d, .function = fun, .here = text_d3, .pre_m5 = text_d3 };
-    }
+    if (try @import("metal_family_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (std.mem.startsWith(u8, fun, "tf_ctl_")) {
         if (!assemble) return undefined;
         text = sources.core_contract_controls;
@@ -505,7 +399,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
 }
 
 /// Main's Nemotron attention library as kernels.zig and prefill_kernels.zig build it here, and before the M5.
-fn attentionLaunch(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8) !Launch {
+pub fn attentionLaunch(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8) !Launch {
     const tensor = device.tensorUnits();
     std.debug.print("FORM limits {s}: {s}\n", .{ d.name, if (tensor) "tensor-op source as written" else "SIMD rewrite" });
     if (std.mem.indexOf(u8, d.name, " partial ") != null or std.mem.indexOf(u8, d.name, " merge ") != null) {
@@ -532,7 +426,7 @@ fn attentionLaunch(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaun
 }
 
 /// A Nemotron paged twin's library as its loader would build it here, and before the M5.
-fn pagedLaunch(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8) !Launch {
+pub fn pagedLaunch(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8) !Launch {
     const paged = sources.nemotron_paged;
     const tensor = device.tensorUnits();
     std.debug.print("FORM limits {s}: {s}\n", .{ d.name, if (tensor) "tensor-op source as written" else "SIMD rewrite" });

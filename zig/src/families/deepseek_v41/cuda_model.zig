@@ -54,6 +54,7 @@ pub const Options = struct {
     layers: ?[]const u32 = null,
     /// the server's --prompt-cache-gib on rank 0: every rank's resident limit (session_budget.zig)
     prompt_cache_gib: ?f64 = null,
+    bound: ?*const @import("core").checkpoint_identity.Bound = null,
 };
 
 /// TF_DSV41_LAYERS=<lo>-<hi>: load and run only that backbone prefix (a reference prefix's model; null: every layer)
@@ -221,7 +222,7 @@ pub const Model = struct {
         var so = try sg.optionsFromEnv();
         // rank 0's --prompt-cache-gib (or variable) on every rank: one resident limit, the same evictions
         so.resident_bytes = try @import("session_budget.zig").agree(&m.session.plan, so.resident_bytes, o.prompt_cache_gib);
-        m.cfg = try Config.read(gpa, io, pack_dir);
+        m.cfg = try Config.readBound(gpa, io, pack_dir, o.bound, false);
         // the release's FP8 blocks parse (Metal runs them); refused here, before any pack or launch on CUDA
         if (@import("cuda_format.zig").problem(&m.cfg)) |text| {
             if (!quiet) std.log.err("{s}", .{text});
@@ -229,7 +230,7 @@ pub const Model = struct {
         }
         try @import("block_admission.zig").serving(&m.cfg, world);
         if (o.own_prefill) try @import("block_admission.zig").nativePrefill(&m.cfg, world);
-        m.pack = try Pack.open(gpa, io, pack_dir);
+        m.pack = if (o.bound) |b| try Pack.openBound(gpa, io, b) else try Pack.open(gpa, io, pack_dir);
         const backbone = if (o.layers) |ls| try a.dupe(u32, ls) else blk: {
             const all = try a.alloc(u32, m.cfg.layers);
             for (all, 0..) |*l, i| l.* = @intCast(i);

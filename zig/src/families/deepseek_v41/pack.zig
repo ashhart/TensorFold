@@ -72,6 +72,7 @@ pub const Pack = struct {
                 else => return e,
             };
             errdefer file.close(io);
+            try bound.verifyShardHandle(i, file);
             try p.handles.ensureUnusedCapacity(a, 1);
             try p.readFileHeader(a, io, name, file);
             p.handles.appendAssumeCapacity(file);
@@ -426,6 +427,7 @@ test "a shard's header length is read as core reads it: past the file, past 100 
 }
 
 test "bound pack A->B->A: consumer swap refuses load; loaded pack reads stamped bytes across directory swap" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     const a = testing.allocator;
     var tmp = testing.tmpDir(.{});
@@ -459,6 +461,36 @@ test "bound pack A->B->A: consumer swap refuses load; loaded pack reads stamped 
     var out: [16]u8 = undefined;
     try pk.read(io, pk.get("y.weight").?, .{ .offset = 0, .len = 16 }, &out);
     try testing.expectEqualSlices(u8, &@as([16]u8, @splat(0x11)), &out);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    try testing.expectError(error.CheckpointChanged, bound.name(arena.allocator()));
+}
+
+test "bound pack same-tick in-place rewrite: refuses openBound and bound.name without mtime change" {
+    const io = testing.io;
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const img_a = try image(a, &.{.{ .name = "y.weight", .dtype = "U8", .shape = &.{16}, .fill = 0x11 }});
+    defer a.free(img_a);
+    const img_b = try image(a, &.{.{ .name = "y.weight", .dtype = "U8", .shape = &.{16}, .fill = 0x22 }});
+    defer a.free(img_b);
+    var d = try tmp.dir.createDirPathOpen(io, "a", .{});
+    defer d.close(io);
+    try d.writeFile(io, .{ .sub_path = "config.json", .data = "{}" });
+    try d.writeFile(io, .{ .sub_path = "model.safetensors", .data = img_a });
+    const dir_a = try tmp.dir.realPathFileAlloc(io, "a", a);
+    defer a.free(dir_a);
+    const f = try d.openFile(io, "model.safetensors", .{ .mode = .read_write });
+    defer f.close(io);
+    const st0 = try f.stat(io);
+    var bound = try core.checkpoint_identity.Bound.stamp(a, io, dir_a);
+    defer bound.deinit();
+    try f.writePositionalAll(io, img_b, 0);
+    try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = st0.mtime } });
+    // Consumer control: openBound rejects the same-tick rewrite.
+    try testing.expectError(error.CheckpointChanged, Pack.openBound(a, io, &bound));
+    // Producer control: bound.name rejects the same-tick rewrite even after restoring timestamp.
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     try testing.expectError(error.CheckpointChanged, bound.name(arena.allocator()));

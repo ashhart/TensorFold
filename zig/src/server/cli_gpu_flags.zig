@@ -58,6 +58,8 @@ pub fn gpuFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Us
         const path = try a.dupeSentinel(u8, v, 0);
         _ = auth.Secret.fromFile(path) catch |e| return fail(u, a, "argument --rank-secret: {s}: '{s}'", .{ auth.explain(e) orelse @errorName(e), v });
         if (sys.env.setenv(auth.env_name, path, 1) != 0) return fail(u, a, "argument --rank-secret: the environment could not be set", .{});
+    } else if (is(name, "--embedding-residency")) {
+        out.embedding_residency = std.meta.stringToEnum(api.EmbeddingResidency, v) orelse return fail(u, a, "argument --embedding-residency: auto, device, or host: '{s}'", .{v});
     } else if (is(name, "--mtp-drafts")) {
         const n = try int(u, a, name, v);
         if (n < 0 or n > 64) return fail(u, a, "argument --mtp-drafts: a count from 0 to 64: '{s}'", .{v});
@@ -134,4 +136,17 @@ test "security: --rank-secret takes only a key file its owner alone can read, an
         }
     }
     try std.testing.expectError(error.Usage, gpuFlag(a, &args, "--rank-secret", "/nonexistent/rank-secret", &u));
+}
+
+test "--embedding-residency accepts only auto, device, or host and reaches the native request" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    var args: Args = .{};
+    try std.testing.expect(try gpuFlag(a, &args, "--embedding-residency", "host", &u));
+    try std.testing.expectEqual(@as(?api.EmbeddingResidency, .host), args.embedding_residency);
+    try std.testing.expectError(error.Usage, gpuFlag(a, &args, "--embedding-residency", "pinned", &u));
+    const request = try cli.request(a, "d", "qwen3_5", args);
+    try std.testing.expectEqual(@as(?api.EmbeddingResidency, .host), request.embedding_residency);
 }

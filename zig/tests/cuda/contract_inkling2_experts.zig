@@ -107,4 +107,5 @@ pub const Set = struct {
 
 test {
     _ = @import("contract_inkling2_experts_ref.zig");
+    _ = @import("contract_inkling2_modelopt_fixture.zig");
 }
