@@ -7,6 +7,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal: LFM2.5-24B-A2B can use an explicit DSpark drafter. Request and round costs gate neural work; pre-M5 or unrecognized devices retain target-only execution and cheap copies, and `draft:false` disables neural drafting (#1394). Thanks to @BlivionIaG.
 
 - Kernel contract: adds exact sorted-combine/norm/tap comparisons and float64 BF16 SwiGLU bounds with planted controls for LFM2 (#1394). Thanks to @BlivionIaG.
+- `tools/bench_cache_agents.py run --trace agent_edits` replays agent conversations after a history edit: at the midpoint each conversation's first user message is rewritten and its history regrown (#5450, thanks @devopsfortunato).
+
+- MiniMax-H3-Image on Metal: edits run end to end with TensorFold's own tools: Qwen3-VL's vision tower takes opt-in DeepStack taps, and `tf-h3-image-vision` reads a reference image and writes its prompt rows and DeepStack features; Qwen 3.5 checkpoints load exactly as before (#2810).
+
+
+
 - Metal: the bf16 SiLU and the tanh GELU's inner term come from one shader source shared by the core, Qwen vision, Gemma 4 vision and Llama glue kernels; outputs are unchanged (#5204, thanks @jschmied).
 
 - Reports: the serving line, `/v1/load` and `/stats` now show the draft model's KV cache size, dtype and scope next to the target's, for every family with a drafter or MTP head (#4538).
@@ -14,6 +20,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 - Qwen 3.5 on CUDA: SenseNova-Loop-9B (`sensenova_loop`) serves in BF16, text only, on the looped schedule (physical layers 0-3, 4-27 twice, 28-31) with its mHC stream routing, one copy of the weights and a cache slot per execution; drafts, vision, pipeline stages and tensor parallel are refused for it, and other Qwen checkpoints run as before (#3723, refs #3717). Thanks to @Maxrio9.
+- Docs: `docs/environment-names.md` lists `TF_CUDA_QWEN_PROMPT_STAGES2` and `TF_Q27_METAL4`, so the environment-names check passes on main again (#5575).
 
 - Tokenizer: `o200k` and Inkling 2 ByteLevel-BPE tokenizers use a streaming pre-tokenizer, a reusable BPE and a deterministic parallel encode in place of the generic regex path; tokens are bit-for-bit the same as the generic path (thanks @BlivionIaG).
 - Inkling 2 Mini: `--thinking-budget` and `thinking.budget_tokens` now close thinking at the budget and the model goes on to answer; with no budget, replies are unchanged (#5402). Thanks @fcossutta. Thanks @fcossutta for the report.
