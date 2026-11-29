@@ -59,6 +59,8 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_RESTORE_PREFETCH_MS", .raw = "1099511627777", .n = 1099511627777 },
     .{ .name = "TENSORFOLD_TOOL_ID_KEY_FILE", .raw = "/etc/tensorfold/tool id.key", .n = 0 },
     .{ .name = "TF_RANK_SECRET_FILE", .raw = "/etc/tensorfold/rank.key", .n = 0 },
+    .{ .name = "TF_CACHE_WHY", .raw = "0", .n = 0 },
+    .{ .name = "TF_CACHE_WHY", .raw = "1", .n = 1 },
     .{ .name = "TF_STARTUP_RECEIPT", .raw = "0", .n = 0 },
     .{ .name = "TF_STARTUP_RECEIPT", .raw = "1", .n = 1 },
     .{ .name = "TF_SHARED_PRICE_LOG", .raw = "0", .n = 0 },
@@ -415,4 +417,6 @@ pub const valid = [_]Case{
     .{ .name = "TF_DSV41_SCHEMA_PROMPT", .raw = " 0 ", .n = 0 },
     .{ .name = "TF_DSV41_SCHEMA_PROMPT", .raw = "\t1\r\n", .n = 1 },
     .{ .name = "TENSORFOLD_MAX_PDF_PAGES", .raw = "1", .n = 1 },
+    .{ .name = "TF_Q27_PHASE_TRACE", .raw = "0", .n = 0 },
+    .{ .name = "TF_Q27_PHASE_TRACE", .raw = "1", .n = 1 },
 };

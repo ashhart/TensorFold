@@ -59,7 +59,7 @@ fn create(s: *Session, a: Allocator, body: Value) void {
     const ended = for ([_][]const u8{ "completed", "incomplete", "cancelled" }) |k| { // a cut reply is kept as written
         if (std.mem.eql(u8, status, k)) break true;
     } else false;
-    const kept = done.status == 200 and ended;
+    const kept = done.status == 200 and ended and !s.srv.config.confidential; // --confidential caches no turn
     if (kept) remember(s, a, lane, final.?, history.earlier, done.added) else if (done.status != 0) forget(s, body, lane);
     count(s, done.status, if (final) |f| f.strField("id") else null, lane, started);
 }
@@ -179,14 +179,16 @@ fn gateProblem(a: Allocator, r: request_gate.Refusal) Problem {
     };
 }
 
-/// A restricted key sends ``store: false``; its ``previous_response_id`` must be in this socket's cache.
+/// ``store: false`` from a restricted key (its parent cached here) or any under --confidential (which refuses parents).
 fn bodyDenial(s: *const Session, scopes: auth_scope.Scopes, body: Value) ?auth_scope.Denial {
-    if (scopes.admin) return null;
+    const confidential = s.srv.config.confidential;
+    if (scopes.admin and !confidential) return null;
     if (body.get("previous_response_id")) |parent| if (parent != .null) {
+        if (confidential) return .confidential_history; // before the cache is looked at: no parent is ever kept
         if (parent != .string or s.cache.find(parent.string) == null) return .response_history;
     };
-    const store = body.get("store") orelse return .response_storage;
-    if (store != .bool or store.bool) return .response_storage;
+    const store = body.get("store") orelse return if (confidential) .confidential_storage else .response_storage;
+    if (store != .bool or store.bool) return if (confidential) .confidential_storage else .response_storage;
     return null;
 }
 

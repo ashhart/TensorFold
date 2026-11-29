@@ -109,6 +109,7 @@ pub fn build(b: *std.Build) void {
     server_build.webHostTests(b, test_step);
     server_build.ollamaHostTests(b, test_step);
     server_build.launchHostTests(b, test_step);
+    server_build.confidentialXpuHostTests(b, test_step);
     @import("zig/build/qwen4.zig").steps(b, test_step);
     @import("zig/build/fsr.zig").steps(b, test_step);
     @import("zig/build/kernel_symbols.zig").tests(b, test_step);
@@ -127,6 +128,19 @@ pub fn build(b: *std.Build) void {
         step5_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
         @import("zig/build/step5_host.zig").steps(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
         @import("zig/build/qwen35_cache_host.zig").compileHost(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
+    } else if (target.result.os.tag == .macos) {
+        const cross_mods = metalEngineModules(b, target, .Debug, draft_ids);
+        // Object-only checks need no Apple SDK link inputs.
+        cross_mods.metal.frameworks.clearRetainingCapacity();
+        cross_mods.metal.link_objects.clearRetainingCapacity();
+        const empty = b.addWriteFiles().add("runtime-cross-no-shaders.metallib", "");
+        cross_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
+        @import("zig/build/metal_prompt_sources.zig").steps(b, cross_mods.metal, cross_mods.engine, test_step);
+    } else {
+        const runtime_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
+        const empty = b.addWriteFiles().add("runtime-coverage-no-shaders.metallib", "");
+        runtime_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
+        @import("zig/build/metal_prompt_sources.zig").hostSteps(b, runtime_mods.metal, runtime_mods.engine, test_step);
     }
     @import("zig/build/h3_host.zig").tests(b, target, test_step);
     @import("zig/build/h3_image_prompt.zig").tests(b, target, test_step);
@@ -300,6 +314,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/mcdma_pair.zig").add(b, target);
     @import("zig/build/cache_index_timing.zig").step(b);
     @import("zig/build/host_draw_timing.zig").step(b);
+    @import("zig/build/gpu_draw_host.zig").step(b);
     // the chat template's nesting, step, stack and memory limits (zig/src/core/template/limits_test.zig), on every host
     const template_limits = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
     b.step("test-template-limits-host", "Chat template nesting, render steps, stack and memory limits without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = template_limits, .filters = &.{"security:"} })).step);

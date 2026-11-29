@@ -44,6 +44,22 @@ pub fn launchHostTests(b: *std.Build, all: *std.Build.Step) void {
     all.dependOn(&run.step);
 }
 
+/// --confidential's loader policy over Level Zero: XPU discovery and initialization ask it before any open.
+pub fn confidentialXpuHostTests(b: *std.Build, all: *std.Build.Step) void {
+    if (b.graph.host.result.os.tag == .windows) return; // Level Zero and std.DynLib: Linux and macOS only
+    const ze = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/ze.zig"), .target = b.graph.host, .link_libc = true });
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/xpu/confidential_loader_test.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+        .imports = &.{.{ .name = "ze", .module = ze }},
+    }) });
+    const run = b.addRunArtifact(tests);
+    run.has_side_effects = true;
+    b.step("test-confidential-xpu-host", "--confidential refuses Level Zero's loader for XPU discovery and init").dependOn(&run.step);
+    all.dependOn(&run.step);
+}
+
 /// The server's JSON values as a module (zig/src/server/json.zig), so a family's serving code shares them.
 pub fn json(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     return b.createModule(.{
@@ -150,6 +166,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-limit-pins-host", "Documented request and flag limits pinned at their bounds").dependOn(&limits.step);
     const deps = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"flag deps:"} }));
     b.step("test-flag-deps-host", "Flag dependencies: needs, refusals and build gates at the CLI").dependOn(&deps.step);
+    const embedding_residency = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "--embedding-residency accepts only", "embedding residency is forwarded only" } }));
+    b.step("test-embedding-residency-cli-host", "Embedding residency choices reach native CUDA requests and reject unknown values").dependOn(&embedding_residency.step);
+    all.dependOn(&embedding_residency.step);
     const models = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"model discovery"} }));
     b.step("test-model-discovery-host", "Loaded context and reasoning offers for each model discovery entry").dependOn(&models.step);
     b.step("test-decision-context-host", "Decision context classification through actual HTTP errors").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "capability audit: decision context", "prompt past the context", "System One" } })).step);

@@ -175,7 +175,8 @@ const sources = .{
     .{ "src/families/qwen3_5/config.zig", 3 },
     .{ "src/families/qwen3_5/weights/config.zig", 1 },
     .{ "src/families/qwen3_5/weights/checkpoint_test.zig", 4 }, // with LightOnOCR-3's HF BF16 layout
-    .{ "src/families/qwen3_5/cuda_geometry.zig", 3 },
+    .{ "src/families/qwen3_5/cuda_geometry.zig", 2 },
+    .{ "src/families/qwen3_5/cuda_geometry_width_test.zig", 1 },
     .{ "src/families/qwen3_5/cuda_modelopt.zig", 1 },
     .{ "src/families/qwen3_5/cuda_quant_admission_test.zig", 1 },
     .{ "src/families/qwen3_5/pocket_shards_test.zig", 1 },
@@ -320,7 +321,7 @@ pub fn bases(a: std.mem.Allocator) ![2][]const u8 {
     var out: [2][]const u8 = undefined;
     for (try reals(a)) |r| {
         if (std.mem.endsWith(u8, r.file, "qwen3_5/config.zig") and r.layers == metal2b.layers) out[0] = r.json;
-        if (std.mem.endsWith(u8, r.file, "cuda_geometry.zig") and r.tower.get("hidden_size").?.integer == xpu.hidden) out[1] = try variant(a, r.json, xpu.layers, 4, false, null);
+        if ((std.mem.endsWith(u8, r.file, "cuda_geometry.zig") or std.mem.endsWith(u8, r.file, "cuda_geometry_width_test.zig")) and r.tower.get("hidden_size").?.integer == xpu.hidden) out[1] = try variant(a, r.json, xpu.layers, 4, false, null);
     }
     return out;
 }

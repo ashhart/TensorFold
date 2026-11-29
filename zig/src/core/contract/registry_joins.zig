@@ -30,6 +30,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("qwen3_asr_cuda_records.zig").cuda ++
     @import("zonos3_cuda_records.zig").cuda ++
     @import("hy4_engram_fp8_records.zig").cuda ++
+    @import("hy4_index_paged_records.zig").cuda ++
     @import("exl3_dense_records.zig").cuda ++
     @import("exl3_finish_records.zig").cuda ++
     @import("lfm2_moe_cuda_records.zig").cuda ++
@@ -37,7 +38,8 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("dense_attention_records.zig").cuda ++
     @import("dots_mocr_cuda_records.zig").cuda ++
     @import("hy4_ihc_hc_records.zig").cuda ++
-    @import("hy4_route_rows_records.zig").cuda;
+    @import("hy4_route_rows_records.zig").cuda ++
+    @import("hy4_mla_paged_records.zig").cuda;
 pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("paging_pending.zig").cuda_132 ++
     @import("lfm2_moe_cuda_records.zig").cuda_132 ++
@@ -137,6 +139,7 @@ pub const all_metal = @import("penalties_records.zig").records ++
     @import("inkling2_vision_metal_records.zig").records ++
     @import("inkling2_dflash2_metal_records.zig").records ++
     @import("inkling2_sample_metal_records.zig").records ++
+    @import("inkling2_small_metal_records.zig").records ++
     @import("flint_records.zig").records ++
     @import("hy4_records.zig").metal ++
     @import("uocr_records.zig").records ++
@@ -196,9 +199,12 @@ test {
     _ = @import("h3_image_cuda_records.zig");
     _ = @import("inkling2_vision_metal_records.zig");
     _ = @import("inkling2_dflash2_metal_records.zig");
+    _ = @import("inkling2_small_metal_records.zig");
     _ = @import("zonos3_cuda_records.zig");
     _ = @import("hy4_ihc_hc_records.zig");
     _ = @import("qmmf_many_records.zig");
     _ = @import("hy4_route_rows_records.zig");
     _ = @import("hy4_engram_fp8_records.zig");
+    _ = @import("hy4_mla_paged_records.zig");
+    _ = @import("hy4_index_paged_records.zig");
 }

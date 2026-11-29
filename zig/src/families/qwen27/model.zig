@@ -144,10 +144,10 @@ pub const Model = struct {
             return err;
         };
         validation.end();
-        m.queue = try m.device.queue();
+        m.queue = try @import("submission.zig").open(m.device, later and ranks == 1);
         errdefer m.queue.deinit();
         m.metal4 = null;
-        if (try metal4Wanted(m.device)) m.metal4 = m.device.queue4() catch |err| blk: {
+        if (@import("submission.zig").separateVerifyQueue(m.queue, try metal4Wanted(m.device))) m.metal4 = m.device.queue4() catch |err| blk: {
             std.log.info("qwen27: verify passes stay on Metal 3: {s}", .{@errorName(err)});
             break :blk null;
         };

@@ -31,6 +31,7 @@ pub const Args = struct {
     silence: api.speech_guard.Config = .{},
     cfg: @import("drama_cfg.zig").Flags = .{},
     voice: @import("voice_cli.zig").Flags = .{},
+    speech: @import("speech_cli.zig").Flags = .{},
     redraw: @import("speech_redraw.zig").Policy = .{},
     speed_up: ?[]const u8 = null, // speed-up mode: this Mac's settings for the two-Mac link (Flash Next and the GLMs)
     // Kept prompt states' budget: 0 disables them; null uses RAM left after loading.
@@ -91,6 +92,7 @@ pub const Args = struct {
     segments: ?u32 = null,
     loops: ?u32 = null, // passes over a looped model's recurrent block (null: the checkpoint's own)
     precision: ?api.Precision = null, // an NVFP4 checkpoint's math on CUDA: NVIDIA's own (checkpoint) or full precision
+    embedding_residency: ?api.EmbeddingResidency = null,
     mtp_drafts: ?u32 = null,
     mtp_confidence: ?f64 = null,
     checkpoint_slots: ?i64 = null,

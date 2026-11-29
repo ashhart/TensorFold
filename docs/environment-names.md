@@ -200,6 +200,7 @@ reports the setting's own value, does not count as logging.
 | `PLE_LAYERS` | tool, test | logs |
 | `SPARK_LOAD_LIMIT_GB` | release, tool, test | other |
 | `STEP5_LOAD_LIMIT_GB` | release, tool, test | other |
+| `TEMP` | release, tool, test | writes |
 | `TENSORFOLD_AOTRITON` | release, tool, test | loads |
 | `TENSORFOLD_API_KEY` | release, tool, test | other |
 | `TENSORFOLD_BENCHMARK_TOKEN` | release, tool, test | other |
@@ -261,6 +262,7 @@ reports the setting's own value, does not count as logging.
 | `TF_ANE_COLUMNS` | release, tool, test | other |
 | `TF_ATTENTION_PV_FP32` | release, tool, test | other |
 | `TF_CACHE_EVICT` | release, tool, test | other |
+| `TF_CACHE_WHY` | release, tool, test | other |
 | `TF_CHECKPOINT_REVISION` | release, tool, test | other |
 | `TF_COMM_BACKEND` | release, tool, test | other |
 | `TF_COOP_SPLIT` | release, tool, test | other |
@@ -647,7 +649,7 @@ reports the setting's own value, does not count as logging.
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
-| `TF_METAL4` | tool, test | other |
+| `TF_METAL4` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |
 | `TF_MINIMAX_GRAPHS` | release, tool, test | other |
@@ -680,6 +682,7 @@ reports the setting's own value, does not count as logging.
 | `TF_Q27_METAL4` | release, tool, test | other |
 | `TF_Q27_MTP_GPU_PICK` | release, tool, test | other |
 | `TF_Q27_PASS_PROFILE` | release, tool, test | logs |
+| `TF_Q27_PHASE_TRACE` | release, tool, test | logs |
 | `TF_Q27_POCKET_OFF` | release, tool, test | other |
 | `TF_Q27_PROFILE` | release, tool, test | logs |
 | `TF_Q27_QK` | release, tool, test | other |
@@ -791,6 +794,7 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_STATS` | release, tool, test | logs |
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
+| `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |
 | `USERPROFILE` | release, tool, test | writes-content, loads |
 | `WSL_DISTRO_NAME` | release, tool, test | other |

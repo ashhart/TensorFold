@@ -534,6 +534,44 @@ its request_queue_time_seconds alias, for measured waits from request submission
 Both use the fixed request-time histogram edges and have no request labels. An unset flag keeps these families
 absent and skips the queue observation; existing request metrics remain available. This option does not change replies.
 
+## Prompt-cache reasons
+
+A native server whose engine keeps prompt states in its snapshot store gives each finished request one reason why its
+prompt resumed no further. Every Metal native host and the CUDA, HIP and XPU lane hosts that use that store do; the
+paged stores (`TF_KV_SHARE` on CUDA, HIP serve) and DeepSeek-V4.1's session store do not yet, and say nothing.
+
+| Reason | Meaning |
+| --- | --- |
+| `none` | Resumed as deep as any kept or remembered prompt shares, within 32 tokens (a re-rendered generation prompt) |
+| `cold` | Nothing kept shares the prompt |
+| `too_short` | The prompt is shorter than the shortest prompt the family keeps |
+| `bypass` | No lookup ran: a prompt-only, `prompt_logprobs` or untaught request, a prompt past the window, or a failed lookup |
+| `prompt_changed` | The prompt parts from a kept prompt at N, outside a reply the engine wrote: an edited history or system prompt |
+| `reply_changed` | It parts inside a reply the engine wrote: the template rendered the model's own earlier output differently |
+| `image_changed` | An image at N differs, or a kept state's images differ (another picture, or the same one re-sized) |
+| `frame_changed` | A kept state matches the tokens, but the family's image frame differs |
+| `rows_changed` | A kept state matches the tokens, but the decoded rows' arithmetic differs |
+| `ends_inside` | A kept state matches, but the prompt ends inside it: a state must leave at least one row to compute |
+| `off_grid` | A kept state matches, but not at one of this request's chunk starts |
+| `between_marks` | The prompt extends a kept prompt, but no state was kept between the resume point and N (the chunk grid) |
+| `evicted`, `shed`, `expired`, `cleared` | The deeper state was removed: for room, under memory pressure, by the backend or a peer, or on a weight change |
+| `not_kept` | The deeper state was never kept: memory pressure, the budget, promised room, or a failed save |
+| `restore_failed` | The deeper state was found, but its restore was refused |
+
+N is the longest prefix the prompt shares with a kept prompt, or with one of the last 64 states the store removed or
+refused to keep. The engine decides the reason after its store has chosen what to restore, reading the store and
+allocating nothing, so tokens and every reply byte are unchanged.
+
+- The done log line ends with ` cache=<reason>`, and past `none` with ` at=<N> lost=<tokens>`: positions only, never
+  token ids.
+- /metrics exports `tensorfold:prompt_cache_lookups_total{reason}` and `tensorfold:prompt_cache_lost_tokens_total{reason}`:
+  one series a reason, so the labels are bounded. Lost tokens are N less the tokens resumed.
+- With `TF_CACHE_WHY=1`, each reply's `tensorfold` block adds `prompt_cache`: `reason`, `shared` (N), `resumed`,
+  `lost`, and `message`, the rendered message holding N (absent when the template's message openers are unknown).
+  It is off by default because the store has no tenant scope: N and the reason are measured against every kept
+  prompt, including other clients' prompts, so a client could probe them token by token. Turn it on for a
+  single-user server.
+
 ## Living Weights
 
 With `--slide`, the native server learns facts into the served weights. [Living Weights](living-weights.md) explains
@@ -568,6 +606,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `stream_options.include_usage` | Usage in its own final event with `"choices": []`, not on the finish event | Both |
 | `stream_options.tensorfold_token_stream_version` | Opt in to version 1's exact incremental token IDs and semantic anchors on chat or completions streams | Native |
 | `chat_template_kwargs.enable_thinking` | Template thinking toggle; explicit off returns HTTP 400 when a thinking tokenizer has neither a template switch nor a closable generation prefix; omitted switches keep working. `chat_template_kwargs.thinking` (`true`/`false` or `{"type": "enabled"}`/`{"type": "disabled"}`, as DeepSeek-V4 clients send it) is read the same way when `enable_thinking` is absent; other values are ignored | Both |
+| `chat_template_kwargs.hidden_tools` | A list of tool names the template may leave out of its tool block (the template reads `hidden_tools`; the request still lists the tools, so calls to them parse). Ignored unless a list of strings; a template that does not read it renders as before | Both |
 | `thinking` | Top-level toggle, the same forms as `chat_template_kwargs.thinking`; read only when the kwargs set neither toggle, so the kwargs win. Enabling it clears a `reasoning_effort` of `none`, so the template's default effort applies | Both |
 | `continue_final_message` | True: the reply continues the final assistant message instead of opening a turn, with `add_generation_prompt` false or unset beside it; see [Continuing a final assistant message](#continuing-a-final-assistant-message) | Native |
 | `draft` | False selects the serial reference; CUDA rejects it if the engine has no serial switch | Both |
@@ -1380,6 +1419,14 @@ An over-long input is named before the batch limit is checked, so a client learn
 not that the batch is too full. `dimensions` crops each vector to that many leading values and renormalizes it; a
 model with Matryoshka (MRL) widths takes any width in its declared range (32 to 4,096 for Qwen3-Embedding-8B).
 
+## Speech speed
+
+`POST /v1/audio/speech` takes `speed`. Absent, `null` or `1` sends the take exactly as before. Any other value needs
+the server's `--speech-speed` flag (off by default) and a number from 0.25 to 4: the finished take is stretched to its
+length divided by `speed` with waveform-similarity overlap-add (WSOLA) before it is encoded, so the pitch stays. A
+streamed reply (`stream: true`) takes only speed 1. Without the flag, other values are refused with HTTP 400 and the
+flag's name. The stretch runs on the server's CPU after synthesis, in time that grows with the stretched length.
+
 ## Responses
 
 `choices[0].message.content` holds the answer. Reasoning uses `reasoning_content`, or
@@ -1810,12 +1857,18 @@ A known snapshot is `{"schema": 1, "state": "known", "witness", "content", "inst
 | `components.preparation` | The serve defaults a request starts from: sampling, `--instruct-sampling`, max tokens, thinking, loop guard, seed salt, drafts, and the loaded template and EOS ids |
 | `components.environment` | Every `TF_*` and `TENSORFOLD_*` variable the process started with, except names ending in `_API_KEY`, `_SECRET`, `_PASSWORD`, `_TOKEN`, `_SIGNING_KEY`, `_SECRET_FILE` or `_KEY_FILE` (such as `TENSORFOLD_API_KEY`, `TENSORFOLD_TOOL_ID_KEY_FILE`, `TF_RUNTIME_SIGNING_KEY` and `TF_STAGE_SECRET_FILE`); other names, such as `TF_SLIDE_POCKET_KEY`, are hashed |
 
+Under `serve --confidential` a known or unknown snapshot, and each reply's binding, also carries `"confidential": true`,
+and `components.preparation` binds it, so `content` and `witness` differ from the same server without the flag; without
+it the field is absent and every digest is as before.
+A reply's binding under the flag leaves out `request`, so no stop string, tool text or other resolved value of the
+caller's is shown; `request_sha256` still binds it, for a caller that holds the request to recompute.
+
 Otherwise the body is `{"schema": 1, "state": "unknown", "reason", "instance", "epoch"}`, and inference is unaffected.
 `reason` is `pending` (still hashing), `unsupported_path` (the engine attests no supported path: every engine but the
 ones below), `feature_excluded` (with `feature` naming the flag: `--slide`, `--learn`, `--learn-conversations`,
 `--spill-gib`, `--compact-at`, `--compact-memory`, `--cortheon`, `--recall`, `--drafter`, `--mtp-drafts`, `--record`,
-`--vision`, `--tp` above 1, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16 or
-`--rope-yarn`), `parked` or `reloading` (an idle-unloaded engine), `files_changed` (a
+`--vision`, `--tp` above 1, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16,
+`--embedding-residency` when set or `--rope-yarn`), `parked` or `reloading` (an idle-unloaded engine), `files_changed` (a
 text file or the executable, or a checkpoint file the engine stamped, changed after it was opened or stamped) or
 `hash_failed` (a file could not be read; when the binary cannot be opened or the text files cannot be stamped at
 startup, a startup line says why). The engine's facts and the epoch are read under the lock every reload takes, so one
@@ -1982,7 +2035,8 @@ With `store` true, a finished response is kept in memory (the newest 1,024, up t
 body is sent. `GET /v1/responses/{id}` returns it, `DELETE /v1/responses/{id}` removes it, and
 `previous_response_id` continues its conversation: the server rebuilds the messages a chat client would send, so the
 prompt cache resumes the shared prefix as it does for chat. `store: false` keeps nothing, and a restart forgets every
-response.
+response. Under `serve --confidential` every key's create must send `store: false` and no `previous_response_id`, or
+gets 403 with code `confidential`, so nothing is kept for a later read and `background` is refused.
 
 HTTP 400 refuses what this server does not run: built-in tools (web search, file search, computer use and the
 others), `conversation`, `prompt` templates, `context_management`, `truncation: "auto"`, `execution_witness`, file IDs and
@@ -2063,8 +2117,10 @@ conversation, so it continues after the socket closes.
 without an engine run. Its id continues like any other response.
 
 A key with the `inference` scope may open the socket; each create checks the key again. A removed key gets an `error`
-event with status 401 and close 1008, and changed scopes apply from the next create. A scoped key must send
-`store: false`, and its `previous_response_id` must be in the socket's cache.
+event with status 401 and close 1008, and changed scopes apply from the next create. A scoped key must send `store:
+false`, and its `previous_response_id` must be in the socket's cache. Under `--confidential` every key must send
+`store: false`, no turn is cached, and any `previous_response_id` other than null gets an `error` event with status
+403 and code `confidential`.
 
 | Event | The server |
 | --- | --- |

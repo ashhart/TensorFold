@@ -43,6 +43,8 @@ pub const Sets = struct {
     sparse_attn: *@import("contract_sparse_attn.zig").Set,
     hy4_route_rows: *@import("contract_hy4_route_rows.zig").Set,
     hy4_engram_fp8: *@import("contract_hy4_engram_fp8.zig").Set,
+    hy4_mla_paged: *@import("contract_hy4_mla_paged.zig").Set,
+    hy4_index_paged: *@import("contract_hy4_index_paged.zig").Set,
 
     /// Each set's kernels appended to `list`, in this order.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
@@ -131,6 +133,12 @@ pub const Sets = struct {
             a,
             list,
         );
+        errdefer sparse_attn.deinit();
+        errdefer hy4_route_rows.deinit();
+        const hy4_mla_paged = try @import("contract_hy4_mla_paged.zig").Set.init(gpu, s, a, list);
+        errdefer hy4_mla_paged.deinit();
+        const hy4_index_paged = try @import("contract_hy4_index_paged.zig").Set.init(gpu, s, a, list);
+        errdefer hy4_index_paged.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -165,10 +173,14 @@ pub const Sets = struct {
             .sparse_attn = sparse_attn,
             .hy4_route_rows = hy4_route_rows,
             .hy4_engram_fp8 = hy4_engram_fp8,
+            .hy4_mla_paged = hy4_mla_paged,
+            .hy4_index_paged = hy4_index_paged,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.hy4_mla_paged.deinit();
+        sets.hy4_index_paged.deinit();
         sets.hy4_route_rows.deinit();
         sets.sparse_attn.deinit();
         sets.sparse_index.deinit();

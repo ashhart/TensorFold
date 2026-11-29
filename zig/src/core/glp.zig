@@ -136,6 +136,9 @@ pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
     } else if (glp_keys > 0) {
         return refuse(why, "the file carries glp keys but no glp.spec_version", .{});
     }
+    for ([_][]const u8{ "glp.dir_scales", "glp.layer_scales" }) |k| {
+        if (file.find(k) != null) return refuse(why, "the file carries {s}: per-direction and per-layer scales are not implemented", .{k});
+    }
 
     if (glp_keys > 0) {
         const rank = file.num("glp.rank") orelse value: {
@@ -143,7 +146,7 @@ pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
             break :value 1;
         };
         if (rank != 1) return refuse(why, "glp.rank {d}; this reader implements rank 1", .{rank});
-        const site = file.str("glp.hook_point") orelse return refuse(why, "the file names no glp.hook_point", .{});
+        const site = try strictText(file, "glp.hook_point", why) orelse return refuse(why, "the file names no glp.hook_point", .{});
         if (!std.mem.eql(u8, site, residual_site)) return refuse(why, "the file's hook point is {s}; this reader applies at {s}", .{ site, residual_site });
     }
 
@@ -171,7 +174,7 @@ pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
         if (l.id == layers.items[i - 1].id) return refuse(why, "the file holds two directions for layer {d}", .{l.id});
     }
 
-    if (file.str("glp.layer_ids_zero_based")) |list| {
+    if (try strictText(file, "glp.layer_ids_zero_based", why)) |list| {
         var it = std.mem.splitScalar(u8, list, ',');
         var i: usize = 0;
         while (it.next()) |part| {
@@ -210,8 +213,11 @@ pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
         sha = digest(file, true) orelse std.mem.zeroes([32]u8);
     }
 
-    const hook = file.str("glp.hook_point") orelse residual_site;
-    const derived = file.str("glp.derived_at") orelse hook;
+    const hook = try strictText(file, "glp.hook_point", why) orelse residual_site;
+    const derived = try strictText(file, "glp.derived_at", why) orelse hook;
+    const base_model_key = try strictText(file, "glp.base_model", why);
+    const base_repo_url = try strictText(file, "general.base_model.0.repo_url", why);
+    const base_revision = try strictText(file, "glp.base_revision", why);
 
     var file_sha256: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &file_sha256, .{});
@@ -225,8 +231,8 @@ pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
         } else 1.0,
         .hook_point = hook,
         .derived_at = derived,
-        .base_model = file.str("glp.base_model") orelse file.str("general.base_model.0.repo_url") orelse "",
-        .base_revision = file.str("glp.base_revision") orelse "",
+        .base_model = base_model_key orelse base_repo_url orelse "",
+        .base_revision = base_revision orelse "",
         .method = file.str("glp.method") orelse "",
         .contrast = file.str("glp.contrast") orelse "",
         .width = width,
@@ -251,6 +257,40 @@ pub fn checkModel(v: Vector, hidden: usize, base_model: []const u8, why: *Why) E
     if (v.width != hidden) return refuse(why, "the vector's directions are {d} wide; the model is {d}", .{ v.width, hidden });
     if (base_model.len > 0 and v.base_model.len > 0 and !sameModel(v.base_model, base_model)) {
         return refuse(why, "the vector is for {s}; the model is {s}", .{ v.base_model, base_model });
+    }
+}
+
+/// The text a key holds, null when the key is absent; a present non-string value is refused, not skipped.
+fn strictText(file: gguf.File, key: []const u8, why: *Why) Error!?[]const u8 {
+    const v = file.find(key) orelse return null;
+    return switch (v) {
+        .string => |s| s,
+        else => return refuse(why, "{s} is not text", .{key}),
+    };
+}
+
+/// The hub's URL prefix: a base model named by URL names the repo that follows it.
+pub const hub_prefix = "https://huggingface.co/";
+
+/// A repo id, whether the file names the model as an id or as the hub's URL for it.
+pub fn repoId(name: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, name, hub_prefix)) name[hub_prefix.len..] else name;
+}
+
+const short_commit = 7;
+
+fn revisionMatches(a: []const u8, b: []const u8) bool {
+    if (std.ascii.eqlIgnoreCase(a, b)) return true;
+    if (@min(a.len, b.len) < short_commit) return false;
+    return std.ascii.startsWithIgnoreCase(a, b) or std.ascii.startsWithIgnoreCase(b, a);
+}
+
+/// Reject a snapshot revision mismatch when both vector and served model name the same cached repository.
+pub fn checkRevision(v: Vector, base_model: []const u8, revision: []const u8, why: *Why) Error!void {
+    if (base_model.len == 0 or v.base_model.len == 0 or v.base_revision.len == 0 or revision.len == 0) return;
+    if (!std.ascii.eqlIgnoreCase(repoId(v.base_model), repoId(base_model))) return;
+    if (!revisionMatches(v.base_revision, revision)) {
+        return refuse(why, "the vector is for revision {f}; the model is revision {f}", .{ std.zig.fmtString(v.base_revision), std.zig.fmtString(revision) });
     }
 }
 

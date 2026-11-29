@@ -1,6 +1,7 @@
 //! What the GLP container says about itself: the keys a consumer reads before it reads the directions.
 
 const std = @import("std");
+const gguf = @import("glp_container.zig");
 const glp = @import("glp.zig");
 const t = @import("glp_test.zig");
 
@@ -97,4 +98,85 @@ test "a file that names no other site names the site it is applied at" {
     var read = try t.readOk(bytes);
     defer read.deinit();
     try std.testing.expect(!read.vector.transferred);
+}
+
+fn readReasonWithBadKey(a: std.mem.Allocator, base_model: []const u8, bad_key: []const u8) ![]const u8 {
+    const dir = try t.unitDir(a, 8, 0);
+    defer a.free(dir);
+    const layers = [_]glp.Layer{.{ .id = 10, .dir = dir }};
+    const base_bytes = try glp.write(a, .{
+        .base_model = base_model,
+        .base_revision = "1111111111111111111111111111111111111111",
+        .layers = &layers,
+    });
+    defer a.free(base_bytes);
+    var parsed = try t.parseFile(a, base_bytes);
+    defer parsed.deinit();
+    var entries: std.ArrayList(gguf.Entry) = .empty;
+    defer entries.deinit(a);
+    var replaced = false;
+    for (parsed.file.entries) |e| {
+        if (std.mem.eql(u8, e.key, bad_key)) {
+            try entries.append(a, .{ .key = bad_key, .value = .{ .u32v = 7 } });
+            replaced = true;
+        } else {
+            try entries.append(a, e);
+        }
+    }
+    if (!replaced) try entries.append(a, .{ .key = bad_key, .value = .{ .u32v = 7 } });
+    var tensors: std.ArrayList(gguf.OutTensor) = .empty;
+    defer tensors.deinit(a);
+    for (parsed.file.tensors) |ten| {
+        try tensors.append(a, .{ .name = ten.name, .dims = ten.dims, .kind = ten.kind, .data = parsed.file.bytesOf(ten).? });
+    }
+    const forged = try gguf.write(a, entries.items, tensors.items);
+    defer a.free(forged);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var why: glp.Why = .{};
+    if (glp.read(arena.allocator(), forged, &why)) |_| {
+        return error.NotRefused;
+    } else |err| {
+        if (err != error.BadGlpVector) return err;
+        return a.dupe(u8, why.text());
+    }
+}
+
+test "non-string executable metadata keys are refused instead of skipped" {
+    const a = std.testing.allocator;
+    const keys = [_][]const u8{
+        "glp.base_model",
+        "general.base_model.0.repo_url",
+        "glp.base_revision",
+        "glp.hook_point",
+        "glp.derived_at",
+        "glp.layer_ids_zero_based",
+    };
+    for (keys) |bad_key| {
+        for ([_][]const u8{ "Qwen/Qwen3.8-27B", "" }) |model| {
+            const why = try readReasonWithBadKey(a, model, bad_key);
+            defer a.free(why);
+            try std.testing.expect(std.mem.indexOf(u8, why, bad_key) != null);
+            try std.testing.expect(std.mem.indexOf(u8, why, "is not text") != null);
+        }
+    }
+}
+
+test "valid string revision still rejects a mismatched snapshot revision" {
+    const a = std.testing.allocator;
+    const dir = try t.unitDir(a, 8, 0);
+    defer a.free(dir);
+    const layers = [_]glp.Layer{.{ .id = 10, .dir = dir }};
+    const bytes = try glp.write(a, .{
+        .base_model = "Qwen/Qwen3.8-27B",
+        .base_revision = "22d8d538154e0e5b6f8dcb1fcc74a60a0798104c",
+        .layers = &layers,
+    });
+    defer a.free(bytes);
+    var read = try t.readOk(bytes);
+    defer read.deinit();
+    var why: glp.Why = .{};
+    try glp.checkRevision(read.vector, "Qwen/Qwen3.8-27B", "22d8d538154e", &why);
+    try std.testing.expectError(error.BadGlpVector, glp.checkRevision(read.vector, "Qwen/Qwen3.8-27B", "0000000000000000000000000000000000000000", &why));
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), "revision") != null);
 }
