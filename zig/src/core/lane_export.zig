@@ -8,16 +8,12 @@ const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = @import("lane_job.zig").Job;
 const Request = api.Request;
 
-/// Wire transport carrying a disaggregated prompt-state handoff.
-pub const Transport = enum { mcdma, tcp };
-
-/// kv_transfer_params.{mcdma,tcp}_handoff on a completion request: export prompt state under `id`.
-pub const Handoff = struct { id: [16]u8, export_from: u64 = 0, transport: Transport = .mcdma };
+/// kv_transfer_params.mcdma_handoff on a completion request: its prompt state exported under `id` for another machine.
+pub const Handoff = struct { id: [16]u8, export_from: u64 = 0, owner: u64 = 0 };
 
 /// A producer's exports: the family saves a handoff stream's state at its mark, and the exporter records it.
 pub const Exporter = struct {
     ptr: *anyopaque,
-    transport: Transport = .mcdma,
     snapshots: pc.Snapshots,
     /// `saved` (now the exporter's) is the state after `tokens`, the prompt but its last token; recorded under `h`.
     exported: *const fn (ptr: *anyopaque, h: Handoff, tokens: []const u32, saved: pc.Saved) void,
@@ -25,6 +21,8 @@ pub const Exporter = struct {
     failed: *const fn (ptr: *anyopaque, h: Handoff, why: []const u8) void,
     /// The request for `h` starts, its prompt before the cut being `tokens`: a streaming exporter announces now.
     begin: ?*const fn (ptr: *anyopaque, h: Handoff, tokens: []const u32) void = null,
+    /// Prepares `h`'s exporter right before `snapshots.save` at its cut (e.g., draining its owned stream).
+    prepare: ?*const fn (ptr: *anyopaque, h: Handoff) void = null,
     /// The prompt of `h` stands at `at` tokens, before its cut: what the GPU finished may stream to the decoder.
     progress: ?*const fn (ptr: *anyopaque, h: Handoff, at: u64) void = null,
     /// Held exports as `GET /v1/handoff/<id>` on the server's own port, for decoders with no fabric link (null: off).
@@ -68,20 +66,26 @@ pub fn serving(e: api.Engine) ?Serve {
 
 /// A handoff request needs an exporter, and a prompt with a token past its mark.
 pub fn exportable(h: *const LaneHost, r: *const Request) bool {
-    const handoff = r.handoff orelse return true;
-    const exporter = h.handoff.exporter orelse return false;
-    if (exporter.transport != handoff.transport) return false;
+    if (r.handoff == null) return true;
     return r.scope == 0 and h.handoff.exporter != null and r.prompt.len >= 2 and r.images.len == 0 and !r.promptOnly();
 }
 
 /// A handoff stream cuts before the prompt's last token (its row stays pending) and exports there; its marks keep.
+var next_owner: std.atomic.Value(u64) = .init(1);
+
+fn handoffOf(job: *const Job) ?Handoff {
+    const h = job.request.handoff orelse return null;
+    return .{ .id = h.id, .export_from = h.export_from, .owner = job.export_owner };
+}
+
 pub fn exporting(h: *const LaneHost, job: *Job, reuse: *lanes.stream.Reuse) bool {
     if (job.request.handoff == null or h.handoff.exporter == null) return false;
     job.cut = .{@intCast(job.request.prompt.len - 1)};
     if (reuse.at >= job.cut[0]) below(h, job, reuse); // a restore at the cut leaves no chunk ending there, so no export
     reuse.marks = handoffMarks(h, job, reuse.marks, reuse.at);
     reuse.hook = .{ .ptr = job, .at = exportAt };
-    if (h.exporter) |x| if (x.begin) |begin| begin(x.ptr, job.request.handoff.?, job.request.prompt[0..job.cut[0]]);
+    job.export_owner = next_owner.fetchAdd(1, .monotonic);
+    if (h.handoff.exporter) |x| if (x.begin) |begin| begin(x.ptr, handoffOf(job).?, job.request.prompt[0..job.cut[0]]);
     reuse.progress = .{ .ptr = job, .at = progressAt };
     return true;
 }
@@ -130,9 +134,10 @@ fn exportAt(ptr: *anyopaque, s: *lanes.Stream, at: u32) void {
     const job: *Job = @ptrCast(@alignCast(ptr));
     if (at != job.cut[0]) return Job.kept(ptr, s, at); // one of the store's marks: kept as for any request
     const x = job.host.handoff.exporter orelse return;
-    const h = job.request.handoff orelse return;
+    const h = handoffOf(job) orelse return;
     if (job.exported or s.isCancelled()) return; // a decoder that went away leaves nothing to hold; `unexported` tells the rest
     job.exported = true;
+    if (x.prepare) |prep| prep(x.ptr, h);
     const saved = x.snapshots.vtable.save(x.snapshots.ptr, s, at) catch |err| return x.failed(x.ptr, h, @errorName(err));
     x.exported(x.ptr, h, job.request.prompt[0..at], saved);
     if (keeps(job, at)) Job.kept(ptr, s, at);
@@ -140,9 +145,9 @@ fn exportAt(ptr: *anyopaque, s: *lanes.Stream, at: u32) void {
 
 fn progressAt(ptr: *anyopaque, s: *lanes.Stream, at: u32) void {
     const job: *Job = @ptrCast(@alignCast(ptr));
-    const x = job.host.exporter orelse return;
+    const x = job.host.handoff.exporter orelse return;
     const progress = x.progress orelse return;
-    const h = job.request.handoff orelse return;
+    const h = handoffOf(job) orelse return;
     if (!job.exported and !s.isCancelled()) progress(x.ptr, h, at);
 }
 
@@ -155,11 +160,7 @@ pub fn keeps(job: *const Job, at: u32) bool {
 
 /// A handoff whose job is finishing without its state: notify the exporter once, including on prefill cancel.
 pub fn closed(job: *Job) void {
-    const h = job.request.handoff orelse return;
-    const x = job.host.exporter orelse return;
-    if (job.exported) return;
-    job.exported = true;
-    x.failed(x.ptr, h, "the prompt pass ended before its state was saved");
+    ended(job, .cancelled);
 }
 
 /// A handoff whose pass ended (or never ran) without its state: the decoder hears so rather than waiting it out.
@@ -178,7 +179,7 @@ pub fn ended(job: *Job, reason: api.Reason) void {
 }
 
 fn fail(job: *Job, why: []const u8) void {
-    const h = job.request.handoff orelse return;
+    const h = handoffOf(job) orelse return;
     const x = job.host.handoff.exporter orelse return;
     if (job.exported) return;
     job.exported = true;

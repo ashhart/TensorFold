@@ -37,7 +37,7 @@ pub const Feeder = struct {
 };
 
 /// One export the producer holds; a reading stream pins it, so expiry or release only marks it `gone` until it closes.
-pub const Held = struct { built: *cx.Built, name: [32]u8, pins: u32 = 0, gone: bool = false, feeder: ?Feeder = null };
+pub const Held = struct { built: *cx.Built, name: [32]u8, pins: u32 = 0, gone: bool = false, owner: u64 = 0, feeder: ?Feeder = null };
 
 pub const Produce = struct {
     gpa: std.mem.Allocator,
@@ -294,71 +294,117 @@ pub const Produce = struct {
         p.record(id, tokens, saved.cap.state, saved.read_ns) catch |err| p.failed(id, @errorName(err));
     }
 
-    /// `exported` with the conversion on its own thread (a file-only producer or a full set of converters: inline).
-    pub fn exportedBg(p: *Produce, id: [16]u8, tokens: []const u32, saved: *Saved) void {
-        if (p.lease(id)) |h| return p.exportedStream(h, id, tokens, saved);
-        if ((p.opts.link == null and !p.opts.http) or p.building.load(.acquire) >= max_building) return p.exported(id, tokens, saved);
-        const own = p.gpa.dupe(u32, tokens) catch return p.exported(id, tokens, saved);
+    /// `exported` for request `owner`, ignoring completion when `id` is already held by another request.
+    pub fn exportedBgOwned(p: *Produce, id: [16]u8, owner: u64, tokens: []const u32, saved: *Saved) void {
+        if (p.stopping.load(.seq_cst)) {
+            p.drop(saved);
+            return;
+        }
+        if (p.leaseOwned(id, owner)) |h| return p.exportedStream(h, id, tokens, saved);
+        if (p.heldByOther(id, owner)) {
+            log.warn("mcdma handoff {x}: ignoring completion from non-owning request (HandoffHeld)", .{&id});
+            p.drop(saved);
+            return;
+        }
+        if ((p.opts.link == null and !p.opts.http) or p.building.load(.acquire) >= max_building) {
+            defer p.drop(saved);
+            p.record(id, tokens, saved.cap.state, saved.read_ns) catch |err| p.failOwned(id, owner, @errorName(err));
+            return;
+        }
+        const own = p.gpa.dupe(u32, tokens) catch {
+            defer p.drop(saved);
+            p.record(id, tokens, saved.cap.state, saved.read_ns) catch |err| p.failOwned(id, owner, @errorName(err));
+            return;
+        };
         while (!p.lock.tryLock()) std.atomic.spinLoopHint();
+        if (p.stopping.load(.acquire)) {
+            p.lock.unlock();
+            p.gpa.free(own);
+            p.drop(saved);
+            return;
+        }
         const put = p.pending.put(p.gpa, id, {});
         p.lock.unlock();
         put catch {
             p.gpa.free(own);
-            return p.exported(id, tokens, saved);
+            defer p.drop(saved);
+            p.record(id, tokens, saved.cap.state, saved.read_ns) catch |err| p.failOwned(id, owner, @errorName(err));
+            return;
         };
-        _ = p.building.fetchAdd(1, .acq_rel);
+        _ = p.building.fetchAdd(1, .seq_cst);
         const t = std.Thread.spawn(.{}, convert, .{ p, id, own, saved }) catch {
             p.finishBuild(id);
             p.gpa.free(own);
-            return p.exported(id, tokens, saved);
+            defer p.drop(saved);
+            p.record(id, tokens, saved.cap.state, saved.read_ns) catch |err| p.failOwned(id, owner, @errorName(err));
+            return;
         };
         t.detach();
     }
 
-    /// A streamed export under `id` (`cx.skeleton`'s): announced now, its frames served as `feeder` converts them.
-    pub fn beginStream(p: *Produce, id: [16]u8, built: *cx.Built, feeder: Feeder) !void {
+    pub fn exportedBg(p: *Produce, id: [16]u8, tokens: []const u32, saved: *Saved) void {
+        p.exportedBgOwned(id, 0, tokens, saved);
+    }
+
+    pub fn beginStreamOwned(p: *Produce, id: [16]u8, owner: u64, built: *cx.Built, feeder: Feeder) !void {
         if (p.opts.link == null) return error.NoLink;
         const held = try p.gpa.create(Held);
         errdefer p.gpa.destroy(held);
-        held.* = .{ .built = built, .name = undefined, .feeder = feeder };
+        held.* = .{ .built = built, .name = undefined, .owner = owner, .feeder = feeder };
         _ = std.fmt.bufPrint(&held.name, "{x}", .{&id}) catch unreachable;
-        try p.admit(id, held, false); // the engine never leases a refused export
+        try p.admit(id, held, false);
     }
 
-    /// The streamed export `id`, pinned (null: none), so a release waits for `unlease`.
-    fn lease(p: *Produce, id: [16]u8) ?*Held {
+    /// A streamed export under `id` (`cx.skeleton`'s): announced now, its frames served as `feeder` converts them.
+    pub fn beginStream(p: *Produce, id: [16]u8, built: *cx.Built, feeder: Feeder) !void {
+        return p.beginStreamOwned(id, 0, built, feeder);
+    }
+
+    fn leaseOwned(p: *Produce, id: [16]u8, owner: u64) ?*Held {
         while (!p.lock.tryLock()) std.atomic.spinLoopHint();
         defer p.lock.unlock();
+        if (p.stopping.load(.acquire)) return null;
         const h = p.held.get(id) orelse return null;
-        if (h.feeder == null) return null;
+        if (h.feeder == null or h.owner != owner) return null;
         h.pins += 1;
-        _ = p.streams.fetchAdd(1, .acq_rel); // as a reading: `stop` waits for it, `unlease` ends it
+        _ = p.streams.fetchAdd(1, .seq_cst);
         return h;
     }
 
-    /// The engine thread: the prompt of streamed export `id` stands at `pos`.
-    pub fn feedStream(p: *Produce, id: [16]u8, pos: u64) void {
-        const h = p.lease(id) orelse return;
+    fn heldByOther(p: *Produce, id: [16]u8, owner: u64) bool {
+        while (!p.lock.tryLock()) std.atomic.spinLoopHint();
+        defer p.lock.unlock();
+        const h = p.held.get(id) orelse return false;
+        return h.feeder == null or h.owner != owner;
+    }
+
+    pub fn feedStreamOwned(p: *Produce, id: [16]u8, owner: u64, pos: u64) void {
+        const h = p.leaseOwned(id, owner) orelse return;
         h.feeder.?.progress(h.feeder.?.ptr, pos);
         p.unlease(h);
     }
 
-    /// Streamed export `id`: its queued segments done, and whether every paged part is converted (null: not streamed).
-    pub fn drainStream(p: *Produce, id: [16]u8) ?bool {
-        const h = p.lease(id) orelse return null;
+    pub fn feedStream(p: *Produce, id: [16]u8, pos: u64) void {
+        p.feedStreamOwned(id, 0, pos);
+    }
+
+    pub fn drainStreamOwned(p: *Produce, id: [16]u8, owner: u64) ?bool {
+        const h = p.leaseOwned(id, owner) orelse return null;
         defer p.unlease(h);
         return h.feeder.?.drain(h.feeder.?.ptr);
+    }
+
+    pub fn drainStream(p: *Produce, id: [16]u8) ?bool {
+        return p.drainStreamOwned(id, 0);
     }
 
     /// The cut of streamed export `id`: the parts left converted from `saved`, and the export is whole.
     fn exportedStream(p: *Produce, h: *Held, id: [16]u8, tokens: []const u32, saved: *Saved) void {
         defer p.unlease(h);
         defer p.drop(saved);
-        _ = h.feeder.?.drain(h.feeder.?.ptr); // no segment is converting while the cut converts what is left
-        const t0 = fabric.words.nowNs();
-        cx.complete(h.built, saved.cap.state) catch |err| return p.failed(id, @errorName(err));
-        const ms = (fabric.words.nowNs() - t0) / std.time.ns_per_ms;
-        log.info("handoff {x}: {d} tokens, {d} parts, {d} MiB of bf16 rows streamed; read back {d} ms, completed {d} ms", .{ &id, tokens.len, h.built.parts.len, h.built.bytes >> 20, saved.read_ns / std.time.ns_per_ms, ms });
+        _ = h.feeder.?.drain(h.feeder.?.ptr);
+        cx.complete(h.built, saved.cap.state) catch |err| return p.failStream(h, id, @errorName(err));
+        log.info("handoff {x}: {d} tokens, {d} parts streamed ({d} MiB)", .{ &id, tokens.len, h.built.parts.len, h.built.bytes >> 20 });
         if (p.opts.dump != null) p.dump(h.built, tokens) catch |err| log.warn("handoff {x}: not written to a file ({t})", .{ &id, err });
     }
 
@@ -470,9 +516,22 @@ pub const Produce = struct {
         if (p.dump_fault == step) return error.DumpFault;
     }
 
-    /// No state will come for `id`: the decoder is told why (a link), and the reason lands in `<id>.error` (a dump).
-    pub fn failed(p: *Produce, id: [16]u8, reason: []const u8) void {
+    /// Fails `id` only if not held by another request owner; owner mismatches leave the live stream/export intact.
+    pub fn failOwned(p: *Produce, id: [16]u8, owner: u64, reason: []const u8) void {
         const why = if (std.mem.eql(u8, reason, "HeldExportsFull")) "the producer already holds TF_PRODUCE_HELD_GIB of exports; it refuses more until the decoder closes some" else reason;
+        var owned_stream: ?*Held = null;
+        while (!p.lock.tryLock()) std.atomic.spinLoopHint();
+        if (p.held.get(id)) |h| {
+            if (h.feeder == null or h.owner != owner) {
+                p.lock.unlock();
+                log.warn("mcdma handoff {x}: ignoring failure from non-owning request ({s})", .{ &id, why });
+                return;
+            }
+            h.pins += 1;
+            _ = p.streams.fetchAdd(1, .seq_cst);
+            owned_stream = h;
+        }
+        p.lock.unlock();
         log.warn("mcdma handoff {x}: no export ({s})", .{ &id, why });
         if (p.opts.dump) |dir| {
             if (std.fmt.allocPrint(p.gpa, "{s}/{x}.error", .{ dir, &id })) |path| {
@@ -480,10 +539,15 @@ pub const Produce = struct {
                 std.Io.Dir.cwd().writeFile(p.io, .{ .sub_path = path, .data = why }) catch {};
             } else |_| {}
         }
-        if (p.lease(id)) |h| {
+        if (owned_stream) |h| {
             defer p.unlease(h);
             return p.failStream(h, id, why);
         }
         if (p.opts.link != null or p.opts.http) p.table.add(id, "failed", .{ .failed = why }) catch {};
+    }
+
+    /// No state will come for `id`: the decoder is told why (a link), and the reason lands in `<id>.error` (a dump).
+    pub fn failed(p: *Produce, id: [16]u8, reason: []const u8) void {
+        p.failOwned(id, 0, reason);
     }
 };
