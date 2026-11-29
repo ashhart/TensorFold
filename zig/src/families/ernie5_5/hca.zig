@@ -71,12 +71,12 @@ pub fn windowStart(p: u64) u64 {
 
 /// The compressed rows p sees: every block whose last token, 128 j + 127, is at most p.
 pub fn compressedRows(p: u64) u64 {
-    return (p + 1) / ratio;
+    return p / ratio + @intFromBool(p % ratio == ratio - 1); // (p + 1) / 128 without p + 1
 }
 
 /// The keys p attends: its window's rows, then its compressed rows.
 pub fn keys(p: u64) u64 {
-    return p + 1 - windowStart(p) + compressedRows(p);
+    return p - windowStart(p) + 1 + compressedRows(p);
 }
 
 /// Keys a chunk of the attention's tiles.
@@ -88,7 +88,7 @@ pub const Attn = struct { rows: usize, heads: usize, w: usize, nch: usize };
 /// Grids that fit, chunks that cover a list's width, and the lists' and partials' offsets in the kernels' i64.
 pub fn attnCheck(sh: Attn) error{HcaShape}!void {
     if (sh.heads == 0 or sh.w == 0 or sh.nch == 0 or sh.nch > 65535 or sh.heads > 65535) return error.HcaShape;
-    if (sh.nch < (sh.w + chunk - 1) / chunk or sh.rows > std.math.maxInt(i32)) return error.HcaShape;
+    if (sh.nch < (std.math.divCeil(usize, sh.w, chunk) catch unreachable) or sh.rows > std.math.maxInt(i32)) return error.HcaShape;
     const most: u64 = std.math.maxInt(i64);
     const per: u64 = @as(u64, sh.heads) * sh.nch * head_dim;
     if (sh.rows > most / sh.w or sh.rows > most / per) return error.HcaShape;

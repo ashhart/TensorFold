@@ -217,3 +217,27 @@ test "checkHead refuses narrow or unaligned rows and more rows than the grid" {
     try std.testing.expectError(error.MhcShape, h.checkHead(.{ .rows = 1, .os = h.width + 4 }));
     try std.testing.expectError(error.MhcShape, h.checkHead(.{ .rows = @as(usize, std.math.maxInt(i32)) + 1 }));
 }
+
+test "the four checks refuse strides whose furthest offset, (rows - 1) stride + the row's span - 1, would pass i64" {
+    const top: usize = std.math.maxInt(i64) + 1;
+    const no = error.MhcShape;
+    // two rows: the largest 8-aligned strides are 2^63 less the span the kernel reads or writes a row, then 8 more
+    try h.check(.{ .rows = 2, .xs = top - h.wide, .os = top - h.width }, p);
+    try std.testing.expectError(no, h.check(.{ .rows = 2, .xs = top - h.wide + 8 }, p));
+    try std.testing.expectError(no, h.check(.{ .rows = 2, .os = top - h.width + 8 }, p));
+    try std.testing.expectError(no, h.check(.{ .rows = 1, .xs = top }, p)); // the launch's cast traps
+    try h.checkBcast(.{ .rows = 2, .es = top - h.width, .rs = top - h.wide, .os = top - h.width }, p);
+    try std.testing.expectError(no, h.checkBcast(.{ .rows = 2, .es = top - h.width + 8 }, p));
+    try std.testing.expectError(no, h.checkBcast(.{ .rows = 2, .rs = top - h.wide + 8 }, p));
+    try std.testing.expectError(no, h.checkBcast(.{ .rows = 2, .os = top - h.width + 8 }, p));
+    try h.checkPost(.{ .rows = 2, .xs = top - h.width, .rs = top - h.wide, .os = top - h.wide });
+    try std.testing.expectError(no, h.checkPost(.{ .rows = 2, .xs = top - h.width + 8 }));
+    try std.testing.expectError(no, h.checkPost(.{ .rows = 2, .rs = top - h.wide + 8 }));
+    try std.testing.expectError(no, h.checkPost(.{ .rows = 2, .os = top - h.wide + 8 }));
+    try h.checkHead(.{ .rows = 2, .xs = top - h.wide, .os = top - h.width });
+    try std.testing.expectError(no, h.checkHead(.{ .rows = 2, .xs = top - h.wide + 8 }));
+    try std.testing.expectError(no, h.checkHead(.{ .rows = 2, .os = top - h.width + 8 }));
+    // three rows: half the room
+    try h.check(.{ .rows = 3, .xs = (top - h.wide) / 2 }, p);
+    try std.testing.expectError(no, h.check(.{ .rows = 3, .xs = (top - h.wide) / 2 + 8 }, p));
+}
