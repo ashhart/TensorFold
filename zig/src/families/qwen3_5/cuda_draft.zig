@@ -15,14 +15,12 @@ const E = engine.Engine;
 const DeviceBuffer = cuda.DeviceBuffer;
 const dr = lanes.drafter;
 const absorbs = @import("cuda_draft_absorb.zig");
+const support = @import("cuda_draft_support.zig");
 const Stream = lanes.Stream;
 
-/// Rows an absorb runs at once (the target's prompt chunks are at most this).
-const max_rows = engine.most_verify; // taps absorbed at most this many rows a call (a prompt chunk's in pieces)
-/// The logprob row's words (sample.cu's LP_WORDS) and its best-token capacity.
-const lp_words = 3 + 2 * 20;
-/// A hold's rows: the reference's 16-row blocks (dflash2.block), past the 8 the checkpoint was trained with.
-const lp_top = 20;
+const max_rows = support.max_rows;
+const lp_words = support.lp_words;
+const lp_top = support.lp_top;
 
 pub const Config = @import("cuda_draft_config.zig").Config;
 pub const frame = @import("cuda_draft_frame.zig");
@@ -34,27 +32,8 @@ const Fns = struct { gather_taps: cuda.Function, gather_rows: cuda.Function, dyn
 /// qwen35_draft.cu's TapRows.
 pub const TapRows = extern struct { n: c_int, rows: [engine.most_window]c_int };
 
-/// A stream's context: its layers' key and value rings over [begin, end), and the drafts it holds (a chain or tree).
-pub const Ctx = struct {
-    ring: DeviceBuffer,
-    begin: u64 = 0,
-    end: u64 = 0,
-    held: [engine.most_window]u32 = undefined,
-    held_n: usize = 0,
-    // a grown tree's parents (-1: the pending token) and nodes' log-chances under them; 0 nodes: a chain
-    parents: [engine.most_window]i32 = undefined,
-    own: [engine.most_window]f64 = undefined,
-    grown: usize = 0,
-    trace_active: bool = false,
-    trace_base: usize = 0,
-    trace_snapshot: trace.Snapshot((engine.most_window + 1) * lanes.draft_tree.branch) = .{},
-    // the stream's tokens draft_frame has read, and whether one lay outside its spans (then drafts take the whole head)
-    scanned: usize = 0,
-    wide: bool = false,
-};
-pub fn fullHeadEnabled() bool {
-    return platform.environment.read(bool, "TF_QWEN_DRAFT_FULL_HEAD", true) catch true;
-}
+pub const Ctx = support.Ctx;
+pub const fullHeadEnabled = support.fullHeadEnabled;
 pub const Draft = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -128,8 +107,8 @@ pub const Draft = struct {
     /// all: every stream is a pool lane (TF_QWEN_KV_PAGES_ALL), so the drafter keeps no ring of its own.
     pub const RingOf = struct { ctx: *anyopaque, ring: *const fn (*anyopaque, *Stream) ?u64, all: bool = false };
     const words_at = frame.words_at;
-    const hp_at = frame.hp_at;
-    const stagedLen = frame.stagedLen;
+    pub const hp_at = frame.hp_at;
+    pub const stagedLen = frame.stagedLen;
     pub fn init(gpa: std.mem.Allocator, io: std.Io, e: *E, dir: []const u8) !*Draft {
         const nodes = try tree.nodes();
         const started = profile.now(io);
@@ -478,20 +457,19 @@ pub const Draft = struct {
             ctx.* = d.streams.get(it.stream) orelse return error.UnknownStream;
             frame.scan(ctx.*, it.tokens);
         }
-        if (d.trace) |t| if (d.c.kind == .dflash2) for (contexts[0..items.len], 0..) |ctx, i| {
-            ctx.trace_base = i * (d.c.block - 1);
-            t.captures[i] = .{ .nodes = t.steps[i * (engine.most_window + 1) * lanes.draft_tree.branch ..][0 .. (engine.most_window + 1) * lanes.draft_tree.branch] };
-        };
-        try d.forward(items, contexts[0..items.len]);
-        if (d.trace) |t| if (d.c.kind == .dflash2) for (items, contexts[0..items.len], 0..) |it, ctx, i| {
-            ctx.trace_active = !t.broken and it.lanes == null and it.depth > 0 and ctx.grown > 0;
-            if (ctx.trace_active) {
-                ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx), &t.captures[i], it.position, it.pending, it.sampling) catch {
-                    ctx.trace_active = false;
-                    t.recordDrop();
-                };
-            }
-        };
+        // a hold lands whole or not at all: any failed frame clears every context's drafts
+        errdefer frame.clearDrafts(contexts[0..items.len]);
+        const split = d.c.kind == .dflash2 and frame.rowLimited(d.e.head); // only the ModelOpt head is row-limited
+        var at: usize = 0;
+        while (at < items.len) {
+            const n = frame.frameLen(items.len, at, d.c.block, d.frame_streams, split);
+            const held = items[at..][0..n];
+            const frame_contexts = contexts[at..][0..n];
+            if (d.trace) |t| if (d.c.kind == .dflash2) frame.traceStart(t, frame_contexts, d.c.block);
+            try d.forward(held, frame_contexts);
+            if (d.trace) |t| if (d.c.kind == .dflash2) frame.traceSave(d, t, held, frame_contexts);
+            at += n;
+        }
     }
 
     fn heldFn(p: *anyopaque, streams: []const *Stream, out: []const []u32) anyerror!void {
@@ -531,70 +509,11 @@ pub const Draft = struct {
     }
 };
 
-/// The dense 27B's copy match beside DSpine; DFlash2 keeps long_match (see the commit for the measurements).
-pub const copy_match_beside_dspine = 12;
-
-/// The copy match beside a drafter: the dense 27B leaves short copies to its drafts, others keep the target's (0).
-pub fn copyMatch(g: anytype, kind: Config.Kind) i64 {
-    if (!@import("cuda_geometry.zig").dense27(g)) return 0;
-    return switch (kind) {
-        .dflash2 => lanes.windows.long_match,
-        .dspine => copy_match_beside_dspine,
-    };
-}
-
-/// The copy match a loaded drafter reports in its facts: its target's geometry and its own kind.
-pub fn factsCopyMatch(d: anytype) i64 {
-    return copyMatch(d.e.g, d.c.kind);
-}
-
-/// TF_TIMING=1: each call's wall time on stderr.
-pub fn timing(what: []const u8, io: std.Io, t0: std.Io.Timestamp) void {
-    if (!(platform.environment.read(bool, "TF_TIMING", false) catch false)) return;
-    const now = std.Io.Clock.awake.now(io);
-    const ns: f64 = @floatFromInt(t0.durationTo(now).toNanoseconds());
-    const at: f64 = @floatFromInt(@mod(now.toNanoseconds(), 1_000_000_000_000));
-    std.debug.print("[timing] {s} {d:.2} ms at {d:.1}\n", .{ what, ns / 1e6, at / 1e6 });
-}
+pub const copy_match_beside_dspine = support.copy_match_beside_dspine;
+pub const copyMatch = support.copyMatch;
+pub const factsCopyMatch = support.factsCopyMatch;
+pub const timing = support.timing;
 
 test {
-    _ = tree;
-    _ = @import("cuda_draft_copy_test.zig");
-}
-
-test "a drafter config with a zero divisor is refused, and any admitted rank's selector rows fit the staging area" {
-    const gpa = std.testing.allocator;
-    const target: engine.Geometry = .{ .hidden = 5120, .intermediate = 17408, .layers = 64, .vocab = 248320, .k_heads = 16, .v_heads = 48, .q_heads = 24, .kv_heads = 4, .eps = 1e-6, .tied = false, .context = 262144, .linear = @splat(false) };
-    const text =
-        \\{"dflash_config":{"block_size":8,"conv_group_size":16,"conv_kernel_size":2,"mask_token_id":248070,"selector_rank":256,
-        \\ "selector_top_k":16,"target_layer_ids":[5,19,33,47,61]},"head_dim":128,"hidden_size":5120,"intermediate_size":17408,
-        \\ "num_attention_heads":32,"num_hidden_layers":5,"num_key_value_heads":8,"rms_norm_eps":1e-06,
-        \\ "rope_parameters":{"rope_theta":10000000},"sliding_window":2048,"vocab_size":248320,"use_sliding_window":true,
-        \\ "layer_types":["sliding_attention","sliding_attention","sliding_attention","sliding_attention","sliding_attention"]}
-    ;
-    try std.testing.expectEqual(@as(usize, 256), (try Config.parse(gpa, text, target)).rank);
-    for ([_][2][]const u8{ .{ "\"conv_group_size\":16", "\"conv_group_size\":0" }, .{ "\"num_key_value_heads\":8", "\"num_key_value_heads\":0" } }) |r| {
-        const bad = try std.mem.replaceOwned(u8, gpa, text, r[0], r[1]);
-        defer gpa.free(bad);
-        try std.testing.expectError(error.BadDraftConfig, Config.parse(gpa, bad, target));
-    }
-    // the kernels rope with theta alone: a scaled rope is refused, an explicit default one is read
-    for ([_][2][]const u8{ .{ "{\"rope_theta\"", "{\"rope_type\":\"yarn\",\"factor\":4.0,\"rope_theta\"" }, .{ "{\"rope_theta\"", "{\"type\":\"yarn\",\"rope_theta\"" }, .{ "\"sliding_window\"", "\"rope_scaling\":{\"type\":\"yarn\"},\"sliding_window\"" } }) |r| {
-        const scaled = try std.mem.replaceOwned(u8, gpa, text, r[0], r[1]);
-        defer gpa.free(scaled);
-        try std.testing.expectError(error.UnsupportedDraftConfig, Config.parse(gpa, scaled, target));
-    }
-    const plain = try std.mem.replaceOwned(u8, gpa, text, "{\"rope_theta\"", "{\"rope_type\":\"default\",\"rope_theta\"");
-    defer gpa.free(plain);
-    try std.testing.expectEqual(@as(usize, 256), (try Config.parse(gpa, plain, target)).rank);
-    const wide = try std.mem.replaceOwned(u8, gpa, text, "\"selector_rank\":256", "\"selector_rank\":1024");
-    defer gpa.free(wide);
-    const c = try Config.parse(gpa, wide, target);
-    try std.testing.expect(Draft.stagedLen(c.rank) >= Draft.hp_at + (c.block - 1) * c.rank * 2);
-}
-
-test "TF_TIMING: the platform parses unset, valid and malformed text" {
-    try std.testing.expectEqual(@as(?u64, null), try platform.environment.parse("TF_TIMING", null));
-    try std.testing.expectEqual(@as(?u64, 1), try platform.environment.parse("TF_TIMING", "1"));
-    try std.testing.expectError(error.InvalidEnvironment, platform.environment.parse("TF_TIMING", "on"));
+    _ = @import("cuda_draft_support.zig");
 }
