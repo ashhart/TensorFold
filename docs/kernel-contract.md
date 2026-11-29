@@ -829,6 +829,29 @@ in bf16. Eighteen controls go red at `shapes`, at each checkpoint: x added first
 for the division, products rounded before their add, dynamic weights rounded to bf16, y added unrounded, +0 added at a
 boundary, the state kept one row behind, and a rewind reading one row past the kept ones.
 
+HIP names two baselines for Inkling 2's router. HIP-SIGMOID-Z scores an expert's f32 dot (the dense projections' router
+output) as 1 / (1 + zexp(-d)), `zexp` from `inkling2/zmath.hpp` (Zig 0.17's f32 `@exp`) and the division correctly
+rounded: the sigmoid of HIP3's expert activation. HIP-ROUTE-ID ranks the keys score + bias (one f32 add) by a total
+order, a NaN key ahead of every number (the lower id among NaNs), then the larger key, then the lower id; it stores a
+row's top k in ascending id, each with the weight (score / den) * route_scale, den summed from +0 over the picks' scores
+in ascending id, then + binary32(1e-20).
+
+HIP checks the router in the same group. `tf_ink2_route` takes a wave a row of f32 dots [rows][experts] and the f32 bias
+[experts], and writes ids i32 [rows][k] and weights f32 [rows][k], the layout HIP3's expert launches read. The geometry
+also reads n_routed_experts, num_experts_per_tok and route_scale, and refuses by name more than 512 experts
+(`UnsupportedRouterExperts`: 16 a lane of the wave) and more than 16 picks a token (`UnsupportedRouterTopk`: the most
+HIP3's expert launches take), each message naming the field and its value; config.zig already refuses more picks than
+experts. The launch refuses no experts or more than 512 and no picks, more than 16 or more than the experts by those
+names, no rows or more than 2,048 (`Inkling2ConvShape`), and a base off 4 bytes (`Inkling2ConvAlign`). The host model
+restates both with `@exp`, f32 division and a serial rank, and `check` compares every id and every weight's bits, NaN as
+a class. The cells cover Mini's top 8 of 128 and tiny-inkling2-mini's top 4 of 16 at 1, 4, 16, 128 and 2,048 rows with
+edges at 7, 8 and 9 rows, under a bias of five values a sixteenth apart. Rows 0 to 4 hold the cells: every dot 0, so the
+keys tie in five groups and ties decide the picks; two NaN dots; one score of 1 at the last id over equal scores of
+3e-8, whose sum changes with its order; every score 3.87e-21, where the epsilon's place shows; and eight dots where
+gfx1151's `expf` and `zexp` give different sigmoids. Twelve controls go red at `shapes`, at each checkpoint: ties to the
+higher id, a NaN key compared as the hardware does, the denominator in selection order or from 1e-20, the picks stored
+in selection order, and the device's `expf` for `zexp`.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the

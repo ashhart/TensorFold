@@ -1,10 +1,10 @@
-//! Inkling 2's short convolutions and their rewind on HIP (zig/kernels/hip/inkling2/conv.hip).
+//! Inkling 2's short convolutions, their rewind and the router's picks on HIP (zig/kernels/hip/inkling2/conv.hip).
 const std = @import("std");
 const hip = @import("hip");
 const dense = @import("inkling2_dense_hip");
 const config = dense.config;
 
-/// Most rows a conv call takes: the CUDA engine's 2,048-row prompt chunk.
+/// Most rows a conv or route call takes: the CUDA engine's 2,048-row prompt chunk.
 pub const max_rows = dense.max_rows;
 /// Sites a conv launch takes: a layer's k and v convs, or one attention or MLP conv.
 pub const max_sites = 2;
@@ -14,13 +14,23 @@ pub const block_rows = 32;
 pub const threads = 256;
 /// Most rows a rewind keeps: the engine's verify window (loop_engine.zig's window_rows).
 pub const max_window = 16;
+/// The router's most experts: 16 a lane of the one wave that takes a row.
+pub const max_experts = 512;
+/// The router's most picks a row: the most routes a token HIP3's expert launches take.
+pub const max_topk = 16;
+/// Threads a route block: eight waves, a row each.
+pub const route_threads = 256;
+pub const route_rows = route_threads / 32;
 
-/// A checkpoint's convs as the launches serve them, from its text config.
+/// A checkpoint's convs and router as the launches serve them, from its text config.
 pub const Geometry = struct {
     hidden: u32,
     local_kv: u32,
     global_kv: u32,
     global_heads: u32,
+    experts: u32,
+    topk: u32,
+    scale: f32,
     visits: u32,
 
     /// A layer's k and v convs' channels: its key heads times head_dim.
@@ -29,27 +39,43 @@ pub const Geometry = struct {
     }
 };
 
-/// A checkpoint's conv geometry from its parsed text config, followed whole (config.zig refuses other than 4 taps).
-pub fn geometry(t: *const config.Text) Geometry {
+/// Refusals of a config the router cannot serve, each named for the bound it passes.
+pub const Refusal = error{ UnsupportedRouterExperts, UnsupportedRouterTopk };
+
+/// A checkpoint's conv and router geometry from its parsed text config, refusing by name, `why` set, what it lacks.
+pub fn geometry(t: *const config.Text, why: *config.Why) Refusal!Geometry {
+    if (t.experts > max_experts) {
+        why.set("n_routed_experts {d} is past {d}, the most the HIP router takes: 16 a lane of the wave that takes a row", .{ t.experts, max_experts });
+        return error.UnsupportedRouterExperts;
+    }
+    if (t.topk > max_topk) {
+        why.set("num_experts_per_tok {d} is past {d}, the most routes a token the HIP expert kernels take", .{ t.topk, max_topk });
+        return error.UnsupportedRouterTopk;
+    }
     const kv = struct {
         fn of(h: config.Heads) u32 {
             return h.kv * h.dim;
         }
     }.of;
-    return .{ .hidden = t.hidden, .local_kv = kv(t.local), .global_kv = kv(t.global), .global_heads = t.global.kv, .visits = t.visitCount() };
+    return .{ .hidden = t.hidden, .local_kv = kv(t.local), .global_kv = kv(t.global), .global_heads = t.global.kv, .experts = t.experts, .topk = t.topk, .scale = t.route_scale, .visits = t.visitCount() };
 }
 
 /// A conv launch: HIP-CONV-S4/D4 and HIP-RESID, or a contract control.
 pub const Plant = enum { served, x_first, reversed, recip, unfused, wsum_bf16, raw_y, zero_base, state_late };
 /// A rewind launch: the kept rows' last three inputs, or the control that reads one row late.
 pub const RewindPlant = enum { served, late };
+/// A route launch: HIP-SIGMOID-Z and HIP-ROUTE-ID, or a contract control.
+pub const RoutePlant = enum { served, high_id, nan_last, sel_den, eps_first, sel_order, expf };
 
 const names = [_][:0]const u8{
     "tf_ink2_conv",                "tf_ink2_conv_ctl_x_first",   "tf_ink2_conv_ctl_reversed",    "tf_ink2_conv_ctl_recip",
     "tf_ink2_conv_ctl_unfused",    "tf_ink2_conv_ctl_wsum_bf16", "tf_ink2_conv_ctl_raw_y",       "tf_ink2_conv_ctl_zero_base",
-    "tf_ink2_conv_ctl_state_late", "tf_ink2_conv_rewind",        "tf_ink2_conv_rewind_ctl_late",
+    "tf_ink2_conv_ctl_state_late", "tf_ink2_conv_rewind",        "tf_ink2_conv_rewind_ctl_late", "tf_ink2_route",
+    "tf_ink2_route_ctl_high_id",   "tf_ink2_route_ctl_nan_last", "tf_ink2_route_ctl_sel_den",    "tf_ink2_route_ctl_eps_first",
+    "tf_ink2_route_ctl_sel_order", "tf_ink2_route_ctl_expf",
 };
 const rewind_first = @typeInfo(Plant).@"enum".field_names.len;
+const route_first = rewind_first + @typeInfo(RewindPlant).@"enum".field_names.len;
 
 /// The inkling2_conv image's launches (hip.kernels.Group.inkling2_conv): each kernel, then its controls.
 pub const Kernels = struct {
@@ -164,6 +190,28 @@ pub fn rewindAs(k: *const Kernels, s: hip.Stream, which: RewindPlant, r: Rewind)
     try a.add(@as(c_int, @intCast(r.kept)));
     const grid: hip.launch.Dim3 = .{ .x = divCeil(r.widest, threads), .y = r.n_sites };
     try hip.launch.launch(k.fns[rewind_first + @backingInt(which)], .{ .grid = grid, .block = .{ .x = threads } }, s, &a);
+}
+
+/// The router over the dense projections' f32 dots [rows][experts]: ids i32 and weights f32 [rows][topk].
+pub const Route = struct { scores: u64, bias: u64, ids: u64, weights: u64, rows: u32, experts: u32, topk: u32, scale: f32 };
+
+/// Each row's picks under HIP-SIGMOID-Z and HIP-ROUTE-ID, in ascending id, with their weights.
+pub fn route(k: *const Kernels, s: hip.Stream, r: Route) !void {
+    return routeAs(k, s, .served, r);
+}
+
+/// `route` through a contract control's kernel (or the served one).
+pub fn routeAs(k: *const Kernels, s: hip.Stream, which: RoutePlant, r: Route) !void {
+    if (r.experts == 0 or r.experts > max_experts) return error.UnsupportedRouterExperts;
+    if (r.topk == 0 or r.topk > max_topk or r.topk > r.experts) return error.UnsupportedRouterTopk;
+    if (r.rows == 0 or r.rows > max_rows) return error.Inkling2ConvShape;
+    for ([_]u64{ r.scores, r.bias, r.ids, r.weights }) |p| if (p % 4 != 0) return error.Inkling2ConvAlign;
+    var a: hip.launch.Args = .{};
+    for ([_]u64{ r.scores, r.bias, r.ids, r.weights }) |v| try a.add(v);
+    for ([_]u32{ r.rows, r.experts, r.topk }) |v| try a.add(@as(c_int, @intCast(v)));
+    try a.add(r.scale);
+    const grid: hip.launch.Dim3 = .{ .x = divCeil(r.rows, route_rows) };
+    try hip.launch.launch(k.fns[route_first + @backingInt(which)], .{ .grid = grid, .block = .{ .x = route_threads } }, s, &a);
 }
 
 test {
