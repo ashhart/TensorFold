@@ -11,6 +11,8 @@ pub const Fields = struct {
     text: switching_text.Identity = .{},
     /// The model-folder hold the cold start takes, kept while this generation serves.
     hold: ?api.originals.Hold = null,
+    /// Every id this generation answers to: the startup's `--name` and `--alias`, else just `name`.
+    ids: []const []const u8 = &.{},
 };
 
 /// The name, folder, family, text identity and folder hold one engine serves with; immutable once published.
@@ -22,6 +24,10 @@ pub const Generation = struct {
     model_type: []const u8 = "",
     text: switching_text.Identity = .{},
     hold: ?api.originals.Hold = null,
+    /// The ids this generation answers to; empty: `name` alone.
+    known: []const []const u8 = &.{},
+    /// The next generation this process published: a link, not an allocation, so publishing can never fail on memory.
+    next: ?*Generation = null,
     ids: [1][]const u8 = undefined,
 
     pub fn create(gpa: Allocator) !*Generation {
@@ -41,11 +47,20 @@ pub const Generation = struct {
             .template = try a.dupe(u8, f.text.template),
             .eos = try a.dupe(u32, f.text.eos),
             .tokenizer = f.text.tokenizer,
+            // a Clef checkpoint's pretokenize regex: a value outside tokenizer.json that changes its tokens
+            .extra = try a.dupe(u8, f.text.extra),
+            .structure = f.text.structure,
         };
         g.hold = f.hold;
+        if (f.ids.len > 0) {
+            const known = try a.alloc([]const u8, f.ids.len);
+            for (f.ids, known) |id, *slot| slot.* = try a.dupe(u8, id);
+            g.known = known;
+        }
     }
 
     pub fn idsOf(g: *Generation) []const []const u8 {
+        if (g.known.len > 0) return g.known;
         g.ids[0] = g.name;
         return &g.ids;
     }

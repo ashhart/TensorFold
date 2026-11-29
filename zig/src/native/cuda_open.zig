@@ -40,3 +40,11 @@ test "a family that names its ranks opens only at them; one that names none at a
     try std.testing.expect(ranked(Any, .{ .dir = "d", .model_type = "m", .tp = 2 }));
     try std.testing.expect(ranked(Any, .{ .dir = "d", .model_type = "m" }));
 }
+
+/// Whether `model_type` is one of the families above, which `special` opens before the registration table decides.
+pub fn specialType(model_type: []const u8) bool {
+    const lfm2 = @import("lfm2.zig");
+    return std.mem.eql(u8, model_type, "fish_omni") or std.mem.eql(u8, model_type, "zonos3") or
+        std.mem.eql(u8, model_type, "qwen4") or std.mem.eql(u8, model_type, "qwen4_text") or
+        std.mem.eql(u8, model_type, lfm2.family.model_type);
+}
