@@ -156,10 +156,10 @@ __device__ __forceinline__ void vha_out_part(const __nv_bfloat16* __restrict__ o
 
 enum TurnFault { back, forward, next_position };
 
-// Row blockIdx.x at pos[0] + row, thread t's dims 2t, 2t + 1 of its 64 heads: pair t - 224 turned back, bf16 once.
+// Row blockIdx.x at pos[0] + row, thread t's dims 2t, 2t + 1 of its n heads: pair t - 224 turned back, bf16 once.
 template <TurnFault F>
 __device__ __forceinline__ void turn_back(const __nv_bfloat16* __restrict__ x, const float* __restrict__ freq,
-                                          const int* __restrict__ pos, __nv_bfloat16* __restrict__ out) {
+                                          const int* __restrict__ pos, __nv_bfloat16* __restrict__ out, int n) {
     const long long row = blockIdx.x;
     const int t = threadIdx.x;
     const bool rope = 2 * t >= NOPE;
@@ -168,8 +168,8 @@ __device__ __forceinline__ void turn_back(const __nv_bfloat16* __restrict__ x, c
         const long long at = static_cast<long long>(pos[0]) + row + (F == next_position ? 1 : 0);
         turn(__fmul_rn(freq[t - NOPE / 2], static_cast<float>(at)), &sn, &cs);
     }
-    for (int h = 0; h < VH; ++h) {
-        const long long at = (row * VH + h) * H + 2 * t;
+    for (int h = 0; h < n; ++h) {
+        const long long at = (row * n + h) * H + 2 * t;
         const __nv_bfloat162 v = *reinterpret_cast<const __nv_bfloat162*>(x + at);
         if (!rope) {
             *reinterpret_cast<__nv_bfloat162*>(out + at) = v;
@@ -180,27 +180,6 @@ __device__ __forceinline__ void turn_back(const __nv_bfloat16* __restrict__ x, c
         const float y0 = F == forward ? __fsub_rn(c0, s1) : __fadd_rn(c0, s1);
         const float y1 = F == forward ? __fadd_rn(c1, s0) : __fsub_rn(c1, s0);
         *reinterpret_cast<__nv_bfloat162*>(out + at) = __floats2bfloat162_rn(y0, y1);
-    }
-}
-
-// turn_back's inverse turn for rows of n heads (bf16 [rows][n][512]), a rank's part of the 64.
-__device__ __forceinline__ void turn_back_heads(const __nv_bfloat16* __restrict__ x, const float* __restrict__ freq,
-                                                const int* __restrict__ pos, __nv_bfloat16* __restrict__ out, int n) {
-    const long long row = blockIdx.x;
-    const int t = threadIdx.x;
-    const bool rope = 2 * t >= NOPE;
-    float sn = 0.0f, cs = 1.0f;
-    if (rope) turn(__fmul_rn(freq[t - NOPE / 2], static_cast<float>(static_cast<long long>(pos[0]) + row)), &sn, &cs);
-    for (int h = 0; h < n; ++h) {
-        const long long at = (row * n + h) * H + 2 * t;
-        const __nv_bfloat162 v = *reinterpret_cast<const __nv_bfloat162*>(x + at);
-        if (!rope) {
-            *reinterpret_cast<__nv_bfloat162*>(out + at) = v;
-            continue;
-        }
-        const float x0 = __bfloat162float(v.x), x1 = __bfloat162float(v.y);
-        const float c0 = __fmul_rn(x0, cs), s1 = __fmul_rn(x1, sn), c1 = __fmul_rn(x1, cs), s0 = __fmul_rn(x0, sn);
-        *reinterpret_cast<__nv_bfloat162*>(out + at) = __floats2bfloat162_rn(__fadd_rn(c0, s1), __fsub_rn(c1, s0));
     }
 }
 
@@ -278,21 +257,21 @@ extern "C" __global__ void __launch_bounds__(256)
 extern "C" __global__ void __launch_bounds__(256)
     tf_ernie55_inv_rope(const __nv_bfloat16* __restrict__ x, const float* __restrict__ freq,
                         const int* __restrict__ pos, __nv_bfloat16* __restrict__ out) {
-    ernie55h::turn_back<ernie55h::back>(x, freq, pos, out);
+    ernie55h::turn_back<ernie55h::back>(x, freq, pos, out, ernie55h::VH);
 }
 
 // The contract's planted control: the pairs turned forward, the q's rope again in place of its inverse.
 extern "C" __global__ void __launch_bounds__(256)
     tf_ctl_ernie55_inv_rope_forward(const __nv_bfloat16* __restrict__ x, const float* __restrict__ freq,
                                     const int* __restrict__ pos, __nv_bfloat16* __restrict__ out) {
-    ernie55h::turn_back<ernie55h::forward>(x, freq, pos, out);
+    ernie55h::turn_back<ernie55h::forward>(x, freq, pos, out, ernie55h::VH);
 }
 
 // The contract's planted control: each row turned back by the next position's angle.
 extern "C" __global__ void __launch_bounds__(256)
     tf_ctl_ernie55_inv_rope_next_position(const __nv_bfloat16* __restrict__ x, const float* __restrict__ freq,
                                           const int* __restrict__ pos, __nv_bfloat16* __restrict__ out) {
-    ernie55h::turn_back<ernie55h::next_position>(x, freq, pos, out);
+    ernie55h::turn_back<ernie55h::next_position>(x, freq, pos, out, ernie55h::VH);
 }
 
 // A rank's part of VHA's z (n of the 64 heads, U at its heads' rows), from 0: an all-reduce sums the ranks' parts.
@@ -314,7 +293,7 @@ extern "C" __global__ void __launch_bounds__(256)
 extern "C" __global__ void __launch_bounds__(256)
     tf_ernie55_inv_rope_heads(const __nv_bfloat16* __restrict__ x, const float* __restrict__ freq,
                               const int* __restrict__ pos, __nv_bfloat16* __restrict__ out, int n) {
-    ernie55h::turn_back_heads(x, freq, pos, out, n);
+    ernie55h::turn_back<ernie55h::back>(x, freq, pos, out, n);
 }
 
 // n values of z and g (bf16, n % 8 == 0, 16-byte aligned): z times its sigmoid gate, into out, 8 a thread.

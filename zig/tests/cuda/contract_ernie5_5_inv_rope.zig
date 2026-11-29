@@ -1,4 +1,4 @@
-//! ERNIE 5.5's inverse rope (ernie5_5/hca.cu) under the contract: the attention output's rope dims turned back.
+//! ERNIE 5.5's inverse rope (ernie5_5/hca.cu) under the contract: the output's rope dims turned back, and by ranks.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -145,11 +145,123 @@ pub const Inv = struct {
     }
 };
 
+/// tf_ernie55_inv_rope_heads's launches: two ranks of 32 heads, one of all 64, and the control's rank 1 a position on.
+pub const Ranks = enum { two, one, next_position };
+
+pub const HeadsEntry = struct { name: []const u8, ranks: Ranks };
+
+pub const heads_entries = [_]HeadsEntry{
+    .{ .name = "cuda ernie5_5 hca tf_ernie55_inv_rope_heads (two ranks of 32 heads, each turned back alone)", .ranks = .two },
+    .{ .name = "cuda ernie5_5 hca tf_ernie55_inv_rope_heads (one rank of all 64 heads)", .ranks = .one },
+    .{ .name = "control: ernie5_5 inv rope heads with rank 1 at the next position", .ranks = .next_position },
+};
+
+pub fn headsSpec(e: HeadsEntry) c.Spec {
+    return .{ .name = e.name, .accum = .none, .depth = noSums, .out = .bf16, .replaces = "tf_ernie55_inv_rope", .nan = .{ .stated = "tf_ernie55_inv_rope's bytes, non-finite outputs included" }, .served = if (e.ranks == .next_position) served[0..1] else served };
+}
+
+/// tf_ernie55_inv_rope's bytes from a rank's heads at a time: each rank's rows copied apart, turned back, put back.
+pub const Heads = struct {
+    rig: rig_.Rig,
+    entry: HeadsEntry,
+    whole: Inv, // tf_ernie55_inv_rope on the same inputs: the bytes to equal
+    f: cuda.Function,
+    x: [2]u64 = @splat(0), // each rank's rows, [rows][n][512]
+    freq: u64 = 0,
+    pos: [2]u64 = @splat(0), // each rank's first position: the row's, or for the control's rank 1 the next
+    part: [2]u64 = @splat(0),
+    out: u64 = 0, // [rows][64][512]
+    msg: [160]u8 = undefined,
+
+    const vt = g.hooks(Heads);
+
+    pub fn kernel(self: *Heads) g.Kernel {
+        return .{ .spec = headsSpec(self.entry), .ctx = self, .vt = &vt, .control = if (self.entry.ranks == .next_position) .shapes else null };
+    }
+
+    pub fn deinit(self: *Heads) void {
+        self.whole.deinit();
+        self.rig.deinit();
+    }
+
+    fn ranks(self: *const Heads) usize {
+        return if (self.entry.ranks == .one) 1 else 2;
+    }
+
+    fn heads(self: *const Heads) usize {
+        return nh / self.ranks();
+    }
+
+    /// tf_ernie55_inv_rope's inputs (Inv.prepare), each rank's heads of x copied apart.
+    pub fn prepare(self: *Heads, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        if (!try self.whole.prepare(shape, fill, seed)) return false;
+        self.rig.reset();
+        const a = self.rig.gpu.gpa;
+        const rows = shape.rows;
+        const n = self.heads();
+        for (0..self.ranks()) |r| {
+            const mine = try a.alloc(u16, rows * n * hd);
+            defer a.free(mine);
+            for (0..rows) |t| @memcpy(mine[t * n * hd ..][0 .. n * hd], self.whole.x[(t * nh + r * n) * hd ..][0 .. n * hd]);
+            self.x[r] = try self.rig.input(std.mem.sliceAsBytes(mine));
+            self.part[r] = try self.rig.scratch(mine.len * 2);
+            const p0 = [1]i32{@intCast(shape.n + @intFromBool(r == 1 and self.entry.ranks == .next_position))};
+            self.pos[r] = try self.rig.input(std.mem.sliceAsBytes(&p0));
+        }
+        self.freq = try self.rig.input(std.mem.sliceAsBytes(&self.whole.freq));
+        self.out = try self.rig.output(self.whole.x.len * 2);
+        return true;
+    }
+
+    pub fn run(self: *Heads) !void {
+        const rows = self.whole.shape.rows;
+        const n = self.heads();
+        const a = self.rig.gpu.gpa;
+        for (0..self.ranks()) |r| try ernie.invRopeHeadsWith(self.f, self.rig.s, self.x[r], self.freq, self.pos[r], self.part[r], rows, n);
+        const all = try a.alloc(u16, rows * nh * hd);
+        defer a.free(all);
+        const mine = try a.alloc(u16, rows * n * hd);
+        defer a.free(mine);
+        for (0..self.ranks()) |r| {
+            @memcpy(std.mem.sliceAsBytes(mine), try self.rig.bytes(self.part[r], mine.len * 2));
+            for (0..rows) |t| @memcpy(all[(t * nh + r * n) * hd ..][0 .. n * hd], mine[t * n * hd ..][0 .. n * hd]);
+        }
+        try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.out, .len = all.len * 2 }).upload(0, std.mem.sliceAsBytes(all));
+        try self.rig.s.synchronize();
+    }
+
+    /// The kernel it replaces on the same inputs.
+    pub fn replaced(self: *Heads) ![]const u8 {
+        try self.whole.run();
+        return self.whole.rig.bytes(self.whole.out, self.whole.count() * 2);
+    }
+
+    /// Gate 1: tf_ernie55_inv_rope's bytes, with some output non-finite so the planted values reach it.
+    pub fn check(self: *Heads, _: g.Gate) !?[]const u8 {
+        const a = self.rig.gpu.gpa;
+        const got = try a.dupe(u8, try self.rig.outputBytes());
+        defer a.free(got);
+        const want = try self.replaced();
+        if (std.mem.indexOfDiff(u8, got, want)) |at| return try std.fmt.bufPrint(&self.msg, "byte {d} of {d} differs from tf_ernie55_inv_rope's", .{ at, got.len });
+        for (0..self.count()) |i| if (c.classOf(c.read(.bf16, got, i)) != .finite) return null;
+        return try std.fmt.bufPrint(&self.msg, "no output is non-finite: the planted values prove nothing", .{});
+    }
+
+    pub fn count(self: *Heads) usize {
+        return self.whole.count();
+    }
+
+    pub fn reference(self: *Heads, want: []f64, mag: []f64) !void {
+        return self.whole.reference(want, mag);
+    }
+};
+
 /// Every registration, on the heap: the gates hold pointers to them.
 pub const Set = struct {
     gpa: std.mem.Allocator,
     hca: ernie.Hca,
     items: [entries.len]Inv = undefined,
+    parts: [heads_entries.len]Heads = undefined,
 
     /// The set, its kernels appended to `list` (each control after the kernel it breaks).
     pub fn init(gpu: check_.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -159,12 +271,16 @@ pub const Set = struct {
         errdefer m.unload();
         set.* = .{ .gpa = gpu.gpa, .hca = m };
         for (&set.items, entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = try set.hca.mod.function(e.symbol) };
+        const fh = try set.hca.mod.function("tf_ernie55_inv_rope_heads");
+        for (&set.parts, heads_entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .whole = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = entries[0], .f = set.items[0].f }, .f = fh };
         for (&set.items) |*x| try list.append(a, x.kernel());
+        for (&set.parts) |*x| try list.append(a, x.kernel());
         return set;
     }
 
     pub fn deinit(set: *Set) void {
         for (&set.items) |*x| x.deinit();
+        for (&set.parts) |*x| x.deinit();
         set.hca.unload();
         set.gpa.destroy(set);
     }
@@ -187,6 +303,7 @@ pub fn run(gpu: check_.Gpu) !void {
 
 test "every control is named one, and only the controls plant a fault" {
     for (entries) |e| try std.testing.expectEqual(e.fault != .none, std.mem.startsWith(u8, e.name, "control: "));
+    for (heads_entries) |e| try std.testing.expectEqual(e.ranks == .next_position, std.mem.startsWith(u8, e.name, "control: "));
 }
 
 test "the served shapes fit the launch, the controls' first one away from position 0, the last ending at the 1M end" {
