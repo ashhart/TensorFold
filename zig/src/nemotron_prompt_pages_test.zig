@@ -153,3 +153,18 @@ test "TF_KV_SHARE Metal: two folded-memory streams of one placeholder prompt nei
     for (lane) |id| pages.pool.release(id);
     try t.expectEqual(@as(usize, 8), pages.pool.available());
 }
+
+test "TF_KV_SHARE Metal: Bolt's 16-row chunks keep on the 256-row page grid, a 2,048-row chunk on its own" {
+    const page = 256; // core/metal_kv_pages.zig's page_tokens
+    // Bolt (nemotron_h_puzzle): prompts take the decode kernels, 16 rows a chunk; the store keeps on whole pages
+    try t.expectEqual(@as(u32, 256), hooks.shareGrid(16, page));
+    // control: the other Nemotrons' 2,048-row chunk keeps its own grid, as before
+    try t.expectEqual(@as(u32, 2048), hooks.shareGrid(2048, page));
+    // every mark on Bolt's grid is a cold pass's 16-row seam and a page's edge, so a resume cuts as a cold pass
+    const grid = hooks.shareGrid(16, page);
+    var at: u32 = grid;
+    while (at <= 4096) : (at += grid) {
+        try t.expectEqual(@as(u32, 0), at % 16);
+        try t.expectEqual(@as(u32, 0), at % page);
+    }
+}

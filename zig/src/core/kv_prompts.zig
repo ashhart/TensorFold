@@ -149,6 +149,11 @@ pub fn sharing() error{BadKvShare}!usize {
     return std.fmt.parseInt(usize, v, 10) catch error.BadKvShare;
 }
 
+/// The store's kept rows: each a chunk seam and a page edge, so a resume's seams are a cold pass's (Bolt: 256).
+pub fn shareGrid(chunk: u32, page: u32) u32 {
+    return chunk / std.math.gcd(chunk, page) * page;
+}
+
 /// Why TF_KV_SHARE refuses a learn option: both write the host prompt cache, which keeps no pool pages; null: none.
 pub fn learnRefusal(learn: bool, conversations: bool) ?[]const u8 {
     const instead = "keeps prompts as pool pages instead: serve with one of the two";
