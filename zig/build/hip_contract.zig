@@ -138,6 +138,15 @@ pub fn steps(b: *std.Build, o: Options) void {
         conv_step.dependOn(st);
         o.test_step.dependOn(st);
     }
+    const norms_w32 = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_inkling2_norms_w32.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "core", .module = o.host.import_table.get("core").? }},
+    }) }));
+    const norms_step = b.step("test-inkling2-norms-hip-host", "HIP-RMS-W32 and HIP-RETRIEVE-W32's W32 sums and their cells on the host");
+    norms_step.dependOn(&norms_w32.step);
+    o.test_step.dependOn(&norms_w32.step);
     // the device check compiles in `test`; only its own step runs it, on the GPU
     const ink_device = b.addTest(.{ .root_module = state(b, o.target, .ReleaseSafe, o.host, family(b, o.target, .ReleaseSafe, o.host), "zig/src/families/inkling2/hip_snapshot_test.zig"), .filters = &.{"inkling2 hip snapshots on gfx1151:"} });
     o.test_step.dependOn(&ink_device.step);

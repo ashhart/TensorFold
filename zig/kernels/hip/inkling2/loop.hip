@@ -1,8 +1,12 @@
 // Inkling 2's loop kernels on HIP at two hidden widths, each under its named HIP baseline (docs/kernel-contract.md).
+#include "inkling2/w32.hpp"
 #include "inkling2/zmath.hpp"
 
 namespace ink2l {
 
+using ink2w::invSqrt;
+using ink2w::kLanes;
+using ink2w::ld4;
 using ink2z::bf;
 using ink2z::hi16;
 using ink2z::lo16;
@@ -10,7 +14,6 @@ using ink2z::tobf;
 using ink2z::zexp;
 using ink2z::ztanh;
 
-constexpr int kLanes = 32;                         // a W32 sum's lanes: element e goes to lane (e / 8) % 32
 constexpr int kMsgThreads = 64;                    // a message block: wave 0 reduces bank 0, wave 1 bank 1
 constexpr int kRank = 64;                          // the controller's bottleneck
 constexpr int kDownThreads = 256;                  // a down block: 8 waves, one zeta rank each
@@ -30,41 +33,24 @@ static_assert(kFits<2304> && kFits<256> && kRank % kZ == 0);
 // What a control plants in the arithmetic; kServed is the named baselines'.
 enum Plant { kServed, kRsqrt, kFma, kSignedZero, kSerialRho, kButterflyDesc, kUnfusedSq, kTanhf };
 
-__device__ __forceinline__ float4 ld4(const float* p) { return *reinterpret_cast<const float4*>(p); }
-
-// The baselines' 1 / sqrt: a correctly rounded square root, then a correctly rounded division (not rsqrt).
-__device__ __forceinline__ float invSqrt(float v) { return 1.0f / sqrtf(v); }
-
-// rho's inverse from a row's sum of squares: the mean, plus eps, then 1 / sqrt, each an fp32 step.
+// rho's inverse from a row's sum of squares: HIP-RMS-W32's mean, plus eps, then 1 / sqrt (or rsqrt for the control).
 template <int W, int P>
 __device__ __forceinline__ float inverse(float squares, float eps) {
-    const float mean = squares / static_cast<float>(W);
-    return P == kRsqrt ? rsqrtf(mean + eps) : invSqrt(mean + eps);
+    if (P == kRsqrt) return rsqrtf(squares / static_cast<float>(W) + eps);
+    return ink2w::inverse(squares, W, eps);
 }
 
-// The W32 butterfly: xor 1, 2, 4, 8, 16, a balanced tree in lane order; addition commutes, so every lane agrees.
+// The W32 butterfly from inkling2/w32.hpp, reversed for the butterfly_desc control.
 template <int P>
 __device__ __forceinline__ float butterfly(float v) {
-    if (P == kButterflyDesc) {
-#pragma unroll
-        for (int o = kLanes / 2; o >= 1; o >>= 1) v = v + __shfl_xor(v, o);
-    } else {
-#pragma unroll
-        for (int o = 1; o < kLanes; o <<= 1) v = v + __shfl_xor(v, o);
-    }
-    return v;
+    return ink2w::butterfly<P == kButterflyDesc>(v);
 }
 
 // A bf16 row's chunks lane + 32 i (elements 8 (lane + 32 i) + j at x[i][j]), widened to f32.
 template <int W>
 __device__ __forceinline__ void loadBank(const uint16_t* row, int lane, float (&x)[kRowChunks<W>][8]) {
-    const uint4* p = reinterpret_cast<const uint4*>(row);
 #pragma unroll
-    for (int i = 0; i < kRowChunks<W>; ++i) {
-        const uint4 w = p[lane + kLanes * i];
-        x[i][0] = lo16(w.x), x[i][1] = hi16(w.x), x[i][2] = lo16(w.y), x[i][3] = hi16(w.y);
-        x[i][4] = lo16(w.z), x[i][5] = hi16(w.z), x[i][6] = lo16(w.w), x[i][7] = hi16(w.w);
-    }
+    for (int i = 0; i < kRowChunks<W>; ++i) ink2w::chunk(row, lane + kLanes * i, x[i]);
 }
 
 // HIP-RMS-W32's sum of squares: each lane's chain ascending from +0 by fmaf, then the butterfly.
@@ -72,9 +58,7 @@ template <int W, int P>
 __device__ __forceinline__ float squares(const float (&x)[kRowChunks<W>][8]) {
     float s = 0.0f;
 #pragma unroll
-    for (int i = 0; i < kRowChunks<W>; ++i)
-#pragma unroll
-        for (int j = 0; j < 8; ++j) s = fmaf(x[i][j], x[i][j], s);
+    for (int i = 0; i < kRowChunks<W>; ++i) s = ink2w::squares(x[i], s);
     return butterfly<P>(s);
 }
 
@@ -196,10 +180,14 @@ __device__ __forceinline__ float rowSquares(const float* row, int lane) {
     float s = 0.0f;
 #pragma unroll
     for (int i = 0; i < kRowChunks<W>; ++i) {
-        const float4 a = ld4(row + 8 * (lane + kLanes * i)), b = ld4(row + 8 * (lane + kLanes * i) + 4);
-        const float v[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+        float v[8];
+        ink2w::chunk(row, lane + kLanes * i, v);
+        if (P == kUnfusedSq) {
 #pragma unroll
-        for (int j = 0; j < 8; ++j) s = P == kUnfusedSq ? s + v[j] * v[j] : fmaf(v[j], v[j], s);
+            for (int j = 0; j < 8; ++j) s = s + v[j] * v[j];
+        } else {
+            s = ink2w::squares(v, s);
+        }
     }
     return butterfly<P>(s);
 }
