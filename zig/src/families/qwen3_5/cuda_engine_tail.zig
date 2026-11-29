@@ -25,12 +25,13 @@ pub fn readGeometry(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, bound: 
     const bytes = try b.readConfig(gpa);
     defer gpa.free(bytes);
     var g = try gmod.parse(gpa, bytes);
-    if (g.kinds.ct) g.kinds = try @import("cuda_modelopt.zig").ctKinds(gpa, io, dir, g);
-    if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq3_format.hasDense(gpa, io, dir)) {
-        g.tfq3 = true;
-        g.bf16 = false;
-        g.kinds = .{};
+    if (g.kinds.ct) {
+        const idx = (try b.readIndex(gpa)) orelse return error.UnsupportedQwenQuantization;
+        defer gpa.free(idx);
+        g.kinds = try @import("cuda_modelopt.zig").ctKindsBytes(gpa, idx, g);
     }
+    if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq3_format.hasDense(gpa, io, dir))
+        return error.Tfq3HandoffUnsupported;
     return g;
 }
 
