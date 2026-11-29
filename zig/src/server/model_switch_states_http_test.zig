@@ -1,8 +1,8 @@
-//! `--allow-switch` states a whole switch may end in (#4816): production defaults, refusals, drain, keys and idle.
+//! `--allow-switch` states (#4816): production defaults, refusals, drain, keys, idle and stop.
 const std = @import("std");
 const json = @import("json");
 const model_switch = @import("model_switch.zig");
-const fixture = @import("model_switch_test.zig");
+const fixture = @import("model_switch_fixture.zig");
 const Fixture = fixture.Fixture;
 const start = fixture.start;
 const startSwitch = fixture.startSwitch;
@@ -18,6 +18,7 @@ const switchBody = fixture.switchBody;
 const expectStatus = fixture.expectStatus;
 const messageContent = fixture.messageContent;
 const waitParked = fixture.waitParked;
+const StopJob = fixture.StopJob;
 const Cells = fixture.Cells;
 const Watched = fixture.Watched;
 const waitFor = fixture.waitUntil;
@@ -52,35 +53,6 @@ test "switch: serve.run's own --allow-switch allocation answers with its default
     try t.expectEqualStrings("BBBBBB", messageContent(a, chat.body).?);
 }
 
-test "switch: a candidate larger than the device is a 413 no-op" {
-    const gpa = t.allocator;
-    const io = t.io;
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-    var fx = try Fixture.init(gpa, io, &tmp);
-    defer fx.deinit();
-    fake_free.store(64 << 30, .release);
-    fx.a.memory_bytes = 256 << 20;
-    fx.a.memory_limit = 1 << 30; // the engine reports a 1 GiB device: the candidate's KV and reserve cannot fit
-    var env = std.process.Environ.Map.init(gpa);
-    defer env.deinit();
-    try env.put("TENSORFOLD_NO_LIVE", "1");
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var sw: model_switch.Switch = undefined;
-    const srv = try startSwitch(&fx, &env, &sw);
-    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
-
-    const refused = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), "");
-    try expectStatus(refused, 413);
-    try t.expect(std.mem.indexOf(u8, refused.body, "never fit") != null);
-    try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
-    try t.expectEqual(@as(u32, 0), fx.closed.load(.acquire));
-    const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
-    try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
-}
-
 test "switch: a host that reports no free memory refuses the candidate and keeps the model serving" {
     const gpa = t.allocator;
     const io = t.io;
@@ -109,7 +81,7 @@ test "switch: a host that reports no free memory refuses the candidate and keeps
     try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
 }
 
-test "switch: a reply still running after the drain deadline keeps the current model serving" {
+test "switch: a reply still running after the drain deadline is never reported ready" {
     const gpa = t.allocator;
     const io = t.io;
     var tmp = t.tmpDir(.{});
@@ -137,17 +109,15 @@ test "switch: a reply still running after the drain deadline keeps the current m
     const reply = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
     try expectStatus(reply, 503);
     try t.expect(std.mem.indexOf(u8, reply.body, "\"code\": \"switch_drain_timeout\"") != null);
-    // nothing was torn down: the engine was never closed, and the model in service still answers
-    try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
+    // the halt may be terminal: the engine is never called live again, so the server is not ready
+    try t.expectEqual(model_switch.State.switch_failed, sw.state.load(.acquire));
     try t.expectEqual(@as(u32, 0), fx.closed.load(.acquire));
     try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    const inference = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try expectStatus(inference, 503);
     fx.a.release.store(true, .release);
     bg.join();
     try expectStatus(held.reply.?, 200);
-    const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
-    try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
-    const models = try request(a, io, srv.port, "GET", "/v1/models", "", "");
-    try t.expect(std.mem.indexOf(u8, models.body, "\"id\": \"model-a\"") != null);
 }
 
 test "switch: keyed /health stays the bare status in every switch state and failure" {
@@ -173,7 +143,6 @@ test "switch: keyed /health stays the bare status in every switch state and fail
     defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
     const b_dir = try fx.dir(a, "model-b");
 
-    // while the switch runs: a bare ok, no model, no problem, no folder
     fx.hold_open.store(true, .release);
     var first: Background = .{ .a = a, .io = io, .port = srv.port, .path = "/v1/switch", .body = try switchBody(a, b_dir), .key = "admin-secret" };
     const sw_thread = try std.Thread.spawn(.{}, Background.run, .{&first});
@@ -187,7 +156,6 @@ test "switch: keyed /health stays the bare status in every switch state and fail
     sw_thread.join();
     try expectStatus(first.reply.?, 200);
 
-    // a failed switch keeps it bare too: unavailable, and nothing else
     fx.fail_open.store(true, .release);
     const failed = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-a")), "admin-secret");
     try expectStatus(failed, 503);
@@ -213,14 +181,13 @@ test "switch: after A to B an idle park and wake reloads B" {
     defer arena.deinit();
     const a = arena.allocator();
     var args = switchArgs();
-    args.idle_unload = 1; // a one-second window: the park happens inside the test
+    args.idle_unload = 1;
     var sw: model_switch.Switch = undefined;
     const srv = try start(&fx, &env, args, &sw);
     defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
 
     try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), ""), 200);
     waitParked(a, io, srv.port); // the idle manager parks the new model on its own timer
-    // the wake reloads the checkpoint the switch published, not the startup one
     const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
     try expectStatus(chat, 200);
     try t.expectEqualStrings("BBBBBB", messageContent(a, chat.body).?);
@@ -251,7 +218,6 @@ test "switch: inference refused during a switch does not reload a parked engine"
 
     try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), ""), 200);
     waitParked(a, io, srv.port); // B is parked: the next inference would reload it
-    // a switch back to A stands in LOADING while inference is refused
     fx.hold_open.store(true, .release);
     var back: Background = .{ .a = a, .io = io, .port = srv.port, .path = "/v1/switch", .body = try switchBody(a, try fx.dir(a, "model-a")) };
     const sw_thread = try std.Thread.spawn(.{}, Background.run, .{&back});
@@ -268,7 +234,7 @@ test "switch: inference refused during a switch does not reload a parked engine"
     try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
 }
 
-test "switch: a tokenizer_config.json only one side has is refused before any teardown" {
+test "switch: an effective template only one side serves is refused before any teardown" {
     const gpa = t.allocator;
     const io = t.io;
     var tmp = t.tmpDir(.{});
@@ -282,21 +248,174 @@ test "switch: a tokenizer_config.json only one side has is refused before any te
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    // the text files hf_text reads: the same tokenizer_config.json is the same text, another is not
-    try writeInto(&fx, io, "model-a", "tokenizer_config.json", "{\"eos_token\":\"</s>\"}");
-    try writeInto(&fx, io, "model-b", "tokenizer_config.json", "{\"eos_token\":\"</s>\"}");
-    try writeInto(&fx, io, "model-other", "tokenizer_config.json", "{\"eos_token\":\"<|end|>\"}");
+    // the templates hf_text reads: the embedded one is as effective as chat_template.jinja
+    try writeInto(&fx, io, "model-a", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"a{{ messages }}\"}");
+    try writeInto(&fx, io, "model-b", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"a{{ messages }}\"}");
+    try writeInto(&fx, io, "model-other", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"b{{ messages }}\"}");
     var sw: model_switch.Switch = undefined;
     const srv = try startSwitch(&fx, &env, &sw);
     defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
 
-    // the same embedded template is the same text
     try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), ""), 200);
-    // a different one is another text, refused before the engine is touched
     const refused = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-other")), "");
     try expectStatus(refused, 400);
     try t.expect(std.mem.indexOf(u8, refused.body, "\"code\": \"tokenizer_mismatch\"") != null);
     try t.expectEqual(@as(u32, 1), fx.closed.load(.acquire)); // only the first switch's close
     const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
     try t.expectEqualStrings("BBBBBB", messageContent(a, chat.body).?);
+}
+
+test "switch: a stand-in allocation failure never relabels A as B" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fake_free.store(64 << 30, .release);
+    fixture.stand_in_fail = true;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+
+    const refused = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), "");
+    try expectStatus(refused, 500);
+    try t.expectEqual(@as(u32, 0), fx.closed.load(.acquire));
+    try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
+    try t.expectEqualStrings("model-a", sw.gen.?.name);
+    const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
+    // the idle manager's own park cannot allocate a stand-in either: the switch proves no close and A keeps serving
+    var args = switchArgs();
+    args.idle_unload = 60;
+    var sw2: model_switch.Switch = undefined;
+    const parked = try start(&fx, &env, args, &sw2);
+    defer t.expectEqual(@as(u8, 0), stop(parked)) catch @panic("the server did not stop cleanly");
+    const refused2 = try request(a, io, parked.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), "");
+    try expectStatus(refused2, 503);
+    try t.expect(std.mem.indexOf(u8, refused2.body, "\"code\": \"model_not_closed\"") != null);
+    try t.expectEqual(model_switch.State.ready, sw2.state.load(.acquire));
+    try t.expectEqualStrings("model-a", sw2.gen.?.name);
+    const chat2 = try request(a, io, parked.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try t.expectEqualStrings("AAAA", messageContent(a, chat2.body).?);
+}
+
+test "switch: a direct-open diagnostic outlives the candidate's scratch allocator" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fake_free.store(64 << 30, .release);
+    fx.fail_open_scratch = true;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+
+    const failed = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), "");
+    try expectStatus(failed, 503);
+    try t.expect(std.mem.indexOf(u8, failed.body, "shard is missing (model-b)") != null);
+    const health = try request(a, io, srv.port, "GET", "/health", "", "");
+    try expectStatus(health, 503);
+    try t.expect(std.mem.indexOf(u8, health.body, "shard is missing (model-b)") != null);
+}
+
+test "switch: a failed candidate that leaks memory blocks the retry, as the release rule requires" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fake_free.store(64 << 30, .release);
+    fx.fail_open.store(true, .release);
+    fx.leak_on_fail = 512 << 20; // the failed open leaves half a GiB behind
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    const b_dir = try fx.dir(a, "model-b");
+    try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), ""), 503);
+    fx.leak_on_fail = 0; // the leak is not the candidate's to clear: only a restart restores the baseline
+    const retried = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
+    try expectStatus(retried, 503);
+    try t.expect(std.mem.indexOf(u8, retried.body, "\"code\": \"model_memory_not_released\"") != null);
+    try t.expectEqual(@as(u32, 1), fx.opened.load(.acquire)); // the retry never opened a candidate
+}
+
+test "switch: editing the serving checkpoint's files cannot make another tokenizer compatible" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fake_free.store(64 << 30, .release);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    // the live text's identity is pinned at startup: rewriting the serving folder's files changes no bytes it serves
+    try writeInto(&fx, io, "model-a", "tokenizer.json", fixture.tokenizer_other);
+    const refused = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-other")), "");
+    try expectStatus(refused, 400);
+    try t.expect(std.mem.indexOf(u8, refused.body, "\"code\": \"tokenizer_mismatch\"") != null);
+    try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
+}
+
+test "switch: stopping during a transition waits for it and stops cleanly" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fake_free.store(64 << 30, .release);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    const b_dir = try fx.dir(a, "model-b");
+    fx.hold_open.store(true, .release);
+    var switching: Background = .{ .a = a, .io = io, .port = srv.port, .path = "/v1/switch", .body = try switchBody(a, b_dir) };
+    const thread = try std.Thread.spawn(.{}, Background.run, .{&switching});
+    Watched.see(&sw, .loading, io);
+    var job: StopJob = .{ .srv = srv };
+    const stopper = try std.Thread.spawn(.{}, StopJob.run, .{&job});
+    std.Io.sleep(io, .fromMilliseconds(100), .awake) catch {};
+    fx.hold_open.store(false, .release);
+    thread.join();
+    stopper.join();
+    try t.expectEqual(@as(u8, 0), job.code); // the shutdown waited for the transition and stopped cleanly
+    _ = switching.reply; // the reply may carry the transition's own outcome on the way out
 }

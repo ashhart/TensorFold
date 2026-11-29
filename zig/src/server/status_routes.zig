@@ -14,51 +14,60 @@ const stats_snapshot = @import("stats_snapshot.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 const Inputs = @import("input_types.zig").Inputs;
+const model_switch_install = @import("model_switch_install.zig");
+const model_switch = @import("model_switch.zig");
 
 /// With keys on, health names nothing about the model.
 pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
     // draining: the engine is not asked, it may be stopping
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, try std.fmt.allocPrint(a, "{{\"status\": \"draining\", \"requests_in_progress\": {d}}}", .{srv.generating.load(.seq_cst)}));
     // --allow-switch: a switch between models answers from its own state, never from a closed engine
-    const model_switch = @import("model_switch.zig");
     const held = model_switch.lockRead(srv); // a switch cannot close the engine under this read (#4816)
-    defer model_switch.unlockRead(srv);
-    if (held) return switchHealth(srv, conn, a, srv.switch_state.?);
-    var status: api.Status = .{};
-    if (srv.idle_manager) |m| {
-        m.readStatus(srv, &status, &.{}); // the manager lock guards the read: no closed-engine race with a park
-    } else srv.engine.status(&status, &.{});
-    if (!status.healthy) return unavailable(conn, a, status);
-    if (srv.keys) |k| if (k.enabled()) return conn.sendJson(200, "{\"status\": \"ok\"}");
-    const body = try openHealth(srv, a, false);
-    const ready = std.mem.eql(u8, body.strField("status") orelse "", "ok");
-    routes.sendValue(conn, a, if (ready) 200 else 503, body);
-}
-
-fn unavailable(conn: *Conn, a: Allocator, status: api.Status) !void {
-    if (status.failure) |why| {
-        const o = try json.newObject(a);
-        try o.put(a, "status", .{ .string = "unavailable" });
-        try o.put(a, "error", .{ .string = why });
-        return routes.sendValue(conn, a, 503, .{ .object = o });
+    const keyed = if (srv.keys) |k| k.enabled() else false;
+    var code: u16 = 200;
+    var bare: ?[]const u8 = null;
+    var body: ?json.Value = null;
+    if (held) {
+        const sw = srv.switch_state.?;
+        // a keyed /health names nothing about the model in any state, a switch's included (#4816)
+        if (keyed) bare = if (model_switch_install.healthy(sw)) "{\"status\": \"ok\"}" else "{\"status\": \"unavailable\"}" else body = try switchHealth(a, srv, sw);
+        code = if (model_switch_install.healthy(sw)) 200 else 503;
+    } else {
+        var status: api.Status = .{};
+        if (srv.idle_manager) |m| {
+            m.readStatus(srv, &status, &.{}); // the manager lock guards the read: no closed-engine race with a park
+        } else srv.engine.status(&status, &.{});
+        if (!status.healthy) {
+            code = 503;
+            bare = "{\"status\": \"unavailable\"}";
+            if (status.failure) |why| {
+                const o = try json.newObject(a);
+                try o.put(a, "status", .{ .string = "unavailable" });
+                try o.put(a, "error", .{ .string = why });
+                body = .{ .object = o };
+                bare = null;
+            }
+        } else if (keyed) bare = "{\"status\": \"ok\"}" else {
+            body = try openHealth(srv, a, false);
+            code = if (std.mem.eql(u8, body.?.strField("status") orelse "", "ok")) 200 else 503;
+        }
     }
-    return conn.sendJson(503, "{\"status\": \"unavailable\"}");
+    model_switch.unlockRead(srv); // the slow part is the reply itself: it never holds the switch's lock
+    if (bare) |b| return conn.sendJson(code, b);
+    routes.sendValue(conn, a, code, body orelse return);
 }
 
-/// The health body while a model switch runs: keyed servers keep the bare status, the open body adds the state.
-fn switchHealth(srv: *Server, conn: *Conn, a: Allocator, sw: *@import("model_switch.zig").Switch) !void {
-    const model_switch = @import("model_switch.zig");
-    const ok = model_switch.healthy(sw);
-    // a keyed /health names nothing about the model in any state, a switch's included (#4816)
-    if (srv.keys) |k| if (k.enabled()) return conn.sendJson(if (ok) 200 else 503, if (ok) "{\"status\": \"ok\"}" else "{\"status\": \"unavailable\"}");
+/// The open health body while a model switch runs; the caller holds the switch's lock.
+fn switchHealth(a: Allocator, srv: *Server, sw: *@import("model_switch.zig").Switch) !json.Value {
+    const ok = model_switch_install.healthy(sw);
     const o = try json.newObject(a);
     try o.put(a, "status", .{ .string = if (ok) "ok" else "unavailable" });
-    try o.put(a, "model", .{ .string = srv.config.served_name });
+    try o.put(a, "model", .{ .string = if (sw.gen) |g| g.name else "" });
     const live_body = try json.newObject(a);
     try live_body.put(a, "requests_in_progress", try json.intValue(a, srv.generating.load(.seq_cst)));
     try o.put(a, "live", .{ .object = live_body });
     try o.put(a, "switch", try model_switch.object(a, sw));
-    routes.sendValue(conn, a, if (ok) 200 else 503, .{ .object = o });
+    return .{ .object = o };
 }
 
 /// The open health body: model, lanes, memory and live counts, then whichever of release, backend and GPU it knows.
@@ -106,140 +115,35 @@ pub fn openHealth(srv: *Server, a: Allocator, reset_peak: bool) !Value {
     return .{ .object = o };
 }
 
-/// Facts an attached benchmark may copy. A missing or rejected manifest leaves the run unranked.
-pub fn manifestRoute(srv: *Server, conn: *Conn, a: Allocator) !void {
-    if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
-    // --allow-switch: between models the folder and the engine's facts are in flux, so no manifest is published
-    const model_switch = @import("model_switch.zig");
-    const held = model_switch.lockRead(srv);
-    defer model_switch.unlockRead(srv);
-    if (held) {
-        const o = try json.newObject(a);
-        try o.put(a, "status", .{ .string = if (model_switch.healthy(srv.switch_state.?)) "switching" else "unavailable" });
-        try o.put(a, "switch", try model_switch.object(a, srv.switch_state.?));
-        return routes.sendValue(conn, a, 503, .{ .object = o });
-    }
-    const loaded = if (srv.idle_manager) |m| try m.readBenchmark(srv, a) else try api.Benchmark.copy(a, srv.info);
-    const none: std.process.Environ.Map = .init(a);
-    const env = srv.config.environ orelse &none;
-    const backend = srv.config.identity.backend;
-    routes.sendValue(conn, a, 200, try manifest.serveDocument(a, srv.io, env, srv.config.identity.version, backend, srv.config.model_dir, loaded));
-}
+/// The manifest's inputs, taken under the switch's lock: the folder and engine facts, never the document's slow reads.
+const discovery = @import("status_models.zig");
+const One = @import("status_models.zig").One;
+const modelReasoning = discovery.modelReasoning;
+const modelValue = discovery.modelValue;
+const reasoningValue = discovery.reasoningValue;
+pub const manifestRoute = discovery.manifestRoute;
+pub const models = @import("status_models.zig").models;
+pub const model = @import("status_models.zig").model;
 
-pub fn models(srv: *Server, conn: *Conn, a: Allocator) !void {
-    // --allow-switch: the listing names the served model only while READY, from one coherent read
-    const model_switch = @import("model_switch.zig");
-    _ = model_switch.lockRead(srv); // held to the reply: the ids below and the served name publish together
-    defer model_switch.unlockRead(srv);
-    const o = try json.newObject(a);
-    try o.put(a, "object", .{ .string = "list" });
-    const ids = if (srv.switch_state) |sw| model_switch.modelIds(sw, srv.config.model_ids) else srv.config.model_ids;
-    try o.put(a, "data", .{ .array = try entries(srv, a, ids) });
-    routes.sendValue(conn, a, 200, .{ .object = o });
-}
-
-/// GET /v1/models/{id}: the listing's entry for a served id or alias, `raw` percent-decoded; else 404 model_not_found.
-pub fn model(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) !void {
-    const model_switch = @import("model_switch.zig");
-    _ = model_switch.lockRead(srv); // held to the reply: the ids below publish with the engine
-    defer model_switch.unlockRead(srv);
-    const id = (try percentDecode(a, raw)) orelse raw; // a % that escapes no hex pair is read as written
-    for (srv.config.model_ids) |known| {
-        if (std.mem.eql(u8, known, id)) return routes.sendValue(conn, a, 200, (try entries(srv, a, &.{known}))[0]);
-    }
-    const err = try json.newObject(a);
-    try err.put(a, "message", .{ .string = try std.fmt.allocPrint(a, "model {s} is not served here", .{try pyrepr.repr(a, .{ .string = id })}) });
-    try err.put(a, "type", .{ .string = "invalid_request_error" });
-    try err.put(a, "param", .{ .string = "model" });
-    try err.put(a, "code", .{ .string = "model_not_found" });
-    const o = try json.newObject(a);
-    try o.put(a, "error", .{ .object = err });
-    routes.sendValue(conn, a, 404, .{ .object = o });
-}
-
-/// The discovery entries for `ids`, as the listing and the one-model route both send them.
-fn entries(srv: *Server, a: Allocator, ids: []const []const u8) ![]Value {
-    const info = if (srv.idle_manager) |m| m.readInfo(srv) else srv.info;
-    const created = std.Io.Clock.real.now(srv.io).toSeconds();
-    const data = try a.alloc(Value, ids.len);
-    const reasoning = try modelReasoning(a, srv);
-    const limits = try @import("request_limits.zig").Limits.of(info, srv.config.default_max_tokens).value(a);
-    for (ids, data) |id, *slot| {
-        slot.* = try modelValue(a, id, info, created, reasoning, .of(info.vision, srv.video_decoder, info.audio != null));
-        try slot.get("capabilities").?.object.put(a, "limits", limits); // the refusals' own fields (request_limits.zig)
-    }
-    return data;
-}
-
-fn modelReasoning(a: Allocator, srv: *const Server) Allocator.Error!?Value {
-    const consumes_effort = std.mem.indexOf(u8, srv.text.templateSource(), "reasoning_effort") != null;
-    const thinks = consumes_effort or srv.thinking_switch or srv.effort_levels.len > 0 or srv.think_close.len > 0;
-    return if (thinks)
-        try reasoningValue(a, srv.config.enable_thinking, srv.thinking_switch, if (consumes_effort) srv.effortFor(null) else null, srv.effort_levels)
-    else
-        null;
-}
-
-/// Discovery extensions report the loaded engine's prompt-plus-reply limit; zero leaves it unspecified.
-fn modelValue(a: Allocator, id: []const u8, info: api.Info, created: i64, reasoning: ?Value, inputs: Inputs) Allocator.Error!Value {
-    const m = try json.newObject(a);
-    try m.put(a, "id", .{ .string = id });
-    try m.put(a, "object", .{ .string = "model" });
-    try m.put(a, "created", try json.intValue(a, created));
-    try m.put(a, "owned_by", .{ .string = "tensorfold" });
-    const capabilities = try json.newObject(a);
-    inline for (@typeInfo(api.Info.Capability).@"enum".field_names) |name|
-        try capabilities.put(a, name, .{ .bool = info.capability(@field(api.Info.Capability, name)) });
-    try m.put(a, "capabilities", .{ .object = capabilities });
-    const window = info.reported_context_window orelse info.context_window;
-    if (window > 0) {
-        try m.put(a, "context_length", try json.intValue(a, window));
-        try m.put(a, "max_model_len", try json.intValue(a, window));
-    }
-    if (info.speech) |sp| {
-        const speech = try json.newObject(a);
-        try speech.put(a, "max_assembled_prompt_rows", try json.intValue(a, sp.max_prompt_tokens));
-        try speech.put(a, "max_generated_acoustic_frames", try json.intValue(a, sp.max_frames));
-        try speech.put(a, "sample_rate_hz", try json.intValue(a, sp.sample_rate));
-        try speech.put(a, "samples_per_acoustic_frame", try json.intValue(a, sp.frame_length));
-        try speech.put(a, "max_input_code_points", try json.intValue(a, @import("speech.zig").max_input_chars));
-        try m.put(a, "speech", .{ .object = speech });
-    }
-    if (info.capability(.reasoning)) if (reasoning) |r| try m.put(a, "reasoning", r);
-    try m.put(a, "input_types", try inputs.value(a)); // last: the keys before it keep their order and bytes (#3004)
-    return .{ .object = m };
-}
-
-/// /v1/models' ``reasoning``: the thinking default and the template's levels.
-fn reasoningValue(
-    a: Allocator,
-    enable: bool,
-    switchable: bool,
-    default: ?[]const u8,
-    levels: []const []const u8,
-) Allocator.Error!Value {
-    const r = try json.newObject(a);
-    try r.put(a, "default_enabled", .{ .bool = enable });
-    if (default) |e| try r.put(a, "default_effort", .{ .string = e });
-    if (levels.len > 0) {
-        const named = try a.alloc(Value, levels.len + @intFromBool(switchable));
-        for (levels, named[0..levels.len]) |l, *slot| slot.* = .{ .string = l };
-        if (switchable) named[levels.len] = .{ .string = "none" };
-        try r.put(a, "supported_efforts", .{ .array = named });
-    }
-    return .{ .object = r };
-}
-
-/// Prometheus text, version 0.0.4.
 pub fn metrics(srv: *Server, conn: *Conn, a: Allocator) void {
     var out: std.Io.Writer.Allocating = .init(a);
-    const snap = srv.load.read(); // read first: it alone decides whether engine values render
-    const model_switch = @import("model_switch.zig");
     const between = model_switch.lockRead(srv); // a switch cannot close the engine under this read
-    defer model_switch.unlockRead(srv);
+    const snap = srv.load.read(); // read under the same lock: the counters and the name are one generation
+    const rendered = scrape(srv, &out, snap, between);
+    model_switch.unlockRead(srv);
+    if (!rendered) return;
+    conn.startResponse(200, null) catch return;
+    conn.addHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8") catch return;
+    var len: [24]u8 = undefined;
+    conn.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{out.written().len}) catch return) catch return;
+    conn.finish(out.written()) catch {};
+}
+
+/// The whole scrape body, built under the switch's lock; false: out of memory (the caller returns).
+fn scrape(srv: *Server, out: *std.Io.Writer.Allocating, snap: api.load_ledger.Snapshot, between: bool) bool {
     if (between) {
         // a switch holds no resident engine: the stand-in's zeros are no count, and the closed engine is never read
-        srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, .{ .healthy = false }, true)) catch return;
+        srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, .{ .healthy = false }, true)) catch return false;
     } else if (srv.idle_manager) |m| {
         var status: api.Status = .{};
         var streams: [512]u32 = undefined;
@@ -249,29 +153,25 @@ pub fn metrics(srv: *Server, conn: *Conn, a: Allocator) void {
         // parked: no engine holds counters; the HTTP and process families still render
         if (liveRead(snap, status)) {
             ledgerCounts(&status, snap);
-            srv.metrics.render(srv.io, &out.writer, status, streams[0..@min(status.streams, streams.len)], info, memory, info.context_window) catch return;
-        } else srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, status, stub)) catch return;
-        @import("peer_metrics.zig").write(&out.writer, status) catch return; // a failed pair is unhealthy: either body
+            srv.metrics.render(srv.io, &out.writer, status, streams[0..@min(status.streams, streams.len)], info, memory, info.context_window) catch return false;
+        } else srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, status, stub)) catch return false;
+        @import("peer_metrics.zig").write(&out.writer, status) catch return false;
     } else {
         var status: api.Status = .{};
         var streams: [512]u32 = undefined;
         srv.engine.status(&status, &streams);
         if (liveRead(snap, status)) {
             ledgerCounts(&status, snap);
-            srv.metrics.render(srv.io, &out.writer, status, streams[0..@min(status.streams, streams.len)], srv.info, srv.engine.memory(false), srv.info.context_window) catch return;
-        } else srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, status, false)) catch return;
-        @import("peer_metrics.zig").write(&out.writer, status) catch return;
+            srv.metrics.render(srv.io, &out.writer, status, streams[0..@min(status.streams, streams.len)], srv.info, srv.engine.memory(false), srv.info.context_window) catch return false;
+        } else srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, status, false)) catch return false;
+        @import("peer_metrics.zig").write(&out.writer, status) catch return false;
     }
-    @import("load_metrics.zig").render(&out.writer, snap, .{ .model = srv.config.served_name, .backend = srv.config.identity.backend, .version = srv.config.identity.version }) catch return;
-    if (srv.config.admission.enabled()) @import("metrics.zig").renderAdmission(&out.writer, srv.admission.snapshot(srv.io)) catch return;
-    if (srv.switch_state) |sw| model_switch.renderMetric(&out.writer, sw) catch return;
-    @import("load_metrics.zig").renderConnections(&out.writer, srv.open_connections.load(.acquire)) catch return;
-    const body = out.written();
-    conn.startResponse(200, null) catch return;
-    conn.addHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8") catch return;
-    var len: [24]u8 = undefined;
-    conn.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{body.len}) catch return) catch return;
-    conn.finish(body) catch {};
+    const name = if (srv.switch_state) |sw| if (sw.gen) |g| g.name else srv.config.served_name else srv.config.served_name;
+    @import("load_metrics.zig").render(&out.writer, snap, .{ .model = name, .backend = srv.config.identity.backend, .version = srv.config.identity.version }) catch return false;
+    if (srv.config.admission.enabled()) @import("metrics.zig").renderAdmission(&out.writer, srv.admission.snapshot(srv.io)) catch return false;
+    if (srv.switch_state) |sw| model_switch.renderMetric(&out.writer, sw) catch return false;
+    @import("load_metrics.zig").renderConnections(&out.writer, srv.open_connections.load(.acquire)) catch return false;
+    return true;
 }
 
 /// Whether the scrape reads the engine live: a parked ledger snapshot or an unhealthy host takes the fallback body.
@@ -320,16 +220,22 @@ pub fn dashboard(srv: *Server, conn: *Conn, a: Allocator) void {
 pub fn stats(srv: *Server, conn: *Conn, a: Allocator) void {
     if (!srv.config.dashboard) return routes.unknown(conn, a);
     // --allow-switch: between models there is no engine to read; the switch object says where it stands
-    const model_switch = @import("model_switch.zig");
-    const held = model_switch.lockRead(srv);
-    defer model_switch.unlockRead(srv);
-    if (held) {
-        const sw = srv.switch_state.?;
-        const o = json.newObject(a) catch return;
-        o.put(a, "status", .{ .string = if (model_switch.healthy(sw)) "switching" else "unavailable" }) catch return;
-        o.put(a, "switch", model_switch.object(a, sw) catch return) catch return;
-        return routes.sendValue(conn, a, if (model_switch.healthy(sw)) 200 else 503, .{ .object = o });
-    }
+    _ = model_switch.lockRead(srv);
+    const built = statsBody(srv, a);
+    model_switch.unlockRead(srv);
+    const one = built catch return;
+    conn.quiet_log = true;
+    routes.sendValue(conn, a, one.code, one.value);
+}
+
+/// The dashboard snapshot, built under the switch's lock so its counters and name are one generation.
+fn statsBody(srv: *Server, a: Allocator) !One {
+    if (srv.switch_state) |sw| if (model_switch.switching(sw)) {
+        const o = try json.newObject(a);
+        try o.put(a, "status", .{ .string = if (model_switch_install.healthy(sw)) "switching" else "unavailable" });
+        try o.put(a, "switch", try model_switch.object(a, sw));
+        return .{ .code = if (model_switch_install.healthy(sw)) 200 else 503, .value = .{ .object = o } };
+    };
     var status: api.Status = .{};
     var memory: ?api.Memory = null;
     if (srv.idle_manager) |m| {
@@ -358,11 +264,11 @@ pub fn stats(srv: *Server, conn: *Conn, a: Allocator) void {
         requeued = snap.requests.?.requeued;
         work = snap.work;
     }
-    const body = stats_snapshot.statsSnapshot(a, status, memory, prompt, generation, drafted, accepted, rounds, cached, preemptions, requeued, work, srv.config.served_name, srv.config.identity.version, srv.config.identity.backend, srv.config.identity.device, median_latency_ms, median_ttft_ms) catch return;
+    const name = if (srv.switch_state) |sw| if (sw.gen) |g| g.name else srv.config.served_name else srv.config.served_name;
+    const body = try stats_snapshot.statsSnapshot(a, status, memory, prompt, generation, drafted, accepted, rounds, cached, preemptions, requeued, work, name, srv.config.identity.version, srv.config.identity.backend, srv.config.identity.device, median_latency_ms, median_ttft_ms);
     const info = if (srv.idle_manager) |m| m.readInfo(srv) else srv.info;
-    @import("draft_kv.zig").put(a, body.object, info.draft_kv) catch return;
-    conn.quiet_log = true;
-    routes.sendValue(conn, a, 200, body);
+    try @import("draft_kv.zig").put(a, body.object, info.draft_kv);
+    return .{ .code = 200, .value = body };
 }
 
 // A histogram's median in ms: the bucket edge half the observations fall under (+Inf is not reported).

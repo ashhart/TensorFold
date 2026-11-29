@@ -9,15 +9,21 @@ const Conn = @import("http_conn.zig").Conn;
 const Allocator = std.mem.Allocator;
 
 pub fn get(srv: *Server, conn: *Conn, a: Allocator) !void {
-    var device: ?api.Memory = null;
-    var info: api.Info = srv.info;
-    var status: api.Status = .{};
     // --allow-switch: between models there is no engine to read, and the closed one must not be touched
     const model_switch = @import("model_switch.zig");
-    const held = model_switch.lockRead(srv);
-    defer model_switch.unlockRead(srv);
-    if (held) {
-        const sw = srv.switch_state.?;
+    _ = model_switch.lockRead(srv);
+    const built = memoryBody(srv, a);
+    model_switch.unlockRead(srv);
+    const one = try built;
+    routes.sendValue(conn, a, one.code, one.value);
+}
+
+const One = struct { code: u16, value: json.Value };
+
+/// The snapshot built under the switch's lock: its info, counters and the name it serves are one generation.
+fn memoryBody(srv: *Server, a: Allocator) !One {
+    const model_switch = @import("model_switch.zig");
+    if (srv.switch_state) |sw| if (model_switch.switching(sw)) {
         const o = try json.newObject(a);
         try o.put(a, "schema_version", try json.intValue(a, 1));
         if (process.read()) |p| {
@@ -28,8 +34,11 @@ pub fn get(srv: *Server, conn: *Conn, a: Allocator) !void {
             try o.put(a, "process", .{ .object = m });
         }
         try o.put(a, "switch", try model_switch.object(a, sw));
-        return routes.sendValue(conn, a, if (model_switch.healthy(sw)) 200 else 503, .{ .object = o });
-    }
+        return .{ .code = if (@import("model_switch_install.zig").healthy(sw)) 200 else 503, .value = .{ .object = o } };
+    };
+    var device: ?api.Memory = null;
+    var info: api.Info = srv.info;
+    var status: api.Status = .{};
     if (srv.idle_manager) |m| {
         device = m.readMemory(srv, false); // the manager lock guards the read; parked: no engine holds device memory
         info = m.readInfo(srv);
@@ -38,8 +47,7 @@ pub fn get(srv: *Server, conn: *Conn, a: Allocator) !void {
         device = srv.engine.memory(false);
         srv.engine.status(&status, &.{});
     }
-    const value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache);
-    routes.sendValue(conn, a, 200, value);
+    return .{ .code = 200, .value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache) };
 }
 
 fn snapshot(a: Allocator, info: api.Info, proc: ?process.Snapshot, device: ?api.Memory) !json.Value {
