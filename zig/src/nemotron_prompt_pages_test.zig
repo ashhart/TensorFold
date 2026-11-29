@@ -16,6 +16,7 @@ const Store = struct {
     pages: [2]u32 = undefined,
     begins: usize = 0,
     starts: []const u32 = &.{}, // the chunk starts the last begin was asked with
+    keep_starts: []const u32 = &.{}, // and the last keep
     keeps: usize = 0,
     reports: usize = 0,
 
@@ -36,6 +37,7 @@ const Store = struct {
     fn keep(ctx: *anyopaque, q: hooks.Query, at: u32, _: *anyopaque, mine: []const u32, path: []u32) usize {
         const x = of(ctx);
         x.keeps += 1;
+        x.keep_starts = q.starts;
         x.key = q.key[0..at];
         x.at = at;
         for (mine, 0..) |id, i| {
@@ -192,4 +194,26 @@ test "TF_KV_SHARE Metal: a pass asks the store with its request's own chunk star
     var pg = try Pass.begin(&b, &g);
     try t.expectEqual(@as(usize, 0), store.starts.len);
     pg.end(&b, &g, false);
+}
+
+test "TF_KV_SHARE Metal: the keep call site asks with the request's starts (Pass.keepInStore, the one call Pass.keep makes)" {
+    var pages: Pages = .{ .pool = try kv.Pool.init(gpa, 8, 1) };
+    defer pages.pool.deinit();
+    var b: Backend = .{ .kv_pages = &pages };
+    var store: Store = .{ .pool = &pages.pool, .backend = &b };
+    b.prompts = .{ .ctx = &store, .vtable = &Store.vtable };
+    const ids: [600]u32 = @splat(7);
+    const starts = [_]u32{ 16, 300, 540 }; // a shifted schedule: 256 is no seam of it
+    var s = try lanes.Stream.init(gpa, .{ .id = "k", .prompt = &ids, .max_new = 1, .chunks = &starts });
+    defer s.deinit(gpa);
+    var mine = [_]u32{ 0, 1 };
+    var path: [2]u32 = undefined;
+    _ = Pass.keepInStore(&b, &s, 256, &mine, &path);
+    try t.expectEqual(@as(usize, 1), store.keeps);
+    try t.expectEqualSlices(u32, &starts, store.keep_starts); // the keep carries the stream's starts, not the grid's
+    // control: the stream without starts keeps on the grid
+    var g = try lanes.Stream.init(gpa, .{ .id = "g", .prompt = &ids, .max_new = 1 });
+    defer g.deinit(gpa);
+    _ = Pass.keepInStore(&b, &g, 256, &mine, &path);
+    try t.expectEqual(@as(usize, 0), store.keep_starts.len);
 }
