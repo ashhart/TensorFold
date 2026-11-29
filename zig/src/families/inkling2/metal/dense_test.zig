@@ -192,6 +192,7 @@ fn loadDensePipelines(device: mtl.Device) !GpuModel {
     });
     defer lib.deinit();
     var m: GpuModel = undefined;
+    m.matvec_outputs = .four;
     var made: usize = 0;
     errdefer for (m.dense[0..made]) |p| p.deinit();
     for ([_]u32{ 1, 2, 4, 8, 16, 32 }, 0..) |rows, i| {
