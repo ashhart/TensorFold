@@ -17,7 +17,7 @@ const Lane = struct {
     owed_from: u64 = 0, // the first kept row the drafter has not absorbed (owed_n of them, depth-0 rounds')
     owed_n: u32 = 0,
     owed_follow: [dr.owed_max]u32 = undefined, // the token after each owed row, as its round gave it
-    prompt_from: ?u64 = null, // a lazy drafter's last prompt chunk from here, absorbed at the first draft
+    prompt_from: ?u64 = null, // a lazy drafter's prompt chunks from here wait in the target, absorbed at the last
     warmed_last: bool = false, // true when prefill take() already absorbed prompt_len - 1
 };
 
@@ -193,13 +193,14 @@ pub const Drafted = struct {
         const ids = s.prompt();
         const from: usize = passFrom(s);
         if (ids.len < from + 2 or !drafting(s) or x.restored(s)) return;
-        const n: u32 = @intCast(ids.len - 1 - from);
-        if (x.drafter.facts().lazy_rows > 0) { // after the first token is out (first_before_draft): not in its latency
-            x.lanes.getPtr(s).?.prompt_from = from;
-            return;
-        }
-        const f = try x.target.features(s, x.drafter.taps(), from, n);
-        try x.drafter.absorb(&.{.{ .stream = s, .features = f, .start = from, .follow = ids[from + 1 ..] }});
+        try x.absorbPrompt(s, from, ids.len - 1);
+    }
+
+    /// Prompt rows [from, to) but the last, cut to those the drafter's reach reads: before the first token is out.
+    fn absorbPrompt(x: *Drafted, s: *Stream, kept: u64, to: u64) !void {
+        const reach = x.drafter.facts().prompt_reach;
+        const from = if (reach > 0) @max(kept, (s.prompt().len - 1) -| reach) else kept;
+        if (to > from) try take(x, s, try x.target.features(s, x.drafter.taps(), from, @intCast(to - from)), from);
     }
 
     /// A step of the target's prompt pass, then the drafter absorbs its rows (as `take`); it opens at the first step.
@@ -219,17 +220,20 @@ pub const Drafted = struct {
         const to: u64 = if (done) s.prompt().len else if (s.fed > 0) s.fed else s.fill_at.load(.monotonic);
         lane.stepped = if (done) null else to;
         if (!drafting(s) or x.restored(s)) return done;
-        if (to > from and x.waits(s, from, done)) {
-            if (lane.prompt_from == null) lane.prompt_from = from; // the first draft's, after the first token
-        } else if (to > from) try take(x, s, try x.target.features(s, x.drafter.taps(), from, @intCast(to - from)), from);
+        if (to > from and !done and x.waits(s, from)) {
+            if (lane.prompt_from == null) lane.prompt_from = from; // absorbed with the last chunk's rows
+        } else if (to > from) {
+            const kept = lane.prompt_from orelse from;
+            lane.prompt_from = null;
+            try x.absorbPrompt(s, kept, to);
+        }
         return done;
     }
 
-    /// A lazy drafter's chunk rows wait for its first draft: the last chunk's, an earlier one's if prompt_held.
-    fn waits(x: *Drafted, s: *Stream, from: u64, done: bool) bool {
+    /// A lazy drafter's earlier chunk rows wait for the last chunk's where the target holds them (prompt_held).
+    fn waits(x: *Drafted, s: *Stream, from: u64) bool {
         const d = x.drafter.facts();
         if (d.lazy_rows == 0) return false;
-        if (done) return true;
         const query = x.target.vtable.prompt_held orelse return false;
         const kept = query(x.target.ptr, s) orelse return false;
         return d.prompt_reach > 0 and kept <= @max(from, (s.prompt().len - 1) -| d.prompt_reach);
@@ -380,18 +384,15 @@ pub const Drafted = struct {
                 tok.* = try x.firstToken(r);
                 pending = tok.*;
                 const last = r.stream.prompt_len - 1;
-                // a lazy drafter's prompt rows: those its reach reads
-                if (lane.prompt_from) |kept_from| if (kept_from < last) {
-                    const from = if (d.prompt_reach > 0) @max(kept_from, last -| d.prompt_reach) else kept_from;
-                    const ids = r.stream.prompt();
-                    const f = try x.target.features(r.stream, x.drafter.taps(), from, @intCast(last - from));
-                    try x.absorbs.append(x.gpa, .{ .stream = r.stream, .features = f, .start = from, .follow = ids[@intCast(from + 1)..][0..@intCast(last - from)], .propose = r.depth > 0 });
-                };
-                lane.prompt_from = null;
                 if (lane.warmed_last) {
                     lane.warmed_last = false;
                     lane.rows = true;
                     warmed_first = true;
+                } else if (r.stream.cached <= last and r.depth == 0 and lazy > 0) {
+                    lane.owed_from = last;
+                    lane.owed_follow[0] = tok.*;
+                    lane.owed_n = 1;
+                    lane.rows = true;
                 } else if (r.stream.cached <= last) {
                     const f = try x.target.features(r.stream, x.drafter.taps(), last, 1);
                     try x.absorbs.append(x.gpa, .{ .stream = r.stream, .features = f, .start = last, .follow = @as(*const [1]u32, tok), .propose = r.depth > 0 });
