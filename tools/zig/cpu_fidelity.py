@@ -128,6 +128,8 @@ def compare(args):
     for g in range(reference.shape[0]):
         ref = np.asarray(reference[g], np.float64)
         can = candidate[g].astype(np.float64)
+        if not np.isfinite(can).all():
+            raise SystemExit(f"{args.case} row {g} (position {args.prompt_len - 1 + g}): candidate has non-finite logits")
         out["max_abs"] = max(out["max_abs"], float(np.abs(can - ref).max()))
         rf, rs, rt, rr = top2(ref)
         cf, cs, ct, cr = top2(can)
@@ -147,7 +149,7 @@ def compare(args):
         with open(args.json, "w") as f:
             json.dump(out, f, indent=1)
             f.write("\n")
-    return 0 if out["other_differences"] == 0 else 1
+    return 0 if not out["differences"] else 1
 
 
 def main():

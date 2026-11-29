@@ -344,7 +344,6 @@ test "environment: a malformed calibration setting stops a Metal start naming th
     }
 }
 
-
 test "environment: the CPU engine's settings are refused only by a build that serves the CPU engine" {
     for ([_][]const u8{ "TF_QWEN35_CPU_THREADS", "TF_QWEN35_CPU_WINDOWS", "TF_QWEN35_CPU_TRACE" }) |name| {
         const bad = Env{ .name = name, .raw = "typo" };
