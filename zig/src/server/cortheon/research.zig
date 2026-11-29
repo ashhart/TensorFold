@@ -21,7 +21,7 @@ const small_context_budget: PresearchBudget = .{ .queries = 1, .pages = 1 };
 const full_context_budget: PresearchBudget = .{ .queries = max_queries, .pages = max_pages };
 
 const small_context_planner = "Write one concise web search query for this task, aimed at the most authoritative official source. Include the product and version when known. Reply with the query only.";
-const full_context_planner = "Write up to three concise, distinct web search queries for this task. Prioritize authoritative official sources; include the product and version when known. Put one query on each line and reply with queries only.";
+const full_context_planner = "You write web search queries for a task that needs current information from the web. Reply with up to 3 short queries, one per line, and nothing else. Each query names the product, library or topic, with its version when the task gives one, and aims at official documentation, release notes, changelogs, papers or the project's repository.";
 
 const PresearchBudget = struct { queries: usize, pages: usize };
 

@@ -331,7 +331,7 @@ test "a larger context restores the full automatic pre-research budget" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const got = try rig.ask(arena.allocator(), "{\"messages\":[{\"role\":\"user\",\"content\":\"What is the latest release of Zig?\"}]}");
-    try std.testing.expect(rig.eng.saw(0, "Write up to three concise, distinct web search queries"));
+    try std.testing.expect(rig.eng.saw(0, "You write web search queries for a task that needs current information from the web. Reply with up to 3 short queries, one per line, and nothing else. Each query names the product, library or topic, with its version when the task gives one, and aims at official documentation, release notes, changelogs, papers or the project's repository."));
     try std.testing.expectEqual(@as(usize, 3), rig.web.searches);
     const research = got.body.?.get("cortheon").?;
     try std.testing.expectEqual(@as(?i64, 3), research.get("pages_read").?.int64());
