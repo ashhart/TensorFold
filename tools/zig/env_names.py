@@ -11,8 +11,13 @@ import env_scope as es
 from lean_check import ROOT, test_only
 
 DOC = "docs/environment-names.md"
-# Test data that only environment_test.zig imports.
-TEST_DATA = ("zig/src/platform/environment_valid_cases.zig",)
+# Test data whose literals are parser inputs, not environment readers.
+TEST_DATA = (
+    "zig/src/platform/environment_valid_cases.zig",
+    "zig/src/platform/forced_path_switches.zig",
+    "zig/src/platform/forced_path_switches_qwen35.zig",
+    "zig/src/platform/forced_path_switches_inkling2.zig",
+)
 # A whole literal shaped like a variable name, for the cross-check that every such spelling is a read or explained.
 SHAPED = re.compile(r'"([A-Z][A-Z0-9]*_[A-Z0-9_]*[A-Z0-9])"')
 # A build option a read can sit behind: the read is in a function only that option's builds call.
