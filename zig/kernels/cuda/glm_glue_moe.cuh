@@ -23,14 +23,11 @@ extern "C" __global__ void __launch_bounds__(128)
   if ((threadIdx.x & 7) == 0 && g < kg) xs[m * kg + g] = s;
 }
 
-// glue._topk, a warp a row: top_k by sigmoid + bias (ties to lower id), normed if `norm`, x scale; then shared expert.
-extern "C" __global__ void __launch_bounds__(32)
-    tf_glm_topk(const float* logits, const float* bias, int* pick, float* wts, float scale, int ne, int top_k,
-                int norm, int* flat) {
-  glm_pdl::enter();
+namespace glm_moe {
+// glue._topk for one warp and row: ties to the lower id, then the shared slot, unchanged in the fused launch.
+__device__ __forceinline__ void select_row(const float* logits, const float* bias, int* pick, float* wts, float scale,
+                                           int ne, int top_k, int norm, int* flat, int64_t r, int lane) {
   constexpr int MAXE = 16;  // 512 experts a row
-  const int64_t r = blockIdx.x;
-  const int lane = threadIdx.x;
   float score[MAXE], choice[MAXE];
   for (int i = 0; i < MAXE; ++i) {
     const int e = i * 32 + lane;
@@ -63,10 +60,58 @@ extern "C" __global__ void __launch_bounds__(32)
   if (lane < top_k) {
     const float v = norm ? div_full(mine, total + 1e-20f) : mine;
     pick[r * (top_k + 1) + lane] = mine_id;
-    if (flat) flat[r * top_k + lane] = mine_id;  // the EXL3 grouper's [rows][top_k] picks (#3570)
+    if (flat) flat[r * top_k + lane] = mine_id;
     wts[r * (top_k + 1) + lane] = __fmul_rn(v, scale);
   } else if (lane == top_k) {
     pick[r * (top_k + 1) + lane] = ne;
     wts[r * (top_k + 1) + lane] = 1.0f;
   }
+}
+
+// experts.cu's one-block plan at 128 threads: expert order, item order and row-major member order are integer-exact.
+__device__ __forceinline__ void small_plan(const int* picks, int pairs, int experts, int tile, int* members, int* items,
+                                           int* counts) {
+  __shared__ int pk[1024], cnt[1024], off[1024];
+  const int tid = threadIdx.x;
+  for (int e = tid; e < 1024; e += 128) cnt[e] = 0;
+  __syncthreads();
+  for (int p = tid; p < pairs; p += 128) {
+    const int e = picks[p];
+    pk[p] = e;
+    if (e >= 0 && e < experts) atomicAdd(cnt + e, 1);
+  }
+  __syncthreads();
+  if (tid == 0) {
+    int first = 0, item = 0, used = 0;
+    for (int e = 0; e < experts; ++e) {
+      const int c = cnt[e], tiles = (c + tile - 1) / tile;
+      off[e] = first;
+      for (int j = 0; j < tiles; ++j) {
+        items[3 * item] = e;
+        items[3 * item + 1] = first + tile * j;
+        items[3 * item + 2] = min(tile, c - tile * j);
+        ++item;
+      }
+      first += c;
+      used += c > 0;
+    }
+    counts[0] = item;
+    counts[1] = used;
+  }
+  __syncthreads();
+  for (int p = tid; p < pairs; p += 128) {
+    const int e = pk[p];
+    if (e < 0 || e >= experts) continue;
+    int rank = 0;
+    for (int q = 0; q < p; ++q) rank += pk[q] == e;
+    members[off[e] + rank] = p;
+  }
+}
+}  // namespace glm_moe
+
+extern "C" __global__ void __launch_bounds__(32)
+    tf_glm_topk(const float* logits, const float* bias, int* pick, float* wts, float scale, int ne, int top_k,
+                int norm, int* flat) {
+  glm_pdl::enter();
+  glm_moe::select_row(logits, bias, pick, wts, scale, ne, top_k, norm, flat, blockIdx.x, threadIdx.x);
 }

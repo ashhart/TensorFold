@@ -14,6 +14,7 @@ pub const Set = struct {
     packs: ?*const mm_mod.Packed = null,
     prompt: bool = false,
     splitk_last: bool = true, // TF_GLM_SPLITK_LAST: the decode tile's last CTA sums its K slices
+    router_fused: bool = true, // TF_GLM_ROUTER_FUSED: classic small decode router, select and plan in one launch
     linear: cuda.qlinear.Linear = .{},
     copy_rows: ?cuda.Function = null,
     /// A decode window's DSA select on many CTAs (cuda_sparse.decodeSelect; TF_GLM_DSEL, default on).
@@ -60,6 +61,7 @@ pub const Kernels = struct {
     group_sums: cuda.Function,
     topk: cuda.Function,
     router_tile: cuda.Function,
+    router_select_plan: cuda.Function,
     hc_partial: cuda.Function,
     hc_partial8: cuda.Function,
     hc_finish: cuda.Function,
@@ -203,6 +205,51 @@ pub fn router(set: Set, stream: cuda.Stream, x: u64, x_stride: usize, w: u64, ou
     inline for (.{ x, w, part, i64of(m), i64of(x_stride), i64of(d), i64of(ne), @as(c_int, router_ks) }) |v| a.add(v);
     try cuda_pdl.launch(set.glue.router_tile, .{ .grid = .{ .x = cdiv(m, 64), .y = cdiv(ne, 32), .z = router_ks }, .block = .{ .x = 128 }, .shared = router_tile_smem }, stream, &a);
     try sliceSum(set, stream, part, out, m * ne, router_ks, true);
+}
+
+/// Classic small decode: router, ordered slice sum, top-k and grouped plan in one launch; hist is its ticket.
+pub fn routerSelectPlan(
+    set: Set,
+    stream: cuda.Stream,
+    x: u64,
+    x_stride: usize,
+    w: u64,
+    out: u64,
+    part: u64,
+    bias: u64,
+    pick: u64,
+    wts: u64,
+    plan: cuda.grouped.Plan,
+    rows: usize,
+    d: usize,
+    experts: usize,
+    top_k: usize,
+    scale: f32,
+    norm: bool,
+    tile: usize,
+) !void {
+    if (d % (router_ks * 64) != 0) return error.RouterWidth;
+    if (x % 16 != 0 or x_stride % 8 != 0 or w % 16 != 0) return error.RowShape;
+    if (experts > 512 or top_k >= 32) return error.TopkTooWide;
+    if (rows * (top_k + 1) > cuda.grouped.small) return error.PlanTooWide;
+    var a: cuda.Args = .{};
+    inline for (.{ x, w, part, out, bias, pick, wts, plan.members, plan.items, plan.counts, plan.hist }) |v| a.add(v);
+    a.add(scale);
+    inline for (.{ i64of(rows), i64of(x_stride), i64of(d), i64of(experts) }) |v| a.add(v);
+    inline for (.{ router_ks, top_k }) |v| a.add(cint(v));
+    a.add(@as(c_int, @intFromBool(norm)));
+    a.add(cint(tile));
+    const grid: cuda.abi.Dim3 = .{
+        .x = @intCast(cdiv(rows, 64)),
+        .y = @intCast(cdiv(experts, 32)),
+        .z = @intCast(router_ks),
+    };
+    try cuda_pdl.launch(
+        set.glue.router_select_plan,
+        .{ .grid = grid, .block = .{ .x = 128 }, .shared = router_tile_smem },
+        stream,
+        &a,
+    );
 }
 
 /// glue.select: top_k by sigmoid + bias (lower id on ties), normed, times `scale`, then shared; `flat`: [rows][top_k].

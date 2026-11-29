@@ -80,6 +80,7 @@ fn check(prefill: bool, head: bool, rows: usize) !void {
     mods.dsel = false;
     mods.dscore = null;
     mods.splitk_last = true;
+    mods.router_fused = true;
     mods.mla = null;
     var one: [1]fw.Rank = .{.{ .w = &w, .st = &st, .b = &b }};
     const f: fw.Forward = .{ .d = &d, .m = &mods, .stream = .{ .d = &d, .handle = null }, .ranks = &one, .exchange = .local };

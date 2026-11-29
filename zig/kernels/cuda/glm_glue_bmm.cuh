@@ -337,6 +337,38 @@ extern "C" __global__ void __launch_bounds__(128)
                                                    static_cast<int>(d), static_cast<int>(ne), ks);
 }
 
+// Classic small decode MoE: the last router CTA sums, selects every row and builds the grouped plan in this launch.
+extern "C" __global__ void __launch_bounds__(128)
+    tf_glm_router_select_plan(const __nv_bfloat16* x, const __nv_bfloat16* w, float* part, float* mlog,
+                              const float* bias, int* pick, float* wts, int* members, int* items, int* counts,
+                              unsigned* ticket, float scale, int64_t rows, int64_t x_stride, int64_t d, int64_t ne,
+                              int ks, int top_k, int norm, int tile) {
+  glm_pdl::enter();
+  tf_router_mma::logits<4, 2, 64, 4, false, true>(x, static_cast<int>(x_stride), w, part, static_cast<int>(rows),
+                                                   static_cast<int>(d), static_cast<int>(ne), ks);
+  __shared__ unsigned last;
+  const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+  __threadfence();
+  __syncthreads();
+  if (tid == 0) last = atomicAdd(ticket, 1u) == gridDim.x * gridDim.y * gridDim.z - 1;
+  __syncthreads();
+  if (!last) return;
+  __threadfence();
+  const int64_t total = rows * ne;
+  for (int64_t i = tid; i < total; i += 128) {
+    float a = __ldcg(part + i);
+    for (int s = 1; s < ks; ++s) a = a + __ldcg(part + s * total + i);
+    mlog[i] = a;
+  }
+  __syncthreads();
+  for (int r = warp; r < rows; r += 4)
+    glm_moe::select_row(mlog, bias, pick, wts, scale, static_cast<int>(ne), top_k, norm, nullptr, r, lane);
+  __syncthreads();
+  glm_moe::small_plan(pick, static_cast<int>(rows * (top_k + 1)), static_cast<int>(ne + 1), tile, members, items,
+                      counts);
+  if (tid == 0) *ticket = 0;
+}
+
 // Decode windows (under 128 rows): 16 x 64 a block of 4 warps, K 64 at a time, one K slice a block along z.
 extern "C" __global__ void __launch_bounds__(128)
     tf_glm_bmm_decode(const __nv_bfloat16* x, const __nv_bfloat16* w, void* out, float* part, int64_t m,

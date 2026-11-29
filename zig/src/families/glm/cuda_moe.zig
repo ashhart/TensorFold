@@ -60,6 +60,56 @@ fn direct(k: Kernels, l: Layer, rows: usize, prompt: bool) bool {
     return k.direct and !prompt and l.exl3 != null and l.top_k == exl3.top_k and rows <= exl3.chunk_rows;
 }
 
+/// TF_GLM_ROUTER_FUSED=0 restores router, slice sum, select and the grouped plan's separate launches.
+pub fn routerFused() !bool {
+    return @import("sys").environment.read(bool, "TF_GLM_ROUTER_FUSED", true);
+}
+
+fn fusedRoute(k: Kernels, l: Layer, rows: usize, prompt: bool) bool {
+    return k.set.router_fused and !prompt and l.exl3 == null and l.tfq3 == null and l.tfq5 == null and
+        rows * (l.top_k + 1) <= cuda.grouped.small;
+}
+
+/// The classic route's preparation; true means its grouped plan is already built.
+fn prepareClassic(
+    k: Kernels,
+    stream: cuda.Stream,
+    l: Layer,
+    s: Scratch,
+    x: u64,
+    x_stride: usize,
+    rows: usize,
+    prompt: bool,
+) !bool {
+    if (!fusedRoute(k, l, rows, prompt)) {
+        try prepare(k, stream, l, s, x, x_stride, rows, s.pick, null);
+        return false;
+    }
+    const factored = k.experts.factored(rows) and l.routed.format == .nvfp4;
+    const tile: usize = if (factored) experts.staged_tile else experts.tile;
+    try glue.routerSelectPlan(
+        k.set,
+        stream,
+        x,
+        x_stride,
+        l.router,
+        s.mlog,
+        s.router_part,
+        l.bias,
+        s.pick,
+        s.wts,
+        s.plan,
+        rows,
+        l.routed.dims,
+        l.count,
+        l.top_k,
+        l.scale,
+        l.norm,
+        tile,
+    );
+    return true;
+}
+
 /// forward.moe_block: out [rows][dims] fp32 partial; `prompt`: 64-pair items, the prompt kernels, bf16 slot rows.
 pub fn block(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_stride: usize, rows: usize, prompt: bool, out: u64) !void {
     try body(k, stream, l, s, x, x_stride, rows, prompt);
@@ -81,7 +131,7 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
     const slots = l.top_k + 1;
     const shared_id: i32 = @intCast(l.count);
     const flat = direct(k, l, rows, prompt);
-    try prepare(k, stream, l, s, x, x_stride, rows, s.pick, if (flat) s.x3.picks else null);
+    const fused = try prepareClassic(k, stream, l, s, x, x_stride, rows, prompt);
     const stamp = prof_mod.span(k.prof, stream, .experts);
     defer stamp.end();
     if (k.prof) |p| p.mark(stream, .router);
@@ -108,7 +158,7 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
         return tk.moe(stream, tl, x, x_stride, picks_ptr, @intCast(slots), s.ey, @intCast(slots), rows, @intCast(l.top_k), l.routed.limit, 0, true);
     }
     const plan: experts.Plan = .{ .route = s.plan, .slots = slots, .experts = l.count + 1, .prompt = prompt, .fact = !prompt and k.experts.factored(rows) and l.routed.format == .nvfp4 };
-    try experts.route(k.experts, stream, s.pick, rows * slots, plan);
+    if (!fused) try experts.route(k.experts, stream, s.pick, rows * slots, plan);
     try experts.run(k.experts, stream, .gate_up, l.routed, plan, x, x_stride, rows, s.eact, shared_id);
     try experts.run(k.experts, stream, if (prompt) .down else .down_f32, l.routed, plan, s.eact, l.routed.width, rows, s.ey, shared_id);
 }
@@ -174,4 +224,78 @@ pub fn separate(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, rows: usi
 test {
     _ = @import("cuda_shared_schedule.zig");
     _ = @import("cuda_shared_side.zig");
+}
+
+const RouteCapture = struct {
+    var ids: [8]u64 = @splat(0);
+    var count: usize = 0;
+
+    fn clear() void {
+        ids = @splat(0);
+        count = 0;
+    }
+
+    fn launch(
+        f: cuda.abi.Function,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: c_uint,
+        _: cuda.abi.Stream,
+        _: ?[*]?*anyopaque,
+        _: ?[*]?*anyopaque,
+    ) callconv(.c) cuda.abi.Result {
+        ids[count] = @intFromPtr(f);
+        count += 1;
+        return cuda.abi.success;
+    }
+};
+
+test "GLM fused router, select and plan launch once; opt-out restores all four" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = RouteCapture.launch;
+    d.api.cuLaunchKernelEx = @import("cuda_pdl.zig").forwardEx(RouteCapture.launch);
+    const stream: cuda.Stream = .{ .d = &d, .handle = null };
+    var raw: glue.Kernels = undefined;
+    raw.router_select_plan = .{ .d = &d, .handle = @ptrFromInt(1) };
+    raw.router_tile = .{ .d = &d, .handle = @ptrFromInt(2) };
+    raw.slice_sum = .{ .d = &d, .handle = @ptrFromInt(3) };
+    raw.topk = .{ .d = &d, .handle = @ptrFromInt(4) };
+    var ex: experts.Kernels = undefined;
+    ex.fact = 0;
+    ex.router.plan_small = .{ .d = &d, .handle = @ptrFromInt(5) };
+    var k: Kernels = undefined;
+    k.set = .{ .glue = &raw, .router_fused = true };
+    k.experts = &ex;
+    var l: Layer = undefined;
+    l.exl3 = null;
+    l.tfq3 = null;
+    l.tfq5 = null;
+    l.top_k = 8;
+    l.count = 288;
+    l.routed.dims = 4096;
+    l.routed.format = .bf16;
+    l.router = 0x1000;
+    l.bias = 0x2000;
+    l.scale = 1;
+    l.norm = true;
+    var s: Scratch = undefined;
+    s.mlog = 0x3000;
+    s.router_part = 0x4000;
+    s.pick = 0x5000;
+    s.wts = 0x6000;
+    s.plan = .{ .members = 0x7000, .items = 0x8000, .counts = 0x9000, .rank = 0xa000, .hist = 0xb000 };
+
+    RouteCapture.clear();
+    try std.testing.expect(try prepareClassic(k, stream, l, s, 0xc000, 4096, 8, false));
+    try std.testing.expectEqualSlices(u64, &.{1}, RouteCapture.ids[0..RouteCapture.count]);
+    k.set.router_fused = false;
+    RouteCapture.clear();
+    try std.testing.expect(!try prepareClassic(k, stream, l, s, 0xc000, 4096, 8, false));
+    const plan: experts.Plan = .{ .route = s.plan, .slots = 9, .experts = 289, .prompt = false, .fact = false };
+    try experts.route(&ex, stream, s.pick, 72, plan);
+    try std.testing.expectEqualSlices(u64, &.{ 2, 3, 4, 5 }, RouteCapture.ids[0..RouteCapture.count]);
 }
