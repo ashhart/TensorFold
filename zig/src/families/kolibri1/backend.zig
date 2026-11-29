@@ -298,6 +298,7 @@ pub const Kolibri = struct {
         }
         s.cached = 0;
         s.rebuilt = null;
+        s.fed = 0;
         l.fill = if (x.prompts != null) try x.resumeShared(s, l) else x.resumeAt(s, l, p.len);
         s.fill_at.store(@intCast(l.fill.?), .monotonic);
         if (x.rebuild(s)) |from| l.fill = from;
@@ -363,6 +364,7 @@ pub const Kolibri = struct {
         try x.m.forward(x.ops(), &.{ch}, true, null, l.last);
         try x.taps.keptPrompt(x.gpa, x.m, x.s, ch, p.len);
         s.fill_at.store(@intCast(@max(end, s.cached)), .monotonic);
+        s.fed = @intCast(end); // the drafter's frontier: a replay below the restore reports its real end
         const done = end == p.len;
         l.fill = if (done) null else end;
         if (done) l.len = p.len;

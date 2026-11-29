@@ -205,6 +205,7 @@ pub const Stream = struct {
     cached: u32 = 0, // prompt tokens the backend restored from `reuse` (its prompt pass started there)
     rebuilt: ?u32 = null, // a restored stream's pass re-ran the kept rows from here: a fresh_only drafter's taps
     fill_at: std.atomic.Value(u32) = .init(0), // prompt tokens the pass has prefilled; the engine thread writes
+    fed: u32 = 0, // the pass's replay frontier: rows its forward has computed (0: none reported; a drafter reads fill_at)
     reuse_failed: bool = false, // the backend's restore of `reuse` failed: it prefilled from 0
     reuse_error: ?anyerror = null, // the rejected restore's reason, logged once when its cache borrow is reported
     context: std.ArrayList(u32) = .empty,
