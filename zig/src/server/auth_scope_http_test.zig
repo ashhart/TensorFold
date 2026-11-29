@@ -563,3 +563,34 @@ test "auth scopes HTTP: a --confidential WebSocket caches no turn and refuses ev
     try t.expectEqual(@as(i64, 403), refused.get("status").?.int64().?);
     try t.expectEqualStrings("confidential", refused.get("error").?.strField("code").?);
 }
+
+test "auth scopes HTTP: a --confidential refusal keeps code confidential through the output rule, HTTP and socket" {
+    var file = try KeyFile.init(key_text);
+    defer file.deinit();
+    var keys: auth.Store = undefined;
+    var engine: Engine = .{};
+    var h: Harness = .{ .confidential = true };
+    try start(&file, &keys, &engine, &h);
+    defer keys.deinit();
+    defer h.deinit();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const output = @import("confidential_output.zig");
+    output.confine(); // the fixed-parts rule a confidential start turns on: only allowed codes come through
+    defer output.release();
+    for ([_][]const u8{ "{\"input\":\"x\"}", "{\"input\":\"x\",\"store\":true}", "{\"input\":\"x\",\"store\":false,\"previous_response_id\":\"resp_1\"}" }) |body| {
+        const denied = try h.ask(a, "POST", "/v1/responses", "admin-secret", body);
+        try expectStatus(denied, 403);
+        try t.expectEqualStrings("confidential", (try payload(a, denied)).get("error").?.strField("code").?);
+    }
+    const ws = @import("responses_ws_client_test.zig");
+    var c: ws.Client = undefined;
+    try c.open(a, t.io, h.listener.port(), "admin-secret");
+    defer c.close();
+    for ([_][]const u8{ "\"input\":\"x\"", "\"input\":\"x\",\"store\":true", "\"input\":\"x\",\"store\":false,\"previous_response_id\":\"resp_1\"" }) |fields| {
+        const e = ws.last(try c.turn(a, try std.fmt.allocPrint(a, "{{\"type\":\"response.create\",{s}}}", .{fields})));
+        try t.expectEqual(@as(i64, 403), e.get("status").?.int64().?);
+        try t.expectEqualStrings("confidential", e.get("error").?.strField("code").?);
+    }
+}
