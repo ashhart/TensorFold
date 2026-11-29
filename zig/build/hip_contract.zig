@@ -61,8 +61,10 @@ pub fn steps(b: *std.Build, o: Options) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
     }) }));
-    const ink_step = b.step("test-inkling2-hip-host", "Inkling 2's HIP attention plan, contract layouts, serve-flag refusals and text weights without a device");
-    for ([_]*std.Build.Step{ &ink_plan.step, &ink_layout.step, &ink_refusals.step, &ink_weights.step }) |st| {
+    const ink_state = b.addRunArtifact(b.addTest(.{ .root_module = state(b, b.graph.host, .Debug, o.host, "zig/src/families/inkling2/hip_engine.zig"), .filters = &.{"inkling2 hip state:"} }));
+    b.step("test-inkling2-hip-state-host", "Inkling 2 Mini's HIP stream state: sizes, slots and refusals over a recording runtime").dependOn(&ink_state.step);
+    const ink_step = b.step("test-inkling2-hip-host", "Inkling 2's HIP attention plan, contract layouts, serve-flag refusals, text weights and stream state without a device");
+    for ([_]*std.Build.Step{ &ink_plan.step, &ink_layout.step, &ink_refusals.step, &ink_weights.step, &ink_state.step }) |st| {
         ink_step.dependOn(st);
         o.test_step.dependOn(st);
     }
@@ -129,6 +131,17 @@ pub fn steps(b: *std.Build, o: Options) void {
 fn inkling2(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module) *std.Build.Module {
     const root = b.path("zig/src/families/inkling2/hip_attention.zig");
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = &.{.{ .name = "hip", .module = hip_mod }} });
+}
+
+/// Inkling 2 Mini's HIP stream state rooted at `root`, over the HIP backend `hip_mod` (its runtime only, no kernels).
+fn state(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, root: []const u8) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path(root),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "core", .module = hip_mod.import_table.get("core").? } },
+    });
 }
 
 /// Inkling 2 Mini's HIP refusals through the host's hook, over the host build's `engine_api` and `hip_serve`.
