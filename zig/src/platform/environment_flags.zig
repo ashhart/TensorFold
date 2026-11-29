@@ -17,6 +17,7 @@ pub const Flags = struct {
     minimax_m3: bool = false,
     chat: bool = false,
     hub: bool = false,
+    model_switch: bool = false,
     device: ?u32 = null,
     segments: ?u32 = null,
     carveout: bool = false,
@@ -40,6 +41,7 @@ pub const Flags = struct {
             .minimax_m3 => f.minimax_m3,
             .chat => f.chat,
             .hub => f.hub,
+            .model_switch => f.model_switch,
         };
     }
 

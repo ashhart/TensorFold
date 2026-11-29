@@ -295,35 +295,11 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     defer idle_unload.stopServer(srv);
     // --allow-switch: the switch route and the state the status routes add; without it, null and no change
     const model_switch = @import("model_switch.zig");
-    var owns_switch = false;
-    if (args.allow_switch) {
-        if (s.reopen) |re| {
-            const sw = s.switch_state orelse blk: {
-                const held = srv.gpa.create(model_switch.Switch) catch {
-                    log.line("--allow-switch: out of memory; the switch route stays off", .{});
-                    break :blk null;
-                };
-                owns_switch = true;
-                break :blk held;
-            };
-            if (sw) |it| {
-                it.args = args;
-                it.re = re;
-                it.startup_dir = s.model_dir;
-                it.dir = s.model_dir;
-                it.model_type = s.model_type;
-                if (it.model.len == 0) it.model = s.served;
-                it.family_ok = s.family_ok;
-                it.drain_s = model_switch.drainSeconds(s.environ);
-                srv.switch_state = it;
-            }
-        } else log.line("--allow-switch: this server has no reopen path; the switch route stays off", .{});
-    }
-    defer if (srv.switch_state) |sw| {
-        srv.switch_state = null;
-        if (sw.stand_in) |stub| idle_unload.destroyStandIn(srv.gpa, stub);
-        if (owns_switch) srv.gpa.destroy(sw);
-    };
+    if (args.allow_switch) if (s.reopen) |re|
+        model_switch.install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .family_ok = s.family_ok, .environ = s.environ })
+    else
+        log.line("--allow-switch: this server has no reopen path; the switch route stays off", .{});
+    defer model_switch.detach(srv);
     if (srv.config.loop_guard and !srv.info.capability(.loop_guard)) {
         std.debug.print("tensorfold: {s} is not supported by this native engine\n", .{if (args.loop_guard_stop) "--loop-guard-stop" else "--loop-guard"});
         return 2;
@@ -396,7 +372,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     lis.close();
     if (drawing) ticker.finish();
     if (srv.idle_manager) |m| idle_unload.stopTimer(m);
-    srv.engine.drain(); // the current engine's disk writes finish (the idle unload may have swapped engines) before it closes
+    // a model switch still running owns the engine: wait for it, then drain only what it left resident
+    if (model_switch.settle(srv, io)) srv.engine.drain() else log.line("shutting down: a model switch is still running; its engine is left to the process exit", .{});
     var waited: u32 = 0;
     while (srv.open_connections.load(.acquire) > 0 and waited < 40) : (waited += 1) std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
     if (!closeIdle(srv, s.stop)) {
@@ -504,11 +481,10 @@ fn shownSampling(a: Allocator, sampling: ?json.Value) []const u8 {
     return std.mem.join(a, ", ", parts.items) catch "greedy";
 }
 
-/// The live ticker's status reader: the CURRENT engine (the idle unload swaps engines; a captured handle would dangle).
+/// The live ticker's status reader: the CURRENT engine (the idle unload and a model switch swap engines).
 fn readCurrentStatus(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
     const srv: *server_mod.Server = @ptrCast(@alignCast(ctx));
-    if (srv.idle_manager) |m| return m.readStatus(srv, out, stream_tokens); // the manager lock guards the closed-engine race
-    srv.engine.status(out, stream_tokens);
+    @import("model_switch.zig").readStatus(srv, out, stream_tokens);
 }
 
 test "the targets are the hard limit, or the fallbacks under an unlimited one" {

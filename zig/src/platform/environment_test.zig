@@ -3,7 +3,7 @@ const std = @import("std");
 const e = @import("environment.zig");
 const t = std.testing;
 const a = t.allocator;
-const all: e.Flags = .{ .cuda = true, .metal = true, .xpu = true, .slide = true, .hooks = true, .dsv41 = true, .gemma4 = true, .drama3 = true, .glm = true, .flashnext = true, .nemotron = true, .minimax_m3 = true, .chat = true, .hub = true };
+const all: e.Flags = .{ .cuda = true, .metal = true, .xpu = true, .slide = true, .hooks = true, .dsv41 = true, .gemma4 = true, .drama3 = true, .glm = true, .flashnext = true, .nemotron = true, .minimax_m3 = true, .chat = true, .hub = true, .model_switch = true };
 const Env = struct {
     name: []const u8,
     raw: ?[]const u8,
@@ -172,6 +172,19 @@ test "environment: a path setting keeps its text exactly, reads blank as unset a
     // the daemon's key row holds the secret itself: the same refusal, with the carveout on and the daemon as the source
     const secret = (try e.refusal(arena.allocator(), CarveEnv{ .name = "TF_CUDA_CARVEOUT_KEY", .raw = pasted, .carveout = "1", .source = "daemon" }, all)).?;
     try t.expect(std.mem.indexOf(u8, secret, "PASTEDKEY") == null and std.mem.indexOf(u8, secret, "TF_CUDA_CARVEOUT_KEY") != null);
+}
+
+test "environment: a switch-only setting stays out of an opt-out startup and is refused with --allow-switch" {
+    const name = "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S";
+    try t.expect((try e.refusal(a, Env{ .name = name, .raw = "typo" }, .{})) == null); // the switch is off
+    try t.expect((try e.refusal(a, Env{ .name = name, .raw = "0" }, .{})) == null);
+    for ([_][]const u8{ "typo", "0", "86401", "-1" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .model_switch = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.indexOf(u8, why, name) != null);
+    }
+    try t.expect(try e.value(u64, name, null, 120) == 120);
 }
 
 test "environment: explicit flags and disabled features retain their old precedence" {

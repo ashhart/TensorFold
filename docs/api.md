@@ -1682,41 +1682,56 @@ the Hugging Face cache; nothing is downloaded), and answers the compact switch o
 | Status | When |
 | --- | --- |
 | 200 | The switch passed: `state` is `ready` and `model` names the new checkpoint |
-| 400 | The body is not `{"model": "NAME"}`; the folder holds no weights or no `config.json`; this build serves no family for its `model_type`; or its `tokenizer.json` or `chat_template.jinja` differs from the serving server's |
+| 400 | The body is not `{"model": "NAME"}`; the folder holds no weights or no `config.json`; this build serves no family for its `model_type`; or its tokenizer or chat template differs from the serving server's |
 | 403 | Keys are off and the caller is not a direct loopback peer; or the key lacks the admin scope |
 | 404 | `--allow-switch` is off: the path is unknown, as on any server without the flag |
 | 409 | A switch is already in progress (`concurrent_switch`) |
-| 413 | Pre-flight sizing: the candidate does not fit the free bytes plus what the current model releases (`model_does_not_fit`). Nothing was torn down |
-| 503 | A step failed closed (`model_memory_not_released`, `model_switch_load_failed`, `model_switch_verify_failed`), or the server is stopping |
+| 413 | Pre-flight sizing: the candidate does not fit this host's free bytes plus what the current model releases, or could never fit the device (`model_does_not_fit`). Nothing was torn down |
+| 503 | The fit cannot be evaluated (`model_capacity_unknown`); a reply outlasted the drain (`switch_drain_timeout`); a step failed closed (`model_memory_not_released`, `model_switch_load_failed`, `model_switch_verify_failed`); or the server is stopping |
 
-Sizing runs before any teardown. It adds the candidate's `.safetensors` and `.gguf` bytes, the KV cache its
-`config.json` shape needs for the server's `--context` (or the checkpoint's own limit) and `--parallel` streams, and
-a 2 GiB reserve, and compares the sum with this host's free bytes plus the `active + cache` bytes `/memory` reports
-for the live model. A miss answers 413 and the current model keeps serving, uninterrupted.
+Sizing runs before any teardown, at the configuration a cold start of the candidate would use. It adds the
+candidate's `.safetensors` and `.gguf` bytes (a cached snapshot's symlinks followed to their blobs, `tensors/`
+subfolders included), the KV cache its `config.json` shape needs for the server's `--context` (or the checkpoint's
+own trained window) and its `--parallel` streams (`auto` counts as all eight lanes), the startup drafter's weights
+when the candidate keeps the same family and drafter, and a 2 GiB reserve. Host and device capacity are checked
+separately: the sum must fit the free host bytes plus the `active + cache` bytes `/memory` reports for the live
+model, and when the engine reports a device limit (`/memory`'s `limit`) it must also fit that ceiling. A miss answers
+413 and the current model keeps serving, uninterrupted. A candidate whose context cannot be sized, or a host whose
+free memory cannot be read, is not evaluated at all: it answers 503 `model_capacity_unknown` before any teardown,
+because a load may only start on numbers that were actually taken.
 
-The memory rule is stated: `baseline_bytes` is the live model's `active + cache` from `/memory` when the switch is
-accepted, and `released_bytes` is the free bytes this host gained across the close. The switch passes when the
-engine reported no counters, or when the host gained at least half of `baseline_bytes` (the rest may stay in page
-cache and allocator pools); otherwise it fails closed, nothing loads, and the last problem stands until a later
-call retries. The reading is host memory, which is what a unified-memory device's `/memory` counters describe; a
-discrete device returns VRAM this probe cannot see, so its close may read as unreleased and fail closed rather than
-load over memory that did not come back.
+The memory rule is stated: `baseline_bytes` is the live model's `active + cache` from `/memory` before the first
+close, and `released_bytes` is the free bytes this host gained across the close. The switch passes when the engine
+reported no counters, or when the host gained at least half of `baseline_bytes` (the rest may stay in page cache and
+allocator pools); otherwise it fails closed, nothing loads, and the switch stays `switch_failed`. The real pre-load
+baseline and its free-memory start are kept for the whole failed sequence: a later call retries the candidate with
+those same numbers, so a close that returned nothing is never mistaken for a fresh zero-baseline attempt. A retry
+re-reads the host and loads once the bytes are really back; while they are not, it fails closed again, and an
+operator restart is the way out when the close never returns them.
 
 While a switch runs, new inference on any route answers 503 with `code` `engine_switching` and `Retry-After`, the
-same place the server's drain refuses. In-flight replies finish within `TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` seconds
-(default 120, from 1 to 86400); a reply that outlasts it is halted through the engine's own drain path and ends
-`cancelled by model switch`. The idle-unload close path frees the outgoing engine, so `--idle-unload` and
-`--allow-switch` compose: after a switch the new model is resident again.
+same place the server's drain refuses; a request refused there neither wakes a parked engine nor rearms its idle
+window. In-flight replies finish within `TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` seconds (default 120, from 1 to 86400);
+a reply that outlasts it is halted through the engine's own drain path and ends `cancelled by model switch`. If a
+reply is still running after that halt and the straggler wait, the switch is refused with 503
+`switch_drain_timeout` and the current model keeps serving: the engine is never closed under a live request. The
+idle-unload close path frees the outgoing engine, so `--idle-unload` and `--allow-switch` compose: after a switch
+the new model is resident again, and a later idle park's wake reloads the checkpoint the switch published.
 
 The detailed `/health` body gains `switch`, `/v1/load` gains the same `switch` object, `/metrics` gains one bounded
 gauge, `tensorfold:model_switch_state{state="…"} 1`, and `/v1/models` lists the served name only while the state is
-`ready` (an empty list during a switch). A switch that fails keeps the server up: `/health` answers 503 with the
-state and problem, `/memory` answers with the switch object, and a later `POST /v1/switch` may retry.
+`ready` (an empty list during a switch). A server with API keys keeps `/health` at the bare `{"status": "ok"}`, or
+`{"status": "unavailable"}` with 503, in every switch state and failure; only a keyless server's detailed body names
+the switch. A switch that fails keeps the server up: `/health` answers 503 with the state and problem, `/memory`
+answers with the switch object, and a later `POST /v1/switch` may retry.
 
 v1 swaps one model for one model: no co-residency, no `--force`, and no queue for the incoming model. The engine is
-replaced, not the text, so both checkpoints must share `tokenizer.json` and `chat_template.jinja`; a candidate that
-does not is refused with 400 `tokenizer_mismatch`. `/v1/models`/`/health` name only the new checkpoint after a
-successful switch; `--alias` names belong to the startup model.
+replaced, not the text, so both checkpoints must publish the same tokenizer and chat template as hf_text reads them:
+`tokenizer.json` (the folder's own or its `tokenizer/` folder's), `tokenizer_config.json`, `chat_template.jinja`,
+`chat_template.json`, and the template `tokenizer_config.json` embeds, compared with the one this server renders
+with. A candidate that differs in any of them is refused with 400 `tokenizer_mismatch`; with `--chat-template` the
+template is that file for every model, so only the tokenizer has to match. `/v1/models`/`/health` name only the new
+checkpoint after a successful switch; `--alias` names belong to the startup model.
 
 ## Prompt cache salts
 

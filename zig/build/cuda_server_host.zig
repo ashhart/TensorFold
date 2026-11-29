@@ -177,6 +177,9 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         "test-server-cpu",
         "The HTTP server's unit tests (routes, templates, tool parsing) without a GPU",
     );
+    // --allow-switch: the switch's own lifecycle, refusals and HTTP surfaces, and its sizing and text comparison
+    b.step("test-model-switch-host", "Model switch state, admission, release rule, status surfaces and idle reload without a GPU")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "switch:", "switch text:", "sizing:" } })).step);
     for (server_runs) |run| {
         step.dependOn(&run.step);
         server_step.dependOn(&run.step);
