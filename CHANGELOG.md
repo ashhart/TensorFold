@@ -5,6 +5,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 ## Unreleased
 
 - DeepSeek-V4.1 prefill hand-off: the host-only library that turns a CUDA prompt state into the neutral bf16/f32 parts of the hand-off and back (record codecs, FP4 packers that refuse a row their format cannot hold exactly, the part plan); nothing calls it yet. The checkpoint name both ends of a hand-off compare now hashes every shard byte as well as the config, index and headers, read from the descriptors the load itself opens, and a server started for a hand-off refuses to start when its checkpoint cannot be read or checked. The name binds what the load read: each file is opened once before the load, the name is hashed from those same descriptors, no digest cache stands between them, and a name that no longer resolves to the device, inode, size and change time opened under it refuses the start instead of naming another checkpoint (#3563).
+
+- Qwen3.8-27B on Metal: `TF_Q27_PHASE_TRACE` (off by default) writes one timing line per drafted round, with Metal command-buffer times around verify, drafter head and pick, for profiling; output is unchanged (#5171).
+
+- Serve: with `--execution-witness` and `--confidential`, the witness snapshot and each reply's binding carry `"confidential": true` and the preparation hash binds the flag; witnesses without `--confidential` are unchanged (thanks @kotevcode).
+
 - `tools/bench_cache_agents.py run --trace agent_edits` replays agent conversations after a history edit: at the midpoint each conversation's first user message is rewritten and its history regrown (#5450, thanks @devopsfortunato).
 
 - MiniMax-H3-Image on Metal: edits run end to end with TensorFold's own tools: Qwen3-VL's vision tower takes opt-in DeepStack taps, and `tf-h3-image-vision` reads a reference image and writes its prompt rows and DeepStack features; Qwen 3.5 checkpoints load exactly as before (#2810).
