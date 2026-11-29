@@ -15,6 +15,7 @@ const Store = struct {
     at: u32 = 0,
     pages: [2]u32 = undefined,
     begins: usize = 0,
+    starts: []const u32 = &.{}, // the chunk starts the last begin was asked with
     keeps: usize = 0,
     reports: usize = 0,
 
@@ -24,6 +25,7 @@ const Store = struct {
     fn begin(ctx: *anyopaque, q: hooks.Query, _: u32, _: []const u32, _: *anyopaque, adopt: *std.ArrayList(u32)) anyerror!hooks.Plan {
         const x = of(ctx);
         x.begins += 1;
+        x.starts = q.starts;
         const marks = try gpa.dupe(u32, &.{256});
         if (x.at == 0 or !std.mem.startsWith(u32, q.key, x.key)) return .{ .marks = marks };
         for (x.pages) |id| x.pool.retain(id); // held once more for the stream
@@ -167,4 +169,27 @@ test "TF_KV_SHARE Metal: Bolt's 16-row chunks keep on the 256-row page grid, a 2
         try t.expectEqual(@as(u32, 0), at % 16);
         try t.expectEqual(@as(u32, 0), at % page);
     }
+}
+
+test "TF_KV_SHARE Metal: a pass asks the store with its request's own chunk starts, not the store's grid" {
+    var pages: Pages = .{ .pool = try kv.Pool.init(gpa, 8, 1) };
+    defer pages.pool.deinit();
+    var b: Backend = .{ .kv_pages = &pages };
+    var store: Store = .{ .pool = &pages.pool, .backend = &b };
+    b.prompts = .{ .ctx = &store, .vtable = &Store.vtable };
+    const ids: [5000]u32 = @splat(7);
+    // a template's starts shift the cold pass off the 2,048-row grid: 4,096 is none of its seams
+    const starts = [_]u32{ 100, 2148, 4196 };
+    var s = try lanes.Stream.init(gpa, .{ .id = "shifted", .prompt = &ids, .max_new = 1, .chunks = &starts });
+    defer s.deinit(gpa);
+    var p = try Pass.begin(&b, &s);
+    try t.expect(p.on);
+    try t.expectEqualSlices(u32, &starts, store.starts); // the store plans marks and resumes on these
+    p.end(&b, &s, false);
+    // control: a request without starts asks on the store's grid
+    var g = try lanes.Stream.init(gpa, .{ .id = "grid", .prompt = &ids, .max_new = 1 });
+    defer g.deinit(gpa);
+    var pg = try Pass.begin(&b, &g);
+    try t.expectEqual(@as(usize, 0), store.starts.len);
+    pg.end(&b, &g, false);
 }

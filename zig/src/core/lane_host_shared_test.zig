@@ -131,7 +131,12 @@ const Fixture = struct {
 
     /// Where `words` would resume, as GET /v1/imprint asks it.
     fn where(f: *Fixture, words: []const u32) !u32 {
-        var a: api.ImprintAsk = .{ .op = .where, .prompt = words };
+        return f.whereFrom(words, &.{});
+    }
+
+    /// `where` for a request whose rendered conversation names its own chunk `starts`.
+    fn whereFrom(f: *Fixture, words: []const u32, starts: []const u32) !u32 {
+        var a: api.ImprintAsk = .{ .op = .where, .prompt = words, .starts = starts };
         try t.expect(rows.ask(&f.host, &a));
         rows.answer(&f.host);
         try t.expect(a.done.load(.acquire));
@@ -251,4 +256,34 @@ test "TF_KV_SHARE lane host: page-only retain flush is refused without dropping 
     try t.expect(all.done.load(.acquire));
     try t.expectEqual(@as(u64, 2), all.ram_freed);
     try t.expectEqual(@as(usize, 8), Pool.available(&f.pool));
+}
+
+test "TF_KV_SHARE lane host: a shifted chunk schedule neither keeps nor resumes on the store's grid, and asks say so" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    // a planned store: 4-token pages on an 8-row chunk grid (a 2,048-row cap over 256-row pages, scaled)
+    f.store.deinit();
+    f.store = try radix.Store.init(gpa, f.family.snapshots(), f.pool.pages(), .{ .page = 4, .planned = true, .grid = 8 });
+    f.store.limit(.{ .pages = 8, .snaps = 4 });
+    var long: [20]u32 = undefined;
+    for (&long, 1..) |*w, i| w.* = @intCast(i);
+    // the request's cold seams lie one row past the grid's 8 and 16 (starts {100, 2148, 4196} at that scale)
+    const shifted = [_]u32{ 1, 9, 17 };
+    const q: radix.Query = .{ .key = &long, .prompt_len = long.len, .starts = &shifted };
+    const ids = [4]u32{ 0, 1, 2, 3 }; // the stream's pages
+    for (ids) |id| Pool.retain(&f.pool, id);
+    var path: [4]u32 = undefined;
+    var owner: u8 = 0;
+    try t.expect(!f.store.keep(q, 16, &owner, &ids, &path).held); // 16 is no seam of this schedule
+    try t.expectEqual(@as(usize, 0), f.family.live);
+    // control: the same prompt without starts keeps on the grid at 16
+    try t.expect(f.store.keep(.of(&long), 16, &owner, &ids, &path).held);
+    for (ids) |id| Pool.release(&f.pool, id);
+    // resumed against fresh: the unshifted request resumes at 16, the shifted one finds nothing and starts fresh
+    try t.expectEqual(@as(u32, 16), f.store.find(.of(&long)).?.at());
+    try t.expect(f.store.find(q) == null);
+    // a shared imprint ask answers with the ask's own starts: no resume for the shifted schedule
+    try t.expectEqual(@as(u32, 0), try f.whereFrom(&long, &shifted));
+    try t.expectEqual(@as(u32, 16), try f.where(&long));
 }

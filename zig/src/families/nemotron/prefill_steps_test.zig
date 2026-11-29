@@ -412,6 +412,39 @@ test "Nemotron Metal steps: Bolt's 16-row chunks with the store's marks on the 2
     try t.expectEqualSlices(usize, &.{ 256, 512 }, marked.items);
 }
 
+test "Nemotron Metal steps: a shifted schedule's store marks are its own seams, so the share pass cuts as cold" {
+    const ids: [5000]u32 = @splat(7);
+    const starts = [_]u32{ 100, 2148, 4196 }; // a 2,048-row cap, its seams shifted off the store's grid
+    var q: Queue = .{};
+    defer q.deinit();
+    var empty = true;
+    const Run = struct {
+        fn cuts(queue: *Queue, e: *bool, st: ?*Store, prompt: []const u32, chunks: []const u32) ![][2]usize {
+            var log: std.ArrayList(Event) = .empty;
+            defer log.deinit(gpa);
+            var map: pass.Steps = .{};
+            defer map.at.deinit(gpa);
+            var s = try lanes.Stream.init(gpa, .{ .id = "s", .prompt = prompt, .max_new = 1, .chunks = chunks });
+            defer s.deinit(gpa);
+            const ops: Ops = .{ .log = &log, .map = &map, .queue = queue, .cap_rows = 2048, .loads_on_empty = e, .store = st };
+            while (!try pass.step(queue, ops, &s)) {}
+            return chunksOf(log.items);
+        }
+    };
+    const cold = try Run.cuts(&q, &empty, null, &ids, &starts);
+    defer gpa.free(cold);
+    // the store asked with these starts plans no mark at 2,048 or 4,096 (lane_host_shared_test.zig): the cold cuts
+    var own: Store = .{};
+    const shared = try Run.cuts(&q, &empty, &own, &ids, &starts);
+    defer gpa.free(shared);
+    try t.expectEqualSlices([2]usize, cold, shared);
+    // control: the grid's marks, as before the fix, end chunks at 2,048 and 4,096, seams the cold pass never has
+    var grid: Store = .{ .marks = &.{ 2048, 4096 } };
+    const off = try Run.cuts(&q, &empty, &grid, &ids, &starts);
+    defer gpa.free(off);
+    try t.expect(!std.mem.eql([2]usize, cold, off));
+}
+
 /// The lanes fake with Nemotron's stepping in front (cap 4), every chunk, load and decode logged.
 const Gem = struct {
     fake: lanes.fake.Fake,
