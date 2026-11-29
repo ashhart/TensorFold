@@ -29,6 +29,7 @@ pub const Group = enum {
     inkling2_logits,
     inkling2_conv,
     tfq6,
+    inkling2_norms,
 };
 pub const group_count = @typeInfo(Group).@"enum".field_names.len;
 
