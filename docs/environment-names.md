@@ -646,6 +646,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_KEYED_DRAFTS` | release, tool, test | other |
 | `TF_GLM_KV_HOST` | release, tool, test | other |
 | `TF_GLM_KV_HOST_GIB` | release, tool, test | other |
+| `TF_GLM_KV_SPLIT` | release, tool, test | other |
 | `TF_GLM_KV_HOST_SHARED` | release, tool, test | other |
 | `TF_GLM_KV_LIVE_HALF` | release, tool, test | other |
 | `TF_GLM_KV_SHARE` | release, tool, test | other |
