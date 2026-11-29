@@ -238,6 +238,12 @@ pub fn recordFits(r: u32, c: u32, lo: usize, x: usize, all: usize, k: usize) Err
     if (r != all or c != k) return error.Tfq3RecordShape;
 }
 
+/// Whether a named record serves a 128-aligned Col-TP row slice `[lo, lo + x)` of an `[all, k]` tensor.
+pub fn recordSliceFits(r: u32, c: u32, lo: usize, x: usize, all: usize, k: usize) Error!void {
+    if (r != all or c != k or k % 128 != 0) return error.Tfq3RecordShape;
+    if (lo > all or x == 0 or lo + x > all or lo % 128 != 0 or x % 128 != 0) return error.Tfq3RecordSlice;
+}
+
 /// A projection's widths as the fusion sees them.
 pub const Proj = struct { runs: usize, bits: u8, group: u16, n: usize, k: usize };
 

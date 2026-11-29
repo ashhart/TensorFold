@@ -69,6 +69,8 @@ const Loader = struct {
     d: *const cuda.Driver,
     io: ?std.Io,
     dir: ?[]const u8,
+    world: u32 = 1,
+    rank: u32 = 0,
 
     pub fn experts(l: *Loader, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, i: u32, out: *Layer) !void {
         out.tfq3_experts = null;
@@ -81,7 +83,8 @@ const Loader = struct {
             const t3_ptr: u64 = if (l.w.tfq3_tables) |t| t.ptr else 0;
             const t4_ptr: u64 = if (l.w.tfq4_tables) |t| t.lutPtr() else 0;
             const t4_kind: u32 = if (l.w.tfq4_tables) |t| t.table_kind else 0;
-            var owned = try cuda.tfq3.uploadTfpwLayerHybrid(
+            var owned = try cuda.tfq3_tp.uploadTfpwLayerExpertSlice(
+                l.w.gpa,
                 l.io.?,
                 l.d,
                 layer_path,
@@ -92,6 +95,8 @@ const Loader = struct {
                 c.text.hidden,
                 c.text.expert_inter,
                 i,
+                l.world,
+                l.rank,
             );
             errdefer owned.deinit();
             const layer_bytes = owned.w_buf.len + owned.s_buf.len + owned.m_buf.len;
@@ -130,16 +135,22 @@ const checkpointBytes = weights.checkpointBytes;
 
 /// Load every text tensor, including all four controller triplets and both cross-pass query matrices.
 pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan) !Weights {
-    return loadImpl(gpa, null, d, ck, c, p, null);
+    return loadImpl(gpa, null, d, ck, c, p, null, 1, 0);
 }
 
 /// Load every text tensor plus any directory-backed TFQ3 (`TFPW` v3 + `pw_v3_tables.bin`) expert layers.
 pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, dir: []const u8) !Weights {
-    return loadImpl(gpa, io, d, ck, c, p, dir);
+    return loadImpl(gpa, io, d, ck, c, p, dir, 1, 0);
 }
 
-fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, dir_opt: ?[]const u8) !Weights {
+/// Load every text tensor plus rank `rank` of `world`'s TFQ3/TFQ4 expert slice from `dir`.
+pub fn loadWithRank(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, dir: []const u8, world: u32, rank: u32) !Weights {
+    return loadImpl(gpa, io, d, ck, c, p, dir, world, rank);
+}
+
+fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, dir_opt: ?[]const u8, world: u32, rank: u32) !Weights {
     if (c.text.loop == null) return error.Inkling2LoopRequired;
+    if (world > 1) _ = try cuda.tfq3_format.tfq_tp.computeExpertRange(c.text.experts, world, rank);
     var any_tfq3 = false;
     for (p.layers[0..c.text.layers]) |layer| {
         switch (layer.precision) {
@@ -172,7 +183,7 @@ fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: 
     w.layers = try gpa.alloc(Layer, c.text.layers);
     w.attn_queries = try gpa.alloc(u64, c.text.layers);
     w.mlp_queries = try gpa.alloc(u64, c.text.layers);
-    var l: Loader = .{ .w = &w, .arena = arena, .d = d, .io = io_opt, .dir = dir_opt };
+    var l: Loader = .{ .w = &w, .arena = arena, .d = d, .io = io_opt, .dir = dir_opt, .world = world, .rank = rank };
     try weights.fill(&l, ck, c, p);
     return w;
 }

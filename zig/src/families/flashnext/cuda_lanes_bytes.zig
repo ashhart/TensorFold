@@ -16,8 +16,7 @@ pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8,
     if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
     const mode = try config.mode(gpa, io, dir);
     if (mode == .tfq3) {
-        if (world != 1) return error.UnsupportedQuantization;
-        return @import("cuda_tfq3.zig").deviceWeightBytes(gpa, io, dir, drafts);
+        return @import("cuda_tfq3.zig").deviceWeightBytesRank(gpa, io, dir, world, rank, drafts);
     }
     if (mode == .modelopt) {
         const main = try @import("cuda_rank_memory.zig").estimate(gpa, io, dir, world, rank);
