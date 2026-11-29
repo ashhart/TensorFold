@@ -26,12 +26,12 @@ pub fn encodeDense(comptime Encoder: type, m: anytype, e: Encoder, weight: ck.Te
     var base: usize = 0;
     while (base < rows) {
         const step = denseStep(rows - base);
-        e.setPipeline(m.dense[step.variant]);
+        e.setPipeline(if (dense_file.multiIndex(step.variant, m.matvec_outputs)) |multi| m.dense_multi[multi] else m.dense[step.variant]);
         e.setBuffer(input.buf, input.off + base * k * 2, 0);
         e.setBuffer(weight.buffer, weight.offset, 1);
         e.setValue(DenseArgs{ .rows = @intCast(step.rows), .n = @intCast(n), .k = @intCast(k), .ldy = @intCast(n) }, 2);
         e.setBuffer(out.buf, out.off + base * n * 2, 3);
-        e.dispatchGroups(mtl.Size.of((n + 7) / 8, 1, 1), mtl.Size.of(256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(dense_file.groups(n, step.rows, m.matvec_outputs), 1, 1), mtl.Size.of(256, 1, 1));
         base += step.rows;
     }
 }

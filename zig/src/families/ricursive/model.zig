@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const ks = @import("kernel_sources");
 const cfg = @import("config.zig");
 const ck = @import("../../core/checkpoint_metal.zig");
+const mv = @import("../../core/bf16_matvec.zig");
 const shards = @import("../../core/checkpoint.zig");
 const frags = @import("../../core/frags.zig");
 const weights = @import("weights.zig");
@@ -12,8 +13,8 @@ const weights = @import("weights.zig");
 pub const glue_names = [_][:0]const u8{ "rc_embed", "rc_add_norm", "rc_prep", "rc_gate", "rc_silu_clamp", "rc_decode_vec" };
 pub const Glue = enum { embed, add_norm, prep, gate, silu_clamp, decode_vec };
 /// Llama's kernels it runs as they are: bf16 row projections, the decode attention's merge and the greedy draw.
-pub const llama_names = [_][:0]const u8{ "ll_matvec_1", "ll_matvec_2", "ll_matvec_4", "ll_matvec_8", "ll_matvec_16", "ll_matvec_32", "ll_merge_vec", "ll_argmax" };
-pub const Llama = enum { matvec_1, matvec_2, matvec_4, matvec_8, matvec_16, matvec_32, merge_vec, argmax };
+pub const llama_names = [_][:0]const u8{ "ll_matvec_1", "ll_matvec_2", "ll_matvec_4", "ll_matvec_8", "ll_matvec_16", "ll_matvec_32", "ll_merge_vec", "ll_argmax", "ll_matvec_1_o2", "ll_matvec_1_o4", "ll_matvec_1_o8" };
+pub const Llama = enum { matvec_1, matvec_2, matvec_4, matvec_8, matvec_16, matvec_32, merge_vec, argmax, matvec_1_o2, matvec_1_o4, matvec_1_o8 };
 
 /// The NVFP4 MLP's row kernels (1 to 32 rows) and its prompt dequantization (fp4.metal).
 pub const fp4_names = [_][:0]const u8{ "rc_fp4_matvec_1", "rc_fp4_matvec_2", "rc_fp4_matvec_4", "rc_fp4_matvec_8", "rc_fp4_matvec_16", "rc_fp4_matvec_32", "rc_fp4_dequant" };
@@ -27,6 +28,7 @@ pub const Model = struct {
     weights: weights.Weights,
     glue: [glue_names.len]mtl.Pipeline,
     llama: [llama_names.len]mtl.Pipeline,
+    matvec_outputs: mv.Count,
     /// Prompt attention on the tensor units over a window and a ring; decode attention is rc_decode_vec.
     prompt_attn: mtl.Pipeline,
     /// A sampled step's keyed draw over the whole vocabulary (host twin: lanes' gpu_full).
@@ -53,6 +55,7 @@ pub const Model = struct {
         m.tap = null;
         m.config = try cfg.Config.read(gpa, io, dir);
         try m.config.metal();
+        m.matvec_outputs = try mv.readCount();
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         // prompt chunks' GEMM and attention run on Metal 4 tensor units: an M5 or later

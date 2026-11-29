@@ -3,8 +3,25 @@ const std = @import("std");
 const mtl = @import("metal");
 const src = @import("inkling2_metal");
 const plan = @import("dense_plan.zig");
+const mv = @import("../../../core/bf16_matvec.zig");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
+
+pub const multi_names = [_][:0]const u8{ "sp_matvec_1_o2", "sp_matvec_1_o4", "sp_matvec_1_o8" };
+
+pub fn multiIndex(variant: usize, count: mv.Count) ?usize {
+    if (variant != 0) return null;
+    return switch (count) {
+        .one => null,
+        .two => 0,
+        .four => 1,
+        .eight => 2,
+    };
+}
+
+pub fn groups(n: usize, rows: usize, count: mv.Count) usize {
+    return mv.groups(n, mv.forRows(rows, count));
+}
 
 /// Rows of x [rows][k] against a bf16 weight [n][k] into y [rows][ldy]; n is a multiple of 8 and k of 256.
 pub const Call = plan.Call;

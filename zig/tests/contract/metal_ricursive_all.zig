@@ -24,6 +24,8 @@ const label = "ricursive llama";
 const o_label = label ++ " o";
 const draft_label = label ++ " dflash2";
 const matvec_rows = [_]u32{ 1, 2, 4, 8, 16, 32 };
+const matvec_outs = [_]u32{ 2, 4, 8 };
+const matvec_out_names = [_][]const u8{ "ll_matvec_1_o2", "ll_matvec_1_o4", "ll_matvec_1_o8" };
 
 fn wanted(only: ?[]const u8, name: []const u8) bool {
     const text = only orelse return true;
@@ -155,6 +157,17 @@ pub const Set = struct {
             };
             try keep(a, &s.matvec, m, kernels);
         }
+        for (matvec_outs, matvec_out_names) |outputs, fun| {
+            try functions.append(a, fun);
+            var buf: [48]u8 = undefined;
+            if (!wanted(only, try std.fmt.bufPrint(&buf, "{s} {s}", .{ label, fun }))) continue;
+            var m = try dense.Matvec.initOut(a, device, queue, 1, outputs, .none);
+            m.retarget(label, matvecShapes(1)) catch |err| {
+                m.deinit();
+                return err;
+            };
+            try keep(a, &s.matvec, m, kernels);
+        }
         for (family.gemm_names, 0..) |fun, i| {
             try functions.append(a, fun);
             var buf: [48]u8 = undefined;
@@ -222,6 +235,15 @@ pub const Set = struct {
             };
             try keep(a, &s.matvec, m, kernels);
         }
+        for (matvec_outs, matvec_out_names) |outputs, fun| {
+            if (!wanted(only, try std.fmt.bufPrint(&buf, "{s} {s}", .{ o_label, fun }))) continue;
+            var m = try dense.Matvec.initOut(a, device, queue, 1, outputs, .none);
+            m.retarget(o_label, oMatvecShapes(1)) catch |err| {
+                m.deinit();
+                return err;
+            };
+            try keep(a, &s.matvec, m, kernels);
+        }
         for (family.gemm_names, 0..) |fun, i| {
             if (!tensor or !wanted(only, try std.fmt.bufPrint(&buf, "{s} {s}", .{ o_label, fun }))) continue;
             const am = i / 2 == 1;
@@ -242,6 +264,15 @@ pub const Set = struct {
             if (!wanted(only, try std.fmt.bufPrint(&buf, "{s} {s}", .{ draft_label, fun }))) continue;
             var m = try dense.Matvec.init(a, device, queue, per, .none);
             m.retarget(draft_label, draftMatvecShapes(per)) catch |err| {
+                m.deinit();
+                return err;
+            };
+            try keep(a, &s.matvec, m, kernels);
+        }
+        for (matvec_outs, matvec_out_names) |outputs, fun| {
+            if (!wanted(only, try std.fmt.bufPrint(&buf, "{s} {s}", .{ draft_label, fun }))) continue;
+            var m = try dense.Matvec.initOut(a, device, queue, 1, outputs, .none);
+            m.retarget(draft_label, draftMatvecShapes(1)) catch |err| {
                 m.deinit();
                 return err;
             };
