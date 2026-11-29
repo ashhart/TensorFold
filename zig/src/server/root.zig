@@ -53,6 +53,8 @@ test {
     _ = @import("done_times_test.zig");
     _ = @import("unread_test.zig");
     _ = @import("drain_test.zig");
+    _ = @import("model_switch.zig");
+    _ = @import("model_switch_http_test.zig");
     _ = @import("keepalive_test.zig");
     _ = @import("request_deadline_test.zig");
     _ = @import("request_deadline_http_test.zig");

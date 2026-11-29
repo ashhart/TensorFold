@@ -75,6 +75,8 @@ pub const Args = struct {
     keep_warm: i64 = 900, // seconds the idle keepalive runs after the last request ends (0: off)
     // Seconds idle past the last request before closing (0: never; next request reloads).
     idle_unload: i64 = 0,
+    /// --allow-switch: POST /v1/switch may swap this server's checkpoint on demand (#4816).
+    allow_switch: bool = false,
     compact_auto: bool = false,
     compact_fraction: ?f64 = null,
     compact_keep: ?u32 = null,

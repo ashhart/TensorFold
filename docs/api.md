@@ -122,6 +122,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `GET /memory`, `GET /v1/memory` | Native read-only memory snapshot ([memory diagnostics](memory-diagnostics.md)) |
 | `GET /metrics`, `GET /v1/metrics` | Prometheus text: requests, KV occupancy, drafts and latency (both servers) |
 | `GET /v1/load` | The scheduler load ledger as one JSON object (native server); see [Scheduler load](#scheduler-load) |
+| `POST /v1/switch` | Swap the served checkpoint, `--allow-switch` only: the switch object, or 400/403/404/409/413/503; see [Model switch](#model-switch) |
 | `GET /dashboard` | Native live dashboard page when `--dashboard` is enabled |
 | `GET /stats` | Native JSON dashboard snapshot when `--dashboard` is enabled |
 | `POST /v1/chat/completions` | Text chat, optional image input, tools and reasoning; streamed or non-streamed |
@@ -1586,7 +1587,9 @@ In the requests group, `requests_running`, `requests_waiting` and their vLLM mir
 While the engine is parked, none of these engine values is shown: neither the groups nor `requests_running`,
 `requests_waiting` and `generation_tokens_running`. A missing group means unknown, never zero. While the idle
 unload closes the engine, the engine values are already gone and `engine_parked` is still 0, since a request then
-gets 503 with a retry; it turns 1 once a request can reload the engine.
+gets 503 with a retry; it turns 1 once a request can reload the engine. With `--allow-switch` the scrape also
+carries one bounded gauge, `tensorfold:model_switch_state{state="ready|draining|unloading|loading|verifying|switch_failed"} 1`,
+the step the switch is in ([Model switch](#model-switch)); without the flag it is absent.
 
 A queued request holds one wait reason, decided where the engine last tried to admit it and kept until it starts
 or leaves; reading the ledger never asks the engine again. Three reasons are client codes, the same strings as in
@@ -1604,7 +1607,8 @@ reason until the engine next tries to admit it.
 `GET /v1/load` returns the same ledger as one JSON object from one read: `instance`, `timestamp` (the read's wall
 time), `model`, `parked`, `lanes`, `http_active` by route group, `refusals` by code, and, when present, the request
 counts with `waiting_by_reason` (the same reasons, summing to `waiting`), `capacity` with its `pools`, `tokens` and
-`busy_us`. Keys of a group no host fills are left out. It follows the
+`busy_us`. Keys of a group no host fills are left out. With `--allow-switch` it also carries `switch`, the compact
+switch object ([Model switch](#model-switch)). It follows the
 `/metrics` access rule, and `--metrics-open` opens it too.
 
 ## Admission
@@ -1645,6 +1649,7 @@ A retryable refusal on an inference route answers 503 and names its wait in the 
 | `server_restarting` | The server is draining for a restart; the answer carries `Retry-After` |
 | `engine_loading` | A parked model is unloading or reloading; sending the request again drives it; `Retry-After` |
 | `engine_reload_failed` | A parked model's reload was attempted and failed; the next request tries again; `Retry-After` |
+| `engine_switching` | A model switch is under way (`--allow-switch`); no new inference until it ends; `Retry-After` |
 | `engine_busy` | The engine had no room for this request (a busy engine, a busy embedding engine, a full speech lane); send it again |
 | `engine_unavailable` | The engine is closed (for embeddings and rerank, also stale); retry after it reopens |
 | `memory_pressure` | The host is under critical memory pressure and takes no new request until it eases |
@@ -1657,6 +1662,62 @@ default a quarter of the limit; 0 turns it off). An IPv6 address counts by its /
 `--trusted-proxy ADDRESS` (repeatable, up to 64; an exact IPv4 or IPv6 address, for a proxy, load balancer or Docker's
 bridge gateway) are never counted. A refused connection gets 503 with `Retry-After: 1`. Only with every slot taken does
 a connection waiting for its next request give its slot up, after 5 seconds; a request in progress is never cut.
+
+## Model switch
+
+With `serve --allow-switch` a running server swaps the checkpoint it serves, one model at a time, from its own
+loopback or admin route. Without the flag there is no route, no state field, no gauge and no reply change: every
+byte is the plain server's.
+
+`POST /v1/switch` takes `{"model": "NAME"}`, where `NAME` is a checkpoint folder (a path, or a repo id already in
+the Hugging Face cache; nothing is downloaded), and answers the compact switch object:
+
+```json
+{"object": "model_switch", "state": "ready", "model": "NAME", "baseline_bytes": 0, "released_bytes": 0}
+```
+
+`state` is the last step the switch reached, one of `ready`, `draining`, `unloading`, `loading`, `verifying` or
+`switch_failed`; a failed step adds `problem`. The steps run on the connection that asked, in this order:
+`READY -> DRAINING -> UNLOADING -> LOADING -> VERIFYING -> READY`, or `SWITCH_FAILED`.
+
+| Status | When |
+| --- | --- |
+| 200 | The switch passed: `state` is `ready` and `model` names the new checkpoint |
+| 400 | The body is not `{"model": "NAME"}`; the folder holds no weights or no `config.json`; this build serves no family for its `model_type`; or its `tokenizer.json` or `chat_template.jinja` differs from the serving server's |
+| 403 | Keys are off and the caller is not a direct loopback peer; or the key lacks the admin scope |
+| 404 | `--allow-switch` is off: the path is unknown, as on any server without the flag |
+| 409 | A switch is already in progress (`concurrent_switch`) |
+| 413 | Pre-flight sizing: the candidate does not fit the free bytes plus what the current model releases (`model_does_not_fit`). Nothing was torn down |
+| 503 | A step failed closed (`model_memory_not_released`, `model_switch_load_failed`, `model_switch_verify_failed`), or the server is stopping |
+
+Sizing runs before any teardown. It adds the candidate's `.safetensors` and `.gguf` bytes, the KV cache its
+`config.json` shape needs for the server's `--context` (or the checkpoint's own limit) and `--parallel` streams, and
+a 2 GiB reserve, and compares the sum with this host's free bytes plus the `active + cache` bytes `/memory` reports
+for the live model. A miss answers 413 and the current model keeps serving, uninterrupted.
+
+The memory rule is stated: `baseline_bytes` is the live model's `active + cache` from `/memory` when the switch is
+accepted, and `released_bytes` is the free bytes this host gained across the close. The switch passes when the
+engine reported no counters, or when the host gained at least half of `baseline_bytes` (the rest may stay in page
+cache and allocator pools); otherwise it fails closed, nothing loads, and the last problem stands until a later
+call retries. The reading is host memory, which is what a unified-memory device's `/memory` counters describe; a
+discrete device returns VRAM this probe cannot see, so its close may read as unreleased and fail closed rather than
+load over memory that did not come back.
+
+While a switch runs, new inference on any route answers 503 with `code` `engine_switching` and `Retry-After`, the
+same place the server's drain refuses. In-flight replies finish within `TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` seconds
+(default 120, from 1 to 86400); a reply that outlasts it is halted through the engine's own drain path and ends
+`cancelled by model switch`. The idle-unload close path frees the outgoing engine, so `--idle-unload` and
+`--allow-switch` compose: after a switch the new model is resident again.
+
+The detailed `/health` body gains `switch`, `/v1/load` gains the same `switch` object, `/metrics` gains one bounded
+gauge, `tensorfold:model_switch_state{state="…"} 1`, and `/v1/models` lists the served name only while the state is
+`ready` (an empty list during a switch). A switch that fails keeps the server up: `/health` answers 503 with the
+state and problem, `/memory` answers with the switch object, and a later `POST /v1/switch` may retry.
+
+v1 swaps one model for one model: no co-residency, no `--force`, and no queue for the incoming model. The engine is
+replaced, not the text, so both checkpoints must share `tokenizer.json` and `chat_template.jinja`; a candidate that
+does not is refused with 400 `tokenizer_mismatch`. `/v1/models`/`/health` name only the new checkpoint after a
+successful switch; `--alias` names belong to the startup model.
 
 ## Prompt cache salts
 
@@ -1842,6 +1903,7 @@ configured the body is only `{"status": "ok"}`. An engine that reports unhealthy
 | `version` | string | The release this server was built from |
 | `backend` | string | The backend built in: `metal`, `cuda`, `hip` or `xpu`; absent from a build without one |
 | `device` | string | The GPU the server opened, by the driver's name; absent when it cannot read one |
+| `switch` | object | With `--allow-switch` only: the switch object ([Model switch](#model-switch)); absent otherwise, and from the keyed `{"status": "ok"}` body |
 
 `live.connections` counts running and waiting requests, and `live.waiting` the waiting ones.
 `decode_tokens_per_second` is the tokens decoded in the last 2 s, divided by 2. `prefill_tokens_per_second` is the

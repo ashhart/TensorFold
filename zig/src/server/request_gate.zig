@@ -49,6 +49,8 @@ pub const Waiting = struct { wait: wait.Wait, problem: []const u8 };
 pub const Refusal = union(enum) {
     /// A stop drains: 503 after the body is dropped.
     draining,
+    /// A model switch runs: 503 engine_switching after the body is dropped (#4816).
+    switching,
     /// Admission refused before the body is read: 429, and the body stays unread.
     overloaded: admission.Refusal,
     /// The loaded model cannot serve this route: the exact 400 JSON body.
@@ -76,6 +78,11 @@ pub fn enter(srv: *Server, a: Allocator, key_digest: ?[32]u8, group: RouteGroup,
         e.refusal = .draining;
         return e;
     }
+    // --allow-switch: a switch in progress holds the same ground the drain does (#4816)
+    if (srv.switch_state) |sw| if (@import("model_switch.zig").switching(sw)) {
+        e.refusal = .switching;
+        return e;
+    };
     // --max-inflight and the rest, when set: a reservation for the whole reply, taken before the body is read
     if (srv.config.admission.enabled()) switch (srv.admission.acquire(srv.io, srv.config.admission, key_digest)) {
         .accepted => |lease| e.held.lease = lease,
