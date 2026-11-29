@@ -101,7 +101,8 @@ pub const Ask = struct {
             a.ram_freed = c.bytes;
             return true;
         }
-        const ram: u32 = if (s.find(.of(a.prompt))) |f| f.at() else 0; // keyed as a TF_KV_SHARE pass begins
+        const q: radix.Query = .{ .key = a.prompt, .prompt_len = @intCast(a.prompt.len), .starts = a.starts };
+        const ram: u32 = if (s.find(q)) |f| f.at() else 0; // keyed as a TF_KV_SHARE pass begins: its own starts
         a.out = .{ .tokens = @intCast(a.prompt.len), .ram = ram, .from = if (ram > 0) .ram else .none };
         return true;
     }
