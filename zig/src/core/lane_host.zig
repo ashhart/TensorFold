@@ -23,7 +23,6 @@ const Engine = api.Engine;
 const Info = api.Info;
 const Reason = api.Reason;
 const Stats = api.Stats;
-
 pub const Rounds = rounds.Rounds;
 pub const Proposers = rounds.Proposers;
 const rounds = @import("lane_rounds.zig");
@@ -112,15 +111,14 @@ pub const LaneHost = struct {
 
     pub fn init(gpa: Allocator, io: std.Io, core: *lanes.Engine, info_: Info) LaneHost {
         var shown = info_.ofLanes();
+        shown.draft_kv = shown.draft_kv orelse core.cfg.draft_kv;
         shown.draft_sources = shown.draft_sources.ofLanes(core.cfg, shown.lanes);
         return .{ .gpa = gpa, .io = io, .core = core, .info_ = shown, .share = fill.decodeShare.resolved(info_.decode_share, info_.default_decode_share), .decode_cap = fill.decodeShare.capped(info_.decode_share, info_.default_decode_share), .prefix = .fromEnv(), .priority_age_ns = @import("lane_host_admit.zig").ageFromEnv(), .pressure = .fromEnv(), .srpt = .fromEnv(), .kv = ledger.of(info_) };
     }
-
     /// A paged family's pool counts in this host's ledger, the only test its promises pass (#1943); before `start`.
     pub fn countPool(h: *LaneHost, pool: anytype) error{PoolHasHost}!void {
         return ledger.count(h, pool);
     }
-
     /// The pool counts on its own pages again (a host that never started).
     pub fn uncountPool(h: *LaneHost) void {
         ledger.uncount(h);
@@ -496,6 +494,7 @@ pub const LaneHost = struct {
                 store.repeat_log.note(store.gpa, store.rules.repeat_min, job.cacheKey());
             }
         };
+        @import("lane_host_progress.zig").filled(job); // a progress stream's last count, before its prefilled event
         emit(job, .{ .prefilled = if (job.memory_snap != null) 0 else @import("lane_remote.zig").cachedOwn(job) });
         if (job.stream.prompt_logprobs != null) emit(job, .{ .prompt_logprobs = job.stream.prompt_rows.items });
         recalls.prompted(h, job);

@@ -65,6 +65,7 @@ fn program(b: *std.Build, name: []const u8, about: []const u8, path: []const u8,
 
 /// The core lane, shared-context and 27B programs and host tests; the 27B's module takes `core` from qwen27_core.zig.
 pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module, s: Shared, test_step: *std.Build.Step) void {
+    b.step("test-qwen27-metal4", "Metal 4 follow-table host checks").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{"the follow table"} })).step);
     const core_row = b.createModule(.{ .root_source_file = b.path("zig/src/core/row_projection.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core_row })).step);
     const core_lane = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_projection.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
@@ -140,6 +141,10 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     _ = program(b, "tf-qwen27-lanes-check", "Build synthetic lane-core versus plain greedy token and state check", "zig/tests/qwen27/lanes_check.zig", target, false, served);
     _ = program(b, "tf-qwen27-lanes-run", "Build the real-weight serial versus lane-core A/B", "zig/tests/qwen27/lanes_run.zig", target, false, served);
     _ = program(b, "tf-qwen27-bench", "Build the projection-split, one-row floor and shared-round timing bench on real weights", "zig/tests/qwen27/bench.zig", target, false, served);
+    _ = program(b, "tf-qwen27-qk-ab", "Build tf_lane_reg against qk, interleaved on real weights", "zig/tests/qwen27/qk_ab.zig", target, false, served);
+    _ = program(b, "tf-qwen27-glue-ab", "Build the general glue against the flat kernels, interleaved on real weights", "zig/tests/qwen27/glue_ab.zig", target, false, served);
+    _ = program(b, "tf-qwen27-metal4-ab", "Build Metal 3 against Metal 4 verify passes, interleaved on real weights", "zig/tests/qwen27/metal4_ab.zig", target, false, served);
+    _ = program(b, "tf-qwen27-stack-ab", "Build stock kernels on Metal 3 against qk, flat glue and Metal 4, interleaved on real weights", "zig/tests/qwen27/stack_ab.zig", target, false, served);
     _ = program(b, "tf-qwen27-classes", "Build the per-class projection GPU time against the weight-bytes roofline on real weights", "zig/tests/qwen27/classes.zig", target, false, served);
     _ = program(b, "tf-qwen27-streams", "Build the real-weight check that shared rounds keep each stream's logits alone", "zig/tests/qwen27/streams.zig", target, false, served);
     _ = program(b, "tf-qwen27-reuse", "Qwen27 prompt reuse through the served host against fresh prompt passes: states and replies", "zig/tests/qwen27/reuse.zig", target, false, served);
@@ -155,10 +160,45 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     test_step.dependOn(&qwen_tests.step);
     const qwen_test_step = b.step("test-qwen27", "CPU Qwen config, affine and complete tensor graph contracts");
     qwen_test_step.dependOn(&qwen_tests.step);
+    retainedTapHost(b, target, test_step);
+
     const header_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true }) }));
     qwen_test_step.dependOn(&header_tests.step);
     test_step.dependOn(&header_tests.step);
     const profile_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/gpu_profile.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "metal", .module = metal }} }) }));
     qwen_test_step.dependOn(&profile_tests.step);
     test_step.dependOn(&profile_tests.step);
+}
+/// The external drafter's retained features with recording Metal buffers and no GPU execution.
+pub fn retainedTapHost(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const metal = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = target });
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .link_libc = true });
+    const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const draft_ids = b.createModule(.{ .root_source_file = b.addWriteFiles().add("retained_tap_draft_ids.zig", "pub const text = \"\";\n") });
+    const engine = b.createModule(.{
+        .root_source_file = b.path("zig/src/tensorfold.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
+            .{ .name = "nemotron_draft_ids", .module = draft_ids },
+            .{ .name = "lanes", .module = lanes },
+            .{ .name = "fabric", .module = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = target }) },
+            .{ .name = "living", .module = b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target }) },
+        },
+    });
+    engine.addImport("engine_api", api);
+    _ = engineModules(b, target, metal, engine.import_table.get("kernel_sources").?, engine);
+    const root = b.createModule(.{
+        .root_source_file = b.path("zig/retained_taps_host.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "tensorfold", .module = engine }, .{ .name = "metal", .module = metal }, .{ .name = "engine_api", .module = api } },
+    });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"qwen27 retained taps:"} }));
+    b.step("test-qwen27-retained-taps-host", "Retained prompt and selected verify taps with planted host-byte controls").dependOn(&run.step);
+    test_step.dependOn(&run.step);
 }

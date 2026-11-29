@@ -92,10 +92,15 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
         e.barrier();
         try g.rope(gp, e, s.ikn, s.ikr, cpos, table, R, 1, c.index_dim, @intCast(x.tables.positions));
         e.barrier();
-        if (tab) |t| each.pack(x, e, ratio, t) else for (segs) |*px| {
-            const keys = kv.keysRef(&px.slot.regions[l]);
-            const p: cp.Pack = .{ .blocks = c.index_dim / 32, .in_stride = c.index_dim, .code_row = 68, .scale_row = 68, .scale_off = c.index_dim / 2, .dest = px.byRatio(Meta.dest, ratio) };
-            cp.fp4pack(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, keys, px.rows, p);
+        if (tab != null and each.pack(x, e, l, ratio, tab.?)) {} else for (segs) |*px| {
+            const reg = &px.slot.regions[l];
+            const keys = kv.keysRef(reg);
+            if (reg.key_bytes == kv.index_key_bf16_bytes) {
+                cp.copyBf16(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, px.byRatio(Meta.dest, ratio), px.rows, c.index_dim);
+            } else {
+                const p: cp.Pack = .{ .blocks = c.index_dim / 32, .in_stride = c.index_dim, .code_row = 68, .scale_row = 68, .scale_off = c.index_dim / 2, .dest = px.byRatio(Meta.dest, ratio) };
+                cp.fp4pack(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, keys, px.rows, p);
+            }
         }
     }
     if (ix_src or kv_src) e.barrier();

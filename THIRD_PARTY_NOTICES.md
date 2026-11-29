@@ -71,14 +71,6 @@ The native engine carries that adaptation. `zig/kernels/metal/qwen3_5/gdn_pre.me
 `zig/kernels/metal/core/deltanet.metal` and Flash Next's `zig/kernels/metal/flashnext/q4_gdn_*.metal` run the same
 model math.
 
-## Vulkan affine projections
-
-`zig/kernels/vulkan/qmm.comp` adapts the GLSL shader from
-[mlx-omarchy](https://github.com/joshuaswarren/omarchy-mlx), MIT License,
-Copyright © 2026 Joshua Warren and mlx-omarchy contributors.
-Its arithmetic is unchanged; the native Vulkan path does not link MLX.
-See [the license text](LICENSES/mlx-omarchy-MIT.txt).
-
 ## Qwen Flash Next
 
 The n-gram ID helpers translate Hugging Face transformers' `models/qwen4_exp/modeling_qwen4_exp.py` with renamed
@@ -580,6 +572,12 @@ extracted headers, with the same revision annotation. No revision was derived fr
 
 `release_chat_template.jinja` and `release_tokenizer_config.json` in the same folder are byte-identical copies of that
 revision's `chat_template.jinja` and `tokenizer_config.json`, under the same license.
+
+`tiny_mini_config.json` and the tensor table `tiny_mini_model_header.txt` in the same folder describe
+`hf-internal-testing/tiny-inkling2-mini` at revision `ee242a48af34ff0729518f4ac28cfcb847e470ab`, the tiny checkpoint
+that `docs/design/inkling-2-mini.md` names for same-engine exactness; its model card states no licence. The config is a
+byte-identical copy and the table holds only metadata from the `model.safetensors` header, no tensor data or weights.
+`tools/zig/inkling2_fixtures.py` rebuilds both, from that file or its extracted `model.header.json`.
 
 The Mini loop host/reference implementations in `zig/src/families/inkling2/loop.zig`, `loop_model.zig`, `loop_engine.zig`,
 `loop_math_cuda.zig`, the CUDA and Metal loop kernels and the stored-expert implementations in `modelopt.zig` and

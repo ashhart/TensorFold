@@ -49,6 +49,7 @@ test "main's Metal lane (metal/kv.zig): window mirror, 68-byte index keys, bf16 
     const kv = @embedFile("../metal/kv.zig");
     try has(kv, "return c.window + pipelines.max_rows;");
     try has(kv, "pub const index_key_bytes = 68;");
+    try has(kv, "pub const index_key_bf16_bytes = 256;");
     try has(kv, "const wbytes = 2 * @as(usize, windowSlots(c)) * c.head_dim * 2;");
     try has(@embedFile("../metal/pipelines.zig"), "pub const max_rows = 16;");
     const rel: metal.Release = .{ .layers = &.{} };
