@@ -102,8 +102,13 @@ H1 to H3, M1 and M2 can start now. C1 waits on Small's stack; C3 and M3 run the 
   - Past the cache, that is 25,087,464 bytes on Mini and 3,138,792 on the tiny checkpoint. HIP's draws keep no per-stream sampling rule, so there is no 32-byte rule buffer as on CUDA.
   - A Mini stream is 800,673,256 bytes at an 8,192-token context, 1,605,979,624 at 32,768, 4,827,205,096 at 131,072 and 34,891,976,168 at 1,048,576.
 - **The forward's scratch** is allocated once and shared by every stream. On Mini it is 848,778,624 bytes up to a 32,768-token context and 2,356,761,984 at 1,048,576.
+- **A prompt snapshot** (`hip_snapshot.zig`) walks the state through `kept_state.zig`, as CUDA's engine does.
+  - It copies each visit's kept K and V rows head by head, split where the ring wraps, then every conv state. On Mini that is 171,442,176 bytes plus 32,768 a position once the window is full.
+  - It restores into any slot whose context holds its position.
 - **The context.** Mini's config names `max_position_embeddings` only under `mtp_config`, so the HIP host reads no window. The state therefore refuses a context past `text_config.model_max_length` itself.
-- **The check.** `zig build -Dhip=true test-inkling2-hip-state-host` checks the sizes, the slots and the refusals without a device.
+- **The checks.**
+  - `zig build -Dhip=true test-inkling2-hip-state-host` checks the sizes, the refusals and the copy lists without a device.
+  - `zig build -Dhip=true inkling2-hip-state-test` saves, clobbers and restores seeded slots on the GPU, in place and at another capacity, and compares every byte.
 
 ## DSpark
 
