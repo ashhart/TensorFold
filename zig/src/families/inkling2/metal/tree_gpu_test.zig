@@ -172,6 +172,7 @@ pub fn buildSyntheticModel() !*model_.Model {
     var precisions: [24]layer_plan.Precision = undefined;
     for (&precisions, 0..) |*p, i| p.* = if (i < 20) .nvfp4 else .mxfp8;
     m.weight_plan = try layer_plan.build(&m.config.text, &precisions);
+    m.serial_chains = false;
     try m.initPipelines();
     errdefer {
         m.sample.deinit();
