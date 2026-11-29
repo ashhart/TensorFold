@@ -12,9 +12,9 @@ function unreadable(reason: string): RequestLogSnapshot {
 
 // `defaultPath` lets the desktop app name the log it configured for its own engine child.
 export function registerRequestLogView(options: {
-  // null is a definitive answer (a running launch with no request log); undefined means the
-  // desktop app has no engine service, and only then does the channel fall back to the parent env.
-  defaultPath?: () => string | null
+  // A string or null from the resolver is definitive (null = that launch logs nothing); undefined
+  // means no answer yet (no engine service), and only then does the parent environment govern.
+  defaultPath?: () => string | null | undefined
   // Injected by the host regression so the real channel can run without Electron.
   handle?: typeof handle
   requireSecurityRole?: typeof requireSecurityRole
@@ -23,9 +23,10 @@ export function registerRequestLogView(options: {
   const listener = async (_event: unknown, input: RequestLogReadInput = {}) => {
     authorize('operator', 'read the request log')
     const asked = typeof input?.path === 'string' ? input.path.trim() : ''
-    // A registered resolver answers definitively: its null is the running launch's own 'no log' or
-    // saved-map answer, so only a missing resolver (no engine service) reaches for the parent env.
-    const chosen = options.defaultPath ? options.defaultPath()?.trim() || null : process.env.TENSORFOLD_REQUEST_LOG?.trim() || null
+    // A resolver answer is definitive, so its empty string or null means 'no log' for this launch;
+    // only a missing answer (undefined) lets the parent environment name the file.
+    const resolved = options.defaultPath ? options.defaultPath() : undefined
+    const chosen = (resolved === undefined ? process.env.TENSORFOLD_REQUEST_LOG : resolved)?.trim() || null
     const path = asked || chosen
     if (!path) return unreadable('TENSORFOLD_REQUEST_LOG is not set for this machine.')
     if (path.includes('\u0000')) return unreadable('Choose a valid path to the request log.')

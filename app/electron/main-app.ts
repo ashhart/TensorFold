@@ -791,7 +791,9 @@ registerInputHistoryIpc({ reserveOperation: () => workspaceMutationGuard.reserve
 registerMessageQuoteIpc({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['input:quotes'] }) })
 registerReadableExportRuntime({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['export:readable'] }) })
 registerDocumentLibraryRuntime({ reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['documents:library'] }) })
-registerRequestLogView({ defaultPath: () => engineService()?.requestLogPath() ?? null })
+// An absent service answers undefined so the channel keeps the parent environment; a service's
+// own null is its launch's definitive 'no request log'.
+registerRequestLogView({ defaultPath: () => engineService()?.requestLogPath() })
 const attachmentTextService = createAttachmentTextService({ helperPath: computerHelperPath })
 handle('attachments:textCapability', () => { requireSecurityRole('operator', 'check local text extraction'); return attachmentTextService.getCapability() })
 handle('attachments:extractText', (_event, input) => { requireSecurityRole('operator', 'read text from a selected file'); return attachmentTextService.extract(input) })

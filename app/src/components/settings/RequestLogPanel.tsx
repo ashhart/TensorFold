@@ -16,6 +16,9 @@ export function RequestLogPanel() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const readSeq = useRef(0)
+  // True once the human typed a path: only then does Refresh resend it as an explicit override,
+  // so an auto-filled default never pins the view to a stale file across a relaunch.
+  const edited = useRef(false)
 
   const load = useCallback(async (requested?: string) => {
     const seq = readSeq.current + 1
@@ -26,7 +29,7 @@ export function RequestLogPanel() {
       const next = await api.requestLogViewRead(requested ? { path: requested } : {})
       if (seq !== readSeq.current) return
       setSnapshot(next)
-      setPath(current => (current ? current : next.path ?? ''))
+      setPath(current => (edited.current ? current : next.path ?? ''))
       setSelected(current => (current && next.entries.some(entry => entry.id === current) ? current : next.entries.at(-1)?.id ?? null))
     } catch (error) {
       if (seq === readSeq.current) setNotice(error instanceof Error ? error.message : String(error))
@@ -56,9 +59,9 @@ export function RequestLogPanel() {
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
         <div className="min-w-0 flex-1">
-          <Input value={path} onChange={event => setPath(event.target.value)} placeholder={envName} aria-label={envName} />
+          <Input value={path} onChange={event => { const next = event.target.value; edited.current = next.trim().length > 0; setPath(next) }} placeholder={envName} aria-label={envName} />
         </div>
-        <Button variant="default" onClick={() => void load(path.trim() || undefined)} disabled={busy}>{busy ? tx('Reading') : tx('Refresh')}</Button>
+        <Button variant="default" onClick={() => void load(edited.current ? path.trim() || undefined : undefined)} disabled={busy}>{busy ? tx('Reading') : tx('Refresh')}</Button>
       </div>
       {notice && <div role="alert" className="rounded-lg border border-line bg-card-2 px-3 py-2 text-[13px] text-ink-2">{notice}</div>}
       {snapshot && !snapshot.read && <div className="rounded-lg border border-line bg-card-2 px-3 py-2 text-[13px] text-ink-2">{snapshot.reason ?? tx('None')}</div>}
