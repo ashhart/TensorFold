@@ -17,6 +17,18 @@ pub fn draw(gpa: std.mem.Allocator, logits: []const u16, settings: ?lanes.Sampli
     };
 }
 
+/// A raw row's draw under a request's biases (none: `draw` itself); the row's words stay as they are.
+pub fn biased(gpa: std.mem.Allocator, words: []const u16, settings: ?lanes.Sampling, position: u64, mask: []const u32, entries: []const lanes.logit_bias.Entry) !u32 {
+    if (entries.len == 0) return draw(gpa, words, settings, position, mask);
+    return lanes.logit_bias.draw(gpa, words, settings, position, mask, entries);
+}
+
+/// A row the device already penalized and biased: a biased stream's bans are -inf there, skipped rather than refused.
+pub fn processed(gpa: std.mem.Allocator, words: []const u16, settings: ?lanes.Sampling, position: u64, mask: []const u32, has_bias: bool) !u32 {
+    if (!has_bias) return draw(gpa, words, settings, position, mask);
+    return lanes.logit_bias.draw(gpa, words, settings, position, mask, &.{});
+}
+
 test "candidate selection preserves full-vocabulary keyed draws and tie order" {
     const gpa = std.testing.allocator;
     const words = try gpa.alloc(u16, c.vocab);
@@ -156,4 +168,19 @@ test "bounded keyed draws refuse every nonfinite BF16 encoding even behind a mas
     words[31] = 0x3f80;
     try std.testing.expectError(error.NoAllowedQwenToken, draw(std.testing.allocator, &words, s, 0, &.{0}));
     try std.testing.expectError(error.NoAllowedQwenToken, draw(std.testing.allocator, &.{}, s, 0, &.{}));
+}
+
+test "bias defaults: Qwen Metal raw and CUDA processed draws retain main tokens and cached words" {
+    const a = std.testing.allocator;
+    const raw = [_]u16{ 0x3f80, 0x4000, 0x4040, 0x4040, 0x8000, 0 };
+    const mask = [_]u32{0b110011};
+    for ([_]?lanes.Sampling{ null, .{ .seed = 987, .temperature = 0 }, .{ .seed = 123, .temperature = 0.8, .top_k = 3, .top_p = 0.95 } }) |settings| {
+        for (0..64) |position| for ([_][]const u32{ &.{}, &mask }) |m| {
+            var words = raw;
+            const want = try draw(a, &raw, settings, position, m);
+            try std.testing.expectEqual(want, try biased(a, &words, settings, position, m, &.{}));
+            try std.testing.expectEqual(want, try processed(a, &words, settings, position, m, false));
+            try std.testing.expectEqualSlices(u16, &raw, &words);
+        };
+    }
 }
