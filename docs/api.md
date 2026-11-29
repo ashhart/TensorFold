@@ -2108,8 +2108,10 @@ conversation, so it continues after the socket closes.
 without an engine run. Its id continues like any other response.
 
 A key with the `inference` scope may open the socket; each create checks the key again. A removed key gets an `error`
-event with status 401 and close 1008, and changed scopes apply from the next create. A scoped key, and any key under
-`--confidential`, must send `store: false`, and its `previous_response_id` must be in the socket's cache.
+event with status 401 and close 1008, and changed scopes apply from the next create. A scoped key must send `store:
+false`, and its `previous_response_id` must be in the socket's cache. Under `--confidential` every key must send
+`store: false`, no turn is cached, and any `previous_response_id` other than null gets an `error` event with status
+403 and code `confidential`.
 
 | Event | The server |
 | --- | --- |

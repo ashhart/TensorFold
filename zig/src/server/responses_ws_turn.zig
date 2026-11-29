@@ -179,7 +179,7 @@ fn gateProblem(a: Allocator, r: request_gate.Refusal) Problem {
     };
 }
 
-/// A restricted key, or any under --confidential, sends ``store: false``; its parent must be in this socket's cache.
+/// ``store: false`` from a restricted key (its parent cached here) or any under --confidential (which refuses parents).
 fn bodyDenial(s: *const Session, scopes: auth_scope.Scopes, body: Value) ?auth_scope.Denial {
     const confidential = s.srv.config.confidential;
     if (scopes.admin and !confidential) return null;
