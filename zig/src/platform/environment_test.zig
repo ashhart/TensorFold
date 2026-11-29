@@ -368,6 +368,28 @@ test "environment: the Metal Qwen and slide-learning switches take their forms, 
     try t.expect(!(try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", null, false)) and !(try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", " ", false)) and !(try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", "0", false)) and try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", "1", false));
 }
 
+test "environment: BF16 matvec accepts only 1, 2, 4 or 8 and defaults to four" {
+    for ([_]u64{ 1, 2, 4, 8 }) |value| {
+        const raw = switch (value) {
+            1 => "1",
+            2 => "2",
+            4 => "4",
+            8 => "8",
+            else => unreachable,
+        };
+        try t.expectEqual(@as(?u64, value), try e.parse("TF_BF16_MATVEC_OUTPUTS", raw));
+        try t.expectEqual(value, try e.value(u32, "TF_BF16_MATVEC_OUTPUTS", raw, 4));
+    }
+    try t.expectEqual(@as(?u64, 4), try e.parse("TF_BF16_MATVEC_OUTPUTS", "04"));
+    for ([_]?[]const u8{ null, "", " ", "\t" }) |raw| try t.expectEqual(@as(u32, 4), try e.value(u32, "TF_BF16_MATVEC_OUTPUTS", raw, 4));
+    for ([_][]const u8{ "0", "3", "16", "4x", "-1" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse("TF_BF16_MATVEC_OUTPUTS", raw));
+        const why = (try e.refusal(a, Env{ .name = "TF_BF16_MATVEC_OUTPUTS", .raw = raw }, all)).?;
+        defer a.free(why);
+        try t.expect(std.mem.indexOf(u8, why, "TF_BF16_MATVEC_OUTPUTS") != null);
+    }
+}
+
 test "rank aliases name their flag and refuse from their retirement release" {
     const Row = struct { name: [:0]const u8, scope: e.Scope, flag: []const u8 };
     const rows = [_]Row{

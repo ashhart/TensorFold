@@ -287,6 +287,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_XPU_MTP` | tool, test | other |
 | `TF_ANE_COLUMNS` | release, tool, test | other |
 | `TF_ATTENTION_PV_FP32` | release, tool, test | other |
+| `TF_BF16_MATVEC_OUTPUTS` | release, tool, test | other |
 | `TF_BODY_FIXTURE` | release, tool, test | loads |
 | `TF_BODY_GATE_DUMP` | release, tool, test | logs-content |
 | `TF_CACHE_EVICT` | release, tool, test | other |

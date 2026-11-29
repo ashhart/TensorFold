@@ -17,6 +17,8 @@ const family = llama.family;
 
 const matvec_rows = [_]u32{ 1, 2, 4, 8, 16, 32 };
 const matvec_names = [_][]const u8{ "ll_matvec_1", "ll_matvec_2", "ll_matvec_4", "ll_matvec_8", "ll_matvec_16", "ll_matvec_32" };
+const matvec_outs = [_]u32{ 2, 4, 8 };
+const matvec_out_names = [_][]const u8{ "ll_matvec_1_o2", "ll_matvec_1_o4", "ll_matvec_1_o8" };
 const q4_names = [_][]const u8{ "ll_q4_matvec_1", "ll_q4_matvec_2", "ll_q4_matvec_4", "ll_q4_matvec_8", "ll_q4_matvec_16", "ll_q4_matvec_32" };
 
 /// The same enum and projection lists used by collect must cover every loader pipeline.
@@ -151,6 +153,17 @@ pub const Set = struct {
             errdefer p.deinit();
             try @import("contract").register(a, &s.matvec, &kernels, p, p.kernel());
         }
+        for (matvec_outs, matvec_out_names) |outputs, fun| {
+            functions[n] = fun;
+            n += 1;
+            var name_buf: [40]u8 = undefined;
+            if (!wanted(only, try std.fmt.bufPrint(&name_buf, "llama glue {s}", .{fun}))) continue;
+            const p = try a.create(dense.Matvec);
+            errdefer a.destroy(p);
+            p.* = try dense.Matvec.initOut(a, device, queue, 1, outputs, .none);
+            errdefer p.deinit();
+            try @import("contract").register(a, &s.matvec, &kernels, p, p.kernel());
+        }
         for (matvec_rows, q4_names) |rows, fun| {
             var name_buf: [40]u8 = undefined;
             if (!wanted(only, try std.fmt.bufPrint(&name_buf, "llama glue {s}", .{fun}))) continue;
@@ -260,6 +273,13 @@ pub const Set = struct {
                     errdefer p.deinit();
                     try @import("contract").register(a, &s.matvec, &kernels, p, p.kernel());
                 },
+                .matvec_multi_drops_tail => {
+                    const p = try a.create(dense.Matvec);
+                    errdefer a.destroy(p);
+                    p.* = try dense.Matvec.initOut(a, device, queue, 1, 4, m);
+                    errdefer p.deinit();
+                    try @import("contract").register(a, &s.matvec, &kernels, p, p.kernel());
+                },
                 .gemm_untransposed => if (tensor) {
                     const p = try a.create(dense.Gemm);
                     errdefer a.destroy(p);
@@ -326,6 +346,9 @@ pub fn limits(a: std.mem.Allocator, device: mtl.Device, tensor: bool, only: ?[]c
         .{ .name = "llama glue ll_merge_vec", .threads = 1024, .tg = 32 * 32 * 4 },
         .{ .name = "llama glue ll_argmax", .threads = 1024, .tg = 32 * 8 },
         .{ .name = "llama glue ll_matvec_1", .threads = 256, .tg = 0 },
+        .{ .name = "llama glue ll_matvec_1_o2", .threads = 256, .tg = 0 },
+        .{ .name = "llama glue ll_matvec_1_o4", .threads = 256, .tg = 0 },
+        .{ .name = "llama glue ll_matvec_1_o8", .threads = 256, .tg = 0 },
         .{ .name = "llama glue ll_matvec_2", .threads = 256, .tg = 0 },
         .{ .name = "llama glue ll_matvec_4", .threads = 256, .tg = 0 },
         .{ .name = "llama glue ll_matvec_8", .threads = 256, .tg = 0 },
