@@ -442,5 +442,6 @@ fn eql(x: []const u8, y: []const u8) bool {
 
 test {
     _ = @import("journal_log_test.zig");
+    _ = @import("journal_log_request_test.zig");
     _ = @import("journal_log_shape_test.zig");
 }
