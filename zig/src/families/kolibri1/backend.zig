@@ -305,12 +305,12 @@ pub const Kolibri = struct {
         return l;
     }
 
-    /// A drafted stream's restore inside the slab's rows: re-run from the slab's first, the drafter's taps as cold.
+    /// A drafted prompt within the slab, restored below a sliding window: re-run from row 0, its taps as cold.
     fn rebuild(x: *const Kolibri, s: *Stream) ?u32 {
         if (s.cached == 0 or !s.drafts or s.max_new < 2 or x.taps.slab == null) return null;
         const from: u32 = @intCast(s.prompt().len -| tap.slab_rows);
         if (from >= s.cached) return null; // the pass from the restore fills the whole slab already
-        if (from -| x.m.c.window < s.cached -| x.m.ring) return null; // a key the re-run reads is gone: fillers instead
+        if (from > 0 or s.cached >= x.m.c.window) return null; // a kept state: a sliding window's keys only
         s.rebuilt = from;
         return from;
     }

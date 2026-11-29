@@ -112,10 +112,9 @@ pub fn resumed(gpu: Gpu, model: []const u8, dir: []const u8, ids_file: []const u
     const reach = d.e.dims.reach();
     var bad: usize = 0;
     const Case = struct { name: []const u8, len: usize, at: u32, rebuilt: ?u32 };
-    const slab = kolibri1.taps.slab_rows;
     const cases = [_]Case{
         .{ .name = "before the reach", .len = 3001 + reach + 60, .at = 3001, .rebuilt = null },
-        .{ .name = "inside the reach", .len = 4001, .at = 3001, .rebuilt = 4001 - slab },
+        .{ .name = "inside the reach", .len = 4001, .at = 3001, .rebuilt = null }, // fillers
         .{ .name = "a short prompt", .len = 131, .at = 45, .rebuilt = 0 }, // the served benchmark's shape
     };
     for (cases) |c| {
@@ -130,12 +129,14 @@ pub fn resumed(gpu: Gpu, model: []const u8, dir: []const u8, ids_file: []const u
             const warm = try resumedRun(k, ids, p, saved, c.at, sampling, lo);
             defer gpa.free(warm.ran.reply);
             defer gpa.free(warm.slot);
-            const same = std.mem.eql(u8, cold.slot, warm.slot) and cold.ran.accepted == warm.ran.accepted and std.mem.eql(u32, cold.ran.reply, warm.ran.reply);
+            const reply = std.mem.eql(u32, cold.ran.reply, warm.ran.reply);
+            const fills = lo > 0 and c.at > lo; // the fallback: no drafts, the reply a cold one's
+            const same = if (fills) reply and warm.ran.accepted == 0 else std.mem.eql(u8, cold.slot, warm.slot) and cold.ran.accepted == warm.ran.accepted and reply;
             const re = std.meta.eql(warm.rebuilt, c.rebuilt);
             std.debug.print("RESULT kolibri1 drafter {s} ({s}): cold slot {x}, {d} drafts landed; resumed slot {x}, {d} drafts landed, rebuilt from {?d}; equal: {}\n", .{ c.name, if (sampling == null) "greedy" else "seeded", hash(cold.slot), cold.ran.accepted, hash(warm.slot), warm.ran.accepted, warm.rebuilt, same and re });
             if (!same or !re or cold.ran.accepted == 0) bad += 1;
         }
     }
     try check.expect(bad == 0, "kolibri1 drafter resume: {d} checks failed", .{bad});
-    check.pass("kolibri1 drafter resume: restored == cold (state, drafts, reply; greedy and seeded), before and inside the reach", .{});
+    check.pass("kolibri1 drafter resume: rebuilt == cold (state, drafts, reply; greedy and seeded); inside the reach fillers, reply == cold", .{});
 }
