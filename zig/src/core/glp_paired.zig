@@ -20,6 +20,14 @@ fn text(file: gguf.File, key: []const u8, why: *Why) Error!?[]const u8 {
     };
 }
 
+/// Base model and revision strings from a residual file, refusing any present non-string value.
+pub fn baseIdentity(file: gguf.File, why: *Why) Error!struct { model: []const u8, revision: []const u8 } {
+    const base_model = try text(file, "glp.base_model", why);
+    const repo_url = try text(file, "general.base_model.0.repo_url", why);
+    const base_revision = try text(file, "glp.base_revision", why);
+    return .{ .model = base_model orelse repo_url orelse "", .revision = base_revision orelse "" };
+}
+
 /// The unsigned integer a key holds, null when the key is absent; text, a float or a negative number is refused.
 fn count(file: gguf.File, key: []const u8, why: *Why) Error!?u64 {
     if (file.find(key) == null) return null;
