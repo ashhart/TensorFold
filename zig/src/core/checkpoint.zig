@@ -98,7 +98,11 @@ pub const Checkpoint = struct {
         var ck: Checkpoint = .{ .gpa = gpa, .io = io };
         errdefer ck.close();
         try ck.files.ensureTotalCapacityPrecise(gpa, names.len);
-        for (names, 0..) |name, i| ck.files.appendAssumeCapacity(try st.File.openHandlePrefixes(gpa, io, try bound.dupShard(i), name, &.{}));
+        for (names, 0..) |name, i| {
+            const f = try st.File.openHandlePrefixes(gpa, io, try bound.dupShard(i), name, &.{});
+            ck.files.appendAssumeCapacity(f);
+            try bound.verifyShardBytes(i, f.map.memory);
+        }
         if (try bound.readIndex(scratch)) |text| try @import("checkpoint_bindings.zig").validateText(scratch, text, names, ck.files.items, &.{});
         try bound.referenced();
         return ck;

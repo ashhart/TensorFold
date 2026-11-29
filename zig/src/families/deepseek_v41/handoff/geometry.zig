@@ -15,6 +15,7 @@ pub const cuda_tiles = cuda_nope / cuda_tile;
 /// CUDA index row: 128 e4m3 codes then one little-endian fp32 power-of-two scale.
 pub const cuda_index_fp8_bytes = 132;
 pub const cuda_index_bf16_bytes = 256;
+pub const max_page_bytes: u64 = 2 << 20;
 
 pub const Source = struct { layer: u32, ratio: u32 };
 
@@ -59,6 +60,8 @@ pub const Geometry = struct {
         var last: ?u32 = null;
         for (g.sources) |s| {
             if (s.layer >= g.layers or s.ratio == 0 or s.ratio > 2 or g.page % s.ratio != 0) return error.BadGeometry;
+            const page_bytes = @as(u64, g.page / s.ratio) * @as(u64, @max(g.head_dim, g.index_dim)) * 2;
+            if (page_bytes > max_page_bytes) return error.BadGeometry;
             if (last) |l| if (s.layer <= l) return error.BadGeometry;
             last = s.layer;
         }
@@ -84,4 +87,7 @@ test "the release geometry is valid and prices the release's rows" {
     var bad = release;
     bad.page = 100;
     try std.testing.expectError(error.BadGeometry, bad.check());
+    var wide = release;
+    wide.page = 4096;
+    try std.testing.expectError(error.BadGeometry, wide.check());
 }

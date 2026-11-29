@@ -49,13 +49,22 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .round_prof = try env.read(bool, "TF_DSV41_ROUND_PROF", false),
         .pool_tokens = try env.read(?u64, "TF_DSV41_POOL_TOKENS", null),
     };
-    const m = pkg.boot.Boot.open(gpa, io, o.dir, opts) catch |e| {
+    var bound = if (o.remote_prefill.on()) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, o.dir) else null;
+    defer if (bound) |*bn| bn.deinit();
+    var bound_opts = opts;
+    if (bound) |*bn| bound_opts.bound = bn;
+    const m = pkg.boot.Boot.open(gpa, io, o.dir, bound_opts) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 Metal engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
     const s = serve_lanes.Served.open(gpa, io, m.model(), o.dir, o.context) catch |e| {
         m.model().close(m);
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 Metal engine cannot start its lanes ({s})", .{@errorName(e)});
+        return null;
+    };
+    if (bound) |*bn| bn.referenced() catch |e| {
+        serve_lanes.Served.close(s);
+        problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 Metal engine cannot attach {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
     return .{ .engine = s.engine(), .close = serve_lanes.Served.close, .ctx = s, .halt = serve_lanes.Served.halt };

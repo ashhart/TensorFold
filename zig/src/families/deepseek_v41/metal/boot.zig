@@ -52,6 +52,7 @@ pub const Options = struct {
     max_images: u32 = 4,
     /// TF_DSV41_POOL_TOKENS: positions every slot shares (null: `context` positions a slot)
     pool_tokens: ?u64 = null,
+    bound: ?*const @import("core").checkpoint_identity.Bound = null,
 };
 
 /// The family's queue: Metal 4 under TF_METAL4=1, or by default when `metal4` holds, else Metal 3; the same kernels.
@@ -92,7 +93,7 @@ pub const Boot = struct {
         b.rows = null;
         b.kit = null;
         b.vw = null;
-        b.c = try readConfig(a, io, dir, o.small);
+        b.c = try Config.readBound(a, io, dir, o.bound, o.small);
         const c = &b.c;
         const blocks = try blocksOf(c.dspark_block);
         c.dspark_block = blocks.wide;
@@ -110,7 +111,7 @@ pub const Boot = struct {
         errdefer b.queue.deinit();
         b.p = try pipelines.Pipelines.load(a, b.device, c);
         errdefer b.p.deinit();
-        var pack = try host.pack.Pack.open(a, io, dir);
+        var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
         b.w = try model_weights.Model.load(a, io, b.device, b.queue, &pack, c, null);
         errdefer b.w.deinit();
@@ -130,7 +131,8 @@ pub const Boot = struct {
         const seats = pool.seatWords(&seat_buf, o.slots, limit, ps, pool_bufs.bytesPerBlock(c));
         std.log.info("dsv41 metal: {d} layers, {d} shards ({d} MiB mapped, {d} MiB copied), {s}, DSpark {s}", .{ c.layers, r.shards, r.shard_bytes >> 20, r.arena_bytes >> 20, seats, if (b.ds != null) "on" else "off" });
         const env: target_.Env = .{ .device = b.device, .queue = b.queue, .c = c, .p = &b.p, .tables = &b.tables, .s = &b.s, .model = b.w.view(), .lookup = lookup, .vision = if (b.vw) |*w| .{ .kit = &b.kit.?, .w = w } else null };
-        return serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null }, .{ .slots = o.slots, .limit = limit, .drafts = o.drafts, .cache_bytes = o.cache_bytes, .steps = o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .pool = ps, .identity = try identity(a, io, dir, b.device, b.ds != null) });
+        if (o.bound) |bn| try bn.referenced();
+        return serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null }, .{ .slots = o.slots, .limit = limit, .drafts = o.drafts, .cache_bytes = o.cache_bytes, .steps = o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .pool = ps, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
     }
 
     /// The tower's kernels and weights, and each layer's image routing bias attached to the backbone's layers.
@@ -140,9 +142,11 @@ pub const Boot = struct {
             std.log.err("dsv41 metal: --vision, but {s} has no vision tower (no vision.* tensors)", .{dir});
             return error.NoVisionTower;
         }
-        const path = try std.fs.path.join(b.a, &.{ dir, "config.json" });
-        defer b.a.free(path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, b.a, .limited(1 << 24));
+        const text = if (o.bound) |bn| try bn.readConfig(b.a) else blk: {
+            const path = try std.fs.path.join(b.a, &.{ dir, "config.json" });
+            defer b.a.free(path);
+            break :blk try std.Io.Dir.cwd().readFileAlloc(io, path, b.a, .limited(1 << 24));
+        };
         defer b.a.free(text);
         const cfg = (try vision.Config.parse(b.a, text, b.c.hidden)) orelse vision.Config{ .out_dim = b.c.hidden };
         b.kit = try vision.Kit.load(b.device);
@@ -168,10 +172,20 @@ pub const Boot = struct {
     }
 
     /// What a stored cost table is specific to: the chip, the config, the weight index and whether DSpark is loaded.
-    fn identity(a: Allocator, io: std.Io, dir: []const u8, device: mtl.Device, drafts: bool) !u64 {
+    fn identity(a: Allocator, io: std.Io, dir: []const u8, device: mtl.Device, drafts: bool, bound: ?*const @import("core").checkpoint_identity.Bound) !u64 {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.span(device.name()));
         h.update(&.{@intFromBool(drafts)});
+        if (bound) |bn| {
+            const cfg_bytes = try bn.readConfig(a);
+            defer a.free(cfg_bytes);
+            h.update(cfg_bytes);
+            if (try bn.readIndex(a)) |idx_bytes| {
+                defer a.free(idx_bytes);
+                h.update(idx_bytes);
+            }
+            return h.final() | 1;
+        }
         for ([_][]const u8{ "config.json", "model.safetensors.index.json" }) |name| {
             const path = try std.fs.path.join(a, &.{ dir, name });
             defer a.free(path);
@@ -191,15 +205,6 @@ pub const Boot = struct {
             std.log.err("dsv41 metal: {s}", .{why});
             return error.PoolTooLarge;
         }
-    }
-
-    fn readConfig(a: Allocator, io: std.Io, dir: []const u8, small: bool) !Config {
-        if (!small) return Config.read(a, io, dir);
-        const path = try std.fs.path.join(a, &.{ dir, "config.json" });
-        defer a.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24));
-        defer a.free(bytes);
-        return Config.parseShapes(a, bytes);
     }
 
     /// The Engram hashes (the canonical token map) and the packed row shards; null without Engram layers.
