@@ -87,14 +87,21 @@ __device__ __forceinline__ void vha(const __nv_bfloat16* __restrict__ o, const _
     const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= cols) return;
     const long long base = i / d * VH * d + i % d;
-    float z[VR];
+    // z over heads 0 .. 31 and 32 .. 63, each from 0, added once: vLLM's TP form at two ranks, an all-reduce of two.
+    float z[VR], w[VR];
 #pragma unroll
-    for (int r = 0; r < VR; ++r) z[r] = 0.0f;
-    for (int h = 0; h < VH; ++h) {
+    for (int r = 0; r < VR; ++r) z[r] = w[r] = 0.0f;
+    for (int h = 0; h < VH / 2; ++h) {
         const float a = __bfloat162float(o[base + static_cast<long long>(h) * d]);
+        const float b = __bfloat162float(o[base + static_cast<long long>(h + VH / 2) * d]);
 #pragma unroll
-        for (int r = 0; r < VR; ++r) z[r] = fmaf(su[h * VR + r], a, z[r]);
+        for (int r = 0; r < VR; ++r) {
+            z[r] = fmaf(su[h * VR + r], a, z[r]);
+            w[r] = fmaf(su[(h + VH / 2) * VR + r], b, w[r]);
+        }
     }
+#pragma unroll
+    for (int r = 0; r < VR; ++r) z[r] = __fadd_rn(z[r], w[r]);
     for (int h = 0; h < VH; ++h) {
         float y = 0.0f;
 #pragma unroll
