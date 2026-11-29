@@ -130,8 +130,8 @@ pub fn resumed(gpu: Gpu, model: []const u8, dir: []const u8, ids_file: []const u
             defer gpa.free(warm.ran.reply);
             defer gpa.free(warm.slot);
             const reply = std.mem.eql(u32, cold.ran.reply, warm.ran.reply);
-            const fills = lo > 0 and c.at > lo; // the fallback: no drafts, the reply a cold one's
-            const same = if (fills) reply and warm.ran.accepted == 0 else std.mem.eql(u8, cold.slot, warm.slot) and cold.ran.accepted == warm.ran.accepted and reply;
+            const fills = lo > 0 and c.at > lo; // the fallback: fillers, so the reply alone (a filler can be accepted)
+            const same = if (fills) reply else std.mem.eql(u8, cold.slot, warm.slot) and cold.ran.accepted == warm.ran.accepted and reply;
             const re = std.meta.eql(warm.rebuilt, c.rebuilt);
             std.debug.print("RESULT kolibri1 drafter {s} ({s}): cold slot {x}, {d} drafts landed; resumed slot {x}, {d} drafts landed, rebuilt from {?d}; equal: {}\n", .{ c.name, if (sampling == null) "greedy" else "seeded", hash(cold.slot), cold.ran.accepted, hash(warm.slot), warm.ran.accepted, warm.rebuilt, same and re });
             if (!same or !re or cold.ran.accepted == 0) bad += 1;
