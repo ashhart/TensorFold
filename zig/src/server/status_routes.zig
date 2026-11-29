@@ -19,6 +19,11 @@ const Inputs = @import("input_types.zig").Inputs;
 pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
     // draining: the engine is not asked, it may be stopping
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, try std.fmt.allocPrint(a, "{{\"status\": \"draining\", \"requests_in_progress\": {d}}}", .{srv.generating.load(.seq_cst)}));
+    // --allow-switch: a switch between models answers from its own state, never from a closed engine
+    const model_switch = @import("model_switch.zig");
+    const held = model_switch.lockRead(srv); // a switch cannot close the engine under this read (#4816)
+    defer model_switch.unlockRead(srv);
+    if (held) return switchHealth(srv, conn, a, srv.switch_state.?);
     var status: api.Status = .{};
     if (srv.idle_manager) |m| {
         m.readStatus(srv, &status, &.{}); // the manager lock guards the read: no closed-engine race with a park
@@ -38,6 +43,20 @@ fn unavailable(conn: *Conn, a: Allocator, status: api.Status) !void {
         return routes.sendValue(conn, a, 503, .{ .object = o });
     }
     return conn.sendJson(503, "{\"status\": \"unavailable\"}");
+}
+
+/// The health body while a model switch runs: the state and the live count, 503 once a step failed closed.
+fn switchHealth(srv: *Server, conn: *Conn, a: Allocator, sw: *@import("model_switch.zig").Switch) !void {
+    const model_switch = @import("model_switch.zig");
+    const o = try json.newObject(a);
+    const ok = model_switch.healthy(sw);
+    try o.put(a, "status", .{ .string = if (ok) "ok" else "unavailable" });
+    try o.put(a, "model", .{ .string = srv.config.served_name });
+    const live_body = try json.newObject(a);
+    try live_body.put(a, "requests_in_progress", try json.intValue(a, srv.generating.load(.seq_cst)));
+    try o.put(a, "live", .{ .object = live_body });
+    try o.put(a, "switch", try model_switch.object(a, sw));
+    routes.sendValue(conn, a, if (ok) 200 else 503, .{ .object = o });
 }
 
 /// The open health body: model, lanes, memory and live counts, then whichever of release, backend and GPU it knows.
@@ -73,6 +92,8 @@ pub fn openHealth(srv: *Server, a: Allocator, reset_peak: bool) !Value {
     }
     try o.put(a, "memory", .{ .object = memory });
     try o.put(a, "live", try live.snapshot(a, status));
+    // --allow-switch: the compact switch object is additive to this detailed body; keyed health stays {"status": "ok"}
+    if (srv.switch_state) |sw| try o.put(a, "switch", try @import("model_switch.zig").object(a, sw));
     const ident = srv.config.identity;
     for ([_][2][]const u8{
         .{ "version", ident.version },
@@ -96,7 +117,9 @@ pub fn manifestRoute(srv: *Server, conn: *Conn, a: Allocator) !void {
 pub fn models(srv: *Server, conn: *Conn, a: Allocator) !void {
     const o = try json.newObject(a);
     try o.put(a, "object", .{ .string = "list" });
-    try o.put(a, "data", .{ .array = try entries(srv, a, srv.config.model_ids) });
+    // --allow-switch: the listing names the served model only while READY
+    const ids = if (srv.switch_state) |sw| @import("model_switch.zig").modelIds(sw, srv.config.model_ids) else srv.config.model_ids;
+    try o.put(a, "data", .{ .array = try entries(srv, a, ids) });
     routes.sendValue(conn, a, 200, .{ .object = o });
 }
 
@@ -193,7 +216,13 @@ fn reasoningValue(
 pub fn metrics(srv: *Server, conn: *Conn, a: Allocator) void {
     var out: std.Io.Writer.Allocating = .init(a);
     const snap = srv.load.read(); // read first: it alone decides whether engine values render
-    if (srv.idle_manager) |m| {
+    const model_switch = @import("model_switch.zig");
+    const between = model_switch.lockRead(srv); // a switch cannot close the engine under this read
+    defer model_switch.unlockRead(srv);
+    if (between) {
+        // a switch holds no resident engine: the stand-in's zeros are no count, and the closed engine is never read
+        srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, .{ .healthy = false }, true)) catch return;
+    } else if (srv.idle_manager) |m| {
         var status: api.Status = .{};
         var streams: [512]u32 = undefined;
         const stub = m.readStatusParked(srv, &status, &streams); // the manager lock guards the read; no engine write
@@ -217,6 +246,7 @@ pub fn metrics(srv: *Server, conn: *Conn, a: Allocator) void {
     }
     @import("load_metrics.zig").render(&out.writer, snap, .{ .model = srv.config.served_name, .backend = srv.config.identity.backend, .version = srv.config.identity.version }) catch return;
     if (srv.config.admission.enabled()) @import("metrics.zig").renderAdmission(&out.writer, srv.admission.snapshot(srv.io)) catch return;
+    if (srv.switch_state) |sw| model_switch.renderMetric(&out.writer, sw) catch return;
     @import("load_metrics.zig").renderConnections(&out.writer, srv.open_connections.load(.acquire)) catch return;
     const body = out.written();
     conn.startResponse(200, null) catch return;
@@ -271,6 +301,17 @@ pub fn dashboard(srv: *Server, conn: *Conn, a: Allocator) void {
 
 pub fn stats(srv: *Server, conn: *Conn, a: Allocator) void {
     if (!srv.config.dashboard) return routes.unknown(conn, a);
+    // --allow-switch: between models there is no engine to read; the switch object says where it stands
+    const model_switch = @import("model_switch.zig");
+    const held = model_switch.lockRead(srv);
+    defer model_switch.unlockRead(srv);
+    if (held) {
+        const sw = srv.switch_state.?;
+        const o = json.newObject(a) catch return;
+        o.put(a, "status", .{ .string = if (model_switch.healthy(sw)) "switching" else "unavailable" }) catch return;
+        o.put(a, "switch", model_switch.object(a, sw) catch return) catch return;
+        return routes.sendValue(conn, a, if (model_switch.healthy(sw)) 200 else 503, .{ .object = o });
+    }
     var status: api.Status = .{};
     var memory: ?api.Memory = null;
     if (srv.idle_manager) |m| {
