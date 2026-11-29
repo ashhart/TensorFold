@@ -222,7 +222,8 @@ pub const Metal = struct {
             const ids = stream.prompt();
             if (r.win) {
                 if (r.sink != null or r.later or stream.images.len != 0) return error.InvalidGemmaPrompt;
-                try fwd.promptWindow(self.model, &self.scratch, r.cache, ids[at..end], at);
+                if (end == ids.len) try fwd.promptWindow(self.model, &self.scratch, r.cache, ids[at..end], at) else try fwd.fillWindow(self.model, &self.scratch, r.cache, ids[at..end], at);
+                self.gen += 1; // a decode scratch rewrite stales another stream's taps, like every other forward
                 lanes.prefill_widths.completed(self.gpa, stream, end - at);
                 if (end == ids.len) self.keepLast(r.cache, end - 1 - at);
                 return;
@@ -317,7 +318,7 @@ pub const Metal = struct {
         }
     }
 
-    /// One window or chunk a call at the whole pass's cuts (`max_rows` is never set: this family declares no chunk_invariant).
+    /// One window or chunk a call at the pass's cuts (`max_rows` is unset: no chunk_invariant).
     fn prefillStepFn(ptr: *anyopaque, stream: *lanes.Stream, _: u32) !bool {
         const self = cast(ptr);
         const f = self.fills.getPtr(stream) orelse try self.opening(stream);
@@ -334,7 +335,6 @@ pub const Metal = struct {
         const self = cast(ptr);
         if (self.fills.get(stream)) |f| stream.keepInterruptedPrefill(@intCast(f.pass.at));
     }
-
 
     /// The stream's images from `from` on through the tower into one buffer of rows (null: none), a span each.
     fn encodeImages(self: *Metal, stream: *const lanes.Stream, from: usize, spans: *std.ArrayList(prompt.Span)) !?mtl.Buffer {

@@ -146,7 +146,6 @@ pub const Weights = struct {
     }
 };
 
-
 /// MLX affine words, scales and biases [x.n, x.k] at x's width in the lane layout (reg order at 4/5/6-bit g64).
 pub fn packArrays(gpa: std.mem.Allocator, device: mtl.Device, owned: *std.ArrayList(mtl.Buffer), geo: cfg.Geometry, words: []const u32, scales: []const u16, biases: []const u16, x: Linear) !Linear {
     if (!device.tensorUnits()) return packRows(gpa, device, owned, words, scales, biases, x);
