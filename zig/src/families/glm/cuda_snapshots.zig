@@ -48,7 +48,19 @@ pub fn keepAs(e: anytype, id: u64) !void {
     const pool = if (e.snap_pages) |*p| p else return error.NoSnapshotCache;
     const profiled = e.prompt_profs[0] != null;
     const started: i96 = if (profiled) std.Io.Clock.awake.now(e.io).toNanoseconds() else 0;
-    const plan = try layout.Plan.init(&e.cur.st, &e.c, e.cur.st.pos, if (e.mtp) e.cur.st.mtp_len else null, heldPages(e, e.cur.st.pos));
+    const at = e.cur.st.pos;
+    const shared = heldPages(e, at);
+    const home = if (residentEligible(e, e.slot)) e.slot else null;
+    var plan: layout.Plan = undefined;
+    var full_len: usize = undefined;
+    if (home != null) {
+        const split = try layout.Plan.resident(&e.cur.st, &e.c, at, if (e.mtp) e.cur.st.mtp_len else null, shared);
+        plan = split.small;
+        full_len = split.small.len + split.latent.len;
+    } else {
+        plan = try layout.Plan.init(&e.cur.st, &e.c, at, if (e.mtp) e.cur.st.mtp_len else null, shared);
+        full_len = plan.len;
+    }
     var lease = try pool.take(plan.len);
     errdefer {
         cuda.completion.drain(e.d, e.stream, "a failed GLM snapshot copy did not drain");
@@ -58,10 +70,10 @@ pub fn keepAs(e: anytype, id: u64) !void {
     errdefer e.gpa.free(cur);
     try pool.move(e.stream, &lease, &plan, true);
     try e.stream.synchronize();
-    e.snaps.putAssumeCapacityNoClobber(id, .{ .lease = lease, .len = plan.len, .pos = e.cur.st.pos, .mtp_len = e.cur.st.mtp_len, .cur = cur, .bases = .{ e.cur.st.base, e.cur.st.mtp_base }, .shared = plan.shared });
+    e.snaps.putAssumeCapacityNoClobber(id, .{ .lease = lease, .len = plan.len, .full_len = full_len, .pos = at, .mtp_len = e.cur.st.mtp_len, .cur = cur, .bases = .{ e.cur.st.base, e.cur.st.mtp_base }, .shared = shared, .home = home });
     if (profiled) {
         const wall_ms: f64 = @as(f64, @floatFromInt(std.Io.Clock.awake.now(e.io).toNanoseconds() - started)) / 1e6;
-        std.log.info("glm prof snapshot rank={d} slot={d} id={d} pos={d} bytes={d} parts={d} wall_ms={d:.4}", .{ e.share.rank, e.slot, id, e.cur.st.pos, plan.len, plan.count, wall_ms });
+        std.log.info("glm prof snapshot rank={d} slot={d} id={d} pos={d} bytes={d} parts={d} wall_ms={d:.4}", .{ e.share.rank, e.slot, id, at, plan.len, plan.count, wall_ms });
     }
 }
 
@@ -94,6 +106,7 @@ pub fn seal(e: anytype, id: u64, mtp_len: usize, bases: [2]usize, cur: u64) !voi
     if (n == 0 or n > s.lease.ids.items.len * pages.page) return error.SnapshotSize;
     for (s.cur, 0..) |*b, i| b.* = @intCast(cur >> @intCast(i) & 1);
     s.len = n;
+    s.full_len = n;
     s.mtp_len = mtp_len;
     s.bases = bases;
 }
@@ -102,7 +115,23 @@ pub fn restore(e: anytype, id: u64) !void {
     const s = e.snaps.getPtr(id) orelse return error.NoKeptState;
     if (s.len == 0) return error.UnsealedState;
     const pool = if (e.snap_pages) |*p| p else return error.NoSnapshotCache;
-    // the kept state's own parity picks the half a live-half keep carries; the slot's dead half stays as it is
+    if (s.home == e.slot) {
+        copyOut(e, e.slot, id);
+        const kept = e.snaps.getPtr(id) orelse return error.NoKeptState;
+        if (kept.home == null) return restore(e, id);
+        const split = try layout.Plan.residentFor(&e.cur.st, &e.c, kept.pos, if (e.mtp) kept.mtp_len else null, kept.shared, kept.cur);
+        if (split.small.len != kept.len) return error.SnapshotSize;
+        errdefer cuda.completion.drain(e.d, e.stream, "a failed GLM resident restore did not drain");
+        try pool.move(e.stream, &kept.lease, &split.small, false);
+        try e.cur.st.restoreHost(e.stream, kept.pos, kept.mtp_len, kept.cur, kept.bases);
+        e.cur.in_head = 0;
+        try e.stream.synchronize();
+        return;
+    }
+    if (s.home != null) {
+        copyOut(e, s.home.?, null);
+        return restore(e, id);
+    }
     const plan = try layout.Plan.initFor(&e.cur.st, &e.c, s.pos, if (e.mtp) s.mtp_len else null, s.shared, s.cur);
     if (plan.len != s.len) return error.SnapshotSize;
     errdefer cuda.completion.drain(e.d, e.stream, "a failed GLM snapshot restore did not drain");
@@ -112,13 +141,166 @@ pub fn restore(e: anytype, id: u64) !void {
     try e.stream.synchronize();
 }
 
+fn residentEligible(e: anytype, slot: u32) bool {
+    if (!e.resident_snaps or e.snap_pages == null) return false;
+    const paged = if (e.pages) |p| p.paged(slot) else false;
+    return !paged;
+}
+
+/// The new lease a save needs; the finished sequence owns the latent prefix without another allocation.
+pub fn residentBytes(e: anytype, at: usize) u64 {
+    if (!residentEligible(e, e.slot)) return bytes(e, at);
+    const split = layout.Plan.resident(&e.cur.st, &e.c, at, if (e.mtp) e.cur.st.mtp_len else null, heldPages(e, at)) catch return std.math.maxInt(u64);
+    return pages.rounded(split.small.len) catch std.math.maxInt(u64);
+}
+
+pub fn residentAt(e: anytype, slot: u32) bool {
+    var it = e.snaps.iterator();
+    while (it.next()) |kv| if (kv.value_ptr.home == slot and kv.value_ptr.len != 0) return true;
+    return false;
+}
+
+fn newest(e: anytype, slot: u32, except: ?u64) ?u64 {
+    var best: ?u64 = null;
+    var at: usize = 0;
+    var it = e.snaps.iterator();
+    while (it.next()) |kv| {
+        if (kv.value_ptr.home != slot or kv.value_ptr.len == 0 or kv.key_ptr.* == except) continue;
+        if (best == null or kv.value_ptr.pos > at or (kv.value_ptr.pos == at and kv.key_ptr.* > best.?)) {
+            best = kv.key_ptr.*;
+            at = kv.value_ptr.pos;
+        }
+    }
+    return best;
+}
+
+fn pin(e: anytype, id: u64) void {
+    const s = e.snaps.get(id) orelse return;
+    const store = e.snap_store orelse return;
+    const owner = s.owner orelse return;
+    for (store.entries.items) |entry| if (entry.saved == owner) {
+        entry.borrowers += 1;
+        return;
+    };
+}
+
+fn unpin(e: anytype, id: u64) void {
+    const s = e.snaps.get(id) orelse return;
+    const store = e.snap_store orelse return;
+    const owner = s.owner orelse return;
+    for (store.entries.items) |entry| if (entry.saved == owner) {
+        entry.borrowers -|= 1;
+        return;
+    };
+}
+
+/// A failed copy cannot be restored after its slot is reset. Expire it; a borrowed entry's core cleanup may lag.
+fn forget(e: anytype, id: u64) void {
+    const s = e.snaps.getPtr(id) orelse return;
+    s.home = null;
+    s.len = 0;
+    const store = e.snap_store orelse {
+        drop(e, id);
+        return;
+    };
+    const owner = s.owner orelse {
+        drop(e, id);
+        return;
+    };
+    for (store.entries.items, 0..) |entry, i| if (entry.saved == owner) {
+        if (entry.borrowers == 0) store.remove(i) else store.expired(owner);
+        return;
+    };
+    drop(e, id);
+}
+
+fn materialize(e: anytype, id: u64) bool {
+    const s = e.snaps.get(id) orelse return true;
+    const home = s.home orelse return true;
+    if (home >= e.seqs.items.len or e.seqs.items[home] == null) {
+        forget(e, id);
+        return false;
+    }
+    const pool = if (e.snap_pages) |*p| p else return false;
+    const st = &e.seqs.items[home].?.st;
+    const plan = layout.Plan.initFor(st, &e.c, s.pos, if (e.mtp) s.mtp_len else null, s.shared, s.cur) catch {
+        forget(e, id);
+        return false;
+    };
+    if (plan.len != s.full_len) {
+        forget(e, id);
+        return false;
+    }
+    if (plan.len == s.len) {
+        e.snaps.getPtr(id).?.home = null;
+        return true;
+    }
+    const small = layout.Plan.residentFor(st, &e.c, s.pos, if (e.mtp) s.mtp_len else null, s.shared, s.cur) catch {
+        forget(e, id);
+        return false;
+    };
+    if (small.small.len != s.len) {
+        forget(e, id);
+        return false;
+    }
+    pin(e, id);
+    var lease = pool.take(plan.len) catch {
+        unpin(e, id);
+        forget(e, id);
+        return false;
+    };
+    var copied = true;
+    pool.moveResident(e.stream, &s.lease, &lease, &plan, &small.small) catch {
+        copied = false;
+    };
+    if (copied) e.stream.synchronize() catch {
+        copied = false;
+    };
+    const charged = pages.rounded(plan.len) catch 0;
+    if (!copied or charged == 0) {
+        cuda.completion.drain(e.d, e.stream, "a failed resident snapshot copy did not drain");
+        pool.give(&lease);
+        unpin(e, id);
+        forget(e, id);
+        return false;
+    }
+    if (e.snap_store) |store| if (s.owner) |owner| {
+        const old_charge = pages.rounded(s.len) catch 0;
+        if (!store.grow(owner, charged -| old_charge)) {
+            pool.give(&lease);
+            unpin(e, id);
+            forget(e, id);
+            return false;
+        }
+    };
+    var old = e.snaps.getPtr(id).?.lease;
+    const kept = e.snaps.getPtr(id).?;
+    kept.lease = lease;
+    kept.len = plan.len;
+    kept.home = null;
+    pool.give(&old);
+    unpin(e, id);
+    return true;
+}
+
+/// Before a slot is reset, copy its newest cut; failure forgets that cut and retries the largest earlier one left.
+pub fn copyOut(e: anytype, slot: u32, except: ?u64) void {
+    cuda.completion.drain(e.d, e.stream, "GLM slot reuse did not drain");
+    while (newest(e, slot, except)) |id| {
+        var failed: f64 = @floatFromInt(@intFromBool(!materialize(e, id)));
+        if (e.share.world > 1) failed = e.shared(failed) catch 1;
+        if (failed > 0) forget(e, id); // all ranks lose this cut when any rank cannot copy it
+    }
+}
+
 /// The pages below `at` the shared prompt store holds (TF_KV_SHARE): a kept state's copy leaves them out.
 fn heldPages(e: anytype, at: usize) usize {
     return if (e.share_pages) at / @import("cuda_state.zig").page_rows else 0;
 }
 
 pub fn holds(e: anytype, id: u64) bool {
-    return e.snaps.contains(id);
+    const s = e.snaps.get(id) orelse return false;
+    return s.len != 0; // an expired resident cut must take the cold-prefix fallback
 }
 
 pub fn drop(e: anytype, id: u64) void {

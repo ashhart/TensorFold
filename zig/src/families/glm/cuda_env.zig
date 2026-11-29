@@ -15,6 +15,15 @@ pub fn requestStartsAlone(learn_conversations: bool) !void {
     if (on and try kp.sharing() > 0) return error.GlmRequestStartsWithSharedKv;
 }
 
+/// TF_GLM_KEPT_SLOT=1 retains a finished sequence's latent rows; 0 restores copy-on-finish.
+pub fn keptSlot(get: *const fn ([:0]const u8) ?[]const u8, problem: *[]const u8) !bool {
+    const v = get("TF_GLM_KEPT_SLOT") orelse return true;
+    if (std.mem.eql(u8, v, "1")) return true;
+    if (std.mem.eql(u8, v, "0")) return false;
+    problem.* = "TF_GLM_KEPT_SLOT: 0 or 1";
+    return error.BadSetting;
+}
+
 /// TF_GLM_CONTEXT_CEILING: --context past config.json's window, as the attention has no rotary positions to stretch.
 pub const ceiling_switch = "TF_GLM_CONTEXT_CEILING";
 

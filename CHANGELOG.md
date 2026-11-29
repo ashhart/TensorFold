@@ -3,6 +3,7 @@
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
 ## Unreleased
+- CUDA GLM: finished conversation slots keep their latent rows and exact mixer state by default, so reuse copies only changed rows; reassignment copies the full selected cut, and a copy that does not fit falls back to the largest earlier cut that fits. `TF_GLM_KEPT_SLOT=0` restores the previous eager full copies.
 
 - Inkling 2 CUDA: DFlash2 drafting, exact against plain decoding, with kernel-contract records and an opt-in per-round trace (TF_INK2_ROUND_TRACE).
 
