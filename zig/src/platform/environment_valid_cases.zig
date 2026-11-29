@@ -83,6 +83,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_QWEN_KEEP_LATE", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_PDL", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN_PDL", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN_DECODE_W2", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN_DECODE_W2", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_PROMPT_SPLITK", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN_PROMPT_SPLITK", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_PROMPT_SPLITK_VERIFY", .raw = "0", .n = 0 },
