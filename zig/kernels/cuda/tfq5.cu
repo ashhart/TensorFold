@@ -1,5 +1,6 @@
 // TensorFold TFQ5 (1.5..5.0 bpw Weyl-Golden-Angle 16-bit Gaussian Trellis) CUDA Kernels.
 #include "common/qmm_frag.cuh"
+#include "common/tfq5_mma.cuh"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -351,12 +352,7 @@ __device__ void tfq5_prefill_f16_impl(
 
 #if __CUDA_ARCH__ >= 890
 __device__ __forceinline__ void tfq5_mma_e4m3_v(float (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2]) {
-    asm volatile(
-        "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
-        "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1])
-    );
+    tf_tfq5_mma::mma_e4m3_v(d, a, b);
 }
 
 __device__ __forceinline__ uint32_t tfq5_pack_e4m3_quad(uint32_t p, uint32_t lane, uint32_t src0, uint32_t src1) {
