@@ -175,6 +175,7 @@ fn buildSyntheticModel(gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Qu
     }
 
     m.config = syntheticConfig();
+    m.relbias_min = 0;
 
     var precs: [n_layers]layer_plan.Precision = @splat(.exl3);
     m.weight_plan = try layer_plan.build(&m.config.text, &precs);
