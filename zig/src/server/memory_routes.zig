@@ -12,6 +12,24 @@ pub fn get(srv: *Server, conn: *Conn, a: Allocator) !void {
     var device: ?api.Memory = null;
     var info: api.Info = srv.info;
     var status: api.Status = .{};
+    // --allow-switch: between models there is no engine to read, and the closed one must not be touched
+    const model_switch = @import("model_switch.zig");
+    const held = model_switch.lockRead(srv);
+    defer model_switch.unlockRead(srv);
+    if (held) {
+        const sw = srv.switch_state.?;
+        const o = try json.newObject(a);
+        try o.put(a, "schema_version", try json.intValue(a, 1));
+        if (process.read()) |p| {
+            const m = try json.newObject(a);
+            try m.put(a, "source", .{ .string = "darwin_rusage_info_v4" });
+            try m.put(a, "physical_footprint_bytes", try json.intValue(a, p.physical_footprint_bytes));
+            try m.put(a, "lifetime_peak_physical_footprint_bytes", try json.intValue(a, p.lifetime_peak_physical_footprint_bytes));
+            try o.put(a, "process", .{ .object = m });
+        }
+        try o.put(a, "switch", try model_switch.object(a, sw));
+        return routes.sendValue(conn, a, if (model_switch.healthy(sw)) 200 else 503, .{ .object = o });
+    }
     if (srv.idle_manager) |m| {
         device = m.readMemory(srv, false); // the manager lock guards the read; parked: no engine holds device memory
         info = m.readInfo(srv);
