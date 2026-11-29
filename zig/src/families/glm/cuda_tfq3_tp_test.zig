@@ -73,3 +73,38 @@ test "CUDA TFQ3: TP prompt pairing preserves other formats and single-rank behav
     try t.expect(tp.paired(false, 4, true));
     try t.expect(!tp.paired(false, 4, false));
 }
+
+fn configureTfq4(a: std.mem.Allocator, path: []const u8, world: usize) !void {
+    var c = Config{};
+    const result: anyerror!void = tp.configure(a, t.io, path, &c, world, "{}");
+    result catch |err| switch (err) {
+        error.UnsupportedTfq4Partition => return,
+        else => return err,
+    };
+    return error.TestUnexpectedResult;
+}
+
+test "CUDA TFQ3: TP configure refuses pure TFQ4 and releases host allocations while TP1 stays unchanged" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "pw_v4_e8p_tables.bin", .data = "table marker" });
+    var expert: [16]u8 = @splat(0);
+    const fmt = @import("cuda").tfq3_format;
+    std.mem.writeInt(u32, expert[0..4], fmt.magic_tfpw, .little);
+    std.mem.writeInt(u32, expert[4..8], fmt.format_version, .little);
+    std.mem.writeInt(u32, expert[12..16], 1, .little);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "layer_03.tffpw", .data = &expert });
+    try t.expect(@import("cuda_tfq3.zig").isTfq3(t.allocator, t.io, path));
+    var c = Config{};
+    for ([_]usize{ 2, 4 }) |world| {
+        try t.expectError(error.UnsupportedTfq4Partition, tp.configure(t.allocator, t.io, path, &c, world, "{}"));
+        try t.checkAllAllocationFailures(t.allocator, configureTfq4, .{ path, world });
+    }
+    const before = c;
+    try tp.configure(t.allocator, t.io, path, &c, 1, "{}");
+    try t.expectEqualDeep(before, c);
+    var d: @import("cuda").Driver = .{ .lib = undefined, .api = undefined };
+    try t.expectEqual(@as(?*@import("cuda_tfq3.zig").Store, null), try tp.open(t.allocator, t.io, &d, path, &c, try @import("cuda_shard.zig").Share.of(&c, 0, 1)));
+}

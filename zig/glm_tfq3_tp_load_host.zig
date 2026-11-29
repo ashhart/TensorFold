@@ -7,7 +7,11 @@ const t = std.testing;
 
 const Fake = struct {
     var live: usize = 0;
+    var calls: usize = 0;
+    var requests: [16]usize = undefined;
     fn alloc(ptr: *u64, n: usize) callconv(.c) c_int {
+        if (calls < requests.len) requests[calls] = n;
+        calls += 1;
         const bytes = std.heap.page_allocator.alloc(u8, n + 8) catch return 2;
         std.mem.writeInt(usize, bytes[0..8], n, .little);
         ptr.* = @intFromPtr(bytes.ptr) + 8;
@@ -136,5 +140,104 @@ test "CUDA TFQ3: TP production weight entry loads each rank's residual head and 
             w.deinit();
             try t.expectEqual(@as(usize, 0), Fake.live);
         };
+    };
+}
+
+fn tfq4Checkpoint(dir: std.Io.Dir, bits: u32) !void {
+    const fmt = cuda.tfq3_format;
+    const tf4 = fmt.tfq4;
+    try checkpoint(dir, .bf16, 4);
+    try dir.deleteFile(t.io, "pw_v3_tables.bin");
+    var tables: [tf4.tables_1024_bytes]u8 = @splat(0);
+    var header = std.mem.zeroes(tf4.PwV4Header);
+    header.magic = tf4.magic_tables;
+    header.version = tf4.format_version;
+    header.k_codes = tf4.k_codes_1024;
+    header.dim = tf4.dim;
+    header.table_kind = tf4.table_kind_true_e8p1024;
+    @memcpy(tables[0..@sizeOf(tf4.PwV4Header)], std.mem.asBytes(&header));
+    var at: usize = tf4.lut_offset;
+    while (at < tf4.lut_offset + tf4.lut_1024_bytes) : (at += 2)
+        std.mem.writeInt(u16, tables[at..][0..2], 0x3800, .little);
+    _ = try tf4.validatePwV4Tables(&tables);
+    try dir.writeFile(t.io, .{ .sub_path = "pw_v4_e8p_tables.bin", .data = &tables });
+    const words = fmt.tensorWords(512, 256, bits);
+    const scales = fmt.tensorScales(512, 256);
+    var h = std.mem.zeroes(fmt.TfpwHeader);
+    h.magic = fmt.magic_tfpw;
+    h.version = fmt.format_version;
+    h.layer_idx = 3;
+    h.num_experts = 1;
+    h.hidden_size = 256;
+    h.moe_inter = 512;
+    h.stream_words = 3 * words;
+    h.scale_halfs = 3 * scales;
+    h.off_meta = @sizeOf(fmt.TfpwHeader);
+    h.off_scales = fmt.section_align;
+    h.off_weights = 2 * fmt.section_align;
+    const bytes = try t.allocator.alloc(u8, @intCast(h.off_weights + h.stream_words * 4));
+    defer t.allocator.free(bytes);
+    @memset(bytes, 0);
+    @memcpy(bytes[0..@sizeOf(fmt.TfpwHeader)], std.mem.asBytes(&h));
+    var meta = std.mem.zeroes(fmt.TfpwExpertMeta);
+    meta.b_bits = bits;
+    meta.up_word_off = words;
+    meta.down_word_off = 2 * words;
+    meta.up_sc_off = @intCast(scales);
+    meta.down_sc_off = @intCast(2 * scales);
+    @memcpy(bytes[@intCast(h.off_meta)..][0..@sizeOf(fmt.TfpwExpertMeta)], std.mem.asBytes(&meta));
+    const parsed = try fmt.validateTfpw(bytes, 1, 256, 512, 3);
+    try t.expect(parsed.has_tfq4 and !parsed.has_tfq3);
+    try dir.writeFile(t.io, .{ .sub_path = "layer_03.tffpw", .data = bytes });
+}
+
+test "CUDA TFQ3: TP production weight entry refuses pure TFQ4 before reading TFQ3 tables or allocating" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+    var d = Fake.driver();
+    const c: glm.config.Config = .{ .hidden = 256, .vocab = 512, .moe_inter = 512 };
+    for ([_]u32{ 2, 225 }) |bits| {
+        try tfq4Checkpoint(tmp.dir, bits);
+        try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "pw_v3_tables.bin", .{}));
+        try t.expect(glm.tfq3.isTfq3(t.allocator, t.io, path));
+        for ([_]usize{ 2, 4 }) |world| for (0..world) |rank| {
+            Fake.calls = 0;
+            const share = try glm.shard.Share.of(&c, rank, world);
+            try t.expectError(error.UnsupportedTfq4Partition, glm.weights.load(t.allocator, t.io, &d, .{ .d = &d, .handle = null }, .{ .pack_dense = undefined, .lane = undefined }, path, c, share, &.{}, false));
+            try t.expectEqual(@as(usize, 0), Fake.calls);
+            try t.expectEqual(@as(usize, 0), Fake.live);
+        };
+    }
+}
+
+test "CUDA TFQ3: TP production weight entry rolls back every failed device allocation" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+    try checkpoint(tmp.dir, .bf16, 4);
+    var d = Fake.driver();
+    const c: glm.config.Config = .{ .hidden = 256, .vocab = 512 };
+    for ([_]usize{ 2, 4 }) |world| for (0..world) |rank| {
+        const share = try glm.shard.Share.of(&c, rank, world);
+        Fake.calls = 0;
+        var w = try glm.weights.load(t.allocator, t.io, &d, .{ .d = &d, .handle = null }, .{ .pack_dense = undefined, .lane = undefined }, path, c, share, &.{}, false);
+        const count = Fake.calls;
+        const requests = Fake.requests;
+        w.deinit();
+        try t.expect(count > 1 and count <= requests.len);
+        var cap: u64 = 0;
+        for (requests[0..count], 0..) |bytes, successful| {
+            Fake.calls = 0;
+            const previous = try cuda.memory.setAllocationLimit(cap);
+            defer _ = cuda.memory.setAllocationLimit(previous) catch unreachable;
+            try t.expectError(error.OutOfDeviceMemory, glm.weights.load(t.allocator, t.io, &d, .{ .d = &d, .handle = null }, .{ .pack_dense = undefined, .lane = undefined }, path, c, share, &.{}, false));
+            try t.expectEqual(successful, Fake.calls);
+            try t.expectEqual(@as(usize, 0), Fake.live);
+            try t.expectEqual(@as(u64, 0), cuda.memory.usage(false).device);
+            cap += bytes;
+        }
     };
 }

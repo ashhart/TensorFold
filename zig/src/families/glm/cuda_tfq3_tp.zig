@@ -107,6 +107,7 @@ const FileHash = struct {
 pub fn open(a: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, c: *const Config, share: Share) !?*@import("cuda_tfq3.zig").Store {
     const tf = @import("cuda_tfq3.zig");
     if (share.world == 1 or !tf.isTfq3(a, io, dir)) return null;
+    try refuseTfq4(a, io, dir);
     try admit(c, share.world, tf.hasNonMoe(a, io, dir));
     const group = try residualConfigFile(a, io, dir);
     const store = try tf.Store.openRouted(a, io, d, dir);
@@ -123,11 +124,23 @@ pub fn residualConfigFile(a: std.mem.Allocator, io: std.Io, dir: []const u8) !us
 }
 
 pub fn configure(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *Config, world: usize, text: []const u8) !void {
+    if (world != 1) try refuseTfq4(a, io, dir);
     const nonmoe = @import("cuda_tfq3.zig").hasNonMoe(a, io, dir);
     if (nonmoe) c.head_unit = 128;
     if (world == 1) return;
     try admit(c, world, nonmoe);
     _ = try residualConfig(a, text);
+}
+
+// Refuse TFQ4 before the routed-only store reads or uploads the TFQ3 table sidecar.
+fn refuseTfq4(a: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
+    const path = try std.fs.path.join(a, &.{ dir, "pw_v4_e8p_tables.bin" });
+    defer a.free(path);
+    std.Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    return error.UnsupportedTfq4Partition;
 }
 
 pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, partitioned: bool) ![32]u8 {
