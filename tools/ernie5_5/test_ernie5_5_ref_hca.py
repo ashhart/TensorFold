@@ -9,7 +9,7 @@ except ImportError:
     np = None
 
 if np is not None:
-    from ernie5_5_ref_formats import bf16
+    from ernie5_5_ref_formats import bf16, fp32
     from ernie5_5_ref_hca import HcaConfig, attend, compress, hca_block, rms_norm, turn, yarn_inv_freq
 
 CONFIG = Path(__file__).resolve().parents[2] / 'zig/src/families/ernie5_5/fixtures/config.json'
@@ -44,6 +44,22 @@ class PieceTests(unittest.TestCase):
         np.testing.assert_allclose(inv[25:], plain[25:] / 16, rtol=1e-15)
         self.assertTrue(np.all((inv[16:25] < plain[16:25]) & (inv[16:25] > plain[16:25] / 16)))
         np.testing.assert_allclose(yarn_inv_freq(c.theta, 64, 1.0, c.original, 32, 1), plain, rtol=1e-15)
+
+    def test_the_fp32_frequencies_turn_by_a_float32_table(self):
+        c = HcaConfig()
+        args = (c.theta, c.rope_dim, c.factor, c.original, c.beta_fast, c.beta_slow)
+        inv, inv32 = yarn_inv_freq(*args), yarn_inv_freq(*args, fp32=True)
+        self.assertEqual(inv32.dtype, np.float32)
+        np.testing.assert_allclose(inv32, inv, rtol=2 ** -21)  # a few float32 roundings from the float64 steps
+        x = np.zeros((3, 64))
+        x[:, 0::2] = 1  # every pair (1, 0): the turn writes cos and sin
+        pos = np.array([1, 4096, 65535])
+        y, y64 = turn(x, inv32, pos), turn(x, inv, pos)
+        np.testing.assert_array_equal(fp32(y), y)
+        a = (pos.astype(np.float32)[:, None] * inv32).astype(np.float64)  # the angle rounded to float32, then cos
+        np.testing.assert_array_equal(y[:, 0::2], fp32(np.cos(a)))
+        np.testing.assert_allclose(y, y64, rtol=0, atol=1e-2)
+        self.assertGreater(np.abs(y[2] - y64[2]).max(), 1e-6)  # at 65535 the float32 angle has moved
 
     def test_the_turn_moves_only_the_last_columns_and_turns_back(self):
         x = np.random.default_rng(1).normal(size=(5, 3, 16))
