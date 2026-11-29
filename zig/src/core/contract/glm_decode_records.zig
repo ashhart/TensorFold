@@ -1,0 +1,5 @@
+//! New GLM decode launches: resource measurements remain required before qualification.
+const r = @import("registry.zig");
+pub const records = [_]r.CudaRecord{
+    .{ .launch = .{ .name = "GLM decode roce_gather_post", .symbol = "roce_gather_post", .image = "roce_gather", .threads = 512, .min_sm = 80 }, .usage = r.none },
+};
