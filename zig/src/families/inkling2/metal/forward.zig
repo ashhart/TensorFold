@@ -20,6 +20,8 @@ const explain = @import("explain.zig");
 const prof = @import("profile.zig");
 const visit_impl = @import("forward_visit.zig");
 const Model = model_file.Model;
+const commit = @import("commit.zig");
+
 pub const Ref = state.Ref;
 pub const RowMeta = attention.RowMeta;
 pub const Draw = sample.Draw;
@@ -37,7 +39,7 @@ pub const Options = struct {
     meta: ?attention.RowMeta = null,
     draw: ?Draw = null,
     draws: []const ?Draw = &.{},
-    flight: ?*mtl.CommandBuffer = null,
+    flight: ?*commit.Set(mtl) = null,
     taps: ?state.Ref = null,
     images: []const ImageRows = &.{},
     profile: ?*prof.Profiler = null,
@@ -423,7 +425,9 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     const trace = if (options.flight == null) options.profile else null;
     const visits = m.weight_plan.visits[0..m.weight_plan.n_visits];
     if (trace) |p| p.visit_count = visits.len;
-    const cb = m.queue.commandBuffer();
+    var committed: commit.Set(mtl) = .{};
+    errdefer committed.abort();
+    var cb = m.queue.commandBuffer();
     var need_backup = false;
     for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) {
         need_backup = true;
@@ -455,6 +459,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
         try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .attention, vi);
         try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, trace, &scope, vi);
+        if (trace == null and commit.pieceBoundary(vi, visits.len, m.commit_visits)) try commit.submit(mtl, &committed, &cb, &e, m.queue, true);
     }
     try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .head, 0);
     if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
@@ -466,21 +471,18 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     }
     try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .cache, 0);
     commitFullHistories(m, e, s, segments, seg_meta[0..segments.len]);
-    const completed_cb = if (scope.buffer) |buffer| buffer else cb;
     if (trace == null) {
-        e.end();
-        cb.commit();
+        try commit.submit(mtl, &committed, &cb, &e, m.queue, false);
     } else try scope.end();
     for (segments) |seg| if (seg.cache.pending != null) {
         seg.cache.conv_backed_up = true;
     };
     if (options.flight) |flight| {
-        flight.* = completed_cb.retain();
+        committed.moveTo(flight);
         return;
     }
     if (trace != null) return;
-    cb.wait();
-    if (cb.failure()) |msg| {
+    if (committed.wait()) |msg| {
         std.log.err("inkling2_loop forward: {s}", .{msg});
         return error.GpuFailed;
     }
