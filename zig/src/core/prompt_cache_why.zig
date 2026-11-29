@@ -131,11 +131,8 @@ pub fn diagnose(s: *const pc.Store, prompt: []const u32, starts: []const u32, sp
         w.shared = @intCast(@min(k.at, prompt.len));
         return w;
     }
-    if (s.gone.match(s, prompt, from, spans)) |r| {
-        w.reason = r.reason;
-        w.shared = r.at;
-        return w;
-    }
+    const gone = s.gone.match(s, prompt, from, spans);
+    if (gone) |r| w.shared = r.at;
     var best: ?*const pc.Entry = null; // the kept prompt sharing the most, as the fork rule scans
     for (s.entries.items) |k| {
         const n = w.shared;
@@ -147,6 +144,10 @@ pub fn diagnose(s: *const pc.Store, prompt: []const u32, starts: []const u32, sp
             best = k;
         }
     }
+    if (best == null) if (gone) |r| {
+        w.reason = r.reason;
+        return w;
+    };
     const n = w.shared;
     if (n - from < SLACK) {
         w.reason = if (from > 0) .none else if (prompt.len < s.rules.min_prompt or prompt.len <= s.rules.lookahead) .too_short else .cold;
