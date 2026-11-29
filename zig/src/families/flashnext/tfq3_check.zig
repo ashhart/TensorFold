@@ -27,7 +27,7 @@ pub const Error = error{
     Tfq3Bits, // an expert width the kernels do not decode
     Tfq3Layer, // a layer file holding another layer
     Tfq3Table, // TFQ3 shards without the shared table, or a table too short or not version 3
-};
+} || format.row_signs.Error;
 
 pub const Span = format.Span;
 
@@ -122,6 +122,7 @@ pub fn tables(head: []const u8, file_len: usize) Error!void {
     if (head.len < 8 or file_len < tables_bytes) return error.Tfq3Table;
     if (std.mem.readInt(u32, head[0..4], .little) != magic_v3_tables or std.mem.readInt(u32, head[4..8], .little) != format_version) return error.UnsupportedQuantization;
     if (head.len < tables_bytes) return error.Tfq3Table;
+    _ = try format.row_signs.fromTables(head);
     for (0..6) |k| if (!std.math.isFinite(try read(f32, head, 8 + 4 * k))) return error.Tfq3Table;
     var at: usize = 64; // lut3, lut4, lut5 and the three c64 tables, all halves
     while (at < tables_bytes) : (at += 2) if (!finiteHalf(std.mem.readInt(u16, head[at..][0..2], .little))) return error.Tfq3Table;

@@ -13,3 +13,17 @@ pub fn steps(b: *std.Build, test_step: *std.Build.Step) void {
     b.step("test-glm-tfq3-sign-host", "Actual TFQ3 record boundaries through dense and KDA dispatch without Metal").dependOn(&sign_run.step);
     test_step.dependOn(&sign_run.step);
 }
+
+/// Compile the complete real Metal test module without linking; run its dry file tests on a matching host only.
+pub fn compileSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module) void {
+    const target = metal.resolved_target orelse b.graph.host;
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } };
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/glm_tfq3_test.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = imports });
+    const object = b.addTest(.{ .root_module = root, .emit_object = true });
+    _ = object.getEmittedBin();
+    b.step("build-glm-tfq3", "Compile the complete GLM TFQ3 Metal test object without linking or device execution").dependOn(&object.step);
+    if (target.result.os.tag != b.graph.host.result.os.tag or target.result.cpu.arch != b.graph.host.result.cpu.arch) return;
+    const dry_root = if (target.result.os.tag == .macos) root else b.createModule(.{ .root_source_file = b.path("zig/tests/glm_tfq3_dry_host.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = imports });
+    const dry = b.addTest(.{ .root_module = dry_root, .filters = &.{ "tfq3: a dry load", "tfq3: the loader checks", "tfq3: a 4-bit", "tfq3: a stray" } });
+    b.step("test-glm-tfq3-dry-host", "GLM TFQ3's actual file and dry-load tests; non-Mac hosts trap every Apple runtime call").dependOn(&b.addRunArtifact(dry).step);
+}

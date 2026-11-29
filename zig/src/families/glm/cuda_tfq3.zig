@@ -111,6 +111,7 @@ pub const Store = struct {
     tfq5: ?tfq5_mod.Store5 = null,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8) !*Store {
+        try cuda.tfq3_format.row_signs.glmNonMoeDirectory(io, dir);
         const s = try gpa.create(Store);
         errdefer gpa.destroy(s);
         var tables: cuda.DeviceBuffer = .{ .d = d, .ptr = 0, .len = 0 };
