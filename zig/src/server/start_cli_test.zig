@@ -32,7 +32,7 @@ pub const Run = struct {
     cancel_in_pull: bool = false,
     pulls: std.ArrayList([]const u8) = .empty,
 
-    fn init(a: Allocator, tmp: *std.testing.TmpDir) !Run {
+    pub fn init(a: Allocator, tmp: *std.testing.TmpDir) !Run {
         var r: Run = .{ .a = a, .env = .init(a), .dir = try fake.tmpPath(a, tmp), .root = undefined, .out = .init(a), .err = .init(a) };
         r.machine.setChip("Apple M5 Max");
         r.root = try r.path("hub");
@@ -43,11 +43,11 @@ pub const Run = struct {
         return r;
     }
 
-    fn path(r: *const Run, name: []const u8) ![]const u8 {
+    pub fn path(r: *const Run, name: []const u8) ![]const u8 {
         return std.fs.path.join(r.a, &.{ r.dir, name });
     }
 
-    fn command(r: *Run, argv: []const []const u8) !u8 {
+    pub fn command(r: *Run, argv: []const []const u8) !u8 {
         r.out.clearRetainingCapacity();
         r.err.clearRetainingCapacity();
         r.stdin = .fixed(r.input);
@@ -81,7 +81,7 @@ pub const Run = struct {
         return if (r.pull_code != 0 and r.pulls.items.len >= 2) r.pull_code else 0;
     }
 
-    fn cache(r: *Run) !void {
+    pub fn cache(r: *Run) !void {
         const repo = try std.fs.path.join(r.a, &.{ r.root, "models--Org--Model" });
         try std.Io.Dir.cwd().createDirPath(std.testing.io, try std.fs.path.join(r.a, &.{ repo, "refs" }));
         try std.Io.Dir.cwd().createDirPath(std.testing.io, try std.fs.path.join(r.a, &.{ repo, "snapshots", revision }));
@@ -95,7 +95,7 @@ pub const Run = struct {
         try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fs.path.join(r.a, &.{ draft, "snapshots", draft_revision, "config.json" }), .data = "{\"model_type\": \"qwen4_exp_draft\"}" });
     }
 
-    fn standIn(r: *Run, port: u16) !void {
+    pub fn standIn(r: *Run, port: u16) !void {
         return standInAt(r, port, "serve-stand-in");
     }
 
@@ -116,7 +116,7 @@ pub const Run = struct {
         r.self_exe = low_level;
     }
 
-    fn childGone(r: *Run) bool {
+    pub fn childGone(r: *Run) bool {
         const text = std.Io.Dir.cwd().readFileAlloc(std.testing.io, r.path("pid") catch return false, r.a, .limited(64)) catch return false;
         const pid = std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, text, " \n"), 10) catch return false;
         stop.releaseChild(pid);
