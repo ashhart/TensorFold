@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: Flash Next's `FZ_` switches take exactly `0` or `1`, and malformed `TF_FLASHNEXT_*` settings are refused at startup by name with their accepted forms, before the loader takes a stream (#3512).
+
 - Qwen3.8-27B on CUDA with `--kv-cache fp8`: `TF_QWEN_PROMPT_SPLITK=1` (off by default) runs a prompt chunk of at most 64 rows through split passes that spread the cached keys over every SM, so a short turn after a long kept conversation reaches its first token sooner; outputs are byte-identical to the tile kernel's, and `TF_QWEN_PROMPT_SPLITK_VERIFY=1` checks every such chunk against it (#5507, refs #5309).
 
 - App: the request log shows each request beside its reply, and a reply read from the log keeps its request and model (#5541, refs #3666).
