@@ -158,7 +158,7 @@ test "consumer order: A stamped, then B put in its place before the load: refuse
     defer bound.deinit();
     try replace(io, c.tmp, "a");
     var buf: [8 + head.len + 4096]u8 = undefined;
-    try std.testing.expectEqualSlices(u8, shard(&buf, 2049), try load(a, io, &bound));
+    try std.testing.expectEqualSlices(u8, shard(&buf, null), try load(a, io, &bound));
     try std.testing.expectError(error.CheckpointChanged, bound.name(a));
 }
 
@@ -191,11 +191,11 @@ test "a stale digest cache entry is not consulted: the name is the bytes' own" {
     const dir = try pathOf(a, c.tmp, "a");
     const truth = try checkpointId(a, io, dir);
     // a cache root holding a record for this very file, with a name nobody's bytes have
-    const root = try std.fs.path.join(a, &.{ ".zig-cache/tmp", c.tmp.sub_path, "cache" });
+    const root = try std.fs.path.join(a, &.{ ".zig-cache/tmp", &c.tmp.sub_path, "cache" });
     try Io.Dir.cwd().createDirPath(io, root);
     var d = try Io.Dir.cwd().openDir(io, root, .{});
     defer d.close(io);
-    const shard_file = try d.openFile(io, "../../a/model.safetensors", .{});
+    const shard_file = try d.openFile(io, "../a/model.safetensors", .{});
     defer shard_file.close(io);
     const key = try @import("digest_cache.zig").Key.of(shard_file, io);
     const stale = [_]@import("digest_cache.zig").Record{.{ .key = key, .value = .{ .sha256 = @splat(0) } }};
@@ -224,4 +224,17 @@ test "untouched: the name after the load is the folder's own, the one an equal c
     const full = try @import("checkpoint_identity.zig").fullWithCache(std.testing.allocator, io, dir, null);
     const short = full[0..8];
     try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "checkpoint-{x}", .{short}), named);
+}
+
+test "stamp closes opened handles when an opened shard fails Key.of" {
+    const io = std.testing.io;
+    var c: Case = .init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try checkpoint(io, c.tmp.dir, "bad", null);
+    var d = try c.tmp.dir.openDir(io, "bad", .{});
+    defer d.close(io);
+    try d.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = "{\"weight_map\":{\"w\":\"bad.safetensors\"}}" });
+    try d.createDir(io, "bad.safetensors", .default_dir);
+    try std.testing.expectError(error.DigestNotRegular, Bound.stamp(std.testing.allocator, io, try pathOf(a, c.tmp, "bad")));
 }
