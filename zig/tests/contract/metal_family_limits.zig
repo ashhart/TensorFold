@@ -82,11 +82,11 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "nemotron paged ")) {
         if (!assemble) return @as(Launch, undefined);
-        return pagedLaunch(a, device, d, fun);
+        return try pagedLaunch(a, device, d, fun);
     }
     if (std.mem.startsWith(u8, d.name, "nemotron attention ")) {
         if (!assemble) return @as(Launch, undefined);
-        return attentionLaunch(a, device, d, fun);
+        return try attentionLaunch(a, device, d, fun);
     }
     if (std.mem.startsWith(u8, d.name, "minimax_m3 ")) {
         if (!assemble) return @as(Launch, undefined);
