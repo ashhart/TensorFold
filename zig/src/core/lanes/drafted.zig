@@ -127,6 +127,7 @@ pub const Drafted = struct {
         x.prepares = d.hold_context_costs.len > 0; // the prepared tables stage this context before a draft
         var m = target;
         m.mtp = true;
+        m.draft_kv = d.draft_kv;
         m.speculate = true;
         m.speculate_early = false;
         m.allocate_shared_drafts = true;
