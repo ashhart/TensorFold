@@ -83,14 +83,19 @@ fn compare(a: std.mem.Allocator, name: []const u8, c: k1.config.Config, gate: bo
     return ok or !gate;
 }
 
-/// Every case of `dump_path`'s manifest: the checkpoint written here and matched to CUDA's, A and B run and compared.
-pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: []const u8, base: []const u8, ctl: fwd.Ctl, plant: Plant) !bool {
+/// Each manifest case: checkpoint rewritten, matched to CUDA's, A and B compared; the dump must be at `expect_rev`.
+pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: []const u8, expect_rev: []const u8, base: []const u8, ctl: fwd.Ctl, plant: Plant) !bool {
     var dd = try std.Io.Dir.cwd().openDir(io, dump_path, .{});
     defer dd.close(io);
     const man = try dd.readFileAlloc(io, "manifest", a, .limited(1 << 20));
     if (!std.mem.startsWith(u8, man, "kolibri1-fixture 1\n")) return error.NotADump;
     const at = (std.mem.indexOf(u8, man, "\nrev ") orelse return error.NotADump) + 5;
-    std.debug.print("info CUDA dump at rev {s}\n", .{man[at..][0 .. std.mem.indexOfScalar(u8, man[at..], '\n') orelse 0]});
+    const rev = man[at..][0 .. std.mem.indexOfScalar(u8, man[at..], '\n') orelse man.len - at];
+    if (!std.mem.eql(u8, rev, expect_rev)) {
+        std.debug.print("FAIL the dump is at rev {s}, the expected rev is {s}\n", .{ rev, expect_rev });
+        return false;
+    }
+    std.debug.print("info CUDA dump at rev {s} (expected)\n", .{rev});
     const ids = try a.alloc(u32, n);
     var prng = std.Random.DefaultPrng.init(fixture.prompt_seed);
     fixture.prompt(prng.random(), ids, 1024);
@@ -108,7 +113,7 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
         var dir = try std.Io.Dir.cwd().openDir(io, path, .{});
         defer dir.close(io);
         try fixture.write(gpa, io, dir, cs.shape);
-        const digest = &std.fmt.bytesToHex(try fixture.digest(gpa, io, dir), .lower);
+        const digest = &std.fmt.bytesToHex(try fixture.digest(gpa, io, path, dir), .lower);
         const same = std.mem.eql(u8, field(man, "case", cs.name) orelse "", digest);
         std.debug.print("{s} {s}: checkpoint sha256 {s} {s} CUDA's\n", .{ if (same) "PASS" else "FAIL", cs.name, digest, if (same) "==" else "!=" });
         if (!same) return false;

@@ -471,7 +471,7 @@ pub const Model = struct {
         const hk = c.kv_heads;
         const dh = c.head_dim;
         const lin: cuda.qlinear.Linear = .{ .lane = &o.k.lane };
-        if (m.routes) |r| if (r.at + n > r.rows) return error.RoutesOutOfRange; // before any work is queued
+        if (m.routes) |r| if (r.at + n > r.rows) return error.RoutesOutOfRange; // before any layer is launched (forward has staged the inputs)
         try o.embed(w.embed, m.s.ids, n, c.hidden, m.s.x, m.s.res);
         try o.rms(m.s.res, w.layers[0].input_norm, m.s.x, n, c.hidden, c.eps);
         const slots_e = c.top_k + 1;

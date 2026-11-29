@@ -44,8 +44,16 @@ pub fn prompt(r: std.Random, out: []u32, vocab: usize) void {
     for (out) |*t| t.* = r.uintLessThan(u32, @intCast(vocab));
 }
 
-/// sha256 over `dir`'s config.json then model.safetensors: two boxes wrote the same checkpoint iff these match.
-pub fn digest(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) ![32]u8 {
+/// sha256 of `dir`'s config.json then model.safetensors; refused unless the loader resolves `path` to that one file.
+pub fn digest(gpa: std.mem.Allocator, io: std.Io, path: []const u8, dir: std.Io.Dir) ![32]u8 {
+    const files = try core.checkpoint_host.shardFiles(gpa, io, path);
+    defer {
+        for (files) |f| gpa.free(f);
+        gpa.free(files);
+    }
+    const want = try std.fmt.allocPrint(gpa, "{s}/model.safetensors", .{path});
+    defer gpa.free(want);
+    if (files.len != 1 or !std.mem.eql(u8, files[0], want)) return error.StaleCheckpoint;
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     for ([_][]const u8{ "config.json", "model.safetensors" }) |name| {
         const bytes = try dir.readFileAlloc(io, name, gpa, .limited(1 << 32));
@@ -71,8 +79,7 @@ pub const dump = struct {
 /// A route slot no backend writes: route buffers start filled with it, so a missed copy shows.
 pub const poison: u32 = 0xffff_ffff;
 
-/// The first row (layer-major, `[layer][row][top_k + 1]`) that is not a route: unwritten, an id past the experts,
-/// a repeat, or the shared slot (id `experts`) anywhere but last.
+/// The first `[layer][row][top_k + 1]` row not a route: unwritten, past the experts, repeated, shared slot not last.
 pub fn badRoute(routes: []const u32, rows: usize, top_k: usize, experts: usize) ?struct { layer: usize, row: usize } {
     const slots = top_k + 1;
     for (0..routes.len / (rows * slots)) |l| for (0..rows) |r| {
