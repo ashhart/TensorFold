@@ -173,38 +173,9 @@ pub const HfText = struct {
 
     /// chat_template.jinja, else chat_template.json, else tokenizer_config.json's (named: "default", and "tool_use").
     fn readTemplates(t: *HfText, io: std.Io, a: Allocator, dir: []const u8, config: std.json.Value) !void {
-        const jinja = try std.fs.path.join(a, &.{ dir, "chat_template.jinja" });
-        if (std.Io.Dir.cwd().readFileAlloc(io, jinja, a, .limited(16 << 20))) |s| {
-            t.source = s;
-            return;
-        } else |_| {}
-        const sidecar = readJson(io, a, dir, "chat_template.json");
-        if (sidecar == .object) if (sidecar.object.get("chat_template")) |s| if (s == .string) {
-            t.source = s.string;
-            return;
-        };
-        if (config != .object) return;
-        const found = config.object.get("chat_template") orelse return;
-        switch (found) {
-            .string => |s| t.source = s,
-            .array => |list| for (list.items) |entry| {
-                if (entry != .object) continue;
-                const name = entry.object.get("name") orelse continue;
-                const body = entry.object.get("template") orelse continue;
-                if (name != .string or body != .string) continue;
-                if (std.mem.eql(u8, name.string, "default")) t.source = body.string;
-                if (std.mem.eql(u8, name.string, "tool_use")) t.tool_source = body.string;
-            },
-            .object => |o| {
-                if (o.get("default")) |d| if (d == .string) {
-                    t.source = d.string;
-                };
-                if (o.get("tool_use")) |d| if (d == .string) {
-                    t.tool_source = d.string;
-                };
-            },
-            else => {},
-        }
+        const found = files.templates(io, a, dir, config);
+        t.source = found.source;
+        t.tool_source = found.tool_source;
     }
 
     /// Shared model/generation EOS, plus the tokenizer's chat end when declared.
