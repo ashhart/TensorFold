@@ -4,10 +4,10 @@ const mtl = @import("metal");
 const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const limits = @import("contract").limits;
-const Launch = @import("metal_limits.zig").Launch;
-const preM5 = @import("metal_limits.zig").preM5;
-const attentionLaunch = @import("metal_limits.zig").attentionLaunch;
-const pagedLaunch = @import("metal_limits.zig").pagedLaunch;
+const Launch = @import("metal_launch_helpers.zig").Launch;
+const preM5 = @import("metal_launch_helpers.zig").preM5;
+const attentionLaunch = @import("metal_launch_helpers.zig").attentionLaunch;
+const pagedLaunch = @import("metal_launch_helpers.zig").pagedLaunch;
 
 /// These families' launch sources, or null when the name belongs to another resolver.
 pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) !?Launch {
@@ -32,6 +32,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
             @import("inkling2_metal").runtime
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 tree "))
             @import("inkling2_metal").tree
+        else if (std.mem.startsWith(u8, d.name, "metal inkling2 small "))
+            @import("inkling2_metal").small_ops
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 loop "))
             @import("inkling2_metal").loop
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 experts "))
