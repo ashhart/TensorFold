@@ -410,6 +410,23 @@ serves 147.5 and 112.0 tok/s.
 (at the `v0.6.6` tag) builds the workload and
 `tools/shared_prefix_load.py` sends it (`--concurrency`, `--mem` for the memory peak).
 
+### DSpine window on sm_120
+
+With `tencent/Qwen3.8-27B-DSpine-b16` as the `--drafter`, `TF_DSPINE_WINDOW=4096` narrows the drafter's
+sliding window from the checkpoint's 8192. It is optional, and unset keeps the checkpoint's window; replies are
+token-identical either way. The measurements below support it only for the card and workload they cover, not as
+a default:
+
+- One RTX PRO 4500 Blackwell (sm_120, 200 W) on release 1.2.9, `--context 131072 --kv-cache fp8
+  --prompt-cache-gib 0 --parallel 1`, 8 SWE-rebench OpenHands agent turns cut at about 7.6k and 14k prompt
+  tokens, 512-token cap, T=0 and T=1, thinking off and `xhigh`: DSpine against DFlash2 by geometric mean is
+  1.202 at 8192, 1.255 at 4096 and 1.241 at 2048, with equal token hashes across all boots (#2592). 4096 is the
+  best of the three overall; 2048 loses at 14k, where the prompt is longer than the window.
+- Caveat: on one RTX 5090 (sm_120, 170 SMs) with stock main `c464c9128` (1.3.6), `--kv-cache fp8 --context 32768`,
+  one stream, greedy, 27 short prompts at the checkpoint's window, DSpine against DFlash2 is +24% on tool calls,
+  +12% on code, +1% on JSON, -14% with thinking on and -19% on prose (#2592). There the gain depends on the kind
+  of text, so measure your own workload before setting the window.
+
 ### Structured output
 
 With `pip install 'tensorfold[grammar]'` (xgrammar), serving on one or two GPUs enforces `response_format` and the
