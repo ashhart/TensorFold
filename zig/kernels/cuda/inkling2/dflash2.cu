@@ -227,7 +227,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_ink2_df2_attend(
       float mx = maximum[g];
 #pragma unroll
       for (int o = 16; o > 0; o >>= 1) {
-        const float other = __shfl_xor_sync(0xffffffffu, score, o);
+        const float other = __shfl_xor_sync(0xffffffffu, mx, o);
         nan |= __any_sync(0xffffffffu, isnan(score));
         mx = fmaxf(mx, other);
       }
