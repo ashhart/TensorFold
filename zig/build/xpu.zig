@@ -145,6 +145,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     module.addImport("core", runner_core);
     module.addImport("ze", ze_mod);
     module.addImport("xpu_tp", tp_mod);
+    module.addImport("device_id", device_id_mod);
     const exe = b.addExecutable(.{ .name = "xpu-qwen27", .root_module = module });
     const install = b.addInstallArtifact(exe, .{});
     b.step("xpu-qwen27", "Build the Qwen3.8-27B XPU forward runner (needs ocloc, a C++17 compiler and nGEN headers)").dependOn(&install.step);
