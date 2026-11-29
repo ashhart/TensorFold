@@ -170,6 +170,7 @@ test "environment: Flash Next EXL3 rows keep their bounds, exact words and exact
         .{ "TF_FLASHNEXT_EXL3_ROUTED", "DEVICE" },
         .{ "TF_FLASHNEXT_EXL3_ARCH", "1" },
         .{ "TENSORFOLD_MEMORY_RESERVE_GIB", "-0.5" },
+        .{ "TENSORFOLD_MEMORY_RESERVE_GIB", " 0.5 " },
     }) |c| try t.expectError(error.InvalidEnvironment, e.parse(c[0], c[1]));
     try t.expectEqual(@as(?u64, 0), try e.parse("TF_FLASHNEXT_EXL3_ROUTED", "host"));
     try t.expectEqual(@as(?u64, 0), try e.parse("TF_FLASHNEXT_PLE_READ", "map"));
@@ -452,4 +453,16 @@ test "environment: a malformed calibration setting stops a Metal start naming th
         // a CUDA start does not check these rows: the engine's own reader refuses them when it measures
         try t.expect((try e.refusal(a, Env{ .name = c.name, .raw = c.raw }, .{ .cuda = true })) == null);
     }
+}
+
+test "environment: Flash Next EXL3 settings are ignored under non-Flash-Next CUDA models" {
+    const OnlyRouted = struct {
+        pub fn get(_: @This(), name: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, name, "TF_FLASHNEXT_EXL3_ROUTED")) "DEVICE" else null;
+        }
+    };
+    try t.expect((try e.refusal(a, OnlyRouted{}, .{ .cuda = true })) == null);
+    const why = (try e.refusal(a, OnlyRouted{}, .{ .cuda = true, .flashnext = true })).?;
+    defer a.free(why);
+    try t.expect(std.mem.indexOf(u8, why, "TF_FLASHNEXT_EXL3_ROUTED=\"DEVICE\"") != null);
 }
