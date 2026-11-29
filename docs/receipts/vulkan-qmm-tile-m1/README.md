@@ -1,6 +1,6 @@
 # qmm_q4_tile receipts, Apple M1 (13-inch)
 
-Qwen3.5-2B 4-bit, 64 greedy steps, two runs per process. Old build is #1990's head (the vec4 build, ELF `46571f11`), new build is #2015's head (ELF `6e6f47f2`). Both include the float32 fix. The ELFs were built before the comment and name commits that sit above them; those commits change no code.
+Qwen3.5-2B 4-bit, 64 greedy steps, two runs per process. Old build: source commit `e742e023` (#1990's code head), `tf-qwen35-model` ELF sha256 prefix `46571f11`. New build: source commit `2a5a06c2` (#2015's head), ELF sha256 prefix `6e6f47f2`. Both include the float32 fix. The ELFs were built before the comment and name commits that sit above them; those commits change no code. Only the 10-hex prefixes of these two ELFs' SHA-256 values were retained in the raw output; the full values and byte sizes were not kept for this run (they are recorded for every later receipt, e.g. `fixed-heads-summary.json`'s `elfs` block).
 Each case ran three old and three new processes, interleaved in both orders (old,new,new,old,old,new). Every process ran under `taskset` on the four P cores (CPU 4-7). Run 2 is the prefill plus 63 decode steps plus the per-step logits readback. Linux 7.3.0-2-20261110.1-lab-ARCH, started 2026-11-12 16:16Z, GPU timeouts 0. All 18 processes returned 0 with the pinned ids and the pinned logits digest.
 
 | Case | Old run 2 (median) | New run 2 (median) | Gain: median (pair range) | Logits digest, all six processes |
@@ -39,10 +39,10 @@ An earlier measurement, on the build before the last tile was padded (`a2dcaa1d`
 
 Files:
 
-- `pinned-heads-summary.json` holds every process row, the pairs, the ELF hashes and the setup of the pinned run in the first table. It is generated from the raw run output.
+- `pinned-heads-summary.json` holds every process row, the pairs, the source commits and ELF hash prefixes and the setup of the pinned run in the first table. It is generated from the raw run output.
 - `fixed-heads-summary.json` is the same for the unpinned run of 2026-11-11 in the second table.
 - `summary.json` is the first version's summary (earlier builds, earlier environment, both tile builds). It stays as the record of those runs.
-- `runners-2a5a06c2/` holds the output of the ten contract and stage runners at #2015's head (`2a5a06c2`, 2026-11-12, GPU timeouts 0), one file per runner, with `log.txt` listing the exit codes. `tf-vulkan-kernel-contract.txt` includes `qmm_q4_tile_f32`: four kernels pass gates 1 to 4, eight controls caught. `tf-stage1-gpu.txt` holds the projection cases with `tile=identical` (the tiled image against the default image, byte for byte, on the bf16 projections). No byte-level comparison of the f32 tile image against `qmm_f32` exists; the equal logits digests of the two heads are the identity evidence for it.
+- `runners-2a5a06c2/` holds the output of the ten contract and stage runners at #2015's head (`2a5a06c2`, 2026-11-12, GPU timeouts 0), one file per runner, with `log.txt` listing the exit codes. `tf-vulkan-kernel-contract.txt` includes `qmm_q4_tile_f32`: four kernels pass gates 1 to 4, eight controls caught. That runner output predates `qmm_q4_tile_rows` joining the contract on the sibling #2017; the current contract covers five kernels. `tf-stage1-gpu.txt` holds the projection cases with `tile=identical` (the tiled image against the default image, byte for byte, on the bf16 projections). No byte-level comparison of the f32 tile image against `qmm_f32` exists; the equal logits digests of the two heads are the identity evidence for it.
 - `PREREG.md` was written before the first GPU run. Its addendum, written after the final pairs, says what changed and why.
 - `raw-files-sha256.txt` lists the SHA-256 of every raw run file the summary was generated from (`final/` and `interim/`) for `summary.json`.
 
