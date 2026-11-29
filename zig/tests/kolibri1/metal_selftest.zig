@@ -13,8 +13,9 @@ const usage =
     \\  DIR    holds the seeded checkpoint (written when DIR has no config.json; default kolibri1-selftest)
     \\  plant  a planted fault: glue:1-3, rows:1-3 or moe:1-3 in the kernels; swap:1 or route:1 on a copy of
     \\         Metal's outputs for the exact gate (one row's token, one row's route); the run must fail (exit 1)
-    \\       tf-kolibri-metal against DUMP [--dir BASE] [--plant BLOCK:N]
+    \\       tf-kolibri-metal against DUMP --rev SHA [--dir BASE] [--plant BLOCK:N]
     \\  DUMP   a CUDA `kolibri-fixture` dump: its checkpoints rewritten under BASE (default kolibri1-against) and
+    \\         refused unless its manifest names SHA (the full CUDA head, required); each checkpoint dir must be fresh
     \\         matched by sha256; every token and route must equal CUDA's on the -exact cases (others: info);
     \\         plant glue/rows/moe as above, or token:1 / route:1 on the copy of CUDA's dump
     \\Exit 0: every gate passed; 1: a gate failed; 2: usage or setup.
@@ -144,10 +145,13 @@ fn against(init: std.process.Init, args: []const [:0]const u8) !u8 {
     var base: []const u8 = "kolibri1-against";
     var ctl: fwd.Ctl = .{};
     var host: vs.Plant = .none;
+    var expect: ?[]const u8 = null;
     var i: usize = 1;
     while (i + 1 < args.len) : (i += 2) {
         if (std.mem.eql(u8, args[i], "--dir")) {
             base = args[i + 1];
+        } else if (std.mem.eql(u8, args[i], "--rev")) {
+            expect = args[i + 1];
         } else if (std.mem.eql(u8, args[i], "--plant")) {
             if (std.mem.eql(u8, args[i + 1], "token:1")) host = .token else if (std.mem.eql(u8, args[i + 1], "route:1")) host = .route else {
                 const p = plant(args[i + 1]) catch return usageExit();
@@ -156,10 +160,10 @@ fn against(init: std.process.Init, args: []const [:0]const u8) !u8 {
             }
         } else return usageExit();
     }
-    if (i != args.len) return usageExit();
+    if (i != args.len or expect == null) return usageExit();
     var arena: std.heap.ArenaAllocator = .init(init.gpa);
     defer arena.deinit();
-    const ok = try vs.run(arena.allocator(), init.gpa, init.io, args[0], base, ctl, host);
+    const ok = try vs.run(arena.allocator(), init.gpa, init.io, args[0], expect.?, base, ctl, host);
     const planted = ctl.glue + ctl.rows + ctl.moe != 0 or host != .none;
     std.debug.print("{s} kolibri1 metal against cuda{s}\n", .{ if (ok) "PASS" else "FAIL", if (planted) " (planted)" else "" });
     return if (ok) 0 else 1;

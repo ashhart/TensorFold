@@ -14,11 +14,10 @@ const tokens_n = fixture.dump.tokens_n;
 const chunk = fixture.dump.chunk;
 const singles = fixture.dump.singles;
 
-/// `kolibri-fixture OUT REV [skip]`: each case's checkpoint under OUT/<case>, its A and B dumps and OUT/manifest.
-/// Dumps are little-endian: `<case>-<arm>.logits` fp32 [row][vocab], `<case>-<arm>.routes` u32 [layer][row][slot].
-/// `skip` (the missing-copy control): B's last row runs without its route copy, so the run must fail there.
+/// `kolibri-fixture OUT REV [skip]`: OUT/<case> checkpoints, A/B logits and routes, OUT/manifest; skip: a missed copy.
 pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
     const gpa = gpu.gpa;
+    if (rev.len != 40 or std.mem.indexOfNone(u8, rev, "0123456789abcdef") != null) return error.BadRev; // the full head SHA
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -36,10 +35,10 @@ pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
         try out.createDirPath(gpu.io, cs.name);
         var dir = try out.openDir(gpu.io, cs.name, .{});
         defer dir.close(gpu.io);
-        try fixture.write(gpa, gpu.io, dir, cs.shape);
-        const digest = try fixture.digest(gpa, gpu.io, dir);
-        try man.writer.print("case {s} {s}\n", .{ cs.name, &std.fmt.bytesToHex(digest, .lower) });
         const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ out_path, cs.name });
+        try fixture.write(gpa, gpu.io, dir, cs.shape);
+        const digest = try fixture.digest(gpa, gpu.io, path, dir);
+        try man.writer.print("case {s} {s}\n", .{ cs.name, &std.fmt.bytesToHex(digest, .lower) });
         var rig: Rig = undefined;
         try rig.init(gpu, path, null, 1024, 2, tokens_n);
         defer rig.deinit();
@@ -58,6 +57,7 @@ pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
             var at: usize = 0;
             while (at < tokens_n) {
                 const n: usize = if (slot == 0) tokens_n else if (at < singles) chunk else 1;
+                // skip, the missing-copy control: B's last row runs without its route copy, so the run must fail
                 rig.m.routes = if (skip and slot == 1 and at + n == tokens_n) null else .{ .buf = routes.ptr, .rows = tokens_n, .at = at };
                 const rows = try a.alloc(usize, n);
                 for (rows, 0..) |*x, i| x.* = i;
@@ -74,6 +74,7 @@ pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
             if (nonfinite) |r| std.debug.print("FAIL kolibri1 fixture {s} {s}: row {d}'s logits are not all finite\n", .{ cs.name, arm, r });
             if (wrong) |w| std.debug.print("FAIL kolibri1 fixture {s} {s}: layer {d} row {d} is not a route: {any}\n", .{ cs.name, arm, w.layer, w.row, picks[(w.layer * tokens_n + w.row) * slots ..][0..slots] });
             if (nonfinite != null or wrong != null) bad += 1;
+            // little-endian: <case>-<arm>.logits fp32 [row][vocab], <case>-<arm>.routes u32 [layer][row][slot]
             for ([_][]const u8{ "logits", "routes" }, [_][]const u8{ std.mem.sliceAsBytes(logits), std.mem.sliceAsBytes(picks) }) |kind, bytes| {
                 const name = try std.fmt.allocPrint(a, "{s}-{s}.{s}", .{ cs.name, arm, kind });
                 try out.writeFile(gpu.io, .{ .sub_path = name, .data = bytes });
