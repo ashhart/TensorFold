@@ -234,9 +234,10 @@ const Parts = struct {
 };
 
 /// The split pass. q_down, kv and the store are every rank's (replicated), so it takes the unsplit pass's. Up to the
-/// attention each rank alone; VHA's z over rank 0's heads, then on over rank 1's from it (`chain`; false is the
-/// planted control, rank 1's z from 0); each rank on to its wo_b half; the halves added, the all-reduce.
-fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp: anytype, sc: f32, kw_: usize, nch_: usize, chain: bool) !void {
+/// attention each rank alone; VHA's z over each rank's heads from 0, then the all-reduce, two fp32 values added (on the
+/// host here: their sum has no order); `hand_off` is the planted control, rank 1 going on from rank 0's z instead (the
+/// one chain over 64 heads); each rank on to its wo_b half; the halves added, the all-reduce.
+fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp: anytype, sc: f32, kw_: usize, nch_: usize, hand_off: bool) !void {
     for (rk, 0..) |r, i| {
         try x.mm(dd.qrn, q_lora, r.q_up, r.q, .bf16);
         try x.norms.rms(x.r.s, r.q, .bf16, null, r.qn, .bf16, T * rh, hd, eps);
@@ -245,7 +246,12 @@ fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp
         try x.attn.attend(x.mla, x.r.s, r.qn, dd.store, dd.tok, dd.cnt, dd.sinks + i * rh * 4, r.parts, r.o, .{ .rows = T, .heads = rh, .w = kw_, .nch = nch_ }, sc);
     }
     try p.vhaZ(x, rk[0].o, dd.u, 0, sp.zmid);
-    try p.vhaZ(x, rk[1].o, dd.u + rh * vr * 2, if (chain) sp.zmid else 0, sp.zall);
+    if (hand_off) {
+        try p.vhaZ(x, rk[1].o, dd.u + rh * vr * 2, sp.zmid, sp.zall);
+    } else {
+        try p.vhaZ(x, rk[1].o, dd.u + rh * vr * 2, 0, sp.zhi);
+        try allReduce2(x, sp.zmid, sp.zhi, sp.zall, T * hd * vr);
+    }
     for (rk, 0..) |r, i| {
         try p.vhaOut(x, r.o, dd.v + i * rh * vr * 2, sp.zall, r.ov);
         try p.invTurn(x, r.ov, dd.freq, dd.pos, r.oi);
@@ -259,6 +265,20 @@ fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp
     }
     try x.addHalves(sp.halves, sp.out);
     try x.r.s.synchronize();
+}
+
+/// A two-rank all-reduce of n fp32 values, as NCCL sums them: out = a + b, each sum rounded once (on the host).
+fn allReduce2(x: Device, a: u64, b: u64, out: u64, n: usize) !void {
+    const gpa = x.r.gpu.gpa;
+    const av = try gpa.alloc(f32, n);
+    defer gpa.free(av);
+    const bv = try gpa.alloc(f32, n);
+    defer gpa.free(bv);
+    @memcpy(std.mem.sliceAsBytes(av), try x.r.bytes(a, n * 4));
+    @memcpy(std.mem.sliceAsBytes(bv), try x.r.bytes(b, n * 4));
+    for (av, bv) |*s, t| s.* += t;
+    const buf: cuda.DeviceBuffer = .{ .d = x.r.gpu.d, .ptr = out, .len = n * 4, .borrowed = true };
+    try buf.upload(0, std.mem.sliceAsBytes(av));
 }
 
 /// bf16 elements of rank i's [T][pw] that differ from columns i pw .. of the unsplit [T][fw].
@@ -386,6 +406,7 @@ pub fn run(gpu: check.Gpu) !void {
     }
     const sp = .{
         .zmid = try rig.output(T * hd * vr * 4),
+        .zhi = try rig.output(T * hd * vr * 4),
         .zall = try rig.output(T * hd * vr * 4),
         .halves = try rig.output(2 * T * hidden * 4),
         .out = try rig.output(T * hidden * 2),
@@ -454,7 +475,7 @@ pub fn run(gpu: check.Gpu) !void {
     const same_sk = cuda.qmmf.splitK(heads * hd, q_lora) == cuda.qmmf.splitK(rh * hd, q_lora) and
         cuda.qmmf.splitK(groups * o_lora, q_lora) == cuda.qmmf.splitK(rg * o_lora, q_lora);
     try check.expect(same_sk, "ernie5_5-layer-hca: a rank's q_up or gate rows change the split-K", .{});
-    try splitPass(dev, pf, d, ww, &rk, sp, scale, kw, nch, true);
+    try splitPass(dev, pf, d, ww, &rk, sp, scale, kw, nch, false);
     var stage_diff: usize = 0;
     inline for (.{
         .{ "q", "qn", heads * hd, rh * hd },         .{ "attention", "o", heads * hd, rh * hd },  .{ "VHA", "ov", heads * hd, rh * hd },
@@ -469,10 +490,10 @@ pub fn run(gpu: check.Gpu) !void {
     const out_diff = diffCols(first, try rig.bytes(sp.out, T * hidden * 2), hidden, hidden, 0);
     std.debug.print("split out: {d} of {d} bf16 differ from the unsplit run\n", .{ out_diff, T * hidden });
     try check.expect(out_diff == 0 and stage_diff == 0, "ernie5_5-layer-hca: the split run differs: out {d}, stages {d}", .{ out_diff, stage_diff });
-    try splitPass(dev, pf, d, ww, &rk, sp, scale, kw, nch, false);
+    try splitPass(dev, pf, d, ww, &rk, sp, scale, kw, nch, true);
     const ctl = diffCols(first, try rig.bytes(sp.out, T * hidden * 2), hidden, hidden, 0);
-    std.debug.print("control, rank 1's z from 0: {d} of {d} bf16 outputs differ\n", .{ ctl, T * hidden });
-    try check.expect(ctl > 0, "ernie5_5-layer-hca: the control (rank 1's z from 0) matched the unsplit run", .{});
+    std.debug.print("control, rank 1 going on from rank 0's z: {d} of {d} bf16 outputs differ\n", .{ ctl, T * hidden });
+    try check.expect(ctl > 0, "ernie5_5-layer-hca: the control (rank 1 going on from rank 0's z) matched the unsplit run", .{});
 
     const want = try reference(a, &w, h, &freq, scale);
     var same: usize = 0;
@@ -489,7 +510,7 @@ pub fn run(gpu: check.Gpu) !void {
             sum += e;
         }
     }
-    check.pass("ernie5_5-layer-hca: {d} tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and six stages, its control (rank 1's z from 0) off in {d} outputs; against float64 at the vendor's roundings {d} of {d} bf16 outputs equal, |error| / row RMS mean {e:.3} max {e:.3}", .{ T, ctl, same, out.len, sum / @as(f64, @floatFromInt(out.len)), worst });
+    check.pass("ernie5_5-layer-hca: {d} tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and six stages, its control (rank 1 going on from rank 0's z) off in {d} outputs; against float64 at the vendor's roundings {d} of {d} bf16 outputs equal, |error| / row RMS mean {e:.3} max {e:.3}", .{ T, ctl, same, out.len, sum / @as(f64, @floatFromInt(out.len)), worst });
     try stages(a, &w, &rig, d, h, &freq, scale);
 }
 
