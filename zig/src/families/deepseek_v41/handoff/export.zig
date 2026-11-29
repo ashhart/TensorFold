@@ -51,11 +51,11 @@ fn ringRow(r: Ring, row: u64) Error!struct { *const [g.cuda_values_bytes]u8, *co
     return .{ r.values[v..][0..g.cuda_values_bytes], r.scales[s..][0..g.cuda_scale_bytes] };
 }
 
-/// The rows of the last `n` positions before `upto`, oldest first, from a ring with position p at row p % ring_rows.
-fn ringPart(out: []u8, r: Ring, upto: u64, n: u32, ring_rows: u32) Error!void {
+/// `n` rows starting `offset` rows into the last `total` positions before `upto`, from a ring modulo `ring_rows`.
+fn ringPart(out: []u8, r: Ring, upto: u64, total: u32, offset: u32, n: u32, ring_rows: u32) Error!void {
     var dec: [512]u16 = undefined;
     for (0..n) |i| {
-        const pos = upto - n + i;
+        const pos = upto - total + offset + i;
         const v, const s = try ringRow(r, pos % ring_rows);
         try c.decodeComp(v, s, &dec);
         c.storeRow(512, &dec, out[i * 1024 ..]);
@@ -79,12 +79,12 @@ pub fn build(arena: std.mem.Allocator, shape: plan.Shape, cuda: Cuda) Error![]Pa
         switch (spec.kind) {
             .swa => {
                 const ring = if (spec.layer < cuda.swa.len) cuda.swa[spec.layer] else null;
-                try ringPart(p.bytes, ring orelse return error.MissingRing, shape.upto, spec.rows, cuda.rings.rows);
+                try ringPart(p.bytes, ring orelse return error.MissingRing, shape.upto, shape.windowRows(), spec.first_page, spec.rows, cuda.rings.rows);
             },
             .ring => {
                 const i = spec.layer - geo.layers;
                 if (i >= cuda.drafter.len) return error.MissingRing;
-                try ringPart(p.bytes, cuda.drafter[i], shape.upto, spec.rows, cuda.rings.drafter_rows);
+                try ringPart(p.bytes, cuda.drafter[i], shape.upto, shape.ds_rows, spec.first_page, spec.rows, cuda.rings.drafter_rows);
             },
             .carry => {
                 const s = geo.sourceIndex(spec.layer).?;

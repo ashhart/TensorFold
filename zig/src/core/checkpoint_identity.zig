@@ -437,6 +437,25 @@ pub const Bound = struct {
         return b.entries[b.shard_from + i].file;
     }
 
+    pub fn shardCount(b: *const Bound) usize {
+        return b.entries.len - b.shard_from;
+    }
+
+    pub fn readConfig(b: *const Bound, a: std.mem.Allocator) ![]u8 {
+        return readHandle(b, a, b.entries[0].file orelse return error.FileNotFound);
+    }
+
+    pub fn readIndex(b: *const Bound, a: std.mem.Allocator) !?[]u8 {
+        return if (b.entries[1].file) |f| try readHandle(b, a, f) else null;
+    }
+
+    pub fn dupShard(b: *const Bound, i: usize) !Io.File {
+        const f = b.entries[b.shard_from + i].file orelse return error.FileNotFound;
+        const fd = std.c.fcntl(f.handle, std.posix.F.DUPFD_CLOEXEC, @as(c_int, 0));
+        if (fd < 0) return error.Unexpected;
+        return .{ .handle = @intCast(fd), .flags = f.flags };
+    }
+
     pub fn shardNames(b: *const Bound) ![]const []const u8 {
         const out = try b.arena.allocator().alloc([]const u8, b.entries.len - b.shard_from);
         for (b.entries[b.shard_from..], out) |e, *o| o.* = e.name;
@@ -486,7 +505,7 @@ pub const Bound = struct {
     }
 
     /// Each name still names the file opened under it: same device, inode, size and change time (a write sets it).
-    fn referenced(b: *const Bound) !void {
+    pub fn referenced(b: *const Bound) !void {
         const a = b.arena.allocator();
         for (b.entries) |e| {
             const path = try std.fs.path.join(a, &.{ b.dir, e.name });

@@ -35,7 +35,9 @@ pub const Pack = struct {
     dir: []const u8 = "",
     /// shards the index lists that the folder does not hold
     missing: u32 = 0,
+    io: ?Io = null,
     files: std.ArrayList([]const u8) = .empty,
+    handles: std.ArrayList(Io.File) = .empty,
     names: std.StringArrayHashMapUnmanaged(Info) = .empty,
     /// the index's weight map (name -> shard); when set, names another shard owns are skipped
     owner: std.StringHashMapUnmanaged([]const u8) = .empty,
@@ -45,13 +47,43 @@ pub const Pack = struct {
     }
 
     pub fn deinit(p: *Pack) void {
+        if (p.io) |io| for (p.handles.items) |f| f.close(io);
         p.arena.deinit();
         p.* = undefined;
+    }
+
+    /// Every shard bound by `bound`, read through its already-opened descriptors without reopening pathnames.
+    pub fn openBound(gpa: std.mem.Allocator, io: Io, bound: *const core.checkpoint_identity.Bound) !Pack {
+        try bound.referenced();
+        var p = init(gpa);
+        p.io = io;
+        errdefer p.deinit();
+        const a = p.arena.allocator();
+        p.dir = try a.dupe(u8, bound.dir);
+        if (try bound.readIndex(a)) |text| try p.useIndex(text);
+        const shards = try bound.shardNames();
+        if (shards.len == 0) return error.NoSafetensors;
+        for (shards, 0..) |name, i| {
+            const file = bound.dupShard(i) catch |e| switch (e) {
+                error.FileNotFound => {
+                    p.missing += 1;
+                    continue;
+                },
+                else => return e,
+            };
+            errdefer file.close(io);
+            try p.handles.ensureUnusedCapacity(a, 1);
+            try p.readFileHeader(a, io, name, file);
+            p.handles.appendAssumeCapacity(file);
+        }
+        try bound.referenced();
+        return p;
     }
 
     /// Every shard's header in `dir`: the index's weight map if present, else every *.safetensors file.
     pub fn open(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Pack {
         var p = init(gpa);
+        p.io = io;
         errdefer p.deinit();
         const a = p.arena.allocator();
         p.dir = try a.dupe(u8, dir);
@@ -87,16 +119,22 @@ pub const Pack = struct {
                 },
                 else => return e,
             };
-            defer file.close(io);
-            var head: [8]u8 = undefined;
-            if (try file.readPositionalAll(io, &head, 0) != 8) return error.BadSafetensors;
-            const len = try file.length(io);
-            const n = try st.headerSize(std.mem.readInt(u64, &head, .little), len);
-            const json = try a.alloc(u8, n);
-            if (try file.readPositionalAll(io, json, 8) != json.len) return error.BadSafetensors;
-            try p.addHeader(name, json, len - 8 - n);
+            errdefer file.close(io);
+            try p.handles.ensureUnusedCapacity(a, 1);
+            try p.readFileHeader(a, io, name, file);
+            p.handles.appendAssumeCapacity(file);
         }
         return p;
+    }
+
+    fn readFileHeader(p: *Pack, a: std.mem.Allocator, io: Io, name: []const u8, file: Io.File) !void {
+        var head: [8]u8 = undefined;
+        if (try file.readPositionalAll(io, &head, 0) != 8) return error.BadSafetensors;
+        const len = try file.length(io);
+        const n = try st.headerSize(std.mem.readInt(u64, &head, .little), len);
+        const json = try a.alloc(u8, n);
+        if (try file.readPositionalAll(io, json, 8) != json.len) return error.BadSafetensors;
+        try p.addHeader(name, json, len - 8 - n);
     }
 
     /// model.safetensors.index.json's weight map, before any header is added.
@@ -218,11 +256,8 @@ pub const Pack = struct {
         if (span.count > 0 and end > info.nbytes) return error.BadSpan;
         _ = std.math.add(u64, info.start, end) catch return error.BadSpan;
         if (bytes == 0) return;
-        if (p.dir.len == 0) return error.HeaderOnlyPack;
-        var path_buf: [Io.Dir.max_path_bytes]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ p.dir, p.files.items[info.file] });
-        const file = try Io.Dir.cwd().openFile(io, path, .{});
-        defer file.close(io);
+        if (info.file >= p.handles.items.len) return error.HeaderOnlyPack;
+        const file = p.handles.items[info.file];
         if (span.count <= 1) {
             if (try file.readPositionalAll(io, out, info.start + span.offset) != out.len) return error.ShortRead;
             dropCache(file, info.start + span.offset, out.len);
@@ -388,4 +423,43 @@ test "a shard's header length is read as core reads it: past the file, past 100 
             try testing.expectEqual(@as(u64, 12), p.get("y.weight").?.nbytes);
         } else try testing.expectError(error.BadSafetensors, Pack.open(a, io, dir));
     }
+}
+
+test "bound pack A->B->A: consumer swap refuses load; loaded pack reads stamped bytes across directory swap" {
+    const io = testing.io;
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const img_a = try image(a, &.{.{ .name = "y.weight", .dtype = "U8", .shape = &.{16}, .fill = 0x11 }});
+    defer a.free(img_a);
+    const img_b = try image(a, &.{.{ .name = "y.weight", .dtype = "U8", .shape = &.{16}, .fill = 0x22 }});
+    defer a.free(img_b);
+    for ([_][]const u8{ "a", "b" }, [_][]const u8{ img_a, img_b }) |sub, bytes| {
+        var d = try tmp.dir.createDirPathOpen(io, sub, .{});
+        defer d.close(io);
+        try d.writeFile(io, .{ .sub_path = "config.json", .data = "{}" });
+        try d.writeFile(io, .{ .sub_path = "model.safetensors", .data = bytes });
+    }
+    const dir_a = try tmp.dir.realPathFileAlloc(io, "a", a);
+    defer a.free(dir_a);
+    var bound = try core.checkpoint_identity.Bound.stamp(a, io, dir_a);
+    defer bound.deinit();
+    // Consumer order: swap A aside, put B at A before openBound -> refused
+    try Io.Dir.rename(tmp.dir, "a", tmp.dir, "a_aside", io);
+    try Io.Dir.rename(tmp.dir, "b", tmp.dir, "a", io);
+    try testing.expectError(error.CheckpointChanged, Pack.openBound(a, io, &bound));
+    // Restore A -> openBound succeeds and reads A
+    try Io.Dir.rename(tmp.dir, "a", tmp.dir, "b", io);
+    try Io.Dir.rename(tmp.dir, "a_aside", tmp.dir, "a", io);
+    var pk = try Pack.openBound(a, io, &bound);
+    defer pk.deinit();
+    // Producer order: swap B into A after openBound -> Pack.read keeps A's descriptor while bound.name refuses
+    try Io.Dir.rename(tmp.dir, "a", tmp.dir, "a_aside", io);
+    try Io.Dir.rename(tmp.dir, "b", tmp.dir, "a", io);
+    var out: [16]u8 = undefined;
+    try pk.read(io, pk.get("y.weight").?, .{ .offset = 0, .len = 16 }, &out);
+    try testing.expectEqualSlices(u8, &@as([16]u8, @splat(0x11)), &out);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    try testing.expectError(error.CheckpointChanged, bound.name(arena.allocator()));
 }

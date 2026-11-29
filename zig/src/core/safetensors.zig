@@ -224,18 +224,23 @@ pub const File = struct {
     }
     /// The file with only names under `prefixes` indexed (an empty list: every name).
     pub fn openPrefixes(gpa: std.mem.Allocator, io: Io, path: []const u8, prefixes: []const []const u8) !File {
-        var file = try Io.Dir.cwd().openFile(io, path, .{});
-        errdefer file.close(io);
-        const len = std.math.cast(usize, try file.length(io)) orelse return error.BadSafetensors;
+        return openHandlePrefixes(gpa, io, try Io.Dir.cwd().openFile(io, path, .{}), path, prefixes);
+    }
+
+    /// As `openPrefixes`, taking ownership of an already-opened descriptor (`label` recorded in `.path`).
+    pub fn openHandlePrefixes(gpa: std.mem.Allocator, io: Io, file: Io.File, label: []const u8, prefixes: []const []const u8) !File {
+        var owned = file;
+        errdefer owned.close(io);
+        const len = std.math.cast(usize, try owned.length(io)) orelse return error.BadSafetensors;
         if (len < 8) return error.BadSafetensors;
-        var map = try Io.File.MemoryMap.create(io, file, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
+        var map = try Io.File.MemoryMap.create(io, owned, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
         errdefer map.destroy(io);
         const header_len = try headerSize(std.mem.readInt(u64, map.memory[0..8], .little), len);
         var arena = std.heap.ArenaAllocator.init(gpa);
         errdefer arena.deinit();
         const names = try parseHeaderPrefixes(arena.allocator(), map.memory[8..][0..header_len], len - 8 - header_len, prefixes);
-        const own = try arena.allocator().dupeSentinel(u8, path, 0);
-        return .{ .path = own, .file = file, .map = map, .data = 8 + header_len, .names = names, .arena = arena };
+        const own = try arena.allocator().dupeSentinel(u8, label, 0);
+        return .{ .path = own, .file = owned, .map = map, .data = 8 + header_len, .names = names, .arena = arena };
     }
 
     pub fn close(self: *File, io: Io) void {

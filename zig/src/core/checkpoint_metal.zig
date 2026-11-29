@@ -70,6 +70,17 @@ pub const Checkpoint = struct {
         return self.addFileSplitPrefixes(device, path, prefix, prefixes, later);
     }
 
+    /// As addFileSplit, taking ownership of an already-opened shard descriptor.
+    pub fn addHandleSplit(self: *Checkpoint, device: mtl.Device, file: std.Io.File, prefix: []const u8, selected: ?[]const u8, later: ?Later) !void {
+        const prefixes: []const []const u8 = if (selected) |s| &.{s} else &.{};
+        return self.addFdSplitPrefixes(device, file.handle, prefix, prefixes, later);
+    }
+
+    /// As addFileSplitPrefixes, taking ownership of an already-opened shard descriptor.
+    pub fn addHandleSplitPrefixes(self: *Checkpoint, device: mtl.Device, file: std.Io.File, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
+        return self.addFdSplitPrefixes(device, file.handle, prefix, prefixes, later);
+    }
+
     /// As addFileSplit, selecting any tensor starting with one of `prefixes` (empty selects all).
     pub fn addFileSplitPrefixes(self: *Checkpoint, device: mtl.Device, path: [:0]const u8, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
         const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY });
@@ -77,6 +88,10 @@ pub const Checkpoint = struct {
             std.log.err("cannot open {s}", .{path});
             return error.OpenFailed;
         }
+        return self.addFdSplitPrefixes(device, fd, prefix, prefixes, later);
+    }
+
+    fn addFdSplitPrefixes(self: *Checkpoint, device: mtl.Device, fd: platform.c.fd_t, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
         var held = false;
         defer if (!held) {
             file_cache.release(fd);

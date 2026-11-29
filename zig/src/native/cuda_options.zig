@@ -2,6 +2,13 @@
 const std = @import("std");
 const api = @import("engine_api");
 
+/// Sets what `o` asks of `F` in `opts`, plus `bound` when `F.Options` carries it.
+pub fn setBound(comptime F: type, o: api.Open, opts: *F.Options, bound: anytype, problem: *[]const u8) bool {
+    if (!set(F, o, opts, problem)) return false;
+    if (@hasField(F.Options, "bound")) opts.bound = bound;
+    return true;
+}
+
 /// Sets what `o` asks of `F` in `opts`; false with `problem` set when F cannot take a flag given (--precision).
 pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8) bool {
     if (@hasField(F.Options, "slide_forget")) opts.slide_forget = api.pocket_usage.enabled(o.slide, o.slide_forget);

@@ -33,7 +33,8 @@ pub const Spec = struct {
         const base = @tagName(s.kind);
         return switch (s.kind) {
             .comp, .ixk => std.fmt.bufPrint(buf, "{s}{s}@{d}", .{ base, if (s.split) ".split" else "", s.first_page }) catch unreachable,
-            else => std.fmt.bufPrint(buf, "{s}", .{base}) catch unreachable,
+            .swa, .ring => if (s.first_page == 0) std.fmt.bufPrint(buf, "{s}", .{base}) catch unreachable else std.fmt.bufPrint(buf, "{s}@{d}", .{ base, s.first_page }) catch unreachable,
+            .carry => std.fmt.bufPrint(buf, "{s}", .{base}) catch unreachable,
         };
     }
 };
@@ -53,9 +54,12 @@ pub fn parseName(name: []const u8) ?Parsed {
     }
     const kind = std.meta.stringToEnum(Kind, kind_name) orelse return null;
     const paged = kind == .comp or kind == .ixk;
-    if (paged != (page != null) or (split and !paged)) return null;
+    if ((paged and page == null) or (kind == .carry and page != null) or (split and !paged)) return null;
     const first = if (page) |p| (std.fmt.parseInt(u32, p, 10) catch return null) else 0;
-    if (page) |p| if (p.len > 1 and p[0] == '0') return null; // one spelling a page
+    if (page) |p| {
+        if (p.len > 1 and p[0] == '0') return null; // one spelling a page
+        if (!paged and first == 0) return null;
+    }
     return .{ .kind = kind, .split = split, .first_page = first };
 }
 
@@ -103,8 +107,13 @@ pub const Shape = struct {
 
     /// Logical pages a comp / ixk part's window spans: `chunk_bytes` of this shard's pages.
     pub fn span(s: Shape, source: u32, kind: Kind) u32 {
-        const per = s.chunk / (@as(u64, s.geo.pageRows(source)) * s.cols(kind) * 2);
+        const per = @min(s.chunk, chunk_bytes) / (@as(u64, s.geo.pageRows(source)) * s.cols(kind) * 2);
         return @as(u32, @intCast(@max(1, per))) * if (s.split) s.shards else 1;
+    }
+
+    pub fn ringRowsPerPart(s: Shape) u32 {
+        const per = @min(s.chunk, chunk_bytes) / (@as(u64, s.geo.head_dim) * 2);
+        return @intCast(@max(1, per));
     }
 };
 
@@ -153,8 +162,13 @@ pub fn specs(gpa: std.mem.Allocator, shape: Shape) ![]Spec {
     const geo = shape.geo;
     const lead = shape.shard == 0;
     var layer: u32 = 0;
+    const ring_step = shape.ringRowsPerPart();
     while (layer < geo.layers) : (layer += 1) {
-        if (lead) try out.append(gpa, .{ .layer = layer, .kind = .swa, .rows = shape.windowRows(), .cols = geo.head_dim, .dtype = .bf16 });
+        if (lead) {
+            var first: u32 = 0;
+            const win = shape.windowRows();
+            while (first < win) : (first += ring_step) try out.append(gpa, .{ .layer = layer, .kind = .swa, .first_page = first, .rows = @min(ring_step, win - first), .cols = geo.head_dim, .dtype = .bf16 });
+        }
         const src = geo.sourceIndex(layer) orelse continue;
         if (lead and geo.sources[src].ratio == 2) try out.append(gpa, .{ .layer = layer, .kind = .carry, .rows = 2, .cols = geo.head_dim, .dtype = .f32 });
         inline for (.{ Kind.comp, Kind.ixk }) |kind| {
@@ -167,9 +181,18 @@ pub fn specs(gpa: std.mem.Allocator, shape: Shape) ![]Spec {
         }
     }
     if (lead and shape.ds_rows > 0) {
-        for (0..geo.mtp_layers) |i| try out.append(gpa, .{ .layer = geo.layers + @as(u32, @intCast(i)), .kind = .ring, .rows = shape.ds_rows, .cols = geo.head_dim, .dtype = .bf16 });
+        for (0..geo.mtp_layers) |i| {
+            var first: u32 = 0;
+            while (first < shape.ds_rows) : (first += ring_step) try out.append(gpa, .{ .layer = geo.layers + @as(u32, @intCast(i)), .kind = .ring, .first_page = first, .rows = @min(ring_step, shape.ds_rows - first), .cols = geo.head_dim, .dtype = .bf16 });
+        }
     }
     return out.toOwnedSlice(gpa);
+}
+
+fn ringPartSpec(shape: Shape, layer: u32, kind: Kind, total: u32, first: u32) ?Spec {
+    const step = shape.ringRowsPerPart();
+    if (first >= total or first % step != 0) return null;
+    return .{ .layer = layer, .kind = kind, .first_page = first, .rows = @min(step, total - first), .cols = shape.geo.head_dim, .dtype = .bf16 };
 }
 
 /// The spec of one part a peer names, or null when this shape has no such part (wrong layer, page, shard, rows).
@@ -178,9 +201,9 @@ pub fn find(shape: Shape, layer: u32, name: []const u8) ?Spec {
     const geo = shape.geo;
     const lead = shape.shard == 0;
     switch (p.kind) {
-        .swa => if (lead and layer < geo.layers) return .{ .layer = layer, .kind = .swa, .rows = shape.windowRows(), .cols = geo.head_dim, .dtype = .bf16 },
+        .swa => if (lead and layer < geo.layers) return ringPartSpec(shape, layer, .swa, shape.windowRows(), p.first_page),
         .carry => if (lead) if (geo.sourceIndex(layer)) |s| if (geo.sources[s].ratio == 2) return .{ .layer = layer, .kind = .carry, .rows = 2, .cols = geo.head_dim, .dtype = .f32 },
-        .ring => if (lead and shape.ds_rows > 0 and layer >= geo.layers and layer < geo.layers + geo.mtp_layers) return .{ .layer = layer, .kind = .ring, .rows = shape.ds_rows, .cols = geo.head_dim, .dtype = .bf16 },
+        .ring => if (lead and shape.ds_rows > 0 and layer >= geo.layers and layer < geo.layers + geo.mtp_layers) return ringPartSpec(shape, layer, .ring, shape.ds_rows, p.first_page),
         .comp, .ixk => {
             const s = geo.sourceIndex(layer) orelse return null;
             if (p.split != shape.split) return null;
