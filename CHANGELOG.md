@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- MiniMax-H3-Image on Metal: edits run end to end with TensorFold's own tools: Qwen3-VL's vision tower takes opt-in DeepStack taps, and `tf-h3-image-vision` reads a reference image and writes its prompt rows and DeepStack features; Qwen 3.5 checkpoints load exactly as before (#2810).
+
 - Tokenizer: `o200k` and Inkling 2 ByteLevel-BPE tokenizers use a streaming pre-tokenizer, a reusable BPE and a deterministic parallel encode in place of the generic regex path; tokens are bit-for-bit the same as the generic path (thanks @BlivionIaG).
 
 - Inkling 2 Mini: `--thinking-budget` and `thinking.budget_tokens` now close thinking at the budget and the model goes on to answer; with no budget, replies are unchanged (#5402). Thanks @fcossutta. Thanks @fcossutta for the report.
