@@ -49,7 +49,7 @@ pub const Qwen27 = struct {
 
 pub const Witness = weights_witness.Witness(Qwen27);
 
-/// Whether `o` may take the path before the weights load: the flag, one Mac, text, nothing learned or drafted.
+/// Before weights load: the opt-in flag, one Mac and text; no learning, drafting or steering.
 pub fn wanted(o: api.Open) bool {
     return weights_witness.wanted(o) and !q27_eng.isSenseNova(o.model_type);
 }
@@ -83,7 +83,7 @@ pub fn set(w: *Witness, path: []const u8, kernel_digest: [32]u8, device: []const
 pub fn bind(w: *Witness, h: anytype) bool {
     const kernels: [32]u8 = if (w.backend.built == null) @splat(0) else stopWatching(w) orelse return false;
     const m = h.model;
-    if (m.ane != null or m.idle_release != null or h.draft != null or h.mtp != null or h.sn_mtp != null or h.vision != null) return false;
+    if (m.ane != null or m.idle_release != null or m.steer != null or h.draft != null or h.mtp != null or h.sn_mtp != null or h.vision != null) return false;
     const path = pathOf(m.config, m.widths_tag) orelse return false;
     const name = w.arena.allocator().dupe(u8, std.mem.span(m.device.name())) catch return false;
     const paged = q.decode_round.pagesOn() catch return false;
