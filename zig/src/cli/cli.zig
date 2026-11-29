@@ -5,6 +5,7 @@ const info = @import("info.zig");
 const pull = @import("pull.zig");
 const plan = @import("plan.zig");
 const pull_exlr8 = @import("pull_exlr8.zig");
+const pull_tfq5 = @import("pull_tfq5.zig");
 const rm = @import("rm.zig");
 const tfq3 = @import("tfq3.zig");
 const journal_log = @import("journal_log.zig");
@@ -22,6 +23,7 @@ const usage =
     \\       tensorfold rm REPO[@REVISION] [--yes] [--dry-run]
     \\       tensorfold pull REPO[@REVISION]
     \\       tensorfold pull REPO[@REVISION] --exlr8 PROFILE --node R/N --dir DIR
+    \\       tensorfold pull REPO[@REVISION] --tfq5 PROFILE [--node R/N] --dir DIR
     \\                (a gated or private REPO: set HF_TOKEN, or log in with `hf auth login`)
     \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]...
     \\       tensorfold merge MODEL ADAPTER OUT
@@ -77,6 +79,11 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
             try err.interface.writeAll(usage);
             return 2;
         }
+        const tfq5_opts = pull_tfq5.parseFlags(args[2..]) catch {
+            try err.interface.writeAll(usage);
+            return 2;
+        };
+        if (tfq5_opts) |o| return pull_tfq5.run(a, init.io, &out.interface, &err.interface, env, args[1], o);
         const node = pull_exlr8.parseFlags(args[2..]) catch {
             try err.interface.writeAll(usage);
             return 2;
