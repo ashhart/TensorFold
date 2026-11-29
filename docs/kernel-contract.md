@@ -454,6 +454,22 @@ CUDA also checks `window_attention`'s rows at head dims 256 and 512 (`window_row
 prompt tiles with P as bf16 or in two halves, a row's last key, windows over a ring or none over a linear cache), each
 output within float64's range over the spread its fp32 steps and tensor-core sums allow (`core/attention_range.zig`;
 seven controls, each one planted fault).
+CUDA also checks DeepSeek V4.1's prefill attention core, the AOT Triton `_fused` (H 32, BMQ 32, HG 8) a kit compiles
+from the recipe's `csa2/attn_pf.py`, with the head copies around it as the engine emits them (`prefill_heads.zig`):
+two ranks' 32 heads direct, three ranks' 24 and 16 and four ranks' 16 padded to 32, over fp8_ds_mla rows (e4m3 NoPE
+tiles with a UE8M0 scale, bf16 RoPE dims), compressed rows on and off, rings of 256, 4,096 and 8,192 rows. Each output
+is within float64's range at the core's own rounding points (`attention_range.headSink`: one 512-wide dot of 32 mma
+steps, an online softmax over 32-key tiles, P as bf16, the sink, then the inverse RoPE of all 256 pairs). The image is
+not built here, so `tf-dsv41-prefill-contract AOT_DIR [TEXT]` (`zig build dsv41-prefill-contract`, for Linux) loads a
+kit's `aot/`. Six controls: an extract copy reading one group late (red at `nonfinite`), one writing an element past
+its output (`repeat`), the sink copy cut to 16 of 24 heads, each row's last compressed key dropped and P checked as
+exact (`shapes`), and a row's first compressed key in place of its last (`sums`). Gate 4 weighs every key 1 (+-1
+queries against keys mirrored over the dims) and sums cancelling integers; over a compressed list, one dim holds 240 in
+the first three keys of each of 32 lanes and 1 in the rest, so a bf16 lane loses its 1s.
+Its NaN rule is stated: `_tile`'s max (max.f32) drops a NaN score beside any other entry of its 32-key tile, a
+masked slot counting as -inf, so a tile whose other entries are masked or -inf is skipped with its NaN (a NaN query
+on a row whose window holds one key gives the sink's 0, not NaN), while a tile of 32 NaN scores keeps it; and the
+inverse RoPE's (1, 0) on NoPE pairs turns a non-finite NoPE output's pair partner NaN.
 CUDA also checks Dory's nGPT rows: the L2 norm rows with and without their bf16 add, and the normalized lerp residual
 (`norms_l2.cuh`), each output within float64's range at its bf16 points (three controls, each dropping one point).
 CUDA also checks the Qwen3.5 family's pending kept rows (`contract_qwen_pending.zig`): each `tf_q35_gdn_slots_*` scan
