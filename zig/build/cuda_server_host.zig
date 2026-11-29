@@ -160,7 +160,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const windows_core = windows_start.import_table.get("core").?;
     const windows_none = b.createModule(.{ .root_source_file = b.path("zig/src/native/none.zig"), .target = windows_target, .optimize = .debug, .imports = &.{.{ .name = "engine_api", .module = windows_api }} });
     windows_start.addImport("checkpoint_cli", @import("cuda.zig").checkpointCli(b, windows_target, .debug, false, windows_none, windows_core));
-    const windows_check = b.addTest(.{ .root_module = windows_start, .filters = &.{"start CLI: Windows refusal"} });
+    const windows_check = b.addTest(.{ .root_module = windows_start, .filters = &.{ "start CLI: Windows managed path", "second benchmark Ctrl-C", "quiet inherited writer" } });
     start_step.dependOn(&windows_check.step); // compile only: a Windows test binary is never executed
     const server_step = b.step(
         "test-server-cpu",
