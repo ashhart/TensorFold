@@ -281,8 +281,8 @@ pub const Managed = struct {
             m.log.close(m.io);
             if (m.lock) |l| l.close(m.io);
         }
+        if (m.reaped or m.exited()) return null;
         if (comptime builtin.os.tag == .windows) {
-            if (m.exited()) return null;
             stop_flag.releaseChild(m.pid);
             m.process.kill(m.io);
             m.reaped = true;
