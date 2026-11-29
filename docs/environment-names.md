@@ -417,10 +417,10 @@ reports the setting's own value, does not count as logging.
 | `TF_DSV41_LANE_ALLOC` | tool, test | other |
 | `TF_DSV41_LAYERS` | tool, test | other |
 | `TF_DSV41_LAYER_HASH` | tool, test | writes-content |
-| `TF_DSV41_LIN2` | tool, test | other |
-| `TF_DSV41_LIN2_CLUSTER` | tool, test | other |
-| `TF_DSV41_LIN2_PF` | tool, test | other |
-| `TF_DSV41_LIN2_WK` | tool, test | other |
+| `TF_DSV41_LIN2` | release, tool, test | other |
+| `TF_DSV41_LIN2_CLUSTER` | release, tool, test | other |
+| `TF_DSV41_LIN2_PF` | release, tool, test | other |
+| `TF_DSV41_LIN2_WK` | release, tool, test | other |
 | `TF_DSV41_LONG_PROMPT` | tool, test | other |
 | `TF_DSV41_LOOKUP` | tool, test | other |
 | `TF_DSV41_LOOKUP_MIN` | tool, test | other |

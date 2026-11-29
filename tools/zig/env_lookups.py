@@ -93,10 +93,21 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/core/profile.zig", "std.c.getenv(entry(id).name())"): "profile",
     ("zig/src/cuda/p2p_nccl_log.zig", "env.get(v)"): "list:vars",
     ("zig/src/cuda/p2p_report.zig", "f.env.get(s)"): "list:settings",
+    ("zig/src/families/deepseek_v41/draft/calib_env.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
+    ("zig/src/families/deepseek_v41/draft/spec.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
+    ("zig/src/families/deepseek_v41/draft/tree.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
+    ("zig/src/families/deepseek_v41/gate_kv.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
+    ("zig/src/families/deepseek_v41/graphs.zig", ".environment.rawText(name)"): ("TF_DSV41_GRAPH_BUCKET", "TF_DSV41_GRAPH_ROWS_MAX"),
+    ("zig/src/families/deepseek_v41/kv/budget.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
     ("zig/src/families/deepseek_v41/l2pf.zig", "get(k.name)"): ("TF_DSV41_L2PF_MB", "TF_DSV41_L2PF_CHUNK_KB",
                                                                "TF_DSV41_L2PF_PACE_GBPS", "TF_DSV41_L2PF_PACE_CTAS",
                                                                "TF_DSV41_L2PF_DELAY_US", "TF_DSV41_L2PF_SITES",
                                                                "TF_DSV41_L2PF_PACE_SITES", "TF_DSV41_L2PF_AT"),
+    ("zig/src/families/deepseek_v41/l2pf.zig", "get(name)"): ("TF_DSV41_L2PF_SITES", "TF_DSV41_L2PF_PACE_SITES", "TF_DSV41_L2PF_AT"),
+    ("zig/src/families/deepseek_v41/l2pf.zig", ".environment.value(f64,k.name,v,k.want)"):
+        ("TF_DSV41_L2PF_MB", "TF_DSV41_L2PF_CHUNK_KB", "TF_DSV41_L2PF_PACE_GBPS", "TF_DSV41_L2PF_PACE_CTAS", "TF_DSV41_L2PF_DELAY_US"),
+    ("zig/src/families/deepseek_v41/l2pf.zig", ".environment.check(name,get(name))"):
+        ("TF_DSV41_L2PF_SITES", "TF_DSV41_L2PF_PACE_SITES", "TF_DSV41_L2PF_AT"),
     ("zig/src/fabric/tp/config.zig", "get(backend)"): ("TF_COMM_BACKEND",),
     ("zig/src/fabric/tp/config.zig", "get(fallback)"): ("TF_TP_ROCE_FALLBACK",),
     ("zig/src/families/deepseek_v41/cuda_kv.zig", ".environment.check(name,environment.get(name))"): (
@@ -107,7 +118,10 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/families/liquid/cuda_native.zig", ".environment.value(bool,F.pages_env,@import(\"profile\").lookup(F.pages_env),true)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
     ("zig/src/families/deepseek_v41/serve_knobs.zig", "get(name)"): ("TF_DSV41_PREFILL_CHUNK", "TF_DSV41_PREFILL_ROWS"),
+    ("zig/src/families/deepseek_v41/serve_knobs.zig", ".environment.value(?u64,name,get(name),null)"):
+        ("TF_DSV41_PREFILL_CHUNK", "TF_DSV41_PREFILL_ROWS"),
     ("zig/src/families/deepseek_v41/serve_knobs.zig", "get(n)"): "list:names",
+    ("zig/src/families/deepseek_v41/session_slots_cli.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
     ("zig/src/families/glm/cuda_l2pf.zig", "get(k[0])"): ("TF_GLM_L2PF_MB", "TF_GLM_L2PF_CTAS", "TF_GLM_L2PF_PACE_GBPS"),
     ("zig/src/families/glm/cuda_ranks.zig", "get(e[0])"): ("TF_GLM_DENSE_BITS", "TF_GLM_HEAD_BITS"),
     ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.path(name,platform.environment.rawText(name))"):
