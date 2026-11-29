@@ -23,7 +23,11 @@ assert.equal(child.backend, backend, 'child research tools retain the parent SSH
 assert.equal(child.cwd, '/srv/repo')
 assert.equal(child.signal, signal)
 
-const source = readFileSync(new URL('./loop.ts', import.meta.url), 'utf8')
+const source = [
+  readFileSync(new URL('./loop-children.ts', import.meta.url), 'utf8'),
+  readFileSync(new URL('./loop-compaction.ts', import.meta.url), 'utf8'),
+].join('\n')
+const toolSource = readFileSync(new URL('./loop-agent-tool.ts', import.meta.url), 'utf8')
 for (const [start, end, label] of [
   ['async function verifyGoal', 'const EXPLORE_TOOL_NAMES', 'goal verifier'],
   ['async function runDelegateChild', 'async function runExplore', 'delegate child'],
@@ -33,8 +37,8 @@ for (const [start, end, label] of [
   const region = source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)))
   assert.match(region, /approvalMode:\s*'readonly'/, `${label} model call is explicitly read-only`)
 }
-assert.match(source, /runExplore\([^\n]+deps\.toolContext,\s*assertRequestAllowed\)/, 'explore receives parent tool context and its live request guard')
-assert.match(source, /runDelegateChild\([^\n]+deps\.toolContext,\s*assertRequestAllowed\)/, 'delegate children receive parent tool context and its live request guard')
-assert.match(source, /runOracle\([^\n]+deps\.toolContext,\s*assertRequestAllowed\)/, 'oracle receives parent tool context and its live request guard')
+assert.match(toolSource, /runExplore\([^\n]+deps\.toolContext,\s*assertRequestAllowed\)/, 'explore receives parent tool context and its live request guard')
+assert.match(toolSource, /runDelegateChild\([^\n]+deps\.toolContext,\s*assertRequestAllowed\)/, 'delegate children receive parent tool context and its live request guard')
+assert.match(toolSource, /runOracle\([^\n]+deps\.toolContext,\s*assertRequestAllowed\)/, 'oracle receives parent tool context and its live request guard')
 
 console.log('auxiliary model and SSH instruction boundaries are fail-closed')
