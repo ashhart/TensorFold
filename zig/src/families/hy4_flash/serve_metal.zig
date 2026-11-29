@@ -554,16 +554,17 @@ pub const Metal = struct {
 
     fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
         const self = cast(ptr);
-        const entry = self.caches.fetchRemove(s) orelse return;
+        const cache = self.caches.get(s) orelse return;
         if (self.release_hook) |hook| {
-            if (s.finished and s.reason != .cancelled and s.reason != .@"error") hook.kept(hook.ctx, s, entry.value.len);
+            if (s.finished and s.reason != .cancelled and s.reason != .@"error") hook.kept(hook.ctx, s, cache.len);
         }
+        std.debug.assert(self.caches.remove(s));
         if (self.kept) |k| {
             k.deinit(self.gpa);
             self.gpa.destroy(k);
         }
-        entry.value.nheld = 0;
-        self.kept = entry.value;
+        cache.nheld = 0;
+        self.kept = cache;
     }
 };
 
