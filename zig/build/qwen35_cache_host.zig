@@ -2,6 +2,29 @@
 const std = @import("std");
 
 pub fn tests(b: *std.Build) void {
+    const recording = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/schedule_fake_metal.zig"), .target = b.graph.host });
+    const actual_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
+    const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true });
+    const core = b.createModule(.{ .root_source_file = b.path("zig/qwen35_schedule_core.zig"), .target = b.graph.host });
+    const family = b.createModule(.{ .root_source_file = b.path("zig/qwen35_schedule_family.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = recording }, .{ .name = "kernel_sources", .module = actual_sources }, .{ .name = "sys", .module = sys }, .{ .name = "core", .module = core } } });
+    const schedule = b.createModule(.{
+        .root_source_file = b.path("zig/src/qwen35_schedule_test.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = recording }, .{ .name = "qwen35_family", .module = family } },
+    });
+    b.step("test-qwen35-metal-schedule-host", "Actual Qwen concurrent forward recording, serial opt-out and planted missing-barrier control").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = schedule })).step);
+    const native_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
+    if (b.graph.host.result.os.tag == .macos) {
+        native_metal.linkFramework("Metal", .{});
+        native_metal.linkFramework("Foundation", .{});
+        native_metal.linkSystemLibrary("objc", .{});
+    }
+    const fused = b.createModule(.{ .root_source_file = b.path("zig/src/qwen35_fused_test.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = native_metal }, .{ .name = "kernel_sources", .module = actual_sources } } });
+    const fused_step = b.step("test-qwen35-fused-metal", "Synthetic Qwen fused kernels byte-equal at one and eight rows; GPU greedy equals host or falls back");
+    if (b.graph.host.result.os.tag == .macos) {
+        fused_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fused })).step);
+    } else fused_step.dependOn(&b.addObject(.{ .name = "qwen35-fused-compile", .root_module = fused }).step);
     const fake = b.createModule(.{ .root_source_file = b.path("zig/src/qwen27_speed_metal.zig"), .target = b.graph.host });
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
     const files = b.addWriteFiles();
