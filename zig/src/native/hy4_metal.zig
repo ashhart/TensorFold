@@ -28,16 +28,27 @@ const Host = struct {
         const prompt: u32 = @intCast(s.prompt_len);
         const tokens = s.context.items;
         if (stands < prompt or tokens.len == prompt or stands + 1 < tokens.len or stands > tokens.len) return;
-        const spans = api.cache_modes.reply(h.gpa, s.decode_spans, prompt, stands) catch return;
+        const spans = api.cache_modes.reply(h.gpa, s.decode_spans, prompt, stands) catch |err| {
+            std.log.warn("hy4: reply snapshot spans could not be built ({s})", .{@errorName(err)});
+            return;
+        };
         defer h.gpa.free(spans);
-        _ = store.keepBorn(tokens, prompt, stands, s, s.chunks, spans);
+        if (!store.keepBorn(tokens, prompt, stands, s, s.chunks, spans) and store.budget != 0) std.log.warn("hy4: the reply snapshot could not be kept", .{});
     }
+
+    fn deinitCache(h: *Host) void {
+        if (h.cache) |*store| {
+            const rows = store.disk;
+            store.deinit();
+            if (rows) |r| r.deinit(); // after the store: its entries leave the write queue as they go
+            h.cache = null;
+        }
+    }
+
     fn close(ctx: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.host.stop();
-        const rows = if (h.cache) |*store| store.disk else null;
-        if (h.cache) |*store| store.deinit();
-        if (rows) |r| r.deinit();
+        h.deinitCache();
         h.core.deinit();
         h.config.deinit(h.gpa);
         h.metal.follow = null;
@@ -107,7 +118,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.host.cache = &h.cache.?;
         metal.release_hook = .{ .ctx = h, .kept = Host.keepReply };
     }
-    errdefer if (h.cache) |*store| store.deinit();
+    errdefer h.deinitCache();
     h.host.advertiseCache(if (h.cache) |*store| store else null);
     if (disk_wanted) {
         const store = if (h.cache) |*c| c else {
@@ -116,7 +127,6 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         };
         try disk.attach(metal, io, a, o, o.learn.?, store, @intCast(asked));
     }
-    errdefer if (h.cache) |*store| if (store.disk) |r| r.deinit();
     // weights, scratch and the kept caches in one residency set: idle GPU pages otherwise cost seconds to come back
     var list: std.ArrayList(mtl.Buffer) = .empty;
     defer list.deinit(gpa);
@@ -129,4 +139,186 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
     try h.host.start();
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+}
+
+const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
+    const Self = @This();
+
+    record: mtl.Record,
+    metal: hy4.Metal,
+    cache: *hy4.Cache,
+
+    fn init(self: *Self, a: std.mem.Allocator) !void {
+        self.record = .{ .gpa = a };
+        errdefer self.record.deinit();
+        self.metal = undefined;
+        self.metal.gpa = a;
+        self.metal.device = self.record.device();
+        self.metal.queue = self.record.queue();
+        self.metal.capacity = 8;
+        self.metal.vocab = 8;
+        self.metal.draft.width = 2;
+        self.metal.sliding = try a.dupe(bool, &.{ true, false });
+        errdefer a.free(self.metal.sliding);
+        self.metal.caches = .empty;
+        self.metal.kept = null;
+        self.metal.release_hook = null;
+        self.metal.follow = null;
+        self.cache = try self.metal.newCache();
+    }
+
+    fn deinit(self: *Self) void {
+        self.cache.deinit(self.metal.gpa);
+        self.metal.gpa.destroy(self.cache);
+        self.metal.caches.deinit(self.metal.gpa);
+        self.metal.gpa.free(self.metal.sliding);
+        self.record.deinit();
+    }
+
+    fn paint(buffer: mtl.Buffer, salt: u8) void {
+        for (buffer.contents()[0..buffer.length()], 0..) |*byte, i| byte.* = salt +% @as(u8, @truncate(i));
+    }
+
+    fn paintCache(self: *Self) void {
+        for (self.cache.kv, 0..) |buffer, layer| paint(buffer, @intCast(17 + layer * 31));
+        for (self.cache.token_keys, 0..) |buffer, layer| if (buffer) |b| paint(b, @intCast(73 + layer * 31));
+        for (self.cache.group_keys, 0..) |buffer, layer| if (buffer) |b| paint(b, @intCast(131 + layer * 31));
+    }
+
+    fn stand(self: *Self, tokens: []const u32) !void {
+        self.paintCache();
+        const at: u32 = @intCast(tokens.len - 1);
+        self.cache.len = at;
+        try self.cache.hist.appendSlice(self.metal.gpa, tokens[0..at]);
+        self.cache.anchor = at - 1;
+        self.cache.selected = true;
+        for (self.cache.logits, 0..) |*logit, i| logit.* = @intCast(0x3f80 + i);
+    }
+
+    fn scramble(self: *Self) void {
+        for (self.cache.kv) |buffer| @memset(buffer.contents()[0..buffer.length()], 0xa5);
+        for (self.cache.token_keys) |buffer| if (buffer) |b| @memset(b.contents()[0..b.length()], 0xa5);
+        for (self.cache.group_keys) |buffer| if (buffer) |b| @memset(b.contents()[0..b.length()], 0xa5);
+        self.cache.hist.clearRetainingCapacity();
+        @memset(self.cache.logits, 0);
+        self.cache.len = 0;
+        self.cache.anchor = 0;
+        self.cache.selected = false;
+        self.cache.held = @splat(0);
+        self.cache.nheld = 0;
+    }
+} else struct {};
+
+fn lifecycleSnapshots(metal: *hy4.Metal, comptime with_rows: bool) pc.Snapshots {
+    return .{ .ptr = metal, .vtable = &.{
+        .bytes = hy4.snapshot.snapBytes,
+        .save = hy4.snapshot.snapSave,
+        .restore = hy4.snapshot.snapRestore,
+        .drop = hy4.snapshot.snapDrop,
+        .rows = if (with_rows) &disk.image else null,
+    } };
+}
+
+fn lifecycleRules() pc.Rules {
+    return .{ .lookahead = 1, .chunk = hy4.prompt_rows, .warm = .on, .min_prompt = 0 };
+}
+
+fn replyLifecycle() !void {
+    const a = std.testing.allocator;
+    const tokens = [5]u32{ 10, 20, 30, 40, 50 };
+    const at: u32 = @intCast(tokens.len - 1);
+    var cached: LifecycleFixture = undefined;
+    try cached.init(a);
+    defer cached.deinit();
+    try cached.stand(&tokens);
+    var control: LifecycleFixture = undefined;
+    try control.init(a);
+    defer control.deinit();
+    try control.stand(&tokens);
+
+    var cached_host: Host = undefined;
+    cached_host.gpa = a;
+    cached_host.metal = &cached.metal;
+    cached_host.cache = pc.Store.init(a, lifecycleSnapshots(&cached.metal, false), lifecycleRules(), hy4.snapshot.bytes(&cached.metal, at));
+    defer cached_host.deinitCache();
+    cached.metal.release_hook = .{ .ctx = &cached_host, .kept = Host.keepReply };
+    var control_host: Host = undefined;
+    control_host.gpa = a;
+    control_host.metal = &control.metal;
+    control_host.cache = pc.Store.init(a, lifecycleSnapshots(&control.metal, false), lifecycleRules(), 0);
+    defer control_host.deinitCache();
+    control.metal.release_hook = .{ .ctx = &control_host, .kept = Host.keepReply };
+
+    var stream = try lanes.Stream.init(a, .{ .id = "hy4-reply", .prompt = tokens[0..2], .max_new = 2 });
+    defer stream.deinit(a);
+    try stream.context.appendSlice(a, tokens[2..]);
+    stream.finished = true;
+    stream.reason = .stop;
+    try cached.metal.caches.put(a, &stream, cached.cache);
+    try control.metal.caches.put(a, &stream, control.cache);
+    const cached_backend = cached.metal.backend();
+    cached_backend.vtable.release(cached_backend.ptr, &stream);
+    const control_backend = control.metal.backend();
+    control_backend.vtable.release(control_backend.ptr, &stream);
+
+    try std.testing.expectEqual(@as(usize, 0), control_host.cache.?.entries.items.len); // the zero-budget live control keeps nothing
+    try std.testing.expectEqual(@as(usize, 0), cached_host.cache.?.counts.failed);
+    try std.testing.expectEqual(@as(usize, 1), cached_host.cache.?.entries.items.len);
+    const entry = cached_host.cache.?.entries.items[0];
+    try std.testing.expectEqual(at, entry.at);
+    try std.testing.expectEqual(@as(u32, 2), entry.born);
+    try std.testing.expectEqualSlices(u32, &tokens, entry.tokens);
+
+    const saved: *hy4.snapshot.State = @ptrCast(@alignCast(entry.saved));
+    cached.scramble();
+    try hy4.snapshot.restore(&cached.metal, cached.cache, saved);
+    const expected = try hy4.snapshot.save(&control.metal, control.cache, at);
+    defer hy4.snapshot.drop(&control.metal, expected);
+    const roundtrip = try hy4.snapshot.save(&cached.metal, cached.cache, at);
+    defer hy4.snapshot.drop(&cached.metal, roundtrip);
+    try std.testing.expectEqualSlices(u8, expected.buf.contents()[0..expected.bytes], roundtrip.buf.contents()[0..roundtrip.bytes]);
+}
+
+test "hy4 lifecycle: a completed reply restores byte-equal to the zero-budget control" {
+    if (comptime @hasDecl(mtl, "Record")) return replyLifecycle();
+    return error.SkipZigTest;
+}
+
+fn startupLifecycle() !void {
+    const a = std.testing.allocator;
+    var fixture: LifecycleFixture = undefined;
+    try fixture.init(a);
+    defer fixture.deinit();
+    var host: Host = undefined;
+    host.gpa = a;
+    host.metal = &fixture.metal;
+    host.cache = pc.Store.init(a, lifecycleSnapshots(&fixture.metal, true), lifecycleRules(), 1 << 20);
+    defer host.deinitCache();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(root);
+    _ = try pc.rows.attach(a, &host.cache.?, .{
+        .root = root,
+        .identity = 281,
+        .cap = 1 << 20,
+        .floor = 0,
+        .daily = 1 << 20,
+        .lookahead = 1,
+        .spill = .off,
+        .sync_writes = true,
+    });
+    const Inject = struct {
+        fn afterAttach(h: *Host) !void {
+            errdefer h.deinitCache();
+            return error.InjectedHy4StartupFailure;
+        }
+    };
+    try std.testing.expectError(error.InjectedHy4StartupFailure, Inject.afterAttach(&host));
+    try std.testing.expect(host.cache == null);
+}
+
+test "hy4 startup: an injected failure after disk attach never stops freed rows" {
+    if (comptime @hasDecl(mtl, "Record")) return startupLifecycle();
+    return error.SkipZigTest;
 }
