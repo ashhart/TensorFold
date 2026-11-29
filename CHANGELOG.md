@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ling-3.1-flash on CUDA: `bailing_moe_v3` EXL3 packs serve on one GB10 or across two at TP=2, within the model's native 262,144-token window, with copy drafts from the prompt and kept prompt states; setups not tested, including longer contexts, are refused by name (#2340, refs #850). Thanks to @ajensenwaud.
+
 - `tools/bench_cache_agents.py run --trace agent_edits` replays agent conversations after a history edit: at the midpoint each conversation's first user message is rewritten and its history regrown (#5450, thanks @devopsfortunato).
 
 - MiniMax-H3-Image on Metal: edits run end to end with TensorFold's own tools: Qwen3-VL's vision tower takes opt-in DeepStack taps, and `tf-h3-image-vision` reads a reference image and writes its prompt rows and DeepStack features; Qwen 3.5 checkpoints load exactly as before (#2810).
