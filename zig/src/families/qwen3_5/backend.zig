@@ -27,7 +27,7 @@ fn fastPath() !bool {
 }
 
 fn gpuGreedy(stream: *const lanes.Stream, fast: bool, masked: bool) bool {
-    return fwd.gpuPick(fast, stream.sampling != null, stream.logprobs != null, masked);
+    return stream.logit_bias.len == 0 and fwd.gpuPick(fast, stream.sampling != null, stream.logprobs != null, masked);
 }
 
 pub const Options = struct { capacity: usize, chunk: usize = 128, streams: u32 = 8 };
@@ -87,7 +87,7 @@ pub const Metal = struct {
     }
 
     pub fn backend(self: *Metal) be.Backend {
-        return .{ .ptr = self, .vtable = &.{ .prefill = prefillFn, .prefill_step = prefillStepFn, .cancel_prefill = cancelPrefillFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .reports_fill = true } };
+        return .{ .ptr = self, .logit_bias = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = prefillStepFn, .cancel_prefill = cancelPrefillFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .reports_fill = true } };
     }
 
     fn cast(ptr: *anyopaque) *Metal {
@@ -189,14 +189,14 @@ pub const Metal = struct {
             const token = self.scratch.picks.slice(u32, 1)[0];
             if (token != fwd.no_pick) return token;
         }
-        return try draw(self.gpa, cache.logits.slice(u16, c.vocab), stream.sampling, position, &.{});
+        return try draws.biased(self.gpa, cache.logits.slice(u16, c.vocab), stream.sampling, position, &.{}, stream.logit_bias);
     }
 
     fn firstMaskedFn(ptr: *anyopaque, stream: *lanes.Stream, position: u64, mask: []const u32) !u64 {
         const self = cast(ptr);
         const cache = try self.cacheOf(stream);
         if (position != cache.len) return error.InvalidQwenPosition;
-        return try draw(self.gpa, cache.logits.slice(u16, c.vocab), stream.sampling, position, mask);
+        return try @import("draw.zig").biased(self.gpa, cache.logits.slice(u16, c.vocab), stream.sampling, position, mask, stream.logit_bias);
     }
 
     fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, feed: be.Feed, position: u64) !u64 {
@@ -213,9 +213,9 @@ pub const Metal = struct {
         if (gpu) {
             const pick = self.scratch.picks.slice(u32, 1)[0];
             if (pick != fwd.no_pick) return pick;
-            return try draw(self.gpa, self.scratch.logits.slice(u16, c.vocab), stream.sampling, position, &.{});
+            return try draws.biased(self.gpa, self.scratch.logits.slice(u16, c.vocab), stream.sampling, position, &.{}, stream.logit_bias);
         }
-        return try draw(self.gpa, cache.logits.slice(u16, c.vocab), stream.sampling, position, &.{});
+        return try draws.biased(self.gpa, cache.logits.slice(u16, c.vocab), stream.sampling, position, &.{}, stream.logit_bias);
     }
 
     fn readFn(_: *anyopaque, handle: u64) !u32 {
@@ -257,7 +257,7 @@ pub const Metal = struct {
                         continue;
                     }
                 }
-                t.* = try draw(self.gpa, logits[(base + r) * c.vocab ..][0..c.vocab], w.stream.sampling, p, mask);
+                t.* = try draws.biased(self.gpa, logits[(base + r) * c.vocab ..][0..c.vocab], w.stream.sampling, p, mask, w.stream.logit_bias);
             }
             @memcpy(o.drafts, w.tokens);
             base += w.rows();

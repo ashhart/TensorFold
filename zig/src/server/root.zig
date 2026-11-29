@@ -447,6 +447,7 @@ test {
     _ = @import("audit_api_regressions_test.zig");
     _ = @import("penalty_request_test.zig");
     _ = @import("choices_test.zig");
+    _ = @import("logit_bias_request_test.zig");
     _ = @import("cors_test.zig");
     _ = @import("lane_stall_test.zig");
     _ = @import("deepseek_fixture_test.zig");

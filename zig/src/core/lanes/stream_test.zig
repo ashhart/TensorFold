@@ -15,6 +15,29 @@ test "commit stops at eos and length" {
     try std.testing.expect(s.finished and s.reason == .stop);
 }
 
+test "logit_bias: forced thinking closes and EOS never emit a hard-banned token" {
+    const gpa = std.testing.allocator;
+    for ([_]u32{ 8, 9 }) |banned| {
+        var s = try Stream.init(gpa, .{
+            .id = "bias",
+            .prompt = &.{1},
+            .max_new = 4,
+            .eos = &.{9},
+            .think_budget = 1,
+            .think_close = &.{ 8, 9 },
+            .think_end = 9,
+            .logit_bias = &.{.{ .token = banned, .value = -100, .ban = true }},
+        });
+        defer s.deinit(gpa);
+        const first = try s.startClose(gpa);
+        _ = try s.commit(gpa, &.{first}, &.{});
+        if (!s.finished) _ = try s.commit(gpa, &.{s.popForce().?}, &.{});
+        try std.testing.expect(s.finished and s.reason == .@"error");
+        try std.testing.expect(std.mem.indexOfScalar(u32, s.emitted(), banned) == null);
+        try std.testing.expectEqualSlices(u32, if (banned == 8) &.{} else &.{8}, s.emitted());
+    }
+}
+
 test "a logprob stream lands a row with each token it lands, and refuses tokens without rows" {
     const gpa = std.testing.allocator;
     var s = try Stream.init(gpa, .{ .id = "a", .prompt = &.{ 1, 2 }, .max_new = 3, .eos = &.{9}, .logprobs = 0 });
