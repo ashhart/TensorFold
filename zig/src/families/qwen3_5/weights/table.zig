@@ -161,8 +161,7 @@ pub const Files = struct {
             if (e.kind != .file and e.kind != .sym_link) continue;
             if (!std.mem.endsWith(u8, e.name, ".safetensors")) continue;
             const path = try std.fs.path.join(a, &.{ dir, e.name });
-            if (std.mem.startsWith(u8, e.name, "mtp")) try side.append(a, path);
-            if (!containsLower(e.name, "mtp")) try model.append(a, path);
+            if (isMtpName(e.name)) try side.append(a, path) else try model.append(a, path);
         }
         std.mem.sort([]const u8, model.items, {}, lessPath);
         std.mem.sort([]const u8, side.items, {}, lessPath);
@@ -191,8 +190,8 @@ pub const Files = struct {
         var names: std.StringArrayHashMapUnmanaged(void) = .empty;
         for (map.?.object.keys(), map.?.object.values()) |k, v| {
             if (v != .string or std.mem.indexOfScalar(u8, v.string, '/') != null) return error.NoSafetensors;
-            // an `mtp`-named file is the head's own, listed apart, so its tensors are not counted twice
-            if (mtp and containsLower(v.string, "mtp")) continue;
+            // one classification rule for the side set and the index: an MTP-named file belongs to the head
+            if (mtp and isMtpName(v.string)) continue;
             // a shard of only vision tensors is not the backbone's: it need not exist or parse
             const tower = std.mem.startsWith(u8, k, "model.language_model.") or std.mem.startsWith(u8, k, "lm_head.");
             const head = mtp and std.mem.startsWith(u8, k, "mtp.");
@@ -203,6 +202,44 @@ pub const Files = struct {
         std.mem.sort([]const u8, model, {}, lessPath);
         return .{ .arena = arena, .model = model, .side = try side.toOwnedSlice(a) };
     }
+
+    /// The MTP head's chosen source: a side shard set when one holds the head, else the indexed model shards.
+    pub fn mtpSource(f: *const Files, gpa: std.mem.Allocator, io: Io) !?MtpSource {
+        if (try hasHead(gpa, io, f.side, true)) return .{ .paths = f.side, .side = true };
+        if (try hasHead(gpa, io, f.model, false)) return .{ .paths = f.model, .side = false };
+        return null;
+    }
+};
+
+/// Whether any shard in `paths` holds a `language_model.mtp.*` or `mtp.*` head tensor.
+fn hasHead(gpa: std.mem.Allocator, io: Io, paths: []const []const u8, side: bool) !bool {
+    for (paths) |path| {
+        var shard = try Shard.open(gpa, io, path);
+        defer shard.close(io);
+        var it = shard.names.iterator();
+        while (it.next()) |kv| {
+            const key = kv.key_ptr.*;
+            if (isMtpKey(if (side) stripPrefix(key) else key)) return true;
+        }
+    }
+    return false;
+}
+
+/// Drops the side file's `language_model.` strip prefix, as `Table.open(.., "language_model.", ..)` does.
+fn stripPrefix(key: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, key, "language_model.")) key["language_model.".len..] else key;
+}
+
+/// Head names as the loader reads them: the MTP projection prefix, under either checkpoint's naming.
+fn isMtpKey(key: []const u8) bool {
+    return std.mem.startsWith(u8, key, "mtp.");
+}
+
+/// Which set of shards the MTP head is read from: the side files first, else the indexed model shards.
+pub const MtpSource = struct {
+    paths: []const []const u8,
+    /// Whether the head came from a side file (its keys are `language_model.`-prefixed).
+    side: bool,
 };
 
 /// The bytes of a bf16 checkpoint's text tower and head (its index's shards): what loads, not the vision tower.
@@ -237,15 +274,23 @@ pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
         var it = shard.names.iterator();
         while (it.next()) |kv| {
             if (!loaded(kv.key_ptr.*)) continue;
+            if (isMtpKey(kv.key_ptr.*)) continue; // counted once below, from the selected source
             total += deviceSize(kv.key_ptr.*, kv.value_ptr.*);
         }
     }
-    // a ModelOpt head in `mtp*.safetensors` loads from there, not from the model's own shards
-    for (files.side) |path| {
-        var shard = try Shard.open(gpa, io, path);
-        defer shard.close(io);
-        var it = shard.names.iterator();
-        while (it.next()) |kv| total += deviceSize(kv.key_ptr.*, kv.value_ptr.*);
+    // count the head exactly once, from whichever source the loader selects
+    if (files.mtpSource()) |source| {
+        for (source.paths) |path| {
+            var shard = try Shard.open(gpa, io, path);
+            defer shard.close(io);
+            var it = shard.names.iterator();
+            while (it.next()) |kv| {
+                const key = kv.key_ptr.*;
+                const name = if (source.side) stripPrefix(key) else key;
+                if (!isMtpKey(name)) continue;
+                total += deviceSize(name, kv.value_ptr.*);
+            }
+        }
     }
     return total;
 }
@@ -284,7 +329,7 @@ fn mtpSide(a: std.mem.Allocator, io: Io, dir: []const u8, out: *std.ArrayList([]
     var it = d.iterate();
     while (try it.next(io)) |e| {
         if (e.kind != .file and e.kind != .sym_link) continue;
-        if (!std.mem.startsWith(u8, e.name, "mtp") or !std.mem.endsWith(u8, e.name, ".safetensors")) continue;
+        if (!isMtpName(e.name)) continue;
         try out.append(a, try std.fs.path.join(a, &.{ dir, e.name }));
     }
     std.mem.sort([]const u8, out.items, {}, lessPath);
@@ -296,6 +341,11 @@ fn containsLower(name: []const u8, needle: []const u8) bool {
         if (std.ascii.eqlIgnoreCase(name[i..][0..needle.len], needle)) return true;
     }
     return false;
+}
+
+/// One classification for the side collector, the directory listing and the index's weight map.
+fn isMtpName(name: []const u8) bool {
+    return std.mem.endsWith(u8, name, ".safetensors") and containsLower(name, "mtp");
 }
 
 fn lessPath(_: void, x: []const u8, y: []const u8) bool {
