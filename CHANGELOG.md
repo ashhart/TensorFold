@@ -4,6 +4,22 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: opt-in GLP additive control vectors for Qwen3.8-27B through `--glp FILE` and `--glp-alpha`, in the GLP format of the `weightless` project; startup reports the escaped filename, the file's SHA-256 and that replies are steered, other modes and malformed files are refused, saved conversation states carry the file hash and strength in their identity, and output is unchanged without `--glp` (#1835, fixes #1834). Thanks @BlivionIaG.
+
+- Metal contracts, Qwen3.5 CUDA drafts and Qwen27 lanes: four more busy 600-line sources split into their own files, leaving room under the cap; no call site changes (#5595).
+
+- Inkling 2 Small EXL3 on Metal: the non-looped 48-layer forward, its Metal ops with kernel-contract gates and launch-limit records, and disk-pack loader and oracle tests; Inkling 2 Mini is unchanged (#5105). Thanks to @trozzelle.
+
+- Qwen3.8-27B on Metal: prompt-attention threadgroups whose keys all lie past the causal edge write empty partials and return before any barrier, and other chunks stop their key loop at that row's last 32-key tile, so a prompt pass stops reading keys every row masks out; partials, mixer bytes and outputs match the old kernels' (#2926).
+
+
+
+- Qwen3.5 on CUDA: DFlash2 drafting with ModelOpt `.ql` heads splits a hold of 18 or more streams into frames under the fused 256-row limit, so those streams get drafts instead of a refusal; drafted tokens match plain decoding (#4682).
+
+- Hy4-flash CUDA gains paged sparse-indexer kernels with causal selection, exact pooled-score paging contracts and 43 planted controls (#5095). Thanks to @GrgaPalcic.
+
+- Server: a list of strings in `chat_template_kwargs.hidden_tools` now reaches the chat template as `hidden_tools`, so a template that filters its tool block by it shows only the chosen schemas; templates that do not read it render as before (#5537). Thanks to @hieulengoc.
+
 - Server: `POST /v1/audio/speech` accepts `speed` absent, `null` or `1` and sends the same audio as before, where it used to refuse any `speed`; with the new `--speech-speed` flag (off by default), a `speed` from 0.25 to 4 stretches the finished take to its length divided by `speed` with its pitch kept, and a streamed reply takes speed 1 only (#3137).
 
 - Server: under `--confidential`, every key's Responses API calls are stateless, so no reply is kept for a later read (#5186).
@@ -13,8 +29,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Tests: three 600-line test files (KP50 pull containment, request journal, Inkling 2 ModelOpt contract fixture) split under the cap; test names and production code unchanged (#5600).
 
 - Prompt cache: each finished request's done line names why its prompt resumed no further (`cache=<reason>` of 18, with `at=<N> lost=<L>`), and /metrics adds `tensorfold:prompt_cache_lookups_total{reason}` and `tensorfold:prompt_cache_lost_tokens_total{reason}`; opt-in `TF_CACHE_WHY=1` also adds `tensorfold.prompt_cache` to each reply, off by default because the reason is measured against every client's kept prompts, so it suits a single-user server. The paged radix store and DeepSeek-V4.1's session store follow in step 2 (#3703, for #3686).
-
-
 
 - Tests: `metal_limits.zig`'s family resolver arms move into `metal_family_limits.zig` to stay under the 600-line cap; every launch resolves as before (#5571).
 

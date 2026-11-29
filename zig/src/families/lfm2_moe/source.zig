@@ -13,3 +13,7 @@ pub fn prompt(device: mtl.Device, a: std.mem.Allocator, masked: bool) ![]u8 {
     defer a.free(body);
     return std.mem.concat(a, u8, &.{ sources.lfm2, "\n", body });
 }
+
+pub fn bf16(device: mtl.Device, a: std.mem.Allocator) ![]u8 {
+    return frags.source(device, a, sources.lfm2_bf16_nax);
+}

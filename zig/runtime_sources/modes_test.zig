@@ -48,7 +48,7 @@ test "Metal runtime source modes: every restricted entry agrees with its loader 
         }
         try t.expect(dense > 0);
         for (counts, allowed) |count, available| try t.expectEqual(available, count > 0);
-        try t.expectEqual(@as(usize, if (device.units) 2 else 0), counts[0]);
+        try t.expectEqual(@as(usize, if (device.units) 3 else 0), counts[0]);
     }
 }
 

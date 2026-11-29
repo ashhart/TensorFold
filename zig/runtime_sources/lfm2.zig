@@ -9,5 +9,6 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     if (source.optionalAvailable(device)) {
         try s.rawFrom("lfm2", "attention", &.{ ks.lfm2, ks.lfm2_attn_nax, ks.nax }, try source.prompt(device, s.a, false));
         try s.rawFrom("lfm2", "masked-prompt", &.{ ks.lfm2, ks.lfm2_prompt_masked.source, ks.nax }, try source.prompt(device, s.a, true));
+        try s.rawFrom("lfm2", "dspark-bf16-nax", &.{ ks.lfm2_bf16_nax, ks.nax }, try source.bf16(device, s.a));
     }
 }

@@ -4,7 +4,6 @@ const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const tile = @import("../../core/tile_qmm.zig");
 const am = @import("../../core/affine_mm.zig");
-const frags = @import("../../core/frags.zig");
 
 const names = [_][:0]const u8{
     "lfm2_embed_b4",
@@ -133,7 +132,7 @@ fn attnNaxLoad(device: mtl.Device, out: *Kernels) !void {
 
 fn bf16NaxLoad(device: mtl.Device) !mtl.Pipeline {
     const a = std.heap.c_allocator;
-    const src = try frags.source(device, a, sources.lfm2_bf16_nax);
+    const src = try @import("source.zig").bf16(device, a);
     defer a.free(src);
     const lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
     defer lib.deinit();
