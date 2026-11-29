@@ -39,9 +39,20 @@ pub const Export = struct {
     f: *Forward,
     /// a KV_SPLIT pool: this export is shard 0 and the followers export theirs (cuda_export_split.zig)
     split: bool,
-    /// the export being streamed while its prompt prefills (one slot: one at a time)
-    streaming: ?[16]u8 = null,
+    /// Streamed handoff ids keyed by originating request owner (requests without ownership omit an entry).
+    owned: std.AutoHashMapUnmanaged(u64, [16]u8) = .empty,
+    starter: Starter = .{},
     followers: Followers = .{},
+
+    pub const Starter = struct {
+        ds_rows: *const fn (ss: *@import("sessions_gpu.zig").Sessions, pos: u64) u32 = gpu.drafterRows,
+        open_feeder: *const fn (gpa: std.mem.Allocator, io: std.Io, ss: *@import("sessions_gpu.zig").Sessions, built: *cx.Built) anyerror!serve.Feeder = defaultFeeder,
+    };
+
+    fn defaultFeeder(gpa: std.mem.Allocator, io: std.Io, ss: *@import("sessions_gpu.zig").Sessions, built: *cx.Built) anyerror!serve.Feeder {
+        const s = try streams.Stream.open(gpa, io, ss.kx, built);
+        return .{ .ptr = s, .progress = feedFn, .drain = drainFn, .stop = stopFn };
+    }
 
     /// The exporter for `m`, or `error.ExportRefused` with `problem` preserved; null when neither flag is set.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, m: *model.Model, link: ?[]const u8, checkpoint: []const u8, problem: *[]const u8) !?*Export {
@@ -84,13 +95,14 @@ pub const Export = struct {
 
     /// Stops serving and frees what is held (after the lane host stopped).
     pub fn stop(x: *Export) void {
+        x.owned.deinit(x.gpa);
         x.produce.stop();
         x.gpa.destroy(x);
     }
 
     pub fn exporter(x: *Export) api.LaneHost.Export.Exporter {
         const over_http = x.produce.opts.http;
-        return .{ .ptr = x, .snapshots = .{ .ptr = x, .vtable = &snapshots }, .exported = exported, .failed = failed, .begin = begin, .progress = progress, .serve = if (over_http) .{ .ptr = x, .open = readOpen, .release = readRelease } else null };
+        return .{ .ptr = x, .snapshots = .{ .ptr = x, .vtable = &snapshots }, .exported = exported, .failed = failed, .begin = begin, .prepare = prepare, .progress = progress, .serve = if (over_http) .{ .ptr = x, .open = readOpen, .release = readRelease } else null };
     }
 
     /// `GET /v1/handoff/<id>`: the held export's replies, a message at a time.
@@ -125,29 +137,36 @@ pub const Export = struct {
     }
 
     /// The active slot read back; the stream is armed on the engine thread at its cut, so only one slot stands there.
+    fn prepare(ptr: *anyopaque, h: Handoff) void {
+        const x = self(ptr);
+        x.source.streamed = false;
+        if (x.owned.get(h.owner)) |id| if (std.mem.eql(u8, &id, &h.id)) {
+            x.source.streamed = x.produce.drainStreamOwned(id, h.owner) orelse false;
+        };
+    }
+
     fn save(ptr: *anyopaque, _: ?*anyopaque, at: u32) anyerror!pc.Saved {
         const x = self(ptr);
-        // the pool's pages are read back already when every part they feed was converted as the prompt prefilled
-        if (x.streaming) |id| x.source.streamed = x.produce.drainStream(id) orelse false;
+        defer x.source.streamed = false;
         return @ptrCast(try x.produce.save(at));
     }
 
     /// The request starts: its export is announced now (MKVH link, one replicated pool) and fed as segments finish.
     fn begin(ptr: *anyopaque, h: Handoff, tokens: []const u32) void {
         const x = self(ptr);
-        x.streaming = null;
         if (x.split or x.produce.opts.link == null) return;
-        x.stream(h.id, tokens) catch |err| log.warn("handoff {x}: not streamed ({t}); it is exported whole at the cut", .{ &h.id, err });
+        x.stream(h, tokens) catch |err| log.warn("handoff {x}: not streamed ({t}); it is exported whole at the cut", .{ &h.id, err });
     }
 
-    fn stream(x: *Export, id: [16]u8, tokens: []const u32) !void {
+    fn stream(x: *Export, h: Handoff, tokens: []const u32) !void {
         const ss = x.source.ss;
-        const built = try cx.skeleton(x.gpa, id, tokens, cx.shapeOf(tokens.len, gpu.drafterRows(ss, tokens.len)));
+        const built = try cx.skeleton(x.gpa, h.id, tokens, cx.shapeOf(tokens.len, x.starter.ds_rows(ss, tokens.len)));
         errdefer built.deinit(x.gpa);
-        const s = try streams.Stream.open(x.gpa, x.produce.io, ss.kx, built);
-        errdefer s.stop();
-        try x.produce.beginStream(id, built, .{ .ptr = s, .progress = feedFn, .drain = drainFn, .stop = stopFn });
-        x.streaming = id;
+        const feeder = try x.starter.open_feeder(x.gpa, x.produce.io, ss, built);
+        errdefer feeder.stop(feeder.ptr);
+        try x.owned.ensureUnusedCapacity(x.gpa, 1);
+        try x.produce.beginStreamOwned(h.id, h.owner, built, feeder);
+        x.owned.putAssumeCapacityNoClobber(h.owner, h.id);
     }
 
     fn feedFn(ptr: *anyopaque, pos: u64) void {
@@ -164,7 +183,7 @@ pub const Export = struct {
 
     fn progress(ptr: *anyopaque, h: Handoff, at: u64) void {
         const x = self(ptr);
-        if (x.streaming) |id| if (std.mem.eql(u8, &id, &h.id)) x.produce.feedStream(id, at);
+        if (x.owned.get(h.owner)) |id| if (std.mem.eql(u8, &id, &h.id)) x.produce.feedStreamOwned(id, h.owner, at);
     }
 
     fn restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) anyerror!void {
@@ -177,20 +196,20 @@ pub const Export = struct {
 
     fn exported(ptr: *anyopaque, h: Handoff, tokens: []const u32, saved: pc.Saved) void {
         const x = self(ptr);
+        _ = x.owned.remove(h.owner);
         // the followers read their pages now, at the cut, while this rank converts its own; none asked: none exported
         if (x.split) x.followers.send(x.f, h.id, tokens.len) catch |err| {
             log.warn("handoff {x}: the followers were not asked for their shards ({t})", .{ &h.id, err });
             drop(ptr, saved);
             return failed(ptr, h, "rank 0 could not ask the followers for their shards");
         };
-        x.streaming = null;
-        x.produce.exportedBg(h.id, tokens, @ptrCast(@alignCast(saved)));
+        x.produce.exportedBgOwned(h.id, h.owner, tokens, @ptrCast(@alignCast(saved)));
     }
 
     fn failed(ptr: *anyopaque, h: Handoff, why: []const u8) void {
         const x = self(ptr);
-        x.streaming = null;
-        x.produce.failed(h.id, why);
+        _ = x.owned.remove(h.owner);
+        x.produce.failOwned(h.id, h.owner, why);
         if (x.split) x.followers.fail(x.f, h.id) catch {};
     }
 };

@@ -195,7 +195,6 @@ pub const Source = struct {
 };
 
 fn snapFromWorld(arena: std.mem.Allocator, w: anytype) !struct { pieces: []cx.Piece, pages: []cx.Pages } {
-    const g = @import("handoff/geometry.zig");
     var list: std.ArrayList(cx.Piece) = .empty;
     for (w.cuda.swa, 0..) |ring, l| {
         try list.append(arena, .{ .role = try std.fmt.allocPrint(arena, "s.L{d}.swa.v", .{l}), .bytes = try arena.dupe(u8, ring.?.values) });
@@ -214,7 +213,6 @@ fn snapFromWorld(arena: std.mem.Allocator, w: anytype) !struct { pieces: []cx.Pi
 
 test "capturedState clears reused-slot stale oldest drafter and decoder rows under post-reset snap.ds_rows" {
     const gpa = std.testing.allocator;
-    const g = @import("handoff/geometry.zig");
     const s = @import("handoff/synth.zig");
     const kv = @import("kv");
     const p2 = @import("handoff/p2.zig");

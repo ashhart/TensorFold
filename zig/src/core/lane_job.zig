@@ -50,6 +50,7 @@ pub const Job = struct {
     ticket: ?*@import("lane_remote.zig").Ticket = null, // its fill under way while it is queued
     remote_looked: bool = false, // queued, it was weighed for a remote fill once
     exported: bool = false, // a handoff request's state went to the exporter (or its failure did)
+    export_owner: u64 = 0, // unique request instance id binding stream ownership across reused handoff ids
     cut: [1]u32 = .{0}, // a handoff request's one chunk start: its prompt's last token
     wait_reason: @import("wait_reason.zig").Wait = .engine_busy, // while queued: the hold its last admission try met
     fell_back: bool = false, // its saved prefix's restore fallback is counted (once a request)
