@@ -146,7 +146,7 @@ pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
             break :value 1;
         };
         if (rank != 1) return refuse(why, "glp.rank {d}; this reader implements rank 1", .{rank});
-        const site = file.str("glp.hook_point") orelse return refuse(why, "the file names no glp.hook_point", .{});
+        const site = try strictText(file, "glp.hook_point", why) orelse return refuse(why, "the file names no glp.hook_point", .{});
         if (!std.mem.eql(u8, site, residual_site)) return refuse(why, "the file's hook point is {s}; this reader applies at {s}", .{ site, residual_site });
     }
 
@@ -174,7 +174,7 @@ pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
         if (l.id == layers.items[i - 1].id) return refuse(why, "the file holds two directions for layer {d}", .{l.id});
     }
 
-    if (file.str("glp.layer_ids_zero_based")) |list| {
+    if (try strictText(file, "glp.layer_ids_zero_based", why)) |list| {
         var it = std.mem.splitScalar(u8, list, ',');
         var i: usize = 0;
         while (it.next()) |part| {
@@ -213,8 +213,8 @@ pub fn read(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!Vector {
         sha = digest(file, true) orelse std.mem.zeroes([32]u8);
     }
 
-    const hook = file.str("glp.hook_point") orelse residual_site;
-    const derived = file.str("glp.derived_at") orelse hook;
+    const hook = try strictText(file, "glp.hook_point", why) orelse residual_site;
+    const derived = try strictText(file, "glp.derived_at", why) orelse hook;
     const base_model_key = try strictText(file, "glp.base_model", why);
     const base_repo_url = try strictText(file, "general.base_model.0.repo_url", why);
     const base_revision = try strictText(file, "glp.base_revision", why);
