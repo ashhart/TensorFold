@@ -8,6 +8,7 @@ const bp = @import("block_prefill.zig");
 const heads_ = @import("prefill_heads.zig");
 const tc = @import("triton_call.zig");
 const ref = @import("prefill_contract_ref.zig");
+const pg = @import("prefill_contract_pages.zig");
 
 const c = core.contract.spec;
 const g = core.contract.gates;
@@ -15,20 +16,30 @@ const ar = core.attention_range;
 const D = ref.D;
 
 /// A planted fault: a copy or a list the engine would get wrong, or the served kernel under a range too narrow.
-const Ctl = enum { none, extract_late, extract_past, sink16, last_key, exact_p, twice };
+const Ctl = enum { none, extract_late, extract_past, sink16, last_key, exact_p, twice, page_late, page_swap, page_row, page_shift };
 
 fn gateOf(ctl: Ctl) ?g.Gate {
     return switch (ctl) {
         .none => null,
         .extract_late => .nonfinite,
         .extract_past => .repeat,
-        .sink16, .last_key, .exact_p => .shapes,
+        .sink16, .last_key, .exact_p, .page_late, .page_swap, .page_row, .page_shift => .shapes,
         .twice => .sums,
     };
 }
 
-/// A rank's share (its heads at a world and rank) and the launch's varying constexprs: compressed rows, the ring.
-const Reg = struct { name: []const u8, heads: usize, world: u32, rank: u32, comp: bool, ring: usize, ctl: Ctl = .none };
+/// A share (heads at a world and rank) and the launch's varying constexprs: compressed rows, the ring, PSH (0: flat).
+const Reg = struct { name: []const u8, heads: usize, world: u32, rank: u32, comp: bool, ring: usize, psh: u5 = 0, ctl: Ctl = .none };
+
+fn pageFault(ctl: Ctl) pg.PageFault {
+    return switch (ctl) {
+        .page_late => .late,
+        .page_swap => .swap,
+        .page_row => .row,
+        .page_shift => .shift,
+        else => .none,
+    };
+}
 
 fn served(comptime r: Reg) []const c.Shape {
     const n = r.heads * D;
@@ -159,7 +170,7 @@ const Op = struct {
         p.arena = std.heap.ArenaAllocator.init(p.gpa);
         const a = p.arena.?.allocator();
         p.m = .{ .a = a, .d = p.d, .stream = p.stream };
-        p.fix = try ref.Fix.init(a, shape, .{ .heads = r.heads, .comp = r.comp, .ring = r.ring });
+        p.fix = try ref.Fix.init(a, shape, .{ .heads = r.heads, .comp = r.comp, .ring = r.ring, .psh = r.psh });
         try p.fix.fill(fill, seed);
         const f = &p.fix;
         const R: i64 = @intCast(f.rows);
@@ -180,8 +191,15 @@ const Op = struct {
         e.n = R;
         var seg: bp.Seg = .{ .e = &e, .staged = r.ring != 256, .ring = @intCast(r.ring) };
         try seg.core(0, core_q, kv, .none, false, false, out, R);
-        const cv = try e.buf("c.v", .{}, .u8, &.{ ref.pool_rows, ref.row_bytes });
-        const cs = try e.buf("c.s", .{}, .u8, &.{ ref.pool_rows, ref.scale_bytes });
+        // flat: one buffer of rows and one of scales; paged: the pool's 584-byte records through a page table
+        const paged = r.psh > 0;
+        const prows: i64 = @intCast(pg.Pages.rows(@max(r.psh, 1)));
+        const rec: calls.Role = .{ .buf = "c.rec" };
+        const cv = if (paged) try e.view(rec, .u8, &.{ prows, ref.row_bytes }, &.{ pg.record_bytes, 1 }, 0) else try e.buf("c.v", .{}, .u8, &.{ ref.pool_rows, ref.row_bytes });
+        const cs = if (paged) try e.view(rec, .u8, &.{ prows, ref.scale_bytes }, &.{ pg.record_bytes, 1 }, ref.row_bytes) else try e.buf("c.s", .{}, .u8, &.{ ref.pool_rows, ref.scale_bytes });
+        const cvs: i64 = if (paged) pg.record_bytes else ref.row_bytes;
+        const css: i64 = if (paged) pg.record_bytes else ref.scale_bytes;
+        const pt: ?calls.Arg = if (paged) try e.buf("c.pt", .{}, .i32, &.{@as(i64, @intCast(pg.Pages.logical(r.psh) + 1))}) else null;
         const tok = try e.buf("c.tok", .{}, .i32, &.{ R, ref.max_selected });
         const cnt = try e.buf("c.cnt", .{}, .i32, &.{R});
         var sel: std.ArrayList(calls.Call) = .empty;
@@ -194,7 +212,7 @@ const Op = struct {
             if (call.triton) {
                 fused = sel.items.len;
                 if (r.comp) for (args) |*x| {
-                    const swap: ?calls.Arg = if (std.mem.eql(u8, x.name, "COMP")) .{ .b = true } else if (std.mem.eql(u8, x.name, "CV")) cv else if (std.mem.eql(u8, x.name, "CSC")) cs else if (std.mem.eql(u8, x.name, "cvs")) .{ .i = ref.row_bytes } else if (std.mem.eql(u8, x.name, "css")) .{ .i = ref.scale_bytes } else if (std.mem.eql(u8, x.name, "TOK")) tok else if (std.mem.eql(u8, x.name, "t_stride")) .{ .i = ref.max_selected } else if (std.mem.eql(u8, x.name, "CNT")) cnt else null;
+                    const swap: ?calls.Arg = if (std.mem.eql(u8, x.name, "COMP")) .{ .b = true } else if (std.mem.eql(u8, x.name, "CV")) cv else if (std.mem.eql(u8, x.name, "CSC")) cs else if (std.mem.eql(u8, x.name, "cvs")) .{ .i = cvs } else if (std.mem.eql(u8, x.name, "css")) .{ .i = css } else if (std.mem.eql(u8, x.name, "TOK")) tok else if (std.mem.eql(u8, x.name, "t_stride")) .{ .i = ref.max_selected } else if (std.mem.eql(u8, x.name, "CNT")) cnt else if (paged and std.mem.eql(u8, x.name, "PT")) pt.? else if (paged and std.mem.eql(u8, x.name, "PSH")) .{ .i = r.psh } else null;
                     if (swap) |v| x.arg = v;
                 };
             }
@@ -202,6 +220,8 @@ const Op = struct {
         }
         const fi = fused orelse return error.NoFused;
         p.sel = sel.items;
+        // the records' buffer at its whole size first: CV's view ends 8 bytes short of CSC's
+        if (paged) try p.m.add("c.rec", pg.Pages.rows(r.psh) * pg.record_bytes, 0);
         // every bound role at its extent; outputs poisoned like the guards, so an unwritten one never passes
         for (p.sel) |call| for (call.args) |x| if (x.arg == .t) {
             const t = x.arg.t;
@@ -247,9 +267,17 @@ const Op = struct {
                 },
                 else => {},
             };
-            try ins.appendSlice(a, &.{ "c.v", "c.s", "c.tok", "c.cnt" });
-            try put(&p.m, "c.v", f.cv);
-            try put(&p.m, "c.s", f.cs);
+            if (paged) {
+                const pages = try pg.Pages.init(a, f, r.psh, pageFault(r.ctl), seed);
+                try ins.appendSlice(a, &.{ "c.rec", "c.pt" });
+                try put(&p.m, "c.rec", pages.rec);
+                try put(&p.m, "c.pt", std.mem.sliceAsBytes(pages.table));
+            } else {
+                try ins.appendSlice(a, &.{ "c.v", "c.s" });
+                try put(&p.m, "c.v", f.cv);
+                try put(&p.m, "c.s", f.cs);
+            }
+            try ins.appendSlice(a, &.{ "c.tok", "c.cnt" });
             try put(&p.m, "c.tok", std.mem.sliceAsBytes(dtok));
             try put(&p.m, "c.cnt", std.mem.sliceAsBytes(dcnt));
         }
@@ -387,7 +415,21 @@ fn withCtl(comptime ctl: Ctl, comptime name: []const u8) Reg {
     return r;
 }
 
-/// Each kit share (32 heads direct; 24 and 16 padded), with and without compressed rows, then the controls.
+/// The page controls run paged at PSH 7 (8 logical pages of 128 rows), the smaller of the two served pages.
+fn withPageCtl(comptime ctl: Ctl, comptime name: []const u8) Reg {
+    var r = withCtl(ctl, name);
+    r.psh = 7;
+    return r;
+}
+
+/// The compressed rows paged through a table: PSH 8 (ratio 1's family, 256 rows a page) or 7 (ratio 2's, 128).
+fn pagedReg(comptime heads: usize, comptime world: u32, comptime rank: u32, comptime ring: usize, comptime psh: u5) Reg {
+    const rows = 1 << psh;
+    const share = std.fmt.comptimePrint("{d} heads ({d} ranks, rank {d})", .{ heads, world, rank });
+    return .{ .name = std.fmt.comptimePrint("{s}, {s}, compressed rows paged (PSH {d}, {d} rows a page), ring {d}", .{ base, share, psh, rows, ring }), .heads = heads, .world = world, .rank = rank, .comp = true, .ring = ring, .psh = psh };
+}
+
+/// Each kit share (32 heads direct; 24 and 16 padded), with and without compressed rows, then paged, then the controls.
 const regs = [_]Reg{
     .{ .name = base ++ ", 24 heads (3 ranks, rank 0), compressed rows, ring 256", .heads = 24, .world = 3, .rank = 0, .comp = true, .ring = 256 },
     .{ .name = base ++ ", 24 heads (3 ranks, rank 0), window only, ring 256", .heads = 24, .world = 3, .rank = 0, .comp = false, .ring = 256 },
@@ -401,12 +443,23 @@ const regs = [_]Reg{
     .{ .name = base ++ ", 16 heads (4 ranks, rank 0), window only, ring 256", .heads = 16, .world = 4, .rank = 0, .comp = false, .ring = 256 },
     .{ .name = base ++ ", 32 heads (2 ranks, rank 0), compressed rows, ring 256", .heads = 32, .world = 2, .rank = 0, .comp = true, .ring = 256 },
     .{ .name = base ++ ", 32 heads (2 ranks, rank 0), window only, ring 256", .heads = 32, .world = 2, .rank = 0, .comp = false, .ring = 256 },
+    pagedReg(24, 3, 0, 256, 8),
+    pagedReg(24, 3, 0, 256, 7),
+    pagedReg(24, 3, 0, 4096, 7),
+    pagedReg(24, 3, 0, 8192, 8),
+    pagedReg(16, 3, 2, 256, 7),
+    pagedReg(16, 4, 0, 256, 8),
+    pagedReg(32, 2, 0, 256, 7),
     withCtl(.extract_late, "the extract copy reads the core's groups one late"),
     withCtl(.extract_past, "the extract copy writes one element past its output"),
     withCtl(.sink16, "the sink copy cut to 16 of 24 heads"),
     withCtl(.last_key, "each row's last compressed key dropped"),
     withCtl(.exact_p, "P checked as exact where the core rounds it to bf16"),
     withCtl(.twice, "a row's first compressed key in place of its last"),
+    withPageCtl(.page_late, "the page table read one entry late"),
+    withPageCtl(.page_swap, "two page-table entries swapped after the rows were stored"),
+    withPageCtl(.page_row, "each page's rows stored one slot late"),
+    withPageCtl(.page_shift, "the rows stored with half the page the core reads"),
 };
 
 test "controls are named as controls and cover gates 1 to 4; registrations cover each kit share" {
@@ -418,6 +471,19 @@ test "controls are named as controls and cover gates 1 to 4; registrations cover
         };
     }
     try std.testing.expectEqual(@as([4]bool, @splat(true)), covered);
+    // paged: every page control and at least one share at each served page, PSH 7 and 8, always with compressed rows
+    var psh_seen: [2]bool = @splat(false);
+    var page_ctls: usize = 0;
+    for (regs) |r| {
+        if (r.psh > 0) try std.testing.expect(r.comp and (r.psh == 7 or r.psh == 8));
+        if (r.psh > 0 and r.ctl == .none) psh_seen[r.psh - 7] = true;
+        if (pageFault(r.ctl) != .none) {
+            try std.testing.expect(r.psh > 0);
+            page_ctls += 1;
+        }
+    }
+    try std.testing.expectEqual(@as([2]bool, @splat(true)), psh_seen);
+    try std.testing.expectEqual(@as(usize, 4), page_ctls);
     inline for (regs) |r| {
         const s = spec(r);
         for (s.served) |x| try std.testing.expect(x.rows + ref.window - 1 <= r.ring and x.n == r.heads * D);
