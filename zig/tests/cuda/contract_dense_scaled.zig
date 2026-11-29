@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const rig_ = @import("contract_rig.zig");
 const moe_k = @import("contract_moe.zig");
+const rows_k = @import("contract_dense_rows.zig");
 
 const contract = core.contract;
 const c = contract.spec;
@@ -12,6 +13,7 @@ const Dense = contract.dense.Dense;
 const bfr = core.bf16_round;
 
 pub const tiles = moe_k.dense_tiles;
+pub const Mode = rows_k.DenseMode;
 
 fn chain(shape: c.Shape) usize {
     return moe_k.denseSpec(0).depth(shape);
@@ -21,11 +23,27 @@ fn chain(shape: c.Shape) usize {
 pub fn spec(i: usize) c.Spec {
     const names = [_][]const u8{ "cuda dense rows tf_dense_rows_scaled_1 (Dory's logits)", "cuda dense rows tf_dense_rows_scaled_4", "cuda dense rows tf_dense_rows_scaled_16", "cuda dense rows tf_dense_rows_scaled_32" };
     const m = [_][2]usize{ .{ 1, 1 }, .{ 4, 3 }, .{ 16, 9 }, .{ 32, 40 } };
-    const served = [_][2]c.Shape{
-        .{ .{ .rows = m[0][0], .n = 4103, .k = 2560 }, .{ .rows = m[0][1], .n = 384, .k = 2560 } },
-        .{ .{ .rows = m[1][0], .n = 4103, .k = 2560 }, .{ .rows = m[1][1], .n = 384, .k = 2560 } },
-        .{ .{ .rows = m[2][0], .n = 4103, .k = 2560 }, .{ .rows = m[2][1], .n = 384, .k = 2560 } },
-        .{ .{ .rows = m[3][0], .n = 4103, .k = 2560 }, .{ .rows = m[3][1], .n = 384, .k = 2560 } },
+    const served = [_][3]c.Shape{
+        .{
+            .{ .rows = m[0][0], .n = 4103, .k = 2560 },
+            .{ .rows = m[0][1], .n = 384, .k = 2560 },
+            .{ .rows = m[0][0], .n = 5, .k = 2560 },
+        },
+        .{
+            .{ .rows = m[1][0], .n = 4103, .k = 2560 },
+            .{ .rows = m[1][1], .n = 384, .k = 2560 },
+            .{ .rows = m[1][0], .n = 5, .k = 2560 },
+        },
+        .{
+            .{ .rows = m[2][0], .n = 4103, .k = 2560 },
+            .{ .rows = m[2][1], .n = 384, .k = 2560 },
+            .{ .rows = m[2][0], .n = 5, .k = 2560 },
+        },
+        .{
+            .{ .rows = m[3][0], .n = 4103, .k = 2560 },
+            .{ .rows = m[3][1], .n = 384, .k = 2560 },
+            .{ .rows = m[3][0], .n = 5, .k = 2560 },
+        },
     };
     return .{
         .name = names[i],
@@ -40,14 +58,48 @@ pub fn spec(i: usize) c.Spec {
     };
 }
 
+pub const variants = [_]rows_k.DenseVariant{
+    .{
+        .cols = 4,
+        .name = "cuda dense rows tf_dense_rows_scaled_c4_1",
+        .control_name = "control: reversed warp tree tf_ctl_dense_rows_scaled_c4_1",
+        .symbol = "tf_dense_rows_scaled_c4_1",
+        .control_symbol = "tf_ctl_dense_rows_scaled_c4_1",
+    },
+    .{
+        .cols = 4,
+        .name = "cuda dense rows tf_dense_rows_scaled_c4_4",
+        .control_name = "control: reversed warp tree tf_ctl_dense_rows_scaled_c4_4",
+        .symbol = "tf_dense_rows_scaled_c4_4",
+        .control_symbol = "tf_ctl_dense_rows_scaled_c4_4",
+    },
+    .{
+        .cols = 4,
+        .name = "cuda dense rows tf_dense_rows_scaled_c4_16",
+        .control_name = "control: reversed warp tree tf_ctl_dense_rows_scaled_c4_16",
+        .symbol = "tf_dense_rows_scaled_c4_16",
+        .control_symbol = "tf_ctl_dense_rows_scaled_c4_16",
+    },
+    .{
+        .cols = 2,
+        .name = "cuda dense rows tf_dense_rows_scaled_c2_32",
+        .control_name = "control: reversed warp tree tf_ctl_dense_rows_scaled_c2_32",
+        .symbol = "tf_dense_rows_scaled_c2_32",
+        .control_symbol = "tf_ctl_dense_rows_scaled_c2_32",
+    },
+};
+
 pub const Scaled = struct {
     rig: rig_.Rig,
     tile: usize,
     g: *const cuda.dense_rows.DenseRows,
+    mode: rows_k.DenseMode = .original,
+    f: ?cuda.Function = null,
     d: ?Dense = null,
     scale: []f32 = &.{},
     dev: [4]u64 = @splat(0),
     base: std.ArrayList(u8) = .empty,
+    baseline_dev: u64 = 0,
 
     pub fn deinit(self: *Scaled) void {
         if (self.d) |d| d.deinit();
@@ -57,7 +109,13 @@ pub const Scaled = struct {
     }
 
     pub fn kernel(self: *Scaled) g.Kernel {
-        return .{ .spec = spec(self.tile), .ctx = self, .vt = &vt };
+        var declared = spec(self.tile);
+        if (self.mode != .original) {
+            const v = variants[self.tile];
+            declared.name = if (self.mode == .control) v.control_name else v.name;
+            declared.replaces = spec(self.tile).name;
+        }
+        return .{ .spec = declared, .ctx = self, .vt = &vt, .control = if (self.mode == .control) .shapes else null };
     }
 
     const vt = g.hooks(Scaled);
@@ -95,11 +153,12 @@ pub const Scaled = struct {
         self.dev[1] = try self.rig.input(std.mem.sliceAsBytes(bits));
         self.dev[2] = try self.rig.input(std.mem.sliceAsBytes(self.scale));
         self.dev[3] = try self.rig.output(d.outputs() * 4);
+        if (self.mode != .original) self.baseline_dev = try self.rig.scratch(d.outputs() * 4);
         return true;
     }
 
     /// The wrapper's arguments at this entry's row tile, through `f` (scale `with`: the scaled kernel's).
-    fn launch(self: *Scaled, f: cuda.Function, with: bool, out: u64) !void {
+    fn launch(self: *Scaled, f: cuda.Function, with: bool, columns: usize, out: u64) !void {
         const sh = self.d.?.shape;
         var a: cuda.Args = .{};
         a.add(self.dev[0]);
@@ -110,13 +169,19 @@ pub const Scaled = struct {
         a.add(@as(i64, @intCast(sh.n)));
         for ([_]usize{ sh.rows, sh.n, sh.k }) |v| a.add(@as(i32, @intCast(v)));
         const rt = tiles[self.tile];
-        const grid: cuda.Dim3 = .{ .x = @intCast((sh.n + 7) / 8), .y = @intCast((sh.rows + rt - 1) / rt), .z = 1 };
+        const per_block = 8 * columns;
+        const grid: cuda.Dim3 = .{
+            .x = @intCast((sh.n + per_block - 1) / per_block),
+            .y = @intCast((sh.rows + rt - 1) / rt),
+            .z = 1,
+        };
         try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = 256 } }, self.rig.s, &a);
         try self.rig.s.synchronize();
     }
 
     pub fn run(self: *Scaled) !void {
-        try self.launch(self.g.scaled_fns[self.tile], true, self.dev[3]);
+        const columns = if (self.mode == .original) 1 else variants[self.tile].cols;
+        try self.launch(self.f orelse self.g.scaled_fns[self.tile], true, columns, self.dev[3]);
     }
 
     pub fn count(self: *Scaled) usize {
@@ -141,13 +206,16 @@ pub const Scaled = struct {
         self.scaled(out);
     }
 
-    /// The unscaled tile on the same inputs, its fp32 outputs rounded to bf16 and scaled on the host.
     pub fn replaced(self: *Scaled) ![]const u8 {
+        if (self.mode != .original) {
+            try self.launch(self.g.scaled_fns[self.tile], true, 1, self.baseline_dev);
+            return self.rig.bytes(self.baseline_dev, self.count() * 4);
+        }
         const a = self.rig.gpu.gpa;
         const n = self.count();
         var tmp = try cuda.DeviceBuffer.alloc(self.rig.gpu.d, n * 4);
         defer tmp.free();
-        try self.launch(self.g.fns[self.tile], false, tmp.ptr);
+        try self.launch(self.g.fns[self.tile], false, 1, tmp.ptr);
         try self.base.resize(a, n * 4);
         try tmp.download(0, self.base.items);
         const v = std.mem.bytesAsSlice(f32, @as([]align(1) u8, self.base.items));

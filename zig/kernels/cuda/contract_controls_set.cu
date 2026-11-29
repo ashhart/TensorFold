@@ -8,6 +8,7 @@
 #include "contract_uocr_vision.cuh"
 #include "contract_uocr_glue.cuh"
 #include "contract_dense_controls.cuh"
+#include "contract_dense_rows_controls.cuh"
 #include "contract_lfm3_controls.cuh"
 #include "contract_experts_bf16_controls.cuh"
 #include "contract_nemo_audio_controls.cuh"
