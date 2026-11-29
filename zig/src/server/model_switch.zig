@@ -6,8 +6,9 @@ const log = @import("log.zig");
 const hub = @import("hub.zig");
 const routes = @import("routes.zig");
 const cli_args = @import("cli_args.zig");
+const cli = @import("cli.zig");
 const idle_unload = @import("idle_unload.zig");
-const sizing = @import("model_switch_sizing.zig");
+const admission = @import("model_switch_admission.zig");
 const switch_text = @import("model_switch_text.zig");
 const Generation = @import("model_switch_generation.zig").Generation;
 const model_text = @import("model_text.zig");
@@ -45,14 +46,14 @@ const straggler_polls: u32 = 100;
 pub const Readings = struct {
     /// What /memory reported for the outgoing model before its close.
     baseline_bytes: u64 = 0,
-    /// What this process's footprint gave back across the close.
+    /// What the backend's ledger says came back on the device domain across the close.
     released_bytes: u64 = 0,
     /// The close's release is proven, or there was nothing resident to release.
     release_ok: bool = false,
     /// The sequence already closed its resident engine: a retry has nothing left to close.
     engine_closed: bool = false,
-    /// This process's footprint just before the close: the released bytes are measured against it.
-    pre_footprint: u64 = 0,
+    /// The backend ledger just before the close: the released bytes are measured against it.
+    pre_owned: api.Owned = .{},
     /// The baselines have been captured for this sequence.
     started: bool = false,
 };
@@ -74,8 +75,14 @@ pub const Switch = struct {
     template_fixed: bool = false,
     args: cli_args.Args = .{},
     re: idle_unload.Reopen,
-    /// The pre-load reading this process started from: the release rule's durable baseline.
-    baseline: ?sizing.Baseline = null,
+    /// The backend's own per-domain ledger before the model loaded: the release rule's durable baseline.
+    owned_baseline: ?api.Owned = null,
+    /// The backend planner (native, typed); null: this build has none and a switch refuses.
+    plan_make: ?*const fn (a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan = null,
+    /// The backend's process-owned ledger, per domain; null: no release evidence and a switch refuses.
+    owned: ?*const fn () api.Owned = null,
+    /// The candidate plan of the sequence under way: its documented persistent pools are the release rule's allowance.
+    plan: ?api.Plan = null,
     /// TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S, read once at startup.
     drain_s: u64 = default_drain_s,
     readings: Readings = .{},
@@ -83,10 +90,6 @@ pub const Switch = struct {
     problem: []const u8 = "",
     /// A build's family limit: true when this binary serves `model_type` (`engines.servesFamily`).
     family_ok: ?*const fn (model_type: []const u8) bool = null,
-    /// The host free-memory probe; null reads this host.
-    probe: ?sizing.Probe = null,
-    /// The process footprint probe; null reads this host.
-    footprint_probe: ?sizing.Probe = null,
     /// The stand-in maker; null allocates one. A test can make it fail to prove A is never relabeled.
     stand_in_make: ?*const fn (*Server) ?*idle_unload.Stub = null,
     /// The states this switch passed through, oldest first: the host tests read the sequence.
@@ -188,7 +191,7 @@ const Stage = struct {
     arena: std.heap.ArenaAllocator,
     dir: []const u8 = "",
     model_type: []const u8 = "",
-    plan: sizing.Plan = .{},
+    plan: ?api.Plan = null,
     text: switch_text.Identity = .{},
     hold: ?api.originals.Hold = null,
     gen: ?*Generation = null,
@@ -309,7 +312,7 @@ fn requestModel(a: Allocator, raw: []const u8) Wanted {
     return .{ .ok = m.string };
 }
 
-/// Prepares the candidate: its folder, plan, text identity, folder hold and generation, all before any teardown.
+/// Prepares the candidate: its folder, the backend's own non-loading plan, text identity, folder hold and generation.
 fn stageCandidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: []const u8) ?Why {
     var problem: []const u8 = "";
     const resolved = hub.resolve(a, srv.io, srv.config.environ, model, &problem) catch
@@ -317,18 +320,36 @@ fn stageCandidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model:
     if (resolved == null) return .{ .code = 400, .message = problem, .name = "unknown_model" };
     stage.dir = stage.arena.allocator().dupe(u8, resolved.?) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
     const sa = stage.arena.allocator();
-    stage.plan = sizing.plan(sa, srv.io, stage.dir, sw.args, 0) catch |e| switch (e) {
+    // the backend's own planner: the same one the cold path opens with, over this server's effective arguments
+    const make = sw.plan_make orelse return .{ .code = 503, .message = "this build's backend has no non-loading checkpoint planner, so a switch cannot admit a candidate", .name = "model_plan_unavailable" };
+    const candidate_type = candidateModelType(sa, srv.io, stage.dir, &problem) orelse
+        return .{ .code = 400, .message = if (problem.len > 0) problem else "the checkpoint folder holds no readable config.json", .name = "not_a_checkpoint" };
+    const open = cli.request(sa, stage.dir, candidate_type, sw.args) catch |e| switch (e) {
         error.OutOfMemory => return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" },
-        else => return .{ .code = 400, .message = sizing.planProblem(e), .name = "not_a_checkpoint" },
+        else => return .{ .code = 400, .message = "the candidate's checkpoint request could not be built", .name = "not_a_checkpoint" },
     };
-    stage.model_type = sa.dupe(u8, stage.plan.model_type) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
+    const made = make(sa, srv.io, open, &problem) catch |e| switch (e) {
+        error.OutOfMemory => return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" },
+        else => return .{ .code = 503, .message = "the candidate's plan could not be computed", .name = "model_plan_unavailable" },
+    };
+    const plan = made orelse
+        return .{ .code = 503, .message = if (problem.len > 0) problem else "the candidate's plan cannot be established", .name = "model_plan_unavailable" };
+    stage.plan = plan;
+    stage.model_type = sa.dupe(u8, plan.open.model_type) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
     const live_type = if (sw.gen) |g| g.model_type else "";
     // v1 keeps this server's text, sampling and family defaults: a candidate of another family has no such plan
     if (!std.mem.eql(u8, stage.model_type, live_type))
         return .{ .code = 400, .message = sa.dupe(u8, std.fmt.allocPrint(sa, "this server serves the family '{s}'; a v1 switch keeps its text, EOS and drafter, so a candidate must be of the same family", .{live_type}) catch "the candidate is of another family") catch "the candidate is of another family", .name = "unsupported_family" };
     if (sw.family_ok) |known| if (!known(stage.model_type))
         return .{ .code = 400, .message = "this build serves no family for the checkpoint's model_type", .name = "unsupported_family" };
-    if (placeable(sw, stage.plan)) |why| return why;
+    // a configured drafter is priced at load by the family, not by the plan: never treat its bytes as free
+    if (sw.args.drafter != null and !sw.args.no_drafts)
+        return .{ .code = 503, .message = "the startup drafter's own bytes are priced by the family at load, so a candidate cannot be planned against them", .name = "model_plan_unavailable" };
+    // the placement and vision tower the backend actually resolved, not the raw flags
+    if (plan.open.tp > 1 or plan.open.rank > 0)
+        return .{ .code = 400, .message = "the candidate resolves to a multi-rank placement, which a switch does not re-plan", .name = "unsupported_placement" };
+    if ((plan.open.vision != null) != (srv.info.vision != null))
+        return .{ .code = 400, .message = "the candidate's resolved vision tower differs from the serving model's", .name = "unsupported_placement" };
     // the candidate's text, resolved exactly as hf_text resolves the served one, against the pinned live text
     const resolved_text = switch_text.resolve(sa, srv.gpa, srv.io, stage.dir, stage.model_type) catch
         return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
@@ -337,39 +358,29 @@ fn stageCandidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model:
     const same_text = switch_text.same(sa, sw.live, stage.text, sw.template_fixed) catch
         return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
     if (!same_text) return .{ .code = 400, .message = "the candidate's tokenizer, EOS or chat template differs: a switch keeps this server's text, so both checkpoints must serve it", .name = "tokenizer_mismatch" };
-    // the drafter the reopen receives is the startup one: price it, or refuse when it cannot be read
-    if (sw.args.drafter) |d| {
-        if (!sw.args.no_drafts) stage.plan.drafter = sizing.drafterWeights(srv.io, d) catch
-            return .{ .code = 503, .message = "the startup drafter's weights cannot be read, so the candidate's fit cannot be planned", .name = "model_capacity_unknown" };
-    }
     // a parked model whose park never proved its release must not be loaded over: that needs an operator restart
     if (srv.idle_manager) |m| if (m.isParked() and !idle_unload.parkProven(m))
         return .{ .code = 503, .message = "the parked model's memory was not proven released: restart the server before switching", .name = "model_memory_not_released" };
+    // a retry after a failed open must re-prove the backend ledger is back at its pre-load baseline
+    if (sw.readings.started and sw.readings.engine_closed and sw.readings.release_ok) {
+        if (sw.owned_baseline) |baseline| if (sw.owned) |read| if (!admission.releaseProven(baseline, read(), plan.persistent))
+            return .{ .code = 503, .message = "a failed candidate left memory behind: the backend ledger is not back at its pre-load baseline, so nothing loads", .name = "model_memory_not_released" };
+    }
+    if (sw.owned_baseline == null)
+        return .{ .code = 503, .message = "this server has no backend ledger from before the model loaded, so a close cannot be proven", .name = "model_capacity_unknown" };
+    switch (admission.verdict(plan)) {
+        .fit => {},
+        .unavailable => return .{ .code = 503, .message = if (plan.unavailable.len > 0 and plan.release != .none) plan.unavailable else admission.reason(.unavailable), .name = "model_plan_unavailable" },
+        .placement => return .{ .code = 400, .message = admission.reason(.placement), .name = "unsupported_placement" },
+        .too_large_device => return .{ .code = 413, .message = std.fmt.allocPrint(sa, "the candidate needs {d} MiB on the device and {d} MiB of its room is free; the current model keeps serving", .{ plan.device_need >> 20, (plan.device.room() orelse 0) >> 20 }) catch "the candidate does not fit the device", .name = "model_does_not_fit" },
+        .too_large_host => return .{ .code = 413, .message = std.fmt.allocPrint(sa, "the candidate needs {d} MiB on the host and {d} MiB of its room is free; the current model keeps serving", .{ plan.host_need >> 20, (plan.host.room() orelse 0) >> 20 }) catch "the candidate does not fit this host", .name = "model_does_not_fit" },
+    }
+    sw.plan = plan; // the release rule's documented persistent allowance comes from this candidate
     // the same model-folder hold the cold start takes, kept while the candidate is opened and serves
-    stage.hold = api.originals.serving(sa, stage.dir, false, &problem) catch
+    stage.hold = api.originals.serving(sa, stage.dir, sw.args.slide, &problem) catch
         return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
     // a folder that cannot be locked is served unheld, exactly as the cold start serves it
     if (stage.hold == null and problem.len > 0) log.line("{s}", .{problem});
-    // a retry after a failed open must re-prove the host is still at the pre-load baseline
-    if (sw.readings.started and sw.readings.engine_closed and sw.readings.release_ok) {
-        if (footprintValue(sw, srv.io)) |now| {
-            if (sw.baseline) |baseline| if (!sizing.releasedToBaseline(baseline, now))
-                return .{ .code = 503, .message = "a failed candidate left memory behind: this host is not back at its pre-load baseline, so nothing loads", .name = "model_memory_not_released" };
-        }
-    }
-    // fit: this host's room plus what the resident model will give back, from taken readings only
-    if (sw.baseline == null)
-        return .{ .code = 503, .message = "this server has no pre-load reading to compare a close against, so a switch cannot verify the release", .name = "model_capacity_unknown" };
-    const now_free = probeValue(sw, srv.io) orelse
-        return .{ .code = 503, .message = "this host does not report its free memory, so the candidate's fit cannot be planned", .name = "model_capacity_unknown" };
-    const now_footprint = footprintValue(sw, srv.io) orelse
-        return .{ .code = 503, .message = "this process does not report its own footprint, so the outgoing model's release cannot be verified", .name = "model_capacity_unknown" };
-    // what the close gives back: this process's growth since the pre-load baseline, at most what the model reports
-    const reclaimable = if (sw.baseline) |baseline| @min(now_footprint -| baseline.footprint, deviceBytes(srv)) else 0;
-    sizing.admit(stage.plan.need(), now_free, reclaimable) catch {
-        const message = std.fmt.allocPrint(sa, "the candidate needs about {d} MiB ({s}), and this host has {d} MiB free plus {d} MiB the current model holds; the current model keeps serving", .{ stage.plan.need() >> 20, stage.plan.describe(sa) catch "its weights", now_free >> 20, reclaimable >> 20 }) catch "the candidate does not fit this host";
-        return .{ .code = 413, .message = message, .name = "model_does_not_fit" };
-    };
     stage.gen = Generation.create(srv.gpa) catch return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
     const name = hub.servedName("", model, stage.dir);
     stage.gen.?.adopt(.{ .name = name, .dir = stage.dir, .model_type = stage.model_type, .text = stage.text, .hold = stage.hold }) catch
@@ -377,15 +388,14 @@ fn stageCandidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model:
     return null;
 }
 
-/// A placement this v1 cannot re-plan (tensor parallel, vision) is refused before any teardown.
-fn placeable(sw: *Switch, plan: sizing.Plan) ?Why {
-    if (sw.args.tp > 1 or sw.args.rank > 0)
-        return .{ .code = 400, .message = "a switch does not re-plan tensor parallelism: start the server with the candidate's --tp and --rank", .name = "unsupported_placement" };
-    if (sw.args.vision and !plan.vision)
-        return .{ .code = 400, .message = "the server runs with --vision and the candidate carries no vision tower", .name = "unsupported_placement" };
-    return null;
+/// The candidate's own model_type from its config.json, as a cold start reads it before `cli.request`.
+fn candidateModelType(a: Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) ?[]const u8 {
+    const bytes = (@import("checkpoint_config").read(a, io, dir, problem) catch return null) orelse return null;
+    const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return null;
+    if (doc != .object) return null;
+    const t = doc.object.get("model_type") orelse return null;
+    return if (t == .string) t.string else null;
 }
-
 /// The drain's outcome: clear is false when a reply outlived the deadline and the halt left it running.
 const Drain = struct { clear: bool, halted: bool };
 
@@ -414,10 +424,10 @@ fn beginReadings(sw: *Switch, srv: *Server) void {
     defer sw.mutex.unlock(srv.io);
     sw.readings.started = true;
     sw.readings.baseline_bytes = deviceBytes(srv);
-    sw.readings.pre_footprint = footprintValue(sw, srv.io) orelse 0;
+    sw.readings.pre_owned = if (sw.owned) |read| read() else .{};
     sw.readings.released_bytes = 0;
     sw.readings.engine_closed = residentGone(srv);
-    sw.readings.release_ok = sw.readings.engine_closed; // nothing resident: nothing to verify
+    sw.readings.release_ok = false; // proven against the backend ledger after this close
     sw.problem = "";
 }
 
@@ -442,23 +452,18 @@ fn closeOutgoing(srv: *Server, sw: *Switch) bool {
     return true;
 }
 
-/// The release rule on this process's own footprint: the close must come back to the pre-load baseline.
+/// The release rule reads the backend ledger again on every attempt: a retry after a failed open needs a fresh proof.
 fn proveRelease(srv: *Server, sw: *Switch) bool {
-    if (sw.readings.release_ok) return true;
-    const proven = if (srv.idle_manager) |m| idle_unload.parkProven(m) else releaseProven(sw, srv.io);
+    const baseline = sw.owned_baseline orelse return false; // no pre-load ledger: the release cannot be proven
+    const read = sw.owned orelse return false; // this backend keeps no ledger: no release evidence
+    const persistent = if (sw.plan) |p| p.persistent else 0;
+    const now = read();
+    const proven = admission.releaseProven(baseline, now, persistent);
     sw.mutex.lockUncancelable(srv.io);
     defer sw.mutex.unlock(srv.io);
     sw.readings.release_ok = proven;
-    if (proven) {
-        const after = footprintValue(sw, srv.io) orelse 0;
-        sw.readings.released_bytes = sw.readings.pre_footprint -| after;
-    }
+    if (proven) sw.readings.released_bytes = sw.readings.pre_owned.device -| now.device;
     return proven;
-}
-
-fn releaseProven(sw: *Switch, io: std.Io) bool {
-    const baseline = sw.baseline orelse return false; // no pre-load reading: the release cannot be verified
-    return sizing.releasedToBaseline(baseline, footprintValue(sw, io));
 }
 
 /// Opens and verifies the candidate; its error carries only borrow-free words because the scratch dies here.
@@ -540,19 +545,8 @@ fn commit(srv: *Server, sw: *Switch, stage: *Stage) void {
     srv.config.model_dir = g.dir;
     setProblem(sw, "");
     sw.readings = .{};
+    sw.plan = null;
     setState(sw, .ready);
-}
-
-/// The free-memory reading this switch uses: the test's probe, else this host's.
-fn probeValue(sw: *Switch, io: std.Io) ?u64 {
-    const p = sw.probe orelse return sizing.hostFree(io);
-    return p(io);
-}
-
-/// The process-footprint reading this switch uses: the test's probe, else this host's own process.
-fn footprintValue(sw: *Switch, io: std.Io) ?u64 {
-    const p = sw.footprint_probe orelse return sizing.footprint(io);
-    return p(io);
 }
 
 /// The device bytes `/memory` reports for the resident model (active + cache); 0 when it keeps none.
@@ -579,7 +573,7 @@ fn makeStandIn(srv: *Server, sw: *Switch) ?*idle_unload.Stub {
 }
 
 test {
-    _ = @import("model_switch_sizing.zig");
+    _ = @import("model_switch_admission.zig");
     _ = @import("model_switch_text.zig");
     _ = @import("model_switch_generation.zig");
     _ = @import("model_switch_fixture.zig");
