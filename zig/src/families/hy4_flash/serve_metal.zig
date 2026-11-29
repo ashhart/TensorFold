@@ -38,7 +38,7 @@ pub const Cache = struct {
     anchor: u32 = 0, // the row of the last pass whose final hidden the drafter reads (with no kept rows given)
     selected: bool = false, // the last pass's sparse layers attended recalled lists
 
-    fn deinit(self: *Cache, gpa: std.mem.Allocator) void {
+    pub fn deinit(self: *Cache, gpa: std.mem.Allocator) void {
         for (self.kv) |b| b.deinit();
         for (self.token_keys) |b| if (b) |x| x.deinit();
         for (self.group_keys) |b| if (b) |x| x.deinit();
@@ -226,7 +226,7 @@ pub const Metal = struct {
         return @as(u64, self.sliding.len) * capacity * key_width * 2 + sparse * (index.Cache.tokenBytes(capacity) + index.Cache.groupBytes(capacity));
     }
 
-    fn newCache(self: *Metal) !*Cache {
+    pub fn newCache(self: *Metal) !*Cache {
         const c = try self.gpa.create(Cache);
         errdefer self.gpa.destroy(c);
         const layers = self.sliding.len;
@@ -341,7 +341,7 @@ pub const Metal = struct {
     }
 
     /// One target pass over `tokens` at the cache's end: every row's logits when `all`, else the last row's.
-    fn pass(self: *Metal, c: *Cache, tokens: []const u32, all: bool) !void {
+    pub fn pass(self: *Metal, c: *Cache, tokens: []const u32, all: bool) !void {
         const n: u32 = @intCast(tokens.len);
         if (n == 0 or n > prompt_rows) return error.BadHy4Pass;
         const start = c.len;
@@ -440,74 +440,7 @@ pub const Metal = struct {
     }
 
     fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) !void {
-        const self = cast(ptr);
-        const ids = s.prompt();
-        if (ids.len == 0 or self.caches.contains(s)) return error.InvalidHy4Prompt;
-        if (ids.len + s.max_new + max_window > self.capacity) return error.Hy4ContextFull;
-        // Reuse the parked allocation, never its state beside a store restore whose ownership differs.
-        var c: *Cache = undefined;
-        if (self.kept) |k| {
-            c = k;
-            self.kept = null;
-        } else c = try self.newCache();
-        errdefer {
-            c.deinit(self.gpa);
-            self.gpa.destroy(c);
-        }
-        var reused: u32 = 0;
-        c.nheld = 0;
-        c.held = @splat(0);
-        if (s.reuse.saved) |saved| {
-            const st: *snapshot.State = @ptrCast(@alignCast(saved));
-            var failed: ?anyerror = null;
-            c.len = 0;
-            c.hist.items.len = 0;
-            if (st.at >= ids.len) {
-                failed = error.SnapshotOutOfStep; // a restored pass runs at least one row, rebuilding DFly2's scratch exactly
-            } else {
-                snapshot.restore(self, c, st) catch |err| {
-                    failed = err;
-                };
-                if (failed == null and !std.mem.eql(u32, c.hist.items, ids[0..st.at])) failed = error.KeptWordsDiffer;
-            }
-            if (failed) |err| {
-                s.reuse_failed = true;
-                s.reuse_error = err;
-                c.len = 0;
-                c.hist.items.len = 0;
-            } else reused = st.at;
-            c.nheld = 0; // held drafts cannot cross the remaining prompt rows; the next draft pass rebuilds them
-            c.held = @splat(0);
-        } else {
-            // The established single in-memory keep: its longest exact prefix, leaving one prompt row to run.
-            var same: usize = 0;
-            const most = @min(c.hist.items.len, ids.len - 1);
-            while (same < most and c.hist.items[same] == ids[same]) same += 1;
-            if (same < 64) same = 0;
-            c.len = @intCast(same);
-            c.hist.items.len = same;
-            reused = @intCast(same);
-        }
-        try self.caches.put(self.gpa, s, c);
-        errdefer _ = self.caches.remove(s);
-        s.cached = reused;
-        var at: usize = reused;
-        while (at < ids.len) {
-            if (s.isCancelled()) {
-                s.keepInterruptedPrefill(@intCast(at));
-                return error.Cancelled;
-            }
-            var end = @min(ids.len, at + prompt_rows);
-            for (s.reuse.marks) |mark| if (mark > at and mark < end) {
-                end = mark;
-                break;
-            };
-            try self.pass(c, ids[at..end], false);
-            lanes.prefill_widths.completed(self.gpa, s, end - at);
-            at = end;
-            s.fill_at.store(@intCast(at), .monotonic);
-            if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(at)) != null) if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(at));
-        }
+        return snapshot.prefill(cast(ptr), s);
     }
 
     fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) !u64 {
