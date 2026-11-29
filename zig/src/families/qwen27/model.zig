@@ -49,26 +49,30 @@ pub const Model = struct {
 
     /// Immediate share loading for tools; `share_fits` null keeps their existing unrestricted behavior.
     pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32, share_fits: ?*const fn (u64) bool) !*Model {
-        return loadWith(a, io, dir, rows, share_fits, false, .{});
+        return loadWith(a, io, dir, rows, share_fits, false, .{}, null);
     }
 
     /// Serving decides the share after the drafter, residency and slots are accounted for.
     pub fn loadDeferred(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32) !*Model {
-        return loadWith(a, io, dir, rows, null, true, .{});
+        return loadWith(a, io, dir, rows, null, true, .{}, null);
     }
 
     pub fn loadDeferredOpts(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32, opts: cfg.ParseOptions) !*Model {
-        return loadWith(a, io, dir, rows, null, true, opts);
+        return loadWith(a, io, dir, rows, null, true, opts, null);
+    }
+
+    pub fn loadDeferredBound(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32, opts: cfg.ParseOptions, bound: ?*const core.checkpoint_identity.Bound) !*Model {
+        return loadWith(a, io, dir, rows, null, true, opts, bound);
     }
 
     /// One rank of a `ranks`-way tensor-parallel run: the same checkpoint, sliced in the engine.
     pub fn loadShard(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32, rank: u32, ranks: u32, mode: cfg.Mode, share_fits: ?*const fn (u64) bool) !*Model {
-        return loadShared(a, io, dir, rows, rank, ranks, mode, share_fits, false, .{});
+        return loadShared(a, io, dir, rows, rank, ranks, mode, share_fits, false, .{}, null);
     }
 
     /// One rank of a pair, its share decided after everything else is accounted for (the serving order).
     pub fn loadShardDeferred(a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: u32, rank: u32, ranks: u32, mode: cfg.Mode) !*Model {
-        return loadShared(a, io, dir, rows, rank, ranks, mode, null, true, .{});
+        return loadShared(a, io, dir, rows, rank, ranks, mode, null, true, .{}, null);
     }
 
     fn loadWith(
@@ -79,8 +83,9 @@ pub const Model = struct {
         share_fits: ?*const fn (u64) bool,
         later: bool,
         opts: cfg.ParseOptions,
+        bound: ?*const core.checkpoint_identity.Bound,
     ) !*Model {
-        return loadShared(a, io, dir, rows, 0, 1, .full, share_fits, later, opts);
+        return loadShared(a, io, dir, rows, 0, 1, .full, share_fits, later, opts, bound);
     }
 
     fn loadShared(
@@ -94,6 +99,7 @@ pub const Model = struct {
         share_fits: ?*const fn (u64) bool,
         later: bool,
         opts: cfg.ParseOptions,
+        bound: ?*const core.checkpoint_identity.Bound,
     ) !*Model {
         if ((platform.environment.Process{}).get("TF_PROMPT_ROWS")) |raw| {
             const n = std.fmt.parseInt(u32, raw, 10) catch 0;
@@ -104,9 +110,10 @@ pub const Model = struct {
         const timing = core.startup_receipt;
         timing.target();
         const validation = timing.span(.model_config);
+        if (bound) |b| try b.referenced();
         const path = try std.fs.path.join(a, &.{ dir, "config.json" });
         defer a.free(path);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
+        const text = if (bound) |b| try b.readConfig(a) else try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20));
         defer a.free(text);
         const gen_path = try std.fs.path.join(a, &.{ dir, "generation_config.json" });
         defer a.free(gen_path);
@@ -155,21 +162,21 @@ pub const Model = struct {
         m.checkpoint = core.checkpoint_metal.Checkpoint.init(a);
         errdefer m.checkpoint.deinit();
         const headers = timing.span(.checkpoint_headers);
-        const files = try core.checkpoint_host.shardFiles(a, io, dir);
-        defer core.checkpoint_host.freeShardFiles(a, files);
         const sn_prefixes = [_][]const u8{ "model.language_model.", "language_model.", "model.layers.", "model.embed_tokens.", "model.norm.", "lm_head." };
+        const repacked: *const fn ([]const u8, usize) bool = if (!shard.local.looped) wts.repacked else if (ws.head.kind == .affine) @import("loop_affine.zig").repackedAffine else @import("loop.zig").repackedSenseNova;
+        const prefixes: []const []const u8 = if (shard.local.looped) &sn_prefixes else &.{"language_model."};
         // projections stay in the files until load repacks them: the weights live once, in their lane layouts
-        for (files) |file| {
-            if (shard.local.looped) {
-                const repacked: *const fn ([]const u8, usize) bool = if (ws.head.kind == .affine) @import("loop_affine.zig").repackedAffine else @import("loop.zig").repackedSenseNova;
-                try m.checkpoint.addFileSplitPrefixes(m.device, file, "", &sn_prefixes, repacked);
-            } else {
-                try m.checkpoint.addFileSplit(m.device, file, "", "language_model.", wts.repacked);
-            }
+        if (bound) |b| {
+            for (0..b.shardCount()) |i| try m.checkpoint.addBoundSplitPrefixes(m.device, b, i, "", prefixes, repacked);
+        } else {
+            const files = try core.checkpoint_host.shardFiles(a, io, dir);
+            defer core.checkpoint_host.freeShardFiles(a, files);
+            for (files) |file| try m.checkpoint.addFileSplitPrefixes(m.device, file, "", prefixes, repacked);
         }
         headers.end();
         const packing = timing.span(.read_pack);
         m.weights = try wts.load(a, m.device, &m.checkpoint, &m.shard, &ws);
+        if (bound) |b| try b.referenced();
         errdefer m.weights.deinit();
         const quiet = try platform.environment.read(u32, "TF_Q27_IDLE_RELEASE", 0);
         if (quiet != 0) {
