@@ -16,8 +16,13 @@ var text_stub: drain_test.TestText = .{};
 
 /// The free-memory cell every test's probe reads: a switch's sizing and its close both see this number.
 pub var fake_free: std.atomic.Value(u64) = .init(0);
+/// A host that reports no free memory: the pre-flight cannot evaluate the candidate.
+pub var no_probe: std.atomic.Value(bool) = .init(false);
+/// The engine's halt does nothing: a reply outlives the drain deadline (the forced-drain regression).
+pub var halt_ignored: std.atomic.Value(bool) = .init(false);
 
 fn fakeProbe(_: std.Io) ?u64 {
+    if (no_probe.load(.acquire)) return null;
     return fake_free.load(.acquire);
 }
 
@@ -29,6 +34,10 @@ pub const Model = struct {
     letter: u8,
     /// what /memory reports as this engine's active bytes (0: an engine with no counters)
     memory_bytes: u64 = 0,
+    /// what /memory reports as the device's own capacity (null: the engine names none)
+    memory_limit: ?u64 = null,
+    /// tokens this model answers a plain prompt with (models differ in length as well as bytes)
+    count: usize = 4,
     calls: std.atomic.Value(u32) = .init(0),
     active: std.atomic.Value(u32) = .init(0),
     halted: std.atomic.Value(bool) = .init(false),
@@ -57,7 +66,8 @@ pub const Model = struct {
 
     fn memoryFn(ctx: *anyopaque, _: bool) ?api.Memory {
         const m = cast(ctx);
-        return if (m.memory_bytes == 0) null else .{ .active = m.memory_bytes };
+        if (m.memory_bytes == 0) return null;
+        return .{ .active = m.memory_bytes, .limit = m.memory_limit };
     }
 
     fn cancel(ctx: *anyopaque, id: api.Id) void {
@@ -95,7 +105,7 @@ pub const Model = struct {
         while (true) : (n += 1) {
             if (m.halted.load(.acquire)) return finished(m, id, sink);
             if (m.cancelled.load(.acquire) == id) return sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .cancelled } });
-            if (!slow and n == 4) return sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
+            if (!slow and n == m.count) return sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
             sink.event(sink.ctx, id, &.{ .tokens = &.{m.letter} });
             std.Io.sleep(m.io, .fromMilliseconds(10), .awake) catch {};
         }
@@ -107,6 +117,7 @@ pub const Model = struct {
 
     /// A halt is a round boundary: every reply has ended before it returns, as the drain expects.
     fn haltOpened(ctx: *anyopaque, reason: []const u8) void {
+        if (halt_ignored.load(.acquire)) return; // a test's engine that keeps working past the halt
         const m = cast(ctx);
         m.reason = reason;
         _ = m.halts.fetchAdd(1, .monotonic);
@@ -138,6 +149,8 @@ pub const Fixture = struct {
     pub fn init(gpa: Allocator, io: std.Io, tmp: *std.testing.TmpDir) !Fixture {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const root = try gpa.dupe(u8, buf[0..try tmp.dir.realPath(io, &buf)]);
+        no_probe.store(false, .release);
+        halt_ignored.store(false, .release);
         try writeCheckpoint(tmp, io, "model-a", "{\"vocab\":{\"a\":0}}", 4096);
         try writeCheckpoint(tmp, io, "model-b", "{\"vocab\":{\"a\":0}}", 4096);
         try writeCheckpoint(tmp, io, "model-big", "{\"vocab\":{\"a\":0}}", 4_000_000);
@@ -149,7 +162,7 @@ pub const Fixture = struct {
             .root = root,
             .a_dir = try std.fs.path.join(gpa, &.{ root, "model-a" }),
             .a = .{ .gpa = gpa, .io = io, .name = "model-a", .letter = 'A' },
-            .b = .{ .gpa = gpa, .io = io, .name = "model-b", .letter = 'B' },
+            .b = .{ .gpa = gpa, .io = io, .name = "model-b", .letter = 'B', .count = 6 },
             .big = .{ .gpa = gpa, .io = io, .name = "model-big", .letter = 'G' },
             .other = .{ .gpa = gpa, .io = io, .name = "model-other", .letter = 'O' },
         };
@@ -225,6 +238,13 @@ pub const Fixture = struct {
     }
 };
 
+/// Writes one more file into a checkpoint folder the fixture made, as a real cache's own tokenizer files would be.
+pub fn writeInto(fx: *const Fixture, io: std.Io, name: []const u8, file: []const u8, data: []const u8) !void {
+    const path = try std.fs.path.join(fx.gpa, &.{ fx.root, name, file });
+    defer fx.gpa.free(path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+}
+
 fn writeCheckpoint(tmp: *std.testing.TmpDir, io: std.Io, name: []const u8, tokenizer: []const u8, context: anytype) !void {
     try tmp.dir.createDirPath(io, name);
     var path: [160]u8 = undefined;
@@ -235,8 +255,57 @@ fn writeCheckpoint(tmp: *std.testing.TmpDir, io: std.Io, name: []const u8, token
     try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&path, "{s}/tokenizer.json", .{name}), .data = tokenizer });
 }
 
-pub const Reply = struct { status: u16, head: []const u8, body: []const u8 };
+/// Whether the server says its engine is parked, read from the public ledger (no internal state needed).
+pub fn isParked(a: Allocator, io: std.Io, port: u16) bool {
+    const reply = request(a, io, port, "GET", "/v1/load", "", "") catch return false;
+    return std.mem.indexOf(u8, reply.body, "\"parked\": true") != null;
+}
 
+/// Waits for the idle unload's own park, through the ledger it publishes; panics when it never comes.
+pub fn waitParked(a: Allocator, io: std.Io, port: u16) void {
+    var waited: usize = 0;
+    while (!isParked(a, io, port)) : (waited += 1) {
+        if (waited == 500) @panic("the idle unload did not park the engine");
+        std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
+    }
+}
+
+/// A wait condition over one model's in-flight reply, or over a fixture's own open count.
+pub const Cells = struct {
+    pub var model: ?*Model = null;
+    pub var opened: ?*Fixture = null;
+    pub fn activeOne() bool {
+        return Cells.model.?.active.load(.acquire) == 1;
+    }
+    pub fn oneOpen() bool {
+        return Cells.opened.?.opened.load(.acquire) == 1;
+    }
+};
+
+/// A wait condition over the switch's published state, for a test that holds a step open.
+pub const Watched = struct {
+    pub var sw: ?*model_switch.Switch = null;
+    pub var state: model_switch.State = .ready;
+    fn at() bool {
+        return Watched.sw.?.state.load(.acquire) == Watched.state;
+    }
+    pub fn see(it: *model_switch.Switch, want: model_switch.State, io: std.Io) void {
+        Watched.sw = it;
+        Watched.state = want;
+        waitUntil(io, Watched.at);
+    }
+};
+
+/// Waits (1 ms a turn) for `cond`; a fixture that never gets there fails the test rather than hanging it.
+pub fn waitUntil(io: std.Io, comptime cond: fn () bool) void {
+    var waited: usize = 0;
+    while (!cond()) : (waited += 1) {
+        if (waited == 20_000) @panic("the fixture did not reach its condition");
+        std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+    }
+}
+
+pub const Reply = struct { status: u16, head: []const u8, body: []const u8 };
 /// One request on its own connection, the whole response read; `key` adds a bearer when non-empty.
 pub fn request(a: Allocator, io: std.Io, port: u16, method: []const u8, path: []const u8, body: []const u8, key: []const u8) !Reply {
     const addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(port) };
@@ -288,18 +357,34 @@ pub const Server = struct {
 
 /// `serve.run` on its own thread with the fixture's models; `sw` is the caller's switch state.
 pub fn start(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw: *model_switch.Switch) !Server {
-    drain_test.listen_port.store(0, .release);
-    fx.current = &fx.a; // every server starts on model A, the fixture's own engine
-    var args = args_in;
-    args.host = "127.0.0.1";
-    args.port = 0;
-    args.thinking = false; // the stub's bytes are the answer, not reasoning
     sw.* = .{
         .re = fx.reopen(),
         .model = "model-a",
         .probe = fakeProbe,
         .drain_s = model_switch.drainSeconds(env),
     };
+    return launch(fx, env, args_in, sw);
+}
+
+/// `serve.run` with `switch_state` unset: the production allocation `--allow-switch` makes for itself.
+pub fn startOwned(fx: *Fixture, env: *std.process.Environ.Map) !Server {
+    return launch(fx, env, switchArgs(), null);
+}
+
+pub fn switchArgs() cli.Args {
+    var args: cli.Args = .{ .allow_switch = true };
+    args.no_drafts = true;
+    args.keep_warm = 0;
+    return args;
+}
+
+fn launch(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw: ?*model_switch.Switch) !Server {
+    drain_test.listen_port.store(0, .release);
+    fx.current = &fx.a; // every server starts on model A, the fixture's own engine
+    var args = args_in;
+    args.host = "127.0.0.1";
+    args.port = 0;
+    args.thinking = false; // the stub's bytes are the answer, not reasoning
     const served = try fx.gpa.create(Runner);
     served.* = .{ .gpa = fx.gpa };
     const setup: serve.Setup = .{
@@ -320,10 +405,7 @@ pub fn start(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw:
 }
 
 pub fn startSwitch(fx: *Fixture, env: *std.process.Environ.Map, sw: *model_switch.Switch) !Server {
-    var args: cli.Args = .{ .allow_switch = true };
-    args.no_drafts = true;
-    args.keep_warm = 0;
-    return start(fx, env, args, sw);
+    return start(fx, env, switchArgs(), sw);
 }
 
 pub fn stop(srv: Server) u8 {
@@ -340,10 +422,11 @@ pub const Background = struct {
     port: u16,
     path: []const u8,
     body: []const u8,
+    key: []const u8 = "",
     reply: ?Reply = null,
     failed: bool = false,
     pub fn run(b: *Background) void {
-        b.reply = request(b.a, b.io, b.port, "POST", b.path, b.body, "") catch {
+        b.reply = request(b.a, b.io, b.port, "POST", b.path, b.body, b.key) catch {
             b.failed = true;
             return;
         };
@@ -411,4 +494,26 @@ test "switch: the object, the listing and the health gate are pure and stable" {
     try t.expect(model_switch.healthy(&sw));
     sw.state.store(.switch_failed, .release);
     try t.expect(!model_switch.healthy(&sw));
+}
+
+test "switch: a switch is claimed once, names its state and starts from the production defaults" {
+    var sw: model_switch.Switch = .{ .re = .{ .ctx = undefined, .open = undefined, .close_held = undefined, .replace = undefined } };
+    try t.expect(!model_switch.switching(&sw));
+    try t.expect(sw.busy.swap(true, .acq_rel) == false);
+    try t.expect(sw.busy.swap(true, .acq_rel) == true);
+    // `gpa.create` hands back undefined bytes: every field a switch reads before its first write keeps this default
+    try t.expectEqual(@as(u64, 0), sw.baseline_bytes);
+    try t.expectEqual(@as(u64, 0), sw.released_bytes);
+    try t.expect(!sw.baseline_set and !sw.engine_closed and !sw.measured and !sw.release_ok);
+    try t.expect(sw.history_len == 0 and sw.problem.len == 0 and sw.model.len == 0 and sw.dir.len == 0);
+    sw.state.store(.draining, .release);
+    try t.expect(model_switch.switching(&sw));
+    try t.expectEqual(model_switch.State.draining, sw.state.load(.acquire));
+}
+
+test "switch: the release rule needs half the reported bytes, and nothing when none are reported" {
+    try t.expect(model_switch.releasedEnough(0, 0, false));
+    try t.expect(model_switch.releasedEnough(1000, 500, true));
+    try t.expect(!model_switch.releasedEnough(1000, 499, true));
+    try t.expect(!model_switch.releasedEnough(1000, 1000, false)); // a reading that could not be taken never passes
 }

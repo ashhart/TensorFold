@@ -4,6 +4,9 @@ const tokenizer = @import("tokenizer");
 const qwen4_assets = @import("qwen4_release_assets.zig");
 const Allocator = std.mem.Allocator;
 
+/// The templates a checkpoint publishes, borrowed from `a`: the default one and the tool one.
+pub const Templates = struct { source: []const u8 = "", tool_source: []const u8 = "" };
+
 pub fn readJson(io: std.Io, a: Allocator, dir: []const u8, name: []const u8) std.json.Value {
     const path = std.fs.path.join(a, &.{ dir, name }) catch return .null;
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return .null;
@@ -20,6 +23,44 @@ pub fn readEosJson(io: std.Io, a: Allocator, dir: []const u8, name: []const u8, 
     const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{ .allocate = .alloc_always });
     if (doc != .object) return error.BadEos;
     return doc;
+}
+
+/// The templates `HfText.readTemplates` takes, in its own order, as the default and tool sources; empty when none.
+pub fn templates(io: std.Io, a: Allocator, dir: []const u8, config: std.json.Value) Templates {
+    var out: Templates = .{};
+    const jinja = std.fs.path.join(a, &.{ dir, "chat_template.jinja" }) catch return out;
+    if (std.Io.Dir.cwd().readFileAlloc(io, jinja, a, .limited(16 << 20))) |s| {
+        out.source = s;
+        return out;
+    } else |_| {}
+    const sidecar = readJson(io, a, dir, "chat_template.json");
+    if (sidecar == .object) if (sidecar.object.get("chat_template")) |s| if (s == .string) {
+        out.source = s.string;
+        return out;
+    };
+    if (config != .object) return out;
+    const found = config.object.get("chat_template") orelse return out;
+    switch (found) {
+        .string => |s| out.source = s,
+        .array => |list| for (list.items) |entry| {
+            if (entry != .object) continue;
+            const name = entry.object.get("name") orelse continue;
+            const body = entry.object.get("template") orelse continue;
+            if (name != .string or body != .string) continue;
+            if (std.mem.eql(u8, name.string, "default")) out.source = body.string;
+            if (std.mem.eql(u8, name.string, "tool_use")) out.tool_source = body.string;
+        },
+        .object => |o| {
+            if (o.get("default")) |d| if (d == .string) {
+                out.source = d.string;
+            };
+            if (o.get("tool_use")) |d| if (d == .string) {
+                out.tool_source = d.string;
+            };
+        },
+        else => {},
+    }
+    return out;
 }
 
 /// The checkpoint's tokenizer.json, else the tokenizer/ folder a pipeline keeps it in; `path` names what was read.
