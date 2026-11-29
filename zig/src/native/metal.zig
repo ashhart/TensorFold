@@ -179,7 +179,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (std.mem.eql(u8, o.model_type, "llama")) return tf.route_tap.held(&tap_guard, try @import("llama.zig").open(a, gpa, io, o, problem));
     if (std.mem.eql(u8, o.model_type, "flint")) return tf.route_tap.held(&tap_guard, try @import("flint.zig").open(a, gpa, io, o, problem));
     if (std.mem.eql(u8, o.model_type, "ricursive")) return tf.route_tap.held(&tap_guard, try @import("ricursive.zig").open(a, gpa, io, o, problem));
-    if (std.mem.eql(u8, o.model_type, "lfm2_moe")) return tf.route_tap.held(&tap_guard, try @import("lfm2_moe.zig").open(a, gpa, io, o, problem));    if (!std.mem.eql(u8, o.model_type, "nemotron_h") and !std.mem.eql(u8, o.model_type, "nemotron_h_puzzle")) {
+    if (std.mem.eql(u8, o.model_type, "lfm2_moe")) return tf.route_tap.held(&tap_guard, try @import("lfm2_moe.zig").open(a, gpa, io, o, problem));
+    if (!std.mem.eql(u8, o.model_type, "nemotron_h") and !std.mem.eql(u8, o.model_type, "nemotron_h_puzzle")) {
         problem.* = try @import("no_backend.zig").message(a, o.model_type);
         return null;
     }
