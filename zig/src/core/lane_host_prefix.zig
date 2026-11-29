@@ -53,8 +53,8 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
     for (h.filling.items) |l| { // admitted fills never wait, so the oldest always runs
         if (!l.started or l.prefilled != null or l.request.background or !keyed(l.request) or l.request.cacheSalt() != r.cacheSalt()) continue;
         if (l.stream.reuse.pulled) continue; // a fresh pull has no eligible earlier mark
-        // a single-flight join: the leader's prompt is the waiter's own; armed only when its fill keeps anything
-        if (joinable(h, r, spans, l) and room(h, job, l) and l.marks.len > 0 and store.most != 0) {
+        // single-flight whole fills join only at a resumable handoff cut; off-grid cuts never keep a twin's state
+        if (joinable(h, r, spans, l) and exports.keeps(l, l.cut[0]) and room(h, job, l) and l.marks.len > 0 and store.most != 0) {
             best = .{ .leader = l, .id = l.id, .whole = true };
             break; // filling order: the oldest leader
         }
