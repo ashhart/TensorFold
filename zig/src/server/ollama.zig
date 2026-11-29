@@ -323,16 +323,27 @@ pub fn embed(srv: *Server, conn: *Conn, a: Allocator) void {
 }
 
 pub fn tags(srv: *Server, conn: *Conn, a: Allocator) void {
-    const list = a.alloc(Value, srv.config.model_ids.len) catch return;
-    for (srv.config.model_ids, list) |id, *slot| {
-        const model = json.newObject(a) catch return;
-        model.put(a, "name", .{ .string = id }) catch return;
-        model.put(a, "model", .{ .string = id }) catch return;
+    const model_switch = @import("model_switch.zig");
+    _ = model_switch.lockRead(srv);
+    const built = tagsBody(srv, a);
+    model_switch.unlockRead(srv);
+    const o = built catch return;
+    routes.sendValue(conn, a, 200, o);
+}
+
+fn tagsBody(srv: *Server, a: Allocator) !Value {
+    const model_switch = @import("model_switch.zig");
+    const ids = if (srv.switch_state) |sw| model_switch.modelIds(sw) else srv.config.model_ids;
+    const list = try a.alloc(Value, ids.len);
+    for (ids, list) |id, *slot| {
+        const model = try json.newObject(a);
+        try model.put(a, "name", .{ .string = id });
+        try model.put(a, "model", .{ .string = id });
         slot.* = .{ .object = model };
     }
-    const o = json.newObject(a) catch return;
-    o.put(a, "models", .{ .array = list }) catch return;
-    routes.sendValue(conn, a, 200, .{ .object = o });
+    const o = try json.newObject(a);
+    try o.put(a, "models", .{ .array = list });
+    return .{ .object = o };
 }
 
 pub fn show(srv: *Server, conn: *Conn, a: Allocator) void {
@@ -346,14 +357,31 @@ pub fn show(srv: *Server, conn: *Conn, a: Allocator) void {
 }
 
 pub fn ps(srv: *Server, conn: *Conn, a: Allocator) void {
-    const o = json.newObject(a) catch return;
-    const list = a.alloc(Value, 1) catch return;
-    const model = json.newObject(a) catch return;
-    model.put(a, "name", .{ .string = srv.config.served_name }) catch return;
-    model.put(a, "model", .{ .string = srv.config.served_name }) catch return;
-    list[0] = .{ .object = model };
-    o.put(a, "models", .{ .array = list }) catch return;
-    routes.sendValue(conn, a, 200, .{ .object = o });
+    const model_switch = @import("model_switch.zig");
+    _ = model_switch.lockRead(srv);
+    const built = psBody(srv, a);
+    model_switch.unlockRead(srv);
+    const o = built catch return;
+    routes.sendValue(conn, a, 200, o);
+}
+
+fn psBody(srv: *Server, a: Allocator) !Value {
+    const model_switch = @import("model_switch.zig");
+    // between models nothing is loaded: the listing is empty, as /v1/models is
+    const name = if (srv.switch_state) |sw| blk: {
+        if (model_switch.switching(sw)) break :blk null;
+        break :blk if (sw.gen) |g| g.name else srv.config.served_name;
+    } else srv.config.served_name;
+    const o = try json.newObject(a);
+    const list = try a.alloc(Value, if (name == null) 0 else 1);
+    if (name) |served| {
+        const model = try json.newObject(a);
+        try model.put(a, "name", .{ .string = served });
+        try model.put(a, "model", .{ .string = served });
+        list[0] = .{ .object = model };
+    }
+    try o.put(a, "models", .{ .array = list });
+    return .{ .object = o };
 }
 
 pub fn version(srv: *const Server, conn: *Conn, a: Allocator) void {

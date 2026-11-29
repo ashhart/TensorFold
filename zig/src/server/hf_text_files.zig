@@ -188,3 +188,18 @@ test "tokenizer.json: neither place has it, so the loader's own error is the ans
     try std.testing.expectError(error.FileNotFound, openTokenizer(io, a, std.testing.allocator, dir, &path));
     try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ dir, "tokenizer" }), path);
 }
+
+test "tokenizer.json: a malformed primary is refused, never replaced by the folder fallback" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "tokenizer");
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer/tokenizer.json", .data = mini });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer.json", .data = "{ not a tokenizer" });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var path: []const u8 = "";
+    if (openTokenizer(io, a, std.testing.allocator, dir, &path)) |_| return error.TestUnexpectedResult else |e| try std.testing.expect(e != error.FileNotFound);
+}

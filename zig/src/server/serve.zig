@@ -117,6 +117,14 @@ pub const Setup = struct {
     switch_state: ?*@import("model_switch.zig").Switch = null,
     /// The build's family limit for a switch's candidate (`engines.servesFamily`); null: the open decides.
     family_ok: ?*const fn (model_type: []const u8) bool = null,
+    /// This process's footprint and this host's room before the load: a switch's release rule compares with it.
+    baseline: ?@import("model_switch_sizing.zig").Baseline = null,
+    /// The live tokenizer's identity `main` built the served text from; a switch's candidate must match it.
+    text_identity: ?[32]u8 = null,
+    /// A host test's fully resolved text identity, which stands in for the live text (`--allow-switch` tests).
+    switch_identity: ?@import("model_switch_text.zig").Identity = null,
+    /// A host test's stand-in allocator for the idle manager; null allocates one.
+    idle_stub_make: ?@import("idle_unload.zig").StubMake = null,
 };
 
 /// `halt` (optional) ends the rounds at a boundary at the drain's deadline, so `close` never meets a running round.
@@ -287,7 +295,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     defer if (srv.witness) |w| w.deinit();
     srv.load.attach(srv.engine);
     srv.recall = s.recall;
-    switch (idle_unload.startServer(srv, args, s.reopen, s.model_dir, s.model_type)) {
+    switch (idle_unload.startServer(srv, args, s.reopen, s.model_dir, s.model_type, s.baseline, s.idle_stub_make)) {
         .disabled, .enabled => {},
         .no_reopen => log.line("idle unload off: this server has no reopen path", .{}),
         .out_of_memory => log.line("out of memory: idle unload stays off", .{}),
@@ -296,10 +304,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     // --allow-switch: the switch route and the state the status routes add; without it, null and no change
     const model_switch = @import("model_switch.zig");
     if (args.allow_switch) if (s.reopen) |re|
-        model_switch.install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .family_ok = s.family_ok, .environ = s.environ })
+        @import("model_switch_install.zig").install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .text_identity = s.text_identity, .identity = s.switch_identity, .family_ok = s.family_ok, .environ = s.environ, .baseline = s.baseline })
     else
         log.line("--allow-switch: this server has no reopen path; the switch route stays off", .{});
-    defer model_switch.detach(srv);
+    defer @import("model_switch_install.zig").detach(srv);
     if (srv.config.loop_guard and !srv.info.capability(.loop_guard)) {
         std.debug.print("tensorfold: {s} is not supported by this native engine\n", .{if (args.loop_guard_stop) "--loop-guard-stop" else "--loop-guard"});
         return 2;
@@ -373,7 +381,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (drawing) ticker.finish();
     if (srv.idle_manager) |m| idle_unload.stopTimer(m);
     // a model switch still running owns the engine: wait for it, then drain only what it left resident
-    if (model_switch.settle(srv, io)) srv.engine.drain() else log.line("shutting down: a model switch is still running; its engine is left to the process exit", .{});
+    if (@import("model_switch_install.zig").settle(srv, io)) srv.engine.drain() else log.line("shutting down: a model switch is still running; its engine is left to the process exit", .{});
     var waited: u32 = 0;
     while (srv.open_connections.load(.acquire) > 0 and waited < 40) : (waited += 1) std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
     if (!closeIdle(srv, s.stop)) {
@@ -413,7 +421,9 @@ fn openUnix(a: std.mem.Allocator, path: []const u8) ?listener_mod.Listener {
 
 /// Work in progress gets `drain_s` to finish (new work 503s) before the rest is halted; a second signal cuts it short.
 fn drain(srv: *server_mod.Server, io: std.Io, stop: ?EngineStop, drain_s: f64) void {
-    srv.draining.store(true, .seq_cst);
+    srv.draining.store(true, .seq_cst); // a running switch sees this before any teardown and aborts with the model resident
+    // a switch owns the engine while it runs: let it finish before this shutdown halts or closes anything
+    _ = @import("model_switch_install.zig").settle(srv, io);
     const signals = stop_count.load(.acquire);
     log.line("shutting down ({s}): draining: new requests get 503; {d} request(s) in progress may finish within {d:.1} s", .{ signalName(stop_signal.load(.acquire)), srv.generating.load(.seq_cst), drain_s });
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
@@ -484,7 +494,7 @@ fn shownSampling(a: Allocator, sampling: ?json.Value) []const u8 {
 /// The live ticker's status reader: the CURRENT engine (the idle unload and a model switch swap engines).
 fn readCurrentStatus(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
     const srv: *server_mod.Server = @ptrCast(@alignCast(ctx));
-    @import("model_switch.zig").readStatus(srv, out, stream_tokens);
+    @import("model_switch_install.zig").readStatus(srv, out, stream_tokens);
 }
 
 test "the targets are the hard limit, or the fallbacks under an unlimited one" {

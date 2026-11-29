@@ -1,91 +1,158 @@
-//! The text a model switch keeps (#4816): the tokenizer and template inputs hf_text itself reads.
+//! The text a switch keeps (#4816): the effective identity the live text and a candidate serve.
 const std = @import("std");
+const api = @import("engine_api");
+const tokenizer = @import("tokenizer");
 const model_text = @import("model_text.zig");
 const files = @import("hf_text_files.zig");
+const builtin = @import("hf_text_parse.zig").builtIn;
+const eosFor = @import("hf_text.zig").eosIdsFor;
+const KimiText = @import("kimi_text.zig").KimiText;
+const zonos = @import("zonos_request");
 const Allocator = std.mem.Allocator;
 
-/// The text files hf_text reads verbatim, besides the tokenizer itself.
-const compared = [_][]const u8{ "tokenizer_config.json", "chat_template.jinja", "chat_template.json" };
+/// How a checkpoint's text is produced: a Jinja template, DeepSeek's encoder, or Kimi's release XTML.
+pub const Kind = enum { template, native_deepseek, native_kimi };
 
-/// Whether `dir` serves the text of the startup folder, or of the running `served` text: --chat-template fixes it.
-pub fn same(a: Allocator, io: std.Io, startup: []const u8, dir: []const u8, override: bool, served: ?model_text.Text) !bool {
-    const ours = try tokenizerJson(a, io, startup);
-    const theirs = try tokenizerJson(a, io, dir);
-    if (!maybeEqual(ours, theirs)) return false;
-    for (compared) |name| {
-        if (override and std.mem.eql(u8, name, "chat_template.jinja")) continue;
-        if (override and std.mem.eql(u8, name, "chat_template.json")) continue;
-        // a chat template rides tokenizer_config.json's own document too: raw bytes keep both sides honest
-        const x = try maybe(a, io, startup, name);
-        const y = try maybe(a, io, dir, name);
-        if (!maybeEqual(x, y)) return false;
+/// What a model serves text with, as the values that change its tokens, not the files that name them.
+pub const Identity = struct {
+    kind: Kind = .template,
+    /// The effective default template, with the tool template appended as `templateSource` reports it.
+    template: []const u8 = "",
+    /// The ids a reply stops on.
+    eos: []const u32 = &.{},
+    /// A stable identity of the parsed tokenizer (or the Kimi release assets); all zero: unknown.
+    tokenizer: [32]u8 = @splat(0),
+    /// Tokenizer overrides outside tokenizer.json: a Clef checkpoint's pretokenize regex, else empty.
+    extra: []const u8 = "",
+};
+
+/// The startup's own facts: the live text and the tokenizer identity `main` built it from.
+pub const Startup = struct {
+    text: ?model_text.Text = null,
+    /// HfText.identity of the live tokenizer; null when this server runs without a checkpoint text.
+    tokenizer: ?[32]u8 = null,
+    /// The startup folder, for the overrides the live text applied on top of tokenizer.json.
+    dir: []const u8 = "",
+};
+
+/// The live text's identity, pinned once at startup: later edits to the folder cannot change what it serves.
+pub fn capture(a: Allocator, io: std.Io, startup: Startup) Identity {
+    const text = startup.text orelse return .{};
+    return .{
+        .kind = kindOf(text, null),
+        .template = a.dupe(u8, text.templateSource()) catch "",
+        .eos = a.dupe(u32, text.eosIds()) catch &.{},
+        .tokenizer = startup.tokenizer orelse @splat(0),
+        .extra = override(io, a, startup.dir),
+    };
+}
+
+/// The tokenizer overrides a checkpoint applies outside tokenizer.json: a Clef checkpoint's pretokenize regex.
+fn override(io: std.Io, a: Allocator, dir: []const u8) []const u8 {
+    if (dir.len == 0) return "";
+    const head = std.fs.path.join(a, &.{ dir, "joint_head_config.json" }) catch return "";
+    std.Io.Dir.cwd().access(io, head, .{}) catch return ""; // only a Clef checkpoint reads this field
+    const config = files.readJson(io, a, dir, "tokenizer_config.json");
+    if (config != .object) return "";
+    const re = config.object.get("pretokenize_regex") orelse return "";
+    return if (re == .string) re.string else "";
+}
+
+/// The model types whose text is not Jinja: DeepSeek's encoder and Kimi's release XTML renderer.
+pub fn kindOfModel(model_type: []const u8) Kind {
+    if (std.mem.eql(u8, model_type, "deepseek_v4") or std.mem.eql(u8, model_type, "deepseek_v41")) return .native_deepseek;
+    if (std.mem.eql(u8, model_type, "kimi_k3") or std.mem.eql(u8, model_type, "kimi_k31")) return .native_kimi;
+    return .template;
+}
+
+fn kindOf(text: model_text.Text, model_type: ?[]const u8) Kind {
+    if (text.vtable.format == .kimi) return .native_kimi;
+    if (text.native_deepseek) return .native_deepseek;
+    return if (model_type) |m| kindOfModel(m) else .template;
+}
+
+/// The candidate's identity from its folder, without weights: the production tokenizer/text readers only.
+pub fn resolve(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_type: []const u8) !?Identity {
+    const kind = kindOfModel(model_type);
+    if (kind == .native_kimi) {
+        const kimi = KimiText.load(gpa, io, dir) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        defer kimi.deinit();
+        const text = kimi.text();
+        return .{ .kind = kind, .tokenizer = kimi.identity(), .eos = try a.dupe(u32, text.eosIds()) };
     }
-    if (override) return true;
-    return templateEqual(a, io, startup, dir, served);
+    var read: []const u8 = dir;
+    var tok = files.openTokenizer(io, a, gpa, try zonos.release.tokenizerAt(a, io, dir), &read) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer tok.deinit();
+    const tokenizer_id = try tokenizer.identity(&tok, a);
+    const model = files.readEosJson(io, a, dir, "config.json", 64 << 20) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const generation = files.readEosJson(io, a, dir, "generation_config.json", 1 << 20) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const config = files.readJson(io, a, dir, "tokenizer_config.json");
+    const eos = eosFor(a, &tok, model, generation, config, tok.id_to_token.tokens.items.len) catch return null;
+    if (kind == .native_deepseek) return .{ .kind = kind, .tokenizer = tokenizer_id, .eos = eos, .extra = override(io, a, dir) };
+    const found = files.templates(io, a, dir, config);
+    const source = builtin(model, found.source) orelse found.source;
+    const template = if (found.tool_source.len > 0)
+        try std.mem.concat(a, u8, &.{ source, " ", found.tool_source })
+    else
+        source;
+    return .{ .kind = kind, .tokenizer = tokenizer_id, .eos = eos, .template = template, .extra = override(io, a, dir) };
 }
 
-/// The template the checkpoint would render with, against the one this server renders with.
-fn templateEqual(a: Allocator, io: std.Io, startup: []const u8, dir: []const u8, served: ?model_text.Text) !bool {
-    const candidate = files.templates(io, a, dir, files.readJson(io, a, dir, "tokenizer_config.json")).source;
-    const running = if (served) |text| text.templateSource() else files.templates(io, a, startup, files.readJson(io, a, startup, "tokenizer_config.json")).source;
-    return std.mem.eql(u8, candidate, running);
+/// Whether a candidate serves the text `live` serves: the same kind, tokenizer, EOS and effective template.
+pub fn same(allocator: Allocator, live: Identity, candidate: Identity, template_fixed: bool) !bool {
+    _ = allocator;
+    if (live.kind != candidate.kind) return false;
+    if (!std.mem.eql(u8, &live.tokenizer, &candidate.tokenizer)) return false;
+    if (!std.mem.eql(u32, live.eos, candidate.eos)) return false;
+    if (!std.mem.eql(u8, live.extra, candidate.extra)) return false;
+    if (template_fixed or live.kind != .template) return true; // the override, or a native renderer, fixes the template
+    return std.mem.eql(u8, live.template, candidate.template);
 }
 
-/// The checkpoint's tokenizer.json, as hf_text opens it: the folder's own, else the tokenizer/ folder's.
-fn tokenizerJson(a: Allocator, io: std.Io, dir: []const u8) !?[]const u8 {
-    if (dir.len == 0) return null;
-    return (try maybe(a, io, dir, "tokenizer.json")) orelse try maybe(a, io, dir, "tokenizer/tokenizer.json");
-}
-
-fn maybe(a: Allocator, io: std.Io, dir: []const u8, name: []const u8) !?[]const u8 {
-    if (dir.len == 0) return null;
-    const full = try std.fs.path.join(a, &.{ dir, name });
-    return std.Io.Dir.cwd().readFileAlloc(io, full, a, .limited(64 << 20)) catch null;
-}
-
-/// Both sides name no file, or both name the same bytes; a file one side has and the other does not differs.
-fn maybeEqual(x: ?[]const u8, y: ?[]const u8) bool {
-    if (x == null and y == null) return true;
-    if (x == null or y == null) return false;
-    return std.mem.eql(u8, x.?, y.?);
-}
-
-test "switch text: the same folder shares its text, and a template or tokenizer difference does not" {
+test "switch text: an identity follows the parsed tokenizer, EOS and effective template, not the folder's path" {
     const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
     for ([_][]const u8{ "a", "b", "c", "d" }) |name| try tmp.dir.createDirPath(io, name);
-    const tok = "{\"model\":{\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[]}}";
-    for ([_][]const u8{ "a", "b", "d" }) |name| {
-        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/tokenizer.json", .{name}), .data = tok });
-    }
+    const tok = "{\"model\":{\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[]},\"added_tokens\":[{\"id\":0,\"content\":\"</s>\",\"special\":true}]}";
+    for ([_][]const u8{ "a", "b", "d" }) |name| try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/tokenizer.json", .{name}), .data = tok });
     try tmp.dir.writeFile(io, .{ .sub_path = "c/tokenizer.json", .data = "{\"model\":{\"type\":\"BPE\",\"vocab\":{\"b\":0},\"merges\":[]}}" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "b/chat_template.jinja", .data = "one{{ messages }}" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "c/chat_template.jinja", .data = "one{{ messages }}" });
-    for ([_][]const u8{ "e", "f", "g" }) |name| {
-        try tmp.dir.createDirPath(io, name);
-        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/tokenizer.json", .{name}), .data = tok });
+    for ([_][]const u8{ "a", "b", "c", "d" }) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/config.json", .{name}), .data = "{\"model_type\":\"stub\",\"eos_token_id\":0}" });
     }
-    // tokenizer_config.json's own chat_template is a text input too, even with no chat_template.jinja beside it
-    try tmp.dir.writeFile(io, .{ .sub_path = "e/tokenizer_config.json", .data = "{\"chat_template\":\"same{{ messages }}\"}" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "f/tokenizer_config.json", .data = "{\"chat_template\":\"same{{ messages }}\"}" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "g/tokenizer_config.json", .data = "{\"chat_template\":\"other{{ messages }}\"}" });
+    for ([_][]const u8{ "a", "b" }) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/tokenizer_config.json", .{name}), .data = "{\"chat_template\":\"same{{ messages }}\"}" });
+    }
+    // d serves the same tokenizer with another template: only --chat-template makes the two compatible
+    try tmp.dir.writeFile(io, .{ .sub_path = "d/tokenizer_config.json", .data = "{\"chat_template\":\"other{{ messages }}\"}" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const at = struct {
-        fn dir(a2: Allocator, r: []const u8, n: []const u8) ![]const u8 {
-            return std.fs.path.join(a2, &.{ r, n });
+    const dir = struct {
+        fn of(ar: Allocator, r: []const u8, n: []const u8) ![]const u8 {
+            return std.fs.path.join(ar, &.{ r, n });
         }
     };
-    try std.testing.expect(try same(a, io, try at.dir(a, root, "a"), try at.dir(a, root, "a"), false, null));
-    try std.testing.expect(!try same(a, io, try at.dir(a, root, "a"), try at.dir(a, root, "b"), false, null)); // a template one side lacks
-    try std.testing.expect(!try same(a, io, try at.dir(a, root, "a"), try at.dir(a, root, "c"), false, null)); // another tokenizer
-    try std.testing.expect(!try same(a, io, try at.dir(a, root, "b"), try at.dir(a, root, "c"), false, null)); // same template, another tokenizer
-    try std.testing.expect(try same(a, io, try at.dir(a, root, "a"), try at.dir(a, root, "d"), false, null)); // no templates either side
-    try std.testing.expect(try same(a, io, try at.dir(a, root, "e"), try at.dir(a, root, "f"), false, null)); // one embedded template
-    try std.testing.expect(!try same(a, io, try at.dir(a, root, "e"), try at.dir(a, root, "g"), false, null)); // another embedded one
-    // --chat-template fixes the template: only the tokenizer has to match
-    try std.testing.expect(try same(a, io, try at.dir(a, root, "a"), try at.dir(a, root, "b"), true, null));
+    const ia = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "a"), "stub")).?;
+    const ib = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "b"), "stub")).?;
+    const ic = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "c"), "stub")).?;
+    const id = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "d"), "stub")).?;
+    try std.testing.expect(try same(a, ia, ib, false)); // the same parsed tokenizer, EOS and template
+    try std.testing.expect(!try same(a, ia, ic, false)); // another tokenizer
+    try std.testing.expect(!try same(a, ia, ic, true)); // --chat-template does not forgive another tokenizer
+    try std.testing.expect(!try same(a, ia, id, false)); // another template
+    try std.testing.expect(try same(a, ia, id, true)); // --chat-template fixes the template, so it is the same text
 }
