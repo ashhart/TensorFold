@@ -7,7 +7,6 @@ const ap = @import("attention_plan.zig");
 const attention = @import("attention.zig");
 const glue = @import("glue.zig");
 const metal_reset = @import("reset.zig");
-const experts = @import("experts.zig");
 const forward_experts = @import("forward_experts.zig");
 const forward_attention = @import("forward_attention.zig");
 const forward_dispatch = @import("forward_dispatch.zig");
@@ -69,9 +68,6 @@ pub fn row(buf: mtl.Buffer, i: usize, row_bytes: usize) Ref {
     return at(buf, i * row_bytes);
 }
 pub fn a(x_: Ref) attention.Ref {
-    return .{ .buf = x_.buf, .off = x_.off };
-}
-pub fn x(x_: Ref) experts.Ref {
     return .{ .buf = x_.buf, .off = x_.off };
 }
 pub fn l(x_: Ref) loop.Ref {
@@ -220,60 +216,6 @@ pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.
         norm(m, e, arRow(s, 1, rows, 0, gated), w.attn.k_norm, at(s.k_norm, 0), rows);
         norm(m, e, arRow(s, 2, rows, 0, gated), w.attn.v_norm, at(s.v_norm, 0), rows);
     }
-}
-
-pub fn routedExperts(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, layer: usize, rows: usize) !void {
-    const w = &m.weights.layers[layer];
-    const lp = m.weight_plan.at(@intCast(layer)).precision;
-    const down_call = experts.Call{ .rows = @intCast(rows), .k = state.intermediate, .n = state.hidden, .format = if (lp == .mxfp8) .mxfp8 else .nvfp4 };
-    _ = explain.reportExpert(lp, rows, m.experts.mma != null);
-    if (lp == .tfq5) {
-        try m.dispatchTfq5Moe(e, w.tfq5 orelse return error.Tfq5NotLoaded, s.mlp_normed, s.route_ids, s.gu, s.down, rows);
-        return experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
-    }
-    if (lp == .tfq3) {
-        const pipes = if (m.tfq3_pipes) |*p| p else return error.Tfq3NotLoaded;
-        try pipes.dispatch(e, w.tfq3 orelse return error.Tfq3NotLoaded, at(s.mlp_normed, 0), at(s.route_ids, 0), at(s.gu, 0), at(s.down, 0), rows);
-        return experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
-    }
-    const precision: experts.Format = if (lp == .nvfp4) .nvfp4 else if (lp == .mxfp8) .mxfp8 else return error.UnsupportedInkling2ExpertFormat;
-    const gu_call = experts.Call{ .rows = @intCast(rows), .k = state.hidden, .n = state.intermediate, .format = precision };
-    if (m.experts.mma != null and rows >= experts.mma_rows) {
-        // A row's sums are the same on either path, so a chunk or window takes the one that fits its width.
-        const nv = precision == .nvfp4;
-        const gu_globals: ?experts.Globals = if (nv) .{ .amax = x(r(w.gu.amax.?)), .denominator = x(r(w.gu.denominator.?)) } else null;
-        const down_globals: ?experts.Globals = if (nv) .{ .amax = x(r(w.down.amax.?)), .denominator = x(r(w.down.denominator.?)) } else null;
-        try experts.group(&m.experts, e, x(at(s.route_ids, 0)), gu_call);
-        try experts.mma(&m.experts, e, false, x(at(s.mlp_normed, 0)), x(r(w.gu.weight)), x(r(w.gu.scale)), gu_globals, x(at(s.gu, 0)), gu_call);
-        try experts.mma(&m.experts, e, true, x(at(s.gu, 0)), x(r(w.down.weight)), x(r(w.down.scale)), down_globals, x(at(s.down, 0)), down_call);
-    } else if (rows >= 2) {
-        var row0: usize = 0;
-        while (row0 < rows) {
-            const take: usize = @min(rows - row0, experts.max_grouped_rows);
-            const chunk_gu = experts.Call{ .rows = @intCast(take), .k = state.hidden, .n = state.intermediate, .format = precision };
-            const chunk_down = experts.Call{ .rows = @intCast(take), .k = state.intermediate, .n = state.hidden, .format = precision };
-            const x_in = x(row(s.mlp_normed, row0, state.hidden * 2));
-            const ids_in = x(row(s.route_ids, row0, state.experts_per_token * 4));
-            const gu_out = x(row(s.gu, row0, state.experts_per_token * state.intermediate * 2));
-            const down_out = x(row(s.down, row0, state.experts_per_token * state.hidden * 2));
-            try experts.groupBuckets(&m.experts, e, ids_in, x(at(s.expert_group, 0)), chunk_gu);
-            if (precision == .nvfp4) {
-                try experts.guGrouped(&m.experts, e, x_in, x(r(w.gu.weight)), x(r(w.gu.scale)), .{ .amax = x(r(w.gu.amax.?)), .denominator = x(r(w.gu.denominator.?)) }, x(at(s.expert_group, 0)), gu_out, chunk_gu);
-                try experts.nvfp4DownGrouped(&m.experts, e, gu_out, x(r(w.down.weight)), x(r(w.down.scale)), x(r(w.down.amax.?)), x(r(w.down.denominator.?)), x(at(s.expert_group, 0)), down_out, chunk_down);
-            } else {
-                try experts.guGrouped(&m.experts, e, x_in, x(r(w.gu.weight)), x(r(w.gu.scale)), null, x(at(s.expert_group, 0)), gu_out, chunk_gu);
-                try experts.mxfp8DownGrouped(&m.experts, e, gu_out, x(r(w.down.weight)), x(r(w.down.scale)), x(at(s.expert_group, 0)), down_out, chunk_down);
-            }
-            row0 += take;
-        }
-    } else {
-        try experts.gu(&m.experts, e, x(at(s.mlp_normed, 0)), x(r(w.gu.weight)), x(r(w.gu.scale)), if (precision == .nvfp4) .{ .amax = x(r(w.gu.amax.?)), .denominator = x(r(w.gu.denominator.?)) } else null, x(at(s.route_ids, 0)), x(at(s.gu, 0)), gu_call);
-        switch (precision) {
-            .nvfp4 => try experts.nvfp4Down(&m.experts, e, x(at(s.gu, 0)), x(r(w.down.weight)), x(r(w.down.scale)), x(r(w.down.amax.?)), x(r(w.down.denominator.?)), x(at(s.route_ids, 0)), x(at(s.down, 0)), down_call),
-            .mxfp8 => try experts.mxfp8Down(&m.experts, e, x(at(s.gu, 0)), x(r(w.down.weight)), x(r(w.down.scale)), x(at(s.route_ids, 0)), x(at(s.down, 0)), down_call),
-        }
-    }
-    try experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
 }
 
 fn commitFullHistories(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, meta: []const SegMeta) void {
