@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: a list of strings in `chat_template_kwargs.hidden_tools` now reaches the chat template as `hidden_tools`, so a template that filters its tool block by it shows only the chosen schemas; templates that do not read it render as before (#5537). Thanks to @hieulengoc.
+
 - Kolibri-1 on Metal, slice 1: core Metal blocks and a synthetic-checkpoint forward, checked by an exact token and route gate against a float64 reference; no served path changes yet (#5529). Thanks to @jschmied.
 
 - Metal: the bf16 SiLU and the tanh GELU's inner term come from one shader source shared by the core, Qwen vision, Gemma 4 vision and Llama glue kernels; outputs are unchanged (#5204, thanks @jschmied).
