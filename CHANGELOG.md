@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: the captured-kernel loaders, generic and DeepSeek-V4.1, refuse a spec by kernel name with `error.PdlMismatch` when its launch `pdl` disagrees with its `PDL` constant (a spec with no `PDL` constant may launch only without PDL, and a malformed one is refused), checking every spec before any module loads; matching specs load and launch as before (#2899, refs #2715).
+
 - Server: under `--confidential`, every key's Responses API calls are stateless, so no reply is kept for a later read (#5186).
 
 - Inkling 2 Mini on CUDA: opt-in batched DSpark drafts with `--drafter` (the checkpoint's bundled MTP head, up to four draft streams per verify); without `--drafter` served output is unchanged (#5346). Thanks to @plotarmordev.
