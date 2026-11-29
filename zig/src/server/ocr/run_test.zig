@@ -487,6 +487,7 @@ test "ocr confidential logging: generated document text never appears, ordinary 
         try expectGeneratedLog(c.script, c.message, c.suffix, true);
         try expectGeneratedLog(c.script, c.message, c.suffix, false);
     }
+}
 
 /// A valid, compressed, all-zero RGB PNG without allocating its uncompressed rows.
 fn blankPng(a: Allocator, w: u32, h: u32) ![]const u8 {
