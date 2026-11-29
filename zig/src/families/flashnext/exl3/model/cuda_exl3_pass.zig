@@ -325,15 +325,12 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st: cud
         free = @intCast(try freeBytes(d));
         out.free_before = free;
     }
-    const pool_room = try memory.available(free, reserve, future);
     const world: usize = if (all[0].tp) |t| t.world else 1;
-    const fit = growthFit(free, try std.math.add(u64, server_reserve, b.margin), future, b.cache_reserve, all_fixed, line_cost, n);
     const uniform = try uniformLines();
-    const lines = if (b.lines) |explicit| (if (delta_text != null or uniform) explicit else memory.rankLines(explicit, world, fit)) else try autoLines(free, reserve, future, b.cache_reserve, all_fixed, line_cost, n);
+    const planned = try planLines(free, reserve, future, b.cache_reserve, all_fixed, line_cost, n, b.lines, delta_text != null, uniform, world);
+    const lines = planned.lines;
+    const startup_bytes = planned.startup_bytes;
     if (b.lines) |explicit| if (lines != explicit) std.log.info("flashnext exl3: this rank holds {d} lines a layer, {d} more than the {d} asked for: it has the room (residency never changes output bytes)", .{ lines, lines - explicit, explicit });
-    if (lines < pool_.min_lines) return error.PoolTooSmall;
-    const startup_bytes = try memory.poolBytes(lines, line_cost, n, all_fixed);
-    if (startup_bytes > pool_room) return error.InsufficientStartupMemory;
     out.after_pool_bytes = if (b.planner_rows) |planner_rows| try memory.plannerBytes(n, lines, planner_rows, out.line_bytes) else 0;
     out.lines = lines;
     var pool_lines: [wt.layers_n + 1]usize = @splat(lines);
@@ -502,4 +499,23 @@ test "exl3: offload facts belong to the engine whose layers are inspected" {
     try std.testing.expect(!offloaded(&b));
     experts.pool = null;
     try std.testing.expect(!offloaded(&a));
+}
+
+const PlannedLines = struct { lines: usize, startup_bytes: u64 };
+
+fn planLines(free: u64, reserve: u64, future: u64, cache_reserve: u64, all_fixed: u64, line_cost: u64, n: usize, explicit: ?usize, delta_set: bool, uniform: bool, world: usize) !PlannedLines {
+    const pool_room = try memory.available(free, reserve, future);
+    // Rank-fit growth must use the exact derived reserve that bounds startup_bytes below.
+    const fit = growthFit(free, reserve, future, cache_reserve, all_fixed, line_cost, n);
+    const lines = if (explicit) |ask| (if (delta_set or uniform) ask else memory.rankLines(ask, world, fit)) else try autoLines(free, reserve, future, cache_reserve, all_fixed, line_cost, n);
+    if (lines < pool_.min_lines) return error.PoolTooSmall;
+    const startup_bytes = try memory.poolBytes(lines, line_cost, n, all_fixed);
+    if (startup_bytes > pool_room) return error.InsufficientStartupMemory;
+    return .{ .lines = lines, .startup_bytes = startup_bytes };
+}
+
+test "exl3: explicit reserve governs both rank-fit growth and startup capacity" {
+    try std.testing.expectEqual(@as(usize, 30), (try planLines(3_000, 0, 0, 0, 0, 10, 10, 15, false, false, 2)).lines);
+    try std.testing.expectEqual(@as(usize, 20), (try planLines(5_000, 3_000, 0, 0, 0, 10, 10, 15, false, false, 2)).lines);
+    try std.testing.expectEqual(@as(usize, 15), (try planLines(5_000, 3_500, 0, 0, 0, 10, 10, 15, false, false, 2)).lines);
 }
