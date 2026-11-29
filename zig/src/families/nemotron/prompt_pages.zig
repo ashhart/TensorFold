@@ -4,7 +4,15 @@ const lanes = @import("lanes");
 const st = @import("state.zig");
 const snapshot = @import("snapshot.zig");
 const kvp = @import("../../core/metal_kv_pages.zig");
+const hooks = @import("../../core/kv_prompts.zig");
 const Metal = @import("backend.zig").Metal;
+
+/// The store's question for `s`: its prompt, and its own chunk starts, so marks and resumes are its cold pass's seams.
+fn query(s: *lanes.Stream) hooks.Query {
+    var q: hooks.Query = .of(s.prompt());
+    q.starts = s.chunks;
+    return q;
+}
 
 /// One prompt pass's plan from the store: the pages it adopts, where they end, and the marks it keeps at.
 pub const Pass = struct {
@@ -22,7 +30,7 @@ pub const Pass = struct {
         b.pending = null;
         var p: Pass = .{ .on = true };
         errdefer p.adopt.deinit(b.gpa);
-        const got = try pr.begin(.of(s.prompt()), s.history_len, s.shared_prefixes, @ptrCast(s), &p.adopt);
+        const got = try pr.begin(query(s), s.history_len, s.shared_prefixes, @ptrCast(s), &p.adopt);
         p.from = got.from;
         p.marks = got.marks;
         return p;
@@ -64,7 +72,7 @@ pub const Pass = struct {
         defer b.gpa.free(mine);
         const path = try b.gpa.alloc(u32, n);
         defer b.gpa.free(path);
-        const shared = b.prompts.?.keep(.of(s.prompt()), @intCast(at), @ptrCast(s), mine, path);
+        const shared = b.prompts.?.keep(query(s), @intCast(at), @ptrCast(s), mine, path);
         if (shared == n) p.kept += 1;
         if (std.mem.eql(u32, mine[0..shared], path[0..shared])) return;
         try b.drain(); // the chunk in flight writes the lane's pages: none goes back while it may
