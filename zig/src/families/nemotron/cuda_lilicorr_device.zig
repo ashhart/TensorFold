@@ -57,6 +57,17 @@ pub const DeviceWeights = struct {
     }
 };
 
+/// TF_LILICORR_FIXTURE roundtrip compare, extracted host-pure so the battery can
+/// leak-check it: allocates 'got' on gpa, copies bytesAsSlice(f32) from src, compares.
+/// FALSE POSITIVE LAW: this function OWNS the got buffer (defer gpa.free) — the
+/// production fixture block below delegates here, so the cure lives in one place.
+pub fn fixtureCompareRoundtrip(gpa: std.mem.Allocator, src: []const f32, bytes: []align(1) const u8) !bool {
+    const got = try gpa.alloc(f32, src.len);
+    defer gpa.free(got);
+    @memcpy(got, std.mem.bytesAsSlice(f32, bytes));
+    return std.mem.eql(f32, src, got);
+}
+
 /// Load device weights from host weights, uploading all tensors to device memory
 pub fn loadDevice(gpa: std.mem.Allocator, ctx: *const cuda.Context, host_weights: *const Weights) !DeviceWeights {
     // Allocate one DeviceBuffer sized total() - the byte-exact sum of every tensor
@@ -229,14 +240,21 @@ pub fn loadDevice(gpa: std.mem.Allocator, ctx: *const cuda.Context, host_weights
         defer gpa.free(tok_out);
         try arena.download(tok_off, tok_out);
 
-        const got = try gpa.alloc(f32, host_weights.token_proj.w.len);
-        @memcpy(got, std.mem.bytesAsSlice(f32, @as([]align(1) const u8, tok_out)));
-        if (std.mem.eql(f32, host_weights.token_proj.w, got)) {
+        if (try fixtureCompareRoundtrip(gpa, host_weights.token_proj.w, @as([]align(1) const u8, tok_out))) {
             std.debug.print("roundtrip: token_proj {d} bytes bit-exact; slot_emb bit-exact\n", .{host_weights.token_proj.w.len * 4});
         }
     }
 
     return device_weights;
+}
+
+test "fixture roundtrip: compare helper is leak-free and bit-exact" {
+    const alloc = std.testing.allocator;
+    const src = [_]f32{ 0.5, -1.25, 3.5, 42.0 };
+    var bytes: [src.len * 4]u8 = undefined;
+    @memcpy(&bytes, std.mem.sliceAsBytes(&src));
+    try std.testing.expect(try fixtureCompareRoundtrip(alloc, &src, &bytes));
+    try std.testing.expect(try fixtureCompareRoundtrip(alloc, &src, &bytes)); // idempotent: no leak on repeat (the 16 MiB class)
 }
 
 /// Calculate total bytes needed for all tensors with proper alignment
