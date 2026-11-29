@@ -1,4 +1,4 @@
-//! Inkling 2's HIP conv and rewind launches without a GPU: geometry, grids, arguments and refusals.
+//! Inkling 2's HIP conv, rewind and router launches without a GPU: geometry, grids, arguments and refusals.
 const std = @import("std");
 const hip = @import("hip");
 const config = @import("inkling2_dense_hip").config;
@@ -38,6 +38,7 @@ const Mock = struct {
 
 const conv_args = [_]usize{ 2 * @sizeOf(k.Site), 4, 4 };
 const rewind_args = [_]usize{ 8, 8, 8, 4 };
+const route_args = [_]usize{ 8, 8, 8, 8, 4, 4, 4, 4 };
 
 fn mocked(r: *hip.Runtime, sizes: []const usize) k.Kernels {
     r.api.hipModuleLaunchKernel = Mock.launch;
@@ -65,32 +66,60 @@ fn has(why: *const config.Why, part: []const u8) !void {
     }
 }
 
-test "inkling2 conv hip: Mini's config gives k and v convs of 1,024 channels over 8 key heads and attention and MLP convs of 2,304" {
+test "inkling2 conv hip: Mini's config gives k and v convs of 1,024 channels, 8 key heads, hidden 2,304 and 128 experts, top 8" {
     const text = try parsed("fixtures/mini_config.json");
-    const want: k.Geometry = .{ .hidden = 2304, .local_kv = 1024, .global_kv = 1024, .global_heads = 8, .visits = 48 };
-    try t.expectEqual(want, k.geometry(&text));
+    var why: config.Why = .{};
+    const want: k.Geometry = .{ .hidden = 2304, .local_kv = 1024, .global_kv = 1024, .global_heads = 8, .experts = 128, .topk = 8, .scale = 8, .visits = 48 };
+    try t.expectEqual(want, try k.geometry(&text, &why));
 }
 
-test "inkling2 conv hip: tiny-inkling2-mini's config gives k and v convs of 256 channels over 2 key heads and attention and MLP convs of 256" {
+test "inkling2 conv hip: tiny-inkling2-mini's config gives k and v convs of 256 channels, 2 key heads, hidden 256 and 16 experts, top 4" {
     const text = try parsed("fixtures/tiny_mini_config.json");
-    const want: k.Geometry = .{ .hidden = 256, .local_kv = 256, .global_kv = 256, .global_heads = 2, .visits = 30 };
-    try t.expectEqual(want, k.geometry(&text));
+    var why: config.Why = .{};
+    const want: k.Geometry = .{ .hidden = 256, .local_kv = 256, .global_kv = 256, .global_heads = 2, .experts = 16, .topk = 4, .scale = 8, .visits = 30 };
+    try t.expectEqual(want, try k.geometry(&text, &why));
 }
 
 test "inkling2 conv hip: the convs follow the sliding and the global layers' own key heads" {
     var text = try parsed("fixtures/tiny_mini_config.json");
     text.local = .{ .q = 4, .kv = 1, .dim = 128 };
     text.global = .{ .q = 4, .kv = 4, .dim = 128 };
-    const g = k.geometry(&text);
+    var why: config.Why = .{};
+    const g = try k.geometry(&text, &why);
     try t.expectEqual(@as(u32, 128), g.kv(false));
     try t.expectEqual(@as(u32, 512), g.kv(true));
     try t.expectEqual(@as(u32, 4), g.global_heads);
 }
 
-test "inkling2 conv hip: config.zig already refuses a conv of other than 4 taps, by name" {
+test "inkling2 conv hip: more than 512 experts are refused by name, naming the field, its value and the bound" {
+    var text = try parsed("fixtures/mini_config.json");
+    text.experts = 513;
+    var why: config.Why = .{};
+    try t.expectError(error.UnsupportedRouterExperts, k.geometry(&text, &why));
+    try has(&why, "n_routed_experts 513 ");
+    try has(&why, "past 512");
+    text.experts = 512; // one wave takes 16 experts a lane
+    why = .{};
+    try t.expectEqual(@as(u32, 512), (try k.geometry(&text, &why)).experts);
+}
+
+test "inkling2 conv hip: more than 16 picks a token are refused by name, naming the field, its value and the bound" {
+    var text = try parsed("fixtures/mini_config.json");
+    text.topk = 17;
+    var why: config.Why = .{};
+    try t.expectError(error.UnsupportedRouterTopk, k.geometry(&text, &why));
+    try has(&why, "num_experts_per_tok 17 ");
+    try has(&why, "past 16");
+    text.topk = 16;
+    why = .{};
+    try t.expectEqual(@as(u32, 16), (try k.geometry(&text, &why)).topk);
+}
+
+test "inkling2 conv hip: config.zig already refuses a conv of other than 4 taps and more picks than experts, by name" {
     const base = @embedFile("fixtures/tiny_mini_config.json");
     const cases = [_]struct { []const u8, []const u8, []const u8 }{
         .{ "\"sconv_kernel_size\": 4", "\"sconv_kernel_size\": 3", "sconv_kernel_size must be 4: the checkpoint's published short convolutions" },
+        .{ "\"num_experts_per_tok\": 4", "\"num_experts_per_tok\": 17", "num_experts_per_tok 17 is past n_routed_experts 16" },
     };
     for (cases) |c| {
         const at = std.mem.indexOf(u8, base, c[0]).?;
@@ -157,7 +186,7 @@ test "inkling2 conv hip: a global layer's k and v convs take their taps' heads, 
     try t.expectEqual(@as(u32, 8), Mock.sites(0)[1].heads);
 }
 
-test "inkling2 conv hip: each control launches its own kernel: the conv's 0 to 8, the rewind's 9 and 10" {
+test "inkling2 conv hip: each control launches its own kernel: the conv's 0 to 8, the rewind's 9 and 10, the router's 11 to 17" {
     var r: hip.Runtime = undefined;
     var kern = mocked(&r, &conv_args);
     const s = stream(&r);
@@ -170,6 +199,11 @@ test "inkling2 conv hip: each control launches its own kernel: the conv's 0 to 8
     for (std.enums.values(k.RewindPlant)) |p| try k.rewindAs(&kern, s, p, rw);
     try t.expectEqual(@as(usize, 2), Mock.count);
     for (Mock.which[0..2], 9..) |f, i| try t.expectEqual(10 + i, f);
+    kern = mocked(&r, &route_args);
+    const ro: k.Route = .{ .scores = 0x10000, .bias = 0x20000, .ids = 0x30000, .weights = 0x40000, .rows = 1, .experts = 128, .topk = 8, .scale = 8 };
+    for (std.enums.values(k.RoutePlant)) |p| try k.routeAs(&kern, s, p, ro);
+    try t.expectEqual(@as(usize, 7), Mock.count);
+    for (Mock.which[0..7], 11..) |f, i| try t.expectEqual(10 + i, f);
 }
 
 test "inkling2 conv hip: a conv with no sites or more than two, no rows or more than 2,048, or a site of no channels is refused by shape" {
@@ -268,6 +302,80 @@ test "inkling2 conv hip: a rewind of no sites, no channels or past the 16-row wi
     off[1].backup += 2;
     off[2].hist += 2;
     for (off) |x| try t.expectError(error.Inkling2ConvAlign, k.rewind(&kern, s, x));
+    try t.expectEqual(@as(usize, 0), Mock.count);
+}
+
+test "inkling2 conv hip: a route launches eight rows a block of 256, a wave a row, with its experts, picks and scale" {
+    var r: hip.Runtime = undefined;
+    const kern = mocked(&r, &route_args);
+    const s = stream(&r);
+    const ro: k.Route = .{ .scores = 0x10000, .bias = 0x20000, .ids = 0x30000, .weights = 0x40000, .rows = 1, .experts = 128, .topk = 8, .scale = 8 };
+    try k.route(&kern, s, ro);
+    var big = ro;
+    big.rows = k.max_rows;
+    big.experts = 16;
+    big.topk = 4;
+    try k.route(&kern, s, big);
+    big.rows = 9;
+    try k.route(&kern, s, big);
+    try t.expectEqual(@as(usize, 3), Mock.count);
+    try t.expectEqual([3]u32{ 1, 1, 1 }, Mock.grids[0]);
+    try t.expectEqual([3]u32{ 256, 1, 1 }, Mock.grids[1]);
+    try t.expectEqual([3]u32{ 2, 1, 1 }, Mock.grids[2]);
+    for (Mock.blocks[0..3]) |b| try t.expectEqual(@as(u32, k.route_threads), b);
+    for ([_]u64{ 0x10000, 0x20000, 0x30000, 0x40000, 1, 128, 8, @as(u32, @bitCast(@as(f32, 8))) }, 0..) |v, i| try t.expectEqual(v, Mock.int(0, i));
+    try t.expectEqual(@as(u64, 2048), Mock.int(1, 4));
+    try t.expectEqual(@as(u64, 4), Mock.int(1, 6));
+}
+
+test "inkling2 conv hip: a route of no experts or past 512 is refused by name at launch" {
+    var r: hip.Runtime = undefined;
+    const kern = mocked(&r, &route_args);
+    const s = stream(&r);
+    const ro: k.Route = .{ .scores = 0x10000, .bias = 0x20000, .ids = 0x30000, .weights = 0x40000, .rows = 1, .experts = 128, .topk = 8, .scale = 8 };
+    for ([_]u32{ 0, k.max_experts + 1 }) |e| {
+        var x = ro;
+        x.experts = e;
+        try t.expectError(error.UnsupportedRouterExperts, k.route(&kern, s, x));
+    }
+    try t.expectEqual(@as(usize, 0), Mock.count);
+}
+
+test "inkling2 conv hip: a route of no picks, past 16 or past its experts is refused by name at launch" {
+    var r: hip.Runtime = undefined;
+    const kern = mocked(&r, &route_args);
+    const s = stream(&r);
+    const ro: k.Route = .{ .scores = 0x10000, .bias = 0x20000, .ids = 0x30000, .weights = 0x40000, .rows = 1, .experts = 16, .topk = 4, .scale = 8 };
+    for ([_]u32{ 0, 17 }) |top| {
+        var x = ro;
+        x.topk = top;
+        x.experts = 128;
+        try t.expectError(error.UnsupportedRouterTopk, k.route(&kern, s, x));
+    }
+    var x = ro;
+    x.experts = 3; // fewer experts than picks
+    try t.expectError(error.UnsupportedRouterTopk, k.route(&kern, s, x));
+    try t.expectEqual(@as(usize, 0), Mock.count);
+    x.experts = 4;
+    try k.route(&kern, s, x);
+    try t.expectEqual(@as(usize, 1), Mock.count);
+}
+
+test "inkling2 conv hip: a route of no rows or more than 2,048 is refused by shape, and a base off 4 bytes by alignment" {
+    var r: hip.Runtime = undefined;
+    const kern = mocked(&r, &route_args);
+    const s = stream(&r);
+    const ro: k.Route = .{ .scores = 0x10000, .bias = 0x20000, .ids = 0x30000, .weights = 0x40000, .rows = 1, .experts = 128, .topk = 8, .scale = 8 };
+    for ([_]u32{ 0, k.max_rows + 1 }) |rows| {
+        var x = ro;
+        x.rows = rows;
+        try t.expectError(error.Inkling2ConvShape, k.route(&kern, s, x));
+    }
+    inline for ([_][]const u8{ "scores", "bias", "ids", "weights" }) |name| {
+        var x = ro;
+        @field(x, name) += 2;
+        try t.expectError(error.Inkling2ConvAlign, k.route(&kern, s, x));
+    }
     try t.expectEqual(@as(usize, 0), Mock.count);
 }
 
