@@ -91,7 +91,6 @@ const Scratch = struct {
     pos: u64,
     seg_of: u64,
     segs: u64,
-    conv_segs: u64,
     tiles: u64,
     blocks: [ops.max_blocks]u64 = @splat(0),
     partial_a: u64,
@@ -206,6 +205,15 @@ pub const Model = struct {
         }
         @memcpy(m.slots[old..n], fresh[0..made]);
         m.n_slots = n;
+    }
+
+    /// Startup, before any stream runs: frees every slot, so the next grow allocates the final arena alone.
+    pub fn dropSlots(m: *Model, s: cuda.Stream) !void {
+        if (m.n_slots == 0) return;
+        try s.synchronize();
+        for (m.slots[0..m.n_slots]) |*x| freeSlot(x);
+        m.caches.free();
+        m.n_slots = 0;
     }
 
     /// A slot's rewind sites (its cache at `base`) into the table at `dst`.
@@ -324,7 +332,6 @@ pub const Model = struct {
             .pos = try m.alloc(rows * 4),
             .seg_of = try m.alloc(rows * 4),
             .segs = try m.alloc(max_slots * @sizeOf(attention.Seg)),
-            .conv_segs = try m.alloc(max_slots * 16),
             .tiles = try m.alloc(max_slots * 2 * 128 * @sizeOf(attention.Tile)),
             .partial_a = try m.alloc(rows * h * 2),
             .partial_b = try m.alloc(rows * h * 2),

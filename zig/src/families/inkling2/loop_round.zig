@@ -61,7 +61,6 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
     var pos: [prompt_rows]i32 = undefined;
     var seg_of: [prompt_rows]i32 = undefined;
     var segs: [max_slots]attention.Seg = undefined;
-    var conv_segs: [max_slots][4]i32 = undefined;
     var tiles: [max_slots * 2 * max_tiles]attention.Tile = undefined;
     var rows: usize = 0;
     for (chains, 0..) |ch, i| {
@@ -74,7 +73,6 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
             pos[rows + j] = @intCast(ch.p0 + j);
         }
         parts[i] = .{ .slot = ch.slot, .p0 = ch.p0, .row0 = rows, .n = n };
-        conv_segs[i] = .{ @intCast(rows), @intCast(n), @intCast(ch.slot), 0 };
         rows += n;
     }
     // A slot's caches are `off` bf16 elements past slot 0's in Model.caches; a row's segment counts from its group.
@@ -101,7 +99,6 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
     try m.upload(s, m.s.pos, std.mem.sliceAsBytes(pos[0..rows]));
     try m.upload(s, m.s.seg_of, std.mem.sliceAsBytes(seg_of[0..rows]));
     try m.upload(s, m.s.segs, std.mem.sliceAsBytes(segs[0..chains.len]));
-    try m.upload(s, m.s.conv_segs, std.mem.sliceAsBytes(conv_segs[0..chains.len]));
     try m.upload(s, m.s.tiles, std.mem.sliceAsBytes(tiles[0 .. groups.len * 2 * max_tiles]));
     for (ps) |p| {
         m.recorded[p.slot] = record;
@@ -289,19 +286,8 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
 /// Bytes a row of each of a conv's row arrays (0: the field is unused or null).
 const RowBytes = struct { x: usize = 0, dyn: usize = 0, base: usize = 0, resid: usize = 0, out: usize = 0 };
 
-/// A conv site over all streams in one launch (state by slot * stride); with `record` one a stream, for its history.
+/// A conv site, one launch a stream's rows on its slot; with `record` its history too.
 fn convAll(m: *Model, k: *const Kernels, s: cuda.Stream, ps: []const Part, record: bool, visit: u32, site: usize, a: ops.ConvArgs, rb: RowBytes) !void {
-    if (!record) {
-        var all = a;
-        m.slot = 0;
-        all.state = m.convOf(visit, site);
-        all.segs = m.s.conv_segs;
-        all.state_stride = @intCast(m.stride() / 4);
-        var widest: usize = 0;
-        for (ps) |p| widest = @max(widest, p.n);
-        all.rows = @intCast(widest);
-        return ops.conv(&k.glue, s, all, ps.len);
-    }
     for (ps) |p| {
         var one = a;
         m.slot = p.slot;
@@ -316,7 +302,7 @@ fn convAll(m: *Model, k: *const Kernels, s: cuda.Stream, ps: []const Part, recor
         one.resid = at(a.resid, rb.resid, p.row0);
         one.out = at(a.out, rb.out, p.row0);
         one.state = m.convOf(visit, site);
-        one.hist = m.histOf(visit, site);
+        one.hist = if (record) m.histOf(visit, site) else 0;
         one.rows = @intCast(p.n);
         try ops.conv(&k.glue, s, one, 1);
     }
