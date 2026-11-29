@@ -47,12 +47,17 @@ pub fn isReal(kind: Kind) bool {
 }
 
 const stock_rules = [_]Rule{
+    .{ .name = "TF_CUDA_PREFILL_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; one CUDA Qwen prompt stage ledger)" },
     .{ .name = "TENSORFOLD_KOLIBRI_GRAPHS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; 0 runs Kolibri-1's one-row decode steps and multi-row decode rounds eager, with the same tokens)" },
     .{ .name = "TF_CUDA_POOL_AFTER_WARMUP", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; size an idle Qwen DFlash2 device pool after warm-up)" },
     .{ .name = "TF_QWEN_KV_HOST_GIB", .scope = .cuda, .kind = .u64, .min = 1, .max = std.math.maxInt(u64) >> 30, .forms = "positive whole GiB fitting an unsigned 64-bit byte count; blank or unset: one full KV window" },
+    .{ .name = "TF_Q27_METAL4", .scope = .metal, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_Q27_FLAT_GLUE", .scope = .metal, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_Q27_QK", .scope = .metal, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_CACHE_EVICT", .scope = .common, .kind = .word, .words = &.{ "main", "decayed_resume" }, .forms = "main or decayed_resume (default main)" },
     .{ .name = "TF_FLASHNEXT_BATCH_DRAWS", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (0 restores per-stream Flash Next row draws; default 1)" },
     .{ .name = "TF_QWEN35_ATTN_ALL_ROWS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 runs exact all-length BF16 rows for multi-row Qwen decode windows)" },
+    .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; exact two-stage GB10 Qwen affine-4 prompt tiles at N5120 K17408 or K6144)" },
     .{ .name = "TF_STARTUP_RECEIPT", .scope = .common, .kind = .flag, .forms = "0 or 1 (opt-in startup and first completion receipts)" },
     .{ .name = "TF_SHARED_PRICE_LOG", .scope = .common, .kind = .flag, .forms = "0 or 1 (1 logs the shared plain price, a line a round)" },
     .{ .name = "TENSORFOLD_DEVICE_CHECK", .scope = .common, .kind = .flag, .forms = "0 or 1 (0 skips serve's device-profile check; default 1)" },
@@ -69,6 +74,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TENSORFOLD_PULL_CONNECT_SECONDS", .scope = .common, .kind = .positive, .trim = " \t", .forms = "whole seconds from 1 to 4294967295 (pull's connect timeout; default 30)" },
     .{ .name = "TENSORFOLD_PULL_STALL_SECONDS", .scope = .common, .kind = .positive, .trim = " \t", .forms = "whole seconds from 1 to 4294967295 (pull's no-progress timeout; default 60)" },
     .{ .name = "TENSORFOLD_TOOL_ID_KEY_FILE", .scope = .common, .kind = .path, .forms = "a path without control characters to a file only its owner can read, holding at least 32 key bytes" },
+    .{ .name = "TF_RANK_SECRET_FILE", .scope = .common, .kind = .path, .forms = "a path without control characters to a file only its owner can read, holding 32 bytes to 4 KiB of key" },
     .{ .name = "TENSORFOLD_CUDA_KERNELS", .scope = .cuda, .kind = .path, .forms = "a captured kernel set's folder without control characters, or native for the engine's own kernels" },
     .{ .name = "TF_NCCL_LIB", .scope = .cuda, .kind = .path, .forms = "an NCCL library path without control characters, or blank for libnccl.so.2" },
     .{ .name = "TF_CUDA_DEVICE", .scope = .cuda, .kind = .device, .trim = " ", .forms = "a whole GPU ordinal from 0 to 4294967295, or empty for the default" },
@@ -95,6 +101,8 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_NO_TREES", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 keeps the CUDA drafter's chains only)" },
     .{ .name = "TF_DFLASH_QL_SPAN", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 drafts a ModelOpt NVFP4 or FP8 head over the DFlash2 spans)" },
     .{ .name = "TF_DFLASH_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 replays DFlash2 holds and live absorbs from CUDA graphs)" },
+    .{ .name = "TF_QWEN_DRAFT_FULL_HEAD", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; 0 restores the split head for a mixed-width DFlash2 hold)" },
+    .{ .name = "TF_QWEN_GRAPH_STATS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 prints per-width DFlash2 hold graph counters at shutdown)" },
     .{ .name = "TF_MTP_TREES", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; opt in to sampled MTP tree drafting)" },
     .{ .name = "TF_MTP_BATCH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; 0 keeps one stream at a time)" },
     .{ .name = "TF_QWEN_POOL_LOG", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
@@ -167,7 +175,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_DSV41_CALIB_DEEP_REPS", .scope = .metal, .kind = .u32, .trim = " \t\r\n", .min = 1, .max = 50, .forms = "a whole number of timed runs from 1 to 50" },
     .{ .name = "TF_DSV41_CALIB_BUDGET_MS", .scope = .metal, .kind = .u32, .trim = " \t\r\n", .max = 600000, .forms = "whole milliseconds from 0 to 600000 (0: no limit)" },
     .{ .name = "TF_PREFILL_MIN", .scope = .metal, .kind = .u64, .forms = "a whole prompt-token count (default 4096)" },
-    .{ .name = "TF_PREFILL_CHUNK", .scope = .metal, .kind = .u64, .min = 16, .forms = "a positive multiple of 16 prompt tokens (default 512)" },
+    .{ .name = "TF_PREFILL_CHUNK", .scope = .metal, .kind = .u64, .min = 16, .multiple = 16, .forms = "a positive multiple of 16 prompt tokens (default 512)" },
     .{ .name = "TF_PREFILL_KEEP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_PREFILL_AHEAD", .scope = .metal, .kind = .u64, .min = 1, .forms = "a whole number of fills ahead from 1 (default 4)" },
     .{ .name = "TF_PREFILL_API_KEY_FILE", .scope = .metal, .kind = .path, .forms = "a path to a file only its owner can read, holding the GB10 server's API key" },
@@ -401,14 +409,14 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
         if (n < r.min or n > r.max) return error.InvalidEnvironment;
         return n;
     }
-    if (r.kind == .toggle) return toggle(r, text) orelse error.InvalidEnvironment;
-    if (r.kind == .names) return try nameCount(r, text);
+    if (r.kind == .toggle) return parse_helpers.toggle(r, text) orelse error.InvalidEnvironment;
+    if (r.kind == .names) return try parse_helpers.nameCount(r, text);
     // a path travels as 0, its text read by `path`; the file itself is its reader's to check
     if (r.kind == .path) return if (for (text) |ch| {
         if (ch < 0x20 or ch == 0x7f) break true;
     } else false) error.InvalidEnvironment else 0;
     // a real travels as its f64 bits and a range as lo above hi; `value` and `range` decode them
-    if (isReal(r.kind)) return @bitCast(try real(r, text));
+    if (isReal(r.kind)) return @bitCast(try parse_helpers.real(r, text));
     if (r.kind == .range) {
         var it = std.mem.splitScalar(u8, text, '-');
         const lo = std.fmt.parseInt(u32, it.next().?, 10) catch return error.InvalidEnvironment;
@@ -436,39 +444,10 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     if (r.kind == .mib and n > std.math.maxInt(usize) / (1 << 20)) return error.InvalidEnvironment;
     if (r.kind == .prompt and (n < 128 or n > 2048 or n % 16 != 0)) return error.InvalidEnvironment;
     if (std.mem.eql(u8, name, "TF_ROCE_GID_INDEX") and n > std.math.maxInt(c_int)) return error.InvalidEnvironment;
-    if (std.mem.eql(u8, name, "TF_PREFILL_CHUNK") and n % 16 != 0) return error.InvalidEnvironment; // whole page rows
     return n;
 }
 
-/// A comma-separated list's nonblank entries, from one to the row's `max`, without control characters: their count.
-fn nameCount(r: Rule, text: []const u8) Error!u64 {
-    for (text) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidEnvironment;
-    var n: u64 = 0;
-    var it = std.mem.tokenizeScalar(u8, text, ',');
-    while (it.next()) |w| n += @intFromBool(std.mem.trim(u8, w, " ").len != 0);
-    return if (n == 0 or n > r.max) error.InvalidEnvironment else n;
-}
-
-/// A switch: 0 or 1, or the word forms older readers took, in any case; 0 is off.
-fn toggle(r: Rule, text: []const u8) ?u64 {
-    if (!r.no_word and std.ascii.eqlIgnoreCase(text, "no")) return null;
-    for ([_][]const u8{ "0", "false", "off", "no", "1", "true", "on", "yes" }, 0..) |v, i|
-        if (std.ascii.eqlIgnoreCase(text, v)) return i / 4;
-    return null;
-}
-
-/// Finite only; `.real` is at least 0, `.positive_real` above 0, and a set `max` caps either.
-fn real(r: Rule, text: []const u8) Error!f64 {
-    const x = std.fmt.parseFloat(f64, text) catch return error.InvalidEnvironment;
-    const low = switch (r.kind) {
-        .real => x >= 0,
-        .positive_real => x > 0,
-        else => true,
-    };
-    if (!std.math.isFinite(x) or !low) return error.InvalidEnvironment;
-    if (r.max != std.math.maxInt(u64) and x > @as(f64, @floatFromInt(r.max))) return error.InvalidEnvironment;
-    return x;
-}
+const parse_helpers = @import("environment_parse.zig");
 
 /// A `.path` setting's text is never shown: a key pasted into it by mistake would reach the log.
 pub fn describe(a: std.mem.Allocator, name: []const u8, raw: []const u8) ![]const u8 {

@@ -569,6 +569,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `stream_options.tensorfold_token_stream_version` | Opt in to version 1's exact incremental token IDs and semantic anchors on chat or completions streams | Native |
 | `chat_template_kwargs.enable_thinking` | Template thinking toggle; explicit off returns HTTP 400 when a thinking tokenizer has neither a template switch nor a closable generation prefix; omitted switches keep working. `chat_template_kwargs.thinking` (`true`/`false` or `{"type": "enabled"}`/`{"type": "disabled"}`, as DeepSeek-V4 clients send it) is read the same way when `enable_thinking` is absent; other values are ignored | Both |
 | `thinking` | Top-level toggle, the same forms as `chat_template_kwargs.thinking`; read only when the kwargs set neither toggle, so the kwargs win. Enabling it clears a `reasoning_effort` of `none`, so the template's default effort applies | Both |
+| `continue_final_message` | True: the reply continues the final assistant message instead of opening a turn, with `add_generation_prompt` false or unset beside it; see [Continuing a final assistant message](#continuing-a-final-assistant-message) | Native |
 | `draft` | False selects the serial reference; CUDA rejects it if the engine has no serial switch | Both |
 | `response_format`, `guided_json`, `guided_regex`, `guided_choice`, `guided_grammar`, `structured_outputs` | A JSON schema, any JSON object, a regex, a choice or an EBNF grammar the reply must match; on the native server also `structural_tag`, JSON regions inside free text | Both |
 | `grammar_budget` | Boolean, default false. Under a grammar (the fields above, or a required tool call), never draw a token after which the reply could no longer complete within `max_tokens`; see [Structured output](#structured-output) | Native |
@@ -581,6 +582,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `return_token_ids` | The reply's token ids in the response's `tensorfold.token_ids`, the tokens its `token_sha256` hashes | Native |
 | `execution_witness` | Boolean, default false. True binds the reply to the execution witness; see [Reply binding](#reply-binding). A server without `--execution-witness` answers 400, a key with `inference` but not `read` 403 | Both |
 | `echo` | `/v1/completions` only: the prompt's text, and with `logprobs` its tokens' entries, ahead of the reply's, described below | Native |
+| `return_progress` | Boolean, default false. A streamed reply first sends its prompt pass's progress; see [Prompt progress](#prompt-progress) | Native |
 
 `n` takes 1 through 16 choices: each is its own engine request on the one prompt, and later choices resume the
 prompt the first fills (their `tensorfold.cached_tokens` show it). Choice 0 keeps the request's seed (a request that
@@ -625,6 +627,19 @@ and `function_call` items. A stream sends them in the `response.output_text.delt
 text, and each item's done events wait for them. `include` alone on an engine without logprobs answers without them;
 `top_logprobs` there returns HTTP 400.
 
+`"kept_probs": true` (chat with `logprobs: true`, or `/v1/completions` with `logprobs`) adds, for each reply token,
+the probabilities the sampler drew it from: the tokens left after temperature, `top_k`, `top_p` and `min_p`, in the
+rows' order, renormalized to sum to 1. Chat puts them in each `logprobs.content` entry as `kept_probs`, a list of
+`{token, prob}`; `/v1/completions` adds a `kept_probs` list beside `top_logprobs`, one such list per token (with
+`echo`, `null` at each prompt position, since only generated reply tokens have kept sets). A greedy request keeps
+one token, the best, at probability 1. The server computes them from each token's logprob row with the sampler's
+own cut, so they cost no engine work beyond asking for all 20 alternatives; `top_logprobs` still shows the count
+asked for, and the reply's tokens and every other field are the same with the option on or off. A sampled request
+needs `top_k` from 1 to 20, so the kept set always fits inside the 20 alternatives a row carries; other `top_k`
+values (including none), a grammar, or a nonzero `presence_penalty` or `frequency_penalty` return HTTP 400.
+The kept set is computed from the rows' 32-bit values, so a token whose cumulative `top_p` sum or `min_p` floor falls
+within about 1e-6 of its cut can be listed on the other side of it, and a GPU sampler may skip a kept token more than
+24 below the best in logit over temperature, whose listed probability is under 4e-11.
 Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine
 and on GLM-5.3-Flash's CUDA engine.
 `choices[0].prompt_logprobs` has one entry per prompt token: `null` for the first, then an object keyed by token id
@@ -671,6 +686,27 @@ token or the reply limit; the server returns the reply only up to the match. Whe
 unless a stop string, a tool call or a grammar ended the reply. A grammar's stop token is an end token, and with
 `ignore_eos` it still ends the reply with `finish_reason` `stop` and stays out of the text. End tokens in the
 reasoning, before the grammar starts, stay in it.
+
+### Prompt progress
+
+A streamed chat completion, completion or Responses request with `return_progress: true` hears how far its prompt
+pass has come before the reply starts. Chat and completions require one choice and one prompt: a streamed request
+with `n` above 1 or a completion prompt list is refused with HTTP 400 before generation. On chat and completions
+each count is a chunk of its own with an empty `choices` list, as the `include_usage` chunk has, and the counts under
+`tensorfold.progress`:
+
+```json
+{"id": "chatcmpl-…", "object": "chat.completion.chunk", "created": 1763000000, "model": "m", "choices": [], "tensorfold": {"progress": {"done": 8192, "total": 32768, "cached": 4096}}}
+```
+
+`done` of the prompt's `total` tokens are in the cache, `cached` of them restored from a kept prefix (so `done`
+counts them once, and starts at `cached` or above). A Responses stream sends the same counts as a
+`tensorfold.progress` event: `{"type": "tensorfold.progress", "sequence_number": 2, "done": 8192, "total": 32768,
+"cached": 4096}`. Each count is higher than the last, and the last has `done` equal to `total` and comes before the
+reply's first text. A client that reads behind the prompt pass gets the newest count, not every one. A prompt filled
+in one engine call sends none, as do engines that fill a prompt whole or do not report its rows, a family round
+planner's prompts, replies that are not streamed, the Messages route and requests Cortheon runs. The counts change no
+token: without the field, or with it false, the stream is byte for byte what it was.
 
 ### Exact incremental token IDs
 
@@ -886,6 +922,33 @@ offered name its written part starts. The template's own rendered call gives tha
 only tool the template offers. Each fix depends only on the tokens before it, so drafted, serial and concurrent
 decoding write the same call. The MLX engine fixes tokens inside its rounds; CUDA stops the engine at a fix and
 decodes on from the reply. The model writes the arguments; a malformed call returns as content.
+
+### Continuing a final assistant message
+
+`/v1/chat/completions` continues the conversation's final message instead of opening a new turn when the request
+sends `"continue_final_message": true`, the field vLLM uses. A client can start the reply this way, with `{` to force
+JSON or with the first words of an answer. The last message must be the assistant's and carry no tool calls. vLLM's
+clients send `add_generation_prompt: false` beside the flag, and the server accepts it; `add_generation_prompt: true`
+gets HTTP 400. Without the flag, or with it false, a trailing assistant message renders as before and a new turn
+follows it. `/v1/messages` continues a trailing assistant message without any flag, as described under
+[Anthropic Messages](#anthropic-messages).
+
+The server renders the conversation without a generation prompt and keeps it up to the end of the final message's
+own text. It drops what the template writes after a finished turn, such as the end-of-turn token and newlines. A
+second render with a marker after the message's text shows where the template writes it. When the template rewrites
+the text, drops it or writes request text after it, the request gets HTTP 400. A trailing space that a template trims
+is refused, not lost. Dropped leading whitespace is accepted, because Qwen's and GLM-5.3's templates strip it.
+
+The response's `content` holds only the continuation, and usage counts the message's text as prompt tokens. The
+server decodes the continued prompt like any chat prompt, with drafts, sampling and the prompt cache, so the reply has
+the tokens any request with the same prompt ids and settings gets. A grammar from structured output or a required
+tool call constrains the continuation from its first token. A reply cannot continue inside a reasoning block. A
+request that turns thinking on itself, with `chat_template_kwargs.enable_thinking: true`, an on
+`chat_template_kwargs.thinking` or top-level `thinking`, or a `reasoning_effort` other than `none`, gets HTTP 400
+naming `chat_template_kwargs: {"enable_thinking": false}`. When thinking would be on only by the server's default, as
+`--thinking` and a thinking template's own default have it, the continued request runs with thinking off, the way an
+explicit `enable_thinking: false` runs. It gets the same prompt, history and next-turn prompt, and its reply is all
+content with no reasoning split.
 
 ## Structured output
 
@@ -1104,12 +1167,19 @@ one content delta at the end, so the joined deltas equal the finished reply. The
 the model's own, unchanged; `logprobs` keeps those tokens under `reasoning_content`. A client that sends the reasoning
 back sends the text twice, which costs prompt tokens on the next turn.
 
-`thinking_budget` (the request's; absent or 0 takes `--thinking-budget`) replaces the reply's budget-th token,
-while it is still thinking, with a newline, the closing think marker and a blank line, then continues the answer.
-The cut depends on token count, so serial and drafted decoding use the same cut. A model that closes the block
-earlier is left alone. The MLX engine forces the close inside its rounds; CUDA stops the engine at the cut and
-decodes on from the reply, as for a required tool call. Flash Next forces it inside its GPU-side rounds, on one Mac
-and in speed-up mode.
+`thinking_budget` (the native request field; absent or 0 takes `--thinking-budget`) replaces the reply's budget-th token,
+while it is still thinking, with a closing sequence, then continues the answer. The generic sequence is a newline, the
+closing think marker and a blank line; Inkling 2 uses `<|end_message|><|message_model|><|content_text|>` to close the
+thought message and open the text channel. A model that closes the block earlier is left alone. The cut depends on token
+count, so serial and drafted decoding use the same cut. The MLX engine forces the close inside its rounds; CUDA stops
+the engine at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside its
+GPU-side rounds, on one Mac and in speed-up mode.
+
+With both the native request field and `--thinking-budget` absent or 0, no budget cut occurs. `max_tokens` still caps
+the whole reply, including forced close tokens: a native budget equal to it can emit only the first close token in the
+last slot before finishing `length`, while a larger native budget does not cut before the same length finish. Thus an
+equal or larger budget does not reserve answer tokens. The Anthropic `thinking.budget_tokens` field instead must be
+positive and less than `max_tokens`; zero, equal and larger values are refused with HTTP 400.
 
 With thinking enabled, the native server refuses a positive budget with HTTP 400 before opening a stream or
 submitting the request if the engine does not support thinking budgets. This also applies to a positive
@@ -1316,7 +1386,8 @@ model with Matryoshka (MRL) widths takes any width in its declared range (32 to 
 ## Responses
 
 `choices[0].message.content` holds the answer. Reasoning uses `reasoning_content`, or
-`delta.reasoning_content` while streaming. Tools use `tool_calls` and `finish_reason: "tool_calls"`.
+`delta.reasoning_content` while streaming. Tools use `tool_calls` and `finish_reason: "tool_calls"`; a reply that
+`max_tokens` ended keeps `finish_reason: "length"` with its calls, finished or cut, since it may have gone on.
 When a template supplies no think opener, a reply-written leading `<think>` tag is removed from
 `reasoning_content`; the streamed and finished forms use the same split. Both strip the reasoning's leading and
 trailing whitespace, so the joined `delta.reasoning_content` pieces equal the finished field byte for byte; a stream
@@ -1337,6 +1408,9 @@ When a reply keeps tool-call envelopes as text instead of returning them as call
 `kept_tool_calls`: `unoffered` and `malformed` counts, and `unoffered_names`, the names the model wrote for the
 kept unoffered calls, in order, without duplicates, at most 8 names of 64 bytes each. The whole reply and the
 streamed finish event carry the same object; a reply that kept none has no `kept_tool_calls` field.
+When `max_tokens` ends a reply with tool calls, the block also carries `complete_tool_calls`: the zero-based indices
+of calls whose envelopes closed. Any other returned call was cut, even if its arguments already form complete JSON.
+The whole reply and streamed finish event carry the same array; a reply the token limit did not end omits the field.
 A request that sends `return_token_ids` adds `token_ids`, the reply's tokens, to the block — the tokens `token_sha` and
 `token_sha256` hash — on the whole reply and on the streamed finish event alike. A loop-guarded reply adds
 `runtime.loop.period`, and `runtime.loop.stopped` when `--loop-guard-stop` ended it; these fields describe the native
@@ -1572,9 +1646,9 @@ store for each model and build. That store takes the place of `--learn`'s store 
 with the flag neither reads nor writes the prefix files a plain `--learn` server keeps, and they stay on disk until the
 cap below needs their room. After a restart, a crash or an eviction from RAM, the next turn reads the latest state back
 instead of reading the conversation again from its first token. Qwen3.8-27B, Nemotron, Flash Next and GLM-5.3-Flash on
-one Mac, and Nemotron, the Qwen3.5 hybrids, Flash Next and GLM-5.3-Flash on CUDA keep them; other engines refuse the
-flag at startup. GLM-5.3-Flash on CUDA across ranks writes every rank's part to rank 0's disk, so a state is read back
-on every rank or on none; it takes neither `--spill-gib` nor `--checkpoint-slots`.
+one Mac, and Nemotron, the Qwen3.5 hybrids, Flash Next, GLM-5.3-Flash and full GLM-5.3 on CUDA keep them; other
+engines refuse the flag at startup. GLM-5.3-Flash and full GLM-5.3 on CUDA across ranks write every rank's part to
+rank 0's disk, so a state is read back on every rank or on none; neither takes `--spill-gib` nor `--checkpoint-slots`.
 
 The engine stages an owned copy between rounds, and an I/O thread writes and fsyncs it. Staging has a 1 GiB byte permit
 and at most eight jobs. Qwen3.8-27B widens the permit to one whole state at its `--context`, with none of its rows on
@@ -1895,7 +1969,7 @@ same handler and engine path. A response has that chat completion's prompt and t
 - `text.format` takes `json_schema` or `json_object` through the structured-output path, with drafts.
 - `stream`, `store` (default true) and `metadata` (up to 16 string pairs, keys up to 64 characters,
   values up to 512). The chat extensions `draft`, `thinking_budget`, `stop`, `ignore_eos`,
-  `chat_template_kwargs`, `priority`, `return_token_ids` and
+  `chat_template_kwargs`, `priority`, `return_token_ids`, `return_progress` and
   `grammar_budget` pass through.
 
 `output` holds a `reasoning` item (its text as `reasoning_text` content, with an empty `summary`), a `message` with
@@ -1908,7 +1982,8 @@ A stream sends typed events, each with a `sequence_number`: `response.created` a
 output item `response.output_item.added`, `response.content_part.added`, its deltas
 (`response.reasoning_text.delta`, `response.output_text.delta` or `response.function_call_arguments.delta`), their
 `.done` events, `response.content_part.done` and `response.output_item.done`; and last `response.completed`,
-`response.incomplete` or `response.failed`.
+`response.incomplete` or `response.failed`. A `return_progress` request also gets `tensorfold.progress` events
+before the first output item ([Prompt progress](#prompt-progress)).
 
 With `store` true, a finished response is kept in memory (the newest 1,024, up to 256 MiB) before its last event or
 body is sent. `GET /v1/responses/{id}` returns it, `DELETE /v1/responses/{id}` removes it, and
@@ -2019,7 +2094,14 @@ models answer image blocks with HTTP 400. Thinking is off unless enabled or adap
 renders thinking off as before and is never refused for it. Only a `thinking: {"type": "disabled"}` the client sends
 is an explicit off, which returns HTTP 400 when the template cannot honor it (see [Reasoning](#reasoning));
 `/v1/messages/count_tokens` gives the same refusal for the same body, and otherwise counts the prompt
-`/v1/messages` submits. Thinking round-trips as plaintext with an empty signature;
+`/v1/messages` submits.
+A request whose last message is the assistant's continues that message instead of opening a new turn, as Messages'
+prefill does. The reply's `content` holds only the continuation, and `usage.input_tokens` and `count_tokens` count
+the prefilled text as input. Without a `thinking` field, or with `{"type": "disabled"}`, the continuation runs with
+thinking off on any template. The prefill's text cannot end in whitespace or hold `tool_use` blocks, and a request
+whose `thinking` is enabled or adaptive cannot continue it. Each of these gets HTTP 400 by name, as does a template
+that does not keep the text; see [continuing a final assistant message](#continuing-a-final-assistant-message).
+Thinking round-trips as plaintext with an empty signature;
 `display` does not suppress it. Claude Code's `context_management` keep-all thinking directive is accepted. Mid-conversation system text stays
 in place with its system role; the model's chat template must support later system messages. Turn-scoped
 system messages, per-message output configuration and inline tool changes are unsupported, and a true
@@ -2160,7 +2242,7 @@ Ctrl-C) quarantines nothing.
 
 `tensorfold log` reads the journal in the terminal. It reads `PATH.3`, `PATH.2`, `PATH.1` and then `PATH`, oldest
 first, and never writes, locks or truncates them, so it works while a server runs; a torn last line is left for the
-next read. `PATH` defaults to `$TENSORFOLD_REQUEST_JOURNAL`.
+next read. `PATH` defaults to `$TENSORFOLD_REQUEST_JOURNAL`, or `$TENSORFOLD_REQUEST_LOG` when that is unset or empty.
 
 ```sh
 tensorfold log list [PATH] [--last N] [--route chat|completions] [--model M]   # one line a request
@@ -2173,7 +2255,26 @@ time to first token and decode rate; a request with no `finish` shows as in flig
 quarantined. `show` prints the messages or prompt (image and PDF data stay `<redacted>`), then the reply's text,
 reasoning, tool calls and finish reason, joined from the stream's deltas for a streamed reply, with its tokens and
 timings; a reply too large to keep shows its size and SHA-256. `--json` prints each request's records as journaled, one
-object a line. Ctrl-C ends `follow`.
+object a line, except that a request-log reply is lifted: its nested `usage` and `timings` measures are also put at its
+top level, so each of the six appears twice in that one object. A refusal reply (a 400) carries neither `usage` nor
+`timings`, so nothing is lifted for it. Ctrl-C ends `follow`.
+
+The same three commands read a `TENSORFOLD_REQUEST_LOG` file, which they fall back to when `TENSORFOLD_REQUEST_JOURNAL`
+is unset; `PATH.1` is read before `PATH` there too, since that is the one archive its writer keeps. Its records carry no
+time, so the timestamp column shows the nineteen-dash filler `-------------------`. Two shapes are read:
+
+* with `TENSORFOLD_REQUEST_LOG_REPLIES=1`, a `{"type":"request","id":…,"body":…}` line pairs with the
+  `{"type":"reply","id":…}` line beside it: `list` prints its status, usage and timings, and `show` prints the reply's
+  text, reasoning and finish reason, or a refusal's message. A record too large for its own line is refused by the
+  writer, so nothing is cut mid-record.
+* with replies off, each line is the redacted body alone: it has no reply and no id of its own, so `list` numbers the
+  records by their order in the file (1-based, oldest kept file first), `show` takes that number, and each shows as
+  `in flight` because no reply was recorded. That numbering is per read, so a rotation shifts it: the writer renames
+  `PATH` to `PATH.1` and cuts the archive's tail, and `show N` can then name a different request before and after one.
+
+A request-log record carries no path, so the route is derived from the body's shape: a body with `messages` is `chat`
+and one with `prompt` is `completions`, which is what `--route` matches and what `show` prints as its `route`. A body
+with neither shows `-`. `/v1/completions` also takes `messages`, so a completions body that carries it reads as `chat`.
 
 `tools/replay_request.py` lists, clears and replays journaled requests:
 
