@@ -13,6 +13,8 @@ pub const Pipelines = struct {
     pool_segs: mtl.Pipeline,
     rt_segs: mtl.Pipeline,
     pack_segs: mtl.Pipeline,
+    copy_bf16: mtl.Pipeline,
+    copy_bf16_segs: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
         return loadSource(device, sources.dsv41.compress);
@@ -29,11 +31,13 @@ pub const Pipelines = struct {
         p.pool_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_pool2_segs", false);
         p.rt_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_fp4rt_segs", false);
         p.pack_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_fp4pack_segs", false);
+        p.copy_bf16 = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_copy_bf16", false);
+        p.copy_bf16_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_c_copy_bf16_segs", false);
         return p;
     }
 
     pub fn deinit(p: *Pipelines) void {
-        for ([_]mtl.Pipeline{ p.pool, p.rt, p.pack, p.pool_segs, p.rt_segs, p.pack_segs }) |x| x.deinit();
+        for ([_]mtl.Pipeline{ p.pool, p.rt, p.pack, p.pool_segs, p.rt_segs, p.pack_segs, p.copy_bf16, p.copy_bf16_segs }) |x| x.deinit();
     }
 };
 
@@ -101,4 +105,20 @@ pub fn fp4packSegs(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, segs: Ref
     e.setBuffer(segs.buf, segs.off, 5);
     e.setBuffer(slots.buf, slots.off, 6);
     grid(e, k.blocks, rows);
+}
+
+pub fn copyBf16(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, y: Ref, dest: Ref, rows: u32, dim: u32) void {
+    e.setPipeline(p.copy_bf16);
+    bind(e, &.{ x, y, dest });
+    e.setValue(dim, 3);
+    grid(e, dim, rows);
+}
+
+pub fn copyBf16Segs(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, dest: Ref, segs: Ref, slots: Ref, rows: u32, dim: u32) void {
+    e.setPipeline(p.copy_bf16_segs);
+    bind(e, &.{ x, dest });
+    e.setValue(dim, 2);
+    e.setBuffer(segs.buf, segs.off, 3);
+    e.setBuffer(slots.buf, slots.off, 4);
+    grid(e, dim, rows);
 }

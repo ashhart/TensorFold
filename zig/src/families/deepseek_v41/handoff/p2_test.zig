@@ -21,7 +21,7 @@ fn shapeFor(upto: u64, shard: u32, shards: u32, ds_rows: u32) plan.Shape {
 
 fn target(arena: std.mem.Allocator, capacity: u32) !metal.Packed {
     const probe: metal.Packed = .{ .live = &.{}, .storage = &.{}, .layers = 43, .capacity = capacity };
-    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, metal.Packed.storageBytes(capacity)), .layers = 43, .capacity = capacity };
+    return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, probe.storageBytesOf()), .layers = 43, .capacity = capacity };
 }
 
 /// One shard's export served over its own fake link and pulled into `imp`.
@@ -130,7 +130,11 @@ test "the manifest is one recurrent layer per model layer, and a changed one is 
     try std.testing.expectEqual(@as(u32, 0), layers[0].index);
     try std.testing.expectEqualStrings("swa", layers[0].parts[0].name);
     try std.testing.expectEqual(fabric.manifest.Dtype.bfloat16, layers[0].parts[0].dtype);
-    try std.testing.expectEqual(fabric.manifest.Dtype.float32, layers[2].parts[1].dtype); // the carry
+    var carry_dt: ?fabric.manifest.Dtype = null;
+    for (layers[2].parts) |pt| if (std.mem.eql(u8, pt.name, "carry")) {
+        carry_dt = pt.dtype;
+    };
+    try std.testing.expectEqual(@as(?fabric.manifest.Dtype, .float32), carry_dt);
     m.prompt_tokens = 299;
     try std.testing.expectError(error.BadManifest, p2.check(arena, shape, m));
     m.prompt_tokens = 300;
