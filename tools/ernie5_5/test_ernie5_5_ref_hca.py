@@ -9,6 +9,7 @@ except ImportError:
     np = None
 
 if np is not None:
+    from ernie5_5_ref_formats import bf16
     from ernie5_5_ref_hca import HcaConfig, attend, compress, hca_block, rms_norm, turn, yarn_inv_freq
 
 CONFIG = Path(__file__).resolve().parents[2] / 'zig/src/families/ernie5_5/fixtures/config.json'
@@ -103,6 +104,13 @@ class BlockTests(unittest.TestCase):
         mixed = dict(self.w, vha_v=np.zeros_like(self.w['vha_v']))
         np.testing.assert_array_equal(hca_block(self.h, w, cfg), hca_block(self.h, mixed, cfg))
         self.assertFalse(np.array_equal(hca_block(self.h, w, cfg), self.out))
+
+
+    def test_the_bf16_points_land_on_bf16_near_the_float64_block(self):
+        rounded = hca_block(self.h, self.w, self.cfg, bf16)
+        np.testing.assert_array_equal(bf16(rounded), rounded)
+        rel = np.abs(rounded - self.out) / np.sqrt(np.mean(self.out ** 2, axis=1, keepdims=True))
+        self.assertTrue(0 < rel.max() < 0.05)
 
 
 if __name__ == '__main__':

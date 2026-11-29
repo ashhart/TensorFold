@@ -74,11 +74,12 @@ def hca_weights(ck, prefix):
     c = p + 'core_attention.'
     names = {'q_down': p + 'linear_q_down_proj.weight', 'kv': p + 'linear_kv_proj.weight',
              'q_up': p + 'linear_q_up_proj.weight', 'q_norm': p + 'q_layernorm.weight',
-             'kv_norm': p + 'kv_layernorm.weight', 'c_wkv': c + 'compressor.linear_wkv.weight',
-             'c_wgate': c + 'compressor.linear_wgate.weight', 'c_norm': c + 'compressor.norm.weight',
-             'ape': c + 'compressor.ape', 'sinks': c + 'attn_sink', 'vha_u': p + 'vha_postmix_U',
+             'kv_norm': p + 'kv_layernorm.weight', 'sinks': c + 'attn_sink', 'vha_u': p + 'vha_postmix_U',
              'vha_v': p + 'vha_postmix_V', 'wo_a': p + 'linear_o_group_proj', 'gate': p + 'gate_proj.weight',
              'wo_b': p + 'o_proj.weight'}
+    if ck.has(c + 'compressor.ape'):  # DSpark's layers attend over a window only, with no compressor
+        names.update({'c_wkv': c + 'compressor.linear_wkv.weight', 'c_wgate': c + 'compressor.linear_wgate.weight',
+                      'c_norm': c + 'compressor.norm.weight', 'ape': c + 'compressor.ape'})
     return {k: ck.f64(v) for k, v in names.items()}
 
 

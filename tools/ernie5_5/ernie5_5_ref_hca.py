@@ -86,21 +86,32 @@ def attend(q, keys, sinks, scale):
     return (e.T @ keys) / (e.sum(axis=0) + np.exp(sinks - m))[:, None]
 
 
-def hca_block(h, w, cfg):
-    """The block for h's rows at positions 0 .. len(h) - 1; w holds the dequantized weights by role, as float64."""
-    t_all, d = len(h), cfg.head_dim
-    pos = np.arange(t_all)
+def hca_qkv(h, w, cfg, inv_freq, pos, r):
+    """qr (q-LoRA, normed), q (each head normed, turned) and kv (normed, turned) for h's rows at pos."""
+    qr = r(rms_norm(r(h @ w['q_down'].T), w['q_norm'], cfg.eps))
+    kv = r(rms_norm(r(h @ w['kv'].T), w['kv_norm'], cfg.eps))
+    q = r(turn(rms_norm(r(qr @ w['q_up'].T).reshape(len(h), cfg.heads, -1), None, cfg.eps), inv_freq, pos[:, None]))
+    return qr, q, r(turn(kv, inv_freq, pos))
+
+
+def hca_out(o, qr, w, cfg, inv_freq, pos, r):
+    """From the heads' attention to the block's out: the post-mix, the turn back, wo_a by groups, the gate, wo_b."""
+    o = r(np.einsum('hg,tgd->thd', np.eye(cfg.heads) + w['vha_v'] @ w['vha_u'].T, o))
+    o = r(turn(o, inv_freq, pos[:, None], inverse=True)).reshape(len(o), cfg.groups, -1)
+    z = r(np.einsum('tgk,gnk->tgn', o, w['wo_a'].reshape(cfg.groups, cfg.o_lora, -1)).reshape(len(o), -1))
+    gate = r(1 / (1 + np.exp(-r(qr @ w['gate'].T))))
+    return r(r(z * gate) @ w['wo_b'].T)
+
+
+def hca_block(h, w, cfg, r=None):
+    """The block for h's rows at positions 0 .. len(h) - 1, weights by role as float64; r rounds the stored points."""
+    r = r or (lambda x: x)  # the vendor's bf16 storage points when r is given (ernie5_5_ref_formats.bf16)
+    pos = np.arange(len(h))
     inv_freq = yarn_inv_freq(cfg.theta, cfg.rope_dim, cfg.factor, cfg.original, cfg.beta_fast, cfg.beta_slow)
-    qr = rms_norm(h @ w['q_down'].T, w['q_norm'], cfg.eps)
-    kv = rms_norm(h @ w['kv'].T, w['kv_norm'], cfg.eps)
-    q = turn(rms_norm((qr @ w['q_up'].T).reshape(t_all, cfg.heads, d), None, cfg.eps), inv_freq, pos[:, None])
-    window, comp = turn(kv, inv_freq, pos), compress(h, w, cfg, inv_freq)
-    o = np.empty((t_all, cfg.heads, d))
-    for t in range(t_all):
+    qr, q, window = hca_qkv(h, w, cfg, inv_freq, pos, r)
+    comp = r(compress(h, w, cfg, inv_freq))
+    o = np.empty(q.shape)
+    for t in range(len(h)):
         keys = np.concatenate([window[max(0, t - cfg.window + 1):t + 1], comp[:(t + 1) // cfg.ratio]])
-        o[t] = attend(q[t], keys, w['sinks'], d ** -0.5)
-    o = np.einsum('hg,tgd->thd', np.eye(cfg.heads) + w['vha_v'] @ w['vha_u'].T, o)
-    o = turn(o, inv_freq, pos[:, None], inverse=True).reshape(t_all, cfg.groups, -1)
-    z = np.einsum('tgk,gnk->tgn', o, w['wo_a'].reshape(cfg.groups, cfg.o_lora, -1)).reshape(t_all, -1)
-    gate = 1 / (1 + np.exp(-(qr @ w['gate'].T)))
-    return (z * gate) @ w['wo_b'].T
+        o[t] = r(attend(q[t], keys, w['sinks'], cfg.head_dim ** -0.5))
+    return hca_out(o, qr, w, cfg, inv_freq, pos, r)
