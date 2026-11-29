@@ -28,6 +28,7 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
     try s.fragments("nemotron-paged", "prompt", ks.nemotron_paged.prefill);
     for (ks.qwen35.all) |k| try s.raw("qwen35", k.key, k.source);
     try s.raw("qwen35", "layout", ks.qwen35_layout);
+    try s.raw("qwen35", "fused", ks.qwen35_fused);
     try s.rawFrom("qwen35", "paged", &.{ ks.qwen35_layout, ks.kv_pages, ks.qwen35_paged }, ks.qwen35_paged);
     inline for (.{ "nemotron_glue", "nemotron_experts", "nemotron_round", "nemotron_head", "nemotron_sample", "train", "train_mixers" }) |name|
         try s.raw("nemotron", name, @field(ks, name));

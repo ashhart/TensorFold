@@ -89,7 +89,7 @@ pub const Adapter = struct {
         while (at < ids.len) {
             const end = @min(ids.len, at + step);
             const n = end - at;
-            try fwd.runPartial(m.model, &m.scratch, &cache, ids[at..end], layer_lex, layer_sem, self.tap_lex);
+            try fwd.runPartial(m.model, &m.scratch, &cache, ids[at..end], layer_lex, layer_sem, self.tap_lex, m.fast);
             const lex_bf16 = self.tap_lex.slice(u16, n * c.hidden);
             const sem_bf16 = m.scratch.h.slice(u16, n * c.hidden);
             mem.quant.bf16SliceToF32(lex_bf16, out_lex[at * c.hidden ..][0 .. n * c.hidden]);
@@ -168,7 +168,7 @@ pub const Adapter = struct {
         var at: usize = 0;
         while (at < ids.len) {
             const end = @min(ids.len, at + step);
-            try fwd.run(m.model, &m.scratch, &.{.{ .cache = &cache, .rows = end - at }}, ids[at..end], false, .last);
+            try fwd.run(m.model, &m.scratch, &.{.{ .cache = &cache, .rows = end - at }}, ids[at..end], false, .last, m.fast, &.{});
             at = end;
         }
         copyCacheSliceToRaw(&cache, base_len, ids.len, out);
@@ -191,7 +191,7 @@ pub const Adapter = struct {
             var at: usize = 0;
             while (at < suffix_ids.len) {
                 const end = @min(suffix_ids.len, at + step);
-                try fwd.run(m.model, &m.scratch, &.{.{ .cache = &cache, .rows = end - at }}, suffix_ids[at..end], false, .last);
+                try fwd.run(m.model, &m.scratch, &.{.{ .cache = &cache, .rows = end - at }}, suffix_ids[at..end], false, .last, m.fast, &.{});
                 at = end;
             }
         }

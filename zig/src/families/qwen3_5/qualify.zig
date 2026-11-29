@@ -40,12 +40,12 @@ pub fn check(m: *Model, wide: *st.Scratch) !void {
     const ids = [_]u32{ 825, 264, 15352, 4829, 9944, 13, 271, 279, 854, 22373, 825, 264, 15352, 4829, 9944, 13, 42, 264, 271, 279, 15352, 854, 13, 4829, 825, 22373, 9944, 264, 271, 42, 13, 279 };
     for (&caches, 0..) |*cache, i| {
         const rows: usize = if (i % 2 == 0) 1 else 3;
-        try fwd.run(m, wide, &.{.{ .cache = cache, .rows = rows }}, ids[0..rows], false, .last);
+        try fwd.run(m, wide, &.{.{ .cache = cache, .rows = rows }}, ids[0..rows], false, .last, false, &.{});
     }
-    try fwd.run(m, wide, &.{ .{ .cache = &caches[0], .rows = 16 }, .{ .cache = &caches[1], .rows = 16 } }, &ids, true, .all);
+    try fwd.run(m, wide, &.{ .{ .cache = &caches[0], .rows = 16 }, .{ .cache = &caches[1], .rows = 16 } }, &ids, true, .all, false, &.{});
     for (0..2) |stream| {
         for (0..16) |r| {
-            try fwd.run(m, &solo, &.{.{ .cache = &caches[stream + 2], .rows = 1 }}, ids[stream * 16 + r ..][0..1], false, .all);
+            try fwd.run(m, &solo, &.{.{ .cache = &caches[stream + 2], .rows = 1 }}, ids[stream * 16 + r ..][0..1], false, .all, false, &.{});
             const actual = (wide.logits.contents() + (stream * 16 + r) * c.vocab * 2)[0 .. c.vocab * 2];
             if (!std.mem.eql(u8, actual, solo.logits.contents()[0 .. c.vocab * 2])) return error.QwenWindowLogitsMismatch;
         }
@@ -58,8 +58,8 @@ pub fn check(m: *Model, wide: *st.Scratch) !void {
         defer fresh.deinit();
         const prefix: usize = if (stream == 0) 1 else 3;
         const kept: usize = if (stream == 0) 3 else 1;
-        for (0..prefix) |r| try fwd.run(m, &solo, &.{.{ .cache = &fresh, .rows = 1 }}, ids[r..][0..1], false, .last);
-        for (0..kept) |r| try fwd.run(m, &solo, &.{.{ .cache = &fresh, .rows = 1 }}, ids[stream * 16 + r ..][0..1], false, .all);
+        for (0..prefix) |r| try fwd.run(m, &solo, &.{.{ .cache = &fresh, .rows = 1 }}, ids[r..][0..1], false, .last, false, &.{});
+        for (0..kept) |r| try fwd.run(m, &solo, &.{.{ .cache = &fresh, .rows = 1 }}, ids[stream * 16 + r ..][0..1], false, .all, false, &.{});
         try equal(&caches[stream], &fresh);
     }
 }

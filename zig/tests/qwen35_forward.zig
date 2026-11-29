@@ -27,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
     var at: usize = 0;
     while (at < ids.len) {
         const n: usize = @min(ids.len - at, 32);
-        try q.forward.run(m, &scratch, &.{.{ .cache = &cache, .rows = n }}, ids[at..][0..n], false, .all);
+        try q.forward.run(m, &scratch, &.{.{ .cache = &cache, .rows = n }}, ids[at..][0..n], false, .all, false, &.{});
         @memcpy(out[at * q.config.vocab * 2 ..][0 .. n * q.config.vocab * 2], scratch.logits.contents()[0 .. n * q.config.vocab * 2]);
         at += n;
     }

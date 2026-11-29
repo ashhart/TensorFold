@@ -166,6 +166,7 @@ pub const Scratch = struct {
     pl: mtl.Buffer,
     po: mtl.Buffer,
     logits: mtl.Buffer,
+    picks: mtl.Buffer,
     snapshots: [c.layers]?Delta = @splat(null),
 
     pub fn init(gpa: std.mem.Allocator, device: mtl.Device, rows: usize, capacity: usize) !Scratch {
@@ -189,6 +190,7 @@ pub const Scratch = struct {
         out.pl = try mem.alloc(rows * c.query_heads * chunks * 4);
         out.po = try mem.alloc(rows * c.query_heads * chunks * c.head_dim * 4);
         out.logits = try mem.alloc(batch_rows * c.vocab * 2);
+        out.picks = try mem.alloc(batch_rows * 4);
         for (&out.snapshots, 0..) |*s, i| if (c.linear(i)) {
             s.* = .{ .recurrence = try mem.alloc(batch_rows * delta_bytes), .conv = try mem.alloc(rows * conv_bytes) };
         };
