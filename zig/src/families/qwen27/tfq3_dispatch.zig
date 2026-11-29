@@ -6,6 +6,7 @@ const frags = @import("core").lane_projection.frags;
 const projection = @import("projection.zig");
 const Ref = projection.Ref;
 const plan = @import("tfq3_plan.zig");
+const profile = @import("core").gpu_profile;
 
 pub const max_prefill_chunk: u32 = 512;
 pub const max_xrot_elems: usize = 512 * 17408;
@@ -249,4 +250,20 @@ pub fn encodeBf16(
         e.setValue(dims, 3);
         e.dispatchGroups(mtl.Size.of((n + 3) / 4, (rows + 3) / 4, 1), mtl.Size.of(128, 1, 1));
     }
+}
+
+/// Lazily owns the specialized pipelines while dispatching a TFQ3 or BF16 projection with profiling.
+pub fn dispatchExtra(k: anytype, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, y: Ref, ldx: u32, ldo: u32, rows: u32) !bool {
+    if (p.tfq3 == null and p.bf16 == null) return false;
+    var span = profile.begin(k.profiler, input_encoder, .dense);
+    span.shape = .{ .n = p.n, .k = p.k, .sk = 1, .bits = p.bits };
+    errdefer span.cancel();
+    if (k.tfq3 == null) {
+        k.tfq3 = try Pipes.init(k.allocator, k.device);
+        if (k.residency) |f| k.tfq3.?.setResident(f, true);
+    }
+    const pipes = &k.tfq3.?;
+    if (p.tfq3) |t| try encodeTfq3(pipes, span.encoder, t, p.bits, p.n, p.k, x, ldx, y, ldo, rows) else try encodeBf16(pipes, span.encoder, p.bf16.?, p.n, p.k, x, ldx, y, ldo, rows);
+    try span.end();
+    return true;
 }

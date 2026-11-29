@@ -233,29 +233,10 @@ pub const Kernels = struct {
         _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, p.plain and p.reg_copy == null);
     }
 
-    fn ensureTfq3(k: *Kernels) !*const tfq3_dispatch.Pipes {
-        if (k.tfq3 == null) {
-            k.tfq3 = try tfq3_dispatch.Pipes.init(k.allocator, k.device);
-            if (k.residency) |f| k.tfq3.?.setResident(f, true);
-        }
-        return &k.tfq3.?;
-    }
-
-    fn dispatchExtra(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, y: Ref, ldx: u32, ldo: u32, rows: u32) !bool {
-        if (p.tfq3 == null and p.bf16 == null) return false;
-        var span = profile.begin(k.profiler, input_encoder, .dense);
-        span.shape = .{ .n = p.n, .k = p.k, .sk = 1, .bits = p.bits };
-        errdefer span.cancel();
-        const pipes = try k.ensureTfq3();
-        if (p.tfq3) |t| try tfq3_dispatch.encodeTfq3(pipes, span.encoder, t, p.bits, p.n, p.k, x, ldx, y, ldo, rows) else try tfq3_dispatch.encodeBf16(pipes, span.encoder, p.bf16.?, p.n, p.k, x, ldx, y, ldo, rows);
-        try span.end();
-        return true;
-    }
-
     fn quantOne(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
         if (p.tfq3 != null or p.bf16 != null) {
             if (skip > 0 or cut[1] > 0 or rows == 0 or rows > @import("gpu_frame.zig").max_rows) return error.BadCoreProjectionRows;
-            _ = try k.dispatchExtra(input_encoder, p, x, y, p.k, p.n, rows);
+            _ = try tfq3_dispatch.dispatchExtra(k, input_encoder, p, x, y, p.k, p.n, rows);
             return;
         }
         if ((skip > 0 or cut[1] > 0) and p.raw != null) return error.BadCoreProjectionRows;
@@ -357,7 +338,7 @@ pub const Kernels = struct {
         if (skip > 0 or cut[1] > 0 or rows == 0) return error.BadCoreProjectionRows;
         for (p.runs) |run| {
             const y_run = Ref{ .buffer = y.buffer, .offset = y.offset + @as(usize, run.first) * 2 };
-            if (try k.dispatchExtra(input_encoder, run.linear, x, y_run, p.k, p.n, rows)) continue;
+            if (try tfq3_dispatch.dispatchExtra(k, input_encoder, run.linear, x, y_run, p.k, p.n, rows)) continue;
             if (run.linear.raw) |raw| {
                 // The raw member takes 128 rows a dispatch, as quantOne does; lane siblings below run one row a launch.
                 var done: u32 = 0;
