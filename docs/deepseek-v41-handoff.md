@@ -50,7 +50,9 @@ off-grid row with `error.NotExact` rather than rounding.
   the cut and a follower started with `TF_DSV41_PRODUCE_LINK=NAME` (an `mcdma-rpcd` listen link of its own host) reads
   its pages and exports them under the same hand-off id, so a pair with a cable per host exports one shard a link.
   With `TF_DSV41_HANDOFF_DUMP=DIR` a follower also (or, with no link, only) writes its shard as a file under
-  `DIR/shard<rank>`, beside rank 0's shard 0 under `DIR`. A follower asked for a link or a dump stamps its checkpoint
+  `DIR/shard<rank>`, beside rank 0's shard 0 under `DIR`, carrying its actual `tp_rank` / `tp_size` in both link and dump
+  manifests. A valid empty follower shard (e.g., a two-token `KV_SPLIT` prompt where rank 0 holds the sole logical page)
+  preserves protocol 2 (`layers = []`, `frames = 0`). A follower asked for a link or a dump stamps its checkpoint
   before its own load and names it after, as rank 0 does (Producing on the GB10); a file changed in between stops it.
   A pool that is not split exports whole from rank 0; `--mcdma-produce http` exports a replicated pool only.
 * The CUDA snapshot must hold the rings of every layer; a state without one is an error (`MissingRing`), never zeros.
