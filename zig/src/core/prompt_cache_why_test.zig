@@ -309,3 +309,15 @@ test "prompt_cache why: refused records use the same clipped span and image name
     try t.expectEqual(why.Reason.not_kept, why.diagnose(&box.s, &words, &.{}, &.{.{ 20, 90 }}, null).reason);
     try t.expectEqual(why.Reason.cold, why.diagnose(&box.s, &words, &.{}, &.{.{ 21, 90 }}, null).reason);
 }
+
+test "prompt_cache why: a deeper live prefix wins over a shallower removed state" {
+    var box: Box = .{};
+    box.init(.{ .min_prompt = 0, .min_gap = 0, .lookahead = 1 }, 1 << 20);
+    defer box.deinit();
+    try t.expect(box.keep(&words, 60, &.{}));
+    try t.expect(box.keep(&words, 90, &.{}));
+    box.s.remove(0); // remember 60; keep 90, whose lookahead rejects the edited prompt
+    const changed = edited(90);
+    try t.expect(box.s.find(&changed, &.{}, &.{}) == null);
+    try expectWhy(.prompt_changed, 90, 0, why.diagnose(&box.s, &changed, &.{}, &.{}, null));
+}
