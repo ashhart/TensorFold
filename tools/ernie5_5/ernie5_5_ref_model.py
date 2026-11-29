@@ -45,19 +45,34 @@ def layer(residual, ck, config, index, cfg):
     return post(out, residual, post_mix, comb)
 
 
+def run(ids, ck, config, layers=None, keep=()):
+    """The streams after the first `layers` layers (default all), and each kept layer's streams averaged."""
+    cfg = configs(config)
+    residual = streams(ck.f64('model.embed_tokens.weight', rows=np.asarray(ids)), cfg['mhc'])
+    kept = {}
+    for index in range(config['num_hidden_layers'] if layers is None else layers):
+        residual = layer(residual, ck, config, index, cfg)
+        if index in keep:
+            kept[index] = residual.mean(axis=1)
+    return residual, kept
+
+
+def lm_head(x, ck):
+    """x times lm_head's rows, in vocab chunks."""
+    vocab = ck.shape('lm_head.weight')[0]
+    out = np.empty((len(x), vocab))
+    for r in range(0, vocab, VOCAB_CHUNK):
+        out[:, r:r + VOCAB_CHUNK] = x @ ck.f64('lm_head.weight', rows=slice(r, r + VOCAB_CHUNK)).T
+    return out
+
+
 def logits(ids, ck, config, layers=None):
     """MultiMax logits [T, vocab] for ids at positions 0 .. T - 1, through the first `layers` layers (default all)."""
     cfg = configs(config)
-    residual = streams(ck.f64('model.embed_tokens.weight', rows=np.asarray(ids)), cfg['mhc'])
-    for index in range(config['num_hidden_layers'] if layers is None else layers):
-        residual = layer(residual, ck, config, index, cfg)
+    residual, _ = run(ids, ck, config, layers)
     hw = head_weights(ck)
     x = hc_head(residual, hw['fn'], hw['scale'], hw['base'], hw['norm'], cfg['mhc'])
-    vocab = ck.shape('lm_head.weight')[0]
-    out = np.empty((len(ids), vocab))
-    for r in range(0, vocab, VOCAB_CHUNK):
-        out[:, r:r + VOCAB_CHUNK] = x @ ck.f64('lm_head.weight', rows=slice(r, r + VOCAB_CHUNK)).T
-    return multimax(out, ck.f64('model.lm_head.multimax_ranges'), ck.f64('model.lm_head.multimax_ts'))
+    return multimax(lm_head(x, ck), ck.f64('model.lm_head.multimax_ranges'), ck.f64('model.lm_head.multimax_ts'))
 
 
 def teacher_forced(ids, lg):
