@@ -384,6 +384,15 @@ test "invCheck refuses more rows than the grid's i32" {
     try std.testing.expectError(error.HcaShape, h.invCheck(@as(usize, std.math.maxInt(i32)) + 1));
 }
 
+test "invHeadsCheck takes 1 to 64 heads at invCheck's rows, and refuses no heads, 65, and invCheck's refusal" {
+    const no = error.HcaShape;
+    try h.invHeadsCheck(4, 1);
+    try h.invHeadsCheck(std.math.maxInt(i32), 64);
+    try std.testing.expectError(no, h.invHeadsCheck(4, 0));
+    try std.testing.expectError(no, h.invHeadsCheck(4, 65));
+    try std.testing.expectError(no, h.invHeadsCheck(@as(usize, std.math.maxInt(i32)) + 1, 32));
+}
+
 test "gateCheck refuses a count off a multiple of 8 and more 8-value threads than the grid's i32 of 256-thread blocks" {
     try h.gateCheck(0);
     try h.gateCheck(8192);
