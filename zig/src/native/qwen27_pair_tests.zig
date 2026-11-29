@@ -12,7 +12,7 @@ const fabric = @import("fabric");
 const Fingerprint = tf.pair_rows.Fingerprint;
 
 test "qwen27 pair: rank 1 refuses a request by name before its backend moves round state" {
-    try std.testing.expectEqualStrings("speed-up mode: this Mac runs rank 0's requests; send requests to rank 0", served.words(null, error.FollowsPeer).?);
+    try std.testing.expectEqualStrings("speed-up mode: this Mac runs rank 0's requests; send requests to rank 0", pair_flags.words(null, error.FollowsPeer).?);
     // `link` is the only `Metal` field the guard reads: the rest staying undefined proves no other step ran
     var pair: lb.Pair = undefined;
     pair.rank = 1;
@@ -28,7 +28,7 @@ test "qwen27 pair: rank 1 refuses a request by name before its backend moves rou
 }
 
 test "qwen27 pair: a sampled or grammar request is refused by name at the head of prefill" {
-    try std.testing.expectEqualStrings("speed-up mode: a pair answers greedy only; send the request with sampling and grammar off", served.words(null, error.PairGreedyOnly).?);
+    try std.testing.expectEqualStrings("speed-up mode: a pair answers greedy only; send the request with sampling and grammar off", pair_flags.words(null, error.PairGreedyOnly).?);
     // `link` is the only `Metal` field and the stream's two: the rest staying undefined proves no other step ran
     var pair: lb.Pair = undefined;
     pair.rank = 0;
