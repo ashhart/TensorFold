@@ -70,10 +70,15 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = model.asset_names.unset;
         return null;
     });
-    const s = Served.open(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib) catch |e| {
+    var bound = if (o.remote_prefill.on()) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, o.dir) else null;
+    defer if (bound) |*b| b.deinit();
+    const bptr: ?*const @import("core").checkpoint_identity.Bound = if (bound) |*b| b else null;
+    const s = Served.openBound(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib, bptr) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
+    errdefer Served.close(s);
+    if (bptr) |b| try b.referenced();
     return .{ .engine = s.engine(), .close = Served.close, .ctx = s, .halt = Served.halt };
 }
 
@@ -101,7 +106,11 @@ pub const Served = struct {
 
     /// Rank 0's engine over a loaded model (`drafts`: DSpark's pass, else serial windows through the same lanes).
     pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64) !*Served {
-        const m = try model.Model.open(gpa, io, dir, assets, .{ .drafts = drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa), .prompt_cache_gib = prompt_cache_gib });
+        return openBound(gpa, io, dir, assets, drafts, context, prompt_cache_gib, null);
+    }
+
+    pub fn openBound(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, bound: ?*const @import("core").checkpoint_identity.Bound) !*Served {
+        const m = try model.Model.open(gpa, io, dir, assets, .{ .drafts = drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa), .prompt_cache_gib = prompt_cache_gib, .bound = bound });
         errdefer m.close();
         if (m.rank() != 0) return error.NotRankZero; // the other ranks run `tf-dsv41 follow`
         const s = try gpa.create(Served);
