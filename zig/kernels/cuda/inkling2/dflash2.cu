@@ -55,7 +55,7 @@ __device__ void head_norm_rope(const uint16_t* src, const uint16_t* weight, uint
 #pragma unroll
   for (int j = 0; j < 4; ++j) {
     const int d = lane + 32 * j;
-    nrm[d] = bf(rb(bf(weight[d]) * rb(v[j] * inv)));
+    nrm[d] = bf(rb(bf(weight[d]) * bf(rb(v[j] * inv))));
   }
   __syncwarp();
 #pragma unroll
@@ -109,7 +109,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_norm16(
   for (int j = 0; j < 8; ++j) total += part[j];
   const float inv = rsqrtf(total / (float)a.width + a.eps);
   uint16_t* dst = out + (size_t)row * a.width;
-  for (uint32_t i = t; i < a.width; i += 256) dst[i] = rb(bf(weight[i]) * rb(bf(xr[i]) * inv));
+  for (uint32_t i = t; i < a.width; i += 256) dst[i] = rb(bf(weight[i]) * bf(rb(bf(xr[i]) * inv)));
 }
 
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_norm(
@@ -134,7 +134,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_norm(
   for (int j = 0; j < 8; ++j) total += part[j];
   const float inv = rsqrtf(total / (float)a.width + a.eps);
   uint16_t* dst = out + (size_t)row * a.width;
-  for (uint32_t i = t; i < a.width; i += 256) dst[i] = rb(bf(weight[i]) * rb(r[i] * inv));
+  for (uint32_t i = t; i < a.width; i += 256) dst[i] = rb(bf(weight[i]) * bf(rb(r[i] * inv)));
 }
 
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_conv(
@@ -289,7 +289,7 @@ extern "C" __global__ void tf_ink2_df2_silu_mul(
   if (i >= a.count) return;
   const float g = bf(gate[i]), e = expf(-fabsf(g)), y = 1.f / (1.f + e);
   const float s = g < 0.f ? e * y : y;
-  out[i] = rb(rb(g * s) * bf(up[i]));
+  out[i] = rb(bf(rb(g * s)) * bf(up[i]));
 }
 
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_df2_topk16(
