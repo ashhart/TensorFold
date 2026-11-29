@@ -24,6 +24,7 @@ pub var owned_host: std.atomic.Value(u64) = .init(0);
 pub var device_capacity: u64 = 1 << 40;
 pub var device_free: u64 = 1 << 40;
 pub var device_limit: ?u64 = null;
+pub var device_reserve: u64 = 0;
 pub var host_capacity: u64 = 1 << 40;
 pub var host_free: u64 = 1 << 40;
 pub var plan_unavailable: []const u8 = "";
@@ -67,7 +68,7 @@ fn planFor(a: Allocator, _: std.Io, o: api.Open, problem: *[]const u8) anyerror!
         .weights = need,
         .device_need = need,
         .host_need = plan_host_need,
-        .device = .{ .capacity = device_capacity, .available = device_free, .owned = owned_device.load(.acquire), .limit = device_limit, .reserve = 0 },
+        .device = .{ .capacity = device_capacity, .available = device_free, .owned = owned_device.load(.acquire), .limit = device_limit, .reserve = device_reserve },
         .host = .{ .capacity = host_capacity, .available = host_free, .owned = owned_host.load(.acquire) },
         .release = .cuda_process_ledger,
         .persistent = plan_persistent,
@@ -203,6 +204,10 @@ pub const Fixture = struct {
     closed: std.atomic.Value(u32) = .init(0),
     /// hold every open until cleared: the switch stands in LOADING for the 409 and 503 checks
     hold_open: std.atomic.Value(bool) = .init(false),
+    /// hold the next close inside `close_held`: a test reads /health while the weights are leaving (#4816)
+    hold_close: std.atomic.Value(bool) = .init(false),
+    close_entered: std.Io.Event = .unset,
+    close_release: std.Io.Event = .unset,
     /// make the next open fail the way a missing shard does
     fail_open: std.atomic.Value(bool) = .init(false),
 
@@ -217,6 +222,7 @@ pub const Fixture = struct {
         device_capacity = 1 << 40;
         device_free = 1 << 40;
         device_limit = null;
+        device_reserve = 0;
         host_capacity = 1 << 40;
         host_free = 1 << 40;
         plan_unavailable = "";
@@ -306,6 +312,8 @@ pub const Fixture = struct {
         _ = fx.closed.fetchAdd(1, .acq_rel);
         const m = fx.current;
         _ = m.closes.fetchAdd(1, .monotonic);
+        fx.close_entered.set(fx.io);
+        if (fx.hold_close.load(.acquire)) fx.close_release.waitUncancelable(fx.io); // a test reads the server mid-teardown
         const refund = fx.refund orelse (if (fx.release_on_close.load(.acquire)) m.memory_bytes else 0);
         if (refund > 0) _ = owned_device.fetchSub(@min(refund, owned_device.load(.acquire)), .acq_rel);
     }
@@ -343,20 +351,19 @@ fn writeCheckpoint(tmp: *std.testing.TmpDir, io: std.Io, name: []const u8, token
     try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&path, "{s}/tokenizer_config.json", .{name}), .data = "{\"eos_token\":\"a\"}" });
 }
 
-/// Whether the server says its engine is parked, read from the public ledger (no internal state needed).
-pub fn isParked(a: Allocator, io: std.Io, port: u16) bool {
-    const reply = request(a, io, port, "GET", "/v1/load", "", "") catch return false;
-    return std.mem.indexOf(u8, reply.body, "\"parked\": true") != null;
-}
-
-/// Waits for the idle unload's own park, through the ledger it publishes; panics when it never comes.
-pub fn waitParked(a: Allocator, io: std.Io, port: u16) void {
-    var waited: usize = 0;
-    while (!isParked(a, io, port)) : (waited += 1) {
-        if (waited == 500) @panic("the idle unload did not park the engine");
-        std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
-    }
-}
+/// The fixture's HTTP client, its waits and the switch's published state, from the shared host-test file.
+pub const http = @import("model_switch_http.zig");
+pub const Reply = http.Reply;
+pub const request = http.request;
+pub const isParked = http.isParked;
+pub const waitParked = http.waitParked;
+pub const waitUntil = http.waitUntil;
+pub const chatBody = http.chatBody;
+pub const switchBody = http.switchBody;
+pub const expectStatus = http.expectStatus;
+pub const errorMessage = http.errorMessage;
+pub const messageContent = http.messageContent;
+pub const Background = http.Background;
 
 /// A wait condition over one model's in-flight reply, or over a fixture's own open count.
 pub const Cells = struct {
@@ -389,49 +396,6 @@ pub const Watched = struct {
     }
 };
 
-/// Waits (1 ms a turn) for `cond`; a fixture that never gets there fails the test rather than hanging it.
-pub fn waitUntil(io: std.Io, comptime cond: fn () bool) void {
-    var waited: usize = 0;
-    while (!cond()) : (waited += 1) {
-        if (waited == 20_000) @panic("the fixture did not reach its condition");
-        std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
-    }
-}
-
-pub const Reply = struct { status: u16, head: []const u8, body: []const u8 };
-/// One request on its own connection, the whole response read; `key` adds a bearer when non-empty.
-pub fn request(a: Allocator, io: std.Io, port: u16, method: []const u8, path: []const u8, body: []const u8, key: []const u8) !Reply {
-    const addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(port) };
-    const stream = try addr.connect(io, .{ .mode = .stream });
-    defer stream.close(io);
-    const auth = if (key.len > 0) try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n", .{key}) else "";
-    const head = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: localhost\r\n{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ method, path, auth, body.len, body });
-    var wbuf: [4096]u8 = undefined;
-    var w = std.Io.net.Stream.Writer.init(stream, io, &wbuf);
-    try w.interface.writeAll(head);
-    try w.interface.flush();
-    var rbuf: [16384]u8 = undefined;
-    var r = std.Io.net.Stream.Reader.init(stream, io, &rbuf);
-    const text = try r.interface.allocRemaining(a, .limited(1 << 22));
-    const split = std.mem.indexOf(u8, text, "\r\n\r\n") orelse return error.Head;
-    var payload: []const u8 = text[split + 4 ..];
-    if (std.mem.indexOf(u8, text[0..split], "chunked") != null) payload = try unchunk(a, payload);
-    return .{ .status = try std.fmt.parseInt(u16, text[9..12], 10), .head = text[0..split], .body = payload };
-}
-
-fn unchunk(a: Allocator, s: []const u8) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    while (i < s.len) {
-        const eol = std.mem.indexOfPos(u8, s, i, "\r\n") orelse break;
-        const n = try std.fmt.parseInt(usize, std.mem.trim(u8, s[i..eol], " "), 16);
-        if (n == 0) break;
-        try out.appendSlice(a, s[eol + 2 .. eol + 2 + n]);
-        i = eol + 2 + n + 2;
-    }
-    return out.items;
-}
-
 pub const Runner = struct {
     gpa: Allocator,
     code: u8 = 255,
@@ -457,6 +421,12 @@ pub fn start(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw:
 /// `serve.run` with `switch_state` unset: the production allocation `--allow-switch` makes for itself.
 pub fn startOwned(fx: *Fixture, env: *std.process.Environ.Map) !Server {
     return launch(fx, env, switchArgs(), null);
+}
+
+/// `serve.run` with no environment map at all: a server whose config has no settings source.
+pub fn startWithoutEnv(fx: *Fixture, sw: *model_switch.Switch) !Server {
+    sw.* = .{ .re = fx.reopen() };
+    return launch(fx, null, switchArgs(), sw);
 }
 
 /// The test's stand-in maker: fails when `stand_in_fail`, else the production one.
@@ -485,14 +455,14 @@ pub fn switchArgs() cli.Args {
     return args;
 }
 
-fn launch(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw: ?*model_switch.Switch) !Server {
+fn launch(fx: *Fixture, env: ?*std.process.Environ.Map, args_in: cli.Args, sw: ?*model_switch.Switch) !Server {
     plan_models = .{ &fx.a, &fx.b, &fx.big, &fx.other }; // the caller's own copy, stable for this server
     drain_test.listen_port.store(0, .release);
     fx.current = &fx.a; // every server starts on model A, the fixture's own engine
     owned_device.store(fx.a.memory_bytes, .release);
     owned_host.store(0, .release);
     // the identity the served text really has, resolved as hf_text resolves it (the test's process-lifetime arena)
-    const identity = @import("model_switch_text.zig").resolve(std.heap.page_allocator, std.heap.page_allocator, fx.io, fx.a_dir, "stub") catch null orelse null;
+    const identity = @import("model_switch_text.zig").resolve(std.heap.page_allocator, std.heap.page_allocator, fx.io, fx.a_dir, "stub", false) catch null orelse null;
     // the fixture's own per-domain ledger and planner double stand in for the backend's
     const baseline: api.Owned = .{ .device = 0, .host = 0 };
     if (sw) |it| {
@@ -540,58 +510,4 @@ pub fn stop(srv: Server) u8 {
     const code = srv.code.*;
     srv.runner.gpa.destroy(srv.runner);
     return code;
-}
-
-pub const Background = struct {
-    a: Allocator,
-    io: std.Io,
-    port: u16,
-    path: []const u8,
-    body: []const u8,
-    key: []const u8 = "",
-    reply: ?Reply = null,
-    failed: bool = false,
-    pub fn run(b: *Background) void {
-        b.reply = request(b.a, b.io, b.port, "POST", b.path, b.body, b.key) catch {
-            b.failed = true;
-            return;
-        };
-    }
-};
-
-pub fn chatBody(a: Allocator, marker: []const u8, stream: bool) ![]const u8 {
-    return std.fmt.allocPrint(a, "{{\"messages\":[{{\"role\":\"user\",\"content\":\"go {s}\"}}],\"stream\":{},\"max_tokens\":64}}", .{ marker, stream });
-}
-
-pub fn switchBody(a: Allocator, name: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(a, "{{\"model\":{s}}}", .{try json.quote(a, name, .{})});
-}
-
-pub fn expectStatus(r: Reply, code: u16) !void {
-    if (r.status != code) {
-        std.debug.print("expected {d}, got {d}: {s}\n", .{ code, r.status, r.body[0..@min(r.body.len, 400)] });
-        return error.UnexpectedStatus;
-    }
-}
-
-/// The error body's message, as a failed reply carries it.
-pub fn errorMessage(a: Allocator, body: []const u8) ?[]const u8 {
-    const parsed = json.parse(a, body) catch return null;
-    const v = switch (parsed) {
-        .ok => |x| x,
-        .err => return null,
-    };
-    return (v.get("error") orelse return null).strField("message");
-}
-
-/// The reply's message text, as the OpenAI shape carries it.
-pub fn messageContent(a: Allocator, body: []const u8) ?[]const u8 {
-    const parsed = json.parse(a, body) catch return null;
-    const v = switch (parsed) {
-        .ok => |x| x,
-        .err => return null,
-    };
-    const choices = (v.get("choices") orelse return null).items() orelse return null;
-    if (choices.len == 0) return null;
-    return (choices[0].get("message") orelse return null).strField("content");
 }
