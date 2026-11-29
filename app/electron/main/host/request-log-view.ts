@@ -93,7 +93,7 @@ function isBareRequest(record: Record<string, unknown>): boolean {
 }
 
 // Join request and reply records by id; a later reply for the same id replaces an earlier one.
-export function parseRequestLog(text: string, limit: number = defaultLimit): { entries: RequestLogEntry[]; truncated: boolean } {
+export function parseRequestLog(text: string, limit: number = defaultLimit): { entries: RequestLogEntry[]; truncated: boolean; unpaired: number } {
   const cap = Math.max(Math.trunc(finite(limit, defaultLimit)), 1)
   const requests = new Map<string, Record<string, unknown>>()
   const replies = new Map<string, Record<string, unknown>>()
@@ -132,12 +132,15 @@ export function parseRequestLog(text: string, limit: number = defaultLimit): { e
     }
   }
   const kept = order.slice(Math.max(order.length - cap, 0))
+  // A reply whose request is not in the text is half a record: the window may have cut the request off.
+  let unpaired = 0
   const entries = kept.map((id) => {
     const reply = replies.get(id)
     const request = requests.get(id) ?? null
+    if (reply && !request) unpaired += 1
     return reply ? replyEntry(reply, request, id) : pendingEntry(request ?? {}, id)
   })
-  return { entries, truncated: order.length > kept.length }
+  return { entries, truncated: order.length > kept.length, unpaired }
 }
 
 // Read the tail of the log, so a long file still shows its newest requests.
@@ -176,7 +179,9 @@ export async function readRequestLog(path: string, options: { limit?: number; ma
         }
       }
       const parsed = parseRequestLog(text, limit)
-      if (from === 0 || parsed.entries.length > 0 || window >= maxWindowBytes) {
+      // Widening stops on nothing but a whole log: a retained reply whose request is still outside the window keeps it
+      // going, so a small reply in the tail never hides the larger request it belongs to.
+      if (from === 0 || (parsed.entries.length > 0 && parsed.unpaired === 0) || window >= maxWindowBytes) {
         return { path, read: true, reason: null, truncated: from > 0 || parsed.truncated, entries: parsed.entries }
       }
       window = Math.min(window * 2, maxWindowBytes)

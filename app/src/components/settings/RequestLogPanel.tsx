@@ -91,7 +91,7 @@ export function RequestLogPanel() {
                 <div className="grid gap-x-4 gap-y-1 text-[12px] text-ink-3 sm:grid-cols-2">
                   {facts.map(fact => <div key={fact.name} className="truncate"><span className="tabular-nums">{fact.name}</span>: {fact.value}</div>)}
                 </div>
-                {entry.error && <div className="rounded-md border border-line bg-card-2 px-2 py-1.5">{entry.error}</div>}
+                {entry.error && <div className="break-words rounded-md border border-line bg-card-2 px-2 py-1.5">{entry.error}</div>}
                 {entry.reasoning && (
                   <div>
                     <div className="mb-1 text-[12px] font-semibold uppercase tracking-[0.14em] text-ink-4">{tx('Reasoning')}</div>
