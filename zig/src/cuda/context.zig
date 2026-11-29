@@ -20,8 +20,8 @@ pub const Context = struct {
         try d.check(d.api.cuDevicePrimaryCtxSetFlags_v2(dev, @backingInt(s)), "cuDevicePrimaryCtxSetFlags");
     }
 
-    pub fn init(d: *const Driver, ordinal: c_int) Error!Context {
-        // a -Dgpu server's images run on that one SM: refuse another GPU here, before any engine loads an image
+    /// A -Dgpu server's images run on that one SM: refuse another GPU here, before any engine loads an image.
+    fn gpuGate(d: *const Driver, ordinal: c_int) Error!void {
         if (@import("kernels.zig").built_sm) |sm| {
             var buf: [192]u8 = undefined;
             if (@import("driver.zig").gpuRefusal(sm, try d.capability(ordinal), ordinal, &buf)) |why| {
@@ -38,6 +38,10 @@ pub const Context = struct {
                 return error.WrongGpu;
             }
         }
+    }
+
+    pub fn init(d: *const Driver, ordinal: c_int) Error!Context {
+        try gpuGate(d, ordinal);
         var dev: abi.Device = 0;
         try d.check(d.api.cuDeviceGet(&dev, ordinal), "cuDeviceGet");
         var ctx: abi.Context = null;
@@ -68,6 +72,33 @@ pub const Context = struct {
         };
         @import("copy_source.zig").setCurrent(ctx); // the host made it current: copy sources are tagged with it
         return .{ .d = d, .device = dev, .handle = ctx };
+    }
+
+    /// A plan's read-only view of the primary context: current here, dropped again without engine bookkeeping.
+    pub const View = struct {
+        ctx: Context,
+        prev: abi.Context = null,
+
+        /// Restores this thread's previous context and drops the retain; anything the engine owns is untouched.
+        pub fn deinit(v: *View) void {
+            _ = v.ctx.d.api.cuCtxSetCurrent(v.prev);
+            _ = v.ctx.d.api.cuDevicePrimaryCtxRelease_v2(v.ctx.device);
+            v.* = undefined;
+        }
+    };
+
+    /// The primary context for a non-loading plan that allocates nothing; the SM gate applies as at `init`.
+    pub fn view(d: *const Driver, ordinal: c_int) Error!View {
+        try gpuGate(d, ordinal);
+        var dev: abi.Device = 0;
+        try d.check(d.api.cuDeviceGet(&dev, ordinal), "cuDeviceGet");
+        var handle: abi.Context = null;
+        try d.check(d.api.cuDevicePrimaryCtxRetain(&handle, dev), "cuDevicePrimaryCtxRetain");
+        errdefer _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
+        var prev: abi.Context = null;
+        _ = d.api.cuCtxGetCurrent(&prev);
+        try d.check(d.api.cuCtxSetCurrent(handle), "cuCtxSetCurrent");
+        return .{ .ctx = .{ .d = d, .device = dev, .handle = handle }, .prev = prev };
     }
 
     /// Waits for all work, then drops this retain; resources made in it must be released first.

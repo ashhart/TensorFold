@@ -14,25 +14,65 @@ const Allocator = std.mem.Allocator;
 /// The bytes-as-tokens text every stub server serves (the drain fixture's own).
 var text_stub: drain_test.TestText = .{};
 
-/// The free-memory cell every test's probe reads: a switch's sizing and its close both see this number.
-pub var fake_free: std.atomic.Value(u64) = .init(0);
-/// A host that reports no free memory: the pre-flight cannot evaluate the candidate.
-pub var no_probe: std.atomic.Value(bool) = .init(false);
-/// The engine's halt does nothing: a reply outlives the drain deadline (the forced-drain regression).
+/// A halt that does nothing (a reply outlives the drain), and a stand-in allocation that fails.
 pub var halt_ignored: std.atomic.Value(bool) = .init(false);
-/// The stand-in allocation fails: the server must never hold a closed engine or relabel the old model.
 pub var stand_in_fail: bool = false;
-/// This process's simulated footprint: a base before any model, plus whatever is resident.
-pub var fake_footprint: std.atomic.Value(u64) = .init(0);
-pub const footprint_base: u64 = 1 << 30;
+/// The fixture's backend ledger, per domain: a model's open charges the device, its close refunds what it gives back.
+pub var owned_device: std.atomic.Value(u64) = .init(0);
+pub var owned_host: std.atomic.Value(u64) = .init(0);
+/// The fixture planner's device and host domains: a plan past either one is refused before teardown.
+pub var device_capacity: u64 = 1 << 40;
+pub var device_free: u64 = 1 << 40;
+pub var device_limit: ?u64 = null;
+pub var host_capacity: u64 = 1 << 40;
+pub var host_free: u64 = 1 << 40;
+pub var plan_unavailable: []const u8 = "";
+pub var plan_tp: u32 = 1;
+pub var plan_rank: u32 = 0;
+pub var plan_vision: bool = false;
+pub var plan_device_need: ?u64 = null;
+pub var plan_host_need: u64 = 0;
+pub var plan_persistent: u64 = 0;
+/// What the last planner call received: the effective arguments the switch passed the backend planner.
+pub var plan_calls: std.atomic.Value(u32) = .init(0);
+pub var plan_last_tp: u32 = 0;
+pub var plan_last_vision: bool = false;
+pub var plan_last_dir: []const u8 = "";
+var plan_dir_buf: [512]u8 = undefined;
 
-fn freeProbe(_: std.Io) ?u64 {
-    if (no_probe.load(.acquire)) return null;
-    return fake_free.load(.acquire);
+var plan_models: [4]?*Model = .{ null, null, null, null };
+
+fn modelByName(base: []const u8) ?*Model {
+    for (plan_models) |maybe| if (maybe) |m| if (std.mem.eql(u8, m.name, base)) return m;
+    return null;
 }
 
-fn footprintProbe(_: std.Io) ?u64 {
-    return fake_footprint.load(.acquire);
+fn ownedProbe() api.Owned {
+    return .{ .device = owned_device.load(.acquire), .host = owned_host.load(.acquire) };
+}
+
+fn planFor(a: Allocator, _: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan {
+    _ = problem;
+    _ = plan_calls.fetchAdd(1, .acq_rel);
+    plan_last_tp = o.tp;
+    plan_last_vision = o.vision != null;
+    const n = @min(o.dir.len, plan_dir_buf.len);
+    @memcpy(plan_dir_buf[0..n], o.dir[0..n]);
+    plan_last_dir = plan_dir_buf[0..n];
+    const m = modelByName(std.fs.path.basename(o.dir)) orelse return null;
+    const need = plan_device_need orelse m.memory_bytes;
+    return .{
+        .open = .{ .dir = try a.dupe(u8, o.dir), .model_type = try a.dupe(u8, o.model_type), .tp = plan_tp, .rank = plan_rank, .vision = if (plan_vision) api.VisionOpen{} else null },
+        .context = 4096,
+        .weights = need,
+        .device_need = need,
+        .host_need = plan_host_need,
+        .device = .{ .capacity = device_capacity, .available = device_free, .owned = owned_device.load(.acquire), .limit = device_limit, .reserve = 0 },
+        .host = .{ .capacity = host_capacity, .available = host_free, .owned = owned_host.load(.acquire) },
+        .release = .cuda_process_ledger,
+        .persistent = plan_persistent,
+        .unavailable = plan_unavailable,
+    };
 }
 
 /// A stub model: one letter a token, so two models differ and one always answers alike; `@hold` waits for the test.
@@ -169,16 +209,33 @@ pub const Fixture = struct {
     pub fn init(gpa: Allocator, io: std.Io, tmp: *std.testing.TmpDir) !Fixture {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const root = try gpa.dupe(u8, buf[0..try tmp.dir.realPath(io, &buf)]);
-        no_probe.store(false, .release);
+
         halt_ignored.store(false, .release);
         stand_in_fail = false;
-        fake_footprint.store(footprint_base, .release);
+        owned_device.store(0, .release);
+        owned_host.store(0, .release);
+        device_capacity = 1 << 40;
+        device_free = 1 << 40;
+        device_limit = null;
+        host_capacity = 1 << 40;
+        host_free = 1 << 40;
+        plan_unavailable = "";
+        plan_tp = 1;
+        plan_rank = 0;
+        plan_vision = false;
+        plan_device_need = null;
+        plan_host_need = 0;
+        plan_persistent = 0;
+        plan_calls.store(0, .release);
+        plan_last_tp = 0;
+        plan_last_vision = false;
+        plan_last_dir = "";
         try writeCheckpoint(tmp, io, "model-a", tokenizer_a, 4096);
         try writeCheckpoint(tmp, io, "model-b", tokenizer_a, 4096);
         try writeCheckpoint(tmp, io, "model-big", tokenizer_a, 4_000_000);
         // the odd one out: the same weights, a different tokenizer, which a v1 switch must refuse
         try writeCheckpoint(tmp, io, "model-other", tokenizer_other, 4096);
-        return .{
+        const built: Fixture = .{
             .gpa = gpa,
             .io = io,
             .root = root,
@@ -188,6 +245,7 @@ pub const Fixture = struct {
             .big = .{ .gpa = gpa, .io = io, .name = "model-big", .letter = 'G' },
             .other = .{ .gpa = gpa, .io = io, .name = "model-other", .letter = 'O' },
         };
+        return built;
     }
 
     pub fn deinit(fx: *Fixture) void {
@@ -224,7 +282,7 @@ pub const Fixture = struct {
                 // allocated from the open's own scratch, as the native engines format their failures
                 problem.* = try std.fmt.allocPrint(a, "the candidate's shard is missing ({s})", .{std.fs.path.basename(dir_path)});
             } else problem.* = "the candidate's shard is missing";
-            if (fx.leak_on_fail > 0) _ = fake_footprint.fetchAdd(fx.leak_on_fail, .acq_rel);
+            if (fx.leak_on_fail > 0) _ = owned_device.fetchAdd(fx.leak_on_fail, .acq_rel);
             return null;
         }
         const m = fx.modelFor(dir_path) orelse {
@@ -232,7 +290,7 @@ pub const Fixture = struct {
             return null;
         };
         fx.current = m;
-        fake_footprint.store(footprint_base + m.memory_bytes, .release); // the resident model is this process's footprint
+        _ = owned_device.fetchAdd(m.memory_bytes, .acq_rel); // the resident model owns these device bytes
         m.halted.store(false, .release);
         m.cancelled.store(0, .release);
         m.release.store(false, .release);
@@ -249,10 +307,7 @@ pub const Fixture = struct {
         const m = fx.current;
         _ = m.closes.fetchAdd(1, .monotonic);
         const refund = fx.refund orelse (if (fx.release_on_close.load(.acquire)) m.memory_bytes else 0);
-        if (refund > 0) {
-            _ = fake_free.fetchAdd(refund, .acq_rel);
-            _ = fake_footprint.fetchSub(@min(refund, fake_footprint.load(.acquire)), .acq_rel);
-        }
+        if (refund > 0) _ = owned_device.fetchSub(@min(refund, owned_device.load(.acquire)), .acq_rel);
     }
 
     fn replace(ctx: *anyopaque, opened: api.Opened, scratch: *std.heap.ArenaAllocator) void {
@@ -317,15 +372,6 @@ pub const Cells = struct {
     /// Another open than the one recorded in `opened_before`: a reload or switch started.
     pub fn moreOpens() bool {
         return Cells.opened.?.opened.load(.acquire) > Cells.opened_before;
-    }
-};
-
-/// Stops a server from its own thread, so a transition can be stopped while it stands.
-pub const StopJob = struct {
-    srv: Server,
-    code: u8 = 255,
-    pub fn run(j: *StopJob) void {
-        j.code = stop(j.srv);
     }
 };
 
@@ -440,21 +486,19 @@ pub fn switchArgs() cli.Args {
 }
 
 fn launch(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw: ?*model_switch.Switch) !Server {
+    plan_models = .{ &fx.a, &fx.b, &fx.big, &fx.other }; // the caller's own copy, stable for this server
     drain_test.listen_port.store(0, .release);
     fx.current = &fx.a; // every server starts on model A, the fixture's own engine
-    fake_footprint.store(footprint_base + fx.a.memory_bytes, .release);
+    owned_device.store(fx.a.memory_bytes, .release);
+    owned_host.store(0, .release);
     // the identity the served text really has, resolved as hf_text resolves it (the test's process-lifetime arena)
     const identity = @import("model_switch_text.zig").resolve(std.heap.page_allocator, std.heap.page_allocator, fx.io, fx.a_dir, "stub") catch null orelse null;
-    // a caller-built switch compares with the fixture's simulated readings; the production path uses this process's own
-    const sizing = @import("model_switch_sizing.zig");
-    const baseline: sizing.Baseline = if (sw != null) .{ .footprint = footprint_base, .host_free = fake_free.load(.acquire) } else .{
-        .footprint = (sizing.footprint(fx.io) orelse footprint_base) + (1 << 30),
-        .host_free = sizing.hostFree(fx.io) orelse (64 << 30),
-    };
+    // the fixture's own per-domain ledger and planner double stand in for the backend's
+    const baseline: api.Owned = .{ .device = 0, .host = 0 };
     if (sw) |it| {
-        it.probe = freeProbe;
-        it.footprint_probe = footprintProbe;
-        it.baseline = baseline;
+        it.plan_make = planFor;
+        it.owned = ownedProbe;
+        it.owned_baseline = baseline;
         it.stand_in_make = standInFor;
     }
     var args = args_in;
@@ -474,7 +518,9 @@ fn launch(fx: *Fixture, env: *std.process.Environ.Map, args_in: cli.Args, sw: ?*
         .on_listen = drain_test.onListen,
         .stop = .{ .ctx = &fx.a, .close = Fixture.stopClose, .halt = Model.haltOpened },
         .switch_state = sw,
-        .baseline = baseline,
+        .owned_baseline = baseline,
+        .plan_make = planFor,
+        .owned = ownedProbe,
         .switch_identity = identity,
         .family_ok = servesStub,
         .idle_stub_make = idleStub,
