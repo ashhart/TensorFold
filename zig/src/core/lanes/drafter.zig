@@ -29,9 +29,11 @@ pub const Facts = struct {
     slack: u32 = 0, // with chances: drafts a hold offers past the stream's last grant (0: the depth rule's own)
     copy_first: bool = false, // a hold costs a pass of its own: none is asked for a stream with a copy ahead
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // that pass's ms by blocks and depth (timed at load)
-    lazy_rows: u32 = 0, // kept rows a depth-0 stream may owe before the wrapper absorbs them (0: every round; at most owed_max)
+    // kept rows a depth-0 stream may owe before the wrapper absorbs them (0: every round; at most owed_max)
+    lazy_rows: u32 = 0,
     prompt_reach: u32 = 0, // prompt rows before its last that later reads reach: all a lazy drafter absorbs
-    absorb_ms: f64 = 0, // one absorb pass's ms (timed at load): with lazy_rows, a round pays it only when it holds drafts
+    // one absorb pass's ms (timed at load): with lazy_rows, a round pays it only when it holds drafts
+    absorb_ms: f64 = 0,
     prefill_warm_last_row: bool = false, // true: prefill take() absorbs prompt_len - 1 directly (no follow needed)
 };
 
@@ -57,6 +59,7 @@ pub const Drafter = struct {
     kind: []const u8 = "draft model", // descriptive only; the loader identifies the implementation it attached
     proposal_head: ?*const @import("proposal_head.zig").Service = null,
     lazy: bool = false, // it owes rows (Facts.lazy_rows): the wrapper hands out the first token before a draft
+    fresh_only: bool = false, // its state does not survive a prompt-cache restore: a restored stream holds nothing
     ptr: *anyopaque,
     vtable: *const VTable,
 
