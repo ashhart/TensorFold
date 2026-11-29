@@ -186,10 +186,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, a: std.mem.Allocator, load
         problem.* = "--mcdma-produce: this checkpoint's state is not Qwen3.8-27B's hybrid geometry";
         return null;
     }
-    const model = bound.name(a) catch |err| {
-        problem.* = try std.fmt.allocPrint(a, "--mcdma-produce: no hand-off name binds the checkpoint this server loaded ({s}): a file changed since the load began, or a shard cannot be read or checked", .{@errorName(err)});
-        return null;
-    };
+    const model = try bindCheckpoint(a, bound, problem) orelse return null;
     const p = try gpa.create(Produce);
     errdefer gpa.destroy(p);
     const cap = @import("sys").environment.read(u64, "TF_PRODUCE_HELD_GIB", 32) catch {
@@ -212,4 +209,106 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, a: std.mem.Allocator, load
     p.thread = try std.Thread.spawn(.{}, Produce.run, .{p});
     std.log.info("mcdma handoff: exporting Qwen3.8-27B states as MKVH protocol 2 on link {s}", .{link});
     return p;
+}
+
+/// Resolves `bound`'s hand-off name for producer publication, explaining refusal in `problem.*` and returning null.
+pub fn bindCheckpoint(a: std.mem.Allocator, bound: *const @import("core").checkpoint_identity.Bound, problem: *[]const u8) !?[]const u8 {
+    return bound.name(a) catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "--mcdma-produce: no hand-off name binds the checkpoint this server loaded ({s}): a file changed since the load began, or a shard cannot be read or checked", .{@errorName(err)});
+        return null;
+    };
+}
+
+fn writeTestShard(io: std.Io, dir: std.Io.Dir, byte: u8) !void {
+    const head = "{\"m.w.weight\":{\"dtype\":\"U8\",\"shape\":[64],\"data_offsets\":[0,64]}}";
+    var buf: [8 + head.len + 64]u8 = undefined;
+    std.mem.writeInt(u64, buf[0..8], head.len, .little);
+    @memcpy(buf[8..][0..head.len], head);
+    @memset(buf[8 + head.len ..], byte);
+    try dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = &buf });
+}
+
+test "cuda_produce: TFQ3 folder is refused at producer publication" {
+    const t = std.testing;
+    const core = @import("core");
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"hidden_size\": 8}" });
+    try writeTestShard(io, tmp.dir, 1);
+    var hdr: [16]u8 = @splat(0);
+    const tfq3 = @import("tfq3_format");
+    std.mem.writeInt(u32, hdr[0..4], tfq3.magic_nonmoe, .little);
+    std.mem.writeInt(u32, hdr[4..8], tfq3.format_version, .little);
+    std.mem.writeInt(u32, hdr[8..12], 1, .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "pw_v3_tables.bin", .data = "PWV3" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "dense.tffpw", .data = &hdr });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var bound = try core.checkpoint_identity.Bound.stamp(t.allocator, io, dir);
+    defer bound.deinit();
+    var problem: []const u8 = "";
+    try t.expectEqual(@as(?[]const u8, null), try bindCheckpoint(a, &bound, &problem));
+    try t.expect(std.mem.indexOf(u8, problem, "Tfq3HandoffUnsupported") != null);
+}
+
+test "cuda_produce: pre-load and post-load in-place A->B->A rewrites never misname consumed bytes" {
+    const t = std.testing;
+    const core = @import("core");
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"hidden_size\": 8}" });
+    try writeTestShard(io, tmp.dir, 1);
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const want_a = try core.checkpoint_identity.fullWithCache(t.allocator, io, dir, null);
+    const want_name = try std.fmt.allocPrint(a, "checkpoint-{x}", .{want_a[0..8]});
+
+    // Post-open A->B->A: openModelBound pins A; rewrite before get() still serves A.
+    {
+        var bound = try core.checkpoint_identity.Bound.stamp(t.allocator, io, dir);
+        defer bound.deinit();
+        var ck = try core.Checkpoint.openModelBound(t.allocator, io, &bound);
+        defer ck.close();
+        const f = try tmp.dir.openFile(io, "model.safetensors", .{ .mode = .read_write });
+        defer f.close(io);
+        var orig: [512]u8 = undefined;
+        const n = try f.readPositionalAll(io, &orig, 0);
+        var mod: [512]u8 = undefined;
+        @memcpy(mod[0..n], orig[0..n]);
+        mod[n - 1] ^= 0xff;
+        try f.writePositionalAll(io, mod[0..n], 0);
+        try t.expectEqualSlices(u8, &@as([64]u8, @splat(1)), (try ck.get("m.w.weight")).bytes);
+        try f.writePositionalAll(io, orig[0..n], 0);
+        var problem: []const u8 = "";
+        if (try bindCheckpoint(a, &bound, &problem)) |got| {
+            try t.expectEqualStrings(want_name, got);
+        } else {
+            try t.expect(std.mem.indexOf(u8, problem, "CheckpointChanged") != null);
+        }
+    }
+
+    // Pre-load A->B->A: openModelBound detects tamper and poisons Bound; restore A still refuses publication.
+    {
+        var bound = try core.checkpoint_identity.Bound.stamp(t.allocator, io, dir);
+        defer bound.deinit();
+        const f = try tmp.dir.openFile(io, "model.safetensors", .{ .mode = .read_write });
+        defer f.close(io);
+        var orig: [512]u8 = undefined;
+        const n = try f.readPositionalAll(io, &orig, 0);
+        var mod: [512]u8 = undefined;
+        @memcpy(mod[0..n], orig[0..n]);
+        mod[n - 1] ^= 0xff;
+        try f.writePositionalAll(io, mod[0..n], 0);
+        try t.expectError(error.CheckpointChanged, core.Checkpoint.openModelBound(t.allocator, io, &bound));
+        try f.writePositionalAll(io, orig[0..n], 0);
+        var problem: []const u8 = "";
+        try t.expectEqual(@as(?[]const u8, null), try bindCheckpoint(a, &bound, &problem));
+        try t.expect(std.mem.indexOf(u8, problem, "CheckpointChanged") != null);
+    }
 }

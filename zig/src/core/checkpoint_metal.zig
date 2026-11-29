@@ -4,6 +4,7 @@ const platform = @import("sys");
 const mtl = @import("metal");
 const st = @import("core").safetensors;
 const file_cache = @import("core").checkpoint_file_cache;
+const Bound = @import("core").checkpoint_identity.Bound;
 
 pub const DType = st.DType;
 
@@ -34,8 +35,9 @@ pub const Deferred = struct { file: usize, at: usize, bytes: usize, dtype: DType
 /// Names (of tensors of `rank`) that stay in their files at load: a family reads them once, into layouts it owns.
 pub const Later = *const fn (name: []const u8, rank: usize) bool;
 
-/// A shard file that deferred tensors stay in, and its address-only views' reservation once one is asked for.
-const File = struct { fd: platform.c.fd_t, end: usize = 0, views: ?[]align(std.heap.page_size_min) u8 = null };
+/// A shard file that deferred tensors stay in (fd or verified snapshot), and its address-only views.
+const File = struct { fd: platform.c.fd_t = -1, end: usize = 0, snapshot: ?[]u8 = null, views: ?[]align(std.heap.page_size_min) u8 = null };
+const Source = union(enum) { fd: platform.c.fd_t, snapshot: []u8 };
 
 /// Kept tensors pack at this alignment; reads this large or larger run on 8 threads.
 pub const alignment = 256;
@@ -81,6 +83,29 @@ pub const Checkpoint = struct {
         return self.addFdSplitPrefixes(device, file.handle, prefix, prefixes, later);
     }
 
+    /// As addHandleSplitPrefixes, pinning an immutable SHA-256-verified snapshot of `bound` shard `shard_idx`.
+    pub fn addBoundSplitPrefixes(self: *Checkpoint, device: mtl.Device, bound: *const Bound, shard_idx: usize, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
+        const dup = try bound.dupShard(shard_idx);
+        var held = false;
+        const snap = blk: {
+            defer {
+                file_cache.release(dup.handle);
+                _ = platform.c.close(dup.handle);
+            }
+            const end = platform.c.lseek(dup.handle, 0, platform.c.SEEK.END);
+            if (end < 8) return error.BadSafetensors;
+            const file_size = std.math.cast(usize, end) orelse return error.BadSafetensors;
+            const buf = try self.allocator.alloc(u8, file_size);
+            errdefer self.allocator.free(buf);
+            try readParallel(dup.handle, buf, 0);
+            try bound.verifyShardBytes(shard_idx, buf);
+            break :blk buf;
+        };
+        defer if (!held) self.allocator.free(snap);
+        const header_len = try st.headerSize(std.mem.readInt(u64, snap[0..8], .little), snap.len);
+        return self.addSourceSplitPrefixes(device, .{ .snapshot = snap }, &held, snap[8..][0..header_len], 8 + header_len, snap.len - 8 - header_len, prefix, prefixes, later);
+    }
+
     /// As addFileSplit, selecting any tensor starting with one of `prefixes` (empty selects all).
     pub fn addFileSplitPrefixes(self: *Checkpoint, device: mtl.Device, path: [:0]const u8, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
         const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY });
@@ -106,9 +131,10 @@ pub const Checkpoint = struct {
         const header = try self.allocator.alloc(u8, header_len);
         defer self.allocator.free(header);
         try readAll(fd, header, 8);
-        const data_start = 8 + header_len;
-        const data_len = file_size - data_start;
+        return self.addSourceSplitPrefixes(device, .{ .fd = fd }, &held, header, 8 + header_len, file_size - 8 - header_len, prefix, prefixes, later);
+    }
 
+    fn addSourceSplitPrefixes(self: *Checkpoint, device: mtl.Device, src: Source, held: *bool, header: []const u8, data_start: usize, data_len: usize, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         const entries = try st.parseHeaderPrefixes(arena.allocator(), header, data_len, prefixes);
@@ -121,11 +147,11 @@ pub const Checkpoint = struct {
         }
         const bytes = limit - begin;
         self.selected_bytes += bytes;
-        if (later) |pick| return self.split(device, fd, &held, data_start, entries, prefix, pick);
+        if (later) |pick| return self.split(device, src, held, data_start, entries, prefix, pick);
         const buffer = try device.buffer(@max(bytes, 16), mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
         var transferred = false;
         errdefer if (!transferred) buffer.deinit();
-        try readParallel(fd, buffer.contents()[0..bytes], data_start + begin);
+        try readSourceParallel(src, buffer.contents()[0..bytes], data_start + begin);
         try self.shards.append(self.allocator, .{ .buffer = buffer, .bytes = bytes });
         transferred = true;
         var it = entries.iterator();
@@ -142,7 +168,7 @@ pub const Checkpoint = struct {
     }
 
     /// The kept entries packed into one buffer, the `later` ones recorded for `read`; `held` once the file stays open.
-    fn split(self: *Checkpoint, device: mtl.Device, fd: platform.c.fd_t, held: *bool, data_start: usize, entries: st.Header, prefix: []const u8, later: Later) !void {
+    fn split(self: *Checkpoint, device: mtl.Device, src: Source, held: *bool, data_start: usize, entries: st.Header, prefix: []const u8, later: Later) !void {
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         const names = try arena.allocator().alloc([]const u8, entries.count());
@@ -166,7 +192,10 @@ pub const Checkpoint = struct {
             buffer = b;
         }
         if (any) {
-            try self.files.append(self.allocator, .{ .fd = fd });
+            switch (src) {
+                .fd => |fd| try self.files.append(self.allocator, .{ .fd = fd }),
+                .snapshot => |snap| try self.files.append(self.allocator, .{ .snapshot = snap }),
+            }
             held.* = true;
         }
         var at: usize = 0;
@@ -176,7 +205,7 @@ pub const Checkpoint = struct {
             const n = e.end - e.begin;
             if (!d) {
                 at = std.mem.alignForward(usize, at, alignment);
-                try readInto(fd, buffer.?.contents()[at..][0..n], data_start + e.begin);
+                try readSource(src, buffer.?.contents()[at..][0..n], data_start + e.begin);
             }
             const key = try self.allocator.dupe(u8, name);
             errdefer self.allocator.free(key);
@@ -191,13 +220,17 @@ pub const Checkpoint = struct {
         }
     }
 
-    /// Bytes [from, from + dest.len) of the deferred tensor `name`, from its file.
+    /// Bytes [from, from + dest.len) of the deferred tensor `name`, from its snapshot or file.
     pub fn read(self: *const Checkpoint, name: []const u8, from: usize, dest: []u8) !void {
         const d = self.deferred.get(name) orelse return error.MissingTensor;
         if (from > d.bytes or dest.len > d.bytes - from) return error.ShortRead;
-        const fd = self.files.items[d.file].fd;
-        if (fd < 0) return error.ShardClosed;
-        try readInto(fd, dest, d.at + from);
+        const f = self.files.items[d.file];
+        if (f.snapshot) |snap| {
+            @memcpy(dest, snap[d.at + from ..][0..dest.len]);
+            return;
+        }
+        if (f.fd < 0) return error.ShardClosed;
+        try readInto(f.fd, dest, d.at + from);
     }
 
     /// Deferred `name`'s address-only view: its length, unique for the checkpoint's life, unreadable (no memory).
@@ -209,13 +242,19 @@ pub const Checkpoint = struct {
         return span[d.at..][0..d.bytes];
     }
 
-    /// Close the files the deferred tensors live in, once load has read them.
+    /// Close the files and free immutable snapshots the deferred tensors live in, once load has read them.
     pub fn closeFiles(self: *Checkpoint) void {
-        for (self.files.items) |*file| if (file.fd >= 0) {
-            file_cache.release(file.fd);
-            _ = platform.c.close(file.fd);
-            file.fd = -1;
-        };
+        for (self.files.items) |*file| {
+            if (file.fd >= 0) {
+                file_cache.release(file.fd);
+                _ = platform.c.close(file.fd);
+                file.fd = -1;
+            }
+            if (file.snapshot) |snap| {
+                self.allocator.free(snap);
+                file.snapshot = null;
+            }
+        }
     }
 
     /// Name the tensors a safetensors `header` places in `buffer`, its data region of `data_len` bytes.
@@ -369,6 +408,20 @@ fn readParallel(fd: platform.c.fd_t, dest: []u8, at: usize) !void {
 /// One tensor's bytes: small ones on this thread, large ones on 8.
 fn readInto(fd: platform.c.fd_t, dest: []u8, at: usize) !void {
     return if (dest.len >= parallel_bytes) readParallel(fd, dest, at) else readAll(fd, dest, at);
+}
+
+fn readSource(src: Source, dest: []u8, at: usize) !void {
+    switch (src) {
+        .fd => |fd| try readInto(fd, dest, at),
+        .snapshot => |snap| @memcpy(dest, snap[at..][0..dest.len]),
+    }
+}
+
+fn readSourceParallel(src: Source, dest: []u8, at: usize) !void {
+    switch (src) {
+        .fd => |fd| try readParallel(fd, dest, at),
+        .snapshot => |snap| @memcpy(dest, snap[at..][0..dest.len]),
+    }
 }
 
 /// A three-tensor safetensors file in `tmp`, each data byte its own offset; returns its path.

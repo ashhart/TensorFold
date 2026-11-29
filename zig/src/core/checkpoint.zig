@@ -99,7 +99,7 @@ pub const Checkpoint = struct {
         errdefer ck.close();
         try ck.files.ensureTotalCapacityPrecise(gpa, names.len);
         for (names, 0..) |name, i| {
-            const f = try st.File.openHandlePrefixes(gpa, io, try bound.dupShard(i), name, &.{});
+            const f = try st.File.openHandleSnapshot(gpa, io, try bound.dupShard(i), name, &.{});
             ck.files.appendAssumeCapacity(f);
             try bound.verifyShardBytes(i, f.map.memory);
         }

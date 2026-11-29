@@ -223,3 +223,17 @@ test "index keys: a block on the record grid round-trips bit for bit, and 6 with
     try std.testing.expectError(error.NotExact, fp4.index(&k, &out));
     try std.testing.expectError(error.NotExact, fp4.releaseIndexKey(&k, &out));
 }
+
+test "homogeneous +Inf, -Inf and NaN rows are refused cleanly as NotExact in every FP4 packer" {
+    for ([_]u16{ 0x7f80, 0xff80, 0x7fc0 }) |bad| {
+        var row: [512]u16 = @splat(bad);
+        var w: [528]u8 = undefined;
+        try std.testing.expectError(error.NotExact, fp4.window(&row, &w));
+        var m: [288]u8 = undefined;
+        try std.testing.expectError(error.NotExact, fp4.mainRow(&row, &m));
+        var k: [128]u16 = @splat(bad);
+        var out: [68]u8 = undefined;
+        try std.testing.expectError(error.NotExact, fp4.index(&k, &out));
+        try std.testing.expectError(error.NotExact, fp4.releaseIndexKey(&k, &out));
+    }
+}
