@@ -22,6 +22,17 @@ pub const Domain = struct {
         if (d.capacity) |c| left = @min(left, c -| d.owned);
         return left;
     }
+
+    /// Room once a close gives back `closing` bytes: free plus those, less the reserve, under the limit and capacity.
+    pub fn roomAfter(d: Domain, closing: u64) ?u64 {
+        const free = d.available orelse return null;
+        const released = @min(closing, d.owned);
+        const kept = d.owned -| released;
+        var left = (free +| released) -| d.reserve;
+        if (d.limit) |l| left = @min(left, l -| kept);
+        if (d.capacity) |c| left = @min(left, c -| kept);
+        return left;
+    }
 };
 
 /// How a backend proves a closed generation released the bytes it owned; .none refuses a switch.

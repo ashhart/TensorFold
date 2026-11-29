@@ -47,22 +47,24 @@ pub fn install(srv: *Server, existing: ?*model_switch.Switch, args: cli_args.Arg
     if (sw.owned_baseline == null) sw.owned_baseline = startup.owned_baseline;
     if (sw.plan_make == null) sw.plan_make = startup.plan_make;
     if (sw.owned == null) sw.owned = startup.owned;
-    // the first generation owns the startup name, folder, family and text identity, as later ones own theirs
+    // the first generation owns the startup's name, folder, family, text identity, ids (`--alias`) and folder hold
     const gen = Generation.create(srv.gpa) catch {
         log.line("--allow-switch: out of memory; the switch route stays off", .{});
         return;
     };
-    const identity = startup.identity orelse switch_text.capture(srv.gpa, srv.io, .{ .text = startup.text, .tokenizer = startup.text_identity, .dir = startup.dir });
-    gen.adopt(.{ .name = startup.served, .dir = startup.dir, .model_type = startup.model_type, .text = identity }) catch {
+    const identity = startup.identity orelse blk: {
+        // the identity's own bytes are the generation's (duped into its arena): the scratch dies here
+        var scratch: std.heap.ArenaAllocator = .init(srv.gpa);
+        defer scratch.deinit();
+        break :blk switch_text.capture(scratch.allocator(), srv.io, .{ .text = startup.text, .tokenizer = startup.text_identity, .dir = startup.dir });
+    };
+    gen.adopt(.{ .name = startup.served, .dir = startup.dir, .model_type = startup.model_type, .text = identity, .ids = srv.config.model_ids }) catch {
         gen.destroy();
         log.line("--allow-switch: out of memory; the switch route stays off", .{});
         return;
     };
-    sw.gens.append(srv.gpa, gen) catch {
-        gen.destroy();
-        log.line("--allow-switch: out of memory; the switch route stays off", .{});
-        return;
-    };
+    gen.next = sw.gens; // the list allocates nothing: publishing a generation can never fail
+    sw.gens = gen;
     sw.gen = gen;
     sw.live = gen.text;
     srv.switch_state = sw;
@@ -74,23 +76,26 @@ pub fn detach(srv: *Server) void {
     srv.switch_state = null;
     idle_unload.stopServer(srv); // the manager may name a slice in this switch's buffers: stop it first
     if (sw.stand_in) |stub| idle_unload.destroyStandIn(srv.gpa, stub);
-    for (sw.gens.items) |g| g.destroy(); // the folder holds and the config's names end with the process
-    // a generation a failed append kept out of the list is still the current one: it is freed here too
-    if (sw.gen) |current| {
-        var listed = false;
-        for (sw.gens.items) |g| listed = listed or g == current;
-        if (!listed) current.destroy();
+    // the folder holds and the config's names end with the process: every generation this process published
+    var node = sw.gens;
+    while (node) |g| {
+        node = g.next; // read the link before the node itself goes
+        g.destroy();
     }
-    sw.gens.deinit(srv.gpa);
+    sw.gens = null;
+    sw.gen = null;
     if (srv.switch_owned) srv.gpa.destroy(sw);
     srv.switch_owned = false;
 }
 
-/// Waits for an accepted switch to finish before shutdown touches the engine it may be swapping; false: still busy.
+/// Waits out an accepted switch past its drain and unload boundary; false: it runs on, so leave its engine to the exit.
 pub fn settle(srv: *Server, io: std.Io) bool {
     const sw = srv.switch_state orelse return true;
-    var waited: u32 = 0;
-    while (sw.busy.load(.acquire) and waited < 600) : (waited += 1)
+    // the switch's own drain may take `drain_s` and its unload a little more: never stop waiting before both
+    const window_s = @as(u64, sw.drain_s) +| 30;
+    const window_ns = std.math.mul(i96, @intCast(window_s), std.time.ns_per_s) catch std.math.maxInt(i96);
+    const deadline = window_ns +| std.Io.Clock.awake.now(io).toNanoseconds();
+    while (sw.busy.load(.acquire) and std.Io.Clock.awake.now(io).toNanoseconds() < deadline)
         std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
     return !sw.busy.load(.acquire);
 }

@@ -20,6 +20,20 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     _ = @import("server.zig").addTo(b, pair_server, host, .debug);
     b.step("test-pair-health-host", "Pair failure status, public health and follower owner shutdown without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair_server, .filters = &.{"pair failure:"} })).step);
     const server_json = @import("server.zig").addTo(b, server_tests, host, .debug);
+    // the server tests compile the real server's module, build_options included, so a route's release analyzes too
+    server_tests.addOptions("build_options", build_options);
+    // the plan shape is pure host arithmetic: its own step, so it runs on Windows too (the native root is POSIX)
+    const plan_shape = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/cuda_plan_shape.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "cuda", .module = cuda } },
+    });
+    const plan_shape_run = b.addRunArtifact(b.addTest(.{ .root_module = plan_shape }));
+    b.step("test-cuda-plan-shape-host", "The switch's CUDA plan shape: device and host rooms and the checkpoint's own tower")
+        .dependOn(&plan_shape_run.step);
+    if (b.top_level_steps.get("test-cuda-host")) |all| all.step.dependOn(&plan_shape_run.step);
     @import("rank_secret_host.zig").cliTests(b, host, server_tests);
     const confidential_cli = b.createModule(.{
         .root_source_file = b.path("zig/src/server/cli.zig"),
@@ -177,9 +191,9 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         "test-server-cpu",
         "The HTTP server's unit tests (routes, templates, tool parsing) without a GPU",
     );
-    // --allow-switch: the switch's own lifecycle, refusals and HTTP surfaces, and its sizing and text comparison
+    // --allow-switch: the switch's lifecycle, refusals, HTTP surfaces and the review's own regressions
     b.step("test-model-switch-host", "Model switch state, admission, release rule, status surfaces and idle reload without a GPU")
-        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "switch:", "switch text:", "sizing:" } })).step);
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "switch:", "switch text:", "switch review:", "admission:", "release:", "idle switch:" } })).step);
     for (server_runs) |run| {
         step.dependOn(&run.step);
         server_step.dependOn(&run.step);

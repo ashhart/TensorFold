@@ -24,6 +24,8 @@ pub const Identity = struct {
     tokenizer: [32]u8 = @splat(0),
     /// Tokenizer overrides outside tokenizer.json: a Clef checkpoint's pretokenize regex, else empty.
     extra: []const u8 = "",
+    /// The files' structure the parsed digest misses: normalizer, pre-tokenizer, post-processor, decoder and specials.
+    structure: [32]u8 = @splat(0),
 };
 
 /// The startup's own facts: the live text and the tokenizer identity `main` built it from.
@@ -44,7 +46,79 @@ pub fn capture(a: Allocator, io: std.Io, startup: Startup) Identity {
         .eos = a.dupe(u32, text.eosIds()) catch &.{},
         .tokenizer = startup.tokenizer orelse @splat(0),
         .extra = override(io, a, startup.dir),
+        .structure = structure(io, a, startup.dir),
     };
+}
+
+/// The tokenizer files' own structure, digested with sorted object keys, so two copies of one tokenizer compare equal.
+fn structure(io: std.Io, a: Allocator, dir: []const u8) [32]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update("tensorfold tokenizer structure 1");
+    // the same file `openTokenizer` reads: the folder's own tokenizer.json, else the pipeline's tokenizer/ one
+    var tokenizer_json = files.readJson(io, a, dir, "tokenizer.json");
+    if (tokenizer_json == .null) {
+        if (std.fs.path.join(a, &.{ dir, "tokenizer" })) |nested| tokenizer_json = files.readJson(io, a, nested, "tokenizer.json") else |_| {}
+    }
+    hashSections(&h, a, "tokenizer.json", tokenizer_json, &.{ "normalizer", "pre_tokenizer", "post_processor", "decoder" }) catch h.update("!oom");
+    const config = files.readJson(io, a, dir, "tokenizer_config.json");
+    hashSections(&h, a, "tokenizer_config.json", config, &.{ "added_tokens_decoder", "special_tokens_map", "specials", "post_processor" }) catch h.update("!oom");
+    return h.finalResult();
+}
+
+/// Hashes `keys` of `doc` by name: an absent key hashes as absent, so the files' structure decides, not their order.
+fn hashSections(h: anytype, a: Allocator, file: []const u8, doc: std.json.Value, keys: []const []const u8) Allocator.Error!void {
+    h.update(file);
+    for (keys) |key| {
+        h.update(key);
+        h.update(if (doc == .object and doc.object.get(key) != null) "1" else "0");
+        if (doc != .object) continue;
+        if (doc.object.get(key)) |value| try hashJson(h, a, value, 0);
+    }
+}
+
+/// One JSON value in a fixed form: object keys sorted, so equal documents hash alike.
+fn hashJson(h: anytype, a: Allocator, v: std.json.Value, depth: u8) Allocator.Error!void {
+    if (depth > 64) return h.update("!"); // a nested document this deep is not a tokenizer: stop, do not recurse
+    switch (v) {
+        .null => h.update("n"),
+        .bool => |b| h.update(if (b) "t" else "f"),
+        .integer => |i| {
+            h.update("i");
+            h.update(std.mem.asBytes(&i));
+        },
+        .float => |f| {
+            h.update("d");
+            h.update(std.mem.asBytes(&f));
+        },
+        .number_string, .string => |s| {
+            h.update("s");
+            const n: u64 = s.len;
+            h.update(std.mem.asBytes(&n));
+            h.update(s);
+        },
+        .array => |x| {
+            h.update("[");
+            for (x.items) |item| try hashJson(h, a, item, depth + 1);
+            h.update("]");
+        },
+        .object => |o| {
+            const keys = try a.alloc([]const u8, o.count());
+            var it = o.iterator();
+            var i: usize = 0;
+            while (it.next()) |e| : (i += 1) keys[i] = e.key_ptr.*;
+            std.mem.sort([]const u8, keys, {}, struct {
+                fn lt(_: void, x: []const u8, y: []const u8) bool {
+                    return std.mem.lessThan(u8, x, y);
+                }
+            }.lt);
+            h.update("{");
+            for (keys) |k| {
+                try hashJson(h, a, .{ .string = k }, depth + 1);
+                try hashJson(h, a, o.get(k).?, depth + 1);
+            }
+            h.update("}");
+        },
+    }
 }
 
 /// The tokenizer overrides a checkpoint applies outside tokenizer.json: a Clef checkpoint's pretokenize regex.
@@ -71,9 +145,10 @@ fn kindOf(text: model_text.Text, model_type: ?[]const u8) Kind {
     return if (model_type) |m| kindOfModel(m) else .template;
 }
 
-/// The candidate's identity from its folder, without weights: the production tokenizer/text readers only.
-pub fn resolve(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_type: []const u8) !?Identity {
-    const kind = kindOfModel(model_type);
+/// The candidate's identity from its folder; `template_fixed`: --chat-template reads no native renderer either.
+pub fn resolve(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_type: []const u8, template_fixed: bool) !?Identity {
+    const own = kindOfModel(model_type);
+    const kind: Kind = if (template_fixed and own == .native_deepseek) .template else own;
     if (kind == .native_kimi) {
         const kimi = KimiText.load(gpa, io, dir) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -81,7 +156,7 @@ pub fn resolve(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_
         };
         defer kimi.deinit();
         const text = kimi.text();
-        return .{ .kind = kind, .tokenizer = kimi.identity(), .eos = try a.dupe(u32, text.eosIds()) };
+        return .{ .kind = kind, .tokenizer = kimi.identity(), .eos = try a.dupe(u32, text.eosIds()), .structure = structure(io, a, dir) };
     }
     var read: []const u8 = dir;
     var tok = files.openTokenizer(io, a, gpa, try zonos.release.tokenizerAt(a, io, dir), &read) catch |e| switch (e) {
@@ -100,21 +175,23 @@ pub fn resolve(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_
     };
     const config = files.readJson(io, a, dir, "tokenizer_config.json");
     const eos = eosFor(a, &tok, model, generation, config, tok.id_to_token.tokens.items.len) catch return null;
-    if (kind == .native_deepseek) return .{ .kind = kind, .tokenizer = tokenizer_id, .eos = eos, .extra = override(io, a, dir) };
+    const shape = structure(io, a, dir);
+    if (kind == .native_deepseek) return .{ .kind = kind, .tokenizer = tokenizer_id, .eos = eos, .extra = override(io, a, dir), .structure = shape };
     const found = files.templates(io, a, dir, config);
     const source = builtin(model, found.source) orelse found.source;
     const template = if (found.tool_source.len > 0)
         try std.mem.concat(a, u8, &.{ source, " ", found.tool_source })
     else
         source;
-    return .{ .kind = kind, .tokenizer = tokenizer_id, .eos = eos, .template = template, .extra = override(io, a, dir) };
+    return .{ .kind = kind, .tokenizer = tokenizer_id, .eos = eos, .template = template, .extra = override(io, a, dir), .structure = shape };
 }
 
-/// Whether a candidate serves the text `live` serves: the same kind, tokenizer, EOS and effective template.
+/// Whether a candidate serves the text `live` serves: the same kind, tokenizer files, EOS and effective template.
 pub fn same(allocator: Allocator, live: Identity, candidate: Identity, template_fixed: bool) !bool {
     _ = allocator;
     if (live.kind != candidate.kind) return false;
     if (!std.mem.eql(u8, &live.tokenizer, &candidate.tokenizer)) return false;
+    if (!std.mem.eql(u8, &live.structure, &candidate.structure)) return false;
     if (!std.mem.eql(u32, live.eos, candidate.eos)) return false;
     if (!std.mem.eql(u8, live.extra, candidate.extra)) return false;
     if (template_fixed or live.kind != .template) return true; // the override, or a native renderer, fixes the template
@@ -146,13 +223,70 @@ test "switch text: an identity follows the parsed tokenizer, EOS and effective t
             return std.fs.path.join(ar, &.{ r, n });
         }
     };
-    const ia = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "a"), "stub")).?;
-    const ib = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "b"), "stub")).?;
-    const ic = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "c"), "stub")).?;
-    const id = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "d"), "stub")).?;
+    const ia = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "a"), "stub", false)).?;
+    const ib = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "b"), "stub", false)).?;
+    const ic = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "c"), "stub", false)).?;
+    const id = (try resolve(a, std.testing.allocator, io, try dir.of(a, root, "d"), "stub", false)).?;
     try std.testing.expect(try same(a, ia, ib, false)); // the same parsed tokenizer, EOS and template
     try std.testing.expect(!try same(a, ia, ic, false)); // another tokenizer
     try std.testing.expect(!try same(a, ia, ic, true)); // --chat-template does not forgive another tokenizer
     try std.testing.expect(!try same(a, ia, id, false)); // another template
     try std.testing.expect(try same(a, ia, id, true)); // --chat-template fixes the template, so it is the same text
+}
+
+test "switch text: the structure outside the vocabulary counts, and --chat-template reads no native renderer" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "norm", "pretok", "decoder", "post", "specials", "deep" }) |name| try tmp.dir.createDirPath(io, name);
+    const vocab = "\"model\":{\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[]}";
+    // five checkpoints: one plain, and one differing from it in a single section outside the vocabulary
+    const cases = [_]struct { name: []const u8, sections: []const u8, config: []const u8 }{
+        .{ .name = "norm", .sections = "\"normalizer\":{\"type\":\"NFC\"}", .config = "{}" },
+        .{ .name = "pretok", .sections = "\"pre_tokenizer\":{\"type\":\"ByteLevel\"}", .config = "{}" },
+        .{ .name = "decoder", .sections = "\"decoder\":{\"type\":\"ByteLevel\"}", .config = "{}" },
+        .{ .name = "post", .sections = "\"post_processor\":{\"type\":\"ByteLevel\"}", .config = "{}" },
+        .{ .name = "specials", .sections = "", .config = "{\"post_processor\":{\"type\":\"ByteLevel\"}}" },
+    };
+    for (cases) |c| {
+        const json = if (c.sections.len == 0) try std.fmt.allocPrint(a, "{{{s}}}", .{vocab}) else try std.fmt.allocPrint(a, "{{{s},{s}}}", .{ vocab, c.sections });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/tokenizer.json", .{c.name}), .data = json });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/config.json", .{c.name}), .data = "{\"model_type\":\"stub\",\"eos_token_id\":0}" });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/tokenizer_config.json", .{c.name}), .data = c.config });
+    }
+    // the DeepSeek family: a native renderer, unless --chat-template makes the file the text
+    try tmp.dir.writeFile(io, .{ .sub_path = "deep/tokenizer.json", .data = try std.fmt.allocPrint(a, "{{{s}}}", .{vocab}) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "deep/config.json", .data = "{\"model_type\":\"deepseek_v41\",\"eos_token_id\":0}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "deep/tokenizer_config.json", .data = "{\"chat_template\":\"mine{{ messages }}\"}" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const of = struct {
+        fn f(ar: Allocator, r: []const u8, n: []const u8) ![]const u8 {
+            return std.fs.path.join(ar, &.{ r, n });
+        }
+    }.f;
+    const base = (try resolve(a, std.testing.allocator, io, try of(a, root, "norm"), "stub", false)).?;
+    for (cases[1..]) |c| {
+        const other = (try resolve(a, std.testing.allocator, io, try of(a, root, c.name), "stub", false)).?;
+        try std.testing.expect(!try same(a, base, other, true)); // --chat-template fixes no tokenizer structure
+    }
+    // two checkpoints whose tokenizer files say the same thing with their keys written in another order
+    try tmp.dir.createDirPath(io, "order1");
+    try tmp.dir.createDirPath(io, "order2");
+    try tmp.dir.writeFile(io, .{ .sub_path = "order1/tokenizer.json", .data = try std.fmt.allocPrint(a, "{{\"normalizer\":{{\"type\":\"NFC\",\"x\":1}},{s}}}", .{vocab}) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "order2/tokenizer.json", .data = try std.fmt.allocPrint(a, "{{{s},\"normalizer\":{{\"x\":1,\"type\":\"NFC\"}}}}", .{vocab}) });
+    for ([_][]const u8{ "order1", "order2" }) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/config.json", .{name}), .data = "{\"model_type\":\"stub\",\"eos_token_id\":0}" });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/tokenizer_config.json", .{name}), .data = "{}" });
+    }
+    const one = (try resolve(a, std.testing.allocator, io, try of(a, root, "order1"), "stub", false)).?;
+    const two = (try resolve(a, std.testing.allocator, io, try of(a, root, "order2"), "stub", false)).?;
+    try std.testing.expectEqualSlices(u8, &one.structure, &two.structure);
+    try std.testing.expect(try same(a, one, two, false));
+    const native = (try resolve(a, std.testing.allocator, io, try of(a, root, "deep"), "deepseek_v41", false)).?;
+    const fixed = (try resolve(a, std.testing.allocator, io, try of(a, root, "deep"), "deepseek_v41", true)).?;
+    try std.testing.expectEqual(Kind.native_deepseek, native.kind);
+    try std.testing.expectEqual(Kind.template, fixed.kind); // hf_text reads --chat-template's file instead
 }

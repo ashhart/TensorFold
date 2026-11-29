@@ -15,18 +15,42 @@ pub const Verdict = enum {
     too_large_host,
 };
 
-/// Whether `plan` may be admitted: every domain it charges must have a taken reading and room for its need.
-pub fn verdict(plan: api.Plan) Verdict {
+/// Whether `plan` may be admitted: every domain it charges needs a reading and room for its need.
+pub fn verdict(plan: api.Plan, mode: Mode) Verdict {
     if (plan.release == .none) return .unavailable; // no per-domain release evidence: a close could not be proven
     if (plan.unavailable.len > 0) return .unavailable; // a planner input the backend cannot establish before loading
     if (plan.open.tp > 1 or plan.open.rank > 0) return .placement; // the effective, alias-resolved topology
-    const device = plan.device.room() orelse return .unavailable; // a device with no reading is never treated as free
+    const device = deviceRoom(plan, mode) orelse return .unavailable; // a device with no reading is never treated as free
     if (plan.device_need > device) return .too_large_device;
     if (plan.host_need > 0) {
-        const host = plan.host.room() orelse return .unavailable;
-        if (plan.host_need > host) return .too_large_host;
+        if (hostRoom(plan, mode) == null) return .unavailable;
+        if (plan.host_need > hostRoom(plan, mode).?) return .too_large_host;
     }
     return .fit;
+}
+
+/// A plan's modes: `.cold` starts with nothing resident, `.switch` holds the outgoing model until its close.
+pub const Mode = enum { cold, switch_preflight };
+
+/// The bytes the outgoing close gives back in a domain: what the process owns less its documented persistent pools.
+fn closing(plan: api.Plan, d: api.Domain) u64 {
+    return d.owned -| plan.persistent;
+}
+
+/// The device room a plan is judged by, in `mode`; null: no reading.
+pub fn deviceRoom(plan: api.Plan, mode: Mode) ?u64 {
+    return switch (mode) {
+        .cold => plan.device.room(),
+        .switch_preflight => plan.device.roomAfter(closing(plan, plan.device)),
+    };
+}
+
+/// The host room a plan is judged by, in `mode`; null: no reading.
+pub fn hostRoom(plan: api.Plan, mode: Mode) ?u64 {
+    return switch (mode) {
+        .cold => plan.host.room(),
+        .switch_preflight => plan.host.roomAfter(closing(plan, plan.host)),
+    };
 }
 
 /// The release rule: the backend's own ledger must come back to the pre-load baseline, with no percentage allowance.
@@ -48,37 +72,79 @@ pub fn reason(v: Verdict) []const u8 {
 test "admission: an unavailable plan, a missing release ledger or an unknown domain capacity never starts" {
     const base: api.Plan = .{ .open = .{ .dir = "x", .model_type = "stub" }, .release = .cuda_process_ledger, .device = .{ .available = 10, .capacity = 10 } };
     var p = base;
-    try std.testing.expectEqual(Verdict.fit, verdict(p));
+    try std.testing.expectEqual(Verdict.fit, verdict(p, .cold));
     p.release = .none;
-    try std.testing.expectEqual(Verdict.unavailable, verdict(p));
+    try std.testing.expectEqual(Verdict.unavailable, verdict(p, .cold));
     p = base;
     p.unavailable = "the per-stream KV is established at load";
-    try std.testing.expectEqual(Verdict.unavailable, verdict(p));
+    try std.testing.expectEqual(Verdict.unavailable, verdict(p, .cold));
     p = base;
     p.device.available = null;
-    try std.testing.expectEqual(Verdict.unavailable, verdict(p));
+    try std.testing.expectEqual(Verdict.unavailable, verdict(p, .cold));
     // a device plan past its room is refused even with ample host capacity
     p = base;
     p.device_need = 11;
     p.host = .{ .available = 1 << 40, .capacity = 1 << 40 };
-    try std.testing.expectEqual(Verdict.too_large_device, verdict(p));
+    try std.testing.expectEqual(Verdict.too_large_device, verdict(p, .cold));
     p = base;
     p.host_need = 20;
     p.host = .{ .available = 10, .capacity = 10 };
-    try std.testing.expectEqual(Verdict.too_large_host, verdict(p));
+    try std.testing.expectEqual(Verdict.too_large_host, verdict(p, .cold));
     p = base;
     p.open.tp = 2;
-    try std.testing.expectEqual(Verdict.placement, verdict(p));
+    try std.testing.expectEqual(Verdict.placement, verdict(p, .cold));
     // the reserve and the limit shrink the device's room, and the owned bytes count against the limit
     p = base;
     p.device = .{ .available = 10, .capacity = 10, .reserve = 2, .limit = 9 };
     p.device_need = 8;
-    try std.testing.expectEqual(Verdict.fit, verdict(p));
+    try std.testing.expectEqual(Verdict.fit, verdict(p, .cold));
     p.device_need = 9;
-    try std.testing.expectEqual(Verdict.too_large_device, verdict(p));
+    try std.testing.expectEqual(Verdict.too_large_device, verdict(p, .cold));
     p.device.owned = 2;
     p.device_need = 8;
-    try std.testing.expectEqual(Verdict.too_large_device, verdict(p)); // 9 limit less 2 owned leaves 7
+    try std.testing.expectEqual(Verdict.too_large_device, verdict(p, .cold)); // 9 limit less 2 owned leaves 7
+}
+
+test "admission: a switch credits the bytes the outgoing close gives back, under the capacity and the limit" {
+    const gib: u64 = 1 << 30;
+    // a 24 GiB device: 16 GiB of model A is resident, 8 GiB free, 1 GiB kept for the backend
+    const base: api.Plan = .{
+        .open = .{ .dir = "x", .model_type = "stub" },
+        .release = .cuda_process_ledger,
+        .device = .{ .capacity = 24 * gib, .available = 8 * gib, .owned = 16 * gib, .reserve = gib },
+    };
+    // the cold reading cannot see A's bytes as free: that plan is the switch's, not the cold start's
+    try std.testing.expectEqual(@as(?u64, 7 * gib), deviceRoom(base, .cold));
+    try std.testing.expectEqual(@as(?u64, 23 * gib), deviceRoom(base, .switch_preflight)); // 8 free + 16 returned - 1 reserve
+    var p = base;
+    p.weights = 16 * gib;
+    p.device_need = 16 * gib;
+    try std.testing.expectEqual(Verdict.too_large_device, verdict(p, .cold));
+    try std.testing.expectEqual(Verdict.fit, verdict(p, .switch_preflight)); // A's 16 GiB make room for B's 16 GiB
+    p.device_need = 24 * gib;
+    try std.testing.expectEqual(Verdict.too_large_device, verdict(p, .switch_preflight)); // past the 23 GiB the close returns
+    // a documented persistent pool stays charged: 4 GiB of A is never given back
+    p.device_need = 20 * gib;
+    p.persistent = 4 * gib;
+    try std.testing.expectEqual(@as(?u64, 19 * gib), deviceRoom(p, .switch_preflight));
+    try std.testing.expectEqual(Verdict.too_large_device, verdict(p, .switch_preflight));
+    // the credit never exceeds the capacity or the limit either
+    p = base;
+    p.persistent = 0;
+    p.device.limit = 20 * gib;
+    try std.testing.expectEqual(@as(?u64, 20 * gib), deviceRoom(p, .switch_preflight)); // the limit less nothing kept
+    p.device.limit = null;
+    p.device.available = 32 * gib; // a reading past the card's own size cannot grow the room
+    try std.testing.expectEqual(@as(?u64, 24 * gib), deviceRoom(p, .switch_preflight));
+    // the host domain follows the same rule when a plan charges it
+    p = base;
+    p.device = .{ .available = 64 * gib, .capacity = 96 * gib };
+    p.host_need = 32 * gib;
+    p.host = .{ .capacity = 64 * gib, .available = 8 * gib, .owned = 24 * gib };
+    try std.testing.expectEqual(Verdict.too_large_host, verdict(p, .cold));
+    try std.testing.expectEqual(Verdict.fit, verdict(p, .switch_preflight));
+    p.host_need = 33 * gib;
+    try std.testing.expectEqual(Verdict.too_large_host, verdict(p, .switch_preflight));
 }
 
 test "release: the ledger must return to the baseline, and only documented persistent pools may remain" {

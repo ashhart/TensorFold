@@ -24,3 +24,11 @@ pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
     }
     return .{ .opened = try lfm2.open(a, gpa, io, o, problem) };
 }
+
+/// Whether `model_type` is one of the families above, which `special` opens before the registration table decides.
+pub fn specialType(model_type: []const u8) bool {
+    const lfm2 = @import("lfm2.zig");
+    return std.mem.eql(u8, model_type, "fish_omni") or std.mem.eql(u8, model_type, "zonos3") or
+        std.mem.eql(u8, model_type, "qwen4") or std.mem.eql(u8, model_type, "qwen4_text") or
+        std.mem.eql(u8, model_type, lfm2.family.model_type);
+}

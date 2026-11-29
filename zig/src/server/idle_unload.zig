@@ -66,6 +66,8 @@ pub const Manager = struct {
     release_refused: bool = false,
     /// A switch owns the transition: no request and no timer park may move the state under it.
     switch_claim: bool = false,
+    /// The documented persistent pools the model being closed may keep: a park's release rule allows them.
+    persistent: u64 = 0,
     /// Allocates the parked stand-in; null allocates one (`--allow-switch` host tests make it fail).
     stub_make: ?StubMake = null,
 
@@ -191,8 +193,14 @@ fn timer(m: *Manager) void {
 /// Closes the startup engine and swaps the stand-in in; the timer and `closeForSwitch` are its callers.
 fn park(m: *Manager) void {
     m.mutex.lockUncancelable(m.io);
-    const srv = m.srv orelse return m.mutex.unlock(m.io);
-    if (m.state != .unloading) return m.mutex.unlock(m.io); // a request began: it wins, the window restarts
+    const srv = m.srv orelse {
+        m.cond.broadcast(m.io); // no waiter is left on a transition that cannot start
+        return m.mutex.unlock(m.io);
+    };
+    if (m.state != .unloading) {
+        m.cond.broadcast(m.io);
+        return m.mutex.unlock(m.io); // a request began: it wins, the window restarts
+    }
     if (m.stub == null) {
         const stub = if (m.stub_make) |f| f(m, srv.info) else blk: {
             const held = m.gpa.create(Stub) catch break :blk null;
@@ -203,6 +211,7 @@ fn park(m: *Manager) void {
             m.state = .resident; // out of memory: stay resident and try the next window
             m.park_ok = false;
             m.mutex.unlock(m.io);
+            m.cond.broadcast(m.io);
             log.line("idle unload: out of memory; the engine stays resident", .{});
             return;
         };
@@ -212,13 +221,15 @@ fn park(m: *Manager) void {
     srv.load.detach(false); // the resident engine stops writing before it closes; unknown, not parked, until closed
     srv.engine = m.stub.?.engine();
     srv.stopKeepalive(); // each resident cycle owns a fresh ticker; it must stop before this engine closes
+    const allowance = m.persistent;
     m.mutex.unlock(m.io);
     m.re.close_held(m.re.ctx); // the weights leave here, outside the lock: the reload opens with them gone
     const after = if (m.owned) |read| read() else api.Owned{};
     m.mutex.lockUncancelable(m.io);
-    // the same rule a switch uses: the backend ledger must come back to its per-domain pre-load baseline
-    m.park_ok = if (m.baseline) |b| (if (m.owned != null) admission.releaseProven(b, after, 0) else false) else true;
-    if (!m.park_ok) m.release_refused = true;
+    // the same rule a switch uses: the ledger returns to its baseline, keeping only the plan's documented pools
+    m.park_ok = if (m.baseline) |b| (if (m.owned != null) admission.releaseProven(b, after, allowance) else false) else true;
+    // a switch's close reports its failure through the switch (503 + readings), never by bricking the manager
+    if (m.park_ok) m.release_refused = false else if (!m.switch_claim) m.release_refused = true;
     if (m.state == .unloading) {
         m.state = .unloaded;
         srv.load.markParked(); // a request can reload from here, so a shaper may send its wake from here
@@ -237,8 +248,8 @@ pub const Verify = struct { ctx: *anyopaque, check: *const fn (ctx: *anyopaque, 
 /// What a switch's close found: the engine it owned is gone, nothing was resident, or the park could not proceed.
 pub const CloseResult = enum { closed, nothing_resident, stay_resident };
 
-/// Closes the resident engine for a switch, serialized with the timer: a park already under way finishes first.
-pub fn closeForSwitch(m: *Manager) CloseResult {
+/// Closes the resident engine for a switch; `persistent`: the pools the candidate's plan lets its close keep.
+pub fn closeForSwitch(m: *Manager, persistent: u64) CloseResult {
     m.mutex.lockUncancelable(m.io);
     while (m.state == .unloading) m.cond.waitUncancelable(m.io, &m.mutex); // the timer is parking: let it finish
     // nothing resident (an earlier park closed it), or the manager is loading/stopped: no engine for this switch
@@ -248,14 +259,31 @@ pub fn closeForSwitch(m: *Manager) CloseResult {
     }
     m.switch_claim = true;
     m.state = .unloading;
+    m.persistent = persistent;
     m.mutex.unlock(m.io);
     park(m);
     m.mutex.lockUncancelable(m.io);
     m.switch_claim = false;
+    m.persistent = 0; // the timer's own parks prove the served model against its own plan (`notePersistent`)
     const closed = m.parked;
     m.mutex.unlock(m.io);
     m.cond.broadcast(m.io);
     return if (closed) .closed else .stay_resident;
+}
+
+/// The model now served documents `bytes` of persistent pools: its own later parks may keep them charged.
+pub fn notePersistent(m: *Manager, bytes: u64) void {
+    m.mutex.lockUncancelable(m.io);
+    defer m.mutex.unlock(m.io);
+    m.persistent = bytes;
+}
+
+/// Whether no engine is resident, waiting out a close under way: true means `close_held` returned and bytes are back.
+pub fn parkedSettled(m: *Manager) bool {
+    m.mutex.lockUncancelable(m.io);
+    defer m.mutex.unlock(m.io);
+    while (m.state == .unloading) m.cond.waitUncancelable(m.io, &m.mutex);
+    return m.parked;
 }
 
 /// Whether the last park proved the release; the switch's close rule for an engine the timer closed earlier.
@@ -486,4 +514,5 @@ test {
     _ = @import("idle_unload_deadline_test.zig");
     _ = @import("idle_unload_policy.zig");
     _ = @import("idle_unload_review_test.zig");
+    _ = @import("idle_unload_switch_test.zig");
 }
