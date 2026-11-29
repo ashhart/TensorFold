@@ -82,6 +82,7 @@ pub const Backend = struct {
     /// The server's stream count: one model slot and its buffers per stream.
     pub fn reserve(b: *Backend, streams: u32) !void {
         if (streams > engine.max_slots) return error.Inkling2TooManyStreams;
+        try b.m.dropSlots(b.s);
         try b.m.addSlots(b.s, streams);
         try b.slotBuffers(streams);
     }
