@@ -5,6 +5,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 ## Unreleased
 
 - Desktop: choosing a control vector file applies it through the same serialized engine-settings change as the strength and the on/off state, so a pick made while one of those is still pending keeps all three (#1951).
+- Inkling 2 Mini on Metal: DFlash2 drafting now uses the shared adaptive draft-length rules (per-slot walk chances, fixed-block slack, copy-first and per-lane proposal clearing), so draft lengths follow each slot; drafted tokens match plain decoding (#5619, refs #3621).
+
 - Living Weights: with `--slide` and `--slide-forget`, the server counts how often each learned fact fires in successful requests and keeps the counts and pins in the folder; `POST /v1/slide/facts/ID/pin` pins or unpins a fact, and a lesson that finds the pocket full retires the least-used unpinned fact through the checked delete before it retries; without `--slide-forget` nothing new is counted or written (#2026).
 
 - Qwen3.8-27B on CUDA with `--kv-cache fp8`: `TF_QWEN_PROMPT_SPLITK=1` (off by default) runs a prompt chunk of at most 64 rows through split passes that spread the cached keys over every SM, so a short turn after a long kept conversation reaches its first token sooner; outputs are byte-identical to the tile kernel's, and `TF_QWEN_PROMPT_SPLITK_VERIFY=1` checks every such chunk against it (#5507, refs #5309).
