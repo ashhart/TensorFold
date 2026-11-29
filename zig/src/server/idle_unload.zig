@@ -6,7 +6,7 @@ const log = @import("log.zig");
 const engines = @import("engines.zig");
 const server_mod = @import("server.zig");
 const wait_reason = @import("wait_reason.zig");
-const sizing = @import("model_switch_sizing.zig");
+const admission = @import("model_switch_admission.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -56,12 +56,14 @@ pub const Manager = struct {
     last_activity_ns: i64 = 0,
     /// The server whose engine the manager swaps; set by `serve.run` before the timer's first window.
     srv: ?*server_mod.Server = null,
-    /// The pre-load reading the park's release is compared against; null: the release cannot be verified.
-    baseline: ?sizing.Baseline = null,
-    /// The process-footprint probe; null reads this host.
-    footprint: ?sizing.Probe = null,
-    /// Whether the last park proved the host's memory came back to `baseline`.
+    /// The backend's per-domain ledger before the model loaded; null: no proof is required (the switch is off).
+    baseline: ?api.Owned = null,
+    /// The backend's process-owned ledger, read after a close; null when this backend keeps none.
+    owned: ?*const fn () api.Owned = null,
+    /// Whether the last park proved the backend ledger came back to `baseline`.
     park_ok: bool = false,
+    /// A park left owned bytes behind: no later load or wake may proceed until an operator restarts.
+    release_refused: bool = false,
     /// A switch owns the transition: no request and no timer park may move the state under it.
     switch_claim: bool = false,
     /// Allocates the parked stand-in; null allocates one (`--allow-switch` host tests make it fail).
@@ -138,10 +140,10 @@ fn now(io: std.Io) i64 {
 }
 
 /// Starts the idle timer for `args.idle_unload` seconds; null and 0 keep the manager off.
-pub fn start(gpa: Allocator, io: std.Io, args: cli.Args, re: Reopen, dir: []const u8, model_type: []const u8, srv: ?*server_mod.Server, baseline: ?sizing.Baseline, stub_make: ?StubMake) ?*Manager {
+pub fn start(gpa: Allocator, io: std.Io, args: cli.Args, re: Reopen, dir: []const u8, model_type: []const u8, srv: ?*server_mod.Server, baseline: ?api.Owned, owned: ?*const fn () api.Owned, stub_make: ?StubMake) ?*Manager {
     if (args.idle_unload <= 0 or srv == null) return null;
     const m = gpa.create(Manager) catch return null;
-    m.* = .{ .gpa = gpa, .io = io, .args = args, .re = re, .dir = dir, .model_type = model_type, .idle_s = args.idle_unload, .last_activity_ns = now(io), .srv = srv, .baseline = baseline, .stub_make = stub_make };
+    m.* = .{ .gpa = gpa, .io = io, .args = args, .re = re, .dir = dir, .model_type = model_type, .idle_s = args.idle_unload, .last_activity_ns = now(io), .srv = srv, .baseline = baseline, .owned = owned, .stub_make = stub_make };
     m.thread = std.Thread.spawn(.{}, timer, .{m}) catch {
         gpa.destroy(m);
         return null;
@@ -152,10 +154,10 @@ pub fn start(gpa: Allocator, io: std.Io, args: cli.Args, re: Reopen, dir: []cons
 pub const Startup = enum { disabled, enabled, no_reopen, out_of_memory };
 
 /// Sets up the manager without owning the caller's serving scope; the caller must defer `stopServer`.
-pub fn startServer(srv: *server_mod.Server, args: cli.Args, re: ?Reopen, dir: []const u8, model_type: []const u8, baseline: ?sizing.Baseline, stub_make: ?StubMake) Startup {
+pub fn startServer(srv: *server_mod.Server, args: cli.Args, re: ?Reopen, dir: []const u8, model_type: []const u8, baseline: ?api.Owned, owned: ?*const fn () api.Owned, stub_make: ?StubMake) Startup {
     if (args.idle_unload <= 0) return .disabled;
     const reopen = re orelse return .no_reopen;
-    srv.idle_manager = start(srv.gpa, srv.io, args, reopen, dir, model_type, srv, baseline, stub_make);
+    srv.idle_manager = start(srv.gpa, srv.io, args, reopen, dir, model_type, srv, baseline, owned, stub_make);
     return if (srv.idle_manager != null) .enabled else .out_of_memory;
 }
 
@@ -212,17 +214,18 @@ fn park(m: *Manager) void {
     srv.stopKeepalive(); // each resident cycle owns a fresh ticker; it must stop before this engine closes
     m.mutex.unlock(m.io);
     m.re.close_held(m.re.ctx); // the weights leave here, outside the lock: the reload opens with them gone
-    const after = if (m.footprint) |f| f(m.io) else sizing.footprint(m.io);
+    const after = if (m.owned) |read| read() else api.Owned{};
     m.mutex.lockUncancelable(m.io);
-    // the same rule a switch uses: this process's footprint must come back to its pre-load baseline
-    m.park_ok = if (m.baseline) |b| sizing.releasedToBaseline(b, after) else false;
+    // the same rule a switch uses: the backend ledger must come back to its per-domain pre-load baseline
+    m.park_ok = if (m.baseline) |b| (if (m.owned != null) admission.releaseProven(b, after, 0) else false) else true;
+    if (!m.park_ok) m.release_refused = true;
     if (m.state == .unloading) {
         m.state = .unloaded;
         srv.load.markParked(); // a request can reload from here, so a shaper may send its wake from here
     }
     m.mutex.unlock(m.io);
     m.cond.broadcast(m.io);
-    if (m.park_ok) log.line("idle unload: the engine is closed; the next request reloads it", .{}) else log.line("idle unload: the engine is closed, but this host did not give its memory back to the pre-load reading", .{});
+    if (m.park_ok) log.line("idle unload: the engine is closed; the next request reloads it", .{}) else log.line("idle unload: the engine is closed, but the backend ledger did not return to its pre-load reading", .{});
 }
 
 /// Allocates the manager's parked stand-in; a test makes it fail to prove a park is never assumed.
@@ -282,6 +285,12 @@ pub fn reloadAt(m: *Manager, srv: *server_mod.Server, reply: Allocator, dir: []c
             return;
         }
         if (m.state == .unloaded) break; // the winner failed: this request retries the reload
+    }
+    if (m.release_refused) {
+        m.mutex.unlock(m.io);
+        outcome.* = .not_parked;
+        problem_out.* = "the parked model's memory was not proven released: restart the server before it reloads";
+        return error.ReloadFailed;
     }
     if (m.state == .resident or m.switch_claim) {
         m.mutex.unlock(m.io);

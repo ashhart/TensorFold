@@ -11,14 +11,23 @@ const switchArgs = fixture.switchArgs;
 const writeInto = fixture.writeInto;
 const stop = fixture.stop;
 const request = fixture.request;
-const fake_free = &fixture.fake_free;
+
 const Background = fixture.Background;
 const chatBody = fixture.chatBody;
 const switchBody = fixture.switchBody;
 const expectStatus = fixture.expectStatus;
 const messageContent = fixture.messageContent;
 const waitParked = fixture.waitParked;
-const StopJob = fixture.StopJob;
+const Server = fixture.Server;
+
+/// Stops a server from its own thread, so a transition can be stopped while it stands.
+const StopJob = struct {
+    srv: Server,
+    code: u8 = 255,
+    fn run(j: *StopJob) void {
+        j.code = stop(j.srv);
+    }
+};
 const Cells = fixture.Cells;
 const Watched = fixture.Watched;
 const waitFor = fixture.waitUntil;
@@ -31,7 +40,6 @@ test "switch: serve.run's own --allow-switch allocation answers with its default
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -60,7 +68,7 @@ test "switch: a host that reports no free memory refuses the candidate and keeps
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fixture.no_probe.store(true, .release);
+    fixture.plan_unavailable = "the device pool cannot be read";
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -73,7 +81,7 @@ test "switch: a host that reports no free memory refuses the candidate and keeps
 
     const refused = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), "");
     try expectStatus(refused, 503);
-    try t.expect(std.mem.indexOf(u8, refused.body, "\"code\": \"model_capacity_unknown\"") != null);
+    try t.expect(std.mem.indexOf(u8, refused.body, "\"code\": \"model_plan_unavailable\"") != null);
     try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
     try t.expectEqual(@as(u32, 0), fx.closed.load(.acquire));
     try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
@@ -88,7 +96,6 @@ test "switch: a reply still running after the drain deadline is never reported r
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     fixture.halt_ignored.store(true, .release); // the deadline's halt does nothing: the reply outlives it
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
@@ -127,7 +134,6 @@ test "switch: keyed /health stays the bare status in every switch state and fail
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -173,7 +179,6 @@ test "switch: after A to B an idle park and wake reloads B" {
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -203,7 +208,6 @@ test "switch: inference refused during a switch does not reload a parked engine"
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -241,7 +245,6 @@ test "switch: an effective template only one side serves is refused before any t
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -272,7 +275,6 @@ test "switch: a stand-in allocation failure never relabels A as B" {
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     fixture.stand_in_fail = true;
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
@@ -314,7 +316,6 @@ test "switch: a direct-open diagnostic outlives the candidate's scratch allocato
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     fx.fail_open_scratch = true;
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
@@ -341,7 +342,6 @@ test "switch: a failed candidate that leaks memory blocks the retry, as the rele
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     fx.fail_open.store(true, .release);
     fx.leak_on_fail = 512 << 20; // the failed open leaves half a GiB behind
     var env = std.process.Environ.Map.init(gpa);
@@ -369,7 +369,6 @@ test "switch: editing the serving checkpoint's files cannot make another tokeniz
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -389,6 +388,185 @@ test "switch: editing the serving checkpoint's files cannot make another tokeniz
     try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
 }
 
+test "switch: an oversized device plan with ample host capacity is refused before any mutation" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    // the device has 2 GiB free and the candidate needs 8; the host has a terabyte free
+    fixture.device_capacity = 2 << 30;
+    fixture.device_free = 2 << 30;
+    fixture.host_free = 1 << 40;
+    fixture.plan_device_need = 8 << 30;
+    const refused = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), "");
+    try expectStatus(refused, 413);
+    try t.expect(std.mem.indexOf(u8, refused.body, "\"code\": \"model_does_not_fit\"") != null);
+    // the recorded generation and its engine are untouched
+    try t.expectEqualStrings("model-a", sw.gen.?.name);
+    try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    try t.expectEqual(@as(u32, 0), fx.closed.load(.acquire));
+    const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
+}
+
+test "switch: an alias-resolved topology or a vision selection this server does not serve is refused before mutation" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    const body = try switchBody(a, try fx.dir(a, "model-b"));
+    // the raw flags said one rank; the backend's resolved placement says two (an alias)
+    fixture.plan_tp = 2;
+    const rank = try request(a, io, srv.port, "POST", "/v1/switch", body, "");
+    try expectStatus(rank, 400);
+    try t.expect(std.mem.indexOf(u8, rank.body, "\"code\": \"unsupported_placement\"") != null);
+    try t.expectEqualStrings("model-a", sw.gen.?.name);
+    fixture.plan_tp = 1;
+    // the candidate resolves a vision tower the serving model does not run
+    fixture.plan_vision = true;
+    const tower = try request(a, io, srv.port, "POST", "/v1/switch", body, "");
+    try expectStatus(tower, 400);
+    try t.expect(std.mem.indexOf(u8, tower.body, "\"code\": \"unsupported_placement\"") != null);
+    try t.expectEqualStrings("model-a", sw.gen.?.name);
+    try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    const chat = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
+}
+
+test "switch: the switch plans with the effective serving arguments and the backend planner" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), ""), 200);
+    try t.expect(fixture.plan_calls.load(.acquire) == 1);
+    try t.expectEqual(@as(u32, 1), fixture.plan_last_tp); // one rank, the server's effective topology
+    try t.expect(!fixture.plan_last_vision);
+    try t.expect(std.mem.endsWith(u8, fixture.plan_last_dir, "model-b"));
+}
+
+test "switch: a close that keeps device bytes charged never authorizes the next load" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    // A owns 16 GiB on the device and its close gives back none of it, while the host domain returns clean
+    fx.a.memory_bytes = 16 << 30;
+    fx.release_on_close.store(false, .release);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    try env.put("TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    const b_dir = try fx.dir(a, "model-b");
+    const failed = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
+    try expectStatus(failed, 503);
+    try t.expect(std.mem.indexOf(u8, failed.body, "\"code\": \"model_memory_not_released\"") != null);
+    try t.expectEqual(model_switch.State.switch_failed, sw.state.load(.acquire));
+    try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    // a retry re-reads the ledger: the device bytes are still charged, so it stays refused
+    try t.expectEqual(@as(u64, 16 << 30), fixture.owned_device.load(.acquire));
+    const retry = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
+    try expectStatus(retry, 503);
+    try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+}
+
+test "switch: a clean release with only documented persistent pools permitted loads the candidate" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fx.a.memory_bytes = 1 << 30;
+    fx.refund = (1 << 30) - 4096; // the close keeps a documented 4 KiB pool
+    fixture.plan_persistent = 4096;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&fx, &env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    const reply = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), "");
+    try expectStatus(reply, 200);
+    try t.expectEqualStrings("BBBBBB", messageContent(a, (try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "")).body).?);
+}
+
+test "switch: a park that keeps device bytes charged refuses the idle wake and the next switch" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fx.a.memory_bytes = 8 << 30;
+    fx.release_on_close.store(false, .release); // the idle park frees nothing on the device
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var args = switchArgs();
+    args.idle_unload = 1;
+    var sw: model_switch.Switch = undefined;
+    const srv = try start(&fx, &env, args, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    waitParked(a, io, srv.port);
+    // the park's own proof failed: an ordinary inference wake is refused, not silently reloaded
+    const wake = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try expectStatus(wake, 503);
+    try t.expect(std.mem.indexOf(u8, wake.body, "\"code\": \"engine_reload_failed\"") != null); // the ordinary retry wait
+    try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire)); // no model was loaded again
+    // and the switch refuses before any teardown
+    const refused = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-b")), "");
+    try expectStatus(refused, 503);
+    try t.expect(std.mem.indexOf(u8, refused.body, "\"code\": \"model_memory_not_released\"") != null);
+}
+
 test "switch: stopping during a transition waits for it and stops cleanly" {
     const gpa = t.allocator;
     const io = t.io;
@@ -396,7 +574,6 @@ test "switch: stopping during a transition waits for it and stops cleanly" {
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fake_free.store(64 << 30, .release);
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");

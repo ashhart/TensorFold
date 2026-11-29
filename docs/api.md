@@ -1686,30 +1686,29 @@ the Hugging Face cache; nothing is downloaded), and answers the compact switch o
 | 403 | Keys are off and the caller is not a direct loopback peer; or the key lacks the admin scope |
 | 404 | `--allow-switch` is off: the path is unknown, as on any server without the flag |
 | 409 | A switch is already in progress (`concurrent_switch`) |
-| 413 | Pre-flight sizing: the candidate does not fit this host's free bytes plus what the current model releases (`model_does_not_fit`). Nothing was torn down |
-| 503 | The fit cannot be evaluated (`model_capacity_unknown`); a reply outlasted the drain after its terminal halt (`switch_drain_timeout`); the close could not be proven (`model_memory_not_released`, `model_not_closed`); a step failed closed (`model_switch_load_failed`, `model_switch_verify_failed`); or the server is stopping |
+| 413 | Admission: the candidate's plan needs more device or host room than the plan's own domains grant (`model_does_not_fit`). Nothing was torn down |
+| 503 | The backend cannot establish the candidate's plan or release evidence (`model_plan_unavailable`); a reply outlasted the drain after its terminal halt (`switch_drain_timeout`); the close could not be proven (`model_memory_not_released`, `model_not_closed`); a step failed closed (`model_switch_load_failed`, `model_switch_verify_failed`); or the server is stopping |
 
-Sizing runs before any teardown as a non-loading plan at the configuration a cold start of the candidate would use.
-It validates the checkpoint's weight index (a named shard that is missing or unreadable is a refusal, never zero
-bytes), reads geometry and context through a nested `text_config` as well as the root, and adds the candidate's
-weights, the KV its context and `--parallel` streams need (`auto` counts as all eight lanes), the startup drafter's
-validated weights, and the shared 2 GiB reserve. The fit compares that sum with this host's free bytes plus what the
-resident model will give back, and the switch keeps the same family, text, drafter and placement the server serves:
-a candidate of another family, a tensor-parallel server (`--tp`/`--rank` above one), `--vision` against a checkpoint
-without a vision tower, an unreadable checkpoint, or a host that cannot report its free memory is refused before any
-teardown, with the current model still serving. A too-large candidate answers 413 `model_does_not_fit`; an
-unevaluable one answers 503 `model_capacity_unknown`.
+Admission runs before any teardown as the backend's own non-loading plan, the same one a cold start opens with: the
+family's validated weight plan (its tensor index, a rank's split share, and its vision tower bytes), the effective
+window after the family's ceiling and the `--context` clamp, the effective placement after alias resolution, and the
+per-domain pool (free bytes, total, a configured limit and the backend's reserve) with the bytes this process already
+owns there. The plan charges the device and the host separately and is refused when either has no taken reading or no
+room; a plan the backend cannot establish before loading, a resolved multi-rank topology, a drafter the plan does not
+price, or a candidate with no release evidence refuses with 503 `model_plan_unavailable` or 400
+`unsupported_placement`. A too-large candidate answers 413 `model_does_not_fit`. On the current CUDA backend the
+per-stream KV, staging and stream count are still established by the family at load, so its plan reports that input as
+unavailable and a CUDA switch is refused before teardown until a family-level planning operation exists: the switch
+does not fall back to a host-only estimate. The host tests exercise the plan contract with a planner double.
 
-The release rule is stated: `baseline_bytes` is the live model's `active + cache` from `/memory` before the close,
-and the close is proven only when this process's own footprint comes back to the pre-load baseline taken before the
-model loaded, within a bounded tolerance (64 MiB or 1% of that baseline) for allocator and page-cache retention. The
-reading is the process's footprint, not machine-wide free memory, so another process freeing RAM cannot stand in for
-the model's release; `/memory` counters name what is being released, and a close that leaves the footprint above the
-baseline fails closed with `model_memory_not_released`, loads nothing, and keeps the switch `switch_failed`. The
-pre-load baseline and the sequence's readings are kept across retries: a retry re-reads the same domain and loads only
-once the footprint is back, and a failed candidate that leaks memory blocks the retry the same way. An idle park
-records its own proof, and a switch that finds the engine parked uses it. A host with no footprint reading is refused
-before teardown, because a load may only start on numbers that were actually taken.
+The release rule is stated: the backend's own ledger must come back to the per-domain baseline taken before the model
+loaded, with no percentage allowance. On CUDA that ledger is the process's live device and pinned-host bytes; a close
+that leaves any of them charged fails closed with `model_memory_not_released`, loads nothing, and keeps the switch
+`switch_failed`, and only the tracked pools a plan documents as persistent are allowed to remain. The ledger is read
+again on every attempt, so a retry after a failed candidate needs a fresh proof, and an idle park records its own
+proof: a park that keeps owned bytes refuses the next wake and the next switch (`engine_reload_failed` at the wake)
+until an operator restarts the server. A backend with no ledger, or a host and device with no taken baseline, is
+refused before teardown.
 
 While a switch runs, new inference on any route answers 503 with `code` `engine_switching` and `Retry-After`, the
 same place the server's drain refuses; so do the admin routes that borrow the engine outside inference (token and

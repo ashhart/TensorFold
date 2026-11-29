@@ -367,6 +367,11 @@ pub const MemorySource = @import("engine_status.zig").MemorySource;
 pub const Status = @import("engine_status.zig").Status;
 pub const retained_backing = &@import("engine_status.zig").retained_backing;
 
+/// A backend's non-loading admission plan, its per-domain readings and the process ledger a close is proven by.
+pub const Domain = @import("engine_plan.zig").Domain;
+pub const Plan = @import("engine_plan.zig").Plan;
+pub const Owned = @import("engine_plan.zig").Owned;
+pub const Release = @import("engine_plan.zig").Release;
 pub const SubmitError = error{ Closed, Busy, InvalidSpans, Stale, InvalidRequest, MemoryPressure }; // Stale: put-back has not reached the device
 
 /// What a request refused under critical memory pressure says (a 503).
