@@ -203,61 +203,116 @@ test "a missing carry, a missing source, a short pool and a mismatched prompt ar
     try std.testing.expectError(error.BadSnapshot, cx.build(gpa, @splat(1), tokens, bad));
 }
 
-/// A replay export of `upto` tokens: the decoder layers' and the drafter's rings hold another prompt's oldest row.
+/// Replay pieces: encoder + layer 20 from full forward; decoder 21..39 + drafter from replay-native.
+fn replayPieces(arena: std.mem.Allocator, full: Snap, native: Snap, d: u32, upto: u64, poison_stale: bool) ![]cx.Piece {
+    const out = try arena.alloc(cx.Piece, full.pieces.len);
+    const stale = (upto -| 128) % 256;
+    for (full.pieces, out) |fp, *dst| {
+        const dot = std.mem.indexOfScalarPos(u8, fp.role, 3, '.') orelse {
+            dst.* = fp;
+            continue;
+        };
+        const layer = std.fmt.parseInt(u32, fp.role[3..dot], 10) catch unreachable;
+        const rest = fp.role[dot + 1 ..];
+        const use_native = (layer > d and std.mem.startsWith(u8, rest, "swa")) or std.mem.startsWith(u8, rest, "ring");
+        const src = if (use_native) blk: {
+            for (native.pieces) |np| if (std.mem.eql(u8, np.role, fp.role)) break :blk np.bytes;
+            unreachable;
+        } else fp.bytes;
+        const is_replay_ring = (layer >= d and std.mem.startsWith(u8, rest, "swa")) or std.mem.startsWith(u8, rest, "ring");
+        if (!is_replay_ring or upto < 128) {
+            dst.* = .{ .role = fp.role, .bytes = src };
+            continue;
+        }
+        const buf = try arena.dupe(u8, src);
+        const row: usize = if (std.mem.endsWith(u8, rest, ".v")) g.cuda_values_bytes else g.cuda_scale_bytes;
+        const fill: u8 = if (poison_stale) (if (std.mem.endsWith(u8, rest, ".v")) 0x3c else 0x7f) else 0;
+        @memset(buf[stale * row ..][0..row], fill);
+        dst.* = .{ .role = fp.role, .bytes = buf };
+    }
+    return out;
+}
+
+/// Replay baseline check: encoder + layer 20 match full; decoder 21..39 + drafter match replay-native.
 fn replayCase(upto: u64) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const want_rows: u32 = @intCast(@min(upto, geo.window));
-    const w = try s.make(arena, .{ .upto = upto, .ds_rows = want_rows, .seed = upto * 3 + 5 });
-    const full = try snapshotOf(arena, w);
-    const tokens = try tokensOf(arena, upto);
     const keep: u64 = 127;
     const d: u32 = 20;
-    // the replay's live slot: every row the replay wrote is the full forward's, the one before them is stale
-    const live = try arena.dupe(cx.Piece, full.pieces);
-    const stale = (upto -| 128) % 256;
-    for (live) |*p| {
-        const l = std.fmt.parseInt(u32, p.role[3..std.mem.indexOfScalarPos(u8, p.role, 3, '.').?], 10) catch unreachable;
-        if (l < d or !std.mem.startsWith(u8, p.role[std.mem.indexOfScalarPos(u8, p.role, 3, '.').? + 1 ..], "swa")) continue;
-        const row: usize = if (std.mem.endsWith(u8, p.role, ".v")) g.cuda_values_bytes else g.cuda_scale_bytes;
-        p.bytes = try arena.dupe(u8, p.bytes);
-        if (upto >= 128) @memset(p.bytes[stale * row ..][0..row], 0xa7);
+    const full_w = try s.make(arena, .{ .upto = upto, .ds_rows = want_rows, .seed = upto * 3 + 5 });
+    const rep_w = if (upto > keep) try s.make(arena, .{ .upto = upto, .ds_rows = want_rows, .seed = upto * 7 + 99 }) else full_w;
+    const full = try snapshotOf(arena, full_w);
+    const native = if (upto > keep) try snapshotOf(arena, rep_w) else full;
+    const tokens = try tokensOf(arena, upto);
+
+    const fresh_pieces = try replayPieces(arena, full, native, d, upto, false);
+    const reused_pieces = try replayPieces(arena, full, native, d, upto, true);
+    const full_st: cx.State = .{ .pos = upto, .ds_rows = want_rows, .pieces = full.pieces, .pages = full.pages };
+    const native_st: cx.State = .{ .pos = upto, .ds_rows = want_rows, .pieces = native.pieces, .pages = native.pages };
+    const fresh_st: cx.State = .{ .pos = upto, .ds_rows = @min(upto, keep), .pieces = fresh_pieces, .pages = full.pages, .decoder_from = d, .replay_rows = keep };
+    // Simulate post-reset capture with snap.ds_rows == want_rows (128): replay_rows caps exported valid rows to 127.
+    const reused_st: cx.State = .{ .pos = upto, .ds_rows = want_rows, .pieces = reused_pieces, .pages = full.pages, .decoder_from = d, .replay_rows = keep };
+
+    const b_full = try cx.build(gpa, @splat(1), tokens, full_st);
+    defer b_full.deinit(gpa);
+    const b_native = try cx.build(gpa, @splat(1), tokens, native_st);
+    defer b_native.deinit(gpa);
+    const b_fresh = try cx.build(gpa, @splat(1), tokens, fresh_st);
+    defer b_fresh.deinit(gpa);
+    const b_reused = try cx.build(gpa, @splat(1), tokens, reused_st);
+    defer b_reused.deinit(gpa);
+
+    if (upto >= 128) {
+        var unguarded = reused_st;
+        unguarded.pieces = try replayPieces(arena, full, native, d, upto, true);
+        unguarded.replay_rows = 0;
+        const b_bad = try cx.build(gpa, @splat(2), tokens, unguarded);
+        defer b_bad.deinit(gpa);
+        var bad_ring_zero = true;
+        for (b_bad.exp.layers, b_bad.exp.sources) |la, sa| {
+            if (la.index == geo.layers) bad_ring_zero = std.mem.allEqual(u8, sa.parts[0][0..1024], 0);
+        }
+        try std.testing.expect(!bad_ring_zero);
     }
-    const base: cx.State = .{ .pos = upto, .ds_rows = want_rows, .pieces = full.pieces, .pages = full.pages };
-    var rep = base;
-    // the drafter's context after the replay's hand-off: the replay's rows only
-    rep.ds_rows = @min(upto, keep);
-    rep.pieces = live;
-    rep.decoder_from = d;
-    rep.replay_rows = keep;
-    const a = try cx.build(gpa, @splat(1), tokens, base);
-    defer a.deinit(gpa);
-    const b = try cx.build(gpa, @splat(1), tokens, rep);
-    defer b.deinit(gpa);
-    try std.testing.expectEqual(a.bytes, b.bytes);
-    var zeroed: usize = 0;
-    for (a.exp.layers, b.exp.layers, a.exp.sources, b.exp.sources) |la, lb, sa, sb| {
-        try std.testing.expectEqual(la.index, lb.index);
-        for (la.parts, sa.parts, sb.parts) |part, x, y| {
-            const ring = std.mem.eql(u8, part.name, "swa") and la.index >= d or std.mem.eql(u8, part.name, "ring");
-            if (!(ring and upto >= 128)) {
-                try std.testing.expectEqualSlices(u8, x, y);
+
+    try std.testing.expectEqual(b_full.bytes, b_reused.bytes);
+    for (b_reused.exp.layers, b_reused.exp.sources, b_fresh.exp.sources, b_full.exp.sources, b_native.exp.sources) |la, s_reused, s_fresh, s_full, s_native| {
+        for (la.parts, s_reused.parts, s_fresh.parts, s_full.parts, s_native.parts) |part, y, yf, xf, xn| {
+            try std.testing.expectEqualSlices(u8, yf, y); // reused poisoned slot equals fresh replay slot byte for byte
+            const is_dec_swa = std.mem.eql(u8, part.name, "swa") and la.index >= d;
+            const is_ring = std.mem.eql(u8, part.name, "ring");
+            if (!is_dec_swa and !is_ring) {
+                try std.testing.expectEqualSlices(u8, xf, y);
                 continue;
             }
-            // the window's oldest position: zero, the replay's rows are the full forward's
-            for (y[0..1024]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
-            try std.testing.expectEqualSlices(u8, x[1024..], y[1024..]);
-            zeroed += 1;
+            const ref = if (la.index == d and is_dec_swa) xf else xn;
+            if (upto >= 128) {
+                try std.testing.expect(std.mem.allEqual(u8, y[0..1024], 0));
+                try std.testing.expectEqualSlices(u8, ref[1024..], y[1024..]);
+            } else {
+                try std.testing.expectEqualSlices(u8, xf, y);
+            }
         }
     }
-    try std.testing.expectEqual(@as(usize, if (upto >= 128) geo.layers - d + geo.mtp_layers else 0), zeroed);
-    // the library's importer takes the replay export
+
     const shape: plan.Shape = .{ .upto = upto, .ds_rows = want_rows };
-    try p2.check(arena, shape, b.exp.toManifest("dsv41-test", 0, 1));
+    try p2.check(arena, shape, b_reused.exp.toManifest("dsv41-test", 0, 1));
+    const via = try target(arena, 2048);
+    var imp = try im.Import.init(arena, shape, .{ .@"packed" = via }, .{});
+    for (b_reused.exp.layers, b_reused.exp.sources) |layer, src| {
+        for (layer.parts, src.parts) |part, bytes| {
+            const dtype: plan.Dtype = if (part.dtype == .float32) .f32 else .bf16;
+            try imp.put(0, layer.index, part.name, dtype, part.shape[0], part.shape[1], bytes);
+        }
+    }
+    const res = try imp.complete();
+    try std.testing.expectEqual(upto, res.upto);
+    try std.testing.expect(!res.drafter_dropped);
 }
 
-test "a replay-mode export equals the full export but for the window's oldest row of the decoder layers, which is zero" {
+test "a replay-mode export matches the full encoder and exact replay-native decoder/drafter baselines with stale oldest row zeroed" {
     inline for (.{ 2, 100, 127, 128, 129, 300, 520 }) |upto| try replayCase(upto);
 }
 
