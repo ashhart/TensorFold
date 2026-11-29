@@ -9,6 +9,7 @@ const row_gpu = @import("core").row_projection;
 const widths = @import("widths.zig");
 const tfq3_mod = @import("tfq3.zig");
 const repack = @import("gpu_repacked.zig");
+const native = @import("gpu_native.zig");
 const Width = widths.Width;
 const Exl3Run = if (@hasDecl(@import("core"), "exl3_projection")) @import("exl3.zig").Exl3Run else void;
 const Ref = projection.Ref;
@@ -104,7 +105,7 @@ const Builder = struct {
     }
 
     fn tensor(b: Builder, suffix: []const u8, dtype: cp.DType, shape: []const usize) !Tensor {
-        return checked(try b.get(suffix), dtype, shape);
+        return native.checked(try b.get(suffix), dtype, shape);
     }
 
     fn quant(b: Builder, module: []const u8, n: usize, k: usize, w: Width) !projection.Triple {
@@ -121,16 +122,16 @@ const Builder = struct {
 
     /// One part's staged tensors, shape-checked and viewed at the rank's rows; the stage must outlive these views.
     fn viewed(p: Part, k: usize, tensors: [3]Tensor) !projection.Triple {
-        const weight = try checked(tensors[0], .u32, &.{ p.n, k * p.w.bits / 32 });
-        const scales = try checked(tensors[1], .bf16, &.{ p.n, k / p.w.group });
-        const biases = try checked(tensors[2], .bf16, &.{ p.n, k / p.w.group });
-        return .{ .weight = try rowView(weight, p.span), .scales = try rowView(scales, p.span), .biases = try rowView(biases, p.span), .bits = p.w.bits, .group = p.w.group, .gn = p.n };
+        const weight = try native.checked(tensors[0], .u32, &.{ p.n, k * p.w.bits / 32 });
+        const scales = try native.checked(tensors[1], .bf16, &.{ p.n, k / p.w.group });
+        const biases = try native.checked(tensors[2], .bf16, &.{ p.n, k / p.w.group });
+        return .{ .weight = try native.rowView(weight, p.span), .scales = try native.rowView(scales, p.span), .biases = try native.rowView(biases, p.span), .bits = p.w.bits, .group = p.w.group, .gn = p.n };
     }
 
     /// `experts` [n, k] matrices stacked in `module` at width `w`, borrowed where the files packed them.
     fn experts(b: Builder, module: []const u8, count: usize, n: usize, k: usize, w: Width, repeat: usize) !row_gpu.Experts {
         const t = try b.quantAt(module, &.{count}, n, k, w);
-        const out: row_gpu.Experts = .{ .one = weightsOf(t, n, k), .experts = count, .repeat = repeat };
+        const out: row_gpu.Experts = .{ .one = native.weightsOf(t, n, k), .experts = count, .repeat = repeat };
         try out.validate();
         return out;
     }
@@ -230,7 +231,7 @@ const Builder = struct {
         var rows_total: usize = 0;
         var gn_total: usize = 0;
         for (parts, 0..) |p, i| {
-            const v = try rowView(try checked(try b.stage.read(b.checkpoint, names[i]), .bf16, &.{ p.n, k }), p.span);
+            const v = try native.rowView(try native.checked(try b.stage.read(b.checkpoint, names[i]), .bf16, &.{ p.n, k }), p.span);
             slices[i] = v.host(u8)[0..v.bytes];
             rows_total += v.shape[0];
             gn_total += p.n;
@@ -309,13 +310,13 @@ const Builder = struct {
         for (suffixes, 0..) |suffix, j| names[j] = try std.mem.concat(arena.allocator(), u8, &.{ b.prefix, module, suffix });
         try b.stage.reserve(b.checkpoint, names);
         defer b.stage.reset();
-        const weight = try checked(try b.stage.read(b.checkpoint, names[0]), .u32, &.{ n, k * w.bits / 32 });
-        const scales = try checked(try b.stage.read(b.checkpoint, names[1]), .bf16, &.{ n, k / w.group });
-        const biases = try checked(try b.stage.read(b.checkpoint, names[2]), .bf16, &.{ n, k / w.group });
+        const weight = try native.checked(try b.stage.read(b.checkpoint, names[0]), .u32, &.{ n, k * w.bits / 32 });
+        const scales = try native.checked(try b.stage.read(b.checkpoint, names[1]), .bf16, &.{ n, k / w.group });
+        const biases = try native.checked(try b.stage.read(b.checkpoint, names[2]), .bf16, &.{ n, k / w.group });
         var triples: [3]projection.Triple = undefined;
         if (spans.len > triples.len or rows.len != spans.len) return error.BadProjectionShape;
         for (spans, rows, triples[0..spans.len]) |span, gn, *t| {
-            t.* = .{ .weight = try rowView(weight, span), .scales = try rowView(scales, span), .biases = try rowView(biases, span), .bits = w.bits, .group = w.group, .gn = gn, .whole = n };
+            t.* = .{ .weight = try native.rowView(weight, span), .scales = try native.rowView(scales, span), .biases = try native.rowView(biases, span), .bits = w.bits, .group = w.group, .gn = gn, .whole = n };
         }
         return b.stack(triples[0..spans.len]);
     }
@@ -399,8 +400,8 @@ const Builder = struct {
                 }, g.hidden),
                 .out = try b.linear(&.{.{ .module = try Name.full(a, prefix, "linear_attn.out_proj"), .n = g.hidden, .w = w[@backingInt(M.out)], .span = s.outputRows() }}, g.gdnValueDim()),
                 .conv = try b.conv(try Name.full(a, prefix, "linear_attn.conv1d.weight"), g.conv_kernel, g.gdnQkvDim(), &convRows),
-                .a_log = try rowView(try decayLog(try b.get(try Name.full(a, prefix, "linear_attn.A_log")), &.{g.v_heads}), s.valueRows()),
-                .dt = try rowView(try b.tensor(try Name.full(a, prefix, "linear_attn.dt_bias"), .bf16, &.{g.v_heads}), s.valueRows()),
+                .a_log = try native.rowView(try native.decayLog(try b.get(try Name.full(a, prefix, "linear_attn.A_log")), &.{g.v_heads}), s.valueRows()),
+                .dt = try native.rowView(try b.tensor(try Name.full(a, prefix, "linear_attn.dt_bias"), .bf16, &.{g.v_heads}), s.valueRows()),
                 .norm = try b.tensor(try Name.full(a, prefix, "linear_attn.norm.weight"), .bf16, &.{c.dv}),
             } },
             .attention => .{ .attention = .{
@@ -420,9 +421,9 @@ const Builder = struct {
             try b.quant(try Name.full(a, prefix, widths.leaf(c, .down)), c.hidden, c.intermediate, w[@backingInt(M.down)]),
         };
         const moe: ?Moe = if (!c.moe()) null else .{
-            .shared_gate = weightsOf(shared.?[0], c.intermediate, c.hidden),
-            .shared_up = weightsOf(shared.?[1], c.intermediate, c.hidden),
-            .shared_down = weightsOf(shared.?[2], c.hidden, c.intermediate),
+            .shared_gate = native.weightsOf(shared.?[0], c.intermediate, c.hidden),
+            .shared_up = native.weightsOf(shared.?[1], c.intermediate, c.hidden),
+            .shared_down = native.weightsOf(shared.?[2], c.hidden, c.intermediate),
             .router = try b.router(prefix, c, w[@backingInt(M.router)], w[@backingInt(M.shared_gate)]),
             .gate = try b.experts(try Name.full(a, prefix, widths.leaf(c, .egate)), c.experts, c.moe_intermediate, c.hidden, w[@backingInt(M.egate)], c.top_k + 1),
             .up = try b.experts(try Name.full(a, prefix, widths.leaf(c, .eup)), c.experts, c.moe_intermediate, c.hidden, w[@backingInt(M.eup)], c.top_k + 1),
@@ -447,33 +448,6 @@ const Part = struct {
     /// The rows this rank takes: the whole tensor unless the rank splits this matrix.
     span: cfg.Span = .{},
 };
-
-/// Rows `[span.from, end)` of `t`: rows are contiguous, so the same buffer at a later offset and a shorter shape.
-fn rowView(t: Tensor, span: cfg.Span) !Tensor {
-    if (span.len == 0) return t;
-    if (span.from == 0 and span.len == t.shape[0]) return t;
-    if (span.end() > t.shape[0]) return error.BadNativeTensor;
-    var row: usize = 1;
-    for (t.shape[1..t.rank]) |d| row *= d;
-    const elem = t.dtype.size();
-    const at = span.from * row * elem;
-    if (at % elem != 0) return error.BadNativeTensor;
-    var view = t;
-    view.offset = t.offset + at;
-    view.bytes = row * span.len * elem;
-    view.shape[0] = span.len;
-    return view;
-}
-
-fn checked(t: Tensor, dtype: cp.DType, shape: []const usize) !Tensor {
-    if (t.dtype != dtype or t.rank != shape.len or !std.mem.eql(usize, t.shape[0..t.rank], shape)) return error.BadNativeTensor;
-    return t;
-}
-
-/// A_log as stored: bf16, or f32 (mlx-vlm and mlx_lm conversions); the GDN kernels read either through weight_flags.
-fn decayLog(t: Tensor, shape: []const usize) !Tensor {
-    return checked(t, if (t.dtype == .f32) .f32 else .bf16, shape);
-}
 
 /// Graph from `checkpoint`, each Linear staged, repacked, dropped; `s` the rank's share; `owned_layers` a stage's only.
 pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, ws: *const widths.Widths, owned_layers: ?[2]usize) !Weights {
@@ -638,11 +612,6 @@ pub fn regJobs(a: std.mem.Allocator, jobs: *std.ArrayList(lane.Order), p: Linear
     if (p.runs.len == 0 and !p.bytes and !p.plain and reg_bits and p.group == 64 and p.n % 32 == 0) try jobs.append(a, .{ .w = .{ .buf = p.words.buffer, .off = p.words.offset }, .n = p.n, .k = p.k, .bits = p.bits });
 }
 
-/// A borrowed quantized tensor as the row kernels' matrix.
-fn weightsOf(t: projection.Triple, n: usize, k: usize) row_gpu.Weights {
-    return .{ .w = t.weight.buffer, .w_off = t.weight.offset, .scales = t.scales.buffer, .s_off = t.scales.offset, .biases = t.biases.buffer, .b_off = t.biases.offset, .n = n, .k = k, .group = t.group, .bits = t.bits };
-}
-
 pub fn ref(t: Tensor) Ref {
     return .{ .buffer = t.buffer, .offset = t.offset };
 }
@@ -679,13 +648,13 @@ test "repacked names the modules the graph reads only through owned copies" {
 test "A_log loads in bf16 or in f32, as mlx-vlm conversions store it, and refuses other dtypes and shapes" {
     var t: Tensor = .{ .buffer = undefined, .offset = 0, .bytes = 32 * 4, .dtype = .f32, .rank = 1 };
     t.shape[0] = 32;
-    try std.testing.expectEqual(cp.DType.f32, (try decayLog(t, &.{32})).dtype);
+    try std.testing.expectEqual(cp.DType.f32, (try native.decayLog(t, &.{32})).dtype);
     t.dtype = .bf16;
     t.bytes = 32 * 2;
-    try std.testing.expectEqual(cp.DType.bf16, (try decayLog(t, &.{32})).dtype);
+    try std.testing.expectEqual(cp.DType.bf16, (try native.decayLog(t, &.{32})).dtype);
     t.dtype = .f16;
-    try std.testing.expectError(error.BadNativeTensor, decayLog(t, &.{32}));
+    try std.testing.expectError(error.BadNativeTensor, native.decayLog(t, &.{32}));
     t.dtype = .f32;
     t.bytes = 32 * 4;
-    try std.testing.expectError(error.BadNativeTensor, decayLog(t, &.{48}));
+    try std.testing.expectError(error.BadNativeTensor, native.decayLog(t, &.{48}));
 }
