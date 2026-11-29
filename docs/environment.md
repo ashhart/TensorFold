@@ -273,6 +273,7 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_TABLE_WARM` | Exactly `0` or `1`; default off |
 | `TF_FLASHNEXT_GATHER_EARLY` | Exactly `0` or `1`; default off. `1` gathers a shared pass's n-gram rows for every stream in one pool call, so the pass shares one distinct-row read and one set of parked readers; the rows, their order and every reply are the per-stream call's |
 | `TF_FLASHNEXT_PROFILE` | Exactly `0` or `1`; default off |
+| `TF_FLASHNEXT_ROUND_PROFILE` | Exactly `0` or `1`; default off. `1` records the time of a pass's parts (input, attention, read-out, MoE, head) on the stream's clock and prints one line a pass and a totals line at release; the graph paths stand down so the marks land on real launches. With it off no event is created and the pass is byte-identical |
 | `TF_FLASHNEXT_VERIFY_HOST_LOGITS` | Exactly `0` or `1`; default off |
 | `TF_FLASHNEXT_PREFILL_MTP_LEAN` | Exactly `0` or `1`; default off. For eligible lane-free prompt-only MTP rounds, `1` keeps only the KV/indexer caches, skips unread proposal work and graph capture, and bounds each prompt piece by 3,072 rows and one quarter of the admitted scratch capacity; capacity permitting, pieces remain wider than the default 256 rows |
 | `TF_FLASHNEXT_DRAFTS` | Whole draft count; default 6, then clamped to 1 through 15 |
