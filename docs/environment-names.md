@@ -644,6 +644,7 @@ reports the setting's own value, does not count as logging.
 | `TF_INKLING2_BATCH_RESET` | release, tool, test | other |
 | `TF_INKLING2_DRAFT_HEAD_Q4` | release, tool, test | other |
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
+| `TF_INKLING2_RELBIAS` | release, tool, test | other |
 | `TF_KOLIBRI_COPIES` | release, tool, test | other |
 | `TF_KV_PAGES` | release, tool, test | other |
 | `TF_KV_POISON` | release, tool, test | other |
@@ -723,9 +724,9 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN_KV_SHARE` | release, tool, test | other |
 | `TF_QWEN_KV_SNAPSHOT_GPU` | release, tool, test | other |
 | `TF_QWEN_PDL` | release, tool, test | other |
+| `TF_QWEN_POOL_LOG` | release, tool, test | logs |
 | `TF_QWEN_PROMPT_SPLITK` | release, tool, test | other |
 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | release, tool, test | other |
-| `TF_QWEN_POOL_LOG` | release, tool, test | logs |
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
 | `TF_ROCE` | release, tool, test | other |
