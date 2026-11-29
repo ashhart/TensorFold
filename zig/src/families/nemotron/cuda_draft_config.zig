@@ -124,6 +124,17 @@ pub const Config = struct {
             c.kind = .lilicorr;
             c.rank = 0;
             c.topk = try correlatorTopk(d.object, "lilicorr_candidate_topk");
+            if (d.object.get("lilicorr_num_layers")) |val| {
+                if (val != .integer or val.integer != 2) return error.UnsupportedDraftConfig;
+            }
+            if (d.object.get("lilicorr_vector_eps")) |val| {
+                const eps = switch (val) {
+                    .float => |f| f,
+                    .integer => |i| @as(f64, @floatFromInt(i)),
+                    else => return error.BadDraftConfig,
+                };
+                if (@abs(eps - 1e-4) > 1e-9) return error.UnsupportedDraftConfig;
+            }
         }
         try slidingLayers(o, c.layers);
         const taps = d.object.get("target_layer_ids") orelse return error.BadDraftConfig;
@@ -224,7 +235,7 @@ fn whole(o: std.json.ObjectMap, key: []const u8) !usize {
 
 fn num(o: std.json.ObjectMap, key: []const u8) !f64 {
     return switch (o.get(key) orelse return error.BadDraftConfig) {
-        .integer => |i| @floatFromInt(i),
+        .integer => |i| @as(f64, @floatFromInt(i)),
         .float => |f| f,
         else => error.BadDraftConfig,
     };
