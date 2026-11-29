@@ -23,12 +23,11 @@ fn apart(a: Span, b: Span) bool {
 }
 
 /// The table of a lane on pages in reverse order (no layout of consecutive pages matches) at a pool base.
-fn table(m: sp.Map, g: geometry.Geometry, page: u64, host: []u64) !void {
+fn table(m: sp.Map, g: geometry.Geometry, host: []u64) !void {
     const ids = try gpa.alloc(u32, m.own.pages);
     defer gpa.free(ids);
     for (ids, 0..) |*id, i| id.* = @intCast(3 * (ids.len - i));
     m.fill(host, g, 0x7f00_0000_0000, ids);
-    _ = page;
 }
 
 fn onePage(at: u64, len: u64, page: u64) bool {
@@ -45,7 +44,7 @@ test "Qwen lane pieces: every piece inside one page, the copy beside no state an
         try kv.pieces.check(gpa, m.own);
         const host = try gpa.alloc(u64, States.len(g));
         defer gpa.free(host);
-        try table(m, g, page, host);
+        try table(m, g, host);
         const row = nl * g.logRowBytes();
         var state: [2 * geometry.max_layers]Span = undefined;
         for (0..nl) |l| {

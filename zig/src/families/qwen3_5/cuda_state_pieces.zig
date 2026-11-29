@@ -13,9 +13,8 @@ pub const Map = struct {
     own: pieces.Map,
     /// The copy's pieces (nl recurrences, nl tails) inside the groups: a page of `own` is one group here.
     copy: ?pieces.Map,
-    /// Log rows a full group holds, and the groups (the last may hold fewer).
+    /// Log rows a full group holds.
     group_rows: usize,
-    groups: usize,
 
     pub fn deinit(m: *Map, gpa: std.mem.Allocator) void {
         m.own.deinit(gpa);
@@ -41,7 +40,7 @@ pub const Map = struct {
         for (0..2 * nl) |i| t[2 * nl + i] = if (m.copy) |c|
             m.own.addr(2 * nl + 1 + c.at[i].page, base, ids) + c.at[i].offset
         else
-            m.own.addr(2 * nl + 1 + m.groups + i, base, ids);
+            m.own.addr(m.own.at.len - 2 * nl + i, base, ids);
     }
 };
 
@@ -72,7 +71,7 @@ pub fn plan(gpa: std.mem.Allocator, g: geometry.Geometry, page: u64) !Map {
     try sizes.append(gpa, row);
     for (0..groups) |k| try sizes.append(gpa, @min(group_rows, most_window - 1 - k * group_rows) * row);
     if (copy == null) try sizes.appendSlice(gpa, state.items);
-    return .{ .own = try pieces.pack(gpa, sizes.items, page, alignment), .copy = copy, .group_rows = group_rows, .groups = groups };
+    return .{ .own = try pieces.pack(gpa, sizes.items, page, alignment), .copy = copy, .group_rows = group_rows };
 }
 
 test {
