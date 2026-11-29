@@ -23,6 +23,7 @@ const switches = [_]Name{
     .{ .name = "TF_GLM_SHARED_EXPERT", .default = true },
     .{ .name = "TF_GLM_MOE_DIRECT" },
     .{ .name = "TF_GLM_WIDE_EXPERT_TILE" },
+    .{ .name = "TF_GLM_SPLITK_LAST", .default = true },
 };
 const counts = [_][:0]const u8{"TF_GLM_DFLASH2_LOG"};
 const reals = [_][:0]const u8{"TF_GLM_DRAFT_CONFIDENCE"};
@@ -129,27 +130,28 @@ test "GLM strict env: the DFlash2 log takes a whole count, as its old parseInt d
 }
 
 test "GLM strict env: the actual readers and the open's check keep defaults, 0 and 1, and refuse a typo" {
-    const Case = struct { name: [:0]const u8, read: *const fn () anyerror!bool };
+    const Case = struct { name: [:0]const u8, read: *const fn () anyerror!bool, default: bool = false };
     const cases = [_]Case{
         .{ .name = "TF_GLM_HOST_CACHE", .read = @import("cuda_snapshot_pages.zig").onHost },
         .{ .name = "TF_GLM_VISION_HOST", .read = @import("cuda_vision_weights.zig").onHost },
         .{ .name = "TF_GLM_VISION_FUSED", .read = @import("cuda_vision_attn.zig").wanted },
         .{ .name = "TF_GLM_PROF", .read = @import("cuda_prof.zig").Prof.wanted },
         .{ .name = "TF_GLM_WIDE_EXPERT_TILE", .read = @import("cuda_experts.zig").wideExpertTile },
+        .{ .name = "TF_GLM_SPLITK_LAST", .read = @import("cuda_b16.zig").splitkLast, .default = true },
     };
     const startup = @import("cuda_env.zig").startup;
     for (cases) |c| {
         _ = try row(c.name);
         _ = env.unsetenv(c.name);
         defer _ = env.unsetenv(c.name);
-        try t.expect(!try c.read());
+        try t.expectEqual(c.default, try c.read());
         _ = env.setenv(c.name, "0", 1);
         try t.expect(!try c.read());
         _ = env.setenv(c.name, "1", 1);
         try t.expect(try c.read());
         try startup();
         _ = env.setenv(c.name, "\t", 1);
-        try t.expect(!try c.read());
+        try t.expectEqual(c.default, try c.read());
         try startup();
         _ = env.setenv(c.name, "yes", 1);
         try t.expectError(error.InvalidEnvironment, c.read());

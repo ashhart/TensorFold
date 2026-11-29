@@ -13,6 +13,7 @@ pub const Set = struct {
     mm: ?*const mm_mod.Kernels = null,
     packs: ?*const mm_mod.Packed = null,
     prompt: bool = false,
+    splitk_last: bool = true, // TF_GLM_SPLITK_LAST: the decode tile's last CTA sums its K slices
     linear: cuda.qlinear.Linear = .{},
     copy_rows: ?cuda.Function = null,
     /// A decode window's DSA select on many CTAs (cuda_sparse.decodeSelect; TF_GLM_DSEL, default on).

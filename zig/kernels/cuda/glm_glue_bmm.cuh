@@ -31,9 +31,36 @@ __device__ __forceinline__ void stage(__nv_bfloat16 (*dst)[KS + 8], const __nv_b
 }
 
 // mma chain per slice from zero, K ascending, as Triton; decode writes slice z, prompt adds in order; tiles keep bits.
+
+// One tile's last arriving CTA reloads every slice in order, exactly as tf_glm_slice_sum does.
+template <int BN>
+__device__ __forceinline__ void reduce_last(const float* part, void* out, int64_t m, int64_t n, int sk, int f32,
+                                            unsigned* tickets) {
+  __shared__ unsigned ticket;
+  const int tid = threadIdx.x, tile = blockIdx.y * gridDim.x + blockIdx.x;
+  __threadfence();
+  __syncthreads();
+  if (tid == 0) ticket = atomicAdd(tickets + tile, 1u);
+  __syncthreads();
+  if (ticket != static_cast<unsigned>(sk - 1)) return;
+  __threadfence();
+  for (int i = tid; i < 16 * BN; i += 128) {
+    const int r = blockIdx.x * 16 + i / BN, col = blockIdx.y * BN + i % BN;
+    if (r >= m || col >= n) continue;
+    const int64_t at = static_cast<int64_t>(r) * n + col;
+    float a = __ldcg(part + at);
+    for (int s = 1; s < sk; ++s) a = a + __ldcg(part + s * m * n + at);
+    if (f32)
+      static_cast<float*>(out)[at] = a;
+    else
+      static_cast<__nv_bfloat16*>(out)[at] = __float2bfloat16_rn(a);
+  }
+  __syncthreads();
+  if (tid == 0) tickets[tile] = 0;
+}
 template <int BM, int BN, int KS, int WM, int WN>
 __device__ void bmm(const __nv_bfloat16* x, const __nv_bfloat16* w, void* out, float* part, int64_t m, int64_t x_stride,
-                    int64_t n, int64_t k, int sk, int rows, int f32) {
+                    int64_t n, int64_t k, int sk, int rows, int f32, unsigned* tickets) {
   constexpr int MT = BM / WM / 16, NT = BN / WN / 8;
   __shared__ __align__(16) __nv_bfloat16 sa[BM][KS + 8];
   __shared__ __align__(16) __nv_bfloat16 sb[BN][KS + 8];
@@ -97,6 +124,7 @@ __device__ void bmm(const __nv_bfloat16* x, const __nv_bfloat16* w, void* out, f
         else
           static_cast<__nv_bfloat16*>(out)[r * n + col] = __float2bfloat16_rn(v);
       }
+  if (!rows && sk > 1 && tickets) reduce_last<64>(part, out, m, n, sk, f32, tickets);
 }
 
 __device__ __forceinline__ void cp16(void* dst, const void* src, bool ok) {
@@ -312,25 +340,27 @@ extern "C" __global__ void __launch_bounds__(128)
 // Decode windows (under 128 rows): 16 x 64 a block of 4 warps, K 64 at a time, one K slice a block along z.
 extern "C" __global__ void __launch_bounds__(128)
     tf_glm_bmm_decode(const __nv_bfloat16* x, const __nv_bfloat16* w, void* out, float* part, int64_t m,
-                      int64_t x_stride, int64_t n, int64_t k, int sk, int f32) {
+                      int64_t x_stride, int64_t n, int64_t k, int sk, int f32, unsigned* tickets) {
   glm_pdl::enter();
-  glm_bmm::bmm<16, 64, 64, 1, 4>(x, w, out, part, m, x_stride, n, k, sk, 0, f32);
+  glm_bmm::bmm<16, 64, 64, 1, 4>(x, w, out, part, m, x_stride, n, k, sk, 0, f32, tickets);
 }
 
 // Decode windows on aligned rows as Triton's _bmm stages a row (cuda_b16.decodeTile, 4 warps): 16 x BN, K 64, slice z.
 namespace glm_bmm {
 template <int BN, int ST>
 __device__ __forceinline__ void dec_tile(const __nv_bfloat16* x, const __nv_bfloat16* w, void* out, float* part,
-                                         int64_t m, int64_t x_stride, int64_t n, int64_t k, int sk, int f32) {
+                                         int64_t m, int64_t x_stride, int64_t n, int64_t k, int sk, int f32,
+                                         unsigned* tickets) {
   void* o = sk > 1 ? static_cast<void*>(part + blockIdx.z * m * n) : out;
   bmm_tiles<16, BN, 64, ST, 1, 4, false, true>(x, w, o, m, x_stride, n, k, sk, sk > 1 ? 1 : f32);
+  if (sk > 1 && tickets) reduce_last<BN>(part, out, m, n, sk, f32, tickets);
 }
 }  // namespace glm_bmm
 #define TF_GLM_DEC_TILE(name, BN, ST)                                                                              \
   extern "C" __global__ void __launch_bounds__(128)                                                                \
       name(const __nv_bfloat16* x, const __nv_bfloat16* w, void* out, float* part, int64_t m, int64_t x_stride,  \
-           int64_t n, int64_t k, int sk, int f32) { glm_pdl::enter();                                              \
-    glm_bmm::dec_tile<BN, ST>(x, w, out, part, m, x_stride, n, k, sk, f32);                                       \
+           int64_t n, int64_t k, int sk, int f32, unsigned* tickets) { glm_pdl::enter();                        \
+    glm_bmm::dec_tile<BN, ST>(x, w, out, part, m, x_stride, n, k, sk, f32, tickets);                            \
   }
 TF_GLM_DEC_TILE(tf_glm_bmm_d32s1, 32, 1)
 TF_GLM_DEC_TILE(tf_glm_bmm_d32s2, 32, 2)

@@ -39,7 +39,7 @@ const Launch = struct {
         const sizes: []const u8 = switch (id) {
             ids.norm => "88888844",
             ids.rows, ids.tile, ids.tile1 => "888888844",
-            ids.decode, ids.d32s1, ids.d32s2, ids.d32s3, ids.d64s2 => "8888888844",
+            ids.decode, ids.d32s1, ids.d32s2, ids.d32s3, ids.d64s2 => "88888888448",
             else => "",
         };
         for (sizes, 0..) |size, i| {
@@ -79,6 +79,7 @@ fn check(prefill: bool, head: bool, rows: usize) !void {
     mods.copy_rows = undefined;
     mods.dsel = false;
     mods.dscore = null;
+    mods.splitk_last = true;
     mods.mla = null;
     var one: [1]fw.Rank = .{.{ .w = &w, .st = &st, .b = &b }};
     const f: fw.Forward = .{ .d = &d, .m = &mods, .stream = .{ .d = &d, .handle = null }, .ranks = &one, .exchange = .local };
