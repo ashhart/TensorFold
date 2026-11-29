@@ -269,7 +269,7 @@ async function main() {
 
     // The production registration must use the launch-aware path, not the saved preference map.
     const here = path.dirname(fileURLToPath(import.meta.url))
-    const mainApp = await fs.readFile(path.join(here, '../../main-app.ts'), 'utf8')
+    const mainApp = await fs.readFile(path.join(here, '../../main-app-host.ts'), 'utf8')
     assert.ok(mainApp.includes('.requestLogPath()'), 'the Activity default path reads the running launch')
     assert.ok(!mainApp.includes('envOverrides().TENSORFOLD_REQUEST_LOG'), 'the Activity default path never reads the saved map')
     assert.ok(mainApp.includes('engineService()?.requestLogPath() })'), 'an absent service answers undefined so the parent environment still governs')
