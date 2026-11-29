@@ -298,7 +298,6 @@ pub const Metal = struct {
     }
 
     /// The tokens argmaxRows picked for rows [first, first + rows).
-
     pub fn picked(b: *const Metal, first: usize, rows: usize, out: []u32) !void {
         if (b.runner.reduce != null) return pair_mod.seamPicked(b.runner, first, rows, out); // the round's own head seam decides; rank 1's local argmax would not
         const picks: [*]const contract.Pick = @ptrCast(@alignCast(b.picks.contents()));
@@ -388,7 +387,6 @@ pub const Metal = struct {
     }
 
     // -- the vtable ---------------------------------------------------------------------------------------------
-
 
     const prefillFn = backend_fns.prefillFn;
     const firstFn = backend_fns.firstFn;

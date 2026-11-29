@@ -159,8 +159,6 @@ fn readMemory(_: ?*anyopaque, reset_peak: bool) ?api.Memory {
     return cache_fit.hostMemory(0, reset_peak);
 }
 
-pub const words = pair_flags.words; // the words for a request the engine refuses
-
 /// The prompt cache's copies of a stream's slot (snapshot.zig): its DeltaNet states, K/V rows and taps ring.
 const Snaps = struct {
     fn host(ptr: *anyopaque) *Host {
@@ -291,7 +289,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     const h = try attach(gpa, io, model, null, with, a, why, pair, fp);
     h.owns_model = true;
     h.pair = pair;
-    h.hw = hw;
+    h.hw = hw; // the host owns the seam and the device from here
     return h;
 }
 
@@ -399,10 +397,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q
     if (kv_step) |s| std.log.info("qwen27: K/V grows as used: a slot starts at {d} rows and grows by {d} or a quarter, up to {d}", .{ q.kv_grow.first(s, capacity + window), s, capacity + window });
     errdefer h.runner.deinit();
     h.pair = pair;
-    if (pair) |p| {
-        try pair_flags.refuseStreams(true, slots, why);
-        try pair_mod.wire(gpa, h, p, model.device);
-    }
+    if (pair) |p| try pair_mod.admitStreams(gpa, h, p, slots, model.device, why);
     if (profileEvery()) |every| {
         h.trace = .{ .queue = model.queue, .report_every = every }; // enabled once measure() has priced the windows
         h.runner.profile(&h.trace.?);
@@ -459,7 +454,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q
     // a pair's /health names the two-Mac mode (the oracle recorder refuses it); one Mac's Info is main's
     h.host = api.LaneHost.init(gpa, io, &h.core, pair_flags.withPolicy(api.Info{ .name = "qwen27", .draft_kv = @import("qwen27_draft.zig").draftKv(draft_model, mtp_on, head_kv), .draft_sources = .{ .drafter = if (h.draft) |d| .{ .kind = d.model.graph.config.kind(), .name = o.drafter_name orelse o.drafter orelse "" } else if (mtp_on) .{ .kind = "MTP", .name = q.gpu_weights.mtp_file } else null }, .structures = @import("qwen27_masks.zig").supported, .penalties = true, .lanes = slots, .context_window = capacity, .prefill_step = @intCast(h.back.chunk), .decode_share = o.decode_share, .vision = offer }, pair != null));
     h.host.memory = .{ .ctx = h, .read = readMemory };
-    h.host.explain = .{ .text = words };
+    h.host.explain = .{ .text = pair_flags.words }; // the words for a request the engine refuses
     h.host.decoded_rows = true; // a reply's rows prefill with the bits decoding gave them, with the cache on or off
     // A lone greedy request keeps its long-copy tail on the narrow tensor window; arrivals yield to lanes.
     if (h.draft != null and serial) h.host.lone = .{ .ctx = h, .run = Host.lone };
