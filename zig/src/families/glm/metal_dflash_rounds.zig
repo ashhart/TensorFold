@@ -13,6 +13,7 @@ const host = @import("backend.zig");
 const source_mod = @import("metal_dflash_source.zig");
 const head_mod = @import("metal_dflash_head_depth.zig");
 const passes_mod = @import("metal_dflash_passes.zig");
+const policy_mod = @import("metal_dflash_policy.zig");
 pub const Job = passes_mod.Job;
 pub const sharePass = passes_mod.sharePass;
 pub const Plan = passes_mod.Plan;
@@ -100,17 +101,8 @@ pub const StreamRounds = struct {
 const dflash_prior = [_]f64{ 0.85, 0.80, 0.80, 0.80, 0.80, 0.75, 0.70 };
 const sampled_rule: source_mod.Rule = .{ .first_dflash = 4 };
 
-/// Prompts past this length draft with the MTP head (the head won at 64K).
-pub const default_max_ctx = 32768;
-
-/// Which streams DFlash2 drafts for: prompts within `max_ctx`; longer prompts use the MTP head.
-pub const Policy = struct {
-    max_ctx: u64 = default_max_ctx,
-
-    pub fn ok(p: Policy, len: u64) bool {
-        return p.max_ctx == 0 or len <= p.max_ctx;
-    }
-};
+pub const default_max_ctx = policy_mod.default_max_ctx;
+pub const Policy = policy_mod.Policy;
 
 /// The rounds over the slots: a stream's StreamRounds by slot, its context made at its first token.
 pub const Rounds = struct {
@@ -130,11 +122,12 @@ pub const Rounds = struct {
 
     pub fn init(gpa: std.mem.Allocator, sl: *slots_mod.Slots, model: *model_mod.Model, taps: *taps_mod.Taps) !*Rounds {
         const cut = try confidence();
+        const max_ctx = try policy_mod.maxCtx();
         const r = try gpa.create(Rounds);
         errdefer gpa.destroy(r);
         const streams = try gpa.alloc(?*StreamRounds, sl.slots.len);
         @memset(streams, null);
-        r.* = .{ .gpa = gpa, .sl = sl, .model = model, .taps = taps, .streams = streams, .cut = cut };
+        r.* = .{ .gpa = gpa, .sl = sl, .model = model, .taps = taps, .streams = streams, .cut = cut, .policy = .{ .max_ctx = max_ctx } };
         return r;
     }
 
