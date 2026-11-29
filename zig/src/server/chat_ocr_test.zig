@@ -180,3 +180,64 @@ test "ocr chat: frames: chat.prepare carries each image part's frame from the pr
     try t.expectEqual(@as(?api.Size, .{ .width = 7, .height = 7 }), p.frames[0]);
     try t.expectEqual(@as(usize, 1), p.request.images.len);
 }
+
+test "HTTP limits: default image data URL refusal keeps main's full error body" {
+    const name = "TENSORFOLD_HTTP_STRICT_INPUT_LIMITS";
+    const saved = if (std.c.getenv(name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        _ = if (saved) |v| @import("sys").env.setenv(name, v, 1) else @import("sys").env.unsetenv(name);
+        if (saved) |v| t.allocator.free(v);
+    }
+    try t.expectEqual(@as(c_int, 0), @import("sys").env.unsetenv(name));
+
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const payload = try a.alloc(u8, (30 << 20) + 1);
+    @memset(payload, 'x');
+    const url = try std.fmt.allocPrint(a, "data:image/png,{s}", .{payload});
+    const body = try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"messages\":[{{\"role\":\"user\",\"content\":" ++
+        "[{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"{s}\"}}}}]}}]}}", .{url});
+
+    var dummy: u8 = 0;
+    var script: Script = .{
+        .window = 4096,
+        .vision = .{
+            .ctx = &dummy,
+            .prepare = framed,
+            .image_token = '#',
+            .image_tokens = 64,
+            .max_images = 4,
+        },
+    };
+    var srv = try Server.init(t.allocator, t.io, script.engine(), PlaceText.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+    var wire: @import("image_test_harness.zig").Wire = .{ .a = a };
+    var headers = [_]@import("http_conn.zig").Header{
+        .{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) },
+    };
+    var conn: @import("http_conn.zig").Conn = .{
+        .fd = -1,
+        .peer = "",
+        .buf = try a.dupe(u8, body),
+        .end = body.len,
+        .gpa = a,
+        .method = "POST",
+        .path = "/v1/chat/completions",
+        .version = "HTTP/1.1",
+        .headers = &headers,
+        .write_hooks = .{ .ctx = &wire, .write = @import("image_test_harness.zig").Wire.write },
+    };
+    defer conn.deinit();
+    @import("openai.zig").post(srv, &conn, a, true);
+    const split = std.mem.indexOf(u8, wire.bytes.items, "\r\n\r\n") orelse return error.NoReply;
+    try t.expect(std.mem.startsWith(u8, wire.bytes.items, "HTTP/1.1 400 "));
+    const main_body = "{\"error\": {\"message\": \"image data URL exceeds the encoded byte limit\", " ++
+        "\"type\": \"invalid_request_error\"}}";
+    try t.expectEqualStrings(main_body, wire.bytes.items[split + 4 ..]);
+}
