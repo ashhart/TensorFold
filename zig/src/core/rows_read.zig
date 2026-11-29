@@ -24,7 +24,11 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
     errdefer f.drop(r.family.ptr, saved);
     var bytes: u64 = 0;
     for (plan.pieces) |p| {
-        if (ahead) |a| try scatter(r, p.name, prefetch.ext(p.kind), saved, plan.rangesOf(p), a.payload(p)) else bytes += try one(r, p.name, p.kind, prefetch.ext(p.kind), p.at, plan.rangesOf(p), saved);
+        if (ahead) |a| {
+            const payload = a.payload(p);
+            try scatter(r, p.name, prefetch.ext(p.kind), saved, plan.rangesOf(p), payload);
+            r.read_cache.remember(r.gpa, p.name, p.kind, payload);
+        } else bytes += try one(r, p.name, p.kind, prefetch.ext(p.kind), p.at, plan.rangesOf(p), saved);
     }
     if (ahead) |a| bytes = a.disk;
     const ns = if (ahead) |a| a.ns else write.nowNs() - t0;
@@ -39,6 +43,12 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
 
 /// One file's payload read past the page cache, checked, and copied into `ranges` of `saved`; its bytes on disk.
 fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: []const image.Range, saved: pc.Saved) !u64 {
+    if (r.read_cache.get(r.gpa, name, kind)) |cached| {
+        if (cached.len != image.total(ranges)) return bad(r, name, ext, error.RowsRead);
+        try scatter(r, name, ext, saved, ranges, cached);
+        r.read_cache.enforce(r.gpa);
+        return 0;
+    }
     const n = image.total(ranges);
     var buf: [1200]u8 = undefined;
     const p = try file.path(&buf, r.dir, &chain.hex(name), ext, false);
@@ -48,6 +58,7 @@ fn one(r: *Rows, name: Name, kind: file.Kind, ext: []const u8, at: u32, ranges: 
     const stage = try r.staged(n);
     const got = file.payload(&o, stage) catch |err| return bad(r, name, ext, err);
     try scatter(r, name, ext, saved, ranges, got);
+    r.read_cache.remember(r.gpa, name, kind, got);
     return o.trailer.payload + o.trailer.meta + @sizeOf(file.Trailer);
 }
 
@@ -68,6 +79,7 @@ fn scatter(r: *Rows, name: Name, ext: []const u8, saved: pc.Saved, ranges: []con
 fn bad(r: *Rows, name: Name, ext: []const u8, err: anyerror) anyerror {
     r.counts.failed += 1;
     pc.note("imprint: a disk {s} failed its check ({s}); it and the states naming it are forgotten", .{ if (std.mem.eql(u8, ext, ".blk")) "block" else "state", @errorName(err) });
+    r.read_cache.invalidate(r.gpa, name, if (std.mem.eql(u8, ext, ".blk")) .block else .state);
     write.fence(r);
     rows_store.unlinkName(r.dir, name, ext);
     if (std.mem.eql(u8, ext, ".blk")) _ = r.blocks.remove(chain.stem(name));
