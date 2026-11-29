@@ -23,7 +23,8 @@ pub fn confine() void {
     if (executableDir(&buf)) |dir| {
         folders[0] = copy(0, dir);
         var lib: [std.fs.max_path_bytes]u8 = undefined;
-        if (resolve(&lib, &.{ dir, "..", "lib" })) |path| folders[1] = copy(1, path);
+        var real: [std.fs.max_path_bytes]u8 = undefined;
+        if (resolve(&lib, &.{ dir, "..", "lib" })) |path| folders[1] = copy(1, target(path, &real) orelse path);
     }
     confined.store(true, .release);
 }
@@ -51,7 +52,7 @@ pub fn allows(path: []const u8) bool {
     return false;
 }
 
-/// A bare name only from `runtime_names`; a path, after `..` is resolved, only inside `engine` or `system_folders`.
+/// A bare name only from `runtime_names`; a path by the file its own spelling opens, inside a listed folder.
 pub fn allowedIn(engine: []const []const u8, path: []const u8) bool {
     if (std.mem.indexOfScalar(u8, path, '/') == null) {
         for (runtime_names) |name| if (std.mem.eql(u8, path, name)) return true;
@@ -59,14 +60,25 @@ pub fn allowedIn(engine: []const []const u8, path: []const u8) bool {
     }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const at_exe = "@executable_path/";
-    const full = if (std.mem.startsWith(u8, path, at_exe))
-        resolve(&buf, &.{ engine[0], path[at_exe.len..] })
-    else if (path[0] == '/') resolve(&buf, &.{path}) else null; // a relative path would be read from the working dir
-    const lexical = full orelse return false;
+    const spelled = if (std.mem.startsWith(u8, path, at_exe))
+        std.fmt.bufPrint(&buf, "{s}/{s}", .{ engine[0], path[at_exe.len..] }) catch return false
+    else if (path.len > 0 and path[0] == '/') path else return false; // a relative path would be read from the working dir
     var real: [std.fs.max_path_bytes]u8 = undefined;
-    const p = target(lexical, &real) orelse lexical; // a symlink is judged by the file it names, not by its own folder
+    const p = target(spelled, &real) orelse {
+        // no such file on disk: only dyld's shared cache serves one, by its exact spelling in a system folder
+        if (dotted(spelled)) return false;
+        for (system_folders) |folder| if (std.mem.startsWith(u8, spelled, folder)) return true;
+        return false;
+    };
     for (engine) |folder| if (folder.len > 1 and inside(folder, p)) return true;
     for (system_folders) |folder| if (std.mem.startsWith(u8, p, folder)) return true;
+    return false;
+}
+
+/// Whether a path has a `.` or `..` part or an empty one, whose meaning depends on the folders on disk.
+fn dotted(path: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, path[1..], '/');
+    while (parts.next()) |part| if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return true;
     return false;
 }
 
