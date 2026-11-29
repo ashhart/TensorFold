@@ -174,7 +174,7 @@ pub fn build(gpa: std.mem.Allocator, id: [16]u8, tokens: []const u32, st: State)
     var bytes: u64 = 0;
     for (parts) |p| bytes += p.bytes.len;
     const laid = try p2.layers(a, parts);
-    b.exp = .{ .handoff = id, .tokens = try a.dupe(u32, tokens), .first_token = 0, .tokens_per_row = 1, .layers = laid.layers, .sources = laid.sources };
+    b.exp = .{ .handoff = id, .tokens = try a.dupe(u32, tokens), .first_token = 0, .tokens_per_row = 1, .layers = laid.layers, .sources = laid.sources, .recurrent = true };
     b.bytes = bytes;
     return b;
 }

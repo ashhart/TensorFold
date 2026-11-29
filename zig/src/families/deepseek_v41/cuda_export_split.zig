@@ -62,7 +62,11 @@ pub const Follower = struct {
         errdefer if (x.dir) |d| gpa.free(d);
         if (dump) |d| x.dir = try std.fmt.allocPrint(gpa, "{s}/shard{d}", .{ d, m.rank() });
         const opts: serve.Options = .{ .link = link, .dump = x.dir, .model = checkpoint, .held_bytes = cap << 30, .shard = m.rank(), .shards = x.ss.kx.world };
-        x.produce = try serve.Produce.open(gpa, io, x.source.source(), opts, problem);
+        x.produce = serve.Produce.open(gpa, io, x.source.source(), opts, problem) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            if (problem.*.len == 0) problem.* = @errorName(err);
+            return error.ExportRefused;
+        };
         log.info("dsv41 handoff export: shard {d} of {d} on link {s}{s}{s}", .{ opts.shard, opts.shards, link orelse "none", if (x.dir != null) ", files under " else "", x.dir orelse "" });
         return x;
     }
