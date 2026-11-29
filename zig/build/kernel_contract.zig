@@ -136,6 +136,13 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-fatbin-zstd-host", "Bounded compressed-image reader and encoded expansion controls").dependOn(&zstd.step);
     step.dependOn(&zstd.step);
+    const out_sums = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_out_sums_inputs.zig"),
+        .target = b.graph.host,
+        .imports = &.{.{ .name = "contract", .module = module(b, b.graph.host, .debug) }},
+    }) }));
+    b.step("test-q27-out-sums-host", "BF16 output sums keep a discriminating accumulator fixture").dependOn(&out_sums.step);
+    step.dependOn(&out_sums.step);
     const delta = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/delta_slots_contract_test.zig"),
         .target = b.graph.host,
@@ -212,6 +219,38 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "inkling2_runtime_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig") }) },
         },
     }) });
+    const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_mixed_run.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal_mod }, .{ .name = "tensorfold", .module = engine }, .{ .name = "contract", .module = module(b, target, .ReleaseSafe) } },
+    }) });
+    b.step("tf-q27-mixed", "Build mixed-input attention intermediate and cache byte checks").dependOn(&b.addInstallArtifact(mixed_check, .{}).step);
+    const qk_check = b.addExecutable(.{ .name = "tf-q27-qk", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_qk_run.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal_mod }, .{ .name = "tensorfold", .module = engine }, .{ .name = "contract", .module = module(b, target, .ReleaseSafe) } },
+    }) });
+    b.step("tf-q27-qk", "Build fused Q/K norm and RoPE intermediate and cache byte checks").dependOn(&b.addInstallArtifact(qk_check, .{}).step);
+    const cache_check = b.addExecutable(.{ .name = "tf-q27-qk-cache", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_qk_cache_run.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal_mod }, .{ .name = "tensorfold", .module = engine }, .{ .name = "contract", .module = module(b, target, .ReleaseSafe) } },
+    }) });
+    b.step("tf-q27-qk-cache", "Build fused Q/K cache and packed-query byte checks").dependOn(&b.addInstallArtifact(cache_check, .{}).step);
+    const sums_check = b.addExecutable(.{ .name = "tf-q27-out-sums", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_out_sums_run.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal_mod }, .{ .name = "tensorfold", .module = engine }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "contract", .module = module(b, target, .ReleaseSafe) } },
+    }) });
+    b.step("tf-q27-out-sums", "Build every real Qwen27 layer's stored-output sums and projection byte check").dependOn(&b.addInstallArtifact(sums_check, .{}).step);
     const install = b.addInstallArtifact(exe, .{});
     b.step("tf-kernel-contract", "Build the kernel contract's Metal gates and controls (no run)").dependOn(&install.step);
     const exl3_suites = b.step("test-dsv41-exl3-contract", "DeepSeek V4.1 EXL3 contract suites free all they took when an allocation fails; short tables refused");
@@ -312,6 +351,8 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     runner.root_module.addAnonymousImport("fatbin_h3", .{ .root_source_file = h3 orelse b.addWriteFiles().add("h3.fatbin", "") });
     const names = [2][]const u8{ "h3_image_decoder", "h3_image_prompt" };
     for (names, h3_image) |n, file| runner.root_module.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = file orelse b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
+    const runner_install = b.addInstallArtifact(runner, .{});
+    b.step("install-cuda-contract-runner", "Install the CUDA contract runner without executing it").dependOn(&runner_install.step);
     const install = b.step("kernel-contract-fatbins", "Install all CUDA contract images (fatbin/)");
     if (controls) |file| install.dependOn(&b.addInstallFile(file, "fatbin/contract_controls.fatbin").step);
     if (h3) |file| install.dependOn(&b.addInstallFile(file, "fatbin/h3.fatbin").step);
@@ -331,5 +372,7 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     const int4 = b.addRunArtifact(runner);
     int4.addArg("int4-contract");
     b.step("int4-contract", "The GPTQ int4 experts and head through gates 1-4 on this GPU, each planted control red").dependOn(&int4.step);
+    const prompt_gemm_profile = b.addInstallArtifact(runner, .{});
+    b.step("cuda-prompt-gemm-profile", "Install profiler-bearing CUDA runner without device execution").dependOn(&prompt_gemm_profile.step);
     return install;
 }

@@ -16,6 +16,8 @@ pub const atomic_file = @import("atomic_file.zig");
 pub const folder_lock = @import("folder_lock.zig");
 /// Original-span matching through arbitrarily nested percent encoding.
 pub const credential = @import("credential.zig");
+/// The rank group's key and the proof every rank connection makes before its first protocol byte.
+pub const rank_auth = @import("rank_auth.zig");
 
 /// std.posix, or its sockets, signals and limits over Winsock and console events.
 pub const posix = if (windows) @import("win_posix.zig") else std.posix;
@@ -23,6 +25,7 @@ pub const posix = if (windows) @import("win_posix.zig") else std.posix;
 /// A library by path or by name. A bare name is never looked for in the working directory, on any system.
 pub const DynLib = if (windows) WinDynLib else if (builtin.os.tag == .macos) MacDynLib else std.DynLib;
 pub const experimental = @import("experimental.zig");
+pub const process_resident = @import("process_resident.zig");
 pub const memory_policy = @import("memory_policy.zig");
 pub const machine = @import("machine.zig");
 pub const working_set = @import("working_set.zig");

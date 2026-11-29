@@ -22,6 +22,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TENSORFOLD_RESTORE_PREFETCH_GIB` | Whole unsigned 64-bit GiB count, capped at 16777216; default 16 |
 | `TENSORFOLD_RESTORE_PREFETCH_MS` | Whole unsigned 64-bit milliseconds, capped at 1099511627776; default 30000 |
 | `TENSORFOLD_TOOL_ID_KEY_FILE` | The path of the file that holds the key for tool-call ids and cache salts ([API](api.md#messages-and-tools)). The file must be a regular file, not a link, that only its owner can read or write (`chmod 600`), with 32 to 4096 bytes in it, and the path must not contain control characters. When this is unset, each server process makes its own random key. If the file is wrong, the server does not start; the message names this setting but never shows the path or what the file holds |
+| `TF_RANK_SECRET_FILE` | The path of the file that holds the key the ranks of a multi-GPU group prove to each other ([SECURITY.md](../SECURITY.md#ranks-on-more-than-one-host)). The file must be a regular file (a symbolic link to one is followed) that only its owner can read or write (`chmod 600`), with 32 to 4096 bytes in it, and the path must not contain control characters. When this is unset or blank, ranks meet only on one host. `serve --rank-secret FILE` sets it |
 | `TF_STARTUP_RECEIPT` | Exactly `0` or `1`; default off. `1` writes the startup and first completion receipts |
 | `TENSORFOLD_DEVICE_CHECK` | Exactly `0` or `1`; default 1. `0` skips serve's pre-load check against the saved [device profile](device.md) |
 | `TF_SHARED_PRICE_LOG` | Exactly `0` or `1`; default off. `1` logs, at an engine's first priced shared round, the load-time shared forward costs and head steps, then one `shared price: round` line a priced shared round: its trial flag, rows, time, each stream's drafts and next depth, the plain and row prices and each stream's acceptance estimates |
@@ -39,10 +40,13 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_Q27_DFLASH_ABSORB_BATCH` | Qwen3.8-27B on Metal: exactly `0` or `1`; default `0`. `1` absorbs a shared round's new DFlash2 taps for up to 128 rows across streams in one pass, each stream's results in its own caches. |
 | `TF_Q27_KV_GROW` | Qwen3.8-27B on Metal: `0` (the default: every slot holds the whole context) or a row count that is a multiple of 16, at most 4294967280; blank and other text are refused. A slot starts at that many rows, grows to a need rounded up to the step or a quarter more, at most the context, and gives the rows back when its stream ends; drafter tap rings grow the same way. Read when the K/V is not paged; checked at every Metal start |
 | `TF_MTP_DRAFTS` | Whole u32 count, clamped to 1 through the drafter's window less one (`0` is clamped to `1` on SenseNova-Loop MTP); existing depth when unset (`3` on SenseNova-Loop MTP) |
+| `TF_CUDA_PREFILL_TRACE` | Exactly `0` or `1`; default off. One Qwen CUDA prompt stage ledger on stderr; event polling only, no additional waits. Physical RSS peak is process lifetime including instrumentation. |
 | `TF_TIMING` | Exactly `0` or `1`; default off (each call's wall time on stderr while set) |
 | `TF_NO_TREES` | Exactly `0` or `1`; default off. `1` keeps the CUDA drafter's chains only, and retains precedence over `TF_DRAFT_NODES` |
 | `TF_DFLASH_QL_SPAN` | Exactly `0` or `1`; default off. `1` drafts a ModelOpt NVFP4 or FP8 head over the DFlash2 vocabulary spans; other head formats stay whole |
 | `TF_DFLASH_GRAPH` | Exactly `0` or `1`; default off. `1` replays DFlash2 holds and live absorbs from CUDA graphs, with the same kernels and arguments in the same order |
+| `TF_QWEN_DRAFT_FULL_HEAD` | Exactly `0` or `1`; default on. Read once when a CUDA DFlash2 drafter starts. Every hold with a wide stream goes through one full head, one top-k and one word readback; `0` restores the split path, and all-narrow holds are unchanged |
+| `TF_QWEN_GRAPH_STATS` | Exactly `0` or `1`; default off. Read once when a CUDA DFlash2 drafter starts. `1` prints per-stream-count, width-mode and width-mask hold counters at shutdown: captures, replays, eager frames, key misses, evictions and width-not-graphable frames. It changes no launches or tokens |
 | `TF_MTP_TREES` | Exactly `0` or `1`; default off (1 turns the MTP drafter's trees on) |
 | `TF_MTP_BATCH` | Exactly `0` or `1`; default on. `0` keeps one stream at a time |
 | `TF_QWEN_KEEP_LATE` | Exactly `0` or `1`; default off |
@@ -307,3 +311,15 @@ The default path, with the switch unset, retains its existing plan, allocations 
 This is a capacity tradeoff, not a speed claim: attention reads mapped host KV over the device interconnect.
 Set `--prompt-cache-gib` explicitly to bound the separate host prompt cache.
 Host-on inference equality and performance on a discrete GPU remain device checks, not host-test results.
+
+The CUDA prefill trace selects the first Qwen CUDA request after setup until stream release, including its target prompt and trailing
+DFlash2/MTP final-row prompt absorb after first-token sampling. Only prompt callbacks are traced. Use one request per process for cold comparisons. It records nested intervals,
+not additive phase totals. Prompt chunks run eager on this path; capture/replay counters report actual driver calls.
+The records use `sequence` and `parent` because completion can arrive out of order. A pending event is polled at
+existing waits and callbacks. Teardown emits unresolved times as null and marks the record incomplete; it adds no wait.
+A captured tap gather has no separate event time; its executed graph is timed by the enclosing absorb interval.
+`layers_run` includes a partially executed final layer; `unread_last_layer` and its skipped output rows name that cut.
+Restored-token/KV/recurrent flags report a successful restore path, not a byte hash of the resulting state.
+Linux RSS and VmHWM are physical process observations, including trace overhead; VmHWM is a lifetime high-water mark.
+CUDA and pinned peaks are owned-buffer counters since their existing last reset, not a sum with RSS or driver-private memory.
+The trace does not reset these counters. Null physical fields and incomplete/event-unavailable rows cannot qualify a run.
