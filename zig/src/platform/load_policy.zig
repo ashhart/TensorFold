@@ -62,7 +62,7 @@ pub fn allowedIn(engine: []const []const u8, path: []const u8) bool {
     const at_exe = "@executable_path/";
     const spelled = if (std.mem.startsWith(u8, path, at_exe))
         std.fmt.bufPrint(&buf, "{s}/{s}", .{ engine[0], path[at_exe.len..] }) catch return false
-    else if (path.len > 0 and path[0] == '/') path else return false; // a relative path would be read from the working dir
+    else if (path.len > 0 and path[0] == '/') path else return false; // a relative path: read from the working dir
     var real: [std.fs.max_path_bytes]u8 = undefined;
     const p = target(spelled, &real) orelse {
         // no such file on disk: only dyld's shared cache serves one, by its exact spelling in a system folder
