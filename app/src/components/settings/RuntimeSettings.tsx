@@ -9,6 +9,7 @@ import { ContextPressure } from '../ContextPressure'
 import { updateStatusLabel } from '../../lib/update-status'
 import { UpdateActions } from '../UpdateActions'
 import { AdvancedSection, Section, SettingsPane, type SettingsSectionContext } from './shared'
+import { RequestLogPanel } from './RequestLogPanel'
 
 export function RuntimeSettings({ ctx }: { ctx: SettingsSectionContext }) {
   const tx = useAuthoredText()
@@ -242,6 +243,9 @@ export function RuntimeSettings({ ctx }: { ctx: SettingsSectionContext }) {
             )}
           </div>
         </AdvancedSection>
+        <Section title={tx("Activity")}>
+          <RequestLogPanel />
+        </Section>
               </SettingsPane>
 
   )

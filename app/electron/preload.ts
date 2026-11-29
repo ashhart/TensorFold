@@ -5,6 +5,7 @@ import { workspaceBackupPreload } from './preload/workspace-backup'
 import { readableExportPreload } from './preload/readable-export'
 import { conversationSearchPreload } from './preload/conversation-search'
 import { documentLibraryPreload } from './preload/document-library'
+import { requestLogViewPreload } from './preload/request-log-view'
 import { googleWorkspacePreload } from './preload/google-workspace'
 import { modelBenchmarkPreload } from './preload/model-benchmark'
 import { enginePreload } from './preload/engine'
@@ -49,6 +50,7 @@ const api = {
   ...readableExportPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...conversationSearchPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...documentLibraryPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
+  ...requestLogViewPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...modelBenchmarkPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...enginePreload((channel, ...args) => ipcRenderer.invoke(channel, ...args), subscribe),
   ...composerDraftsPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args), subscribe),
@@ -570,7 +572,6 @@ const api = {
   executeMitigation: (id: string, mitigationId: string): Promise<Incident> => ipcRenderer.invoke('incidents:executeMitigation', id, mitigationId),
   scanIncident: (id: string): Promise<Incident> => ipcRenderer.invoke('incidents:scan', id),
   generatePostmortem: (id: string): Promise<Incident> => ipcRenderer.invoke('incidents:postmortem', id),
-
   listClis: (): Promise<CliDefinition[]> => ipcRenderer.invoke('terminal:listClis'),
   listCliTools: (): Promise<CliToolStatus[]> => ipcRenderer.invoke('terminal:listCliTools'),
   startTerminal: (projectId: string, cliId: string, opts?: { command?: string; label?: string }): Promise<CliSession> => ipcRenderer.invoke('terminal:start', { projectId, cliId, command: opts?.command, label: opts?.label }),
@@ -588,13 +589,9 @@ const api = {
   onTerminalStatus: (cb: (p: { sessionId: string; status: CliSession['status']; orchestratorHostId?: string | null }) => void) => { const h = (_e: unknown, p: { sessionId: string; status: CliSession['status']; orchestratorHostId?: string | null }) => cb(p); ipcRenderer.on('terminal:status', h); return () => ipcRenderer.removeListener('terminal:status', h) },
   onTerminalSessions: (cb: (p: { projectId: string; sessions: CliSession[]; orchestratorHostId?: string | null }) => void) => { const h = (_e: unknown, p: { projectId: string; sessions: CliSession[]; orchestratorHostId?: string | null }) => cb(p); ipcRenderer.on('terminal:sessions', h); return () => ipcRenderer.removeListener('terminal:sessions', h) },
 
-  // window controls (used on non-mac or custom buttons)
   windowAction: (action: 'minimize' | 'maximize' | 'close'): Promise<void> => ipcRenderer.invoke('window:action', action),
 } satisfies StudioApiContract
-
 contextBridge.exposeInMainWorld('tensorfoldStudio', api)
-// Compatibility aliases for existing integrations.
 contextBridge.exposeInMainWorld('vontra', api)
-
 export type TensorFoldStudioApi = typeof api
 import type { ProviderGenerationProbe } from './agent/provider-generation-probe'

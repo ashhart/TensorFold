@@ -19,6 +19,7 @@ export const STUDIO_API_SCHEMA = {
   workspaceBackupList: 'method', workspaceBackupPreviewExport: 'method', workspaceBackupExport: 'method', workspaceBackupPreviewRestore: 'method', workspaceBackupApplyRestore: 'method', workspaceBackupCancel: 'method',
   verifyTelegram: 'method', configureTelegramRemote: 'method', listTelegramRemoteTargets: 'method',
   getComposerDraft: 'method',
+  requestLogViewRead: 'method',
   saveComposerDraft: 'method',
   clearComposerDraft: 'method',
   onComposerDraftFlush: 'subscription',

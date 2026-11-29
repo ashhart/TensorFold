@@ -247,6 +247,17 @@ export class EngineService {
     return this.preferences.get().envOverrides
   }
 
+  // A running launch keeps its TENSORFOLD_REQUEST_LOG; a stopped engine follows the saved preference.
+  requestLogPath(): string | null {
+    const state = this.supervisor.status().state
+    // A running launch is definitive: it either was given a path or it logs nothing, and a later
+    // save cannot move either answer. Only a stopped engine follows the values its next launch gets.
+    if (state === 'starting' || state === 'ready') return this.supervisor.launchedRequestLogPath
+    return this.preferences.get().envOverrides.TENSORFOLD_REQUEST_LOG?.trim()
+      || process.env.TENSORFOLD_REQUEST_LOG?.trim()
+      || null
+  }
+
   async setEnvOverrides(next: EngineEnvOverrides): Promise<EngineEnvOverrides> {
     const normalized = normalizeEngineEnvOverrides(next)
     // The engine's own capabilities doc is the authority on what this build honours; a name it
@@ -556,20 +567,17 @@ export class EngineService {
     await this.library.scan(options)
     return this.installedModels.libraryChanged()
   }
-
   async addLibraryFolder(directory: string): Promise<EngineModelLibrarySnapshot> {
     this.assertModelAdmission()
     await this.library.addFolder(directory)
     return this.installedModels.libraryChanged()
   }
-
   async removeLibraryFolder(id: string): Promise<EngineModelLibrarySnapshot> {
     this.assertModelAdmission()
     // Unlinking a search folder never stops a loaded API or modifies its checkpoint files.
     await this.library.removeFolder(id)
     return this.installedModels.libraryChanged()
   }
-
   async cancelLibraryScan(): Promise<EngineModelLibrarySnapshot> { return this.library.cancel() }
 
   // Quit path, without waiting: SIGTERM at before-quit, SIGKILL (force) when the process exits.
