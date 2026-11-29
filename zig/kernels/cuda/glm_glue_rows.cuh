@@ -171,6 +171,24 @@ extern "C" __global__ void tf_glm_combine_tail(
   *reinterpret_cast<float4*>(o + 4) = make_float4(a[4], a[5], a[6], a[7]);
 }
 
+// The shared down projection's logical slot is separate; routed stride and every FMA are unchanged.
+extern "C" __global__ void tf_glm_combine_shared(
+    const float* y, const float* shared, const float* wts, float* out, int64_t d, int slots) {
+  glm_pdl::enter();
+  const int64_t r = blockIdx.x, c = glm_glue::col8();
+  if (c >= d) return;
+  float a[8] = {};
+  for (int k = 0; k < slots; ++k) {
+    float v[8];
+    glm_glue::ld8(k == slots - 1 ? shared + r * d + c : y + (r * slots + k) * d + c, v);
+    const float w = wts[r * slots + k];
+    for (int j = 0; j < 8; ++j) a[j] = __fmaf_rn(v[j], w, a[j]);
+  }
+  float* o = out + r * d + c;
+  *reinterpret_cast<float4*>(o) = make_float4(a[0], a[1], a[2], a[3]);
+  *reinterpret_cast<float4*>(o + 4) = make_float4(a[4], a[5], a[6], a[7]);
+}
+
 // glue._router_sum and qmm._reduce: ks slices of `total` fp32 added in order (fp32 or bf16 out), 8 values a thread.
 extern "C" __global__ void tf_glm_slice_sum(const float* part, void* out, int64_t total, int ks, int f32) {
   glm_pdl::enter();

@@ -17,6 +17,8 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
         .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
     }) }));
     b.step("test-glm-decode-contract-host", "GLM gather/shared CUDA contract shapes, controls and FP64 accumulator stress").dependOn(&decode_contract.step);
+    const shared_host = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM shared expert:"} }));
+    b.step("test-glm-shared-expert-host", "GLM production fork/join, private scratch and strict opt-out").dependOn(&shared_host.step);
     @import("glm_wide_expert_host.zig").steps(b, cuda, glm, mods.core, step);
     const pdl = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM PDL policy:"} }));
     b.step("test-glm-pdl-policy-host", "GLM PDL environment and compute-capability launch policy without a GPU").dependOn(&pdl.step);
