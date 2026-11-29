@@ -48,6 +48,7 @@ pub fn kept(args: cli.Args) ?[]const u8 {
         .{ "--vision-urls", args.vision_urls }, // a request's URL, path and query fetched over the network
         .{ "--vision-pdf", args.vision_pdf }, // a request's PDF parsed in a child process, which no deny-attach covers
         .{ "--manage-voices", args.voice.manage }, // a request's reference audio and transcript kept in the catalog
+        .{ "--vision", args.vision }, // image, video and PDF input: their codecs are found outside the engine's folder
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;
@@ -178,10 +179,11 @@ pub fn enforceWith(a: Allocator, args: cli.Args, env: ?*const std.process.Enviro
     return null;
 }
 
-/// Pre-main loader injection cannot be undone; refusal, hardening and output confinement follow.
+/// Pre-main loader injection cannot be undone; refusal, hardening, loader and output confinement follow.
 pub fn enforce(a: Allocator, args: cli.Args, env: ?*const std.process.Environ.Map) !?[]const u8 {
     if (!args.confidential) return null;
     if (try enforceWith(a, args, env, native_ops)) |why| return why;
+    @import("sys").load_policy.confine();
     @import("confidential_output.zig").confine();
     return null;
 }
