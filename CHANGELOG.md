@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: groundwork for an opt-in per-page disk tier (checked page-tier files, one root lock shared by writer and startup, crash-left temporary cleanup); nothing served uses it yet (part 1 of #5688).
+
 - CI: pull requests run the Linux jobs; the Windows, macOS and second Linux test jobs run on main, nightly and on demand, where landing trains already cover those platforms.
 
 - XPU: the Qwen3.8-27B runner builds again: it gets its `device_id` import (#5646, fixes #5629, thanks @devopsfortunato).
