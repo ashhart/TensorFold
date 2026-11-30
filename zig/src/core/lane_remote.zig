@@ -164,7 +164,21 @@ pub fn use(h: *LaneHost, job: *Job, reuse: *lanes.stream.Reuse) void {
     job.entry = null;
     // TF_PREFILL_KEEP: the cache's marks past the prefix keep remote states; else no marks and no hook, nothing kept
     const marks = if (h.handoff.keep_remote) past(reuse.marks, f.at) else &.{};
+    giveBack(h, job, reuse.marks[0 .. reuse.marks.len - marks.len], marks.len);
     reuse.* = .{ .saved = f.saved, .at = f.at, .remote = true, .pulled = true, .marks = marks, .hook = if (h.handoff.keep_remote) .{ .ptr = job, .at = Job.kept } else null };
+}
+
+/// The promise the lookup made for marks the pass no longer keeps goes back, so another admitted pass can use it.
+fn giveBack(h: *LaneHost, job: *Job, dropped: []const u32, left: usize) void {
+    if (dropped.len == 0) return;
+    if (left == 0) { // nothing left to keep, as when the pass's last mark is kept
+        job.cache_promise = .{};
+        return;
+    }
+    const store = h.cache orelse return;
+    const room = @import("prompt_cache_reserve.zig").roomFor(store, job.cacheKey(), dropped, h.spans(job.request));
+    job.cache_promise.bytes -|= room.bytes;
+    job.cache_promise.slots -|= room.slots;
 }
 
 /// A kept remote state slot 0's state reaches is let go; if a stream takes slot 0 first, the pass starts at 0.
