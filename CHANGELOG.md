@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri-1: one real layer on Metal and CUDA is judged against the float64 reference within a stated bound, with planted faults that must go red (tests only). Thanks @jschmied.
+
 - GLM CUDA: a state pass that would not fit the index ring's remaining rows is refused with an error instead of writing past the ring into its neighbour; the rebase before the refusal still completes, and no reachable default-path step changes (#5395).
 
 - App: MCP servers over Streamable HTTP, with encrypted endpoint-bound credentials and paginated tool discovery.
