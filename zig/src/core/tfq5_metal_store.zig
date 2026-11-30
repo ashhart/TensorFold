@@ -222,15 +222,89 @@ pub const OwnedMoeLayer = struct {
     susv_buf: mtl.Buffer,
     m_buf: mtl.Buffer,
     bytes: usize,
+    mapped: ?[]align(std.heap.page_size_min) u8 = null,
+    dummy_susv: bool = false,
 
     pub fn deinit(self: *OwnedMoeLayer) void {
         self.m_buf.deinit();
-        self.susv_buf.deinit();
+        if (!self.dummy_susv) self.susv_buf.deinit();
         self.s_buf.deinit();
         self.w_buf.deinit();
+        if (self.mapped) |mem| std.posix.munmap(mem);
         self.* = undefined;
     }
 };
+
+/// Zero-copy `mmap` + `bufferNoCopy` load of `moe_L{ll}.tffp5` for rank `rank` of `world` (O(1) load, no copy RAM).
+pub fn loadMoeLayerRankZeroCopy(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    device: mtl.Device,
+    path: []const u8,
+    tables_buf: mtl.Buffer,
+    num_experts: u32,
+    hidden: u32,
+    inter: u32,
+    world: u32,
+    rank: u32,
+) !OwnedMoeLayer {
+    const range = try tp.computeExpertRange(num_experts, world, rank);
+    var f = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer f.close(io);
+    const stat = try f.stat(io);
+    const len: usize = std.math.cast(usize, stat.size) orelse return error.InvalidTfq5Shard;
+    const ps = std.heap.pageSize();
+    const map_len = std.mem.alignForward(usize, @max(len, ps), ps);
+    const mapped = try std.posix.mmap(null, map_len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE }, f.handle, 0);
+    errdefer std.posix.munmap(mapped);
+
+    const parsed = try tfq5.validateTfp5ShardLayout(mapped[0..len]);
+    const metas = try tfq5.mixed.buildMoeMetas(gpa, parsed, num_experts, hidden, inter, range.start, range.count);
+    defer gpa.free(metas);
+
+    const h = parsed.header;
+    const sc_bytes: usize = @as(usize, @intCast(h.total_scale_halfs)) * 2;
+    const susv_bytes: usize = @intCast(h.off_weights - h.off_su_sv);
+    const w_bytes: usize = @as(usize, @intCast(h.total_weight_words)) * 4;
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+
+    const w_len = std.mem.alignForward(usize, @max(w_bytes, ps), ps);
+    const s_len = std.mem.alignForward(usize, @max(sc_bytes, ps), ps);
+    const w_buf = try device.bufferNoCopy(@ptrCast(mapped.ptr + @as(usize, @intCast(h.off_weights))), w_len, opts);
+    errdefer w_buf.deinit();
+    const s_buf = try device.bufferNoCopy(@ptrCast(mapped.ptr + @as(usize, @intCast(h.off_scales))), s_len, opts);
+    errdefer s_buf.deinit();
+    const dummy_susv = susv_bytes == 0;
+    const susv_buf = if (dummy_susv) tables_buf else try device.bufferNoCopy(
+        @ptrCast(mapped.ptr + @as(usize, @intCast(h.off_su_sv))),
+        std.mem.alignForward(usize, susv_bytes, ps),
+        opts,
+    );
+    errdefer if (!dummy_susv) susv_buf.deinit();
+    const m_buf = try uploadShared(device, std.mem.sliceAsBytes(metas));
+    errdefer m_buf.deinit();
+
+    return .{
+        .layer = .{
+            .words = .{ .buf = w_buf },
+            .scales = .{ .buf = s_buf },
+            .su_sv = .{ .buf = susv_buf },
+            .metas = .{ .buf = m_buf },
+            .lut_fp16 = .{ .buf = tables_buf, .off = tfq5.lut_fp16_offset },
+            .num_experts = range.count,
+            .expert_first = range.start,
+            .dims = hidden,
+            .inter = inter,
+        },
+        .w_buf = w_buf,
+        .s_buf = s_buf,
+        .susv_buf = susv_buf,
+        .m_buf = m_buf,
+        .bytes = w_bytes + sc_bytes + susv_bytes + metas.len * @sizeOf(tfq5.ExpertMeta),
+        .mapped = mapped,
+        .dummy_susv = dummy_susv,
+    };
+}
 
 /// Loads `moe_L{ll}.tffp5` for rank `rank` of `world`, validating every expert and slicing to `[first, first+count)`.
 pub fn loadMoeLayerRank(

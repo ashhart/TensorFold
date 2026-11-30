@@ -8,7 +8,7 @@ const R = @import("gpu.zig").max_rows;
 pub const Kind = enum(u32) { begin = 1, chunk, window, keep, draft, release, save, restore, drop };
 
 fn send(e: *Engine, kind: Kind) !void {
-    try e.pair.send(@backingInt(kind), e.words.items);
+    if (e.pair) |p| try p.send(@backingInt(kind), e.words.items);
 }
 
 fn put(e: *Engine, w: []const u32) !void {
@@ -111,7 +111,8 @@ pub fn follow(e: *Engine) !void {
     var wins: [R]eng.Win = undefined;
     var reqs: [R]eng.Draft = undefined;
     var out: [R]u32 = undefined;
-    while (try e.pair.next(e.gpa, &words)) |k| {
+    const pair = e.pair orelse return;
+    while (try pair.next(e.gpa, &words)) |k| {
         var r: Reader = .{ .w = words.items };
         const kind = std.enums.fromInt(Kind, k) orelse return error.CommandOutOfStep;
         const done: anyerror!void = switch (kind) {

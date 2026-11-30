@@ -43,7 +43,7 @@ pub const Engine = struct {
     io: std.Io,
     device: mtl.Device,
     queue: mtl.Queue,
-    pair: *pr.Pair,
+    pair: ?*pr.Pair,
     m: md.Model,
     s: gpu.Scratch,
     slots: []Slot,
@@ -60,7 +60,7 @@ pub const Engine = struct {
     /// The GPU's time on the last command buffer (ms), for speed work.
     gpu_ms: f64 = 0,
 
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, settings: []const u8, layers: ?u32, mtp: bool, context: u32, streams: u32, limit: u64) !*Engine {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, settings: ?[]const u8, layers: ?u32, mtp: bool, context: u32, streams: u32, limit: u64) !*Engine {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         e.* = .{ .gpa = undefined, .io = undefined, .device = undefined, .queue = undefined, .pair = undefined, .m = undefined, .s = undefined, .slots = undefined, .pass = undefined, .xs = undefined, .q = undefined, .context = undefined }; // its defaults: create applies none
@@ -70,12 +70,16 @@ pub const Engine = struct {
         e.device = try mtl.Device.init();
         e.queue = try e.device.queue();
         try frags.check(e.device, e.queue, gpa); // the fragment layout nax.h gives the EXLR8 prompt kernels
-        e.pair = try pr.Pair.init(gpa, io, e.device, settings, gpu.prompt_rows * 6144 * 4);
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(gpa, "{s}/config.json", .{dir}), gpa, .limited(1 << 20));
+        e.pair = if (settings) |sp| try pr.Pair.init(gpa, io, e.device, sp, gpu.prompt_rows * 6144 * 4) else null;
+        const cfg_path = try std.fmt.allocPrint(gpa, "{s}/config.json", .{dir});
+        defer gpa.free(cfg_path);
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(1 << 20));
+        defer gpa.free(text);
         var c = try cfg.parse(gpa, text);
-        try cfg.split(&c, e.pair.rank, 2);
+        if (e.pair) |p| try cfg.split(&c, p.rank, 2) else try cfg.split(&c, 0, 1);
         e.context = context;
-        e.m = try md.Model.load(gpa, io, e.device, dir, c, layers orelse c.layers, mtp, context, streams, e.pair, limit);
+        const cap = @min(limit, e.device.maxWorkingSet());
+        e.m = try md.Model.load(gpa, io, e.device, dir, c, layers orelse c.layers, mtp, context, streams, e.pair, cap);
         e.s = try gpu.Scratch.init(e.device, &e.m.c, context);
         e.q = try gpu.Prompt.init(e.device, &e.m.c, context);
         e.slots = try gpa.alloc(Slot, streams);
@@ -85,7 +89,7 @@ pub const Engine = struct {
         e.words = .empty;
         e.snaps = .empty;
         e.resident = null;
-        try e.pair.ready();
+        if (e.pair) |p| try p.ready();
         e.load_seconds = @as(f64, @floatFromInt(t0.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds)) / 1e9;
         return e;
     }
@@ -97,7 +101,7 @@ pub const Engine = struct {
     pub fn deinit(e: *Engine) void {
         snap.deinit(e);
         @import("residency.zig").drop(e);
-        e.pair.deinit();
+        if (e.pair) |p| p.deinit();
         for (e.slots) |*s| s.prompt.deinit(e.gpa);
         e.m.deinit();
         e.s.deinit();
@@ -111,7 +115,7 @@ pub const Engine = struct {
     }
 
     pub fn rank(e: *const Engine) u32 {
-        return e.pair.rank;
+        return if (e.pair) |p| p.rank else 0;
     }
     pub fn hasMtp(e: *const Engine) bool {
         return e.m.mtp != null;
@@ -139,7 +143,7 @@ pub const Engine = struct {
             std.log.err("glm_dsa: GPU command failed: {s}", .{msg});
             return error.GpuFailure;
         }
-        if (e.pair.gaveUp() != 0 or e.pair.failed.load(.acquire)) return error.PairLinkFailed;
+        if (e.pair) |p| if (p.gaveUp() != 0 or p.failed.load(.acquire)) return error.PairLinkFailed;
         e.gpu_ms = (cb.gpuEnd() - cb.gpuStart()) * 1000;
     }
 

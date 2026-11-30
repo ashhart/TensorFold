@@ -2,6 +2,7 @@
 const mtl = @import("metal");
 const ex = @import("../../core/exlr8.zig");
 const op = @import("../../core/exlr8_projection.zig");
+const tf5m = @import("../../core/tfq5_metal.zig");
 const cfg = @import("config.zig");
 const kn = @import("kernels.zig");
 const gpu = @import("gpu.zig");
@@ -74,14 +75,13 @@ pub fn attention(K: *const ly.Kernels, L: *const L_, s: *const gpu.Scratch, q: *
 pub fn denseMlp(K: *const ly.Kernels, L: *const L_, q: *const gpu.Prompt, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref, out: Ref) !void {
     const m = L.w.mlp.dense;
     const n = c.localDense();
-    const none: gpu.Groups = .{ .off = 0, .count = 0 };
-    try linear(K, L, e, m.gate, none, x, c.hidden, ref(q.rot), ref(q.gu), 2 * n, rows);
+    try linear(K, L, e, m.gate, L.groups[L_.gate_g], x, c.hidden, ref(q.rot), ref(q.gu), 2 * n, rows);
     e.barrier();
-    try linear(K, L, e, m.up, none, x, c.hidden, ref(q.rot), .{ .buf = q.gu, .off = n * 4 }, 2 * n, rows);
+    try linear(K, L, e, m.up, L.groups[L_.up_g], x, c.hidden, ref(q.rot), .{ .buf = q.gu, .off = n * 4 }, 2 * n, rows);
     e.barrier();
     kn.siluMul(&K.k, e, ref(q.gu), .{ .width = n, .x_stride = 2 * n, .y_stride = n }, ref(q.act), rows);
     e.barrier();
-    try linear(K, L, e, m.down, none, ref(q.act), n, ref(q.rot), out, c.hidden, rows);
+    try linear(K, L, e, m.down, L.groups[L_.down_g], ref(q.act), n, ref(q.rot), out, c.hidden, rows);
 }
 
 /// The router's logits for the window's rows at once, then each 16 rows' top-k and weights into q.pick and q.wts8.
@@ -117,4 +117,27 @@ pub fn experts(K: *const ly.Kernels, L: *const L_, q: *const gpu.Prompt, e: mtl.
     pp.encodeIndirect(&K.pp, e, ref(q.arot), td, ref(q.z), loc, hid, true, ref(q.members), .{ .buf = q.dispatch, .off = 16 });
     e.barrier();
     try op.encodeCombine(&K.op, e, ref(q.z), ref(q.wts), ref(q.sv), L.k.halves, L.k.signs, out, .{ .rows = rows, .slots = gpu.slots, .z_stride = gpu.slots * hid, .y_stride = hid, .y_f32 = 1, .sign = m.signs + hid, .z_slot = hid, .per_row = 1 }, hid / 128);
+}
+
+/// Fused TFQ5 routed experts + native FP8/BF16 shared expert into `out` for a prompt window.
+pub fn expertsTfq5(K: *const ly.Kernels, L: *const L_, q: *const gpu.Prompt, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref, out: Ref) !void {
+    const om = &(L.tfq5 orelse return error.MissingGlmExperts);
+    const m = L.w.mlp.moe;
+    const hid = c.hidden;
+    const sh_n = c.localHalves() * 128;
+    const picks: tf5m.Ref = if (c.ranks > 1) blk: {
+        tf5m.encodeOwnPicks(&K.tfq5_moe, e, .{ .buf = q.pick }, .{ .buf = q.sv }, rows * c.topk, om.layer.expert_first, om.layer.num_experts);
+        e.barrier();
+        break :blk .{ .buf = q.sv };
+    } else .{ .buf = q.pick };
+    try tf5m.encodeMoe(&K.tfq5_moe, e, om.layer, .{ .buf = x.buf, .off = x.off }, hid, picks, c.topk, .{ .buf = q.act }, .{ .buf = q.z }, c.topk, rows, c.topk, .swiglu_plain, 0.0, 0.0, true, true, true);
+    e.barrier();
+    try linear(K, L, e, m.sh_gate.?, L.groups[L_.gate_g], x, hid, ref(q.rot), ref(q.gu), 2 * sh_n, rows);
+    try linear(K, L, e, m.sh_up.?, L.groups[L_.up_g], x, hid, ref(q.rot), .{ .buf = q.gu, .off = sh_n * 4 }, 2 * sh_n, rows);
+    e.barrier();
+    kn.siluMul(&K.k, e, ref(q.gu), .{ .width = sh_n, .x_stride = 2 * sh_n, .y_stride = sh_n }, ref(q.arot), rows);
+    e.barrier();
+    try linear(K, L, e, m.sh_down.?, L.groups[L_.down_g], ref(q.arot), sh_n, ref(q.rot), out, hid, rows);
+    e.barrier();
+    kn.moeCombineAdd(&K.k, e, ref(q.z), ref(q.wts8), hid, c.topk, out, rows);
 }
