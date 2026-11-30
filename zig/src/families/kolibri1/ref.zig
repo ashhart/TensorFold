@@ -74,6 +74,16 @@ const Ctx = struct {
     picks: ?[]u32 = null, // [n][top_k + 1] this reference's own choice per slot, when a caller asks
     keys: ?[]f64 = null, // [n][E] the fp32 rank keys it chose by
     force: ?[]const u32 = null, // [n][top_k + 1] experts to run instead of its own (a device's routes)
+    fault: Fault = .none,
+};
+
+/// Checks only: a bug class run in float64, to see whether a gate's bound catches it (bound.zig).
+pub const Fault = enum {
+    none,
+    raw_qkv, // qkv not rounded to bf16
+    scale_bf16, // 1/sqrt(dh) rounded to bf16
+    kv_shift, // each row's own key and value read one position back
+    wrong_expert, // row 1's first route runs the next expert's weights
 };
 
 /// Calls f(ctx, row, scratch) for every row over the machine's cores.
@@ -102,7 +112,9 @@ fn qkvRow(cx: *Ctx, r: usize, t: []f64) void {
     fp8Rows(&cx.lut, L.q.w, L.q.s.?, x, qkv[0 .. c.heads * dh]);
     fp8Rows(&cx.lut, L.k.?.w, L.k.?.s.?, x, qkv[c.heads * dh ..][0 .. c.kv_heads * dh]);
     fp8Rows(&cx.lut, L.v.?.w, L.v.?.s.?, x, qkv[(c.heads + c.kv_heads) * dh ..][0 .. c.kv_heads * dh]);
-    for (qkv) |*v| v.* = roundBf16(v.*);
+    if (cx.fault != .raw_qkv) for (qkv) |*v| {
+        v.* = roundBf16(v.*);
+    };
     const full = c.full[cx.layer];
     for (0..c.heads + c.kv_heads) |hd| {
         const dst = if (hd < c.heads) cx.q[(r * c.heads + hd) * dh ..][0..dh] else cx.k[(r * c.kv_heads + hd - c.heads) * dh ..][0..dh];
@@ -129,14 +141,17 @@ fn attnRow(cx: *Ctx, r: usize, t: []f64) void {
     const dh = c.head_dim;
     const lo = if (!c.full[cx.layer] and r + 1 > c.window) r + 1 - c.window else 0;
     const sc = t[0 .. r + 1 - lo];
-    const scale = 1.0 / @sqrt(@as(f64, @floatFromInt(dh)));
+    const exact = 1.0 / @sqrt(@as(f64, @floatFromInt(dh)));
+    const scale = if (cx.fault == .scale_bf16) roundBf16(exact) else exact;
+    const shift = cx.fault == .kv_shift and r > 0; // key r read from row r - 1
     for (0..c.heads) |hd| {
         const g = hd / (c.heads / c.kv_heads);
         const q = cx.q[(r * c.heads + hd) * dh ..][0..dh];
         var most: f64 = -std.math.inf(f64);
         for (sc, lo..) |*s, p| {
             var dot: f64 = 0;
-            for (q, cx.k[(p * c.kv_heads + g) * dh ..][0..dh]) |a, b| dot += a * b;
+            const kp = if (shift and p == r) r - 1 else p;
+            for (q, cx.k[(kp * c.kv_heads + g) * dh ..][0..dh]) |a, b| dot += a * b;
             s.* = dot * scale;
             most = @max(most, s.*);
         }
@@ -147,7 +162,7 @@ fn attnRow(cx: *Ctx, r: usize, t: []f64) void {
         }
         for (0..dh) |e| {
             var acc: f64 = 0;
-            for (sc, lo..) |s, p| acc += s * cx.v[(p * c.kv_heads + g) * dh + e];
+            for (sc, lo..) |s, p| acc += s * cx.v[((if (shift and p == r) r - 1 else p) * c.kv_heads + g) * dh + e];
             cx.att[(r * c.heads + hd) * dh + e] = roundBf16(acc / sum);
         }
     }
@@ -215,7 +230,7 @@ fn moe(cx: *Ctx, L: names.Layer, r: usize, x: []const f64, out: []f64, t: []f64)
     for (use, 0..) |pe, slot| {
         const e: usize = pe;
         const w: f64 = if (slot < c.top_k) roundF32(1.0 / (1.0 + @exp(-logit[e]))) else 1;
-        const ex = L.experts[e];
+        const ex = L.experts[if (cx.fault == .wrong_expert and r == 1 and slot == 0) (e + 1) % c.experts else e];
         fp8Rows(&cx.lut, ex.gate.w, ex.gate.s, x, gate);
         fp8Rows(&cx.lut, ex.up.w, ex.up.s, x, up);
         for (gate, up) |*g, v| g.* = roundBf16(g.* / (1.0 + @exp(-g.*)) * v);
@@ -254,7 +269,7 @@ pub fn run(a: std.mem.Allocator, m: *const names.Map, c: Config, tokens: []const
 }
 
 /// Per layer: its own picks and keys out, or a device's picks to run instead (teacher-forced routes).
-pub const Routes = struct { picks: ?[]const []u32 = null, keys: ?[]const []f64 = null, force: ?[]const []const u32 = null };
+pub const Routes = struct { picks: ?[]const []u32 = null, keys: ?[]const []f64 = null, force: ?[]const []const u32 = null, fault: Fault = .none };
 
 /// The `run` above, with each layer's routes recorded or forced.
 pub fn runWith(a: std.mem.Allocator, m: *const names.Map, c: Config, tokens: []const u32, routes: Routes) !Out {
@@ -279,6 +294,7 @@ pub fn runWith(a: std.mem.Allocator, m: *const names.Map, c: Config, tokens: []c
         .att = try a.alloc(f64, n * @max(c.heads * c.head_dim, c.vocab)),
         .tmp = try a.alloc(f64, workers * per),
         .tmp_len = per,
+        .fault = routes.fault,
     };
     for (&cx.lut, 0..) |*v, i| v.* = e4m3(@intCast(i));
     for (tokens, 0..) |t, r| {
