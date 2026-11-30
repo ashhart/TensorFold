@@ -89,8 +89,7 @@ pub fn main(init: std.process.Init) !void {
     const T: u32 = @intCast(meta.object.get("T").?.integer);
     const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/config.json", .{model}), a, .limited(1 << 20));
     var c = try g.config.parse(a, cfg_text);
-    var manifest = try ex.manifest.Manifest.load(a, io, try std.fmt.allocPrint(a, "{s}/manifests/exlr8-manifest-home.json", .{model}));
-    defer manifest.deinit();
+    const is_tfq5 = g.tfq5_weights.isTfq5(a, io, model);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const device = try mtl.Device.init();
@@ -99,11 +98,27 @@ pub fn main(init: std.process.Init) !void {
     defer queue.deinit();
     var pk = ex.pack.Pack.init(a);
     defer pk.deinit();
-    var xl = if (c.isMoe(L)) try ex.experts.Layer.open(a, io, model, @intCast(L)) else undefined;
-    defer if (c.isMoe(L)) xl.close(io);
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
-    const w = try g.weights.load(a, io, model, &c, &manifest, L, &pk, &xl);
-    var layer = try g.layer.Layer.init(a, device, w, &pk, 1, T, mtl.ResourceOptions.shared);
+    var tfq5_tables: ?mtl.Buffer = null;
+    defer if (tfq5_tables) |b| b.deinit();
+    var layer: g.layer.Layer = undefined;
+    var w: g.weights.Layer = undefined;
+    if (is_tfq5) {
+        tfq5_tables = try g.tfq5_weights.loadTables(a, io, device, model);
+        var store = try g.tfq5_weights.HfStore.open(a, io, model);
+        defer store.deinit(io);
+        const loaded = try g.tfq5_weights.loadLayer(a, io, device, model, &store, tfq5_tables.?, &c, L, &pk);
+        w = loaded.w;
+        layer = try g.layer.Layer.init(a, device, w, &pk, 1, T, mtl.ResourceOptions.shared);
+        layer.tfq5 = loaded.tfq5;
+    } else {
+        var manifest = try ex.manifest.Manifest.load(a, io, try std.fmt.allocPrint(a, "{s}/manifests/exlr8-manifest-home.json", .{model}));
+        defer manifest.deinit();
+        var xl = if (c.isMoe(L)) try ex.experts.Layer.open(a, io, model, @intCast(L)) else undefined;
+        defer if (c.isMoe(L)) xl.close(io);
+        w = try g.weights.load(a, io, model, &c, &manifest, L, &pk, &xl);
+        layer = try g.layer.Layer.init(a, device, w, &pk, 1, T, mtl.ResourceOptions.shared);
+    }
     defer layer.deinit(a);
     var K = try g.layer.Kernels.load(a, device, &c);
     defer K.deinit();
@@ -221,27 +236,35 @@ pub fn main(init: std.process.Init) !void {
                 std.mem.sort(i32, &b_set, {}, std.sort.asc(i32));
                 if (!std.mem.eql(i32, &a_set, &b_set)) pick_diff[p0 + i] = true;
             }
-            var plan = try g.moe.Plan.build(a, &c, &w.mlp.moe, n, pick, s.route[1].slice(f32, n * c.topk));
-            defer plan.deinit(a);
-            @memcpy(s.moe_jobs.slice(ex.job.Job, plan.jobs.items.len), plan.jobs.items);
-            @memcpy(s.members.slice(u32, plan.members.items.len), plan.members.items);
-            @memcpy(s.wts.slice(f32, n * g.gpu.slots), plan.wts[0 .. n * g.gpu.slots]);
-            @memcpy(s.sv.slice(u32, n * g.gpu.slots), plan.sv[0 .. n * g.gpu.slots]);
-            @memcpy(s.suh.slice(u32, n * g.gpu.slots), plan.suh[0 .. n * g.gpu.slots]);
-            cb = queue.commandBuffer();
-            e = cb.compute(.serial);
-            try g.layer.experts(&K, &layer, &s, e, &c, n, plan.gu_jobs, plan.down_jobs, .{ .buf = s.y });
-            e.end();
-            try finish(cb);
-            // the jobs the GPU writes from the route must give the host-built jobs' bytes
-            const host_y = try a.dupe(f32, s.y.slice(f32, n * hid));
-            defer a.free(host_y);
-            cb = queue.commandBuffer();
-            e = cb.compute(.serial);
-            try g.layer.expertsGpu(&K, &layer, &s, e, &c, n, .{ .buf = s.y });
-            e.end();
-            try finish(cb);
-            if (!std.mem.eql(u8, std.mem.sliceAsBytes(host_y), std.mem.sliceAsBytes(s.y.slice(f32, n * hid)))) gpu_jobs_differ += 1;
+            if (layer.tfq5 != null) {
+                cb = queue.commandBuffer();
+                e = cb.compute(.serial);
+                try g.layer.expertsTfq5(&K, &layer, &s, e, &c, n, .{ .buf = s.y });
+                e.end();
+                try finish(cb);
+            } else {
+                var plan = try g.moe.Plan.build(a, &c, &w.mlp.moe, n, pick, s.route[1].slice(f32, n * c.topk));
+                defer plan.deinit(a);
+                @memcpy(s.moe_jobs.slice(ex.job.Job, plan.jobs.items.len), plan.jobs.items);
+                @memcpy(s.members.slice(u32, plan.members.items.len), plan.members.items);
+                @memcpy(s.wts.slice(f32, n * g.gpu.slots), plan.wts[0 .. n * g.gpu.slots]);
+                @memcpy(s.sv.slice(u32, n * g.gpu.slots), plan.sv[0 .. n * g.gpu.slots]);
+                @memcpy(s.suh.slice(u32, n * g.gpu.slots), plan.suh[0 .. n * g.gpu.slots]);
+                cb = queue.commandBuffer();
+                e = cb.compute(.serial);
+                try g.layer.experts(&K, &layer, &s, e, &c, n, plan.gu_jobs, plan.down_jobs, .{ .buf = s.y });
+                e.end();
+                try finish(cb);
+                // the jobs the GPU writes from the route must give the host-built jobs' bytes
+                const host_y = try a.dupe(f32, s.y.slice(f32, n * hid));
+                defer a.free(host_y);
+                cb = queue.commandBuffer();
+                e = cb.compute(.serial);
+                try g.layer.expertsGpu(&K, &layer, &s, e, &c, n, .{ .buf = s.y });
+                e.end();
+                try finish(cb);
+                if (!std.mem.eql(u8, std.mem.sliceAsBytes(host_y), std.mem.sliceAsBytes(s.y.slice(f32, n * hid)))) gpu_jobs_differ += 1;
+            }
         }
         const skip = try a.alloc(bool, T);
         for (skip, pick_diff, topk_diff) |*k, p, t| k.* = p or t;

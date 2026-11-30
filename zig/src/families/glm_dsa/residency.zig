@@ -4,6 +4,12 @@ const mtl = @import("metal");
 fn layer(a: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer), l: anytype) !void {
     try mtl.resident.fields.append(a, list, l);
     try mtl.resident.fields.append(a, list, &l.k);
+    if (l.tfq5) |*om| {
+        try list.append(a, om.w_buf);
+        try list.append(a, om.s_buf);
+        if (!om.dummy_susv) try list.append(a, om.susv_buf);
+        try list.append(a, om.m_buf);
+    }
 }
 pub fn hold(e: anytype, io: std.Io, limit: ?u64) !void {
     var list: std.ArrayList(mtl.Buffer) = .empty;
@@ -18,7 +24,7 @@ pub fn hold(e: anytype, io: std.Io, limit: ?u64) !void {
     try mtl.resident.fields.append(e.gpa, &list, &e.s);
     try mtl.resident.fields.append(e.gpa, &list, &e.q);
     for (&e.pass) |*p| try mtl.resident.fields.append(e.gpa, &list, p);
-    try list.append(e.gpa, e.pair.wbuf);
+    if (e.pair) |p| try list.append(e.gpa, p.wbuf);
     var snapshots = e.snaps.valueIterator();
     while (snapshots.next()) |snap| try list.append(e.gpa, snap.*.buf);
     e.resident = mtl.resident.Resident.holdUnder(e.gpa, io, e.device, e.queue, list.items, "glm dsa", limit) catch |err| blk: {

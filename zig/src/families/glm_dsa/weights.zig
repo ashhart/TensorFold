@@ -48,8 +48,12 @@ pub const Moe = struct {
     router: pack.Rows,
     bias: u64,
     signs: u32,
-    /// Experts 0-255, then the shared expert.
+    /// Experts 0-255, then the shared expert (empty when routed experts live in TFQ5).
     experts: []Expert,
+    /// Native FP8/BF16 shared expert projections when routed experts live in TFQ5.
+    sh_gate: ?pack.Linear = null,
+    sh_up: ?pack.Linear = null,
+    sh_down: ?pack.Linear = null,
 };
 
 pub const Mlp = union(enum) {

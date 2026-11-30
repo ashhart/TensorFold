@@ -1,6 +1,7 @@
 //! GLM-5.3 (model_type glm_moe_dsa) on EXLR8 weights: MLA with a DSA indexer, 256 experts, on the core's kernels.
 pub const config = @import("config.zig");
 pub const weights = @import("weights.zig");
+pub const tfq5_weights = @import("tfq5_weights.zig");
 pub const kernels = @import("kernels.zig");
 pub const gpu = @import("gpu.zig");
 pub const layer = @import("layer.zig");

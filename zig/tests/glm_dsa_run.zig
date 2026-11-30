@@ -35,7 +35,8 @@ pub fn main(init: std.process.Init) !void {
     const limit = env("GLM_LIMIT_GB", ram * 7 / 10 / 1_000_000_000) * 1_000_000_000;
     const layers: ?u32 = if (platform.c.getenv("GLM_LAYERS") != null) @intCast(env("GLM_LAYERS", 78)) else null;
     const depth: u32 = @intCast(env("GLM_DEPTH", 0));
-    const e = try g.engine.Engine.load(a, io, argv[1], argv[2], layers, depth > 0, @intCast(env("GLM_CONTEXT", 8192)), 1, limit);
+    const settings: ?[]const u8 = if (std.mem.eql(u8, argv[2], "solo") or std.mem.eql(u8, argv[2], "-")) null else argv[2];
+    const e = try g.engine.Engine.load(a, io, argv[1], settings, layers, depth > 0, @intCast(env("GLM_CONTEXT", 8192)), 1, limit);
     defer e.deinit();
     std.debug.print("rank {d}: loaded in {d:.1} s, {d:.1} GB on the GPU ({d:.1} GB allocated)\n", .{ e.rank(), e.load_seconds, @as(f64, @floatFromInt(e.m.bytes)) / 1e9, @as(f64, @floatFromInt(e.device.allocated())) / 1e9 });
     if (e.rank() == 1) return g.follow.follow(e);

@@ -27,6 +27,14 @@ kernel void glm_embed(const device uint* ids [[buffer(0)]], const device uchar* 
   }
 }
 
+// Row r of the hidden state from token ids[r]: BF16 embedding table directly to fp32.
+kernel void glm_embed_bf16(const device uint* ids [[buffer(0)]], const device bfloat* w [[buffer(1)]],
+                           constant GlueArgs& a [[buffer(2)]], device float* h [[buffer(3)]],
+                           uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) {
+  const uint id = ids[r];
+  for (uint i = t; i < a.width; i += 256) h[ulong(r) * a.y_stride + i] = float(w[ulong(id) * a.width + i]);
+}
+
 // h[r] += the parts' sum (in part order), then y[r] = w * (h[r] / rms(h[r])); parts 0 only normalizes.
 kernel void glm_add_rms(device float* h [[buffer(0)]], const device float* add [[buffer(1)]],
                         const device bfloat* w [[buffer(2)]], constant GlueArgs& a [[buffer(3)]],
@@ -71,4 +79,48 @@ kernel void glm_gather(const device uint* src [[buffer(0)]], const device uint* 
                        uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) {
   const device uint* s = src + ulong(idx[r]) * a.y;
   for (uint i = t; i < a.x; i += 256) dst[ulong(r) * a.z + i] = s[i];
+}
+
+// Adds top-k weighted routed expert outputs ey[r, k, c] onto out[r, c] (already holding shared expert output).
+kernel void glm_moe_combine_add(const device float* ey [[buffer(0)]], const device float* wts [[buffer(1)]],
+                                constant uint4& a [[buffer(2)]], device float* out [[buffer(3)]],
+                                uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) {
+  const uint hid = a.x, topk = a.y;
+  for (uint c = t; c < hid; c += 256) {
+    float sum = out[ulong(r) * hid + c];
+    for (uint k = 0; k < topk; ++k) sum = fma(wts[ulong(r) * topk + k], ey[(ulong(r) * topk + k) * hid + c], sum);
+    out[ulong(r) * hid + c] = sum;
+  }
+}
+
+// Single-Mac greedy argmax over logits[r, 0..n) with base id lo (ties broken to the lower id).
+kernel void glm_argmax_solo(const device float* logits [[buffer(0)]], constant uint4& dims [[buffer(1)]],
+                            device uint* picks [[buffer(2)]], uint r [[threadgroup_position_in_grid]],
+                            uint t [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                            uint lane [[thread_index_in_simdgroup]]) {
+  const device float* x = logits + ulong(r) * dims.x;
+  float best = -INFINITY;
+  uint at = 0xFFFFFFFFu;
+  for (uint i = t; i < dims.z; i += 1024) {
+    const float v = x[i];
+    if (v > best) best = v, at = dims.y + i;
+  }
+  for (ushort o = 16; o > 0; o >>= 1) {
+    const float ob = simd_shuffle_xor(best, o);
+    const uint oa = simd_shuffle_xor(at, o);
+    if (ob > best || (ob == best && oa < at)) best = ob, at = oa;
+  }
+  threadgroup float vb[32];
+  threadgroup uint va[32];
+  if (lane == 0) vb[sg] = best, va[sg] = at;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg != 0) return;
+  best = vb[lane];
+  at = va[lane];
+  for (ushort o = 16; o > 0; o >>= 1) {
+    const float ob = simd_shuffle_xor(best, o);
+    const uint oa = simd_shuffle_xor(at, o);
+    if (ob > best || (ob == best && oa < at)) best = ob, at = oa;
+  }
+  if (lane == 0) picks[r] = at;
 }

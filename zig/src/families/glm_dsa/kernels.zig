@@ -88,9 +88,12 @@ pub const Pipelines = struct {
     index_scores_block: mtl.Pipeline,
     topk: mtl.Pipeline,
     embed: mtl.Pipeline,
+    embed_bf16: mtl.Pipeline,
     add_rms: mtl.Pipeline,
     silu_mul: mtl.Pipeline,
     gather: mtl.Pipeline,
+    moe_combine_add: mtl.Pipeline,
+    argmax_solo: mtl.Pipeline,
     select: mtl.Pipeline,
     moe_jobs: mtl.Pipeline,
     moe_jobs_prompt: mtl.Pipeline,
@@ -124,20 +127,25 @@ pub const Pipelines = struct {
         p.index_scores_block = try mtl.Pipeline.init(device, idx, "glm_index_scores_block", false);
         p.topk = try mtl.Pipeline.init(device, idx, "glm_index_topk", false);
         p.embed = try mtl.Pipeline.init(device, glue, "glm_embed", false);
+        p.embed_bf16 = try mtl.Pipeline.init(device, glue, "glm_embed_bf16", false);
         p.add_rms = try mtl.Pipeline.init(device, glue, "glm_add_rms", false);
         p.silu_mul = try mtl.Pipeline.init(device, glue, "glm_silu_mul", false);
         p.gather = try mtl.Pipeline.init(device, glue, "glm_gather", false);
+        p.moe_combine_add = try mtl.Pipeline.init(device, glue, "glm_moe_combine_add", false);
+        p.argmax_solo = try mtl.Pipeline.init(device, glue, "glm_argmax_solo", false);
         p.select = try mtl.Pipeline.init(device, rl, route.names[1], false);
         p.moe_jobs = try mtl.Pipeline.init(device, jl, "glm_moe_jobs", false);
         p.moe_jobs_prompt = try mtl.Pipeline.init(device, jl, "glm_moe_jobs_prompt", false);
-        if (p.topk.maxThreads() < 1024 or p.moe_jobs_prompt.maxThreads() < 1024) return error.UnsupportedGlmPipeline;
+        if (p.topk.maxThreads() < 1024 or p.moe_jobs_prompt.maxThreads() < 1024 or p.argmax_solo.maxThreads() < 1024) {
+            return error.UnsupportedGlmPipeline;
+        }
         return p;
     }
 
     pub fn deinit(p: *Pipelines) void {
         p.prep.deinit();
         for (p.absorb) |q| q.deinit();
-        inline for (.{ p.attend, p.merge, p.index_key, p.index_scores, p.index_scores_block, p.topk, p.embed, p.add_rms, p.silu_mul, p.gather, p.select, p.moe_jobs, p.moe_jobs_prompt }) |q| q.deinit();
+        inline for (.{ p.attend, p.merge, p.index_key, p.index_scores, p.index_scores_block, p.topk, p.embed, p.embed_bf16, p.add_rms, p.silu_mul, p.gather, p.moe_combine_add, p.argmax_solo, p.select, p.moe_jobs, p.moe_jobs_prompt }) |q| q.deinit();
     }
 };
 
@@ -241,6 +249,35 @@ pub fn embed(p: *const Pipelines, e: mtl.ComputeEncoder, ids: Ref, fp8: Ref, sca
     e.setValue(a, 3);
     bind(e, 4, h);
     e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
+}
+
+/// Hidden rows from token ids: BF16 embedding table directly to fp32.
+pub fn embedBf16(p: *const Pipelines, e: mtl.ComputeEncoder, ids: Ref, w: Ref, a: GlueArgs, h: Ref, rows: u32) void {
+    e.setPipeline(p.embed_bf16);
+    bind(e, 0, ids);
+    bind(e, 1, w);
+    e.setValue(a, 2);
+    bind(e, 3, h);
+    e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
+}
+
+/// Adds weighted routed expert outputs `ey[rows, topk, hid]` onto `out[rows, hid]`.
+pub fn moeCombineAdd(p: *const Pipelines, e: mtl.ComputeEncoder, ey: Ref, wts: Ref, hid: u32, topk: u32, out: Ref, rows: u32) void {
+    e.setPipeline(p.moe_combine_add);
+    bind(e, 0, ey);
+    bind(e, 1, wts);
+    e.setValue([4]u32{ hid, topk, 0, 0 }, 2);
+    bind(e, 3, out);
+    e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
+}
+
+/// Single-Mac greedy argmax over `logits[rows, n]` with base vocabulary id `lo`.
+pub fn argmaxSolo(p: *const Pipelines, e: mtl.ComputeEncoder, logits: Ref, stride: u32, lo: u32, n: u32, rows: u32, picks: Ref) void {
+    e.setPipeline(p.argmax_solo);
+    bind(e, 0, logits);
+    e.setValue([4]u32{ stride, lo, n, 0 }, 1);
+    bind(e, 2, picks);
+    e.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
 }
 
 /// h += the parts (in order), then y = rms(h) w.

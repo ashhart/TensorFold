@@ -45,8 +45,8 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 /// Any chunk end may be a mark: every prompt row's arithmetic is the same whatever window it runs in.
 const cache_rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = false, .min_prompt = 0, .chunk = g.gpu.prompt_rows };
 
-/// GLM-5.3 on the pair named by `speed_up` (rank 0 or 1's settings), `window` tokens a stream, `streams` streams.
-pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: []const u8, streams: u32, limit: u64, cache_gib: ?f64, decode_share: ?f64) !*Host {
+/// GLM-5.3 on one Mac (TFQ5) or a pair named by `speed_up`, `window` tokens a stream, `streams` streams.
+pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: ?[]const u8, streams: u32, limit: u64, cache_gib: ?f64, decode_share: ?f64) !*Host {
     const e = try g.engine.Engine.load(gpa, io, dir, speed_up, null, true, window + g.engine.max_depth + 2 * g.gpu.max_rows, streams, limit);
     errdefer e.deinit();
     const h = try gpa.create(Host);
@@ -64,7 +64,9 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
     h.wall = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.cfg, h.back.backend(), h.wall.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .benchmark_ranks = 2, .benchmark_group = e.pair.benchmark_group, .name = "glm-dsa-zig", .lanes = streams, .context_window = window, .prefill_step = g.gpu.prompt_rows, .decode_share = decode_share, .greedy_only = true });
+    const ranks: u32 = if (e.pair != null) 2 else 1;
+    const bgroup = if (e.pair) |p| p.benchmark_group else null;
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .benchmark_ranks = ranks, .benchmark_group = bgroup, .name = "glm-dsa-zig", .lanes = streams, .context_window = window, .prefill_step = g.gpu.prompt_rows, .decode_share = decode_share, .greedy_only = true });
     h.host.memory = .{ .ctx = h, .read = readMemory };
     h.host.explain = .{ .text = words };
     h.cache = null;
@@ -82,7 +84,8 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
     try h.host.start();
     errdefer h.host.stop();
     if (e.rank() == 1) h.follower = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, follow, .{h});
-    std.log.info("GLM-5.3 (EXLR8) loaded in {d:.1} s, {d:.1} GB on this Mac, pair rank {d}, context {d} tokens, {d} streams", .{ e.load_seconds, @as(f64, @floatFromInt(e.m.bytes)) / 1e9, e.rank(), window, streams });
+    const tag: []const u8 = if (e.m.is_tfq5) "TFQ" else "EXLR8";
+    std.log.info("GLM-5.3 ({s}) loaded in {d:.1} s, {d:.1} GB on this Mac, rank {d}/{d}, context {d} tokens, {d} streams", .{ tag, e.load_seconds, @as(f64, @floatFromInt(e.m.bytes)) / 1e9, e.rank(), ranks, window, streams });
     if (h.back.timed) for (h.back.costs) |c| std.log.info("glm_dsa: a window of {d} rows {d:.1} ms", .{ c.width, c.ms });
     return h;
 }
@@ -98,7 +101,7 @@ pub fn close(ctx: *anyopaque) void {
     h.host.stop();
     if (h.cache) |*store| store.deinit();
     if (h.follower) |th| {
-        h.e.pair.stopFollowing();
+        if (h.e.pair) |p| p.stopFollowing();
         th.join();
     }
     h.core.deinit();
