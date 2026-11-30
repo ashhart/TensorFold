@@ -306,7 +306,14 @@ fn manifestOf(v: std.json.Value, a: Allocator) Error!Manifest {
 
 /// Import: no-follow parent (this uid, no group/world write), id dir relative, listed files hashed into a private copy.
 pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256: []const u8, now_ms: i64, detail: *[128]u8) Error!Checked {
+    var proven = false;
+    return verifyProven(io, a, dir, identity, token_sha256, now_ms, detail, &proven);
+}
+
+/// As `verify`; `proven` is set once the bundle is found and the caller's token is its own and unexpired.
+pub fn verifyProven(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256: []const u8, now_ms: i64, detail: *[128]u8, proven: *bool) Error!Checked {
     @memset(detail, 0);
+    proven.* = false;
     const parent_path = std.fs.path.dirname(dir) orelse return error.HandoverCorrupt;
     const id = std.fs.path.basename(dir);
     if (!safeName(id)) return error.HandoverCorrupt;
@@ -344,6 +351,7 @@ pub fn verify(io: Io, a: Allocator, dir: []const u8, identity: u64, token_sha256
     _ = std.fmt.hexToBytes(&got, token_sha256) catch return error.HandoverDenied;
     if (!std.crypto.timing_safe.eql([32]u8, want, got)) return error.HandoverDenied;
     if (now_ms >= m.expires_ms) return error.HandoverDenied;
+    proven.* = true; // every later refusal is this caller's own bundle failing, not a stranger's guess
     if (m.identity != identity) return error.HandoverForeignBuild;
     if (m.files.len > max_files) return error.HandoverCorrupt;
     var listed_bytes: u64 = 0;
