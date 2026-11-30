@@ -49,8 +49,7 @@ fn exact(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, control: bo
         for (0..256) |scale| for (0..256) |code| {
             const bits = std.mem.readInt(u16, bytes[2 * (256 * scale + code) ..][0..2], .little);
             const want: u16 = @truncate(@as(u32, @bitCast(plan.mxWeight(@intCast(code), @intCast(scale)))) >> 16);
-            const both_nan = (bits & 0x7fff) > 0x7f80 and (want & 0x7fff) > 0x7f80;
-            if (!both_nan and bits != want) equal = false;
+            if (bits != want) equal = false;
         };
     }
     return equal;
