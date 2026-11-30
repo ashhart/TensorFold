@@ -90,7 +90,8 @@ pub const Indexed = struct {
     att: cuda.sparse_attention.SparseAttention,
     top: [config.max_layers]u64 = @splat(0), // a scoring layer's picks, i32 [rows, topk] (positions past sinks)
     picked: [config.max_layers]u64 = @splat(0), // a scoring layer's pick counts, i32 [rows]
-    whole: [config.max_layers]bool = @splat(false), // its picks kept for every row (max_rows), else a tile's (tile_rows)
+    // its picks kept for every row (max_rows), else a tile's (tile_rows)
+    whole: [config.max_layers]bool = @splat(false),
     scores: u64 = 0, // a tile's scores, f32 [tile_rows, context], then their counts i32 [tile_rows]
     counts: u64 = 0,
     list: u64 = 0, // a tile's lists, i32 [tile_rows, hk, cap], and counts i32 [tile_rows, hk]
