@@ -277,7 +277,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     errdefer if (h.learned) |*im| im.deinit();
     errdefer if (h.cache) |*store| if (store.disk) |r| r.deinit();
-    if (h.metal.head != null) h.host.lone = .{ .ctx = h, .run = Host.lone };
+    if (h.metal.head != null and nemotron.decode_attention.gpuRoundEnabled(h.m.device.generation()))
+        h.host.lone = .{ .ctx = h, .run = Host.lone };
     try nemotron.residency.hold(h, io);
     errdefer nemotron.residency.drop(h);
     h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
