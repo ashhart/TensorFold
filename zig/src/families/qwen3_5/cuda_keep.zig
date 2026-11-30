@@ -1,8 +1,4 @@
-//! Qwen3.5 CUDA kept states whose key/value rows stay in the cache that wrote them (TF_QWEN_LAZY_SAVE=1).
-//! A save then copies only the recurrent state, and a restore into the same cache copies only that back. The rows
-//! reach the host once, in a buffer the conversation's states share, when the cache is about to rewrite them or a
-//! reader (the disk tier) needs them. A cache's rows below `len` change only after `len` is lowered, by a restore or
-//! by a pass from an earlier row, and both call `vacate` first.
+//! Qwen3.5 CUDA kept states whose key/value rows stay in their cache until it rewrites them (TF_QWEN_LAZY_SAVE).
 const std = @import("std");
 const cuda = @import("cuda");
 const engine = @import("cuda_engine.zig");
@@ -20,7 +16,7 @@ pub const Rows = struct {
     cap: usize,
     rows: usize = 0, // rows 0..rows-1 of every piece are copied
     refs: usize = 0, // the states that read it
-    live: bool = true, // its cache still holds exactly these rows: the buffer grows from it
+    owner: ?*Cache = null, // the cache that still holds exactly these rows: the buffer grows from it
 
     fn layout(r: *const Rows, e: *const Engine, at: usize) Layout {
         return .{ .g = e.g, .format = reuse.formatOf(e), .cap = r.cap, .at = at };
@@ -30,18 +26,21 @@ pub const Rows = struct {
 /// What a cache keeps for its states: those whose rows 0..at it still holds, and the host buffer that follows it.
 pub const Kept = struct { states: ?*Copy = null, rows: ?*Rows = null };
 
-/// Recurrent-state buffers (all one size) and row buffers between uses, outside the prompt cache's budgeted spares.
+/// Recurrent-state buffers (all one size) between uses; the prompt cache counts and trims them as spare storage.
 pub var slots: spares.Spares = .{ .limit = spares.Spares.most };
-var buffers: spares.Spares = .{ .limit = 3 };
+/// The prompt cache's budgeted spares (Target.spares): a conversation's buffer is taken from them when one fits.
+var budget: ?*spares.Spares = null;
 
 var flags: ?[2]bool = null;
 
 fn flag(i: usize) bool {
     if (flags == null) {
-        var f: [2]bool = undefined;
-        for ([_][*:0]const u8{ "TF_QWEN_LAZY_SAVE", "TF_QWEN_LAZY_SAVE_VERIFY" }, &f) |name, *v|
-            v.* = if (std.c.getenv(name)) |x| std.mem.eql(u8, std.mem.span(x), "1") else false;
-        flags = f;
+        const env = @import("sys").environment;
+        const profile = @import("profile");
+        flags = .{
+            env.value(bool, "TF_QWEN_LAZY_SAVE", profile.lookup("TF_QWEN_LAZY_SAVE"), false) catch false,
+            env.value(bool, "TF_QWEN_LAZY_SAVE_VERIFY", profile.lookup("TF_QWEN_LAZY_SAVE_VERIFY"), false) catch false,
+        };
     }
     return flags.?[i];
 }
@@ -53,6 +52,27 @@ pub fn on() bool {
 /// Whether the state's rows are nowhere on the host yet: `host` is a slot that holds the recurrent state alone.
 pub fn bare(c: *const Copy) bool {
     return c.spares == &slots and c.rows == null;
+}
+
+/// The bytes `rows` rows of every key/value piece take.
+fn rowBytes(e: *const Engine, rows: usize) usize {
+    return (Layout{ .g = e.g, .format = reuse.formatOf(e), .cap = rows, .at = 0 }).kvBytes();
+}
+
+/// Whether a save at `at` may leave its rows in `cache`: its buffer has room, or a budgeted spare fits and becomes it.
+pub fn room(e: *const Engine, cache: *Cache, at: usize, kept: ?*spares.Spares) bool {
+    budget = kept orelse budget;
+    if (cache.kept.rows) |r| if (r.cap >= at) return true;
+    const s = kept orelse return false;
+    const host = s.takeAtLeast(rowBytes(e, at)) orelse return false;
+    const r = e.gpa.create(Rows) catch {
+        s.give(host);
+        return false;
+    };
+    r.* = .{ .host = host, .cap = @min(cache.cap, host.bytes.len / rowBytes(e, 1)), .owner = cache };
+    detach(e, cache);
+    cache.kept.rows = r;
+    return true;
 }
 
 /// `copy`'s rows 0..at are `cache`'s from now on, until `vacate`.
@@ -74,36 +94,49 @@ fn unlodge(copy: *Copy) void {
     copy.home = null;
 }
 
-/// A buffer nothing reads and no cache follows goes back to the pool.
-fn done(e: *const Engine, r: *Rows) void {
-    if (r.refs > 0 or r.live) return;
-    buffers.give(r.host);
+/// A buffer no state reads and no cache follows is freed (`stuck`: a restore may still read it, quarantine keeps it).
+fn done(e: *const Engine, r: *Rows, stuck: bool) void {
+    if (r.refs > 0 or r.owner != null) return;
+    if (stuck) cuda.copy_source.retainPinned(e.d, r.host, e.stream) else r.host.free();
     e.gpa.destroy(r);
 }
 
 fn detach(e: *const Engine, cache: *Cache) void {
     const r = cache.kept.rows orelse return;
     cache.kept.rows = null;
-    r.live = false;
-    done(e, r);
+    r.owner = null;
+    done(e, r, false);
 }
 
-/// A dropped state leaves its cache and its buffer.
-pub fn forget(e: *const Engine, copy: *Copy) void {
+/// The cache's buffer goes once no state reads it and no state whose rows are only in the cache will need it.
+pub fn settle(e: *const Engine, cache: *Cache) void {
+    const r = cache.kept.rows orelse return;
+    if (r.refs > 0) return;
+    var next = cache.kept.states;
+    while (next) |c| : (next = c.next) if (bare(c)) return;
+    detach(e, cache);
+}
+
+/// A dropped state leaves its cache and its buffer; `stuck`: a failed restore may still read them.
+pub fn forget(e: *const Engine, copy: *Copy, stuck: bool) void {
+    const home = copy.home;
     unlodge(copy);
-    const r = copy.rows orelse return;
-    copy.rows = null;
-    r.refs -= 1;
-    done(e, r);
+    if (copy.rows) |r| {
+        copy.rows = null;
+        r.refs -= 1;
+        if (r.owner) |c| settle(e, c) else done(e, r, stuck);
+    }
+    if (home) |c| settle(e, c);
 }
 
 /// After a restore `cache` holds exactly the state's rows: the state lodges, and a buffer that ends there follows it.
-pub fn adopt(copy: *Copy, cache: *Cache) void {
+pub fn adopt(e: *const Engine, copy: *Copy, cache: *Cache) void {
     lodge(copy, cache);
-    if (copy.rows) |r| if (!r.live and r.rows == copy.at and cache.kept.rows == null) {
-        r.live = true;
+    if (copy.rows) |r| if (r.owner == null and r.rows == copy.at and cache.kept.rows == null) {
+        r.owner = cache;
         cache.kept.rows = r;
     };
+    settle(e, cache);
 }
 
 /// Rows r.rows..upto-1 of every piece, from the cache into the buffer.
@@ -119,30 +152,31 @@ fn fill(e: *Engine, r: *Rows, cache: *const Cache, upto: usize) !void {
     r.rows = upto;
 }
 
-/// A bare state's rows reach the host: appended to its cache's buffer, or to a new one a quarter longer when that is
-/// too short (the next turns then only append).
+/// A bare state's rows reach the host, appended to its cache's buffer (a new one when that buffer went meanwhile).
 pub fn stash(e: *Engine, copy: *Copy) !void {
     if (!bare(copy)) return;
     const cache = copy.home orelse return error.KeptLost;
     const old = cache.kept.rows;
     const fresh = old == null or old.?.cap < copy.at;
     const r = if (!fresh) old.? else blk: {
-        const row = (Layout{ .g = e.g, .format = reuse.formatOf(e), .cap = 1, .at = 0 }).kvBytes();
         const want = @min(cache.cap, std.mem.alignForward(usize, copy.at + copy.at / 4 + 4096, 4096));
-        const r = try e.gpa.create(Rows);
-        errdefer e.gpa.destroy(r);
-        r.* = .{ .host = try buffers.take(e.d, want * row), .cap = undefined, .live = false };
-        r.cap = @min(cache.cap, r.host.bytes.len / row); // a spare may be longer than asked
+        const host = (if (budget) |s| s.takeAtLeast(rowBytes(e, copy.at)) else null) orelse try cuda.HostBuffer.alloc(e.d, rowBytes(e, want));
+        const r = e.gpa.create(Rows) catch |err| {
+            var h = host;
+            h.free();
+            return err;
+        };
+        r.* = .{ .host = host, .cap = @min(cache.cap, host.bytes.len / rowBytes(e, 1)) };
         break :blk r;
     };
     fill(e, r, cache, copy.at) catch |err| {
         e.stream.synchronize() catch {};
-        done(e, r);
+        done(e, r, false);
         return err;
     };
     if (fresh) {
         detach(e, cache);
-        r.live = true;
+        r.owner = cache;
         cache.kept.rows = r;
     }
     copy.rows = r;
@@ -171,9 +205,10 @@ pub fn vacate(e: *Engine, cache: *Cache, at: usize) void {
         c.home = null;
     }
     if (cache.kept.rows) |r| if (r.rows > at) detach(e, cache);
+    settle(e, cache);
 }
 
-/// Where piece `i` of a host-kept state lies: at `off` of its packed copy, or in its slot and its conversation's buffer.
+/// Where piece `i` of a host-kept state lies: at `off` of its packed copy, or in its slot and its conversation's rows.
 pub fn piece(e: *const Engine, c: *const Copy, i: usize, off: usize) [*]u8 {
     const r = c.rows orelse return c.host.bytes.ptr + off;
     return if (i == 0) c.host.bytes.ptr else r.host.bytes.ptr + r.layout(e, c.at).piece(i).off;
@@ -198,8 +233,7 @@ pub fn read(e: *const Engine, c: *const Copy, off: usize, out: []u8) void {
     }
 }
 
-/// TF_QWEN_LAZY_SAVE_VERIFY=1: every save also reaches the host (`saved`), and a restore that copied no rows compares
-/// the cache's with the host's; pieces that differ are logged as VERIFY.
+/// TF_QWEN_LAZY_SAVE_VERIFY=1: every save also reaches the host, and a restore that copied no rows is compared with it.
 pub fn saved(e: *Engine, copy: *Copy) void {
     if (flag(1)) stash(e, copy) catch {};
 }
@@ -228,14 +262,59 @@ fn differing(e: *Engine, cache: *const Cache, copy: *const Copy) !usize {
 const Fake = struct {
     var down: usize = 0; // device to host
     var up: usize = 0;
+    var pinned: usize = 0; // host buffers allocated, and freed
+    var freed: usize = 0;
 
     fn hostAlloc(p: *?*anyopaque, len: usize, _: c_uint) callconv(.c) cuda.abi.Result {
         p.* = std.c.malloc(@max(len, 1)) orelse return cuda.abi.error_not_ready;
+        pinned += 1;
         return cuda.abi.success;
     }
     fn freeHost(p: ?*anyopaque) callconv(.c) cuda.abi.Result {
         std.c.free(p);
+        freed += 1;
         return cuda.abi.success;
+    }
+
+    /// A driver over these functions.
+    fn driver() cuda.Driver {
+        var api: cuda.abi.Api = undefined;
+        api.cuMemHostAlloc = hostAlloc;
+        api.cuMemFreeHost = freeHost;
+        api.cuMemcpyDtoHAsync_v2 = dtoh;
+        api.cuMemcpyHtoDAsync_v2 = htod;
+        api.cuStreamSynchronize = sync;
+        return .{ .lib = undefined, .api = api };
+    }
+
+    /// An engine of the 27B's attention pattern in 8 layers on `d`.
+    fn engine(d: *const cuda.Driver) Engine {
+        var e: Engine = undefined;
+        e.kit = null;
+        e.gpa = std.testing.allocator;
+        e.d = d;
+        e.g = undefined;
+        e.g.loop = null;
+        e.g.hidden = 5120;
+        e.g.k_heads = 16;
+        e.g.v_heads = 48;
+        e.g.q_heads = 32;
+        e.g.kv_heads = 4;
+        e.g.layers = 8;
+        e.g.first = 0; // one engine, not a pipeline stage
+        e.g.whole = 0;
+        @memset(&e.g.linear, false);
+        for (0..8) |i| e.g.linear[i] = i % 4 != 3;
+        e.stream = .{ .d = d, .handle = null };
+        if (comptime @hasField(Engine, "kv8")) e.kv8 = true;
+        return e;
+    }
+
+    /// A budgeted spare list holding one buffer of `rows` rows of every piece.
+    fn spare(e: *const Engine, rows: usize) !spares.Spares {
+        var s: spares.Spares = .{};
+        s.give(try cuda.HostBuffer.alloc(e.d, rowBytes(e, rows)));
+        return s;
     }
     fn dtoh(dst: ?*anyopaque, src: cuda.abi.DevicePtr, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         down += n;
@@ -276,31 +355,11 @@ const Fake = struct {
 
 test "Qwen lazy saves: a state kept in its cache has the eager copy's image and restores its bytes, here and elsewhere" {
     const t = std.testing;
-    var api: cuda.abi.Api = undefined;
-    api.cuMemHostAlloc = Fake.hostAlloc;
-    api.cuMemFreeHost = Fake.freeHost;
-    api.cuMemcpyDtoHAsync_v2 = Fake.dtoh;
-    api.cuMemcpyHtoDAsync_v2 = Fake.htod;
-    api.cuStreamSynchronize = Fake.sync;
-    const d: cuda.Driver = .{ .lib = undefined, .api = api };
-    var e: Engine = undefined;
-    e.kit = null;
-    e.gpa = t.allocator;
-    e.d = &d;
-    e.g = undefined;
-    e.g.loop = null;
-    e.g.hidden = 5120;
-    e.g.k_heads = 16;
-    e.g.v_heads = 48;
-    e.g.q_heads = 32;
-    e.g.kv_heads = 4;
-    e.g.layers = 8;
-    e.g.first = 0; // one engine, not a pipeline stage
-    e.g.whole = 0;
-    @memset(&e.g.linear, false);
-    for (0..8) |i| e.g.linear[i] = i % 4 != 3;
-    e.stream = .{ .d = &d, .handle = null };
+    const d = Fake.driver();
+    var e = Fake.engine(&d);
     defer flags = null;
+    Fake.pinned = 0;
+    Fake.freed = 0;
     var prng = std.Random.DefaultPrng.init(0x7135);
     const rng = prng.random();
     for ([_]bool{ false, true }) |fp8| {
@@ -313,6 +372,8 @@ test "Qwen lazy saves: a state kept in its cache has the eager copy's image and 
         defer t.allocator.free(Fake.bytesOf(other.kv));
         defer t.allocator.free(Fake.bytesOf(other.state));
         const kv = Fake.bytesOf(cache.kv);
+        var budgeted = try Fake.spare(&e, 64); // the conversation's buffer comes from the budgeted spares
+        defer budgeted.deinit();
         // the same cache kept at 40 and at 50 rows, each time eagerly (the switch unset) and lazily
         var eager: [2]*Copy = undefined;
         var lazy: [2]*Copy = undefined;
@@ -323,11 +384,11 @@ test "Qwen lazy saves: a state kept in its cache has the eager copy's image and 
             eager[i] = try reuse.saveCache(&e, &cache, at, &.{}, false, null);
             flags = .{ true, false };
             Fake.down = 0;
-            lazy[i] = try reuse.saveCache(&e, &cache, at, &.{}, false, null);
+            lazy[i] = try reuse.saveCache(&e, &cache, at, &.{}, false, &budgeted);
             try t.expectEqual(state_len, Fake.down); // no row left the device
             try t.expect(bare(lazy[i]) and lazy[i].home == &cache and eager[i].home == null);
         }
-        // back to 40 in the same cache: only the recurrent state comes up, and the longer state's rows reach the host first
+        // back to 40 in the same cache: only the recurrent state comes up; the longer state's rows reach the host first
         Fake.up = 0;
         try reuse.restoreCache(&e, &cache, lazy[0], &.{});
         try t.expectEqual(state_len, Fake.up);
@@ -366,5 +427,95 @@ test "Qwen lazy saves: a state kept in its cache has the eager copy's image and 
         try t.expect(cache.kept.states == null and cache.kept.rows == null and other.kept.states == null and other.kept.rows == null);
     }
     slots.deinit();
-    buffers.deinit();
+    try t.expectEqual(Fake.pinned, Fake.freed); // every pinned buffer freed: none left outside the budget
+}
+
+test "Qwen lazy saves: a save leaves its rows only where a buffer already holds them, else it copies them as today" {
+    const t = std.testing;
+    const d = Fake.driver();
+    var e = Fake.engine(&d);
+    defer flags = null;
+    flags = .{ true, false };
+    var prng = std.Random.DefaultPrng.init(0x5737);
+    const rng = prng.random();
+    var cache = try Fake.cache(t.allocator, &d, &e, rng);
+    defer t.allocator.free(Fake.bytesOf(cache.kv));
+    defer t.allocator.free(Fake.bytesOf(cache.state));
+    const state_len = e.g.stateBytes();
+    Fake.pinned = 0;
+    Fake.freed = 0;
+    // no budgeted spare: the first save copies every row down, as with the switch unset, and is not lodged
+    var none: spares.Spares = .{};
+    cache.len = 30;
+    Fake.down = 0;
+    const first = try reuse.saveCache(&e, &cache, 30, &.{}, false, &none);
+    try t.expect(!bare(first) and first.home == null and cache.kept.rows == null);
+    try t.expectEqual(@as(usize, @intCast(first.len)), Fake.down);
+    // a spare of 40 rows: the save at 40 takes it as the cache's buffer and pins only its recurrent-state slot
+    var budgeted = try Fake.spare(&e, 40);
+    defer budgeted.deinit();
+    const before = Fake.pinned;
+    cache.len = 40;
+    Fake.down = 0;
+    const second = try reuse.saveCache(&e, &cache, 40, &.{}, false, &budgeted);
+    try t.expect(bare(second) and second.home == &cache and budgeted.n == 0 and cache.kept.rows != null);
+    try t.expectEqual(state_len, Fake.down);
+    try t.expectEqual(before + 1, Fake.pinned); // the slot; no buffer for the rows
+    // 50 rows outgrow that buffer and no spare is left: the save copies everything again
+    cache.len = 50;
+    Fake.down = 0;
+    const third = try reuse.saveCache(&e, &cache, 50, &.{}, false, &budgeted);
+    try t.expect(!bare(third) and third.home == null);
+    try t.expectEqual(@as(usize, @intCast(third.len)), Fake.down);
+    for ([_]*Copy{ first, second, third }) |c| reuse.dropCopy(&e, c);
+    try t.expect(cache.kept.rows == null and cache.kept.states == null); // its last reader gone, the buffer went
+    slots.deinit();
+    none.deinit();
+    budgeted.deinit();
+    try t.expectEqual(Fake.pinned, Fake.freed);
+}
+
+test "Qwen lazy saves: a conversation's buffer is freed with the last state that reads it" {
+    const t = std.testing;
+    const d = Fake.driver();
+    var e = Fake.engine(&d);
+    defer flags = null;
+    flags = .{ true, false };
+    var prng = std.Random.DefaultPrng.init(0x1729);
+    const rng = prng.random();
+    var cache = try Fake.cache(t.allocator, &d, &e, rng);
+    defer t.allocator.free(Fake.bytesOf(cache.kv));
+    defer t.allocator.free(Fake.bytesOf(cache.state));
+    Fake.pinned = 0;
+    Fake.freed = 0;
+    var budgeted = try Fake.spare(&e, 64);
+    defer budgeted.deinit();
+    // the cache still follows the buffer: a reader (the disk tier) put the rows there, then the state goes
+    cache.len = 40;
+    const a = try reuse.saveCache(&e, &cache, 40, &.{}, false, &budgeted);
+    try stash(&e, a);
+    const r = cache.kept.rows.?;
+    try t.expect(a.rows == r and r.owner == &cache and r.refs == 1);
+    var freed = Fake.freed;
+    reuse.dropCopy(&e, a);
+    try t.expect(cache.kept.rows == null);
+    try t.expectEqual(freed + 1, Fake.freed); // the buffer, not kept aside
+    // a pass from row 0 put two states' rows on the host and left the buffer: the last of them frees it
+    var c40: *Copy = undefined;
+    var c50: *Copy = undefined;
+    budgeted.give(try cuda.HostBuffer.alloc(e.d, rowBytes(&e, 64)));
+    cache.len = 40;
+    c40 = try reuse.saveCache(&e, &cache, 40, &.{}, false, &budgeted);
+    cache.len = 50;
+    c50 = try reuse.saveCache(&e, &cache, 50, &.{}, false, &budgeted);
+    vacate(&e, &cache, 0);
+    try t.expect(cache.kept.rows == null and c40.rows != null and c40.rows == c50.rows and c50.rows.?.owner == null);
+    freed = Fake.freed;
+    reuse.dropCopy(&e, c50);
+    try t.expectEqual(freed, Fake.freed); // c40 still reads it
+    reuse.dropCopy(&e, c40);
+    try t.expectEqual(freed + 1, Fake.freed);
+    slots.deinit();
+    budgeted.deinit();
+    try t.expectEqual(Fake.pinned, Fake.freed);
 }
