@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: pull requests run the Linux jobs; the Windows, macOS and second Linux test jobs run on main, nightly and on demand, where landing trains already cover those platforms.
+
 - Kolibri-1 on Metal, slice 1: core Metal blocks and a synthetic-checkpoint forward, checked by an exact token and route gate against a float64 reference; no served path changes yet (#5529). Thanks to @jschmied.
 
 - Tests: the start-CLI Ctrl-C test for deferred downloads works when the test runner was started with SIGINT ignored.
