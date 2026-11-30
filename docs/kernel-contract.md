@@ -674,7 +674,11 @@ against 100. A host test runs every order through the real decode and the activa
 than HIP-DOT-Q4 on some row at 2,304, 1,152 and 256 inputs. Six controls a projection and geometry, kernels of the same
 template with one order planted (`tf_ink2_ctl_<order>_<projection>`), go red at `shapes` on the order cells: one
 ascending unfused chain (the serial order), W32 lanes, contiguous quarters, the sequential join, the join c0 + (c1 +
-(c2 + c3)), and unfused products.
+(c2 + c3)), and unfused products. HIP-DOT-Q4's serial reference is the host model's `q4Sum`, written apart from the
+kernels: it walks the inputs in ascending order, adds each product to its chain with one `@mulAdd(f32)`, joins (c0 +
+c1) + (c2 + c3) and rounds once to bf16 (`q4Dot`); every cell asserts the kernels' bits equal to it.
+`families/inkling2/loop_model.zig` stays, as LOOP-MODEL-SERIAL, the named host reference for the teacher-forced
+fidelity report; no contract or test compares it with HIP-DOT-Q4.
 
 The same kernels run at tiny-inkling2-mini's geometry (hidden 256, intermediate 256, 16 experts, top-4; NVFP4 on layers
 0-13 and MXFP8 on 14-17), registered beside Mini's: NVFP4 and MXFP8 gate/up and down at 256 by 256 over 1, 4, 16 and 64
