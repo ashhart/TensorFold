@@ -37,27 +37,48 @@ const adjacent = request([
 assert.deepEqual(markers(adjacent), [3, 4, 5, 6], 'adjacent 3+3 results retain only four newest-first images')
 assert.deepEqual(adjacent.filter((message) => message.role === 'tool').map((message) => message.content), ['older text', 'newer text'])
 
+function assertNoMcpIdentity(source: ApiMessage[], expected: number[], label: string) {
+  const original = structuredClone(source)
+  const actual = request(source)
+  assert.deepEqual(actual, original, label)
+  assert.deepEqual(source, original, `${label}; source messages are not mutated`)
+  assert.deepEqual(markers(actual), expected, `${label}; every image is unchanged`)
+}
+
+assertNoMcpIdentity([], [], 'an empty default request remains unchanged')
+assertNoMcpIdentity([
+  { role: 'system', content: 'Answer briefly.' },
+  { role: 'user', content: 'No images here.' },
+  { role: 'assistant', content: 'Understood.' },
+], [], 'a default request without images remains unchanged')
+assertNoMcpIdentity([
+  { role: 'user', content: [{ type: 'text', text: 'No image blocks.' }] },
+], [], 'a default request with zero image blocks remains unchanged')
+assertNoMcpIdentity([
+  { role: 'user', content: [{ type: 'text', text: 'One composer image.' }, block(1)] },
+], [1], 'a default request with one image remains unchanged')
+
 const composerSource: ApiMessage[] = [
   tool('four-image-result', [1, 2, 3, 4]),
   { role: 'user', content: [{ type: 'text', text: 'Inspect my image too.' }, block(9)] },
 ]
 const composerOriginal = structuredClone(composerSource)
 const composer = request(composerSource)
-assert.deepEqual(markers(composer), [2, 3, 4, 9], 'one composer image displaces the oldest MCP image')
-assert.equal(composer.at(-1), composerSource.at(-1), 'an under-limit composer message is preserved')
+assert.deepEqual(markers(composer), [1, 2, 3, 4, 9], 'composer images neither consume the MCP allowance nor lose MCP images')
+assert.equal(composer.at(-1), composerSource.at(-1), 'the composer message is preserved by identity')
 assert.deepEqual(composerSource, composerOriginal, 'request selection never mutates stored messages')
 
-assert.deepEqual(markers(request([tool('exactly-four', [1, 2, 3, 4])])), [1, 2, 3, 4], 'exactly four images remain at the boundary')
+assert.deepEqual(markers(request([tool('exactly-four', [1, 2, 3, 4])])), [1, 2, 3, 4], 'exactly four MCP images remain at the boundary')
 assert.deepEqual(markers(request([
   { role: 'user', content: [{ type: 'text', text: 'Four composer images.' }, block(5), block(6), block(7), block(8)] },
-  tool('overflow', [1]),
-])), [5, 6, 7, 8], 'four existing user images leave no MCP allowance')
-assert.deepEqual(markers(request([
+  tool('one-new-image', [1]),
+])), [5, 6, 7, 8, 1], 'four composer images do not consume the MCP allowance')
+assertNoMcpIdentity([
   { role: 'user', content: [{ type: 'text', text: 'Five composer images.' }, block(1), block(2), block(3), block(4), block(5)] },
-])), [2, 3, 4, 5], 'existing user images are also capped deterministically')
-assert.deepEqual(markers(request([
+], [1, 2, 3, 4, 5], 'a default request with five images reaches the model unchanged')
+assertNoMcpIdentity([
   { role: 'user', content: [block(1), block(2), block(3)] },
   { role: 'user', content: [block(4), block(5)] },
-])), [2, 3, 4, 5], 'fully evicted older user messages cannot bypass the request cap')
+], [1, 2, 3, 4, 5], 'five images across composer messages reach the model unchanged')
 
-console.log('Request-wide MCP and composer image count boundaries passed')
+console.log('MCP image count bounds and unchanged no-MCP requests passed')

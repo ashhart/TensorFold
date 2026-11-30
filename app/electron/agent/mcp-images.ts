@@ -65,33 +65,11 @@ export function createMcpImageRecorder(): (text: string, images: McpImage[] | un
   return (text, images) => withMcpImages(text, images, budget)
 }
 
-function selectExistingWireImages(messages: ApiMessage[]) {
-  const selected = new Map<number, Set<number>>()
-  const counts = new Map<number, number>()
-  let count = 0
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]
-    if (message.role === 'tool' || !Array.isArray(message.content)) continue
-    let messageCount = 0
-    for (let part = message.content.length - 1; part >= 0; part--) {
-      if (message.content[part].type !== 'image_url') continue
-      messageCount++
-      if (count >= MAX_IMAGES) continue
-      if (!selected.has(index)) selected.set(index, new Set())
-      selected.get(index)!.add(part)
-      count++
-    }
-    if (messageCount) counts.set(index, messageCount)
-  }
-  return { selected, counts, count }
-}
-
 export function mcpImageWireMessages(messages: ApiMessage[]): ApiMessage[] {
   const selected = new Map<number, McpImage[]>()
-  const existing = selectExistingWireImages(messages)
   const budget = newBudget()
-  let remainingImages = MAX_IMAGES - existing.count
-  let exhausted = remainingImages <= 0
+  let remainingImages = MAX_IMAGES
+  let exhausted = false
   for (let index = messages.length - 1; index >= 0 && !exhausted; index--) {
     const message = messages[index]
     if (message.role !== 'tool' || !Array.isArray(message.content)) continue
@@ -125,11 +103,7 @@ export function mcpImageWireMessages(messages: ApiMessage[]): ApiMessage[] {
   for (const [index, message] of messages.entries()) {
     if (message.role !== 'tool') {
       flush()
-      const retained = existing.selected.get(index)
-      const existingCount = existing.counts.get(index) ?? 0
-      if (existingCount > (retained?.size ?? 0) && Array.isArray(message.content)) {
-        result.push({ ...message, content: message.content.filter((part, partIndex) => part.type !== 'image_url' || retained?.has(partIndex)) })
-      } else result.push(message)
+      result.push(message)
       continue
     }
     if (!Array.isArray(message.content)
