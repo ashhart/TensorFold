@@ -57,10 +57,14 @@ pub const DeviceWeights = struct {
     }
 };
 
-/// TF_LILICORR_FIXTURE roundtrip compare, extracted host-pure so the battery can
-/// leak-check it: allocates 'got' on gpa, copies bytesAsSlice(f32) from src, compares.
-/// FALSE POSITIVE LAW: this function OWNS the got buffer (defer gpa.free) — the
-/// production fixture block below delegates here, so the cure lives in one place.
+// TF_LILICORR_FIXTURE roundtrip compare, extracted host-pure so the battery can
+
+// leak-check it: allocates 'got' on gpa, copies bytesAsSlice(f32) from src, compares.
+
+// FALSE POSITIVE LAW: this function OWNS the got buffer (defer gpa.free) — the
+
+// production fixture block below delegates here, so the cure lives in one place.
+
 pub fn fixtureCompareRoundtrip(gpa: std.mem.Allocator, src: []const f32, bytes: []align(1) const u8) !bool {
     const got = try gpa.alloc(f32, src.len);
     defer gpa.free(got);
