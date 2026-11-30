@@ -3,22 +3,41 @@ const std = @import("std");
 const xpu = @import("xpu");
 const rig_ = @import("contract_rig.zig");
 
-pub const Fn = enum { log, rsqrt };
+pub const Fn = enum { exp, log, rsqrt };
 
 /// `out[i]` = the card's `f(in[i])`; the buffers are the rig's scratch, so the case's inputs and outputs are untouched.
 pub fn run(r: *rig_.Rig, f: Fn, in: []const f32, out: []f32) !void {
+    return runIn(r, .builtins, f, in, out);
+}
+
+/// The same in another image: the glue's own module, where its builtins are compiled as its kernels are.
+pub fn runIn(r: *rig_.Rig, img: rig_.Image, f: Fn, in: []const f32, out: []f32) !void {
     std.debug.assert(in.len == out.len);
     if (in.len == 0) return;
     const name: [:0]const u8 = switch (f) {
+        .exp => "probe_exp",
         .log => "probe_log",
         .rsqrt => "probe_rsqrt",
     };
-    var k = try r.dev.kernel(.builtins, name, .{ 16, 1, 1 });
+    var k = try r.dev.kernel(img, name, .{ 16, 1, 1 });
     defer k.deinit();
     const x = try r.scratch(in.len * 4);
     const y = try r.scratch(in.len * 4);
     try r.put(x, std.mem.sliceAsBytes(in));
     try r.launch(k, .{ @intCast((in.len + 15) / 16), 1, 1 }, .{ x, y, @as(i32, @intCast(in.len)) });
+    @memcpy(std.mem.sliceAsBytes(out), try r.bytes(y, in.len * 4));
+}
+
+/// `out[i]` = the card's `tanh(in[i] / cap) * cap`, compiled in the glue's module as `ink2_softcap` is.
+pub fn softcap(r: *rig_.Rig, in: []const f32, cap: f32, out: []f32) !void {
+    std.debug.assert(in.len == out.len);
+    if (in.len == 0) return;
+    var k = try r.dev.kernel(.probe_glue, "probe_softcap", .{ 16, 1, 1 });
+    defer k.deinit();
+    const x = try r.scratch(in.len * 4);
+    const y = try r.scratch(in.len * 4);
+    try r.put(x, std.mem.sliceAsBytes(in));
+    try r.launch(k, .{ @intCast((in.len + 15) / 16), 1, 1 }, .{ x, y, @as(i32, @intCast(in.len)), cap });
     @memcpy(std.mem.sliceAsBytes(out), try r.bytes(y, in.len * 4));
 }
 

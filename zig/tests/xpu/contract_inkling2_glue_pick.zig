@@ -7,8 +7,10 @@ const G = k_.G;
 const c = k_.c;
 const ref = k_.ref;
 const Xg = @import("inkling2_xpu").glue;
+const core = @import("core");
+const shim = @import("contract_inkling2_dev.zig");
+const proj_k = @import("contract_inkling2_glue_proj.zig");
 
-const ulp: f64 = 0x1p-7;
 const floor: f64 = 0x1p-133;
 
 fn shp(rows: usize, n: usize, k: usize) c.Shape {
@@ -58,7 +60,27 @@ pub const router = struct {
         try s.gatherAlt();
     }
 
-    pub fn refCheck(s: *Case, gate: c.Gate) !?[]const u8 {
+    /// One score as `ink2_dense` sums it: 8 products a lane, the card's reduce of 16 lanes, 6 partials in order (fp32).
+    fn chain(x: []const u16, w: []const u16, C: usize, cps: usize) f32 {
+        var s: f32 = 0;
+        for (0..6) |sg| {
+            var lanes: [16]f32 = undefined;
+            for (&lanes, 0..) |*l, lane| {
+                var a: f32 = 0;
+                for (0..cps) |u| {
+                    const k = (sg * cps + u) * 128 + lane * 8;
+                    if (k >= C) break;
+                    for (0..8) |e| a += Case.bf32(w[k + e]) * Case.bf32(x[k + e]);
+                }
+                l.* = a;
+            }
+            const part = Case.reduce16(lanes);
+            s = if (sg == 0) part else s + part;
+        }
+        return s;
+    }
+
+    pub fn refCheck(s: *Case, _: c.Gate) !?[]const u8 {
         const C = s.geo.hidden;
         const E = s.geo.experts;
         const R = s.shape.rows;
@@ -66,22 +88,29 @@ pub const router = struct {
         const out = try s.rig.outputBytes();
         const x = std.mem.bytesAsSlice(u16, s.host[0]);
         const w = std.mem.bytesAsSlice(u16, s.host[1]);
+        const cps = (C + 767) / 768;
+        // the raw sums: the same kernel with its activation off, against the host chain bit for bit
+        const raw = try s.rig.scratch(R * E * 4);
+        const grid = [3]u32{ @intCast(E), @intCast((R + 7) / 8), 1 };
+        try shim.dispatch(s.kern.dense, s.stream(), grid, .{ s.in[0], s.in[1], raw, @as(i32, @intCast(E)), @as(i32, @intCast(C)), @as(i32, @intCast(R)), @as(i32, 0), @as(i32, 0), @as(i32, @intCast(cps)) });
+        try s.rig.dev.s.synchronize();
+        const sums = try a.alloc(f64, R * E);
+        defer a.free(sums);
+        for (0..R) |r| for (0..E) |e| {
+            sums[r * E + e] = chain(x[r * C ..][0..C], w[e * C ..][0..C], C, cps);
+        };
+        if (s.exactBytes(.f32, try s.rig.bytes(raw, R * E * 4), sums, "router sum")) |why| return why;
+        // the scores: `1 / (1 + exp(-s))` with the card's own exp of each sum, the divide correctly rounded
+        const neg = try a.alloc(f32, R * E);
+        defer a.free(neg);
+        const ex = try a.alloc(f32, R * E);
+        defer a.free(ex);
+        for (sums, neg) |v, *ng| ng.* = -@as(f32, @floatCast(v));
+        try k_.probe.runIn(&s.rig, .probe_glue, .exp, neg, ex);
         const want = try a.alloc(f64, R * E);
         defer a.free(want);
-        const allow = try a.alloc(f64, R * E);
-        defer a.free(allow);
-        for (0..R) |r| for (0..E) |e| {
-            var sum: f64 = 0;
-            var mag: f64 = 0;
-            for (0..C) |i| {
-                const p = Case.bf(x[r * C + i]) * Case.bf(w[e * C + i]);
-                sum += p;
-                mag += @abs(p);
-            }
-            want[r * E + e] = 1 / (1 + @exp(-sum)); // fp32 chains of 2,304 products, then exp and a divide
-            allow[r * E + e] = 2e-4 * mag * 0.25 + 4e-7 + floor;
-        };
-        return s.compare(out, 0, want, allow, gate, "router score");
+        for (ex, want) |e, *y| y.* = 1.0 / (1.0 + e);
+        return s.exact(out, 0, want, "router score");
     }
 };
 
@@ -216,6 +245,69 @@ pub const topk = struct {
 const head_mini = [_]c.Shape{ shp(8, k_.head_real, 2304), shp(1, k_.head_real, 2304), shp(33, k_.head_real, 2304), shp(40, k_.head_real, 2304), shp(64, k_.head_real, 2304) };
 const head_tiny = [_]c.Shape{ shp(8, k_.head_real, 256), shp(33, k_.head_real, 256), shp(64, k_.head_real, 256) };
 
+/// The head's logits: each the K-sliced DPAS chain of its two rows, as `ink2_proj` makes them, over threads.
+const Logits = struct {
+    x: []const u32,
+    w: []const u32,
+    want: []f64,
+    C: usize,
+    V: usize,
+    first: usize = 0,
+    step: usize = 1,
+    pub fn run(j: *Logits) void {
+        var i = j.first;
+        while (i < j.want.len) : (i += j.step) {
+            const r = i / j.V;
+            const v = i % j.V;
+            const bits = proj_k.modeled(j.w[v * j.C ..][0..j.C], j.x[r * j.C ..][0..j.C]) catch unreachable;
+            j.want[i] = Case.bf(bits);
+        }
+    }
+};
+
+fn logits(a: std.mem.Allocator, s: *const Case, x: []const u16, w: []const u16, want: []f64) !void {
+    const xw = try a.alloc(u32, x.len);
+    defer a.free(xw);
+    const ww = try a.alloc(u32, w.len);
+    defer a.free(ww);
+    for (x, xw) |v, *o| o.* = v;
+    for (w, ww) |v, *o| o.* = v;
+    const n = core.reference_threads.count(6, want.len);
+    var jobs: [core.reference_threads.maximum]Logits = undefined;
+    for (jobs[0..n], 0..) |*j, i| j.* = .{ .x = xw, .w = ww, .want = want, .C = s.geo.hidden, .V = s.geo.vocab, .first = i, .step = n };
+    core.reference_threads.run(Logits, jobs[0..n], .normal);
+}
+
+/// Every bf16 value as a logit through `ink2_softcap` itself, against the probe: the kernel's whole domain.
+fn capSweep(s: *Case) !?[]const u8 {
+    const a = s.rig.a;
+    const nb: usize = 65536;
+    const bits = try a.alloc(u16, nb);
+    defer a.free(bits);
+    const fx = try a.alloc(f32, nb);
+    defer a.free(fx);
+    const want = try a.alloc(f32, nb);
+    defer a.free(want);
+    for (bits, fx, 0..) |*b, *f, i| {
+        b.* = @intCast(i);
+        f.* = Case.bf32(b.*);
+    }
+    try k_.probe.softcap(&s.rig, fx, 30.0, want);
+    const xin = try s.rig.input(std.mem.sliceAsBytes(bits));
+    const outp = try s.rig.scratch(nb * 4);
+    const pv = try s.rig.scratch(16 * 4);
+    const pid = try s.rig.scratch(16 * 4);
+    try shim.dispatch(s.kern.softcap, s.stream(), .{ 16, 1, 1 }, .{ xin, @as(i64, nb), outp, @as(i64, nb), @as(i32, nb), @as(f32, 30.0), pv, pid, @as(i32, 16) });
+    try s.rig.dev.s.synchronize();
+    const got = try s.rig.bytes(outp, nb * 4);
+    for (want, 0..) |w, i| {
+        const d: f32 = @bitCast(std.mem.readInt(u32, got[i * 4 ..][0..4], .little));
+        if (std.math.isNan(d) and std.math.isNan(w)) continue;
+        if (@as(u32, @bitCast(d)) != @as(u32, @bitCast(w))) return s.fail("soft cap of the bf16 logit {x}: {x} where the probe gives {x}", .{ i, @as(u32, @bitCast(d)), @as(u32, @bitCast(w)) });
+    }
+    return null;
+}
+
 pub const head = struct {
     pub fn served(tiny: bool) []const c.Shape {
         return if (tiny) &head_tiny else &head_mini;
@@ -305,8 +397,7 @@ pub const head = struct {
         }
     }
 
-    pub fn refCheck(s: *Case, gate: c.Gate) !?[]const u8 {
-        const C = s.geo.hidden;
+    pub fn refCheck(s: *Case, _: c.Gate) !?[]const u8 {
         const V = s.geo.vocab;
         const NV = s.geo.unpadded_vocab;
         const R = s.shape.rows;
@@ -316,36 +407,29 @@ pub const head = struct {
         const x = std.mem.bytesAsSlice(u16, s.host[0]);
         const w = std.mem.bytesAsSlice(u16, s.host[1]);
         const n = R * V;
-        const buf = try a.alloc(f64, 2 * n + 2 * R * NV + 2 * R * ch + 2 * R);
+        const buf = try a.alloc(f64, n + R * NV + 2 * R * ch + 2 * R);
         defer a.free(buf);
         const wl = buf[0..n];
-        const al = buf[n .. 2 * n];
-        for (0..R) |r| for (0..V) |v| {
-            var sum: f64 = 0;
-            var mag: f64 = 0;
-            for (0..C) |i| {
-                const p = Case.bf(x[r * C + i]) * Case.bf(w[v * C + i]);
-                sum += p;
-                mag += @abs(p);
-            }
-            wl[r * V + v] = ref.rn(sum);
-            al[r * V + v] = ulp * @abs(sum) + 2e-4 * mag + floor; // the bf16 logit of an fp32 DPAS chain
-        };
-        if (s.compare(out, 0, wl, al, gate, "logit")) |why| return why;
+        try logits(a, s, x, w, wl);
+        if (s.exact(out, 0, wl, "logit")) |why| return why;
         // the rest is a function of the device's own logits: cap, chunk bests, pick
-        const wc = buf[2 * n ..][0 .. R * NV];
-        const ac = buf[2 * n + R * NV ..][0 .. R * NV];
-        const none = buf[2 * n + 2 * R * NV ..][0 .. 2 * R * ch + 2 * R];
+        const wc = buf[n..][0 .. R * NV];
+        const none = buf[n + R * NV ..][0 .. 2 * R * ch + 2 * R];
         @memset(none, 0);
         const caps = try a.alloc(f32, R * NV);
         defer a.free(caps);
+        const arg = try a.alloc(f32, R * NV);
+        defer a.free(arg);
+        const th = try a.alloc(f32, R * NV);
+        defer a.free(th);
         for (0..R) |r| for (0..NV) |i| {
-            const lg = s.at(out, 0, r * V + i);
-            wc[r * NV + i] = std.math.tanh(lg / 30) * 30;
-            ac[r * NV + i] = 4e-6 * @abs(wc[r * NV + i]) + 1e-30;
+            arg[r * NV + i] = @floatCast(s.at(out, 0, r * V + i));
             caps[r * NV + i] = @floatCast(s.at(out, 1, r * NV + i)); // the device's capped value: the picks follow it
         };
-        if (s.compare(out, 1, wc, ac, gate, "capped logit")) |why| return why;
+        try k_.probe.softcap(&s.rig, arg, 30.0, th); // the card's own `tanh(x / cap) * cap` of each logit
+        for (wc, th) |*v, t| v.* = t;
+        if (R == 8) if (try capSweep(s)) |why| return why;
+        if (s.exact(out, 1, wc, "capped logit")) |why| return why;
         var bv: [64 * 2]f64 = undefined;
         var bi: [64 * 2]f64 = undefined;
         var tv: [64]f64 = undefined;
