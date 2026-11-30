@@ -276,6 +276,20 @@ export function createMockConnectorApi(): ConnectorMockApi {
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       }
+      const candidateHeaders = existing && input.headers === undefined && next.headers
+        ? Object.fromEntries(Object.entries(next.headers).map(([key, value]) => [key, value ? '[set]' : value]))
+        : next.headers
+      if (candidateHeaders) {
+        const same = !!existing && next.transport === existing.transport
+          && next.url === existing.url && next.allowPrivateNetwork === existing.allowPrivateNetwork
+        next.headers = Object.fromEntries(Object.entries(candidateHeaders).map(([key, value]) => {
+          if (value !== '[set]' && value !== '••••••••') return [key, value]
+          if (!same) throw new Error('Re-enter MCP headers after changing the endpoint or network access.')
+          const stored = existing?.headers?.[key]
+          if (stored === undefined) throw new Error('Re-enter the MCP header value before renaming the header.')
+          return [key, stored]
+        }))
+      }
       mockState.mockMcpServers = existing ? mockState.mockMcpServers.map((server) => server.id === next.id ? next : server) : [next, ...mockState.mockMcpServers]
       return mockMcpSnapshot()
     },
