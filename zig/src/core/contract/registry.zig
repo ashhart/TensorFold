@@ -499,6 +499,7 @@ test "unmeasured CUDA records cannot pass a compiled resource check" {
         for (limits.sms, r.usage) |t, u| {
             if (targetDecision(r, t, u) == .applicable) expected += 1;
         }
+        try std.testing.expect(expected > 0);
         try std.testing.expectEqual(expected, try checkCuda(std.testing.allocator, &.{r}, true));
     }
 }
