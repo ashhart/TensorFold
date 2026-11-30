@@ -74,9 +74,7 @@ test "every MXFP8 value and UE8M0 exponent is exactly BF16 decoded" {
         const code: u8 = @intCast(raw);
         const x = p.e4m3(code);
         const want = if (x == 0) x else std.math.ldexp(x, @as(i32, scale) - 127);
-        if (std.math.isNan(want)) {
-            try std.testing.expect(std.math.isNan(p.mxWeight(code, scale)));
-        } else try std.testing.expectEqual(p.roundBf16(want), p.mxWeight(code, scale));
+        try std.testing.expectEqual(@as(u32, @bitCast(p.roundBf16(want))), @as(u32, @bitCast(p.mxWeight(code, scale))));
     };
 }
 
@@ -234,14 +232,10 @@ test "every MXFP8 value and UE8M0 exponent is exactly BF16 decoded across all 65
             const want = if (base == 0) base else std.math.ldexp(base, @as(i32, scale) - 127);
             const got = p.mxWeight(code, scale);
             const sim_bits = simMxBf(&lut, code, scale);
-            if (std.math.isNan(want)) {
-                try std.testing.expect(std.math.isNan(got));
-                try std.testing.expect((sim_bits & 0x7fff) > 0x7f80);
-            } else {
-                const want_bits: u16 = @truncate(@as(u32, @bitCast(p.roundBf16(want))) >> 16);
-                try std.testing.expectEqual(@as(u32, @bitCast(p.roundBf16(want))), @as(u32, @bitCast(got)));
-                try std.testing.expectEqual(want_bits, sim_bits);
-            }
+            const want_bf = p.roundBf16(want);
+            const want_bits: u16 = @truncate(@as(u32, @bitCast(want_bf)) >> 16);
+            try std.testing.expectEqual(@as(u32, @bitCast(want_bf)), @as(u32, @bitCast(got)));
+            try std.testing.expectEqual(want_bits, sim_bits);
         }
     }
 }
