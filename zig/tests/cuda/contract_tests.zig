@@ -569,8 +569,12 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer ink2_dflash2.unload();
     var ink2_dflash2_probes: [ink2_dflash2_k.entries.len]ink2_dflash2_k.Probe = undefined;
     for (&ink2_dflash2_probes, ink2_dflash2_k.entries) |*probe, entry| probe.* = .{
-        .a = a, .arena = .init(a), .rig = .{ .gpu = gpu, .s = s }, .kernels = &ink2_dflash2,
-        .controls = &mods[5], .entry = entry,
+        .a = a,
+        .arena = .init(a),
+        .rig = .{ .gpu = gpu, .s = s },
+        .kernels = &ink2_dflash2,
+        .controls = &mods[5],
+        .entry = entry,
     };
     defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
     for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());

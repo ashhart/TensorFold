@@ -13,24 +13,27 @@ const Kind = ref.Kind;
 pub const Fault = enum { none, shapes, nonfinite };
 pub const Entry = struct { kind: Kind, fault: Fault = .none };
 pub const entries = [_]Entry{
-    .{ .kind = .embed }, .{ .kind = .norm }, .{ .kind = .norm16 }, .{ .kind = .conv },
-    .{ .kind = .ctx_kv }, .{ .kind = .block_qkv }, .{ .kind = .attend }, .{ .kind = .attend_merge },
-    .{ .kind = .silu_mul }, .{ .kind = .topk16 }, .{ .kind = .walk },
-    .{ .kind = .embed, .fault = .shapes }, .{ .kind = .norm, .fault = .shapes },
-    .{ .kind = .norm16, .fault = .shapes }, .{ .kind = .conv, .fault = .shapes },
-    .{ .kind = .ctx_kv, .fault = .shapes }, .{ .kind = .block_qkv, .fault = .shapes },
-    .{ .kind = .attend, .fault = .shapes }, .{ .kind = .attend_merge, .fault = .shapes },
-    .{ .kind = .silu_mul, .fault = .shapes }, .{ .kind = .topk16, .fault = .shapes },
-    .{ .kind = .walk, .fault = .shapes }, .{ .kind = .topk16, .fault = .nonfinite },
-    .{ .kind = .walk, .fault = .nonfinite },
+    .{ .kind = .embed },                       .{ .kind = .norm },                     .{ .kind = .norm16 },                         .{ .kind = .conv },
+    .{ .kind = .ctx_kv },                      .{ .kind = .block_qkv },                .{ .kind = .attend },                         .{ .kind = .attend_merge },
+    .{ .kind = .silu_mul },                    .{ .kind = .topk16 },                   .{ .kind = .walk },                           .{ .kind = .embed, .fault = .shapes },
+    .{ .kind = .norm, .fault = .shapes },      .{ .kind = .norm16, .fault = .shapes }, .{ .kind = .conv, .fault = .shapes },         .{ .kind = .ctx_kv, .fault = .shapes },
+    .{ .kind = .block_qkv, .fault = .shapes }, .{ .kind = .attend, .fault = .shapes }, .{ .kind = .attend_merge, .fault = .shapes }, .{ .kind = .silu_mul, .fault = .shapes },
+    .{ .kind = .topk16, .fault = .shapes },    .{ .kind = .walk, .fault = .shapes },   .{ .kind = .topk16, .fault = .nonfinite },    .{ .kind = .walk, .fault = .nonfinite },
 };
 
 fn symbol(kind: Kind) []const u8 {
     return switch (kind) {
-        .embed => "tf_ink2_df2_embed", .norm => "tf_ink2_df2_norm", .norm16 => "tf_ink2_df2_norm16",
-        .conv => "tf_ink2_df2_conv", .ctx_kv => "tf_ink2_df2_ctx_kv", .block_qkv => "tf_ink2_df2_block_qkv",
-        .attend => "tf_ink2_df2_attend", .attend_merge => "tf_ink2_df2_attend_merge",
-        .silu_mul => "tf_ink2_df2_silu_mul", .topk16 => "tf_ink2_df2_topk16", .walk => "tf_ink2_df2_walk",
+        .embed => "tf_ink2_df2_embed",
+        .norm => "tf_ink2_df2_norm",
+        .norm16 => "tf_ink2_df2_norm16",
+        .conv => "tf_ink2_df2_conv",
+        .ctx_kv => "tf_ink2_df2_ctx_kv",
+        .block_qkv => "tf_ink2_df2_block_qkv",
+        .attend => "tf_ink2_df2_attend",
+        .attend_merge => "tf_ink2_df2_attend_merge",
+        .silu_mul => "tf_ink2_df2_silu_mul",
+        .topk16 => "tf_ink2_df2_topk16",
+        .walk => "tf_ink2_df2_walk",
     };
 }
 fn name(e: Entry) []const u8 {
@@ -110,10 +113,17 @@ pub const Probe = struct {
     const vt = g.hooks(Probe);
     pub fn kernel(self: *Probe) g.Kernel {
         return .{ .ctx = self, .vt = &vt, .control = switch (self.entry.fault) {
-            .none => null, .shapes => .shapes, .nonfinite => .nonfinite,
+            .none => null,
+            .shapes => .shapes,
+            .nonfinite => .nonfinite,
         }, .spec = .{
-            .name = name(self.entry), .accum = .none, .depth = depth,
-            .out = switch (self.entry.kind) { .embed, .attend, .topk16, .walk => .f32, else => .bf16 },
+            .name = name(self.entry),
+            .accum = .none,
+            .depth = depth,
+            .out = switch (self.entry.kind) {
+                .embed, .attend, .topk16, .walk => .f32,
+                else => .bf16,
+            },
             .served = served(self.entry.kind),
             .sums = .{ .f16 = 0, .bf16 = 0, .why = "serial FP32 reference, exact selector outputs and explicit BF16/guard invariants" },
         } };
@@ -121,10 +131,16 @@ pub const Probe = struct {
     pub fn count(self: *Probe) usize {
         const rows = self.shape.rows;
         return switch (self.entry.kind) {
-            .embed => rows * ref.H, .norm => 2 * rows * ref.H, .norm16, .conv => rows * ref.H,
-            .ctx_kv => 2 * rows * ref.KV, .block_qkv => rows * (ref.Q + 2 * ref.KV),
-            .attend => rows * ref.QH * self.attend_args.chunks * ref.PART, .attend_merge => rows * ref.Q,
-            .silu_mul => rows * ref.INTER, .topk16 => 2 * rows * ref.TOPK, .walk => 1 + rows,
+            .embed => rows * ref.H,
+            .norm => 2 * rows * ref.H,
+            .norm16, .conv => rows * ref.H,
+            .ctx_kv => 2 * rows * ref.KV,
+            .block_qkv => rows * (ref.Q + 2 * ref.KV),
+            .attend => rows * ref.QH * self.attend_args.chunks * ref.PART,
+            .attend_merge => rows * ref.Q,
+            .silu_mul => rows * ref.INTER,
+            .topk16 => 2 * rows * ref.TOPK,
+            .walk => 1 + rows,
         };
     }
     fn floats(self: *Probe, n: usize, rng: std.Random) ![]f32 {
@@ -167,7 +183,8 @@ pub const Probe = struct {
                 self.f[1] = try self.floats(ref.H, rng);
                 for (self.f[1]) |*w| w.* = 1.5 + w.*;
                 if (nf) self.f[0][self.u[0][0] * ref.H] = std.math.nan(f32);
-                rounded(self.f[0]); rounded(self.f[1]);
+                rounded(self.f[0]);
+                rounded(self.f[1]);
                 self.refs[0] = try self.rig.input(std.mem.sliceAsBytes(self.u[0]));
                 self.refs[1] = try self.inputF(self.f[0], true);
                 self.refs[2] = try self.inputF(self.f[1], true);
@@ -179,7 +196,8 @@ pub const Probe = struct {
                 self.f[2] = try self.floats(ref.H, rng);
                 for (self.f[2]) |*w| w.* = 1.25 + w.*;
                 if (nf) self.f[0][0] = std.math.nan(f32);
-                rounded(self.f[1]); rounded(self.f[2]);
+                rounded(self.f[1]);
+                rounded(self.f[2]);
                 try self.output(0, rows * ref.H, .f32);
                 try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = self.outs[0], .len = rows * ref.H * 4 }).upload(0, std.mem.sliceAsBytes(self.f[0]));
                 self.refs[0] = try self.inputF(self.f[1], true);
@@ -191,7 +209,8 @@ pub const Probe = struct {
                 self.f[1] = try self.floats(ref.H, rng);
                 for (self.f[1]) |*w| w.* = 1.5 + w.*;
                 if (nf) self.f[0][0] = std.math.nan(f32);
-                rounded(self.f[0]); rounded(self.f[1]);
+                rounded(self.f[0]);
+                rounded(self.f[1]);
                 self.refs[0] = try self.inputF(self.f[0], true);
                 self.refs[1] = try self.inputF(self.f[1], true);
                 try self.output(0, rows * ref.H, .bf16);
@@ -232,10 +251,7 @@ pub const Probe = struct {
                 const ring = @max(retained, 1);
                 const keys = retained + rows;
                 const chunks = (keys + 127) / 128;
-                self.attend_args = .{ .rows = @intCast(rows), .anchor = @intCast(retained + 20), .from = 20,
-                    .lo = 20, .retained = @intCast(retained), .keys = @intCast(keys),
-                    .window = if (shape.k != 0) 64 else 2048, .ring = @intCast(ring), .chunks = @intCast(chunks),
-                    .scale = 1.0 / @sqrt(@as(f32, ref.D)) };
+                self.attend_args = .{ .rows = @intCast(rows), .anchor = @intCast(retained + 20), .from = 20, .lo = 20, .retained = @intCast(retained), .keys = @intCast(keys), .window = if (shape.k != 0) 64 else 2048, .ring = @intCast(ring), .chunks = @intCast(chunks), .scale = 1.0 / @sqrt(@as(f32, ref.D)) };
                 const sizes = [_]usize{ rows * ref.Q, rows * ref.KV, rows * ref.KV, ring * ref.KV, ring * ref.KV };
                 for (sizes, 0..) |n, j| {
                     self.f[j] = try self.floats(n, rng);
@@ -247,13 +263,14 @@ pub const Probe = struct {
             },
             .attend_merge => {
                 const chunks = shape.n;
-                self.attend_args = .{ .rows = @intCast(rows), .anchor = 0, .from = 0, .lo = 0, .retained = 0,
-                    .keys = @intCast(chunks * 128), .window = 2048, .ring = 1, .chunks = @intCast(chunks), .scale = 1.0 };
+                self.attend_args = .{ .rows = @intCast(rows), .anchor = 0, .from = 0, .lo = 0, .retained = 0, .keys = @intCast(chunks * 128), .window = 2048, .ring = 1, .chunks = @intCast(chunks), .scale = 1.0 };
                 self.f[0] = try self.floats(rows * ref.QH * chunks * ref.PART, rng);
                 for (0..rows) |r| for (0..ref.KVH) |kh| for (0..chunks) |ch| for (0..ref.G) |gg| {
                     const base = (((r * ref.KVH + kh) * chunks + ch) * ref.G + gg) * ref.PART;
                     self.f[0][base + ref.D] = if (chunks >= 3 and ch == 1 and r == 0 and kh == 0 and gg == 0)
-                        -std.math.inf(f32) else @as(f32, @floatFromInt(ch)) * 1.5 - 0.5 + rng.float(f32) * 0.25;
+                        -std.math.inf(f32)
+                    else
+                        @as(f32, @floatFromInt(ch)) * 1.5 - 0.5 + rng.float(f32) * 0.25;
                     self.f[0][base + ref.D + 1] = if (self.f[0][base + ref.D] == -std.math.inf(f32)) 0.0 else 0.5 + rng.float(f32) * 2.0;
                 };
                 if (nf) self.f[0][ref.D] = std.math.nan(f32);
@@ -265,7 +282,8 @@ pub const Probe = struct {
                 self.f[1] = try self.floats(rows * ref.INTER, rng);
                 for (self.f[0]) |*v| v.* *= 8.0;
                 if (nf) self.f[0][0] = std.math.nan(f32);
-                rounded(self.f[0]); rounded(self.f[1]);
+                rounded(self.f[0]);
+                rounded(self.f[1]);
                 self.refs[0] = try self.inputF(self.f[0], true);
                 self.refs[1] = try self.inputF(self.f[1], true);
                 try self.output(0, rows * ref.INTER, .bf16);
@@ -342,33 +360,48 @@ pub const Probe = struct {
         switch (self.entry.kind) {
             .embed => {
                 var a: cuda.Args = .{};
-                a.add(R[0]); a.add(R[1]); a.add(R[2]);
+                a.add(R[0]);
+                a.add(R[1]);
+                a.add(R[2]);
                 a.add(ops.EmbedArgs{ .rows = @intCast(self.shape.rows), .width = ref.H, .use_norm = @intFromBool((self.shape.k != 0) != fault), .eps = ref.EPS });
-                a.add(O[0]); try go(k.embed_fn, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
+                a.add(O[0]);
+                try go(k.embed_fn, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
             },
             .norm => {
                 var a: cuda.Args = .{};
-                a.add(O[0]); a.add(R[0]); a.add(R[1]);
+                a.add(O[0]);
+                a.add(R[0]);
+                a.add(R[1]);
                 a.add(ops.NormArgs{ .rows = @intCast(self.shape.rows), .width = ref.H, .eps = ref.EPS, .add = @intFromBool((self.shape.k != 0) != fault) });
-                a.add(O[1]); try go(k.norm_fn, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
+                a.add(O[1]);
+                try go(k.norm_fn, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
             },
             .norm16 => {
                 var a: cuda.Args = .{};
-                a.add(R[0]); a.add(if (fault) R[0] else R[1]);
+                a.add(R[0]);
+                a.add(if (fault) R[0] else R[1]);
                 a.add(ops.NormArgs{ .rows = @intCast(self.shape.rows), .width = ref.H, .eps = ref.EPS, .add = 0 });
-                a.add(O[0]); try go(k.norm16_fn, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
+                a.add(O[0]);
+                try go(k.norm16_fn, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
             },
             .conv => {
                 var a: cuda.Args = .{};
-                a.add(R[0]); a.add(R[1]); a.add(R[2]);
+                a.add(R[0]);
+                a.add(R[1]);
+                a.add(R[2]);
                 a.add(ops.ConvArgs{ .rows = @intCast(self.shape.rows), .width = ref.H, .block = ref.BLOCK, .groups = ref.GROUPS, .side = @intCast(self.shape.k ^ @intFromBool(fault)) });
-                a.add(O[0]); try go(k.conv_fn, s, .{ .x = (ref.H + 255) / 256, .y = @intCast(self.shape.rows) }, 256, &a);
+                a.add(O[0]);
+                try go(k.conv_fn, s, .{ .x = (ref.H + 255) / 256, .y = @intCast(self.shape.rows) }, 256, &a);
             },
             .ctx_kv => {
                 var a: cuda.Args = .{};
-                a.add(R[0]); a.add(R[1]); a.add(R[2]);
+                a.add(R[0]);
+                a.add(R[1]);
+                a.add(R[2]);
                 a.add(ops.CtxArgs{ .rows = @intCast(self.shape.rows), .pos0 = @intCast(self.shape.k + @intFromBool(fault)), .ring = @intCast(self.shape.rows), .eps = ref.EPS, .theta = ref.THETA });
-                a.add(O[0]); a.add(O[1]); try go(k.ctx_kv_fn, s, .{ .x = ref.KVH, .y = @intCast(self.shape.rows) }, 32, &a);
+                a.add(O[0]);
+                a.add(O[1]);
+                try go(k.ctx_kv_fn, s, .{ .x = ref.KVH, .y = @intCast(self.shape.rows) }, 32, &a);
             },
             .block_qkv => {
                 var a: cuda.Args = .{};
@@ -382,26 +415,33 @@ pub const Probe = struct {
                 launch_args.from += @intFromBool(fault);
                 var a: cuda.Args = .{};
                 for (R[0..5]) |v| a.add(v);
-                a.add(launch_args); a.add(O[0]);
+                a.add(launch_args);
+                a.add(O[0]);
                 try go(k.attend_fn, s, .{ .x = ref.KVH, .y = @intCast(self.shape.rows), .z = launch_args.chunks }, 32, &a);
             },
             .attend_merge => {
                 var launch_args = self.attend_args;
                 launch_args.chunks -= @intFromBool(fault);
                 var a: cuda.Args = .{};
-                a.add(R[0]); a.add(launch_args); a.add(O[0]);
+                a.add(R[0]);
+                a.add(launch_args);
+                a.add(O[0]);
                 try go(k.merge_fn, s, .{ .x = ref.QH, .y = @intCast(self.shape.rows) }, 32, &a);
             },
             .silu_mul => {
                 var a: cuda.Args = .{};
-                a.add(if (fault) R[1] else R[0]); a.add(if (fault) R[0] else R[1]);
-                a.add(ops.ActArgs{ .count = @intCast(self.shape.rows * ref.INTER) }); a.add(O[0]);
+                a.add(if (fault) R[1] else R[0]);
+                a.add(if (fault) R[0] else R[1]);
+                a.add(ops.ActArgs{ .count = @intCast(self.shape.rows * ref.INTER) });
+                a.add(O[0]);
                 try go(k.silu_fn, s, .{ .x = @intCast((self.shape.rows * ref.INTER + 255) / 256) }, 256, &a);
             },
             .topk16 => {
                 var a: cuda.Args = .{};
-                a.add(R[0]); a.add(ops.TopkArgs{ .rows = @intCast(self.shape.rows), .vocab = @intCast(self.shape.n), .k = ref.TOPK, .stride = @intCast(self.shape.n + @as(usize, if (fault) 0 else 16)) });
-                a.add(O[0]); a.add(O[1]);
+                a.add(R[0]);
+                a.add(ops.TopkArgs{ .rows = @intCast(self.shape.rows), .vocab = @intCast(self.shape.n), .k = ref.TOPK, .stride = @intCast(self.shape.n + @as(usize, if (fault) 0 else 16)) });
+                a.add(O[0]);
+                a.add(O[1]);
                 const f = if (self.entry.fault == .nonfinite) try self.controls.function("tf_ctl_ink2_df2_topk_nonfinite") else k.topk_fn;
                 try go(f, s, .{ .x = @intCast(self.shape.rows) }, 256, &a);
             },
