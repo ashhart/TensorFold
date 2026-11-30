@@ -5,6 +5,7 @@ pub const Config = config.Config;
 pub const names = @import("../fp8_weights.zig");
 pub const engram_hash = @import("engram_hash.zig");
 pub const engram_pack = @import("../engram_fp8.zig");
+pub const engram_pack_io = @import("engram_pack.zig");
 pub const engram_reader = @import("engram_reader.zig");
 pub const partition = @import("partition.zig");
 pub const memory = @import("memory.zig");
@@ -35,6 +36,7 @@ pub const native = @import("native.zig");
 
 test {
     _ = config;
+    _ = engram_pack_io;
     _ = engram_reader;
     _ = memory;
     _ = cuda_weights;

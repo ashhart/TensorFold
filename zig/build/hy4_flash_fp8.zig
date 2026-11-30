@@ -37,4 +37,37 @@ pub fn host(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
     run.has_side_effects = true;
     b.step("test-hy4-flash-fp8-host", "Hy4-flash FP8 CUDA runtime host tests without a GPU").dependOn(&run.step);
     all.dependOn(&run.step);
+    packTool(b);
+}
+
+fn packTool(b: *std.Build) void {
+    const host_target = b.graph.host;
+    const tok = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = host_target, .optimize = .ReleaseSafe, .link_libc = true });
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = host_target, .optimize = .ReleaseSafe, .link_libc = true });
+    core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, host_target));
+    core.addImport("tokenizer", tok);
+    const hash = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/engram_hash.zig"), .target = host_target, .optimize = .ReleaseSafe });
+    const cfg_num = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/config_number.zig"), .target = host_target, .optimize = .ReleaseSafe });
+    const pack_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/hy4_flash/fp8_engram_pack.zig"),
+        .target = host_target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "core", .module = core },
+            .{ .name = "engram_hash_core", .module = hash },
+            .{ .name = "config_number", .module = cfg_num },
+        },
+    });
+    const exe = b.addExecutable(.{
+        .name = "tf-hy4-engram-pack",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tools/hy4_engram_pack.zig"),
+            .target = host_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+            .imports = &.{.{ .name = "hy4_engram_pack", .module = pack_mod }},
+        }),
+    });
+    b.step("hy4-engram-pack", "Build and install tf-hy4-engram-pack (offline fp64 Engram row packer)").dependOn(&b.addInstallArtifact(exe, .{}).step);
 }
