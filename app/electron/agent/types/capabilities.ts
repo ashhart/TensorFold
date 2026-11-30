@@ -130,6 +130,7 @@ export interface McpSnapshot {
 }
 
 export interface McpToolCallResult {
+  images?: { mimeType: string; data: string }[]
   ok: boolean
   output: string
   title?: string

@@ -9,7 +9,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { vontraPath, LEGACY_STATE_FILES, legacyPath, statePath, settingsPath, modelsPath, legacySettingsPath, threadsPath, fileExists } from './paths'
 import { overwriteAndUnlink, backupLegacySecretFile } from './recovery-registry'
-import { SECRET_PREFIX, appKeys, blindSearchToken, hasLegacySecret, countLegacySecrets, hasProfileFallbackSecret, countMcpLegacySecrets, countWebhookLegacySecrets, mergeUnresolvedLegacySecrets, protectSettings, revealSettings, normalizeCliSubscriptionModels, protectMcpServers, revealMcpServers, protectWebhooks, revealWebhooks, getLegacySecretTemplate, setLegacySecretTemplate, getLegacySettingsBackupPath, setLegacySettingsBackupPath, getLegacyMcpTemplate, setLegacyMcpTemplate, getLegacyMcpBackupPath, setLegacyMcpBackupPath, getLegacyWebhookTemplate, setLegacyWebhookTemplate, getLegacyWebhookBackupPath, setLegacyWebhookBackupPath } from './app-crypto'
+import { SECRET_PREFIX, appKeys, blindSearchToken, hasLegacySecret, countLegacySecrets, hasProfileFallbackSecret, countMcpLegacySecrets, countWebhookLegacySecrets, mergeUnresolvedLegacySecrets, mcpLegacyForEndpoints, protectSettings, revealSettings, normalizeCliSubscriptionModels, protectMcpServers, revealMcpServers, protectWebhooks, revealWebhooks, getLegacySecretTemplate, setLegacySecretTemplate, getLegacySettingsBackupPath, setLegacySettingsBackupPath, getLegacyMcpTemplate, setLegacyMcpTemplate, getLegacyMcpBackupPath, setLegacyMcpBackupPath, getLegacyWebhookTemplate, setLegacyWebhookTemplate, getLegacyWebhookBackupPath, setLegacyWebhookBackupPath } from './app-crypto'
 import { syncSessionSearchIndex } from './session-search-index'
 
 export { closeSessionSearchIndexes } from './session-search-index'
@@ -467,7 +467,7 @@ export async function loadMcpServers(): Promise<McpServerConfig[]> {
 export async function saveMcpServers(s: McpServerConfig[]): Promise<void> {
   const protectedServers = protectMcpServers(s)
   const merged = getLegacyMcpTemplate()
-    ? mergeUnresolvedLegacySecrets(getLegacyMcpTemplate(), protectedServers) as McpServerConfig[]
+    ? mergeUnresolvedLegacySecrets(mcpLegacyForEndpoints(getLegacyMcpTemplate(), protectedServers), protectedServers) as McpServerConfig[]
     : protectedServers
   await writeProtectedJson(statePath('mcp-servers.json'), merged)
   setLegacyMcpTemplate(countMcpLegacySecrets(merged) > 0 ? JSON.parse(JSON.stringify(merged)) as McpServerConfig[] : null)

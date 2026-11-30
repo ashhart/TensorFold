@@ -203,6 +203,15 @@ function mergeUnresolvedLegacySecrets(template: unknown, next: unknown): unknown
   return next
 }
 
+// A legacy MCP template keeps header ciphertext only where the server's endpoint is unchanged: no credential moves.
+function mcpLegacyForEndpoints(template: McpServerConfig[] | null, next: McpServerConfig[]): McpServerConfig[] | null {
+  const endpoint = (s: McpServerConfig) => JSON.stringify([s.transport ?? 'stdio', s.url ?? '', s.allowPrivateNetwork === true])
+  return template && template.map((prior) => {
+    const now = next.find((server) => server.id === prior.id)
+    return now && endpoint(now) !== endpoint(prior) ? { ...prior, headers: {} } : prior
+  })
+}
+
 function protectSecret(value: string): string {
   if (!value || value.startsWith(SECRET_PREFIX)) return value
   return SECRET_PREFIX + encryptWithKey(value, appKey())
@@ -508,6 +517,7 @@ export {
   countWebhookLegacySecrets,
   containsLegacySecret,
   mergeUnresolvedLegacySecrets,
+  mcpLegacyForEndpoints,
   protectSecret,
   revealSecret,
   protectJsonPayload,

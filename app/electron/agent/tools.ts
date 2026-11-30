@@ -179,7 +179,7 @@ export interface ToolContext {
 }
 
 export interface ToolResult {
-  ok: boolean
+  ok: boolean; images?: McpToolCallResult['images']
   output: string
   // display hints
   title?: string
@@ -278,7 +278,7 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
     if (name.startsWith('mcp__')) {
       if (!ctx.callMcpTool) return { ok: false, output: 'MCP host is not configured.' }
       const result = await ctx.callMcpTool(name, args, ctx.signal)
-      return { ok: result.ok, output: result.output, title: result.title, meta: result.meta }
+      return { ok: result.ok, output: result.output, title: result.title, meta: result.meta, images: result.images }
     }
 
     if (isRemote(ctx) && REMOTE_UNSUPPORTED_TOOLS.has(name)) {
@@ -864,7 +864,7 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
           ? args.arguments as Record<string, any>
           : {}
         const result = await ctx.callMcpTool(name, callArgs, ctx.signal)
-        return { ok: result.ok, output: result.output, title: result.title ?? 'Tool call', meta: result.meta ?? name }
+        return { ok: result.ok, output: result.output, title: result.title ?? 'Tool call', meta: result.meta ?? name, images: result.images }
       }
 
       case 'ast_grep_search': {
