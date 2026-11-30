@@ -1,10 +1,11 @@
-//! The zero slice against the old clears: Pass.lane over an emulated part buffer, poisoned, reused across passes.
+//! The zero slice against the reduced lane's +0 read: Pass.lane over an emulated, poisoned part buffer.
 const std = @import("std");
 const cuda = @import("cuda");
 const wt = @import("cuda_prompt_wt.zig");
 const parts = @import("cuda_batch_state.zig");
 const batch = @import("cuda_batch.zig");
 const zs = @import("cuda_zero_slice.zig");
+const tiles = @import("cuda_tiles.zig");
 
 const dims = wt.dims;
 const cap = 8;
@@ -120,9 +121,12 @@ const Rig = struct {
     /// fn_hc_writeback_slices' branch sum over part: slice 0, then each further slice added in fp32.
     fn writeback(r: *Rig, sl: zs.Slices, n: usize, out: *std.ArrayList(u32)) !void {
         _ = r;
+        var zero: f32 = 0.0;
+        std.mem.doNotOptimizeAway(&zero);
         for (0..n * dims) |i| {
             var acc: f32 = @bitCast(Emu.mem[i]);
-            for (1..sl.count) |j| acc += @as(f32, @bitCast(Emu.mem[j * sl.stride + i]));
+            if (sl.count == tiles.reduced) acc += zero;
+            for (1..@max(sl.count, 1)) |j| acc += @as(f32, @bitCast(Emu.mem[j * sl.stride + i]));
             try out.append(std.testing.allocator, @bitCast(acc));
         }
     }
@@ -167,17 +171,17 @@ fn same(steps: []const Step) !usize {
     return cleared - kept;
 }
 
-test "zero slice: native passes at part and full capacity give the old clears' bits and skip their fills" {
-    try std.testing.expectEqual(@as(usize, 3), try same(&.{ .{ .layer = .{ .n = 3 } }, .{ .layer = .{ .n = cap } }, .{ .layer = .{ .n = 1 } } }));
+test "zero slice: native passes at part and full capacity give the reduced read's bits, with no fills on either path" {
+    try std.testing.expectEqual(@as(usize, 0), try same(&.{ .{ .layer = .{ .n = 3 } }, .{ .layer = .{ .n = cap } }, .{ .layer = .{ .n = 1 } } }));
 }
 
 test "zero slice: an MTP head pass or a legacy lane between native passes spends it, and the old path runs" {
-    try std.testing.expectEqual(@as(usize, 1), try same(&.{ .{ .layer = .{ .n = 5 } }, .{ .mtp = 3 }, .{ .layer = .{ .n = cap } }, .{ .layer = .{ .n = 2 } } }));
-    try std.testing.expectEqual(@as(usize, 1), try same(&.{ .{ .layer = .{ .n = cap } }, .{ .legacy = cap / 2 }, .{ .layer = .{ .n = 4 } } }));
+    try std.testing.expectEqual(@as(usize, 0), try same(&.{ .{ .layer = .{ .n = 5 } }, .{ .mtp = 3 }, .{ .layer = .{ .n = cap } }, .{ .layer = .{ .n = 2 } } }));
+    try std.testing.expectEqual(@as(usize, 0), try same(&.{ .{ .layer = .{ .n = cap } }, .{ .legacy = cap / 2 }, .{ .layer = .{ .n = 4 } } }));
 }
 
 test "zero slice: a kept branch or two ranks keep the old path; only another rank clears the MoE output" {
-    try std.testing.expectEqual(@as(usize, 1), try same(&.{ .{ .layer = .{ .n = 4, .kept = true } }, .{ .layer = .{ .n = 4, .collective = true } }, .{ .layer = .{ .n = 4 } } }));
+    try std.testing.expectEqual(@as(usize, 0), try same(&.{ .{ .layer = .{ .n = 4, .kept = true } }, .{ .layer = .{ .n = 4, .collective = true } }, .{ .layer = .{ .n = 4 } } }));
     try std.testing.expect(!zs.clearsY(1, 0));
     try std.testing.expect(zs.clearsY(2, 0) and zs.clearsY(2, 1));
 }

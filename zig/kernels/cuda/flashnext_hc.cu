@@ -69,6 +69,7 @@ __device__ __forceinline__ void hc_writeback(const __nv_bfloat16* H, __nv_bfloat
     float branch = 0.0f;
     if constexpr (MODE == 4) {
         float acc = BR[static_cast<long long>(r) * D + d];
+        if (WORLD == 0) acc = __fadd_rn(acc, 0.0f);  // one reduced slice: the old zero slice's add, in a register
         for (int k = 1; k < WORLD; ++k) acc = __fadd_rn(acc, BR[k * RS + static_cast<long long>(r) * D + d]);
         branch = rbf(acc);
     } else if constexpr (MODE == 2) {
@@ -132,6 +133,7 @@ __device__ __forceinline__ void hc_writeback_norm(const __nv_bfloat16* H, __nv_b
         float branch = 0.0f;
         if constexpr (MODE == 4) {
             float acc = BR[static_cast<long long>(r) * D + d];
+            if (WORLD == 0) acc = __fadd_rn(acc, 0.0f);  // one reduced slice: the old zero slice's add, in a register
             for (int k = 1; k < WORLD; ++k) acc = __fadd_rn(acc, BR[k * RS + static_cast<long long>(r) * D + d]);
             branch = rbf(acc);
         } else if constexpr (MODE == 2) {
