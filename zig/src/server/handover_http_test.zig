@@ -239,7 +239,8 @@ fn bundleMode(a: Allocator, tmp: *std.testing.TmpDir, name: []const u8, mode: st
     if (std.c.fchmod(dir.handle, mode) != 0) return error.Chmod;
     var it = dir.iterate();
     while (try it.next(io)) |e| if (e.kind == .directory) {
-        var store = try dir.openDir(io, e.name, .{});
+        // A real fd: Linux opens a plain directory O_PATH, and fchmod refuses that.
+        var store = try dir.openDir(io, e.name, .{ .iterate = true });
         defer store.close(io);
         if (std.c.fchmod(store.handle, mode) != 0) return error.Chmod;
     };
