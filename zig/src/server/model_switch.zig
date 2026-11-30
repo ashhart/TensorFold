@@ -73,9 +73,10 @@ pub const Switch = struct {
     template_fixed: bool = false,
     /// The targets `--allow-switch NAME_OR_DIR` named at startup (repeatable): a switch goes nowhere else.
     targets: []const []const u8 = &.{},
-    /// The startup checkpoint and the name it serves under: always allowed, so A -> B -> A needs no extra flag.
-    startup: []const u8 = "",
-    startup_name: []const u8 = "",
+    /// The target the operator started from (`args.model`: a path or a cached repo id), trimmed: always allowed.
+    startup_model: []const u8 = "",
+    /// The folder that target resolved to at startup: always allowed too, so A -> B -> A needs no extra flag.
+    startup_dir: []const u8 = "",
     args: cli_args.Args = .{},
     re: idle_unload.Reopen,
     /// The backend's own per-domain ledger before the model loaded: the release rule's durable baseline.
@@ -135,10 +136,11 @@ pub fn switching(sw: *const Switch) bool {
 /// What an unlisted target is refused with: one refusal for every case, so it is never a filesystem oracle.
 pub const not_allowed = "this server switches only to the targets its operator named with --allow-switch at startup (the startup model is always one); no model was loaded or probed";
 
-/// Whether `target` may be switched to: one the operator named at startup, or the startup model itself.
+/// Whether `target` may be switched to: the startup target's spelling, its resolved folder, or an operator target.
 pub fn allows(sw: *const Switch, target: []const u8) bool {
-    if (sw.startup.len > 0 and std.mem.eql(u8, target, sw.startup)) return true;
-    if (sw.startup_name.len > 0 and std.mem.eql(u8, target, sw.startup_name)) return true;
+    // the served name (`--name`, a folder's basename) is never consulted: it is not a way into hub.resolve
+    if (sw.startup_model.len > 0 and std.mem.eql(u8, target, sw.startup_model)) return true;
+    if (sw.startup_dir.len > 0 and std.mem.eql(u8, target, sw.startup_dir)) return true;
     for (sw.targets) |allowed| if (std.mem.eql(u8, target, allowed)) return true;
     return false;
 }
