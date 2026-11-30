@@ -145,15 +145,15 @@ test "switch: a non-zero pre-load baseline is credited exactly, and a false admi
     defer c.deinit();
     try c.envs();
     const a = c.a();
-    // 24 GiB card, 4 GiB already charged before A loaded, A's 16 GiB live, 8 GiB free
+    // a 24 GiB card: 4 GiB charged before A loaded, A's 16 GiB live (20 GiB owned), 4 GiB free
     c.fx.a.memory_bytes = 16 * gib;
     fixture.baseline_device = 4 * gib;
     fixture.device_capacity = 24 * gib;
-    fixture.device_free = 8 * gib;
+    fixture.device_free = 4 * gib;
     var sw: model_switch.Switch = undefined;
     const srv = try start(&c.fx, &c.env, fixture.switchArgs(), &sw);
     defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
-    // the credit is 16 - 4 = 12 GiB, so 20 GiB of room: a 21 GiB candidate would have passed `owned - persistent`
+    // the credit is 20 - 4 = 16 GiB, so 20 GiB of room: a 21 GiB candidate would have passed `owned - persistent`
     fixture.plan_device_need = 21 * gib;
     const refused = try request(a, t.io, srv.port, "POST", "/v1/switch", try switchBody(a, c.fx.b_dir), "");
     try expectStatus(refused, 413);
@@ -171,6 +171,7 @@ test "switch: --allow-switch is repeatable, and any flag at all is what publishe
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const blank = "argument --allow-switch: expected a model name or checkpoint folder, not a blank value";
     var u: cli.Usage = .{};
     const two = try cli.parse(a, &.{ "model", "--allow-switch", "org/One", "--allow-switch=dir/two", "--context", "4096" }, &u);
     try t.expectEqual(@as(usize, 2), two.allow_switch.len);
@@ -180,6 +181,84 @@ test "switch: --allow-switch is repeatable, and any flag at all is what publishe
     const off = try cli.parse(a, &.{"model"}, &u);
     try t.expectEqual(@as(usize, 0), off.allow_switch.len);
     try t.expect(!off.switching());
-    // the flag needs its value: a bare --allow-switch is a usage error, as every append option's is
+    // the value must be a real target: blank, whitespace and a flag standing in for it are all usage errors
     try t.expectError(error.Usage, cli.parse(a, &.{ "model", "--allow-switch" }, &u));
+    try t.expectEqualStrings("argument --allow-switch: expected one argument", u.message);
+    try t.expectError(error.Usage, cli.parse(a, &.{ "model", "--allow-switch", "" }, &u));
+    try t.expectEqualStrings(blank, u.message);
+    try t.expectError(error.Usage, cli.parse(a, &.{ "model", "--allow-switch", "   " }, &u));
+    try t.expectEqualStrings(blank, u.message);
+    try t.expectError(error.Usage, cli.parse(a, &.{ "model", "--allow-switch=" }, &u));
+    try t.expectEqualStrings(blank, u.message);
+    try t.expectError(error.Usage, cli.parse(a, &.{ "model", "--allow-switch", "--no-drafts" }, &u));
+    try t.expectEqualStrings("argument --allow-switch: expected one argument", u.message); // never swallowed
+    // a surrounded target is stored trimmed, so the allowlist compares the operator's spelling alone
+    const padded = try cli.parse(a, &.{ "model", "--allow-switch", "  org/One  " }, &u);
+    try t.expectEqualStrings("org/One", padded.allow_switch[0]);
+}
+
+test "switch: the startup target's own spelling and the folder it resolved to are what a switch back may name" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try Case.init(&tmp);
+    defer c.deinit();
+    try c.envs();
+    const a = c.a();
+    // the fixture fills no list of its own: B is the one operator target, and A is only reachable by its start names
+    fixture.switching = false;
+    var args = fixture.switchArgs();
+    args.model = try std.fmt.allocPrint(a, "{s}/", .{c.fx.a_dir}); // the operator's own spelling, not the resolved folder
+    args.allow_switch = &.{c.fx.b_dir};
+    var sw: model_switch.Switch = undefined;
+    const srv = try start(&c.fx, &c.env, args, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    try t.expectEqualStrings("model-a", sw.startup_dir[sw.startup_dir.len - 7 ..]);
+    try t.expect(std.mem.endsWith(u8, sw.startup_model, "/"));
+
+    try expectStatus(try request(a, t.io, srv.port, "POST", "/v1/switch", try switchBody(a, c.fx.b_dir), ""), 200);
+    try t.expectEqualStrings("BBBBBB", messageContent(a, (try request(a, t.io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "")).body).?);
+    // away and back by the spelling the operator started with (a trailing slash the resolved folder does not carry)
+    const back = try request(a, t.io, srv.port, "POST", "/v1/switch", try switchBody(a, args.model), "");
+    try expectStatus(back, 200);
+    try t.expectEqualStrings("AAAA", messageContent(a, (try request(a, t.io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "")).body).?);
+    // and the folder it resolved to is allowed as well
+    try expectStatus(try request(a, t.io, srv.port, "POST", "/v1/switch", try switchBody(a, c.fx.a_dir), ""), 200);
+}
+
+test "switch: the served name is not a target, even when it names a readable checkpoint in the working directory" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try Case.init(&tmp);
+    defer c.deinit();
+    try c.envs();
+    const a = c.a();
+    fixture.switching = false;
+    // the name this server reports is a real checkpoint folder: allowed, it would reach the tokenizer comparison
+    fixture.served_name = c.fx.other_dir;
+    var args = fixture.switchArgs();
+    args.model = c.fx.a_dir;
+    args.allow_switch = &.{c.fx.b_dir};
+    var sw: model_switch.Switch = undefined;
+    const srv = try start(&c.fx, &c.env, args, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+
+    const planned = fixture.plan_calls.load(.acquire);
+    const opened = c.fx.opened.load(.acquire);
+    const refused = try request(a, t.io, srv.port, "POST", "/v1/switch", try switchBody(a, c.fx.other_dir), "");
+    try expectStatus(refused, 400);
+    const body = (try json.parse(a, refused.body)).ok;
+    try t.expectEqualStrings("model_not_allowed", body.get("error").?.strField("code").?);
+    try t.expectEqualStrings(model_switch.not_allowed, body.get("error").?.strField("message").?);
+    try t.expectEqual(planned, fixture.plan_calls.load(.acquire)); // the planner never saw it: no metadata was read
+    try t.expectEqual(opened, c.fx.opened.load(.acquire));
+    try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
+    // the predicate itself never consults the served name, so a matching ./NAME in the working directory is unreachable
+    var probe: model_switch.Switch = sw;
+    probe.startup_model = "org/ModelA";
+    probe.startup_dir = "/abs/model-a";
+    probe.targets = &.{};
+    try t.expect(model_switch.allows(&probe, "org/ModelA"));
+    try t.expect(model_switch.allows(&probe, "/abs/model-a"));
+    try t.expect(!model_switch.allows(&probe, "model-a"));
+    try t.expect(!model_switch.allows(&probe, "ModelA"));
 }

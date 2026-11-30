@@ -30,6 +30,7 @@ pub const Startup = struct {
 
 /// Publishes the switch state `--allow-switch` adds, reusing a caller's `existing` (host tests) or allocating one.
 pub fn install(srv: *Server, existing: ?*model_switch.Switch, args: cli_args.Args, re: idle_unload.Reopen, startup: Startup) void {
+    const owned = existing == null;
     const sw = existing orelse blk: {
         const held = srv.gpa.create(model_switch.Switch) catch {
             log.line("--allow-switch: out of memory; the switch route stays off", .{});
@@ -39,32 +40,37 @@ pub fn install(srv: *Server, existing: ?*model_switch.Switch, args: cli_args.Arg
         srv.switch_owned = true;
         break :blk held;
     };
+    publish(srv, sw, args, re, startup, owned) catch {
+        log.line("--allow-switch: out of memory; the switch route stays off", .{});
+    };
+}
+
+/// Fills the switch and its first generation; a failure frees what this call allocated, a switch of its own included.
+fn publish(srv: *Server, sw: *model_switch.Switch, args: cli_args.Args, re: idle_unload.Reopen, startup: Startup, owned: bool) error{OutOfMemory}!void {
+    errdefer if (owned) {
+        srv.switch_owned = false;
+        srv.gpa.destroy(sw);
+    };
     sw.args = args;
     sw.re = re;
     sw.template_fixed = args.chat_template != null;
-    // the operator's allowlist, and the startup model it always allows, so A -> B -> A needs no extra flag
+    // the operator's allowlist, and the startup target with the folder it resolved to, so A -> B -> A needs no flag
     sw.targets = args.allow_switch;
-    sw.startup = startup.dir;
-    sw.startup_name = startup.served;
+    sw.startup_model = std.mem.trim(u8, args.model, " \t");
+    sw.startup_dir = startup.dir;
     sw.family_ok = startup.family_ok;
     sw.drain_s = drainSeconds(startup.environ);
     if (sw.owned_baseline == null) sw.owned_baseline = startup.owned_baseline;
     if (sw.plan_make == null) sw.plan_make = startup.plan_make;
     if (sw.owned == null) sw.owned = startup.owned;
     // the first generation owns the startup's name, folder, family, text identity, ids (`--alias`) and folder hold
-    const gen = Generation.create(srv.gpa) catch {
-        log.line("--allow-switch: out of memory; the switch route stays off", .{});
-        return;
-    };
+    const gen = try Generation.create(srv.gpa);
+    errdefer gen.destroy();
     // `adopt` dupes the captured identity into the generation's arena, so this scratch must outlive that call
     var scratch: std.heap.ArenaAllocator = .init(srv.gpa);
     defer scratch.deinit();
     const identity = startup.identity orelse switch_text.capture(scratch.allocator(), srv.io, .{ .text = startup.text, .tokenizer = startup.text_identity, .dir = startup.dir });
-    gen.adopt(.{ .name = startup.served, .dir = startup.dir, .model_type = startup.model_type, .text = identity, .ids = srv.config.model_ids }) catch {
-        gen.destroy();
-        log.line("--allow-switch: out of memory; the switch route stays off", .{});
-        return;
-    };
+    try gen.adopt(.{ .name = startup.served, .dir = startup.dir, .model_type = startup.model_type, .text = identity, .ids = srv.config.model_ids });
     gen.next = sw.gens; // the list allocates nothing: publishing a generation can never fail
     sw.gens = gen;
     sw.gen = gen;
