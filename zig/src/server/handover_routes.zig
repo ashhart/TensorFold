@@ -156,8 +156,8 @@ fn importState(srv: *Server, conn: *Conn, a: Allocator) void {
         error.HandoverIdTaken => refuse(conn, a, 403, "handover_denied", "this handover's id and token reach no scope here"),
         else => refuse(conn, a, 500, "handover_failed", "out of memory"),
     };
-    var ok = false;
-    defer if (!ok and !existed) {
+    var keep = false; // a found bundle that proved this token keeps the id, so its next chat answers 409, not 404
+    defer if (!keep and !existed) {
         _ = srv.handovers.drop(srv.io, pair.id, pair.token);
     };
     const input = openai.chatInput(srv, &cx, body) catch return refuseCx(conn, a, &cx);
@@ -169,8 +169,8 @@ fn importState(srv: *Server, conn: *Conn, a: Allocator) void {
     ask.now_ms = @intCast(@divTrunc(now, std.time.ns_per_ms));
     if (!run(srv, conn, a, ask)) return;
     defer ask_free(srv, ask);
+    keep = ask.failed == null or ask.proven;
     if (ask.failed) |e| return refuseErr(conn, a, e, &ask.detail);
-    ok = true;
     const o = json.newObject(a) catch return;
     o.put(a, "object", .{ .string = "imprint.import" }) catch return;
     o.put(a, "id", .{ .string = a.dupe(u8, &id_hex) catch return }) catch return;
