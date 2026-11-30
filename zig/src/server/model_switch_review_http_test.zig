@@ -239,6 +239,31 @@ test "switch review: the benchmark manifest answers with no environment map at a
     try expectStatus(try request(a, t.io, srv.port, "GET", "/health", "", ""), 200);
 }
 
+test "switch review: a server that pre-resolves no identity captures its own text and switches with it" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try Case.init(&tmp);
+    defer c.deinit();
+    try c.envs();
+    const a = c.a();
+    // no `switch_identity`: `serve.run` installs the first generation through the real `switch_text.capture`
+    fixture.identity_resolved = false;
+    var sw: model_switch.Switch = undefined;
+    const srv = try startSwitch(&c.fx, &c.env, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    const health = try request(a, t.io, srv.port, "GET", "/health", "", "");
+    try expectStatus(health, 200);
+    try t.expect(std.mem.indexOf(u8, health.body, "\"model\": \"model-a\"") != null);
+    try t.expect(std.mem.indexOf(u8, health.body, "\"state\": \"ready\"") != null);
+    const models = try request(a, t.io, srv.port, "GET", "/v1/models", "", "");
+    try t.expect(std.mem.indexOf(u8, models.body, "\"id\": \"model-a\"") != null);
+    // the captured identity is the one a candidate is compared with, so this switch is admitted
+    const switched = try request(a, t.io, srv.port, "POST", "/v1/switch", try switchBody(a, try c.fx.dir(a, "model-b")), "");
+    try expectStatus(switched, 200);
+    const chat = try request(a, t.io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
+    try t.expectEqualStrings("BBBBBB", messageContent(a, chat.body).?);
+}
+
 test "switch review: startup --alias is served by the listings and the one-model route before any switch" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
