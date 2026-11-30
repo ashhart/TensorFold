@@ -3,6 +3,8 @@ const std = @import("std");
 const lanes = @import("lanes");
 const Allocator = std.mem.Allocator;
 pub const profile = @import("profile");
+/// Memory-paced reads share the prompt cache's module owner.
+pub const paced_read = @import("paced_read.zig");
 pub const tfvideo = @import("tfvideo.zig");
 pub const DraftSources = @import("draft_sources.zig").Sources;
 pub const glp = @import("glp.zig");
