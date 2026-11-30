@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: the disk tier writes a page to SSD only on its second sighting and keeps recently read SSD pages in a RAM cache that empties below a free-memory floor; stored bytes are unchanged.
+
 - CI: pull requests run the Linux jobs; the Windows, macOS and second Linux test jobs run on main, nightly and on demand, where landing trains already cover those platforms.
 
 - XPU: the Qwen3.8-27B runner builds again: it gets its `device_id` import (#5646, fixes #5629, thanks @devopsfortunato).
