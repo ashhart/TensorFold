@@ -40,6 +40,7 @@ interface PendingRequest {
   resolve: (value: any) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
+  cleanup?: () => void
 }
 
 interface ClientState extends McpHttpHostState {
@@ -415,16 +416,21 @@ export class McpHost {
         return value
       })
     }
+    if (signal?.aborted) return Promise.reject(new Error(`${method} cancelled.`))
     if (!state.proc || !state.proc.stdin.writable) return Promise.reject(new Error(`${state.config.name} is not running.`))
     const id = state.nextId++
     const message: Record<string, unknown> = { jsonrpc: '2.0', id, method }
     if (params !== undefined) message.params = params
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        state.pending.delete(id)
-        reject(new Error(`${method} timed out after ${Math.round(timeoutMs / 1000)}s.`))
-      }, timeoutMs)
-      state.pending.set(id, { resolve, reject, timer })
+      const abort = () => {
+        const pending = this.removePending(state, id); if (!pending) return
+        pending.reject(new Error(`${method} cancelled.`))
+        this.notify(state, 'notifications/cancelled', { requestId: id, reason: 'Client stopped waiting.' })
+      }
+      const cleanup = () => signal?.removeEventListener('abort', abort)
+      const timer = setTimeout(() => this.removePending(state, id)?.reject(new Error(`${method} timed out after ${Math.round(timeoutMs / 1000)}s.`)), timeoutMs)
+      state.pending.set(id, { resolve, reject, timer, cleanup })
+      signal?.addEventListener('abort', abort, { once: true })
       state.proc!.stdin.write(`${JSON.stringify(message)}\n`, 'utf8')
     })
   }
@@ -474,10 +480,8 @@ export class McpHost {
     }
 
     if (message.id != null && (message.result !== undefined || message.error !== undefined)) {
-      const pending = state.pending.get(message.id)
+      const pending = this.removePending(state, message.id)
       if (!pending) return
-      clearTimeout(pending.timer)
-      state.pending.delete(message.id)
       if (message.error) pending.reject(new Error(message.error?.message || JSON.stringify(message.error)))
       else pending.resolve(message.result)
       return
@@ -560,12 +564,14 @@ export class McpHost {
     }
   }
 
+  private removePending(state: ClientState, id: JsonRpcId): PendingRequest | undefined {
+    const pending = state.pending.get(id)
+    if (!pending) return
+    state.pending.delete(id); clearTimeout(pending.timer); pending.cleanup?.()
+    return pending
+  }
   private rejectAll(state: ClientState, error: Error) {
-    for (const pending of state.pending.values()) {
-      clearTimeout(pending.timer)
-      pending.reject(error)
-    }
-    state.pending.clear()
+    for (const [id, pending] of state.pending) { this.removePending(state, id); pending.reject(error) }
   }
 
   private stopState(state: ClientState) {

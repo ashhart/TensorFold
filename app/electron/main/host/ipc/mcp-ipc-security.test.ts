@@ -53,6 +53,7 @@ function fixture(initial: McpServerConfig = base) {
     role(value: string) { role = value },
     confirm(value: confirmation.ConfirmSensitiveAction | undefined) { confirm = value; register() },
     update(next: McpServerConfig) { store.mcpServers = [structuredClone(next)]; host.setConfigs(store.mcpServers) },
+    current(id: string) { return store.mcpServers.find((server) => server.id === id) },
     invoke(channel: string, ...args: unknown[]) { return handlers.get(channel)!({}, ...args) },
   }
 }
@@ -104,6 +105,28 @@ const gateway = { image: `example.invalid/test@sha256:${'a'.repeat(64)}`, workdi
 const docker = { ...base, launchMode: 'docker_gateway' as const, dockerGateway: gateway }
 const http = mcpClient.createMcpServer({ ...base, transport: 'streamable_http', url: 'https://mcp.example.com/mcp',
   headers: { Authorization: 'Bearer synthetic-secret' } })
+
+await test('destination-only partial edits cannot carry retained HTTP credentials', async () => {
+  const patches: Array<Partial<McpServerConfig>> = [
+    { url: 'https://other.example.com/mcp' },
+    { allowPrivateNetwork: true },
+    { transport: 'stdio', command: '/bin/echo' },
+  ]
+  for (const patch of patches) {
+    const f = fixture(http)
+    await assert.rejects(f.invoke('mcp:saveServer', { id: http.id, ...patch }), /Re-enter MCP headers after changing the endpoint or network access/)
+    assert.deepEqual(f.current(http.id)?.headers, http.headers, 'a rejected edit leaves stored credentials untouched')
+  }
+})
+
+await test('same-destination name-only edits retain credentials without exposing them', async () => {
+  const f = fixture(http)
+  const snapshot = await f.invoke('mcp:saveServer', { id: http.id, name: 'Renamed MCP' })
+  assert.equal(f.current(http.id)?.name, 'Renamed MCP')
+  assert.deepEqual(f.current(http.id)?.headers, http.headers)
+  assert.equal(snapshot.servers[0]?.headers?.Authorization, '[set]')
+  assert.ok(!JSON.stringify(snapshot).includes('Bearer synthetic-secret'))
+})
 const changes: Array<[string, McpServerConfig, McpServerConfig]> = [
   ['HTTP endpoint', http, { ...http, url: 'https://other.example.com/mcp' }],
   ['HTTP authorization header', http, { ...http, headers: { authorization: 'Bearer changed' } }],
