@@ -117,20 +117,21 @@ test "load prefetch: GLM Flash spans are unchanged and full GLM uses the model p
     }
 }
 
-test "load prefetch: GLM's EXL3 layer reads the rank's tile columns, none of the half its loader leaves out" {
+test "load prefetch: GLM's EXL3 layer reads the rank's contiguous tile rows and leaves the row-strided ones whole" {
     const a = t.allocator;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
-    // one layer: a gate trellis [8, 8, 32] int16 (8 tile rows of 512 bytes), its marker, and a name the cut keeps whole
+    // one layer: a down trellis [8, 8, 32] int16 (8 rows of 512 bytes), a gate trellis, its marker and a whole name
     const stem = "model.language_model.layers.1.";
     var header: std.ArrayList(u8) = .empty;
     defer header.deinit(a);
     try header.append(a, '{');
-    try header.print(a, "\"{s}mlp.experts.0.gate_proj.trellis\":{{\"dtype\":\"I16\",\"shape\":[8,8,32],\"data_offsets\":[0,4096]}},", .{stem});
-    try header.print(a, "\"{s}mlp.experts.0.mcg\":{{\"dtype\":\"I32\",\"shape\":[1],\"data_offsets\":[4096,4100]}},", .{stem});
-    try header.print(a, "\"{s}self_attn.q_proj\":{{\"dtype\":\"U8\",\"shape\":[4],\"data_offsets\":[4100,4104]}}", .{stem});
+    try header.print(a, "\"{s}mlp.experts.0.down_proj.trellis\":{{\"dtype\":\"I16\",\"shape\":[8,8,32],\"data_offsets\":[0,4096]}},", .{stem});
+    try header.print(a, "\"{s}mlp.experts.0.gate_proj.trellis\":{{\"dtype\":\"I16\",\"shape\":[8,8,32],\"data_offsets\":[4096,8192]}},", .{stem});
+    try header.print(a, "\"{s}mlp.experts.0.mcg\":{{\"dtype\":\"I32\",\"shape\":[1],\"data_offsets\":[8192,8196]}},", .{stem});
+    try header.print(a, "\"{s}self_attn.q_proj\":{{\"dtype\":\"U8\",\"shape\":[4],\"data_offsets\":[8196,8200]}}", .{stem});
     try header.append(a, '}');
-    const bytes = try a.alloc(u8, 8 + header.items.len + 4104);
+    const bytes = try a.alloc(u8, 8 + header.items.len + 8200);
     defer a.free(bytes);
     std.mem.writeInt(u64, bytes[0..8], header.items.len, .little);
     @memcpy(bytes[8..][0..header.items.len], header.items);
@@ -140,21 +141,21 @@ test "load prefetch: GLM's EXL3 layer reads the rank's tile columns, none of the
     defer a.free(dir);
     var ck = try core.Checkpoint.openModel(a, t.io, dir);
     defer ck.close();
-    // the rank's tile 3 of 8 across: bytes 192 to 256 of every 512-byte tile row, and never the rest
-    var reading = try @import("src/families/glm/cuda_load_prefetch.zig").begin(&ck, "model.language_model.", 1, 3, .{ .lo = 48, .hi = 64 });
+    // the rank's tile row 1 of 8: one 512-byte run inside down_proj, while gate (8 KiB of every 16 KiB row) stays whole
+    var reading = try @import("src/families/glm/cuda_load_prefetch.zig").begin(&ck, "model.language_model.", 1, 3, .{ .lo = 16, .hi = 32 });
     defer reading.deinit();
     const spans = reading.reader.work.?.spans;
     const file = &ck.files.items[0];
+    const down = file.names.get(stem ++ "mlp.experts.0.down_proj.trellis").?;
     const gate = file.names.get(stem ++ "mlp.experts.0.gate_proj.trellis").?;
     const marker = file.names.get(stem ++ "mlp.experts.0.mcg").?;
-    try t.expectEqual(@as(usize, 9), spans.len); // eight runs, then the marker and projection joined where they touch
-    for (spans[0..8], 0..) |s, r| {
-        try t.expectEqual(file.data + gate.begin + r * 512 + 192, s.lo);
-        try t.expectEqual(@as(u64, 64), s.hi - s.lo);
-    }
-    try t.expectEqual(file.data + marker.begin, spans[8].lo);
-    try t.expectEqual(@as(u64, 8), spans[8].hi - spans[8].lo);
-    try t.expectEqual(@as(u64, 8 * 64 + 4 + 4), try reading.check());
+    try t.expectEqual(@as(usize, 2), spans.len); // down's run, then gate, the marker and the projection joined where they touch
+    try t.expectEqual(file.data + down.begin + 512, spans[0].lo);
+    try t.expectEqual(@as(u64, 512), spans[0].hi - spans[0].lo);
+    try t.expectEqual(file.data + gate.begin, spans[1].lo);
+    try t.expectEqual(@as(u64, 4096 + 8), spans[1].hi - spans[1].lo);
+    try t.expectEqual(file.data + marker.begin, spans[1].lo + 4096);
+    try t.expectEqual(@as(u64, 512 + 4096 + 8), try reading.check());
 }
 
 test "load prefetch: each family's failed reader names its source and frees the scope" {
