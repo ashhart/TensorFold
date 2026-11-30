@@ -112,9 +112,12 @@ export async function runAgent(deps: RunDeps): Promise<void> {
   // Absent → sane default so compaction actually fires on long runs; explicit 0 disables.
   const contextLimit = deps.contextLimit ?? DEFAULT_CONTEXT_LIMIT
   const failCounts = new Map<string, number>() // tool-call signature to consecutive identical failures
-  const repeatCounts = new Map<string, number>() // tool-call signature to total successful occurrences (doom-loop guard)
-  const toolAttemptCounts = new Map<string, number>() // reserves calls before awaits, including duplicate calls in one batch
-  const refreshableActionSignatures = new Set<string>() // reads/verification may be useful again after a workspace change
+  // Total successful occurrences for the doom-loop guard.
+  const repeatCounts = new Map<string, number>()
+  // Reserve calls before awaits, including duplicate calls in one batch.
+  const toolAttemptCounts = new Map<string, number>()
+  // Reads/verification may be useful again after a workspace change.
+  const refreshableActionSignatures = new Set<string>()
   const mutatingActionSignatures = new Set<string>() // an action that ever mutates retains lifetime counts
   const toolNameCounts = new Map<string, number>() // tool name to total calls this run (reworded-search guard)
   const resultHashCounts = new Map<string, number>() // (tool+args+resultHash) to occurrences (no-progress guard)

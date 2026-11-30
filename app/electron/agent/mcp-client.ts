@@ -147,6 +147,7 @@ export class McpHost {
   }
 
   async callTool(callName: string, args: Record<string, any>, signal?: AbortSignal): Promise<McpToolCallResult> {
+    if (signal?.aborted) throw new Error('tools/call cancelled.')
     const tool = this.toolDefinitions().find((candidate) => candidate.callName === callName)
     if (!tool) throw new Error(`MCP tool not found: ${callName}`)
     const state = await this.ensureConnected(tool.serverId)
