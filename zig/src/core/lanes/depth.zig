@@ -164,7 +164,7 @@ pub const Rule = struct {
 
     /// The most expected tokens a ms, probing one depth farther every `depth_probe_every` rounds.
     pub fn depth(r: *Rule, who: Who) !i64 {
-        const most = @min(@as(i64, r.most_drafts), @max(1, who.draft_room - 1));
+        const most = @min(@as(i64, r.most_drafts), who.draft_room - 1);
         if (most <= 0) return 0;
         if (r.confidence_floor != null and !who.sampled and !r.k.floor_rates) return most;
         const p = try r.rates(who);
@@ -267,7 +267,8 @@ pub const Rule = struct {
 
     /// Python `_head_depth`: the next round's head drafts for a stream (0 when forced, 1 or none with a copy ahead).
     pub fn headDepth(r: *Rule, who: *const Who, budget: ?i64, probe: Probe) !i64 {
-        const d: i64 = if (who.finished) 0 else if (budget) |b| b else if (r.granted_depth)
+        // one token left: a verify of the pending row alone gives it
+        const d: i64 = if (who.finished or who.draft_room <= 1) 0 else if (budget) |b| b else if (r.granted_depth)
             try r.grantDepth(who.*)
         else if (r.node_probabilities and !((who.sampled or r.k.floor_rates) and r.confidence_floor != null))
             @min(@as(i64, r.most_drafts), @max(1, who.draft_room - 1))
@@ -326,7 +327,7 @@ pub const Rule = struct {
         var rows: f64 = @floatFromInt(streams);
         var tokens = rows;
         const plain = r.shared_costs.get(@intCast(streams)) orelse return;
-        const probe_ms = if (probes > 0) holdMs(r.k.hold_costs, probes, deepest) else 0;
+        const probe_ms = if (probes > 0) holdMs(r.k.hold_costs, probes, deepest) + r.k.absorb_ms else 0;
         var best = tokens / (plain + (if (paired) |p| p.plain else fixed) + probe_ms);
         var keep: usize = 0;
         for (order[0..m], 1..) |i, k| {
@@ -335,7 +336,7 @@ pub const Rule = struct {
             deepest = @max(deepest, out[i]);
             const verify = r.shared_costs.get(@intFromFloat(@ceil(rows))) orelse break;
             const extra = (if (paired) |p| p.row else r.row_cost.extraMs(streams, sampled)) * (rows - @as(f64, @floatFromInt(streams)));
-            const now = tokens / (verify + (if (extra < 0) @max(extra, plain - verify) else extra) + fixed + holdMs(r.k.hold_costs, k + probes, deepest));
+            const now = tokens / (verify + (if (extra < 0) @max(extra, plain - verify) else extra) + fixed + holdMs(r.k.hold_costs, k + probes, deepest) + r.k.absorb_ms);
             if (now > best) {
                 best = now;
                 keep = k;
@@ -562,6 +563,7 @@ test {
     _ = @import("shared_price_learning_test.zig");
     _ = @import("shared_price_8_test.zig");
     _ = @import("shared_price_modes_test.zig");
+    _ = @import("shared_hold_pass_test.zig");
 }
 
 test {

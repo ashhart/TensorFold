@@ -452,9 +452,15 @@ fn laneChain(s: c.Shape) usize {
 }
 
 pub const dense_tiles = [_]usize{ 1, 4, 16, 32 };
+/// dense_tiles' entries and tf_dense_rows_tiled's (64 rows a block, past dense_rows.tiled_from rows).
+pub const dense_entries = dense_tiles.len + 1;
 
 /// Shape: rows, outputs (n) and k; each entry launches its own row tile (the wrapper picks it by row count).
 pub fn denseSpec(i: usize) c.Spec {
+    if (i == dense_tiles.len) { // the prompt rows' launch: Kolibri's router, the drafter's fuse and fc at prompt rows
+        const served = [_]c.Shape{ .{ .rows = 257, .n = 384, .k = 2560 }, .{ .rows = 256, .n = 2560, .k = 7680 }, .{ .rows = 65, .n = 4103, .k = 2560 } };
+        return .{ .name = "cuda dense rows tf_dense_rows_tiled", .accum = .f32, .depth = laneChain, .out = .f32, .replaces = "tf_dense_rows_32 at the same rows, bit for bit", .tiles = .{ .{ .size = 64 }, .{ .size = 8 }, .{ .size = 256, .step = 8, .min = 8 } }, .served = &served };
+    }
     const names = [_][]const u8{ "cuda dense rows tf_dense_rows_1", "cuda dense rows tf_dense_rows_4", "cuda dense rows tf_dense_rows_16", "cuda dense rows tf_dense_rows_32" };
     // Kolibri's router (384 x 2,560), an output head's odd 4,103 columns, 257 x 7,168; rows as the wrapper sends them
     const m = [_][2]usize{ .{ 1, 1 }, .{ 4, 3 }, .{ 16, 9 }, .{ 32, 40 } };
@@ -473,9 +479,11 @@ pub const DenseRows = struct {
     g: *const cuda.dense_rows.DenseRows,
     d: ?Dense = null,
     dev: [3]u64 = @splat(0),
+    base: std.ArrayList(u8) = .empty,
 
     pub fn deinit(self: *DenseRows) void {
         if (self.d) |d| d.deinit();
+        self.base.deinit(self.rig.gpu.gpa);
         self.rig.deinit();
     }
 
@@ -512,20 +520,37 @@ pub const DenseRows = struct {
         return true;
     }
 
-    /// The wrapper's launch, at this entry's row tile whatever the row count.
-    pub fn run(self: *DenseRows) !void {
+    /// One launch at `tile`'s row tile (64 rows: the tiled entry) writing `out`, then a sync.
+    fn launchTile(self: *DenseRows, tile: usize, out: u64) !void {
         const sh = self.d.?.shape;
         var a: cuda.Args = .{};
         a.add(self.dev[0]);
         a.add(@as(i64, @intCast(sh.k)));
         a.add(self.dev[1]);
-        a.add(self.dev[2]);
+        a.add(out);
         a.add(@as(i64, @intCast(sh.n)));
         for ([_]usize{ sh.rows, sh.n, sh.k }) |v| a.add(@as(i32, @intCast(v)));
-        const rt = dense_tiles[self.tile];
+        const rt = if (tile < dense_tiles.len) dense_tiles[tile] else 64;
         const grid: cuda.Dim3 = .{ .x = @intCast((sh.n + 7) / 8), .y = @intCast((sh.rows + rt - 1) / rt), .z = 1 };
-        try cuda.launch.launch(self.g.fns[self.tile], .{ .grid = grid, .block = .{ .x = 256 } }, self.rig.s, &a);
+        const f = if (tile < dense_tiles.len) self.g.fns[tile] else self.g.tiled;
+        try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = 256 } }, self.rig.s, &a);
         try self.rig.s.synchronize();
+    }
+
+    /// The wrapper's launch, at this entry's row tile whatever the row count.
+    pub fn run(self: *DenseRows) !void {
+        try self.launchTile(self.tile, self.dev[2]);
+    }
+
+    /// The tiled entry's baseline: tf_dense_rows_32 on the same inputs (its bytes, which the tiled launch must give).
+    pub fn replaced(self: *DenseRows) ![]const u8 {
+        const n = self.count();
+        var tmp = try cuda.DeviceBuffer.alloc(self.rig.gpu.d, n * 4);
+        defer tmp.free();
+        try self.launchTile(dense_tiles.len - 1, tmp.ptr);
+        try self.base.resize(self.rig.gpu.gpa, n * 4);
+        try tmp.download(0, self.base.items);
+        return self.base.items;
     }
 
     pub fn count(self: *DenseRows) usize {

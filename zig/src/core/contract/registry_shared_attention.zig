@@ -1,7 +1,7 @@
 //! The shared attention, sigmoid routing and dense-row CUDA launch records; values retained from their fixtures.
 const std = @import("std");
 const wattn_symbol = "_ZN16tf_window_prompt12wattn_kernelILi128ELi8ELi{d}ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifii";
-pub fn records(comptime Record: type) [41]Record {
+pub fn records(comptime Record: type) [42]Record {
     return .{
         .{ .launch = .{ .name = "tree attention tf_tree_paths", .symbol = "tf_tree_paths", .image = "tree_attention", .threads = 128 }, .usage = .{ .{ .regs = 32, .static = 0, .bound = 0 }, .{ .regs = 40, .static = 0, .bound = 0 }, .{ .regs = 40, .static = 0, .bound = 0 }, .{ .regs = 30, .static = 0, .bound = 0 }, .{ .regs = 30, .static = 0, .bound = 0 } } },
         .{ .launch = .{ .name = "tree attention tf_tree_shared", .symbol = "tf_tree_shared", .image = "tree_attention", .threads = 128, .dynamic = 65536, .opt_in = true }, .usage = .{ .{ .regs = 202, .static = 0, .bound = 128 }, .{ .regs = 202, .static = 0, .bound = 128 }, .{ .regs = 202, .static = 0, .bound = 128 }, .{ .regs = 212, .static = 0, .bound = 128 }, .{ .regs = 212, .static = 0, .bound = 128 } } },
@@ -44,6 +44,7 @@ pub fn records(comptime Record: type) [41]Record {
         .{ .launch = .{ .name = "dense rows tf_dense_rows_4", .symbol = "tf_dense_rows_4", .image = "dense_rows", .threads = 256 }, .usage = .{ .{ .regs = 38, .static = 0, .bound = 256 }, .{ .regs = 38, .static = 0, .bound = 256 }, .{ .regs = 38, .static = 0, .bound = 256 }, .{ .regs = 45, .static = 0, .bound = 256 }, .{ .regs = 45, .static = 0, .bound = 256 } } },
         .{ .launch = .{ .name = "dense rows tf_dense_rows_16", .symbol = "tf_dense_rows_16", .image = "dense_rows", .threads = 256 }, .usage = .{ .{ .regs = 79, .static = 0, .bound = 256 }, .{ .regs = 79, .static = 0, .bound = 256 }, .{ .regs = 79, .static = 0, .bound = 256 }, .{ .regs = 98, .static = 0, .bound = 256 }, .{ .regs = 98, .static = 0, .bound = 256 } } },
         .{ .launch = .{ .name = "dense rows tf_dense_rows_32", .symbol = "tf_dense_rows_32", .image = "dense_rows", .threads = 256 }, .usage = .{ .{ .regs = 127, .static = 0, .bound = 256 }, .{ .regs = 127, .static = 0, .bound = 256 }, .{ .regs = 127, .static = 0, .bound = 256 }, .{ .regs = 180, .static = 0, .bound = 256 }, .{ .regs = 180, .static = 0, .bound = 256 } } },
+        .{ .launch = .{ .name = "dense rows tf_dense_rows_tiled", .symbol = "tf_dense_rows_tiled", .image = "dense_rows", .threads = 256 }, .usage = .{ .{ .regs = 153, .static = 0, .bound = 256 }, .{ .regs = 153, .static = 0, .bound = 256 }, .{ .regs = 153, .static = 0, .bound = 256 }, .{ .regs = 188, .static = 0, .bound = 256 }, .{ .regs = 188, .static = 0, .bound = 256 } } },
     };
 }
 
