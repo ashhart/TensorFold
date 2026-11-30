@@ -1,4 +1,4 @@
-//! A seeded Kolibri-1 checkpoint in the released layout: real attention geometry, fewer layers, experts and tokens.
+//! A seeded Kolibri-1 or 1.1 checkpoint in the released layout: real attention geometry, fewer layers, experts, tokens.
 const std = @import("std");
 const core = @import("core");
 
@@ -21,7 +21,22 @@ pub const Shape = struct {
     eos: u32 = 1023,
     split: bool = false, // two shards, layer 1's expert 0 gate in the first and its up and down in the second
     decisive: bool = false, // routes set by the bias (keys 1 apart), the head the embedding: margins far past noise
+    v11: bool = false, // Kolibri 1.1: bf16 attention, `full` layers indexed (K and V NVFP4), the fields below
+    dense: []const bool = &.{}, // 1.1: a layer's MLP alone, `dense_width` wide (mlp_only_layers)
+    kv_from: []const ?u8 = &.{}, // 1.1: a layer reading an earlier indexed layer's cache (kv_source_layers)
+    dense_width: usize = 1024,
 };
+
+/// Kolibri 1.1's kinds in four layers: a dense sliding one, two indexed with their own caches, one reading layer 1's.
+pub const v11: Shape = .{ .full = &.{ false, true, true, true }, .v11 = true, .dense = &.{ true, false, false, false }, .kv_from = &.{ null, null, null, 1 } };
+
+fn isDense(s: Shape, i: usize) bool {
+    return i < s.dense.len and s.dense[i];
+}
+
+fn source(s: Shape, i: usize) ?u8 {
+    return if (i < s.kv_from.len) s.kv_from[i] else null;
+}
 
 /// The parity checkpoint: two sliding layers then a full one, 8 experts top-6 and the shared one.
 pub const parity: Shape = .{};
@@ -68,21 +83,30 @@ pub const dump = struct {
     pub const tokens_n = 640; // past one 576-key ring of 16-row calls, as the selftest
     pub const chunk = 16; // B: 16-row calls, then one row at a time from `singles`
     pub const singles = 592;
+    pub const fp4_rows = 97; // the NVFP4 round on shared bytes: core nvfp4_round.hazards rows of 4 key heads
+    pub const fp4_width = 512;
+    pub const fp4_seed = 0x4e56;
     pub const cases = [_]struct { name: []const u8, shape: Shape, exact: bool }{
         .{ .name = "parity", .shape = parity, .exact = false },
         .{ .name = "parity-exact", .shape = decisiveOf(parity), .exact = true },
         .{ .name = "wide", .shape = wide, .exact = false },
         .{ .name = "wide-exact", .shape = decisiveOf(wide), .exact = true },
+        .{ .name = "v11", .shape = v11, .exact = false },
+        .{ .name = "v11-exact", .shape = decisiveOf(v11), .exact = true },
     };
 };
 
 /// A route slot no backend writes: route buffers start filled with it, so a missed copy shows.
 pub const poison: u32 = 0xffff_ffff;
 
-/// The first `[layer][row][top_k + 1]` row not a route: unwritten, past the experts, repeated, shared slot not last.
-pub fn badRoute(routes: []const u32, rows: usize, top_k: usize, experts: usize) ?struct { layer: usize, row: usize } {
+/// The first `[layer][row][top_k + 1]` row not a route: unwritten, bad id, repeat, shared not last; dense: written.
+pub fn badRoute(routes: []const u32, rows: usize, top_k: usize, experts: usize, dense: []const bool) ?struct { layer: usize, row: usize } {
     const slots = top_k + 1;
     for (0..routes.len / (rows * slots)) |l| for (0..rows) |r| {
+        if (l < dense.len and dense[l]) {
+            for (routes[(l * rows + r) * slots ..][0..slots]) |x| if (x != poison) return .{ .layer = l, .row = r };
+            continue;
+        }
         const p = routes[(l * rows + r) * slots ..][0..slots];
         var ok = p[top_k] == experts;
         for (p[0..top_k], 0..) |e, i| {
@@ -166,18 +190,39 @@ pub fn toBf16(x: f32) u16 {
     return @intCast((b +% 0x7fff +% ((b >> 16) & 1)) >> 16);
 }
 
+/// The layer numbers of `s`'s dense layers, or of its indexed layers with their own cache, comma-separated.
+fn list(w: *std.Io.Writer, s: Shape, which: enum { dense, owner }) !void {
+    var first = true;
+    for (s.full, 0..) |f, i| if (if (which == .dense) isDense(s, i) else f and source(s, i) == null) {
+        try w.print("{s}{d}", .{ if (first) "" else ", ", i });
+        first = false;
+    };
+}
+
 /// config.json for `s`, the released one's keys and quantization block.
 pub fn configText(a: std.mem.Allocator, s: Shape) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
-    try w.print("{{\"model_type\": \"kolibri1\", \"hidden_size\": {d}, \"num_hidden_layers\": {d}, ", .{ s.hidden, s.full.len });
+    try w.print("{{\"model_type\": \"{s}\", \"hidden_size\": {d}, \"num_hidden_layers\": {d}, ", .{ if (s.v11) "kolibri1_1" else "kolibri1", s.hidden, s.full.len });
     try w.print("\"num_attention_heads\": {d}, \"num_key_value_heads\": {d}, \"head_dim\": {d}, ", .{ s.heads, s.kv_heads, s.head_dim });
     try w.print("\"rms_norm_eps\": 1e-06, \"vocab_size\": {d}, \"rope_theta\": 10000.0, \"num_experts\": {d}, ", .{ s.vocab, s.experts });
     try w.print("\"num_experts_per_tok\": {d}, \"moe_intermediate_size\": {d}, ", .{ s.top_k, s.width });
     try w.print("\"shared_expert_intermediate_size\": {d}, \"norm_topk_prob\": false, ", .{s.width});
     try w.print("\"sliding_window\": {d}, \"eos_token_id\": {d}, \"layer_types\": [", .{ s.window, s.eos });
-    for (s.full, 0..) |f, i| try w.print("{s}\"{s}\"", .{ if (i == 0) "" else ", ", if (f) "full_attention" else "sliding_attention" });
-    try w.writeAll("], \"quantization_config\": {\"quant_method\": \"fp8\", \"activation_scheme\": \"dynamic\", ");
+    const full_kind = if (s.v11) "indexed_attention" else "full_attention";
+    for (s.full, 0..) |f, i| try w.print("{s}\"{s}\"", .{ if (i == 0) "" else ", ", if (f) full_kind else "sliding_attention" });
+    try w.writeAll("]");
+    if (s.v11) { // the released 1.1's index fields; index_layers: the indexed layers that keep their own cache
+        try w.print(", \"mlp_only_intermediate_size\": {d}, \"mlp_only_layers\": [", .{s.dense_width});
+        try list(w, s, .dense);
+        try w.writeAll("], \"kv_source_layers\": [");
+        for (0..s.full.len) |i| try w.print("{s}{d}", .{ if (i == 0) "" else ", ", source(s, i) orelse i });
+        try w.writeAll("], \"index_layers\": [");
+        try list(w, s, .owner);
+        try w.writeAll("], \"index_topk\": 2048, \"index_pool_size\": 16384, \"index_compression\": 16, \"index_num_heads\": 12, ");
+        try w.writeAll("\"index_num_local_tokens\": 128, \"index_num_sink_tokens\": 8, \"kv_cache_qat\": true");
+    }
+    try w.writeAll(", \"quantization_config\":{\"quant_method\": \"fp8\", \"activation_scheme\": \"dynamic\", ");
     try w.writeAll("\"weight_block_size\": [128, 128]}}\n");
     return out.toOwnedSlice();
 }
@@ -193,10 +238,20 @@ pub fn entries(a: std.mem.Allocator, s: Shape) ![]const fixture.Entry {
         const p = try std.fmt.allocPrint(a, "model.layers.{d}.", .{i});
         for ([_][]const u8{ "input_layernorm", "post_attn_norm", "post_attention_layernorm", "post_ffn_norm" }) |n|
             try g.bf16(try std.fmt.allocPrint(a, "{s}{s}.weight", .{ p, n }), &.{d}, 1, 0.1);
+        const own = source(s, i) == null; // a reader has no k, v or k_norm
         try g.bf16(try std.fmt.allocPrint(a, "{s}self_attn.q_norm.weight", .{p}), &.{s.head_dim}, 1, 0.1);
-        try g.bf16(try std.fmt.allocPrint(a, "{s}self_attn.k_norm.weight", .{p}), &.{s.head_dim}, 1, 0.1);
-        for ([_]struct { []const u8, usize, usize }{ .{ "q", qd, d }, .{ "k", kvd, d }, .{ "v", kvd, d }, .{ "o", d, qd } }) |x|
-            try g.fp8Proj(try std.fmt.allocPrint(a, "{s}self_attn.{s}_proj", .{ p, x[0] }), x[1], x[2]);
+        if (own) try g.bf16(try std.fmt.allocPrint(a, "{s}self_attn.k_norm.weight", .{p}), &.{s.head_dim}, 1, 0.1);
+        for ([_]struct { []const u8, usize, usize, bool }{ .{ "q", qd, d, true }, .{ "k", kvd, d, own }, .{ "v", kvd, d, own }, .{ "o", d, qd, true } }) |x| if (x[3]) {
+            const pre = try std.fmt.allocPrint(a, "{s}self_attn.{s}_proj", .{ p, x[0] });
+            if (s.v11) { // 1.1: bf16 rows, no scales
+                try g.bf16(try std.fmt.allocPrint(a, "{s}.weight", .{pre}), &.{ x[1], x[2] }, 0, 1 / @sqrt(@as(f32, @floatFromInt(x[2]))));
+            } else try g.fp8Proj(pre, x[1], x[2]);
+        };
+        if (isDense(s, i)) {
+            for ([_][]const u8{ "gate", "up" }) |n| try g.fp8Proj(try std.fmt.allocPrint(a, "{s}mlp.{s}_proj", .{ p, n }), s.dense_width, d);
+            try g.fp8Proj(try std.fmt.allocPrint(a, "{s}mlp.down_proj", .{p}), d, s.dense_width);
+            continue;
+        }
         const spread: f32 = (if (s.decisive) @as(f32, 0.01) else 1) / @sqrt(@as(f32, @floatFromInt(d)));
         try g.bf16(try std.fmt.allocPrint(a, "{s}mlp.gate.weight", .{p}), &.{ s.experts, d }, 0, spread);
         try g.bf16(try std.fmt.allocPrint(a, "{s}moe.router.expert_bias", .{p}), &.{s.experts}, 0, 0.1);
@@ -347,7 +402,11 @@ test "Kolibri fixture: the split checkpoint puts layer 1's expert 0 gate and up 
 test "Kolibri fixture: a dump's routes and logits are refused at the first unwritten, invalid or non-finite row" {
     // two layers x two rows of top-2 + shared (id 4): every refusal names its row
     var r = [_]u32{ 0, 1, 4, 2, 3, 4, 1, 0, 4, 3, 2, 4 };
-    try testing.expect(badRoute(&r, 2, 2, 4) == null);
+    try testing.expect(badRoute(&r, 2, 2, 4, &.{}) == null);
+    var dense = r; // layer 0 dense: its rows hold the poison, and a written one is refused
+    @memset(dense[0..6], poison);
+    try testing.expect(badRoute(&dense, 2, 2, 4, &.{ true, false }) == null);
+    try testing.expectEqual(@as(usize, 0), badRoute(&r, 2, 2, 4, &.{ true, false }).?.layer);
     for ([_]struct { at: usize, v: u32, layer: usize, row: usize }{
         .{ .at = 4, .v = poison, .layer = 0, .row = 1 }, // unwritten
         .{ .at = 7, .v = 1, .layer = 1, .row = 0 }, // a repeat
@@ -356,7 +415,7 @@ test "Kolibri fixture: a dump's routes and logits are refused at the first unwri
     }) |x| {
         var bad = r;
         bad[x.at] = x.v;
-        const got = badRoute(&bad, 2, 2, 4).?;
+        const got = badRoute(&bad, 2, 2, 4, &.{}).?;
         try testing.expectEqual(x.layer, got.layer);
         try testing.expectEqual(x.row, got.row);
     }
@@ -399,4 +458,33 @@ test "Kolibri fixture: a repack keeps one layer's bytes and the first embedding 
     }
     // every layer-1 tensor, plus the embedding, the final norm and the head
     try testing.expectEqual(got.len - 3, layer);
+}
+
+test "Kolibri fixture: a 1.1 checkpoint parses as kolibri1_1 and maps whole: a dense layer, bf16 attention, a reader" {
+    const config = @import("config.zig");
+    const names = @import("names.zig");
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var small = v11;
+    small.experts = 3;
+    small.top_k = 2;
+    small.vocab = 64;
+    small.hidden = 256;
+    small.heads = 4;
+    small.kv_heads = 1;
+    small.width = 128;
+    small.dense_width = 128;
+    small.eos = 63;
+    try write(testing.allocator, testing.io, tmp.dir, small);
+    const cwd = try std.process.currentPathAlloc(testing.io, testing.allocator);
+    defer testing.allocator.free(cwd);
+    const path = try std.fmt.allocPrint(testing.allocator, "{s}/.zig-cache/tmp/{s}", .{ cwd, tmp.sub_path });
+    defer testing.allocator.free(path);
+    const c = try config.Config.read(testing.allocator, testing.io, path);
+    try testing.expect(c.v11 and c.dense[0] and !c.dense[1] and c.kv_from[3].? == 1 and c.full[2] and c.max_context == 2048);
+    var ck = try core.checkpoint.Checkpoint.openModel(testing.allocator, testing.io, path);
+    defer ck.close();
+    var m = try names.map(testing.allocator, &ck, c);
+    defer m.deinit();
+    try testing.expect(m.layers[0].router == null and m.layers[3].k == null and m.layers[1].q.s == null);
 }
