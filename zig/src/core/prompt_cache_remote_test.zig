@@ -47,6 +47,26 @@ test "kept remote states: an exact keep leaves a remote copy whose rows were dec
     try t.expectEqual(@as(u64, 3), s.counts.kept);
 }
 
+test "kept remote states: an exact keep under one salt leaves another salt's remote copy of the same masked words" {
+    var s = store();
+    defer s.deinit();
+    s.salt = 7;
+    s.keep_remote = true;
+    try t.expect(s.keep(&six, 4, null, &.{}, &.{})); // tenant 7's remote copy
+    s.keep_remote = false;
+    s.salt = 8;
+    try t.expect(s.keep(&six, 4, null, &.{}, &.{})); // tenant 8's own copy, its raw prompt masked to the same words
+    try t.expectEqual(@as(u64, 2), s.counts.kept);
+    for (s.entries.items) |e| try t.expect(!e.expired); // both entries stand
+    try t.expectEqual(@as(?bool, false), remoteOf(s.find(&six, &.{}, &.{})));
+    s.salt = 7;
+    try t.expectEqual(@as(?bool, true), remoteOf(s.find(&six, &.{}, &.{}))); // tenant 7 still resumes its own
+    try t.expect(s.keep(&six, 4, null, &.{}, &.{})); // tenant 7's exact copy hides its remote twin, as before
+    try t.expectEqual(@as(?bool, false), remoteOf(s.find(&six, &.{}, &.{})));
+    s.salt = 8;
+    try t.expectEqual(@as(?bool, false), remoteOf(s.find(&six, &.{}, &.{})));
+}
+
 test "kept remote states: an exact keep leaves a remote copy that read a picture, and a lookup with it finds it" {
     var s = store();
     defer s.deinit();
