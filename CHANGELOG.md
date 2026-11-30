@@ -782,9 +782,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - GLM tests: the shared-window check sizes its comparison buffers and per-stream arrays from the engine's window_rows instead of a literal row count, so a stream bringing more rows into a shared verify is reported rather than written past the arrays (#5394). Thanks to @BadAd84.
 
 - Prompt cache: a state the disk tier recalls within `min_gap` under the rewind point becomes the rewind state, so the store no longer keeps a second copy of the rewind beside it (about 684 MiB less in the RAM tier per rewind turn at 21k tokens, same replies) (#5738). Thanks to @BadAd84.
-- CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer pays those memsets; output is bit-identical.
+- CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer pays those memsets; output is bit-identical (#5704).
 
-- CUDA: `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a Flash Next pass's time by part, from CUDA events on the stream; `TF_FLASHNEXT_PROFILE` is unchanged.
+- CUDA: `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a Flash Next pass's time by part, from CUDA events on the stream; `TF_FLASHNEXT_PROFILE` is unchanged (#5704).
 
 ## 1.3.7
 
