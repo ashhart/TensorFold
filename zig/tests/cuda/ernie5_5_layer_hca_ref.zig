@@ -28,7 +28,7 @@ pub fn bf(h: u16) f64 {
 }
 
 /// v rounded to bf16 as the vendor stores it (through fp32: the difference is far below the report's scale).
-fn bfr(v: f64) f64 {
+pub fn bfr(v: f64) f64 {
     return c.fromBf16(c.toBf16(@floatCast(v)));
 }
 
@@ -39,7 +39,7 @@ pub const Fp8 = struct {
     codes: []u8,
     inv: []f32,
 
-    fn make(a: std.mem.Allocator, name: []const u8, scale: []const u8, rows: usize, cols: usize) !Fp8 {
+    pub fn make(a: std.mem.Allocator, name: []const u8, scale: []const u8, rows: usize, cols: usize) !Fp8 {
         const codes = try a.alloc(u8, rows * cols);
         try synth.fill(name, .f8_e4m3, &.{ rows, cols }, 0, codes);
         const br = (rows + 127) / 128;
@@ -51,7 +51,7 @@ pub const Fp8 = struct {
         return .{ .rows = rows, .cols = cols, .codes = codes, .inv = inv };
     }
 
-    fn at(m: Fp8, r: usize, k: usize) f64 {
+    pub fn at(m: Fp8, r: usize, k: usize) f64 {
         return e4m3(m.codes[r * m.cols + k]) * m.inv[(r / 128) * ((m.cols + 127) / 128) + k / 128];
     }
 
@@ -68,7 +68,7 @@ pub const Fp8 = struct {
 };
 
 /// A bf16 tensor of the map, filled from its name.
-fn bf16Of(a: std.mem.Allocator, name: []const u8, dims: []const u64) ![]u16 {
+pub fn bf16Of(a: std.mem.Allocator, name: []const u8, dims: []const u64) ![]u16 {
     var n: usize = 1;
     for (dims) |d| n *= d;
     const out = try a.alloc(u16, n);
@@ -76,7 +76,7 @@ fn bf16Of(a: std.mem.Allocator, name: []const u8, dims: []const u64) ![]u16 {
     return out;
 }
 
-fn f32Of(a: std.mem.Allocator, name: []const u8, dims: []const u64) ![]f32 {
+pub fn f32Of(a: std.mem.Allocator, name: []const u8, dims: []const u64) ![]f32 {
     var n: usize = 1;
     for (dims) |d| n *= d;
     const out = try a.alloc(f32, n);
@@ -233,7 +233,7 @@ pub fn reference(a: std.mem.Allocator, w: *const Weights, h: []const u16, freq: 
 }
 
 /// bf16 device values as float64.
-fn devF64(a: std.mem.Allocator, rig: *rig_.Rig, ptr: u64, n: usize) ![]f64 {
+pub fn devF64(a: std.mem.Allocator, rig: *rig_.Rig, ptr: u64, n: usize) ![]f64 {
     const b = std.mem.bytesAsSlice(u16, try rig.bytes(ptr, n * 2));
     const out = try a.alloc(f64, n);
     for (out, b) |*o, v| o.* = bf(v);
@@ -241,7 +241,7 @@ fn devF64(a: std.mem.Allocator, rig: *rig_.Rig, ptr: u64, n: usize) ![]f64 {
 }
 
 /// A stage's device output against float64 from the device's own inputs: equal bf16, and |error| / row RMS.
-fn stage(name: []const u8, got: []const f64, want: []const f64, width: usize) void {
+pub fn stage(name: []const u8, got: []const f64, want: []const f64, width: usize) void {
     var same: usize = 0;
     var worst: f64 = 0;
     var sum: f64 = 0;
