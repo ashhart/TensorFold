@@ -5,11 +5,13 @@ const reuse = @import("cuda_reuse.zig");
 
 /// Freed pinned buffers, oldest first; one comes back only once no copy into or out of it can still be queued.
 pub const Spares = struct {
-    bufs: [cap]cuda.HostBuffer = undefined,
+    bufs: [most]cuda.HostBuffer = undefined,
     n: usize = 0,
+    limit: usize = cap, // the buffers this list keeps (cuda_keep.zig keeps more, of one size)
 
     /// The most buffers kept; the prompt cache's budget trims them further (`trim`).
     pub const cap = 2;
+    pub const most = 64;
 
     /// The newest spare of exactly `len` bytes.
     fn find(s: *const Spares, len: usize) ?usize {
@@ -41,7 +43,7 @@ pub const Spares = struct {
 
     /// A drained buffer back (no copy queued into or out of it); a full list frees its oldest.
     pub fn give(s: *Spares, host: cuda.HostBuffer) void {
-        if (s.n == cap) {
+        if (s.n == s.limit) {
             var old = s.remove(0);
             old.free();
         }

@@ -73,6 +73,7 @@ test {
     _ = @import("cuda_reuse_pages_test.zig");
     _ = @import("cuda_warm_turns_test.zig");
     _ = @import("cuda_spares.zig");
+    _ = @import("cuda_keep.zig");
 }
 
 pub const slide = @import("cuda_slide.zig");
