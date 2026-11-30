@@ -376,6 +376,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer core_glue.destroy();
     var core_fp4 = try @import("metal_core_fp4.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_fp4.destroy();
+    var core_sel = try @import("metal_core_sel.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer core_sel.destroy();
     var glm_dflash_opt = try @import("metal_glm_dflash_opt.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer glm_dflash_opt.destroy();
     var glm_dflash_head: @import("metal_glm_dflash_head.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };

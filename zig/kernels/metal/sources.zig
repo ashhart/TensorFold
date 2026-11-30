@@ -272,6 +272,8 @@ pub const core_moe_sigmoid = @embedFile("core/moe_sigmoid.metal");
 pub const core_row_glue = @embedFile("core/row_glue.metal");
 /// NVFP4 round trip of bf16 rows in place, 16 a group: Kolibri 1.1's K and V (core/nvfp4_round_metal.zig).
 pub const core_nvfp4_round = @embedFile("core/nvfp4_round.metal");
+/// Kolibri 1.1's selection: index scores, an exact row top-k, lists and masks (core/sparse_rows_metal.zig).
+pub const core_sparse_rows = @embedFile("core/sparse_rows.metal");
 /// The core DeltaNet kernels (core/deltanet_kernels.zig).
 pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFile("core/deltanet_slots.metal") ++ "\n" ++ @embedFile("core/deltanet_sums.metal");
 /// SenseNova-Loop two-stream mHC routing, stream enter/leave collapse, and norm kernels.
