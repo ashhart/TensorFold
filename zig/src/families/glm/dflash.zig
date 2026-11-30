@@ -95,8 +95,8 @@ pub const Slot = struct {
     v_pos0: i64 = 0,
 };
 
-/// One stream's request: `n` rows of its last verify into its context first (0: none), the anchor, rank 0's `out`.
-pub const Req = struct { slot: u32, pos: i64, n: usize, anchor: u32, propose: bool = true, out: ?[]u32 = null, probs: ?[]f64 = null };
+/// One stream's request: `n` rows of its last verify into its context (0: none), the anchor, rank 0's `out`, its rule.
+pub const Req = struct { slot: u32, pos: i64, n: usize, anchor: u32, propose: bool = true, out: ?[]u32 = null, probs: ?[]f64 = null, sampling: ?@import("lanes").sampling.Sampling = null };
 
 /// Context runs: `n` tap rows at `taps` (consecutive), positions pos0.., into `ring`.
 pub const Run = struct { ring: u64, taps: u64, n: usize, pos0: i64 };
@@ -122,6 +122,7 @@ pub const Drafter = struct {
     rank: usize,
     world: usize,
     temp: f64 = 1.0, // the selector's softmax temperature for the drafts' chances
+    knobs: @import("dflash_draw.zig").Knobs = .{}, // TF_GLM_DRAFT_NOISE, _EDGE, _BETA and _CUTS, read once at load
     tap_rows: usize = MAX_CTX, // taps_prefill's rows (tapRows of the engine's prompt buffers)
     scratch: cuda.DeviceBuffer = undefined,
     slots: std.ArrayList(Slot) = .empty,
