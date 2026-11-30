@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA: routed TFQ3 (TFPWv3 3/4/5-bit experts) checkpoints load and run at tensor-parallel 2 and 4 instead of failing with `UnsupportedQuant`; dense TFQ3 and TFQ4 TP layouts are refused by name, and TP1 TFQ3/TFQ4 dispatch is unchanged (#5558). Thanks to @aakaash9.
+
 - tokenizer: skip the stable prefix during Unicode normalization (#5621). Thanks to @khaine-dev.
 
 - New engines/vulkan_tf: a standalone AMD Vulkan 1.2-1.4 LLM and VLM engine with a Zig SPIR-V compiler, GPU TFQ3 quantizer, C ABI, Python SDK and OpenAI-compatible server (#5711).
