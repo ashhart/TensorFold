@@ -121,6 +121,11 @@ class Reference:
         return r(x, pos)
 
 
+def route_missing(pick, wts):
+    """The router ran, so both its taps are owed: true when either is absent (None)."""
+    return pick is None or wts is None
+
+
 def breach(val, bound):
     """A metric past its bound or not a number (NaN, inf). None (no tap in this mode) is not a breach."""
     return val is not None and (not math.isfinite(val) or val > bound)
@@ -356,7 +361,9 @@ def layers(args):
             logits, scores, idx = cap["route"]
             pick = read_tf(args.tf, "pick", i, "i32", (n, cfg.num_experts_per_tok + 1))
             wts = read_tf(args.tf, "wts", i, "f32", (n, cfg.num_experts_per_tok + 1))
-            if pick is not None:
+            if route_missing(pick, wts):
+                bad.append(f"layer {i} route tap missing (pick {pick is None}, wts {wts is None})")
+            if not route_missing(pick, wts):
                 k6 = cfg.num_experts_per_tok
                 rs = idx.cpu().numpy()
                 same = np.array([set(pick[r, :k6]) == set(rs[r]) for r in range(n)])
