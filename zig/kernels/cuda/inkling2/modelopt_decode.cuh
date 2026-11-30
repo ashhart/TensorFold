@@ -36,8 +36,19 @@ __device__ __forceinline__ float e8m0(uint32_t n) {
 }
 
 __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
+// Two floats as BF16, lo in the low half, each rounded to nearest even: one cvt.rn.bf16x2.f32.
 __device__ __forceinline__ uint32_t pair(float lo, float hi) {
-  return __bfloat16_as_ushort(__float2bfloat16_rn(lo)) | (uint32_t)__bfloat16_as_ushort(__float2bfloat16_rn(hi)) << 16;
+  const __nv_bfloat162 b = __floats2bfloat162_rn(lo, hi);
+  return *reinterpret_cast<const uint32_t*>(&b);
+}
+
+// e2m1() of nibble i by bit placement times an exact 2^126; mul.rn.f32 without .ftz keeps the 0.5 subnormal under -ftz.
+__device__ __forceinline__ float e2m1_at(uint32_t r, int i) {
+  const uint32_t x = r << (22 - 4 * i);
+  const float placed = __uint_as_float((x & 0x01C00000u) | ((x << 6) & 0x80000000u));
+  float v;
+  asm("mul.rn.f32 %0, %1, %2;" : "=f"(v) : "f"(placed), "f"(0x1p126f));
+  return v;
 }
 
 // An NVFP4 expert's outer factor: the same quotient every element of expert e used to recompute.
@@ -64,8 +75,8 @@ __device__ __forceinline__ uint4 decode(const Weight& w, const Raw& r, float out
     const float s0 = e4m3(r.sc & 255), s1 = e4m3(r.sc >> 8);
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
-      v[i] = __fmul_rn(__fmul_rn(e2m1((r.lo >> (4 * i)) & 15), s0), outer);
-      v[4 + i] = __fmul_rn(__fmul_rn(e2m1((r.hi >> (4 * i)) & 15), s1), outer);
+      v[i] = __fmul_rn(__fmul_rn(e2m1_at(r.lo, i), s0), outer);
+      v[4 + i] = __fmul_rn(__fmul_rn(e2m1_at(r.hi, i), s1), outer);
     }
   }
   uint4 o;
