@@ -97,6 +97,7 @@ pub const Fault = enum { none, wrong_combine, wrong_plan, wrong_up, wrong_prompt
 pub fn rawSpec(format: mo.Format, phase: Phase, fault: Fault, tail: bool) c.Spec {
     const served = &[_]c.Shape{
         .{ .rows = 1, .n = 2304, .k = 1152 },
+        .{ .rows = 2, .n = 2304, .k = 1152 },
         .{ .rows = 16, .n = 2304, .k = 1152 },
         .{ .rows = 31, .n = 2304, .k = 1152 },
         .{ .rows = 32, .n = 2304, .k = 1152 },
@@ -115,11 +116,11 @@ pub fn rawSpec(format: mo.Format, phase: Phase, fault: Fault, tail: bool) c.Spec
         .wrong_act => "control: inkling2 Mini MXFP8 activation uses gate cap eight",
     };
     const shapes = if (tail) &[_]c.Shape{ .{ .rows = 1, .n = 32, .k = 32 }, .{ .rows = 16, .n = 32, .k = 32 } } else if (fault == .wrong_prompt_up or (fault == .none and phase == .prompt))
-        served[3..]
+        served[4..]
     else if (fault == .none)
-        served[0..3]
+        served[0..4]
     else
-        served[0..2];
+        served[0..3];
     return .{
         .name = name,
         .accum = .f32,
