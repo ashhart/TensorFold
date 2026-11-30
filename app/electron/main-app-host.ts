@@ -432,6 +432,7 @@ registerMainAppWorkspace({
   ticketWorkerRuntime,
   startThreadRun,
   guideThreadRun,
+  roomRouteHandoff,
   cancelThreadRun,
   setWorkspaceRuntimeIpc: (runtime) => { workspaceRuntimeIpc = runtime },
   setRemoteHostApi,

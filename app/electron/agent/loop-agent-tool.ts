@@ -10,7 +10,7 @@ import { coerceToolArgs } from './tool-arg-coercion'
 import { approvalPolicyScope, commandClass, externalEffectApprovalReason, requiresSavedApprovalPolicy } from './approval-policy'
 import { fullAccessAutoAllows, riskBandForClassification } from './approval-risk'
 import { normalizePlanSteps, planProgress, renderPlanTree, TODO_MUTATING_TOOLS } from './todo-tracker'
-import { estimateTextTokens, toolOutputSpillPath, TOOL_OUTPUT_MAX_CHARS } from './context-governance'
+import { contextEpoch, estimateTextTokens, toolOutputSpillPath, TOOL_OUTPUT_MAX_CHARS } from './context-governance'
 import { compressToolOutput } from './tool-output-compression'
 import { wrapUntrustedToolOutput } from './loop-prompt'
 import { DELEGATE_TASK_MAX_CONCURRENT, delegateChildToolSchemas, formatDelegateTaskResults, parseDelegateTaskArgs, runDelegateChild, runExplore, runOracle } from './loop-children'
@@ -20,7 +20,7 @@ import type { TimelineItem, ToolCall } from './types'
 
 export async function executeRequestedCall(context: LoopAgentContext, turn: LoopToolTurn, call: ToolCall): Promise<void> {
   const { step, finishReason, turnSchemas, turnBuiltinToolNames, recordToolResult } = turn
-  const { deps, thread, provider, model, cwd, runId, signal, send, recovery, capturedChildBoundary, assertRequestAllowed, pluginRuntime, callbacksAllowed, recordRunImages, guardPolicy, localActionGuardEnabled, localRepeatLimit, failCounts, repeatCounts, toolAttemptCounts, refreshableActionSignatures, mutatingActionSignatures, toolNameCounts, resultHashCounts, emitGuardWarning, state } = context
+  const { deps, thread, provider, model, cwd, runId, signal, send, recovery, capturedChildBoundary, assertRequestAllowed, pluginRuntime, callbacksAllowed, recordRunImages, deadlineAt, guardPolicy, localActionGuardEnabled, localRepeatLimit, failCounts, repeatCounts, toolAttemptCounts, refreshableActionSignatures, mutatingActionSignatures, toolNameCounts, resultHashCounts, emitGuardWarning, state } = context
         if (signal.aborted) return
         recovery.begin(`tool:${call.id}`)
         let dispatchedMutation = false

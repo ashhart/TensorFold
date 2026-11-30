@@ -67,10 +67,17 @@ async function scenario(action: 'answer' | 'skip' | 'stop' | 'deadline' | 'deadl
     if (action === 'stop') controller.abort()
     if (deadline) {
       assert.ok(clock && questionTimer && questionSignal)
+      assert.notEqual(questionSignal, controller.signal, 'a timed question composes the wall-budget signal')
       assert.equal(questionTimer.ms, 150, 'the actual ask_user timeout owns the remaining run budget')
       assert.equal(questionSignal.aborted, false)
       clock.expire(questionTimer, action === 'deadline-clock-skew')
       assert.equal(questionSignal.aborted, true, 'expiry must reach the actual parked question signal')
+    }
+    if (!deadline) {
+      assert.ok(questionSignal, 'untimed ask_user reaches the question dispatcher')
+      assert.equal(questionTimer, undefined)
+      assert.equal(questionSignal.aborted, false)
+      assert.equal(questionSignal, controller.signal, 'an untimed question uses only the caller signal')
     }
     await pending
     if (action === 'answer') {
