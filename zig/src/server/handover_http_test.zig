@@ -229,6 +229,66 @@ test "handover over HTTP: three sessions in a row, each a new server; each resum
     }
 }
 
+/// `handovers/<name>` and its stores set to `mode`: 0o500 blocks deletes inside, not reads or the bundle's rename.
+fn bundleMode(a: Allocator, tmp: *std.testing.TmpDir, name: []const u8, mode: std.c.mode_t) !void {
+    var dir = try tmp.dir.openDir(io, try std.fmt.allocPrint(a, "handovers/{s}", .{name}), .{ .iterate = true });
+    defer dir.close(io);
+    if (std.c.fchmod(dir.handle, mode) != 0) return error.Chmod;
+    var it = dir.iterate();
+    while (try it.next(io)) |e| if (e.kind == .directory) {
+        var store = try dir.openDir(io, e.name, .{});
+        defer store.close(io);
+        if (std.c.fchmod(store.handle, mode) != 0) return error.Chmod;
+    };
+}
+
+/// The claimed leftovers of `id` under `handovers/`: `.<id>.used-…`, kept when their delete fails.
+fn leftover(a: Allocator, tmp: *std.testing.TmpDir, id: []const u8) !?[]const u8 {
+    var dir = try tmp.dir.openDir(io, "handovers", .{ .iterate = true });
+    defer dir.close(io);
+    const prefix = try std.fmt.allocPrint(a, ".{s}.used-", .{id});
+    var it = dir.iterate();
+    while (try it.next(io)) |e| if (std.mem.startsWith(u8, e.name, prefix)) return try a.dupe(u8, e.name);
+    return null;
+}
+
+test "handover over HTTP: a bundle whose delete fails after its import is still never imported again" {
+    if (@import("builtin").os.tag == .windows or std.c.getuid() == 0) return error.SkipZigTest; // root deletes anyway
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var h: Pair = undefined;
+    { // session A exports, then its store files are made undeletable (still readable)
+        const n = try Node.init(root, 7, true);
+        defer n.deinit();
+        h = try make(a, n);
+        try std.testing.expectEqual(@as(u16, 200), (try chat(a, n, x_messages, h)).status);
+        try std.testing.expectEqual(@as(u16, 200), (try call(a, n, "/v1/imprint/export", try body(a, x_messages, h))).status);
+    }
+    try bundleMode(a, &tmp, h.id, 0o500);
+    { // session B, a new server: the import succeeds although deleting the bundle fails
+        const n = try Node.init(root, 7, true);
+        defer n.deinit();
+        const in = try call(a, n, "/v1/imprint/import", try body(a, x_messages, h));
+        try std.testing.expectEqual(@as(u16, 200), in.status);
+        try std.testing.expectEqual(in.loaded, (try chat(a, n, x_messages, h)).cached);
+    }
+    { // session C, a third server with the same id and token: no bundle to import, so no second copy of the state
+        const n = try Node.init(root, 7, true);
+        defer n.deinit();
+        const again = try call(a, n, "/v1/imprint/import", try body(a, x_messages, h));
+        try std.testing.expectEqual(@as(u16, 404), again.status);
+        try std.testing.expectEqualStrings("handover_not_found", again.code);
+        try std.testing.expectEqual(@as(i64, -1), (try chat(a, n, x_messages, h)).cached);
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try std.fmt.allocPrint(a, "handovers/{s}", .{h.id}), .{}));
+    const kept = (try leftover(a, &tmp, h.id)) orelse return error.DeleteDidNotFail; // the planted fault really happened
+    try bundleMode(a, &tmp, kept, 0o700); // so the test directory can be removed
+}
+
 /// One payload byte of every file in the bundle's store flipped, sizes kept: each fails its sha256 check.
 fn corrupt(a: Allocator, tmp: *std.testing.TmpDir, id: []const u8) !void {
     var dir = try tmp.dir.openDir(io, try std.fmt.allocPrint(a, "handovers/{s}", .{id}), .{ .iterate = true });

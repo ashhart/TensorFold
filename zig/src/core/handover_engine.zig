@@ -125,6 +125,10 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     e.tokens = try s.gpa.dupe(u32, st.tokens);
     e.decode_spans = try s.gpa.dupe(@TypeOf(st.spans[0]), st.spans);
     e.last = try s.gpa.dupe(u32, a.prompt);
+    const used = try claim(h, root, a.id_hex); // single use: no other import can name the bundle once the state is live
+    defer h.gpa.free(used);
+    const cwd = std.Io.Dir.cwd();
+    errdefer cwd.rename(used, cwd, dir, h.io) catch {}; // a failed install gives the bundle back, as before
     e.saved = rows.read.read(r, 0) catch return error.HandoverCorrupt;
     if (s.family.vtable.charged) |f| e.bytes = f(s.family.ptr, e.saved);
     @import("prompt_cache_index.zig").add(s, e) catch |err| {
@@ -137,15 +141,52 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     slot.imported = true;
     slot.lost = false;
     a.at = st.at;
-    deleteBundle(h, disk, a.id_hex); // single use: a third session imports the second's own export, not this one
+    cwd.deleteTree(h.io, used) catch {}; // a leftover has a name no import can ask for; the scope's drop retries it
 }
 
-/// A dropped handover's bundle, if this engine wrote or holds it.
+/// Where a claimed bundle goes: `<root>/.<id>.used-<16 hex>`. Ids never start with a dot, so no import names it.
+const used_mark = ".used-";
+
+/// `<root>/<id>` moved out of reach before an import goes live: one rename wins; a failed one refuses the import.
+fn claim(h: *LaneHost, root: []const u8, id_hex: []const u8) ![]u8 {
+    var rnd: [8]u8 = undefined;
+    h.io.random(&rnd);
+    const name = try std.fmt.allocPrint(h.gpa, ".{s}{s}{s}", .{ id_hex, used_mark, &std.fmt.bytesToHex(rnd, .lower) });
+    defer h.gpa.free(name);
+    const used = try std.fs.path.join(h.gpa, &.{ root, name });
+    errdefer h.gpa.free(used);
+    const dir = try std.fs.path.join(h.gpa, &.{ root, id_hex });
+    defer h.gpa.free(dir);
+    const cwd = std.Io.Dir.cwd();
+    cwd.rename(dir, cwd, used, h.io) catch |e| return switch (e) {
+        error.FileNotFound => error.HandoverNotFound, // another import took it first
+        else => error.HandoverClaim,
+    };
+    return used;
+}
+
+/// A dropped handover's bundle, if this engine wrote or holds it, and any claimed leftover of it.
 fn deleteBundle(h: *LaneHost, disk: *const rows.Rows, id_hex: []const u8) void {
     if (!bundle.safeName(id_hex)) return;
     const root = bundlesRoot(h.gpa, disk) catch return;
     defer h.gpa.free(root);
-    const dir = std.fs.path.join(h.gpa, &.{ root, id_hex }) catch return;
-    defer h.gpa.free(dir);
-    std.Io.Dir.cwd().deleteTree(h.io, dir) catch {};
+    var d = std.Io.Dir.cwd().openDir(h.io, root, .{ .iterate = true, .follow_symlinks = false }) catch return;
+    defer d.close(h.io);
+    d.deleteTree(h.io, id_hex) catch {};
+    const prefix = std.fmt.allocPrint(h.gpa, ".{s}{s}", .{ id_hex, used_mark }) catch return;
+    defer h.gpa.free(prefix);
+    var names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (names.items) |n| h.gpa.free(n);
+        names.deinit(h.gpa);
+    }
+    var it = d.iterate();
+    while (it.next(h.io) catch null) |entry| if (std.mem.startsWith(u8, entry.name, prefix)) {
+        const n = h.gpa.dupe(u8, entry.name) catch break;
+        names.append(h.gpa, n) catch {
+            h.gpa.free(n);
+            break;
+        };
+    };
+    for (names.items) |n| d.deleteTree(h.io, n) catch {};
 }
