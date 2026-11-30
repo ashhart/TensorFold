@@ -1,6 +1,7 @@
-//! tf-kolibri-metal against: Metal on a CUDA dump's checkpoints (`kolibri-fixture`, `kolibri-layer`), token and route equal.
+//! tf-kolibri-metal against: Metal on a CUDA dump's checkpoints; seeded: CUDA's tokens, a real layer: f64's bound.
 const std = @import("std");
 const mtl = @import("metal");
+const core = @import("core");
 const k1 = @import("kolibri1_metal");
 const exact = @import("metal_exact.zig");
 
@@ -8,9 +9,10 @@ const fwd = k1.forward;
 const fixture = k1.fixture;
 const dump = fixture.dump;
 const n = dump.tokens_n;
+const bound = k1.bound;
 
-/// Host plants on Metal's copy of CUDA's dump: row 0's token moved, or layer 0 row 0's picks 2 and 3 swapped.
-pub const Plant = enum { none, token, route };
+/// Plants: on CUDA's dump, row 0's token moved or row 0's picks 2 and 3 swapped; f64: bound.Plant on Metal's.
+pub const Plant = enum { none, @"token:1", @"route:1", @"f64:logit", @"f64:route" };
 
 /// The manifest's line for `key` `name` (`case NAME SHA`, `file NAME BYTES SHA`): the fields after the name.
 fn field(text: []const u8, key: []const u8, name: []const u8) ?[]const u8 {
@@ -97,11 +99,10 @@ fn manLine(text: []const u8, key: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Each case: the seeded checkpoint rewritten (a layer dump: its repacked `real`), matched to CUDA's, A and B compared;
-/// the dump must be at `expect_rev`.
-/// `want`: a real-layer dump is gated only when its layer and model revision are the ones the caller names (from outside it).
+/// A real-layer dump is gated only when its layer and model revision are the ones the caller names (from outside it).
 pub const Want = struct { layer: ?usize, model: ?[]const u8 };
 
+/// Each case: the seeded checkpoint rewritten (a layer dump: its repacked `real`), matched to CUDA's, A and B compared.
 pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: []const u8, expect_rev: []const u8, want: Want, base: []const u8, ctl: fwd.Ctl, plant: Plant) !bool {
     var dd = try std.Io.Dir.cwd().openDir(io, dump_path, .{});
     defer dd.close(io);
@@ -118,6 +119,12 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
     // the layer and model flags only mean something on a real-layer dump: a seeded dump refuses them
     if (!real and (want.layer != null or want.model != null)) {
         std.debug.print("FAIL the dump is a seeded fixture; --layer and --model-rev name a real-layer dump\n", .{});
+        return false;
+    }
+    // each plant needs the gate it plants on: token:1 and route:1 the seeded exact gate, f64 the real layer's bound
+    const f64_plant = plant == .@"f64:logit" or plant == .@"f64:route";
+    if (plant != .none and f64_plant != real) {
+        std.debug.print("FAIL plant {t} has no gate on this dump\n", .{plant});
         return false;
     }
     if (real) {
@@ -143,7 +150,7 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
     const device = try mtl.Device.init();
     defer device.deinit();
     var ok = true;
-    const layer = [_]@TypeOf(dump.cases[0]){.{ .name = "real", .shape = .{}, .exact = true }};
+    const layer = [_]@TypeOf(dump.cases[0]){.{ .name = "real", .shape = .{}, .exact = false }};
     for (if (real) &layer else &dump.cases) |cs| {
         const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ if (real) dump_path else base, cs.name });
         if (!real) try std.Io.Dir.cwd().createDirPath(io, path);
@@ -158,6 +165,12 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
         defer w.deinit();
         const c = w.config;
         const len = c.layers * n * (c.top_k + 1);
+        // a real layer's gate: the float64 reference over the same bytes and prompt (bound.zig, as CUDA's arm)
+        var ck: ?core.checkpoint.Checkpoint = if (real) try core.checkpoint.Checkpoint.openModel(gpa, io, path) else null;
+        defer if (ck) |*x| x.close();
+        var map: ?k1.names.Map = if (ck) |*x| try k1.names.map(gpa, x, c) else null;
+        defer if (map) |*m| m.deinit();
+        const ref: ?bound.Reference = if (map) |*m| try bound.reference(a, m, c, ids) else null;
         const picks_buf = try device.buffer(len * 4, mtl.ResourceOptions.shared);
         defer picks_buf.deinit();
         for ([_][]const u8{ "A", "B" }, [_]usize{ n, dump.chunk }, [_]usize{ n, dump.singles }) |arm, chunk, singles| {
@@ -170,14 +183,23 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
             const rt = try load(a, io, dd, man, try std.fmt.allocPrint(a, "{s}-{s}.routes", .{ cs.name, arm }), len * 4);
             const theirs = std.mem.bytesAsSlice(f32, lg);
             const their_routes = std.mem.bytesAsSlice(u32, rt);
-            if (plant == .token) { // CUDA's row 0: its second-best token lifted past its winner
+            if (plant == .@"token:1") { // CUDA's row 0: its second-best token lifted past its winner
                 const row = theirs[0..c.vocab];
                 const top = std.mem.indexOfMax(f32, row);
                 row[if (top == 0) 1 else 0] = row[top] + 1;
             }
-            if (plant == .route) std.mem.swap(u32, &their_routes[2], &their_routes[3]);
+            if (plant == .@"route:1") std.mem.swap(u32, &their_routes[2], &their_routes[3]);
             const name = try std.fmt.allocPrint(a, "{s} {s} Metal == CUDA", .{ cs.name, arm });
             ok = compare(a, name, c, cs.exact, mine, theirs, my_routes, their_routes) and ok;
+            if (ref) |*r| {
+                const f: bound.Plant = switch (plant) {
+                    .@"f64:logit" => .logit,
+                    .@"f64:route" => .route,
+                    else => .none,
+                };
+                _ = bound.flips(r, try std.fmt.allocPrint(a, "Metal vs CUDA {s} {s}", .{ cs.name, arm }), my_routes, their_routes, true);
+                ok = try bound.judge(a, r, try std.fmt.allocPrint(a, "Metal {s} {s}", .{ cs.name, arm }), mine, my_routes, f) and ok;
+            }
         }
     }
     return ok;
