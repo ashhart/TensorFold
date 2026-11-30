@@ -37,7 +37,7 @@ pub const records = blk: {
 };
 /// The same receipts as measured usage for the 13.4-or-newer record set (built by nvcc 13.5.37 on sm_80/86/89/120/121).
 pub const cuda_135 = blk: {
-    var out: [16]registry.Override = undefined;
+    var out: [20]registry.Override = undefined;
     var at = 0;
     const table = .{
         .{ 4, 1, [5]u32{ 63, 64, 64, 64, 64 }, [5]u32{ 0, 0, 0, 0, 0 } },
@@ -57,6 +57,18 @@ pub const cuda_135 = blk: {
                 at += 1;
             }
         }
+    }
+    for (.{
+        .{ "tf_dense_rows_scaled_1", [5]u32{ 30, 40, 40, 38, 38 } },
+        .{ "tf_dense_rows_scaled_4", [5]u32{ 38, 38, 38, 40, 40 } },
+        .{ "tf_dense_rows_scaled_16", [5]u32{ 79, 79, 79, 96, 96 } },
+        .{ "tf_dense_rows_scaled_32", [5]u32{ 127, 127, 127, 180, 180 } },
+    }) |row| {
+        const name, const regs = row;
+        var usage: [5]limits.Usage = undefined;
+        for (&usage, regs) |*u, r| u.* = .{ .regs = r, .static = 0, .bound = 256 };
+        out[at] = .{ .name = "dense rows " ++ name, .usage = usage };
+        at += 1;
     }
     break :blk out;
 };
