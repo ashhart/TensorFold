@@ -2,7 +2,7 @@
 import math
 import unittest
 
-from kolibri11_oracle import breach
+from kolibri11_oracle import breach, route_missing
 
 
 class Breach(unittest.TestCase):
@@ -16,6 +16,13 @@ class Breach(unittest.TestCase):
 
     def test_no_tap_in_this_mode_is_not_a_breach(self):
         self.assertFalse(breach(None, 0.02))
+
+
+class Route(unittest.TestCase):
+    def test_missing_pick_or_weights_is_owed(self):
+        self.assertTrue(route_missing(None, object()))
+        self.assertTrue(route_missing(object(), None))
+        self.assertFalse(route_missing(object(), object()))
 
 
 if __name__ == "__main__":
