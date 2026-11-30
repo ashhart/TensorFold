@@ -59,6 +59,7 @@ pub const Sets = struct {
     ripple_draft: *@import("contract_ricursive_tp2_draft.zig").Set,
     sparse_rows: *@import("contract_sparse_rows.zig").Set,
     tfq3_mma: *@import("contract_tfq3_mma.zig").Set,
+    sparse_pool: *@import("contract_sparse_pool.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -179,6 +180,8 @@ pub const Sets = struct {
         const sparse_rows = try @import("contract_sparse_rows.zig").Set.init(gpu, s, a, list);
         errdefer sparse_rows.deinit();
         const tfq3_mma = try @import("contract_tfq3_mma.zig").Set.init(gpu, s, a, list);
+        errdefer tfq3_mma.deinit();
+        const sparse_pool = try @import("contract_sparse_pool.zig").Set.init(gpu, s, a, list);
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -229,6 +232,7 @@ pub const Sets = struct {
             .ripple_draft = ripple_draft,
             .sparse_rows = sparse_rows,
             .tfq3_mma = tfq3_mma,
+            .sparse_pool = sparse_pool,
         };
     }
 
@@ -239,6 +243,7 @@ pub const Sets = struct {
         sets.hy4_index_paged.deinit();
         sets.hy4_route_rows.deinit();
         sets.sparse_attn.deinit();
+        sets.sparse_pool.deinit();
         sets.sparse_index.deinit();
         sets.topk_rows.deinit();
         sets.hy4_engram_fp8.deinit();
