@@ -4,7 +4,7 @@ const sys = @import("sys.zig");
 
 pub const Error = error{InvalidEnvironment};
 pub const Scope = enum { common, cuda, metal, xpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub };
-pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names };
+pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs };
 /// The release from which the server refuses the rank aliases: the one after the release that first ships the flags.
 pub const alias_retire = "1.4.0";
 pub const Rule = struct {
@@ -226,6 +226,10 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_GLM_MOE_DIRECT", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_DFLASH2_LOG", .scope = .glm, .kind = .u64, .forms = "a whole unsigned 64-bit round count (0 logs no drafts)" },
     .{ .name = "TF_GLM_DRAFT_CONFIDENCE", .scope = .glm, .kind = .real, .max = 1, .forms = "a finite chain-chance cut from 0 to 1 (default 0.7 on CUDA, 0.5 on Metal)" },
+    .{ .name = "TF_GLM_DRAFT_NOISE", .scope = .glm, .kind = .real, .forms = "a finite weight of at least 0 for the target's keyed draw in a sampled stream's DFlash2 pick (default 0, off)" },
+    .{ .name = "TF_GLM_DRAFT_EDGE", .scope = .glm, .kind = .signed_real, .forms = "a finite weight for the codebook term in DFlash2's selector score (default 1; 0 and negative values are legal)" },
+    .{ .name = "TF_GLM_DRAFT_BETA", .scope = .glm, .kind = .positive_real, .forms = "a finite chance temperature above 0 for DFlash2's drafts (default unset, the selector's 1.0)" },
+    .{ .name = "TF_GLM_DRAFT_CUTS", .scope = .glm, .kind = .pairs, .max = 16, .blank_default = false, .forms = "one to 16 comma-separated streams:cut pairs, each a whole stream count of at least 1 and a chain cut from 0 to 1, such as 1:0.3,4:0.5 (default unset: TF_GLM_DRAFT_CONFIDENCE for every pass)" },
     // 2^31 - 32: GLM's slots, the window and its 32 verify rows (glm/cuda_native.zig's capacity), keep i32 positions
     .{ .name = "TF_GLM_CONTEXT_CEILING", .scope = .glm, .kind = .u64, .first_digit = true, .min = 1, .max = 2147483616, .forms = "a whole token count from 1 to 2147483616 (the window GLM-5.3-Flash may serve in place of config.json's)" },
     .{ .name = "TF_GLM_EXPERT_FORM", .scope = .glm, .kind = .word, .words = &.{ "classic", "factored" }, .forms = "classic or factored at every width (unset races the two at each width when a build first loads)" },
@@ -335,6 +339,7 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     }
     if (r.kind == .toggle) return toggle(r, text) orelse error.InvalidEnvironment;
     if (r.kind == .names) return try nameCount(r, text);
+    if (r.kind == .pairs) return try pairCount(r, text);
     // a path travels as 0, its text read by `path`; the file itself is its reader's to check
     if (r.kind == .path) return if (for (text) |ch| {
         if (ch < 0x20 or ch == 0x7f) break true;
@@ -378,6 +383,20 @@ fn nameCount(r: Rule, text: []const u8) Error!u64 {
     var it = std.mem.tokenizeScalar(u8, text, ',');
     while (it.next()) |w| n += @intFromBool(std.mem.trim(u8, w, " ").len != 0);
     return if (n == 0 or n > r.max) error.InvalidEnvironment else n;
+}
+
+/// A comma-separated `a:b` list's shape: one to `max` entries, each a colon between nonblank sides.
+fn pairCount(r: Rule, text: []const u8) Error!u64 {
+    for (text) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidEnvironment;
+    var n: u64 = 0;
+    var it = std.mem.splitScalar(u8, text, ',');
+    while (it.next()) |w| {
+        n += 1;
+        const at = std.mem.indexOfScalar(u8, w, ':') orelse return error.InvalidEnvironment;
+        if (std.mem.indexOfScalarPos(u8, w, at + 1, ':') != null) return error.InvalidEnvironment;
+        if (std.mem.trim(u8, w[0..at], " ").len == 0 or std.mem.trim(u8, w[at + 1 ..], " ").len == 0) return error.InvalidEnvironment;
+    }
+    return if (n > r.max) error.InvalidEnvironment else n;
 }
 
 /// A switch: 0 or 1, or the word forms older readers took, in any case; 0 is off.
