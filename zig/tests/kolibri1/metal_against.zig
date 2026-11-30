@@ -323,8 +323,7 @@ const Routes = struct {
     }
 };
 
-/// Picks past the capacity: the top-k of Metal's own scores; each one differing from CUDA's on a near tie. Gated on
-/// decisive cases only (`gate`): elsewhere a route flip upstream moves the scores past the tie width, as info.
+/// Picks past the capacity: Metal's own top-k, differing from CUDA's on near ties; gated on decisive cases only.
 fn picks(a: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, case: []const u8, arm: []const u8, t: fwd.Top, m: *const fwd.Model, gate: bool, rr: Routes) !bool {
     const c = m.c;
     const x = m.sel.?;
