@@ -244,7 +244,8 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
             if (plant == .@"route:1") std.mem.swap(u32, &their_routes[2], &their_routes[3]);
             const name = try std.fmt.allocPrint(a, "{s} {s} Metal == CUDA", .{ cs.name, arm });
             ok = compare(a, name, c, n, cs.exact, mine, theirs, my_routes, their_routes) and ok;
-            if (tops) |t| ok = try picks(a, io, dd, man, cs.name, arm, t, &model) and ok;
+            const rr: Routes = .{ .mine = my_routes, .theirs = their_routes, .n = n, .slots = c.top_k + 1 };
+            if (tops) |t| ok = try picks(a, io, dd, man, cs.name, arm, t, &model, cs.exact, rr) and ok;
             if (ref) |*r| {
                 const f: bound.Plant = switch (plant) {
                     .@"f64:logit" => .logit,
@@ -296,8 +297,35 @@ fn median(xs: []usize) usize {
     return if (xs.len == 0) 0 else xs[xs.len / 2];
 }
 
-/// Picks past the capacity: the top-k of Metal's own scores; each one differing from CUDA's on a near tie.
-fn picks(a: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, case: []const u8, arm: []const u8, t: fwd.Top, m: *const fwd.Model) !bool {
+/// Both backends' routes of one arm, rows x layers: the first earlier layer whose route differs at a position.
+const Routes = struct {
+    mine: []const u32,
+    theirs: []const u32,
+    n: usize,
+    slots: usize,
+
+    fn flip(r: Routes, below: usize, row: usize) ?usize {
+        for (0..below) |l| {
+            const i = (l * r.n + row) * r.slots;
+            if (!std.mem.eql(u32, r.mine[i..][0..r.slots], r.theirs[i..][0..r.slots])) return l;
+        }
+        return null;
+    }
+
+    /// Route flips at layers below `below` in rows up to `row`: what attention carries into the row.
+    fn upTo(r: Routes, below: usize, row: usize) usize {
+        var k: usize = 0;
+        for (0..below) |l| for (0..row + 1) |i| {
+            const at = (l * r.n + i) * r.slots;
+            k += @intFromBool(!std.mem.eql(u32, r.mine[at..][0..r.slots], r.theirs[at..][0..r.slots]));
+        };
+        return k;
+    }
+};
+
+/// Picks past the capacity: the top-k of Metal's own scores; each one differing from CUDA's on a near tie. Gated on
+/// decisive cases only (`gate`): elsewhere a route flip upstream moves the scores past the tie width, as info.
+fn picks(a: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, case: []const u8, arm: []const u8, t: fwd.Top, m: *const fwd.Model, gate: bool, rr: Routes) !bool {
     const c = m.c;
     const x = m.sel.?;
     const k = x.p.topk;
@@ -316,6 +344,7 @@ fn picks(a: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, case
     const scale: f32 = @floatCast(sparse_scale(c));
     var own_rows: usize = 0; // Metal's picks not the host rule's on its own scores
     var far: usize = 0; // differing picks off a near tie
+    var bare: usize = 0; // of those, with no earlier layer's route flip at their position
     var diffs: std.ArrayList(usize) = .empty;
     var cuda: std.ArrayList(usize) = .empty;
     const want = try a.alloc(i32, k);
@@ -358,14 +387,20 @@ fn picks(a: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, case
             const gap = @abs(@as(f64, s[key]) - s[last]);
             const w = width(&q, keys[(c.index.sink + key) * kvd ..], x.heads, scale) + w_last;
             if (gap <= w) continue;
-            if (far == 0) std.debug.print("  layer {d} position {d} key {d}: score {e}, the last pick's {e}, tie width {e}\n", .{ l, cap + r % t.past, key, s[key], s[last], w });
+            const pos = cap + r % t.past;
+            const at_pos = rr.flip(l, pos);
+            const at_key = rr.flip(l, c.index.sink + key);
+            bare += @intFromBool(at_pos == null);
+            if (far < 16) std.debug.print("  layer {d} position {d} key {d}: score {e}, the last pick's {e}, tie width {e}; " ++
+                "an earlier layer's route differs at the position: {?d}, at the key: {?d}; " ++
+                "earlier layers' route flips in rows up to the position: {d}\n", .{ l, pos, key, s[key], s[last], w, at_pos, at_key, rr.upTo(l, pos) });
             far += 1;
         }
     }
     const rows = diffs.items.len;
     const pass = own_rows == 0 and far == 0 and rows > 0;
-    std.debug.print("{s} {s} {s} picks Metal vs CUDA: {d} rows x layers; {d} not the top-k of Metal's own scores; {d} differing picks off a near tie; picks differing a row median {d} max {d} (CUDA's own A vs B: median {d} max {d})\n", .{ if (pass) "PASS" else "FAIL", case, arm, rows + own_rows, own_rows, far, median(diffs.items), if (rows > 0) diffs.items[rows - 1] else 0, median(cuda.items), if (rows > 0) cuda.items[rows - 1] else 0 });
-    return pass;
+    std.debug.print("{s} {s} {s} picks Metal vs CUDA: {d} rows x layers; {d} not the top-k of Metal's own scores; {d} differing picks off a near tie ({d} with no earlier route flip at their position); picks differing a row median {d} max {d} (CUDA's own A vs B: median {d} max {d})\n", .{ if (!gate) "info" else if (pass) "PASS" else "FAIL", case, arm, rows + own_rows, own_rows, far, bare, median(diffs.items), if (rows > 0) diffs.items[rows - 1] else 0, median(cuda.items), if (rows > 0) cuda.items[rows - 1] else 0 });
+    return pass or !gate;
 }
 
 fn sparse_scale(c: k1.config.Config) f64 {
@@ -413,7 +448,7 @@ fn selRows(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dd: std.Io.
         return error.GpuFailed;
     }
     // each row's scores up to its count, picks and list up to its count; counts and the lists' mask rows too
-    var off = [_]usize{ 0, 0, 0 }; // scores (values), picks (rows), lists (rows)
+    var off = [_]usize{ 0, 0, 0, 0 }; // scores (values), picks (rows), lists (rows), masks (the last set's rows)
     const mask = bufs[4].slice(u8, fs.rows * fs.keys);
     for (0..fs.sets * fs.rows) |r| {
         const n = @min(theirs[O.counts + r], fs.keys);
@@ -426,11 +461,11 @@ fn selRows(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dd: std.Io.
             var on: usize = 0;
             for (mask[(r - fs.rows) * fs.keys ..][0..fs.keys]) |m| on += m;
             for (mine[O.lists + r * fs.cap ..][0..l]) |p| on += @intFromBool(mask[(r - fs.rows) * fs.keys + p] != 1);
-            off[2] += @intFromBool(on != l);
+            off[3] += @intFromBool(on != l);
         }
     }
-    const ok = off[0] == 0 and off[1] == 0 and off[2] == 0;
-    std.debug.print("{s} selection rows Metal == CUDA: scores {d} values off, picks {d} and lists {d} of {d} rows differ (owner and reader rows; the last every-key row, the first selection rows, a near tie)\n", .{ if (ok) "PASS" else "FAIL", off[0], off[1], off[2], fs.sets * fs.rows });
+    const ok = off[0] == 0 and off[1] == 0 and off[2] == 0 and off[3] == 0;
+    std.debug.print("{s} selection rows Metal == CUDA: scores {d} values off, picks {d} and lists {d} of {d} rows differ, masks {d} of {d} (owner and reader rows; the last every-key row, the first selection rows, a near tie)\n", .{ if (ok) "PASS" else "FAIL", off[0], off[1], off[2], fs.sets * fs.rows, off[3], fs.rows });
     return ok;
 }
 
