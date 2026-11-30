@@ -22,6 +22,9 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "inkling2_attention")) return .inkling2;
     if (std.mem.eql(u8, name, "contract_inkling2_upstream")) return .inkling2_upstream;
     if (std.mem.eql(u8, name, "contract_inkling2_controls")) return .inkling2_controls;
+    if (std.mem.eql(u8, name, "contract_probe")) return .builtins;
+    if (std.mem.eql(u8, name, "contract_inkling2_prep_rsqrt")) return .prep_rsqrt;
+    if (std.mem.eql(u8, name, "contract_inkling2_prep_sqrt")) return .prep_sqrt;
     return null;
 }
 
@@ -36,6 +39,8 @@ fn argsOf(image: []const u8, symbol: []const u8) u32 {
         .{ "ink2_merge", 10 },
         .{ "tf_ctl_ink2_attn_ptrunc", 14 },
         .{ "tf_ctl_ink2_attn_kblock", 14 },
+        .{ "probe_log", 3 },
+        .{ "probe_rsqrt", 3 },
         .{ "add_rmsnorm", 14 },
         .{ "add_rmsnorm_dec", 14 },
         .{ "gated_norm", 12 },
