@@ -15,11 +15,15 @@ const tokens_n = fixture.dump.tokens_n;
 const chunk = fixture.dump.chunk;
 const singles = fixture.dump.singles;
 
-/// `kolibri-fixture OUT REV [skip]`: OUT/<case> checkpoints, A/B logits and routes, OUT/manifest; skip: a missed copy.
-pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
+/// `kolibri-fixture OUT REV [skip|faults]`: OUT/<case> checkpoints, A/B logits and routes, OUT/manifest; skip: a missed
+/// copy; faults: also the rounding-size bug classes run in float64 on each exact case, judged by the exact gate.
+pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, mode: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    const skip = std.mem.eql(u8, mode, "skip");
+    const faulted = std.mem.eql(u8, mode, "faults");
+    if (!skip and !faulted and mode.len != 0) return error.BadMode;
     var d = try Dump.open(gpu, a, out_path, rev, "kolibri1-fixture 1");
     defer d.out.close(gpu.io);
     for (fixture.dump.cases) |cs| {
@@ -29,6 +33,7 @@ pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
         defer dir.close(gpu.io);
         try fixture.write(gpu.gpa, gpu.io, dir, cs.shape);
         try d.case(cs.name, dir, skip);
+        if (faulted and cs.exact) try d.exactFaults(cs.name);
     }
     try d.finish();
     check.pass("kolibri1 fixture: {d} checkpoints, A and B, every row's logits finite and every route written and valid, in {s}", .{ fixture.dump.cases.len, out_path });
@@ -98,8 +103,8 @@ fn faults(gpu: Gpu, a: std.mem.Allocator, src: []const u8, at: usize, out_path: 
         std.debug.print("FAULT {t}: {s}\n", .{ f, if (!passed) "red" else if (rounding) "passes, rounding-level (information)" else "PASSES the bound" });
         missed += @intFromBool(passed and !rounding);
     }
-    try check.expect(missed == 0, "kolibri1 layer: {d} simulated bug classes pass the f64 bound", .{missed});
-    check.pass("kolibri1 layer: every simulated bug class goes red under the f64 bound", .{});
+    try check.expect(missed == 0, "kolibri1 layer: {d} structural bug classes pass the f64 bound", .{missed});
+    check.pass("kolibri1 layer: both structural bug classes (kv_shift, wrong_expert) go red under the f64 bound", .{});
 }
 
 const Dump = struct {
@@ -186,6 +191,50 @@ const Dump = struct {
                 try d.man.writer.print("file {s} {d} {s}\n", .{ file, bytes.len, &std.fmt.bytesToHex(h, .lower) });
             }
             std.debug.print("RESULT kolibri1 fixture {s} {s}: {d} rows, {d} layers of routes, tokens hash {x:0>16}\n", .{ name, arm, tokens_n, c.layers, std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(tokens)) });
+        }
+    }
+
+    /// The float64 reference on `name`'s checkpoint, clean and with each rounding-size fault, judged as the exact gate
+    /// judges Metal: every token and every ordered route equal to CUDA's A arm. Clean must pass (the control); a fault
+    /// that passes too is a finding, printed, not a failure: no rounding-size bug is planted into the backends.
+    fn exactFaults(d: *Dump, name: []const u8) !void {
+        const gpu = d.gpu;
+        const a = d.a;
+        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ d.path, name });
+        const c = try kolibri1.config.Config.read(a, gpu.io, path);
+        var ck = try core.checkpoint.Checkpoint.openModel(gpu.gpa, gpu.io, path);
+        defer ck.close();
+        var map = try kolibri1.names.map(gpu.gpa, &ck, c);
+        defer map.deinit();
+        const n = tokens_n;
+        const slots = c.top_k + 1;
+        const lg = try d.out.readFileAllocOptions(gpu.io, try std.fmt.allocPrint(a, "{s}-A.logits", .{name}), a, .limited(n * c.vocab * 4 + 1), .@"4", null);
+        const rt = try d.out.readFileAllocOptions(gpu.io, try std.fmt.allocPrint(a, "{s}-A.routes", .{name}), a, .limited(c.layers * n * slots * 4 + 1), .@"4", null);
+        const theirs = std.mem.bytesAsSlice(u32, rt);
+        const tokens = try a.alloc(u32, n);
+        if (fixture.argmaxRows(std.mem.bytesAsSlice(f32, lg), c.vocab, tokens) != null) return error.NonFinite;
+        for ([_]kolibri1.ref.Fault{ .none, .raw_qkv, .scale_bf16 }) |f| {
+            var fa: std.heap.ArenaAllocator = .init(gpu.gpa); // per run: freed once judged
+            defer fa.deinit();
+            const picks = try fa.allocator().alloc([]u32, c.layers);
+            for (picks) |*p| p.* = try fa.allocator().alloc(u32, n * slots);
+            const out = try kolibri1.ref.runWith(fa.allocator(), &map, c, d.ids, .{ .picks = picks, .fault = f });
+            // the head's output as a backend writes it (f32), judged by the exact gate's own argmax and finite check
+            const lf = try fa.allocator().alloc(f32, out.logits.len);
+            for (lf, out.logits) |*x, y| x.* = @floatCast(y);
+            const mine = try fa.allocator().alloc(u32, n);
+            if (fixture.argmaxRows(lf, c.vocab, mine) != null) return error.NonFinite;
+            var tok: usize = 0;
+            var routes: usize = 0;
+            for (mine, tokens) |x, y| tok += @intFromBool(x != y);
+            for (picks, 0..) |p, l| for (0..n) |r| {
+                routes += @intFromBool(!std.mem.eql(u32, p[r * slots ..][0..slots], theirs[(l * n + r) * slots ..][0..slots]));
+            };
+            const same = tok == 0 and routes == 0;
+            const verdict = if (f == .none) (if (same) "PASS" else "FAIL") else if (same) "passes (not caught)" else "red";
+            std.debug.print("{s} {s} exact gate, f64 {t} vs CUDA A: tokens differ on {d} of {d} rows, routes on {d} of {d}\n", .{ verdict, name, f, tok, n, routes, c.layers * n });
+            // the control: a clean reference that is not CUDA's judges no fault
+            try check.expect(f != .none or same, "kolibri1 fixture {s}: the clean f64 reference differs from CUDA A", .{name});
         }
     }
 
