@@ -362,6 +362,10 @@ pub const ExactCase = struct {
                 const tt: usize = shape.k;
                 const lw: usize = if (shape.n == dfly.topk_pad) dfly.local_window else 8;
                 const k_pad: usize = shape.n;
+                // the launcher's TopkArgs takes these as i32: checked in every build mode
+                const tt_arg = std.math.cast(i32, tt) orelse return error.Overflow;
+                const lw_arg = std.math.cast(i32, lw) orelse return error.Overflow;
+                const k_pad_arg = std.math.cast(i32, k_pad) orelse return error.Overflow;
                 const cap: usize = 4;
                 const mode: i32 = if (shape.rows == 1) 0 else 1;
                 const paged = shape.rows != 3;
@@ -418,7 +422,7 @@ pub const ExactCase = struct {
                 for (0..num_layers) |l| for (0..b) |bi| {
                     const act = active[bi] != 0;
                     const anc = anchors[bi];
-                    const ws = anc - @as(i32, lw);
+                    const ws = anc - lw_arg;
                     for (0..k_pad) |col| {
                         var hv: i32 = -1;
                         var cj: i32 = -1;
@@ -474,9 +478,9 @@ pub const ExactCase = struct {
                     .anchors = self.dev[4],
                     .b = b,
                     .qw = qw,
-                    .target_topk = tt,
-                    .local_window = lw,
-                    .k_pad = k_pad,
+                    .target_topk = tt_arg,
+                    .local_window = lw_arg,
+                    .k_pad = k_pad_arg,
                     .out = self.dev_out,
                     .out_layer_stride = @intCast(out_layer_stride),
                     .slot_out = self.dev_out + out_bytes,
