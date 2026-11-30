@@ -239,8 +239,7 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, s: Shape) !voi
 /// A tensor `repack` copied: its released name, its name in the one-layer file, its byte count and sha256.
 pub const Copied = struct { from: []const u8, to: []const u8, len: usize, sha: [32]u8 };
 
-/// Layer `layer` of the released checkpoint at `src` with its first `vocab` embedding and head rows, as a one-layer
-/// checkpoint in `out`: model.safetensors and config.json, labelled `repacked_from` `label`. Every tensor, in order.
+/// `src`'s layer `layer` and first `vocab` embedding and head rows as a one-layer checkpoint in `out`, every tensor.
 pub fn repack(a: std.mem.Allocator, io: std.Io, src: []const u8, label: []const u8, layer: usize, vocab: usize, out: std.Io.Dir) ![]const Copied {
     const c = try @import("config.zig").Config.read(a, io, src);
     if (c.v11 or layer >= c.layers or vocab > c.vocab or c.shared_width != c.moe_width or c.rope_theta != 10000 or c.eps != 1e-6) return error.NotRepackable;
@@ -398,5 +397,6 @@ test "Kolibri fixture: a repack keeps one layer's bytes and the first embedding 
         try testing.expectEqualSlices(u8, if (rows) old[0 .. 16 * 256 * 2] else old, (try ck.get(g.to)).bytes);
         if (std.mem.startsWith(u8, g.from, "model.layers.1.")) layer += 1 else try testing.expect(!std.mem.startsWith(u8, g.from, "model.layers."));
     }
-    try testing.expectEqual(got.len - 3, layer); // every layer-1 tensor, plus the embedding, the final norm and the head
+    // every layer-1 tensor, plus the embedding, the final norm and the head
+    try testing.expectEqual(got.len - 3, layer);
 }
