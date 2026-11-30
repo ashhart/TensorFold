@@ -128,7 +128,7 @@ export function getLegacyWebhookBackupPath(): string | null { return legacyWebho
 export function setLegacyWebhookBackupPath(value: string | null): void { legacyWebhookBackupPath = value }
 
 function countMcpLegacySecrets(items: McpServerConfig[] | null): number {
-  return (items ?? []).flatMap((server) => Object.values(server.env ?? {})).filter(isLegacySecretBlob).length
+  return (items ?? []).flatMap((server) => [...Object.values(server.env ?? {}), ...Object.values(server.headers ?? {})]).filter(isLegacySecretBlob).length
 }
 
 function countWebhookLegacySecrets(items: WebhookEndpoint[] | null): number {
@@ -478,6 +478,7 @@ function protectMcpServers(servers: McpServerConfig[]): McpServerConfig[] {
   return servers.map((server) => ({
     ...server,
     env: Object.fromEntries(Object.entries(server.env ?? {}).map(([key, value]) => [key, protectSecret(value)])),
+    headers: Object.fromEntries(Object.entries(server.headers ?? {}).map(([key, value]) => [key, protectSecret(value)])),
   }))
 }
 
@@ -485,6 +486,7 @@ function revealMcpServers(servers: McpServerConfig[]): McpServerConfig[] {
   return servers.map((server) => ({
     ...server,
     env: Object.fromEntries(Object.entries(server.env ?? {}).map(([key, value]) => [key, revealSecret(value)])),
+    headers: Object.fromEntries(Object.entries(server.headers ?? {}).map(([key, value]) => [key, revealSecret(value)])),
   }))
 }
 
