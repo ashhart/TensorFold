@@ -54,8 +54,8 @@ pub const Plan = struct {
     host: Domain = .{},
     /// The evidence this backend can give after a close; .none means a switch must not start.
     release: Release = .none,
-    /// Bytes the release ledger documents as persistent across a close (tracked pools only, never live allocations).
-    persistent: u64 = 0,
+    /// The bytes the release ledger documents as persistent across a close, per domain (tracked pools only).
+    persistent: Owned = .{},
     /// What the backend cannot establish before loading; a switch refuses while this is non-empty.
     unavailable: []const u8 = "",
 };
@@ -65,9 +65,14 @@ pub const Owned = struct {
     device: u64 = 0,
     host: u64 = 0,
 
-    /// Neither domain may exceed the pre-load baseline by more than the ledger's documented persistent pools.
-    pub fn released(baseline: Owned, now: Owned, persistent: u64) bool {
-        return now.device <= baseline.device +| persistent and now.host <= baseline.host +| persistent;
+    /// Per domain, `now` may not exceed the pre-load baseline by more than that domain's documented persistent pools.
+    pub fn released(baseline: Owned, now: Owned, persistent: Owned) bool {
+        return now.device <= baseline.device +| persistent.device and now.host <= baseline.host +| persistent.host;
+    }
+
+    /// What a close gives back in one domain: what the process owns less that domain's baseline and persistent pools.
+    pub fn releasable(now: u64, baseline: u64, persistent: u64) u64 {
+        return now -| (baseline +| persistent);
     }
 };
 

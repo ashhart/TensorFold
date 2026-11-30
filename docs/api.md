@@ -1664,12 +1664,15 @@ a connection waiting for its next request give its slot up, after 5 seconds; a r
 
 ## Model switch
 
-With `serve --allow-switch` a running server swaps the checkpoint it serves, one model at a time, from its own
-loopback or admin route. Without the flag there is no route, no state field, no gauge and no reply change: every
-byte is the plain server's.
+With `serve --allow-switch NAME_OR_DIR` a running server swaps the checkpoint it serves, one model at a time, from
+its own loopback or admin route. The flag is repeatable, one target per flag (a path, or a repo id already in the
+Hugging Face cache), and its presence alone publishes the route; the startup model is always allowed, so a switch
+away and back needs no extra flag. Without any `--allow-switch` there is no route, no state field, no gauge and no
+reply change: every byte is the plain server's.
 
-`POST /v1/switch` takes `{"model": "NAME"}`, where `NAME` is a checkpoint folder (a path, or a repo id already in
-the Hugging Face cache; nothing is downloaded), and answers the compact switch object:
+`POST /v1/switch` takes `{"model": "NAME"}`, where `NAME` must be one of the targets the server was started with
+(or the startup model itself) and may be a path or a repo id already in the Hugging Face cache (nothing is
+downloaded); it answers the compact switch object:
 
 ```json
 {"object": "model_switch", "state": "ready", "model": "NAME", "baseline_bytes": 0, "released_bytes": 0}
@@ -1682,29 +1685,41 @@ the Hugging Face cache; nothing is downloaded), and answers the compact switch o
 | Status | When |
 | --- | --- |
 | 200 | The switch passed: `state` is `ready` and `model` names the new checkpoint |
-| 400 | The body is not `{"model": "NAME"}`; the folder holds no weights or no `config.json`; this build serves no family for its `model_type`; or its tokenizer or chat template differs from the serving server's |
+| 400 | The body is not `{"model": "NAME"}`; the target is not one the server was started with (`model_not_allowed`, one generic refusal, see below); the folder holds no weights or no `config.json`; this build serves no family for its `model_type`; or its tokenizer or chat template differs from the serving server's |
 | 403 | Keys are off and the caller is not a direct loopback peer; or the key lacks the admin scope |
 | 404 | `--allow-switch` is off: the path is unknown, as on any server without the flag |
 | 409 | A switch is already in progress (`concurrent_switch`) |
 | 413 | Admission: the candidate's plan needs more device or host room than the plan's own domains grant (`model_does_not_fit`). Nothing was torn down |
 | 503 | The backend cannot establish the candidate's plan or release evidence (`model_plan_unavailable`); a reply outlasted the drain after its terminal halt (`switch_drain_timeout`); the close could not be proven (`model_memory_not_released`, `model_not_closed`); a step failed closed (`model_switch_load_failed`, `model_switch_verify_failed`); or the server is stopping |
 
+A target the operator did not name is refused before any probe: no `stat`, no `config.json` read, no tokenizer
+comparison, and no teardown. Every unlisted string — a path that does not exist, a directory that is no checkpoint, a
+readable checkpoint folder, a checkpoint whose tokenizer differs — gets the same 400, the same `model_not_allowed`
+code and the same words, so the route is never a filesystem or checkpoint oracle. Named targets keep their real
+checks and their real errors (`413`, `400` `tokenizer_mismatch`, and the rest of the table above).
+
 Admission runs before any teardown as the backend's own non-loading plan, the same one a cold start opens with: the
-family's validated weight plan (its tensor index, a rank's split share, and its vision tower bytes), the effective
-window after the family's ceiling and the `--context` clamp, the effective placement after alias resolution, and the
-per-domain pool (free bytes, total, a configured limit and the backend's reserve) with the bytes this process already
-owns there. The plan charges the device and the host separately and is refused when either has no taken reading or no
-room; a plan the backend cannot establish before loading, a resolved multi-rank topology, a drafter the plan does not
-price, or a candidate with no release evidence refuses with 503 `model_plan_unavailable` or 400
-`unsupported_placement`. A too-large candidate answers 413 `model_does_not_fit`. On the current CUDA backend the
-per-stream KV, staging and stream count are still established by the family at load, so its plan reports that input as
-unavailable and a CUDA switch is refused before teardown until a family-level planning operation exists: the switch
-does not fall back to a host-only estimate. The host tests exercise the plan contract with a planner double.
+family's validated weight plan (its tensor index, a rank's split share, and the vision tower the checkpoint itself
+declares in `config.json`), the effective window after the family's ceiling and the `--context` clamp, the effective
+placement after alias resolution, and the per-domain pool (free bytes, total, a configured limit and the backend's
+reserve) with the bytes this process already owns there. The plan charges the device and the host separately and is
+refused when either has no taken reading or no room; a plan the backend cannot establish before loading, a resolved
+multi-rank topology, a drafter the plan does not price, or a candidate with no release evidence refuses with 503
+`model_plan_unavailable` or 400 `unsupported_placement`. A too-large candidate answers 413 `model_does_not_fit`.
+Because the outgoing model is still resident when the plan is judged, a switch credits what its close will give back
+in each domain: the bytes this process owns there, less the pre-load baseline and the plan's documented persistent
+pools (`owned -| (baseline +| persistent)`), under the domain's capacity and limit. A non-zero baseline is therefore
+never counted as free, and a candidate that only a `owned - persistent` credit would have admitted is a 413 with
+nothing torn down. The CUDA backend plans the weights the cold path prices and leaves the per-stream KV and staging
+to the load, exactly as a cold start does; families that open outside its registration table, and the backends with
+no planner yet (Metal, XPU, HIP), answer 503 `model_plan_unavailable` instead of guessing. The host tests exercise
+the plan contract with a planner double.
 
 The release rule is stated: the backend's own ledger must come back to the per-domain baseline taken before the model
 loaded, with no percentage allowance. On CUDA that ledger is the process's live device and pinned-host bytes; a close
 that leaves any of them charged fails closed with `model_memory_not_released`, loads nothing, and keeps the switch
-`switch_failed`, and only the tracked pools a plan documents as persistent are allowed to remain. The ledger is read
+`switch_failed`, and only the tracked pools a plan documents as persistent are allowed to remain, per domain: a
+device pool never relaxes the host's proof and a host pool never relaxes the device's. The ledger is read
 again on every attempt, so a retry after a failed candidate needs a fresh proof, and an idle park records its own
 proof: a park that keeps owned bytes refuses the next wake and the next switch (`engine_reload_failed` at the wake)
 until an operator restarts the server. A backend with no ledger, or a host and device with no taken baseline, is

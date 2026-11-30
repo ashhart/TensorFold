@@ -38,7 +38,7 @@ const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HO
     " [--thinking-budget THINKING_BUDGET] [--thinking-reserve THINKING_RESERVE] [--loop-guard] [--loop-guard-stop] [--tool-think-close] [--no-drafts]" ++
     " [--drafter DRAFTER]" ++
     " [--glp FILE] [--glp-alpha ALPHA]" ++
-    " [--drafter-bits {0,4}] [--record RECORD] [--keep-warm SECONDS] [--idle-unload SECONDS] [--allow-switch]" ++
+    " [--drafter-bits {0,4}] [--record RECORD] [--keep-warm SECONDS] [--idle-unload SECONDS] [--allow-switch NAME_OR_DIR]" ++
     " [--silence-floor-dbfs DBFS] [--silence-seconds SECONDS]" ++
     " [--silence-onset-s SECONDS] [--silence-onset-voiced-s SECONDS]" ++
     " [--silence-mid-s SECONDS] [--silence-mid-min-voiced-s SECONDS] [--silence-redraws N]" ++
@@ -215,7 +215,7 @@ pub fn main(init: std.process.Init) !u8 {
     const witness_text = if (args.execution_witness) witness.stampText(gpa, io, dir, args.chat_template) else null;
     defer if (witness_text) |w| w.deinit();
     // --allow-switch: the backend's own ledger before the model loads: the per-domain baseline a close must return to
-    const owned_baseline: ?api.Owned = if (args.allow_switch) if (engines.owned) |read| read() else null else null;
+    const owned_baseline: ?api.Owned = if (args.switching()) if (engines.owned) |read| read() else null else null;
     const up = startup.both(io, loadText, .{ gpa, io, dir, args.chat_template, text_arena.allocator(), &text_problem }, openEngine, .{ a, gpa, io, dir, model_type, &args, draft.automatic, &problem }) catch |e| {
         if (text_problem.len > 0) return fail(text_problem);
         if (problem.len > 0) return fail(problem); // an engine that failed after saying why

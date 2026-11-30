@@ -120,6 +120,7 @@ test "switch: without --allow-switch the route is unknown and no switch field, g
     defer arena.deinit();
     const a = arena.allocator();
     var sw: model_switch.Switch = undefined;
+    fixture.switching = false; // not one --allow-switch flag: the route, the field and the gauge stay absent
     var args: cli.Args = .{};
     args.no_drafts = true;
     args.keep_warm = 0;
@@ -155,7 +156,7 @@ test "switch: keys gate it (no key, read scope), an admin key switches, and keye
     var sw: model_switch.Switch = undefined;
     const key_path = try std.fmt.allocPrint(a, "{s}/keys", .{fx.root});
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = key_path, .data = "app[inference]: infer-secret\nops[admin]: admin-secret\n" });
-    var args: cli.Args = .{ .allow_switch = true, .api_key_file = key_path };
+    var args: cli.Args = .{ .api_key_file = key_path };
     args.no_drafts = true;
     args.keep_warm = 0;
     const srv = try start(&fx, &env, args, &sw);
@@ -495,7 +496,7 @@ test "switch: with --idle-unload the manager's own close and reopen serve the sw
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var args: cli.Args = .{ .allow_switch = true, .idle_unload = 60 };
+    var args: cli.Args = .{ .idle_unload = 60 };
     args.no_drafts = true;
     args.keep_warm = 0;
     var sw: model_switch.Switch = undefined;

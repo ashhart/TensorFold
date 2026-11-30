@@ -73,8 +73,8 @@ pub const Args = struct {
     keep_warm: i64 = 900, // seconds the idle keepalive runs after the last request ends (0: off)
     // Seconds idle past the last request before closing (0: never; next request reloads).
     idle_unload: i64 = 0,
-    /// --allow-switch: POST /v1/switch may swap this server's checkpoint on demand (#4816).
-    allow_switch: bool = false,
+    /// --allow-switch NAME_OR_DIR, repeatable: the targets a switch may go to (the startup model is always one).
+    allow_switch: []const []const u8 = &.{},
     compact_auto: bool = false,
     compact_fraction: ?f64 = null,
     compact_keep: ?u32 = null,
@@ -123,4 +123,9 @@ pub const Args = struct {
     vision_image_share: api.ImageShare = .request, // --vision-image-share: the request's own count, or the fixed share
     vision_video_tokens: u32 = 16384, // the visual tokens a request's videos share (the processor's max_image_tokens)
     glp: ?@import("glp_startup.zig").Vec = null, // --glp: the control vector file and the strength in force
+
+    /// Whether `--allow-switch` was given at all: its presence publishes `POST /v1/switch`, its values where it may go.
+    pub fn switching(a: Args) bool {
+        return a.allow_switch.len > 0;
+    }
 };
