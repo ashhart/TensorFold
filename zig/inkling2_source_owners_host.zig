@@ -10,8 +10,14 @@ fn equal(source: []const u8, bytes: usize, expected: []const u8) !void {
 }
 fn expectConsistentPositionInputs(declaration: []const u8) !void {
     const open = std.mem.indexOfScalar(u8, declaration, '(').?;
-    const close = std.mem.indexOf(u8, declaration, ") {").?;
-    var params = std.mem.splitScalar(u8, declaration[open + 1 .. close], ',');
+    var close = open + 1;
+    var depth: usize = 1;
+    while (close < declaration.len and depth != 0) : (close += 1) {
+        if (declaration[close] == '(') depth += 1;
+        if (declaration[close] == ')') depth -= 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), depth);
+    var params = std.mem.splitScalar(u8, declaration[open + 1 .. close - 1], ',');
     var width: ?u8 = null;
     while (params.next()) |param| {
         const positional = std.mem.indexOf(u8, param, "thread_position_in_") != null or
@@ -34,6 +40,17 @@ test "every assembled glue kernel uses one scalar or vector width for positional
             try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, ink.glue, "uint t [[thread_position_in_threadgroup]], uint2 at [[threadgroup_position_in_grid]]"));
         }
     }
+    rest = ink.glue;
+    while (std.mem.indexOf(u8, rest, "[[kernel,")) |start| {
+        const at = std.mem.indexOfPos(u8, rest, start, "void ").?;
+        rest = rest[at + "void ".len ..];
+        try expectConsistentPositionInputs(rest);
+    }
+}
+test "position widths cover prototypes and multiline definitions and refuse mixed vectors" {
+    try expectConsistentPositionInputs("prototype(uint3, uint, uint);");
+    try expectConsistentPositionInputs("templated(uint3 g [[threadgroup_position_in_grid]], uint3 p [[thread_position_in_grid]])\n{}");
+    try std.testing.expectError(error.TestUnexpectedResult, expectConsistentPositionInputs("bad(uint3 g [[threadgroup_position_in_grid]], uint2 p [[thread_position_in_grid]]) {}"));
 }
 test "every current generated Inkling and LFM2 library is byte-identical to supplied main" {
     try equal(ink.attention, 25176, "446df33916bbd384fb2dec029d0dc2c34acd068047eb6a6b7dca778aaf41345a");
