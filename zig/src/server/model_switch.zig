@@ -71,6 +71,11 @@ pub const Switch = struct {
     live: switch_text.Identity = .{},
     /// --chat-template was given: the template is that file, not the checkpoint's.
     template_fixed: bool = false,
+    /// The targets `--allow-switch NAME_OR_DIR` named at startup (repeatable): a switch goes nowhere else.
+    targets: []const []const u8 = &.{},
+    /// The startup checkpoint and the name it serves under: always allowed, so A -> B -> A needs no extra flag.
+    startup: []const u8 = "",
+    startup_name: []const u8 = "",
     args: cli_args.Args = .{},
     re: idle_unload.Reopen,
     /// The backend's own per-domain ledger before the model loaded: the release rule's durable baseline.
@@ -125,6 +130,17 @@ fn failState(srv: *Server, sw: *Switch, s: State, text: []const u8) void {
 /// Whether the server is between models: the gate refuses inference, and status reads skip the engine.
 pub fn switching(sw: *const Switch) bool {
     return sw.state.load(.acquire) != .ready;
+}
+
+/// What an unlisted target is refused with: one refusal for every case, so it is never a filesystem oracle.
+pub const not_allowed = "this server switches only to the targets its operator named with --allow-switch at startup (the startup model is always one); no model was loaded or probed";
+
+/// Whether `target` may be switched to: one the operator named at startup, or the startup model itself.
+pub fn allows(sw: *const Switch, target: []const u8) bool {
+    if (sw.startup.len > 0 and std.mem.eql(u8, target, sw.startup)) return true;
+    if (sw.startup_name.len > 0 and std.mem.eql(u8, target, sw.startup_name)) return true;
+    for (sw.targets) |allowed| if (std.mem.eql(u8, target, allowed)) return true;
+    return false;
 }
 
 /// Takes the engine lock for a status read; true: a switch holds it, so skip the engine and its metadata.
@@ -322,7 +338,7 @@ fn closeOutgoing(srv: *Server, sw: *Switch) bool {
     srv.stopKeepalive();
     var closed = false;
     if (srv.idle_manager) |m| {
-        const allowance = if (sw.plan) |p| p.persistent else 0;
+        const allowance = if (sw.plan) |p| p.persistent else api.Owned{};
         closed = switch (idle_unload.closeForSwitch(m, allowance)) {
             .closed, .nothing_resident => true,
             .stay_resident => false,
@@ -344,7 +360,7 @@ fn closeOutgoing(srv: *Server, sw: *Switch) bool {
 fn proveRelease(srv: *Server, sw: *Switch) bool {
     const baseline = sw.owned_baseline orelse return false; // no pre-load ledger: the release cannot be proven
     const read = sw.owned orelse return false; // this backend keeps no ledger: no release evidence
-    const persistent = if (sw.plan) |p| p.persistent else 0;
+    const persistent = if (sw.plan) |p| p.persistent else api.Owned{};
     const now = read();
     const proven = admission.releaseProven(baseline, now, persistent);
     sw.mutex.lockUncancelable(srv.io);
@@ -425,7 +441,7 @@ fn commit(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocator) ?jso
     const g = stage.gen.?;
     stage.gen = null; // owned by the switch from here
     // the new model's documented persistent pools are what its own later parks may keep charged
-    const allowance = if (sw.plan) |p| p.persistent else 0;
+    const allowance = if (sw.plan) |p| p.persistent else api.Owned{};
     if (srv.idle_manager) |m| idle_unload.notePersistent(m, allowance);
     sw.mutex.lockUncancelable(srv.io);
     defer sw.mutex.unlock(srv.io);
@@ -473,6 +489,7 @@ test {
     _ = @import("model_switch_fixture.zig");
     _ = @import("model_switch_install_test.zig");
     _ = @import("model_switch_test.zig");
+    _ = @import("model_switch_allowlist_test.zig");
     _ = @import("model_switch_states_http_test.zig");
     _ = @import("model_switch_review_http_test.zig");
 }
