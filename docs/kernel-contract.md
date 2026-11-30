@@ -875,31 +875,47 @@ rounded before the weight and query 0's norm skipped; and each kernel with its e
 XPU checks Inkling 2's attention on the Arc Pro B70 at Mini's 24 query and 8 key heads, as the named baselines
 XPU-ATT-QK, -SOFTMAX, -PV, -FOLD-256, -FOLD-128 and -MERGE (kernels in `zig/kernels/xpu/inkling2/`, launch plan in
 `families/inkling2/xpu_attention.zig`, registrations in `contract_inkling2_{rows,prep,fill}.zig`, records in
-`xpu_records_inkling2.zig`, image `inkling2_attention` of `ink2_prep`, `ink2_rel_table`, `ink2_attn`, `ink2_attn_pq` and
-`ink2_merge`). The scores chain eight k16 DPAS steps over the 128 head dimensions from +0 (the Xe2 model above), then
-`(qk scale + bias) log2e` with the multiply and the add apart (`FP_CONTRACT OFF`); P is bf16 `exp2(s - mu)`; partials
-(m, l, o) are kept for 256 global or 128 sliding keys at absolute positions, and `ink2_merge` folds a row's chunks in
-order, then the sink as one raw logit with no value, then the sigmoid of the raw gate, rounding once to bf16. The merge
-uses the device's own `exp` and `exp2` (its images are built with `-cl-fp32-correctly-rounded-divide-sqrt`, so `/` and
-sqrt are IEEE fp32), so the float64 bound carries their error. Gate 3 has four byte comparisons. Two are against
-kernels frozen from the `ink-xpu-baseline`
-engine (`contract_inkling2_upstream*.cl`, KV8 off, built with the same divide flag): the served launches, and `ink2_prep` with
+`xpu_records_inkling2.zig`, image `inkling2_attention` of `ink2_prep`, `ink2_rel_table`, `ink2_attn`, `ink2_attn_pq`
+and `ink2_merge`). The scores chain eight k16 DPAS steps over the 128 head dimensions from +0 (the Xe2 model above),
+then `(qk scale + bias) log2e` with the multiply and the add apart (`FP_CONTRACT OFF`); P is bf16 `exp2(s - mu)`;
+partials (m, l, o) are kept for 256 global or 128 sliding keys at absolute positions, and `ink2_merge` folds a row's
+chunks in order, then the sink as one raw logit with no value, then the sigmoid of the raw gate, rounding once to bf16.
+The merge uses the device's own `exp` and `exp2`, so the float64 bound carries their error. All three images are built
+with `-cl-fp32-correctly-rounded-divide-sqrt`, so `/` and sqrt are IEEE fp32; `exp`, `exp2`, `log` and `rsqrt` have no
+such option. Gate 3 has four byte comparisons. Two are against kernels frozen from the `ink-xpu-baseline` engine
+(`contract_inkling2_upstream*.cl`, KV8 off, built with the same divide flag): the served launches, and `ink2_prep` with
 `ink2_rel_table`. Two are of the new kernels against themselves: the verify and prompt launches against one-row decode,
-and three streams in one launch against each stream alone. Two exact cases pin P's bf16 rounding (sliding and global):
-rows below position 64, q 0, no sink, gate 1 and integer values, where every sum is exact and each output must equal
-bf16(fp32(sum P v / sum P)), bit for bit with no tolerance (the image's `/` is correctly rounded, so a quotient near a
-bf16 tie rounds as the host's IEEE division does). A third shape, one row at position 2, makes all 3,072 outputs such
-ties (l = 1.4375, 240 integer value triples): the build without the flag misrounds about half of them and fails it. Five planted controls go red at
-`shapes`: P cut to bf16 by truncation, a tile's 16-key blocks summed last to first in P.V, a 1,024-key fold in place of
-256, no sink (a sink above every key, run as -inf, so dropping it moves the output by its whole size) and no gate. The
-NaN rule: prep writes a value row that is not finite as zeros and its key row as NaN, so a NaN key makes every row that
-sees it NaN (the float64 reference gives the same classes), and the panels also plant a NaN q, +inf and NaN sinks and
-infinite gates. `attend()` refuses, before any launch: a ring that is not whole 64-key tiles, a ring shorter than the
-window plus the call's rows less one (a global layer: shorter than its rows), a call with no streams, a prompt over
-more than one stream, a prompt whose first row is not row 0, partial buffers too small for the call or that cannot hold
-one prompt tile, and a tile table that is not the rows'. A prompt window is at most 24 tiles of 21 rows (504 rows).
-`Geometry.fromText` and `Kernels.load` refuse any geometry but the compiled one (24 query heads, 8 key heads, 1,024
-positions): there is no per-geometry build yet. INT8 caches are outside it. The engine is not wired: the XPU open still refuses Inkling 2.
+and three streams in one launch against each stream alone. `ink2_prep` is checked against a host model of its own
+arithmetic, bit for bit: the squares in the kernel's pairs, the card's reduce (`sub_group_reduce_add` adds halves onto
+halves: lanes i and i + 8, then i + 4, i + 2, i + 1), sqrt and `/` correctly rounded, `fmin` as it drops a NaN, and
+`rsqrt` and `log` taken from the card itself: the probe is a separate image, `contract_probe`, whose source includes
+`attention.cl`: it runs them on the exact fp32 arguments the host reaches, and the model consumes the results. It is
+built so, because the compiler fuses a builtin's polynomial into `mad`s in a module that has no unfused multiply and
+add of its own and keeps it unfused in one that has; the soft cap of the Inkling 2 glue showed the difference. Both
+that and the order of `sub_group_reduce_add` (halves onto halves) are observations on this ocloc and IGC (compute
+runtime 26.35.39758.21, IGC 2.41.5) and on bmg-g31, not rules. The same exact model, replayed with fp16 and bf16 sums,
+serves gate 4, whose rows have integer sums that are exact in any order: the window is 0. `ink2_rel_table` is 16 fp32
+products added in tap order and rounded once to bf16, and is held to the bit too; a planted output one bf16 step off
+goes red. The exact-P rows and gate 4's rows (p = 1, integer sums,
+any context) are held to the bit with `bf16(fp32(o / l))`; the random-P rows keep their float64 bound for the card's
+`exp`, `exp2` and DPAS chain. Two planted builds of `ink2_prep` (`1 / native_sqrt` for `rsqrt` in the value norm,
+`native_sqrt` in the clip) go red at `shapes`, each one bf16 step off. Two exact cases pin P's bf16
+rounding (sliding and global): rows below position 64, q 0, no sink, gate 1 and integer values, where every sum is
+exact and each output must equal bf16(fp32(sum P v / sum P)), bit for bit with no tolerance, on gate 3's random rows
+and on gate 4's rows alike (the image's `/` is correctly rounded, so a quotient near a bf16 tie rounds as the host's
+IEEE division does). A third shape, one row at position 2, makes all 3,072 outputs such ties (l = 1.4375, 240 integer
+value triples); the same images built without the flag fail it on the card (output 2 of the 1 x 3,072 x 3 shape is one
+bf16 ulp off). Five planted controls go red at `shapes`: P cut to bf16 by truncation, a tile's 16-key blocks summed
+last to first in P.V, a 1,024-key fold in place of 256, no sink (a sink above every key, run as -inf, so dropping it
+moves the output by its whole size) and no gate. The NaN rule: prep writes a value row that is not finite as zeros and
+its key row as NaN, so a NaN key makes every row that sees it NaN (the float64 reference gives the same classes), and
+the panels also plant a NaN q, +inf and NaN sinks and infinite gates. `attend()` refuses, before any launch: a ring
+that is not whole 64-key tiles, a ring shorter than the window plus the call's rows less one (a global layer: shorter
+than its rows), a call with no streams, a prompt over more than one stream, a prompt whose first row is not row 0,
+partial buffers too small for the call or that cannot hold one prompt tile, and a tile table that is not the rows'. A
+prompt window is at most 24 tiles of 21 rows (504 rows). `Geometry.fromText` and `Kernels.load` refuse any geometry but
+the compiled one (24 query heads, 8 key heads, 1,024 positions): there is no per-geometry build yet. INT8 caches are
+outside it. The engine is not wired: the XPU open still refuses Inkling 2.
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
