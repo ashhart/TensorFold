@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA: routed TFQ3 (TFPWv3 3/4/5-bit experts) checkpoints load and run at tensor-parallel 2 and 4 instead of failing with `UnsupportedQuant`; dense TFQ3 and TFQ4 TP layouts are refused by name, and TP1 TFQ3/TFQ4 dispatch is unchanged (#5558). Thanks to @aakaash9.
+
 - Inkling 2 Mini on Metal: `TF_INKLING2_BATCH_RESET=1` (opt-in) batches prompt-reset row copies and cached-attention reset launches, about 2.5% less prompt time on an M5 Ultra with identical output text; default off.
 
 - Cortheon: Spanish research requests (including accented capitals) route to research, and small-context servers get a research budget sized to their window; the full-context planner text is unchanged (#5325).
