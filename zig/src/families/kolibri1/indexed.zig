@@ -6,6 +6,7 @@ const fwd = @import("forward.zig");
 const config = @import("config.zig");
 const sparse = @import("sparse.zig");
 const audit = @import("audit.zig");
+const pool_ = @import("pool.zig");
 
 const sr = cuda.sparse_rows;
 const Entry = core.sparse_topology.Entry;
@@ -97,6 +98,7 @@ pub const Indexed = struct {
     list: u64 = 0, // a tile's lists, i32 [tile_rows, hk, cap], and counts i32 [tile_rows, hk]
     lcounts: u64 = 0,
     now: Split = .{}, // the staged call's rows: set by `stage`, or by a step graph's capture
+    pool: ?pool_.Pool = null, // past index_pool_size: block summaries and each indexer's pool of blocks
 
     /// Roles from the config, the kernels, and buffers through `alloc` (a plan counts them, nothing allocated).
     pub fn init(m: *fwd.Model) !Indexed {
@@ -125,6 +127,8 @@ pub const Indexed = struct {
         x.counts = try m.alloc(t * 4);
         x.list = try m.alloc(t * c.kv_heads * x.cap * 4);
         x.lcounts = try m.alloc(t * c.kv_heads * 4);
+        if (pool_.wanted(c, m.context)) x.pool = try pool_.Pool.init(m, roles);
+        errdefer if (x.pool) |*p| p.deinit(m);
         if (m.planned != null) return x;
         x.rows = try sr.SparseRows.load(m.d);
         errdefer x.rows.unload();
@@ -140,6 +144,7 @@ pub const Indexed = struct {
             x.topk.unload();
             x.rows.unload();
         }
+        if (x.pool) |*p| p.deinit(m);
         m.gpa.free(x.roles);
     }
 
@@ -160,13 +165,10 @@ pub const Indexed = struct {
         for (x.now.past[0..x.now.ranges]) |r| try x.range(s, m, i, r, scale);
     }
 
-    /// Rows [r.from, r.to), scratch a tile; under index_pool_size the pool is every key, so reindexers rescore all.
+    /// Rows [r.from, r.to), scratch a tile: to index_pool_size one stage, past it two (pick).
     fn range(x: *const Indexed, s: cuda.Stream, m: *const fwd.Model, i: usize, r: Range, scale: f32) !void {
-        const c = m.c;
         const e = x.roles[i];
         const own = e.select_owner orelse return error.UnsettledSelectOwner;
-        const h = c.heads;
-        const qrow = h * c.head_dim * 2;
         const k = x.p.topk;
         var r0: usize = r.from;
         const from = if (scores(e, i)) i else own;
@@ -176,14 +178,27 @@ pub const Indexed = struct {
         }
         if (from == i) while (r0 < r.to) : (r0 += tile_rows) {
             const t: usize = @min(tile_rows, r.to - r0);
-            // round_q (here and below): routing queries as NVFP4, as the reference (kolibri1_1 L162 @3df5bbbfa2)
-            const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = h * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
-            try x.rows.runScores(s, m.s.q + r0 * qrow, cache(m, e.index_key_owner.?), m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.scores, x.counts, sh);
-            audit.note(.index_scores, t);
-            try x.topk.run(s, x.scores, x.counts, x.top[i] + r0 * k * 4, x.picked[i] + r0 * 4, .{ .rows = t, .ld = m.context, .k = k });
+            try x.pick(s, m, i, r0, t, x.top[i] + r0 * k * 4, x.picked[i] + r0 * 4);
         };
         r0 = r.from;
         while (r0 < r.to) : (r0 += tile_rows) try x.tile(s, m, i, r0, @min(tile_rows, r.to - r0), r0, scale);
+    }
+
+    /// Rows [r0, r0 + t) of scoring layer i into top, picked: one stage over every key, or past index_pool_size two.
+    fn pick(x: *const Indexed, s: cuda.Stream, m: *const fwd.Model, i: usize, r0: usize, t: usize, top: u64, picked: u64) !void {
+        const c = m.c;
+        const e = x.roles[i];
+        const keys = e.index_key_owner.?;
+        if (x.pool) |*p| {
+            if (e.pool_owner.? == i) try p.select(s, m, x, i, keys, r0, t); // its own pool (T2 L184-185)
+            try p.fine(s, m, x, e.pool_owner.?, cache(m, keys), top, picked, r0, t);
+        } else {
+            // round_q: routing queries as NVFP4, as the reference (kolibri1_1 L162 @3df5bbbfa2)
+            const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = c.heads * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
+            try x.rows.runScores(s, m.s.q + r0 * c.heads * c.head_dim * 2, cache(m, keys), m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.scores, x.counts, sh);
+            try x.topk.run(s, x.scores, x.counts, top, picked, .{ .rows = t, .ld = m.context, .k = x.p.topk });
+        }
+        audit.note(.index_scores, t);
     }
 
     /// Rows [r0, r0 + t): picked here when its layer picks a tile at a time, listed from picks row `at`, attended.
@@ -196,12 +211,7 @@ pub const Indexed = struct {
         const hk = c.kv_heads;
         const qrow = h * c.head_dim * 2;
         const k = x.p.topk;
-        if (from == i and !x.whole[i]) {
-            const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = h * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
-            try x.rows.runScores(s, m.s.q + r0 * qrow, cache(m, e.index_key_owner.?), m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.scores, x.counts, sh);
-            audit.note(.index_scores, t);
-            try x.topk.run(s, x.scores, x.counts, x.top[i], x.picked[i], .{ .rows = t, .ld = m.context, .k = k });
-        }
+        if (from == i and !x.whole[i]) try x.pick(s, m, i, r0, t, x.top[i], x.picked[i]);
         const l: sr.Lists = .{ .rows = t, .k = k, .sink = x.p.sink, .local = x.p.local, .hk = hk, .cap = x.cap };
         try x.rows.runLists(s, m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.top[from] + at * k * 4, x.picked[from] + at * 4, cache(m, e.kv_owner), x.list, x.lcounts, l);
         const sh: cuda.sparse_attention.Shape = .{ .rows = t, .h = h, .hk = hk, .cap = x.cap, .keys = cacheRows(m), .stride = hk * c.head_dim, .scale = scale };
@@ -210,7 +220,7 @@ pub const Indexed = struct {
     }
 };
 
-test "kolibri1_1 indexed: a 512-row tile's buffers are counted in full at 8,192 rows and 17,408 positions" {
+test "kolibri1_1 indexed: a 512-row tile's buffers and the pool's are counted in full at 8,192 rows and 17,408 positions" {
     var why: config.Why = .{};
     var m: fwd.Model = undefined;
     m.c = try config.parse(std.testing.allocator, config.kolibri11.pinned, &why);
@@ -218,11 +228,15 @@ test "kolibri1_1 indexed: a 512-row tile's buffers are counted in full at 8,192 
     m.max_rows = 8192;
     m.context = 17408;
     m.planned = 0;
+    m.paged = false;
+    m.slots = 1;
     const x = try Indexed.init(&m);
     defer m.gpa.free(x.roles);
     // every indexed layer scores and lists its own picks a tile at a time: one tile's pick buffers for all ten
     const t: usize = tile_rows;
-    const want = (t * 2048 * 4 + t * 4) + t * 17408 * 4 + t * 4 + t * 4 * 2184 * 4 + t * 4 * 4;
+    // past 16,384: a 32-row ring and 1,088 summaries for key owners 4, 19, 29; 1,024 blocks a row for 4, 14, 19, 29
+    const pool = 3 * (32 * 128 * 2 + 1088 * 128 * 2) + 4 * (8192 * 1024 * 4 + 8192 * 4) + 8192 * 4;
+    const want = (t * 2048 * 4 + t * 4) + t * 17408 * 4 + t * 4 + t * 4 * 2184 * 4 + t * 4 * 4 + pool;
     try std.testing.expectEqual(want, m.planned.?);
     for (0..m.c.layers) |i| try std.testing.expect(!x.whole[i]);
     keep_picks = true; // a check reading every row's picks afterwards: each scoring layer keeps its own
