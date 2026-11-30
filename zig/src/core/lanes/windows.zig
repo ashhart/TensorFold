@@ -78,6 +78,8 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
     } else {
         var copy: Copy = .{};
         if (copied) |c| copy = c else if (s.drafts) copy = try copyProposal(e, s);
+        if (@import("x3_trace.zig").tracing()) @import("x3_trace.zig").rec.copy = try a.dupe(u32, copy.tokens);
+        if (@import("x3_trace.zig").dense()) copy = .{};
         const extend = !e.cfg.root_copies and e.alone and e.cfg.context_copies and !copy.recalled and queued != null and queued.?.count > 0;
         if (!extend and lone_copy.enabled(e, s)) {
             const keep = try lone_copy.rows(e, s, copy, true);
@@ -317,7 +319,12 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         try alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, e.rule.row_cost.capRows(plans.len, anySampled(plans), @max(plans.len, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRows(plans.len, anySampled(plans)) })
     else
         try alloc.allocateDrafts(a, fixed, probs, costs, overhead, if (explicit or live) @max(plans.len, e.cfg.batch_rows) else e.rule.row_cost.capRows(plans.len, anySampled(plans), @max(plans.len, e.cfg.batch_rows)), .{ .row_ms = if (explicit or live) 0 else e.rule.row_cost.extraMs(plans.len, anySampled(plans)), .least_rows = if (explicit or live) 0 else e.rule.row_cost.leastRows(plans.len, anySampled(plans)) });
-    const trial = if (live) lone_costs.probe(e, plans[0]) else null;
+    const x3 = @import("x3_trace.zig");
+    if (plans.len == 1 and plans[0].kind == .head) {
+        const samples: @import("table.zig").Table = if (plans[0].stream.depth) |st| (st.ms orelse .{}) else .{};
+        try x3.noteHead(a, counts, probs[0], own, samples, @max(plans.len, e.cfg.batch_rows) - 1, plans[0].count(), live);
+    }
+    const trial = if (live and !x3.dense()) lone_costs.probe(e, plans[0]) else null;
     if (trial) |count| {
         counts[0] = count;
         plans[0].cost_probe_rows = count + 1;
@@ -326,6 +333,9 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
     if (live) {
         // a depth probe asks one draft past the priced width: keep it, or the acceptance it explores never moves
         keepProbe(&plans[0], counts);
+        if (x3.dense()) counts[0] = @intCast(@min(@min(plans[0].count(), probs[0].len), plans[0].stream.rounds % 16));
+        x3.rec.count = counts[0];
+        x3.rec.probe = trial != null;
         var expected: f64 = 1;
         for (probs[0][0..counts[0]]) |chance| expected += chance;
         const ms = own.get(1 + @as(i64, counts[0]));

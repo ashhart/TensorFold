@@ -322,6 +322,10 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_TOP_K", .scope = .flashnext, .kind = .u32, .forms = "a whole top-k count from 0 to 4294967295 (default 20)" },
     .{ .name = "TF_FLASHNEXT_REPEAT", .scope = .flashnext, .kind = .size, .forms = "a whole decode repeat count (default 1)" },
     .{ .name = "TF_FLASHNEXT_SEED", .scope = .flashnext, .kind = .u64, .blank_default = false, .forms = "a whole unsigned 64-bit sampling seed (unset keeps sampling off)" },
+    .{ .name = "TF_X3_TRACE", .scope = .common, .kind = .path, .forms = "a file path without control characters, where each windowed round writes one JSON line" },
+    .{ .name = "TF_X3_DENSE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 is the research mode: one token a round, a head every round, widths 1 to 16)" },
+    .{ .name = "TF_X3_POLICY", .scope = .common, .kind = .u32, .max = 9, .forms = "0 to 9 (0 is off, 1 prices a lone head window by expected tokens less its ms times the stream's rate; tokens never change)" },
+    .{ .name = "TF_WINDOW_COSTS_DIR", .scope = .cuda, .kind = .path, .forms = "a folder without control characters, where this build keeps and reads its window cost table instead of the shared one" },
 };
 
 pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule);

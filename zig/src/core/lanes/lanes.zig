@@ -46,6 +46,7 @@ pub const invariance = @import("invariance.zig");
 pub const drafter = @import("drafter.zig");
 pub const drafted = @import("drafted.zig");
 pub const draft_tree = @import("draft_tree.zig");
+pub const x3_trace = @import("x3_trace.zig");
 pub const drafter_depth_sweep = @import("drafter_depth_sweep.zig"); // any family's Drafter at depths 1..block
 pub const recorder = @import("recorder.zig");
 pub const logprob = @import("logprob.zig");

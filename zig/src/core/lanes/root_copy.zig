@@ -4,7 +4,7 @@ const be = @import("backend.zig");
 const win = @import("windows.zig");
 
 pub fn prepare(e: *Engine, requests: []const be.DraftRequest) ![]const be.DraftRequest {
-    if (!e.cfg.root_copies) return requests;
+    if (!e.cfg.root_copies or @import("x3_trace.zig").dense()) return requests;
     var out: ?[]be.DraftRequest = null;
     for (requests, 0..) |r, i| {
         const s = r.stream;

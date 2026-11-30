@@ -201,11 +201,18 @@ pub const Engine = struct {
     /// One stream's round: verify pending and drafted tokens together, keep drafts to the first mismatch.
     fn familyRound(e: *Engine, s: *Stream, copied: ?win.Copy) !Result {
         e.clock.start();
+        const x3 = @import("x3_trace.zig");
+        x3.begin();
         try e.late.flush(e, Engine.askDrafts);
         const priced = s.priced;
         s.priced = null;
         const a = e.arena.allocator();
         var plans = [_]Plan{try win.plan(e, s, copied)};
+        x3.rec.offered = plans[0].count();
+        if (x3.tracing()) {
+            x3.rec.tokens = try a.dupe(u32, plans[0].tokens);
+            if (plans[0].parents) |pp| x3.rec.parents = try a.dupe(i32, pp);
+        }
         if (plans[0].kind == .head and (e.cfg.node_probabilities or e.trim != null or lone_costs.enabled(e, plans[0]))) try win.allocate(e, &plans);
         try win.constrain(e, &plans[0]);
         const plan = plans[0];
@@ -255,6 +262,11 @@ pub const Engine = struct {
             try e.rule.observeOverhead(1, rows, ms, s.sampling != null, 0.0);
         }
         if (e.backend.round_observer != null) e.backend.observed(&.{o.path});
+        {
+            const round_ms = e.clock.elapsedMs(.cost);
+            x3.observeRate(o.got.len, round_ms);
+            x3.emit(a, s.id, plan.position, s.context.items.len, @tagName(plan.kind), rows, o.got, round_ms);
+        }
         return .{ .rows = @intCast(rows), .keep = @intCast(o.path.len), .got = o.got };
     }
 
@@ -276,6 +288,7 @@ pub const Engine = struct {
             try committed.append(a, s.popForce() orelse sampled[rows - 1]);
         } else {
             path = try accept.acceptPath(a, tokens, parents, sampled);
+            @import("x3_trace.zig").rec.path = path;
             for (path[1..]) |r| try committed.append(a, accept.targetPick(sampled, parents, r));
             try committed.append(a, sampled[path[path.len - 1]]);
             if (s.proposer) |pr| pr.round(@intCast(rows), @intCast(path.len - 1));
@@ -341,7 +354,7 @@ pub const Engine = struct {
         };
         if (e.cfg.root_copies) s.root_copy_miss = p.kind == .copy and path.len < rows;
         const budget_cut = s.thinkCut(committed.items);
-        const loop_cut = sm.loopCut(s, committed.items);
+        const loop_cut = if (@import("x3_trace.zig").dense() and path.len > 1) @as(?usize, 0) else sm.loopCut(s, committed.items);
         const loop_wins = if (loop_cut) |c| budget_cut == null or c < budget_cut.? else false;
         var cut: ?usize = null;
         if (loop_wins) {

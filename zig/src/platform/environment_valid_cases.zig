@@ -473,4 +473,11 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
+    .{ .name = "TF_X3_TRACE", .raw = "/tmp/x3 rounds.jsonl", .n = 0 },
+    .{ .name = "TF_X3_DENSE", .raw = "0", .n = 0 },
+    .{ .name = "TF_X3_DENSE", .raw = "1", .n = 1 },
+    .{ .name = "TF_X3_POLICY", .raw = "0", .n = 0 },
+    .{ .name = "TF_X3_POLICY", .raw = "1", .n = 1 },
+    .{ .name = "TF_X3_POLICY", .raw = "9", .n = 9 },
+    .{ .name = "TF_WINDOW_COSTS_DIR", .raw = "/tmp/window costs", .n = 0 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);

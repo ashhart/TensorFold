@@ -51,7 +51,16 @@ pub fn measure(l: anytype, d: anytype, reserved: ?*E.Cache) !profile.Times {
     const started = profile.now(l.io);
     const id = identity(l, d, reserved) catch null;
     var phases: profile.Times = .{ .load = profile.elapsed(l.io, started) };
-    phases.add(try resolve(l, d, reserved, id, null));
+    // TF_WINDOW_COSTS_DIR: keep and read this build's window table in that folder instead
+    const root = platform.environment.path("TF_WINDOW_COSTS_DIR", platform.environment.rawText("TF_WINDOW_COSTS_DIR")) catch null;
+    phases.add(try resolve(l, d, reserved, id, root));
+    const x3 = @import("lanes").x3_trace;
+    if (x3.tracing()) {
+        var line: [64 * 9 + 32]u8 = undefined;
+        var at: usize = 0;
+        for (d.costs[0..d.n_costs]) |c| at += (std.fmt.bufPrint(line[at..], "{d:.3} ", .{c.ms}) catch break).len;
+        std.log.info("x3 window table ms: {s}", .{line[0..at]});
+    }
     return phases;
 }
 
