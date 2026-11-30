@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { mcpImages, mcpImageWireMessages, withMcpImages } from './mcp-images'
+import { IMAGE_BUDGET_NOTE, mcpImages, mcpImageWireMessages, withMcpImages } from './mcp-images'
 import { formatToolResult } from './mcp-catalog'
 import { prePassCompact } from './compaction-prepass'
 import { rememberPreparedToolOutput } from './tool-output-compression'
@@ -37,6 +37,19 @@ assert.ok(!JSON.stringify(mcpImageWireMessages([{ role: 'tool', content: [
 const compacted = prePassCompact([message, ...Array.from({ length: 4 }, (): ApiMessage => ({ role: 'tool', content: 'later' }))])
 assert.ok(!JSON.stringify(compacted.messages[0]).includes(image.data), 'stale prepared tool output drops images too')
 assert.ok(compacted.savedChars > 0)
+
+// Per request: at most 8 images and 8 MiB, newest kept; older ones leave a note in their place.
+const png = (bytes: number) => ({ type: 'image', mimeType: 'image/png',
+  data: Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(bytes - 8)]).toString('base64') })
+const imaged = (id: string, images: any[]): ApiMessage => ({ role: 'tool', name: tool.callName, tool_call_id: id,
+  content: withMcpImages(id, mcpImages(images)) })
+const parts = (wire: ApiMessage[]) => wire.flatMap((m) => Array.isArray(m.content) && m.role === 'user' ? m.content : [])
+const many = parts(mcpImageWireMessages(['a', 'b', 'c'].map((id) => imaged(id, Array(4).fill(png(1024))))))
+assert.equal(many.filter((p) => p.type === 'image_url').length, 8, 'a request carries at most 8 images')
+assert.equal(many.filter((p) => p.type === 'text' && p.text === IMAGE_BUDGET_NOTE).length, 4)
+assert.equal(many.findIndex((p) => p.type === 'image_url'), 6, 'the oldest result loses its images first')
+const heavy = parts(mcpImageWireMessages(['a', 'b', 'c'].map((id) => imaged(id, Array(2).fill(png(2 * 1024 * 1024))))))
+assert.equal(heavy.filter((p) => p.type === 'image_url').length, 4, 'a request carries at most 8 MiB of images')
 
 async function main() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tf-mcp-images-'))
