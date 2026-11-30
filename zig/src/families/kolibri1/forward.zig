@@ -7,6 +7,7 @@ const kern = @import("kernels.zig");
 const tree = @import("tree.zig");
 const paging = @import("paging.zig");
 const indexed = @import("indexed.zig");
+const exit = @import("exit.zig");
 
 const grouped = cuda.grouped;
 const experts = cuda.experts;
@@ -29,8 +30,8 @@ pub fn ringSize(rows: usize, window: usize) usize {
     return (rows + window + 63) / 64 * 64; // 64: the window kernels' key tile
 }
 
-/// A stream's rows in one forward: its cache slot, first position, tokens.
-pub const Chain = struct { slot: usize, p0: usize, tokens: []const u32 };
+/// A stream's rows in one forward: its cache slot, first position, tokens; a prompt chunk's `late`: exit.zig's `from`.
+pub const Chain = struct { slot: usize, p0: usize, tokens: []const u32, late: usize = 0 };
 
 pub const Model = struct {
     gpa: std.mem.Allocator,
@@ -424,10 +425,13 @@ pub const Model = struct {
     const offsets = paging.offsets;
 
     /// The layers over staged inputs, no host copies (a graph can hold them); `prompt_chain` set: a prompt chunk.
-    pub fn launch(m: *Model, o: kern.Ops, n: usize, prompt_chain: ?Chain, t: ?cuda.tree_attention.Rows, streams: usize, ng: usize, cap: usize, pick: []const usize, out: u64) !void {
+    pub fn launch(m: *Model, o: kern.Ops, n_in: usize, chain_in: ?Chain, t: ?cuda.tree_attention.Rows, streams: usize, ng: usize, cap: usize, pick: []const usize, out: u64) !void {
         const c = m.c;
         const s = o.s;
-        const prompt = prompt_chain != null;
+        const prompt = chain_in != null;
+        var n = n_in;
+        var prompt_chain = chain_in;
+        var cut: usize = 0; // prompt rows that left at the exit layer (exit.zig)
         const w = m.w;
         const h = c.heads;
         const hk = c.kv_heads;
@@ -435,10 +439,16 @@ pub const Model = struct {
         try o.embed(w.embed, m.s.ids, n, c.hidden, m.s.x, m.s.res);
         try o.rms(m.s.res, w.layers[0].input_norm, m.s.x, n, c.hidden, c.eps);
         const slots_e = c.top_k + 1;
-        const pairs = n * slots_e;
         const tile = if (prompt) experts.promptTile(.fp8g) else 16;
-        const items = grouped.maxItems(pairs, c.experts + 1, tile);
         for (w.layers, 0..) |L, i| {
+            if (prompt_chain) |ch| if (i == exit.layer(c) and ch.late > ch.p0) {
+                cut = @min(ch.late - ch.p0, n);
+                if (cut == n) return; // no row this chunk reaches the late layers: no logits either
+                prompt_chain = try exit.cut(m, s, ch, n, cut);
+                n -= cut;
+            };
+            const pairs = n * slots_e;
+            const items = grouped.maxItems(pairs, c.experts + 1, tile);
             try @import("audit.zig").at(m, i, n, .input);
             try o.proj(.proj_qkv, prompt, L.qkv, .{ .x = m.s.x, .part = m.s.part }, m.s.qkv, n);
             const len = if (c.full[i]) m.context else m.ring;
@@ -504,7 +514,8 @@ pub const Model = struct {
             try o.addRms(m.s.mo, m.s.res, L.post_moe_norm, after, m.s.x, n, c.hidden, c.eps);
             try @import("audit.zig").at(m, i, n, .out);
         }
-        for (pick, 0..) |r, j| try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(m.s.sel + j * c.hidden * 2, m.s.x + r * c.hidden * 2, c.hidden * 2, s.handle), "cuMemcpyDtoDAsync");
+        for (pick) |r| if (r < cut) return error.RowLeftAtExit;
+        for (pick, 0..) |r, j| try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(m.s.sel + j * c.hidden * 2, m.s.x + (r - cut) * c.hidden * 2, c.hidden * 2, s.handle), "cuMemcpyDtoDAsync");
         try o.dense(m.s.sel, c.hidden, w.head, out, pick.len, c.hidden, c.vocab);
     }
 

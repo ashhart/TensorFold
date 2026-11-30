@@ -5,6 +5,7 @@ const lanes = @import("lanes");
 const fwd = @import("forward.zig");
 const rounds = @import("rounds.zig");
 const indexed = @import("indexed.zig");
+const exit = @import("exit.zig");
 const kern = @import("kernels.zig");
 const snap = @import("snap.zig");
 const limits = @import("context.zig");
@@ -337,16 +338,16 @@ pub const Kolibri = struct {
     fn chunk(x: *Kolibri, s: *Stream, l: *Lane, _: u32) !bool {
         const p = s.prompt();
         const at = l.fill.?;
+        const marks = if (x.prompts != null) l.marks else s.reuse.marks;
         if (s.isCancelled()) {
-            s.keepInterruptedPrefill(@intCast(at));
+            x.keepCancelled(s, l, at);
             return error.Cancelled;
         }
         var end = @min(p.len, (at / prompt_rows + 1) * prompt_rows);
-        const marks = if (x.prompts != null) l.marks else s.reuse.marks;
         for (marks) |mk| if (mk > at and mk < end) {
             end = mk;
         };
-        try x.m.forward(x.ops(), &.{.{ .slot = l.slot, .p0 = at, .tokens = p[at..end] }}, true, null, l.last);
+        try x.m.forward(x.ops(), &.{.{ .slot = l.slot, .p0 = at, .tokens = p[at..end], .late = exit.from(x.m.c, end, marks, p.len) }}, true, null, l.last);
         s.fill_at.store(@intCast(end), .monotonic);
         const done = end == p.len;
         l.fill = if (done) null else end;
@@ -379,7 +380,13 @@ pub const Kolibri = struct {
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) !void {
         const l = self(ptr).lanes.getPtr(s) orelse return;
-        if (l.fill) |at| s.keepInterruptedPrefill(@intCast(at));
+        if (l.fill) |at| self(ptr).keepCancelled(s, l, at);
+    }
+
+    /// A cancelled prefill keeps its prefix only where the late layers ran it (exit.whole); both cancel paths ask here.
+    fn keepCancelled(x: *Kolibri, s: *Stream, l: *const Lane, at: usize) void {
+        const marks = if (x.prompts != null) l.marks else s.reuse.marks;
+        if (exit.whole(x.m.c, at, marks, s.prompt().len)) s.keepInterruptedPrefill(@intCast(at));
     }
 
     fn handle(x: *Kolibri) usize {

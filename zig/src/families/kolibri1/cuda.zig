@@ -14,6 +14,7 @@ pub const forward = @import("forward.zig");
 pub const sparse = @import("sparse.zig");
 pub const indexed = @import("indexed.zig");
 pub const pool = @import("pool.zig");
+pub const exit = @import("exit.zig");
 pub const rounds = @import("rounds.zig");
 pub const snap = @import("snap.zig");
 pub const backend = @import("backend.zig");
@@ -34,6 +35,7 @@ test {
     _ = @import("forward.zig");
     _ = @import("indexed.zig");
     _ = @import("pool.zig");
+    _ = @import("exit.zig");
     _ = @import("rounds.zig");
     _ = @import("snap.zig");
     _ = @import("backend.zig");
