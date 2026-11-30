@@ -4,6 +4,24 @@ const Imprint = @import("prompt_imprint.zig").Imprint;
 const imp = @import("prompt_imprint.zig");
 const dirs = @import("lanes").learned_dirs;
 const Allocator = std.mem.Allocator;
+const builtin = @import("builtin");
+
+threadlocal var failed_parent_open: ?[]const u8 = null;
+
+extern "c" fn dlsym(handle: ?*anyopaque, symbol: [*:0]const u8) ?*anyopaque;
+fn systemCall(comptime T: type, name: [*:0]const u8) T {
+    const next: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
+    return @ptrCast(@alignCast(dlsym(next, name) orelse unreachable));
+}
+pub export fn open(path: [*:0]const u8, flags: platform.c.O, mode: platform.c.mode_t) callconv(.c) c_int {
+    if (failed_parent_open) |target| if (std.mem.eql(u8, std.mem.sliceTo(path, 0), target)) {
+        failed_parent_open = null;
+        return -1;
+    };
+    if (comptime builtin.os.tag == .windows) return platform.c.open(path, flags, mode);
+    const Call = *const fn ([*:0]const u8, platform.c.O, platform.c.mode_t) callconv(.c) c_int;
+    return systemCall(Call, "open")(path, flags, mode);
+}
 
 const Tracked = struct {
     storage: [16384]u8 = undefined,
@@ -83,7 +101,7 @@ test "Imprint allocation failures keep transferred path ownership singular" {
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Trial.run, .{root});
 }
-test "failed atomic stamp replacement preserves the previous complete used word" {
+test "a legacy temporary directory cannot block atomic stamp replacement" {
     const a = std.testing.allocator;
     var buf: [128]u8 = undefined;
     const root = try scratch(&buf, "stamp");
@@ -97,7 +115,7 @@ test "failed atomic stamp replacement preserves the previous complete used word"
     defer _ = platform.c.rmdir(part);
     var reopened = try Imprint.open(a, root, 1, 1 << 20);
     defer reopened.deinit();
-    try std.testing.expectEqual(@as(u64, 42), try dirs.used(root, 1));
+    try std.testing.expect((try dirs.used(root, 1)) != 42);
 }
 test "used stamp reads still refuse an actual I/O error" {
     const a = std.testing.allocator;
@@ -112,4 +130,35 @@ test "used stamp reads still refuse an actual I/O error" {
     try std.testing.expectEqual(@as(c_int, 0), platform.c.mkdir(used, 0o700));
     defer _ = platform.c.rmdir(used);
     try std.testing.expectError(error.LearnedDirectoryRead, dirs.used(root, 1));
+}
+
+test "an existing learned directory retries the parent sync that failed on its first open" {
+    if (platform.windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(base);
+    const root = try std.fmt.allocPrint(a, "{s}/first/second/learned", .{base});
+    defer a.free(root);
+    const Probe = struct {
+        var target: []const u8 = "";
+        var syncs: usize = 0;
+        fn observe(path: []const u8) void {
+            if (std.mem.eql(u8, path, target)) syncs += 1;
+        }
+    };
+    Probe.target = root;
+    Probe.syncs = 0;
+    platform.atomic_file.testing.observer = &Probe.observe;
+    defer platform.atomic_file.testing.observer = null;
+    failed_parent_open = std.fs.path.dirname(root).?;
+    defer failed_parent_open = null;
+    try std.testing.expectError(error.ImprintDir, Imprint.open(a, root, 1, 1 << 20));
+    try std.testing.expectEqual(@as(usize, 1), Probe.syncs);
+    const stat = try std.Io.Dir.cwd().statFile(std.testing.io, root, .{});
+    try std.testing.expectEqual(std.Io.File.Kind.directory, stat.kind);
+    var m = try Imprint.open(a, root, 1, 1 << 20);
+    defer m.deinit();
+    try std.testing.expectEqual(@as(usize, 2), Probe.syncs);
 }

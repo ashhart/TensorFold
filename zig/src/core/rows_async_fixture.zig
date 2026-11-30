@@ -43,6 +43,22 @@ pub const Fixture = struct {
         a.free(x.root);
         a.destroy(x);
     }
+    pub fn reopen(x: *Fixture, synchronous: bool) !void {
+        x.s.deinit();
+        x.r.deinit();
+        x.s = pc.Store.init(a, x.f.snapshots(), .{ .lookahead = 1, .min_prompt = 0, .min_gap = 1 }, 1 << 30);
+        x.r = try rows.attach(a, &x.s, .{
+            .root = x.root,
+            .identity = 7,
+            .cap = 1 << 30,
+            .floor = 0,
+            .daily = 1 << 30,
+            .lookahead = 1,
+            .spill = .evicted,
+            .sync_writes = synchronous,
+            .staging_bytes = 1 << 20,
+        });
+    }
 
     pub fn keep(x: *Fixture, tokens: []const u32, at: u32) !void {
         x.f.prompt = tokens;
