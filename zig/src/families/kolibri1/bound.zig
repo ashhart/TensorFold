@@ -74,6 +74,7 @@ pub fn flips(r: *const Reference, name: []const u8, got: []const u32, want: []co
     const slots = r.c.top_k + 1;
     var past: usize = 0;
     var count: usize = 0;
+    var worst: f64 = 0; // the largest gap needed, of the row's largest |router logit|
     for (0..got.len / slots) |i| {
         const x = got[i * slots ..][0..slots];
         const y = want[i * slots ..][0..slots];
@@ -82,9 +83,10 @@ pub fn flips(r: *const Reference, name: []const u8, got: []const u32, want: []co
         const lim = gapBound(r, i / n, i % n);
         const gx = need(r, i / n, i % n, x);
         if (!(gx < lim)) past += 1;
+        worst = @max(worst, gx / lim * 2 * key_bound);
         std.debug.print("  {s} flip layer {d} row {d}: {any} for {any}, reference gap {e:.3} (other {e:.3}), bound {e:.3}{s}\n", .{ name, i / n, i % n, x, y, @max(gx, 0), @max(need(r, i / n, i % n, y), 0), lim, if (gx < lim) "" else " PAST THE BOUND" });
     }
-    std.debug.print("{s} {s}: {d} route flips, {d} past the bound\n", .{ if (info) "info" else if (past == 0) "PASS" else "FAIL", name, count, past });
+    std.debug.print("{s} {s}: {d} route flips, {d} past the bound; largest gap needed {e:.3} of the row's largest |router logit| (bound {e:.3})\n", .{ if (info) "info" else if (past == 0) "PASS" else "FAIL", name, count, past, worst, 2 * key_bound });
     return past;
 }
 
@@ -142,6 +144,19 @@ pub fn judge(a: std.mem.Allocator, r: *const Reference, name: []const u8, logits
     std.debug.print("{s} {s} logits vs f64: worst row error {e:.3} of the row's largest |logit| (bound {e:.3}), {d} of {d} rows past; " ++
         "top-1 differs from the reference's on {d} rows; reference on {s} routes\n", .{ if (over == 0) "PASS" else "FAIL", name, worst, logit_bound, over, n, tokens, if (same) "its own" else "the backend's" });
     return past == 0 and over == 0;
+}
+
+/// A bug class run in float64 (ref.Fault) judged as a backend's arm: true when the bound lets it pass.
+pub fn simulate(a: std.mem.Allocator, r: *const Reference, fault: ref.Fault) !bool {
+    const c = r.c;
+    const picks = try a.alloc([]u32, c.layers);
+    var flat: std.ArrayList(u32) = .empty;
+    for (picks) |*p| p.* = try a.alloc(u32, r.ids.len * (c.top_k + 1));
+    const out = try ref.runWith(a, r.map, c, r.ids, .{ .picks = picks, .fault = fault });
+    for (picks) |p| try flat.appendSlice(a, p);
+    const lg = try a.alloc(f32, out.logits.len);
+    for (lg, out.logits) |*x, y| x.* = @floatCast(y);
+    return judge(a, r, try std.fmt.allocPrint(a, "fault {t}", .{fault}), lg, flat.items, .none);
 }
 
 fn rowMax(y: []const f64) f64 {
@@ -205,6 +220,7 @@ test "Kolibri bound: a flip inside the gap bound passes, one past it and a logit
     try testing.expect(try judge(a, &r, "same", lg, r.picks[0], .none));
     try testing.expect(!try judge(a, &r, "logit", lg, r.picks[0], .logit));
     try testing.expect(!try judge(a, &r, "route", lg, r.picks[0], .route));
+    try testing.expect(!try simulate(a, &r, .kv_shift));
     const swapped = try a.dupe(u32, r.picks[0]);
     std.mem.swap(u32, &swapped[0], &swapped[1]); // row 0's two picks swapped: the gap between them decides
     const k = r.keys[0][0..c.experts];
