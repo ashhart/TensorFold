@@ -83,18 +83,26 @@ pub const dump = struct {
     pub const tokens_n = 640; // past one 576-key ring of 16-row calls, as the selftest
     pub const chunk = 16; // B: 16-row calls, then one row at a time from `singles`
     pub const singles = 592;
+    /// 1.1's cases: past the 2,184-key capacity; B's 16-row call at 2,176 straddles it, single rows from 2,192
+    pub const sel_tokens = 3072;
+    pub const sel_singles = 2192;
+    pub const ids_n = sel_tokens; // the prompt's ids: each case reads its first `tokens`
     pub const fp4_rows = 97; // the NVFP4 round on shared bytes: core nvfp4_round.hazards rows of 4 key heads
     pub const fp4_width = 512;
     pub const fp4_seed = 0x4e56;
-    pub const cases = [_]struct { name: []const u8, shape: Shape, exact: bool }{
+    pub const Case = struct { name: []const u8, shape: Shape, exact: bool, tokens: usize = tokens_n, singles: usize = singles };
+    pub const cases = [_]Case{
         .{ .name = "parity", .shape = parity, .exact = false },
         .{ .name = "parity-exact", .shape = decisiveOf(parity), .exact = true },
         .{ .name = "wide", .shape = wide, .exact = false },
         .{ .name = "wide-exact", .shape = decisiveOf(wide), .exact = true },
-        .{ .name = "v11", .shape = v11, .exact = false },
-        .{ .name = "v11-exact", .shape = decisiveOf(v11), .exact = true },
+        .{ .name = "v11", .shape = v11, .exact = false, .tokens = sel_tokens, .singles = sel_singles },
+        .{ .name = "v11-exact", .shape = decisiveOf(v11), .exact = true, .tokens = sel_tokens, .singles = sel_singles },
     };
 };
+
+/// The selection's shared bytes (sel.out): an owner's and a reader's query rows over one cache, a near tie planted.
+pub const sel = @import("fixture_sel.zig");
 
 /// A route slot no backend writes: route buffers start filled with it, so a missed copy shows.
 pub const poison: u32 = 0xffff_ffff;
@@ -487,4 +495,8 @@ test "Kolibri fixture: a 1.1 checkpoint parses as kolibri1_1 and maps whole: a d
     var m = try names.map(testing.allocator, &ck, c);
     defer m.deinit();
     try testing.expect(m.layers[0].router == null and m.layers[3].k == null and m.layers[1].q.s == null);
+}
+
+test {
+    _ = sel;
 }
