@@ -39,6 +39,7 @@ pub const Metal = struct {
     ring: flight.Ring,
     values: []f32,
     prepared: bool = false,
+    prefill_chunks: bool = false,
     sink: ?be.FeatureSink = null,
     /// A forward's ms by window width, timed by `warm` / `measure`: the depth rule prices rounds with them.
     costs: [st.window_rows]lanes.config.Cost = undefined,
@@ -56,6 +57,7 @@ pub const Metal = struct {
     }
 
     pub fn init(gpa: std.mem.Allocator, model: *Model, options: Options) !*Metal {
+        const prefill_chunks = try @import("sys").environment.read(bool, "TF_INKLING2_PREFILL_CHUNKS", false);
         const profiling = try profilingEnabled();
         const out = try gpa.create(Metal);
         errdefer gpa.destroy(out);
@@ -66,7 +68,7 @@ pub const Metal = struct {
         var ring_state = try flight.Ring.init(gpa, model.device);
         errdefer ring_state.deinit();
         const values = try gpa.alloc(f32, model.config.text.unpadded_vocab);
-        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .ring = ring_state, .values = values, .profile = if (profiling) .{ .queue = model.queue } else null };
+        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .ring = ring_state, .values = values, .profile = if (profiling) .{ .queue = model.queue } else null, .prefill_chunks = prefill_chunks };
         return out;
     }
 
@@ -166,53 +168,7 @@ pub const Metal = struct {
         return draws.draw(self.gpa, l, self.values, sampling, position, mask);
     }
 
-    fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !void {
-        const base = cache.len;
-        var at: usize = 0;
-        while (at < ids.len) {
-            var end = @min(ids.len, at + st.prompt_rows);
-            if (stream) |sm| {
-                if (sm.isCancelled()) return error.Cancelled;
-                for (sm.chunks) |x| if (x > base + at and x < base + end) {
-                    end = x - base;
-                };
-                for (sm.reuse.marks) |x| if (x > base + at and x < base + end) {
-                    end = x - base;
-                };
-            }
-            const s = if (end - at > st.batch_rows) &self.prompt else &self.scratch;
-            if (s == &self.scratch) _ = self.nextVerifyGeneration();
-            const capture = self.prepared and stream != null;
-            if (capture) _ = self.nextTapGeneration();
-            const taps: ?st.Ref = if (capture) .{ .buf = s.taps.? } else null;
-            const rows_of: []const fwd.ImageRows = if (pictures) |p| p.chunk(base + at, base + end) else &.{};
-            try fwd.run(self.model, s, cache, ids[at..end], .{ .taps = taps, .images = rows_of });
-            if (capture) {
-                const rows = end - at;
-                if (self.sink) |k| try k.take(k.ptr, stream.?, .{
-                    .buffer = @intFromPtr(s.taps.?.id),
-                    .offset = 0,
-                    .rows = @intCast(rows),
-                    .row_bytes = @intCast(st.feature_row_bytes),
-                    .space = .device,
-                    .dtype = .bf16,
-                }, @intCast(cache.len));
-                if (base + end == stream.?.prompt().len) {
-                    if (cache.last_tap == null) {
-                        cache.last_tap = try self.model.device.buffer(st.feature_row_bytes, mtl.ResourceOptions.shared);
-                        if (cache.follow) |f| f.join(f.ctx, cache.last_tap.?);
-                    }
-                    const bytes = s.taps.?.slice(u8, rows * st.feature_row_bytes);
-                    @memcpy(cache.last_tap.?.slice(u8, st.feature_row_bytes), bytes[(rows - 1) * st.feature_row_bytes ..][0..st.feature_row_bytes]);
-                    cache.tap = .{ .buf = cache.last_tap, .start = @intCast(cache.len + rows - 1), .rows = 1 };
-                }
-            }
-            cache.len += end - at;
-            if (stream) |sm| lanes.prefill_widths.completed(self.gpa, sm, end - at);
-            at = end;
-            if (stream) |sm| if (std.mem.indexOfScalar(u32, sm.reuse.marks, @intCast(cache.len)) != null) if (sm.reuse.hook) |k| k.at(k.ptr, sm, @intCast(cache.len));
-        }
-    }
+    const feed = @import("prefill_feed.zig").feed;
 
     fn prefillFn(ptr: *anyopaque, stream: *lanes.Stream) !void {
         const self = cast(ptr);
