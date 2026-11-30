@@ -7,6 +7,7 @@ const latent = @import("cuda_latent.zig");
 const dsa = @import("cuda_dsa_block.zig");
 const state = @import("cuda_state.zig");
 const mm = @import("cuda_mm.zig");
+const b16 = @import("cuda_b16.zig");
 const t = std.testing;
 
 /// One launch as the driver saw it: function, grid, block, dynamic shared bytes and the arguments' values.
@@ -373,7 +374,7 @@ test "prefill exact: E4 keys-only commit slices only safe KV and never reads poi
     const compact = Launch.of(mm_ids.prompt, &mb);
     try t.expectEqual(@as(usize, 2), compact.len);
     try t.expectEqual([3]u32{ 1, 8, 1 }, compact[0].grid);
-    try t.expectEqualSlices(u64, &.{ x, l.dims, l.proj.bf16 + l.q_lora * l.dims * 2, 0, s.dp, s.mm_part, 0, rows, l.row(), l.dims, 1 }, compact[0].args[0..11]);
+    try t.expectEqualSlices(u64, &.{ x, l.dims, l.proj.bf16 + l.q_lora * l.dims * 2, 0, s.dp, s.mm_part + b16.ticket_bytes, 0, rows, l.row(), l.dims, 1 }, compact[0].args[0..11]);
     try t.expectEqual(l.index.kw.bf16, compact[1].args[2]);
     const kv_norm = Launch.of(ids.rmsnorm_512, &mb);
     try t.expectEqual(@as(usize, 1), kv_norm.len);
