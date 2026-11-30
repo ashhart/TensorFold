@@ -1,4 +1,4 @@
-//! MLX affine 4-bit, group-64, transposed inputs for Vulkan qmm.comp's qmm_f32 (-DACT_F32) build, checked against float64.
+//! Vulkan qmm_f32: MLX affine q4, group 64, transposed inputs, with float64 checks.
 const std = @import("std");
 const stage1_params = @import("stage1_params");
 const contract = @import("contract");
@@ -7,13 +7,9 @@ const Affine = contract.affine.Affine;
 
 pub const bits = 4;
 pub const group = 64;
-/// The fixture's uploaded element widths in binding order: f32 x, u32 weight words, bf16
-/// scales and biases, f32 out. qmm.comp declares the same under -DACT_F32, and the build
-/// derives the compiled shader's widths into shaders.zig's binding_bytes so probe.zig can
-/// refuse a fixture that disagrees with the compiled variant before it dispatches.
+/// Upload widths: f32 x, u32 weights, bf16 scales/biases, f32 out; probe.zig checks qmm_f32's widths.
 pub const binding_bytes = [_]u32{ 4, 4, 2, 2, 4 };
-/// The control: what a qmm.spv built without -DACT_F32 would declare. It must stay
-/// different from binding_bytes, or the probe's width check could never fail.
+/// Widths without -DACT_F32 must differ from binding_bytes so the probe's control can fail.
 pub const wrong_binding_bytes = [_]u32{ 2, 4, 2, 2, 2 };
 /// qmm.comp's local_size_x; the shader grid-strides over count = m * n outputs.
 pub const local_size_x: u32 = 256;
@@ -40,7 +36,7 @@ pub const cases = [_]Case{
     .{ .name = "m1 n8 k64", .shape = .{ .rows = 1, .n = 8, .k = 64 } },
     .{ .name = "m3 n257 k128", .shape = .{ .rows = 3, .n = 257, .k = 128 } },
     .{ .name = "m1 n257 k128 offsets", .shape = .{ .rows = 1, .n = 257, .k = 128 }, .at = .{ .x = 5, .w = 3, .scales = 6, .biases = 6, .out = 7 } },
-    .{ .name = "m3 n8 k64 cancel", .shape = .{ .rows = 3, .n = 8, .k = 64 }, .fill = .cancel, .at = .{ .x = 1, .w = 2, .scales = 3, .biases = 4, .out = 5 } },
+    .{ .name = "m3 n8 k64 cancel", .shape = .{ .rows = 3, .n = 8, .k = 64 }, .fill = .cancel, .at = .{ .x = 1, .w = 2, .scales = 3, .biases = 3, .out = 5 } },
 };
 
 /// Roundings an output passes through: s q and + b form its weight, x w its term, then k - 1 in-order fp32 additions.
@@ -48,7 +44,7 @@ fn depth(s: c.Shape) usize {
     return s.k + 2;
 }
 
-/// qmm_f32 (-DUSE_BF16 -DACT_F32) only, an operator bring-up gate: no BF16 or model claim; served lists the bring-up cases.
+/// Operator gate for qmm_f32 (-DUSE_BF16 -DACT_F32), not BF16 or model coverage; served lists its cases.
 pub const spec: c.Spec = .{ .name = "vulkan qmm_f32 affine q4 g64", .accum = .f32, .depth = depth, .out = .f32, .served = &served };
 
 const served = blk: {
@@ -72,8 +68,7 @@ pub const Fixture = struct {
     w: []u32,
     /// Binding 2: scales [n, k / 64] bf16 at at.scales.
     scales: []u16,
-    /// Binding 3: biases [n, k / 64] bf16 at at.biases; qmm.comp indexes it at the same
-    /// aux_offset as binding 2, so a case's two aux offsets must agree.
+    /// Binding 3: bf16 biases [n, k / 64] at at.biases; qmm.comp shares binding 2's aux_offset.
     biases: []u16,
     /// Binding 4 as it must be uploaded: every element poisoned; outputs [m, n] land at at.out.
     out: []f32,
@@ -278,6 +273,10 @@ fn faulted(f: Fixture, fault: Fault) ![]f32 {
     return got;
 }
 
+test "vulkan qmm fixture: scales and biases share the shader's aux offset" {
+    for (cases) |case| try testing.expectEqual(case.at.scales, case.at.biases);
+}
+
 test "vulkan qmm fixture: push constants carry MLX's routing, bases apart and one batch" {
     const f = try Fixture.init(testing.allocator, cases[2], 1);
     defer f.deinit();
@@ -391,8 +390,7 @@ test "vulkan qmm fixture: swapped nibbles, param or row strides, dropped bias an
 }
 
 test "vulkan qmm fixture: binding widths pin the -DACT_F32 variant and the control disagrees" {
-    // wrong_binding_bytes is what a probe would declare compiled without -DACT_F32; the
-    // probe refuses the fixture when the widths differ, so the control must stay apart.
+    // The probe refuses wrong_binding_bytes, compiled without -DACT_F32; the control must stay different.
     try testing.expectEqualSlices(u32, &.{ 4, 4, 2, 2, 4 }, &binding_bytes);
     try testing.expect(!std.mem.eql(u32, &binding_bytes, &wrong_binding_bytes));
 }
