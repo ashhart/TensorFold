@@ -16,7 +16,7 @@ import { recoverInterruptedConnectorDeliveries } from './main/host/connector-out
 import { normalizeServerConfig } from './agent/mcp-client'
 import { normalizeArtifactRecord } from './agent/artifacts'
 import { durablePairingMutation } from './main/host/durable-pairing'
-import { prepareHeadlessRemoteControl } from './main/host/headless-bootstrap'
+import { headlessBootstrapMessages, prepareHeadlessRemoteControl } from './main/host/headless-bootstrap'
 import { cleanupMediaCache } from './agent/media-cache'
 import { reconcileJobsAndMissionsAfterRestart, reconcileIncidentsAfterRestart } from './main/host/reconcile-after-restart'
 import { persistJobs, persistMissions, persistIncidents, recordPersistenceFailure } from './main/host/persistence'

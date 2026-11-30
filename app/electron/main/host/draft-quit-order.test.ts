@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
+import { headlessBootstrapMessages, prepareHeadlessRemoteControl } from './headless-bootstrap'
 
 // Execute the production callbacks with inert lifecycle collaborators. Importing
 // main-app would launch Electron; AST extraction keeps this seam isolated.
@@ -14,6 +15,33 @@ function find(predicate: (node: ts.Node) => boolean): ts.Node {
 }
 function compile(node: ts.Node): string {
   return ts.transpileModule(ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, tree), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
+}
+const readyCallback = find((node) => ts.isArrowFunction(node) && ts.isCallExpression(node.body) && node.body.expression.getText(tree) === 'bootAppState') as ts.ArrowFunction
+const headlessImport = find((node) => ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === './main/host/headless-bootstrap')
+const printer = ts.createPrinter()
+const readySource = ts.transpileModule(`${printer.printNode(ts.EmitHint.Unspecified, headlessImport, tree)}\nreturn (${printer.printNode(ts.EmitHint.Unspecified, readyCallback, tree)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
+const bootOptions = (readyCallback.body as ts.CallExpression).arguments[0] as ts.ObjectLiteralExpression
+const collaboratorNames = bootOptions.properties.flatMap((property) => ts.isShorthandPropertyAssignment(property) ? [property.name.text] : [])
+collaboratorNames.push('agent', 'workspaceApi', 'appWindowApi', 'desktopModeRuntime', 'automationApi', 'botPollingApi', 'jobControlApi')
+const parameterNames = [...new Set(collaboratorNames)].filter((name) => !['HEADLESS_MODE', 'headlessBootstrapMessages', 'prepareHeadlessRemoteControl'].includes(name))
+const inert: (...args: unknown[]) => unknown = new Proxy((..._args: unknown[]) => {}, { get: () => inert })
+type CapturedBoot = { HEADLESS_MODE: boolean; prepareHeadlessRemoteControl: typeof prepareHeadlessRemoteControl; headlessBootstrapMessages: typeof headlessBootstrapMessages }
+function captureReadyCallback(headless: boolean, bootAppState: (deps: CapturedBoot) => unknown) {
+  const load = (specifier: string) => {
+    assert.equal(specifier, './main/host/headless-bootstrap')
+    return { headlessBootstrapMessages, prepareHeadlessRemoteControl }
+  }
+  return new Function('require', 'exports', 'bootAppState', 'HEADLESS_MODE', ...parameterNames, readySource)(
+    load, {}, bootAppState, headless, ...parameterNames.map(() => inert),
+  ) as () => unknown
+}
+for (const headless of [false, true]) {
+  const boots: CapturedBoot[] = []
+  await captureReadyCallback(headless, (deps) => { boots.push(deps) })()
+  assert.equal(boots.length, 1)
+  assert.equal(boots[0].HEADLESS_MODE, headless, 'app-ready preserves GUI/headless boot selection')
+  assert.equal(boots[0].prepareHeadlessRemoteControl, prepareHeadlessRemoteControl)
+  assert.equal(boots[0].headlessBootstrapMessages, headlessBootstrapMessages, 'app-ready resolves the imported bootstrap messages instead of a free identifier')
 }
 const registration = compile(find((node) => ts.isCallExpression(node) && node.expression.getText(tree) === 'app.on' && node.arguments[0]?.getText(tree) === "'before-quit'"))
 const resume = compile(find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'resumeAfterFailedQuit'))
@@ -64,4 +92,4 @@ const flags = resumeFixture(store, { resume: teardown('resume-questions') }, { s
 assert.equal(enabled, true, 'a failed Quit restores native input')
 assert.deepEqual(flags, { documentQuitSettled: false, draftQuitSettled: false, questionQuitSettled: false, phoneQuitSettled: false, botVmQuitSettled: false, quitAdmissionPause: null })
 assert.equal(released, 1)
-console.log('Production Quit callbacks: native input frozen, model/device fences precede final draft flush, pending teardown blocked, failed-Quit draft fence and input reset passed')
+console.log('Production app-ready and Quit callbacks: imported boot collaborators, GUI/headless selection, native input freeze, model/device fences, final draft flush and failed-Quit recovery passed')
