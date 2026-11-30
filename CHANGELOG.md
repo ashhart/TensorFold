@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2 cuda: Mini streams share one cache allocation; one attention launch per group over all streams (#5696). Thanks to @jschmied.
+
 - Web: the packaged page is rebuilt from the current web/ui sources.
 
 - deepseek_v41: a kit with no paged _fused prints the paged contract cases as not run (#5741). Thanks to @Defilan.
