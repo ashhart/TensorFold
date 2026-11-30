@@ -175,7 +175,9 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
 /// `open` without the decision-only refusals: the runners open a BF16 backbone with a test readout through it.
 pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     if (kernels != null) return error.QwenHasNoCapturedKernels;
-    try @import("cuda_bf16_format.zig").options((try E.Geometry.read(gpa, io, dir)).bf16, o.vision != null, o.prompt_int8, o.slide);
+    const geometry = try E.Geometry.read(gpa, io, dir);
+    const bf16_chat = if (geometry.bf16 and o.vision != null) try decide.chat(gpa, io, dir, geometry.hidden) else false;
+    try @import("cuda_bf16_format.zig").options(geometry.bf16, o.vision != null and !bf16_chat, o.prompt_int8, o.slide);
     if (o.slide and o.kv8) return error.UnsupportedLearningFormat;
     try @import("cuda_sm110_open.zig").check(gpa, io, ctx, o);
     const page_tokens = try pages_mod.paging();
