@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tokenizer: skip the stable prefix during Unicode normalization (#5621). Thanks to @khaine-dev.
+
 - New engines/vulkan_tf: a standalone AMD Vulkan 1.2-1.4 LLM and VLM engine with a Zig SPIR-V compiler, GPU TFQ3 quantizer, C ABI, Python SDK and OpenAI-compatible server (#5711).
 
 - Server: a Qwen Metal run with GLP steering no longer reports a known execution witness; the GLM two-host CUDA recipe passes a rank secret, and the run guide points to the current quick starts (refs #5177, #3624, #3626).
@@ -28,8 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - flashnext: decode FP8 PLE rows through a per-table BF16 LUT (#5631). Thanks to @kckylechen1.
 
 - cuda: GLM glue and index warp reductions through tf_common (P3 of #4861) (#5694). Thanks to @devopsfortunato.
-
-
 
 - xpu(tp): cyclic-ring staggered P2P AllGather with per-peer event waits (+38% TP=4 busbw) (#5686). Thanks to @supernovae.
 
@@ -90,7 +90,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3.5 on CUDA: DFlash2 drafting with ModelOpt `.ql` heads splits a hold of 18 or more streams into frames under the fused 256-row limit, so those streams get drafts instead of a refusal; drafted tokens match plain decoding (#4682).
 
 - Hy4-flash CUDA gains paged sparse-indexer kernels with causal selection, exact pooled-score paging contracts and 43 planted controls (#5095). Thanks to @GrgaPalcic.
-- Tokenizer: one combining mark near the end of a long prompt no longer sends the whole string through the normalizer's scratch array; the stable prefix is copied through unchanged, with the code point before the suffix kept so a following mark can still change it, and token IDs are identical (#5621).
 
 - Server: a list of strings in `chat_template_kwargs.hidden_tools` now reaches the chat template as `hidden_tools`, so a template that filters its tool block by it shows only the chosen schemas; templates that do not read it render as before (#5537). Thanks to @hieulengoc.
 
