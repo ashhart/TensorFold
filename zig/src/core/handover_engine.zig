@@ -33,6 +33,11 @@ fn run(h: *LaneHost, a: *Ask) !void {
     }
 }
 
+/// The ask's reply spans keyed as the host's lookups key them: none on a backend that keeps no reply rows' bits.
+fn spansOf(h: *const LaneHost, a: *const Ask) []const [2]u32 {
+    return if (h.decoded_rows) a.spans else &.{};
+}
+
 /// Bundles sit beside the shared store, under its root: `<root>/handovers/<id>`.
 pub fn bundlesRoot(gpa: std.mem.Allocator, disk: *const rows.Rows) ![]u8 {
     return std.fs.path.join(gpa, &.{ disk.root, "handovers" });
@@ -42,7 +47,7 @@ pub fn bundlesRoot(gpa: std.mem.Allocator, disk: *const rows.Rows) ![]u8 {
 fn exportState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const disk = shared.disk orelse return error.HandoverNoDisk;
     const slot = h.scoped.find(a.scope) orelse return error.HandoverNoState;
-    const e = slot.store.find(a.prompt, a.starts, a.spans) orelse return error.HandoverNoState;
+    const e = slot.store.find(a.prompt, a.starts, spansOf(h, a)) orelse return error.HandoverNoState;
     const root = try bundlesRoot(h.gpa, disk);
     defer h.gpa.free(root);
     const part = try bundle.partPath(h.gpa, root, a.id_hex);
@@ -99,7 +104,7 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     if (r.states.items.len != 1) return error.HandoverCorrupt;
     const st = r.states.items[0];
     if (st.at != checked.value.tokens) return error.HandoverCorrupt;
-    if (!r.matches(&st, a.prompt, a.starts, a.spans)) return error.HandoverPromptDiffers;
+    if (!r.matches(&st, a.prompt, a.starts, spansOf(h, a))) return error.HandoverPromptDiffers;
     const slot = try h.scoped.open(h.gpa, shared, a.scope);
     errdefer {
         slot.lost = true;
