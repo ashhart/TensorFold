@@ -1,6 +1,5 @@
 //! Inkling 2 Mini's resident text model: validated checkpoint weights and every Metal pipeline.
 const std = @import("std");
-const sys = @import("sys");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const cfg = @import("../config.zig");
