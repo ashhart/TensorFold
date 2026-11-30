@@ -1841,7 +1841,8 @@ fails to read, the import answers 422 `handover_corrupt`; when it fails to resto
 and a shorter state of the same prompt kept in RAM, in the scope or in the shared cache, never stands in. An import
 whose bundle is missing (404) or whose token is not the bundle's (403) leaves the id unknown on that server.
 
-When `--handover` is on and the engine keeps no prompt states, the four routes answer 501 `handover_unsupported`.
+When `--handover` is on and the engine keeps no prompt states, or keeps them without handover scopes, the four routes
+answer 501 `handover_unsupported`.
 
 | Status | Code | When |
 | --- | --- | --- |
