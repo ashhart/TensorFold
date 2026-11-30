@@ -29,7 +29,7 @@ pub fn widths(b: *std.Build, a: std.mem.Allocator, path: []const u8, count: usiz
 }
 
 /// Compiles the probe's qmm.comp at act_f32 into files and returns a module exposing qmm (SPIR-V) and binding_bytes.
-pub fn probeQmm(b: *std.Build, glslang: []const u8, files: *std.Build.WriteFiles, act_f32: bool) *std.Build.Module {
+pub fn probeQmm(b: *std.Build, glslang: []const u8, files: *std.Build.Step.WriteFile, act_f32: bool) *std.Build.Module {
     const spirv = b.addSystemCommand(&.{ glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp" });
     if (act_f32) spirv.addArg("-DACT_F32");
     spirv.addArg("-o");
