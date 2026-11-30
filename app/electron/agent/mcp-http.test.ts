@@ -203,6 +203,37 @@ async function main() {
   assert.equal(dnsAttempts, 1, 'a DNS-only failure makes no cancellation lookup')
   assert.equal(dnsFailurePosts, 0, 'a DNS-only failure sends neither its POST nor cancellation')
   await dnsFailure.close()
+  const closeHeldInitialization = async (session: string | null) => {
+    const { promise: response, resolve: resolveResponse } = promiseWithResolvers.withResolvers<Response>()
+    const { promise: fetchSeen, resolve: fetchStarted } = promiseWithResolvers.withResolvers<void>()
+    const deletes: (string | null)[] = []
+    const transport = new McpHttpTransport({ ...config, url: 'https://mcp.example.com/mcp' }, () => {}, () => {}, {
+      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+      fetchImpl: (async (_input, init) => {
+        if (init?.method === 'DELETE') {
+          const headers = new Headers(init.headers)
+          deletes.push(headers.get('mcp-session-id'))
+          return new Response(null, { status: 204 })
+        }
+        fetchStarted()
+        return response
+      }) as typeof fetch,
+    })
+    const initializing = transport.initialize()
+    const rejected = assert.rejects(initializing, /cancelled|timed out/)
+    await fetchSeen
+    const closing = transport.close()
+    assert.equal(transport.close(), closing, 'close caches its cleanup operation')
+    resolveResponse(new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {
+      protocolVersion: '2025-03-26', serverInfo: { name: 'fixture' }, capabilities: {},
+    } }), { headers: { 'Content-Type': 'application/json', ...(session === null ? {} : { 'Mcp-Session-Id': session }) } }))
+    await rejected
+    await closing
+    await transport.close()
+    assert.deepEqual(deletes, session === null ? [] : [session], 'a late initialization response is cleaned up exactly once')
+  }
+  await closeHeldInitialization('held-session')
+  await closeHeldInitialization(null)
   type SyntheticPost = { id?: number; method: string; params?: Record<string, unknown> }
   const posted: SyntheticPost[] = []
   const synthetic = new McpHttpTransport({ ...config, url: 'https://mcp.example.com/mcp' }, () => {}, () => {}, {
