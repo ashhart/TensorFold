@@ -135,7 +135,7 @@ pub export fn vktf_load(
     model_dir_c: [*:0]const u8,
     max_context: u32,
 ) callconv(.c) ?*VkTfEngine {
-    return vktf_load_full(model_dir_c, null, max_context, -1, 0, 0, 0);
+    return vktf_load_full(model_dir_c, null, max_context, -1, 0, 0);
 }
 
 pub export fn vktf_load_ex(
@@ -144,7 +144,7 @@ pub export fn vktf_load_ex(
     device_index: i32,
     force_simd: u8,
 ) callconv(.c) ?*VkTfEngine {
-    return vktf_load_full(model_dir_c, null, max_context, device_index, force_simd, 0, 0);
+    return vktf_load_full(model_dir_c, null, max_context, device_index, force_simd, 0);
 }
 
 fn loadFullInternal(

@@ -182,7 +182,7 @@ def _load_lib() -> ctypes.CDLL:
                 last_err = exc
 
     if lib is None:
-        target_hint = "x86_64-windows" if sys.platform == "win32" else "x86_64-linux"
+        target_hint = "x86_64-windows" if sys.platform == "win32" else "x86_64-linux-gnu"
         lib_name = _lib_filenames()[0]
         detail = f" ({last_err})" if last_err else ""
         raise RuntimeError(
@@ -231,7 +231,6 @@ def _load_lib() -> ctypes.CDLL:
             ctypes.c_char_p,
             ctypes.c_uint32,
             ctypes.c_int32,
-            ctypes.c_uint8,
             ctypes.c_uint8,
             ctypes.c_uint8,
         ],
