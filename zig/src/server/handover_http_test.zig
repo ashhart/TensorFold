@@ -203,6 +203,9 @@ test "handover over HTTP: three sessions in a row, each a new server; each resum
         try std.testing.expectEqual(exported, in.loaded);
         const bundle_dir = try std.fmt.allocPrint(a, "handovers/{s}", .{h.id});
         try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, bundle_dir, .{})); // single use
+        const retry = try call(a, n, "/v1/imprint/import", try body(a, x_messages, h)); // its bundle is gone now
+        try std.testing.expectEqual(@as(u16, 404), retry.status);
+        try std.testing.expectEqualStrings("handover_not_found", retry.code);
         const plain = try chat(a, n, x_messages, null); // the same request with no handover named
         try std.testing.expectEqual(@as(i64, 0), plain.cached);
         const turn = try chat(a, n, x_messages, h);
