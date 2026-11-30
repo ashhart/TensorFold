@@ -94,8 +94,8 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const dir = try std.fs.path.join(h.gpa, &.{ root, a.id_hex });
     defer h.gpa.free(dir);
     const prior = h.scoped.find(a.scope);
-    errdefer if (prior) |x| {
-        x.lost = true; // a failed import never leaves this scope's shorter RAM as a fallback
+    errdefer if (prior) |x| if (a.proven) {
+        x.lost = true; // its own bundle failed: never this scope's shorter RAM as a fallback (a missing one restored nothing)
     };
     const checked = try bundle.verifyProven(h.io, h.gpa, dir, disk.identity, a.token_sha256, a.now_ms, &a.detail, &a.proven);
     defer checked.deinit();
