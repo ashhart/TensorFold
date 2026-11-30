@@ -14,6 +14,8 @@ pub const Table = struct {
     reads: usize = 0,
     bytes: usize = 0,
     const max_read = 1 << 20;
+    /// Reads queued before a drain. Hashed n-gram rows rarely touch, so nearly every row part is its own read.
+    pub const batch = 1024;
 
     pub fn init(a: std.mem.Allocator, shards: []const Shard, maximum: usize, slabs: [3][]u8) !Table {
         if (shards.len == 0 or maximum == 0) return error.InvalidRowTable;
@@ -78,9 +80,11 @@ pub const Table = struct {
             }
             inverse.* = @intCast(lo);
         }
-        var requests: [reader.width]reader.Request = undefined;
-        var sizes: [reader.width]u64 = undefined;
+        var requests: [batch]reader.Request = undefined;
+        var sizes: [batch]u64 = undefined;
         var queued: usize = 0;
+        var sized_file: usize = std.math.maxInt(usize);
+        var size: u64 = 0;
         var stats: reader.Stats = .{};
         for (0..3) |part| {
             const width = t.row_bytes[part];
@@ -97,12 +101,15 @@ pub const Table = struct {
                 span.offset = try std.math.add(u64, span.offset, try std.math.mul(u64, first.row, width));
                 span.length = (stop - at) * width;
                 const destination = t.slabs[part][at * width .. stop * width];
-                const size = try source.fileSize(span.file);
+                if (span.file != sized_file) {
+                    size = try source.fileSize(span.file);
+                    sized_file = span.file;
+                }
                 try reader.validate(span, size, destination.len);
                 requests[queued] = .{ .span = span, .destination = destination };
                 sizes[queued] = size;
                 queued += 1;
-                if (queued == reader.width) {
+                if (queued == batch) {
                     try drain(source, requests[0..queued], sizes[0..queued], &stats);
                     queued = 0;
                 }
@@ -116,11 +123,16 @@ pub const Table = struct {
         t.used = count;
     }
 
-    /// A batch of reads in flight together (readMany, else readAt in turn), then each file's size is rechecked.
+    /// A batch of reads in flight together (readMany, else readAt in turn), then each file's size is rechecked once.
     fn drain(source: anytype, requests: []const reader.Request, sizes: []const u64, stats: *reader.Stats) !void {
         if (requests.len == 0) return;
         try reader.flush(source, requests, stats);
-        for (requests, sizes) |request, size| if (try source.fileSize(request.span.file) != size) return error.CheckpointChanged;
+        var checked: usize = std.math.maxInt(usize);
+        for (requests, sizes) |request, size| {
+            if (request.span.file == checked) continue;
+            checked = request.span.file;
+            if (try source.fileSize(request.span.file) != size) return error.CheckpointChanged;
+        }
     }
 };
 
@@ -162,13 +174,15 @@ test "FSR PLE rows preserve component bytes, duplicate order and shard edges wit
     try std.testing.expectError(error.InconsistentRowWidth, Table.init(std.testing.allocator, &bad, 4, .{ &w, &s, &b }));
 }
 
-test "FSR PLE rows reach the source's readMany in batches of at most reader.width" {
+test "FSR PLE rows reach the source's readMany in one batch, with one size check before and after" {
     const Fake = struct {
         data: [256]u8,
         batches: usize = 0,
         widest: usize = 0,
         singles: usize = 0,
-        pub fn fileSize(f: *const @This(), _: usize) !u64 {
+        sizes: usize = 0,
+        pub fn fileSize(f: *@This(), _: usize) !u64 {
+            f.sizes += 1;
             return f.data.len;
         }
         pub fn readAt(f: *@This(), _: usize, dst: []u8, offset: u64) !usize {
@@ -196,12 +210,57 @@ test "FSR PLE rows reach the source's readMany in batches of at most reader.widt
     defer t.deinit();
     try t.gather(&fake, &.{ 0, 2, 4, 6, 8, 10, 12, 14 }); // apart, so each id is its own run: 8 runs x 3 parts
     try std.testing.expectEqual(@as(usize, 24), t.reads);
-    try std.testing.expectEqual(@as(usize, 3), fake.batches);
-    try std.testing.expectEqual(@as(usize, reader.width), fake.widest);
+    try std.testing.expectEqual(@as(usize, 1), fake.batches);
+    try std.testing.expectEqual(@as(usize, 24), fake.widest);
     try std.testing.expectEqual(@as(usize, 0), fake.singles);
+    try std.testing.expectEqual(@as(usize, 2), fake.sizes);
     for (0..8) |k| {
         try std.testing.expectEqualSlices(u8, fake.data[4 * k ..][0..2], w[2 * k ..][0..2]);
         try std.testing.expectEqual(fake.data[128 + 2 * k], s[k]);
         try std.testing.expectEqual(fake.data[192 + 2 * k], b[k]);
+    }
+}
+
+test "FSR PLE rows split more than one batch of reads, and every byte lands" {
+    const n = Table.batch / 3 + 8; // apart ids: 3 reads each, so one full batch and a remainder
+    const Fake = struct {
+        data: [4 * 2 * n]u8,
+        batches: usize = 0,
+        widest: usize = 0,
+        pub fn fileSize(f: *const @This(), _: usize) !u64 {
+            return f.data.len;
+        }
+        pub fn readAt(_: *@This(), _: usize, _: []u8, _: u64) !usize {
+            return error.UnexpectedSingleRead;
+        }
+        pub fn readMany(f: *@This(), requests: []const reader.Request, _: *reader.Stats) !void {
+            f.batches += 1;
+            f.widest = @max(f.widest, requests.len);
+            for (requests) |q| @memcpy(q.destination, f.data[@intCast(q.span.offset)..][0..q.destination.len]);
+        }
+    };
+    var fake: Fake = .{ .data = undefined };
+    for (&fake.data, 0..) |*v, i| v.* = @truncate(i *% 31 +% 7);
+    const rows = 2 * n;
+    const shards = [_]Shard{.{ .rows = rows, .parts = .{
+        .{ .file = 0, .offset = 0, .length = 2 * rows },
+        .{ .file = 0, .offset = 2 * rows, .length = rows },
+        .{ .file = 0, .offset = 3 * rows, .length = rows },
+    } }};
+    var w: [2 * n]u8 = undefined;
+    var s: [n]u8 = undefined;
+    var b: [n]u8 = undefined;
+    var t = try Table.init(std.testing.allocator, &shards, n, .{ &w, &s, &b });
+    defer t.deinit();
+    var ids: [n]u32 = undefined;
+    for (&ids, 0..) |*id, k| id.* = @intCast(2 * k);
+    try t.gather(&fake, &ids);
+    try std.testing.expectEqual(@as(usize, 3 * n), t.reads);
+    try std.testing.expectEqual(@as(usize, 2), fake.batches);
+    try std.testing.expectEqual(@as(usize, Table.batch), fake.widest);
+    for (0..n) |k| {
+        try std.testing.expectEqualSlices(u8, fake.data[4 * k ..][0..2], w[2 * k ..][0..2]);
+        try std.testing.expectEqual(fake.data[2 * rows + 2 * k], s[k]);
+        try std.testing.expectEqual(fake.data[3 * rows + 2 * k], b[k]);
     }
 }
