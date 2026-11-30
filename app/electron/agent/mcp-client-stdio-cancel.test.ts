@@ -92,7 +92,7 @@ async function main() {
       reconnects++
       return connect.call(host, id, expectedFingerprint)
     }
-    state.runtime = { ...state.runtime, status: 'errored', lastError: 'Retained catalog after transport failure.' }
+    state.runtime = { ...state.runtime, status: 'error', lastError: 'Retained catalog after transport failure.' }
     try {
       await Promise.race([
         assert.rejects(host.callTool(tool.callName, {}, disconnectedAbort.signal), /cancelled/),
