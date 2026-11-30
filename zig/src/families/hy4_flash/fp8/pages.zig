@@ -39,15 +39,16 @@ pub fn needPages(prompt: usize, max_new: usize) usize {
 }
 
 pub fn pagedBy(share: usize, pages_env: ?[]const u8) !bool {
-    const trimmed = std.mem.trim(u8, pages_env orelse "", " \t\r\n");
-    const off = std.mem.eql(u8, trimmed, "0");
-    if (share > 0 and off) return error.KvShareWithoutPages;
-    if (trimmed.len > 0 and !off and !std.mem.eql(u8, trimmed, "1")) return error.InvalidPagesEnv;
-    return !off;
+    const on = try @import("sys").environment.value(bool, "TF_HY4_KV_PAGES", pages_env, true);
+    if (share > 0 and !on) return error.KvShareWithoutPages;
+    return on;
 }
 
 pub fn pagedWanted() !bool {
-    return pagedBy(try kp.sharing(), @import("profile").lookup("TF_HY4_KV_PAGES"));
+    const share = try kp.sharing();
+    const on = try @import("sys").environment.read(bool, "TF_HY4_KV_PAGES", true);
+    if (share > 0 and !on) return error.KvShareWithoutPages;
+    return on;
 }
 
 pub fn layout(m: *const fwd.Model) kv.Layout {

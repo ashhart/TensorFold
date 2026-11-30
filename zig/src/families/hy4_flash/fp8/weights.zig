@@ -139,6 +139,7 @@ pub const Engram = struct {
     part: partition.Engram,
     map: []const u8, // lookup_table int32 [120,818], kept on host for n-gram hashing
     head_norms: u64, // bf16 [part.heads.len, 96]
+    host_head_norms: []const u8, // bf16 [part.heads.len, 96], kept on host for BF16 Engram path
     proj: qmmf.Weight, // bf16 [5 * hidden, part.cols.len]: value_proj, then key_projs[0..4]
     bias: ?u64, // bf16 [5 * hidden] on rank 0, null on peers
     norm_keys: u64, // bf16 [4, hidden]
@@ -395,12 +396,25 @@ pub const Weights = struct {
             .{ .p = .{ .bf16 = g.keys[2] }, .rows = all },
             .{ .p = .{ .bf16 = g.keys[3] }, .rows = all },
         };
+        const norms_slice = g.head_norms[part.heads.lo..][0..part.heads.len];
+        var norm_total: usize = 0;
+        for (norms_slice) |t| norm_total += t.bytes.len;
+        const host_head_norms = try w.gpa.alloc(u8, norm_total);
+        errdefer w.gpa.free(host_head_norms);
+        var norm_off: usize = 0;
+        for (norms_slice) |t| {
+            @memcpy(host_head_norms[norm_off..][0..t.bytes.len], t.bytes);
+            norm_off += t.bytes.len;
+        }
+        try w.host_bufs.append(w.gpa, host_head_norms);
+
         const biases = [5]core.checkpoint.Tensor{ g.value_bias, g.key_biases[0], g.key_biases[1], g.key_biases[2], g.key_biases[3] };
         return .{
             .slot = slot,
             .part = part,
             .map = map,
-            .head_norms = try w.stackTensors(g.head_norms[part.heads.lo..][0..part.heads.len]),
+            .head_norms = try w.upload(host_head_norms),
+            .host_head_norms = host_head_norms,
             .proj = try w.proj(&parts, part.cols),
             .bias = if (part.bias) try w.stackTensors(&biases) else null,
             .norm_keys = try w.stackTensors(&g.norm_keys),

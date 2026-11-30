@@ -68,6 +68,7 @@ pub const Config = struct {
     engram_pad: u32,
     engram_seed: u64,
     engram_map: usize, // lookup_table entries
+    engram_fp8_embedding: bool = true,
     image_start_token: u32 = 120118,
     image_token: u32 = 120120,
     image_end_token: u32 = 120119,
@@ -243,8 +244,7 @@ fn engram(c: *Config, text: Obj, why: *Why) !void {
         return error.UnsupportedEngram;
     }
     c.engram_dim = try int(text, "engram_n_embed_per_ngram", why) / engram_heads_per_order;
-    // Unmodified tencent/Hy4-flash-FP8 ships engram_fp8_embedding=false; packed .hy4e tables are always read in FP8.
-    _ = try flag(text, "engram_fp8_embedding", true);
+    c.engram_fp8_embedding = try flag(text, "engram_fp8_embedding", true);
     c.engram_pad = @intCast(try int(text, "engram_pad_id", why));
     c.engram_seed = if (text.get("engram_seed")) |s| (if (s == .integer and s.integer >= 0) @intCast(s.integer) else return error.BadConfig) else 0;
     c.engram_map = if (text.get("engram_lookup_table_size")) |_| try int(text, "engram_lookup_table_size", why) else 120818;
@@ -423,11 +423,13 @@ test "parse accepts both engram_fp8_embedding true and false" {
     const testing = std.testing;
     const raw = @embedFile("fixtures/config.json");
     var why: Why = .{};
-    _ = try parse(testing.allocator, raw, &why);
+    const c_true = try parse(testing.allocator, raw, &why);
+    try testing.expect(c_true.engram_fp8_embedding);
     const needle = "\"engram_fp8_embedding\": true";
     const repl = "\"engram_fp8_embedding\": false";
     const idx = std.mem.indexOf(u8, raw, needle) orelse return error.TestUnexpectedResult;
     const alt = try std.mem.concat(testing.allocator, u8, &.{ raw[0..idx], repl, raw[idx + needle.len ..] });
     defer testing.allocator.free(alt);
-    _ = try parse(testing.allocator, alt, &why);
+    const c_false = try parse(testing.allocator, alt, &why);
+    try testing.expect(!c_false.engram_fp8_embedding);
 }
