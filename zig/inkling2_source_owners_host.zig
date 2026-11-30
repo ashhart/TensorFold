@@ -40,8 +40,8 @@ test "every current generated Inkling and LFM2 library is byte-identical to supp
     try equal(ink.prompt_attention, 36507, "2e690463846a822b5c087139eaa3dfbc9a980caa7753e36cb3562afc88a17abd");
     try equal(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
     try equal(ink.glue, 41376, "d314051ebd95a9684bdc83aa639224d1659d970fea54b4d9197fc1733db61ca3");
-    try equal(ink.experts, 36126, "9a59ac2de326eb3fcf0fd832f5e1923272f099505be165a06611a2e32e6e3bf6");
-    try equal(ink.experts_mma, 48056, "4448aba61d8e99534d2c2c005fee440aa74f4d5098e57f4b2a1588ed22096b36");
+    try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
+    try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
     try equal(ink.dense_mma, 5389, "6d0b015dd66035efbd110ae4d8dd690ca677ed9c500a83837aee7269161b334a");
     try equal(ink.dense_tiled, 4324, "cdddebd86d265d9a79fd93b80894266750ca267e7ffeb76c481e6e73ab03c3ee");
     try equal(ink.loop, 18092, "7c721243e573ffd29ae6c3a594a193f760f8ce0672446e0c9b590842a3ef3793");
