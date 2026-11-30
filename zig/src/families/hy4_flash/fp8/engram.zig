@@ -1,5 +1,6 @@
 //! Hy4-flash's Engram sublayer on one rank: row lookup (NVMe or resident), per-head norm, 5 projections, 4-stream gate.
 const std = @import("std");
+const bf16 = @import("bf16_round");
 const cuda = @import("cuda");
 const config = @import("config.zig");
 const ep = @import("../engram_fp8.zig");
@@ -52,6 +53,7 @@ pub const Scratch = struct {
     idx: []i64,
     mask: []u8,
     host_rows: []u8,
+    host_emb: []u16,
     dev_raw: DeviceBuffer,
     dev_mask: DeviceBuffer,
     dev_emb: DeviceBuffer,
@@ -64,8 +66,11 @@ pub const Scratch = struct {
         errdefer gpa.free(idx);
         const mask = try gpa.alloc(u8, @max(ext_rows, 1));
         errdefer gpa.free(mask);
-        const host_rows = try gpa.alloc(u8, @max(rows * config.engram_heads * ep.row_bytes, 16));
+        const max_row_bytes = @max(ep.row_bytes, c.engram_dim * 2);
+        const host_rows = try gpa.alloc(u8, @max(rows * config.engram_heads * max_row_bytes, 16));
         errdefer gpa.free(host_rows);
+        const host_emb = try gpa.alloc(u16, @max(rows * config.engram_heads * c.engram_dim, 16));
+        errdefer gpa.free(host_emb);
         var dev_raw = try DeviceBuffer.alloc(d, @max(rows * config.engram_heads * ep.row_bytes, 16));
         errdefer dev_raw.free();
         var dev_mask = try DeviceBuffer.alloc(d, @max(rows, 16));
@@ -73,7 +78,7 @@ pub const Scratch = struct {
         var dev_emb = try DeviceBuffer.alloc(d, @max(rows * config.engram_heads * c.engram_dim * 2, 16));
         errdefer dev_emb.free();
         const dev_part = try DeviceBuffer.alloc(d, @max(try partBytes(lane, c, rows), 16));
-        return .{ .gpa = gpa, .rows = rows, .idx = idx, .mask = mask, .host_rows = host_rows, .dev_raw = dev_raw, .dev_mask = dev_mask, .dev_emb = dev_emb, .dev_part = dev_part };
+        return .{ .gpa = gpa, .rows = rows, .idx = idx, .mask = mask, .host_rows = host_rows, .host_emb = host_emb, .dev_raw = dev_raw, .dev_mask = dev_mask, .dev_emb = dev_emb, .dev_part = dev_part };
     }
 
     pub fn deinit(sc: *Scratch) void {
@@ -81,6 +86,7 @@ pub const Scratch = struct {
         sc.dev_emb.free();
         sc.dev_mask.free();
         sc.dev_raw.free();
+        sc.gpa.free(sc.host_emb);
         sc.gpa.free(sc.host_rows);
         sc.gpa.free(sc.mask);
         sc.gpa.free(sc.idx);
@@ -136,6 +142,43 @@ pub fn prefetch(c: Config, w: weights.Engram, r: *er.Reader, sc: *Scratch, token
     return prefetchWindow(c, w, r, sc, tokens, positions, 0);
 }
 
+/// Per-head BF16 RMSNorm matching `tf_hy4_engram_lookup(..., fp8=0)` when `engram_fp8_embedding` is false.
+pub fn normalizeBf16Rows(raw_bytes: []const u8, head_norms_bytes: []const u8, out_bf16: []u16, rows: usize, heads: usize, dim: usize) void {
+    const inv_dim: f32 = 1.0 / @as(f32, @floatFromInt(dim));
+    for (0..rows) |r| {
+        for (0..heads) |h| {
+            const pair = r * heads + h;
+            const src = raw_bytes[pair * dim * 2 ..][0 .. dim * 2];
+            const gamma = head_norms_bytes[h * dim * 2 ..][0 .. dim * 2];
+            const dst = out_bf16[pair * dim ..][0..dim];
+            var sum: f32 = 0;
+            for (0..dim) |j| {
+                const x = bf16.value(std.mem.readInt(u16, src[2 * j ..][0..2], .little));
+                sum += x * x;
+            }
+            const inv: f32 = 1.0 / @sqrt(sum * inv_dim + norm_eps);
+            for (0..dim) |j| {
+                const x = bf16.value(std.mem.readInt(u16, src[2 * j ..][0..2], .little));
+                const g = bf16.value(std.mem.readInt(u16, gamma[2 * j ..][0..2], .little));
+                dst[j] = bf16.bits((x * inv) * g);
+            }
+        }
+    }
+}
+
+fn uploadEmbedded(k: *const Kernels, s: Stream, c: Config, w: weights.Engram, r: *const er.Reader, sc: *Scratch, rows: usize, heads: usize) !void {
+    const pairs = rows * heads;
+    const raw_bytes = pairs * r.row_bytes;
+    if (c.engram_fp8_embedding) {
+        try sc.dev_raw.uploadAsync(0, sc.host_rows[0..raw_bytes], s.handle);
+        try k.ops.embed(s, sc.dev_raw.ptr, w.head_norms, norm_eps, sc.dev_emb.ptr, rows, heads, c.engram_dim);
+    } else {
+        const emb = sc.host_emb[0 .. pairs * c.engram_dim];
+        normalizeBf16Rows(sc.host_rows[0..raw_bytes], w.host_head_norms, emb, rows, heads, c.engram_dim);
+        try sc.dev_emb.uploadAsync(0, std.mem.sliceAsBytes(emb), s.handle);
+    }
+}
+
 /// Rank partial sums `out` (`fp32 [rows, 5 * hidden]`) for `tokens[skip..]` using `0..skip` as n-gram history.
 pub fn partialWindow(k: *const Kernels, s: Stream, c: Config, w: weights.Engram, r: *er.Reader, sc: *Scratch, tokens: []const u32, positions: []const u32, skip: usize, out: u64) !void {
     if (tokens.len <= skip) return;
@@ -145,12 +188,11 @@ pub fn partialWindow(k: *const Kernels, s: Stream, c: Config, w: weights.Engram,
     const heads = w.part.heads.len;
     const all_pairs = tokens.len * heads;
     const pairs = rows * heads;
-    const raw_bytes = pairs * ep.row_bytes;
+    const raw_bytes = pairs * r.row_bytes;
     try er.hashRank(c, w.slot, w.part, w.map, tokens, positions, sc.idx[0..all_pairs], sc.mask[0..tokens.len]);
     if (skip > 0) std.mem.copyForwards(u8, sc.mask[0..rows], sc.mask[skip..][0..rows]);
     try r.fetch(slot_idx, sc.idx[skip * heads ..][0..pairs], sc.host_rows[0..raw_bytes]);
-    try sc.dev_raw.uploadAsync(0, sc.host_rows[0..raw_bytes], s.handle);
-    try k.ops.embed(s, sc.dev_raw.ptr, w.head_norms, norm_eps, sc.dev_emb.ptr, rows, heads, c.engram_dim);
+    try uploadEmbedded(k, s, c, w, r, sc, rows, heads);
     try k.lane.matmulF32(s, sc.dev_emb.ptr, w.part.cols.len, rows, w.proj, out, sc.dev_part.ptr);
     if (w.bias) |b| try k.ops.bias(s, out, b, out, rows, projections * c.hidden);
 }
@@ -177,10 +219,9 @@ pub fn partialWindows(k: *const Kernels, s: Stream, c: Config, w: weights.Engram
     }
     if (rows == 0) return;
     const pairs = rows * heads;
-    const raw_bytes = pairs * ep.row_bytes;
+    const raw_bytes = pairs * r.row_bytes;
     try r.fetch(slot_idx, sc.idx[0..pairs], sc.host_rows[0..raw_bytes]);
-    try sc.dev_raw.uploadAsync(0, sc.host_rows[0..raw_bytes], s.handle);
-    try k.ops.embed(s, sc.dev_raw.ptr, w.head_norms, norm_eps, sc.dev_emb.ptr, rows, heads, c.engram_dim);
+    try uploadEmbedded(k, s, c, w, r, sc, rows, heads);
     try k.lane.matmulF32(s, sc.dev_emb.ptr, w.part.cols.len, rows, w.proj, out, sc.dev_part.ptr);
     if (w.bias) |b| try k.ops.bias(s, out, b, out, rows, projections * c.hidden);
 }
@@ -204,6 +245,25 @@ pub fn finish(k: *const Kernels, s: Stream, c: Config, w: weights.Engram, sc: *S
     try sc.dev_mask.uploadAsync(0, m, s.handle);
     const gw: GateWeights = .{ .norm_keys = w.norm_keys, .norm_queries = w.norm_queries, .pre_gamma = w.pre_gamma, .stream_scales = w.stream_scales };
     try k.ops.gate(s, gw, streams_in, sum, sc.dev_mask.ptr, engram_out, streams_out, rows, c.hidden);
+}
+
+test "normalizeBf16Rows matches exact BF16 per-head RMSNorm without FP8 rounding" {
+    const testing = std.testing;
+    const dim: usize = 4;
+    const raw_f32 = [_]f32{ 1.0, 2.0, -2.0, 1.0 };
+    const gam_f32 = [_]f32{ 0.5, 1.0, 1.5, 2.0 };
+    var raw_bytes: [dim * 2]u8 = undefined;
+    var gam_bytes: [dim * 2]u8 = undefined;
+    for (0..dim) |j| {
+        std.mem.writeInt(u16, raw_bytes[2 * j ..][0..2], bf16.bits(raw_f32[j]), .little);
+        std.mem.writeInt(u16, gam_bytes[2 * j ..][0..2], bf16.bits(gam_f32[j]), .little);
+    }
+    var out: [dim]u16 = undefined;
+    normalizeBf16Rows(&raw_bytes, &gam_bytes, &out, 1, 1, dim);
+    const inv: f32 = 1.0 / @sqrt(10.0 / 4.0 + norm_eps);
+    for (0..dim) |j| {
+        try testing.expectEqual(bf16.bits((raw_f32[j] * inv) * gam_f32[j]), out[j]);
+    }
 }
 
 test "cuda_engram launchers compile on host without embedded fatbins" {

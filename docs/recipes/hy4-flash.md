@@ -29,39 +29,40 @@ output.
   shared expert at full width.
 - iHC: 4 residual streams with fp32 pre/post mixes around every attention and MLP sublayer; `hc_head` collapses streams
   before the final norm and fp32 `lm_head`.
-- Engram on layers 1, 11, 21, 31 (0-based; config ids 2, 12, 22, 32): 16 prime-sized heads per layer, packed offline
-  with `tf-hy4-engram-pack` into 100 B/row FP8 (`engram_layer{1,11,21,31}.hy4e`, 61.47 GiB total) and read per rank
-  from NVMe (`TF_HY4_ENGRAM_MODE=nvme`, default) or host RAM (`TF_HY4_ENGRAM_MODE=resident`).
+- Engram on layers 1, 11, 21, 31 (0-based; config ids 2, 12, 22, 32): 16 prime-sized heads per layer. When
+  `engram_fp8_embedding` is `false` (unmodified `tencent/Hy4-flash-FP8`), BF16 rows (192 B/row) are read directly from
+  the checkpoint's safetensors shards in NVMe (`TF_HY4_ENGRAM_MODE=nvme`, default) or host RAM
+  (`TF_HY4_ENGRAM_MODE=resident`). When `engram_fp8_embedding` is `true`, tables are packed offline with
+  `tf-hy4-engram-pack` into 100 B/row FP8 (`engram_layer{1,11,21,31}.hy4e`, 61.47 GiB total) and served from
+  `TF_HY4_ENGRAM_DIR`.
 
 ## Memory per rank
 
 | | `TP=4` (per rank) | `TP=2` (per rank) | `TP=1` |
 |---|---|---|---|
 | Backbone weights (e4m3 codes, fp32 block scales) | 38.40 GiB | 74.80 GiB | 147.58 GiB |
-| Engram rows (100 B/row packed FP8) | 15.37 GiB (NVMe or RAM) | 30.73 GiB (NVMe) | 61.47 GiB |
+| Engram rows (BF16 stored / 100 B packed FP8) | 29.50 / 15.37 GiB | 59.01 / 30.73 GiB | 118.02 / 61.47 GiB |
 | KV per token (`bf16`: 12 indexed layers + group keys + id) | 14,596 bytes | 14,596 bytes | 14,596 bytes |
 | Fixed sliding rings per stream (30 SWA layers + indexer tails) | 152.0 MiB | 152.0 MiB | 152.0 MiB |
 
 ## Build and multi-rank launch
 
-1. Build the offline Engram packer and pack the four Engram tables once from the checkpoint:
-   ```sh
-   zig build hy4-engram-pack
-   ./zig-out/bin/tf-hy4-engram-pack pack /path/to/Hy4-flash-FP8 /path/to/hy4-engram
-   ```
-2. Build the native CUDA server for GB10 (`sm_121`) with RoCE mailbox support:
+1. Build the native CUDA server for GB10 (`sm_121`) with RoCE mailbox support:
    ```sh
    zig build native -Dnvcc=/usr/local/cuda/bin/nvcc -Dtp-nvcc=/usr/local/cuda/bin/nvcc -Dsm=121 -Doptimize=ReleaseFast
    ```
-3. Launch `TP=2` or `TP=4` with `--precision full`, a shared `TF_RANK_SECRET_FILE` across hosts, and `TF_HY4_ENGRAM_DIR=/path/to/hy4-engram`:
+2. Launch `TP=2` or `TP=4` on unmodified `tencent/Hy4-flash-FP8` (`engram_fp8_embedding: false`) with `--precision full`
+   and a shared `TF_RANK_SECRET_FILE` across hosts:
    ```sh
    TF_RANK_SECRET_FILE=/path/to/rank.key \
-   TF_HY4_ENGRAM_DIR=/path/to/hy4-engram \
    TF_TP_ROCE_FAST=1 TF_TP_MAILBOX_MAX_KB=1024 \
    ./zig-out/native/bin/tensorfold-native serve /path/to/Hy4-flash-FP8 --precision full --tp 2 --rank <0|1> --master <RANK0_IP> --context 32768 --parallel 8
    ```
+   For checkpoints with `"engram_fp8_embedding": true`, pack the four Engram tables once with `zig build hy4-engram-pack`
+   and `./zig-out/bin/tf-hy4-engram-pack pack /path/to/Hy4-flash-FP8 /path/to/hy4-engram`, then pass
+   `TF_HY4_ENGRAM_DIR=/path/to/hy4-engram`.
    On a switchless 4-rank ConnectX-7 ring, add `TF_TP_ROCE_RELAY=1` and a ring `NCCL_GRAPH_FILE`; optionally set
-   `TF_HY4_ENGRAM_MODE=resident` on `TP=4` to keep each rank's 15.37 GiB Engram slice resident in RAM.
+   `TF_HY4_ENGRAM_MODE=resident` on `TP=4` to keep each rank's Engram slice resident in RAM.
 
 ## Measured throughput and parity on GB10 (`sm_121`)
 

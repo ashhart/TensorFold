@@ -83,7 +83,7 @@ pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8,
     const c = config.Config.read(gpa, io, dir) catch return 0;
     const w_bytes: u64 = memory.weightBytes(c, rank, world, .packed_) catch return 0;
     const mode = fwd.parseEngramMode() catch .nvme;
-    const e_bytes: u64 = if (mode == .resident) (memory.engramTableBytes(c, rank, world, .packed_) catch 0) else 0;
+    const e_bytes: u64 = if (mode == .resident) (memory.engramTableBytes(c, rank, world, if (c.engram_fp8_embedding) .packed_ else .stored) catch 0) else 0;
     return w_bytes + e_bytes;
 }
 
@@ -96,7 +96,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (kernels != null) return error.CapturedKernels;
     const sm = try ctx.capability();
     try admit(sm, o.tp, o.rank);
-    const priority_copies = try cuda.priority_copies.read("TF_HY4_COPIES", o.drafts);
+    const priority_copies = try @import("sys").environment.read(bool, "TF_HY4_COPIES", o.drafts);
     const engram_mode = try fwd.parseEngramMode();
     const engram_cache = try fwd.parseEngramCache();
     const c = try config.Config.read(gpa, io, dir);

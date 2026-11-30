@@ -6,6 +6,7 @@ const config = @import("config.zig");
 const engram_hash = @import("engram_hash.zig");
 const partition = @import("partition.zig");
 const ep = @import("../engram_fp8.zig");
+const pack = @import("engram_pack.zig");
 
 const Config = config.Config;
 const Io = std.Io;
@@ -27,13 +28,13 @@ pub fn hashRank(c: Config, slot: usize, part: partition.Engram, map: []const u8,
     }
 }
 
-fn loadResidentSlice(gpa: std.mem.Allocator, io: Io, path: []const u8, share: partition.Share) ![]u8 {
-    const total_bytes = try std.math.mul(usize, share.len, ep.row_bytes);
+fn loadResidentSlice(gpa: std.mem.Allocator, io: Io, path: []const u8, base_offset: u64, row_bytes: usize, share: partition.Share) ![]u8 {
+    const total_bytes = try std.math.mul(usize, share.len, row_bytes);
     const buf = try gpa.alloc(u8, total_bytes);
     errdefer gpa.free(buf);
     const file = try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
-    const start_off = ep.header_bytes + @as(u64, share.lo) * ep.row_bytes;
+    const start_off = base_offset + @as(u64, share.lo) * row_bytes;
     const step: usize = 64 << 20;
     var done: usize = 0;
     while (done < total_bytes) {
@@ -54,12 +55,13 @@ pub const Reader = struct {
     at: Rank,
     part: partition.Engram,
     mode: Mode,
+    row_bytes: usize = ep.row_bytes,
     slots: []usize,
     shares: []partition.Share,
     nvme: ?*er.Rows = null,
     resident: [][]u8 = &.{},
 
-    /// Opens `slots` (indices in `0..4` for layers `1, 11, 21, 31`) of rank `at` from `<dir>/engram_layer<L>.hy4e`.
+    /// Opens `slots` (indices in `0..4` for layers `1, 11, 21, 31`) from `.hy4e` (FP8) or safetensors shards (BF16).
     pub fn open(gpa: std.mem.Allocator, io: Io, dir: []const u8, c: Config, at: Rank, slots_in: []const usize, mode: Mode, cache_rows: u32) !Reader {
         if (slots_in.len == 0) return error.NoEngramLayers;
         var why: config.Why = .{};
@@ -69,6 +71,7 @@ pub const Reader = struct {
         errdefer gpa.free(slots);
         const shares = try gpa.alloc(partition.Share, slots.len);
         errdefer gpa.free(shares);
+        const rb: usize = if (c.engram_fp8_embedding) ep.row_bytes else c.engram_dim * 2;
 
         var paths = try gpa.alloc([]u8, slots.len);
         var paths_made: usize = 0;
@@ -76,36 +79,48 @@ pub const Reader = struct {
             for (paths[0..paths_made]) |p| gpa.free(p);
             gpa.free(paths);
         }
+        var bases = try gpa.alloc(u64, slots.len);
+        defer gpa.free(bases);
         var specs = try gpa.alloc(er.OpenSpec, slots.len);
         defer gpa.free(specs);
 
         for (slots, 0..) |slot, i| {
             if (slot >= config.engram_layers) return error.BadEngramSlot;
             const layer: usize = c.engram_ids[slot] - 1;
-            var nbuf: [64]u8 = undefined;
-            const p = try std.fs.path.join(gpa, &.{ dir, try ep.fileName(&nbuf, layer) });
-            paths[i] = p;
-            paths_made += 1;
-
-            const file = try Io.Dir.cwd().openFile(io, p, .{});
-            defer file.close(io);
-            var hb: [ep.header_bytes]u8 = undefined;
-            if (try file.readPositionalAll(io, &hb, 0) != ep.header_bytes) return error.BadHy4EngramPack;
-            const h = try ep.Header.parse(&hb, try file.length(io));
             var total_rows: u64 = 0;
             for (c.engram_sizes[slot]) |sz| total_rows += sz;
-            if (h.layer != layer or ep.dim != c.engram_dim or h.rows != total_rows) return error.BadHy4EngramPack;
+            if (c.engram_fp8_embedding) {
+                var nbuf: [64]u8 = undefined;
+                const p = try std.fs.path.join(gpa, &.{ dir, try ep.fileName(&nbuf, layer) });
+                paths[i] = p;
+                paths_made += 1;
+                bases[i] = ep.header_bytes;
+
+                const file = try Io.Dir.cwd().openFile(io, p, .{});
+                defer file.close(io);
+                var hb: [ep.header_bytes]u8 = undefined;
+                if (try file.readPositionalAll(io, &hb, 0) != ep.header_bytes) return error.BadHy4EngramPack;
+                const h = try ep.Header.parse(&hb, try file.length(io));
+                if (h.layer != layer or ep.dim != c.engram_dim or h.rows != total_rows) return error.BadHy4EngramPack;
+            } else {
+                const loc = try pack.locateTable(gpa, io, dir, layer);
+                paths[i] = loc.shard_path;
+                paths_made += 1;
+                bases[i] = loc.data_offset;
+                if (loc.rows != total_rows) return error.UnexpectedTensor;
+            }
             const share = part.rows(c, slot);
             shares[i] = share;
             specs[i] = .{
-                .path = p,
+                .path = paths[i],
+                .base_offset = bases[i],
                 .lo = share.lo,
                 .len = share.len,
-                .row_bytes = ep.row_bytes,
+                .row_bytes = @intCast(rb),
             };
         }
 
-        var r: Reader = .{ .gpa = gpa, .c = c, .at = at, .part = part, .mode = mode, .slots = slots, .shares = shares };
+        var r: Reader = .{ .gpa = gpa, .c = c, .at = at, .part = part, .mode = mode, .row_bytes = rb, .slots = slots, .shares = shares };
         switch (mode) {
             .nvme => {
                 const cap = @max(cache_rows, 4096);
@@ -121,8 +136,8 @@ pub const Reader = struct {
                     for (res[0..made]) |s| gpa.free(s);
                     gpa.free(res);
                 }
-                for (paths, shares, res) |p, share, *dst| {
-                    dst.* = try loadResidentSlice(gpa, io, p, share);
+                for (paths, bases, shares, res) |p, base_off, share, *dst| {
+                    dst.* = try loadResidentSlice(gpa, io, p, base_off, rb, share);
                     made += 1;
                 }
                 r.resident = res;
@@ -157,10 +172,11 @@ pub const Reader = struct {
         }
     }
 
-    /// Fetches `idx` (`[idx.len]` global row ids in this rank's share) as contiguous 100-byte records into `out`.
+    /// Fetches `idx` (`[idx.len]` global row ids in this rank's share) as contiguous `r.row_bytes` records into `out`.
     pub fn fetch(r: *Reader, slot_idx: usize, idx: []const i64, out: []u8) !void {
         if (slot_idx >= r.slots.len) return error.BadEngramSlot;
-        if (out.len != try std.math.mul(usize, idx.len, ep.row_bytes)) return error.BadEngramRows;
+        const rb = r.row_bytes;
+        if (out.len != try std.math.mul(usize, idx.len, rb)) return error.BadEngramRows;
         switch (r.mode) {
             .nvme => try r.nvme.?.rawRows(slot_idx, idx, out),
             .resident => {
@@ -170,8 +186,8 @@ pub const Reader = struct {
                     if (id < 0) return error.EngramRowOutsideShard;
                     const u: usize = @intCast(id);
                     if (u < sh.lo or u >= sh.lo + sh.len) return error.EngramRowOutsideShard;
-                    const off = (u - sh.lo) * ep.row_bytes;
-                    @memcpy(out[k * ep.row_bytes ..][0..ep.row_bytes], src[off..][0..ep.row_bytes]);
+                    const off = (u - sh.lo) * rb;
+                    @memcpy(out[k * rb ..][0..rb], src[off..][0..rb]);
                 }
             },
         }

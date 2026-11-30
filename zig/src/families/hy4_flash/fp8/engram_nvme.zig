@@ -6,6 +6,7 @@ const Io = std.Io;
 
 pub const OpenSpec = struct {
     path: []const u8,
+    base_offset: u64 = ep.header_bytes,
     lo: u64,
     len: u64,
     row_bytes: u32,
@@ -15,6 +16,7 @@ const Entry = struct { slot: usize, prev: ?usize, next: ?usize, row_id: u64 };
 
 const Table = struct {
     file: Io.File,
+    base_offset: u64,
     lo: u64,
     len: u64,
     rb: usize,
@@ -36,7 +38,7 @@ const Table = struct {
         errdefer gpa.free(buf);
         const entries = try gpa.alloc(Entry, cap);
         errdefer gpa.free(entries);
-        return .{ .file = file, .lo = spec.lo, .len = spec.len, .rb = rb, .cap = cap, .buf = buf, .entries = entries };
+        return .{ .file = file, .base_offset = spec.base_offset, .lo = spec.lo, .len = spec.len, .rb = rb, .cap = cap, .buf = buf, .entries = entries };
     }
 
     fn deinit(t: *Table, gpa: std.mem.Allocator, io: Io) void {
@@ -79,7 +81,7 @@ const Table = struct {
             t.touch(victim);
             break :blk victim;
         };
-        const off = ep.header_bytes + row_id * @as(u64, t.rb);
+        const off = t.base_offset + row_id * @as(u64, t.rb);
         const rec = t.buf[slot * t.rb ..][0..t.rb];
         if (try t.file.readPositionalAll(io, rec, off) != t.rb) return error.ShortRead;
         try t.map.put(gpa, row_id, slot);

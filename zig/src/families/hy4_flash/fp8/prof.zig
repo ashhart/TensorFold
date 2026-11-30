@@ -67,9 +67,8 @@ pub fn nowNs() i64 {
     return @as(i64, @intCast(ts.sec)) * std.time.ns_per_s + @as(i64, @intCast(ts.nsec));
 }
 
-pub fn enabled() bool {
-    const v = @import("profile").lookup("TF_HY4_PROF") orelse return false;
-    return v.len > 0 and v[0] != '0';
+pub fn enabled() !bool {
+    return sys.environment.read(bool, "TF_HY4_PROF", false);
 }
 
 pub const Prof = struct {
