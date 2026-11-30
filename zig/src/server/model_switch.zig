@@ -147,7 +147,8 @@ pub fn object(a: Allocator, sw: *const Switch) !json.Value {
     try o.put(a, "model", .{ .string = if (sw.gen) |g| g.name else "" });
     try o.put(a, "baseline_bytes", try json.intValue(a, sw.readings.baseline_bytes));
     try o.put(a, "released_bytes", try json.intValue(a, sw.readings.released_bytes));
-    if (sw.problem.len > 0) try o.put(a, "problem", .{ .string = sw.problem });
+    // the words live in the switch's own buffer, which a later attempt overwrites: the reply keeps its own copy
+    if (sw.problem.len > 0) try o.put(a, "problem", .{ .string = try a.dupe(u8, sw.problem) });
     return .{ .object = o };
 }
 
@@ -470,6 +471,7 @@ test {
     _ = @import("model_switch_text.zig");
     _ = @import("model_switch_generation.zig");
     _ = @import("model_switch_fixture.zig");
+    _ = @import("model_switch_install_test.zig");
     _ = @import("model_switch_test.zig");
     _ = @import("model_switch_states_http_test.zig");
     _ = @import("model_switch_review_http_test.zig");
