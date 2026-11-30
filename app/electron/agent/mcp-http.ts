@@ -73,8 +73,7 @@ export class McpHttpTransport {
     this.active.add(controller)
     const timer = setTimeout(abort, timeoutMs)
     try {
-      const response = await this.fetch('POST', body, controller.signal)
-      if (requestState) { requestState.transmitted = true; requestState.pending = true }
+      const response = await this.fetch('POST', body, controller.signal, requestState)
       if (response.status === 404 && this.session) {
         this.expired = true
         this.session = null
@@ -119,7 +118,9 @@ export class McpHttpTransport {
     }
   }
 
-  private async fetch(method: 'POST' | 'DELETE', body: string | undefined, signal: AbortSignal): Promise<Response> {
+  private async fetch(
+  method: 'POST' | 'DELETE', body: string | undefined, signal: AbortSignal, requestState?: McpHttpRequestState,
+  ): Promise<Response> {
     const work = async () => {
     const target = await resolveConnectorRequest(this.url, 'MCP endpoint', {
       allowPrivateNetwork: this.config.allowPrivateNetwork === true, lookup: this.deps.lookup,
@@ -129,6 +130,7 @@ export class McpHttpTransport {
     if (body !== undefined) headers['content-type'] = 'application/json'
     if (this.session) headers['mcp-session-id'] = this.session
     if (this.protocol) headers['mcp-protocol-version'] = this.protocol
+    if (requestState) { requestState.transmitted = true; requestState.pending = true }
     const response = await createPinnedFetch(target, this.deps.fetchImpl ?? fetch)(this.url, {
       method, headers, body, redirect: 'error', signal,
     })

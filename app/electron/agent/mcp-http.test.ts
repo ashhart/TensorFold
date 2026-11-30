@@ -19,11 +19,18 @@ async function main() {
     { key: 'bad\r\nvalue' }, { key: 'x'.repeat(17000) }, { Cookie: 'secret' }, { 'proxy-secret': 'secret' }]) assert.throws(() => mcpHttpHeaders(headers))
   assert.deepEqual(mcpHttpHeaders({ Authorization: 'Bearer synthetic' }), { authorization: 'Bearer synthetic' })
   const calls: { method: string; rpc?: any; headers: http.IncomingHttpHeaders }[] = []
+  // Node 22 provides this ES2024 API while tsconfig intentionally retains the ES2022 library.
+  const promiseWithResolvers = Promise as unknown as {
+    withResolvers<T>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void; reject: (reason?: unknown) => void }
+  }
+  const { promise: heldRequestSeen, resolve: heldRequestReceived } = promiseWithResolvers.withResolvers<void>()
+  const { promise: cancellationSeen, resolve: cancellationReceived } = promiseWithResolvers.withResolvers<void>()
   let mode = 'normal'
   const server = http.createServer(async (req, res) => {
     let data = ''; for await (const chunk of req) data += chunk
     const rpc = data ? JSON.parse(data) : undefined
     calls.push({ method: req.method!, rpc, headers: req.headers })
+    if (rpc?.method === 'notifications/cancelled') cancellationReceived()
     if (req.method === 'DELETE' || rpc?.id === undefined) { res.writeHead(req.method === 'DELETE' ? 204 : 202); res.end(); return }
     if (rpc.method === 'initialize') {
       res.setHeader('Mcp-Session-Id', mode === 'bad-session' ? 'bad session' : 'synthetic-session')
@@ -37,6 +44,7 @@ async function main() {
       if (mode === 'redirect') { res.writeHead(307, { Location: '/redirected' }); res.end(); return }
       if (mode === 'disconnect') { req.socket.destroy(); return }
       if (mode === 'hang') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(': waiting\n\n'); return }
+      if (mode === 'hold-headers' && rpc.id) { heldRequestReceived(); return }
       if (mode === 'wrong-type') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('no'); return }
       if (mode === 'oversized') { res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 9000000 }); res.end(); return }
       if (mode === 'mismatch') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id + 1, result: {} })); return }
@@ -118,6 +126,18 @@ async function main() {
     mode = 'normal'; const t2 = direct(); await t2.initialize(); mode = 'hang'
     const controller = new AbortController(), pending = t2.request('tools/call', {}, 2000, controller.signal)
     setTimeout(() => controller.abort(), 30); await assert.rejects(pending, /cancelled/); await t2.close()
+    mode = 'normal'; const held = direct(); await held.initialize()
+    const heldStart = calls.length, heldController = new AbortController()
+    mode = 'hold-headers'
+    const heldPending = held.request('tools/call', {}, 2000, heldController.signal)
+    await Promise.race([heldRequestSeen, delay(2000).then(() => { throw new Error('Timed out waiting for the held-header tools/call POST') })])
+    heldController.abort()
+    await assert.rejects(heldPending, /cancelled|timed out/)
+    await Promise.race([cancellationSeen, delay(2000).then(() => { throw new Error('Timed out waiting for the held-header cancellation POST') })])
+    const heldCalls = calls.slice(heldStart)
+    assert.deepEqual(heldCalls.map((call) => call.rpc?.method), ['tools/call', 'notifications/cancelled'])
+    assert.equal(heldCalls[1].rpc.params?.requestId, heldCalls[0].rpc.id)
+    await held.close()
     for (const failure of ['bad-session', 'bad-version']) {
       mode = failure; const t = direct(); await assert.rejects(t.initialize(), /invalid session|unsupported initialization/); await t.close()
     }
@@ -169,6 +189,20 @@ async function main() {
   await assert.rejects(delayed.request('initialize', {}, 20), /cancelled|timed out/)
   resolveDns([{ address: '127.0.0.1', family: 4 }]); await new Promise((resolve) => setImmediate(resolve))
   assert.equal(sent, 0, 'late DNS cannot send past deadline'); await delayed.close()
+  let dnsAttempts = 0, dnsFailurePosts = 0
+  const dnsFailure = new McpHttpTransport({ ...config, url: 'https://mcp.example.com/mcp' }, () => {}, () => {}, {
+    lookup: async () => {
+      dnsAttempts++
+      if (dnsAttempts === 1) throw new Error('Synthetic DNS-only failure')
+      return [{ address: '127.0.0.1', family: 4 }]
+    },
+    fetchImpl: (async () => { dnsFailurePosts++; return new Response(null, { status: 202 }) }) as typeof fetch,
+  })
+  await assert.rejects(dnsFailure.request('tools/call', {}), /transport failed/)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(dnsAttempts, 1, 'a DNS-only failure makes no cancellation lookup')
+  assert.equal(dnsFailurePosts, 0, 'a DNS-only failure sends neither its POST nor cancellation')
+  await dnsFailure.close()
   type SyntheticPost = { id?: number; method: string; params?: Record<string, unknown> }
   const posted: SyntheticPost[] = []
   const synthetic = new McpHttpTransport({ ...config, url: 'https://mcp.example.com/mcp' }, () => {}, () => {}, {

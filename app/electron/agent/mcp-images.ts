@@ -152,7 +152,7 @@ export function mcpOpenAiChatBody(p: {
   modelSettings?: EngineModelGenerationSettings
   maxOutputTokens?: number
   modelPreview?: boolean
-  modelComparisonOwner?: boolean
+  modelComparisonOwner?: symbol
   disableThinking?: boolean
   reasoningEffort?: string | null
   greedyOnly?: boolean

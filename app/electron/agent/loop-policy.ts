@@ -142,7 +142,7 @@ export const DEFAULT_CONTEXT_LIMIT = 128_000
 export const THRASH_LIMIT = 3
 // Halt a doom loop: the same exact action repeated this many times (even when it
 // "succeeds") earns a stop-repeating nudge. Catches small local models that loop.
-const REPEAT_LIMIT = 3
+export const REPEAT_LIMIT = 3
 // After this many runaway intra-generation repetition loops in one run, stop the
 // run outright rather than nudging again — the model is too degenerate to recover.
 export const MAX_TEXT_LOOP_BREAKS = 2

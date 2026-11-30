@@ -24,7 +24,7 @@ import { messagesWithSystemPromptSnapshot, refreshSystemPromptSnapshot } from '.
 import { withEphemeralChannelPrompt } from './channel-prompt'
 import { createTurnStats, finalizeTurnStats, recordToolCalls } from './turn-stats'
 import { chatPrompt, renderDurableProjectMemoryPrompt, replacePrimarySystemPrompt, systemPrompt } from './loop-prompt'
-import { CHAT_MAX_STEPS, DEFAULT_CONTEXT_LIMIT, MAX_GOAL_ITERS, MAX_PARALLEL_READ_TOOLS, MAX_STEPS, PARALLEL_READ_ONLY_TOOLS, pluginToolSchemas, providerNeedsTextLoopBreaker, reconcileOrphanedToolCalls, textTruncationAction, verifyOnStopSnapshot } from './loop-policy'
+import { CHAT_MAX_STEPS, DEFAULT_CONTEXT_LIMIT, MAX_GOAL_ITERS, MAX_PARALLEL_READ_TOOLS, MAX_STEPS, PARALLEL_READ_ONLY_TOOLS, REPEAT_LIMIT, pluginToolSchemas, providerNeedsTextLoopBreaker, reconcileOrphanedToolCalls, resolveRunInstructionGraph, textTruncationAction, verifyOnStopSnapshot } from './loop-policy'
 import { compactThread } from './loop-compaction'
 import { verifyGoal } from './loop-children'
 import { runGraceTurn } from './loop-agent-summary'

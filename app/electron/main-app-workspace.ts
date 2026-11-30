@@ -85,6 +85,7 @@ interface MainAppWorkspaceDeps {
   ticketWorkerRuntime: TicketWorkerRuntime
   startThreadRun: ThreadRuntime['startThreadRun']
   guideThreadRun: ThreadRuntime['guideThreadRun']
+  roomRouteHandoff: ThreadRuntime['roomRouteHandoff']
   cancelThreadRun: ThreadRuntime['cancelThreadRun']
   setWorkspaceRuntimeIpc(runtime: WorkspaceRuntimeIpc): void
   setRemoteHostApi(runtime: MainAppRemoteHostApi): void
@@ -94,7 +95,7 @@ export function registerMainAppWorkspace(deps: MainAppWorkspaceDeps): void {
 const {
   agent, remoteServer, webhookServer, sshManager, connectorRuntime, workspaceMutationGuard,
   checkpoints, loopHost, workspaceApi, ticketWorkerRuntime, startThreadRun, guideThreadRun,
-  cancelThreadRun, setWorkspaceRuntimeIpc, setRemoteHostApi,
+  roomRouteHandoff, cancelThreadRun, setWorkspaceRuntimeIpc, setRemoteHostApi,
 } = deps
 const {
   aborters, roomAborters, abortAndWaitMissionsForArchive, emitRoom, emitTicket, emitJob,
@@ -240,4 +241,3 @@ setRemoteHostApi(createRemoteHostApi({
   cancelRoomRun: workspaceApi.cancelRoomRun,
 }))
 }
-
