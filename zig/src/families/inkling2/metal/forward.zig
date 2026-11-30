@@ -6,6 +6,7 @@ const layer_plan = @import("../plan.zig");
 const ap = @import("attention_plan.zig");
 const attention = @import("attention.zig");
 const glue = @import("glue.zig");
+const metal_reset = @import("reset.zig");
 const experts = @import("experts.zig");
 const loop = @import("loop.zig");
 const dense_mma = @import("dense.zig");
@@ -169,10 +170,9 @@ pub fn canPreFuse(v: *const layer_plan.Visit) bool {
 pub fn canPreFuseNorm(plan: *const layer_plan.Plan, v: *const layer_plan.Visit) bool {
     return canPreFuse(v) and !v.hasMessages() and plan.at(v.layer).kind == .local;
 }
-
 fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, rows: usize) void {
-    for (0..rows) |i| {
-        // The second completed block of the previous pass is B12; its final p is P18.
+    // The second completed block of the previous pass is B12; its final p is P18.
+    if (m.batch_reset) metal_reset.copyBF16Rows(m, e, at(s.blocks, 2 * state.hidden * 2), at(s.bank0, 0), rows) else for (0..rows) |i| {
         copyBf16(m, e, at(s.blocks, (i * state.block_slots + 2) * state.hidden * 2), row(s.bank0, i, state.hidden * 2), state.hidden);
     }
     copyBf16(m, e, at(s.p, 0), at(s.bank1, 0), rows * state.hidden);
@@ -191,7 +191,7 @@ fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scra
     if (pre_fused_norm) return;
     if (!pre_fused) {
         const q = m.weights.attn_queries[v.layer - 1];
-        for (0..lp.attn_queries) |role| {
+        if (m.batch_reset) metal_reset.cachedAR(m, e, s, v, rows) else for (0..lp.attn_queries) |role| {
             const query = at(q.buffer, q.offset + role * state.hidden * 4);
             for (0..rows) |i| glue.cachedAr(&m.glue, e, at(s.blocks, i * state.block_slots * state.hidden * 2), row(s.partial, i, state.hidden * 4), at(s.block_inv_rms, i * state.block_slots * 4), query, arRow(s, role, rows, i, false), lp.attn_sources, 1);
         }

@@ -11,6 +11,7 @@ test {
     _ = @import("loop.zig");
     _ = @import("loop_model.zig");
     _ = @import("loop_model_test.zig");
+    _ = @import("metal/reset_batch_test.zig");
     _ = @import("prompt.zig");
     _ = @import("template_test.zig");
     _ = @import("tokenizer_test.zig");
