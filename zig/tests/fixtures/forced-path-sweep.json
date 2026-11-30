@@ -38,6 +38,7 @@
     "TF_GLM_CONTEXT_CEILING",
     "TF_GLM_RANK",
     "TF_GLM_WORLD",
+    "TF_INKLING2_BATCH_RESET",
     "TF_INKLING2_CKPT",
     "TF_INKLING2_DIR",
     "TF_INKLING2_DRAFT_HEAD_Q4",
@@ -601,6 +602,26 @@
         },
         {
           "value": "ragged_m_n"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_BATCH_RESET",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "batch-reset",
+      "selector": "zig/src/families/inkling2/metal/model.zig:307; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179",
+      "alternatives": [
+        {
+          "value": null
+        },
+        {
+          "value": "1",
+          "expect": "equal"
         }
       ],
       "family": "inkling2"

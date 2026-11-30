@@ -20,7 +20,7 @@ const backend = @import("src/families/inkling2/metal/backend.zig");
 const tree = @import("inkling2_tree_plan");
 const sample = @import("src/families/inkling2/metal/sample.zig");
 const glue = @import("inkling2_glue_plan");
-const ck = @import("core").checkpoint_metal;
+const ck = @import("src/core/checkpoint_metal.zig");
 const t = std.testing;
 
 fn isInkling(sw: generated.Switch) bool {
@@ -93,17 +93,17 @@ const Record = struct {
         groups: mtl.Size = mtl.Size.of(0, 0, 0),
         threads: mtl.Size = mtl.Size.of(0, 0, 0),
     };
-    fn setPipeline(r: *Record, pipe: u32) void {
+    pub fn setPipeline(r: *Record, pipe: u32) void {
         r.current.pipeline = pipe;
     }
-    fn setBuffer(r: *Record, _: mtl.Buffer, _: usize, _: usize) void {
+    pub fn setBuffer(r: *Record, _: mtl.Buffer, _: usize, _: usize) void {
         _ = r;
     }
-    fn setValue(r: *Record, value: anytype, slot: usize) void {
+    pub fn setValue(r: *Record, value: anytype, slot: usize) void {
         std.debug.assert(slot == 2);
         r.current.args = .{ .rows = value.rows, .n = value.n, .k = value.k, .ldy = value.ldy };
     }
-    fn dispatchGroups(r: *Record, groups: mtl.Size, threads: mtl.Size) void {
+    pub fn dispatchGroups(r: *Record, groups: mtl.Size, threads: mtl.Size) void {
         r.current.groups = groups;
         r.current.threads = threads;
         r.launches[r.count] = r.current;
@@ -238,12 +238,17 @@ fn drawMode(value: ?[]const u8) !void {
 
 fn modelFamily(value: ?[]const u8) !void {
     const v = value orelse return error.MissingFamilyValue;
+    const small_header = @embedFile("src/families/inkling2/fixtures/config.json");
+    const modelopt = "\"quant_method\": \"modelopt\",\n    \"quant_algo\": \"NVFP4\"";
+    const exl3_header = "\"quant_method\": \"exl3\", \"format\": \"kortexa-inkling2-exl3-v1\"";
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, small_header, modelopt));
     const json = if (std.mem.eql(u8, v, "small"))
-        @embedFile("src/families/inkling2/fixtures/config.json")
+        try std.mem.replaceOwned(u8, t.allocator, small_header, modelopt, exl3_header)
     else if (std.mem.eql(u8, v, "mini_loop"))
-        @embedFile("src/families/inkling2/fixtures/mini_config.json")
+        try t.allocator.dupe(u8, @embedFile("src/families/inkling2/fixtures/mini_config.json"))
     else
         return error.UnknownModelFamily;
+    defer t.allocator.free(json);
     var why: cfg.Why = .{};
     const parsed = try cfg.parse(t.allocator, json, &why);
     if (std.mem.eql(u8, v, "small")) {
@@ -287,6 +292,11 @@ fn q4Environment(value: ?[]const u8) !void {
     const enabled = try environment.value(bool, "TF_INKLING2_DRAFT_HEAD_Q4", value, false);
     try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
 }
+fn batchReset(value: ?[]const u8) !void {
+    const enabled = try environment.value(bool, "TF_INKLING2_BATCH_RESET", value, false);
+    try t.expectEqual(value != null and std.mem.eql(u8, value.?, "1"), enabled);
+}
+
 fn exl3Rows(value: ?[]const u8) !void {
     const v = value orelse return error.MissingFamilyValue;
     const count: usize = if (std.mem.eql(u8, v, "rows1x2")) 2 else if (std.mem.eql(u8, v, "rows1x4")) 4 else if (std.mem.eql(u8, v, "rows1x8")) 8 else if (std.mem.eql(u8, v, "rows2x8")) 16 else return error.UnknownExl3Rows;
@@ -296,7 +306,7 @@ fn exl3Rows(value: ?[]const u8) !void {
     var expected: [48]u8 = undefined;
     try t.expectEqualStrings(try std.fmt.bufPrint(&expected, "tf_exl3_matmul_{s}", .{v}), exl3_proj.row_groups[index].name(&symbol));
     var pipelines: exl3_proj.Pipelines = undefined;
-    pipelines.rows = @ptrFromInt(0x1000);
+    pipelines.rows = @as([exl3_proj.row_groups.len]mtl.Pipeline, @splat(.{ .id = @ptrFromInt(0x1000) }));
     pipelines.gpu_cores = 40;
     try t.expect(pipelines.takesRows(2304, count));
 }
@@ -316,6 +326,7 @@ fn runHost(sw: generated.Switch) !void {
     if (std.mem.eql(u8, sw.host, "small-layout")) return each(sw, smallLayout);
     if (std.mem.eql(u8, sw.host, "convolution-history")) return each(sw, convolutionHistory);
     if (std.mem.eql(u8, sw.host, "q4-env-parser")) return each(sw, q4Environment);
+    if (std.mem.eql(u8, sw.host, "batch-reset")) return each(sw, batchReset);
     return error.UnknownHostCoverage;
 }
 
@@ -373,8 +384,8 @@ test "every generated Inkling selector and alternative is covered or explicitly 
             host_count += 1;
         }
     };
-    try t.expectEqual(@as(usize, 23), inkling_count);
-    try t.expectEqual(@as(usize, 14), host_count);
+    try t.expectEqual(@as(usize, 24), inkling_count);
+    try t.expectEqual(@as(usize, 15), host_count);
     try t.expectEqual(@as(usize, 9), device_count);
 }
 
@@ -448,4 +459,8 @@ test "planted unequal random-weight-derived output makes the comparator fail" {
     var planted = good;
     planted.combined[3] += 1;
     try t.expectError(error.UnequalLayerOutput, expectLayerOutputEqual(&good, &planted));
+}
+
+test "batched reset opt-in keeps the production scalar outputs and launch metadata" {
+    _ = @import("src/inkling2_reset_production_host_test.zig");
 }
