@@ -60,7 +60,7 @@ pub const AddCase = struct { name: []const u8, elems: usize, at: Offsets = .{}, 
 pub const add_cases = [_]AddCase{
     .{ .name = "random 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 } },
     .{ .name = "cancel 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .cancel },
-    .{ .name = "classes 32", .elems = 32, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
+    .{ .name = "classes 36", .elems = 36, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
 };
 
 /// Planted classes-case inputs; every pair is exercised (elems == len).
@@ -85,22 +85,21 @@ pub const class_pairs = [_][2]u16{
     .{ 0x4f00, 0xb080 }, // 2^31 - 2^-29, huge spread: f32 rounds to 2^31
     .{ 0x42f6, 0xc2f6 }, // ±123 -> +0
     .{ 0x3f00, 0xc000 }, // 0.5 + -2 -> -1.5 exact
-    // The integer-path bound is exponent 7: above it the 32-bit accumulation
-    // overflows and the sum takes the fp path; at and below it cancellation
-    // can reach the F32 subnormals the integer path exists for.
+    // The integer path carries every pair whose nonzero exact sum can be F32-subnormal (FTZ would corrupt it).
+    .{ 0x0400, 0x83ff }, // exp 8 - exp 7*(255/256): exact sum 2^-127 -> 0x0040
+    .{ 0x83ff, 0x0400 }, // same, swapped -> 0x0040
+    .{ 0x8400, 0x03ff }, // both signs reversed: -2^-127 -> 0x8040
+    .{ 0x03ff, 0x8400 }, // same, swapped -> 0x8040
     .{ 0x0380, 0x0380 }, // exp 7 doubled, integer path -> 0x0400
     .{ 0x0400, 0x0400 }, // exp 8 doubled, fp path -> 0x0480
     .{ 0x0480, 0x0480 }, // exp 9 doubled, shift would hit bit 31 -> 0x0500
     .{ 0x0500, 0x0500 }, // exp 10 doubled, wrapped to +0 pre-fix -> 0x0580
     .{ 0x0500, 0x8500 }, // exp 10 cancellation -> +0
     .{ 0x0600, 0x0200 }, // exp 12 + exp 4: half-ulp tie rounds to even -> 0x0600
-    // Mixed normal/subnormal in both operand orders: the exact sum needs the
-    // subnormal term, so a hardware add that flushes it answers 0x0400.
+    // Mixed normal/subnormal in both orders: the exact sum needs the subnormal term a flushing add loses.
     .{ 0x0400, 0x0041 }, // exp 8 + subnormal 65 ulp -> 0x0401
     .{ 0x0041, 0x0400 }, // same, operands swapped -> 0x0401
-    // Smallest normal plus smallest subnormal, both signs and both orders:
-    // the exact sums are 129/128 of the minimum normal, so a sign-field
-    // placement bug in the mixed path answers with the wrong sign.
+    // Min normal plus min subnormal, both signs and orders: exact sums are 129/128 of the minimum normal.
     .{ 0x0080, 0x0001 }, // +min-normal + +min-subnormal -> 0x0081
     .{ 0x0001, 0x0080 }, // same, swapped -> 0x0081
     .{ 0x8080, 0x8001 }, // -min-normal + -min-subnormal -> 0x8081

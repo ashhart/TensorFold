@@ -103,14 +103,16 @@ uint bf16_add_mixed(uint hn, uint hs) {
 // correctly rounded sum. Three paths:
 //   * exactly one BF16-subnormal operand: bf16_add_mixed above (a hardware
 //     add would flush the small operand on FTZ devices).
-//   * otherwise, either exponent > 7: the fp path. No operand is F32-
-//     subnormal, and a nonzero exact sum cannot be one either (both normal
-//     with exponent >= 8 have ulp >= 2^-126, so cancellation stops at the
-//     smallest normal; the remaining pairs are zeros).
-//   * both exponents <= 7: the integer path, needed because cancellation
-//     there can produce an F32-subnormal sum that hardware FTZ would
-//     corrupt. The accumulation stays within int: worst pair
-//     0xff << 22 twice = 0x7f800000.
+//   * otherwise, the fp path when no nonzero exact sum can be F32-
+//     subnormal: same-sign pairs cannot cancel, and opposite-sign pairs
+//     cancel only to their smaller ulp, which is F32-normal for min
+//     exponent >= 8 (ulp >= 2^-126).
+//   * the rest - both exponents <= 7, or opposite-sign pairs touching
+//     exponent 7 - take the integer path: exp-8 against exp-7 cancellation
+//     can produce an F32-subnormal sum (2^-127) that hardware FTZ would
+//     corrupt. The accumulation stays within int: same-sign pairs here
+//     bound each addend at 0xff << 22, and opposite-sign pairs cancel, so
+//     the magnitude never exceeds one addend's 0xff << 23.
 uint bf16_add_bits(uint ha, uint hb) {
     uint ea = (ha >> 7u) & 0xffu;
     uint eb = (hb >> 7u) & 0xffu;
@@ -120,7 +122,10 @@ uint bf16_add_bits(uint ha, uint hb) {
         return bf16_add_mixed(a_sub ? hb : ha, a_sub ? ha : hb);
     }
     if (ea > 7u || eb > 7u) {
-        return floatBitsToUint(bf16_to_f32(ha) + bf16_to_f32(hb));
+        bool differ = ((ha ^ hb) & 0x8000u) != 0u;
+        if (!differ || (ea >= 8u && eb >= 8u)) {
+            return floatBitsToUint(bf16_to_f32(ha) + bf16_to_f32(hb));
+        }
     }
     uint siga = (ea == 0u) ? (ha & 0x7fu) : (0x80u | (ha & 0x7fu));
     uint sigb = (eb == 0u) ? (hb & 0x7fu) : (0x80u | (hb & 0x7fu));
