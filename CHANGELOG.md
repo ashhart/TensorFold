@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 on CUDA: the output gate (z times bf16(sigmoid(g)) at the reference roundings) under the kernel contract; nothing serves it yet (#5538). Thanks to @Bizuayeu.
+
 - XPU: the FlashNext standalone runner builds again as well: it also gets its `device_id` import (#5685, thanks @supernovae).
 
 - CI: pull requests run the Linux jobs; the Windows, macOS and second Linux test jobs run on main, nightly and on demand, where landing trains already cover those platforms.
