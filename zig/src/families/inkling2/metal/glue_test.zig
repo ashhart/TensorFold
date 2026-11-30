@@ -333,9 +333,9 @@ test "glue ownership: the production teardown releases every pipeline exactly on
     const glue = @import("glue.zig");
     const mtl = @import("metal");
     const info = @typeInfo(glue.Pipelines).@"struct";
-    const pipeline_count = blk: {
+    const pipeline_count = comptime blk: {
         var count: usize = 0;
-        for (info.fields) |field| count += switch (@typeInfo(field.type)) {
+        for (info.field_names) |name| count += switch (@typeInfo(@FieldType(glue.Pipelines, name))) {
             .array => |array| array.len,
             else => 1,
         };
