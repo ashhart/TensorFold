@@ -8,8 +8,8 @@ const exact = @import("metal_exact.zig");
 const fwd = k1.forward;
 const fixture = k1.fixture;
 const dump = fixture.dump;
-const n = dump.tokens_n;
 const bound = k1.bound;
+const fs = fixture.sel;
 
 /// Plants: CUDA's row 0 token moved or picks 2 and 3 swapped, a K bit only B's calls flip; f64: bound.Plant on Metal's.
 pub const Plant = enum { none, @"token:1", @"route:1", @"f64:logit", @"f64:route", @"cache:1" };
@@ -41,7 +41,7 @@ fn load(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, man: []const u8, name
 }
 
 /// Gated (`gate`): every token and every ordered route equal; otherwise counts and the logits' worst cosine, info.
-fn compare(a: std.mem.Allocator, name: []const u8, c: k1.config.Config, gate: bool, mine: []const f32, theirs: []const f32, my_routes: []const u32, their_routes: []const u32) bool {
+fn compare(a: std.mem.Allocator, name: []const u8, c: k1.config.Config, n: usize, gate: bool, mine: []const f32, theirs: []const f32, my_routes: []const u32, their_routes: []const u32) bool {
     const slots = c.top_k + 1;
     const t_mine = a.alloc(u32, 2 * n) catch return false;
     const t_theirs = t_mine[n..];
@@ -103,7 +103,7 @@ fn manLine(text: []const u8, key: []const u8) ?[]const u8 {
 pub const Want = struct { layer: ?usize, model: ?[]const u8 };
 
 /// Metal's own arms on every case, every row: bit-equal logits and identical ordered routes.
-fn selfSame(name: []const u8, c: k1.config.Config, a_lg: []const f32, b_lg: []const f32, a_rt: []const u32, b_rt: []const u32) bool {
+fn selfSame(name: []const u8, c: k1.config.Config, n: usize, a_lg: []const f32, b_lg: []const f32, a_rt: []const u32, b_rt: []const u32) bool {
     const v = c.vocab;
     const slots = c.top_k + 1;
     var bits: usize = 0;
@@ -164,20 +164,22 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
             return false;
         }
     }
-    const ids = try a.alloc(u32, n);
+    const ids = try a.alloc(u32, if (real) dump.tokens_n else dump.ids_n); // a layer dump: 640
     var prng = std.Random.DefaultPrng.init(fixture.prompt_seed);
     fixture.prompt(prng.random(), ids, 1024);
     const ids_line = try std.fmt.allocPrint(a, "{x:0>16}", .{std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(ids))});
-    if (!std.mem.eql(u8, field(man, "ids", "640") orelse "", ids_line)) {
+    if (!std.mem.eql(u8, field(man, "ids", try std.fmt.allocPrint(a, "{d}", .{ids.len})) orelse "", ids_line)) {
         std.debug.print("FAIL the dump's prompt is not this prompt (ids hash {s})\n", .{ids_line});
         return false;
     }
     const device = try mtl.Device.init();
     defer device.deinit();
     var ok = real or try fp4Rows(a, gpa, io, dd, man, device, ctl.fp4); // nvfp4.out: seeded dumps only
+    if (!real) ok = try selRows(a, gpa, io, dd, man, device, ctl.sel) and ok;
     exact.plant_cache = plant == .@"cache:1";
     const layer = [_]@TypeOf(dump.cases[0]){.{ .name = "real", .shape = .{}, .exact = false }};
     for (if (real) &layer else &dump.cases) |cs| {
+        const n = cs.tokens;
         const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ if (real) dump_path else base, cs.name });
         if (!real) try std.Io.Dir.cwd().createDirPath(io, path);
         var dir = try std.Io.Dir.cwd().openDir(io, path, .{});
@@ -197,29 +199,33 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
         var map: ?k1.names.Map = if (ck) |*x| try k1.names.map(gpa, x, c) else null;
         defer if (map) |*m| m.deinit();
         const ref: ?bound.Reference = if (map) |*m| try bound.reference(a, m, c, ids) else null;
-        if (c.v11) { // 1.1 past every key: refused by name before any buffer or allocation
+        if (c.max_context != 0) { // 1.1 past index_pool_size: refused by name before any buffer or allocation
             const before = fwd.live;
-            const refused = if (fwd.Model.init(gpa, device, &w, c.index.topk + 1, dump.chunk, ctl)) |m| blk: {
+            const refused = if (fwd.Model.init(gpa, device, &w, c.max_context + 1, dump.chunk, ctl)) |m| blk: {
                 var mm = m;
                 mm.deinit();
                 break :blk false;
-            } else |e| e == error.PastEveryKeyContext;
+            } else |e| e == error.PastIndexPool;
             const fine = refused and fwd.live == before;
-            std.debug.print("{s} {s}: context {d} refused (PastEveryKeyContext {}), model buffers alive {d} (before {d})\n", .{ if (fine) "PASS" else "FAIL", cs.name, c.index.topk + 1, refused, fwd.live, before });
+            std.debug.print("{s} {s}: context {d} refused (PastIndexPool {}), model buffers alive {d} (before {d})\n", .{ if (fine) "PASS" else "FAIL", cs.name, c.max_context + 1, refused, fwd.live, before });
             ok = fine and ok;
         }
         const picks_buf = try device.buffer(len * 4, mtl.ResourceOptions.shared);
         defer picks_buf.deinit();
         var arm_a: struct { lg: []const f32 = &.{}, rt: []const u32 = &.{} } = .{};
-        for ([_][]const u8{ "A", "B" }, [_]usize{ n, dump.chunk }, [_]usize{ n, dump.singles }) |arm, chunk, singles| {
+        for ([_][]const u8{ "A", "B" }, [_]usize{ n, dump.chunk }, [_]usize{ n, cs.singles }) |arm, chunk, singles| {
             @memset(picks_buf.slice(u32, len), fixture.poison); // fresh per arm: a missed copy shows as poison
             var model = try fwd.Model.init(gpa, device, &w, n, chunk, ctl);
             defer model.deinit();
+            // past the capacity every indexed layer's picks, row by row, near CUDA's (.top): the lists they make
+            const tops: ?fwd.Top = if (model.sel) |x| .{ .buf = try device.buffer(c.layers * (n - x.cap) * x.p.topk * 4, mtl.ResourceOptions.shared), .past = n - x.cap } else null;
+            defer if (tops) |t| t.buf.deinit();
+            if (tops) |t| @memset(t.buf.slice(i32, c.layers * t.past * model.sel.?.p.topk), -1);
             if (!model.readersShareSource()) { // the logits cannot see a wrong cache: tokens and routes stay equal
                 std.debug.print("FAIL {s} {s}: a reader does not hold its source's K and V\n", .{ cs.name, arm });
                 ok = false;
             }
-            const mine = try exact.run(a, &model, ids, chunk, singles, null, picks_buf);
+            const mine = try exact.run(a, &model, ids[0..n], chunk, singles, null, picks_buf, tops);
             const my_routes = try a.dupe(u32, picks_buf.slice(u32, len));
             if (chunk == n) arm_a = .{ .lg = mine, .rt = my_routes };
             const lg = try load(a, io, dd, man, try std.fmt.allocPrint(a, "{s}-{s}.logits", .{ cs.name, arm }), n * c.vocab * 4);
@@ -233,7 +239,8 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
             }
             if (plant == .@"route:1") std.mem.swap(u32, &their_routes[2], &their_routes[3]);
             const name = try std.fmt.allocPrint(a, "{s} {s} Metal == CUDA", .{ cs.name, arm });
-            ok = compare(a, name, c, cs.exact, mine, theirs, my_routes, their_routes) and ok;
+            ok = compare(a, name, c, n, cs.exact, mine, theirs, my_routes, their_routes) and ok;
+            if (tops) |t| ok = try picks(a, io, dd, man, cs.name, arm, t, model.sel.?.p.topk, c) and ok;
             if (ref) |*r| {
                 const f: bound.Plant = switch (plant) {
                     .@"f64:logit" => .logit,
@@ -250,8 +257,121 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
         defer b_ring.deinit();
         const b_lg = try exact.run(a, &b_ring, ids, dump.chunk, dump.singles, null, picks_buf);
         const ab = try std.fmt.allocPrint(a, "{s} Metal A == B (B's calls on A's ring)", .{cs.name});
-        ok = selfSame(ab, c, arm_a.lg, b_lg, arm_a.rt, picks_buf.slice(u32, len)) and ok;
+        ok = selfSame(ab, c, n, arm_a.lg, b_lg, arm_a.rt, picks_buf.slice(u32, len)) and ok;
     }
+    return ok;
+}
+
+/// Picks two runs share in a row (both ascending, -1 after their count).
+fn shared(x: []const i32, y: []const i32) usize {
+    var i: usize = 0;
+    var j: usize = 0;
+    var n: usize = 0;
+    while (i < x.len and j < y.len and x[i] >= 0 and y[j] >= 0) {
+        if (x[i] == y[j]) n += 1;
+        if (x[i] <= y[j]) i += 1 else j += 1;
+    }
+    return n;
+}
+
+/// Picks a row may differ by: other products' bf16 Q and K move the 2,048th score (CUDA's own A vs B: up to 45).
+const pick_drift = 64;
+
+/// Each indexed layer's picks past the capacity: in the config's range, ascending, k of them, near CUDA's (gated).
+fn picks(a: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, case: []const u8, arm: []const u8, t: fwd.Top, k: usize, c: k1.config.Config) !bool {
+    const len = c.layers * t.past * k;
+    const file = struct {
+        fn of(al: std.mem.Allocator, case_: []const u8, arm_: []const u8) ![]const u8 {
+            return std.fmt.allocPrint(al, "{s}-{s}.top", .{ case_, arm_ });
+        }
+    };
+    const theirs = std.mem.bytesAsSlice(i32, try load(a, io, dd, man, try file.of(a, case, arm), len * 4));
+    const other = std.mem.bytesAsSlice(i32, try load(a, io, dd, man, try file.of(a, case, if (arm[0] == 'A') "B" else "A"), len * 4));
+    const mine = t.buf.slice(i32, len);
+    const cap = c.index.topk + c.index.local + c.index.sink;
+    var bad: usize = 0;
+    var rows: usize = 0;
+    var worst: usize = 0;
+    var cuda_worst: usize = 0;
+    for (0..c.layers * t.past) |r| {
+        const th = theirs[r * k ..][0..k];
+        if (th[0] == -1) continue; // not a scoring layer
+        rows += 1;
+        const my = mine[r * k ..][0..k];
+        const n = cap + r % t.past + 1 - c.index.sink - c.index.local; // keys the config scores at this position
+        var ok = true;
+        for (my, 0..) |x, i| ok = ok and x >= 0 and x < n and (i == 0 or x > my[i - 1]);
+        const off = k - shared(my, th);
+        worst = @max(worst, off);
+        cuda_worst = @max(cuda_worst, k - shared(other[r * k ..][0..k], th));
+        if (ok and off <= pick_drift) continue;
+        if (bad == 0) std.debug.print("  layer {d} position {d}: picks in range {}, {d} of {d} differ from CUDA's\n", .{ r / t.past, cap + r % t.past, ok, off, k });
+        bad += 1;
+    }
+    const pass = bad == 0 and rows > 0;
+    std.debug.print("{s} {s} {s} picks Metal ~ CUDA: {d} of {d} rows x layers off (range, order, or past {d} picks); worst {d} picks, CUDA's own A vs B {d}\n", .{ if (pass) "PASS" else "FAIL", case, arm, bad, rows, pick_drift, worst, cuda_worst });
+    return pass;
+}
+
+/// fixture_sel's rows through the forward's selection pipes: scores bits, picks and lists equal CUDA's sel.out.
+fn selRows(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, device: mtl.Device, ctl: u8) !bool {
+    const O = fs.Out;
+    const theirs = std.mem.bytesAsSlice(u32, try load(a, io, dd, man, "sel.out", O.words * 4));
+    const d = try fs.build(a);
+    const pipes = try k1.sparse_rows.Pipes.init(gpa, device, ctl);
+    defer pipes.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var bufs: [5]mtl.Buffer = undefined;
+    var made: usize = 0;
+    defer for (bufs[0..made]) |b| b.deinit();
+    for (&bufs, [_]usize{ d.q.len * 2, d.k.len * 2, fs.rows * 4, O.words * 4, fs.rows * fs.keys }) |*b, len| {
+        b.* = try device.buffer(len, mtl.ResourceOptions.shared);
+        made += 1;
+    }
+    @memcpy(bufs[0].slice(u16, d.q.len), d.q);
+    @memcpy(bufs[1].slice(u16, d.k.len), d.k);
+    @memcpy(bufs[2].slice(u32, fs.rows), &fs.pos);
+    const mine = bufs[3].slice(u32, O.words);
+    @memset(mine, 0);
+    const cb = queue.commandBuffer();
+    const e = cb.compute(.serial);
+    const w = bufs[3];
+    for (0..fs.sets) |set| {
+        const at = set * fs.rows;
+        try pipes.scores(e, .{ .buf = bufs[0], .off = at * fs.qs * 2 }, .{ .buf = bufs[1] }, .{ .buf = bufs[2] }, .{ .buf = w, .off = (O.scores + at * fs.keys) * 4 }, .{ .buf = w, .off = (O.counts + at) * 4 }, fs.rows, .{ .ld = fs.keys, .heads = fs.heads, .qs = fs.qs, .ks = fs.ks, .sink = fs.sink, .local = fs.local, .round_q = 1, .scale = fs.scale });
+        e.barrier();
+        try pipes.topk(e, .{ .buf = w, .off = (O.scores + at * fs.keys) * 4 }, .{ .buf = w, .off = (O.counts + at) * 4 }, .{ .buf = w, .off = (O.top + at * fs.topk) * 4 }, .{ .buf = w, .off = (O.picked + at) * 4 }, fs.rows, .{ .ld = fs.keys, .k = fs.topk });
+        e.barrier();
+        try pipes.lists(e, .{ .buf = bufs[2] }, .{ .buf = w, .off = (O.top + at * fs.topk) * 4 }, .{ .buf = w, .off = (O.picked + at) * 4 }, .{ .buf = w, .off = (O.lists + at * fs.cap) * 4 }, .{ .buf = w, .off = (O.lcounts + at) * 4 }, .{ .buf = bufs[4] }, fs.rows, .{ .k = fs.topk, .sink = fs.sink, .local = fs.local, .cap = fs.cap, .keys = fs.keys });
+        e.barrier();
+    }
+    e.end();
+    cb.commit();
+    cb.wait();
+    if (cb.failure()) |why| {
+        std.debug.print("FAIL selection rows: {s}\n", .{why});
+        return error.GpuFailed;
+    }
+    // each row's scores up to its count, picks and list up to its count; counts and the lists' mask rows too
+    var off = [_]usize{ 0, 0, 0 }; // scores (values), picks (rows), lists (rows)
+    const mask = bufs[4].slice(u8, fs.rows * fs.keys);
+    for (0..fs.sets * fs.rows) |r| {
+        const n = @min(theirs[O.counts + r], fs.keys);
+        const l = @min(theirs[O.lcounts + r], fs.cap);
+        for (mine[O.scores + r * fs.keys ..][0..n], theirs[O.scores + r * fs.keys ..][0..n]) |x, y| off[0] += @intFromBool(x != y);
+        off[0] += @intFromBool(mine[O.counts + r] != theirs[O.counts + r]);
+        off[1] += @intFromBool(mine[O.picked + r] != theirs[O.picked + r] or !std.mem.eql(u32, mine[O.top + r * fs.topk ..][0..fs.topk], theirs[O.top + r * fs.topk ..][0..fs.topk]));
+        off[2] += @intFromBool(mine[O.lcounts + r] != theirs[O.lcounts + r] or !std.mem.eql(u32, mine[O.lists + r * fs.cap ..][0..l], theirs[O.lists + r * fs.cap ..][0..l]));
+        if (r >= fs.rows) { // the last set's masks: 1 on its listed keys only
+            var on: usize = 0;
+            for (mask[(r - fs.rows) * fs.keys ..][0..fs.keys]) |m| on += m;
+            for (mine[O.lists + r * fs.cap ..][0..l]) |p| on += @intFromBool(mask[(r - fs.rows) * fs.keys + p] != 1);
+            off[2] += @intFromBool(on != l);
+        }
+    }
+    const ok = off[0] == 0 and off[1] == 0 and off[2] == 0;
+    std.debug.print("{s} selection rows Metal == CUDA: scores {d} values off, picks {d} and lists {d} of {d} rows differ (owner and reader rows; the last every-key row, the first selection rows, a near tie)\n", .{ if (ok) "PASS" else "FAIL", off[0], off[1], off[2], fs.sets * fs.rows });
     return ok;
 }
 
