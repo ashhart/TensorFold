@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- New engines/vulkan_tf: a standalone AMD Vulkan 1.2-1.4 LLM and VLM engine with a Zig SPIR-V compiler, GPU TFQ3 quantizer, C ABI, Python SDK and OpenAI-compatible server (#5711).
+
 - Server: a Qwen Metal run with GLP steering no longer reports a known execution witness; the GLM two-host CUDA recipe passes a rank secret, and the run guide points to the current quick starts (refs #5177, #3624, #3626).
 
 - Server: `/metrics` exports `tensorfold:request_prompt_tokens`, each finished request's prompt tokens (cached ones included) as a histogram under vLLM's name, on vLLM's 1-2-5 buckets up to 1M tokens, so dashboards that read vLLM's prompt-length histogram get a p50/p95 from TensorFold too.
