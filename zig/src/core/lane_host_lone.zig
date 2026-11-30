@@ -16,7 +16,25 @@ fn takes(h: *LaneHost, job: *Job) bool {
     const r = job.request;
     const lone = h.lone orelse return false;
     const think = lone.min_budget > 0 and (r.think_budget == 0 or r.think_budget > lone.min_budget);
-    return !((r.sampling != null and !lone.sampled) or (!r.drafts and !lone.plain) or ((r.think_budget > 0 or r.loop_guard) and !think) or r.call != null or (r.structure != null and !lone.structures) or r.penalties.active() or (r.images.len > 0 and !lone.images) or r.audios.len > 0 or (r.logprobs != null and !lone.logprobs) or r.prompt_logprobs != null);
+    return !((r.sampling != null and !lone.sampled) or (!r.drafts and !lone.plain) or ((r.think_budget > 0 or r.loop_guard) and !think) or r.call != null or (r.structure != null and !lone.structures) or r.penalties.active() or r.logit_bias.len > 0 or (r.images.len > 0 and !lone.images) or r.audios.len > 0 or (r.logprobs != null and !lone.logprobs) or r.prompt_logprobs != null);
+}
+
+test "logit_bias: a request cannot enter a lone driver that has no bias contract" {
+    const std = @import("std");
+    const api = @import("engine_api.zig");
+    const Driver = struct {
+        fn run(_: *anyopaque, _: *@import("lanes").Stream, _: api.LoneHooks) anyerror!bool {
+            return error.UnexpectedLoneRun;
+        }
+    };
+    var h: LaneHost = undefined;
+    h.lone = .{ .ctx = &h, .run = Driver.run };
+    var request: api.Request = .{ .prompt = &.{1}, .max_tokens = 1 };
+    var job: Job = undefined;
+    job.request = &request;
+    try std.testing.expect(takes(&h, &job));
+    request.logit_bias = &.{.{ .token = 1, .value = 0 }};
+    try std.testing.expect(!takes(&h, &job));
 }
 
 /// After a round: the lane core's last live stream goes back to the driver when nothing else waits or is due.
