@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, host_tests: *std.Build.Step) void {
+pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, core: *std.Build.Module, host_tests: *std.Build.Step) void {
     const files = b.addWriteFiles();
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_projection.metal"), "exl3_projection.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_rows.metal"), "exl3_rows.metal");
@@ -12,7 +12,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             "pub const dsv41 = struct {\n    pub const fused = @embedFile(\"segs.h\") ++ @embedFile(\"fused.metal\");\n};\n"),
     });
     const imports: []const std.Build.Module.Import =
-        &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } };
+        &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "core", .module = core } };
     const projection = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exl3_projection.zig"),
         .target = target,
@@ -29,7 +29,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     }) });
     b.step("tf-exl3-bench", "Standalone deterministic EXL3 FP64 oracle and relative operator benchmark")
         .dependOn(&b.addInstallArtifact(bench, .{}).step);
-    const host = b.addRunArtifact(b.addTest(.{ .root_module = projection }));
+    const host_artifact = b.addTest(.{ .root_module = projection });
+    const host = b.addRunArtifact(host_artifact);
     host.setCwd(b.path("."));
     const oracle_tests = b.addRunArtifact(b.addTest(.{ .root_module = bench.root_module }));
     oracle_tests.setCwd(b.path("."));
@@ -51,6 +52,12 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .link_libc = true,
         .imports = imports,
     }) });
+    const compile = b.step("compile-exl3-host", "Compile the actual EXL3 host, oracle and GPU test objects with the target SDK");
+    for ([_]*std.Build.Module{ projection, bench.root_module, gpu.root_module }, 0..) |root, i| {
+        const object = b.addTest(.{ .name = b.fmt("exl3-object-{d}", .{i}), .root_module = root, .emit_object = true });
+        _ = object.getEmittedBin();
+        compile.dependOn(&object.step);
+    }
     const gpu_run = b.addRunArtifact(gpu);
     gpu_run.setCwd(b.path("."));
     b.step("test-exl3-gpu", "EXL3 Metal arithmetic, row windows, routes and validation regressions")

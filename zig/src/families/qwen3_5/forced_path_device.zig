@@ -6,20 +6,13 @@ const qeng = @import("cuda_engine.zig");
 const mt2 = @import("cuda_mt2.zig");
 const recurrent = @import("cuda_recurrent.zig");
 const affine4 = cuda.affine4_kernels;
-const mtl = @import("metal");
-const q27model = @import("../qwen27/model.zig");
-const q27round = @import("../qwen27/decode_round.zig");
-const q27session = @import("../qwen27/session.zig");
-const q27join = @import("../qwen27/attention_join.zig");
-const q27simd = @import("../qwen27/simd_attention.zig");
-const q27ane = @import("../qwen27/ane_mlp.zig");
 const q35v = @import("qwen35_vulkan");
 const q35s = @import("qwen35_shaders");
 const vk = @import("vulkan");
-const q35vf = q35v.forward;
 const configured_backend = std.meta.stringToEnum(generated.Backend, @import("forced_path_backend").name) orelse unreachable;
 
-pub const Outcome = struct { ids: []u32, dispatch: []u8 };
+const probe = @import("forced_path_vulkan.zig");
+pub const Outcome = probe.Outcome;
 
 fn promptIds(gpa: std.mem.Allocator, text: []const u8, count: usize, vocab: u32) ![]u32 {
     if (text.len == 0 or count == 0 or vocab < 3) return error.InvalidPrompt;
@@ -68,24 +61,54 @@ fn cudaGenerate(gpa: std.mem.Allocator, e: *qeng.Engine, cache: *qeng.Cache, max
     return ids;
 }
 
+fn cudaW2(gpa: std.mem.Allocator, e: *qeng.Engine, cache: *qeng.Cache, prompt: []const u32, max_new: usize) !Outcome {
+    const ids = try gpa.alloc(u32, max_new);
+    errdefer gpa.free(ids);
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    var previous = prompt[0];
+    for (ids, 0..) |*id, step| {
+        var window: [8]u32 = undefined;
+        for (&window, 0..) |*token, i| token.* = if (i == 0) previous else prompt[(step + i) % prompt.len];
+        const selected = @import("cuda_shapes.zig").useW2(e.mt2.w2, e.kv8, false, 8, 1, cache.paged != null, false, cache.len);
+        if (cache.paged != null or selected != e.mt2.w2) return error.W2ShapeWasNotSelected;
+        try e.forward(&.{.{ .cache = cache, .rows = 8 }}, &window, .logits);
+        for (0..8) |row| hash.update(std.mem.sliceAsBytes(e.rowLogits(row)));
+        id.* = try bf16Argmax(e.rowLogits(0));
+        try cache.keep(e, &.{0});
+        previous = id.*;
+    }
+    var digest: [32]u8 = undefined;
+    hash.final(&digest);
+    return .{ .ids = ids, .dispatch = try gpa.dupe(u8, if (e.mt2.w2) "native rows8 W2 whole,139264 cached" else "native rows8 ordinary whole,139264 cached"), .witness = std.fmt.bytesToHex(digest, .lower) };
+}
+
 fn runCuda(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize) !Outcome {
     var driver = try cuda.Driver.open();
     defer driver.close();
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
     const is_mt2 = std.mem.eql(u8, name, "QWEN35_CUDA_MT2_DECODE_SHAPE");
+    const is_w2 = std.mem.eql(u8, name, "TF_QWEN_DECODE_W2");
+    const is_recurrent = std.mem.eql(u8, name, "QWEN35_CUDA_RECURRENT_GEOMETRY");
     const e = try qeng.Engine.init(gpa, io, &ctx, checkpoint, true, null, qeng.max_rows, null);
     defer e.deinit();
     const prompt_ids = try promptIds(gpa, prompt, 16, @intCast(e.g.vocab));
     defer gpa.free(prompt_ids);
     var cached: usize = 0;
     var dispatch: []const u8 = "qwen35.cuda.decode";
-    if (is_mt2) {
+    if (is_w2) {
+        if (!mt2.qualifies(e.g) or !e.kv8 or try ctx.capability() < 120) return error.W2RequiresDense27Fp8Sm120;
+        if (!std.mem.eql(u8, value, "0") and !std.mem.eql(u8, value, "1")) return error.UnknownCudaValue;
+        e.mt2.enabled = false;
+        e.mt2.w2 = std.mem.eql(u8, value, "1");
+        cached = 139264;
+    } else if (is_mt2) {
         if (!mt2.qualifies(e.g) or !e.kv8) return error.Mt2RequiresDense27Fp8;
         const enabled = std.mem.eql(u8, value, "mt2");
         if (!enabled and !std.mem.eql(u8, value, "tile")) return error.UnknownCudaValue;
         e.mt2.enabled = enabled;
-        cached = if (enabled) 8192 else 0;
+        e.mt2.w2 = false;
+        cached = 8192;
         dispatch = if (enabled) "tf_q35_attn_rows8_mt2_whole" else "tf_q35_attn_rows8";
     } else if (std.mem.eql(u8, name, "QWEN35_CUDA_MLP128_PANEL")) {
         const enabled = std.mem.eql(u8, value, "mlp128");
@@ -103,79 +126,31 @@ fn runCuda(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const 
     } else if (std.mem.eql(u8, name, "QWEN35_CUDA_RECURRENT_GEOMETRY")) {
         const dense = std.mem.eql(u8, value, "dense27");
         if (!dense and !std.mem.eql(u8, value, "generic")) return error.UnknownCudaValue;
-        if (recurrent.enabled(e) != dense) return error.RecurrentGeometryMismatch;
+        if (!recurrent.enabled(e)) return error.Dense27CheckpointRequired;
         dispatch = if (dense) "cuda_recurrent.Workspace.dense27" else "cuda_recurrent.overlay.generic";
     } else return error.UnsupportedCudaFamilySelector;
-    const cap = cached + prompt_ids.len + max_new + 2;
+    const cap = cached + prompt_ids.len + max_new + 16;
     var cache = try qeng.Cache.init(gpa, e, cap);
     defer cache.deinit(gpa);
+    if (is_recurrent and std.mem.eql(u8, value, "generic")) {
+        if (cache.log_lease != null or cache.before_lease != null) return error.RecurrentCacheAlreadyUsed;
+        const layout = @import("cuda_cache.zig").overlay(e);
+        var block = try cuda.DeviceBuffer.alloc(e.d, layout.bytes);
+        errdefer block.free();
+        try block.fill8(0, e.stream.handle);
+        try e.stream.synchronize();
+        cache.owner.?.cap -= cache.scratch;
+        cache.scratch = 0;
+        cache.owner = null;
+        cache.block = block;
+        cache.log = .{ .d = e.d, .ptr = block.ptr, .len = e.g.logBytes(qeng.most_window), .borrowed = true };
+        cache.before = .{ .d = e.d, .ptr = block.ptr + layout.before_at, .len = e.g.stateBytes(), .borrowed = true };
+    }
     if (cached != 0) try cudaFill(e, &cache, prompt_ids, cached);
+    if (is_w2) return cudaW2(gpa, e, &cache, prompt_ids, max_new);
     try e.forward(&.{.{ .cache = &cache, .rows = prompt_ids.len }}, prompt_ids, .logits);
     const ids = try cudaGenerate(gpa, e, &cache, max_new);
     return outcome(gpa, ids, dispatch);
-}
-
-fn metalGenerate(gpa: std.mem.Allocator, runner: *q27round.Runner, ids: []const u32, max_new: usize) ![]u32 {
-    const s: q27session.Session = .{ .runner = runner };
-    try s.prefill(ids, 128);
-    const out = try gpa.alloc(u32, max_new);
-    errdefer gpa.free(out);
-    for (out, 0..) |*id, step| {
-        id.* = try s.greedy();
-        if (step + 1 < max_new) try s.step(id.*);
-    }
-    return out;
-}
-
-fn metalJoin(gpa: std.mem.Allocator, runner: *q27round.Runner, value: []const u8) ![]const u8 {
-    const joined = std.mem.eql(u8, value, "pre_m5_group_le_8");
-    if (!joined and !std.mem.eql(u8, value, "m5_or_tensor_units")) return error.UnknownMetalValue;
-    if (runner.attention.join) |pipes| {
-        for (pipes) |pipe| pipe.deinit();
-        runner.attention.join = null;
-    }
-    if (joined) {
-        if (runner.model.device.tensorUnits() or runner.geometry.group() > 8) return error.JoinGeometryUnavailable;
-        const text = try q27simd.joined(gpa, false, false, runner.geometry.group(), runner.geometry.kv_heads, false);
-        defer gpa.free(text);
-        const library = try mtl.Library.fromSource(runner.model.device, text, mtl.CompileOptions.mlx());
-        defer library.deinit();
-        runner.attention.join = try q27join.pipelines(runner.model.device, library);
-    }
-    return if (joined) "q27_attn_pack_b+q27_attn_tail+q27_attn_merge" else "q27_attn_pack+q27_attn_tail.generic";
-}
-
-fn runMetal(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize) !Outcome {
-    const wants_ane = std.mem.eql(u8, name, "QWEN27_METAL_ANE_DENSE_SINGLE_RANK") and std.mem.eql(u8, value, "single_rank_dense");
-    const model = try q27model.Model.loadDeferred(gpa, io, checkpoint, 128);
-    defer model.deinit();
-    if (wants_ane) {
-        model.ane = try q27ane.Share.init(gpa, model.device, model.queue, &model.checkpoint, model.config, 3072, 1);
-    } else if (std.mem.eql(u8, name, "QWEN27_METAL_ANE_DENSE_SINGLE_RANK") and !std.mem.eql(u8, value, "not_single_rank")) return error.UnknownMetalValue;
-    model.share_pending = false;
-    model.checkpoint.closeFiles();
-    const ids = try promptIds(gpa, prompt, 128, @intCast(model.config.vocab));
-    defer gpa.free(ids);
-    var runner = try q27round.Runner.init(gpa, model, 1, @intCast(ids.len + max_new + 2));
-    defer runner.deinit();
-    var dispatch: []const u8 = "qwen27.metal.decode";
-    if (std.mem.eql(u8, name, "QWEN27_METAL_JOIN_GEOMETRY")) {
-        dispatch = try metalJoin(gpa, &runner, value);
-        if (runner.attention.join != null) {
-            try (q27session.Session{ .runner = &runner }).decodeChunk(ids[0..2], true);
-            try runner.reset(0);
-        }
-    } else if (std.mem.eql(u8, name, "QWEN27_METAL_FLAT_GDN_SHAPE")) {
-        const flat = std.mem.eql(u8, value, "flat_128x128_taps4");
-        if (!flat and !std.mem.eql(u8, value, "generic")) return error.UnknownMetalValue;
-        if (flat and (model.config.dk != 128 or model.config.dv != 128 or model.config.conv_kernel != 4)) return error.FlatGdnGeometryUnavailable;
-        q27round.setFlatGlue(flat);
-        dispatch = if (flat) "tf_delta_gdn_pre_vectors+tf_delta_gdn_post_sums" else "tf_delta_gdn_pre+tf_delta_gdn_post";
-    } else if (std.mem.eql(u8, name, "QWEN27_METAL_ANE_DENSE_SINGLE_RANK")) {
-        dispatch = if (wants_ane) "ane_mlp.Share(prompt128)+q27_mlp_rows" else "q27_mlp_rows.gpu_only";
-    } else return error.UnsupportedMetalFamilySelector;
-    const generated_ids = try metalGenerate(gpa, &runner, ids, max_new);
-    return outcome(gpa, generated_ids, dispatch);
 }
 
 fn shaderBundle() q35v.engine.ShaderBundle {
@@ -198,24 +173,6 @@ fn vulkanGenerate(e: *q35v.engine.Engine, prompt: []const u32, expected: []const
     }
 }
 
-fn vulkanProject(e: *q35v.engine.Engine, tiled: bool) !void {
-    const q = if (tiled) blk: {
-        const quant = e.model.layers[0].linear.qkv;
-        if (!quant.tiled) return error.ProjectTiledUnavailable;
-        break :blk quant;
-    } else e.model.embed;
-    const pinned = q35v.config;
-    const mark = e.arena.mark();
-    defer e.arena.reset(mark) catch {};
-    const out = try e.arena.alloc(.f32, q.n);
-    const x = try e.x.slice(0, pinned.hidden);
-    const values = try e.gpa.alloc(f32, pinned.hidden);
-    defer e.gpa.free(values);
-    for (values, 0..) |*v, i| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 31)) - 15)) / 64;
-    try vk.orExit(vk.upload(e.cmds, x.buffer.*, x.byte_offset, e.staging, std.mem.sliceAsBytes(values), e.timeout_ns));
-    if (tiled) try vk.orExit(vk.ops_q4.projectTiled(&e.ops, e.cmds, out, x, q.w, q.scales, q.biases, q.k, e.timeout_ns)) else try vk.orExit(vk.ops_q4.project(&e.ops, e.cmds, out, x, q.w, q.scales, q.biases, q.k, &e.arena, e.timeout_ns));
-}
-
 fn runVulkan(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize) !Outcome {
     const e = try q35v.engine.Engine.init(gpa, io, shaderBundle(), checkpoint, 256, 10_000 * std.time.ns_per_ms);
     defer e.deinit();
@@ -225,18 +182,12 @@ fn runVulkan(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []cons
     const sequential = std.mem.eql(u8, name, "QWEN35_VULKAN_PREFILL_MODE") and std.mem.eql(u8, value, "sequential-prefill");
     var dispatch: []const u8 = "vulkan.greedy.argreduce";
     if (std.mem.eql(u8, name, "QWEN35_VULKAN_ACT_KIND")) {
-        if (std.mem.eql(u8, value, "f32")) {
-            if (q35vf.actKind(0) != .f32) return error.ActKindMismatch;
-            dispatch = "vulkan.actKind[0]=f32+project/norm/gdn";
-        } else if (std.mem.eql(u8, value, "bf16")) {
-            if (q35vf.actKind(4) != .bf16) return error.ActKindMismatch;
-            dispatch = "vulkan.actKind[4]=bf16+project/norm/gdn";
-        } else return error.UnknownVulkanValue;
+        const kind: vk.tensor.Kind = if (std.mem.eql(u8, value, "f32")) .f32 else if (std.mem.eql(u8, value, "bf16")) .bf16 else return error.UnknownVulkanValue;
+        return probe.project(gpa, e, kind, false, prompt, max_new);
     } else if (std.mem.eql(u8, name, "QWEN35_VULKAN_PROJECT_TILED")) {
         const tiled = std.mem.eql(u8, value, "projectTiled");
         if (!tiled and !std.mem.eql(u8, value, "project")) return error.UnknownVulkanValue;
-        try vulkanProject(e, tiled);
-        dispatch = if (tiled) "vk.ops_q4.projectTiled(qmm_q4_tile)" else "vk.ops_q4.project(qmm_q4_vec4)";
+        return probe.project(gpa, e, .bf16, tiled, prompt, max_new);
     } else if (std.mem.eql(u8, name, "QWEN35_VULKAN_PREFILL_MODE")) {
         if (!sequential and !std.mem.eql(u8, value, "whole")) return error.UnknownVulkanValue;
         dispatch = if (sequential) "vulkan.prefill(rowwise)+decode.argreduce" else "vulkan.prefill(chunk32)+decode.argreduce";
@@ -246,13 +197,13 @@ fn runVulkan(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []cons
     } else return error.UnsupportedVulkanFamilySelector;
     const first = try gpa.alloc(u32, max_new);
     errdefer gpa.free(first);
-    try vulkanGenerate(e, prompt_ids[0..32], prompt_ids[32..], sequential, teacher, first);
+    try vulkanGenerate(e, prompt_ids[0..32], prompt_ids[32..], sequential, false, first);
     var ids = first;
     if (teacher) {
         try e.reset();
         ids = try gpa.alloc(u32, max_new);
         errdefer gpa.free(ids);
-        try vulkanGenerate(e, prompt_ids[0..32], prompt_ids[32..], sequential, true, ids);
+        try vulkanGenerate(e, prompt_ids[0..32], first, sequential, true, ids);
         if (!std.mem.eql(u32, first, ids)) return error.TeacherForcedNonDeterministic;
         gpa.free(first);
     }
@@ -264,7 +215,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, selected_backend: generated.Backe
     if (selected_backend != configured_backend) return error.WrongBackendDeviceBinary;
     return switch (configured_backend) {
         .cuda => runCuda(gpa, io, name, raw, checkpoint, prompt, max_new),
-        .metal => runMetal(gpa, io, name, raw, checkpoint, prompt, max_new),
+        .metal => error.MetalFamilyUsesItsOwnRunner,
         .vulkan => runVulkan(gpa, io, name, raw, checkpoint, prompt, max_new),
         else => error.BackendHasNoQwenFamilyExecution,
     };

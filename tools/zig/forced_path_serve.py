@@ -1,4 +1,4 @@
-"""Force path switches through real servers and compare native output token IDs."""
+"""Force paths and compare native IDs plus checked operation output receipts."""
 
 from __future__ import annotations
 
@@ -72,6 +72,12 @@ def result_line(switch: dict, case: dict, base: dict | None, other: dict | None,
     if error is not None:
         return f"{label} DIFFERENT first=unavailable error={error}", False
     assert base is not None and other is not None
+    if base.get("witness") != other.get("witness"):
+        expected = case.get("expect", "equal") == "different"
+        witnessed = base.get("witness") is not None and other.get("witness") is not None
+        if not expected or witnessed:
+            suffix = " expected=" + case.get("reason", "") if expected else " UNEXPECTED"
+            return f"{label} DIFFERENT kernel output default={base.get('witness')} alternative={other.get('witness')}{suffix}", expected and witnessed
     difference = first_difference(base["ids"], other["ids"])
     expected = case.get("expect", "equal")
     reason = case.get("reason", "")
@@ -91,21 +97,29 @@ def run_switches(switches: list[dict], visit) -> int:
     bad = 0
     for switch in switches:
         requires = switch.get("requires", {})
-        try:
-            base = visit(switch, requires)
-            base_error = None
-        except Exception as error:  # noqa: BLE001 - every alternative still needs an output row
-            base = None
-            base_error = "default: " + str(error).replace("\n", " ")[:300]
+        base = None
+        base_error = None
+        if any("baseline" not in case for case in switch["alternatives"]):
+            try:
+                base = visit(switch, requires)
+            except Exception as error:
+                base_error = "default: " + str(error).replace("\n", " ")[:300]
         for case in switch["alternatives"]:
-            if base_error is not None:
-                line, ok = result_line(switch, case, None, None, base_error)
+            reference, failure = base, base_error
+            if "baseline" in case:
+                try:
+                    reference = visit(switch, effective_case(switch, case["baseline"]))
+                    failure = None
+                except Exception as error:
+                    failure = "reference: " + str(error).replace("\n", " ")[:300]
+            if failure is not None:
+                line, ok = result_line(switch, case, None, None, failure)
             else:
                 try:
                     other = visit(switch, effective_case(switch, case))
-                    line, ok = result_line(switch, case, base, other)
-                except Exception as error:  # noqa: BLE001 - independent switches continue
-                    line, ok = result_line(switch, case, base, None, str(error).replace("\n", " ")[:300])
+                    line, ok = result_line(switch, case, reference, other)
+                except Exception as error:
+                    line, ok = result_line(switch, case, reference, None, str(error).replace("\n", " ")[:300])
             print(line, flush=True)
             bad += not ok
     print(f"forced-path sweep: {sum(len(s['alternatives']) for s in switches)} alternatives, {bad} failures", flush=True)
@@ -131,7 +145,7 @@ def selected_switches(table: Path, family: str, backend: str, direct: bool = Fal
             if family_selector:
                 effective = effective_case(switch, case)
                 serve_modes.append(bool(effective.get("args") or effective.get("request")))
-        direct_mode = family_selector and not any(serve_modes)
+        direct_mode = bool(switch.get("direct")) or family_selector and not any(serve_modes)
         if family_selector and any(serve_modes) and not all(serve_modes):
             raise ValueError(f"{switch['name']} mixes server and direct family forcing")
         if direct_mode and not direct:
@@ -155,7 +169,7 @@ def parse_reply(reply: dict) -> dict:
         runtime = reply["tensorfold"]
         ids = runtime["token_ids"]
         sha = runtime["token_sha256"]
-        if not isinstance(ids, list) or not all(type(token) is int and token >= 0 for token in ids):
+        if not isinstance(ids, list) or not ids or not all(type(token) is int and token >= 0 for token in ids):
             raise ValueError("invalid token_ids")
         if not isinstance(sha, str) or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
             raise ValueError("invalid token_sha256")
@@ -164,7 +178,10 @@ def parse_reply(reply: dict) -> dict:
             raise ValueError("token_sha256 does not match token_ids")
         if reply["usage"]["completion_tokens"] != len(ids):
             raise ValueError("completion_tokens and token_ids differ")
-        return {"ids": ids, "sha256": sha}
+        witness = runtime.get("kernel_sha256")
+        if witness is not None and (not isinstance(witness, str) or len(witness) != 64 or any(c not in "0123456789abcdef" for c in witness)):
+            raise ValueError("invalid kernel_sha256")
+        return {"ids": ids, "sha256": sha, "witness": witness}
     except (KeyError, TypeError, ValueError) as error:
         raise RuntimeError(f"invalid native token reply: {error}") from error
 
@@ -179,6 +196,8 @@ class DirectRunner:
         args = self.args
         command = [str(args.device_root), "--backend", switch["backend"], "--switch", switch["name"],
                    "--checkpoint", args.checkpoint, "--prompt", args.prompt, "--max-tokens", str(args.max_tokens)]
+        if case.get("reference"):
+            command.append("--reference")
         if case.get("value") is not None:
             command.extend(("--value", str(case["value"])))
         elif "value" in case:
@@ -198,6 +217,8 @@ class DirectRunner:
             expected = case["value"] if "value" in case else switch["default"]
             if runtime.get("forced_switch") != switch["name"] or runtime.get("forced_value") != expected:
                 raise ValueError("direct receipt does not match the forced selector/value")
+            if runtime.get("reference", False) != case.get("reference", False):
+                raise ValueError("direct receipt has the wrong reference mode")
             if not runtime.get("dispatch"):
                 raise ValueError("direct receipt has no dispatch evidence")
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
@@ -217,8 +238,11 @@ class Server:
 
     def serve_argv(self, switch: dict, case: dict) -> list[str]:
         a = self.args
-        return [a.binary, "serve", a.checkpoint, "--name", "forced-path-sweep", "--host", "127.0.0.1",
-                "--port", str(a.port), *a.serve_arg, *case.get("args", [])]
+        command = [a.binary, "serve", a.checkpoint, "--name", "forced-path-sweep", "--host", "127.0.0.1",
+                   "--port", str(a.port), *a.serve_arg, *case.get("args", [])]
+        if case.get("scenario") == "cache-victims":
+            command.extend(("--prompt-cache-gib", str(a.cache_gib)))
+        return command
 
     def call(self, switch: dict, case: dict) -> dict:
         a = self.args
@@ -243,10 +267,17 @@ class Server:
                 body = {"model": "forced-path-sweep", "messages": [{"role": "user", "content": a.prompt}],
                         "temperature": 0, "max_tokens": a.max_tokens, "return_token_ids": True, "stream": False,
                         **case.get("request", {})}
-                request = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions",
-                                                 data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(request, timeout=a.request_timeout) as response:
-                    reply = json.loads(response.read())
+                def send(request_body):
+                    request = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions",
+                                                     data=json.dumps(request_body).encode(), headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(request, timeout=a.request_timeout) as response:
+                        return json.loads(response.read())
+                if case.get("scenario") == "cache-victims":
+                    import forced_path_cache
+                    reply = forced_path_cache.run(send, body, a.cache_pressure_conversations,
+                                                  a.cache_pressure_words, parse_reply)
+                else:
+                    reply = send(body)
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -271,12 +302,17 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=free_port())
     parser.add_argument("--ready-timeout", type=float, default=1800)
     parser.add_argument("--request-timeout", type=float, default=600)
+    parser.add_argument("--cache-gib", type=float, default=0.5)
+    parser.add_argument("--cache-pressure-conversations", type=int, default=32)
+    parser.add_argument("--cache-pressure-words", type=int, default=128)
     parser.add_argument("--env", action="append", default=[], type=key_value,
                         help="fixed KEY=VALUE needed by this checkpoint, after the clean TF environment")
     parser.add_argument("--serve-arg", action="append", default=[], help="one extra native serve argument; repeat as needed")
     args = parser.parse_args(argv)
-    if args.max_tokens < 1 or args.ready_timeout <= 0 or args.request_timeout <= 0:
+    if args.max_tokens < 1 or args.ready_timeout <= 0 or args.request_timeout <= 0 or args.cache_gib <= 0:
         parser.error("token and timeout values must be positive")
+    if args.cache_pressure_conversations < 2 or args.cache_pressure_words < 1:
+        parser.error("cache pressure requires two conversations and a positive history size")
     return args
 
 
