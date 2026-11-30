@@ -102,6 +102,7 @@ pub const Engine = struct {
 
     gpa: Allocator,
     arena_state: std.heap.ArenaAllocator,
+    ssd_depth: @import("drafts_cost.zig").SsdDepth,
     r: *Run,
     m: *Model,
     pr: *Prompt,

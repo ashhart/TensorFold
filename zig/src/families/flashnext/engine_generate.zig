@@ -154,11 +154,16 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
 
 pub const Handoff = struct { yielded: bool = false, cache: usize = 0 };
 
-pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_tokens: usize, eos: []const u32, depth: ?usize, watch: *think.Watch, out: Out, handoff: ?*Handoff) !Result {
+pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_tokens: usize, eos: []const u32, requested_depth: ?usize, watch: *think.Watch, out: Out, handoff: ?*Handoff) !Result {
     const r = e.r;
     const m = e.m;
     defer e.hostMode();
     var res: Result = .{ .reason = .length };
+    const adaptive = requested_depth == null and handoff == null and r.fsr != null and r.fsr.?.pool != null and
+        e.tree == null and e.gate == null and max_tokens >= 32;
+    const arm = if (adaptive) e.ssd_depth.pick() else 0;
+    const depth = if (adaptive) @import("drafts_cost.zig").SsdDepth.depth(arm) else requested_depth;
+    const start = if (adaptive) platform.c.mach_absolute_time() else 0;
     var emitted: usize = 1;
     const ar = r.ar.b.slice(i32, fz.AR_WORDS);
     if (m.state == 1) { // the state into the rounds' state buffers
@@ -435,6 +440,8 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
     r.event_value = base + round + 1;
     if (failed) |err| return err;
     if (handoff) |h| if (res.reason == .cancelled) try e.handOver(h, round, kv_len);
+    if (adaptive and res.reason != .cancelled and emitted >= 16)
+        e.ssd_depth.observe(arm, platform.c.mach_absolute_time() - start, emitted - 1);
     return res;
 }
 
