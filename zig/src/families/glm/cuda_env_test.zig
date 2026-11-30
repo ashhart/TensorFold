@@ -216,7 +216,7 @@ test "GLM strict env: the draft knobs take their accepted forms, refuse the rest
     try @import("cuda_env.zig").startup();
     _ = env.setenv("TF_GLM_DRAFT_CUTS", "1", 1);
     try t.expectError(error.InvalidEnvironment, @import("cuda_env.zig").startup());
-    _ = env.setenv("TF_GLM_DRAFT_CUTS", "", 1);
+    _ = env.setenv("TF_GLM_DRAFT_CUTS", " ", 1); // blank, not empty: Windows removes a variable set to ""
     try t.expectError(error.InvalidEnvironment, @import("cuda_env.zig").startup());
     _ = env.unsetenv("TF_GLM_DRAFT_CUTS");
     _ = env.setenv("TF_GLM_DRAFT_BETA", "0", 1);
