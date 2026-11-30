@@ -76,7 +76,7 @@ pub fn queue(h: *LaneHost) void {
         job.remote_looked = true;
         const r = job.request;
         if (!eligible(r)) continue;
-        const kept: u64 = if (h.cache) |store| if (store.find(job.cacheKey(), r.chunks, h.spans(r))) |e| e.at else 0 else 0;
+        const kept: u64 = keptAt(h, job);
         const cached = @max(kept, if (h.handoff.resume_peek) |p| p.at(p.ctx, r.prompt, h.spans(r)) else 0);
         if (!source.wants(source.ptr, r.prompt.len, cached)) continue;
         const t = h.gpa.create(Ticket) catch continue;
@@ -136,9 +136,17 @@ pub fn wins(h: *LaneHost, job: *const Job) bool {
     const t = job.ticket orelse return false;
     if (t.state.load(.acquire) != Ticket.landed) return false;
     const f = t.filled orelse return false;
-    const store = h.cache orelse return true;
-    const kept = if (store.find(job.cacheKey(), job.request.chunks, h.spans(job.request))) |e| e.at else 0;
-    return f.at > kept;
+    if (h.cache == null) return true;
+    return f.at > keptAt(h, job);
+}
+
+/// Where the engine's own cache resumes `job` (0: nowhere), found under the request's salt as its lookup is.
+fn keptAt(h: *LaneHost, job: *const Job) u32 {
+    const store = h.cache orelse return 0;
+    const previous_salt = store.salt;
+    store.salt = job.request.cacheSalt();
+    defer store.salt = previous_salt;
+    return if (store.find(job.cacheKey(), job.request.chunks, h.spans(job.request))) |e| e.at else 0;
 }
 
 /// The stream restores a landed remote prefix unless the cache holds at least as much; an entry it beats is released.
