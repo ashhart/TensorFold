@@ -467,16 +467,17 @@ tiles with a UE8M0 scale, bf16 RoPE dims), compressed rows on and off, rings of 
 compressed rows are read flat, as split KV serves them from its exchange, and paged as the pool without split serves
 them: 584-byte records through a page table at PSH 8 and 7 (256 and 128 rows a page), the pages scrambled among decoy
 pages, every third row's list opening on the page edges. A paged `_fused` (PSH > 0) is compiled only for the pool
-without split, so those registrations need a kit planned that way; a kit without the variant fails with
-`MissingTritonVariant`. Each output
-is within float64's range at the core's own rounding points (`attention_range.headSink`: one 512-wide dot of 32 mma
+without split, so those registrations need a kit planned that way. A kit with no paged `_fused` prints each paged
+registration and page control it picks as `NOT RUN` and counts them in the summary, so its flat results still read; a
+kit with some paged variants but not one a registration needs fails it with `MissingTritonVariant`. Each output is
+within float64's range at the core's own rounding points (`attention_range.headSink`: one 512-wide dot of 32 mma
 steps, an online softmax over 32-key tiles, P as bf16, the sink, then the inverse RoPE of all 256 pairs). The image is
 not built here, so `tf-dsv41-prefill-contract AOT_DIR [TEXT]` (`zig build dsv41-prefill-contract`, for Linux) loads a
-kit's `aot/`. Ten controls: an extract copy reading one group late (red at `nonfinite`), one writing an element past
-its output (`repeat`), the sink copy cut to 16 of 24 heads, each row's last compressed key dropped, P checked as
-exact, and four paged faults (the page table read one entry late, two of its entries swapped, each page's rows stored
-one slot late, the rows stored at half the page the core reads), all red at `shapes`, and a row's first compressed key
-in place of its last (`sums`). Gate 4 weighs every key 1 (+-1
+kit's `aot/`. Ten controls (six on a kit with no paged `_fused`): an extract copy reading one group late (red at
+`nonfinite`), one writing an element past its output (`repeat`), the sink copy cut to 16 of 24 heads, each row's last
+compressed key dropped, P checked as exact, and four paged faults (the page table read one entry late, two of its
+entries swapped, each page's rows stored one slot late, the rows stored at half the page the core reads), all red at
+`shapes`, and a row's first compressed key in place of its last (`sums`). Gate 4 weighs every key 1 (+-1
 queries against keys mirrored over the dims) and sums cancelling integers; over a compressed list, one dim holds 240 in
 the first three keys of each of 32 lanes and 1 in the rest, so a bf16 lane loses its 1s.
 Its NaN rule is stated: `_tile`'s max (max.f32) drops a NaN score beside any other entry of its 32-key tile, a
