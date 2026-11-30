@@ -39,7 +39,19 @@ pub const Registrations = struct {
 
     pub fn append(self: *Registrations, cap: u32, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel)) !void {
         if (cap != 121) return;
-        try self.affine.enablePromptStages2(self.module);
+        return self.appendAfter(self.affine.enablePromptStages2(self.module), a, kernels);
+    }
+
+    /// An occupancy refusal is this kernel's FAIL init line (the run still ends red), never an abort of the others.
+    pub fn appendAfter(self: *Registrations, enabled: anyerror!void, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel)) !void {
+        enabled catch |err| switch (err) {
+            error.PromptStages2Occupancy => {
+                var refused = kernel(&self.good);
+                refused.init_error = err;
+                return kernels.append(a, refused);
+            },
+            else => return err,
+        };
         self.good.affine = &self.affine;
         self.shifted.affine = &self.affine;
         try kernels.append(a, kernel(&self.good));
