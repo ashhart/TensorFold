@@ -109,7 +109,7 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module,
 }
 
 fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.Step.Run, host_tests: *std.Build.Step) void {
-    const python = b.findProgramLazy(.{ .names = &.{ "python3", "python" } });
+    const python = @import("python.zig").find(b);
     const root = b.createModule(.{ .root_source_file = b.path("zig/metal_runtime_sources_emit.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "inventory", .module = inventory }} });
     const emit = b.addExecutable(.{ .name = "tf-metal-lint-sources", .root_module = root });
     const fixtures = std.Build.Step.Run.create(b, "Metal lint regression fixtures");
