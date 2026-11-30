@@ -44,9 +44,7 @@ test "add wants are the shader pipeline: f32 add then one RNE bf16 store" {
 }
 
 test "add_bits mirror meets the want pipeline over the classes and the exponent-8/9 sweep" {
-    // The mirror ports binary_vec.comp's exact-integer add: bounded at exponent <= 8
-    // so u32 magnitudes cannot reach bit 31. Before the bound the integer path
-    // wrapped 0x0500 + 0x0500 to +0; the correct sum is 0x0580.
+    // Exponents <= 8 keep magnitudes below bit 31; unbounded, 0x0500 + 0x0500 wrapped to +0, not 0x0580.
     const check = struct {
         fn run(a: u16, b: u16) !void {
             const want = c.toBf16(c.fromBf16(a) + c.fromBf16(b));
@@ -59,8 +57,7 @@ test "add_bits mirror meets the want pipeline over the classes and the exponent-
         }
     }.run;
     for (ops.class_pairs) |pair| try check(pair[0], pair[1]);
-    // The sweep near the bound: exponents 7..10, empty to full significands, each
-    // against itself, its negative and a signed subnormal lsb.
+    // Sweep exponents 7..10 and empty/full significands against self, negative self and signed subnormal lsb.
     for ([_]u32{ 7, 8, 9, 10 }) |e| {
         for ([_]u16{ 0x0000, 0x0001, 0x0040, 0x007f }) |m| {
             const h: u16 = @intCast(e << 7 | m);
