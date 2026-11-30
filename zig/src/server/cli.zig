@@ -224,7 +224,9 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *Usage) error{ Usage, Ou
             if (eq) |e| value = token[e + 1 ..] else {
                 i += 1;
                 if (i >= argv.len) return fail(u, a, "argument {s}: expected one argument", .{name});
-                if (std.mem.eql(u8, name, "--prompt-cache-disk") and std.mem.startsWith(u8, argv[i], "--"))
+                // a directory and a switch target never take a flag standing in for them: it is a missing value
+                const guarded = std.mem.eql(u8, name, "--prompt-cache-disk") or std.mem.eql(u8, name, "--allow-switch");
+                if (guarded and std.mem.startsWith(u8, argv[i], "--"))
                     return fail(u, a, "argument {s}: expected one argument", .{name});
                 value = argv[i];
             }
