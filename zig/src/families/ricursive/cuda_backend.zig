@@ -171,11 +171,12 @@ pub const Ripple = struct {
         return dst;
     }
 
-    /// The stream's caches at `at` for the prompt cache, copied behind the chunk that ends there.
+    /// The stream's caches at `at` for the prompt cache, copied behind the chunk that reached or passed it.
     pub fn saveState(x: *Ripple, owner: ?*anyopaque, at: u32) !*snap.Saved {
         const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
         const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
-        if ((l.fill orelse l.len) != at) return error.NotAtMark; // a state is copied only where the pass stands
+        // where the pass stands, or behind it while the rings still hold the state's rows (a mark inside a chunk)
+        if (!snap.behind(x.m.c.window, fwd.ring_rows, at, l.fill orelse l.len)) return error.NotAtMark;
         return snap.save(x.gpa, x.m, l.slot, at);
     }
 
@@ -268,7 +269,7 @@ pub const Ripple = struct {
         }
     }
 
-    /// One chunk of `l.fill`, at most `max_rows` (0: full), cut at the next mark; true once the last prompt row is in.
+    /// One chunk of `l.fill`, at most `max_rows` (0: full); true once the prompt is in. A mark is copied, not cut at.
     fn chunk(x: *Ripple, s: *Stream, l: *Lane, max_rows: u32) !bool {
         const p = s.prompt();
         const at = l.fill orelse return true;
@@ -277,10 +278,7 @@ pub const Ripple = struct {
             return error.Cancelled;
         }
         const rows: usize = if (max_rows == 0) prompt_rows else @min(max_rows, prompt_rows);
-        var end = @min(p.len, at + rows);
-        for (s.reuse.marks) |mk| if (mk > at and mk < end) {
-            end = mk;
-        };
+        const end = @min(p.len, at + rows);
         const done = end == p.len;
         try x.m.prompt(l.slot, at, p[at..end]);
         if (s.prompt_logprobs) |k| try x.promptRows(s, at, end, k);
@@ -292,7 +290,7 @@ pub const Ripple = struct {
         l.hi = @max(l.hi, end);
         l.fill = if (done) null else end;
         if (done) l.len = p.len;
-        if (s.reuse.hook) |hk| if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null) hk.at(hk.ptr, s, @intCast(end));
+        if (s.reuse.hook) |hk| for (s.reuse.marks) |mk| if (mk > at and mk <= end) hk.at(hk.ptr, s, mk);
         return done;
     }
 

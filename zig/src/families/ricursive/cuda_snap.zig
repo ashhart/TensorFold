@@ -24,6 +24,11 @@ fn tail(window: usize, at: usize) usize {
     return @min(at, window - 1);
 }
 
+/// Whether the caches hold the state at `at` with the pass at `pos`: a ring keeps it until at + rows - window + 1.
+pub fn behind(window: usize, rows: usize, at: usize, pos: usize) bool {
+    return at <= pos and pos - at <= rows - (window - 1);
+}
+
 /// Bytes a state at `at` takes.
 pub fn bytes(c: cfg.Config, at: usize) u64 {
     const row = c.kvWidth() * 2;
@@ -138,6 +143,24 @@ test "ricursive cuda state: each ring's last 1,023 rows at their ring rows, wrap
         total += r[2];
     }
     try testing.expectEqual(bytes(c, at), total);
+}
+
+test "ricursive cuda state: a state stays in the caches behind the pass for a chunk's rows, and no longer" {
+    const c = try release();
+    // the first position of the state at `at` is at - 1,023; row (at - 1023) % 3,072 is written again at at + 2,049
+    for ([_]usize{ 3, 42, 1023, 1024, 2048, 3500, 100000 }) |at| {
+        try testing.expect(behind(c.window, fwd.ring_rows, at, at));
+        try testing.expect(behind(c.window, fwd.ring_rows, at, at + fwd.prompt_rows));
+        try testing.expect(behind(c.window, fwd.ring_rows, at, at + 2049)); // position at + 2,048 is the last safe write
+        try testing.expect(!behind(c.window, fwd.ring_rows, at, at + 2050));
+        try testing.expect(!behind(c.window, fwd.ring_rows, at + 1, at));
+        // the ring row of the state's first position, and the first later position that maps to it
+        if (at >= c.window - 1) {
+            const first = at - (c.window - 1);
+            try testing.expectEqual(first % fwd.ring_rows, (at + 2049) % fwd.ring_rows);
+        }
+    }
+    try testing.expect(c.window - 1 + fwd.prompt_rows <= fwd.ring_rows); // the shape check that makes a chunk safe
 }
 
 test "ricursive cuda state: before the window fills, a ring keeps every position from 0 in one run" {

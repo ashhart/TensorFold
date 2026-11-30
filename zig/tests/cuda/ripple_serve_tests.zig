@@ -243,7 +243,7 @@ fn copiedDrafts(r: Rig, p: []const u32, plain: *const Trace) !usize {
     return 1;
 }
 
-/// The prompt cache's hook: a state at each mark the pass stands at.
+/// The prompt cache's hook: a state at each mark the pass reached (a mark inside a chunk is copied behind the pass).
 const Keep = struct {
     x: *be.Ripple,
     saved: [2]?*snap.Saved = .{ null, null },
