@@ -52,13 +52,13 @@ pub const Runtime = struct {
     forecast_union: fz.Buf,
     route_rows: [fz.MAXR + 1]fz.Buf,
 
-    pub fn init(r: *fz.Run, mtp: []const u8, ple_width: ?[2]usize, checkpoint: u64) !*Runtime {
+    pub fn init(r: *fz.Run, io: std.Io, mtp: []const u8, ple_width: ?[2]usize, checkpoint: u64) !*Runtime {
         const s = try r.arena.create(Runtime);
         const fence = try @import("../../core/fence.zig").Fence.init(r.device);
         errdefer fence.deinit();
         var b: storage.Builder = .{ .r = r };
         const pool = if (r.window.ssd_experts) |budget| try storage.Pool.init(r, &b, mtp, budget) else null;
-        const ple = if (r.window.ple_on_ssd) try storage.Ple.init(r, &b, ple_width) else null;
+        const ple = if (r.window.ple_on_ssd) try storage.Ple.init(r, io, &b, ple_width) else null;
         var trace: ?trace_file.Trace = null;
         if (r.window.fsr_trace) |path| {
             const sink = try trace_file.Sink.open(r.arena, path);
@@ -147,7 +147,7 @@ pub const Runtime = struct {
             std.log.info("flash next FSR lifetime IO: {d} bytes, {d} read requests, {d} file checks; {d}/{d} demand/forecast reservations, {d} cancelled forecasts, {d}/{d} unique/raw demand keys, {d} worker joins, {d} command waits (includes startup)", .{ a.io.bytes, a.io.calls, a.io.size_checks, a.demand_misses, a.forecast_misses, a.cancelled_forecasts, a.unique_demand_keys, a.demand_keys, a.worker_joins, s.commands.waits });
             p.arena.deinit();
         }
-        if (s.ple) |*p| p.table.deinit();
+        if (s.ple) |*p| p.deinit();
         s.fence.deinit();
     }
 

@@ -33,7 +33,7 @@ test "FSR native owner joins forecasts, loads actual multi-row demand and fails 
         try r.index.put(a, try a.dupe(u8, tensor), .{ .fd = file.fd, .at = (layer * 9 + 3 * pi + ci) * tensor_bytes, .len = tensor_bytes });
     };
     r.window.ssd_experts = 512 * 9 * stride;
-    r.fsr = try Runtime.init(&r, "mtp", null, 42);
+    r.fsr = try Runtime.init(&r, io, "mtp", null, 42);
     const s = r.fsr.?;
     defer r.deinit();
     r.route_pipe = .{ .name = "record-only-route" };
@@ -162,7 +162,7 @@ test "FSR native PLE stages duplicate and shard-edge rows without changing logic
         offset += 4 * width;
     };
     r.window.ple_on_ssd = true;
-    r.fsr = try Runtime.init(&r, "unused", null, 42);
+    r.fsr = try Runtime.init(&r, std.testing.io, "unused", null, 42);
     const s = r.fsr.?;
     defer s.deinit();
     const ids: fz.Buf = .{ .b = try r.buffer(32 * 4) };

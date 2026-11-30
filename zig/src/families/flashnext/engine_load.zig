@@ -209,7 +209,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         var widths = try @import("widths.zig").Widths.init(arena, &cfg);
         defer widths.deinit();
         const direct = try @import("engine_widths.zig").read(&cfg, &widths, r.ngram);
-        r.fsr = try @import("fsr_runtime.zig").Runtime.init(r, @import("index.zig").mtpRoot(index.object.get("weight_map").?.object), direct.ple, e.identity_hash);
+        r.fsr = try @import("fsr_runtime.zig").Runtime.init(r, io, @import("index.zig").mtpRoot(index.object.get("weight_map").?.object), direct.ple, e.identity_hash);
     }
     if (dump_dir) |d| {
         const ref_file = try r.mapFile(try std.fmt.allocPrintSentinel(arena, "{s}/ref.json", .{d}, 0));
