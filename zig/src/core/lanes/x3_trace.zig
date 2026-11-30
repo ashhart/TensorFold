@@ -150,7 +150,7 @@ pub fn emit(a: std.mem.Allocator, stream: []const u8, position: u64, context: us
     list(&buf, a, "tok", "{d}", rec.tokens);
     if (rec.parents) |p| list(&buf, a, "par", "{d}", p);
     if (rec.copy.len > 0) list(&buf, a, "cp", "{d}", rec.copy);
-    if (rec.chances.len > 0) list(&buf, a, "ch", "{d:.4}", rec.chances);
+    if (rec.chances.len > 0) list(&buf, a, "ch", "{e:.6}", rec.chances);
     if (rec.prices.len > 0) list(&buf, a, "pr", "{d:.3}", rec.prices);
     if (rec.sources.len > 0) list(&buf, a, "src", "{d}", rec.sources);
     list(&buf, a, "path", "{d}", rec.path);

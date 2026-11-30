@@ -57,7 +57,8 @@ pub fn run(d: anytype, items: []const dr.Absorb) !void {
     for (items) |it| {
         const ctx = d.streams.get(it.stream) orelse return error.UnknownStream;
         if (it.features.space != .device or it.features.dtype != .bf16) return error.UnsupportedFeatures;
-        if (it.offered > 0 and ctx.grown > 0) {
+        // TF_X3_DENSE (research): kept rows are cut to one, so landing counts would read every node as missed
+        if (it.offered > 0 and ctx.grown > 0 and !lanes.x3_trace.dense()) {
             var prefix: [engine.most_window]u32 = undefined;
             for (prefix[0..@min(it.follow.len, prefix.len)], 0..) |*x, i| x.* = @intCast(i);
             const kept = it.rows orelse prefix[0..@min(it.follow.len, prefix.len)];
