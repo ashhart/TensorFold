@@ -474,6 +474,7 @@ pub const Probe = struct {
 };
 
 test "CUDA DFlash2 contract covers eleven launches and each planted control" {
+    std.mem.doNotOptimizeAway(&Probe.vt);
     try std.testing.expectEqual(@as(usize, 11), entries.len - 13);
     try std.testing.expectEqual(@as(usize, 24), entries.len);
     for (entries) |e| if (e.fault == .none) try std.testing.expect(kernelNamePresent(e));
