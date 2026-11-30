@@ -72,7 +72,7 @@ fn checkpointBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, chat: bo
     var c = try config.Config.read(gpa, io, dir);
     defer c.deinit();
     // a ModelOpt checkpoint keeps its codes as stored and widens its group tables: count what the device holds
-    if (c.modelopt) return table.deviceBytes(gpa, io, dir);
+    if (c.modelopt) return table.deviceBytesAt(gpa, io, dir);
     if (c.quant != .bf16) return admission.weightBytes(io, dir);
     const bf16 = try table.textBytes(gpa, io, dir);
     return if (chat) 2 * bf16 else bf16;

@@ -122,13 +122,13 @@ test "MTP source: device bytes count the selected head once with both copies pre
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try modeloptConfig(&conf) });
     const root = try rootOf(tmp);
     defer gpa.free(root);
-    const indexed_only = try table.deviceBytes(gpa, io, root);
+    const indexed_only = try table.deviceBytesAt(gpa, io, root);
     var side = File.init();
     defer side.deinit();
     try putMtpHead(&side, "language_model.mtp.", false);
     try side.write(tmp.dir, "mtp.safetensors");
     // the same head from a side file must not add a second copy's bytes
-    try std.testing.expectEqual(indexed_only, try table.deviceBytes(gpa, io, root));
+    try std.testing.expectEqual(indexed_only, try table.deviceBytesAt(gpa, io, root));
 }
 
 test "MTP source: an embedded head loads when the config declares zero layers" {
@@ -179,7 +179,7 @@ test "MTP source: an indexed model-mtp.safetensors head loads and is accounted f
     // the backbone shard stays in the model set; the MTP-named one goes to the side set
     try std.testing.expectEqual(@as(usize, 1), files.model.len);
     try std.testing.expectEqual(@as(usize, 1), files.side.len);
-    try std.testing.expect(try table.deviceBytes(gpa, io, root) > 0);
+    try std.testing.expect(try table.deviceBytesAt(gpa, io, root) > 0);
     var ck = try checkpoint.Checkpoint.open(gpa, io, root);
     defer ck.close();
     var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
@@ -212,5 +212,88 @@ test "MTP source: a combined indexed and side checkpoint observes which source w
     var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
     defer m.deinit();
     // side precedence: the side table is retained, not the main table's indexed copy
+    try std.testing.expect(m.owned != null);
+}
+
+test "MTP source: an ordinary-shard head and a side file load and count from the side" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 16, 64 });
+    try putMtpHead(&body, "mtp.", true);
+    try body.write(tmp.dir, "model.safetensors");
+    // the side head uses the gated branch, so counting it instead of the flash copy changes the total
+    var side = File.init();
+    defer side.deinit();
+    try putMtpHead(&side, "language_model.mtp.", true);
+    try side.write(tmp.dir, "mtp.safetensors");
+    try writeIndex(tmp.dir, &body, "model.safetensors");
+    var conf: [1024]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try modeloptConfig(&conf) });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    var files = try table.Files.indexed(gpa, io, root, true);
+    defer files.deinit();
+    try std.testing.expectEqual(@as(usize, 1), files.side.len);
+    const source = files.mtpSource(true).?;
+    try std.testing.expect(source.side);
+    try std.testing.expect(!source.main);
+    var ck = try checkpoint.Checkpoint.open(gpa, io, root);
+    defer ck.close();
+    var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
+    defer m.deinit();
+    try std.testing.expect(m.owned != null);
+    // the byte total follows the side source, not the indexed copy
+    const gated_bytes = try table.deviceBytesAt(gpa, io, root);
+    const flash_bytes = try fixtureBytes(false);
+    try std.testing.expect(gated_bytes != flash_bytes);
+}
+
+/// Device bytes of the same checkpoint with a flash instead of gated side head, in its own directory.
+fn fixtureBytes(gated: bool) !u64 {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 16, 64 });
+    try putMtpHead(&body, "mtp.", true);
+    try body.write(tmp.dir, "model.safetensors");
+    var side = File.init();
+    defer side.deinit();
+    try putMtpHead(&side, "language_model.mtp.", gated);
+    try side.write(tmp.dir, "mtp.safetensors");
+    try writeIndex(tmp.dir, &body, "model.safetensors");
+    var conf: [1024]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try modeloptConfig(&conf) });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    return table.deviceBytesAt(gpa, io, root);
+}
+
+test "MTP source: an embedded language_model.mtp head loads with no side file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 16, 64 });
+    try putMtpHead(&body, "language_model.mtp.", false);
+    try body.write(tmp.dir, "model.safetensors");
+    try writeIndex(tmp.dir, &body, "model.safetensors");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    var files = try table.Files.indexed(gpa, io, root, true);
+    defer files.deinit();
+    try std.testing.expectEqual(@as(usize, 0), files.side.len);
+    try std.testing.expect(try files.hasOwnHead(gpa, io));
+    const source = files.mtpSource(false).?;
+    try std.testing.expect(!source.side);
+    try std.testing.expect(!source.main);
+    try std.testing.expect(try table.deviceBytesAt(gpa, io, root) > 0);
+    var ck = try checkpoint.Checkpoint.open(gpa, io, root);
+    defer ck.close();
+    var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
+    defer m.deinit();
     try std.testing.expect(m.owned != null);
 }

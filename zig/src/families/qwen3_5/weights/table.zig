@@ -203,27 +203,27 @@ pub const Files = struct {
         return .{ .arena = arena, .model = model, .side = try side.toOwnedSlice(a) };
     }
 
-    /// The MTP head's chosen source: a side shard set when one holds the head, else the indexed model shards.
-    pub fn mtpSource(f: *const Files, gpa: std.mem.Allocator, io: Io) !?MtpSource {
-        if (try hasHead(gpa, io, f.side, true)) return .{ .paths = f.side, .side = true };
-        if (try hasHead(gpa, io, f.model, false)) return .{ .paths = f.model, .side = false };
-        return null;
+    /// The MTP head's chosen source: side, model, or main. `own` means the main table already holds the head.
+    pub fn mtpSource(f: *const Files, own: bool) ?MtpSource {
+        if (f.side.len > 0) return .{ .paths = f.side, .side = true, .main = false };
+        if (!own) return .{ .paths = f.model, .side = false, .main = false };
+        return .{ .paths = &.{}, .side = false, .main = true };
+    }
+
+    /// Whether the model shards hold a head with either the `mtp.` or `language_model.mtp.` prefix.
+    pub fn hasOwnHead(f: *const Files, gpa: std.mem.Allocator, io: Io) !bool {
+        for (f.model) |path| {
+            var shard = try Shard.open(gpa, io, path);
+            defer shard.close(io);
+            var it = shard.names.iterator();
+            while (it.next()) |kv| {
+                const key = kv.key_ptr.*;
+                if (isMtpKey(key) or isMtpKey(stripPrefix(key))) return true;
+            }
+        }
+        return false;
     }
 };
-
-/// Whether any shard in `paths` holds a `language_model.mtp.*` or `mtp.*` head tensor.
-fn hasHead(gpa: std.mem.Allocator, io: Io, paths: []const []const u8, side: bool) !bool {
-    for (paths) |path| {
-        var shard = try Shard.open(gpa, io, path);
-        defer shard.close(io);
-        var it = shard.names.iterator();
-        while (it.next()) |kv| {
-            const key = kv.key_ptr.*;
-            if (isMtpKey(if (side) stripPrefix(key) else key)) return true;
-        }
-    }
-    return false;
-}
 
 /// Drops the side file's `language_model.` strip prefix, as `Table.open(.., "language_model.", ..)` does.
 fn stripPrefix(key: []const u8) []const u8 {
@@ -235,11 +235,13 @@ fn isMtpKey(key: []const u8) bool {
     return std.mem.startsWith(u8, key, "mtp.");
 }
 
-/// Which set of shards the MTP head is read from: the side files first, else the indexed model shards.
+/// Which set of shards the MTP head is read from: the side files, the model shards, or the main table.
 pub const MtpSource = struct {
     paths: []const []const u8,
     /// Whether the head came from a side file (its keys are `language_model.`-prefixed).
     side: bool,
+    /// Whether the already-open main table is itself the source.
+    main: bool,
 };
 
 /// The bytes of a bf16 checkpoint's text tower and head (its index's shards): what loads, not the vision tower.
@@ -263,8 +265,16 @@ pub fn textBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
     return total;
 }
 
+/// Selects the MTP source as `Checkpoint.open` does, then counts the device bytes.
+pub fn deviceBytesAt(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
+    var files = try Files.indexed(gpa, io, dir, true);
+    defer files.deinit();
+    const own = try files.hasOwnHead(gpa, io);
+    return deviceBytes(gpa, io, dir, files.mtpSource(own).?);
+}
+
 /// The bytes a ModelOpt checkpoint takes on the device: codes as stored, a widened tensor at F32, a table at BF16.
-pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
+pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8, source: MtpSource) !u64 {
     var files = try Files.indexed(gpa, io, dir, true);
     defer files.deinit();
     var total: u64 = 0;
@@ -273,13 +283,15 @@ pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
         defer shard.close(io);
         var it = shard.names.iterator();
         while (it.next()) |kv| {
-            if (!loaded(kv.key_ptr.*)) continue;
-            if (isMtpKey(kv.key_ptr.*)) continue; // counted once below, from the selected source
-            total += deviceSize(kv.key_ptr.*, kv.value_ptr.*);
+            const key = kv.key_ptr.*;
+            if (!loaded(key)) continue;
+            // when the source is not the main table, the head is counted from that source below
+            if (!source.main and (isMtpKey(key) or isMtpKey(stripPrefix(key)))) continue;
+            total += deviceSize(key, kv.value_ptr.*);
         }
     }
-    // count the head exactly once: one entry per tensor, as `Table.open` maps repeated names
-    if (try files.mtpSource(gpa, io)) |source| {
+    if (!source.main) {
+        // count the head exactly once: one entry per mapped name, as `Table.open` handles repeats
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -291,7 +303,7 @@ pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
             var it = shard.names.iterator();
             while (it.next()) |kv| {
                 const key = kv.key_ptr.*;
-                const name = if (source.side) stripPrefix(key) else key;
+                const name = stripPrefix(key);
                 if (!isMtpKey(name)) continue;
                 const gop = try bytes.getOrPut(a, try a.dupe(u8, name));
                 gop.value_ptr.* = deviceSize(name, kv.value_ptr.*);
@@ -307,7 +319,7 @@ pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
 fn loaded(key: []const u8) bool {
     return std.mem.startsWith(u8, key, "model.language_model.") or
         std.mem.startsWith(u8, key, "lm_head.") or
-        std.mem.startsWith(u8, key, "mtp.");
+        isMtpKey(key) or isMtpKey(stripPrefix(key));
 }
 
 /// The bytes one tensor takes on the device: a norm, an `A_log`, a `dt_bias` or a conv widens to F32.

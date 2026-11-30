@@ -372,7 +372,7 @@ test "device bytes count a ModelOpt checkpoint's widened tables, not its stored 
     const root = try rootOf(tmp);
     defer gpa.free(root);
     // stored: codes 128, E4M3 table 16, global 4, text 64; the table doubles to 32 on the device, the tower stays out
-    try std.testing.expectEqual(@as(u64, 228), try table.deviceBytes(gpa, io, root));
+    try std.testing.expectEqual(@as(u64, 228), try table.deviceBytesAt(gpa, io, root));
 }
 
 test "a bf16 norm the loader widens to f32 costs four bytes a value, not the two it is stored in" {
@@ -397,7 +397,7 @@ test "a bf16 norm the loader widens to f32 costs four bytes a value, not the two
     const root = try rootOf(tmp);
     defer gpa.free(root);
     // norm 64 values: 128 stored -> 256; conv 32 -> 128; A_log 2 -> 8; embedding 32 -> 64; codes 128 -> 128
-    try std.testing.expectEqual(@as(u64, 256 + 128 + 8 + 64 + 128), try table.deviceBytes(gpa, io, root));
+    try std.testing.expectEqual(@as(u64, 256 + 128 + 8 + 64 + 128), try table.deviceBytesAt(gpa, io, root));
 }
 
 test "an indexed MTP shard and an mtp side file both reach Checkpoint.mtp" {
