@@ -135,8 +135,7 @@ pub const Engine = struct {
         errdefer stream.deinit();
         const config_hash = try ranks.hashFile(a, io, cfg_path);
         const program_hash = try ranks.hashFile(a, io, "/proc/self/exe");
-        const routed_tfq3 = is_tfq3 and world > 1 and cuda.tfq3_format.hasTables(gpa, io, checkpoint);
-        const checkpoint_digest = try checkpointIdentity(a, io, checkpoint, routed_tfq3);
+        const checkpoint_digest = try @import("cuda_checkpoint_identity.zig").of(a, io, checkpoint, world, is_tfq3);
         var fp = ranks.Fingerprint.of(
             world,
             rank,
@@ -515,67 +514,6 @@ pub const Engine = struct {
     }
 };
 
-// TFPW shards are outside the safetensors index; rank agreement and prompt caches must include their bytes.
-fn checkpointIdentity(a: std.mem.Allocator, io: std.Io, dir: []const u8, routed_tfq3: bool) ![32]u8 {
-    const base = try ranks.artifact(a, io, dir);
-    if (!routed_tfq3) return base;
-    return tfq3SidecarIdentity(a, io, dir, base);
-}
-
-fn tfq3SidecarIdentity(a: std.mem.Allocator, io: std.Io, dir: []const u8, base: [32]u8) ![32]u8 {
-    const root = try @import("core").digest_cache.environmentRoot(a);
-    defer if (root) |path| a.free(path);
-    const cache: @import("core").digest_cache.Cache = .{ .root = root };
-    var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("GLM-TFQ3-TP-v1");
-    hash.update(&base);
-    const tables = try std.fs.path.join(a, &.{ dir, "pw_v3_tables.bin" });
-    defer a.free(tables);
-    try hashSidecar(a, io, cache, &hash, tables);
-    const paths = try cuda.tfq3_format.listShards(a, io, dir, "layer_");
-    defer cuda.tfq3_format.freePaths(a, paths);
-    for (paths) |path| try hashSidecar(a, io, cache, &hash, path);
-    return hash.finalResult();
-}
-
-fn hashSidecar(a: std.mem.Allocator, io: std.Io, cache: @import("core").digest_cache.Cache, hash: *std.crypto.hash.sha2.Sha256, path: []const u8) !void {
-    const item = try cache.get(a, io, path, false, SidecarHash{ .io = io });
-    const name = std.fs.path.basename(path);
-    const n: u64 = name.len;
-    hash.update(std.mem.asBytes(&n));
-    hash.update(name);
-    hash.update(&item.value.sha256);
-}
-
-const SidecarHash = struct {
-    io: std.Io,
-
-    pub fn read(self: SidecarHash, file: std.Io.File, size: u64) !@import("core").digest_cache.Value {
-        var buffer: [256 * 1024]u8 = undefined;
-        var hash = std.crypto.hash.sha2.Sha256.init(.{});
-        var pos: u64 = 0;
-        while (pos < size) {
-            const count: usize = @intCast(@min(size - pos, buffer.len));
-            if (try file.readPositionalAll(self.io, buffer[0..count], pos) != count) return error.ShortTfq3File;
-            hash.update(buffer[0..count]);
-            pos += count;
-        }
-        return .{ .sha256 = hash.finalResult() };
-    }
-};
-
-test "CUDA TFQ3: TP sidecar content and membership bind rank and cache identity without a folder-name dependency" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
-    defer std.testing.allocator.free(dir);
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "pw_v3_tables.bin", .data = "synthetic table identity" });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "layer_03.tffpw", .data = "synthetic expert identity" });
-    const before = try tfq3SidecarIdentity(std.testing.allocator, std.testing.io, dir, @splat(0));
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "layer_03.tffpw", .data = "SYNTHETIC expert identity" });
-    const after = try tfq3SidecarIdentity(std.testing.allocator, std.testing.io, dir, @splat(0));
-    try std.testing.expect(!std.mem.eql(u8, &before, &after));
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "layer_04.tffpw", .data = "another expert identity" });
-    const added = try tfq3SidecarIdentity(std.testing.allocator, std.testing.io, dir, @splat(0));
-    try std.testing.expect(!std.mem.eql(u8, &added, &after));
+test {
+    _ = @import("cuda_checkpoint_identity.zig");
 }
