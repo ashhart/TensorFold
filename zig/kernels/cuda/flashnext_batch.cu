@@ -11,6 +11,7 @@ extern "C" __global__ void fn_sum_slices(const float* __restrict__ part, void* _
     const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= n) return;
     float acc = part[i];
+    if (sk == 0) acc = __fadd_rn(acc, 0.0f);  // one reduced slice: the old zero slice's add, in a register
     for (int s = 1; s < sk; ++s) acc = acc + part[static_cast<long long>(s) * n + i];
     if (out_bf16) reinterpret_cast<__nv_bfloat16*>(out)[i] = __float2bfloat16_rn(acc);
     else reinterpret_cast<float*>(out)[i] = acc;
