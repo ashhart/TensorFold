@@ -51,6 +51,24 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const reset = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_reset_production_host_test.zig"), .filters = &.{"production reset "} }));
     b.step("test-inkling2-reset-production-host", "Inkling 2 reset constructor and cached AR wrappers with independent scalar output checks").dependOn(&reset.step);
     test_step.dependOn(&reset.step);
+    const forced_module = module(b, target, .Debug, "zig/inkling2_forced_path_host.zig");
+    const portable_core = forced_module.import_table.get("core").?;
+    portable_core.root_source_file = b.path("zig/inkling2_forced_path_core.zig");
+    portable_core.addImport("core", portable_core);
+    portable_core.addImport("metal", forced_module.import_table.get("metal").?);
+    portable_core.addImport("kernel_sources", forced_module.import_table.get("kernel_sources").?);
+    forced_module.addImport("forced_path_switches", b.createModule(.{ .root_source_file = b.path("zig/src/platform/forced_path_switches.zig"), .target = target, .optimize = .Debug }));
+    forced_module.addImport("cuda", @import("cuda_runtime.zig").runtime(b, target, .Debug, &.{}));
+    forced_module.addImport("hip", @import("hip.zig").hostRuntime(b, target, .Debug, portable_core));
+    const forced_run = b.addRunArtifact(b.addTest(.{ .root_module = forced_module, .filters = &.{
+        "every generated Inkling selector",      "production host EXL3 layout",            "seeded two-layer plan",
+        "planted unequal random-weight-derived", "batched reset opt-in",                   "production reset ",
+        "admitSmallConfig ",                     "refusal rejects --vision",               "inspectDir ",
+        "exl3_config source admission",          "real Inkling 2 Small EXL3 pack headers",
+    } }));
+    const forced_step = b.step("test-inkling2-forced-path-host", "Inkling 2 path selectors and seeded two-layer output bytes without GPU execution");
+    forced_step.dependOn(&forced_run.step);
+    test_step.dependOn(forced_step);
 
     // The metal module reaches Darwin-only std.c, so these tests run on macOS only, like main's Metal steps.
     if (target.result.os.tag == .macos) {

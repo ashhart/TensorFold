@@ -1,10 +1,10 @@
 //! Borrowed resident EXL3 projections; fixed tiles keep each row independent of its surrounding window.
 const std = @import("std");
-pub const checkpoint = @import("exl3_load.zig");
+pub const checkpoint = @import("core").exl3_load;
 pub const load = @import("exl3_metal_load.zig");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
-pub const format = @import("exl3_format.zig");
+pub const format = @import("core").exl3_format;
 /// An expert's gate and up projections over the same rows, then DeepSeek V4.1's clamped SwiGLU.
 pub const gate_up = @import("exl3_gate_up.zig");
 const decoder = @import("exl3_projection_decode.zig");
