@@ -510,6 +510,6 @@ test "qwen27 resume: message starts reach Qwen3.8-27B under the switch, never a 
 }
 
 test "qwen27 resume: a salted stream never uses standing slot state" {
-    try t.expect(plain(null));
-    try t.expect(!plain(1));
+    try t.expect(plainSalt(null));
+    try t.expect(!plainSalt(1));
 }

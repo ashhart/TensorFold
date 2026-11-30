@@ -52,18 +52,20 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
     var best: Waiting = .{};
     for (h.filling.items) |l| { // admitted fills never wait, so the oldest always runs
         if (!l.started or l.prefilled != null or l.request.background or !keyed(l.request) or l.request.cacheSalt() != r.cacheSalt()) continue;
-        // a single-flight join: the leader's prompt is the waiter's own; armed only when its fill keeps anything
-        if (joinable(h, r, spans, l) and room(h, job, l) and l.marks.len > 0 and store.most != 0) {
-            best = .{ .leader = l, .id = l.id, .whole = true };
-            break; // filling order: the oldest leader
-        }
         if (l.stream.reuse.pulled) continue; // a fresh pull keeps no mark, or only past its end (#1594 step 2b)
+        // A whole-fill join still needs a pending mark this request could resume; handoff cuts obey exports.keeps.
+        const join = joinable(h, r, spans, l) and room(h, job, l) and l.marks.len > 0 and store.most != 0;
         for (l.marks) |at| {
             // a pass that began past a mark (slot 0's in-place resume, unseen by the plan) never stands there
-            if (at <= l.reached or at <= l.stream.cached or at < least or at <= best.at) continue;
+            if (at <= l.reached or at <= l.stream.cached or at < least or (!join and at <= best.at)) continue;
             if (!exports.keeps(l, at)) continue; // a handoff's cut is kept only where its store resumes it
-            if (store.wouldServe(key, r.chunks, spans, l.request.cacheKey(), h.spans(l.request), at))
+            if (store.wouldServe(key, r.chunks, spans, l.request.cacheKey(), h.spans(l.request), at)) {
+                if (join) {
+                    best = .{ .leader = l, .id = l.id, .whole = true };
+                    break; // filling order: the oldest leader
+                }
                 best = .{ .leader = l, .id = l.id, .at = at };
+            }
         }
     }
     if (best.leader == null) return false;
