@@ -85,8 +85,7 @@ pub const class_pairs = [_][2]u16{
     .{ 0x4f00, 0xb080 }, // 2^31 - 2^-29, huge spread: f32 rounds to 2^31
     .{ 0x42f6, 0xc2f6 }, // ±123 -> +0
     .{ 0x3f00, 0xc000 }, // 0.5 + -2 -> -1.5 exact
-    // The exponent-8/9 bound of the shader's exact-integer add, and the pairs that
-    // wrapped before it was bounded: 0x0500 + 0x0500 answered +0 for 0x0580.
+    // Pin the exponent-8/9 bound: before it, the shader's 0x0500 + 0x0500 wrapped to +0 instead of 0x0580.
     .{ 0x0400, 0x0400 }, // exponent 8 same-sign at the integer window's top -> 0x0480
     .{ 0x047f, 0x047f }, // exponent 8, full significands: the old i32 sum wrapped -> 0x04ff
     .{ 0x0480, 0x0480 }, // exponent 9 doubled: the first pair above the bound -> 0x0500
@@ -100,10 +99,7 @@ pub const class_pairs = [_][2]u16{
     .{ 0x0400, 0x03ff }, // exponent 8 + exponent 7 top -> a 255.5-ulp tie carries -> 0x0480
 };
 
-/// Host mirror of binary_vec.comp's bf16_add_bits: the exact-integer add bounded to
-/// exponent <= 8, the f32 path above (pairs there keep F32-normal sums even under
-/// cancellation, so the hardware add stays exact). Unsigned magnitudes inside the
-/// bound cannot reach bit 31, so same-sign sums cannot wrap. Returns F32 bits.
+/// Mirrors bf16_add_bits: exponent <= 8 uses integers below bit 31; above uses normal f32 sums. Returns f32 bits.
 pub fn addBits(ha: u16, hb: u16) u32 {
     const ua: u32 = ha;
     const ub: u32 = hb;
