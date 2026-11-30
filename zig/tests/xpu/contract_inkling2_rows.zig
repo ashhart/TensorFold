@@ -100,7 +100,7 @@ pub fn spec(o: Options) c.Spec {
     var x: c.Spec = .{ .name = baseName(o), .accum = .f32, .depth = depth, .ops = 12, .out = .bf16, .served = served(o) };
     x.tiles = .{ .{ .size = geometry.tileRows(false) }, .{}, .{} };
     if (o.exact_p) {
-        const why = "64 keys of gate 4's values: neither fp16 nor bf16 provably misses here; the 1M-key registrations prove fp32";
+        const why = "64 keys of gate 4's values, whose sums are exact in any order: held to the bit; the 1M-key registrations prove fp32";
         x.sums = .{ .f16 = 0, .bf16 = 0, .why = why };
         return x;
     }
@@ -377,9 +377,16 @@ pub const Attn = struct {
         a.free(self.tol);
         self.tol = try a.alloc(f64, want.len);
         const cl = self.call();
-        if (self.o.exact_p and self.fill == .random) {
+        if (self.o.exact_p and (self.fill == .random or self.fill == .stress)) { // gate 4's rows too: p = 1, integer sums
             @memset(self.tol, 0); // bit for bit: the image's `/` is correctly rounded
             for (0..self.shape.rows * heads) |rh| fill_.exactP(&cl, rh / heads, rh % heads, want[rh * D ..][0..D]);
+        } else if (self.fill == .stress) { // gate 4's rows: p = 1, every sum an integer, q = 0 so a key head's heads agree
+            @memset(self.tol, 0);
+            for (0..self.shape.rows) |r| for (0..kv) |kvh| {
+                const first = (r * heads + kvh * fill_.group) * D;
+                fill_.exactP(&cl, r, kvh * fill_.group, want[first..][0..D]);
+                for (1..fill_.group) |e| @memcpy(want[first + e * D ..][0..D], want[first..][0..D]);
+            };
         } else try fill_.Pool.run(a, .{ .call = &cl, .want = want, .tol = self.tol }, self.shape.rows * heads);
         for (mag, want) |*m, w| m.* = @abs(w);
     }

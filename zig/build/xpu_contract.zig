@@ -68,7 +68,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     if (prebuilt) |dir| {
-        for ([_][]const u8{ "glue", "tp", "contract_controls", "contract_gate_controls", "decode", "contract_attn_upstream", "contract_merge_upstream", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls" }) |name| {
+        for ([_][]const u8{ "glue", "tp", "contract_controls", "contract_gate_controls", "decode", "contract_attn_upstream", "contract_merge_upstream", "inkling2_attention", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "contract_inkling2_upstream", "contract_inkling2_controls" }) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
         }
     } else {
@@ -108,6 +108,9 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const inkling2 align(8) = @embedFile("inkling2_attention.bin").*;
         \\pub const inkling2_upstream align(8) = @embedFile("contract_inkling2_upstream.bin").*;
         \\pub const inkling2_controls align(8) = @embedFile("contract_inkling2_controls.bin").*;
+        \\pub const contract_probe align(8) = @embedFile("contract_probe.bin").*;
+        \\pub const contract_inkling2_prep_rsqrt align(8) = @embedFile("contract_inkling2_prep_rsqrt.bin").*;
+        \\pub const contract_inkling2_prep_sqrt align(8) = @embedFile("contract_inkling2_prep_sqrt.bin").*;
     ), .target = target, .optimize = optimize });
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
@@ -141,6 +144,9 @@ const contract_images = [_]Source{
     .{ .name = "inkling2_attention", .path = ink2 ++ "attention.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr },
     .{ .name = "contract_inkling2_upstream", .path = "zig/kernels/xpu/contract_inkling2_upstream.cl", .inputs = &.{"zig/kernels/xpu/contract_inkling2_upstream_body.cl"}, .options = cr },
     .{ .name = "contract_inkling2_controls", .path = "zig/kernels/xpu/contract_inkling2_controls.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr },
+    .{ .name = "contract_probe", .path = "zig/kernels/xpu/contract_probe.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr },
+    .{ .name = "contract_inkling2_prep_rsqrt", .path = "zig/kernels/xpu/contract_inkling2_prep_controls.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr ++ " -DFAULT_RSQRT" },
+    .{ .name = "contract_inkling2_prep_sqrt", .path = "zig/kernels/xpu/contract_inkling2_prep_controls.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr ++ " -DFAULT_SQRT" },
 };
 
 fn object(b: *std.Build, ocloc: []const u8, device: []const u8, src: Source) std.Build.LazyPath {

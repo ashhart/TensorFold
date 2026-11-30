@@ -53,4 +53,21 @@ pub const records = [_]Record{
         .launch = .{ .name = "inkling2 planted ink2_attn summing a tile's 16-key blocks last to first", .symbol = "tf_ctl_ink2_attn_kblock", .image = "contract_inkling2_controls", .format = native, .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 }},
     },
+
+    .{
+        .launch = .{ .name = "contract probe log", .symbol = "probe_log", .image = "contract_probe", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "contract probe rsqrt", .symbol = "probe_rsqrt", .image = "contract_probe", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted ink2_prep with the value norm taking 1 / native sqrt for rsqrt", .symbol = "ink2_prep", .image = "contract_inkling2_prep_rsqrt", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted ink2_prep with the clip taking the native sqrt", .symbol = "ink2_prep", .image = "contract_inkling2_prep_sqrt", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
 };

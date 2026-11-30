@@ -9,7 +9,7 @@ pub const guard = 256;
 const pattern = 0xa5;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, inkling2, inkling2_upstream, inkling2_controls };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -23,6 +23,9 @@ pub fn blob(i: Image) []const u8 {
         .inkling2 => &images.inkling2,
         .inkling2_upstream => &images.inkling2_upstream,
         .inkling2_controls => &images.inkling2_controls,
+        .builtins => &images.contract_probe,
+        .prep_rsqrt => &images.contract_inkling2_prep_rsqrt,
+        .prep_sqrt => &images.contract_inkling2_prep_sqrt,
     };
 }
 
@@ -42,6 +45,9 @@ pub const Dev = struct {
     inkling2: xpu.Module,
     inkling2_upstream: xpu.Module,
     inkling2_controls: xpu.Module,
+    builtins: xpu.Module,
+    prep_rsqrt: xpu.Module,
+    prep_sqrt: xpu.Module,
 
     /// Opens the card `ordinal` names, else the first Arc card, and loads every image; `self` stays where it is.
     pub fn init(self: *Dev, ordinal: ?u32) !void {
@@ -61,9 +67,15 @@ pub const Dev = struct {
         self.inkling2 = try xpu.Module.loadNative(&self.ctx, blob(.inkling2));
         self.inkling2_upstream = try xpu.Module.loadNative(&self.ctx, blob(.inkling2_upstream));
         self.inkling2_controls = try xpu.Module.loadNative(&self.ctx, blob(.inkling2_controls));
+        self.builtins = try xpu.Module.loadNative(&self.ctx, blob(.builtins));
+        self.prep_rsqrt = try xpu.Module.loadNative(&self.ctx, blob(.prep_rsqrt));
+        self.prep_sqrt = try xpu.Module.loadNative(&self.ctx, blob(.prep_sqrt));
     }
 
     pub fn deinit(self: *Dev) void {
+        self.prep_sqrt.unload();
+        self.prep_rsqrt.unload();
+        self.builtins.unload();
         self.inkling2_controls.unload();
         self.inkling2_upstream.unload();
         self.inkling2.unload();
@@ -91,6 +103,9 @@ pub const Dev = struct {
             .inkling2 => &self.inkling2,
             .inkling2_upstream => &self.inkling2_upstream,
             .inkling2_controls => &self.inkling2_controls,
+            .builtins => &self.builtins,
+            .prep_rsqrt => &self.prep_rsqrt,
+            .prep_sqrt => &self.prep_sqrt,
         };
     }
 

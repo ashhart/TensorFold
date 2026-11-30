@@ -224,7 +224,8 @@ fn fillPlantTies(d: *Data, lay: Layout) void {
                 const g1 = std.math.gcd(@abs(o), @as(u64, @intCast(l)));
                 if (!std.math.isPowerOfTwo(@as(u64, @intCast(l)) / g1)) continue; // o / l is dyadic
                 const q = @abs(o) / g1;
-                if (std.math.log2_int(u64, q >> @intCast(@ctz(q))) != 8) continue; // nine significant bits: the midpoint of two bf16 values
+                // nine significant bits: the midpoint of two bf16 values
+                if (std.math.log2_int(u64, q >> @intCast(@ctz(q))) != 8) continue;
                 ties[n] = .{ @intCast(v0), @intCast(v1), @intCast(v2) };
                 n += 1;
             }
@@ -257,7 +258,7 @@ pub fn exactP(call: *const ref.Call, r: usize, h: usize, out: []f64) void {
     var o: [D]f64 = @splat(0);
     var l: f64 = 0;
     for (lo..pos + 1) |p| {
-        const w = roundedP(score(t[pos - p]) - score(t[0])).?;
+        const w = roundedP(score(if (pos - p < ref.extent) t[pos - p] else 0) - score(t[0])).?; // no bias past the table
         l += w;
         for (&o, call.v[(base + p % call.ring) * D ..][0..D]) |*x, v| x.* += w * ref.bf(v);
     }
