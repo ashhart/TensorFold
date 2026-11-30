@@ -5,6 +5,7 @@ const lanes = @import("lanes");
 const fwd = @import("forward.zig");
 const rounds = @import("rounds.zig");
 const indexed = @import("indexed.zig");
+const exit = @import("exit.zig");
 const kern = @import("kernels.zig");
 const snap = @import("snap.zig");
 const limits = @import("context.zig");
@@ -355,16 +356,17 @@ pub const Kolibri = struct {
     fn chunk(x: *Kolibri, s: *Stream, l: *Lane, _: u32) !bool {
         const p = s.prompt();
         const at = l.fill.?;
+        const marks = if (x.prompts != null) l.marks else s.reuse.marks;
         if (s.isCancelled()) {
-            s.keepInterruptedPrefill(@intCast(@max(at, s.cached)));
+            x.keepCancelled(s, l, at);
             return error.Cancelled;
         }
         var end = @min(p.len, (at / prompt_rows + 1) * prompt_rows);
-        const marks = if (x.prompts != null) l.marks else s.reuse.marks;
         for (marks) |mk| if (mk > @max(at, s.cached) and mk < end) {
             end = mk;
         };
-        const ch: fwd.Chain = .{ .slot = l.slot, .p0 = at, .tokens = p[at..end] };
+        const late = if (x.taps.n > 0) 0 else exit.from(x.m.c, end, marks, p.len);
+        const ch: fwd.Chain = .{ .slot = l.slot, .p0 = at, .tokens = p[at..end], .late = late };
         try x.m.forward(x.ops(), &.{ch}, true, null, l.last);
         try x.taps.keptPrompt(x.gpa, x.m, x.s, ch, p.len);
         s.fill_at.store(@intCast(@max(end, s.cached)), .monotonic);
@@ -400,7 +402,14 @@ pub const Kolibri = struct {
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) !void {
         const l = self(ptr).lanes.getPtr(s) orelse return;
-        if (l.fill) |at| s.keepInterruptedPrefill(@intCast(@max(at, s.cached)));
+        if (l.fill) |at| self(ptr).keepCancelled(s, l, at);
+    }
+
+    /// A cancelled prefill keeps its prefix only where the late layers ran it (exit.whole); both cancel paths ask here.
+    fn keepCancelled(x: *Kolibri, s: *Stream, l: *const Lane, at: usize) void {
+        const marks = if (x.prompts != null) l.marks else s.reuse.marks;
+        const kept = @max(at, s.cached);
+        if (x.taps.n > 0 or exit.whole(x.m.c, kept, marks, s.prompt().len)) s.keepInterruptedPrefill(@intCast(kept));
     }
 
     fn handle(x: *Kolibri) usize {
