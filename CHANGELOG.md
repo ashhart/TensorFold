@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3 on two GB10s: TP2 decode sums the ranks and applies hc_post inside the RoCE gather, and runs the shared expert beside the routed experts, with identical output (`TF_GLM_GATHER_POST=0`, `TF_GLM_SHARED_EXPERT=0` restore the old paths).
+
 - App: MCP servers over Streamable HTTP, with encrypted endpoint-bound credentials and paginated tool discovery.
 
 - Server: /v1/completions takes a suffix for fill-in-the-middle prompts; requests without a suffix are unchanged (#3528).
