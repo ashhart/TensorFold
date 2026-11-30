@@ -5,9 +5,11 @@ Each file here is one run of TensorFold Web's quality suite against one checkpoi
 these files, and a host test checks that the two agree.
 
 - **The suite.** 228 items from [`web/tensorfold_web/quality.py`](../../../web/tensorfold_web/quality.py), digest
-  `d21a62442423`: 100 GSM8K problems and 100 MMLU questions drawn with a fixed seed, 20 instruction checks and 8
+  `cb6d38c977a7`: 100 GSM8K problems and 100 MMLU questions drawn with a fixed seed, 20 instruction checks and 8
   long-context items. Each item has a fixed reply length, and replies are scored by the Bench's strict rules. A run
-  under another digest is not comparable.
+  under another digest is not comparable. The files here were scored under the earlier digest `d21a62442423`, which
+  capped MMLU replies at 32 tokens and long-context replies at 48; `tensorfold models` cites them until each
+  checkpoint is run again under the current suite.
 - **How it runs.** One request at a time, greedy (temperature 0, top_p 1). Thinking is off when the model's
   `capabilities.thinking_switch` says an off request works, and left at the model's default otherwise. Drafts stay as
   shipped, because TensorFold's replies are the same with them or without.
