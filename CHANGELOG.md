@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 CUDA: prompt snapshots persist through the kept-image disk store, with identity checks and safe fallback on bad images.
+
 - inkling2 cuda: Mini streams share one cache allocation; one attention launch per group over all streams (#5696). Thanks to @jschmied.
 
 - Web: the packaged page is rebuilt from the current web/ui sources.
