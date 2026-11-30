@@ -16,8 +16,19 @@ Zero HIP. Zero ROCm. Zero DirectML. Zero Vulkan SDK. Zero external shader compil
 ```sh
 # From engines/vulkan_tf or parent TensorFold root (`zig build vulkan-tf`)
 zig build -Dtarget=x86_64-windows --release=fast
-zig build -Dtarget=x86_64-linux --release=fast
+zig build -Dtarget=x86_64-linux-gnu --release=fast
 ```
+
+Use the GNU target for a glibc-based Python SDK host; match Python's C runtime when targeting other Linux systems.
+
+Host checks do not require a Vulkan device:
+
+```sh
+zig build test
+python3 tests/test_suite.py --unit-only
+```
+
+The sparse-KV test skips unless `VULKAN_TF_TEST_PAGED_KV=1` enables its device check.
 
 ## Usage
 

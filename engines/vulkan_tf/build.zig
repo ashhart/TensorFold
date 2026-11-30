@@ -42,6 +42,16 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run vulkan_tf");
     run_step.dependOn(&run_cmd.step);
+
+    const tests_mod = b.createModule(.{
+        .root_source_file = b.path("src/host_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    linkPlatformLibs(tests_mod, target.result.os.tag);
+    const tests = b.addRunArtifact(b.addTest(.{ .root_module = tests_mod }));
+    b.step("test", "Run host tests without creating a Vulkan device").dependOn(&tests.step);
 }
 
 fn linkPlatformLibs(mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {
