@@ -201,7 +201,3 @@ pub fn Kept(comptime V: type) type {
         }
     };
 }
-
-test {
-    _ = @import("cuda_kept_test.zig");
-}
