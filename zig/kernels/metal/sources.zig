@@ -273,6 +273,8 @@ pub const core_block_rows = @embedFile("core/block_rows.metal");
 pub const core_moe_sigmoid = @embedFile("core/moe_sigmoid.metal");
 /// Embedding widen, RMS norms and the sandwich add, q/k norms with RoPE into a cache (core/row_glue.zig).
 pub const core_row_glue = @embedFile("core/row_glue.metal");
+/// NVFP4 round trip of bf16 rows in place, 16 a group: Kolibri 1.1's K and V (core/nvfp4_round_metal.zig).
+pub const core_nvfp4_round = @embedFile("core/nvfp4_round.metal");
 /// The core DeltaNet kernels (core/deltanet_kernels.zig).
 pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFile("core/deltanet_slots.metal") ++ "\n" ++ @embedFile("core/deltanet_sums.metal");
 /// SenseNova-Loop two-stream mHC routing, stream enter/leave collapse, and norm kernels.

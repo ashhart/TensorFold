@@ -1,4 +1,4 @@
-//! The core Metal blocks' launches (block_rows, moe_sigmoid, row_glue): threads a group and threadgroup bytes.
+//! The core Metal blocks' launches (block_rows, moe_sigmoid, row_glue, nvfp4_round): threads, threadgroup bytes.
 const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 
@@ -13,6 +13,7 @@ pub const records = [_]M{
     .{ .name = "core glue tf_moe_select", .threads = 64, .tg_memory = 0, .reserved = 64 },
     .{ .name = "core glue tf_moe_plan", .threads = 1, .tg_memory = 0, .reserved = 32 },
     .{ .name = "core glue tf_moe_combine", .threads = 256, .tg_memory = 0, .reserved = 256 },
+    .{ .name = "core fp4 tf_nvfp4_round", .threads = 64, .tg_memory = 0, .reserved = 64 },
 };
 
 test "the core Metal blocks' launches fit every Apple family" {
