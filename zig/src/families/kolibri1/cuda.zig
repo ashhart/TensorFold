@@ -14,6 +14,7 @@ pub const audit = @import("audit.zig");
 pub const forward = @import("forward.zig");
 pub const sparse = @import("sparse.zig");
 pub const indexed = @import("indexed.zig");
+pub const pool = @import("pool.zig");
 pub const rounds = @import("rounds.zig");
 pub const snap = @import("snap.zig");
 pub const paging = @import("paging.zig");
@@ -38,6 +39,7 @@ test {
     _ = @import("audit.zig");
     _ = @import("forward.zig");
     _ = @import("indexed.zig");
+    _ = @import("pool.zig");
     _ = @import("rounds.zig");
     _ = @import("row_costs.zig");
     _ = @import("snap.zig");
