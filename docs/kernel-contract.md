@@ -880,14 +880,16 @@ XPU-ATT-QK, -SOFTMAX, -PV, -FOLD-256, -FOLD-128 and -MERGE (kernels in `zig/kern
 `(qk scale + bias) log2e` with the multiply and the add apart (`FP_CONTRACT OFF`); P is bf16 `exp2(s - mu)`; partials
 (m, l, o) are kept for 256 global or 128 sliding keys at absolute positions, and `ink2_merge` folds a row's chunks in
 order, then the sink as one raw logit with no value, then the sigmoid of the raw gate, rounding once to bf16. The merge
-uses the device's own `exp`, `exp2` and `/` (the image is built without the correctly rounded divide flag), so the
-float64 bound carries their error. Gate 3 has four byte comparisons. Two are against kernels frozen from the
-`ink-xpu-baseline` engine (`contract_inkling2_upstream*.cl`, KV8 off): the served launches, and `ink2_prep` with
+uses the device's own `exp` and `exp2` (its images are built with `-cl-fp32-correctly-rounded-divide-sqrt`, so `/` and
+sqrt are IEEE fp32), so the float64 bound carries their error. Gate 3 has four byte comparisons. Two are against
+kernels frozen from the `ink-xpu-baseline`
+engine (`contract_inkling2_upstream*.cl`, KV8 off, built with the same divide flag): the served launches, and `ink2_prep` with
 `ink2_rel_table`. Two are of the new kernels against themselves: the verify and prompt launches against one-row decode,
 and three streams in one launch against each stream alone. Two exact cases pin P's bf16 rounding (sliding and global):
 rows below position 64, q 0, no sink, gate 1 and integer values, where every sum is exact and each output must equal
-bf16(sum P v / sum P); the device's `/` is not correctly rounded, so an output whose quotient lies within 4 fp32 ulp of
-a bf16 tie may round either way and is allowed one bf16 ulp, every other output none. Five planted controls go red at
+bf16(fp32(sum P v / sum P)), bit for bit with no tolerance (the image's `/` is correctly rounded, so a quotient near a
+bf16 tie rounds as the host's IEEE division does). A third shape, one row at position 2, makes all 3,072 outputs such
+ties (l = 1.4375, 240 integer value triples): the build without the flag misrounds about half of them and fails it. Five planted controls go red at
 `shapes`: P cut to bf16 by truncation, a tile's 16-key blocks summed last to first in P.V, a 1,024-key fold in place of
 256, no sink (a sink above every key, run as -inf, so dropping it moves the output by its whole size) and no gate. The
 NaN rule: prep writes a value row that is not finite as zeros and its key row as NaN, so a NaN key makes every row that
