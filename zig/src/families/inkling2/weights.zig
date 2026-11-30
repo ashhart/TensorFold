@@ -143,6 +143,7 @@ fn controllers(l: anytype, ck: *core.Checkpoint, c: *const config.Text, i: u32, 
 /// Load every text tensor, including all four controller triplets and both cross-pass query matrices.
 pub fn load(comptime Buffer: type, gpa: std.mem.Allocator, d: anytype, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan) !Weights(Buffer) {
     if (c.text.loop == null) return error.Inkling2LoopRequired;
+    if (c.quant != .modelopt_nvfp4) return error.UnsupportedQuant;
     for (p.layers[0..c.text.layers]) |layer| switch (layer.precision) {
         .nvfp4, .mxfp8 => {},
         else => return error.UnsupportedExpertFormat,

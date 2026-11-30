@@ -14,6 +14,7 @@ const Lane = struct {
     tree_first: ?u32 = null, // the first token of the grown tree read back this round, until a verify carries it
     offered: u32 = 0, // the grown tree's nodes the last verify carried, told to the drafter with its kept rows
     stepped: ?u64 = null, // a prompt pass going a step at a time: the prompt rows the drafter has been given
+    warmed_last: bool = false, // true when prefill take() already absorbed prompt_len - 1
 };
 
 pub const Drafted = struct {
@@ -128,6 +129,7 @@ pub const Drafted = struct {
         if (d.tree_nodes > 0) {
             // the drafter grows its own trees, best first, and prices their nodes
             m.drafts = @min(d.tree_nodes, if (target.exact_width > 1) target.exact_width - 1 else 0);
+            if (d.shared_cap > 0) m.shared_mtp_cap = if (m.shared_mtp_cap > 0) @min(m.shared_mtp_cap, d.shared_cap) else d.shared_cap;
             m.draft_probabilities = x.drafter.vtable.chances != null;
             m.head_trees = false;
         }
@@ -201,15 +203,22 @@ pub const Drafted = struct {
         return done;
     }
 
-    /// A prompt chunk's rows but the prompt's last (absorbed with the first token, as `prefill` leaves it).
+    /// A prompt chunk's rows (including the final prompt row when the drafter sets prefill_warm_last_row).
     fn take(ptr: *anyopaque, s: *Stream, f: be.Features, start: u64) anyerror!void {
         const x = self(ptr);
         const ids = s.prompt();
-        const last = ids.len - 1;
-        if (start >= last) return;
+        const warm_last = x.drafter.facts().prefill_warm_last_row;
+        const limit: u64 = if (warm_last) ids.len else ids.len - 1;
+        if (start >= limit) return;
         var rows = f;
-        rows.rows = @intCast(@min(f.rows, last - start));
-        try x.drafter.absorb(&.{.{ .stream = s, .features = rows, .start = start, .follow = ids[@intCast(start + 1)..][0..rows.rows] }});
+        rows.rows = @intCast(@min(@as(u64, f.rows), limit - start));
+        const follow_start: usize = @min(@as(usize, @intCast(start + 1)), ids.len);
+        const follow_len: usize = @min(@as(usize, rows.rows), ids.len - follow_start);
+        try x.drafter.absorb(&.{.{ .stream = s, .features = rows, .start = start, .follow = ids[follow_start..][0..follow_len] }});
+        if (warm_last and start + rows.rows == ids.len) if (x.lanes.getPtr(s)) |lane| {
+            lane.warmed_last = true;
+            lane.rows = true;
+        };
     }
 
     fn first(ptr: *anyopaque, s: *Stream, position: u64) anyerror!u64 {
@@ -301,6 +310,7 @@ pub const Drafted = struct {
         x.absorbs.clearRetainingCapacity();
         x.holds.clearRetainingCapacity();
         try x.firsts.resize(x.gpa, requests.len);
+        var warmed_first = false;
         for (requests, x.firsts.items) |r, *tok| {
             if (r.lanes != null and !x.drafter.facts().trees) return error.TreesNotBuilt;
             const lane = x.lanes.getPtr(r.stream) orelse return error.NotDrafting;
@@ -324,8 +334,11 @@ pub const Drafted = struct {
                 };
                 pending = tok.*;
                 const last = r.stream.prompt_len - 1;
-                if (r.stream.cached <= last) { // the pass computed the prompt's last row (not restored whole)
-                    // right after this stream's own prompt pass: a target keeping one pass's taps refuses another's
+                if (lane.warmed_last) {
+                    lane.warmed_last = false;
+                    lane.rows = true;
+                    warmed_first = true;
+                } else if (r.stream.cached <= last) {
                     const f = try x.target.features(r.stream, x.drafter.taps(), last, 1);
                     try x.absorbs.append(x.gpa, .{ .stream = r.stream, .features = f, .start = last, .follow = @as(*const [1]u32, tok), .propose = r.depth > 0 });
                     lane.rows = true;
@@ -338,6 +351,8 @@ pub const Drafted = struct {
             }
             try x.holds.append(x.gpa, .{ .stream = r.stream, .pending = pending, .position = r.position, .depth = r.depth, .plan = r.plan, .lanes = r.lanes, .tokens = r.stream.context.items, .sampling = r.stream.sampling });
         }
+        if (warmed_first and x.absorbs.items.len == 0 and x.holds.items.len > 0)
+            return x.drafter.hold(x.holds.items);
         if (x.drafter.vtable.draft_round) |f| {
             if ((x.drafter.proposal_head == null or x.drafter.proposal_head.?.mode == .legacy) and
                 (x.absorbs.items.len > 0 or x.holds.items.len > 0))
