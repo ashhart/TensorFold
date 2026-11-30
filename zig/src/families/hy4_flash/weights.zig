@@ -148,18 +148,74 @@ pub fn check(weights: anytype, model: config.Model, bits: u8) !void {
     try checkDraft(weights, model);
 }
 
-/// Names the CUDA target deliberately leaves to the indexer, vision and DFly2 consumers.
+/// Names the CUDA target deliberately leaves to the indexer, vision and DFly2 consumers; only names matter here.
 pub fn checkCudaAuxiliary(weights: anytype, model: config.Model, bits: u8) !void {
+    _ = bits;
     const t = model.text_config;
-    const affine: Affine = .{ .bits = bits, .group_size = 64 };
     for (0..t.num_hidden_layers) |index| {
         if (t.layer_types[index] != .deepseek_sparse_attention) continue;
         var prefix_buffer: [56]u8 = undefined;
-        const layer = try std.fmt.bufPrint(&prefix_buffer, "model.layers.{d}.", .{index});
-        try checkCompressedIndexer(weights, layer, t, affine);
+        try checkCudaIndexer(weights, try std.fmt.bufPrint(&prefix_buffer, "model.layers.{d}.", .{index}));
     }
-    try expect(weights, "vit.embeddings.", "patch_embedding.weight", "", .bf16, &.{ model.vision_config.hidden_size, 3, model.vision_config.patch_size, model.vision_config.patch_size });
-    try checkDraft(weights, model);
+    try checkCudaVision(weights, model);
+    try checkCudaDraft(weights, model);
+}
+
+/// One full tensor name in `buffer`; a name too long for it is refused rather than truncated.
+fn join(buffer: []u8, prefix: []const u8, name: []const u8) ![]const u8 {
+    return std.fmt.bufPrint(buffer, "{s}{s}", .{ prefix, name }) catch return error.BadTensorName;
+}
+
+/// An indexer stores two projections whole and, in a Full-EXL3 pack, `query_projection` as a tuple.
+fn checkCudaIndexer(weights: anytype, layer: []const u8) !void {
+    const base = "self_attn.compressed_indexer.";
+    var buffer: [192]u8 = undefined;
+    inline for ([_][]const u8{ "token_key_projection", "query_projection", "head_weight_projection" }) |name|
+        try weights.projection(try join(&buffer, layer, base ++ name));
+    inline for ([_][]const u8{ "key_value_projection.weight", "key_gate_projection.weight", "intra_group_ape", "key_norm.weight", "token_key_norm.weight" }) |name|
+        try weights.expect(try join(&buffer, layer, base ++ name), .f32, &.{});
+}
+
+/// The vision tower: embeddings, per-layer norms and biased projections (EXL3 or BF16), then perceive.
+fn checkCudaVision(weights: anytype, model: config.Model) !void {
+    var buffer: [192]u8 = undefined;
+    inline for ([_][]const u8{ "patch_embedding.weight", "patch_embedding.bias", "position_embedding.weight" }) |name|
+        try weights.expect(try join(&buffer, "vit.embeddings.", name), .bf16, &.{});
+    for (0..model.vision_config.num_hidden_layers) |index| {
+        var prefix_buffer: [56]u8 = undefined;
+        const layer = try std.fmt.bufPrint(&prefix_buffer, "vit.layers.{d}.", .{index});
+        inline for ([_][]const u8{ "input_layernorm", "post_attention_layernorm" }) |norm|
+            inline for ([_][]const u8{ "weight", "bias" }) |suffix|
+                try weights.expect(try join(&buffer, layer, norm ++ "." ++ suffix), .bf16, &.{});
+        inline for ([_][]const u8{ "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "mlp.dense_h_to_4h", "mlp.dense_4h_to_h" }) |name|
+            try weights.biasedProjection(try join(&buffer, layer, name));
+    }
+    inline for ([_][]const u8{
+        "vit.perceive.image_newline",
+        "vit.perceive.norm.weight",
+        "vit.perceive.proj.0.weight",
+        "vit.perceive.proj.0.bias",
+        "vit.perceive.proj.2.weight",
+        "vit.perceive.proj.2.bias",
+    }) |name| try weights.expect(name, .bf16, &.{});
+}
+
+/// The DFly2 head: norms and sinks as stored, every linear projection as BF16, affine parts or a tuple.
+fn checkCudaDraft(weights: anytype, model: config.Model) !void {
+    const root = "model.dfly_layers.";
+    inline for ([_][]const u8{ "final_norm.weight", "confidence_head.proj.weight", "confidence_head.proj.bias", "mtp_fusion.enorm.weight", "mtp_fusion.hnorm.weight", "mtp_fusion.gate", "hidden_correction.embed_norm.weight", "hidden_correction.hidden_norm.weight" }) |name|
+        try weights.expect(root ++ name, .bf16, &.{});
+    inline for ([_][]const u8{ "mtp_fusion.eh_proj", "hidden_correction.gate_proj", "hidden_correction.up_proj", "hidden_correction.down_proj" }) |name|
+        try weights.projection(root ++ name);
+    var buffer: [192]u8 = undefined;
+    for (0..model.dfly_num_hidden_layers) |layer_index| {
+        var prefix_buffer: [64]u8 = undefined;
+        const layer = try std.fmt.bufPrint(&prefix_buffer, root ++ "{d}.", .{layer_index});
+        inline for ([_][]const u8{ "input_layernorm.weight", "post_attention_layernorm.weight", "self_attn.post_proj_norm.weight", "self_attn.q_a_layernorm.weight", "self_attn.kv_a_layernorm.weight", "self_attn.learnable_sink_param" }) |name|
+            try weights.expect(try join(&buffer, layer, name), .bf16, &.{});
+        inline for ([_][]const u8{ "self_attn.q_a_proj", "self_attn.q_b_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.linear_gate", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj" }) |name|
+            try weights.projection(try join(&buffer, layer, name));
+    }
 }
 
 fn checkDraft(weights: anytype, model: config.Model) !void {
