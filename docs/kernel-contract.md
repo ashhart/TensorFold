@@ -861,31 +861,60 @@ columns past n; its edges are at 1, 1,023, 1,024 and 1,025 columns. The bf16 row
 class with exact ties between two bf16 values. Eleven controls go red at `shapes`: at each checkpoint, the device's
 `tanhf` for `ztanh`, the cap applied before the bf16 round, x * (1 / cap) for the division and W32 lanes for
 HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation. Inkling 2's short convolutions, their rewind and its router picks have [their own page](kernel-contract-hip-inkling2.md).
-XPU checks Inkling 2's glue on the same card as the named baselines XPU-RMS-S16 (embed and mix norms), XPU-MIX, XPU-ROWDOT
 
-and XPU-ROUTER (router scores and top-k), XPU-TOPK, XPU-CONV, XPU-SOFTCAP, XPU-PICK and XPU-DENSE-DPAS16 (kernels in
-`zig/kernels/xpu/inkling2/glue*.h`, one image built with `-cl-fp32-correctly-rounded-divide-sqrt`; launch plan in
-`families/inkling2/xpu_glue.zig` and `xpu_proj.zig`; registrations in `contract_inkling2_glue{,_case,_rows,_conv,_pick,_proj}.zig`;
-records in `xpu_records_inkling2_glue.zig`). The sums are the device's: a norm's squares add per work-item in column order, then
-`sub_group_reduce_add`, then the 16 sub-group partials in order; the mix's scores, softmax (`exp` and `/`) and weighted sum run
-state by state in order; the conv's four taps are a left fold, then `(y + x)` divided by the f32 literal 2.2360679774997896 or by 3; the router's chains are lane
-strides of eight products, the hardware reduce and six partials in order, then `1 / (1 + exp(-s))`; `ink2_proj` cuts K in eight
-slices, each a chain of k16 DPAS calls from +0, adds the slices in order in fp32 and rounds once to bf16. Every `exp`, `tanh`,
-`rsqrt` and `/` is the device's own, named as it is. The build also has a second image for Mini-tiny (`-DHIDDEN=256 -DKV_WIDTH=256`);
-`Geometry.check` accepts the hidden and key widths of those two builds and no others, with at most 128 experts and 16 picks. Each op but the rewind has a float64 registration (`ink2_proj` against the host model of
-`xe2_dpas.zig`, bit for bit, subnormal and infinite operands among them; `ink2_conv_keep` against the log's rows, byte for byte), a gate 3 comparison with the kernels frozen from the
-`ink-xpu-baseline` engine (`contract_inkling2_glue_upstream.cl`, comments stripped, compiled to the source's machine code but for three module-hash words), and a comparison with its other path: each row alone against the grouped call, each stream alone in windows of 8 against
-its rows together, a rewound state against the log's rows. The frozen copy has Mini's literals, so Mini-tiny's image is checked
-against float64 and its own paths only. Seven planted controls go red at `shapes` (a rounding to bf16 cut in the embed, none in the
-conv's residual, the mix norm's last sub-group partial read as the first, ties to the higher id, the soft cap's divide a multiply
-by the inverse, the last K slice read as the first in the router's scores and in `ink2_proj`). The NaN rule: every non-finite input
-flows as float64 does and gives the baseline's (or the other path's) bytes, payload included; a NaN score never wins a pick, and a
-row with no valid score picks id 0. The plan refuses, before any launch: a conv log over 16 rows a stream, a rewind past 16 rows,
-a key and value pair whose second buffers lie 2^32 elements or more after the first, before it, or an odd number of bytes from it
-(`launch.dispatch` sets integers as 32 bits), an embed epsilon other than 1e-6 (the mix has it written in),
-a mix over 9 states or 3 queries, a projection of more than 32 rows (the prompt's nGEN kernel is not ported: that path is not
-checked), a head of more than 64 rows or whose tiles are not the vocabulary's. The embed does not bound its ids: the engine's open
-does. The engine is not wired: the XPU open still refuses Inkling 2.
+XPU checks Inkling 2's glue on the same card as the named baselines XPU-RMS-S16 (embed and mix norms), XPU-MIX,
+XPU-ROWDOT and XPU-ROUTER (router scores and top-k), XPU-TOPK, XPU-CONV, XPU-SOFTCAP, XPU-PICK and XPU-DENSE-DPAS16
+(kernels in `zig/kernels/xpu/inkling2/glue*.h`; launch plan in `families/inkling2/xpu_glue.zig` and `xpu_proj.zig`;
+registrations in `contract_inkling2_glue{,_case,_rows,_conv,_pick,_proj}.zig`; records in
+`xpu_records_inkling2_glue.zig`). Every glue image (the product's two, the frozen copy and the planted builds) is built
+with `-cl-fp32-correctly-rounded-divide-sqrt`, so `/` is IEEE fp32 and a host model divides as the card does; `exp`,
+`tanh` and `rsqrt` are the card's own and have no such option. The sums are the card's: a norm's squares add per
+work-item in column order, then `sub_group_reduce_add`, then the 16 sub-group partials in order; `sub_group_reduce_add`
+adds halves onto halves (lanes i and i + 8, then i + 4, i + 2, i + 1), which the router's sums reproduce bit for bit
+(the embed's and the norms' squares add the same way); the mix's scores, softmax (`exp` and `/`) and weighted sum run
+state by state in order; the conv's four taps are a left fold, then `(y + x)` divided by the f32 literal
+2.2360679774997896 or by 3; the router's chains are lane strides of eight products, the reduce and six partials in
+order, then `1 / (1 + exp(-s))`; `ink2_proj` cuts K in eight slices, each a chain of k16 DPAS calls from +0, adds the
+slices in order in fp32 and rounds once to bf16. The build also has a second image for Mini-tiny (`-DHIDDEN=256
+-DKV_WIDTH=256`); `Geometry.check` accepts the hidden and key widths of those two builds and no others, with at most
+128 experts and 16 picks.
+
+Each op has a registration against a host model, a gate 3 comparison with the kernels frozen from the
+`ink-xpu-baseline` engine (`contract_inkling2_glue_upstream.cl`, comments stripped, compiled to the source's machine
+code but for three module-hash words) and a comparison with its other path: each row alone against the grouped call,
+each stream alone in windows of 8 against its rows together, a rewound state against the log's rows. Those byte
+comparisons have no tolerance. The host models are exact where the card's arithmetic is: the conv (outputs, states and
+the exact window's log) is an fp32 chain of the kernel's own roundings, bit for bit; `ink2_proj` and the head's logits
+are the DPAS model of `xe2_dpas.zig` over eight K slices, bit for bit, subnormal and infinite operands among them; the
+router's raw sums come from a second launch of `ink2_dense` with its activation off and equal the fp32 chain bit for
+bit; `ink2_topk` and the picks are exact in every class; `ink2_conv_keep` equals the log's rows byte for byte. The
+places that pass through a builtin the card does not round correctly (`rsqrt`, `exp`, `tanh`; OpenCL: 2, 3 and 5 ulp,
+no correctly rounded option) take the card's own result: `contract_probe_glue.cl` runs the builtin (for the soft cap,
+`tanh(x / cap) * cap` as one expression) on the exact fp32 argument the host model reaches, in the glue's own module,
+and the model consumes it, bit for bit. The embed's and the norms' rows take the card's `rsqrt` of the mean square; the
+router's scores take its `exp` of each sum; the mix's h is a full fp32 model (the squares' and query products' sums in
+the card's order, the norm's `rsqrt`, `rsqrt(C)`, the scores, the max, the sum of `exp` and each `exp / sum`, then the
+weighted sum over the states in order). The soft cap's check runs every bf16 value through `ink2_softcap` and equals
+the probe on all 65,536. The probe has to be built in the glue's module: a builtin's polynomial compiles to fused
+`mad`s in a module that has no unfused multiply and add of its own, and unfused in one that has, and `tanh` differs by
+1 to 3 ulp between the two for five bf16 logits (0x4196, 0x4246, 0x42ca, 0x4319, 0xc171). The chunk bests and the picks
+follow the card's capped values exactly. The frozen copy has Mini's literals, so Mini-tiny's image is checked against
+its host models and its own paths only. Sixteen planted controls go red at `shapes`. Seven are against the frozen
+kernels (a rounding to bf16 cut in the embed, none in the conv's residual, the mix norm's last sub-group partial read
+as the first, ties to the higher id, the soft cap's divide a multiply by the inverse, the last K slice read as the
+first in the router's scores and in `ink2_proj`). Nine are against the host models alone: the bf16 rounding cut in the
+embed, the conv and the mix norm, and the slices after the first added last to first in the router's sums and in the
+head's logits, then one build with `exp`, `rsqrt` and `tanh` a few ulp off (`exp` times 1.0000002, `tanh` times
+1.0000003, `1 / native_sqrt` for `rsqrt`), run against the embed, the mix, the router and the head; each is a change of
+at most one bf16 ulp, one fp32 rounding or a few ulp of a builtin that the earlier bounds let through. The NaN rule:
+every non-finite input flows as the model does and gives the baseline's (or the other path's) bytes, payload included;
+a NaN score never wins a pick, and a row with no valid score picks id 0. The plan refuses, before any launch: a conv
+log over 16 rows a stream, a rewind past 16 rows, a key and value pair whose second buffers lie 2^32 elements or more
+after the first, before it, or an odd number of bytes from it (`launch.dispatch` sets integers as 32 bits), an embed
+epsilon other than 1e-6 (the mix has it written in), a mix over 9 states or 3 queries, a projection of more than 32
+rows (the prompt's nGEN kernel is not ported: that path is not checked), a head of more than 64 rows or whose tiles are
+not the vocabulary's. The embed does not bound its ids: the engine's open does. The engine is not wired: the XPU open
+still refuses Inkling 2.
 
 HIP names four baselines for Inkling 2's norms and attention residuals; the first two are the loop kernels' W32 sums,
 the same definitions under the same names. In a W32 sum, element e goes to lane (e / 8) % 32 of one wave, each lane's
