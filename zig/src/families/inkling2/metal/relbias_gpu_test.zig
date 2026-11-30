@@ -159,14 +159,18 @@ fn dummyRef() attention.Ref {
     return .{ .buf = .{ .id = @ptrFromInt(0x9000) } };
 }
 
-fn record(k: *const attention.Kernels, rows: usize, context: usize, min_context: u32, decode: bool) !Recorder {
+fn recordGeometry(k: *const attention.Kernels, rows: usize, context: usize, min_context: u32, decode: bool, heads: u32, kv_heads: u32) !Recorder {
     var rec: Recorder = .{};
     const layer = ap.Layer.global(@intCast(context));
-    const r = ap.Rows{ .rows = @intCast(rows), .heads = rb.heads, .kv_heads = rb.kv_heads, .last_pos = @intCast(context - 1), .streams = 1 };
+    const r = ap.Rows{ .rows = @intCast(rows), .heads = heads, .kv_heads = kv_heads, .last_pos = @intCast(context - 1), .streams = 1 };
     const ref = dummyRef();
     const meta = attention.RowMeta{ .pos = ref, .seg_of = ref, .segs = ref };
     try attention.attendReusable(k, &rec, r, layer, ap.slotsFor(layer, context), 0, meta, ref, .{ .k = ref, .v = ref }, ref, ref, ref, ref, ref, ref, ref, min_context, 1, false, decode, ref);
     return rec;
+}
+
+fn record(k: *const attention.Kernels, rows: usize, context: usize, min_context: u32, decode: bool) !Recorder {
+    return recordGeometry(k, rows, context, min_context, decode, rb.heads, rb.kv_heads);
 }
 
 test "relative-bias production dispatcher records table scalar GQA merge and opt-out" {
@@ -206,6 +210,22 @@ test "relative-bias production dispatcher records table scalar GQA merge and opt
     const prompt = try record(&k, 1, 32768, 1, false);
     try t.expectEqual(@as(usize, 2), prompt.count);
     try t.expectEqual(k.prompt.id, prompt.launches[0].pipe.id);
+}
+
+test "non-Mini decode records uncached prompt and merge without table projection" {
+    var k: attention.Kernels = undefined;
+    k.rel_table = dummyPipeline(1);
+    k.decode_cached = dummyPipeline(2);
+    k.prompt = dummyPipeline(7);
+    k.merge = dummyPipeline(6);
+    const other = try recordGeometry(&k, 1, 245761, rb.default_min_context, true, 48, 8);
+    try t.expectEqual(@as(usize, 2), other.count);
+    try t.expectEqual(k.prompt.id, other.launches[0].pipe.id);
+    try t.expectEqual(@as(u16, 255), other.launches[0].buffers);
+    try t.expectEqual(@as(usize, 8), other.launches[0].arg_slot);
+    try t.expectEqual(@as(usize, 28), other.launches[0].arg_bytes);
+    try t.expectEqual([3]usize{ 1, 8, 16 }, .{ other.launches[0].grid.width, other.launches[0].grid.height, other.launches[0].grid.depth });
+    try t.expectEqual(k.merge.id, other.launches[1].pipe.id);
 }
 
 test "resumed multi-row prefill keeps zero slots and the uncached prompt path" {

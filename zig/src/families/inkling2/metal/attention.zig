@@ -196,7 +196,16 @@ pub fn attendReusable(k: *const Kernels, e: anytype, r: planning.Rows, l: planni
         .decode_gqa => .gqa,
         else => .other,
     };
-    if (!decode or !relbias.enabled(min_context, @as(usize, r.last_pos) + 1, l.window, segments, tree, kind)) {
+    if (!decode or !relbias.enabled(
+        min_context,
+        @as(usize, r.last_pos) + 1,
+        r.heads,
+        r.kv_heads,
+        l.window,
+        segments,
+        tree,
+        kind,
+    )) {
         return attendImpl(k, e, r, l, stride, slots, meta, q, kv, rel, proj, part_o, part_ml, sink, gate, out, null);
     }
     try projectRelTable(k, e, r, meta.pos, rel, proj, tab);
