@@ -202,6 +202,7 @@ pub fn taps(gpu: Gpu, rest: []const []const u8) !void {
     defer gpu.gpa.free(ids);
     const n = try num(rest[2]);
     if (n > ids.len or n > fwd.prompt_rows) return error.ShortIds;
+    try std.Io.Dir.cwd().createDirPath(gpu.io, rest[3]); // OUT from a clean directory: the first tap writes into it
     var rig: lt.Rig = undefined;
     try rig.init(gpu, rest[0], null, positions(n), 1, n);
     defer rig.deinit();
