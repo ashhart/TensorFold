@@ -5,6 +5,7 @@ const api = @import("engine_api");
 const cuda_disk = @import("cuda_disk");
 const check = @import("check.zig");
 const resume_tests = @import("resume_tests.zig");
+const flashnext = @import("handover_flashnext.zig");
 const pc = api.prompt_cache;
 const rows = pc.rows;
 const bundle = api.handover_bundle;
@@ -70,6 +71,24 @@ const Run = struct {
     fn family(r: *Run) pc.Snapshots {
         return .{ .ptr = &r.target, .vtable = &vtable };
     }
+
+    /// The prompt again, the store keeping its state at `at` on the way.
+    fn keep(r: *Run, store: *pc.Store, at: u32) !bool {
+        var keeper: Keeper = .{ .store = store, .ids = r.ids };
+        const marks = [_]u32{at};
+        _ = try r.e.prefillFrom(r.ids, 0, null, r.h, null, .{ .at = &marks, .ctx = &keeper, .call = Keeper.call }, &.{});
+        return keeper.kept;
+    }
+
+    /// The prompt resumed from `at` once `saved` is restored over another prompt's rows, digested.
+    fn resumed(r: *Run, gpa: std.mem.Allocator, saved: pc.Saved, at: u32) ![32]u8 {
+        const other = try gpa.dupe(u32, r.ids);
+        defer gpa.free(other);
+        std.mem.reverse(u32, other);
+        _ = try r.e.prefillFrom(other, 0, null, r.h, null, null, &.{}); // every row the prompt reads holds another prompt's
+        try reuse.restore(&r.target, null, saved);
+        return resume_tests.digest(gpa, r.e, r.h, r.ids.len, try r.e.prefillFrom(r.ids, at, null, r.h, null, null, &.{}));
+    }
 };
 
 const Keeper = struct {
@@ -84,16 +103,19 @@ const Keeper = struct {
 
 pub fn dispatch(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (rest.len < 3) return error.MissingArgument;
-    if (std.mem.eql(u8, cmd, "handover-save")) return save(gpu, rest[0], rest[1], rest[2], if (rest.len > 3) rest[3] else "");
-    if (std.mem.eql(u8, cmd, "handover-load")) return load(gpu, rest[0], rest[1], rest[2]);
+    if (std.mem.eql(u8, cmd, "handover-save")) return save(Run, gpu, rest[0], rest[1], rest[2], if (rest.len > 3) rest[3] else "");
+    if (std.mem.eql(u8, cmd, "handover-load")) return load(Run, gpu, rest[0], rest[1], rest[2]);
+    // Flash Next (handover_flashnext.zig): the same pair through its served lanes, snapshot copies and disk image
+    if (std.mem.eql(u8, cmd, "handover-save-fn")) return save(flashnext.Run, gpu, rest[0], rest[1], rest[2], if (rest.len > 3) rest[3] else "");
+    if (std.mem.eql(u8, cmd, "handover-load-fn")) return load(flashnext.Run, gpu, rest[0], rest[1], rest[2]);
     return error.UnknownCommand;
 }
 
 /// `handover-save DIR MODEL IDS [AT]`: keep the prompt at AT (default: five before the end) and seal it into DIR.
-pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []const u8, at_text: []const u8) !void {
+pub fn save(comptime R: type, gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []const u8, at_text: []const u8) !void {
     const gpa = gpu.gpa;
     const io = gpu.io;
-    const r = try Run.init(gpu, model, ids_path);
+    const r = try R.init(gpu, model, ids_path);
     defer r.deinit(gpa);
     const fresh = try r.fresh(gpa);
     const fresh_path = try std.fs.path.join(gpa, &.{ dir, "fresh.hex" });
@@ -108,10 +130,7 @@ pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []cons
     const disk = try rows.attach(gpa, &store, options(part));
     const at: u32 = if (at_text.len > 0) try std.fmt.parseInt(u32, at_text, 10) else @intCast(r.ids.len - 5);
     if (at == 0 or at >= r.ids.len) return error.MarkOutOfRange;
-    var keeper: Keeper = .{ .store = &store, .ids = r.ids };
-    const marks = [_]u32{at};
-    _ = try r.e.prefillFrom(r.ids, 0, null, r.h, null, .{ .at = &marks, .ctx = &keeper, .call = Keeper.call }, &.{});
-    try check.expect(keeper.kept, "the store kept no state at {d}", .{at});
+    try check.expect(try r.keep(&store, at), "the store kept no state at {d}", .{at});
     const deadline = rows.write.nowNs() + 120 * std.time.ns_per_s;
     while (rows.write.pending(disk) and rows.write.nowNs() < deadline) _ = rows.write.step(disk);
     _ = rows.write.drain(disk, deadline);
@@ -126,10 +145,10 @@ pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []cons
 }
 
 /// `handover-load DIR MODEL IDS`: in a new process, read and restore the bundle; digest against a fresh pass.
-pub fn load(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []const u8) !void {
+pub fn load(comptime R: type, gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []const u8) !void {
     const gpa = gpu.gpa;
     const io = gpu.io;
-    const r = try Run.init(gpu, model, ids_path);
+    const r = try R.init(gpu, model, ids_path);
     defer r.deinit(gpa);
     const fresh = try r.fresh(gpa);
     const fresh_path = try std.fs.path.join(gpa, &.{ dir, "fresh.hex" });
@@ -148,13 +167,9 @@ pub fn load(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []cons
     const at = disk.states.items[i].at;
     try check.expect(at == checked.value.tokens, "the bundle's state is at {d}, its manifest says {d}", .{ at, checked.value.tokens });
     const saved = try rows.read.read(disk, i);
-    defer vtable.drop(&r.target, saved);
-    const other = try gpa.dupe(u32, r.ids);
-    defer gpa.free(other);
-    std.mem.reverse(u32, other);
-    _ = try r.e.prefillFrom(other, 0, null, r.h, null, null, &.{}); // every row the prompt reads holds another prompt's
-    try reuse.restore(&r.target, null, saved);
-    const got = try resume_tests.digest(gpa, r.e, r.h, r.ids.len, try r.e.prefillFrom(r.ids, at, null, r.h, null, null, &.{}));
+    const copies = r.family();
+    defer copies.vtable.drop(copies.ptr, saved);
+    const got = try r.resumed(gpa, saved, at);
     const same = std.mem.eql(u8, &got, &fresh);
     std.debug.print("RESULT handover load: read {d} tokens from the bundle, resumed {d} more; digest {s} the fresh pass's and the writer's\n", .{ at, r.ids.len - at, if (same) "equal to" else "DIFFERENT FROM" });
     try check.expect(same, "the resumed pass's digest differs from the fresh one", .{});
