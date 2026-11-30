@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const vulkan_build = @import("vulkan.zig");
+const vulkan_bindings = @import("vulkan_bindings.zig");
 
 /// What a stage's build needs: the graph, the target, the backend module, the host step and the shader compiler.
 pub const Context = struct {
@@ -113,39 +114,10 @@ pub fn hostAdmission(ctx: *Context) void {
     ctx.stage5_host.dependOn(&b.addRunArtifact(stage5_fixture_tests).step);
 }
 
-/// vulkan-gpu-build, vulkan-gpu-test, vulkan-probe-build and vulkan-probe: the device tests and the qmm probe.
-/// Reads `binding = N` blocks in a .comp source and reports each `values[]` element's byte
-/// width in binding order. `ACT_TYPE` resolves to f32 when act_f32 (the -DACT_F32 define the
-/// SPIR-V build passes), else u16. Fails the build on a declaration shape it cannot read.
-fn bindingWidths(b: *std.Build, a: std.mem.Allocator, path: []const u8, count: usize, act_f32: bool) []const u8 {
-    const src = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, a, .limited(1 << 20)) catch @panic("bindingWidths: unreadable shader");
-    var widths: [16]u32 = @splat(0);
-    var binding: ?usize = null;
-    var it = std.mem.splitScalar(u8, src, '\n');
-    while (it.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \t\r");
-        if (std.mem.indexOf(u8, line, "binding = ")) |at| {
-            binding = std.fmt.parseInt(usize, line[at + "binding = ".len ..][0..1], 10) catch null;
-            continue;
-        }
-        const idx = binding orelse continue;
-        if (std.mem.indexOf(u8, line, "values[]") == null) continue;
-        const ty = std.mem.trim(u8, line[0 .. std.mem.indexOf(u8, line, " ") orelse line.len], " ");
-        widths[idx] = if (std.mem.eql(u8, ty, "ACT_TYPE"))
-            (if (act_f32) 4 else 2)
-        else if (std.mem.eql(u8, ty, "uint16_t") or std.mem.eql(u8, ty, "int16_t") or std.mem.eql(u8, ty, "float16_t")) 2
-        else if (std.mem.eql(u8, ty, "uint8_t") or std.mem.eql(u8, ty, "int8_t")) 1
-        else 4; // float, uint, int, vector types
-    }
-    var out: std.ArrayList(u8) = .empty;
-    for (0..count) |i| {
-        if (widths[i] == 0) @panic("bindingWidths: a binding declares no values[] element");
-        out.print(a, "{d}", .{widths[i]}) catch @panic("bindingWidths: fmt");
-        if (i + 1 != count) out.appendSlice(a, ", ") catch @panic("bindingWidths: fmt");
-    }
-    return out.items;
-}
+/// The probe shader's ACT width: one value drives both the glslang define and the binding_bytes derivation.
+const probe_act_f32 = true;
 
+/// vulkan-gpu-build, vulkan-gpu-test, vulkan-probe-build and vulkan-probe: the device tests and the qmm probe.
 pub fn probeSteps(ctx: *Context) void {
     const b = ctx.b;
     const gpu = b.addTest(.{ .root_module = b.createModule(.{
@@ -157,17 +129,8 @@ pub fn probeSteps(ctx: *Context) void {
     }) });
     b.step("vulkan-gpu-build", "Compile the Vulkan device tests without running GPU work").dependOn(&gpu.step);
     b.step("vulkan-gpu-test", "Real Vulkan device selection and staged device-local buffer round trips").dependOn(&b.addRunArtifact(gpu).step);
-    // vulkan1.2 emits SPIR-V 1.5: 1.6's LocalSizeId needs maintenance4, which Device does not enable.
-    // -DACT_F32 selects f32 x/out for the probe; scales/biases stay bf16 u16 as ops_q4.zig binds them.
-    const spirv = b.addSystemCommand(&.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-DACT_F32", "-o" });
-    const qmm = spirv.addOutputFileArg("qmm.spv");
-    spirv.addFileArg(b.path("zig/kernels/vulkan/qmm.comp"));
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(qmm, "qmm.spv");
-    // binding_bytes is derived from qmm.comp's own buffer declarations: each binding's element
-    // type maps to its byte width, ACT_TYPE resolved by the -DACT_F32 define this build passes,
-    // so probe.zig refuses a fixture whose uploaded buffers disagree with the compiled shader.
-    const shaders = b.createModule(.{ .root_source_file = files.add("shaders.zig", b.fmt("pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\npub const binding_bytes = [_]u32{{ {s} }};\n", .{bindingWidths(b, b.allocator, "zig/kernels/vulkan/qmm.comp", 5, true)})) });
+    // vulkan1.2 for SPIR-V 1.5 (1.6's LocalSizeId needs maintenance4); probe_act_f32 drives compile and widths.
+    const shaders = vulkan_bindings.probeQmm(b, ctx.glslang, b.addWriteFiles(), probe_act_f32);
     const probe = b.addExecutable(.{ .name = "tf-vulkan-probe", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/vulkan/probe.zig"),
         .target = ctx.target,
