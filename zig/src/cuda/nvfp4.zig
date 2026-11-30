@@ -72,6 +72,7 @@ pub const Prompt = struct {
     lean: Function, // prompt_lean FP4, bf16 out
     lean_f32: Function, // and fp32 out
     lean_swiglu: Function, // a gate/up pair on the lean tile, bf16(silu(gate) * up) out
+    gu: Function, // tf_prompt_lean_gu: the pair on the lean tile, Ripple's clamped SwiGLU out
     sms: usize, // the current device's multiprocessors: prompt_lean's blocks (one a multiprocessor, tiles in turn)
 
     pub const Tile = enum { lean, classic };
@@ -148,11 +149,13 @@ pub const Prompt = struct {
         try lean_f32.allowDynamicShared(leanSharedBytes());
         const lean_swiglu = try mod.function(lean_symbols[2]);
         try lean_swiglu.allowDynamicShared(leanSharedBytes());
+        const gu = try mod.function("tf_prompt_lean_gu");
+        try gu.allowDynamicShared(leanSharedBytes());
         var dev: abi.Device = 0;
         try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
         var sms: c_int = 0;
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
-        return .{ .mod = mod, .fp4 = fp4, .fp8 = fp8, .fp4_f32 = fp4_f32, .bf16 = bf16, .bf16_f32 = bf16_f32, .bf16_wide = bf16_wide, .lean = lean, .lean_f32 = lean_f32, .lean_swiglu = lean_swiglu, .sms = @intCast(@max(sms, 1)) };
+        return .{ .mod = mod, .fp4 = fp4, .fp8 = fp8, .fp4_f32 = fp4_f32, .bf16 = bf16, .bf16_f32 = bf16_f32, .bf16_wide = bf16_wide, .lean = lean, .lean_f32 = lean_f32, .lean_swiglu = lean_swiglu, .gu = gu, .sms = @intCast(@max(sms, 1)) };
     }
 
     pub fn unload(p: *Prompt) void {
@@ -193,13 +196,24 @@ pub const Prompt = struct {
             gate.n % (lean_bn / 2) == 0;
     }
 
+    /// Whether swigluClamp() takes these weights: swiglu()'s pairs, on whole K groups.
+    pub fn fusesGateUp(gate: qmmf.Weight, up: qmmf.Weight) bool {
+        return pairs(gate, up) and gate.k % group == 0;
+    }
+
+    /// a [m, I] bf16 = silu_clamp(bf16(x gate), bf16(x up)) at `limit`: matmul()'s bits in one lean pair launch.
+    pub fn swigluClamp(p: Prompt, s: Stream, x: u64, ldx: usize, m: usize, gate: qmmf.Weight, up: qmmf.Weight, a: u64, limit: f32) !void {
+        if (!fusesGateUp(gate, up)) return error.UnsupportedShape;
+        return run(s, x, ldx, m, gate, a, p.gu, p.leanShape(lean_bn / 2), .{ .w = up, .limit = limit });
+    }
+
     fn leanShape(p: Prompt, columns: usize) Shape {
         return .{ .bm = lean_bm, .bn = columns, .threads = lean_threads, .shared = leanSharedBytes(), .blocks = p.sms, .lean = true };
     }
 
     const Shape = struct { bm: usize, bn: usize, threads: u32, shared: u32, blocks: usize = std.math.maxInt(usize), lean: bool = false };
-    /// The lean pair's second weight and the device row count (prompt_lean's trailing arguments).
-    const Pair = struct { w: qmmf.Weight, rows: u64 };
+    /// The lean pair's second weight, then the device row count (prompt_lean's trailing arguments) or `limit`'s clamp.
+    const Pair = struct { w: qmmf.Weight, rows: u64 = 0, limit: ?f32 = null };
 
     fn run(s: Stream, x: u64, ldx: usize, m: usize, w: qmmf.Weight, y: u64, f: Function, t: Shape, pair: ?Pair) !void {
         const rows_t = (m + t.bm - 1) / t.bm;
@@ -221,7 +235,7 @@ pub const Prompt = struct {
             args.add(two.w.codes);
             args.add(two.w.scales);
             args.add(two.w.scale);
-            args.add(two.rows);
+            if (two.limit) |limit| args.add(limit) else args.add(two.rows);
         }
         try launch_.launch(f, .{
             .grid = .{ .x = @intCast(@min(t.blocks, rows_t * ((w.n + t.bn - 1) / t.bn))), .y = 1, .z = 1 },

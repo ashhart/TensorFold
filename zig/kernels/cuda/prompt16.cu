@@ -6,6 +6,7 @@
 
 #include "common/qmm_frag.cuh"
 #include "common/fp_pairs.cuh"
+#include "common/act.cuh"
 
 namespace tf_prompt16 {
 
@@ -243,6 +244,14 @@ template __global__ void prompt_lean<FP4, 128, 256, 1, 8, 3, LEAN_F32>(TF_LEAN_A
 // The gate/up pair: two lean products then tf_q35_mlp_act's bytes in one launch (tf_prompt_lean_swiglu in nvfp4.zig).
 template __global__ void prompt_lean<FP4, 128, 256, 1, 8, 3, LEAN_SWIGLU>(TF_LEAN_ARGS);
 #undef TF_LEAN_ARGS
+
+// Ripple's gate/up pair: the pair tile's two products, then ricursive.cuh's silu_clamp at `limit`; out [M, N] bf16.
+extern "C" __global__ void __launch_bounds__(256, 1) tf_prompt_lean_gu(
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs,
+        float scale, void* __restrict__ out, int M, int N, int K, int npad, int ldx, int group,
+        const unsigned char* __restrict__ w2, const uint8_t* __restrict__ bs2, float scale2, float limit) {
+    lean_clamp<FP4, 128, 256, 1, 8, 3, LEAN_SWIGLU>(x, w, bs, scale, out, M, N, K, npad, ldx, group, w2, bs2, scale2, limit);
+}
 
 
 // BF16 prompt rows on qmmf's BF16 words with qmmf_kernel's sums (K slices from zero, added in order): the lane's bits.
