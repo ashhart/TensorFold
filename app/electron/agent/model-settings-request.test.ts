@@ -63,6 +63,11 @@ try {
   for await (const chunk of streamChat({ provider: builtinEngineProvider(), model: 'example/model-a', messages: [], modelPreview: true })) chunks.push(chunk)
   assert.equal(exclusive, true, 'preview gets an exclusive real engine request lease')
   assert.equal(body.max_tokens, 96, 'preview bounds large selected reply caps')
+  for await (const _chunk of streamChat({
+    provider: builtinEngineProvider(), model: 'example/model-a', messages: [], modelPreview: true,
+    modelComparisonOwner: Symbol('sequential comparison'),
+  })) { /* consume the comparison-preview transport */ }
+  assert.equal(body.max_tokens, 256, 'a symbol-owned comparison retains its existing preview cap')
   assert.equal(body.temperature, generation.temperature)
   assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false })
   assert.ok(chunks.some((chunk) => chunk.type === 'usage' && chunk.completionTokens === 10), 'preview retains actual usage metrics')
