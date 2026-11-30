@@ -379,19 +379,12 @@ pub fn keptRanges(lo: usize, hi: usize, name: []const u8, entry: st.Entry, at: u
     if (std.mem.endsWith(u8, name, ".trellis")) {
         if (entry.dtype != .i16 or entry.rank != 3) return;
         const tile: u64 = entry.dim(2) * 2; // one 16 x 16 tile's bytes at this width
+        // gate and up keep 8 KiB of every 16 KiB row: 3.7x slower per byte on NVMe (#5455), so they stay whole
+        if (!std.mem.endsWith(u8, name, ".down_proj.trellis")) return;
+        if (hi / 16 > entry.dim(0)) return; // past its rows: leave the tensor whole
         const other: u64 = entry.dim(1); // the tiles across the axis the cut leaves whole
-        if (std.mem.endsWith(u8, name, ".down_proj.trellis")) { // its tile rows: one run
-            if (hi / 16 > entry.dim(0)) return; // past its rows: leave the tensor whole
-            const start = at + first * other * tile;
-            return out.append(gpa, .{ start, start + nt * other * tile });
-        }
-        if (hi / 16 > entry.dim(1)) return; // gate and up: one run out of every tile row
-        const row: u64 = other * tile;
-        for (0..entry.dim(0)) |r| {
-            const start = at + r * row + first * tile;
-            try out.append(gpa, .{ start, start + nt * tile });
-        }
-        return;
+        const start = at + first * other * tile;
+        return out.append(gpa, .{ start, start + nt * other * tile });
     }
     if (entry.dtype != .f16 or entry.rank != 1) return;
     // suh: the input's scales (gate and up need every input, down the rank's half); svh: the output's, the other way
@@ -401,18 +394,14 @@ pub fn keptRanges(lo: usize, hi: usize, name: []const u8, entry: st.Entry, at: u
     try out.append(gpa, .{ at + lo * 2, at + hi * 2 });
 }
 
-test "EXL3 kept ranges: gate and up keep one run of every tile row, down one block of tile rows, and each scale its half" {
+test "EXL3 kept ranges: gate and up stay whole, down keeps its block of tile rows, and each scale its half" {
     const a = std.testing.allocator;
     var out: std.ArrayList([2]u64) = .empty;
     defer out.deinit(a);
     const trellis: st.Entry = .{ .dtype = .i16, .rank = 3, .shape = .{ 16, 16, 64, 1, 1 }, .begin = 0, .end = 0 };
-    // gate: 16 tile rows of 2048 bytes; tiles 4 to 8 are bytes 512 to 1024 of each, never the row's other half
+    // gate and up stay whole: their rank cut is 8 KiB of every 16 KiB row, which reads slower per byte than the row
     try keptRanges(64, 128, "layers.3.mlp.experts.7.gate_proj.trellis", trellis, 4096, a, &out);
-    try std.testing.expectEqual(@as(usize, 16), out.items.len);
-    for (out.items, 0..) |r, i| {
-        try std.testing.expectEqual(@as(u64, 4096 + i * 2048 + 512), r[0]);
-        try std.testing.expectEqual(@as(u64, 512), r[1] - r[0]);
-    }
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
     // down: its tile rows 4 to 8 (shape [inter/16, dims/16, 16h]), one contiguous run
     out.clearRetainingCapacity();
     try keptRanges(64, 128, "layers.3.mlp.experts.7.down_proj.trellis", trellis, 0, a, &out);
