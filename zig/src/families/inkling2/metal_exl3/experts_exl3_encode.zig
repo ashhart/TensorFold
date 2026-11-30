@@ -47,6 +47,22 @@ pub fn encodeWithOverride(
     group_plan: ?Groups,
     combine_override: ?CombineOverride,
 ) !void {
+    try encodeWithPlan(s, st, physical_layer, x, ids, weights, out, rows, group_plan, combine_override, false);
+}
+
+pub fn encodeWithPlan(
+    s: *const Store,
+    st: *stage_prof.Stages,
+    physical_layer: u32,
+    x: View,
+    ids: View,
+    weights: View,
+    out: View,
+    rows: u32,
+    group_plan: ?Groups,
+    combine_override: ?CombineOverride,
+    slc_planned: bool,
+) !void {
     var e = st.enc();
     if (rows == 0 or rows > s.max_rows or @as(usize, physical_layer) >= s.layers) return error.ExpertDispatch;
     const pairs = rows * s.topk;
@@ -172,6 +188,7 @@ pub fn encodeWithOverride(
                 .gate_cap = s.gate_cap,
                 .up_cap = s.up_cap,
                 .weight_bufs = s.weight_bufs,
+                .plan_done = slc_planned,
             };
             try prefill_slc_mod.encode(slc, st, &slc_ctx);
             return;

@@ -1,53 +1,63 @@
-//! Hybrid SLC-resident hot-expert batched M=64 NAX + overlapped cold-expert M=128 EXL3 prefill (0-ULP).
+//! Hybrid SLC-resident hot-expert batched NAX + overlapped cold-expert M=128 EXL3 prefill (0-ULP).
 #if TF_INK_EXL3_PREFILL_2D && TF_INK_EXL3_PREFILL_EPI_VEC4
 
-constant constexpr uint EXL3_SLC_NB = 8u;
+constant constexpr uint EXL3_SLC_NB = 12u;
 constant constexpr uint EXL3_SLC_MAX_E = 128u;
-constant constexpr uint EXL3_SLC_MAX_B_EXP = 8u;
-constant constexpr uint EXL3_SLC_MAX_WORK = 256u;
+constant constexpr uint EXL3_SLC_MAX_B_EXP = 6u;
+constant constexpr uint EXL3_SLC_MAX_WORK = 160u;
 constant constexpr uint EXL3_SLC_COLD_MAX_WORK = 1016u;
 
 constant constexpr uint EXL3_SLC_IND_GATH = 0u;
-constant constexpr uint EXL3_SLC_IND_DEQ_GU = 32u;
-constant constexpr uint EXL3_SLC_IND_DEQ_DN = 64u;
-constant constexpr uint EXL3_SLC_IND_GU = 96u;
-constant constexpr uint EXL3_SLC_IND_DN = 128u;
-constant constexpr uint EXL3_SLC_IND_COLD_GU = 160u;
-constant constexpr uint EXL3_SLC_IND_COLD_SW = 164u;
-constant constexpr uint EXL3_SLC_IND_COLD_DN = 168u;
-constant constexpr uint EXL3_SLC_IND_COLD_BF = 172u;
-constant constexpr uint EXL3_SLC_B_EXPS = 176u;
-constant constexpr uint EXL3_SLC_B_EOFF = 240u;
-constant constexpr uint EXL3_SLC_B_INFO = 304u;
-constant constexpr uint EXL3_SLC_B_WORK = 336u;
-constant constexpr uint EXL3_SLC_COLD_WORK = 2384u;
+constant constexpr uint EXL3_SLC_IND_DEQ_GU = EXL3_SLC_IND_GATH + EXL3_SLC_NB * 4u;
+constant constexpr uint EXL3_SLC_IND_DEQ_DN = EXL3_SLC_IND_DEQ_GU + EXL3_SLC_NB * 4u;
+constant constexpr uint EXL3_SLC_IND_GU = EXL3_SLC_IND_DEQ_DN + EXL3_SLC_NB * 4u;
+constant constexpr uint EXL3_SLC_IND_DN = EXL3_SLC_IND_GU + EXL3_SLC_NB * 4u;
+constant constexpr uint EXL3_SLC_IND_COLD_GU = EXL3_SLC_IND_DN + EXL3_SLC_NB * 4u;
+constant constexpr uint EXL3_SLC_IND_COLD_SW = EXL3_SLC_IND_COLD_GU + 4u;
+constant constexpr uint EXL3_SLC_IND_COLD_DN = EXL3_SLC_IND_COLD_SW + 4u;
+constant constexpr uint EXL3_SLC_IND_COLD_BF = EXL3_SLC_IND_COLD_DN + 4u;
+constant constexpr uint EXL3_SLC_B_EXPS = EXL3_SLC_IND_COLD_BF + 4u;
+constant constexpr uint EXL3_SLC_B_EOFF = EXL3_SLC_B_EXPS + EXL3_SLC_NB * EXL3_SLC_MAX_B_EXP;
+constant constexpr uint EXL3_SLC_B_INFO = EXL3_SLC_B_EOFF + EXL3_SLC_NB * EXL3_SLC_MAX_B_EXP;
+constant constexpr uint EXL3_SLC_B_WORK = EXL3_SLC_B_INFO + EXL3_SLC_NB * 4u;
+constant constexpr uint EXL3_SLC_COLD_WORK = EXL3_SLC_B_WORK + EXL3_SLC_NB * EXL3_SLC_MAX_WORK;
 
-struct Exl3SlcPlanArgs {
-  uint experts, inter, hidden, hot_thresh;
-  uint max_b_pairs, pad0, pad1, pad2;
-};
-
-struct Exl3SlcArgs {
-  uint k, n, steps, cap, topk, batch;
-  float gate_cap, up_cap;
-};
+struct Exl3SlcPlanArgs { uint experts, inter, hidden, hot_thresh, max_b_pairs; };
+struct Exl3SlcArgs { uint k, n, steps, cap, topk, batch; float gate_cap, up_cap; };
 
 #pragma METAL fp contract(fast)
-inline float exl3_slc_term_nobias(float v, float scale) {
-  return (v * 0.08838834764831845f) * scale;
-}
+inline float exl3_slc_term_nobias(float v, float scale) { return (v * 0.08838834764831845f) * scale; }
 #pragma METAL fp contract(off)
 
-// 1-TG GPU hybrid planner: bitonic count sort + LPT greedy hot-batch placement (<=8 batches) + cold M=128 worklist.
+inline void exl3_slc_set_ind(device uint* dst, uint x, uint y, uint z) { dst[0] = x; dst[1] = y; dst[2] = z; }
+
+inline uint exl3_slc_prefix128(uint v, uint sg, uint lane, threadgroup uint* sg_tot, thread uint& total_out) {
+  const uint ex = simd_prefix_exclusive_sum(v);
+  const uint ssum = simd_sum(v);
+  if (lane == 0u) sg_tot[sg] = ssum;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  uint base = 0u;
+  for (uint s = 0u; s < sg; ++s) base += sg_tot[s];
+  total_out = sg_tot[0] + sg_tot[1] + sg_tot[2] + sg_tot[3];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  return base + ex;
+}
+
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3_slc_plan_batches(
     device const uint* counts [[buffer(0)]], device const uint* g_eoff [[buffer(1)]],
     device uint* meta [[buffer(2)]], constant Exl3SlcPlanArgs& a [[buffer(3)]],
-    uint t [[thread_index_in_threadgroup]]) {
-  threadgroup uint key_cnt[EXL3_SLC_MAX_E];
-  threadgroup uint key_id[EXL3_SLC_MAX_E];
+    uint t [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup uint key_cnt[EXL3_SLC_MAX_E], key_id[EXL3_SLC_MAX_E];
+  threadgroup uint exp_batch[EXL3_SLC_MAX_E], exp_bi[EXL3_SLC_MAX_E];
+  threadgroup uint exp_boff[EXL3_SLC_MAX_E], exp_w0[EXL3_SLC_MAX_E];
+  threadgroup uint sg_tot[8];
   const uint E = min(a.experts, EXL3_SLC_MAX_E);
-  key_cnt[t] = (t < E) ? counts[t] : 0u;
+
+  const uint my_c = (t < E) ? counts[t] : 0u;
+  key_cnt[t] = my_c;
   key_id[t] = t;
+  exp_batch[t] = EXL3_SLC_NB + 1u;
   if (t < E) meta[EXL3_SLC_COLD_WORK + EXL3_SLC_COLD_MAX_WORK + t] = g_eoff[t];
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -56,171 +66,125 @@ inline float exl3_slc_term_nobias(float v, float scale) {
       const uint ixj = t ^ j;
       if (ixj > t) {
         const bool desc = ((t & k) == 0u);
-        const uint c0 = key_cnt[t], i0 = key_id[t];
-        const uint c1 = key_cnt[ixj], i1 = key_id[ixj];
+        const uint c0 = key_cnt[t], i0 = key_id[t], c1 = key_cnt[ixj], i1 = key_id[ixj];
         const bool ge = (c0 > c1) || (c0 == c1 && i0 < i1);
         if (desc ? (!ge) : ge) {
-          key_cnt[t] = c1;
-          key_id[t] = i1;
-          key_cnt[ixj] = c0;
-          key_id[ixj] = i0;
+          key_cnt[t] = c1; key_id[t] = i1;
+          key_cnt[ixj] = c0; key_id[ixj] = i0;
         }
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
     }
   }
 
-  if (t != 0u) return;
+  const uint sc = key_cnt[t];
+  const bool is_hot_cand = (t < E) && (sc > a.hot_thresh) && (t < EXL3_SLC_NB * EXL3_SLC_MAX_B_EXP);
+  uint nhot_tot = 0u, hot_pairs_tot = 0u;
+  (void)exl3_slc_prefix128(is_hot_cand ? 1u : 0u, sg, lane, sg_tot, nhot_tot);
+  (void)exl3_slc_prefix128(is_hot_cand ? sc : 0u, sg, lane, sg_tot, hot_pairs_tot);
+  if (t == 0u) sg_tot[4] = nhot_tot;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
 
-  uint nhot = 0u, hot_pairs = 0u;
-  for (uint k = 0u; k < E; ++k) {
-    const uint c = key_cnt[k];
-    if (c > a.hot_thresh && nhot < EXL3_SLC_NB * EXL3_SLC_MAX_B_EXP) {
-      nhot++;
-      hot_pairs += c;
+  if (sg == 0u) {
+    const uint nhot = sg_tot[4];
+    uint nb_target = 0u;
+    if (nhot > 0u) {
+      const uint by_exp = (nhot + EXL3_SLC_MAX_B_EXP - 1u) / EXL3_SLC_MAX_B_EXP;
+      const uint by_pairs = (hot_pairs_tot + max(a.max_b_pairs, 1u) - 1u) / max(a.max_b_pairs, 1u);
+      nb_target = min(EXL3_SLC_NB, max(1u, max(by_exp, by_pairs)));
+      if (key_cnt[0] > 1500u && nb_target < EXL3_SLC_NB && nb_target < nhot) nb_target++;
     }
-  }
-  uint nb_target = 0u;
-  if (nhot > 0u) {
-    const uint by_exp = (nhot + EXL3_SLC_MAX_B_EXP - 1u) / EXL3_SLC_MAX_B_EXP;
-    const uint cap_div = max(a.max_b_pairs, 1u);
-    const uint by_pairs = (hot_pairs + cap_div - 1u) / cap_div;
-    nb_target = min(EXL3_SLC_NB, max(1u, max(by_exp, by_pairs)));
-    if (key_cnt[0] > 1500u && nb_target < EXL3_SLC_NB && nb_target < nhot) nb_target++;
-  }
-
-  uint b_ne[EXL3_SLC_NB];
-  uint b_off[EXL3_SLC_NB];
-  uint b_nw[EXL3_SLC_NB];
-  TF_UNROLL for (uint b = 0u; b < EXL3_SLC_NB; ++b) {
-    b_ne[b] = 0u;
-    b_off[b] = 0u;
-    b_nw[b] = 0u;
-  }
-
-  uint ncold_w = 0u;
-  for (uint k = 0u; k < E; ++k) {
-    const uint c = key_cnt[k];
-    const uint e_id = key_id[k];
-    if (c == 0u || e_id >= E) continue;
-    bool placed_hot = false;
-    if (c > a.hot_thresh && nb_target > 0u) {
-      const uint tiles64 = (c + 63u) >> 6;
-      int best = -1;
-      for (uint b = 0u; b < nb_target; ++b) {
-        if (b_ne[b] < EXL3_SLC_MAX_B_EXP && b_off[b] + c <= a.max_b_pairs &&
-            b_nw[b] + tiles64 <= EXL3_SLC_MAX_WORK) {
-          if (best < 0 || b_off[b] < b_off[best]) best = int(b);
-        }
-      }
-      if (best < 0) {
-        for (uint b = nb_target; b < EXL3_SLC_NB; ++b) {
-          if (b_ne[b] < EXL3_SLC_MAX_B_EXP && b_off[b] + c <= a.max_b_pairs &&
-              b_nw[b] + tiles64 <= EXL3_SLC_MAX_WORK) {
-            best = int(b);
-            break;
-          }
-        }
-      }
-      if (best >= 0) {
-        const uint b = uint(best);
-        const uint bi = b_ne[b]++;
-        meta[EXL3_SLC_B_EXPS + b * 8u + bi] = e_id;
-        meta[EXL3_SLC_B_EOFF + b * 8u + bi] = b_off[b];
-        b_off[b] += c;
-        for (uint ti = 0u; ti < tiles64; ++ti) {
-          meta[EXL3_SLC_B_WORK + b * EXL3_SLC_MAX_WORK + b_nw[b]++] = bi | (e_id << 8) | (ti << 16);
-        }
-        placed_hot = true;
-      }
-    }
-    if (!placed_hot) {
-      const uint tiles128 = (c + 127u) >> 7;
-      for (uint ti = 0u; ti < tiles128; ++ti) {
-        if (ncold_w < EXL3_SLC_COLD_MAX_WORK) {
-          meta[EXL3_SLC_COLD_WORK + ncold_w++] = e_id | (ti << 8);
+    uint my_ne = 0u, my_off = 0u, my_nw = 0u;
+    for (uint k = 0u; k < nhot; ++k) {
+      const uint c = key_cnt[k];
+      const uint tiles = (c + 63u) >> 6;
+      const bool fits = (lane < EXL3_SLC_NB) && (my_ne < EXL3_SLC_MAX_B_EXP) &&
+                        (my_off + c <= a.max_b_pairs) && (my_nw + tiles <= EXL3_SLC_MAX_WORK);
+      const uint key = fits ? ((lane < nb_target) ? ((my_off << 5) | lane) : (0x80000000u | lane)) : 0xffffffffu;
+      const uint win = simd_min(key);
+      if (win != 0xffffffffu) {
+        const uint best = win & 31u;
+        if (lane == best) {
+          exp_batch[k] = best; exp_bi[k] = my_ne; exp_boff[k] = my_off; exp_w0[k] = my_nw;
+          my_ne++; my_off += c; my_nw += tiles;
         }
       }
     }
-  }
-
-  for (uint b = 0u; b < EXL3_SLC_NB; ++b) {
-    const uint ne = b_ne[b], off = b_off[b], nw = b_nw[b];
-    for (uint bi = ne; bi < 8u; ++bi) {
-      meta[EXL3_SLC_B_EXPS + b * 8u + bi] = 0u;
-      meta[EXL3_SLC_B_EOFF + b * 8u + bi] = off;
+    if (lane < EXL3_SLC_NB) {
+      const uint b = lane;
+      for (uint bi = my_ne; bi < EXL3_SLC_MAX_B_EXP; ++bi) {
+        meta[EXL3_SLC_B_EXPS + b * EXL3_SLC_MAX_B_EXP + bi] = 0u;
+        meta[EXL3_SLC_B_EOFF + b * EXL3_SLC_MAX_B_EXP + bi] = my_off;
+      }
+      meta[EXL3_SLC_B_INFO + b * 4u + 0u] = my_ne;
+      meta[EXL3_SLC_B_INFO + b * 4u + 1u] = my_off;
+      meta[EXL3_SLC_B_INFO + b * 4u + 2u] = my_nw;
+      meta[EXL3_SLC_B_INFO + b * 4u + 3u] = 0u;
+      const uint gx = (my_off > 0u) ? ((my_off + 7u) >> 3) : 0u;
+      exl3_slc_set_ind(meta + EXL3_SLC_IND_GATH + b * 4u, gx, gx > 0u ? 1u : 0u, gx > 0u ? 1u : 0u);
+      exl3_slc_set_ind(meta + EXL3_SLC_IND_DEQ_GU + b * 4u, my_ne > 0u ? (a.inter / 128u) : 0u, my_ne > 0u ? 8u : 0u, my_ne);
+      exl3_slc_set_ind(meta + EXL3_SLC_IND_DEQ_DN + b * 4u, my_ne > 0u ? (a.hidden / 128u) : 0u, my_ne > 0u ? 8u : 0u, my_ne);
+      exl3_slc_set_ind(meta + EXL3_SLC_IND_GU + b * 4u, my_nw > 0u ? (a.inter / 128u) : 0u, my_nw, my_nw > 0u ? 1u : 0u);
+      exl3_slc_set_ind(meta + EXL3_SLC_IND_DN + b * 4u, my_nw > 0u ? (a.hidden / 128u) : 0u, my_nw, my_nw > 0u ? 1u : 0u);
     }
-    meta[EXL3_SLC_B_INFO + b * 4u + 0u] = ne;
-    meta[EXL3_SLC_B_INFO + b * 4u + 1u] = off;
-    meta[EXL3_SLC_B_INFO + b * 4u + 2u] = nw;
-    meta[EXL3_SLC_B_INFO + b * 4u + 3u] = 0u;
-
-    const uint gath_x = (off > 0u) ? ((off + 7u) >> 3) : 0u;
-    meta[EXL3_SLC_IND_GATH + b * 4u + 0u] = gath_x;
-    meta[EXL3_SLC_IND_GATH + b * 4u + 1u] = (gath_x > 0u) ? 1u : 0u;
-    meta[EXL3_SLC_IND_GATH + b * 4u + 2u] = (gath_x > 0u) ? 1u : 0u;
-
-    meta[EXL3_SLC_IND_DEQ_GU + b * 4u + 0u] = (ne > 0u) ? (a.inter / 128u) : 0u;
-    meta[EXL3_SLC_IND_DEQ_GU + b * 4u + 1u] = (ne > 0u) ? 8u : 0u;
-    meta[EXL3_SLC_IND_DEQ_GU + b * 4u + 2u] = ne;
-
-    meta[EXL3_SLC_IND_DEQ_DN + b * 4u + 0u] = (ne > 0u) ? (a.hidden / 128u) : 0u;
-    meta[EXL3_SLC_IND_DEQ_DN + b * 4u + 1u] = (ne > 0u) ? 8u : 0u;
-    meta[EXL3_SLC_IND_DEQ_DN + b * 4u + 2u] = ne;
-
-    meta[EXL3_SLC_IND_GU + b * 4u + 0u] = (nw > 0u) ? (a.inter / 128u) : 0u;
-    meta[EXL3_SLC_IND_GU + b * 4u + 1u] = nw;
-    meta[EXL3_SLC_IND_GU + b * 4u + 2u] = (nw > 0u) ? 1u : 0u;
-
-    meta[EXL3_SLC_IND_DN + b * 4u + 0u] = (nw > 0u) ? (a.hidden / 128u) : 0u;
-    meta[EXL3_SLC_IND_DN + b * 4u + 1u] = nw;
-    meta[EXL3_SLC_IND_DN + b * 4u + 2u] = (nw > 0u) ? 1u : 0u;
   }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
 
-  meta[EXL3_SLC_IND_COLD_GU + 0u] = (ncold_w > 0u) ? (a.inter / 64u) : 0u;
-  meta[EXL3_SLC_IND_COLD_GU + 1u] = ncold_w;
-  meta[EXL3_SLC_IND_COLD_GU + 2u] = (ncold_w > 0u) ? 1u : 0u;
-
-  meta[EXL3_SLC_IND_COLD_SW + 0u] = (ncold_w > 0u) ? (a.inter / 128u) : 0u;
-  meta[EXL3_SLC_IND_COLD_SW + 1u] = ncold_w;
-  meta[EXL3_SLC_IND_COLD_SW + 2u] = (ncold_w > 0u) ? 1u : 0u;
-
-  meta[EXL3_SLC_IND_COLD_DN + 0u] = (ncold_w > 0u) ? (a.hidden / 32u) : 0u;
-  meta[EXL3_SLC_IND_COLD_DN + 1u] = ncold_w;
-  meta[EXL3_SLC_IND_COLD_DN + 2u] = (ncold_w > 0u) ? 1u : 0u;
-
-  meta[EXL3_SLC_IND_COLD_BF + 0u] = (ncold_w > 0u) ? (a.hidden / 128u) : 0u;
-  meta[EXL3_SLC_IND_COLD_BF + 1u] = ncold_w;
-  meta[EXL3_SLC_IND_COLD_BF + 2u] = (ncold_w > 0u) ? 1u : 0u;
+  const uint b = exp_batch[t];
+  const uint e_id = key_id[t];
+  const bool is_cold = (t < E) && (sc > 0u) && (e_id < E) && (b >= EXL3_SLC_NB);
+  const uint cold_tiles = is_cold ? ((sc + 127u) >> 7) : 0u;
+  uint ncold_tot = 0u;
+  const uint cold_w0 = exl3_slc_prefix128(cold_tiles, sg, lane, sg_tot, ncold_tot);
+  if (t == 0u) {
+    const uint nc = min(ncold_tot, EXL3_SLC_COLD_MAX_WORK), nz = nc > 0u ? 1u : 0u;
+    exl3_slc_set_ind(meta + EXL3_SLC_IND_COLD_GU, nc > 0u ? (a.inter / 64u) : 0u, nc, nz);
+    exl3_slc_set_ind(meta + EXL3_SLC_IND_COLD_SW, nc > 0u ? (a.inter / 128u) : 0u, nc, nz);
+    exl3_slc_set_ind(meta + EXL3_SLC_IND_COLD_DN, nc > 0u ? (a.hidden / 32u) : 0u, nc, nz);
+    exl3_slc_set_ind(meta + EXL3_SLC_IND_COLD_BF, nc > 0u ? (a.hidden / 128u) : 0u, nc, nz);
+  }
+  if (t < E && b < EXL3_SLC_NB) {
+    const uint bi = exp_bi[t], tiles = (sc + 63u) >> 6, w0 = exp_w0[t];
+    meta[EXL3_SLC_B_EXPS + b * EXL3_SLC_MAX_B_EXP + bi] = e_id;
+    meta[EXL3_SLC_B_EOFF + b * EXL3_SLC_MAX_B_EXP + bi] = exp_boff[t];
+    for (uint ti = 0u; ti < tiles; ++ti)
+      meta[EXL3_SLC_B_WORK + b * EXL3_SLC_MAX_WORK + w0 + ti] = bi | (e_id << 8) | (ti << 16);
+  } else if (is_cold) {
+    for (uint ti = 0u; ti < cold_tiles; ++ti) {
+      const uint pos = cold_w0 + ti;
+      if (pos < EXL3_SLC_COLD_MAX_WORK) meta[EXL3_SLC_COLD_WORK + pos] = e_id | (ti << 8);
+    }
+  }
 }
 
-// Coalesced 8-SG batch gather from row-indexed rotated X into contiguous batch X (0 B TG).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_slc_gather_batch(
     device const half* rot_x [[buffer(0)]], device const uint* members [[buffer(1)]],
     device const uint* meta [[buffer(2)]], device half* x_batch [[buffer(3)]],
     constant Exl3SlcArgs& a [[buffer(4)]],
     uint tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint b = a.batch;
-  const uint ne = meta[EXL3_SLC_B_INFO + b * 4u + 0u];
-  const uint npairs = meta[EXL3_SLC_B_INFO + b * 4u + 1u];
+  const uint ne = meta[EXL3_SLC_B_INFO + a.batch * 4u + 0u];
+  const uint npairs = meta[EXL3_SLC_B_INFO + a.batch * 4u + 1u];
   const uint pos = tg * 8u + sg;
   if (pos >= npairs) return;
-  const device uint* b_eoff = meta + EXL3_SLC_B_EOFF + b * 8u;
+  const device uint* b_eoff = meta + EXL3_SLC_B_EOFF + a.batch * EXL3_SLC_MAX_B_EXP;
   uint bi = 0u;
-  TF_UNROLL for (uint j = 1u; j < 8u; ++j) {
+  TF_UNROLL for (uint j = 1u; j < EXL3_SLC_MAX_B_EXP; ++j) {
     if (j < ne && pos >= b_eoff[j]) bi = j;
   }
-  const uint expert = meta[EXL3_SLC_B_EXPS + b * 8u + bi];
-  const uint local_m = pos - b_eoff[bi];
-  const uint src_row = members[ulong(expert) * a.cap + local_m] / a.topk;
-  const device half4* src4 = reinterpret_cast<const device half4*>(rot_x + ulong(src_row) * a.k);
-  device half4* dst4 = reinterpret_cast<device half4*>(x_batch + ulong(pos) * a.k);
-  const uint n4 = a.k >> 2;
-  for (uint i = lane; i < n4; i += 32u) dst4[i] = src4[i];
+  const uint expert = meta[EXL3_SLC_B_EXPS + a.batch * EXL3_SLC_MAX_B_EXP + bi];
+  const uint src_row = members[ulong(expert) * a.cap + (pos - b_eoff[bi])] / a.topk;
+  const device uint4* src8 = reinterpret_cast<const device uint4*>(rot_x + ulong(src_row) * a.k);
+  device uint4* dst8 = reinterpret_cast<device uint4*>(x_batch + ulong(pos) * a.k);
+  const uint n8 = a.k >> 3;
+  uint i = lane;
+  for (; i + 64u < n8; i += 96u) {
+    const uint4 v0 = src8[i], v1 = src8[i + 32u], v2 = src8[i + 64u];
+    dst8[i] = v0; dst8[i + 32u] = v1; dst8[i + 64u] = v2;
+  }
+  for (; i < n8; i += 32u) dst8[i] = src8[i];
 }
 
-// 8-SG per-slice 1.00x EXL3 trellis decode into row-major batch weight [bi][nt][128][K] (0 B TG).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_slc_deq_rm(
     const device TfExl3Expert* desc [[buffer(0)]], device const half* lut [[buffer(1)]],
     device const uint* meta [[buffer(2)]], device half* w_batch [[buffer(3)]],
@@ -228,11 +192,8 @@ inline float exl3_slc_term_nobias(float v, float scale) {
     uint3 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   const uint nt = tg.x, sl = tg.y, bi = tg.z;
-  const uint b = a.batch;
-  const uint ne = meta[EXL3_SLC_B_INFO + b * 4u + 0u];
-  if (bi >= ne) return;
-  const uint expert = meta[EXL3_SLC_B_EXPS + b * 8u + bi];
-  const device TfExl3Expert* d = desc + expert;
+  if (bi >= meta[EXL3_SLC_B_INFO + a.batch * 4u + 0u]) return;
+  const device TfExl3Expert* d = desc + meta[EXL3_SLC_B_EXPS + a.batch * EXL3_SLC_MAX_B_EXP + bi];
   const uint k_slice = a.steps * 16u;
   const ulong ks = d->tile_k_stride, ns = d->tile_n_stride;
 #ifdef TF_INK_UNITS_CODEBOOK
@@ -244,10 +205,9 @@ inline float exl3_slc_term_nobias(float v, float scale) {
   const uint hx = uint(home.x), hy = uint(home.y);
   Exl32dDec dec;
   exl3_2d_dec_init(dec, d->halves, hy, lane);
-  const uint n16 = sg;
-  device const uchar* r0 = d->trellis + ulong(sl * a.steps) * ks + ulong(nt * 8u + n16) * ns;
+  device const uchar* r0 = d->trellis + ulong(sl * a.steps) * ks + ulong(nt * 8u + sg) * ns;
   device half* dst = w_batch + (ulong(bi) * (a.n / 128u) + nt) * ulong(128u) * a.k +
-                     ulong(n16 * 16u + hy) * a.k + ulong(sl) * k_slice + hx;
+                     ulong(sg * 16u + hy) * a.k + ulong(sl) * k_slice + hx;
   Exl32dRaw1 raw;
   exl3_2d_pref1(dec, reinterpret_cast<const device uint*>(r0), raw);
   r0 += ks;
@@ -265,33 +225,25 @@ inline float exl3_slc_term_nobias(float v, float scale) {
   }
 }
 
-// 8-SG 64x128 exact 8-slice NAX GEMM (execution_simdgroup 32x32) + fused BN=128 Hadamard/SwiGLU/BF16 epilogue.
 template <uint MODE, bool IS_DN>
-inline void exl3_slc_m64_impl(
+inline void exl3_slc_gemm_m64(
     const device half* x_batch, const device TfExl3Expert* desc, const device TfExl3Expert* desc_d,
     const device half* w_batch, device const uint* counts, device const uint* meta,
     device const uint* g_eoff, device bfloat* rg_batch, device half* dx_batch,
     device bfloat* down_bf, constant Exl3SlcArgs& a, uint2 tg, uint sg, uint lane,
     threadgroup float* tg_f32) {
-  const uint b = a.batch;
-  const uint nwork = meta[EXL3_SLC_B_INFO + b * 4u + 2u];
-  const uint w_idx = tg.y, nt = tg.x;
-  if (w_idx >= nwork) return;
-  const uint entry = meta[EXL3_SLC_B_WORK + b * EXL3_SLC_MAX_WORK + w_idx];
+  if (tg.y >= meta[EXL3_SLC_B_INFO + a.batch * 4u + 2u]) return;
+  const uint entry = meta[EXL3_SLC_B_WORK + a.batch * EXL3_SLC_MAX_WORK + tg.y];
   const uint bi = entry & 0xffu, expert = (entry >> 8) & 0xffu, g0 = (entry >> 16) * 64u;
   const uint count = counts[expert];
   if (g0 >= count) return;
   const uint rem = min(64u, count - g0);
-  const uint boff = meta[EXL3_SLC_B_EOFF + b * 8u + bi];
-  const uint goff = g_eoff[expert];
-  const uint n0 = nt * 128u;
-  constexpr uint K_FIX = IS_DN ? 1152u : 2304u;
-  constexpr uint N_FIX = IS_DN ? 2304u : 1152u;
-  constexpr uint KSL = IS_DN ? 144u : 288u;
-  const uint sg_m = sg >> 2, sg_n = sg & 3u;
-  const uint my_m0 = sg_m * 32u;
+  const uint boff = meta[EXL3_SLC_B_EOFF + a.batch * EXL3_SLC_MAX_B_EXP + bi];
+  const uint goff = g_eoff[expert], n0 = tg.x * 128u;
+  constexpr uint K_FIX = IS_DN ? 1152u : 2304u, N_FIX = IS_DN ? 2304u : 1152u, KSL = IS_DN ? 144u : 288u;
+  const uint sg_m = sg >> 2, sg_n = sg & 3u, my_m0 = sg_m * 32u;
   const uint my_rem = (my_m0 < rem) ? min(32u, rem - my_m0) : 0u;
-  const device half* w_nt = w_batch + (ulong(bi) * (N_FIX / 128u) + nt) * ulong(128u * K_FIX);
+  const device half* w_nt = w_batch + (ulong(bi) * (N_FIX / 128u) + tg.x) * ulong(128u * K_FIX);
 
   using namespace mpp::tensor_ops;
   constexpr auto d_m128 = matmul2d_descriptor(32, 32, 128, false, true, false, matmul2d_descriptor::mode::multiply);
@@ -302,94 +254,45 @@ inline void exl3_slc_m64_impl(
   matmul2d<d_a128, execution_simdgroup> op_a128;
   matmul2d<d_a32, execution_simdgroup> op_a32;
   matmul2d<d_a16, execution_simdgroup> op_a16;
+  tensor<device half, extents<int32_t, int(K_FIX), 32>, tensor_inline> tb(const_cast<device half*>(w_nt + ulong(sg_n * 32u) * K_FIX), extents<int32_t, int(K_FIX), 32>());
 
   if (my_rem == 32u) {
-    tensor<device half, extents<int32_t, int(K_FIX), 32>, tensor_inline> ta(
-        const_cast<device half*>(x_batch + ulong(boff + g0 + my_m0) * K_FIX), extents<int32_t, int(K_FIX), 32>());
-    tensor<device half, extents<int32_t, int(K_FIX), 32>, tensor_inline> tb(
-        const_cast<device half*>(w_nt + ulong(sg_n * 32u) * K_FIX), extents<int32_t, int(K_FIX), 32>());
-    auto a0 = ta.slice(0, 0);
-    auto b0 = tb.slice(0, 0);
-    auto tot = op_m128.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>,
-                                                                   metal::remove_addrspace_t<decltype(b0)>, float>();
-    auto part = op_m128.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>,
-                                                                    metal::remove_addrspace_t<decltype(b0)>, float>();
+    tensor<device half, extents<int32_t, int(K_FIX), 32>, tensor_inline> ta(const_cast<device half*>(x_batch + ulong(boff + g0 + my_m0) * K_FIX), extents<int32_t, int(K_FIX), 32>());
+    auto a0 = ta.slice(0, 0), b0 = tb.slice(0, 0);
+    auto tot = op_m128.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(b0)>, float>();
+    auto part = op_m128.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(b0)>, float>();
     TF_UNROLL for (uint sl = 0u; sl < 8u; ++sl) {
       const int k0 = int(sl * KSL);
-      auto ak0 = ta.slice(k0, 0);
-      auto ak1 = ta.slice(k0 + 128, 0);
-      auto bk0 = tb.slice(k0, 0);
-      auto bk1 = tb.slice(k0 + 128, 0);
+      auto ak0 = ta.slice(k0, 0), ak1 = ta.slice(k0 + 128, 0), bk0 = tb.slice(k0, 0), bk1 = tb.slice(k0 + 128, 0);
       if constexpr (IS_DN) {
-        if (sl == 0u) {
-          op_m128.run(ak0, bk0, tot);
-          op_a16.run(ak1, bk1, tot);
-        } else {
-          op_m128.run(ak0, bk0, part);
-          op_a16.run(ak1, bk1, part);
-          TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] += part[i];
-        }
+        if (sl == 0u) { op_m128.run(ak0, bk0, tot); op_a16.run(ak1, bk1, tot); }
+        else { op_m128.run(ak0, bk0, part); op_a16.run(ak1, bk1, part); TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] += part[i]; }
       } else {
-        auto ak2 = ta.slice(k0 + 256, 0);
-        auto bk2 = tb.slice(k0 + 256, 0);
-        if (sl == 0u) {
-          op_m128.run(ak0, bk0, tot);
-          op_a128.run(ak1, bk1, tot);
-          op_a32.run(ak2, bk2, tot);
-        } else {
-          op_m128.run(ak0, bk0, part);
-          op_a128.run(ak1, bk1, part);
-          op_a32.run(ak2, bk2, part);
-          TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] += part[i];
-        }
+        auto ak2 = ta.slice(k0 + 256, 0), bk2 = tb.slice(k0 + 256, 0);
+        if (sl == 0u) { op_m128.run(ak0, bk0, tot); op_a128.run(ak1, bk1, tot); op_a32.run(ak2, bk2, tot); }
+        else { op_m128.run(ak0, bk0, part); op_a128.run(ak1, bk1, part); op_a32.run(ak2, bk2, part); TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] += part[i]; }
       }
     }
-    tensor<threadgroup float, extents<int32_t, 128, 32>, tensor_inline> t_tg(
-        tg_f32 + my_m0 * 128u + sg_n * 32u, extents<int32_t, 128, 32>());
+    tensor<threadgroup float, extents<int32_t, 128, 32>, tensor_inline> t_tg(tg_f32 + my_m0 * 128u + sg_n * 32u, extents<int32_t, 128, 32>());
     tot.store(t_tg);
   } else if (my_rem > 0u) {
-    tensor<device half, dextents<int32_t, 2>, tensor_inline> ta(
-        const_cast<device half*>(x_batch + ulong(boff + g0 + my_m0) * K_FIX), dextents<int32_t, 2>(int(K_FIX), int(my_rem)));
-    tensor<device half, extents<int32_t, int(K_FIX), 32>, tensor_inline> tb(
-        const_cast<device half*>(w_nt + ulong(sg_n * 32u) * K_FIX), extents<int32_t, int(K_FIX), 32>());
-    auto a0 = ta.slice(0, 0);
-    auto b0 = tb.slice(0, 0);
-    auto tot = op_m128.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>,
-                                                                   metal::remove_addrspace_t<decltype(b0)>, float>();
-    auto part = op_m128.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>,
-                                                                    metal::remove_addrspace_t<decltype(b0)>, float>();
+    tensor<device half, dextents<int32_t, 2>, tensor_inline> ta(const_cast<device half*>(x_batch + ulong(boff + g0 + my_m0) * K_FIX), dextents<int32_t, 2>(int(K_FIX), int(my_rem)));
+    auto a0 = ta.slice(0, 0), b0 = tb.slice(0, 0);
+    auto tot = op_m128.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(b0)>, float>();
+    auto part = op_m128.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(b0)>, float>();
     for (uint sl = 0u; sl < 8u; ++sl) {
       const int k0 = int(sl * KSL);
-      auto ak0 = ta.slice(k0, 0);
-      auto ak1 = ta.slice(k0 + 128, 0);
-      auto bk0 = tb.slice(k0, 0);
-      auto bk1 = tb.slice(k0 + 128, 0);
+      auto ak0 = ta.slice(k0, 0), ak1 = ta.slice(k0 + 128, 0), bk0 = tb.slice(k0, 0), bk1 = tb.slice(k0 + 128, 0);
       if constexpr (IS_DN) {
-        if (sl == 0u) {
-          op_m128.run(ak0, bk0, tot);
-          op_a16.run(ak1, bk1, tot);
-        } else {
-          op_m128.run(ak0, bk0, part);
-          op_a16.run(ak1, bk1, part);
-          TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] += part[i];
-        }
+        if (sl == 0u) { op_m128.run(ak0, bk0, tot); op_a16.run(ak1, bk1, tot); }
+        else { op_m128.run(ak0, bk0, part); op_a16.run(ak1, bk1, part); TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] += part[i]; }
       } else {
-        auto ak2 = ta.slice(k0 + 256, 0);
-        auto bk2 = tb.slice(k0 + 256, 0);
-        if (sl == 0u) {
-          op_m128.run(ak0, bk0, tot);
-          op_a128.run(ak1, bk1, tot);
-          op_a32.run(ak2, bk2, tot);
-        } else {
-          op_m128.run(ak0, bk0, part);
-          op_a128.run(ak1, bk1, part);
-          op_a32.run(ak2, bk2, part);
-          TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] += part[i];
-        }
+        auto ak2 = ta.slice(k0 + 256, 0), bk2 = tb.slice(k0 + 256, 0);
+        if (sl == 0u) { op_m128.run(ak0, bk0, tot); op_a128.run(ak1, bk1, tot); op_a32.run(ak2, bk2, tot); }
+        else { op_m128.run(ak0, bk0, part); op_a128.run(ak1, bk1, part); op_a32.run(ak2, bk2, part); TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] += part[i]; }
       }
     }
-    tensor<threadgroup float, dextents<int32_t, 2>, tensor_inline> t_tg(
-        tg_f32 + my_m0 * 128u + sg_n * 32u, dextents<int32_t, 2>(128, int(my_rem)));
+    tensor<threadgroup float, dextents<int32_t, 2>, tensor_inline> t_tg(tg_f32 + my_m0 * 128u + sg_n * 32u, dextents<int32_t, 2>(128, int(my_rem)));
     tot.store(t_tg);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -403,52 +306,27 @@ inline void exl3_slc_m64_impl(
     const uint c = n0 + 4u * lane + j;
     sv_v[j] = tf_exl3_scale(sv, c, signs);
     if (hb != 0u) bias_v[j] = float(bias[c]);
-    if constexpr (MODE == 1u) {
-      const device TfExl3Expert* dd = desc_d + expert;
-      sd_v[j] = tf_exl3_scale(dd->su, c, dd->su_signs);
-    }
+    if constexpr (MODE == 1u) { const device TfExl3Expert* dd = desc_d + expert; sd_v[j] = tf_exl3_scale(dd->su, c, dd->su_signs); }
   }
-  if (hb == 0u) {
-    for (uint r = sg; r < rem; r += 8u) {
-      const float4 v = exl3_vec4_hadamard4(*reinterpret_cast<threadgroup const float4*>(tg_f32 + r * 128u + 4u * lane), lane);
-      if constexpr (MODE == 1u) {
-        const ulong bo = ulong(boff + g0 + r) * N_FIX + n0 + 4u * lane;
-        const bfloat4 rg4 = *reinterpret_cast<const device bfloat4*>(rg_batch + bo);
-        ushort act_bf[4];
-        TF_UNROLL for (uint j = 0u; j < 4u; ++j) {
-          const float ru = float(bfloat(exl3_slc_term_nobias(v[j], sv_v[j])));
-          act_bf[j] = as_type<ushort>(bfloat(exl3_epi_swiglu(float(rg4[j]), ru, a.gate_cap, a.up_cap)));
-        }
-        exl3_vec4_rot_in4_hoist(act_bf, sd_v, dx_batch, bo, lane);
-      } else {
-        bfloat4 o;
-        TF_UNROLL for (uint j = 0u; j < 4u; ++j) o[j] = bfloat(exl3_slc_term_nobias(v[j], sv_v[j]));
-        if constexpr (MODE == 0u)
-          *reinterpret_cast<device bfloat4*>(rg_batch + ulong(boff + g0 + r) * N_FIX + n0 + 4u * lane) = o;
-        else
-          *reinterpret_cast<device bfloat4*>(down_bf + ulong(goff + g0 + r) * N_FIX + n0 + 4u * lane) = o;
+  for (uint r = sg; r < rem; r += 8u) {
+    const float4 v = exl3_vec4_hadamard4(*reinterpret_cast<threadgroup const float4*>(tg_f32 + r * 128u + 4u * lane), lane);
+    if constexpr (MODE == 1u) {
+      const ulong bo = ulong(boff + g0 + r) * N_FIX + n0 + 4u * lane;
+      const bfloat4 rg4 = *reinterpret_cast<const device bfloat4*>(rg_batch + bo);
+      ushort act_bf[4];
+      TF_UNROLL for (uint j = 0u; j < 4u; ++j) {
+        const float term = (hb == 0u) ? exl3_slc_term_nobias(v[j], sv_v[j]) : exl3_vec4_term_hoist(v[j], sv_v[j], bias_v[j], hb);
+        act_bf[j] = as_type<ushort>(bfloat(exl3_epi_swiglu(float(rg4[j]), float(bfloat(term)), a.gate_cap, a.up_cap)));
       }
-    }
-  } else {
-    for (uint r = sg; r < rem; r += 8u) {
-      const float4 v = exl3_vec4_hadamard4(*reinterpret_cast<threadgroup const float4*>(tg_f32 + r * 128u + 4u * lane), lane);
-      if constexpr (MODE == 1u) {
-        const ulong bo = ulong(boff + g0 + r) * N_FIX + n0 + 4u * lane;
-        const bfloat4 rg4 = *reinterpret_cast<const device bfloat4*>(rg_batch + bo);
-        ushort act_bf[4];
-        TF_UNROLL for (uint j = 0u; j < 4u; ++j) {
-          const float ru = float(bfloat(exl3_vec4_term_hoist(v[j], sv_v[j], bias_v[j], hb)));
-          act_bf[j] = as_type<ushort>(bfloat(exl3_epi_swiglu(float(rg4[j]), ru, a.gate_cap, a.up_cap)));
-        }
-        exl3_vec4_rot_in4_hoist(act_bf, sd_v, dx_batch, bo, lane);
-      } else {
-        bfloat4 o;
-        TF_UNROLL for (uint j = 0u; j < 4u; ++j) o[j] = bfloat(exl3_vec4_term_hoist(v[j], sv_v[j], bias_v[j], hb));
-        if constexpr (MODE == 0u)
-          *reinterpret_cast<device bfloat4*>(rg_batch + ulong(boff + g0 + r) * N_FIX + n0 + 4u * lane) = o;
-        else
-          *reinterpret_cast<device bfloat4*>(down_bf + ulong(goff + g0 + r) * N_FIX + n0 + 4u * lane) = o;
-      }
+      exl3_vec4_rot_in4_hoist(act_bf, sd_v, dx_batch, bo, lane);
+    } else {
+      bfloat4 o;
+      TF_UNROLL for (uint j = 0u; j < 4u; ++j)
+        o[j] = bfloat((hb == 0u) ? exl3_slc_term_nobias(v[j], sv_v[j]) : exl3_vec4_term_hoist(v[j], sv_v[j], bias_v[j], hb));
+      if constexpr (MODE == 0u)
+        *reinterpret_cast<device bfloat4*>(rg_batch + ulong(boff + g0 + r) * N_FIX + n0 + 4u * lane) = o;
+      else
+        *reinterpret_cast<device bfloat4*>(down_bf + ulong(goff + g0 + r) * N_FIX + n0 + 4u * lane) = o;
     }
   }
 }
@@ -461,7 +339,7 @@ inline void exl3_slc_m64_impl(
     uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float tg_f32[8192];
-  exl3_slc_m64_impl<0u, false>(xb, d, nullptr, wb, counts, meta, geoff, rgb, nullptr, nullptr, a, tg, sg, lane, tg_f32);
+  exl3_slc_gemm_m64<0u, false>(xb, d, nullptr, wb, counts, meta, geoff, rgb, nullptr, nullptr, a, tg, sg, lane, tg_f32);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_slc_up_swiglu_m64(
@@ -473,7 +351,7 @@ inline void exl3_slc_m64_impl(
     uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float tg_f32[8192];
-  exl3_slc_m64_impl<1u, false>(xb, du, dd, wb, counts, meta, geoff, rgb, dxb, nullptr, a, tg, sg, lane, tg_f32);
+  exl3_slc_gemm_m64<1u, false>(xb, du, dd, wb, counts, meta, geoff, rgb, dxb, nullptr, a, tg, sg, lane, tg_f32);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_slc_down_bf16_m64(
@@ -484,10 +362,9 @@ inline void exl3_slc_m64_impl(
     uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float tg_f32[8192];
-  exl3_slc_m64_impl<2u, true>(dxb, dd, nullptr, wb, counts, meta, geoff, nullptr, nullptr, dnbf, a, tg, sg, lane, tg_f32);
+  exl3_slc_gemm_m64<2u, true>(dxb, dd, nullptr, wb, counts, meta, geoff, nullptr, nullptr, dnbf, a, tg, sg, lane, tg_f32);
 }
 
-// Convert cold-expert FP32 down sums to post-Hadamard BF16 for shared combine_bf16 (0 B TG, 0-ULP).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_slc_cold_down_bf16(
     device const float* sums_d [[buffer(0)]], const device TfExl3Expert* desc_d [[buffer(1)]],
     device const uint* counts [[buffer(2)]], device const uint* cold_work [[buffer(3)]],
@@ -505,9 +382,8 @@ inline void exl3_slc_m64_impl(
   const device half* bias = d->bias;
   float4 sv_v, bias_v = float4(0.0f);
   TF_UNROLL for (uint j = 0u; j < 4u; ++j) {
-    const uint c = n0 + j;
-    sv_v[j] = tf_exl3_scale(sv, c, signs);
-    if (hb != 0u) bias_v[j] = float(bias[c]);
+    sv_v[j] = tf_exl3_scale(sv, n0 + j, signs);
+    if (hb != 0u) bias_v[j] = float(bias[n0 + j]);
   }
   const uint rem = min(128u, count - g0);
   for (uint r = sg; r < rem; r += 8u) {
@@ -520,7 +396,6 @@ inline void exl3_slc_m64_impl(
   }
 }
 
-// Sorted-order BF16 weighted combine reading post-Hadamard BF16 down outputs (0 B TG, 0-ULP).
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_exl3_slc_combine_bf16(
     device const bfloat* down_bf [[buffer(0)]], const device uint* ids [[buffer(1)]],
     const device float* gammas [[buffer(2)]], device bfloat* out [[buffer(3)]],
@@ -550,8 +425,7 @@ inline void exl3_slc_m64_impl(
       }
       TF_UNROLL for (uint j = 0u; j < 4u; ++j) acc[j] += float(cur_v[j]) * cur_w;
       if (next_slot == 0xfu) break;
-      cur_v = next_v;
-      cur_w = next_w;
+      cur_v = next_v; cur_w = next_w;
     }
   }
   *reinterpret_cast<device bfloat4*>(out + ulong(row) * a.hidden + n0) =
