@@ -52,12 +52,10 @@ pub fn install(srv: *Server, existing: ?*model_switch.Switch, args: cli_args.Arg
         log.line("--allow-switch: out of memory; the switch route stays off", .{});
         return;
     };
-    const identity = startup.identity orelse blk: {
-        // the identity's own bytes are the generation's (duped into its arena): the scratch dies here
-        var scratch: std.heap.ArenaAllocator = .init(srv.gpa);
-        defer scratch.deinit();
-        break :blk switch_text.capture(scratch.allocator(), srv.io, .{ .text = startup.text, .tokenizer = startup.text_identity, .dir = startup.dir });
-    };
+    // `adopt` dupes the captured identity into the generation's arena, so this scratch must outlive that call
+    var scratch: std.heap.ArenaAllocator = .init(srv.gpa);
+    defer scratch.deinit();
+    const identity = startup.identity orelse switch_text.capture(scratch.allocator(), srv.io, .{ .text = startup.text, .tokenizer = startup.text_identity, .dir = startup.dir });
     gen.adopt(.{ .name = startup.served, .dir = startup.dir, .model_type = startup.model_type, .text = identity, .ids = srv.config.model_ids }) catch {
         gen.destroy();
         log.line("--allow-switch: out of memory; the switch route stays off", .{});
