@@ -400,6 +400,7 @@ fn loraWhy(e: anyerror) ?[]const u8 {
         error.LoraModules, error.MismatchedTensorShape, error.UntargetedModule, error.TargetModuleNotAllowed, error.MissingTargetFactors => "a requested LoRA does not fit this model's transformer (the server log names the module)",
         error.UnsupportedLoRAVariant, error.UnsupportedAdapterType, error.UnsupportedTargetModules, error.UnsupportedAdapterDType => "a requested LoRA is a kind this engine does not read (the server log says which)",
         error.BadLoraName, error.BadLoraScale => "a requested LoRA's name or scale is not valid",
+        error.LoraCacheFull => "the requested LoRAs together need more device memory than TF_LORA_CACHE_MIB allows (the server log says how much)",
         error.LoraScaleOverflow => "a requested LoRA's scale (alpha / rank, times the requested strength) is too large for fp32",
         error.InexactAdapterFactor => "a requested LoRA has a value the GPU can't hold exactly (the server log names the module)",
         else => "a requested LoRA file cannot be read as a LoRA (the server log says why)",
@@ -481,6 +482,8 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
     h.model = try mi.Model.load(gpa, io, &h.ctx, try std.fs.path.join(a, &.{ dir, "transformer" }), mi.encoder_config.max_rows, max_width, max_height);
     errdefer h.model.deinit();
     h.lora_dir = try mi.lora.folder(gpa, dir);
+    // a bad TF_LORA_CACHE_MIB refuses the server here, not its first LoRA request
+    _ = try mi.lora.cacheBytes();
     errdefer gpa.free(h.lora_dir);
     h.decoder = try mi.Decoder.load(gpa, io, try std.fs.path.join(a, &.{ dir, "vae" }));
     errdefer h.decoder.deinit();

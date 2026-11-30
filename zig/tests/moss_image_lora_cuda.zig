@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const mi = @import("moss_image");
+const cache = @import("moss_image_lora_cache.zig");
 
 const usage =
     \\tf-moss-image-lora TRANSFORMER_DIR WORK_DIR [LORA_DIR NAME]
@@ -15,7 +16,9 @@ const usage =
     \\and f32 values past bf16's largest) run on rows built to cancel them. Fails when a LoRA output is more than 0.75
     \\of a step from FP64, or worse than torch's order in RMS or worst column, when a cancellation case would pass
     \\with A rounded to bf16 (it would no longer catch that), or when a projection with no LoRA picked, after LoRA
-    \\requests, differs in any byte from the same one before any LoRA.
+    \\requests, differs in any byte from the same one before any LoRA. Last, with the cache capped at the synthetic
+    \\adapter's bytes, adapters named in turn must stay under the cap (least recently picked freed first), two that
+    \\pass it together must be refused, and a plain prompt and forward after them must give their bytes from before.
 ;
 
 const rows = 256;
@@ -456,6 +459,7 @@ pub fn main(init: std.process.Init) !u8 {
     // main's path, before any LoRA bank exists: each class's projections, byte for byte, to compare after the LoRAs
     var before: std.StringHashMapUnmanaged([]u16) = .empty;
     for (classes) |c| for (c.modules) |m| try before.put(a, m, try projected(a, &driver, model, m));
+    const plain_before = try cache.plainStep(a, model);
     const synth_path = try std.fmt.allocPrint(a, "{s}/{s}.safetensors", .{ args[2], synthetic });
     try writeSynthetic(gpa, io, model, synth_path);
 
@@ -548,6 +552,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     const scale_bad = try scaleCases(gpa, io, &driver, model, args[2], before.get(cancel_module).?);
     failed = failed or scale_bad > 0;
+    failed = failed or try cache.check(gpa, io, model, args[2], synthetic, plain_before) > 0;
     // every LoRA run, then none picked: each projection must give main's bytes again
     try model.useLoras(io, args[2], &.{});
     var differ: usize = 0;
