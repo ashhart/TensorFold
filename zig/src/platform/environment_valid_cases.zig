@@ -479,5 +479,7 @@ pub const valid = [_]Case{
     .{ .name = "TF_X3_POLICY", .raw = "0", .n = 0 },
     .{ .name = "TF_X3_POLICY", .raw = "1", .n = 1 },
     .{ .name = "TF_X3_POLICY", .raw = "9", .n = 9 },
+    .{ .name = "TF_X3_COPY_CAP", .raw = "0", .n = 0 },
+    .{ .name = "TF_X3_COPY_CAP", .raw = "8", .n = 8 },
     .{ .name = "TF_WINDOW_COSTS_DIR", .raw = "/tmp/window costs", .n = 0 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);

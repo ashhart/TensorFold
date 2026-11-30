@@ -325,6 +325,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_X3_TRACE", .scope = .common, .kind = .path, .forms = "a file path without control characters, where each windowed round writes one JSON line" },
     .{ .name = "TF_X3_DENSE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 is the research mode: one token a round, a head every round, widths 1 to 16)" },
     .{ .name = "TF_X3_POLICY", .scope = .common, .kind = .u32, .max = 9, .forms = "0 to 9 (0 is off, 1 prices a lone head window by expected tokens less its ms times the stream's rate; tokens never change)" },
+    .{ .name = "TF_X3_COPY_CAP", .scope = .common, .kind = .size, .forms = "a whole native-size count of copied drafts a copy window verifies (unset verifies the window's own)" },
     .{ .name = "TF_WINDOW_COSTS_DIR", .scope = .cuda, .kind = .path, .forms = "a folder without control characters, where this build keeps and reads its window cost table instead of the shared one" },
 };
 

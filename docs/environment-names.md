@@ -854,6 +854,7 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
 | `TF_WINDOW_COSTS_DIR` | release, tool, test | loads |
+| `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_X3_DENSE` | release, tool, test | other |
 | `TF_X3_POLICY` | release, tool, test | other |
 | `TF_X3_TRACE` | release, tool, test | writes-content |

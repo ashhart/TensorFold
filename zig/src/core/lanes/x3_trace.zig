@@ -7,6 +7,7 @@ var inited = false;
 var fd: c_int = -1;
 var dense_on = false;
 var policy_on: u8 = 0;
+var copy_cap: ?usize = null;
 
 fn init() void {
     if (inited) return;
@@ -18,6 +19,8 @@ fn init() void {
     }
     dense_on = env.read(bool, "TF_X3_DENSE", false) catch false;
     policy_on = env.read(u8, "TF_X3_POLICY", 0) catch 0;
+    copy_cap = env.read(?usize, "TF_X3_COPY_CAP", null) catch null;
+    if (copy_cap) |c| std.log.info("TF_X3_COPY_CAP={d}: a copy window verifies at most {d} drafts", .{ c, c });
     if (dense_on) std.log.warn("TF_X3_DENSE=1: research mode, one token a round", .{});
     if (policy_on != 0) std.log.info("TF_X3_POLICY={d}: lone head windows priced by expected - rate x ms", .{policy_on});
 }
@@ -30,6 +33,11 @@ pub fn tracing() bool {
 pub fn dense() bool {
     init();
     return dense_on;
+}
+
+pub fn copyCap() ?usize {
+    init();
+    return copy_cap;
 }
 
 pub fn policy() u8 {

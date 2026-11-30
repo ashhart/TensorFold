@@ -80,6 +80,9 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
         if (copied) |c| copy = c else if (s.drafts) copy = try copyProposal(e, s);
         if (@import("x3_trace.zig").tracing()) @import("x3_trace.zig").rec.copy = try a.dupe(u32, copy.tokens);
         if (@import("x3_trace.zig").dense()) copy = .{};
+        if (@import("x3_trace.zig").copyCap()) |cap| if (copy.tokens.len > cap) {
+            copy.tokens = copy.tokens[0..cap];
+        };
         const extend = !e.cfg.root_copies and e.alone and e.cfg.context_copies and !copy.recalled and queued != null and queued.?.count > 0;
         if (!extend and lone_copy.enabled(e, s)) {
             const keep = try lone_copy.rows(e, s, copy, true);
