@@ -22,6 +22,7 @@ test {
     _ = @import("cuda_kernels.zig");
     _ = @import("cuda_model.zig");
     _ = @import("lora.zig");
+    _ = @import("lora_file.zig");
     _ = @import("generate.zig");
     _ = @import("cuda_decoder_kernels.zig");
     _ = @import("cuda_decoder.zig");

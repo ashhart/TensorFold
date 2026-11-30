@@ -4,9 +4,9 @@ const cuda = @import("cuda");
 const core = @import("core");
 const host = @import("host.zig");
 const lt = cuda.cublaslt;
-const st = core.safetensors;
 const rl = core.runtime_lora;
 const sys = @import("sys");
+const file = @import("lora_file.zig");
 
 const workspace_bytes = 32 << 20;
 
@@ -35,6 +35,8 @@ const Adapter = struct {
     /// keyed by the module's name as the adapter file spells it, prefixes and suffixes off
     factors: std.StringArrayHashMapUnmanaged(Factor) = .empty,
     bytes: usize = 0,
+    /// The bank's `tick` when a request last picked it.
+    used: u64 = 0,
 
     fn deinit(ad: *Adapter, gpa: std.mem.Allocator) void {
         for (ad.factors.values()) |*f| {
@@ -51,6 +53,7 @@ pub const Use = struct { f: *const Factor, scale: f32 };
 /// A request's LoRA the folder lacks or that fails a check: that request fails alone, the engine keeps serving.
 pub const Refusal = error{
     LoraNotFound,
+    LoraCacheFull,
     LoraUnreadable,
     LoraKeys,
     LoraMissingFactor,
@@ -91,38 +94,6 @@ fn refusal(e: anyerror) anyerror {
     return error.LoraUnreadable;
 }
 
-const prefixes = [_][]const u8{ "model.diffusion_model.", "diffusion_model.", "base_model.model.", "transformer.", "lora_unet_", "lora_transformer_" };
-const Side = enum { a, b, alpha };
-const suffixes = [_]struct { []const u8, Side }{
-    .{ ".lora_down.weight", .a }, .{ ".lora_up.weight", .b },        .{ ".lora_A.weight", .a },
-    .{ ".lora_B.weight", .b },    .{ ".lora_A.default.weight", .a }, .{ ".lora_B.default.weight", .b },
-    .{ ".alpha", .alpha },
-};
-
-fn split(name: []const u8) ?struct { module: []const u8, side: Side } {
-    var rest = name;
-    // prefixes stack (`base_model.model.transformer.`): take them off while one fits
-    strip: while (true) {
-        for (prefixes) |p| if (std.mem.startsWith(u8, rest, p)) {
-            rest = rest[p.len..];
-            continue :strip;
-        };
-        break;
-    }
-    for (suffixes) |s| if (std.mem.endsWith(u8, rest, s[0])) return .{ .module = rest[0 .. rest.len - s[0].len], .side = s[1] };
-    return null;
-}
-
-fn scalar(t: st.Tensor) !f64 {
-    if (t.numel() != 1) return error.BadAlpha;
-    return switch (t.dtype) {
-        .f32 => @as(f32, @bitCast(std.mem.readInt(u32, t.bytes[0..4], .little))),
-        .bf16 => host.widen(std.mem.readInt(u16, t.bytes[0..2], .little)),
-        .f16 => @as(f16, @bitCast(std.mem.readInt(u16, t.bytes[0..2], .little))),
-        else => error.BadAlpha,
-    };
-}
-
 /// `v` as a GEMM's fp32 scale (rounded once), refused past fp32's range, where even zero factors would give NaN.
 fn fp32Scale(v: f64) !f32 {
     const s: f32 = @floatCast(v);
@@ -144,10 +115,11 @@ fn cut(v: f32) ?[max_parts]u16 {
     return if (rest == 0) out else null;
 }
 
-/// A's values (from the file, finite: core.runtime_lora checked) on the device as bf16 pieces summing to them exactly.
-fn toDevice(gpa: std.mem.Allocator, d: *const cuda.Driver, values: []const f32) !struct { buf: cuda.DeviceBuffer, parts: usize } {
+const Pieces = struct { halves: []u16, parts: usize };
+
+/// A's values (from the file, finite: core.runtime_lora checked) as bf16 pieces [parts, len] summing to them exactly.
+fn pieces(gpa: std.mem.Allocator, values: []const f32) !Pieces {
     const all = try gpa.alloc(u16, max_parts * values.len);
-    defer gpa.free(all);
     var parts: usize = 1;
     for (values, 0..) |v, i| {
         const p = cut(v) orelse return error.InexactAdapterFactor;
@@ -156,7 +128,26 @@ fn toDevice(gpa: std.mem.Allocator, d: *const cuda.Driver, values: []const f32) 
             if (h & 0x7FFF != 0) parts = @max(parts, j + 1);
         }
     }
-    return .{ .buf = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(all[0 .. parts * values.len])), .parts = parts };
+    return .{ .halves = all[0 .. parts * values.len], .parts = parts };
+}
+
+/// What cached adapters may hold on the device: $TF_LORA_CACHE_MIB, else 4096 MiB.
+pub fn cacheBytes() !usize {
+    const count = try sys.environment.value(usize, "TF_LORA_CACHE_MIB", sys.environment.Process.get(.{}, "TF_LORA_CACHE_MIB"), 4096);
+    return std.math.mul(usize, count, 1 << 20) catch error.InvalidEnvironment;
+}
+
+fn mib(bytes: usize) f64 {
+    return @as(f64, @floatFromInt(bytes)) / (1 << 20);
+}
+
+/// The least recently picked of `adapters` that the request at `tick` doesn't pick, if any.
+fn victim(adapters: []const *Adapter, tick: u64) ?usize {
+    var best: ?usize = null;
+    for (adapters, 0..) |ad, i| if (ad.used != tick and (best == null or ad.used < adapters[best.?].used)) {
+        best = i;
+    };
+    return best;
 }
 
 /// The LoRA folder: $TF_LORA_DIR, else `<checkpoint>/loras`; owned by the caller.
@@ -205,6 +196,10 @@ pub const Bank = struct {
     plans: std.AutoHashMapUnmanaged(lt.Spec, lt.Gemm) = .empty,
     ws: cuda.DeviceBuffer,
     adapters: std.StringArrayHashMapUnmanaged(*Adapter) = .empty,
+    /// What `adapters` may hold on the device, what they hold, and the current request's number.
+    cap: usize,
+    held: usize = 0,
+    tick: u64 = 0,
     /// The projections the current picks touch, by their weight's device address.
     active: std.AutoHashMapUnmanaged(u64, std.ArrayList(Use)) = .empty,
     /// The current picks, names owned, to skip a rebuild when a request repeats them.
@@ -228,7 +223,7 @@ pub const Bank = struct {
             var w = ws;
             w.free();
         }
-        b.* = .{ .gpa = gpa, .io = io, .d = d, .dir = try gpa.dupe(u8, dir), .lib = lib, .handle = handle, .ws = ws };
+        b.* = .{ .gpa = gpa, .io = io, .d = d, .dir = try gpa.dupe(u8, dir), .lib = lib, .handle = handle, .ws = ws, .cap = try cacheBytes() };
         errdefer gpa.free(b.dir);
         try b.layout(targets);
         std.log.info("loras: from {s}", .{dir});
@@ -295,6 +290,7 @@ pub const Bank = struct {
     /// The LoRAs of `picks` on `targets` from the next projection on; none for an empty list.
     pub fn select(b: *Bank, picks: []const Pick, targets: *const std.StringHashMapUnmanaged(Target)) !void {
         if (b.same(picks)) return;
+        b.tick += 1;
         b.clearActive();
         b.clearPicked();
         errdefer {
@@ -366,7 +362,10 @@ pub const Bank = struct {
 
     /// The adapter `name` from the folder, read and checked by core.runtime_lora, on the device from its first use.
     fn adapter(b: *Bank, name: []const u8, targets: *const std.StringHashMapUnmanaged(Target)) !*Adapter {
-        if (b.adapters.get(name)) |ad| return ad;
+        if (b.adapters.get(name)) |ad| {
+            ad.used = b.tick;
+            return ad;
+        }
         const started = @import("cuda_model.zig").seconds();
         var prepared = b.read(name, targets) catch |e| {
             const r = refusal(e);
@@ -374,132 +373,66 @@ pub const Bank = struct {
             return r;
         };
         defer prepared.deinit();
-        const ad = try b.gpa.create(Adapter);
-        errdefer b.gpa.destroy(ad);
-        ad.* = .{ .arena = .init(b.gpa) };
-        errdefer ad.deinit(b.gpa);
-        for (prepared.overlays) |o| {
-            const scale = fp32Scale(o.scale) catch |e| {
+        // every check, and A's pieces, on the host first: the device bytes are known before anything is freed
+        var staging: std.heap.ArenaAllocator = .init(b.gpa);
+        defer staging.deinit();
+        const staged = try staging.allocator().alloc(Pieces, prepared.overlays.len);
+        var need: usize = 0;
+        for (prepared.overlays, staged) |o, *p| {
+            _ = fp32Scale(o.scale) catch |e| {
                 std.log.err("lora {s}: alpha / rank = {e} is past fp32's range", .{ name, o.scale });
                 return e;
             };
-            const up = toDevice(b.gpa, b.d, o.a) catch |e| {
+            p.* = pieces(staging.allocator(), o.a) catch |e| {
                 if (e == error.InexactAdapterFactor) std.log.err("lora {s}: {s} has an A value whose bf16 pieces would be subnormal (below about 2^-103)", .{ name, o.module });
                 return e;
             };
-            var da = up.buf;
+            need += p.halves.len * 2 + o.b.len * 4;
+        }
+        try b.makeRoom(name, need);
+        const ad = try b.gpa.create(Adapter);
+        errdefer b.gpa.destroy(ad);
+        ad.* = .{ .arena = .init(b.gpa), .used = b.tick };
+        errdefer ad.deinit(b.gpa);
+        for (prepared.overlays, staged) |o, p| {
+            var da = try cuda.DeviceBuffer.fromHost(b.d, std.mem.sliceAsBytes(p.halves));
             errdefer da.free();
             var db = try cuda.DeviceBuffer.fromHost(b.d, std.mem.sliceAsBytes(o.b));
             errdefer db.free();
-            try ad.factors.put(b.gpa, try ad.arena.allocator().dupe(u8, o.module), .{ .a = da, .b = db, .rank = o.rank, .parts = up.parts, .n = o.n, .k = o.k, .scale = scale, .exact_scale = o.scale });
+            try ad.factors.put(b.gpa, try ad.arena.allocator().dupe(u8, o.module), .{ .a = da, .b = db, .rank = o.rank, .parts = p.parts, .n = o.n, .k = o.k, .scale = try fp32Scale(o.scale), .exact_scale = o.scale });
             ad.bytes += da.len + db.len;
         }
         std.log.info("lora {s}: {d} projections, rank {d}, scale {d}, {d} MiB on the device, {d:.1} s (overlay key {x})", .{ name, ad.factors.count(), prepared.rank, prepared.scale, ad.bytes >> 20, @import("cuda_model.zig").seconds() - started, prepared.cache_key.digest[0..6] });
         const key = try b.gpa.dupe(u8, name);
         errdefer b.gpa.free(key);
         try b.adapters.put(b.gpa, key, ad);
+        b.held += ad.bytes;
         return ad;
+    }
+
+    /// Frees the least recently picked adapters this request doesn't pick until `need` more bytes fit under `cap`.
+    fn makeRoom(b: *Bank, name: []const u8, need: usize) !void {
+        while (b.held + need > b.cap) {
+            const i = victim(b.adapters.values(), b.tick) orelse {
+                std.log.err("lora {s}: needs {d:.1} MiB; with this request's other LoRAs ({d:.1} MiB) that passes TF_LORA_CACHE_MIB ({d:.1} MiB)", .{ name, mib(need), mib(b.held), mib(b.cap) });
+                return error.LoraCacheFull;
+            };
+            const key = b.adapters.keys()[i];
+            const ad = b.adapters.values()[i];
+            std.log.info("lora {s}: freed from the device ({d:.1} MiB) to make room for {s}", .{ key, mib(ad.bytes), name });
+            b.held -= ad.bytes;
+            ad.deinit(b.gpa);
+            b.gpa.destroy(ad);
+            b.adapters.swapRemoveAt(i);
+            b.gpa.free(key);
+        }
     }
 
     /// The adapter `name`'s overlays on the host, the file's exact values (the gate's reference); fails its request.
     pub fn read(b: *Bank, name: []const u8, targets: *const std.StringHashMapUnmanaged(Target)) !rl.Prepared {
-        var scratch: std.heap.ArenaAllocator = .init(b.gpa);
-        defer scratch.deinit();
-        const a = scratch.allocator();
-        // a PEFT folder (adapter_config.json + adapter_model.safetensors), else <name>.safetensors
-        var path = try std.fs.path.join(a, &.{ b.dir, name, "adapter_model.safetensors" });
-        const peft_config: ?[]const u8 = std.Io.Dir.cwd().readFileAlloc(b.io, try std.fs.path.join(a, &.{ b.dir, name, "adapter_config.json" }), a, .limited(1 << 26)) catch |e| switch (e) {
-            error.FileNotFound, error.NotDir => null,
-            else => return e,
-        };
-        if (peft_config == null) path = try std.fmt.allocPrint(a, "{s}/{s}.safetensors", .{ b.dir, name });
-        var file = st.File.open(b.gpa, b.io, path) catch |e| {
-            std.log.err("lora {s}: cannot open {s} ({s})", .{ name, path, @errorName(e) });
-            return error.LoraNotFound;
-        };
-        defer file.close(b.io);
-
-        // Every factor under its PEFT name for this transformer's module (kohya's spellings and prefixes mapped).
-        const named = try a.alloc(rl.NamedTensor, file.names.count());
-        var count: usize = 0;
-        var rank: ?usize = null;
-        var alpha: ?f64 = null;
-        var mixed = false;
-        var downs: usize = 0;
-        var alphas: usize = 0;
-        var missed: usize = 0;
-        for (file.names.keys()) |key| {
-            const sp = split(key) orelse {
-                std.log.err("lora {s}: {s} is not a LoRA factor (lora_down/lora_up/alpha or lora_A/lora_B)", .{ name, key });
-                return error.LoraKeys;
-            };
-            const t = targets.get(sp.module) orelse {
-                if (missed < 4) std.log.err("lora {s}: {s} names no projection of this transformer", .{ name, sp.module });
-                missed += 1;
-                continue;
-            };
-            const tensor = file.get(key).?;
-            switch (sp.side) {
-                .alpha => {
-                    const v = try scalar(tensor);
-                    if (alpha) |was| mixed = mixed or was != v else alpha = v;
-                    alphas += 1;
-                    continue;
-                },
-                .a => {
-                    downs += 1;
-                    if (tensor.rank == 2) {
-                        if (rank) |was| mixed = mixed or was != tensor.dim(0) else rank = tensor.dim(0);
-                    }
-                },
-                .b => {},
-            }
-            const side = if (sp.side == .a) "lora_A" else "lora_B";
-            named[count] = .{ .name = try std.fmt.allocPrint(a, "base_model.model.{s}.{s}.weight", .{ t.module, side }), .tensor = tensor };
-            count += 1;
-        }
-        if (missed > 0) {
-            std.log.err("lora {s}: {d} of its tensors match no projection here (a LoRA for another model?)", .{ name, missed });
-            return error.LoraModules;
-        }
-        // PEFT: its own config; kohya: one rank and one alpha for all modules (alpha = rank when it has none)
-        var synth: []const u8 = undefined;
-        const cfg: rl.Config = if (peft_config) |text| rl.parseConfig(a, text) catch |e| {
-            std.log.err("lora {s}: adapter_config.json refused ({s})", .{ name, @errorName(e) });
-            return e;
-        } else blk: {
-            // an alpha on some modules and not others is two scales, as is a second rank or alpha value
-            if (mixed or (alphas != 0 and alphas != downs)) {
-                std.log.err("lora {s}: its modules differ in rank or alpha; one of each is what this engine reads", .{name});
-                return error.UnsupportedLoRAVariant;
-            }
-            const r = rank orelse return error.LoraMissingFactor;
-            if (alpha == null) std.log.info("lora {s}: no alpha and no adapter_config.json, so alpha = rank (scale 1)", .{name});
-            const al = alpha orelse @as(f64, @floatFromInt(r));
-            synth = try std.fmt.allocPrint(a, "{{\"peft_type\":\"LORA\",\"r\":{d},\"lora_alpha\":{d}}}", .{ r, al });
-            break :blk .{ .rank = r, .alpha = al, .scale = al / @as(f64, @floatFromInt(r)) };
-        };
-        const id = rl.AdapterIdentity.fromBytes(peft_config orelse synth, file.map.memory);
-        return rl.prepare(b.gpa, b.base, id, cfg, named[0..count], b.shapes) catch |e| {
-            std.log.err("lora {s}: refused ({s})", .{ name, @errorName(e) });
-            return e;
-        };
+        return file.read(b.gpa, b.io, b.dir, name, b.base, b.shapes, targets);
     }
 };
-
-test "adapter keys: kohya and PEFT spellings, with and without the usual prefixes" {
-    const k = split("diffusion_model.layers.3.proj.q.lora_down.weight").?;
-    try std.testing.expectEqualStrings("layers.3.proj.q", k.module);
-    try std.testing.expectEqual(Side.a, k.side);
-    try std.testing.expectEqual(Side.alpha, split("diffusion_model.layers.3.proj.q.alpha").?.side);
-    try std.testing.expectEqualStrings("layers.0.proj.ffn_down", split("base_model.model.layers.0.proj.ffn_down.lora_B.weight").?.module);
-    try std.testing.expectEqualStrings("layers_0_proj_q", split("lora_unet_layers_0_proj_q.lora_up.weight").?.module);
-    try std.testing.expectEqualStrings("layers.1.proj.o", split("base_model.model.transformer.layers.1.proj.o.lora_A.default.weight").?.module);
-    try std.testing.expect(split("layers.0.proj.q.weight") == null);
-    try std.testing.expect(validName("moss-8step_dmd.v2"));
-    try std.testing.expect(!validName("../etc"));
-    try std.testing.expect(!validName(".hidden"));
-}
 
 test "env defaults: TF_LORA_DIR unset reads <checkpoint>/loras, a set folder as given, control characters refused" {
     const a = std.testing.allocator;
@@ -524,6 +457,27 @@ test "env defaults: TF_LORA_DIR unset reads <checkpoint>/loras, a set folder as 
     try std.testing.expectEqualStrings("/fixture/my loras", given);
     _ = env.setenv("TF_LORA_DIR", "/fixture/two\nlines", 1);
     try std.testing.expectError(error.InvalidEnvironment, folder(a, "/fixture/moss"));
+}
+
+test "env defaults: TF_LORA_CACHE_MIB unset or blank is 4096 MiB, a set count as given, 0 refused" {
+    const a = std.testing.allocator;
+    const env = sys.env;
+    const was = sys.getenv("TF_LORA_CACHE_MIB");
+    const saved = if (was) |w| try a.dupeSentinel(u8, w, 0) else null;
+    defer if (saved) |s| {
+        _ = env.setenv("TF_LORA_CACHE_MIB", s, 1);
+        a.free(s);
+    } else {
+        _ = env.unsetenv("TF_LORA_CACHE_MIB");
+    };
+    _ = env.unsetenv("TF_LORA_CACHE_MIB");
+    try std.testing.expectEqual(@as(usize, 4096 << 20), try cacheBytes());
+    _ = env.setenv("TF_LORA_CACHE_MIB", "", 1);
+    try std.testing.expectEqual(@as(usize, 4096 << 20), try cacheBytes());
+    _ = env.setenv("TF_LORA_CACHE_MIB", "1500", 1);
+    try std.testing.expectEqual(@as(usize, 1500 << 20), try cacheBytes());
+    _ = env.setenv("TF_LORA_CACHE_MIB", "0", 1);
+    try std.testing.expectError(error.InvalidEnvironment, cacheBytes());
 }
 
 test "base identity: names, shapes and both ends of each weight's bytes; the middle is not read" {
@@ -596,4 +550,15 @@ test "scales: alpha / rank and its product with a strength are refused past fp32
     const max: f32 = std.math.floatMax(f32);
     try std.testing.expectEqual(max, try fp32Scale(max));
     for ([_]f64{ 1e39, @as(f64, max) * 2, -@as(f64, max) * 2 }) |v| try std.testing.expectError(error.LoraScaleOverflow, fp32Scale(v));
+}
+
+test "cache: the least recently picked adapter goes first, never one the current request picks" {
+    var ads: [3]Adapter = .{ .{ .arena = .init(std.testing.allocator), .used = 4 }, .{ .arena = .init(std.testing.allocator), .used = 2 }, .{ .arena = .init(std.testing.allocator), .used = 5 } };
+    const list = [_]*Adapter{ &ads[0], &ads[1], &ads[2] };
+    try std.testing.expectEqual(@as(?usize, 1), victim(&list, 5));
+    ads[1].used = 5;
+    try std.testing.expectEqual(@as(?usize, 0), victim(&list, 5));
+    ads[0].used = 5;
+    try std.testing.expectEqual(@as(?usize, null), victim(&list, 5));
+    try std.testing.expectEqual(@as(?usize, null), victim(&.{}, 1));
 }

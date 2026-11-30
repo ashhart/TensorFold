@@ -2,7 +2,7 @@
 
 `tensorfold-native serve` on a MOSS-Image checkpoint runs LoRAs a request names, on top of the checkpoint's own
 bf16 weights. Nothing is merged and no second copy of the transformer is written: an adapter loads to the GPU the
-first time a request names it and stays there, so requests pick, stack and re-weight them freely.
+first time a request names it and stays there while it fits the cache, so requests pick, stack and re-weight them freely.
 
 ## Use
 
@@ -32,8 +32,11 @@ curl -s localhost:8020/v1/images/generations -H 'Content-Type: application/json'
   "loras": [{"name": "moss-8step-dmd", "scale": 0.5}, {"name": "my-style", "scale": 0.8}]
 ```
 
-A request without `loras` (or with `[]`, or a LoRA at scale 0) runs the plain weights. An adapter stays on the device
-until the server stops, and its file is read once: restart the server after changing a file in the folder. Up to 8 adapters a request. A name is a file name
+A request without `loras` (or with `[]`, or a LoRA at scale 0) runs the plain weights. Cached adapters hold at most
+`TF_LORA_CACHE_MIB` on the device (default 4096 MiB; the DMD2 adapter alone is 1375 MiB). When a new adapter would pass
+it, the least recently picked adapters the request doesn't pick are freed first; a request whose own LoRAs together
+pass it fails alone (`LoraCacheFull`). So naming adapter after adapter never takes the memory plain pictures need.
+A cached adapter's file is read once: restart the server after changing a file in the folder. Up to 8 adapters a request. A name is a file name
 in the folder (letters, digits, `.`, `_`, `-`). A missing adapter, or one that cannot be read or fails a check, fails
 that request alone with a sentence saying which; the server log names the path, module or reason.
 
