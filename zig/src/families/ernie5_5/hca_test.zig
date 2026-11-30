@@ -200,6 +200,12 @@ test "attnCheck refuses no heads, keys or chunks, chunks short of the lists' wid
     try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32), .heads = 65535, .w = 1, .nch = 65535 }));
 }
 
+test "attnCheck counts the widest list's chunks without overflowing" {
+    try h.attnCheck(.{ .rows = 1, .heads = 64, .w = 65535 * h.chunk, .nch = 65535 });
+    try std.testing.expectError(error.HcaShape, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 65535 * h.chunk + 1, .nch = 65535 }));
+    try std.testing.expectError(error.HcaShape, h.attnCheck(.{ .rows = 1, .heads = 64, .w = std.math.maxInt(usize), .nch = 65535 }));
+}
+
 test "check refuses strides past i64, and ts or os whose furthest offset at these rows would pass it" {
     const most: usize = std.math.maxInt(i64);
     try std.testing.expectError(error.HcaShape, h.check(.{ .rows = 1, .ts = most + 1 }));
