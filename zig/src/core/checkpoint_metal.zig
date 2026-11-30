@@ -499,6 +499,8 @@ test "a span longer than one pread may ask for is read whole" {
     try std.testing.expectEqualStrings(tail, dest[len - tail.len ..]);
     try std.testing.expectEqual(@as(u8, 0), dest[max_pread]);
     try std.testing.expectError(error.ShortRead, readAll(fd, dest[0..2], len - 1));
+}
+
 test "laterModules picks the named layer linears' three tensors and nothing else" {
     const later = laterModules(&.{ "_proj", ".mixer.in" });
     for ([_][]const u8{ "model.layers.3.self_attn.q_proj.weight", "model.layers.0.mlp.down_proj.biases", "x.layers.1.mixer.in.scales" }) |n| try std.testing.expect(later(n, 2));
