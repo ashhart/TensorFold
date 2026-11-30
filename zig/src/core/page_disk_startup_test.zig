@@ -27,6 +27,7 @@ fn wait(flag: *std.atomic.Value(bool)) !void {
     }
 }
 test "page disk: startup refuses existing regular and symlink identity components" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     for ([_]bool{ false, true }) |link| for ([_]bool{ false, true }) |intermediate| {
         var tmp = t.tmpDir(.{});
         defer tmp.cleanup();
@@ -46,6 +47,7 @@ test "page disk: startup refuses existing regular and symlink identity component
     };
 }
 test "page disk: restart removes only page tier temporary files before cap admission in every identity" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDir(t.io, id, .default_dir);
@@ -85,6 +87,7 @@ const Start = struct {
     }
 };
 test "page disk: another startup cannot unlink an active writer temporary while its root lock is held" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
@@ -123,4 +126,15 @@ test "page disk: another startup cannot unlink an active writer temporary while 
     try t.expect(start.failure == null);
     try t.expect(blocked and exists);
     try tmp.dir.access(t.io, id ++ "/" ++ stem ++ ".pblk", .{});
+}
+
+test "page disk: production root lock APIs link on every target" {
+    std.mem.doNotOptimizeAway(&fs.rootLock);
+    std.mem.doNotOptimizeAway(&fs.unlock);
+}
+
+test "page disk: Windows keeps the unsupported page tier refused" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    try t.expectError(error.PageDiskPlatform, fs.mkdir("unused"));
+    try t.expectError(error.PageDiskPlatform, fs.write("unused", "unused", limits, @splat(0), .block, 0, 0, "", "", 0));
 }
