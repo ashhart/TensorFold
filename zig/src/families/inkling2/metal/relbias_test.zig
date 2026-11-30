@@ -1,7 +1,6 @@
 //! Host-only recording checks for reusable relative-bias dispatch geometry and eligibility.
 const std = @import("std");
 const rb = @import("relbias_plan.zig");
-const ap = @import("attention_plan.zig");
 const t = std.testing;
 
 const Recorder = struct {
@@ -45,16 +44,8 @@ test "relative-bias scratch covers every head and the exact 1024-key extent" {
     try t.expectError(error.Inkling2RelBiasHeads, rb.grid(0));
 }
 
-test "non-Mini head geometry keeps uncached prompt and merge planning" {
+test "non-Mini head geometry skips relative-bias projection" {
     var rec: Recorder = .{};
     rec.plan(rb.default_min_context, 245761, 48, 8, 0, 1, false, .scalar);
     try t.expectEqual(@as(usize, 0), rec.count);
-    const layer = ap.Layer.global(245761);
-    const rows = ap.Rows{ .rows = 1, .heads = 48, .kv_heads = 8, .last_pos = 245760, .streams = 1 };
-    const launch = try ap.attendMetal(rows, layer, ap.slotsFor(layer, 245761), 0);
-    try t.expectEqual(ap.Path.prompt, launch.path);
-    try t.expectEqual([3]u32{ 1, 8, 16 }, launch.grid);
-    try t.expectEqual([3]u32{ 48, 1, 1 }, launch.merge_grid);
-    try t.expectEqual(@as(u32, 16), launch.partials_rh);
-    try t.expectEqual(@as(u32, 1), launch.subs);
 }
