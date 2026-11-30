@@ -93,8 +93,8 @@ test "glm ring: a pass the rebased ring cannot hold is refused, not written past
     d.api.cuMemcpyDtoDAsync_v2 = copy;
     d.api.cuMemsetD32Async = set;
     const stream: cuda.Stream = .{ .d = &d, .handle = null };
-    var keys: [64]u8 = @splat(0);
-    var gates: [64]u8 = @splat(0);
+    var keys: [128]u8 = @splat(0);
+    var gates: [128]u8 = @splat(0);
     var rings = [_]u64{ @intFromPtr(&keys), @intFromPtr(&gates) };
     var pos: u32 = 0;
     var mtp: u32 = 0;
@@ -111,7 +111,8 @@ test "glm ring: a pass the rebased ring cannot hold is refused, not written past
     st.mtp_pos_dev = @intFromPtr(&mtp);
     st.mtp_caches = .{ .lc = 0, .ik = rings[0], .ig = rings[1], .pk = 0, .pk_rows = 0 };
     try st.restoreHost(stream, 65, 0, &.{}, .{ 0, 0 }); // a row into the pool at 64: a rebase keeps that row
-    try t.expectError(error.PastRing, st.ready(stream, keys.len)); // 65 + 64 rows past a ring based at 64
+    try t.expect(st.pos - st.base <= keys.len);
+    try t.expectError(error.PastRing, st.ready(stream, keys.len)); // the retained row leaves less than one full ring free
     try t.expectEqual(@as(usize, 64), st.base);
     try st.ready(stream, keys.len - 1);
     try st.setMtpLen(stream, 64);
