@@ -6,6 +6,7 @@ const Io = std.Io;
 const digest_cache = @import("digest_cache.zig");
 const runtime_sha = @import("runtime_sha256.zig");
 const index_format = @import("checkpoint_index.zig");
+const checkpoint = @import("checkpoint.zig");
 
 /// Before any weight loads: config.json (a split's rank left out), the index, each shard's name, size and header.
 pub fn identity(gpa: std.mem.Allocator, io: Io, dir: []const u8) ![32]u8 {
@@ -14,7 +15,7 @@ pub fn identity(gpa: std.mem.Allocator, io: Io, dir: []const u8) ![32]u8 {
     const a = arena.allocator();
     var h = Sha256.init(.{});
     const config = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 26));
-    hashValue(&h, try std.json.parseFromSliceLeaky(std.json.Value, a, config, .{}), false);
+    hashJsonValue(&h, try std.json.parseFromSliceLeaky(std.json.Value, a, config, .{}), false);
     for (try shards(a, io, dir, &h)) |name| {
         h.update(name);
         const file = try Io.Dir.cwd().openFile(io, try std.fs.path.join(a, &.{ dir, name }), .{});
@@ -31,23 +32,33 @@ pub fn shardNames(a: std.mem.Allocator, io: Io, dir: []const u8) ![]const []cons
     return shards(a, io, dir, null);
 }
 
-/// The index's shard names (or the one model.safetensors) in name order, each once; the index text goes into `h`.
-fn shards(a: std.mem.Allocator, io: Io, dir: []const u8, h: ?*Sha256) ![]const []const u8 {
+/// Parse unique sorted shard names from `index_text`, or enumerate model*.safetensors when `index_text` is null.
+pub fn shardsFromText(a: std.mem.Allocator, io: Io, dir: []const u8, index_text: ?[]const u8) ![]const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
-    const index = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
-    if (Io.Dir.cwd().readFileAlloc(io, index, a, .limited(1 << 26))) |text| {
-        if (h) |x| x.update(text);
+    if (index_text) |text| {
         const root = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
         const map = try index_format.weightMap(root);
         for (map.values()) |v| try names.append(a, v.string);
-    } else |err| switch (err) {
-        error.FileNotFound => try names.append(a, "model.safetensors"),
-        else => return err,
+    } else {
+        const files = try checkpoint.shardFiles(a, io, dir);
+        defer checkpoint.freeShardFiles(a, files);
+        for (files) |path| try names.append(a, try a.dupe(u8, path[dir.len + 1 ..]));
     }
     std.mem.sort([]const u8, names.items, {}, lessThan);
     var out: std.ArrayList([]const u8) = .empty;
     for (names.items) |n| if (out.items.len == 0 or !std.mem.eql(u8, out.items[out.items.len - 1], n)) try out.append(a, n);
     return out.items;
+}
+
+/// The index's shard names (or the one model.safetensors) in name order, each once; the index text goes into `h`.
+fn shards(a: std.mem.Allocator, io: Io, dir: []const u8, h: ?*Sha256) ![]const []const u8 {
+    const index = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+    const text: ?[]const u8 = Io.Dir.cwd().readFileAlloc(io, index, a, .limited(1 << 26)) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    if (text) |t| if (h) |x| x.update(t);
+    return shardsFromText(a, io, dir, text);
 }
 
 /// A shard's JSON header, checked against its size.
@@ -62,7 +73,7 @@ fn header(a: std.mem.Allocator, io: Io, file: Io.File, size: u64) ![]u8 {
 }
 
 /// A JSON value in a fixed form; our split's record (tensorfold_tp) is digested without its rank, which differs.
-fn hashValue(h: *Sha256, v: std.json.Value, in_split: bool) void {
+pub fn hashJsonValue(h: *Sha256, v: std.json.Value, in_split: bool) void {
     switch (v) {
         .null => h.update("n"),
         .bool => |b| h.update(if (b) "t" else "f"),
@@ -81,15 +92,15 @@ fn hashValue(h: *Sha256, v: std.json.Value, in_split: bool) void {
         },
         .array => |x| {
             h.update("[");
-            for (x.items) |item| hashValue(h, item, false);
+            for (x.items) |item| hashJsonValue(h, item, false);
             h.update("]");
         },
         .object => |o| {
             h.update("{");
             for (o.keys(), o.values()) |k, item| {
                 if (in_split and std.mem.eql(u8, k, "rank")) continue;
-                hashValue(h, .{ .string = k }, false);
-                hashValue(h, item, std.mem.eql(u8, k, "tensorfold_tp"));
+                hashJsonValue(h, .{ .string = k }, false);
+                hashJsonValue(h, item, std.mem.eql(u8, k, "tensorfold_tp"));
             }
             h.update("}");
         },
@@ -133,6 +144,7 @@ pub const Content = struct {
     threads: [max_workers]?std.Thread = @splat(null),
     hash_backend: runtime_sha.Backend,
     t0: Io.Timestamp,
+    want: ?[]const digest_cache.Key = null, // a Bound's stamps: each shard hashed is the file stamped before the load
 
     pub const max_workers = 8;
     const block = 8 << 20;
@@ -299,7 +311,11 @@ pub const Content = struct {
             defer f.close(c.io);
             if (!key.equal(try digest_cache.Key.of(f, c.io))) return error.DigestFileChanged;
         }
-        const want = if (c.split) try manifest(a, c.io, c.dir, c.names) else try blobNames(a, c.io, c.dir, c.names);
+        if (c.want) |w| {
+            if (w.len != c.keys.len) return error.CheckpointChanged;
+            for (w, c.keys) |x, k| if (!x.equal(k)) return error.CheckpointChanged;
+        }
+        const want = if (c.split) try manifest(a, c.io, c.dir, c.names) else try blobHashes(a, c.io, c.dir, c.names);
         for (c.names, c.files, want) |name, got, w| if (w) |x| if (!std.mem.eql(u8, &got, &x)) {
             if (!builtin.is_test) std.log.err("{s}'s bytes differ from its recorded sha256 ({s}): the copy is damaged or another revision", .{ name, if (c.split) "the export manifest" else "its Hugging Face blob name" });
             return error.ShardBytesDiffer;
@@ -336,7 +352,7 @@ fn manifest(a: std.mem.Allocator, io: Io, dir: []const u8, names: []const []cons
 }
 
 /// Each file's sha256 from its Hugging Face blob name (a snapshot's links into blobs/), or null.
-fn blobNames(a: std.mem.Allocator, io: Io, dir: []const u8, names: []const []const u8) ![]?[32]u8 {
+pub fn blobHashes(a: std.mem.Allocator, io: Io, dir: []const u8, names: []const []const u8) ![]?[32]u8 {
     const out = try a.alloc(?[32]u8, names.len);
     for (names, out) |n, *o| {
         o.* = null;
@@ -362,8 +378,15 @@ pub fn fullIdentity(gpa: std.mem.Allocator, io: Io, dir: []const u8) ![32]u8 {
 }
 
 pub fn fullWithCache(gpa: std.mem.Allocator, io: Io, dir: []const u8, root: ?[]const u8) ![32]u8 {
+    return full(gpa, io, dir, root, null);
+}
+
+/// `fullWithCache`, each shard's bytes hashed under the descriptor `want` gives (in Content's order) when not null.
+fn full(gpa: std.mem.Allocator, io: Io, dir: []const u8, root: ?[]const u8, want: ?[]const digest_cache.Key) ![32]u8 {
     const meta = try identity(gpa, io, dir);
-    const bytes = try (try Content.startWithCache(gpa, io, dir, false, root)).finish();
+    const c = try Content.startWithCache(gpa, io, dir, false, root);
+    c.want = want;
+    const bytes = try c.finish();
     var h = Sha256.init(.{});
     h.update("TensorFold full checkpoint v1");
     h.update(&meta);
@@ -371,6 +394,9 @@ pub fn fullWithCache(gpa: std.mem.Allocator, io: Io, dir: []const u8, root: ?[]c
     return h.finalResult();
 }
 
+pub const Bound = @import("checkpoint_bound.zig").Bound;
+
 test {
     _ = @import("checkpoint_identity_test.zig");
+    _ = @import("checkpoint_handoff_test.zig");
 }

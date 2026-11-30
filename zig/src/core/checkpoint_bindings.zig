@@ -9,17 +9,22 @@ pub fn validate(a: std.mem.Allocator, io: std.Io, dir: []const u8, paths: []cons
     const path = try std.fs.path.join(scratch, &.{ dir, "model.safetensors.index.json" });
     const text = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(st.index.max_bytes)) catch |err|
         return if (err == error.FileNotFound) {} else err;
+    const names = try scratch.alloc([]const u8, paths.len);
+    for (paths, names) |p, *n| n.* = p[dir.len + 1 ..];
+    return validateText(scratch, text, names, files, prefixes);
+}
+
+pub fn validateText(scratch: std.mem.Allocator, text: []const u8, names: []const []const u8, files: []const st.File, prefixes: []const []const u8) !void {
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, scratch, text, .{});
     const map = try st.index.weightMap(parsed);
     var positions: std.StringHashMapUnmanaged(usize) = .empty;
-    for (paths, 0..) |p, i| try positions.put(scratch, p[dir.len + 1 ..], i);
+    for (names, 0..) |name, i| try positions.put(scratch, name, i);
     for (map.keys(), map.values()) |name, shard| {
         if (!selected(name, prefixes)) continue;
         const i = positions.get(shard.string) orelse return error.IndexTensorShardMismatch;
         if (!files[i].names.contains(name)) return mismatch(name, shard.string);
     }
-    for (paths, files) |p, f| {
-        const name = p[dir.len + 1 ..];
+    for (names, files) |name, f| {
         for (f.names.keys()) |tensor| {
             const shard = map.get(tensor) orelse return mismatch(tensor, name);
             if (!std.mem.eql(u8, shard.string, name)) return mismatch(tensor, shard.string);

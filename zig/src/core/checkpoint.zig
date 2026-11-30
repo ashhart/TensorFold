@@ -88,6 +88,30 @@ pub const Checkpoint = struct {
     pub fn openModelPrefix(gpa: std.mem.Allocator, io: Io, dir: []const u8, prefix: ?[]const u8) !Checkpoint {
         return openModelPrefixes(gpa, io, dir, if (prefix) |p| &.{p} else &.{});
     }
+    /// Every shard bound by `bound`, mapped through its stamped descriptors without reopening pathnames.
+    pub fn openModelBound(gpa: std.mem.Allocator, io: Io, bound: *const @import("checkpoint_identity.zig").Bound) !Checkpoint {
+        try bound.referenced();
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+        const names = try bound.shardNames();
+        var ck: Checkpoint = .{ .gpa = gpa, .io = io };
+        errdefer ck.close();
+        try ck.files.ensureTotalCapacityPrecise(gpa, names.len);
+        for (names, 0..) |name, i| {
+            const f = try st.File.openHandleSnapshot(gpa, io, try bound.dupShard(i), name, &.{});
+            ck.files.appendAssumeCapacity(f);
+            try bound.verifyShardBytes(i, f.map.memory);
+        }
+        if (try bound.readIndex(scratch)) |text| try @import("checkpoint_bindings.zig").validateText(scratch, text, names, ck.files.items, &.{});
+        try bound.referenced();
+        return ck;
+    }
+
+    pub fn openModelMaybeBound(gpa: std.mem.Allocator, io: Io, dir: []const u8, bound: ?*const @import("checkpoint_identity.zig").Bound) !Checkpoint {
+        return if (bound) |b| openModelBound(gpa, io, b) else openModel(gpa, io, dir);
+    }
+
     /// Every shard of `dir`, mapped, with only names under `prefixes` indexed (an empty list: every name).
     pub fn openModelPrefixes(gpa: std.mem.Allocator, io: Io, dir: []const u8, prefixes: []const []const u8) !Checkpoint {
         try @import("save_guard").check(io, dir);
