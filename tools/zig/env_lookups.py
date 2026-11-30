@@ -69,6 +69,7 @@ WRAPPERS = (
     ("zig/src/native/qwen27_share_fit.zig", "env", 0, "file"),
     ("zig/src/native/xpu_nem.zig", "getenv", 0, "file"),
     ("zig/src/platform/environment.zig", "rawText", 0, "public"),
+    ("zig/src/families/inkling2/metal_exl3/dspark.zig", "envOn", 0, "file"),
     ("zig/src/platform/environment.zig", "read", 1, "public"),
     ("zig/src/platform/environment.zig", "list", 0, "public"),
     ("zig/src/platform/environment.zig", "get", 1, (("*", r"(?<![\w])(?:[\w.]+\.)?Process\.get\(", 1),

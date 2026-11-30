@@ -294,6 +294,28 @@ test "packed sign planes the scan admits load as the parts" {
     try std.testing.expectEqual(@as(usize, 8), p.svh.numel());
 }
 
+test "a group holding both codebooks' markers is refused" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // an otherwise full group plus both markers: admit refuses before reading any tensor bytes
+    const header = "{\"a.trellis\":{\"dtype\":\"I16\",\"shape\":[8,8,32],\"data_offsets\":[0,4096]},\"a.suh\":{\"dtype\":\"F16\",\"shape\":[128],\"data_offsets\":[4096,4352]},\"a.svh\":{\"dtype\":\"F16\",\"shape\":[128],\"data_offsets\":[4352,4608]},\"a.mcg\":{\"dtype\":\"I32\",\"shape\":[],\"data_offsets\":[4608,4612]},\"a.mul1\":{\"dtype\":\"I32\",\"shape\":[],\"data_offsets\":[4612,4616]}}";
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(a);
+    try bytes.appendNTimes(a, 0, 8);
+    std.mem.writeInt(u64, bytes.items[0..8], header.len, .little);
+    try bytes.appendSlice(a, header);
+    try bytes.appendNTimes(a, 0, 4616);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = bytes.items });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    var s = try scan(a, io, dir);
+    defer s.deinit();
+    try std.testing.expectEqual(@as(usize, 0), s.groups.len);
+    try std.testing.expectEqual(@as(usize, 1), s.bad);
+}
+
 fn scanFault(a: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
     var s = try scan(a, io, dir);
     defer s.deinit();
