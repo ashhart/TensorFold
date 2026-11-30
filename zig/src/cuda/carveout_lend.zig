@@ -85,8 +85,7 @@ pub const gran: usize = 2 << 20;
 pub fn slab(path: []const u8, key: []const u8, want: usize, said: *Reason) Error!Slab {
     // Whole slices, rounded up: the daemon rounds up too, so an unrounded ask can pass what is free and be refused.
     if (want == 0) return error.SliceTooSmall;
-    // The round-up itself can overflow: an ask above maxInt - (gran - 1) has no rounded-up form, so it is
-    // refused here rather than wrapping (or panicking in a safety build) on the way to the daemon.
+    // An ask above maxInt - (gran - 1) has no rounded-up form: refused here, never wrapped, before the daemon.
     if (want > std.math.maxInt(usize) - (gran - 1)) return error.SliceTooLarge;
     const ask = std.mem.alignForward(usize, want, gran);
     const sock = try connect(path);
