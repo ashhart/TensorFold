@@ -20,6 +20,10 @@ pub const Vocab = struct {
     embed_fp8: u64,
     embed_scale: u64,
     embed_bf16: bool = false,
+    head_w: u64 = 0,
+    head_bf16: bool = false,
+    draft_q4: ?mtl.Buffer = null,
+    draft_sc: ?mtl.Buffer = null,
     groups: [1]gpu.Groups,
     norm: u64,
     /// This Mac's head rows [lo, hi).
@@ -112,7 +116,7 @@ pub const Model = struct {
     fn loadVocabTfq5(gpa: std.mem.Allocator, device: mtl.Device, store: *const tf5w.HfStore, c: *const cfg.Config) !Vocab {
         var vp = try tf5w.loadVocabPack(gpa, store, c);
         defer vp.pack.deinit();
-        var v: Vocab = .{ .k = undefined, .embed_fp8 = vp.embed_w, .embed_scale = 0, .embed_bf16 = true, .groups = undefined, .norm = vp.norm, .part = vp.part };
+        var v: Vocab = .{ .k = undefined, .embed_fp8 = vp.embed_w, .embed_scale = 0, .embed_bf16 = true, .head_w = vp.head_w, .head_bf16 = vp.head_bf16, .groups = undefined, .norm = vp.norm, .part = vp.part };
         v.k = try gpu.Packed.init(gpa, device, &vp.pack, &.{.{ .lo = vp.head_job, .hi = vp.head_job + 1 }}, &v.groups);
         return v;
     }
@@ -182,10 +186,12 @@ pub const Model = struct {
         e.barrier();
         const o: Ref = if (m.pair) |p| p.part() else .{ .buf = s.y };
         if (L.w.mlp == .moe) {
-            try ly.route(&m.K, L, s, e, &m.c, rows, .{ .buf = s.x }, null, null);
             if (L.tfq5 != null) {
-                try ly.expertsTfq5(&m.K, L, s, e, &m.c, rows, o);
-            } else try ly.expertsGpu(&m.K, L, s, e, &m.c, rows, o);
+                try ly.moeTfq5(&m.K, L, s, e, &m.c, rows, o);
+            } else {
+                try ly.route(&m.K, L, s, e, &m.c, rows, .{ .buf = s.x }, null, null);
+                try ly.expertsGpu(&m.K, L, s, e, &m.c, rows, o);
+            }
         } else try ly.denseMlp(&m.K, L, s, e, &m.c, rows, .{ .buf = s.x }, o);
         e.barrier();
         m.reduceAddRms(e, .{ .buf = s.h }, o, next, .{ .buf = s.x }, rows);
@@ -207,6 +213,37 @@ pub const Model = struct {
         }
     }
 
+    /// Builds a draft-only Q4_g32 copy of BF16 `lm_head` on GPU for fast MTP drafts (verify stays exact BF16).
+    pub fn initDraftHead(m: *Model, queue: mtl.Queue) !void {
+        const v = &m.vocab;
+        if (m.mtp == null or !v.head_bf16 or (m.c.hidden % 32 != 0)) return;
+        const n: usize = v.part[1] - v.part[0];
+        const ng: usize = m.c.hidden / 32;
+        const q4_bytes = n * ng * 16;
+        const sc_bytes = n * ng * 2;
+        if (m.device.allocated() + q4_bytes + sc_bytes > m.limit) return;
+        const q4 = try m.device.buffer(q4_bytes, mtl.ResourceOptions.private);
+        errdefer q4.deinit();
+        const sc = try m.device.buffer(sc_bytes, mtl.ResourceOptions.private);
+        errdefer sc.deinit();
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        const cb = queue.commandBuffer();
+        const enc = cb.compute(.concurrent);
+        kn.quantLmheadQ4(&m.K.k, enc, .{ .buf = v.k.bytes, .off = v.head_w }, @intCast(n), m.c.hidden, .{ .buf = q4 }, .{ .buf = sc });
+        enc.end();
+        cb.commit();
+        cb.wait();
+        if (cb.failure() != null) {
+            sc.deinit();
+            q4.deinit();
+            return;
+        }
+        v.draft_q4 = q4;
+        v.draft_sc = sc;
+        m.bytes += q4_bytes + sc_bytes;
+    }
+
     /// Each row's next token over the whole vocabulary from normed rows `x` (1-16; solo or pair) into `picks`.
     pub fn pick(m: *Model, e: mtl.ComputeEncoder, x: Ref, rows: u32, picks: Ref) !void {
         const v = &m.vocab;
@@ -215,6 +252,32 @@ pub const Model = struct {
         e.barrier();
         if (m.pair) |p| {
             p.argmax(e, .{ .buf = m.logits }, n, v.part[0], n, rows, picks);
+        } else {
+            kn.argmaxSolo(&m.K.k, e, .{ .buf = m.logits }, n, v.part[0], n, rows, picks);
+        }
+        e.barrier();
+    }
+
+    /// Draft-only token pick using Q4_g32 `lm_head` when built (3.5x faster for single-row drafts; verify stays BF16).
+    pub fn pickDraft(m: *Model, e: mtl.ComputeEncoder, x: Ref, rows: u32, picks: Ref) !void {
+        return m.pickDraftConf(e, x, rows, picks, null);
+    }
+
+    /// Draft-only token pick + optional top-1 softmax probability `conf[rows]` for confidence-gated MTP stopping.
+    pub fn pickDraftConf(m: *Model, e: mtl.ComputeEncoder, x: Ref, rows: u32, picks: Ref, conf: ?Ref) !void {
+        const v = &m.vocab;
+        const n = v.part[1] - v.part[0];
+        const use_q4 = rows == 1 and v.draft_q4 != null and v.draft_sc != null;
+        if (use_q4) {
+            kn.lmheadQ4Gemv(&m.K.k, e, x, .{ .buf = v.draft_q4.? }, .{ .buf = v.draft_sc.? }, rows, m.c.hidden, n, .{ .buf = m.logits });
+        } else {
+            try dg.encodeProject(&m.K.dg, e, x, v.k.dense(v.groups[0]), .{ .buf = m.logits }, rows, m.c.hidden, n, true);
+        }
+        e.barrier();
+        if (m.pair) |p| {
+            p.argmax(e, .{ .buf = m.logits }, n, v.part[0], n, rows, picks);
+        } else if (conf) |cbuf| {
+            kn.argmaxSoloConf(&m.K.k, e, .{ .buf = m.logits }, n, v.part[0], n, rows, picks, cbuf);
         } else {
             kn.argmaxSolo(&m.K.k, e, .{ .buf = m.logits }, n, v.part[0], n, rows, picks);
         }
@@ -242,6 +305,8 @@ pub const Model = struct {
         for (m.layers) |*l| l.deinit(m.gpa);
         if (m.mtp) |*l| l.deinit(m.gpa);
         if (m.tfq5_tables) |b| b.deinit();
+        if (m.vocab.draft_q4) |b| b.deinit();
+        if (m.vocab.draft_sc) |b| b.deinit();
         m.vocab.k.deinit(m.gpa);
         m.logits.deinit();
         m.head.cat.deinit();

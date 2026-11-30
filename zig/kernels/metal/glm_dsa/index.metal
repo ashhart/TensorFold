@@ -104,6 +104,7 @@ kernel void glm_index_scores_block(const device float* q [[buffer(0)]], const de
   threadgroup float ws[IH];
   const uint r = tg.y;
   const IndexRow row = rows[r];
+  if (row.pos < TOPK || tg.x * (THREADS * BLOCK) > row.pos) return;
   const device float* qr = q + ulong(r) * a.q_stride;
   for (uint i = t; i < IH * ID; i += THREADS) {
     const uint h = i / ID, c = i % ID;

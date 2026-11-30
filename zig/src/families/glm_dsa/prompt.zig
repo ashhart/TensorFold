@@ -21,10 +21,12 @@ fn layer(m: *Model, L: *const ly.Layer, s: *const gpu.Scratch, q: *const gpu.Pro
     e.barrier();
     const o: Ref = if (m.pair) |p| p.part() else .{ .buf = q.part };
     if (L.w.mlp == .moe) {
-        try lp.route(&m.K, L, s, q, e, &m.c, rows, .{ .buf = q.x });
         if (L.tfq5 != null) {
-            try lp.expertsTfq5(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, o);
-        } else try lp.experts(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, o);
+            try lp.moeTfq5(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, o);
+        } else {
+            try lp.route(&m.K, L, s, q, e, &m.c, rows, .{ .buf = q.x });
+            try lp.experts(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, o);
+        }
     } else try lp.denseMlp(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, o);
     e.barrier();
     m.reduceAddRms(e, .{ .buf = q.h }, o, next, .{ .buf = q.x }, rows);
@@ -56,7 +58,7 @@ pub fn draft(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.Comp
     kn.addRms(&m.K.k, e, .{ .buf = q.h }, .{ .buf = q.h }, L.k.at(t.enorm), m.glue(hid, 2 * hid), .{ .buf = m.head.cat }, rows);
     kn.addRms(&m.K.k, e, .{ .buf = m.head.prev }, .{ .buf = q.h }, L.k.at(t.hnorm), m.glue(hid, 2 * hid), .{ .buf = m.head.cat, .off = hid * 4 }, rows);
     e.barrier();
-    try lp.linear(&m.K, L, e, t.eh, L.groups[ly.Layer.eh_g], .{ .buf = m.head.cat }, 2 * hid, .{ .buf = q.rot }, .{ .buf = q.h }, hid, rows);
+    try lp.linearM4(&m.K, L, q, e, t.eh, L.groups[ly.Layer.eh_g], .{ .buf = m.head.cat }, 2 * hid, .{ .buf = q.h }, hid, rows);
     e.barrier();
     kn.addRms(&m.K.k, e, .{ .buf = q.h }, .{ .buf = q.h }, L.k.at(L.w.in_norm), m.glue(hid, hid), .{ .buf = q.x }, rows);
     e.barrier();

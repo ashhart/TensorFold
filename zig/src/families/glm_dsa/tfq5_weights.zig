@@ -239,6 +239,8 @@ pub const VocabPack = struct {
     pack: pack.Pack,
     embed_w: u64,
     norm: u64,
+    head_w: u64,
+    head_bf16: bool,
     head_job: u32,
     part: [2]u32,
 };
@@ -252,7 +254,9 @@ pub fn loadVocabPack(gpa: std.mem.Allocator, store: *const HfStore, c: *const cf
     const part = c.vocabPart();
     const embed_w = try p.vector(emb.bytes);
     const norm_off = try p.vector(norm.bytes);
-    const head = try p.linear(try store.matrix("lm_head"), .{ part[0], part[1] }, .{ 0, c.hidden });
+    const head_mat = try store.matrix("lm_head");
+    const head = try p.linear(head_mat, .{ part[0], part[1] }, .{ 0, c.hidden });
     if (head != .rows) return error.UnsupportedGlmHead;
-    return .{ .pack = p, .embed_w = embed_w, .norm = norm_off, .head_job = head.rows.job, .part = part };
+    const dj = p.dense_jobs.items[head.rows.job];
+    return .{ .pack = p, .embed_w = embed_w, .norm = norm_off, .head_w = dj.w, .head_bf16 = (head_mat.record.format == .bf16), .head_job = head.rows.job, .part = part };
 }
