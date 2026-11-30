@@ -9,8 +9,8 @@ extern "c" fn fclose(file: *anyopaque) c_int;
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len != 4) {
-        std.debug.print("usage: tf-h3-audio-decode model_dir latents.f32 out.wav\n", .{});
+    if (args.len != 4 and args.len != 5) {
+        std.debug.print("usage: tf-h3-audio-decode model_dir latents.f32 out.wav [latent_frames]\n", .{});
         return error.BadArguments;
     }
     const gpa = std.heap.page_allocator;
@@ -21,8 +21,11 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.free(latents_bytes);
     const latents = @as([]const f32, @alignCast(std.mem.bytesAsSlice(f32, latents_bytes)));
     const vae_ch: usize = 32;
-    const batch = latents.len / vae_ch / 207; // expect 2
-    const T = latents.len / vae_ch / batch;
+    // the latent frame count comes from the caller when the input is not the released 207-frame shape
+    const frames: usize = if (args.len == 5) try std.fmt.parseInt(usize, args[4], 10) else 207;
+    if (latents.len % (vae_ch * frames) != 0) return error.BadLatentLength;
+    const batch = latents.len / vae_ch / frames; // expect 2 on the released case
+    const T: usize = frames;
     std.debug.print("latents: {d} floats => {d} x {d} x {d}\n", .{ latents.len, batch, vae_ch, T });
 
     var mean: [32]f32 = undefined;
@@ -114,15 +117,21 @@ fn loadMeanStd(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, mean: *[32]f
 test "stereo output interleaves the two planes, not one plane twice" {
     // planar buffer: [L0, L1, L2, R0, R1, R2] must give frames (L0, R0), not (L0, L1)
     const wave = [_]f32{ 0.5, -0.5, 0.25, 0.75, -0.75, 0.125 };
-    var frames: [3][2]i16 = undefined;
-    for (0..3) |i| {
-        frames[i][0] = @intFromFloat(std.math.clamp(wave[i], -1.0, 1.0) * 32767.0);
-        frames[i][1] = @intFromFloat(std.math.clamp(wave[3 + i], -1.0, 1.0) * 32767.0);
-    }
-    try std.testing.expectEqual(@as(i16, 16383), frames[0][0]);
-    try std.testing.expectEqual(@as(i16, 24575), frames[0][1]);
-    try std.testing.expectEqual(@as(i16, -16383), frames[1][0]);
-    try std.testing.expectEqual(@as(i16, 4095), frames[2][1]);
+    const path = "/tmp/h3_stereo_regression.wav";
+    const wf = fopen(path, "wb") orelse return error.CannotWrite;
+    writeStereo(&wave, 3, 1.0, wf);
+    _ = fclose(wf);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(1 << 20)) catch return error.CannotRead;
+    defer std.testing.allocator.free(bytes);
+    // 6 stereo frames x 2 bytes: frame 0 = (L0, R0)
+    const l0: i16 = std.mem.readInt(i16, bytes[0..2], .little);
+    const r0: i16 = std.mem.readInt(i16, bytes[2..4], .little);
+    const l1: i16 = std.mem.readInt(i16, bytes[4..6], .little);
+    const r2: i16 = std.mem.readInt(i16, bytes[10..12], .little);
+    try std.testing.expectEqual(@as(i16, 16383), l0);
+    try std.testing.expectEqual(@as(i16, 24575), r0);
+    try std.testing.expectEqual(@as(i16, -16383), l1);
+    try std.testing.expectEqual(@as(i16, 4095), r2);
     // the old bug read channel two from the first plane, giving L1 instead of R0
-    try std.testing.expect(frames[0][1] != frames[1][0]);
+    try std.testing.expect(r0 != l1);
 }
