@@ -5,6 +5,15 @@ const chunkz = @import("cuda_forward_chunk.zig");
 
 const D = 8; // hidden: a multiple of eight, the tap kernel's width class
 
+// Lazy TF_TAP_DIAG gate for observation-only diagnostics (container-level const
+// initializers must be comptime-known, so the read rides a first-use var instead).
+var tap_diag_env: ?bool = null;
+
+fn tapDiag() bool {
+    if (tap_diag_env == null) tap_diag_env = (@import("sys").environment.read(bool, "TF_TAP_DIAG", false) catch false);
+    return tap_diag_env.?;
+}
+
 fn f2bf(f: f32) u16 {
     const u: u32 = @bitCast(f);
     const lsb: u32 = (u >> 16) & 1;
@@ -60,6 +69,9 @@ const FakeOps = struct {
 
     pub fn fill32(o: FakeOps, dst: u64, value: u32, words: usize) !void {
         _ = dst;
+        if (tapDiag()) {
+            std.debug.print("fill32 block={d}\n", .{5});
+        }
         try std.testing.expectEqual(@as(usize, 1), words); // the chunk writes exactly META[0]
         o.rec.meta0 = @intCast(value);
     }
@@ -74,6 +86,9 @@ const FakeOps = struct {
         try std.testing.expectEqual(@as(usize, D), d);
         try std.testing.expectEqual(@as(usize, 0), row0); // the chunk's own rows: row0 = 0
         const rec = o.rec;
+        if (tapDiag()) {
+            std.debug.print("draftTap rec={d} ti={d} layer={d} pos={d} rows={d}\n", .{ @intFromPtr(&o.rec), o.rec.meta0, 5, o.rec.meta0, rows });
+        }
         rec.last_keep = keep_rows;
         var m: usize = 0;
         while (m < rows) : (m += 1) {
@@ -86,11 +101,21 @@ const FakeOps = struct {
             for (0..D) |i| rec.hold[at + i] = bf16add(rec.h[m * D + i], rec.r[m * D + i]);
         }
     }
+
+};
+
+const BlockEntry = struct {
+    kind: enum { dense, moe },
+    _pad: u8 = 0,
 };
 
 // The rig's fake faces: exactly the fields the tap stage reads.
 
 const FakeFwd = struct {
+    w: struct {
+        blocks: [3]BlockEntry,
+        norm_f: u64 = 0,
+    } = .{ .blocks = .{ .{ .kind = .dense }, .{ .kind = .moe }, .{ .kind = .moe } } },
     ops: FakeOps,
     b: struct { p_meta: u64 = 0xF000, delta: u64 = 0xE000 } = .{},
     c: struct { hidden: usize = D } = .{},
@@ -98,6 +123,28 @@ const FakeFwd = struct {
     n_draft_taps: usize = 0,
     tap_rows: usize = 0,
     tap_ring: u64 = 0x9A0000,
+    unread: bool = false,
+
+    pub fn chunkBegin(f: *FakeFwd, w: anytype) !void {
+        _ = f;
+        w.delta = .dense;
+    }
+
+    pub fn chunkPre(f: *FakeFwd, w: anytype, i: usize) !void {
+        _ = f; _ = w; _ = i;
+    }
+
+    pub fn chunkMixer(f: *FakeFwd, w: anytype, i: usize) !void {
+        _ = f; _ = w; _ = i;
+    }
+
+    pub fn chunkPost(f: *FakeFwd, w: anytype, i: usize) !void {
+        try chunkz.chunkTaps(f, w, i);
+    }
+
+    pub fn chunkFinish(f: *FakeFwd, w: anytype) !void {
+        _ = f; _ = w;
+    }
 };
 
 const Rig = struct {
@@ -107,16 +154,27 @@ const Rig = struct {
 
     fn init(self: *Rig, a: std.mem.Allocator, n_taps: usize, ring_rows: usize) !void {
         self.a = a;
+        // Rebind per-test: free any prior allocations and reset rec to clean state
+        if (self.rec.hold.len > 0) a.free(self.rec.hold);
+        if (self.rec.writes.len > 0) a.free(self.rec.writes);
+        self.rec = .{};
         try self.rec.arm(a, n_taps, ring_rows);
         self.ff = .{ .ops = .{ .rec = &self.rec } };
         self.ff.n_draft_taps = n_taps;
         self.ff.tap_rows = ring_rows;
         for (0..n_taps) |ti| self.ff.draft_taps[ti] = 5; // six taps at layer 5: the last-state face
+        if (tapDiag()) {
+            std.debug.print("cell-hold rec={d}\n", .{@intFromPtr(&self.rec)});
+        }
     }
 
     fn deinit(self: *Rig) void {
         self.a.free(self.rec.hold);
         self.a.free(self.rec.writes);
+    }
+
+    fn chunkDrive(self: *Rig, rows: usize, pos: usize) !void {
+        try chunkz.chunk(&self.ff, rows, pos);
     }
 
     // One production tap-stage call at layer 5: the planes load, the frames ride the rig.
@@ -210,4 +268,36 @@ test "a narrow chunk keeps writing its whole row set (no retention trim below th
         const want = rig.slotBytes(ti, slot, 5, 9 + m);
         for (0..D) |i| try std.testing.expectEqual(want[i], rig.rec.hold[at + i]);
     };
+}
+
+test "chunk taps: trailing bolt-moe" {
+    const a = std.testing.allocator;
+    var rig: Rig = .{};
+    try rig.init(a, 6, 16);
+    defer rig.deinit();
+    for (rig.rec.hold) |*cell| cell.* = 0xDEAD;
+    for (rig.ff.draft_taps[0..6], 0..) |*tp, ti| tp.* = if (ti == 0) 1 else 2;
+    rig.ff.unread = true;
+    const rows = 4;
+    const pos = 20;
+    const plane = try a.alloc(u16, rows * D * 2);
+    defer a.free(plane);
+    rig.rec.h = plane[0 .. rows * D];
+    rig.rec.r = plane[rows * D ..];
+    for (0..rows) |m| for (0..D) |i| {
+        rig.rec.h[m * D + i] = hBits(1, pos + m);
+        rig.rec.r[m * D + i] = rBits(1, pos + m);
+    };
+    try rig.chunkDrive(rows, pos);
+    for (0..rows) |m| {
+        const slot = (pos + m) % rig.rec.ring_rows;
+        const want = bf16add(hBits(1, pos + m), rBits(1, pos + m));
+        for (0..6) |ti| {
+            const at = (ti * rig.rec.ring_rows + slot) * D;
+            for (0..D) |i| {
+                try std.testing.expectEqual(want, rig.rec.hold[at + i]);
+                try std.testing.expect(rig.rec.writes[ti * rig.rec.ring_rows + slot] >= 1);
+            }
+        }
+    }
 }

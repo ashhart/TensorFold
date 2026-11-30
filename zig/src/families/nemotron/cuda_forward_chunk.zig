@@ -10,14 +10,15 @@ const Forward = fwd.Forward;
 const Walk = fwd.Walk;
 
 /// Engine.prefill_chunk: `rows` tokens in p_ids at positions pos..; commits them and samples the next token.
-pub fn chunk(f: *const Forward, rows: usize, pos: usize) !void {
+pub fn chunk(f: anytype, rows: usize, pos: usize) !void {
     var w: Walk = .{ .rows = rows, .pos = pos };
     try f.chunkBegin(&w);
     for (0..f.w.blocks.len) |i| {
         try f.chunkPre(&w, i);
         try f.chunkMixer(&w, i);
         // the unread-output shortcut still runs chunkPost first: the taps write there (head/sample stay skipped)
-        const shortcut = f.unread and i == lastState(f.w.blocks);
+        const stop = stopBlock(f);
+        const shortcut = f.unread and i == stop;
         try f.chunkPost(&w, i);
         if (shortcut) return;
     }
@@ -29,6 +30,17 @@ fn lastState(blocks: anytype) usize {
     var i = blocks.len - 1;
     while (i > 0 and blocks[i].kind == .moe) i -= 1;
     return i;
+}
+
+/// The last block any consumer needs: last non-MoE or the max tap index, whichever is greater.
+fn stopBlock(f: *const Forward) usize {
+    var stop = lastState(f.w.blocks);
+    var ti: usize = 0;
+    while (ti < f.n_draft_taps) : (ti += 1) {
+        const t = f.draft_taps[ti];
+        if (t > stop) stop = t;
+    }
+    return stop;
 }
 
 /// A chunk's embedding, from p_ids.

@@ -7,6 +7,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_ROUND_PROFILE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 prints the drafted round's phase timings a round)" },
     .{ .name = "TF_HOLD_PROFILE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 prints the drafter hold's phase timings a hold)" },
     .{ .name = "TF_TAP_DEBUG", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 dumps the first absorbed tap rows for the drafter probe)" },
+    .{ .name = "TF_TAP_DIAG", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 prints the chunk-taps battery's fake-recorder reach and hold identities)" },
     .{ .name = "TF_STAGE_DUMP", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 dumps the staged frame conditioning at the first staged rounds)" },
     .{ .name = "TF_SURGERY_DUMP", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 dumps the drafter head's surgery buffers once)" },
     .{ .name = "TF_BODY_GATE_DUMP", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 dumps the body fixture gate's A/B inputs and outputs)" },
