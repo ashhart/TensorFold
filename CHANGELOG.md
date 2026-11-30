@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: groundwork for an opt-in per-page disk tier (checked page-tier files, one root lock shared by writer and startup, crash-left temporary cleanup); nothing served uses it yet (part 1 of #5688).
+
 - Inkling 2 Mini on Metal: `TF_INKLING2_BATCH_RESET=1` (opt-in) batches prompt-reset row copies and cached-attention reset launches, about 2.5% less prompt time on an M5 Ultra with identical output text; default off.
 
 - Cortheon: Spanish research requests (including accented capitals) route to research, and small-context servers get a research budget sized to their window; the full-context planner text is unchanged (#5325).
