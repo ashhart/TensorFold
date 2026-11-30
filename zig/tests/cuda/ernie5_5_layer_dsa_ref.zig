@@ -39,8 +39,7 @@ pub const scale: f32 = 1.0 / 16.0;
 const pre = "model.layers.7.self_attn.";
 const ix = pre ++ "core_attention.indexer.";
 
-/// The rows taken in float64: the first, the window's edge (128 is the first row with a key before its window), a few
-/// in between, and the indexer's first choosing rows (2176 on) to the last.
+/// Rows in float64: the first, the window's edge (128 on), a few between, and the indexer's choosing rows (2176 on).
 pub const rows = [_]usize{ 0, 1, 63, 127, 128, 129, 130, 255, 1000, 2047, 2048, 2175, 2176, 2177, 2178, 2179, 2208, 2239, 2240, 2271, 2290, 2301, 2302, 2303 };
 
 /// The layer's weights on the host, as the checkpoint would hold them; kv_b also as vLLM's MLA uses it.
@@ -197,8 +196,7 @@ pub fn scoreRow(out: []f64, q: []const f64, wts: []const f64, keys: []const f64,
     return n;
 }
 
-/// Row r's keys as the device lists them: the top min(topk, n) of its n scores (ties to the lower row) in row order,
-/// then its window; their count.
+/// Row r's keys as the device lists them, and their count: top min(topk, n) scores (ties: lower row), then the window.
 pub fn keysOf(a: std.mem.Allocator, r: usize, score: []const f64, out: []u32) !usize {
     const n = score.len;
     const order = try a.alloc(u32, n);

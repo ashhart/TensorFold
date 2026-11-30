@@ -62,7 +62,7 @@ test "all sixteen row launches have measured 13.0 resources" {
     for (core.contract.registry.all_cuda) |r| {
         const image = r.launch.image;
         if (!std.mem.eql(u8, image, "act_rows") and !std.mem.eql(u8, image, "gdn_prep") and !std.mem.eql(u8, image, "qk_rows")) continue;
-        // New launches in the same images have their own records; this check retains the original fifteen and tf_qk_rows at dim 128.
+        // New launches in the same images have their own records; this keeps the first fifteen and tf_qk_rows at 128.
         if (!legacyRow(r.launch.symbol)) continue;
         count += 1;
         for (r.usage) |u| try std.testing.expect(u.regs > 0);

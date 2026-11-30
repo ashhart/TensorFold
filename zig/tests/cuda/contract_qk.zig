@@ -13,12 +13,10 @@ const qk = cuda.qk_rows;
 pub const Norm = enum { none, f32w, bf16w };
 pub const Rope = enum { none, table, inv };
 
-/// One registered form: head dim, query heads a key head (0: query heads only, no k or v), rotated dims, norm weights,
-/// where cos and sin come from, the RoPE theta and the first position the rows use.
+/// A form: head dim, q heads a k head (0: no k or v), rotated dims, norm, cos and sin's source, theta, first position.
 pub const Form = struct { name: []const u8, dim: usize, group: usize, rot: usize, norm: Norm, rope: Rope, h: usize, theta: f64 = 10000, pos0: usize = 0 };
 
-/// Kolibri (48/4 x 128, sliding and full), a warp a head without the norm, the 27B (24/4 x 256, rotary 64), dim 64;
-/// ERNIE 5.5's indexer q (64 x 128, NeoX on its first 64 dims at theta 8e6, no k or v, positions just under 2^20).
+/// Kolibri (48/4 x 128), a warp a head unnormed, the 27B (24/4 x 256, rot 64), dim 64, ERNIE 5.5's indexer q (64 x 128)
 pub const forms = [_]Form{
     .{ .name = "cuda qk_rows tf_qk_rows_w (norm, rotation from a table)", .dim = 128, .group = 12, .rot = 128, .norm = .f32w, .rope = .table, .h = 48 },
     .{ .name = "cuda qk_rows tf_qk_rows_w (norm, no rotation)", .dim = 128, .group = 12, .rot = 0, .norm = .f32w, .rope = .none, .h = 48 },
@@ -131,7 +129,8 @@ pub const Qk = struct {
             self.sin[p * rot + i] = @floatCast(@sin(ang));
         };
         self.inv = try a.alloc(f32, rot / 2);
-        for (self.inv, 0..) |*v, j| v.* = @floatCast(1 / std.math.pow(f64, f.theta, @as(f64, @floatFromInt(2 * j)) / @as(f64, @floatFromInt(rot)))); // cuda.mla.ropeFreqs at rot 64
+        // cuda.mla.ropeFreqs at rot 64
+        for (self.inv, 0..) |*v, j| v.* = @floatCast(1 / std.math.pow(f64, f.theta, @as(f64, @floatFromInt(2 * j)) / @as(f64, @floatFromInt(rot))));
         const wf = try a.alloc(f32, 2 * f.dim);
         for (wf) |*v| v.* = 0.5 + rng.float(f32);
         if (fill == .nonfinite) {
@@ -143,7 +142,7 @@ pub const Qk = struct {
         }
         if (fill == .stress) {
             if (f.norm == .none and f.rope == .inv) {
-                // x of either sign at 2^17 turned by a cos and a sin at most 1: products past fp16's range, exact in fp32
+                // x of either sign at 2^17, turned by cos and sin of at most 1: past fp16's range, exact in fp32
                 for (self.x) |*h| h.* = c.toBf16(if (rng.boolean()) @as(f32, 131072) else -131072);
             } else if (f.norm == .none) {
                 // x c - x' s with c, s = 65535, 65534, x = 255: products near 2^24, exact in fp32, a difference of 255
