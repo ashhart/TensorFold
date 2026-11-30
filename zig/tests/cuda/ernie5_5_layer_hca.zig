@@ -7,6 +7,7 @@ const synth = @import("ernie5_5_synth");
 const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const ref = @import("ernie5_5_layer_hca_ref.zig");
+const util = @import("ernie5_5_layer_util.zig");
 
 const c = core.contract.spec;
 const hh = ernie.hca;
@@ -53,21 +54,9 @@ const Device = struct {
         try x.lane.matmulOut(x.r.s, in, ldx, T, w, y, out, x.part);
     }
 
-    /// Rows `height` of `width` bytes from src (pitch sp) to dst (pitch dp).
-    fn copy2d(x: Device, src: u64, sp: usize, dst: u64, dp: usize, width: usize, height: usize) !void {
-        const p: cuda.abi.Memcpy2D = .{ .src = src, .src_pitch = sp, .dst = dst, .dst_pitch = dp, .width = width, .height = height };
-        try x.r.gpu.d.check(x.r.gpu.d.api.cuMemcpy2DAsync_v2(&p, x.r.s.handle), "cuMemcpy2DAsync");
-    }
-
-    /// out (bf16 [T][4096]) = wo_b's two fp32 halves added in order (the lane's reduce, 2 slices, scale 1).
+    /// out (bf16 [T][4096]) = wo_b's two fp32 halves added in order.
     fn addHalves(x: Device, halves: u64, out: u64) !void {
-        var ra: cuda.Args = .{};
-        ra.add(halves);
-        ra.add(out);
-        ra.add(@as(i64, T * hidden));
-        ra.add(@as(i32, 2));
-        ra.add(@as(f32, 1));
-        try cuda.launch.launch(x.lane.reduce[0], .{ .grid = .{ .x = (T * hidden + 255) / 256 }, .block = .{ .x = 256 } }, x.r.s, &ra);
+        try util.addHalves(x.r, x.lane, halves, out, T * hidden);
     }
 };
 
@@ -139,7 +128,7 @@ fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp
     // VHA's z over each rank's heads from 0, then the all-reduce: two fp32 values added (on the host: no order)
     try p.vhaZ(x, rk[0].o, dd.u, sp.zmid);
     try p.vhaZ(x, rk[1].o, dd.u + rh * vr * 2, sp.zhi);
-    if (!no_reduce) try allReduce2(x, sp.zmid, sp.zhi, sp.zall, T * hd * vr);
+    if (!no_reduce) try util.allReduce2(x.r, sp.zmid, sp.zhi, sp.zall, T * hd * vr);
     // each rank on to its wo_b half, from the summed z (from its own under `no_reduce`)
     for (rk, 0..) |r, i| {
         const zs = if (!no_reduce) sp.zall else if (i == 0) sp.zmid else sp.zhi;
@@ -147,7 +136,7 @@ fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp
         try p.invTurn(x, r.ov, dd.freq, dd.pos, r.oi);
         for (0..rg) |gl| {
             try x.mm(r.oi + gl * (heads / groups) * hd * 2, rh * hd, ww.wa[i * rg + gl], r.zt, .bf16);
-            try x.copy2d(r.zt, o_lora * 2, r.z + gl * o_lora * 2, rg * o_lora * 2, o_lora * 2, T);
+            try util.copy2d(x.r, r.zt, o_lora * 2, r.z + gl * o_lora * 2, rg * o_lora * 2, o_lora * 2, T);
         }
         try x.mm(dd.qrn, q_lora, r.gate, r.g, .bf16);
         try x.hca.outGate(x.r.s, r.z, r.g, r.y, T * rg * o_lora);
@@ -156,47 +145,6 @@ fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp
     // the halves added: the all-reduce
     try x.addHalves(sp.halves, sp.out);
     try x.r.s.synchronize();
-}
-
-/// A two-rank all-reduce of n fp32 values, as NCCL sums them: out = a + b, each sum rounded once (on the host).
-fn allReduce2(x: Device, a: u64, b: u64, out: u64, n: usize) !void {
-    const gpa = x.r.gpu.gpa;
-    const av = try gpa.alloc(f32, n);
-    defer gpa.free(av);
-    const bv = try gpa.alloc(f32, n);
-    defer gpa.free(bv);
-    @memcpy(std.mem.sliceAsBytes(av), try x.r.bytes(a, n * 4));
-    @memcpy(std.mem.sliceAsBytes(bv), try x.r.bytes(b, n * 4));
-    for (av, bv) |*s, t| s.* += t;
-    const buf: cuda.DeviceBuffer = .{ .d = x.r.gpu.d, .ptr = out, .len = n * 4, .borrowed = true };
-    try buf.upload(0, std.mem.sliceAsBytes(av));
-}
-
-/// bf16 elements of rank i's [T][pw] that differ from columns i pw .. of the unsplit [T][fw].
-fn diffCols(full: []const u8, part: []const u8, fw: usize, pw: usize, i: usize) usize {
-    const f = std.mem.bytesAsSlice(u16, full);
-    const p = std.mem.bytesAsSlice(u16, part);
-    var n: usize = 0;
-    for (0..T) |t| {
-        for (p[t * pw ..][0..pw], f[t * fw + i * pw ..][0..pw]) |a, b| n += @intFromBool(a != b);
-    }
-    return n;
-}
-
-fn rms(xs: []align(1) const u16, width: usize) [3]f64 {
-    var lo = std.math.inf(f64);
-    var hi: f64 = 0;
-    var tot: f64 = 0;
-    const rows = xs.len / width;
-    for (0..rows) |i| {
-        var s: f64 = 0;
-        for (xs[i * width ..][0..width]) |h| s += bf(h) * bf(h);
-        const v = @sqrt(s / @as(f64, @floatFromInt(width)));
-        lo = @min(lo, v);
-        hi = @max(hi, v);
-        tot += v;
-    }
-    return .{ lo, tot / @as(f64, @floatFromInt(rows)), hi };
 }
 
 pub fn run(gpu: check.Gpu) !void {
@@ -322,7 +270,7 @@ pub fn run(gpu: check.Gpu) !void {
             try x.mla.rope(x.r.s, .{ .x = qrope, .x_row = heads * hd, .x_head = hd, .out = qrope, .o_row = heads * hd, .o_head = hd }, T, heads, dd.pos, dd.freq, 1);
             // the window's keys: kvn's rows after the compressed ones, their rope dims turned at their positions
             const win = dd.store + comp * hd * 2;
-            try x.copy2d(dd.kvn, T * hd * 2, win, T * hd * 2, T * hd * 2, 1);
+            try util.copy2d(x.r, dd.kvn, T * hd * 2, win, T * hd * 2, T * hd * 2, 1);
             try x.mla.rope(x.r.s, .{ .x = win + hh.nope * 2, .x_row = hd, .x_head = 0, .out = win + hh.nope * 2, .o_row = hd, .o_head = 0 }, T, 1, dd.pos, dd.freq, 1);
             // the compressor: kv and score in fp32 from the bf16 projections, then each full block's row
             try x.mm(dd.h, hidden, ww.ckv, dd.st, .f32);
@@ -333,7 +281,7 @@ pub fn run(gpu: check.Gpu) !void {
             // wo_a: group g's heads 8g .. 8g + 7 into z's columns 1024 g .., then the gate and wo_b's halves
             for (ww.wa, 0..) |wg, g| {
                 try x.mm(dd.oi + g * (heads / groups) * hd * 2, heads * hd, wg, dd.zt, .bf16);
-                try x.copy2d(dd.zt, o_lora * 2, dd.z + g * o_lora * 2, groups * o_lora * 2, o_lora * 2, T);
+                try util.copy2d(x.r, dd.zt, o_lora * 2, dd.z + g * o_lora * 2, groups * o_lora * 2, o_lora * 2, T);
             }
             try x.mm(dd.qrn, q_lora, ww.gate, dd.g, .bf16);
             try x.hca.outGate(x.r.s, dd.z, dd.g, dd.y, T * groups * o_lora);
@@ -356,10 +304,10 @@ pub fn run(gpu: check.Gpu) !void {
         .{ "z", d.z, o_lora, T * groups * o_lora }, .{ "y", d.y, o_lora, T * groups * o_lora },
     }) |x| {
         const v = std.mem.bytesAsSlice(u16, try a.dupe(u8, try rig.bytes(x[1], x[3] * 2)));
-        const st = rms(v, x[2]);
+        const st = util.rowRms(v, x[2]);
         std.debug.print("rows' RMS {s}: min {e:.3} mean {e:.3} max {e:.3}\n", .{ x[0], st[0], st[1], st[2] });
     }
-    const m = rms(out, hidden);
+    const m = util.rowRms(out, hidden);
     std.debug.print("rows' RMS out: min {e:.3} mean {e:.3} max {e:.3}; {d} non-finite of {d}\n", .{ m[0], m[1], m[2], nonfinite, out.len });
     try check.expect(nonfinite == 0, "ernie5_5-layer-hca: {d} non-finite outputs", .{nonfinite});
 
@@ -375,15 +323,15 @@ pub fn run(gpu: check.Gpu) !void {
     }) |st| {
         const full = try a.dupe(u8, try rig.bytes(@field(d, st[1]), T * st[2] * 2));
         var n: usize = 0;
-        for (rk, 0..) |r, i| n += diffCols(full, try rig.bytes(@field(r, st[1]), T * st[3] * 2), st[2], st[3], i);
+        for (rk, 0..) |r, i| n += util.diffCols(full, try rig.bytes(@field(r, st[1]), T * st[3] * 2), T, st[2], st[3], i);
         std.debug.print("split {s}: {d} of {d} bf16 differ from the unsplit run\n", .{ st[0], n, T * st[2] });
         stage_diff += n;
     }
-    const out_diff = diffCols(first, try rig.bytes(sp.out, T * hidden * 2), hidden, hidden, 0);
+    const out_diff = util.diffCols(first, try rig.bytes(sp.out, T * hidden * 2), T, hidden, hidden, 0);
     std.debug.print("split out: {d} of {d} bf16 differ from the unsplit run\n", .{ out_diff, T * hidden });
     try check.expect(out_diff == 0 and stage_diff == 0, "ernie5_5-layer-hca: the split run differs: out {d}, stages {d}", .{ out_diff, stage_diff });
     try splitPass(dev, pf, d, ww, &rk, sp, scale, kw, nch, true);
-    const ctl = diffCols(first, try rig.bytes(sp.out, T * hidden * 2), hidden, hidden, 0);
+    const ctl = util.diffCols(first, try rig.bytes(sp.out, T * hidden * 2), T, hidden, hidden, 0);
     std.debug.print("control, each rank's outputs from its own z (no all-reduce): {d} of {d} bf16 outputs differ\n", .{ ctl, T * hidden });
     try check.expect(ctl > 0, "ernie5_5-layer-hca: the control (no all-reduce of z) matched the unsplit run", .{});
 
