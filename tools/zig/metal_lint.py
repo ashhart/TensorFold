@@ -264,17 +264,33 @@ def lint(text, metal_version=400):
                     note(i, "unknown-index", word)
     return sorted(found, key=lambda f: (f.line, f.rule, f.name))
 
+def language_version(raw):
+    """MTLLanguageVersion encodes major:minor in 16-bit halves; the preprocessor uses 410 for Metal 4.1."""
+    language = int(raw)
+    major, minor = divmod(language, 1 << 16)
+    if major < 1 or minor > 9:
+        raise ValueError("invalid manifest Metal language version")
+    return major * 100 + minor * 10
+
+
 def sources(path):
     if path.is_file():
         yield path.name, path, 400; return
     manifest = path / "manifest.tsv"
     if not manifest.is_file():
         raise ValueError(f"missing assembled-source manifest: {path.name}")
-    version_file = path / "metal-version.txt"
-    version = int(version_file.read_text()) if version_file.is_file() else 400
+    fallback = None
     for row in manifest.read_text().splitlines():
         fields = row.split("\t")
-        if len(fields) != 5 or Path(fields[0]).name != fields[0]: raise ValueError("invalid assembled-source manifest")
+        if len(fields) not in (5, 6) or Path(fields[0]).name != fields[0]:
+            raise ValueError("invalid assembled-source manifest")
+        if len(fields) == 6:
+            version = language_version(fields[5])
+        else:
+            if fallback is None:
+                version_file = path / "metal-version.txt"
+                fallback = int(version_file.read_text()) if version_file.is_file() else 400
+            version = fallback
         yield "/".join(fields[1:3]), path / fields[0], version
 
 def _lint_batch(batch):
