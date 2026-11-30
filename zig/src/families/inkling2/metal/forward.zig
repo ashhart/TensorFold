@@ -32,6 +32,7 @@ pub const ImageRows = struct { row: u32, rows: u32, buf: mtl.Buffer, off: usize 
 pub const Options = struct {
     all: bool = false,
     decode: bool = false,
+    logits: bool = true,
     ids: ?Ref = null,
     meta: ?attention.RowMeta = null,
     draw: ?Draw = null,
@@ -41,17 +42,9 @@ pub const Options = struct {
     images: []const ImageRows = &.{},
     profile: ?*prof.Profiler = null,
 };
-pub const FinalPlan = struct { work_rows: usize, logits_rows: usize, logits_row: usize, capture_rows: usize };
-/// Features normalize all rows; without full logits, only the last unembeds. taps=null preserves the original plan.
-pub fn finalPlan(rows: usize, all: bool, taps: bool) FinalPlan {
-    std.debug.assert(rows > 0);
-    return .{
-        .work_rows = if (all or taps) rows else 1,
-        .logits_rows = if (all) rows else 1,
-        .logits_row = if (!all and taps) rows - 1 else 0,
-        .capture_rows = if (taps) rows else 0,
-    };
-}
+
+pub const FinalPlan = @import("forward_final.zig").Plan;
+pub const finalPlan = @import("forward_final.zig").plan;
 
 const RArgs = extern struct { count: u32, boundary: u32 = 0 };
 const NormArgs = extern struct { rows: u32, width: u32, heads: u32 = 0, bits: u32 = 0, group: u32 = 0, eps: f32 };
@@ -377,6 +370,7 @@ fn checkImages(m: *const Model, ids: []const u32, segments: usize, options: Opti
 pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, ids: []const u32, options: Options) !void {
     if (comptime @import("builtin").is_test and @hasDecl(mtl, "recordForward")) return mtl.recordForward(m, s, segments, ids, options, sample.encodeForwardDraw);
     const rows = ids.len;
+    if (!options.logits and (options.all or options.draw != null or options.draws.len > 0)) return error.Inkling2SkippedLogits;
     if (rows == 0 or rows > s.rows or segments.len == 0 or segments.len > state.max_segments or (!options.all and segments.len != 1)) return error.Inkling2RowsExceeded;
     const final = try sample.validatedFinalPlan(finalPlan(rows, options.all, options.taps != null), options.meta != null and (segments.len != 1 or rows != 1 or segments[0].parents != null), options.draw, options.draws, options.all, segments.len);
     var seg_meta: [state.max_segments]SegMeta = undefined;
@@ -465,9 +459,11 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .head, 0);
     if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
     const logits = if (options.all) at(s.logits_all, 0) else at(segments[0].cache.logits, 0);
-    glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
-    try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .sampling, 0);
-    sample.encodeForwardDraw(m, e, s, logits, options.draw, options.draws, m.config.text.unpadded_vocab);
+    if (options.logits) {
+        glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
+        try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .sampling, 0);
+        sample.encodeForwardDraw(m, e, s, logits, options.draw, options.draws, m.config.text.unpadded_vocab);
+    }
     try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .cache, 0);
     commitFullHistories(m, e, s, segments, seg_meta[0..segments.len]);
     const completed_cb = if (scope.buffer) |buffer| buffer else cb;
