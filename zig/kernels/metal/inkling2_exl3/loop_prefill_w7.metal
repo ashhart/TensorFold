@@ -194,6 +194,97 @@ kernel void tf_inkling2_loop_messages_w7(
   }
 }
 
+// 1-TG-per-row fused RMS + 48-entry message weights (float2 w0,w1) for OTF prefill (0-ULP, 264 B TG).
+[[max_total_threads_per_threadgroup(256)]]
+kernel void tf_inkling2_loop_messages_weights(
+    const device bfloat* bank0 [[buffer(0)]], const device bfloat* bank1 [[buffer(1)]],
+    const device float* q_mlp [[buffer(2)]], const device float* kv [[buffer(3)]],
+    device float* inv [[buffer(4)]], device float2* msg_w [[buffer(5)]],
+    constant InkLoopArgs& a [[buffer(6)]],
+    uint t [[thread_index_in_threadgroup]], uint3 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  const uint row = tg.x;
+  if (row >= a.rows) return;
+  const device bfloat* b0p = bank0 + size_t(row) * INKLING_LOOP_H;
+  const device bfloat* b1p = bank1 + size_t(row) * INKLING_LOOP_H;
+  float b0[9], b1[9];
+  float ss0 = 0.0f, ss1 = 0.0f;
+  for (uint k = 0u; k < 9u; ++k) {
+    const uint d = t + k * 256u;
+    const float x0 = float(b0p[d]), x1 = float(b1p[d]);
+    b0[k] = x0;
+    b1[k] = x1;
+    ss0 += x0 * x0;
+    ss1 += x1 * x1;
+  }
+  threadgroup float dots[64], inv_tg[2];
+  const uint sg = t / 32u;
+  const float sr0 = simd_sum(ss0), sr1 = simd_sum(ss1);
+  if (lane == 0u) {
+    dots[sg] = sr0;
+    dots[8u + sg] = sr1;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (t < 2u) {
+    float ss = 0.0f;
+    for (uint j = 0u; j < 8u; ++j) ss += dots[t * 8u + j];
+    const float iv = precise::rsqrt(precise::divide(ss, 2304.0f) + INKLING_LOOP_EPS);
+    inv_tg[t] = iv;
+    inv[size_t(row) * 2u + t] = iv;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float inv0 = inv_tg[0], inv1 = inv_tg[1];
+  for (uint k = 0u; k < 9u; ++k) {
+    b0[k] = b0[k] * inv0;
+    b1[k] = b1[k] * inv1;
+  }
+  device float2* dst = msg_w + size_t(row) * INKLING_LOOP_MESSAGES;
+  for (uint layer = 0u; layer < 12u; ++layer) {
+    const device float* qp0 = q_mlp + size_t(2u * layer) * INKLING_LOOP_H;
+    const device float* qp1 = kv + size_t(2u * layer) * INKLING_LOOP_H;
+    const device float* qp2 = qp1 + INKLING_LOOP_H;
+    const device float* qp3 = qp0 + INKLING_LOOP_H;
+    float d00 = 0.0f, d01 = 0.0f, d10 = 0.0f, d11 = 0.0f;
+    float d20 = 0.0f, d21 = 0.0f, d30 = 0.0f, d31 = 0.0f;
+    for (uint k = 0u; k < 9u; ++k) {
+      const uint d = t + k * 256u;
+      const float v0 = b0[k], v1 = b1[k];
+      const float q0 = qp0[d], q1 = qp1[d], q2 = qp2[d], q3 = qp3[d];
+      d00 += q0 * v0; d01 += q0 * v1;
+      d10 += q1 * v0; d11 += q1 * v1;
+      d20 += q2 * v0; d21 += q2 * v1;
+      d30 += q3 * v0; d31 += q3 * v1;
+    }
+    const float r00 = simd_sum(d00), r01 = simd_sum(d01);
+    const float r10 = simd_sum(d10), r11 = simd_sum(d11);
+    const float r20 = simd_sum(d20), r21 = simd_sum(d21);
+    const float r30 = simd_sum(d30), r31 = simd_sum(d31);
+    if (lane == 0u) {
+      dots[0u * 16u + sg] = r00; dots[0u * 16u + 8u + sg] = r01;
+      dots[1u * 16u + sg] = r10; dots[1u * 16u + 8u + sg] = r11;
+      dots[2u * 16u + sg] = r20; dots[2u * 16u + 8u + sg] = r21;
+      dots[3u * 16u + sg] = r30; dots[3u * 16u + 8u + sg] = r31;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t < 4u) {
+      const uint base = t * 16u;
+      float s0 = 0.0f, s1 = 0.0f;
+      for (uint j = 0u; j < 8u; ++j) {
+        s0 += dots[base + j];
+        s1 += dots[base + 8u + j];
+      }
+      const float l0 = s0 * INKLING_LOOP_SCALE;
+      const float l1 = s1 * INKLING_LOOP_SCALE;
+      const float peak = max(max(-INFINITY, l0), l1);
+      const float e0 = precise::exp(l0 - peak);
+      const float e1 = precise::exp(l1 - peak);
+      const float den = e0 + e1;
+      dst[layer * 4u + t] = float2(precise::divide(e0, den), precise::divide(e1, den));
+    }
+    if (layer + 1u < 12u) threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+
 // 8-row x 16-rank 0 B TG down projection into zeta (4 SGs x 4 ranks, static 8-row unroll, 0-ULP match).
 [[max_total_threads_per_threadgroup(128)]]
 kernel void tf_inkling2_loop_zeta_8x16(
@@ -410,4 +501,99 @@ kernel void tf_inkling2_loop_gates_zeta_r3(
       if (lane == 0u) dst[e] = bfloat(s);
     }
   }
+}
+
+
+static inline float inkling2_loop_blend_step4(float fdot, float gdot, float hv, float mv) {
+  const float f = precise::tanh(fdot), g = precise::tanh(gdot);
+  const float keep = 1.0f - f, left = keep * hv, right = g * mv;
+  return left + right;
+}
+template <bool OTF>
+static inline void inkling2_loop_blend_64x96_impl(
+    const device float* h, const device float* m, const device bfloat* bank0, const device bfloat* bank1,
+    const device float* inv, const device float2* msg_w, const device bfloat* zeta, const device bfloat* forget,
+    const device bfloat* gain, device float* out, threadgroup bfloat4 (*sz)[16], threadgroup bfloat4 (*sf)[16],
+    threadgroup bfloat4 (*sg_w)[16], constant InkLoopArgs& a, uint d0, uint row0, uint role, uint t) {
+  const uint zidx = t >> 3, zj = (t & 7u) * 2u, g_r = row0 + zidx;
+  const bfloat4 z4 = bfloat4(0.0bf);
+  sz[zidx][zj]      = g_r < a.rows ? ((const device bfloat4*)(zeta + size_t(g_r) * INKLING_LOOP_RANK))[zj] : z4;
+  sz[zidx][zj + 1u] = g_r < a.rows ? ((const device bfloat4*)(zeta + size_t(g_r) * INKLING_LOOP_RANK))[zj + 1u] : z4;
+  #pragma unroll
+  for (uint b = 0u; b < 3u; ++b) {
+    const uint lin = b * 512u + t, fr = lin >> 4, fj = lin & 15u, fsw = fr & 15u;
+    sf[fr][fj ^ fsw]   = ((const device bfloat4*)(forget + size_t(d0 + fr) * INKLING_LOOP_RANK))[fj];
+    sg_w[fr][fj ^ fsw] = ((const device bfloat4*)(gain + size_t(d0 + fr) * INKLING_LOOP_RANK))[fj];
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint dl = t & 31u, dsw = dl & 15u, rl0 = (t >> 5) * 4u;
+  if (row0 + rl0 >= a.rows) return;
+  float4 fd0 = 0.0f, gd0 = 0.0f, fd1 = 0.0f, gd1 = 0.0f, fd2 = 0.0f, gd2 = 0.0f;
+  for (uint j = 0u; j < 16u; ++j) {
+    const uint js = j ^ dsw;
+    const float4 fv0 = float4(sf[dl][js]), gv0 = float4(sg_w[dl][js]);
+    const float4 fv1 = float4(sf[dl + 32u][js]), gv1 = float4(sg_w[dl + 32u][js]);
+    const float4 fv2 = float4(sf[dl + 64u][js]), gv2 = float4(sg_w[dl + 64u][js]);
+    const float4 z0 = float4(sz[rl0][j]), z1 = float4(sz[rl0 + 1u][j]), z2 = float4(sz[rl0 + 2u][j]), z3 = float4(sz[rl0 + 3u][j]);
+    const float4 zx = float4(z0.x, z1.x, z2.x, z3.x), zy = float4(z0.y, z1.y, z2.y, z3.y);
+    const float4 zz = float4(z0.z, z1.z, z2.z, z3.z), zw = float4(z0.w, z1.w, z2.w, z3.w);
+    fd0 = fma(fv0.w, zw, fma(fv0.z, zz, fma(fv0.y, zy, fma(fv0.x, zx, fd0))));
+    gd0 = fma(gv0.w, zw, fma(gv0.z, zz, fma(gv0.y, zy, fma(gv0.x, zx, gd0))));
+    fd1 = fma(fv1.w, zw, fma(fv1.z, zz, fma(fv1.y, zy, fma(fv1.x, zx, fd1))));
+    gd1 = fma(gv1.w, zw, fma(gv1.z, zz, fma(gv1.y, zy, fma(gv1.x, zx, gd1))));
+    fd2 = fma(fv2.w, zw, fma(fv2.z, zz, fma(fv2.y, zy, fma(fv2.x, zx, fd2))));
+    gd2 = fma(gv2.w, zw, fma(gv2.z, zz, fma(gv2.y, zy, fma(gv2.x, zx, gd2))));
+  }
+  const uint dA = d0 + dl, dB = d0 + dl + 32u, dC = d0 + dl + 64u, r0 = row0 + rl0;
+  for (uint i = 0u; i < 4u; ++i) {
+    const uint gr = r0 + i;
+    if (gr < a.rows) {
+      const size_t ho = size_t(gr) * INKLING_LOOP_H;
+      float mA, mB, mC;
+      if (OTF) {
+        const float2 mw = msg_w[size_t(gr) * INKLING_LOOP_MESSAGES + a.stride + role];
+        const float iv0 = inv[size_t(gr) * 2u], iv1 = inv[size_t(gr) * 2u + 1u];
+        mA = mw.x * (float(bank0[ho + dA]) * iv0) + mw.y * (float(bank1[ho + dA]) * iv1);
+        mB = mw.x * (float(bank0[ho + dB]) * iv0) + mw.y * (float(bank1[ho + dB]) * iv1);
+        mC = mw.x * (float(bank0[ho + dC]) * iv0) + mw.y * (float(bank1[ho + dC]) * iv1);
+      } else {
+        const size_t mo = size_t(gr) * a.stride;
+        mA = m[mo + dA]; mB = m[mo + dB]; mC = m[mo + dC];
+      }
+      out[ho + dA] = inkling2_loop_blend_step4(fd0[i], gd0[i], h[ho + dA], mA);
+      out[ho + dB] = inkling2_loop_blend_step4(fd1[i], gd1[i], h[ho + dB], mB);
+      out[ho + dC] = inkling2_loop_blend_step4(fd2[i], gd2[i], h[ho + dC], mC);
+    }
+  }
+}
+[[max_total_threads_per_threadgroup(512)]] kernel void tf_inkling2_loop_blend_64x96(
+    const device float* h0 [[buffer(0)]], const device float* h1 [[buffer(1)]], const device float* h2 [[buffer(2)]],
+    const device float* m0 [[buffer(3)]], const device float* m1 [[buffer(4)]], const device float* m2 [[buffer(5)]],
+    const device bfloat* zeta [[buffer(6)]], const device bfloat* forget0 [[buffer(7)]], const device bfloat* forget1 [[buffer(8)]],
+    const device bfloat* forget2 [[buffer(9)]], const device bfloat* gain0 [[buffer(10)]], const device bfloat* gain1 [[buffer(11)]],
+    const device bfloat* gain2 [[buffer(12)]], device float* out0 [[buffer(13)]], device float* out1 [[buffer(14)]],
+    device float* out2 [[buffer(15)]], constant InkLoopArgs& a [[buffer(16)]],
+    uint3 tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) {
+  threadgroup bfloat4 sz[64][16], sf[96][16], sg_w[96][16];
+  const uint d0 = tg.x * 96u, row0 = tg.y * 64u, role = tg.z;
+  if (d0 >= INKLING_LOOP_H || row0 >= a.rows || role >= a.roles) return;
+  inkling2_loop_blend_64x96_impl<false>(role == 0u ? h0 : (role == 1u ? h1 : h2), role == 0u ? m0 : (role == 1u ? m1 : m2),
+      nullptr, nullptr, nullptr, nullptr, zeta + size_t(role) * a.scratch_stride,
+      role == 0u ? forget0 : (role == 1u ? forget1 : forget2), role == 0u ? gain0 : (role == 1u ? gain1 : gain2),
+      role == 0u ? out0 : (role == 1u ? out1 : out2), sz, sf, sg_w, a, d0, row0, role, t);
+}
+[[max_total_threads_per_threadgroup(512)]] kernel void tf_inkling2_loop_blend_64x96_otf(
+    const device float* h0 [[buffer(0)]], const device float* h1 [[buffer(1)]], const device float* h2 [[buffer(2)]],
+    const device bfloat* bank0 [[buffer(3)]], const device bfloat* bank1 [[buffer(4)]], const device float* inv [[buffer(5)]],
+    const device float2* msg_w [[buffer(6)]], const device bfloat* zeta [[buffer(7)]], const device bfloat* forget0 [[buffer(8)]],
+    const device bfloat* forget1 [[buffer(9)]], const device bfloat* forget2 [[buffer(10)]], const device bfloat* gain0 [[buffer(11)]],
+    const device bfloat* gain1 [[buffer(12)]], const device bfloat* gain2 [[buffer(13)]], device float* out0 [[buffer(14)]],
+    device float* out1 [[buffer(15)]], device float* out2 [[buffer(16)]], constant InkLoopArgs& a [[buffer(17)]],
+    uint3 tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) {
+  threadgroup bfloat4 sz[64][16], sf[96][16], sg_w[96][16];
+  const uint d0 = tg.x * 96u, row0 = tg.y * 64u, role = tg.z;
+  if (d0 >= INKLING_LOOP_H || row0 >= a.rows || role >= a.roles) return;
+  inkling2_loop_blend_64x96_impl<true>(role == 0u ? h0 : (role == 1u ? h1 : h2), nullptr, bank0, bank1, inv, msg_w,
+      zeta + size_t(role) * a.scratch_stride, role == 0u ? forget0 : (role == 1u ? forget1 : forget2),
+      role == 0u ? gain0 : (role == 1u ? gain1 : gain2), role == 0u ? out0 : (role == 1u ? out1 : out2), sz, sf, sg_w, a, d0, row0, role, t);
 }

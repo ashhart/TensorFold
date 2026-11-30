@@ -1,6 +1,7 @@
 //! One independent cache a visit (48 for Mini's three passes, up to 72 slots) and the GPU buffers
 const std = @import("std");
 const mtl = @import("metal");
+const env = @import("sys").environment;
 const plan = @import("../plan.zig");
 const ap = @import("attention_plan.zig");
 const glue = @import("glue.zig");
@@ -171,6 +172,7 @@ pub const Cache = struct {
     pending: ?usize = null,
     first_token: ?u32 = null,
     conv_backed_up: bool = false,
+    needs_conv_clear: bool = false,
     /// Accepted row count whose conv-history commit is deferred into the next forward CB under TF_INK_DF2_FUSE_CB.
     deferred_commit: ?usize = null,
     deferred_tree: ?df2_tree.DeferredTreeCommit = null,
@@ -223,20 +225,7 @@ pub const Cache = struct {
         errdefer out.backup.deinit();
         out.logits = try device.buffer(vocabulary * 4, mtl.ResourceOptions.shared);
         errdefer out.logits.deinit();
-        const queue = try device.queue();
-        defer queue.deinit();
-        const pool = mtl.objc.Pool.push();
-        defer pool.pop();
-        const cb = queue.commandBuffer();
-        const e = cb.blit();
-        e.fill(out.conv, 0, conv_size, 0);
-        e.end();
-        cb.commit();
-        cb.wait();
-        if (cb.failure()) |msg| {
-            std.log.err("inkling2_loop cache clear: {s}", .{msg});
-            return error.GpuFailed;
-        }
+        out.needs_conv_clear = true;
         return out;
     }
 
@@ -399,6 +388,14 @@ fn copyGpu(queue: mtl.Queue, from: mtl.Buffer, from_off: usize, to: mtl.Buffer, 
 
 pub const argmax_parts: usize = (vocabulary + 7) / 8;
 
+fn isHostScratchField(comptime name: []const u8) bool {
+    return std.mem.eql(u8, name, "ids") or std.mem.eql(u8, name, "pos") or
+        std.mem.eql(u8, name, "seg_of") or std.mem.eql(u8, name, "segs") or
+        std.mem.eql(u8, name, "conv_segs") or std.mem.eql(u8, name, "conv_dyn_segs") or
+        std.mem.eql(u8, name, "tree_segs") or std.mem.eql(u8, name, "logits_all") or
+        std.mem.eql(u8, name, "argmax_ids");
+}
+
 pub const fields = [_][]const u8{
     "ids",     "pos",     "seg_of",   "segs",       "p",             "prelude",    "blocks",     "bank0",         "bank1",           "messages",
     "partial", "ar",      "gated",    "mlp_ar",     "mlp_gated",     "q_norm",     "k_norm",     "v_norm",        "q_raw",           "k_raw",
@@ -407,7 +404,7 @@ pub const fields = [_][]const u8{
     "down",    "mlp_out", "mlp_conv", "conv_segs",  "conv_dyn_segs", "tree_segs",  "logits_all", "argmax_vals",   "argmax_part_ids", "argmax_ids",
 };
 
-fn sizes(rows: usize, attn_stride: usize, visits: usize) [fields.len]usize {
+fn sizesWith(rows: usize, attn_stride: usize, visits: usize, otf_msg: bool, otf_rel: bool) [fields.len]usize {
     const r = rows;
     const h = hidden;
     const q = query_width;
@@ -415,16 +412,24 @@ fn sizes(rows: usize, attn_stride: usize, visits: usize) [fields.len]usize {
     const bf = 2;
     const fp = 4;
     const batch_cap: usize = @min(r, batch_rows);
+    const meta_mult: usize = if (r > batch_rows) 2 else 1;
+    const msg_bytes: usize = if (r > batch_rows and otf_msg) r * message_entries * 2 * fp else r * message_entries * h * fp;
+    const rel_tab_bytes: usize = if (r > batch_rows and otf_rel) 16 else r * 24 * ap.extent * bf;
     return .{
-        r * 4,              r * 4,                                           r * 4,                                                   max_segments * @sizeOf(ap.Seg),           r * h * bf,                                r * h * bf,                     r * block_slots * h * bf,
-        r * h * bf,         r * h * bf,                                      r * message_entries * h * fp,                            r * h * fp,                               3 * r * h * fp,                            3 * r * h * fp,                 r * h * fp,
-        r * h * fp,         r * h * bf,                                      r * h * bf,                                              r * h * bf,                               r * q * bf,                                r * kv * bf,                    r * kv * bf,
-        r * rel_width * bf, r * 24 * bf,                                     r * q * bf,                                              r * kv * bf,                              r * kv * bf,                               (3 + r) * h * bf,               r * q * bf,
-        r * rel_width * bf, r * 24 * ap.extent * bf,                         r * 24 * attn_stride * ap.head_dim * fp,                 r * 24 * attn_stride * 2 * fp,            r * q * bf,                                r * h * bf,                     r * h * bf,
-        r * h * bf,         r * experts_per_token * 4,                       r * experts_per_token * fp,                              r * 128 * fp,                             r * experts_per_token * intermediate * bf, r * experts_per_token * h * bf, r * h * bf,
-        r * h * bf,         visits * 3 * max_segments * @sizeOf(InkConvSeg), visits * 2 * max_segments * @sizeOf(glue.InkConvDynSeg), max_segments * @sizeOf(df2_tree.TreeSeg), batch_cap * vocabulary * fp,               batch_cap * argmax_parts * fp,  batch_cap * argmax_parts * 4,
+        meta_mult * r * 4,  meta_mult * r * 4,                               meta_mult * r * 4,                                       meta_mult * max_segments * @sizeOf(ap.Seg), r * h * bf,                                r * h * bf,                     r * block_slots * h * bf,
+        r * h * bf,         r * h * bf,                                      msg_bytes,                                               r * h * fp,                                 3 * r * h * fp,                            3 * r * h * fp,                 r * h * fp,
+        r * h * fp,         r * h * bf,                                      r * h * bf,                                              r * h * bf,                                 r * q * bf,                                r * kv * bf,                    r * kv * bf,
+        r * rel_width * bf, r * 24 * bf,                                     r * q * bf,                                              r * kv * bf,                                r * kv * bf,                               (3 + r) * h * bf,               r * q * bf,
+        r * rel_width * bf, rel_tab_bytes,                                   r * 24 * attn_stride * ap.head_dim * fp,                 r * 24 * attn_stride * 2 * fp,              r * q * bf,                                r * h * bf,                     r * h * bf,
+        r * h * bf,         r * experts_per_token * 4,                       r * experts_per_token * fp,                              r * 128 * fp,                               r * experts_per_token * intermediate * bf, r * experts_per_token * h * bf, r * h * bf,
+        r * h * bf,         visits * 3 * max_segments * @sizeOf(InkConvSeg), visits * 2 * max_segments * @sizeOf(glue.InkConvDynSeg), max_segments * @sizeOf(df2_tree.TreeSeg),   batch_cap * vocabulary * fp,               batch_cap * argmax_parts * fp,  batch_cap * argmax_parts * 4,
         batch_cap * 4,
     };
+}
+
+fn sizes(rows: usize, attn_stride: usize, visits: usize) [fields.len]usize {
+    const fast = env.read(bool, "TF_INK_FAST_PROFILE", true) catch true;
+    return sizesWith(rows, attn_stride, visits, fast, false);
 }
 
 pub fn scratchBytes(rows: usize) usize {
@@ -508,6 +513,20 @@ pub const Scratch = struct {
     attn_stride: u32,
     /// Visits the convolution tables hold a row for.
     visits: usize,
+    meta_bank: u1 = 0,
+
+    pub fn idsOff(s: *const Scratch) usize {
+        return if (s.rows > batch_rows) @as(usize, s.meta_bank) * s.rows * 4 else 0;
+    }
+    pub fn posOff(s: *const Scratch) usize {
+        return if (s.rows > batch_rows) @as(usize, s.meta_bank) * s.rows * 4 else 0;
+    }
+    pub fn segOfOff(s: *const Scratch) usize {
+        return if (s.rows > batch_rows) @as(usize, s.meta_bank) * s.rows * 4 else 0;
+    }
+    pub fn segsOff(s: *const Scratch) usize {
+        return if (s.rows > batch_rows) @as(usize, s.meta_bank) * max_segments * @sizeOf(ap.Seg) else 0;
+    }
 
     pub fn init(device: mtl.Device, rows: usize) !Scratch {
         return initWithStride(device, rows, max_attention_stride);
@@ -523,18 +542,21 @@ pub const Scratch = struct {
         const max_stride: usize = if (rows <= batch_rows) max_decode_attention_stride else max_attention_stride;
         if (rows == 0 or rows > max_rows or attn_stride == 0 or attn_stride > max_stride) return error.Inkling2ScratchRows;
         if (visits == 0 or visits > max_visit_slots) return error.Inkling2ScratchVisits;
-        const ns = sizes(rows, attn_stride, visits);
+        const fast = env.read(bool, "TF_INK_FAST_PROFILE", true) catch true;
+        const ns = sizesWith(rows, attn_stride, visits, fast, fast and device.tensorUnits());
         var s: Scratch = undefined;
         var made: usize = 0;
         errdefer inline for (fields, 0..) |f, i| if (i < made) @field(s, f).deinit();
         inline for (fields, 0..) |f, i| {
-            @field(s, f) = try device.buffer(@max(ns[i], 16), mtl.ResourceOptions.shared);
+            const opts = if (rows > batch_rows and !isHostScratchField(f)) mtl.ResourceOptions.private else mtl.ResourceOptions.shared;
+            @field(s, f) = try device.buffer(@max(ns[i], 16), opts);
             made += 1;
         }
         s.taps = null;
         s.rows = rows;
         s.attn_stride = @intCast(attn_stride);
         s.visits = visits;
+        s.meta_bank = 0;
         return s;
     }
 
