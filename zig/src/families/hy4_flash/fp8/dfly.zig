@@ -231,14 +231,12 @@ pub const Weights = struct {
     freqs: u64, // fp32 [32]
     layers: [num_layers]DraftLayer,
 
-    pub fn enabled() bool {
-        const v = @import("profile").lookup("TF_HY4_DFLY") orelse return true;
-        return v.len == 0 or v[0] != '0';
+    pub fn enabled() !bool {
+        return @import("sys").environment.read(bool, "TF_HY4_DFLY", true);
     }
 
-    pub fn fp8HeadEnabled() bool {
-        const v = @import("profile").lookup("TF_HY4_DFLY_FP8_HEAD") orelse return true;
-        return v.len == 0 or v[0] != '0';
+    pub fn fp8HeadEnabled() !bool {
+        return @import("sys").environment.read(bool, "TF_HY4_DFLY_FP8_HEAD", true);
     }
 
     /// Quantizes BF16 `[n, k]` (`k % 64 == 0`) into 1x64 FP8G for DFly2 drafts; target verify uses BF16 `lm_head`.
@@ -389,7 +387,7 @@ pub const Weights = struct {
         }
 
         var lm_head_fp8: ?qmmf.Weight = null;
-        if (fp8HeadEnabled()) {
+        if (try fp8HeadEnabled()) {
             const vsh = try partition.vocab(c, at.rank, at.world);
             const head_t = try ck.expect("lm_head.weight", .bf16, &.{ c.vocab, hidden });
             const slice = head_t.bytes[vsh.lo * hidden * 2 ..][0 .. vsh.len * hidden * 2];
@@ -466,9 +464,8 @@ pub const Scratch = struct {
     pub const GraphState = enum(u8) { cold, warm, ready, failed };
     pub const GraphSlot = struct { state: GraphState = .cold, exec: cuda.graph.Exec = undefined };
 
-    fn readGraphEnabled() bool {
-        const v = @import("profile").lookup("TF_HY4_DFLY_GRAPH") orelse return true;
-        return v.len == 0 or v[0] != '0';
+    fn readGraphEnabled() !bool {
+        return @import("sys").environment.read(bool, "TF_HY4_DFLY_GRAPH", true);
     }
 
     fn add(sc: *Scratch, d: *const cuda.Driver, bytes: usize) !u64 {
@@ -482,7 +479,7 @@ pub const Scratch = struct {
         const nr = max_reqs * qw; // 96
         const h = w.layers[0].heads;
         const fl = w.layers[0].ffn_local;
-        var sc: Scratch = .{ .ext_topk = undefined, .ext_meta = undefined, .src_topk = undefined, .ext_layer_slots = undefined, .graphs_enabled = readGraphEnabled() };
+        var sc: Scratch = .{ .ext_topk = undefined, .ext_meta = undefined, .src_topk = undefined, .ext_layer_slots = undefined, .graphs_enabled = try readGraphEnabled() };
         errdefer for (sc.bufs[0..sc.n_bufs]) |*b| b.free();
         sc.hidden_in = try sc.add(d, max_reqs * hidden * 2);
         sc.src_ptrs = try sc.add(d, max_reqs * 8);

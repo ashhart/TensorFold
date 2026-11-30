@@ -226,9 +226,8 @@ pub const Model = struct {
     pub const GraphState = enum(u8) { cold, warm, ready, failed };
     pub const GraphSlot = struct { state: GraphState = .cold, exec: cuda.graph.Exec = undefined };
 
-    fn readSwaGraphEnabled() bool {
-        const v = @import("profile").lookup("TF_HY4_SWA_GRAPH") orelse return true;
-        return v.len == 0 or v[0] != '0';
+    fn readSwaGraphEnabled() !bool {
+        return env.read(bool, "TF_HY4_SWA_GRAPH", true);
     }
 
     pub const InitOptions = struct {
@@ -296,10 +295,7 @@ pub const Model = struct {
             head = try cuda_head.Head.load(d, try names.top(&ck, text_cfg), c, opts.at);
             errdefer head.deinit();
             // TF_HY4_SHARD_REP=0 keeps qkv_a and latent_down whole on every rank (on: world 4 gains 0.96 ms a token)
-            const shard_rep = opts.tp_sess != null and blk: {
-                const v = @import("profile").lookup("TF_HY4_SHARD_REP") orelse break :blk true;
-                break :blk v.len == 0 or v[0] != '0';
-            };
+            const shard_rep = opts.tp_sess != null and try env.read(bool, "TF_HY4_SHARD_REP", true);
             for (0..active) |l_idx| {
                 const l = try names.layer(&ck, text_cfg, l_idx);
                 layers[l_idx] = try cuda_layer.Layer.loadEx(gpa, d, l, c, l_idx, opts.at, shard_rep);
@@ -317,7 +313,7 @@ pub const Model = struct {
                 loaded_layers = l_idx + 1;
                 if (loaded_layers % 4 == 0) dropCheckpointCache(&ck);
             }
-            if (cuda_dfly.Weights.enabled() and active == c.layers and c.hidden == cuda_dfly.hidden and cuda_dfly.Weights.present(&ck)) {
+            if (try cuda_dfly.Weights.enabled() and active == c.layers and c.hidden == cuda_dfly.hidden and cuda_dfly.Weights.present(&ck)) {
                 dfly_w = try cuda_dfly.Weights.load(gpa, d, &ck, c, opts.at);
                 std.log.info("[tensorfold] hy4: loaded DFly2 5-layer built-in drafter (rank {d}/{d}, fp8_head={}, shard_rep={})", .{ opts.at.rank, opts.at.world, dfly_w.?.lm_head_fp8 != null, shard_rep });
             }
@@ -331,7 +327,7 @@ pub const Model = struct {
         errdefer if (dfly_sc) |*ds| ds.deinit();
 
         var prof: ?cuda_prof.Prof = null;
-        if (opts.at.rank == 0 and cuda_prof.enabled()) {
+        if (opts.at.rank == 0 and try cuda_prof.enabled()) {
             prof = try cuda_prof.Prof.init(d);
             std.log.info("[tensorfold] hy4: TF_HY4_PROF=1 CUDA-event profiler enabled on rank 0", .{});
         }
@@ -339,7 +335,7 @@ pub const Model = struct {
 
         var reader: ?er.Reader = null;
         if (n_eng > 0) {
-            const eng_dir = try resolveEngramDir(gpa, io, dir);
+            const eng_dir = if (c.engram_fp8_embedding) try resolveEngramDir(gpa, io, dir) else try gpa.dupe(u8, dir);
             defer gpa.free(eng_dir);
             reader = try er.Reader.open(gpa, io, eng_dir, c, .{ .rank = opts.at.rank, .world = opts.at.world }, engram_slots_buf[0..n_eng], opts.engram_mode, opts.engram_cache);
         }
@@ -448,7 +444,7 @@ pub const Model = struct {
             .pos_host = pos_host,
             .rot_pos_host = rot_pos_host,
             .scratch_bytes = scratch_bytes,
-            .swa_graphs_enabled = readSwaGraphEnabled() and c.hidden == @import("../ihc_fused_cuda.zig").hidden,
+            .swa_graphs_enabled = try readSwaGraphEnabled() and c.hidden == @import("../ihc_fused_cuda.zig").hidden,
         };
         fwd_impl.initSwaSpans(m, active);
         return m;
