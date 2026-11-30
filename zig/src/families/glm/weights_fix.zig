@@ -2,7 +2,7 @@
 const std = @import("std");
 const platform = @import("sys");
 const st = @import("../../core/safetensors.zig");
-const paced_read = @import("../../core/paced_read.zig");
+const paced_read = @import("engine_api").paced_read;
 const file_cache = @import("../../core/checkpoint_file_cache.zig");
 
 /// Copied shards stay open through all readers; each unique descriptor is hinted and closed once afterward.
