@@ -379,7 +379,7 @@ pub fn keptRanges(lo: usize, hi: usize, name: []const u8, entry: st.Entry, at: u
     if (std.mem.endsWith(u8, name, ".trellis")) {
         if (entry.dtype != .i16 or entry.rank != 3) return;
         const tile: u64 = entry.dim(2) * 2; // one 16 x 16 tile's bytes at this width
-        // gate and up keep 8 KiB of every 16 KiB row: 3.7x slower per byte on NVMe (#5455), so they stay whole
+        // gate and up keep 8 KiB of every 16 KiB row: 7.4x slower per byte on NVMe (#5455), so they stay whole
         if (!std.mem.endsWith(u8, name, ".down_proj.trellis")) return;
         if (hi / 16 > entry.dim(0)) return; // past its rows: leave the tensor whole
         const other: u64 = entry.dim(1); // the tiles across the axis the cut leaves whole
