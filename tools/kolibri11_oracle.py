@@ -121,6 +121,11 @@ class Reference:
         return r(x, pos)
 
 
+def breach(val, bound):
+    """A metric past its bound or not a number (NaN, inf). None (no tap in this mode) is not a breach."""
+    return val is not None and (not math.isfinite(val) or val > bound)
+
+
 def stats(a, b):
     """a: the engine, b: the reference (float64 on the host)."""
     import numpy as np
@@ -340,6 +345,8 @@ def layers(args):
                                          ("mo", "mo", "bf16", (n, H)), ("res_out", "res-out", "f32", (n, H))):
             got = read_tf(args.tf, tfname, i, typ, shape) if name in ref else None
             if got is None:
+                if name in ref:  # this mode's tap is missing: a failure, not a pass
+                    bad.append(f"layer {i} {name} tap missing")
                 continue
             e[name] = stats(got, ref[name].cpu().numpy())
             if not sliding and name in ("k", "v"):  # what the reference attends: NVFP4 rows
@@ -389,7 +396,7 @@ def layers(args):
                 b0 = base["layers"].get(str(i), {}).get(name)
                 b0 = b0["rel_l2"] if isinstance(b0, dict) else b0
                 bound = max(bound, 2 * b0) if b0 is not None else bound
-            if val is not None and val > bound:
+            if breach(val, bound):
                 bad.append(f"layer {i} {name} {val:.4g} > {bound}")
         report["layers"][str(i)] = e
         print(json.dumps({"layer": i, **{k: (round(v["rel_l2"], 6) if isinstance(v, dict) and "rel_l2" in v else v) for k, v in e.items()}}), flush=True)
