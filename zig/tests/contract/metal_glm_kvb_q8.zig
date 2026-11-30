@@ -320,12 +320,12 @@ pub const Suite = struct {
                 libs[v.ctl] = try mtl.Library.fromSource(device, txt, mtl.CompileOptions.mlx());
             }
             const sym = if (v.kind == .absorb) "glm_absorb_8b" else "glm_unabsorb_8b";
-            const pipe = try mtl.Pipeline.init(device, libs[v.ctl].?, sym, false);
-            errdefer pipe.deinit();
             const p = try a.create(Probe);
+            errdefer a.destroy(p);
+            const pipe = try mtl.Pipeline.init(device, libs[v.ctl].?, sym, false);
             p.* = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .pipe = pipe };
-            try s.probes.append(a, p);
-            try kernels.append(a, p.kernel());
+            errdefer p.deinit();
+            try contract.register(a, &s.probes, kernels, p, p.kernel());
         }
         return s;
     }
