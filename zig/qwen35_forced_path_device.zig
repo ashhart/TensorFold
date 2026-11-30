@@ -1,7 +1,8 @@
 //! Execute one generated Qwen family-path arm on the selected real device.
 const std = @import("std");
 const generated = @import("forced_path_switches");
-const device = @import("src/families/qwen3_5/forced_path_device.zig");
+const configured_metal = std.mem.eql(u8, @import("forced_path_backend").name, "metal");
+const device = if (configured_metal) @import("forced_qwen_device").qwen27_forced_path else @import("forced_qwen_device");
 
 const Args = struct {
     backend: generated.Backend,
@@ -14,7 +15,7 @@ const Args = struct {
 
 fn findSwitch(name: []const u8) !generated.Switch {
     for (generated.switches) |sw| {
-        if (sw.family == .qwen35 and sw.kind == .family and std.mem.eql(u8, sw.name, name)) return sw;
+        if (sw.family == .qwen35 and (sw.kind == .family or std.mem.eql(u8, sw.name, "TF_QWEN_DECODE_W2")) and std.mem.eql(u8, sw.name, name)) return sw;
     }
     return error.UnknownQwenFamilySwitch;
 }
@@ -113,6 +114,9 @@ fn writeJson(init: std.process.Init, args: Args, outcome: device.Outcome) !void 
     if (args.value) |raw| try std.json.Stringify.encodeJsonString(raw, .{}, w) else try w.writeAll("null");
     try w.writeAll(",\"dispatch\":");
     try std.json.Stringify.encodeJsonString(outcome.dispatch, .{}, w);
+    if (@hasField(device.Outcome, "witness")) if (outcome.witness) |digest| {
+        try w.print(",\"kernel_sha256\":\"{s}\"", .{digest});
+    };
     try w.print("}},\"usage\":{{\"completion_tokens\":{d}}}}}\n", .{outcome.ids.len});
     try std.Io.File.stdout().writeStreamingAll(init.io, json.written());
 }

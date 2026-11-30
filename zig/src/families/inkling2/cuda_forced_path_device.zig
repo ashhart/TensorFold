@@ -293,12 +293,73 @@ fn cudaTfq3(gpa: std.mem.Allocator, io: std.Io, s: cuda.Stream, k: *const glue.K
     try kernels.reserve(width, 0, 0);
     var b: CudaBuffers = .{};
     defer b.deinit(gpa);
-    var tables = try cuda.tfq3.uploadTables(gpa, io, s.d, checkpoint);
-    defer tables.free();
+    _ = io;
+    _ = checkpoint;
+    const table_bytes = @import("forced_tfq3_fixture").tables();
+    const tables = try b.host(gpa, s.d, &table_bytes);
     const words = try b.bytes(gpa, s.d, 6144, 137);
-    const scales = try b.bytes(gpa, s.d, 2, 139);
+    const scale = [_]u16{@bitCast(@as(f16, 1))};
+    const scales = try b.host(gpa, s.d, std.mem.asBytes(&scale));
     const p: Tfq3Probe = .{ .x = try b.alloc(gpa, s.d, width * 2), .out = try b.alloc(gpa, s.d, width * 2), .weight = .{ .words = words.ptr, .scales = scales.ptr, .tables = tables.ptr, .n = width, .k = width, .bits = 3 }, .k = &kernels, .s = s };
     return generate(gpa, s, k, prompt, max_new, p, "tfq3-weight-representation;tf_tfq3_fwht_x;tf_tfq3_wmma_fused_3b");
+}
+
+const Tfq5Probe = struct {
+    x: cuda.DeviceBuffer,
+    out: cuda.DeviceBuffer,
+    weight: cuda.tfq5.DenseWeight,
+    k: *const cuda.tfq5.Kernels,
+    s: cuda.Stream,
+    fn launch(p: Tfq5Probe) !void {
+        try p.k.dense(p.s, p.weight, p.x.ptr, width, p.out.ptr, width, 1, false, false, .fp16);
+    }
+};
+
+fn cudaTfq5(gpa: std.mem.Allocator, s: cuda.Stream, k: *const glue.Kernels, prompt: []const u8, max_new: usize) !Outcome {
+    var kernels = try cuda.tfq5.Kernels.load(s.d);
+    defer kernels.unload();
+    try kernels.reserve(width, width);
+    var b: CudaBuffers = .{};
+    defer b.deinit(gpa);
+    const format = cuda.tfq3_format.tfq5;
+    const canonical = format.buildCanonicalPwV5();
+    const tables = try b.host(gpa, s.d, std.mem.asBytes(&canonical));
+    const rate = try format.rateParams(10);
+    const words = try b.bytes(gpa, s.d, rate.block128_words * 4, 149);
+    const scale = [_]u16{@bitCast(@as(f16, 1))};
+    const scales = try b.host(gpa, s.d, std.mem.asBytes(&scale));
+    const probe: Tfq5Probe = .{ .x = try b.alloc(gpa, s.d, width * 2), .out = try b.alloc(gpa, s.d, width * 2), .weight = .{ .words = words.ptr, .scales = scales.ptr, .lut_fp16 = tables.ptr + format.lut_fp16_offset, .lut_e4m3 = tables.ptr + format.lut_e4m3_offset, .n = width, .k = width, .rate_x2 = 10 }, .k = &kernels, .s = s };
+    return generate(gpa, s, k, prompt, max_new, probe, "tfq5 canonical-table dense decode");
+}
+
+fn cudaDraw(gpa: std.mem.Allocator, s: cuda.Stream, value: []const u8, prompt: []const u8, max_new: usize) !Outcome {
+    const gpu = std.mem.eql(u8, value, "gpu");
+    if (!gpu and !std.mem.eql(u8, value, "host")) return error.UnknownDrawBackend;
+    var mod = try cuda.Module.load(s.d, cuda.kernels.sample);
+    defer mod.unload();
+    const draws = try cuda.sample.Draws.resolve(mod);
+    var b: CudaBuffers = .{};
+    defer b.deinit(gpa);
+    const logits = try b.alloc(gpa, s.d, vocab * 2);
+    const out = try b.alloc(gpa, s.d, 4);
+    const meta = try b.alloc(gpa, s.d, 16);
+    const ids = try gpa.alloc(u32, max_new);
+    errdefer gpa.free(ids);
+    var values: [vocab]u16 = undefined;
+    var previous: u32 = 0;
+    for (ids, 0..) |*id, i| {
+        vector(&values, std.hash.Wyhash.hash(previous, prompt));
+        if (gpu) {
+            try logits.upload(0, std.mem.asBytes(&values));
+            const position = [_]u64{ i, 0 };
+            try meta.upload(0, std.mem.asBytes(&position));
+            try draws.draw(s, logits.ptr, vocab, 0, meta.ptr, 0, out.ptr, 1, null, null);
+            try s.synchronize();
+            try out.download(0, std.mem.asBytes(id));
+        } else id.* = try @import("lanes").sampling_row.draw(gpa, &values, null, i, &.{});
+        previous = id.*;
+    }
+    return .{ .ids = ids, .dispatch = try gpa.dupe(u8, if (gpu) "sample.tf_draw: greedy BF16" else "lanes.sampling_row.draw: greedy BF16") };
 }
 
 fn runCuda(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize) !Outcome {
@@ -310,6 +371,7 @@ fn runCuda(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const 
     defer s.deinit();
     var k = try glue.Kernels.load(&d);
     defer k.unload();
+    if (std.mem.eql(u8, name, "INKLING2_DRAW_BACKEND")) return cudaDraw(gpa, s, value, prompt, max_new);
     if (std.mem.eql(u8, name, "INKLING2_CUDA_ATTENTION_PARTIALS")) {
         if (std.mem.eql(u8, value, "split")) return cudaAttention(gpa, s, &k, true, prompt, max_new);
         if (std.mem.eql(u8, value, "unsplit")) return cudaAttention(gpa, s, &k, false, prompt, max_new);
@@ -324,6 +386,7 @@ fn runCuda(gpa: std.mem.Allocator, io: std.Io, name: []const u8, value: []const 
     if (std.mem.eql(u8, name, "INKLING2_EXPERT_PRECISION")) {
         if (std.mem.eql(u8, value, "nvfp4") or std.mem.eql(u8, value, "mxfp8")) return cudaModelopt(gpa, &ctx, s, &k, value, prompt, max_new);
         if (std.mem.eql(u8, value, "exl3")) return cudaExl3(gpa, s, &k, prompt, max_new);
+        if (std.mem.eql(u8, value, "tfq5")) return cudaTfq5(gpa, s, &k, prompt, max_new);
         if (std.mem.eql(u8, value, "tfq3")) return cudaTfq3(gpa, io, s, &k, checkpoint, prompt, max_new);
         return error.UnsupportedCudaExpertPrecision;
     }

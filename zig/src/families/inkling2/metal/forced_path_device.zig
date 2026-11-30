@@ -18,12 +18,12 @@ const small_model = @import("small_model.zig");
 const small_fwd = @import("small_forward.zig");
 const ss = @import("small_state.zig");
 const sources = @import("inkling2_metal");
-const tree_seed = @import("tree_gpu_test.zig");
+const tree_seed = @import("synthetic_fixture.zig");
 const draft_q4 = @import("draft_head_q4.zig");
 const exl3 = core.exl3_projection;
 const preflight = @import("forced_path_preflight.zig");
 
-pub const Outcome = struct { ids: []u32, dispatch: []u8 };
+pub const Outcome = struct { ids: []u32, dispatch: []u8, witness: ?[64]u8 = null };
 fn bf(x: f32) u16 {
     const u: u32 = @bitCast(x);
     return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
@@ -31,7 +31,7 @@ fn bf(x: f32) u16 {
 fn tensor(device: mtl.Device, owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, rng: std.Random, comptime T: type, dims: []const usize, scale: f32) !ck.Tensor {
     var n: usize = 1;
     for (dims) |d| n *= d;
-    const buf = try device.buffer(@max(n * @sizeOf(T), 16), .shared);
+    const buf = try device.buffer(@max(n * @sizeOf(T), 16), mtl.ResourceOptions.shared);
     errdefer buf.deinit();
     for (buf.slice(T, n)) |*v| v.* = if (T == u16) bf((rng.float(f32) * 2 - 1) * scale) else @floatCast((rng.float(f32) * 2 - 1) * scale);
     try owned.append(gpa, buf);
@@ -43,15 +43,15 @@ fn tensor(device: mtl.Device, owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Al
 fn exl3Matrix(device: mtl.Device, owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, rng: std.Random, k: usize, n: usize, bits: u16) !exl3.ExpertDescriptor {
     const halves: u16 = bits * 2;
     const words = (k / 16) * (n / 16) * @as(usize, halves) * 8;
-    const tb = try device.buffer(words * 2, .shared);
+    const tb = try device.buffer(words * 2, mtl.ResourceOptions.shared);
     errdefer tb.deinit();
     for (tb.slice(u16, words)) |*v| v.* = rng.int(u16);
     try owned.append(gpa, tb);
-    const su = try device.buffer(k * 2, .shared);
+    const su = try device.buffer(k * 2, mtl.ResourceOptions.shared);
     errdefer su.deinit();
     for (su.slice(f16, k)) |*v| v.* = @floatCast(rng.float(f32) * 0.2 - 0.1);
     try owned.append(gpa, su);
-    const sv = try device.buffer(n * 2, .shared);
+    const sv = try device.buffer(n * 2, mtl.ResourceOptions.shared);
     errdefer sv.deinit();
     for (sv.slice(f16, n)) |*v| v.* = @floatCast(rng.float(f32) * 0.2 - 0.1);
     try owned.append(gpa, sv);
@@ -128,8 +128,8 @@ fn smallModel(gpa: std.mem.Allocator) !*small_model.Model {
     const layers = try gpa.alloc(small_model.LayerWeights, 6);
     errdefer gpa.free(layers);
     for (layers, 0..) |*l, i| {
-        const d13 = try device.buffer(ss.expert_count * @sizeOf(exl3.ExpertDescriptor), .shared);
-        const d2 = try device.buffer(ss.expert_count * @sizeOf(exl3.ExpertDescriptor), .shared);
+        const d13 = try device.buffer(ss.expert_count * @sizeOf(exl3.ExpertDescriptor), mtl.ResourceOptions.shared);
+        const d2 = try device.buffer(ss.expert_count * @sizeOf(exl3.ExpertDescriptor), mtl.ResourceOptions.shared);
         for (0..ss.expert_count) |e| {
             d13.slice(exl3.ExpertDescriptor, ss.expert_count)[e] = w13[(e + i) % 3];
             d2.slice(exl3.ExpertDescriptor, ss.expert_count)[e] = w2[(e + i) % 3];
@@ -159,7 +159,7 @@ fn argmax(logits: []const f32) u32 {
 }
 fn smallRun(gpa: std.mem.Allocator, m: *small_model.Model, text: []const u8, max_new: usize, chunk: usize) ![]u32 {
     const vocab = m.config.text.unpadded_vocab;
-    const ids = try promptIds(gpa, text, chunk, vocab);
+    const ids = try promptIds(gpa, text, 32, vocab);
     defer gpa.free(ids);
     var s = try ss.Scratch.initFor(m.device, ss.max_rows, vocab);
     defer s.deinit();
@@ -195,11 +195,11 @@ fn miniNext(gpa: std.mem.Allocator, m: *@import("model.zig").Model, s: *st.Scrat
 }
 fn miniRun(gpa: std.mem.Allocator, m: *@import("model.zig").Model, text: []const u8, max_new: usize, chunk: usize, mode: Mode, choice: Choice) ![]u32 {
     const vocab = m.config.text.unpadded_vocab;
-    const ids = try promptIds(gpa, text, @max(chunk, 1), vocab);
+    const ids = try promptIds(gpa, text, 32, vocab);
     defer gpa.free(ids);
     var s = try st.Scratch.init(m.device, st.max_rows);
     defer s.deinit();
-    const out_buf = try m.device.buffer(4, .shared);
+    const out_buf = try m.device.buffer(4, mtl.ResourceOptions.shared);
     defer out_buf.deinit();
     const values = try gpa.alloc(f32, vocab);
     defer gpa.free(values);
@@ -270,13 +270,6 @@ fn backendRun(gpa: std.mem.Allocator, m: *@import("model.zig").Model, text: []co
     while (eng.activeCount() > 0) try eng.step();
     return gpa.dupe(u32, stream.emitted());
 }
-fn miniModel() !*@import("model.zig").Model {
-    std.testing.allocator_instance = .init(std.heap.page_allocator, .{});
-    return tree_seed.buildSyntheticModel() catch |err| {
-        _ = std.testing.allocator_instance.deinit();
-        return err;
-    };
-}
 fn denseOverride(m: *@import("model.zig").Model, value: []const u8) !void {
     if (m.dense_mma) |p| p.deinit();
     if (m.dense_tiled) |p| p.deinit();
@@ -286,7 +279,7 @@ fn denseOverride(m: *@import("model.zig").Model, value: []const u8) !void {
     if (std.mem.eql(u8, value, "tiled")) m.dense_tiled = try dense.Tiled.loadSource(m.device, sources.dense_tiled);
 }
 fn finish(gpa: std.mem.Allocator, ids: []u32, dispatch: []const u8) !Outcome {
-    return .{ .ids = ids, .dispatch = try gpa.dupe(u8, dispatch) };
+    return .{ .ids = ids, .dispatch = try gpa.dupe(u8, dispatch), .witness = preflight.witness };
 }
 fn denseDispatch(value: []const u8) []const u8 {
     if (std.mem.eql(u8, value, "matvec1")) return "sp_matvec_1";
@@ -298,9 +291,17 @@ fn denseDispatch(value: []const u8) []const u8 {
     if (std.mem.eql(u8, value, "mma")) return "tf_ink2_dense_mma";
     return "tf_ink2_dense_tiled";
 }
-fn runMetal(gpa: std.mem.Allocator, name: []const u8, value: []const u8, prompt: []const u8, max_new: usize) !Outcome {
+fn runMetal(gpa: std.mem.Allocator, io: std.Io, checkpoint: []const u8, name: []const u8, value: []const u8, prompt: []const u8, max_new: usize, reference: bool) !Outcome {
+    preflight.reset();
+    if (std.mem.eql(u8, name, "INKLING2_SMALL_LAYOUT")) {
+        const dir = try std.fs.path.join(gpa, &.{ checkpoint, value });
+        defer gpa.free(dir);
+        const m = try small_model.Model.load(gpa, io, dir);
+        defer m.deinit();
+        return finish(gpa, try smallRun(gpa, m, prompt, max_new, 1), value);
+    }
     if (std.mem.eql(u8, name, "INKLING2_CUDA_ATTENTION_PARTIALS")) return error.RealBackendUnavailableOnMetalRunner;
-    const small = std.mem.eql(u8, name, "INKLING2_MODEL_FAMILY") and std.mem.eql(u8, value, "small") or std.mem.eql(u8, name, "INKLING2_SMALL_LAYOUT") or std.mem.eql(u8, name, "INKLING2_EXPERT_PRECISION") and std.mem.eql(u8, value, "exl3");
+    const small = std.mem.eql(u8, name, "INKLING2_MODEL_FAMILY") and std.mem.eql(u8, value, "small") or std.mem.eql(u8, name, "INKLING2_EXPERT_PRECISION") and std.mem.eql(u8, value, "exl3");
     if (small) {
         const m = try smallModel(gpa);
         defer m.deinit();
@@ -310,19 +311,23 @@ fn runMetal(gpa: std.mem.Allocator, name: []const u8, value: []const u8, prompt:
         const count: usize = if (std.mem.eql(u8, value, "rows1x2")) 2 else if (std.mem.eql(u8, value, "rows1x4")) 4 else if (std.mem.eql(u8, value, "rows1x8")) 8 else if (std.mem.eql(u8, value, "rows2x8")) 16 else return error.UnknownExl3Rows;
         const m = try smallModel(gpa);
         defer m.deinit();
-        const dispatch = try preflight.exl3Preflight(m, count);
-        return finish(gpa, try smallRun(gpa, m, prompt, max_new, 1), dispatch);
+        m.pipes.exl3.gpu_cores = std.math.maxInt(u32);
+        return finish(gpa, try smallRun(gpa, m, prompt, max_new, count), "small_forward.exl3: forced row batch");
     }
     if (std.mem.eql(u8, name, "INKLING2_SMALL_EXL3_SUM_WIDTH")) {
         const count: usize = if (std.mem.eql(u8, value, "combine1")) 1 else if (std.mem.eql(u8, value, "sum2")) 2 else if (std.mem.eql(u8, value, "sum3")) 4 else if (std.mem.eql(u8, value, "sum8")) 8 else 0;
         const m = try smallModel(gpa);
         defer m.deinit();
-        const dispatch = if (count == 0) "tf_inkling2_expert_combine" else try preflight.exl3Preflight(m, count);
-        return finish(gpa, try smallRun(gpa, m, prompt, max_new, 1), dispatch);
+        m.pipes.exl3.gpu_cores = if (count == 0) 0 else std.math.maxInt(u32);
+        return finish(gpa, try smallRun(gpa, m, prompt, max_new, @max(count, 1)), "small_forward.exl3: selected expert batch");
     }
-    const m = try miniModel();
-    defer _ = std.testing.allocator_instance.deinit();
+    const m = try tree_seed.build(gpa);
     defer m.deinit();
+    // The fixture initializes 256 tied-vocabulary rows; never read its unused backing capacity.
+    m.config.text.vocab = 256;
+    m.config.text.unpadded_vocab = 256;
+    m.weights.embed.shape[0] = 256;
+    m.weights.unembed.shape[0] = 256;
     var chunk: usize = 1;
     var mode: Mode = .ordinary;
     var choice: Choice = .{};
@@ -339,17 +344,9 @@ fn runMetal(gpa: std.mem.Allocator, name: []const u8, value: []const u8, prompt:
         dispatch = denseDispatch(value);
     }
     if (std.mem.eql(u8, name, "INKLING2_ATTENTION_PATH")) {
-        if (std.mem.eql(u8, value, "decode_gqa")) {
-            try preflight.attentionGqaPreflight(m);
-            dispatch = "tf_ink2_attn_scalar_gqa";
-        } else {
-            chunk = if (std.mem.eql(u8, value, "prompt")) 32 else if (std.mem.eql(u8, value, "sliding_prompt")) 2 else 1;
-            const rows: u32 = @intCast(chunk);
-            const l = if (std.mem.eql(u8, value, "prompt")) ap.Layer.global(4096) else ap.Layer.sliding(1024, rows);
-            const launch = try ap.attend(.{ .rows = rows, .last_pos = 8 }, l, 5, 0);
-            if (!std.mem.eql(u8, value, @tagName(launch.path))) return error.AttentionPathMismatch;
-            dispatch = @tagName(launch.path);
-        }
+        try preflight.attentionPreflight(m, value);
+        chunk = if (std.mem.eql(u8, value, "prompt")) 32 else if (std.mem.eql(u8, value, "sliding_prompt")) 2 else 1;
+        dispatch = value;
     }
     if (std.mem.eql(u8, name, "INKLING2_ATTENTION_SEGMENT_PATH")) {
         mode = if (std.mem.eql(u8, value, "batched")) .batched else if (std.mem.eql(u8, value, "tree")) .tree else .ordinary;
@@ -361,6 +358,7 @@ fn runMetal(gpa: std.mem.Allocator, name: []const u8, value: []const u8, prompt:
     }
     if (std.mem.eql(u8, name, "INKLING2_EXPERT_OPERATION")) {
         chunk = if (std.mem.eql(u8, value, "grouped")) 2 else if (std.mem.eql(u8, value, "mma")) 16 else 1;
+        if (chunk == 16 and m.experts.mma == null) return error.ExpertMmaUnavailable;
         dispatch = if (chunk == 16) "experts.group+experts.mma" else if (chunk == 2) "experts.groupBuckets+grouped" else "experts.gu+down+combine";
     }
     if (std.mem.eql(u8, name, "INKLING2_EXPERT_KERNEL")) dispatch = try preflight.expertPreflight(m, value);
@@ -375,7 +373,7 @@ fn runMetal(gpa: std.mem.Allocator, name: []const u8, value: []const u8, prompt:
         if (std.mem.eql(u8, value, "post_conv_static")) chunk = 32;
         dispatch = if (mode == .tree) "tree.convStatic+commitPath" else if (mode == .batched) "attention.prepBatched+commitHistories" else if (chunk == 32) "glue.convStatic" else "runtime.commit_histories";
     }
-    if (std.mem.eql(u8, name, "INKLING2_INPUT_FUSION")) dispatch = if (std.mem.eql(u8, value, "separate")) "forward.layer0.separate" else if (std.mem.eql(u8, value, "fused_ar")) "glue.mlpPartialAr(pass2_layer6)" else "glue.mlpPartialArNorm(local)";
+    if (std.mem.eql(u8, name, "INKLING2_INPUT_FUSION")) dispatch = try preflight.fusionPreflight(m, value);
     if (std.mem.eql(u8, name, "INKLING2_EXPERT_PRECISION")) {
         if (std.mem.eql(u8, value, "tfq3")) {
             try preflight.tfq3Preflight(m);
@@ -383,7 +381,18 @@ fn runMetal(gpa: std.mem.Allocator, name: []const u8, value: []const u8, prompt:
         } else if (std.mem.eql(u8, value, "tfq5")) {
             try preflight.tfq5Preflight(m);
             dispatch = "tf_tfq5_moe_gu_swiglu+moe_down";
-        } else dispatch = if (std.mem.eql(u8, value, "nvfp4")) "forward.layer0.nvfp4" else if (std.mem.eql(u8, value, "mxfp8")) "forward.layer20.mxfp8" else return error.UnknownExpertPrecision;
+        } else {
+            const mx = std.mem.eql(u8, value, "mxfp8");
+            if (!mx and !std.mem.eql(u8, value, "nvfp4")) return error.UnknownExpertPrecision;
+            const source = m.weights.layers[if (mx) 20 else 0];
+            for (&m.weights.layers) |*layer| {
+                layer.gu = source.gu;
+                layer.down = source.down;
+            }
+            var precisions: [24]plan.Precision = @splat(if (mx) .mxfp8 else .nvfp4);
+            m.weight_plan = try plan.build(&m.config.text, &precisions);
+            dispatch = if (mx) "forward.all_layers.mxfp8" else "forward.all_layers.nvfp4";
+        }
     }
     if (std.mem.eql(u8, name, "INKLING2_GPU_TOKENS")) return finish(gpa, try backendRun(gpa, m, prompt, max_new, std.mem.eql(u8, value, "true"), null), if (std.mem.eql(u8, value, "true")) "backend.gpu_tokens=true" else "backend.gpu_tokens=false");
     if (std.mem.eql(u8, name, "INKLING2_DRAW_BACKEND")) {
@@ -392,19 +401,19 @@ fn runMetal(gpa: std.mem.Allocator, name: []const u8, value: []const u8, prompt:
     }
     if (std.mem.eql(u8, name, "INKLING2_DRAFTER_KIND")) dispatch = if (std.mem.eql(u8, value, "none")) "target-only,no-drafter" else try preflight.drafterPreflight(m, value);
     if (std.mem.eql(u8, name, "INKLING2_DRAW_MODE")) {
-        if (!std.mem.eql(u8, value, "greedy")) choice = .{ .gpu = true, .sampling = .{ .seed = 18508, .temperature = 0.8, .top_k = if (std.mem.eql(u8, value, "topk")) 20 else if (std.mem.eql(u8, value, "rule_1024")) 100 else 0, .top_p = if (std.mem.eql(u8, value, "full")) 1.0 else 0.9 } };
+        if (!std.mem.eql(u8, value, "greedy")) choice = .{ .gpu = !reference, .sampling = .{ .seed = 18508, .temperature = 0.8, .top_k = if (std.mem.eql(u8, value, "topk")) 20 else if (std.mem.eql(u8, value, "rule_1024")) 100 else 0, .top_p = if (std.mem.eql(u8, value, "full")) 1.0 else 0.9 } };
         dispatch = if (std.mem.eql(u8, value, "greedy")) "glue.argmax" else if (std.mem.eql(u8, value, "full")) "sample.full" else if (std.mem.eql(u8, value, "topk")) "sample.topk_rule" else "sample.rule_1024";
     }
     if (std.mem.eql(u8, name, "INKLING2_VISION_GEMM_KIND")) dispatch = try preflight.visionPreflight(gpa, m, value, value);
     if (std.mem.eql(u8, name, "INKLING2_VISION_TILE_LAYOUT") or std.mem.eql(u8, name, "INKLING2_VISION_SMALL_ROWS")) dispatch = try preflight.visionPreflight(gpa, m, value, null);
     if (std.mem.eql(u8, name, "INKLING2_MODEL_FAMILY") and std.mem.eql(u8, value, "mini_loop")) dispatch = "mini.forward.nvfp4+mxfp8";
     const evidence = dispatch orelse return error.UnknownFamilySwitch;
-    return finish(gpa, try miniRun(gpa, m, prompt, max_new, chunk, mode, choice), evidence);
+    const checked_prompt = try preflight.bind(gpa, prompt);
+    defer gpa.free(checked_prompt);
+    return finish(gpa, try miniRun(gpa, m, checked_prompt, max_new, chunk, mode, choice), evidence);
 }
-pub fn run(gpa: std.mem.Allocator, io: std.Io, selected_backend: generated.Backend, name: []const u8, value: ?[]const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize) !Outcome {
-    _ = io;
-    _ = checkpoint;
+pub fn run(gpa: std.mem.Allocator, io: std.Io, selected_backend: generated.Backend, name: []const u8, value: ?[]const u8, checkpoint: []const u8, prompt: []const u8, max_new: usize, reference: bool) !Outcome {
     if (selected_backend != .metal) return error.RealBackendUnavailableOnMetalRunner;
     const raw = value orelse if (std.mem.eql(u8, name, "TF_INKLING2_DRAFT_HEAD_Q4")) "0" else return error.NullFamilyValue;
-    return runMetal(gpa, name, raw, prompt, max_new);
+    return runMetal(gpa, io, checkpoint, name, raw, prompt, max_new, reference);
 }

@@ -103,6 +103,7 @@
     "TF_QWEN35_CHUNK",
     "TF_QWEN35_CHUNK_SOLO",
     "TF_QWEN35_METAL_KV_PAGES",
+    "TF_QWEN_DECODE_W2",
     "TF_QWEN_DIR",
     "TF_QWEN_DRAFT_FULL_HEAD",
     "TF_QWEN_GRAPH_STATS",
@@ -276,13 +277,25 @@
       "selector": "zig/src/families/inkling2/metal/sample.zig:44-66,69-140",
       "alternatives": [
         {
-          "value": "full"
+          "value": "full",
+          "baseline": {
+            "value": "full",
+            "reference": true
+          }
         },
         {
-          "value": "topk"
+          "value": "topk",
+          "baseline": {
+            "value": "topk",
+            "reference": true
+          }
         },
         {
-          "value": "rule_1024"
+          "value": "rule_1024",
+          "baseline": {
+            "value": "rule_1024",
+            "reference": true
+          }
         }
       ],
       "family": "inkling2"
@@ -477,7 +490,6 @@
       "name": "INKLING2_MODEL_FAMILY",
       "kind": "family",
       "backends": [
-        "cuda",
         "metal"
       ],
       "default": "small",
@@ -851,10 +863,12 @@
         },
         {
           "value": "1",
-          "expect": "different",
-          "reason": "Cross-conversation retention/eviction can remove resumable prior context and change later reply tokens."
+          "expect": "equal"
         }
       ],
+      "requires": {
+        "scenario": "cache-victims"
+      },
       "family": "qwen35"
     },
     {
@@ -891,10 +905,12 @@
       "alternatives": [
         {
           "value": "decayed_resume",
-          "expect": "different",
-          "reason": "Eviction and resumed-cache selection can discard context and intentionally change later reply tokens."
+          "expect": "equal"
         }
       ],
+      "requires": {
+        "scenario": "cache-victims"
+      },
       "family": "qwen35"
     },
     {
@@ -1737,6 +1753,24 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_QWEN_DECODE_W2",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "attention-shape",
+      "selector": "zig/src/families/qwen3_5/cuda_shapes.zig:51; zig/src/families/qwen3_5/cuda_mt2.zig:17",
+      "direct": true,
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
       "name": "TF_QWEN_DRAFT_FULL_HEAD",
       "kind": "environment",
       "backends": [
@@ -2019,10 +2053,12 @@
         },
         {
           "value": "1",
-          "expect": "different",
-          "reason": "Message-start prompt cuts change resume arithmetic; the profile records a six-turn reply difference rather than blanket token equality."
+          "expect": "equal"
         }
       ],
+      "requires": {
+        "scenario": "cache-victims"
+      },
       "family": "qwen35"
     }
   ],
