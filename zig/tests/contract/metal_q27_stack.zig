@@ -82,11 +82,6 @@ pub const Suite = struct {
             a.destroy(p);
         }
         s.precision.deinit(a);
-        for (s.precision.items) |p| {
-            p.deinit();
-            a.destroy(p);
-        }
-        s.precision.deinit(a);
         for (s.projections.items) |p| {
             p.deinit();
             a.destroy(p);
