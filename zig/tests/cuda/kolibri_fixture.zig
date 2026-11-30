@@ -1,4 +1,4 @@
-//! Kolibri-1 on CUDA over the Metal selftest's seeded checkpoints: every row's logits and routes, dumped for Metal.
+//! Kolibri-1 on CUDA over the Metal selftest's seeded checkpoints or a repacked real layer: logits and routes for Metal.
 const std = @import("std");
 const cuda = @import("cuda");
 const kolibri1 = @import("kolibri1");
@@ -16,34 +16,83 @@ const singles = fixture.dump.singles;
 
 /// `kolibri-fixture OUT REV [skip]`: OUT/<case> checkpoints, A/B logits and routes, OUT/manifest; skip: a missed copy.
 pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
-    const gpa = gpu.gpa;
-    // the full head SHA
-    if (rev.len != 40 or std.mem.indexOfNone(u8, rev, "0123456789abcdef") != null) return error.BadRev;
-    var arena: std.heap.ArenaAllocator = .init(gpa);
+    var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    try std.Io.Dir.cwd().createDirPath(gpu.io, out_path);
-    var out = try std.Io.Dir.cwd().openDir(gpu.io, out_path, .{});
-    defer out.close(gpu.io);
-    var man: std.Io.Writer.Allocating = .init(a);
-    const ids = try a.alloc(u32, tokens_n);
-    var prng = std.Random.DefaultPrng.init(fixture.prompt_seed);
-    fixture.prompt(prng.random(), ids, 1024); // every case's vocab
-    try man.writer.print("kolibri1-fixture 1\nrev {s}\nids {d} {x:0>16}\n", .{ rev, tokens_n, std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(ids)) });
-    var bad: usize = 0;
+    var d = try Dump.open(gpu, a, out_path, rev, "kolibri1-fixture 1");
+    defer d.out.close(gpu.io);
     for (fixture.dump.cases) |cs| {
         if (cs.shape.vocab != 1024) return error.VocabChanged;
-        try out.createDirPath(gpu.io, cs.name);
-        var dir = try out.openDir(gpu.io, cs.name, .{});
+        try d.out.createDirPath(gpu.io, cs.name);
+        var dir = try d.out.openDir(gpu.io, cs.name, .{});
         defer dir.close(gpu.io);
-        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ out_path, cs.name });
-        try fixture.write(gpa, gpu.io, dir, cs.shape);
-        const digest = try fixture.digest(gpa, gpu.io, path, dir);
-        try man.writer.print("case {s} {s}\n", .{ cs.name, &std.fmt.bytesToHex(digest, .lower) });
+        try fixture.write(gpu.gpa, gpu.io, dir, cs.shape);
+        try d.case(cs.name, dir, skip);
+    }
+    try d.finish();
+    check.pass("kolibri1 fixture: {d} checkpoints, A and B, every row's logits finite and every route written and valid, in {s}", .{ fixture.dump.cases.len, out_path });
+}
+
+/// `kolibri-layer SRC LAYER OUT REV [skip]`: SRC's layer LAYER and its first 1024 embedding and head rows repacked
+/// to OUT/real (one shard), each copied tensor's sha256 in OUT/manifest, then its A/B logits and routes as `run`'s.
+pub fn layer(gpu: Gpu, src: []const u8, layer_text: []const u8, out_path: []const u8, rev: []const u8, skip: bool) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const at = try std.fmt.parseInt(usize, layer_text, 10);
+    var d = try Dump.open(gpu, a, out_path, rev, "kolibri1-layer 1");
+    defer d.out.close(gpu.io);
+    // the release's provenance is required: the manifest names the model revision the layer came from
+    const Source = struct { repository: []const u8, revision: []const u8 };
+    const text = try std.Io.Dir.cwd().readFileAlloc(gpu.io, try std.fmt.allocPrint(a, "{s}/SOURCE.json", .{src}), a, .limited(1 << 20));
+    const source = try std.json.parseFromSliceLeaky(Source, a, text, .{ .ignore_unknown_fields = true });
+    const label = try std.fmt.allocPrint(a, "{s}@{s} layer {d}, embedding and head rows 0-1023", .{ source.repository, source.revision, at });
+    try d.man.writer.print("model {s}\nlayer {d}\n", .{ source.revision, at });
+    try d.out.createDirPath(gpu.io, "real");
+    var dir = try d.out.openDir(gpu.io, "real", .{});
+    defer dir.close(gpu.io);
+    const copied = try fixture.repack(a, gpu.io, src, label, at, 1024, dir);
+    try d.man.writer.print("repacked {s}\n", .{label});
+    for (copied) |c| try d.man.writer.print("tensor {s} {s} {d} {s}\n", .{ c.from, c.to, c.len, &std.fmt.bytesToHex(c.sha, .lower) });
+    try d.case("real", dir, skip);
+    try d.finish();
+    check.pass("kolibri1 layer: {s} repacked ({d} tensors), A and B, every row's logits finite and every route written and valid, in {s}", .{ label, copied.len, out_path });
+}
+
+const Dump = struct {
+    gpu: Gpu,
+    a: std.mem.Allocator,
+    path: []const u8,
+    out: std.Io.Dir,
+    man: std.Io.Writer.Allocating,
+    ids: []u32,
+    bad: usize = 0,
+
+    fn open(gpu: Gpu, a: std.mem.Allocator, path: []const u8, rev: []const u8, kind: []const u8) !Dump {
+        if (rev.len != 40 or std.mem.indexOfNone(u8, rev, "0123456789abcdef") != null) return error.BadRev; // the full head SHA
+        // every fallible allocation first: the directory handle is taken last, so no failure leaks it
+        var d: Dump = .{ .gpu = gpu, .a = a, .path = path, .out = undefined, .man = .init(a), .ids = try a.alloc(u32, tokens_n) };
+        var prng = std.Random.DefaultPrng.init(fixture.prompt_seed);
+        fixture.prompt(prng.random(), d.ids, 1024); // every case's vocab
+        try d.man.writer.print("{s}\nrev {s}\nids {d} {x:0>16}\n", .{ kind, rev, tokens_n, std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(d.ids)) });
+        try std.Io.Dir.cwd().createDirPath(gpu.io, path);
+        d.out = try std.Io.Dir.cwd().openDir(gpu.io, path, .{});
+        return d;
+    }
+
+    /// OUT/<name>'s checkpoint (in `dir`) run as A and B: its digest, logits and routes into the dump.
+    fn case(d: *Dump, name: []const u8, dir: std.Io.Dir, skip: bool) !void {
+        const gpu = d.gpu;
+        const a = d.a;
+        const ids = d.ids;
+        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ d.path, name });
+        const digest = try fixture.digest(gpu.gpa, gpu.io, path, dir);
+        try d.man.writer.print("case {s} {s}\n", .{ name, &std.fmt.bytesToHex(digest, .lower) });
         var rig: Rig = undefined;
         try rig.init(gpu, path, null, 1024, 2, tokens_n);
         defer rig.deinit();
         const c = rig.m.c;
+        if (c.vocab != 1024) return error.VocabChanged;
         const slots = c.top_k + 1;
         const routes_len = c.layers * tokens_n * slots;
         var routes = try cuda.DeviceBuffer.alloc(gpu.d, routes_len * 4);
@@ -72,21 +121,23 @@ pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
             const tokens = try a.alloc(u32, tokens_n);
             const nonfinite = fixture.argmaxRows(logits, c.vocab, tokens);
             const wrong = fixture.badRoute(picks, tokens_n, c.top_k, c.experts);
-            if (nonfinite) |r| std.debug.print("FAIL kolibri1 fixture {s} {s}: row {d}'s logits are not all finite\n", .{ cs.name, arm, r });
-            if (wrong) |w| std.debug.print("FAIL kolibri1 fixture {s} {s}: layer {d} row {d} is not a route: {any}\n", .{ cs.name, arm, w.layer, w.row, picks[(w.layer * tokens_n + w.row) * slots ..][0..slots] });
-            if (nonfinite != null or wrong != null) bad += 1;
+            if (nonfinite) |r| std.debug.print("FAIL kolibri1 fixture {s} {s}: row {d}'s logits are not all finite\n", .{ name, arm, r });
+            if (wrong) |w| std.debug.print("FAIL kolibri1 fixture {s} {s}: layer {d} row {d} is not a route: {any}\n", .{ name, arm, w.layer, w.row, picks[(w.layer * tokens_n + w.row) * slots ..][0..slots] });
+            if (nonfinite != null or wrong != null) d.bad += 1;
             // little-endian: <case>-<arm>.logits fp32 [row][vocab], <case>-<arm>.routes u32 [layer][row][slot]
             for ([_][]const u8{ "logits", "routes" }, [_][]const u8{ std.mem.sliceAsBytes(logits), std.mem.sliceAsBytes(picks) }) |kind, bytes| {
-                const name = try std.fmt.allocPrint(a, "{s}-{s}.{s}", .{ cs.name, arm, kind });
-                try out.writeFile(gpu.io, .{ .sub_path = name, .data = bytes });
+                const file = try std.fmt.allocPrint(a, "{s}-{s}.{s}", .{ name, arm, kind });
+                try d.out.writeFile(gpu.io, .{ .sub_path = file, .data = bytes });
                 var h: [32]u8 = undefined;
                 Sha256.hash(bytes, &h, .{});
-                try man.writer.print("file {s} {d} {s}\n", .{ name, bytes.len, &std.fmt.bytesToHex(h, .lower) });
+                try d.man.writer.print("file {s} {d} {s}\n", .{ file, bytes.len, &std.fmt.bytesToHex(h, .lower) });
             }
-            std.debug.print("RESULT kolibri1 fixture {s} {s}: {d} rows, {d} layers of routes, tokens hash {x:0>16}\n", .{ cs.name, arm, tokens_n, c.layers, std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(tokens)) });
+            std.debug.print("RESULT kolibri1 fixture {s} {s}: {d} rows, {d} layers of routes, tokens hash {x:0>16}\n", .{ name, arm, tokens_n, c.layers, std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(tokens)) });
         }
     }
-    try out.writeFile(gpu.io, .{ .sub_path = "manifest", .data = man.written() });
-    try check.expect(bad == 0, "kolibri1 fixture: {d} arms with a non-finite row or an unwritten or invalid route", .{bad});
-    check.pass("kolibri1 fixture: {d} checkpoints, A and B, every row's logits finite and every route written and valid, in {s}", .{ fixture.dump.cases.len, out_path });
-}
+
+    fn finish(d: *Dump) !void {
+        try d.out.writeFile(d.gpu.io, .{ .sub_path = "manifest", .data = d.man.written() });
+        try check.expect(d.bad == 0, "kolibri1 fixture: {d} arms with a non-finite row or an unwritten or invalid route", .{d.bad});
+    }
+};
