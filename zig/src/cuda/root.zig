@@ -95,8 +95,6 @@ pub const exl3_grouped = @import("exl3_grouped.zig");
 pub const tfq3_format = @import("tfq3_format.zig");
 pub const tfq3 = @import("tfq3.zig");
 pub const tfq3_tp = @import("tfq3_tp.zig");
-pub const tfq3_partition = @import("tfq3_partition.zig");
-pub const tfq3_partition_upload = @import("tfq3_partition_upload.zig");
 pub const tfq4 = @import("tfq4.zig");
 pub const tfq5 = @import("tfq5.zig");
 
@@ -227,9 +225,6 @@ pub const qwen35_bf16_rows = @import("qwen35_bf16_rows.zig");
 
 test {
     _ = @import("tfq3_lifecycle_test.zig");
-    _ = tfq3_partition;
-    _ = @import("tfq3_partition_test.zig");
-    _ = @import("tfq3_tp_launch_test.zig");
 }
 
 test {

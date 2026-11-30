@@ -109,7 +109,6 @@ pub const Store = struct {
     row_tp_bufs: std.ArrayList(cuda.DeviceBuffer) = .empty,
     layers: std.ArrayList(cuda.tfq3.OwnedMoeLayer) = .empty,
     tfq5: ?tfq5_mod.Store5 = null,
-    residual_group_size: usize = 0,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8) !*Store {
         try cuda.tfq3_format.row_signs.glmNonMoeDirectory(io, dir);
@@ -134,25 +133,6 @@ pub const Store = struct {
         }
         s.* = .{ .tables = tables, .tables4 = tables4, .nonmoe = nonmoe, .nonmoe_path = nonmoe_path, .tfq5 = st5 };
         return s;
-    }
-
-    pub fn openRouted(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8) !*Store {
-        const s = try gpa.create(Store);
-        errdefer gpa.destroy(s);
-        const tables = try cuda.tfq3.uploadTables(gpa, io, d, dir);
-        s.* = .{ .tables = tables };
-        return s;
-    }
-
-    pub fn loadMoePart(s: *Store, gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, i: u32, experts: u32, cut: cuda.tfq3_partition.Cut) !cuda.tfq3.MoeLayer {
-        var buf: [32]u8 = undefined;
-        const name = try std.fmt.bufPrint(&buf, "layer_{d:0>2}.tffpw", .{i});
-        const path = try std.fs.path.join(gpa, &.{ dir, name });
-        defer gpa.free(path);
-        var owned = try cuda.tfq3_partition_upload.load(gpa, io, d, path, s.tables.ptr, cut, experts, i);
-        errdefer owned.deinit();
-        try s.layers.append(gpa, owned);
-        return owned.layer;
     }
 
     pub fn findOptional(s: *const Store, name: []const u8, n: usize, k: usize) !?cuda.tfq3.DenseWeight {

@@ -113,8 +113,6 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer rank_sum.unload();
     var kernels: std.ArrayList(g.Kernel) = .empty;
     defer kernels.deinit(a);
-    const tfq3_tp = try @import("contract_tfq3_tp.zig").Group.create(a, gpu, s, &kernels);
-    defer tfq3_tp.destroy();
     var vit = try cuda.vit.Kernels.load(gpu.d);
     defer vit.unload();
     var glue: [12]vit_k.Glue = undefined;

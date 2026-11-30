@@ -8,7 +8,6 @@ const formats = @import("cuda_formats.zig");
 const projection = @import("cuda_proj.zig");
 const tower_names = @import("vision_names.zig");
 const attn = @import("cuda_vision_attn.zig");
-const affine = @import("cuda_tfq3_residual.zig");
 
 const H: i64 = 1024; // hidden
 const HEADS = attn.HEADS;
@@ -166,7 +165,6 @@ pub const Tower = struct {
         var plans: std.ArrayList(Plan) = .empty;
         defer plans.deinit(gpa);
         var total: u64 = 0;
-        var affine_group: ?usize = null;
         for (ck.files.items) |f| for (f.names.keys()) |name| if (std.mem.startsWith(u8, name, pre)) {
             if (quantOf(&recipes, name)) |q| {
                 if (!std.mem.endsWith(u8, name, ".weight")) continue; // its scales are packed with its weight
@@ -174,16 +172,7 @@ pub const Tower = struct {
                 try fits(ql, p);
                 try plans.append(gpa, p);
                 total += std.mem.alignForward(u64, p.codes, 256) + std.mem.alignForward(u64, p.scales, 256);
-            } else {
-                if (affine.affineAux(&ck, name)) continue;
-                const raw = try ck.get(name);
-                const bytes = if (try affine.affineGeometry(&ck, name, raw)) |g| blk: {
-                    if (affine_group == null) affine_group = try @import("cuda_tfq3_tp.zig").residualConfigFile(gpa, io, dir);
-                    if (affine_group.? != 64) return error.UnsupportedTfq3Residual;
-                    break :blk try std.math.mul(usize, try std.math.mul(usize, g.rows, g.cols), 2);
-                } else raw.bytes.len;
-                total += std.mem.alignForward(u64, bytes, 256);
-            }
+            } else total += std.mem.alignForward(u64, (try ck.get(name)).bytes.len, 256);
         };
         var t: Tower = .{ .gpa = gpa, .d = d, .lt = try cuda.cublaslt.Library.open(), .mem = try weights.Weights.alloc(d, total, try weights.onHost()), .ql = ql, .inv_freq = try cuda.DeviceBuffer.alloc(d, 16 * 4), .linears = .init(gpa), .ws = undefined };
         errdefer t.deinit();
@@ -202,16 +191,7 @@ pub const Tower = struct {
         defer quant.deinit();
         for (plans.items) |p| try quant.put(p.module[pre.len..], try t.pack(&ck, p, &at));
         for (ck.files.items) |f| for (f.names.keys()) |name| if (std.mem.startsWith(u8, name, pre) and quantOf(&recipes, name) == null) {
-            if (affine.affineAux(&ck, name)) continue;
-            var ten = try ck.get(name);
-            var decoded: ?[]u16 = null;
-            defer if (decoded) |v| gpa.free(v);
-            if (try affine.affineGeometry(&ck, name, ten)) |g| {
-                decoded = try @import("cuda_tfq3_dequant.zig").dequantToBf16(gpa, &ck, name[0 .. name.len - ".weight".len], g.rows, g.cols);
-                ten.dtype = .bf16;
-                ten.shape[ten.rank - 1] = g.cols;
-                ten.bytes = std.mem.sliceAsBytes(decoded.?);
-            }
+            const ten = try ck.get(name);
             if (ten.dtype != .bf16) return error.UnsupportedVisionDType;
             var bytes = ten.bytes;
             var perm: []u16 = &.{};

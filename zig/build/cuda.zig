@@ -158,16 +158,6 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("living_dense.zig").target(b, target, optimize, cuda, mods.qwen35);
     flashnextChecks(b, target, optimize, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api, opts);
     b.step("compile-cuda-tests", "Compile CUDA runner without executing a GPU").dependOn(&runner_exe.step);
-    const tp_contract = b.addExecutable(.{ .name = "tf-tfq3-tp-contract", .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/tests/cuda/tfq3_tp_main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .strip = strip,
-        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
-    }) });
-    b.step("compile-tfq3-tp-contract", "Compile packed TFQ3 TP gates without executing a GPU").dependOn(&tp_contract.step);
-    b.step("tfq3-tp-contract", "Packed TFQ3 TP2/TP4 gates, planted faults and live launch records").dependOn(&b.addRunArtifact(tp_contract).step);
     const tfq3_run = b.addRunArtifact(runner_exe);
     tfq3_run.addArg("tfq3-contract");
     b.step("tfq3-contract", "TFQ3 serial rows equal every decode and prefill width").dependOn(&tfq3_run.step);

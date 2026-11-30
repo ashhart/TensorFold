@@ -93,20 +93,14 @@ const Loader = struct {
     host: std.ArrayList(u8) = .empty,
     name_buf: [192]u8 = undefined,
     last: []const u8 = "", // the tensor `get` read last, named when its values are refused
-    io: ?std.Io = null,
-    dir: []const u8 = "",
-    residuals: @import("cuda_tfq3_residual.zig").Cache = .{},
     staging: @import("cuda_load_pack.zig").Staging = .{}, // the packed experts' mapped pinned memory, piece to piece
     recipes: ?*const core.modelopt.Recipes = null, // MIXED_PRECISION's table; null: the tensors decide (NVFP4)
     prefix: []const u8 = "model.language_model.", // prefixOf the config
 
     pub fn get(L: *Loader, comptime fmt: []const u8, args: anytype) !Tensor {
         L.last = try std.fmt.bufPrint(&L.name_buf, "{s}" ++ fmt, .{L.prefix} ++ args);
-        return L.readTensor(L.ck, L.last);
+        return L.ck.get(L.last);
     }
-
-    pub const readTensor = @import("cuda_tfq3_residual.zig").readTensor;
-    pub const clearDecoded = @import("cuda_tfq3_residual.zig").clearDecoded;
 
     /// Hidden-size norm `fmt` uploaded as `up`: bf16 as stored, or kept float32 for the _f32w kernels.
     pub fn norm(L: *Loader, comptime fmt: []const u8, args: anytype, comptime up: []const u8) !glue.Norm {
@@ -132,7 +126,6 @@ const Loader = struct {
     pub fn formatOne(L: *Loader, ck: *core.Checkpoint, module: []const u8, wants: []const formats.Format) !formats.Format {
         var buf: [224]u8 = undefined;
         const w = try ck.get(try std.fmt.bufPrint(&buf, "{s}.weight", .{module}));
-        if (try @import("cuda_tfq3_residual.zig").stored(L, ck, module, w, wants)) |f| return f;
         const scale_name = try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{module});
         const s: ?Tensor = if (ck.has(scale_name)) try ck.get(scale_name) else null;
         const bases_name = try std.fmt.bufPrint(&buf, "{s}.weight_scale.csf0_bases", .{module});
@@ -292,9 +285,9 @@ const Loader = struct {
         const s = L.w.share.dense;
         const d = c.hidden;
         const mx = !c.exl3 and (try L.get("layers.{d}.mlp.gate_proj.weight", .{i})).dtype == .f8_e4m3; // FP4-Local's
-        const want: formats.Format = if (c.exl3 or L.w.tfq3 != null) .bf16 else if (mx) .mxfp8 else .nvfp4;
+        const want: formats.Format = if (c.exl3) .bf16 else if (mx) .mxfp8 else .nvfp4;
         inline for (.{ "gate_proj", "up_proj", "down_proj" }) |x| try L.format("layers.{d}.mlp." ++ x, .{i}, want);
-        const w: mlp.Weights = if (c.exl3 or L.w.tfq3 != null) bf16: { // an EXL3 checkpoint keeps its dense layers bf16
+        const w: mlp.Weights = if (c.exl3) bf16: { // an EXL3 checkpoint keeps its dense layers bf16
             inline for (.{ "gate_proj", "up_proj" }) |x| try L.rows(try L.get("layers.{d}.mlp." ++ x ++ ".weight", .{i}), s.lo, s.hi, c.dense_inter, .bf16);
             const gu = try L.put("layers.{d}.mlp.gu", .{i});
             try L.cols(try L.get("layers.{d}.mlp.down_proj.weight", .{i}), s.lo, s.hi, .bf16);
@@ -396,11 +389,7 @@ const Loader = struct {
         const count: usize = c.experts;
         var routed: cuda.experts.Layer = .{ .format = .nvfp4, .up = 0, .down = 0, .width = ni, .dims = d, .experts = count, .limit = c.swiglu_limit };
         var x3: ?exl3.Experts = null;
-        var tfq: ?cuda.tfq3.MoeLayer = null;
-        if (L.w.tfq3 != null and i < c.layers) {
-            const cut_tf = try cuda.tfq3_partition.Cut.init(d, c.moe_inter, cut.lo, cut.len());
-            tfq = try L.w.tfq3.?.loadMoePart(L.gpa, L.io.?, L.d, L.dir, i, c.experts, cut_tf);
-        } else if (c.exl3) { // the MTP layer's experts too
+        if (c.exl3) { // the MTP layer's experts too
             x3 = try exl3.load(L, i, count, d, c.moe_inter, cut, c.dsa);
         } else routed = try L.nvfp4Experts(i);
         const sh = L.w.share.shared;
@@ -413,7 +402,6 @@ const Loader = struct {
             .bias = bias,
             .routed = routed,
             .exl3 = x3,
-            .tfq3 = tfq,
             .count = count,
             .shared_gu = gu,
             .shared_down = sd,
@@ -472,7 +460,6 @@ const Loader = struct {
     }
 
     pub fn layer(L: *Loader, i: u32) !Layer {
-        defer L.clearDecoded();
         const c = &L.w.config;
         const in_norm = try L.norm("layers.{d}.input_layernorm.weight", .{i}, "layers.{d}.in_norm");
         const post_norm = try L.norm("layers.{d}.post_attention_layernorm.weight", .{i}, "layers.{d}.post_norm");
@@ -497,18 +484,16 @@ fn recipeTable(r: *const core.modelopt.Recipes) ?*const core.modelopt.Recipes {
 
 /// weights.load without the MTP head: embedding, layers, final norm, the rank's head rows (bf16, MXFP8); `pack_dense`.
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: cuda.Stream, tools: Tools, dir: []const u8, c: cfg.Config, share: shard.Share, layers: []const u32, with_mtp: bool) !Weights {
-    if (share.world == 1 and @import("cuda_tfq3.zig").isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").loadWeights(gpa, io, d, stream, tools, dir, c, share, layers, with_mtp);
+    if (@import("cuda_tfq3.zig").isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").loadWeights(gpa, io, d, stream, tools, dir, c, share, layers, with_mtp);
     var w: Weights = .{ .gpa = gpa, .config = c, .share = share };
     errdefer w.deinit();
-    w.tfq3 = try @import("cuda_tfq3_tp.zig").open(gpa, io, d, dir, &c, share);
     const prefix = prefixOf(&c);
     var ck = try core.Checkpoint.openModelPrefix(gpa, io, dir, prefix);
     defer core.checkpoint.cache.close(&ck);
     var head_ck = try core.Checkpoint.openModelPrefix(gpa, io, dir, "lm_head.");
     defer core.checkpoint.cache.close(&head_ck);
     try @import("cuda_dfloat11.zig").attach(gpa, io, dir, &c, &.{ &ck, &head_ck });
-    var L: Loader = .{ .gpa = gpa, .d = d, .stream = stream, .pack_dense = tools.pack_dense, .tools = tools, .w = &w, .ck = &ck, .prefix = prefix, .io = io, .dir = dir };
-    defer L.residuals.deinit(gpa);
+    var L: Loader = .{ .gpa = gpa, .d = d, .stream = stream, .pack_dense = tools.pack_dense, .tools = tools, .w = &w, .ck = &ck, .prefix = prefix };
     defer L.host.deinit(gpa);
     defer L.staging.deinit();
     var recipes = try formats.readRecipes(gpa, io, dir);
@@ -520,11 +505,9 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     try validateEmbedding(embedding, L.w.config);
     try L.whole(embedding, .bf16);
     w.embed = try L.put("embed", .{});
-    L.clearDecoded();
     w.norm = try L.norm("norm.weight", .{}, "norm");
     const vocab: formats.Part = .{ .rel = "lm_head", .rows = .{ share.vocab.lo, share.vocab.hi } };
     w.head = try formats.cut(&L, &head_ck, &.{"lm_head"}, &.{vocab}, &.{ .bf16, .mxfp8 }, "head", .{});
-    L.clearDecoded();
     if (with_mtp and c.mtp > 0) w.mtp = try @import("cuda_mtp_load.zig").load(&L, &head_ck);
     return w;
 }
@@ -575,8 +558,4 @@ test "an empty mixed recipe table cannot make an undeclared NVFP4 projection loo
     try std.testing.expectError(error.FormatMismatch, formats.of(l.declaredAs("m"), stored));
     l.recipes = null;
     try std.testing.expectEqual(formats.Format.nvfp4, try formats.of(l.declaredAs("m"), stored));
-}
-
-test {
-    _ = @import("cuda_tfq3_tp_test.zig");
 }
