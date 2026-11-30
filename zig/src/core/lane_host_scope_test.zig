@@ -5,7 +5,7 @@ const api = @import("engine_api.zig");
 const pc = @import("prompt_cache.zig");
 const a = std.testing.allocator;
 
-const Box = struct {
+pub const Box = struct {
     reason: api.Reason = .failed,
     cached: usize = 0,
     sent: usize = 0, // tokens that reached the client
@@ -25,7 +25,7 @@ const Box = struct {
             else => {},
         }
     }
-    fn message(b: *const Box) []const u8 {
+    pub fn message(b: *const Box) []const u8 {
         return std.mem.sliceTo(&b.said, 0);
     }
     fn wait(b: *Box) !api.Reason {
@@ -38,7 +38,7 @@ const Box = struct {
     }
 };
 
-const Snaps = struct {
+pub const Snaps = struct {
     f: *lanes.fake.Fake,
     live: usize = 0,
     fn of(ctx: *anyopaque) *Snaps {
@@ -91,10 +91,15 @@ const Snaps = struct {
             o += @intCast(r.len);
         }
     }
-    const rows_img: pc.rows.Image = .{ .parts = parts, .gather = gather, .blank = blank, .scatter = scatter };
+    pub const rows_img: pc.rows.Image = .{ .parts = parts, .gather = gather, .blank = blank, .scatter = scatter };
+
+    /// The family over `f`, its kept states writable to a rows store (a disk tier or a handover bundle).
+    pub fn family(s: *Snaps) pc.Snapshots {
+        return .{ .ptr = s, .vtable = &.{ .bytes = bytes, .save = save, .restore = restore, .drop = drop, .rows = &rows_img } };
+    }
 };
 
-fn run(host: *api.LaneHost, id: api.Id, r: *const api.Request) !Box {
+pub fn run(host: *api.LaneHost, id: api.Id, r: *const api.Request) !Box {
     var box: Box = .{};
     try host.engine().submit(id, r, .{ .ctx = &box, .event = Box.event });
     _ = try box.wait();
