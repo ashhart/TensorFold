@@ -5,12 +5,9 @@ const Case = k_.Case;
 const Ptr = k_.Ptr;
 const G = k_.G;
 const c = k_.c;
-const ref = k_.ref;
 const Xg = @import("inkling2_xpu").glue;
 
-const ulp: f64 = 0x1p-7;
-const floor: f64 = 0x1p-133;
-const sqrt5: f64 = 2.2360679774997896;
+const sqrt5: f32 = 2.2360679774997896; // the kernel's f32 literal
 
 /// What a shape's k names: key and value convs with static (sliding) or dynamic (global) taps, attention, mlp.
 const Kind = enum(usize) { kv_static, kv_dynamic, attention, mlp };
@@ -200,9 +197,9 @@ pub const conv = struct {
         try s.gatherAlt();
     }
 
-    const Walk = struct { v: []f64, m: []f64, xi: []f64, last: [3]f64 = undefined, first: [3]f64 = undefined };
+    const Walk = struct { v: []f64, xi: []f64, last: [3]f64 = undefined, first: [3]f64 = undefined };
 
-    /// One column of one stream in float64: the taps, the state and the inputs, as the kernel's chain runs them.
+    /// One column of one stream in fp32, as the kernel's chain runs it: every product and sum its own IEEE rounding.
     fn column(s: *const Case, out: *Walk, j: usize, which: usize, sgm: Xg.ConvSeg) void {
         const d = dims(s);
         const W = d.w;
@@ -216,48 +213,43 @@ pub const conv = struct {
         const rin = std.mem.bytesAsSlice(f32, s.host[11]);
         const kk = s.geo.topk;
         const sl: usize = @intCast(sgm.slot);
-        var h = [3]f64{ Case.bf(st[(sl * 3 + 0) * W + j]), Case.bf(st[(sl * 3 + 1) * W + j]), Case.bf(st[(sl * 3 + 2) * W + j]) };
-        out.first = h;
+        var h = [3]f32{ Case.bf32(st[(sl * 3 + 0) * W + j]), Case.bf32(st[(sl * 3 + 1) * W + j]), Case.bf32(st[(sl * 3 + 2) * W + j]) };
+        out.first = .{ h[0], h[1], h[2] };
         var t: usize = @intCast(sgm.row0);
         while (t < @as(usize, @intCast(sgm.row0 + sgm.n))) : (t += 1) {
-            var xi: f64 = undefined;
+            var xi: f32 = undefined;
             if (d.kind == .mlp) {
-                var acc: f64 = 0;
-                for (0..kk) |q| acc += @as(f64, ew[t * kk + q]) * Case.bf(eo[(t * kk + q) * W + j]);
-                xi = ref.rn(acc);
-            } else xi = Case.bf(x[t * W + j]);
-            var y: f64 = undefined;
-            var mag: f64 = undefined;
+                var acc: f32 = 0;
+                for (0..kk) |q| acc += ew[t * kk + q] * Case.bf32(eo[(t * kk + q) * W + j]);
+                xi = Case.bfr(acc);
+            } else xi = Case.bf32(x[t * W + j]);
+            var y: f32 = undefined;
             if (d.kind == .kv_dynamic) {
                 const dd = dy[(t * d.kvh + j / (W / d.kvh)) * 4 ..][0..4];
-                const tp = [4]f64{ Case.bf(w[j]) + Case.bf(dd[0]), Case.bf(w[W + j]) + Case.bf(dd[1]), Case.bf(w[2 * W + j]) + Case.bf(dd[2]), Case.bf(w[3 * W + j]) + Case.bf(dd[3]) };
-                y = tp[0] * xi + tp[1] * h[2] + tp[2] * h[1] + tp[3] * h[0];
-                mag = @abs(tp[0] * xi) + @abs(tp[1] * h[2]) + @abs(tp[2] * h[1]) + @abs(tp[3] * h[0]);
-                y = (y + xi) / 3;
-                mag = (mag + @abs(xi)) / 3;
+                const tp = [4]f32{ Case.bf32(w[j]) + Case.bf32(dd[0]), Case.bf32(w[W + j]) + Case.bf32(dd[1]), Case.bf32(w[2 * W + j]) + Case.bf32(dd[2]), Case.bf32(w[3 * W + j]) + Case.bf32(dd[3]) };
+                y = tp[0] * xi + tp[1] * h[2];
+                y += tp[2] * h[1];
+                y += tp[3] * h[0];
+                y = (y + xi) / 3.0;
             } else {
-                const tp = [4]f64{ Case.bf(w[j * 4]), Case.bf(w[j * 4 + 1]), Case.bf(w[j * 4 + 2]), Case.bf(w[j * 4 + 3]) };
-                y = tp[0] * h[0] + tp[1] * h[1] + tp[2] * h[2] + tp[3] * xi;
-                mag = @abs(tp[0] * h[0]) + @abs(tp[1] * h[1]) + @abs(tp[2] * h[2]) + @abs(tp[3] * xi);
+                const tp = [4]f32{ Case.bf32(w[j * 4]), Case.bf32(w[j * 4 + 1]), Case.bf32(w[j * 4 + 2]), Case.bf32(w[j * 4 + 3]) };
+                y = tp[0] * h[0] + tp[1] * h[1];
+                y += tp[2] * h[2];
+                y += tp[3] * xi;
                 y = (y + xi) / sqrt5;
-                mag = (mag + @abs(xi)) / sqrt5;
             }
-            const q = ref.rn(y);
-            const extra: f64 = switch (d.kind) {
-                .attention => Case.bf(base[t * W + j]),
-                .mlp => rin[t * W + j],
-                else => 0,
+            out.v[t] = switch (d.kind) {
+                .attention => (Case.bf32(base[t * W + j]) + Case.bfr(y)),
+                .mlp => Case.bfr(rin[t * W + j] + Case.bfr(y)),
+                .kv_static, .kv_dynamic => Case.bfr(y),
             };
-            const res: f64 = if (d.kind == .mlp) ref.rn(extra + q) else extra + q;
-            out.v[t] = res;
             out.xi[t] = xi;
-            out.m[t] = ulp * (@abs(res) + mag + @abs(extra)) + floor;
             h = .{ h[1], h[2], xi };
         }
-        out.last = h;
+        out.last = .{ h[0], h[1], h[2] };
     }
 
-    pub fn refCheck(s: *Case, gate: c.Gate) !?[]const u8 {
+    pub fn refCheck(s: *Case, _: c.Gate) !?[]const u8 {
         const d = dims(s);
         const R = s.shape.rows;
         const W = d.w;
@@ -267,49 +259,37 @@ pub const conv = struct {
         const o: usize = s.extra[0];
         const sg = segs(R);
         const nw: usize = if (pair(d.kind)) 2 else 1;
-        const buf = try a.alloc(f64, 3 * R + 2 * (2 * 3 * W) + 2 * R * W + 2 * (2 * Xg.log_rows * W));
+        const buf = try a.alloc(f64, 2 * R + R * W + 2 * (2 * 3 * W) + 2 * Xg.log_rows * W);
         defer a.free(buf);
         const col_v = buf[0..R];
-        const col_m = buf[R .. 2 * R];
-        const col_x = buf[2 * R .. 3 * R];
-        const want = buf[3 * R ..][0 .. R * W];
-        const allow = buf[3 * R + R * W ..][0 .. R * W];
-        const wst = buf[3 * R + 2 * R * W ..][0 .. 6 * W];
-        const ast = buf[3 * R + 2 * R * W + 6 * W ..][0 .. 6 * W];
-        const wlg = buf[3 * R + 2 * R * W + 12 * W ..][0 .. 2 * Xg.log_rows * W];
-        const alg = buf[3 * R + 2 * R * W + 12 * W + 2 * Xg.log_rows * W ..][0 .. 2 * Xg.log_rows * W];
+        const col_x = buf[R .. 2 * R];
+        const want = buf[2 * R ..][0 .. R * W];
+        const wst = buf[2 * R + R * W ..][0 .. 6 * W];
+        const wlg = buf[2 * R + R * W + 6 * W ..][0 .. 2 * Xg.log_rows * W];
         for (0..nw) |which| {
             @memset(wlg, 0);
-            @memset(alg, 0);
             const init = std.mem.bytesAsSlice(u16, s.host[6 + which]);
-            for (init, 0..) |v, i| { // a slot no stream uses keeps its state
-                wst[i] = Case.bf(v);
-                ast[i] = 0;
-            }
+            for (init, 0..) |v, i| wst[i] = Case.bf(v); // a slot no stream uses keeps its state
             for (0..W) |j| {
                 for (sg[0..nseg(R)]) |one| {
-                    var w: Walk = .{ .v = col_v, .m = col_m, .xi = col_x };
+                    var w: Walk = .{ .v = col_v, .xi = col_x };
                     column(s, &w, j, which, one);
                     const sl: usize = @intCast(one.slot);
                     const r0: usize = @intCast(one.row0);
                     const n: usize = @intCast(one.n);
                     for (r0..r0 + n) |t| {
                         want[t * W + j] = col_v[t];
-                        allow[t * W + j] = col_m[t];
-                        if (s.extra[0] == 0) continue;
-                        wlg[(sl * Xg.log_rows + 3 + t - r0) * W + j] = col_x[t];
-                        alg[(sl * Xg.log_rows + 3 + t - r0) * W + j] = if (d.kind == .mlp) ulp * @abs(col_x[t]) + floor else 0;
+                        if (s.extra[0] != 0) wlg[(sl * Xg.log_rows + 3 + t - r0) * W + j] = col_x[t];
                     }
                     for (0..3) |r| {
                         wst[(sl * 3 + r) * W + j] = w.last[r];
-                        ast[(sl * 3 + r) * W + j] = ulp * @abs(w.last[r]) + floor;
                         if (s.extra[0] == 1) wlg[(sl * Xg.log_rows + r) * W + j] = w.first[r];
                     }
                 }
             }
-            if (s.compare(out, (if (pair(d.kind)) 0 else o) + which, want, allow, gate, "conv")) |why| return why;
-            if (s.compare(out, st + which, wst, ast, gate, "conv state")) |why| return why;
-            if (s.extra[0] == 1) if (s.compare(out, 0, wlg, alg, gate, "conv log")) |why| return why;
+            if (s.exact(out, (if (pair(d.kind)) 0 else o) + which, want, "conv")) |why| return why;
+            if (s.exact(out, st + which, wst, "conv state")) |why| return why;
+            if (s.extra[0] == 1) if (s.exact(out, 0, wlg, "conv log")) |why| return why;
         }
         return null;
     }

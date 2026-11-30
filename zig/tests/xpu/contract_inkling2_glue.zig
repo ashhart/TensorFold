@@ -43,6 +43,17 @@ pub const registrations = blk: {
         .{ .op = .head, .mode = .frozen, .plant = .recip },
         .{ .op = .router, .mode = .frozen, .plant = .slice },
         .{ .op = .proj, .mode = .frozen, .plant = .slice },
+        // the same faults against the host models alone: the old bounds let each one by
+        .{ .op = .embed, .plant = .round },
+        .{ .op = .conv, .plant = .round },
+        .{ .op = .mix, .plant = .round },
+        .{ .op = .router, .plant = .fold },
+        .{ .op = .head, .plant = .fold },
+        // and the builtins: exp, rsqrt and tanh each swapped for a formula that is a few ulp off, inside the old bounds
+        .{ .op = .embed, .plant = .math },
+        .{ .op = .mix, .plant = .math },
+        .{ .op = .router, .plant = .math },
+        .{ .op = .head, .plant = .math },
     };
     for (planted) |o| {
         list[n] = o;
@@ -68,7 +79,16 @@ fn kernelName(comptime op: Op) []const u8 {
 
 fn nameOf(comptime o: Options) []const u8 {
     const how = switch (o.mode) {
-        .reference => if (o.op == .proj) "against the DPAS model of its K slices, bit for bit" else if (o.op == .keep) "against the log's rows" else "against float64",
+        .reference => switch (o.op) {
+            .proj => "against the DPAS model of its K slices, bit for bit",
+            .keep => "against the log's rows",
+            .conv => "against the fp32 model of its chain, bit for bit",
+            .topk => "against the fp32 pick, bit for bit",
+            .embed => "against the fp32 model of its chain and the card's own rsqrt, bit for bit",
+            .router => "against the fp32 model of its sums and the card's own exp, bit for bit",
+            .head => "against the DPAS model of its logits and the card's own soft cap, bit for bit",
+            .mix => "against the fp32 model of its sums, weights and norm and the card's own exp and rsqrt, bit for bit",
+        },
         .frozen => "against the frozen ink-xpu-baseline kernel",
         .paths => if (o.op == .conv) "each stream apart, in windows of 8" else "each row apart",
     };
@@ -80,6 +100,8 @@ fn nameOf(comptime o: Options) []const u8 {
         .recip => "control: the soft cap's divide a multiply by the inverse, ",
         .tie => "control: ties to the higher id, ",
         .slice => "control: the last K slice read as the first, ",
+        .fold => "control: the slices after the first added last to first, ",
+        .math => "control: exp, rsqrt and tanh a few ulp off, ",
     };
     return std.fmt.comptimePrint("{s}inkling2 xpu glue {s} {s}{s}", .{ what, kernelName(o.op), how, chip });
 }

@@ -4,6 +4,7 @@ const core = @import("core");
 const Xg = @import("inkling2_xpu").glue;
 const rig_ = @import("contract_rig.zig");
 const shim = @import("contract_inkling2_dev.zig");
+pub const probe = @import("contract_probe.zig");
 
 pub const ref = core.inkling2_attn_ref;
 pub const c = core.spec;
@@ -15,7 +16,7 @@ pub const Op = enum { embed, mix, conv, keep, router, topk, head, proj };
 /// What gate 3 compares with: float64 and bounds; the frozen baseline kernel's bytes; the same op's other path's bytes.
 pub const Mode = enum { reference, frozen, paths };
 /// A planted fault: the image it is built in (contract_inkling2_glue_controls.cl).
-pub const Plant = enum { none, sum, round, recip, tie, slice };
+pub const Plant = enum { none, sum, round, recip, tie, slice, fold, math };
 pub const Options = struct { op: Op, mode: Mode = .reference, tiny: bool = false, plant: Plant = .none };
 pub const Kind = enum { f32, bf16, i32 };
 pub const head_vocab = 8208;
@@ -58,6 +59,8 @@ pub const Case = struct {
             .recip => .c_recip,
             .tie => .c_tie,
             .slice => .c_slice,
+            .fold => .c_fold,
+            .math => .c_math,
         };
         var kern = try G.Kernels.load(&dev.ctx, rig_.blob(img), geo);
         errdefer kern.unload();
@@ -152,15 +155,25 @@ pub const Case = struct {
         return ref.bits(x);
     }
 
+    pub const bf32 = probe.bf32;
+    pub const toBf = probe.toBf;
+    pub const bfr = probe.bfr;
+    pub const reduce16 = probe.reduce16;
+
+    /// Element j of `bytes` read as `kind`, as float64.
+    pub fn elem(kind: Kind, bytes: []const u8, j: usize) f64 {
+        return switch (kind) {
+            .f32 => @as(f32, @bitCast(std.mem.readInt(u32, bytes[4 * j ..][0..4], .little))),
+            .bf16 => c.fromBf16(std.mem.readInt(u16, bytes[2 * j ..][0..2], .little)),
+            .i32 => @floatFromInt(std.mem.readInt(i32, bytes[4 * j ..][0..4], .little)),
+        };
+    }
+
     /// Output slot i's element j as float64 from the concatenated outputs.
     pub fn at(self: *const Case, out: []const u8, slot: usize, j: usize) f64 {
         var off: usize = 0;
         for (self.len[0..slot]) |l| off += l;
-        return switch (self.kind[slot]) {
-            .f32 => @as(f32, @bitCast(std.mem.readInt(u32, out[off + 4 * j ..][0..4], .little))),
-            .bf16 => c.fromBf16(std.mem.readInt(u16, out[off + 2 * j ..][0..2], .little)),
-            .i32 => @floatFromInt(std.mem.readInt(i32, out[off + 4 * j ..][0..4], .little)),
-        };
+        return elem(self.kind[slot], out[off..], j);
     }
 
     /// Slot i against float64: classes equal everywhere, and (at shapes) |got - want| within allow[j].
@@ -170,6 +183,24 @@ pub const Case = struct {
             if (c.classOf(got) != c.classOf(w)) return self.fail("{s}[{d}] is {e} where float64 gives {e}", .{ what, j, got, w });
             if (gate == .shapes and std.math.isFinite(w) and !(@abs(got - w) <= allow[j]))
                 return self.fail("{s}[{d}] is {e} where float64 gives {e}: {d:.2} of its bound {e}", .{ what, j, got, w, @abs(got - w) / allow[j], allow[j] });
+        }
+        return null;
+    }
+
+    /// Slot i against a host model of the card's arithmetic: bit for bit, a zero with its sign, NaN with NaN.
+    pub fn exact(self: *Case, out: []const u8, slot: usize, want: []const f64, what: []const u8) ?[]const u8 {
+        var off: usize = 0;
+        for (self.len[0..slot]) |l| off += l;
+        return self.exactBytes(self.kind[slot], out[off..], want, what);
+    }
+
+    /// The same for `bytes` of `kind` that are not an output slot (a launch the check made itself).
+    pub fn exactBytes(self: *Case, kind: Kind, bytes: []const u8, want: []const f64, what: []const u8) ?[]const u8 {
+        for (want, 0..) |w, j| {
+            const got = elem(kind, bytes, j);
+            if (std.math.isNan(got) and std.math.isNan(w)) continue;
+            if (got != w or std.math.signbit(got) != std.math.signbit(w))
+                return self.fail("{s}[{d}] is {e} where the host model of the device's arithmetic gives {e}", .{ what, j, got, w });
         }
         return null;
     }

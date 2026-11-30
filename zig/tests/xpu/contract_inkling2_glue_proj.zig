@@ -23,21 +23,15 @@ const proj_tiny = [_]c.Shape{ shp(8, 1620, .global), shp(1, 1620, .global), shp(
 
 const slices = 8; // ink2_proj's PKS
 
-fn toBf(f: f32) u16 {
-    const u: u32 = @bitCast(f);
-    if (u & 0x7fffffff > 0x7f800000) return @intCast((u >> 16) | 0x40);
-    return @intCast((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
-}
-
 /// One output: eight chains of K / 8 inputs in K = 16 DPAS calls from +0, added in slice order in fp32, bf16 by RNE.
-fn modeled(w: []const u32, x: []const u32) !u16 {
+pub fn modeled(w: []const u32, x: []const u32) !u16 {
     const kc = w.len / slices;
     var s: f32 = 0;
     for (0..slices) |p| {
         const part = try dpas.dot(.bf16, w[p * kc ..][0..kc], x[p * kc ..][0..kc], 0.0);
         s = if (p == 0) part else s + part;
     }
-    return toBf(s);
+    return Case.toBf(s);
 }
 
 pub const proj = struct {
