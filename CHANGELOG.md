@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext: decode FP8 PLE rows through a per-table BF16 LUT (#5631). Thanks to @kckylechen1.
+
 - cuda: GLM glue and index warp reductions through tf_common (P3 of #4861) (#5694). Thanks to @devopsfortunato.
 
 - Cortheon: Spanish research requests (including accented capitals) route to research, and small-context servers get a research budget sized to their window; the full-context planner text is unchanged (#5325).
