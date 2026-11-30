@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { McpHost, createMcpServer } from './mcp-client'
-import type { McpServerConfig } from './types'
+import type { McpServerConfig, McpServerRuntime } from './types'
 
 interface RpcMessage {
   id?: string | number
@@ -13,7 +13,11 @@ interface RpcMessage {
 }
 
 interface StdioInternals {
-  getState(config: McpServerConfig): { pending: Map<string | number, unknown> }
+  getState(config: McpServerConfig): {
+    pending: Map<string | number, unknown>
+    runtime: McpServerRuntime
+    proc: unknown
+  }
   request(state: unknown, method: string, params?: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<unknown>
 }
 
@@ -76,6 +80,34 @@ async function main() {
     const replyTool = host.toolDefinitions().find((candidate) => candidate.name === 'reply')
     assert.ok(tool)
     assert.ok(replyTool)
+    const connectedRuntime = state.runtime
+    const connectedProcess = state.proc
+    const disconnectedAbort = new AbortController()
+    const disconnectedListeners = trackAbortListeners(disconnectedAbort.signal)
+    disconnectedAbort.abort()
+    const beforeDisconnectedAbort = await messages()
+    const connect = host.connect
+    let reconnects = 0
+    host.connect = async (id, expectedFingerprint) => {
+      reconnects++
+      return connect.call(host, id, expectedFingerprint)
+    }
+    state.runtime = { ...state.runtime, status: 'errored', lastError: 'Retained catalog after transport failure.' }
+    try {
+      await Promise.race([
+        assert.rejects(host.callTool(tool.callName, {}, disconnectedAbort.signal), /cancelled/),
+        sleep(1000, undefined, { ref: false }).then(() => {
+          throw new Error('Disconnected pre-abort did not reject promptly.')
+        }),
+      ])
+      assert.equal(reconnects, 0)
+      assert.equal(state.proc, connectedProcess)
+      assert.deepEqual(await messages(), beforeDisconnectedAbort)
+      assert.deepEqual(disconnectedListeners, { added: 0, removed: 0 })
+    } finally {
+      state.runtime = connectedRuntime
+      host.connect = connect
+    }
 
     const preAbort = new AbortController()
     const preListeners = trackAbortListeners(preAbort.signal)
