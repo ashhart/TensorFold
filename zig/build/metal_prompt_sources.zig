@@ -7,6 +7,11 @@ fn inventoryModule(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     const inventory = b.createModule(.{ .root_source_file = b.path("zig/metal_runtime_inventory.zig"), .target = target, .optimize = .debug, .link_libc = true });
     var imports = engine.import_table.iterator();
     while (imports.next()) |entry| inventory.addImport(entry.key_ptr.*, entry.value_ptr.*);
+    if (!inventory.import_table.contains("engine_api")) {
+        const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .link_libc = true });
+        api.addImport("lanes", engine.import_table.get("lanes").?);
+        inventory.addImport("engine_api", api);
+    }
     inventory.addImport("metal", assembly);
     inventory.addImport("core", inventory);
     inline for (.{ "bf16_topk_gpu", "tree_round_gpu", "tree_commit_gpu", "draft_ops" }, .{ "bf16_topk_sources", "tree_round_sources", "tree_commit_sources", "draft_ops_sources" }) |owner, name| {
