@@ -32,7 +32,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .dependOn(&b.addInstallArtifact(bench, .{}).step);
     const core_host = b.addRunArtifact(b.addTest(.{ .root_module = exl3_core }));
     core_host.setCwd(b.path("."));
-    const host = b.addRunArtifact(b.addTest(.{ .root_module = projection }));
+    const host_artifact = b.addTest(.{ .root_module = projection });
+    const host = b.addRunArtifact(host_artifact);
     host.setCwd(b.path("."));
     const oracle_tests = b.addRunArtifact(b.addTest(.{ .root_module = bench.root_module }));
     oracle_tests.setCwd(b.path("."));
@@ -55,6 +56,12 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .link_libc = true,
         .imports = imports,
     }) });
+    const compile = b.step("compile-exl3-host", "Compile the actual EXL3 host, oracle and GPU test objects with the target SDK");
+    for ([_]*std.Build.Module{ projection, bench.root_module, gpu.root_module }, 0..) |root, i| {
+        const object = b.addTest(.{ .name = b.fmt("exl3-object-{d}", .{i}), .root_module = root, .emit_object = true });
+        _ = object.getEmittedBin();
+        compile.dependOn(&object.step);
+    }
     const gpu_run = b.addRunArtifact(gpu);
     gpu_run.setCwd(b.path("."));
     b.step("test-exl3-gpu", "EXL3 Metal arithmetic, row windows, routes and validation regressions")

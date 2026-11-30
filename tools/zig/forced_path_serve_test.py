@@ -22,6 +22,38 @@ def reply(ids: list[int]) -> dict:
 
 
 class SweepTest(unittest.TestCase):
+    def setUp(self) -> None:
+        port = patch.object(sweep, "free_port", return_value=18080)
+        port.start()
+        self.addCleanup(port.stop)
+
+    def test_sampling_arm_uses_its_matched_reference(self) -> None:
+        switches = [{"family": "inkling2", "backend": "metal", "name": "DRAW_MODE",
+                     "alternatives": [{"value": "full", "baseline": {"value": "full", "reference": True}}]}]
+        calls = []
+        def visit(switch, case):
+            calls.append(case)
+            return reply([9] if case.get("value") == "full" else [1])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sweep.run_switches(switches, visit))
+        self.assertEqual([{"value": "full", "reference": True},
+                          {"value": "full", "baseline": {"value": "full", "reference": True}}], calls)
+
+    def test_changed_kernel_output_fails_even_when_top_tokens_match(self) -> None:
+        switch = {"family": "qwen35", "backend": "vulkan", "name": "PROJECT_TILED"}
+        base = {**reply([4, 7]), "witness": "a" * 64}
+        other = {**reply([4, 7]), "witness": "b" * 64}
+        line, ok = sweep.result_line(switch, {"value": "projectTiled"}, base, other)
+        self.assertFalse(ok)
+        self.assertIn("kernel output", line)
+
+    def test_cache_policy_rows_require_real_pressure_and_equal_tokens(self) -> None:
+        document = json.loads((Path(__file__).parent / "forced_path_qwen35.json").read_text())
+        for name in ["TF_CACHE_EVICT", "TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS", "TF_QWEN_REQUEST_STARTS"]:
+            switch = next(x for x in document["switches"] if x["name"] == name)
+            self.assertEqual("cache-victims", switch["requires"]["scenario"])
+            self.assertTrue(all(c.get("expect", "equal") == "equal" for c in switch["alternatives"]))
+
     def test_first_difference_includes_suffix_and_exact_ids(self) -> None:
         self.assertIsNone(sweep.first_difference([4, 5], [4, 5]))
         self.assertEqual(1, sweep.first_difference([4, 5], [4, 7]))
