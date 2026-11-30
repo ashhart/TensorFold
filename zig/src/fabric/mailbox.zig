@@ -196,12 +196,27 @@ pub const Service = struct {
     box: *const Mailbox,
     words: Words,
     last: u32,
-    staged: u64, // the staged word as this service left it; only a new session's offer clears it
+    staged: u64, // the staged word as this service left it, never 0: only a new session's offer clears it
+
+    /// A staged word with sequence 0 (empty, so the daemon sends nothing) that is not 0, so its clearing shows.
+    const idle = layout.word(0, 1);
 
     /// A request left from an earlier service is not for this one.
     pub fn init(box: *const Mailbox, ws: Words) Service {
-        const staged = words.load(box.wordAt(box.req + layout.staged_word));
-        return .{ .box = box, .words = ws, .last = layout.seqOf(words.load(box.wordAt(layout.request_word))), .staged = staged };
+        var s: Service = .{ .box = box, .words = ws, .last = layout.seqOf(words.load(box.wordAt(layout.request_word))), .staged = 0 };
+        s.settle();
+        return s;
+    }
+
+    fn stagedWord(s: *const Service) *u64 {
+        return s.box.wordAt(s.box.req + layout.staged_word);
+    }
+
+    /// A cleared staged word is marked idle, and `staged` holds the word as it now stands.
+    fn settle(s: *Service) void {
+        var seen = words.load(s.stagedWord());
+        while (seen == 0) seen = @cmpxchgStrong(u64, s.stagedWord(), 0, idle, .acq_rel, .acquire) orelse idle;
+        s.staged = seen;
     }
 
     pub fn next(s: *Service, timeout_ns: u64) Error!?Request {
@@ -216,22 +231,27 @@ pub const Service = struct {
 
     /// A new session's offer (rpcd_listen.c) clears the request and staged words; its client counts from 1 again.
     fn follow(s: *Service) void {
-        const staged = words.load(s.box.wordAt(s.box.req + layout.staged_word));
+        const staged = words.load(s.stagedWord());
         // the staged word stays cleared until this service answers, so an offer is seen after the first call lands too
         if (staged == s.staged and words.load(s.box.wordAt(layout.request_word)) != 0) return;
-        s.staged = staged;
         s.last = 0;
+        if (staged != s.staged) s.settle();
     }
 
     pub fn replyArea(s: *const Service) []u8 {
         return s.box.replyPayload();
     }
 
-    /// Hand the first `len` bytes of the reply area to the daemon as the answer to `seq`.
+    /// Hand the first `len` bytes of the reply area to the daemon as the answer to `seq`, unless that call is stale.
     pub fn publish(s: *Service, seq: u32, len: usize) Error!void {
         if (len > s.box.rep - layout.ctrl) return error.TooLarge;
-        s.staged = layout.word(seq, @intCast(len));
-        s.words.store(s.box.wordAt(s.box.req + layout.staged_word), s.staged);
+        const w = layout.word(seq, @intCast(len));
+        // one atomic step against the offer's clearing: a cleared word means `seq` was the last session's call
+        if (@cmpxchgStrong(u64, s.stagedWord(), s.staged, w, .acq_rel, .acquire) != null) {
+            s.last = 0; // its reply goes nowhere, and the new session's client counts from 1
+            return s.settle();
+        }
+        s.staged = w;
     }
 };
 
@@ -321,4 +341,28 @@ test "a service answers a new session's call 1 that landed before it looked, aft
         try s.publish(r.seq, 2);
         try std.testing.expectEqual(@as(?Request, null), try s.next(1_000_000)); // an answered call is not served twice
     }
+}
+
+test "a reply to the last session's call 1, staged after a new session's offer, neither answers nor hides its call 1" {
+    const mem = try allocFake(layout.segment, layout.segment);
+    defer std.posix.munmap(mem);
+    const box = try Mailbox.fromMemory(mem);
+    const staged = box.wordAt(box.req + layout.staged_word);
+    var s = Service.init(&box, words.native);
+    @memcpy(box.requestPayload()[0..3], "old");
+    words.native.store(box.wordAt(layout.request_word), layout.word(1, 3));
+    const old = (try s.next(100 * std.time.ns_per_ms)).?; // the old session's call 1, being answered
+    // meanwhile a new session's offer clears both words, and its client's call 1 lands
+    words.native.store(box.wordAt(layout.request_word), 0);
+    words.native.store(staged, 0);
+    @memcpy(box.requestPayload()[0..3], "new");
+    words.native.store(box.wordAt(layout.request_word), layout.word(1, 3));
+    try s.publish(old.seq, 2); // only now is the old call's reply staged
+    try std.testing.expectEqual(@as(u32, 0), layout.seqOf(words.load(staged))); // so no stale reply 1 waits to be sent
+    const r = (try s.next(100 * std.time.ns_per_ms)) orelse return error.TestNewSessionUnanswered;
+    try std.testing.expectEqual(@as(u32, 1), r.seq);
+    try std.testing.expectEqualStrings("new", r.payload);
+    try s.publish(r.seq, 3);
+    try std.testing.expectEqual(layout.word(1, 3), words.load(staged));
+    try std.testing.expectEqual(@as(?Request, null), try s.next(1_000_000)); // and it is answered once
 }
