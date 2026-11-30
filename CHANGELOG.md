@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: `/metrics` exports `tensorfold:request_prompt_tokens`, each finished request's prompt tokens (cached ones included) as a histogram under vLLM's name, on vLLM's 1-2-5 buckets up to 1M tokens, so dashboards that read vLLM's prompt-length histogram get a p50/p95 from TensorFold too.
+
 - Cortheon: Spanish research requests (including accented capitals) route to research, and small-context servers get a research budget sized to their window; the full-context planner text is unchanged (#5325).
 
 - XPU: the FlashNext standalone runner builds again as well: it also gets its `device_id` import (#5685, thanks @supernovae).
