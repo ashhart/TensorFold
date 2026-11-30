@@ -8,6 +8,8 @@ pub const ref = @import("ref.zig");
 pub const weights = @import("metal_weights.zig");
 pub const forward = @import("metal_forward.zig");
 pub const nvfp4 = @import("metal_blocks").nvfp4_round_metal;
+pub const sparse_rows = @import("metal_blocks").sparse_rows_metal;
+pub const sel = @import("metal_sel.zig");
 
 test {
     _ = @import("metal_forward.zig");

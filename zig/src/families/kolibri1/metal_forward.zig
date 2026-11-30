@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const blocks = @import("metal_blocks");
 const Config = @import("config.zig").Config;
 const wts = @import("metal_weights.zig");
+const msel = @import("metal_sel.zig");
 
 const Ref = blocks.block_rows.Ref;
 const glue = blocks.row_glue;
@@ -21,7 +22,10 @@ pub fn ringSize(rows: usize, window: usize) usize {
 pub var live: usize = 0;
 
 /// Residuals after each layer's attention and MoE halves, fp32 [layers][2][n][D] (n: the call's rows), when given.
-pub const Taps = struct { buf: ?mtl.Buffer = null, picks: ?Picks = null };
+pub const Taps = struct { buf: ?mtl.Buffer = null, picks: ?Picks = null, top: ?Top = null };
+
+/// Indexed layers' picks i32 [layers][past][topk] of the rows past the capacity (`past` of them in the whole run).
+pub const Top = struct { buf: mtl.Buffer, past: usize };
 
 /// Routes u32 [layers][rows][slots]: this call's rows land from row `at` of each layer's `rows`.
 pub const Picks = struct { buf: mtl.Buffer, rows: usize, at: usize };
@@ -51,11 +55,12 @@ pub const Model = struct {
     owned: std.ArrayList(mtl.Buffer) = .empty,
     held: []u32 = &.{}, // per sliding ring slot: the position + 1 its keys belong to (0: none since init)
     fail_after: usize = 0, // tests: the n-th buffer fails with error.Injected (0: never)
+    sel: ?msel.Sel = null, // 1.1 past the capacity: indexed layers attend their own selection
 
     const Scratch = struct { ids: mtl.Buffer, pos: mtl.Buffer, res: mtl.Buffer, x: mtl.Buffer, qkv: mtl.Buffer, q: mtl.Buffer, att: mtl.Buffer, o: mtl.Buffer, mo: mtl.Buffer, mask: mtl.Buffer, logits: mtl.Buffer, moe: [9]mtl.Buffer, one_pick: mtl.Buffer, one_wts: mtl.Buffer };
 
     /// Every buffer the model made (caches, tables, scratch), freed together; `live` counts them across models.
-    fn buffer(m: *Model, bytes: usize) !mtl.Buffer {
+    pub fn buffer(m: *Model, bytes: usize) !mtl.Buffer {
         if (m.fail_after != 0 and m.owned.items.len + 1 == m.fail_after) return error.Injected;
         const b = try m.device.buffer(@max(bytes, 16), mtl.ResourceOptions.shared);
         m.owned.append(m.gpa, b) catch |e| {
@@ -87,7 +92,7 @@ pub const Model = struct {
         const c = w.config;
         const route: moe.Route = .{ .experts = c.experts, .topk = c.top_k, .shared = true };
         try route.check();
-        if (c.v11 and context > c.index.topk) return error.PastEveryKeyContext; // 1.1: Metal has no selection yet
+        if (c.max_context != 0 and context > c.max_context) return error.PastIndexPool; // 1.1: one scoring stage
         var m: Model = .{ .gpa = gpa, .device = device, .queue = undefined, .w = w, .c = c, .context = context, .max_rows = max_rows, .ring = ringSize(max_rows, c.window), .glue = undefined, .rows = undefined, .rows16 = undefined, .moe = undefined, .att = undefined, .route = route, .k = &.{}, .v = &.{}, .cos = undefined, .sin = undefined, .s = undefined, .fp4 = undefined, .fail_after = ctl.fail_after };
         m.held = try gpa.alloc(u32, m.ring);
         @memset(m.held, 0);
@@ -133,10 +138,12 @@ pub const Model = struct {
         m.s = .{ .ids = try m.buffer(r * 4), .pos = try m.buffer(r * 4), .res = try m.buffer(r * d * 4), .x = try m.buffer(r * d * 2), .qkv = try m.buffer(r * c.qkvDim() * 2), .q = try m.buffer(r * c.heads * c.head_dim * 2), .att = try m.buffer(r * c.heads * c.head_dim * 2), .o = try m.buffer(r * d * 2), .mo = try m.buffer(r * d * 2), .mask = try m.buffer(2 * r * cap), .logits = try m.buffer(r * c.vocab * 4), .moe = ms, .one_pick = try m.buffer(r * 4), .one_wts = try m.buffer(r * 4) };
         @memset(m.s.one_pick.slice(u32, r), 0); // a dense layer: every row's one pick is its MLP, at weight 1
         @memset(m.s.one_wts.slice(f32, r), 1);
+        if (msel.wanted(c, context)) m.sel = try msel.Sel.init(&m, ctl.sel, ctl.policy);
         return m;
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.sel) |*x| x.deinit(m.gpa);
         m.freeOwned();
         m.gpa.free(m.k);
         m.gpa.free(m.v);
@@ -188,6 +195,7 @@ pub const Model = struct {
         if (taps) |t| {
             if (t.buf) |b| if (b.length() < c.layers * 2 * n * c.hidden * 4) return error.TapsTooSmall;
             if (t.picks) |pk| if (pk.at + n > pk.rows or pk.buf.length() < c.layers * pk.rows * slots * 4) return error.TapsTooSmall;
+            if (t.top) |tp| if (m.sel) |x| if (m.p + n -| x.cap > tp.past or tp.buf.length() < c.layers * tp.past * x.p.topk * 4) return error.TapsTooSmall;
         }
         const cb = m.queue.commandBuffer();
         var e = cb.compute(.serial);
@@ -206,10 +214,15 @@ pub const Model = struct {
         const sc: moe.Scratch = .{ .logits = .{ .buf = z[0] }, .pick = .{ .buf = z[1] }, .wts = .{ .buf = z[2] }, .bucket = .{ .buf = z[3] }, .members = .{ .buf = z[4] }, .items = .{ .buf = z[5] }, .count = .{ .buf = z[6] }, .act = .{ .buf = z[7] }, .y = .{ .buf = z[8] } };
         for (m.w.layers, 0..) |L, i| {
             try m.attention(e, L, i, n);
+            if (taps) |t| if (t.top) |tp| if (m.sel) |x| if (c.full[i] and x.first(m.p, n) < n) {
+                const from = x.first(m.p, n);
+                const k = x.p.topk;
+                e = tap(cb, e, x.top, from * k * 4, tp.buf, (i * tp.past + m.p + from - x.cap) * k * 4, (n - from) * k * 4);
+            };
             m.glue.addRms(e, .{ .buf = m.s.o }, .{ .buf = m.s.res }, L.post_attn_norm, L.pre_moe_norm, .{ .buf = m.s.x }, ga);
             e.barrier();
             if (taps) |t| if (t.buf) |b| {
-                e = tap(cb, e, m.s.res, b, i * 2 * n * d * 4, n * d * 4);
+                e = tap(cb, e, m.s.res, 0, b, i * 2 * n * d * 4, n * d * 4);
             };
             if (L.router) |router| {
                 try moe.encode(e, m.moe, m.rows, m.route, .{ .buf = m.s.x }, d, n, router, L.bias.?, L.experts, sc, .{ .buf = m.s.mo });
@@ -224,10 +237,10 @@ pub const Model = struct {
             m.glue.addRms(e, .{ .buf = m.s.mo }, .{ .buf = m.s.res }, L.post_moe_norm, next, .{ .buf = m.s.x }, ga);
             e.barrier();
             if (taps) |t| if (t.buf) |b| {
-                e = tap(cb, e, m.s.res, b, (i * 2 + 1) * n * d * 4, n * d * 4);
+                e = tap(cb, e, m.s.res, 0, b, (i * 2 + 1) * n * d * 4, n * d * 4);
             };
             if (taps) |t| if (t.picks) |pk| if (L.router != null) { // a dense layer: rows stay as given
-                e = tap(cb, e, z[1], pk.buf, (i * pk.rows + pk.at) * slots * 4, n * slots * 4);
+                e = tap(cb, e, z[1], 0, pk.buf, (i * pk.rows + pk.at) * slots * 4, n * slots * 4);
             };
         }
         const first = if (all) 0 else n - 1;
@@ -245,10 +258,10 @@ pub const Model = struct {
     }
 
     /// The residual's rows copied into the taps between two compute passes of the same command buffer.
-    fn tap(cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, from: mtl.Buffer, to: mtl.Buffer, at: usize, bytes: usize) mtl.ComputeEncoder {
+    fn tap(cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, from: mtl.Buffer, from_at: usize, to: mtl.Buffer, at: usize, bytes: usize) mtl.ComputeEncoder {
         e.end();
         const b = cb.blit();
-        b.copy(from, 0, to, at, bytes);
+        b.copy(from, from_at, to, at, bytes);
         b.end();
         return cb.compute(.serial);
     }
@@ -278,6 +291,8 @@ pub const Model = struct {
         const keys = if (full) last + 1 else m.slidingKeys(last);
         const scale: f32 = @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(dh))));
         const base = if (full) n * m.ring else 0;
+        // past the capacity an indexed layer's rows attend their own lists: their mask rows rewritten
+        if (full) if (m.sel) |*x| try x.rows(e, m, i, n, .{ .buf = m.s.mask, .off = base }, keys);
         var at: usize = 0;
         while (at < n) : (at += 16) {
             const r = @min(16, n - at);
@@ -306,8 +321,8 @@ fn project(e: mtl.ComputeEncoder, p: br.Pipes, elt: usize, x: Ref, w: [2]Ref, ou
     }
 }
 
-/// Planted faults by block (0: none), for the selftest's whole-forward controls; fail_after: an injected late error.
-pub const Ctl = struct { glue: u8 = 0, rows: u8 = 0, moe: u8 = 0, fp4: u8 = 0, kv: u8 = 0, fail_after: usize = 0 };
+/// Planted faults by block (0: none; sel: sparse_rows.metal, policy: metal_sel.zig); fail_after: a late error.
+pub const Ctl = struct { glue: u8 = 0, rows: u8 = 0, moe: u8 = 0, fp4: u8 = 0, kv: u8 = 0, sel: u8 = 0, policy: u8 = 0, fail_after: usize = 0 };
 
 /// A dense layer's MLP as a one-expert route: picks 0 at weight 1, through the same plan, products and combine.
 const dense_route: moe.Route = .{ .experts = 1, .topk = 1, .shared = false };

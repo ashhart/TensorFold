@@ -18,7 +18,9 @@ const usage =
     \\         refused unless its manifest names SHA (the full CUDA head, required); each checkpoint dir must be fresh
     \\         matched by sha256; every token and route must equal CUDA's on the -exact cases (others: info);
     \\         plant glue/rows/moe as above, fp4:1-3 (NVFP4 ties away, reciprocal, none), kv:1 (a 1.1 reader on the
-    \\         layer before its source), token:1 / route:1 on the copy of CUDA's dump, or cache:1 (a K bit flipped
+    \\         layer before its source), sel:1-5 (selection: Q not rounded, heads reversed, ties to the higher ID,
+    \\         bf16 keys, a pick short), policy:1-3 (a local key short, a sink short, local and sink swapped),
+    \\         token:1 / route:1 on the copy of CUDA's dump, or cache:1 (a K bit flipped
     \\         by each call past position 0, so only B carries it: Metal A == B must fail)
     \\         a CUDA `kolibri-layer` dump instead: its repacked real layer DUMP/real, matched by sha256, gated
     \\         only with --layer N --model-rev SHA naming the layer and the release revision it must be (from outside):
@@ -137,8 +139,10 @@ const Plant = struct { ctl: fwd.Ctl = .{}, host: exact.Plant = .none };
 fn plant(text: []const u8) !Plant {
     const colon = std.mem.indexOfScalar(u8, text, ':') orelse return error.Usage;
     const n = try std.fmt.parseInt(u8, text[colon + 1 ..], 10);
-    if (n == 0 or n > 3) return error.Usage;
     const block = text[0..colon];
+    if (std.mem.eql(u8, block, "sel") and n >= 1 and n <= 5) return .{ .ctl = .{ .sel = n } };
+    if (n == 0 or n > 3) return error.Usage;
+    if (std.mem.eql(u8, block, "policy")) return .{ .ctl = .{ .policy = n } };
     if (std.mem.eql(u8, block, "glue")) return .{ .ctl = .{ .glue = n } };
     if (std.mem.eql(u8, block, "rows")) return .{ .ctl = .{ .rows = n } };
     if (std.mem.eql(u8, block, "moe")) return .{ .ctl = .{ .moe = n } };
@@ -180,7 +184,7 @@ fn against(init: std.process.Init, args: []const [:0]const u8) !u8 {
     var arena: std.heap.ArenaAllocator = .init(init.gpa);
     defer arena.deinit();
     const ok = try vs.run(arena.allocator(), init.gpa, init.io, args[0], expect.?, want, base, ctl, host);
-    const planted = ctl.glue + ctl.rows + ctl.moe + ctl.fp4 + ctl.kv != 0 or host != .none;
+    const planted = ctl.glue + ctl.rows + ctl.moe + ctl.fp4 + ctl.kv + ctl.sel + ctl.policy != 0 or host != .none;
     std.debug.print("{s} kolibri1 metal against cuda{s}\n", .{ if (ok) "PASS" else "FAIL", if (planted) " (planted)" else "" });
     return if (ok) 0 else 1;
 }
@@ -253,7 +257,7 @@ pub fn main(init: std.process.Init) !u8 {
     const picks_buf = try device.buffer(c.layers * tokens_n * slots * 4, mtl.ResourceOptions.shared);
     defer picks_buf.deinit();
     const t0 = std.Io.Clock.awake.now(io);
-    const one = try exact.run(a, &big, ids, tokens_n, tokens_n, taps_buf, picks_buf);
+    const one = try exact.run(a, &big, ids, tokens_n, tokens_n, taps_buf, picks_buf, null);
     const ms = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
     std.debug.print("info A forward: {d} rows in one call, {d:.1} ms wall (first call, with taps)\n", .{ tokens_n, ms });
     const got = try a.dupe(u32, picks_buf.slice(u32, c.layers * tokens_n * slots));
@@ -271,12 +275,12 @@ pub fn main(init: std.process.Init) !u8 {
     };
     ok = try local(a, &map, c, tapped, got) and ok;
     try big.rewind(0);
-    ok = sameBytes("A again", one, try exact.run(a, &big, ids, tokens_n, tokens_n, null, null)) and ok;
+    ok = sameBytes("A again", one, try exact.run(a, &big, ids, tokens_n, tokens_n, null, null, null)) and ok;
 
     // B: 16-row calls, then one row at a time past the ring's wrap, against the reference on B's own routes
     var small = try fwd.Model.init(gpa, device, &w, tokens_n, 16, ctl);
     defer small.deinit();
-    const chunked = try exact.run(a, &small, ids, 16, 592, null, picks_buf);
+    const chunked = try exact.run(a, &small, ids, 16, 592, null, picks_buf, null);
     const want_b = try forced(a, &map, c, ids, picks_buf.slice(u32, c.layers * tokens_n * slots), "B", &ok);
     st = .{};
     compare(&st, chunked, want_b.logits, c.vocab, true);
@@ -286,14 +290,14 @@ pub fn main(init: std.process.Init) !u8 {
     // C: 64 rows past a shared prefix, back to the prefix: the same rows again, then another suffix, == fresh
     var fork = try fwd.Model.init(gpa, device, &w, tokens_n, 16, ctl);
     defer fork.deinit();
-    const first = try exact.run(a, &fork, ids[0 .. prefix + 64], 16, prefix + 64, null, null);
+    const first = try exact.run(a, &fork, ids[0 .. prefix + 64], 16, prefix + 64, null, null, null);
     try fork.rewind(prefix);
-    ok = sameBytes("C same suffix resumed == first", try exact.run(a, &fork, ids[prefix..][0..64], 16, 64, null, null), first[prefix * c.vocab ..]) and ok;
+    ok = sameBytes("C same suffix resumed == first", try exact.run(a, &fork, ids[prefix..][0..64], 16, 64, null, null, null), first[prefix * c.vocab ..]) and ok;
     try fork.rewind(prefix);
-    const forked = try exact.run(a, &fork, other[prefix..], 16, tokens_n - prefix, null, null);
+    const forked = try exact.run(a, &fork, other[prefix..], 16, tokens_n - prefix, null, null, null);
     var fresh = try fwd.Model.init(gpa, device, &w, tokens_n, 16, ctl);
     defer fresh.deinit();
-    const other_fresh = try exact.run(a, &fresh, other, 16, tokens_n, null, null);
+    const other_fresh = try exact.run(a, &fresh, other, 16, tokens_n, null, null, null);
     ok = sameBytes("C other suffix resumed == fresh", forked, other_fresh[prefix * c.vocab ..]) and ok;
     const refused = if (fork.rewind(prefix)) |_| false else |e| e == error.RingOverwritten;
     std.debug.print("{s} C a resume whose window the ring overwrote is refused\n", .{if (refused) "PASS" else "FAIL"});
@@ -305,7 +309,7 @@ pub fn main(init: std.process.Init) !u8 {
     // the start of a context, before any wrap: back to 1 keeps key 0, and resumes as a fresh run that stopped at 1
     var start = try fwd.Model.init(gpa, device, &w, tokens_n, 16, ctl);
     defer start.deinit();
-    _ = try exact.run(a, &start, ids[0..100], 16, 100, null, null);
+    _ = try exact.run(a, &start, ids[0..100], 16, 100, null, null, null);
     try start.rewind(1);
     const resumed = try a.dupe(f32, try start.forward(ids[1..17], true, null));
     var stop = try fwd.Model.init(gpa, device, &w, tokens_n, 16, ctl);
