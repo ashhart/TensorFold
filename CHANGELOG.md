@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- XPU: the FlashNext standalone runner builds again as well: it also gets its `device_id` import (#5685, thanks @supernovae).
+
 - Kolibri-1 on Metal, slice 1: core Metal blocks and a synthetic-checkpoint forward, checked by an exact token and route gate against a float64 reference; no served path changes yet (#5529). Thanks to @jschmied.
 
 - Tests: the start-CLI Ctrl-C test for deferred downloads works when the test runner was started with SIGINT ignored.
