@@ -34,14 +34,14 @@ pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
     check.pass("kolibri1 fixture: {d} checkpoints, A and B, every row's logits finite and every route written and valid, in {s}", .{ fixture.dump.cases.len, out_path });
 }
 
-/// `kolibri-layer SRC LAYER OUT REV [skip|plant:logit|plant:route]`: one released layer repacked, A/B dumped and gated.
+/// `kolibri-layer SRC LAYER OUT REV [skip|plant:logit|plant:route|faults]`: a released layer repacked, run and gated.
 pub fn layer(gpu: Gpu, src: []const u8, layer_text: []const u8, out_path: []const u8, rev: []const u8, mode: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const at = try std.fmt.parseInt(usize, layer_text, 10);
     const skip = std.mem.eql(u8, mode, "skip");
-    const plant: kolibri1.bound.Plant = if (std.mem.startsWith(u8, mode, "plant:")) std.meta.stringToEnum(kolibri1.bound.Plant, mode[6..]) orelse return error.BadMode else if (skip or mode.len == 0) .none else return error.BadMode;
+    const plant: kolibri1.bound.Plant = if (std.mem.startsWith(u8, mode, "plant:")) std.meta.stringToEnum(kolibri1.bound.Plant, mode[6..]) orelse return error.BadMode else if (skip or mode.len == 0) .none else if (std.mem.eql(u8, mode, "faults")) return faults(gpu, a, src, at, out_path) else return error.BadMode;
     var d = try Dump.open(gpu, a, out_path, rev, "kolibri1-layer 1");
     defer d.out.close(gpu.io);
     // the release's provenance is required: the manifest names the model revision the layer came from
@@ -69,6 +69,36 @@ pub fn layer(gpu: Gpu, src: []const u8, layer_text: []const u8, out_path: []cons
     try d.case("real", dir, skip);
     try d.finish();
     check.pass("kolibri1 layer: {s} repacked ({d} tensors), A and B finite, routed and within the f64 bound, in {s}", .{ label, copied.len, out_path });
+}
+
+/// `faults`: bug classes run in float64 on the repacked layer (OUT/real, OUT must not hold a dump); each must go red.
+fn faults(gpu: Gpu, a: std.mem.Allocator, src: []const u8, at: usize, out_path: []const u8) !void {
+    const man = try std.fmt.allocPrint(a, "{s}/manifest", .{out_path});
+    if (std.Io.Dir.cwd().access(gpu.io, man, .{})) |_| return error.OutHoldsADump else |e| if (e != error.FileNotFound) return e;
+    const path = try std.fmt.allocPrint(a, "{s}/real", .{out_path});
+    try std.Io.Dir.cwd().createDirPath(gpu.io, path);
+    var dir = try std.Io.Dir.cwd().openDir(gpu.io, path, .{});
+    defer dir.close(gpu.io);
+    _ = try fixture.repack(a, gpu.io, src, "fault check", at, 1024, dir);
+    const c = try kolibri1.config.Config.read(a, gpu.io, path);
+    var ck = try core.checkpoint.Checkpoint.openModel(gpu.gpa, gpu.io, path);
+    defer ck.close();
+    var map = try kolibri1.names.map(gpu.gpa, &ck, c);
+    defer map.deinit();
+    const ids = try a.alloc(u32, tokens_n);
+    var prng = std.Random.DefaultPrng.init(fixture.prompt_seed);
+    fixture.prompt(prng.random(), ids, 1024);
+    const r = try kolibri1.bound.reference(a, &map, c, ids);
+    var missed: usize = 0;
+    for (std.enums.values(kolibri1.ref.Fault)[1..]) |f| {
+        var fa: std.heap.ArenaAllocator = .init(gpu.gpa); // per fault: its runs are freed once judged
+        defer fa.deinit();
+        const passed = try kolibri1.bound.simulate(fa.allocator(), &r, f);
+        std.debug.print("FAULT {t}: {s}\n", .{ f, if (passed) "PASSES the bound" else "red" });
+        missed += @intFromBool(passed);
+    }
+    try check.expect(missed == 0, "kolibri1 layer: {d} simulated bug classes pass the f64 bound", .{missed});
+    check.pass("kolibri1 layer: every simulated bug class goes red under the f64 bound", .{});
 }
 
 const Dump = struct {
