@@ -9,7 +9,6 @@ const tree = @import("tree.zig");
 const kvp = @import("kv_pages.zig");
 const lesson_route = @import("living").lesson_route;
 const max_blocks = @import("learn_shape.zig").max_blocks;
-
 const Buffer = mtl.Buffer;
 const Enc = fwd.Enc;
 const Forward = fwd.Forward;
@@ -193,6 +192,8 @@ pub fn moe(f: Forward, e: *Enc, m: wts.Moe, next: anytype, rows: usize, eps: f32
         e.run(.{ 512, 1, 1 }, .{ 512, 1, 1 });
         groups = @min(pairs, c.experts);
     }
+    const tap_m = @import("../../core/route_tap_metal.zig");
+    if (tap_m.live()) tap_m.blit(e.e, f.k.get("tf_copy_u32"), s.idx, 0, s.wt, 0, rows, c.top_k);
     if (s.route_log) |log| {
         f.copyIds(e, s.idx, 0, log, s.route_at * pairs * 4, pairs);
         s.route_at += 1;
