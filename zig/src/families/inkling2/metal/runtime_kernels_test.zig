@@ -34,6 +34,7 @@ test "runtime source is the one exported source and every helper has one launch 
     }
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, "#pragma METAL fp contract(off)"));
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, "struct InkRuntimeArgs { uint count, boundary; };"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, "struct InkCopyRowsArgs { uint count, width, x_stride, y_stride; };"));
 }
 
 test "linear launches bind H=2304 rows and the exact eight-byte argument ABI" {
@@ -41,7 +42,7 @@ test "linear launches bind H=2304 rows and the exact eight-byte argument ABI" {
     try t.expectEqual(@as(usize, 0), @offsetOf(p.RuntimeArgs, "count"));
     try t.expectEqual(@as(usize, 4), @offsetOf(p.RuntimeArgs, "boundary"));
     for (std.enums.values(p.Kind)) |kind| {
-        if (kind == .stage_conv or kind == .stage_conv_segs or kind == .stage_conv_static or kind == .commit_histories) continue;
+        if (kind == .stage_conv or kind == .stage_conv_segs or kind == .stage_conv_static or kind == .commit_histories or kind == .copy_bf16_rows) continue;
         const call = p.Call{ .rows = 7, .n = p.hidden, .k = if (kind == .attention_partial) 4 else 1 };
         try t.expect(p.valid(kind, call));
         const a = p.args(kind, call);
@@ -59,6 +60,16 @@ test "linear launches bind H=2304 rows and the exact eight-byte argument ABI" {
             try t.expect(!p.valid(kind, .{ .rows = 1, .n = p.hidden - 1, .k = call.k }));
         }
     }
+    const rows_call = p.Call{ .rows = 256, .n = p.hidden, .k = 1 };
+    const rows_args = p.copyRowsArgs(rows_call);
+    try t.expectEqual(@as(usize, 16), @sizeOf(p.CopyRowsArgs));
+    try t.expectEqual(@as(usize, 4), @offsetOf(p.CopyRowsArgs, "width"));
+    try t.expectEqual(@as(usize, 8), @offsetOf(p.CopyRowsArgs, "src_stride"));
+    try t.expectEqual(@as(usize, 12), @offsetOf(p.CopyRowsArgs, "dst_stride"));
+    try t.expectEqual(@as(u32, 256 * p.hidden), rows_args.count);
+    try t.expectEqual(@as(u32, 4 * p.hidden), rows_args.src_stride);
+    try t.expectEqual(@as(u32, p.hidden), rows_args.dst_stride);
+    try t.expect(!p.valid(.copy_bf16_rows, .{ .rows = 256, .n = 1024, .k = 1 }));
     try t.expect(!p.valid(.copy_bf16, .{ .rows = 1, .n = 0, .k = 1 }));
     try t.expect(p.valid(.attention_partial, .{ .rows = 1, .n = p.hidden, .k = 0 }));
     try t.expect(!p.valid(.attention_partial, .{ .rows = 1, .n = p.hidden, .k = 5 }));
