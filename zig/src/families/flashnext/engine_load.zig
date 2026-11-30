@@ -133,6 +133,7 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     e.peer_held = 0;
     e.identity_hash = 0;
     e.tree = null;
+    e.ssd_depth = .{};
     e.gate = null;
     e.arena_state = std.heap.ArenaAllocator.init(gpa);
     errdefer e.arena_state.deinit();
