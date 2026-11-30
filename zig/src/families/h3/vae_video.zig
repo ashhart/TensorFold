@@ -303,7 +303,6 @@ pub const Decoder = struct {
         var last_clip_frames: usize = 0;
         const frame_overlap_px: usize = if (token_overlap * pt > lead) token_overlap * pt - lead else 0;
         // the reference pads the latent stream with copies of the last frame up to whole clips
-        const tokens: usize = depth + self.config.token_drop;
         const pad_n: usize = (tokens + chunk - 1) / chunk * chunk - depth;
         const padded = try gpa.alloc(f32, (depth + pad_n) * height * width * self.config.latent_channels);
         defer gpa.free(padded);
