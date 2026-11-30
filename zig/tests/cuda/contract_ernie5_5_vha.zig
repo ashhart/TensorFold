@@ -69,6 +69,7 @@ pub const Vha = struct {
         self.rig.reset();
         const a = self.rig.gpu.gpa;
         a.free(self.o);
+        self.o = &.{};
         self.shape = shape;
         const d = shape.n;
         self.o = try a.alloc(u16, shape.rows * nh * d);

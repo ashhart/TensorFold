@@ -190,6 +190,7 @@ pub const Attn = struct {
     pub fn reference(self: *Attn, want: []f64, mag: []f64) !void {
         const a = self.rig.gpu.gpa;
         a.free(self.tol);
+        self.tol = &.{};
         self.tol = try a.alloc(f64, want.len);
         const kv = try a.alloc(f64, self.w * hd);
         defer a.free(kv);
