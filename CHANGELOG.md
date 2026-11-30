@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(hip): Inkling 2's routed experts under HIP-DOT-Q4, the HIP column's serial dot baseline (#4994). Thanks to @AbrahamCete.
+
 - App: MCP servers over Streamable HTTP, with encrypted endpoint-bound credentials and paginated tool discovery.
 
 - Server: /v1/completions takes a suffix for fill-in-the-middle prompts; requests without a suffix are unchanged (#3528).
