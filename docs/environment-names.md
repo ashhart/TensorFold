@@ -830,6 +830,7 @@ reports the setting's own value, does not count as logging.
 | `TF_STARTUP_RECEIPT` | release, tool | logs |
 | `TF_SURGERY_DUMP` | release, tool, test | logs-content |
 | `TF_TAP_DEBUG` | release, tool, test | logs-content |
+| `TF_TAP_DIAG` | release, tool, test | logs |
 | `TF_TEST_RECEIPTS` | test | logs |
 | `TF_TIMING` | release, tool, test | logs |
 | `TF_TP_ALLOW_HOST_ONLY` | tool | other |

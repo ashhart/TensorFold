@@ -77,7 +77,6 @@ comptime {
     // and a driver that never compiles would only die at first --drafter serve
     _ = &drafter_open.openDrafter;
     _ = &@import("cuda_lilicorr.zig").open;
-
 }
 pub const vision = @import("cuda_vision.zig");
 
