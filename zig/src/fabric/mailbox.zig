@@ -196,13 +196,16 @@ pub const Service = struct {
     box: *const Mailbox,
     words: Words,
     last: u32,
+    staged: u64, // the staged word as this service left it; only a new session's offer clears it
 
     /// A request left from an earlier service is not for this one.
     pub fn init(box: *const Mailbox, ws: Words) Service {
-        return .{ .box = box, .words = ws, .last = layout.seqOf(words.load(box.wordAt(layout.request_word))) };
+        const staged = words.load(box.wordAt(box.req + layout.staged_word));
+        return .{ .box = box, .words = ws, .last = layout.seqOf(words.load(box.wordAt(layout.request_word))), .staged = staged };
     }
 
     pub fn next(s: *Service, timeout_ns: u64) Error!?Request {
+        s.follow();
         const w = s.words.wait(s.box.wordAt(layout.request_word), s.last, false, 100_000, timeout_ns);
         if (w == 0) return null;
         const len = layout.lenOf(w);
@@ -211,14 +214,24 @@ pub const Service = struct {
         return .{ .seq = s.last, .payload = s.box.requestPayload()[0..len] };
     }
 
+    /// A new session's offer (rpcd_listen.c) clears the request and staged words; its client counts from 1 again.
+    fn follow(s: *Service) void {
+        const staged = words.load(s.box.wordAt(s.box.req + layout.staged_word));
+        // the staged word stays cleared until this service answers, so an offer is seen after the first call lands too
+        if (staged == s.staged and words.load(s.box.wordAt(layout.request_word)) != 0) return;
+        s.staged = staged;
+        s.last = 0;
+    }
+
     pub fn replyArea(s: *const Service) []u8 {
         return s.box.replyPayload();
     }
 
     /// Hand the first `len` bytes of the reply area to the daemon as the answer to `seq`.
-    pub fn publish(s: *const Service, seq: u32, len: usize) Error!void {
+    pub fn publish(s: *Service, seq: u32, len: usize) Error!void {
         if (len > s.box.rep - layout.ctrl) return error.TooLarge;
-        s.words.store(s.box.wordAt(s.box.req + layout.staged_word), layout.word(seq, @intCast(len)));
+        s.staged = layout.word(seq, @intCast(len));
+        s.words.store(s.box.wordAt(s.box.req + layout.staged_word), s.staged);
     }
 };
 
@@ -289,4 +302,23 @@ test "a service skips the request an earlier service left and stages its reply w
     @memcpy(s.replyArea()[0..5], "world");
     try s.publish(r.seq, 5);
     try std.testing.expectEqual(layout.word(4, 5), box.wordAt(box.req + layout.staged_word).*);
+}
+
+test "a service answers a new session's call 1 that landed before it looked, after the last session ended at 1" {
+    const mem = try allocFake(layout.segment, layout.segment);
+    defer std.posix.munmap(mem);
+    const box = try Mailbox.fromMemory(mem);
+    var s = Service.init(&box, words.native);
+    for ([_][]const u8{ "first", "again" }) |payload| {
+        // the offer clears both words, then the client's call 1 lands before the service's next look
+        words.native.store(box.wordAt(layout.request_word), 0);
+        words.native.store(box.wordAt(box.req + layout.staged_word), 0);
+        @memcpy(box.requestPayload()[0..payload.len], payload);
+        words.native.store(box.wordAt(layout.request_word), layout.word(1, @intCast(payload.len)));
+        const r = (try s.next(100 * std.time.ns_per_ms)) orelse return error.TestNewSessionUnanswered;
+        try std.testing.expectEqual(@as(u32, 1), r.seq);
+        try std.testing.expectEqualStrings(payload, r.payload);
+        try s.publish(r.seq, 2);
+        try std.testing.expectEqual(@as(?Request, null), try s.next(1_000_000)); // an answered call is not served twice
+    }
 }

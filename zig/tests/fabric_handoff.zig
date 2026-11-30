@@ -355,6 +355,42 @@ test "a link that drops mid-call poisons the client and a new generation is need
     try std.testing.expectEqual(@as(u64, 2), fresh.generation);
 }
 
+test "a reconnecting client's first call is answered when it is sequence 1 again, as the last connection's was" {
+    var link = try fabric.link_fake.Link.init(gpa, half, half, true, .immediate);
+    defer link.deinit();
+    link.up();
+    const mac = link.box(0);
+    const peer = link.box(1);
+    var table: producer.Table = .{ .gpa = gpa, .ttl_ns = std.time.ns_per_s, .clock = clock };
+    defer table.deinit();
+    var p: Producer = .{ .service = mailbox.Service.init(&peer, fabric.words.native), .responder = undefined };
+    p.responder = .{ .gpa = gpa, .table = &table, .out = .{ .area = p.service.replyArea(), .ptr = &p, .publish_fn = Producer.publish }, .model = "org/model" };
+    defer p.responder.deinit();
+    const service = try std.Thread.spawn(.{}, Producer.run, .{&p});
+    defer {
+        p.stop.store(true, .release);
+        service.join();
+    }
+    var client = try mailbox.Client.init(&mac, fabric.words.native, std.time.ns_per_s);
+    const open = fabric.wire.pack(.{ .kind = .open, .handoff = @splat(5) }); // no export yet: each OPEN is told to wait
+    for (0..2) |connection| {
+        if (connection == 1) { // the daemons are stopped: the link drops, and a new connection clears both ends' words
+            link.down();
+            link.up();
+            try client.renew();
+        }
+        var stop: std.atomic.Value(bool) = .init(false);
+        const daemons = try std.Thread.spawn(.{}, fabric.link_fake.Link.run, .{ &link, &stop });
+        defer {
+            stop.store(true, .release);
+            daemons.join();
+        }
+        const reply = try client.call(&open);
+        try std.testing.expectEqual(@as(u32, 1), client.seq);
+        try std.testing.expectEqual(fabric.wire.Kind.wait, fabric.wire.unpack(reply).ok.kind);
+    }
+}
+
 test "the remote prefill source fills whole chunks and commits them as remote, never cacheable" {
     const ps = fabric.prefill_source;
     const State = struct {
