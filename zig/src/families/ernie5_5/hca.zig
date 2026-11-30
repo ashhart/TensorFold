@@ -94,12 +94,12 @@ pub fn windowStart(p: u64) u64 {
 
 /// The compressed rows p sees: every block whose last token, 128 j + 127, is at most p.
 pub fn compressedRows(p: u64) u64 {
-    return (p + 1) / ratio;
+    return p / ratio + @intFromBool(p % ratio == ratio - 1); // (p + 1) / 128 without p + 1
 }
 
 /// The keys p attends: its window's rows, then its compressed rows.
 pub fn keys(p: u64) u64 {
-    return p + 1 - windowStart(p) + compressedRows(p);
+    return p - windowStart(p) + 1 + compressedRows(p);
 }
 
 /// Keys a chunk of the attention's tiles.

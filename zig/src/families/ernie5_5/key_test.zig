@@ -58,3 +58,13 @@ test "check refuses rows narrower than a key and more rows than the grid" {
     try std.testing.expectError(error.KeyShape, k.check(.{ .rows = 1, .os = k.rope }));
     try std.testing.expectError(error.KeyShape, k.check(.{ .rows = @as(usize, std.math.maxInt(i32)) + 1 }));
 }
+
+test "check refuses strides past i64 and strides whose furthest offset, (rows - 1) stride + 127, would pass it" {
+    const top: usize = std.math.maxInt(i64) + 1;
+    try std.testing.expectError(error.KeyShape, k.check(.{ .rows = 1, .ks = top, .os = d })); // the launch's cast traps
+    try k.check(.{ .rows = 2, .ks = top - d, .os = top - d });
+    try std.testing.expectError(error.KeyShape, k.check(.{ .rows = 2, .ks = top - d + 1 }));
+    try std.testing.expectError(error.KeyShape, k.check(.{ .rows = 2, .os = top - d + 1 }));
+    try k.check(.{ .rows = 3, .ks = (top - d) / 2, .os = (top - d) / 2 });
+    try std.testing.expectError(error.KeyShape, k.check(.{ .rows = 3, .ks = (top - d) / 2 + 1 }));
+}

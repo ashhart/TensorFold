@@ -148,6 +148,15 @@ test "a query's keys are vLLM's: the window max(p - 127, 0) .. p, then (p + 1) /
     }
 }
 
+test "compressedRows and keys hold at the end of u64, where p + 1 would wrap" {
+    const end = std.math.maxInt(u64);
+    try std.testing.expectEqual(@as(u64, 1 << 57), h.compressedRows(end)); // 2^64 / 128
+    try std.testing.expectEqual(@as(u64, (1 << 57) - 1), h.compressedRows(end - 1));
+    try std.testing.expectEqual(end - 127, h.windowStart(end));
+    try std.testing.expectEqual(@as(u64, 128 + (1 << 57)), h.keys(end));
+    try std.testing.expectEqual(@as(u64, 128 + (1 << 57) - 1), h.keys(end - 1));
+}
+
 test "a head is vLLM's softmax over its scores and its sink, the sink a zero-value key not scaled by 512^-0.5" {
     const a = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(0x61747464);
@@ -198,6 +207,9 @@ test "attnCheck refuses no heads, keys or chunks, chunks short of the lists' wid
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 1, .nch = 65536 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32) + 1, .heads = 1, .w = 1, .nch = 1 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32), .heads = 65535, .w = 1, .nch = 65535 }));
+    // the finding's shape: w + 511 wrapped before the offsets' guard
+    try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 1, .w = std.math.maxInt(usize), .nch = 1 }));
+    try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 1, .w = std.math.maxInt(usize), .nch = 65535 }));
 }
 
 test "attnCheck counts the widest list's chunks without overflowing" {
