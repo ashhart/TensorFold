@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri-1: Metal against CUDA on the seeded checkpoints, every token and ordered route equal on the decisive cases (#5653). Thanks to @jschmied.
+
 - DeepSeek-V4.1: three ranks' 24-head prefill shares run the padded 32-head core, checked under the kernel contract; serving still refuses three ranks (#5461, refs #2270). Thanks to @Defilan.
 
 - Tools: `tools/bulk_openai.py` runs a JSONL file of requests against an OpenAI-style endpoint with bounded concurrency and safe resume, and `tools/bench_trace.py` replays seeded arrival schedules and judges TTFT, TPOT and end-to-end SLOs together (see docs/bulk-and-trace.md).
