@@ -143,7 +143,10 @@ pub fn flashnextFp8(b: *std.Build, ocloc: []const u8, device: []const u8) std.Bu
     return run.addOutputDirectoryArg("ocloc-flashnext_fp8").path(b, "flashnext_fp8.bin");
 }
 
-const Source = struct { name: []const u8, path: []const u8, inputs: []const []const u8 = &.{} };
+const Source = struct { name: []const u8, path: []const u8, inputs: []const []const u8 = &.{}, options: []const u8 = "" };
+
+/// OpenCL's correctly rounded fp32 `/` and sqrt, for the Inkling 2 images: a quotient's host model is plain IEEE f32.
+const cr = " -cl-fp32-correctly-rounded-divide-sqrt";
 
 const ink2 = "zig/kernels/xpu/inkling2/";
 const contract_images = [_]Source{
@@ -151,16 +154,16 @@ const contract_images = [_]Source{
     .{ .name = "contract_attn_upstream", .path = "zig/kernels/xpu/contract_attn_upstream.cl" },
     .{ .name = "contract_merge_upstream", .path = "zig/kernels/xpu/contract_merge_upstream.cl" },
     .{ .name = "contract_gate_controls", .path = "zig/kernels/xpu/contract_gate_controls.cl" },
-    .{ .name = "inkling2_attention", .path = ink2 ++ "attention.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" } },
-    .{ .name = "contract_inkling2_upstream", .path = "zig/kernels/xpu/contract_inkling2_upstream.cl", .inputs = &.{"zig/kernels/xpu/contract_inkling2_upstream_body.cl"} },
-    .{ .name = "contract_inkling2_controls", .path = "zig/kernels/xpu/contract_inkling2_controls.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" } },
+    .{ .name = "inkling2_attention", .path = ink2 ++ "attention.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr },
+    .{ .name = "contract_inkling2_upstream", .path = "zig/kernels/xpu/contract_inkling2_upstream.cl", .inputs = &.{"zig/kernels/xpu/contract_inkling2_upstream_body.cl"}, .options = cr },
+    .{ .name = "contract_inkling2_controls", .path = "zig/kernels/xpu/contract_inkling2_controls.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr },
 };
 
 fn object(b: *std.Build, ocloc: []const u8, device: []const u8, src: Source) std.Build.LazyPath {
     const run = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
     run.addFileArg(b.path(src.path));
     const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread -I zig/kernels/xpu/qwen27 -I zig/kernels/xpu/inkling2 -I zig/kernels/xpu";
-    run.addArgs(&.{ "-device", device, "-options", opts, "-output_no_suffix", "-output", src.name, "-out_dir" });
+    run.addArgs(&.{ "-device", device, "-options", b.fmt("{s}{s}", .{ opts, src.options }), "-output_no_suffix", "-output", src.name, "-out_dir" });
     run.setCwd(b.path("."));
     run.addFileInput(b.path("zig/kernels/xpu/qwen27/shape.h"));
     for (src.inputs) |input| run.addFileInput(b.path(input));

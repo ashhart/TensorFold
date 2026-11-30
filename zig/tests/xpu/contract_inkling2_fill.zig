@@ -70,6 +70,7 @@ pub const Data = struct {
     stream: []usize = &.{},
 
     pub const makeExactP = fillExactP;
+    const plantTies = fillPlantTies;
 
     pub fn free(d: *Data, a: std.mem.Allocator) void {
         inline for (.{ "q", "kc", "vc", "tab", "sink", "gate", "pos", "stream" }) |f| a.free(@field(d, f));
@@ -198,10 +199,57 @@ fn fillExactP(d: *Data, a: std.mem.Allocator, lay: Layout, seed: u64) !void {
             while (roundedP(score(o.*) - score(top)) == null) o.* = ref.bits(-1 + 2.75 * rng.float(f64));
         }
     }
+    d.plantTies(lay);
 }
 
-/// An exact-P row's bf16(o / l), exact to the bit but one ulp near a tie, as the device's `/` is not correctly rounded.
-pub fn exactP(call: *const ref.Call, r: usize, h: usize, out: []f64, tol: []f64) void {
+/// Biases of P 0.298828125 and 0.138671875 (l = 1.4375): 240 integer triples (v0, v1, v2) put o / l on a bf16 tie.
+const tie_biases = [2]u16{ 0x3f4a, 0x3cab };
+
+/// Rows at position 2 (keys 0 to 2) carry the tie cells: every output of every head is one.
+fn fillPlantTies(d: *Data, lay: Layout) void {
+    const unit = 1 << 13;
+    var w: [2]i64 = undefined;
+    for (&w, tie_biases) |*x, b| x.* = @intFromFloat(roundedP(score(b) - score(ref.bits(2))).? * unit);
+    const l: i64 = unit + w[0] + w[1];
+    var ties: [33 * 33 * 33][3]i8 = undefined;
+    var n: usize = 0;
+    var v0: i64 = -16;
+    while (v0 <= 16) : (v0 += 1) {
+        var v1: i64 = -16;
+        while (v1 <= 16) : (v1 += 1) {
+            var v2: i64 = -16;
+            while (v2 <= 16) : (v2 += 1) {
+                const o = v0 * unit + w[0] * v1 + w[1] * v2;
+                if (o == 0) continue;
+                const g1 = std.math.gcd(@abs(o), @as(u64, @intCast(l)));
+                if (!std.math.isPowerOfTwo(@as(u64, @intCast(l)) / g1)) continue; // o / l is dyadic
+                const q = @abs(o) / g1;
+                if (std.math.log2_int(u64, q >> @intCast(@ctz(q))) != 8) continue; // nine significant bits: the midpoint of two bf16 values
+                ties[n] = .{ @intCast(v0), @intCast(v1), @intCast(v2) };
+                n += 1;
+            }
+        }
+    }
+    const ring: usize = lay.layer.ring;
+    for (0..lay.rows) |r| {
+        if (d.pos[r] != 2) continue;
+        for (0..heads) |h| {
+            const t = d.tab[(r * heads + h) * ref.extent ..][0..ref.extent];
+            t[1] = tie_biases[0];
+            t[2] = tie_biases[1];
+        }
+        for (0..kv) |kvh| {
+            for (0..D) |dim| {
+                const t = ties[(kvh * D + dim) % n];
+                const base = (d.stream[r] * kv + kvh) * ring * D;
+                for (0..3) |k| d.vc[base + (2 - k) * D + dim] = ref.bits(@floatFromInt(t[k]));
+            }
+        }
+    }
+}
+
+/// An exact-P row: o and l are exact in fp32 and the image's `/` is correctly rounded, so out = bf16(fp32(o / l)).
+pub fn exactP(call: *const ref.Call, r: usize, h: usize, out: []f64) void {
     const pos = call.pos[r];
     const lo = if (call.window > 0) (pos + 1) -| call.window else 0;
     const t = call.tab[(r * heads + h) * ref.extent ..][0..ref.extent];
@@ -213,17 +261,7 @@ pub fn exactP(call: *const ref.Call, r: usize, h: usize, out: []f64, tol: []f64)
         l += w;
         for (&o, call.v[(base + p % call.ring) * D ..][0..D]) |*x, v| x.* += w * ref.bf(v);
     }
-    for (out, tol, o) |*y, *e, x| {
-        const q = x / l; // o and l are exact fp32 values: the true quotient
-        y.* = c.fromBf16(c.toBf16(@as(f32, @floatCast(q))));
-        e.* = 0;
-        if (q == 0) continue;
-        const ulp32 = std.math.ldexp(@as(f64, 1), std.math.frexp(q).exponent - 24);
-        for ([_]f64{ -4, 4 }) |k| {
-            const near = c.fromBf16(c.toBf16(@as(f32, @floatCast(q + k * ulp32))));
-            if (near != y.*) e.* = 1.5 * std.math.ldexp(@as(f64, 1), std.math.frexp(y.*).exponent - 8); // 1.5 bf16 ulp
-        }
-    }
+    for (out, o) |*y, x| y.* = c.fromBf16(c.toBf16(@as(f32, @floatCast(x)) / @as(f32, @floatCast(l))));
 }
 
 /// The reference's (row, head) pairs (gate 4: (row, key head) pairs) over up to six threads, each its own buffers.
