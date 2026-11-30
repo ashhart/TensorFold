@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP kernels: Inkling 2's attention at each layer's own bias extent (256 and 128 rows beside Mini's 1,024), zero-padded, with exact extent checks; for tiny-inkling2-mini (#5499, part of #4265). Thanks to @AbrahamCete.
+
 - App: MCP servers over Streamable HTTP, with encrypted endpoint-bound credentials and paginated tool discovery.
 
 - Server: /v1/completions takes a suffix for fill-in-the-middle prompts; requests without a suffix are unchanged (#3528).
