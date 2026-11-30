@@ -25,6 +25,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const launch_filters: []const []const u8 = &.{ "GLM split-K last block:", "GLM fused router", "GLM strict env:", "prefill exact:" };
     const launch_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = launch_filters }));
     b.step("test-glm-launch-host", "GLM launch-cut oracles without devices").dependOn(&launch_run.step);
+    step.dependOn(&launch_run.step);
     step.dependOn(&pdl.step);
     const exl3 = b.createModule(.{ .root_source_file = b.path("zig/glm_exl3_prompt_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "glm", .module = glm }, .{ .name = "cuda", .module = cuda } } });
     const exl3_run = b.addRunArtifact(b.addTest(.{ .root_module = exl3, .filters = &.{"GLM EXL3 prompt:"} }));

@@ -54,6 +54,11 @@ pub fn run(gpu: Gpu) !void {
         for ([_]usize{ 1, 2, 4, 8, 64, 128, 512 }, 0..) |rows, ri| {
             for (0..2) |which| {
                 for (0..2) |round| {
+                    if (which == 0) {
+                        // Poison first: removing the zeroing below makes split-K reduce too early.
+                        try part.fill8(0xa5, s.handle);
+                        try part.fill8(0, s.handle);
+                    }
                     try t0.record(s);
                     for (0..reps) |_| {
                         if (which == 0) try glm.b16.matmul(set, s, x.ptr, k, w.ptr, out_a.ptr, part.ptr, rows, n, k, true) else try glm.mm.matmul(&mk, s, x.ptr, k, tw, out_b.ptr, part.ptr, rows, true, false);
