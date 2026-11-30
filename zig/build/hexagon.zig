@@ -4,9 +4,9 @@ const flags = &.{ "-std=c11", "-O3", "-fno-fast-math", "-ffp-contract=off", "-fn
 
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     const host = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
-    host.addIncludePath(b.path("zig/src/hexagon"));
+    host.addIncludePath(b.path("zig/kernels/hexagon"));
     host.addCSourceFiles(.{
-        .files = &.{ "zig/src/hexagon/scale_kernel.c", "zig/tests/hexagon/test_scale_kernel.c" },
+        .files = &.{ "zig/kernels/hexagon/scale_kernel.c", "zig/tests/hexagon/test_scale_kernel.c" },
         .flags = flags,
     });
     const tests = b.addExecutable(.{ .name = "tf-hexagon-scale-host", .root_module = host });
@@ -14,9 +14,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     host_step.dependOn(&b.addRunArtifact(tests).step);
 
     const host_contract = contractModule(b, b.graph.host);
-    host_contract.addIncludePath(b.path("zig/src/hexagon"));
+    host_contract.addIncludePath(b.path("zig/kernels/hexagon"));
     host_contract.addCSourceFiles(.{
-        .files = &.{ "zig/src/hexagon/scale_kernel.c", "zig/tests/hexagon/sdk/contract_call.c" },
+        .files = &.{ "zig/kernels/hexagon/scale_kernel.c", "zig/tests/hexagon/sdk/contract_call.c" },
         .flags = flags,
     });
     host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_contract })).step);

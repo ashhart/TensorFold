@@ -6,7 +6,7 @@ set -eu
 : "${ARM_CC:?Set the path to the AArch64 Linux C compiler}"
 
 provider=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-kernel="$provider/../../../src/hexagon"
+kernel="$provider/../../../kernels/hexagon"
 out=${OUT_DIR:-"$provider/../../../../zig-out/hexagon-sdk"}
 sdk=$(CDPATH= cd -- "$HEXAGON_SDK_ROOT" && pwd)
 include="$sdk/incs"

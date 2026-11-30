@@ -56,7 +56,8 @@ const Probe = struct {
         b.len = shape.rows * shape.n;
         b.dsp_intact = true;
         @memset(b.dst[0 .. b.len + 2], @as(f32, @bitCast(canary)));
-        p.scale = if (shape.n == 256) 16 else @sqrt(@as(f32, 2560));
+        // Gemma 4 rounds sqrt(hidden_size) to bf16 before scaling embeddings.
+        p.scale = if (shape.n == 256) 16 else 50.5;
         var rng = std.Random.DefaultPrng.init(seed);
         const random = rng.random();
         for (b.src[0..b.len]) |*v| v.* = random.float(f32) * 2 - 1;
