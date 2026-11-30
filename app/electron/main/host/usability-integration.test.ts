@@ -86,6 +86,52 @@ function load(file: string, imports: Record<string, unknown>) {
   new Function('require', 'module', 'exports', output)((id: string) => { assert.ok(id in imports, `Reviewed integration import ${id}`); return imports[id] }, module, module.exports)
   return module.exports
 }
+const inert: unknown = new Proxy(function () {}, {
+  get: (_target, property) => property === 'then' ? undefined : inert,
+  apply: () => inert,
+})
+function loadWorkspaceWithInertImports(imports: Record<string, unknown>) {
+  const module = { exports: { registerMainAppWorkspace: (_deps: unknown) => {} } }
+  const output = ts.transpileModule(readFileSync('electron/main-app-workspace.ts', 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+  }).outputText
+  new Function('require', 'module', 'exports', output)((id: string) => imports[id] ?? inert, module, module.exports)
+  return module.exports
+}
+const forwardRoomRouteHandoff = () => inert
+let workspaceConfig: Record<string, unknown> | undefined, remoteConfig: unknown
+const workspace = loadWorkspaceWithInertImports({
+  './main/host/workspace-runtime-config': { buildWorkspaceRuntimeIpcConfig: (config: Record<string, unknown>) => config },
+  './main/host/workspace-runtime-ipc': { createWorkspaceRuntimeIpc: (config: Record<string, unknown>) => config },
+  './main/host/remote-host-api': { createRemoteHostApi: (config: Record<string, unknown>) => config },
+})
+const workspaceDeps = new Proxy<Record<PropertyKey, unknown>>({
+  agent: inert, connectorRuntime: inert, workspaceApi: inert, roomRouteHandoff: forwardRoomRouteHandoff,
+  setWorkspaceRuntimeIpc: (runtime: Record<string, unknown>) => { workspaceConfig = runtime },
+  setRemoteHostApi: (runtime: unknown) => { remoteConfig = runtime },
+}, { get: (target, key) => key in target ? target[key] : inert })
+workspace.registerMainAppWorkspace(workspaceDeps)
+assert.equal(workspaceConfig?.roomRouteHandoff, forwardRoomRouteHandoff, 'workspace construction receives the host handoff forwarder')
+assert.ok(remoteConfig, 'the remote host API is still constructed')
+const hostSource = readFileSync('electron/main-app-host.ts', 'utf8')
+const hostAst = ts.createSourceFile('main-app-host.ts', hostSource, ts.ScriptTarget.ES2022, true)
+let registration: ts.ObjectLiteralExpression | undefined
+const findRegistration = (node: ts.Node) => {
+  if (ts.isCallExpression(node) && node.expression.getText(hostAst) === 'registerMainAppWorkspace') registration = node.arguments[0] as ts.ObjectLiteralExpression
+  ts.forEachChild(node, findRegistration)
+}
+findRegistration(hostAst)
+assert.ok(registration, 'the actual host registration is inspected')
+const hostEnvironment: Record<string, unknown> = { roomRouteHandoff: forwardRoomRouteHandoff }
+for (const property of registration.properties) {
+  const key = property.name?.getText(hostAst).replace(/['"`]/g, '')
+  if (key && !(key in hostEnvironment)) hostEnvironment[key] = inert
+}
+const hostObject = new Function(...Object.keys(hostEnvironment), ts.transpileModule(`return (${registration.getText(hostAst)});`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(...Object.values(hostEnvironment))
+assert.equal(hostObject.roomRouteHandoff, forwardRoomRouteHandoff, 'the host passes its forwarder to workspace construction')
+console.log('Actual host/workspace registration preserves the room route handoff dependency.')
 const { createReadableExportService } = await import('../../readable-export/service')
 let owner = true, scope = '/synthetic/profile-one', held = 0, committed = 0, atomicCalls = 0, beforeCommit: (() => void) | null = null
 let choose!: (value: any) => void
