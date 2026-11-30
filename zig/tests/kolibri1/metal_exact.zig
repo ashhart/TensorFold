@@ -9,6 +9,9 @@ const fwd = k1.forward;
 /// Host plants on a copy of Metal's outputs: one row's winner moved, or one row's route reordered.
 pub const Plant = enum { none, swap, route };
 
+/// against's cache:1: each call past position 0 then flips the low bit of its first new K value on layer 0.
+pub var plant_cache = false;
+
 /// `ids` through `m` in calls of `chunk` rows (one row at a time from `singles` on): every row's logits.
 pub fn run(a: std.mem.Allocator, m: *fwd.Model, ids: []const u32, chunk: usize, singles: usize, res: ?mtl.Buffer, picks: ?mtl.Buffer) ![]f32 {
     const v = m.c.vocab;
@@ -19,6 +22,11 @@ pub fn run(a: std.mem.Allocator, m: *fwd.Model, ids: []const u32, chunk: usize, 
         const t: fwd.Taps = .{ .buf = if (at == 0 and n == ids.len) res else null, .picks = if (picks) |b| .{ .buf = b, .rows = ids.len, .at = at } else null };
         const lg = try m.forward(ids[at..][0..n], true, t);
         @memcpy(out[at * v ..][0 .. n * v], lg);
+        if (plant_cache and m.p > n) { // later calls read it; a whole prompt in one call never does
+            const kvd = m.c.kv_heads * m.c.head_dim;
+            const slot = if (m.c.full[0]) m.p - n else (m.p - n) % m.ring;
+            m.k[0].slice(u16, (slot + 1) * kvd)[slot * kvd] ^= 1;
+        }
         at += n;
     }
     return out;
