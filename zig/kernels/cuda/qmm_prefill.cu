@@ -175,7 +175,8 @@ __device__ __forceinline__ void prefill_body(
 
 // Keep the shipped kernel body literal: sharing its helper changed Blackwell SASS under nvcc 13.0 and 13.3.
 template <int GS, int BM, int BN, int WM, int WN, int STAGES, bool F32>
-__global__ void __launch_bounds__(WM * WN * 32) prefill_kernel(
+// Two CTAs an SM (128 regs) for the two-stage 2x4 tile only (13.3 gave 132 on sm_121); 1 sets no limit below 255.
+__global__ void __launch_bounds__(WM * WN * 32, STAGES == 2 && WN == 4 ? 2 : 1) prefill_kernel(
         const __nv_bfloat16* __restrict__ x, const uint32_t* __restrict__ w, const __nv_bfloat16* __restrict__ scales,
         const __nv_bfloat16* __restrict__ biases, void* __restrict__ out, int M, int N, int K, int npad, int ldx,
         int group) {
