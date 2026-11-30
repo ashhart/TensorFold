@@ -13,9 +13,15 @@ pub const Params = struct { rms_eps: f32, hc_eps: f32, norm_eps: f32, iters: u32
 /// rows rows of 4 streams xs apart, outputs os apart: 16-byte rows, as the kernel loads them.
 pub const Shape = struct { rows: usize, xs: usize = wide, os: usize = width };
 
+/// A stride whose furthest offset, (rows - 1) stride + span - 1, fits the kernels' i64 (and so the launch's).
+fn reach(rows: usize, stride: usize, span: usize) bool {
+    return stride <= (std.math.maxInt(i64) - (span - 1)) / @max(rows -| 1, 1);
+}
+
 /// Rows that fit the grid, rows at least as wide as a row and 8-element aligned, at least one Sinkhorn round.
 pub fn check(sh: Shape, p: Params) error{MhcShape}!void {
     if (sh.xs < wide or sh.os < width or sh.xs % 8 != 0 or sh.os % 8 != 0) return error.MhcShape;
+    if (!reach(sh.rows, sh.xs, wide) or !reach(sh.rows, sh.os, width)) return error.MhcShape;
     if (sh.rows > std.math.maxInt(i32) or p.iters == 0 or p.iters > std.math.maxInt(i32)) return error.MhcShape;
 }
 
@@ -53,6 +59,7 @@ pub const BcastShape = struct { rows: usize, es: usize = width, rs: usize = wide
 
 pub fn checkBcast(sh: BcastShape, p: Params) error{MhcShape}!void {
     if (sh.es < width or sh.rs < wide or sh.os < width or sh.es % 8 != 0 or sh.rs % 8 != 0 or sh.os % 8 != 0) return error.MhcShape;
+    if (!reach(sh.rows, sh.es, width) or !reach(sh.rows, sh.rs, wide) or !reach(sh.rows, sh.os, width)) return error.MhcShape;
     if (sh.rows > std.math.maxInt(i32) or p.iters == 0 or p.iters > std.math.maxInt(i32)) return error.MhcShape;
 }
 
@@ -122,6 +129,7 @@ pub const PostShape = struct { rows: usize, xs: usize = width, rs: usize = wide,
 
 pub fn checkPost(sh: PostShape) error{MhcShape}!void {
     if (sh.xs < width or sh.rs < wide or sh.os < wide or sh.xs % 8 != 0 or sh.rs % 8 != 0 or sh.os % 8 != 0) return error.MhcShape;
+    if (!reach(sh.rows, sh.xs, width) or !reach(sh.rows, sh.rs, wide) or !reach(sh.rows, sh.os, wide)) return error.MhcShape;
     if (sh.rows > std.math.maxInt(i32)) return error.MhcShape;
 }
 
@@ -140,6 +148,7 @@ pub const HeadShape = struct { rows: usize, xs: usize = wide, os: usize = width 
 
 pub fn checkHead(sh: HeadShape) error{MhcShape}!void {
     if (sh.xs < wide or sh.os < width or sh.xs % 8 != 0 or sh.os % 8 != 0 or sh.rows > std.math.maxInt(i32)) return error.MhcShape;
+    if (!reach(sh.rows, sh.xs, wide) or !reach(sh.rows, sh.os, width)) return error.MhcShape;
 }
 
 /// vLLM's hc_head: pre = sigmoid(m r scale + base) + hc_eps, r = 1 / sqrt(mean + eps), out = sum_s pre_s x_s.
