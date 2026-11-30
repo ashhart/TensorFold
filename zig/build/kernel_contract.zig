@@ -8,6 +8,13 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     return m;
 }
 
+fn runtimePlan(b: *std.Build, glue: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig"),
+        .imports = &.{.{ .name = "inkling2_glue_plan", .module = glue }},
+    });
+}
+
 /// `test-kernel-contract` on every host: the gates' own tests and every registered launch against every chip's limits.
 pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, .debug) }));
@@ -28,6 +35,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-qwen27-paged-contract-host", "Paged prompt source controls, shuffled pages and boundary witnesses without a device").dependOn(&q27_pages.step);
     step.dependOn(&q27_pages.step);
+    const inkling2_glue_plan = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") });
     const inkling_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_inkling2_controls_host.zig"),
         .target = b.graph.host,
@@ -35,9 +43,9 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .imports = &.{
             .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
             .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").standalone(b, b.graph.host, .debug) },
-            .{ .name = "inkling2_glue_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") }) },
+            .{ .name = "inkling2_glue_plan", .module = inkling2_glue_plan },
             .{ .name = "inkling2_loop_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/loop_plan.zig") }) },
-            .{ .name = "inkling2_runtime_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig") }) },
+            .{ .name = "inkling2_runtime_plan", .module = runtimePlan(b, inkling2_glue_plan) },
             .{ .name = "inkling2_tree_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/tree_plan.zig") }) },
             .{ .name = "inkling2_small_ops_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig") }) },
             .{ .name = "inkling2_experts_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/experts_plan.zig") }) },
@@ -183,7 +191,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
 /// A compile-only root of metal_main.zig gets tf-kernel-contract's Inkling 2 and H3 image modules, the engine's shared.
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
     inline for (.{ "inkling2_metal", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_small_ops_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
-    root.addImport("inkling2_runtime_plan", b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig") }));
+    root.addImport("inkling2_runtime_plan", runtimePlan(b, engine.import_table.get("inkling2_glue_plan").?));
     for (@import("h3_image_contract.zig").sources(b)) |image| root.addImport(image.name, image.module);
 }
 
@@ -218,7 +226,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "inkling2_glue_plan", .module = inkling2_glue_plan },
             .{ .name = "inkling2_loop_plan", .module = inkling2_loop_plan },
             .{ .name = "inkling2_tree_plan", .module = inkling2_tree_plan },
-            .{ .name = "inkling2_runtime_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig") }) },
+            .{ .name = "inkling2_runtime_plan", .module = runtimePlan(b, inkling2_glue_plan) },
             .{ .name = "inkling2_small_ops_plan", .module = inkling2_small_ops_plan },
         },
     }) });

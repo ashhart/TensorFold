@@ -3,7 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("inkling2_metal");
 pub const plan = @import("inkling2_glue_plan");
-const reset = @import("reset_batch.zig");
+const reset = @import("inkling2_glue_plan").reset_batch;
 
 pub const hidden: u32 = 2304;
 pub const experts: u32 = 128;

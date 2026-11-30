@@ -1,6 +1,6 @@
 //! Cross-platform reset launch geometry and stride checks.
 const std = @import("std");
-const reset = @import("reset_batch.zig");
+const reset = @import("inkling2_glue_plan").reset_batch;
 
 test "opt-in bank reset covers every strided row in one launch" {
     for ([_]usize{ 1, 3, 256 }) |rows| {

@@ -1,7 +1,7 @@
 //! Opt-in reset encoders sharing the production model's existing pipelines.
 const std = @import("std");
 const mtl = @import("metal");
-const batch = @import("reset_batch.zig");
+const batch = @import("inkling2_glue_plan").reset_batch;
 const model_file = @import("model.zig");
 const Model = model_file.Model;
 const state = @import("state.zig");
