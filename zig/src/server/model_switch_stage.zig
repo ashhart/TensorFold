@@ -9,7 +9,8 @@ const admission = @import("model_switch_admission.zig");
 const switch_text = @import("model_switch_text.zig");
 const Generation = @import("model_switch_generation.zig").Generation;
 const Server = @import("server.zig").Server;
-const Switch = @import("model_switch.zig").Switch;
+const switch_mod = @import("model_switch.zig");
+const Switch = switch_mod.Switch;
 const Allocator = std.mem.Allocator;
 
 /// The candidate staged for this call: every byte lives in its own arena, never in the served metadata.
@@ -45,6 +46,8 @@ pub const Why = struct {
 
 /// Prepares the candidate: its folder, the backend's own non-loading plan, text identity, folder hold and generation.
 pub fn candidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: []const u8) ?Why {
+    // before any probe: one generic refusal for every unlisted target, so nothing about the host leaks
+    if (!switch_mod.allows(sw, model)) return .{ .code = 400, .message = switch_mod.not_allowed, .name = "model_not_allowed" };
     var problem: []const u8 = "";
     const resolved = hub.resolve(a, srv.io, srv.config.environ, model, &problem) catch
         return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
@@ -99,12 +102,14 @@ pub fn candidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: 
     }
     if (sw.owned_baseline == null)
         return .{ .code = 503, .message = "this server has no backend ledger from before the model loaded, so a close cannot be proven", .name = "model_capacity_unknown" };
-    switch (admission.verdict(plan, .switch_preflight)) {
+    // the credit is what the close returns above the pre-load baseline, per domain (never `owned - persistent`)
+    const pre: api.Owned = sw.owned_baseline orelse .{};
+    switch (admission.verdict(plan, .switch_preflight, pre)) {
         .fit => {},
         .unavailable => return .{ .code = 503, .message = if (plan.unavailable.len > 0 and plan.release != .none) plan.unavailable else admission.reason(.unavailable), .name = "model_plan_unavailable" },
         .placement => return .{ .code = 400, .message = admission.reason(.placement), .name = "unsupported_placement" },
-        .too_large_device => return .{ .code = 413, .message = std.fmt.allocPrint(sa, "the candidate needs {d} MiB on the device and its close leaves {d} MiB of room; the current model keeps serving", .{ plan.device_need >> 20, (admission.deviceRoom(plan, .switch_preflight) orelse 0) >> 20 }) catch "the candidate does not fit the device", .name = "model_does_not_fit" },
-        .too_large_host => return .{ .code = 413, .message = std.fmt.allocPrint(sa, "the candidate needs {d} MiB on the host and its close leaves {d} MiB of room; the current model keeps serving", .{ plan.host_need >> 20, (admission.hostRoom(plan, .switch_preflight) orelse 0) >> 20 }) catch "the candidate does not fit this host", .name = "model_does_not_fit" },
+        .too_large_device => return .{ .code = 413, .message = std.fmt.allocPrint(sa, "the candidate needs {d} MiB on the device and its close leaves {d} MiB of room; the current model keeps serving", .{ plan.device_need >> 20, (admission.deviceRoom(plan, .switch_preflight, pre) orelse 0) >> 20 }) catch "the candidate does not fit the device", .name = "model_does_not_fit" },
+        .too_large_host => return .{ .code = 413, .message = std.fmt.allocPrint(sa, "the candidate needs {d} MiB on the host and its close leaves {d} MiB of room; the current model keeps serving", .{ plan.host_need >> 20, (admission.hostRoom(plan, .switch_preflight, pre) orelse 0) >> 20 }) catch "the candidate does not fit this host", .name = "model_does_not_fit" },
     }
     sw.plan = plan; // the release rule's documented persistent allowance comes from this candidate
     // the same model-folder hold the cold start takes, kept while the candidate is opened and serves

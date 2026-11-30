@@ -28,7 +28,7 @@ pub fn shape(r: Resolved, w: Weighed) api.Plan {
             .owned = usage.host,
         },
         .release = .cuda_process_ledger,
-        .persistent = 0, // the process ledger counts live buffers; a clean close returns them all
+        .persistent = .{}, // the process ledger counts live buffers; a clean close returns them all
         // nothing is left unestablished: the cold path admits these weights against this pool, and load prices the rest
         .unavailable = "",
     };
@@ -57,7 +57,7 @@ test "plan shape: the device domain carries the pool's capacity, free bytes, lim
     try std.testing.expectEqual(@as(?u64, 22 << 30), p.device.limit);
     try std.testing.expectEqual(@as(u64, 2 << 30), p.device.reserve);
     try std.testing.expectEqual(api.Release.cuda_process_ledger, p.release);
-    try std.testing.expectEqual(@as(u64, 0), p.persistent);
+    try std.testing.expectEqual(api.Owned{}, p.persistent);
     // the cold path prices the weights against this pool, exactly as `cuda.open` admits them
     try std.testing.expectEqual(@as(?u64, 18 << 30), p.device.room());
     // and nothing is left unestablished: the switch admits on the same terms, crediting what A's close returns
