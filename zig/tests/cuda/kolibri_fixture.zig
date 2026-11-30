@@ -17,7 +17,8 @@ const singles = fixture.dump.singles;
 /// `kolibri-fixture OUT REV [skip]`: OUT/<case> checkpoints, A/B logits and routes, OUT/manifest; skip: a missed copy.
 pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, skip: bool) !void {
     const gpa = gpu.gpa;
-    if (rev.len != 40 or std.mem.indexOfNone(u8, rev, "0123456789abcdef") != null) return error.BadRev; // the full head SHA
+    // the full head SHA
+    if (rev.len != 40 or std.mem.indexOfNone(u8, rev, "0123456789abcdef") != null) return error.BadRev;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
