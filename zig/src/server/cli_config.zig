@@ -71,8 +71,9 @@ const Walk = struct {
         const flag = cli.find(name) orelse return .{ .at = at, .name = name };
         if (flag.kind == .store_true) return .{ .at = at, .name = name };
         if (eq) |e| return .{ .at = at, .name = name, .value = token[e + 1 ..] };
-        const disk = std.mem.eql(u8, name, "--prompt-cache-disk"); // parse refuses a flag as this one's directory
-        if (w.i >= w.argv.len or (disk and std.mem.startsWith(u8, w.argv[w.i], "--"))) return .{ .at = at, .name = name, .valueless = true };
+        // parse refuses a flag as these options' value: a cache directory and a switch target
+        const guarded = std.mem.eql(u8, name, "--prompt-cache-disk") or std.mem.eql(u8, name, "--allow-switch");
+        if (w.i >= w.argv.len or (guarded and std.mem.startsWith(u8, w.argv[w.i], "--"))) return .{ .at = at, .name = name, .valueless = true };
         w.i += 1;
         return .{ .at = at, .width = 2, .name = name, .value = w.argv[at + 1] };
     }

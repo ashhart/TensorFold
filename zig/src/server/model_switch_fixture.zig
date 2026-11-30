@@ -59,6 +59,8 @@ pub var plan_persistent_host: u64 = 0; // and its host pool, which must not rela
 pub var baseline_device: u64 = 0;
 /// Extra targets the fixture adds to --allow-switch (a test's own checkpoint folder, or an unlisted one).
 pub var allow_extra: []const []const u8 = &.{};
+/// The name the fixture server reports (`--name`), distinct from the startup target when a test needs the two apart.
+pub var served_name: []const u8 = "model-a";
 /// What the last planner call received: the effective arguments the switch passed the backend planner.
 pub var plan_calls: std.atomic.Value(u32) = .init(0);
 pub var plan_last_tp: u32 = 0;
@@ -264,6 +266,7 @@ pub const Fixture = struct {
         plan_persistent_host = 0;
         baseline_device = 0;
         allow_extra = &.{};
+        served_name = "model-a";
         switching = true;
         plan_calls.store(0, .release);
         plan_last_tp = 0;
@@ -531,7 +534,8 @@ fn launch(fx: *Fixture, env: ?*std.process.Environ.Map, args_in: cli.Args, sw: ?
     plan_models = .{ &fx.a, &fx.b, &fx.big, &fx.other }; // the caller's own copy, stable for this server
     drain_test.listen_port.store(0, .release);
     fx.current = &fx.a; // every server starts on model A, the fixture's own engine
-    owned_device.store(fx.a.memory_bytes, .release);
+    // the ledger A's load left behind, on top of the baseline a test asked for
+    owned_device.store(baseline_device + fx.a.memory_bytes, .release);
     owned_host.store(0, .release);
     // the identity the served text really has, resolved as hf_text resolves it (the test's process-lifetime arena)
     const resolved = @import("model_switch_text.zig").resolve(std.heap.page_allocator, std.heap.page_allocator, fx.io, fx.a_dir, "stub", false) catch null;
@@ -557,7 +561,7 @@ fn launch(fx: *Fixture, env: ?*std.process.Environ.Map, args_in: cli.Args, sw: ?
         .text = if (identity_resolved) drain_test.TestText.text(&text_stub) else liveText(),
         // without a pre-resolved identity, the real tokenizer hash stands in for what HfText would report
         .text_identity = if (identity_resolved) null else if (resolved) |it| it.tokenizer else null,
-        .served = "model-a",
+        .served = served_name,
         .model_dir = fx.a_dir,
         .model_type = "stub",
         .reopen = fx.reopen(),
