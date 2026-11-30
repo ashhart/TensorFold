@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hexagon: a Gemma embedding-scale kernel for Qualcomm Hexagon V75 with a host fixture test and an on-DSP contract runner (`test-hexagon-scale-host`, `hexagon-kernel-contract`); not used by serving. Thanks @tgerighty.
+
 - App: MCP servers over Streamable HTTP, with encrypted endpoint-bound credentials and paginated tool discovery.
 
 - Server: /v1/completions takes a suffix for fill-in-the-middle prompts; requests without a suffix are unchanged (#3528).
