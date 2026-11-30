@@ -1,6 +1,7 @@
 """env_names.py: reads found by lookup call, computed lookups failing closed, scopes, gates and the doc's rows."""
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -150,6 +151,19 @@ class Reads(unittest.TestCase):
         self.assertIn("no lookup reads it", found[0])
         with mock.patch.object(env_lookups, "NOT_READ", {"TF_LOOKS_LIKE_ONE": "a label"}):
             self.assertEqual(env_names.problems({}, {}, shaped), [])
+
+    def test_forced_labels_are_explicit_and_cannot_hide_a_real_read(self):
+        root = Path(__file__).resolve().parents[2]
+        names = {row["name"] for family in ("qwen35", "inkling2")
+                 for row in json.loads((root / f"tools/zig/forced_path_{family}.json").read_text())["switches"]
+                 if row["kind"] == "family"}
+        for name in names:
+            self.assertIn("CLI selector label", env_lookups.NOT_READ.get(name, ""))
+            with mock.patch.object(env_lookups, "NOT_READ", {name: env_lookups.NOT_READ[name]}):
+                shaped = {name: "zig/src/fixture.zig:1"}
+                self.assertEqual([], env_names.problems({}, {}, shaped))
+                problems = env_names.problems({name: {"release"}}, {name: ("release", "other")}, shaped)
+                self.assertTrue(any(f"NOT_READ {name} is read" in p for p in problems))
 
     def test_a_computed_lookup_fails_closed_until_listed(self):
         files = {"zig/src/computed.zig": COMPUTED}

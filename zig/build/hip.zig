@@ -319,17 +319,7 @@ pub const Engine = struct {
     lighton: *std.Build.Module,
     native: *std.Build.Module,
 };
-fn runtimeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, kernels: *std.Build.Module, core: *std.Build.Module, hip_include: ?[]const u8) *std.Build.Module {
-    const hip = b.createModule(.{ .root_source_file = b.path("zig/src/hip/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    hip.addImport("core", core);
-    hip.addImport("hip_kernels", kernels);
-    hip.addImport("cuda_memory", b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_memory.zig"), .target = target, .optimize = optimize }));
-    if (hip_include) |dir| {
-        hip.addIncludePath(.{ .cwd_relative = dir });
-        hip.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch.c"), .flags = &.{"-D__HIP_PLATFORM_AMD__"} });
-    }
-    return hip;
-}
+const runtimeModule = @import("hip_runtime.zig").module;
 
 /// The HIP backend, the Qwen3.5 family over it and the native engines, on `kernels` (a stub on the host).
 pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, kernels: *std.Build.Module, hip_include: ?[]const u8) Engine {
