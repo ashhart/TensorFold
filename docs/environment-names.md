@@ -624,6 +624,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_KV_HOST_SHARED` | release, tool, test | other |
 | `TF_GLM_KV_LIVE_HALF` | release, tool, test | other |
 | `TF_GLM_KV_SHARE` | release, tool, test | other |
+| `TF_GLM_KV_SPLIT` | release, tool, test | other |
 | `TF_GLM_L2PF` | release, tool, test | other |
 | `TF_GLM_L2PF_CTAS` | release, tool, test | other |
 | `TF_GLM_L2PF_MB` | release, tool, test | other |
