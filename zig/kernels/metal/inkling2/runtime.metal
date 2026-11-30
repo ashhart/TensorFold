@@ -6,6 +6,14 @@ struct InkRuntimeArgs { uint count, boundary; };
 kernel void tf_ink2_copy_bf16(const device bfloat* x [[buffer(0)]], device bfloat* y [[buffer(1)]], constant InkRuntimeArgs& a [[buffer(2)]], uint i [[thread_position_in_grid]]) {
   if (i < a.count) y[i] = x[i];
 }
+
+struct InkCopyRowsArgs { uint count, width, x_stride, y_stride; };
+[[max_total_threads_per_threadgroup(256)]]
+kernel void tf_ink2_copy_bf16_rows(const device bfloat* x [[buffer(0)]], device bfloat* y [[buffer(1)]], constant InkCopyRowsArgs& a [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  if (i >= a.count) return;
+  const uint row = i / a.width, d = i - row * a.width;
+  y[size_t(row) * a.y_stride + d] = x[size_t(row) * a.x_stride + d];
+}
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tf_ink2_copy_f32(const device float* x [[buffer(0)]], device float* y [[buffer(1)]], constant InkRuntimeArgs& a [[buffer(2)]], uint i [[thread_position_in_grid]]) {
   if (i < a.count) y[i] = x[i];
