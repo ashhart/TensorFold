@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini: CUDA and Metal share one per-head kept-state walk for prompt-cache save and restore, and the DSpark lane host is shared with one tokenBytes; replies and speed are unchanged (#4724). Thanks @jschmied.
+
 - Metal kernel contract: register the Llama QKV bias kernel and free the Qwen3.8-27B precision fixtures once (harness only).
 
 - tokenizer: skip the stable prefix during Unicode normalization (#5621). Thanks to @khaine-dev.
