@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: the disk tier writes a page to SSD only on its second sighting and keeps recently read SSD pages in a RAM cache that empties below a free-memory floor; stored bytes are unchanged.
+
 - Server: /v1/completions takes a suffix for fill-in-the-middle prompts; requests without a suffix are unchanged (#3528).
 
 - Tooling: `zig build test-metal-lint-host` statically checks every assembled Metal library for threadgroup storage outside kernels, mixed-width kernel inputs and undefined calls, on any OS.
