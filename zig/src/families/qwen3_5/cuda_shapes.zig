@@ -35,15 +35,18 @@ pub const Shape = struct {
     }
 };
 
-/// The measured FP8 row-tile envelope: 8,192+ cached tokens; 2-16 rows through 131,071 cached; prompt tiles unchanged.
-pub fn useMt2(qualified: bool, fp8: bool, prompt: bool, rows: usize, segments: usize, cached: usize) bool {
+/// MT2's bound for 2-16 rows; cuda_mt2.zig's `rowsThrough` moves it for a whole cache.
+pub const mt2_rows_through: usize = 131071;
+
+/// The measured FP8 row-tile envelope: 8,192+ cached tokens; 2-16 rows through `many` cached; prompt tiles unchanged.
+pub fn useMt2(qualified: bool, fp8: bool, prompt: bool, rows: usize, segments: usize, cached: usize, many: usize) bool {
     return qualified and fp8 and !prompt and segments == 1 and rows > 0 and
-        cached >= 8192 and (rows == 1 or (rows <= 16 and cached <= 131071));
+        cached >= 8192 and (rows == 1 or (rows <= 16 and cached <= many));
 }
 
 /// A window's tile flags as cuda_engine.zig's forward sets them: MT2 (`mt2.enabled`), then w2 outside it (`mt2.w2`).
 pub fn useTiles(s: *Shape, mt2: anytype, fp8: bool, prompt: bool, rows: usize, segments: usize, cached: usize) void {
-    s.mt2 = useMt2(mt2.enabled, fp8, prompt, rows, segments, cached);
+    s.mt2 = useMt2(mt2.enabled, fp8, prompt, rows, segments, cached, if (s.paged) mt2_rows_through else mt2.many);
     s.w2 = useW2(mt2.w2, fp8, prompt, rows, segments, s.paged, s.mt2, cached);
 }
 
@@ -52,16 +55,26 @@ pub fn useW2(on: bool, fp8: bool, prompt: bool, rows: usize, segments: usize, pa
     return on and fp8 and !prompt and !paged and !mt2 and segments == 1 and rows >= 6 and rows <= 10 and cached >= 139264;
 }
 
-test "useTiles sets MT2 first and w2 only outside it, on a whole cache" {
+test "MT2 dispatch sets the tile first and w2 only outside it, a paged cache within 131,071" {
+    const narrow = .{ .enabled = true, .w2 = true, .many = mt2_rows_through };
+    const wide = .{ .enabled = true, .w2 = false, .many = 262144 };
     var s = Shape.init(8, 1, true, false, 1);
-    useTiles(&s, .{ .enabled = true, .w2 = true }, true, false, 8, 1, 100000);
+    useTiles(&s, narrow, true, false, 8, 1, 100000);
     try std.testing.expect(s.mt2 and !s.w2);
-    useTiles(&s, .{ .enabled = true, .w2 = true }, true, false, 8, 1, 200000);
+    useTiles(&s, narrow, true, false, 8, 1, 200000);
     try std.testing.expect(!s.mt2 and s.w2);
+    for ([_]usize{ 2, 8, 16 }) |rows| for ([_]usize{ 131072, 200000, 262144 }) |n| {
+        useTiles(&s, wide, true, false, rows, 1, n);
+        try std.testing.expect(s.mt2 and !s.w2);
+    };
     s.paged = true;
-    useTiles(&s, .{ .enabled = true, .w2 = true }, true, false, 8, 1, 200000);
-    try std.testing.expect(!s.mt2 and !s.w2);
-    useTiles(&s, .{ .enabled = false, .w2 = false }, true, false, 1, 1, 9000);
+    inline for (.{ narrow, wide }) |m| for ([_]usize{ 8, 16 }) |rows| {
+        useTiles(&s, m, true, false, rows, 1, 200000);
+        try std.testing.expect(!s.mt2 and !s.w2);
+        useTiles(&s, m, true, false, rows, 1, 131071);
+        try std.testing.expect(s.mt2 and !s.w2);
+    };
+    useTiles(&s, .{ .enabled = false, .w2 = false, .many = mt2_rows_through }, true, false, 1, 1, 9000);
     try std.testing.expect(!s.mt2 and !s.w2);
 }
 
@@ -86,16 +99,19 @@ test "MT2 dispatch keeps context boundaries and graph identities separate" {
     var after = before;
     after.mt2 = true;
     try std.testing.expectEqual(@as(u64, 1) << 29, before.key() ^ after.key());
-    for ([_]usize{ 8192, 32768, 65535, 65536, 131071 }) |n| try std.testing.expect(useMt2(true, true, false, 16, 1, n));
-    for ([_]usize{ 0, 8191, 131072 }) |n| try std.testing.expect(!useMt2(true, true, false, 16, 1, n));
-    for ([_]usize{ 0, 1, 512, 8191 }) |n| try std.testing.expect(!useMt2(true, true, false, 1, 1, n));
-    for ([_]usize{ 8192, 32768, 131071, 131072, 262144 }) |n| try std.testing.expect(useMt2(true, true, false, 1, 1, n));
-    try std.testing.expect(!useMt2(false, true, false, 16, 1, 8192));
-    try std.testing.expect(!useMt2(true, false, false, 16, 1, 8192));
-    try std.testing.expect(!useMt2(true, true, true, 16, 1, 8192));
-    try std.testing.expect(!useMt2(true, true, false, 16, 2, 8192));
-    try std.testing.expect(!useMt2(true, true, false, 17, 1, 8192));
-    try std.testing.expect(!useMt2(true, true, false, 17, 1, 65536));
+    for ([_]usize{ 8192, 32768, 65535, 65536, 131071 }) |n| try std.testing.expect(useMt2(true, true, false, 16, 1, n, mt2_rows_through));
+    for ([_]usize{ 0, 8191, 131072 }) |n| try std.testing.expect(!useMt2(true, true, false, 16, 1, n, mt2_rows_through));
+    for ([_]usize{ 0, 1, 512, 8191 }) |n| try std.testing.expect(!useMt2(true, true, false, 1, 1, n, mt2_rows_through));
+    for ([_]usize{ 8192, 32768, 131071, 131072, 262144 }) |n| try std.testing.expect(useMt2(true, true, false, 1, 1, n, mt2_rows_through));
+    try std.testing.expect(!useMt2(false, true, false, 16, 1, 8192, mt2_rows_through));
+    try std.testing.expect(!useMt2(true, false, false, 16, 1, 8192, mt2_rows_through));
+    try std.testing.expect(!useMt2(true, true, true, 16, 1, 8192, mt2_rows_through));
+    try std.testing.expect(!useMt2(true, true, false, 16, 2, 8192, mt2_rows_through));
+    try std.testing.expect(!useMt2(true, true, false, 17, 1, 8192, mt2_rows_through));
+    try std.testing.expect(!useMt2(true, true, false, 17, 1, 65536, mt2_rows_through));
+    for ([_]usize{ 131072, 147456, 262144 }) |n| for ([_]usize{ 2, 8, 16 }) |rows| try std.testing.expect(useMt2(true, true, false, rows, 1, n, 262144));
+    try std.testing.expect(!useMt2(true, true, false, 17, 1, 200000, 262144));
+    try std.testing.expect(!useMt2(true, true, false, 16, 1, 8191, 262144));
 }
 
 test "Qwen stage: the head piece keys its own graph, apart from the layers' and the whole model's" {
