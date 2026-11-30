@@ -11,6 +11,9 @@ const sr = blocks.sparse_rows_metal;
 /// Query rows one scores launch takes (CUDA's prompt tile): the scores scratch holds one tile.
 pub const tile_rows = 512;
 
+/// Checks reading a forward's scores afterwards (every row) set this before the model opens: no tile scratch then.
+pub var keep_scores = false;
+
 /// Whether a model of `context` positions selects: past the capacity some row attends fewer than all its keys.
 pub fn wanted(c: config.Config, context: usize) bool {
     return c.v11 and context > sparse.capacity(c);
@@ -22,7 +25,7 @@ pub const Sel = struct {
     heads: usize,
     cap: usize,
     pipes: sr.Pipes,
-    scores: mtl.Buffer, // a tile's scores f32 [tile, context] and counts i32 [tile]
+    scores: mtl.Buffer, // a tile's scores f32 [tile, context] and counts i32 [tile] (keep_scores: every row's)
     counts: mtl.Buffer,
     top: mtl.Buffer, // a call's picks i32 [rows, topk] (positions past the sinks) and counts i32 [rows]
     picked: mtl.Buffer,
@@ -43,7 +46,8 @@ pub const Sel = struct {
         }
         const t: usize = @min(m.max_rows, tile_rows); // usize: @min with a comptime 512 is a u10
         const cap = sparse.capacity(c);
-        var x: Sel = .{ .roles = roles, .p = p, .heads = try sparse.indexHeads(c), .cap = cap, .pipes = undefined, .scores = try m.buffer(t * m.context * 4), .counts = try m.buffer(t * 4), .top = try m.buffer(m.max_rows * p.topk * 4), .picked = try m.buffer(m.max_rows * 4), .list = try m.buffer(t * cap * 4), .lcounts = try m.buffer(t * 4) };
+        const sr_rows = if (keep_scores) m.max_rows else t;
+        var x: Sel = .{ .roles = roles, .p = p, .heads = try sparse.indexHeads(c), .cap = cap, .pipes = undefined, .scores = try m.buffer(sr_rows * m.context * 4), .counts = try m.buffer(sr_rows * 4), .top = try m.buffer(m.max_rows * p.topk * 4), .picked = try m.buffer(m.max_rows * 4), .list = try m.buffer(t * cap * 4), .lcounts = try m.buffer(t * 4) };
         x.pipes = try sr.Pipes.init(m.gpa, m.device, ctl);
         return x;
     }
@@ -76,9 +80,12 @@ pub const Sel = struct {
             const pos: sr.Ref = .{ .buf = m.s.pos, .off = r0 * 4 };
             const top: sr.Ref = .{ .buf = x.top, .off = r0 * k * 4 };
             const picked: sr.Ref = .{ .buf = x.picked, .off = r0 * 4 };
-            try x.pipes.scores(e, .{ .buf = m.s.q, .off = r0 * qd * 2 }, .{ .buf = m.k[r.index_key_owner.?] }, pos, .{ .buf = x.scores }, .{ .buf = x.counts }, t, sa);
+            const at: usize = if (keep_scores) r0 else 0; // the scores' row: the call's, or the tile scratch's first
+            const scores: sr.Ref = .{ .buf = x.scores, .off = at * m.context * 4 };
+            const counts: sr.Ref = .{ .buf = x.counts, .off = at * 4 };
+            try x.pipes.scores(e, .{ .buf = m.s.q, .off = r0 * qd * 2 }, .{ .buf = m.k[r.index_key_owner.?] }, pos, scores, counts, t, sa);
             e.barrier();
-            try x.pipes.topk(e, .{ .buf = x.scores }, .{ .buf = x.counts }, top, picked, t, .{ .ld = @intCast(m.context), .k = @intCast(k) });
+            try x.pipes.topk(e, scores, counts, top, picked, t, .{ .ld = @intCast(m.context), .k = @intCast(k) });
             e.barrier();
             try x.pipes.lists(e, pos, top, picked, .{ .buf = x.list }, .{ .buf = x.lcounts }, .{ .buf = mask.buf, .off = mask.off + r0 * keys }, t, la);
             e.barrier();
