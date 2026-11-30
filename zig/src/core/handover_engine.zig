@@ -108,7 +108,7 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     const s = slot.store;
     const bytes = r.blankBytes(st.at);
     if (bytes > s.budget) return error.HandoverNoRoom;
-    while (!room(s, bytes)) {
+    while (!rows.read.ready(s, st.at, bytes)) {
         const i = s.victimBut(null, &.{}, 0) orelse return error.HandoverNoRoom;
         s.remove(i);
         s.counts.evicted += 1;
@@ -147,12 +147,4 @@ fn deleteBundle(h: *LaneHost, disk: *const rows.Rows, id_hex: []const u8) void {
     const dir = std.fs.path.join(h.gpa, &.{ root, id_hex }) catch return;
     defer h.gpa.free(dir);
     std.Io.Dir.cwd().deleteTree(h.io, dir) catch {};
-}
-
-/// Room in `s` for a state of `bytes`, as a disk recall reckons it.
-fn room(s: *const pc.Store, bytes: u64) bool {
-    if (s.held > s.budget or s.entries.items.len >= s.most) return false;
-    const left = s.budget - s.held;
-    const spare = s.spare();
-    return spare <= left and bytes <= left - spare;
 }
