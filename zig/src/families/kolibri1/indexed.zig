@@ -176,6 +176,7 @@ pub const Indexed = struct {
         }
         if (from == i) while (r0 < r.to) : (r0 += tile_rows) {
             const t: usize = @min(tile_rows, r.to - r0);
+            // round_q (here and below): routing queries as NVFP4, as the reference (kolibri1_1 L162 @3df5bbbfa2)
             const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = h * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
             try x.rows.runScores(s, m.s.q + r0 * qrow, cache(m, e.index_key_owner.?), m.s.pos + r0 * 4, m.s.slot + r0 * 4, x.scores, x.counts, sh);
             audit.note(.index_scores, t);
