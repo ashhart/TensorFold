@@ -40,24 +40,19 @@ pub const cuda_135 = blk: {
     var out: [16]registry.Override = undefined;
     var at = 0;
     const table = .{
-        .{ 4, 1, [5]u32{ 63, 64, 64, 64, 64 } },
-        .{ 4, 4, [5]u32{ 80, 80, 80, 80, 80 } },
-        .{ 4, 16, [5]u32{ 128, 128, 128, 128, 128 } },
-        .{ 2, 32, [5]u32{ 128, 128, 128, 128, 128 } },
+        .{ 4, 1, [5]u32{ 63, 64, 64, 64, 64 }, [5]u32{ 0, 0, 0, 0, 0 } },
+        .{ 4, 4, [5]u32{ 80, 80, 80, 80, 80 }, [5]u32{ 0, 0, 0, 0, 0 } },
+        .{ 4, 16, [5]u32{ 128, 128, 128, 128, 128 }, [5]u32{ 0, 0, 0, 32, 32 } },
+        .{ 2, 32, [5]u32{ 128, 128, 128, 128, 128 }, [5]u32{ 8, 8, 8, 48, 48 } },
     };
     for (table) |row| {
-        const cols, const rt, const regs = row;
+        const cols, const rt, const regs, const local = row;
         for (.{ false, true }) |scaled| {
             const middle = if (scaled) "scaled_c" else "c";
             const suffix = std.fmt.comptimePrint("{d}_{d}", .{ cols, rt });
             for (.{ "tf_dense_rows_", "tf_ctl_dense_rows_" }) |stem| {
-                const usage = [5]limits.Usage{
-                    .{ .regs = regs[0], .static = 0, .bound = 256 },
-                    .{ .regs = regs[1], .static = 0, .bound = 256 },
-                    .{ .regs = regs[2], .static = 0, .bound = 256 },
-                    .{ .regs = regs[3], .static = 0, .bound = 256 },
-                    .{ .regs = regs[4], .static = 0, .bound = 256 },
-                };
+                var usage: [5]limits.Usage = undefined;
+                for (&usage, regs, local) |*u, r, l| u.* = .{ .regs = r, .static = 0, .bound = 256, .local = l };
                 out[at] = .{ .name = "dense rows " ++ stem ++ middle ++ suffix, .usage = usage };
                 at += 1;
             }
