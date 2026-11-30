@@ -223,8 +223,9 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
     };
     // a cuMemAlloc takes ~4 ms where pinning the same 650 MB takes ~180: on shared memory nothing needs pinning
     const len = l.total();
-    // cuda_keep.zig: only the recurrent state leaves the device now; the rows stay in `cache` until `vacate` or a reader
-    const bare = keep.on() and !device and cache.paged == null;
+    // cuda_keep.zig: only the recurrent state leaves the device now; the rows stay in `cache` until `vacate`
+    const bare = keep.on() and !device and cache.paged == null and keep.room(e, cache, at, kept);
+    errdefer if (bare) keep.settle(e, cache); // a buffer `room` gave the cache goes if no state came to need it
     const pool = if (bare) &keep.slots else kept;
     const dev = if (device) try cuda.DeviceBuffer.alloc(e.d, len) else null;
     const host: cuda.HostBuffer = if (dev) |_| .{ .d = e.d, .bytes = &.{} } else try spares.pin(pool, e.d, if (bare) l.piece(0).len else len);
@@ -322,7 +323,7 @@ pub fn restoreCache(e: *Engine, cache: *Cache, saved: *anyopaque, seen: []const 
     try e.stream.synchronize(); // the copy may be dropped once this returns
     copy.reading = false;
     if (here) keep.verify(e, cache, copy);
-    if (keep.on() and copy.dev == null and cache.paged == null) keep.adopt(copy, cache);
+    if (keep.on() and copy.dev == null and cache.paged == null) keep.adopt(e, copy, cache);
     cache.len = copy.at;
     cache.written = copy.at;
     cache.last = null;
@@ -345,10 +346,10 @@ pub fn drop(ptr: *anyopaque, saved: *anyopaque) void {
 
 /// Frees a kept state's copy; after a failed restore whose copies no wait proves done, quarantine takes it.
 pub fn dropCopy(e: *Engine, copy: *Copy) void {
-    keep.forget(e, copy);
     if (copy.reading) if (e.stream.synchronize()) |_| {
         copy.reading = false;
     } else |_| {};
+    keep.forget(e, copy, copy.reading); // its conversation's buffer goes with its last reader, to quarantine if stuck
     if (copy.dev) |*b| {
         const why = "qwen3_5: a kept state's device copy stays allocated: a restore's copies did not drain";
         if (copy.reading) std.log.warn(why, .{}) else b.free();
@@ -360,7 +361,7 @@ pub fn dropCopy(e: *Engine, copy: *Copy) void {
     e.gpa.destroy(copy);
 }
 
-fn testGeometry(layers: usize, attention_every: usize, kv_heads: usize) Geometry {
+pub fn testGeometry(layers: usize, attention_every: usize, kv_heads: usize) Geometry {
     var g: Geometry = undefined;
     g.loop = null;
     g.hidden = 5120;
@@ -535,81 +536,4 @@ test "a failed restore's host copy stays through a drop until a wait, the restor
         try std.testing.expectEqual(@as(usize, 1), RestoreFake.freed);
         try std.testing.expectEqual(before, cuda.copy_source.retained());
     }
-}
-
-/// A driver that counts device and pinned allocations, frees, and copies by direction; every call succeeds.
-const DeviceFake = struct {
-    var allocs: usize = 0;
-    var pinned: usize = 0;
-    var frees: usize = 0;
-    var dtod: usize = 0;
-    var host_copies: usize = 0;
-
-    fn alloc(p: *cuda.abi.DevicePtr, _: usize) callconv(.c) cuda.abi.Result {
-        allocs += 1;
-        p.* = 0x40000;
-        return cuda.abi.success;
-    }
-    fn free(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
-        frees += 1;
-        return cuda.abi.success;
-    }
-    fn hostAlloc(_: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
-        pinned += 1;
-        return cuda.abi.error_not_ready;
-    }
-    fn copy(_: cuda.abi.DevicePtr, _: cuda.abi.DevicePtr, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        dtod += 1;
-        return cuda.abi.success;
-    }
-    fn htod(_: cuda.abi.DevicePtr, _: ?*const anyopaque, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        host_copies += 1;
-        return cuda.abi.success;
-    }
-    fn dtoh(_: ?*anyopaque, _: cuda.abi.DevicePtr, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        host_copies += 1;
-        return cuda.abi.success;
-    }
-    fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        return cuda.abi.success;
-    }
-};
-
-test "a device save pins nothing: it copies on the device both ways, and its drop frees the device buffer" {
-    var api: cuda.abi.Api = undefined;
-    api.cuMemAlloc_v2 = DeviceFake.alloc;
-    api.cuMemFree_v2 = DeviceFake.free;
-    api.cuMemHostAlloc = DeviceFake.hostAlloc;
-    api.cuMemcpyDtoDAsync_v2 = DeviceFake.copy;
-    api.cuMemcpyHtoDAsync_v2 = DeviceFake.htod;
-    api.cuMemcpyDtoHAsync_v2 = DeviceFake.dtoh;
-    api.cuStreamSynchronize = DeviceFake.sync;
-    const d: cuda.Driver = .{ .lib = undefined, .api = api };
-    var e: Engine = undefined;
-    e.kit = null;
-    e.gpa = std.testing.allocator;
-    e.d = &d;
-    e.g = testGeometry(8, 4, 4);
-    e.stream = .{ .d = &d, .handle = null };
-    if (comptime @hasField(Engine, "kv8")) e.kv8 = false;
-    var cache: Cache = undefined;
-    cache.cap = 64;
-    cache.len = 10;
-    cache.last = null;
-    cache.pend = 0;
-    cache.delta = 3;
-    cache.paged = null;
-    cache.kv = .{ .d = &d, .ptr = 0x10000, .len = 0 };
-    cache.state = .{ .d = &d, .ptr = 0x20000, .len = 0 };
-    const l: Layout = .{ .g = e.g, .format = .bf16, .cap = 64, .at = 10 };
-    const copy = try saveCache(&e, &cache, 10, &.{}, true, null);
-    try std.testing.expectEqual(@as(usize, 1), DeviceFake.allocs);
-    try std.testing.expectEqual(@as(usize, l.count()), DeviceFake.dtod); // a copy a piece, contiguous
-    try std.testing.expectEqual(@as(usize, l.total()), copy.room());
-    try restoreCache(&e, &cache, copy, &.{});
-    try std.testing.expectEqual(@as(usize, 2 * l.count()), DeviceFake.dtod);
-    try std.testing.expectEqual(@as(i32, 3), cache.delta);
-    dropCopy(&e, copy);
-    try std.testing.expectEqual(@as(usize, 1), DeviceFake.frees);
-    try std.testing.expectEqual(@as(usize, 0), DeviceFake.pinned + DeviceFake.host_copies);
 }
