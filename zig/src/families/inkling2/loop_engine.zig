@@ -164,6 +164,8 @@ pub const Model = struct {
     taps_buf: ?cuda.DeviceBuffer = null,
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
     taps: u64 = 0,
+    dflash2_active: bool = false,
+    dflash2_taps_buf: ?cuda.DeviceBuffer = null,
     feature_parts: [max_slots]FeaturePart = undefined,
     feature_count: usize = 0,
 
@@ -171,9 +173,20 @@ pub const Model = struct {
         return m.slots[m.slot].cache.ptr;
     }
     /// The current forward's four normalized hidden-state taps, packed [row][tap][hidden] BF16.
-    pub fn prepareTaps(m: *Model) !void {
+    pub fn prepareDFlashTaps(m: *Model) !void {
         if (m.taps != 0) return error.TapsAlreadyPrepared;
-        m.taps = try m.alloc(prompt_rows * tap_layers.len * m.w.c.text.hidden * 2);
+        m.dflash2_taps_buf = try cuda.DeviceBuffer.alloc(m.d, prompt_rows * tap_layers.len * m.w.c.text.hidden * 2);
+        m.taps = m.dflash2_taps_buf.?.ptr;
+    }
+
+    pub fn clearDFlashTaps(m: *Model) void {
+        m.taps = 0;
+        m.feature_count = 0;
+        m.dflash2_active = false;
+        if (m.dflash2_taps_buf) |*buf| {
+            buf.free();
+            m.dflash2_taps_buf = null;
+        }
     }
 
     pub fn tapRowBytes(m: *const Model) usize {
@@ -392,6 +405,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        m.clearDFlashTaps();
         m.clearTaps();
         m.deinitBuffers();
         for (m.slots[0..m.n_slots]) |*slot| for ([4]*cuda.DeviceBuffer{ &slot.hist, &slot.backup, &slot.sites, &slot.cache }) |b| b.free();

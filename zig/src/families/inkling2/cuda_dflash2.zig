@@ -233,7 +233,9 @@ pub const Drafter = struct {
 
     fn closeOpened(ptr: *anyopaque) void {
         const d: *Drafter = @ptrCast(@alignCast(ptr));
+        const target = @constCast(d.target);
         d.deinit();
+        target.clearDFlashTaps();
     }
 
     fn reserveOpened(ptr: *anyopaque, streams: u32) !void {

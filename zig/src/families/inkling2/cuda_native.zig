@@ -63,12 +63,6 @@ pub const Loaded = struct {
 fn own(ptr: *anyopaque) *Owned {
     return @ptrCast(@alignCast(ptr));
 }
-pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, bits: u8) !@import("cuda_dflash2.zig").Opened {
-    _ = bits; // The published Mini DFlash2 checkpoint is BF16; its loader validates that layout.
-    const o = own(p);
-    return @import("cuda_dflash2.zig").open(gpa, io, &o.model, &o.kernels, o.stream, dir);
-}
-
 fn release(p: *anyopaque) void {
     const o = own(p);
     o.stream.synchronize() catch {};
@@ -164,6 +158,13 @@ fn reserveDrafter(ptr: *anyopaque, streams: u32) anyerror!void {
 
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
     const o = own(ptr);
+    if (o.model.dflash2_active) return error.DSparkAlreadyAttached;
+    if (@import("cuda_dflash2_config.zig").isDFlash2Dir(gpa, io, dir)) {
+        if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
+        const d = try @import("cuda_dflash2.zig").open(gpa, io, &o.model, &o.kernels, o.stream, dir);
+        o.model.dflash2_active = true;
+        return .{ .drafter = d.drafter, .ctx = d.ctx, .close = d.close, .reserve = d.reserve };
+    }
     if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
     o.kernels.draft = try dspark.Kernels.load(o.model.d);
     errdefer {
@@ -334,4 +335,15 @@ test "clearing target taps frees the tap buffer and restores plain state" {
     try std.testing.expect(m.s.taps != 0 and track.allocs == 2);
     m.clearTaps();
     try std.testing.expect(m.s.taps == 0 and track.frees == 2);
+    m.dflash2_active = true;
+    try m.prepareDFlashTaps();
+    try std.testing.expect(m.taps != 0 and m.s.taps == 0 and track.allocs == 3);
+    m.clearDFlashTaps();
+    try std.testing.expect(m.taps == 0 and !m.dflash2_active and track.frees == 3);
+    m.clearDFlashTaps();
+    try std.testing.expectEqual(@as(usize, 3), track.frees);
+    try m.prepareTaps();
+    try std.testing.expect(m.s.taps != 0 and m.taps == 0 and track.allocs == 4);
+    m.clearTaps();
+    try std.testing.expectEqual(@as(usize, 4), track.frees);
 }
