@@ -56,3 +56,28 @@ test "Metal family contract: QKV control edits only the bias sign and refuses mi
     try std.testing.expectError(error.ControlEditMissing, controls.apply(a, edited, mutation));
     try std.testing.expectEqual(c.Gate.shapes, mutation.gate().?);
 }
+
+test "Metal family contract: Qwen27 suite frees allocated precision fixtures once" {
+    const a = std.testing.allocator;
+    const stack = @import("tests/contract/metal_q27_stack.zig");
+    const sums = @import("tests/contract/metal_q27_sums.zig");
+    mtl.reset();
+    var suite = stack.Suite{};
+    try suite.projections.ensureTotalCapacity(a, 2);
+    try suite.scans.ensureTotalCapacity(a, 2);
+    try suite.glues.ensureTotalCapacity(a, 2);
+    for ([_]@import("contract").q27_stack_sums.Kind{ .conv, .norm, .xs }) |kind| {
+        const name = try a.dupe(u8, "precision fixture");
+        try suite.names.append(a, name);
+        const p = try a.create(sums.Probe);
+        p.* = sums.Probe.init(a, .{}, .{}, kind, false, name);
+        try p.raw.ins.ensureTotalCapacity(a, 2);
+        try p.raw.lens.ensureTotalCapacity(a, 2);
+        try p.raw.joined.appendSlice(a, "output bytes");
+        try suite.precision.append(a, p);
+    }
+    suite.deinit(a);
+    try std.testing.expectEqual(@as(usize, 0), mtl.made);
+    try std.testing.expectEqual(@as(usize, 0), mtl.libraries);
+    try std.testing.expectEqual(@as(usize, 0), mtl.pipes);
+}
