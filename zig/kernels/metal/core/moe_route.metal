@@ -190,3 +190,18 @@ inline int tf_route_pick_at(const device float* LOGITS, const device float* BIAS
     atomic_store_explicit(CNT, uint(n1), memory_order_relaxed);
   }
 }
+
+// One-dispatch prompt router: one simdgroup per row, bit-exact with tf_route_select (top-k + normalized weights).
+[[kernel]] void tf_route_select_prompt(const device float* LOGITS [[buffer(0)]], const device float* BIAS [[buffer(1)]],
+                                       constant RouteArgs& a [[buffer(2)]], device int* PICK [[buffer(3)]],
+                                       device float* WTS [[buffer(4)]], uint r [[threadgroup_position_in_grid]],
+                                       uint lane [[thread_index_in_simdgroup]]) {
+  if (int(r) >= a.rows) return;
+  int p[TF_TOPK];
+  float w[TF_TOPK];
+  tf_route_picks(LOGITS, BIAS, int(r), lane, TF_TOPK, p, w);
+  if (lane == 0) {
+    for (int k = 0; k < TF_TOPK; k++) PICK[int(r) * TF_TOPK + k] = p[k];
+    tf_route_weights(w, a.scale, WTS + int(r) * TF_TOPK);
+  }
+}

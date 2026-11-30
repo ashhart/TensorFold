@@ -13,7 +13,7 @@ const Ref = kn.Ref;
 
 const R = gpu.max_rows;
 /// Drafts a round at most (the MTP head's chain).
-pub const max_depth = 4;
+pub const max_depth = 8;
 const passes = 2 + max_depth;
 
 /// A verify window: its slot and input tokens (the pending token, then the drafts).
@@ -31,11 +31,12 @@ pub const Slot = struct {
     open: u32 = 0,
     kept: u32 = 0,
     held: [max_depth]u32 = @splat(0),
+    held_conf: [max_depth]f32 = @splat(1.0),
     held_n: u32 = 0,
 };
 
-/// One GPU pass's host-written tables: token ids, rows, picks and gather indices.
-const Pass = struct { ids: mtl.Buffer, rows: mtl.Buffer, picks: mtl.Buffer, idx: mtl.Buffer };
+/// One GPU pass's host-written tables: token ids, rows, picks, draft confidences and gather indices.
+const Pass = struct { ids: mtl.Buffer, rows: mtl.Buffer, picks: mtl.Buffer, conf: mtl.Buffer, idx: mtl.Buffer };
 
 pub const Engine = struct {
     resident: ?mtl.resident.Resident = null,
@@ -80,11 +81,15 @@ pub const Engine = struct {
         e.context = context;
         const cap = @min(limit, e.device.maxWorkingSet());
         e.m = try md.Model.load(gpa, io, e.device, dir, c, layers orelse c.layers, mtp, context, streams, e.pair, cap);
+        try e.m.initDraftHead(e.queue);
         e.s = try gpu.Scratch.init(e.device, &e.m.c, context);
         e.q = try gpu.Prompt.init(e.device, &e.m.c, context);
         e.slots = try gpa.alloc(Slot, streams);
         for (e.slots) |*s| s.* = .{};
-        for (&e.pass) |*p| p.* = .{ .ids = try buf(e.device, R * 4), .rows = try buf(e.device, R * @sizeOf(kn.Row)), .picks = try buf(e.device, R * 4), .idx = try buf(e.device, R * 4) };
+        for (&e.pass) |*p| {
+            p.* = .{ .ids = try buf(e.device, R * 4), .rows = try buf(e.device, R * @sizeOf(kn.Row)), .picks = try buf(e.device, R * 4), .conf = try buf(e.device, R * 4), .idx = try buf(e.device, R * 4) };
+            for (p.conf.slice(f32, R)) |*v| v.* = 1.0;
+        }
         e.xs = try buf(e.device, (2 * R + @as(usize, streams)) * e.m.c.hidden * 4);
         e.words = .empty;
         e.snaps = .empty;
@@ -106,7 +111,7 @@ pub const Engine = struct {
         e.m.deinit();
         e.s.deinit();
         e.q.deinit();
-        for (e.pass) |p| inline for (.{ p.ids, p.rows, p.picks, p.idx }) |b| b.deinit();
+        for (e.pass) |p| inline for (.{ p.ids, p.rows, p.picks, p.conf, p.idx }) |b| b.deinit();
         e.xs.deinit();
         e.words.deinit(e.gpa);
         e.queue.deinit();
@@ -173,7 +178,7 @@ pub const Engine = struct {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = e.queue.commandBuffer();
-        const enc = cb.compute(.serial);
+        const enc = cb.compute(.concurrent);
         const s0 = e.scratch(0);
         try pw.backbone(&e.m, &s0, q, enc, n, at);
         var k: u32 = if (every) 0 else n - 1;
@@ -231,7 +236,7 @@ pub const Engine = struct {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = e.queue.commandBuffer();
-        const enc = cb.compute(.serial);
+        const enc = cb.compute(.concurrent);
         const s0 = e.scratch(0);
         try e.m.backbone(&s0, enc, rows, top, .{ .buf = e.pass[0].ids });
         try e.m.pick(enc, .{ .buf = s0.x }, rows, .{ .buf = e.pass[0].picks });
@@ -299,12 +304,19 @@ pub const Engine = struct {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = e.queue.commandBuffer();
-        const enc = cb.compute(.serial);
+        const enc = cb.compute(.concurrent);
         kn.gather(&e.m.K.k, enc, .{ .buf = e.xs }, .{ .buf = e.pass[1].idx }, hid, hid, hid, .{ .buf = e.m.head.prev }, rows);
         enc.barrier();
         const s1 = e.scratch(1);
         try e.m.draft(&s1, enc, rows, top, .{ .buf = e.pass[1].ids }, .{ .buf = e.m.head.prev });
-        if (depth > 0) try e.m.pick(enc, .{ .buf = s1.x }, rows, .{ .buf = e.pass[1].picks });
+        if (depth > 0) {
+            if (nq == 1) {
+                const last_r: usize = rows - 1;
+                try e.m.pickDraftConf(enc, .{ .buf = s1.x, .off = last_r * hid * 4 }, 1, .{ .buf = e.pass[1].picks, .off = last_r * 4 }, .{ .buf = e.pass[1].conf, .off = last_r * 4 });
+            } else {
+                try e.m.pickDraftConf(enc, .{ .buf = s1.x }, rows, .{ .buf = e.pass[1].picks }, .{ .buf = e.pass[1].conf });
+            }
+        }
         var d: u32 = 2;
         while (d <= depth) : (d += 1) {
             const p = &e.pass[d];
@@ -318,14 +330,17 @@ pub const Engine = struct {
             enc.barrier();
             const sd = e.scratch(d);
             try e.m.draft(&sd, enc, nq, top + d - 1, .{ .buf = p.ids }, .{ .buf = e.m.head.prev });
-            try e.m.pick(enc, .{ .buf = sd.x }, nq, .{ .buf = p.picks });
+            try e.m.pickDraftConf(enc, .{ .buf = sd.x }, nq, .{ .buf = p.picks }, .{ .buf = p.conf });
         }
         enc.end();
         try e.finish(cb);
         for (reqs, 0..) |q, k| {
             const s = &e.slots[q.slot];
             s.held_n = q.depth;
-            for (0..q.depth) |j| s.held[j] = if (j == 0) u32s(e.pass[1].picks, R)[ends[k]] else u32s(e.pass[j + 1].picks, R)[k];
+            for (0..q.depth) |j| {
+                s.held[j] = if (j == 0) u32s(e.pass[1].picks, R)[ends[k]] else u32s(e.pass[j + 1].picks, R)[k];
+                s.held_conf[j] = if (j == 0) e.pass[1].conf.slice(f32, R)[ends[k]] else e.pass[j + 1].conf.slice(f32, R)[k];
+            }
         }
     }
 
@@ -337,6 +352,11 @@ pub const Engine = struct {
     pub fn held(e: *const Engine, i: u32) []const u32 {
         const s = &e.slots[i];
         return s.held[0..s.held_n];
+    }
+
+    pub fn heldConf(e: *const Engine, i: u32) []const f32 {
+        const s = &e.slots[i];
+        return s.held_conf[0..s.held_n];
     }
 
     pub fn release(e: *Engine, i: u32) void {

@@ -86,15 +86,17 @@ pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.me
 pub const core_exlr8_projection = @embedFile("core/exlr8_codebooks.h") ++ @embedFile("core/exlr8_projection.metal");
 pub const core_exlr8_dense = @embedFile("core/exlr8_codebooks.h") ++ @embedFile("core/exlr8_dense_v4.h") ++ @embedFile("core/exlr8_dense.metal");
 pub const core_exlr8_prompt = @embedFile("core/exlr8_prompt.metal");
-pub const core_exlr8_dense_prompt = @embedFile("core/exlr8_dense_prompt.metal");
+pub const core_exlr8_dense_prompt = @embedFile("core/exlr8_dense_prompt.metal") ++ "\n" ++ @embedFile("core/exlr8_dense_prompt_m4.metal");
 pub const core_tfq5 = @embedFile("core/tfq5.metal");
 pub const core_tfq5_moe = @embedFile("core/tfq5_moe.metal");
+pub const core_tfq5_moe_fast = @embedFile("core/tfq5_moe_fast.metal") ++ "\n" ++ @embedFile("core/tfq5_moe_fast_prompt.metal") ++ "\n" ++ @embedFile("core/tfq5_moe_fast_nax.metal");
 pub const core_pair = @embedFile("core/pair.metal");
 /// The row-split seam's kernels (see `pair_rows.zig`): `pair.metal` above stays as it is for glm_dsa.
 pub const core_pair_rows = @embedFile("core/pair_rows.metal");
 
 /// GLM-5.3 (glm_moe_dsa): MLA with rope over a bf16 latent cache, the DSA indexer and its top-k, fp32 glue.
 pub const glm_dsa_mla = @embedFile("glm_dsa/mla.metal");
+pub const glm_dsa_mla_nax = @embedFile("glm_dsa/mla_nax.metal");
 pub const glm_dsa_index = @embedFile("glm_dsa/index.metal");
 pub const glm_dsa_glue = @embedFile("glm_dsa/glue.metal");
 pub const glm_dsa_moe_jobs = @embedFile("glm_dsa/moe_jobs.metal");

@@ -35,6 +35,7 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
     try s.rawFrom("nemotron", "tree", &.{ks.nemotron_tree}, if (s.units) ks.nemotron_tree else "#define TF_SIMD_LAYOUT 1\n" ++ ks.nemotron_tree);
     inline for (.{ "glm_dsa_mla", "glm_dsa_index", "glm_dsa_glue", "glm_dsa_moe_jobs", "glm_ep" }) |name|
         try s.raw("glm-dsa", name, @field(ks, name));
+    try s.fragments("glm-dsa", "glm_dsa_mla_nax", ks.glm_dsa_mla_nax);
     inline for (.{ "glm_vision", "core_qwen_vision", "qwen_image", "step5_vision" }) |name|
         try s.fragments("vision-image", name, @field(ks, name));
     if (@import("../src/families/moss_image/kernels.zig").available(device)) {

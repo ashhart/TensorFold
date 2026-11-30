@@ -295,6 +295,7 @@ pub fn loadMoeLayerRankZeroCopy(
             .expert_first = range.start,
             .dims = hidden,
             .inter = inter,
+            .uniform_rate_x2 = uniformMoeRate(metas),
         },
         .w_buf = w_buf,
         .s_buf = s_buf,
@@ -304,6 +305,16 @@ pub fn loadMoeLayerRankZeroCopy(
         .mapped = mapped,
         .dummy_susv = dummy_susv,
     };
+}
+
+fn uniformMoeRate(metas: []const tfq5.ExpertMeta) u32 {
+    if (metas.len == 0) return 0;
+    const r0 = metas[0].gate_rate_x2;
+    if (!tfq5.validRateX2(r0)) return 0;
+    for (metas) |m| {
+        if (m.gate_rate_x2 != r0 or m.up_rate_x2 != r0 or m.down_rate_x2 != r0) return 0;
+    }
+    return r0;
 }
 
 /// Loads `moe_L{ll}.tffp5` for rank `rank` of `world`, validating every expert and slicing to `[first, first+count)`.
@@ -355,6 +366,7 @@ pub fn loadMoeLayerRank(
             .expert_first = range.start,
             .dims = hidden,
             .inter = inter,
+            .uniform_rate_x2 = uniformMoeRate(metas),
         },
         .w_buf = w_buf,
         .s_buf = s_buf,
