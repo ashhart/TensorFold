@@ -413,6 +413,57 @@ test "a shorter RAM state of the same prompt is never a fallback when the handed
     stopped = true;
 }
 
+test "a handover of a prompt holding a decoded reply is keyed as the host's lookups are, on a host that keeps no reply rows" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(base);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var snaps: Snaps = .{ .f = &target };
+    const disk = try pc.rows.Rows.open(a, snaps.family(), .{ .root = base, .identity = 7, .cap = 1 << 30, .floor = 0, .daily = 1 << 30 });
+    defer disk.deinit();
+    var store = pc.Store.init(a, snaps.family(), .{ .min_prompt = 0, .min_gap = 1 }, 1000);
+    defer store.deinit();
+    store.most = 16;
+    store.disk = disk;
+    var host = api.LaneHost.init(a, io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    try std.testing.expect(!host.decoded_rows); // as on CUDA Nemotron: kept states carry no reply spans
+    _ = try host.scoped.open(a, &store, 7);
+    try host.start();
+    var stopped = false;
+    defer if (!stopped) host.stop();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    const reply = [_][2]u32{.{ 3, 5 }}; // the chat template found an earlier reply at 3..5
+    const turn: api.Request = .{ .prompt = &prompt, .max_tokens = 2, .history_len = 6, .scope = 7, .decode_spans = &reply };
+    try std.testing.expectEqual(api.Reason.length, (try run(&host, 1, &turn)).reason);
+    const id = "00112233445566778899aabbccddeeff";
+    const digest = "aabbccdd00112233445566778899abcdaabbccdd00112233445566778899abcd";
+    var out: api.ImprintAsk = .{ .op = .export_state, .scope = 7, .id_hex = id, .token_sha256 = digest, .model = "t", .prompt = &prompt, .spans = &reply, .now_ms = 1, .expires_ms = 1000 };
+    try std.testing.expect(host.engine().imprintAsk(&out));
+    try std.testing.expect(out.wait(io, 5000));
+    try std.testing.expectEqual(@as(?anyerror, null), out.failed);
+    try std.testing.expect(out.at > 0);
+    var in: api.ImprintAsk = .{ .op = .import_state, .scope = 8, .id_hex = id, .token_sha256 = digest, .prompt = &prompt, .spans = &reply, .now_ms = 5 };
+    try std.testing.expect(host.engine().imprintAsk(&in));
+    try std.testing.expect(in.wait(io, 5000));
+    try std.testing.expectEqual(@as(?anyerror, null), in.failed);
+    try std.testing.expectEqual(out.at, in.at);
+    const next: api.Request = .{ .prompt = &prompt, .max_tokens = 2, .history_len = 6, .scope = 8, .decode_spans = &reply };
+    const resumed = try run(&host, 2, &next);
+    try std.testing.expectEqual(api.Reason.length, resumed.reason);
+    try std.testing.expectEqual(@as(usize, in.at), resumed.cached);
+    host.stop();
+    stopped = true;
+}
+
 test "an import after a swap of a bundle file never loads the swapped bytes" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
