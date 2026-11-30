@@ -51,7 +51,8 @@ pub fn run(gpu: Gpu, model: []const u8, ids_file: []const u8, n_text: []const u8
     defer gpu.gpa.free(ids);
     const n = try std.fmt.parseInt(usize, n_text, 10);
     const c = try pinned(gpu, model);
-    if (!c.v11 or n > ids.len or n > kolibri1.sparse.capacity(c)) return error.NotKolibri11Prompt; // every key: no selection
+    // every key: no selection
+    if (!c.v11 or n > ids.len or n > kolibri1.sparse.capacity(c)) return error.NotKolibri11Prompt;
     var reader: usize = c.layers;
     while (reader > 0 and c.kv_from[reader - 1] == null) reader -= 1;
     if (reader == 0) return error.NoReader;
