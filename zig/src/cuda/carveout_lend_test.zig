@@ -249,13 +249,12 @@ test "a zero-byte grant is SliceTooSmall even when nothing was asked for" {
 
 test "an ask too large to round up is refused before any connection, not wrapped" {
     const t = std.testing;
-    // The daemon path turns TF_CUDA_CARVEOUT_MIB into bytes with a checked multiply, so a value just under
-    // maxInt reaches slab with no rounded-up form; the guard must answer, and must do so without a daemon.
+    // A checked MiB multiply can still hand slab a size with no rounded-up form: the guard answers, no daemon.
     var said: lend.Reason = .{};
     const first_bad = std.math.maxInt(usize) - (lend.gran - 1) + 1;
     try t.expectError(error.SliceTooLarge, slab("/nonexistent-dispram", "kindlingai_1", first_bad, &said));
     try t.expectError(error.SliceTooLarge, slab("/nonexistent-dispram", "kindlingai_1", std.math.maxInt(usize), &said));
-    // One byte lower clears the guard and goes on to connect: the proof that the boundary is the rounding, not the size.
+    // One byte lower clears the guard and goes on to connect: the boundary is the rounding, not the size.
     try t.expectError(error.NoDaemon, slab("/nonexistent-dispram", "kindlingai_1", first_bad - 1, &said));
 }
 
