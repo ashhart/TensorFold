@@ -204,7 +204,7 @@ const LinuxSession = struct {
         errdefer if (s.image_owned) |b| gpa.free(b);
         try s.inner.open(d, cfg, image);
         errdefer s.inner.close();
-        s.full_mesh = !cfg.roce_relay and s.inner.roce_multi == null and profile.lookup("NCCL_GRAPH_FILE") == null;
+        s.full_mesh = !cfg.roce_relay and s.inner.roce_multi == null and (try @import("sys").environment.path("NCCL_GRAPH_FILE", @import("sys").getenv("NCCL_GRAPH_FILE"))) == null;
         try s.verifyIdentity(d, mine);
         return s;
     }
