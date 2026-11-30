@@ -33,7 +33,7 @@ fn lastState(blocks: anytype) usize {
 }
 
 /// The last block any consumer needs: last non-MoE or the max tap index, whichever is greater.
-fn stopBlock(f: *const Forward) usize {
+fn stopBlock(f: anytype) usize {
     var stop = lastState(f.w.blocks);
     var ti: usize = 0;
     while (ti < f.n_draft_taps) : (ti += 1) {
@@ -43,8 +43,7 @@ fn stopBlock(f: *const Forward) usize {
     return stop;
 }
 
-/// A chunk's embedding, from p_ids.
-pub fn chunkBegin(f: *const Forward, w: *Walk) !void {
+pub fn chunkBegin(f: *const Forward, w: *Walk) !void { // A chunk's embedding, from p_ids.
     const b = f.b;
     try f.embed(b.p_ids, b.emb, w.rows);
     if (f.vision) |v| try v.splice(f.ops.s, w.pos, w.pos + w.rows, b.emb);
@@ -138,6 +137,7 @@ pub fn chunkPost(f: *const Forward, w: *Walk, i: usize) !void {
             w.delta = .dense;
         } else {
             try f.experts(blk.moe, w.rows, true);
+            if (f.usage) |u| if (blk.moe.pocket) |p| if (p.used > 0) try u.read(f.ops, i, b.pocket, p.used);
             w.delta = if (blk.moe.bolt != null) .dense else .moe;
         },
     }

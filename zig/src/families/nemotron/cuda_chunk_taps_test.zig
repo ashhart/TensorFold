@@ -6,6 +6,7 @@ const chunkz = @import("cuda_forward_chunk.zig");
 const D = 8; // hidden: a multiple of eight, the tap kernel's width class
 
 // Lazy TF_TAP_DIAG gate for observation-only diagnostics (container-level const
+
 // initializers must be comptime-known, so the read rides a first-use var instead).
 var tap_diag_env: ?bool = null;
 
