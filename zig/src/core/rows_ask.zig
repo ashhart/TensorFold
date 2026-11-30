@@ -67,7 +67,10 @@ pub const Ask = struct {
         const starts: []const u32 = if (keys.starts) a.starts else &.{};
         const spans: []const [2]u32 = if (keys.spans) a.spans else &.{};
         switch (a.op) {
-            .scope_open, .scope_drop, .export_state, .import_state => return, // lane_host_rows sends these to handover_engine
+            .scope_open, .scope_drop, .export_state, .import_state => { // a lane host sends these to handover_engine
+                a.failed = error.HandoverUnsupported; // a host that answers here has no scope stores: 501
+                return;
+            },
             .where => {},
             .load => {
                 const have = s.find(a.prompt, starts, spans);
@@ -220,3 +223,19 @@ pub const Disk = struct {
         d.flushes.deinit(gpa);
     }
 };
+
+test "a handover ask on a host without scope stores answers unsupported; one left at a stop stays unanswered" {
+    var f: @import("prompt_cache_fake.zig").Fake = .{ .gpa = std.testing.allocator };
+    var store = pc.Store.init(std.testing.allocator, f.snapshots(), .{}, 1000);
+    defer store.deinit();
+    for ([_]Op{ .scope_open, .scope_drop, .export_state, .import_state }) |op| {
+        var a: Ask = .{ .op = op };
+        a.answer(&store, .{});
+        try std.testing.expect(a.done.load(.acquire));
+        try std.testing.expectEqual(@as(?anyerror, error.HandoverUnsupported), a.failed);
+    }
+    var left: Ask = .{ .op = .import_state };
+    left.answer(null, .{});
+    try std.testing.expect(left.done.load(.acquire));
+    try std.testing.expectEqual(@as(?anyerror, error.HandoverUnanswered), left.failed);
+}
