@@ -18,6 +18,18 @@
       ]
     },
     {
+      "name": "TF_INKLING2_BATCH_RESET",
+      "kind": "environment",
+      "backends": ["metal"],
+      "default": "0",
+      "host": "batch-reset",
+      "selector": "zig/src/families/inkling2/metal/model.zig:307; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179",
+      "alternatives": [
+        {"value": null},
+        {"value": "1", "expect": "equal"}
+      ]
+    },
+    {
       "name": "INKLING2_ATTENTION_PATH",
       "kind": "family",
       "backends": ["metal"],
