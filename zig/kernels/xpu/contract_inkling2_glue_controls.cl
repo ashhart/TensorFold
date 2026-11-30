@@ -15,4 +15,12 @@
 #ifdef FAULT_SLICE
 #define SLICE_AT(i, n) ((i) == (n) - 1 ? 0 : (i))
 #endif
+#ifdef FAULT_FOLD
+#define SLICE_AT(i, n) ((n) - (i))
+#endif
+#ifdef FAULT_MATH
+#define exp(x) (exp(x) * 1.0000002f)
+#define rsqrt(x) (1.0f / native_sqrt(x))
+#define tanh(x) (tanh(x) * 1.0000003f)
+#endif
 #include "inkling2/glue.cl"
