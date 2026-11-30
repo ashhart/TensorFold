@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- xpu(tp): cyclic-ring staggered P2P AllGather with per-peer event waits (+38% TP=4 busbw) (#5686). Thanks to @supernovae.
+
 - Cortheon: Spanish research requests (including accented capitals) route to research, and small-context servers get a research budget sized to their window; the full-context planner text is unchanged (#5325).
 
 - XPU: the FlashNext standalone runner builds again as well: it also gets its `device_id` import (#5685, thanks @supernovae).
