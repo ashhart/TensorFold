@@ -153,4 +153,44 @@ pub const records = [_]Record{
         .launch = .{ .name = "inkling2 planted glue ink2_proj", .symbol = "ink2_proj", .image = "contract_inkling2_glue_c_slice", .format = native, .threads = .{ 128, 1, 1 }, .slm = 16384, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 16384, .sub_group = 16, .grf = 256 }},
     },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_dense, partials folded", .symbol = "ink2_dense", .image = "contract_inkling2_glue_c_fold", .format = native, .threads = .{ 96, 1, 1 }, .slm = 192, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 96, 1, 1 }, .slm = 192, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_proj, slices folded", .symbol = "ink2_proj", .image = "contract_inkling2_glue_c_fold", .format = native, .threads = .{ 128, 1, 1 }, .slm = 16384, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 16384, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_embed, math swapped", .symbol = "ink2_embed", .image = "contract_inkling2_glue_c_math", .format = native, .threads = .{ 256, 1, 1 }, .slm = 64, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 256, 1, 1 }, .slm = 64, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_mix, math swapped", .symbol = "ink2_mix", .image = "contract_inkling2_glue_c_math", .format = native, .threads = .{ 256, 1, 1 }, .slm = 27808, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 256, 1, 1 }, .slm = 27808, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_mix_norm, math swapped", .symbol = "ink2_mix_norm", .image = "contract_inkling2_glue_c_math", .format = native, .threads = .{ 256, 1, 1 }, .slm = 192, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 256, 1, 1 }, .slm = 192, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_dense, math swapped", .symbol = "ink2_dense", .image = "contract_inkling2_glue_c_math", .format = native, .threads = .{ 96, 1, 1 }, .slm = 192, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 96, 1, 1 }, .slm = 192, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 planted glue ink2_softcap, math swapped", .symbol = "ink2_softcap", .image = "contract_inkling2_glue_c_math", .format = native, .threads = .{ 256, 1, 1 }, .slm = 128, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 256, 1, 1 }, .slm = 128, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "contract probe soft cap in the glue's module", .symbol = "probe_softcap", .image = "contract_probe_glue", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "contract probe exp in the glue's module", .symbol = "probe_exp", .image = "contract_probe_glue", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "contract probe rsqrt in the glue's module", .symbol = "probe_rsqrt", .image = "contract_probe_glue", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
 };

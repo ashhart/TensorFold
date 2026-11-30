@@ -10,8 +10,6 @@ const ref = k_.ref;
 const Xg = @import("inkling2_xpu").glue;
 
 const eps: f64 = 1e-6;
-const ulp: f64 = 0x1p-7; // one bf16 ulp relative to the value, the least that bounds an fp32 step's flip of a rounding
-const floor: f64 = 0x1p-133;
 
 fn shp(rows: usize, n: usize, k: usize) c.Shape {
     return .{ .rows = rows, .n = n, .k = k };
@@ -23,6 +21,48 @@ fn nan16() u16 {
 
 fn inf16() u16 {
     return c.toBf16(std.math.inf(f32));
+}
+
+/// A row's sum of squares in `ink2_embed` and `ink2_mix_norm`: 256 items, 16 sub-groups reduced, 16 partials in order.
+fn normSum(row: []const f32) f32 {
+    var part: [16]f32 = undefined;
+    for (&part, 0..) |*p, sg| {
+        var lanes: [16]f32 = undefined;
+        for (&lanes, 0..) |*l, lane| {
+            var a: f32 = 0;
+            var col = sg * 16 + lane;
+            while (col < row.len) : (col += 256) a += row[col] * row[col];
+            l.* = a;
+        }
+        p.* = Case.reduce16(lanes);
+    }
+    var t: f32 = 0;
+    for (part) |p| t += p;
+    return t;
+}
+
+/// The argument of the norm's `rsqrt`: the mean square and the epsilon, the divide correctly rounded.
+fn normArg(row: []const f32) f32 {
+    return normSum(row) / @as(f32, @floatFromInt(row.len)) + @as(f32, @floatCast(eps));
+}
+
+/// `ink2_mix`'s squares and query products of a state: 8 columns a lane, then its 8, then 16 lanes reduced.
+fn mixSums(x: []const f32, q: []const f32) [2]f32 {
+    var lanes: [2][16]f32 = undefined;
+    for (0..16) |lane| {
+        var v: [2][8]f32 = @splat(@splat(0));
+        for (0..x.len / 128) |u| for (0..8) |e| {
+            const col = u * 128 + lane * 8 + e;
+            v[0][e] += x[col] * x[col];
+            v[1][e] += x[col] * q[col];
+        };
+        for (0..2) |i| {
+            var a = v[i][0];
+            for (v[i][1..]) |t| a += t;
+            lanes[i][lane] = a;
+        }
+    }
+    return .{ Case.reduce16(lanes[0]), Case.reduce16(lanes[1]) };
 }
 
 const table_rows = 64;
@@ -72,7 +112,7 @@ pub const embed = struct {
         try s.gatherAlt();
     }
 
-    pub fn refCheck(s: *Case, gate: c.Gate) !?[]const u8 {
+    pub fn refCheck(s: *Case, _: c.Gate) !?[]const u8 {
         const C = s.geo.hidden;
         const R = s.shape.rows;
         const a = s.rig.a;
@@ -82,19 +122,22 @@ pub const embed = struct {
         const w = std.mem.bytesAsSlice(u16, s.host[2]);
         const want = try a.alloc(f64, R * C);
         defer a.free(want);
-        const allow = try a.alloc(f64, R * C);
-        defer a.free(allow);
-        for (0..R) |r| {
-            const e = table[@as(usize, @intCast(ids[r])) * C ..][0..C];
-            var ss: f64 = 0;
-            for (e) |v| ss += Case.bf(v) * Case.bf(v);
-            const inv = 1 / @sqrt(ss / @as(f64, @floatFromInt(C)) + eps);
-            for (0..C) |j| {
-                want[r * C + j] = ref.rn(Case.bf(w[j]) * (Case.bf(e[j]) * inv));
-                allow[r * C + j] = ulp * @abs(want[r * C + j]) + floor;
-            }
+        const row = try a.alloc(f32, C);
+        defer a.free(row);
+        const arg = try a.alloc(f32, R);
+        defer a.free(arg);
+        const inv = try a.alloc(f32, R);
+        defer a.free(inv);
+        for (arg, 0..) |*v, r| {
+            for (table[@as(usize, @intCast(ids[r])) * C ..][0..C], row) |e, *x| x.* = Case.bf32(e);
+            v.* = normArg(row);
         }
-        return s.compare(out, 0, want, allow, gate, "embed");
+        try k_.probe.runIn(&s.rig, .probe_glue, .rsqrt, arg, inv); // the card's own rsqrt of each row's argument
+        for (0..R) |r| {
+            for (table[@as(usize, @intCast(ids[r])) * C ..][0..C], row) |e, *x| x.* = Case.bf32(e);
+            for (0..C) |j| want[r * C + j] = Case.bf32(Case.toBf(Case.bf32(w[j]) * (row[j] * inv[r])));
+        }
+        return s.exact(out, 0, want, "embed");
     }
 };
 
@@ -232,7 +275,7 @@ pub const mix = struct {
         _ = o;
     }
 
-    pub fn refCheck(s: *Case, gate: c.Gate) !?[]const u8 {
+    pub fn refCheck(s: *Case, _: c.Gate) !?[]const u8 {
         const C = s.geo.hidden;
         const R = s.shape.rows;
         const d = dims(s);
@@ -246,74 +289,78 @@ pub const mix = struct {
         const n = d.nq * R * C;
         const wh = try a.alloc(f64, n);
         defer a.free(wh);
-        const ah = try a.alloc(f64, n);
-        defer a.free(ah);
         const wo = try a.alloc(f64, n);
         defer a.free(wo);
-        const ao = try a.alloc(f64, n);
-        defer a.free(ao);
         const wr = try a.alloc(f64, d.nq * R);
         defer a.free(wr);
-        const ar = try a.alloc(f64, d.nq * R);
-        defer a.free(ar);
-        const x = try a.alloc(f64, (d.nblk + 1) * C);
-        defer a.free(x);
-        const fc: f64 = @floatFromInt(C);
+        const xs = try a.alloc(f32, (d.nblk + 1) * C);
+        defer a.free(xs);
+        const dh = try a.alloc(f32, C);
+        defer a.free(dh);
+        const fc32: f32 = @floatFromInt(C);
+        var rs_c: [1]f32 = undefined;
+        try k_.probe.runIn(&s.rig, .probe_glue, .rsqrt, &.{fc32}, &rs_c); // the score's rsqrt(C), the card's
         for (0..R) |r| {
-            for (0..d.nq) |q| {
-                const hq = wh[(q * R + r) * C ..][0..C];
-                const mag = ah[(q * R + r) * C ..][0..C];
-                if (d.only) {
-                    for (0..C) |j| hq[j] = if (d.p32) p32[(q * R + r) * C + j] else Case.bf(p16[(q * R + r) * C + j]);
-                    @memset(mag, 0);
-                } else {
-                    for (0..d.nblk + 1) |j| for (0..C) |i| {
-                        x[j * C + i] = if (j < d.nblk) Case.bf(blocks[(j * R + r) * C + i]) else if (d.p32) p32[r * C + i] else Case.bf(p16[r * C + i]);
-                    };
-                    var sc: [9]f64 = undefined;
-                    var rr: [9]f64 = undefined;
-                    for (0..d.nblk + 1) |j| {
-                        var ss: f64 = 0;
-                        var dot: f64 = 0;
-                        for (0..C) |i| {
-                            ss += x[j * C + i] * x[j * C + i];
-                            dot += x[j * C + i] * query[q * C + i];
-                        }
-                        rr[j] = 1 / @sqrt(ss / fc + eps);
-                        sc[j] = dot * rr[j] / @sqrt(fc);
-                    }
-                    var m: f64 = -std.math.inf(f64);
-                    for (sc[0 .. d.nblk + 1]) |v| m = @max(m, v);
-                    var t: f64 = 0;
-                    for (sc[0 .. d.nblk + 1]) |v| t += @exp(v - m);
-                    for (0..C) |i| {
-                        var acc: f64 = 0;
-                        var am: f64 = 0;
-                        for (0..d.nblk + 1) |j| {
-                            const wj = @exp(sc[j] - m) / t;
-                            acc += wj * (x[j * C + i] * rr[j]);
-                            am += @abs(x[j * C + i] * rr[j]);
-                        }
-                        hq[i] = acc;
-                        mag[i] = am;
-                    }
+            if (d.only) {
+                for (0..d.nq) |q| for (wh[(q * R + r) * C ..][0..C], 0..) |*v, j| {
+                    v.* = if (d.p32) p32[(q * R + r) * C + j] else Case.bf32(p16[(q * R + r) * C + j]);
+                };
+                continue;
+            }
+            const n_st = d.nblk + 1;
+            for (0..n_st) |j| for (0..C) |i| {
+                xs[j * C + i] = if (j < d.nblk) Case.bf32(blocks[(j * R + r) * C + i]) else if (d.p32) p32[r * C + i] else Case.bf32(p16[r * C + i]);
+            };
+            // each state's norm: one rsqrt of the card's, then per query the scores, the softmax and the weighted sum
+            var arg: [9]f32 = undefined;
+            var rr: [9]f32 = undefined;
+            var dots: [3][9]f32 = undefined;
+            for (0..n_st) |j| {
+                for (0..d.nq) |q| {
+                    const t = mixSums(xs[j * C ..][0..C], query[q * C ..][0..C]);
+                    arg[j] = t[0] / fc32 + 1e-6;
+                    dots[q][j] = t[1];
                 }
-                // fp32 sums of 2,304 squares and an exp and a divide a weight: 2e-4 of the terms' magnitude bounds h
-                for (0..C) |i| ah[(q * R + r) * C + i] = 2e-4 * mag[i] + 1e-6 * @abs(hq[i]) + floor;
-                var ss: f64 = 0;
-                for (hq) |v| ss += v * v;
-                const inv = 1 / @sqrt(ss / fc + eps);
-                wr[q * R + r] = inv;
-                ar[q * R + r] = 4e-4 * @abs(inv) + floor;
+            }
+            try k_.probe.runIn(&s.rig, .probe_glue, .rsqrt, arg[0..n_st], rr[0..n_st]);
+            for (0..d.nq) |q| {
+                var sc: [9]f32 = undefined;
+                var ex: [9]f32 = undefined;
+                var m: f32 = -std.math.inf(f32);
+                for (0..n_st) |j| {
+                    sc[j] = dots[q][j] * rr[j] * rs_c[0];
+                    m = @max(m, sc[j]);
+                }
+                for (0..n_st) |j| sc[j] -= m;
+                try k_.probe.runIn(&s.rig, .probe_glue, .exp, sc[0..n_st], ex[0..n_st]);
+                var t: f32 = 0;
+                for (ex[0..n_st]) |e| t += e;
                 for (0..C) |i| {
-                    wo[(q * R + r) * C + i] = ref.rn(Case.bf(nw[q * C + i]) * (hq[i] * inv));
-                    ao[(q * R + r) * C + i] = (ulp + 6e-4) * @abs(wo[(q * R + r) * C + i]) + @abs(Case.bf(nw[q * C + i])) * inv * ah[(q * R + r) * C + i] + floor;
+                    var x0: f32 = 0;
+                    for (0..n_st) |j| x0 += ex[j] / t * (xs[j * C + i] * rr[j]);
+                    wh[(q * R + r) * C + i] = x0;
                 }
             }
         }
-        if (!d.only) if (s.compare(out, 0, wh, ah, gate, "h")) |why| return why;
+        if (!d.only) if (s.exact(out, 0, wh, "h")) |why| return why;
+        // the norms read the card's own h, which is the model's: one rsqrt of the card's for each row and query
+        const args = try a.alloc(f32, d.nq * R);
+        defer a.free(args);
+        const invs = try a.alloc(f32, d.nq * R);
+        defer a.free(invs);
+        for (0..d.nq * R) |i| {
+            for (dh, wh[i * C ..][0..C]) |*v, f| v.* = @floatCast(f);
+            args[i] = normArg(dh);
+        }
+        try k_.probe.runIn(&s.rig, .probe_glue, .rsqrt, args, invs);
+        for (0..d.nq * R) |i| {
+            const q = i / R;
+            for (dh, wh[i * C ..][0..C]) |*v, f| v.* = @floatCast(f);
+            wr[i] = invs[i];
+            for (0..C) |j| wo[i * C + j] = Case.bf32(Case.toBf(Case.bf32(nw[q * C + j]) * (dh[j] * invs[i])));
+        }
         const o: usize = if (d.only) 0 else 1;
-        if (s.compare(out, o, wo, ao, gate, "normed row")) |why| return why;
-        return s.compare(out, o + 1, wr, ar, gate, "1 / rms");
+        if (s.exact(out, o, wo, "normed row")) |why| return why;
+        return s.exact(out, o + 1, wr, "1 / rms");
     }
 };
