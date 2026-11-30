@@ -4,6 +4,7 @@ const api = @import("engine_api");
 const json = @import("json");
 const cli = @import("cli.zig");
 const serve = @import("serve.zig");
+const model_text = @import("model_text.zig");
 const model_switch = @import("model_switch.zig");
 const drain_test = @import("drain_test.zig");
 const closer = @import("idle_unload_closer.zig");
@@ -13,6 +14,25 @@ const Allocator = std.mem.Allocator;
 
 /// The bytes-as-tokens text every stub server serves (the drain fixture's own).
 var text_stub: drain_test.TestText = .{};
+
+/// Whether `launch` pre-resolves the live text (false: the server's own `switch_text.capture` runs at install).
+pub var identity_resolved: bool = true;
+
+/// The stub text with the EOS the fixture checkpoints name: what a real server's HfText would answer at install.
+fn liveText() model_text.Text {
+    const base = drain_test.TestText.text(&text_stub);
+    live_vtable = base.vtable.*;
+    live_vtable.eos_ids = liveEos;
+    var out = base;
+    out.vtable = &live_vtable;
+    return out;
+}
+
+var live_vtable: model_text.Text.VTable = undefined;
+
+fn liveEos(_: *anyopaque) []const u32 {
+    return &.{0};
+}
 
 /// A halt that does nothing (a reply outlives the drain), and a stand-in allocation that fails.
 pub var halt_ignored: std.atomic.Value(bool) = .init(false);
@@ -226,6 +246,7 @@ pub const Fixture = struct {
         host_capacity = 1 << 40;
         host_free = 1 << 40;
         plan_unavailable = "";
+        identity_resolved = true;
         plan_tp = 1;
         plan_rank = 0;
         plan_vision = false;
@@ -462,7 +483,9 @@ fn launch(fx: *Fixture, env: ?*std.process.Environ.Map, args_in: cli.Args, sw: ?
     owned_device.store(fx.a.memory_bytes, .release);
     owned_host.store(0, .release);
     // the identity the served text really has, resolved as hf_text resolves it (the test's process-lifetime arena)
-    const identity = @import("model_switch_text.zig").resolve(std.heap.page_allocator, std.heap.page_allocator, fx.io, fx.a_dir, "stub", false) catch null orelse null;
+    const resolved = @import("model_switch_text.zig").resolve(std.heap.page_allocator, std.heap.page_allocator, fx.io, fx.a_dir, "stub", false) catch null;
+    // `identity_resolved = false`: the server pre-resolves nothing, so `install` runs the real `switch_text.capture`
+    const identity = if (identity_resolved) resolved else null;
     // the fixture's own per-domain ledger and planner double stand in for the backend's
     const baseline: api.Owned = .{ .device = 0, .host = 0 };
     if (sw) |it| {
@@ -479,7 +502,9 @@ fn launch(fx: *Fixture, env: ?*std.process.Environ.Map, args_in: cli.Args, sw: ?
     served.* = .{ .gpa = fx.gpa };
     const setup: serve.Setup = .{
         .engine = fx.a.engine(),
-        .text = drain_test.TestText.text(&text_stub),
+        .text = if (identity_resolved) drain_test.TestText.text(&text_stub) else liveText(),
+        // without a pre-resolved identity, the real tokenizer hash stands in for what HfText would report
+        .text_identity = if (identity_resolved) null else if (resolved) |it| it.tokenizer else null,
         .served = "model-a",
         .model_dir = fx.a_dir,
         .model_type = "stub",
