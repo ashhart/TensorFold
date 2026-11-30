@@ -6,6 +6,8 @@ const X = @import("inkling2_xpu");
 const rig_ = @import("contract_rig.zig");
 const shim = @import("contract_inkling2_dev.zig");
 const fill_ = @import("contract_inkling2_fill.zig");
+const exact = @import("contract_inkling2_prep_exact.zig");
+const probe = @import("contract_probe.zig");
 
 const contract = core;
 const ref = contract.inkling2_attn_ref;
@@ -18,7 +20,6 @@ const R = ref.d_rel;
 const A = X.Attention(shim);
 const Ptr = X.Ptr;
 const geometry: X.Geometry = .{ .heads = heads, .kv_heads = kv, .extent = ref.extent };
-const u: f64 = 0x1p-24;
 
 fn sh(rows: usize, k: usize) c.Shape {
     return .{ .rows = rows, .n = heads * D, .k = k };
@@ -64,12 +65,17 @@ pub fn prepSpec(global: bool, mode: Mode) c.Spec {
 }
 
 /// The prep and table registrations: float64 against the plan, the frozen kernel's bytes, each stream alone.
-pub const registrations = [_]struct { global: bool, mode: Mode }{
+pub const Plant = enum { none, rsqrt, sqrt };
+
+pub const registrations = [_]struct { global: bool, mode: Mode, plant: Plant = .none }{
     .{ .global = false, .mode = .reference },
     .{ .global = true, .mode = .reference },
     .{ .global = false, .mode = .frozen },
     .{ .global = true, .mode = .frozen },
     .{ .global = true, .mode = .apart },
+    // the same fixture with one builtin of the kernel swapped: the old windows let each one by
+    .{ .global = false, .mode = .reference, .plant = .rsqrt },
+    .{ .global = false, .mode = .reference, .plant = .sqrt },
 };
 
 /// What `replaced` runs: nothing (float64 decides), the frozen baseline kernel, or each stream alone through the plan.
@@ -82,6 +88,8 @@ pub const Prep = struct {
     up: xpu.Kernel,
     global: bool,
     mode: Mode,
+    plant: Plant = .none,
+    ctl: ?xpu.Kernel = null, // a planted build of ink2_prep
     shape: c.Shape = undefined,
     fill: g.Fill = .random,
     lay: fill_.Layout = undefined,
@@ -89,9 +97,6 @@ pub const Prep = struct {
     scales: [2][]u16 = .{ &.{}, &.{} }, // q_scale [24][128], rel_scale [24][16]
     pos: []usize = &.{},
     stream: []usize = &.{},
-    want: []f64 = &.{},
-    lo: []f64 = &.{},
-    hi: []f64 = &.{},
     zeros: []u8 = &.{},
     pos_in: Ptr = null, // the rows' positions, their segment index, the segments (a control's faulted copy)
     seg_of: Ptr = null,
@@ -103,16 +108,22 @@ pub const Prep = struct {
     out: [4]Ptr = @splat(null), // q, rel, kc, vc
     msg: [160]u8 = undefined,
 
-    pub fn init(a: std.mem.Allocator, dev: *rig_.Dev, global: bool, mode: Mode) !Prep {
+    pub fn init(a: std.mem.Allocator, dev: *rig_.Dev, global: bool, mode: Mode, plant: Plant) !Prep {
         var kern = try A.Kernels.load(&dev.ctx, rig_.blob(.inkling2), geometry);
         errdefer kern.unload();
         const up = try dev.kernel(.inkling2_upstream, "ink2_prep", .{ 16, 1, 1 });
-        return .{ .rig = .{ .a = a, .dev = dev }, .kern = kern, .up = up, .global = global, .mode = mode };
+        const ctl: ?xpu.Kernel = switch (plant) {
+            .none => null,
+            .rsqrt => try dev.kernel(.prep_rsqrt, "ink2_prep", .{ 16, 1, 1 }),
+            .sqrt => try dev.kernel(.prep_sqrt, "ink2_prep", .{ 16, 1, 1 }),
+        };
+        return .{ .rig = .{ .a = a, .dev = dev }, .kern = kern, .up = up, .global = global, .mode = mode, .plant = plant, .ctl = ctl };
     }
 
     pub fn deinit(self: *Prep) void {
         self.free();
         self.rig.deinit();
+        if (self.ctl) |*k| k.deinit();
         self.up.deinit();
         self.kern.unload();
     }
@@ -123,19 +134,21 @@ pub const Prep = struct {
         for (&self.scales) |*x| a.free(x.*);
         self.raw = .{ &.{}, &.{}, &.{}, &.{} };
         self.scales = .{ &.{}, &.{} };
-        inline for (.{ "pos", "stream", "want", "lo", "hi", "zeros" }) |f| {
+        inline for (.{ "pos", "stream", "zeros" }) |f| {
             a.free(@field(self, f));
             @field(self, f) = &.{};
         }
     }
 
     pub fn kernel(self: *Prep) g.Kernel {
-        return .{ .spec = prepSpec(self.global, self.mode), .ctx = self, .vt = &vt };
+        var spec = prepSpec(self.global, self.mode);
+        if (self.plant != .none) spec.name = if (self.plant == .rsqrt) "inkling2 xpu attn ink2_prep sliding with 1 / native sqrt for rsqrt in the value norm" else "inkling2 xpu attn ink2_prep sliding with the native sqrt in the clip";
+        return .{ .spec = spec, .ctx = self, .vt = &vt, .control = if (self.plant != .none) .shapes else null };
     }
 
     const vt = g.hooks(Prep);
 
-    fn sizes(self: *const Prep) [4]usize {
+    pub fn sizes(self: *const Prep) [4]usize {
         const rows = self.shape.rows;
         const cache = self.lay.streams * kv * @as(usize, self.lay.layer.ring) * D;
         return .{ rows * heads * D, rows * heads * R, cache, cache };
@@ -232,7 +245,9 @@ pub const Prep = struct {
     pub fn run(self: *Prep) !void {
         try self.rig.put(self.out[2], self.zeros); // slots no row writes stay 0, so a stray write shows
         try self.rig.put(self.out[3], self.zeros);
-        try self.launch(&self.kern, self.rowSet(), self.in[0..4].*, self.out[0], self.out[1], .{ .k = self.out[2], .v = self.out[3] });
+        var kern = self.kern;
+        if (self.ctl) |k| kern.prep = k;
+        try self.launch(&kern, self.rowSet(), self.in[0..4].*, self.out[0], self.out[1], .{ .k = self.out[2], .v = self.out[3] });
         try self.rig.dev.s.synchronize();
     }
 
@@ -261,112 +276,43 @@ pub const Prep = struct {
         return self.rig.bytes(self.base, self.count() * 2);
     }
 
-    /// One head's outputs: x (bf16 products, exact in fp32) times its clip factor, rounded; tau after a first rounding.
-    fn head(self: *Prep, x: []f64, thr: f64, t: ?f64, at: usize, acc: ?c.Accum, order: g.Order) void {
-        var sq: [D]f64 = undefined;
-        for (sq[0..x.len], x) |*s, v| s.* = v * v;
-        const ss = if (acc) |k| contract.rows.sumIn(k, order, sq[0..x.len]) else contract.rows.sumIn(.none, .sequential, sq[0..x.len]);
-        const f = ref.minNum(thr / (@sqrt(ss) + 1e-6), 1); // the L2 clip's factor: fp32 sums, sqrt, add, divide, fminf
-        for (x, 0..) |v, i| self.put(at + i, v * f, t, 12 * u);
-    }
-
-    /// Output i from its fp32 value v (relative error eps before rounding): rn(v), or rn(rn(v) tau) on global rows.
-    fn put(self: *Prep, i: usize, v: f64, t: ?f64, eps: f64) void {
-        const one = [2]f64{ ref.rn(v - @abs(v) * eps), ref.rn(v + @abs(v) * eps) }; // bf16 of each end: rounding is monotone
-        if (t) |tv| {
-            self.want[i] = ref.rn(ref.rn(v) * tv);
-            const ends = [2]f64{ one[0] * tv, one[1] * tv }; // tau in fp32 (logf, divide, fmaxf, product, add): 8u wider
-            self.lo[i] = ref.rn(ends[0] - @abs(ends[0]) * 8 * u);
-            self.hi[i] = ref.rn(ends[1] + @abs(ends[1]) * 8 * u);
-        } else {
-            self.want[i] = ref.rn(v);
-            self.lo[i] = one[0];
-            self.hi[i] = one[1];
-        }
-    }
-
-    /// float64 prep at the device's rounding points (want), and the range its fp32 steps allow (lo, hi).
-    fn compute(self: *Prep, acc: ?c.Accum, order: g.Order) !void {
-        const a = self.rig.a;
-        const n = self.count();
-        inline for (.{ "want", "lo", "hi" }) |f| {
-            a.free(@field(self, f));
-            @field(self, f) = try a.alloc(f64, n);
-            @memset(@field(self, f), 0);
-        }
-        const sz = self.sizes();
-        const ring: usize = self.lay.layer.ring;
-        var x: [D]f64 = undefined;
-        for (0..self.shape.rows) |r| {
-            const t: ?f64 = if (self.global) ref.tauAt(self.pos[r], fill_.floor_pos) else null;
-            for (0..heads) |h| {
-                for (x[0..D], 0..) |*v, i| v.* = ref.bf(self.raw[0][(r * heads + h) * D + i]) * ref.bf(self.scales[0][h * D + i]);
-                self.head(x[0..D], ref.qk_clip, t, (r * heads + h) * D, acc, order);
-                for (x[0..R], 0..) |*v, i| v.* = ref.bf(self.raw[3][(r * heads + h) * R + i]) * ref.bf(self.scales[1][h * R + i]);
-                self.head(x[0..R], ref.rel_clip, t, sz[0] + (r * heads + h) * R, acc, order);
-            }
-            for (0..kv) |h| {
-                const slot = ((self.stream[r] * kv + h) * ring + self.pos[r] % ring) * D;
-                for (x[0..D], 0..) |*v, i| v.* = ref.bf(self.raw[1][(r * kv + h) * D + i]);
-                self.head(x[0..D], ref.qk_clip, null, sz[0] + sz[1] + slot, acc, order); // k: the clip alone
-                var sq: [D]f64 = undefined;
-                for (&sq, x[0..D], 0..) |*s, *v, i| {
-                    v.* = ref.bf(self.raw[2][(r * kv + h) * D + i]);
-                    s.* = v.* * v.*;
-                }
-                const ss = if (acc) |k| contract.rows.sumIn(k, order, &sq) else contract.rows.sumIn(.none, .sequential, &sq);
-                const inv = 1 / @sqrt(ss / D + ref.eps); // v's RMS norm: fp32 sums, then rsqrtf within 2 ulp
-                for (x[0..D], 0..) |v, i| self.put(sz[0] + sz[1] + sz[2] + slot + i, v * inv, null, 16 * u);
-                var bad = false;
-                for (x[0..D]) |v| bad = bad or !std.math.isFinite(v);
-                if (bad) for (0..D) |i| { // a non-finite value row is stored as zeros, and its key row as NaN
-                    const at_k = sz[0] + sz[1] + slot + i;
-                    const at_v = sz[0] + sz[1] + sz[2] + slot + i;
-                    self.want[at_k] = std.math.nan(f64);
-                    self.want[at_v] = 0;
-                    inline for (.{ at_k, at_v }) |j| {
-                        self.lo[j] = 0;
-                        self.hi[j] = 0;
-                    }
-                };
-            }
-        }
+    /// Gate 4 and the shapes' reference: every output as the card makes it (the replay's sums when `sim` is given).
+    fn exactOutputs(self: *Prep, ex: []f64, sim: ?exact.Sim) !void {
+        try exact.outputs(self, config(), ex, sim);
     }
 
     pub fn reference(self: *Prep, want: []f64, mag: []f64) !void {
-        try self.compute(null, .sequential);
-        @memcpy(want, self.want);
+        try self.exactOutputs(want, null);
         for (mag, want) |*m, w| m.* = @abs(w);
     }
 
-    pub fn bounds(self: *Prep, want: []const f64, _: []const f64, allow: []f64) !void {
-        for (allow, want, self.lo, self.hi) |*l, w, lo, hi| l.* = if (std.math.isFinite(w)) @max(@abs(lo - w), @abs(hi - w)) + 0x1p-140 else std.math.floatMax(f64);
+    /// No window: the outputs are the card's arithmetic, so the bound is 0.
+    pub fn bounds(_: *Prep, _: []const f64, _: []const f64, allow: []f64) !void {
+        @memset(allow, 0);
     }
 
     pub fn intervals(self: *Prep, low: []f64, high: []f64) !void {
-        for (low, high, self.lo, self.hi) |*l, *h, lo, hi| {
-            l.* = @min(lo, hi);
-            h.* = @max(lo, hi);
-        }
+        try self.exactOutputs(low, null);
+        @memcpy(high, low);
     }
 
     pub fn simulate(self: *Prep, acc: c.Accum, order: g.Order, out: []f64) !void {
-        try self.compute(acc, order);
-        @memcpy(out, self.want);
-        try self.compute(null, .sequential); // the kernel's run is then checked against float64's ranges, not the replay's
+        try self.exactOutputs(out, .{ .acc = acc, .order = order });
     }
 
-    /// The stated rule: classes as float64 prep with fminf's NaN rule; at shapes, each output inside its range.
+    /// The stated rule: every output is the card's arithmetic run on the host, the NaN rule included.
     pub fn check(self: *Prep, at: g.Gate) !?[]const u8 {
-        try self.compute(null, .sequential);
         const out = try self.rig.outputBytes();
+        const ex = try self.rig.a.alloc(f64, self.count());
+        defer self.rig.a.free(ex);
+        try self.exactOutputs(ex, null);
         var planted: usize = 0;
-        for (self.want, self.lo, self.hi, 0..) |w, lo, hi, i| {
+        for (ex, 0..) |e, i| {
             const got = c.read(.bf16, out, i);
-            if (c.classOf(w) != .finite) planted += 1;
-            if (c.classOf(got) != c.classOf(w)) return std.fmt.bufPrint(&self.msg, "output {d} is {e} where the rule gives {e}", .{ i, got, w }) catch "a class differs";
-            if (at == .shapes and std.math.isFinite(w) and !(got >= @min(lo, hi) and got <= @max(lo, hi)))
-                return std.fmt.bufPrint(&self.msg, "output {d} is {e}, outside [{e}, {e}] (float64 {e})", .{ i, got, @min(lo, hi), @max(lo, hi), w }) catch "an output leaves its range";
+            if (!std.math.isFinite(e)) planted += 1;
+            if (std.math.isNan(e) and std.math.isNan(got)) continue;
+            if (got != e or std.math.signbit(got) != std.math.signbit(e))
+                return std.fmt.bufPrint(&self.msg, "output {d} is {e} where the card's arithmetic on the host gives {e}", .{ i, got, e }) catch "an output differs";
         }
         if (at == .nonfinite and planted == 0) return "the planted values give no non-finite output: no proof";
         return null;
@@ -390,7 +336,8 @@ pub const Table = struct {
     rig: rig_.Rig,
     kern: A.Kernels,
     up: xpu.Kernel,
-    frozen: bool = false, // replaces the baseline kernel, else float64 decides
+    frozen: bool = false, // replaces the baseline kernel, else the host model decides
+    tamper: bool = false, // a control: one output one bf16 step off, as a one-ulp regression would leave it
     shape: c.Shape = undefined,
     rel: []u16 = &.{},
     proj: []u16 = &.{},
@@ -398,11 +345,11 @@ pub const Table = struct {
     out: Ptr = null,
     base: Ptr = null,
 
-    pub fn init(a: std.mem.Allocator, dev: *rig_.Dev, frozen: bool) !Table {
+    pub fn init(a: std.mem.Allocator, dev: *rig_.Dev, frozen: bool, tamper: bool) !Table {
         var kern = try A.Kernels.load(&dev.ctx, rig_.blob(.inkling2), geometry);
         errdefer kern.unload();
         const up = try dev.kernel(.inkling2_upstream, "ink2_rel_table", .{ 256, 1, 1 });
-        return .{ .rig = .{ .a = a, .dev = dev }, .kern = kern, .up = up, .frozen = frozen };
+        return .{ .rig = .{ .a = a, .dev = dev }, .kern = kern, .up = up, .frozen = frozen, .tamper = tamper };
     }
 
     pub fn deinit(self: *Table) void {
@@ -415,7 +362,9 @@ pub const Table = struct {
     }
 
     pub fn kernel(self: *Table) g.Kernel {
-        return .{ .spec = tableSpec(self.frozen), .ctx = self, .vt = &vt };
+        var spec = tableSpec(self.frozen);
+        if (self.tamper) spec.name = "inkling2 xpu attn ink2_rel_table with one output a bf16 step off";
+        return .{ .spec = spec, .ctx = self, .vt = &vt, .control = if (self.tamper) .shapes else null };
     }
 
     const vt = g.hooks(Table);
@@ -477,6 +426,12 @@ pub const Table = struct {
 
     pub fn run(self: *Table) !void {
         try self.launch(&self.kern, self.out);
+        if (self.tamper) {
+            const first = std.mem.readInt(u16, (try self.rig.bytes(self.out, 2))[0..2], .little);
+            var bits: [2]u8 = undefined;
+            std.mem.writeInt(u16, &bits, first +% 1, .little);
+            try self.rig.put(self.out, &bits);
+        }
     }
 
     /// The frozen ink2_rel_table on the true proj.
@@ -493,24 +448,31 @@ pub const Table = struct {
         for (t, 0..) |*v, j| v.* = ref.bf(self.rel[rh * R + j]) * ref.bf(self.proj[j * ref.extent + d]); // exact in fp32
     }
 
-    pub fn reference(self: *Table, want: []f64, mag: []f64) !void {
+    /// One output as the kernel makes it: 16 exact products added in tap order in fp32, then one bf16 rounding.
+    fn exactAt(self: *const Table, o: usize, acc: ?c.Accum, order: g.Order) f64 {
         var t: [R]f64 = undefined;
+        self.terms(o, &t);
+        const sum: f32 = if (acc) |k| @floatCast(contract.rows.sumIn(k, order, &t)) else blk: {
+            var s: f32 = 0;
+            for (t) |v| s += @floatCast(v);
+            break :blk s;
+        };
+        return probe.bf32(probe.toBf(sum));
+    }
+
+    pub fn reference(self: *Table, want: []f64, mag: []f64) !void {
         for (want, mag, 0..) |*w, *m, o| {
-            self.terms(o, &t);
-            w.* = 0;
-            m.* = 0;
-            for (t) |v| {
-                w.* += v;
-                m.* += @abs(v);
-            }
+            w.* = self.exactAt(o, null, .sequential);
+            m.* = @abs(w.*);
         }
     }
 
+    /// No window: the kernel's arithmetic is fp32 products and sums in tap order, nothing the host cannot reproduce.
+    pub fn bounds(_: *Table, _: []const f64, _: []const f64, allow: []f64) !void {
+        @memset(allow, 0);
+    }
+
     pub fn simulate(self: *Table, acc: c.Accum, order: g.Order, out: []f64) !void {
-        var t: [R]f64 = undefined;
-        for (out, 0..) |*v, o| {
-            self.terms(o, &t);
-            v.* = contract.rows.sumIn(acc, order, &t);
-        }
+        for (out, 0..) |*v, o| v.* = self.exactAt(o, acc, order);
     }
 };

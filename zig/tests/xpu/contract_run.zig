@@ -121,15 +121,15 @@ pub fn main(init: std.process.Init) !u8 {
     var made_preps: usize = 0;
     defer for (preps[0..made_preps]) |*x| x.deinit();
     for (prep_k.registrations) |o| {
-        preps[made_preps] = try prep_k.Prep.init(a, &dev, o.global, o.mode);
+        preps[made_preps] = try prep_k.Prep.init(a, &dev, o.global, o.mode, o.plant);
         made_preps += 1;
         try kernels.append(a, preps[made_preps - 1].kernel());
     }
-    var tables: [2]prep_k.Table = undefined;
+    var tables: [3]prep_k.Table = undefined;
     var made_tables: usize = 0;
     defer for (tables[0..made_tables]) |*x| x.deinit();
-    for ([_]bool{ false, true }) |frozen| {
-        tables[made_tables] = try prep_k.Table.init(a, &dev, frozen);
+    for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true } }) |how| {
+        tables[made_tables] = try prep_k.Table.init(a, &dev, how[0], how[1]);
         made_tables += 1;
         try kernels.append(a, tables[made_tables - 1].kernel());
     }
