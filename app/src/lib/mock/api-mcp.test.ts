@@ -26,16 +26,32 @@ async function main() {
     assert.ok(saved)
     assert.equal(saved.transport, 'streamable_http')
     assert.equal(saved.url, 'https://mcp.example.com/mcp')
-    assert.deepEqual(saved.headers, headers)
+    assert.deepEqual(saved.headers, { Authorization: '[set]', 'X-Tenant': '[set]' })
     assert.equal(saved.allowPrivateNetwork, true)
+    assert.ok(!JSON.stringify(saved).includes(headers.Authorization))
 
     const read = (await api.getMcpSnapshot()).servers.find((server) => server.id === 'demo-http')
     assert.ok(read)
-    assert.deepEqual(
-      { transport: read.transport, url: read.url, headers: read.headers, allowPrivateNetwork: read.allowPrivateNetwork },
-      { transport: saved.transport, url: saved.url, headers: saved.headers, allowPrivateNetwork: saved.allowPrivateNetwork },
-    )
+    assert.deepEqual(read.headers, saved.headers)
+    assert.ok(!JSON.stringify(read).includes(headers.Authorization))
 
+    const renamed = (await api.saveMcpServer({ id: 'demo-http', name: 'Renamed HTTP demo' })).servers[0]
+    assert.equal(renamed.name, 'Renamed HTTP demo')
+    assert.deepEqual(renamed.headers, saved.headers)
+    const resolved = (await api.saveMcpServer({ id: 'demo-http', headers: renamed.headers })).servers[0]
+    assert.deepEqual(resolved.headers, saved.headers)
+    assert.ok(!JSON.stringify({ renamed, resolved }).includes(headers.Authorization))
+    assert.deepEqual(mockState.mockMcpServers[0]?.headers, headers, 'same-endpoint edits retain stored credentials')
+
+    for (const patch of [
+      { url: 'https://other.example.com/mcp' },
+      { allowPrivateNetwork: false },
+      { transport: 'stdio' as const },
+    ]) {
+      await assert.rejects(api.saveMcpServer({ id: 'demo-http', ...patch }), /Re-enter MCP headers after changing the endpoint or network access/)
+    }
+    assert.equal(mockState.mockMcpServers[0]?.url, saved.url)
+    assert.deepEqual(mockState.mockMcpServers[0]?.headers, headers, 'rejected destination edits leave credentials untouched')
     const stdio = (await api.saveMcpServer({
       id: 'demo-stdio',
       name: 'Stdio demo',
