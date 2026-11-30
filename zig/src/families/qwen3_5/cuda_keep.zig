@@ -30,9 +30,9 @@ pub const Rows = struct {
 /// What a cache keeps for its states: those whose rows 0..at it still holds, and the host buffer that follows it.
 pub const Kept = struct { states: ?*Copy = null, rows: ?*Rows = null };
 
-/// Recurrent-state buffers and row buffers between uses, outside the prompt cache's budgeted spares.
-pub var slots: spares.Spares = .{};
-var buffers: spares.Spares = .{};
+/// Recurrent-state buffers (all one size) and row buffers between uses, outside the prompt cache's budgeted spares.
+pub var slots: spares.Spares = .{ .limit = spares.Spares.most };
+var buffers: spares.Spares = .{ .limit = 3 };
 
 var flags: ?[2]bool = null;
 
@@ -205,15 +205,166 @@ pub fn saved(e: *Engine, copy: *Copy) void {
 }
 
 pub fn verify(e: *Engine, cache: *const Cache, copy: *const Copy) void {
-    const r = copy.rows orelse return;
     if (!flag(1)) return;
+    const bad = differing(e, cache, copy) catch return;
+    if (bad != 0) std.log.err("VERIFY: qwen3_5 lazy save: {d} pieces of a state at {d} rows differ between the cache and the host", .{ bad, copy.at });
+}
+
+/// The pieces whose first `copy.at` rows in `cache` are not the bytes the state's buffer holds.
+fn differing(e: *Engine, cache: *const Cache, copy: *const Copy) !usize {
+    const r = copy.rows orelse return 0;
     var now: Rows = .{ .host = undefined, .cap = copy.at };
-    now.host = cuda.HostBuffer.alloc(e.d, now.layout(e, 0).kvBytes()) catch return;
+    now.host = try cuda.HostBuffer.alloc(e.d, now.layout(e, 0).kvBytes());
     defer now.host.free();
-    fill(e, &now, cache, copy.at) catch return;
+    try fill(e, &now, cache, copy.at);
     const a = now.layout(e, copy.at);
     const b = r.layout(e, copy.at);
     var bad: usize = 0;
     for (1..a.count()) |i| bad += @intFromBool(!std.mem.eql(u8, (now.host.bytes.ptr + a.piece(i).off)[0..a.piece(i).len], (r.host.bytes.ptr + b.piece(i).off)[0..b.piece(i).len]));
-    if (bad != 0) std.log.err("VERIFY: qwen3_5 lazy save: {d} of {d} pieces of a state at {d} rows differ between the cache and the host", .{ bad, a.count() - 1, copy.at });
+    return bad;
+}
+
+/// A driver whose "device" pointers are host memory: copies really copy, and the bytes each way are counted.
+const Fake = struct {
+    var down: usize = 0; // device to host
+    var up: usize = 0;
+
+    fn hostAlloc(p: *?*anyopaque, len: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+        p.* = std.c.malloc(@max(len, 1)) orelse return cuda.abi.error_not_ready;
+        return cuda.abi.success;
+    }
+    fn freeHost(p: ?*anyopaque) callconv(.c) cuda.abi.Result {
+        std.c.free(p);
+        return cuda.abi.success;
+    }
+    fn dtoh(dst: ?*anyopaque, src: cuda.abi.DevicePtr, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        down += n;
+        @memcpy(@as([*]u8, @ptrCast(dst.?))[0..n], @as([*]const u8, @ptrFromInt(src))[0..n]);
+        return cuda.abi.success;
+    }
+    fn htod(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        up += n;
+        @memcpy(@as([*]u8, @ptrFromInt(dst))[0..n], @as([*]const u8, @ptrCast(src.?))[0..n]);
+        return cuda.abi.success;
+    }
+    fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        return cuda.abi.success;
+    }
+
+    /// A cache of 64 rows over its own memory, filled from `rng`.
+    fn cache(a: std.mem.Allocator, d: *const cuda.Driver, e: *const Engine, rng: std.Random) !Cache {
+        const l: Layout = .{ .g = e.g, .format = reuse.formatOf(e), .cap = 64, .at = 0 };
+        const kv = try a.alloc(u8, l.kvBytes());
+        const state = try a.alloc(u8, e.g.stateBytes());
+        rng.bytes(kv);
+        rng.bytes(state);
+        var c: Cache = undefined;
+        c.kept = .{};
+        c.cap = 64;
+        c.last = null;
+        c.pend = 0;
+        c.delta = 3;
+        c.paged = null;
+        c.kv = .{ .d = d, .ptr = @intFromPtr(kv.ptr), .len = kv.len };
+        c.state = .{ .d = d, .ptr = @intFromPtr(state.ptr), .len = state.len };
+        return c;
+    }
+    fn bytesOf(b: cuda.DeviceBuffer) []u8 {
+        return @as([*]u8, @ptrFromInt(b.ptr))[0..b.len];
+    }
+};
+
+test "Qwen lazy saves: a state kept in its cache has the eager copy's image and restores its bytes, here and elsewhere" {
+    const t = std.testing;
+    var api: cuda.abi.Api = undefined;
+    api.cuMemHostAlloc = Fake.hostAlloc;
+    api.cuMemFreeHost = Fake.freeHost;
+    api.cuMemcpyDtoHAsync_v2 = Fake.dtoh;
+    api.cuMemcpyHtoDAsync_v2 = Fake.htod;
+    api.cuStreamSynchronize = Fake.sync;
+    const d: cuda.Driver = .{ .lib = undefined, .api = api };
+    var e: Engine = undefined;
+    e.kit = null;
+    e.gpa = t.allocator;
+    e.d = &d;
+    e.g = undefined;
+    e.g.loop = null;
+    e.g.hidden = 5120;
+    e.g.k_heads = 16;
+    e.g.v_heads = 48;
+    e.g.q_heads = 32;
+    e.g.kv_heads = 4;
+    e.g.layers = 8;
+    e.g.first = 0; // one engine, not a pipeline stage
+    e.g.whole = 0;
+    @memset(&e.g.linear, false);
+    for (0..8) |i| e.g.linear[i] = i % 4 != 3;
+    e.stream = .{ .d = &d, .handle = null };
+    defer flags = null;
+    var prng = std.Random.DefaultPrng.init(0x7135);
+    const rng = prng.random();
+    for ([_]bool{ false, true }) |fp8| {
+        if (comptime @hasField(Engine, "kv8")) e.kv8 = fp8 else if (fp8) continue;
+        const state_len = e.g.stateBytes();
+        var cache = try Fake.cache(t.allocator, &d, &e, rng);
+        defer t.allocator.free(Fake.bytesOf(cache.kv));
+        defer t.allocator.free(Fake.bytesOf(cache.state));
+        var other = try Fake.cache(t.allocator, &d, &e, rng);
+        defer t.allocator.free(Fake.bytesOf(other.kv));
+        defer t.allocator.free(Fake.bytesOf(other.state));
+        const kv = Fake.bytesOf(cache.kv);
+        // the same cache kept at 40 and at 50 rows, each time eagerly (the switch unset) and lazily
+        var eager: [2]*Copy = undefined;
+        var lazy: [2]*Copy = undefined;
+        for ([_]usize{ 40, 50 }, 0..) |at, i| {
+            cache.len = at;
+            rng.bytes(Fake.bytesOf(cache.state)); // the pass since the last mark
+            flags = .{ false, false };
+            eager[i] = try reuse.saveCache(&e, &cache, at, &.{}, false, null);
+            flags = .{ true, false };
+            Fake.down = 0;
+            lazy[i] = try reuse.saveCache(&e, &cache, at, &.{}, false, null);
+            try t.expectEqual(state_len, Fake.down); // no row left the device
+            try t.expect(bare(lazy[i]) and lazy[i].home == &cache and eager[i].home == null);
+        }
+        // back to 40 in the same cache: only the recurrent state comes up, and the longer state's rows reach the host first
+        Fake.up = 0;
+        try reuse.restoreCache(&e, &cache, lazy[0], &.{});
+        try t.expectEqual(state_len, Fake.up);
+        try t.expectEqualSlices(u8, eager[0].host.bytes[0..state_len], Fake.bytesOf(cache.state));
+        try t.expect(!bare(lazy[1]) and lazy[1].home == null and bare(lazy[0]) and lazy[0].home == &cache);
+        try t.expectEqual(@as(usize, 0), try differing(&e, &cache, lazy[1])); // rows 40..49 are still the cache's
+        rng.bytes(kv); // planted: the cache's rows change without a `vacate`
+        try t.expect(try differing(&e, &cache, lazy[1]) > 0);
+        // the longer state's image is the eager copy's, byte for byte, read in uneven pieces
+        const image = try t.allocator.alloc(u8, @intCast(lazy[1].len));
+        defer t.allocator.free(image);
+        var o: usize = 0;
+        while (o < image.len) : (o += 1000) read(&e, lazy[1], o, image[o..@min(o + 1000, image.len)]);
+        try t.expectEqualSlices(u8, eager[1].host.bytes[0..image.len], image);
+        // and it restores into another cache as the eager copy does
+        var twin = try Fake.cache(t.allocator, &d, &e, rng);
+        defer t.allocator.free(Fake.bytesOf(twin.kv));
+        defer t.allocator.free(Fake.bytesOf(twin.state));
+        try reuse.restoreCache(&e, &other, lazy[1], &.{});
+        flags = .{ false, false };
+        try reuse.restoreCache(&e, &twin, eager[1], &.{});
+        flags = .{ true, false };
+        const l: Layout = .{ .g = e.g, .format = reuse.formatOf(&e), .cap = 64, .at = 50 };
+        for (0..l.count()) |i| {
+            const p = l.piece(i);
+            const a = if (p.kv) Fake.bytesOf(other.kv) else Fake.bytesOf(other.state);
+            const b = if (p.kv) Fake.bytesOf(twin.kv) else Fake.bytesOf(twin.state);
+            try t.expectEqualSlices(u8, b[p.off..][0..p.len], a[p.off..][0..p.len]);
+        }
+        try t.expect(lazy[1].home == &other and other.kept.rows == lazy[1].rows); // its buffer follows the cache again
+        // every state dropped and both caches vacated: no buffer is left to a cache or a state
+        for (eager) |c| reuse.dropCopy(&e, c);
+        for (lazy) |c| reuse.dropCopy(&e, c);
+        vacate(&e, &cache, 0);
+        vacate(&e, &other, 0);
+        try t.expect(cache.kept.states == null and cache.kept.rows == null and other.kept.states == null and other.kept.rows == null);
+    }
+    slots.deinit();
+    buffers.deinit();
 }
