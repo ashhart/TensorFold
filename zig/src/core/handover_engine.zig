@@ -92,7 +92,7 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     errdefer if (prior) |x| {
         x.lost = true; // a failed import never leaves this scope's shorter RAM as a fallback
     };
-    const checked = try bundle.verify(h.io, h.gpa, dir, disk.identity, a.token_sha256, a.now_ms, &a.detail);
+    const checked = try bundle.verifyProven(h.io, h.gpa, dir, disk.identity, a.token_sha256, a.now_ms, &a.detail, &a.proven);
     defer checked.deinit();
     const r = rows.Rows.open(h.gpa, shared.family, optionsAt(disk, checked.copy)) catch return error.HandoverCorrupt;
     defer r.deinit();

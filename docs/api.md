@@ -1836,7 +1836,10 @@ state hashed while copied in 7.6 s, with 2.00 GiB peak extra disk, removed when 
 `object: "imprint.handover.deleted"`.
 
 A chat completion with `"handover": {"id", "token"}` runs in that scope's private store. When the handed-over state
-fails to restore, the reply is 409 `handover_not_loaded` and a shorter RAM of the same prompt does not stand in.
+fails to read, the import answers 422 `handover_corrupt`; when it fails to restore, the chat answers 409
+`handover_not_loaded` before any token. After either, every chat in that handover answers 409 `handover_not_loaded`,
+and a shorter state of the same prompt kept in RAM, in the scope or in the shared cache, never stands in. An import
+whose bundle is missing (404) or whose token is not the bundle's (403) leaves the id unknown on that server.
 
 When `--handover` is on and the engine keeps no prompt states, the four routes answer 501 `handover_unsupported`.
 
@@ -1845,7 +1848,7 @@ When `--handover` is on and the engine keeps no prompt states, the four routes a
 | 404 | `handover_not_found` | no scope for this id |
 | 403 | `handover_denied` | token mismatch, expired, or the id is taken with another token |
 | 409 | `handover_foreign_build` | the bundle was made by another build or model |
-| 409 | `handover_not_loaded` | the handed-over state failed to restore |
+| 409 | `handover_not_loaded` | a chat in a handover whose state failed to read or restore |
 | 422 | `handover_corrupt` | the bundle failed its check, or its state is not a prefix of this prompt |
 | 404 | `handover_no_state` | this scope holds no state for this prompt |
 | 503 | `handover_no_room` | no room for another scope or state |
