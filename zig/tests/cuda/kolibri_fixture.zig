@@ -15,8 +15,7 @@ const tokens_n = fixture.dump.tokens_n;
 const chunk = fixture.dump.chunk;
 const singles = fixture.dump.singles;
 
-/// `kolibri-fixture OUT REV [skip|faults]`: OUT/<case> checkpoints, A/B logits and routes, OUT/manifest; skip: a missed
-/// copy; faults: also the rounding-size bug classes run in float64 on each exact case, judged by the exact gate.
+/// `kolibri-fixture OUT REV [skip|faults]`: the seeded dump; skip: a missed copy; faults: f64 faults, exact cases.
 pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, mode: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
     defer arena.deinit();
@@ -194,9 +193,7 @@ const Dump = struct {
         }
     }
 
-    /// The float64 reference on `name`'s checkpoint, clean and with each rounding-size fault, judged as the exact gate
-    /// judges Metal: every token and every ordered route equal to CUDA's A arm. Clean must pass (the control); a fault
-    /// that passes too is a finding, printed, not a failure: no rounding-size bug is planted into the backends.
+    /// f64 on `name`, clean (must pass) and per rounding-size fault (printed, not failed): tokens and routes == CUDA A.
     fn exactFaults(d: *Dump, name: []const u8) !void {
         const gpu = d.gpu;
         const a = d.a;
