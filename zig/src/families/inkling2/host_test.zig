@@ -6,6 +6,7 @@ test {
     _ = @import("exl3_pack.zig");
     _ = @import("exl3_pack_test.zig");
     _ = @import("names.zig");
+    _ = @import("decode_projection_plan_test.zig");
     _ = @import("names_test.zig");
     _ = @import("plan.zig");
     _ = @import("loop.zig");

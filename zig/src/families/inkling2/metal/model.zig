@@ -1,5 +1,6 @@
 //! Inkling 2 Mini's resident text model: validated checkpoint weights and every Metal pipeline.
 const std = @import("std");
+const sys = @import("sys");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const cfg = @import("../config.zig");
@@ -261,6 +262,7 @@ pub const Model = struct {
     loop: loop.Pipelines,
     tree: tree.Pipelines,
     dense: [6]mtl.Pipeline,
+    decode_projections: ?mtl.Pipeline = null,
     norm: mtl.Pipeline,
     /// A prompt's projections on simdgroup matrices, where the GPU has no tensor units.
     dense_mma: ?dense_file.Mma,
@@ -400,10 +402,14 @@ pub const Model = struct {
             errdefer sp_norm.deinit();
             if (sp_norm.maxThreads() < 256) return error.Inkling2Threads;
             m.norm = sp_norm;
+            m.decode_projections = if (try sys.environment.read(bool, "TF_INK2_DECODE_PROJ", false)) try mtl.Pipeline.init(m.device, lib, "tf_ink2_decode_projections", false) else null;
+            errdefer if (m.decode_projections) |p| p.deinit();
+            if (m.decode_projections) |p| if (p.maxThreads() < 256) return error.Inkling2Threads;
         }
         errdefer {
             m.norm.deinit();
             for (m.dense) |p| p.deinit();
+            if (m.decode_projections) |p| p.deinit();
         }
         m.dense_mma = try dense_file.Mma.load(m.device);
         errdefer if (m.dense_mma) |mma| mma.deinit();
@@ -442,6 +448,7 @@ pub const Model = struct {
         m.sample.deinit();
         for (m.runtime) |p| p.deinit();
         m.norm.deinit();
+        if (m.decode_projections) |p| p.deinit();
         for (m.dense) |p| p.deinit();
         if (m.dense_tiled) |tiled| tiled.deinit();
         if (m.dense_mma) |mma| mma.deinit();

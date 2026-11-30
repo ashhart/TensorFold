@@ -302,6 +302,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_DSV41_ENGRAM_CACHE", .raw = "0", .n = 0 },
     .{ .name = "TF_DSV41_DSPARK_BLOCK", .raw = "7", .n = 7 },
     .{ .name = "TF_DSV41_MARKOV_GPU", .raw = "1", .n = 1 },
+    .{ .name = "TF_INK2_DECODE_PROJ", .raw = "0", .n = 0 },
+    .{ .name = "TF_INK2_DECODE_PROJ", .raw = "1", .n = 1 },
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .raw = "0", .n = 0 },
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .raw = "1", .n = 1 },
     .{ .name = "TF_INKLING2_BATCH_RESET", .raw = "0", .n = 0 },

@@ -662,6 +662,7 @@ reports the setting's own value, does not count as logging.
 | `TF_HY4_SHARD_REP` | release, tool, test | other |
 | `TF_HY4_SWA_GRAPH` | release, tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
+| `TF_INK2_DECODE_PROJ` | release, tool, test | other |
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
 | `TF_INKLING2_BATCH_RESET` | release, tool, test | other |
