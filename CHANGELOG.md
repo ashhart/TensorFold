@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Build: Windows host steps skip the WindowsApps python3 alias, so the Metal lint step runs there (fixes the Windows failure from #5691).
+
 - Server: /v1/completions takes a suffix for fill-in-the-middle prompts; requests without a suffix are unchanged (#3528).
 
 - Tooling: `zig build test-metal-lint-host` statically checks every assembled Metal library for threadgroup storage outside kernels, mixed-width kernel inputs and undefined calls, on any OS.
