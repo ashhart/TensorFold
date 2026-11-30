@@ -96,6 +96,7 @@ pub const prompt16: []const u8 = if (available) &Blob("fatbin_prompt16").bytes e
 pub const tree_attention: []const u8 = if (available) &Blob("fatbin_tree_attention").bytes else &.{};
 pub const sparse_index: []const u8 = if (available) &Blob("fatbin_sparse_index").bytes else &.{};
 pub const sparse_rows: []const u8 = if (available) &Blob("fatbin_sparse_rows").bytes else &.{};
+pub const sparse_pool: []const u8 = if (available) &Blob("fatbin_sparse_pool").bytes else &.{};
 pub const topk_rows: []const u8 = if (available) &Blob("fatbin_topk_rows").bytes else &.{};
 pub const block_attention: []const u8 = if (available) &Blob("fatbin_block_attention").bytes else &.{};
 pub const sparse_attention: []const u8 = if (available) &Blob("fatbin_sparse_attention").bytes else &.{};
