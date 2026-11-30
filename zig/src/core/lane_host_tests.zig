@@ -50,6 +50,7 @@ test {
     _ = @import("lane_remote_provenance_test.zig");
     _ = @import("lane_remote_cut_test.zig");
     _ = @import("lane_remote_salt_test.zig");
+    _ = @import("lane_remote_room_test.zig");
 }
 
 test {

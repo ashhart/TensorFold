@@ -154,6 +154,16 @@ fn reserveOne(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, pl
     }
 }
 
+/// The bytes and slots `marks` take as new states: what a lookup's promise holds for them.
+pub fn roomFor(s: *const pc.Store, prompt: []const u32, marks: []const u32, spans: []const modes.Span) Room {
+    var used: Room = .{};
+    for (marks) |at| if (!exists(s, prompt, at, spans)) {
+        used.bytes +|= s.family.vtable.bytes(s.family.ptr, at);
+        used.slots +|= 1;
+    };
+    return used;
+}
+
 /// Plan the mark at `at` if it is kept already or fits the room left.
 fn admit(s: *const pc.Store, a: std.mem.Allocator, out: *std.ArrayList(u32), room: *Room, prompt: []const u32, at: u32, spans: []const modes.Span) !void {
     const bytes = newBytes(s, prompt, at, spans);
@@ -181,11 +191,7 @@ pub fn fitting(s: *pc.Store, a: std.mem.Allocator, prompt: []const u32, marks: [
     const fitted = try out.toOwnedSlice(a);
     s.counts.trimmed += marks.len - fitted.len;
     if (s.reservation_guard.?.promise) |promise| {
-        var used: Room = .{};
-        for (fitted) |at| if (!exists(s, prompt, at, spans)) {
-            used.bytes +|= s.family.vtable.bytes(s.family.ptr, at);
-            used.slots +|= 1;
-        };
+        const used = roomFor(s, prompt, fitted, spans);
         const credit = reclaimable(s, from, prompt, born);
         promise.* = .{ .bytes = used.bytes -| credit.bytes, .slots = used.slots -| credit.slots };
     }
