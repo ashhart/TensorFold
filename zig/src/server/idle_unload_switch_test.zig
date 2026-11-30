@@ -18,7 +18,7 @@ const Ledger = struct {
 /// The switch's call on its own thread, so a test can see that it waits.
 const Closer = struct {
     var man: *idle.Manager = undefined;
-    var persistent: u64 = 0;
+    var persistent: api.Owned = .{};
     var result: idle.CloseResult = .stay_resident;
     var done: std.atomic.Value(bool) = .init(false);
     fn run() void {
@@ -52,7 +52,7 @@ test "idle switch: a switch arriving mid-park waits for the close and then reads
     try t.expect(!idle.parkProven(m));
     // a switch's close now waits that park out instead of reporting a release the close never made
     Closer.man = m;
-    Closer.persistent = 0;
+    Closer.persistent = .{};
     Closer.done.store(false, .release);
     const thread = try std.Thread.spawn(.{}, Closer.run, .{});
     std.Io.sleep(h.io, .fromMilliseconds(50), .awake) catch {};
@@ -71,7 +71,7 @@ test "idle switch: a documented persistent pool parks, proves and reloads instea
     defer h.deinit();
     const m = try setup(&h);
     // the served model's plan documents a 4 MiB pool its close keeps: without that allowance the park would fail
-    idle.notePersistent(m, 4 << 20);
+    idle.notePersistent(m, .{ .device = 4 << 20 });
     Ledger.device.store(4 << 20, .release);
     h.expire();
     try h.waitUnloaded(2000);
@@ -88,15 +88,15 @@ test "idle switch: a switch's close uses the candidate's allowance and leaves th
     const m = try setup(&h);
     // resident A closes for a switch whose plan documents the 4 MiB pool: that close proves
     Ledger.device.store(4 << 20, .release);
-    try t.expectEqual(idle.CloseResult.closed, idle.closeForSwitch(m, 4 << 20));
+    try t.expectEqual(idle.CloseResult.closed, idle.closeForSwitch(m, .{ .device = 4 << 20 }));
     try t.expect(idle.parkProven(m));
-    try t.expectEqual(@as(u64, 0), m.persistent); // the timer's own parks go back to the served model's plan
+    try t.expectEqual(api.Owned{}, m.persistent); // the timer's own parks go back to the served model's plan
     // a close the switch cannot prove never bricks the manager: the switch itself reports that failure
     var problem: []const u8 = "";
     try h.reload(&problem);
     try t.expectEqual(idle.State.resident, h.state());
     Ledger.device.store(4 << 20, .release);
-    try t.expectEqual(idle.CloseResult.closed, idle.closeForSwitch(m, 0));
+    try t.expectEqual(idle.CloseResult.closed, idle.closeForSwitch(m, .{}));
     try t.expect(!idle.parkProven(m));
     try t.expect(!m.release_refused);
 }

@@ -53,7 +53,12 @@ pub var plan_rank: u32 = 0;
 pub var plan_vision: bool = false;
 pub var plan_device_need: ?u64 = null;
 pub var plan_host_need: u64 = 0;
-pub var plan_persistent: u64 = 0;
+pub var plan_persistent: u64 = 0; // the device persistent pool a candidate's plan documents
+pub var plan_persistent_host: u64 = 0; // and its host pool, which must not relax the device's rules
+/// The backend ledger the fixture reports from before the model loaded (a non-zero baseline proves the credit math).
+pub var baseline_device: u64 = 0;
+/// Extra targets the fixture adds to --allow-switch (a test's own checkpoint folder, or an unlisted one).
+pub var allow_extra: []const []const u8 = &.{};
 /// What the last planner call received: the effective arguments the switch passed the backend planner.
 pub var plan_calls: std.atomic.Value(u32) = .init(0);
 pub var plan_last_tp: u32 = 0;
@@ -91,7 +96,7 @@ fn planFor(a: Allocator, _: std.Io, o: api.Open, problem: *[]const u8) anyerror!
         .device = .{ .capacity = device_capacity, .available = device_free, .owned = owned_device.load(.acquire), .limit = device_limit, .reserve = device_reserve },
         .host = .{ .capacity = host_capacity, .available = host_free, .owned = owned_host.load(.acquire) },
         .release = .cuda_process_ledger,
-        .persistent = plan_persistent,
+        .persistent = .{ .device = plan_persistent, .host = plan_persistent_host },
         .unavailable = plan_unavailable,
     };
 }
@@ -207,6 +212,9 @@ pub const Fixture = struct {
     io: std.Io,
     root: []const u8,
     a_dir: []const u8,
+    b_dir: []const u8,
+    big_dir: []const u8,
+    other_dir: []const u8,
     a: Model,
     b: Model,
     big: Model,
@@ -253,6 +261,10 @@ pub const Fixture = struct {
         plan_device_need = null;
         plan_host_need = 0;
         plan_persistent = 0;
+        plan_persistent_host = 0;
+        baseline_device = 0;
+        allow_extra = &.{};
+        switching = true;
         plan_calls.store(0, .release);
         plan_last_tp = 0;
         plan_last_vision = false;
@@ -267,6 +279,9 @@ pub const Fixture = struct {
             .io = io,
             .root = root,
             .a_dir = try std.fs.path.join(gpa, &.{ root, "model-a" }),
+            .b_dir = try std.fs.path.join(gpa, &.{ root, "model-b" }),
+            .big_dir = try std.fs.path.join(gpa, &.{ root, "model-big" }),
+            .other_dir = try std.fs.path.join(gpa, &.{ root, "model-other" }),
             .a = .{ .gpa = gpa, .io = io, .name = "model-a", .letter = 'A' },
             .b = .{ .gpa = gpa, .io = io, .name = "model-b", .letter = 'B', .count = 6 },
             .big = .{ .gpa = gpa, .io = io, .name = "model-big", .letter = 'G' },
@@ -276,12 +291,28 @@ pub const Fixture = struct {
     }
 
     pub fn deinit(fx: *Fixture) void {
-        fx.gpa.free(fx.a_dir);
-        fx.gpa.free(fx.root);
+        for ([_][]const u8{ fx.a_dir, fx.b_dir, fx.big_dir, fx.other_dir, fx.root }) |slice| fx.gpa.free(slice);
     }
 
     pub fn dir(fx: *const Fixture, a: Allocator, name: []const u8) ![]const u8 {
         return std.fs.path.join(a, &.{ fx.root, name });
+    }
+
+    /// A copy of `src`'s checkpoint files under `fx.root/name`: a real, readable checkpoint a test may target.
+    pub fn copyCheckpoint(fx: *const Fixture, io: std.Io, src: []const u8, name: []const u8) ![]const u8 {
+        const dir_path = try fx.dir(fx.gpa, name);
+        errdefer fx.gpa.free(dir_path);
+        try std.Io.Dir.cwd().createDirPath(io, dir_path);
+        for ([_][]const u8{ "config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json" }) |file| {
+            const from = try std.fs.path.join(fx.gpa, &.{ src, file });
+            defer fx.gpa.free(from);
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, from, fx.gpa, .limited(1 << 20));
+            defer fx.gpa.free(bytes);
+            const to = try std.fs.path.join(fx.gpa, &.{ dir_path, file });
+            defer fx.gpa.free(to);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = to, .data = bytes });
+        }
+        return dir_path;
     }
 
     fn modelFor(fx: *Fixture, dir_path: []const u8) ?*Model {
@@ -469,8 +500,28 @@ fn servesStub(model_type: []const u8) bool {
     return std.mem.eql(u8, model_type, "stub");
 }
 
+/// The switch targets a fixture server allows: its own checkpoints, plus whatever a test added to `allow_extra`.
+var allow_buf: [8][]const u8 = undefined;
+
+fn fixtureTargets(fx: *const Fixture) []const []const u8 {
+    var n: usize = 0;
+    for ([_][]const u8{ fx.a_dir, fx.b_dir, fx.big_dir, fx.other_dir }) |dir_path| {
+        allow_buf[n] = dir_path;
+        n += 1;
+    }
+    for (allow_extra) |dir_path| {
+        if (n == allow_buf.len) break;
+        allow_buf[n] = dir_path;
+        n += 1;
+    }
+    return allow_buf[0..n];
+}
+
+/// The switch is on for every fixture server unless a test says otherwise, and it allows the fixture's own folders.
+pub var switching: bool = true;
+
 pub fn switchArgs() cli.Args {
-    var args: cli.Args = .{ .allow_switch = true };
+    var args: cli.Args = .{ .allow_switch = &.{} };
     args.no_drafts = true;
     args.keep_warm = 0;
     return args;
@@ -487,7 +538,7 @@ fn launch(fx: *Fixture, env: ?*std.process.Environ.Map, args_in: cli.Args, sw: ?
     // `identity_resolved = false`: the server pre-resolves nothing, so `install` runs the real `switch_text.capture`
     const identity = if (identity_resolved) resolved else null;
     // the fixture's own per-domain ledger and planner double stand in for the backend's
-    const baseline: api.Owned = .{ .device = 0, .host = 0 };
+    const baseline: api.Owned = .{ .device = baseline_device, .host = 0 };
     if (sw) |it| {
         it.plan_make = planFor;
         it.owned = ownedProbe;
@@ -495,6 +546,7 @@ fn launch(fx: *Fixture, env: ?*std.process.Environ.Map, args_in: cli.Args, sw: ?
         it.stand_in_make = standInFor;
     }
     var args = args_in;
+    if (switching) args.allow_switch = fixtureTargets(fx);
     args.host = "127.0.0.1";
     args.port = 0;
     args.thinking = false; // the stub's bytes are the answer, not reasoning

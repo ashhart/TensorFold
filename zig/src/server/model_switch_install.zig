@@ -42,6 +42,10 @@ pub fn install(srv: *Server, existing: ?*model_switch.Switch, args: cli_args.Arg
     sw.args = args;
     sw.re = re;
     sw.template_fixed = args.chat_template != null;
+    // the operator's allowlist, and the startup model it always allows, so A -> B -> A needs no extra flag
+    sw.targets = args.allow_switch;
+    sw.startup = startup.dir;
+    sw.startup_name = startup.served;
     sw.family_ok = startup.family_ok;
     sw.drain_s = drainSeconds(startup.environ);
     if (sw.owned_baseline == null) sw.owned_baseline = startup.owned_baseline;

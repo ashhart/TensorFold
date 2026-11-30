@@ -57,7 +57,7 @@ pub fn excludedFor(args: cli.Args, admits_drafter: bool) ?[]const u8 {
         .{ "--embedding-residency", args.embedding_residency != null },
         .{ "--variant", args.variant != null },
         .{ "--rope-yarn", args.rope_yarn != null },
-        .{ "--allow-switch", args.allow_switch }, // the served model, and so its snapshot, can change at any time
+        .{ "--allow-switch", args.switching() }, // the served model, and so its snapshot, can change at any time
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;
