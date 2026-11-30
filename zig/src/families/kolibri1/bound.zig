@@ -7,14 +7,12 @@ const Config = @import("config.zig").Config;
 
 /// A bf16 rounding the other way moves a value by an ulp, at most 2^-7 of it; a threshold, not a worst case.
 pub const ulp: f64 = 1.0 / 128.0;
-/// bf16 steps to the keys: normed input, qkv, q/k after norm+RoPE, P numerator (CUDA), attention output, o, MoE input.
-pub const key_steps = 7;
-/// Then the expert activation, the MoE output and the head's normed input.
+/// bf16 steps to the logits: normed input, qkv, q/k, P (CUDA), attention, o, MoE input, act, MoE out, head input.
 pub const logit_steps = 10;
-/// First order, a step moves a row by at most an ulp of its largest value; steps add (of the largest |router logit|).
-pub const key_bound = key_steps * ulp;
-/// The same for the logits: 10 steps, of the row's largest |logit|.
+/// First order, a step moves a row by at most an ulp of its largest value; steps add (of the row's largest |logit|).
 pub const logit_bound = logit_steps * ulp;
+/// Routes, empirical: the reference gap a swap may need, of the row's max |router logit|; ~10x CUDA's 5.1e-4.
+pub const gap_bound: f64 = 5e-3;
 
 /// Plants just past the bound: the widest row's first logit, or a route swap whose reference gap is past it.
 pub const Plant = enum { none, logit, route };
@@ -41,12 +39,12 @@ pub fn reference(a: std.mem.Allocator, map: *const names.Map, c: Config, ids: []
     return .{ .map = map, .c = c, .ids = ids, .picks = picks, .keys = keys, .logits = out.logits };
 }
 
-/// Each key may move by the key bound, so two keys' order may turn over a reference gap under twice it.
+/// The gap bound for one row, in the reference's key units.
 pub fn gapBound(r: *const Reference, layer: usize, row: usize) f64 {
     const e = r.c.experts;
     var most: f64 = 0;
     for (r.keys[layer][row * e ..][0..e], 0..) |k, i| most = @max(most, @abs(k - ref.bf16At(r.map.layers[layer].bias.?, i)));
-    return 2 * key_bound * most;
+    return gap_bound * most;
 }
 
 /// The reference gap `route` needs: its largest order inversion or omitted key over its lowest pick (<= 0: its own).
@@ -83,10 +81,10 @@ pub fn flips(r: *const Reference, name: []const u8, got: []const u32, want: []co
         const lim = gapBound(r, i / n, i % n);
         const gx = need(r, i / n, i % n, x);
         if (!(gx < lim)) past += 1;
-        worst = @max(worst, gx / lim * 2 * key_bound);
+        worst = @max(worst, gx / lim * gap_bound);
         std.debug.print("  {s} flip layer {d} row {d}: {any} for {any}, reference gap {e:.3} (other {e:.3}), bound {e:.3}{s}\n", .{ name, i / n, i % n, x, y, @max(gx, 0), @max(need(r, i / n, i % n, y), 0), lim, if (gx < lim) "" else " PAST THE BOUND" });
     }
-    std.debug.print("{s} {s}: {d} route flips, {d} past the bound; largest gap needed {e:.3} of the row's largest |router logit| (bound {e:.3})\n", .{ if (info) "info" else if (past == 0) "PASS" else "FAIL", name, count, past, worst, 2 * key_bound });
+    std.debug.print("{s} {s}: {d} route flips, {d} past the bound; largest gap needed {e:.3} of the row's largest |router logit| (bound {e:.3})\n", .{ if (info) "info" else if (past == 0) "PASS" else "FAIL", name, count, past, worst, gap_bound });
     return past;
 }
 
