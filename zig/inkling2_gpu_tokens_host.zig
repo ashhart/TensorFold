@@ -13,7 +13,7 @@ const Fixture = struct {
     record: m.Record = .{ .gpa = t.allocator },
     target: model.Model = undefined,
     be: *backend.Metal = undefined,
-    fn init(f: *Fixture, gpu: bool) !void {
+    fn init(f: *Fixture, gpu: ?bool) !void {
         var why: config.Why = .{};
         f.target.config = try config.parse(t.allocator, @import("src/families/inkling2/config_test.zig").mini, &why);
         f.target.config.text.unpadded_vocab = 32;
@@ -23,7 +23,9 @@ const Fixture = struct {
         f.target.queue = f.record.queue();
         f.target.sample = try sample.SamplePipelines.load(f.target.device);
         f.target.glue = try glue.Pipelines.load(f.target.device);
-        f.be = try backend.Metal.init(t.allocator, &f.target, .{ .capacity = 96, .streams = 2, .budget = std.math.maxInt(u64), .gpu_tokens = gpu });
+        var options: backend.Options = .{ .capacity = 96, .streams = 2, .budget = std.math.maxInt(u64) };
+        if (gpu) |on| options.gpu_tokens = on;
+        f.be = try backend.Metal.init(t.allocator, &f.target, options);
     }
     fn deinit(f: *Fixture) void {
         f.be.deinit();
@@ -61,14 +63,33 @@ test "Inkling GPU default: production queue commits without a host draw" {
     try t.expectEqual(@as(usize, 0), gpu.record.host_scans);
 }
 
-test "Inkling GPU default: options enable serving token flights by default" {
+test "Inkling GPU default: options retain host draws until token flights are explicitly enabled" {
     var b: backend.Metal = undefined;
     b.options = .{ .capacity = 16, .budget = 0 };
     b.prepared = false;
     b.drafter = null;
     b.timed = 0;
     b.shared_timed = 0;
+    try t.expect(!b.facts().gpu_tokens);
+    b.options.gpu_tokens = true;
     try t.expect(b.facts().gpu_tokens);
+}
+
+test "Inkling GPU default: omitted options preserve explicit-host greedy and sampled sequences" {
+    for ([_]?lanes.Sampling{ null, .{ .seed = 573, .temperature = 1, .top_k = 20, .top_p = 0.95 } }) |sampling| {
+        var default: Fixture = .{};
+        try default.init(null);
+        defer default.deinit();
+        var host: Fixture = .{};
+        try host.init(false);
+        defer host.deinit();
+        const a = try run(&default, sampling);
+        defer t.allocator.free(a);
+        const b = try run(&host, sampling);
+        defer t.allocator.free(b);
+        try t.expectEqualSlices(u32, a, b);
+        try t.expect(default.record.host_scans > 0);
+    }
 }
 
 test "Inkling GPU default: tap consumers retain synchronous feature ownership" {

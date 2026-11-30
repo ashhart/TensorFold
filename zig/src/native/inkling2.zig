@@ -149,7 +149,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = why;
         return null;
     }
-    const gpu_tokens = try @import("sys").environment.read(bool, "TF_INK2_GPU_TOKENS", true);
+    const gpu_tokens = try @import("sys").environment.read(bool, "TF_INK2_GPU_TOKENS", (backend.Options{ .capacity = 0, .budget = 0 }).gpu_tokens);
     _ = q4.enabled() catch {
         const sys = @import("sys");
         problem.* = try sys.environment.describe(a, q4.env_name, sys.environment.rawText(q4.env_name) orelse "");
