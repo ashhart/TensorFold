@@ -136,3 +136,21 @@ test "Qwen lane startup: prefill trace allocation failure releases the lane" {
     l.* = .{ .gpa = failing.allocator(), .io = std.testing.io, .e = &e, .capacity = 1, .target = undefined };
     try std.testing.expectError(error.OutOfMemory, @import("cuda_lane_startup.zig").open(l, &ctx));
 }
+
+// The layout the server plans through (native.pagedLayout, via kv_pool.wrapped): slots only with TF_QWEN_KV_SHARE.
+test "Qwen paged plan: pagedLayout asks for no snapshot slots without TF_QWEN_KV_SHARE, and plans the whole ask" {
+    const kvp = @import("core").kv_pool;
+    var d = D.driver();
+    var e = engine(&d);
+    for ([_]usize{ 0, 8 }) |share| {
+        var l: native.Lanes = .{ .gpa = t.allocator, .io = undefined, .e = &e, .capacity = capacity, .page_tokens = page, .share_snaps = share, .target = undefined };
+        const lay = native.pagedLayout(&l, 0).?;
+        try t.expectEqual(if (share == 0) @as(u64, 0) else e.g.stateBytes(), lay.snap_bytes);
+        const cache: u64 = 16 << 30;
+        const p = try kvp.plan(lay, .{ .room = 60 << 30, .engine = 0, .lanes = 3, .cache = cache, .window = capacity + pages.window_rows, .asked = true, .snaps = if (share == 0) null else share, .slots_only = share != 0 });
+        if (share == 0) {
+            try t.expectEqual(@as(usize, 0), p.snaps);
+            try t.expectEqual(cache, p.copied + p.kept);
+        } else try t.expectEqual(share, p.snaps);
+    }
+}

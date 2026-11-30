@@ -51,6 +51,13 @@ pub fn layout(e: *const Engine, capacity: usize, tokens: usize, ring: usize, fix
     return .{ .fixed_bytes = mostPages(capacity, tokens) * 4 + fixed, .token_bytes = e.g.kvBytes(1, e.kv8), .page_tokens = @intCast(tokens), .snap_bytes = e.g.stateBytes(), .run_bytes = Cache.runBytes(e, ring) };
 }
 
+/// The pool's plan layout: `layout` with no snapshot slots unless TF_QWEN_KV_SHARE (`share_snaps` > 0).
+pub fn planLayout(e: *const Engine, capacity: usize, tokens: usize, ring: usize, fixed: usize, share_snaps: usize) kv.Layout {
+    var l = layout(e, capacity, tokens, ring, fixed);
+    if (share_snaps == 0) l.snap_bytes = 0;
+    return l;
+}
+
 /// One pool lane: a cache whose table maps its stream's pages, that stream's lease and its run's first page.
 const Lane = struct { cache: *Cache, lease: kv.Lease = .{}, used: bool = false, run: u32 = 0 };
 

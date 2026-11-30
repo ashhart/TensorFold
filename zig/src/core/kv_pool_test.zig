@@ -536,3 +536,22 @@ test "kv safety: Qwen flag-unset plan keeps main's window and run figures at one
         try expectEqual(kv.Plan{ .lanes = lanes, .snaps = 0, .copied = 0, .pages = expected }, p);
     };
 }
+
+test "a slot-owning family keeps zero-copy when no slot fits or none is named" {
+    const g: u64 = 1 << 30;
+    // a family that declares slots: a cache under one slot fits none, so the store gets no slot and no copies
+    const under = kv.split(nemotron.snap_bytes / 2, nemotron.snap_bytes, null);
+    try expectEqual(@as(usize, 0), under.snaps);
+    try expectEqual(@as(u64, 0), under.copied); // copied capacity with Store.most == 0 refuses every save (prompt_cache_keep.zig)
+    const named0 = kv.split(2 * g, nemotron.snap_bytes, 0); // --checkpoint-slots 0
+    try expectEqual(@as(usize, 0), named0.snaps);
+    try expectEqual(@as(u64, 0), named0.copied);
+    // the plan spends no pages on copied bytes the store cannot use: the same pages as no cache at all
+    const empty = try kv.plan(nemotron, .{ .room = 40 * g, .engine = g, .lanes = 4 });
+    const under_plan = try kv.plan(nemotron, .{ .room = 40 * g, .engine = g, .lanes = 4, .cache = nemotron.snap_bytes / 2 });
+    try expectEqual(@as(usize, 0), under_plan.snaps);
+    try expectEqual(@as(u64, 0), under_plan.copied);
+    try expectEqual(empty.pages, under_plan.pages);
+    const named_plan = try kv.plan(nemotron, .{ .room = 40 * g, .engine = g, .lanes = 4, .cache = 2 * g, .snaps = 0 });
+    try expectEqual(@as(u64, 0), named_plan.copied);
+}

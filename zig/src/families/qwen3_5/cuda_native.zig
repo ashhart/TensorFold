@@ -124,7 +124,7 @@ pub fn pagedLayout(p: *anyopaque, extra: u64) ?kv_pool.Layout {
     const ring = l.ringBytes();
     const in_run = ring + if (l.draft != null or l.mtp != null) l.e.tapBytes() else 0; // DFlash2 and MTP count the target's taps as their own
     l.extra = @intCast(extra -| in_run);
-    return pages_mod.layout(l.e, l.capacity, l.page_tokens, ring, l.extra);
+    return pages_mod.planLayout(l.e, l.capacity, l.page_tokens, ring, l.extra, l.share_snaps);
 }
 
 /// The pool beside the first stream's window (engine_paged: for it too): `streams` more lanes and `pages` pages.
@@ -234,7 +234,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
         .vision = v,
         .target = &l.target,
         .device_snaps = l.target.device,
-        .layout = if (page_tokens > 0) pages_mod.layout(e, o.context, page_tokens, 0, 0) else null,
+        .layout = if (page_tokens > 0) pages_mod.planLayout(e, o.context, page_tokens, 0, 0, share_snaps) else null,
         .own_prompt_cache = share_snaps > 0,
         .all_on_pages = page_tokens > 0 and share_snaps > 0 and !engine_paged, // the engine's window idle
         .engine_paged = engine_paged,

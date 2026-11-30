@@ -89,3 +89,31 @@ test "kv safety: Qwen host KV cap includes lookahead but no run pages and refuse
     try host.checkShared(0);
     try t.expectError(error.QwenKvHostShare, host.checkShared(1));
 }
+
+test "qwen3_5 paged plan: no TF_QWEN_KV_SHARE asks for no snapshot slots, so a named prompt cache is planned whole" {
+    var d = D.driver();
+    var e = engine(&d);
+    const kvp = @import("core").kv_pool;
+    const cache: u64 = 16 << 30;
+    const base = pages.layout(&e, 64, 16, 0, 0);
+    try t.expect(base.snap_bytes > 0);
+    const off = pages.planLayout(&e, 64, 16, 0, 0, 0);
+    try t.expectEqual(@as(u64, 0), off.snap_bytes);
+    try t.expectEqual(base.token_bytes, off.token_bytes);
+    try t.expectEqual(base.run_bytes, off.run_bytes);
+    const room: u64 = 60 << 30;
+    const p = try kvp.plan(off, .{ .room = room, .engine = 0, .lanes = 3, .cache = cache, .window = 64 + pages.window_rows, .asked = true });
+    try t.expectEqual(@as(usize, 0), p.snaps);
+    try t.expectEqual(cache, p.copied + p.kept); // all of the ask reaches the store as copied bytes
+}
+
+test "qwen3_5 paged plan control: TF_QWEN_KV_SHARE keeps its snapshot slots, planned and sized as before" {
+    var d = D.driver();
+    var e = engine(&d);
+    const kvp = @import("core").kv_pool;
+    const on = pages.planLayout(&e, 64, 16, 0, 0, 8);
+    try t.expectEqual(pages.layout(&e, 64, 16, 0, 0).snap_bytes, on.snap_bytes);
+    try t.expect(on.snap_bytes > 0);
+    const p = try kvp.plan(on, .{ .room = 60 << 30, .engine = 0, .lanes = 3, .cache = 16 << 30, .window = 64 + pages.window_rows, .asked = true, .snaps = 8, .slots_only = true });
+    try t.expectEqual(@as(usize, 8), p.snaps);
+}
