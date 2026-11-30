@@ -8,8 +8,19 @@ pub const default_min_context = 15 * 16384 + 1;
 pub const Kind = enum { scalar, gqa, other };
 pub const Args = extern struct { heads: u32, kv_heads: u32 };
 
-pub fn enabled(min_context: u32, context: usize, window: u32, segments: usize, tree: bool, kind: Kind) bool {
-    return min_context > 0 and context >= min_context and window == 0 and segments == 1 and !tree and kind != .other;
+pub fn enabled(
+    min_context: u32,
+    context: usize,
+    query_heads: u32,
+    key_value_heads: u32,
+    window: u32,
+    segments: usize,
+    tree: bool,
+    kind: Kind,
+) bool {
+    return query_heads == heads and
+        key_value_heads == kv_heads and
+        min_context > 0 and context >= min_context and window == 0 and segments == 1 and !tree and kind != .other;
 }
 
 pub fn scratchBytes(rows: usize) usize {
@@ -29,6 +40,6 @@ pub fn grid(rows: usize) error{Inkling2RelBiasHeads}![3]u32 {
 
 test "the table gate follows sixteen active global chunks" {
     try std.testing.expectEqual(@as(u32, 245761), default_min_context);
-    try std.testing.expect(!enabled(default_min_context, 245760, 0, 1, false, .gqa));
-    try std.testing.expect(enabled(default_min_context, 245761, 0, 1, false, .gqa));
+    try std.testing.expect(!enabled(default_min_context, 245760, heads, kv_heads, 0, 1, false, .gqa));
+    try std.testing.expect(enabled(default_min_context, 245761, heads, kv_heads, 0, 1, false, .gqa));
 }
