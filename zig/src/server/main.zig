@@ -180,9 +180,10 @@ pub fn main(init: std.process.Init) !u8 {
         if (args.drafter) |name| if (!std.mem.eql(u8, name, "none")) return fail("--drafter: SenseNova Loop on CUDA supports plain decoding only");
         args.no_drafts = true;
     }
+    const explicit_none = if (args.drafter) |n| std.mem.eql(u8, n, "none") else false;
     const draft = try drafter.select(a, io, init.environ_map, dir, args.drafter, args.no_drafts, backend, &problem) orelse return fail(problem);
     args.drafter = draft.dir;
-    args.drafter_name = draft.name;
+    args.drafter_name = if (explicit_none) "none" else draft.name;
     if (draft.automatic) log.line("drafter {s}, found in the local cache (--drafter none serves without it)", .{draft.name.?});
     if (args.silence.refusal(model_type) orelse args.redraw.refusal(model_type)) |why| return fail(why);
     // a current device profile's certain facts refuse a model this machine cannot run at all; otherwise nothing changes

@@ -443,4 +443,4 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
-};
+} ++ @import("environment_inkling2_valid.zig").cases(Case);

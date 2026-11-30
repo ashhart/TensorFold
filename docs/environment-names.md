@@ -512,6 +512,7 @@ reports the setting's own value, does not count as logging.
 | `TF_DSV41_TREE_ROWS` | tool, test | other |
 | `TF_DSV41_WIN_PROF` | tool, test | logs |
 | `TF_DSV41_X3LD_EPI` | tool, test | other |
+| `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_PDL` | release, tool, test | other |
 | `TF_EXPERIMENTAL` | tool, test | other |
 | `TF_FLASHNEXT_ATTN_LANES` | release, tool, test | other |
@@ -653,6 +654,26 @@ reports the setting's own value, does not count as logging.
 | `TF_INKLING2_DRAFT_HEAD_Q4` | release, tool, test | other |
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
+| `TF_INK_AUTO_DRAFTER` | release, tool, test | other |
+| `TF_INK_DF2_CHANCES` | release, tool, test | other |
+| `TF_INK_DF2_CONF_LOG` | release, tool, test | logs |
+| `TF_INK_DF2_FLOOR` | release, tool, test | other |
+| `TF_INK_DF2_GUMBEL_ALPHA` | release, tool, test | other |
+| `TF_INK_DF2_GUMBEL_COUPLE` | release, tool, test | other |
+| `TF_INK_DF2_TREE` | release, tool, test | other |
+| `TF_INK_DF2_TREE_BUDGET` | release, tool, test | other |
+| `TF_INK_DF2_TREE_SLOPE` | release, tool, test | other |
+| `TF_INK_DF2_VOCAB` | release, tool, test | loads |
+| `TF_INK_DRAFTER` | release, tool, test | loads |
+| `TF_INK_DRAFT_CONF` | release, tool, test | other |
+| `TF_INK_DRAFT_CONF_LOG` | release, tool, test | logs |
+| `TF_INK_DRAFT_FLOOR` | release, tool, test | other |
+| `TF_INK_DRAFT_MAX_LANES` | release, tool, test | other |
+| `TF_INK_FAST_PROFILE` | release, tool, test | other |
+| `TF_INK_SHARED_DRAFTS` | release, tool, test | other |
+| `TF_INK_STAGE_MS` | release, tool, test | logs |
+| `TF_INK_STAGE_MS_PREFILL` | release, tool, test | logs |
+| `TF_INK_TAIL_HASH` | release, tool, test | logs |
 | `TF_KOLIBRI_COPIES` | release, tool, test | other |
 | `TF_KV_PAGES` | release, tool, test | other |
 | `TF_KV_POISON` | release, tool, test | other |
