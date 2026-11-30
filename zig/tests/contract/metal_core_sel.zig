@@ -114,7 +114,8 @@ pub const Sel = struct {
             },
             .topk => {
                 p.f = try p.a.alloc(f32, rows * shape.n);
-                for (p.f) |*v| v.* = if (rng.boolean()) @floor(rng.floatNorm(f32) * 4) / 4 else rng.floatNorm(f32); // ties
+                // ties: half the values on a quarter grid
+                for (p.f) |*v| v.* = if (rng.boolean()) @floor(rng.floatNorm(f32) * 4) / 4 else rng.floatNorm(f32);
                 if (p.f.len > 3) {
                     p.f[0] = -0.0;
                     p.f[1] = 0.0;
@@ -136,7 +137,8 @@ pub const Sel = struct {
                 for (p.pos, 0..) |t, r| { // k of each row's scored range, ascending (top-k's form)
                     const range = (t + 1) -| (sink + local);
                     const take = @min(range, k);
-                    p.top[rows * k + r] = @intCast(if (r == 0 and take == k) k + 5 else take); // a count past k: clamped
+                    // r 0 asks for a count past k: clamped
+                    p.top[rows * k + r] = @intCast(if (r == 0 and take == k) k + 5 else take);
                     var have: usize = 0;
                     for (0..range) |i| if (have < take and rng.uintLessThan(usize, range - i) < take - have) {
                         p.top[r * k + have] = @intCast(i);
