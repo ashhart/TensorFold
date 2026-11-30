@@ -54,6 +54,7 @@ pub const Ask = struct {
     at: u32 = 0, // export: the state's tokens; import: the tokens loaded
     identity: u64 = 0, // export: the bundle's build identity
     detail: [128]u8 = @splat(0), // import: the file a corrupt bundle failed on
+    proven: bool = false, // import: the bundle was found and the token is its own, so a failure keeps the id
     failed: ?anyerror = error.HandoverUnanswered, // null only when the engine did what was asked
     done: std.atomic.Value(bool) = .init(false),
 
