@@ -80,8 +80,8 @@ const Ctx = struct {
 /// Checks only: a bug class run in float64, to see whether a gate's bound catches it (bound.zig).
 pub const Fault = enum {
     none,
-    raw_qkv, // qkv not rounded to bf16
-    scale_bf16, // 1/sqrt(dh) rounded to bf16
+    raw_qkv, // qkv not rounded to bf16 (rounding-level: within a correct backend's own error)
+    scale_bf16, // 1/sqrt(dh) rounded to bf16 (rounding-level, as above)
     kv_shift, // each row's own key and value read one position back
     wrong_expert, // row 1's first route runs the next expert's weights
 };
