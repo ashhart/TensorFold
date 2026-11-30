@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: select MT2 row-tile decode attention on 170-SM sm_120 cards too (RTX 5090) (#5733). Thanks to @jojomondag.
+
 - Hexagon: a Gemma embedding-scale kernel for Qualcomm Hexagon V75 with a host fixture test and an on-DSP contract runner (`test-hexagon-scale-host`, `hexagon-kernel-contract`); not used by serving. Thanks @tgerighty.
 
 - feat(hip): Inkling 2's routed experts under HIP-DOT-Q4, the HIP column's serial dot baseline (#4994). Thanks to @AbrahamCete.
