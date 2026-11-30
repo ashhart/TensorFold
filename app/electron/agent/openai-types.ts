@@ -81,5 +81,6 @@ export type StreamChunk =
   | { type: 'provider_rate_limits'; snapshot: CodexRateLimitSnapshotWire }
   // Timeline note from the planning guard, e.g. what was withheld from an external model.
   | { type: 'notice'; text: string }
-  // Last chunk of a chat-completions stream: when tokens arrived (epoch ms), the server's usage and the engine's own timings, if sent.
+  // Last chunk of a chat-completions stream: token arrival timestamps (epoch ms), server usage,
+  // and the engine's own timings, if sent.
   | { type: 'usage'; requestAt: number; firstTokenAt: number | null; lastTokenAt: number | null; completionTokens: number | null; promptTokens: number | null; cachedTokens: number | null; engine: EngineReplyTimings | null; cortheon: CortheonReply | null }
