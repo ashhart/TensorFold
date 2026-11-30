@@ -211,8 +211,8 @@ pub fn profilePrompt(e: *Engine, prompt: []const u32, reps: usize, only: bool, p
         const n = @min(pr.rows, at - done);
         var x = e.ctx();
         x.sc = &pr.streams;
-        const b = e.begin();
-        prompt_mod.backbone(pr, &x, b.enc, e.prompt_ids.at(@as(usize, done) * 4), n, done);
+        var b = e.begin();
+        prompt_mod.backbone(pr, &x, &b, e.prompt_ids.at(@as(usize, done) * 4), n, done);
         try e.finish(b.cb, b.enc);
         fwd.flipKda(&x);
         done += n;
@@ -252,8 +252,8 @@ const Run = struct {
     fn median(r: Run, x: *fwd.Ctx) !f64 {
         for (0..r.times.len + 1) |rep| {
             if (r.at == 0) r.e.s.reset(); // later chunks keep the caches (each rep reads and writes the same rows)
-            const b = r.e.begin();
-            prompt_mod.backbone(r.pr, x, b.enc, r.e.prompt_ids.at(@as(usize, r.at) * 4), r.rows, r.at);
+            var b = r.e.begin();
+            prompt_mod.backbone(r.pr, x, &b, r.e.prompt_ids.at(@as(usize, r.at) * 4), r.rows, r.at);
             try r.e.finish(b.cb, b.enc);
             if (rep > 0) r.times[rep - 1] = (r.e.gpu[1] - r.e.gpu[0]) * 1e3;
         }
@@ -292,8 +292,8 @@ fn profileTaped(r: Run) !void {
         t.route_mode = .record;
         t.keys_mode = .record;
         if (r.at == 0) e.s.reset();
-        const b = e.begin();
-        prompt_mod.backbone(pr, &x, b.enc, e.prompt_ids.at(@as(usize, r.at) * 4), r.rows, r.at);
+        var b = e.begin();
+        prompt_mod.backbone(pr, &x, &b, e.prompt_ids.at(@as(usize, r.at) * 4), r.rows, r.at);
         try e.finish(b.cb, b.enc);
     }
     var base: f64 = 0;
