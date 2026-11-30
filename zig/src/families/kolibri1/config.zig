@@ -58,7 +58,7 @@ pub const Config = struct {
     dense: [max_layers]bool = @splat(false), // `mlp_only_layers`: a SwiGLU MLP `dense_width` wide, no router
     dense_width: usize = 0,
     kv_from: [max_layers]?u8 = @splat(null), // `kv_source_layers`: reads that layer's cache, no k/v of its own
-    max_context: usize = 0, // 0: none; 1.1: index_pool_size, the keys one scoring stage covers
+    max_context: usize = 0, // 0: none; 1.1: the two-stage indexer's gated range (config_v11.gated_context)
     index: Index = .{}, // 1.1's indexer fields (`index_*`); sparse.zig turns them into core's policy and roles
 
     pub fn qkvDim(self: Config) usize {

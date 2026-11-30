@@ -10,7 +10,7 @@ pub fn capacity(c: config.Config) usize {
     return c.index.topk + c.index.local + c.index.sink;
 }
 
-/// The longest context one scoring stage covers: index_pool_size (config). Past it the two stages are not wired yet.
+/// The longest context one scoring stage covers: index_pool_size (config). Past it the two stages (pool.zig).
 pub fn flatCeiling(c: config.Config) usize {
     return c.index.pool;
 }

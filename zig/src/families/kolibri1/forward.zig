@@ -449,6 +449,8 @@ pub const Model = struct {
                 try o.qOnly(m.s.qkv, m.norms[i], m.s.pos, m.s.q, n, h, dh, c.eps);
             } else {
                 try o.qkv(.{ .rows = m.s.qkv, .norms = m.norms[i], .cos = m.cos, .sin = m.sin, .pos = m.s.pos, .slots = m.s.slot, .q = m.s.q, .k = kn, .v = vn, .kc = if (paged) 0 else m.k[i], .vc = if (paged) 0 else m.v[i], .len = len }, n, h, hk, dh, c.eps, !c.full[i]);
+                // past index_pool_size: block summaries average the keys before NVFP4 (T2 L134 before L332)
+                if (m.ix) |*x| if (x.pool) |*p| try p.write(s, m, i, n, kn);
                 // Kolibri 1.1: an indexed layer keeps its K and V as NVFP4 (the reference, at every length)
                 if (c.v11 and c.full[i]) try o.fp4(kn, vn, if (paged) 0 else m.k[i], if (paged) 0 else m.v[i], m.s.slot, m.s.pos, n, hk * dh, len);
                 if (paged) {
