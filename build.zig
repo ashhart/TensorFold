@@ -154,6 +154,7 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/qwen35_cache_host.zig").compileHost(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
     } else if (target.result.os.tag == .macos) {
         const cross_mods = metalEngineModules(b, target, .Debug, draft_ids);
+        @import("zig/build/forced_paths.zig").compileMetal(b, target, cross_mods);
         // Object-only checks need no Apple SDK link inputs.
         cross_mods.metal.frameworks.clearRetainingCapacity();
         cross_mods.metal.link_objects.clearRetainingCapacity();
