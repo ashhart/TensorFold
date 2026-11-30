@@ -17,7 +17,6 @@ const Allocator = std.mem.Allocator;
 pub const Resolved = plan_shape.Resolved;
 pub const Weighed = plan_shape.Weighed;
 pub const shape = plan_shape.shape;
-const vision = plan_shape.vision;
 
 /// The placement and window the cold path opens with: aliases resolved, family refusals applied, the window clamped.
 pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?Resolved {
@@ -101,9 +100,9 @@ fn unsupported(a: Allocator, asked: api.Open, moss_image: bool, problem: *[]cons
 
 fn planWith(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?api.Plan {
     const r = (try resolve(F, a, io, asked, problem)) orelse return null;
-    // the plan's open is the checkpoint's own: `--vision` counts only where the checkpoint declares a tower (#4816)
+    // `--vision` counts only where the checkpoint declares a tower (#4816): a text-only candidate resolves to none
     var open = r.open;
-    if (open.vision != null) open.vision = try vision(a, io, open, problem) orelse return null;
+    open.vision = try plan_shape.resolvedVision(a, io, open, problem);
     const device = try device_cli.setting(a, open.device, "TF_CUDA_DEVICE", 0, problem) orelse return null;
     var driver = cuda.Driver.open() catch |e| {
         problem.* = try std.fmt.allocPrint(a, "no CUDA driver ({s})", .{@errorName(e)});

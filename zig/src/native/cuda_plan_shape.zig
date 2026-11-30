@@ -40,6 +40,12 @@ pub fn vision(a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api
     return if (api.visionDeclared(a, bytes)) o.vision else null;
 }
 
+/// The tower a plan's open carries: `--vision` on a checkpoint that declares none is text-only, never an abort.
+pub fn resolvedVision(a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.VisionOpen {
+    if (o.vision == null) return null;
+    return vision(a, io, o, problem);
+}
+
 test "plan shape: the device domain carries the pool's capacity, free bytes, limit and reserve" {
     const r: Resolved = .{ .open = .{ .dir = "x", .model_type = "stub" }, .window = 4096 };
     const w: Weighed = .{ .weights = 3 << 30, .held = 1 << 30, .pool = .{ .free = 20 << 30, .total = 24 << 30, .reserve = 2 << 30, .limit = 22 << 30, .unified = false } };
@@ -108,4 +114,33 @@ test "plan vision: --vision counts only where the checkpoint declares a tower" {
     var plain = o;
     plain.vision = null;
     try std.testing.expectEqual(@as(?api.VisionOpen, null), try vision(a, io, plain, &problem));
+}
+
+test "plan vision: --vision on a towerless checkpoint is text-only, never a plan abort" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(io, "tower");
+    try tmp.dir.createDirPath(io, "none");
+    try tmp.dir.writeFile(io, .{ .sub_path = "tower/config.json", .data = "{\"model_type\":\"stub\",\"vision_config\":{\"depth\":2}}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "none/config.json", .data = "{\"model_type\":\"stub\"}" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const of = struct {
+        fn f(ar: Allocator, r: []const u8, n: []const u8) ![]const u8 {
+            return std.fs.path.join(ar, &.{ r, n });
+        }
+    }.f;
+    var problem: []const u8 = "";
+    // the plan's open under --vision: a towerless checkpoint resolves to none (the switch's 400, not a 503 abort)
+    const tower: api.Open = .{ .dir = try of(a, root, "tower"), .model_type = "stub", .vision = .{} };
+    const none: api.Open = .{ .dir = try of(a, root, "none"), .model_type = "stub", .vision = .{} };
+    try std.testing.expect((try resolvedVision(a, io, tower, &problem)) != null);
+    try std.testing.expectEqual(@as(?api.VisionOpen, null), try resolvedVision(a, io, none, &problem));
+    try std.testing.expectEqual(@as(usize, 0), problem.len);
+    // no --vision at all: no tower, whatever the checkpoint declares
+    const plain: api.Open = .{ .dir = tower.dir, .model_type = "stub" };
+    try std.testing.expectEqual(@as(?api.VisionOpen, null), try resolvedVision(a, io, plain, &problem));
 }
