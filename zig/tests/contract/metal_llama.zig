@@ -46,7 +46,7 @@ pub fn pipelineOf(lib: mtl.Library, device: mtl.Device, name: []const u8) !mtl.P
     return mtl.Pipeline.init(device, lib, z, false);
 }
 
-pub const Which = enum { embed, norm, add, add_norm, silu, prep };
+pub const Which = enum { embed, norm, add, add_norm, silu, prep, add_qkv_bias };
 
 pub fn function(w: Which) []const u8 {
     return switch (w) {
@@ -56,6 +56,7 @@ pub fn function(w: Which) []const u8 {
         .add_norm => "ll_add_norm",
         .silu => "ll_silu_gu",
         .prep => "ll_prep",
+        .add_qkv_bias => "ll_add_qkv_bias",
     };
 }
 
@@ -69,6 +70,7 @@ pub fn spec(w: Which) c.Spec {
         .add_norm => .{ .name = "llama glue ll_add_norm", .accum = .f32, .depth = normDepth, .ops = 3, .mids = 3, .out = .bf16, .in_place = true, .tiles = anyk, .served = widths, .sums = rms_sums },
         .silu => .{ .name = "llama glue ll_silu_gu", .accum = .none, .depth = none, .ops = 3, .mids = 1, .out = .bf16, .served = &.{ .{ .rows = 32, .n = G33.intermediate, .k = G33.intermediate }, .{ .rows = 2048, .n = G3.intermediate, .k = G3.intermediate } }, .sums = no_sums },
         .prep => .{ .name = "llama glue ll_prep", .accum = .none, .depth = none, .ops = 5, .mids = 2, .out = .bf16, .served = &.{ .{ .rows = 32, .n = G33.heads + G33.kv_heads, .k = (G33.heads + 2 * G33.kv_heads) * DH }, .{ .rows = 2048, .n = G3.heads + G3.kv_heads, .k = (G3.heads + 2 * G3.kv_heads) * DH }, .{ .rows = 17, .n = Q6.heads + Q6.kv_heads, .k = (Q6.heads + 2 * Q6.kv_heads) * DH }, .{ .rows = 33, .n = Q8.heads + Q8.kv_heads, .k = (Q8.heads + 2 * Q8.kv_heads) * DH } }, .sums = no_sums },
+        .add_qkv_bias => .{ .name = "llama glue ll_add_qkv_bias", .accum = .none, .depth = none, .out = .bf16, .in_place = true, .served = &.{ .{ .rows = 32, .n = G33.heads + G33.kv_heads, .k = (G33.heads + 2 * G33.kv_heads) * DH }, .{ .rows = 2048, .n = G3.heads + G3.kv_heads, .k = (G3.heads + 2 * G3.kv_heads) * DH } }, .sums = no_sums },
     };
 }
 
@@ -220,6 +222,23 @@ pub const Glue = struct {
                 p.out[1] = try p.rig.output((p.pos + s.rows) * p.geo.kv_heads * DH * 2);
                 p.out[2] = try p.rig.output((p.pos + s.rows) * p.geo.kv_heads * DH * 2);
             },
+            .add_qkv_bias => {
+                p.geo = for (family.geometries) |geo| {
+                    if (s.n == geo.heads + geo.kv_heads and s.k == (geo.heads + 2 * geo.kv_heads) * DH) break geo;
+                } else return false;
+                const stride = (p.geo.heads + 2 * p.geo.kv_heads) * DH;
+                if (s.k != stride) return false;
+                p.x = try p.a.alloc(u16, s.rows * stride);
+                random16(rng, p.x, -3, 3);
+                if (fill == .nonfinite) plant(p.x, stride, s.rows);
+                const qw = p.geo.heads * DH;
+                const kw = p.geo.kv_heads * DH;
+                p.y = try p.a.alloc(u16, qw + 2 * kw);
+                random16(rng, p.y, -0.5, 0.5);
+                p.in[0] = try p.rig.input(std.mem.sliceAsBytes(p.x));
+                p.in[1] = try p.rig.input(std.mem.sliceAsBytes(p.y));
+                p.out[0] = try p.rig.output(s.rows * stride * 2);
+            },
         }
         return true;
     }
@@ -229,6 +248,7 @@ pub const Glue = struct {
         return switch (p.which) {
             .add_norm => 2 * n,
             .prep => p.shape.rows * p.geo.heads * DH + 2 * (p.pos + p.shape.rows) * p.geo.kv_heads * DH,
+            .add_qkv_bias => n,
             else => n,
         };
     }
@@ -288,6 +308,18 @@ pub const Glue = struct {
                 e.setValue(PArgs{ .rows = rows, .heads = p.geo.heads, .kv_heads = p.geo.kv_heads, .pos = p.pos, .stride = w }, 2);
                 for (p.out, 3..) |o, slot| e.setBuffer(o.buf, o.off, slot);
                 e.dispatchGroups(mtl.Size.of(p.geo.heads + p.geo.kv_heads, s.rows, 1), mtl.Size.of(32, 1, 1));
+            },
+            .add_qkv_bias => {
+                @memcpy(p.rig.bytes(p.out[0], p.x.len * 2), std.mem.sliceAsBytes(p.x)); // QKV before the bias add
+                e.setBuffer(p.out[0].buf, p.out[0].off, 0);
+                const bb = p.in[1];
+                const qw = p.geo.heads * DH;
+                const kw = p.geo.kv_heads * DH;
+                e.setBuffer(bb.buf, bb.off, 1);
+                e.setBuffer(bb.buf, bb.off + qw * 2, 2);
+                e.setBuffer(bb.buf, bb.off + (qw + kw) * 2, 3);
+                e.setValue(PArgs{ .rows = rows, .heads = p.geo.heads, .kv_heads = p.geo.kv_heads, .pos = 0, .stride = w }, 4);
+                e.dispatchThreads(mtl.Size.of(w, s.rows, 1), mtl.Size.of(64, 1, 1));
             },
         }
         try p.rig.finish(pass);
@@ -349,6 +381,16 @@ pub const Glue = struct {
                 mag[r * w + i] = @abs(want[r * w + i]);
             },
             .prep => try p.prepReference(want, mag),
+            .add_qkv_bias => {
+                const stride = (p.geo.heads + 2 * p.geo.kv_heads) * DH;
+                const qw = p.geo.heads * DH;
+                const kw = p.geo.kv_heads * DH;
+                for (0..s.rows) |r| for (0..stride) |i| {
+                    const b = if (i < qw) xv(p.y, i) else if (i < qw + kw) xv(p.y, qw + 0 + (i - qw)) else xv(p.y, qw + kw + (i - qw - kw));
+                    want[r * stride + i] = bf(xv(p.x, r * stride + i) + b);
+                    mag[r * stride + i] = @abs(want[r * stride + i]);
+                };
+            },
         }
     }
 
