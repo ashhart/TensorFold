@@ -414,7 +414,7 @@ pub const Decoder = struct {
             }
             const frame_n = out_h * out_w * 3;
             {
-                var sum2: u64 = 0;
+                var sum2: f32 = 0;
                 for (clip_pix) |v| sum2 += v;
                 std.debug.print("DBG4: clip_pix sum={d} raw0={d}", .{ sum2, raw[0][0] });
             }
