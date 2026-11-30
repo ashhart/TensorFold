@@ -216,20 +216,20 @@ fn otherCapacity(gpu: Gpu, loaded: *native.Loaded) !void {
         var prng = std.Random.DefaultPrng.init(case[0]);
         prng.random().bytes(from);
         prng.random().bytes(to);
-        try cuda.copy_source.enqueue(a.d, a.slots[0].cache.ptr, from, s);
-        try cuda.copy_source.enqueue(a.d, b.slots[0].cache.ptr, to, s);
+        try cuda.copy_source.enqueue(a.d, a.slotBase(), from, s);
+        try cuda.copy_source.enqueue(a.d, b.slotBase(), to, s);
         const saved = try a.save(s, case[1]);
         defer a.drop(s, saved);
         try b.restore(s, saved);
         try s.synchronize();
-        try cuda.memory.download(a.d, b.slots[0].cache.ptr, to);
+        try cuda.memory.download(a.d, b.slotBase(), to);
         var va: [a.w.p.visits.len]ks.Visit = undefined;
         var vb: [a.w.p.visits.len]ks.Visit = undefined;
         const at = case[1];
         for (a.keptVisits(&va), b.keptVisits(&vb), 0..) |x, y, visit| for (0..2) |side| for (0..x.heads) |h| {
             for (at - ks.kept(x.global, window, at)..at) |p| {
-                const ra = (if (side == 0) x.k else x.v) - a.slots[0].cache.ptr + (h * x.ring + p % x.ring) * x.row;
-                const rb = (if (side == 0) y.k else y.v) - b.slots[0].cache.ptr + (h * y.ring + p % y.ring) * y.row;
+                const ra = (if (side == 0) x.k else x.v) - a.slotBase() + (h * x.ring + p % x.ring) * x.row;
+                const rb = (if (side == 0) y.k else y.v) - b.slotBase() + (h * y.ring + p % y.ring) * y.row;
                 if (!std.mem.eql(u8, from[ra..][0..x.row], to[rb..][0..y.row])) {
                     std.debug.print("RESULT mini-serving other capacity {d}: visit {d} side {d} head {d} position {d} moved\n", .{ case[0], visit, side, h, p });
                     return error.MiniKeptRowMoved;
