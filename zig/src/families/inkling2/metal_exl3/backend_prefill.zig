@@ -19,11 +19,31 @@ pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.St
     cache.first_token = null;
     const base = cache.len;
     var at: usize = 0;
+    var in_flight: [2]?mtl.CommandBuffer = .{ null, null };
+    defer for (&in_flight) |*slot| if (slot.*) |cb| {
+        cb.wait();
+        cb.release();
+        slot.* = null;
+    };
     while (at < ids.len) {
         if (stream) |sm| if (sm.isCancelled()) return error.Cancelled;
         const marks: [2][]const u32 = if (stream) |sm| .{ sm.chunks, sm.reuse.marks } else .{ &.{}, &.{} };
         const end = prefill_steps.stepEnd(base, at, ids.len, self.prompt.rows, st.batch_rows, &marks);
-        const s = if (end - at > st.batch_rows) &self.prompt else &self.scratch;
+        const rows = end - at;
+        const s = if (rows > st.batch_rows) &self.prompt else &self.scratch;
+        if (s.rows > st.batch_rows) {
+            s.meta_bank ^= 1;
+            const bank: usize = s.meta_bank;
+            if (in_flight[bank]) |old| {
+                in_flight[bank] = null;
+                defer old.release();
+                old.wait();
+                if (old.failure()) |msg| {
+                    std.log.err("inkling2_loop prefill chunk: {s}", .{msg});
+                    return error.GpuFailed;
+                }
+            }
+        }
         const warm_df2 = self.prefill_warm_drafter and self.drafter != null and self.drafter.? == .dflash2;
         const need_taps = if (warm_df2 and stream != null) blk: {
             const dc = &self.drafter.?.dflash2.config;
@@ -32,33 +52,59 @@ pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.St
         const capture = self.prepared and stream != null and need_taps;
         if (capture) _ = self.nextTapGeneration();
         const taps: ?st.Ref = if (capture) .{ .buf = s.taps.? } else null;
+        const tap_from: usize = if (capture and warm_df2 and stream != null) blk: {
+            const dc = &self.drafter.?.dflash2.config;
+            const tail = prefill_warm.tailStart(stream.?.prompt().len, dc.window, dc.block);
+            break :blk if (tail > base + at) @min(rows - 1, tail - (base + at)) else 0;
+        } else 0;
+        const is_last = end == ids.len;
+        const has_mark = if (stream) |sm| std.mem.indexOfScalar(u32, sm.reuse.marks, @intCast(cache.len + rows)) != null else false;
+        const need_logits = is_last or self.model.tail_hash;
+        const async_chain = !is_last and !capture and !has_mark and !self.model.tail_hash and !(self.model.stage_ms and self.model.stage_ms_prefill) and rows > st.batch_rows;
         const rows_of: []const fwd.ImageRows = if (pictures) |p| p.chunk(base + at, base + end) else &.{};
-        try fwd.run(self.model, s, cache, ids[at..end], .{ .taps = taps, .images = rows_of });
+        var next_cb: mtl.CommandBuffer = undefined;
+        try fwd.run(self.model, s, cache, ids[at..end], .{
+            .taps = taps,
+            .tap_from = tap_from,
+            .need_logits = need_logits,
+            .flight = if (async_chain) &next_cb else null,
+            .images = rows_of,
+        });
+        if (async_chain) in_flight[s.meta_bank] = next_cb;
         if (capture) {
-            const rows = end - at;
+            const tap_rows = rows - tap_from;
             if (self.sink) |k| try k.take(k.ptr, stream.?, .{
                 .buffer = @intFromPtr(s.taps.?.id),
                 .offset = 0,
-                .rows = @intCast(rows),
+                .rows = @intCast(tap_rows),
                 .row_bytes = @intCast(st.feature_row_bytes),
                 .space = .device,
                 .dtype = .bf16,
-            }, @intCast(cache.len));
+            }, @intCast(cache.len + tap_from));
             if (!warm_df2 and base + end == stream.?.prompt().len) {
                 if (cache.last_tap == null) {
                     cache.last_tap = try self.model.device.buffer(st.feature_row_bytes, mtl.ResourceOptions.shared);
                     if (cache.follow) |f| f.join(f.ctx, cache.last_tap.?);
                 }
-                const bytes = s.taps.?.slice(u8, rows * st.feature_row_bytes);
-                @memcpy(cache.last_tap.?.slice(u8, st.feature_row_bytes), bytes[(rows - 1) * st.feature_row_bytes ..][0..st.feature_row_bytes]);
+                const bytes = s.taps.?.slice(u8, tap_rows * st.feature_row_bytes);
+                @memcpy(cache.last_tap.?.slice(u8, st.feature_row_bytes), bytes[(tap_rows - 1) * st.feature_row_bytes ..][0..st.feature_row_bytes]);
                 cache.tap = .{ .buf = cache.last_tap, .start = @intCast(cache.len + rows - 1), .rows = 1 };
             }
         }
-        cache.len += end - at;
-        if (stream) |sm| lanes.prefill_widths.completed(self.gpa, sm, end - at);
+        cache.len += rows;
+        if (stream) |sm| lanes.prefill_widths.completed(self.gpa, sm, rows);
         at = end;
-        if (stream) |sm| if (std.mem.indexOfScalar(u32, sm.reuse.marks, @intCast(cache.len)) != null) if (sm.reuse.hook) |k| k.at(k.ptr, sm, @intCast(cache.len));
+        if (has_mark) if (stream) |sm| if (sm.reuse.hook) |k| k.at(k.ptr, sm, @intCast(cache.len));
     }
+    for (&in_flight) |*slot| if (slot.*) |cb| {
+        slot.* = null;
+        defer cb.release();
+        cb.wait();
+        if (cb.failure()) |msg| {
+            std.log.err("inkling2_loop prefill chunk: {s}", .{msg});
+            return error.GpuFailed;
+        }
+    };
 }
 
 pub fn prefillFn(ptr: *anyopaque, stream: *lanes.Stream) !void {
@@ -88,6 +134,7 @@ pub fn prefillFn(ptr: *anyopaque, stream: *lanes.Stream) !void {
                 stream.cached = @intCast(snap.target.at);
             } else |_| {
                 cache.len = 0;
+                cache.needs_conv_clear = true;
                 if (self.drafter) |d| d.resetLane(stream);
                 stream.reuse_failed = true;
             }
@@ -101,6 +148,7 @@ pub fn prefillFn(ptr: *anyopaque, stream: *lanes.Stream) !void {
 pub fn restoreSnap(self: *Metal, cache: *st.Cache, stream: *lanes.Stream, snap: *const SavedSnap) !void {
     if (self.drafter) |d| try d.restoreSnap(stream, if (snap.dspark) |*ds| ds else null, snap.target.at);
     try snapshot.restore(cache, self.model.queue, &snap.target);
+    cache.needs_conv_clear = false;
 }
 
 pub fn warm(self: *Metal) !void {
