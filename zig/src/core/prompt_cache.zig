@@ -192,7 +192,7 @@ pub const Store = struct {
         const e = s.entries.orderedRemove(i);
         policy.unlink(s, e);
         s.held -= e.bytes;
-        // Clear and failed restores must not publish invalid state; backend expiry is still spillable, remote states are not.
+        // Clear and failed restores stay invalid; backend expiry is spillable, remote states are not.
         if (s.disk) |r| if ((!e.expired or e.removed_as == .expired) and !e.remote) rows.write.evicted(r, e);
         s.gone.note(e.tokens, e.at, why.entryKey(e), e.gone);
         s.free(e);
