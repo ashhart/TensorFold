@@ -11,6 +11,7 @@ pub const model = @import("model.zig");
 pub const engine = @import("engine.zig");
 pub const follow = @import("follow.zig");
 pub const backend = @import("backend.zig");
+pub const dflash2 = @import("dflash2.zig");
 pub const snap = @import("snap.zig");
 
 test {

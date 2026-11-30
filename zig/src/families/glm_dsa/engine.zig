@@ -9,6 +9,7 @@ const gpu = @import("gpu.zig");
 const md = @import("model.zig");
 const snap = @import("snap.zig");
 const pw = @import("prompt.zig");
+const df2 = @import("dflash2.zig");
 const Ref = kn.Ref;
 
 const R = gpu.max_rows;
@@ -60,6 +61,9 @@ pub const Engine = struct {
     load_seconds: f64 = 0,
     /// The GPU's time on the last command buffer (ms), for speed work.
     gpu_ms: f64 = 0,
+    /// Optional DFlash2 speculative block-diffusion drafter and its last GPU round time (ms).
+    drafter: ?*df2.Drafter = null,
+    draft_gpu_ms: f64 = 0,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, settings: ?[]const u8, layers: ?u32, mtp: bool, context: u32, streams: u32, limit: u64) !*Engine {
         const e = try gpa.create(Engine);
@@ -94,6 +98,8 @@ pub const Engine = struct {
         e.words = .empty;
         e.snaps = .empty;
         e.resident = null;
+        e.drafter = null;
+        e.draft_gpu_ms = 0;
         if (e.pair) |p| try p.ready();
         e.load_seconds = @as(f64, @floatFromInt(t0.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds)) / 1e9;
         return e;
@@ -103,9 +109,21 @@ pub const Engine = struct {
         return device.buffer(n, mtl.ResourceOptions.shared);
     }
 
+    /// Attaches a standalone DFlash2 speculative block-diffusion drafter (`bf16=false` uses fast Q4_g32).
+    pub fn attachDrafter(e: *Engine, dir: []const u8, bf16: bool) !void {
+        if (e.pair != null) return error.UnsupportedDFlash2Pair;
+        if (e.drafter) |old| old.deinit();
+        e.drafter = null;
+        try e.m.initDraftHeadFor(e.queue, !bf16);
+        const d = try df2.Drafter.load(e.gpa, e.io, e.device, e.queue, dir, &e.m.c, @intCast(e.slots.len), bf16);
+        e.drafter = d;
+        e.m.bytes += d.bytes;
+    }
+
     pub fn deinit(e: *Engine) void {
         snap.deinit(e);
         @import("residency.zig").drop(e);
+        if (e.drafter) |d| d.deinit();
         if (e.pair) |p| p.deinit();
         for (e.slots) |*s| s.prompt.deinit(e.gpa);
         e.m.deinit();
@@ -162,6 +180,7 @@ pub const Engine = struct {
         s.held_n = 0;
         s.prompt.clearRetainingCapacity();
         try s.prompt.appendSlice(e.gpa, prompt);
+        if (e.drafter) |d| d.resetSlot(i);
     }
 
     /// Prompt rows [at, at + n) of slot i (a prompt window) into its caches and the head's; the first token at the end.
@@ -180,6 +199,8 @@ pub const Engine = struct {
         const cb = e.queue.commandBuffer();
         const enc = cb.compute(.concurrent);
         const s0 = e.scratch(0);
+        e.m.tap = if (e.drafter) |d| d.tapSink(i) else null;
+        defer e.m.tap = null;
         try pw.backbone(&e.m, &s0, q, enc, n, at);
         var k: u32 = if (every) 0 else n - 1;
         while (k < n and (last or every)) : (k += R) {
@@ -238,6 +259,8 @@ pub const Engine = struct {
         const cb = e.queue.commandBuffer();
         const enc = cb.compute(.concurrent);
         const s0 = e.scratch(0);
+        e.m.tap = if (e.drafter) |d| d.tapSink(wins[0].slot) else null;
+        defer e.m.tap = null;
         try e.m.backbone(&s0, enc, rows, top, .{ .buf = e.pass[0].ids });
         try e.m.pick(enc, .{ .buf = s0.x }, rows, .{ .buf = e.pass[0].picks });
         for (u32s(e.pass[2].idx, rows), 0..) |*x, r| x.* = @intCast(r);
@@ -269,8 +292,9 @@ pub const Engine = struct {
         } else if (kept != s.kept) return error.KeepOutOfStep;
     }
 
-    /// Each request's rows into the MTP head's caches, then its chain of drafts (held, read with `held`).
+    /// Each request's rows into the MTP or DFlash2 head's caches, then its drafts (held, read with `held`).
     pub fn draft(e: *Engine, reqs: []const Draft) !void {
+        if (e.drafter != null) return e.draftDflash2(reqs);
         if (!e.hasMtp()) return error.NoMtpHead;
         if (reqs.len == 0 or reqs.len > R) return error.DraftOutOfStep;
         var rows: u32 = 0;
@@ -334,6 +358,7 @@ pub const Engine = struct {
         }
         enc.end();
         try e.finish(cb);
+        e.draft_gpu_ms = e.gpu_ms;
         for (reqs, 0..) |q, k| {
             const s = &e.slots[q.slot];
             s.held_n = q.depth;
@@ -342,6 +367,55 @@ pub const Engine = struct {
                 s.held_conf[j] = if (j == 0) e.pass[1].conf.slice(f32, R)[ends[k]] else e.pass[j + 1].conf.slice(f32, R)[k];
             }
         }
+    }
+
+    fn draftDflash2(e: *Engine, reqs: []const Draft) !void {
+        const d = e.drafter orelse return error.NoMtpHead;
+        if (reqs.len == 0 or reqs.len > R) return error.DraftOutOfStep;
+        const v = &e.m.vocab;
+        if (!v.embed_bf16) return error.UnsupportedDFlash2Embed;
+        const embed_ref = v.k.at(v.embed_fp8);
+        const head_bf16: ?Ref = if (v.head_bf16) v.k.at(v.head_w) else null;
+        var total_ms: f64 = 0;
+        for (reqs) |q| {
+            if (q.slot >= e.slots.len) return error.DraftOutOfStep;
+            const s = &e.slots[q.slot];
+            const n: u32 = @intCast(q.follow.len);
+            if (!s.used or q.depth > max_depth or n == 0) return error.DraftOutOfStep;
+            if (q.prompt and (n != 1 or s.open > 0 or s.len != s.prompt.items.len)) return error.DraftOutOfStep;
+            if (!q.prompt and s.open > 0) {
+                if (n > s.open) return error.DraftOutOfStep;
+                settle(s, n);
+            } else if (!q.prompt and n != s.kept) return error.DraftOutOfStep;
+            if (s.len + max_depth + 1 > e.context) return error.ContextFull;
+            const take_d = @min(q.depth, d.c.block - 1);
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = e.queue.commandBuffer();
+            const enc = cb.compute(.concurrent);
+            if (q.prompt) {
+                d.encodeAbsorbPrompt(enc, q.slot, s.len);
+            } else {
+                d.encodeAbsorbWin(enc, q.slot, s.win_row, s.len - n, n);
+            }
+            if (take_d > 0) {
+                try d.encodeDraftBlock(enc, q.slot, embed_ref, v.draft_q4, v.draft_sc, head_bf16, q.follow[n - 1]);
+            }
+            enc.end();
+            try e.finish(cb);
+            total_ms += e.gpu_ms;
+            s.held_n = take_d;
+            if (take_d > 0) {
+                const seq = d.seq.slice(u32, 16);
+                const conf = d.conf.slice(f32, 16);
+                for (0..take_d) |j| {
+                    if (seq[1 + j] >= e.m.c.vocab) return error.DraftNonfinite;
+                    s.held[j] = seq[1 + j];
+                    s.held_conf[j] = conf[j];
+                }
+            }
+        }
+        e.draft_gpu_ms = total_ms;
     }
 
     /// The last chunk's picks (with `every`).

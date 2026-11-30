@@ -100,6 +100,7 @@ pub const glm_dsa_mla_nax = @embedFile("glm_dsa/mla_nax.metal");
 pub const glm_dsa_index = @embedFile("glm_dsa/index.metal");
 pub const glm_dsa_glue = @embedFile("glm_dsa/glue.metal");
 pub const glm_dsa_moe_jobs = @embedFile("glm_dsa/moe_jobs.metal");
+pub const glm_dsa_dflash2 = @embedFile("glm_dsa/dflash2.metal");
 pub const core_grammar_mask = @embedFile("core/grammar_mask.metal");
 pub const counter_probe = @embedFile("core/counter_probe.metal");
 

@@ -45,6 +45,7 @@ pub fn backbone(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.C
     for (m.layers, 0..) |*L, i| {
         const next = if (i + 1 < m.layers.len) m.layers[i + 1].k.at(m.layers[i + 1].w.in_norm) else v.k.at(v.norm);
         try layer(m, L, s, q, e, rows, pos0, q.rows, next);
+        if (m.tap) |t| if (t.captureRing(e, .{ .buf = q.h }, rows, pos0, i)) e.barrier();
     }
 }
 
