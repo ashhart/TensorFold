@@ -87,7 +87,7 @@ const FakeOps = struct {
         try std.testing.expectEqual(@as(usize, 0), row0); // the chunk's own rows: row0 = 0
         const rec = o.rec;
         if (tapDiag()) {
-            std.debug.print("draftTap rec={d} ti={d} layer={d} pos={d} rows={d}\n", .{ @intFromPtr(&o.rec), o.rec.meta0, 5, o.rec.meta0, rows });
+            std.debug.print("tap rec={d} ti={d} pos={d} rows={d}\n", .{ @intFromPtr(&o.rec), o.rec.meta0, 5, rows });
         }
         rec.last_keep = keep_rows;
         var m: usize = 0;
@@ -101,7 +101,6 @@ const FakeOps = struct {
             for (0..D) |i| rec.hold[at + i] = bf16add(rec.h[m * D + i], rec.r[m * D + i]);
         }
     }
-
 };
 
 const BlockEntry = struct {
@@ -131,11 +130,15 @@ const FakeFwd = struct {
     }
 
     pub fn chunkPre(f: *FakeFwd, w: anytype, i: usize) !void {
-        _ = f; _ = w; _ = i;
+        _ = f;
+        _ = w;
+        _ = i;
     }
 
     pub fn chunkMixer(f: *FakeFwd, w: anytype, i: usize) !void {
-        _ = f; _ = w; _ = i;
+        _ = f;
+        _ = w;
+        _ = i;
     }
 
     pub fn chunkPost(f: *FakeFwd, w: anytype, i: usize) !void {
@@ -143,7 +146,8 @@ const FakeFwd = struct {
     }
 
     pub fn chunkFinish(f: *FakeFwd, w: anytype) !void {
-        _ = f; _ = w;
+        _ = f;
+        _ = w;
     }
 };
 
