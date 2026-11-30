@@ -15,7 +15,7 @@ pub fn hosts(b: *Build, test_step: *Build.Step, target: Build.ResolvedTarget, op
     table_step.dependOn(&table_run.step);
     test_step.dependOn(table_step);
 
-    const orchestrator = b.addSystemCommand(&.{ "python3", "-m", "unittest", "-v", "forced_path_switches_test", "forced_path_serve_test" });
+    const orchestrator = b.addSystemCommand(&.{ "python3", "-m", "unittest", "-v", "forced_path_switches_test", "forced_path_serve_test", "forced_path_cache_test" });
     orchestrator.setCwd(b.path("tools/zig"));
     orchestrator.setEnvironmentVariable("PYTHONDONTWRITEBYTECODE", "1");
     orchestrator.has_side_effects = true;
@@ -99,6 +99,14 @@ pub fn cudaDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.builti
     inkling.addImport("cuda", cuda);
     inkling.addImport("core", mods.core);
     inkling.addImport("lanes", mods.lanes);
+    backendModule(b, qwen, target, optimize, "forced_qwen_device", "zig/src/families/qwen3_5/forced_path_device.zig");
+    inkling.addImport("forced_tfq3_fixture", b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/tfq3_test_data.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "cuda", .module = cuda }},
+    }));
+    backendModule(b, inkling, target, optimize, "forced_inkling_device", "zig/src/families/inkling2/cuda_forced_path_device.zig");
     _ = deviceTarget(b, "qwen35", "cuda", qwen, server);
     _ = deviceTarget(b, "inkling2", "cuda", inkling, server);
 }
@@ -108,10 +116,14 @@ pub fn hipDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin
     inkling.addImport("hip", engine.hip);
     inkling.addImport("core", engine.hip.import_table.get("core").?);
     inkling.addImport("lanes", engine.lanes);
+    backendModule(b, inkling, target, optimize, "forced_inkling_device", "zig/src/families/inkling2/cuda_forced_path_device.zig");
     _ = deviceTarget(b, "inkling2", "hip", inkling, server);
 }
 
 fn metalImports(root: *Build.Module, mods: anytype) void {
+    root.addImport("forced_inkling_device", mods.engine);
+    root.addImport("forced_qwen_device", mods.engine);
+    mods.engine.addImport("forced_path_switches", root.import_table.get("forced_path_switches").?);
     root.addImport("metal", mods.metal);
     root.addImport("core", mods.engine);
     root.addImport("lanes", mods.lanes);
@@ -138,5 +150,21 @@ pub fn vulkanDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.buil
     qwen.addImport("core", mods.core);
     qwen.addImport("lanes", mods.engine_api.import_table.get("lanes").?);
     qwen.addImport("engine_api", mods.engine_api);
+    backendModule(b, qwen, target, optimize, "forced_qwen_device", "zig/src/families/qwen3_5/forced_path_device.zig");
     _ = deviceTarget(b, "qwen35", "vulkan", qwen, server);
+}
+
+/// Analyze the real entry points outside std.testing; no GPU/framework call runs.
+pub fn compileMetal(b: *Build, target: Build.ResolvedTarget, mods: anytype) void {
+    const root = deviceRoot(b, target, .debug, "zig/forced_path_metal_compile.zig", "metal");
+    metalImports(root, mods);
+    const object = b.addObject(.{ .name = "forced-path-metal", .root_module = root });
+    _ = object.getEmittedBin();
+    b.step("compile-forced-path-metal-host", "Compile actual Metal forced-path entry points without linking or devices").dependOn(&object.step);
+}
+
+fn backendModule(b: *Build, root: *Build.Module, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, name: []const u8, path: []const u8) void {
+    const mod = b.createModule(.{ .root_source_file = b.path(path), .target = target, .optimize = optimize, .link_libc = true });
+    for (root.import_table.keys()) |key| mod.addImport(key, root.import_table.get(key).?);
+    root.addImport(name, mod);
 }
