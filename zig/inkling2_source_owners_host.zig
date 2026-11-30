@@ -8,11 +8,38 @@ fn equal(source: []const u8, bytes: usize, expected: []const u8) !void {
     try std.testing.expectEqual(bytes, source.len);
     try std.testing.expectEqualStrings(expected, &std.fmt.bytesToHex(hash, .lower));
 }
+fn expectConsistentPositionInputs(declaration: []const u8) !void {
+    const open = std.mem.indexOfScalar(u8, declaration, '(').?;
+    const close = std.mem.indexOf(u8, declaration, ") {").?;
+    var params = std.mem.splitScalar(u8, declaration[open + 1 .. close], ',');
+    var width: ?u8 = null;
+    while (params.next()) |param| {
+        const positional = std.mem.indexOf(u8, param, "thread_position_in_") != null or
+            std.mem.indexOf(u8, param, "threadgroup_position_in_grid") != null or
+            std.mem.indexOf(u8, param, "threads_per_") != null;
+        if (!positional) continue;
+        const text = std.mem.trim(u8, param, " \n\t");
+        const next: u8 = if (std.mem.startsWith(u8, text, "uint2 ")) 2 else if (std.mem.startsWith(u8, text, "uint3 ")) 3 else 1;
+        try std.testing.expect(width == null or width.? == next);
+        width = next;
+    }
+}
+
+test "every assembled glue kernel uses one scalar or vector width for positional inputs" {
+    var rest = ink.glue;
+    while (std.mem.indexOf(u8, rest, "kernel void ")) |start| {
+        rest = rest[start + "kernel void ".len ..];
+        try expectConsistentPositionInputs(rest);
+        if (std.mem.startsWith(u8, rest, "tf_inkling2_cached_ar(")) {
+            try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, ink.glue, "uint t [[thread_position_in_threadgroup]], uint2 at [[threadgroup_position_in_grid]]"));
+        }
+    }
+}
 test "every current generated Inkling and LFM2 library is byte-identical to supplied main" {
     try equal(ink.attention, 25176, "446df33916bbd384fb2dec029d0dc2c34acd068047eb6a6b7dca778aaf41345a");
     try equal(ink.prompt_attention, 36507, "2e690463846a822b5c087139eaa3dfbc9a980caa7753e36cb3562afc88a17abd");
     try equal(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
-    try equal(ink.glue, 41310, "904e7b9ad2d2f67f64e043cd1344b197bd9d70a906f6213a4fd0b7d0fe9fb73a");
+    try equal(ink.glue, 41376, "d314051ebd95a9684bdc83aa639224d1659d970fea54b4d9197fc1733db61ca3");
     try equal(ink.experts, 36126, "9a59ac2de326eb3fcf0fd832f5e1923272f099505be165a06611a2e32e6e3bf6");
     try equal(ink.experts_mma, 48056, "4448aba61d8e99534d2c2c005fee440aa74f4d5098e57f4b2a1588ed22096b36");
     try equal(ink.dense_mma, 5389, "6d0b015dd66035efbd110ae4d8dd690ca677ed9c500a83837aee7269161b334a");
@@ -26,7 +53,7 @@ test "every current generated Inkling and LFM2 library is byte-identical to supp
     try equal(ink.vision, 40124, "f3bccee002e5b0d7572dc25316538b384e397a4f5dba3f4ac99839e434d848c6");
     try equal(ink.inkling2_dflash2, 22370, "74a5e9a2324b5875a754e931243203bf19b426758fe6a2a524c62f6809f96dbd");
     try equal(ink.sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
-    try equal(ks.inkling2_glue, 26665, "9f0bb73b1cd8c48917769745c1dbb689ea3d8af5f90d45cad3e6f28d20cdc85a");
+    try equal(ks.inkling2_glue, 26731, "93ef5c160698f9d4faa17efe377c6c4370ea7b52ec1fda8ed7c4f6edfb0c9627");
     try equal(ks.inkling2_sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
     try equal(ks.lfm2_prompt_masked.source, 16617, "5b5edd3224410f5bebb192cb2781692e21a17baad26be73b8e842f2bee92b0f0");
     try equal(ks.inkling2_runtime, 7891, "9f3cff7027ad7b6b5229956688ae2f4b5e00af30e0bd1761a94f0c4c81fa7b01");
