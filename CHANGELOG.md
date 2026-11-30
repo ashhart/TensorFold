@@ -700,6 +700,8 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Server, Qwen3.5 and GLM: the three busiest 600-line sources (the start-CLI tests, Qwen3.5's CUDA engine launch wrappers, GLM's CUDA engine prompt pass) split into their own files, leaving room under the cap; no call site changes (#5583).
 
+- Serve: `--allow-switch NAME_OR_DIR` (repeatable) adds `POST /v1/switch`, which swaps the served checkpoint for a target named at startup (the startup model is always allowed, and anything else gets one generic 400 before any filesystem or tokenizer probe) behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path, crediting only the bytes a close returns above the pre-load baseline) and a close proven against the backend's per-domain ledger taken before the model loaded, with its persistent pools kept per domain; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816, #5743).
+
 - Start: each platform's quick start is one command into managed `start --check`, and Windows now uses the managed start path instead of refusing it; no inference path changes (#5589, part of #3626).
 
 - CUDA: the captured-kernel loaders, generic and DeepSeek-V4.1, refuse a spec by kernel name with `error.PdlMismatch` when its launch `pdl` disagrees with its `PDL` constant (a spec with no `PDL` constant may launch only without PDL, and a malformed one is refused), checking every spec before any module loads; matching specs load and launch as before (#2899, refs #2715).

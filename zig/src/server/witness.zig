@@ -56,7 +56,7 @@ pub fn excluded(args: cli.Args) ?[]const u8 {
         .{ "--prompt-precision", !std.mem.eql(u8, args.prompt_precision, "bf16") },
         .{ "--embedding-residency", args.embedding_residency != null },
         .{ "--rope-yarn", args.rope_yarn != null },
-        .{ "--allow-switch", args.allow_switch }, // the served model, and so its snapshot, can change at any time
+        .{ "--allow-switch", args.switching() }, // the served model, and so its snapshot, can change at any time
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;

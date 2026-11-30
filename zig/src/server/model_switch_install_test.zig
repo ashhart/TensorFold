@@ -46,7 +46,7 @@ test "switch: install copies the captured startup text before its scratch dies" 
     var text_stub: drain_test.TestText = .{};
     var vtable: model_text.Text.VTable = undefined;
     const text = Text.of(text_stub.text(), &vtable);
-    var args: cli_args.Args = .{ .allow_switch = true };
+    var args: cli_args.Args = .{ .allow_switch = &.{"model-a"} };
     args.no_drafts = true;
     const srv = h.srv.?;
     // no pre-resolved identity: the real `switch_text.capture` path, and its scratch must outlive `gen.adopt`

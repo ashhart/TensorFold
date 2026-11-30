@@ -306,7 +306,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     defer idle_unload.stopServer(srv);
     // --allow-switch: the switch route and the state the status routes add; without it, null and no change
     const model_switch = @import("model_switch.zig");
-    if (args.allow_switch) if (s.reopen) |re|
+    if (args.switching()) if (s.reopen) |re|
         @import("model_switch_install.zig").install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .text_identity = s.text_identity, .identity = s.switch_identity, .family_ok = s.family_ok, .environ = s.environ, .owned_baseline = s.owned_baseline, .plan_make = s.plan_make, .owned = s.owned })
     else
         log.line("--allow-switch: this server has no reopen path; the switch route stays off", .{});
