@@ -9,9 +9,10 @@ pub const eps: f32 = 1e-6;
 /// rows keys, k rows ks apart in and out rows os apart, row r at position pos0 + r (below 2^24: exact in fp32).
 pub const Shape = struct { rows: usize, ks: usize = head_dim, os: usize = head_dim };
 
-/// Rows that fit the grid and rows at least a key wide.
+/// Rows that fit the grid, at least a key wide, and strides whose (rows - 1) stride + 127 fits the kernel's i64.
 pub fn check(sh: Shape) error{KeyShape}!void {
-    if (sh.ks < head_dim or sh.os < head_dim or sh.rows > std.math.maxInt(i32)) return error.KeyShape;
+    const room = (std.math.maxInt(i64) - (head_dim - 1)) / @max(sh.rows -| 1, 1);
+    if (sh.ks < head_dim or sh.os < head_dim or sh.ks > room or sh.os > room or sh.rows > std.math.maxInt(i32)) return error.KeyShape;
 }
 
 /// Pair i's angle as the kernel and vLLM form it: the fp32 product of inv[i] and the fp32 position.
