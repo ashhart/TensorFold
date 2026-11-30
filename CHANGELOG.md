@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - deepseek_v41: a kit with no paged _fused prints the paged contract cases as not run (#5741). Thanks to @Defilan.
 
+
+
 - App: images returned by MCP tools stay in the conversation and reach the next model request, with trust labels and byte limits.
 
 - GLM-5.3 on two GB10s: TP2 decode sums the ranks and applies hc_post inside the RoCE gather, and runs the shared expert beside the routed experts, with identical output (`TF_GLM_GATHER_POST=0`, `TF_GLM_SHARED_EXPERT=0` restore the old paths).
