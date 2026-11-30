@@ -137,6 +137,7 @@ fn importState(h: *LaneHost, shared: *pc.Store, a: *Ask) !void {
     slot.imported = true;
     slot.lost = false;
     a.at = st.at;
+    deleteBundle(h, disk, a.id_hex); // single use: a third session imports the second's own export, not this one
 }
 
 /// A dropped handover's bundle, if this engine wrote or holds it.

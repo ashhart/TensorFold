@@ -1830,7 +1830,8 @@ uid with no group or world write, and must not be a symlink; the bundle's id dir
 must be this uid with no group or world bits, and none of them may be a symlink. Listed store files are hashed while
 copied into a private 0700 tree created relative to that root handle; the store then opens only that copy. A 2.00 GiB
 state hashed while copied in 7.6 s, with 2.00 GiB peak extra disk, removed when the import ends. The reply is
-`object: "imprint.import"`, `id` and `loaded_tokens`.
+`object: "imprint.import"`, `id` and `loaded_tokens`. A bundle is single use: a successful import removes it, so a
+third session imports the second session's own export.
 
 `DELETE /v1/imprint/handover` with `{"id", "token"}` forgets the scope, its store and its bundle and answers
 `object: "imprint.handover.deleted"`.
