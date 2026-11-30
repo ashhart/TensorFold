@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- deepseek_v41: a kit with no paged _fused prints the paged contract cases as not run (#5741). Thanks to @Defilan.
+
 - App: MCP servers over Streamable HTTP, with encrypted endpoint-bound credentials and paginated tool discovery.
 
 - Server: /v1/completions takes a suffix for fill-in-the-middle prompts; requests without a suffix are unchanged (#3528).
