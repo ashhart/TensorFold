@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const config = @import("config.zig");
 const engram = @import("engram.zig");
 const engram_rows = @import("engram_rows.zig");
 const loader = @import("loader.zig");
@@ -17,6 +18,7 @@ test {
     _ = @import("index_recall.zig");
     _ = @import("forward.zig");
     _ = @import("exl3_weights.zig");
+    _ = @import("mla_weights.zig");
     _ = @import("fp8_weights_test.zig");
     _ = @import("nvfp4_weights_test.zig");
     _ = @import("fp8_pack_test.zig");
@@ -31,6 +33,8 @@ test {
     _ = @import("mla_c1_cuda.zig");
     _ = @import("mla_c2_cuda.zig");
     _ = @import("index_paged_cuda.zig");
+    _ = @import("engram_trellis_test.zig");
+    _ = @import("cuda_exl3_linear_test.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("bf16_rows_test.zig");
 }
 
@@ -167,9 +171,11 @@ test "a direct Engram table loads, while a stray hy4 tensor refuses at the check
     defer tmp.cleanup();
     const data: [4]u16 = @splat(0x3f80);
     const table_name = "model.layers.0.engram_layer.multi_head_embedding.embedding.weight";
+    const table_extra = table_name ++ ".extra";
     const entries = [_]fixture.Entry{
         .{ .name = "model.norm.weight", .dtype = "BF16", .shape = &.{4}, .bytes = std.mem.sliceAsBytes(&data) },
         .{ .name = table_name, .dtype = "BF16", .shape = &.{ 1, 4 }, .bytes = std.mem.sliceAsBytes(&data) },
+        .{ .name = table_extra, .dtype = "BF16", .shape = &.{4}, .bytes = std.mem.sliceAsBytes(&data) },
         .{ .name = "model.stray.weight", .dtype = "BF16", .shape = &.{4}, .bytes = std.mem.sliceAsBytes(&data) },
     };
     try fixture.write(a, io, tmp.dir, "model.safetensors", &entries);
@@ -178,8 +184,148 @@ test "a direct Engram table loads, while a stray hy4 tensor refuses at the check
     var ck = try core.Checkpoint.openModel(a, io, dir);
     defer ck.close();
     _ = try ck.expect("model.norm.weight", .bf16, &.{4});
-    try ck.skip(table_name); // openDirect owns the read; only its exact table name is outside the used-set audit.
+    // Exact ownership: the table's own name is taken, and a name that merely shares its prefix is not.
+    _ = try ck.stored(table_name);
     try std.testing.expectError(error.UnusedHy4Tensors, @import("loader.zig").refuseLeftovers(&ck, error.UnusedHy4Tensors));
     _ = try ck.expect("model.stray.weight", .bf16, &.{4});
+    try std.testing.expectError(error.UnusedHy4Tensors, @import("loader.zig").refuseLeftovers(&ck, error.UnusedHy4Tensors));
+    _ = try ck.expect(table_extra, .bf16, &.{4});
     try @import("loader.zig").refuseLeftovers(&ck, error.UnusedHy4Tensors);
+}
+
+const exl3_auxiliary_data = [2]u8{ 0, 0 };
+const exl3_suffixes = [_][]const u8{ "trellis", "suh", "svh", "mul1" };
+
+fn addEntry(ar: std.mem.Allocator, list: *std.ArrayList(core.checkpoint_fixture.Entry), name: []const u8) !void {
+    try list.append(ar, .{ .name = name, .dtype = "BF16", .shape = &.{1}, .bytes = &exl3_auxiliary_data });
+}
+
+/// A Full-EXL3 pack's auxiliary names for the tiny fixture: whole indexer weights, EXL3 tuples elsewhere.
+fn exl3Auxiliary(ar: std.mem.Allocator, list: *std.ArrayList(core.checkpoint_fixture.Entry), model: config.Model) !void {
+    inline for ([_][]const u8{
+        "model.layers.0.self_attn.compressed_indexer.token_key_projection.weight",
+        "model.layers.0.self_attn.compressed_indexer.head_weight_projection.weight",
+        "model.layers.0.self_attn.compressed_indexer.key_value_projection.weight",
+        "model.layers.0.self_attn.compressed_indexer.key_gate_projection.weight",
+        "model.layers.0.self_attn.compressed_indexer.intra_group_ape",
+        "model.layers.0.self_attn.compressed_indexer.key_norm.weight",
+        "model.layers.0.self_attn.compressed_indexer.token_key_norm.weight",
+        "model.dfly_layers.final_norm.weight",
+        "model.dfly_layers.confidence_head.proj.weight",
+        "model.dfly_layers.confidence_head.proj.bias",
+        "model.dfly_layers.mtp_fusion.enorm.weight",
+        "model.dfly_layers.mtp_fusion.hnorm.weight",
+        "model.dfly_layers.mtp_fusion.gate",
+        "model.dfly_layers.hidden_correction.embed_norm.weight",
+        "model.dfly_layers.hidden_correction.hidden_norm.weight",
+        "vit.embeddings.patch_embedding.weight",
+        "vit.embeddings.patch_embedding.bias",
+        "vit.embeddings.position_embedding.weight",
+        "vit.perceive.image_newline",
+        "vit.perceive.norm.weight",
+        "vit.perceive.proj.0.weight",
+        "vit.perceive.proj.0.bias",
+        "vit.perceive.proj.2.weight",
+        "vit.perceive.proj.2.bias",
+    }) |name| try addEntry(ar, list, name);
+    inline for ([_][]const u8{
+        "model.layers.0.self_attn.compressed_indexer.query_projection",
+        "model.dfly_layers.mtp_fusion.eh_proj",
+        "model.dfly_layers.hidden_correction.gate_proj",
+        "model.dfly_layers.hidden_correction.up_proj",
+        "model.dfly_layers.hidden_correction.down_proj",
+    }) |name| inline for (exl3_suffixes) |suffix|
+        try addEntry(ar, list, try std.fmt.allocPrint(ar, "{s}.{s}", .{ name, suffix }));
+    for (0..model.dfly_num_hidden_layers) |layer| {
+        inline for ([_][]const u8{ "input_layernorm.weight", "post_attention_layernorm.weight", "self_attn.post_proj_norm.weight", "self_attn.q_a_layernorm.weight", "self_attn.kv_a_layernorm.weight", "self_attn.learnable_sink_param" }) |name|
+            try addEntry(ar, list, try std.fmt.allocPrint(ar, "model.dfly_layers.{d}.{s}", .{ layer, name }));
+        inline for ([_][]const u8{ "self_attn.q_a_proj", "self_attn.q_b_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.linear_gate", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj" }) |name|
+            inline for (exl3_suffixes) |suffix|
+                try addEntry(ar, list, try std.fmt.allocPrint(ar, "model.dfly_layers.{d}.{s}.{s}", .{ layer, name, suffix }));
+    }
+    for (0..model.vision_config.num_hidden_layers) |layer| {
+        inline for ([_][]const u8{ "input_layernorm", "post_attention_layernorm" }) |norm|
+            inline for ([_][]const u8{ "weight", "bias" }) |suffix|
+                try addEntry(ar, list, try std.fmt.allocPrint(ar, "vit.layers.{d}.{s}.{s}", .{ layer, norm, suffix }));
+        inline for ([_][]const u8{ "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "mlp.dense_h_to_4h", "mlp.dense_4h_to_h" }) |name| {
+            try addEntry(ar, list, try std.fmt.allocPrint(ar, "vit.layers.{d}.{s}.bias", .{ layer, name }));
+            inline for (exl3_suffixes) |suffix|
+                try addEntry(ar, list, try std.fmt.allocPrint(ar, "vit.layers.{d}.{s}.{s}", .{ layer, name, suffix }));
+        }
+    }
+}
+
+fn removeEntry(list: *std.ArrayList(core.checkpoint_fixture.Entry), name: []const u8) void {
+    for (list.items, 0..) |entry, i| if (std.mem.eql(u8, entry.name, name)) {
+        _ = list.orderedRemove(i);
+        return;
+    };
+}
+
+/// Write one fixture checkpoint, open it as the CUDA target does and run the loader's last check.
+fn finishEntries(a: std.mem.Allocator, io: std.Io, entries: []const core.checkpoint_fixture.Entry, model: config.Model) !void {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try core.checkpoint_fixture.write(a, io, tmp.dir, "model.safetensors", entries);
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    var ck = try core.Checkpoint.openModel(a, io, dir);
+    defer ck.close();
+    try loader.finishCuda(&ck, model);
+}
+
+test "a Full-EXL3 auxiliary set passes the CUDA loader while a partial tuple or a stray fails" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const parsed = try config.parse(a, @embedFile("config_fixture.json"));
+    defer parsed.deinit();
+    var model = parsed.value;
+    model.text_config.num_hidden_layers = 1;
+    model.text_config.layer_types = &.{.deepseek_sparse_attention};
+    model.text_config.mlp_layer_types = &.{.dense};
+    model.text_config.engram_layer_ids = &.{};
+    model.dfly_num_hidden_layers = 1;
+    model.dfly_target_index_layer = &.{0};
+    model.dfly_target_kv_layers = &.{0};
+    model.vision_config.num_hidden_layers = 1;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var entries: std.ArrayList(core.checkpoint_fixture.Entry) = .empty;
+    defer entries.deinit(ar);
+    try exl3Auxiliary(ar, &entries, model);
+    try finishEntries(a, io, entries.items, model);
+
+    var partial: std.ArrayList(core.checkpoint_fixture.Entry) = .empty;
+    defer partial.deinit(ar);
+    try partial.appendSlice(ar, entries.items);
+    removeEntry(&partial, "model.dfly_layers.mtp_fusion.eh_proj.svh");
+    try std.testing.expectError(error.UnusedHy4Tensors, finishEntries(a, io, partial.items, model));
+
+    var stray: std.ArrayList(core.checkpoint_fixture.Entry) = .empty;
+    defer stray.deinit(ar);
+    try stray.appendSlice(ar, entries.items);
+    try stray.append(ar, .{ .name = "model.dfly_layers.stray.weight", .dtype = "BF16", .shape = &.{1}, .bytes = &exl3_auxiliary_data });
+    try std.testing.expectError(error.UnusedHy4Tensors, finishEntries(a, io, stray.items, model));
+}
+
+test "a packed U32 affine weight without its scales and biases is refused" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const parsed = try config.parse(a, @embedFile("config_fixture.json"));
+    defer parsed.deinit();
+    var model = parsed.value;
+    model.text_config.num_hidden_layers = 1;
+    model.text_config.layer_types = &.{.deepseek_sparse_attention};
+    model.text_config.mlp_layer_types = &.{.dense};
+    model.text_config.engram_layer_ids = &.{};
+    model.dfly_num_hidden_layers = 1;
+    model.dfly_target_index_layer = &.{0};
+    model.dfly_target_kv_layers = &.{0};
+    model.vision_config.num_hidden_layers = 1;
+    // A U32 weight is a packed affine table: owning it alone would leave the decoder without its scales.
+    const entries = [_]core.checkpoint_fixture.Entry{
+        .{ .name = "model.layers.0.self_attn.compressed_indexer.query_projection.weight", .dtype = "U32", .shape = &.{1}, .bytes = &auxiliary_wide_data },
+    };
+    try std.testing.expectError(error.UnusedHy4Tensors, finishEntries(a, io, &entries, model));
 }
