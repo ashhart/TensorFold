@@ -90,12 +90,54 @@ const CudaOwnership = struct {
         _ = shape;
         _ = try self.checkpoint.stored(name); // Exact-name ownership when present; no new admission requirement.
     }
+
+    /// Own one auxiliary projection stored whole, as split affine parts, or as an EXL3 4-tuple.
+    pub fn projection(self: *CudaOwnership, name: []const u8) !void {
+        return self.own(name, false);
+    }
+
+    /// A vision projection also carries a `.bias` beside whichever encoding its weight uses.
+    pub fn biasedProjection(self: *CudaOwnership, name: []const u8) !void {
+        return self.own(name, true);
+    }
+
+    /// `name`'s present parts: a partial EXL3 tuple or a half-written affine triple is refused, not owned.
+    fn own(self: *CudaOwnership, name: []const u8, bias: bool) !void {
+        const exl3 = [_][]const u8{ ".trellis", ".suh", ".svh", ".mul1" };
+        var buffer: [224]u8 = undefined;
+        var present: usize = 0;
+        for (exl3) |suffix| {
+            if ((try self.checkpoint.stored(try self.full(&buffer, name, suffix))) != null) present += 1;
+        }
+        if (present != 0 and present != exl3.len) return error.UnusedHy4Tensors;
+        if (present == exl3.len) {
+            if (bias) _ = try self.checkpoint.stored(try self.full(&buffer, name, ".bias"));
+            return;
+        }
+        const weight = try self.checkpoint.stored(try self.full(&buffer, name, ".weight"));
+        const scales = (try self.checkpoint.stored(try self.full(&buffer, name, ".scales"))) != null;
+        const biases = (try self.checkpoint.stored(try self.full(&buffer, name, ".biases"))) != null;
+        if (scales != biases or (scales and weight == null)) return error.UnusedHy4Tensors;
+        if (weight) |whole| {
+            // A U32 weight is a packed affine table: without its scales and biases it decodes to nothing.
+            if (whole.dtype == .u32 and !scales) return error.UnusedHy4Tensors;
+            // Any other weight is stored whole (BF16/F32): stray affine parts beside it would go unowned.
+            if (whole.dtype != .u32 and scales) return error.UnusedHy4Tensors;
+        }
+        if (bias and weight != null) _ = try self.checkpoint.stored(try self.full(&buffer, name, ".bias"));
+    }
+
+    /// `buffer` holding `base` and `suffix`; a name too long for the buffer is a refusal, not a truncation.
+    fn full(self: *CudaOwnership, buffer: []u8, base: []const u8, suffix: []const u8) ![]const u8 {
+        _ = self;
+        return std.fmt.bufPrint(buffer, "{s}{s}", .{ base, suffix }) catch return error.UnusedHy4Tensors;
+    }
 };
 
 /// Finish the CUDA target's checkpoint after its layers have been read.
 pub fn finishCuda(ck: *core.Checkpoint, model: config.Model) !void {
     var ownership: CudaOwnership = .{ .checkpoint = ck };
-    // Only the names matter here; four bits keeps the shared enumerator's logical dimensions valid.
+    // The enumerator only names tensors: the CUDA target's ownership pass ignores dtype, geometry and bits.
     try weights.checkCudaAuxiliary(&ownership, model, 4);
     try refuseLeftovers(ck, error.UnusedHy4Tensors);
 }
