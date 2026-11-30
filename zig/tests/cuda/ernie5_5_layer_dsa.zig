@@ -57,8 +57,7 @@ fn bf16Weight(rig: *rig_.Rig, a: std.mem.Allocator, w: []const u16, n: usize, k:
     return .{ .mode = .bf16, .codes = try rig.input(std.mem.sliceAsBytes(packed_)), .scales = 0, .n = @intCast(n), .k = @intCast(k), .npad = @intCast(fp8.padded(n)) };
 }
 
-/// The indexer and the key lists into tok and cnt: keys, q (its first 64 dims turned unless `turn_q` is off, the
-/// control's), weights in fp32, the scores over rows 0 .. r - window, their top 2,048, then the window.
+/// The indexer's lists into tok, cnt: keys, q (turned unless `turn_q` is off), fp32 weights, scores, top 2,048, window.
 fn indexer(x: Device, dd: anytype, ww: anytype, turn_q: bool, tok: u64, cnt: u64) !void {
     const s = x.r.s;
     try x.mm(dd.h, hidden, ww.ix_k, dd.ixk_raw, .bf16);
@@ -118,8 +117,7 @@ const Rank = struct {
 /// VHA's two-rank parts in the hca image.
 const Parts = struct { z: cuda.Function, out: cuda.Function };
 
-/// The split pass as vLLM-ERNIE splits the block at world 2: q_b, kv_b, the gate by heads, o_proj by its inputs, VHA's z
-/// all-reduced; q_a, kv_a and the indexer replicated (the unsplit pass's cache and lists). `no_reduce`: the control.
+/// vLLM-ERNIE's split at world 2: q_b, kv_b, gate by heads, o_proj by inputs, VHA's z summed; `no_reduce`: the control.
 fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp: anytype, no_reduce: bool) !void {
     const s = x.r.s;
     for (rk, 0..) |r, i| {
@@ -191,7 +189,8 @@ pub fn run(gpu: check.Gpu) !void {
     const w = try ref.Weights.make(a);
     var prng = std.Random.DefaultPrng.init(0x4c32_4453);
     const h = try a.alloc(u16, T * hidden);
-    for (h) |*v| v.* = c.toBf16((prng.random().float(f32) * 2 - 1) * std.math.sqrt(3.0)); // unit variance, as mHC pre's normed rows
+    // unit variance, as mHC pre's normed rows
+    for (h) |*v| v.* = c.toBf16((prng.random().float(f32) * 2 - 1) * std.math.sqrt(3.0));
     const inv = cuda.mla.ropeFreqs(ref.theta);
     var posv: [T]i32 = undefined;
     var icnt: [T]i32 = undefined;
@@ -211,8 +210,7 @@ pub fn run(gpu: check.Gpu) !void {
     for (&wo, 0..) |*x, part| x.* = try w.o.upload(&rig, a, 0, hidden, part * rh * vd, rh * vd);
     const ix_k = try bf16Weight(&rig, a, w.ix_k, ix_dim, hidden);
     const ix_w = try bf16Weight(&rig, a, w.ix_w, ix_heads, hidden);
-    // a rank's q_b and gate keep the unsplit weight's K slices, as the engine pins a split weight's (loadStitchedCut):
-    // at half the rows qmmf.splitK would take 2 where the unsplit 16,384 rows take 1, and sum in another order
+    // a rank's q_b and gate keep the unsplit weight's K slices (half the rows would take 2, not 1), as loadStitchedCut
     var rk: [2]Rank = undefined;
     for (&rk, 0..) |*r, i| {
         r.q_b = try cuda.qmmf.pinned(try w.q_b.upload(&rig, a, i * rh * qh, rh * qh, 0, q_lora), cuda.qmmf.slices(q_b));
