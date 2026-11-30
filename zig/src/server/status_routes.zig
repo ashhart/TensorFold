@@ -21,12 +21,13 @@ const model_switch = @import("model_switch.zig");
 pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
     // draining: the engine is not asked, it may be stopping
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, try std.fmt.allocPrint(a, "{{\"status\": \"draining\", \"requests_in_progress\": {d}}}", .{srv.generating.load(.seq_cst)}));
-    // --allow-switch: a switch between models answers from its own state, never from a closed engine
-    const held = model_switch.lockRead(srv); // a switch cannot close the engine under this read (#4816)
-    const keyed = if (srv.keys) |k| k.enabled() else false;
     var code: u16 = 200;
     var bare: ?[]const u8 = null;
     var body: ?json.Value = null;
+    {
+        const held = model_switch.lockRead(srv);
+        defer model_switch.unlockRead(srv);
+        const keyed = if (srv.keys) |keys| keys.enabled() else false;
     if (held) {
         const sw = srv.switch_state.?;
         // a keyed /health names nothing about the model in any state, a switch's included (#4816)
@@ -52,7 +53,8 @@ pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
             code = if (std.mem.eql(u8, body.?.strField("status") orelse "", "ok")) 200 else 503;
         }
     }
-    model_switch.unlockRead(srv); // the slow part is the reply itself: it never holds the switch's lock
+    }
+    // the slow part is the reply itself: it never holds the switch's lock
     if (bare) |b| return conn.sendJson(code, b);
     routes.sendValue(conn, a, code, body orelse return);
 }
@@ -80,7 +82,8 @@ pub fn openHealth(srv: *Server, a: Allocator, reset_peak: bool) !Value {
     try o.put(a, "model_ids", .{ .array = ids });
     const info_early: api.Info = if (srv.idle_manager) |m| m.readInfo(srv) else srv.info;
     try o.put(a, "max_batch_size", try json.intValue(a, info_early.lanes));
-    if (info_early.policy.len > 0) try o.put(a, "policy", .{ .string = info_early.policy });
+    // the policy names the engine's own memory, which a park or reload frees: the reply keeps its own copy
+    if (info_early.policy.len > 0) try o.put(a, "policy", .{ .string = try a.dupe(u8, info_early.policy) });
     var status: api.Status = .{};
     var device: ?api.Memory = null;
     if (srv.idle_manager) |m| {
