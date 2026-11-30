@@ -13,6 +13,8 @@ pub const affine = @import("contract/affine.zig");
 pub const steer = @import("contract/steer.zig");
 pub const dense = @import("contract/dense.zig");
 pub const norms_ref = @import("norms_ref.zig");
+/// NVFP4 round trip (Kolibri 1.1's K and V): the host rule the Metal round must equal bit for bit.
+pub const nvfp4_round = @import("nvfp4_round.zig");
 pub const bf16_round = @import("bf16_round");
 pub const attention_range = @import("attention_range.zig");
 pub const limits = @import("contract/limits.zig");

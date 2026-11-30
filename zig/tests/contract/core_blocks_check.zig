@@ -2,4 +2,5 @@
 comptime {
     _ = &@import("metal_core_rows.zig").Suite.create;
     _ = &@import("metal_core_glue.zig").Suite.create;
+    _ = &@import("metal_core_fp4.zig").Suite.create;
 }
