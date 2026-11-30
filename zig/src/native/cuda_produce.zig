@@ -60,8 +60,7 @@ pub const Produce = struct {
             for (done.items) |name| reap(p, name);
             done.clearRetainingCapacity();
             if (!p.attached(&since)) continue;
-            // a new connection's HELLO zeroes the request word and its client counts from 1 again
-            if (fabric.words.load(p.box.wordAt(fabric.layout.request_word)) == 0) p.serving.service.last = 0;
+            // a new connection's offer clears the mailbox's words: Service.next counts from 1 again before it reads
             if (p.serving.service.next(std.time.ns_per_ms) catch return) |req|
                 p.serving.responder.handle(req.seq, req.payload) catch |err| p.serving.responder.failed(req.seq, err) catch return;
         }
