@@ -10,6 +10,10 @@ test "contract image: GLM top1 selects its own image" {
     try std.testing.expectEqualStrings("glm_glue", try resolve("glm_glue"));
 }
 
+test "contract image: GLM decode gather-post selects the RoCE gather image" {
+    try std.testing.expectEqualStrings("roce_gather", try resolve("roce_gather"));
+}
+
 test "contract image: qmm prefill launch fusion selects its own image" {
     try std.testing.expectEqualStrings("qmm_prefill", try resolve("qmm_prefill"));
 }
