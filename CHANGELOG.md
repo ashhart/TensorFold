@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- App: MCP servers over Streamable HTTP, with encrypted endpoint-bound credentials and paginated tool discovery.
+
 - GLM-5.3-Flash on CUDA: routed TFQ3 (TFPWv3 3/4/5-bit experts) checkpoints load and run at tensor-parallel 2 and 4 instead of failing with `UnsupportedQuant`; dense TFQ3 and TFQ4 TP layouts are refused by name, and TP1 TFQ3/TFQ4 dispatch is unchanged (#5558). Thanks to @aakaash9.
 
 - Inkling 2 Mini: CUDA and Metal share one per-head kept-state walk for prompt-cache save and restore, and the DSpark lane host is shared with one tokenBytes; replies and speed are unchanged (#4724). Thanks @jschmied.
