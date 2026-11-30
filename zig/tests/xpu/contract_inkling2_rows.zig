@@ -69,8 +69,8 @@ const global_served = [_]c.Shape{
 // three streams in one launch: at least a row each, none over a decode window
 const apart_sliding = [_]c.Shape{ sh(9, 2048), sh(16, 20000), sh(3, 129), sh(5, 1025), sh(32, 5000) };
 const apart_global = [_]c.Shape{ sh(9, 1100), sh(16, 20000), sh(3, 300000), sh(4, 257), sh(5, 1025), sh(32, 2000) };
-// exact P: rows below position 64, one tile each (the prompt kernel's too); the outputs equal float64 bit for bit
-const exact_shapes = [_]c.Shape{ sh(16, 64), sh(1, 64), sh(40, 64), sh(3, 40) };
+// exact P: rows below position 64, one tile each (the prompt kernel's too), bit for bit; sh(1, 3): bf16 ties
+const exact_shapes = [_]c.Shape{ sh(16, 64), sh(1, 64), sh(40, 64), sh(3, 40), sh(1, 3) };
 
 fn served(o: Options) []const c.Shape {
     if (o.exact_p) return &exact_shapes;
@@ -378,10 +378,8 @@ pub const Attn = struct {
         self.tol = try a.alloc(f64, want.len);
         const cl = self.call();
         if (self.o.exact_p and self.fill == .random) {
-            // bit for bit, one bf16 ulp only within 4 fp32 ulp of a tie (the device's `/` is inexact)
-            for (0..self.shape.rows * heads) |rh| {
-                fill_.exactP(&cl, rh / heads, rh % heads, want[rh * D ..][0..D], self.tol[rh * D ..][0..D]);
-            }
+            @memset(self.tol, 0); // bit for bit: the image's `/` is correctly rounded
+            for (0..self.shape.rows * heads) |rh| fill_.exactP(&cl, rh / heads, rh % heads, want[rh * D ..][0..D]);
         } else try fill_.Pool.run(a, .{ .call = &cl, .want = want, .tol = self.tol }, self.shape.rows * heads);
         for (mag, want) |*m, w| m.* = @abs(w);
     }
