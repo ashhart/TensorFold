@@ -109,6 +109,7 @@ fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.S
     const emit = b.addExecutable(.{ .name = "tf-metal-lint-sources", .root_module = root });
     const fixtures = std.Build.Step.Run.create(b, "Metal lint regression fixtures");
     fixtures.addFileArg(python);
+    fixtures.addArg("-B");
     fixtures.addFileArg(b.path("tools/zig/test_metal_lint.py"));
     fixtures.addFileInput(b.path("tools/zig/metal_lint.py"));
     fixtures.addFileInput(b.path("tools/zig/metal_lint_preprocess.py"));
@@ -116,6 +117,7 @@ fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.S
         fixtures.addFileInput(b.path(b.fmt("tools/zig/fixtures/metal_lint/{s}.metal", .{name})));
     const check = std.Build.Step.Run.create(b, "Assembled Metal lint");
     check.addFileArg(python);
+    check.addArg("-B");
     check.addFileArg(b.path("tools/zig/metal_lint.py"));
     check.addFileInput(b.path("tools/zig/metal_lint_preprocess.py"));
     check.step.dependOn(&fixtures.step);

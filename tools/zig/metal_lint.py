@@ -25,10 +25,11 @@ atomic_fetch_add_explicit atomic_fetch_sub_explicit atomic_fetch_min_explicit at
 atomic_fetch_or_explicit atomic_fetch_and_explicit atomic_fetch_xor_explicit atomic_compare_exchange_weak_explicit
 atomic_compare_exchange_strong_explicit simdgroup_load simdgroup_store simdgroup_multiply
 simdgroup_multiply_accumulate make_filled_simdgroup_matrix get_thread_elements get_num_simdgroups
-memcpy memset mem_flags access::read access::write
+memcpy memset mem_flags
 """.split())
 STANDARD |= set("divide signbit ldexp atomic_thread_fence __metal_exp __metal_fabs get_destination_cooperative_tensor get_left_input_cooperative_tensor get_right_input_cooperative_tensor".split())
-STANDARD |= set("load store run slice get_extents get_rank get_dim_size get_shape thread_elements get_multidimensional_index read write sample get_width get_height ilogb".split())
+MEMBERS = set("load store run slice get_extents get_rank get_dim_size get_shape thread_elements get_multidimensional_index read write sample get_width get_height".split())
+STANDARD.add("ilogb")
 STANDARD_TYPES = set("tensor tensor_view simdgroup_matrix simdgroup_float8x8 simdgroup_half8x8 simdgroup_bfloat8x8 vec array matmul2d_descriptor dextents extents atomic_uint atomic_int atomic_ulong atomic_long atomic_float atomic_bool vote_t".split())
 KEYWORDS = set("if for while switch return sizeof alignof decltype static_assert static_cast reinterpret_cast const_cast dynamic_cast constexpr else _Pragma __attribute__ coherent alignas".split())
 QUALIFIERS = set("const constexpr static inline volatile device constant thread threadgroup packed signed unsigned typename class struct".split())
@@ -37,9 +38,8 @@ threads_per_grid threads_per_threadgroup threadgroups_per_grid grid_origin grid_
 SCALARS = set("void bool char uchar short ushort int uint long ulong half bfloat float double size_t ptrdiff_t auto".split())
 IDENT = re.compile(r"[A-Za-z_]\w*\Z")
 TYPE = re.compile(r"(?:packed_)?(?:bool|u?char|u?short|u?int|u?long|half|bfloat|float|double)(?:[234](?:x[234])?)?\Z|u?int(?:8|16|32|64)_t\Z")
-TOKEN = re.compile(r"[A-Za-z_]\w*|(?:\d[\w.]*)|::|->|<<|>>|<=|>=|\S")
-COMMENTS = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
-
+TOKEN = re.compile(r"[A-Za-z_]\w*|(?:\d[\w.']*)|::|->|<<|>>|<=|>=|\S")
+COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\])*\"|(?<!\w)(?:u8|[uUL])?'(?:\\.|[^'\\\n])*'", re.S)
 
 @dataclass(frozen=True)
 class Finding:
@@ -47,12 +47,10 @@ class Finding:
     rule: str
     name: str
 
-
 def mask(text):
     """Blank comments, strings and directives without moving any source character or newline."""
     masked = COMMENTS.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
     return preprocess.scan(masked)[0]
-
 
 def pairs(tokens, opening, closing):
     stack, result = [], {}
@@ -64,7 +62,6 @@ def pairs(tokens, opening, closing):
             result[start] = i
     return result
 
-
 def angle(tokens, start):
     depth = 0
     for i in range(start, len(tokens)):
@@ -74,7 +71,6 @@ def angle(tokens, start):
         if depth == 0:
             return i
     return start
-
 
 def declarations(tokens, types):
     """Names introduced by typed declarations, including pointers, templates and comma-separated arrays."""
@@ -106,7 +102,6 @@ def declarations(tokens, types):
                     out.add(tokens[following])
     return out
 
-
 def input_widths(parameter, structures, aliases):
     kind = next((aliases.get(v, v) for v in parameter if TYPE.fullmatch(aliases.get(v, v))), None)
     if kind:
@@ -123,11 +118,11 @@ def input_widths(parameter, structures, aliases):
                 fields.extend(input_widths(field, {}, aliases))
     return fields
 
-
-def lint(text):
-    clean, macro_values, macro_parameters = preprocess.scan(COMMENTS.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text))
+def lint(text, metal_version=400):
+    clean, macro_values = preprocess.scan(COMMENTS.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text), metal_version)
     matches = list(TOKEN.finditer(clean))
-    tokens = [m[0] for m in matches]
+    tokens, origins = preprocess.expand([m[0] for m in matches], [m.start() for m in matches], macro_values, TOKEN)
+    clean = " ".join(tokens)
     parens, braces = pairs(tokens, "(", ")"), pairs(tokens, "{", "}")
     attributes = set()
     for i in range(len(tokens) - 1):
@@ -159,28 +154,21 @@ def lint(text):
     types = SCALARS | STANDARD_TYPES | set(re.findall(r"\b(?:struct|class|typename)\s+(\w+)", clean))
     types |= set(re.findall(r"\busing\s+(\w+)\s*=", clean))
     types |= set(re.findall(r"\btypedef\b[^;{}]*\b(\w+)\s*;", clean))
-    macros = set(macro_values)
-    types |= {name for name, body in macro_values.items() if body.strip() in types or TYPE.fullmatch(body.strip())}
     definitions = {f[0] for f in functions} | set(re.findall(r"\bauto\s+(\w+)\s*=\s*\[[^]]*\]\s*\(", clean))
     owners = [None] * len(tokens)
     hidden = set()
     for f in functions:
         hidden.update(range(f[1], f[4] + 1))
         owners[f[3] + 1:f[4]] = [f] * (f[4] - f[3] - 1)
-    expanded = preprocess.expansions(tokens, [m.start() for m in matches], parens, macro_values)
-    for body in expanded.values():
-        definitions.update(re.findall(r"\b(\w+)\s*\([^;{}]*\)\s*\{", body))
     global_tokens = [word for i, word in enumerate(tokens) if i not in hidden]
     globals_ = declarations(global_tokens, types)
     symbols = {}
     for f in functions:
-        extras = " ".join(body for i, body in expanded.items() if f[1] < i < f[4])
-        extra_tokens = [m[0] for m in TOKEN.finditer(extras)]
-        symbols[f[3]] = declarations(tokens[f[3]:f[4]] + extra_tokens, types) | set(tokens[f[1] + 1:f[2]]) | globals_
+        symbols[f[3]] = declarations(tokens[f[3]:f[4]], types) | set(tokens[f[1] + 1:f[2]]) | globals_
     newlines = [m.start() for m in re.finditer("\n", text)]
     found = set()
     def note(i, rule, name):
-        found.add(Finding(bisect_right(newlines, matches[i].start()) + 1, rule, name))
+        found.add(Finding(bisect_right(newlines, origins[i]) + 1, rule, name))
     structures = {tokens[i + 1]: tokens[i + 3:braces[i + 2]] for i, v in enumerate(tokens[:-2])
                   if v == "struct" and i + 2 in braces}
     aliases = dict(re.findall(r"\busing\s+(\w+)\s*=\s*(\w+)\s*;", clean))
@@ -219,33 +207,30 @@ def lint(text):
             closing = angle(tokens, call_at)
             if closing > call_at:
                 call_at = closing + 1
-        active_macro = macro_values.active(word, matches[i].start()) is not None
         if call_at < len(tokens) and tokens[call_at] == "(" and i not in declared_functions:
-            if not active_macro and word not in definitions | STANDARD | KEYWORDS | QUALIFIERS | types and not TYPE.fullmatch(word):
+            if word not in definitions | STANDARD | KEYWORDS | QUALIFIERS | types and not (i > 0 and tokens[i - 1] in (".", "->") and word in MEMBERS) and not TYPE.fullmatch(word):
                 declaration = i > 0 and (tokens[i - 1] in types or TYPE.fullmatch(tokens[i - 1]))
                 constructor = owner and word in symbols[owner[3]] and i > 0 and tokens[i - 1] in (">", ">>", ",")
                 if not declaration and not constructor:
                     note(i, "unknown-call", word)
         if owner and tokens[i + 1] == "[" and i + 1 not in attributes:
-            if not active_macro and word not in symbols[owner[3]] | types and not TYPE.fullmatch(word):
+            if word not in symbols[owner[3]] | types and not TYPE.fullmatch(word):
                 if i == 0 or tokens[i - 1] not in (".", "->", "::"):
                     note(i, "unknown-index", word)
     return sorted(found, key=lambda f: (f.line, f.rule, f.name))
 
-
 def sources(path):
     if path.is_file():
-        yield path.name, path
-        return
+        yield path.name, path, 400; return
     manifest = path / "manifest.tsv"
     if not manifest.is_file():
         raise ValueError(f"missing assembled-source manifest: {path.name}")
+    version_file = path / "metal-version.txt"
+    version = int(version_file.read_text()) if version_file.is_file() else 400
     for row in manifest.read_text().splitlines():
         fields = row.split("\t")
-        if len(fields) != 5 or Path(fields[0]).name != fields[0]:
-            raise ValueError("invalid assembled-source manifest")
-        yield "/".join(fields[1:3]), path / fields[0]
-
+        if len(fields) != 5 or Path(fields[0]).name != fields[0]: raise ValueError("invalid assembled-source manifest")
+        yield "/".join(fields[1:3]), path / fields[0], version
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
@@ -254,23 +239,23 @@ def main(argv=None):
     args = p.parse_args(argv)
     entries, cache = [], {}
     for directory in args.sources:
-        for label, path in sources(directory):
+        for label, path, version in sources(directory):
             data = path.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
-            if digest not in cache:
-                cache[digest] = lint(data.decode("utf-8"))
-            findings = cache[digest]
-            entries.append({"library": label, "sha256": digest,
+            key = (digest, version)
+            if key not in cache:
+                cache[key] = lint(data.decode("utf-8"), version)
+            findings = cache[key]
+            entries.append({"library": label, "sha256": digest, "metal_version": version,
                             "findings": [f.__dict__ for f in findings]})
             for f in findings:
                 print(f"{label}:program_source:{f.line}: {f.rule}: {f.name}")
     total = sum(len(e["findings"]) for e in entries)
-    report = {"libraries": len(entries), "unique_sources": len(cache), "findings": total, "entries": entries}
+    report = {"libraries": len(entries), "unique_sources": len({key[0] for key in cache}), "findings": total, "entries": entries}
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Metal lint: {len(entries)} assembled libraries, {total} findings")
     return int(total != 0)
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

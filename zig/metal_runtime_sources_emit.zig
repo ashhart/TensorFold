@@ -13,6 +13,7 @@ pub fn main(init: std.process.Init) !void {
         try inventory.generate(a, units, gen);
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(init.io, args[1]);
+    if (args.len == 4) try cwd.writeFile(init.io, .{ .sub_path = try std.fs.path.join(a, &.{ args[1], "metal-version.txt" }), .data = if (try std.fmt.parseInt(u32, args[3], 10) >= 27) "410" else "400" });
     var manifest: std.Io.Writer.Allocating = .init(a);
     for (set.entries.items, 0..) |e, i| {
         const name = try std.fmt.allocPrint(a, "{d}.metal", .{i});
