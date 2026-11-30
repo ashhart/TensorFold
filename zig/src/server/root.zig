@@ -104,6 +104,7 @@ test {
     _ = @import("cli_profile_test.zig");
     _ = @import("compact_at_cli_test.zig");
     _ = @import("handover_cli_test.zig");
+    _ = @import("handover_http_test.zig");
     _ = @import("toml_flat_test.zig");
     _ = @import("cli_config_test.zig");
     _ = @import("cli_backend_test.zig");
