@@ -4,6 +4,10 @@ import type { McpServerConfig } from './types'
 export function mcpSpawnFingerprint(config: McpServerConfig): string {
   const gateway = config.dockerGateway
   const identity = {
+    transport: config.transport,
+    url: config.url || '',
+    headers: Object.entries(config.headers ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    allowPrivateNetwork: config.allowPrivateNetwork === true,
     command: config.command,
     args: config.args ?? [],
     cwd: config.cwd || '',

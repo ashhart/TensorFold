@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "Thêm máy chủ MCP cục bộ hoặc HTTP để dùng các công cụ trong tác vụ trò chuyện và lập trình.",
+  "Add header": "Thêm tiêu đề",
+  "Allow private network access": "Cho phép truy cập mạng riêng",
+  "Connect a local process or a Streamable HTTP endpoint.": "Kết nối một tiến trình cục bộ hoặc điểm cuối Streamable HTTP.",
+  "Header name": "Tên tiêu đề",
+  "Header value": "Giá trị tiêu đề",
+  "Local process (stdio)": "Tiến trình cục bộ (stdio)",
+  "MCP endpoint URL": "URL điểm cuối MCP",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Điểm cuối công khai yêu cầu HTTPS. Bật truy cập mạng riêng cho máy chủ cục bộ hoặc LAN.",
+  "Request headers": "Tiêu đề yêu cầu",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "Giá trị tiêu đề đã lưu vẫn được ẩn. Nhập lại sau khi thay đổi điểm cuối."
+}
