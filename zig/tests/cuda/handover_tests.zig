@@ -64,7 +64,7 @@ const Run = struct {
     }
 
     fn fresh(r: *Run, gpa: std.mem.Allocator) ![32]u8 {
-        return resume_tests.digest(gpa, r.e, r.h, r.ids.len, try r.e.prefillFrom(r.ids, 0, null, r.h, null, null));
+        return resume_tests.digest(gpa, r.e, r.h, r.ids.len, try r.e.prefillFrom(r.ids, 0, null, r.h, null, null, &.{}));
     }
 
     fn family(r: *Run) pc.Snapshots {
@@ -110,7 +110,7 @@ pub fn save(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []cons
     if (at == 0 or at >= r.ids.len) return error.MarkOutOfRange;
     var keeper: Keeper = .{ .store = &store, .ids = r.ids };
     const marks = [_]u32{at};
-    _ = try r.e.prefillFrom(r.ids, 0, null, r.h, null, .{ .at = &marks, .ctx = &keeper, .call = Keeper.call });
+    _ = try r.e.prefillFrom(r.ids, 0, null, r.h, null, .{ .at = &marks, .ctx = &keeper, .call = Keeper.call }, &.{});
     try check.expect(keeper.kept, "the store kept no state at {d}", .{at});
     const deadline = rows.write.nowNs() + 120 * std.time.ns_per_s;
     while (rows.write.pending(disk) and rows.write.nowNs() < deadline) _ = rows.write.step(disk);
@@ -152,9 +152,9 @@ pub fn load(gpu: check.Gpu, dir: []const u8, model: []const u8, ids_path: []cons
     const other = try gpa.dupe(u32, r.ids);
     defer gpa.free(other);
     std.mem.reverse(u32, other);
-    _ = try r.e.prefillFrom(other, 0, null, r.h, null, null); // every row the prompt reads holds another prompt's
+    _ = try r.e.prefillFrom(other, 0, null, r.h, null, null, &.{}); // every row the prompt reads holds another prompt's
     try reuse.restore(&r.target, null, saved);
-    const got = try resume_tests.digest(gpa, r.e, r.h, r.ids.len, try r.e.prefillFrom(r.ids, at, null, r.h, null, null));
+    const got = try resume_tests.digest(gpa, r.e, r.h, r.ids.len, try r.e.prefillFrom(r.ids, at, null, r.h, null, null, &.{}));
     const same = std.mem.eql(u8, &got, &fresh);
     std.debug.print("RESULT handover load: read {d} tokens from the bundle, resumed {d} more; digest {s} the fresh pass's and the writer's\n", .{ at, r.ids.len - at, if (same) "equal to" else "DIFFERENT FROM" });
     try check.expect(same, "the resumed pass's digest differs from the fresh one", .{});
