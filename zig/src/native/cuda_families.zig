@@ -15,7 +15,7 @@ const qwen3 = @import("qwen3_cuda");
 const inkling2 = @import("inkling2");
 
 /// CUDA families provide metadata, open their lane backend and explain their refusals.
-pub const registry = .{ nemotron.native, nemotron.omni, nemotron.transcribe, glm.native, glm.native_dsa, minimax.native, qwen35.native, qwen35.native_moe, qwen35.native_loop, flashnext.native, kolibri1.native, gemma4.native, gemma4.native31, spark25.native, dory.native, @import("dots_mocr_cuda").native, @import("muse_spark").native, @import("ricursive_cuda").native, @import("lfm3_cuda").native, @import("lfm2_moe_cuda").native, inkling2.native };
+pub const registry = .{ nemotron.native, nemotron.omni, nemotron.transcribe, glm.native, glm.native_dsa, minimax.native, qwen35.native, qwen35.native_moe, qwen35.native_loop, flashnext.native, kolibri1.native, gemma4.native, gemma4.native31, spark25.native, dory.native, @import("dots_mocr_cuda").native, @import("muse_spark").native, @import("ricursive_cuda").native, @import("lfm3_cuda").native, @import("lfm2_moe_cuda").native, @import("mimo_v2").native, inkling2.native };
 /// Model types the CUDA opener also takes (`cuda_also_model_types`): listed after the families, with their formats.
 const aliases: usize = blk: {
     var n: usize = 0;
@@ -41,11 +41,22 @@ pub const families: []const api.Family = blk: {
     break :blk &final;
 };
 
+/// The registry index of the family serving `model_type`, or null.
+fn registered(model_type: []const u8) ?usize {
+    for (families[0..registry.len], 0..) |f, i| if (std.mem.eql(u8, f.model_type, model_type)) return i;
+    return null;
+}
+
 test "every registered family and d1's decision engine are listed for capabilities" {
     try std.testing.expectEqual(@as(usize, registry.len + 6 + aliases), families.len);
     try std.testing.expectEqualStrings("nemotron_h", families[0].model_type);
     try std.testing.expectEqualStrings("lfm2_moe", families[registry.len - 2].model_type);
     try std.testing.expectEqualStrings("inkling2_loop", families[registry.len - 1].model_type);
+    // registered families by name, not by place: each family appended after another keeps its own check
+    try std.testing.expect(registered("mimo_v2") != null);
+    const mimo = families[registered("mimo_v2").?];
+    try std.testing.expectEqual(@as(usize, 1), mimo.formats.len);
+    try std.testing.expectEqualStrings("exl3", mimo.formats[0]);
     try std.testing.expectEqualStrings("lfm2_vl", families[registry.len].model_type);
     try std.testing.expectEqualStrings("qwen4", families[registry.len + 2].model_type);
     try std.testing.expectEqualStrings("qwen4_text", families[registry.len + 3].model_type);
