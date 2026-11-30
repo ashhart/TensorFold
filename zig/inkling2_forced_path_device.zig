@@ -1,8 +1,7 @@
 //! Execute one generated Inkling2 family-path arm on the selected real device.
 const std = @import("std");
 const generated = @import("forced_path_switches");
-const cuda_device = @import("src/families/inkling2/cuda_forced_path_device.zig");
-const metal_device = @import("src/families/inkling2/metal/forced_path_device.zig");
+const device = @import("forced_inkling_device");
 const configured_backend = std.meta.stringToEnum(generated.Backend, @import("forced_path_backend").name) orelse unreachable;
 
 const Args = struct {
@@ -12,6 +11,7 @@ const Args = struct {
     checkpoint: []const u8,
     prompt: []const u8,
     max_tokens: usize,
+    reference: bool,
 };
 
 fn findSwitch(name: []const u8) !generated.Switch {
@@ -33,6 +33,7 @@ fn validValue(sw: generated.Switch, explicit: bool, value: ?[]const u8) !void {
 }
 
 fn parse(args: []const [:0]const u8) !Args {
+    var reference = false;
     var backend: ?generated.Backend = null;
     var name: ?[]const u8 = null;
     var value: ?[]const u8 = null;
@@ -43,6 +44,11 @@ fn parse(args: []const [:0]const u8) !Args {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const key = args[i];
+        if (std.mem.eql(u8, key, "--reference")) {
+            if (reference) return error.DuplicateReference;
+            reference = true;
+            continue;
+        }
         if (std.mem.eql(u8, key, "--unset")) {
             if (explicit) return error.DuplicateValue;
             value = null;
@@ -76,12 +82,14 @@ fn parse(args: []const [:0]const u8) !Args {
     }
     const sw = try findSwitch(name orelse return error.MissingSwitch);
     const chosen_backend = backend orelse return error.MissingBackend;
+    if (reference and (chosen_backend != .metal or !std.mem.eql(u8, sw.name, "INKLING2_DRAW_MODE"))) return error.ReferenceRequiresMetalDrawMode;
     var supported = false;
     for (sw.backends) |item| supported = supported or item == chosen_backend;
     if (!supported) return error.BackendNotListedForSwitch;
     if (!explicit) value = sw.default;
     try validValue(sw, explicit, value);
     return .{
+        .reference = reference,
         .backend = chosen_backend,
         .name = sw.name,
         .value = value,
@@ -115,8 +123,12 @@ fn writeJson(init: std.process.Init, args: Args, outcome: anytype) !void {
     try std.json.Stringify.encodeJsonString(args.name, .{}, w);
     try w.writeAll(",\"forced_value\":");
     if (args.value) |raw| try std.json.Stringify.encodeJsonString(raw, .{}, w) else try w.writeAll("null");
+    try w.print(",\"reference\":{s}", .{if (args.reference) "true" else "false"});
     try w.writeAll(",\"dispatch\":");
     try std.json.Stringify.encodeJsonString(outcome.dispatch, .{}, w);
+    if (@hasField(@TypeOf(outcome), "witness")) if (outcome.witness) |digest| {
+        try w.print(",\"kernel_sha256\":\"{s}\"", .{digest});
+    };
     try w.print("}},\"usage\":{{\"completion_tokens\":{d}}}}}\n", .{outcome.ids.len});
     try std.Io.File.stdout().writeStreamingAll(init.io, json.written());
 }
@@ -131,9 +143,9 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("inkling2-forced-path-device: backend {t} does not match this {t} binary\n", .{ args.backend, configured_backend });
         return 2;
     }
-    const outcome = switch (configured_backend) {
-        .metal => metal_device.run(init.gpa, init.io, args.backend, args.name, args.value, args.checkpoint, args.prompt, args.max_tokens),
-        .cuda, .hip => cuda_device.run(init.gpa, init.io, args.backend, args.name, args.value, args.checkpoint, args.prompt, args.max_tokens),
+    const outcome = switch (comptime configured_backend) {
+        .metal => device.inkling2_forced_path.run(init.gpa, init.io, args.backend, args.name, args.value, args.checkpoint, args.prompt, args.max_tokens, args.reference),
+        .cuda, .hip => device.run(init.gpa, init.io, args.backend, args.name, args.value, args.checkpoint, args.prompt, args.max_tokens),
         else => error.BackendHasNoInklingExecution,
     } catch |err| {
         std.debug.print("inkling2-forced-path-device {s}={s}: {t}\n", .{ args.name, args.value orelse "unset", err });
