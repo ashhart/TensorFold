@@ -19,7 +19,6 @@ pub const Data = struct {
         a.free(d.meta);
     }
 };
-extern "c" fn flock(c_int, c_int) c_int;
 
 pub fn mkdir(path: [:0]const u8) !void {
     if (@import("builtin").os.tag == .windows) return error.PageDiskPlatform;
@@ -44,11 +43,11 @@ pub fn rootLock(root: [:0]const u8) !c_int {
     const fd = sys.c.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .NOFOLLOW = true, .CLOEXEC = true }, @as(sys.c.mode_t, 0o600));
     if (fd < 0) return error.PageDiskLock;
     errdefer _ = sys.c.close(fd);
-    if (flock(fd, 2) != 0) return error.PageDiskLock;
+    if (sys.c.flock(fd, sys.c.LOCK.EX) != 0) return error.PageDiskLock;
     return fd;
 }
 pub fn unlock(fd: c_int) void {
-    _ = flock(fd, 8);
+    _ = sys.c.flock(fd, sys.c.LOCK.UN);
     _ = sys.c.close(fd);
 }
 fn hex(name: []const u8) bool {
