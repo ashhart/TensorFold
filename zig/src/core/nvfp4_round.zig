@@ -58,6 +58,48 @@ pub fn roundBf16(x: []u16) void {
     }
 }
 
+/// Two backends' outputs agree: equal bits (signed zero too), or both NaN (any payload: the poisoned group).
+pub fn same(a: u16, b: u16) bool {
+    const nan = struct {
+        fn of(x: u16) bool {
+            return x & 0x7f80 == 0x7f80 and x & 0x7f != 0;
+        }
+    }.of;
+    return a == b or (nan(a) and nan(b));
+}
+
+/// bf16 groups both backends round: a hazard a group in turn (witness, ties, clamps, -0, subnormals, inf, NaN).
+pub fn hazards(r: std.Random, out: []u16) void {
+    std.debug.assert(out.len % group == 0);
+    for (out) |*x| { // spreads 2^-14 .. 2^12, both signs
+        const v: f32 = @floatCast(r.floatNorm(f64) * std.math.pow(f64, 2, @floatFromInt(r.intRangeAtMost(i32, -14, 12))));
+        x.* = @intCast((@as(u32, @bitCast(v)) +% 0x7fff +% ((@as(u32, @bitCast(v)) >> 16) & 1)) >> 16);
+    }
+    var g: usize = 0;
+    while (g * group < out.len) : (g += 1) {
+        const v = out[g * group ..][0..group];
+        switch (g % 10) {
+            0 => { // the division witness: 0x3d16 / scale 0.029296875 is 1.25 in fp32, 1.2500001 by a reciprocal
+                @memset(v, 0);
+                v[0] = 0x3e2f;
+                v[1] = 0x3d16;
+            },
+            1 => for (v, [_]u16{ 0x40c0, 0x3e80, 0x3f40, 0x3fa0, 0x3fe0, 0x4020, 0x4060, 0x40a0, 0xbe80, 0xc020, 0xc0a0, 0, 0x8000, 0x3f00, 0x4000, 0x4080 }) |*x, y| {
+                x.* = y; // amax 6 (scale 1): every e2m1 midpoint 0.25 .. 5, both signs, and grid points
+            },
+            2 => @memset(v, 0x8000), // all -0: scale 2^-9, every value -0
+            3 => for (v, 0..) |*x, i| {
+                x.* = @intCast(1 + i * 7); // positive subnormals: the scale's lower clamp
+            },
+            4 => v[3] = 0x7f80, // +inf: scale 448, the value 6 * 448
+            5 => v[9] = 0x7fc1, // a NaN: the whole group NaN
+            6 => v[0] = 0x7f7f, // the largest bf16: the scale clamped at 448
+            7 => v[5] = 0xff80, // -inf
+            else => {},
+        }
+    }
+}
+
 /// The rule from its definition, apart from the code above: e4m3 and e2m1 as value lists, nearest with ties to even.
 const Model = struct {
     away: bool = false, // planted: e2m1 ties away from zero (T2 rounds ties to even)
@@ -96,6 +138,17 @@ const Model = struct {
         }
     }
 };
+
+test "nvfp4 round, bf16 rows: the division witness, signed zero, NaN groups; same() reads NaN as a class" {
+    var x: [10 * group]u16 = undefined;
+    var prng = std.Random.DefaultPrng.init(7);
+    hazards(prng.random(), &x);
+    roundBf16(&x);
+    try std.testing.expectEqual(@as(u16, 0x3cf0), x[1]); // 0.029296875: the tie 1.25 went to 1, not up to 1.5
+    try std.testing.expectEqual(@as(u16, 0x8000), x[2 * group]);
+    for (x[5 * group ..][0..group]) |b| try std.testing.expect(same(b, 0x7fc0));
+    try std.testing.expect(!same(0x8000, 0) and same(0x7fc1, 0xffc0));
+}
 
 test "nvfp4 round: equal to the rule's model on random, tied and edge groups; ties away from zero is a different rule" {
     var prng = std.Random.DefaultPrng.init(1126);
