@@ -46,6 +46,8 @@ pub const Checkpoint = struct {
     files: table.Files,
     main: Table,
     names: Names,
+    /// The single MTP source selection, shared with preflight's byte accounting.
+    mtp_source: table.MtpSource,
 
     /// Reads config.json and maps the model's own safetensors files.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Checkpoint {
@@ -73,7 +75,9 @@ pub const Checkpoint = struct {
             std.log.err("{s}: {t} in a bf16 checkpoint, whose text tensors are all BF16", .{ key, (main.peek(key) orelse unreachable).dtype });
             return error.UnexpectedTensor;
         };
-        return .{ .gpa = gpa, .io = io, .config = cfg, .files = files, .main = main, .names = names };
+        const own = main.has("mtp.norm_e.weight") or main.has("mtp.pre_fc_norm_embedding.weight");
+        const mtp_source = files.mtpSource(own).?;
+        return .{ .gpa = gpa, .io = io, .config = cfg, .files = files, .main = main, .names = names, .mtp_source = mtp_source };
     }
 
     pub fn close(c: *Checkpoint) void {
@@ -179,22 +183,20 @@ pub const Checkpoint = struct {
     /// The MTP layer from an MTP side file or the model's own shards; null when absent.
     pub fn mtp(c: *const Checkpoint) !?host.Mtp {
         if (c.config.quant == .bf16 and !c.config.modelopt) {
-            const present = c.main.has("mtp.norm_e.weight") or c.main.has("mtp.pre_fc_norm_embedding.weight") or c.files.side.len > 0;
+            const present = !c.mtp_source.main or c.main.has("mtp.norm_e.weight") or c.main.has("mtp.pre_fc_norm_embedding.weight");
             if (!present) return null;
             if (c.spec().mtp_layers > 0) {
                 std.log.err("a bf16 checkpoint's MTP head is not read: its config declares {d} MTP layers", .{c.spec().mtp_layers});
                 return error.UnexpectedTensor;
             }
         }
-        // One source object, selected by presence: a side shard set wins, else the main table's own head.
+        // The source was selected in `open`; preflight selects the same one for `deviceBytes`.
+        const source = c.mtp_source;
         var opened: ?Table = null;
         errdefer if (opened) |*o| o.close(c.io);
         var t: *const Table = &c.main;
-        var source: table.MtpSource = .{ .paths = &.{}, .side = false };
-        const own = c.main.has("mtp.norm_e.weight") or c.main.has("mtp.pre_fc_norm_embedding.weight");
-        if (!own) {
-            const candidate = try c.files.mtpSource(c.gpa, c.io) orelse return null;
-            var cand = try Table.open(c.gpa, c.io, candidate.paths, if (candidate.side) "language_model." else "", c.config.quant);
+        if (!source.main) {
+            var cand = try Table.open(c.gpa, c.io, source.paths, "language_model.", c.config.quant);
             cand.modelopt = c.config.modelopt;
             if (!cand.has("mtp.norm_e.weight") and !cand.has("mtp.pre_fc_norm_embedding.weight")) {
                 cand.close(c.io);
@@ -202,7 +204,6 @@ pub const Checkpoint = struct {
             }
             opened = cand;
             t = &opened.?;
-            source = candidate;
         }
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         errdefer arena.deinit();
@@ -210,12 +211,11 @@ pub const Checkpoint = struct {
         m.arena = arena;
         m.owned = opened;
         m.io = c.io;
-        // the head read through its source: a side file's leftovers, or the main table's own `mtp` names
-        if (source.side) {
+        if (!source.main) {
             c.main.skip("mtp.");
             c.main.skip("language_model.mtp.");
         }
-        if (opened) |*o| if (o.unused() != 0) return error.UnusedQwen35Tensors;
+        if (source.side) if (opened) |*o| if (o.unused() != 0) return error.UnusedQwen35Tensors;
         return m;
     }
 
