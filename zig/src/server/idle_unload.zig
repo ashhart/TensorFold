@@ -66,8 +66,8 @@ pub const Manager = struct {
     release_refused: bool = false,
     /// A switch owns the transition: no request and no timer park may move the state under it.
     switch_claim: bool = false,
-    /// The documented persistent pools the model being closed may keep: a park's release rule allows them.
-    persistent: u64 = 0,
+    /// The documented persistent pools the model being closed may keep, per domain: a park's release rule allows them.
+    persistent: api.Owned = .{},
     /// Allocates the parked stand-in; null allocates one (`--allow-switch` host tests make it fail).
     stub_make: ?StubMake = null,
 
@@ -249,7 +249,7 @@ pub const Verify = struct { ctx: *anyopaque, check: *const fn (ctx: *anyopaque, 
 pub const CloseResult = enum { closed, nothing_resident, stay_resident };
 
 /// Closes the resident engine for a switch; `persistent`: the pools the candidate's plan lets its close keep.
-pub fn closeForSwitch(m: *Manager, persistent: u64) CloseResult {
+pub fn closeForSwitch(m: *Manager, persistent: api.Owned) CloseResult {
     m.mutex.lockUncancelable(m.io);
     while (m.state == .unloading) m.cond.waitUncancelable(m.io, &m.mutex); // the timer is parking: let it finish
     // nothing resident (an earlier park closed it), or the manager is loading/stopped: no engine for this switch
@@ -264,7 +264,7 @@ pub fn closeForSwitch(m: *Manager, persistent: u64) CloseResult {
     park(m);
     m.mutex.lockUncancelable(m.io);
     m.switch_claim = false;
-    m.persistent = 0; // the timer's own parks prove the served model against its own plan (`notePersistent`)
+    m.persistent = .{}; // the timer's own parks prove the served model against its own plan (`notePersistent`)
     const closed = m.parked;
     m.mutex.unlock(m.io);
     m.cond.broadcast(m.io);
@@ -272,7 +272,7 @@ pub fn closeForSwitch(m: *Manager, persistent: u64) CloseResult {
 }
 
 /// The model now served documents `bytes` of persistent pools: its own later parks may keep them charged.
-pub fn notePersistent(m: *Manager, bytes: u64) void {
+pub fn notePersistent(m: *Manager, bytes: api.Owned) void {
     m.mutex.lockUncancelable(m.io);
     defer m.mutex.unlock(m.io);
     m.persistent = bytes;
