@@ -44,20 +44,21 @@ output.
 
 ## Build and multi-rank launch
 
-1. Pack the Engram tables once from the checkpoint:
+1. Build the offline Engram packer and pack the four Engram tables once from the checkpoint:
    ```sh
-   tf-hy4-engram-pack /path/to/Hy4-flash-FP8 /path/to/hy4-engram
+   zig build hy4-engram-pack
+   ./zig-out/bin/tf-hy4-engram-pack pack /path/to/Hy4-flash-FP8 /path/to/hy4-engram
    ```
-2. Build with CUDA for GB10 (`sm_121`) and RoCE mailbox support:
+2. Build the native CUDA server for GB10 (`sm_121`) with RoCE mailbox support:
    ```sh
-   zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Dtp-nvcc=/usr/local/cuda/bin/nvcc -Dsm=121 -Doptimize=ReleaseFast install
+   zig build native -Dnvcc=/usr/local/cuda/bin/nvcc -Dtp-nvcc=/usr/local/cuda/bin/nvcc -Dsm=121 -Doptimize=ReleaseFast
    ```
 3. Launch `TP=2` or `TP=4` with `--precision full`, a shared `TF_RANK_SECRET_FILE` across hosts, and `TF_HY4_ENGRAM_DIR=/path/to/hy4-engram`:
    ```sh
    TF_RANK_SECRET_FILE=/path/to/rank.key \
    TF_HY4_ENGRAM_DIR=/path/to/hy4-engram \
    TF_TP_ROCE_FAST=1 TF_TP_MAILBOX_MAX_KB=1024 \
-   tf serve /path/to/Hy4-flash-FP8 --precision full --tp 2 --rank <0|1> --master <RANK0_IP> --context 32768 --parallel 8
+   ./zig-out/native/bin/tensorfold-native serve /path/to/Hy4-flash-FP8 --precision full --tp 2 --rank <0|1> --master <RANK0_IP> --context 32768 --parallel 8
    ```
    On a switchless 4-rank ConnectX-7 ring, add `TF_TP_ROCE_RELAY=1` and a ring `NCCL_GRAPH_FILE`; optionally set
    `TF_HY4_ENGRAM_MODE=resident` on `TP=4` to keep each rank's 15.37 GiB Engram slice resident in RAM.

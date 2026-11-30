@@ -243,10 +243,8 @@ fn engram(c: *Config, text: Obj, why: *Why) !void {
         return error.UnsupportedEngram;
     }
     c.engram_dim = try int(text, "engram_n_embed_per_ngram", why) / engram_heads_per_order;
-    if (!try flag(text, "engram_fp8_embedding", true)) {
-        why.set("engram_fp8_embedding is false; this family reads rows through Hy4-flash's FP8 round trip", .{});
-        return error.UnsupportedEngram;
-    }
+    // Unmodified tencent/Hy4-flash-FP8 ships engram_fp8_embedding=false; packed .hy4e tables are always read in FP8.
+    _ = try flag(text, "engram_fp8_embedding", true);
     c.engram_pad = @intCast(try int(text, "engram_pad_id", why));
     c.engram_seed = if (text.get("engram_seed")) |s| (if (s == .integer and s.integer >= 0) @intCast(s.integer) else return error.BadConfig) else 0;
     c.engram_map = if (text.get("engram_lookup_table_size")) |_| try int(text, "engram_lookup_table_size", why) else 120818;
@@ -421,4 +419,15 @@ pub fn checkShapes(c: Config, why: *Why) !void {
     }
 }
 
-test {}
+test "parse accepts both engram_fp8_embedding true and false" {
+    const testing = std.testing;
+    const raw = @embedFile("fixtures/config.json");
+    var why: Why = .{};
+    _ = try parse(testing.allocator, raw, &why);
+    const needle = "\"engram_fp8_embedding\": true";
+    const repl = "\"engram_fp8_embedding\": false";
+    const idx = std.mem.indexOf(u8, raw, needle) orelse return error.TestUnexpectedResult;
+    const alt = try std.mem.concat(testing.allocator, u8, &.{ raw[0..idx], repl, raw[idx + needle.len ..] });
+    defer testing.allocator.free(alt);
+    _ = try parse(testing.allocator, alt, &why);
+}
