@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "เพิ่มเซิร์ฟเวอร์ MCP แบบภายในเครื่องหรือ HTTP เพื่อใช้เครื่องมือในงานแชตและเขียนโค้ด",
+  "Add header": "เพิ่มส่วนหัว",
+  "Allow private network access": "อนุญาตการเข้าถึงเครือข่ายส่วนตัว",
+  "Connect a local process or a Streamable HTTP endpoint.": "เชื่อมต่อโปรเซสภายในเครื่องหรือปลายทาง Streamable HTTP",
+  "Header name": "ชื่อส่วนหัว",
+  "Header value": "ค่าส่วนหัว",
+  "Local process (stdio)": "โปรเซสภายในเครื่อง (stdio)",
+  "MCP endpoint URL": "URL ปลายทาง MCP",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "ปลายทางสาธารณะต้องใช้ HTTPS เปิดการเข้าถึงเครือข่ายส่วนตัวสำหรับเซิร์ฟเวอร์ภายในเครื่องหรือ LAN",
+  "Request headers": "ส่วนหัวคำขอ",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "ค่าส่วนหัวที่บันทึกไว้จะยังคงถูกซ่อน โปรดป้อนค่าอีกครั้งหลังจากเปลี่ยนปลายทาง"
+}

@@ -8,6 +8,9 @@ import * as envelope from './mcp-envelope'
 import * as lifecycle from './child-process-lifecycle'
 import * as detection from './secret-detection'
 import * as security from './security'
+import * as httpConfig from './mcp-http-config'
+import * as httpHost from './mcp-http-host'
+import * as hostUtils from './mcp-host-utils'
 
 const source = await fs.readFile(new URL('./mcp-client.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
@@ -37,6 +40,9 @@ function fixture(stage: 'manifest' | 'provenance') {
     './child-process-lifecycle': lifecycle,
     './secret-detection': detection,
     './security': security,
+    './mcp-http-config': httpConfig,
+    './mcp-http-host': httpHost,
+    './mcp-host-utils': hostUtils,
   }
   const exports: Record<string, any> = {}
   new Function('require', 'exports', compiled)((name: string) => {

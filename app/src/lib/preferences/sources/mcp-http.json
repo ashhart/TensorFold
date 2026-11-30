@@ -1,0 +1,13 @@
+[
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.",
+  "Add header",
+  "Allow private network access",
+  "Connect a local process or a Streamable HTTP endpoint.",
+  "Header name",
+  "Header value",
+  "Local process (stdio)",
+  "MCP endpoint URL",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.",
+  "Request headers",
+  "Saved header values stay masked. Re-enter them after changing the endpoint."
+]
