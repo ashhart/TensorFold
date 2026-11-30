@@ -11,6 +11,7 @@ const gpu = @import("gpu.zig");
 const ly = @import("layer.zig");
 const wt = @import("weights.zig");
 const tf5w = @import("tfq5_weights.zig");
+const df2 = @import("dflash2.zig");
 const st = ex.safetensors;
 const pack = ex.pack;
 const Ref = kn.Ref;
@@ -44,6 +45,7 @@ pub const Model = struct {
     mtp: ?ly.Layer,
     vocab: Vocab,
     pair: ?*pr.Pair,
+    tap: ?df2.TapSink = null,
     tfq5_tables: ?mtl.Buffer = null,
     is_tfq5: bool = false,
     /// This Mac's logits for a window, and the MTP head's buffers.
@@ -210,13 +212,20 @@ pub const Model = struct {
         for (m.layers, 0..) |*L, i| {
             const next = if (i + 1 < m.layers.len) m.layers[i + 1].k.at(m.layers[i + 1].w.in_norm) else v.k.at(v.norm);
             try m.layer(L, s, e, rows, last_pos, next);
+            if (m.tap) |t| if (t.captureWin(e, .{ .buf = s.h }, rows, i)) e.barrier();
         }
     }
 
-    /// Builds a draft-only Q4_g32 copy of BF16 `lm_head` on GPU for fast MTP drafts (verify stays exact BF16).
+    /// Builds a draft-only Q4_g32 copy of BF16 `lm_head` on GPU for fast MTP/DFlash2 drafts (verify stays exact BF16).
     pub fn initDraftHead(m: *Model, queue: mtl.Queue) !void {
+        return m.initDraftHeadFor(queue, false);
+    }
+
+    /// Builds a draft-only Q4_g32 copy of BF16 `lm_head` when MTP is loaded or `force` is set (for DFlash2).
+    pub fn initDraftHeadFor(m: *Model, queue: mtl.Queue, force: bool) !void {
         const v = &m.vocab;
-        if (m.mtp == null or !v.head_bf16 or (m.c.hidden % 32 != 0)) return;
+        if (v.draft_q4 != null) return;
+        if ((!force and m.mtp == null) or !v.head_bf16 or (m.c.hidden % 32 != 0)) return;
         const n: usize = v.part[1] - v.part[0];
         const ng: usize = m.c.hidden / 32;
         const q4_bytes = n * ng * 16;

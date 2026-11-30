@@ -35,10 +35,17 @@ pub fn main(init: std.process.Init) !void {
     if (platform.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) return error.NoRamSize;
     const limit = env("GLM_LIMIT_GB", ram * 7 / 10 / 1_000_000_000) * 1_000_000_000;
     const layers: ?u32 = if (platform.c.getenv("GLM_LAYERS") != null) @intCast(env("GLM_LAYERS", 78)) else null;
-    const depth: u32 = @intCast(env("GLM_DEPTH", 0));
+    const drafter_dir: ?[]const u8 = if (platform.c.getenv("GLM_DRAFTER")) |p| std.mem.span(p) else null;
+    const drafter_bf16 = env("GLM_DRAFTER_BF16", 0) != 0;
+    const depth: u32 = @intCast(env("GLM_DEPTH", if (drafter_dir != null) 7 else 0));
     const settings: ?[]const u8 = if (std.mem.eql(u8, argv[2], "solo") or std.mem.eql(u8, argv[2], "-")) null else argv[2];
-    const e = try g.engine.Engine.load(a, io, argv[1], settings, layers, depth > 0, @intCast(env("GLM_CONTEXT", 8192)), 1, limit);
+    const e = try g.engine.Engine.load(a, io, argv[1], settings, layers, drafter_dir == null and depth > 0, @intCast(env("GLM_CONTEXT", 8192)), 1, limit);
     defer e.deinit();
+    if (drafter_dir) |dd| {
+        try e.attachDrafter(dd, drafter_bf16);
+        if (e.drafter) |d| d.edge_w = @as(f32, @floatFromInt(env("GLM_EDGE_W", 100))) / 100.0;
+        std.debug.print("dflash2: loaded {s} ({s}, {d:.2} GB)\n", .{ dd, if (drafter_bf16) "BF16" else "Q4_g32", @as(f64, @floatFromInt(e.drafter.?.bytes)) / 1e9 });
+    }
     std.debug.print("rank {d}: loaded in {d:.1} s, {d:.1} GB on the GPU ({d:.1} GB allocated)\n", .{ e.rank(), e.load_seconds, @as(f64, @floatFromInt(e.m.bytes)) / 1e9, @as(f64, @floatFromInt(e.device.allocated())) / 1e9 });
     if (e.rank() == 1) return g.follow.follow(e);
     if (std.mem.eql(u8, argv[3], "--profile")) return profile(e);
@@ -53,7 +60,27 @@ pub fn main(init: std.process.Init) !void {
         while (it.next()) |w| try prompt.append(a, try std.fmt.parseInt(u32, w, 10));
     }
     const max = env("GLM_MAX", 64);
-    for (0..env("GLM_REPEAT", 1)) |_| try once(e, io, &t, prompt.items, max, depth);
+    if (platform.c.getenv("GLM_SWEEP") != null) {
+        const prompts = argv[3..];
+        const specs = [_][3]u32{ .{ 0, 0, 0 }, .{ 3, 0, 0 }, .{ 7, 0, 0 }, .{ 7, 2, 0 }, .{ 7, 2, 7 } };
+        for (prompts) |pfile| {
+            const ptxt = try std.Io.Dir.cwd().readFileAlloc(io, pfile, a, .limited(16 << 20));
+            var pr: std.ArrayList(u32) = .empty;
+            if (std.mem.endsWith(u8, pfile, ".txt")) {
+                const chat = try std.fmt.allocPrint(a, "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>{s}<|assistant|><think>", .{std.mem.trim(u8, ptxt, " \n")});
+                try pr.appendSlice(a, try t.encode(a, chat));
+            } else {
+                var it = std.mem.tokenizeAny(u8, ptxt, " \n\r\t,[]");
+                while (it.next()) |w| try pr.append(a, try std.fmt.parseInt(u32, w, 10));
+            }
+            for (specs) |sp| {
+                std.debug.print("\n=== SWEEP {s} depth={d} conf={d} ngram={d} ===\n", .{ pfile, sp[0], sp[1], sp[2] });
+                try onceMode(e, io, &t, pr.items, max, sp[0], sp[1], sp[2]);
+            }
+        }
+        return;
+    }
+    for (0..env("GLM_REPEAT", 1)) |_| try onceMode(e, io, &t, prompt.items, max, depth, env("GLM_CONF", 0), @intCast(@min(env("GLM_NGRAM", 0), 15)));
 }
 
 fn ngramLookup(prompt: []const u32, reply: []const u32, max_n: usize, out: []u32) usize {
@@ -87,10 +114,8 @@ fn ngramLookup(prompt: []const u32, reply: []const u32, max_n: usize, out: []u32
     return 0;
 }
 
-fn once(e: *g.engine.Engine, io: std.Io, t: *const tok.Tokenizer, prompt: []const u32, max: u64, depth: u32) !void {
+fn onceMode(e: *g.engine.Engine, io: std.Io, t: *const tok.Tokenizer, prompt: []const u32, max: u64, depth: u32, conf_mode: u64, ngram_max: usize) !void {
     const forced = platform.c.getenv("GLM_FORCED") != null;
-    const ngram_max: usize = @intCast(@min(env("GLM_NGRAM", 0), 15));
-    const conf_mode = env("GLM_CONF", 0);
     var agree: usize = 0;
     const t0 = std.Io.Timestamp.now(io, .awake);
     try g.follow.begin(e, 0, prompt);
@@ -110,6 +135,7 @@ fn once(e: *g.engine.Engine, io: std.Io, t: *const tok.Tokenizer, prompt: []cons
     if (depth > 0) try g.follow.draft(e, &.{.{ .slot = 0, .prompt = true, .follow = &.{first}, .depth = depth }});
     var rounds: usize = 0;
     var gpu: f64 = 0;
+    var dgpu: f64 = 0;
     var drafted: usize = 0;
     var landed: usize = 0;
     var out: [16]u32 = undefined;
@@ -125,18 +151,18 @@ fn once(e: *g.engine.Engine, io: std.Io, t: *const tok.Tokenizer, prompt: []cons
             const h = e.held(0);
             const hc = e.heldConf(0);
             var take: usize = h.len;
-            if (conf_mode == 1 and h.len > 0) {
-                // Expected-tok/s optimal stopping for sparse MoE: maximize (1 + sum S_j) / cost(k).
-                const costs = [_]f64{ 58.0, 79.0, 89.0, 105.0, 124.0, 143.0, 162.0, 181.0 };
+            if (conf_mode >= 1 and conf_mode <= 3 and h.len > 0) {
+                const costs = [_]f64{ 56.5, 73.0, 89.5, 101.5, 121.0, 133.5, 145.5, 155.5 };
+                const discount: f64 = if (conf_mode == 1) 1.0 else if (conf_mode == 2) 0.88 else 0.78;
                 var best_k: usize = 0;
                 var best_tps: f64 = 1.0 / costs[0];
                 var surv: f64 = 1.0;
                 var exp_toks: f64 = 1.0;
                 for (0..h.len) |j| {
-                    surv *= @as(f64, hc[j]);
+                    surv *= @as(f64, hc[j]) * discount;
                     exp_toks += surv;
                     const k = j + 1;
-                    const cost = if (k < costs.len) costs[k] else 58.0 + 18.0 * @as(f64, @floatFromInt(k));
+                    const cost = if (k < costs.len) costs[k] else 56.5 + 14.5 * @as(f64, @floatFromInt(k));
                     const tps = exp_toks / cost;
                     if (tps > best_tps) {
                         best_tps = tps;
@@ -171,6 +197,7 @@ fn once(e: *g.engine.Engine, io: std.Io, t: *const tok.Tokenizer, prompt: []cons
             var peek: [15]u32 = undefined;
             const next_d: u32 = if (ngram_max > 0 and ngramLookup(prompt, reply.items, ngram_max, &peek) > 0) 0 else depth;
             try g.follow.draft(e, &.{.{ .slot = 0, .prompt = false, .follow = out[0..kept], .depth = next_d }});
+            dgpu += e.draft_gpu_ms;
         }
     }
     const t_reply = seconds(io, t1);
@@ -180,7 +207,7 @@ fn once(e: *g.engine.Engine, io: std.Io, t: *const tok.Tokenizer, prompt: []cons
     std.debug.print("\nreply: {s}\n", .{try t.decode(a, reply.items, false)});
     if (forced) std.debug.print("teacher-forced: {d} of {d} prompt rows pick the next prompt token\n", .{ agree, prompt.len - 1 });
     std.debug.print("\nprompt {d} tokens in {d:.2} s ({d:.1} tok/s); reply {d} tokens in {d} rounds, {d:.2} s ({d:.2} tok/s); drafts {d} landed of {d}\n", .{ prompt.len, t_prompt, @as(f64, @floatFromInt(prompt.len)) / t_prompt, reply.items.len, rounds, t_reply, @as(f64, @floatFromInt(reply.items.len - 1)) / t_reply, landed, drafted });
-    std.debug.print("windows: {d:.2} ms of GPU time a round, {d:.2} ms a round in all\n", .{ gpu / @as(f64, @floatFromInt(@max(rounds, 1))), t_reply * 1000 / @as(f64, @floatFromInt(@max(rounds, 1))) });
+    std.debug.print("windows: {d:.2} ms target GPU, {d:.2} ms draft GPU, {d:.2} ms wall a round\n", .{ gpu / @as(f64, @floatFromInt(@max(rounds, 1))), dgpu / @as(f64, @floatFromInt(@max(rounds, 1))), t_reply * 1000 / @as(f64, @floatFromInt(@max(rounds, 1))) });
 }
 
 fn timeOp(q: mtl.Queue, reps: usize, ctx: anytype, comptime f: anytype) !f64 {
@@ -244,7 +271,24 @@ fn profile(e: *g.engine.Engine) !void {
     const Ctx = struct { m: *g.model.Model, L: *const g.layer.Layer, s: *const g.gpu.Scratch, q: *const g.gpu.Prompt, rows: u32 };
 
     std.debug.print("\n=== DECODE PROFILE (pos=128) ===\n", .{});
-    for ([_]u32{ 1, 2, 3, 4, 8, 12 }) |rows| {
+    if (e.drafter) |d| {
+        const DCtx = struct { d: *g.dflash2.Drafter, v: *const g.model.Vocab };
+        const dc: DCtx = .{ .d = d, .v = &m.vocab };
+        d.slots[0].end = 128;
+        const t_abs4 = try timeOp(e.queue, 15, dc, struct {
+            fn run(x: DCtx, enc: mtl.ComputeEncoder) !void {
+                x.d.encodeAbsorbWin(enc, 0, 0, 128, 4);
+                x.d.slots[0].end = 128;
+            }
+        }.run);
+        const t_blk = try timeOp(e.queue, 15, dc, struct {
+            fn run(x: DCtx, enc: mtl.ComputeEncoder) !void {
+                try x.d.encodeDraftBlock(enc, 0, x.v.k.at(x.v.embed_fp8), x.v.draft_q4, x.v.draft_sc, if (x.v.head_bf16) x.v.k.at(x.v.head_w) else null, 100);
+            }
+        }.run);
+        std.debug.print("DFlash2: absorb(4)={d:.3} ms, draftBlock(7)={d:.3} ms, sum={d:.3} ms\n", .{ t_abs4, t_blk, t_abs4 + t_blk });
+    }
+    for ([_]u32{ 1, 2, 3, 4, 8 }) |rows| {
         const c0: Ctx = .{ .m = m, .L = L0, .s = &s0, .q = q, .rows = rows };
         const c3: Ctx = .{ .m = m, .L = L3, .s = &s0, .q = q, .rows = rows };
         const t_l0_attn = try timeOp(e.queue, 15, c0, struct {
@@ -322,58 +366,6 @@ fn profile(e: *g.engine.Engine) !void {
             rows,                               t_l0_attn,        t_l0_mlp, t_l3_attn, t_moe_all, t_route, t_moe_fast, t_shared, t_head, t_dhead, proj78,
             3.0 * t_l0_attn + 75.0 * t_l3_attn, 75.0 * t_moe_all, t_head,
         });
-        if (rows == 1) {
-            const CtxSk = struct { x: Ctx, sk: u32 };
-            const t_px = try timeOp(e.queue, 15, c3, struct {
-                fn run(x: Ctx, enc: mtl.ComputeEncoder) !void {
-                    const om = &(x.L.tfq5.?);
-                    const params: g.layer.tf5f.FastParams = .{ .rows = 1, .dims = om.layer.dims, .inter = om.layer.inter, .experts = om.layer.num_experts, .top_k = x.m.c.topk, .pick_stride = x.m.c.topk, .out_slot_stride = x.m.c.topk, .act_mode = 1, .param0 = 0, .param1 = 0, .x_stride = x.m.c.hidden, .flags = 7, .split_k_gu = 8, .split_k_dn = 4, .add_to_out = 1, .tile_base = 0 };
-                    enc.setPipeline(x.m.K.tfq5_fast.prep_x);
-                    enc.setBuffer(x.s.x, 0, 0);
-                    enc.setBuffer(om.layer.su_sv.buf, om.layer.su_sv.off, 1);
-                    enc.setBuffer(om.layer.metas.buf, om.layer.metas.off, 2);
-                    enc.setBuffer(x.s.route[0], 0, 3);
-                    enc.setBuffer(x.s.partial, 18 << 20, 4);
-                    enc.setValue(params, 5);
-                    enc.dispatchGroups(.{ .width = om.layer.dims >> 7, .height = x.m.c.topk }, .{ .width = 32 });
-                }
-            }.run);
-            for ([_]u32{ 2, 4, 8 }) |sk| {
-                const t_gu = try timeOp(e.queue, 15, CtxSk{ .x = c3, .sk = sk }, struct {
-                    fn run(cs: CtxSk, enc: mtl.ComputeEncoder) !void {
-                        const om = &(cs.x.L.tfq5.?);
-                        const params: g.layer.tf5f.FastParams = .{ .rows = 1, .dims = om.layer.dims, .inter = om.layer.inter, .experts = om.layer.num_experts, .top_k = cs.x.m.c.topk, .pick_stride = cs.x.m.c.topk, .out_slot_stride = cs.x.m.c.topk, .act_mode = 1, .param0 = 0, .param1 = 0, .x_stride = cs.x.m.c.hidden, .flags = 7, .split_k_gu = cs.sk, .split_k_dn = 4, .add_to_out = 1, .tile_base = 0 };
-                        enc.setPipeline(cs.x.m.K.tfq5_fast.gu_d1.pick(om.layer));
-                        enc.setBuffer(om.layer.words.buf, om.layer.words.off, 0);
-                        enc.setBuffer(om.layer.scales.buf, om.layer.scales.off, 1);
-                        enc.setBuffer(om.layer.metas.buf, om.layer.metas.off, 2);
-                        enc.setBuffer(om.layer.lut_fp16.buf, om.layer.lut_fp16.off, 3);
-                        enc.setBuffer(cs.x.s.partial, 18 << 20, 4);
-                        enc.setBuffer(cs.x.s.route[0], 0, 5);
-                        enc.setBuffer(cs.x.s.partial, 0, 6);
-                        enc.setValue(params, 7);
-                        enc.dispatchGroups(.{ .width = (om.layer.inter >> 7) * cs.sk, .height = cs.x.m.c.topk, .depth = 2 }, .{ .width = 256 });
-                    }
-                }.run);
-                const t_dn = try timeOp(e.queue, 15, CtxSk{ .x = c3, .sk = sk }, struct {
-                    fn run(cs: CtxSk, enc: mtl.ComputeEncoder) !void {
-                        const om = &(cs.x.L.tfq5.?);
-                        const params: g.layer.tf5f.FastParams = .{ .rows = 1, .dims = om.layer.dims, .inter = om.layer.inter, .experts = om.layer.num_experts, .top_k = cs.x.m.c.topk, .pick_stride = cs.x.m.c.topk, .out_slot_stride = cs.x.m.c.topk, .act_mode = 1, .param0 = 0, .param1 = 0, .x_stride = cs.x.m.c.hidden, .flags = 7, .split_k_gu = 8, .split_k_dn = cs.sk, .add_to_out = 1, .tile_base = 0 };
-                        enc.setPipeline(cs.x.m.K.tfq5_fast.dn_d1.pick(om.layer));
-                        enc.setBuffer(om.layer.words.buf, om.layer.words.off, 0);
-                        enc.setBuffer(om.layer.scales.buf, om.layer.scales.off, 1);
-                        enc.setBuffer(om.layer.metas.buf, om.layer.metas.off, 2);
-                        enc.setBuffer(om.layer.lut_fp16.buf, om.layer.lut_fp16.off, 3);
-                        enc.setBuffer(cs.x.s.act, 0, 4);
-                        enc.setBuffer(cs.x.s.route[0], 0, 5);
-                        enc.setBuffer(cs.x.s.partial, 0, 6);
-                        enc.setValue(params, 7);
-                        enc.dispatchGroups(.{ .width = (om.layer.dims >> 7) * cs.sk, .height = cs.x.m.c.topk }, .{ .width = 256 });
-                    }
-                }.run);
-                std.debug.print("  moe_nobar sk={d}: prep_x={d:.3}ms gu={d:.3}ms ({d:.0} GB/s) dn={d:.3}ms ({d:.0} GB/s)\n", .{ sk, t_px, t_gu, 113.5 / t_gu, t_dn, 56.75 / t_dn });
-            }
-        }
         if (rows == 1 or rows == 4) {
             const t_xg = try timeOp(e.queue, 15, c3, struct {
                 fn run(x: Ctx, enc: mtl.ComputeEncoder) !void {

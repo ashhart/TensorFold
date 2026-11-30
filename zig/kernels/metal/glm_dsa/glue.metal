@@ -222,7 +222,7 @@ kernel void glm_quant_lmhead_q4(const device bfloat* W [[buffer(0)]], constant u
   for (ushort d = 16; d > 0; d >>= 1) amax = max(amax, simd_shuffle_xor(amax, d));
   const half s = half(amax / 7.0f);
   const float sf = float(s);
-  const float inv = (sf > 0.0f) ? (7.0f / sf) : 0.0f;
+  const float inv = (sf > 0.0f) ? (1.0f / sf) : 0.0f;
   const uint q = uint(clamp(int(rint(v * inv)), -7, 7) + 8);
   uint word = q << ((lane & 7u) * 4u);
   word |= simd_shuffle_xor(word, ushort(1));
