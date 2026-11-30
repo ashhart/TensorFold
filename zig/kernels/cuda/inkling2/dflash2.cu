@@ -3,6 +3,8 @@
 #include <cuda_bf16.h>
 #include <math_constants.h>
 
+#include "common/reduce.cuh"
+
 namespace {
 constexpr int QH = 32;
 constexpr int KVH = 8;
@@ -14,11 +16,7 @@ constexpr int TOPK = 16;
 
 __device__ __forceinline__ float bf(uint16_t x) { return __uint_as_float((uint32_t)x << 16); }
 __device__ __forceinline__ uint16_t rb(float x) { return __bfloat16_as_ushort(__float2bfloat16_rn(x)); }
-__device__ __forceinline__ float warp_sum(float x) {
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1) x += __shfl_xor_sync(0xffffffffu, x, o);
-  return x;
-}
+using tf_common::warp_sum;
 struct V4 { float x, y, z, w; };
 __device__ __forceinline__ V4 load4(const uint16_t* p) {
   const uint2 raw = *reinterpret_cast<const uint2*>(p);

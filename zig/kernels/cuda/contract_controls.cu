@@ -498,11 +498,7 @@ namespace tf_ctl_ink2_df2 {
 constexpr int TOPK = 16;
 __device__ __forceinline__ float bf(uint16_t x) { return __uint_as_float((uint32_t)x << 16); }
 __device__ __forceinline__ uint16_t rb(float x) { return __bfloat16_as_ushort(__float2bfloat16_rn(x)); }
-__device__ __forceinline__ float warp_sum(float x) {
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1) x += __shfl_xor_sync(0xffffffffu, x, o);
-  return x;
-}
+using tf_common::warp_sum;
 __device__ __forceinline__ bool beats(float v, int id, float ov, int oid) {
   return v > ov || (v == ov && id < oid);
 }
