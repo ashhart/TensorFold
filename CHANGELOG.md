@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP kernels: Inkling 2 Mini's loop (cross-pass message and the message gate's two halves) as a new `inkling2_loop` kernel group with its launcher and kernel-contract entries at Mini's and the tiny checkpoint's shapes; kernels only, nothing served uses them yet (#5012, part of #4274). Thanks to @AbrahamCete.
+
 - deepseek_v41: CUDA decode attention runs a 24-head share's partial last head tile (#5480). Thanks to @Defilan.
 
 - ERNIE 5.5 on CUDA: the output gate (z times bf16(sigmoid(g)) at the reference roundings) under the kernel contract; nothing serves it yet (#5538). Thanks to @Bizuayeu.
