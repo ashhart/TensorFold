@@ -1,7 +1,7 @@
 //! Resident Metal views from the same exl3_load.Parts used by the CUDA uploader.
 const mtl = @import("metal");
 const projection = @import("exl3_projection.zig");
-const loader = @import("exl3_load.zig");
+const loader = @import("core").exl3_load;
 
 pub const Owned = struct {
     matrix: projection.Matrix,
