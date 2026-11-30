@@ -1,4 +1,4 @@
-//! Kolibri-1 (block FP8) on Metal: config and names shared with CUDA, the forward wired from core Metal blocks.
+//! Kolibri-1 and 1.1 on Metal: config and names shared with CUDA, the forward wired from core Metal blocks.
 pub const Config = @import("config.zig").Config;
 pub const config = @import("config.zig");
 pub const names = @import("names.zig");
@@ -7,6 +7,7 @@ pub const bound = @import("bound.zig");
 pub const ref = @import("ref.zig");
 pub const weights = @import("metal_weights.zig");
 pub const forward = @import("metal_forward.zig");
+pub const nvfp4 = @import("metal_blocks").nvfp4_round_metal;
 
 test {
     _ = @import("metal_forward.zig");

@@ -34,6 +34,7 @@ pub fn run(gpu: Gpu, out_path: []const u8, rev: []const u8, mode: []const u8) !v
         try d.case(cs.name, dir, skip);
         if (faulted and cs.exact) try d.exactFaults(cs.name);
     }
+    d.bad += try fp4Rows(gpu, a, d.out, &d.man.writer);
     try d.finish();
     check.pass("kolibri1 fixture: {d} checkpoints, A and B, every row's logits finite and every route written and valid, in {s}", .{ fixture.dump.cases.len, out_path });
 }
@@ -173,7 +174,7 @@ const Dump = struct {
             try routes.download(0, std.mem.sliceAsBytes(picks));
             const tokens = try a.alloc(u32, tokens_n);
             const nonfinite = fixture.argmaxRows(logits, c.vocab, tokens);
-            const wrong = fixture.badRoute(picks, tokens_n, c.top_k, c.experts);
+            const wrong = fixture.badRoute(picks, tokens_n, c.top_k, c.experts, c.dense[0..c.layers]);
             if (nonfinite) |r| std.debug.print("FAIL kolibri1 fixture {s} {s}: row {d}'s logits are not all finite\n", .{ name, arm, r });
             if (wrong) |w| std.debug.print("FAIL kolibri1 fixture {s} {s}: layer {d} row {d} is not a route: {any}\n", .{ name, arm, w.layer, w.row, picks[(w.layer * tokens_n + w.row) * slots ..][0..slots] });
             if (nonfinite != null or wrong != null) d.bad += 1;
@@ -242,3 +243,38 @@ const Dump = struct {
         try d.out.writeFile(d.gpu.io, .{ .sub_path = "manifest", .data = d.man.written() });
     }
 };
+
+/// core nvfp4_round.hazards rows through tf_nvfp4_round_kv into nvfp4.out, the bytes Metal must equal; 1 if off rule.
+fn fp4Rows(gpu: Gpu, a: std.mem.Allocator, out: std.Io.Dir, man: *std.Io.Writer) !usize {
+    const n = fixture.dump.fp4_rows;
+    const w = fixture.dump.fp4_width;
+    const rows = try a.alloc(u16, n * w);
+    var prng = std.Random.DefaultPrng.init(fixture.dump.fp4_seed);
+    core.nvfp4_round.hazards(prng.random(), rows);
+    const want = try a.dupe(u16, rows);
+    core.nvfp4_round.roundBf16(want);
+    var s = try cuda.Stream.init(gpu.d, false);
+    defer s.deinit();
+    var k = try cuda.nvfp4_round.Nvfp4Round.load(gpu.d);
+    defer k.unload();
+    var kb = try cuda.DeviceBuffer.alloc(gpu.d, rows.len * 2); // the rows as K and again as V
+    defer kb.free();
+    var vb = try cuda.DeviceBuffer.alloc(gpu.d, rows.len * 2);
+    defer vb.free();
+    try kb.upload(0, std.mem.sliceAsBytes(rows));
+    try vb.upload(0, std.mem.sliceAsBytes(rows));
+    try k.kv(s, kb.ptr, vb.ptr, n, w, 0, 0, 0, 0, 0);
+    try s.synchronize();
+    const v = try a.alloc(u16, rows.len);
+    try kb.download(0, std.mem.sliceAsBytes(rows));
+    try vb.download(0, std.mem.sliceAsBytes(v));
+    var off: usize = 0;
+    for (rows, v, want) |x, y, z| off += @intFromBool(!core.nvfp4_round.same(x, z) or x != y);
+    const bytes = std.mem.sliceAsBytes(rows);
+    try out.writeFile(gpu.io, .{ .sub_path = "nvfp4.out", .data = bytes });
+    var h: [32]u8 = undefined;
+    Sha256.hash(bytes, &h, .{});
+    try man.print("file nvfp4.out {d} {s}\n", .{ bytes.len, &std.fmt.bytesToHex(h, .lower) });
+    std.debug.print("RESULT kolibri1 fixture nvfp4: {d} rows of {d}, {d} values off core's rule\n", .{ n, w, off });
+    return @intFromBool(off != 0);
+}

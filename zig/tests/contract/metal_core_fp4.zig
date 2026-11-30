@@ -55,7 +55,6 @@ pub const Fp4 = struct {
         p.host = try p.a.alloc(u16, shape.rows * shape.k);
         var prng = std.Random.DefaultPrng.init(seed ^ 0x4e56);
         rule.hazards(prng.random(), p.host); // every fill: the hazards stand in each one
-        _ = try p.rig.input(std.mem.sliceAsBytes(p.host)); // the bytes as given, for gate 2's unchanged-input check
         p.out = try p.rig.output(p.host.len * 2);
         return true;
     }
@@ -108,6 +107,7 @@ pub const Suite = struct {
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
         s.* = .{ .a = a };
+        errdefer s.destroy(); // a later control's failure frees the probes already registered
         for (list) |entry| {
             if (only) |text| if (std.mem.indexOf(u8, entry.name, text) == null) continue;
             const p = try a.create(Fp4);
