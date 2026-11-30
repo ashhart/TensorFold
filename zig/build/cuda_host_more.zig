@@ -88,6 +88,16 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const conversion_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"conversion pull:"} }));
     b.step("test-pull-conversion-host", "Conversion config admission and symbolic revision publication without HTTP").dependOn(&conversion_run.step);
     b.step("test-tfq3-host", "TFQ3 CLI parsing, native encoding, safety and shard inspection on the host").dependOn(&tfq3_run.step);
+    const scope = b.createModule(.{ .root_source_file = b.path("zig/tfq3_scope_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "glm", .module = glm } } });
+    b.step("test-tfq3-scope-host", "Generic Qwen admission and GLM-only nonmoe row-sign policy").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = scope, .filters = &.{"TFQ3 scope:"} })).step);
+    const signs = b.step("test-tfq3-row-signs-host", "TFQ3 declarations, pre-upload refusals, encoding and reporting without devices");
+    const admission_metal = b.createModule(.{ .root_source_file = b.path("zig/tfq3_admission_metal.zig"), .target = host });
+    const admission = b.createModule(.{ .root_source_file = b.path("zig/tfq3_admission_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "metal", .module = admission_metal }} });
+    admission.addImport("flashnext_memory", b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/load_memory.zig"), .target = host }));
+    signs.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission, .filters = &.{"TFQ3 row signs:"} })).step);
+    const caps = b.createModule(.{ .root_source_file = b.path("zig/src/server/cli_capabilities.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    for (server_tests.import_table.keys(), server_tests.import_table.values()) |name, module| caps.addImport(name, module);
+    for ([_]*std.Build.Module{ memory_cli, cuda, caps, b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq3_format.zig"), .target = host }) }) |m| signs.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"TFQ3 row signs:"} })).step);
     b.step("test-info-config", "Info shares the checkpoint config reader and diagnostics").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"issue 934:"} })).step);
     const cli_run = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
     b.step("test-cli-host", "Checkpoint CLI parsing and CUDA start dispatch without devices").dependOn(&cli_run.step);

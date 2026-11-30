@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const tf = @import("tensorfold");
 const contract = @import("contract");
 const sources = @import("kernel_sources");
+const limit_sources = @import("metal_limits_sources.zig");
 const topk_text = tf.bf16_topk_gpu.source;
 
 const limits = contract.limits;
@@ -268,12 +269,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (std.mem.startsWith(u8, d.name, "glm tap ")) {
         if (!assemble) return undefined;
         text = sources.glm_glue;
-    } else if (std.mem.startsWith(u8, d.name, "glm ")) {
-        if (!assemble) return undefined;
-        const key = d.name[4..std.mem.indexOfScalarPos(u8, d.name, 4, ' ').?];
-        text = for (sources.glm.all) |k| {
-            if (std.mem.eql(u8, k.key, key)) break k.source;
-        } else return error.UnknownLaunch;
+    } else if (try limit_sources.core(a, d, assemble)) |t| {
+        text = if (assemble) t else return undefined;
+    } else if (try limit_sources.glm(d, assemble)) |t| {
+        text = if (assemble) t else return undefined;
     } else if (std.mem.startsWith(u8, d.name, "qwen vision ")) {
         if (!assemble) return undefined;
         text = sources.core_qwen_vision;

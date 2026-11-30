@@ -9,6 +9,8 @@ const Entry = struct { dtype: nvfp4.DType, shape: [4]usize, rank: u8, seen: bool
 const Sample = struct {
     entries: std.StringHashMapUnmanaged(Entry) = .empty,
     asked: usize = 0,
+    rejected_buffer: [200]u8 = undefined,
+    rejected: ?[]const u8 = null,
 
     fn load(self: *Sample, a: std.mem.Allocator, text: []const u8) !void {
         var lines = std.mem.tokenizeScalar(u8, text, '\n');
@@ -35,7 +37,8 @@ const Sample = struct {
         if (entry.seen) return error.AskedTwice;
         entry.seen = true;
         if (entry.dtype != dtype or !std.mem.eql(usize, entry.shape[0..entry.rank], shape)) {
-            std.debug.print("{s}: the build stores {t} {any}, the map asks {t} {any}\n", .{ name, entry.dtype, entry.shape[0..entry.rank], dtype, shape });
+            @memcpy(self.rejected_buffer[0..name.len], name);
+            self.rejected = self.rejected_buffer[0..name.len];
             return error.UnexpectedTensor;
         }
     }
@@ -49,7 +52,10 @@ test "the NVFP4 map asks for every tensor of the published build, as it is store
     var sample: Sample = .{};
     try sample.load(a, @embedFile("nvfp4_header.txt"));
     try std.testing.expectEqual(@as(usize, 344), sample.entries.count());
-    try nvfp4.check(&sample, parsed.value);
+    nvfp4.check(&sample, parsed.value) catch |err| {
+        std.debug.print("unexpected tensor {s}\n", .{sample.rejected orelse "outside the sampled header"});
+        return err;
+    };
     var it = sample.entries.iterator();
     while (it.next()) |e| if (!e.value_ptr.seen) {
         std.debug.print("{s} is in the build but not in the map\n", .{e.key_ptr.*});
@@ -68,6 +74,7 @@ test "a changed tensor refuses by name" {
     // An expert stored with BF16 block scales, as a build from another tool might store it.
     sample.entries.getPtr("model.layers.41.mlp.experts.511.down_proj.weight_scale").?.dtype = .bf16;
     try std.testing.expectError(error.UnexpectedTensor, nvfp4.check(&sample, parsed.value));
+    try std.testing.expectEqualStrings("model.layers.41.mlp.experts.511.down_proj.weight_scale", sample.rejected.?);
 }
 
 const modelopt =
