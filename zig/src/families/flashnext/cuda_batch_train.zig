@@ -13,11 +13,16 @@ const kv_heads = wt.kv_heads;
 const head_dim = wt.head_dim;
 const out_k = wt.out_k;
 const nch = wt.nch;
-const out_sk = wt.out_sk;
 const state_n = wt.state_n;
 const ple_layer = wt.ple_layer;
 const ple_tail_n = wt.ple_tail_n;
 const pss_n = batch.pss_n;
+
+/// One span's kept branch sum and write-back over the slices its out projection left in part (`p.out_slices`).
+pub fn writebackSpan(comptime Tri: type, p: *batch.Pass(Tri), base: anytype, sp: batch.Span, keep: batch.LayerKeep) !void {
+    if (keep.mix_branch != 0) try p.sumSlices(base.part, keep.mix_branch + sp.at * dims * 2, true, sp.rows * dims, p.out_slices);
+    try p.tri.hcWriteback(base.h + sp.at * wide * 2, base.h + sp.at * wide * 2, base.pss + sp.at * pss_n * 4, base.part, "*fp32", base.inj + sp.at * streams * 2, base.dummy, "*bf16", base.dummy, "*bf16", sp.rows * dims, sp.rows, dims, streams, 4, 1, 1, p.out_slices);
+}
 
 /// Each list[i]'s rows of `ids` (`at` even) side by side: row-wise launches take all, a mixer one sequence at a time.
 pub fn spans(comptime Tri: type, p: *batch.Pass(Tri), ids: []const u32, list: []const batch.Span, eos: i64) !void {
@@ -92,8 +97,7 @@ pub fn spans(comptime Tri: type, p: *batch.Pass(Tri), ids: []const u32, list: []
             } else {
                 try p.attnBlockKeep(lw, wt.attnIndex(layer), k);
             }
-            if (keep.mix_branch != 0) try p.sumSlices(base.part, keep.mix_branch + sp.at * dims * 2, true, sp.rows * dims, out_sk);
-            try p.tri.hcWriteback(base.h + sp.at * wide * 2, base.h + sp.at * wide * 2, base.pss + sp.at * pss_n * 4, base.part, "*fp32", base.inj + sp.at * streams * 2, base.dummy, "*bf16", base.dummy, "*bf16", sp.rows * dims, sp.rows, dims, streams, 4, 1, 1, out_sk);
+            try writebackSpan(Tri, p, base, sp, keep);
             p.s = base;
             p.rows = n;
         }
