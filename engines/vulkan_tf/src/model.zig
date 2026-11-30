@@ -167,7 +167,6 @@ pub fn buildSpliceEmbeddingsF32(a: std.mem.Allocator) ![]u32 {
     return try b.finish();
 }
 
-
 const Pipelines = struct {
     ctx: *gpu.Context,
     embed: Pipeline,
@@ -524,7 +523,6 @@ const Pipelines = struct {
             const gp_spv = try kops.buildGqaPrefillAttn(a);
             defer a.free(gp_spv);
             p.gqa_prefill_attn = try ctx.createPipeline(gp_spv, "gqa_prefill_attn", true);
-
         }
 
         if (has_linear) {
@@ -777,7 +775,6 @@ pub const Model = struct {
     verify_gdn_qkv_stride: usize = 0,
     verify_gdn_ab_stride: usize = 0,
     verify_gdn_max_rows: u32 = 0,
-
 
     pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, opts: Options) !Model {
         const loaded: struct { c: ModelConfig, w: ModelWeights } = if (gguf.isGgufPath(model_dir)) blk: {
