@@ -151,10 +151,10 @@ pub fn blockInvRms(p: *const Pipelines, e: mtl.ComputeEncoder, blocks: Ref, inv_
 
 const CachedARArgs = extern struct { sources: u32, queries: u32, rows: u32, blocks_stride: u32, partial_stride: u32, inv_stride: u32, out_stride: u32, role_stride: u32 };
 /// AR with precomputed FP32 inv_rms for completed BF16 blocks[0..sources-2] and live reduction on partial.
-pub fn cachedAr(p: *const Pipelines, e: mtl.ComputeEncoder, blocks: Ref, partial: Ref, block_inv_rms: Ref, queries: Ref, out: Ref, sources_: u32, queries_: u32) void {
+pub fn cachedAr(p: anytype, e: anytype, blocks: Ref, partial: Ref, block_inv_rms: Ref, queries: Ref, out: Ref, sources_: u32, queries_: u32) void {
     cachedArRows(p, e, blocks, partial, block_inv_rms, queries, out, sources_, queries_, .{});
 }
-pub fn cachedArRows(p: *const Pipelines, e: mtl.ComputeEncoder, blocks: Ref, partial: Ref, block_inv_rms: Ref, queries: Ref, out: Ref, sources_: u32, queries_: u32, batch: reset.CachedARRows) void {
+pub fn cachedArRows(p: anytype, e: anytype, blocks: Ref, partial: Ref, block_inv_rms: Ref, queries: Ref, out: Ref, sources_: u32, queries_: u32, batch: reset.CachedARRows) void {
     std.debug.assert(sources_ > 0 and sources_ <= 5 and queries_ > 0 and queries_ <= 3 and batch.rows > 0 and batch.rows <= reset.max_rows);
     e.setPipeline(p.cached_ar);
     inline for (.{ blocks, partial, block_inv_rms, queries, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);

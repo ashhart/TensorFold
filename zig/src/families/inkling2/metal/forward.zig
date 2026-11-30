@@ -190,11 +190,7 @@ fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scra
     }
     if (pre_fused_norm) return;
     if (!pre_fused) {
-        const q = m.weights.attn_queries[v.layer - 1];
-        if (m.batch_reset) metal_reset.cachedAR(m, e, s, v, rows) else for (0..lp.attn_queries) |role| {
-            const query = at(q.buffer, q.offset + role * state.hidden * 4);
-            for (0..rows) |i| glue.cachedAr(&m.glue, e, at(s.blocks, i * state.block_slots * state.hidden * 2), row(s.partial, i, state.hidden * 4), at(s.block_inv_rms, i * state.block_slots * 4), query, arRow(s, role, rows, i, false), lp.attn_sources, 1);
-        }
+        metal_reset.cachedAttention(m, e, s, v, rows);
     }
     if (v.hasMessages()) {
         const controllers = w.controllers.?;
