@@ -6,6 +6,7 @@ const geometry = @import("cuda_geometry.zig");
 const engine = @import("cuda_engine.zig");
 const caches = @import("cuda_cache.zig");
 const spares = @import("cuda_spares.zig");
+const keep = @import("cuda_keep.zig");
 
 const Engine = engine.Engine;
 const Cache = engine.Cache;
@@ -35,6 +36,9 @@ pub const Copy = struct {
     images: []Seen,
     reading: bool = false, // a restore's queued copies may still read `host`: a drop keeps it until they are done
     spares: ?*spares.Spares = null, // where `host` goes once drained (null: freed)
+    home: ?*Cache = null, // cuda_keep.zig: the cache whose rows 0..at still are this state's (a restore there copies none)
+    next: ?*Copy = null, // the next state lodged in `home`
+    rows: ?*keep.Rows = null, // its rows on the host, in the buffer its conversation's states share (`host`: the state)
 
     /// The bytes the copy holds room for, where they are.
     pub fn room(c: *const Copy) usize {
@@ -102,7 +106,7 @@ pub const Layout = struct {
     }
 
     /// The key/value buffer's bytes at `cap` (Geometry.kvBytes).
-    fn kvBytes(l: Layout) usize {
+    pub fn kvBytes(l: Layout) usize {
         return l.g.attentions() * 2 * l.g.kv_heads * l.cap * @as(usize, if (l.format == .fp8) head_dim + 4 else head_dim * 2);
     }
 };
@@ -219,8 +223,11 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
     };
     // a cuMemAlloc takes ~4 ms where pinning the same 650 MB takes ~180: on shared memory nothing needs pinning
     const len = l.total();
+    // cuda_keep.zig: only the recurrent state leaves the device now; the rows stay in `cache` until `vacate` or a reader
+    const bare = keep.on() and !device and cache.paged == null;
+    const pool = if (bare) &keep.slots else kept;
     const dev = if (device) try cuda.DeviceBuffer.alloc(e.d, len) else null;
-    const host: cuda.HostBuffer = if (dev) |_| .{ .d = e.d, .bytes = &.{} } else try spares.pin(kept, e.d, len);
+    const host: cuda.HostBuffer = if (dev) |_| .{ .d = e.d, .bytes = &.{} } else try spares.pin(pool, e.d, if (bare) l.piece(0).len else len);
     copy.* = .{
         .host = host,
         .dev = dev,
@@ -229,12 +236,13 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
         .delta = cache.delta,
         .format = l.format,
         .images = images,
-        .spares = if (dev == null) kept else null,
+        .spares = if (dev == null) pool else null,
     };
     errdefer drainThenFree(e, copy);
     var off: usize = 0;
     for (0..l.count()) |i| {
         const p = l.piece(i);
+        if (i == 1 and bare) break;
         if (i == 1 and wholePages(cache, l)) {
             try pageCopies(e, cache, l, copy, off, .save);
             break;
@@ -250,6 +258,10 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
         off += p.len;
     }
     try e.stream.synchronize();
+    if (bare) {
+        keep.lodge(copy, cache);
+        keep.saved(e, copy);
+    }
     return copy;
 }
 
@@ -271,7 +283,8 @@ fn drainThenFree(e: *Engine, copy: *Copy) void {
 pub fn restorable(e: *const Engine, cache: *const Cache, copy: *const Copy, seen: []const Seen) bool {
     if (copy.format != formatOf(e) or copy.at >= cache.cap) return false;
     const l: Layout = .{ .g = e.g, .format = copy.format, .cap = cache.cap, .at = copy.at };
-    return copy.len == l.total() and copy.room() >= copy.len and sameImages(copy.images, seen, copy.at);
+    // its rows: in the copy, in its conversation's buffer, or still in the cache that wrote them (else they are lost)
+    return copy.len == l.total() and (copy.room() >= copy.len or copy.rows != null or copy.home != null) and sameImages(copy.images, seen, copy.at);
 }
 
 /// Make `cache` the kept state's: its next prompt chunk starts at the copy's position; refused before any copy.
@@ -279,17 +292,20 @@ pub fn restoreCache(e: *Engine, cache: *Cache, saved: *anyopaque, seen: []const 
     const copy: *Copy = @ptrCast(@alignCast(saved));
     if (copy.format != formatOf(e)) return error.KeptCacheFormat;
     if (!restorable(e, cache, copy, seen)) return error.BadReuse;
+    const here = copy.home == cache; // cuda_keep.zig: the cache still holds this state's rows, and none is copied
+    if (!here) try keep.stash(e, copy);
+    keep.vacate(e, cache, if (here) copy.at else 0); // the rows this restore or the pass after it writes: their states leave
     const l: Layout = .{ .g = e.g, .format = copy.format, .cap = cache.cap, .at = copy.at };
     // the copies read the kept state until the stream drains: a restore that fails before then leaves it marked
     copy.reading = true;
     errdefer if (e.stream.synchronize()) |_| {
         copy.reading = false;
     } else |_| std.log.warn("qwen3_5: a failed restore's stream did not drain: its kept state's copy stays", .{});
-    const host = copy.host.bytes.ptr;
     var off: usize = 0;
     for (0..l.count()) |i| {
         const p = l.piece(i);
-        if (i == 1 and wholePages(cache, l)) {
+        if (i == 1 and here) break; // the rows are already this state's
+        if (i == 1 and copy.rows == null and wholePages(cache, l)) {
             try pageCopies(e, cache, l, copy, off, .restore);
             break;
         }
@@ -299,12 +315,14 @@ pub fn restoreCache(e: *Engine, cache: *Cache, saved: *anyopaque, seen: []const 
             if (copy.dev) |b|
                 try e.d.check(e.d.api.cuMemcpyDtoDAsync_v2(r.dev, b.ptr + o, r.len, s), "cuMemcpyDtoDAsync")
             else
-                try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(r.dev, host + o, r.len, s), "cuMemcpyHtoDAsync");
+                try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(r.dev, keep.piece(e, copy, i, off) + r.at, r.len, s), "cuMemcpyHtoDAsync");
         }
         off += p.len;
     }
     try e.stream.synchronize(); // the copy may be dropped once this returns
     copy.reading = false;
+    if (here) keep.verify(e, cache, copy);
+    if (keep.on() and copy.dev == null and cache.paged == null) keep.adopt(copy, cache);
     cache.len = copy.at;
     cache.written = copy.at;
     cache.last = null;
@@ -327,6 +345,7 @@ pub fn drop(ptr: *anyopaque, saved: *anyopaque) void {
 
 /// Frees a kept state's copy; after a failed restore whose copies no wait proves done, quarantine takes it.
 pub fn dropCopy(e: *Engine, copy: *Copy) void {
+    keep.forget(e, copy);
     if (copy.reading) if (e.stream.synchronize()) |_| {
         copy.reading = false;
     } else |_| {};
