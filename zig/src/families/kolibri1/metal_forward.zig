@@ -24,8 +24,8 @@ pub var live: usize = 0;
 /// Residuals after each layer's attention and MoE halves, fp32 [layers][2][n][D] (n: the call's rows), when given.
 pub const Taps = struct { buf: ?mtl.Buffer = null, picks: ?Picks = null, top: ?Top = null };
 
-/// Indexed layers' picks i32 [layers][past][topk] of the rows past the capacity (`past` of them in the whole run).
-pub const Top = struct { buf: mtl.Buffer, past: usize };
+/// Rows past the capacity: picks i32 [layers][past][topk]; keep_scores: scores f32 [..][context], q bf16 [..][qd].
+pub const Top = struct { buf: mtl.Buffer, past: usize, scores: ?mtl.Buffer = null, q: ?mtl.Buffer = null };
 
 /// Routes u32 [layers][rows][slots]: this call's rows land from row `at` of each layer's `rows`.
 pub const Picks = struct { buf: mtl.Buffer, rows: usize, at: usize };
@@ -217,7 +217,11 @@ pub const Model = struct {
             if (taps) |t| if (t.top) |tp| if (m.sel) |x| if (c.full[i] and x.first(m.p, n) < n) {
                 const from = x.first(m.p, n);
                 const k = x.p.topk;
-                e = tap(cb, e, x.top, from * k * 4, tp.buf, (i * tp.past + m.p + from - x.cap) * k * 4, (n - from) * k * 4);
+                const row = i * tp.past + m.p + from - x.cap; // the tap's row of this call's first row past it
+                e = tap(cb, e, x.top, from * k * 4, tp.buf, row * k * 4, (n - from) * k * 4);
+                const qd = c.heads * c.head_dim;
+                if (tp.scores) |b| e = tap(cb, e, x.scores, from * m.context * 4, b, row * m.context * 4, (n - from) * m.context * 4);
+                if (tp.q) |b| e = tap(cb, e, m.s.q, from * qd * 2, b, row * qd * 2, (n - from) * qd * 2);
             };
             m.glue.addRms(e, .{ .buf = m.s.o }, .{ .buf = m.s.res }, L.post_attn_norm, L.pre_moe_norm, .{ .buf = m.s.x }, ga);
             e.barrier();
