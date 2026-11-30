@@ -1,11 +1,11 @@
-//! Kolibri 1.1's indexer as core's policy and layer roles; each rule names its source, or says ASSUMED.
+//! Kolibri 1.1's indexer as core's policy and layer roles; each rule names its source (L: transformers kolibri1_1).
 const std = @import("std");
 const core = @import("core");
 const config = @import("config.zig");
 const si = core.sparse_index;
 const topo = core.sparse_topology;
 
-/// Keys a query attends at most: index_topk + local + sink (config, blog D1); sinks on top: ASSUMED.
+/// Keys a query attends at most: index_topk picks, with sinks and local on top (L155, L165-170 @3df5bbbfa2).
 pub fn capacity(c: config.Config) usize {
     return c.index.topk + c.index.local + c.index.sink;
 }
@@ -21,7 +21,7 @@ pub fn policy(c: config.Config) si.Policy {
     return .{ .topk = c.index.topk, .sink = c.index.sink, .local = c.index.local, .mandatory_in_topk = false, .dense = true, .phi = .relu, .reduce = .sum, .key_heads = 1, .scale = mean };
 }
 
-/// Query heads the score reads: the first index_num_heads (config), one KV group of 48 / 4 = 12 (ASSUMED: which heads).
+/// Score heads: the first index_num_heads on key head 0 (L161-162), KV group 0 (L231, L244); other counts we refuse.
 pub fn indexHeads(c: config.Config) error{IndexHeads}!usize {
     if (c.index.heads == 0 or c.index.heads != c.heads / c.kv_heads) return error.IndexHeads;
     return c.index.heads;
