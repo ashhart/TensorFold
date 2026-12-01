@@ -20,8 +20,8 @@ const usage =
     \\         plant glue/rows/moe as above, fp4:1-3 (NVFP4 ties away, reciprocal, none), kv:1 (a 1.1 reader on the
     \\         layer before its source), sel:1-5 (selection: Q not rounded, heads reversed, ties to the higher ID,
     \\         bf16 keys, a pick short), policy:1-3 (a local key short, a sink short, local and sink swapped),
-    \\         token:1 / route:1 on the copy of CUDA's dump, or cache:1 (a K bit flipped
-    \\         by each call past position 0, so only B carries it: Metal A == B must fail)
+    \\         token:1 / route:1 on the copy of CUDA's dump, or cache:1 (a K bit flipped by each call past
+    \\         position 0, so only B's calls carry it: Metal A == B must fail)
     \\         a CUDA `kolibri-layer` dump instead: its repacked real layer DUMP/real, matched by sha256, gated
     \\         only with --layer N --model-rev SHA naming the layer and the release revision it must be (from outside):
     \\         Metal's A and B against float64 within bound.zig's bound (as CUDA's), Metal vs CUDA as info;
