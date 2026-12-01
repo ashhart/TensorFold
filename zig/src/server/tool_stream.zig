@@ -526,11 +526,20 @@ pub const Streamer = struct {
     }
 };
 
-/// A streamed reply's final prose: ``cutProse`` for a cut call, else ``finishedProse``; one-call mode rstrips it.
+/// ``reply_text.cutProse`` that keeps a closed envelope the tools reject, as finished prose does.
+pub fn cutProse(a: Allocator, content: []const u8, tools: []const Value) Allocator.Error![]const u8 {
+    const start = tool_parse.openCall(content) orelse return reply_text.cutProse(a, content);
+    const kept = reply_text.pyStrip((try tool_parse.parseEnvelopes(a, content[0..start], tools, null)).content);
+    if (kept.len == 0) return "";
+    const body = reply_text.pyStrip(content[0..start]);
+    return std.mem.concat(a, u8, &.{ content[0 .. @intFromPtr(body.ptr) - @intFromPtr(content.ptr)], kept });
+}
+
+/// Streamed reply final prose: schema-aware ``cutProse`` for a cut call, else ``finishedProse``.
 pub fn endProse(a: Allocator, content: []const u8, text: []const u8, tools: []const Value, reason: []const u8, single: bool) Allocator.Error![]const u8 {
     if (single) return reply_text.pyRstrip(try reply_text.finishedProse(a, content));
     const cut = std.mem.eql(u8, reason, "length") and (try cutCalls(a, text, tools)) != null;
-    return if (cut) reply_text.cutProse(a, content) else reply_text.finishedProse(a, content);
+    return if (cut) cutProse(a, content, tools) else reply_text.finishedProse(a, content);
 }
 
 /// A reply max_tokens cut inside a call: the calls its stream sent, the cut one included; null when none was left open.

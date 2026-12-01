@@ -406,6 +406,7 @@ test {
 test {
     _ = @import("models_idle_audit_test.zig");
     _ = @import("stop_bytes_test.zig");
+    _ = @import("audit_api_regressions_test.zig");
     _ = @import("penalty_request_test.zig");
     _ = @import("choices_test.zig");
     _ = @import("cors_test.zig");
