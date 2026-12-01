@@ -472,3 +472,15 @@ test "staged convolution: cancellation before forward leaves the GPU backup unto
     try std.testing.expect(cache.cancelUnsubmitted());
     try std.testing.expect(cache.pending == null and cache.len == 0);
 }
+
+test "a pass with a segment wider than a window takes no other segment, since the scratch stages it from row 0" {
+    var c0: state.Cache = .{ .kv = undefined, .conv = undefined, .taps = undefined, .backup = undefined, .logits = undefined, .key_at = undefined, .value_at = undefined, .rings = undefined, .globals = undefined, .capacity = 64 };
+    var c1 = c0;
+    var s: state.Scratch = undefined;
+    s.rows = 64;
+    var m: model.Model = undefined;
+    const wide = state.window_rows + 1;
+    const ids: [2 * wide]u32 = @splat(1);
+    try std.testing.expectError(error.Inkling2StagedSegments, fwd.runShared(&m, &s, &.{ .{ .cache = &c0, .rows = wide }, .{ .cache = &c1, .rows = wide } }, &ids, .{ .all = true }));
+    try std.testing.expectError(error.Inkling2StagedSegments, fwd.runShared(&m, &s, &.{ .{ .cache = &c0, .rows = wide }, .{ .cache = &c1, .rows = 1 } }, ids[0 .. wide + 1], .{ .all = true }));
+}
