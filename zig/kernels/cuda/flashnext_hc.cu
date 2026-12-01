@@ -56,11 +56,11 @@ using tf_common::block_sum_serial;
 
 using namespace fn_hc;
 
-// glue._hc_writeback, program (row, 256 columns): MODE 0 sums only, 2 MoE slots (fp32 y and weights), 4 K slices.
+// glue._hc_writeback, program (row, 256 columns): MODE 0 sums only, 2 MoE slots, 3 shared-direct, 4 K slices.
 template <int MODE>
 __device__ __forceinline__ void hc_writeback(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* __restrict__ PSS,
                                              const float* __restrict__ BR, const __nv_bfloat16* __restrict__ INJ,
-                                             const float* __restrict__ Y, const float* __restrict__ WTS, long long RS, int D,
+                                             const float* __restrict__ Y, const float* __restrict__ WTS, const float* __restrict__ SHARED, long long RS, int D,
                                              int S, int TOPK, int SLOTS, int WORLD) {
     constexpr int MAXS = 8;
     __shared__ float red[8][MAXS];
@@ -71,11 +71,15 @@ __device__ __forceinline__ void hc_writeback(const __nv_bfloat16* H, __nv_bfloat
         float acc = BR[static_cast<long long>(r) * D + d];
         for (int k = 1; k < WORLD; ++k) acc = __fadd_rn(acc, BR[k * RS + static_cast<long long>(r) * D + d]);
         branch = rbf(acc);
-    } else if constexpr (MODE == 2) {
+    } else if constexpr (MODE == 2 || MODE == 3) {
         float acc = 0.0f;
         for (int k = 0; k <= TOPK; ++k) {
             const long long at = static_cast<long long>(r) * SLOTS + k;
             acc = __fmaf_rn(Y[at * D + d], WTS[at], acc);
+        }
+        if constexpr (MODE == 3) {
+            const long long at = static_cast<long long>(r) * SLOTS + SLOTS - 1;
+            acc = __fmaf_rn(SHARED[static_cast<long long>(r) * D + d], WTS[at], acc);
         }
         branch = rbf(acc);
     }
@@ -99,26 +103,24 @@ __device__ __forceinline__ void hc_writeback(const __nv_bfloat16* H, __nv_bfloat
 }
 
 extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback0(const __nv_bfloat16* H, float* PSS, int D, int S) {
-    hc_writeback<0>(H, nullptr, PSS, nullptr, nullptr, nullptr, nullptr, 0, D, S, 0, 1, 1);
+    hc_writeback<0>(H, nullptr, PSS, nullptr, nullptr, nullptr, nullptr, nullptr, 0, D, S, 0, 1, 1);
 }
 
-extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_moe(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS,
-                                                                      const __nv_bfloat16* INJ, const float* Y,
-                                                                      const float* WTS, int D, int S, int TOPK, int SLOTS) {
-    hc_writeback<2>(H, HOUT, PSS, nullptr, INJ, Y, WTS, 0, D, S, TOPK, SLOTS, 1);
+extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_moe(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const __nv_bfloat16* INJ, const float* Y, const float* WTS, int D, int S, int TOPK, int SLOTS) {
+    hc_writeback<2>(H, HOUT, PSS, nullptr, INJ, Y, WTS, nullptr, 0, D, S, TOPK, SLOTS, 1);
 }
-
-extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_slices(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS,
-                                                                         const float* BR, const __nv_bfloat16* INJ,
-                                                                         long long RS, int D, int S, int WORLD) {
-    hc_writeback<4>(H, HOUT, PSS, BR, INJ, nullptr, nullptr, RS, D, S, 0, 1, WORLD);
+extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_shared(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const float* SHARED, const __nv_bfloat16* INJ, const float* Y, const float* WTS, int D, int S, int TOPK, int SLOTS) {
+    hc_writeback<3>(H, HOUT, PSS, nullptr, INJ, Y, WTS, SHARED, 0, D, S, TOPK, SLOTS, 1);
+}
+extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_slices(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const float* BR, const __nv_bfloat16* INJ, long long RS, int D, int S, int WORLD) {
+    hc_writeback<4>(H, HOUT, PSS, BR, INJ, nullptr, nullptr, nullptr, RS, D, S, 0, 1, WORLD);
 }
 
 // hc_writeback<MODE> then fn_hc_normalize in one block a row, slices summed and added in their order: the same bits.
 template <int MODE, int NC, int S>
 __device__ __forceinline__ void hc_writeback_norm(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* __restrict__ PSS,
                                                   const float* __restrict__ BR, const __nv_bfloat16* __restrict__ INJ,
-                                                  const float* __restrict__ Y, const float* __restrict__ WTS,
+                                                  const float* __restrict__ Y, const float* __restrict__ WTS, const float* __restrict__ SHARED,
                                                   const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ NORM,
                                                   long long RS, float eps, int TOPK, int SLOTS, int WORLD) {
     constexpr int D = NC * 256;
@@ -134,11 +136,15 @@ __device__ __forceinline__ void hc_writeback_norm(const __nv_bfloat16* H, __nv_b
             float acc = BR[static_cast<long long>(r) * D + d];
             for (int k = 1; k < WORLD; ++k) acc = __fadd_rn(acc, BR[k * RS + static_cast<long long>(r) * D + d]);
             branch = rbf(acc);
-        } else if constexpr (MODE == 2) {
+        } else if constexpr (MODE == 2 || MODE == 3) {
             float acc = 0.0f;
             for (int k = 0; k <= TOPK; ++k) {
                 const long long at = static_cast<long long>(r) * SLOTS + k;
                 acc = __fmaf_rn(Y[at * D + d], WTS[at], acc);
+            }
+            if constexpr (MODE == 3) {
+                const long long at = static_cast<long long>(r) * SLOTS + SLOTS - 1;
+                acc = __fmaf_rn(SHARED[static_cast<long long>(r) * D + d], WTS[at], acc);
             }
             branch = rbf(acc);
         }
@@ -179,17 +185,22 @@ __device__ __forceinline__ void hc_writeback_norm(const __nv_bfloat16* H, __nv_b
 
 // Flash Next's shape: 2560 columns (10 slices), 4 streams.
 extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm0(const __nv_bfloat16* H, float* PSS, const float* SCALE, __nv_bfloat16* NORM, float eps) {
-    hc_writeback_norm<0, 10, 4>(H, nullptr, PSS, nullptr, nullptr, nullptr, nullptr, SCALE, NORM, 0, eps, 0, 1, 1);
+    hc_writeback_norm<0, 10, 4>(H, nullptr, PSS, nullptr, nullptr, nullptr, nullptr, nullptr, SCALE, NORM, 0, eps, 0, 1, 1);
 }
 
 extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_moe(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const __nv_bfloat16* INJ,
     const float* Y, const float* WTS, const float* SCALE, __nv_bfloat16* NORM, float eps, int TOPK, int SLOTS) {
-    hc_writeback_norm<2, 10, 4>(H, HOUT, PSS, nullptr, INJ, Y, WTS, SCALE, NORM, 0, eps, TOPK, SLOTS, 1);
+    hc_writeback_norm<2, 10, 4>(H, HOUT, PSS, nullptr, INJ, Y, WTS, nullptr, SCALE, NORM, 0, eps, TOPK, SLOTS, 1);
+}
+
+extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_shared(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const float* SHARED,
+    const __nv_bfloat16* INJ, const float* Y, const float* WTS, const float* SCALE, __nv_bfloat16* NORM, float eps, int TOPK, int SLOTS) {
+    hc_writeback_norm<3, 10, 4>(H, HOUT, PSS, SHARED, INJ, Y, WTS, SHARED, SCALE, NORM, 0, eps, TOPK, SLOTS, 1);
 }
 
 extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_slices(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const float* BR,
     const __nv_bfloat16* INJ, long long RS, const float* SCALE, __nv_bfloat16* NORM, float eps, int WORLD) {
-    hc_writeback_norm<4, 10, 4>(H, HOUT, PSS, BR, INJ, nullptr, nullptr, SCALE, NORM, RS, eps, 0, 1, WORLD);
+    hc_writeback_norm<4, 10, 4>(H, HOUT, PSS, BR, INJ, nullptr, nullptr, nullptr, SCALE, NORM, RS, eps, 0, 1, WORLD);
 }
 
 // qmm._qmm_hcdown, block (16 rows, 64 columns, K slice): the slice's normed rows times the down rows, fp32 to PART.
@@ -565,9 +576,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_hc_upmix_up(const __nv_bflo
             const int rr = g + 8 * (e >> 1), dd = q * 8 + 2 * t + (e & 1), r = m0 + rr;
             const float nv = r < M ? bf(NORMED[static_cast<long long>(r) * N + row0 + q * 8 + 2 * t + (e & 1)]) : 0.0f;
             const float u = rbf(acc[q][e]);
-            if constexpr (true) {
-                if (r < M) UP[static_cast<long long>(r) * N + row0 + q * 8 + 2 * t + (e & 1)] = __float2bfloat16_rn(u);
-            }
+            if (r < M) UP[static_cast<long long>(r) * N + row0 + q * 8 + 2 * t + (e & 1)] = __float2bfloat16_rn(u);
             part[(st * 16 + rr) * 32 + dd] = rbf(__fmul_rn(bsig(u), nv));
         }
     __syncthreads();

@@ -48,9 +48,19 @@ pub fn down(pass: anytype, st: cuda.Stream, input: u64, native: anytype, n: usiz
     const w = native.shared[2].native.?;
     if (w.n == dims and cuda.qmmf_shared.eligible(pass.k.native_lane, n, w, native.shared_width, s.slots * dims))
         return pass.k.native_lane.matmulF32Strided(st, input, native.shared_width, n, w, s.y + (s.slots - 1) * dims * 4, s.slots * dims);
-    const glue = pass.tri.own orelse return error.NativeGlueRequired;
+    const P = if (@typeInfo(@TypeOf(pass)) == .pointer) @typeInfo(@TypeOf(pass)).pointer.child else @TypeOf(pass);
+    if (comptime !@hasField(P, "pending_shared_direct")) {
+        const glue = pass.tri.own orelse return error.NativeGlueRequired;
+        try pass.k.nativeMatmul(st, input, native.shared_width, n, w, s.shared_out, s.native_part, .f32);
+        return glue.sharedScatter(st, s.shared_out, s.y, n, dims, s.slots);
+    }
+    if (native.world != 1 or native.split_shared) {
+        const glue = pass.tri.own orelse return error.NativeGlueRequired;
+        try pass.k.nativeMatmul(st, input, native.shared_width, n, w, s.shared_out, s.native_part, .f32);
+        return glue.sharedScatter(st, s.shared_out, s.y, n, dims, s.slots);
+    }
     try pass.k.nativeMatmul(st, input, native.shared_width, n, w, s.shared_out, s.native_part, .f32);
-    try glue.sharedScatter(st, s.shared_out, s.y, n, dims, s.slots);
+    pass.pending_shared_direct = true;
 }
 
 /// After y is cleared: the shared expert forked onto the side stream (one GPU, not a prompt fill), or null.

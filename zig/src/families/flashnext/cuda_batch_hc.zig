@@ -44,6 +44,10 @@ pub fn writebackNorm(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
         pass.pending_f32 = false;
         return pass.tri.hcWritebackNorm(h, h, pss, s.moe_f32 + r0 * dims * 4, inj, dummy, dummy, scale, norm, eps, rs, n, dims, streams, 4, 1, 1, 1);
     }
+    if (pass.pending_shared_direct) {
+        pass.pending_shared_direct = false;
+        return pass.tri.hcWritebackNorm(h, h, pss, s.shared_out + r0 * dims * 4, inj, s.y + r0 * s.slots * dims * 4, s.wts + r0 * s.slots * 4, scale, norm, eps, rs, n, dims, streams, 3, s.slots - 2, s.slots, 1);
+    }
     const y = s.y + r0 * s.slots * dims * 4;
     const wts = s.wts + r0 * s.slots * 4;
     try pass.tri.hcWritebackNorm(h, h, pss, dummy, inj, y, wts, scale, norm, eps, rs, n, dims, streams, 2, s.slots - 1, s.slots, 1);
@@ -88,4 +92,10 @@ test "fused read-out: on takes the tiles from 768 rows and 0 keeps the five laun
     try std.testing.expect(!promptFused(disabled, hc_w, 3072));
     try std.testing.expect(!promptFused(enabled, hc_w, tiles.fused_rows - 1));
     try std.testing.expect(!promptFused(decode, hc_w, 3072));
+}
+
+pub fn writebackSharedDirect(self: anytype, h: u64, pss: u64, inj: u64, rs: usize, r0: usize, n: usize) !void {
+    const s = self.s;
+    self.pending_shared_direct = false;
+    try self.tri.hcWriteback(h, h, pss, s.shared_out + r0 * wt.dims * 4, "*fp32", inj, s.y + r0 * s.slots * wt.dims * 4, "*fp32", s.wts + r0 * s.slots * 4, "*fp32", rs, n, wt.dims, wt.streams, 3, s.slots - 2, s.slots, 1);
 }
