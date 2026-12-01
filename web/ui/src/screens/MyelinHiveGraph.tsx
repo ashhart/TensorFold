@@ -263,7 +263,7 @@ export default function MyelinHiveGraph({ status, onRefreshStatus, toast }: Prop
           <span>Fleet Peers: <b>{hive?.peers_connected ?? 0}</b></span>
           <span>Hive Genomes: <b>{hive?.total_genomes ?? 0}</b></span>
           <span>Matching This Silicon: <b className="good">{hive?.matched_genomes ?? 0}</b></span>
-          <span>Trust Model: <b className="good">ED25519 SIGNED · &lt;200ms LOCAL 0-ULP RE-VERIFY</b></span>
+          <span>Trust Model: <b className="good">PINNED ED25519 PUBLISHERS · ENGINE RE-CHECKS OUTPUT BYTES</b></span>
         </div>
         <div className="my-twrap">
           <table className="my-table">
