@@ -87,7 +87,7 @@ pub const Model = struct {
         const c = w.config;
         const route: moe.Route = .{ .experts = c.experts, .topk = c.top_k, .shared = true };
         try route.check();
-        if (c.max_context != 0 and context > c.max_context) return error.PastEveryKeyContext; // 1.1: selection past it
+        if (c.v11 and context > c.index.topk) return error.PastEveryKeyContext; // 1.1: Metal has no selection yet
         var m: Model = .{ .gpa = gpa, .device = device, .queue = undefined, .w = w, .c = c, .context = context, .max_rows = max_rows, .ring = ringSize(max_rows, c.window), .glue = undefined, .rows = undefined, .rows16 = undefined, .moe = undefined, .att = undefined, .route = route, .k = &.{}, .v = &.{}, .cos = undefined, .sin = undefined, .s = undefined, .fp4 = undefined, .fail_after = ctl.fail_after };
         m.held = try gpa.alloc(u32, m.ring);
         @memset(m.held, 0);
