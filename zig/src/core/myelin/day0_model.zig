@@ -5,6 +5,7 @@ const st = @import("../safetensors.zig");
 const bg = @import("block_graph.zig");
 const dk = @import("day0_kernels.zig");
 const dpk = @import("day0_prefill_kernels.zig");
+const admit = @import("day0_admit.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
@@ -71,24 +72,20 @@ pub const Day0Model = struct {
         m.gpa.destroy(m);
     }
 
-    /// Fast pre-check: can the Day-0 Universal GQA BF16 executor serve `dir` without a bespoke family?
-    pub fn canServe(gpa: Allocator, io: std.Io, dir: []const u8) bool {
-        const g = bg.buildFromCheckpoint(gpa, io, dir) catch return false;
-        return g.layers > 0 and g.hidden >= 64 and g.heads > 0 and g.kv_heads > 0 and
-            g.head_dim > 0 and g.head_dim <= 256 and g.head_dim % 2 == 0 and
-            g.intermediate > 0 and g.vocab > 0 and g.experts == 0 and
-            g.template_count == 1 and g.templates[0].mixer == .gqa and g.quant_bits == 16;
+    /// The config Day-0 admits for `dir`, or null with `why` naming what it does not implement (day0_admit.zig).
+    pub fn admitted(a: Allocator, io: std.Io, dir: []const u8, why: *[]const u8) !?admit.Config {
+        const path = try std.fmt.allocPrint(a, "{s}/config.json", .{dir});
+        const raw = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(2 * 1024 * 1024)) catch {
+            why.* = "Day-0 cannot read config.json";
+            return null;
+        };
+        return admit.config(a, raw, why);
     }
 
-    /// Auto-loads any standard HF BF16 GQA + RoPE + RMSNorm + SwiGLU checkpoint with zero family-specific code.
-    pub fn load(gpa: Allocator, io: std.Io, dir: []const u8) !*Day0Model {
+    /// Loads `admitted`'s checkpoint: every tensor is checked against its config before a byte is copied.
+    pub fn load(gpa: Allocator, io: std.Io, dir: []const u8, ac: admit.Config, why: *[]const u8, a: Allocator) !*Day0Model {
         const graph = try bg.buildFromCheckpoint(gpa, io, dir);
-        if (graph.layers == 0 or graph.hidden < 64 or graph.heads == 0 or graph.kv_heads == 0 or graph.head_dim == 0 or graph.head_dim > 256)
-            return error.UnsupportedDay0Model;
-        if (graph.experts > 0 or graph.template_count != 1 or graph.templates[0].mixer != .gqa or graph.quant_bits != 16)
-            return error.UnsupportedDay0Model;
-
-        const cfg = try readDay0Config(gpa, io, dir, &graph);
+        const cfg = config(ac);
         const device = try mtl.Device.init();
         errdefer device.deinit();
         const queue = try device.queue();
@@ -125,7 +122,10 @@ pub const Day0Model = struct {
             var shard_bytes: usize = 0;
             var it = sf.names.iterator();
             while (it.next()) |e| {
-                if (e.value_ptr.dtype != .bf16) continue;
+                if (try admit.tensor(a, ac, e.key_ptr.*, e.value_ptr.dtype == .bf16, e.value_ptr.shape[0..e.value_ptr.rank])) |no| {
+                    why.* = no;
+                    return error.UnsupportedDay0Model;
+                }
                 shard_bytes = std.mem.alignForward(usize, shard_bytes, 64);
                 shard_bytes += e.value_ptr.end - e.value_ptr.begin;
             }
@@ -152,7 +152,7 @@ pub const Day0Model = struct {
 
         const embed = refs.get("model.embed_tokens.weight") orelse return error.MissingDay0Weight;
         const final_norm = refs.get("model.norm.weight") orelse return error.MissingDay0Weight;
-        const lm_head = refs.get("lm_head.weight") orelse if (cfg.tie_embeddings) embed else return error.MissingDay0Weight;
+        const lm_head = if (cfg.tie_embeddings) embed else refs.get("lm_head.weight") orelse return error.MissingDay0Weight;
 
         const layers = try gpa.alloc(LayerWeights, cfg.layers);
         errdefer gpa.free(layers);
@@ -162,7 +162,11 @@ pub const Day0Model = struct {
             const q_b = getLayer(&refs, &kbuf, i, "self_attn.q_proj.bias");
             const k_b = getLayer(&refs, &kbuf, i, "self_attn.k_proj.bias");
             const v_b = getLayer(&refs, &kbuf, i, "self_attn.v_proj.bias");
-            if (q_b != null or k_b != null or v_b != null) has_bias = true;
+            if (!admit.biases(q_b != null, k_b != null, v_b != null) or (i > 0 and (q_b != null) != has_bias)) {
+                why.* = "Day-0 needs q, k and v biases in every layer or in none";
+                return error.UnsupportedDay0Model;
+            }
+            if (q_b != null) has_bias = true;
             layers[i] = .{
                 .in_norm = getLayer(&refs, &kbuf, i, "input_layernorm.weight") orelse return error.MissingDay0Weight,
                 .post_norm = getLayer(&refs, &kbuf, i, "post_attention_layernorm.weight") orelse return error.MissingDay0Weight,
@@ -212,66 +216,26 @@ fn getLayer(refs: *const std.StringHashMapUnmanaged(Ref), buf: *[128]u8, i: usiz
     return refs.get(key);
 }
 
-fn readDay0Config(gpa: Allocator, io: std.Io, dir: []const u8, g: *const bg.BlockGraph) !Day0Config {
-    const path = try std.fmt.allocPrint(gpa, "{s}/config.json", .{dir});
-    defer gpa.free(path);
-    const raw = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(2 * 1024 * 1024));
-    defer gpa.free(raw);
-    var parsed = try std.json.parseFromSlice(std.json.Value, gpa, raw, .{});
-    defer parsed.deinit();
-    const root = if (parsed.value == .object) parsed.value.object else return error.InvalidConfig;
-    const obj = if (root.get("text_config")) |tc| (if (tc == .object) tc.object else root) else root;
-    const max_pos = readU32(obj, "max_position_embeddings") orelse 32768;
-    const eps = readF32(obj, "rms_norm_eps") orelse 1e-6;
-    const theta = readF32(obj, "rope_theta") orelse 10000.0;
-    var r_factor: f32 = 0;
-    var r_low: f32 = 1.0;
-    var r_high: f32 = 4.0;
-    var r_orig: f32 = 8192.0;
-    if (obj.get("rope_scaling")) |rs| if (rs == .object) {
-        const rt_val = rs.object.get("rope_type") orelse rs.object.get("type");
-        if (rt_val) |rv| if (rv == .string and std.mem.eql(u8, rv.string, "llama3")) {
-            r_factor = readF32(rs.object, "factor") orelse 8.0;
-            r_low = readF32(rs.object, "low_freq_factor") orelse 1.0;
-            r_high = readF32(rs.object, "high_freq_factor") orelse 4.0;
-            r_orig = readF32(rs.object, "original_max_position_embeddings") orelse 8192.0;
-        };
-    };
-    const tie = if (obj.get("tie_word_embeddings")) |v| (v == .bool and v.bool) else if (root.get("tie_word_embeddings")) |v| (v == .bool and v.bool) else false;
+/// The executor's view of an admitted config; a serving cap of 32,768 positions, not a default.
+fn config(c: admit.Config) Day0Config {
+    const l3 = c.llama3;
     return .{
-        .hidden = g.hidden,
-        .intermediate = g.intermediate,
-        .layers = g.layers,
-        .heads = g.heads,
-        .kv_heads = g.kv_heads,
-        .head_dim = g.head_dim,
-        .vocab = g.vocab,
-        .max_pos = @min(max_pos, 32768),
-        .eps = eps,
-        .rope_theta = theta,
-        .rope_factor = r_factor,
-        .rope_low_freq = r_low,
-        .rope_high_freq = r_high,
-        .rope_orig_max_pos = r_orig,
-        .tie_embeddings = tie,
+        .hidden = c.hidden,
+        .intermediate = c.intermediate,
+        .layers = c.layers,
+        .heads = c.heads,
+        .kv_heads = c.kv_heads,
+        .head_dim = c.head_dim,
+        .vocab = c.vocab,
+        .max_pos = @min(c.max_pos, 32768),
+        .eps = c.eps,
+        .rope_theta = c.rope_theta,
+        .rope_factor = if (l3) |r| r.factor else 0,
+        .rope_low_freq = if (l3) |r| r.low_freq else 1.0,
+        .rope_high_freq = if (l3) |r| r.high_freq else 4.0,
+        .rope_orig_max_pos = if (l3) |r| r.orig_max_pos else 8192.0,
+        .tie_embeddings = c.tie_embeddings,
         .has_qkv_bias = false,
-    };
-}
-
-fn readU32(obj: std.json.ObjectMap, key: []const u8) ?u32 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .integer => |n| if (n > 0) @intCast(n) else null,
-        else => null,
-    };
-}
-
-fn readF32(obj: std.json.ObjectMap, key: []const u8) ?f32 {
-    const v = obj.get(key) orelse return null;
-    return switch (v) {
-        .float => |f| @floatCast(f),
-        .integer => |n| @floatFromInt(n),
-        else => null,
     };
 }
 

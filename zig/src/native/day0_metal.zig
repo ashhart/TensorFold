@@ -111,23 +111,17 @@ const Host = struct {
     }
 };
 
-/// Falls back to Day-0 when a dedicated family declines an unsupported rotary/variant (e.g., Llama-3.1 RoPE).
-pub fn tryFallback(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
-    if (std.mem.indexOf(u8, problem.*, "UnsupportedLlamaRotary") == null) return null;
-    const saved = problem.*;
-    problem.* = "";
-    if (try tryOpen(a, gpa, io, o, problem)) |opened| return opened;
-    if (problem.*.len == 0) problem.* = saved;
-    return null;
-}
-
-/// Attempts to open an unseen Hugging Face checkpoint via the Day-0 Universal Block Graph Executor.
+/// --myelin-day0, for a model type no Metal engine claims; its Myelin API and fused kernels need --myelin too.
 pub fn tryOpen(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
-    if (!my.day0_model.Day0Model.canServe(a, io, o.dir)) return null;
+    var why: []const u8 = "";
+    const admitted = (try my.day0_model.Day0Model.admitted(a, io, o.dir, &why)) orelse {
+        problem.* = try std.fmt.allocPrint(a, "{s} (--myelin-day0: {s})", .{ try @import("no_backend.zig").message(a, o.model_type), why });
+        return null;
+    };
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const model = my.day0_model.Day0Model.load(gpa, io, o.dir) catch |err| {
-        problem.* = try std.fmt.allocPrint(a, "day0 myelin engine cannot load {s} ({s})", .{ o.dir, @errorName(err) });
+    const model = my.day0_model.Day0Model.load(gpa, io, o.dir, admitted, &why, a) catch |err| {
+        problem.* = if (why.len > 0) try std.fmt.allocPrint(a, "Day-0 cannot serve {s}: {s}", .{ o.dir, why }) else try std.fmt.allocPrint(a, "Day-0 cannot load {s} ({s})", .{ o.dir, @errorName(err) });
         return null;
     };
     errdefer model.deinit();
@@ -137,7 +131,7 @@ pub fn tryOpen(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
     errdefer gpa.destroy(h);
 
     const chip_name = std.mem.span(model.device.name());
-    const cache_path: ?[]u8 = if (o.myelin_cache_dir) |d| try std.fmt.allocPrint(gpa, "{s}/day0_cache.json", .{d}) else null;
+    const cache_path: ?[]u8 = if (!o.myelin) null else if (o.myelin_cache_dir) |d| try std.fmt.allocPrint(gpa, "{s}/day0_cache.json", .{d}) else null;
     errdefer if (cache_path) |p| gpa.free(p);
 
     const myelin = try my.Myelin.init(gpa, io, model.device, model.queue, .{
@@ -187,7 +181,7 @@ pub fn tryOpen(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
         .prefill_step = 64,
         .startup = h.startup,
     });
-    h.host.myelin = .{
+    if (o.myelin) h.host.myelin = .{
         .api = .{
             .ctx = h,
             .vtable = &.{
@@ -214,7 +208,7 @@ pub fn tryOpen(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
         .has_work = Host.hasWorkFn,
         .step = Host.stepFn,
     };
-    try myelin.start();
+    if (o.myelin) try myelin.start();
     try h.host.start();
     std.log.info("myelin day0: serving {s} ({s}) on {s} with zero per-family Zig code", .{ o.model_type, model.graph.arch(), chip_name });
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
