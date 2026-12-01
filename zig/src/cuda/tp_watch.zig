@@ -226,7 +226,11 @@ fn watch(fd: posix.socket_t, line: usize) void {
             takePart(&r);
             continue;
         }
-        if (r.kind == error_kind and !ending.load(.acquire)) {
+        if (r.kind != error_kind) { // not a record this build sends: say so once a record, and keep the line
+            std.log.warn("rank {d}: a liveness record of unknown kind {d} from rank {d} is ignored", .{ my_rank, r.kind, r.rank });
+            continue;
+        }
+        if (!ending.load(.acquire)) {
             const text = std.mem.sliceTo(&r.text, 0);
             std.log.err("rank {d}: rank {d} stopped ({s}); this rank stops too", .{ my_rank, r.rank, text });
             stop();
