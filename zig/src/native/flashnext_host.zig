@@ -358,6 +358,7 @@ pub const Host = struct {
             .cancelled = Ctx.cancelled,
             .marked = Ctx.marked,
             .sampling = sampled,
+            .retain_prompt_mtp = h.cache != null,
         };
         const depth: ?usize = if (r.drafts) null else 0;
         const budget: fx.Think = if (r.think_budget > 0) .{ .budget = r.think_budget, .close = r.think_close, .end = r.think_end } else .{};
