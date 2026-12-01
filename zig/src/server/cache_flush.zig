@@ -98,11 +98,12 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const idle = srv.idle_manager;
     // --allow-switch: the lease keeps a switch that starts after this check from closing the engine under the flush
     const model_switch_install = @import("model_switch_install.zig");
-    if (model_switch_install.enter(srv)) |_| {
+    const lease = model_switch_install.enter(srv);
+    defer lease.release(srv);
+    if (lease.why != null) {
         const message = "a model switch is under way: the prompt cache is not available; retry shortly";
         return routes.sendValue(conn, a, 503, failure(a, message, "server_error", "engine_switching") catch return);
     }
-    defer model_switch_install.leave(srv);
     if (idle) |m| m.begin();
     defer if (idle) |m| m.end();
     if (idle) |m| if (m.isParked()) {
