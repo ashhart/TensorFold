@@ -579,7 +579,6 @@ test "grid cells: five operations against main, with grid controls and GU chain-
         try std.testing.expect(s.replaces != null);
         try std.testing.expect(std.mem.indexOf(u8, s.name, "metal inkling2 experts ") != null);
         try std.testing.expect(std.mem.indexOf(u8, s.name, symbol(kind)) != null);
-        // several output blocks at a served shape, and Mini's own width
         var widest: usize = 0;
         for (s.served) |x| widest = @max(widest, x.n);
         try std.testing.expect(s.served[0].n > 64 and widest >= 1152);
