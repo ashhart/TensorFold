@@ -9,6 +9,9 @@ classes are imported from the Transformers tree given by --transformers (run wit
           compared per layer and at the logits with each --tf dump; --dump keeps its detail layers' inputs
   layers  the reference's detail layers on given inputs (TF's own taps, or a free run's dump) in float64, every
           stage compared with a TF dump; exits 1 when a stage passes its tolerance
+  pool    past index_pool_size: the reference's Kolibri1_1Indexer on an indexer's keys and queries as the engine
+          wrote them (`tf-cuda-test kolibri11-long pool ... DIR`), its summaries, blocks and lists against the
+          engine's; exits 1 when a row differs outside an fp32 tie
 """
 import argparse, json, math, os, sys, time
 
@@ -402,6 +405,69 @@ def layers(args):
     return 1 if bad else 0
 
 
+def pool(args):
+    """The reference's indexer, one query row at a time, on the engine's keys and queries; its pool and lists compared."""
+    import numpy as np
+    torch, _, mod, Config, _, _ = load_reference(args.transformers)
+    torch.set_grad_enabled(False)
+    cfg = Config.from_pretrained(args.model)
+    meta = json.load(open(os.path.join(args.tf, "meta.json")))
+    n, first, h, kb, k, li = meta["n"], meta["first"], meta["heads"], meta["kb"], meta["topk"], meta["layer"]
+    D, B, sink, local = cfg.head_dim, cfg.index_compression, cfg.index_num_sink_tokens, cfg.index_num_local_tokens
+    raw = lambda name, dt: np.fromfile(os.path.join(args.tf, name + ".bin"), dt)
+    bf16 = lambda name, shape: torch.from_numpy(raw(name, np.int16)).view(torch.bfloat16).view(*shape)
+    keys, q, sums = bf16("keys", (n, D)), bf16("q", (n - first, h, D)), bf16("sums", (n // B, D)).float()
+    blocks, counts = raw("blocks", np.int32).reshape(n - first, kb), raw("counts", np.int32)
+    top, picked = raw("top", np.int32).reshape(n - first, k), raw("picked", np.int32)
+    ix = mod.Kolibri1_1Indexer(cfg, li)
+    if not ix.is_pool_source:
+        raise SystemExit(f"layer {li} is not in index_layers")
+    seen = []  # the summaries the reference rounds: the first NVFP4 call of select_pool
+    quant = mod.nvfp4_fake_quantize
+    mod.nvfp4_fake_quantize = lambda t: (seen.append(quant(t)) or seen[-1]) if not seen else quant(t)
+    rows = [int(x) for x in args.rows.split(",")] if args.rows else [16384, 16385, 16399, 16400, 16415, 16416, 16417,
+                                                                       17000, 18000, 19000, n - 2, n - 1]
+    report, bad, worst = {"n": n, "layer": li, "rows": {}}, [], 0.0
+
+    def tie(a, b, score):  # entries only one side has; each pair must tie within 1e-5 relative in the reference's fp32
+        a, b = sorted(a - b), sorted(b - a)
+        if len(a) != len(b):
+            return len(a) + len(b), float("inf")
+        g = max((abs(score[x] - score[y]) / (abs(score[x]) + abs(score[y]) + 1e-30) for x, y in zip(a, b)), default=0.0)
+        return len(a), float(g)
+
+    for t in rows:
+        r = t - first
+        seen.clear()
+        mask = (torch.arange(n) <= t).view(1, 1, 1, n)
+        sel, ref_pool = ix(q[r].view(1, h, 1, D), keys.view(1, 1, n, D), mask)
+        nb = (t + 1) // B
+        summ = seen[0].float()
+        sums_differ = int((summ[:nb] != sums[:nb]).any(-1).sum())
+        rq = mod.nvfp4_fake_quantize(q[r, : ix.num_heads].view(ix.num_heads, 1, D)).float()
+        bscore = ix.score(rq, summ)[0].tolist()
+        kscore = ix.score(rq, mod.nvfp4_fake_quantize(keys).float())[0].tolist()
+        want_b = set(np.nonzero(ref_pool[0, 0, ::B].numpy())[0].tolist())
+        open_won = nb in want_b
+        got_b = set(blocks[r, : counts[r]].tolist())
+        bs, bg = tie(got_b, want_b - {nb}, bscore)
+        want_k = {p for p in np.nonzero(sel[0, 0, 0].numpy())[0].tolist() if sink <= p <= t - local}
+        got_k = set((top[r, : picked[r]] + sink).tolist())
+        ks, kg = tie(got_k, want_k, kscore)
+        e = {"blocks": len(got_b), "ref_blocks": len(want_b), "block_swaps": bs, "block_tie_gap": bg, "open_block_won": open_won,
+             "picks": len(got_k), "ref_picks": len(want_k), "pick_swaps": ks, "pick_tie_gap": kg, "sums_differ": sums_differ}
+        report["rows"][t] = e
+        worst = max(worst, bg, kg)
+        if bg > 1e-5 or kg > 1e-5 or open_won or len(got_b) != kb or sums_differ:
+            bad.append(t)
+        print(json.dumps({"row": t, **e}), flush=True)
+    report["fail_rows"] = bad
+    json.dump(report, open(args.out, "w"), indent=1)
+    print(("FAIL" if bad else "PASS") + f" kolibri11 oracle pool layer {li}: {len(rows)} rows past {cfg.index_pool_size} keys,"
+          f" summaries, {kb} blocks and {k} picks a row against the reference, worst tie gap {worst:.3g}, rows off {bad}")
+    return 1 if bad else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--transformers", required=True, help="the reference tree's src dir (its transformers package)")
@@ -424,10 +490,14 @@ def main():
     l.add_argument("--baseline", help="an unplanted run's --out: a stage fails past twice its distance there")
     l.add_argument("--attention-only", action="store_true", help="each layer's attention alone (no MLP stages)")
     l.add_argument("--noqat", action="store_true", help="the reference with nvfp4_fake_quantize as the identity")
+    o = sub.add_parser("pool")
+    o.add_argument("--tf", required=True, help="the dir `tf-cuda-test kolibri11-long pool MODEL IDS N DIR` wrote")
+    o.add_argument("--rows", help="positions past index_pool_size, comma separated (default: twelve from 16,384)")
+    o.add_argument("--out", required=True)
     args = ap.parse_args()
     import torch
     print(json.dumps({"torch": torch.__version__, "python": sys.version.split()[0], "mode": args.mode}), flush=True)
-    sys.exit(free(args) if args.mode == "free" else layers(args))
+    sys.exit({"free": free, "layers": layers, "pool": pool}[args.mode](args))
 
 
 if __name__ == "__main__":
