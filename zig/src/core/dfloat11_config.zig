@@ -110,17 +110,41 @@ fn readable(pattern: []const u8) bool {
     return true;
 }
 
-/// Whether `name` is the whole of what `pattern` (a readable one) describes.
+const max_match_bytes = 2048;
+
+/// Whether `name` is the whole of what `pattern` (a readable one) describes, in O(|atoms|*|name|) iterative time.
 fn matches(pattern: []const u8, name: []const u8) bool {
-    if (pattern.len == 0) return name.len == 0;
-    const a = Atom.read(pattern).?;
-    var n: usize = 0;
-    while (n < name.len and a.takes(name[n])) {
-        n += 1;
-        if (matches(pattern[a.len..], name[n..])) return true;
-        if (!a.many) break;
+    if (name.len > max_match_bytes or pattern.len > max_match_bytes) return false;
+    var curr: [max_match_bytes + 1]bool = @splat(false);
+    var next: [max_match_bytes + 1]bool = @splat(false);
+    curr[0] = true;
+    var p = pattern;
+    while (p.len > 0) {
+        const a = Atom.read(p).?;
+        p = p[a.len..];
+        @memset(next[0 .. name.len + 1], false);
+        var any = false;
+        if (!a.many) {
+            for (name, 0..) |c, j| if (curr[j] and a.takes(c)) {
+                next[j + 1] = true;
+                any = true;
+            };
+        } else {
+            var active = false;
+            for (name, 0..) |c, j| {
+                if (a.takes(c)) {
+                    active = active or curr[j];
+                    if (active) {
+                        next[j + 1] = true;
+                        any = true;
+                    }
+                } else active = false;
+            }
+        }
+        if (!any) return false;
+        @memcpy(curr[0 .. name.len + 1], next[0 .. name.len + 1]);
     }
-    return false;
+    return curr[name.len];
 }
 
 const testing = std.testing;

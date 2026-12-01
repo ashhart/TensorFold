@@ -41,7 +41,17 @@ fn shards(a: std.mem.Allocator, io: Io, dir: []const u8, h: ?*Sha256) ![]const [
         const map = try index_format.weightMap(root);
         for (map.values()) |v| try names.append(a, v.string);
     } else |err| switch (err) {
-        error.FileNotFound => try names.append(a, "model.safetensors"),
+        error.FileNotFound => {
+            var d = try Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+            defer d.close(io);
+            var it = d.iterate();
+            while (try it.next(io)) |e| {
+                if (e.kind != .file and e.kind != .sym_link) continue;
+                if (!std.mem.startsWith(u8, e.name, "model") or !std.mem.endsWith(u8, e.name, ".safetensors")) continue;
+                try names.append(a, try a.dupe(u8, e.name));
+            }
+            if (names.items.len == 0) return error.FileNotFound;
+        },
         else => return err,
     }
     std.mem.sort([]const u8, names.items, {}, lessThan);

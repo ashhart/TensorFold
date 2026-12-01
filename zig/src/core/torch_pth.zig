@@ -336,20 +336,35 @@ fn collect(a: Allocator, out: *std.StringHashMapUnmanaged(Tensor), prefix: []con
     }
 }
 
+/// Resource caps for the restricted pickle VM so hostile inputs cannot exhaust host memory.
+const max_vm_opcodes: usize = 2_000_000;
+const max_vm_containers: usize = 65_536;
+const max_vm_stack: usize = 65_536;
+const max_vm_memo: usize = 131_072;
+
 /// The state dict's tensors by name. Unknown opcodes and globals are refused, never run.
 fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnmanaged(Tensor) {
     var stack: std.ArrayList(Value) = .empty;
     var marks: std.ArrayList(usize) = .empty;
     var memo: std.AutoHashMapUnmanaged(u32, Value) = .empty;
     var r: Reader = .{ .data = data };
+    var ops: usize = 0;
+    var containers: usize = 0;
+    const op_cap = @min(max_vm_opcodes, @max(@as(usize, 4096), data.len));
     while (true) {
+        ops += 1;
+        if (ops > op_cap or stack.items.len > max_vm_stack or marks.items.len > max_vm_stack) return error.PickleBudgetExceeded;
         const op = try r.byte();
         switch (op) {
             0x80 => { // PROTO
                 const v = try r.byte();
                 if (v < 2 or v > 5) return error.UnsupportedPickle;
             },
-            '}' => try stack.append(a, .{ .dict = try newDict(a) }), // EMPTY_DICT
+            '}' => { // EMPTY_DICT
+                containers += 1;
+                if (containers > max_vm_containers) return error.PickleBudgetExceeded;
+                try stack.append(a, .{ .dict = try newDict(a) });
+            },
             ')' => try stack.append(a, .{ .tuple = &.{} }), // EMPTY_TUPLE
             '(' => try marks.append(a, stack.items.len), // MARK
             't' => { // TUPLE
@@ -392,6 +407,8 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             'N' => try stack.append(a, .none),
             'G' => try stack.append(a, .{ .float = @bitCast(std.mem.readInt(u64, (try r.bytes(8))[0..8], .big)) }), // BINFLOAT
             ']' => { // EMPTY_LIST
+                containers += 1;
+                if (containers > max_vm_containers) return error.PickleBudgetExceeded;
                 const l = try a.create(std.ArrayList(Value));
                 l.* = .empty;
                 try stack.append(a, .{ .list = l });
@@ -412,6 +429,7 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             'q', 'r' => { // BINPUT, LONG_BINPUT
                 const key: u32 = if (op == 'q') try r.byte() else try r.int(u32);
                 if (stack.items.len == 0) return error.BadPickle;
+                if (memo.count() >= max_vm_memo and !memo.contains(key)) return error.PickleBudgetExceeded;
                 try memo.put(a, key, stack.items[stack.items.len - 1]);
             },
             'h', 'j' => { // BINGET, LONG_BINGET

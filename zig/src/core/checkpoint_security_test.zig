@@ -187,3 +187,7 @@ test "security: shard and snapshot atomic writes cannot follow preexisting tempo
     try std.testing.expectEqualStrings("preserve unrelated content", try tmp.dir.readFile(io, "outside", &buf));
     try std.testing.expectEqualStrings("snapshot", try tmp.dir.readFile(io, "snapshot.json", &buf));
 }
+
+test {
+    _ = @import("audit_ckpt_regressions_test.zig");
+}
