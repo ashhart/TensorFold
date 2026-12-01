@@ -375,6 +375,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer ples.destroy();
     const spark_acts = try @import("contract_spark_act.zig").Group.create(a, gpu, s, &act_rows, mods[5], &kernels);
     defer spark_acts.destroy();
+    const situ_acts = try @import("contract_act_situ.zig").Group.create(a, gpu, s, &act_rows, &kernels);
+    defer situ_acts.destroy();
     var gemma_ops: @import("contract_gemma_ops.zig").Group = .{};
     defer gemma_ops.deinit();
     try gemma_ops.init(gpu, s, &act_rows, &vit, &round_fns, mods[5]);
