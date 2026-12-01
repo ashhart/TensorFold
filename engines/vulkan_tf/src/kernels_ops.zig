@@ -12,6 +12,7 @@ pub const WeightDType = enum(u32) {
 pub const EmbedMode = enum {
     bf16,
     f16,
+    f32,
     q4_g64_bf16,
     q4_g64_f16,
     q8_g64_bf16,
@@ -579,6 +580,10 @@ pub fn buildEmbedLookup(a: std.mem.Allocator, mode: EmbedMode) ![]u32 {
         .f16 => blk: {
             const idx64 = b.addU64(b.mulU64(tok64, h64), col64);
             break :blk b.loadF16AsF32(b.addU64(table_w, b.shlU64(idx64, 1)));
+        },
+        .f32 => blk: {
+            const idx64 = b.addU64(b.mulU64(tok64, h64), col64);
+            break :blk b.loadF32(b.addU64(table_w, b.shlU64(idx64, 2)));
         },
         .q4_g64_bf16, .q4_g64_f16 => blk: {
             const wpr64 = b.shrU(tu64, h64, b.constU64(3));
@@ -2406,7 +2411,7 @@ test "kernels_ops all spirv modules validate" {
         try verifyKernelModule(w2);
     }
 
-    const embed_modes = [_]EmbedMode{ .bf16, .f16, .q4_g64_bf16, .q4_g64_f16, .q8_g64_bf16, .q8_g64_f16 };
+    const embed_modes = [_]EmbedMode{ .bf16, .f16, .f32, .q4_g64_bf16, .q4_g64_f16, .q8_g64_bf16, .q8_g64_f16 };
     for (embed_modes) |em| {
         const w = try buildEmbedLookup(a, em);
         defer a.free(w);
