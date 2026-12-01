@@ -89,6 +89,26 @@ def relay_refuses(raw: str, path: str) -> str | None:
         return "this path is not forwarded to the engine"
     return None
 
+FORWARDED = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip")
+# engine routes that compile, install, remove or switch kernels: an installed kernel runs inside the engine's process
+MYELIN_CHANGES = {"install", "uninstall", "mode", "reset", "step", "check", "profile", "graph/fuse", "graph/inspect"}
+
+def owner_request(client_host: str | None, headers) -> bool:
+    """A caller on this machine itself: a loopback peer, asking for a loopback name, through no proxy.
+
+    A one-time share link hands out the same token, so the token alone cannot tell the owner from a guest.
+    """
+
+    if _host_of(client_host or "") not in LOOPBACK_NAMES or _host_of(headers.get("host", "")) not in LOOPBACK_NAMES:
+        return False
+    return not any(headers.get(h) for h in FORWARDED)
+
+def myelin_change(path: str) -> bool:
+    """Whether a relayed engine path (no /engine prefix) is one of Myelin's kernel-changing routes."""
+
+    p = path.strip("/").lower()
+    return p.startswith("v1/myelin/") and p.removeprefix("v1/myelin/") in MYELIN_CHANGES
+
 REDEEM_BYTES = 1024                         # the body of the one route open without the token
 
 VIEW, VIEW_COOKIE = "/living-view", "tfs_living_view"
@@ -96,4 +116,4 @@ VIEW, VIEW_COOKIE = "/living-view", "tfs_living_view"
 LOGS_STREAM, LOGS_COOKIE = "/api/engine/logs/stream", "tfs_logs"      # an EventSource sends no header: a cookie
 
 ENGINE_SETTINGS = ("engine_url", "remote", "model", "budget_fraction", "context", "thinking", "extra_args", "share",
-                   "api_key", "cortheon", "myelin", "myelin_sk")
+                   "api_key", "cortheon", "myelin")
