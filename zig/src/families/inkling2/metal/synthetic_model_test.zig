@@ -52,6 +52,7 @@ pub fn buildSyntheticModel(gpa: std.mem.Allocator) !*model_.Model {
     const m = try gpa.create(model_.Model);
     errdefer gpa.destroy(m);
     synthetic_model.init(m, syntheticConfig());
+    m.relbias_min = 0;
     m.device = try mtl.Device.init();
     errdefer m.device.deinit();
     m.queue = try m.device.queue();

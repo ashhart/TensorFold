@@ -373,14 +373,14 @@ fn sizes(rows: usize) [fields.len]usize {
     const fp = 4;
     const sc = tr * sample_slices * sample_kmax * fp;
     return .{
-        r * 4,                     r * 4,                                            r * 4,                                                max_segments * @sizeOf(ap.Seg),                               r * h * bf,  r * h * bf,           r * block_slots * h * bf,
-        r * block_slots * fp,      r * h * bf,                                       r * h * bf,                                           r * message_entries * h * fp,                                 r * h * fp,  3 * r * h * fp,       3 * r * h * fp,
-        r * h * fp,                r * h * fp,                                       r * h * bf,                                           r * h * bf,                                                   r * h * bf,  r * q * bf,           r * kv * bf,
-        r * kv * bf,               r * rel_width * bf,                               r * 24 * bf,                                          r * q * bf,                                                   r * kv * bf, r * kv * bf,          r * q * bf,
-        r * rel_width * bf,        r * 24 * max_attention_stride * ap.head_dim * fp, r * 24 * max_attention_stride * 2 * fp,               r * q * bf,                                                   r * h * bf,  r * h * bf,           r * h * bf,
-        r * experts_per_token * 4, r * experts_per_token * fp,                       r * experts_per_token * intermediate * bf,            r * experts_per_token * h * bf,                               r * h * bf,  r * h * bf,           r * vocabulary * fp,
-        r * 128 * fp,              3 * r * 2 * h * bf,                               3 * r * 64 * fp,                                      experts_plan.groupBytes(r, experts_per_token),                tr * 4 * 4,  tr * window_rows * 4, tr * 2 * 24 * ap.head_dim * fp,
-        tr * 24 * 16,              convStageBytes(r),                                visit_slots * 3 * max_segments * @sizeOf(InkConvSeg), visit_slots * 2 * max_segments * @sizeOf(glue.InkConvDynSeg), tr * 4,      sc,                   sc,
+        r * 4,                         r * 4,                                            r * 4,                                                max_segments * @sizeOf(ap.Seg),                               r * h * bf,  r * h * bf,           r * block_slots * h * bf,
+        r * block_slots * fp,          r * h * bf,                                       r * h * bf,                                           r * message_entries * h * fp,                                 r * h * fp,  3 * r * h * fp,       3 * r * h * fp,
+        r * h * fp,                    r * h * fp,                                       r * h * bf,                                           r * h * bf,                                                   r * h * bf,  r * q * bf,           r * kv * bf,
+        r * kv * bf,                   r * rel_width * bf,                               r * 24 * bf,                                          r * q * bf,                                                   r * kv * bf, r * kv * bf,          r * q * bf,
+        r * rel_width * bf,            r * 24 * max_attention_stride * ap.head_dim * fp, r * 24 * max_attention_stride * 2 * fp,               r * q * bf,                                                   r * h * bf,  r * h * bf,           r * h * bf,
+        r * experts_per_token * 4,     r * experts_per_token * fp,                       r * experts_per_token * intermediate * bf,            r * experts_per_token * h * bf,                               r * h * bf,  r * h * bf,           r * vocabulary * fp,
+        r * 128 * fp,                  3 * r * 2 * h * bf,                               3 * r * 64 * fp,                                      experts_plan.groupBytes(r, experts_per_token),                tr * 4 * 4,  tr * window_rows * 4, tr * 2 * 24 * ap.head_dim * fp,
+        tr * 24 * 16,                  convStageBytes(r),                                visit_slots * 3 * max_segments * @sizeOf(InkConvSeg), visit_slots * 2 * max_segments * @sizeOf(glue.InkConvDynSeg), tr * 4,      sc,                   sc,
         r * rb.heads * rb.extent * bf,
     };
 }

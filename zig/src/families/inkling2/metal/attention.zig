@@ -350,12 +350,6 @@ pub fn merge(k: *const Kernels, e: mtl.ComputeEncoder, launch: planning.Launch, 
     mergeRaw(k, e, r, l, launch.partials_rh, launch.subs, meta, part_o, part_ml, sink, gate, out);
 }
 
-pub fn attend(k: *const Kernels, e: mtl.ComputeEncoder, r: planning.Rows, l: planning.Layer, stride: u32, slots: usize, meta: RowMeta, q: Ref, kv: Cache, rel: Ref, proj: Ref, part_o: Ref, part_ml: Ref, sink: Ref, gate: Ref, out: Ref) !void {
-    const launch = try partials(k, e, r, l, stride, slots, meta, q, kv, rel, proj, part_o, part_ml);
-    e.barrier();
-    merge(k, e, launch, r, l, meta, part_o, part_ml, sink, gate, out);
-}
-
 pub fn attendTree(k: *const Kernels, e: mtl.ComputeEncoder, r: planning.Rows, l: planning.Layer, stride: u32, start: u32, meta: RowMeta, tree_paths: Ref, tail_o: Ref, tail_ml: Ref, q: Ref, kv: Cache, rel: Ref, proj: Ref, part_o: Ref, part_ml: Ref, sink: Ref, gate: Ref, out: Ref) !void {
     const launch = try planning.attendTree(r, l, stride, start);
     explain.reportTree(launch, r.rows);

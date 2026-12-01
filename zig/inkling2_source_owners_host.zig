@@ -1,4 +1,4 @@
-//! Independent byte identity receipt against the supplied main's assembled libraries.
+//! Byte identity receipts for the final combined assembled libraries.
 const std = @import("std");
 const ink = @import("inkling2_metal");
 const ks = @import("kernel_sources");

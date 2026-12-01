@@ -272,3 +272,41 @@ test "Inkling forward order: TFQ4 MoE and dense separate FWHT, gate/up, and down
     try expectEvent(&rd, 1, .barrier, null);
     try expectEvent(&rd, 2, .pass, tfq4_dense);
 }
+
+test "Inkling forward order: reusable relative bias is ready before cached partials" {
+    const attn = @import("src/families/inkling2/metal/attention.zig");
+    const ap = attn.planning;
+    const ar = struct {
+        fn make(id: usize) attn.Ref {
+            const value = ref(id);
+            return .{ .buf = value.buf, .off = value.off };
+        }
+    }.make;
+    var k: attn.Kernels = undefined;
+    k.rel_table = 201;
+    k.decode_gqa_cached = 202;
+    k.decode_cached = 203;
+    k.decode_gqa = 204;
+    k.decode = 205;
+    k.prompt = 206;
+    const rr: ap.Rows = .{ .rows = 1, .heads = 24, .kv_heads = 8, .last_pos = 245760, .streams = 1 };
+    const layer: ap.Layer = .{ .window = 0, .ring = 262144, .chunk = 16384, .tau = true };
+    const meta: attn.RowMeta = .{ .pos = ar(1), .seg_of = ar(2), .segs = ar(3) };
+    const kv: attn.Cache = .{ .k = ar(4), .v = ar(5) };
+    var rec: mtl.Record = .{};
+    const launch = try attn.partialsReusable(&k, mtl.ComputeEncoder{ .r = &rec }, rr, layer, 16, 0, meta, ar(6), kv, ar(7), ar(8), ar(9), ar(10), 245761, 1, false, true, ar(11));
+    try std.testing.expectEqual(ap.Path.decode_gqa, launch.path);
+    try std.testing.expectEqual(@as(usize, 3), rec.event_count);
+    try expectEvent(&rec, 0, .pass, 201);
+    try expectEvent(&rec, 1, .barrier, null);
+    try expectEvent(&rec, 2, .pass, 202);
+    try std.testing.expectEqual(@as(usize, 11), rec.passes[1].buffers[10].id);
+    rec = .{};
+    _ = try attn.partialsReusable(&k, mtl.ComputeEncoder{ .r = &rec }, rr, layer, 16, 0, meta, ar(6), kv, ar(7), ar(8), ar(9), ar(10), 245761, 1, false, false, ar(11));
+    try std.testing.expectEqual(@as(usize, 1), rec.event_count);
+    try expectEvent(&rec, 0, .pass, 206);
+    rec = .{};
+    _ = try attn.partialsReusable(&k, mtl.ComputeEncoder{ .r = &rec }, rr, layer, 16, 0, meta, ar(6), kv, ar(7), ar(8), ar(9), ar(10), 245761, 2, false, true, ar(11));
+    try std.testing.expectEqual(@as(usize, 1), rec.event_count);
+    try expectEvent(&rec, 0, .pass, 206);
+}
