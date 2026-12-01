@@ -320,26 +320,82 @@ __device__ __forceinline__ void combine(const int32_t* __restrict__ pick, const 
 } // namespace ink2o
 
 // Pair indices are row * slots + slot. Items hold a physical expert ID, a global member offset and a count.
+namespace ink2o {
+constexpr int kPlanExperts = 512; // modelopt.zig's max_experts; run() refuses more
+constexpr int kPlanBatch = 8;     // picks a lane loads before the warp walks them in pair order
+
+// Each lane's expert in this pair (-1: none), the lanes sharing it, and the warp's count of earlier same-expert lanes.
+struct Peer {
+  int e;
+  unsigned peers;
+  int rank;
+};
+
+__device__ __forceinline__ Peer peer(int e, int experts) {
+  const int lane = threadIdx.x;
+  const int id = (e >= 0 && e < experts) ? e : -1;
+  const unsigned peers = __match_any_sync(0xffffffffu, id);
+  return {id, peers, __popc(peers & ((1u << lane) - 1u))};
+}
+
+// Walk pairs in ascending order 32 at a time; `scatter` writes members at at[e] + rank, else at[e] counts.
+__device__ __forceinline__ void walk(const int32_t* pick, int pairs, int experts, int* at, int* members, bool scatter) {
+  const int lane = threadIdx.x;
+  for (int base = 0; base < pairs; base += 32 * kPlanBatch) {
+    int e[kPlanBatch];
+#pragma unroll
+    for (int b = 0; b < kPlanBatch; ++b) {
+      const int pair = base + 32 * b + lane;
+      e[b] = pair < pairs ? __ldg(pick + pair) : -1;
+    }
+#pragma unroll
+    for (int b = 0; b < kPlanBatch; ++b) {
+      const Peer p = peer(e[b], experts);
+      const int first = p.e >= 0 ? at[p.e] : 0;
+      if (scatter && p.e >= 0) members[first + p.rank] = base + 32 * b + lane;
+      __syncwarp();
+      if (p.e >= 0 && p.rank == 0) at[p.e] = first + __popc(p.peers);
+      __syncwarp();
+    }
+  }
+}
+} // namespace ink2o
+
+// One warp: per-expert counts, an exclusive scan for member and item offsets, then each pair scattered in pair order.
 extern "C" __global__ void __launch_bounds__(32) tf_ink2moe_plan(const int32_t* __restrict__ pick,
     int* __restrict__ items, int* __restrict__ members, int* __restrict__ item_count,
     int rows, int slots, int experts, int tile) {
-  if (blockIdx.x || threadIdx.x) return;
+  __shared__ int at[ink2o::kPlanExperts];
+  if (blockIdx.x) return;
+  const int lane = threadIdx.x;
   const int pairs = rows * slots;
-  int used = 0, at = 0;
-  for (int e = 0; e < experts; ++e) {
-    const int first = used;
-    for (int pair = 0; pair < pairs; ++pair) {
-      if (pick[pair] == e) members[used++] = pair;
+  for (int e = lane; e < experts; e += 32) at[e] = 0;
+  __syncwarp();
+  ink2o::walk(pick, pairs, experts, at, members, false);
+  int used = 0, made = 0;
+  for (int e0 = 0; e0 < experts; e0 += 32) {
+    const int e = e0 + lane;
+    const int count = e < experts ? at[e] : 0;
+    const int chunks = (count + tile - 1) / tile;
+    int m = count, c = chunks;
+#pragma unroll
+    for (int d = 1; d < 32; d <<= 1) {
+      const int pm = __shfl_up_sync(0xffffffffu, m, d), pc = __shfl_up_sync(0xffffffffu, c, d);
+      if (lane >= d) m += pm, c += pc;
     }
-    const int count = used - first;
-    for (int off = 0; off < count; off += tile) {
-      items[3 * at] = e;
-      items[3 * at + 1] = first + off;
-      items[3 * at + 2] = (count - off < tile) ? count - off : tile;
-      ++at;
+    const int first = used + m - count, item = made + c - chunks;
+    for (int j = 0; j < chunks; ++j) {
+      items[3 * (item + j)] = e;
+      items[3 * (item + j) + 1] = first + j * tile;
+      items[3 * (item + j) + 2] = min(count - j * tile, tile);
     }
+    if (e < experts) at[e] = first;
+    used += __shfl_sync(0xffffffffu, m, 31);
+    made += __shfl_sync(0xffffffffu, c, 31);
   }
-  *item_count = at;
+  __syncwarp();
+  ink2o::walk(pick, pairs, experts, at, members, true);
+  if (lane == 0) *item_count = made;
 }
 
 #define TF_INK2_MOE(NAME, RT, NT)                                                                                     \
