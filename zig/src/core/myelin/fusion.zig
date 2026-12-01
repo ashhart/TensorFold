@@ -348,8 +348,9 @@ pub fn renderProofJson(a: Allocator, p: *const FusionProof) ![]u8 {
     errdefer w.deinit();
     const o = &w.writer;
     try o.print("{{\"ok\":{},\"pass_id\":\"{s}\",\"width\":{d},\"compile_ms\":{d:.1},\"oracle_dispatches\":{d},\"fused_dispatches\":{d},\"oracle_us\":{d:.2},\"fused_us\":{d:.2},\"gain_pct\":{d:.2},\"bit_exact\":{},\"oracle_tgem\":{d},\"fused_tgem\":{d},\"fused_occ\":{d},\"tx_id\":{d},\"code_sha256\":\"{s}\",\"note\":", .{
-        p.ok, p.pass_id, p.width, p.compile_ms, p.oracle_dispatches, p.fused_dispatches,
-        p.oracle_us, p.fused_us, p.gain_pct, p.bit_exact, p.oracle_tgem, p.fused_tgem, p.fused_occ, p.tx_id, p.code_sha256,
+        p.ok,        p.pass_id,  p.width,       p.compile_ms, p.oracle_dispatches, p.fused_dispatches,
+        p.oracle_us, p.fused_us, p.gain_pct,    p.bit_exact,  p.oracle_tgem,       p.fused_tgem,
+        p.fused_occ, p.tx_id,    p.code_sha256,
     });
     try pol.writeJsonString(o, p.note_buf[0..p.note_len]);
     try o.writeByte('}');

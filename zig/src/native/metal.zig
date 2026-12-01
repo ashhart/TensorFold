@@ -181,7 +181,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (std.mem.eql(u8, o.model_type, "lfm2_moe")) return @import("lfm2_moe.zig").open(a, gpa, io, o, problem);
     if (!std.mem.eql(u8, o.model_type, "nemotron_h") and !std.mem.eql(u8, o.model_type, "nemotron_h_puzzle")) {
         if (try @import("day0_metal.zig").tryOpen(a, gpa, io, o, problem)) |opened| return opened;
-        if (problem.*.len == 0) problem.* = try @import("no_backend.zig").message(a, o.model_type); return null;
+        if (problem.*.len == 0) problem.* = try @import("no_backend.zig").message(a, o.model_type);
+        return null;
     }
     if (o.slide and mem_ctrl.useLegacyPocket()) if (try metal_slide.refusal(nemotron, a, io, o)) |why| {
         problem.* = why;
