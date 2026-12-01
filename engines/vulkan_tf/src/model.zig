@@ -12,6 +12,10 @@ const kops = @import("kernels_ops.zig");
 const kmoe = @import("kernels_moe.zig");
 const kpack = @import("kernels_pack.zig");
 const kprefill = @import("kernels_inkling2_prefill.zig");
+const tfq5 = @import("tfq5.zig");
+const ktfq5 = @import("kernels_tfq5.zig");
+const kergo = @import("kernels_ergo.zig");
+const ergo = @import("ergo.zig");
 const samp_mod = @import("sampler.zig");
 
 const ModelConfig = cfg_mod.ModelConfig;
@@ -186,6 +190,8 @@ const Pipelines = struct {
     gemm_wmma_128x64_qk4_256_k64_v4: ?Pipeline = null,
     fwht128: ?Pipeline = null,
     gemv_tfq3: [3]?Pipeline = .{ null, null, null },
+    tfq5_gemv: ?Pipeline = null,
+    ergo_pipes: ?ergo.ErgoPipelines = null,
     gemm_wmma_f16_nt: ?Pipeline = null,
     gemm_wmma_bf16: ?Pipeline = null,
     gemm_simd_f16: ?Pipeline = null,
@@ -224,6 +230,7 @@ const Pipelines = struct {
         var need_bf16 = false;
         var need_qk4 = false;
         var need_tfq3: [3]bool = .{ false, false, false };
+        var need_tfq5 = false;
         var need_q4: [3][2]bool = .{ .{ false, false }, .{ false, false }, .{ false, false } };
         var need_q8: [3][2]bool = .{ .{ false, false }, .{ false, false }, .{ false, false } };
         var need_norm: [3]bool = .{ false, false, false };
@@ -239,7 +246,7 @@ const Pipelines = struct {
         var has_mla = false;
 
         const markLinear = struct {
-            fn mark(lw: LinearWeight, nf16: *bool, nbf16: *bool, nqk4: *bool, ntfq3: *[3]bool, nq4: *[3][2]bool, nq8: *[3][2]bool) void {
+            fn mark(lw: LinearWeight, nf16: *bool, nbf16: *bool, nqk4: *bool, ntfq3: *[3]bool, ntfq5: *bool, nq4: *[3][2]bool, nq8: *[3][2]bool) void {
                 switch (lw.kind) {
                     .f16 => nf16.* = true,
                     .bf16 => nbf16.* = true,
@@ -247,6 +254,7 @@ const Pipelines = struct {
                     .tfq3 => {
                         if (tfq3BitIndex(lw.bits)) |ti| ntfq3[ti] = true;
                     },
+                    .tfq5 => ntfq5.* = true,
                     .q4 => {
                         if (gsIndex(lw.group_size)) |gi| nq4[gi][if (lw.scale_is_bf16) 1 else 0] = true;
                     },
@@ -258,10 +266,11 @@ const Pipelines = struct {
         }.mark;
 
         const markExpert = struct {
-            fn mark(ew: StackedExpertWeight, nqk4: *bool, nbf16: *bool, nq4: *[3][2]bool) void {
+            fn mark(ew: StackedExpertWeight, nqk4: *bool, nbf16: *bool, nq4: *[3][2]bool, ntfq5: *bool) void {
                 switch (ew.storage) {
                     .qk4 => nqk4.* = true,
                     .bf16 => nbf16.* = true,
+                    .tfq5 => ntfq5.* = true,
                     .q4 => {
                         if (gsIndex(ew.group_size)) |gi| nq4[gi][if (ew.scale_is_bf16) 1 else 0] = true;
                     },
@@ -269,10 +278,10 @@ const Pipelines = struct {
             }
         }.mark;
 
-        markLinear(w.lm_head, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+        markLinear(w.lm_head, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
         need_norm[@backingInt(w.final_norm.dtype)] = true;
 
-        for (w.layers) |lw| {
+        for (w.layers, 0..) |lw, li| {
             need_norm[@backingInt(lw.input_norm.dtype)] = true;
             need_norm[@backingInt(lw.post_attn_norm.dtype)] = true;
             if (lw.pre_ff_norm) |n| need_norm[@backingInt(n.dtype)] = true;
@@ -280,46 +289,51 @@ const Pipelines = struct {
 
             switch (lw.kind) {
                 .full => {
-                    if (c.use_mla) {
+                    if (c.arch == .ergo) {
+                        has_full = true;
+                        const elw = w.ergo_layers[li];
+                        markLinear(elw.wqkv, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                        markLinear(elw.wo, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                    } else if (c.use_mla) {
                         has_mla = true;
                         const ml = lw.mla;
                         if (ml.has_q_lora) {
-                            markLinear(ml.q_a_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                            markLinear(ml.q_b_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                            markLinear(ml.q_a_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                            markLinear(ml.q_b_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
                             need_norm[@backingInt(ml.q_a_norm.dtype)] = true;
                             if (ml.q_a_bias != null) need_bias = true;
                         } else {
-                            markLinear(ml.q_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                            markLinear(ml.q_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
                         }
-                        markLinear(ml.kv_a_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                        markLinear(ml.kv_b_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                        markLinear(ml.o_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                        markLinear(ml.kv_a_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                        markLinear(ml.kv_b_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                        markLinear(ml.o_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
                     } else {
                         has_full = true;
-                        markLinear(lw.full.q_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                        markLinear(lw.full.k_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                        if (lw.full.v_proj) |vp| markLinear(vp, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                        markLinear(lw.full.o_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                        markLinear(lw.full.q_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                        markLinear(lw.full.k_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                        if (lw.full.v_proj) |vp| markLinear(vp, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                        markLinear(lw.full.o_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
                         if (lw.full.q_bias != null or lw.full.k_bias != null or lw.full.v_bias != null) need_bias = true;
                     }
                 },
                 .linear => {
                     has_linear = true;
-                    markLinear(lw.linear.in_proj_qkv, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                    markLinear(lw.linear.in_proj_z, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                    markLinear(lw.linear.in_proj_a, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                    markLinear(lw.linear.in_proj_b, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                    markLinear(lw.linear.out_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                    markLinear(lw.linear.in_proj_qkv, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                    markLinear(lw.linear.in_proj_z, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                    markLinear(lw.linear.in_proj_a, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                    markLinear(lw.linear.in_proj_b, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                    markLinear(lw.linear.out_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
                 },
                 .mamba => {
                     has_mamba = true;
-                    markLinear(lw.mamba.in_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                    markLinear(lw.mamba.out_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                    markLinear(lw.mamba.in_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                    markLinear(lw.mamba.out_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
                 },
                 .short_conv => {
                     has_short_conv = true;
-                    markLinear(lw.short_conv.in_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                    markLinear(lw.short_conv.out_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                    markLinear(lw.short_conv.in_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                    markLinear(lw.short_conv.out_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
                     if (lw.short_conv.out_bias != null) need_bias = true;
                 },
                 .moe => {},
@@ -328,19 +342,19 @@ const Pipelines = struct {
             if (lw.is_moe or lw.kind == .moe) {
                 need_moe = true;
                 const mw = lw.moe;
-                markLinear(mw.gate_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                markExpert(mw.fc1_or_gate, &need_moe_qk4, &need_moe_bf16, &need_moe_q4);
-                if (mw.up) |up_e| markExpert(up_e, &need_moe_qk4, &need_moe_bf16, &need_moe_q4);
-                markExpert(mw.down, &need_moe_qk4, &need_moe_bf16, &need_moe_q4);
-                if (mw.shared_gate) |sg| markLinear(sg, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                if (mw.shared_up) |su| markLinear(su, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                if (mw.shared_down) |sd| markLinear(sd, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                if (mw.shared_gate_vec) |sgv| markLinear(sgv, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                markLinear(mw.gate_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                markExpert(mw.fc1_or_gate, &need_moe_qk4, &need_moe_bf16, &need_moe_q4, &need_tfq5);
+                if (mw.up) |up_e| markExpert(up_e, &need_moe_qk4, &need_moe_bf16, &need_moe_q4, &need_tfq5);
+                markExpert(mw.down, &need_moe_qk4, &need_moe_bf16, &need_moe_q4, &need_tfq5);
+                if (mw.shared_gate) |sg| markLinear(sg, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                if (mw.shared_up) |su| markLinear(su, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                if (mw.shared_down) |sd| markLinear(sd, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                if (mw.shared_gate_vec) |sgv| markLinear(sgv, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
             } else if (c.arch != .nemotron_h) {
-                if (lw.gate_up_proj) |gup| markLinear(gup, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                if (lw.gate_proj) |gp| markLinear(gp, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                if (lw.up_proj) |up| markLinear(up, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
-                markLinear(lw.down_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_q4, &need_q8);
+                if (lw.gate_up_proj) |gup| markLinear(gup, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                if (lw.gate_proj) |gp| markLinear(gp, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                if (lw.up_proj) |up| markLinear(up, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
+                markLinear(lw.down_proj, &need_f16, &need_bf16, &need_qk4, &need_tfq3, &need_tfq5, &need_q4, &need_q8);
             }
         }
 
@@ -460,6 +474,14 @@ const Pipelines = struct {
                 defer a.free(t5);
                 p.gemv_tfq3[2] = try ctx.createPipeline(t5, "gemv_tfq3_5b", true);
             }
+        }
+
+        if (c.arch == .ergo) {
+            p.ergo_pipes = try ergo.ErgoPipelines.compile(a, ctx, need_tfq5);
+        } else if (need_tfq5) {
+            const t5_spv = try ktfq5.spvTfq5Gemv(a);
+            defer a.free(t5_spv);
+            p.tfq5_gemv = try ctx.createPipeline(t5_spv, "tfq5_gemv", false);
         }
 
         if (need_f16) {
@@ -653,6 +675,8 @@ const Pipelines = struct {
         if (self.gemm_wmma_128x64_qk4_256_k64_v4) |x| self.ctx.destroyPipeline(x);
         if (self.fwht128) |x| self.ctx.destroyPipeline(x);
         for (self.gemv_tfq3) |opt| if (opt) |x| self.ctx.destroyPipeline(x);
+        if (self.tfq5_gemv) |x| self.ctx.destroyPipeline(x);
+        if (self.ergo_pipes) |*ep| ep.deinit();
         if (self.gemm_wmma_f16_nt) |x| self.ctx.destroyPipeline(x);
         if (self.gemm_wmma_bf16) |x| self.ctx.destroyPipeline(x);
         if (self.gemm_simd_f16) |x| self.ctx.destroyPipeline(x);
@@ -756,6 +780,7 @@ pub const Model = struct {
     moe_out_buf: Buffer = .{},
     moe_shared_out_buf: Buffer = .{},
     moe_shared_gate_buf: Buffer = .{},
+    ergo_qkv_buf: Buffer = .{},
 
     // Pillar #3 DFlash2 tap capture and VLM splice state.
     tap_layers: [max_tap_layers]u32 = @splat(0),
@@ -878,6 +903,10 @@ pub const Model = struct {
             m.kv_layer_stride = align256(@as(usize, max_context) * max_kv_out * 2);
             m.k_cache_buf = try m.allocDevScratch(n_full * m.kv_layer_stride);
             m.v_cache_buf = try m.allocDevScratch(n_full * m.kv_layer_stride);
+            if (c.arch == .ergo) {
+                const qkv_w = (c.num_heads + 2 * c.num_kv_heads) * c.head_dim;
+                m.ergo_qkv_buf = try m.allocDevScratch(mr * qkv_w * 4);
+            }
         }
 
         if (c.use_mla and n_full > 0) {
@@ -935,8 +964,9 @@ pub const Model = struct {
                 if (lw.moe.has_shared) has_shared_moe = true;
             }
         }
+        const mlp_up_dim = @max(inter, c.moe_shared_intermediate_size);
         m.mlp_gate_buf = try m.allocDevScratch(mr * inter * (if (has_fused_gu) @as(usize, 2) else 1) * 4);
-        m.mlp_up_buf = try m.allocDevScratch(mr * inter * 4);
+        m.mlp_up_buf = try m.allocDevScratch(mr * mlp_up_dim * 4);
 
         if (has_moe_any) {
             const n_exp = @max(c.n_routed_experts, 1);
@@ -1592,6 +1622,37 @@ pub const Model = struct {
         }
     }
 
+    fn dispatchTfq5Gemv(self: *const Model, enc: *gpu.Encoder, x_ref: BufferRef, lw: LinearWeight, y_ref: BufferRef, rows: u32) void {
+        const mat = lw.tfq5_mat.?;
+        const store = &self.w.tfq5_store.?;
+        const pipe = self.p.tfq5_gemv orelse self.p.ergo_pipes.?.tfq5_gemv.?;
+        var flags: u32 = mat.flags;
+        if (self.c.arch == .ergo) flags |= ktfq5.TFQ5_GEMV_FLAG_ROUND_BF16;
+        const gp = ktfq5.Tfq5GemvParams{
+            .R = mat.R,
+            .C = mat.C,
+            .orig_R = mat.orig_R,
+            .orig_C = mat.orig_C,
+            .rate_x2 = mat.rate_x2,
+            .flags = flags,
+            .rows = rows,
+            .ldx = mat.orig_C,
+            .ldo = mat.orig_R,
+        };
+        enc.setPipeline(pipe);
+        enc.setRef(mat.w_u32, 0);
+        enc.setRef(mat.scales_f16, 1);
+        enc.setBuffer(store.tables.lut_fp16_buf, 0, 2);
+        enc.setAddr(if (mat.hasSu()) mat.su_f16.gpu_addr else 0, 3);
+        enc.setAddr(if (mat.hasSv()) mat.sv_f16.gpu_addr else 0, 4);
+        enc.setRef(x_ref, 5);
+        enc.setRef(y_ref, 6);
+        enc.setAddr(if (mat.isPerRowblkRate()) mat.rowblk_rates_u8.gpu_addr else 0, 7);
+        enc.setAddr(if (mat.isPerRowblkRate()) mat.rowblk_word_offs_u64.gpu_addr else 0, 8);
+        enc.setValue(gp, 9);
+        enc.dispatchGroups(mat.R / 128, rows, 1);
+    }
+
     pub fn dispatchLinear(self: *const Model, enc: *gpu.Encoder, x_ref: BufferRef, lw: LinearWeight, y_ref: BufferRef, rows: u32, x_is_f16_ready: bool) bool {
         if (rows == 1) {
             switch (lw.kind) {
@@ -1640,6 +1701,9 @@ pub const Model = struct {
                     enc.setRef(y_ref, 4);
                     enc.setU32Pair(lw.k, lw.n, 5);
                     enc.dispatchGroups(ceilDiv(lw.n, kmath.GEMV_ROWS_PER_WG), 1, 1);
+                },
+                .tfq5 => {
+                    self.dispatchTfq5Gemv(enc, x_ref, lw, y_ref, 1);
                 },
                 .q4 => {
                     const gi = gsIndex(lw.group_size).?;
@@ -1807,6 +1871,10 @@ pub const Model = struct {
                     enc.setU32Pair(lw.k, lw.n, 5);
                     enc.dispatchGroups(gx, 1, 1);
                 }
+                return false;
+            },
+            .tfq5 => {
+                self.dispatchTfq5Gemv(enc, x_ref, lw, y_ref, rows);
                 return false;
             },
             .q4 => {
@@ -1999,6 +2067,7 @@ pub const Model = struct {
                 enc.setU32Pair(top_k, flags, 5);
                 enc.dispatchGroups(gx, top_k, rows);
             },
+            .tfq5 => unreachable,
         }
     }
 
@@ -2152,6 +2221,321 @@ pub const Model = struct {
         }
     }
 
+    fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_logits: bool, all_row_logits: bool) void {
+        const c = self.c;
+        const ep = &self.p.ergo_pipes.?;
+        const h: u32 = @intCast(c.hidden_size);
+        const inter: u32 = @intCast(c.intermediate_size);
+        const l_hd: u32 = @intCast(c.head_dim);
+        const l_kv: u32 = @intCast(c.num_kv_heads);
+        const top_k: u32 = @intCast(c.num_experts_per_tok);
+        const moe_inter: u32 = @intCast(c.moe_intermediate_size);
+
+        // Entry RMSNorm (eps=1e-12, BF16-rounded) leaving h_buf in lossless FP32.
+        enc.setPipeline(ep.rms_norm_bf16);
+        enc.setBuffer(self.h_buf, 0, 0);
+        enc.setRef(self.w.layers[0].input_norm.ref, 1);
+        enc.setBuffer(self.normed_buf, 0, 2);
+        enc.setU32Pair(h, rows, 3);
+        enc.setF32U32(c.rms_eps, @backingInt(self.w.layers[0].input_norm.dtype), 4);
+        enc.dispatchGroups(rows, 1, 1);
+        enc.barrier();
+
+        for (0..c.num_layers) |li| {
+            const lw = self.w.layers[li];
+            const elw = self.w.ergo_layers[li];
+            const k_cache_ref = self.k_cache_buf.view(li * self.kv_layer_stride);
+            const v_cache_ref = self.v_cache_buf.view(li * self.kv_layer_stride);
+            const is_local = c.layer_is_sliding[li];
+            const l_sw: u32 = if (is_local) @intCast(c.sliding_window) else 0;
+
+            // 1. Attention: wqkv -> QK-norm + interleaved RoPE (local) / NoPE (global) -> GQA -> wo
+            _ = self.dispatchLinear(enc, self.normed_buf.view(0), elw.wqkv, self.ergo_qkv_buf.view(0), rows, false);
+            enc.barrier();
+
+            const qk_flags: u32 = (if (is_local) kergo.ERGO_QK_FLAG_IS_LOCAL else 0) | kergo.ERGO_QK_FLAG_ROUND_BF16;
+            const qkp = kergo.ErgoQkRopeParams{
+                .n_heads = @intCast(c.num_heads),
+                .n_kv_heads = l_kv,
+                .head_dim = l_hd,
+                .pos = self.pos,
+                .rows = rows,
+                .ring_size = 0,
+                .flags = qk_flags,
+                .norm_dtype = @backingInt(elw.q_norm.dtype),
+                .rope_theta = @floatCast(c.rope_theta),
+                .eps = c.rms_eps,
+            };
+            enc.setPipeline(ep.qk_norm_rope);
+            enc.setBuffer(self.ergo_qkv_buf, 0, 0);
+            enc.setBuffer(self.q_buf, 0, 1);
+            enc.setRef(k_cache_ref, 2);
+            enc.setRef(v_cache_ref, 3);
+            enc.setRef(elw.q_norm.ref, 4);
+            enc.setRef(elw.k_norm.ref, 5);
+            enc.setRef(self.w.inv_freq, 6);
+            enc.setValue(qkp, 7);
+            enc.dispatchGroups(@as(u32, @intCast(c.num_heads)) + l_kv, rows, 1);
+            enc.barrier();
+
+            const scale = ergo.attentionScale(c.head_dim, is_local, c.global_attention_scale);
+            const ap = kops.AttnParams{
+                .n_heads = @intCast(c.num_heads),
+                .n_kv_heads = l_kv,
+                .head_dim = l_hd,
+                .kv_len = self.pos + rows,
+                .max_seq = self.max_context,
+                .sliding_window = l_sw,
+                .scale = scale,
+                .softcap = 0.0,
+            };
+            if (rows == 1) {
+                enc.setPipeline(self.p.gqa_decode_attn.?);
+                enc.setBuffer(self.q_buf, 0, 0);
+                enc.setRef(k_cache_ref, 1);
+                enc.setRef(v_cache_ref, 2);
+                enc.setBuffer(self.act_buf, 0, 3);
+                enc.setAddr(0, 4);
+                enc.setValue(ap, 5);
+                enc.setU32Pair(0, 0, 7);
+                enc.dispatchGroups(@intCast(c.num_heads), 1, 1);
+            } else {
+                enc.setPipeline(self.p.gqa_prefill_attn.?);
+                enc.setBuffer(self.q_buf, 0, 0);
+                enc.setRef(k_cache_ref, 1);
+                enc.setRef(v_cache_ref, 2);
+                enc.setBuffer(self.act_buf, 0, 3);
+                enc.setAddr(0, 4);
+                enc.setValue(ap, 5);
+                enc.setU32Pair(self.pos, rows, 6);
+                enc.setU32Pair(0, 0, 7);
+                enc.dispatchGroups(@intCast(c.num_heads), rows, 1);
+            }
+            enc.barrier();
+
+            _ = self.dispatchLinear(enc, self.act_buf.view(0), elw.wo, self.delta_buf.view(0), rows, false);
+            enc.barrier();
+
+            // 2. Post-attention gated spherical ErgoResidual + pre-FFN RMSNorm (FP32 residual preserved!)
+            const attn_rp = kergo.ErgoResidualNormParams{
+                .hidden = h,
+                .rows = rows,
+                .eps = c.rms_eps,
+                .flags = kergo.ERGO_RES_FLAG_ROUND_NEXT_BF16,
+                .post_w_dtype = @backingInt(lw.post_attn_norm.dtype),
+                .next_w_dtype = @backingInt(lw.pre_ff_norm.?.dtype),
+                .shared_scale_dtype = 2,
+            };
+            enc.setPipeline(ep.residual_norm);
+            enc.setBuffer(self.delta_buf, 0, 0);
+            enc.setBuffer(self.h_buf, 0, 1);
+            enc.setRef(lw.post_attn_norm.ref, 2);
+            enc.setRef(elw.post_attn_res.alpha, 3);
+            enc.setRef(elw.post_attn_res.beta, 4);
+            enc.setRef(lw.pre_ff_norm.?.ref, 5);
+            enc.setBuffer(self.normed_buf, 0, 6);
+            enc.setAddr(0, 7);
+            enc.setAddr(0, 8);
+            enc.setValue(attn_rp, 9);
+            enc.dispatchGroups(rows, 1, 1);
+            enc.barrier();
+
+            // 3. FFN: Layer 0 dense non-gated ReLU^2, Layers 1..63 Ergo MoE + BF16 shared expert
+            if (!lw.is_moe) {
+                _ = self.dispatchLinear(enc, self.normed_buf.view(0), lw.up_proj.?, self.mlp_up_buf.view(0), rows, false);
+                enc.barrier();
+
+                const n_elems = rows * inter;
+                enc.setPipeline(ep.relu2);
+                enc.setBuffer(self.mlp_up_buf, 0, 0);
+                enc.setBuffer(self.mlp_up_buf, 0, 1);
+                enc.setU32Pair(n_elems, kergo.ERGO_RELU2_FLAG_ROUND_BF16, 2);
+                enc.dispatchGroups(ceilDiv(n_elems, kergo.WG_SIZE), 1, 1);
+                enc.barrier();
+
+                _ = self.dispatchLinear(enc, self.mlp_up_buf.view(0), lw.down_proj, self.delta_buf.view(0), rows, false);
+                enc.barrier();
+            } else {
+                const mw = lw.moe;
+
+                // 3a. Router logits + sigmoid + router_bias top-k selection
+                _ = self.dispatchLinear(enc, self.normed_buf.view(0), mw.gate_proj, self.moe_logits_buf.view(0), rows, false);
+                enc.barrier();
+
+                const rtp = kergo.ErgoRouterParams{
+                    .num_experts = @intCast(c.n_routed_experts),
+                    .top_k = top_k,
+                    .rows = rows,
+                    .bias_dtype = if (mw.gate_bias) |gb| @backingInt(gb.dtype) else 0,
+                    .routed_scaling_factor = c.routed_scaling_factor,
+                };
+                enc.setPipeline(ep.sigmoid_topk_router);
+                enc.setBuffer(self.moe_logits_buf, 0, 0);
+                enc.setAddr(if (mw.gate_bias) |gb| gb.ref.gpu_addr else 0, 1);
+                enc.setBuffer(self.moe_ids_buf, 0, 2);
+                enc.setBuffer(self.moe_weights_buf, 0, 3);
+                enc.setValue(rtp, 4);
+                enc.dispatchGroups(rows, 1, 1);
+                enc.barrier();
+
+                // 3b. Routed experts (native TFQ5 2-proj MoE or BF16 fallback)
+                if (elw.tfq5_moe) |ml| {
+                    const store = &self.w.tfq5_store.?;
+                    const mp = ktfq5.Tfq5MoeParams{
+                        .hidden = ml.hidden_size,
+                        .inter = ml.moe_inter,
+                        .orig_hidden = ml.orig_hidden,
+                        .orig_inter = ml.orig_inter,
+                        .num_experts = ml.num_experts,
+                        .top_k = top_k,
+                        .rows = rows,
+                        .flags = ktfq5.TFQ5_MOE_FLAG_ROUND_BF16,
+                        .eps = c.rms_eps,
+                        .scale_dtype = @backingInt(elw.expert_output_norm.?.dtype),
+                    };
+                    const su_sv_addr: u64 = if (ml.su_sv_buf) |b| b.gpu_addr else 0;
+
+                    enc.setPipeline(ep.tfq5_moe_up_relu2.?);
+                    enc.setBuffer(ml.weights_buf, 0, 0);
+                    enc.setBuffer(ml.scales_buf, 0, 1);
+                    enc.setAddr(su_sv_addr, 2);
+                    enc.setBuffer(ml.metas_buf, 0, 3);
+                    enc.setBuffer(store.tables.lut_fp16_buf, 0, 4);
+                    enc.setBuffer(self.normed_buf, 0, 5);
+                    enc.setBuffer(self.moe_ids_buf, 0, 6);
+                    enc.setBuffer(self.moe_act_buf, 0, 7);
+                    enc.setValue(mp, 8);
+                    enc.dispatchGroups(ml.moe_inter / 128, top_k, rows);
+                    enc.barrier();
+
+                    enc.setPipeline(ep.tfq5_moe_down.?);
+                    enc.setBuffer(ml.weights_buf, 0, 0);
+                    enc.setBuffer(ml.scales_buf, 0, 1);
+                    enc.setAddr(su_sv_addr, 2);
+                    enc.setBuffer(ml.metas_buf, 0, 3);
+                    enc.setBuffer(store.tables.lut_fp16_buf, 0, 4);
+                    enc.setBuffer(self.moe_act_buf, 0, 5);
+                    enc.setBuffer(self.moe_ids_buf, 0, 6);
+                    enc.setBuffer(self.moe_out_buf, 0, 7);
+                    enc.setValue(mp, 8);
+                    enc.dispatchGroups(ml.hidden_size / 128, top_k, rows);
+                    enc.barrier();
+                } else {
+                    self.dispatchMoeExpert(enc, self.normed_buf.view(0), mw.fc1_or_gate, self.moe_ids_buf.view(0), self.moe_gate_buf.view(0), rows, top_k, 0);
+                    enc.barrier();
+
+                    const act_elems = rows * top_k * moe_inter;
+                    enc.setPipeline(ep.relu2);
+                    enc.setBuffer(self.moe_gate_buf, 0, 0);
+                    enc.setBuffer(self.moe_act_buf, 0, 1);
+                    enc.setU32Pair(act_elems, kergo.ERGO_RELU2_FLAG_ROUND_BF16, 2);
+                    enc.dispatchGroups(ceilDiv(act_elems, kergo.WG_SIZE), 1, 1);
+                    enc.barrier();
+
+                    self.dispatchMoeExpert(enc, self.moe_act_buf.view(0), mw.down, self.moe_ids_buf.view(0), self.moe_out_buf.view(0), rows, top_k, kmoe.MOE_GEMV_FLAG_PER_SLOT_X);
+                    enc.barrier();
+                }
+
+                // 3c. Per-expert output RMSNorm (eps=1e-12, BF16) BEFORE weighted top-8 FP32 sum
+                const exp_norm = elw.expert_output_norm.?;
+                const esp = kergo.ErgoExpertSumParams{
+                    .hidden = h,
+                    .num_experts = @intCast(c.n_routed_experts),
+                    .top_k = top_k,
+                    .rows = rows,
+                    .eps = c.rms_eps,
+                    .scale_dtype = @backingInt(exp_norm.dtype),
+                    .round_bf16 = 1,
+                };
+                enc.setPipeline(ep.expert_rmsnorm_sum);
+                enc.setBuffer(self.moe_out_buf, 0, 0);
+                enc.setRef(exp_norm.ref, 1);
+                enc.setBuffer(self.moe_ids_buf, 0, 2);
+                enc.setBuffer(self.moe_weights_buf, 0, 3);
+                enc.setBuffer(self.delta_buf, 0, 4);
+                enc.setValue(esp, 5);
+                enc.dispatchGroups(rows, 1, 1);
+                enc.barrier();
+
+                // 3d. BF16 Shared Expert (non-gated ReLU^2; output RMSNorm fused into post-FFN residual_norm)
+                const su = mw.shared_up.?;
+                const sd = mw.shared_down.?;
+                _ = self.dispatchLinear(enc, self.normed_buf.view(0), su, self.mlp_up_buf.view(0), rows, false);
+                enc.barrier();
+
+                const sh_elems = rows * su.n;
+                enc.setPipeline(ep.relu2);
+                enc.setBuffer(self.mlp_up_buf, 0, 0);
+                enc.setBuffer(self.mlp_up_buf, 0, 1);
+                enc.setU32Pair(sh_elems, kergo.ERGO_RELU2_FLAG_ROUND_BF16, 2);
+                enc.dispatchGroups(ceilDiv(sh_elems, kergo.WG_SIZE), 1, 1);
+                enc.barrier();
+
+                _ = self.dispatchLinear(enc, self.mlp_up_buf.view(0), sd, self.moe_shared_out_buf.view(0), rows, false);
+                enc.barrier();
+            }
+
+            // 4. Post-FFN Residual + Shared Output RMSNorm + next layer input_norm (or final_norm)
+            const has_sh = lw.is_moe;
+            const sh_flag: u32 = if (has_sh) kergo.ERGO_RES_FLAG_HAS_SHARED else 0;
+            const sh_scale_addr: u64 = if (has_sh) elw.shared_output_norm.?.ref.gpu_addr else 0;
+            const sh_scale_dt: u32 = if (has_sh) @backingInt(elw.shared_output_norm.?.dtype) else 2;
+
+            if (li + 1 < c.num_layers) {
+                const next_w = self.w.layers[li + 1].input_norm;
+                const ffn_rp = kergo.ErgoResidualNormParams{
+                    .hidden = h,
+                    .rows = rows,
+                    .eps = c.rms_eps,
+                    .flags = sh_flag | kergo.ERGO_RES_FLAG_ROUND_NEXT_BF16,
+                    .post_w_dtype = @backingInt(lw.post_ff_norm.?.dtype),
+                    .next_w_dtype = @backingInt(next_w.dtype),
+                    .shared_scale_dtype = sh_scale_dt,
+                };
+                enc.setPipeline(ep.residual_norm);
+                enc.setBuffer(self.delta_buf, 0, 0);
+                enc.setBuffer(self.h_buf, 0, 1);
+                enc.setRef(lw.post_ff_norm.?.ref, 2);
+                enc.setRef(elw.post_ffn_res.alpha, 3);
+                enc.setRef(elw.post_ffn_res.beta, 4);
+                enc.setRef(next_w.ref, 5);
+                enc.setBuffer(self.normed_buf, 0, 6);
+                enc.setAddr(if (has_sh) self.moe_shared_out_buf.gpu_addr else 0, 7);
+                enc.setAddr(sh_scale_addr, 8);
+                enc.setValue(ffn_rp, 9);
+                enc.dispatchGroups(rows, 1, 1);
+                enc.barrier();
+                self.captureTapIfNeeded(enc, li, rows);
+            } else if (want_logits) {
+                const norm_rows: u32 = if (all_row_logits) rows else 1;
+                const row_off: usize = if (all_row_logits) 0 else @as(usize, rows - 1) * @as(usize, h) * 4;
+                const ffn_rp = kergo.ErgoResidualNormParams{
+                    .hidden = h,
+                    .rows = norm_rows,
+                    .eps = c.rms_eps,
+                    .flags = sh_flag | kergo.ERGO_RES_FLAG_ROUND_NEXT_BF16,
+                    .post_w_dtype = @backingInt(lw.post_ff_norm.?.dtype),
+                    .next_w_dtype = @backingInt(self.w.final_norm.dtype),
+                    .shared_scale_dtype = sh_scale_dt,
+                };
+                enc.setPipeline(ep.residual_norm);
+                enc.setRef(self.delta_buf.view(row_off), 0);
+                enc.setRef(self.h_buf.view(row_off), 1);
+                enc.setRef(lw.post_ff_norm.?.ref, 2);
+                enc.setRef(elw.post_ffn_res.alpha, 3);
+                enc.setRef(elw.post_ffn_res.beta, 4);
+                enc.setRef(self.w.final_norm.ref, 5);
+                enc.setBuffer(self.normed_buf, 0, 6);
+                enc.setAddr(if (has_sh) self.moe_shared_out_buf.view(row_off).gpu_addr else 0, 7);
+                enc.setAddr(sh_scale_addr, 8);
+                enc.setValue(ffn_rp, 9);
+                enc.dispatchGroups(norm_rows, 1, 1);
+                enc.barrier();
+                if (self.taps_buf != null and all_row_logits) self.captureTapIfNeeded(enc, li, rows);
+            }
+        }
+    }
+
     fn forwardInternal(self: *Model, tokens: []const u32, want_logits: bool, all_row_logits: bool, advance_pos: bool) !u32 {
         if (tokens.len == 0) return error.EmptyPrompt;
         if (tokens.len > self.max_rows) return error.BatchTooLarge;
@@ -2215,16 +2599,19 @@ pub const Model = struct {
             enc.barrier();
         }
 
-        // 2. Layer 0 input norm -> normed_buf.
-        self.dispatchRmsNorm(&enc, self.h_buf.view(0), self.w.layers[0].input_norm, self.normed_buf.view(0), h, rows, plus_one);
-        enc.barrier();
+        // 2. Layer 0..L-1 transformer stack (dedicated Ergo path or standard transformer stack).
+        if (c.arch == .ergo) {
+            self.forwardErgoLayers(&enc, rows, want_logits, all_row_logits);
+        } else {
+            self.dispatchRmsNorm(&enc, self.h_buf.view(0), self.w.layers[0].input_norm, self.normed_buf.view(0), h, rows, plus_one);
+            enc.barrier();
 
-        var full_idx: usize = 0;
-        var lin_idx: usize = 0;
-        var mamba_idx: usize = 0;
-        var sc_idx: usize = 0;
+            var full_idx: usize = 0;
+            var lin_idx: usize = 0;
+            var mamba_idx: usize = 0;
+            var sc_idx: usize = 0;
 
-        for (0..c.num_layers) |li| {
+            for (0..c.num_layers) |li| {
             const lw = self.w.layers[li];
 
             if (lw.kind == .full and c.use_mla) {
@@ -2683,6 +3070,7 @@ pub const Model = struct {
                 if (write_sum != 0) self.captureTapIfNeeded(&enc, li, rows);
             }
         }
+        }
 
         // 3. LM head + optional softcap + GPU argmax on final token (or all rows for verify).
         if (want_logits) {
@@ -2918,4 +3306,8 @@ test "chooseSplitK heuristics" {
 test "model ref all decls" {
     std.testing.refAllDecls(Model);
     std.testing.refAllDecls(Pipelines);
+    std.testing.refAllDecls(tfq5);
+    std.testing.refAllDecls(ktfq5);
+    std.testing.refAllDecls(kergo);
+    std.testing.refAllDecls(ergo);
 }

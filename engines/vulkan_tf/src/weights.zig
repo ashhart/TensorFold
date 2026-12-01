@@ -1,4 +1,4 @@
-// Safetensors, GGUF, TFQ3 (.tffpw), and QK4 (.vktf) weight loader for Vulkan GPU buffers.
+// Safetensors, GGUF, TFQ3 (.tffpw), TFQ5 (.tffp5), and QK4 (.vktf) weight loader for Vulkan GPU buffers.
 const std = @import("std");
 const gpu = @import("gpu.zig");
 const os = @import("os.zig");
@@ -9,6 +9,8 @@ const kops = @import("kernels_ops.zig");
 const kpack = @import("kernels_pack.zig");
 const pcache = @import("pack_cache.zig");
 const tfq3 = @import("tfq3.zig");
+const tfq5 = @import("tfq5.zig");
+const ergo = @import("ergo.zig");
 
 const ModelConfig = cfg_mod.ModelConfig;
 const LayerKind = cfg_mod.LayerKind;
@@ -34,6 +36,7 @@ pub const LinearKind = enum {
     q8,
     qk4,
     tfq3,
+    tfq5,
 };
 
 pub const LinearWeight = struct {
@@ -47,6 +50,7 @@ pub const LinearWeight = struct {
     scale_is_bf16: bool = true,
     bits: u8 = 4,
     fwht_rotated: bool = false,
+    tfq5_mat: ?tfq5.Tfq5Matrix = null,
 };
 
 pub const NormWeight = struct {
@@ -123,6 +127,19 @@ pub const ExpertStorage = enum {
     qk4,
     q4,
     bf16,
+    tfq5,
+};
+
+pub const ErgoLayerWeights = struct {
+    wqkv: LinearWeight = undefined,
+    wo: LinearWeight = undefined,
+    q_norm: NormWeight = .{ .ref = .{}, .dtype = .bf16 },
+    k_norm: NormWeight = .{ .ref = .{}, .dtype = .bf16 },
+    post_attn_res: ergo.ErgoResidualCoeffs = .{},
+    post_ffn_res: ergo.ErgoResidualCoeffs = .{},
+    expert_output_norm: ?NormWeight = null,
+    shared_output_norm: ?NormWeight = null,
+    tfq5_moe: ?*const tfq5.Tfq5MoeLayer = null,
 };
 
 pub const StackedExpertWeight = struct {
@@ -177,10 +194,12 @@ pub const ModelWeights = struct {
     keep_maps: std.ArrayList([]const u8) = .empty,
     pack_cache: ?pcache.PackCache = null,
     tfq3_store: ?tfq3.Store = null,
+    tfq5_store: ?tfq5.Store = null,
     embed: EmbedWeight,
     final_norm: NormWeight,
     lm_head: LinearWeight,
     layers: []LayerWeights,
+    ergo_layers: []ErgoLayerWeights = &.{},
     inv_freq: BufferRef,
     inv_freq_local: BufferRef,
     norm_plus_one: bool = false,
@@ -189,8 +208,10 @@ pub const ModelWeights = struct {
     qk4_packed_tensors: usize = 0,
     qk4_cache_hits: usize = 0,
     tfq3_tensors: usize = 0,
+    tfq5_tensors: usize = 0,
 
     pub fn deinit(self: *ModelWeights) void {
+        if (self.ergo_layers.len > 0) self.a.free(self.ergo_layers);
         self.a.free(self.layers);
         for (self.buffers.items) |b| self.ctx.freeBuffer(b);
         self.buffers.deinit(self.a);
@@ -198,6 +219,7 @@ pub const ModelWeights = struct {
         self.keep_maps.deinit(self.a);
         if (self.pack_cache) |*pc| pc.deinit();
         if (self.tfq3_store) |*ts| ts.deinit();
+        if (self.tfq5_store) |*ts| ts.deinit();
     }
 
     pub fn load(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, model_dir: []const u8, force_zero_copy: bool) !ModelWeights {
@@ -207,6 +229,9 @@ pub const ModelWeights = struct {
     pub fn loadEx(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, model_dir: []const u8, opts: LoadOptions) !ModelWeights {
         var tfq3_opt = try tfq3.Store.open(a, ctx, model_dir, opts.force_zero_copy);
         errdefer if (tfq3_opt) |*ts| ts.deinit();
+
+        var tfq5_opt = try tfq5.Store.open(a, ctx, model_dir, opts.force_zero_copy);
+        errdefer if (tfq5_opt) |*ts| ts.deinit();
 
         const allow_pack = !opts.no_pack and !pcache.isDisabled();
         var cache_opt: ?pcache.PackCache = if (allow_pack)
@@ -242,6 +267,7 @@ pub const ModelWeights = struct {
             .allow_pack = allow_pack,
             .cache = if (cache_opt) |*pc| pc else null,
             .tfq3_store = if (tfq3_opt) |*ts| ts else null,
+            .tfq5_store = if (tfq5_opt) |*ts| ts else null,
             .writer = pcache.Writer.init(a),
             .writer_ok = allow_pack and (cache_opt == null),
         };
@@ -251,12 +277,23 @@ pub const ModelWeights = struct {
         errdefer a.free(layers);
         for (layers) |*lw| lw.* = .{};
 
+        var ergo_layers: []ErgoLayerWeights = &.{};
+        errdefer if (ergo_layers.len > 0) a.free(ergo_layers);
+
         var embed: EmbedWeight = undefined;
         var final_norm: NormWeight = undefined;
         var lm_head: LinearWeight = undefined;
         var norm_plus_one = c.rms_norm_add_one;
 
-        if (c.arch == .nemotron_h) {
+        if (c.arch == .ergo) {
+            ergo_layers = try a.alloc(ErgoLayerWeights, c.num_layers);
+            for (ergo_layers) |*elw| elw.* = .{};
+            const er = try loadErgo(&arena, &pctx, &ckpt, c, layers, ergo_layers);
+            embed = er.embed;
+            final_norm = er.final_norm;
+            lm_head = er.lm_head;
+            norm_plus_one = false;
+        } else if (c.arch == .nemotron_h) {
             const nem = try loadNemotronH(&arena, &pctx, &ckpt, c, layers);
             embed = nem.embed;
             final_norm = nem.final_norm;
@@ -294,7 +331,9 @@ pub const ModelWeights = struct {
             const eb_opt = getPrefixedOpt(&ckpt, prefix, "embed_tokens.biases");
             embed = try loadEmbed(&arena, ew, es_opt, eb_opt, c.vocab_size, c.hidden_size);
 
-            if (pctx.findTfq3("lm_head", c.vocab_size, c.hidden_size)) |th| {
+            if (pctx.findTfq5("lm_head", c.vocab_size, c.hidden_size)) |th| {
+                lm_head = th;
+            } else if (pctx.findTfq3("lm_head", c.vocab_size, c.hidden_size)) |th| {
                 lm_head = th;
             } else {
                 const tied_head = c.tie_word_embeddings or (getPrefixedOpt(&ckpt, head_prefix, "lm_head.weight") == null);
@@ -302,7 +341,7 @@ pub const ModelWeights = struct {
                     if (allow_pack and es_opt != null and eb_opt != null and (c.hidden_size % kpack.QK4_TILE_ELEMS) == 0) {
                         lm_head = try loadLinearFromTensors(&arena, &pctx, "lm_head", ew, es_opt, eb_opt, c.vocab_size, c.hidden_size);
                     } else {
-                        lm_head = tiedLmHeadFromEmbed(embed, c.vocab_size, c.hidden_size);
+                        lm_head = try tiedLmHeadFromEmbed(embed, c.vocab_size, c.hidden_size);
                     }
                 } else {
                     const hw = try getPrefixed(&ckpt, head_prefix, "lm_head.weight");
@@ -414,6 +453,10 @@ pub const ModelWeights = struct {
             total_bytes += ts.total_bytes;
             zero_copy_bytes += ts.zero_copy_bytes;
         }
+        if (tfq5_opt) |ts| {
+            total_bytes += ts.total_bytes;
+            zero_copy_bytes += ts.zero_copy_bytes;
+        }
         arena.ext_shards.deinit(a);
 
         return .{
@@ -423,10 +466,12 @@ pub const ModelWeights = struct {
             .keep_maps = keep_maps,
             .pack_cache = cache_opt,
             .tfq3_store = tfq3_opt,
+            .tfq5_store = tfq5_opt,
             .embed = embed,
             .final_norm = final_norm,
             .lm_head = lm_head,
             .layers = layers,
+            .ergo_layers = ergo_layers,
             .inv_freq = rope_refs.global,
             .inv_freq_local = rope_refs.local,
             .norm_plus_one = norm_plus_one,
@@ -435,6 +480,7 @@ pub const ModelWeights = struct {
             .qk4_packed_tensors = pctx.packed_count,
             .qk4_cache_hits = pctx.cache_hits,
             .tfq3_tensors = pctx.tfq3_hits,
+            .tfq5_tensors = pctx.tfq5_hits,
         };
     }
 
@@ -486,7 +532,7 @@ pub const ModelWeights = struct {
         else if (allow_pack and isQuantizedGgmlType(tok_t.ggml_type) and (c.hidden_size % kpack.QK4_TILE_ELEMS) == 0)
             try loadGgufLinear(&arena, &pctx, gf, "lm_head", "token_embd.weight", c.vocab_size, c.hidden_size)
         else
-            tiedLmHeadFromEmbed(embed, c.vocab_size, c.hidden_size);
+            try tiedLmHeadFromEmbed(embed, c.vocab_size, c.hidden_size);
 
         const final_norm = try loadGgufNorm(&arena, gf, "output_norm.weight");
 
@@ -612,12 +658,14 @@ const PackContext = struct {
     allow_pack: bool = true,
     cache: ?*const pcache.PackCache = null,
     tfq3_store: ?*const tfq3.Store = null,
+    tfq5_store: ?*const tfq5.Store = null,
     writer: pcache.Writer,
     writer_ok: bool = false,
     pipes: [3][2]?gpu.Pipeline = .{ .{ null, null }, .{ null, null }, .{ null, null } },
     packed_count: usize = 0,
     cache_hits: usize = 0,
     tfq3_hits: usize = 0,
+    tfq5_hits: usize = 0,
     writer_bytes: usize = 0,
 
     fn deinit(self: *PackContext) void {
@@ -627,6 +675,31 @@ const PackContext = struct {
             }
         }
         self.writer.deinit();
+    }
+
+    fn findTfq5(self: *PackContext, canon_key: []const u8, n: usize, k: usize) ?LinearWeight {
+        const ts = self.tfq5_store orelse return null;
+        const mat = ts.findDense(canon_key, n, k) orelse return null;
+        self.tfq5_hits += 1;
+        return .{
+            .kind = .tfq5,
+            .w = mat.w_u32,
+            .scales = mat.scales_f16,
+            .n = mat.orig_R,
+            .k = mat.orig_C,
+            .group_size = 128,
+            .scale_is_bf16 = false,
+            .bits = @intCast(mat.rate_x2),
+            .fwht_rotated = true,
+            .tfq5_mat = mat,
+        };
+    }
+
+    fn hasTfq5Layer(self: *const PackContext, li: usize, mod: []const u8, n: usize, k: usize) bool {
+        const ts = self.tfq5_store orelse return false;
+        var kb: [160]u8 = undefined;
+        const key = std.fmt.bufPrint(&kb, "layers.{d}.{s}", .{ li, mod }) catch return false;
+        return ts.findDense(key, n, k) != null;
     }
 
     fn findTfq3(self: *PackContext, canon_key: []const u8, n: usize, k: usize) ?LinearWeight {
@@ -1059,12 +1132,13 @@ fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt: ?st
     return error.UnsupportedDType;
 }
 
-fn tiedLmHeadFromEmbed(embed: EmbedWeight, vocab: usize, hidden: usize) LinearWeight {
+fn tiedLmHeadFromEmbed(embed: EmbedWeight, vocab: usize, hidden: usize) !LinearWeight {
     const n: u32 = @intCast(vocab);
     const k: u32 = @intCast(hidden);
     return switch (embed.mode) {
         .bf16 => .{ .kind = .bf16, .w = embed.codes, .n = n, .k = k },
         .f16 => .{ .kind = .f16, .w = embed.codes, .n = n, .k = k },
+        .f32 => error.UnsupportedDType,
         .q4_g64_bf16 => .{ .kind = .q4, .w = embed.codes, .scales = embed.scales, .biases = embed.biases, .n = n, .k = k, .group_size = 64, .scale_is_bf16 = true },
         .q4_g64_f16 => .{ .kind = .q4, .w = embed.codes, .scales = embed.scales, .biases = embed.biases, .n = n, .k = k, .group_size = 64, .scale_is_bf16 = false },
         .q8_g64_bf16 => .{ .kind = .q8, .w = embed.codes, .scales = embed.scales, .biases = embed.biases, .n = n, .k = k, .group_size = 64, .scale_is_bf16 = true, .bits = 8 },
@@ -1193,6 +1267,7 @@ fn loadLinearLayer(
 ) !LinearWeight {
     var kb: [160]u8 = undefined;
     const canon = std.fmt.bufPrint(&kb, "layers.{d}.{s}", .{ li, mod }) catch return error.NameTooLong;
+    if (pctx.findTfq5(canon, expected_n, expected_k)) |tl| return tl;
     if (pctx.findTfq3(canon, expected_n, expected_k)) |tl| return tl;
     if (pctx.allow_pack) {
         if (pctx.findCachedQk4(canon, expected_n, expected_k)) |ref| {
@@ -1935,7 +2010,9 @@ fn loadNemotronH(
     const eb_opt = ckpt.getOptional("backbone.embeddings.biases");
     const embed = try loadEmbed(arena, ew, es_opt, eb_opt, c.vocab_size, c.hidden_size);
 
-    const lm_head = if (pctx.findTfq3("lm_head", c.vocab_size, c.hidden_size)) |th|
+    const lm_head = if (pctx.findTfq5("lm_head", c.vocab_size, c.hidden_size)) |th|
+        th
+    else if (pctx.findTfq3("lm_head", c.vocab_size, c.hidden_size)) |th|
         th
     else blk: {
         const tied = c.tie_word_embeddings or (ckpt.getOptional("lm_head.weight") == null);
@@ -1943,7 +2020,7 @@ fn loadNemotronH(
             if (pctx.allow_pack and es_opt != null and eb_opt != null and (c.hidden_size % kpack.QK4_TILE_ELEMS) == 0) {
                 break :blk try loadLinearFromTensors(arena, pctx, "lm_head", ew, es_opt, eb_opt, c.vocab_size, c.hidden_size);
             }
-            break :blk tiedLmHeadFromEmbed(embed, c.vocab_size, c.hidden_size);
+            break :blk try tiedLmHeadFromEmbed(embed, c.vocab_size, c.hidden_size);
         }
         const hw = try ckpt.get("lm_head.weight");
         const hs = ckpt.getOptional("lm_head.scales");
@@ -2018,6 +2095,232 @@ fn loadNemotronH(
             },
             else => return error.UnsupportedLayerKind,
         }
+    }
+
+    return .{ .embed = embed, .final_norm = final_norm, .lm_head = lm_head };
+}
+
+fn loadErgoResidual(
+    arena: *WeightArena,
+    ckpt: *const st.Checkpoint,
+    prefix: []const u8,
+    li: usize,
+    suffix: []const u8,
+) !ergo.ErgoResidualCoeffs {
+    var nb: [160]u8 = undefined;
+    const t = try getLayer(ckpt, &nb, prefix, li, suffix);
+    const n = t.elemCount();
+    const s_f32 = try arena.a.alloc(f32, n);
+    defer arena.a.free(s_f32);
+    for (0..n) |i| s_f32[i] = readScalarF32(t, i);
+    const ab = try ergo.precomputeResidualAlphaBeta(arena.a, s_f32);
+    defer ab.deinit(arena.a);
+    return .{
+        .alpha = try arena.uploadBytes(std.mem.sliceAsBytes(ab.alpha)),
+        .beta = try arena.uploadBytes(std.mem.sliceAsBytes(ab.beta)),
+    };
+}
+
+fn loadErgoLinear(
+    arena: *WeightArena,
+    pctx: *PackContext,
+    ckpt: *const st.Checkpoint,
+    prefix: []const u8,
+    li: usize,
+    mod: []const u8,
+    expected_n: usize,
+    expected_k: usize,
+    checkpoint_is_transposed: bool,
+) !LinearWeight {
+    var kb: [160]u8 = undefined;
+    const canon = std.fmt.bufPrint(&kb, "layers.{d}.{s}", .{ li, mod }) catch return error.NameTooLong;
+    if (pctx.findTfq5(canon, expected_n, expected_k)) |tl| return tl;
+    if (pctx.findTfq3(canon, expected_n, expected_k)) |tl| return tl;
+
+    var b0: [160]u8 = undefined;
+    var b1: [160]u8 = undefined;
+    var b2: [160]u8 = undefined;
+    const w_t = ckpt.getOptional(std.fmt.bufPrint(&b0, "{s}layers.{d}.{s}.weight", .{ prefix, li, mod }) catch return error.NameTooLong) orelse
+        try ckpt.get(std.fmt.bufPrint(&b0, "{s}layers.{d}.{s}", .{ prefix, li, mod }) catch return error.NameTooLong);
+    const s_opt = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.{s}.scales", .{ prefix, li, mod }) catch return error.NameTooLong);
+    const b_opt = ckpt.getOptional(std.fmt.bufPrint(&b2, "{s}layers.{d}.{s}.biases", .{ prefix, li, mod }) catch return error.NameTooLong);
+
+    if (checkpoint_is_transposed and s_opt == null and b_opt == null) {
+        if (w_t.rank != 2) return error.ShapeMismatch;
+        // Ergo checkpoint stores gate_kernel [H, E], shared_up_proj [H, S], shared_down_proj [S, H]
+        // as [in_dim, out_dim]. Always transpose when square (H == S == 8192) or when shape == [k, n].
+        const needs_tx = (w_t.shape[0] == expected_k and w_t.shape[1] == expected_n);
+        if (needs_tx) {
+            const bf = try loadAsBf16Bytes(arena.a, w_t);
+            defer if (bf.owned) |ow| arena.a.free(ow);
+            const src_u16 = std.mem.bytesAsSlice(u16, bf.bytes);
+            const tx = try ergo.transposeBf16Matrix(arena.a, src_u16, expected_k, expected_n);
+            defer arena.a.free(tx);
+            return .{
+                .kind = .bf16,
+                .w = try arena.uploadBytes(std.mem.sliceAsBytes(tx)),
+                .n = @intCast(expected_n),
+                .k = @intCast(expected_k),
+            };
+        }
+    }
+
+    return loadLinearFromTensors(arena, pctx, canon, w_t, s_opt, b_opt, expected_n, expected_k);
+}
+
+fn loadErgoStacked3dTransposed(
+    arena: *WeightArena,
+    w_t: st.Tensor,
+    n_experts: usize,
+    expected_n: usize,
+    expected_k: usize,
+) !StackedExpertWeight {
+    if (w_t.rank != 3 or w_t.shape[0] != n_experts) return error.ShapeMismatch;
+    const bf = try loadAsBf16Bytes(arena.a, w_t);
+    defer if (bf.owned) |ow| arena.a.free(ow);
+    const src_u16 = std.mem.bytesAsSlice(u16, bf.bytes);
+
+    if (w_t.shape[1] == expected_k and w_t.shape[2] == expected_n) {
+        const tx = try ergo.transposeStacked3dBf16(arena.a, src_u16, n_experts, expected_k, expected_n);
+        defer arena.a.free(tx);
+        return .{
+            .storage = .bf16,
+            .w = try arena.uploadBytes(std.mem.sliceAsBytes(tx)),
+            .n_experts = @intCast(n_experts),
+            .n = @intCast(expected_n),
+            .k = @intCast(expected_k),
+        };
+    }
+    if (w_t.shape[1] == expected_n and w_t.shape[2] == expected_k) {
+        const ref = if (bf.owned != null) try arena.uploadBytes(bf.bytes) else try arena.uploadRaw(bf.bytes);
+        return .{
+            .storage = .bf16,
+            .w = ref,
+            .n_experts = @intCast(n_experts),
+            .n = @intCast(expected_n),
+            .k = @intCast(expected_k),
+        };
+    }
+    return error.ShapeMismatch;
+}
+
+fn loadErgo(
+    arena: *WeightArena,
+    pctx: *PackContext,
+    ckpt: *const st.Checkpoint,
+    c: ModelConfig,
+    layers: []LayerWeights,
+    ergo_layers: []ErgoLayerWeights,
+) !struct { embed: EmbedWeight, final_norm: NormWeight, lm_head: LinearWeight } {
+    const prefix: []const u8 = if (ckpt.getOptional("model.tok_embeddings.weight") != null or
+        ckpt.getOptional("model.norm.weight") != null)
+        "model."
+    else
+        "";
+
+    // 1. Embeddings: preserve lossless FP32 tok_embeddings.weight for Ergo FP32 residual stream.
+    const ew = getPrefixedOpt(ckpt, prefix, "tok_embeddings.weight") orelse
+        try getPrefixed(ckpt, prefix, "embed_tokens.weight");
+    const es_opt = getPrefixedOpt(ckpt, prefix, "tok_embeddings.scales");
+    const eb_opt = getPrefixedOpt(ckpt, prefix, "tok_embeddings.biases");
+    const embed: EmbedWeight = if (ew.dtype == .f32 and es_opt == null and eb_opt == null)
+        .{ .codes = try arena.uploadRaw(ew.bytes), .mode = .f32 }
+    else
+        try loadEmbed(arena, ew, es_opt, eb_opt, c.vocab_size, c.hidden_size);
+
+    // 2. LM Head (output.weight, BF16 or TFQ5).
+    const lm_head = if (pctx.findTfq5("output", c.vocab_size, c.hidden_size)) |th|
+        th
+    else if (pctx.findTfq5("lm_head", c.vocab_size, c.hidden_size)) |th|
+        th
+    else if (pctx.findTfq3("output", c.vocab_size, c.hidden_size)) |th|
+        th
+    else if (pctx.findTfq3("lm_head", c.vocab_size, c.hidden_size)) |th|
+        th
+    else blk: {
+        const hw = getPrefixedOpt(ckpt, prefix, "output.weight") orelse
+            getPrefixedOpt(ckpt, "", "output.weight") orelse
+            try getPrefixed(ckpt, "", "lm_head.weight");
+        const hs = getPrefixedOpt(ckpt, prefix, "output.scales") orelse getPrefixedOpt(ckpt, "", "lm_head.scales");
+        const hb = getPrefixedOpt(ckpt, prefix, "output.biases") orelse getPrefixedOpt(ckpt, "", "lm_head.biases");
+        break :blk try loadLinearFromTensors(arena, pctx, "output", hw, hs, hb, c.vocab_size, c.hidden_size);
+    };
+
+    // 3. Final norm.
+    const final_norm = try loadNorm(arena, try getPrefixed(ckpt, prefix, "norm.weight"));
+
+    const h = c.hidden_size;
+    const qkv_out = (c.num_heads + 2 * c.num_kv_heads) * c.head_dim;
+    const attn_out = c.num_heads * c.head_dim;
+    const sh_inter = if (c.moe_shared_intermediate_size > 0) c.moe_shared_intermediate_size else ergo.DEFAULT_SHARED_INTERMEDIATE;
+
+    var nb: [160]u8 = undefined;
+    for (0..c.num_layers) |li| {
+        layers[li].kind = .full;
+        layers[li].is_moe = c.layer_is_moe[li];
+
+        layers[li].input_norm = try loadNorm(arena, try getLayer(ckpt, &nb, prefix, li, "attention_norm.weight"));
+        layers[li].post_attn_norm = try loadNorm(arena, try getLayer(ckpt, &nb, prefix, li, "post_attention_norm.weight"));
+        layers[li].pre_ff_norm = try loadNorm(arena, try getLayer(ckpt, &nb, prefix, li, "ffn_norm.weight"));
+        layers[li].post_ff_norm = try loadNorm(arena, try getLayer(ckpt, &nb, prefix, li, "post_ffn_norm.weight"));
+
+        var elw = ErgoLayerWeights{
+            .wqkv = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "attention.wqkv", qkv_out, h, false),
+            .wo = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "attention.wo", h, attn_out, false),
+            .q_norm = try loadNorm(arena, try getLayer(ckpt, &nb, prefix, li, "attention.q_norm.weight")),
+            .k_norm = try loadNorm(arena, try getLayer(ckpt, &nb, prefix, li, "attention.k_norm.weight")),
+            .post_attn_res = try loadErgoResidual(arena, ckpt, prefix, li, "post_attention_residual.scale"),
+            .post_ffn_res = try loadErgoResidual(arena, ckpt, prefix, li, "post_ffn_residual.scale"),
+        };
+
+        if (!layers[li].is_moe) {
+            // Layer 0: dense non-gated ReLU^2 FFN.
+            layers[li].up_proj = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "feed_forward.up_proj", c.intermediate_size, h, false);
+            layers[li].down_proj = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "feed_forward.down_proj", h, c.intermediate_size, false);
+        } else {
+            // Layers 1..63: Ergo MoE (256 routed ReLU^2 experts + BF16 shared expert).
+            var mw = MoeWeights{
+                .gate_proj = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "feed_forward.gate_kernel", c.n_routed_experts, h, true),
+                .is_relu2 = true,
+                .has_shared = true,
+            };
+            if (getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.router_bias")) |rb| {
+                mw.gate_bias = .{ .ref = try loadAsF32(arena, rb), .dtype = .f32 };
+            }
+            mw.shared_up = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "feed_forward.shared_up_proj", sh_inter, h, true);
+            mw.shared_down = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "feed_forward.shared_down_proj", h, sh_inter, true);
+
+            elw.shared_output_norm = try loadNorm(arena, try getLayer(ckpt, &nb, prefix, li, "feed_forward.shared_expert_output_norm.scale"));
+            elw.expert_output_norm = try loadNorm(arena, try getLayer(ckpt, &nb, prefix, li, "feed_forward.expert_output_norm.scale"));
+
+            // Routed experts: prefer native TFQ5 2-projection shard (moe_L{ll}.tffp5), else BF16 3D fallback.
+            if (pctx.tfq5_store) |ts| {
+                if (ts.getMoeLayer(@intCast(li))) |ml| {
+                    elw.tfq5_moe = ml;
+                    mw.fc1_or_gate = .{
+                        .storage = .tfq5,
+                        .n_experts = ml.num_experts,
+                        .n = ml.orig_inter,
+                        .k = ml.orig_hidden,
+                    };
+                    mw.down = .{
+                        .storage = .tfq5,
+                        .n_experts = ml.num_experts,
+                        .n = ml.orig_hidden,
+                        .k = ml.orig_inter,
+                    };
+                    pctx.tfq5_hits += 2;
+                }
+            }
+            if (elw.tfq5_moe == null) {
+                const up_3d = try getLayer(ckpt, &nb, prefix, li, "feed_forward.up_proj");
+                const dn_3d = try getLayer(ckpt, &nb, prefix, li, "feed_forward.down_proj");
+                mw.fc1_or_gate = try loadErgoStacked3dTransposed(arena, up_3d, c.n_routed_experts, c.moe_intermediate_size, h);
+                mw.down = try loadErgoStacked3dTransposed(arena, dn_3d, c.n_routed_experts, h, c.moe_intermediate_size);
+            }
+            layers[li].moe = mw;
+        }
+        ergo_layers[li] = elw;
     }
 
     return .{ .embed = embed, .final_norm = final_norm, .lm_head = lm_head };

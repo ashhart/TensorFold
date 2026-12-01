@@ -51,7 +51,20 @@ pub fn build(b: *std.Build) void {
     });
     linkPlatformLibs(tests_mod, target.result.os.tag);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = tests_mod }));
-    b.step("test", "Run host tests without creating a Vulkan device").dependOn(&tests.step);
+    const test_step = b.step("test", "Run host tests without creating a Vulkan device");
+    test_step.dependOn(&tests.step);
+    // Ergo and TFQ unit tests: their own roots, no Vulkan device either.
+    const ergo_test_roots = [_][]const u8{ "src/tfq5.zig", "src/kernels_tfq5.zig", "src/kernels_ergo.zig", "src/ergo.zig" };
+    for (ergo_test_roots) |root| {
+        const test_mod = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        linkPlatformLibs(test_mod, target.result.os.tag);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = test_mod })).step);
+    }
 }
 
 fn linkPlatformLibs(mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {

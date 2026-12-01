@@ -1577,7 +1577,7 @@ pub const DFlashDrafter = struct {
                     }
                 }
             },
-            .qk4, .tfq3 => {},
+            .qk4, .tfq3, .tfq5 => {},
         }
 
         const cache_enabled = !pcache.isDisabled();
@@ -2382,6 +2382,29 @@ pub const DFlashDrafter = struct {
                     .scale_is_bf16 = lm.scale_is_bf16,
                     .fwht_rotated = lm.fwht_rotated,
                 };
+                return .{ .f16_ready = self.target.dispatchLinear(enc, x_ref, sub, y_ref, rows, false) };
+            },
+            .tfq5 => {
+                var sub = lm;
+                if (sub.tfq5_mat) |*mat| {
+                    if (rs > 0 or row_count != lm.n) {
+                        const rb0 = rs / 128;
+                        const nbc = @as(usize, mat.C) / 128;
+                        const sub_r: u32 = ((row_count + 127) / 128) * 128;
+                        if (!mat.isPerRowblkRate()) {
+                            const w_off_words: usize = rb0 * nbc * 256 * @as(usize, mat.rate_x2);
+                            mat.w_u32 = mat.w_u32.at(w_off_words * 4);
+                        } else {
+                            mat.rowblk_rates_u8 = mat.rowblk_rates_u8.at(rb0);
+                            mat.rowblk_word_offs_u64 = mat.rowblk_word_offs_u64.at(rb0 * 8);
+                        }
+                        mat.scales_f16 = mat.scales_f16.at(rb0 * nbc * 2);
+                        if (mat.hasSv()) mat.sv_f16 = mat.sv_f16.at(rs * 2);
+                        mat.R = sub_r;
+                        mat.orig_R = row_count;
+                    }
+                    sub.n = row_count;
+                }
                 return .{ .f16_ready = self.target.dispatchLinear(enc, x_ref, sub, y_ref, rows, false) };
             },
         }
