@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GigaChat 4: a host-only family package (config admission, FP8 and BF16 weight maps, layer plans, norm sites, memory floors) checked against the 708B release; the 37B checks run against a local copy of its headers. Thanks @rootsbymenda.
+
 - Qwen3.5 CUDA: a loop schedule no longer implies SenseNova's arithmetic; only a `sensenova_loop` config does. Thanks @philip-pentatonic (#5806).
 
 - CUDA kernel contract: the GLM wide-expert fact-down cases simulate their fp32 sums, so gate 4 checks them.
