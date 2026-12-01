@@ -9,7 +9,7 @@ pub const sliding_chunk = 32;
 pub const global_chunk = 16384;
 pub const global_sub = 1024;
 pub const subs = global_chunk / global_sub;
-pub const split_rows = 32;
+pub const split_rows = 64;
 pub const prompt_pairs = 128;
 pub const prompt_threads = 256;
 pub const prefill_m5u_pairs = 64;
@@ -199,7 +199,7 @@ pub fn split(r: Rows, stride: u32, slots: usize) bool {
 }
 pub fn usePrompt(r: Rows, l: Layer, stride: u32, slots: usize) bool {
     if (r.streams != 1) return false;
-    if (l.window > 0) return r.rows > split_rows;
+    if (l.window > 0) return r.rows > split_rows or slotsFor(l, @as(usize, r.last_pos) + 1) > stride;
     return !split(r, stride, slots);
 }
 pub fn partialSlot(l: Layer, c: usize, pos: usize) ?usize {

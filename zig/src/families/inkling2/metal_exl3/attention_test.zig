@@ -380,3 +380,16 @@ test "TF_INK_PREFILL_ATTN_M5U dispatch geometry and bit-for-bit prompt reference
     try t.expectEqual(@as(u32, @bitCast(ma.l)), @as(u32, @bitCast(mb.l)));
     try t.expectEqual(@as(u32, @bitCast(ma.o)), @as(u32, @bitCast(mb.o)));
 }
+
+test "inkling2 metal split_rows=64 keeps <=64 rows on decode attention and >64 on prompt" {
+    const sl = p.Layer.sliding(1024, 64);
+    const gl = p.Layer.global(16384);
+    const sl64 = try p.attend(.{ .rows = 64, .last_pos = 127 }, sl, 64, 64 * 24 * 64 * p.subs);
+    try t.expectEqual(p.Path.decode, sl64.path);
+    const sl65 = try p.attend(.{ .rows = 65, .last_pos = 127 }, sl, 64, 65 * 24 * 64 * p.subs);
+    try t.expectEqual(p.Path.prompt, sl65.path);
+    const gl64 = try p.attend(.{ .rows = 64, .last_pos = 127 }, gl, 64, 64 * 24 * 64 * p.subs);
+    try t.expectEqual(p.Path.decode, gl64.path);
+    const gl65 = try p.attend(.{ .rows = 65, .last_pos = 127 }, gl, 64, 65 * 24 * 64 * p.subs);
+    try t.expectEqual(p.Path.prompt, gl65.path);
+}
