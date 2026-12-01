@@ -17,6 +17,7 @@ const MmaArgs = extern struct { rows: u32, m_stride: u32 };
 pub const Pipelines = struct {
     messages: mtl.Pipeline,
     gates: mtl.Pipeline,
+    gates_roles: mtl.Pipeline,
     norm: mtl.Pipeline,
     down: mtl.Pipeline,
     apply: mtl.Pipeline,
@@ -46,16 +47,16 @@ pub const Pipelines = struct {
     pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
-        var pipes: [8]mtl.Pipeline = undefined;
+        var pipes: [9]mtl.Pipeline = undefined;
         var made: usize = 0;
         errdefer for (pipes[0..made]) |pipe| pipe.deinit();
-        for ([_][]const u8{ plan.Kind.messages.symbol(), plan.Kind.gates.symbol(), "tf_inkling2_loop_norm", "tf_inkling2_loop_down", "tf_inkling2_loop_apply", "tf_inkling2_loop_roles_norm", "tf_inkling2_loop_roles_zeta", "tf_inkling2_loop_roles_blend" }, [_]usize{ 256, 256, 256, 32, 256, 256, 256, 32 }, &pipes) |name, req_threads, *pipe| {
+        for ([_][]const u8{ plan.Kind.messages.symbol(), plan.Kind.gates.symbol(), "tf_inkling2_loop_norm", "tf_inkling2_loop_down", "tf_inkling2_loop_apply", "tf_inkling2_loop_roles_norm", "tf_inkling2_loop_roles_zeta", "tf_inkling2_loop_roles_blend", "tf_inkling2_loop_gates_roles" }, [_]usize{ 256, 256, 256, 32, 256, 256, 256, 32, 256 }, &pipes) |name, req_threads, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
             if (pipe.maxThreads() < req_threads) return error.LoopThreads;
         }
         const scratch = try device.buffer(max_gates * 256 * gate_row_bytes, mtl.ResourceOptions.shared);
-        return .{ .roles_norm = pipes[5], .roles_zeta = pipes[6], .roles_blend = pipes[7], .roles_scratch = scratch, .messages = pipes[0], .gates = pipes[1], .norm = pipes[2], .down = pipes[3], .apply = pipes[4] };
+        return .{ .roles_norm = pipes[5], .roles_zeta = pipes[6], .roles_blend = pipes[7], .roles_scratch = scratch, .messages = pipes[0], .gates = pipes[1], .norm = pipes[2], .down = pipes[3], .apply = pipes[4], .gates_roles = pipes[8] };
     }
     pub fn deinit(p: *Pipelines) void {
         p.roles_scratch.deinit();
@@ -66,13 +67,14 @@ pub const Pipelines = struct {
         p.down.deinit();
         p.norm.deinit();
         if (p.gates_mma) |pipe| pipe.deinit();
+        p.gates_roles.deinit();
         p.gates.deinit();
         p.messages.deinit();
         p.* = undefined;
     }
 };
 
-fn bind(e: mtl.ComputeEncoder, refs: []const Ref) void {
+fn bind(e: anytype, refs: []const Ref) void {
     for (refs, 0..) |r, slot| e.setBuffer(r.buf, r.off, slot);
 }
 
@@ -86,7 +88,7 @@ pub fn crossPassMessageAttention(p: *const Pipelines, e: mtl.ComputeEncoder, ban
 }
 
 /// One controller tuple; h, m and output are [token][H] binary32 tensors.
-pub fn gates(p: *const Pipelines, e: mtl.ComputeEncoder, h: Ref, m: Ref, down: Ref, forget: Ref, gain: Ref, out: Ref, rows: u32) void {
+pub fn gates(p: *const Pipelines, e: anytype, h: Ref, m: Ref, down: Ref, forget: Ref, gain: Ref, out: Ref, rows: u32) void {
     std.debug.assert(rows > 0 and rows <= 256);
     e.setPipeline(p.gates);
     bind(e, &.{ h, m, down, forget, gain, out });
@@ -128,6 +130,29 @@ const gate_row_bytes: usize = (2 * hidden + rank) * 2;
 /// Controller tuples one call gates together: a visit's three attention roles.
 pub const max_gates = 3;
 pub const Gate = struct { h: Ref, m: Ref, down: Ref, forget: Ref, gain: Ref, out: Ref };
+
+/// Three decode controller tuples in one launch; grid.z selects the role and grid.x selects the row.
+pub fn gatesRoles(p: *const Pipelines, e: anytype, items: *const [3]Gate, rows: u32) void {
+    std.debug.assert(rows > 0 and rows <= 256);
+    const r = items;
+    e.setPipeline(p.gates_roles);
+    bind(e, &.{
+        r[0].h,      r[1].h,      r[2].h,
+        r[0].m,      r[1].m,      r[2].m,
+        r[0].down,   r[1].down,   r[2].down,
+        r[0].forget, r[1].forget, r[2].forget,
+        r[0].gain,   r[1].gain,   r[2].gain,
+        r[0].out,    r[1].out,    r[2].out,
+    });
+    e.setValue(RowsArgs{ .rows = rows }, 18);
+    e.dispatchGroups(mtl.Size.of(rows, 1, 3), mtl.Size.of(256, 1, 1));
+}
+
+/// Decode takes one fused role launch by default, or the original three when `fewer` is false.
+pub fn gatesDecode(p: *const Pipelines, e: anytype, items: *const [3]Gate, fewer: bool) void {
+    if (fewer) return gatesRoles(p, e, items, 1);
+    for (items) |g| gates(p, e, g.h, g.m, g.down, g.forget, g.gain, g.out, 1);
+}
 
 /// gatesStrided for up to `max_gates` roles fused along grid.z with barriers between steps; outputs must be distinct.
 pub fn gatesEach(p: *const Pipelines, e: mtl.ComputeEncoder, items: []const Gate, rows: u32, m_stride: u32) void {

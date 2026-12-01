@@ -9,13 +9,21 @@ const glue = @import("glue.zig");
 const metal_reset = @import("reset.zig");
 const experts = @import("experts.zig");
 const loop = @import("loop.zig");
-const dense_mma = @import("dense.zig");
 const tree = @import("tree.zig");
 const conv = @import("forward_conv.zig");
 const state = @import("state.zig");
 const sample = @import("sample.zig");
 const model_file = @import("model.zig");
 const Model = model_file.Model;
+const projection = @import("forward_projection.zig");
+pub const DenseArgs = projection.DenseArgs;
+pub const DenseStep = projection.DenseStep;
+pub const denseStep = projection.denseStep;
+pub const dense = projection.dense;
+pub const encodeDense = projection.encodeDense;
+const encodeProjection = projection.encodeProjection;
+pub const VisitProjection = projection.VisitProjection;
+pub const encodeVisitProjections = projection.encodeVisitProjections;
 
 pub const Ref = state.Ref;
 pub const RowMeta = attention.RowMeta;
@@ -52,7 +60,6 @@ pub fn finalPlan(rows: usize, all: bool, taps: bool) FinalPlan {
 
 const RArgs = extern struct { count: u32, boundary: u32 = 0 };
 const NormArgs = extern struct { rows: u32, width: u32, heads: u32 = 0, bits: u32 = 0, group: u32 = 0, eps: f32 };
-pub const DenseArgs = extern struct { rows: u32, n: u32, k: u32, ldy: u32 };
 
 fn r(t: ck.Tensor) Ref {
     return .{ .buf = t.buffer, .off = t.offset };
@@ -119,50 +126,6 @@ fn norm(m: *const Model, e: mtl.ComputeEncoder, input: Ref, weight: ck.Tensor, o
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
-pub const DenseStep = struct { variant: usize, rows: usize };
-
-/// Ceiling-power-of-two matvec variant for `left` rows, reading weights once per <=32 rows.
-pub fn denseStep(left: usize) DenseStep {
-    std.debug.assert(left > 0);
-    const take = @min(left, 32);
-    const variant: usize = if (take <= 1) 0 else if (take <= 2) 1 else if (take <= 4) 2 else if (take <= 8) 3 else if (take <= 16) 4 else 5;
-    return .{ .variant = variant, .rows = take };
-}
-
-/// Every projection uses the shared BF16 matvec's FP32 reduction and one BF16 store.
-pub fn dense(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
-    encodeDense(mtl.ComputeEncoder, m, e, weight, input, out, rows);
-}
-
-/// Dispatch helper parameterized on encoder so host tests record exact launch counts and arguments.
-pub fn encodeDense(comptime Encoder: type, m: anytype, e: Encoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
-    const k = weight.shape[weight.rank - 1];
-    const n = weight.shape[weight.rank - 2];
-    var base: usize = 0;
-    while (base < rows) {
-        const step = denseStep(rows - base);
-        e.setPipeline(m.dense[step.variant]);
-        e.setBuffer(input.buf, input.off + base * k * 2, 0);
-        e.setBuffer(weight.buffer, weight.offset, 1);
-        e.setValue(DenseArgs{ .rows = @intCast(step.rows), .n = @intCast(n), .k = @intCast(k), .ldy = @intCast(n) }, 2);
-        e.setBuffer(out.buf, out.off + base * n * 2, 3);
-        e.dispatchGroups(mtl.Size.of((n + 7) / 8, 1, 1), mtl.Size.of(256, 1, 1));
-        base += step.rows;
-    }
-}
-
-/// A visit's projection: `dense`, simdgroup matrices without tensor units, or register-tiled bf16 on tensor-unit GPUs.
-fn project(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
-    const n: u32 = @intCast(weight.shape[weight.rank - 2]);
-    const call = dense_mma.Call{ .rows = @intCast(rows), .n = n, .k = @intCast(weight.shape[weight.rank - 1]), .ldy = n };
-    if (m.dense_mma) |mma| {
-        if (dense_mma.Mma.serves(call)) return mma.launch(e, .{ .buf = input.buf, .off = input.off }, .{ .buf = weight.buffer, .off = weight.offset }, .{ .buf = out.buf, .off = out.off }, call);
-    } else if (m.dense_tiled) |tiled| {
-        if (dense_mma.Tiled.serves(call)) return tiled.launch(e, .{ .buf = input.buf, .off = input.off }, .{ .buf = weight.buffer, .off = weight.offset }, .{ .buf = out.buf, .off = out.off }, call);
-    }
-    dense(m, e, weight, input, out, rows);
-}
-
 pub fn canPreFuse(v: *const layer_plan.Visit) bool {
     return v.layer != 0 and !(v.pass > 1 and v.layer == 6);
 }
@@ -195,19 +158,17 @@ fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scra
     if (v.hasMessages()) {
         const controllers = w.controllers.?;
         const core = v.layer - 6;
-        if (rows == 1 or (m.loop.gates_mma != null and rows >= loop.mma_rows)) {
-            for (0..3) |role| {
-                const c = controllers[role];
-                const source_role = if (lp.kind == .local) 0 else role;
-                try gates(m, e, s, arRow(s, source_role, rows, 0, false), messageRow(s, core, role, 0), c, arRow(s, role, rows, 0, true), rows);
-            }
+        var roles: [3]loop.Gate = undefined;
+        for (&roles, 0..) |*g, role| {
+            const c = controllers[role];
+            const source_role = if (lp.kind == .local) 0 else role;
+            g.* = .{ .h = l(arRow(s, source_role, rows, 0, false)), .m = l(messageRow(s, core, role, 0)), .down = l(r(c.down)), .forget = l(r(c.forget)), .gain = l(r(c.gain)), .out = l(arRow(s, role, rows, 0, true)) };
+        }
+        if (rows == 1) {
+            loop.gatesDecode(&m.loop, e, &roles, m.fewer_launches);
+        } else if (m.loop.gates_mma != null and rows >= loop.mma_rows) {
+            for (controllers[0..3], 0..) |c, role| try gates(m, e, s, arRow(s, if (lp.kind == .local) 0 else role, rows, 0, false), messageRow(s, core, role, 0), c, arRow(s, role, rows, 0, true), rows);
         } else {
-            var roles: [3]loop.Gate = undefined;
-            for (&roles, 0..) |*g, role| {
-                const c = controllers[role];
-                const source_role = if (lp.kind == .local) 0 else role;
-                g.* = .{ .h = l(arRow(s, source_role, rows, 0, false)), .m = l(messageRow(s, core, role, 0)), .down = l(r(c.down)), .forget = l(r(c.forget)), .gain = l(r(c.gain)), .out = l(arRow(s, role, rows, 0, true)) };
-            }
             loop.gatesEach(&m.loop, e, &roles, @intCast(rows), state.message_entries * state.hidden);
         }
     }
@@ -437,14 +398,14 @@ fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const la
     try prepareAttentionInputs(m, e, s, v, rows, prev_fused, prev_fused_norm);
     const knorm = if (gated or lp.kind == .global) at(s.k_norm, 0) else at(s.q_norm, 0);
     const vnorm = if (gated or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
-    project(m, e, w.attn.wq, at(s.q_norm, 0), at(s.q_raw, 0), rows);
-    project(m, e, w.attn.wk, knorm, at(s.k_raw, 0), rows);
-    project(m, e, w.attn.wv, vnorm, at(s.v_raw, 0), rows);
-    project(m, e, w.attn.wr, at(s.q_norm, 0), at(s.rel_raw, 0), rows);
-    project(m, e, w.attn.sink, at(s.q_norm, 0), at(s.sink, 0), rows);
-    project(m, e, w.attn.gate, at(s.q_norm, 0), at(s.gate, 0), rows);
+    const q_input = at(s.q_norm, 0);
+    encodeVisitProjections(mtl.ComputeEncoder, m, e, .{
+        .{ .weight = w.attn.wq, .input = q_input, .out = at(s.q_raw, 0) },  .{ .weight = w.attn.wk, .input = knorm, .out = at(s.k_raw, 0) },
+        .{ .weight = w.attn.wv, .input = vnorm, .out = at(s.v_raw, 0) },    .{ .weight = w.attn.wr, .input = q_input, .out = at(s.rel_raw, 0) },
+        .{ .weight = w.attn.sink, .input = q_input, .out = at(s.sink, 0) }, .{ .weight = w.attn.gate, .input = q_input, .out = at(s.gate, 0) },
+    }, rows);
     try attendSegments(m, e, s, v, segments, seg_meta, meta_override);
-    project(m, e, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
+    encodeProjection(mtl.ComputeEncoder, m, e, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     postConv(m, e, s, segments, seg_meta, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0));
     const boundary: u32 = if (lp.boundary) lp.blocks_in + 1 else 0;
     if (gated) {
