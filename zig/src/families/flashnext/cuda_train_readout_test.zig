@@ -1,4 +1,4 @@
-//! A training pass's kept read-out (Pass.readoutKeep) against hc_part: hc_sk slices of each of its rows, at every cap.
+//! A training pass's kept read-out (Pass.readoutKeep) against hc_part, and Engine.reserve's sizes without a trainer.
 const std = @import("std");
 const sizes = @import("cuda_scratch_sizes.zig");
 const wt = @import("cuda_prompt_wt.zig");
@@ -31,4 +31,53 @@ test "Flash Next kept read-out control: sized for serving only, a 64-row trainin
     // main's trainer scratch: 2,040 rows of hc_part at pack_rows, so a target pass past 63 rows stopped
     try std.testing.expect(keptRefused(sizes.hcPartBytes(pack_rows, 0), 64));
     try std.testing.expect(!keptRefused(sizes.hcPartBytes(pack_rows, 0), 63));
+}
+
+/// The text of Engine's method `head` in cuda_prompt.zig, up to the next method.
+fn method(comptime head: []const u8) []const u8 {
+    const src = @embedFile("cuda_prompt.zig");
+    const at = std.mem.indexOf(u8, src, head).?;
+    return src[at..std.mem.indexOfPos(u8, src, at + head.len, "\n    pub fn ").?];
+}
+
+test "Flash Next reserve: initRank sets every defaulted Engine field reserve reads (gpa.create skips defaults)" {
+    const init = method("pub fn initRank(");
+    const reserve = method("pub fn reserve(");
+    const info = @typeInfo(@import("cuda_prompt.zig").Engine).@"struct";
+    inline for (info.field_names, info.field_attrs) |name, attrs| {
+        if (attrs.default_value_ptr != null and std.mem.indexOf(u8, reserve, "e." ++ name) != null) {
+            if (std.mem.indexOf(u8, init, "e." ++ name ++ " = ") == null) std.debug.print("initRank leaves e.{s} unset\n", .{name});
+            try std.testing.expect(std.mem.indexOf(u8, init, "e." ++ name ++ " = ") != null);
+        }
+    }
+}
+
+test "Flash Next reserve: without a trainer, repeated reserves allocate where and what main's did" {
+    // main kept its scratch while cap >= rows and otherwise allocated `rows`; its hc_part held the served size
+    var cap: usize = 0;
+    var hc: usize = 0;
+    var main_cap: usize = 0;
+    var allocs: usize = 0;
+    var main_allocs: usize = 0;
+    for ([_]usize{ 64, 64, 32, 1, 256, 128, 256, 63, 1024, 1024, 3072, 2048, 8192, 8192, 512 }) |rows| {
+        if (cap == 0 or !sizes.fits(cap, hc, rows, 0)) {
+            cap = @max(rows, cap); // Engine.reserve's grow rule
+            hc = sizes.hcPartBytes(cap, 0);
+            allocs += 1;
+        }
+        if (main_cap < rows) {
+            main_cap = rows;
+            main_allocs += 1;
+        }
+        try std.testing.expectEqual(main_cap, cap);
+        try std.testing.expectEqual(servedRows(main_cap) * (wt.low + 4) * 4, hc);
+    }
+    try std.testing.expectEqual(main_allocs, allocs);
+    try std.testing.expectEqual(@as(usize, 5), allocs);
+}
+
+test "Flash Next reserve control: a stale keep_rows reallocates a served scratch and asks GiBs for hc_part" {
+    const served = sizes.hcPartBytes(pack_rows, 0);
+    try std.testing.expect(!sizes.fits(pack_rows, served, 64, 1 << 16));
+    try std.testing.expect(sizes.hcPartBytes(pack_rows, 1 << 16) > 2 << 30);
 }

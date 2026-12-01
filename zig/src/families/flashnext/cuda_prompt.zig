@@ -228,6 +228,7 @@ pub const Engine = struct {
         if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
         e.batch_k.native_lane.fuse_split_n = fuse_split_n;
         e.batch_s = null;
+        e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
         e.scores = null;
         e.chunk = chunk;
         e.busy_chunk = busy;
@@ -384,7 +385,7 @@ pub const Engine = struct {
     pub fn reserve(e: *Engine, rows: usize) !*batch.Scratch {
         var cap = rows;
         if (e.batch_s) |*bs| {
-            if (bs.cap >= rows and bs.hc_part_bytes >= @import("cuda_scratch_sizes.zig").hcPartBytes(bs.cap, e.keep_rows)) return bs;
+            if (@import("cuda_scratch_sizes.zig").fits(bs.cap, bs.hc_part_bytes, rows, e.keep_rows)) return bs;
             cap = @max(rows, bs.cap); // a trainer's kept rows grow hc_part, never the rows
             try e.complete();
             e.round_graph.clear();
