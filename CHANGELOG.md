@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5 CUDA: opt-in `TF_QWEN_LAZY_SAVE=1` keeps a saved prompt state's key/value rows in the cache that wrote them and copies them to the host only when needed, so resuming the same conversation copies far less (default off). Thanks @jojomondag.
+
 - Web: the packaged page is rebuilt from the current web/ui sources.
 
 - deepseek_v41: a kit with no paged _fused prints the paged contract cases as not run (#5741). Thanks to @Defilan.
