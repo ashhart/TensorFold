@@ -92,19 +92,16 @@ kernel void tf_inkling2_loop_messages(
   }
 }
 
-[[max_total_threads_per_threadgroup(256)]]
-kernel void tf_inkling2_loop_gates(
-    const device float* h [[buffer(0)]], const device float* m [[buffer(1)]],
-    const device bfloat* down [[buffer(2)]], const device bfloat* forget [[buffer(3)]],
-    const device bfloat* gain [[buffer(4)]], device float* out [[buffer(5)]],
-    constant InkLoopArgs& a [[buffer(6)]], uint t [[thread_position_in_threadgroup]],
-    uint row [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+// This body is the scalar gate: both the original entry point and the three-role launch call it unchanged.
+inline void ink_loop_gates(
+    const device float* h, const device float* m, const device bfloat* down,
+    const device bfloat* forget, const device bfloat* gain, device float* out,
+    constant InkLoopArgs& a, uint t, uint row, uint lane,
+    threadgroup float* sums, threadgroup float* inverse,
+    threadgroup float4* zeta4, threadgroup uint4* normalized_words) {
   if (row >= a.rows) return;
   const device float* inputs[2] = { h + size_t(row) * INKLING_LOOP_H,
                                     m + size_t(row) * INKLING_LOOP_H };
-  threadgroup float sums[2 * 8], inverse[2];
-  threadgroup float4 zeta4[INKLING_LOOP_RANK / 4];
-  threadgroup uint4 normalized_words[2 * INKLING_LOOP_H / 8];
   threadgroup float* zeta = (threadgroup float*)zeta4;
   threadgroup bfloat* normalized = (threadgroup bfloat*)normalized_words;
   for (uint s = 0; s < 2; ++s) {
@@ -175,4 +172,41 @@ kernel void tf_inkling2_loop_gates(
     const float right = g * m[size_t(row) * INKLING_LOOP_H + d];
     out[size_t(row) * INKLING_LOOP_H + d] = left + right;
   }
+}
+
+[[max_total_threads_per_threadgroup(256)]]
+kernel void tf_inkling2_loop_gates(
+    const device float* h [[buffer(0)]], const device float* m [[buffer(1)]],
+    const device bfloat* down [[buffer(2)]], const device bfloat* forget [[buffer(3)]],
+    const device bfloat* gain [[buffer(4)]], device float* out [[buffer(5)]],
+    constant InkLoopArgs& a [[buffer(6)]], uint t [[thread_position_in_threadgroup]],
+    uint row [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float sums[2 * 8], inverse[2];
+  threadgroup float4 zeta4[INKLING_LOOP_RANK / 4];
+  threadgroup uint4 normalized_words[2 * INKLING_LOOP_H / 8];
+  ink_loop_gates(h, m, down, forget, gain, out, a, t, row, lane, sums, inverse, zeta4, normalized_words);
+}
+
+[[max_total_threads_per_threadgroup(256)]]
+kernel void tf_inkling2_loop_gates_roles(
+    const device float* h0 [[buffer(0)]], const device float* h1 [[buffer(1)]], const device float* h2 [[buffer(2)]],
+    const device float* m0 [[buffer(3)]], const device float* m1 [[buffer(4)]], const device float* m2 [[buffer(5)]],
+    const device bfloat* down0 [[buffer(6)]], const device bfloat* down1 [[buffer(7)]], const device bfloat* down2 [[buffer(8)]],
+    const device bfloat* forget0 [[buffer(9)]], const device bfloat* forget1 [[buffer(10)]], const device bfloat* forget2 [[buffer(11)]],
+    const device bfloat* gain0 [[buffer(12)]], const device bfloat* gain1 [[buffer(13)]], const device bfloat* gain2 [[buffer(14)]],
+    device float* out0 [[buffer(15)]], device float* out1 [[buffer(16)]], device float* out2 [[buffer(17)]],
+    constant InkLoopArgs& a [[buffer(18)]], uint3 t [[thread_position_in_threadgroup]],
+    uint3 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float sums[2 * 8], inverse[2];
+  threadgroup float4 zeta4[INKLING_LOOP_RANK / 4];
+  threadgroup uint4 normalized_words[2 * INKLING_LOOP_H / 8];
+  const uint row = tg.x, role = tg.z;
+  if (role >= 3u) return;
+  const device float* h = role == 0u ? h0 : (role == 1u ? h1 : h2);
+  const device float* m = role == 0u ? m0 : (role == 1u ? m1 : m2);
+  const device bfloat* down = role == 0u ? down0 : (role == 1u ? down1 : down2);
+  const device bfloat* forget = role == 0u ? forget0 : (role == 1u ? forget1 : forget2);
+  const device bfloat* gain = role == 0u ? gain0 : (role == 1u ? gain1 : gain2);
+  device float* out = role == 0u ? out0 : (role == 1u ? out1 : out2);
+  ink_loop_gates(h, m, down, forget, gain, out, a, t.x, row, lane, sums, inverse, zeta4, normalized_words);
 }

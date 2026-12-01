@@ -51,11 +51,15 @@ pub const Mma = struct {
     }
 
     pub fn launch(m: Mma, e: mtl.ComputeEncoder, x: Ref, w: Ref, out: Ref, c: Call) void {
+        encodeLaunch(mtl.ComputeEncoder, m.pipe, e, x, w, out, c);
+    }
+
+    pub fn encodeLaunch(comptime Encoder: type, pipe: anytype, e: Encoder, x: Ref, w: Ref, out: Ref, c: Call) void {
         std.debug.assert(valid(c));
         for ([_]Ref{ x, w }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
         e.setValue(c, 2);
         e.setBuffer(out.buf, out.off, 3);
-        e.setPipeline(m.pipe);
+        e.setPipeline(pipe);
         e.dispatchGroups(mtl.Size.of((c.n + tile - 1) / tile, (c.rows + tile - 1) / tile, 1), mtl.Size.of(threads, 1, 1));
     }
 };
@@ -110,5 +114,69 @@ pub const Tiled = struct {
         e.setBuffer(out.buf, out.off, 3);
         e.setPipeline(pipe);
         e.dispatchGroups(grid(c), mtl.Size.of(tiled_threads, 1, 1));
+    }
+};
+
+/// Six matvec argument entries in Q, K, V, relative, sink and gate order.
+pub const VisitArgs = extern struct { a: [6]Call };
+
+/// One launch for all six visit projections, with the core matvec row variants.
+pub const VisitDense = struct {
+    pipes: [6]mtl.Pipeline,
+
+    pub fn variant(rows: u32) usize {
+        std.debug.assert(rows > 0 and rows <= 32);
+        return if (rows <= 1) 0 else if (rows <= 2) 1 else if (rows <= 4) 2 else if (rows <= 8) 3 else if (rows <= 16) 4 else 5;
+    }
+
+    /// This pipeline is independent of the GPU's prompt-projection strategy.
+    pub fn load(device: mtl.Device) !VisitDense {
+        return loadSource(device, src.dense_tiled);
+    }
+
+    pub fn loadSource(device: mtl.Device, text: []const u8) !VisitDense {
+        const lib = try mtl.Library.fromSource(device, text, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
+        defer lib.deinit();
+        var out: VisitDense = undefined;
+        var made: usize = 0;
+        errdefer for (out.pipes[0..made]) |p| p.deinit();
+        for ([_]u32{ 1, 2, 4, 8, 16, 32 }, 0..) |rows, i| {
+            var buf: [40]u8 = undefined;
+            const name = try std.fmt.bufPrintSentinel(&buf, "tf_ink2_visit_matvec_{d}", .{rows}, 0);
+            out.pipes[i] = try mtl.Pipeline.init(device, lib, name, false);
+            made += 1;
+            if (out.pipes[i].maxThreads() < 256) return error.Inkling2Threads;
+        }
+        return out;
+    }
+
+    pub fn deinit(v: VisitDense) void {
+        for (v.pipes) |p| p.deinit();
+    }
+
+    pub fn valid(a: VisitArgs) bool {
+        for (a.a) |c| if (!Mma.valid(c) or c.rows > 32 or c.ldy != c.n or c.rows != a.a[0].rows or c.k != a.a[0].k) return false;
+        return true;
+    }
+
+    pub fn totalN(a: VisitArgs) u32 {
+        var total: u32 = 0;
+        for (a.a) |c| total += c.n;
+        return total;
+    }
+
+    pub fn launch(v: VisitDense, e: mtl.ComputeEncoder, inputs: [3]Ref, weights: [6]Ref, outputs: [6]Ref, a: VisitArgs) void {
+        encodeLaunch(mtl.ComputeEncoder, v.pipes[variant(a.a[0].rows)], e, inputs, weights, outputs, a);
+    }
+
+    /// Slots 0-2 are Q/K/V, 4-9 weights and 10-15 outputs; slot 3 carries widths.
+    pub fn encodeLaunch(comptime Encoder: type, pipe: anytype, e: Encoder, inputs: [3]Ref, weights: [6]Ref, outputs: [6]Ref, a: VisitArgs) void {
+        std.debug.assert(valid(a));
+        for (inputs, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
+        e.setValue(a, 3);
+        for (weights, 0..) |b, i| e.setBuffer(b.buf, b.off, i + 4);
+        for (outputs, 0..) |b, i| e.setBuffer(b.buf, b.off, i + 10);
+        e.setPipeline(pipe);
+        e.dispatchGroups(mtl.Size.of(totalN(a) / 8, 1, 1), mtl.Size.of(256, 1, 1));
     }
 };
