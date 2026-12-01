@@ -531,6 +531,6 @@ pub fn setupMedia(b: *Backend, s: *Stream, slot: usize, resumed_at: usize) !void
         imgs,
         resumed_at,
     );
-    sq.mrope_delta = sm.delta;
+    // Keep sq.mrope_delta at the prefix shift until prefill finishes so pre-image snapshots record shift 0.
     sq.media = sm;
 }

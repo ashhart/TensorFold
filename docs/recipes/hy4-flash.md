@@ -11,10 +11,10 @@ output.
 |---|---|
 | Behaviour added | Native CUDA W8A16 serving of `tencent/Hy4-flash-FP8` (`model_type = hy_v4_flash`): text and `--vision` image serving (27-layer BF16 SigLIP2 ViT + 2×2 PatchMerger + 3D M-RoPE) across `TP=2` and `TP=4` (`TP=1` for per-layer checks), bit-identical BF16 KV cache, built-in 5-layer `DFly2` + copy speculative decoding, CUDA Graphs, `xgrammar` structured output, `HYTK` tools/reasoning |
 | Checkpoint | `tencent/Hy4-flash-FP8`: 148 shards, 2,199 tensors, 267.4 GiB |
-| Precision | **Full W8A16 weights**: e4m3 codes expanded to bf16 in the kernels, bf16 activations, fp32 sums; router, iHC, `hc_head`, RMSNorm interiors, RoPE, sinks, indexer pooling/scores, Engram gates, and `lm_head` stay fp32. `vit.*` SigLIP2 vision tower runs in checkpoint `bf16` with fp32 accumulation on rank 0 and broadcasts encoded features to peers. `DFly2` optionally packs its draft-only `lm_head` view as 1x64 `FP8G` (`TF_HY4_DFLY_FP8_HEAD=1`) while target verification keeps exact `bf16`. KV cache is bit-identical `bf16` (`14,596 B/tok`). |
+| Precision | **Full W8A16 weights**: e4m3 codes expanded to bf16 in the kernels, bf16 activations, fp32 sums; router, iHC, `hc_head`, RMSNorm interiors, RoPE, sinks, indexer pooling/scores, Engram gates, and `lm_head` stay fp32. `vit.*` SigLIP2 vision tower runs in checkpoint `bf16` with fp32 accumulation on rank 0 (merged features vs `HYV4VLVisionModel` reference: `max_abs <= 0.1`, `cos >= 0.9998`, at the bf16 vs fp32 noise floor) and broadcasts encoded features to peers. `DFly2` optionally packs its draft-only `lm_head` view as 1x64 `FP8G` (`TF_HY4_DFLY_FP8_HEAD=1`) while target verification keeps exact `bf16`. KV cache is bit-identical `bf16` (`14,596 B/tok`). |
 | Backend, GPUs | CUDA on `sm_121` (GB10, CUDA 13.0+) |
 | Ranks | 1 for per-layer checks; 2 (`TP=2` over a dual-port CX7 link) and 4 (`TP=4` over a switchless CX7 ring) to serve the full checkpoint |
-| Refused by name | Video parts, external `--drafter` (built-in `DFly2` loads from `model.dfly_layers.*`), other quantizations, other Engram seeds or maps, unknown layer kinds, world sizes other than 1, 2 or 4 |
+| Refused by name | Video parts, unsupported `vision_config` fields (`rope_2d_percent != 1.0`, `rope_2d_theta != 10000.0`, `vision_full_attention: true`), external `--drafter` (built-in `DFly2` loads from `model.dfly_layers.*`), other quantizations, other Engram seeds or maps, unknown layer kinds, world sizes other than 1, 2 or 4 |
 
 ## Architecture summary
 

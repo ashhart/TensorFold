@@ -81,11 +81,72 @@ pub fn clearSeq(media: *?SeqMedia, mrope_delta: *i32) void {
     mrope_delta.* = 0;
 }
 
+/// Exact 3D M-RoPE shift for prompt prefix `[0, at)` (0 before any image; matches `vcfg.layout` at `prompt_len`).
+pub fn deltaAt(pos3_host: []const i32, prompt_len: usize, at: usize) i32 {
+    if (at == 0 or prompt_len == 0) return 0;
+    const n = @min(at, prompt_len);
+    var max_p: i32 = -1;
+    for (0..3) |plane| {
+        const base = plane * prompt_len;
+        for (pos3_host[base .. base + n]) |pv| max_p = @max(max_p, pv);
+    }
+    return (max_p + 1) - @as(i32, @intCast(n));
+}
+
 pub fn shiftSkippedSrc(src: []i32, skip_feat_rows: usize) void {
     if (skip_feat_rows == 0) return;
     const skip_i32: i32 = @intCast(skip_feat_rows);
     for (src) |*idx| {
         if (idx.* >= 0) idx.* = if (idx.* < skip_i32) -1 else idx.* - skip_i32;
+    }
+}
+
+pub const PlaceholderPlan = struct {
+    runs: [64]vcfg.Run = undefined,
+    count: usize = 0,
+    total_patches: usize = 0,
+    skip_imgs: usize = 0,
+    skip_feat_rows: usize = 0,
+    enc_feat_rows: usize = 0,
+};
+
+/// Validates image runs, markers, non-overlap, and patch budget against `ids` without needing a GPU.
+pub fn validatePlaceholders(
+    c: vcfg.Config,
+    max_images: u32,
+    ids: []const u32,
+    images: []const lanes.stream.Image,
+    resumed_at: usize,
+) !PlaceholderPlan {
+    if (images.len == 0 or images.len > max_images or images.len > 64) return error.BadImageCount;
+    var plan: PlaceholderPlan = .{ .count = images.len };
+    var prev_end: usize = 0;
+    for (images, 0..) |im, i| {
+        const r: vcfg.Run = .{ .at = im.at, .gh = im.gh, .gw = im.gw };
+        if (r.gh == 0 or r.gw == 0 or r.gh % vcfg.merge != 0 or r.gw % vcfg.merge != 0) return error.BadImageGrid;
+        if (im.tokens != r.tokens() or im.pixels.len != r.patchesCount() * vcfg.patch_width) return error.BadImagePatches;
+        if (r.at == 0 or r.at <= prev_end or r.at + r.tokens() >= ids.len) return error.BadImagePlaceholders;
+        if (ids[r.at - 1] != c.image_start or ids[r.at + r.tokens()] != c.image_end) return error.BadImagePlaceholders;
+        for (ids[r.at..][0..r.tokens()]) |tok| if (tok != c.image_token) return error.BadImagePlaceholders;
+        prev_end = r.at + r.tokens();
+        plan.total_patches += r.patchesCount();
+        plan.runs[i] = r;
+        if (plan.skip_imgs == i and prev_end <= resumed_at) {
+            plan.skip_imgs += 1;
+            plan.skip_feat_rows += r.tokens();
+        } else {
+            plan.enc_feat_rows += r.tokens();
+        }
+    }
+    if (plan.total_patches > vcfg.max_patches) return error.BadImageGrid;
+    return plan;
+}
+
+/// Refuses stray `image_token` outside validated runs and any `video_token` in the prompt.
+pub fn checkLayoutTokens(c: vcfg.Config, ids: []const u32, src: []const i32) !void {
+    for (ids, 0..) |tok, at| {
+        if (tok == c.video_token) return error.Hy4VideoUnsupported;
+        if (tok == c.image_token and src[at] < 0) return error.BadImagePlaceholders;
     }
 }
 
@@ -106,45 +167,17 @@ pub fn prepareRank0(
     resumed_at: usize,
 ) !SeqMedia {
     const c = vis.c;
-    if (images.len == 0 or images.len > vis.limits.max_images) return error.BadImageCount;
     const tower = vis.tower orelse return error.NoHy4Vision;
+    const plan = try validatePlaceholders(c, vis.limits.max_images, ids, images, resumed_at);
 
-    var runs: [64]vcfg.Run = undefined;
-    var total_patches: usize = 0;
-    var skip_imgs: usize = 0;
-    var skip_feat_rows: usize = 0;
-    var enc_feat_rows: usize = 0;
-    var prev_end: usize = 0;
-    for (images, 0..) |im, i| {
-        const r: vcfg.Run = .{ .at = im.at, .gh = im.gh, .gw = im.gw };
-        if (r.gh == 0 or r.gw == 0 or r.gh % vcfg.merge != 0 or r.gw % vcfg.merge != 0) return error.BadImageGrid;
-        if (im.tokens != r.tokens() or im.pixels.len != r.patchesCount() * vcfg.patch_width) return error.BadImagePatches;
-        if (r.at == 0 or r.at <= prev_end or r.at + r.tokens() >= ids.len) return error.BadImagePlaceholders;
-        if (ids[r.at - 1] != c.image_start or ids[r.at + r.tokens()] != c.image_end) return error.BadImagePlaceholders;
-        for (ids[r.at..][0..r.tokens()]) |tok| if (tok != c.image_token) return error.BadImagePlaceholders;
-        prev_end = r.at + r.tokens();
-        total_patches += r.patchesCount();
-        runs[i] = r;
-        if (skip_imgs == i and prev_end <= resumed_at) {
-            skip_imgs += 1;
-            skip_feat_rows += r.tokens();
-        } else {
-            enc_feat_rows += r.tokens();
-        }
-    }
-    if (total_patches > vcfg.max_patches) return error.BadImageGrid;
-
-    var sm = try SeqMedia.allocate(gpa, d, ids.len, enc_feat_rows, c.out_hidden, 0);
+    var sm = try SeqMedia.allocate(gpa, d, ids.len, plan.enc_feat_rows, c.out_hidden, 0);
     errdefer sm.deinit();
-    sm.delta = try vcfg.layout(ids.len, runs[0..images.len], sm.src_host, sm.pos3_host);
-    for (ids, 0..) |tok, at| {
-        if (tok == c.video_token) return error.Hy4VideoUnsupported;
-        if (tok == c.image_token and sm.src_host[at] < 0) return error.BadImagePlaceholders;
-    }
-    shiftSkippedSrc(sm.src_host, skip_feat_rows);
+    sm.delta = try vcfg.layout(ids.len, plan.runs[0..plan.count], sm.src_host, sm.pos3_host);
+    try checkLayoutTokens(c, ids, sm.src_host);
+    shiftSkippedSrc(sm.src_host, plan.skip_feat_rows);
 
     var feat_off: usize = 0;
-    for (images[skip_imgs..], runs[skip_imgs..images.len]) |im, r| {
+    for (images[plan.skip_imgs..], plan.runs[plan.skip_imgs..plan.count]) |im, r| {
         try tower.encode(s, rows_op, norms, im.pixels, &.{.{ .h = r.gh, .w = r.gw }}, sm.features.ptr + feat_off * c.out_hidden * 2);
         feat_off += r.tokens();
     }
@@ -160,11 +193,11 @@ pub fn prepareRank0(
             @backingInt(cuda_tp.Op.set_media),
             @intCast(slot),
             @intCast(ids.len),
-            @intCast(enc_feat_rows),
+            @intCast(plan.enc_feat_rows),
             @intCast(c.out_hidden),
             sm.delta,
         });
-        try ts.broadcastFrom0(s, sm.features.ptr, enc_feat_rows * c.out_hidden * 2);
+        try ts.broadcastFrom0(s, sm.features.ptr, plan.enc_feat_rows * c.out_hidden * 2);
         try ts.broadcastFrom0(s, sm.src_idx.ptr, ids.len * 4);
         try ts.broadcastFrom0(s, sm.pos3.ptr, 3 * ids.len * 4);
         try s.synchronize();
@@ -208,7 +241,56 @@ test "cuda_media partial ViT skip shifts uncached src_idx while preserving 3D M-
     var pos3: [48]i32 = undefined;
     const delta = try vcfg.layout(16, &runs, &src, &pos3);
     try std.testing.expectEqual(@as(i32, -6), delta);
+    try std.testing.expectEqual(@as(i32, 0), deltaAt(&pos3, 16, 1));
+    try std.testing.expectEqual(@as(i32, -3), deltaAt(&pos3, 16, 8));
+    try std.testing.expectEqual(delta, deltaAt(&pos3, 16, 16));
     shiftSkippedSrc(&src, runs[0].tokens());
     try std.testing.expectEqualSlices(i32, &.{ -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 1, 2, 3, 4, 5, -1 }, &src);
     std.testing.refAllDecls(@This());
+}
+
+test "cuda_media placeholder validation refuses missing markers, overlaps, stray image tokens and video tokens" {
+    const testing = std.testing;
+    const c: vcfg.Config = .{};
+    const px = try testing.allocator.alloc(f32, 16 * vcfg.patch_width);
+    defer testing.allocator.free(px);
+    @memset(px, 0);
+    // Valid prompt: [text, text, image_start, 6x image_token, image_end, text]
+    var ids = [_]u32{ 10, 11, c.image_start, c.image_token, c.image_token, c.image_token, c.image_token, c.image_token, c.image_token, c.image_end, 12 };
+    const good = [_]lanes.stream.Image{.{ .at = 3, .tokens = 6, .gh = 4, .gw = 4, .pixels = px }};
+    const plan = try validatePlaceholders(c, 4, &ids, &good, 0);
+    try testing.expectEqual(@as(usize, 6), plan.enc_feat_rows);
+    var src: [ids.len]i32 = undefined;
+    var pos3: [3 * ids.len]i32 = undefined;
+    _ = try vcfg.layout(ids.len, plan.runs[0..plan.count], &src, &pos3);
+    try checkLayoutTokens(c, &ids, &src);
+    // Prefix mark at 2 (before image) keeps shift 0 so a text-only request resuming it does not shift.
+    try testing.expectEqual(@as(i32, 0), deltaAt(&pos3, ids.len, 2));
+
+    // Missing begin marker.
+    var bad_begin = ids;
+    bad_begin[2] = 99;
+    try testing.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 4, &bad_begin, &good, 0));
+
+    // Missing end marker.
+    var bad_end = ids;
+    bad_end[9] = 99;
+    try testing.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 4, &bad_end, &good, 0));
+
+    // Overlapping image runs.
+    const overlap = [_]lanes.stream.Image{
+        .{ .at = 3, .tokens = 6, .gh = 4, .gw = 4, .pixels = px },
+        .{ .at = 5, .tokens = 6, .gh = 4, .gw = 4, .pixels = px },
+    };
+    try testing.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 4, &ids, &overlap, 0));
+
+    // Stray image token outside a run.
+    var stray = ids;
+    stray[0] = c.image_token;
+    try testing.expectError(error.BadImagePlaceholders, checkLayoutTokens(c, &stray, &src));
+
+    // Video token in an image prompt.
+    var vid = ids;
+    vid[10] = c.video_token;
+    try testing.expectError(error.Hy4VideoUnsupported, checkLayoutTokens(c, &vid, &src));
 }

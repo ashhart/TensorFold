@@ -555,6 +555,16 @@ pub fn forwardPartsInternal(m: *Model, k: *const AllKernels, s: Stream, parts: [
         if (logits_rows == 0) p.finish(s);
     }
     for (parts, sqs[0..parts.len]) |p, sq| sq.len = p.first + p.tokens.len;
+    if (prompt_pass and parts.len == 1) {
+        if (sqs[0].media) |*sm| {
+            if (sqs[0].len >= sm.prompt_len) {
+                sqs[0].mrope_delta = sm.delta;
+                try s.synchronize();
+                sm.deinit();
+                sqs[0].media = null;
+            }
+        }
+    }
 }
 
 pub const draftDfly = @import("dfly_run.zig").draftModel;
