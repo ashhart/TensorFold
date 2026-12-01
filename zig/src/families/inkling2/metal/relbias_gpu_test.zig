@@ -182,6 +182,7 @@ test "relative-bias production dispatcher records table scalar GQA merge and opt
     k.decode_gqa = dummyPipeline(5);
     k.merge = dummyPipeline(6);
     k.prompt = dummyPipeline(7);
+    k.prompt_decode = dummyPipeline(8);
     const scalar = try record(&k, 1, 32768, 32768, true);
     try t.expectEqual(@as(usize, 3), scalar.count);
     try t.expectEqual(k.rel_table.id, scalar.launches[0].pipe.id);
@@ -203,13 +204,13 @@ test "relative-bias production dispatcher records table scalar GQA merge and opt
     try t.expectEqual([3]usize{ 16, 2, 1 }, .{ gqa.launches[1].grid.width, gqa.launches[1].grid.height, gqa.launches[1].grid.depth });
     const old = try record(&k, 1, 32768, 0, true);
     try t.expectEqual(@as(usize, 2), old.count);
-    try t.expectEqual(k.prompt.id, old.launches[0].pipe.id);
+    try t.expectEqual(k.prompt_decode.id, old.launches[0].pipe.id);
     try t.expectEqual(@as(u16, 255), old.launches[0].buffers);
     try t.expectEqual(@as(usize, 8), old.launches[0].arg_slot);
     try t.expectEqual(@as(usize, 28), old.launches[0].arg_bytes);
     const prompt = try record(&k, 1, 32768, 1, false);
     try t.expectEqual(@as(usize, 2), prompt.count);
-    try t.expectEqual(k.prompt.id, prompt.launches[0].pipe.id);
+    try t.expectEqual(k.prompt_decode.id, prompt.launches[0].pipe.id);
 }
 
 test "non-Mini decode records uncached prompt and merge without table projection" {
@@ -217,6 +218,7 @@ test "non-Mini decode records uncached prompt and merge without table projection
     k.rel_table = dummyPipeline(1);
     k.decode_cached = dummyPipeline(2);
     k.prompt = dummyPipeline(7);
+    k.prompt_decode = dummyPipeline(8);
     k.merge = dummyPipeline(6);
     const other = try recordGeometry(&k, 1, 245761, rb.default_min_context, true, 48, 8);
     try t.expectEqual(@as(usize, 2), other.count);
@@ -235,6 +237,7 @@ test "resumed multi-row prefill keeps zero slots and the uncached prompt path" {
     k.decode_gqa_cached = dummyPipeline(3);
     k.merge = dummyPipeline(6);
     k.prompt = dummyPipeline(7);
+    k.prompt_decode = dummyPipeline(8);
     const resumed = try record(&k, 32, 245792, 32768, false);
     try t.expectEqual(@as(usize, 2), resumed.count);
     try t.expectEqual(k.prompt.id, resumed.launches[0].pipe.id);

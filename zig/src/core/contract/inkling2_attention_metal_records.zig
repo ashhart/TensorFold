@@ -13,6 +13,8 @@ pub const records = [_]M{
     .{ .name = "metal inkling2 attention merge tf_ink2_merge", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "metal inkling2 prompt m5 tf_ink2_attn_prompt", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 prompt pre-m5 tf_ink2_attn_prompt", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
+    .{ .name = "metal inkling2 prompt m5 decode heads tf_ink2_attn_decode_heads", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
+    .{ .name = "metal inkling2 prompt pre-m5 decode heads tf_ink2_attn_decode_heads", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 prompt m5 tree prefix tf_ink2_attn_prompt_tree_prefix", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 prompt pre-m5 tree prefix tf_ink2_attn_prompt_tree_prefix", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 prompt m5 tree tail tf_ink2_attn_prompt_tree_tail", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },

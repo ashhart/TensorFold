@@ -27,6 +27,7 @@ pub const Kernels = struct {
     sliding_prompt: mtl.Pipeline,
     merge: mtl.Pipeline,
     prompt: mtl.Pipeline,
+    prompt_decode: mtl.Pipeline,
     prompt_tree_prefix: mtl.Pipeline,
     prompt_tree_tail: mtl.Pipeline,
     units: bool,
@@ -40,12 +41,12 @@ pub const Kernels = struct {
         defer a.free(prompt_src);
         var prompt_lib = try mtl.Library.fromSource(device, prompt_src, mtl.CompileOptions.mlx());
         errdefer prompt_lib.deinit();
-        var pipes: [15]mtl.Pipeline = undefined;
+        var pipes: [16]mtl.Pipeline = undefined;
         var made: usize = 0;
         errdefer for (pipes[0..made]) |pipe| pipe.deinit();
         const libs = [_]mtl.Library{
             scalar_lib, scalar_lib, scalar_lib, scalar_lib, scalar_lib, scalar_lib, scalar_lib, scalar_lib,
-            scalar_lib, prompt_lib, prompt_lib, prompt_lib, scalar_lib, scalar_lib, scalar_lib,
+            scalar_lib, prompt_lib, prompt_lib, prompt_lib, scalar_lib, scalar_lib, scalar_lib, prompt_lib,
         };
         const names = [_][]const u8{
             "tf_ink2_prep",
@@ -63,8 +64,9 @@ pub const Kernels = struct {
             "tf_ink2_rel_table",
             "tf_ink2_attn_scalar_cached",
             "tf_ink2_attn_scalar_gqa_cached",
+            "tf_ink2_attn_decode_heads",
         };
-        const reqs = [_]usize{ 32, 32, 32, 32, 32, 32, 32, 256, 128, 256, 256, 256, 32, 32, 32 };
+        const reqs = [_]usize{ 32, 32, 32, 32, 32, 32, 32, 256, 128, 256, 256, 256, 32, 32, 32, 256 };
         for (libs, names, reqs, &pipes) |lib, name, req_threads, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
@@ -88,6 +90,7 @@ pub const Kernels = struct {
             .rel_table = pipes[12],
             .decode_cached = pipes[13],
             .decode_gqa_cached = pipes[14],
+            .prompt_decode = pipes[15],
             .units = units,
         };
     }
@@ -97,6 +100,7 @@ pub const Kernels = struct {
         k.decode_gqa_cached.deinit();
         k.prompt_tree_tail.deinit();
         k.prompt_tree_prefix.deinit();
+        k.prompt_decode.deinit();
         k.prompt.deinit();
         k.merge.deinit();
         k.sliding_prompt.deinit();
@@ -158,9 +162,9 @@ fn attendImpl(k: *const Kernels, e: anytype, r: planning.Rows, l: planning.Layer
             bind(e, &.{ q, kv.k, kv.v, rel, proj, sliding_segs, part_o, part_ml, meta.pos, meta.seg_of }, 0);
             e.setValue(planning.AttnArgs{ .heads = r.heads, .kv_heads = r.kv_heads, .ring = l.ring, .window = l.window, .chunk = l.chunk, .c0 = launch.c0, .chunks = launch.partials_rh, .scale = scale }, 10);
         },
-        .prompt => {
+        .prompt, .prompt_decode => {
             const prompt_segs = meta.prompt_segs orelse meta.segs;
-            e.setPipeline(k.prompt);
+            e.setPipeline(if (launch.path == .prompt_decode) k.prompt_decode else k.prompt);
             bind(e, &.{ q, kv.k, kv.v, rel, proj, prompt_segs, part_o, part_ml }, 0);
             e.setValue(planning.PromptArgs{ .heads = r.heads, .kv_heads = r.kv_heads, .ring = l.ring, .chunk = l.chunk, .c0 = 0, .chunks = launch.partials_rh, .scale = scale }, 8);
         },

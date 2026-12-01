@@ -52,10 +52,10 @@ test "position widths cover prototypes and multiline definitions and refuse mixe
     try expectConsistentPositionInputs("templated(uint3 g [[threadgroup_position_in_grid]], uint3 p [[thread_position_in_grid]])\n{}");
     try std.testing.expectError(error.TestUnexpectedResult, expectConsistentPositionInputs("bad(uint3 g [[threadgroup_position_in_grid]], uint2 p [[thread_position_in_grid]]) {}"));
 }
-test "every current generated Inkling and LFM2 library is byte-identical to supplied main" {
+test "every current generated Inkling and LFM2 library matches its reviewed byte receipt" {
     try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
-    try equal(ink.prompt_attention, 36507, "2e690463846a822b5c087139eaa3dfbc9a980caa7753e36cb3562afc88a17abd");
-    try equal(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
+    try equal(ink.prompt_attention, 37446, "099924f1c2b863c10308c13059d9c830d1ad1405acf88c2dacc679fef0dc15d8");
+    try equal(ink.prompt_attention_pre_m5, 37470, "9ea420a0a65a571e65fb65ce94ec8203ca674d71bb6d6347cb24f16e0082f3b4");
     try equal(ink.glue, 47218, "95a35aec011522752bffc2d682180591db1b7927223036e742bf2cc13a248b04");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");

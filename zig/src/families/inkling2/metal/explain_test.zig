@@ -111,8 +111,9 @@ test "TF_EXPLAIN Inkling attention names the selected kernel and merge" {
         try ap.attend(.{ .rows = 8, .last_pos = 4095, .streams = 2 }, sl, 5, 8 * 24 * 5),
         try ap.attend(.{ .rows = 2, .last_pos = 1024 }, sl, 5, 0),
         try ap.attend(.{ .rows = 130, .last_pos = 20000 }, ap.Layer.global(1048576), 2, 130 * 24 * 3),
+        try ap.attend(.{ .rows = 1, .last_pos = 8191 }, ap.Layer.global(16384), 1, 0),
     };
-    for (launches, [_]u32{ 1, 8, 2, 130 }) |launch, rows| {
+    for (launches, [_]u32{ 1, 8, 2, 130, 1 }) |launch, rows| {
         var off = std.Io.Writer.fixed(&off_buf);
         try t.expect(!x.attention(launch, rows, false, &off));
         try t.expect(x.attention(launch, rows, true, &w));
@@ -122,11 +123,12 @@ test "TF_EXPLAIN Inkling attention names the selected kernel and merge" {
     const kernels = [_][]const u8{
         "tf_ink2_attn_scalar",         "tf_ink2_attn_scalar_gqa",
         "tf_ink2_attn_sliding_prompt", "tf_ink2_attn_prompt",
+        "tf_ink2_attn_decode_heads",
     };
     for (kernels) |kernel| {
         try t.expect(std.mem.indexOf(u8, text, kernel) != null);
     }
-    try t.expectEqual(@as(usize, 4), std.mem.count(u8, text, "+tf_ink2_merge"));
+    try t.expectEqual(@as(usize, 5), std.mem.count(u8, text, "+tf_ink2_merge"));
     try t.expect(std.mem.indexOf(u8, text, "prompt: decode row count or short-context policy chooses scalar") != null);
 }
 

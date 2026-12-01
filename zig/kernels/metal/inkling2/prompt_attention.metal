@@ -33,8 +33,9 @@ inline void ink_rows(thread const tfp::frag<float>* s, thread float (&r)[2], boo
 }
 
 // 128 (row, head) pairs and one key head/chunk a 256-thread group; each simdgroup owns 16 pairs.
-[[max_total_threads_per_threadgroup(256)]]
-kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
+template <bool BY_HEAD>
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void tf_ink2_prompt_walk(const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
     const device bfloat* vc [[buffer(2)]], const device bfloat* rel [[buffer(3)]],
     const device bfloat* proj [[buffer(4)]], const device InkPromptSeg* segs [[buffer(5)]],
     device float* part_o [[buffer(6)]], device float2* part_ml [[buffer(7)]],
@@ -44,7 +45,8 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
   const InkPromptSeg s = segs[0];
   const uint group = a.heads / a.kv_heads, total = uint(s.n) * group, m0 = tg.x * PAIRS;
   if (m0 >= total) return;
-  const uint kvh = tg.y, c = a.c0 + tg.z, b_lo = c * a.chunk;
+  const uint kvh = BY_HEAD ? tg.y / group : tg.y, selected = tg.y % group;
+  const uint c = a.c0 + tg.z, b_lo = c * a.chunk;
   const uint tile_hi = uint(s.p0) + min(m0 + PAIRS - 1, total - 1) / group;
   if (b_lo > tile_hi) return;
   const uint k_hi = min(b_lo + a.chunk - 1, tile_hi), m = m0 + 16 * sg;
@@ -76,7 +78,8 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
     if (m < total && kt <= uint(s.p0) + min(m + 15, total - 1) / group) {
       for (uint d = 0; d < 8; ++d) {
         tfp::frag<bfloat> qa, kb0, kb1, kb2, kb3;
-        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total && (!BY_HEAD || row_a % group == selected),
+            row_b < total && (!BY_HEAD || row_b % group == selected));
         tfp::frag_get_t(kb0, ks, D, 0, 16 * d, home);
         tfp::frag_get_t(kb1, ks, D, 16, 16 * d, home);
         tfp::frag_get_t(kb2, ks, D, 32, 16 * d, home);
@@ -88,7 +91,7 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
       const uint sub_lo = b_lo + ((kt - b_lo) / 1024) * 1024, sub_hi = sub_lo + 1023;
       for (uint h = 0; h < 2; ++h) {
         const uint row = m + uint(home.y) + 8 * h;
-        const bool row_live = row < total;
+        const bool row_live = row < total && (!BY_HEAD || row % group == selected);
         const uint pos = row_live ? uint(s.p0) + row / group : 0;
         const uint row_k_lo = max(kt, sub_lo), row_k_hi = min(kt + KEYS - 1, min(pos, sub_hi));
         const bool row_needs_rel = row_live && row_k_lo <= row_k_hi && (pos - row_k_hi) < EXTENT;
@@ -148,7 +151,7 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
   if (m >= total) return;
   for (uint d = 0; d < 8; ++d) for (uint e = 0; e < 8; ++e) {
     const uint row = m + uint(home.y) + (e >> 2) * 8, col = uint(home.x) + TF_COL(e);
-    if (row >= total) continue;
+    if (row >= total || (BY_HEAD && row % group != selected)) continue;
     const uint pos = uint(s.p0) + row / group;
     if (b_lo > pos) continue;
     const size_t prow = ink_prompt_rh(s, a.heads, group, kvh, row);
@@ -156,11 +159,18 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
   }
   if (home.x == 0) for (uint h = 0; h < 2; ++h) {
     const uint row = m + uint(home.y) + 8 * h;
-    if (row >= total || b_lo > uint(s.p0) + row / group) continue;
+    if (row >= total || (BY_HEAD && row % group != selected) || b_lo > uint(s.p0) + row / group) continue;
     const size_t prow = ink_prompt_rh(s, a.heads, group, kvh, row);
     part_ml[prow * a.chunks + c - a.c0] = float2(upper[h], whole[h]);
   }
 }
+
+template [[host_name("tf_ink2_attn_prompt")]] kernel void tf_ink2_prompt_walk<false>(const device bfloat*, const device bfloat*, const device bfloat*, const device bfloat*,
+    const device bfloat*, const device InkPromptSeg*, device float*, device float2*,
+    constant InkPromptArgs&, uint3, uint, uint, uint);
+template [[host_name("tf_ink2_attn_decode_heads")]] kernel void tf_ink2_prompt_walk<true>(const device bfloat*, const device bfloat*, const device bfloat*, const device bfloat*,
+    const device bfloat*, const device InkPromptSeg*, device float*, device float2*,
+    constant InkPromptArgs&, uint3, uint, uint, uint);
 
 struct InkPromptTreeArgs { uint heads, kv_heads, ring, chunk, c0, chunks; float scale; uint p_tile, c_off, max_pos; };
 

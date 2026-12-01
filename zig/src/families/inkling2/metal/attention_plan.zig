@@ -96,7 +96,7 @@ pub fn activeChunks(l: Layer, last_pos: usize) u32 {
     return if (l.window > 0) @min(needed, slotsFor(l, last_pos + 1)) else needed;
 }
 
-pub const Path = enum { decode, decode_gqa, prompt, sliding_prompt };
+pub const Path = enum { decode, decode_gqa, prompt, sliding_prompt, prompt_decode };
 pub const Launch = struct { path: Path, grid: [3]u32, threads: u32, merge_grid: [3]u32, partials_rh: u32, c0: u32 = 0, subs: u32 = 1 };
 pub fn attendSlidingPrompt(r: Rows, l: Layer, stride: u32) error{Inkling2Partials}!Launch {
     if (slotsFor(l, @as(usize, r.last_pos) + 1) > stride) return error.Inkling2Partials;
@@ -118,6 +118,7 @@ pub fn attend(r: Rows, l: Layer, stride: u32, slots: usize) error{Inkling2Partia
     if (slotsFor(l, @as(usize, r.last_pos) + 1) > stride) return error.Inkling2Partials;
     const merge_grid = [3]u32{ r.rows * r.heads, 1, 1 };
     if (usePrompt(r, l, stride, slots)) {
+        if (r.rows == 1 and useGqa3(r)) return .{ .path = .prompt_decode, .grid = .{ 1, r.heads, stride }, .threads = prompt_threads, .merge_grid = merge_grid, .partials_rh = stride };
         const blocks = std.math.divCeil(u32, r.rows * (r.heads / r.kv_heads), prompt_pairs) catch unreachable;
         return .{ .path = .prompt, .grid = .{ blocks, r.kv_heads, stride }, .threads = prompt_threads, .merge_grid = merge_grid, .partials_rh = stride };
     }

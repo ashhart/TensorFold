@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 
 test {
     _ = @import("attention_test.zig");
+    _ = @import("decode_heads_test.zig");
     _ = @import("relbias_test.zig");
     _ = @import("explain_test.zig");
     _ = @import("dense_tail_test.zig");

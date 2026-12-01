@@ -152,6 +152,7 @@ pub fn attention(launch: attention_plan.Launch, rows: u32, on: bool, writer: ?*s
         .decode => "tf_ink2_attn_scalar+tf_ink2_merge",
         .decode_gqa => "tf_ink2_attn_scalar_gqa+tf_ink2_merge",
         .prompt => "tf_ink2_attn_prompt+tf_ink2_merge",
+        .prompt_decode => "tf_ink2_attn_decode_heads+tf_ink2_merge",
         .sliding_prompt => "tf_ink2_attn_sliding_prompt+tf_ink2_merge",
     };
     const alternatives = switch (launch.path) {
@@ -162,6 +163,7 @@ pub fn attention(launch: attention_plan.Launch, rows: u32, on: bool, writer: ?*s
             "; prompt/sliding_prompt: their layout predicates did not win",
         .prompt => "decode/decode_gqa: non-split global one-stream prompt avoids scalar decode" ++
             "; sliding_prompt: global layer has no sliding window",
+        .prompt_decode => "prompt: one-row GQA gives each query head its unchanged fragment row and key walk",
         .sliding_prompt => "decode: multi-row sliding GQA takes prompt tiles; prompt: layer has a sliding window",
     };
     return core.emit(on, .{ .group = .inkling_metal_attention, .shape = .{

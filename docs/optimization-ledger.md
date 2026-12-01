@@ -684,6 +684,13 @@ below; these are estimates for planning a port, not results.
     | qwen3_5 (35B-A3B) | score half +0.96 % to +3.27 % decode at one stream with drafts at 131,072 and 258,048 kept tokens; the values' half +3.86 % to +6.94 % on top of it; `"draft": false` and four streams without drafts level; tokens equal | [#4673] and [#3811], gfx1151 |
     | qwen3_5 (27B) | score half +2.59 % to +5.11 %; the values' half +0.43 % to +4.91 % on top of it; the same checks | [#4673] and [#3811], gfx1151 |
 
+40. **Inkling 2 Mini one-row global attention by query head.** One group per query head gives 24 groups instead
+    of eight per 16,384-key chunk. Each selected head keeps its original fragment row, 64-key tile walk and BF16
+    rounding points. The same prompt body serves both grids; scalar split slots stay zero. Source and recording
+    tests cover the mapping, and the device contract compares frozen main outputs and partial states with a tile
+    reorder control. M5 Ultra and M3 Ultra correctness and speed are unmeasured. KV staging is repeated three times;
+    more groups alone do not establish a speedup.
+
 [#458]: https://github.com/ashhart/TensorFold/pull/458
 [#468]: https://github.com/ashhart/TensorFold/pull/468
 [#519]: https://github.com/ashhart/TensorFold/pull/519
