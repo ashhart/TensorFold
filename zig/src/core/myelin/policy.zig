@@ -68,7 +68,7 @@ pub const HallOfFame = struct {
     }
 
     pub fn record(h: *HallOfFame, r: Regime, g: fg.Genome, gain_pct: f64, source_id: u32) void {
-        const ri = @intFromEnum(r);
+        const ri = @backingInt(r);
         const list = &h.entries[ri];
         const cnt = h.counts[ri];
         for (list[0..cnt]) |*e| {
@@ -95,7 +95,7 @@ pub const HallOfFame = struct {
     }
 
     pub fn slice(h: *const HallOfFame, r: Regime) []const HallEntry {
-        const ri = @intFromEnum(r);
+        const ri = @backingInt(r);
         return h.entries[ri][0..h.counts[ri]];
     }
 };

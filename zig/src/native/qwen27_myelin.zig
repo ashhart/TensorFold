@@ -154,7 +154,7 @@ pub const Bridge = struct {
 
     fn openDispatchFn(ctx: *anyopaque, kind_u8: u8, k: u32, n: u32, xs: bool, src: []const u8, baseline: mtl.Pipeline) q.myelin_open.Dispatch {
         const b = of(ctx);
-        const okind: my.open_kernels.OpenKind = @enumFromInt(kind_u8);
+        const okind: my.open_kernels.OpenKind = @fromBackingInt(@intCast(kind_u8));
         const res = blk: {
             if (src.len > 0 or my.tx.hasOpenTarget(b.myelin, okind, k, n, xs)) {
                 break :blk b.myelin.observeAndDispatchOpen(okind, k, n, xs, src, baseline);

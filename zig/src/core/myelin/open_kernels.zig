@@ -194,23 +194,25 @@ pub const ModelProfile = struct {
     }
 
     pub fn writeJson(self: *const ModelProfile, o: anytype) !void {
-        const dense = self.class_us[@intFromEnum(profile.Class.dense)] + self.class_us[@intFromEnum(profile.Class.experts)];
-        const gdn = self.class_us[@intFromEnum(profile.Class.gdn_prepare)] +
-            self.class_us[@intFromEnum(profile.Class.gdn_scan)] +
-            self.class_us[@intFromEnum(profile.Class.gdn_gate)] +
-            self.class_us[@intFromEnum(profile.Class.state_publish)];
-        const attn = self.class_us[@intFromEnum(profile.Class.attention_prepare)] +
-            self.class_us[@intFromEnum(profile.Class.attention)];
-        const norm_mlp = self.class_us[@intFromEnum(profile.Class.norm)] +
-            self.class_us[@intFromEnum(profile.Class.xsum)] +
-            self.class_us[@intFromEnum(profile.Class.activation)];
-        const glue = self.class_us[@intFromEnum(profile.Class.embedding)] +
-            self.class_us[@intFromEnum(profile.Class.copy)] +
-            self.class_us[@intFromEnum(profile.Class.route)];
+        const dense = self.class_us[@backingInt(profile.Class.dense)] + self.class_us[@backingInt(profile.Class.experts)];
+        const gdn = self.class_us[@backingInt(profile.Class.gdn_prepare)] +
+            self.class_us[@backingInt(profile.Class.gdn_scan)] +
+            self.class_us[@backingInt(profile.Class.gdn_gate)] +
+            self.class_us[@backingInt(profile.Class.state_publish)];
+        const attn = self.class_us[@backingInt(profile.Class.attention_prepare)] +
+            self.class_us[@backingInt(profile.Class.attention)];
+        const norm_mlp = self.class_us[@backingInt(profile.Class.norm)] +
+            self.class_us[@backingInt(profile.Class.xsum)] +
+            self.class_us[@backingInt(profile.Class.activation)];
+        const glue = self.class_us[@backingInt(profile.Class.embedding)] +
+            self.class_us[@backingInt(profile.Class.copy)] +
+            self.class_us[@backingInt(profile.Class.route)];
         const inv = if (self.total_us > 0) 100.0 / self.total_us else 0;
         try o.print("{{\"sampled\":{},\"rounds\":{d},\"ts\":{d},\"total_us\":{d:.1},\"buckets\":{{\"matmuls_us\":{d:.1},\"matmuls_pct\":{d:.1},\"deltanet_us\":{d:.1},\"deltanet_pct\":{d:.1},\"attention_us\":{d:.1},\"attention_pct\":{d:.1},\"norm_mlp_us\":{d:.1},\"norm_mlp_pct\":{d:.1},\"glue_us\":{d:.1},\"glue_pct\":{d:.1}}},\"classes\":[", .{
             self.sampled_rounds > 0, self.sampled_rounds, self.ts_ms, self.total_us,
-            dense, dense * inv, gdn, gdn * inv, attn, attn * inv, norm_mlp, norm_mlp * inv, glue, glue * inv,
+            dense,                   dense * inv,         gdn,        gdn * inv,
+            attn,                    attn * inv,          norm_mlp,   norm_mlp * inv,
+            glue,                    glue * inv,
         });
         var first = true;
         for (std.enums.values(profile.Class), 0..) |cls, i| {
@@ -346,11 +348,10 @@ pub fn writeOpenTargetsJson(o: anytype, targets: []const OpenTarget) !void {
         const wcalls = t.witness_calls.load(.monotonic);
         const evolved = t.active_pipe != null;
         try o.print("{{\"id\":{d},\"kind\":\"{s}\",\"entry\":\"{s}\",\"k\":{d},\"n\":{d},\"xs\":{},\"calls\":{d},\"evolved\":{},\"custom\":{},\"witness_calls\":{d},\"witness_proven\":{},\"journal_depth\":{d},\"tx_id\":{d},\"code_sha256\":\"{s}\",\"baseline_us\":{d:.2},\"active_us\":{d:.2},\"gain_pct\":{d:.2},\"base_tgem\":{d},\"active_tgem\":{d},\"base_occ\":{d},\"active_occ\":{d},\"launch_tg\":[{d},{d},{d}],\"launch_tgem\":{d},\"bit_exact\":{},\"label\":", .{
-            t.id, t.key.kind.name(), t.key.kind.entryName(), t.key.k, t.key.n, t.key.xs, calls,
-            evolved, t.custom, wcalls, evolved and wcalls > 0, t.journal_len, t.tx_id, t.active_sha256,
-            t.baseline_us, t.active_us, t.gain_pct, t.base_tgem, t.active_tgem, t.base_occ, t.active_occ,
-            t.active_launch.tg_x, t.active_launch.tg_y, t.active_launch.tg_z, t.active_launch.tgem_bytes,
-            t.bit_exact,
+            t.id,                 t.key.kind.name(),    t.key.kind.entryName(), t.key.k,                    t.key.n,       t.key.xs,   calls,
+            evolved,              t.custom,             wcalls,                 evolved and wcalls > 0,     t.journal_len, t.tx_id,    t.active_sha256,
+            t.baseline_us,        t.active_us,          t.gain_pct,             t.base_tgem,                t.active_tgem, t.base_occ, t.active_occ,
+            t.active_launch.tg_x, t.active_launch.tg_y, t.active_launch.tg_z,   t.active_launch.tgem_bytes, t.bit_exact,
         });
         try pol.writeJsonString(o, t.label());
         try o.writeByte('}');

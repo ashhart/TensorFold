@@ -193,10 +193,18 @@ pub const Myelin = struct {
         f.state.profile_requested.store(true, .release);
     }
 
-    pub fn graphJson(f: *Myelin, a: Allocator) ![]u8 { return hive_mod.graphJson(f, a); }
-    pub fn inspectGraphDirJson(f: *Myelin, a: Allocator, dir: []const u8) ![]u8 { return hive_mod.inspectGraphDirJson(f, a, dir); }
-    pub fn runFusionJson(f: *Myelin, a: Allocator, pass_name: []const u8, width: u32) ![]u8 { return hive_mod.runFusionJson(f, a, pass_name, width); }
-    pub fn exportPckgJson(f: *Myelin, a: Allocator, shape_id: u32, open_id: u32) !?[]u8 { return hive_mod.exportPckgJson(f, a, shape_id, open_id); }
+    pub fn graphJson(f: *Myelin, a: Allocator) ![]u8 {
+        return hive_mod.graphJson(f, a);
+    }
+    pub fn inspectGraphDirJson(f: *Myelin, a: Allocator, dir: []const u8) ![]u8 {
+        return hive_mod.inspectGraphDirJson(f, a, dir);
+    }
+    pub fn runFusionJson(f: *Myelin, a: Allocator, pass_name: []const u8, width: u32) ![]u8 {
+        return hive_mod.runFusionJson(f, a, pass_name, width);
+    }
+    pub fn exportPckgJson(f: *Myelin, a: Allocator, shape_id: u32, open_id: u32) !?[]u8 {
+        return hive_mod.exportPckgJson(f, a, shape_id, open_id);
+    }
 
     pub fn commitEvery(f: *const Myelin) u32 {
         if (f.state.currentMode() == .baseline) return 4;

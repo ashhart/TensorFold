@@ -411,7 +411,7 @@ pub fn writeCacheLine(writer: anytype, entry: CacheEntry) !void {
             entry.key.cut[0],
             entry.key.cut[1],
             @intFromBool(entry.key.output_f32),
-            @intFromEnum(entry.key.phase),
+            @backingInt(entry.key.phase),
             @intFromBool(entry.key.external_sums),
             entry.genome.rm,
             entry.genome.sg_m,

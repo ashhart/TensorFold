@@ -54,7 +54,7 @@ pub fn runFusionJson(m: *rt.Myelin, a: Allocator, pass_name: []const u8, width_o
         .ts_ms = st.nowMs(m.io),
         .action = if (proof.ok and proof.bit_exact) .open_install else .reject,
         .target_kind = .open,
-        .target_id = @intFromEnum(pass) + 1,
+        .target_id = @backingInt(pass) + 1,
         .target_name = proof.pass_id,
         .origin = "fusion",
         .dna = if (proof.bit_exact) "FUSED_0ULP" else "FUSED_FAIL",
@@ -183,8 +183,8 @@ fn exportMatmulPckg(
     });
     try pol.writeJsonString(o, src);
     try o.print("}},\"proof\":{{\"bit_exact\":{},\"baseline_us\":{d:.2},\"active_us\":{d:.2},\"gain_pct\":{d:.2},\"base_tgem\":{d},\"active_tgem\":{d},\"base_occ\":{d},\"active_occ\":{d},\"witness_calls\":{d},\"receipt_tx_id\":{d},\"receipt_hash\":\"{s}\",\"bundle_sha256\":\"{s}\"}}}}", .{
-        s.bit_exact, s.baseline_us, s.active_us, s.gain_pct, s.base_tgem_bytes, s.active_tgem_bytes,
-        s.base_max_threads, s.active_max_threads, s.witness_calls, s.tx_id, receipt_hash, bundle_sha,
+        s.bit_exact,        s.baseline_us,        s.active_us,     s.gain_pct, s.base_tgem_bytes, s.active_tgem_bytes,
+        s.base_max_threads, s.active_max_threads, s.witness_calls, s.tx_id,    receipt_hash,      bundle_sha,
     });
     return try w.toOwnedSlice();
 }
@@ -231,8 +231,8 @@ fn exportOpenPckg(
     try o.print(",\"code_sha256\":\"{s}\",\"source\":", .{code_sha});
     try pol.writeJsonString(o, src);
     try o.print("}},\"proof\":{{\"bit_exact\":{},\"baseline_us\":{d:.2},\"active_us\":{d:.2},\"gain_pct\":{d:.2},\"base_tgem\":{d},\"active_tgem\":{d},\"base_occ\":{d},\"active_occ\":{d},\"witness_calls\":{d},\"receipt_tx_id\":{d},\"receipt_hash\":\"{s}\",\"bundle_sha256\":\"{s}\"}}}}", .{
-        ot.bit_exact, ot.baseline_us, ot.active_us, ot.gain_pct, ot.base_tgem, ot.active_tgem,
-        ot.base_occ, ot.active_occ, ot.witness_calls.load(.monotonic), ot.tx_id, head_hash, bundle_sha,
+        ot.bit_exact, ot.baseline_us, ot.active_us,                      ot.gain_pct, ot.base_tgem, ot.active_tgem,
+        ot.base_occ,  ot.active_occ,  ot.witness_calls.load(.monotonic), ot.tx_id,    head_hash,    bundle_sha,
     });
     return try w.toOwnedSlice();
 }

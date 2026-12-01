@@ -178,9 +178,15 @@ pub const Event = struct {
     msg_buf: [160]u8 = @splat(0),
     msg_len: u8 = 0,
 
-    pub fn label(e: *const Event) []const u8 { return e.label_buf[0..e.label_len]; }
-    pub fn dna(e: *const Event) []const u8 { return e.dna_buf[0..e.dna_len]; }
-    pub fn msg(e: *const Event) []const u8 { return e.msg_buf[0..e.msg_len]; }
+    pub fn label(e: *const Event) []const u8 {
+        return e.label_buf[0..e.label_len];
+    }
+    pub fn dna(e: *const Event) []const u8 {
+        return e.dna_buf[0..e.dna_len];
+    }
+    pub fn msg(e: *const Event) []const u8 {
+        return e.msg_buf[0..e.msg_len];
+    }
 };
 
 pub const SpeedPoint = struct {
@@ -218,7 +224,7 @@ pub const State = struct {
     io: std.Io,
     mutex: std.Io.Mutex = .init,
     started_ms: i64 = 0,
-    mode: std.atomic.Value(u8) = .init(@intFromEnum(Mode.myelin)),
+    mode: std.atomic.Value(u8) = .init(@backingInt(Mode.myelin)),
     continuous: std.atomic.Value(bool) = .init(true),
     paused: std.atomic.Value(bool) = .init(false),
     shapes: [max_shapes]ShapeRecord = @splat(.{}),
@@ -287,7 +293,7 @@ pub const State = struct {
     }
 
     pub fn currentMode(st: *const State) Mode {
-        return @enumFromInt(st.mode.load(.acquire));
+        return @fromBackingInt(@intCast(st.mode.load(.acquire)));
     }
 
     pub fn setActivity(st: *State, msg: []const u8) void {
@@ -314,7 +320,7 @@ pub const State = struct {
     }
 
     pub fn setMode(st: *State, m: Mode) void {
-        st.mode.store(@intFromEnum(m), .release);
+        st.mode.store(@backingInt(m), .release);
         st.mutex.lockUncancelable(st.io);
         defer st.mutex.unlock(st.io);
         const msg = if (m == .myelin) "Switched live dispatch to myelinated Metal 4 kernels" else "Switched live dispatch to static Baseline kernels for A/B";
