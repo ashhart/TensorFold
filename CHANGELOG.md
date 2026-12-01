@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA (GLM vision): the q/k norm sums go through the shared `tf_common::warp_sum`, with the same machine code. Thanks @lxman.
+
 - Hunyuan-4 Flash: native CUDA W8A16 serving on two and four GB10s (tensor parallel), with BF16 Engram rows through the shared lookup. Thanks @GrgaPalcic.
 
 - Metal (Nemotron-3.5-Lightning): drafted output equals plain decoding again on M1 Macs; drafted verification runs the one-row attention plain decoding uses (#5223).
