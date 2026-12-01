@@ -188,6 +188,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_FLASHNEXT_SCALE_INDEX", .raw = "1", .n = 1 },
     .{ .name = "GLM_EHPROJ_NAX", .raw = "0", .n = 0 },
     .{ .name = "GLM_EHPROJ_NAX", .raw = "1", .n = 1 },
+    .{ .name = "GLM_BOUNDARY_TRACE", .raw = "0", .n = 0 },
+    .{ .name = "GLM_BOUNDARY_TRACE", .raw = "1", .n = 1 },
     .{ .name = "GLM_ROUND_PROF", .raw = "0", .n = 0 },
     .{ .name = "GLM_ROUND_PROF", .raw = "1", .n = 1 },
     .{ .name = "GLM_POOL_TOKENS", .raw = "1024", .n = 1024 },

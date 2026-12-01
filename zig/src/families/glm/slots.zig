@@ -147,7 +147,7 @@ pub const Slots = struct {
 
     /// Commit the open command buffer and wait for it (and for work committed ahead of it).
     pub fn flush(sl: *Slots) !void {
-        return sl.flushBy(false);
+        return sl.flushBy(false, null);
     }
 
     /// The open buffer committed without a wait, ahead of a drafter that reads what it wrote; the next one reaps it.
@@ -156,11 +156,11 @@ pub const Slots = struct {
     }
 
     /// flush; `spin`: the host spins on the buffer's status (Engine.finishBy).
-    fn flushBy(sl: *Slots, spin: bool) !void {
+    fn flushBy(sl: *Slots, spin: bool, boundary: ?mtl.resident.trace.Kind) !void {
         const o = sl.open orelse return sl.land();
         sl.open = null;
         defer o.pool.pop();
-        const done = sl.e.finishBy(o.cb, o.enc, spin);
+        const done = sl.e.finishBoundary(o.cb, o.enc, spin, boundary);
         try sl.land();
         return done;
     }
@@ -321,7 +321,7 @@ pub const Slots = struct {
         fwd.head(&x, enc, e.sc.hidden, e.sc.logits, e.sc.picks, total);
         if (sl.follow) |f| f.encode(f.ctx, sl, sl.open.?.cb, enc, wins);
         sl.ahead = .{ 0, 0 };
-        const waited = sl.flushBy(true);
+        const waited = sl.flushBy(true, null);
         if (sl.follow) |f| f.land(f.ctx, sl, if (waited) |_| true else |_| false);
         try waited;
         const ret = platform.c.mach_absolute_time();
@@ -532,7 +532,7 @@ pub const Slots = struct {
         if (sl.pool != null) pool_mod.leave(sl, i);
         for (sl.slots) |s| if (s.used) return;
         rp.report(sl.prof);
-        sl.flush() catch |err| std.log.err("glm: the slots' last command buffer failed: {s}", .{@errorName(err)});
+        sl.flushBy(false, .release) catch |err| std.log.err("glm: the slots' last command buffer failed: {s}", .{@errorName(err)});
     }
 };
 

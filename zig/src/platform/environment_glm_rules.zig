@@ -1,0 +1,9 @@
+//! GLM's contiguous Metal stock rules, concatenated at their original position in the environment table.
+const Rule = @import("environment.zig").Rule;
+
+pub const rules = [_]Rule{
+    .{ .name = "GLM_EHPROJ_NAX", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0 serves GLM's MTP eh_proj on the scalar kernel)" },
+    .{ .name = "GLM_BOUNDARY_TRACE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; GLM boundary submits and residency deltas)" },
+    .{ .name = "GLM_ROUND_PROF", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1: GLM-5.3-Flash's server logs a window and host-phase summary when streams end)" },
+    .{ .name = "GLM_DRAFT_HEAD_Q4", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 quantizes an 8-bit/64 GLM lm_head into an in-memory 4-bit/64 MTP draft head at load)" },
+};
