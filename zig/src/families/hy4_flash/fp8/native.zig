@@ -80,12 +80,13 @@ pub fn admit(sm: u32, world: usize, rank: usize) !void {
     if (rank >= world) return error.BadRank;
 }
 
-/// Rank-sliced GPU weight bytes (`74.80 GiB` @ TP=2, `38.40 GiB` @ TP=4; adds `15.37 GiB` when Engram is resident).
+/// Rank-sliced GPU weight bytes (W8A16: `74.80 GiB` @ TP=2, `38.40 GiB` @ TP=4; resident Engram adds `15.37 GiB`).
 pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, _: bool) !u64 {
     if (world != 1 and world != 2 and world != 4) return error.Hy4UnsupportedWorld;
     if (rank >= world) return error.BadRank;
     const c = config.Config.read(gpa, io, dir) catch return 0;
-    const w_bytes: u64 = memory.weightBytes(c, rank, world, .packed_) catch return 0;
+    const stored = memory.Stored.read(gpa, io, dir) catch return 0;
+    const w_bytes: u64 = memory.weightBytes(c, rank, world, .packed_, stored) catch return 0;
     const mode = fwd.parseEngramMode() catch .nvme;
     const e_bytes: u64 = if (mode == .resident) (memory.engramTableBytes(c, rank, world, if (c.engram_fp8_embedding) .packed_ else .stored) catch 0) else 0;
     return w_bytes + e_bytes;
