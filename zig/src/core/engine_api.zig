@@ -341,7 +341,6 @@ pub const Open = struct {
     loops: ?u32 = null,
     /// --myelin: live self-evolving Metal 4 kernel synthesis, 0-ULP verification, and hot-swap runtime.
     myelin: bool = false,
-    myelin_sk: bool = false,
     myelin_cache_dir: ?[]const u8 = null,
     myelin_no_cache: bool = false,
     /// --myelin-day0: Day-0 serves a model type no Metal engine claims, if its config and tensors pass day0_admit.zig.

@@ -389,7 +389,7 @@ fn verifyMoeGlu(
     cand_launch: ok.LaunchSpec,
 ) !ok.OpenEvalOutcome {
     const width: u32 = if (key.k >= 64) key.k else 1024;
-    const slots: u32 = 9;
+    const slots: u32 = if (key.n > 0) key.n else 9; // the dispatch's own slot count, which its key carries
     const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     const bytes = @as(usize, slots) * width * 2;
     const g_buf = try device.buffer(bytes, opts);
@@ -514,10 +514,7 @@ pub fn fillBf16(bytes: []u8, seed: u64) void {
     const vals: []u16 = @alignCast(std.mem.bytesAsSlice(u16, bytes));
     var s = seed;
     for (vals) |*v| {
-        s = s *% 6364136223846793005 +% 1442695040888963407;
-        const unit: f32 = (@as(f32, @floatFromInt((s >> 40) & 0xFFFF)) / 32768.0) - 1.0;
-        const bits: u32 = @bitCast(unit * 0.75);
-        v.* = @intCast(bits >> 16);
+        v.* = @import("exact.zig").wideBf16(&s); // exponents 2^-12 to 2^12, so order changes show
     }
 }
 
