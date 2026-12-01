@@ -1,0 +1,1 @@
+- Hy4-flash on CUDA: the ModelOpt NVFP4 build (`atakans/Hy4-flash-NVFP4`) serves on the W8A16 path, with NVFP4 dense, shared and routed experts and drafted runs token-equal to plain ones (#5824).
