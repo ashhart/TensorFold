@@ -148,14 +148,14 @@ fn keeps(sh: Shape, j: usize) bool {
     return !sh.keyless.isSet(j);
 }
 
-/// The longest state an image holds: the capacity's whole pools (`parts` takes no other position).
+/// The longest state an image holds: the capacity (`parts` takes every position from 1 to it).
 pub fn longest(sh: Shape) u32 {
-    return sh.capacity - sh.capacity % sh.pool;
+    return sh.capacity;
 }
 
-/// The image at `at` (a chunk start): the words, the prefix, each DSA layer's rows, the head's caches, the tail.
+/// The image at `at`, whole pools or not: the words, the prefix, each DSA layer's rows, the head's caches, the tail.
 pub fn parts(sh: Shape, at: u32, out: *std.ArrayList(Part), a: std.mem.Allocator) !void {
-    if (at == 0 or at % sh.pool != 0 or at > sh.capacity) return error.SnapshotShape;
+    if (at == 0 or at > sh.capacity) return error.SnapshotShape;
     try out.appendSlice(a, &.{ .{ .bytes = Words.bytes }, .{ .bytes = sh.prefix } });
     const pooled: u64 = at / sh.pool;
     for (0..sh.layers) |j| {
