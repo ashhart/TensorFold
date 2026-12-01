@@ -1020,6 +1020,9 @@ Its two-rank parts (`tf_ernie55_vha_z_part`, a rank's z over its heads from 0, a
 outputs from the summed z) must give `tf_ernie55_vha`'s bytes at every shape, non-finite outputs included, with the two
 ranks' z added in fp32 between, as an all-reduce of two (`ernie5_5-vha` too; two controls: each rank's outputs from its
 own z, with no all-reduce, and the split at head 16).
+A served single-rank path has to keep both splits: VHA's z as two 32-head halves, each summed from 0 and added once,
+and `wo_b`'s two fp32 halves added once. Otherwise one rank stops matching two; `ernie5_5-layer-hca` checks the whole
+HCA block on one rank and on two.
 
 CUDA also checks ERNIE 5.5's inverse rope on the attention output (`ernie5_5/hca.cu`, `tf_ernie55_inv_rope`): each of a
 token's 64 heads with its rope dims 448..511 turned back as GPT-J's pairs at the row's position (the HCA rope's YaRN
