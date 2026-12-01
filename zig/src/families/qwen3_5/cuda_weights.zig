@@ -84,7 +84,7 @@ pub fn total(g: Geometry) usize {
             t += if (mo) modelopt.packedBytes(nk[0], nk[1], g.kinds.of(i, slot)) else packedBytes(nk[0], nk[1], g.bits.of(i, slot));
         }
         if (g.linear[i]) {
-            t += aligned(g.convWidth() * geometry.taps * 2) + aligned(geometry.dk * 2) + aligned(g.v_heads * 4) + aligned(g.v_heads * @as(usize, if (g.loop != null) 4 else 2));
+            t += aligned(g.convWidth() * geometry.taps * 2) + aligned(geometry.dk * 2) + aligned(g.v_heads * 4) + aligned(g.v_heads * @as(usize, if (g.arith == .sensenova) 4 else 2));
         } else {
             t += 2 * aligned(head_dim * 2);
         }
@@ -422,7 +422,7 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
                 .conv = try tensor(e, ck, "{s}linear_attn.conv1d.weight", .{p}, .bf16, taps_shape),
                 .norm = try tensor(e, ck, "{s}linear_attn.norm.weight", .{p}, .bf16, &.{geometry.dk}),
                 .a_log = try f32vec(e, ck, "{s}linear_attn.A_log", .{p}, g.v_heads),
-                .dt_bias = if (g.loop != null) try dtBias(e, ck, p, g.v_heads) else try tensor(e, ck, "{s}linear_attn.dt_bias", .{p}, .bf16, &.{g.v_heads}),
+                .dt_bias = if (g.arith == .sensenova) try dtBias(e, ck, p, g.v_heads) else try tensor(e, ck, "{s}linear_attn.dt_bias", .{p}, .bf16, &.{g.v_heads}),
             } };
         } else {
             l.mixer = .{ .attention = .{
