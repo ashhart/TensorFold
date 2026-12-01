@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: Living Weights lessons train again. A training pass's kept read-out had too little scratch since the prompt scratch was sized by use, so every lesson stopped at its first training pass with `UnexpectedTensor` and kept nothing; serving is unchanged.
+
 - Inkling 2 CUDA: DFlash2 drafting, exact against plain decoding, with kernel-contract records and an opt-in per-round trace (TF_INK2_ROUND_TRACE).
 
 - Tests: the load-prefetch allocation-failure test refuses resizes, so it passes from a checkout at any path length. Thanks @Bizuayeu.
