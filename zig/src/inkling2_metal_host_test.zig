@@ -7,6 +7,7 @@ test {
     _ = @import("families/inkling2/metal_exl3/host_test.zig");
     _ = @import("inkling2_native.zig");
     _ = @import("native/inkling2_admit_test.zig");
+    _ = @import("native/inkling2_copy_test.zig");
     _ = serving;
     _ = serving_exl3;
 }
