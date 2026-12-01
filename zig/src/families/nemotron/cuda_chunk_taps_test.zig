@@ -112,6 +112,8 @@ const BlockEntry = struct {
 // The rig's fake faces: exactly the fields the tap stage reads.
 
 const FakeFwd = struct {
+    pre_visits: [3]u32 = @splat(0),
+    post_visits: [3]u32 = @splat(0),
     w: struct {
         blocks: [3]BlockEntry,
         norm_f: u64 = 0,
@@ -131,9 +133,8 @@ const FakeFwd = struct {
     }
 
     pub fn chunkPre(f: *FakeFwd, w: anytype, i: usize) !void {
-        _ = f;
         _ = w;
-        _ = i;
+        f.pre_visits[i] += 1;
     }
 
     pub fn chunkMixer(f: *FakeFwd, w: anytype, i: usize) !void {
@@ -143,6 +144,7 @@ const FakeFwd = struct {
     }
 
     pub fn chunkPost(f: *FakeFwd, w: anytype, i: usize) !void {
+        f.post_visits[i] += 1;
         try chunkz.chunkTaps(f, w, i);
     }
 
@@ -305,4 +307,21 @@ test "chunk taps: trailing bolt-moe" {
             }
         }
     }
+}
+
+test "chunk post: unread no-tap chunk returns before chunkPost at stop" {
+    const a = std.testing.allocator;
+    var rig: Rig = .{};
+    try rig.init(a, 6, 16);
+    defer rig.deinit();
+    rig.ff.n_draft_taps = 0; // NO requested taps (init pre-arms six taps at layer 5 - zero it)
+    rig.ff.unread = true;    // the unread final chunk
+    const rows = 4;
+    try rig.chunkDrive(rows, 20);
+    // blocks = dense, moe, moe; no taps => stop = lastState = 0. main parity: the loop
+    // returns BEFORE chunkPost at stop (block 0); later blocks are never visited.
+    try std.testing.expectEqual(@as(u32, 1), rig.ff.pre_visits[0]);  // block 0 pre ran
+    try std.testing.expectEqual(@as(u32, 0), rig.ff.post_visits[0]); // chunkPost skipped at stop (the ask)
+    try std.testing.expectEqual(@as(u32, 0), rig.ff.pre_visits[2]);  // never reached
+    try std.testing.expectEqual(@as(u32, 0), rig.ff.post_visits[2]); // never reached
 }

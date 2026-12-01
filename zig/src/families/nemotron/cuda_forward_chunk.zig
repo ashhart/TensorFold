@@ -18,9 +18,17 @@ pub fn chunk(f: anytype, rows: usize, pos: usize) !void {
         try f.chunkMixer(&w, i);
         // the unread-output shortcut still runs chunkPost first: the taps write there (head/sample stay skipped)
         const stop = stopBlock(f);
-        const shortcut = f.unread and i == stop;
-        try f.chunkPost(&w, i);
+        // return before chunkPost at stop unless a requested tap sits at that block:
+        // with no taps, stop = lastState and the loop is main's again (maintainer ask 2026-11-30).
+        const tap_at_stop: bool = blk: {
+            for (f.draft_taps[0..f.n_draft_taps]) |tp| {
+                if (tp == i) break :blk true;
+            }
+            break :blk false;
+        };
+        const shortcut = f.unread and i == stop and !tap_at_stop;
         if (shortcut) return;
+        try f.chunkPost(&w, i);
     }
     try f.chunkFinish(&w);
 }
