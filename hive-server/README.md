@@ -1,21 +1,34 @@
-# TensorFold Global Myelin Hive Server
+# TensorFold Myelin Hive registry
 
-Zero-trust Proof-Carrying Kernel Genome (`myelin.pckg.v1`) registry with **RFC 8032 Ed25519** signature verification, SHA-256 code/bundle integrity checking, per-IP rate limiting, and deduplicated cross-node 0-ULP consensus voting.
+A registry for `myelin.pckg.v2` kernel genomes. It stores a genome only when:
 
-## Deploy to Cloudflare Workers (`hive.tensorfold.dev`)
+- its Ed25519 signature (WebCrypto) verifies against a publisher key pinned in the registry's configuration;
+- its source matches its `code_sha256`;
+- its proof says its output bytes matched its baseline.
+
+The signature covers every field except `signature` and the registry's own `hive` notes. That includes the genome id,
+the target shape, the dispatch fields, the source and the publisher key. A `genome_id` already stored never takes other
+content (HTTP 409). A vote counts only from a pinned key, and only for the code the genome holds.
+
+With no pinned keys, every write is refused.
+
+## Deploy to Cloudflare Workers
 
 ```bash
 cd hive-server
 npx wrangler kv namespace create HIVE_KV
-# Paste the returned id into wrangler.toml
+# Paste the returned id into wrangler.toml, and list the publisher keys you accept in PUBLISHER_KEYS
 npx wrangler deploy
 ```
 
-## Run a Self-Hosted / Local Team Hive Registry
+## Run a self-hosted registry
 
 ```bash
 cd web
-.venv/bin/python -m tensorfold_web.myelin_hive_registry --host 0.0.0.0 --port 8787
+.venv/bin/python -m tensorfold_web.myelin_hive_registry --host 127.0.0.1 --port 8787 --publisher-key <64 hex digits>
 ```
 
-Then point any TensorFold Web node (`#myelin` -> **Global Myelin Hive** -> **Registry URL**) at `https://hive.tensorfold.dev` or `http://<host>:8787`. Every downloaded genome is cryptographically verified (Ed25519 + SHA-256) and locally 0-ULP GPU re-verified in `<200 ms` inside the node's own Metal 4 sandbox before activation.
+A TensorFold Web node uses a registry only when its Myelin Hive is on in Settings. It accepts a registry over HTTPS,
+or over plain HTTP to its own loopback only. It also pins its own publisher keys, so a registry can't widen what a node
+trusts. Before anything runs, the node's engine compiles the genome and compares its output bytes against the kernel it
+replaces. See [docs/myelin-web.md](../docs/myelin-web.md).

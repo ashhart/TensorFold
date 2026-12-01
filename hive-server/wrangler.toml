@@ -6,5 +6,10 @@ compatibility_date = "2026-01-01"
 binding = "HIVE_KV"
 id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
 
+[vars]
+# Comma-separated Ed25519 public keys (64 hex digits each) whose genomes and votes this registry accepts.
+# Empty: every write is refused.
+PUBLISHER_KEYS = ""
+
 # Optional custom route:
 # routes = [{ pattern = "hive.tensorfold.dev/*", zone_name = "tensorfold.dev" }]

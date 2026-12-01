@@ -1,42 +1,125 @@
-"""Global Myelin Hive: Proof-Carrying Kernel Genomes (PCKG) with zero-trust <200ms local 0-ULP re-verification."""
+"""Myelin Hive: signed kernel genomes from pinned publishers, re-checked by this machine's engine before any install.
+
+Off unless Settings turn it on. A genome counts only when its Ed25519 signature verifies against a publisher key pinned
+in Settings (or this machine's own Hive key). The signature covers every field but `signature` and the local `hive`
+notes: the genome id, its target shape, its dispatch fields, its source and the publisher key itself.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import importlib
+import ipaddress
 import json
-import platform
-import socket
+import math
+import re
+import struct
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
-from . import myelin_ed25519 as ed25519
-
-SCHEMA = "myelin.pckg.v1"
+SCHEMA = "myelin.pckg.v2"
+VOTE_SCHEMA = "myelin.vote.v2"
 DEFAULT_HIVE_URL = ""
+MAX_SOURCE_BYTES = 128 * 1024
+UNSIGNED = ("signature", "hive")                  # what a signature leaves out: itself and this node's own notes
+OFF = "the Myelin Hive is off: turn it on in Settings (Myelin Hive) to publish, pull or activate genomes"
+_GENOME_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_KEY_HEX = re.compile(r"^[0-9a-f]{64}$")
+
+
+def canonical(value: Any) -> str:
+    """The signed encoding, the same in hive-server/worker.js: typed, hex strings, float64 bits, sorted ASCII keys."""
+    if value is None:
+        return "n"
+    if value is True:
+        return "t"
+    if value is False:
+        return "f"
+    if isinstance(value, (int, float)):
+        number = float(value)                    # JSON numbers are doubles to the Worker: 48 and 48.0 sign alike
+        if not math.isfinite(number):
+            raise ValueError("a signed number must be finite")
+        return "d" + struct.pack(">d", number).hex()
+    if isinstance(value, str):
+        return "s" + value.encode("utf-8").hex()
+    if isinstance(value, list):
+        return "[" + ",".join(canonical(v) for v in value) + "]"
+    if isinstance(value, dict):
+        keys = sorted(value)
+        if not all(isinstance(k, str) and k.isascii() for k in keys):
+            raise ValueError("signed keys are ASCII strings")
+        return "{" + ",".join("s" + k.encode().hex() + ":" + canonical(value[k]) for k in keys) + "}"
+    raise ValueError(f"a {type(value).__name__} cannot be signed")
 
 
 def signing_message(pckg: dict[str, Any]) -> bytes:
-    """Canonical bytes signed by the publisher's Ed25519 private key."""
-    pay = pckg.get("payload") or {}
-    bsha = compute_bundle_sha(pckg)
-    return f"{SCHEMA}|{bsha}|{pay.get('code_sha256', '')}".encode()
+    """The bytes a publisher signs: the schema line, then every field but the signature and local notes."""
+    return (SCHEMA + "\n" + canonical({k: v for k, v in pckg.items() if k not in UNSIGNED})).encode("ascii")
 
 
-def sign_pckg(pckg: dict[str, Any], seed_hex: str) -> dict[str, Any]:
-    """Attaches Ed25519 `publisher_pubkey` and `signature` over the canonical bundle hash."""
-    out = dict(pckg)
-    prf = dict(out.get("proof") or {})
-    prf.setdefault("bundle_sha256", compute_bundle_sha(out))
-    out["proof"] = prf
-    pub_hex, sig_hex = ed25519.sign_hex(seed_hex, signing_message(out))
-    out["publisher_pubkey"] = pub_hex
-    out["signature"] = sig_hex
-    return out
+def vote_message(body: dict[str, Any]) -> bytes:
+    """A vote names the genome and the code it ran, so it can never count for other code under the same id."""
+    fields = {k: body.get(k) for k in ("genome_id", "code_sha256", "chip_norm", "gain_pct")}
+    return (VOTE_SCHEMA + "\n" + canonical(fields)).encode("ascii")
+
+
+def pinned_keys(raw: Iterable[Any]) -> frozenset[str]:
+    """The publisher keys Settings pin: 64 hex digits each, any other entry ignored."""
+    return frozenset(k.strip().lower() for k in raw if isinstance(k, str) and _KEY_HEX.match(k.strip().lower()))
+
+
+def registry_url_allowed(url: str) -> bool:
+    """A registry over HTTPS, or plain HTTP to this machine's loopback only; empty means none."""
+    if not url:
+        return True
+    parts = urlsplit(url)
+    if parts.scheme == "https" and parts.hostname:
+        return True
+    if parts.scheme != "http" or not parts.hostname:
+        return False
+    if parts.hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(parts.hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def code_sha256(pckg: dict[str, Any]) -> str:
+    return hashlib.sha256(str((pckg.get("payload") or {}).get("source") or "").encode("utf-8")).hexdigest()
+
+
+def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> tuple[bool, str]:
+    """A genome may be stored or installed only if every check passes; the reason names the first that fails."""
+    if not isinstance(pckg, dict) or pckg.get("schema") != SCHEMA:
+        return False, f"unsupported schema: {pckg.get('schema') if isinstance(pckg, dict) else None}"
+    if not _GENOME_ID.match(str(pckg.get("genome_id") or "")):
+        return False, "invalid genome_id"
+    src = str((pckg.get("payload") or {}).get("source") or "")
+    if not src or len(src.encode("utf-8")) > MAX_SOURCE_BYTES:
+        return False, "missing or oversized kernel source"
+    if code_sha256(pckg) != str((pckg.get("payload") or {}).get("code_sha256") or ""):
+        return False, "code_sha256 mismatch (payload tampered)"
+    if (pckg.get("proof") or {}).get("bit_exact") is not True:
+        return False, "only genomes whose output bytes matched their baseline are accepted"
+    pub = str(pckg.get("publisher_pubkey") or "").lower()
+    sig = str(pckg.get("signature") or "")
+    if not (pub and sig):
+        return False, "unsigned genome: a publisher_pubkey and signature are required"
+    if pub not in trusted:
+        return False, "publisher key is not pinned in Settings"
+    try:
+        message = signing_message(pckg)
+        ok = crypto.verify(bytes.fromhex(pub), message, bytes.fromhex(sig))
+    except (ValueError, UnicodeError):
+        return False, "malformed signature or signed fields"
+    return (True, "ok") if ok else (False, "Ed25519 signature does not verify")
 
 
 def normalize_chip(raw: str) -> str:
@@ -53,49 +136,8 @@ def normalize_chip(raw: str) -> str:
     return "".join(out).strip("-") or "unknown-chip"
 
 
-def compute_bundle_sha(pckg: dict[str, Any]) -> str:
-    """Recomputes the cryptographic SHA-256 binding hardware, target, payload, and receipt proof."""
-    hw = pckg.get("hardware") or {}
-    tgt = pckg.get("target") or {}
-    pay = pckg.get("payload") or {}
-    prf = pckg.get("proof") or {}
-    bit_exact_str = "true" if prf.get("bit_exact") else "false"
-    raw = (
-        f"{SCHEMA}|{hw.get('chip_norm', '')}|{tgt.get('arch', '')}|{tgt.get('kind', '')}|"
-        f"{tgt.get('role', '')}|{pay.get('dna', '')}|{pay.get('code_sha256', '')}|"
-        f"{prf.get('receipt_hash', '')}|{float(prf.get('gain_pct', 0.0)):.2f}|{bit_exact_str}"
-    )
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def verify_pckg_integrity(pckg: dict[str, Any]) -> tuple[bool, str]:
-    """Zero-trust cryptographic check before a downloaded kernel is ever allowed near the Metal compiler."""
-    if pckg.get("schema") != SCHEMA:
-        return False, f"unsupported schema: {pckg.get('schema')}"
-    pay = pckg.get("payload") or {}
-    prf = pckg.get("proof") or {}
-    src = str(pay.get("source") or "")
-    if not src:
-        return False, "missing kernel source"
-    actual_code_sha = hashlib.sha256(src.encode("utf-8")).hexdigest()
-    if actual_code_sha != str(pay.get("code_sha256") or ""):
-        return False, "code_sha256 mismatch (payload tampered)"
-    expected_bundle_sha = compute_bundle_sha(pckg)
-    given_bundle_sha = str(prf.get("bundle_sha256") or "")
-    if given_bundle_sha and expected_bundle_sha != given_bundle_sha:
-        return False, "bundle_sha256 mismatch (proof tampered)"
-    pub = str(pckg.get("publisher_pubkey") or "")
-    sig = str(pckg.get("signature") or "")
-    if pub or sig:
-        if not (pub and sig):
-            return False, "incomplete Ed25519 signature fields"
-        if not ed25519.verify_hex(pub, signing_message(pckg), sig):
-            return False, "Ed25519 publisher signature verification failed"
-    return True, "ok"
-
-
 def target_matches_live(pckg: dict[str, Any], status: dict[str, Any]) -> tuple[str, int] | None:
-    """Matches a Hive PCKG's chip + exact tensor signature against the live running model."""
+    """Matches a genome's chip and exact tensor signature against the live running model."""
     hw = pckg.get("hardware") or {}
     live_chip = normalize_chip(str(status.get("chip") or ""))
     if hw.get("chip_norm") and live_chip and hw["chip_norm"] != live_chip:
@@ -127,7 +169,7 @@ def target_matches_live(pckg: dict[str, Any], status: dict[str, Any]) -> tuple[s
 
 
 class MyelinHive:
-    """Local-first + peer-federated + global-registry Proof-Carrying Kernel Genome superoptimization Hive."""
+    """Local store of signed genomes; peers and an optional registry; installs only through the engine's own gate."""
 
     def __init__(
         self,
@@ -135,48 +177,65 @@ class MyelinHive:
         engine_root: Callable[[], str],
         engine_key: Callable[[], str | None],
         peers_fn: Callable[[], list[dict[str, Any]]] | None = None,
+        *,
+        enabled: Callable[[], bool] = lambda: False,
+        publishers: Callable[[], Iterable[Any]] = list,
+        crypto: Any = None,
     ) -> None:
         self._path = store_path
+        self._key_path = store_path.parent / "hive_ed25519.hex"
         self._engine_root = engine_root
         self._engine_key = engine_key
         self._peers_fn = peers_fn or list
+        self._enabled = enabled
+        self._publishers = publishers
+        self._crypto_mod = crypto
         self._lock = threading.Lock()
-        self._node_id = hashlib.sha256(f"{socket.gethostname()}:{platform.machine()}".encode()).hexdigest()[:12]
-        self._seed_hex, self._pubkey_hex = self._load_or_create_keypair()
-        self._config: dict[str, Any] = {
-            "registry_url": DEFAULT_HIVE_URL,
-            "auto_publish": False,
-            "auto_pull": False,
-        }
+        self._config: dict[str, Any] = {"registry_url": DEFAULT_HIVE_URL, "auto_publish": False}
         self._genomes: dict[str, dict[str, Any]] = {}
         self._verifications: list[dict[str, Any]] = []
-        self._load()
+        self._load()                              # a local file read only: no key, no network, Hive on or off
 
-    def _load_or_create_keypair(self) -> tuple[str, str]:
-        key_path = self._path.parent / "hive_ed25519.hex"
+    def enabled(self) -> bool:
+        return bool(self._enabled())
+
+    def _crypto(self) -> Any:
+        if self._crypto_mod is None:
+            self._crypto_mod = importlib.import_module(f"{__package__}.myelin_sign")
+        return self._crypto_mod
+
+    def _own_key(self, *, create: bool) -> tuple[bytes, str] | None:
+        """This node's seed and public key; the key file is made, owner-only, only when the Hive is on and needs it."""
         try:
-            raw = key_path.read_text(encoding="utf-8").strip()
-            if len(raw) == 64:
-                return raw, ed25519.public_key(bytes.fromhex(raw)).hex()
+            seed = bytes.fromhex(self._key_path.read_text(encoding="utf-8").strip())
+            if len(seed) == 32:
+                return seed, self._crypto().public_key(seed).hex()
         except (OSError, ValueError):
             pass
-        seed = ed25519.generate_seed()
-        seed_hex = seed.hex()
+        if not create or not self.enabled():
+            return None
+        seed = self._crypto().generate_seed()
         try:
-            key_path.parent.mkdir(parents=True, exist_ok=True)
-            key_path.write_text(seed_hex + "\n", encoding="utf-8")
-            key_path.chmod(0o600)
-        except OSError:
-            pass
-        return seed_hex, ed25519.public_key(seed).hex()
+            self._crypto().create_key_file(self._key_path, seed)
+        except FileExistsError:                   # another start made it first: use that one
+            return self._own_key(create=False)
+        return seed, self._crypto().public_key(seed).hex()
+
+    def trusted(self) -> frozenset[str]:
+        own = self._own_key(create=False)
+        return pinned_keys(self._publishers()) | ({own[1]} if own else frozenset())
 
     def _load(self) -> None:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
-        if isinstance(data.get("config"), dict):
-            self._config.update(data["config"])
+        cfg = data.get("config") if isinstance(data, dict) else None
+        if isinstance(cfg, dict):
+            if isinstance(cfg.get("registry_url"), str) and registry_url_allowed(cfg["registry_url"]):
+                self._config["registry_url"] = cfg["registry_url"]
+            if isinstance(cfg.get("auto_publish"), bool):
+                self._config["auto_publish"] = cfg["auto_publish"]
         for g in data.get("genomes") or []:
             if isinstance(g, dict) and g.get("genome_id"):
                 self._genomes[str(g["genome_id"])] = g
@@ -185,31 +244,35 @@ class MyelinHive:
 
     def _save_locked(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "node_id": self._node_id,
-            "config": self._config,
-            "genomes": list(self._genomes.values()),
-            "verifications": self._verifications[-40:],
-        }
+        payload = {"config": self._config, "genomes": list(self._genomes.values()),
+                   "verifications": self._verifications[-40:]}
         self._path.write_text(json.dumps(payload, indent=1), encoding="utf-8")
 
     def _engine_headers(self) -> dict[str, str]:
         key = self._engine_key()
         return {"Authorization": f"Bearer {key}"} if key else {}
 
+    def auto_publish(self) -> bool:
+        return self.enabled() and bool(self._config.get("auto_publish"))
+
     def configure(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if not self.enabled():
+            return {"ok": False, "error": OFF}
         with self._lock:
             if "registry_url" in patch and isinstance(patch["registry_url"], str):
-                self._config["registry_url"] = patch["registry_url"].strip().rstrip("/")
+                url = patch["registry_url"].strip().rstrip("/")
+                if not registry_url_allowed(url):
+                    return {"ok": False, "error": "a registry URL is https://, or http:// to this machine's loopback"}
+                self._config["registry_url"] = url
             if "auto_publish" in patch and isinstance(patch["auto_publish"], bool):
                 self._config["auto_publish"] = patch["auto_publish"]
-            if "auto_pull" in patch and isinstance(patch["auto_pull"], bool):
-                self._config["auto_pull"] = patch["auto_pull"]
             self._save_locked()
         return self.status()
 
     def list_public_genomes(self, chip_norm: str | None = None) -> list[dict[str, Any]]:
-        """Serves verified PCKGs so remote peers or the global Hive can sync from this machine."""
+        """Serves the stored genomes to peers; nothing while the Hive is off."""
+        if not self.enabled():
+            return []
         with self._lock:
             items = list(self._genomes.values())
         if chip_norm:
@@ -219,19 +282,18 @@ class MyelinHive:
         return items
 
     def status(self, live_status: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self.enabled():
+            return {"enabled": False, "message": OFF, "genomes": [], "total_genomes": 0}
         if live_status is None:
             try:
-                r = httpx.get(
-                    f"{self._engine_root().rstrip('/')}/v1/myelin/status",
-                    headers=self._engine_headers(),
-                    timeout=3.0,
-                    trust_env=False,
-                )
+                r = httpx.get(f"{self._engine_root().rstrip('/')}/v1/myelin/status", headers=self._engine_headers(),
+                              timeout=3.0, trust_env=False)
                 if r.status_code == 200:
                     live_status = r.json()
             except httpx.HTTPError:
                 live_status = None
         peers = self._peers_fn()
+        own = self._own_key(create=False)
         with self._lock:
             items = list(self._genomes.values())
             verifs = list(self._verifications)
@@ -246,7 +308,6 @@ class MyelinHive:
             summary_list.append({
                 "genome_id": g.get("genome_id"),
                 "published_at": g.get("published_at"),
-                "publisher_node": g.get("publisher_node", self._node_id),
                 "publisher_pubkey": str(g.get("publisher_pubkey") or ""),
                 "signed": bool(g.get("publisher_pubkey") and g.get("signature")),
                 "hardware": g.get("hardware"),
@@ -261,8 +322,9 @@ class MyelinHive:
             })
         summary_list.sort(key=lambda x: (x["matches_live"], float((x.get("proof") or {}).get("gain_pct", 0.0))), reverse=True)
         return {
-            "node_id": self._node_id,
-            "publisher_pubkey": self._pubkey_hex,
+            "enabled": True,
+            "publisher_pubkey": own[1] if own else "",
+            "pinned_publishers": sorted(pinned_keys(self._publishers())),
             "config": cfg,
             "peers_connected": len(peers),
             "total_genomes": len(summary_list),
@@ -272,29 +334,41 @@ class MyelinHive:
         }
 
     def ingest_pckg(self, pckg: dict[str, Any], *, origin: str = "local") -> tuple[bool, str, dict[str, Any] | None]:
-        """Validates cryptographic integrity of a PCKG and stores/merges it into the local Hive."""
-        ok, why = verify_pckg_integrity(pckg)
+        """Stores a genome that verifies; an id already stored with other content is refused, never replaced."""
+        if not self.enabled():
+            return False, OFF, None
+        ok, why = verify_pckg(pckg, self.trusted(), self._crypto())
         if not ok:
             return False, why, None
-        gid = str(pckg.get("genome_id") or "")
-        if not gid:
-            return False, "missing genome_id", None
-        stored = dict(pckg)
-        stored.setdefault("publisher_node", self._node_id)
+        gid = str(pckg["genome_id"])
         with self._lock:
             existing = self._genomes.get(gid)
-            if existing:
-                meta = dict(existing.get("hive") or {})
-                meta["verifications"] = int(meta.get("verifications", 1))
-                stored["hive"] = meta
-            else:
-                stored["hive"] = {"origin": origin, "verifications": 1, "ingested_at": int(time.time() * 1000)}
+            if existing is not None:
+                if existing.get("signature") == pckg.get("signature"):
+                    return True, "unchanged", existing
+                return False, "genome_id already stored with other content: a re-upload under an id is refused", None
+            stored = dict(pckg)
+            stored["hive"] = {"origin": origin, "verifications": 1, "ingested_at": int(time.time() * 1000)}
             self._genomes[gid] = stored
             self._save_locked()
         return True, "stored", stored
 
+    def sign_pckg(self, pckg: dict[str, Any]) -> dict[str, Any]:
+        """Signs an engine export with this node's key under the current schema."""
+        key = self._own_key(create=True)
+        if key is None:
+            raise RuntimeError(OFF)
+        seed, pub = key
+        out = {k: v for k, v in pckg.items() if k not in UNSIGNED and k != "publisher_node"}
+        out["schema"] = SCHEMA
+        out["publisher_pubkey"] = pub
+        out["signature"] = self._crypto().sign(seed, signing_message(out)).hex()
+        return out
+
     def publish_from_engine(self, *, shape_id: int = 0, open_id: int = 0) -> dict[str, Any]:
-        """Exports a locally evolved 0-ULP kernel as a Proof-Carrying Kernel Genome and publishes to the Hive."""
+        """Exports a kernel this engine installed, signs it and stores it; pushes it when a registry is set."""
+        if not self.enabled():
+            return {"ok": False, "error": OFF}
         q = f"open_id={open_id}" if open_id > 0 else f"id={shape_id}"
         root = self._engine_root().rstrip("/")
         with httpx.Client(trust_env=False) as client:
@@ -302,19 +376,19 @@ class MyelinHive:
             if r.status_code != 200:
                 return {"ok": False, "error": f"engine export failed (HTTP {r.status_code})"}
             pckg = r.json()
-        prf = pckg.get("proof") or {}
-        if not prf.get("bit_exact"):
-            return {"ok": False, "error": "refused: only strict 0-ULP bit-exact kernels can publish to Myelin Hive"}
-        pckg["publisher_node"] = self._node_id
-        pckg = sign_pckg(pckg, self._seed_hex)
+        if (pckg.get("proof") or {}).get("bit_exact") is not True:
+            return {"ok": False, "error": "refused: only kernels whose output bytes matched their baseline publish"}
+        pckg = self.sign_pckg(pckg)
         ok, why, stored = self.ingest_pckg(pckg, origin="local")
         if not ok or stored is None:
             return {"ok": False, "error": why}
-        pushed_remote = self._push_to_remote(stored)
-        return {"ok": True, "genome_id": stored["genome_id"], "pushed_remote": pushed_remote, "pckg": stored}
+        pushed = self._push_to_remote(stored)
+        return {"ok": True, "genome_id": stored["genome_id"], "pushed_remote": pushed, "pckg": stored}
 
     def publish_all_winners(self) -> dict[str, Any]:
-        """Publishes every locally evolved 0-ULP winning matmul and open kernel in one batch."""
+        """Publishes every kernel this engine installed whose output bytes matched its baseline."""
+        if not self.enabled():
+            return {"ok": False, "error": OFF}
         root = self._engine_root().rstrip("/")
         with httpx.Client(trust_env=False) as client:
             sr = client.get(f"{root}/v1/myelin/status", headers=self._engine_headers(), timeout=5.0)
@@ -335,14 +409,16 @@ class MyelinHive:
         return {"ok": True, "published_count": len(published), "genome_ids": published, "hive": self.status(st)}
 
     def verify_and_activate(self, genome_id: str, *, force_if_exact: bool = False) -> dict[str, Any]:
-        """Zero-trust local re-verification: verifies SHA-256, compiles & 0-ULP tests locally in <200ms."""
+        """Checks the stored genome again, then asks the engine to install it through its own byte-equality gate."""
+        if not self.enabled():
+            return {"ok": False, "error": OFF}
         with self._lock:
             pckg = self._genomes.get(genome_id)
         if not pckg:
             return {"ok": False, "error": "genome_id not found in Hive"}
-        ok, why = verify_pckg_integrity(pckg)
+        ok, why = verify_pckg(pckg, self.trusted(), self._crypto())
         if not ok:
-            return {"ok": False, "error": f"cryptographic check failed: {why}"}
+            return {"ok": False, "error": f"signature check failed: {why}"}
 
         root = self._engine_root().rstrip("/")
         with httpx.Client(trust_env=False) as client:
@@ -352,7 +428,7 @@ class MyelinHive:
             live = sr.json()
             matched = target_matches_live(pckg, live)
             if not matched:
-                return {"ok": False, "error": "PCKG chip or tensor geometry does not match any active pathway on this engine"}
+                return {"ok": False, "error": "the genome's chip or geometry matches no active path on this engine"}
             kind, tid = matched
             pay = pckg.get("payload") or {}
             inst_body: dict[str, Any] = {
@@ -370,7 +446,8 @@ class MyelinHive:
                 inst_body["compact_m1"] = bool(pay.get("compact_m1", False))
                 inst_body["inline_sums"] = bool(pay.get("inline_sums", False))
             ir = client.post(f"{root}/v1/myelin/install", json=inst_body, headers=self._engine_headers(), timeout=30.0)
-            ir.raise_for_status()
+            if ir.status_code != 200:
+                return {"ok": False, "error": f"the engine refused the install (HTTP {ir.status_code})"}
             res = ir.json()
 
         rec = {
@@ -399,11 +476,14 @@ class MyelinHive:
             self._verifications.append(rec)
             self._save_locked()
         if res.get("bit_exact"):
-            self._push_verify_vote(genome_id, normalize_chip(str(live.get("chip") or "")), float(res.get("gain_pct", 0.0)))
+            chip = normalize_chip(str(live.get("chip") or ""))
+            self._push_verify_vote(genome_id, str(pay.get("code_sha256") or ""), chip, float(res.get("gain_pct", 0.0)))
         return {"ok": True, "verification": rec, "install": res}
 
     def sync_fleet_and_registry(self, chip_norm: str | None = None) -> dict[str, Any]:
-        """Pulls and cryptographically verifies PCKGs from Fleet peers and optional Global Hive registry."""
+        """Pulls genomes from Fleet peers and the registry; each is stored only if it verifies here."""
+        if not self.enabled():
+            return {"ok": False, "error": OFF}
         imported = 0
         rejected = 0
         sources_checked: list[str] = []
@@ -411,7 +491,7 @@ class MyelinHive:
         with self._lock:
             reg_url = str(self._config.get("registry_url") or "")
         urls: list[tuple[str, str, dict[str, str]]] = []
-        if reg_url:
+        if reg_url and registry_url_allowed(reg_url):
             urls.append(("registry", f"{reg_url}/v1/genomes{query}", {}))
         for p in self._peers_fn():
             purl = str(p.get("url") or "").rstrip("/")
@@ -434,10 +514,10 @@ class MyelinHive:
                     for item in items:
                         if not isinstance(item, dict):
                             continue
-                        ok, _, _ = self.ingest_pckg(item, origin=origin)
-                        if ok:
+                        ok, why, _ = self.ingest_pckg(item, origin=origin)
+                        if ok and why == "stored":
                             imported += 1
-                        else:
+                        elif not ok:
                             rejected += 1
                 except httpx.HTTPError:
                     continue
@@ -446,28 +526,26 @@ class MyelinHive:
     def _push_to_remote(self, pckg: dict[str, Any]) -> bool:
         with self._lock:
             reg_url = str(self._config.get("registry_url") or "")
-        if not reg_url:
+        if not reg_url or not registry_url_allowed(reg_url):
             return False
+        body = {k: v for k, v in pckg.items() if k != "hive"}
         try:
-            r = httpx.post(f"{reg_url}/v1/genomes", json=pckg, timeout=6.0, trust_env=False)
+            r = httpx.post(f"{reg_url}/v1/genomes", json=body, timeout=6.0, trust_env=False)
             return r.status_code < 300
         except httpx.HTTPError:
             return False
 
-    def _push_verify_vote(self, genome_id: str, chip_norm: str, gain_pct: float) -> bool:
+    def _push_verify_vote(self, genome_id: str, code_sha: str, chip_norm: str, gain_pct: float) -> bool:
         with self._lock:
             reg_url = str(self._config.get("registry_url") or "")
-        if not reg_url:
+        key = self._own_key(create=True)
+        if not reg_url or not registry_url_allowed(reg_url) or key is None:
             return False
-        msg = f"myelin.vote.v1|{genome_id}|{chip_norm}|{gain_pct:.2f}".encode()
-        pub, sig = ed25519.sign_hex(self._seed_hex, msg)
-        body = {
-            "genome_id": genome_id,
-            "chip_norm": chip_norm,
-            "gain_pct": round(gain_pct, 2),
-            "voter_pubkey": pub,
-            "signature": sig,
-        }
+        seed, pub = key
+        body: dict[str, Any] = {"genome_id": genome_id, "code_sha256": code_sha, "chip_norm": chip_norm,
+                                "gain_pct": round(gain_pct, 2)}
+        body["voter_pubkey"] = pub
+        body["signature"] = self._crypto().sign(seed, vote_message(body)).hex()
         try:
             r = httpx.post(f"{reg_url}/v1/votes", json=body, timeout=6.0, trust_env=False)
             return r.status_code < 300
