@@ -206,7 +206,7 @@ pub const Round = struct {
     pub fn gate(r: Round, e: metal.ComputeEncoder) void {
         const xs = if (r.p.dv == 128) r.out_sums else null;
         // --myelin's gdn_post open kernel replaces only the plain post; the sums variant stays main's
-        const d: @import("myelin_open.zig").Dispatch = if (xs != null) .{ .pipe = r.pipelines.post_sums.? } else OpenHook.resolve(r.myelin_open, 4, r.p.dv, r.p.nv, false, "", r.pipelines.post);
+        const d: @import("myelin_open.zig").Dispatch = if (xs != null) .{ .pipe = r.pipelines.post_sums.? } else OpenHook.resolve(r.myelin_open, 4, r.p.dv, r.p.nv, false, "", r.pipelines.post, r.p.rows);
         d.bind(e);
         bind(e, .{ r.b.recurrent, r.b.z, r.b.norm }, 0);
         e.setValue(r.p, 3);

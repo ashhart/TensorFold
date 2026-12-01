@@ -26,7 +26,7 @@ pub const Hook = struct {
 };
 
 /// Open kernels (norm, input_norm, mlp, xsum) only where their verifier runs: no shift and 64-wide sums or none.
-pub fn open(hook: ?@import("myelin_open.zig").Hook, key: anytype, p: @import("metal").Pipeline) Dispatch {
+pub fn open(hook: ?@import("myelin_open.zig").Hook, key: anytype, p: @import("metal").Pipeline, rows: u32) Dispatch {
     const mh = hook orelse return .{ .pipe = p };
     const ok: u8 = switch (key.kind) {
         .norm => 0,
@@ -36,5 +36,5 @@ pub fn open(hook: ?@import("myelin_open.zig").Hook, key: anytype, p: @import("me
         else => return .{ .pipe = p },
     };
     if (key.shift or (key.xs and key.xs_group != 64)) return .{ .pipe = p };
-    return mh.dispatch(mh.ctx, ok, key.k, key.n, key.xs, "", p);
+    return mh.dispatch(mh.ctx, ok, key.k, key.n, key.xs, "", p, rows);
 }
