@@ -217,7 +217,7 @@ pub const Day0Backend = struct {
                 if (li == 0) {
                     encodeNorm(sp.encoder, k.rms_norm, b.hidden, lw.in_norm, b.norm_out, norm_args);
                 } else if (fused) {
-                    b.encodeFusedAddNorm(sp.encoder, b.hidden, b.residual, lw.in_norm, b.hidden, b.norm_out, norm_args);
+                    ops.encodeFusedAddNorm(sp.encoder, b.model, b.myelin, b.hidden, b.residual, lw.in_norm, b.hidden, b.norm_out, norm_args);
                 } else {
                     encodeAdd(sp.encoder, k.add, b.hidden, b.residual, b.hidden, c.hidden);
                     encodeNorm(sp.encoder, k.rms_norm, b.hidden, lw.in_norm, b.norm_out, norm_args);
@@ -316,7 +316,7 @@ pub const Day0Backend = struct {
             {
                 var sp = profile.begin(prof, e0, .norm);
                 if (fused) {
-                    b.encodeFusedAddNorm(sp.encoder, b.hidden, b.residual, lw.post_norm, b.hidden, b.norm_out, norm_args);
+                    ops.encodeFusedAddNorm(sp.encoder, b.model, b.myelin, b.hidden, b.residual, lw.post_norm, b.hidden, b.norm_out, norm_args);
                 } else {
                     encodeAdd(sp.encoder, k.add, b.hidden, b.residual, b.hidden, c.hidden);
                     encodeNorm(sp.encoder, k.rms_norm, b.hidden, lw.post_norm, b.norm_out, norm_args);
@@ -402,7 +402,7 @@ pub const Day0Backend = struct {
             {
                 var sp = profile.begin(prof, e0, .norm);
                 if (fused) {
-                    b.encodeFusedAddNorm(sp.encoder, b.hidden, b.residual, b.model.final_norm, b.hidden, b.norm_out, norm_args);
+                    ops.encodeFusedAddNorm(sp.encoder, b.model, b.myelin, b.hidden, b.residual, b.model.final_norm, b.hidden, b.norm_out, norm_args);
                 } else {
                     encodeAdd(sp.encoder, k.add, b.hidden, b.residual, b.hidden, c.hidden);
                     encodeNorm(sp.encoder, k.rms_norm, b.hidden, b.model.final_norm, b.norm_out, norm_args);
@@ -431,19 +431,6 @@ pub const Day0Backend = struct {
         } else if (is_decode) {
             b.myelin.endRound(1, false, cb.gpuSeconds());
         }
-    }
-
-    fn encodeFusedAddNorm(b: *Day0Backend, e: mtl.ComputeEncoder, h: mtl.Buffer, r: mtl.Buffer, w: dm.Ref, ho: mtl.Buffer, xo: mtl.Buffer, args: dk.NormArgs) void {
-        const d = b.myelin.observeAndDispatchOpen(.day0_add_norm, args.hidden, 1, false, dk.add_norm_source, b.model.kernels.fused_add_norm, 1);
-        e.setPipeline(d.pipe);
-        if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
-        e.setBuffer(h, 0, 0);
-        e.setBuffer(r, 0, 1);
-        e.setBuffer(w.buf, w.off, 2);
-        e.setBuffer(ho, 0, 3);
-        e.setBuffer(xo, 0, 4);
-        e.setValue(args, 5);
-        e.dispatchGroups(mtl.Size.of(1, 1, 1), d.launch.resolveTg(256, 1, 1));
     }
 
     fn encodeAdd(e: mtl.ComputeEncoder, pipe: mtl.Pipeline, h: mtl.Buffer, r: mtl.Buffer, ho: mtl.Buffer, hidden: u32) void {
