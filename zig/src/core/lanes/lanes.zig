@@ -112,6 +112,7 @@ test {
     _ = @import("granted_reservation_test.zig");
     _ = @import("rollback_test.zig");
     _ = @import("conformance_test.zig");
+    _ = @import("slot_reuse_test.zig");
     _ = @import("invariance_fake.zig");
 }
 
