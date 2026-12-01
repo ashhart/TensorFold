@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: Living Weights lessons train again. A training pass's kept read-out had too little scratch since the prompt scratch was sized by use, so every lesson stopped at its first training pass with `UnexpectedTensor` and kept nothing; serving is unchanged.
+
 - HIP: Inkling 2 dense bf16 projections under HIP-DOT-Q4, with their kernel contract; Inkling 2 HIP modules share one family module. Thanks @AbrahamCete.
 
 - Inkling 2 CUDA: a Mini sliding layer runs its message attention once and its three roles' gates and mixes as one launch each, with the same output bits. Thanks @jschmied.
