@@ -331,3 +331,45 @@ test "MTP source: an embedded language_model.mtp head loads with no side file" {
     defer m.deinit();
     try std.testing.expect(m.owned != null);
 }
+
+test "MTP source: a side file of mtp tensors with neither first norm is refused by the loader and preflight" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 16, 64 });
+    try body.write(tmp.dir, "model.safetensors");
+    // a head's projections without `norm_e` or `pre_fc_norm_embedding`: no head `readMtp` could read
+    var side = File.init();
+    defer side.deinit();
+    try side.put("language_model.mtp.fc.weight", "BF16", &.{ 64, 64 });
+    try side.put("language_model.mtp.norm.weight", "BF16", &.{64});
+    try side.write(tmp.dir, "mtp.safetensors");
+    try writeIndex(tmp.dir, &body, "model.safetensors");
+    var conf: [1024]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try modeloptConfig(&conf) });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    // main loaded this as "no head" while preflight counted the side file's bytes
+    try std.testing.expectError(error.MtpHeadWithoutNorm, checkpoint.Checkpoint.open(gpa, io, root));
+    try std.testing.expectError(error.MtpHeadWithoutNorm, preflightSource(root));
+    try std.testing.expectError(error.MtpHeadWithoutNorm, table.deviceBytesAt(gpa, io, root));
+}
+
+test "MTP source: a stray mtp tensor in the model shards is refused by the loader and preflight" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var body = File.init();
+    defer body.deinit();
+    try body.put(M ++ "embed_tokens.weight", "BF16", &.{ 16, 64 });
+    try body.put("mtp.fc.weight", "BF16", &.{ 64, 64 });
+    try body.write(tmp.dir, "model.safetensors");
+    try writeIndex(tmp.dir, &body, "model.safetensors");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
+    const root = try rootOf(tmp);
+    defer gpa.free(root);
+    // any `mtp.` key made the main table the source, and the loader then failed on a missing norm
+    try std.testing.expectError(error.MtpHeadWithoutNorm, checkpoint.Checkpoint.open(gpa, io, root));
+    try std.testing.expectError(error.MtpHeadWithoutNorm, preflightSource(root));
+    try std.testing.expectError(error.MtpHeadWithoutNorm, table.textBytes(gpa, io, root, 0));
+}

@@ -79,6 +79,12 @@ pub const Table = struct {
         return t.where.contains(key);
     }
 
+    /// Whether the table holds an MTP head: one of its first norms (`isMtpNorm`), as `Files.mtpSource` decides.
+    pub fn hasMtpNorm(t: *const Table) bool {
+        for (mtp_norms) |n| if (t.has(n)) return true;
+        return false;
+    }
+
     /// The tensor under `key`, marked as used; a missing one is `error.MissingTensor`, logged by name.
     pub fn get(t: *const Table, key: []const u8) Error!Tensor {
         const w = t.where.get(key) orelse {
@@ -203,25 +209,55 @@ pub const Files = struct {
         return .{ .arena = arena, .model = model, .side = try side.toOwnedSlice(a) };
     }
 
-    /// The one MTP source selection: side files, the main table's own `mtp.*`, then the model shards; null when none.
+    /// The one MTP source: side files, then model shards, holding a first norm (`isMtpNorm`); bare `mtp.` refused.
     pub fn mtpSource(f: *const Files, gpa: std.mem.Allocator, io: Io) !?MtpSource {
-        if (f.side.len > 0) return .{ .paths = f.side, .side = true, .main = false };
-        var stripped = false;
-        for (f.model) |path| {
-            var shard = try Shard.open(gpa, io, path);
-            defer shard.close(io);
-            var it = shard.names.iterator();
-            while (it.next()) |kv| {
-                const key = kv.key_ptr.*;
-                // an unprefixed head is the main table's own; a `language_model.` one needs that strip
-                if (isMtpKey(key)) return .{ .paths = f.model, .side = false, .main = true };
-                if (isMtpKey(stripPrefix(key))) stripped = true;
-            }
+        if (f.side.len > 0) {
+            const side = try scanMtp(gpa, io, f.side);
+            if (side.own_norm or side.stripped_norm) return .{ .paths = f.side, .side = true, .main = false };
+            if (side.stray) |path| return refuseMtp(path);
         }
-        if (stripped) return .{ .paths = f.model, .side = false, .main = false };
+        const model = try scanMtp(gpa, io, f.model);
+        // an unprefixed head is the main table's own; a `language_model.` one needs that strip
+        if (model.own_norm) return .{ .paths = f.model, .side = false, .main = true };
+        if (model.stripped_norm) return .{ .paths = f.model, .side = false, .main = false };
+        if (model.stray) |path| return refuseMtp(path);
         return null;
     }
 };
+
+/// The names a head's first norm takes, flash and gated: `readMtp` reads one of them for every head it accepts.
+pub const mtp_norms = [_][]const u8{ "mtp.norm_e.weight", "mtp.pre_fc_norm_embedding.weight" };
+
+/// Whether `key`, as the loader reads it (after any `language_model.` strip), is a head's first norm.
+pub fn isMtpNorm(key: []const u8) bool {
+    for (mtp_norms) |n| if (std.mem.eql(u8, key, n)) return true;
+    return false;
+}
+
+/// What a shard set holds of an MTP head: a first norm unprefixed or under the strip, and a file with any `mtp.` key.
+const MtpScan = struct { own_norm: bool = false, stripped_norm: bool = false, stray: ?[]const u8 = null };
+
+fn scanMtp(gpa: std.mem.Allocator, io: Io, paths: []const []const u8) !MtpScan {
+    var out: MtpScan = .{};
+    for (paths) |path| {
+        var shard = try Shard.open(gpa, io, path);
+        defer shard.close(io);
+        var it = shard.names.iterator();
+        while (it.next()) |kv| {
+            const key = kv.key_ptr.*;
+            if (isMtpNorm(key)) out.own_norm = true;
+            if (isMtpNorm(stripPrefix(key))) out.stripped_norm = true;
+            if (out.stray == null and isMtpKey(stripPrefix(key))) out.stray = path;
+        }
+    }
+    return out;
+}
+
+/// `mtp.` tensors with neither first norm: not a head the loader reads, so neither the loader nor preflight takes it.
+fn refuseMtp(path: []const u8) error{MtpHeadWithoutNorm} {
+    std.log.warn("{s} holds mtp. tensors but neither {s} nor {s}: not a whole MTP head, so the checkpoint is refused", .{ path, mtp_norms[0], mtp_norms[1] });
+    return error.MtpHeadWithoutNorm;
+}
 
 /// Drops the side file's `language_model.` strip prefix, as `Table.open(.., "language_model.", ..)` does.
 fn stripPrefix(key: []const u8) []const u8 {
