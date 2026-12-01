@@ -110,16 +110,19 @@ pub const Graph = struct {
     pub const evaluated = @import("slide_metrics_store.zig").record;
     pub const driftBaseline = @import("slide_metrics_store.zig").baseline;
 
-    /// Opens a graph exclusively and fails on any load error other than confirmed FileNotFound.
-    pub fn open(gpa: Allocator, io: Io, path: ?[]const u8) !Graph {
-        var g: Graph = .{ .gpa = gpa, .io = io, .path = path, .arena = .init(gpa), .model_arena = .init(gpa) };
-        errdefer g.deinit();
-        if (path) |p| g.lease = platform.folder_lock.holdFile(gpa, io, p) catch |e| switch (e) {
-            error.Unlockable => null,
-            else => return e,
-        };
-        g.load() catch |e| if (e != error.FileNotFound) return e;
-        return g;
+    /// Tries `open` makes while another process holds the graph, 100 ms apart (a restart's old process exiting).
+    pub var busy_tries: u32 = 50;
+
+    /// The server's graph as `init` reads it (a damaged file is served, never overwritten); Busy after `busy_tries`.
+    pub fn open(gpa: Allocator, io: Io, path: ?[]const u8) error{Busy}!Graph {
+        var tries: u32 = 1;
+        while (true) : (tries += 1) {
+            var g = init(gpa, io, path);
+            if (!g.busy) return g;
+            g.deinit();
+            if (tries >= busy_tries) return error.Busy;
+            std.Io.sleep(io, .fromMilliseconds(100), .awake) catch {};
+        }
     }
 
     /// A graph that starts from `path`'s file when it reads, else empty (refuses overwrites on corrupt or busy files).
