@@ -131,7 +131,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     }
     errdefer if (own.tp_sess) |ts| ts.close();
 
-    own.k = try fwd.AllKernels.load(ctx);
+    own.k = try fwd.AllKernels.load(ctx, try @import("../fp8_weights.zig").Stored.read(gpa, io, dir));
     errdefer own.k.deinit();
     own.s = try cuda.Stream.init(ctx.d, false);
     errdefer own.s.deinit();
