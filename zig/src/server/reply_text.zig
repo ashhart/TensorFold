@@ -94,10 +94,10 @@ pub const Close = union(enum) {
     pending,
 };
 
-/// Where the reply's reasoning ends, from its tokens: the close token's bytes, the text's spelling, or all of it.
-pub fn closeWhere(a: Allocator, decode: anytype, ctx: anytype, tokens: []const u32, close_id: ?u32) !Close {
+/// Where the reasoning ends, from its tokens (searched from `from`): the close token's bytes, the spelling, or all.
+pub fn closeWhere(a: Allocator, decode: anytype, ctx: anytype, tokens: []const u32, close_id: ?u32, from: usize) !Close {
     const id = close_id orelse return .spelled;
-    const at = std.mem.indexOfScalar(u32, tokens, id) orelse return .pending;
+    const at = std.mem.indexOfScalarPos(u32, tokens, from, id) orelse return .pending;
     if (at == 0) return .{ .token = 0 };
     const through = try decode(ctx, a, tokens[0 .. at + 1]);
     defer a.free(through);
@@ -114,7 +114,7 @@ pub fn splitThinking(a: Allocator, full: []const u8, finished: bool, m: Markers)
 
 /// As `splitThinkingAt`, but the close is found in the reply's tokens: the close token's own bytes end the reasoning.
 pub fn splitThinkingTokens(a: Allocator, decode: anytype, ctx: anytype, full: []const u8, finished: bool, m: Markers, tokens: []const u32, close_id: ?u32) !Split {
-    return splitThinkingAt(a, full, finished, m, try closeWhere(a, decode, ctx, tokens, close_id), null);
+    return splitThinkingAt(a, full, finished, m, try closeWhere(a, decode, ctx, tokens, close_id, 0), null);
 }
 
 /// ``splitThinkingAt``'s progress on a reply that only grows: offsets in the stripped text are kept once found.
@@ -461,12 +461,13 @@ pub const Incremental = struct {
     prefix: usize = 0,
     read: usize = 0,
     close: ?Close = null, // where the reasoning ends, once the close token has arrived
+    scanned: usize = 0, // tokens already searched for the close token: a pending close searches only newer ones
 
     /// Where the reply's reasoning ends: the close token's bytes once it has arrived, or the text's spelling of it.
     pub fn closeOf(inc: *Incremental, a: Allocator, decode: anytype, ctx: anytype, close_id: ?u32) !Close {
         if (inc.close) |c| return c;
-        const c = try closeWhere(a, decode, ctx, inc.tokens.items, close_id);
-        if (c != .pending) inc.close = c; // a pending close is not kept: the token may still arrive
+        const c = try closeWhere(a, decode, ctx, inc.tokens.items, close_id, inc.scanned);
+        if (c != .pending) inc.close = c else inc.scanned = inc.tokens.items.len; // the token may still arrive
         return c;
     }
 
