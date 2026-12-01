@@ -18,6 +18,9 @@ only: it is not a proof about every input, and it is not a sandbox.
 | Myelin Hive | Settings, Engine (`myelin_hive`) | No key file, no network, no genomes listed to peers | Every Hive change is HTTP 409 while off, and HTTP 403 from anyone but a caller on this machine. Turning it on or off is HTTP 403 from anyone else too |
 | Hive publishers | Settings, Engine (`myelin_hive_publishers`): Ed25519 public keys | Empty: no genome verifies except this machine's own | A genome with no signature, an unpinned key or a bad signature is refused on ingest, sync, verify and activate. Changing the keys from anyone but a caller on this machine is HTTP 403 |
 | Auto-publish | Myelin screen, Hive (`auto_publish`) | Nothing is published unless you press Publish | Off with the Hive |
+| Auto-pull | Hive config (`auto_pull`) | Nothing is fetched from peers or the registry unless you press Sync | Off with the Hive |
+| Auto-activate | Hive config (`auto_activate_verified`, with `auto_pull`) | A pulled genome is installed only when you press Verify | Off with the Hive |
+| Hive daemon | Runs while the Hive is on and `auto_pull` or `auto_publish` is on; `idle_cadence_s` (2 to 600, default 30) and `thermal_budget_ms_per_min` (200 to 60,000, default 5,000) shape it | No background thread | `/api/myelin/hive/tick` (one cycle now) is HTTP 409 while the Hive is off and HTTP 403 from anyone but a caller on this machine |
 
 "A caller on this machine" means a connection from loopback to a loopback name with no proxy headers. A one-time share
 link gives a device TensorFold Web's token, but none of these changes.
@@ -39,3 +42,10 @@ Turning the Hive on creates this machine's key file (`hive_ed25519.hex`, owner-o
 it signs. A published genome carries the chip name, the model's architecture name, the kernel source, timings and this
 machine's Hive public key. It carries no host name and no prompts. A registry URL must be `https://`, or `http://` to
 this machine's loopback. See [hive-server/README.md](../hive-server/README.md) for running a registry.
+
+The daemon does what the Sync, Verify and Publish buttons do, on a timer. Each cycle pulls genomes for this chip and
+backend (`metal`, `cuda` or `rocm`) and stores only those that verify against the pinned keys. With
+`auto_activate_verified`, it asks the engine to install the stored genomes that match a live path, highest gain first,
+through the engine's own byte check. It does that only while `/v1/load` shows `running` and `waiting` at 0 (an error
+counts as busy), and it stops once installs have taken the minute's thermal budget. With `auto_publish`, it publishes
+this engine's byte-exact winners while idle.
