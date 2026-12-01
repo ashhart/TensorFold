@@ -561,7 +561,10 @@ pub const State = struct {
             if (k.tree) any_tree = true;
             edge_slots[bi] = .{ .row_base = walk_slots[bi].row_base, .slots = if (k.tree) walk_slots[bi].slots else 0, .seq_off = walk_slots[bi].seq_off };
         }
-        if (any_tree) d.encodeEdges(e, edge_slots[0..blocks.len], any_sampled);
+        if (any_tree) {
+            e.barrier();
+            d.encodeEdges(e, edge_slots[0..blocks.len], any_sampled);
+        }
     }
 };
 

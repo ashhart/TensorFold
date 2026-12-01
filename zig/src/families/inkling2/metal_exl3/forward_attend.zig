@@ -106,6 +106,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
     const slots_cap = @as(usize, s.rows) * 24 * stride * ap.subs;
     const use_otf_rel = all.len == 1 and !conv.hasTree(segments) and m.attention.prompt_nax != null and total > state.batch_rows;
     if (m.fuse_rel_prep and !use_otf_rel) {
+        if (s.rel_tab_bytes < total * 24 * ap.extent * 2) return error.Inkling2ScratchRows;
         attention.relTableFromRaw(
             &m.attention,
             e,
@@ -145,6 +146,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
         }
         e.barrier();
         if (!m.fuse_rel_prep) {
+            if (s.rel_tab_bytes < total * 24 * ap.extent * 2) return error.Inkling2ScratchRows;
             attention.relTable(&m.attention, e, all_rr, a(at(s.rel_prep, 0)), a(r(w.attn.rel_projection)), a(at(s.rel_tab, 0)));
             e.barrier();
         }
@@ -267,6 +269,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
     }
     e.barrier();
     if (!m.fuse_rel_prep and !use_otf_rel) {
+        if (s.rel_tab_bytes < total * 24 * ap.extent * 2) return error.Inkling2ScratchRows;
         attention.relTable(&m.attention, e, all_rr, a(at(s.rel_prep, 0)), a(r(w.attn.rel_projection)), a(at(s.rel_tab, 0)));
         e.barrier();
     }

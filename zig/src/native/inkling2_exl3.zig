@@ -234,7 +234,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     errdefer if (tower) |t| t.deinit();
     const image_rows: u64 = if (o.vision) |v| @as(u64, v.image_tokens) * st.hidden * 2 else 0;
     const image_bytes: u64 = if (tower) |t| t.bytes() + image_rows else 0;
-    const scratch: u64 = st.scratchBytesFor(st.batch_rows, st.max_attention_stride, visits) + st.scratchBytesFor(model.prompt_rows, st.max_attention_stride, visits);
+    const scratch: u64 = st.scratchBytesFor(st.batch_rows, st.max_attention_stride, visits) + st.scratchBytesWith(model.prompt_rows, st.max_attention_stride, visits, model.loop.canOtf(), model.attention.prompt_nax != null);
     var resident = model.residentBytes() + scratch + image_bytes + if (drafter) |d| d.fixedBytes() + d.scoreBytes(0) else 0;
     const limit_text = @import("sys").getenv("INKLING2_LOAD_LIMIT_GB");
     var budget = cacheBudget(ram, model.device.maxWorkingSet(), limit_text, resident) catch {

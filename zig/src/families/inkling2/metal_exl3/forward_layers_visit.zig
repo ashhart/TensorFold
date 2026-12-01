@@ -79,7 +79,7 @@ pub fn visit(m: *const Model, st: *Stages, s: *state.Scratch, v: *const layer_pl
         } else null;
         if (channel) |ch| captureTap(m, e, at(s.p, tap_from * state.hidden * 2), to, rows - tap_from, ch);
     }
-    if (v.pass > 1 and v.layer == 6) bankAndReset(m, e, s, rows);
+    if (v.pass > 1 and v.layer == 6) try bankAndReset(m, e, s, rows);
     const w = &m.weights.layers[v.layer];
     const deq_proj5_done = prepareAttentionInputs(m, e, s, v, rows);
     e = try st.boundary(.prep);
