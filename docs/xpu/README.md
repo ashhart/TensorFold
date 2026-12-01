@@ -88,6 +88,29 @@ Options through environment variables:
 | `XPU_FP64_REF=1` | `xpu-qwen27` runner only: on the prompt's real activations, each int4 GEMM of layers 0, 1, 31, 63 and the head (decode on 1 and 8 rows, prompt) against FP64 references of the same int4 weights (`core/quant` MLX affine; GPTQ as affine with bias −8·scale), worst column and error over the outputs' rms (`zig/src/xpu/fp64_ref.zig`) |
 | `XPU_FIDELITY=1` | `xpu-qwen27` runner only: teacher-forced top tokens of the prompt and decode paths at every position of the IDS file against the same forward with every GEMM in FP64, all differences and margins (`XPU_FIDELITY_CACHE=FILE` keeps the FP64 forward's tokens) |
 
+## A card that also drives a display
+
+On the Linux `xe` kernel driver, a card that serves TensorFold and also draws a desktop can reset its compute
+engine under load. The kernel log shows `Engine reset: engine_class=ccs` and then `Timedout job`, and the server
+stops with Level Zero result `0x70000001` (device lost).
+
+The cause: the Level Zero driver makes the server's memory map in page-fault mode by default. `xe` puts the render
+and compute engines in one group, so each render job of the desktop suspends every page-fault mode compute queue.
+The GuC resets the engine when the server's context does not leave it within the preempt timeout (640 ms by default).
+
+Start the server with these two variables on such a card:
+
+```sh
+NEOReadDebugKeys=1 EnableRecoverablePageFaults=0 tensorfold-native serve MODEL ...
+```
+
+`EnableRecoverablePageFaults=0` turns page-fault mode off. `NEOReadDebugKeys=1` makes a release driver read the key.
+On one Arc Pro B70 that drives a Wayland desktop (Linux 7.2.11, `intel-compute-runtime` 26.35.39758), five server
+starts without the keys ended with the engine reset.
+With the keys, 3 h 49 min of serving load (cold and warm prompts plus multi-stream runs) and 9 later starts
+had no `xe` fault line, and decode speed did not change.
+A card with no display does not need them.
+
 ## Numbers (B70 at 230 W, server `--parallel 8 --context 16384`, validation of 2026-10-13)
 
 | | MLX g64 | GPTQ g128 | GPTQ g128 + W4A8 | Rotated RTN + W4A4 |
