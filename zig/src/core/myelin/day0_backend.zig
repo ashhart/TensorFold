@@ -231,8 +231,12 @@ pub const Day0Backend = struct {
                 var sp = profile.begin(prof, e0, .dense);
                 if (fused and lw.q_w == .bf16 and lw.k_w == .bf16 and lw.v_w == .bf16) {
                     const qa: dk.FusedQkvArgs = .{
-                        .q_dim = q_dim, .kv_dim = kv_dim, .k = c.hidden,
-                        .has_q_bias = @intFromBool(lw.q_b != null), .has_k_bias = @intFromBool(lw.k_b != null), .has_v_bias = @intFromBool(lw.v_b != null),
+                        .q_dim = q_dim,
+                        .kv_dim = kv_dim,
+                        .k = c.hidden,
+                        .has_q_bias = @intFromBool(lw.q_b != null),
+                        .has_k_bias = @intFromBool(lw.k_b != null),
+                        .has_v_bias = @intFromBool(lw.v_b != null),
                     };
                     sp.encoder.setPipeline(k.fused_qkv);
                     sp.encoder.setBuffer(b.norm_out, 0, 0);
@@ -264,9 +268,16 @@ pub const Day0Backend = struct {
                 if (lw.k_norm) |kn| ops.encodeQkNorm(sp.encoder, &b.model.quant_kernels, b.k_buf, kn, c.kv_heads, c.head_dim, 1, c.eps);
                 if (lw.q_norm != null or lw.k_norm != null) sp.encoder.barrier();
                 const rargs: dk.RopeKvArgs = .{
-                    .heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .pos = pos,
-                    .max_seq = cache.capacity, .theta = c.rope_theta, .rope_factor = c.rope_factor,
-                    .low_freq = c.rope_low_freq, .high_freq = c.rope_high_freq, .orig_max_pos = c.rope_orig_max_pos,
+                    .heads = c.heads,
+                    .kv_heads = c.kv_heads,
+                    .head_dim = c.head_dim,
+                    .pos = pos,
+                    .max_seq = cache.capacity,
+                    .theta = c.rope_theta,
+                    .rope_factor = c.rope_factor,
+                    .low_freq = c.rope_low_freq,
+                    .high_freq = c.rope_high_freq,
+                    .orig_max_pos = c.rope_orig_max_pos,
                 };
                 sp.encoder.setPipeline(k.rope_kv);
                 sp.encoder.setBuffer(b.q_buf, 0, 0);
@@ -508,7 +519,9 @@ pub const Day0Backend = struct {
         }
     }
 
-    fn firstFn(ptr: *anyopaque, stream: *lanes.Stream, position: u64) !u64 { return firstMaskedFn(ptr, stream, position, &.{}); }
+    fn firstFn(ptr: *anyopaque, stream: *lanes.Stream, position: u64) !u64 {
+        return firstMaskedFn(ptr, stream, position, &.{});
+    }
 
     fn firstMaskedFn(ptr: *anyopaque, stream: *lanes.Stream, position: u64, mask: []const u32) !u64 {
         const b = cast(ptr);
@@ -523,7 +536,10 @@ pub const Day0Backend = struct {
     fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, f: be.Feed, position: u64) !u64 {
         const b = cast(ptr);
         const cache = b.caches.get(stream) orelse return error.UnknownDay0Stream;
-        const tok = switch (f) { .handle => |h| b.tokens[h % b.tokens.len], .value => |v| v };
+        const tok = switch (f) {
+            .handle => |h| b.tokens[h % b.tokens.len],
+            .value => |v| v,
+        };
         try b.forwardToken(cache, tok, cache.len, true, true);
         cache.len += 1;
         const l = cache.logits.slice(u16, b.model.cfg.vocab);
@@ -533,7 +549,9 @@ pub const Day0Backend = struct {
         return out;
     }
 
-    fn readFn(ptr: *anyopaque, handle: u64) !u32 { return cast(ptr).tokens[handle % 256]; }
+    fn readFn(ptr: *anyopaque, handle: u64) !u32 {
+        return cast(ptr).tokens[handle % 256];
+    }
 
     fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
         const b = cast(ptr);
@@ -557,8 +575,12 @@ pub const Day0Backend = struct {
         }
     }
 
-    fn draftFn(_: *anyopaque, requests: []const be.DraftRequest) !void { for (requests) |r| if (r.depth != 0) return error.Day0NoDrafter; }
-    fn heldFn(_: *anyopaque, _: *lanes.Stream, out: []u32) !void { if (out.len > 0) return error.Day0NoHeld; }
+    fn draftFn(_: *anyopaque, requests: []const be.DraftRequest) !void {
+        for (requests) |r| if (r.depth != 0) return error.Day0NoDrafter;
+    }
+    fn heldFn(_: *anyopaque, _: *lanes.Stream, out: []u32) !void {
+        if (out.len > 0) return error.Day0NoHeld;
+    }
 
     fn firstRowFn(ptr: *anyopaque, stream: *lanes.Stream) !lanes.LogprobRow {
         const b = cast(ptr);
@@ -568,13 +590,19 @@ pub const Day0Backend = struct {
         var bv: f32 = -std.math.inf(f32);
         for (l, 0..) |w, i| {
             const v: f32 = @bitCast(@as(u32, w) << 16);
-            if (v > bv) { bv = v; best = @intCast(i); }
+            if (v > bv) {
+                bv = v;
+                best = @intCast(i);
+            }
         }
         return .{ .token = best, .logprob = 0 };
     }
 
     fn releaseFn(ptr: *anyopaque, stream: *lanes.Stream) void {
         const b = cast(ptr);
-        if (b.caches.fetchRemove(stream)) |e| { e.value.deinit(); b.gpa.destroy(e.value); }
+        if (b.caches.fetchRemove(stream)) |e| {
+            e.value.deinit();
+            b.gpa.destroy(e.value);
+        }
     }
 };
