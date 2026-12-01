@@ -77,6 +77,16 @@ pub fn locateTable(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, layer:
     return loc;
 }
 
+/// Layer `layer`'s table for the bf16 reader (`engram_fp8_embedding` false): an e4m3 table is refused.
+pub fn locateBf16Table(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, layer: usize) !TableLoc {
+    var loc = try locateTable(gpa, io, model_dir, layer);
+    if (loc.scales != null) {
+        loc.deinit(gpa);
+        return error.Fp8EngramNeedsPack;
+    }
+    return loc;
+}
+
 /// `tname`'s shard, data offset and rows: `dtype`, [rows, 96] (`matrix`) or [rows], `row_bytes` a row.
 fn locate(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, tname: []const u8, want: []const u8, row_bytes: u64, matrix: bool) !TableLoc {
     const idx_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
@@ -416,4 +426,6 @@ test "an NVFP4 build's e4m3 table packs as stored: its codes, then its bf16 scal
     const row = packed_file[ep.header_bytes + 7 * ep.row_bytes ..][0..ep.row_bytes];
     try testing.expectEqualSlices(u8, body[7 * ep.dim ..][0..ep.dim], row[0..ep.dim]);
     try testing.expectEqual(@as(u32, 0x3C07) << 16, std.mem.readInt(u32, row[ep.dim..][0..4], .little));
+    // with engram_fp8_embedding false the bf16 reader would take these e4m3 rows as bf16: refused, nothing leaked
+    try testing.expectError(error.Fp8EngramNeedsPack, locateBf16Table(a, io, root, 1));
 }
