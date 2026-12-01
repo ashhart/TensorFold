@@ -51,6 +51,15 @@ fn ceilingOf(a: std.mem.Allocator, text: []const u8, why: *cfg.Why) !i64 {
     return if (v == .integer and v.integer > 0) v.integer else 0;
 }
 
+test "the window's read of config.json keeps its refusal's words, the field and value named (logged before any load)" {
+    const a = std.testing.allocator;
+    const text = try std.mem.replaceOwned(u8, a, cfg.kolibri11.pinned, "\"index_compression\": 16", "\"index_compression\": 24");
+    defer a.free(text);
+    var why: cfg.Why = .{};
+    try std.testing.expectError(error.UnsupportedLayer, ceilingOf(a, text, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why.text(), "index_compression 24 does not divide index_pool_size 16384") != null);
+}
+
 test "the window: Kolibri 1.1 up to its gated two stages (32,768), Kolibri-1 its max_position_embeddings" {
     var why: cfg.Why = .{};
     try std.testing.expectEqual(@as(i64, 32768), try ceilingOf(std.testing.allocator, cfg.kolibri11.pinned, &why));
