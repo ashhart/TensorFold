@@ -37,14 +37,16 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
         publishers=lambda: s.myelin_hive_publishers,
     )
     app.state.myelin_hive = hive
+    if hive._config.get("auto_pull") or hive._config.get("auto_publish"):
+        hive.start_daemon()
 
     @app.get("/api/myelin/hive/status")
     async def hive_status():
         return await asyncio.to_thread(hive.status)
 
     @app.get("/api/myelin/hive/genomes")
-    async def hive_genomes(chip: str | None = None):
-        return {"genomes": hive.list_public_genomes(chip)}
+    async def hive_genomes(chip: str | None = None, backend: str | None = None):
+        return {"genomes": hive.list_public_genomes(chip, backend)}
 
     @app.post("/api/myelin/hive/config")
     async def hive_config(request: Request):
@@ -90,6 +92,14 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
         guard(request, hive)
         body = await _body(request)
         chip = str(body.get("chip") or "") if isinstance(body, dict) else ""
-        return await asyncio.to_thread(hive.sync_fleet_and_registry, chip or None)
+        backend = str(body.get("backend") or "") if isinstance(body, dict) else ""
+        return await asyncio.to_thread(hive.sync_fleet_and_registry, chip or None, backend or None)
+
+    @app.post("/api/myelin/hive/tick")
+    async def hive_tick(request: Request):
+        raw = await request.body()
+        body = await request.json() if raw else {}
+        force_sync = bool(body.get("force_sync", False)) if isinstance(body, dict) else False
+        return await asyncio.to_thread(hive.run_daemon_tick, force_sync=force_sync)
 
     return hive
