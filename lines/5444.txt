@@ -1,1 +1,0 @@
-- GigaChat 4: GatedNorm on CUDA under the kernel contract; nothing launches it yet (#5444, refs #5336).
