@@ -8,7 +8,7 @@ import os
 import stat
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from tensorfold_web.myelin_hive import (
     SCHEMA,
@@ -27,7 +27,7 @@ from tensorfold_web.settings import validate
 class FakeCrypto:
     """A stand-in with Ed25519's shape (32-byte seeds and keys, 64-byte signatures) for the trust logic only."""
 
-    made: list[Path] = []
+    made: ClassVar[list[Path]] = []
 
     @staticmethod
     def generate_seed() -> bytes:
@@ -112,7 +112,7 @@ def test_signature_covers_id_shape_dispatch_source_and_key() -> None:
             holder = holder[p]
         holder[path[-1]] = holder[path[-1]] + 1 if not isinstance(holder[path[-1]], (str, bool)) else (
             not holder[path[-1]] if isinstance(holder[path[-1]], bool) else holder[path[-1]] + "x")
-        ok, why = verify_pckg(g, trusted, FakeCrypto)
+        ok, _why = verify_pckg(g, trusted, FakeCrypto)
         assert not ok, f"changing {'.'.join(path)} kept a valid signature"
     src = "kernel void tf_lane_reg() { /* other */ }\n"
     swapped = _signed()
