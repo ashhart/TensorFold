@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Team Drift step 1: hand a kept prompt state to another session of the same model (#2349) (#5729). Thanks to @ThinkOffApp.
+
 - GLM CUDA: a state pass that would not fit the index ring's remaining rows is refused with an error instead of writing past the ring into its neighbour; the rebase before the refusal still completes, and no reachable default-path step changes (#5395).
 
 - App: MCP servers over Streamable HTTP, with encrypted endpoint-bound credentials and paginated tool discovery.
