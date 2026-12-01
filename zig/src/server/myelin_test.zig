@@ -15,6 +15,8 @@ test "myelin server: no switch is on by default; --myelin-day0 opens Day-0 alone
     if (builtin.os.tag != .macos) return t.expectError(error.Usage, cli.parse(a, &.{ "m", "--myelin-day0" }, &u));
     const day0 = try cli.request(a, "d", "gemma2", try cli.parse(a, &.{ "m", "--myelin-day0" }, &u));
     try t.expect(day0.myelin_day0 and !day0.myelin);
+    const cache = try cli.request(a, "d", "gemma2", try cli.parse(a, &.{ "m", "--myelin-cache-dir", "/tmp/myelin" }, &u));
+    try t.expect(!cache.myelin and std.mem.eql(u8, cache.myelin_cache_dir.?, "/tmp/myelin")); // a cache folder alone turns nothing on
 }
 
 test "myelin server: exact only: no split-K flag, and an install names no split-K or tolerance" {
