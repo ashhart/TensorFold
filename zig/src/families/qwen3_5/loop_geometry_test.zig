@@ -268,3 +268,26 @@ test "SenseNova loop: a missing layer_types list falls back to the default patte
     defer t.allocator.free(short);
     try t.expectError(error.BadLayerTypes, geometry.parse(t.allocator, short));
 }
+
+test "SenseNova loop: a loop schedule no longer implies SenseNova's arithmetic" {
+    const weights = @import("cuda_weights.zig");
+    const sn_bytes = try config("sensenova_loop", settings);
+    defer t.allocator.free(sn_bytes);
+    const sn = try geometry.parse(t.allocator, sn_bytes);
+    try t.expect(sn.loop != null and sn.arith == .sensenova);
+    const plain_bytes = try config("qwen3_5", "");
+    defer t.allocator.free(plain_bytes);
+    const plain = try geometry.parse(t.allocator, plain_bytes);
+    try t.expect(plain.loop == null and plain.arith != .sensenova);
+    // A loop schedule on a plain Qwen keeps Qwen's weights: no FP32 dt_bias, no mHC router bytes.
+    var scheduled = plain;
+    scheduled.loop = .{ .start = 4, .end = 28, .count = 2, .mhc = null };
+    try t.expect(scheduled.arith != .sensenova);
+    try t.expectEqual(weights.total(plain), weights.total(scheduled));
+    // SenseNova's FP32 dt_bias is sized as before (the 256-byte alignment hides it at 32 value heads: widen both).
+    var wide = sn;
+    wide.v_heads = 256;
+    var as_qwen = wide;
+    as_qwen.arith = .qwen;
+    try t.expect(weights.total(wide) > weights.total(as_qwen));
+}
