@@ -41,7 +41,14 @@ pub const Buffer = struct {
         }
     }
 };
-pub const Size = struct { width: usize = 1, height: usize = 1, depth: usize = 1 };
+pub const Size = struct {
+    width: usize = 1,
+    height: usize = 1,
+    depth: usize = 1,
+    pub fn of(x: usize, y: usize, z: usize) @This() {
+        return .{ .width = x, .height = y, .depth = z };
+    }
+};
 pub const Pipeline = struct {
     id: usize,
     pub fn init(_: Device, _: Library, name: []const u8, _: bool) !Pipeline {
@@ -99,6 +106,7 @@ pub const Params = extern struct {
 };
 pub const Recorder = struct {
     bindings: [16]?Binding = @splat(null),
+    threadgroup_memory: [16]usize = @splat(0),
     pipeline: usize = 0,
     params: Params = undefined,
     restores: usize = 0,
@@ -159,6 +167,9 @@ pub const ComputeEncoder = struct {
     }
     pub fn setValue(e: ComputeEncoder, value: anytype, _: usize) void {
         if (@sizeOf(@TypeOf(value)) == @sizeOf(Params)) @memcpy(std.mem.asBytes(&e.record.params), std.mem.asBytes(&value));
+    }
+    pub fn setThreadgroupMemory(e: ComputeEncoder, len: usize, at: usize) void {
+        e.record.threadgroup_memory[at] = len;
     }
     pub fn dispatchThreads(e: ComputeEncoder, _: Size, _: Size) void {
         e.record.run();
