@@ -285,6 +285,7 @@ test {
     _ = @import("slide_metrics_off_test.zig");
     _ = @import("cli_slide_drift_test.zig");
     _ = @import("myelin_test.zig");
+    _ = @import("myelin_route_test.zig");
     _ = @import("slide_whom.zig");
     _ = @import("slide_subject.zig");
     _ = @import("slide_span.zig");

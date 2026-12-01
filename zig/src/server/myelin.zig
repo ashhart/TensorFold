@@ -55,11 +55,12 @@ pub fn receipts(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.sendJson(200, body);
 }
 
-/// POST /v1/myelin/install: hot-injects arbitrary Metal 4 source through the ~150ms 0-ULP sandbox + A-B-B-A gate.
+/// POST /v1/myelin/install: compiles Metal source into this serving process; installed if its bytes equal main's.
 pub fn install(srv: *Server, conn: *Conn, a: Allocator) void {
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
     const ma = srv.engine.myelinApi() orelse return conn.sendJson(501, disabled_json);
+    if (installRefusal(conn.auth_enabled, conn.key_scopes)) |body| return conn.sendJson(403, body);
     const val = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}")) {
         .ok => |v| v,
         .err => return conn.sendJson(400, "{\"error\":\"invalid JSON body\"}"),
@@ -269,6 +270,13 @@ pub fn reset(srv: *Server, conn: *Conn, a: Allocator) void {
     }
     ma.reset(clear_cache);
     conn.sendJson(200, if (clear_cache) "{\"ok\":true,\"clear_cache\":true}" else "{\"ok\":true,\"clear_cache\":false}");
+}
+
+/// An installed kernel runs inside the serving process with its memory, so only an admin key on a keyed server may.
+pub fn installRefusal(auth_enabled: bool, scopes: @import("auth_scope.zig").Scopes) ?[]const u8 {
+    if (!auth_enabled) return "{\"error\":{\"code\":\"keys_required\",\"message\":\"installing a kernel needs API keys: it runs inside the serving process\"}}";
+    if (!scopes.admin) return "{\"error\":{\"code\":\"admin_required\",\"message\":\"installing a kernel needs an admin key\"}}";
+    return null;
 }
 
 fn readBodyOrRefuse(conn: *Conn, a: Allocator) ?[]const u8 {
