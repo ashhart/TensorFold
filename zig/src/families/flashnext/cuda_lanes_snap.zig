@@ -73,7 +73,10 @@ pub fn Snaps(comptime Cuda: type) type {
             };
             if (l.seq.fed != at) return error.NotAtMark;
             // pending DeltaNet rows into the states first: a snapshot holds them as they stand
-            if (l.draft) |*d| try self.ops().flushLate(&l.seq, d);
+            if (l.draft) |*d| {
+                try self.ops().flushDeferred(d);
+                try self.ops().flushLate(&l.seq, d);
+            }
             if (self.ranks) |r| return try r.save(&l.seq, if (l.draft) |*d| d else null);
             return try snap.save(self.gpa, self.engine.driver, self.stream, &l.seq, if (l.draft) |*d| d else null);
         }

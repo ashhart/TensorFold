@@ -121,6 +121,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     errdefer own.logits.free();
     own.lanes = .empty;
     own.next = 0;
+    if (own.head != null) own.engine.mtp_deferred = try @import("cuda_mtp_stage.zig").reserve(gpa, driver);
     if (o.slide) own.lay = try @import("cuda_slide.zig").layoutOf(gpa, io, dir);
     const own_seq_bytes = try prompt.seqBytesPaged(window, try @import("cuda_pages.zig").pageTest(), own.engine.heads);
     var stream_bytes = own_seq_bytes;
