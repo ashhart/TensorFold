@@ -724,6 +724,32 @@ launches also refuse a reduction not of whole scale groups, an NVFP4 call withou
 65,535 routes (`Inkling2ExpertsShape`), and misaligned codes or activations off 16 bytes (`Inkling2ExpertsAlign`).
 Output widths need no multiple: a block masks its outputs past n.
 
+HIP checks Inkling 2's dense bf16 projections under HIP-DOT-Q4 (`inkling2/dense.hip`, `contract_inkling2_dense*.zig`,
+records in `hip_records_inkling2_dense.zig`; `tf-hip-kernel-contract image inkling2_dense`), in their own group.
+`tf_ink2_dense` takes up to eight segments of one depth in a launch (x bf16 [rows][k], w bf16 [n][k], out [rows][n] in
+bf16 or f32): a layer's q, k, v, rel, gate and sink with a global layer's k and v taps in one launch, and wo and the
+router's f32 scores in one each. A quad of lanes computes an output, lane j running chain j over chunks 4i + j, and one
+weight read serves up to 16 rows; no sum depends on how a call groups its rows. `hip_dense.zig`'s `geometry` reads the
+widths from the parsed config (q and gate num_attention_heads x head_dim, k and v num_key_value_heads x head_dim, rel the
+heads x d_rel, sink the heads, the taps the key heads x 4, wo's depth the heads x head_dim, the router n_routed_experts)
+and refuses by name a hidden_size or a wo depth that is not a multiple of 128 (`UnsupportedDenseDepth`, whose message
+names the field and its value). The launches refuse no rows or more than 2,048, no segments or more than eight, a
+segment of no columns (`Inkling2DenseShape`), a depth of 0 or not a multiple of 128 (`UnsupportedDenseDepth`), and an x,
+w or out base off a 16-byte boundary (`Inkling2DenseAlign`). The host model in `contract_inkling2_dense_ref.zig`
+restates HIP-DOT-Q4 with `@mulAdd(f32)` chains and the pairwise join, and `check` compares every output's bits, NaN as a
+class. The cells cover Inkling 2 Mini's and tiny-inkling2-mini's sliding and global attention calls, wo and the router
+at 1, 4, 8, 16, 64, 128 and 2,048 rows. In every call the last row of each input is a cell row, which columns 0 to 3 of
+each segment read. A chain cell (+1, +2^24, +1 and -2^24 at inputs 0, 32, 128 and 160) gives 2 under HIP-DOT-Q4, 1
+with W32 lanes, 0 in one serial chain and 0 or 1 in contiguous quarters. A join cell (the same values at 0, 32, 64 and
+96, one a chain) gives 1, 0 joined in sequence and 2 joined from the right. An overflow cell (w = 2^64 at inputs 65 and
+66 against x = -2^63 and 2^64) ends at 2^127 through `fmaf`, while products rounded first overflow to inf. A subnormal
+cell, which the router's f32 scores keep, gives 2^-148 through `fmaf` and 3 x 2^-149 with the products rounded first. At
+64 rows an invariance cell runs row 37 alone and requires the bytes it has inside the call. Gate 4's stress plants a
+column whose first and last 32 products are +2^16 and -2^16 and the others +1: exact in fp32 in any order, an overflow in
+fp16, and the ones lost in bf16. Seven controls go red at `shapes`, at each checkpoint's global layer: W32 lanes, one
+serial chain, contiguous quarters, a sequential join, products rounded before their add, x one row late, and q and k
+written into each other's output.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the
