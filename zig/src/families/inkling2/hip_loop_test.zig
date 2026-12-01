@@ -1,7 +1,7 @@
 //! Inkling 2's HIP loop launches without a GPU: the grids and blocks a mock runtime records, and what is refused.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
+const config = @import("inkling2_family").config;
 const k = @import("hip_loop.zig");
 const t = std.testing;
 

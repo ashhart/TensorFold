@@ -1,9 +1,10 @@
 //! A loop stream's kept state in snapshot order via kept_state.zig: copy pieces over loop.CacheLayout, no device.
 const std = @import("std");
-const config = @import("config.zig");
-const plan_ = @import("plan.zig");
-const loop = @import("loop.zig");
-const kept_state = @import("kept_state.zig");
+const family = @import("inkling2_family");
+const config = family.config;
+const plan_ = family.plan;
+const loop = family.loop;
+const kept_state = family.kept_state;
 
 /// One copy: `len` bytes at `slot` in a stream's cache and at `saved` in its snapshot, both byte offsets.
 pub const Piece = struct { slot: u64, saved: u64, len: u64 };
@@ -58,7 +59,7 @@ pub fn walk(c: *const config.Text, p: *const plan_.Plan, l: *const loop.CacheLay
 }
 
 const t = std.testing;
-const config_test = @import("config_test.zig");
+const config_test = family.config_test;
 
 const Shape = struct {
     arena: std.heap.ArenaAllocator,
@@ -85,7 +86,7 @@ const Pieces = struct {
 };
 
 test "hip snapshot walk: a visit's ring is the cache layout's and hip_attention's" {
-    const attention = @import("hip_attention.zig");
+    const attention = @import("inkling2_hip");
     for ([_][]const u8{ config_test.mini, config_test.tiny_mini }) |json| {
         var s: Shape = undefined;
         try s.init(json);

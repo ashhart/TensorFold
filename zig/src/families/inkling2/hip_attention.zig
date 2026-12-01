@@ -1,7 +1,7 @@
 //! Inkling 2's attention on HIP (zig/kernels/hip/inkling2): the launch plan's geometry and the four launches.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
+const config = @import("inkling2_family").config;
 
 pub const head_dim = 128;
 pub const d_rel = 16;
