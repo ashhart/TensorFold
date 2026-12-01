@@ -87,7 +87,6 @@ pub fn spec(m: Mutation) c.Spec {
 const TileCfg = struct { idx: usize, rtile: u32, cols: u32, thr: usize };
 fn gemmCfg(use_nax: bool, rows: u32) TileCfg {
     if (!use_nax) return .{ .idx = if (rows <= 16) 0 else 1, .rtile = if (rows <= 16) 8 else 32, .cols = 32, .thr = 128 };
-    if (rows <= 8) return .{ .idx = 0, .rtile = 8, .cols = 32, .thr = 96 };
     if (rows <= 16) return .{ .idx = 1, .rtile = 16, .cols = 32, .thr = 96 };
     if (rows <= 32) return .{ .idx = 2, .rtile = 16, .cols = 32, .thr = 96 };
     if (rows <= 64) return .{ .idx = 3, .rtile = 64, .cols = 32, .thr = 128 };
@@ -379,7 +378,7 @@ pub const Probe = struct {
             e.dispatchGroups(mtl.Size.of((n + gc.cols - 1) / gc.cols + 1, (rows + gc.rtile - 1) / gc.rtile, 1), mtl.Size.of(gc.thr, 1, 1));
         }
         if (p.wo_tested) {
-            const pipe = p.wo_conv.?[gc.idx];
+            const pipe = p.wo_conv.?[if (rows <= 8) 0 else gc.idx];
             p.dispatchWo(e, pipe, p.wo_lin, p.wo_lin.segs, rows, n, k, kb, 0, 0);
             if (p.wo_tree_tested) p.dispatchWo(e, pipe, p.wo_tree, p.wo_tseg, rows, n, k, kb, 1, 1);
         }
