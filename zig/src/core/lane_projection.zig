@@ -350,6 +350,12 @@ pub const Projection = struct {
     inline_sums: bool = false,
     /// Capacity is the reg or opted-in row count on tensor units, otherwise 16.
     max_rows: u32 = reg_rows,
+    /// Multi-row-block weight reuse factor (1 = 16 rows/TG, 4 = 64 rows/TG).
+    row_mult: u8 = 1,
+    /// Multi-tile column reuse factor (1 = 32 cols/TG, 2 = 64 cols/TG).
+    tile_mult: u8 = 1,
+    /// Cooperative simdgroups per threadgroup along M (1, 2, or 4).
+    sg_m: u8 = 1,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, l: Layout) !Projection {
         try l.validate();
@@ -360,21 +366,60 @@ pub const Projection = struct {
         if (!units and !l.cooperative and !l.reg) kernel_layout.rows = capacity;
         const text = try source(a, kernel_layout);
         defer a.free(text);
+        var dummy: [1]u8 = undefined;
+        var dummy_len: usize = 0;
+        return initCompiled(a, device, l, text, capacity, 1, 1, 1, &dummy, &dummy_len, false);
+    }
+
+    /// Compiles a Myelin-synthesized reg kernel with the same buffer ABI and custom tiling factors.
+    pub fn initMyelin(a: std.mem.Allocator, device: mtl.Device, l: Layout, text: []const u8, row_mult: u8, tile_mult: u8, sg_m: u8) !Projection {
+        var dummy: [1]u8 = undefined;
+        var dummy_len: usize = 0;
+        return initMyelinLogged(a, device, l, text, row_mult, tile_mult, sg_m, &dummy, &dummy_len, false);
+    }
+
+    /// Compiles a custom Myelin reg kernel, capturing exact Apple Metal compiler diagnostics on failure.
+    pub fn initMyelinLogged(a: std.mem.Allocator, device: mtl.Device, l: Layout, text: []const u8, row_mult: u8, tile_mult: u8, sg_m: u8, err_buf: []u8, err_len: *usize, capture: bool) !Projection {
+        err_len.* = 0;
+        try l.validate();
+        if (!device.tensorUnits() or !l.reg) return error.TensorUnitsRequired;
+        if (row_mult == 0 or tile_mult == 0 or sg_m == 0) return error.InvalidSchedule;
+        return initCompiled(a, device, l, text, l.rows, row_mult, tile_mult, sg_m, err_buf, err_len, capture);
+    }
+
+    fn initCompiled(a: std.mem.Allocator, device: mtl.Device, l: Layout, text: []const u8, capacity: usize, row_mult: u8, tile_mult: u8, sg_m: u8, err_buf: []u8, err_len: *usize, capture: bool) !Projection {
         const adapted = try frags.source(device, a, text);
         defer a.free(adapted);
-        const lib = try mtl.Library.fromSource(device, adapted, mtl.CompileOptions.mlx());
+        const lib = if (capture)
+            try mtl.Library.fromSourceWithLog(device, adapted, mtl.CompileOptions.mlx(), err_buf, err_len)
+        else
+            try mtl.Library.fromSource(device, adapted, mtl.CompileOptions.mlx());
         defer lib.deinit();
-        const p = try mtl.Pipeline.init(device, lib, if (l.reg) "tf_lane_reg" else if (l.cooperative) "tf_lane_pair" else "tf_lane", false);
+        const kname = if (l.reg) "tf_lane_reg" else if (l.cooperative) "tf_lane_pair" else "tf_lane";
+        const p = if (capture)
+            try mtl.Pipeline.initWithLog(device, lib, kname, false, err_buf, err_len)
+        else
+            try mtl.Pipeline.init(device, lib, kname, false);
         errdefer p.deinit();
-        if (p.simdWidth() != 32 or p.maxThreads() < l.sk * (if (l.cooperative) @as(usize, 64) else 32)) return error.UnsupportedPipelineShape;
+        const need_threads = l.sk * @as(usize, sg_m) * (if (l.cooperative) @as(usize, 64) else 32);
+        if (p.simdWidth() != 32 or p.maxThreads() < need_threads) {
+            if (capture) {
+                const msg = std.fmt.bufPrint(err_buf, "pipeline maxThreads ({d}) below required threadgroup ({d})", .{ p.maxThreads(), need_threads }) catch err_buf[0..0];
+                err_len.* = msg.len;
+            }
+            return error.UnsupportedPipelineShape;
+        }
         var sums_pipe: ?mtl.Pipeline = null;
         var sums_buffer: ?mtl.Buffer = null;
         if (l.precompute_sums) {
-            sums_pipe = try mtl.Pipeline.init(device, lib, "tf_lane_sums", false);
+            sums_pipe = if (capture)
+                try mtl.Pipeline.initWithLog(device, lib, "tf_lane_sums", false, err_buf, err_len)
+            else
+                try mtl.Pipeline.init(device, lib, "tf_lane_sums", false);
             errdefer sums_pipe.?.deinit();
             sums_buffer = try device.buffer(capacity * (l.k / l.format.group) * 4, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
         }
-        return .{ .pipe = p, .external_sums = l.precompute_sums and l.format.bits == 8 and l.format.group == 64 and !l.cooperative, .n = l.n, .k = l.k, .group_count = l.k / l.format.group, .weight_bytes = l.weightWords() * 4, .metadata_bytes = l.metadataElements() * 2, .output_bytes = if (l.output == .f32) 4 else 2, .y_stride = l.y_stride orelse l.n, .tile_count = l.tiles(), .sk = l.sk, .sums_pipe = sums_pipe, .sums_buffer = sums_buffer, .threads_per_slice = if (l.cooperative) 64 else 32, .reg = l.reg, .cooperative = l.cooperative, .inline_sums = l.reg and l.inline_sums, .max_rows = @intCast(capacity) };
+        return .{ .pipe = p, .external_sums = l.precompute_sums and l.format.bits == 8 and l.format.group == 64 and !l.cooperative, .n = l.n, .k = l.k, .group_count = l.k / l.format.group, .weight_bytes = l.weightWords() * 4, .metadata_bytes = l.metadataElements() * 2, .output_bytes = if (l.output == .f32) 4 else 2, .y_stride = l.y_stride orelse l.n, .tile_count = l.tiles(), .sk = l.sk, .sums_pipe = sums_pipe, .sums_buffer = sums_buffer, .threads_per_slice = if (l.cooperative) 64 else 32, .reg = l.reg, .cooperative = l.cooperative, .inline_sums = l.reg and l.inline_sums, .max_rows = @intCast(capacity), .row_mult = row_mult, .tile_mult = tile_mult, .sg_m = sg_m };
     }
 
     pub fn deinit(p: Projection) void {
@@ -418,7 +463,9 @@ pub const Projection = struct {
         e.setValue([2]i32{ @intCast(rows), @intCast(stride) }, 3);
         e.setBuffer(y.buf, y.off, 4);
         if (given) |g| e.setBuffer(g.ref.buf, g.ref.off, 5) else if (p.sums_buffer) |buffer| e.setBuffer(buffer, 0, 5);
-        e.dispatchGroups(mtl.Size.of(p.tile_count, if (p.cooperative) 1 else blocks, 1), mtl.Size.of(p.threads_per_slice * p.sk, 1, 1));
+        const gx = (p.tile_count + p.tile_mult - 1) / p.tile_mult;
+        const gy = if (p.cooperative) @as(usize, 1) else (blocks + p.row_mult - 1) / p.row_mult;
+        e.dispatchGroups(mtl.Size.of(gx, gy, 1), mtl.Size.of(p.threads_per_slice * p.sk * @as(usize, p.sg_m), 1, 1));
         if (given == null and p.sums_buffer != null and !p.inline_sums) e.barrier();
     }
 };

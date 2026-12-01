@@ -60,6 +60,8 @@ pub const stage_planes = @import("stage_planes.zig");
 pub const sn_mtp = @import("sn_mtp.zig");
 /// The 27B's Metal sources by name (the kernel contract compiles them as the engine does).
 pub const runtime_sources = @import("qwen_runtime_sources");
+pub const deltanet_source = @import("kernel_sources").core_deltanet;
+pub const myelin_open = @import("myelin_open.zig");
 test {
     _ = dflash;
     _ = yarn;
