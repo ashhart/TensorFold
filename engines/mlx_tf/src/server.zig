@@ -130,7 +130,7 @@ pub const ServerEngine = struct {
         } else |_| {}
 
         const cache_slots: usize = if (model.w.total_bytes > 8 * 1024 * 1024 * 1024) 4 else 8;
-        const pcache: ?pcache_mod.HybridPrefixCache = if (model.c.arch == .nemotron_h)
+        const pcache: ?pcache_mod.HybridPrefixCache = if (model.c.arch == .nemotron_h or model.c.arch == .ergo)
             null
         else
             (pcache_mod.HybridPrefixCache.init(a, model, cache_slots, im_end_id) catch null);
@@ -268,7 +268,7 @@ pub const ServerEngine = struct {
         }
 
         if (std.mem.eql(u8, method, "POST") and std.mem.eql(u8, path, "/v1/stream-parallel")) {
-            if (self.model.c.arch == .nemotron_h) {
+            if (self.model.c.arch == .nemotron_h or self.model.c.arch == .ergo) {
                 sendError(fd, 400, "invalid_request_error", "stream-parallel is currently supported on hybrid GDN and dense architectures");
                 return;
             }
@@ -548,7 +548,7 @@ pub const ServerEngine = struct {
         var hit_stop_seq = false;
 
         // Use token-by-token loop whenever images, stop sequences, penalties, Nemotron-H, or sampling without cross-draft are active
-        const use_direct_loop = has_images or (self.model.c.arch == .nemotron_h) or has_penalties or (stop_matcher.count > 0) or
+        const use_direct_loop = has_images or (self.model.c.arch == .nemotron_h) or (self.model.c.arch == .ergo) or has_penalties or (stop_matcher.count > 0) or
             (sampling.temperature > 1e-6 and self.cross_dec == null);
 
         if (!use_direct_loop and sampling.temperature <= 1e-6) {
@@ -594,7 +594,7 @@ pub const ServerEngine = struct {
                 next_tok = pr.next_tok;
             } else {
                 self.model.reset();
-                next_tok = try self.model.prefill(prompt_ids, if (self.model.c.arch == .nemotron_h) 64 else 128);
+                next_tok = try self.model.prefill(prompt_ids, if (self.model.c.arch == .nemotron_h or self.model.c.arch == .ergo) 64 else 128);
             }
             if (need_logits) {
                 next_tok = try self.model.sampleRowWithPenalties(0, sampling, &rng, if (has_penalties) &counts else null);
