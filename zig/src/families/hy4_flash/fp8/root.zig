@@ -24,6 +24,8 @@ pub const cuda_head = @import("head.zig");
 pub const cuda_cache = @import("cache.zig");
 pub const cuda_layer = @import("layer.zig");
 pub const cuda_tp = @import("tp.zig");
+pub const cuda_vision = @import("vision.zig");
+pub const cuda_media = @import("media.zig");
 pub const cuda_sample = @import("sample.zig");
 pub const cuda_model = @import("model.zig");
 pub const cuda_pages = @import("pages.zig");
@@ -51,6 +53,8 @@ test {
     _ = cuda_cache;
     _ = cuda_layer;
     _ = cuda_tp;
+    _ = cuda_vision;
+    _ = cuda_media;
     _ = cuda_sample;
     _ = cuda_model;
     _ = cuda_pages;
