@@ -87,7 +87,13 @@ pub fn Allocation(comptime Engine: type) type {
         pub fn create(gpa: std.mem.Allocator) !*Engine {
             const e = try gpa.create(Engine);
             e.* = undefined;
-            e.int8 = .{};
+            // every declared default (create applies none); the caller sets the rest
+            const info = @typeInfo(Engine).@"struct";
+            inline for (info.field_names, info.field_types, info.field_attrs) |name, T, attrs| {
+                if (!attrs.@"comptime") if (attrs.defaultValue(T)) |v| {
+                    @field(e, name) = v;
+                };
+            }
             return e;
         }
     };
