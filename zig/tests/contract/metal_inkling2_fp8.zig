@@ -346,7 +346,7 @@ pub const Probe = struct {
         e.setPipeline(pipe);
         bindBufs(e, &.{ p.refs[0], p.refs[1], p.refs[2], wr.segs, tseg, p.wo_conv_w, p.wo_p_in, wr.blocks, wr.partial });
         e.setValue(WoConvArgs{ .raw_base = p.refs[3].buf.gpuAddress() + p.refs[3].off, .rows = rows, .n = n, .k = k, .kb = kb, .row_block = 128, .scale_dtype = 0, .n_segs = 1, .boundary = boundary, .is_tree = is_tree }, 9);
-        const wthr: usize = if (rows <= 8) 384 else if (rows <= 16) 256 else if (rows <= 32) 384 else 512;
+        const wthr: usize = if (rows <= 8) 256 else if (rows <= 16) 256 else if (rows <= 32) 192 else 256;
         e.dispatchGroups(mtl.Size.of((n + 15) / 16, 1, 1), mtl.Size.of(wthr, 1, 1));
     }
 
