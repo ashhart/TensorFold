@@ -23,34 +23,42 @@ test "fact usage: a request counts once per fact and pins and full-width counts 
     defer t.allocator.free(dir);
     const file = try std.fs.path.join(t.allocator, &.{ dir, "graph.json" });
     defer t.allocator.free(file);
-    var g = graph.Graph.init(t.allocator, t.io, file);
-    defer g.deinit();
-    const a = add(&g, 1);
-    const b = add(&g, 2);
-    try g.used(&.{ .{ .layer = 1, .neuron = 0, .key = .reply }, .{ .layer = 1, .neuron = 1, .key = .subject }, .{ .layer = 1, .neuron = 0, .key = .reply } });
-    try t.expectEqual(@as(u64, 1), g.find(a).?.uses);
-    try t.expectEqual(@as(u64, 0), g.find(b).?.uses);
+    var a: u32 = 0;
+    var b: u32 = 0;
     {
-        var observed = graph.Graph.init(t.allocator, t.io, file);
-        defer observed.deinit();
-        try t.expectEqual(@as(u64, 1), observed.find(a).?.uses);
-        try t.expectEqual(@as(u64, 0), observed.find(b).?.uses);
+        var g = graph.Graph.init(t.allocator, t.io, file);
+        defer g.deinit();
+        a = add(&g, 1);
+        b = add(&g, 2);
+        try g.used(&.{ .{ .layer = 1, .neuron = 0, .key = .reply }, .{ .layer = 1, .neuron = 1, .key = .subject }, .{ .layer = 1, .neuron = 0, .key = .reply } });
+        try t.expectEqual(@as(u64, 1), g.find(a).?.uses);
+        try t.expectEqual(@as(u64, 0), g.find(b).?.uses);
+        {
+            var observed = graph.Graph.init(t.allocator, t.io, file);
+            defer observed.deinit();
+            try t.expectEqual(@as(u64, 1), observed.find(a).?.uses);
+            try t.expectEqual(@as(u64, 0), observed.find(b).?.uses);
+        }
+        g.find(a).?.uses = @as(u64, 1) << 63;
+        try g.pin(a, true);
     }
-    g.find(a).?.uses = @as(u64, 1) << 63;
-    try g.pin(a, true);
-    var back = graph.Graph.init(t.allocator, t.io, file);
-    defer back.deinit();
-    try t.expect(back.find(a).?.pinned);
-    try t.expectEqual(@as(u64, 1) << 63, back.find(a).?.uses);
-    try back.used(&.{.{ .layer = 1, .neuron = 0, .key = .reply }});
-    try t.expectEqual((@as(u64, 1) << 63) + 1, back.find(a).?.uses);
-    try back.pin(a, false);
+    var back_uses: u64 = 0;
+    {
+        var back = graph.Graph.init(t.allocator, t.io, file);
+        defer back.deinit();
+        try t.expect(back.find(a).?.pinned);
+        try t.expectEqual(@as(u64, 1) << 63, back.find(a).?.uses);
+        try back.used(&.{.{ .layer = 1, .neuron = 0, .key = .reply }});
+        try t.expectEqual((@as(u64, 1) << 63) + 1, back.find(a).?.uses);
+        back_uses = back.find(a).?.uses;
+        try back.pin(a, false);
+    }
     var last = graph.Graph.init(t.allocator, t.io, file);
     defer last.deinit();
-    try t.expect(!last.find(a).?.pinned and last.find(a).?.uses == back.find(a).?.uses);
+    try t.expect(!last.find(a).?.pinned and last.find(a).?.uses == back_uses);
     try last.pin(a, true);
     last.phase(a, .writing);
-    try t.expect(last.find(a).?.pinned and last.find(a).?.uses == back.find(a).?.uses);
+    try t.expect(last.find(a).?.pinned and last.find(a).?.uses == back_uses);
 }
 
 test "fact usage: pin write failure restores the pin and a pending observation prevents an unwritten eviction" {
