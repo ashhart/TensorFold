@@ -29,7 +29,7 @@ pub fn requireComplete() !void {
         functions[n] = llama.function(w);
         n += 1;
     }
-    inline for (.{ [_][]const u8{ "ll_argmax", "ll_decode_vec", "ll_merge_vec", "ll_embed_affine" }, matvec_names, q4_names, [_][]const u8{"ll_q4_dequant"}, family.gemm_names, [_][]const u8{family.attention_name} }) |list| for (list) |fun| {
+    inline for (.{ [_][]const u8{ "ll_argmax", "ll_decode_vec", "ll_merge_vec", "ll_embed_affine" }, matvec_names, matvec_out_names, q4_names, [_][]const u8{"ll_q4_dequant"}, family.gemm_names, [_][]const u8{family.attention_name} }) |list| for (list) |fun| {
         functions[n] = fun;
         n += 1;
     };
@@ -154,8 +154,6 @@ pub const Set = struct {
             try @import("contract").register(a, &s.matvec, &kernels, p, p.kernel());
         }
         for (matvec_outs, matvec_out_names) |outputs, fun| {
-            functions[n] = fun;
-            n += 1;
             var name_buf: [40]u8 = undefined;
             if (!wanted(only, try std.fmt.bufPrint(&name_buf, "llama glue {s}", .{fun}))) continue;
             const p = try a.create(dense.Matvec);
