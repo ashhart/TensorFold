@@ -4,8 +4,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- CUDA dense_rows: `TF_DENSE_ROWS_COLS=1` selects column-batched `dense_rows` kernel variants (a warp covers a fixed tile of output columns and shares each x load) when the fatbin carries them; opt-in, off by default, outputs bit-identical either way (#5626).
-
 - HIP prompt attention tile (`tf_fa_paged_*`, `tf_fa_wide_*`): a row that meets a NaN attention score before any finite one now gives NaN, as float64 does, instead of 0 or a finite value. Replies change only where a NaN or infinity was already in the attention inputs (#5192, refs #1821).
 
 - Tools: `pr_check.py` takes unchanged files' text from the base blobs instead of reading every file from disk, with the same findings; much faster on Windows. Thanks @Bizuayeu.

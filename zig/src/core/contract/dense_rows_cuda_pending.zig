@@ -1,4 +1,4 @@
-//! Column-batched dense-row replacements and controls: nvcc 13.5.37 receipts cover all five SMs. The usage field serves compilers below 13.2; cuda_135 serves the 13.4-or-newer record set.
+//! Dense-row receipts from nvcc 13.5.37; cuda_135 selects the same usage for 13.4 and newer.
 const std = @import("std");
 const registry = @import("registry.zig");
 const limits = @import("limits.zig");
