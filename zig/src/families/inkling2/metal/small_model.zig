@@ -7,6 +7,7 @@ const st = @import("core").safetensors;
 const exl3 = @import("core").exl3_format;
 const exl3_proj = @import("core").exl3_projection;
 const ck = @import("../../../core/checkpoint_metal.zig");
+const mv = @import("../../../core/bf16_matvec.zig");
 const cfg = @import("../config.zig");
 const exl3_cfg = @import("../exl3_config.zig");
 const exl3_pack = @import("../exl3_pack.zig");
@@ -81,12 +82,15 @@ pub const Pipelines = struct {
     small: small_ops.Pipelines,
     exl3: exl3_proj.Pipelines,
     dense: [6]mtl.Pipeline,
+    matvec_outputs: mv.Count,
+    dense_multi: [3]mtl.Pipeline,
     norm: mtl.Pipeline,
     dense_mma: ?dense_file.Mma,
     runtime: [runtime_names.len]mtl.Pipeline,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !Pipelines {
         var p: Pipelines = undefined;
+        p.matvec_outputs = try mv.readCount();
         p.attention = try attention.Kernels.init(gpa, device);
         errdefer p.attention.deinit();
         p.glue = try glue.Pipelines.load(device);
@@ -110,12 +114,20 @@ pub const Pipelines = struct {
                 made += 1;
                 if (p.dense[i].maxThreads() < 256) return error.Inkling2Threads;
             }
+            var made_multi: usize = 0;
+            errdefer for (p.dense_multi[0..made_multi]) |pipe| pipe.deinit();
+            for (dense_file.multi_names, 0..) |name, i| {
+                p.dense_multi[i] = try mtl.Pipeline.init(device, lib, name, false);
+                made_multi += 1;
+                if (p.dense_multi[i].maxThreads() < 256) return error.Inkling2Threads;
+            }
             const sp_norm = try mtl.Pipeline.init(device, lib, "sp_norm", false);
             errdefer sp_norm.deinit();
             if (sp_norm.maxThreads() < 256) return error.Inkling2Threads;
             p.norm = sp_norm;
         }
         errdefer {
+            for (p.dense_multi) |pipe| pipe.deinit();
             p.norm.deinit();
             for (p.dense) |pipe| pipe.deinit();
         }
@@ -140,6 +152,7 @@ pub const Pipelines = struct {
         if (p.dense_mma) |mma| mma.deinit();
         p.norm.deinit();
         for (p.dense) |pipe| pipe.deinit();
+        for (p.dense_multi) |pipe| pipe.deinit();
         p.exl3.deinit();
         p.small.deinit();
         p.glue.deinit();

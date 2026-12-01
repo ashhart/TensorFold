@@ -23,6 +23,7 @@ Shared helpers that hold the cross-family parts:
 - `zig/src/cuda/window_attention.zig` `promptRows`: the shared prompt attention over a window.
 - `zig/kernels/cuda/common/`: shared CUDA headers (`fp_pairs.cuh`, `cp_async.cuh`, `reduce.cuh`, `vec.cuh` and others).
 - `zig/src/core/bf16_round.zig`: the one fp32-to-bf16 rounding every host copy uses.
+- `zig/src/core/bf16_matvec.zig` and `zig/kernels/metal/core/bf16_matvec.metal`: one-row BF16 output multiplicity and launch geometry.
 - `zig/src/core/profile.zig` and [profiles](profiles.md): the `--profile` switch registry.
 - `zig/src/core/contract/` and the [kernel contract](kernel-contract.md): the gates a new or ported kernel passes.
 - `zig/src/core/prompt_tail.zig`: the last layer's kept tile ([#2229]) and the chunks nothing reads ([#2432]).
@@ -30,6 +31,11 @@ Shared helpers that hold the cross-family parts:
 
 Flash Next CUDA sampled reductions: one check in top-k and batched verify/draft completions prepared (#2920);
 CUDA candidate bytes, parity and served/speed qualification are pending.
+
+Inkling 2, Spark2.5, Llama and Ricursive Metal have prepared one-row BF16 output sharing. OUT=4 is the default;
+OUT=2/8 and the legacy OUT=1 remain selectable. Linux host parsing and planted-control checks are green. The macOS
+recording checks, Metal bit-equality, served token identity and tokens/s are not yet measured, so this is not a `done`
+speed result. The #5656 fused-projection caller is not migrated and has no new speed or byte-equality evidence here.
 
 ## The table
 
