@@ -1,0 +1,10 @@
+name = "tensorfold-myelin-hive"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[kv_namespaces]]
+binding = "HIVE_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# Optional custom route:
+# routes = [{ pattern = "hive.tensorfold.dev/*", zone_name = "tensorfold.dev" }]

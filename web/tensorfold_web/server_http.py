@@ -96,4 +96,4 @@ VIEW, VIEW_COOKIE = "/living-view", "tfs_living_view"
 LOGS_STREAM, LOGS_COOKIE = "/api/engine/logs/stream", "tfs_logs"      # an EventSource sends no header: a cookie
 
 ENGINE_SETTINGS = ("engine_url", "remote", "model", "budget_fraction", "context", "thinking", "extra_args", "share",
-                   "api_key", "cortheon")
+                   "api_key", "cortheon", "myelin", "myelin_sk")

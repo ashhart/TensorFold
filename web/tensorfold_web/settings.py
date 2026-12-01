@@ -47,6 +47,9 @@ class Settings:
     api_key: str | None = None           # the engine's API key, generated when sharing is turned on
     # Cortheon's reasoning and web research in the engine (1.0.9 on; 1.0.11 for its fixes)
     cortheon: bool = False
+    # Myelin: live self-evolving Metal 4 kernel synthesis and hot-swap runtime (macOS)
+    myelin: bool = False
+    myelin_sk: bool = False
     theme: str = "system"
     energy_price: float | None = None    # electricity, per kWh, for the Bench's energy cost
     currency: str = "EUR"
@@ -80,7 +83,7 @@ def validate(patch: dict) -> dict:
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError("api_key must be a non-empty string, or null to forget it")
             out[key] = value.strip() if value else None
-        elif key in ("remote", "share", "setup_hidden", "cortheon"):
+        elif key in ("remote", "share", "setup_hidden", "cortheon", "myelin", "myelin_sk"):
             if not isinstance(value, bool):
                 raise ValueError(f"{key} must be true or false")
             out[key] = value
