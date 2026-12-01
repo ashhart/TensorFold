@@ -210,7 +210,7 @@ pub const Engine = struct {
         const toks = s.prompt.items;
         const q = &e.q;
         @memcpy(u32s(q.ids, n), toks[at..][0..n]);
-        for (q.rows.slice(kn.Row, n), 0..) |*row, r| row.* = .{ .slot = i, .pos = at + @as(u32, @intCast(r)), .list = @intCast(r * e.m.c.i_topk) };
+        for (q.rows.slice(kn.Row, n), 0..) |*row, r| row.* = .{ .slot = i, .pos = at + @as(u32, @intCast(r)), .list = @intCast(r * e.m.c.i_topk), .nkeys = @min(at + @as(u32, @intCast(r)) + 1, e.m.c.i_topk) };
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const s0 = e.scratch(0);
@@ -248,7 +248,7 @@ pub const Engine = struct {
             for (0..mr) |r| {
                 const pos: u32 = at - carry + @as(u32, @intCast(r));
                 u32s(q.ids_mtp, gpu.prompt_rows)[r] = toks[pos + 1];
-                q.rows_mtp.slice(kn.Row, gpu.prompt_rows)[r] = .{ .slot = i, .pos = pos, .list = @intCast(r * e.m.c.i_topk) };
+                q.rows_mtp.slice(kn.Row, gpu.prompt_rows)[r] = .{ .slot = i, .pos = pos, .list = @intCast(r * e.m.c.i_topk), .nkeys = @min(pos + 1, e.m.c.i_topk) };
             }
             u32s(e.pass[1].idx, 1)[0] = 2 * R + i;
             if (carry == 1) kn.gather(&e.m.K.k, enc, .{ .buf = e.xs }, .{ .buf = e.pass[1].idx }, hid, hid, hid, .{ .buf = e.m.head.prev }, 1);

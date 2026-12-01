@@ -145,7 +145,7 @@ test "glm_dsa Metal decode: FP8 GEMV, GEMV3, O_PACK, and EXLR8 dense keep FP32 p
     // 3. Verify glm_fp8_gemv3_1..8 (2 matrices split 128+128) match Y1 with 0 bit diffs.
     for (1..9) |R_usize| {
         const R: u32 = @intCast(R_usize);
-        const pt: u32 = if (R >= 3 and R <= 5) 4 else if (R == 1) 8 else 16;
+        const pt: u32 = 4;
         const m3: kn.fast.Fp8Mat3Args = .{
             .o0 = 128,
             .o1 = 128,
@@ -527,4 +527,9 @@ test "glm_dsa Metal decode: MLA attendDecode, merge_h4, merge_uv, and mla_uv kee
             try std.testing.expect(err <= bound);
         }
     }
+}
+
+comptime {
+    _ = @import("glm_dsa_sp_prefill_parity_test.zig");
+    _ = @import("glm_dsa_wave18_parity_test.zig");
 }

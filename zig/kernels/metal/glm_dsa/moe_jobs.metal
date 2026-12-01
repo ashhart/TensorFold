@@ -162,7 +162,7 @@ inline void sp_post_wait_peer(device atomic_uint* sync, device atomic_uint* flag
       atomic_store_explicit(&sync[0], x, memory_order_relaxed);
     uint polls = 0u;
     while (int(atomic_load_explicit(&flags[p * SP_FLAG_STRIDE_U32], memory_order_relaxed) - x) < 0)
-      if (++polls > 400000000u) { atomic_fetch_add_explicit(&sync[1], 1u, memory_order_relaxed); break; }
+      if (++polls > 400000000u) { atomic_fetch_add_explicit(&sync[16], 1u, memory_order_relaxed); break; }
   }
   threadgroup_barrier(mem_flags::mem_device);
 }
@@ -297,8 +297,8 @@ kernel void glm_sp_pack_keys(const device uint* keys [[buffer(0)]], device uint*
 
 kernel void glm_sp_unpack_keys(device atomic_uint* sync [[buffer(0)]], device atomic_uint* flags [[buffer(1)]],
                                SP_COH_U1 recv_base [[buffer(2)]], device uint* keys [[buffer(3)]],
-                               constant SpSliceArgs& a [[buffer(4)]], uint2 tg [[threadgroup_position_in_grid]],
-                               uint t [[thread_index_in_threadgroup]]) {
+                               device uint4* rows_tab [[buffer(4)]], constant SpSliceArgs& a [[buffer(5)]],
+                               uint2 tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) {
   if (tg.y + 1u >= a.tp_size) return;
   const uint p = (a.rank + 1u + tg.y) % a.tp_size, lr = tg.x;
   sp_post_wait_peer(sync, flags, p, a.x, t);
@@ -316,6 +316,7 @@ kernel void glm_sp_unpack_keys(device atomic_uint* sync [[buffer(0)]], device at
     if (a.pad0) { keys[dst0 + 2u * j] = v & 0xFFFFu; keys[dst0 + 2u * j + 1u] = v >> 16; }
     else keys[dst0 + j] = v;
   }
+  if (t == 0u) rows_tab[gr].w = a.width_u32;
 }
 
 // SP residual AllGather (BF16) used ONLY on the 6 DFlash2 tap layers so d.tap sees complete q.h.
