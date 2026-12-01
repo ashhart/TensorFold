@@ -221,7 +221,8 @@ pub fn run(gpu: check.Gpu) !void {
     const w = try ref.Weights.make(a);
     var prng = std.Random.DefaultPrng.init(0x4c31_4843);
     const h = try a.alloc(u16, T * hidden);
-    for (h) |*v| v.* = c.toBf16((prng.random().float(f32) * 2 - 1) * std.math.sqrt(3.0)); // unit variance, as mHC pre's normed rows
+    // unit variance, as mHC pre's normed rows
+    for (h) |*v| v.* = c.toBf16((prng.random().float(f32) * 2 - 1) * std.math.sqrt(3.0));
     const freq = core.rope_yarn.yarn(theta, factor, original).freq;
     const kw: usize = @intCast(hh.keys(T - 1));
     const nch = (kw + hh.chunk - 1) / hh.chunk;
