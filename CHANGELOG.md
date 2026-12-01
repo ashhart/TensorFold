@@ -4,6 +4,14 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- TP bootstrap: rank 0 listens on the address the ranks reach it by instead of every interface; `TF_TP_LISTEN` overrides it.
+
+- Qwen3.5 CUDA: a loop schedule no longer implies SenseNova's arithmetic; only a `sensenova_loop` config does. Thanks @philip-pentatonic (#5806).
+
+- CUDA kernel contract: the GLM wide-expert fact-down cases simulate their fp32 sums, so gate 4 checks them.
+
+- CUDA kernel contract: five launch-limit records match their live kernels again (nvcc 13.0).
+
 - HIP: Inkling 2 logits, top-1 pick and bf16 conversion kernels under the kernel contract (HIP-DOT-Q4, HIP-SOFTCAP-Z, HIP-TOP1), sharing the served argmax comparison; not served yet. Thanks @AbrahamCete.
 
 - ERNIE 5.5 CUDA tests: the DSA layer gate on synthetic weights, split across two ranks and unsplit. Thanks @Bizuayeu.
