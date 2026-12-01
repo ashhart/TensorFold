@@ -83,9 +83,15 @@ pub const BlockGraph = struct {
     fusions: [max_fusions]FusionPlan = undefined,
     fusion_count: usize = 0,
 
-    pub fn arch(g: *const BlockGraph) []const u8 { return g.arch_buf[0..g.arch_len]; }
-    pub fn modelType(g: *const BlockGraph) []const u8 { return g.model_type_buf[0..g.model_type_len]; }
-    pub fn sourceDir(g: *const BlockGraph) []const u8 { return g.source_dir_buf[0..g.source_dir_len]; }
+    pub fn arch(g: *const BlockGraph) []const u8 {
+        return g.arch_buf[0..g.arch_len];
+    }
+    pub fn modelType(g: *const BlockGraph) []const u8 {
+        return g.model_type_buf[0..g.model_type_len];
+    }
+    pub fn sourceDir(g: *const BlockGraph) []const u8 {
+        return g.source_dir_buf[0..g.source_dir_len];
+    }
 
     pub fn markFusionVerified(g: *BlockGraph, pass_id: []const u8, oracle_us: f64, fused_us: f64, gain_pct: f64, exact: bool) void {
         for (g.fusions[0..g.fusion_count]) |*f| {
@@ -354,8 +360,8 @@ pub fn renderGraphJson(g: *const BlockGraph, mp: *const open.ModelProfile, a: Al
     try o.writeAll(",\"source_dir\":");
     try pol.writeJsonString(o, g.sourceDir());
     try o.print(",\"layers\":{d},\"hidden\":{d},\"intermediate\":{d},\"vocab\":{d},\"heads\":{d},\"kv_heads\":{d},\"head_dim\":{d},\"experts\":{d},\"active_experts\":{d},\"quant_bits\":{d},\"quant_group\":{d},\"safetensors_indexed\":{},\"safetensors_keys\":{d}", .{
-        g.layers, g.hidden, g.intermediate, g.vocab, g.heads, g.kv_heads, g.head_dim,
-        g.experts, g.active_experts, g.quant_bits, g.quant_group, g.has_safetensors_index, g.safetensors_keys,
+        g.layers,  g.hidden,         g.intermediate, g.vocab,       g.heads,                 g.kv_heads,         g.head_dim,
+        g.experts, g.active_experts, g.quant_bits,   g.quant_group, g.has_safetensors_index, g.safetensors_keys,
     });
     try o.writeAll(",\"inherited_capabilities\":[\"paged_kv\",\"continuous_batching\",\"myelin_0ulp_sandbox\",\"witness_proof\",\"living_weights\",\"hive_pckg\"]");
     try o.writeAll(",\"templates\":[");

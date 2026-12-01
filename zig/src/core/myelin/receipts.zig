@@ -52,11 +52,21 @@ pub const Receipt = struct {
     note_buf: [160]u8 = @splat(0),
     note_len: u8 = 0,
 
-    pub fn target(r: *const Receipt) []const u8 { return r.target_buf[0..r.target_len]; }
-    pub fn origin(r: *const Receipt) []const u8 { return r.origin_buf[0..r.origin_len]; }
-    pub fn dna(r: *const Receipt) []const u8 { return r.dna_buf[0..r.dna_len]; }
-    pub fn compilerLog(r: *const Receipt) []const u8 { return r.log_buf[0..r.log_len]; }
-    pub fn note(r: *const Receipt) []const u8 { return r.note_buf[0..r.note_len]; }
+    pub fn target(r: *const Receipt) []const u8 {
+        return r.target_buf[0..r.target_len];
+    }
+    pub fn origin(r: *const Receipt) []const u8 {
+        return r.origin_buf[0..r.origin_len];
+    }
+    pub fn dna(r: *const Receipt) []const u8 {
+        return r.dna_buf[0..r.dna_len];
+    }
+    pub fn compilerLog(r: *const Receipt) []const u8 {
+        return r.log_buf[0..r.log_len];
+    }
+    pub fn note(r: *const Receipt) []const u8 {
+        return r.note_buf[0..r.note_len];
+    }
 };
 
 pub const EntryInput = struct {
