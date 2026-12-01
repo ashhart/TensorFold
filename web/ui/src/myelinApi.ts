@@ -130,7 +130,6 @@ export type MyelinStatus = {
   chip_gbs?: number
   chip_tflops?: number
   peak_gbs?: number
-  allow_sk?: boolean
   cache_hits?: number
   commit_every?: number
   commit_baseline?: number
