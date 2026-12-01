@@ -99,3 +99,5 @@ The default is `2048`.
 | `Inkling-2-Mini` Prefill (`4K` / `8K` / `16K` / `32K`) | 415.1 tok/s (`pp613`) | 457.3 tok/s (`pp613`) | **2,235.7 / 2,211.0 / 1,980.7 / 1,719.3 tok/s** | **5.39x / 4.89x faster** |
 | `Inkling-2-Mini` Standalone Decode (`tg`) | 30.5-31.8 tok/s | 36.2-36.9 tok/s | **59.0 tok/s** (lossless QK4) | **+86% / +60% faster** |
 | `Inkling-2-Mini-Prime` Lossless Speculative Decode (`--dflash2`) | N/A | N/A | **104.4 tok/s** greedy (**85.1** code / **97.8** reason / **130.3** math), **93.1 tok/s** at `T=1.0`, **50.7 tok/s** at `128K` | **3.3x-4.2x ROCm / 2.8x-3.5x Vulkan** |
+
+See [Inkling memory errors and effort hints](docs/memory-and-effort.md) for load-budget diagnostics, warm-cache failures, KV growth and request effort precedence.

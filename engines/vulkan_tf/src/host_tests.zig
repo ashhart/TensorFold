@@ -11,6 +11,7 @@ test {
     _ = @import("gpu.zig");
     _ = @import("image.zig");
     _ = @import("inkling2.zig");
+    _ = @import("inkling2_memory_test.zig");
     _ = @import("kernels_dspark.zig");
     _ = @import("kernels_inkling2.zig");
     _ = @import("kernels_inkling2_m4.zig");
