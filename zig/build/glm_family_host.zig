@@ -7,6 +7,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const host = b.graph.host;
     @import("page_disk_host.zig").files(b, mods, step);
     @import("glm_wide_expert_host.zig").steps(b, cuda, glm, mods.core, step);
+    @import("glm_priced_windows_host.zig").steps(b, cuda, glm, mods.lanes, step);
     const pdl = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM PDL policy:"} }));
     b.step("test-glm-pdl-policy-host", "GLM PDL environment and compute-capability launch policy without a GPU").dependOn(&pdl.step);
     step.dependOn(&pdl.step);
