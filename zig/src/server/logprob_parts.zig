@@ -316,7 +316,7 @@ fn layout(srv: *Server, a: A, visible: []const u8, tokens: []const u32, thinking
     var closed = true;
     if (thinking) {
         const m = srv.markers;
-        const close = try rt.closeWhere(a, rt.decodeText, srv.text, tokens, srv.close_id);
+        const close = try rt.closeWhere(a, rt.decodeText, srv.text, tokens, srv.close_id, 0);
         const split = try rt.splitThinkingAt(a, visible, finished, m, close, null);
         const seen = switch (close) {
             .token => true,
