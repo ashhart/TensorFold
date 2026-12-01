@@ -75,6 +75,22 @@ pub fn room(e: *const Engine, cache: *Cache, at: usize, kept: ?*spares.Spares) b
     return true;
 }
 
+/// No buffer had room: today's copy of every row, into a new buffer (today's size plus a slot's) the cache keeps after.
+pub fn seed(e: *Engine, copy: *Copy, cache: *Cache, bytes: usize) !void {
+    const row = rowBytes(e, 1);
+    const want = @min(cache.cap, (bytes + e.g.stateBytes()) / row);
+    const host = (if (budget) |s| s.takeAtLeast(bytes) else null) orelse try cuda.HostBuffer.alloc(e.d, want * row);
+    const r = e.gpa.create(Rows) catch |err| {
+        var h = host;
+        h.free();
+        return err;
+    };
+    r.* = .{ .host = host, .cap = @min(cache.cap, host.bytes.len / row), .owner = cache };
+    detach(e, cache);
+    cache.kept.rows = r;
+    try stash(e, copy);
+}
+
 /// `copy`'s rows 0..at are `cache`'s from now on, until `vacate`.
 pub fn lodge(copy: *Copy, cache: *Cache) void {
     if (copy.home == cache) return;
@@ -430,7 +446,7 @@ test "Qwen lazy saves: a state kept in its cache has the eager copy's image and 
     try t.expectEqual(Fake.pinned, Fake.freed); // every pinned buffer freed: none left outside the budget
 }
 
-test "Qwen lazy saves: a save leaves its rows only where a buffer already holds them, else it copies them as today" {
+test "Qwen lazy saves: a save leaves its rows only where a buffer has room, else it copies them as today into one" {
     const t = std.testing;
     const d = Fake.driver();
     var e = Fake.engine(&d);
@@ -441,34 +457,39 @@ test "Qwen lazy saves: a save leaves its rows only where a buffer already holds 
     var cache = try Fake.cache(t.allocator, &d, &e, rng);
     defer t.allocator.free(Fake.bytesOf(cache.kv));
     defer t.allocator.free(Fake.bytesOf(cache.state));
+    var spare_cache = try Fake.cache(t.allocator, &d, &e, rng);
+    defer t.allocator.free(Fake.bytesOf(spare_cache.kv));
+    defer t.allocator.free(Fake.bytesOf(spare_cache.state));
     const state_len = e.g.stateBytes();
     Fake.pinned = 0;
     Fake.freed = 0;
-    // no budgeted spare: the first save copies every row down, as with the switch unset, and is not lodged
+    // no budgeted spare and no buffer: every row is copied down, as with the switch unset, into a buffer the cache keeps
     var none: spares.Spares = .{};
     cache.len = 30;
     Fake.down = 0;
     const first = try reuse.saveCache(&e, &cache, 30, &.{}, false, &none);
-    try t.expect(!bare(first) and first.home == null and cache.kept.rows == null);
+    try t.expect(!bare(first) and first.rows != null and first.rows == cache.kept.rows and first.home == &cache);
     try t.expectEqual(@as(usize, @intCast(first.len)), Fake.down);
-    // a spare of 40 rows: the save at 40 takes it as the cache's buffer and pins only its recurrent-state slot
-    var budgeted = try Fake.spare(&e, 40);
-    defer budgeted.deinit();
-    const before = Fake.pinned;
+    try t.expectEqual(@as(usize, 2), Fake.pinned); // its slot and the buffer
+    // the next save in that cache has room: only the recurrent state leaves the device, and only a slot is pinned
     cache.len = 40;
     Fake.down = 0;
-    const second = try reuse.saveCache(&e, &cache, 40, &.{}, false, &budgeted);
-    try t.expect(bare(second) and second.home == &cache and budgeted.n == 0 and cache.kept.rows != null);
+    const second = try reuse.saveCache(&e, &cache, 40, &.{}, false, &none);
+    try t.expect(bare(second) and second.home == &cache);
     try t.expectEqual(state_len, Fake.down);
-    try t.expectEqual(before + 1, Fake.pinned); // the slot; no buffer for the rows
-    // 50 rows outgrow that buffer and no spare is left: the save copies everything again
-    cache.len = 50;
+    try t.expectEqual(@as(usize, 3), Fake.pinned);
+    // another cache with a budgeted spare that holds 40 rows: the save takes it as that cache's buffer
+    var budgeted = try Fake.spare(&e, 40);
+    defer budgeted.deinit();
+    spare_cache.len = 40;
     Fake.down = 0;
-    const third = try reuse.saveCache(&e, &cache, 50, &.{}, false, &budgeted);
-    try t.expect(!bare(third) and third.home == null);
-    try t.expectEqual(@as(usize, @intCast(third.len)), Fake.down);
+    const pinned = Fake.pinned;
+    const third = try reuse.saveCache(&e, &spare_cache, 40, &.{}, false, &budgeted);
+    try t.expect(bare(third) and third.home == &spare_cache and budgeted.n == 0 and spare_cache.kept.rows != null);
+    try t.expectEqual(state_len, Fake.down);
+    try t.expectEqual(pinned + 1, Fake.pinned); // the slot; no buffer for the rows
     for ([_]*Copy{ first, second, third }) |c| reuse.dropCopy(&e, c);
-    try t.expect(cache.kept.rows == null and cache.kept.states == null); // its last reader gone, the buffer went
+    try t.expect(cache.kept.rows == null and cache.kept.states == null and spare_cache.kept.rows == null);
     slots.deinit();
     none.deinit();
     budgeted.deinit();
