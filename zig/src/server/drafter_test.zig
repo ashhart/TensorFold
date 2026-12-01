@@ -190,3 +190,67 @@ test "serve drafter: a paired drafter that does not open leaves the target servi
     try t.expectError(error.DrafterFailed, drafter.openOrPlain(Fake.open, .{Fake.Mode.fails}, &named, false, &problem));
     try t.expectEqualStrings("d", named.drafter.?);
 }
+
+const Layout = enum { none, root, folder };
+
+/// A checkpoint folder under `root`'s `sub` with `config` and its tokenizer laid out as `layout`; its absolute path.
+fn folder(a: std.mem.Allocator, tmp: *std.testing.TmpDir, root: []const u8, sub: []const u8, config: []const u8, layout: Layout) ![]const u8 {
+    const io = t.io;
+    try tmp.dir.createDirPath(io, sub);
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "config.json" }), .data = config });
+    switch (layout) {
+        .none => {},
+        .root => try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "tokenizer.json" }), .data = "{}" }),
+        .folder => {
+            try tmp.dir.createDirPath(io, try std.fs.path.join(a, &.{ sub, "tokenizer" }));
+            try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "tokenizer", "tokenizer.json" }), .data = "{}" });
+        },
+    }
+    return std.fs.path.join(a, &.{ root, sub });
+}
+
+test "serve drafter: a DFlash2 drafter given as the model is refused in one line, naming a missing tokenizer" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const config = "{\"model_type\":\"qwen3\",\"dflash_config\":{\"block_size\":16}}";
+    const advice = "tensorfold pull TensorFold/Qwen3.8-27B-MLX-4bit, then tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --drafter ";
+    for ([_]Layout{ .none, .root, .folder }, 0..) |layout, i| {
+        const dir = try folder(a, &tmp, root, try std.fmt.allocPrint(a, "{s}/snapshots/{d}", .{ cache_repo, i }), config, layout);
+        const missing = try std.fs.path.join(a, &.{ dir, "tokenizer", "tokenizer.json" });
+        // by its repo name, and by its cache path as a local folder
+        for ([_][]const u8{ repo, dir }) |model| {
+            const line = (try drafter.servedAsModel(a, t.io, model, dir)).?;
+            try t.expect(std.mem.indexOfScalar(u8, line, '\n') == null);
+            try t.expect(std.mem.indexOf(u8, line, try std.mem.concat(a, u8, &.{ advice, model })) != null);
+            try t.expectEqual(layout == .none, std.mem.indexOf(u8, line, missing) != null);
+        }
+    }
+    const other = try folder(a, &tmp, root, "elsewhere/my-drafter", config, .none);
+    const line = (try drafter.servedAsModel(a, t.io, other, other)).?;
+    try t.expect(std.mem.indexOf(u8, line, "tensorfold pull") == null);
+    try t.expect(std.mem.endsWith(u8, line, try std.mem.concat(a, u8, &.{ "serve the model it drafts for with --drafter ", other })));
+}
+
+test "serve drafter: a target folder in every tokenizer layout, or one without config.json, serves as before" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    for ([_]Layout{ .none, .root, .folder }, 0..) |layout, i| {
+        const dir = try folder(a, &tmp, root, try std.fmt.allocPrint(a, "target{d}", .{i}), target_config, layout);
+        try t.expect(try drafter.servedAsModel(a, t.io, dir, dir) == null);
+    }
+    try tmp.dir.createDirPath(t.io, "bare");
+    try t.expect(try drafter.servedAsModel(a, t.io, "bare", try std.fs.path.join(a, &.{ root, "bare" })) == null);
+}
+
+test "serve drafter: serve refuses a drafter given as the model before its text and engine load" {
+    const main = @embedFile("main.zig");
+    try t.expect((std.mem.indexOf(u8, main, "drafter.servedAsModel(") orelse main.len) < std.mem.indexOf(u8, main, "startup.both(").?);
+}

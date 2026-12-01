@@ -173,6 +173,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.vision and !args.vision_video_tokens_set) videoDefault(a, io, &args);
     var problem: []const u8 = "";
     const dir = try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
+    if (try drafter.servedAsModel(a, io, args.model, dir)) |line| return fail(line); // before its text: it has none
     const backend = if (std.mem.eql(u8, args.backend, "auto")) @import("benchmark_server.zig").buildBackend() else args.backend;
     const model_type = modelType(a, io, dir, &problem) catch |e| {
         if (e == error.OutOfMemory) return e;
