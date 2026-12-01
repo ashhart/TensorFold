@@ -137,7 +137,7 @@ test "speech arriving during the prompt encoder, denoising or the decoder holds 
     }
     f.folder.turn = .{ .io = io, .at = lock };
     const case = &f.cases[0].case;
-    var b = try server.Binding.init(testing.allocator, &f.folder, case, f.cases[0].tags, null);
+    var b = try server.Binding.init(testing.allocator, &f.folder, case, f.cases[0].tags, &.{});
     defer b.release();
     const velocity = try a.alloc(f32, case.noise.len);
     _ = try b.model.forward(case.noise, &.{}, 0, velocity, &.{});
