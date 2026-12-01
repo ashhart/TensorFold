@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Metal: FP8 weights decode through an exact LUT with UE8M0 scales, and wide rows run in parallel, with the same output bits. Thanks @gilby.
+
 - MOSS-Image: runtime LoRAs chosen per request (`"loras"` in `POST /v1/images/generations`, up to 8, from `TF_LORA_DIR`) on top of the checkpoint's own bf16 weights through one exact path; nothing is merged, and requests without LoRAs are unchanged (#4732). Thanks to @ZackSample.
 
 - Qwen3.5 CUDA: opt-in `TF_QWEN_LAZY_SAVE=1` keeps a saved prompt state's key/value rows in the cache that wrote them and copies them to the host only when needed, so resuming the same conversation copies far less (default off). Thanks @jojomondag.
