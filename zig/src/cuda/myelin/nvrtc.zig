@@ -136,20 +136,37 @@ pub const Nvrtc = struct {
 test "nvrtc mock compiles CUDA source to PTX and captures error logs fail-closed" {
     const Mock = struct {
         var fail: bool = false;
-        fn ver(ma: *c_int, mi: *c_int) callconv(.c) Result { ma.* = 13; mi.* = 0; return success; }
+        fn ver(ma: *c_int, mi: *c_int) callconv(.c) Result {
+            ma.* = 13;
+            mi.* = 0;
+            return success;
+        }
         fn create(p: *Program, _: [*:0]const u8, _: ?[*:0]const u8, _: c_int, _: ?[*]const [*:0]const u8, _: ?[*]const [*:0]const u8) callconv(.c) Result {
             p.* = @ptrFromInt(0x10);
             return success;
         }
-        fn destroy(_: *Program) callconv(.c) Result { return success; }
-        fn compile(_: Program, _: c_int, _: ?[*]const [*:0]const u8) callconv(.c) Result { return if (fail) 6 else success; }
-        fn logSz(_: Program, sz: *usize) callconv(.c) Result { sz.* = if (fail) 17 else 1; return success; }
+        fn destroy(_: *Program) callconv(.c) Result {
+            return success;
+        }
+        fn compile(_: Program, _: c_int, _: ?[*]const [*:0]const u8) callconv(.c) Result {
+            return if (fail) 6 else success;
+        }
+        fn logSz(_: Program, sz: *usize) callconv(.c) Result {
+            sz.* = if (fail) 17 else 1;
+            return success;
+        }
         fn logGet(_: Program, dst: [*]u8) callconv(.c) Result {
             if (fail) @memcpy(dst[0..17], "syntax error: ;!\x00") else dst[0] = 0;
             return success;
         }
-        fn ptxSz(_: Program, sz: *usize) callconv(.c) Result { sz.* = 12; return success; }
-        fn ptxGet(_: Program, dst: [*]u8) callconv(.c) Result { @memcpy(dst[0..12], ".version 8\n\x00"); return success; }
+        fn ptxSz(_: Program, sz: *usize) callconv(.c) Result {
+            sz.* = 12;
+            return success;
+        }
+        fn ptxGet(_: Program, dst: [*]u8) callconv(.c) Result {
+            @memcpy(dst[0..12], ".version 8\n\x00");
+            return success;
+        }
     };
     const nv: Nvrtc = .{
         .lib = undefined,

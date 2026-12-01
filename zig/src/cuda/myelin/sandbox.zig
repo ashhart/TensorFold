@@ -339,14 +339,23 @@ test "cuda myelin sandbox: 0-ULP gate, A-B-B-A event timing, <1ms journal undo, 
             next_ev += 1;
             return abi.success;
         }
-        fn evDestroy(_: abi.Event) callconv(.c) abi.Result { return abi.success; }
-        fn evRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result { return abi.success; }
-        fn evSync(_: abi.Event) callconv(.c) abi.Result { return abi.success; }
+        fn evDestroy(_: abi.Event) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn evRecord(_: abi.Event, _: abi.Stream) callconv(.c) abi.Result {
+            return abi.success;
+        }
+        fn evSync(_: abi.Event) callconv(.c) abi.Result {
+            return abi.success;
+        }
         fn evElapsed(ms: *f32, _: abi.Event, _: abi.Event) callconv(.c) abi.Result {
             ms.* = if (last_func == 2) 0.08 else 0.10;
             return abi.success;
         }
-        fn modUnload(_: abi.Module) callconv(.c) abi.Result { unloaded += 1; return abi.success; }
+        fn modUnload(_: abi.Module) callconv(.c) abi.Result {
+            unloaded += 1;
+            return abi.success;
+        }
     };
     var drv: Driver = .{ .lib = undefined, .api = undefined };
     drv.api.cuEventCreate = Mock.evCreate;
