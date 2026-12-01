@@ -21,6 +21,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Qwen3.8 Flash Next | [MLX prefill and CUDA](qwen3.8-flash-next.md), [native CUDA](flash-next-cuda.md), [native HIP](flash-next-hip.md), [CUDA images](flash-next-vision.md), [exact SSD residency on Metal](fluid-subgraph-residency.md) |
 | Qwen4 dense | [Native preparation, device qualification pending](qwen4-dense.md) |
 | Ternary Bonsai 2 27B | [MLX](ternary-bonsai-2.md) |
+| GLM-5.3 (MLX 4-bit) | [Host admission only: config, weight map, named refusals](glm-5.3-mlx.md) |
 | GLM-5.3-Flash | [MLX on a 256 GB Mac, two-rank CUDA](glm-5.3-flash.md), [native CUDA](glm-5.3-flash-cuda.md) |
 | Gemma 4 26B-A4B | [MLX, fused one-row decode](gemma-4.md) |
 | Gemma 4 31B | [Native Metal and CUDA, affine 4-bit](gemma-4-native.md) |
