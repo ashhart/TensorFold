@@ -63,7 +63,7 @@ pub fn extend(c: *Config, o: std.json.ObjectMap, why: *Why) !void {
         }
         c.kv_from[i] = @intCast(s);
     }
-    // the longest context: the range the two-stage gates ran (pool.zig), refused by name past it
+    // the longest context: the model's 262,144, the range the two-stage gates ran (pool.zig), refused by name past it
     c.index = .{
         .topk = try positive(o, "index_topk", why),
         .local = try positive(o, "index_num_local_tokens", why),
@@ -99,8 +99,10 @@ pub fn extend(c: *Config, o: std.json.ObjectMap, why: *Why) !void {
     };
 }
 
-/// The longest context the two-stage indexer's gates covered (ours, not the model's 262,144: memory and gates).
-pub const gated_context = 32768;
+/// The longest context the two-stage indexer's gates covered: the model's max_position_embeddings, no RoPE scaling.
+pub const gated_context = 262144;
+/// The window without --context: #5796's 32,768 (its speed rows); --context takes it to gated_context.
+pub const default_context = 32768;
 
 /// Kolibri 1.1's config.json at e9515166 (indexed layers every fifth), its module list cut to two entries.
 pub const pinned =
@@ -142,7 +144,7 @@ fn refused(text: []const u8, err: anyerror, word: []const u8) !void {
     }
 }
 
-test "kolibri1_1: dense layers, the shared caches and the 32,768-token cap (two stages)" {
+test "kolibri1_1: dense layers, the shared caches and the 262,144-token cap (two stages)" {
     var why: Why = .{};
     const c = try config.parse(std.testing.allocator, pinned, &why);
     try config.checkShapes(c, &why);
@@ -151,7 +153,7 @@ test "kolibri1_1: dense layers, the shared caches and the 32,768-token cap (two 
     try std.testing.expect(c.full[4] and c.full[49] and !c.full[5]);
     const want = [_]struct { usize, ?u8 }{ .{ 4, null }, .{ 9, 4 }, .{ 14, 4 }, .{ 19, null }, .{ 24, null }, .{ 29, null }, .{ 34, 29 }, .{ 39, 29 }, .{ 44, 29 }, .{ 49, 4 }, .{ 0, null } };
     for (want) |x| try std.testing.expectEqual(x[1], c.kv_from[x[0]]);
-    try std.testing.expectEqual(@as(usize, 32768), c.max_context);
+    try std.testing.expectEqual(@as(usize, 262144), c.max_context);
 }
 
 test "kolibri1_1 activation scratch: 3,584-wide dense layers fit, a 3,712-wide one is sized for (no overrun)" {
