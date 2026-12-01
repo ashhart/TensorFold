@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA kernel contract: five launch-limit records match their live kernels again (nvcc 13.0).
+
 - ERNIE 5.5 CUDA tests: the DSA layer gate on synthetic weights, split across two ranks and unsplit. Thanks @Bizuayeu.
 
 - Inkling 2 CUDA: bf16 row dots on prompt chunks of 129 rows or more take 32 x 16 tiles, with the same sums. Thanks @jschmied.
