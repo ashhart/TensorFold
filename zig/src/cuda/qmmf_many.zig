@@ -163,3 +163,22 @@ test "qmmf many: compatible members launch once and incompatible members call ma
     try std.testing.expectEqual(@as(usize, 2), Mock.calls);
     try std.testing.expectEqual(@as(usize, 0), Mock.grouped);
 }
+
+test "a cut weight pinned to the whole weight's K slices plans as the whole one at every row count" {
+    const whole: q.Weight = .{ .mode = .bf16, .codes = 0, .scales = 0, .n = 16480, .k = 2560, .npad = 16512 };
+    var cut = whole;
+    cut.n = 8240;
+    cut.npad = 8320;
+    try std.testing.expectEqual(@as(u32, 1), q.splitK(whole.n, whole.k));
+    try std.testing.expectEqual(@as(u32, 2), q.splitK(cut.n, cut.k)); // unpinned, the half would sum two slices
+    const kept = try q.pinned(cut, q.splitK(whole.n, whole.k));
+    for ([_]usize{ 1, 16, 64, 1536 }) |m| for ([_]bool{ false, true }) |cl| {
+        try std.testing.expectEqual(q.plan(m, whole.n, whole.k, cl), q.planFor(m, kept, cl));
+        try std.testing.expectEqual(q.plan(m, cut.n, cut.k, cl), q.planFor(m, cut, cl));
+    };
+    try std.testing.expect(q.planFor(1536, cut, false).sk != q.planFor(1536, kept, false).sk);
+    try std.testing.expectEqual(q.splitK(whole.n, whole.k), q.slices(kept));
+    try std.testing.expectEqual(q.splitK(cut.n, cut.k), q.slices(cut));
+    try std.testing.expectEqual(@as(u32, 4), (try q.pinned(cut, 4)).sk);
+    for ([_]u32{ 0, 3, 8, 16 }) |bad| try std.testing.expectError(error.BadSplit, q.pinned(cut, bad));
+}
