@@ -177,7 +177,6 @@ const startup = @import("cuda_start.zig");
 const paging = startup.paging;
 
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
-    _ = kernels; // our own kernels: a captured set is not used
     try @import("cuda_env.zig").startup();
     try @import("cuda_env.zig").requestStartsAlone(o.learn_conversations); // before any rank opens
     try cuda.rendezvous.fromMaster(o, cuda.rendezvous.Process{}, cuda.rendezvous.Process{}); // NCCL's root, before anything reads it
@@ -198,7 +197,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         std.log.err("TF_KV_SHARE={d} asks more kept states than the {d} it keeps: set {d} or fewer", .{ share_snaps, kv.most_snaps, kv.most_snaps });
         return error.GlmShareTooMany;
     }
-    return startup.open(io, p, startup.pagesText(), set, cuda.tp_watch, StartArgs{ .gpa = gpa, .io = io, .ctx = ctx, .dir = dir, .o = o, .p = p, .roce_bytes = roce_bytes, .share = share_snaps }, openRank, startup.log);
+    return startup.open(io, p, startup.pagesText(), set, cuda.tp_watch, StartArgs{ .gpa = gpa, .io = io, .ctx = ctx, .dir = dir, .o = o, .p = p, .roce_bytes = roce_bytes, .share = share_snaps, .kernels = kernels }, openRank, startup.log);
 }
 
 const StartArgs = struct {
@@ -210,6 +209,7 @@ const StartArgs = struct {
     p: Place,
     roce_bytes: usize,
     share: usize,
+    kernels: ?[]const u8,
 };
 
 /// After liveness and page settings: NCCL, the engine and the link, then a follower's loop or rank zero's lanes.
@@ -265,6 +265,8 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
     own.progress.enter(.weights);
     own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, &own.group.lib, own.group.comm, p.rank, p.world, .{ .capacity = cap, .mtp = o.drafts, .settings = set, .vision = o.vision, .drafter = o.drafter != null, .owner = &own.group });
     errdefer own.e.deinit();
+    if (a.share != 0 and std.mem.eql(u8, @import("core").profile.value(.stable, .TF_KV_PAGE_DISK) orelse "", "1"))
+        try @import("cuda_page_disk.zig").capture(own.e, a.kernels);
     if (o.vision) |lim| { // before the rooms: the tower's bytes count against rank 0's
         var problem: []const u8 = "";
         const ql: cuda.qlinear.Linear = .{ .lane = &own.e.m.lane, .nvfp4_prompt = &own.e.m.prompt }; // the tower's MXFP8, NVFP4
