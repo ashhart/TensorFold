@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP prompt attention tile (`tf_fa_paged_*`, `tf_fa_wide_*`): a row that meets a NaN attention score before any finite one now gives NaN, as float64 does, instead of 0 or a finite value. Replies change only where a NaN or infinity was already in the attention inputs (#5192, refs #1821).
+
 - Tools: `pr_check.py` takes unchanged files' text from the base blobs instead of reading every file from disk, with the same findings; much faster on Windows. Thanks @Bizuayeu.
 
 - Inkling 2 on Metal: decode runs its six attention projections as one dispatch over the six output segments, each row computed exactly as by its own projection; on an M3 Ultra Inkling 2 Mini decodes 3% faster at one stream and about 1% faster at four, with every token unchanged (#5005). Thanks to @gilby.
