@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on Metal: full EXL3 trellis engine and DFlash2 stack (Refs #4475) (#5610). Thanks to @grantoverton.
+
 - Tests: the Kolibri-1 CUDA layer tests (`kolibri-reference`, `kolibri-layers`) refuse an IDs fixture shorter than their cases read, and the float64 reference refuses a token ID past the vocabulary, each by name instead of reading past the buffer; nothing served changes.
 
 - Tests: the prompt-cache borrowed-spill test waits on the write's completion instead of on scheduling, so it no longer flakes under load.
