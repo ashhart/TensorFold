@@ -92,6 +92,7 @@ const linux_fast = [_][]const u8{
     "test-native-options-host",
     "test-template-limits-host",
     "test-originals-host",
+    "test-model-helpers-host",
     "test-tokenizer-host",
 };
 
@@ -343,6 +344,7 @@ const macos_fast = [_][]const u8{
     "test-qwen27-reply-cache-host",
     "test-qwen27-startup-host",
     "test-template-limits-host",
+    "test-model-helpers-host",
     "test-tokenizer-host",
 };
 
