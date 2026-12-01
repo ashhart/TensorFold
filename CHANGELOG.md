@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: Inkling 2 logits, top-1 pick and bf16 conversion kernels under the kernel contract (HIP-DOT-Q4, HIP-SOFTCAP-Z, HIP-TOP1), sharing the served argmax comparison; not served yet. Thanks @AbrahamCete.
+
+- ERNIE 5.5 CUDA tests: the DSA layer gate on synthetic weights, split across two ranks and unsplit. Thanks @Bizuayeu.
+
 - CUDA kernels: ERNIE 5.5's router (`tf_ernie55_route`, in a new `ernie5_5_moe` image): a row's 512 experts scored from its two routers' logits as sigmoid(l0) + sigmoid(l1), the top 10 of score + bias by core's row select (ties to the lower id), and the picks' weights as their scores over their sum (at least 1e-20) times each expert's scale, the picks and weights core's combine takes; under the kernel contract against float64; nothing launches it yet, so served output is unchanged (#5368, part of #4926). Thanks to @Bizuayeu.
 
 ## 1.3.8
