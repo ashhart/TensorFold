@@ -56,7 +56,7 @@ pub fn compileCandidate(a: Allocator, io: std.Io, device: mtl.Device, key: fg.Sh
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
     const src = try codegen.emitRegKernel(a, layout, cand_genome);
     errdefer a.free(src);
-    var proj = try lane.Projection.initMyelin(a, device, layout, src, cand_genome.rowBlocks(), cand_genome.tn, cand_genome.sg_m);
+    var proj = try @import("../lane_projection_myelin.zig").init(a, device, layout, src, .{ .row_mult = cand_genome.rowBlocks(), .tile_mult = cand_genome.tn, .sg_m = cand_genome.sg_m }, null);
     errdefer proj.deinit();
     if (cand_genome.compact_m1) proj.max_rows = 1;
     const compile_ms: f64 = @as(f64, @floatFromInt(@max(0, std.Io.Clock.awake.now(io).toNanoseconds() - t0))) / 1e6;
