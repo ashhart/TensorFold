@@ -236,3 +236,9 @@ test {
 test {
     _ = @import("prefill_attribution_test.zig");
 }
+
+pub const myelin = @import("myelin/root.zig");
+
+test {
+    _ = myelin;
+}
