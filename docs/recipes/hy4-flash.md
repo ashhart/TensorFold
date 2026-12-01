@@ -66,7 +66,7 @@ output.
 
 ## ModelOpt NVFP4 build
 
-`atakans/Hy4-flash-NVFP4` (ModelOpt 0.48, 153.3 GiB) serves on the same path. `hf_quant_config.json` selects it: the dense
+`atakans/Hy4-flash-NVFP4@30f201acf0` (ModelOpt 0.48, 153.3 GiB) serves on the same path, checked at `TP=2` only. `hf_quant_config.json` selects it: the dense
 FFN, shared and routed experts load as NVFP4 (W4A16: e2m1 codes, e4m3 scales per 16 inputs, a global scale per
 projection), attention and the rest as stored. Prompt tiles use `runFact`, the decode form's sums, so drafted and plain
 runs give the same tokens. The Engram tables are e4m3 rows with a bf16 `weight_scale_inv`; `tf-hy4-engram-pack pack`
