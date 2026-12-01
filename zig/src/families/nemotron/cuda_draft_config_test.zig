@@ -131,3 +131,10 @@ test "draft config declaration: absent declarations pass" {
     const c = try dcfg.Config.parse(a, lilicorr_band_config, band_target);
     try std.testing.expectEqual(dcfg.Kind.lilicorr, c.kind);
 }
+
+test "draft config declaration: epsilon 1e-9 neighborhood rejects (exact compare)" {
+    const a = std.testing.allocator;
+    const cfg = try std.mem.replaceOwned(u8, a, lilicorr_band_config, "\"lilicorr_candidate_topk\": 4", "\"lilicorr_candidate_topk\": 4,\"lilicorr_vector_eps\":0.0001000000001");
+    defer a.free(cfg);
+    try std.testing.expectError(error.UnsupportedDraftConfig, dcfg.Config.parse(a, cfg, band_target));
+}
