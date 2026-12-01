@@ -1,6 +1,7 @@
 //! The actual GLM expert dispatch at a recording CUDA boundary, with no device arithmetic.
 const std = @import("std");
 const cuda = @import("cuda");
+const core = @import("core");
 const glm = @import("glm");
 const cell = @import("tests/cuda/contract_glm_wide_expert.zig");
 const t = std.testing;
@@ -70,16 +71,23 @@ test "GLM wide expert: classic down, fact gateup and prompt keep their original 
         try dispatch(rows, on, true, true, .down);
     };
 }
-test "GLM wide expert: byte cells include finite and forced nonfinite everywidth plus corruption control" {
+test "GLM wide expert: byte cells include finite and forced nonfinite everywidth plus corruption and sums controls" {
     const spec = cell.spec();
     try t.expectEqual(@as(usize, 8), spec.served.len);
     var suite = cell.Suite{ .ks = undefined, .cells = undefined };
     for (&suite.cells, 0..) |*p, i| {
-        p.* = .{ .rig = undefined, .ks = &suite.ks, .nonfinite = i == 1, .corrupt = i == 2 };
+        p.* = .{ .rig = undefined, .ks = &suite.ks, .nonfinite = i == 1, .corrupt = i == 2, .reversed = i == 3 };
     }
     for (suite.cells[0..2]) |*p| {
         const k = p.kernel();
         try t.expect(k.control == null and k.spec.replaces != null);
     }
     try t.expect(suite.cells[1].nonfinite and suite.cells[2].kernel().control == .shapes);
+    try t.expectEqual(@as(?core.contract.gates.Gate, .sums), suite.cells[3].kernel().control);
+    try t.expect(spec.accum == .f32 and spec.out == .f32); // gate 4 reads f32 sums against the simulation
+    try t.expect(@hasDecl(cell.Partial, "simulate") and @hasDecl(cell.Partial, "reference"));
+}
+
+test {
+    _ = @import("tests/cuda/contract_glm_wide_sums.zig");
 }
