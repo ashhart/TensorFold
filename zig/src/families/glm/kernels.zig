@@ -483,7 +483,7 @@ fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: an
                 generated.len + 4 => &.{ sources.glm_attn, sources.nax },
                 generated.len + 5, generated.len + 6 => &.{ sources.core_moe_route, sources.glm_route_one },
                 generated.len + 7 => &.{ sources.core_affine_mm, sources.core_affine_nonfinite, sources.glm_mm_groups, sources.nax },
-                generated.len + 8, generated.len + 27 => &.{ sources.core_affine_mm, sources.core_affine_nonfinite, sources.nax },
+                generated.len + 8, generated.len + 28 => &.{ sources.core_affine_mm, sources.core_affine_nonfinite, sources.nax },
                 generated.len + 9 => &.{ comptime kernelOf("kda_rows").source, sources.glm_kda_prompt, sources.glm_kda_window, sources.glm_kda_parts },
                 generated.len + 10, generated.len + 13 => &.{ sources.glm_sparse_nax, sources.nax },
                 generated.len + 11, generated.len + 14 => &.{ sources.glm_absorb_nax, sources.nax },

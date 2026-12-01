@@ -124,6 +124,40 @@ pub const Probe = struct {
         p.rig.reset();
     }
 
+    pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, pipe_lib: mtl.Library, s: *const Suite) !Probe {
+        const fn_name = switch (v.kind) {
+            .prep4 => "glm_mtp_prep_4b",
+            .prep8 => "glm_mtp_prep_8b",
+            .head => "glm_head_top1_4b_one",
+        };
+        const pipe = try mtl.Pipeline.init(device, pipe_lib, fn_name, false);
+        errdefer pipe.deinit();
+        const reduce_pipe = if (v.kind == .head) try mtl.Pipeline.init(device, pipe_lib, "glm_reduce_top1", false) else null;
+        errdefer if (reduce_pipe) |r| r.deinit();
+        const embed_pipe = switch (v.kind) {
+            .prep4 => try mtl.Pipeline.init(device, s.embed_lib.?, "tf_embed_b4_g64", false),
+            .prep8 => try mtl.Pipeline.init(device, s.embed_lib.?, "tf_embed_b8_g64", false),
+            .head => null,
+        };
+        errdefer if (embed_pipe) |em| em.deinit();
+        const rms_pipe = try mtl.Pipeline.init(device, s.glue_lib.?, "glm_rms", false);
+        errdefer rms_pipe.deinit();
+        const argmax_pipe = try mtl.Pipeline.init(device, s.glue_lib.?, "glm_argmax", false);
+        errdefer argmax_pipe.deinit();
+        const qmv_pipe = try mtl.Pipeline.init(device, s.qmv_lib.?, glmSource("qmv_4096_154880").functions[0], false);
+        return .{
+            .a = a,
+            .rig = .{ .a = a, .device = device, .queue = queue },
+            .v = v,
+            .pipe = pipe,
+            .reduce_pipe = reduce_pipe,
+            .embed_pipe = embed_pipe,
+            .rms_pipe = rms_pipe,
+            .argmax_pipe = argmax_pipe,
+            .qmv_pipe = qmv_pipe,
+        };
+    }
+
     pub fn deinit(p: *Probe) void {
         p.drop();
         p.pipe.deinit();
@@ -403,22 +437,22 @@ pub const Probe = struct {
 
 pub const Suite = struct {
     a: std.mem.Allocator,
-    lib: mtl.Library,
-    glue_lib: mtl.Library,
-    embed_lib: mtl.Library,
-    qmv_lib: mtl.Library,
-    probes: std.ArrayList(Probe) = .empty,
+    lib: ?mtl.Library = null,
+    glue_lib: ?mtl.Library = null,
+    embed_lib: ?mtl.Library = null,
+    qmv_lib: ?mtl.Library = null,
+    probes: std.ArrayList(*Probe) = .empty,
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, out: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
+        const base_len = out.items.len;
+        errdefer out.items.len = base_len;
         const s = try a.create(Suite);
-        errdefer a.destroy(s);
-        s.* = .{
-            .a = a,
-            .lib = try mtl.Library.fromSource(device, sources.glm_mtp_opt, mtl.CompileOptions.mlx()),
-            .glue_lib = try mtl.Library.fromSource(device, sources.glm_glue, mtl.CompileOptions.mlx()),
-            .embed_lib = try mtl.Library.fromSource(device, sources.ops_embed_norm, mtl.CompileOptions.mlx()),
-            .qmv_lib = try mtl.Library.fromSource(device, glmSource("qmv_4096_154880").source, mtl.CompileOptions.mlx()),
-        };
+        s.* = .{ .a = a };
+        errdefer s.destroy();
+        s.lib = try mtl.Library.fromSource(device, sources.glm_mtp_opt, mtl.CompileOptions.mlx());
+        s.glue_lib = try mtl.Library.fromSource(device, sources.glm_glue, mtl.CompileOptions.mlx());
+        s.embed_lib = try mtl.Library.fromSource(device, sources.ops_embed_norm, mtl.CompileOptions.mlx());
+        s.qmv_lib = try mtl.Library.fromSource(device, glmSource("qmv_4096_154880").source, mtl.CompileOptions.mlx());
         const variants = [_]Variant{
             .{ .kind = .prep4 }, .{ .kind = .prep4, .ctl = 1 }, .{ .kind = .prep4, .ctl = 2 },
             .{ .kind = .prep8 }, .{ .kind = .prep8, .ctl = 1 }, .{ .kind = .prep8, .ctl = 2 },
@@ -426,48 +460,61 @@ pub const Suite = struct {
         };
         for (variants) |v| {
             if (only) |needle| if (std.mem.indexOf(u8, entryName(v), needle) == null) continue;
-            const pipe_lib = if (v.ctl == 0) s.lib else blk: {
+            const pipe_lib = if (v.ctl == 0) s.lib.? else blk: {
                 const def = if (v.ctl == 1) "#define TF_CTL_GLM_MTP 1\n" else "#define TF_CTL_GLM_MTP 2\n";
                 const src = try std.mem.concat(a, u8, &.{ def, sources.glm_mtp_opt });
                 defer a.free(src);
                 break :blk try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
             };
             defer if (v.ctl != 0) pipe_lib.deinit();
-            const fn_name = switch (v.kind) {
-                .prep4 => "glm_mtp_prep_4b",
-                .prep8 => "glm_mtp_prep_8b",
-                .head => "glm_head_top1_4b_one",
-            };
-            try s.probes.append(a, .{
-                .a = a,
-                .rig = .{ .a = a, .device = device, .queue = queue },
-                .v = v,
-                .pipe = try mtl.Pipeline.init(device, pipe_lib, fn_name, false),
-                .reduce_pipe = if (v.kind == .head) try mtl.Pipeline.init(device, pipe_lib, "glm_reduce_top1", false) else null,
-                .embed_pipe = switch (v.kind) {
-                    .prep4 => try mtl.Pipeline.init(device, s.embed_lib, "tf_embed_b4_g64", false),
-                    .prep8 => try mtl.Pipeline.init(device, s.embed_lib, "tf_embed_b8_g64", false),
-                    .head => null,
-                },
-                .rms_pipe = try mtl.Pipeline.init(device, s.glue_lib, "glm_rms", false),
-                .argmax_pipe = try mtl.Pipeline.init(device, s.glue_lib, "glm_argmax", false),
-                .qmv_pipe = try mtl.Pipeline.init(device, s.qmv_lib, glmSource("qmv_4096_154880").functions[0], false),
-            });
+            const p = try a.create(Probe);
+            errdefer a.destroy(p);
+            p.* = try Probe.init(a, device, queue, v, pipe_lib, s);
+            errdefer p.deinit();
+            try contract.register(a, &s.probes, out, p, p.kernel());
         }
-        for (s.probes.items) |*p| try out.append(a, p.kernel());
         return s;
     }
 
     pub fn destroy(s: *Suite) void {
-        for (s.probes.items) |*p| p.deinit();
+        for (s.probes.items) |p| {
+            p.deinit();
+            s.a.destroy(p);
+        }
         s.probes.deinit(s.a);
-        s.qmv_lib.deinit();
-        s.embed_lib.deinit();
-        s.glue_lib.deinit();
-        s.lib.deinit();
+        if (s.qmv_lib) |l| l.deinit();
+        if (s.embed_lib) |l| l.deinit();
+        if (s.glue_lib) |l| l.deinit();
+        if (s.lib) |l| l.deinit();
         s.a.destroy(s);
     }
 };
+
+test "glm mtp suite: a failed allocation at each step of create frees all it took" {
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        const a = failing.allocator();
+        var out: std.ArrayList(g.Kernel) = .empty;
+        defer out.deinit(a);
+        const s = Suite.create(a, device, queue, &out, "glm_mtp_prep_4b") catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(@as(usize, 0), out.items.len);
+            continue;
+        };
+        defer s.destroy();
+        try std.testing.expectEqual(@as(usize, 3), s.probes.items.len);
+        try std.testing.expectEqual(@as(usize, 3), out.items.len);
+        try std.testing.expect(fail_index >= 5);
+        break;
+    }
+}
 
 fn glmSource(key: []const u8) sources.glm.Kernel {
     for (sources.glm.all) |k| if (std.mem.eql(u8, k.key, key)) return k;
