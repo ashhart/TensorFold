@@ -235,7 +235,7 @@ pub fn postConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segme
     }
 }
 
-/// A segment wider than a window stages in the scratch, a narrower one in its cache.
+/// A segment wider than a window stages in the scratch, a narrower one in its cache (`runShared` keeps it alone).
 fn staged(s: *const state.Scratch, cache: *const state.Cache, rows: usize, slot: usize, cs: usize, rows_before: usize) Ref {
     return if (rows > state.window_rows) s.staged(slot, cs, rows_before) else cache.staged(slot, cs, rows_before);
 }
@@ -385,6 +385,8 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     for (segments, 0..) |seg, si| {
         if (seg.rows == 0 or seg.rows > state.max_rows or seg.cache.len + seg.rows > seg.cache.capacity) return error.Inkling2ContextFull;
         if (seg.rows > state.window_rows and seg.cache.pending != null) return error.Inkling2CacheTransaction;
+        // A segment wider than a window stages its taps from the scratch's row 0, so it must be the pass's only one.
+        if (seg.rows > state.window_rows and segments.len != 1) return error.Inkling2StagedSegments;
         if (seg.cache.pending) |pending| if (pending != seg.rows) return error.Inkling2CacheTransaction;
         total += seg.rows;
         if (seg.parents) |ps| {
