@@ -79,6 +79,7 @@ pub const Rig = struct {
     s: *radix.Store,
     tier: *disk.Tier,
     pub fn open(root: []const u8, id: disk.Identity) !Rig {
+        if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
         const f = try t.allocator.create(Fake);
         errdefer t.allocator.destroy(f);
         f.* = .{ .pool = try kv.Pool.init(t.allocator, 64, 16) };
@@ -482,4 +483,9 @@ test "page disk: lookup extends a surviving VRAM prefix and uploads only consecu
 
 comptime {
     _ = @import("page_disk_faults_test.zig");
+}
+
+test "page disk: Windows refuses the tier by name" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    try t.expectError(error.PageDiskPlatform, @import("page_disk_files.zig").mkdir("page-disk-refused"));
 }
