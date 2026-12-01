@@ -584,6 +584,7 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_WINDOW_ROWS` | release, tool, test | other |
 | `TF_FN_GX_GATEUP_MB2` | release, tool, test | other |
 | `TF_FN_GX_SHARED` | release, tool, test | other |
+| `TF_FN_SSD_FORECAST` | release, tool, test | other |
 | `TF_GEMMA4_ARGMAX_GRAPH` | release, tool, test | other |
 | `TF_GEMMA4_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GEMMA4_COPIES` | release, tool, test | other |
