@@ -390,9 +390,18 @@ pub const Weights = struct {
         var lm_head_fp8: ?qmmf.Weight = null;
         if (try fp8HeadEnabled()) {
             const vsh = try partition.vocab(c, at.rank, at.world);
-            const head_t = try ck.expect("lm_head.weight", .bf16, &.{ c.vocab, hidden });
-            const slice = head_t.bytes[vsh.lo * hidden * 2 ..][0 .. vsh.len * hidden * 2];
-            lm_head_fp8 = try packBf16AsFp8g(gpa, &store, slice, vsh.len, hidden);
+            // bf16 as released; an NVFP4 build stores it fp32 (widened bf16), narrowed back exactly
+            const stored = try ck.get("lm_head.weight");
+            const head_t = try ck.expect("lm_head.weight", if (stored.dtype == .f32) .f32 else .bf16, &.{ c.vocab, hidden });
+            const n = vsh.len * hidden;
+            if (head_t.dtype == .f32) {
+                const narrow = try gpa.alloc(u16, n);
+                defer gpa.free(narrow);
+                try cuda_head.narrowRows(head_t.bytes[vsh.lo * hidden * 4 ..][0 .. n * 4], narrow);
+                lm_head_fp8 = try packBf16AsFp8g(gpa, &store, std.mem.sliceAsBytes(narrow), vsh.len, hidden);
+            } else {
+                lm_head_fp8 = try packBf16AsFp8g(gpa, &store, head_t.bytes[vsh.lo * hidden * 2 ..][0 .. n * 2], vsh.len, hidden);
+            }
         }
 
         return .{
