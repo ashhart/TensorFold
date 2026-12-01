@@ -405,5 +405,5 @@ extern "C" __global__ void __launch_bounds__(128)
     tf_glm_bmm_rows(const __nv_bfloat16* x, const __nv_bfloat16* w, void* out, int64_t m, int64_t x_stride,
                     int64_t n, int64_t k, int sk, int f32) {
   glm_pdl::enter();
-  glm_bmm::bmm<128, 64, 32, 2, 2>(x, w, out, nullptr, m, x_stride, n, k, sk, 1, f32);
+  glm_bmm::bmm<128, 64, 32, 2, 2>(x, w, out, nullptr, m, x_stride, n, k, sk, 1, f32, nullptr);
 }
