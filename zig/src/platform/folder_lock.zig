@@ -29,7 +29,7 @@ pub fn holdFile(a: std.mem.Allocator, io: std.Io, target: []const u8) error{ Bus
     if (std.fs.path.dirname(target)) |dir| std.Io.Dir.cwd().createDirPath(io, dir) catch return error.Unlockable;
     const lock_path = try std.fmt.allocPrintSentinel(a, "{s}.lock", .{target}, 0);
     defer a.free(lock_path);
-    const fd = platform.c.open(lock_path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, @as(platform.c.mode_t, 0o600));
+    const fd = platform.c.open(lock_path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true }, @as(platform.c.mode_t, 0o600));
     if (fd < 0) return error.Unlockable;
     const rc = platform.c.flock(fd, platform.c.LOCK.EX | platform.c.LOCK.NB);
     if (rc != 0) {
