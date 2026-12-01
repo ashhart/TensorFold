@@ -64,9 +64,10 @@ pub const Model = struct {
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     planned: ?usize = null, // a plan: the bytes counted, nothing allocated
     routes: ?Routes = null, // checks only: each layer's picks copied out after its route
+    tap: ?@import("audit.zig").Tap = null, // a check's hook between a forward's stages (audit.zig); null serving
+
     /// Where `launch` copies the picks: int32 [layer][rows][top_k + 1], this call's rows from row `at`.
     pub const Routes = struct { buf: u64, rows: usize, at: usize };
-    tap: ?@import("audit.zig").Tap = null, // a check's hook between a forward's stages (audit.zig); null serving
 
     const Scratch = struct { ids: u64, pos: u64, slot: u64, res: u64, x: u64, qkv: u64, q: u64, kn: u64, vn: u64, att: u64, o: u64, part: u64, logits_e: u64, pick: u64, wts: u64, plan: grouped.Plan, act: u64, y: u64, mo: u64, flat: u64, paths: u64, depths: u64, offs: u64, sel: u64, win: u64, tree: u64, ctab: u64 };
 
