@@ -233,7 +233,7 @@ pub fn compileCustomMatmul(
     var ranges: [2][2]usize = undefined;
     const layout = bench.layoutFor(key, g, &ranges);
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
-    var proj = lane.Projection.initMyelinLogged(gpa, device, layout, spec.source, spec.row_mult, spec.tile_mult, spec.sg_m, err_buf, err_len, true) catch |err| {
+    var proj = @import("../lane_projection_myelin.zig").init(gpa, device, layout, spec.source, .{ .row_mult = spec.row_mult, .tile_mult = spec.tile_mult, .sg_m = spec.sg_m }, .{ .buf = err_buf, .len = err_len }) catch |err| {
         compile_ms_out.* = @as(f64, @floatFromInt(@max(0, std.Io.Clock.awake.now(io).toNanoseconds() - t0))) / 1e6;
         return err;
     };

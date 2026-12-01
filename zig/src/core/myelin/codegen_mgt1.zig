@@ -138,7 +138,7 @@ pub const kernel_sg_m_tn2 =
     \\
 ;
 
-/// Wide 16x128 tile (RM1·TN4): 4x X activation reuse across 128 output columns for batched/speculative M=2..16 & prefill.
+/// Wide 16x128 tile (RM1·TN4): 4x X activation reuse across 128 output columns for M=2..16 and prefill.
 pub const kernel_tn4 =
     \\TF_TG_ATTR
     \\[[kernel]] void tf_lane_reg(const device bfloat* X [[buffer(0)]], const device uint4* W [[buffer(1)]],
