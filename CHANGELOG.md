@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri-1: one real layer on Metal and CUDA is judged against the float64 reference within a stated bound, with planted faults that must go red (tests only). Thanks @jschmied.
+
 - ERNIE 5.5: the HCA layer gate runs a whole HCA block on synthetic weights, the same bytes unsplit and on two ranks. Thanks @Bizuayeu.
 
 - CUDA: SiTU activation rows (`tf_situ_rows`) in the core act_rows image, sharing one body with the MXFP4 experts, with the same output bits. Thanks @Bizuayeu.
