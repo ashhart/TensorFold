@@ -193,7 +193,8 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     // a family with no positions to stretch (GLM-5.3-Flash) raises it with a row of its own, read at its open
     const raised = windows.familyCeiling(F, problem) catch return null;
     const native: i64 = if (raised.window) |n| @intCast(n) else own;
-    const window = contextWindow(o.context, native, F.default_context) catch |e| {
+    const default = if (comptime @hasDecl(F, "defaultContext")) (if (o.context == null) try F.defaultContext(a, io, o.dir) else 0) else F.default_context;
+    const window = contextWindow(o.context, native, default) catch |e| {
         problem.* = switch (e) {
             error.Negative => try std.fmt.allocPrint(a, "--context {d}: a token count, or 0 for the model's window", .{o.context.?}),
             error.NoNative => "--context 0 asks for the model's window, and its config.json names none: give a token count",

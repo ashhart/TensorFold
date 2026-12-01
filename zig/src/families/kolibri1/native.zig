@@ -29,26 +29,44 @@ pub const explains_open = true;
 /// A request's verify reserve: its pages hold that many rows past its prompt and reply.
 pub const window_rows: u32 = be.max_window;
 
-/// The longest window: Kolibri 1.1 to its gated two-stage range (32,768), else max_position_embeddings.
-pub fn contextCeiling(a: std.mem.Allocator, io: std.Io, dir: []const u8, _: ?f64) !i64 {
+fn configText(a: std.mem.Allocator, io: std.Io, dir: []const u8) ![]u8 {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 22));
+    return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 22));
+}
+
+/// The longest window: Kolibri 1.1 to its gated two-stage range (262,144), else max_position_embeddings.
+pub fn contextCeiling(a: std.mem.Allocator, io: std.Io, dir: []const u8, _: ?f64) !i64 {
+    const text = try configText(a, io, dir);
     defer a.free(text);
     var why: cfg.Why = .{};
     return ceilingOf(a, text, &why) catch |e| { // the first read of config.json: its refusal by name, before any load
-        if (why.len > 0) std.log.err("{s}: {s}", .{ path, why.text() });
+        if (why.len > 0) std.log.err("{s}/config.json: {s}", .{ dir, why.text() });
         return e;
     };
 }
 
+/// The window without --context: Kolibri 1.1's (32,768, config_v11.default_context), else the family's.
+pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8) !i64 {
+    const text = try configText(a, io, dir);
+    defer a.free(text);
+    return defaultOf(a, text);
+}
+
+fn defaultOf(a: std.mem.Allocator, text: []const u8) !i64 {
+    var why: cfg.Why = .{};
+    return if ((try cfg.parse(a, text, &why)).v11) cfg.kolibri11.default_context else default_context;
+}
+
 fn ceilingOf(a: std.mem.Allocator, text: []const u8, why: *cfg.Why) !i64 {
     const c = try cfg.parse(a, text, why);
-    if (c.max_context != 0) return @intCast(c.max_context);
     var doc = try std.json.parseFromSlice(std.json.Value, a, text, .{});
     defer doc.deinit();
-    const v = doc.value.object.get("max_position_embeddings") orelse return 0;
-    return if (v == .integer and v.integer > 0) v.integer else 0;
+    const v = doc.value.object.get("max_position_embeddings");
+    const declared: i64 = if (v != null and v.? == .integer and v.?.integer > 0) v.?.integer else 0;
+    if (c.max_context == 0) return declared;
+    const gated: i64 = @intCast(c.max_context); // 1.1: never past the checkpoint's own max_position_embeddings
+    return if (declared > 0) @min(gated, declared) else gated;
 }
 
 test "the window's read of config.json keeps its refusal's words, the field and value named (logged before any load)" {
@@ -60,10 +78,15 @@ test "the window's read of config.json keeps its refusal's words, the field and 
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "index_compression 24 does not divide index_pool_size 16384") != null);
 }
 
-test "the window: Kolibri 1.1 up to its gated two stages (32,768), Kolibri-1 its max_position_embeddings" {
+test "the window: Kolibri 1.1 up to its gated two stages (262,144), default 32,768; Kolibri-1 its own, default 65,536" {
     var why: cfg.Why = .{};
-    try std.testing.expectEqual(@as(i64, 32768), try ceilingOf(std.testing.allocator, cfg.kolibri11.pinned, &why));
+    try std.testing.expectEqual(@as(i64, 262144), try ceilingOf(std.testing.allocator, cfg.kolibri11.pinned, &why));
     try std.testing.expectEqual(@as(i64, 0), try ceilingOf(std.testing.allocator, cfg.pinned, &why));
+    const short = try std.mem.replaceOwned(u8, std.testing.allocator, cfg.kolibri11.pinned, "\"rope_theta\"", "\"max_position_embeddings\": 131072, \"rope_theta\"");
+    defer std.testing.allocator.free(short);
+    try std.testing.expectEqual(@as(i64, 131072), try ceilingOf(std.testing.allocator, short, &why));
+    try std.testing.expectEqual(@as(i64, 32768), try defaultOf(std.testing.allocator, cfg.kolibri11.pinned));
+    try std.testing.expectEqual(@as(i64, 65536), try defaultOf(std.testing.allocator, cfg.pinned));
 }
 
 /// The server's reading of the room left after the weights; null if unreadable.

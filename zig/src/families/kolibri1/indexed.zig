@@ -123,7 +123,10 @@ pub const Indexed = struct {
             x.top[i] = try m.alloc(rows * x.p.topk * 4);
             x.picked[i] = try m.alloc(rows * 4);
         };
-        x.scores = try m.alloc(t * m.context * 4);
+        const blocks = (m.context + c.index.compression - 1) / c.index.compression; // a slot's summaries (pool.zig)
+        // with the pool a tile scores blocks or the pool's tokens (pool.select, pool.fine), else every key
+        const width = if (pool_.wanted(c, m.context)) @max(blocks, pool_.keptBlocks(c) * c.index.compression) else m.context;
+        x.scores = try m.alloc(t * width * 4);
         x.counts = try m.alloc(t * 4);
         x.list = try m.alloc(t * c.kv_heads * x.cap * 4);
         x.lcounts = try m.alloc(t * c.kv_heads * 4);
@@ -236,7 +239,7 @@ test "kolibri1_1 indexed: a 512-row tile's buffers and the pool's are counted in
     const t: usize = tile_rows;
     // past 16,384: a 32-row ring and 1,088 summaries for key owners 4, 19, 29; 1,024 blocks a row for 4, 14, 19, 29
     const pool = 3 * (32 * 128 * 2 + 1088 * 128 * 2) + 4 * (8192 * 1024 * 4 + 8192 * 4) + 8192 * 4;
-    const want = (t * 2048 * 4 + t * 4) + t * 17408 * 4 + t * 4 + t * 4 * 2184 * 4 + t * 4 * 4 + pool;
+    const want = (t * 2048 * 4 + t * 4) + t * 16384 * 4 + t * 4 + t * 4 * 2184 * 4 + t * 4 * 4 + pool; // 16,384 wide
     try std.testing.expectEqual(want, m.planned.?);
     for (0..m.c.layers) |i| try std.testing.expect(!x.whole[i]);
     keep_picks = true; // a check reading every row's picks afterwards: each scoring layer keeps its own
