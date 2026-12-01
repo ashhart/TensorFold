@@ -53,7 +53,7 @@ export default function MyelinEditor({ source, onClose, onMutated, onReload, onR
       } else if (res.outcome === 'compile_error') {
         toast('Fail-closed: Metal 4 compiler error (live traffic untouched)', 'bad')
       } else if (res.outcome === 'exactness_failed') {
-        toast('Fail-closed: 0-ULP GPU memcmp failed (live traffic untouched)', 'bad')
+        toast('Refused: output bytes differ from the active kernel on the test inputs (live traffic untouched)', 'bad')
       } else {
         toast(`0-ULP verified but slower than incumbent (${res.gain_pct.toFixed(1)}%)`)
       }
@@ -128,7 +128,7 @@ export default function MyelinEditor({ source, onClose, onMutated, onReload, onR
             <span>Launch Override: <b>{source.launch_tg && source.launch_tg[0] > 0 ? `// MYELIN_TG: ${source.launch_tg.join(',')}` : 'default (add // MYELIN_TG: X)'}</b></span>
           )}
           <span>Journal Stack: <b>{jDepth} / 8 cached</b></span>
-          <span>Gate: <b className="good">{source.bit_exact ? 'STRICT 0-ULP MEMCMP' : 'SPLIT-K GATED'}</b></span>
+          <span>Gate: <b className="good">{source.bit_exact ? 'OUTPUT BYTES EQUAL ON TEST INPUTS' : 'NOT INSTALLABLE'}</b></span>
         </div>
 
         {(source.lineage?.length ?? 0) > 0 && (
@@ -156,10 +156,10 @@ export default function MyelinEditor({ source, onClose, onMutated, onReload, onR
           </label>
           <label className="my-edchk">
             <input type="checkbox" checked={forceSwap} onChange={(e) => setForceSwap(e.target.checked)} />
-            Install even at speed parity if 0-ULP exact
+            Install even at speed parity if its output bytes match
           </label>
           <button className="my-btn shoot" disabled={busy} onClick={inject}>
-            {busy ? 'Compiling & 0-ULP Verifying…' : 'Hot-Inject Live (~150ms)'}
+            {busy ? 'Compiling & comparing output bytes…' : 'Hot-Inject Live (~150ms)'}
           </button>
         </div>
 
