@@ -534,19 +534,4 @@ pub const VkQueueFamilyProperties = extern struct {
     minImageTransferGranularity: VkExtent3D = .{},
 };
 
-pub const VkMemoryType = extern struct {
-    propertyFlags: VkMemoryPropertyFlags = 0,
-    heapIndex: u32 = 0,
-};
 
-pub const VkMemoryHeap = extern struct {
-    size: VkDeviceSize = 0,
-    flags: VkMemoryHeapFlags = 0,
-};
-
-pub const VkPhysicalDeviceMemoryProperties = extern struct {
-    memoryTypeCount: u32 = 0,
-    memoryTypes: [VK_MAX_MEMORY_TYPES]VkMemoryType = @splat(.{}),
-    memoryHeapCount: u32 = 0,
-    memoryHeaps: [VK_MAX_MEMORY_HEAPS]VkMemoryHeap = @splat(.{}),
-};

@@ -112,3 +112,6 @@ The first dense width is separate from the routed expert width. Missing or malfo
 geometry and policy fields are refused with the field name. The implemented routing policy is
 `sigmoid_topk` with `moe_expert_output_rms_norm` enabled. Other policies are refused.
 Supported Ergo geometry allows at most 256 experts and 128 layers; larger counts are refused by field name.
+
+
+See [Inkling memory errors and effort hints](docs/memory-and-effort.md) for load-budget diagnostics, warm-cache failures, KV growth and request effort precedence.

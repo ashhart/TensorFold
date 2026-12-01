@@ -362,8 +362,8 @@ const DFlash2Weights = struct {
         self.* = .{ .ctx = self.ctx };
     }
 
-    fn tryLoadFromCache(a: std.mem.Allocator, ctx: *gpu.Context, cache_path: []const u8, fp: u64) ?DFlash2Weights {
-        const pc = pack_cache.PackCache.tryLoadPath(a, ctx, cache_path, fp, false) orelse return null;
+    fn tryLoadFromCache(a: std.mem.Allocator, ctx: *gpu.Context, cache_path: []const u8, fp: u64) !?DFlash2Weights {
+        const pc = try pack_cache.PackCache.tryLoadPath(a, ctx, cache_path, fp, false) orelse return null;
         var w = DFlash2Weights{
             .a = a,
             .ctx = ctx,
@@ -428,7 +428,7 @@ const DFlash2Weights = struct {
         defer a.free(cache_path);
 
         if (!pack_cache.isDisabled()) {
-            if (tryLoadFromCache(a, ctx, cache_path, fp)) |cached| return cached;
+            if (try tryLoadFromCache(a, ctx, cache_path, fp)) |cached| return cached;
         }
 
         var ckpt = try st.Checkpoint.openFile(a, resolved);

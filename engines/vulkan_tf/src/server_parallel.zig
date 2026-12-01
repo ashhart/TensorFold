@@ -231,6 +231,7 @@ pub const Methods = struct {
         defer emit.deinit(n_streams);
 
         if (stream) {
+            self.stream_started = true;
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
         }
 
