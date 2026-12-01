@@ -54,4 +54,36 @@ pub fn build(b: *std.Build) void {
         .root_module = lib_mod,
     });
     b.installArtifact(lib);
+
+    const test_step = b.step("test", "Run unit tests");
+
+    const test_tfq5_mod = b.createModule(.{
+        .root_source_file = b.path("src/tfq5.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "shaders", .module = shaders_mod },
+        },
+    });
+    test_tfq5_mod.linkSystemLibrary("objc", .{});
+    test_tfq5_mod.linkFramework("Metal", .{});
+    test_tfq5_mod.linkFramework("Foundation", .{});
+    const test_tfq5 = b.addTest(.{ .root_module = test_tfq5_mod });
+    test_step.dependOn(&b.addRunArtifact(test_tfq5).step);
+
+    const test_ergo_mod = b.createModule(.{
+        .root_source_file = b.path("src/ergo.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "shaders", .module = shaders_mod },
+        },
+    });
+    test_ergo_mod.linkSystemLibrary("objc", .{});
+    test_ergo_mod.linkFramework("Metal", .{});
+    test_ergo_mod.linkFramework("Foundation", .{});
+    const test_ergo = b.addTest(.{ .root_module = test_ergo_mod });
+    test_step.dependOn(&b.addRunArtifact(test_ergo).step);
 }

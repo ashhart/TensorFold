@@ -10,6 +10,8 @@ const st = @import("safetensors.zig");
 const cfg_mod = @import("config.zig");
 const pcache = @import("pack_cache.zig");
 const tfq3_mod = @import("tfq3.zig");
+const tfq5_mod = @import("tfq5.zig");
+const ergo_mod = @import("ergo.zig");
 
 const ModelConfig = cfg_mod.ModelConfig;
 const LayerKind = cfg_mod.LayerKind;
@@ -105,16 +107,20 @@ pub const Tfq3Matrix = struct {
     sr_split: u32 = 0, // >0 when pair-fused [R0, C] + [R1, C]
 };
 
+pub const Tfq5Matrix = tfq5_mod.Matrix;
+
 pub const SubLinear = union(enum) {
     affine: AffineMatrix,
     bf16: Bf16Matrix,
     tfq3: Tfq3Matrix,
+    tfq5: Tfq5Matrix,
 
     pub fn rowsOut(self: SubLinear) u32 {
         return switch (self) {
             .affine => |m| m.n,
             .bf16 => |m| m.n,
             .tfq3 => |m| m.n,
+            .tfq5 => |m| m.orig_n,
         };
     }
 
@@ -123,6 +129,7 @@ pub const SubLinear = union(enum) {
             .affine => |m| m.k,
             .bf16 => |m| m.k,
             .tfq3 => |m| m.k,
+            .tfq5 => |m| m.orig_k,
         };
     }
 };
@@ -140,6 +147,7 @@ pub const LinearWeight = union(enum) {
     affine: AffineMatrix,
     bf16: Bf16Matrix,
     tfq3: Tfq3Matrix,
+    tfq5: Tfq5Matrix,
     concat: ConcatLinear,
 
     pub fn isQk4(self: LinearWeight) bool {
@@ -152,6 +160,7 @@ pub const LinearWeight = union(enum) {
             .affine => |m| m.n,
             .bf16 => |m| m.n,
             .tfq3 => |m| m.n,
+            .tfq5 => |m| m.orig_n,
             .concat => |m| m.n,
         };
     }
@@ -162,6 +171,7 @@ pub const LinearWeight = union(enum) {
             .affine => |m| m.k,
             .bf16 => |m| m.k,
             .tfq3 => |m| m.k,
+            .tfq5 => |m| m.orig_k,
             .concat => |m| m.k,
         };
     }
@@ -274,6 +284,32 @@ pub const SwigluMoeWeights = struct {
     shared_gate_vec: ?BufferRef = null, // optional BF16 [hidden] (Qwen3.5 MoE)
 };
 
+pub const ErgoLayerWeights = struct {
+    is_local: bool = true,
+    is_moe: bool = false,
+    attention_norm: BufferRef = undefined, // F32 [hidden]
+    wqkv: LinearWeight = undefined, // [num_heads*hd + 2*num_kv_heads*hd, hidden]
+    wo: LinearWeight = undefined, // [hidden, num_heads*hd]
+    q_norm: BufferRef = undefined, // F32 [head_dim]
+    k_norm: BufferRef = undefined, // F32 [head_dim]
+    post_attention_norm: BufferRef = undefined, // F32 [hidden]
+    post_attention_residual_scale: BufferRef = undefined, // F32 [hidden]
+    ffn_norm: BufferRef = undefined, // F32 [hidden]
+    post_ffn_norm: BufferRef = undefined, // F32 [hidden]
+    post_ffn_residual_scale: BufferRef = undefined, // F32 [hidden]
+    // Dense FFN (layer < num_dense_blocks, e.g. L00)
+    dense_up: LinearWeight = undefined, // [first_dense_intermediate_size, hidden]
+    dense_down: LinearWeight = undefined, // [hidden, first_dense_intermediate_size]
+    // MoE FFN (layer >= num_dense_blocks, e.g. L01..L63)
+    gate_kernel_t: BufferRef = undefined, // BF16 [n_experts, hidden] (transposed from [H, E] on load)
+    router_bias: BufferRef = undefined, // F32 [n_experts]
+    expert_output_norm: BufferRef = undefined, // BF16 [n_experts, hidden]
+    shared_up: LinearWeight = undefined, // BF16 [shared_inter, hidden] (transposed from [H, S] on load)
+    shared_down: LinearWeight = undefined, // BF16 [hidden, shared_inter] (transposed from [S, H] on load)
+    shared_output_norm: BufferRef = undefined, // F32 [hidden]
+    tfq5_moe: ?*const tfq5_mod.MoeLayer = null,
+};
+
 pub const LayerWeights = struct {
     kind: LayerKind,
     is_moe: bool = false,
@@ -292,6 +328,7 @@ pub const LayerWeights = struct {
     short_conv: ShortConvLayerWeights = undefined,
     mamba: MambaLayerWeights = undefined,
     moe: MoeLayerWeights = undefined,
+    ergo: ErgoLayerWeights = undefined,
 };
 
 pub const ModelWeights = struct {
@@ -304,9 +341,10 @@ pub const ModelWeights = struct {
     total_bytes: usize = 0,
     mmap_backing: ?[]u8 = null,
     tfq3_store: ?tfq3_mod.Store = null,
+    tfq5_store: ?tfq5_mod.Store = null,
 
     pub fn isPureQk4(self: *const ModelWeights, c: ModelConfig) bool {
-        if (self.tfq3_store != null) return false;
+        if (self.tfq3_store != null or self.tfq5_store != null or c.arch == .ergo) return false;
         if (c.moe_style == .swiglu_softmax or c.is_gemma or c.use_mla or c.has_post_norms or c.is_lfm) return false;
         if (!self.embed.isFastQk4() or !self.lm_head.isQk4()) return false;
         for (self.layers) |lw| {
@@ -331,16 +369,19 @@ pub const ModelWeights = struct {
         self.buffers.deinit(self.a);
         if (self.mmap_backing) |mb| pcache.unmap(mb);
         if (self.tfq3_store) |*ts| ts.deinit();
+        if (self.tfq5_store) |*t5| t5.deinit();
     }
 
     pub fn load(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_dir: []const u8) !ModelWeights {
-        if (c.moe_style != .swiglu_softmax and !c.is_gemma and !c.use_mla and !c.has_post_norms and !c.is_lfm and c.quant_format == .affine and c.bits == 4 and c.group_size == 64) {
+        if (c.arch != .ergo and c.moe_style != .swiglu_softmax and !c.is_gemma and !c.use_mla and !c.has_post_norms and !c.is_lfm and c.quant_format == .affine and c.bits == 4 and c.group_size == 64) {
             if (pcache.tryLoad(a, ctx, c, model_dir)) |cached| {
                 return cached;
             }
         }
 
         const tfq3_opt = try tfq3_mod.Store.open(a, ctx, model_dir);
+        var tfq5_opt = try tfq5_mod.Store.open(a, ctx, model_dir);
+        errdefer if (tfq5_opt) |*t5| t5.deinit();
         var ckpt = try st.Checkpoint.openDir(a, model_dir);
         defer ckpt.close();
 
@@ -351,13 +392,21 @@ pub const ModelWeights = struct {
             .lm_head = undefined,
             .layers = try a.alloc(LayerWeights, c.num_layers),
             .tfq3_store = tfq3_opt,
+            .tfq5_store = tfq5_opt,
         };
+        tfq5_opt = null;
         if (w.tfq3_store) |*ts| w.total_bytes += ts.total_bytes;
+        if (w.tfq5_store) |*t5| w.total_bytes += t5.total_bytes;
         errdefer w.deinit();
 
         const ts_ptr: ?*const tfq3_mod.Store = if (w.tfq3_store) |*ts| ts else null;
-        const keep_bf16 = preferBf16() or c.has_quant_config or (ts_ptr != null);
+        const t5_ptr: ?*const tfq5_mod.Store = if (w.tfq5_store) |*t5| t5 else null;
+        const keep_bf16 = preferBf16() or c.has_quant_config or (ts_ptr != null) or (t5_ptr != null);
 
+        if (c.arch == .ergo) {
+            try loadErgo(&w, ctx, c, &ckpt, t5_ptr);
+            return w;
+        }
         if (c.arch == .nemotron_h) {
             try loadNemotronH(&w, ctx, c, &ckpt, ts_ptr, keep_bf16);
             if (w.isPureQk4(c)) pcache.save(a, c, model_dir, &w) catch {};
@@ -376,7 +425,8 @@ pub const ModelWeights = struct {
         else
             "";
         const tfq3_head = if (ts_ptr) |ts| ts.find("lm_head", c.vocab_size, c.hidden_size) else null;
-        const tied_head = (tfq3_head == null) and (c.tie_word_embeddings or (getPrefixedOpt(&ckpt, head_prefix, "lm_head.weight") == null));
+        const tfq5_head = if (t5_ptr) |t5| t5.find("lm_head", c.vocab_size, c.hidden_size) else null;
+        const tied_head = (tfq3_head == null) and (tfq5_head == null) and (c.tie_word_embeddings or (getPrefixedOpt(&ckpt, head_prefix, "lm_head.weight") == null));
 
         // Detect raw HuggingFace Qwen3.5/3.8 checkpoint (unsanitized PyTorch conv1d [C, 1, 4] & zero-centered RMSNorms)
         var shift_norms = false;
@@ -455,7 +505,9 @@ pub const ModelWeights = struct {
                 };
             }
 
-            if (tfq3_head) |fh| {
+            if (tfq5_head) |f5| {
+                w.lm_head = .{ .tfq5 = f5 };
+            } else if (tfq3_head) |fh| {
                 w.lm_head = .{ .tfq3 = fh.tfq3 };
             } else if (tied_head and w.embed.bits == 0 and w.embed.sb_dtype == .bf16) {
                 w.lm_head = .{ .bf16 = .{ .ref = w.embed.codes, .n = @intCast(c.vocab_size), .k = @intCast(c.hidden_size) } };
@@ -828,6 +880,7 @@ const RawQuant = struct {
     s: ?st.Tensor = null,
     b: ?st.Tensor = null,
     tfq3: ?tfq3_mod.Found = null,
+    tfq5: ?Tfq5Matrix = null,
     n: usize,
 };
 
@@ -925,9 +978,11 @@ const TensorSpec = union(enum) {
     affine: AffineSpec,
     bf16: void,
     tfq3: void,
+    tfq5: void,
 };
 
 fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
+    if (rq.tfq5 != null) return .tfq5;
     if (rq.tfq3 != null) return .tfq3;
     if (rq.s != null and rq.b != null) {
         const w_t = rq.w.?;
@@ -947,7 +1002,7 @@ fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
 }
 
 fn affineSpecOf(rq: RawQuant, k: usize) ?AffineSpec {
-    if (rq.tfq3 != null or rq.s == null or rq.b == null) return null;
+    if (rq.tfq5 != null or rq.tfq3 != null or rq.s == null or rq.b == null) return null;
     const w_t = rq.w.?;
     const s = rq.s.?;
     const groups = s.shape[s.rank - 1];
@@ -1011,7 +1066,7 @@ fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bo
 
     var total: usize = 0;
     for (srcs) |rq| {
-        if (rq.tfq3 != null) continue;
+        if (rq.tfq5 != null or rq.tfq3 != null) continue;
         if (affineSpecOf(rq, k)) |as| {
             total += affineByteSize(rq.n, k, as);
         } else {
@@ -1075,7 +1130,10 @@ fn packBf16Concat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_n: usi
 }
 
 fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) LinearWeight {
-    // Fast zero-copy TFQ3 single or pair-fused dispatch!
+    // Fast zero-copy TFQ5 / TFQ3 single or pair-fused dispatch!
+    if (srcs.len == 1 and srcs[0].tfq5 != null) {
+        return .{ .tfq5 = srcs[0].tfq5.? };
+    }
     if (srcs.len == 1 and srcs[0].tfq3 != null) {
         return .{ .tfq3 = srcs[0].tfq3.?.tfq3 };
     }
@@ -1123,7 +1181,9 @@ fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n
         }
         const rq = srcs[i];
         cat.col_offs[cat.count] = col_off;
-        if (rq.tfq3) |ft| {
+        if (rq.tfq5) |f5| {
+            cat.parts[cat.count] = .{ .tfq5 = f5 };
+        } else if (rq.tfq3) |ft| {
             cat.parts[cat.count] = .{ .tfq3 = ft.tfq3 };
         } else if (affineSpecOf(rq, k)) |as| {
             cat.parts[cat.count] = .{ .affine = packAffineConcat(buf_opt.?, off, &.{rq}, rq.n, k, as) };
@@ -2071,6 +2131,213 @@ fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li: usi
                 const dst_row = (h * head_rows + qk_nope + v) * kv_lora;
                 for (0..kv_lora) |r| {
                     dst_bf16[dst_row + r] = f32ToBf16(readScalarAsF32(uo_w, base + r));
+                }
+            }
+        }
+    }
+}
+
+
+// ============================================================================
+// Amazon-FMR/Ergo (ErgoForCausalLM) Weight Loader (BF16/F32 non-MoE + zero-copy TFQ5 MoE)
+//   Handles verified checkpoint invariants from ERGO_TENSORFOLD_SPEC.md:
+//     - `tok_embeddings.weight` kept in F32 (FP32 residual stream through all 64 layers)
+//     - `norm.weight` and all sandwich/QK/residual norms kept in F32 (rms_norm_eps = 1e-12)
+//     - `[in, out]` checkpoint transposes on load:
+//         * `feed_forward.gate_kernel`      [H, E] -> BF16 [E, H]
+//         * `feed_forward.shared_up_proj`   [H, S] -> BF16 [S, H]
+//         * `feed_forward.shared_down_proj` [S, H] -> BF16 [H, S]
+//     - Zero-copy `moe_L{ll}.tffp5` (2-projection Ergo routed experts `e{eee}.up` + `e{eee}.down`)
+// ============================================================================
+fn loadErgoLinear(
+    w: *ModelWeights,
+    ctx: *mtl.Context,
+    ckpt: *const st.Checkpoint,
+    t5_ptr: ?*const tfq5_mod.Store,
+    tfq5_mod_name: []const u8,
+    ckpt_names: []const []const u8,
+    expected_n: usize,
+    expected_k: usize,
+) !LinearWeight {
+    if (t5_ptr) |t5| {
+        if (t5.find(tfq5_mod_name, expected_n, expected_k)) |m| {
+            return .{ .tfq5 = m };
+        }
+    }
+    var found_t: ?st.Tensor = null;
+    for (ckpt_names) |name| {
+        if (ckpt.getOptional(name)) |t| {
+            found_t = t;
+            break;
+        }
+    }
+    const t = found_t orelse {
+        std.debug.print("Missing Ergo linear tensor: {s}\n", .{ckpt_names[0]});
+        return error.MissingTensor;
+    };
+    const byte_len = align64(expected_n * expected_k * 2);
+    const buf = try allocTracked(w, ctx, byte_len);
+    copyRawAsBf16(buf.ptr, t);
+    return .{ .bf16 = .{ .ref = buf.view(0), .n = @intCast(expected_n), .k = @intCast(expected_k) } };
+}
+
+fn loadErgoTransposedBf16(
+    buf: Buffer,
+    off: *usize,
+    t: st.Tensor,
+    in_rows: usize,
+    in_cols: usize,
+) BufferRef {
+    const start = off.*;
+    const dst: [*]u16 = @ptrCast(@alignCast(buf.ptr + start));
+    ergo_mod.transposeTensorToBf16(t, dst[0 .. in_rows * in_cols], in_rows, in_cols);
+    off.* = start + align64(in_rows * in_cols * 2);
+    return buf.view(start);
+}
+
+fn loadErgo(
+    w: *ModelWeights,
+    ctx: *mtl.Context,
+    c: ModelConfig,
+    ckpt: *const st.Checkpoint,
+    t5_ptr: ?*const tfq5_mod.Store,
+) !void {
+    const prefix: []const u8 = if (ckpt.getOptional("model.layers.0.attention_norm.weight") != null)
+        "model."
+    else
+        "";
+
+    // 1. Token embeddings (F32 -> kept F32 so residual stream stays FP32!)
+    {
+        const ew = getPrefixedOpt(ckpt, prefix, "tok_embeddings.weight") orelse
+            try getPrefixed(ckpt, prefix, "embed_tokens.weight");
+        const buf = try allocTracked(w, ctx, align64(ew.bytes.len));
+        var off: usize = 0;
+        const ref = copyInto(buf, &off, ew.bytes);
+        w.embed = .{
+            .codes = ref,
+            .scales = ref,
+            .biases = ref,
+            .bits = 0,
+            .gs = 64,
+            .sb_dtype = SbDType.fromSt(ew.dtype),
+        };
+    }
+
+    // 2. Final RMSNorm (F32) & LM Head (`output.weight` BF16 or TFQ5)
+    {
+        const fn_t = getPrefixedOpt(ckpt, prefix, "norm.weight") orelse try ckpt.get("norm.weight");
+        const fnbuf = try allocTracked(w, ctx, align64(c.hidden_size * 4));
+        var off: usize = 0;
+        w.final_norm = copyAsF32(fnbuf, &off, fn_t);
+
+        const head_names = [_][]const u8{ "output.weight", "lm_head.weight" };
+        w.lm_head = try loadErgoLinear(w, ctx, ckpt, t5_ptr, "output", &head_names, c.vocab_size, c.hidden_size);
+    }
+
+    // 3. Per-layer weights (`L00` dense ReLU^2, `L01..L63` MoE + shared expert)
+    const H = c.hidden_size;
+    const hd = c.head_dim;
+    const qkv_out = c.num_heads * hd + 2 * c.num_kv_heads * hd;
+    const attn_o_in = c.num_heads * hd;
+    const E = c.n_routed_experts;
+    const S = c.moe_shared_intermediate_size;
+    const D0 = c.first_dense_intermediate_size;
+
+    var kbuf0: [160]u8 = undefined;
+    var kbuf1: [160]u8 = undefined;
+    var kbuf2: [160]u8 = undefined;
+
+    for (0..c.num_layers) |li| {
+        const is_local = c.isErgoLocalLayer(li);
+        const is_moe = c.isErgoMoeLayer(li);
+        w.layers[li] = .{
+            .kind = .full,
+            .is_moe = is_moe,
+            .input_norm = undefined,
+            .post_attn_norm = undefined,
+            .ergo = .{
+                .is_local = is_local,
+                .is_moe = is_moe,
+            },
+        };
+        const el = &w.layers[li].ergo;
+
+        // Layer norms & residual scales in F32 (exact rms_norm_eps = 1e-12)
+        var small_bytes: usize = align64(H * 4) * 6 + align64(hd * 4) * 2;
+        if (is_moe) {
+            small_bytes += align64(E * 4); // router_bias F32
+            small_bytes += align64(H * 4); // shared_expert_output_norm.scale F32
+            small_bytes += align64(E * H * 2); // gate_kernel_t BF16 [E, H]
+            small_bytes += align64(E * H * 2); // expert_output_norm.scale BF16 [E, H]
+        }
+        const sbuf = try allocTracked(w, ctx, small_bytes);
+        var soff: usize = 0;
+
+        el.attention_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention_norm.weight"));
+        el.q_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.q_norm.weight"));
+        el.k_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.k_norm.weight"));
+        el.post_attention_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_norm.weight"));
+        el.post_attention_residual_scale = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_residual.scale"));
+        el.ffn_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "ffn_norm.weight"));
+        el.post_ffn_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_norm.weight"));
+        el.post_ffn_residual_scale = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_residual.scale"));
+
+        // Attention projections (`wqkv`, `wo` — standard [out, in])
+        const wqkv_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.attention.wqkv", .{li}) catch return error.NameTooLong;
+        const wqkv_ck = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.attention.wqkv.weight", .{ prefix, li }) catch return error.NameTooLong;
+        el.wqkv = try loadErgoLinear(w, ctx, ckpt, t5_ptr, wqkv_mod, &.{wqkv_ck}, qkv_out, H);
+
+        const wo_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.attention.wo", .{li}) catch return error.NameTooLong;
+        const wo_ck = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.attention.wo.weight", .{ prefix, li }) catch return error.NameTooLong;
+        el.wo = try loadErgoLinear(w, ctx, ckpt, t5_ptr, wo_mod, &.{wo_ck}, H, attn_o_in);
+
+        if (!is_moe) {
+            // Layer 0 Dense non-gated ReLU^2 FFN (`up [32768, 8192]`, `down [8192, 32768]`)
+            const up_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.feed_forward.up_proj", .{li}) catch return error.NameTooLong;
+            var kbuf3: [160]u8 = undefined;
+            const up_ck0 = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.feed_forward.up_proj.weight", .{ prefix, li }) catch return error.NameTooLong;
+            const up_ck1 = std.fmt.bufPrint(&kbuf2, "{s}layers.{d}.feed_forward.up.weight", .{ prefix, li }) catch return error.NameTooLong;
+            const up_ck2 = std.fmt.bufPrint(&kbuf3, "{s}layers.{d}.feed_forward.w_up.weight", .{ prefix, li }) catch return error.NameTooLong;
+            el.dense_up = try loadErgoLinear(w, ctx, ckpt, t5_ptr, up_mod, &.{ up_ck0, up_ck1, up_ck2 }, D0, H);
+
+            const dn_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.feed_forward.down_proj", .{li}) catch return error.NameTooLong;
+            const dn_ck0 = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.feed_forward.down_proj.weight", .{ prefix, li }) catch return error.NameTooLong;
+            const dn_ck1 = std.fmt.bufPrint(&kbuf2, "{s}layers.{d}.feed_forward.down.weight", .{ prefix, li }) catch return error.NameTooLong;
+            const dn_ck2 = std.fmt.bufPrint(&kbuf3, "{s}layers.{d}.feed_forward.w_down.weight", .{ prefix, li }) catch return error.NameTooLong;
+            el.dense_down = try loadErgoLinear(w, ctx, ckpt, t5_ptr, dn_mod, &.{ dn_ck0, dn_ck1, dn_ck2 }, H, D0);
+        } else {
+            // Router (`gate_kernel [H, E]` -> TRANSPOSE to `[E, H]` BF16, `router_bias` -> F32)
+            const gk_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.gate_kernel") orelse
+                try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.gate_kernel.weight");
+            if (gk_t.rank == 2 and gk_t.shape[0] == H and gk_t.shape[1] == E) {
+                el.gate_kernel_t = loadErgoTransposedBf16(sbuf, &soff, gk_t, H, E);
+            } else {
+                el.gate_kernel_t = copyTensorAsBf16Into(sbuf, &soff, gk_t);
+            }
+            el.router_bias = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.router_bias"));
+            el.expert_output_norm = copyTensorAsBf16Into(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.expert_output_norm.scale"));
+            el.shared_output_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_expert_output_norm.scale"));
+
+            // Shared expert (`shared_up_proj [H, S]` & `shared_down_proj [S, H]` — ALWAYS TRANSPOSE on load!)
+            const sup_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj") orelse
+                try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj.weight");
+            const sdn_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_down_proj") orelse
+                try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_down_proj.weight");
+            const sh_buf = try allocTracked(w, ctx, align64(S * H * 2) + align64(H * S * 2));
+            var sh_off: usize = 0;
+            const sup_ref = loadErgoTransposedBf16(sh_buf, &sh_off, sup_t, H, S);
+            const sdn_ref = loadErgoTransposedBf16(sh_buf, &sh_off, sdn_t, S, H);
+            el.shared_up = .{ .bf16 = .{ .ref = sup_ref, .n = @intCast(S), .k = @intCast(H) } };
+            el.shared_down = .{ .bf16 = .{ .ref = sdn_ref, .n = @intCast(H), .k = @intCast(S) } };
+
+            // Zero-copy TFQ5 2-projection routed experts (`moe_L{ll}.tffp5`)
+            if (t5_ptr) |t5| {
+                if (t5.findMoeLayer(li)) |ml| {
+                    if (ml.has_gate or ml.num_experts != E or ml.hidden_size != H or ml.moe_inter != c.moe_intermediate_size) {
+                        return error.Tfq5BadMoeShard;
+                    }
+                    el.tfq5_moe = ml;
                 }
             }
         }
