@@ -102,7 +102,7 @@ test "GLM disk image: the lease bytes the image counts are the snapshot plan's, 
         defer st.deinit();
         for ([_]bool{ false, true }) |head| {
             const sh = try image.Shape.of(&st, &m.w.config, capacity, head);
-            for ([_]u32{ 2048, 4096, 6144 }) |at| {
+            for ([_]u32{ 2048, 2049, 2051, 4096, 4099, 6141, 6144 }) |at| {
                 for ([_]u64{ at - 1, at, sh.headRows(at) }) |mtp| {
                     const plan = try Plan.init(&st, &m.w.config, at, if (head) mtp else null, 0);
                     try expectEqual(@as(u64, plan.len), image.leaseBytes(sh, at, if (head) mtp else 0));
@@ -138,7 +138,7 @@ test "GLM disk image: full GLM-5.3's lease bytes are the plan's too: 576-wide ro
     try expectEqual(@as(u64, 78 + 21), rows); // every layer's latent rows, the 21 indexed layers' pooled keys
 }
 
-test "GLM disk image: the longest state is a position the store's parts take, so the staging floor prices it" {
+test "GLM disk image: the longest state is the capacity, so the staging floor prices it" {
     var m: Model = undefined;
     try m.init();
     var d = H.driver();
@@ -149,12 +149,12 @@ test "GLM disk image: the longest state is a position the store's parts take, so
         defer st.deinit();
         const sh = try image.Shape.of(&st, &m.w.config, cap, true);
         const at = image.longest(sh);
-        try expect(at <= cap and cap - at < 4 and at % 4 == 0);
+        try expectEqual(cap, @as(usize, at));
         var parts: std.ArrayList(image.Part) = .empty;
         defer parts.deinit(a);
         try image.storeParts(sh, &.{ sh.prefix, sh.prefix }, at, &parts, a);
         try expect(parts.items.len > 0);
-        try expectError(error.SnapshotShape, image.storeParts(sh, &.{ sh.prefix, sh.prefix }, at + 4, &parts, a));
+        try expectError(error.SnapshotShape, image.storeParts(sh, &.{ sh.prefix, sh.prefix }, at + 1, &parts, a));
     }
 }
 
@@ -170,26 +170,37 @@ test "GLM disk image: the store's rows are by position from 0 in whole blocks; r
     defer list.deinit(a);
     var segs: std.ArrayList(image.Seg) = .empty;
     defer segs.deinit(a);
-    const at: u32 = 6144;
-    try image.parts(sh, at, &list, a);
-    try image.segments(sh, at, at, &segs, a);
-    var total: u64 = 0;
-    var rows: usize = 0;
-    for (list.items) |p| {
-        total += p.bytes;
-        if (p.row == 0) continue;
-        rows += 1;
-        try expect(256 % p.per == 0);
-        try expectEqual(@as(u64, at / p.per) * p.row, p.bytes); // a pooled part counts the whole pools alone
+    for ([_]u32{ 6144, 6143, 6141 }) |at| { // on a pool's edge, and inside the last pool
+        list.clearRetainingCapacity();
+        segs.clearRetainingCapacity();
+        try image.parts(sh, at, &list, a);
+        try image.segments(sh, at, at, &segs, a);
+        var total: u64 = 0;
+        var rows: usize = 0;
+        for (list.items) |p| {
+            total += p.bytes;
+            if (p.row == 0) continue;
+            rows += 1;
+            try expect(256 % p.per == 0);
+            try expectEqual(@as(u64, at / p.per) * p.row, p.bytes); // a pooled part counts the whole pools alone
+        }
+        try expectEqual(@as(usize, 3 * 2), rows); // each DSA layer's latent rows, scales and whole pools
+        const last = segs.items[segs.items.len - 1];
+        try expectEqual(total, last.img + last.len);
+        try expectEqual(@as(u64, 2 * 256), list.items[7].bytes); // layer 0's pools past `at`: the spare rows
+        try expectError(error.SnapshotShape, image.segments(sh, at, sh.headRows(at) + 1, &segs, a));
     }
-    try expectEqual(@as(usize, 3 * 2), rows); // each DSA layer's latent rows, scales and whole pools
-    const last = segs.items[segs.items.len - 1];
-    try expectEqual(total, last.img + last.len);
-    try expectEqual(@as(u64, 2 * 256), list.items[7].bytes); // layer 0's pools past `at`: the spare rows
-    try expectError(error.SnapshotShape, image.segments(sh, at, sh.headRows(at) + 1, &segs, a));
 }
 
 test "GLM disk image: a kept state's image read out of its lease restores every planned byte into another sequence" {
+    try roundTrip(2048);
+}
+
+test "GLM disk image: the same inside a pool, where the unfinished pool's keys stay the state's own" {
+    try roundTrip(2051);
+}
+
+fn roundTrip(at: u32) !void {
     var m: Model = undefined;
     try m.init();
     var d = H.driver();
@@ -201,7 +212,6 @@ test "GLM disk image: a kept state's image read out of its lease restores every 
     var pool = try pages.Pool.init(a, &d, 64 << 20, false);
     defer pool.deinit();
     const stream: cuda.Stream = .{ .d = &d, .handle = null };
-    const at: u32 = 2048;
     const mtp: u64 = at - 1; // a head one row behind: its last image row is not in the lease
     const sh = try image.Shape.of(&st, c, capacity, true);
     const plan = try Plan.init(&st, c, at, mtp, 0);
@@ -426,6 +436,14 @@ fn storeImage(a: std.mem.Allocator, d: *const cuda.Driver, pool: *pages.Pool, st
 }
 
 test "GLM disk image: the probe's hash leaves out what a prompt pass does not write, whatever the slot ran before" {
+    try probeHash(2048);
+}
+
+test "GLM disk image: the same inside a pool, where the unfinished pool's keys are not written either" {
+    try probeHash(2051);
+}
+
+fn probeHash(at: u32) !void {
     var m: Model = undefined;
     try m.init();
     var d = H.driver();
@@ -436,7 +454,6 @@ test "GLM disk image: the probe's hash leaves out what a prompt pass does not wr
     for (H.bytes(st.arena.buf.ptr, st.arena.buf.len), 0..) |*b, i| b.* = @truncate(i *% 31 +% 7);
     var pool = try pages.Pool.init(a, &d, 64 << 20, false);
     defer pool.deinit();
-    const at: u32 = 2048;
     const mtp: u64 = at - 1; // the head a row behind: its last pool unfinished
     const sh = try image.Shape.of(&st, c, capacity, true);
     const prefixes = [_]u64{ sh.prefix, sh.prefix };
