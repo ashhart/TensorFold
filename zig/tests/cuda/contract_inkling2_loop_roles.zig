@@ -21,7 +21,7 @@ pub const Kind = enum { gate, mix };
 pub const Fault = enum { none, shared };
 
 // The hazard rows; the mix's roles kernel serves calls of 16 rows or fewer (ops.mixRoles), so it stops there.
-const gate_shapes = rowsAt(&.{ 1, 2, 3, 4, 7, 8, 13, 16 }, mini_h, 2 * mini_h) ++ rowsAt(&.{ 31, 32, 65 }, 256, 512);
+const gate_shapes = rowsAt(&.{ 1, 2, 3, 4, 7, 8, 13, 16 }, mini_h, 2 * mini_h) ++ rowsAt(&.{ 31, 32, 65, 129 }, 256, 512);
 const mix_shapes = rowsAt(&.{ 1, 2, 3, 4, 7, 8, 13, 16 }, mini_h, 1);
 
 fn rowsAt(comptime rows: []const usize, comptime n: usize, comptime k: usize) [rows.len]c.Shape {
@@ -125,7 +125,8 @@ pub fn Roles(comptime kind: Kind) type {
                 const n = q.count() * @as(usize, if (kind == .mix) 2 else 4);
                 switch (kind) {
                     .gate => {
-                        try lm.gateDown(q.kern, rig.s, q.dev[0], q.dev[1], q.dev[2], q.zeta, q.shape.rows, lm.rank / 2, q.shape.n, base.eps);
+                        const at = [4]u64{ q.dev[0], q.dev[1], q.dev[2], q.zeta };
+                        try lm.gateDownPerPair(q.kern, rig.s, at, q.shape.rows, lm.rank / 2, q.shape.n, base.eps);
                         try lm.gateUp(q.kern, rig.s, q.dev[0], q.dev[1], q.zeta, q.dev[3], q.dev[4], out, q.shape.rows, q.shape.n);
                     },
                     .mix => {
