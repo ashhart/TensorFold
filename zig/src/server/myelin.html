@@ -1,0 +1,1205 @@
+<!doctype html>
+<!-- TensorFold Myelin: bioluminescent live GPU kernel evolution command center, dual Decode/Prefill TPS curves, roofline radar & live A/B shootout. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>TensorFold · Myelin</title>
+<style>
+  :root {
+    --bg: #07090d; --bg2: #0c1017; --panel: #10151e; --panel2: #151c28; --line: #1f2938; --line2: #2b384d;
+    --text: #eef3fa; --muted: #8b98ae; --dim: #546074;
+    --accent: #2ef2a2; --accent2: #0fd188; --accent-bg: rgba(46, 242, 162, .11); --accent-glow: rgba(46, 242, 162, .22);
+    --cyan: #38d6ff; --cyan-bg: rgba(56, 214, 255, .11); --cyan-glow: rgba(56, 214, 255, .20);
+    --violet: #b67dff; --violet-bg: rgba(182, 125, 255, .13);
+    --warm: #ffbe46; --warm-bg: rgba(255, 190, 70, .13);
+    --hot: #ff6b6b; --hot-bg: rgba(255, 107, 107, .13);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, -apple-system, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--text); font: 13.5px/1.45 var(--sans);
+    background:
+      radial-gradient(900px 420px at 14% -8%, rgba(46, 242, 162, .085), transparent 60%),
+      radial-gradient(820px 380px at 86% -10%, rgba(56, 214, 255, .075), transparent 60%),
+      var(--bg);
+    min-height: 100vh;
+  }
+  header {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 12px 24px; background: rgba(7, 9, 13, .82); backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; flex-wrap: wrap; }
+  .beacon {
+    position: relative; width: 11px; height: 11px; border-radius: 50%; background: var(--dim);
+    transition: background .25s;
+  }
+  .beacon.myelin { background: var(--accent); box-shadow: 0 0 14px var(--accent); }
+  .beacon.myelin::after {
+    content: ""; position: absolute; inset: -4px; border-radius: 50%;
+    border: 1.5px solid var(--accent); opacity: 0; animation: ping 2.1s cubic-bezier(0, 0, .2, 1) infinite;
+  }
+  .beacon.base { background: var(--warm); box-shadow: 0 0 12px var(--warm); }
+  @keyframes ping { 0% { transform: scale(.7); opacity: .75; } 80%, 100% { transform: scale(2.1); opacity: 0; } }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: .02em; }
+  .brand h1 span {
+    background: linear-gradient(95deg, var(--accent), var(--cyan));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .chip {
+    font: 11.5px/1 var(--mono); color: var(--muted);
+    padding: 6px 10px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line);
+  }
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .seg {
+    display: inline-flex; padding: 3px; border-radius: 9px;
+    background: var(--panel); border: 1px solid var(--line);
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted); font: 650 12px/1 var(--sans);
+    padding: 7px 13px; border-radius: 6px; cursor: pointer; transition: all .15s;
+  }
+  .seg button.active.myelin {
+    background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #04150e;
+    box-shadow: 0 0 18px rgba(46, 242, 162, .32);
+  }
+  .seg button.active.base { background: var(--warm); color: #1b1203; box-shadow: 0 0 14px rgba(255, 190, 70, .28); }
+  .btn {
+    border: 1px solid var(--line2); background: var(--panel); color: var(--text);
+    font: 600 12px/1 var(--sans); padding: 8px 13px; border-radius: 8px; cursor: pointer;
+    transition: all .15s;
+  }
+  .btn:hover { border-color: var(--cyan); background: var(--panel2); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.shoot {
+    border-color: rgba(56, 214, 255, .45);
+    background: linear-gradient(135deg, rgba(46, 242, 162, .14), rgba(56, 214, 255, .14));
+    color: var(--text);
+  }
+  .btn.shoot:hover { border-color: var(--accent); box-shadow: 0 0 18px rgba(46, 242, 162, .22); }
+  .btn.danger:hover { border-color: var(--hot); color: var(--hot); }
+
+  main { max-width: 1360px; margin: 0 auto; padding: 16px 24px 44px; }
+
+  .pulsebar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 9px 14px; margin-bottom: 14px; border-radius: 10px;
+    background: linear-gradient(90deg, rgba(46, 242, 162, .07), rgba(16, 21, 30, .92) 42%, rgba(56, 214, 255, .06));
+    border: 1px solid var(--line); font: 12px/1.3 var(--mono);
+  }
+  .pulse-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .pulse-tag {
+    font: 700 10px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase;
+    padding: 4px 7px; border-radius: 5px; background: var(--accent-bg); color: var(--accent);
+    border: 1px solid rgba(46, 242, 162, .3); flex: 0 0 auto;
+  }
+  .pulse-msg { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pulse-stats { display: flex; gap: 14px; color: var(--muted); flex-wrap: wrap; font-size: 11.5px; }
+  .pulse-stats b { color: var(--text); font-weight: 650; }
+
+  .banner, .verdict {
+    display: none; margin-bottom: 14px; padding: 14px 16px; border-radius: 11px; font-size: 13px;
+  }
+  .banner { background: var(--warm-bg); border: 1px solid rgba(255, 190, 70, .4); }
+  .banner code { font-family: var(--mono); background: var(--panel); padding: 2px 6px; border-radius: 4px; }
+  .verdict {
+    background: linear-gradient(135deg, rgba(46, 242, 162, .10), rgba(56, 214, 255, .08));
+    border: 1px solid rgba(46, 242, 162, .4);
+    font: 13px/1.5 var(--sans);
+  }
+  .verdict .vgrid { display: flex; gap: 22px; flex-wrap: wrap; align-items: center; margin-top: 6px; font-family: var(--mono); }
+  .verdict .vbig { font-size: 19px; font-weight: 750; color: var(--accent); }
+
+  .heroes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  @media (max-width: 980px) { .heroes { grid-template-columns: 1fr; } }
+  .hero {
+    position: relative; overflow: hidden; border-radius: 14px; padding: 18px 20px 16px;
+    background: linear-gradient(180deg, rgba(21, 28, 40, .92), rgba(16, 21, 30, .96));
+    border: 1px solid var(--line);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+  }
+  .hero::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: .7;
+  }
+  .hero.cyan::before { background: linear-gradient(90deg, transparent, var(--cyan), transparent); }
+  .hero.mix::before { background: linear-gradient(90deg, var(--accent), var(--cyan), var(--violet)); opacity: .85; }
+  .hero .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .hero .lbl { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .11em; color: var(--muted); }
+  .delta {
+    font: 700 11.5px/1 var(--mono); padding: 4px 8px; border-radius: 99px;
+    background: var(--panel2); color: var(--muted); border: 1px solid var(--line2);
+  }
+  .delta.up { background: var(--accent-bg); color: var(--accent); border-color: rgba(46, 242, 162, .4); }
+  .delta.cyan { background: var(--cyan-bg); color: var(--cyan); border-color: rgba(56, 214, 255, .4); }
+  .hero .big {
+    display: flex; align-items: baseline; gap: 8px; margin-top: 8px;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero .num {
+    font-size: 40px; font-weight: 800; letter-spacing: -.03em; line-height: 1.05;
+    background: linear-gradient(120deg, #ffffff 10%, var(--accent) 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero.cyan .num { background: linear-gradient(120deg, #ffffff 10%, var(--cyan) 100%); -webkit-background-clip: text; background-clip: text; }
+  .hero.base-mode .num { background: linear-gradient(120deg, #fff5dc 10%, var(--warm) 100%); -webkit-background-clip: text; background-clip: text; }
+  .hero .unit { font: 600 13px/1 var(--mono); color: var(--muted); }
+  .hero .meta {
+    display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px;
+    font: 12px/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .hero .meta b { color: var(--text); font-weight: 650; }
+  .sheath {
+    height: 6px; border-radius: 99px; background: #192231; margin-top: 11px; overflow: hidden;
+  }
+  .sheath i {
+    display: block; height: 100%; border-radius: 99px;
+    background: linear-gradient(90deg, var(--accent2), var(--accent), var(--cyan));
+    box-shadow: 0 0 12px var(--accent-glow); transition: width .45s ease;
+  }
+
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  @media (max-width: 980px) { .charts { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 13px; overflow: hidden;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, .24);
+  }
+  .phead {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 15px; border-bottom: 1px solid var(--line); background: var(--panel2);
+  }
+  .phead h2 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .10em; color: var(--muted); font-weight: 700; }
+  .phead .meta { font: 11.5px/1 var(--mono); color: var(--muted); }
+  .chartwrap { padding: 12px 14px 10px; }
+  canvas.plot { display: block; width: 100%; height: 224px; }
+  .legend { display: flex; gap: 16px; font-size: 11.5px; color: var(--muted); margin-top: 6px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 11px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+
+  .midgrid { display: grid; grid-template-columns: 1fr; gap: 14px; margin-top: 14px; }
+  .feed { max-height: 220px; overflow-y: auto; padding: 8px 14px; font: 12px/1.55 var(--mono); }
+  .ev { display: flex; gap: 9px; padding: 5px 0; border-bottom: 1px solid rgba(31, 41, 56, .6); align-items: baseline; }
+  .ev:last-child { border-bottom: 0; }
+  .ev .t { color: var(--dim); font-size: 11px; flex: 0 0 auto; }
+  .tag {
+    flex: 0 0 auto; font: 700 10px/1 var(--mono); padding: 3px 7px; border-radius: 5px;
+    letter-spacing: .05em; text-transform: uppercase;
+  }
+  .tag.promoted, .tag.cached { background: var(--accent-bg); color: var(--accent); border: 1px solid rgba(46, 242, 162, .28); }
+  .tag.transfer { background: var(--cyan-bg); color: var(--cyan); border: 1px solid rgba(56, 214, 255, .35); }
+  .tag.breed { background: var(--violet-bg); color: var(--violet); border: 1px solid rgba(182, 125, 255, .35); }
+  .tag.forage { background: linear-gradient(135deg, rgba(182, 125, 255, .2), rgba(56, 214, 255, .16)); color: #d5b4ff; border: 1px solid rgba(182, 125, 255, .48); }
+  .btn.cont-on { border-color: rgba(182, 125, 255, .55); background: linear-gradient(135deg, rgba(182, 125, 255, .18), rgba(46, 242, 162, .14)); color: #f3ebff; }
+  .btn.cont-on:hover { border-color: var(--violet); box-shadow: 0 0 16px rgba(182, 125, 255, .28); }
+  .btn.fuel-on { border-color: rgba(255, 190, 70, .6); background: rgba(255, 190, 70, .18); color: #ffe8b0; }
+  .orgwrap { position: relative; padding: 8px 10px 6px; background: radial-gradient(720px 200px at 50% 48%, rgba(46, 242, 162, .05), transparent 72%), var(--bg); }
+  canvas.org { display: block; width: 100%; height: 248px; }
+  canvas.roof { display: block; width: 100%; height: 236px; }
+  .hwbar { display: flex; gap: 16px; flex-wrap: wrap; padding: 10px 18px; border-bottom: 1px solid var(--line); background: rgba(16,21,30,.96); font: 11.5px/1 var(--mono); color: var(--muted); }
+  .hwbar b { color: var(--text); }
+  .hwbar .good { color: var(--accent); }
+  .orgtip { position: absolute; left: 16px; bottom: 12px; display: none; align-items: center; gap: 12px; flex-wrap: wrap; padding: 7px 12px; border-radius: 9px; background: rgba(12, 16, 24, .92); border: 1px solid var(--line2); font: 11.5px/1 var(--mono); color: var(--muted); pointer-events: none; backdrop-filter: blur(8px); }
+  .orgtip b { color: var(--text); }
+  .ftabs { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+  .ftab { border: 1px solid var(--line2); background: var(--bg2); color: var(--muted); font: 650 10.5px/1 var(--mono); padding: 4px 9px; border-radius: 6px; cursor: pointer; }
+  .ftab.on { color: var(--accent); border-color: rgba(46, 242, 162, .5); background: var(--accent-bg); }
+  .lineage { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--bg2); font: 11.5px/1.3 var(--mono); }
+  .lstep { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--panel); color: var(--muted); }
+  .lstep.win { border-color: rgba(46, 242, 162, .45); color: var(--text); background: var(--accent-bg); }
+  .lstep b { color: var(--accent); }
+  .tag.compiled, .tag.discovered { background: rgba(90, 167, 232, .12); color: #7ec4ff; }
+  .tag.policy, .tag.mode_change { background: var(--warm-bg); color: var(--warm); }
+  .tag.rejected, .tag.reset { background: rgba(139, 152, 174, .12); color: var(--muted); }
+  .ev .m { color: var(--text); word-break: break-word; }
+
+  .section { margin-top: 14px; }
+  .twrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 700; background: var(--panel2); }
+  tr:last-child td { border-bottom: 0; }
+  tr:hover td { background: rgba(25, 34, 49, .55); }
+  .role { font-weight: 700; color: var(--text); }
+  .phase {
+    display: inline-block; margin-left: 6px; font: 700 9.5px/1 var(--mono); padding: 3px 6px;
+    border-radius: 4px; text-transform: uppercase;
+  }
+  .phase.decode { background: var(--accent-bg); color: var(--accent); }
+  .phase.prefill { background: var(--cyan-bg); color: var(--cyan); }
+  .genes { display: inline-flex; gap: 4px; flex-wrap: wrap; max-width: 230px; }
+  .gene {
+    font: 650 11px/1 var(--mono); padding: 3px 6px; border-radius: 5px;
+    background: var(--bg2); border: 1px solid var(--line2); color: var(--muted);
+  }
+  .gene.hot { border-color: rgba(46, 242, 162, .45); color: var(--accent); background: var(--accent-bg); }
+  .gene.tile { border-color: rgba(56, 214, 255, .45); color: var(--cyan); background: var(--cyan-bg); }
+  .gene.sk { border-color: rgba(182, 125, 255, .45); color: var(--violet); background: var(--violet-bg); }
+  .bwcell { min-width: 164px; }
+  .bwbar { height: 6px; border-radius: 99px; background: #1a2434; overflow: hidden; margin-top: 5px; }
+  .bwbar i {
+    display: block; height: 100%; border-radius: 99px;
+    background: linear-gradient(90deg, var(--accent2), var(--accent)); transition: width .4s;
+  }
+  .bwbar i.warm { background: linear-gradient(90deg, #e59922, var(--warm)); }
+  .bwbar i.hot { background: linear-gradient(90deg, #d94c4c, var(--hot)); }
+  .gain { font: 750 12.5px/1 var(--mono); color: var(--muted); }
+  .gain.pos { color: var(--accent); text-shadow: 0 0 12px rgba(46, 242, 162, .25); }
+  .pill { font: 700 10px/1 var(--mono); padding: 4px 8px; border-radius: 99px; background: var(--panel2); color: var(--muted); border: 1px solid var(--line2); letter-spacing: .04em; }
+  .pill.ok { color: var(--accent); border-color: rgba(46, 242, 162, .42); background: var(--accent-bg); }
+  .pill.busy { color: var(--cyan); border-color: rgba(56, 214, 255, .45); background: var(--cyan-bg); }
+  .pill.forage { color: var(--violet); border-color: rgba(182, 125, 255, .5); background: var(--violet-bg); }
+  .pill.proven { color: #ffe08a; border-color: rgba(255, 210, 96, .55); background: rgba(255, 190, 70, .16); }
+  .genmeta { display: block; margin-top: 4px; font: 10.5px/1 var(--mono); color: var(--muted); }
+  .inspect {
+    font: 650 11px/1 var(--sans); padding: 6px 10px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line2); background: var(--panel2); color: var(--text); transition: all .15s;
+  }
+  .inspect:hover { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 12px rgba(46, 242, 162, .18); }
+  .empty { padding: 28px 16px; text-align: center; color: var(--muted); }
+  dialog {
+    width: min(960px, 94vw); max-height: 86vh; padding: 0; border-radius: 14px;
+    border: 1px solid var(--line2); background: var(--panel); color: var(--text);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, .7);
+  }
+  dialog::backdrop { background: rgba(3, 5, 9, .72); backdrop-filter: blur(6px); }
+  .mhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 18px; border-bottom: 1px solid var(--line); background: var(--panel2); }
+  .mhead b { font-size: 14px; }
+  .mcode { margin: 0; padding: 16px 18px; overflow: auto; max-height: 70vh; font: 12px/1.6 var(--mono); background: var(--bg); color: #dce7f7; tab-size: 4; }
+  .edbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 18px; border-bottom: 1px solid var(--line); background: var(--bg2); font: 12px/1 var(--mono); color: var(--muted); }
+  .edinput { background: var(--panel); color: var(--text); border: 1px solid var(--line2); border-radius: 6px; padding: 5px 8px; font: 11.5px/1.2 var(--mono); }
+  .edres { display: none; padding: 10px 18px; border-bottom: 1px solid var(--line); font: 12px/1.4 var(--mono); }
+  .edres.ok { background: rgba(46,242,162,.12); color: var(--accent); }
+  .edres.warn { background: var(--warm-bg); color: var(--warm); }
+  .edres.bad { background: rgba(255,107,107,.14); color: var(--hot); }
+  .edlog { margin: 7px 0 0; padding: 8px 10px; border-radius: 6px; background: rgba(7,9,13,.85); color: #ffb3b3; font: 11px/1.4 var(--mono); white-space: pre-wrap; max-height: 110px; overflow: auto; }
+  .editor { width: 100%; min-height: 320px; border: 0; resize: vertical; outline: none; box-sizing: border-box; }
+  .profbar { display: flex; height: 14px; border-radius: 99px; overflow: hidden; background: #182130; border: 1px solid var(--line2); }
+  .profbar i { display: block; height: 100%; transition: width .35s; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="beacon" id="dot"></span>
+    <h1>TensorFold · <span>MYELIN</span></h1>
+    <span class="chip" id="hw">connecting…</span>
+  </div>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="Live A/B Mode">
+      <button id="btnMyelin" onclick="setMode('myelin')">Myelin Live</button>
+      <button id="btnBase" onclick="setMode('baseline')">Baseline A/B</button>
+    </div>
+    <button class="btn cont-on" id="btnCont" onclick="toggleContinuous()">Continuous: ON</button>
+    <button class="btn" id="btnFuel" onclick="toggleFuel()">Fuel Evolution</button>
+    <button class="btn shoot" id="btnShoot" onclick="runShootout()">Run Live A/B Shootout</button>
+    <button class="btn" onclick="triggerStep()">Evolve Now</button>
+    <button class="btn" onclick="exportProof()">Export Proof</button>
+    <button class="btn danger" onclick="resetMyelin(false)">Reset</button>
+  </div>
+</header>
+
+<main>
+  <div class="pulsebar">
+    <div class="pulse-left">
+      <span class="pulse-tag" id="pulseTag">GEN 1</span>
+      <span class="pulse-msg" id="pulseMsg">Connecting to Myelin GPU runtime…</span>
+    </div>
+    <div class="pulse-stats">
+      <span>DNA <b id="pDna">0</b></span>
+      <span>0-ULP <b id="pExact">0/0</b></span>
+      <span>Transfers <b id="pTrans">0</b></span>
+      <span>Breeds <b id="pBreed">0</b></span>
+      <span>Forage <b id="pForage">0</b></span>
+      <span>Policy <b id="pPolicy">CB=4</b></span>
+      <span id="sseState">SSE…</span>
+    </div>
+  </div>
+
+  <div class="banner" id="banner"></div>
+  <div class="verdict" id="verdict"></div>
+
+  <div class="heroes">
+    <div class="hero" id="hDec">
+      <div class="top">
+        <span class="lbl">Decode Velocity</span>
+        <span class="delta" id="dDecDelta">waiting</span>
+      </div>
+      <div class="big"><span class="num" id="dDecNum">—</span><span class="unit">tok/s</span></div>
+      <div class="meta">
+        <span>Peak <b id="dDecPeak">—</b></span>
+        <span>Start <b id="dDecBase">—</b></span>
+        <span id="dDecMode">MYELIN</span>
+      </div>
+    </div>
+
+    <div class="hero cyan" id="hPre">
+      <div class="top">
+        <span class="lbl">Prefill Velocity</span>
+        <span class="delta" id="dPreDelta">waiting</span>
+      </div>
+      <div class="big"><span class="num" id="dPreNum">—</span><span class="unit">tok/s</span></div>
+      <div class="meta">
+        <span>Peak <b id="dPrePeak">—</b></span>
+        <span>Start <b id="dPreBase">—</b></span>
+        <span>Prompt chunks</span>
+      </div>
+    </div>
+
+    <div class="hero mix" id="hGain">
+      <div class="top">
+        <span class="lbl">Myelinated Silicon</span>
+        <span class="delta up" id="dExactBadge">0-ULP EXACT</span>
+      </div>
+      <div class="big"><span class="num" id="dGainNum">+0.0%</span><span class="unit" id="dPathCnt">0 / 0 pathways</span></div>
+      <div class="meta">
+        <span>Peak BW <b id="dPeakBw">—</b></span>
+        <span>Hot-Swaps <b id="dSwaps">0</b></span>
+        <span>Cache <b id="dCache">0</b></span>
+      </div>
+      <div class="sheath"><i id="kProg" style="width:0%"></i></div>
+    </div>
+  </div>
+
+  <div class="panel section">
+    <div class="phead">
+      <h2>Live Neural Synapse &amp; Silicon Flow Map</h2>
+      <span class="meta" id="orgMeta">Click any node to inspect lineage &amp; Metal 4</span>
+    </div>
+    <div class="orgwrap">
+      <canvas class="org" id="orgCanvas"></canvas>
+      <div class="orgtip" id="orgTip"></div>
+    </div>
+  </div>
+
+  <div class="panel section">
+    <div class="phead">
+      <h2>Live Apple Silicon Log-Log Roofline Model (Memory Wall vs. Tensor Peak)</h2>
+      <span class="meta">Amber hollow = Baseline → Neon dot = Myelinated GPU Kernel</span>
+    </div>
+    <div class="orgwrap">
+      <canvas class="roof" id="roofCanvas"></canvas>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div class="panel">
+      <div class="phead">
+        <h2>Decode Throughput Evolution (tok/s)</h2>
+        <span class="meta" id="decMeta">0 rounds</span>
+      </div>
+      <div class="chartwrap">
+        <canvas class="plot" id="decCurve"></canvas>
+        <div class="legend">
+          <span><i style="background:var(--accent)"></i>Myelin Live</span>
+          <span><i style="background:var(--warm)"></i>Baseline A/B</span>
+          <span><i style="background:rgba(46,242,162,.45)"></i>Kernel Hot-Swap</span>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="phead">
+        <h2>Prefill Throughput Evolution (tok/s)</h2>
+        <span class="meta" id="preMeta">0 chunks</span>
+      </div>
+      <div class="chartwrap">
+        <canvas class="plot" id="preCurve"></canvas>
+        <div class="legend">
+          <span><i style="background:var(--cyan)"></i>Myelin Prefill</span>
+          <span><i style="background:var(--warm)"></i>Baseline A/B</span>
+          <span><i style="background:rgba(56,214,255,.45)"></i>Peak Prefill</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel midgrid">
+    <div class="phead">
+      <h2>Live Neural Mutation, Crossover &amp; Transfer Stream</h2>
+      <div class="ftabs" id="ftabs">
+        <button class="ftab on" onclick="setFilter('all')">All</button>
+        <button class="ftab" onclick="setFilter('wins')">Breakthroughs</button>
+        <button class="ftab" onclick="setFilter('genetics')">Transfer &amp; Breed</button>
+        <button class="ftab" onclick="setFilter('forage')">Forage</button>
+      </div>
+    </div>
+    <div class="feed" id="feed"><div class="empty">Send a prompt or hit <b>Fuel Evolution</b> to watch Metal 4 kernels synthesize, cross-breed, and hot-swap live.</div></div>
+  </div>
+
+  <div class="panel section">
+    <div class="phead">
+      <h2>Weight-Read Roofline Radar</h2>
+      <span class="meta" id="radarMeta">0 pathways tracked</span>
+    </div>
+    <div class="twrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Weight Pathway</th>
+            <th>Shape &amp; Footprint</th>
+            <th>Traffic</th>
+            <th>Active Kernel DNA</th>
+            <th>Silicon Roofline</th>
+            <th>Latency</th>
+            <th>Gain</th>
+            <th>State</th>
+            <th>Shader</th>
+          </tr>
+        </thead>
+        <tbody id="rows">
+          <tr><td colspan="9" class="empty">Waiting for live model inference traffic…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="panel section">
+    <div class="phead">
+      <h2>Full-Model Live GPU Profile &amp; Open Non-Matmul Kernels</h2>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span class="meta" id="profMeta">Auto-samples on decode #6</span>
+        <button class="inspect" onclick="armProfile()">Profile Next Token</button>
+      </div>
+    </div>
+    <div style="padding:12px 15px" id="profBody"><span class="meta">Run 1 token or click Profile Next Token to measure real Metal 4 GPU class breakdown.</span></div>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Open Kernel</th><th>Geometry</th><th>Calls</th><th>TGEM / Occ</th><th>Latency &amp; Gain</th><th>Witness Proof</th><th>Workbench</th></tr></thead>
+        <tbody id="openRows"><tr><td colspan="7" class="empty">Open non-matmul kernels appear automatically on first token.</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel section">
+    <div class="phead">
+      <h2>SHA-256 Hash-Chained Immutable Receipt Ledger</h2>
+      <div style="display:flex;gap:10px;align-items:center">
+        <span class="pill ok" id="rcBadge">CHAIN VERIFIED · 0 tx</span>
+        <span class="meta" id="rcHead"></span>
+      </div>
+    </div>
+  </div>
+</main>
+
+<dialog id="modal">
+  <div class="mhead">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b id="mTitle">Metal 4 Kernel</b> <span class="chip" id="mDna"></span> <span class="pill" id="mWitness"></span></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn" id="btnUndo" style="display:none" onclick="undoCurrent()">&lt;1ms Undo</button>
+      <button class="btn danger" id="btnRevert" style="display:none" onclick="rollbackCurrent()">Revert Baseline</button>
+      <button class="btn" onclick="copySource()">Copy</button>
+      <button class="btn" onclick="el('modal').close()">Close</button>
+    </div>
+  </div>
+  <div class="hwbar" id="mHwBar"></div>
+  <div class="lineage" id="mLineage"></div>
+  <div class="edbar">
+    <span>Tag: <input class="edinput" id="edLabel" value="CUSTOM_V1" maxlength="24"></span>
+    <label style="cursor:pointer"><input type="checkbox" id="edForce"> Install at parity if 0-ULP exact</label>
+    <button class="btn shoot" id="btnInject" onclick="injectCurrent()">Hot-Inject Live (~150ms)</button>
+  </div>
+  <div class="edres" id="edRes"></div>
+  <textarea class="mcode editor" id="mCode" spellcheck="false"></textarea>
+</dialog>
+
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const BASE = location.pathname.replace(/\/myelin\/?$/, "");
+const nf = new Intl.NumberFormat();
+let lastStatus = null;
+let eventList = [];
+let lastSeq = 0;
+let currentSource = "";
+let shootoutRunning = false;
+let feedFilter = "all";
+let fuelCtl = null;
+let orgNodes = [];
+let orgFx = [];
+let orgFxSeq = 0;
+let orgHover = null;
+const ROLE_ORDER = ["gdn_qkv","gdn_zba","gdn_out","attn_q","attn_kv","attn_out","mlp_gate_up","mlp_down","lm_head","linear"];
+const roleRank = r => { const i = ROLE_ORDER.indexOf(r); return i >= 0 ? i : 99; };
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+}
+
+function fmtTime(ms) { return new Date(ms).toTimeString().slice(0, 8); }
+
+function renderGenes(dna, evolved) {
+  return '<span class="genes">' + dna.split("·").map(tok => {
+    let cls = "gene";
+    if (evolved) {
+      if (tok === "M1" || tok === "IXS" || tok === "MTG" || tok === "PF0" || tok === "PF2" || tok.startsWith("U")) cls = "gene hot";
+      else if (tok === "TN2" || tok.startsWith("RM") && tok !== "RM1" || tok.startsWith("SGM") || tok.startsWith("SWZ") || tok === "LONG") cls = "gene tile";
+      else if (tok.startsWith("SK")) cls = "gene sk";
+    }
+    return `<span class="${cls}">${esc(tok)}</span>`;
+  }).join("") + "</span>";
+}
+
+async function fetchStatus() {
+  try {
+    const r = await fetch(BASE + "/v1/myelin/status", { cache: "no-store" });
+    if (!r.ok) return;
+    render(await r.json());
+  } catch (_) {}
+}
+
+function render(d) {
+  lastStatus = d;
+  const banner = el("banner");
+  if (!d.enabled) {
+    el("dot").className = "beacon";
+    el("hw").textContent = "Myelin inactive";
+    el("pulseTag").textContent = "OFF";
+    el("pulseMsg").textContent = "Restart server with --myelin (or --myelin-sk) to activate live self-evolution.";
+    banner.style.display = "block";
+    banner.innerHTML = "Myelin is off on this server. Launch with <code>tensorfold-native serve MODEL --myelin</code> (strict 0-ULP) or <code>--myelin-sk</code> (Split-K search).";
+    return;
+  }
+  banner.style.display = "none";
+  const isMyelin = d.mode === "myelin";
+  el("dot").className = "beacon " + (isMyelin ? "myelin" : "base");
+  el("btnMyelin").className = isMyelin ? "active myelin" : "";
+  el("btnBase").className = !isMyelin ? "active base" : "";
+  el("hw").textContent = `${d.chip} · ${Math.round(d.chip_gbs)} GB/s · ${d.model}`;
+
+  const s = d.summary;
+  const isCont = d.continuous !== false;
+  const btnCont = el("btnCont");
+  btnCont.className = "btn" + (isCont ? " cont-on" : "");
+  btnCont.textContent = isCont ? "Continuous: ON" : "Continuous: OFF";
+  el("pulseTag").textContent = isMyelin ? `GEN ${s.max_gen || 1}` : "A/B BASE";
+  el("pulseMsg").textContent = d.activity || "Watching live weight reads…";
+  const dnaPct = s.space_total > 0 ? Math.min(100, Math.round((s.explored || 0) / s.space_total * 100)) : 0;
+  el("pDna").textContent = s.space_total > 0 ? `${nf.format(s.explored || 0)}/${nf.format(s.space_total)} (${dnaPct}%)` : nf.format(s.compiled || 0);
+  el("pExact").textContent = `${s.exact_passes}/${s.exact_checks}`;
+  el("pTrans").textContent = nf.format(s.transfers || 0);
+  el("pBreed").textContent = nf.format(s.breeds || 0);
+  el("pForage").textContent = nf.format(s.forage_wins || 0);
+  el("pPolicy").textContent = d.commit_every === 0 ? "1 CB" : `CB=${d.commit_every}`;
+
+  // Hero 1: Decode Velocity
+  el("hDec").className = "hero" + (isMyelin ? "" : " base-mode");
+  el("dDecNum").textContent = s.latest_decode_tps > 0 ? s.latest_decode_tps.toFixed(1) : "—";
+  el("dDecPeak").textContent = s.peak_decode_tps > 0 ? s.peak_decode_tps.toFixed(1) + " tok/s" : "—";
+  el("dDecBase").textContent = s.baseline_decode_tps > 0 ? s.baseline_decode_tps.toFixed(1) + " tok/s" : "—";
+  el("dDecMode").textContent = isMyelin ? "MYELIN LIVE" : "BASELINE A/B";
+  if (s.baseline_decode_tps > 0 && s.latest_decode_tps > 0) {
+    const pct = (s.latest_decode_tps - s.baseline_decode_tps) / s.baseline_decode_tps * 100;
+    el("dDecDelta").textContent = (pct >= 0 ? "+" : "") + pct.toFixed(1) + "% vs start";
+    el("dDecDelta").className = "delta" + (pct >= 0.5 ? " up" : "");
+  }
+
+  // Hero 2: Prefill Velocity
+  el("hPre").className = "hero cyan" + (isMyelin ? "" : " base-mode");
+  el("dPreNum").textContent = s.latest_prefill_tps > 0 ? nf.format(Math.round(s.latest_prefill_tps)) : "—";
+  el("dPrePeak").textContent = s.peak_prefill_tps > 0 ? nf.format(Math.round(s.peak_prefill_tps)) + " tok/s" : "—";
+  el("dPreBase").textContent = s.baseline_prefill_tps > 0 ? nf.format(Math.round(s.baseline_prefill_tps)) + " tok/s" : "—";
+  if (s.baseline_prefill_tps > 0 && s.latest_prefill_tps > 0) {
+    const pct = (s.latest_prefill_tps - s.baseline_prefill_tps) / s.baseline_prefill_tps * 100;
+    el("dPreDelta").textContent = (pct >= 0 ? "+" : "") + pct.toFixed(1) + "% vs start";
+    el("dPreDelta").className = "delta" + (pct >= 0.5 ? " cyan" : "");
+  }
+
+  // Hero 3: Myelinated Silicon
+  const g = s.overall_gain_pct || 0;
+  el("dGainNum").textContent = (g >= 0 ? "+" : "") + g.toFixed(1) + "%";
+  el("dPathCnt").textContent = `${s.evolved} / ${s.shapes} pathways`;
+  el("dExactBadge").textContent = (d.allow_sk ? "0-ULP + SK" : "0-ULP EXACT") + ` · GEN ${s.max_gen || 1}`;
+  const pbw = d.peak_gbs || 0;
+  const bwPct = d.chip_gbs > 0 ? Math.min(100, pbw / d.chip_gbs * 100) : 0;
+  el("dPeakBw").textContent = pbw > 0 ? `${Math.round(pbw)} GB/s (${Math.round(bwPct)}%)` : "—";
+  el("dSwaps").textContent = nf.format(s.promoted);
+  el("dCache").textContent = `${s.proven || 0}/${s.shapes} proven`;
+  el("kProg").style.width = (s.shapes > 0 ? Math.min(100, (s.evolved / s.shapes) * 100) : 0) + "%";
+
+  if (Array.isArray(d.events) && d.events.length > 0) {
+    let added = false;
+    for (const ev of d.events) {
+      if (ev.seq > lastSeq) { eventList.push(ev); lastSeq = ev.seq; added = true; }
+    }
+    if (eventList.length > 140) eventList = eventList.slice(-140);
+    if (added) renderFeed();
+  }
+  renderShapes(d.shapes || [], d.chip_gbs || 614);
+  drawRoofline(d);
+  renderOpenAndProfile(d);
+  const pts = d.speed || [];
+  const ppts = Array.isArray(d.prefill_speed) ? d.prefill_speed : pts.filter(p => p.prefill_tps > 0);
+  drawSeries("decCurve", "decMeta", pts.filter(p => p.decode_tps > 0), p => p.decode_tps, "rounds", "--accent", "rgba(46,242,162,", "Send a chat request to watch Decode tok/s climb live…", s.baseline_decode_tps);
+  drawSeries("preCurve", "preMeta", ppts.filter(p => p.prefill_tps > 0), p => p.prefill_tps, "chunks", "--cyan", "rgba(56,214,255,", "Send a longer prompt to watch Prefill tok/s climb live…", s.baseline_prefill_tps);
+}
+
+function drawSeries(canvasId, metaId, pts, getVal, unitLbl, cssCol, rgbaPrefix, emptyMsg, baseRef) {
+  const cv = el(canvasId);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = cv.clientWidth || 560, h = cv.clientHeight || 224;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext("2d");
+  g.scale(dpr, dpr);
+  g.clearRect(0, 0, w, h);
+  el(metaId).textContent = `${pts.length} ${unitLbl}`;
+
+  const cs = getComputedStyle(document.documentElement);
+  const colLine = cs.getPropertyValue("--line").trim();
+  const colMuted = cs.getPropertyValue("--muted").trim();
+  const colMain = cs.getPropertyValue(cssCol).trim();
+  const colWarm = cs.getPropertyValue("--warm").trim();
+
+  const pad = { l: 48, r: 16, t: 18, b: 22 };
+  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+
+  let maxV = baseRef > 0 ? baseRef * 1.25 : 40;
+  let minV = Infinity;
+  for (const p of pts) {
+    const v = getVal(p);
+    if (v > maxV) maxV = v * 1.15;
+    if (v < minV) minV = v;
+  }
+  const loV = pts.length >= 2 && Number.isFinite(minV) ? Math.max(0, Math.min(minV, baseRef || minV) * 0.78) : 0;
+  const span = Math.max(1, maxV - loV);
+
+  g.strokeStyle = colLine; g.lineWidth = 1;
+  g.fillStyle = colMuted; g.font = "11px ui-monospace, monospace";
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + ph * (1 - i / 4);
+    g.beginPath(); g.moveTo(pad.l, y); g.lineTo(w - pad.r, y); g.stroke();
+    const val = loV + span * i / 4;
+    g.fillText(val >= 100 ? Math.round(val).toString() : val.toFixed(1), 6, y + 4);
+  }
+  if (!pts.length) {
+    g.fillStyle = colMuted; g.font = "12.5px system-ui, sans-serif";
+    g.fillText(emptyMsg, pad.l + 14, pad.t + ph / 2);
+    return;
+  }
+  const yAt = v => pad.t + ph * (1 - Math.max(0, Math.min(1, (v - loV) / span)));
+  const xAt = i => pts.length === 1 ? pad.l + pw * 0.5 : pad.l + (i / (pts.length - 1)) * pw;
+
+  // Dashed start baseline reference line
+  if (baseRef > 0) {
+    const yb = yAt(baseRef);
+    g.save();
+    g.strokeStyle = "rgba(255, 190, 70, .42)"; g.lineWidth = 1; g.setLineDash([4, 4]);
+    g.beginPath(); g.moveTo(pad.l, yb); g.lineTo(w - pad.r, yb); g.stroke();
+    g.restore();
+  }
+
+  // Soft bioluminescent area fill
+  if (pts.length >= 2) {
+    const grad = g.createLinearGradient(0, pad.t, 0, pad.t + ph);
+    grad.addColorStop(0, rgbaPrefix + "0.26)");
+    grad.addColorStop(1, rgbaPrefix + "0.0)");
+    g.fillStyle = grad;
+    g.beginPath();
+    g.moveTo(xAt(0), pad.t + ph);
+    pts.forEach((p, i) => g.lineTo(xAt(i), yAt(getVal(p))));
+    g.lineTo(xAt(pts.length - 1), pad.t + ph);
+    g.closePath();
+    g.fill();
+  }
+
+  // Segments + hot-swap milestone pins
+  let prevEvo = pts[0].evolved;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if (b.evolved > prevEvo) {
+      const x = xAt(i);
+      g.strokeStyle = rgbaPrefix + "0.45)"; g.lineWidth = 1.2;
+      g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ph); g.stroke();
+      g.fillStyle = colMain; g.font = "700 9.5px ui-monospace, monospace";
+      g.fillText("SWAP", x + 3, pad.t + 10);
+      prevEvo = b.evolved;
+    }
+    g.strokeStyle = b.mode === "myelin" ? colMain : colWarm;
+    g.lineWidth = 2.6;
+    g.beginPath();
+    g.moveTo(xAt(i - 1), yAt(getVal(a)));
+    g.lineTo(xAt(i), yAt(getVal(b)));
+    g.stroke();
+  }
+
+  // Glowing latest point dot + value label
+  const last = pts[pts.length - 1];
+  const lx = xAt(pts.length - 1), ly = yAt(getVal(last));
+  const lc = last.mode === "myelin" ? colMain : colWarm;
+  g.fillStyle = lc;
+  g.shadowColor = lc; g.shadowBlur = 12;
+  g.beginPath(); g.arc(lx, ly, 4.2, 0, Math.PI * 2); g.fill();
+  g.shadowBlur = 0;
+  g.font = "700 11px ui-monospace, monospace";
+  const lbl = getVal(last) >= 100 ? Math.round(getVal(last)) + " tok/s" : getVal(last).toFixed(1) + " tok/s";
+  g.fillText(lbl, Math.min(w - pad.r - 68, Math.max(pad.l + 4, lx - 24)), Math.max(pad.t + 12, ly - 9));
+}
+
+function renderShapes(shapes, chipGbs) {
+  el("radarMeta").textContent = `${shapes.length} pathway${shapes.length === 1 ? "" : "s"} tracked`;
+  const tbody = el("rows");
+  if (!shapes.length) return;
+  const sorted = shapes.slice().sort((a, b) => (b.calls * b.weight_mb) - (a.calls * a.weight_mb));
+  tbody.innerHTML = sorted.map(s => {
+    const bwPct = Math.max(0, Math.min(100, s.bw_pct || 0));
+    const bwCls = bwPct >= 75 ? "" : bwPct >= 50 ? "warm" : "hot";
+    const gain = s.gain_pct || 0;
+    const gainStr = s.active_us > 0 ? ((gain >= 0 ? "+" : "") + gain.toFixed(1) + "%") : "—";
+    const latStr = s.active_us > 0 ? `${s.baseline_us.toFixed(1)} → ${s.active_us.toFixed(1)} µs` : `roof ${s.roofline_us.toFixed(1)} µs`;
+    const stCls = s.state === "proven" ? "proven" : s.state === "foraging" ? "forage" : (s.state === "evolved" || s.state === "optimal" ? "ok" : (s.state === "compiling" || s.state === "benchmarking" ? "busy" : ""));
+    const stLbl = s.state === "proven" ? "PROVEN OPTIMAL" : s.state === "foraging" ? "FORAGING" : (s.state === "evolved" ? (s.bit_exact ? "MYELIN · 0-ULP" : "MYELIN · SK") : s.state.toUpperCase());
+    return `<tr>
+      <td><span class="role">${esc(s.role)}</span><span class="phase ${esc(s.phase)}">${esc(s.phase)}</span></td>
+      <td style="font-family:var(--mono);font-size:12px">${s.n}×${s.k} <span style="color:var(--muted)">q${s.bits}g${s.group} · ${s.weight_mb.toFixed(1)} MB</span></td>
+      <td style="font-family:var(--mono);font-size:12px">${nf.format(s.calls)} <span style="color:var(--muted)">r=${s.last_rows}</span></td>
+      <td>${renderGenes(s.active_dna, s.promotions > 0)}</td>
+      <td class="bwcell">
+        <div style="font:11.5px/1 var(--mono)">${s.achieved_gbs > 0 ? s.achieved_gbs.toFixed(0) : "—"} / ${Math.round(chipGbs)} GB/s <span style="color:var(--muted)">(${bwPct.toFixed(0)}%)</span></div>
+        <div class="bwbar"><i class="${bwCls}" style="width:${bwPct}%"></i></div>
+      </td>
+      <td style="font-family:var(--mono);font-size:12px"><div>${latStr}</div>${s.active_tgem > 0 ? `<span class="genmeta">TGEM ${s.active_tgem} B · ${s.active_occ} th</span>` : ""}</td>
+      <td><span class="gain ${gain >= 1 ? "pos" : ""}">${gainStr}</span></td>
+      <td><span class="pill ${stCls}">${stLbl}</span><span class="genmeta">G${s.gen || 1} · ${s.explored || s.tested}/${s.space || "?"} DNA</span></td>
+      <td><button class="inspect" onclick="inspectSource(${s.id})">${s.has_source ? "Metal 4" : "Baseline"}</button></td>
+    </tr>`;
+  }).join("");
+}
+
+function setFilter(f) {
+  feedFilter = f;
+  renderFeed();
+}
+
+function renderFeed() {
+  const box = el("feed");
+  const counts = {
+    all: eventList.length,
+    wins: eventList.filter(e => ["promoted","cached","transfer","breed","forage"].includes(e.kind)).length,
+    genetics: eventList.filter(e => e.kind === "transfer" || e.kind === "breed").length,
+    forage: eventList.filter(e => e.kind === "forage").length,
+  };
+  el("ftabs").innerHTML = [
+    ["all", `All (${counts.all})`],
+    ["wins", `Breakthroughs (${counts.wins})`],
+    ["genetics", `Transfer & Breed (${counts.genetics})`],
+    ["forage", `Forage (${counts.forage})`],
+  ].map(([id, lbl]) => `<button class="ftab ${feedFilter === id ? "on" : ""}" onclick="setFilter('${id}')">${lbl}</button>`).join("");
+  const shown = eventList.filter(e =>
+    feedFilter === "all" ? true
+      : feedFilter === "wins" ? ["promoted","cached","transfer","breed","forage"].includes(e.kind)
+        : feedFilter === "genetics" ? (e.kind === "transfer" || e.kind === "breed")
+          : e.kind === "forage"
+  );
+  if (!shown.length) {
+    box.innerHTML = `<div class="empty">${eventList.length ? "No matching events in this filter yet." : "Send a prompt or hit <b>Fuel Evolution</b> to watch Metal 4 kernels synthesize, cross-breed, and hot-swap live."}</div>`;
+    return;
+  }
+  box.innerHTML = shown.slice().reverse().map(e => {
+    const label = e.kind === "promoted" ? "HOT-SWAP" : e.kind === "mode_change" ? "A/B" : e.kind.toUpperCase();
+    return `<div class="ev"><span class="t">${fmtTime(e.ts)}</span><span class="tag ${esc(e.kind)}">${esc(label)}</span><span class="m">${esc(e.message)}</span></div>`;
+  }).join("");
+}
+
+let currentSourceId = 0;
+let currentSourceKind = "matmul";
+let currentSourceMeta = null;
+
+function renderOpenAndProfile(d) {
+  const mp = d.model_profile;
+  if (mp && mp.sampled) {
+    const b = mp.buckets;
+    el("profMeta").textContent = `${(mp.total_us / 1000).toFixed(2)} ms/tok · ${mp.classes.length} GPU op classes`;
+    el("profBody").innerHTML = `<div class="profbar"><i style="width:${b.matmuls_pct}%;background:var(--accent)"></i><i style="width:${b.deltanet_pct}%;background:var(--cyan)"></i><i style="width:${b.attention_pct}%;background:var(--violet)"></i><i style="width:${b.norm_mlp_pct}%;background:var(--warm)"></i><i style="width:${b.glue_pct}%;background:#64748b"></i></div><div class="legend" style="margin-top:8px"><span><i style="background:var(--accent)"></i>Matmuls <b>${b.matmuls_pct.toFixed(1)}%</b></span><span><i style="background:var(--cyan)"></i>DeltaNet <b>${b.deltanet_pct.toFixed(1)}%</b></span><span><i style="background:var(--violet)"></i>Attention <b>${b.attention_pct.toFixed(1)}%</b></span><span><i style="background:var(--warm)"></i>Norm+MLP <b>${b.norm_mlp_pct.toFixed(1)}%</b></span></div>`;
+  }
+  const opens = d.open_kernels || [];
+  el("openRows").innerHTML = !opens.length ? '<tr><td colspan="7" class="empty">Open non-matmul kernels appear automatically on first token.</td></tr>' : opens.map(o => `<tr><td><span class="role">${esc(o.kind)}</span><span class="phase prefill">OPEN #${o.id}</span></td><td style="font-family:var(--mono);font-size:12px">K=${o.k}${o.n ? " · N=" + o.n : ""}</td><td style="font-family:var(--mono);font-size:12px">${nf.format(o.calls)}</td><td style="font-family:var(--mono);font-size:12px">${o.active_tgem} B · ${o.active_occ} th</td><td style="font-family:var(--mono);font-size:12px">${o.active_us > 0 ? `${o.baseline_us.toFixed(1)} → ${o.active_us.toFixed(1)} µs (${o.gain_pct >= 0 ? "+" : ""}${o.gain_pct.toFixed(1)}%)` : esc(o.label)}</td><td><span class="pill ${o.witness_proven ? "ok" : o.evolved ? "forage" : ""}">${o.witness_proven ? "PROVEN · " + nf.format(o.witness_calls) : o.evolved ? "ZERO WITNESS" : "BASELINE"}</span></td><td><button class="inspect" onclick="inspectSource(${o.id},'open')">Edit Metal 4</button></td></tr>`).join("");
+  const rc = d.receipts;
+  if (rc) {
+    el("rcBadge").textContent = `${rc.verified ? "CHAIN VERIFIED" : "UNVERIFIED"} · ${rc.total_tx} tx`;
+    el("rcHead").textContent = rc.head_hash ? `head:${rc.head_hash.slice(0, 14)}` : "";
+  }
+}
+
+async function armProfile() {
+  await fetch(BASE + "/v1/myelin/profile", { method: "POST", body: "{}" });
+  fetchStatus();
+}
+
+async function inspectSource(id, kind) {
+  try {
+    const k = kind === "open" ? "open" : "matmul";
+    const q = k === "open" ? "open_id=" + id : "id=" + id;
+    const r = await fetch(BASE + "/v1/myelin/source?" + q, { cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    currentSourceId = d.id || id;
+    currentSourceKind = k;
+    currentSourceMeta = d;
+    currentSource = d.source || "";
+    el("mTitle").textContent = `${d.role} · Live Metal 4 Workbench`;
+    el("mDna").textContent = `${d.dna} · ${d.bit_exact ? "0-ULP" : "SK"} · ${d.gain_pct >= 0 ? "+" : ""}${d.gain_pct.toFixed(1)}%`;
+    const wc = d.witness_calls || 0;
+    const ev = d.custom || d.evolved || d.gain_pct > 0;
+    el("mWitness").className = "pill " + (ev && wc > 0 ? "ok" : ev ? "forage" : "");
+    el("mWitness").textContent = ev && wc > 0 ? `PROVEN · ${wc} calls` : ev ? "ZERO WITNESS" : "BASELINE";
+    el("btnUndo").style.display = (d.journal_depth || 0) > 0 ? "inline-block" : "none";
+    el("btnUndo").textContent = `<1ms Undo (${d.journal_depth || 0})`;
+    el("btnRevert").style.display = k === "matmul" && (d.gain_pct > 0 || d.custom) ? "inline-block" : "none";
+    const tgemDrop = d.base_tgem > 0 && d.active_tgem < d.base_tgem ? ` <b class="good">(-${Math.round((d.base_tgem - d.active_tgem) / d.base_tgem * 100)}%)</b>` : "";
+    el("mHwBar").innerHTML = `<span>TGEM SRAM: <b>${d.base_tgem || 0} B → ${d.active_tgem || 0} B</b>${tgemDrop}</span><span>Occupancy: <b>${d.base_occ || 0} → ${d.active_occ || 0} th/TG</b></span><span>Latency: <b>${d.baseline_us ? `${d.baseline_us.toFixed(1)} → ${(d.active_us || d.baseline_us).toFixed(1)} µs` : "—"}</b></span><span>Journal: <b>${d.journal_depth || 0}/8</b></span>`;
+    const lin = Array.isArray(d.lineage) ? d.lineage : [];
+    const baseStep = `<div class="lstep"><div>Baseline</div><div>${esc(d.baseline_dna || "RM1·TN1·PF1")} · ${d.baseline_us ? d.baseline_us.toFixed(1) + " µs" : "—"}</div></div>`;
+    el("mLineage").innerHTML = lin.length ? baseStep + lin.map((st, idx) => `<span style="color:var(--dim)">→</span><div class="lstep ${idx === lin.length - 1 ? "win" : ""}"><div><b>G${st.gen}</b> · ${esc(String(st.origin).toUpperCase())} · <b>+${st.gain_pct.toFixed(1)}%</b></div><div>${esc(st.dna)} · ${st.us.toFixed(1)} µs</div></div>`).join("") : "";
+    el("edRes").style.display = "none";
+    el("mCode").value = currentSource;
+    el("modal").showModal();
+  } catch (_) {}
+}
+
+async function injectCurrent() {
+  if (!currentSourceId) return;
+  const btn = el("btnInject"), box = el("edRes");
+  btn.disabled = true; btn.textContent = "Compiling & 0-ULP Verifying…";
+  try {
+    const body = { source: el("mCode").value, label: el("edLabel").value || "CUSTOM", force_if_exact: el("edForce").checked };
+    if (currentSourceKind === "open") body.open_id = currentSourceId;
+    else {
+      body.shape_id = currentSourceId;
+      body.row_mult = (currentSourceMeta && currentSourceMeta.row_mult) || 1;
+      body.tile_mult = (currentSourceMeta && currentSourceMeta.tile_mult) || 1;
+      body.sg_m = (currentSourceMeta && currentSourceMeta.sg_m) || 1;
+      body.compact_m1 = !!(currentSourceMeta && currentSourceMeta.compact_m1);
+      body.inline_sums = !!(currentSourceMeta && currentSourceMeta.inline_sums);
+    }
+    const r = await fetch(BASE + "/v1/myelin/install", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const res = await r.json();
+    box.style.display = "block";
+    box.className = "edres " + (res.installed ? "ok" : res.outcome === "slower_than_incumbent" ? "warn" : "bad");
+    box.innerHTML = `<b>${res.installed ? "HOT-SWAPPED LIVE (tx #" + res.tx_id + ")" : esc(String(res.outcome).toUpperCase())}</b> · Compile ${Number(res.compile_ms || 0).toFixed(1)} ms · Total ${Number(res.total_ms || 0).toFixed(1)} ms · ${res.bit_exact ? "0-ULP EXACT" : "ERR"} ${res.baseline_us > 0 ? `· ${res.baseline_us.toFixed(1)} → ${res.candidate_us.toFixed(1)} µs (${res.gain_pct >= 0 ? "+" : ""}${res.gain_pct.toFixed(1)}%)` : ""}${res.compiler_log ? `<pre class="edlog">${esc(res.compiler_log)}</pre>` : ""}`;
+    if (res.installed) { fetchStatus(); inspectSource(currentSourceId, currentSourceKind); }
+  } finally { btn.disabled = false; btn.textContent = "Hot-Inject Live (~150ms)"; }
+}
+
+async function undoCurrent() {
+  if (!currentSourceId) return;
+  const body = currentSourceKind === "open" ? { open_id: currentSourceId } : { shape_id: currentSourceId };
+  const r = await fetch(BASE + "/v1/myelin/uninstall", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const u = await r.json();
+  el("edRes").style.display = "block";
+  el("edRes").className = "edres " + (u.ok ? "ok" : "bad");
+  el("edRes").textContent = u.message || (u.ok ? `Undid in ${Number(u.undo_ms || 0).toFixed(2)} ms` : "Undo failed");
+  if (u.ok) { fetchStatus(); inspectSource(currentSourceId, currentSourceKind); }
+}
+
+async function rollbackCurrent() {
+  if (!currentSourceId) return;
+  await fetch(BASE + "/v1/myelin/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rollback_id: currentSourceId }) });
+  el("modal").close();
+  fetchStatus();
+}
+
+function exportProof() {
+  if (!lastStatus) return;
+  const pack = { generator: "TensorFold Myelin", exported_at: new Date().toISOString(), hardware: { chip: lastStatus.chip, bandwidth_gbs: lastStatus.chip_gbs, peak_tflops: lastStatus.chip_tflops, peak_achieved_gbs: lastStatus.peak_gbs }, model: lastStatus.model, strict_zero_ulp: !lastStatus.allow_sk, summary: lastStatus.summary, pathways: lastStatus.shapes, recent_events: eventList.slice(-60) };
+  const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob); const a = document.createElement("a");
+  a.href = url; a.download = `myelin-proof-${String(lastStatus.model || "model").replace(/[^a-z0-9._-]+/gi, "_")}.json`; a.click(); URL.revokeObjectURL(url);
+}
+
+function drawRoofline(d) {
+  const cv = el("roofCanvas"); if (!cv) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), w = cv.clientWidth || 960, h = cv.clientHeight || 236;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext("2d"); g.save(); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  const pad = { l: 58, r: 22, t: 22, b: 32 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+  const xOf = ai => pad.l + ((Math.log10(Math.max(0.5, Math.min(1024, ai))) - Math.log10(0.5)) / (Math.log10(1024) - Math.log10(0.5))) * pw;
+  const yOf = gf => pad.t + ph * (1 - (Math.log10(Math.max(80, Math.min(80000, gf))) - Math.log10(80)) / (Math.log10(80000) - Math.log10(80)));
+  g.strokeStyle = "rgba(36,48,66,0.55)"; g.lineWidth = 1; g.fillStyle = "#6c7c96"; g.font = "10px ui-monospace,monospace";
+  for (const ai of [1,4,16,64,256,1024]) { const x = xOf(ai); g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ph); g.stroke(); g.textAlign = "center"; g.fillText(String(ai), x, h - 14); }
+  g.fillStyle = "#8b98ae"; g.textAlign = "center"; g.fillText("Arithmetic Intensity (FLOPs / Byte)", pad.l + pw * 0.5, h - 2);
+  for (const gf of [100,1000,10000,50000]) { const y = yOf(gf); g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + pw, y); g.stroke(); g.textAlign = "right"; g.fillText(gf >= 1000 ? `${gf/1000}T` : `${gf}G`, pad.l - 7, y + 3.5); }
+  const bw = d.chip_gbs || 614, peakGf = (d.chip_tflops || 48) * 1000, rx = xOf(peakGf / bw);
+  g.fillStyle = "rgba(255,107,107,0.045)"; g.beginPath(); g.moveTo(pad.l, pad.t); g.lineTo(pad.l + pw, pad.t); g.lineTo(pad.l + pw, yOf(peakGf)); g.lineTo(rx, yOf(peakGf)); g.lineTo(xOf(0.5), yOf(bw * 0.5)); g.closePath(); g.fill();
+  g.save(); g.strokeStyle = "rgba(139,152,174,0.3)"; g.setLineDash([4,4]); g.beginPath(); g.moveTo(rx, pad.t); g.lineTo(rx, pad.t + ph); g.stroke(); g.restore();
+  g.save(); g.strokeStyle = "#38d6ff"; g.lineWidth = 2.2; g.shadowColor = "#38d6ff"; g.shadowBlur = 10;
+  g.beginPath(); g.moveTo(xOf(0.5), yOf(bw * 0.5)); g.lineTo(rx, yOf(peakGf)); g.lineTo(pad.l + pw, yOf(peakGf)); g.stroke(); g.restore();
+  g.fillStyle = "#7fe4ff"; g.font = "700 10px ui-monospace,monospace"; g.textAlign = "right";
+  g.fillText(`${Math.round(bw)} GB/s DRAM · ${(peakGf/1000).toFixed(0)} TFLOP/s PEAK`, pad.l + pw - 6, yOf(peakGf) - 7);
+  for (const sh of (d.shapes || []).filter(s => (s.active_gflops || 0) > 0 && (s.ai || 0) > 0)) {
+    const ax = xOf(sh.ai), ay = yOf(sh.active_gflops), by = yOf(sh.base_gflops || sh.active_gflops), col = sh.phase === "decode" ? "#2ef2a2" : "#38d6ff";
+    if (sh.promotions > 0 && Math.abs(by - ay) > 2) { g.strokeStyle = "rgba(255,190,70,0.55)"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(ax, by); g.lineTo(ax, ay); g.stroke(); g.strokeStyle = "#ffbe46"; g.beginPath(); g.arc(ax, by, 3.2, 0, Math.PI * 2); g.stroke(); }
+    g.fillStyle = sh.promotions > 0 ? col : "#8b98ae"; g.shadowColor = col; g.shadowBlur = sh.promotions > 0 ? 10 : 0;
+    g.beginPath(); g.arc(ax, ay, sh.promotions > 0 ? 4.8 : 3.5, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+    if (sh.gain_pct >= 5 || sh.bw_pct >= 88) { g.fillStyle = "#dce7f7"; g.font = "650 9.5px ui-monospace,monospace"; g.textAlign = ax > pad.l + pw * 0.72 ? "right" : "left"; g.fillText(`${sh.role} +${sh.gain_pct.toFixed(0)}%`, ax + (ax > pad.l + pw * 0.72 ? -9 : 9), ay + 3); }
+  }
+  g.restore();
+}
+
+async function toggleFuel() {
+  const btn = el("btnFuel");
+  if (fuelCtl) { fuelCtl.abort(); fuelCtl = null; btn.className = "btn"; btn.textContent = "Fuel Evolution"; return; }
+  fuelCtl = new AbortController();
+  btn.className = "btn fuel-on"; btn.textContent = "Stop Traffic Burst";
+  const prompts = [
+    ["List 5 hardware limits of unified memory GPU decoding on Apple Silicon in concise bullets.", 112],
+    ["Metal 4 simdgroup matrix operations, register-resident dequantization, L2 cache swizzling, and threadgroup memory compaction. ".repeat(20) + "\nSummarize the top three levers in 4 bullets.", 80],
+    ["Explain how split-K reduction trades threadgroup occupancy against barrier latency.", 112],
+    ["Autoregressive token decoding is DRAM bandwidth-bound while long-context prefill saturates tensor-core compute across wide projections. ".repeat(24) + "\nSynthesize in 3 sentences.", 80],
+  ];
+  try {
+    const mRes = await fetch(BASE + "/v1/models");
+    const mJson = await mRes.json();
+    const model = (mJson.data && mJson.data[0] && mJson.data[0].id) || (lastStatus && lastStatus.model) || "default";
+    for (const [text, max_tokens] of prompts) {
+      if (fuelCtl.signal.aborted) break;
+      await fetch(BASE + "/v1/chat/completions", {
+        method: "POST", signal: fuelCtl.signal, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model, messages: [{ role: "user", content: text }], max_tokens, temperature: 0.0, chat_template_kwargs: { enable_thinking: false }, stream: false })
+      });
+      fetchStatus();
+    }
+  } catch (_) {} finally {
+    fuelCtl = null; btn.className = "btn"; btn.textContent = "Fuel Evolution";
+  }
+}
+
+function drawOrganism(now) {
+  const cv = el("orgCanvas");
+  if (cv && lastStatus) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = cv.clientWidth || 960, h = cv.clientHeight || 248;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext("2d");
+    g.save(); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+    g.strokeStyle = "rgba(43,56,77,0.22)"; g.lineWidth = 1;
+    for (let gx = 40; gx < w; gx += 48) { g.beginPath(); g.moveTo(gx, 0); g.lineTo(gx, h); g.stroke(); }
+    for (let gy = 36; gy < h; gy += 48) { g.beginPath(); g.moveTo(0, gy); g.lineTo(w, gy); g.stroke(); }
+    for (const ev of eventList) {
+      if (ev.seq <= orgFxSeq) continue;
+      orgFxSeq = ev.seq;
+      if (["promoted","cached","forage","transfer","breed"].includes(ev.kind)) {
+        orgFx.push({ shapeId: ev.shape_id, donorId: ev.donor_id || 0, kind: ev.kind, label: ev.gain_pct > 0 ? `+${ev.gain_pct.toFixed(1)}%` : ev.kind.toUpperCase(), t0: now, dur: ev.kind === "transfer" ? 2200 : 1900 });
+      }
+    }
+    if (orgFx.length > 32) orgFx = orgFx.slice(-32);
+    const shapes = lastStatus.shapes || [];
+    const live = lastStatus.live;
+    el("orgMeta").textContent = live && live.shape_id > 0 ? `Active scanner: ${String(live.origin).toUpperCase()} · ${live.dna}` : `${shapes.length} live GPU weight pathways · click any node to inspect lineage & Metal 4`;
+    if (!shapes.length) {
+      orgNodes = []; g.fillStyle = "#8b98ae"; g.font = "13px system-ui,sans-serif"; g.textAlign = "center";
+      g.fillText("Send a chat or click \"Fuel Evolution\" to light up the live GPU neural pathway graph…", w * 0.5, h * 0.5);
+    } else {
+      const dec = shapes.filter(s => s.phase === "decode").sort((a,b) => roleRank(a.role) - roleRank(b.role) || a.id - b.id);
+      const pre = shapes.filter(s => s.phase === "prefill").sort((a,b) => roleRank(a.role) - roleRank(b.role) || a.id - b.id);
+      orgNodes = [];
+      const padX = 56, spanX = Math.max(120, w - padX * 2);
+      const place = (list, baseY, arch) => list.forEach((sh, i) => {
+        const u = list.length === 1 ? 0.5 : i / (list.length - 1);
+        orgNodes.push({ id: sh.id, x: padX + u * spanX, y: baseY + Math.sin(u * Math.PI) * arch, r: Math.max(13, Math.min(25, 11.5 + Math.log2(1 + Math.max(0.5, sh.weight_mb)) * 2.1)), shape: sh });
+      });
+      if (dec.length && pre.length) { place(dec, h * 0.34, -14); place(pre, h * 0.72, 14); }
+      else if (dec.length) place(dec, h * 0.52, -16);
+      else place(pre, h * 0.52, 16);
+      const byId = new Map(orgNodes.map(n => [n.id, n]));
+      const isBase = lastStatus.mode === "baseline";
+      const decSpd = Math.min(2.6, Math.max(0.35, ((lastStatus.summary && lastStatus.summary.latest_decode_tps) || 25) / 55));
+      const preSpd = Math.min(2.8, Math.max(0.4, ((lastStatus.summary && lastStatus.summary.latest_prefill_tps) || 400) / 900));
+      for (const phase of ["decode", "prefill"]) {
+        const lane = orgNodes.filter(n => n.shape.phase === phase);
+        if (!lane.length) continue;
+        const col = isBase ? "#ffbe46" : phase === "decode" ? "#2ef2a2" : "#38d6ff";
+        const rgb = isBase ? "255,190,70" : phase === "decode" ? "46,242,162" : "56,214,255";
+        g.font = "700 10px ui-monospace,monospace"; g.fillStyle = `rgba(${rgb},0.65)`; g.textAlign = "left";
+        g.fillText(phase === "decode" ? "DECODE SPINE · TOKEN FLOW" : "PREFILL SPINE · PROMPT CHUNKS", 14, lane[0].y - 36);
+        for (let i = 0; i + 1 < lane.length; i++) {
+          const a = lane[i], b = lane[i + 1];
+          g.strokeStyle = `rgba(${rgb},0.22)`; g.lineWidth = 2; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+          const u = ((now * 0.00045 * (phase === "decode" ? decSpd : preSpd)) + i * 0.29) % 1;
+          g.fillStyle = col; g.shadowColor = col; g.shadowBlur = 10;
+          g.beginPath(); g.arc(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, 2.6, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+        }
+      }
+      orgFx = orgFx.filter(fx => now - fx.t0 < fx.dur);
+      for (const fx of orgFx) {
+        const p = (now - fx.t0) / fx.dur, alpha = Math.max(0, 1 - p), dst = byId.get(fx.shapeId);
+        if (!dst) continue;
+        if (fx.kind === "transfer" && fx.donorId > 0 && byId.has(fx.donorId)) {
+          const src = byId.get(fx.donorId), cx = (src.x + dst.x) * 0.5, cy = Math.min(src.y, dst.y) - 48;
+          g.save(); g.strokeStyle = `rgba(56,214,255,${alpha * 0.9})`; g.lineWidth = 2.4; g.shadowColor = "#38d6ff"; g.shadowBlur = 14;
+          g.beginPath(); g.moveTo(src.x, src.y); g.quadraticCurveTo(cx, cy, dst.x, dst.y); g.stroke();
+          const t = Math.min(1, p * 1.45);
+          g.fillStyle = "#fff"; g.beginPath(); g.arc((1-t)*(1-t)*src.x + 2*(1-t)*t*cx + t*t*dst.x, (1-t)*(1-t)*src.y + 2*(1-t)*t*cy + t*t*dst.y, 4, 0, Math.PI * 2); g.fill(); g.restore();
+        }
+        const rc = (fx.kind === "breed" || fx.kind === "forage") ? `rgba(182,125,255,${alpha})` : fx.kind === "transfer" ? `rgba(56,214,255,${alpha})` : `rgba(46,242,162,${alpha})`;
+        g.strokeStyle = rc; g.lineWidth = 2.4 * alpha; g.beginPath(); g.arc(dst.x, dst.y, dst.r + 6 + p * 34, 0, Math.PI * 2); g.stroke();
+        g.font = "700 10.5px ui-monospace,monospace"; g.fillStyle = rc; g.textAlign = "center"; g.fillText(fx.label, dst.x, dst.y - dst.r - 12 - p * 18);
+      }
+      const liveId = (live && live.shape_id) || 0;
+      for (const n of orgNodes) {
+        const sh = n.shape, evo = sh.promotions > 0, prov = sh.state === "proven", scan = liveId === sh.id || ["compiling","benchmarking","foraging"].includes(sh.state), hov = orgHover === sh.id;
+        const rgb = isBase ? "255,190,70" : prov ? "255,214,102" : sh.phase === "decode" ? "46,242,162" : "56,214,255";
+        const mc = isBase ? "#ffbe46" : prov ? "#ffd666" : sh.phase === "decode" ? "#2ef2a2" : "#38d6ff";
+        const rad = n.r * (1 + Math.sin(now * 0.003 + n.id * 1.1) * (evo ? 0.06 : 0.025));
+        if (evo || hov) {
+          const grad = g.createRadialGradient(n.x, n.y, rad * 0.3, n.x, n.y, rad * 1.9);
+          grad.addColorStop(0, `rgba(${rgb},${hov ? 0.42 : 0.24})`); grad.addColorStop(1, `rgba(${rgb},0)`);
+          g.fillStyle = grad; g.beginPath(); g.arc(n.x, n.y, rad * 1.9, 0, Math.PI * 2); g.fill();
+        }
+        g.fillStyle = evo ? "#111d29" : "#0f151f"; g.strokeStyle = hov ? "#fff" : evo ? mc : "#2b384d"; g.lineWidth = hov ? 2.4 : evo ? 2 : 1.2;
+        g.beginPath(); g.arc(n.x, n.y, rad, 0, Math.PI * 2); g.fill(); g.stroke();
+        const bwf = Math.max(0, Math.min(1, (sh.bw_pct || 0) / 100));
+        if (bwf > 0.01) { g.strokeStyle = mc; g.lineWidth = 3.2; g.beginPath(); g.arc(n.x, n.y, rad + 4.5, -Math.PI/2, -Math.PI/2 + bwf * Math.PI * 2); g.stroke(); }
+        if (scan) {
+          const ang = now * 0.0035; g.save(); g.strokeStyle = sh.state === "foraging" ? "#b67dff" : "#38d6ff"; g.lineWidth = 2; g.setLineDash([6,5]);
+          g.beginPath(); g.arc(n.x, n.y, rad + 10, ang, ang + Math.PI * 2); g.stroke(); g.restore();
+          if (liveId === sh.id && live && live.dna) { g.font = "700 9.5px ui-monospace,monospace"; g.fillStyle = sh.state === "foraging" ? "#d5b4ff" : "#7fe4ff"; g.textAlign = "center"; g.fillText(`${String(live.origin).toUpperCase()} · ${live.dna}`, n.x, n.y - rad - 16); }
+        }
+        g.textAlign = "center"; g.fillStyle = evo ? "#eef3fa" : "#8b98ae"; g.font = "700 10px ui-monospace,monospace";
+        g.fillText(sh.gain_pct >= 0.5 ? `+${sh.gain_pct.toFixed(0)}%` : `G${sh.gen || 1}`, n.x, n.y + 3.5);
+        g.fillStyle = hov ? "#fff" : "#c6d2e4"; g.font = "650 10.5px ui-monospace,monospace"; g.fillText(sh.role, n.x, n.y + rad + 18);
+        g.fillStyle = "#6c7c96"; g.font = "9.5px ui-monospace,monospace"; g.fillText(`G${sh.gen || 1} · ${sh.explored || sh.tested}/${sh.space || "?"}`, n.x, n.y + rad + 30);
+      }
+    }
+    g.restore();
+  }
+  requestAnimationFrame(drawOrganism);
+}
+el("orgCanvas").addEventListener("mousemove", ev => {
+  const rect = ev.target.getBoundingClientRect(), x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+  const hit = orgNodes.find(n => Math.hypot(x - n.x, y - n.y) <= n.r + 10);
+  orgHover = hit ? hit.id : null;
+  ev.target.style.cursor = hit ? "pointer" : "default";
+  const tip = el("orgTip");
+  if (!hit) { tip.style.display = "none"; return; }
+  const s = hit.shape;
+  tip.style.display = "flex";
+  tip.innerHTML = `<b>${esc(s.role)}</b> <span class="phase ${esc(s.phase)}">${esc(s.phase)}</span> <span>${s.n}×${s.k} (${s.weight_mb.toFixed(1)} MB)</span> <span>DNA: <b>${esc(s.active_dna)}</b></span> <span>G${s.gen || 1} · ${s.explored || s.tested}/${s.space || "?"} DNA</span> <span style="color:var(--accent)">${s.gain_pct > 0 ? "+" + s.gain_pct.toFixed(1) + "%" : esc(s.state.toUpperCase())} · click to inspect</span>`;
+});
+el("orgCanvas").addEventListener("mouseleave", () => { orgHover = null; el("orgTip").style.display = "none"; });
+el("orgCanvas").addEventListener("click", ev => {
+  const rect = ev.target.getBoundingClientRect(), x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+  const hit = orgNodes.find(n => Math.hypot(x - n.x, y - n.y) <= n.r + 10);
+  if (hit) inspectSource(hit.id);
+});
+requestAnimationFrame(drawOrganism);
+
+function copySource() {
+  const txt = el("mCode") ? el("mCode").value : currentSource;
+  if (navigator.clipboard && txt) navigator.clipboard.writeText(txt).catch(() => {});
+}
+
+async function setMode(mode) {
+  await fetch(BASE + "/v1/myelin/mode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode })
+  });
+  fetchStatus();
+}
+
+async function toggleContinuous() {
+  const next = !(lastStatus && lastStatus.continuous !== false);
+  await fetch(BASE + "/v1/myelin/mode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ continuous: next })
+  });
+  fetchStatus();
+}
+
+async function triggerStep() {
+  await fetch(BASE + "/v1/myelin/step", { method: "POST" });
+  fetchStatus();
+}
+
+async function resetMyelin(clearCache) {
+  await fetch(BASE + "/v1/myelin/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clear_cache: !!clearCache })
+  });
+  fetchStatus();
+}
+
+async function runShootout() {
+  if (shootoutRunning) return;
+  shootoutRunning = true;
+  const btn = el("btnShoot");
+  const box = el("verdict");
+  btn.disabled = true;
+  btn.textContent = "Running A/B Shootout…";
+  box.style.display = "block";
+  box.innerHTML = "<b>Live A/B Shootout in progress:</b> switching to Baseline, running greedy decode + prefill burst, then flipping live to Myelin…";
+  try {
+    const mRes = await fetch(BASE + "/v1/models");
+    const mJson = await mRes.json();
+    const model = (mJson.data && mJson.data[0] && mJson.data[0].id) || (lastStatus && lastStatus.model) || "default";
+    const prompt = "Explain why memory bandwidth limits autoregressive LLM decode on unified memory GPUs and list four kernel scheduling optimizations.";
+    async function runOnce(mode) {
+      await setMode(mode);
+      const t0 = performance.now();
+      const r = await fetch(BASE + "/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model, messages: [{ role: "user", content: prompt }],
+          max_tokens: 128, temperature: 0.0,
+          chat_template_kwargs: { enable_thinking: false }, stream: false
+        })
+      });
+      const j = await r.json();
+      const dt = (performance.now() - t0) / 1000;
+      const toks = (j.usage && j.usage.completion_tokens) || 128;
+      const msg = j.choices && j.choices[0] && j.choices[0].message;
+      const text = ((msg && msg.content) || "") + "\0" + ((msg && msg.reasoning_content) || "");
+      return { tps: toks / dt, dt, text };
+    }
+    const b1 = await runOnce("baseline");
+    box.innerHTML = `<b>Live A/B Shootout (1/2):</b> Baseline finished at <b>${b1.tps.toFixed(1)} tok/s</b> (${b1.dt.toFixed(2)}s). Switching live to <b>Myelin</b>…`;
+    const m1 = await runOnce("myelin");
+    const gain = (m1.tps - b1.tps) / b1.tps * 100;
+    const exact = b1.text === m1.text;
+    box.innerHTML = `
+      <div><b>Live A/B Shootout Complete</b> · ${exact ? '<span style="color:var(--accent)">100% BIT-IDENTICAL OUTPUT</span>' : '<span style="color:var(--warm)">OUTPUT DIFFERED (SK MODE)</span>'}</div>
+      <div class="vgrid">
+        <span>Baseline: <b style="color:var(--warm)">${b1.tps.toFixed(1)} tok/s</b> (${b1.dt.toFixed(2)}s)</span>
+        <span>→</span>
+        <span>Myelin: <span class="vbig">${m1.tps.toFixed(1)} tok/s</span> (${m1.dt.toFixed(2)}s)</span>
+        <span class="delta ${gain >= 0 ? "up" : ""}">${gain >= 0 ? "+" : ""}${gain.toFixed(2)}% live speedup</span>
+      </div>`;
+  } catch (err) {
+    box.innerHTML = `<b>Shootout error:</b> ${esc(err && err.message ? err.message : err)}`;
+  } finally {
+    await setMode("myelin").catch(() => {});
+    btn.disabled = false;
+    btn.textContent = "Run Live A/B Shootout";
+    shootoutRunning = false;
+  }
+}
+
+function connectSse() {
+  const es = new EventSource(BASE + "/v1/myelin/events?after=" + lastSeq);
+  es.onopen = () => { el("sseState").textContent = "SSE live"; el("sseState").style.color = "var(--accent)"; };
+  es.addEventListener("myelin", ev => {
+    try {
+      const item = JSON.parse(ev.data);
+      if (item.seq > lastSeq) {
+        eventList.push(item);
+        lastSeq = item.seq;
+        if (eventList.length > 140) eventList = eventList.slice(-140);
+        renderFeed();
+      }
+      fetchStatus();
+    } catch (_) {}
+  });
+  es.addEventListener("disabled", () => { el("sseState").textContent = "Myelin off"; es.close(); });
+  es.onerror = () => { el("sseState").textContent = "reconnecting…"; el("sseState").style.color = "var(--warm)"; };
+}
+
+fetchStatus();
+connectSse();
+setInterval(fetchStatus, 1200);
+window.addEventListener("resize", () => { if (lastStatus) render(lastStatus); });
+</script>
+</body>
+</html>

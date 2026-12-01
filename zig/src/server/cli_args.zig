@@ -119,4 +119,8 @@ pub const Args = struct {
     vision_image_share: api.ImageShare = .request, // --vision-image-share: the request's own count, or the fixed share
     vision_video_tokens: u32 = 16384, // the visual tokens a request's videos share (the processor's max_image_tokens)
     glp: ?@import("glp_startup.zig").Vec = null, // --glp: the control vector file and the strength in force
+    myelin: bool = false, // --myelin: live self-evolving Metal 4 kernel synthesis and hot-swap runtime
+    myelin_sk: bool = false, // --myelin-sk: opt-in split-K search with accuracy gating (implies --myelin)
+    myelin_cache_dir: ?[]const u8 = null, // --myelin-cache-dir: persisted evolved schedule directory
+    myelin_no_cache: bool = false, // --myelin-no-cache: start cold without reading or writing disk cache
 };
