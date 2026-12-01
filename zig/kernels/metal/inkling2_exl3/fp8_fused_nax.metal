@@ -351,6 +351,12 @@ inline void ink_fp8_wo_conv_n16_u4(
   const device bfloat* Xm = X + ulong(r_off) * a.k;
   const bool full_band = ROWS8 ? (rows_rem >= 8u) : (rows_rem >= 16u);
   tfp::frag<float> acc_lo(0.0f);
+  uint4 n0(0u), n1(0u);
+  if (band_live && sg_k < a.kb) {
+    const uint bo = sg_k * 128u;
+    n0 = (full_n || v0) ? uint4(*reinterpret_cast<const device packed_uint4*>(w0 + bo)) : uint4(0u);
+    n1 = (full_n || v1) ? uint4(*reinterpret_cast<const device packed_uint4*>(w1 + bo)) : uint4(0u);
+  }
 
   for (uint cb0 = 0u; cb0 < a.kb; cb0 += NSG_K) {
     const uint cb = cb0 + sg_k;
@@ -359,8 +365,12 @@ inline void ink_fp8_wo_conv_n16_u4(
       const uint k_base = cb * 128u;
       for (uint seg = 0u; seg < 2u; ++seg) {
         const uint boff = k_base + seg * 64u;
-        const uint4 q0 = (full_n || v0) ? uint4(*reinterpret_cast<const device packed_uint4*>(w0 + boff)) : uint4(0u);
-        const uint4 q1 = (full_n || v1) ? uint4(*reinterpret_cast<const device packed_uint4*>(w1 + boff)) : uint4(0u);
+        const uint4 q0 = n0, q1 = n1;
+        const uint nxt = (seg == 0u) ? (k_base + 64u) : ((cb + NSG_K) * 128u);
+        if (seg == 0u || cb + NSG_K < a.kb) {
+          n0 = (full_n || v0) ? uint4(*reinterpret_cast<const device packed_uint4*>(w0 + nxt)) : uint4(0u);
+          n1 = (full_n || v1) ? uint4(*reinterpret_cast<const device packed_uint4*>(w1 + nxt)) : uint4(0u);
+        }
         const uint4 t0 = ink_fp8_xpose4(q0, p0, p1);
         const uint4 t1 = ink_fp8_xpose4(q1, p0, p1);
         TF_UNROLL for (uint kk = 0u; kk < 4u; ++kk) {
@@ -487,15 +497,15 @@ inline void ink_fp8_wo_conv_n16_u4(
   }
 }
 
-[[kernel, max_total_threads_per_threadgroup(384)]] void tf_ink2_fp8_wo_conv_partial_nax_r8(
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ink2_fp8_wo_conv_partial_nax_r8(
     const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]], const device uchar* S [[buffer(2)]],
     const device InkFp8ConvSeg* segs [[buffer(3)]], const device InkFp8TreeSeg* tsegs [[buffer(4)]],
     const device bfloat* conv_w [[buffer(5)]], const device bfloat* p_in [[buffer(6)]],
     device bfloat* blocks [[buffer(7)]], device float* partial [[buffer(8)]],
     constant InkFp8WoConvArgs& a [[buffer(9)]], uint tg_x [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tg_part[11 * 128];
-  ink_fp8_wo_conv_n16_u4<1u, 12u, true>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
+  threadgroup float tg_part[7 * 256];
+  ink_fp8_wo_conv_n16_u4<1u, 8u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
 }
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_ink2_fp8_wo_conv_partial_nax_r16(
@@ -509,24 +519,24 @@ inline void ink_fp8_wo_conv_n16_u4(
   ink_fp8_wo_conv_n16_u4<1u, 8u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
 }
 
-[[kernel, max_total_threads_per_threadgroup(384)]] void tf_ink2_fp8_wo_conv_partial_nax_r32(
+[[kernel, max_total_threads_per_threadgroup(192)]] void tf_ink2_fp8_wo_conv_partial_nax_r32(
     const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]], const device uchar* S [[buffer(2)]],
     const device InkFp8ConvSeg* segs [[buffer(3)]], const device InkFp8TreeSeg* tsegs [[buffer(4)]],
     const device bfloat* conv_w [[buffer(5)]], const device bfloat* p_in [[buffer(6)]],
     device bfloat* blocks [[buffer(7)]], device float* partial [[buffer(8)]],
     constant InkFp8WoConvArgs& a [[buffer(9)]], uint tg_x [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tg_part[2 * 5 * 256];
-  ink_fp8_wo_conv_n16_u4<2u, 6u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
+  threadgroup float tg_part[2 * 2 * 256];
+  ink_fp8_wo_conv_n16_u4<2u, 3u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
 }
 
-[[kernel, max_total_threads_per_threadgroup(512)]] void tf_ink2_fp8_wo_conv_partial_nax_r64(
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ink2_fp8_wo_conv_partial_nax_r64(
     const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]], const device uchar* S [[buffer(2)]],
     const device InkFp8ConvSeg* segs [[buffer(3)]], const device InkFp8TreeSeg* tsegs [[buffer(4)]],
     const device bfloat* conv_w [[buffer(5)]], const device bfloat* p_in [[buffer(6)]],
     device bfloat* blocks [[buffer(7)]], device float* partial [[buffer(8)]],
     constant InkFp8WoConvArgs& a [[buffer(9)]], uint tg_x [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tg_part[4 * 3 * 256];
-  ink_fp8_wo_conv_n16_u4<4u, 4u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
+  threadgroup float tg_part[4 * 1 * 256];
+  ink_fp8_wo_conv_n16_u4<4u, 2u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
 }
