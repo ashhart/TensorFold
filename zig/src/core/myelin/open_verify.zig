@@ -45,6 +45,8 @@ pub fn verifyAndBenchOpen(
         .day0_gemv => day0.verifyDay0Gemv(device, queue, key, exact_ref, bench_base, base_launch, cand, cand_launch),
         .day0_gate_up => day0.verifyDay0GateUp(device, queue, key, exact_ref, bench_base, base_launch, cand, cand_launch),
         .day0_gemm => day0.verifyDay0Gemm(device, queue, key, exact_ref, bench_base, base_launch, cand, cand_launch),
+        .day0_qmv => day0.verifyDay0Qmv(device, queue, key, exact_ref, bench_base, base_launch, cand, cand_launch),
+        .day0_qmm => day0.verifyDay0Qmm(device, queue, key, exact_ref, bench_base, base_launch, cand, cand_launch),
     };
 }
 
