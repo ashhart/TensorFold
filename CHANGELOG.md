@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Engines: every engine init made with `create` applies its struct's field defaults, so served paths no longer read uninitialised fields (Flash Next CUDA pocket row scales, Flash Next Metal penalties, Qwen3.8-27B saved-state spares, DeepSeek V4.1 boot check, GLM Metal round fence); a host test guards it.
+
 - Qwen3.5 CUDA: a loop schedule no longer implies SenseNova's arithmetic; only a `sensenova_loop` config does. Thanks @philip-pentatonic (#5806).
 
 - CUDA kernel contract: the GLM wide-expert fact-down cases simulate their fp32 sums, so gate 4 checks them.
