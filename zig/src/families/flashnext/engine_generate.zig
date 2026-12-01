@@ -34,6 +34,23 @@ const statesCopy = Engine.statesCopy;
 const chunkCall = Engine.chunkCall;
 const isEos = Engine.isEos;
 
+const DecodePlan = struct {
+    adaptive: bool,
+    arm: usize,
+    depth: ?usize,
+
+    fn select(e: *Engine, requested: ?usize, max_tokens: usize, handoff: ?*Handoff) DecodePlan {
+        const adaptive = requested == null and handoff == null and e.r.fsr != null and e.r.fsr.?.pool != null and
+            e.tree == null and e.gate == null and max_tokens >= 32;
+        const arm = if (adaptive) e.ssd_depth.pick() else 0;
+        return .{ .adaptive = adaptive, .arm = arm, .depth = if (adaptive) @import("drafts_cost.zig").SsdDepth.depth(arm) else requested };
+    }
+
+    fn promptKeys(p: DecodePlan, retain: bool, from: usize, marks: usize, paired: bool) bool {
+        return p.depth != 0 or retain or from != 0 or marks != 0 or paired;
+    }
+};
+
 pub fn generate(e: *Engine, prompt: []const u32, max_tokens: usize, eos: []const u32, depth: ?usize, out: Out) !Result {
     return e.generateFrom(prompt, 0, &.{}, max_tokens, eos, depth, .{}, out);
 }
@@ -48,6 +65,8 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     if (from >= prompt.len or (from > 0 and m.pos != from)) return error.NotResumed;
     for (marks, 0..) |mk, i| if (mk <= from or mk >= prompt.len or (i > 0 and mk <= marks[i - 1])) return error.Marks;
     if (out.sampling != null and r.tp != null) return error.SpeedUpGreedyOnly; // each Mac holds half the logits
+    const plan = DecodePlan.select(e, depth, max_tokens, null);
+    const prompt_mtp = plan.promptKeys(out.retain_prompt_mtp, from, marks.len, r.tp != null);
     var watch = try think.Watch.init(budget);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -131,7 +150,7 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
             const s = at + segments.start(c.rows, c.parts, k);
             const n = segments.rows(c.rows, c.parts, k);
             const nexts = if (s + n < prompt.len) n else n - 1;
-            try p.mtpKeys(m, s, prompt[s + 1 .. s + 1 + nexts], p.last);
+            if (prompt_mtp) try p.mtpKeys(m, s, prompt[s + 1 .. s + 1 + nexts], p.last);
             last_n = n;
         }
         for (inside[0..n_in], 0..) |row, j| { // the passed marks: the cache keeps each from where the call left it
@@ -149,20 +168,23 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     if (e.call_log) calls.log(if (r.tp) |tp| tp.rank else 0);
     if (try e.agree(first_stop)) return .{ .reason = .stop };
     if (max_tokens <= 1) return .{ .reason = .length };
-    return e.decode(prompt, pick, .{ .b = m.last.b, .off = m.last.off + (last_n - 1) * WIDE * 2 }, max_tokens, eos, depth, &watch, out, null);
+    return decodeWithPlan(e, prompt, pick, .{ .b = m.last.b, .off = m.last.off + (last_n - 1) * WIDE * 2 }, max_tokens, eos, plan, &watch, out, null);
 }
 
 pub const Handoff = struct { yielded: bool = false, cache: usize = 0 };
 
 pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_tokens: usize, eos: []const u32, requested_depth: ?usize, watch: *think.Watch, out: Out, handoff: ?*Handoff) !Result {
+    return decodeWithPlan(e, prompt, pick, streams, max_tokens, eos, DecodePlan.select(e, requested_depth, max_tokens, handoff), watch, out, handoff);
+}
+
+fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_tokens: usize, eos: []const u32, plan: DecodePlan, watch: *think.Watch, out: Out, handoff: ?*Handoff) !Result {
     const r = e.r;
     const m = e.m;
     defer e.hostMode();
     var res: Result = .{ .reason = .length };
-    const adaptive = requested_depth == null and handoff == null and r.fsr != null and r.fsr.?.pool != null and
-        e.tree == null and e.gate == null and max_tokens >= 32;
-    const arm = if (adaptive) e.ssd_depth.pick() else 0;
-    const depth = if (adaptive) @import("drafts_cost.zig").SsdDepth.depth(arm) else requested_depth;
+    const adaptive = plan.adaptive;
+    const arm = plan.arm;
+    const depth = plan.depth;
     const start = if (adaptive) platform.c.mach_absolute_time() else 0;
     var emitted: usize = 1;
     const ar = r.ar.b.slice(i32, fz.AR_WORDS);
@@ -489,4 +511,17 @@ pub fn agreeRound(e: *Engine, quit: bool, depth: usize) !struct { quit: bool, de
     const tp = e.r.tp orelse return .{ .quit = quit, .depth = depth };
     const a = try tp.agree(quit, @intCast(depth));
     return .{ .quit = a.quit, .depth = a.depth };
+}
+
+test "FSR native prompt MTP keys are retained for reusable and drafted requests" {
+    const plain: DecodePlan = .{ .adaptive = true, .arm = 0, .depth = 0 };
+    try std.testing.expect(!plain.promptKeys(false, 0, 0, false));
+    try std.testing.expect(plain.promptKeys(true, 0, 0, false));
+    try std.testing.expect(plain.promptKeys(false, 128, 0, false));
+    try std.testing.expect(plain.promptKeys(false, 0, 1, false));
+    try std.testing.expect(plain.promptKeys(false, 0, 0, true));
+    const head: DecodePlan = .{ .adaptive = true, .arm = 1, .depth = 1 };
+    const automatic: DecodePlan = .{ .adaptive = true, .arm = 2, .depth = null };
+    try std.testing.expect(head.promptKeys(false, 0, 0, false));
+    try std.testing.expect(automatic.promptKeys(false, 0, 0, false));
 }
