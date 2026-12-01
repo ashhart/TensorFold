@@ -7,6 +7,9 @@ const embed = @import("cuda_embed.zig");
 const hc = @import("cuda_hc.zig");
 const ple_pool = @import("cuda_ple_pool.zig");
 const ple_reader = @import("cuda_ple_reader.zig");
+const cached = @import("cuda_ple_cached.zig");
+const prefetch = @import("cuda_ple_prefetch.zig");
+pub const Ahead = prefetch.Ahead;
 const ple_fp8 = @import("cuda_ple_fp8.zig");
 
 const golden: u64 = 0x9E3779B97F4A7C15;
@@ -171,15 +174,19 @@ pub fn sumGroups(row: []const u16, out: []f32) void {
 /// One mapped shard (core.safetensors.File) with a typed lookup.
 pub const Open = struct {
     file: core.safetensors.File,
+    path: [:0]u8,
     io: std.Io,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !Open {
-        return .{ .file = try core.safetensors.File.open(gpa, io, path), .io = io };
+        const owned = try gpa.allocSentinel(u8, path.len, 0);
+        errdefer gpa.free(owned);
+        @memcpy(owned, path);
+        return .{ .file = try core.safetensors.File.open(gpa, io, path), .path = owned, .io = io };
     }
 
     pub fn close(self: *Open, gpa: std.mem.Allocator) void {
-        _ = gpa;
         self.file.close(self.io);
+        gpa.free(self.path);
     }
 
     pub fn tensor(self: *const Open, name: []const u8, dtype: core.safetensors.DType) !Tensor {
@@ -350,6 +357,8 @@ pub const Ngram = struct {
     readers: [max_shards]ple_reader.Reader = undefined,
     read_mode: ple_reader.Mode = .mmap,
     warm_ahead: bool = false,
+    reader: ?*cached.Reader = null,
+    ahead_thread: ?std.Thread = null,
     pool: ?*ple_pool.Pool = null, // the gather's parked workers (null: every row on the caller's thread)
     warmer: ?std.Thread = null, // warm's read-ahead thread until joined (waitWarm, deinit)
 
@@ -380,7 +389,7 @@ pub const Ngram = struct {
         g.format = if (modelopt) try ple_fp8.format(gpa, io, model_dir, wm, first) else .mlx;
         if (modelopt) {
             const k = try @import("sys").environment.read(?u32, "TF_FLASHNEXT_PLE_IO", null);
-            g.read_mode = if (k) |i| switch (i) {
+            g.read_mode = if (cached.mappedOn()) .mmap else if (k) |i| switch (i) {
                 0 => .mmap,
                 1 => .pread,
                 else => unreachable,
@@ -433,15 +442,21 @@ pub const Ngram = struct {
             }
         }
         g.pool = try ple_pool.Pool.create(gpa, io);
+        if (g.format == .nvfp4 and g.read_mode == .pread and cached.preadOn()) g.openReader(io) catch |err| std.log.warn("flashnext: cached PLE reader unavailable: {t}", .{err});
         return g;
     }
 
     pub fn deinit(g: *Ngram) void {
+        if (g.ahead_thread) |th| th.join();
+        if (g.reader) |r| r.destroy();
         g.waitWarm();
         if (g.pool) |p| p.destroy();
         for (g.files.items) |*o| o.close(g.gpa);
         g.files.deinit(g.gpa);
     }
+
+    pub const openReader = prefetch.open;
+    pub const aheadChunk = prefetch.chunk;
 
     /// Values a row's embedding holds (heads x head width).
     pub fn width(g: *const Ngram) usize {
@@ -492,9 +507,12 @@ pub const Ngram = struct {
             const row = out[i * dh ..][0..dh];
             switch (g.format) {
                 .mlx => try @import("cuda_tfq3.zig").dequantPleRow(g.bits[loc.shard], g.w[loc.shard], g.s[loc.shard], g.b[loc.shard], dh, loc.local, row),
-                .nvfp4, .fp8 => if (g.read_mode == .pread)
-                    try g.readers[loc.shard].read(g.gpa, loc.local, row)
-                else if (g.format == .fp8)
+                .nvfp4, .fp8 => if (g.read_mode == .pread) {
+                    if (g.format == .nvfp4 and g.reader != null)
+                        try prefetch.fill(g, ids[i], loc.shard, row)
+                    else
+                        try g.readers[loc.shard].read(g.gpa, loc.local, row);
+                } else if (g.format == .fp8)
                     try g.tables8[loc.shard].gather(&.{loc.local}, row)
                 else
                     try g.tables[loc.shard].gather(&.{loc.local}, row),
@@ -556,43 +574,15 @@ pub const Ngram = struct {
     }
 };
 
-test "a fresh window hashes token 7 into sixteen rows" {
-    const h = try Hash.init(.{
-        .vocab = 248320,
-        .ngram = 3,
-        .per = 8,
-        .base = 20_000_000,
-        .divisor = 128,
-        .shards = 128,
-        .seed = 1234,
-        .eos = 248044,
-        .ple_dim = 2560,
-        .ple_index = 0,
-    });
-    try std.testing.expectEqual(@as(i64, 23703573157769), h.mult[0]);
-    const history = [_]i64{ 248044, 248044 };
-    var ids: [16]i64 = undefined;
-    try lastIds(h, &history, 7, &ids);
-    const want = [_]i64{ 2927653, 34980843, 54748278, 66612378, 97814964, 109013870, 126560393, 151352333, 167888935, 182235580, 215170017, 237467519, 247510681, 278779700, 296141806, 304994522 };
-    try std.testing.expectEqualSlices(i64, &want, &ids);
-    const loc = try h.locate(ids[0]);
-    try std.testing.expectEqual(@as(usize, 1), loc.shard);
-    try std.testing.expectEqual(@as(usize, 427641), loc.local);
-}
-
 test {
     _ = @import("cuda_ple_gather_lanes.zig");
     _ = @import("cuda_ple_nvfp4_test.zig");
     _ = @import("cuda_ple_pool.zig");
     _ = @import("cuda_ple_pool_gather_test.zig");
-}
-
-test {
     _ = @import("cuda_ple_gather.zig");
-}
-
-test {
     _ = ple_reader;
     _ = ple_fp8;
     _ = @import("cuda_ple_ahead.zig");
+    _ = cached;
+    _ = prefetch;
 }

@@ -524,7 +524,7 @@ pub fn Pass(comptime Tri: type) type {
             for (self.m.layers, 0..) |*lw, layer| {
                 const keep: LayerKeep = if (self.hooks.keep) |kp| kp.layers[layer] else .{};
                 if (layer == ple_layer) {
-                    if (thread) |th| th.join();
+                    @import("cuda_ple_prefetch.zig").join(self.m.ngram, self.io, thread, &gather, n, pos0, self.lanes.len == 0);
                     thread = null;
                     if (gather.failed) |err| return err;
                     if (Kernels.profile()) std.debug.print("batch: {d} rows' n-gram rows gathered on the host in {d:.1} ms\n", .{ n, @as(f64, @floatFromInt(gather.ns)) / 1e6 });

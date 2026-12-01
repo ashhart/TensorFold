@@ -7,6 +7,7 @@ const weights = @import("cuda_prompt_wt.zig");
 const mtp = @import("cuda_mtp.zig");
 const mtp_ops = @import("cuda_mtp_ops.zig");
 const lanes_draft = @import("cuda_lanes_draft.zig");
+const prefetch = @import("cuda_ple_prefetch.zig");
 const snap = @import("cuda_snap.zig");
 const ranks = @import("cuda_rank_engine.zig");
 const Glue = @import("cuda_glue.zig").Glue;
@@ -136,6 +137,7 @@ pub fn Namespace(comptime Tri: type) type {
             chain: mtp.Chain = .{},
             /// The prompt's next row while its pass runs a chunk a call; null once the prompt is in.
             filled: ?usize = 0,
+            ahead_to: usize = 0,
             /// Where its caches came from: the pool's lanes, or its own (the one a pool leaves beside it).
             from: kvl.From = .none,
             /// Its sequence's and draft's fixed-size buffers' blocks (Parts), given back when it drops.
@@ -334,7 +336,7 @@ pub fn Namespace(comptime Tri: type) type {
                 defer snaps.dropPrepared(self, l);
                 const cut = snaps.cut(self, s, l, ids, at, @min(ids.len, at + rows), &marks);
                 const last = cut.stop == ids.len;
-                self.engine.ngram.warmAhead(ids, cut.stop, @min(ids.len, cut.stop + rows));
+                prefetch.warmNext(&self.engine.ngram, &l.ahead_to, ids, l.seq.history[0..], at, cut.stop, rows);
                 if (l.draft) |*d| {
                     try self.ops().prefillChunk(&l.seq, d, ids, at, cut.stop, marks);
                 } else if (self.ranks) |r| {
@@ -506,33 +508,7 @@ pub fn Namespace(comptime Tri: type) type {
         /// The head absorbs the kept rows and chains the next window's drafts (Python decode.draft).
         fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
             const self = of(ptr);
-            if (self.head == null) return error.NoDraftHead;
-            defer lanes_draft.depthLog(self, requests);
-            const rule = lanes_draft.rule(self, requests.len);
-            // a shared round's chains: their heads in one pass a step (the drafts each would get alone)
-            var batched: [mtp_ops.max_lanes]bool = @splat(false);
-            if (lanes_draft.batchHeads() and requests.len > 1 and requests.len <= mtp_ops.max_lanes) try lanes_draft.batched(self, requests, &batched);
-            for (requests, 0..) |r, ri| {
-                if (ri < batched.len and batched[ri]) continue;
-                if (r.lanes != null) return error.TreesNotBuilt;
-                const l = try self.lane(r.stream);
-                const d = if (l.draft) |*x| x else return error.NoDraftHead;
-                // the window's kept rows: rollback is idempotent, so a later keep finds it done
-                if (r.rows) |path| try self.ops().rollback(&l.seq, d, path.len) else {
-                    if (d.open) try self.ops().rollback(&l.seq, d, d.rows);
-                }
-                if (r.position != l.seq.fed + 1) return error.PositionMismatch;
-                // the window's rows past the cache's room cannot run: fewer drafts there
-                const count = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rule.greedy)), l.seq.cap - l.seq.fed - 1);
-                if (r.rows) |path| {
-                    for (path, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
-                    if (r.follow.len < path.len) return error.PositionMismatch;
-                    try self.ops().draft(d, r.follow[0..path.len], d.streams.ptr, r.position, count, r.stream.sampling, lanes_draft.stopFor(self, rule, r.stream.sampling), &l.chain);
-                } else {
-                    const first = self.value(r.first orelse return error.NoFirstToken);
-                    try self.ops().draft(d, &.{first}, d.prompt_last, r.position, count, r.stream.sampling, lanes_draft.stopFor(self, rule, r.stream.sampling), &l.chain);
-                }
-            }
+            try lanes_draft.draft(self, requests);
         }
 
         /// The held chain as host tokens: the round loop verifies them as it would copied ones.
