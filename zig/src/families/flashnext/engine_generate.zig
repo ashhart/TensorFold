@@ -462,8 +462,8 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     r.event_value = base + round + 1;
     if (failed) |err| return err;
     if (handoff) |h| if (res.reason == .cancelled) try e.handOver(h, round, kv_len);
-    if (adaptive and res.reason != .cancelled and emitted >= 16)
-        e.ssd_depth.observe(arm, platform.c.mach_absolute_time() - start, emitted - 1);
+    if (adaptive and res.reason != .cancelled)
+        e.ssd_depth.observe(arm, platform.c.mach_absolute_time() - start, emitted);
     return res;
 }
 
