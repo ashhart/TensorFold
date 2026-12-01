@@ -192,7 +192,7 @@ pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.
                 it.* = .{ .h = lw8Ref(arRow(s, source_role, rows, 0, false)), .m = lw8Ref(messageRow(s, core, role, 0)), .down = lw8Ref(r(c.down)), .forget = lw8Ref(r(c.forget)), .gain = lw8Ref(r(c.gain)), .gated = lw8Ref(arRow(s, role, rows, 0, true)), .norm_w = lw8Ref(nws[role]), .out = lw8Ref(outs[role]) };
             }
             const q = m.weights.attn_queries[v.layer - 1];
-            if (rows <= 8) {
+            if (rows <= 4) {
                 pw10.encodeArMix(e, at(s.blocks, 0), at(s.p, 0), r(q), at(s.ar, 0), lp.attn_sources, @intCast(lp.attn_queries), @intCast(rows), true);
                 e.barrier();
                 m.decode_loop_w8.?.encodeLoopRoles(&m.loop, e, &items, @intCast(rows), state.message_entries * state.hidden);
