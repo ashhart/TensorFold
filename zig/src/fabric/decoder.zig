@@ -132,7 +132,7 @@ fn frames(client: *mailbox.Client, handoff: [16]u8, m: manifest.Manifest, expect
 }
 
 /// `h` is `layer`'s next frame: it starts at `next`, its rows stay inside the layer and its bytes are exactly theirs.
-fn frameFits(layer: *const manifest.Layer, next: u64, h: wire.Header) bool {
+pub fn frameFits(layer: *const manifest.Layer, next: u64, h: wire.Header) bool {
     if (h.row_start != next or h.row_start > layer.rows() or h.rows == 0 or h.rows > layer.rows() - h.row_start) return false;
     return h.nbytes == h.rows * layer.rowBytes(); // at most the layer's bytes, which manifest.parse checked fit u64
 }
