@@ -1,0 +1,44 @@
+"""HTTP routes for TensorFold Myelin's Autonomous Metal 4 Self-Synthesizer."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import FastAPI, Request
+
+from . import settings as settings_mod
+from .myelin_synth import SelfSynthesizer
+
+
+def install(app: FastAPI, s: settings_mod.Settings, eng: Any) -> SelfSynthesizer:
+    def _auto_publish(kind: str, tid: int) -> None:
+        hive = getattr(app.state, "myelin_hive", None)
+        if hive is None or not hive._config.get("auto_publish"):
+            return
+        if kind == "open":
+            hive.publish_from_engine(open_id=tid)
+        else:
+            hive.publish_from_engine(shape_id=tid)
+
+    synth = SelfSynthesizer(lambda: settings_mod.engine_root(s.engine_url), eng.key_in_use, on_win=_auto_publish)
+    app.state.myelin_synth = synth
+
+    @app.get("/api/myelin/synth/status")
+    async def myelin_synth_status():
+        return synth.status()
+
+    @app.post("/api/myelin/synth/config")
+    async def myelin_synth_config(request: Request):
+        body = await request.json() if (await request.body()) else {}
+        return synth.configure(body if isinstance(body, dict) else {})
+
+    @app.post("/api/myelin/synth/step")
+    async def myelin_synth_step(request: Request):
+        raw = await request.body()
+        body = await request.json() if raw else {}
+        kind = body.get("target_kind") if isinstance(body, dict) else None
+        tid = body.get("target_id") if isinstance(body, dict) else None
+        return await asyncio.to_thread(synth.trigger_once, kind, tid)
+
+    return synth
