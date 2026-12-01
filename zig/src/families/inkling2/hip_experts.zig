@@ -1,8 +1,9 @@
 //! Inkling 2's routed experts on HIP (zig/kernels/hip/inkling2/experts.hip) under HIP-DOT-Q4: geometry and launches.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
-const plan = @import("plan.zig");
+const family = @import("inkling2_family");
+const config = family.config;
+const plan = family.plan;
 
 /// Outputs a block (experts.hpp kThreads), and the combine's threads.
 pub const block_outputs = 64;

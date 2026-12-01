@@ -1,7 +1,7 @@
 //! Inkling 2's loop kernels on HIP (zig/kernels/hip/inkling2/loop.hip): their widths, shapes, checks and launches.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
+const config = @import("inkling2_family").config;
 
 /// The hidden widths loop.hip is built at: Inkling 2 Mini's 2,304 and tiny-inkling2-mini's 256.
 pub const widths = [_]u32{ 2304, 256 };

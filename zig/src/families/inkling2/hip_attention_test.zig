@@ -1,7 +1,7 @@
 //! Inkling 2's HIP attention plan without a GPU: tiles, chunks, partial slots and the launches a mock runtime records.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
+const config = @import("inkling2_family").config;
 const k = @import("hip_attention.zig");
 const t = std.testing;
 

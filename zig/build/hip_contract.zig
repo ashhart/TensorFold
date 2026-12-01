@@ -46,12 +46,14 @@ pub fn steps(b: *std.Build, o: Options) void {
     }) }));
     b.step("test-lighton-hip-contract-host", "Independent LightOn HIP contract references without a device").dependOn(&lighton_ref.step);
     o.test_step.dependOn(&lighton_ref.step);
-    const ink_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2(b, b.graph.host, .Debug, o.host) }));
+    // one family module for every host test binary, so none holds config.zig twice
+    const fam = family(b, b.graph.host, .Debug, o.host);
+    const ink_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2(b, b.graph.host, .Debug, o.host, fam) }));
     const ink_layout = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_inkling2_fill.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
-        .imports = &.{ .{ .name = "core", .module = o.host.import_table.get("core").? }, .{ .name = "inkling2_hip", .module = inkling2(b, b.graph.host, .Debug, o.host) } },
+        .imports = &.{ .{ .name = "core", .module = o.host.import_table.get("core").? }, .{ .name = "inkling2_hip", .module = inkling2(b, b.graph.host, .Debug, o.host, fam) } },
     }) }));
     const ink_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusals(b, o.lighton_host) }));
     const ink_weights = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
@@ -61,26 +63,26 @@ pub fn steps(b: *std.Build, o: Options) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
     }) }));
-    const ink_state = b.addRunArtifact(b.addTest(.{ .root_module = state(b, b.graph.host, .Debug, o.host, "zig/src/families/inkling2/hip_engine.zig"), .filters = &.{ "inkling2 hip state:", "hip snapshot walk:" } }));
+    const ink_state = b.addRunArtifact(b.addTest(.{ .root_module = state(b, b.graph.host, .Debug, o.host, fam, "zig/src/families/inkling2/hip_engine.zig"), .filters = &.{ "inkling2 hip state:", "hip snapshot walk:" } }));
     b.step("test-inkling2-hip-state-host", "Inkling 2 Mini's HIP stream state: sizes, slots, refusals and snapshot copies over a recording runtime").dependOn(&ink_state.step);
     const ink_step = b.step("test-inkling2-hip-host", "Inkling 2's HIP attention plan, contract layouts, serve-flag refusals, text weights and stream state without a device");
     for ([_]*std.Build.Step{ &ink_plan.step, &ink_layout.step, &ink_refusals.step, &ink_weights.step, &ink_state.step }) |st| {
         ink_step.dependOn(st);
         o.test_step.dependOn(st);
     }
-    const loop_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2Loop(b, b.graph.host, .Debug, o.host) }));
+    const loop_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2Loop(b, b.graph.host, .Debug, o.host, fam) }));
     const loop_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_inkling2_loop_ref.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
-        .imports = &.{ .{ .name = "core", .module = o.host.import_table.get("core").? }, .{ .name = "inkling2_loop_hip", .module = inkling2Loop(b, b.graph.host, .Debug, o.host) } },
+        .imports = &.{ .{ .name = "core", .module = o.host.import_table.get("core").? }, .{ .name = "inkling2_loop_hip", .module = inkling2Loop(b, b.graph.host, .Debug, o.host, fam) } },
     }) }));
     const loop_step = b.step("test-inkling2-loop-hip-host", "Inkling 2's HIP loop launches and their named baselines' host model without a device");
     for ([_]*std.Build.Step{ &loop_plan.step, &loop_ref.step }) |st| {
         loop_step.dependOn(st);
         o.test_step.dependOn(st);
     }
-    const experts_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2Experts(b, b.graph.host, .Debug, o.host) }));
+    const experts_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2Experts(b, b.graph.host, .Debug, o.host, fam) }));
     const experts_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_inkling2_experts_ref.zig"),
         .target = b.graph.host,
@@ -93,7 +95,7 @@ pub fn steps(b: *std.Build, o: Options) void {
         o.test_step.dependOn(st);
     }
     // the device check compiles in `test`; only its own step runs it, on the GPU
-    const ink_device = b.addTest(.{ .root_module = state(b, o.target, .ReleaseSafe, o.host, "zig/src/families/inkling2/hip_snapshot_test.zig"), .filters = &.{"inkling2 hip snapshots on gfx1151:"} });
+    const ink_device = b.addTest(.{ .root_module = state(b, o.target, .ReleaseSafe, o.host, family(b, o.target, .ReleaseSafe, o.host), "zig/src/families/inkling2/hip_snapshot_test.zig"), .filters = &.{"inkling2 hip snapshots on gfx1151:"} });
     o.test_step.dependOn(&ink_device.step);
     b.step("inkling2-hip-state-build", "Compile the Inkling 2 Mini HIP snapshot check without running it").dependOn(&ink_device.step);
     const ink_device_run = b.addRunArtifact(ink_device);
@@ -134,20 +136,33 @@ pub fn steps(b: *std.Build, o: Options) void {
     b.step("check-hip-kernel-contract-host", "Compile the complete HIP contract registry with inert kernels").dependOn(&host_runner.step);
 }
 
-/// Inkling 2's HIP attention launches over the HIP backend `hip_mod`.
-fn inkling2(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module) *std.Build.Module {
-    const root = b.path("zig/src/families/inkling2/hip_attention.zig");
-    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = &.{.{ .name = "hip", .module = hip_mod }} });
+/// The family files Inkling 2's HIP launchers and state share (config, plan, names, loop, weights), in one module.
+fn family(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module) *std.Build.Module {
+    const root = b.path("zig/src/families/inkling2/hip_family.zig");
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "core", .module = hip_mod.import_table.get("core").? }, .{ .name = "hip", .module = hip_mod } };
+    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
 }
 
-/// Inkling 2 Mini's HIP stream state rooted at `root`, over the HIP backend `hip_mod` (its runtime only, no kernels).
-fn state(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, root: []const u8) *std.Build.Module {
+/// Inkling 2's HIP attention launches over the HIP backend `hip_mod` and the family module `fam`.
+fn inkling2(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module) *std.Build.Module {
+    const root = b.path("zig/src/families/inkling2/hip_attention.zig");
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_family", .module = fam } };
+    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
+}
+
+/// Inkling 2 Mini's HIP stream state rooted at `root`, over `hip_mod` (its runtime only), `fam` and the attention plan.
+fn state(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module, root: []const u8) *std.Build.Module {
     return b.createModule(.{
         .root_source_file = b.path(root),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "core", .module = hip_mod.import_table.get("core").? } },
+        .imports = &.{
+            .{ .name = "hip", .module = hip_mod },
+            .{ .name = "core", .module = hip_mod.import_table.get("core").? },
+            .{ .name = "inkling2_family", .module = fam },
+            .{ .name = "inkling2_hip", .module = inkling2(b, target, optimize, hip_mod, fam) },
+        },
     });
 }
 
@@ -169,16 +184,17 @@ fn refusals(b: *std.Build, family_mod: *std.Build.Module) *std.Build.Module {
     });
 }
 
-/// Inkling 2's HIP loop launches (message, gate) over the HIP backend `hip_mod`.
-fn inkling2Loop(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module) *std.Build.Module {
+/// Inkling 2's HIP loop launches (message, gate) over the HIP backend `hip_mod` and the family module `fam`.
+fn inkling2Loop(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module) *std.Build.Module {
     const root = b.path("zig/src/families/inkling2/hip_loop.zig");
-    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = &.{.{ .name = "hip", .module = hip_mod }} });
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_family", .module = fam } };
+    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
 }
 
-/// Inkling 2's HIP expert launches over the HIP backend `hip_mod`; `core` reads the fixture headers its tests check.
-fn inkling2Experts(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module) *std.Build.Module {
+/// Inkling 2's HIP expert launches over `hip_mod` and `fam`; `core` reads the fixture headers its tests check.
+fn inkling2Experts(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module) *std.Build.Module {
     const root = b.path("zig/src/families/inkling2/hip_experts.zig");
-    const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "core", .module = hip_mod.import_table.get("core").? } };
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "core", .module = hip_mod.import_table.get("core").? }, .{ .name = "inkling2_family", .module = fam } };
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
 }
 
@@ -214,6 +230,8 @@ fn runner(
         .optimize = optimize,
         .imports = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "glm_ocr_kernels", .module = shaders } },
     });
+    const core_mod = hip_mod.import_table.get("core").?;
+    const fam = family(b, target, optimize, hip_mod);
     return b.addExecutable(.{ .name = "tf-hip-kernel-contract", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_main.zig"),
         .target = target,
@@ -221,15 +239,15 @@ fn runner(
         .link_libc = true,
         .imports = &.{
             .{ .name = "hip", .module = hip_mod },
-            .{ .name = "core", .module = hip_mod.import_table.get("core").? },
+            .{ .name = "core", .module = core_mod },
             .{ .name = "hip_controls", .module = ctl },
             .{ .name = "glm_ocr_ops", .module = ocr_ops },
             .{ .name = "lighton_ocr", .module = lighton_mod },
-            .{ .name = "inkling2_hip", .module = inkling2(b, target, optimize, hip_mod) },
-            .{ .name = "inkling2_loop_hip", .module = inkling2Loop(b, target, optimize, hip_mod) },
-            .{ .name = "inkling2_experts_hip", .module = inkling2Experts(b, target, optimize, hip_mod) },
+            .{ .name = "inkling2_hip", .module = inkling2(b, target, optimize, hip_mod, fam) },
+            .{ .name = "inkling2_loop_hip", .module = inkling2Loop(b, target, optimize, hip_mod, fam) },
+            .{ .name = "inkling2_experts_hip", .module = inkling2Experts(b, target, optimize, hip_mod, fam) },
             .{ .name = "inkling2_loop_model", .module = loopModel(b, target, optimize) },
-            .{ .name = "qwen_hip_vision", .module = @import("lighton_hip.zig").vision(b, target, optimize, hip_mod, hip_mod.import_table.get("core").?, lighton_mod.import_table.get("lanes").?, lighton_mod.import_table.get("hip_serve").?) },
+            .{ .name = "qwen_hip_vision", .module = @import("lighton_hip.zig").vision(b, target, optimize, hip_mod, core_mod, lighton_mod.import_table.get("lanes").?, lighton_mod.import_table.get("hip_serve").?) },
         },
     }) });
 }

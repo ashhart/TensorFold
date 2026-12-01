@@ -1,12 +1,13 @@
 //! Inkling 2 Mini's HIP snapshots on gfx1151 (only `inkling2-hip-state-test` runs this): every byte after a restore.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
-const loop = @import("loop.zig");
+const family = @import("inkling2_family");
+const config = family.config;
+const loop = family.loop;
 const snapshot = @import("hip_snapshot.zig");
 const engine = @import("hip_engine.zig");
 const host = @import("hip_engine_test.zig");
-const config_test = @import("config_test.zig");
+const config_test = family.config_test;
 const t = std.testing;
 
 const Gpu = struct {
