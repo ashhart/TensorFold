@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from . import settings as settings_mod
 from .gate import Busy
 from .server_http import (
     ENGINE_SETTINGS,
+    owner_request,
 )
+
+# the Myelin Hive's trust: who may sign the kernels this machine accepts, and whether it listens at all
+OWNER_SETTINGS = ("myelin_hive", "myelin_hive_publishers")
 
 
 def install(app, eng, gate, s, save_settings, user_settings) -> None:
@@ -19,9 +23,13 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
         return user_settings()
 
     @app.put("/api/settings")
-    def put_settings(body: dict[str, Any]):
+    def put_settings(body: dict[str, Any], request: Request):
         try:
             patch = settings_mod.validate(body)
+            if any(k in patch for k in OWNER_SETTINGS) and not owner_request(
+                    request.client.host if request.client else None, request.headers):
+                raise HTTPException(403, "the Myelin Hive's settings change from this machine only, not through a share"
+                                         " link or a proxy")
             if patch.get("extra_args"):
                 from . import native
                 binary = native.find_binary()

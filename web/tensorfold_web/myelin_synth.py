@@ -94,6 +94,16 @@ def parse_synthesis_reply(text: str) -> tuple[str, str, str | None]:
     return hyp, lbl, src
 
 
+def load_is_idle(data: object) -> bool:
+    """The engine's /v1/load publishes `running` and `waiting`; idle needs both present and zero."""
+    if not isinstance(data, dict):
+        return False
+    running, waiting = data.get("running"), data.get("waiting")
+    if isinstance(running, bool) or isinstance(waiting, bool):
+        return False
+    return isinstance(running, int) and isinstance(waiting, int) and running == 0 and waiting == 0
+
+
 def compact_diff(before: str, after: str, max_lines: int = 24) -> str:
     """Produces a short unified diff snippet for UI auditability."""
     diff = list(difflib.unified_diff(
@@ -110,7 +120,7 @@ def compact_diff(before: str, after: str, max_lines: int = 24) -> str:
 
 
 class SelfSynthesizer:
-    """Coordinates idle-guarded autonomous Metal 4 kernel synthesis through Myelin's 0-ULP sandbox."""
+    """Asks a model for faster kernels while the engine is idle; the engine installs one only if its output bytes match."""
 
     def __init__(
         self,
@@ -254,16 +264,14 @@ class SelfSynthesizer:
         return {"Authorization": f"Bearer {key}"} if key else {}
 
     def _is_engine_idle(self, client: httpx.Client, root: str) -> bool:
+        """Idle only when the engine's /v1/load says nothing runs or waits; any doubt counts as busy."""
         try:
             r = client.get(f"{root}/v1/load", headers=self._engine_headers(), timeout=3.0)
-            if r.status_code == 200:
-                data = r.json()
-                active = int(data.get("active", 0) or data.get("in_flight", 0) or 0)
-                queued = int(data.get("queued", 0) or 0)
-                return active == 0 and queued == 0
-        except httpx.HTTPError:
-            return True
-        return True
+            if r.status_code != 200:
+                return False
+            return load_is_idle(r.json())
+        except (httpx.HTTPError, ValueError):
+            return False
 
     def _pick_target(self, status: dict[str, Any], cfg: SynthConfig) -> tuple[str, int, dict[str, Any]] | None:
         opens = status.get("open_kernels") or []

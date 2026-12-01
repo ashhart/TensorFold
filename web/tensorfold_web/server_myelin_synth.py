@@ -5,16 +5,24 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 
 from . import settings as settings_mod
 from .myelin_synth import SelfSynthesizer
+from .server_http import owner_request
+
+NOT_OWNER = "the Myelin synthesizer is configured and run from this machine only, not through a share link or a proxy"
+
+
+def owner_only(request: Request) -> None:
+    if not owner_request(request.client.host if request.client else None, request.headers):
+        raise HTTPException(403, NOT_OWNER)
 
 
 def install(app: FastAPI, s: settings_mod.Settings, eng: Any) -> SelfSynthesizer:
     def _auto_publish(kind: str, tid: int) -> None:
         hive = getattr(app.state, "myelin_hive", None)
-        if hive is None or not hive._config.get("auto_publish"):
+        if hive is None or not hive.auto_publish():
             return
         if kind == "open":
             hive.publish_from_engine(open_id=tid)
@@ -30,11 +38,13 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any) -> SelfSynthesizer
 
     @app.post("/api/myelin/synth/config")
     async def myelin_synth_config(request: Request):
+        owner_only(request)
         body = await request.json() if (await request.body()) else {}
         return synth.configure(body if isinstance(body, dict) else {})
 
     @app.post("/api/myelin/synth/step")
     async def myelin_synth_step(request: Request):
+        owner_only(request)
         raw = await request.body()
         body = await request.json() if raw else {}
         kind = body.get("target_kind") if isinstance(body, dict) else None
