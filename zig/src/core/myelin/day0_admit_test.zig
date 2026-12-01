@@ -109,24 +109,114 @@ test "Day-0 refuses what its kernels do not do: GELU, a live window, biases, wid
     try t.expect((try admit.config(arena.allocator(), qwen, &why)) != null);
 }
 
-test "Day-0 reads only its own tensors, BF16, at the config's shapes" {
+test "Day-0 reads only its own tensors, at the config's dtypes and shapes" {
     const c: admit.Config = .{ .hidden = 64, .intermediate = 192, .layers = 2, .heads = 4, .kv_heads = 2, .head_dim = 16, .vocab = 100, .max_pos = 128, .eps = 1e-5, .rope_theta = 1e4, .llama3 = null, .tie_embeddings = true };
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try t.expect(try admit.tensor(a, c, "model.embed_tokens.weight", true, &.{ 100, 64 }) == null);
-    try t.expect(try admit.tensor(a, c, "model.layers.1.self_attn.k_proj.weight", true, &.{ 32, 64 }) == null);
-    try t.expect(try admit.tensor(a, c, "model.layers.0.mlp.down_proj.weight", true, &.{ 64, 192 }) == null);
-    const refused = [_]struct { []const u8, bool, []const usize }{
-        .{ "model.layers.0.self_attn.q_norm.weight", true, &.{16} }, // Qwen3's q norm
-        .{ "model.layers.0.pre_feedforward_layernorm.weight", true, &.{64} }, // Gemma's extra norms
-        .{ "model.layers.2.mlp.up_proj.weight", true, &.{ 192, 64 } }, // past num_hidden_layers
-        .{ "model.layers.01.mlp.up_proj.weight", true, &.{ 192, 64 } },
-        .{ "lm_head.weight", true, &.{ 100, 64 } }, // tied: the embedding is the head
-        .{ "model.layers.0.self_attn.k_proj.weight", true, &.{ 64, 64 } }, // a key projection of the wrong width
-        .{ "model.layers.0.self_attn.k_proj.weight", false, &.{ 32, 64 } },
-        .{ "model.layers.0.self_attn.rotary_emb.inv_freq", false, &.{8} },
+    try t.expect(try admit.tensor(a, c, "model.embed_tokens.weight", .bf16, &.{ 100, 64 }) == null);
+    try t.expect(try admit.tensor(a, c, "model.layers.1.self_attn.k_proj.weight", .bf16, &.{ 32, 64 }) == null);
+    try t.expect(try admit.tensor(a, c, "model.layers.0.mlp.down_proj.weight", .bf16, &.{ 64, 192 }) == null);
+    try t.expect(try admit.tensor(a, c, "model.layers.0.self_attn.q_norm.weight", .bf16, &.{16}) == null); // Qwen3's q norm
+    const refused = [_]struct { []const u8, admit.Dtype, []const usize }{
+        .{ "model.layers.0.self_attn.q_norm.weight", .bf16, &.{64} }, // a q norm wider than a head
+        .{ "model.layers.0.pre_feedforward_layernorm.weight", .bf16, &.{64} }, // Gemma's extra norms
+        .{ "model.layers.2.mlp.up_proj.weight", .bf16, &.{ 192, 64 } }, // past num_hidden_layers
+        .{ "model.layers.01.mlp.up_proj.weight", .bf16, &.{ 192, 64 } },
+        .{ "lm_head.weight", .bf16, &.{ 100, 64 } }, // tied: the embedding is the head
+        .{ "model.layers.0.self_attn.k_proj.weight", .bf16, &.{ 64, 64 } }, // a key projection of the wrong width
+        .{ "model.layers.0.self_attn.k_proj.weight", .other, &.{ 32, 64 } },
+        .{ "model.layers.0.self_attn.k_proj.weight", .u32, &.{ 32, 8 } }, // codes in a model with no quantization
+        .{ "model.layers.0.self_attn.k_proj.scales", .bf16, &.{ 32, 1 } },
+        .{ "model.layers.0.mlp.gate.weight", .bf16, &.{ 8, 64 } }, // a router in a dense model
+        .{ "model.layers.0.self_attn.rotary_emb.inv_freq", .other, &.{8} },
     };
     for (refused) |r| try t.expect(try admit.tensor(a, c, r[0], r[1], r[2]) != null);
     try t.expect(admit.biases(true, true, true) and admit.biases(false, false, false) and !admit.biases(true, false, true));
+}
+
+const qwen3_moe_4bit =
+    \\{"model_type": "qwen3_moe", "hidden_size": 2048, "intermediate_size": 6144, "num_hidden_layers": 48,
+    \\ "num_attention_heads": 32, "num_key_value_heads": 4, "head_dim": 128, "vocab_size": 151936,
+    \\ "max_position_embeddings": 40960, "rms_norm_eps": 1e-06, "rope_theta": 1000000.0, "hidden_act": "silu",
+    \\ "tie_word_embeddings": false, "attention_bias": false, "num_experts": 128, "num_experts_per_tok": 8,
+    \\ "moe_intermediate_size": 768, "norm_topk_prob": true, "decoder_sparse_step": 1, "mlp_only_layers": [],
+    \\ "router_aux_loss_coef": 0.001, "output_router_logits": false, "use_sliding_window": false, "sliding_window": null,
+    \\ "max_window_layers": 48, "quantization": {"group_size": 64, "bits": 4}, "quantization_config": {"group_size": 64, "bits": 4}}
+;
+
+test "Day-0 admits MLX affine 4/8-bit and Top-K experts, each value given" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var why: []const u8 = "";
+    const c = (try admit.config(arena.allocator(), qwen3_moe_4bit, &why)) orelse {
+        std.debug.print("refused: {s}\n", .{why});
+        return error.Refused;
+    };
+    try t.expectEqual(admit.Quant{ .bits = 4, .group = 64 }, c.quant.?);
+    try t.expectEqual(admit.Moe{ .experts = 128, .top_k = 8, .width = 768, .norm_topk = true }, c.moe.?);
+    const mixtral = try std.mem.replaceOwned(u8, t.allocator, mistral, "\"sliding_window\": null", "\"sliding_window\": null, \"num_local_experts\": 8, \"num_experts_per_tok\": 2");
+    defer t.allocator.free(mixtral);
+    const m = (try admit.config(arena.allocator(), mixtral, &why)) orelse return error.Refused;
+    try t.expectEqual(admit.Moe{ .experts = 8, .top_k = 2, .width = 14336, .norm_topk = true }, m.moe.?);
+}
+
+test "Day-0 refuses quantization and experts its kernels do not do, by name" {
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "\"quantization\": {\"group_size\": 64, \"bits\": 4}", "\"quantization\": {\"group_size\": 64, \"bits\": 4, \"model.layers.0.mlp.gate\": {\"group_size\": 64, \"bits\": 8}}", "model.layers.0.mlp.gate" },
+        .{ "\"quantization\": {\"group_size\": 64, \"bits\": 4}", "\"quantization\": {\"group_size\": 64, \"bits\": 3}", "4 or 8" },
+        .{ "\"quantization\": {\"group_size\": 64, \"bits\": 4}", "\"quantization\": {\"group_size\": 16, \"bits\": 4}", "32, 64 or 128" },
+        .{ "\"quantization\": {\"group_size\": 64, \"bits\": 4}", "\"quantization\": {\"group_size\": 64, \"bits\": 4, \"mode\": \"mxfp4\"}", "affine" },
+        .{ "\"quantization_config\": {\"group_size\": 64, \"bits\": 4}", "\"quantization_config\": {\"group_size\": 32, \"bits\": 4}", "equal to quantization" },
+        .{ "\"norm_topk_prob\": true, ", "", "norm_topk_prob" },
+        .{ "\"num_experts\": 128", "\"num_experts\": 512", "256 experts" },
+        .{ "\"num_experts_per_tok\": 8", "\"num_experts_per_tok\": 32", "top 1 to 16" },
+        .{ "\"mlp_only_layers\": []", "\"mlp_only_layers\": [0]", "mlp_only_layers" },
+        .{ "\"decoder_sparse_step\": 1", "\"decoder_sparse_step\": 2", "decoder_sparse_step" },
+        .{ "\"router_aux_loss_coef\": 0.001", "\"shared_expert_intermediate_size\": 5632", "shared_expert_intermediate_size" },
+    };
+    for (cases) |cs| {
+        const raw = try std.mem.replaceOwned(u8, t.allocator, qwen3_moe_4bit, cs[0], cs[1]);
+        defer t.allocator.free(raw);
+        try t.expect(!std.mem.eql(u8, raw, qwen3_moe_4bit));
+        try expectRefused(raw, cs[2]);
+    }
+    const dense_moe_key = try std.mem.replaceOwned(u8, t.allocator, mistral, "\"sliding_window\": null", "\"sliding_window\": null, \"num_experts_per_tok\": 2");
+    defer t.allocator.free(dense_moe_key);
+    try expectRefused(dense_moe_key, "num_experts_per_tok");
+}
+
+test "Day-0 reads MLX codes, scales and biases and expert banks at the config's shapes only" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var why: []const u8 = "";
+    const c = (try admit.config(a, qwen3_moe_4bit, &why)) orelse return error.Refused;
+    const ok = [_]struct { []const u8, admit.Dtype, []const usize }{
+        .{ "model.embed_tokens.weight", .u32, &.{ 151936, 256 } }, // 2048 inputs of 4 bits: 256 words
+        .{ "model.embed_tokens.scales", .bf16, &.{ 151936, 32 } },
+        .{ "lm_head.biases", .bf16, &.{ 151936, 32 } },
+        .{ "model.layers.47.self_attn.o_proj.weight", .u32, &.{ 2048, 512 } },
+        .{ "model.layers.0.self_attn.k_norm.weight", .bf16, &.{128} },
+        .{ "model.layers.0.mlp.gate.weight", .u32, &.{ 128, 256 } },
+        .{ "model.layers.0.mlp.experts.127.down_proj.weight", .u32, &.{ 2048, 96 } },
+        .{ "model.layers.0.mlp.experts.0.gate_proj.scales", .bf16, &.{ 768, 32 } },
+        .{ "model.layers.3.mlp.switch_mlp.up_proj.weight", .u32, &.{ 128, 768, 256 } },
+        .{ "model.layers.3.mlp.switch_mlp.down_proj.biases", .bf16, &.{ 128, 2048, 12 } },
+        .{ "model.layers.0.self_attn.q_proj.weight", .bf16, &.{ 4096, 2048 } }, // a layer MLX left in BF16
+    };
+    for (ok) |r| if (try admit.tensor(a, c, r[0], r[1], r[2])) |no| {
+        std.debug.print("refused {s}: {s}\n", .{ r[0], no });
+        return error.Refused;
+    };
+    const refused = [_]struct { []const u8, admit.Dtype, []const usize }{
+        .{ "model.layers.0.mlp.experts.128.up_proj.weight", .u32, &.{ 768, 256 } }, // past num_experts
+        .{ "model.layers.0.mlp.experts.0.up_proj.weight", .u32, &.{ 768, 512 } }, // 8-bit codes in a 4-bit model
+        .{ "model.layers.0.mlp.experts.0.up_proj.scales", .bf16, &.{ 768, 24 } }, // a group width other than 64
+        .{ "model.layers.0.mlp.gate_proj.weight", .u32, &.{ 6144, 256 } }, // a dense MLP in an experts model
+        .{ "model.layers.0.mlp.shared_expert.gate_proj.weight", .u32, &.{ 5632, 256 } },
+        .{ "model.layers.0.self_attn.q_norm.weight", .u32, &.{128} },
+        .{ "model.layers.3.mlp.switch_mlp.up_proj.weight", .u32, &.{ 64, 768, 256 } },
+    };
+    for (refused) |r| try t.expect(try admit.tensor(a, c, r[0], r[1], r[2]) != null);
 }
