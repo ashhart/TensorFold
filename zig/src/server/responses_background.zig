@@ -90,6 +90,15 @@ pub const Manager = struct {
         return true;
     }
 
+    /// Marks a queued or running background job cancelled for generic `/v1/requests/{id}/cancel`.
+    pub fn stopJob(m: *Manager, io: std.Io, id: []const u8, owner: ?[32]u8) bool {
+        m.mutex.lockUncancelable(io);
+        defer m.mutex.unlock(io);
+        const j = m.find(id, owner) orelse return false;
+        j.stop();
+        return true;
+    }
+
     /// Cancels `id` and waits briefly for its end; the response as it stands if still running, null if it ended.
     fn cancel(m: *Manager, io: std.Io, a: Allocator, id: []const u8, owner: ?[32]u8) ?Value {
         m.mutex.lockUncancelable(io);
@@ -315,4 +324,63 @@ test "the cancel route names one response id, and only stream=true asks for a st
     try std.testing.expect(streamAsked("/v1/responses/r?include=x&stream=1"));
     for ([_][]const u8{ "/v1/responses/r", "/v1/responses/r?stream=false", "/v1/responses/r?streams=true" }) |p|
         try std.testing.expect(!streamAsked(p));
+}
+
+test "API-5: /v1/requests/{resp_id}/cancel stops a queued background job, its owner's only, as the docs say" {
+    const t = std.testing;
+    const late = @import("late_system_test.zig");
+    var text: late.DropLate = .{};
+    var backend: late.Capture = .{};
+    defer t.allocator.free(backend.prompt);
+    const srv = try Server.init(t.allocator, t.io, backend.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const job = try srv.gpa.create(Job);
+    job.* = .{
+        .srv = srv,
+        .arena = .init(srv.gpa),
+        .id = "resp_pre_alias_api5",
+        .key = @splat(0x11), // another key's job first
+        .t = .{ .chat = .null, .echo = try json.newObject(a), .added = &.{}, .store = false, .stream = false, .background = true, .format = null, .rows_if_offered = false },
+    };
+    defer {
+        _ = srv.background_jobs.jobs.pop();
+        job.free();
+    }
+    try srv.background_jobs.jobs.append(srv.gpa, job);
+
+    const Post = struct {
+        /// The cancel route's status line for this job over a socket pair, sent with no key.
+        fn status(s: *Server, ga: Allocator, buf: *[512]u8) ![]const u8 {
+            const platform = @import("sys");
+            var pair: [2]platform.posix.socket_t = undefined;
+            if (@import("builtin").os.tag == .windows) try platform.posix.socketpair(&pair) else try t.expectEqual(@as(c_int, 0), platform.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair));
+            defer _ = platform.posix.system.close(pair[0]);
+            defer _ = platform.posix.system.close(pair[1]);
+            const req = "POST /v1/requests/resp_pre_alias_api5/cancel HTTP/1.1\r\nHost: t\r\nContent-Length: 0\r\n\r\n";
+            try t.expectEqual(@as(isize, @intCast(req.len)), platform.posix.system.write(pair[0], req.ptr, req.len));
+            var conn = try Conn.init(t.allocator, pair[1], "127.0.0.1");
+            defer conn.deinit();
+            conn.timeouts = .{ .idle_ms = 2000, .read_ms = 2000, .write_ms = 2000 };
+            try t.expectEqual(@import("http_conn.zig").Outcome.ready, try conn.readRequest(ga, false));
+            routes.dispatch(s, &conn, ga);
+            const n = platform.posix.system.read(pair[0], buf, buf.len);
+            if (n < 12) return error.TestNoReply;
+            return buf[0..12];
+        }
+    };
+    var buf: [512]u8 = undefined;
+    try t.expectEqualStrings("HTTP/1.1 404", try Post.status(srv, a, &buf));
+    try t.expect(!job.cancelled);
+    job.key = null; // now the requester's (no key)
+    try t.expectEqualStrings("HTTP/1.1 200", try Post.status(srv, a, &buf));
+    try t.expect(job.cancelled);
+    try t.expect(job.dropped.load(.acquire));
 }

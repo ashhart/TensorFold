@@ -30,7 +30,7 @@ pub fn attach(r: anytype, reply: *chat.Reply) Allocator.Error!?[]Value {
     }
     // max_tokens cut a call the stream had begun: the whole reply returns it cut too, as the stream did (#1238)
     const cut = if (!r.plan.policy.single and std.mem.eql(u8, reply.finish_reason, "length")) try tool_stream.cutCalls(r.a, reply.content, tools) else null;
-    if (cut != null) reply.content = try @import("reply_text.zig").cutProse(r.a, reply.content);
+    if (cut != null) reply.content = try tool_stream.cutProse(r.a, reply.content, tools);
     const found = cut orelse parsed.calls;
     const cut_call: ?*json.Object = if (cut) |list| if (list.len > 0) list[list.len - 1].object else null else null;
     const calls = (if (r.turn != null) cortheon.clientCalls(found) else found) orelse {

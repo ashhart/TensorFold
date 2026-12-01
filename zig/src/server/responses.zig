@@ -517,9 +517,9 @@ pub const Reply = struct {
         try r.put(final, "output", try r.itemsValue());
         try r.put(final, "error", .{ .object = e });
         r.final = .{ .object = final };
+        if (r.keep and r.streaming) r.store(.{ .object = final }); // finished; its stream named it (a whole reply errs)
         try r.event("response.failed", &.{.{ "response", .{ .object = final } }});
     }
-
     /// One chat-completion stream event (null: its ``[DONE]``).
     fn chunk(r: *Reply, payload: ?Value) E!void {
         if (r.final != null) return;

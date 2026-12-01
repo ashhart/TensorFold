@@ -29,7 +29,7 @@ const At = struct {
 const Step = struct { name: []const u8, site: []const u8, run: *const fn (Allocator, *const At) anyerror!void };
 
 fn closePending(a: Allocator, at: *const At) !void {
-    std.mem.doNotOptimizeAway(try reply_text.closeWhere(a, reply_text.decodeText, at.model, at.ids, scan.think_end));
+    std.mem.doNotOptimizeAway(try reply_text.closeWhere(a, reply_text.decodeText, at.model, at.ids, scan.think_end, 0));
 }
 fn minimaxDsml(a: Allocator, at: *const At) !void {
     std.mem.doNotOptimizeAway((try tool_minimax.dsml(a, at.text, at.tools)).len);
