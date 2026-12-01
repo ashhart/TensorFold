@@ -46,8 +46,8 @@ pub const Checkpoint = struct {
     files: table.Files,
     main: Table,
     names: Names,
-    /// The single MTP source selection, shared with preflight's byte accounting.
-    mtp_source: table.MtpSource,
+    /// The single MTP source selection, shared with preflight's byte accounting; null when there is no head.
+    mtp_source: ?table.MtpSource,
 
     /// Reads config.json and maps the model's own safetensors files.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Checkpoint {
@@ -75,8 +75,8 @@ pub const Checkpoint = struct {
             std.log.err("{s}: {t} in a bf16 checkpoint, whose text tensors are all BF16", .{ key, (main.peek(key) orelse unreachable).dtype });
             return error.UnexpectedTensor;
         };
-        const own = main.has("mtp.norm_e.weight") or main.has("mtp.pre_fc_norm_embedding.weight");
-        const mtp_source = files.mtpSource(own).?;
+        // one selection, from one presence test: preflight calls the same function for its byte count
+        const mtp_source = try files.mtpSource(gpa, io);
         return .{ .gpa = gpa, .io = io, .config = cfg, .files = files, .main = main, .names = names, .mtp_source = mtp_source };
     }
 
@@ -183,15 +183,13 @@ pub const Checkpoint = struct {
     /// The MTP layer from an MTP side file or the model's own shards; null when absent.
     pub fn mtp(c: *const Checkpoint) !?host.Mtp {
         if (c.config.quant == .bf16 and !c.config.modelopt) {
-            const present = !c.mtp_source.main or c.main.has("mtp.norm_e.weight") or c.main.has("mtp.pre_fc_norm_embedding.weight");
-            if (!present) return null;
             if (c.spec().mtp_layers > 0) {
                 std.log.err("a bf16 checkpoint's MTP head is not read: its config declares {d} MTP layers", .{c.spec().mtp_layers});
                 return error.UnexpectedTensor;
             }
         }
         // The source was selected in `open`; preflight selects the same one for `deviceBytes`.
-        const source = c.mtp_source;
+        const source = c.mtp_source orelse return null;
         var opened: ?Table = null;
         errdefer if (opened) |*o| o.close(c.io);
         var t: *const Table = &c.main;

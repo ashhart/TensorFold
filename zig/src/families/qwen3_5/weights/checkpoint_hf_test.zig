@@ -311,7 +311,7 @@ test "textBytes counts the text tower and the head, not the vision tower or the 
     while (it.next()) |k| if (std.mem.startsWith(u8, k.*, M) or std.mem.eql(u8, k.*, "lm_head.weight")) {
         want += (try ck.main.get(k.*)).bytes.len;
     };
-    try std.testing.expectEqual(want, try table.textBytes(gpa, io, root));
+    try std.testing.expectEqual(want, try table.textBytes(gpa, io, root, 0));
     try std.testing.expect(want < (try ck.main.get("model.visual.patch_embed.proj.weight")).bytes.len + want);
 }
 
@@ -349,7 +349,7 @@ test "a shard the index names only for vision tensors is not opened, even when i
     for (files.model) |p| try std.testing.expect(std.mem.indexOf(u8, p, "vision") == null);
     var ck = try checkpoint.Checkpoint.open(gpa, io, root);
     ck.close();
-    try std.testing.expect(try table.textBytes(gpa, io, root) > 0);
+    try std.testing.expect(try table.textBytes(gpa, io, root, 0) > 0);
 }
 
 test "device bytes count a ModelOpt checkpoint's widened tables, not its stored bytes" {
