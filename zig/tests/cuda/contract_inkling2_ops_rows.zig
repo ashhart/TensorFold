@@ -129,8 +129,8 @@ pub fn dotSpec(d: Dot, tiles: bool, short: bool, offset: bool) c.Spec {
         .proj => &.{ .{ .rows = 16, .n = 384, .k = 2304 }, .{ .rows = 1, .n = 3072, .k = 2304 }, .{ .rows = 128, .n = 24, .k = 2304 }, .{ .rows = 128, .n = 384, .k = 2304 }, .{ .rows = 64, .n = 2304, .k = 3072 }, .{ .rows = 4, .n = 2304, .k = 3072 } },
     };
     // bf16: 129 rows on, 32 outputs on (sinks stay on tf_ink2_rowdot); k 127/129 and 24 outputs take the fallback
-    const wide: []const c.Shape = if (d == .proj)
-        &.{ .{ .rows = 129, .n = 384, .k = 2304 }, .{ .rows = 2048, .n = 384, .k = 2304 }, .{ .rows = 129, .n = 40, .k = 2304 }, .{ .rows = 160, .n = 3072, .k = 2304 }, .{ .rows = 257, .n = 2304, .k = 3072 }, .{ .rows = 2048, .n = 24, .k = 2304 }, .{ .rows = 129, .n = 384, .k = 127 }, .{ .rows = 129, .n = 384, .k = 129 } }
+    const wide: []const c.Shape = if (d == .proj) // the last two: DFlash2's absorb, fc and k/v_proj at up to 256 rows
+        &.{ .{ .rows = 129, .n = 384, .k = 2304 }, .{ .rows = 2048, .n = 384, .k = 2304 }, .{ .rows = 129, .n = 40, .k = 2304 }, .{ .rows = 160, .n = 3072, .k = 2304 }, .{ .rows = 257, .n = 2304, .k = 3072 }, .{ .rows = 2048, .n = 24, .k = 2304 }, .{ .rows = 129, .n = 384, .k = 127 }, .{ .rows = 129, .n = 384, .k = 129 }, .{ .rows = 200, .n = 2304, .k = 9216 }, .{ .rows = 256, .n = 1024, .k = 2304 } }
     else if (d == .sink)
         &.{ .{ .rows = 129, .n = 64, .k = 2304 }, .{ .rows = 2048, .n = 64, .k = 2304 } }
     else if (d == .router)
