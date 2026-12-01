@@ -60,6 +60,8 @@ const route_k = @import("contract_route_rows.zig");
 const fexp_k = @import("contract_flashnext_fexp.zig");
 const fn_groups_k = @import("contract_flashnext_groups.zig");
 const q35_contiguous = @import("contract_q35_contiguous.zig");
+const ink2_dflash2_k = @import("contract_inkling2_dflash2.zig");
+const ink = @import("inkling2");
 const contract = core.contract;
 const g = contract.gates;
 const kk = cuda.kernels;
@@ -563,6 +565,20 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer mtp_rows.destroy();
     const weight_only = try @import("contract_weight_only_suite.zig").Suite.create(a, gpu, s, &kernels);
     defer weight_only.destroy(a);
+    var ink2_dflash2 = try ink.cuda_dflash2_ops.Kernels.load(gpu.d);
+    defer ink2_dflash2.unload();
+    var ink2_dflash2_probes: [ink2_dflash2_k.entries.len]ink2_dflash2_k.Probe = undefined;
+    for (&ink2_dflash2_probes, ink2_dflash2_k.entries) |*probe, entry| probe.* = .{
+        .a = a,
+        .arena = .init(a),
+        .rig = .{ .gpu = gpu, .s = s },
+        .kernels = &ink2_dflash2,
+        .controls = &mods[5],
+        .entry = entry,
+    };
+    defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
+    for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());
+
     const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, a, &kernels, &affine4, cap);
     defer families.deinit();
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one

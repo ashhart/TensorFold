@@ -318,6 +318,12 @@ test "--drafter opens only a family that takes one" {
     try std.testing.expect(family(Mtp, .{ .dir = "d", .model_type = "m" }) == null);
 }
 
+test "Inkling 2 Mini admits its external DFlash2 checkpoint" {
+    const F = @import("inkling2").native;
+    try std.testing.expect(F.takes_drafter);
+    try std.testing.expect(family(F, .{ .dir = "target", .model_type = F.model_type, .drafter = "dflash2" }) == null);
+}
+
 test "--kv-cache fp8 opens only a family whose options take it" {
     const Bf16 = struct {
         pub const Options = struct { context: usize };

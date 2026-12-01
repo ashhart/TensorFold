@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const config = @import("config.zig");
+const plan = @import("plan.zig");
 const ops = @import("ops.zig");
 const attention = @import("kernels.zig");
 const modelopt = @import("modelopt.zig");
@@ -19,6 +20,11 @@ const max_slots = engine.max_slots;
 pub const Chain = struct { slot: usize, p0: usize, tokens: []const u32 };
 
 const max_tiles = 128;
+/// External target taps name visit slots; the last tap is the final norm rather than a visit.
+fn tapChannel(visit: plan.Visit) ?usize {
+    const channel = std.mem.indexOfScalar(u32, &engine.tap_layers, visit.cache_slot) orelse return null;
+    return if (channel < engine.tap_layers.len - 1) channel else null;
+}
 
 /// A stream's rows of the shared scratch.
 const Part = struct { slot: usize, p0: usize, row0: usize, n: usize };
@@ -90,6 +96,10 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
             g.n_tiles[kind] = try attention.tiles(segs[g.first..][0..g.n], layer.q / layer.kv, tiles[at..][0..max_tiles]);
         }
     }
+    if (m.taps != 0) {
+        m.feature_count = chains.len;
+        for (parts[0..chains.len], 0..) |part, i| m.feature_parts[i] = .{ .slot = part.slot, .p0 = part.p0, .row0 = part.row0, .n = part.n };
+    }
     if (!record and heads > window_rows * chains.len) return error.BadLoopRows;
     if (head0 + heads > rows) return error.BadLoopRows;
     const ps = parts[0..chains.len];
@@ -119,6 +129,7 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
                 if (vi == tap) try @import("dspark_ops.zig").miniTap(dk, s, partial, m.s.taps, rows, channel, h);
             }
         }
+        if (m.taps != 0) if (tapChannel(visit)) |channel| try m.captureTap(s, partial, rows, 0, channel);
         const layer = m.w.p.at(visit.layer);
         const lw = &m.w.layers[visit.layer];
         if (visit.pass >= 2 and visit.layer == lp.core_start) {
@@ -271,12 +282,13 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
         }
     }
 
-    if (heads == 0 and m.s.taps == 0) return;
+    if (heads == 0 and m.s.taps == 0 and m.taps == 0) return;
     try ops.mix(&k.glue, s, m.mixArgs(m.s.blocks[0..n_blocks], partial, m.w.output_query, .{ m.w.norm, m.w.norm, m.w.norm }, m.s.hidden, 1, true, rows));
     if (m.s.taps != 0) {
         const dk = if (k.draft) |*dk| dk else return error.DSparkKernelsMissing;
         try @import("dspark_ops.zig").miniTap(dk, s, m.s.hidden, m.s.taps, rows, dspark.taps.len - 1, h);
     }
+    if (m.taps != 0) try m.captureTap(s, m.s.hidden, rows, 0, engine.tap_layers.len - 1);
     if (heads == 0) return;
     try ops.rowdot(&k.glue, s, m.s.hidden + head0 * h * 2, m.w.unembed, m.s.logits, heads, c.unpadded_vocab, h, false, false);
     try loop_math.roundBf16(&k.loop, s, m.s.logits, m.s.logits, heads * c.unpadded_vocab);
@@ -321,4 +333,22 @@ test "groupsOf: streams join while their rows fit split_rows, a wider stream alo
     try t.expectEqual(Group{ .first = 0, .n = 3, .row0 = 0, .rows = 64, .last_pos = 114, .n_tiles = g[0].n_tiles }, g[0]);
     try t.expectEqual(Group{ .first = 3, .n = 1, .row0 = 64, .rows = 1, .last_pos = 7, .n_tiles = g[1].n_tiles }, g[1]);
     try t.expectEqual(Group{ .first = 4, .n = 1, .row0 = 65, .rows = 65, .last_pos = 64, .n_tiles = g[2].n_tiles }, g[2]);
+}
+
+test "DFlash2 target taps follow visit slots through repeated core layers" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var why: config.Why = .{};
+    const c = try config.parse(arena.allocator(), @import("config_test.zig").mini, &why);
+    var precisions: [24]plan.Precision = @splat(.nvfp4);
+    const p = try plan.build(&c.text, &precisions);
+    for (p.visits[0..p.n_visits]) |visit| {
+        const expected: ?usize = switch (visit.cache_slot) {
+            5 => 0,
+            23 => 1,
+            41 => 2,
+            else => null,
+        };
+        try std.testing.expectEqual(expected, tapChannel(visit));
+    }
 }
