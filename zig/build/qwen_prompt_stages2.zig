@@ -9,6 +9,9 @@ fn root(b: *std.Build, file: []const u8, parent: *std.Build.Module) *std.Build.M
 
 pub fn host(b: *std.Build, cuda: *std.Build.Module) void {
     const module = root(b, "zig/src/cuda/prompt_stages2_host_test.zig", cuda);
+    const source = b.addOptions();
+    source.addOption([]const u8, "cuda", @embedFile("../kernels/cuda/qmm_prefill.cu"));
+    module.addOptions("stages2_source", source);
     const test_ = b.addTest(.{ .root_module = module, .filters = &.{"prompt stages2:"} });
     b.step("test-qwen-prompt-stages2-host", "Exact prompt dispatch and two-CTA admission without a GPU").dependOn(&b.addRunArtifact(test_).step);
 }
