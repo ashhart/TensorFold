@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: Inkling 2 logits, top-1 pick and bf16 conversion kernels under the kernel contract (HIP-DOT-Q4, HIP-SOFTCAP-Z, HIP-TOP1), sharing the served argmax comparison; not served yet. Thanks @AbrahamCete.
+
 - ERNIE 5.5 CUDA tests: the DSA layer gate on synthetic weights, split across two ranks and unsplit. Thanks @Bizuayeu.
 
 - Inkling 2 CUDA: bf16 row dots on prompt chunks of 129 rows or more take 32 x 16 tiles, with the same sums. Thanks @jschmied.
