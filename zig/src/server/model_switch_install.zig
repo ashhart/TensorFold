@@ -134,17 +134,29 @@ pub fn healthy(sw: *const model_switch.Switch) bool {
 /// A request that borrows the engine outside the gate: counted before the transition, so a drain waits for it.
 pub const LeaseError = enum { draining, switching };
 
-pub fn enter(srv: *Server) ?LeaseError {
+/// One `enter` result: `taken` says whether the count is held, so a flag-off server never loses a count it never took.
+pub const Lease = struct {
+    taken: bool = false,
+    why: ?LeaseError = null,
+
+    pub fn release(self: Lease, srv: *Server) void {
+        if (self.taken) leave(srv);
+    }
+};
+
+/// `--allow-switch` only: without a switch there is nothing to protect and a plain server stays exactly `main`'s.
+pub fn enter(srv: *Server) Lease {
+    if (srv.switch_state == null) return .{}; // flag off: not counted, not refused, not in the stop drain
     _ = srv.generating.fetchAdd(1, .seq_cst);
     if (srv.draining.load(.seq_cst)) {
         _ = srv.generating.fetchSub(1, .seq_cst);
-        return .draining;
+        return .{ .why = .draining };
     }
     if (srv.switch_state) |sw| if (model_switch.switching(sw)) {
         _ = srv.generating.fetchSub(1, .seq_cst);
-        return .switching;
+        return .{ .why = .switching };
     };
-    return null;
+    return .{ .taken = true };
 }
 
 pub fn leave(srv: *Server) void {
