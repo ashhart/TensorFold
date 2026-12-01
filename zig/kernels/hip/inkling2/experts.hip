@@ -1,5 +1,6 @@
 // Inkling 2's routed experts on HIP under HIP-DOT-Q4: w13 gate/up with the softcapped SwiGLU, w2 down, the combine.
 #include "inkling2/experts.hpp"
+#include "inkling2/zmath.hpp"
 
 #include <type_traits>
 
@@ -58,8 +59,8 @@ __device__ __forceinline__ void ldsBarrier() {
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
 }
 
-__device__ __forceinline__ float lo16(uint32_t w) { return __uint_as_float(w << 16); }
-__device__ __forceinline__ float hi16(uint32_t w) { return __uint_as_float(w & 0xffff0000u); }
+using ink2z::hi16;
+using ink2z::lo16;
 
 // Chunk c of a row: wide rows load 16-byte words; narrow NVFP4 rows load 8-byte halves, a half past k its first again.
 template <bool Nv, bool Wide>
@@ -141,9 +142,7 @@ __device__ __forceinline__ float join(const float* a) {
         const float c2 = __shfl(a[0], base + 2), c3 = __shfl(a[0], base + 3);
         return P == kSeqJoin ? ((c0 + c1) + c2) + c3 : c0 + (c1 + (c2 + c3));
     } else {
-        // (c0 + c1) + (c2 + c3): lane j adds lane j ^ 1, then j ^ 2; addition commutes, so the lanes agree
-        float v = a[0] + __shfl_xor(a[0], 1);
-        return v + __shfl_xor(v, 2);
+        return ink2z::q4Join(a[0]);
     }
 }
 

@@ -4,6 +4,8 @@
 namespace ink2l {
 
 using ink2z::bf;
+using ink2z::hi16;
+using ink2z::lo16;
 using ink2z::tobf;
 using ink2z::zexp;
 using ink2z::ztanh;
@@ -27,10 +29,6 @@ static_assert(kFits<2304> && kFits<256> && kRank % kZ == 0);
 
 // What a control plants in the arithmetic; kServed is the named baselines'.
 enum Plant { kServed, kRsqrt, kFma, kSignedZero, kSerialRho, kButterflyDesc, kUnfusedSq, kTanhf };
-
-// The two bf16 values of a 32-bit word, the lower one first.
-__device__ __forceinline__ float lo(uint32_t w) { return __uint_as_float(w << 16); }
-__device__ __forceinline__ float hi(uint32_t w) { return __uint_as_float(w & 0xffff0000u); }
 
 __device__ __forceinline__ float4 ld4(const float* p) { return *reinterpret_cast<const float4*>(p); }
 
@@ -64,8 +62,8 @@ __device__ __forceinline__ void loadBank(const uint16_t* row, int lane, float (&
 #pragma unroll
     for (int i = 0; i < kRowChunks<W>; ++i) {
         const uint4 w = p[lane + kLanes * i];
-        x[i][0] = lo(w.x), x[i][1] = hi(w.x), x[i][2] = lo(w.y), x[i][3] = hi(w.y);
-        x[i][4] = lo(w.z), x[i][5] = hi(w.z), x[i][6] = lo(w.w), x[i][7] = hi(w.w);
+        x[i][0] = lo16(w.x), x[i][1] = hi16(w.x), x[i][2] = lo16(w.y), x[i][3] = hi16(w.y);
+        x[i][4] = lo16(w.z), x[i][5] = hi16(w.z), x[i][6] = lo16(w.w), x[i][7] = hi16(w.w);
     }
 }
 
@@ -234,14 +232,14 @@ __device__ void gateDown(const Gate& g, float eps, DownStage<W>& st) {
 #pragma unroll
     for (int i = 0; i < kJoinedChunks<W>; ++i) {
         const uint4 w = wv[i], j = jv[lane + kLanes * i];
-        acc = fmaf(lo(w.x), lo(j.x), acc);
-        acc = fmaf(hi(w.x), hi(j.x), acc);
-        acc = fmaf(lo(w.y), lo(j.y), acc);
-        acc = fmaf(hi(w.y), hi(j.y), acc);
-        acc = fmaf(lo(w.z), lo(j.z), acc);
-        acc = fmaf(hi(w.z), hi(j.z), acc);
-        acc = fmaf(lo(w.w), lo(j.w), acc);
-        acc = fmaf(hi(w.w), hi(j.w), acc);
+        acc = fmaf(lo16(w.x), lo16(j.x), acc);
+        acc = fmaf(hi16(w.x), hi16(j.x), acc);
+        acc = fmaf(lo16(w.y), lo16(j.y), acc);
+        acc = fmaf(hi16(w.y), hi16(j.y), acc);
+        acc = fmaf(lo16(w.z), lo16(j.z), acc);
+        acc = fmaf(hi16(w.z), hi16(j.z), acc);
+        acc = fmaf(lo16(w.w), lo16(j.w), acc);
+        acc = fmaf(hi16(w.w), hi16(j.w), acc);
     }
     acc = butterfly<P>(acc);
     if (lane == 0) g.zeta[row * kRank + rank] = tobf(acc);
@@ -269,10 +267,10 @@ __device__ void gateUp(const Gate& g, int rows) {
 #pragma unroll
         for (int e = 0; e < 4; ++e) {
             const float z0 = zt[8 * q + 2 * e], z1 = zt[8 * q + 2 * e + 1];
-            sf = sf + lo(fw[e]) * z0;
-            sg = sg + lo(uw[e]) * z0;
-            sf = sf + hi(fw[e]) * z1;
-            sg = sg + hi(uw[e]) * z1;
+            sf = sf + lo16(fw[e]) * z0;
+            sg = sg + lo16(uw[e]) * z0;
+            sf = sf + hi16(fw[e]) * z1;
+            sg = sg + hi16(uw[e]) * z1;
         }
     }
     const float forget = P == kTanhf ? tanhf(sf) : ztanh(sf), gain = P == kTanhf ? tanhf(sg) : ztanh(sg);
