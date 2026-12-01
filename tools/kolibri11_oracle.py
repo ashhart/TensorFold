@@ -406,7 +406,7 @@ def layers(args):
 
 
 def pool(args):
-    """The reference's indexer, one query row at a time, on the engine's keys and queries; its pool and lists compared."""
+    """The reference's indexer, one query row at a time, on the engine's keys and queries; pool and lists compared."""
     import numpy as np
     torch, _, mod, Config, _, _ = load_reference(args.transformers)
     torch.set_grad_enabled(False)
@@ -416,17 +416,27 @@ def pool(args):
     D, B, sink, local = cfg.head_dim, cfg.index_compression, cfg.index_num_sink_tokens, cfg.index_num_local_tokens
     raw = lambda name, dt: np.fromfile(os.path.join(args.tf, name + ".bin"), dt)
     bf16 = lambda name, shape: torch.from_numpy(raw(name, np.int16)).view(torch.bfloat16).view(*shape)
-    keys, q, sums = bf16("keys", (n, D)), bf16("q", (n - first, h, D)), bf16("sums", (n // B, D)).float()
+    keys, q, sums = bf16("keys", (n, D)), bf16("q", (n - first, h, D)), bf16("sums", (n // B, D))
     blocks, counts = raw("blocks", np.int32).reshape(n - first, kb), raw("counts", np.int32)
     top, picked = raw("top", np.int32).reshape(n - first, k), raw("picked", np.int32)
     ix = mod.Kolibri1_1Indexer(cfg, li)
     if not ix.is_pool_source:
         raise SystemExit(f"layer {li} is not in index_layers")
-    seen = []  # the summaries the reference rounds: the first NVFP4 call of select_pool
+    seen = []  # the summaries the reference rounds: the first NVFP4 call of select_pool, during its ix call only
     quant = mod.nvfp4_fake_quantize
-    mod.nvfp4_fake_quantize = lambda t: (seen.append(quant(t)) or seen[-1]) if not seen else quant(t)
+
+    def keep_first(t):
+        out = quant(t)
+        if not seen:
+            seen.append(out)
+        return out
+
+    lo = max(first, cfg.index_pool_size)  # rows the reference pools, and rows the engine holds queries for
     rows = [int(x) for x in args.rows.split(",")] if args.rows else [16384, 16385, 16399, 16400, 16415, 16416, 16417,
                                                                        17000, 18000, 19000, n - 2, n - 1]
+    rows = sorted({t for t in rows if lo <= t < n})
+    if not rows:
+        raise SystemExit(f"no row in [{lo}, {n}): the tap holds queries from {first} to {n - 1}, past {cfg.index_pool_size} keys")
     report, bad, worst = {"n": n, "layer": li, "rows": {}}, [], 0.0
 
     def tie(a, b, score):  # entries only one side has; each pair must tie within 1e-5 relative in the reference's fp32
@@ -440,25 +450,37 @@ def pool(args):
         r = t - first
         seen.clear()
         mask = (torch.arange(n) <= t).view(1, 1, 1, n)
-        sel, ref_pool = ix(q[r].view(1, h, 1, D), keys.view(1, 1, n, D), mask)
+        mod.nvfp4_fake_quantize = keep_first
+        try:
+            sel, ref_pool = ix(q[r].view(1, h, 1, D), keys.view(1, 1, n, D), mask)
+        finally:
+            mod.nvfp4_fake_quantize = quant
         nb = (t + 1) // B
         summ = seen[0].float()
-        sums_differ = int((summ[:nb] != sums[:nb]).any(-1).sum())
+        # bit patterns, so that +0 and -0 summaries differ as they do in the engine's bf16 storage
+        summ_bits = summ[:nb].to(torch.bfloat16).view(torch.int16)
+        sums_differ = int((summ_bits != sums[:nb].view(torch.int16)).any(-1).sum())
         rq = mod.nvfp4_fake_quantize(q[r, : ix.num_heads].view(ix.num_heads, 1, D)).float()
         bscore = ix.score(rq, summ)[0].tolist()
         kscore = ix.score(rq, mod.nvfp4_fake_quantize(keys).float())[0].tolist()
         want_b = set(np.nonzero(ref_pool[0, 0, ::B].numpy())[0].tolist())
         open_won = nb in want_b
-        got_b = set(blocks[r, : counts[r]].tolist())
-        bs, bg = tie(got_b, want_b - {nb}, bscore)
+        # the engine's lists are checked for range, uniqueness and membership before any score compares them
+        got_b_list = blocks[r, : counts[r]].tolist()
+        got_b = set(got_b_list)
+        legal_b = len(got_b_list) == len(got_b) and all(0 <= b < nb for b in got_b)
+        got_k_list = (top[r, : picked[r]] + sink).tolist()
+        got_k = set(got_k_list)
+        legal_k = (len(got_k_list) == len(got_k) and all(sink <= p <= t - local and p // B in got_b for p in got_k))
         want_k = {p for p in np.nonzero(sel[0, 0, 0].numpy())[0].tolist() if sink <= p <= t - local}
-        got_k = set((top[r, : picked[r]] + sink).tolist())
-        ks, kg = tie(got_k, want_k, kscore)
-        e = {"blocks": len(got_b), "ref_blocks": len(want_b), "block_swaps": bs, "block_tie_gap": bg, "open_block_won": open_won,
+        bs, bg = tie(got_b, want_b - {nb}, bscore) if legal_b else (len(got_b ^ want_b), float("inf"))
+        ks, kg = tie(got_k, want_k, kscore) if legal_k else (len(got_k ^ want_k), float("inf"))
+        e = {"legal_blocks": legal_b, "legal_picks": legal_k, "blocks": len(got_b), "ref_blocks": len(want_b), "block_swaps": bs,
+             "block_tie_gap": bg, "open_block_won": open_won,
              "picks": len(got_k), "ref_picks": len(want_k), "pick_swaps": ks, "pick_tie_gap": kg, "sums_differ": sums_differ}
         report["rows"][t] = e
         worst = max(worst, bg, kg)
-        if bg > 1e-5 or kg > 1e-5 or open_won or len(got_b) != kb or sums_differ:
+        if not (legal_b and legal_k) or bg > 1e-5 or kg > 1e-5 or open_won or len(got_b) != kb or sums_differ:
             bad.append(t)
         print(json.dumps({"row": t, **e}), flush=True)
     report["fail_rows"] = bad
