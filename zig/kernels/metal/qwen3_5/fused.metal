@@ -14,12 +14,14 @@ inline float sum8(uint4 v, float one) {
 }
 inline float pre(int s) { return as_type<float>(uint(127 - 4 * s) << 23); }
 #define LOAD8(r, j) (((const device uint4*)X)[size_t(r) * (K / 8) + (j)])
+// The partial sums a qmm call keeps: Metal declares threadgroup arrays only in a kernel, which passes them in.
+constant constexpr int RED = 4096;
 template<int N, int NT, int S, bool ACTIVATE>
 inline void qmm(
   const device bfloat16_t* X, const constant int* X_shape,
   const device uint32_t* W, const device bfloat16_t* SC, const device bfloat16_t* BI,
   const constant float* ONE, device bfloat16_t* OUT, const device bfloat16_t* GATE,
-  device bfloat16_t* ACT, uint simdgroup_index_in_threadgroup,
+  device bfloat16_t* ACT, threadgroup float* red, uint simdgroup_index_in_threadgroup,
   uint thread_index_in_simdgroup, uint3 threadgroup_position_in_grid) {
 constexpr int K = 2048;
 constexpr int SGS = 8;
@@ -36,7 +38,7 @@ constexpr int GS = 64;
   const float one = ONE[0];
   const int nb = int(threadgroup_position_in_grid.x) * (8 * NT);
   const int rb = int(threadgroup_position_in_grid.y) * (8 * RT);
-  threadgroup float red[S > 1 ? S * RT * NT * 64 : 1];
+  static_assert(S * RT * NT * 64 <= RED, "a call's partial sums fit its kernel's red");
   const device uint2* W2 = (const device uint2*)W;
   const device uint* W1 = (const device uint*)W;
   int wrow[NT];
@@ -132,10 +134,11 @@ kernel void qwen35_delta_qkv_zab(
   const device uint* W3 [[buffer(14)]], const device bfloat* SC3 [[buffer(15)]], const device bfloat* BI3 [[buffer(16)]], device bfloat* O3 [[buffer(17)]],
   const constant float* ONE [[buffer(18)]], uint sg [[simdgroup_index_in_threadgroup]],
   uint lane [[thread_index_in_simdgroup]], uint3 p [[threadgroup_position_in_grid]]) {
-  if (p.z == 0) qmm<6144, 4, 16, false>(X, dims, W0, SC0, BI0, ONE, O0, nullptr, nullptr, sg, lane, p);
-  else if (p.z == 1) qmm<2048, 4, 16, false>(X, dims, W1, SC1, BI1, ONE, O1, nullptr, nullptr, sg, lane, p);
-  else if (p.z == 2) qmm<16, 2, 32, false>(X, dims, W2, SC2, BI2, ONE, O2, nullptr, nullptr, sg, lane, p);
-  else qmm<16, 2, 32, false>(X, dims, W3, SC3, BI3, ONE, O3, nullptr, nullptr, sg, lane, p);
+  threadgroup float red[RED];
+  if (p.z == 0) qmm<6144, 4, 16, false>(X, dims, W0, SC0, BI0, ONE, O0, nullptr, nullptr, red, sg, lane, p);
+  else if (p.z == 1) qmm<2048, 4, 16, false>(X, dims, W1, SC1, BI1, ONE, O1, nullptr, nullptr, red, sg, lane, p);
+  else if (p.z == 2) qmm<16, 2, 32, false>(X, dims, W2, SC2, BI2, ONE, O2, nullptr, nullptr, red, sg, lane, p);
+  else qmm<16, 2, 32, false>(X, dims, W3, SC3, BI3, ONE, O3, nullptr, nullptr, red, sg, lane, p);
 }
 
 kernel void qwen35_attention_qkv(
@@ -145,9 +148,10 @@ kernel void qwen35_attention_qkv(
   const device uint* W2 [[buffer(10)]], const device bfloat* SC2 [[buffer(11)]], const device bfloat* BI2 [[buffer(12)]], device bfloat* O2 [[buffer(13)]],
   const constant float* ONE [[buffer(14)]], uint sg [[simdgroup_index_in_threadgroup]],
   uint lane [[thread_index_in_simdgroup]], uint3 p [[threadgroup_position_in_grid]]) {
-  if (p.z == 0) qmm<4096, 4, 16, false>(X, dims, W0, SC0, BI0, ONE, O0, nullptr, nullptr, sg, lane, p);
-  else if (p.z == 1) qmm<512, 4, 16, false>(X, dims, W1, SC1, BI1, ONE, O1, nullptr, nullptr, sg, lane, p);
-  else qmm<512, 4, 16, false>(X, dims, W2, SC2, BI2, ONE, O2, nullptr, nullptr, sg, lane, p);
+  threadgroup float red[RED];
+  if (p.z == 0) qmm<4096, 4, 16, false>(X, dims, W0, SC0, BI0, ONE, O0, nullptr, nullptr, red, sg, lane, p);
+  else if (p.z == 1) qmm<512, 4, 16, false>(X, dims, W1, SC1, BI1, ONE, O1, nullptr, nullptr, red, sg, lane, p);
+  else qmm<512, 4, 16, false>(X, dims, W2, SC2, BI2, ONE, O2, nullptr, nullptr, red, sg, lane, p);
 }
 
 kernel void qwen35_gate_up_act(
@@ -156,8 +160,10 @@ kernel void qwen35_gate_up_act(
   const constant float* ONE [[buffer(5)]], const device uint* W1 [[buffer(6)]], const device bfloat* SC1 [[buffer(7)]], const device bfloat* BI1 [[buffer(8)]],
   device bfloat* GATE [[buffer(9)]], device bfloat* UP [[buffer(10)]], device bfloat* ACT [[buffer(11)]],
   uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint3 p [[threadgroup_position_in_grid]]) {
-  qmm<6144, 4, 16, false>(X, dims, W0, SC0, BI0, ONE, GATE, nullptr, nullptr, sg, lane, p);
-  qmm<6144, 4, 16, true>(X, dims, W1, SC1, BI1, ONE, UP, GATE, ACT, sg, lane, p);
+  // two calls one after the other, each with its own partial sums as before: the up call never overwrites gate's
+  threadgroup float red_gate[RED], red_up[RED];
+  qmm<6144, 4, 16, false>(X, dims, W0, SC0, BI0, ONE, GATE, nullptr, nullptr, red_gate, sg, lane, p);
+  qmm<6144, 4, 16, true>(X, dims, W1, SC1, BI1, ONE, UP, GATE, ACT, red_up, sg, lane, p);
 }
 
 kernel void qwen35_head_norms(
