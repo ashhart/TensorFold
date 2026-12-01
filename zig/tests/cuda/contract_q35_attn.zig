@@ -33,6 +33,13 @@ pub const Cache = enum { bf16, fp8 };
 pub const Form = struct { cache: Cache, control: bool = false, mt2: bool = false, w2: bool = false, whole: bool = false, all_rows: bool = false };
 pub const forms = [_]Form{ .{ .cache = .bf16 }, .{ .cache = .fp8 }, .{ .cache = .bf16, .control = true }, .{ .cache = .fp8, .mt2 = true }, .{ .cache = .fp8, .mt2 = true, .whole = true }, .{ .cache = .bf16, .all_rows = true }, .{ .cache = .fp8, .w2 = true, .whole = true }, .{ .cache = .fp8, .w2 = true, .whole = true, .control = true } };
 
+/// MT2's served cells; the whole form adds 2-16 rows past 131,071 keys, which a 170-SM card takes over a whole cache.
+const mt2_cells = [_]c.Shape{ .{ .rows = 1, .n = qh, .k = 512 }, .{ .rows = 1, .n = qh, .k = 8191 }, .{ .rows = 1, .n = qh, .k = 8192 }, .{ .rows = 3, .n = qh, .k = 32768 }, .{ .rows = 5, .n = qh, .k = 9000 }, .{ .rows = 6, .n = qh, .k = 9000 }, .{ .rows = 16, .n = qh, .k = 65535 }, .{ .rows = 1, .n = qh, .k = 122779 } };
+const mt2_whole_cells = mt2_cells ++ [_]c.Shape{
+    .{ .rows = 2, .n = qh, .k = 147456 }, .{ .rows = 8, .n = qh, .k = 147456 }, .{ .rows = 16, .n = qh, .k = 147456 },
+    .{ .rows = 2, .n = qh, .k = 262128 }, .{ .rows = 8, .n = qh, .k = 262128 }, .{ .rows = 16, .n = qh, .k = 262128 },
+};
+
 /// A row's merged output sums every key it sees, then the chunks' partials (at most 64).
 fn keyChain(s: c.Shape) usize {
     return s.k + most_window + maxch;
@@ -58,7 +65,7 @@ pub fn spec(f: Form) c.Spec {
         .{ .rows = 1, .n = qh, .k = 2048 },  .{ .rows = 4, .n = qh, .k = 2048 },  .{ .rows = 8, .n = qh, .k = 2048 },  .{ .rows = 16, .n = qh, .k = 2048 },
         .{ .rows = 1, .n = qh, .k = 7168 },  .{ .rows = 4, .n = qh, .k = 7168 },  .{ .rows = 8, .n = qh, .k = 7168 },  .{ .rows = 16, .n = qh, .k = 7168 },
         .{ .rows = 1, .n = qh, .k = 16384 }, .{ .rows = 4, .n = qh, .k = 16384 }, .{ .rows = 8, .n = qh, .k = 16384 }, .{ .rows = 16, .n = qh, .k = 16384 },
-    } else if (f.mt2) &.{ .{ .rows = 1, .n = qh, .k = 512 }, .{ .rows = 1, .n = qh, .k = 8191 }, .{ .rows = 1, .n = qh, .k = 8192 }, .{ .rows = 3, .n = qh, .k = 32768 }, .{ .rows = 5, .n = qh, .k = 9000 }, .{ .rows = 6, .n = qh, .k = 9000 }, .{ .rows = 16, .n = qh, .k = 65535 }, .{ .rows = 1, .n = qh, .k = 122779 } } else &.{ .{ .rows = 16, .n = qh, .k = 2100 }, .{ .rows = 64, .n = qh, .k = 700 }, .{ .rows = 128, .n = qh, .k = 300 }, .{ .rows = 16, .n = qh, .k = 9000 }, .{ .rows = 64, .n = qh, .k = 9000 } };
+    } else if (f.mt2) (if (f.whole) &mt2_whole_cells else &mt2_cells) else &.{ .{ .rows = 16, .n = qh, .k = 2100 }, .{ .rows = 64, .n = qh, .k = 700 }, .{ .rows = 128, .n = qh, .k = 300 }, .{ .rows = 16, .n = qh, .k = 9000 }, .{ .rows = 64, .n = qh, .k = 9000 } };
     return .{ .name = name, .accum = .f32, .depth = keyChain, .ops = 3, .out = .bf16, .replaces = if (f.mt2) "the four-MMA FP8 row tile" else if (f.w2) "tf_q35_attn_rows8_whole's row tile (a warp a 16-line m-tile)" else "the chunk-major grid (each row alone)", .tiles = .{ .{ .size = if (f.mt2) 32 / group else if (f.w2) 64 / group else width }, .{}, .{ .size = 128 } }, .served = served, .sums = .{ .why = attn.why }, .known = .{ .gate = .nonfinite, .finding = nan_key } };
 }
 

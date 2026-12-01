@@ -20,7 +20,7 @@ const Shape = qwen35.shapes.Shape;
 
 /// A window's parents (-1: the cache): each row sees its own and its ancestors' window keys.
 const Window = union(enum) { chain, tree: []const i8 };
-/// One stream's cached positions, live window rows, positions a page, and whether the engine must take MT2.
+/// One stream's cached positions, live rows, positions a page, whether pages take MT2 (`wholeMt2`: the whole cache).
 const Case = struct { len: usize, rows: usize, ptok: usize, window: Window = .chain, mt2: bool = true };
 const tree6 = [_]i8{ -1, 0, 0, 1, 2, 3 };
 const cases = [_]Case{
@@ -36,7 +36,20 @@ const cases = [_]Case{
     .{ .len = 8191, .rows = 1, .ptok = 256, .mt2 = false },
     .{ .len = 131072, .rows = 2, .ptok = 256, .mt2 = false },
     .{ .len = 9000, .rows = 17, .ptok = 256, .mt2 = false },
+    // past 131,071 pages keep the four-tile kernel; a whole cache takes MT2 where rowsThrough says
+    .{ .len = 147456, .rows = 2, .ptok = 256, .mt2 = false },
+    .{ .len = 147456, .rows = 8, .ptok = 256, .mt2 = false },
+    .{ .len = 147456, .rows = 16, .ptok = 256, .mt2 = false },
+    .{ .len = 262128, .rows = 2, .ptok = 256, .mt2 = false },
+    .{ .len = 262128, .rows = 8, .ptok = 256, .mt2 = false },
+    .{ .len = 262128, .rows = 16, .ptok = 256, .mt2 = false },
 };
+
+/// Whether the engine must take MT2 over the case's whole cache: as over pages, but 2-16 rows go through `many`.
+fn wholeMt2(c: Case, many: usize) bool {
+    if (c.rows < 2 or c.rows > 16 or c.len <= qwen35.shapes.mt2_rows_through) return c.mt2;
+    return c.len <= many;
+}
 
 /// A planted fault: a spare page in the table, MT2 on the four-tile kernel's rows a block, the paged flag dropped.
 const Plant = enum { none, page, tile, flat };
@@ -254,6 +267,8 @@ pub fn run(gpu: check.Gpu) !void {
     };
     var red = std.enums.EnumArray(Plant, usize).initFill(0);
     var paged_mt2: usize = 0;
+    var whole_only: usize = 0; // windows that take MT2 over the whole cache but the four-tile kernel over pages
+    const many = qwen35.mt2.rowsThrough(sms, fns.mt2.w2);
     for (cases, 0..) |c, ci| {
         var arena = std.heap.ArenaAllocator.init(gpu.gpa);
         defer arena.deinit();
@@ -276,8 +291,13 @@ pub fn run(gpu: check.Gpu) !void {
         try sameAll("qwen35 mt2 paged: engine dispatch over pages against the four-tile kernel", got, want);
         for (0..2) |_| try sameAll("qwen35 mt2 paged: a repeat", try dispatch(&rig, a, s, fns, st, true, true, .none, pm, pl, po, out), got);
         const flat = try dispatch(&rig, a, s, fns, st, true, false, .none, pm, pl, po, out);
-        try check.expect(flat.mt2 == c.mt2 and !flat.paged, "qwen35 mt2 paged: the whole cache's dispatch", .{});
+        const whole_mt2 = wholeMt2(c, many);
+        try check.expect(flat.mt2 == whole_mt2 and !flat.paged, "qwen35 mt2 paged: the whole cache's dispatch chose mt2={} at {d} keys, {d} rows, expected {}", .{ flat.mt2, c.len, c.rows, whole_mt2 });
         try sameAll("qwen35 mt2 paged: pages against the whole cache", got, flat);
+        if (whole_mt2 and !c.mt2) {
+            whole_only += 1;
+            for (0..2) |_| try sameAll("qwen35 mt2 paged: a whole-cache repeat", try dispatch(&rig, a, s, fns, st, true, false, .none, pm, pl, po, out), flat);
+        }
         if (c.mt2) {
             paged_mt2 += 1;
             // red controls: each must change what the engine's paged MT2 call returns
@@ -290,8 +310,9 @@ pub fn run(gpu: check.Gpu) !void {
             }
         }
         try check.expect(try rig.intact() and !rig.overlap() and std.mem.eql(u8, before, try rig.inputBytes()), "qwen35 mt2 paged: a launch changed an input or guard", .{});
-        std.debug.print("PASS qwen35 mt2 paged {d} keys, {d} rows ({d} launched), {d}-position pages, {t}: engine chose {s}; merged rows and partials == the four-tile kernel's and the whole cache's, three repeats, guards\n", .{ c.len, c.rows, total, c.ptok, std.meta.activeTag(c.window), if (got.mt2) "MT2" else "the four-tile kernel" });
+        std.debug.print("PASS qwen35 mt2 paged {d} keys, {d} rows ({d} launched), {d}-position pages, {t}: engine chose {s} over pages, {s} over the whole cache; merged rows and partials == the four-tile kernel's and the whole cache's, three repeats, guards\n", .{ c.len, c.rows, total, c.ptok, std.meta.activeTag(c.window), if (got.mt2) "MT2" else "the four-tile kernel", if (flat.mt2) "MT2" else "the four-tile kernel" });
     }
     try check.expect(paged_mt2 > 0 and red.get(.page) == paged_mt2 and red.get(.flat) == paged_mt2 and red.get(.tile) > 0, "qwen35 mt2 paged: a control never fired", .{});
-    std.debug.print("PASS qwen35 mt2 paged: {d} paged MT2 windows; controls RED as planted (spare page in the table {d}x, four-tile rows a block {d}x, paged flag dropped {d}x)\n", .{ paged_mt2, red.get(.page), red.get(.tile), red.get(.flat) });
+    try check.expect(many == qwen35.shapes.mt2_rows_through or whole_only > 0, "qwen35 mt2 paged: 2-16 rows go through {d} on this card, but no whole-cache case took MT2 past 131,071", .{many});
+    std.debug.print("PASS qwen35 mt2 paged: {d} paged MT2 windows, {d} whole-cache MT2 windows past 131,071 (2-16 rows through {d} on this card); controls RED as planted (spare page in the table {d}x, four-tile rows a block {d}x, paged flag dropped {d}x)\n", .{ paged_mt2, whole_only, many, red.get(.page), red.get(.tile), red.get(.flat) });
 }
