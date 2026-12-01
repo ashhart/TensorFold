@@ -463,7 +463,7 @@ test "Qwen lazy saves: a save leaves its rows only where a buffer has room, else
     const state_len = e.g.stateBytes();
     Fake.pinned = 0;
     Fake.freed = 0;
-    // no budgeted spare and no buffer: every row is copied down, as with the switch unset, into a buffer the cache keeps
+    // no spare and no buffer: every row is copied down, as with the switch unset, into a buffer the cache keeps
     var none: spares.Spares = .{};
     cache.len = 30;
     Fake.down = 0;
