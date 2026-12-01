@@ -46,4 +46,5 @@ test {
     _ = @import("attention_prep_fuse_test.zig");
     _ = @import("decode_600_test.zig");
     _ = @import("prefill_chunks_test.zig");
+    _ = @import("metal/launch_fusion_test.zig");
 }

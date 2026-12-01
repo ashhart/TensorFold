@@ -9,6 +9,7 @@ pub fn init(m: *model_.Model, config: cfg.Config) void {
     m.batch_reset = false;
     m.relbias_min = @import("relbias_plan.zig").default_min_context; // the production default; a test may lower it
     m.commit_visits = @import("commit.zig").default_visits;
+    m.fewer_launches = false; // main's separate launches: the fused visit pipelines load only with a device model
     m.tfq3_tables = null;
     m.tfq3_maps = .empty;
     m.tfq3_bufs = .empty;
