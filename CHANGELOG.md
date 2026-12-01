@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Engines: every engine init made with `create` applies its struct's field defaults, so served paths no longer read uninitialised fields (Flash Next CUDA pocket row scales, Flash Next Metal penalties, Qwen3.8-27B saved-state spares, DeepSeek V4.1 boot check, GLM Metal round fence); a host test guards it.
+
 - Tests: the Metal limits contract resolves the Flash Next penalties launch instead of failing it as unknown. Thanks @jishnuvenugopal.
 
 - CUDA (GLM vision): the q/k norm sums go through the shared `tf_common::warp_sum`, with the same machine code. Thanks @lxman.
