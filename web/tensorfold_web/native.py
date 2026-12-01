@@ -44,6 +44,8 @@ MANAGED = {"--host": "TensorFold Web sets it (Settings, Share on the network)", 
            "--context": "Longest conversation in Settings", "--thinking": "Thinking in Settings",
            "--no-thinking": "Thinking in Settings", "--dashboard": "TensorFold Web turns it on",
            "--cortheon": "Web research in Settings, which says what leaves the machine",
+           "--myelin": "Myelin self-evolving kernels in Settings",
+           "--myelin-sk": "Myelin Split-K exploration in Settings",
            # a config file can hold any serve flag, the ones above and the secret and learning ones among them
            "--config": "a config file could set the flags TensorFold Web keeps to itself; add its flags here one by one"}
 # Living Weights: learning is turned on by TensorFold Web for a copy that learns, bound to loopback; never by hand
@@ -329,6 +331,10 @@ def build_command(binary: str, model: str, s: Settings, *, host: str = "127.0.0.
         add("--no-thinking")
     if s.cortheon:                                # searches and page reads leave the machine: Settings says so
         add("--cortheon")
+    if s.myelin_sk:
+        add("--myelin-sk")
+    elif s.myelin:
+        add("--myelin")
     if "--dashboard" in flags:
         cmd.append("--dashboard")                # /stats for TensorFold Web, /dashboard for anyone curious
     try:
