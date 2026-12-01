@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Loading: the checkpoint prefetch planner hands back an exact copy of its read spans, so its allocation no longer depends on the heap's layout. Thanks @Bizuayeu.
+
 - CUDA (Windows): Flash Next INT4 kernels build with NVCC on Windows; the explicit instantiations carry the same qualifiers as their definitions. Thanks @Maharajahu.
 
 - Inkling 2 Mini on Metal: full EXL3 trellis engine and DFlash2 stack (Refs #4475) (#5610). Thanks to @grantoverton.
