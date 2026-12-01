@@ -94,6 +94,18 @@ pub fn steps(b: *std.Build, o: Options) void {
         experts_step.dependOn(st);
         o.test_step.dependOn(st);
     }
+    const dense_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2Dense(b, b.graph.host, .Debug, o.host, fam) }));
+    const dense_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_inkling2_dense_ref.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{ .{ .name = "core", .module = o.host.import_table.get("core").? }, .{ .name = "inkling2_dense_hip", .module = inkling2Dense(b, b.graph.host, .Debug, o.host, fam) } },
+    }) }));
+    const dense_step = b.step("test-inkling2-dense-hip-host", "Inkling 2's HIP dense launches and HIP-DOT-Q4's host model without a device");
+    for ([_]*std.Build.Step{ &dense_plan.step, &dense_ref.step }) |st| {
+        dense_step.dependOn(st);
+        o.test_step.dependOn(st);
+    }
     // the device check compiles in `test`; only its own step runs it, on the GPU
     const ink_device = b.addTest(.{ .root_module = state(b, o.target, .ReleaseSafe, o.host, family(b, o.target, .ReleaseSafe, o.host), "zig/src/families/inkling2/hip_snapshot_test.zig"), .filters = &.{"inkling2 hip snapshots on gfx1151:"} });
     o.test_step.dependOn(&ink_device.step);
@@ -146,6 +158,13 @@ fn family(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
 /// Inkling 2's HIP attention launches over the HIP backend `hip_mod` and the family module `fam`.
 fn inkling2(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module) *std.Build.Module {
     const root = b.path("zig/src/families/inkling2/hip_attention.zig");
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_family", .module = fam } };
+    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
+}
+
+/// Inkling 2's HIP dense projections over the HIP backend `hip_mod` and the family module `fam`.
+fn inkling2Dense(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module) *std.Build.Module {
+    const root = b.path("zig/src/families/inkling2/hip_dense.zig");
     const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_family", .module = fam } };
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
 }
@@ -247,6 +266,7 @@ fn runner(
             .{ .name = "inkling2_loop_hip", .module = inkling2Loop(b, target, optimize, hip_mod, fam) },
             .{ .name = "inkling2_experts_hip", .module = inkling2Experts(b, target, optimize, hip_mod, fam) },
             .{ .name = "inkling2_loop_model", .module = loopModel(b, target, optimize) },
+            .{ .name = "inkling2_dense_hip", .module = inkling2Dense(b, target, optimize, hip_mod, fam) },
             .{ .name = "qwen_hip_vision", .module = @import("lighton_hip.zig").vision(b, target, optimize, hip_mod, core_mod, lighton_mod.import_table.get("lanes").?, lighton_mod.import_table.get("hip_serve").?) },
         },
     }) });
