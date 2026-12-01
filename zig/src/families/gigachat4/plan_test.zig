@@ -12,22 +12,30 @@ fn parsed(json: []const u8) !config.Config {
     return config.parse(t.allocator, json, &p);
 }
 
-test "37B: 24 Gated DeltaNet and 8 DSA layers, one dense MLP first, the MTP layer at 32" {
+test "37B: the local config determines every layer and the MTP index" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const c = try parsed(try config_test.json37b(arena.allocator()));
     const p = plan.build(&c);
-    try t.expectEqual(@as(u32, 24), p.count(.gated_deltanet));
-    try t.expectEqual(@as(u32, 8), p.count(.mla_dsa));
-    try t.expectEqual(@as(u32, 0), p.count(.mla_dense));
-    try t.expectEqual(@as(u32, 1), p.dense());
-    try t.expectEqual(plan.Layer{ .mixer = .gated_deltanet, .ffn = .dense }, p.layers[0]);
-    try t.expectEqual(plan.Layer{ .mixer = .gated_deltanet, .ffn = .moe }, p.layers[1]);
-    try t.expectEqual(plan.Layer{ .mixer = .mla_dsa, .ffn = .moe }, p.layers[3]);
-    try t.expectEqual(plan.Layer{ .mixer = .gated_deltanet, .ffn = .moe }, p.layers[30]);
-    try t.expectEqual(plan.Layer{ .mixer = .mla_dsa, .ffn = .moe }, p.layers[31]);
-    try t.expectEqual(plan.Mtp{ .index = 32, .sparse = false }, p.mtp);
-    for (0..32) |i| try t.expectEqual(i % 4 == 3, p.layers[i].mixer == .mla_dsa);
+    var delta: u32 = 0;
+    var sparse: u32 = 0;
+    var dense_attention: u32 = 0;
+    for (0..c.layers) |i| {
+        const layer: u32 = @intCast(i);
+        const want: plan.Mixer = if (!c.isMla(layer)) .gated_deltanet else if (c.isDsa(layer)) .mla_dsa else .mla_dense;
+        try t.expectEqual(want, p.layers[i].mixer);
+        try t.expectEqual(if (c.isDense(layer)) plan.Ffn.dense else plan.Ffn.moe, p.layers[i].ffn);
+        switch (want) {
+            .gated_deltanet => delta += 1,
+            .mla_dsa => sparse += 1,
+            .mla_dense => dense_attention += 1,
+        }
+    }
+    try t.expectEqual(delta, p.count(.gated_deltanet));
+    try t.expectEqual(sparse, p.count(.mla_dsa));
+    try t.expectEqual(dense_attention, p.count(.mla_dense));
+    try t.expectEqual(c.moe.dense_layers, p.dense());
+    try t.expectEqual(plan.Mtp{ .index = c.layers, .sparse = false }, p.mtp);
 }
 
 test "708B: 48 Gated DeltaNet and 16 DSA layers, three dense MLPs first, the MTP layer at 64" {
@@ -62,13 +70,13 @@ test "every norm site has its kind, width, epsilon and gate constant" {
     try t.expectEqual(norms.Kind.gated, norms.kind(.mtp_head));
     try t.expectEqual(norms.Kind.rms, norms.kind(.index_key));
     try t.expectEqual(norms.Kind.gated_rms_sigmoid, norms.kind(.delta_output));
-    try t.expectEqual(@as(u32, 2560), norms.width(&c, .post_feedforward));
-    try t.expectEqual(@as(u32, 1536), norms.width(&c, .q_a));
-    try t.expectEqual(@as(u32, 512), norms.width(&c, .kv_a));
-    try t.expectEqual(@as(u32, 128), norms.width(&c, .index_key));
-    try t.expectEqual(@as(u32, 128), norms.width(&c, .delta_output));
-    try t.expectEqual(@as(f64, 1e-6), norms.eps(&c, .final));
-    try t.expectEqual(@as(f64, 2), norms.gateConstant(&c, .input));
-    try t.expectEqual(@as(f64, 2), norms.gateConstant(&c, .delta_output));
+    try t.expectEqual(c.hidden, norms.width(&c, .post_feedforward));
+    try t.expectEqual(c.mla.q_lora, norms.width(&c, .q_a));
+    try t.expectEqual(c.mla.kv_lora, norms.width(&c, .kv_a));
+    try t.expectEqual(c.index.dim, norms.width(&c, .index_key));
+    try t.expectEqual(c.delta.value_dim, norms.width(&c, .delta_output));
+    try t.expectEqual(c.norm.eps, norms.eps(&c, .final));
+    try t.expectEqual(c.norm.gating_weight, norms.gateConstant(&c, .input));
+    try t.expectEqual(c.delta.gate_scale, norms.gateConstant(&c, .delta_output));
     try t.expectEqual(@as(f64, 1), norms.gateConstant(&c, .index_key));
 }

@@ -1,4 +1,4 @@
-//! Memory floors: the map's weight bytes equal the headers', and the 37B release on one GB10 at its native window.
+//! Memory floors from the MIT fixture and the user-supplied local config and headers.
 const std = @import("std");
 const st = @import("safetensors");
 const config_test = @import("config_test.zig");
@@ -23,9 +23,7 @@ test "the map's stored bytes equal each release's headers and the 37B index's to
     defer arena.deinit();
     const a = arena.allocator();
     const cases = [_]struct { []const u8, []const u8, u64, u64 }{
-        .{ try config_test.json37b(a), names_test.header_37b, 38_502_021_376, 40_032_796_240 },
         .{ config_test.json_708b, names_test.header_708b, 714_789_875_712, 719_702_848_992 },
-        .{ try config_test.json37bBf16(a), names_test.header_37b_bf16, 74_942_934_656, 76_515_806_080 },
     };
     for (cases) |c| {
         const cfg = try names_test.parsed(c[0]);
@@ -38,29 +36,51 @@ test "the map's stored bytes equal each release's headers and the 37B index's to
 test "per-position caches and per-stream state of both releases" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
-    const small = try names_test.parsed(try config_test.json37b(arena.allocator()));
-    try t.expectEqual(@as(u64, 8 * (576 * 2 + 128 * 2)), memory.tokenBytes(&small));
-    try t.expectEqual(@as(u64, 576 * 2), memory.mtpTokenBytes(&small));
-    try t.expectEqual(@as(u64, 24 * (3 * 8192 * 2 + 32 * 128 * 128 * 4)), try memory.streamBytes(&small));
     const big = try names_test.parsed(config_test.json_708b);
     try t.expectEqual(@as(u64, 16 * (576 * 2 + 128 * 2)), memory.tokenBytes(&big));
     try t.expectEqual(@as(u64, 48 * (3 * 16384 * 2 + 64 * 128 * 128 * 4)), try memory.streamBytes(&big));
 }
 
-test "37B on one GB10: one stream at 1,048,576 positions fits; the 708B's weights alone do not" {
+test "37B: local header bytes match the weight map without copied totals" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]bool{ false, true }) |bf16| {
+        const raw = if (bf16) try config_test.json37bBf16(a) else try config_test.json37b(a);
+        const c = try names_test.parsed(raw);
+        const header = try names_test.unfold(a, try names_test.header37b(a, bf16));
+        try t.expectEqual(headerBytes(header), try memory.weightBytes(&c, .with_mtp));
+        const mtp = try std.fmt.allocPrint(a, "model.layers.{d}.", .{c.layers});
+        var backbone: st.Header = .empty;
+        for (header.keys(), header.values()) |name, entry| if (!std.mem.startsWith(u8, name, mtp)) try backbone.put(a, name, entry);
+        try t.expectEqual(headerBytes(backbone), try memory.weightBytes(&c, .backbone));
+    }
+}
+
+test "37B: memory floors and admission follow the local config" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const c = try names_test.parsed(try config_test.json37b(arena.allocator()));
     const window: u64 = c.max_context;
-    try t.expectEqual(@as(u64, 50_364_692_736), try memory.floor(&c, .backbone, window, 1));
-    try t.expectEqual(@as(u64, 53_103_427_152), try memory.floor(&c, .with_mtp, window, 1));
-    try t.expect(try memory.floor(&c, .with_mtp, window, 1) < memory.gb10_bytes);
-    try t.expectEqual(@as(u64, 7), try memory.streamsIn(&c, .backbone, window, memory.gb10_bytes));
-    try t.expectEqual(@as(u64, 6), try memory.streamsIn(&c, .with_mtp, window, memory.gb10_bytes));
+    for ([_]memory.Weights{ .backbone, .with_mtp }) |w| {
+        const weights = try memory.weightBytes(&c, w);
+        const one = try memory.perStream(&c, w, window);
+        try t.expectEqual(weights + one, try memory.floor(&c, w, window, 1));
+        const n = try memory.streamsIn(&c, w, window, memory.gb10_bytes);
+        if (weights > memory.gb10_bytes) {
+            try t.expectEqual(@as(u64, 0), n);
+        } else {
+            try t.expect(try memory.floor(&c, w, window, n) <= memory.gb10_bytes);
+            try t.expect(try memory.floor(&c, w, window, n + 1) > memory.gb10_bytes);
+        }
+    }
+    try t.expectError(error.Overflow, memory.floor(&c, .backbone, std.math.maxInt(u64), 1));
+}
+
+test "the 708B's weights alone do not fit one GB10" {
     const big = try names_test.parsed(config_test.json_708b);
     try t.expect(try memory.weightBytes(&big, .backbone) > memory.gb10_bytes);
     try t.expectEqual(@as(u64, 0), try memory.streamsIn(&big, .backbone, 4096, memory.gb10_bytes));
-    try t.expectError(error.Overflow, memory.floor(&c, .backbone, std.math.maxInt(u64), 1));
 }
 
 test "the state sums are checked: admitted widest dims overflow, and so do 48 layers that each fit" {
@@ -109,6 +129,10 @@ test "streamsIn is the most streams whose floor fits the room" {
             const one = try memory.perStream(&c, w, context);
             for ([_]u64{ weights, weights + one - 1, weights + one, weights + 3 * one + 1, memory.gb10_bytes }) |room| {
                 const n = try memory.streamsIn(&c, w, context, room);
+                if (room < weights) {
+                    try t.expectEqual(@as(u64, 0), n);
+                    continue;
+                }
                 try t.expect(try memory.floor(&c, w, context, n) <= room);
                 try t.expect(try memory.floor(&c, w, context, n + 1) > room);
             }
@@ -120,7 +144,11 @@ test "a stream that costs nothing (every layer MLA, no positions) is not limited
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const c = try names_test.parsed(try config_test.edited(a, try config_test.json37b(a), &.{.{ "full_attention_layers", "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]" }}));
+    const raw = try config_test.json37b(a);
+    const local = try names_test.parsed(raw);
+    var layers: std.ArrayList(u32) = .empty;
+    for (0..local.layers) |i| try layers.append(a, @intCast(i));
+    const c = try names_test.parsed(try config_test.edited(a, raw, &.{.{ "full_attention_layers", try std.json.Stringify.valueAlloc(a, layers.items, .{}) }}));
     try t.expectEqual(@as(u32, 0), plan.build(&c).count(.gated_deltanet));
     try t.expectEqual(@as(u64, 0), try memory.streamBytes(&c));
     for ([_]memory.Weights{ .backbone, .with_mtp }) |w| {
@@ -128,7 +156,7 @@ test "a stream that costs nothing (every layer MLA, no positions) is not limited
         try t.expectEqual(@as(u64, 0), try memory.perStream(&c, w, 0));
         try t.expectEqual(weights, try memory.floor(&c, w, 0, std.math.maxInt(u64)));
         try t.expectEqual(@as(u64, std.math.maxInt(u64)), try memory.streamsIn(&c, w, 0, weights));
-        try t.expectEqual(@as(u64, std.math.maxInt(u64)), try memory.streamsIn(&c, w, 0, memory.gb10_bytes));
+        try t.expectEqual(@as(u64, std.math.maxInt(u64)), try memory.streamsIn(&c, w, 0, weights + 1));
         try t.expectEqual(@as(u64, 0), try memory.streamsIn(&c, w, 0, weights - 1));
         try t.expectEqual(@as(u64, 2), try memory.streamsIn(&c, w, 1, weights + 2 * try memory.perStream(&c, w, 1)));
     }
