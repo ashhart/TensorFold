@@ -7,6 +7,7 @@ pub fn init(m: *model_.Model, config: cfg.Config) void {
     m.gpa = std.testing.allocator;
     m.config = config;
     m.batch_reset = false;
+    m.fewer_launches = false; // main's separate launches: the fused visit pipelines load only with a device model
     m.tfq3_tables = null;
     m.tfq3_maps = .empty;
     m.tfq3_bufs = .empty;
