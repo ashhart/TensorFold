@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri-1: scratch rows and sliding rings are sized from the serving context instead of a fixed 8,192-row grid, with the same output tokens. Thanks @jschmied.
+
 - Inkling 2 Mini on Metal: each relative-bias value is computed once per visit and key with the same bits, and the series fixes the attention geometry it needs; output is unchanged (#5664).
 
 - Inkling 2 Metal: FP8 weights decode through an exact LUT with UE8M0 scales, and wide rows run in parallel, with the same output bits. Thanks @gilby.
