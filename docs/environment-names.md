@@ -198,6 +198,7 @@ reports the setting's own value, does not count as logging.
 | `NO_PROXY` | release, tool, test | other |
 | `PATH` | release, tool, test | loads |
 | `PLE_LAYERS` | tool, test | logs |
+| `PROCESSOR_IDENTIFIER` | tool, test | other |
 | `SPARK_LOAD_LIMIT_GB` | release, tool, test | other |
 | `STEP5_LOAD_LIMIT_GB` | release, tool, test | other |
 | `TEMP` | release, tool, test | writes |
@@ -717,6 +718,9 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN35_ATTN_ALL_ROWS` | release, tool, test | other |
 | `TF_QWEN35_CHUNK` | release, tool, test | other |
 | `TF_QWEN35_CHUNK_SOLO` | release, tool, test | other |
+| `TF_QWEN35_CPU_THREADS` | tool, test | other |
+| `TF_QWEN35_CPU_TRACE` | tool, test | logs |
+| `TF_QWEN35_CPU_WINDOWS` | tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
