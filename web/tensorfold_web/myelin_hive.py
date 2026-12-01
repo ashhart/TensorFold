@@ -1,9 +1,4 @@
-"""Myelin Hive: signed kernel genomes from pinned publishers, re-checked by this machine's engine before any install.
-
-Off unless Settings turn it on. A genome counts only when its Ed25519 signature verifies against a publisher key pinned
-in Settings (or this machine's own Hive key). The signature covers every field but `signature` and the local `hive`
-notes: the genome id, its target shape, its dispatch fields, its source and the publisher key itself.
-"""
+"""Myelin Hive: signed kernel genomes from pinned publishers, re-checked by this machine's engine before any install."""
 
 from __future__ import annotations
 
