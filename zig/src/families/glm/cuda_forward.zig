@@ -28,13 +28,11 @@ const shared = @import("cuda_shared.zig");
 const index_mod = @import("cuda_index.zig");
 const l2pf_mod = @import("cuda_l2pf.zig");
 const pieces_mod = @import("cuda_forward_pieces.zig");
-
 pub const prefill_rows = state.prefill_rows;
 pub const solo_rows = state.solo_rows;
 pub const window_rows = state.window_rows;
 pub const State = state.State;
 pub const Buffers = state.Buffers;
-
 /// The modules a forward launches from: our fatbins.
 pub const Modules = struct {
     glue: glue.Kernels,
@@ -135,7 +133,6 @@ pub const Modules = struct {
         m.packs = null; // `m` starts undefined: the field default does not apply
         return m;
     }
-
     /// What weights.load runs: the dense packing, the FP8 lane, and the MTP head's quantizers and 4-bit tiling.
     pub fn tools(m: *const Modules) weights.Tools {
         return .{ .pack_dense = m.pack_dense, .lane = &m.lane, .quant = &m.quant, .q4 = &m.q4 };
