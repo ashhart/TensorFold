@@ -11,6 +11,7 @@ from tensorfold_web.myelin_synth import (
     SelfSynthesizer,
     SynthConfig,
     compact_diff,
+    load_is_idle,
     parse_synthesis_reply,
 )
 from tensorfold_web.server import create_app
@@ -59,7 +60,7 @@ def test_target_picker_prioritizes_open_and_rotates_on_stagnation() -> None:
     assert second is not None and (second[0], second[1]) != ("open", 1)
 
 
-def test_synth_http_routes_and_feedback_loop(monkeypatch, tmp_path) -> None:
+def test_synth_http_routes_and_feedback_loop(home, monkeypatch) -> None:
     calls: list[str] = []
 
     class FakeResp:
@@ -99,7 +100,7 @@ def test_synth_http_routes_and_feedback_loop(monkeypatch, tmp_path) -> None:
                 })
             if url.endswith("/v1/models"):
                 return FakeResp({"data": [{"id": "qwen3.8-27b"}]})
-            return FakeResp({"active": 0, "queued": 0})
+            return FakeResp({"running": 0, "waiting": 0})
 
         def post(self, url: str, **kwargs) -> FakeResp:
             calls.append(f"POST {url}")
@@ -122,7 +123,7 @@ def test_synth_http_routes_and_feedback_loop(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr("tensorfold_web.myelin_synth.httpx.Client", FakeClient)
     app = create_app(settings=Settings(engine_url="http://127.0.0.1:18080"), token=None)
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://localhost")
 
     r0 = client.get("/api/myelin/synth/status")
     assert r0.status_code == 200
@@ -136,3 +137,24 @@ def test_synth_http_routes_and_feedback_loop(monkeypatch, tmp_path) -> None:
     assert body["attempt"]["gain_pct"] == 10.0
     assert body["attempt"]["tx_id"] == 7
     assert body["status"]["stats"]["wins"] == 1
+
+
+def test_engine_counts_as_idle_only_when_load_says_so() -> None:
+    assert load_is_idle({"running": 0, "waiting": 0})
+    assert not load_is_idle({"running": 1, "waiting": 0}) and not load_is_idle({"running": 0, "waiting": 2})
+    assert not load_is_idle({"active": 0, "queued": 0})            # fields the engine does not publish
+    assert not load_is_idle({}) and not load_is_idle(None) and not load_is_idle({"running": False, "waiting": 0})
+
+
+def test_an_unreadable_load_counts_as_busy() -> None:
+    class Down:
+        def get(self, *a, **k):
+            raise httpx.ConnectError("refused")
+
+    class Refused:
+        def get(self, *a, **k):
+            return type("R", (), {"status_code": 401, "json": lambda self: {"running": 0, "waiting": 0}})()
+
+    s = SelfSynthesizer(lambda: "http://127.0.0.1:1", lambda: None)
+    assert s._is_engine_idle(Down(), "http://127.0.0.1:1") is False
+    assert s._is_engine_idle(Refused(), "http://127.0.0.1:1") is False
