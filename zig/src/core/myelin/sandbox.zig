@@ -127,8 +127,12 @@ pub const InstallResult = struct {
     log_buf: [compiler_log_cap]u8 = @splat(0),
     log_len: usize = 0,
 
-    pub fn setTarget(r: *InstallResult, s: []const u8) void { pol.copyTrunc(&r.target_buf, &r.target_len, s); }
-    pub fn setLabel(r: *InstallResult, s: []const u8) void { pol.copyTrunc(&r.label_buf, &r.label_len, s); }
+    pub fn setTarget(r: *InstallResult, s: []const u8) void {
+        pol.copyTrunc(&r.target_buf, &r.target_len, s);
+    }
+    pub fn setLabel(r: *InstallResult, s: []const u8) void {
+        pol.copyTrunc(&r.label_buf, &r.label_len, s);
+    }
     pub fn setLog(r: *InstallResult, s: []const u8) void {
         const n = @min(r.log_buf.len, s.len);
         @memcpy(r.log_buf[0..n], s[0..n]);
