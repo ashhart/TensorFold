@@ -2,8 +2,7 @@
 
 // Inkling 2's attention tile on HIP: a wave a (row, head) pair, shared K/V tiles, the same steps on every path.
 
-#include <hip/hip_runtime.h>
-#include <cstdint>
+#include "inkling2/zmath.hpp"
 #include <math.h>
 
 namespace ink2 {
@@ -35,8 +34,8 @@ struct Tile {
 };
 
 __device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
-__device__ __forceinline__ float lo16(uint32_t w) { return __uint_as_float(w << 16); }
-__device__ __forceinline__ float hi16(uint32_t w) { return __uint_as_float(w & 0xffff0000u); }
+using ink2z::hi16;
+using ink2z::lo16;
 
 // Round to nearest even; NaN to 0x7fc0.
 __device__ __forceinline__ uint16_t tobf(float f) {

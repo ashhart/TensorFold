@@ -11,6 +11,16 @@ constexpr uint16_t kNan = 0x7fc0;  // the bf16 every NaN rounds to
 
 __device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
 
+// The two bf16 values of a 32-bit word, the lower one first: each widened exactly.
+__device__ __forceinline__ float lo16(uint32_t w) { return __uint_as_float(w << 16); }
+__device__ __forceinline__ float hi16(uint32_t w) { return __uint_as_float(w & 0xffff0000u); }
+
+// HIP-DOT-Q4's quad join, lane j holding c_j: (c0 + c1) + (c2 + c3) on every lane (addition commutes).
+__device__ __forceinline__ float q4Join(float c) {
+    const float pair = c + __shfl_xor(c, 1);
+    return pair + __shfl_xor(pair, 2);
+}
+
 // Round to nearest even, as bf16_round.bits; NaN to kNan.
 __device__ __forceinline__ uint16_t tobf(float f) {
     if (f != f) return kNan;

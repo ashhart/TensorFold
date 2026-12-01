@@ -17,9 +17,9 @@ pub const records = [30]Record{
     } },
     .{ .launch = launch("tf_ink2_mxfp8_gu", 256), .usage = .{
         .{ .vgprs = 95, .sgprs = 50, .lds = 2056, .private = 0, .bound = 256, .wave = 32 },
-        .{ .vgprs = 95, .sgprs = 50, .lds = 2056, .private = 0, .bound = 256, .wave = 32 },
-        .{ .vgprs = 95, .sgprs = 50, .lds = 2056, .private = 0, .bound = 256, .wave = 32 },
-        .{ .vgprs = 95, .sgprs = 51, .lds = 2056, .private = 0, .bound = 256, .wave = 32 },
+        .{ .vgprs = 94, .sgprs = 50, .lds = 2056, .private = 0, .bound = 256, .wave = 32 },
+        .{ .vgprs = 94, .sgprs = 50, .lds = 2056, .private = 0, .bound = 256, .wave = 32 },
+        .{ .vgprs = 94, .sgprs = 51, .lds = 2056, .private = 0, .bound = 256, .wave = 32 },
     } },
     .{ .launch = launch("tf_ink2_nvfp4_down", 256), .usage = .{
         .{ .vgprs = 96, .sgprs = 43, .lds = 9224, .private = 0, .bound = 256, .wave = 32 },

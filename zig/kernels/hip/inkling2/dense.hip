@@ -3,6 +3,9 @@
 
 namespace ink2d {
 
+using ink2z::hi16;
+using ink2z::lo16;
+using ink2z::q4Join;
 using ink2z::tobf;
 
 constexpr int kChains = 4;                  // HIP-DOT-Q4's chains an output, one lane of a quad each
@@ -29,10 +32,6 @@ struct Segs {
     Seg s[kSegs];
 };
 
-// The two bf16 values of a 32-bit word, the lower one first: each widened exactly.
-__device__ __forceinline__ float lo(uint32_t w) { return __uint_as_float(w << 16); }
-__device__ __forceinline__ float hi(uint32_t w) { return __uint_as_float(w & 0xffff0000u); }
-
 // One chain step, fmaf(w, x, acc); the unfused control rounds the product before its add.
 template <int P>
 __device__ __forceinline__ float mac(float w, float x, float acc) {
@@ -42,14 +41,14 @@ __device__ __forceinline__ float mac(float w, float x, float acc) {
 // Eight inputs of a chain in ascending order.
 template <int P>
 __device__ __forceinline__ float step8(float acc, uint4 w, uint4 x) {
-    acc = mac<P>(lo(w.x), lo(x.x), acc);
-    acc = mac<P>(hi(w.x), hi(x.x), acc);
-    acc = mac<P>(lo(w.y), lo(x.y), acc);
-    acc = mac<P>(hi(w.y), hi(x.y), acc);
-    acc = mac<P>(lo(w.z), lo(x.z), acc);
-    acc = mac<P>(hi(w.z), hi(x.z), acc);
-    acc = mac<P>(lo(w.w), lo(x.w), acc);
-    return mac<P>(hi(w.w), hi(x.w), acc);
+    acc = mac<P>(lo16(w.x), lo16(x.x), acc);
+    acc = mac<P>(hi16(w.x), hi16(x.x), acc);
+    acc = mac<P>(lo16(w.y), lo16(x.y), acc);
+    acc = mac<P>(hi16(w.y), hi16(x.y), acc);
+    acc = mac<P>(lo16(w.z), lo16(x.z), acc);
+    acc = mac<P>(hi16(w.z), hi16(x.z), acc);
+    acc = mac<P>(lo16(w.w), lo16(x.w), acc);
+    return mac<P>(hi16(w.w), hi16(x.w), acc);
 }
 
 // HIP-DOT-Q4's chain assignment, as chain j's first uint4 at step i: chunk 4 i + j (the quarters control: quarter j).
@@ -66,8 +65,7 @@ __device__ __forceinline__ float join(float c, int lane) {
         const float c0 = __shfl(c, q), c1 = __shfl(c, q + 1), c2 = __shfl(c, q + 2), c3 = __shfl(c, q + 3);
         return ((c0 + c1) + c2) + c3;
     }
-    const float pair = c + __shfl_xor(c, 1);
-    return pair + __shfl_xor(pair, 2);
+    return q4Join(c);
 }
 
 // Segment s of the launch, picked without indexing the argument by a lane's value.
