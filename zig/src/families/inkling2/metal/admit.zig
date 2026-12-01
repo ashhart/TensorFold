@@ -17,11 +17,11 @@ pub const Demand = struct {
     }
 };
 
-/// A serve's demand at `window` tokens beside `fixed` bytes of weights, dense layers and scratch.
-pub fn demandAt(fixed: u64, window: usize, drafts: bool) Demand {
+/// A serve's demand at `window` tokens beside `fixed` bytes; `units` when the drafter holds the tensor-unit store.
+pub fn demandAt(fixed: u64, window: usize, drafts: bool, units: bool) Demand {
     return .{
         .fixed = fixed,
-        .shared = if (drafts) dspark.Drafter.scoreBytes(window) - dspark.Drafter.scoreBytes(0) else 0,
+        .shared = if (drafts) dspark.Drafter.scoreBytes(window, units) - dspark.Drafter.scoreBytes(0, units) else 0,
         .stream = st.cacheBytes(window) + if (drafts) dspark.Drafter.streamBytes(window) else 0,
     };
 }

@@ -26,6 +26,11 @@ pub const State = struct {
         return state;
     }
 
+    /// Whether the store is allocated here, and so whether admission charges `scoreBytes`.
+    pub fn held(state: *const State) bool {
+        return state.pipelines != null;
+    }
+
     pub fn deinit(state: *State) void {
         if (state.partials) |buffer| buffer.deinit();
         if (state.pipelines) |*pipelines| pipelines.deinit();

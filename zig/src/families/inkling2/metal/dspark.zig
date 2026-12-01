@@ -104,8 +104,8 @@ pub const Drafter = struct {
     pub fn fixedBytes(d: *const Drafter) u64 {
         return d.weights.fixedBytes() + state.scratchBytes();
     }
-    pub fn scoreBytes(capacity: usize) u64 {
-        return state.scoreBytes(capacity);
+    pub fn scoreBytes(capacity: usize, units: bool) u64 {
+        return state.scoreBytes(capacity, units);
     }
     pub fn streamBytes(capacity: usize) u64 {
         return state.laneBytes(capacity);
@@ -560,7 +560,7 @@ fn nowNs() i128 {
 test "Mini taps and block depth match checkpoint section eight" {
     try std.testing.expectEqualSlices(u32, &.{ 5, 23, 41, 48 }, &tap_list);
     try std.testing.expectEqual(@as(u32, 48), tap_list[3]);
-    try std.testing.expectEqual(attention_units.scoreBytes(1024), Drafter.scoreBytes(1024));
+    try std.testing.expectEqual(attention_units.scoreBytes(1024), Drafter.scoreBytes(1024, true));
 }
 
 test "DSpark exposes batched priced chances, sampled fallback, and copy_first" {

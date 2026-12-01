@@ -32,7 +32,7 @@ const AttachedDrafter = union(enum) {
     }
     fn fixedBytes(a: AttachedDrafter) u64 {
         return switch (a) {
-            .dspark => |d| d.fixedBytes() + dspark.Drafter.scoreBytes(0),
+            .dspark => |d| d.fixedBytes() + dspark.Drafter.scoreBytes(0, d.units.held()),
             .dflash2 => |d| d.fixedBytes(),
         };
     }
@@ -50,13 +50,13 @@ const AttachedDrafter = union(enum) {
     }
     fn sharedToken(a: AttachedDrafter) u64 {
         return switch (a) {
-            .dspark => dspark.Drafter.scoreBytes(1) - dspark.Drafter.scoreBytes(0),
+            .dspark => |d| dspark.Drafter.scoreBytes(1, d.units.held()) - dspark.Drafter.scoreBytes(0, d.units.held()),
             .dflash2 => 0,
         };
     }
     fn reservedBytes(a: AttachedDrafter, streams: u64, window: usize) u64 {
         return switch (a) {
-            .dspark => streams * dspark.Drafter.streamBytes(window) + dspark.Drafter.scoreBytes(window) - dspark.Drafter.scoreBytes(0),
+            .dspark => |d| streams * dspark.Drafter.streamBytes(window) + dspark.Drafter.scoreBytes(window, d.units.held()) - dspark.Drafter.scoreBytes(0, d.units.held()),
             .dflash2 => streams * dflash2.streamBytes(),
         };
     }
@@ -205,7 +205,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     if (drafter) |d| {
         switch (d) {
             .dspark => |ds| {
-                const base_resident = model.residentBytes() + scratch + image_bytes + ds.fixedBytes() + dspark.Drafter.scoreBytes(0);
+                const base_resident = model.residentBytes() + scratch + image_bytes + ds.fixedBytes() + dspark.Drafter.scoreBytes(0, ds.units.held());
                 const base_budget = cacheBudget(ram, model.device.maxWorkingSet(), load_limit_text, base_resident) catch {
                     if (tower) |t| t.deinit();
                     d.deinit();
@@ -237,7 +237,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = why;
         return null;
     }
-    const demand = admit.demandAt(resident, @intCast(window), drafter != null);
+    const units = if (drafter) |d| switch (d) {
+        .dspark => |ds| ds.units.held(),
+        .dflash2 => false,
+    } else false;
+    const demand = admit.demandAt(resident, @intCast(window), drafter != null, units);
     std.log.info("inkling2_loop: {d:.1} GiB for stream and prompt state, context up to {d} tokens; {d} streams ask {d:.2} GiB ({d:.2} GiB weights, dense layers and scratch, {d} x {d:.2} GiB a stream, {d:.2} GiB shared)", .{ inGib(budget), window, streams, inGib(demand.of(streams)), inGib(demand.fixed), streams, inGib(demand.stream), inGib(demand.shared) });
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
@@ -472,8 +476,12 @@ test "Inkling native longest context accounts target, streams and shared draft s
         try std.testing.expect(bound - dspark.Drafter.streamBytes(n) <= dspark.Drafter.ring_slack * token);
     }
     // 36 GiB of state hold the model's whole window for eight drafted streams.
-    const shared = dspark.Drafter.scoreBytes(1) - dspark.Drafter.scoreBytes(0);
+    const shared = dspark.Drafter.scoreBytes(1, true) - dspark.Drafter.scoreBytes(0, true);
     try std.testing.expectEqual(@as(usize, 262144), longest(36 << 30, 262144, 8, fixed, token, shared));
+    // Without the tensor units' store the drafter shares nothing, as on main, so a budget's longest context is main's.
+    const bare = dspark.Drafter.scoreBytes(1, false) - dspark.Drafter.scoreBytes(0, false);
+    try std.testing.expectEqual(@as(u64, 0), bare);
+    try std.testing.expectEqual(longest(20 << 30, 262144, 8, fixed, token, 0), longest(20 << 30, 262144, 8, fixed, token, bare));
 }
 
 test "Inkling native DFlash2 reservation, prompt_cache_gib bounds, and fitCache eviction" {
