@@ -160,8 +160,8 @@ pub fn loop(b: *be.Backend) !void {
                     sq.media = null;
                 }
                 const idx_freqs = if (b.m.first_idx_layer) |fi| b.m.index_weights[fi].?.freqs.ptr else 0;
+                // Keep sq.mrope_delta at the prefix shift until prefill finishes so pre-image snapshots record shift 0.
                 sq.media = try cmedia.receiveFollower(b.gpa, b.m.d, b.s, b.k.idx.rope_table, idx_freqs, ts, prompt_len, feat_rows, out_hidden, delta);
-                sq.mrope_delta = delta;
             },
             .clear_media => {
                 const slot: usize = @intCast(msg[1]);
