@@ -1,4 +1,4 @@
-//! Independent byte identity receipt against the supplied main's assembled libraries.
+//! Independent byte identity receipt for the reviewed assembled libraries.
 const std = @import("std");
 const ink = @import("inkling2_metal");
 const ks = @import("kernel_sources");
@@ -57,6 +57,36 @@ test "position widths cover prototypes and multiline definitions and refuse mixe
     try expectConsistentPositionInputs("templated(uint3 g [[threadgroup_position_in_grid]], uint3 p [[thread_position_in_grid]])\n{}");
     try std.testing.expectError(error.TestUnexpectedResult, expectConsistentPositionInputs("bad(uint3 g [[threadgroup_position_in_grid]], uint2 p [[thread_position_in_grid]]) {}"));
 }
+
+fn librarySpan(source: []const u8, start: []const u8, end: []const u8) ![]const u8 {
+    const first = std.mem.indexOf(u8, source, start) orelse return error.MetalSourceMissing;
+    const last = std.mem.indexOfPos(u8, source, first + start.len, end) orelse return error.MetalSourceMissing;
+    return source[first..last];
+}
+
+test "assembled loop gates keep storage in kernel scope and position inputs in one vector form" {
+    const helper = try librarySpan(ink.loop, "inline void ink_loop_gates(", "[[max_total_threads_per_threadgroup(256)]]\nkernel void tf_inkling2_loop_gates(");
+    var lines = std.mem.splitScalar(u8, helper, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t");
+        const array = std.mem.startsWith(u8, line, "threadgroup ") and std.mem.indexOfScalar(u8, line, '[') != null;
+        try std.testing.expect(!array);
+    }
+    for ([_][]const u8{ "threadgroup float* sums", "threadgroup float* inverse", "threadgroup float4* zeta4", "threadgroup uint4* normalized_words" }) |parameter| {
+        try std.testing.expect(std.mem.indexOf(u8, helper, parameter) != null);
+    }
+    const single = try librarySpan(ink.loop, "kernel void tf_inkling2_loop_gates(", "[[max_total_threads_per_threadgroup(256)]]\nkernel void tf_inkling2_loop_gates_roles(");
+    const roles = try librarySpan(ink.loop, "kernel void tf_inkling2_loop_gates_roles(", "[[max_total_threads_per_threadgroup(256)]]\nkernel void tf_inkling2_loop_norm(");
+    for ([_][]const u8{ single, roles }) |kernel| {
+        for ([_][]const u8{ "threadgroup float sums[2 * 8], inverse[2];", "threadgroup float4 zeta4[INKLING_LOOP_RANK / 4];", "threadgroup uint4 normalized_words[2 * INKLING_LOOP_H / 8];" }) |declaration| {
+            try std.testing.expect(std.mem.indexOf(u8, kernel, declaration) != null);
+        }
+    }
+    const header_end = std.mem.indexOfScalar(u8, roles, '{') orelse return error.MetalSourceMissing;
+    const header = roles[0..header_end];
+    try std.testing.expect(std.mem.indexOf(u8, header, "uint3 t [[thread_position_in_threadgroup]]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, header, "uint t [[thread_position_in_threadgroup]]") == null);
+}
 test "unchanged libraries and old prompt prefixes equal main; new depth suffix is pinned" {
     try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
     try extended(ink.prompt_attention, 39462, "7b0b4ae1ff79d5c59d11c1805e7f87ab74a3daf77828b44b517450b46603acfa");
@@ -65,9 +95,9 @@ test "unchanged libraries and old prompt prefixes equal main; new depth suffix i
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
     try equal(ink.dense_mma, 5389, "6d0b015dd66035efbd110ae4d8dd690ca677ed9c500a83837aee7269161b334a");
-    try equal(ink.dense_tiled, 4324, "cdddebd86d265d9a79fd93b80894266750ca267e7ffeb76c481e6e73ab03c3ee");
-    try equal(ink.loop, 18092, "7c721243e573ffd29ae6c3a594a193f760f8ce0672446e0c9b590842a3ef3793");
-    try equal(ink.loop_mma, 23241, "bcb090e30b221ce5978dcc9ec28d8b163d1665b264543cfee848cd4ffb95c095");
+    try equal(ink.dense_tiled, 11468, "2134c99c2162807c4c849df386208ade870f6598ceb2660cc53d1cfd5120c655");
+    try equal(ink.loop, 20477, "d634e5132f582fd6d0fee18c640fcbb935f9659a62f6e305bb1a8cc6601cf3aa");
+    try equal(ink.loop_mma, 25626, "654e80e8a04b4bcec3a9648f2ad033d25bd33f3b02c033b846a6434f6d992c66");
     try equal(ink.runtime, 7891, "9f3cff7027ad7b6b5229956688ae2f4b5e00af30e0bd1761a94f0c4c81fa7b01");
     try equal(ink.tree, 4183, "03cd2b1384788b46a6de79aacc8edcc854f9a978c81ac3cd2336ae979aab7d69");
     try equal(ink.inkling2_dspark, 34958, "280e181c0ea975da90252417352bd2cbbde2a653951e4e12ecb3dc436b882cb9");

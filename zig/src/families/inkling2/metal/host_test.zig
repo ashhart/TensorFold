@@ -37,6 +37,8 @@ test {
     _ = @import("tree_test.zig");
     _ = @import("tfq3.zig");
     _ = @import("tfq3_test.zig");
+    _ = @import("visit_dense_test.zig");
+    _ = @import("gate_roles_test.zig");
 }
 
 test {
