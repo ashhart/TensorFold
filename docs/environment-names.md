@@ -515,6 +515,7 @@ reports the setting's own value, does not count as logging.
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_PDL` | release, tool, test | other |
 | `TF_EXPERIMENTAL` | tool, test | other |
+| `TF_EXPLAIN` | release, tool, test | logs |
 | `TF_FLASHNEXT_ATTN_LANES` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_DRAWS` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_GDN_WIDE` | release, tool, test | other |

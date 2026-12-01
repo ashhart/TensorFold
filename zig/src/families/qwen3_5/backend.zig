@@ -7,6 +7,7 @@ const st = @import("state.zig");
 const fwd = @import("forward.zig");
 const Model = @import("model.zig").Model;
 const kvp = @import("../../core/metal_kv_pages.zig");
+const explain = @import("explain.zig");
 const kv = @import("../../core/kv_pool.zig");
 const be = lanes.backend;
 
@@ -41,11 +42,13 @@ pub const Metal = struct {
         @import("qualify.zig").check(model, &out.scratch) catch |err| switch (err) {
             error.QwenCacheLengthMismatch, error.QwenRecurrenceMismatch, error.QwenAttentionCacheMismatch, error.QwenWindowLogitsMismatch, error.QwenCommittedLogitsMismatch => {
                 std.log.warn("Qwen wider lanes failed the local exactness check ({s}); keeping one-row lane rounds", .{@errorName(err)});
+                explain.reportWidth(out.width);
                 return out;
             },
             else => return err,
         };
         out.width = st.window_rows;
+        explain.reportWidth(out.width);
         return out;
     }
 

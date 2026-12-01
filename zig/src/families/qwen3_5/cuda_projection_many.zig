@@ -4,10 +4,15 @@ const cuda = @import("cuda");
 const engine = @import("cuda_engine.zig");
 const Engine = engine.Engine;
 const Proj = engine.Proj;
+const explain = @import("cuda_explain.zig");
 
 pub fn projectMany(e: *Engine, ls: []const Proj, x: u64, xs: u64, outs: []const u64, rows: usize, prompt: bool, params: u64, sums: bool, allow_fused_prompt: bool) !void {
     if (ls.len == 0 or ls.len != outs.len) return error.UnexpectedTensor;
-    if (e.kit != null and !(prompt and rows > 16)) return exl3Group(e, ls, x, xs, outs, rows, prompt, params, sums);
+    if (e.kit != null and !(prompt and rows > 16)) {
+        const path = try exl3Group(e, ls, x, xs, outs, rows, prompt, params, sums);
+        report(path, ls, rows, prompt);
+        return;
+    }
     const A = cuda.qlinear.Affine4Kernels;
     const fused_prompt = allow_fused_prompt and prompt and rows > A.max_rows and qwen38PromptShape(ls, rows) and !e.int8.on and e.affine.pdl and blk: {
         const k = ls[0].inputs();
@@ -16,6 +21,7 @@ pub fn projectMany(e: *Engine, ls: []const Proj, x: u64, xs: u64, outs: []const 
         break :blk true;
     };
     if (fused_prompt) {
+        report(.affine_prompt_many, ls, rows, prompt);
         var many: [A.segs_max]A.Out = undefined;
         for (ls, outs, many[0..ls.len]) |l, out, *m| m.* = .{ .q = l.a4, .out = out };
         return e.affine.promptMany(e.stream, x, many[0..ls.len], rows);
@@ -25,6 +31,7 @@ pub fn projectMany(e: *Engine, ls: []const Proj, x: u64, xs: u64, outs: []const 
         break :blk true;
     };
     if (paired) {
+        report(.affine_pair_prompt, ls, rows, prompt);
         for (ls[0..2], outs[0..2], 0..) |l, out, i| try e.project(l, x, xs, out, rows, prompt, params, sums and i == 0);
         const pair = [_]A.Out{ .{ .q = ls[2].a4, .out = outs[2] }, .{ .q = ls[3].a4, .out = outs[3] } };
         return e.affine.promptMany(e.stream, x, &pair, rows);
@@ -33,8 +40,12 @@ pub fn projectMany(e: *Engine, ls: []const Proj, x: u64, xs: u64, outs: []const 
         if (l != .a4 or l.inputs() != ls[0].inputs()) break false;
     } else true;
     if (!segmented) {
-        if (try @import("cuda_group_proj.zig").run(e, ls, x, outs, rows, prompt)) return;
+        if (try @import("cuda_group_proj.zig").run(e, ls, x, outs, rows, prompt)) {
+            report(.grouped_external, ls, rows, prompt);
+            return;
+        }
         for (ls, outs, 0..) |l, out, i| try e.project(l, x, xs, out, rows, prompt, params, sums and i == 0);
+        report(.individual, ls, rows, prompt);
         return;
     }
     const k = ls[0].inputs();
@@ -46,6 +57,20 @@ pub fn projectMany(e: *Engine, ls: []const Proj, x: u64, xs: u64, outs: []const 
         for (ls, outs, many[0..ls.len]) |l, out, *m| m.* = .{ .q = l.a4, .out = out + at * l.outputs() * 2 };
         try e.affine.verifyMany(e.stream, x + at * k * 2, xs + at * (k / 64) * 4, many[0..ls.len], @min(tile, rows - at));
     }
+    report(.affine_decode_many, ls, rows, prompt);
+}
+
+fn report(path: explain.Projection, ls: []const Proj, rows: usize, prompt: bool) void {
+    const format: explain.StoredFormat = switch (ls[0]) {
+        .ql => .modelopt,
+        .x3 => .exl3,
+        .tfq3 => .tfq3,
+        .tfq5 => .tfq5,
+        .bf => .bf16,
+        .a4 => .affine4,
+        .an => .affine_n,
+    };
+    explain.reportProjection(path, format, rows, ls[0].outputs(), ls[0].inputs(), prompt);
 }
 
 /// Fuses only Qwen3.8 short QKV and Delta shapes that passed same-stack A-B-A screening on GB10.
@@ -117,7 +142,7 @@ fn affine(n: usize) Proj {
 }
 
 /// Decode rows of an EXL3 engine: groupable EXL3 members in one launch (each keeps its own bits), the rest one by one.
-fn exl3Group(e: *Engine, ls: []const Proj, x: u64, xs: u64, outs: []const u64, rows: usize, prompt: bool, params: u64, sums: bool) !void {
+fn exl3Group(e: *Engine, ls: []const Proj, x: u64, xs: u64, outs: []const u64, rows: usize, prompt: bool, params: u64, sums: bool) !explain.Projection {
     var ws: [3]cuda.exl3.Weight = undefined;
     var ys: [3]u64 = undefined;
     var n: usize = 0;
@@ -138,4 +163,5 @@ fn exl3Group(e: *Engine, ls: []const Proj, x: u64, xs: u64, outs: []const u64, r
         try e.project(l, x, xs, out, rows, prompt, params, sums and first);
         first = false;
     }
+    return if (grouped) .exl3_group else .individual;
 }

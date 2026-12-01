@@ -65,6 +65,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_RANK_SECRET_FILE", .raw = "/etc/tensorfold/rank.key", .n = 0 },
     .{ .name = "TF_CACHE_WHY", .raw = "0", .n = 0 },
     .{ .name = "TF_CACHE_WHY", .raw = "1", .n = 1 },
+    .{ .name = "TF_EXPLAIN", .raw = "0", .n = 0 },
+    .{ .name = "TF_EXPLAIN", .raw = "1", .n = 1 },
     .{ .name = "TF_STARTUP_RECEIPT", .raw = "0", .n = 0 },
     .{ .name = "TF_STARTUP_RECEIPT", .raw = "1", .n = 1 },
     .{ .name = "TF_SHARED_PRICE_LOG", .raw = "0", .n = 0 },
