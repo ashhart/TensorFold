@@ -118,9 +118,17 @@ pub fn forwardChunk(
 
         const kv_off = li * layer_stride_bytes;
         const rargs: dpk.RopePrefillArgs = .{
-            .heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .start_pos = start_pos,
-            .m = m, .max_seq = capacity, .theta = c.rope_theta, .rope_factor = c.rope_factor,
-            .low_freq = c.rope_low_freq, .high_freq = c.rope_high_freq, .orig_max_pos = c.rope_orig_max_pos,
+            .heads = c.heads,
+            .kv_heads = c.kv_heads,
+            .head_dim = c.head_dim,
+            .start_pos = start_pos,
+            .m = m,
+            .max_seq = capacity,
+            .theta = c.rope_theta,
+            .rope_factor = c.rope_factor,
+            .low_freq = c.rope_low_freq,
+            .high_freq = c.rope_high_freq,
+            .orig_max_pos = c.rope_orig_max_pos,
         };
         e.setPipeline(pk.rope_kv_rows);
         e.setBuffer(sc.q_buf, 0, 0);
@@ -133,8 +141,13 @@ pub fn forwardChunk(
         e.barrier();
 
         const aargs: dpk.AttnPrefillArgs = .{
-            .heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim,
-            .start_pos = start_pos, .m = m, .max_seq = capacity, .scale = scale,
+            .heads = c.heads,
+            .kv_heads = c.kv_heads,
+            .head_dim = c.head_dim,
+            .start_pos = start_pos,
+            .m = m,
+            .max_seq = capacity,
+            .scale = scale,
         };
         e.setPipeline(pk.gqa_prefill);
         e.setBuffer(sc.q_buf, 0, 0);
