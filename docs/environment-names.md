@@ -820,6 +820,7 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_FAILFAST_GRACE_S` | release, tool, test | other |
 | `TF_TP_KERNEL_IMAGE` | release, tool, test | loads |
 | `TF_TP_LINK` | release, tool, test | other |
+| `TF_TP_LISTEN` | release, tool, test | other |
 | `TF_TP_LOCAL` | release, tool, test | other |
 | `TF_TP_MAILBOX_MAX_KB` | release, tool, test | other |
 | `TF_TP_MAILBOX_TIMEOUT_S` | release, tool, test | other |
