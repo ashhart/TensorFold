@@ -6,48 +6,17 @@ const stage = @import("fabric/stage/frame.zig");
 const manifest = @import("fabric/manifest.zig");
 const round = @import("cluster/round.zig");
 const rank_wire = @import("families/flashnext/cuda_rank_wire.zig");
+const exchange = @import("cluster/exchange.zig");
+const decoder = @import("fabric/decoder.zig");
+const canon = @import("canon");
 const t = std.testing;
 
 /// What one decode may allocate: every frame here is a few hundred bytes, so a refusal costs far less.
 const cap = 1 << 20;
 
-/// Passes allocations through until `left` bytes are spent; past that it refuses and records the overrun.
-const Limit = struct {
-    left: usize = cap,
-    over: bool = false,
-    fn allocator(l: *Limit) std.mem.Allocator {
-        return .{ .ptr = l, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
-    }
-    fn alloc(ctx: *anyopaque, len: usize, al: std.mem.Alignment, ra: usize) ?[*]u8 {
-        const l: *Limit = @ptrCast(@alignCast(ctx));
-        if (len > l.left) {
-            l.over = true;
-            return null;
-        }
-        l.left -= len;
-        return t.allocator.rawAlloc(len, al, ra);
-    }
-    fn resize(ctx: *anyopaque, m: []u8, al: std.mem.Alignment, len: usize, ra: usize) bool {
-        const l: *Limit = @ptrCast(@alignCast(ctx));
-        if (len > m.len and len - m.len > l.left) {
-            l.over = true;
-            return false;
-        }
-        if (!t.allocator.rawResize(m, al, len, ra)) return false;
-        l.left = l.left + m.len - len;
-        return true;
-    }
-    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
-        return null;
-    }
-    fn free(ctx: *anyopaque, m: []u8, al: std.mem.Alignment, ra: usize) void {
-        const l: *Limit = @ptrCast(@alignCast(ctx));
-        l.left += m.len;
-        t.allocator.rawFree(m, al, ra);
-    }
-};
+const Cap = @import("fabric/tp/alloc_cap.zig").Cap;
 
-/// The decoders, each over one candidate frame; an allocating one runs in an arena under `Limit`.
+/// The decoders, each over one candidate frame; an allocating one runs in an arena under `Cap`.
 const Decoder = enum {
     wire,
     packet,
@@ -55,10 +24,12 @@ const Decoder = enum {
     rank_wire,
     round,
     manifest,
+    parts, // an exchange message beside a fixed one, decoded and then reduced, as allReduce does
+    frames, // a KV handoff DATA header unpacked, then checked against its layer
 
     /// Whether `b` decoded; an allocation past the cap fails the test, a refusal does not.
     fn run(d: Decoder, b: []const u8) !bool {
-        var l: Limit = .{};
+        var l: Cap = .{ .left = cap };
         var arena: std.heap.ArenaAllocator = .init(l.allocator());
         defer arena.deinit();
         const a = arena.allocator();
@@ -69,11 +40,33 @@ const Decoder = enum {
             .rank_wire => b.len == 40 and if (rank_wire.Header.decode(b[0..40])) |_| true else |_| false,
             .round => if (round.decode(a, b)) |_| true else |e| if (e == error.OutOfMemory) return error.OverAllocated else false,
             .manifest => if (manifest.parse(a, b)) |_| true else |e| if (e == error.OutOfMemory) return error.OverAllocated else false,
+            .parts => if (exchange.decodeParts(a, &.{ b, &part_b }, 2, 4)) |got| blk: {
+                var out: [2]f32 = undefined;
+                canon.reduce(4, got, &out); // parts that do not tile 4 units never get here
+                break :blk true;
+            } else |e| if (e == error.OutOfMemory) return error.OverAllocated else false,
+            .frames => switch (wire.unpack(b)) {
+                .ok => |h| decoder.frameFits(&frame_layer, 2, h),
+                .bad => false,
+            },
         };
         if (l.over) return error.OverAllocated;
         return ok;
     }
 };
+
+/// One exchange part of 2 floats a message: count, [begin, end), data; the fixed second half of 4 units.
+fn partMsg(begin: u32, end: u32) [4 + 8 + 8]u8 {
+    var m: [4 + 8 + 8]u8 = @splat(0);
+    std.mem.writeInt(u32, m[0..4], 1, .little);
+    std.mem.writeInt(u32, m[4..8], begin, .little);
+    std.mem.writeInt(u32, m[8..12], end, .little);
+    return m;
+}
+const part_b = partMsg(2, 4);
+
+/// A layer of 4 rows of 16 bytes: the handoff seed's frame carries rows 2..4 of it.
+const frame_layer: manifest.Layer = .{ .index = 0, .kind = .attention, .shape = &.{ 4, 8 }, .dims = &.{ .block, .head_dim }, .dtype = .bfloat16 };
 
 /// Every mutant of `seed` through `d`: prefixes, bytes at 0x00, 0xFF and flipped, aligned 4- and 8-byte fields at most.
 fn fuzz(d: Decoder, seed: []const u8) !usize {
@@ -123,5 +116,10 @@ test "link fuzz: every peer-frame decoder takes its valid frame and survives eve
     total += try fuzz(.rank_wire, &header);
     total += try fuzz(.round, command);
     total += try fuzz(.manifest, json.written());
+    // the two checks #5840 added: parts that must tile, and a frame's rows whose sum or product must not wrap
+    total += try fuzz(.parts, &partMsg(0, 2));
+    var handoff: [wire.header_bytes + 32]u8 = @splat(5);
+    handoff[0..wire.header_bytes].* = wire.pack(.{ .kind = .data, .handoff = @splat(1), .frames = 1, .row_start = 2, .rows = 2, .nbytes = 32 });
+    total += try fuzz(.frames, &handoff);
     try t.expect(total > 2000);
 }

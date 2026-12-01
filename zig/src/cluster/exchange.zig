@@ -158,7 +158,7 @@ fn encodeParts(a: std.mem.Allocator, mine: canon.Range, slices: []const []const 
 }
 
 /// Every received part, copied into `arena`; parts that do not tile `units` are refused (`reduce` would never end).
-fn decodeParts(arena: std.mem.Allocator, got: []const []const u8, floats: usize, units: u32) Error![]canon.Part {
+pub fn decodeParts(arena: std.mem.Allocator, got: []const []const u8, floats: usize, units: u32) Error![]canon.Part {
     var parts: std.ArrayList(canon.Part) = .empty;
     for (got) |g| {
         if (g.len < 4) return error.Corrupt;
