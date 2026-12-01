@@ -282,9 +282,7 @@ fn fillInputs(x_buf: mtl.Buffer, xs_buf: mtl.Buffer, k: u32, stride: u32) void {
         for (0..k / 64) |g| {
             var acc: f32 = 0;
             for (0..64) |j| {
-                seed = seed *% 6364136223846793005 +% 1442695040888963407;
-                const unit: f32 = @as(f32, @floatFromInt(@as(i32, @intCast((seed >> 40) & 0xff)) - 128)) * (1.0 / 256.0);
-                const bits: u16 = @truncate(@as(u32, @bitCast(unit)) >> 16);
+                const bits = @import("exact.zig").wideBf16(&seed); // order-sensitive sums, unlike int8 / 256
                 x[r * k + g * 64 + j] = bits;
                 acc += @bitCast(@as(u32, bits) << 16);
             }

@@ -75,11 +75,9 @@ pub fn install(srv: *Server, conn: *Conn, a: Allocator) void {
     if (parseJsonU8(val, "row_mult")) |v| spec.row_mult = v;
     if (parseJsonU8(val, "tile_mult")) |v| spec.tile_mult = v;
     if (parseJsonU8(val, "sg_m")) |v| spec.sg_m = v;
-    if (parseJsonU8(val, "sk_override")) |v| spec.sk_override = v;
     if (parseJsonBool(val, "compact_m1")) |v| spec.compact_m1 = v;
     if (parseJsonBool(val, "inline_sums")) |v| spec.inline_sums = v;
     if (parseJsonBool(val, "force_if_exact")) |v| spec.force_if_exact = v;
-    if (parseJsonBool(val, "allow_sk")) |v| spec.allow_sk = v;
     const body = ma.installJson(a, spec) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}");
     conn.sendJson(200, body);
 }

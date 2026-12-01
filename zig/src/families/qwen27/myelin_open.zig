@@ -22,10 +22,11 @@ pub const Dispatch = struct {
 
 pub const Hook = struct {
     ctx: *anyopaque,
-    dispatch: *const fn (ctx: *anyopaque, kind: u8, k: u32, n: u32, xs: bool, src: []const u8, base: mtl.Pipeline) Dispatch,
+    dispatch: *const fn (ctx: *anyopaque, kind: u8, k: u32, n: u32, xs: bool, src: []const u8, base: mtl.Pipeline, rows: u32) Dispatch,
 
-    pub fn resolve(h: ?Hook, kind: u8, k: u32, n: u32, xs: bool, src: []const u8, base: mtl.Pipeline) Dispatch {
-        if (h) |mh| return mh.dispatch(mh.ctx, kind, k, n, xs, src, base);
+    /// An open kernel replaces `base` only at the rows its check ran (core/myelin/exact.zig); `rows` is the dispatch's.
+    pub fn resolve(h: ?Hook, kind: u8, k: u32, n: u32, xs: bool, src: []const u8, base: mtl.Pipeline, rows: u32) Dispatch {
+        if (h) |mh| return mh.dispatch(mh.ctx, kind, k, n, xs, src, base, rows);
         return .{ .pipe = base };
     }
 };

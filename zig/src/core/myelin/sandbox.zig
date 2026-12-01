@@ -83,9 +83,7 @@ pub const CustomSpec = struct {
     sg_m: u8 = 1,
     compact_m1: bool = false,
     inline_sums: bool = false,
-    sk_override: u8 = 0,
     force_if_exact: bool = false,
-    allow_sk: bool = false,
 };
 
 pub const InstallOutcome = enum(u8) {
@@ -228,7 +226,6 @@ pub fn compileCustomMatmul(
         .max_tg = base_genome.max_tg,
         .long_dispatch = base_genome.long_dispatch,
         .compact_m1 = spec.compact_m1,
-        .sk_override = if (spec.allow_sk) spec.sk_override else 0,
     };
     var ranges: [2][2]usize = undefined;
     const layout = bench.layoutFor(key, g, &ranges);

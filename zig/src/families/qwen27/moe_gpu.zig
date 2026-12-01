@@ -223,7 +223,7 @@ pub const Kernels = struct {
     }
 
     fn activation(k: *Kernels, e: mtl.ComputeEncoder, f: *const Frame, slots: u32, inter: u32) void {
-        const d = @import("myelin_open.zig").Hook.resolve(k.myelin_open, 8, inter, slots, false, "", k.glu);
+        const d = @import("myelin_open.zig").Hook.resolve(k.myelin_open, 8, inter, slots, false, "", k.glu, 1); // slots are its key's n
         d.bind(e);
         e.setBuffer(f.get(.expert_gate).buffer, 0, 0);
         e.setBuffer(f.get(.expert_up).buffer, 0, 1);

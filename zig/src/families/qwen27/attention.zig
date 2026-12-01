@@ -442,7 +442,7 @@ pub const Attention = struct {
             e.barrier();
             try a.promptRows(e, scratch, binding, plan, out, split);
             if (raw_gate) |gate| {
-                const dg = @import("myelin_open.zig").Hook.resolve(a.myelin_open, 7, g.dim, g.heads, false, "", a.io[9]);
+                const dg = @import("myelin_open.zig").Hook.resolve(a.myelin_open, 7, g.dim, g.heads, false, "", a.io[9], plan.rows);
                 dg.bind(e);
                 bind(e, .{ out, gate });
                 e.setValue(glue.Element{ .width = g.dim, .heads = g.heads, .rows = plan.rows, .activation = .bf16 }, 2);
