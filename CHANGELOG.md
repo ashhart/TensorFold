@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5: synthetic weights for the layer gates, each tensor made from its name, with the same bytes from Zig and Python. Thanks @Bizuayeu.
+
 - Inkling 2 CUDA: DFlash2 drafting, exact against plain decoding, with kernel-contract records and an opt-in per-round trace (TF_INK2_ROUND_TRACE).
 
 - Tests: the load-prefetch allocation-failure test refuses resizes, so it passes from a checkout at any path length. Thanks @Bizuayeu.
