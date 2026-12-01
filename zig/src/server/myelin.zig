@@ -133,7 +133,7 @@ pub fn graph(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.sendJson(200, body);
 }
 
-/// POST /v1/myelin/graph/inspect: auto-constructs a Day-0 Block Graph for any local HF checkpoint directory.
+/// POST /v1/myelin/graph/inspect: the served checkpoint's Day-0 Block Graph; a request may not name another path.
 pub fn inspectGraph(srv: *Server, conn: *Conn, a: Allocator) void {
     const raw = readBodyOrRefuse(conn, a) orelse return;
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
@@ -142,8 +142,8 @@ pub fn inspectGraph(srv: *Server, conn: *Conn, a: Allocator) void {
         .ok => |v| v,
         .err => return conn.sendJson(400, "{\"error\":\"invalid JSON body\"}"),
     };
-    const dir = val.strField("dir") orelse return conn.sendJson(400, "{\"error\":\"missing dir path\"}");
-    const body = ma.inspectGraphJson(a, dir) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}");
+    if (val.get("dir") != null) return conn.sendJson(400, "{\"error\":\"graph/inspect reads the served model only; it takes no dir\"}");
+    const body = ma.inspectGraphJson(a, "") catch return conn.sendJson(500, "{\"error\":\"out of memory\"}");
     conn.sendJson(200, body);
 }
 

@@ -98,6 +98,13 @@ pub const Genome = struct {
         return if (g.sk_override > 0) g.sk_override else key.sk;
     }
 
+    /// The serial rm for an install's `row_mult` (= rm * sg_m, rowBlocks); null unless rm is 1, 2 or 4.
+    pub fn rmFor(row_mult: u8, sg_m: u8) ?u8 {
+        if (sg_m == 0 or row_mult % sg_m != 0) return null;
+        const rm = row_mult / sg_m;
+        return if (rm == 1 or rm == 2 or rm == 4) rm else null;
+    }
+
     /// Total 16-row blocks processed per threadgroup (serial rm * cooperative sg_m).
     pub fn rowBlocks(g: Genome) u8 {
         return g.rm * g.sg_m;
@@ -548,4 +555,12 @@ test "myelin genome: validation, candidate generation, and cache round-trip" {
     try std.testing.expectEqualDeep(orig.key, parsed.key);
     try std.testing.expectEqualDeep(orig.genome, parsed.genome);
     try std.testing.expect(parsed.bit_exact);
+}
+
+test "myelin genome: an install's row_mult maps to the rm that gives it back" {
+    for ([_][2]u8{ .{ 1, 1 }, .{ 2, 1 }, .{ 4, 1 }, .{ 2, 2 }, .{ 4, 2 }, .{ 8, 2 }, .{ 4, 4 }, .{ 8, 4 }, .{ 16, 4 } }) |c| {
+        const rm = Genome.rmFor(c[0], c[1]) orelse return error.Refused;
+        try std.testing.expectEqual(c[0], (Genome{ .rm = rm, .sg_m = c[1] }).rowBlocks());
+    }
+    for ([_][2]u8{ .{ 0, 1 }, .{ 3, 1 }, .{ 8, 1 }, .{ 1, 2 }, .{ 6, 2 }, .{ 2, 0 } }) |c| try std.testing.expectEqual(@as(?u8, null), Genome.rmFor(c[0], c[1]));
 }

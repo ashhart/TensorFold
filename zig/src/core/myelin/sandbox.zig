@@ -216,7 +216,7 @@ pub fn compileCustomMatmul(
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const g: fg.Genome = .{
-        .rm = if (spec.row_mult == 4) 2 else if (spec.row_mult == 2) 1 else 0,
+        .rm = fg.Genome.rmFor(spec.row_mult, spec.sg_m) orelse return error.InvalidSchedule,
         .sg_m = spec.sg_m,
         .tn = spec.tile_mult,
         .pf = base_genome.pf,

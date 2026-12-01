@@ -19,7 +19,8 @@ pub fn graphJson(m: *rt.Myelin, a: Allocator) ![]u8 {
 
 /// Auto-constructs a Day-0 Declarative Block Graph for ANY local Hugging Face checkpoint directory on disk.
 pub fn inspectGraphDirJson(m: *rt.Myelin, a: Allocator, dir: []const u8) ![]u8 {
-    const graph = bg.buildFromCheckpoint(a, m.io, dir) catch |err| {
+    if (dir.len > 0) return a.dupe(u8, "{\"valid\":false,\"error\":\"graph/inspect reads the served model only\"}");
+    const graph = bg.buildFromCheckpoint(a, m.io, m.state.block_graph.sourceDir()) catch |err| {
         return std.fmt.allocPrint(a, "{{\"valid\":false,\"error\":\"{s}\"}}", .{@errorName(err)});
     };
     const empty_prof: @import("open_kernels.zig").ModelProfile = .{};
@@ -101,7 +102,7 @@ pub fn exportPckgJson(m: *rt.Myelin, a: Allocator, shape_id: u32, open_id: u32) 
     const chip = m.state.policy.chip();
     const chip_gbs = m.state.policy.chip_gbs;
     const chip_tflops = m.state.policy.chip_tflops;
-    const arch_str = if (m.state.block_graph.valid) m.state.block_graph.modelType() else m.state.policy.model();
+    const arch_str = if (m.state.block_graph.valid) m.state.block_graph.modelType() else "unknown"; // never the local folder's name
     const head_hash = m.state.ledger.head_hash;
     var chip_copy: [64]u8 = @splat(0);
     var chip_len: u8 = 0;

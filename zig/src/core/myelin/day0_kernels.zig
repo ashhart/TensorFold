@@ -235,6 +235,14 @@ pub const gate_up_source =
     \\}
 ;
 
+// day0_gqa_attn keeps a head in q_sh and one sg_out row a simdgroup: sized for what day0_admit.zig admits
+comptime {
+    const admit = @import("day0_admit.zig");
+    @setEvalBranchQuota(4_000_000);
+    std.debug.assert(std.mem.indexOf(u8, all_source, std.fmt.comptimePrint("threadgroup float q_sh[{d}];", .{admit.max_head_dim})) != null);
+    std.debug.assert(std.mem.indexOf(u8, all_source, std.fmt.comptimePrint("threadgroup float sg_out[{d} * {d}];", .{ admit.attention_threads / 32, admit.max_head_dim })) != null);
+}
+
 pub const all_source =
     \\#include <metal_stdlib>
     \\using namespace metal;
