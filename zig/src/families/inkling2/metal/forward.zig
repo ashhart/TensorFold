@@ -406,7 +406,12 @@ fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const la
     try prepareAttentionInputs(m, e, s, v, rows, prev_fused, prev_fused_norm);
     const knorm = if (gated or lp.kind == .global) at(s.k_norm, 0) else at(s.q_norm, 0);
     const vnorm = if (gated or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
-    attention_dense.project(m, e, w, s, knorm, vnorm, rows, project);
+    const q_input = at(s.q_norm, 0);
+    if (!projection.encodeMissingVisitProjections(mtl.ComputeEncoder, m, e, .{
+        .{ .weight = w.attn.wq, .input = q_input, .out = at(s.q_raw, 0) },  .{ .weight = w.attn.wk, .input = knorm, .out = at(s.k_raw, 0) },
+        .{ .weight = w.attn.wv, .input = vnorm, .out = at(s.v_raw, 0) },    .{ .weight = w.attn.wr, .input = q_input, .out = at(s.rel_raw, 0) },
+        .{ .weight = w.attn.sink, .input = q_input, .out = at(s.sink, 0) }, .{ .weight = w.attn.gate, .input = q_input, .out = at(s.gate, 0) },
+    }, rows)) attention_dense.project(m, e, w, s, knorm, vnorm, rows, project);
     try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode);
     project(m, e, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     postConv(m, e, s, segments, seg_meta, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0));

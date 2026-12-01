@@ -6,6 +6,9 @@ const ck = @import("../../../core/checkpoint_metal.zig");
 const dense = @import("dense.zig");
 const fwd = @import("forward.zig");
 const t = std.testing;
+const explain = @import("explain.zig");
+const explain_core = @import("core").explain;
+const projection = @import("forward_projection.zig");
 
 const widths = [6]usize{ 8, 16, 24, 32, 16, 8 };
 const k = 256;
@@ -51,9 +54,9 @@ const Recorder = struct {
         r.current.offs[slot] = off;
     }
     pub fn setValue(r: *Recorder, value: anytype, slot: usize) void {
-        if (@TypeOf(value) == fwd.DenseArgs) {
+        if (@TypeOf(value) == fwd.DenseArgs or @TypeOf(value) == dense.Call) {
             std.debug.assert(slot == 2);
-            r.current.dense_args = value;
+            r.current.dense_args = .{ .rows = value.rows, .n = value.n, .k = value.k, .ldy = value.ldy };
         } else {
             std.debug.assert(@TypeOf(value) == dense.VisitArgs and slot == 3);
             r.current.visit_args = value;
@@ -276,4 +279,125 @@ test "fused visit projections equal six dispatches with guards and reject a shif
     for ([_]usize{ 1, 2, 3, 4, 8, 9, 16, 17, 32 }) |rows| try checkRows(device, queue, &model, rows);
     defer if (model.dense_mma) |mma| mma.deinit();
     defer if (model.dense_tiled) |tiled| tiled.deinit();
+}
+
+test "ordinary projection fallbacks keep the current Call ABI at buffer two" {
+    const call = dense.Call{ .rows = 64, .n = 128, .k = 256, .ldy = 128 };
+    const input = dense.Ref{ .buf = dummyBuf(1), .off = 16 };
+    const weight = dense.Ref{ .buf = dummyBuf(2), .off = 32 };
+    const out = dense.Ref{ .buf = dummyBuf(3), .off = 48 };
+    for ([_]bool{ false, true }) |tiled| {
+        var recorder: Recorder = .{};
+        if (tiled) dense.Tiled.encodeLaunch(*Recorder, @as(u32, 77), &recorder, input, weight, out, call) else dense.Mma.encodeLaunch(*Recorder, @as(u32, 77), &recorder, input, weight, out, call);
+        try t.expectEqual(@as(usize, 1), recorder.count);
+        const launch = recorder.launches[0];
+        try t.expect(!launch.is_visit);
+        try t.expectEqualDeep(fwd.DenseArgs{ .rows = 64, .n = 128, .k = 256, .ldy = 128 }, launch.dense_args);
+        try t.expectEqual(input.buf.id, launch.bufs[0].id);
+        try t.expectEqual(weight.buf.id, launch.bufs[1].id);
+        try t.expectEqual(out.buf.id, launch.bufs[3].id);
+        try t.expectEqual(@as(usize, 48), launch.offs[3]);
+    }
+}
+
+test "projection explain integration keeps selection and fallback reporting" {
+    const p = hostProjections()[0];
+    for ([_]bool{ false, true }) |mma| {
+        for ([_]bool{ false, true }) |tiled| {
+            for ([_]usize{ 1, 7, 8, 15, 16, 32, 33, 64 }) |rows| {
+                for ([_]bool{ false, true }) |logging| {
+                    explain_core.resetForTest();
+                    defer explain_core.resetForTest();
+                    explain_core.setEnabledForTest(logging);
+                    var model = FakeModel{ .fewer_launches = false, .dense_mma = if (mma) .{ .pipe = 77 } else null, .dense_tiled = if (tiled) .{ .pipe = 88 } else null };
+                    var rec = Recorder{};
+                    projection.encodeProjection(*Recorder, &model, &rec, p.weight, p.input, p.out, rows);
+                    const choice = explain.project(@intCast(rows), @intCast(widths[0]), k, @intCast(widths[0]), mma, tiled, false, null);
+                    const want: u32 = switch (choice) {
+                        .dense_mma => 77,
+                        .dense_tiled => 88,
+                        .dense => model.dense[fwd.denseStep(rows).variant],
+                    };
+                    try t.expectEqual(want, rec.launches[0].pipeline);
+                    try t.expectEqual(@as(usize, if (choice == .dense) (rows + 31) / 32 else 1), rec.count);
+                    try t.expectEqual(p.weight.offset, rec.launches[0].offs[1]);
+                    try t.expectEqual(p.input.off, rec.launches[0].offs[0]);
+                    try t.expectEqual(p.out.off, rec.launches[0].offs[3]);
+                    var buf: [2048]u8 = undefined;
+                    var w = std.Io.Writer.fixed(&buf);
+                    _ = explain.project(@intCast(rows), @intCast(widths[0]), k, @intCast(widths[0]), mma, tiled, true, &w);
+                    try t.expectEqual(logging, w.buffered().len == 0);
+                }
+            }
+        }
+    }
+}
+
+test "standalone visit helper skips ordinary explain for fused inputs" {
+    const p = hostProjections();
+    for ([_]bool{ false, true }) |fewer| {
+        for ([_]usize{ 1, 7, 8, 15, 16, 32, 33 }) |rows| {
+            explain_core.resetForTest();
+            defer explain_core.resetForTest();
+            explain_core.setEnabledForTest(true);
+            var model = FakeModel{ .fewer_launches = fewer };
+            var rec = Recorder{};
+            fwd.encodeVisitProjections(*Recorder, &model, &rec, p, rows);
+            const fused = fewer and rows <= 32;
+            try t.expectEqual(fused, rec.launches[0].is_visit);
+            var buf: [2048]u8 = undefined;
+            var w = std.Io.Writer.fixed(&buf);
+            _ = explain.project(@intCast(rows), @intCast(widths[0]), k, @intCast(widths[0]), false, false, true, &w);
+            try t.expectEqual(fused, w.buffered().len > 0);
+        }
+    }
+}
+
+test "projection explain integration keeps shared plan and fused argument layout explicit" {
+    try t.expect(dense.Call == @import("dense_plan.zig").Call);
+    try t.expectEqual(@as(usize, 16), @sizeOf(dense.Call));
+    try t.expectEqual(@as(usize, 96), @sizeOf(dense.VisitArgs));
+    inline for (.{ "rows", "n", "k", "ldy" }, 0..) |field, i| {
+        try t.expectEqual(i * 4, @offsetOf(dense.Call, field));
+    }
+}
+
+fn countMainProjection(_: anytype, e: *Recorder, _: ck.Tensor, _: fwd.Ref, _: fwd.Ref, _: usize) void {
+    e.count += 1;
+}
+fn countMainDense6(_: anytype, e: *Recorder, _: anytype, _: anytype, _: fwd.Ref, _: fwd.Ref, _: usize) void {
+    e.count += 1;
+}
+
+test "main dense6 routes keep precedence for every row and control setting" {
+    const attention_dense = @import("forward_attention_dense.zig");
+    const state = @import("state.zig");
+    var p = hostProjections();
+    var weights: @import("model.zig").LayerWeights = undefined;
+    for (&p) |*d| d.weight.shape[1] = state.hidden;
+    weights.attn.wq = p[0].weight;
+    weights.attn.wk = p[1].weight;
+    weights.attn.wv = p[2].weight;
+    weights.attn.wr = p[3].weight;
+    weights.attn.sink = p[4].weight;
+    weights.attn.gate = p[5].weight;
+    const scratch = .{ .q_norm = p[0].input.buf, .q_raw = p[0].out.buf, .k_raw = p[1].out.buf, .v_raw = p[2].out.buf, .rel_raw = p[3].out.buf, .sink = p[4].out.buf, .gate = p[5].out.buf };
+    for ([_]bool{ false, true }) |mma| {
+        for ([_]bool{ false, true }) |tiled| {
+            for ([_]bool{ false, true }) |fewer| {
+                for (1..34) |rows| {
+                    var model = FakeModel{ .fewer_launches = fewer, .dense_mma = if (mma) .{ .pipe = 77 } else null, .dense_tiled = if (tiled) .{ .pipe = 88 } else null };
+                    var rec = Recorder{};
+                    const own = projection.encodeMissingVisitProjections(*Recorder, &model, &rec, p, rows);
+                    const matrix = if (mma) rows >= dense.min_rows else tiled and rows >= dense.tiled_min_rows;
+                    try t.expectEqual(fewer and rows <= 32 and matrix, own);
+                    if (!own) {
+                        try t.expectEqual(@as(usize, 0), rec.count);
+                        _ = attention_dense.dispatch(&model, &rec, &weights, &scratch, p[1].input, p[2].input, rows, countMainProjection, countMainDense6);
+                    } else try t.expect(rec.launches[0].is_visit);
+                    try t.expectEqual(@as(usize, if (own or !matrix) 1 else 6), rec.count);
+                }
+            }
+        }
+    }
 }
