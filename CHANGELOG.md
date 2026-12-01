@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA (GLM vision): the q/k norm sums go through the shared `tf_common::warp_sum`, with the same machine code. Thanks @lxman.
+
 - Kolibri-1: one real layer on Metal and CUDA is judged against the float64 reference within a stated bound, with planted faults that must go red (tests only). Thanks @jschmied.
 
 - ERNIE 5.5: the HCA layer gate runs a whole HCA block on synthetic weights, the same bytes unsplit and on two ranks. Thanks @Bizuayeu.
