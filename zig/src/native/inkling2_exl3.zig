@@ -336,10 +336,13 @@ pub fn effectiveLanes(requested: u32, lanes_fixed: bool, ram_bytes: u64) u32 {
     return base;
 }
 
-/// Caps concurrent lanes to what the stream-state pool budget can hold without hitting InklingStateFull.
+/// Per-lane short-request token budget used when sizing active lanes against the stream-state pool.
+const lane_pool_sizing_tokens: usize = 1024;
+
+/// Caps concurrent lanes to how many `min(window, lane_pool_sizing_tokens)`-token streams fit in `pool_budget`.
 pub fn poolCappedLanes(lanes_n: u32, pool_budget: u64, visits: usize, ring_slots: usize, window: usize) u32 {
     const base = @max(lanes_n, 1);
-    const per_stream: u64 = st.cacheBytesForRing(@min(@max(window, 1), 1024), visits, ring_slots);
+    const per_stream: u64 = st.cacheBytesForRing(@min(@max(window, 1), lane_pool_sizing_tokens), visits, ring_slots);
     if (per_stream == 0) return base;
     const fit: u32 = @intCast(@min(@as(u64, base), pool_budget / per_stream));
     return @max(@as(u32, 1), fit);
