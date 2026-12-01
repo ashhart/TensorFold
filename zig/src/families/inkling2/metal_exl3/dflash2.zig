@@ -158,6 +158,7 @@ pub const Drafter = struct {
     pub const projectSlotFallback = dfd.projectSlotFallback;
     pub const headTop = dfd.headTop;
     pub const finishHeadTop = dfd.finishHeadTop;
+    pub const finishHeadTopConcurrent = dfd.finishHeadTopConcurrent;
     pub fn at(x: mtl.Buffer, off: usize) Ref {
         return .{ .buf = x, .off = off };
     }
