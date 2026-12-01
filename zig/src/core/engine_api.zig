@@ -344,6 +344,8 @@ pub const Open = struct {
     myelin_sk: bool = false,
     myelin_cache_dir: ?[]const u8 = null,
     myelin_no_cache: bool = false,
+    /// --myelin-day0: Day-0 serves a model type no Metal engine claims, if its config and tensors pass day0_admit.zig.
+    myelin_day0: bool = false,
 };
 
 pub const Decision = @import("engine_decision.zig").Decision;
