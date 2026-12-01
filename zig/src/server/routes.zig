@@ -60,8 +60,9 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
         // the folded-memory deletes borrow the engine's memory vtable: counted, and refused like inference
         if (std.mem.eql(u8, route, "/v1/slide/graph") or std.mem.eql(u8, route, "/v1/slide/facts") or std.mem.startsWith(u8, route, fact_path)) {
             const model_switch_install = @import("model_switch_install.zig");
-            if (model_switch_install.enter(srv)) |why| return leaseRefusal(conn, a, why);
-            defer model_switch_install.leave(srv);
+            const lease = model_switch_install.enter(srv);
+            defer lease.release(srv);
+            if (lease.why) |why| return leaseRefusal(conn, a, why);
             if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.forget(srv, conn, a);
             if (std.mem.eql(u8, route, "/v1/slide/facts")) return @import("slide_forget_many.zig").route(srv, conn, a);
             return slide_forget.route(srv, conn, a, route[fact_path.len..]);
@@ -70,8 +71,9 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
         // forgotten states are the engine's memory: counted, and refused while it unloads or reloads (#4816)
         if (std.mem.eql(u8, route, "/v1/imprint")) {
             const model_switch_install = @import("model_switch_install.zig");
-            if (model_switch_install.enter(srv)) |why| return leaseRefusal(conn, a, why);
-            defer model_switch_install.leave(srv);
+            const lease = model_switch_install.enter(srv);
+            defer lease.release(srv);
+            if (lease.why) |why| return leaseRefusal(conn, a, why);
             return imprint.forget(srv, conn, a);
         }
         if (srv.config.voice.manage and std.mem.startsWith(u8, route, voice_path)) return voice_routes.delete(srv, conn, a, route[voice_path.len..]);
@@ -215,8 +217,9 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     // token and apply-template routes borrow the text and media expanders: counted, and refused like inference
     for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) {
         const model_switch_install = @import("model_switch_install.zig");
-        if (model_switch_install.enter(srv)) |why| return leaseRefusal(conn, a, why);
-        defer model_switch_install.leave(srv);
+        const lease = model_switch_install.enter(srv);
+        defer lease.release(srv);
+        if (lease.why) |why| return leaseRefusal(conn, a, why);
         return tokens.post(srv, conn, a, route);
     };
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
