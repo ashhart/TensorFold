@@ -73,7 +73,7 @@ inline bfloat4 ink_pnax_load_tab4(const device bfloat* tab_row, uint d0) {
   return bfloat4(as_type<bfloat>(raw[3]), as_type<bfloat>(raw[2]), as_type<bfloat>(raw[1]), as_type<bfloat>(raw[0]));
 }
 
-// BF16*BF16 product has 16-bit mantissa (exact in FP32), so FMA matches rel_table at 0 ULP.
+// Non-FMA sum under fp contract(off) matches tf_ink2_rel_table_from_raw_v4r3 even on subnormal underflow.
 inline void ink_pnax_eval_rel4_pair(
     const threadgroup bfloat* sr_row, const device bfloat* proj, uint d0, uint d1,
     thread bfloat4& tv0, thread bfloat4& tv1) {
@@ -86,10 +86,10 @@ inline void ink_pnax_eval_rel4_pair(
       const device bfloat* pj = proj + size_t(j) * PNAX_EXTENT;
       const packed_ushort4 r0 = *(const device packed_ushort4*)(pj + (d0 - 3u));
       const packed_ushort4 r1 = *(const device packed_ushort4*)(pj + (d1 - 3u));
-      acc0 = fma(sr, float4(float(as_type<bfloat>(r0[3])), float(as_type<bfloat>(r0[2])),
-                            float(as_type<bfloat>(r0[1])), float(as_type<bfloat>(r0[0]))), acc0);
-      acc1 = fma(sr, float4(float(as_type<bfloat>(r1[3])), float(as_type<bfloat>(r1[2])),
-                            float(as_type<bfloat>(r1[1])), float(as_type<bfloat>(r1[0]))), acc1);
+      acc0 += sr * float4(float(as_type<bfloat>(r0[3])), float(as_type<bfloat>(r0[2])),
+                          float(as_type<bfloat>(r0[1])), float(as_type<bfloat>(r0[0])));
+      acc1 += sr * float4(float(as_type<bfloat>(r1[3])), float(as_type<bfloat>(r1[2])),
+                          float(as_type<bfloat>(r1[1])), float(as_type<bfloat>(r1[0])));
     }
   }
   tv0 = bfloat4(bfloat(acc0[0]), bfloat(acc0[1]), bfloat(acc0[2]), bfloat(acc0[3]));
@@ -101,7 +101,7 @@ inline float ink_pnax_eval_rel1(const threadgroup bfloat* sr_row, const device b
   PNAX_UNROLL for (uint j4 = 0u; j4 < 4u; ++j4) {
     const bfloat4 sv = *(const threadgroup bfloat4*)(sr_row + j4 * 4u);
     PNAX_UNROLL for (uint k = 0u; k < 4u; ++k) {
-      acc = fma(float(sv[k]), float(proj[size_t(j4 * 4u + k) * PNAX_EXTENT + dist]), acc);
+      acc += float(sv[k]) * float(proj[size_t(j4 * 4u + k) * PNAX_EXTENT + dist]);
     }
   }
   return float(bfloat(acc));
