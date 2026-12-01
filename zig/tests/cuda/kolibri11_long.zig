@@ -104,15 +104,20 @@ fn keyScore(c: Ctx, i: u32) f64 {
     return score(c.q, c.heads, c.keys[@as(usize, i) * D ..][0..D]);
 }
 
+/// Positions a rig holds for `n`: 32,768 as the gates at 16,384 had, else n in whole 1,024s (262,144 at the top).
+fn fit(n: usize) usize {
+    return @max(32768, (n + 1023) / 1024 * 1024);
+}
+
 /// Gate a: indexer 4's summaries == fp32 emulation (T2 L134-137); blocks and lists == float64 (fp32 ties only).
 pub fn pool(gpu: Gpu, rest: []const []const u8) !void {
     if (rest.len < 3) return error.MissingArguments;
     const ids = try lt.readIds(gpu, rest[1]);
     defer gpu.gpa.free(ids);
     const n = try std.fmt.parseInt(usize, rest[2], 10);
-    const first = 16000;
+    const first = @max(16000, n -| 4096); // the last chunk's rows are checked (to 20,000: 16,000 as before)
     if (n <= first or n > first + fwd.prompt_rows or n > ids.len) return error.BadLength;
-    const context = 32768;
+    const context = fit(n);
     kolibri1.pool.ring_rows_override = context; // every key as written stays readable for the reference
     defer kolibri1.pool.ring_rows_override = null;
     kolibri1.indexed.keep_picks = true; // every row's picks read back below
@@ -124,7 +129,12 @@ pub fn pool(gpu: Gpu, rest: []const []const u8) !void {
     const c = rig.m.c;
     const ix = rig.m.ix orelse return error.NoSelection;
     const p = ix.pool orelse return error.NoPool;
-    a.free(try chunks(&rig, 0, ids[0..n], &.{ 8192, first, n }, 0));
+    var ends: std.ArrayList(usize) = .empty;
+    defer ends.deinit(a);
+    var end: usize = fwd.prompt_rows;
+    while (end < first) : (end += fwd.prompt_rows) try ends.append(a, end);
+    try ends.appendSlice(a, &.{ first, n });
+    a.free(try chunks(&rig, 0, ids[0..n], ends.items, 0));
     const raw = try download(gpu, u16, p.ring[4], n * D); // keys as written (R = context)
     defer a.free(raw);
     const nb_all = n / B;
@@ -462,9 +472,9 @@ pub fn serial(gpu: Gpu, rest: []const []const u8) !void {
     defer gpu.gpa.free(ids);
     const n = try std.fmt.parseInt(usize, rest[2], 10);
     const from = try std.fmt.parseInt(usize, rest[3], 10);
-    if (from <= 16400 or from >= n or n + 32 > 32768 or n > ids.len) return error.BadLength;
+    if (from <= 16400 or from >= n or n > ids.len) return error.BadLength;
     var rig: lt.Rig = undefined;
-    try rig.init(gpu, rest[0], null, 32768, 2, fwd.prompt_rows);
+    try rig.init(gpu, rest[0], null, fit(n + 32), 2, fwd.prompt_rows);
     defer rig.deinit();
     var c1: [32]u32 = undefined;
     var c2: [32]u32 = undefined;
