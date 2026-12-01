@@ -197,15 +197,15 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
         var map: ?k1.names.Map = if (ck) |*x| try k1.names.map(gpa, x, c) else null;
         defer if (map) |*m| m.deinit();
         const ref: ?bound.Reference = if (map) |*m| try bound.reference(a, m, c, ids) else null;
-        if (c.max_context != 0) { // 1.1 past every key: refused by name before any buffer or allocation
+        if (c.v11) { // 1.1 past every key: refused by name before any buffer or allocation
             const before = fwd.live;
-            const refused = if (fwd.Model.init(gpa, device, &w, c.max_context + 1, dump.chunk, ctl)) |m| blk: {
+            const refused = if (fwd.Model.init(gpa, device, &w, c.index.topk + 1, dump.chunk, ctl)) |m| blk: {
                 var mm = m;
                 mm.deinit();
                 break :blk false;
             } else |e| e == error.PastEveryKeyContext;
             const fine = refused and fwd.live == before;
-            std.debug.print("{s} {s}: context {d} refused (PastEveryKeyContext {}), model buffers alive {d} (before {d})\n", .{ if (fine) "PASS" else "FAIL", cs.name, c.max_context + 1, refused, fwd.live, before });
+            std.debug.print("{s} {s}: context {d} refused (PastEveryKeyContext {}), model buffers alive {d} (before {d})\n", .{ if (fine) "PASS" else "FAIL", cs.name, c.index.topk + 1, refused, fwd.live, before });
             ok = fine and ok;
         }
         const picks_buf = try device.buffer(len * 4, mtl.ResourceOptions.shared);
