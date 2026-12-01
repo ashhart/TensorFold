@@ -94,10 +94,7 @@ FORWARDED = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip")
 MYELIN_CHANGES = {"install", "uninstall", "mode", "reset", "step", "check", "profile", "graph/fuse", "graph/inspect"}
 
 def owner_request(client_host: str | None, headers) -> bool:
-    """A caller on this machine itself: a loopback peer, asking for a loopback name, through no proxy.
-
-    A one-time share link hands out the same token, so the token alone cannot tell the owner from a guest.
-    """
+    """A loopback peer asking for a loopback name through no proxy; a share token alone cannot prove the owner."""
 
     if _host_of(client_host or "") not in LOOPBACK_NAMES or _host_of(headers.get("host", "")) not in LOOPBACK_NAMES:
         return False
