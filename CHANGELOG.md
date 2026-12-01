@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: SiTU activation rows (`tf_situ_rows`) in the core act_rows image, sharing one body with the MXFP4 experts, with the same output bits. Thanks @Bizuayeu.
+
 - Flash Next Metal: wide per-layer-embedding (PLE) row batches are read on the host worker threads, with the same output bits. Thanks @noskodev.
 
 - ERNIE 5.5: synthetic weights for the layer gates, each tensor made from its name, with the same bytes from Zig and Python. Thanks @Bizuayeu.
