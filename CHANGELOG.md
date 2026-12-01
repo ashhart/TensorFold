@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- GLM-5.3 from the MLX 4-bit pack (`glm_ax`, first slice of #5285): a host-only family package with the config reader, the weight map of `mlx-community/GLM-5.3-4bit` and the MTP head beside it, folder admission from shard headers alone, and named refusals for another width, shape or tensor; nothing is served yet, and EXLR8 folders open with `glm_dsa` as before.
+- GLM-5.3 from the MLX 4-bit pack (`glm_ax`, first slice of #5285, #5922): a host-only family package with the config reader, the weight map of `mlx-community/GLM-5.3-4bit` and the MTP head beside it, folder admission from shard headers alone, and named refusals for another width, shape or tensor; nothing is served yet, and EXLR8 folders open with `glm_dsa` as before.
 
 - Inkling 2 Mini EXL3 on Metal: `--parallel` lanes are capped to what the stream-state pool holds for short requests, so a 16 GB Mac at `--parallel 8` runs 5 lanes instead of failing extra streams with InklingStateFull; larger Macs keep every lane. Thanks @grantoverton.
 
