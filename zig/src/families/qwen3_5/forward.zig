@@ -285,7 +285,7 @@ fn greedyPick(enc: Encoder, logits: Buffer, logits_offset: usize, picks: Buffer,
     enc.pipe("qwen35_argmax");
     enc.e.setBuffer(logits, logits_offset, 0);
     enc.e.setBuffer(picks, pick_offset, 1);
-    enc.e.setValue(c.vocab, 2);
+    enc.e.setValue(@as(u32, c.vocab), 2); // the kernel's buffer(2) is `constant uint&`: a typed u32, not a comptime_int
     enc.e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(1024, 1, 1));
 }
 
