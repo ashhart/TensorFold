@@ -18,8 +18,10 @@ pub const window_rows = 1;
 /// A shared decode forward's streams and rows at most.
 pub const max_shared = 16;
 pub const shared_rows = max_shared * window_rows;
-/// Partial slots a prompt call writes at most: 2,048 rows over 8 global chunks (deeper calls take fewer rows).
-const prompt_parts = 8;
+/// Partial slots a prompt call writes at most: 2,048 rows over 16 global chunks (deeper calls take fewer rows).
+const prompt_parts = 16;
+/// Keep the original scratch limit for choosing the decode attention kernel.
+const decode_parts = 8;
 
 /// Rank 0's own word on its request (cancelled or not); the other ranks have none and hear rank 0's.
 pub const Cancel = struct { ptr: ?*anyopaque, check: *const fn (?*anyopaque) bool };
@@ -91,14 +93,17 @@ pub const Engine = struct {
             for (e.parts.items) |*b| b.free();
             e.parts.deinit(gpa);
         }
-        const slots = @max(prompt_rows * heads * prompt_parts, shared_rows * heads * fw.stride(&e.c, o.capacity - 1));
-        const shared = try fw.partialsFor(d, &e.parts, gpa, slots);
+        const decode_slots = @max(prompt_rows * heads * decode_parts, shared_rows * heads * fw.stride(&e.c, o.capacity - 1));
+        const prompt_slots = @max(prompt_rows * heads * prompt_parts, decode_slots);
+        const shared = try fw.partialsFor(d, &e.parts, gpa, prompt_slots);
+        var decode = shared;
+        decode.slots = decode_slots;
         e.bp = try fw.Buffers.init(gpa, d, &e.w, e.shape_p, shared);
         errdefer {
             e.settle();
             e.bp.deinit();
         }
-        e.bd = try fw.Buffers.init(gpa, d, &e.w, e.shape_d, shared);
+        e.bd = try fw.Buffers.init(gpa, d, &e.w, e.shape_d, decode);
         errdefer {
             e.settle();
             e.bd.deinit();
