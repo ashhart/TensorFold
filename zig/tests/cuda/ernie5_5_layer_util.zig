@@ -1,4 +1,4 @@
-//! What ERNIE 5.5's layer tests share on the device: strided copies, two-rank sums, a split run's columns, row RMS.
+//! What ERNIE 5.5's layer tests share on the device: bf16 weights, strided copies, two-rank sums, split columns, RMS.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -10,6 +10,13 @@ const c = core.contract.spec;
 pub fn copy2d(r: *rig_.Rig, src: u64, sp: usize, dst: u64, dp: usize, width: usize, height: usize) !void {
     const p: cuda.abi.Memcpy2D = .{ .src = src, .src_pitch = sp, .dst = dst, .dst_pitch = dp, .width = width, .height = height };
     try r.gpu.d.check(r.gpu.d.api.cuMemcpy2DAsync_v2(&p, r.s.handle), "cuMemcpy2DAsync");
+}
+
+/// A bf16 weight [n, k] packed for the lane, on the device.
+pub fn bf16Weight(r: *rig_.Rig, a: std.mem.Allocator, w: []const u16, n: usize, k: usize) !cuda.qmmf.Weight {
+    const packed_ = try a.alloc(u16, cuda.fp8.padded(n) * k);
+    cuda.qmmf.packBf16(packed_, w, n, k);
+    return .{ .mode = .bf16, .codes = try r.input(std.mem.sliceAsBytes(packed_)), .scales = 0, .n = @intCast(n), .k = @intCast(k), .npad = @intCast(cuda.fp8.padded(n)) };
 }
 
 /// out (bf16 [n]) = two fp32 halves [2][n] added in order (the lane's reduce, 2 slices, scale 1).
