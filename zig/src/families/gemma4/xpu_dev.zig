@@ -230,6 +230,7 @@ pub const Dev = struct {
     }
 
     pub fn launch(d: *Dev, k: ze.H, groups: ze.GroupCount, args: anytype) !void {
+        try d.g.launchArgs(k, args.len);
         inline for (args, 0..) |a, i| try d.g.arg(k, i, a);
         var ev: ze.H = null;
         if (d.prof_on) {

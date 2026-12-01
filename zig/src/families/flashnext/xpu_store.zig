@@ -312,6 +312,7 @@ pub const Dev = struct {
     }
 
     pub fn launch(d: *Dev, k: ze.H, groups: ze.GroupCount, args: anytype) !void {
+        try d.g.launchArgs(k, args.len);
         inline for (args, 0..) |v, i| try d.g.arg(k, @intCast(i), v);
         try ze.check(d.g.api.zeCommandListAppendLaunchKernel(d.list, k, &groups, null, 0, null));
     }

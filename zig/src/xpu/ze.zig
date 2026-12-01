@@ -2,7 +2,7 @@
 const std = @import("std");
 
 pub const H = ?*anyopaque;
-pub const Error = error{ LoaderUnavailable, MissingSymbol, ZeFailed, NoDevice, OutOfMemory };
+pub const Error = error{ LoaderUnavailable, MissingSymbol, ZeFailed, NoDevice, OutOfMemory, ArgCount };
 
 pub const Api = struct {
     zeInit: *const fn (u32) callconv(.c) u32,
@@ -220,6 +220,8 @@ pub const Gpu = struct {
         lists: std.ArrayList(H) = .empty,
         events: std.ArrayList(H) = .empty,
         pools: std.ArrayList(H) = .empty,
+        /// Each kernel's own argument count, read once when `kernel` makes it; `launchArgs` checks a tuple against it.
+        arg_counts: std.AutoHashMapUnmanaged(usize, u32) = .empty,
     };
     const own_alloc = std.heap.c_allocator;
 
@@ -281,6 +283,7 @@ pub const Gpu = struct {
         var it = o.mems.keyIterator();
         while (it.next()) |p| _ = api.zeMemFree(context, @ptrFromInt(p.*));
         o.mems.deinit(own_alloc);
+        o.arg_counts.deinit(own_alloc);
         inline for (.{ &o.kernels, &o.modules, &o.lists, &o.events, &o.pools }) |l| l.deinit(own_alloc);
         if (destroy_ctx) _ = api.zeContextDestroy(context);
         return true;
@@ -470,6 +473,7 @@ pub const Gpu = struct {
         _ = try keep(&g.owned.kernels, k, g.api.zeKernelDestroy);
         var kp: KernelProperties = .{};
         try check(g.api.zeKernelGetProperties(k, &kp));
+        try g.owned.arg_counts.put(own_alloc, @intFromPtr(k), kp.numKernelArgs);
         if (kp.spillMemSize != 0) std.debug.print("warning: {s} spills {d} bytes of registers\n", .{ name, kp.spillMemSize });
         return k;
     }
@@ -477,6 +481,12 @@ pub const Gpu = struct {
     /// The kernel reads device memory through addresses held in buffers: the driver keeps every allocation resident
     pub fn indirect(g: *Gpu, k: H) Error!void {
         try check(g.api.zeKernelSetIndirectAccess(k, 1 << 1)); // ZE_KERNEL_INDIRECT_ACCESS_FLAG_DEVICE
+    }
+
+    /// A launch sets each argument of its kernel, no more: checked before the first set, so a bad tuple queues nothing.
+    pub fn launchArgs(g: *const Gpu, k: H, have: usize) Error!void {
+        const want = g.owned.arg_counts.get(@intFromPtr(k)) orelse return; // a kernel made elsewhere is not checked
+        if (have != want) return error.ArgCount;
     }
 
     pub fn arg(g: *Gpu, k: H, i: u32, v: anytype) Error!void {
@@ -555,4 +565,16 @@ pub const loader = "libze_loader.so.1";
 pub fn openLoader() error{LoaderUnavailable}!std.DynLib {
     if (!@import("sys").load_policy.allows(loader)) return error.LoaderUnavailable;
     return std.DynLib.open(loader) catch error.LoaderUnavailable;
+}
+
+test "a launch tuple whose length is not the kernel's argument count is refused before any argument is set" {
+    var g: Gpu = undefined;
+    g.owned = .{};
+    defer g.owned.arg_counts.deinit(Gpu.own_alloc);
+    const k: H = @ptrFromInt(0x40);
+    try g.owned.arg_counts.put(Gpu.own_alloc, @intFromPtr(k), 3);
+    try g.launchArgs(k, 3);
+    try std.testing.expectError(error.ArgCount, g.launchArgs(k, 2));
+    try std.testing.expectError(error.ArgCount, g.launchArgs(k, 4));
+    try g.launchArgs(@ptrFromInt(0x48), 7); // not made by kernel(): no count, no check
 }
