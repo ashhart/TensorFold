@@ -6,6 +6,10 @@ const dk = @import("day0_kernels.zig");
 const dpk = @import("day0_prefill_kernels.zig");
 const dqk = @import("day0_quant_kernels.zig");
 const rt = @import("runtime.zig");
+const open = @import("open_kernels.zig");
+
+/// The group size open_verify_day0 checks day0_qmv and day0_qmm at; other groups run the built-in kernels.
+pub const open_group = 64;
 
 pub fn encodeLinearM1(
     e: mtl.ComputeEncoder,
@@ -22,7 +26,7 @@ pub fn encodeLinearM1(
 ) void {
     switch (w) {
         .bf16 => |ref| {
-            const d = myelin.observeAndDispatchOpen(.day0_gemv, k, n, false, dk.gemv_source, model.kernels.gemv_bf16);
+            const d = myelin.observeAndDispatchOpen(.day0_gemv, k, n, false, dk.gemv_source, model.kernels.gemv_bf16, 1);
             e.setPipeline(d.pipe);
             if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
             const tg = d.launch.resolveTg(128, 1, 1);
@@ -35,7 +39,8 @@ pub fn encodeLinearM1(
             e.dispatchGroups(mtl.Size.of((n + sgs - 1) / sgs, 1, 1), tg);
         },
         .quant => |q| {
-            const d = myelin.observeAndDispatchOpen(.day0_qmv, k, n, q.bits == 4, dqk.qmv_source, model.quant_kernels.qmv_affine);
+            const base = model.quant_kernels.qmv_affine;
+            const d: open.OpenDispatch = if (q.group == open_group) myelin.observeAndDispatchOpen(.day0_qmv, k, n, q.bits == 4, dqk.qmv_source, base, 1) else .{ .pipe = base };
             e.setPipeline(d.pipe);
             if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
             const tg = d.launch.resolveTg(128, 1, 1);
@@ -70,7 +75,7 @@ pub fn encodeLinearRows(
         .bf16 => |ref| {
             const args: dpk.GemmArgs = .{ .m = m, .n = n, .k = k, .has_bias = @intFromBool(bias != null) };
             if (fused) {
-                const d = myelin.observeAndDispatchOpen(.day0_gemm, k, n, false, dpk.gemm_source, pk.gemm_turbo);
+                const d = myelin.observeAndDispatchOpen(.day0_gemm, k, n, false, dpk.gemm_source, pk.gemm_turbo, m);
                 e.setPipeline(d.pipe);
                 if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
                 e.setBuffer(x, 0, 0);
@@ -90,7 +95,8 @@ pub fn encodeLinearRows(
             }
         },
         .quant => |q| {
-            const d = myelin.observeAndDispatchOpen(.day0_qmm, k, n, q.bits == 4, dqk.qmm_source, model.quant_kernels.qmm_affine);
+            const base = model.quant_kernels.qmm_affine;
+            const d: open.OpenDispatch = if (q.group == open_group) myelin.observeAndDispatchOpen(.day0_qmm, k, n, q.bits == 4, dqk.qmm_source, base, m) else .{ .pipe = base };
             e.setPipeline(d.pipe);
             if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
             const tg = d.launch.resolveTg(128, 1, 1);
