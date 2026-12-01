@@ -1,6 +1,7 @@
 //! Flash Next's learned prompt states (--learn): a kept state's file on disk, and the probe keying this build's bits.
 const std = @import("std");
 const platform = @import("sys");
+const checked = @import("../../core/snapshot_file.zig");
 const ks = @import("kernel_sources");
 const snapshot = @import("snapshot.zig");
 const roles_gen = @import("roles_gen.zig");
@@ -28,8 +29,7 @@ pub fn writeFile(st: *const State, file: [:0]const u8) !void {
     {
         defer _ = platform.c.close(fd);
         const head: Head = .{ .magic = FILE_MAGIC, .layout = @backingInt(st.layout), .at = st.at, .bytes = st.bytes, .hist = st.hist };
-        try put(fd, std.mem.asBytes(&head));
-        try put(fd, st.buf.contents()[0..st.bytes]);
+        try checked.write(fd, std.mem.asBytes(&head), st.buf.contents()[0..st.bytes]);
         if (platform.c.fsync(fd) != 0) return error.SnapshotWrite;
     }
     if (platform.c.rename(tmp, file) != 0) return error.SnapshotWrite;
@@ -46,18 +46,9 @@ pub fn readFile(e: *Engine, gpa: std.mem.Allocator, at: usize, file: [:0]const u
     if (head.magic != FILE_MAGIC or head.at != at or head.layout != layout or head.bytes != snapshot.bytes(at)) return error.SnapshotRead;
     const st = try snapshot.blank(e, gpa, at);
     errdefer snapshot.drop(gpa, st);
-    try get(fd, st.buf.contents()[0..st.bytes], @sizeOf(Head));
+    try checked.read(fd, std.mem.asBytes(&head), st.buf.contents()[0..st.bytes]);
     st.hist = head.hist;
     return st;
-}
-
-fn put(fd: c_int, b: []const u8) !void {
-    var done: usize = 0;
-    while (done < b.len) {
-        const n = platform.c.write(fd, b.ptr + done, @min(b.len - done, 1 << 30));
-        if (n <= 0) return error.SnapshotWrite;
-        done += @intCast(n);
-    }
 }
 
 fn get(fd: c_int, b: []u8, at: u64) !void {

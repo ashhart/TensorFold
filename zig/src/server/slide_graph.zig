@@ -88,6 +88,8 @@ pub const Graph = struct {
     saved: Save = .{},
     talks: slide_talks.Talks = .{}, // conversations written once, kept with the facts (slide_context.zig)
     drift_base: ?json.Value = null,
+    lease: ?platform.folder_lock.Lease = null, // exclusive inter-process lock on `<path>.lock`
+    busy: bool = false, // another writer already holds this graph file
     usage_invalid: bool = false, // a failed graph load cannot supply trusted eviction counts
     usage_missing: bool = false, // a cached prefix lacked firing metadata; automatic retirement stays refused
     usage_dirty: bool = false, // an observed use has not reached the graph file
@@ -108,15 +110,36 @@ pub const Graph = struct {
     pub const evaluated = @import("slide_metrics_store.zig").record;
     pub const driftBaseline = @import("slide_metrics_store.zig").baseline;
 
-    /// A graph that starts from `path`'s file when it reads, else empty.
+    /// Opens a graph exclusively and fails on any load error other than confirmed FileNotFound.
+    pub fn open(gpa: Allocator, io: Io, path: ?[]const u8) !Graph {
+        var g: Graph = .{ .gpa = gpa, .io = io, .path = path, .arena = .init(gpa), .model_arena = .init(gpa) };
+        errdefer g.deinit();
+        if (path) |p| g.lease = platform.folder_lock.holdFile(gpa, io, p) catch |e| switch (e) {
+            error.Unlockable => null,
+            else => return e,
+        };
+        g.load() catch |e| if (e != error.FileNotFound) return e;
+        return g;
+    }
+
+    /// A graph that starts from `path`'s file when it reads, else empty (refuses overwrites on corrupt or busy files).
     pub fn init(gpa: Allocator, io: Io, path: ?[]const u8) Graph {
         var g: Graph = .{ .gpa = gpa, .io = io, .path = path, .arena = .init(gpa), .model_arena = .init(gpa) };
+        if (path) |p| {
+            if (platform.folder_lock.holdFile(gpa, io, p)) |l| {
+                g.lease = l;
+            } else |e| if (e == error.Busy) {
+                g.busy = true;
+            }
+        }
         g.load() catch |e| @import("slide_usage.zig").loadFailed(&g, e);
         return g;
     }
 
     pub fn deinit(g: *Graph) void {
         if (g.usage_dirty) g.persist() catch |e| std.log.warn("slide: pending usage counts could not be saved ({s})", .{@errorName(e)});
+        if (g.lease) |l| l.release();
+        g.lease = null;
         g.facts.deinit(g.gpa);
         g.talks.deinit(g.gpa);
         g.trace.deinit(g.gpa);
@@ -493,6 +516,8 @@ pub const Graph = struct {
     /// `save` with its failure returned, the old file then kept whole (called under the lock).
     pub fn persist(g: *Graph) !void {
         if (builtin.is_test) g.test_persist_calls += 1;
+        if (g.busy) return error.Busy;
+        if (g.usage_invalid) return error.BadGraph;
         const path = g.path orelse return @import("slide_usage.zig").written(g);
         var scratch = std.heap.ArenaAllocator.init(g.gpa);
         defer scratch.deinit();
