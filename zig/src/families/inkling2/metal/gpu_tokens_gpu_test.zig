@@ -139,6 +139,7 @@ fn checkBoundaryDraws(cpu_be: *backend_.Metal, gpu_be: *backend_.Metal) !void {
 }
 
 fn checkAsyncRingBoundary(gpu_be: *backend_.Metal) !void {
+    try std.testing.expect(gpu_be.facts().gpu_tokens);
     const b = gpu_be.backend();
     var s1 = try lanes.Stream.init(gpa, .{ .id = "ring1", .prompt = &.{11}, .max_new = 8 });
     defer s1.deinit(gpa);
@@ -205,13 +206,25 @@ fn checkModesAndConcurrency(cpu_be: *backend_.Metal, gpu_be: *backend_.Metal) !v
         defer gpa.free(resumed_toks);
         try std.testing.expectEqualSlices(u32, cpu_toks, resumed_toks);
 
+        // Keep tap-prepared drafted runs on a separate backend so gpu_be stays on async GPU token flights.
+        const draft_be = try backend_.Metal.init(gpa, gpu_be.model, .{ .capacity = 256, .streams = 4, .budget = 8 * st.cacheBytes(256), .gpu_tokens = true });
+        defer draft_be.deinit();
+        try draft_be.warm();
+        var draft_half = try lanes.Stream.init(gpa, .{ .id = "draft_half", .prompt = prompt[0..8], .max_new = 8, .sampling = samp });
+        defer draft_half.deinit(gpa);
+        try draft_be.backend().prefill(&draft_half);
+        defer draft_be.backend().release(&draft_half);
+        const draft_snap = try backend_.Metal.snapSave(draft_be, &draft_half, 8);
+        defer backend_.Metal.snapDrop(draft_be, draft_snap);
+
         var drafter = CopyDrafter{ .oracle = cpu_toks, .prompt_len = prompt.len };
         defer drafter.deinit();
-        var wrapped = try lanes.drafted.Drafted.init(gpa, gpu_be.backend(), drafter.drafter());
+        var wrapped = try lanes.drafted.Drafted.init(gpa, draft_be.backend(), drafter.drafter());
         defer wrapped.deinit();
+        try std.testing.expect(!draft_be.facts().gpu_tokens);
         var costs: [16]lanes.config.Cost = undefined;
         for (&costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 1.0 + 0.01 * @as(f64, @floatFromInt(w)) };
-        var d_model = wrapped.facts(gpu_be.facts());
+        var d_model = wrapped.facts(draft_be.facts());
         d_model.window_costs = &costs;
         var d_cfg = try lanes.Config.init(gpa, d_model, 16, 16);
         defer d_cfg.deinit(gpa);
@@ -221,7 +234,7 @@ fn checkModesAndConcurrency(cpu_be: *backend_.Metal, gpu_be: *backend_.Metal) !v
         defer eng.deinit();
         var ds = try lanes.Stream.init(gpa, .{ .id = "gpu_drafted", .prompt = &prompt, .max_new = 8, .drafts = true, .sampling = samp });
         defer ds.deinit(gpa);
-        var cs = try lanes.Stream.init(gpa, .{ .id = "gpu_conc", .prompt = &prompt, .max_new = 8, .drafts = true, .sampling = samp, .reuse = .{ .saved = snap, .at = 8 } });
+        var cs = try lanes.Stream.init(gpa, .{ .id = "gpu_conc", .prompt = &prompt, .max_new = 8, .drafts = true, .sampling = samp, .reuse = .{ .saved = draft_snap, .at = 8 } });
         defer cs.deinit(gpa);
         try eng.addStream(&ds);
         try eng.addStream(&cs);
