@@ -88,6 +88,10 @@ pub fn extend(c: *Config, o: std.json.ObjectMap, why: *Why) !void {
         why.set("index_topk + local + sink {d} past index_pool_size {d}", .{ c.index.topk + c.index.local + c.index.sink, c.index.pool });
         return error.BadConfig;
     }
+    if (c.index.pool % c.index.compression != 0) { // the first stage keeps whole blocks (pool.keptBlocks, T2 L146)
+        why.set("index_compression {d} does not divide index_pool_size {d}: this engine keeps whole blocks", .{ c.index.compression, c.index.pool });
+        return error.UnsupportedLayer;
+    }
     c.max_context = @max(c.index.pool, gated_context);
     if (o.get("kv_cache_qat")) |v| if (v != .bool or !v.bool) {
         why.set("kv_cache_qat {f}: this engine keeps indexed layers' K and V as NVFP4, as the checkpoint was trained", .{std.json.fmt(v, .{})});
@@ -159,7 +163,7 @@ test "kolibri1_1 activation scratch: 3,584-wide dense layers fit, a 3,712-wide o
     try std.testing.expect(c.actWidth() >= c.dense_width);
 }
 
-test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad dense lists, 1.1 fields on kolibri1, bf16 K/V" {
+test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad dense lists, 1.1 fields on kolibri1, a partial block, bf16 K/V" {
     const sliding = try replaced("[0, 1, 2, 3, 4,", "[0, 0, 2, 3, 4,");
     defer std.testing.allocator.free(sliding);
     try refused(sliding, error.UnsupportedLayer, "layer 1 reads layer 0");
@@ -196,6 +200,9 @@ test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad
     const wide = try replaced("\"index_topk\": 2048", "\"index_topk\": 16300");
     defer std.testing.allocator.free(wide);
     try refused(wide, error.BadConfig, "past index_pool_size 16384");
+    const block = try replaced("\"index_compression\": 16", "\"index_compression\": 24"); // parse: before any load
+    defer std.testing.allocator.free(block);
+    try refused(block, error.UnsupportedLayer, "index_compression 24 does not divide index_pool_size 16384");
     const bf16 = try replaced("\"kv_cache_qat\": true", "\"kv_cache_qat\": false");
     defer std.testing.allocator.free(bf16);
     try refused(bf16, error.UnsupportedQuantization, "kv_cache_qat false");

@@ -35,12 +35,15 @@ pub fn contextCeiling(a: std.mem.Allocator, io: std.Io, dir: []const u8, _: ?f64
     defer a.free(path);
     const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 22));
     defer a.free(text);
-    return ceilingOf(a, text);
+    var why: cfg.Why = .{};
+    return ceilingOf(a, text, &why) catch |e| { // the first read of config.json: its refusal by name, before any load
+        if (why.len > 0) std.log.err("{s}: {s}", .{ path, why.text() });
+        return e;
+    };
 }
 
-fn ceilingOf(a: std.mem.Allocator, text: []const u8) !i64 {
-    var why: cfg.Why = .{};
-    const c = try cfg.parse(a, text, &why);
+fn ceilingOf(a: std.mem.Allocator, text: []const u8, why: *cfg.Why) !i64 {
+    const c = try cfg.parse(a, text, why);
     if (c.max_context != 0) return @intCast(c.max_context);
     var doc = try std.json.parseFromSlice(std.json.Value, a, text, .{});
     defer doc.deinit();
@@ -49,8 +52,9 @@ fn ceilingOf(a: std.mem.Allocator, text: []const u8) !i64 {
 }
 
 test "the window: Kolibri 1.1 up to its gated two stages (32,768), Kolibri-1 its max_position_embeddings" {
-    try std.testing.expectEqual(@as(i64, 32768), try ceilingOf(std.testing.allocator, cfg.kolibri11.pinned));
-    try std.testing.expectEqual(@as(i64, 0), try ceilingOf(std.testing.allocator, cfg.pinned));
+    var why: cfg.Why = .{};
+    try std.testing.expectEqual(@as(i64, 32768), try ceilingOf(std.testing.allocator, cfg.kolibri11.pinned, &why));
+    try std.testing.expectEqual(@as(i64, 0), try ceilingOf(std.testing.allocator, cfg.pinned, &why));
 }
 
 /// The server's reading of the room left after the weights; null if unreadable.
