@@ -39,7 +39,7 @@ pub fn rollbackOnly(k: *const Keep) bool {
 }
 
 /// TF_FLASHNEXT_ATTN_LANES=1: a shared round's attention in one launch a kernel for every lane (else a lane at a time).
-fn attnLanesOn() bool {
+pub fn attnLanesOn() bool {
     // the startup check refused every malformed value already, so a plain default stands here
     return @import("sys").environment.read(bool, "TF_FLASHNEXT_ATTN_LANES", false) catch false;
 }

@@ -119,6 +119,14 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     // a shared round's or a shared verify's scores: up to a drafting round's rows (facts' batch_rows)
     own.logits = try cuda.DeviceBuffer.alloc(driver, @max(round_streams, mtp.round_rows) * prompt.vocabulary * 2);
     errdefer own.logits.free();
+    // the lane allocator's prices, timed now on scratch streams: windows, shared passes and a chained draft step
+    if (own.head != null and own.ranks == null) {
+        const lane_costs = @import("cuda_lane_costs.zig");
+        if (lane_costs.measureCuda(@TypeOf(own.tri()), gpa, io, ctx, driver, &own.stream, own.tri(), own.engine, own.head.?, own.logits.ptr, mode, o.one_stream)) |prices| {
+            own.prices = prices;
+            std.log.info("flashnext: lane prices: a window {d:.2} .. {d:.2} ms at 1 .. {d} rows, a shared pass {d:.2} ms at {d} rows, a chained draft {d:.2} ms", .{ prices.window[0].ms, prices.window[prices.windows - 1].ms, prices.windows, prices.shared[prices.shareds - 1].ms, prices.shareds, prices.step_ms });
+        } else |err| std.log.warn("flashnext: lane prices not measured ({s}); rounds keep the unpriced max width", .{@errorName(err)});
+    }
     own.lanes = .empty;
     own.next = 0;
     if (o.slide) own.lay = try @import("cuda_slide.zig").layoutOf(gpa, io, dir);
