@@ -154,7 +154,7 @@ pub fn naxGemmThreads(band: NaxGemmBand) usize {
 }
 
 pub fn naxWoConvThreads(band: NaxGemmBand) usize {
-    return ([_]usize{ 384, 256, 384, 512 })[@backingInt(band)];
+    return ([_]usize{ 256, 256, 192, 256 })[@backingInt(band)];
 }
 
 pub fn naxLogitsBandFor(rows: u32) NaxLogitsBand {
@@ -277,7 +277,7 @@ pub const Pipelines = struct {
                 "tf_ink2_fp8_wo_conv_partial_nax_r32",
                 "tf_ink2_fp8_wo_conv_partial_nax_r64",
             };
-            const wo_thr = [_]usize{ 384, 256, 384, 512 };
+            const wo_thr = [_]usize{ 256, 256, 192, 256 };
             var wo_arr: [4]mtl.Pipeline = undefined;
             errdefer if (wo_conv == null) for (wo_arr[0..wo_made]) |pipe| pipe.deinit();
             for (wo_names, wo_thr, &wo_arr) |name, need, *pipe| {
