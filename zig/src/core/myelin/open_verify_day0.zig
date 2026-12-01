@@ -344,7 +344,13 @@ pub fn verifyDay0Qmv(
     const args: Day0QmvArgs = .{ .n = n, .k = k, .bits = bits, .group = group, .has_bias = 1 };
 
     const Runner = struct {
-        queue: mtl.Queue, x: mtl.Buffer, w: mtl.Buffer, s: mtl.Buffer, b: mtl.Buffer, bias: mtl.Buffer, args: Day0QmvArgs,
+        queue: mtl.Queue,
+        x: mtl.Buffer,
+        w: mtl.Buffer,
+        s: mtl.Buffer,
+        b: mtl.Buffer,
+        bias: mtl.Buffer,
+        args: Day0QmvArgs,
         pub fn run(self: @This(), pipe: mtl.Pipeline, l: ok.LaunchSpec, out: mtl.Buffer, _: mtl.Buffer, _: mtl.Buffer, reps: usize) !f64 {
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
@@ -413,7 +419,13 @@ pub fn verifyDay0Qmm(
     const args: Day0QmmArgs = .{ .m = m, .n = n, .k = k, .bits = bits, .group = group, .has_bias = 1 };
 
     const Runner = struct {
-        queue: mtl.Queue, x: mtl.Buffer, w: mtl.Buffer, s: mtl.Buffer, b: mtl.Buffer, bias: mtl.Buffer, args: Day0QmmArgs,
+        queue: mtl.Queue,
+        x: mtl.Buffer,
+        w: mtl.Buffer,
+        s: mtl.Buffer,
+        b: mtl.Buffer,
+        bias: mtl.Buffer,
+        args: Day0QmmArgs,
         pub fn run(self: @This(), pipe: mtl.Pipeline, l: ok.LaunchSpec, out: mtl.Buffer, _: mtl.Buffer, _: mtl.Buffer, reps: usize) !f64 {
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
