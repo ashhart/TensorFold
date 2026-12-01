@@ -1,5 +1,6 @@
 //! Part 3 of 9 of inkling2.zig: CacheStreamWriter to Inkling2Weights.
 const gpu = @import("gpu.zig");
+const allocation = @import("inkling2_alloc.zig");
 const os = @import("os.zig");
 const gguf = @import("gguf.zig");
 const pack_cache = @import("pack_cache.zig");
@@ -298,7 +299,7 @@ pub const Inkling2Weights = struct {
         return true;
     }
 
-    pub fn load(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, use_tfq3: bool) !Inkling2Weights {
+    pub fn load(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, use_tfq3: bool, memory: allocation.LoadOptions) !Inkling2Weights {
         var gf = try gguf.GgufFile.open(a, gguf_path);
         defer gf.close();
 
@@ -323,6 +324,7 @@ pub const Inkling2Weights = struct {
         errdefer w.deinit();
 
         const specs = buildPackSpecs(vocab_size, use_tfq3);
+        try ctx.requireDeviceMemory(.load, memory.context, allocation.loadBytes(&specs, vocab_size, unpadded_vocab, memory, ctx.caps.is_uma));
         const fp = computeFingerprintFor(gguf_path, gf.fileSize(), vocab_size, unpadded_vocab, use_tfq3);
         w.model_fingerprint = fp;
         const cache_disabled = pack_cache.isDisabled();
@@ -333,7 +335,7 @@ pub const Inkling2Weights = struct {
         }
 
         if (cache_path_opt) |cpath| {
-            if (pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| {
+            if (try pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| {
                 var pc = loaded;
                 if (w.tryBindPackCache(&pc, &specs)) {
                     w.weight_bytes += pc.total_bytes;
@@ -417,80 +419,16 @@ pub const Inkling2Weights = struct {
     }
 
     pub fn loadSmallTensors(self: *Inkling2Weights, gf: *gguf.GgufFile) !void {
-        const SmallItem = struct {
-            off: usize,
-            bytes: usize,
-        };
-
-        var total_bytes: usize = 0;
-        const reserve = struct {
-            pub fn f(cur: *usize, n_bytes: usize) SmallItem {
-                const off = cur.*;
-                cur.* += align256(n_bytes);
-                return .{ .off = off, .bytes = n_bytes };
-            }
-        }.f;
-
         const h_f32: usize = @as(usize, HIDDEN_SIZE) * 4;
-        const emb_norm_it = reserve(&total_bytes, h_f32);
-        const out_rq_it = reserve(&total_bytes, h_f32);
-        const out_norm_it = reserve(&total_bytes, h_f32);
-        const all_msg_it = reserve(&total_bytes, LOOP_CORE_LAYERS * 4 * h_f32);
-
-        const CtrlItems = struct { down: SmallItem, forget: SmallItem, gain: SmallItem };
-        var ctrl_items: [LOOP_CORE_LAYERS][4]CtrlItems = undefined;
-        for (0..LOOP_CORE_LAYERS) |ci| {
-            for (0..4) |ri| {
-                ctrl_items[ci][ri] = .{
-                    .down = reserve(&total_bytes, @as(usize, GATE_RANK) * (2 * @as(usize, HIDDEN_SIZE)) * 2),
-                    .forget = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * @as(usize, GATE_RANK) * 2),
-                    .gain = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * @as(usize, GATE_RANK) * 2),
-                };
-            }
-        }
-
-        const LayerItems = struct {
-            attn_rq: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_rq: SmallItem = .{ .off = 0, .bytes = 0 },
-            qkv_norms: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_norm: SmallItem = .{ .off = 0, .bytes = 0 },
-            k_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            v_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            attn_post_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_post_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            k_conv_proj: SmallItem = .{ .off = 0, .bytes = 0 },
-            v_conv_proj: SmallItem = .{ .off = 0, .bytes = 0 },
-            q_clip: SmallItem = .{ .off = 0, .bytes = 0 },
-            rel_clip: SmallItem = .{ .off = 0, .bytes = 0 },
-            rel_bias: SmallItem = .{ .off = 0, .bytes = 0 },
-            router_w: SmallItem = .{ .off = 0, .bytes = 0 },
-            router_b: SmallItem = .{ .off = 0, .bytes = 0 },
-        };
-        var l_items: [NUM_LAYERS]LayerItems = undefined;
-        for (0..NUM_LAYERS) |li| {
-            const glob = isGlobalLayer(li);
-            var it = LayerItems{};
-            if (li >= 1) {
-                it.attn_rq = reserve(&total_bytes, if (glob) 3 * h_f32 else h_f32);
-            }
-            it.ffn_rq = reserve(&total_bytes, h_f32);
-            it.qkv_norms = reserve(&total_bytes, if (glob) 3 * h_f32 else h_f32);
-            it.ffn_norm = reserve(&total_bytes, h_f32);
-            it.k_conv = reserve(&total_bytes, @as(usize, KV_DIM) * CONV_TAPS * 4);
-            it.v_conv = reserve(&total_bytes, @as(usize, KV_DIM) * CONV_TAPS * 4);
-            it.attn_post_conv = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * CONV_TAPS * 4);
-            it.ffn_post_conv = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * CONV_TAPS * 4);
-            if (glob) {
-                it.k_conv_proj = reserve(&total_bytes, @as(usize, DYN_CONV_DIM) * @as(usize, HIDDEN_SIZE) * 2);
-                it.v_conv_proj = reserve(&total_bytes, @as(usize, DYN_CONV_DIM) * @as(usize, HIDDEN_SIZE) * 2);
-            }
-            it.q_clip = reserve(&total_bytes, @as(usize, Q_DIM) * 4);
-            it.rel_clip = reserve(&total_bytes, @as(usize, REL_DIM) * 4);
-            it.rel_bias = reserve(&total_bytes, @as(usize, REL_EXTENT) * @as(usize, D_REL) * 2);
-            it.router_w = reserve(&total_bytes, @as(usize, NUM_EXPERTS) * @as(usize, HIDDEN_SIZE) * 2);
-            it.router_b = reserve(&total_bytes, @as(usize, NUM_EXPERTS) * 4);
-            l_items[li] = it;
-        }
+        const layout = allocation.smallLayout();
+        const SmallItem = allocation.SmallItem;
+        const total_bytes = layout.total_bytes;
+        const emb_norm_it = layout.emb_norm_it;
+        const out_rq_it = layout.out_rq_it;
+        const out_norm_it = layout.out_norm_it;
+        const all_msg_it = layout.all_msg_it;
+        const ctrl_items = layout.ctrl_items;
+        const l_items = layout.l_items;
 
         const small_buf = try self.allocWeightBuf(total_bytes);
 

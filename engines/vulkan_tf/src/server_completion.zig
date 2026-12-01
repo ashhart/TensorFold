@@ -260,6 +260,12 @@ pub const Methods = struct {
         }
         const avail_tokens: usize = @as(usize, max_ctx) - prompt_ids.len;
         const max_tokens_clamped: u32 = @intCast(@min(max_tokens, avail_tokens));
+        self.ctx.requested_context = @intCast(prompt_ids.len);
+        if (self.backend == .inkling2) {
+            const ink2 = self.backend.inkling2;
+            if (ink2.global_pages == null and prompt_ids.len > ink2.global_ring)
+                try ink2.prepareGlobalKvCapacity(@intCast(prompt_ids.len));
+        }
 
         const EmitCtx = @import("server_emit.zig").Emitter.Context();
 
@@ -276,6 +282,7 @@ pub const Methods = struct {
         defer emit_ctx.deinit();
 
         if (stream) {
+            self.stream_started = true;
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
         }
 

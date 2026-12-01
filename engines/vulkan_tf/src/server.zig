@@ -37,6 +37,7 @@ pub const Backend = union(enum) {
 };
 
 pub const ServerEngine = struct {
+    stream_started: bool = false,
     a: std.mem.Allocator,
     ctx: ?*gpu.Context = null,
     backend: Backend,
@@ -288,7 +289,12 @@ pub const ServerEngine = struct {
             const client = net.acceptClient(srv) orelse continue;
             self.handleClient(client) catch |err| {
                 std.debug.print("HTTP request error: {}\n", .{err});
-                sendError(client, 500, "internal_error", "internal server error");
+                if (err == error.OutOfDeviceMemory) {
+                    if (self.ctx.last_memory_failure) |failure| {
+                        var reply: [1024]u8 = undefined;
+                        _ = net.sendAll(client, @import("memory_status.zig").response(failure, self.stream_started, &reply));
+                    } else sendError(client, 503, "out_of_memory", "device memory exhausted; allocation details unavailable");
+                } else sendError(client, 500, "internal_error", "internal server error");
             };
             net.closeSock(client);
         }
@@ -333,6 +339,9 @@ pub const ServerEngine = struct {
     }
 
     fn handleClient(self: *ServerEngine, sock: net.Socket) !void {
+        self.stream_started = false;
+        self.ctx.last_memory_failure = null;
+        self.ctx.requested_context = 0;
         var req_buf: std.ArrayList(u8) = .empty;
         defer req_buf.deinit(self.a);
 

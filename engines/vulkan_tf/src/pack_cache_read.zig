@@ -19,6 +19,7 @@ const computeGgufFingerprint = owner.computeGgufFingerprint;
 const cacheFilePath = owner.cacheFilePath;
 const validateMapped = owner.validateMapped;
 const PackCache = owner.PackCache;
+const cachePlacementError = owner.cachePlacementError;
 
 pub const intel_vendor_id: u32 = 0x8086;
 
@@ -29,7 +30,7 @@ pub fn shouldUseStreamingCache(is_win: bool, force_zero_copy: bool, caps: gpu.De
 }
 
 pub const Methods = struct {
-    pub fn tryLoad(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, c: cfg_mod.ModelConfig, force_zero_copy: bool) ?PackCache {
+    pub fn tryLoad(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, c: cfg_mod.ModelConfig, force_zero_copy: bool) !?PackCache {
         if (isDisabled()) return null;
         const fp = computeFingerprint(a, model_dir, c);
         const path = cacheFilePath(a, fp) catch return null;
@@ -37,7 +38,7 @@ pub const Methods = struct {
         return tryLoadPath(a, ctx, path, fp, force_zero_copy);
     }
 
-    pub fn tryLoadGguf(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, file_size: u64, c: cfg_mod.ModelConfig, force_zero_copy: bool) ?PackCache {
+    pub fn tryLoadGguf(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, file_size: u64, c: cfg_mod.ModelConfig, force_zero_copy: bool) !?PackCache {
         if (isDisabled()) return null;
         const fp = computeGgufFingerprint(gguf_path, file_size, c);
         const path = cacheFilePath(a, fp) catch return null;
@@ -45,7 +46,7 @@ pub const Methods = struct {
         return tryLoadPath(a, ctx, path, fp, force_zero_copy);
     }
 
-    pub fn tryLoadPath(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64, force_zero_copy: bool) ?PackCache {
+    pub fn tryLoadPath(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64, force_zero_copy: bool) !?PackCache {
         if (shouldUseStreamingCache(is_windows, force_zero_copy, ctx.caps)) {
             return tryLoadPathStreaming(a, ctx, path, expected_fingerprint);
         }
@@ -73,6 +74,7 @@ pub const Methods = struct {
 
         const data_off: usize = @intCast(hdr.data_offset);
         const data_bytes: usize = @intCast(hdr.data_bytes);
+        try ctx.requireDeviceMemory(.cache, ctx.requested_context, data_bytes);
         const max_alloc: usize = if (ctx.caps.max_alloc_bytes > 0)
             @intCast(@min(ctx.caps.max_alloc_bytes, @as(u64, 1024 * 1024 * 1024)))
         else
@@ -106,40 +108,33 @@ pub const Methods = struct {
                 }
             }
             const buf = buf_opt orelse blk: {
-                const db = ctx.allocDeviceBuffer(slab_len) catch {
-                    cache.deinit();
-                    return null;
+                const db = ctx.allocDeviceBuffer(slab_len) catch |err| {
+                    return cachePlacementError(ctx, err, slab_len);
                 };
-                ctx.upload(db, 0, host_ptr[0..slab_len]) catch {
+                ctx.upload(db, 0, host_ptr[0..slab_len]) catch |err| {
                     ctx.freeBuffer(db);
-                    cache.deinit();
-                    return null;
+                    return cachePlacementError(ctx, err, slab_len);
                 };
                 break :blk db;
             };
-            cache.buffers.append(a, buf) catch {
+            cache.buffers.append(a, buf) catch |err| {
                 ctx.freeBuffer(buf);
-                cache.deinit();
-                return null;
+                return err;
             };
             cache.total_bytes += buf.len;
 
             for (entries[idx..next_idx]) |*e| {
                 const rel_off: usize = @as(usize, @intCast(e.data_off)) - slab_start;
-                const key = a.dupe(u8, e.nameSlice()) catch {
-                    cache.deinit();
-                    return null;
-                };
+                const key = try a.dupe(u8, e.nameSlice());
                 cache.entries.put(a, key, .{
                     .ref = buf.view(rel_off),
                     .n = e.n,
                     .k = e.k,
                     .byte_len = @intCast(e.byte_len),
                     .format = e.format,
-                }) catch {
+                }) catch |err| {
                     a.free(key);
-                    cache.deinit();
-                    return null;
+                    return err;
                 };
             }
             idx = next_idx;
@@ -152,7 +147,7 @@ pub const Methods = struct {
         return cache;
     }
 
-    pub fn tryLoadPathStreaming(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64) ?PackCache {
+    pub fn tryLoadPathStreaming(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64) !?PackCache {
         var rf = ReadStreamFile.open(a, path) orelse return null;
         defer rf.close();
 
@@ -173,7 +168,7 @@ pub const Methods = struct {
         const entries_bytes: usize = @as(usize, hdr.num_entries) * @sizeOf(TensorEntry);
         if (@sizeOf(FileHeader) + entries_bytes > hdr.data_offset) return null;
 
-        const entries_raw = a.alloc(u8, entries_bytes) catch return null;
+        const entries_raw = try a.alloc(u8, entries_bytes);
         defer a.free(entries_raw);
         if (entries_bytes > 0 and !rf.readExact(entries_raw)) return null;
 
@@ -195,6 +190,7 @@ pub const Methods = struct {
 
         const data_off: u64 = hdr.data_offset;
         const data_bytes: usize = @intCast(hdr.data_bytes);
+        try ctx.requireDeviceMemory(.cache, ctx.requested_context, data_bytes);
         const max_alloc: usize = if (ctx.caps.max_alloc_bytes > 0)
             @intCast(@min(ctx.caps.max_alloc_bytes, @as(u64, 1024 * 1024 * 1024)))
         else
@@ -218,9 +214,8 @@ pub const Methods = struct {
             }
             const slab_len = @min(slab_end, data_bytes) - slab_start;
 
-            const db = ctx.allocDeviceBuffer(slab_len) catch {
-                cache.deinit();
-                return null;
+            const db = ctx.allocDeviceBuffer(slab_len) catch |err| {
+                return cachePlacementError(ctx, err, slab_len);
             };
             if (!rf.seek(data_off + @as(u64, slab_start))) {
                 ctx.freeBuffer(db);
@@ -235,16 +230,14 @@ pub const Methods = struct {
                 }
             } else {
                 const sb = staging orelse blk: {
-                    const allocated = ctx.allocHostBuffer(stage_bytes) catch {
+                    const allocated = ctx.allocHostBuffer(stage_bytes) catch |err| {
                         ctx.freeBuffer(db);
-                        cache.deinit();
-                        return null;
+                        return cachePlacementError(ctx, err, stage_bytes);
                     };
                     if (allocated.ptr == null) {
                         ctx.freeBuffer(allocated);
                         ctx.freeBuffer(db);
-                        cache.deinit();
-                        return null;
+                        return cachePlacementError(ctx, error.MapFailed, stage_bytes);
                     }
                     staging = allocated;
                     break :blk allocated;
@@ -257,38 +250,32 @@ pub const Methods = struct {
                         cache.deinit();
                         return null;
                     }
-                    ctx.copyFromHostStaging(db, off, sb, chunk) catch {
+                    ctx.copyFromHostStaging(db, off, sb, chunk) catch |err| {
                         ctx.freeBuffer(db);
-                        cache.deinit();
-                        return null;
+                        return cachePlacementError(ctx, err, slab_len);
                     };
                     off += chunk;
                 }
             }
 
-            cache.buffers.append(a, db) catch {
+            cache.buffers.append(a, db) catch |err| {
                 ctx.freeBuffer(db);
-                cache.deinit();
-                return null;
+                return err;
             };
             cache.total_bytes += db.len;
 
             for (entries[idx..next_idx]) |*e| {
                 const rel_off: usize = @as(usize, @intCast(e.data_off)) - slab_start;
-                const key = a.dupe(u8, e.nameSlice()) catch {
-                    cache.deinit();
-                    return null;
-                };
+                const key = try a.dupe(u8, e.nameSlice());
                 cache.entries.put(a, key, .{
                     .ref = db.view(rel_off),
                     .n = e.n,
                     .k = e.k,
                     .byte_len = @intCast(e.byte_len),
                     .format = e.format,
-                }) catch {
+                }) catch |err| {
                     a.free(key);
-                    cache.deinit();
-                    return null;
+                    return err;
                 };
             }
             idx = next_idx;

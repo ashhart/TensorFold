@@ -74,6 +74,7 @@ const VkPhysicalDevice = module_owner.VkPhysicalDevice;
 const VkPhysicalDeviceFeatures = module_owner.VkPhysicalDeviceFeatures;
 const VkPhysicalDeviceFeatures2 = module_owner.VkPhysicalDeviceFeatures2;
 const VkPhysicalDeviceMemoryProperties = module_owner.VkPhysicalDeviceMemoryProperties;
+const VkPhysicalDeviceMemoryProperties2 = module_owner.VkPhysicalDeviceMemoryProperties2;
 const VkPhysicalDeviceProperties = module_owner.VkPhysicalDeviceProperties;
 const VkPhysicalDeviceProperties2 = module_owner.VkPhysicalDeviceProperties2;
 const VkPipeline = module_owner.VkPipeline;
@@ -471,6 +472,8 @@ pub const PFN_vkGetPhysicalDeviceProperties2 = *const fn (VkPhysicalDevice, *VkP
 pub const PFN_vkGetPhysicalDeviceFeatures2 = *const fn (VkPhysicalDevice, *VkPhysicalDeviceFeatures2) callconv(VKAPI_CALL) void;
 
 pub const PFN_vkGetPhysicalDeviceMemoryProperties = *const fn (VkPhysicalDevice, *VkPhysicalDeviceMemoryProperties) callconv(VKAPI_CALL) void;
+
+pub const PFN_vkGetPhysicalDeviceMemoryProperties2 = *const fn (VkPhysicalDevice, *VkPhysicalDeviceMemoryProperties2) callconv(VKAPI_CALL) void;
 
 pub const PFN_vkGetPhysicalDeviceQueueFamilyProperties = *const fn (VkPhysicalDevice, *u32, ?[*]VkQueueFamilyProperties) callconv(VKAPI_CALL) void;
 
