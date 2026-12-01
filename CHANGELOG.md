@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: the load-prefetch allocation-failure test refuses resizes, so it passes from a checkout at any path length. Thanks @Bizuayeu.
+
 - Kolibri-1: scratch rows and sliding rings are sized from the serving context instead of a fixed 8,192-row grid, with the same output tokens. Thanks @jschmied.
 
 - Inkling 2 Mini on Metal: each relative-bias value is computed once per visit and key with the same bits, and the series fixes the attention geometry it needs; output is unchanged (#5664).
