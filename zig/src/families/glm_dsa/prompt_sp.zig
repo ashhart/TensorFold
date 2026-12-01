@@ -78,6 +78,7 @@ pub const Pipelines = struct {
 
 /// 16-head Flash-MLA dispatch: splits contiguous `pos < 2048` rows onto direct BK=32 2-barrier kernel!
 pub fn attendFlash16h(sp: *const Pipelines, fallback_16h: mtl.Pipeline, e: mtl.ComputeEncoder, qlat: Ref, qrope: Ref, rows: Ref, keys: Ref, cache: Ref, a: kn.MlaArgs, olat: Ref, pos0: u32) void {
+    std.debug.assert(a.heads >= 16 and (a.heads % 16) == 0);
     const direct_n: u32 = if (pos0 < 2048) @min(a.rows, 2048 - pos0) else 0;
     if (direct_n > 0) {
         var ad = a;
@@ -249,7 +250,8 @@ pub fn spUnpackKeys(m: *Model, q: *const gpu.Prompt, e: mtl.ComputeEncoder, kex:
     e.setBuffer(p.wbuf, p.l.flags(), 1);
     e.setBuffer(kex.recv.buf, kex.recv.off, 2);
     e.setBuffer(q.keys, 0, 3);
-    e.setValue(kex.a, 4);
+    e.setBuffer(q.rows, 0, 4);
+    e.setValue(kex.a, 5);
     e.dispatchGroups(.{ .width = kex.a.slice, .height = p.tp - 1 }, .{ .width = 256 });
 }
 
@@ -401,30 +403,37 @@ pub fn backboneTapSp(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, que
             spUnpackKeys(m, q, e, kex);
             e.barrier();
         }
-        attendFlash16h(&m.K.k.sp, m.K.k.attend_flash_16h, e, ref(q.qlat), ref(q.qrope), ref(q.rows), ref(q.keys), ref(L.cache), ma, ref(q.olat), pos0);
+        if (nh >= 8 and (nh % 8 == 0)) {
+            kn.attendFlash(&m.K.k, e, ref(q.qlat), ref(q.qrope), ref(q.rows), ref(q.keys), ref(L.cache), ma, ref(q.olat), pos0);
+        } else {
+            var k: u32 = 0;
+            while (k < rows) : (k += 16) {
+                const nr = @min(@as(u32, 16), rows - k);
+                var mk = ma;
+                mk.rows = nr;
+                const tk: Ref = .{ .buf = q.rows, .off = @as(usize, k) * @sizeOf(kn.Row) };
+                kn.attend(&m.K.k, e, atF32(q.qlat, k, nh * c.kv_lora), atF32(q.qrope, k, nh * c.rope), tk, ref(q.keys), ref(L.cache), mk, ref(q.partial), atF32(q.olat, k, nh * c.kv_lora));
+            }
+        }
         e.barrier();
         try lp.attentionPostO(&m.K, L, q, e, c, rows, ref(q.part), m.amx);
         e.barrier();
 
-        // 4) SP addRms1 (RS + pack RMSNormed y directly -> overlap SP route + route pack with y AG -> unpack y/xh!)
+        // 4) SP addRms1 (RS + pack RMSNormed y directly -> overlap SP route with y AG -> pack/unpack route safely!)
         const xs1 = p.queueRsAg(rows, hid);
         const is_moe = L.w.mlp == .moe;
         p.pipes.encodeRsPackQ8(e, p.wbuf, p.l, xs1[0], p.tp_rank, p.tp, ref(q.part), rows, hid, false);
         p.pipes.encodeRsReduceQ8(e, p.wbuf, p.l, xs1[0], xs1[1], p.tp_rank, p.tp, ref(q.part), ref(q.h), post_w, ref(q.x), rows, hid, c.eps, xh_off4 | PACK_Y_BIT, is_moe);
-        var route_ex: ?RouteEx = null;
-        if (is_moe) {
-            if (my_rows > 0) {
-                try lp.routeAt(&m.K, L, q, e, c, my_rows, atF32(q.x, r0, hid), atF32(q.pick, r0, c.topk), atF32(q.wts8, r0, c.topk));
-            }
-            route_ex = spPackRouteAt(m, q, e, 0, rows, slice);
+        if (is_moe and my_rows > 0) {
+            try lp.routeAt(&m.K, L, q, e, c, my_rows, atF32(q.x, r0, hid), atF32(q.pick, r0, c.topk), atF32(q.wts8, r0, c.topk));
         }
         p.pipes.encodeAgApplyQ8(e, p.wbuf, p.l, xs1[1], p.tp_rank, p.tp, ref(q.h), post_w, ref(q.x), rows, hid, c.eps, xh_off4 | PACK_Y_BIT);
         e.barrier();
 
-        // 5) MoE (kick AMX Shared Expert concurrently with route unpack -> GPU MoE + atomic down!)
+        // 5) MoE (kick AMX Shared Expert concurrently with route AG -> GPU MoE + atomic down!)
         if (is_moe) {
             const sh_seq = lp.kickSharedMoe(&m.K, L, e, c, rows, ref(q.x), m.amx);
-            spUnpackRouteAt(m, q, e, 0, route_ex.?);
+            spAllGatherRouteAt(m, q, e, 0, rows, slice);
             e.barrier();
             try lp.experts(&m.K, L, q, e, c, rows, ref(q.x), q.xhRef(hid), ref(q.part), atomic_down, m.amx, sh_seq);
         } else {

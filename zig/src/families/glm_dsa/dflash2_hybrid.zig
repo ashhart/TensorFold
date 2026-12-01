@@ -318,7 +318,8 @@ fn switchToMtp(d: *df2.Drafter, e: anytype, slot: u32, pred_depth: u32) !void {
     if (use_prompt) {
         for (0..K) |j| {
             e.q.ids_mtp.slice(u32, gpu.prompt_rows)[j] = sl.hist_toks[j];
-            e.q.rows_mtp.slice(kn.Row, gpu.prompt_rows)[j] = .{ .slot = slot, .pos = sl.hist_pos0 + @as(u32, @intCast(j)), .list = @intCast(j * e.m.c.i_topk) };
+            const pos = sl.hist_pos0 + @as(u32, @intCast(j));
+            e.q.rows_mtp.slice(kn.Row, gpu.prompt_rows)[j] = .{ .slot = slot, .pos = pos, .list = @intCast(j * e.m.c.i_topk), .nkeys = @min(pos + 1, e.m.c.i_topk) };
         }
         e.pass[1].ids.slice(u32, R)[0] = sl.hist_toks[K];
         e.setRow(1, 0, slot, sl.hist_pos0 + K);
