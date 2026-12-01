@@ -305,7 +305,7 @@ pub const Day0Backend = struct {
             // 7. SwiGLU MLP (3-op -> 1-op fused gate+up+SiLU Open Kernel in Autonomous Turbo mode!)
             if (fused) {
                 var sp = profile.begin(prof, e0, .dense);
-                const d = b.myelin.observeAndDispatchOpen(.day0_gate_up, c.hidden, c.intermediate, false, dk.gate_up_source, k.fused_gate_up_silu);
+                const d = b.myelin.observeAndDispatchOpen(.day0_gate_up, c.hidden, c.intermediate, false, dk.gate_up_source, k.fused_gate_up_silu, 1);
                 const tg = d.launch.resolveTg(64, 1, 1);
                 const sgs: u32 = @max(1, @as(u32, @intCast(tg.width / 32)));
                 const gargs: dk.GemvArgs = .{ .n = c.intermediate, .k = c.hidden, .has_bias = 0 };
@@ -329,7 +329,7 @@ pub const Day0Backend = struct {
                 }
                 {
                     var sp = profile.begin(prof, e0, .activation);
-                    const d = b.myelin.observeAndDispatchOpen(.day0_silu_mul, c.intermediate, 1, false, dk.silu_mul_source, k.silu_mul);
+                    const d = b.myelin.observeAndDispatchOpen(.day0_silu_mul, c.intermediate, 1, false, dk.silu_mul_source, k.silu_mul, 1);
                     sp.encoder.setPipeline(d.pipe);
                     if (d.launch.tgem_bytes > 0) sp.encoder.setThreadgroupMemory(d.launch.tgem_bytes, 0);
                     sp.encoder.setBuffer(b.mlp_gate, 0, 0);
@@ -388,7 +388,7 @@ pub const Day0Backend = struct {
     }
 
     fn encodeFusedAddNorm(b: *Day0Backend, e: mtl.ComputeEncoder, h: mtl.Buffer, r: mtl.Buffer, w: dm.Ref, ho: mtl.Buffer, xo: mtl.Buffer, args: dk.NormArgs) void {
-        const d = b.myelin.observeAndDispatchOpen(.day0_add_norm, args.hidden, 1, false, dk.add_norm_source, b.model.kernels.fused_add_norm);
+        const d = b.myelin.observeAndDispatchOpen(.day0_add_norm, args.hidden, 1, false, dk.add_norm_source, b.model.kernels.fused_add_norm, 1);
         e.setPipeline(d.pipe);
         if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
         e.setBuffer(h, 0, 0);
@@ -401,7 +401,7 @@ pub const Day0Backend = struct {
     }
 
     fn encodeGemv(b: *Day0Backend, e: mtl.ComputeEncoder, x: mtl.Buffer, w: dm.Ref, bias: ?dm.Ref, y: mtl.Buffer, n: u32, k: u32) void {
-        const d = b.myelin.observeAndDispatchOpen(.day0_gemv, k, n, false, dk.gemv_source, b.model.kernels.gemv_bf16);
+        const d = b.myelin.observeAndDispatchOpen(.day0_gemv, k, n, false, dk.gemv_source, b.model.kernels.gemv_bf16, 1);
         e.setPipeline(d.pipe);
         if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
         const tg = d.launch.resolveTg(128, 1, 1);
