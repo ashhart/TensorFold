@@ -109,9 +109,9 @@ pub const Metal = struct {
         const out = try gpa.create(Metal);
         errdefer gpa.destroy(out);
         const visits: usize = model.weight_plan.n_visits;
-        var scratch = try st.Scratch.initFor(model.device, st.batch_rows, st.max_attention_stride, visits);
+        var scratch = try st.Scratch.initFor(model.device, st.batch_rows, st.max_attention_stride, visits, false, false);
         errdefer scratch.deinit();
-        var prompt = try st.Scratch.initFor(model.device, model.prompt_rows, @min(st.max_attention_stride, st.globalStride(options.capacity)), visits);
+        var prompt = try st.Scratch.initFor(model.device, model.prompt_rows, @min(st.max_attention_stride, st.globalStride(options.capacity)), visits, model.loop.canOtf(), model.attention.prompt_nax != null);
         errdefer prompt.deinit();
         const tokens = try model.device.buffer(ring * 4, mtl.ResourceOptions.shared);
         errdefer tokens.deinit();

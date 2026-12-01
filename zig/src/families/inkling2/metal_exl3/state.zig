@@ -1,7 +1,6 @@
 //! One independent cache a visit (48 for Mini's three passes, up to 72 slots) and the GPU buffers
 const std = @import("std");
 const mtl = @import("metal");
-const env = @import("sys").environment;
 const plan = @import("../plan.zig");
 const ap = @import("attention_plan.zig");
 const glue = @import("glue.zig");
@@ -404,7 +403,7 @@ pub const fields = [_][]const u8{
     "down",    "mlp_out", "mlp_conv", "conv_segs",  "conv_dyn_segs", "tree_segs",  "logits_all", "argmax_vals",   "argmax_part_ids", "argmax_ids",
 };
 
-fn sizesWith(rows: usize, attn_stride: usize, visits: usize, otf_msg: bool, otf_rel: bool) [fields.len]usize {
+pub fn sizesWith(rows: usize, attn_stride: usize, visits: usize, otf_msg: bool, otf_rel: bool) [fields.len]usize {
     const r = rows;
     const h = hidden;
     const q = query_width;
@@ -427,11 +426,6 @@ fn sizesWith(rows: usize, attn_stride: usize, visits: usize, otf_msg: bool, otf_
     };
 }
 
-fn sizes(rows: usize, attn_stride: usize, visits: usize) [fields.len]usize {
-    const fast = env.read(bool, "TF_INK_FAST_PROFILE", true) catch true;
-    return sizesWith(rows, attn_stride, visits, fast, false);
-}
-
 pub fn scratchBytes(rows: usize) usize {
     return scratchBytesWithStride(rows, max_attention_stride);
 }
@@ -440,11 +434,16 @@ pub fn scratchBytesWithStride(rows: usize, attn_stride: usize) usize {
     return scratchBytesFor(rows, attn_stride, visit_slots);
 }
 
-/// The scratch of a plan of `visits` visits: its convolution tables hold a row for every visit.
-pub fn scratchBytesFor(rows: usize, attn_stride: usize, visits: usize) usize {
+/// The scratch of a plan of `visits` visits with explicit OTF message/rel-bias compaction flags.
+pub fn scratchBytesWith(rows: usize, attn_stride: usize, visits: usize, otf_msg: bool, otf_rel: bool) usize {
     var out: usize = 0;
-    for (sizes(rows, attn_stride, visits)) |n| out += n;
+    for (sizesWith(rows, attn_stride, visits, otf_msg, otf_rel)) |n| out += n;
     return out;
+}
+
+/// The scratch of a plan of `visits` visits: conservative full-size (no OTF compaction).
+pub fn scratchBytesFor(rows: usize, attn_stride: usize, visits: usize) usize {
+    return scratchBytesWith(rows, attn_stride, visits, false, false);
 }
 
 /// A decode flight's own position, segment and convolution tables, one a visit of the widest plan.
@@ -513,6 +512,8 @@ pub const Scratch = struct {
     attn_stride: u32,
     /// Visits the convolution tables hold a row for.
     visits: usize,
+    messages_bytes: usize,
+    rel_tab_bytes: usize,
     meta_bank: u1 = 0,
 
     pub fn idsOff(s: *const Scratch) usize {
@@ -533,23 +534,25 @@ pub const Scratch = struct {
     }
 
     pub fn initWithStride(device: mtl.Device, rows: usize, attn_stride: usize) !Scratch {
-        return initFor(device, rows, attn_stride, visit_slots);
+        return initFor(device, rows, attn_stride, visit_slots, false, false);
     }
 
-    /// Scratch for a plan of `visits` visits.
-    pub fn initFor(device: mtl.Device, rows: usize, attn_stride: usize, visits: usize) !Scratch {
+    /// Scratch for a plan of `visits` visits; compact OTF buffers are allocated only when explicitly requested.
+    pub fn initFor(device: mtl.Device, rows: usize, attn_stride: usize, visits: usize, otf_msg: bool, otf_rel: bool) !Scratch {
         @setEvalBranchQuota(10_000);
         const max_stride: usize = if (rows <= batch_rows) max_decode_attention_stride else max_attention_stride;
         if (rows == 0 or rows > max_rows or attn_stride == 0 or attn_stride > max_stride) return error.Inkling2ScratchRows;
         if (visits == 0 or visits > max_visit_slots) return error.Inkling2ScratchVisits;
-        const fast = env.read(bool, "TF_INK_FAST_PROFILE", true) catch true;
-        const ns = sizesWith(rows, attn_stride, visits, fast, fast and device.tensorUnits());
+        const ns = sizesWith(rows, attn_stride, visits, otf_msg, otf_rel);
         var s: Scratch = undefined;
         var made: usize = 0;
         errdefer inline for (fields, 0..) |f, i| if (i < made) @field(s, f).deinit();
         inline for (fields, 0..) |f, i| {
             const opts = if (rows > batch_rows and !isHostScratchField(f)) mtl.ResourceOptions.private else mtl.ResourceOptions.shared;
-            @field(s, f) = try device.buffer(@max(ns[i], 16), opts);
+            const bytes = @max(ns[i], 16);
+            @field(s, f) = try device.buffer(bytes, opts);
+            if (comptime std.mem.eql(u8, f, "messages")) s.messages_bytes = bytes;
+            if (comptime std.mem.eql(u8, f, "rel_tab")) s.rel_tab_bytes = bytes;
             made += 1;
         }
         s.taps = null;

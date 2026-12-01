@@ -147,7 +147,6 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         const blit = cb.blit();
         for (segments) |seg| if (seg.cache.needs_conv_clear) {
             blit.fill(seg.cache.conv, 0, seg.cache.convBytes(), 0);
-            seg.cache.needs_conv_clear = false;
         };
         blit.end();
     }
@@ -204,6 +203,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
                 for (segments) |seg| {
                     seg.cache.deferred_commit = null;
                     seg.cache.deferred_tree = null;
+                    seg.cache.needs_conv_clear = false;
                     if (seg.cache.pending != null) seg.cache.conv_backed_up = true;
                 }
             }
@@ -284,6 +284,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     if (n_parts == 0) for (segments) |seg| {
         seg.cache.deferred_commit = null;
         seg.cache.deferred_tree = null;
+        seg.cache.needs_conv_clear = false;
         if (seg.cache.pending != null) seg.cache.conv_backed_up = true;
     };
     if (st.split) {
@@ -295,6 +296,10 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         st.ms[@backingInt(layers.Stage.final)] += st.cb.?.gpuSeconds() * 1e3;
     }
     if (options.flight) |flight| {
+        for (parts[0..n_parts]) |part| if (part.failure()) |msg| {
+            std.log.err("inkling2_loop forward: {s}", .{msg});
+            return error.GpuFailed;
+        };
         flight.* = st.cb.?.retain();
         if (st.split) logStages(&st, rows, segments.len, visits.len);
         return;

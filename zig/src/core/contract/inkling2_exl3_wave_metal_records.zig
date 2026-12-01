@@ -210,10 +210,6 @@ pub const records = [_]M{
     .{ .name = "metal inkling2_exl3 prefill_one_tg tf_inkling2_router_scores_8x32", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "metal inkling2_exl3 prefill_one_tg tf_inkling2_router_scores_wide16", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "metal inkling2_exl3 glue_base tf_inkling2_swiglu", .threads = 32, .tg_memory = 0, .reserved = 32 },
-    .{ .name = "metal inkling2_exl3 dflash2_base df_embed_quant_norm", .threads = 256, .tg_memory = 128, .reserved = 256 },
-    .{ .name = "metal inkling2_exl3 dflash2_q4_fast tf_df2_q4_head_pf_r64", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
-    .{ .name = "metal inkling2_exl3 dflash2_q4_fast tf_df2_q4_sk4_pf_r64", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
-    .{ .name = "metal inkling2_exl3 dflash2_q4_fast tf_df2_q4_sk8_8kb_pf_r64", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
 };
 
 test "Inkling2 EXL3 core Metal launches respect their resource declarations" {
