@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 CUDA: a Mini sliding layer runs its message attention once and its three roles' gates and mixes as one launch each, with the same output bits. Thanks @jschmied.
+
 - CUDA: the opt-in two-stage Qwen prompt tile asks for two CTAs an SM (nvcc 13.3 gave it one on GB10), and a stages2 occupancy refusal fails that kernel alone instead of stopping the whole kernel contract (#4951).
 
 - Flash Next Metal: wide per-layer-embedding (PLE) row batches are read on the host worker threads, with the same output bits. Thanks @noskodev.
