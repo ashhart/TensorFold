@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA kernels: ERNIE 5.5's router (`tf_ernie55_route`, in a new `ernie5_5_moe` image): a row's 512 experts scored from its two routers' logits as sigmoid(l0) + sigmoid(l1), the top 10 of score + bias by core's row select (ties to the lower id), and the picks' weights as their scores over their sum (at least 1e-20) times each expert's scale, the picks and weights core's combine takes; under the kernel contract against float64; nothing launches it yet, so served output is unchanged (#5368, part of #4926). Thanks to @Bizuayeu.
+
 - Multi-machine links: a peer's frames can no longer make a rank over-allocate or read past a layer (plan link, cluster exchange, KV handoff manifests), and a fuzz test covers every peer-frame decoder.
 
 - HIP prompt attention tile (`tf_fa_paged_*`, `tf_fa_wide_*`): a row that meets a NaN attention score before any finite one now gives NaN, as float64 does, instead of 0 or a finite value. Replies change only where a NaN or infinity was already in the attention inputs (#5192, refs #1821).
