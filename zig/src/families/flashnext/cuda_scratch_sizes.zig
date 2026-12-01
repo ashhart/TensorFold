@@ -23,6 +23,11 @@ pub fn hcPartBytes(cap: usize, keep_rows: usize) usize {
     return hcPartRows(cap, keep_rows) * (wt.low + 4) * 4;
 }
 
+/// Engine.reserve keeps a scratch of `cap` rows and `hc_part_bytes`: the rows fit, and a trainer's kept rows.
+pub fn fits(cap: usize, hc_part_bytes: usize, rows: usize, keep_rows: usize) bool {
+    return cap >= rows and hc_part_bytes >= hcPartBytes(cap, keep_rows);
+}
+
 /// part's rows of dims: an out projection's two cap-stride slices or a legacy lane tile's out_sk, or the head's lane.
 pub fn partRows(cap: usize) usize {
     return @max(@max(2 * cap, out_sk * @min(cap, 63)), headRows(cap));
