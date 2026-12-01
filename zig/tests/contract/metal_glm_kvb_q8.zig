@@ -308,8 +308,11 @@ pub const Suite = struct {
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
+        const base_len = kernels.items.len;
+        errdefer kernels.items.len = base_len;
         const s = try a.create(Suite);
         s.* = .{ .a = a, .device = device, .queue = queue };
+        errdefer s.destroy();
         var libs: [3]?mtl.Library = @splat(null);
         defer for (libs) |l| if (l) |lib| lib.deinit();
         for (list) |v| {
@@ -339,3 +342,29 @@ pub const Suite = struct {
         s.a.destroy(s);
     }
 };
+
+test "glm kvb8 suite: a failed allocation at each step of create frees all it took" {
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        const a = failing.allocator();
+        var kernels: std.ArrayList(g.Kernel) = .empty;
+        defer kernels.deinit(a);
+        const s = Suite.create(a, device, queue, &kernels, "glm kvb8") catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(@as(usize, 0), kernels.items.len);
+            continue;
+        };
+        defer s.destroy();
+        try std.testing.expectEqual(@as(usize, 6), s.probes.items.len);
+        try std.testing.expectEqual(@as(usize, 6), kernels.items.len);
+        try std.testing.expect(fail_index >= 5);
+        break;
+    }
+}

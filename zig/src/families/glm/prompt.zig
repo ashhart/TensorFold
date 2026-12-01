@@ -393,7 +393,7 @@ fn kdaChunk(p: *const Prompt, x: *const fwd.Ctx, e: mtl.ComputeEncoder, ki: usiz
 }
 
 /// Each row's 64 heads' latent outputs to values on tensor units: kv_b's value half per head, a batched dense product.
-fn unabsorb(p: *const Prompt, x: *const fwd.Ctx, e: mtl.ComputeEncoder, w: *const wts.Mla, M: u32) void {
+pub fn unabsorb(p: *const Prompt, x: *const fwd.Ctx, e: mtl.ComputeEncoder, w: *const wts.Mla, M: u32) void {
     const c = x.c;
     const H = c.mla_heads;
     const K = c.kv_lora;
@@ -413,8 +413,9 @@ fn unabsorb(p: *const Prompt, x: *const fwd.Ctx, e: mtl.ComputeEncoder, w: *cons
     q.b = q.b.at(@as(usize, c.nope) * (K / 64) * 2);
     q.n = c.v_dim;
     const mm = if (q.bits == 8) p.mm.wide.?.mm8 else p.mm.mm_bf16;
+    const bm: u32 = if (q.bits == 8) p.mm.wide.?.mm_bm else if (p.mm.m3_fast) 32 else 64;
     affine_mm.rowSums(e, mm, 64, p.att, p.sums, M * H, K);
-    affine_mm.denseBatchBm(e, mm, p.att, p.sums, q, p.vals, M, H, .{ .x_row = @intCast(H * K), .y_row = @intCast(H * c.v_dim), .sums_row = @intCast(H), .x_batch = @intCast(K), .y_batch = @intCast(c.v_dim), .sums_batch = 1, .w_batch = @intCast(per) }, if (q.bits == 4 and p.mm.m3_fast) 32 else 64);
+    affine_mm.denseBatchBm(e, mm, p.att, p.sums, q, p.vals, M, H, .{ .x_row = @intCast(H * K), .y_row = @intCast(H * c.v_dim), .sums_row = @intCast(H), .x_batch = @intCast(K), .y_batch = @intCast(c.v_dim), .sums_batch = 1, .w_batch = @intCast(per) }, bm);
 }
 
 /// The index scores' tile rows: 128 (a row's queries read once for 64 blocks), 64 where that leaves the GPU half idle.
