@@ -74,6 +74,7 @@ pub const Pool = struct {
     profiler: ?*profile.Trace = null,
     tree_mode: gdn.TreeMode = .auto,
     residency: ?metal.ResidencySet.Follow = null,
+    myelin_open: ?@import("myelin_open.zig").Hook = null,
 
     pub fn setResident(pool: *Pool, hook: ?metal.ResidencySet.Follow) void {
         if (pool.residency) |f| metal.resident.fields.apply(pool, f, false);
@@ -379,6 +380,7 @@ pub const Pool = struct {
         }
         result.out_sums = refs.out_sums;
         result.tree_mode = pool.tree_mode;
+        result.myelin_open = pool.myelin_open;
         result.p.advance = @intFromBool(pool.advances(plan));
         return result;
     }

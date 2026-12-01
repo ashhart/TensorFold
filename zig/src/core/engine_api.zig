@@ -20,6 +20,11 @@ pub const embedding_vector = @import("embedding_vector.zig");
 pub const load_ledger = @import("load_ledger.zig");
 pub const kv_ledger = @import("kv_ledger.zig");
 pub const execution_witness = @import("engine_witness.zig");
+pub const myelin_api = @import("myelin_api.zig");
+pub const MyelinMode = myelin_api.MyelinMode;
+pub const MyelinInstallSpec = myelin_api.MyelinInstallSpec;
+pub const MyelinApi = myelin_api.MyelinApi;
+pub const MyelinHook = myelin_api.MyelinHook;
 
 /// One image of a request (``Request.images``): the tower's input and the placeholder rows its output replaces.
 pub const Image = lanes.stream.Image;
@@ -334,6 +339,11 @@ pub const Open = struct {
     vision: ?VisionOpen = null,
     /// --loops: passes over a looped model's recurrent block (Dory's; null: the checkpoint's own count).
     loops: ?u32 = null,
+    /// --myelin: live self-evolving Metal 4 kernel synthesis, 0-ULP verification, and hot-swap runtime.
+    myelin: bool = false,
+    myelin_sk: bool = false,
+    myelin_cache_dir: ?[]const u8 = null,
+    myelin_no_cache: bool = false,
 };
 
 pub const Decision = @import("engine_decision.zig").Decision;
@@ -424,6 +434,8 @@ pub const Engine = struct {
         encode_voice: ?*const fn (ctx: *anyopaque, gpa: Allocator, wav: []const u8) EncodeVoiceError![][10]i32 = null,
         /// Folded Memory Weights v3 synchronous op on the engine thread; null when not attached.
         memory_op: ?*const fn (ctx: *anyopaque, op: *const MemoryOp) MemoryResult = null,
+        /// TensorFold Myelin live telemetry and control API when opened with --myelin; null otherwise.
+        myelin: ?*const fn (ctx: *anyopaque) ?MyelinApi = null,
     };
 
     pub fn info(e: Engine) Info {
@@ -513,6 +525,12 @@ pub const Engine = struct {
     pub fn memoryOp(e: Engine, op: *const MemoryOp) MemoryResult {
         const f = e.vtable.memory_op orelse return .{ .err = "folded memory weights are not supported by this engine" };
         return f(e.ctx, op);
+    }
+
+    /// TensorFold Myelin telemetry and live control interface when --myelin is active; null otherwise.
+    pub fn myelinApi(e: Engine) ?MyelinApi {
+        const f = e.vtable.myelin orelse return null;
+        return f(e.ctx);
     }
 };
 
