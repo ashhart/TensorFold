@@ -432,7 +432,7 @@ pub export fn mlxtf_generate(
             const tp0 = nowMs();
             stats = e.cross_dec.?.generate(prompt_ids, max_toks, stop_eos, null, e.a, zig_cb, &bridge) catch return -4;
             prefill_ms = @max(0.0, (nowMs() - tp0) - stats.decode_ms);
-        } else if (e.model.c.arch == .nemotron_h or prompt_ids.len < 96 or max_toks <= 1) {
+        } else if (e.model.c.arch == .nemotron_h or e.model.c.arch == .ergo or prompt_ids.len < 96 or max_toks <= 1) {
             e.model.reset();
             const tp0 = nowMs();
             var next_tok = e.model.prefill(prompt_ids, 128) catch return -4;

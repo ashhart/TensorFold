@@ -249,7 +249,11 @@ fn cmdInspect(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8) !u
     defer w.deinit();
     ctx.commitResidency();
     std.debug.print("Device: {s} (metal4={}, m5_tensor_ops={})\n", .{ ctx.deviceName(), ctx.has_metal4, ctx.has_tensor_ops });
-    if (c.arch == .nemotron_h) {
+    if (c.arch == .ergo) {
+        std.debug.print("Config: arch=ergo hidden={d} layers={d} ({d} local[{d}] + {d} global NoPE, {d} dense + {d} MoE[{d}x top-{d} ReLU2]) vocab={d}\n", .{
+            c.hidden_size, c.num_layers, c.numErgoLocalLayers(), c.local_attention_window, c.numErgoGlobalLayers(), c.num_dense_blocks, c.num_layers - c.num_dense_blocks, c.n_routed_experts, c.num_experts_per_tok, c.vocab_size,
+        });
+    } else if (c.arch == .nemotron_h) {
         std.debug.print("Config: arch=nemotron_h hidden={d} layers={d} ({d} Mamba-2 + {d} MoE[{d}x top-{d}] + {d} NoPE-GQA) vocab={d}\n", .{
             c.hidden_size, c.num_layers, c.numMambaLayers(), c.numMoeLayers(), c.n_routed_experts, c.num_experts_per_tok, c.numFullLayers(), c.vocab_size,
         });
@@ -258,11 +262,12 @@ fn cmdInspect(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8) !u
             @tagName(c.arch), c.hidden_size, c.intermediate_size, c.num_layers, c.numLinearLayers(), c.numFullLayers(), c.vocab_size, c.tie_word_embeddings,
         });
     }
-    std.debug.print("Packed {d:.1} MiB into {d} Metal buffers (tfq3={}, shards={d}) in {d:.1} ms.\n", .{
+    std.debug.print("Packed {d:.1} MiB into {d} Metal buffers (tfq3={}, tfq5={}, tfq5_moe_layers={d}) in {d:.1} ms.\n", .{
         @as(f64, @floatFromInt(w.total_bytes)) / (1024.0 * 1024.0),
         w.buffers.items.len,
         w.tfq3_store != null,
-        if (w.tfq3_store) |ts| ts.shards.items.len else 0,
+        w.tfq5_store != null,
+        if (w.tfq5_store) |t5| t5.moe_layers.count() else 0,
         nowMs() - t0,
     });
     if (try vision_mod.VisionConfig.load(a, model_dir)) |vc| {
@@ -581,7 +586,7 @@ fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, r
         }
 
         const load_ms = nowMs() - t0;
-        if (use_spec and m.c.arch != .nemotron_h) {
+        if (use_spec and m.c.arch != .nemotron_h and m.c.arch != .ergo) {
             var dec = try spec_mod.AdaptiveSpecDecoder.init(a, 127);
             defer dec.deinit();
             const tp0 = nowMs();
