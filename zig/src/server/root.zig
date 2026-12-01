@@ -409,6 +409,7 @@ test {
     _ = @import("models_idle_audit_test.zig");
     _ = @import("stop_bytes_test.zig");
     _ = @import("http_body_oom_test.zig");
+    _ = @import("slide_graph_lease_test.zig");
     _ = @import("penalty_request_test.zig");
     _ = @import("choices_test.zig");
     _ = @import("cors_test.zig");
