@@ -296,8 +296,15 @@ const Fake = struct {
     snaps: std.AutoHashMapUnmanaged(u64, @import("cuda_engine_types.zig").Snap) = .empty,
     snap_pages: ?pages.Pool = null,
     share_pages: bool = false,
+    slot: u32 = 0,
+    seqs: std.ArrayList(?*@import("cuda_engine_types.zig").Seq) = .empty,
+    snap_store: ?*@import("engine_api").prompt_cache.Store = null,
 
     pub const dropState = @import("cuda_snapshots.zig").drop;
+
+    pub fn shared(_: *Fake, _: f64) !f64 {
+        return error.UnexpectedRankExchange;
+    }
 };
 
 test "GLM disk image: a disk read's blank state is refused until sealed, and its seal checks the words" {
@@ -309,6 +316,7 @@ test "GLM disk image: a disk read's blank state is refused until sealed, and its
     var seq: @import("cuda_engine_types.zig").Seq = .{ .st = try State.initFormat(a, &d, &m.w, capacity, false) };
     var e: Fake = .{ .gpa = a, .d = &d, .stream = .{ .d = &d, .handle = null }, .c = m.w.config, .cur = &seq, .share = m.w.share };
     defer e.dropped.deinit(a);
+    defer e.seqs.deinit(a);
     defer e.cur.st.deinit();
     e.snap_pages = try pages.Pool.init(a, &d, 256 << 20, false);
     defer e.snap_pages.?.deinit();
