@@ -39,6 +39,7 @@ pub const Metrics = struct {
     generation: u64 = 0,
     drafted: u64 = 0,
     accepted: u64 = 0,
+    draft_sources: api.DraftBreakdown = .{},
     rounds: u64 = 0,
     kept_unoffered: u64 = 0,
     kept_malformed: u64 = 0,
@@ -74,6 +75,13 @@ pub const Metrics = struct {
         if (prefill) |p| m.prefill.observe(p);
         if (tpot) |t| m.tpot.observe(t);
         m.prompt_len.observe(@floatFromInt(prompt));
+    }
+
+    /// One finished request's per-source speculative draft counters (head, copy, grammar).
+    pub fn noteDraftSources(m: *Metrics, io: std.Io, sources: api.DraftBreakdown) void {
+        m.mutex.lockUncancelable(io);
+        defer m.mutex.unlock(io);
+        m.draft_sources.add(sources);
     }
 
     /// One finished request's wait for admission; nothing is kept unless the phase families are on.
@@ -148,6 +156,7 @@ pub const Metrics = struct {
         try gauge(w, "generation_tokens_total", "counter", "Generated tokens of finished requests.", snap.generation);
         try gauge(w, "mtp_drafted_total", "counter", "Draft tokens verified on finished requests.", snap.drafted);
         try gauge(w, "mtp_accepted_total", "counter", "Draft tokens kept on finished requests.", snap.accepted);
+        try @import("draft_metrics.zig").render(w, prefix, snap.draft_sources);
         try gauge(w, "kept_tool_calls_unoffered_total", "counter", "Tool-call envelopes kept as text because they named a tool the request did not offer.", snap.kept_unoffered);
         try gauge(w, "kept_tool_calls_malformed_total", "counter", "Tool-call envelopes kept as text because their markup did not parse.", snap.kept_malformed);
         try histogram(w, "request_latency_seconds", "Seconds from arrival to the reply leaving.", snap.latency);
@@ -215,6 +224,7 @@ pub const Metrics = struct {
         try pools(w, "kv_cache_usage_ratio", "pool", live, window);
         try gauge(w, "mtp_drafted_total", "counter", "Draft tokens verified on finished requests.", snap.drafted);
         try gauge(w, "mtp_accepted_total", "counter", "Draft tokens kept on finished requests.", snap.accepted);
+        try @import("draft_metrics.zig").render(w, prefix, snap.draft_sources);
         try gauge(w, "kept_tool_calls_unoffered_total", "counter", "Tool-call envelopes kept as text because they named a tool the request did not offer.", snap.kept_unoffered);
         try gauge(w, "kept_tool_calls_malformed_total", "counter", "Tool-call envelopes kept as text because their markup did not parse.", snap.kept_malformed);
         try histogram(w, "request_latency_seconds", "Seconds from arrival to the reply leaving.", snap.latency);

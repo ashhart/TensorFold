@@ -273,6 +273,7 @@ fn statsBody(srv: *Server, a: Allocator) !One {
     const body = try stats_snapshot.statsSnapshot(a, status, memory, prompt, generation, drafted, accepted, rounds, cached, preemptions, requeued, work, name, srv.config.identity.version, srv.config.identity.backend, srv.config.identity.device, median_latency_ms, median_ttft_ms);
     const info = if (srv.idle_manager) |m| m.readInfo(srv) else srv.info;
     try @import("draft_kv.zig").put(a, body.object, info.draft_kv);
+    try body.object.put(a, "draft_sources", try @import("draft_metrics.zig").jsonValue(a, draft_sources));
     return .{ .code = 200, .value = body };
 }
 

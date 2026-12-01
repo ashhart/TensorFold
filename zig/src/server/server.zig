@@ -570,6 +570,7 @@ fn needsUserAfterTool(source: []const u8) bool {
 }
 
 test {
+    _ = @import("draft_metrics.zig");
     _ = @import("server_queue_phase_test.zig");
     _ = @import("keep_seconds.zig");
 }

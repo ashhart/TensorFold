@@ -1,10 +1,13 @@
 //! Counters reported by an engine when one reply ends.
 
+pub const DraftBreakdown = @import("lanes").draft_breakdown.Breakdown;
+
 pub const Stats = struct {
     rounds: u64 = 0,
     grammar: ?@import("lanes").grammar_time.Sum = null,
     drafted: u64 = 0,
     accepted: u64 = 0,
+    draft_sources: DraftBreakdown = .{},
     /// The narrowest verify window of the reply's rounds (drafted replies: 2 or more).
     min_rows: u32 = 0,
     prefill_widths: []const u32 = &.{},

@@ -8,6 +8,7 @@ pub const paced_read = @import("paced_read.zig");
 pub const tfvideo = @import("tfvideo.zig");
 pub const DraftSources = @import("draft_sources.zig").Sources;
 pub const glp = @import("glp.zig");
+pub const DraftBreakdown = @import("engine_stats.zig").DraftBreakdown;
 /// The server's name for one request, unique while the process lives.
 pub const Id = u64;
 pub const stall = @import("lane_stall.zig");
