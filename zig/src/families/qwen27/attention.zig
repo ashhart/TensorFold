@@ -234,7 +234,7 @@ pub const Preprocess = struct { qg: Ref, mixed: Ref, q_gain: Ref, k_gain: Ref, n
 pub const Attention = struct {
     profiler: ?*profile.Trace = null,
     prefix: [32]mtl.Pipeline, // q27_attn_prefix_1 to _16, then q27_attn_prefix_masked_1 to _16
-    io: [12]mtl.Pipeline,
+    io: [14]mtl.Pipeline,
     prompt: ?[6]mtl.Pipeline, // promptPipelines: tensor ops on the M5, simdgroup matrices before it
     units: bool,
     /// Q27_JOIN's pack_b, tail and merges (attention_join.pipelines), taken for a plan with pairs (Plan.pair)
@@ -249,10 +249,10 @@ pub const Attention = struct {
             pipe.* = try mtl.Pipeline.init(device, library, try std.fmt.bufPrint(&name, "q27_attn_prefix_{s}{d}", .{ kind, i % 16 + 1 }), false);
             pn += 1;
         }
-        var io: [12]mtl.Pipeline = undefined;
+        var io: [14]mtl.Pipeline = undefined;
         var n: usize = 0;
         errdefer for (io[0..n]) |pipe| pipe.deinit();
-        for ([_][]const u8{ "q27_attn_pack_a", "q27_attn_pack_b", "q27_attn_append", "q27_attn_tail", "q27_attn_merge", "q27_attn_gather", "q27_attn_scatter", "q27_head_norm", "q27_rope", "q27_gate", "q27_attn_merge_single", "q27_qk_norm_rope" }, &io) |name, *pipe| {
+        for ([_][]const u8{ "q27_attn_pack_a", "q27_attn_pack_b", "q27_attn_append", "q27_attn_tail", "q27_attn_merge", "q27_attn_gather", "q27_attn_scatter", "q27_head_norm", "q27_rope", "q27_gate", "q27_attn_merge_single", "q27_qk_norm_rope", "q27_qk_cache_rope", "q27_attn_merge_single_sums" }, &io) |name, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, library, name, false);
             n += 1;
         }
@@ -283,36 +283,12 @@ pub const Attention = struct {
         return out;
     }
     pub fn preprocess(a: *const Attention, input_encoder: mtl.ComputeEncoder, p: Preprocess) !void {
-        try p.geometry.check();
+        try @import("attention_prepare_views.zig").check(p);
         const g = p.geometry;
-        const q_bytes = @as(usize, p.rows) * g.heads * g.dim * 2;
-        const kv_bytes = @as(usize, p.rows) * g.kv_heads * g.dim * 2;
-        const gain_bytes = @as(usize, g.dim) * 2;
+        const key = p.key orelse p.mixed;
         var timing = profile.begin(a.profiler, input_encoder, .attention_prepare);
         errdefer timing.cancel();
         const e = timing.encoder;
-        if (p.rows == 0 or p.rows > @import("gpu_frame.zig").max_rows or !std.math.isFinite(p.eps) or p.eps <= 0 or !std.math.isFinite(p.theta) or p.theta <= 0) return error.TargetAttentionShape;
-        if ((p.key == null) != (p.value == null) or (p.key != null and p.key_row_stride != 0)) return error.TargetAttentionShape;
-        if (keyStride(p) < g.kv_heads * g.dim or @as(u64, p.rows - 1) * keyStride(p) + g.kv_heads * g.dim > std.math.maxInt(u32)) return error.TargetAttentionShape;
-        const key = p.key orelse p.mixed;
-        const key_bytes = if (p.key != null) kv_bytes else keyBytes(p);
-        try span(p.qg, 2 * q_bytes);
-        try span(key, key_bytes);
-        try span(p.q_gain, gain_bytes);
-        try span(p.k_gain, gain_bytes);
-        try span(p.norm_q, q_bytes);
-        try span(p.norm_k, kv_bytes);
-        try span(p.query, q_bytes);
-        try span(p.rotated_key, kv_bytes);
-        if ((p.h_end > 0 or p.w_end > 0) and p.plane < p.rows) return error.TargetAttentionShape;
-        const plane_rows: usize = if (p.h_end > 0 or p.w_end > 0) 2 * @as(usize, p.plane) + p.rows else p.rows;
-        try spanAligned(p.positions, plane_rows * 4, 4);
-        const outputs = [_]struct { ref: Ref, bytes: usize }{ .{ .ref = p.norm_q, .bytes = q_bytes }, .{ .ref = p.norm_k, .bytes = kv_bytes }, .{ .ref = p.query, .bytes = q_bytes }, .{ .ref = p.rotated_key, .bytes = kv_bytes } };
-        const inputs = [_]struct { ref: Ref, bytes: usize }{ .{ .ref = p.qg, .bytes = 2 * q_bytes }, .{ .ref = key, .bytes = key_bytes }, .{ .ref = p.q_gain, .bytes = gain_bytes }, .{ .ref = p.k_gain, .bytes = gain_bytes }, .{ .ref = p.positions, .bytes = plane_rows * 4 } };
-        for (outputs, 0..) |dst, i| {
-            for (inputs) |src| try disjoint(dst.ref, dst.bytes, src.ref, src.bytes);
-            for (outputs[0..i]) |prior| try disjoint(dst.ref, dst.bytes, prior.ref, prior.bytes);
-        }
         const legacy_prepare = p.key != null or p.shift or switch (p.rope) {
             .plain => false,
             .yarn => true,
@@ -410,23 +386,30 @@ pub const Attention = struct {
         try timing.end();
     }
 
+    /// Fused M5 chains place Q and KV in their consumers' layouts in the norm/RoPE dispatch.
+    pub fn prepareAndEncode(a: *const Attention, e: mtl.ComputeEncoder, scratch: *const Scratch, binding: *const Binding, plan: Plan, p: Preprocess, out: Ref, caches: []const Cache, gate: ?Ref, prompt: bool, split: bool) !void {
+        return a.prepareAndEncodeSums(e, scratch, binding, plan, p, out, caches, gate, prompt, split, null);
+    }
+    pub fn prepareAndEncodeSums(a: *const Attention, e: mtl.ComputeEncoder, scratch: *const Scratch, binding: *const Binding, plan: Plan, p: Preprocess, out: Ref, caches: []const Cache, gate: ?Ref, prompt: bool, split: bool, out_sums: ?@import("quant_gpu.zig").Sums) !void {
+        if (p.key != null or p.value != null) {
+            try a.preprocess(e, p);
+            return a.encodeContiguousSums(e, scratch, binding, plan, p.query, p.rotated_key, p.value.?, out, caches, gate, prompt, split, out_sums);
+        }
+        if (p.shift or std.meta.activeTag(p.rope) != .plain or !@import("attention_prepare.zig").direct(a.units, plan.fused)) {
+            try a.preprocess(e, p);
+            return a.encodeSums(e, scratch, binding, plan, p.query, p.rotated_key, p.mixed, out, caches, gate, prompt, split, out_sums);
+        }
+        try @import("attention_prepare_views.zig").checkCache(p, scratch, binding, plan, caches, out);
+        const kv = p.geometry.kv_heads * p.geometry.dim;
+        const v = Ref{ .buffer = p.mixed.buffer, .offset = p.mixed.offset + @as(usize, kv) * 2 };
+        return a.encodeRows(e, scratch, binding, plan, p.query, p.rotated_key, v, 2 * kv, out, caches, gate, prompt, split, p, out_sums);
+    }
     /// `prompt` picks the prompt kernel; `split` reads the head count, constant when one Mac runs it.
-    pub fn encode(a: *const Attention, e: mtl.ComputeEncoder, scratch: *const Scratch, binding: *const Binding, plan: Plan, q: Ref, k: Ref, mixed: Ref, out: Ref, caches: []const Cache, gate: ?Ref, prompt: bool, split: bool) !void {
-        try plan.geometry.check();
-        if (plan.rows == 0) return error.TargetAttentionShape;
-        const kv = plan.geometry.kv_heads * plan.geometry.dim;
-        try span(mixed, @as(usize, plan.rows) * kv * 4);
-        try span(out, @as(usize, plan.rows) * plan.geometry.heads * plan.geometry.dim * 2);
-        try disjoint(mixed, @as(usize, plan.rows) * kv * 4, out, @as(usize, plan.rows) * plan.geometry.heads * plan.geometry.dim * 2);
-        for (caches) |cache| try apart(cache, plan.geometry, mixed, @as(usize, plan.rows) * kv * 4);
-        const v = Ref{ .buffer = mixed.buffer, .offset = mixed.offset + @as(usize, kv) * 2 };
-        try a.encodeRows(e, scratch, binding, plan, q, k, v, 2 * kv, out, caches, gate, prompt, split);
-    }
-    /// Contiguous value rows for callers whose input is not a mixed projection.
-    pub fn encodeContiguous(a: *const Attention, e: mtl.ComputeEncoder, scratch: *const Scratch, binding: *const Binding, plan: Plan, q: Ref, k: Ref, v: Ref, out: Ref, caches: []const Cache, gate: ?Ref, prompt: bool, split: bool) !void {
-        try a.encodeRows(e, scratch, binding, plan, q, k, v, plan.geometry.kv_heads * plan.geometry.dim, out, caches, gate, prompt, split);
-    }
-    fn encodeRows(a: *const Attention, input_encoder: mtl.ComputeEncoder, scratch: *const Scratch, binding: *const Binding, plan: Plan, q: Ref, k: Ref, v: Ref, value_stride: u32, out: Ref, caches: []const Cache, raw_gate: ?Ref, prompt: bool, split: bool) !void {
+    pub const encode = @import("attention_sums.zig").encode;
+    pub const encodeContiguous = @import("attention_sums.zig").encodeContiguous;
+    pub const encodeSums = @import("attention_sums.zig").encodeSums;
+    pub const encodeContiguousSums = @import("attention_sums.zig").encodeContiguousSums;
+    pub fn encodeRows(a: *const Attention, input_encoder: mtl.ComputeEncoder, scratch: *const Scratch, binding: *const Binding, plan: Plan, q: Ref, k: Ref, v: Ref, value_stride: u32, out: Ref, caches: []const Cache, raw_gate: ?Ref, prompt: bool, split: bool, prepared: ?Preprocess, out_sums: ?@import("quant_gpu.zig").Sums) !void {
         try plan.geometry.check();
         if (plan.rows == 0) return error.TargetAttentionShape;
         const g = plan.geometry;
@@ -446,20 +429,14 @@ pub const Attention = struct {
             try span(gate, 2 * q_bytes);
             try disjoint(out, q_bytes, gate, 2 * q_bytes);
         }
+        try @import("attention_sums.zig").check(a, plan, q, k, v, out, q_bytes, kv_bytes, v_bytes, caches, raw_gate, scratch, binding, prompt, split, out_sums);
         const operands = [_]struct { ref: Ref, bytes: usize }{ .{ .ref = q, .bytes = q_bytes }, .{ .ref = k, .bytes = kv_bytes }, .{ .ref = v, .bytes = v_bytes }, .{ .ref = out, .bytes = q_bytes } };
         for (caches) |cache| for (operands) |operand| try apart(cache, plan.geometry, operand.ref, operand.bytes);
         for (scratch.buffers) |buffer| e.useResource(buffer, mtl.ResourceUsage.read | mtl.ResourceUsage.write);
         for (binding.buffers) |buffer| e.useResource(buffer, mtl.ResourceUsage.read | mtl.ResourceUsage.write);
         useCaches(e, caches);
         const args = PackArgs{ .rows = plan.rows, .packed_rows = plan.tiles * 16, .heads = g.heads, .kv_heads = g.kv_heads, .dim = g.dim, .group = g.group(), .value_stride = value_stride };
-        e.setPipeline(a.io[2]);
-        bind(e, .{ k, v, binding.get(.caches), binding.get(.meta), scratch.get(.nodes) });
-        e.setValue(args, 5);
-        e.dispatchThreads(mtl.Size.of(g.dim, g.kv_heads, plan.rows), mtl.Size.of(32, 4, 1));
-        e.setPipeline(a.io[0]);
-        bind(e, .{ q, scratch.get(.q_rows), scratch.get(.qa) });
-        e.setValue(args, 3);
-        e.dispatchThreads(mtl.Size.of(g.dim, args.packed_rows, g.kv_heads), mtl.Size.of(32, 4, 1));
+        @import("attention_prepare.zig").cache(mtl.Size, e, a.io, prepared, scratch, binding, plan, q, k, v, args);
         if (prompt and a.prompt != null and (plan.geometry.shared_prefix or !a.units) and plan.streams == 1) {
             e.barrier();
             try a.promptRows(e, scratch, binding, plan, out, split);
@@ -471,7 +448,7 @@ pub const Attention = struct {
                 e.dispatchThreads(mtl.Size.of(g.dim, g.heads, plan.rows), mtl.Size.of(32, 1, 1));
                 e.barrier();
             }
-        } else try a.treeRows(e, scratch, binding, plan, q, out, raw_gate, args, split);
+        } else try a.treeRows(e, scratch, binding, plan, q, out, raw_gate, args, split, out_sums);
         try timing.end();
     }
     /// `grid` at pick + 16 when every value some row must not see is finite, else at pick + 28; the other grid is 0.
@@ -520,7 +497,7 @@ pub const Attention = struct {
         e.barrier();
     }
     /// Trees and decoded rows: cached keys by chunk (prefix), the round's own by path (tail), merged and gated.
-    fn treeRows(a: *const Attention, e: mtl.ComputeEncoder, scratch: *const Scratch, binding: *const Binding, plan: Plan, q: Ref, out: Ref, raw_gate: ?Ref, args: PackArgs, split: bool) !void {
+    fn treeRows(a: *const Attention, e: mtl.ComputeEncoder, scratch: *const Scratch, binding: *const Binding, plan: Plan, q: Ref, out: Ref, raw_gate: ?Ref, args: PackArgs, split: bool, out_sums: ?@import("quant_gpu.zig").Sums) !void {
         const g = plan.geometry;
         const join = if (plan.pairs > 0) a.join else null;
         if (!plan.fused) {
@@ -560,11 +537,15 @@ pub const Attention = struct {
             e.dispatchGroups(mtl.Size.of(g.kv_heads, plan.tail_chunks, plan.rows), mtl.Size.of(128, 1, 1));
             e.barrier();
         }
-        e.setPipeline(if (join) |j| j[if (split) 2 else 3] else a.io[if (split) 4 else 10]);
+        e.setPipeline(if (join) |j| j[if (split) 2 else 3] else a.io[if (split) 4 else if (out_sums != null) 13 else 10]);
         bind(e, .{ scratch.get(.poa), scratch.get(.pma), scratch.get(.pla), scratch.get(.pob), scratch.get(.pmb), scratch.get(.plb), binding.get(.meta), scratch.get(.nodes), out, raw_gate orelse out });
         e.setValue(@as(u32, @intFromBool(raw_gate != null)), 10);
         if (split) e.setValue(g.heads, 11);
         if (join != null) e.setBuffer(scratch.get(.mates).buffer, 0, 12);
+        if (out_sums) |xs| {
+            e.setBuffer(xs.ref.buffer, xs.ref.offset, 11);
+            e.setValue(xs.stride, 12);
+        }
         e.dispatchGroups(mtl.Size.of(g.kv_heads, plan.rows * g.group(), 1), mtl.Size.of(32, 1, 1));
         e.barrier();
     }

@@ -19,6 +19,11 @@ pub const Engines = struct {
 
 /// Native flags and selected supported variables; env is non-exhaustive, profiles lists registered switches.
 pub fn capabilities(w: *std.Io.Writer, e: Engines) !void {
+    return capabilitiesFor(w, e, @import("glp_startup.zig").steers);
+}
+
+/// As `capabilities`, with `steers` naming whether this build serves the flags only a steering build accepts.
+pub fn capabilitiesFor(w: *std.Io.Writer, e: Engines, steers: bool) !void {
     try w.print("{{\"schema\": 1, \"engine\": \"zig\", \"version\": \"{s}\", \"chip\": ", .{e.version});
     if (e.chip) |c| try w.print("\"{s}\"", .{c}) else try w.writeAll("null");
     try w.writeAll(", \"backends\": [");
@@ -40,7 +45,7 @@ pub fn capabilities(w: *std.Io.Writer, e: Engines) !void {
     try w.writeAll("}, \"serve\": {\"flags\": {");
     var first = true;
     for (cli.flags) |f| {
-        if (!f.native) continue;
+        if (!f.native or (!f.advertised and !steers)) continue;
         try w.print("{s}\"{s}\": {{", .{ if (first) "" else ", ", f.name });
         first = false;
         const values = f.native_values orelse f.choices;
@@ -69,6 +74,8 @@ pub fn capabilities(w: *std.Io.Writer, e: Engines) !void {
     }
     try w.writeAll(", \"token_stream_versions\": ");
     try std.json.Stringify.value(@import("token_stream.zig").versions, .{}, w);
+    try w.writeAll(", \"tfq3_row_signs\": ");
+    try std.json.Stringify.value(.{ .magic = "TRS1", .offset = 32, .absolute = 1, .unmarked = 0, .glm_nonmoe_unmarked_max_rows = 16384, .refusal_scope = "glm.nonmoe.tffpw" }, .{}, w);
     if (e.p2p) |p| try w.print(", \"p2p\": {s}", .{p});
     try w.writeAll("}\n");
 }
@@ -156,4 +163,35 @@ test "capability audit: environment table omits dead readers and slide metadata 
         try std.testing.expect(row.object.get("stable").? == .null);
     }
     try std.testing.expectEqual(@as(usize, 1), groups);
+}
+
+test "capability audit: a flag a build only refuses is not advertised" {
+    // --glp is parsed on every platform so its refusal names the engine; only a steering build lists it.
+    const steers = @import("glp_startup.zig").steers;
+    var without: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer without.deinit();
+    try capabilitiesFor(&without.writer, .{ .version = "test" }, false);
+    // A build that refuses the flags lists none, but a steering host's own advertised bit still wins.
+    try std.testing.expectEqual(steers, std.mem.indexOf(u8, without.written(), "\"--glp\":") != null);
+    var serving: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer serving.deinit();
+    try capabilitiesFor(&serving.writer, .{ .version = "test" }, true);
+    try std.testing.expect(std.mem.indexOf(u8, serving.written(), "\"--glp\":") != null);
+    var real: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer real.deinit();
+    try capabilities(&real.writer, .{ .version = "test" });
+    try std.testing.expectEqual(steers, std.mem.indexOf(u8, real.written(), "\"--glp\":") != null);
+}
+
+test "TFQ3 row signs: capabilities describe ABSOLUTE and the unmarked row limit" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try capabilities(&out.writer, .{ .version = "test" });
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, out.written(), .{});
+    defer parsed.deinit();
+    const decl = parsed.value.object.get("tfq3_row_signs") orelse return error.MissingRowSignCapabilities;
+    try std.testing.expectEqualStrings("TRS1", decl.object.get("magic").?.string);
+    try std.testing.expectEqualStrings("glm.nonmoe.tffpw", decl.object.get("refusal_scope").?.string);
+    try std.testing.expectEqual(@as(i64, 1), decl.object.get("absolute").?.integer);
+    try std.testing.expectEqual(@as(i64, 16384), decl.object.get("glm_nonmoe_unmarked_max_rows").?.integer);
 }

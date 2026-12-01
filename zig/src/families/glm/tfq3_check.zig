@@ -2,6 +2,7 @@
 const std = @import("std");
 
 const format = @import("tfq3_format");
+pub const row_signs = format.row_signs;
 
 pub const magic_layer = format.magic_layer;
 pub const magic_nonmoe = format.magic_nonmoe;
@@ -53,10 +54,9 @@ pub const Error = error{
     Tfq3RecordShape, // a nonmoe.tffpw record whose rows or columns are not the model's for its name
     Tfq3RecordSlice, // a nonmoe.tffpw record the model would read only part of
     Tfq3TensorParallel, // TFQ3 files with --tp: their records are whole tensors, never a rank's share
-};
+} || row_signs.Error;
 
-/// A byte range of a file: [off, off + len).
-pub const Span = struct { off: usize, len: usize };
+pub const Span = format.Span;
 
 fn cast(v: u64) Error!usize {
     return std.math.cast(usize, v) orelse error.Tfq3Overflow;
@@ -91,13 +91,7 @@ pub fn span(file_len: usize, off: u64, len: usize, gpu: bool) Error!Span {
 
 /// Refuses spans that share a byte; `head` is the fixed header's length, which no section may cover.
 pub fn disjoint(head: usize, spans: []const Span) Error!void {
-    for (spans, 0..) |a, i| {
-        if (a.len > 0 and a.off < head) return error.Tfq3Overlap;
-        for (spans[i + 1 ..]) |b| {
-            if (a.len == 0 or b.len == 0) continue;
-            if (a.off < b.off + b.len and b.off < a.off + a.len) return error.Tfq3Overlap;
-        }
-    }
+    if (format.overlaps(head, spans)) return error.Tfq3Overlap;
 }
 
 fn read(comptime T: type, bytes: []const u8, off: usize) Error!T {
@@ -115,6 +109,7 @@ pub fn tables(bytes: []const u8) Error!void {
     if (bytes.len < 8) return error.Tfq3Truncated;
     if (std.mem.readInt(u32, bytes[0..4], .little) != magic_v3_tables or std.mem.readInt(u32, bytes[4..8], .little) != format_version) return error.UnsupportedQuantization;
     if (bytes.len < tables_bytes) return error.Tfq3Table;
+    _ = try row_signs.fromTables(bytes);
     for (0..6) |i| if (!std.math.isFinite(try read(f32, bytes, 8 + 4 * i))) return error.Tfq3Table;
     var at: usize = 64; // lut3, lut4, lut5 and the three c64 tables, all halves
     while (at < tables_bytes) : (at += 2) if (!finiteHalf(std.mem.readInt(u16, bytes[at..][0..2], .little))) return error.Tfq3Table;
@@ -125,7 +120,7 @@ pub const NonMoeLayout = struct { metas: Span, count: usize, scales: Span, weigh
 
 /// Words of an R x C TFQ3 matrix at `bits`, and its half scales (one a 128 x 128 block).
 pub fn matWords(r: usize, c: usize, bits: usize) Error!usize {
-    return try mul(try mul(r, c), bits) / 32;
+    return format.checkedMatWords(r, c, bits) orelse error.Tfq3Overflow;
 }
 
 pub fn matScales(r: usize, c: usize) Error!usize {
@@ -179,9 +174,17 @@ pub fn nonMoeRecords(meta: []const u8, l: NonMoeLayout, words: usize, halfs: usi
 
 /// nonmoe.tffpw: its header, records, and both GPU sections, before any of them is read through a pointer.
 pub fn nonMoe(bytes: []const u8) Error!NonMoeLayout {
+    return nonMoeDeclared(bytes, .unmarked);
+}
+
+pub fn nonMoeDeclared(bytes: []const u8, encoding: row_signs.Encoding) Error!NonMoeLayout {
     var words: usize = undefined;
     var halfs: usize = undefined;
     const out = try nonMoeHeader(bytes, bytes.len, &words, &halfs);
+    for (0..out.count) |i| {
+        const m = try read(NonMoeTensorMeta, bytes, out.metas.off + i * @sizeOf(NonMoeTensorMeta));
+        try row_signs.checkGlmNonMoe(encoding, m.nameSlice(), m.R, m.C, m.b_bits);
+    }
     try nonMoeRecords(bytes[out.metas.off..][0..out.metas.len], out, words, halfs, false);
     return out;
 }
@@ -243,6 +246,12 @@ pub fn layer(bytes: []const u8, want: LayerWant) Error!LayerLayout {
 pub fn recordFits(r: u32, c: u32, lo: usize, x: usize, all: usize, k: usize) Error!void {
     if (lo != 0 or x != all) return error.Tfq3RecordSlice;
     if (r != all or c != k) return error.Tfq3RecordShape;
+}
+
+/// Whether a named record serves a 128-aligned Col-TP row slice `[lo, lo + x)` of an `[all, k]` tensor.
+pub fn recordSliceFits(r: u32, c: u32, lo: usize, x: usize, all: usize, k: usize) Error!void {
+    if (r != all or c != k or k % 128 != 0) return error.Tfq3RecordShape;
+    if (lo > all or x == 0 or lo + x > all or lo % 128 != 0 or x % 128 != 0) return error.Tfq3RecordSlice;
 }
 
 /// A projection's widths as the fusion sees them.

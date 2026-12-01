@@ -65,6 +65,7 @@ const linux_compile = [_][]const u8{
     "compile-recurrent-bookkeeping-host",
     "compile-release-paths-host",
     "dsv41-prefill-heads",
+    "dsv41-prefill-contract",
 };
 
 const linux_deepseek = [_][]const u8{
@@ -144,6 +145,7 @@ const linux_host = [_][]const u8{
     "test-dsv41-assets-host",
     "test-dsv41-bounds-host",
     "test-dsv41-cuda-host",
+    "test-dsv41-prefill-contract-host",
     "test-dsv41-engram-alloc",
     "test-dsv41-env-host",
     "test-dsv41-kv",
@@ -236,6 +238,8 @@ const linux_host = [_][]const u8{
     "test-qwen35-decode-records-host",
     "test-qwen35-images-host",
     "test-qwen35-metal-host",
+    "test-qwen35-explain-host",
+    "test-inkling2-explain-host",
     "test-qwen35-metal-scope-host",
     "test-qwen35-rounds-host",
     "test-qwen35-stack-symbols-host",
@@ -327,6 +331,7 @@ const macos_fast = [_][]const u8{
     "test-flashnext-ssd-budget-host",
     "test-flashnext-ssd-review-host",
     "check-qwen27-speed-host",
+    "test-qwen27-metal4-host",
     "test-cluster-membership-host",
     "test-glm-disk-charge-host",
     "test-living-metal-host",

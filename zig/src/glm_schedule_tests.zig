@@ -1,4 +1,5 @@
 //! GLM's actual prefill capability and chunk driver behind the real shared lane host, without Metal execution.
+pub const paced_read = @import("core/engine_api.zig").paced_read;
 pub const safetensors = @import("core/safetensors.zig");
 pub const checkpoint_host = @import("core/checkpoint.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;

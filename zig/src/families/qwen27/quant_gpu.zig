@@ -15,32 +15,8 @@ pub const Sums = struct { ref: Ref, stride: u32 };
 pub var qk_rows: bool = true;
 pub const Key = quant_source.Key;
 pub const Kind = quant_source.Kind;
-
-/// Whether prompt chunks take one dispatch a projection (`Kernels.long_prompt`): Ultras with tensor units only.
-pub fn longPrompt(name: []const u8, tensor_units: bool) bool {
-    return tensor_units and std.mem.endsWith(u8, name, " Ultra");
-}
-
-test "long prompt dispatches only on an Ultra with tensor units" {
-    _ = quant_source;
-    try std.testing.expect(longPrompt("Apple M5 Ultra", true));
-    try std.testing.expect(!longPrompt("Apple M5 Max", true));
-    try std.testing.expect(!longPrompt("Apple M5 Pro", true));
-    try std.testing.expect(!longPrompt("Apple M3 Ultra", false));
-}
-
-/// Whether a reg projection's `rows` take its long key: prompt rows past `lane.reg_rows` on a `longPrompt` chip.
-pub fn longKey(long_prompt: bool, prompt: bool, rows: u32) bool {
-    return long_prompt and prompt and rows > lane.reg_rows;
-}
-
-test "only prompt chunks past 128 rows take the long key" {
-    try std.testing.expect(longKey(true, true, 129));
-    try std.testing.expect(longKey(true, true, 2048));
-    try std.testing.expect(!longKey(true, true, 128));
-    try std.testing.expect(!longKey(true, false, 2048));
-    try std.testing.expect(!longKey(false, true, 2048));
-}
+pub const longPrompt = @import("quant_schedule.zig").longPrompt;
+pub const longKey = @import("quant_schedule.zig").longKey;
 
 pub const Kernels = struct {
     allocator: std.mem.Allocator,
@@ -317,7 +293,7 @@ pub const Kernels = struct {
         // A plain matrix off qk: tf_lane_reg on its reg copy when it has one, else the cooperative kernel.
         const on_reg = reg and (!p.plain or p.reg_copy != null);
         const words = if (p.plain) p.reg_copy orelse p.words else p.words;
-        // Long key: reg rows past 128; non-reg prompt row blocks follow main; cooperative never
+        // Long keys: reg rows past 128 on Ultras; non-reg rows past 16 on tensor units; cooperative stays short.
         const long = if (on_reg) longKey(k.long_prompt, k.prompt, rows) else !reg and k.prompt and rows > 16 and (k.long_prompt or k.device.tensorUnits());
         const sums: ?Sums = if (on_reg or (p.bits == 8 and p.group == 64)) xs else null;
         const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg);

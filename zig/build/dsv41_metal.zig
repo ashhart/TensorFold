@@ -44,6 +44,7 @@ pub fn hostSteps(b: *std.Build) void {
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
     const x3_host = b.createModule(.{
         .root_source_file = b.path("zig/src/dsv41_exl3_experts_host_test.zig"),
+        .imports = &.{.{ .name = "core", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"), .target = b.graph.host }) }},
         .target = b.graph.host,
         .optimize = .Debug,
         .link_libc = true,

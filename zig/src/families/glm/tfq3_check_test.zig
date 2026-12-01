@@ -249,6 +249,13 @@ test "TFQ3 check: a record serves a tensor only whole and at the model's shape" 
     try t.expectError(error.Tfq3RecordShape, check.recordFits(154880, 2048, 0, 154880, 154880, 4096));
     try t.expectError(error.Tfq3RecordSlice, check.recordFits(154880, 4096, 77440, 77440, 154880, 4096)); // TP2 rank 1's head
     try t.expectError(error.Tfq3RecordSlice, check.recordFits(154880, 4096, 0, 77440, 154880, 4096));
+
+    try check.recordSliceFits(154880, 4096, 0, 77440, 154880, 4096);
+    try check.recordSliceFits(154880, 4096, 77440, 77440, 154880, 4096);
+    try check.recordSliceFits(12288, 4096, 3072, 3072, 12288, 4096);
+    try t.expectError(error.Tfq3RecordSlice, check.recordSliceFits(12288, 4096, 64, 3072, 12288, 4096));
+    try t.expectError(error.Tfq3RecordSlice, check.recordSliceFits(12288, 4096, 0, 192, 12288, 4096));
+    try t.expectError(error.Tfq3RecordShape, check.recordSliceFits(12288, 4096, 0, 3072, 12288, 2048));
 }
 
 test "TFQ3 check: a 4-bit record's words start on the 16 bytes the kernels' uint4 loads read" {

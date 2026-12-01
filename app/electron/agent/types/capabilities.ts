@@ -1,7 +1,7 @@
 import type { RunBudgetClass } from './connectors'
 
 // ---- MCP client / external tool servers ----
-export type McpTransportKind = 'stdio'
+export type McpTransportKind = 'stdio' | 'streamable_http'
 export type McpServerStatus = 'stopped' | 'connecting' | 'connected' | 'error'
 export type McpServerApprovalMode = 'ask' | 'trusted'
 export type McpServerLaunchMode = 'direct' | 'docker_gateway'
@@ -27,6 +27,9 @@ export interface McpServerConfig {
   name: string
   transport: McpTransportKind
   launchMode?: McpServerLaunchMode
+  url?: string
+  headers?: Record<string, string>
+  allowPrivateNetwork?: boolean
   command: string
   args: string[]
   cwd?: string | null
@@ -127,6 +130,7 @@ export interface McpSnapshot {
 }
 
 export interface McpToolCallResult {
+  images?: { mimeType: string; data: string }[]
   ok: boolean
   output: string
   title?: string

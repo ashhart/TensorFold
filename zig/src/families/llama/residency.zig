@@ -9,6 +9,10 @@ pub fn hold(h: anytype) !void {
     defer list.deinit(h.gpa);
     const m = h.model;
     for (m.checkpoint.shards.items) |sh| try list.append(h.gpa, sh.buffer);
+    if (m.tfq5_store) |*s| {
+        try list.append(h.gpa, s.tables);
+        for (s.buffers.items) |buf| try list.append(h.gpa, buf);
+    }
     try list.append(h.gpa, m.inv);
     try mtl.resident.fields.append(h.gpa, &list, &h.metal.scratch);
     try mtl.resident.fields.append(h.gpa, &list, &h.metal.prompt);

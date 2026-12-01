@@ -31,7 +31,6 @@ const llama_k = @import("metal_llama_all.zig");
 const g = contract.gates;
 const usage = "usage: tf-kernel-contract [--only TEXT] [--no-gates] [--no-limits] [--offline DIR] [--seed N] [--repro] [--rotary-long] [--rotary-accuracy FILE]";
 const Opts = struct { only: ?[]const u8 = null, gates: bool = true, limits: bool = true, offline: ?[]const u8 = null, seed: u64 = 0x6b63, repro: bool = false, rotary_long: bool = false, rotary_accuracy: ?[]const u8 = null };
-
 fn parse(args: []const [:0]const u8) !Opts {
     var o = Opts{};
     var i: usize = 1;
@@ -56,7 +55,6 @@ fn parse(args: []const [:0]const u8) !Opts {
     }
     return o;
 }
-
 const Reg = affine_k.Reg;
 const common = [_]Reg{
     .{ .v = .{ .kind = .row, .bits = 4, .group = 64 }, .name = "metal row projection q4 g64" },
@@ -74,7 +72,6 @@ const common = [_]Reg{
     .{ .v = .{ .kind = .lane, .bits = 6, .group = 32 }, .name = "metal lane projection q6 g32 sk1" },
     .{ .v = .{ .kind = .lane, .bits = 6, .group = 32, .sk = 4, .f32_out = true }, .name = "metal lane projection q6 g32 sk4 fp32 out" },
 } ++ affine_k.half ++ affine_k.glm_m3;
-
 /// The lane kernel takes every format on the M5's tensor units, and 6-bit groups of 32 alone before them.
 const m5_only = @import("metal_lane_variants.zig").m5;
 
@@ -373,6 +370,10 @@ pub fn main(init: std.process.Init) !u8 {
     try glm_launches.collect(o.only);
     var glm_tap = try @import("metal_glm_tap_ring.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer glm_tap.destroy();
+    var core_rows = try @import("metal_core_rows.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer core_rows.destroy();
+    var core_glue = try @import("metal_core_glue.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer core_glue.destroy();
     var glm_dflash_opt = try @import("metal_glm_dflash_opt.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer glm_dflash_opt.destroy();
     var glm_dflash_head: @import("metal_glm_dflash_head.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -431,6 +432,9 @@ pub fn main(init: std.process.Init) !u8 {
     var ios: @import("metal_q27_attn_io.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer ios.deinit();
     try ios.collect(o.only);
+    var out_sums: @import("metal_q27_out_sums.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer out_sums.deinit();
+    try out_sums.collect(o.only);
     var attn_rows: @import("metal_q27_attn_rows.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer attn_rows.deinit();
     try attn_rows.collect(o.only);
@@ -493,20 +497,8 @@ pub fn main(init: std.process.Init) !u8 {
     var pointwise_cases: [pointwise.count]pointwise.Case = undefined;
     try pointwise.collect(a, device, queue, &pointwise_kernels, &pointwise_cases, &kernels, o.only);
     defer for (&pointwise_cases) |*case| case.deinit();
-    const native_hc = try @import("metal_qwen4_hc.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer native_hc.destroy();
-    const native_qsa_select = try @import("metal_qwen4_qsa_select.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer native_qsa_select.destroy();
-    const native_qsa_scores = try @import("metal_qwen4_qsa_scores.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer native_qsa_scores.destroy();
-    const native_qsa_attn = try @import("metal_qwen4_qsa_attn.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer native_qsa_attn.destroy();
-    const native_qsa_norm = try @import("metal_qwen4_qsa_norm.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer native_qsa_norm.destroy();
-    const native_ple = try @import("metal_qwen4_ple.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer native_ple.destroy();
-    const native_gdn = try @import("metal_qwen4_gdn.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer native_gdn.destroy();
+    var qwen4_suites = try @import("metal_qwen4_main.zig").Suites.create(a, device, queue, &kernels, o.only);
+    defer qwen4_suites.destroy();
     const moss_image = try @import("metal_moss_image.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer moss_image.destroy();
     const moss_image_decoder = try @import("metal_moss_image_decoder.zig").Suite.create(a, device, queue, &kernels, o.only);
@@ -515,6 +507,9 @@ pub fn main(init: std.process.Init) !u8 {
     defer h3_image_suites.destroy();
     var dsv41_suites = try @import("metal_dsv41_main.zig").Suites.create(a, device, queue, &kernels, o.only);
     defer dsv41_suites.destroy();
+    var steer: @import("metal_qwen27_steer.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer steer.deinit();
+    try steer.collect(o.only, o.gates, o.seed);
     const sn_mhc = try @import("metal_sensenova_mhc.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer sn_mhc.destroy();
     var sn_lin = @import("metal_sensenova_linear.zig").Suite{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -540,6 +535,9 @@ pub fn main(init: std.process.Init) !u8 {
         if (try inkling2_suites.loop.multiRole(o.seed) != 0) return 1;
         for (flash_list[0..flash_made]) |*probe| try probe.rowCountInvariant();
         try dsv41_suites.gates(init.io, o.seed, &t);
+        t.failed += try @import("metal_inkling2_wide.zig").run(a, device, queue, o.only);
+        t.failed += try @import("metal_inkling2_decode_exact.zig").run(a, device, queue, o.only);
+        t.failed += try @import("metal_inkling2_mma_decode_exact.zig").run(a, device, queue, o.only);
         if (try sn_mhc.invariance(o.seed) != 0) return 1;
         if (wanted(o, "sensenova")) try sn_lin.rowCountInvariant();
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);

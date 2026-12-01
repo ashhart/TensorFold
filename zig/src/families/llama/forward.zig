@@ -5,6 +5,7 @@ const lanes = @import("lanes");
 const cfg = @import("config.zig");
 const st = @import("state.zig");
 const wts = @import("weights.zig");
+const tfq5_metal = @import("../../core/tfq5_metal.zig");
 const Model = @import("model.zig").Model;
 const Glue = @import("model.zig").Glue;
 
@@ -37,6 +38,40 @@ const Enc = struct {
     /// y [rows, d.n] (rows `ldy` apart, at byte `out_off`) = x W^T: the GEMM a prompt chunk, the row kernels a window.
     fn dense(x: Enc, d: wts.Dense, in: mtl.Buffer, out: mtl.Buffer, out_off: usize, n_rows: usize, ldy: usize) void {
         const e = x.e;
+        if (d.tfq5) |w5| {
+            const pipes = &x.m.tfq5_pipes.?;
+            if (n_rows <= 8) {
+                tfq5_metal.encodeDecode(
+                    pipes,
+                    e,
+                    w5,
+                    .{ .buf = in },
+                    .{ .buf = out, .off = out_off },
+                    .{ .buf = x.s.tfq5_partials },
+                    @intCast(n_rows),
+                    @intCast(d.k),
+                    @intCast(ldy),
+                    0,
+                    false,
+                    false,
+                ) catch unreachable;
+            } else {
+                tfq5_metal.encodePromptNax(
+                    pipes,
+                    e,
+                    w5,
+                    .{ .buf = in },
+                    .{ .buf = x.s.tfq5_xrot },
+                    .{ .buf = out, .off = out_off },
+                    @intCast(n_rows),
+                    @intCast(d.k),
+                    @intCast(ldy),
+                    false,
+                    false,
+                ) catch unreachable;
+            }
+            return;
+        }
         if (d.int4) |q| {
             if (n_rows <= st.batch_rows) return x.q4Rows(&.{d}, in, out, out_off, n_rows, ldy);
             const ma = MArgs{ .rows = @intCast(n_rows), .n = @intCast(d.n), .k = @intCast(d.k), .ldy = @intCast(ldy) };
@@ -307,6 +342,10 @@ fn layer(x: Enc, segments: []const Segment, l: wts.Layer, i: usize, n: usize, co
         x.dense(l.attn.q, s.x, s.q, 0, n, qkvw);
         x.dense(l.attn.k, s.x, s.q, c.queryWidth() * 2, n, qkvw);
         x.dense(l.attn.v, s.x, s.q, (c.queryWidth() + c.kvWidth()) * 2, n, qkvw);
+    }
+    if (l.attn.q_bias) |qb| {
+        const pa = PArgs{ .rows = nr, .heads = @intCast(c.heads), .kv_heads = @intCast(c.kv_heads), .pos = 0, .stride = @intCast(qkvw) };
+        x.glue(.add_qkv_bias, pa, &.{ b(s.q), t(qb), t(l.attn.k_bias.?), t(l.attn.v_bias.?), A }, .{ qkvw, n, 1 }, .{ 256, 1, 1 }, false);
     }
     if (head_norm) {
         const HArgs = extern struct { rows: u32, heads: u32, kv_heads: u32, stride: u32, eps: f32 };

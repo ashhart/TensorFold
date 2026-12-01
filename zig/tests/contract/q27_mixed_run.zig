@@ -6,6 +6,7 @@ const ct = @import("contract");
 const rr = @import("rig.zig");
 const q = tf.qwen27;
 const at = q.attention;
+const case_select = @import("q27_mixed_inputs.zig");
 const Ref = q.projection.Ref;
 const D = 256;
 const H = 24;
@@ -199,8 +200,11 @@ pub fn main(init: std.process.Init) !void {
         const source = try q.simd_attention.grouped(a, units, true, 6, 4, pages);
         defer a.free(source);
         const needle = "q27_round(value * inverse[0], 0)";
-        if (std.mem.count(u8, source, needle) != 1) return error.MixedControlEdit;
-        const body = if (mutant) try std.mem.replaceOwned(u8, a, source, needle, "(value * inverse[0])") else try a.dupe(u8, source);
+        const end = std.mem.indexOf(u8, source, "kernel void q27_qk_cache_rope(") orelse return error.MixedControlEdit;
+        if (std.mem.count(u8, source[0..end], needle) != 1) return error.MixedControlEdit;
+        const edited = try std.mem.replaceOwned(u8, a, source[0..end], needle, "(value * inverse[0])");
+        defer a.free(edited);
+        const body = if (mutant) try std.mem.concat(a, u8, &.{ edited, source[end..] }) else try a.dupe(u8, source);
         defer a.free(body);
         const lib = try mtl.Library.fromSource(device, body, mtl.CompileOptions.mlx());
         defer lib.deinit();
@@ -214,8 +218,7 @@ pub fn main(init: std.process.Init) !void {
             old.prompt = try at.Attention.promptPipelines(device, oldlib, false);
             now.prompt = try at.Attention.promptPipelines(device, lib, false);
         }
-        for (cases, 0..) |cs, i| {
-            if (!units and cs.rows > 128) continue;
+        for (cases[0..case_select.selectedCaseCount(units, cases.len)], 0..) |cs, i| {
             try runCase(a, device, queue, .{ &old, &now }, units, pages, cs, 0x622000 + i);
             n += 1;
         }

@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("inkling2_metal");
 pub const plan = @import("inkling2_glue_plan");
+const reset = @import("inkling2_glue_plan").reset_batch;
 
 pub const hidden: u32 = 2304;
 pub const experts: u32 = 128;
@@ -148,14 +149,17 @@ pub fn blockInvRms(p: *const Pipelines, e: mtl.ComputeEncoder, blocks: Ref, inv_
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
-const CachedARArgs = extern struct { sources: u32, queries: u32 };
+const CachedARArgs = extern struct { sources: u32, queries: u32, rows: u32, blocks_stride: u32, partial_stride: u32, inv_stride: u32, out_stride: u32, role_stride: u32 };
 /// AR with precomputed FP32 inv_rms for completed BF16 blocks[0..sources-2] and live reduction on partial.
-pub fn cachedAr(p: *const Pipelines, e: mtl.ComputeEncoder, blocks: Ref, partial: Ref, block_inv_rms: Ref, queries: Ref, out: Ref, sources_: u32, queries_: u32) void {
-    std.debug.assert(sources_ > 0 and sources_ <= 5 and queries_ > 0 and queries_ <= 3);
+pub fn cachedAr(p: anytype, e: anytype, blocks: Ref, partial: Ref, block_inv_rms: Ref, queries: Ref, out: Ref, sources_: u32, queries_: u32) void {
+    cachedArRows(p, e, blocks, partial, block_inv_rms, queries, out, sources_, queries_, .{});
+}
+pub fn cachedArRows(p: anytype, e: anytype, blocks: Ref, partial: Ref, block_inv_rms: Ref, queries: Ref, out: Ref, sources_: u32, queries_: u32, batch: reset.CachedARRows) void {
+    std.debug.assert(sources_ > 0 and sources_ <= 5 and queries_ > 0 and queries_ <= 3 and batch.rows > 0 and batch.rows <= reset.max_rows);
     e.setPipeline(p.cached_ar);
     inline for (.{ blocks, partial, block_inv_rms, queries, out }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-    e.setValue(CachedARArgs{ .sources = sources_, .queries = queries_ }, 5);
-    e.dispatchGroups(mtl.Size.of(queries_, 1, 1), mtl.Size.of(256, 1, 1));
+    e.setValue(CachedARArgs{ .sources = sources_, .queries = queries_, .rows = batch.rows, .blocks_stride = batch.blocks_stride, .partial_stride = batch.partial_stride, .inv_stride = batch.inv_stride, .out_stride = batch.out_stride, .role_stride = batch.role_stride }, 5);
+    e.dispatchGroups(mtl.Size.of(queries_, batch.rows, 1), mtl.Size.of(256, 1, 1));
 }
 
 const AttnPartialArArgs = extern struct { rows: u32, sources: u32, boundary: u32 };

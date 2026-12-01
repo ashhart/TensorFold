@@ -24,6 +24,8 @@ struct InkAttnArgs {
   uint heads, kv_heads, ring, window, chunk, c0, chunks;
   float scale;
 };
+struct InkRelArgs { uint heads, kv_heads; };
+
 struct InkMergeArgs {
   uint heads, window, chunk, c0, chunks, subs;
 };
@@ -146,10 +148,33 @@ kernel void tf_ink2_prep_batched(const device bfloat* q_raw [[buffer(0)]], const
   for (uint i = 0; i < 4; ++i) dst[lane * 4 + i] = bfloat(x[i] * scale);
 }
 
+// One warp projects three query heads over 32 distances, preserving tap order and the single BF16 rounding.
+[[max_total_threads_per_threadgroup(32)]]
+kernel void tf_ink2_rel_table(const device bfloat* rel [[buffer(0)]], const device bfloat* proj [[buffer(1)]],
+    const device int* rpos [[buffer(2)]], device bfloat* tab [[buffer(3)]],
+    constant InkRelArgs& a [[buffer(4)]], uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_threadgroup]]) {
+  const uint rkvh = tg.x, row = rkvh / a.kv_heads, kvh = rkvh % a.kv_heads;
+  const uint prow0 = row * a.heads + kvh * 3, pos = uint(rpos[row]);
+  const uint dist = tg.y * 32 + lane;
+  const bool need = dist <= pos;
+  float r_lane[3];
+  for (uint g = 0; g < 3; ++g) r_lane[g] = lane < REL ? float(rel[(prow0 + g) * REL + lane]) : 0.0f;
+  for (uint g = 0; g < 3; ++g) {
+    float acc_b = 0.0f;
+    for (uint j = 0; j < REL; ++j) {
+      const float r_j = simd_shuffle(r_lane[g], ushort(j));
+      const float pj = need ? float(proj[j * EXTENT + dist]) : 0.0f;
+      acc_b += r_j * pj;
+    }
+    tab[(prow0 + g) * EXTENT + dist] = need ? bfloat(acc_b) : bfloat(0.0f);
+  }
+}
+
 inline void ink_attn_scalar_impl(const device bfloat* q, const device bfloat* kc, const device bfloat* vc,
-    const device bfloat* rel, const device bfloat* proj, const device InkSeg* segs, device float* part_o,
+    const device bfloat* rel, const device bfloat* proj, const device bfloat* cached, const device InkSeg* segs, device float* part_o,
     device float2* part_ml, const device int* rpos, const device int* rseg, const device uint* tree_paths,
-    constant InkAttnArgs& a, uint2 tg, uint lane, bool tree) {
+    constant InkAttnArgs& a, uint2 tg, uint lane, bool tree, bool use_cached) {
   const uint rh = tg.x, row = rh / a.heads, h = rh % a.heads, group = a.heads / a.kv_heads, kvh = h / group;
   const uint pos = uint(rpos[row]);
   const uint lo = a.window && pos + 1 > a.window ? pos + 1 - a.window : 0;
@@ -173,12 +198,16 @@ inline void ink_attn_scalar_impl(const device bfloat* q, const device bfloat* kc
       const uint kp_lane = k0 + lane;
       const bool need_bias = kp_lane < tile_to && (pos - kp_lane) < EXTENT;
       const uint dist_safe = need_bias ? (pos - kp_lane) : 0;
-      float acc_b = 0.0f;
-      for (uint j = 0; j < REL; ++j) {
-        const float r_j = simd_shuffle(r_lane, ushort(j));
-        acc_b += r_j * (need_bias ? float(proj[j * EXTENT + dist_safe]) : 0.0f);
+      if (use_cached) {
+        bias_lane = need_bias ? float(cached[prow * EXTENT + dist_safe]) : 0.0f;
+      } else {
+        float acc_b = 0.0f;
+        for (uint j = 0; j < REL; ++j) {
+          const float r_j = simd_shuffle(r_lane, ushort(j));
+          acc_b += r_j * (need_bias ? float(proj[j * EXTENT + dist_safe]) : 0.0f);
+        }
+        bias_lane = need_bias ? float(bfloat(acc_b)) : 0.0f;
       }
-      bias_lane = need_bias ? float(bfloat(acc_b)) : 0.0f;
     }
     for (uint kp = k0; kp < tile_to; ++kp) {
       const uint phys = (tree && kp >= uint(s.p0)) ? uint(s.p0) + tree_paths[row * 16 + (kp - uint(s.p0))] : kp;
@@ -208,7 +237,19 @@ kernel void tf_ink2_attn_scalar(const device bfloat* q [[buffer(0)]], const devi
     const device int* rpos [[buffer(8)]], const device int* rseg [[buffer(9)]],
     constant InkAttnArgs& a [[buffer(10)]], uint2 tg [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]) {
-  ink_attn_scalar_impl(q, kc, vc, rel, proj, segs, part_o, part_ml, rpos, rseg, nullptr, a, tg, lane, false);
+  ink_attn_scalar_impl(q, kc, vc, rel, proj, nullptr, segs, part_o, part_ml, rpos, rseg, nullptr, a, tg, lane, false, false);
+}
+
+
+[[max_total_threads_per_threadgroup(32)]]
+kernel void tf_ink2_attn_scalar_cached(const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
+    const device bfloat* vc [[buffer(2)]], const device bfloat* rel [[buffer(3)]],
+    const device bfloat* proj [[buffer(4)]], const device InkSeg* segs [[buffer(5)]],
+    device float* part_o [[buffer(6)]], device float2* part_ml [[buffer(7)]],
+    const device int* rpos [[buffer(8)]], const device int* rseg [[buffer(9)]],
+    const device bfloat* cached [[buffer(10)]], constant InkAttnArgs& a [[buffer(11)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  ink_attn_scalar_impl(q, kc, vc, rel, proj, cached, segs, part_o, part_ml, rpos, rseg, nullptr, a, tg, lane, false, true);
 }
 
 [[max_total_threads_per_threadgroup(32)]]
@@ -219,13 +260,13 @@ kernel void tf_ink2_attn_scalar_tree(const device bfloat* q [[buffer(0)]], const
     const device int* rpos [[buffer(8)]], const device int* rseg [[buffer(9)]],
     const device uint* tree_paths [[buffer(10)]], constant InkAttnArgs& a [[buffer(11)]],
     uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-  ink_attn_scalar_impl(q, kc, vc, rel, proj, segs, part_o, part_ml, rpos, rseg, tree_paths, a, tg, lane, true);
+  ink_attn_scalar_impl(q, kc, vc, rel, proj, nullptr, segs, part_o, part_ml, rpos, rseg, tree_paths, a, tg, lane, true, false);
 }
 
 // GQA 3:1 exact 0-ULP decode core: one simdgroup processes all 3 query heads sharing (row, kvh, chunk).
 inline void ink_attn_gqa3_core(const device bfloat* q, const device bfloat* kc, const device bfloat* vc,
-    const device bfloat* rel, const device bfloat* proj, device float* part_o, device float2* part_ml,
-    uint pos, uint ring, uint row, uint kvh, uint chunk_idx, constant InkAttnArgs& a, uint lane) {
+    const device bfloat* rel, const device bfloat* proj, const device bfloat* cached, device float* part_o, device float2* part_ml,
+    uint pos, uint ring, uint row, uint kvh, uint chunk_idx, constant InkAttnArgs& a, uint lane, bool use_cached) {
   const uint lo = a.window && pos + 1 > a.window ? pos + 1 - a.window : 0;
   const uint first = a.window ? lo / a.chunk : a.c0;
   const uint c = first + chunk_idx;
@@ -251,15 +292,19 @@ inline void ink_attn_gqa3_core(const device bfloat* q, const device bfloat* kc, 
       const uint kp_lane = k0 + lane;
       const bool need_bias = kp_lane < tile_to && (pos - kp_lane) < EXTENT;
       const uint dist_safe = need_bias ? (pos - kp_lane) : 0;
-      float acc_b[3] = {0.0f, 0.0f, 0.0f};
-      for (uint j = 0; j < REL; ++j) {
-        const float pj = need_bias ? float(proj[j * EXTENT + dist_safe]) : 0.0f;
-        for (uint g = 0; g < 3; ++g) {
-          const float r_jg = simd_shuffle(r_lane[g], ushort(j));
-          acc_b[g] += r_jg * pj;
+      if (use_cached) {
+        for (uint g = 0; g < 3; ++g) bias_lane[g] = need_bias ? float(cached[(prow0 + g) * EXTENT + dist_safe]) : 0.0f;
+      } else {
+        float acc_b[3] = {0.0f, 0.0f, 0.0f};
+        for (uint j = 0; j < REL; ++j) {
+          const float pj = need_bias ? float(proj[j * EXTENT + dist_safe]) : 0.0f;
+          for (uint g = 0; g < 3; ++g) {
+            const float r_jg = simd_shuffle(r_lane[g], ushort(j));
+            acc_b[g] += r_jg * pj;
+          }
         }
+        for (uint g = 0; g < 3; ++g) bias_lane[g] = need_bias ? float(bfloat(acc_b[g])) : 0.0f;
       }
-      for (uint g = 0; g < 3; ++g) bias_lane[g] = need_bias ? float(bfloat(acc_b[g])) : 0.0f;
     }
     for (uint kp = k0; kp < tile_to; ++kp) {
       const size_t at = head + size_t(kp % ring) * D;
@@ -283,7 +328,6 @@ inline void ink_attn_gqa3_core(const device bfloat* q, const device bfloat* kc, 
     for (uint i = 0; i < 4; ++i) part_o[slot * D + lane * 4 + i] = acc[g][i];
   }
 }
-
 [[max_total_threads_per_threadgroup(32)]]
 kernel void tf_ink2_attn_scalar_gqa(const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
     const device bfloat* vc [[buffer(2)]], const device bfloat* rel [[buffer(3)]],
@@ -294,8 +338,23 @@ kernel void tf_ink2_attn_scalar_gqa(const device bfloat* q [[buffer(0)]], const 
     uint lane [[thread_index_in_simdgroup]]) {
   const uint rkvh = tg.x, row = rkvh / a.kv_heads, kvh = rkvh % a.kv_heads;
   const InkSeg s = segs[rseg[row]];
-  ink_attn_gqa3_core(q, kc + s.off, vc + s.off, rel, proj, part_o, part_ml, uint(rpos[row]), a.ring, row, kvh, tg.y, a, lane);
+  ink_attn_gqa3_core(q, kc + s.off, vc + s.off, rel, proj, nullptr, part_o, part_ml, uint(rpos[row]), a.ring, row, kvh, tg.y, a, lane, false);
 }
+
+
+[[max_total_threads_per_threadgroup(32)]]
+kernel void tf_ink2_attn_scalar_gqa_cached(const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
+    const device bfloat* vc [[buffer(2)]], const device bfloat* rel [[buffer(3)]],
+    const device bfloat* proj [[buffer(4)]], const device InkSeg* segs [[buffer(5)]],
+    device float* part_o [[buffer(6)]], device float2* part_ml [[buffer(7)]],
+    const device int* rpos [[buffer(8)]], const device int* rseg [[buffer(9)]],
+    const device bfloat* cached [[buffer(10)]], constant InkAttnArgs& a [[buffer(11)]],
+    uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  const uint rkvh = tg.x, row = rkvh / a.kv_heads, kvh = rkvh % a.kv_heads;
+  const InkSeg s = segs[rseg[row]];
+  ink_attn_gqa3_core(q, kc + s.off, vc + s.off, rel, proj, cached, part_o, part_ml, uint(rpos[row]), a.ring, row, kvh, tg.y, a, lane, true);
+}
+
 
 [[max_total_threads_per_threadgroup(32)]]
 kernel void tf_ink2_attn_scalar_gqa_batched(const device bfloat* q [[buffer(0)]], const device bfloat* rel [[buffer(1)]],
@@ -306,7 +365,7 @@ kernel void tf_ink2_attn_scalar_gqa_batched(const device bfloat* q [[buffer(0)]]
     uint lane [[thread_index_in_simdgroup]]) {
   const uint rkvh = tg.x, row = rkvh / a.kv_heads, kvh = rkvh % a.kv_heads;
   const InkBatchedSeg bseg = segs[rseg[row]];
-  ink_attn_gqa3_core(q, bseg.k_cache, bseg.v_cache, rel, proj, part_o, part_ml, uint(rpos[row]), bseg.ring, row, kvh, tg.y, a, lane);
+  ink_attn_gqa3_core(q, bseg.k_cache, bseg.v_cache, rel, proj, nullptr, part_o, part_ml, uint(rpos[row]), bseg.ring, row, kvh, tg.y, a, lane, false);
 }
 
 constant constexpr uint SLIDE_TG_ROWS = 2, SLIDE_G = 3, SLIDE_TILE_K = 32, SLIDE_K_STEP = 8;

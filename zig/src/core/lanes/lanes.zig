@@ -27,6 +27,7 @@ pub const hold_price = @import("hold_price.zig");
 pub const mtp_policy = @import("mtp_policy.zig");
 pub const trim = @import("trim.zig");
 pub const config = @import("config.zig");
+pub const pocket_usage = @import("pocket_usage.zig");
 pub const stream = @import("stream.zig");
 pub const backend = @import("backend.zig");
 pub const embedding = @import("embedding.zig");
@@ -72,6 +73,7 @@ pub const Trim = trim.Trim;
 test {
     std.testing.refAllDecls(@This());
     _ = @import("engine_test.zig");
+    _ = @import("round_receipt.zig");
     _ = @import("plain_streams_test.zig");
     _ = @import("deep_chain_test.zig");
     _ = @import("late_draft_test.zig");
@@ -85,6 +87,7 @@ test {
     _ = @import("gpu_full_test.zig");
     _ = @import("gpu_launch_test.zig");
     _ = @import("gpu_top_test.zig");
+    _ = @import("gpu_draw_test.zig");
     _ = @import("drafted_test.zig");
     _ = @import("drafter_depth_sweep_test.zig");
     _ = @import("drafted_chances_test.zig");
@@ -125,4 +128,8 @@ test {
     _ = @import("sampling_row.zig");
     _ = @import("sampling_row_test.zig");
     _ = @import("penalty_rows.zig");
+}
+
+test {
+    _ = pocket_usage;
 }

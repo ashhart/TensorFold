@@ -24,23 +24,16 @@ pub const DenseWeight = struct {
     bits: u8,
     sr_split: u32 = 0,
     row_off: u32 = 0,
+    k_sign_off: u32 = 0,
+    bc_lead: u32 = 0,
 
     /// Output rows [from, from + count) as a 128-row-aligned view keeping exact row sign seeds.
     pub fn sliceRows(w: DenseWeight, from: u32, count: u32) !DenseWeight {
         if (from % 128 != 0 or count % 128 != 0 or count == 0 or @as(u64, from) + count > w.n) return error.Tfq3Shape;
-        const n_bc: u64 = w.k >> 7;
+        const n_bc: u64 = (w.k >> 7) + w.bc_lead;
         const w_off: u64 = @as(u64, from / 16) * n_bc * @as(u64, w.bits) * 2 * 32 * 4;
-        const s_off: u64 = @as(u64, from / 128) * n_bc * 2;
-        return .{
-            .words = w.words + w_off,
-            .scales = w.scales + s_off,
-            .tables = w.tables,
-            .n = count,
-            .k = w.k,
-            .bits = w.bits,
-            .sr_split = w.sr_split,
-            .row_off = w.row_off + from,
-        };
+        const s_off: u64 = @as(u64, from / 128) * (w.k >> 7) * 2;
+        return .{ .words = w.words + w_off, .scales = w.scales + s_off, .tables = w.tables, .n = count, .k = w.k, .bits = w.bits, .sr_split = w.sr_split, .row_off = w.row_off + from, .k_sign_off = w.k_sign_off, .bc_lead = w.bc_lead };
     }
 };
 
@@ -56,6 +49,7 @@ pub const MoeLayer = struct {
     experts: u32,
     dims: u32,
     inter: u32,
+    expert_first: u32 = 0,
 };
 
 pub const OwnedMoeLayer = struct {
@@ -78,13 +72,16 @@ pub const Kernels = struct {
     mod_moe: Module,
     mod_tfq4: Module,
     fwht_x: Function,
+    fwht_x_off: Function,
     fwht_y: Function,
-    wmma_sk8: [3]Function, // 3b, 4b, 5b: split-K=8 BM=16 (all widths, fixed reduction order)
-    wmma_fused: [3]Function, // 3b, 4b, 5b: fused BM=16 (wide N, small K, rows < 48)
-    wmma_prefill64: [3]Function, // 3b, 4b, 5b: fused BM=64, BN=128 Tensor Core prefill (rows >= 48)
+    wmma_sk8: [3]Function,
+    wmma_fused: [3]Function,
+    wmma_prefill64: [3]Function,
+    wmma_rowtp: [3]Function,
     moe_gu: Function,
     moe_gu_softcap: Function,
     moe_down: Function,
+    moe_own_picks: Function,
     moe4_gu: Function,
     moe4_gu_softcap: Function,
     moe4_down: Function,
@@ -109,13 +106,16 @@ pub const Kernels = struct {
             .mod_moe = mod_moe,
             .mod_tfq4 = mod_tfq4,
             .fwht_x = try mod_dense.function("tf_tfq3_fwht_x"),
+            .fwht_x_off = try mod_dense.function("tf_tfq3_fwht_x_off"),
             .fwht_y = try mod_dense.function("tf_tfq3_fwht_y"),
             .wmma_sk8 = undefined,
             .wmma_fused = undefined,
             .wmma_prefill64 = undefined,
+            .wmma_rowtp = undefined,
             .moe_gu = try mod_moe.function("tf_tfq3_moe_gu_swiglu"),
             .moe_gu_softcap = try mod_moe.function("tf_tfq3_moe_gu_softcap"),
             .moe_down = try mod_moe.function("tf_tfq3_moe_down"),
+            .moe_own_picks = try mod_moe.function("tf_tfq3_moe_own_picks"),
             .moe4_gu = try mod_tfq4.function("tf_tfq4_moe_gu_swiglu"),
             .moe4_gu_softcap = try mod_tfq4.function("tf_tfq4_moe_gu_softcap"),
             .moe4_down = try mod_tfq4.function("tf_tfq4_moe_down"),
@@ -125,6 +125,7 @@ pub const Kernels = struct {
             k.wmma_sk8[i] = try mod_dense.function("tf_tfq3_wmma_sk8_" ++ sb);
             k.wmma_fused[i] = try mod_dense.function("tf_tfq3_wmma_fused_" ++ sb);
             k.wmma_prefill64[i] = try mod_dense.function("tf_tfq3_wmma_prefill64_" ++ sb);
+            k.wmma_rowtp[i] = try mod_dense.function("tf_tfq3_wmma_rowtp_" ++ sb);
         }
         return k;
     }
@@ -185,6 +186,7 @@ pub const Kernels = struct {
 
     /// Dense projection: `out[rows, ldo] = x[rows, ldx] @ W^T` (bf16 or fp32 output).
     pub fn dense(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, out_f32: bool) !void {
+        if (w.k_sign_off != 0 or w.bc_lead != 0) return @import("tfq3_tp.zig").denseRowTp(k, stream, w, x, ldx, out, ldo, rows, out_f32);
         if (rows == 0 or w.n == 0 or w.k == 0 or w.n % 128 != 0 or w.k % 128 != 0 or ldx < w.k or ldo < w.n) return error.Tfq3Shape;
         const xrot = k.xrot orelse return error.Tfq3ScratchNotReserved;
         const bi = try bitIndex(w.bits);
@@ -257,6 +259,7 @@ pub const Kernels = struct {
 
     /// Tiled Tensor Core prompt prefill (`BM=64, BN=128`, 4x weight reuse, zero split-K `yr` global traffic).
     pub fn densePrompt(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, out_f32: bool) !void {
+        if (w.k_sign_off != 0 or w.bc_lead != 0) return @import("tfq3_tp.zig").denseRowTp(k, stream, w, x, ldx, out, ldo, rows, out_f32);
         if (rows == 0 or w.n == 0 or w.k == 0 or w.n % 128 != 0 or w.k % 128 != 0 or ldx < w.k or ldo < w.n) return error.Tfq3Shape;
         const xrot = k.xrot orelse return error.Tfq3ScratchNotReserved;
         const bi = try bitIndex(w.bits);
@@ -420,59 +423,7 @@ pub fn uploadTfpwLayer(
 }
 
 /// Uploads one validated `TFPW` MoE layer supporting hybrid `3/4/5b` TFQ3 and `2/225` TFQ4 experts.
-pub fn uploadTfpwLayerHybrid(
-    io: std.Io,
-    d: *const Driver,
-    path: []const u8,
-    tables_ptr: u64,
-    tables4_lut: u64,
-    table4_kind: u32,
-    expect_experts: ?u32,
-    expect_hidden: ?u32,
-    expect_inter: ?u32,
-    expect_layer: ?u32,
-) !OwnedMoeLayer {
-    var f = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer f.close(io);
-    const stat = try f.stat(io);
-    const len: usize = std.math.cast(usize, stat.size) orelse return error.InvalidTfq3Shard;
-    var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
-    defer map.destroy(io);
-    const mapped = map.memory;
-    const parsed = try fmt.validateTfpw(mapped, expect_experts, expect_hidden, expect_inter, expect_layer);
-    if (parsed.has_tfq3 and tables_ptr == 0) return error.MissingTfq3Tables;
-    if (parsed.has_tfq4) {
-        if (tables4_lut == 0) return error.MissingTfq4Tables;
-        if (table4_kind > fmt.tfq4.table_kind_max) return error.InvalidTfq4Tables;
-        if (parsed.needs_e8p1024 and table4_kind != fmt.tfq4.table_kind_true_e8p1024) return error.InvalidTfq4Tables;
-    }
-    const h = parsed.header;
-    const meta_slice = mapped[@intCast(h.off_meta)..][0 .. @as(usize, h.num_experts) * @sizeOf(fmt.TfpwExpertMeta)];
-    const sc_slice = mapped[@intCast(h.off_scales)..][0 .. @as(usize, @intCast(h.scale_halfs)) * 2];
-    const w_slice = mapped[@intCast(h.off_weights)..][0 .. @as(usize, @intCast(h.stream_words)) * 4];
-    var m_buf = try DeviceBuffer.fromHost(d, meta_slice);
-    errdefer m_buf.free();
-    var s_buf = try DeviceBuffer.fromHost(d, sc_slice);
-    errdefer s_buf.free();
-    const w_buf = try DeviceBuffer.fromHost(d, w_slice);
-    return .{
-        .layer = .{
-            .weights = w_buf.ptr,
-            .scales = s_buf.ptr,
-            .metas = m_buf.ptr,
-            .tables = tables_ptr,
-            .tables4_lut = if (parsed.has_tfq4) tables4_lut else 0,
-            .table4_kind = if (parsed.has_tfq4) table4_kind else 0,
-            .has_tfq4 = parsed.has_tfq4,
-            .experts = h.num_experts,
-            .dims = h.hidden_size,
-            .inter = h.moe_inter,
-        },
-        .w_buf = w_buf,
-        .s_buf = s_buf,
-        .m_buf = m_buf,
-    };
-}
+pub const uploadTfpwLayerHybrid = @import("tfq3_tp.zig").uploadTfpwLayerHybrid;
 
 /// Collection of `TFPN` dense shards uploaded to device memory with O(1) tensor lookup by name.
 pub const TfpnStore = struct {

@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "Adde ministrum MCP localem vel per HTTP ut instrumenta in colloquio et operibus codicis praesto sint.",
+  "Add header": "Adde capitulum",
+  "Allow private network access": "Permitte accessum ad rete privatum",
+  "Connect a local process or a Streamable HTTP endpoint.": "Coniunge processum localem vel terminum Streamable HTTP.",
+  "Header name": "Nomen capituli",
+  "Header value": "Valor capituli",
+  "Local process (stdio)": "Processus localis (stdio)",
+  "MCP endpoint URL": "URL termini MCP",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Termini publici HTTPS requirunt. Pro ministro locali vel in LAN accessum privatum permitte.",
+  "Request headers": "Capitula petitionis",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "Valores capitulorum servati occultati manent. Post mutatum terminum eos denuo inscribe."
+}

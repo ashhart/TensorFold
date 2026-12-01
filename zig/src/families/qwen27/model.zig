@@ -9,6 +9,7 @@ const wts = @import("gpu_weights.zig");
 const quant = @import("quant_gpu.zig");
 const glue = @import("glue_gpu.zig");
 const moe_gpu = @import("moe_gpu.zig");
+const steer = @import("steer.zig");
 const Frame = @import("gpu_frame.zig").Frame;
 const ane_mlp = @import("ane_mlp.zig");
 const idle_release = @import("idle_release.zig");
@@ -20,6 +21,8 @@ pub const Model = struct {
     allocator: std.mem.Allocator,
     device: mtl.Device,
     queue: mtl.Queue,
+    /// Verify passes' own Metal 4 queue, where this Mac has one and TF_Q27_METAL4 allows it (see metal4Wanted).
+    metal4: ?mtl.Queue = null,
     /// This rank's share of the family's weights; `local` shapes are what this graph builds, `global` the file's.
     shard: cfg.Shard,
     /// The local config, so downstream shapes are the rank's own.
@@ -37,6 +40,8 @@ pub const Model = struct {
     ane: ?*ane_mlp.Share = null,
     /// A deferred share still needs the checkpoint mappings, until loadShare decides and closes them.
     share_pending: bool = false,
+    /// The control vector in force, when one was loaded at open; null: the model runs unsteered.
+    steer: ?*steer.Plan = null,
     /// widths.Widths.tag: 0 for a uniform 4-bit g64 checkpoint.
     widths_tag: u64 = 0,
     /// Opt-in prepared extents; checkpoint aliases and task/KV/MTP/ANE storage are intentionally excluded.
@@ -139,8 +144,14 @@ pub const Model = struct {
             return err;
         };
         validation.end();
-        m.queue = try m.device.queue();
+        m.queue = try @import("submission.zig").open(m.device, later and ranks == 1);
         errdefer m.queue.deinit();
+        m.metal4 = null;
+        if (@import("submission.zig").separateVerifyQueue(m.queue, try metal4Wanted(m.device))) m.metal4 = m.device.queue4() catch |err| blk: {
+            std.log.info("qwen27: verify passes stay on Metal 3: {s}", .{@errorName(err)});
+            break :blk null;
+        };
+        errdefer if (m.metal4) |q| q.deinit();
         m.checkpoint = core.checkpoint_metal.Checkpoint.init(a);
         errdefer m.checkpoint.deinit();
         const headers = timing.span(.checkpoint_headers);
@@ -186,6 +197,7 @@ pub const Model = struct {
         errdefer m.frame.deinit();
         allocation.end();
         m.ane = null;
+        m.steer = null;
         m.share_pending = true;
         if (!later) try m.finishShare(null, share_fits);
         return m;
@@ -249,6 +261,8 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.steer) |plan| plan.deinit();
+        if (m.metal4) |q| q.deinit();
         if (m.ane) |share| share.deinit();
         m.frame.deinit();
         if (m.mhc) |*p| p.deinit();
@@ -269,6 +283,11 @@ fn idleSnapshotRoot(a: std.mem.Allocator) ![]u8 {
     const home = std.mem.span(home_ptr);
     if (home.len == 0 or !std.fs.path.isAbsolute(home)) return error.IdleReleaseHomeInvalid;
     return std.fs.path.join(a, &.{ home, ".cache", "tensorfold", "qwen27" });
+}
+
+/// Metal 4 on chips with tensor units, where it was measured; TF_Q27_METAL4=0 turns it off and 1 on elsewhere.
+fn metal4Wanted(device: mtl.Device) !bool {
+    return @import("sys").environment.read(bool, "TF_Q27_METAL4", device.tensorUnits());
 }
 
 /// Default frame rows follow attention geometry; a validated environment override keeps its width.

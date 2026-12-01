@@ -1,4 +1,5 @@
 import type { McpPromptDefinition, McpResourceDefinition, McpServerConfig, McpToolCallResult, McpToolDefinition } from './types'
+import { mcpImages } from './mcp-images'
 import { isRecord } from './mcp-envelope'
 
 export function normalizeTool(config: McpServerConfig, tool: any, name: string, index: number, used?: Set<string>): McpToolDefinition {
@@ -89,6 +90,7 @@ export function formatToolResult(tool: McpToolDefinition, result: any): McpToolC
   const output = chunks.join('\n\n').trim() || JSON.stringify(result ?? {}, null, 2)
   return {
     ok: result?.isError !== true,
+    images: mcpImages(content),
     output,
     title: tool.title || tool.name,
     meta: `${tool.serverName} MCP`,

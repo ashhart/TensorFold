@@ -1,6 +1,7 @@
 //! A task's Cortheon program: its kind, its deliverable, whether outside knowledge decides it, and the stage note.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const phrase = @import("phrase.zig");
 
 pub const Kind = enum { code, research, documents, decision, general };
 
@@ -43,7 +44,7 @@ const utility_verbs = [_][]const u8{ "summarize", "summarise", "summary", "compr
 const document_hints = [_][]const u8{ "compare", "contract", "document", "documents", "memo", "policy", "proposal", "report", "requirements", "spec" };
 const cross_source_hints = [_][]const u8{ "across", "both", "compare", "connect", "document", "documents", "join", "joined", "joining", "relationship", "sources" };
 const decision_hints = [_][]const u8{ "choose", "decision", "option", "recommend", "should", "tradeoff", "versus", "vs" };
-const change_hints = [_][]const u8{ "add", "build", "change", "copy", "correct", "correction", "create", "delete", "fix", "implement", "migrate", "move", "patch", "refactor", "remove", "rename", "repair", "replace", "update" };
+const change_hints = [_][]const u8{ "add", "build", "change", "copy", "correct", "correction", "corrige", "create", "delete", "fix", "implement", "migrate", "move", "patch", "refactor", "remove", "rename", "repair", "replace", "update" };
 const technology = [_][]const u8{ "api", "dependency", "framework", "library", "package", "protocol", "runtime", "sdk", "standard", "algorithm", "architecture", "client", "server", "database", "model" };
 const implementation = [_][]const u8{ "add", "adopt", "build", "choose", "create", "design", "implement", "integrate", "migrate", "modernize", "optimize", "replace", "secure", "upgrade" };
 const scholarly = [_][]const u8{ "paper", "papers", "study", "studies", "scientific", "clinical", "academic", "arxiv", "doi", "peer-reviewed" };
@@ -51,6 +52,8 @@ const report_words = [_][]const u8{ "report", "survey" };
 const external_source = [_][]const u8{ "arxiv", "doi", "github", "online", "paper", "papers", "pubmed", "research", "source", "sources", "web" };
 
 const explicit_frontier = [_][]const u8{ "state of the art", "state-of-the-art", "frontier", "official documentation", "official docs", "official guidance", "release notes", "release note", "scientific paper", "primary research", "recent paper", "recent research", "maintained repositories", "maintained repos", "maintained implementations", "reference repositories", "reference implementations", "reference implementation", "installed version", "installed versions", "exact version", "exact versions", "search the web", "search web", "online research", "look it up", "look up the docs" };
+const spanish_research = [_][]const u8{ "investiga", "investigacion", "investigación", "busca en la web", "consulta la web", "investiga en la web", "fuentes oficiales", "última versión", "Última versión", "ÚLTIMA VERSIÓN", "ultima version", "novedades de", "notas de versión", "Notas de versión", "NOTAS DE VERSIÓN", "notas de version", "documentación oficial", "documentacion oficial", "DOCUMENTACIÓN OFICIAL", "DOCUMENTACION OFICIAL" };
+const spanish_frontier = [_][]const u8{ "busca en la web", "consulta la web", "investiga en la web", "investiga la documentación oficial", "investiga la documentacion oficial", "DOCUMENTACIÓN OFICIAL", "DOCUMENTACION OFICIAL", "fuentes oficiales", "última versión", "Última versión", "ÚLTIMA VERSIÓN", "ultima version", "novedades de", "notas de versión", "Notas de versión", "NOTAS DE VERSIÓN", "notas de version", "consulta la documentación oficial", "consulta la documentacion oficial", "busca la documentación oficial", "busca la documentacion oficial" };
 const quality_frontier = [_][]const u8{ "production-ready", "production ready", "best practice", "best practices", "best available", "industry-standard", "industry standard", "well-maintained", "well maintained", "battle-tested", "battle tested" };
 const research_report = [_][]const u8{ "research brief", "white paper" };
 const repository_phrases = [_][]const u8{ "github.com/", "gitlab.com/", "bitbucket.org/", "github repo", "github repository", "open-source code", "open source code", "reference code", "source code of" };
@@ -88,7 +91,7 @@ fn boundary(text: []const u8, at: usize) bool {
 pub fn hasPhrase(text: []const u8, phrases: []const []const u8) bool {
     for (phrases) |p| {
         var from: usize = 0;
-        while (std.ascii.findIgnoreCasePos(text, from, p)) |at| : (from = at + 1) {
+        while (phrase.findIgnoreCasePos(text, from, p)) |at| : (from = at + 1) {
             const before_ok = at == 0 or !std.ascii.isAlphanumeric(text[at - 1]) or !std.ascii.isAlphanumeric(p[0]);
             const end = at + p.len;
             const after_ok = !std.ascii.isAlphanumeric(p[p.len - 1]) or boundary(text, end);
@@ -135,7 +138,7 @@ fn requestsChange(a: Allocator, goal: []const u8) bool {
     defer a.free(masked);
     for (negated_change) |p| {
         var from: usize = 0;
-        while (std.ascii.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
+        while (phrase.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
             @memset(masked[at .. at + p.len], ' ');
         }
     }
@@ -158,6 +161,7 @@ fn kindOf(a: Allocator, goal: []const u8, p: Paths) Kind {
     if (hasWord(goal, &document_hints) and hasWord(goal, &cross_source_hints)) return .documents;
     if (hasWord(goal, &research_hints)) return .research;
     if (hasWord(goal, &document_hints)) return .documents;
+    if (hasPhrase(goal, &spanish_research) and !requestsChange(a, goal)) return .research;
     if (hasWord(goal, &decision_hints)) return .decision;
     return .general;
 }
@@ -257,6 +261,27 @@ pub fn isUtility(text: []const u8) bool {
     return false;
 }
 
+/// Exempt only the documentation-guided clause, preserving independent research requests.
+fn spanishDocumentationGuidedCodeFix(a: Allocator, goal: []const u8) bool {
+    if (!requestsChange(a, goal)) return false;
+    const phrases = &.{
+        "siguiendo la documentación oficial",
+        "siguiendo la DOCUMENTACIÓN OFICIAL",
+        "siguiendo la documentacion oficial",
+        "siguiendo la DOCUMENTACION OFICIAL",
+    };
+    if (!hasPhrase(goal, phrases)) return false;
+    const masked = a.dupe(u8, goal) catch return false;
+    defer a.free(masked);
+    inline for (phrases) |p| {
+        var from: usize = 0;
+        while (phrase.findIgnoreCasePos(masked, from, p)) |at| : (from = at + p.len) {
+            @memset(masked[at .. at + p.len], ' ');
+        }
+    }
+    return !hasPhrase(masked, &spanish_frontier);
+}
+
 /// Classifies `goal`: its kind, its deliverable, and whether current outside knowledge decides it.
 pub fn classify(a: Allocator, goal: []const u8) Task {
     const p = paths(goal);
@@ -268,7 +293,8 @@ pub fn classify(a: Allocator, goal: []const u8) Task {
         .decision => .decision,
         .general => .answer,
     };
-    const explicit = hasPhrase(goal, &explicit_frontier) or freshAsk(goal);
+    const spanish_explicit = hasPhrase(goal, &spanish_frontier) and !spanishDocumentationGuidedCodeFix(a, goal);
+    const explicit = hasPhrase(goal, &explicit_frontier) or spanish_explicit or freshAsk(goal);
     const frontier = switch (kind) {
         .code => explicit or (hasPhrase(goal, &quality_frontier) and hasWord(goal, &technology)) or
             (!p.local_code and hasWord(goal, &implementation) and hasWord(goal, &technology)),
@@ -451,4 +477,102 @@ test "words and phrases match on boundaries only" {
     try std.testing.expect(hasPhrase("Read the Release Notes.", &.{"release notes"}));
     try std.testing.expect(!hasPhrase("currently", &.{"current"}));
     try std.testing.expect(hasPhrase("see github.com/x/y", &.{"github.com/"}));
+}
+
+test "Spanish current-version requests trigger web research" {
+    const a = std.testing.allocator;
+    const latest = classify(a, "Investiga en la web la última versión oficial de TensorFold y compara sus novedades con la 1.3.5.");
+    try std.testing.expectEqual(Kind.research, latest.kind);
+    try std.testing.expectEqual(Deliverable.research_answer, latest.deliverable);
+    try std.testing.expect(latest.frontier);
+    const releases = classify(a, "Busca las notas de versión oficiales y las novedades de TensorFold.");
+    try std.testing.expectEqual(Deliverable.research_answer, releases.deliverable);
+    try std.testing.expect(releases.frontier);
+
+    const investigate_bug = classify(a, "Investiga el bug y explica la causa.");
+    try std.testing.expectEqual(Kind.code, investigate_bug.kind);
+    try std.testing.expectEqual(Deliverable.code_understanding, investigate_bug.deliverable);
+    try std.testing.expect(!investigate_bug.frontier);
+
+    const fix_from_docs = classify(a, "Corrige el bug siguiendo la documentación oficial.");
+    try std.testing.expectEqual(Kind.code, fix_from_docs.kind);
+    try std.testing.expectEqual(Deliverable.code_change, fix_from_docs.deliverable);
+    try std.testing.expect(!fix_from_docs.frontier);
+
+    const combined_web = classify(a, "Corrige el bug siguiendo la DOCUMENTACIÓN OFICIAL de Zig y busca en la web.");
+    try std.testing.expectEqual(Deliverable.code_change, combined_web.deliverable);
+    try std.testing.expect(combined_web.frontier);
+
+    const combined_latest = classify(a, "Corrige el bug siguiendo la DOCUMENTACIÓN OFICIAL de Zig y consulta la última versión.");
+    try std.testing.expectEqual(Deliverable.code_change, combined_latest.deliverable);
+    try std.testing.expect(combined_latest.frontier);
+
+    const combined_unaccented_latest = classify(a, "Corrige el bug siguiendo la DOCUMENTACIÓN OFICIAL de Zig y consulta la ultima version.");
+    try std.testing.expectEqual(Deliverable.code_change, combined_unaccented_latest.deliverable);
+    try std.testing.expect(combined_unaccented_latest.frontier);
+
+    const combined_notes = classify(a, "Corrige el bug siguiendo la DOCUMENTACION OFICIAL de Zig y busca las notas de version.");
+    try std.testing.expectEqual(Deliverable.code_change, combined_notes.deliverable);
+    try std.testing.expect(combined_notes.frontier);
+
+    const local_file = classify(a, "Investiga cómo funciona src/parser.py.");
+    try std.testing.expectEqual(Kind.code, local_file.kind);
+    try std.testing.expectEqual(Deliverable.code_understanding, local_file.deliverable);
+    try std.testing.expect(!local_file.frontier);
+
+    const uppercase_latest = classify(a, "¿Cuál es la Última versión de Zig?");
+    try std.testing.expectEqual(Deliverable.research_answer, uppercase_latest.deliverable);
+    try std.testing.expect(uppercase_latest.frontier);
+
+    const uppercase_notes = classify(a, "NOTAS DE VERSIÓN de TensorFold");
+    try std.testing.expectEqual(Deliverable.research_answer, uppercase_notes.deliverable);
+    try std.testing.expect(uppercase_notes.frontier);
+
+    const memo = classify(a, "Investiga el memo y resume sus conclusiones.");
+    try std.testing.expectEqual(Kind.documents, memo.kind);
+    try std.testing.expectEqual(Deliverable.document_synthesis, memo.deliverable);
+    try std.testing.expect(!memo.frontier);
+
+    const official_docs = classify(a, "Investiga la documentación oficial de Zig.");
+    try std.testing.expectEqual(Kind.research, official_docs.kind);
+    try std.testing.expect(official_docs.frontier);
+
+    const uppercase_official_docs = classify(a, "Busca la DOCUMENTACIÓN OFICIAL de Zig.");
+    try std.testing.expectEqual(Kind.research, uppercase_official_docs.kind);
+    try std.testing.expect(uppercase_official_docs.frontier);
+
+    const code_fix_with_docs_upper = classify(a, "Corrige el bug siguiendo la DOCUMENTACIÓN OFICIAL de Zig.");
+    try std.testing.expectEqual(Kind.code, code_fix_with_docs_upper.kind);
+    try std.testing.expectEqual(Deliverable.code_change, code_fix_with_docs_upper.deliverable);
+    try std.testing.expect(!code_fix_with_docs_upper.frontier);
+
+    const code_fix_with_docs_ascii_upper = classify(a, "Corrige el bug siguiendo la DOCUMENTACION OFICIAL de Zig.");
+    try std.testing.expectEqual(Kind.code, code_fix_with_docs_ascii_upper.kind);
+    try std.testing.expectEqual(Deliverable.code_change, code_fix_with_docs_ascii_upper.deliverable);
+    try std.testing.expect(!code_fix_with_docs_ascii_upper.frontier);
+}
+
+test "an accented-capital version request keeps lowercase Spanish research routing" {
+    const lower = classify(std.testing.allocator, "¿Cuál es la última versión de Zig?");
+    const upper = classify(std.testing.allocator, "¿Cuál es la última VERSIÓN de Zig?");
+    try std.testing.expectEqual(Kind.research, lower.kind);
+    try std.testing.expect(lower.frontier);
+    try std.testing.expectEqualDeep(lower, upper);
+}
+
+test "accented-capital investigation keeps lowercase Spanish research routing" {
+    const lower = classify(std.testing.allocator, "investigación del proyecto.");
+    const upper = classify(std.testing.allocator, "INVESTIGACIÓN del proyecto.");
+    try std.testing.expectEqual(Kind.research, lower.kind);
+    try std.testing.expectEqualDeep(lower, upper);
+}
+
+test "mixed accented casing keeps documentation-guided code fixes and independent research separate" {
+    const a = std.testing.allocator;
+    const guided = classify(a, "Corrige el bug siguiendo la DocumentaciÓN oficial de Zig.");
+    try std.testing.expectEqual(Deliverable.code_change, guided.deliverable);
+    try std.testing.expect(!guided.frontier);
+    const independent = classify(a, "Corrige el bug siguiendo la DocumentaciÓN oficial de Zig y consulta la última VERSIÓN.");
+    try std.testing.expectEqual(Deliverable.code_change, independent.deliverable);
+    try std.testing.expect(independent.frontier);
 }

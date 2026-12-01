@@ -128,7 +128,7 @@ export function getLegacyWebhookBackupPath(): string | null { return legacyWebho
 export function setLegacyWebhookBackupPath(value: string | null): void { legacyWebhookBackupPath = value }
 
 function countMcpLegacySecrets(items: McpServerConfig[] | null): number {
-  return (items ?? []).flatMap((server) => Object.values(server.env ?? {})).filter(isLegacySecretBlob).length
+  return (items ?? []).flatMap((server) => [...Object.values(server.env ?? {}), ...Object.values(server.headers ?? {})]).filter(isLegacySecretBlob).length
 }
 
 function countWebhookLegacySecrets(items: WebhookEndpoint[] | null): number {
@@ -201,6 +201,15 @@ function mergeUnresolvedLegacySecrets(template: unknown, next: unknown): unknown
     return merged
   }
   return next
+}
+
+// A legacy MCP template keeps header ciphertext only where the server's endpoint is unchanged: no credential moves.
+function mcpLegacyForEndpoints(template: McpServerConfig[] | null, next: McpServerConfig[]): McpServerConfig[] | null {
+  const endpoint = (s: McpServerConfig) => JSON.stringify([s.transport ?? 'stdio', s.url ?? '', s.allowPrivateNetwork === true])
+  return template && template.map((prior) => {
+    const now = next.find((server) => server.id === prior.id)
+    return now && endpoint(now) !== endpoint(prior) ? { ...prior, headers: {} } : prior
+  })
 }
 
 function protectSecret(value: string): string {
@@ -478,6 +487,7 @@ function protectMcpServers(servers: McpServerConfig[]): McpServerConfig[] {
   return servers.map((server) => ({
     ...server,
     env: Object.fromEntries(Object.entries(server.env ?? {}).map(([key, value]) => [key, protectSecret(value)])),
+    headers: Object.fromEntries(Object.entries(server.headers ?? {}).map(([key, value]) => [key, protectSecret(value)])),
   }))
 }
 
@@ -485,6 +495,7 @@ function revealMcpServers(servers: McpServerConfig[]): McpServerConfig[] {
   return servers.map((server) => ({
     ...server,
     env: Object.fromEntries(Object.entries(server.env ?? {}).map(([key, value]) => [key, revealSecret(value)])),
+    headers: Object.fromEntries(Object.entries(server.headers ?? {}).map(([key, value]) => [key, revealSecret(value)])),
   }))
 }
 
@@ -506,6 +517,7 @@ export {
   countWebhookLegacySecrets,
   containsLegacySecret,
   mergeUnresolvedLegacySecrets,
+  mcpLegacyForEndpoints,
   protectSecret,
   revealSecret,
   protectJsonPayload,

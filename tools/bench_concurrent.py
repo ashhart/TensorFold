@@ -89,7 +89,7 @@ def _stream(base: str, model: str, item: dict, tokens: int, temperature: float, 
         body.update(top_k=20, top_p=0.95)
     if item["kind"] == "chat":
         url = base + "/v1/chat/completions"
-        body["messages"] = [{"role": "user", "content": item["prompt"]}]
+        body["messages"] = item.get("messages") or [{"role": "user", "content": item["prompt"]}]
         if bench_thinking.request_off(item):
             body["chat_template_kwargs"] = {"enable_thinking": False}
     else:
@@ -330,7 +330,7 @@ def main() -> None:
                     rep["pooled"] = bench_metrics.pooled(runs)
                     rep["evidence"] = [{k: r.get(k) for k in ("prompt_tokens", "cached_tokens", "tokens",
                                        "cache_state", "complete", "token_sha", "token_sha256", "output_sha256",
-                                       "completion", "finish_reasons", "tool_calls", "tool_sha256")}
+                                       "completion", "finish_reasons", "tool_calls", "tool_sha256", "speculative")}
                                        for r in runs]
                     rep["client_intervals"] = [{"start": r["sent"], "first": r.get("first"),
                                                 "last": r.get("last"), "end": r.get("completed"),

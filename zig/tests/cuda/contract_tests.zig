@@ -15,6 +15,7 @@ const glm_router_k = @import("contract_glm_router.zig");
 const mm_k = @import("contract_mm.zig");
 const prefill_many_k = @import("contract_qmm_prefill_many.zig");
 const prefill_tile22_k = @import("contract_qmm_prefill_tile22.zig");
+const prefill_stages2_k = @import("contract_qmm_prefill_stages2.zig");
 const mx_k = @import("contract_mxfp8.zig");
 const half_k = @import("contract_lane_half.zig");
 const wide_k = @import("contract_projection_f32.zig");
@@ -59,6 +60,8 @@ const route_k = @import("contract_route_rows.zig");
 const fexp_k = @import("contract_flashnext_fexp.zig");
 const fn_groups_k = @import("contract_flashnext_groups.zig");
 const q35_contiguous = @import("contract_q35_contiguous.zig");
+const ink2_dflash2_k = @import("contract_inkling2_dflash2.zig");
+const ink = @import("inkling2");
 const contract = core.contract;
 const g = contract.gates;
 const kk = cuda.kernels;
@@ -226,6 +229,9 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     var prefill_tile22 = prefill_tile22_k.Registrations.init(gpu, s, &affine4);
     defer prefill_tile22.deinit();
     try prefill_tile22.append(cap, a, &kernels);
+    var prefill_stages2 = prefill_stages2_k.Registrations.init(gpu, s, &affine4, mods[2]);
+    defer prefill_stages2.deinit();
+    try prefill_stages2.append(cap, a, &kernels);
     var mx = [_]mx_k.Product{
         .{ .rig = .{ .gpu = gpu, .s = s }, .lane = &lane, .clusters = true },
         .{ .rig = .{ .gpu = gpu, .s = s }, .lane = &lane_reduce, .clusters = false },
@@ -369,6 +375,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer ples.destroy();
     const spark_acts = try @import("contract_spark_act.zig").Group.create(a, gpu, s, &act_rows, mods[5], &kernels);
     defer spark_acts.destroy();
+    const situ_acts = try @import("contract_act_situ.zig").Group.create(a, gpu, s, &act_rows, &kernels);
+    defer situ_acts.destroy();
     var gemma_ops: @import("contract_gemma_ops.zig").Group = .{};
     defer gemma_ops.deinit();
     try gemma_ops.init(gpu, s, &act_rows, &vit, &round_fns, mods[5]);
@@ -559,6 +567,20 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer mtp_rows.destroy();
     const weight_only = try @import("contract_weight_only_suite.zig").Suite.create(a, gpu, s, &kernels);
     defer weight_only.destroy(a);
+    var ink2_dflash2 = try ink.cuda_dflash2_ops.Kernels.load(gpu.d);
+    defer ink2_dflash2.unload();
+    var ink2_dflash2_probes: [ink2_dflash2_k.entries.len]ink2_dflash2_k.Probe = undefined;
+    for (&ink2_dflash2_probes, ink2_dflash2_k.entries) |*probe, entry| probe.* = .{
+        .a = a,
+        .arena = .init(a),
+        .rig = .{ .gpu = gpu, .s = s },
+        .kernels = &ink2_dflash2,
+        .controls = &mods[5],
+        .entry = entry,
+    };
+    defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
+    for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());
+
     const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, a, &kernels, &affine4, cap);
     defer families.deinit();
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one

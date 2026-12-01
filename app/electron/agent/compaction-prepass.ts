@@ -93,7 +93,6 @@ export function prePassCompact(messages: ApiMessage[]): PrePassResult {
     // These messages already passed the host's bounded output policy. Replacing
     // them with the old first-line summary would erase retained middle failures.
     // Identity is held by the host in a WeakSet, never inferred from tool text.
-    if (isPreparedToolOutput(m)) return m
     const isRecent = i >= recentCutoff
 
     // Step 3: strip stale image parts (array content only). Recent messages skip this.
@@ -108,6 +107,7 @@ export function prePassCompact(messages: ApiMessage[]): PrePassResult {
       return m
     }
 
+    if (isPreparedToolOutput(m)) return m
     if (typeof m.content !== 'string' || !m.content) return m
 
     // Step 1: dedupe byte-identical tool results (applies regardless of recency —

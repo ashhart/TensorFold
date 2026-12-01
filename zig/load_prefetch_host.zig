@@ -152,7 +152,9 @@ test "load prefetch: every family balances allocation failures while readers may
     for (families) |family| {
         var f = try fixture(family);
         defer f.deinit();
-        try t.checkAllAllocationFailures(t.allocator, Control.run, .{ family, &f });
+        // resizes refused, so the allocation count doesn't depend on the temporary directory's path length
+        var growth = t.FailingAllocator.init(t.allocator, .{ .resize_fail_index = 0 });
+        try t.checkAllAllocationFailures(growth.allocator(), Control.run, .{ family, &f });
     }
 }
 

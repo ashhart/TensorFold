@@ -1,6 +1,7 @@
 //! Pure-Zig zero-install TFQ3 encoder: 2D FWHT-128, PWV3 v3 tables, TFPN v3 shards, and residuals.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const format = @import("tfq3_format");
 
 pub const magic_pwv3: u32 = 0x33565750;
 pub const magic_tfpn: u32 = 0x4E504654;
@@ -32,7 +33,9 @@ pub const PwV3Tables = extern struct {
     b4: f32,
     a5: f32,
     b5: f32,
-    pad0: [8]u32,
+    row_sign_magic: u32,
+    row_sign_encoding: u32,
+    pad0: [6]u32,
     lut3: [256]u32,
     lut4: [1024]u32,
     lut5: [1024]u32,
@@ -68,6 +71,7 @@ pub const TfpnTensorMeta = extern struct {
 };
 
 comptime {
+    if (@offsetOf(PwV3Tables, "row_sign_magic") != 32 or @offsetOf(PwV3Tables, "row_sign_encoding") != 36 or @offsetOf(PwV3Tables, "lut3") != 64) @compileError("PWV3 header offsets changed");
     if (@sizeOf(PwV3Tables) != 16384) @compileError("PwV3Tables must be 16384 bytes");
     if (@sizeOf(TfpnHeader) != 64) @compileError("TfpnHeader must be 64 bytes");
     if (@sizeOf(TfpnTensorMeta) != 128) @compileError("TfpnTensorMeta must be 128 bytes");
@@ -148,6 +152,8 @@ pub fn generateTables() PwV3Tables {
     var t: PwV3Tables = std.mem.zeroes(PwV3Tables);
     t.magic = magic_pwv3;
     t.version = format_ver;
+    t.row_sign_magic = format.row_signs.magic;
+    t.row_sign_encoding = @backingInt(format.row_signs.Encoding.absolute);
     var c8: [32]f32 = undefined;
     var c16: [32]f32 = undefined;
     var c32: [32]f32 = undefined;

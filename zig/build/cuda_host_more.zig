@@ -16,6 +16,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-save-reopen-host", "Unresolved save through actual checkpoint admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.core, .filters = &.{"Save recovery:"} })).step);
     b.step("test-trainer-close-host", "Actual native close and real Flash Next trainer ownership sentinels").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Save recovery:"} })).step);
     const template, const server_tests = @import("cuda_server_host.zig").steps(b, host, cuda, mods, native_modules, build_options, windows_port, step, server_steps);
+    @import("living_policy_host.zig").steps(b, host, server_tests, mods.core, mods.living, native_modules.api, mods.nemotron, step);
     // the tokenizer's and chat template's own tests run here: no other test binary reaches them
     for ([_]*std.Build.Module{ cuda, mods.core, mods.lanes, mods.nemotron, mods.qwen35, mods.qwen_vision, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), lfm2Module(b, host, .debug, cuda, mods.core), mods.radio, mods.nemo_audio, mods.heat, mods.tokenizer, template, native_modules.api, native, stagger(b, host, .debug) }) |m| {
         // The native root compiles every family's open, including Muse's POSIX TP session.
@@ -87,6 +88,17 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const conversion_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"conversion pull:"} }));
     b.step("test-pull-conversion-host", "Conversion config admission and symbolic revision publication without HTTP").dependOn(&conversion_run.step);
     b.step("test-tfq3-host", "TFQ3 CLI parsing, native encoding, safety and shard inspection on the host").dependOn(&tfq3_run.step);
+    const scope = b.createModule(.{ .root_source_file = b.path("zig/tfq3_scope_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "glm", .module = glm } } });
+    b.step("test-tfq3-scope-host", "Generic Qwen admission and GLM-only nonmoe row-sign policy").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = scope, .filters = &.{"TFQ3 scope:"} })).step);
+    const signs = b.step("test-tfq3-row-signs-host", "TFQ3 declarations, pre-upload refusals, encoding and reporting without devices");
+    const admission_metal = b.createModule(.{ .root_source_file = b.path("zig/tfq3_admission_metal.zig"), .target = host });
+    const admission = b.createModule(.{ .root_source_file = b.path("zig/tfq3_admission_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "metal", .module = admission_metal }} });
+    admission.addImport("engine_api", native_modules.api);
+    admission.addImport("flashnext_memory", b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/load_memory.zig"), .target = host }));
+    signs.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission, .filters = &.{"TFQ3 row signs:"} })).step);
+    const caps = b.createModule(.{ .root_source_file = b.path("zig/src/server/cli_capabilities.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    for (server_tests.import_table.keys(), server_tests.import_table.values()) |name, module| caps.addImport(name, module);
+    for ([_]*std.Build.Module{ memory_cli, cuda, caps, b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq3_format.zig"), .target = host }) }) |m| signs.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"TFQ3 row signs:"} })).step);
     b.step("test-info-config", "Info shares the checkpoint config reader and diagnostics").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"issue 934:"} })).step);
     const cli_run = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
     b.step("test-cli-host", "Checkpoint CLI parsing and CUDA start dispatch without devices").dependOn(&cli_run.step);

@@ -3,10 +3,6 @@ const std = @import("std");
 const core = @import("core");
 const fp8 = @import("cuda_ple_fp8.zig");
 pub const Mode = enum { mmap, pread };
-pub fn mode(text: ?[]const u8) !Mode {
-    const value = text orelse return if (@import("builtin").os.tag == .linux) .pread else .mmap;
-    return std.meta.stringToEnum(Mode, value) orelse error.BadPleIoMode;
-}
 /// A row's bytes in the shard file.
 pub const Span = struct { at: u64, len: u64 };
 pub const Reader = struct {
@@ -40,7 +36,7 @@ pub const Reader = struct {
             },
             .fp8 => |t| {
                 if (row >= t.rows or out.len != t.width) return error.BadFp8Rows;
-                if (overlap(dest, t.codes)) return error.AliasedFp8Rows;
+                if (overlap(dest, t.codes) or overlap(dest, std.mem.asBytes(t.lut))) return error.AliasedFp8Rows;
             },
         }
         const at = r.spans(row);
@@ -57,10 +53,7 @@ pub const Reader = struct {
                 const local: core.nvfp4_rows.Table = .{ .codes = codes, .scales = scales, .width = t.width, .rows = 1, .global = t.global };
                 try local.gather(&.{0}, out);
             },
-            .fp8 => |t| {
-                const local: fp8.Table = .{ .codes = codes, .rows = 1, .width = t.width, .scale = t.scale };
-                try local.gather(&.{0}, out);
-            },
+            .fp8 => |t| fp8.decodeRow(t.lut, codes, out),
         }
     }
     pub fn hint(r: Reader, row: usize) void {
@@ -74,12 +67,6 @@ pub const Reader = struct {
         }
     }
 };
-
-test "PLE positional reader: explicit modes and invalid settings" {
-    try std.testing.expectEqual(Mode.mmap, try mode("mmap"));
-    try std.testing.expectEqual(Mode.pread, try mode("pread"));
-    for ([_][]const u8{ "", "auto", "0" }) |text| try std.testing.expectError(error.BadPleIoMode, mode(text));
-}
 
 fn overlap(a: []const u8, b: []const u8) bool {
     if (a.len == 0 or b.len == 0) return false;
@@ -107,6 +94,8 @@ test "PLE positional reader: every code and scale encoding equals mapped dequant
     defer file.close(t.io);
     const table: core.nvfp4_rows.Table = .{ .codes = &codes, .scales = &scales, .rows = 256, .width = 16, .global = 1.375 };
     const reader: Reader = .{ .file = file, .io = t.io, .codes_at = 7, .scales_at = 7 + codes.len, .table = .{ .nvfp4 = table } };
+    const spans = [_]Span{ .{ .at = 7 + 9 * 8, .len = 8 }, .{ .at = 7 + codes.len + 9, .len = 1 } };
+    try t.expectEqualSlices(Span, &spans, &reader.spans(9));
     for (0..256) |row| {
         var want: [16]u16 = undefined;
         var got: [16]u16 = undefined;
@@ -120,35 +109,56 @@ test "PLE positional reader: every code and scale encoding equals mapped dequant
     for (bad) |v| try t.expectEqual(@as(u16, 0xbeef), v);
 }
 
-test "PLE positional reader: every FP8 code equals mapped dequantization and hints its codes alone" {
+test "PLE positional reader: FP8 stack and heap rows match scalar bits and reject short reads" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
-    var codes: [64 * 16]u8 align(2) = undefined;
-    for (&codes, 0..) |*c, i| c.* = @intCast(i % 256);
-    var data: [5 + codes.len]u8 = undefined;
-    @memset(data[0..5], 0x42);
-    @memcpy(data[5..], &codes);
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "table", .data = &data });
-    const file = try tmp.dir.openFile(t.io, "table", .{});
-    defer file.close(t.io);
-    const table: fp8.Table = .{ .codes = &codes, .rows = 64, .width = 16, .scale = @bitCast(@as(u32, 0xBE53_0000)) };
-    const reader: Reader = .{ .file = file, .io = t.io, .codes_at = 5, .scales_at = 0, .table = .{ .fp8 = table } };
-    for (0..64) |row| {
-        var want: [16]u16 = undefined;
-        var got: [16]u16 = undefined;
-        try table.gather(&.{row}, &want);
-        try reader.read(t.allocator, row, &got);
-        try t.expectEqualSlices(u16, &want, &got);
+    inline for ([_]usize{ 160, 517 }) |width| {
+        const scale: f32 = -0.37123456;
+        const offset = 5;
+        var lut = try fp8.Lut.init(scale);
+        var codes: [3 * width]u8 align(2) = undefined;
+        for (&codes, 0..) |*code, i| code.* = @intCast(i % 256);
+        var data: [offset + codes.len - 1]u8 = undefined;
+        @memset(data[0..offset], 0x42);
+        @memcpy(data[offset..], codes[0 .. codes.len - 1]);
+        const name = if (width <= 512) "stack-table" else "heap-table";
+        try tmp.dir.writeFile(t.io, .{ .sub_path = name, .data = &data });
+        const file = try tmp.dir.openFile(t.io, name, .{});
+        defer file.close(t.io);
+        const weight: core.safetensors.Tensor = .{
+            .dtype = .f8_e4m3,
+            .rank = 2,
+            .shape = .{ 3, width, 1, 1, 1 },
+            .bytes = &codes,
+        };
+        const table = try fp8.Table.init(weight, &lut);
+        const reader: Reader = .{ .file = file, .io = t.io, .codes_at = offset, .scales_at = 0, .table = .{ .fp8 = table } };
+        const at = reader.spans(1);
+        try t.expectEqual(Span{ .at = offset + width, .len = width }, at[0]);
+        try t.expectEqual(@as(u64, 0), at[1].len);
+        var out: [width]u16 = undefined;
+        for (0..2) |row| {
+            try reader.read(t.allocator, row, &out);
+            for (codes[row * width ..][0..width], out) |code, bits| {
+                const value: f32 = @floatCast(core.quant.fp8.e4m3(code));
+                try t.expectEqual(core.quant.convert.bf16(value * scale), bits);
+            }
+        }
+        @memset(&out, 0xbeef);
+        try t.expectError(error.PleShortRead, reader.read(t.allocator, 2, &out));
+        try t.expectError(error.BadFp8Rows, reader.read(t.allocator, 3, &out));
+        try t.expectError(error.BadFp8Rows, reader.read(t.allocator, 0, out[0 .. width - 1]));
+        if (width > 512) {
+            var failing: t.FailingAllocator = .init(t.allocator, .{ .fail_index = 0 });
+            try t.expectError(error.OutOfMemory, reader.read(failing.allocator(), 0, &out));
+        }
+        for (out) |bits| try t.expectEqual(@as(u16, 0xbeef), bits);
+        try t.expectError(error.AliasedFp8Rows, reader.read(t.allocator, 0, std.mem.bytesAsSlice(u16, codes[0 .. 2 * width])));
+        if (width <= lut.values.len) {
+            const before = lut.values;
+            try t.expectError(error.AliasedFp8Rows, reader.read(t.allocator, 0, lut.values[0..width]));
+            try t.expectEqualSlices(u16, &before, &lut.values);
+        }
     }
-    try t.expectError(error.AliasedFp8Rows, reader.read(t.allocator, 0, std.mem.bytesAsSlice(u16, codes[0..32])));
-    var bad: [16]u16 = @splat(0xbeef);
-    try t.expectError(error.BadFp8Rows, reader.read(t.allocator, 64, &bad));
-    try t.expectError(error.BadFp8Rows, reader.read(t.allocator, 0, bad[0..15]));
-    for (bad) |v| try t.expectEqual(@as(u16, 0xbeef), v);
-    const at = reader.spans(9);
-    try t.expectEqual(Span{ .at = 5 + 9 * 16, .len = 16 }, at[0]);
-    try t.expectEqual(@as(u64, 0), at[1].len);
-    const nvfp4: Reader = .{ .file = file, .io = t.io, .codes_at = 5, .scales_at = 900, .table = .{ .nvfp4 = .{ .codes = &codes, .scales = codes[0..64], .rows = 64, .width = 32, .global = 1 } } };
-    try t.expectEqualSlices(Span, &.{ .{ .at = 5 + 9 * 16, .len = 16 }, .{ .at = 900 + 9 * 2, .len = 2 } }, &nvfp4.spans(9));
 }

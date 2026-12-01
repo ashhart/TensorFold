@@ -2,17 +2,18 @@
 const std = @import("std");
 const mtl = @import("metal");
 const src = @import("inkling2_metal");
+const plan = @import("dense_plan.zig");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 
 /// Rows of x [rows][k] against a bf16 weight [n][k] into y [rows][ldy]; n is a multiple of 8 and k of 256.
-pub const Call = struct { rows: u32, n: u32, k: u32, ldy: u32 };
+pub const Call = plan.Call;
 
 /// Under this many rows a launch reads the weights for too few of them: the matvec kernels are as fast.
-pub const min_rows: u32 = 16;
+pub const min_rows = plan.min_rows;
 
 /// Under this many rows on M5+, matvec keeps more threadgroups active with no staging overhead.
-pub const tiled_min_rows: u32 = 8;
+pub const tiled_min_rows = plan.tiled_min_rows;
 
 const tile = 16;
 const threads = 128;
@@ -41,12 +42,12 @@ pub const Mma = struct {
 
     /// A call the kernel takes.
     pub fn valid(c: Call) bool {
-        return c.rows != 0 and c.n != 0 and c.n % 8 == 0 and c.k != 0 and c.k % 256 == 0 and c.ldy >= c.n;
+        return plan.valid(c);
     }
 
     /// A call worth the kernel: the matvec kernels serve fewer rows than `min_rows`.
     pub fn serves(c: Call) bool {
-        return c.rows >= min_rows and valid(c);
+        return plan.mma(c);
     }
 
     pub fn launch(m: Mma, e: mtl.ComputeEncoder, x: Ref, w: Ref, out: Ref, c: Call) void {
@@ -89,7 +90,7 @@ pub const Tiled = struct {
 
     /// A call worth the kernel on M5+: fewer rows than `tiled_min_rows` take matvec.
     pub fn serves(c: Call) bool {
-        return c.rows >= tiled_min_rows and valid(c);
+        return plan.tiled(c);
     }
 
     /// Grid `(row_tiles, col_tiles, 1)` keeps each 16-column weight strip hot in L2 across row tiles.

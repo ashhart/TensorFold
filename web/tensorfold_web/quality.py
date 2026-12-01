@@ -12,7 +12,7 @@ _IS = r"\s+(?i:is|would be|should be|must be)"
 _STATED = re.compile(rf"(?:\b(?i:answer)\b(?:{_IS})?\s*:?"                    # "answer C" too
                      rf"|\b(?i:choice|option)\b(?:{_IS}\s*:?|\s*:)"          # "option C is wrong" names none
                      r"|\b(?i:actually)\b[^.]{0,30}?)\s*\(?([ABCD])\b")
-GSM_TOKENS, MMLU_TOKENS, IF_TOKENS, LONG_TOKENS = 512, 32, 400, 48
+GSM_TOKENS, MMLU_TOKENS, IF_TOKENS, LONG_TOKENS = 512, 512, 400, 1024
 _NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:\s*/\s*\d[\d,]*(?:\.\d+)?)?")   # 1/18 is one number, a fraction
 # how replies are read: part of the suite's digest, so runs scored by different rules are not compared
 SCORING = ("2026-10-13: fractions read as their value; a letter contradicted later fails, by \"answer\", \"choice\" or "

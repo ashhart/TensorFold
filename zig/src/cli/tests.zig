@@ -4,6 +4,7 @@ test {
     _ = @import("models.zig");
     _ = @import("catalog.zig");
     _ = @import("info.zig");
+    _ = @import("info_hexagon.zig");
     _ = @import("pull.zig");
     _ = @import("plan.zig");
     _ = @import("pull_parts.zig");
@@ -12,6 +13,9 @@ test {
     _ = @import("pull_runs.zig");
     _ = @import("pull_exlr8.zig");
     _ = @import("pull_exlr8_plan.zig");
+    _ = @import("pull_tfq5.zig");
+    _ = @import("pull_tfq5_plan.zig");
+    _ = @import("pull_tfq5_test.zig");
     _ = @import("rm.zig");
     _ = @import("rm_test.zig");
     _ = @import("tfq3.zig");

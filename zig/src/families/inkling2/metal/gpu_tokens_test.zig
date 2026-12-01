@@ -34,10 +34,12 @@ test "flight metadata stride and offsets respect Metal alignment rules" {
     try std.testing.expectEqual(@as(usize, 0), @offsetOf(flight.FlightMeta, "seg") % 8);
 }
 
-test "scratch reserves picks and two-pass top-k buffers and Metal defaults gpu_tokens off for TTFT safety" {
+test "scratch reserves GPU draws while omitted options keep host draws" {
     try std.testing.expect(st.scratchBytes(st.batch_rows) > st.scratchBytes(1));
     var m: backend.Metal = undefined;
     m.options = .{ .capacity = 16, .budget = 0 };
+    m.prepared = false;
+    m.drafter = null;
     m.timed = 0;
     m.shared_timed = 0;
     try std.testing.expect(!m.facts().gpu_tokens);

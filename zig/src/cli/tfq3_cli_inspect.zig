@@ -2,10 +2,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const validate = @import("tfq3_validate.zig");
+const signs = @import("tfq3_format").row_signs;
 
 pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, dir: []const u8) !u8 {
     const cwd = std.Io.Dir.cwd();
     const tbl_path = try std.fs.path.join(a, &.{ dir, "pw_v3_tables.bin" });
+    defer a.free(tbl_path);
     const tbl = cwd.readFileAlloc(io, tbl_path, a, .limited(64 << 10)) catch |e| {
         if (e == error.OutOfMemory) return e;
         try err.print("FAIL {s}: {t}\n", .{ tbl_path, e });
@@ -16,7 +18,8 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, d
         try err.print("FAIL {s}: {t}\n", .{ tbl_path, e });
         return 1;
     };
-    try out.print("OK   {s} PWV3 v3 | 16384 bytes\n", .{tbl_path});
+    const encoding = try signs.fromTables(tbl);
+    try out.print("OK   {s} PWV3 v3 | 16384 bytes | row_signs={s}\n", .{ tbl_path, @tagName(encoding) });
 
     var d = cwd.openDir(io, dir, .{ .iterate = true }) catch |e| {
         try err.print("FAIL {s}: {t}\n", .{ dir, e });
@@ -24,6 +27,10 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, d
     };
     defer d.close(io);
     var names: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (names.items) |name| a.free(name);
+        names.deinit(a);
+    }
     var it = d.iterate();
     while (try it.next(io)) |entry| {
         if ((entry.kind == .file or entry.kind == .sym_link) and std.mem.endsWith(u8, entry.name, ".tffpw")) {
@@ -43,6 +50,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, d
     var ok: usize = 0;
     for (names.items) |name| {
         const path = try std.fs.path.join(a, &.{ dir, name });
+        defer a.free(path);
         const st = cwd.statFile(io, path, .{}) catch |e| {
             try err.print("FAIL {s}: {t}\n", .{ path, e });
             return 1;
