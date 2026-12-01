@@ -58,7 +58,7 @@ pub fn runFusionJson(m: *rt.Myelin, a: Allocator, pass_name: []const u8, width_o
         .target_id = @backingInt(pass) + 1,
         .target_name = proof.pass_id,
         .origin = "fusion",
-        .dna = if (proof.bit_exact) "FUSED_0ULP" else "FUSED_FAIL",
+        .dna = if (proof.bit_exact) "fused-equal" else "fused-differs",
         .code_sha256 = proof.code_sha256,
         .compile_ms = proof.compile_ms,
         .baseline_us = proof.oracle_us,
@@ -70,7 +70,7 @@ pub fn runFusionJson(m: *rt.Myelin, a: Allocator, pass_name: []const u8, width_o
         .note = proof.note_buf[0..proof.note_len],
     });
     m.state.setActivityLocked(proof.note_buf[0..proof.note_len]);
-    m.state.pushEventLocked(.promoted, 0, proof.pass_id, "FUSED_0ULP", proof.compile_ms, proof.oracle_us, proof.fused_us, proof.gain_pct, proof.bit_exact, proof.note_buf[0..proof.note_len]);
+    m.state.pushEventLocked(.promoted, 0, proof.pass_id, "fused-equal", proof.compile_ms, proof.oracle_us, proof.fused_us, proof.gain_pct, proof.bit_exact, proof.note_buf[0..proof.note_len]);
     m.state.mutex.unlock(m.io);
     return fus.renderProofJson(a, &proof);
 }
