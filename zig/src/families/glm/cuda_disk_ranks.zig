@@ -5,6 +5,7 @@ const follow = @import("cuda_follow.zig");
 const image = @import("cuda_disk_image.zig");
 const snapshots = @import("cuda_snapshots.zig");
 const Engine = @import("cuda_engine.zig").Engine;
+const Kept = @import("cuda_engine.zig").Kept;
 
 /// Rank 0 at TP: its follow link, set by Link.lead, cleared by its deinit; null: one rank, every op local.
 pub var link: ?*follow.Link = null;
@@ -18,7 +19,7 @@ pub fn shape(e: *const Engine) !image.Shape {
     return image.Shape.of(&e.cur.st, &e.c, e.capacity, e.mtpHead());
 }
 
-/// The words of a kept state on this rank: its position, head rows, ring bases, KDA copy bits and layout (unsplit).
+/// The words of a kept state on this rank: position, head rows, ring bases, copy bits, layout and its cuts digest.
 pub fn wordsOf(e: *const Engine, id: u64) !image.Words {
     const s = e.snaps.get(id) orelse return error.NoKeptState;
     if (s.cur.len > 64) return error.SnapshotShape;
@@ -27,7 +28,7 @@ pub fn wordsOf(e: *const Engine, id: u64) !image.Words {
     const form = image.formNow();
     if (form == .live_half and s.cur.len > 0 and snapshots.layout.halfOf(s.cur, e.cur.st.kda_layers, true) == null)
         return error.DiskKdaForm;
-    return .{ .form = form, .at = s.pos, .mtp_len = s.mtp_len, .base = s.bases[0], .mtp_base = s.bases[1], .cur = cur, .world = e.share.world };
+    return .{ .form = form, .at = s.pos, .mtp_len = s.mtp_len, .base = s.bases[0], .mtp_base = s.bases[1], .cur = cur, .world = e.share.world, .below = s.below };
 }
 
 /// Bytes [off, off + host.len) of this rank's image of `id`, out (lease to host) or in; unsealed: before its head only.
@@ -198,9 +199,16 @@ pub fn decode(e: *const Engine, x: [image.Words.count]u64, at: u32) !image.Words
     return w;
 }
 
-/// Rank 0: every rank's blank `id` sealed with `w` (its head's rows, ring bases and KDA copy bits).
+/// A blank state's words from its file: the cuts digest it carries, and its lease sealed with it.
+pub fn unseal(e: *Engine, k: *Kept, x: [image.Words.count]u64) !void {
+    const w = try decode(e, x, k.at);
+    k.below = w.below;
+    try seal(e, k.id, w);
+}
+
+/// Rank 0: every rank's blank `id` sealed with `w` (its head's rows, ring bases, copy bits and cuts digest).
 pub fn seal(e: *Engine, id: u64, w: image.Words) !void {
-    try snapshots.seal(e, id, w.mtp_len, .{ w.base, w.mtp_base }, w.cur);
+    try snapshots.seal(e, id, w.mtp_len, .{ w.base, w.mtp_base }, w.cur, w.below);
     if (leader(e)) |x| {
         const words = w.encode();
         try x.disk(.{ .kind = kind, .flags = @backingInt(Op.seal), .a = id }, std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&words)));
@@ -239,7 +247,7 @@ pub fn step(e: *Engine, l: *follow.Link, h: follow.Header, ids: []const u32) !vo
             var x: [image.Words.count]u64 = undefined;
             @memcpy(std.mem.sliceAsBytes(&x), std.mem.sliceAsBytes(ids));
             const w = try decode(e, x, @intCast((e.snaps.get(h.a) orelse return error.NoKeptState).pos));
-            try snapshots.seal(e, h.a, w.mtp_len, .{ w.base, w.mtp_base }, w.cur);
+            try snapshots.seal(e, h.a, w.mtp_len, .{ w.base, w.mtp_base }, w.cur, w.below);
         },
         .rows => {
             try fits(ids, h.depth, l.buf.len - 64);

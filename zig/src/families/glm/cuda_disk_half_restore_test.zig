@@ -91,7 +91,7 @@ test "GLM live-half disk: restored operative bytes and metadata equal fresh acro
             var words: [image.Words.count]u64 = undefined;
             @memcpy(std.mem.sliceAsBytes(&words), packed_image[0..image.Words.bytes]);
             const decoded = try image.Words.decodeForm(words, at, 2, .unsplit, sh.form);
-            try snaps.seal(&e, 7, decoded.mtp_len, .{ decoded.base, decoded.mtp_base }, decoded.cur);
+            try snaps.seal(&e, 7, decoded.mtp_len, .{ decoded.base, decoded.mtp_base }, decoded.cur, decoded.below);
             var segs: std.ArrayList(image.Seg) = .empty;
             defer segs.deinit(t.allocator);
             try image.segments(sh, at, mtp, &segs, t.allocator);

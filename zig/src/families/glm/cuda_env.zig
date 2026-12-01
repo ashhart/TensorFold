@@ -1,6 +1,7 @@
 //! Validate GLM's TF_GLM_* settings on every rank before its CUDA open reads ranks, NCCL or weights.
 const std = @import("std");
 const environment = @import("sys").environment;
+const kp = @import("core").kv_prompts;
 
 /// Every `.glm` row of the shared table, parsed exactly as its later reader parses it.
 pub fn startup() !void {
@@ -12,9 +13,9 @@ pub fn requestStarts() bool {
     return if (@import("core").profile.get(.TF_GLM_REQUEST_STARTS)) |v| std.mem.eql(u8, v, "1") else false;
 }
 
-/// Conversation learning still requires the fixed grid; shared KV snapshots own their private tails.
+/// Request starts with --learn-conversations need the whole-state tier; the paged tier seals no cuts digest yet.
 pub fn requestStartsAlone(learn_conversations: bool) !void {
-    if (requestStarts() and learn_conversations) return error.GlmRequestStartsWithLearnConversations;
+    if (requestStarts() and learn_conversations and try kp.sharing() > 0) return error.GlmRequestStartsWithPageDisk;
 }
 
 /// TF_GLM_KEPT_SLOT=1 retains a finished sequence's latent rows; 0 restores copy-on-finish.
