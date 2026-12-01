@@ -223,12 +223,13 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
     };
     // a cuMemAlloc takes ~4 ms where pinning the same 650 MB takes ~180: on shared memory nothing needs pinning
     const len = l.total();
-    // cuda_keep.zig: only the recurrent state leaves the device now; the rows stay in `cache` until `vacate`
-    const bare = keep.on() and !device and cache.paged == null and keep.room(e, cache, at, kept);
-    errdefer if (bare) keep.settle(e, cache); // a buffer `room` gave the cache goes if no state came to need it
-    const pool = if (bare) &keep.slots else kept;
+    // cuda_keep.zig: the state goes to a slot; its rows stay in `cache` when a host buffer has room, else `seed` copies them
+    const lazy = keep.on() and !device and cache.paged == null;
+    const bare = lazy and keep.room(e, cache, at, kept);
+    errdefer if (lazy) keep.settle(e, cache); // a buffer `room` gave the cache goes if no state came to need it
+    const pool = if (lazy) &keep.slots else kept;
     const dev = if (device) try cuda.DeviceBuffer.alloc(e.d, len) else null;
-    const host: cuda.HostBuffer = if (dev) |_| .{ .d = e.d, .bytes = &.{} } else try spares.pin(pool, e.d, if (bare) l.piece(0).len else len);
+    const host: cuda.HostBuffer = if (dev) |_| .{ .d = e.d, .bytes = &.{} } else try spares.pin(pool, e.d, if (lazy) l.piece(0).len else len);
     copy.* = .{
         .host = host,
         .dev = dev,
@@ -243,7 +244,7 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
     var off: usize = 0;
     for (0..l.count()) |i| {
         const p = l.piece(i);
-        if (i == 1 and bare) break;
+        if (i == 1 and lazy) break;
         if (i == 1 and wholePages(cache, l)) {
             try pageCopies(e, cache, l, copy, off, .save);
             break;
@@ -259,9 +260,9 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
         off += p.len;
     }
     try e.stream.synchronize();
-    if (bare) {
+    if (lazy) {
         keep.lodge(copy, cache);
-        keep.saved(e, copy);
+        if (bare) keep.saved(e, copy) else try keep.seed(e, copy, cache, l.total() - l.piece(0).len);
     }
     return copy;
 }
