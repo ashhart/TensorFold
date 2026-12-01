@@ -555,9 +555,9 @@ function render(d) {
     el("dot").className = "beacon";
     el("hw").textContent = "Myelin inactive";
     el("pulseTag").textContent = "OFF";
-    el("pulseMsg").textContent = "Restart server with --myelin (or --myelin-sk) to activate live self-evolution.";
+    el("pulseMsg").textContent = "Restart the server with --myelin to start Myelin.";
     banner.style.display = "block";
-    banner.innerHTML = "Myelin is off on this server. Launch with <code>tensorfold-native serve MODEL --myelin</code> (strict 0-ULP) or <code>--myelin-sk</code> (Split-K search).";
+    banner.innerHTML = "Myelin is off on this server. Launch with <code>tensorfold-native serve MODEL --myelin</code>. A variant is installed only if its output bytes equal the served kernel's on the test inputs at every row it serves; installing source needs API keys and an admin key.";
     return;
   }
   banner.style.display = "none";
@@ -609,7 +609,7 @@ function render(d) {
   const g = s.overall_gain_pct || 0;
   el("dGainNum").textContent = (g >= 0 ? "+" : "") + g.toFixed(1) + "%";
   el("dPathCnt").textContent = `${s.evolved} / ${s.shapes} pathways`;
-  el("dExactBadge").textContent = (d.allow_sk ? "0-ULP + SK" : "0-ULP EXACT") + ` · GEN ${s.max_gen || 1}`;
+  el("dExactBadge").textContent = `EQUAL BYTES · GEN ${s.max_gen || 1}`;
   const pbw = d.peak_gbs || 0;
   const bwPct = d.chip_gbs > 0 ? Math.min(100, pbw / d.chip_gbs * 100) : 0;
   el("dPeakBw").textContent = pbw > 0 ? `${Math.round(pbw)} GB/s (${Math.round(bwPct)}%)` : "—";
