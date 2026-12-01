@@ -150,11 +150,11 @@ pub fn naxGemmCols(band: NaxGemmBand) u32 {
 }
 
 pub fn naxGemmThreads(band: NaxGemmBand) usize {
-    return ([_]usize{ 192, 192, 96, 128, 128 })[@backingInt(band)];
+    return ([_]usize{ 96, 96, 96, 128, 128 })[@backingInt(band)];
 }
 
 pub fn naxWoConvThreads(band: NaxGemmBand) usize {
-    return ([_]usize{ 384, 384, 384, 512 })[@backingInt(band)];
+    return ([_]usize{ 384, 256, 384, 512 })[@backingInt(band)];
 }
 
 pub fn naxLogitsBandFor(rows: u32) NaxLogitsBand {
@@ -170,7 +170,7 @@ pub fn naxLogitsCols(band: NaxLogitsBand) u32 {
 }
 
 pub fn naxLogitsThreads(band: NaxLogitsBand) usize {
-    return ([_]usize{ 64, 64, 32, 128 })[@backingInt(band)];
+    return ([_]usize{ 192, 128, 192, 128 })[@backingInt(band)];
 }
 
 fn tilesFor(n: u32, tile: u32) u32 {
@@ -215,7 +215,7 @@ pub const Pipelines = struct {
                 "tf_ink2_fp8_gemm_m3_r32",
             };
         const g_thr = if (use_nax)
-            [_]usize{ 192, 192, 96, 128, 128 }
+            [_]usize{ 96, 96, 96, 128, 128 }
         else
             [_]usize{ m3_threads, m3_threads, m3_threads, m3_threads, m3_threads };
         const l_names = if (use_nax)
@@ -233,7 +233,7 @@ pub const Pipelines = struct {
                 "tf_ink2_fp8_logits_m3",
             };
         const l_thr = if (use_nax)
-            [_]usize{ 64, 64, 32, 128 }
+            [_]usize{ 192, 128, 192, 128 }
         else
             [_]usize{ m3_threads, m3_threads, m3_threads, m3_threads };
 
@@ -277,7 +277,7 @@ pub const Pipelines = struct {
                 "tf_ink2_fp8_wo_conv_partial_nax_r32",
                 "tf_ink2_fp8_wo_conv_partial_nax_r64",
             };
-            const wo_thr = [_]usize{ 384, 384, 384, 512 };
+            const wo_thr = [_]usize{ 384, 256, 384, 512 };
             var wo_arr: [4]mtl.Pipeline = undefined;
             errdefer if (wo_conv == null) for (wo_arr[0..wo_made]) |pipe| pipe.deinit();
             for (wo_names, wo_thr, &wo_arr) |name, need, *pipe| {
