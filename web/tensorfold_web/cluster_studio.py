@@ -19,7 +19,7 @@ from . import settings as settings_mod
 from .cluster_plan import GLM53_FULL_INDEXER_LAYERS
 from .cluster_plan import is_glm53_full_layer as _is_glm53_full_layer
 from .cluster_telemetry import RankManager, collect_local_telemetry
-from .cluster_tls import ensure_cluster_ca, is_loopback_url, normalize_and_validate_slave_url
+from .cluster_tls import ensure_cluster_ca, normalize_and_validate_slave_url
 
 NODE_PALETTE = [
     "#3d6bff",
@@ -153,11 +153,11 @@ class ClusterStudio:
         json_body: dict[str, Any] | None = None,
         timeout: float = 5.0,
     ) -> httpx.Response:
-        """Send an authenticated worker control request, refusing plaintext HTTP on non-loopback hosts."""
+        """Send an authenticated worker control request, requiring a per-node token on all slave hosts."""
         base = normalize_and_validate_slave_url(slave_url)
         tok = (token or "").strip() or None
-        if not is_loopback_url(base) and not tok:
-            raise ValueError("a per-node worker token is required for non-loopback slave requests")
+        if not tok:
+            raise ValueError("a per-node worker token is required for slave requests")
         verify: ssl.SSLContext | bool = self._tls_verify() if base.startswith("https://") else True
         return httpx.request(
             method,
@@ -192,8 +192,8 @@ class ClusterStudio:
         with self._lock:
             existing = next((n for n in self._data["nodes"] if n["slave_url"] == slave_url or n["name"] == name), None)
             effective_tok = tok or (existing.get("token") if existing is not None else None)
-            if not is_loopback_url(slave_url) and not effective_tok:
-                raise ValueError("token is required when registering a non-loopback slave node")
+            if not effective_tok:
+                raise ValueError("token is required when registering a slave node")
             if existing is not None:
                 existing.update(
                     name=name,
@@ -244,8 +244,8 @@ class ClusterStudio:
             next_tok = node.get("token")
             if "token" in patch and patch["token"] is not None:
                 next_tok = str(patch["token"]).strip() or None
-            if not is_loopback_url(next_url) and not next_tok:
-                raise ValueError("token is required for non-loopback slave nodes")
+            if not next_tok:
+                raise ValueError("token is required for slave nodes")
             for k in ("name", "enabled", "weight", "ssh_host", "ssh_user", "ssh_key"):
                 if k in patch and patch[k] is not None:
                     node[k] = patch[k]
@@ -434,8 +434,8 @@ class ClusterStudio:
         }
 
 
-    def discover_peers(self) -> list[dict[str, Any]]:
-        return cluster_ssh.discover_peers(self)
+    def discover_peers(self, *, probe_hosts: list[str] | None = None) -> list[dict[str, Any]]:
+        return cluster_ssh.discover_peers(self, probe_hosts=probe_hosts)
 
     def test_ssh(self, host: str, user: str | None = None, port: int = 22, key_path: str | None = None) -> dict[str, Any]:
         return cluster_ssh.test_ssh(self, host, user=user, port=port, key_path=key_path)
@@ -544,6 +544,7 @@ class ClusterStudio:
         draft: bool = True,
         label: str | None = None,
         engine_url: str | None = None,
+        api_key: str | None = None,
     ) -> dict[str, Any]:
         return cluster_ops.run_benchmark(
             self,
@@ -552,6 +553,7 @@ class ClusterStudio:
             draft=draft,
             label=label,
             engine_url=engine_url,
+            api_key=api_key,
         )
 
     def record_external_benchmark(self, record: dict[str, Any]) -> dict[str, Any]:

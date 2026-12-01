@@ -271,7 +271,7 @@ export default function Cluster({ toast, refreshEngine }: Ctx) {
             </div>
           </div>
 
-          <div className={`cs-step ${isServing ? 'done' : slavesOnline > 0 ? 'active' : ''}`} onClick={() => { if (!isDeployed && plan?.all_fit) handleDeploy() }}>
+          <div className={`cs-step ${isServing ? 'done' : slavesOnline > 0 ? 'active' : ''}`} onClick={() => { if (!isDeployed && plan?.all_fit && plan?.native_supported !== false) handleDeploy() }}>
             <div className="cs-step-num">3</div>
             <div>
               <div className="cs-step-title">

@@ -10,6 +10,45 @@ type Props = {
 
 const BAR_COLORS = ['#3d6bff', '#8b4dff', '#ff7a5c', '#22d3ee', '#3ccf91', '#f2b234']
 
+// Build a workload key so 2N vs 4N scaling compares only matching model/revision, settings, and lengths.
+export function benchmarkWorkloadKey(b: ClusterBenchmark): string {
+  const prompts = (b.prompt_tokens && b.prompt_tokens.length > 0
+    ? b.prompt_tokens
+    : (b.points || []).map((p) => p.target_prompt_tokens || p.prompt_tokens)
+  ).join(',')
+  const decode = b.decode_tokens ?? (b.points?.[0]?.completion_tokens ?? 0)
+  return JSON.stringify([
+    (b.model || '').trim(),
+    (b.model_revision || '').trim(),
+    Boolean(b.draft),
+    b.context ?? null,
+    b.parallel ?? null,
+    prompts,
+    decode,
+  ])
+}
+
+export function findMatchedScalingPair(runs: ClusterBenchmark[]): { best2: ClusterBenchmark; best4: ClusterBenchmark } | null {
+  const byKey = new Map<string, { w2: ClusterBenchmark[]; w4: ClusterBenchmark[] }>()
+  for (const r of runs) {
+    if (r.world !== 2 && r.world !== 4) continue
+    const k = benchmarkWorkloadKey(r)
+    const entry = byKey.get(k) ?? { w2: [], w4: [] }
+    if (r.world === 2) entry.w2.push(r)
+    else entry.w4.push(r)
+    byKey.set(k, entry)
+  }
+  let chosen: { best2: ClusterBenchmark; best4: ClusterBenchmark; stamp: number } | null = null
+  for (const { w2, w4 } of byKey.values()) {
+    if (w2.length === 0 || w4.length === 0) continue
+    const b2 = [...w2].sort((a, b) => (b.avg_decode_tps || 0) - (a.avg_decode_tps || 0))[0]
+    const b4 = [...w4].sort((a, b) => (b.avg_decode_tps || 0) - (a.avg_decode_tps || 0))[0]
+    const stamp = Math.max(b2.finished_at || b2.started_at || 0, b4.finished_at || b4.started_at || 0)
+    if (!chosen || stamp > chosen.stamp) chosen = { best2: b2, best4: b4, stamp }
+  }
+  return chosen ? { best2: chosen.best2, best4: chosen.best4 } : null
+}
+
 export default function ClusterBenchmark({ benchmarks, activeJob, canRun, onRun }: Props) {
   const [promptSet, setPromptSet] = useState<'quick' | 'full'>('quick')
   const [draft, setDraft] = useState(true)
@@ -18,9 +57,10 @@ export default function ClusterBenchmark({ benchmarks, activeJob, canRun, onRun 
   const maxPrefill = Math.max(1, ...doneRuns.map((b) => b.peak_prefill_tps || 0))
   const maxDecode = Math.max(1, ...doneRuns.map((b) => b.avg_decode_tps || 0))
 
-  // Compute automatic 4-node vs 2-node speedup badges if both exist!
-  const best2 = doneRuns.filter((b) => b.world === 2).sort((a, b) => (b.avg_decode_tps || 0) - (a.avg_decode_tps || 0))[0]
-  const best4 = doneRuns.filter((b) => b.world === 4).sort((a, b) => (b.avg_decode_tps || 0) - (a.avg_decode_tps || 0))[0]
+  // Compute 4-node vs 2-node speedup badges ONLY across matching model/revision, settings, and workload!
+  const matched = findMatchedScalingPair(doneRuns)
+  const best2 = matched?.best2 ?? null
+  const best4 = matched?.best4 ?? null
   const decodeGain = best2 && best4 && best2.avg_decode_tps && best4.avg_decode_tps
     ? (best4.avg_decode_tps / best2.avg_decode_tps).toFixed(2)
     : null

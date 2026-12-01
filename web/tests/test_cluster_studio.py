@@ -298,6 +298,7 @@ def test_slave_https_transport_and_plaintext_refusal(tmp_path: Path, monkeypatch
 
 
 def test_bootstrap_slave_uses_tls_token_file_and_syncs_all_modules(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     studio = ClusterStudio(state_dir=tmp_path / "state")
     monkeypatch.setattr(studio, "test_ssh", lambda *a, **kw: {"ok": True, "hostname": "worker-2"})
 
@@ -350,6 +351,7 @@ def test_bootstrap_slave_uses_tls_token_file_and_syncs_all_modules(tmp_path: Pat
     for cmd, _ in commands:
         joined = " ".join(str(x) for x in cmd)
         assert captured_req["token"] not in joined
+        assert "StrictHostKeyChecking=accept-new" not in joined
     # Token was written over SSH stdin
     stdin_payloads = [inp.decode("utf-8", errors="ignore") for _, inp in commands if inp]
     assert any(captured_req["token"] in p for p in stdin_payloads)

@@ -43,18 +43,30 @@ def _extract_token(headers: Any) -> str:
     return given
 
 
+def _browser_origin_blocked(headers: Any) -> bool:
+    """Reject browser cross-origin requests on slave control endpoints even on loopback."""
+    origin = (headers.get("origin") or headers.get("Origin") or "").strip()
+    if origin:
+        return True
+    fetch_site = (headers.get("sec-fetch-site") or headers.get("Sec-Fetch-Site") or "").strip().lower()
+    return fetch_site in ("cross-site", "same-site")
+
+
 def create_slave_app(*, token: str | None = None, rank_manager: RankManager | None = None):
     if FastAPI is None:
         raise RuntimeError("fastapi is not installed; use serve_slave_stdlib() instead")
+    required_token = (token or "").strip()
+    if not required_token:
+        raise ValueError("slave daemon requires a non-empty cluster token even on loopback")
 
     app = FastAPI(title="TensorFold Slave", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     mgr = rank_manager or RankManager()
     app.state.rank_manager = mgr
 
     def _require_auth(request: Request) -> None:
-        if not token:
-            return
-        if not _same_secret(_extract_token(request.headers), token):
+        if _browser_origin_blocked(request.headers):
+            raise HTTPException(403, "cross-origin browser requests are not allowed on slave controls")
+        if not _same_secret(_extract_token(request.headers), required_token):
             raise HTTPException(401, "invalid or missing cluster token")
 
     @app.get("/api/slave/health")
@@ -115,14 +127,13 @@ def _validate_slave_bind(
 ) -> None:
     if bool(tls_cert) != bool(tls_key):
         raise ValueError("--tls-cert and --tls-key must be provided together")
-    if not is_loopback_host(host):
-        if not token:
-            raise ValueError("non-loopback slave requires --token-file <path> or --token <secret>")
-        if not (tls_cert and tls_key):
-            raise ValueError(
-                "non-loopback slave requires TLS (--tls-cert and --tls-key); "
-                "keep --host 127.0.0.1 and tunnel over SSH otherwise"
-            )
+    if not (token or "").strip():
+        raise ValueError("slave daemon requires --token-file <path> or --token <secret> even on loopback")
+    if not is_loopback_host(host) and not (tls_cert and tls_key):
+        raise ValueError(
+            "non-loopback slave requires TLS (--tls-cert and --tls-key); "
+            "keep --host 127.0.0.1 and tunnel over SSH otherwise"
+        )
 
 
 def build_slave_server(
@@ -136,6 +147,7 @@ def build_slave_server(
 ) -> tuple[ThreadingHTTPServer, RankManager]:
     """Build a zero-dependency stdlib threaded HTTPS/HTTP daemon for Slave mode on stock Python 3.9+."""
     _validate_slave_bind(host, token, tls_cert, tls_key)
+    required_token = (token or "").strip()
     mgr = rank_manager or RankManager()
 
     class Handler(BaseHTTPRequestHandler):
@@ -151,9 +163,10 @@ def build_slave_server(
             self.wfile.write(raw)
 
         def _auth_ok(self) -> bool:
-            if not token:
-                return True
-            if _same_secret(_extract_token(self.headers), token):
+            if _browser_origin_blocked(self.headers):
+                self._send(403, {"detail": "cross-origin browser requests are not allowed on slave controls"})
+                return False
+            if _same_secret(_extract_token(self.headers), required_token):
                 return True
             self._send(401, {"detail": "invalid or missing cluster token"})
             return False

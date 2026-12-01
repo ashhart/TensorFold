@@ -380,7 +380,8 @@ export const api = {
   fleetAdd: (body: { url: string; token: string; name: string }) => j<FleetPeer>('/api/fleet', { method: 'POST', body: JSON.stringify(body) }, 30000),
   fleetUpdate: (id: string, body: { name?: string; token?: string }) => j<FleetPeer>(`/api/fleet/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   clusterState: () => j<ClusterState>('/api/cluster/state', undefined, 15000),
-  clusterDiscover: () => j<{ candidates: ClusterDiscoverCandidate[] }>('/api/cluster/discover', { method: 'POST' }, 20000),
+  clusterDiscover: (body?: { probe_hosts?: string[] }) =>
+    j<{ candidates: ClusterDiscoverCandidate[] }>('/api/cluster/discover', { method: 'POST', body: body ? JSON.stringify(body) : undefined }, 20000),
   clusterSshTest: (body: { host: string; user?: string; port?: number; key_path?: string }) =>
     j<{ ok: boolean; latency_ms?: number; hostname?: string; chip?: string; ram_gb?: number | null; gpu_cores?: number | null; rdma_devices?: string[]; has_native?: boolean; has_mcdma?: boolean; error?: string }>('/api/cluster/ssh/test', { method: 'POST', body: JSON.stringify(body) }, 15000),
   clusterSshBootstrap: (body: { host: string; user?: string; port?: number; key_path?: string; name?: string; slave_port?: number; slave_host?: string }) =>

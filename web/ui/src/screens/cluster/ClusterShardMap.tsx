@@ -84,7 +84,8 @@ export default function ClusterShardMap({
           ) : (
             <button
               className="cs-btn primary"
-              disabled={deploying || !plan || !plan.all_fit}
+              disabled={deploying || !plan || !plan.all_fit || plan.native_supported === false}
+              title={plan?.unsupported_reasons?.join('; ') || undefined}
               onClick={onDeploy}
             >
               {deploying
@@ -96,6 +97,12 @@ export default function ClusterShardMap({
           )}
         </div>
       </div>
+
+      {plan && plan.native_supported === false && (plan.unsupported_reasons?.length ?? 0) > 0 && (
+        <div className="notice bad">
+          Unsupported by current native engine: {plan.unsupported_reasons!.join('; ')}
+        </div>
+      )}
 
       {/* Controls Row */}
       <div className="cs-plan-controls">

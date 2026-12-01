@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,8 +17,42 @@ from typing import Any
 
 import httpx
 
+from .cluster_plan import resolve_worker_model_path
 from .cluster_telemetry import collect_local_telemetry
 from .cluster_tls import issue_worker_cert
+
+
+def _file_sha256(path: Path) -> str:
+    """Compute streaming SHA-256 hex digest of a local file."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(4 * 1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _remote_file_sha256(ssh_cmd: list[str], remote_rel: str) -> str | None:
+    """Compute SHA-256 hex digest of a file under remote $HOME, or None if missing."""
+    py = (
+        f"import hashlib,pathlib; p=pathlib.Path.home()/{remote_rel!r}; "
+        "h=hashlib.sha256(); "
+        "f=p.open('rb') if p.is_file() else None; "
+        "[h.update(c) for c in iter(lambda: f.read(4194304), b'')] if f else None; "
+        "f.close() if f else None; "
+        "print(h.hexdigest() if f else '')"
+    )
+    res = subprocess.run(
+        ssh_cmd + [f"/usr/bin/python3 -c {shlex.quote(py)}"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    digest = res.stdout.strip().lower()
+    return digest if res.returncode == 0 and len(digest) == 64 else None
 
 SLAVE_SYNC_FILES: tuple[str, ...] = (
     "__init__.py",
@@ -43,7 +78,7 @@ def _ssh_base(host: str, user: str | None = None, port: int = 22, key_path: str 
         "ssh",
         "-o", "BatchMode=yes",
         "-o", "ConnectTimeout=5",
-        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "StrictHostKeyChecking=yes",
     ]
     if port and port != 22:
         cmd.extend(["-p", str(port)])
@@ -54,8 +89,8 @@ def _ssh_base(host: str, user: str | None = None, port: int = 22, key_path: str 
     return cmd
 
 
-def discover_peers(studio) -> list[dict[str, Any]]:
-    """Auto-discover candidate slave peers from local TB5 /30 links and ~/.ssh/config."""
+def discover_peers(studio, *, probe_hosts: list[str] | None = None) -> list[dict[str, Any]]:
+    """List candidate slave peers passively from local TB5 /30 links and ~/.ssh/config; probe only selected hosts."""
     local = collect_local_telemetry(studio.master_rank, role="master")
     existing_hosts = {n.get("ssh_host") for n in studio._data["nodes"]}
     existing_urls = {n.get("slave_url") for n in studio._data["nodes"]}
@@ -74,9 +109,15 @@ def discover_peers(studio) -> list[dict[str, Any]]:
             "tb5_iface": port["iface"],
             "tb5_device": port["device"],
             "already_added": pip in existing_hosts or any(pip in (u or "") for u in existing_urls),
+            "probed": False,
+            "slave_running": False,
+            "ssh_reachable": False,
+            "chip": None,
+            "ram_gb": None,
+            "probe_error": None,
         }
 
-    # 2. ~/.ssh/config host aliases
+    # 2. ~/.ssh/config host aliases (listed passively without connecting until user explicitly probes them)
     ssh_cfg = Path.home() / ".ssh" / "config"
     if ssh_cfg.is_file():
         cur_alias: str | None = None
@@ -108,6 +149,12 @@ def discover_peers(studio) -> list[dict[str, Any]]:
                     "name": cur_alias,
                     "source": "~/.ssh/config",
                     "already_added": cur_alias in existing_hosts or target_ip in existing_hosts,
+                    "probed": False,
+                    "slave_running": False,
+                    "ssh_reachable": False,
+                    "chip": None,
+                    "ram_gb": None,
+                    "probe_error": None,
                 }
 
         for line in ssh_cfg.read_text().splitlines():
@@ -132,12 +179,18 @@ def discover_peers(studio) -> list[dict[str, Any]]:
                 cur_key = v
         flush()
 
+    items = list(candidates.values())
+    if not items:
+        return []
+    wanted = {str(h).strip() for h in (probe_hosts or []) if str(h).strip()}
+    if not wanted:
+        items.sort(key=lambda x: x["name"])
+        return items
+
     def probe_cand(c: dict[str, Any]) -> dict[str, Any]:
-        # Quick check if slave daemon already answers on 8091
-        c["slave_running"] = False
-        c["ssh_reachable"] = False
-        c["chip"] = None
-        c["ram_gb"] = None
+        if c["ssh_host"] not in wanted and c["host"] not in wanted:
+            return c
+        c["probed"] = True
         try:
             r = httpx.get(
                 f"https://{c['host']}:8091/api/slave/health",
@@ -149,7 +202,6 @@ def discover_peers(studio) -> list[dict[str, Any]]:
                 c["slave_running"] = True
         except httpx.HTTPError:
             pass
-        # Quick non-interactive SSH check
         cmd = _ssh_base(c["ssh_host"], c.get("ssh_user"), 22, c.get("ssh_key")) + [
             "hostname; sysctl -n machdep.cpu.brand_string hw.memsize 2>/dev/null || true"
         ]
@@ -166,16 +218,16 @@ def discover_peers(studio) -> list[dict[str, Any]]:
                     c["chip"] = lines[1]
                 if len(lines) >= 3 and lines[2].isdigit():
                     c["ram_gb"] = round(int(lines[2]) / (1024**3))
-        except (OSError, subprocess.SubprocessError):
-            pass
+            else:
+                err = (res.stderr or res.stdout or "SSH check failed").strip()
+                c["probe_error"] = err[:160]
+        except (OSError, subprocess.SubprocessError) as exc:
+            c["probe_error"] = str(exc)[:160]
         return c
 
-    items = list(candidates.values())
-    if not items:
-        return []
     with ThreadPoolExecutor(max_workers=min(8, len(items))) as ex:
         results = list(ex.map(probe_cand, items))
-    results.sort(key=lambda x: (not x["ssh_reachable"], x["name"]))
+    results.sort(key=lambda x: (not x["ssh_reachable"], not x["probed"], x["name"]))
     return results
 
 
@@ -238,7 +290,7 @@ def bootstrap_slave(studio,
 
     ssh_cmd = _ssh_base(host, user, port, key_path)
     target = ssh_cmd[-1]
-    scp_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new"]
+    scp_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes"]
     if port and port != 22:
         scp_opts.extend(["-P", str(port)])
     if key_path:
@@ -255,26 +307,26 @@ def bootstrap_slave(studio,
         timeout=10,
     )
 
-    # 2. Sync native engine + MCDMA dylib/tools if present locally
+    # 2. Sync native engine + MCDMA dylib/tools by verified SHA-256 content identity (not just file length)
     home = Path.home()
     sync_pairs = [
-        (home / "bin" / "tensorfold-native", "~/bin/tensorfold-native"),
-        (home / "lib" / "libmcdma-fabric.dylib", "~/lib/libmcdma-fabric.dylib"),
-        (home / "bin" / "fabric-check", "~/bin/fabric-check"),
-        (home / "bin" / "mesh-check", "~/bin/mesh-check"),
+        (home / "bin" / "tensorfold-native", "bin/tensorfold-native"),
+        (home / "lib" / "libmcdma-fabric.dylib", "lib/libmcdma-fabric.dylib"),
+        (home / "bin" / "fabric-check", "bin/fabric-check"),
+        (home / "bin" / "mesh-check", "bin/mesh-check"),
     ]
-    for src, dst in sync_pairs:
+    for src, rel_dst in sync_pairs:
         if src.is_file():
-            # Only copy if missing or size differs (fast incremental!)
-            chk = subprocess.run(
-                ssh_cmd + [f"stat -f%z {dst} 2>/dev/null || stat -c%s {dst} 2>/dev/null || echo 0"],
-                capture_output=True, text=True, timeout=6, check=False,
-            )
-            remote_sz = int(chk.stdout.strip()) if chk.stdout.strip().isdigit() else 0
-            if remote_sz != src.stat().st_size:
+            local_sha = _file_sha256(src)
+            remote_sha = _remote_file_sha256(ssh_cmd, rel_dst)
+            if remote_sha != local_sha:
+                dst = f"~/{rel_dst}"
                 subprocess.run(["scp", "-q", *scp_opts, str(src), f"{target}:{dst}"], check=True, timeout=60)
-                if "/bin/" in dst:
+                if rel_dst.startswith("bin/"):
                     subprocess.run(ssh_cmd + [f"chmod +x {dst}"], check=False, timeout=5)
+                verified_sha = _remote_file_sha256(ssh_cmd, rel_dst)
+                if verified_sha != local_sha:
+                    raise RuntimeError(f"content hash mismatch after syncing {rel_dst} to {host}")
 
     # 3. Sync lightweight zero-dependency slave files (works on stock Python 3.9+ with ZERO pip packages!)
     pkg_dir = Path(__file__).resolve().parent
@@ -383,10 +435,13 @@ def sync_model_to_slaves(studio, model_path: str, node_ids: list[str] | None = N
         ssh_user = rn.get("ssh_user")
         ssh_port = int(rn.get("ssh_port") or 22)
         ssh_key = rn.get("ssh_key")
+        worker_dst = resolve_worker_model_path(sl, str(src))
         job = {
             "node_id": nid,
             "name": sl["name"],
             "model": src.name,
+            "remote_path": worker_dst,
+            "verified_sha256": False,
             "state": "running",
             "pct": 0.0,
             "rate": "",
@@ -396,32 +451,55 @@ def sync_model_to_slaves(studio, model_path: str, node_ids: list[str] | None = N
         studio._sync_jobs[nid] = job
         started[nid] = job
 
-        def run_sync(j: dict[str, Any], host: str, user: str | None, port: int, key: str | None) -> None:
+        def run_sync(
+            j: dict[str, Any], host: str, user: str | None, port: int, key: str | None, dst_spec: str
+        ) -> None:
             try:
-                ssh_e = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-T", "-c", "aes128-gcm@openssh.com"]
+                ssh_e = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-T", "-c", "aes128-gcm@openssh.com"]
                 if port != 22:
                     ssh_e.extend(["-p", str(port)])
                 if key:
                     ssh_e.extend(["-i", os.path.expanduser(key), "-o", "IdentitiesOnly=yes"])
                 target = f"{user}@{host}" if user and "@" not in host else host
-                subprocess.run([*ssh_e, target, f"mkdir -p {shlex.quote(str(src))}"], check=True, timeout=10)
-                # Inspect remote file sizes so we only transfer missing/partial shards
+                # Resolve worker-specific model path (~ expands to remote user's $HOME) and hash existing files
                 chk_py = (
-                    f"import json,pathlib; p=pathlib.Path({str(src)!r}); "
-                    "print(json.dumps({f.name:f.stat().st_size for f in p.iterdir() if f.is_file()}))"
+                    f"import hashlib,json,os,pathlib\np=pathlib.Path(os.path.expanduser({dst_spec!r}))\n"
+                    "p.mkdir(parents=True, exist_ok=True)\nout={}\n"
+                    "for f in sorted(p.iterdir()):\n"
+                    "  if f.is_file() and not f.name.endswith('.syncing'):\n"
+                    "    h=hashlib.sha256()\n"
+                    "    with f.open('rb') as fh:\n"
+                    "      for c in iter(lambda: fh.read(4194304), b''): h.update(c)\n"
+                    "    out[f.name]={'size': f.stat().st_size, 'sha256': h.hexdigest()}\n"
+                    "print(json.dumps({'dir': str(p), 'files': out}))"
                 )
-                rmap_res = subprocess.run([*ssh_e, target, f"/usr/bin/python3 -c {shlex.quote(chk_py)}"], capture_output=True, text=True, timeout=10, check=False)
-                rmap = json.loads(rmap_res.stdout) if rmap_res.returncode == 0 and rmap_res.stdout.strip() else {}
+                rmap_res = subprocess.run(
+                    [*ssh_e, target, f"/usr/bin/python3 -c {shlex.quote(chk_py)}"],
+                    capture_output=True, text=True, timeout=600, check=False,
+                )
+                if rmap_res.returncode != 0 or not rmap_res.stdout.strip():
+                    err = (rmap_res.stderr or rmap_res.stdout or "remote inspect failed").strip()
+                    raise RuntimeError(f"failed inspecting worker model dir {dst_spec}: {err[:200]}")
+                rinfo = json.loads(rmap_res.stdout)
+                remote_dir = str(rinfo["dir"])
+                rfiles = rinfo.get("files") or {}
+                j["remote_path"] = remote_dir
                 local_files = sorted(
                     f for f in src.iterdir()
                     if f.is_file() and not f.name.endswith(".part") and f.name != ".download_status.json"
                 )
-                todo = [f for f in local_files if rmap.get(f.name) != f.stat().st_size]
-                total_bytes = sum(f.stat().st_size for f in todo)
+                local_meta = {f.name: (f.stat().st_size, _file_sha256(f)) for f in local_files}
+                todo = [
+                    f for f in local_files
+                    if (rfiles.get(f.name) or {}).get("size") != local_meta[f.name][0]
+                    or (rfiles.get(f.name) or {}).get("sha256") != local_meta[f.name][1]
+                ]
+                total_bytes = sum(local_meta[f.name][0] for f in todo)
                 if not todo:
                     j["state"] = "done"
+                    j["verified_sha256"] = True
                     j["pct"] = 100.0
-                    j["rate"] = "up to date"
+                    j["rate"] = "up to date (sha256 verified)"
                     j["finished_at"] = time.time()
                     return
                 done_bytes = 0
@@ -430,15 +508,29 @@ def sync_model_to_slaves(studio, model_path: str, node_ids: list[str] | None = N
 
                 def push_file(fp: Path) -> None:
                     nonlocal done_bytes
-                    tmp_r = f"{str(src).rstrip('/')}/{fp.name}.syncing"
-                    dst_r = f"{str(src).rstrip('/')}/{fp.name}"
-                    remote_cmd = f"cat > {shlex.quote(tmp_r)} && mv -f {shlex.quote(tmp_r)} {shlex.quote(dst_r)}"
+                    expected_sz, expected_sha = local_meta[fp.name]
+                    tmp_r = f"{remote_dir.rstrip('/')}/{fp.name}.syncing"
+                    dst_r = f"{remote_dir.rstrip('/')}/{fp.name}"
+                    recv_py = (
+                        f"import hashlib,os,sys; tmp={tmp_r!r}; dst={dst_r!r}; h=hashlib.sha256(); n=0\n"
+                        "with open(tmp, 'wb') as out:\n"
+                        "  while True:\n"
+                        "    c = sys.stdin.buffer.read(4194304)\n"
+                        "    if not c: break\n"
+                        "    out.write(c); h.update(c); n += len(c)\n"
+                        f"if n != {expected_sz} or h.hexdigest() != {expected_sha!r}:\n"
+                        "  os.unlink(tmp); sys.exit(2)\n"
+                        "os.replace(tmp, dst)\n"
+                    )
                     with fp.open("rb") as fin:
-                        res = subprocess.run([*ssh_e, target, remote_cmd], stdin=fin, check=False)
+                        res = subprocess.run(
+                            [*ssh_e, target, f"/usr/bin/python3 -c {shlex.quote(recv_py)}"],
+                            stdin=fin, capture_output=True, check=False,
+                        )
                     if res.returncode != 0:
-                        raise RuntimeError(f"failed transferring {fp.name} (rc={res.returncode})")
+                        raise RuntimeError(f"verified transfer failed for {fp.name} (rc={res.returncode})")
                     with lock_b:
-                        done_bytes += fp.stat().st_size
+                        done_bytes += expected_sz
                         dt = max(0.05, time.perf_counter() - t0)
                         mb_s = (done_bytes / (1024 * 1024)) / dt
                         j["pct"] = round(min(100.0, (done_bytes / max(1, total_bytes)) * 100.0), 1)
@@ -449,6 +541,7 @@ def sync_model_to_slaves(studio, model_path: str, node_ids: list[str] | None = N
                     for fut in futs:
                         fut.result()
                 j["state"] = "done"
+                j["verified_sha256"] = True
                 j["pct"] = 100.0
             except Exception as exc:  # noqa: BLE001
                 j["state"] = "failed"
@@ -457,7 +550,7 @@ def sync_model_to_slaves(studio, model_path: str, node_ids: list[str] | None = N
 
         threading.Thread(
             target=run_sync,
-            args=(job, ssh_host, ssh_user, ssh_port, ssh_key),
+            args=(job, ssh_host, ssh_user, ssh_port, ssh_key, worker_dst),
             name=f"sync-{sl['name']}",
             daemon=True,
         ).start()

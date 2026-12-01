@@ -9,11 +9,24 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
+from .cluster_plan import validate_plan_for_native
 from .cluster_rank import is_loopback_host
 from .cluster_telemetry import probe_rdma_link
+
+
+def _url_origin(raw_url: str) -> tuple[str, str, int]:
+    """Return normalized (scheme, host, port) for binding stored credentials to the configured engine origin."""
+    u = urlsplit(raw_url.strip())
+    scheme = u.scheme.lower()
+    host = (u.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        raise ValueError(f"invalid engine_url: {raw_url!r}")
+    port = u.port if u.port is not None else (443 if scheme == "https" else 80)
+    return scheme, host, port
 
 
 def deploy_cluster(studio,
@@ -53,6 +66,9 @@ def deploy_cluster(studio,
         pp_override=pp_override,
         custom_weights=custom_weights,
     )
+    unsupported = validate_plan_for_native(plan)
+    if unsupported:
+        raise ValueError("Unsupported native cluster plan: " + "; ".join(unsupported))
     if not plan["all_fit"]:
         bad = [f"{r['name']} needs {r['total_needed_gib']} GiB > {r['load_limit_gib']} GiB limit" for r in plan["ranks"] if not r["fits"]]
         raise RuntimeError("Cluster plan exceeds memory budget: " + "; ".join(bad))
@@ -72,7 +88,7 @@ def deploy_cluster(studio,
             "pp": plan["pp"],
             "tp_rank": rp["tp_rank"],
             "pp_rank": rp["pp_rank"],
-            "model_path": plan["model"]["path"],
+            "model_path": rp.get("model_path") or plan["model"]["path"],
             "port": serve_port if rp["rank"] == 0 else serve_port + rp["rank"],
             "host": serve_host if rp["rank"] == 0 else "127.0.0.1",
             "context": context,
@@ -106,7 +122,7 @@ def deploy_cluster(studio,
     if followers:
         with ThreadPoolExecutor(max_workers=len(followers)) as ex:
             futs = [(rp, ex.submit(start_one, rp)) for rp in followers]
-            for rp, fut in futs:
+            for _rp, fut in futs:
                 try:
                     fut.result()
                 except Exception as exc:  # noqa: BLE001
@@ -132,6 +148,7 @@ def deploy_cluster(studio,
         "api_auth_enabled": bool(effective_api_key),
         "model_name": plan["model"]["name"],
         "model_path": plan["model"]["path"],
+        "model_revision": plan["model"].get("revision"),
         "mode": plan["resolved_mode"],
         "world": plan["world"],
         "tp": plan["tp"],
@@ -255,13 +272,28 @@ def run_benchmark(studio,
     draft: bool = True,
     label: str | None = None,
     engine_url: str | None = None,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
     if studio._bench_job and studio._bench_job.get("state") == "running":
         raise RuntimeError("A cluster benchmark is already running")
 
     dep = studio._active_deployment
-    url = (engine_url or f"http://127.0.0.1:{(dep or {}).get('serve_port', 8080)}").rstrip("/")
-    lens = prompt_tokens or [512, 2048]
+    default_url = f"http://127.0.0.1:{(dep or {}).get('serve_port', 8080)}"
+    url = (engine_url or default_url).strip().rstrip("/")
+    target_origin = _url_origin(url)
+    same_origin = target_origin == _url_origin(default_url)
+    explicit_key = (api_key or "").strip() or None
+    if explicit_key and any(c.isspace() for c in explicit_key):
+        raise ValueError("api_key must not contain whitespace")
+    if explicit_key and target_origin[0] == "http" and not is_loopback_host(target_origin[1]):
+        raise ValueError("refusing to send explicit benchmark api_key over unencrypted http:// to a non-loopback host")
+    # Never export a stored engine key to an arbitrary override destination; bind stored credentials to default origin.
+    bench_api_key = (
+        explicit_key or studio.master_rank.active_api_key or studio._configured_api_key()
+        if same_origin
+        else explicit_key
+    )
+    lens = [int(x) for x in (prompt_tokens or [512, 2048])]
     job_id = f"bench-{secrets.token_hex(4)}"
     topo_label = label or (
         f"{dep['world']}-node {dep['mode'].upper()} (TP={dep['tp']}×PP={dep['pp']})" if dep else "Active Cluster"
@@ -272,11 +304,15 @@ def run_benchmark(studio,
         "state": "running",
         "started_at": time.time(),
         "model": (dep or {}).get("model_name") or "unknown",
+        "model_revision": (dep or {}).get("model_revision"),
         "world": (dep or {}).get("world") or 1,
         "tp": (dep or {}).get("tp") or 1,
         "pp": (dep or {}).get("pp") or 1,
         "mode": (dep or {}).get("mode") or "single",
+        "context": (dep or {}).get("context"),
+        "parallel": (dep or {}).get("parallel"),
         "draft": draft,
+        "prompt_tokens": lens,
         "decode_tokens": decode_tokens,
         "steps_total": len(lens),
         "steps_done": 0,
@@ -287,7 +323,6 @@ def run_benchmark(studio,
 
     def worker() -> None:
         try:
-            bench_api_key = studio.master_rank.active_api_key or studio._configured_api_key()
             auth_headers = {"Authorization": f"Bearer {bench_api_key}"} if bench_api_key else {}
             # Identify served model id
             rm = httpx.get(f"{url}/v1/models", headers=auth_headers, timeout=5.0, trust_env=False)
@@ -396,11 +431,20 @@ def record_external_benchmark(studio, record: dict[str, Any]) -> dict[str, Any]:
         "started_at": record.get("started_at") or time.time(),
         "finished_at": record.get("finished_at") or time.time(),
         "model": str(record.get("model") or "GLM-5.3"),
+        "model_revision": str(record["model_revision"]).strip() if record.get("model_revision") else None,
         "world": int(record.get("world") or 2),
         "tp": int(record.get("tp") or 2),
         "pp": int(record.get("pp") or 1),
         "mode": str(record.get("mode") or "tp"),
+        "context": int(record["context"]) if record.get("context") is not None else None,
+        "parallel": int(record["parallel"]) if record.get("parallel") is not None else None,
         "draft": bool(record.get("draft", True)),
+        "prompt_tokens": (
+            [int(x) for x in record["prompt_tokens"]]
+            if record.get("prompt_tokens")
+            else [int(p.get("target_prompt_tokens") or p.get("prompt_tokens") or 0) for p in points]
+        ),
+        "decode_tokens": int(record["decode_tokens"]) if record.get("decode_tokens") is not None else None,
         "points": points,
         "peak_prefill_tps": peak_pf,
         "avg_decode_tps": avg_dec,

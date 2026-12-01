@@ -65,8 +65,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.slave:
         if bool(args.tls_cert) != bool(args.tls_key):
             p.error("--tls-cert and --tls-key must be provided together")
-        if not loopback and not args.token:
-            p.error("slave mode on a non-loopback address requires --token-file <path> or --token <cluster_secret>")
+        if not args.token:
+            p.error("slave mode requires --token-file <path> or --token <cluster_secret> even on loopback")
         if not loopback and not (args.tls_cert and args.tls_key):
             p.error(
                 "slave mode on a non-loopback address requires TLS (--tls-cert and --tls-key); "

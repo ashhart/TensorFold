@@ -121,7 +121,8 @@ class RankManager:
         binary = bins.get("tensorfold_native")
         if not binary or not Path(binary).is_file():
             raise RuntimeError("tensorfold-native binary not found on this node (expected ~/bin/tensorfold-native)")
-        model_path = str(spec.get("model_path") or "").strip()
+        raw_model_path = str(spec.get("model_path") or "").strip()
+        model_path = os.path.expanduser(raw_model_path) if raw_model_path else ""
         if not model_path or model_path.startswith("-") or not Path(model_path).is_dir():
             raise RuntimeError(f"model directory not found on this node: {model_path}")
 

@@ -218,6 +218,8 @@ export type ClusterPlan = {
   context: number
   parallel: number
   all_fit: boolean
+  native_supported?: boolean
+  unsupported_reasons?: string[]
   effective_bandwidth_gbs: number
   total_cluster_ram_gib: number
   total_weights_gib: number
@@ -243,11 +245,16 @@ export type ClusterBenchmark = {
   started_at: number
   finished_at?: number
   model: string
+  model_revision?: string | null
   world: number
   tp: number
   pp: number
   mode: string
+  context?: number | null
+  parallel?: number | null
   draft: boolean
+  prompt_tokens?: number[]
+  decode_tokens?: number | null
   steps_total?: number
   steps_done?: number
   points: ClusterBenchmarkPoint[]
@@ -267,6 +274,8 @@ export type ClusterDiscoverCandidate = {
   tb5_iface?: string
   tb5_device?: string
   already_added: boolean
+  probed?: boolean
+  probe_error?: string | null
   slave_running: boolean
   ssh_reachable: boolean
   chip: string | null

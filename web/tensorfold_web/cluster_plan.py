@@ -7,6 +7,74 @@ from pathlib import Path
 from typing import Any
 
 GLM53_FULL_INDEXER_LAYERS = [0, 1, 2] + list(range(6, 78, 4))
+NATIVE_MAX_WORLD = 2
+NATIVE_MAX_TP = 2
+NATIVE_MAX_PP = 1
+NATIVE_SUPPORTS_WEIGHTED = False
+
+
+def worker_model_relpath(master_model_path: str) -> str:
+    """Compute a worker-home-relative model path so sync and launch match across different usernames."""
+    p = Path(master_model_path).expanduser()
+    home = Path.home()
+    try:
+        rel = p.resolve().relative_to(home.resolve())
+        if rel.parts:
+            return rel.as_posix()
+    except (OSError, ValueError):
+        pass
+    name = p.name or "model"
+    return f"models/{name}"
+
+
+def resolve_worker_model_path(node: dict[str, Any], master_model_path: str) -> str:
+    """Resolve the model directory path on a specific node, preferring an already installed copy."""
+    if node.get("id") == "master" or node.get("role") == "master":
+        return str(master_model_path)
+    target_name = Path(master_model_path).name
+    for m in node.get("models") or []:
+        if m.get("name") == target_name and m.get("path"):
+            return str(m["path"])
+    rel = worker_model_relpath(master_model_path)
+    home_dir = str(node.get("home_dir") or "").strip().rstrip("/")
+    if home_dir:
+        return f"{home_dir}/{rel}"
+    return f"~/{rel}"
+
+
+def validate_plan_for_native(plan: dict[str, Any]) -> list[str]:
+    """Verify a sharding plan matches what the current native engine executes before stopping any cluster."""
+    reasons: list[str] = []
+    world = int(plan.get("world") or 0)
+    tp = int(plan.get("tp") or 0)
+    pp = int(plan.get("pp") or 0)
+    ranks = plan.get("ranks") or []
+    if world < 1 or len(ranks) != world:
+        reasons.append(f"invalid cluster world size ({world})")
+        return reasons
+    if world > NATIVE_MAX_WORLD:
+        reasons.append(f"native engine supports at most {NATIVE_MAX_WORLD} ranks (plan has {world})")
+    if pp > NATIVE_MAX_PP:
+        reasons.append(f"native engine supports PP={NATIVE_MAX_PP} only (plan has PP={pp})")
+    if tp > NATIVE_MAX_TP:
+        reasons.append(f"native engine supports TP<={NATIVE_MAX_TP} only (plan has TP={tp})")
+    if world == 2 and tp == 2 and pp == 1 and not NATIVE_SUPPORTS_WEIGHTED:
+        r0, r1 = ranks[0], ranks[1]
+        equal_slices = (
+            r0.get("layer_count") == r1.get("layer_count")
+            and r0.get("head_count") == r1.get("head_count")
+            and r0.get("moe_channels") == r1.get("moe_channels")
+            and (r0["dense_range"][1] - r0["dense_range"][0]) == (r1["dense_range"][1] - r1["dense_range"][0])
+            and (r0["vocab_range"][1] - r0["vocab_range"][0]) == (r1["vocab_range"][1] - r1["vocab_range"][0])
+        )
+        if not equal_slices:
+            reasons.append("native engine requires an equal 2-rank split (weighted/unequal ranges are unsupported)")
+    if world == 2:
+        for rp in ranks:
+            links = (rp.get("rank_json") or {}).get("links") or []
+            if len(links) != 1:
+                reasons.append(f"rank {rp.get('rank')} has {len(links)} links; native 2-rank engine requires 1 link")
+    return reasons
 
 
 def is_glm53_full_layer(layer: int) -> bool:
@@ -89,10 +157,14 @@ def model_geometry(studio, model_path: str) -> dict[str, Any]:
 
     # Estimate exact checkpoint bytes (prefer real index/disk size, else known GLM-5.3 FP8 = 703.77 GiB)
     total_weight_bytes = 0
+    revision = str(cfg.get("_commit_hash") or cfg.get("revision") or "").strip() or None
     dl_file = p / ".download_status.json"
     if dl_file.is_file():
         try:
-            total_weight_bytes = int(json.loads(dl_file.read_text()).get("total_bytes") or 0)
+            dl_doc = json.loads(dl_file.read_text())
+            total_weight_bytes = int(dl_doc.get("total_bytes") or 0)
+            if not revision:
+                revision = str(dl_doc.get("revision") or dl_doc.get("commit") or "").strip() or None
         except (OSError, ValueError):
             pass
     if total_weight_bytes == 0 and p.is_dir():
@@ -113,6 +185,7 @@ def model_geometry(studio, model_path: str) -> dict[str, Any]:
     return {
         "name": p.name or "GLM-5.3",
         "path": str(p),
+        "revision": revision,
         "model_type": model_type,
         "num_layers": n_layers,
         "num_dense_layers": n_dense_layers,
@@ -193,23 +266,29 @@ def plan_cluster(studio,
         if world == 1:
             tp, pp = 1, 1
         elif hetero and world >= 2:
-            # Heterogeneous nodes can use proportional TP (or PP if very skewed)
-            tp, pp = (1, world) if (max(rams) / min(rams)) > 2.5 else (world, 1)
+            # Heterogeneous nodes use equal TP2 when native weighted splits are unavailable, else proportional TP/PP
+            if world == 2 and not NATIVE_SUPPORTS_WEIGHTED:
+                tp, pp = 2, 1
+            else:
+                tp, pp = (1, world) if (max(rams) / min(rams)) > 2.5 else (world, 1)
         else:
             # Full TB5 mesh with identical RAM: pure TP maximizes BOTH decode & prefill!
             tp, pp = world, 1
 
-    # Compute normalized compute/memory weights per node (allows heterogeneous splits!)
+    # Compute normalized compute/memory weights per node (keep equal split for 2-rank auto when native requires it)
     raw_w: list[float] = []
-    for n in selected:
-        if custom_weights and n["id"] in custom_weights and custom_weights[n["id"]] > 0:
-            raw_w.append(float(custom_weights[n["id"]]))
-        else:
-            ram_gb = max(16.0, n["hardware"].get("ram_total_bytes", 0) / (1024**3))
-            bw = max(64.0, float(n["hardware"].get("memory_bandwidth_gbs", 100.0)))
-            w_override = float(n.get("weight", 1.0))
-            # Blend RAM capacity & memory bandwidth for heterogeneous balance
-            raw_w.append(((ram_gb * 0.6) + (bw * 0.4)) * w_override)
+    if world == 2 and mode == "auto" and not custom_weights and not NATIVE_SUPPORTS_WEIGHTED:
+        raw_w = [1.0, 1.0]
+    else:
+        for n in selected:
+            if custom_weights and n["id"] in custom_weights and custom_weights[n["id"]] > 0:
+                raw_w.append(float(custom_weights[n["id"]]))
+            else:
+                ram_gb = max(16.0, n["hardware"].get("ram_total_bytes", 0) / (1024**3))
+                bw = max(64.0, float(n["hardware"].get("memory_bandwidth_gbs", 100.0)))
+                w_override = float(n.get("weight", 1.0))
+                # Blend RAM capacity & memory bandwidth for heterogeneous balance
+                raw_w.append(((ram_gb * 0.6) + (bw * 0.4)) * w_override)
 
     # Partition layers across PP stages (snapping to full DSA indexer layers for GLM-5.3!)
     n_layers = geo["num_layers"]
@@ -320,6 +399,11 @@ def plan_cluster(studio,
             }
             for p in peers_cfg
         ]
+        worker_home = str(node.get("home_dir") or "").strip().rstrip("/")
+        worker_lib = (node.get("binaries") or {}).get("mcdma_lib") or (
+            f"{worker_home}/lib/libmcdma-fabric.dylib" if worker_home else str(Path.home() / "lib" / "libmcdma-fabric.dylib")
+        )
+        worker_model_path = resolve_worker_model_path(node, model_path)
         rank_json: dict[str, Any] = {
             "rank": r,
             "ranks": world,
@@ -327,7 +411,7 @@ def plan_cluster(studio,
             "pp": pp,
             "tp_rank": tp_r,
             "pp_rank": pp_r,
-            "library": str(Path.home() / "lib" / "libmcdma-fabric.dylib"),
+            "library": worker_lib,
             "links": links_cfg,
             "layer_range": [l0, l1],
             "head_range": [h_lo, h_hi],
@@ -342,6 +426,7 @@ def plan_cluster(studio,
             "node_id": node["id"],
             "name": node["name"],
             "role": node["role"],
+            "model_path": worker_model_path,
             "color": node["color"],
             "chip": node["hardware"].get("chip"),
             "gpu_cores": node["hardware"].get("gpu_cores", 0),
@@ -423,7 +508,7 @@ def plan_cluster(studio,
     all_fit = all(rp["fits"] for rp in ranks_plan)
     is_hetero = len({rp["share_pct"] for rp in ranks_plan}) > 1 or len({rp["ram_total_gib"] for rp in ranks_plan}) > 1
 
-    return {
+    plan = {
         "model": geo,
         "mode": mode,
         "resolved_mode": "single" if world == 1 else ("hybrid" if tp > 1 and pp > 1 else ("tp" if tp > 1 else "pp")),
@@ -442,3 +527,7 @@ def plan_cluster(studio,
         "ranks": ranks_plan,
         "layers": layer_map,
     }
+    unsupported = validate_plan_for_native(plan)
+    plan["native_supported"] = len(unsupported) == 0
+    plan["unsupported_reasons"] = unsupported
+    return plan

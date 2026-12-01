@@ -19,8 +19,11 @@ def install(app, studio: ClusterStudio) -> None:
         return studio.state()
 
     @app.post("/api/cluster/discover")
-    def cluster_discover():
-        return {"candidates": studio.discover_peers()}
+    def cluster_discover(body: dict[str, Any] | None = None):
+        probe_hosts = body.get("probe_hosts") if isinstance(body, dict) else None
+        if probe_hosts is not None and not isinstance(probe_hosts, list):
+            raise HTTPException(400, "probe_hosts must be a list of host strings")
+        return {"candidates": studio.discover_peers(probe_hosts=probe_hosts)}
 
     @app.post("/api/cluster/ssh/test")
     def cluster_ssh_test(body: dict[str, Any]):
@@ -153,6 +156,7 @@ def install(app, studio: ClusterStudio) -> None:
                 draft=bool(body.get("draft", True)),
                 label=body.get("label"),
                 engine_url=body.get("engine_url"),
+                api_key=str(body["api_key"]).strip() if body.get("api_key") else None,
             )
         except Exception as exc:
             raise HTTPException(400, str(exc)) from exc

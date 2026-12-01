@@ -14,7 +14,9 @@ type Props = {
 export default function ClusterSetupModal({ open, joinCommand, clusterToken, onClose, onAdded, toast }: Props) {
   const [tab, setTab] = useState<'discover' | 'ssh' | 'manual'>('discover')
   const [discovering, setDiscovering] = useState(false)
+  const [probing, setProbing] = useState(false)
   const [candidates, setCandidates] = useState<ClusterDiscoverCandidate[]>([])
+  const [selectedHosts, setSelectedHosts] = useState<Record<string, boolean>>({})
   const [bootstrapping, setBootstrapping] = useState<Record<string, boolean>>({})
 
   // SSH form
@@ -31,18 +33,32 @@ export default function ClusterSetupModal({ open, joinCommand, clusterToken, onC
   const [manualName, setManualName] = useState('')
   const [manualToken, setManualToken] = useState(clusterToken)
 
-  const runDiscover = () => {
+  const listCandidates = () => {
     setDiscovering(true)
     api.clusterDiscover()
       .then((r) => setCandidates(r.candidates))
-      .catch((e) => toast(`Discovery failed: ${e}`, 'bad'))
+      .catch((e) => toast(`Candidate listing failed: ${e}`, 'bad'))
       .finally(() => setDiscovering(false))
+  }
+
+  const probeHosts = (hosts: string[]) => {
+    if (hosts.length === 0) return
+    setProbing(true)
+    api.clusterDiscover({ probe_hosts: hosts })
+      .then((r) => setCandidates(r.candidates))
+      .catch((e) => toast(`Probe failed: ${e}`, 'bad'))
+      .finally(() => setProbing(false))
+  }
+
+  const toggleSelectHost = (sshHost: string) => {
+    setSelectedHosts((prev) => ({ ...prev, [sshHost]: !prev[sshHost] }))
   }
 
   useEffect(() => {
     if (open) {
       setManualToken(clusterToken)
-      runDiscover()
+      setSelectedHosts({})
+      listCandidates()
     }
   }, [open, clusterToken])
 
@@ -61,7 +77,7 @@ export default function ClusterSetupModal({ open, joinCommand, clusterToken, onC
       })
       toast(`${c.hostname || c.name} bootstrapped in Slave mode!`)
       onAdded()
-      runDiscover()
+      listCandidates()
     } catch (e) {
       toast(`Bootstrap failed for ${c.name}: ${e}`, 'bad')
     } finally {
@@ -133,6 +149,7 @@ export default function ClusterSetupModal({ open, joinCommand, clusterToken, onC
   }
 
   const readyToAdd = candidates.filter((c) => c.ssh_reachable && !c.already_added)
+  const chosenHosts = candidates.filter((c) => selectedHosts[c.ssh_host]).map((c) => c.ssh_host)
 
   return (
     <div className="cs-modal-backdrop" onClick={onClose}>
@@ -140,14 +157,14 @@ export default function ClusterSetupModal({ open, joinCommand, clusterToken, onC
         <div className="cs-panel-head">
           <div>
             <h2 className="cs-panel-title">Add Slave Nodes · Easy 1-2-3 Setup</h2>
-            <p className="cs-panel-sub">Auto-discover TB5 peers, bootstrap over SSH in one click, or attach a remote <code>--slave</code> daemon</p>
+            <p className="cs-panel-sub">Select TB5 or SSH candidates to verify via <code>known_hosts</code>, bootstrap over SSH, or attach a remote <code>--slave</code> daemon</p>
           </div>
           <button className="cs-btn sm" onClick={onClose}>Close</button>
         </div>
 
         <div className="cs-seg">
           <button className={tab === 'discover' ? 'active' : ''} onClick={() => setTab('discover')}>
-            1. Auto-Discover TB5 / SSH
+            1. Select &amp; Probe TB5 / SSH
           </button>
           <button className={tab === 'ssh' ? 'active' : ''} onClick={() => setTab('ssh')}>
             2. Bootstrap via SSH
@@ -159,13 +176,20 @@ export default function ClusterSetupModal({ open, joinCommand, clusterToken, onC
 
         {tab === 'discover' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: '0.8rem', color: 'var(--ink2)' }}>
-                Scanning direct Thunderbolt 5 <code>/30</code> subnets &amp; <code>~/.ssh/config</code>…
+                Listed passively from local TB5 <code>/30</code> subnets &amp; <code>~/.ssh/config</code>. Select hosts before probing (strict <code>known_hosts</code> check).
               </span>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button className="cs-btn sm" disabled={discovering} onClick={runDiscover}>
-                  {discovering ? 'Scanning…' : 'Rescan'}
+                <button className="cs-btn sm" disabled={discovering} onClick={listCandidates}>
+                  {discovering ? 'Listing…' : 'Refresh List'}
+                </button>
+                <button
+                  className="cs-btn sm"
+                  disabled={probing || chosenHosts.length === 0}
+                  onClick={() => probeHosts(chosenHosts)}
+                >
+                  {probing ? 'Probing…' : `Probe Selected (${chosenHosts.length})`}
                 </button>
                 {readyToAdd.length > 0 && (
                   <button className="cs-btn sm primary" onClick={bootstrapAll}>
@@ -183,28 +207,55 @@ export default function ClusterSetupModal({ open, joinCommand, clusterToken, onC
 
             {candidates.map((c) => (
               <div key={c.ssh_host} className="cs-cand-row">
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: 7 }}>
-                    <span>{c.hostname || c.name}</span>
-                    <span style={{ fontFamily: 'var(--mono)', fontSize: '0.75rem', color: 'var(--ink3)' }}>{c.host}</span>
-                    {c.ssh_reachable ? <span className="cs-badge good">SSH OK</span> : <span className="cs-badge bad">No SSH</span>}
-                    {c.slave_running && <span className="cs-badge master">Slave Active</span>}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--ink3)', marginTop: 2 }}>
-                    {c.source}{c.chip ? ` · ${c.chip}` : ''}{c.ram_gb ? ` · ${c.ram_gb} GB` : ''}
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${c.ssh_host}`}
+                    checked={Boolean(selectedHosts[c.ssh_host])}
+                    onChange={() => toggleSelectHost(c.ssh_host)}
+                    style={{ marginTop: 4 }}
+                  />
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                      <span>{c.hostname || c.name}</span>
+                      <span style={{ fontFamily: 'var(--mono)', fontSize: '0.75rem', color: 'var(--ink3)' }}>{c.host}</span>
+                      {!c.probed ? (
+                        <span className="cs-badge">Not Probed</span>
+                      ) : c.ssh_reachable ? (
+                        <span className="cs-badge good">SSH OK</span>
+                      ) : (
+                        <span className="cs-badge bad">SSH Failed</span>
+                      )}
+                      {c.slave_running && <span className="cs-badge master">Slave Active</span>}
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--ink3)', marginTop: 2 }}>
+                      {c.source}{c.chip ? ` · ${c.chip}` : ''}{c.ram_gb ? ` · ${c.ram_gb} GB` : ''}
+                      {c.probe_error ? ` · ${c.probe_error}` : ''}
+                    </div>
                   </div>
                 </div>
-                {c.already_added ? (
-                  <span className="cs-badge good">Linked ✓</span>
-                ) : (
-                  <button
-                    className="cs-btn sm primary"
-                    disabled={!c.ssh_reachable || Boolean(bootstrapping[c.ssh_host])}
-                    onClick={() => bootstrapCandidate(c)}
-                  >
-                    {bootstrapping[c.ssh_host] ? 'Bootstrapping…' : 'Bootstrap Slave'}
-                  </button>
-                )}
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  {!c.already_added && (
+                    <button
+                      className="cs-btn sm"
+                      disabled={probing}
+                      onClick={() => probeHosts([c.ssh_host])}
+                    >
+                      Probe
+                    </button>
+                  )}
+                  {c.already_added ? (
+                    <span className="cs-badge good">Linked ✓</span>
+                  ) : (
+                    <button
+                      className="cs-btn sm primary"
+                      disabled={!c.ssh_reachable || Boolean(bootstrapping[c.ssh_host])}
+                      onClick={() => bootstrapCandidate(c)}
+                    >
+                      {bootstrapping[c.ssh_host] ? 'Bootstrapping…' : 'Bootstrap Slave'}
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

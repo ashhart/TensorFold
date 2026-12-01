@@ -476,6 +476,7 @@ def collect_local_telemetry(rank_manager: RankManager | None = None, role: str =
     return {
         "hostname": hw["hostname"],
         "fqdn": hw["fqdn"],
+        "home_dir": str(Path.home()),
         "role": role,
         "uptime_s": round(time.time() - _START_TIME, 1),
         "timestamp": time.time(),
