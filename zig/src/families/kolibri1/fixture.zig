@@ -191,7 +191,7 @@ pub fn toBf16(x: f32) u16 {
 }
 
 /// The layer numbers of `s`'s dense layers, or of its indexed layers with their own cache, comma-separated.
-fn list(w: *std.Io.Writer, s: Shape, which: enum { dense, owner }) !void {
+fn layerList(w: *std.Io.Writer, s: Shape, which: enum { dense, owner }) !void {
     var first = true;
     for (s.full, 0..) |f, i| if (if (which == .dense) isDense(s, i) else f and source(s, i) == null) {
         try w.print("{s}{d}", .{ if (first) "" else ", ", i });
@@ -214,11 +214,11 @@ pub fn configText(a: std.mem.Allocator, s: Shape) ![]u8 {
     try w.writeAll("]");
     if (s.v11) { // the released 1.1's index fields; index_layers: the indexed layers that keep their own cache
         try w.print(", \"mlp_only_intermediate_size\": {d}, \"mlp_only_layers\": [", .{s.dense_width});
-        try list(w, s, .dense);
+        try layerList(w, s, .dense);
         try w.writeAll("], \"kv_source_layers\": [");
         for (0..s.full.len) |i| try w.print("{s}{d}", .{ if (i == 0) "" else ", ", source(s, i) orelse i });
         try w.writeAll("], \"index_layers\": [");
-        try list(w, s, .owner);
+        try layerList(w, s, .owner);
         try w.writeAll("], \"index_topk\": 2048, \"index_pool_size\": 16384, \"index_compression\": 16, \"index_num_heads\": 12, ");
         try w.writeAll("\"index_num_local_tokens\": 128, \"index_num_sink_tokens\": 8, \"kv_cache_qat\": true");
     }

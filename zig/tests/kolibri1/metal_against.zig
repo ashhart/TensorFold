@@ -174,7 +174,7 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
     }
     const device = try mtl.Device.init();
     defer device.deinit();
-    var ok = try fp4Rows(a, gpa, io, dd, man, device, ctl.fp4);
+    var ok = real or try fp4Rows(a, gpa, io, dd, man, device, ctl.fp4); // nvfp4.out: seeded dumps only
     exact.plant_cache = plant == .@"cache:1";
     const layer = [_]@TypeOf(dump.cases[0]){.{ .name = "real", .shape = .{}, .exact = false }};
     for (if (real) &layer else &dump.cases) |cs| {
