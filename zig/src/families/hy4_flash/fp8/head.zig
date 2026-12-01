@@ -124,7 +124,7 @@ pub const Top = struct {
         if (c.hc_mult != streams or c.hidden % 64 != 0) return error.UnsupportedShapes;
         const share = try partition.vocab(c, at.rank, at.world);
         if (t.norm.dtype != .bf16 or t.norm.dim(0) != c.hidden) return error.UnexpectedTensor;
-        if (t.head.dtype != .bf16 or t.head.dim(0) != c.vocab or t.head.dim(1) != c.hidden) return error.UnexpectedTensor;
+        if ((t.head.dtype != .bf16 and t.head.dtype != .f32) or t.head.dim(0) != c.vocab or t.head.dim(1) != c.hidden) return error.UnexpectedTensor;
         var hc_fn = try DeviceBuffer.fromHost(d, t.hc_head.fn_.bytes);
         errdefer hc_fn.free();
         var hc_base = try DeviceBuffer.fromHost(d, t.hc_head.base.bytes);
@@ -134,8 +134,10 @@ pub const Top = struct {
         var norm = try DeviceBuffer.fromHost(d, t.norm.bytes);
         errdefer norm.free();
         const row_bytes = c.hidden * 2;
-        const lm_slice = t.head.bytes[share.lo * row_bytes ..][0 .. share.len * row_bytes];
-        var lm_head = try DeviceBuffer.fromHost(d, lm_slice);
+        var lm_head = if (t.head.dtype == .bf16)
+            try DeviceBuffer.fromHost(d, t.head.bytes[share.lo * row_bytes ..][0 .. share.len * row_bytes])
+        else
+            try narrowed(d, t.head.bytes[share.lo * row_bytes * 2 ..][0 .. share.len * row_bytes * 2]);
         errdefer lm_head.free();
         const rows = try cuda_rows.Rows.load(d);
         return .{
@@ -190,6 +192,39 @@ pub const Top = struct {
         try w.logitsFromHidden(ops, s, h, logits_out, out_stride, rows);
     }
 };
+
+/// An fp32 tensor's bytes (an NVFP4 build's widened lm_head rows) narrowed to `out` bf16, refusing any lossy value.
+pub fn narrowRows(f32_bytes: []const u8, out: []u16) !void {
+    if (f32_bytes.len != out.len * 4) return error.UnexpectedTensor;
+    for (out, 0..) |*o, i| o.* = try narrowExact(std.mem.readInt(u32, f32_bytes[i * 4 ..][0..4], .little));
+}
+
+/// fp32 bits whose low half is zero, as their bf16: a widened bf16 comes back as it was; anything else is refused.
+fn narrowExact(b: u32) !u16 {
+    if (b & 0xFFFF != 0) return error.LossyHead;
+    return @truncate(b >> 16);
+}
+
+test "narrowExact returns a widened bf16 and refuses an fp32 with low bits" {
+    try std.testing.expectEqual(@as(u16, 0x3F80), try narrowExact(0x3F80_0000));
+    try std.testing.expectEqual(@as(u16, 0xBF00), try narrowExact(0xBF00_0000));
+    try std.testing.expectError(error.LossyHead, narrowExact(0x3F80_0001));
+}
+
+/// An fp32 head (an NVFP4 build's) as bf16 on the device; refused unless every value is a bf16 widened (exact).
+fn narrowed(d: *const cuda.Driver, f32s: []const u8) !DeviceBuffer {
+    var out = try DeviceBuffer.alloc(d, f32s.len / 2);
+    errdefer out.free();
+    var chunk: [4096]u16 = undefined;
+    var at: usize = 0;
+    while (at < f32s.len / 4) {
+        const n = @min(chunk.len, f32s.len / 4 - at);
+        for (chunk[0..n], 0..) |*o, i| o.* = try narrowExact(std.mem.readInt(u32, f32s[(at + i) * 4 ..][0..4], .little));
+        try out.upload(at * 2, std.mem.sliceAsBytes(chunk[0..n]));
+        at += n;
+    }
+    return out;
+}
 
 /// Both ends of the backbone on one rank (`Embed` + `Top`), matching `memory.topBytes` byte for byte.
 pub const Head = struct {

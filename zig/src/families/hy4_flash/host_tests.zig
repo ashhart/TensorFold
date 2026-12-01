@@ -16,6 +16,7 @@ test {
     _ = @import("forward.zig");
     _ = @import("exl3_weights.zig");
     _ = @import("fp8_weights_test.zig");
+    _ = @import("fp8_weights_nvfp4_test.zig");
     _ = @import("nvfp4_weights_test.zig");
     _ = @import("fp8_pack_test.zig");
     _ = @import("vision_config_test.zig");

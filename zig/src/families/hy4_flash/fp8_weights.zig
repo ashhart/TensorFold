@@ -9,6 +9,10 @@ const Tensor = core.checkpoint.Tensor;
 const Checkpoint = core.checkpoint.Checkpoint;
 const fp8 = core.quant.fp8;
 
+/// A ModelOpt NVFP4 build's MLP tensors; everything else maps as the FP8 release's does.
+pub const nvfp4 = @import("fp8_weights_nvfp4.zig");
+pub const Stored = nvfp4.Stored;
+
 /// A projection [n, k] as stored: bf16 alone, or e4m3 codes with bf16 scale_inv [ceil(n/128), ceil(k/128)].
 pub const Proj = union(enum) {
     bf16: Tensor,
@@ -65,7 +69,8 @@ pub const Moe = struct {
 };
 
 pub const Engram = struct {
-    table: Tensor,
+    table: Tensor, // bf16 [rows, 96]; an NVFP4 build's e4m3 rows
+    table_scale: ?Tensor = null, // an NVFP4 build's bf16 scale_inv a row
     map: Tensor,
     head_norms: [engram.columns]Tensor,
     value: Tensor,
@@ -84,11 +89,11 @@ pub const Layer = struct {
     hc_attn: Hc,
     hc_mlp: Hc,
     attn: Attn,
-    mlp: union(enum) { dense: Dense, moe: Moe },
+    mlp: union(enum) { dense: Dense, moe: Moe, dense4: nvfp4.Ffn, moe4: nvfp4.Moe },
     engram: ?Engram,
 };
 
-/// The tensors outside the decoder layers.
+/// The tensors outside the decoder layers; `head` bf16, or an NVFP4 build's fp32 (bf16 values widened).
 pub const Top = struct { embed: Tensor, norm: Tensor, head: Tensor, hc_head: Hc };
 
 pub const Map = struct {
@@ -121,6 +126,12 @@ const Names = struct {
 
     fn f32s(self: *Names, shape: []const usize, comptime fmt: []const u8, args: anytype) !Tensor {
         return self.t(.f32, shape, fmt, args);
+    }
+
+    /// An fp32 vector the NVFP4 build may store as bf16 (ModelOpt's export narrows some); loaders widen it exactly.
+    fn f32OrBf(self: *Names, shape: []const usize, comptime fmt: []const u8, args: anytype) !Tensor {
+        const stored = try self.ck.get(try self.name(fmt, args));
+        return self.t(if (stored.dtype == .bf16) .bf16 else .f32, shape, fmt, args);
     }
 
     /// Read `module` [n, k] in whichever format its tensors store: bf16 alone, or e4m3 with bf16 scale_inv.
@@ -182,7 +193,7 @@ fn indexer(nm: *Names, text: Text) !Indexer {
         .token_key_norm = try nm.bf(&.{n}, p ++ "token_key_norm.weight", .{}),
         .values = try nm.f32s(&.{ n, n }, p ++ "key_value_projection.weight", .{}),
         .gates = try nm.f32s(&.{ n, n }, p ++ "key_gate_projection.weight", .{}),
-        .key_norm = try nm.f32s(&.{n}, p ++ "key_norm.weight", .{}),
+        .key_norm = try nm.f32OrBf(&.{n}, p ++ "key_norm.weight", .{}),
         .ape = try nm.f32s(&.{ text.compressed_indexer_compress_ratio, n }, p ++ "intra_group_ape", .{}),
     };
 }
@@ -211,7 +222,7 @@ fn moe(nm: *Names, text: Text) !Moe {
     };
 }
 
-fn engramTensors(nm: *Names, text: Text, number: u32) !Engram {
+fn engramTensors(nm: *Names, text: Text, number: u32, stored: Stored) !Engram {
     if (text.hc_mult != 4) return error.BadArchitecture;
     const p = "engram_layer.";
     const d: usize = text.hidden_size;
@@ -219,7 +230,14 @@ fn engramTensors(nm: *Names, text: Text, number: u32) !Engram {
     const k: usize = engram.columns * head_dim;
     const rows = try text.engramRows(number);
     var g: Engram = undefined;
-    g.table = try nm.bf(&.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{});
+    g.table_scale = null;
+    switch (stored) {
+        .fp8 => g.table = try nm.bf(&.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{}),
+        .nvfp4 => {
+            g.table = try nm.t(.f8_e4m3, &.{ rows, head_dim }, p ++ "multi_head_embedding.embedding.weight", .{});
+            g.table_scale = try nm.bf(&.{rows}, p ++ "multi_head_embedding.embedding.weight_scale_inv", .{});
+        },
+    }
     g.map = try nm.t(.i32, &.{text.engram_lookup_table_size}, p ++ "lookup_table", .{});
     for (&g.head_norms, 0..) |*n, h| n.* = try nm.bf(&.{head_dim}, p ++ "lookup_per_head_norms.{d}.weight", .{h});
     g.value = try nm.bf(&.{ d, k }, p ++ "value_proj.weight", .{});
@@ -237,6 +255,11 @@ fn engramTensors(nm: *Names, text: Text, number: u32) !Engram {
 
 /// Read zero-based layer `i`'s W8A16 checkpoint tensors.
 pub fn layer(ck: *Checkpoint, text: Text, i: usize) !Layer {
+    return layerAs(ck, text, i, .fp8);
+}
+
+/// Read zero-based layer `i`'s tensors as `stored` keeps them: NVFP4 MLPs and Engram rows, the rest as the release.
+pub fn layerAs(ck: *Checkpoint, text: Text, i: usize, stored: Stored) !Layer {
     var nm: Names = .{ .ck = ck, .i = i };
     const d: usize = text.hidden_size;
     const one_based: u32 = @intCast(i + 1);
@@ -247,24 +270,32 @@ pub fn layer(ck: *Checkpoint, text: Text, i: usize) !Layer {
         .hc_attn = try nm.hc(text, "hc_attn_layer"),
         .hc_mlp = try nm.hc(text, "hc_mlp_layer"),
         .attn = try attn(&nm, text),
-        .mlp = if (text.mlp_layer_types[i] == .dense) .{ .dense = .{
+        .mlp = if (stored == .nvfp4) (if (text.mlp_layer_types[i] == .dense)
+            .{ .dense4 = try nvfp4.dense(ck, text, i) }
+        else
+            .{ .moe4 = try nvfp4.moe(ck, text, i) }) else if (text.mlp_layer_types[i] == .dense) .{ .dense = .{
             .gate = try nm.bf(&.{ text.intermediate_size, d }, "mlp.gate_proj.weight", .{}),
             .up = try nm.bf(&.{ text.intermediate_size, d }, "mlp.up_proj.weight", .{}),
             .down = try nm.bf(&.{ d, text.intermediate_size }, "mlp.down_proj.weight", .{}),
             .post_norm = try nm.bf(&.{d}, "mlp.post_fc2_norm.weight", .{}),
         } } else .{ .moe = try moe(&nm, text) },
-        .engram = if (has_engram) try engramTensors(&nm, text, one_based) else null,
+        .engram = if (has_engram) try engramTensors(&nm, text, one_based, stored) else null,
     };
 }
 
 /// Read the top-level embeddings, final norm, lm_head, and hc_head tensors.
 pub fn top(ck: *Checkpoint, text: Text) !Top {
+    return topAs(ck, text, .fp8);
+}
+
+/// `top` for a `stored` build: an NVFP4 build keeps lm_head as fp32 (head.zig narrows it, refusing a lossy value).
+pub fn topAs(ck: *Checkpoint, text: Text, stored: Stored) !Top {
     const m: usize = text.hc_mult;
     const d: usize = text.hidden_size;
     return .{
         .embed = try ck.expect("model.embed_tokens.weight", .bf16, &.{ text.vocab_size, d }),
         .norm = try ck.expect("model.norm.weight", .bf16, &.{d}),
-        .head = try ck.expect("lm_head.weight", .bf16, &.{ text.vocab_size, d }),
+        .head = try ck.expect("lm_head.weight", if (stored == .nvfp4) .f32 else .bf16, &.{ text.vocab_size, d }),
         .hc_head = .{
             .fn_ = try ck.expect("model.hc_head.hc_head_fn", .f32, &.{ m, m * d }),
             .base = try ck.expect("model.hc_head.hc_head_base", .f32, &.{m}),
@@ -273,11 +304,28 @@ pub fn top(ck: *Checkpoint, text: Text) !Top {
     };
 }
 
+/// The first MoE layer's routed experts name the build's storage: fused e4m3 tensors, or ModelOpt's per expert.
+pub fn checkStored(ck: *Checkpoint, text: Text, stored: Stored) !void {
+    const first = std.mem.indexOfScalar(@TypeOf(text.mlp_layer_types[0]), text.mlp_layer_types, .sparse) orelse return;
+    var buf: [80]u8 = undefined;
+    const name = switch (stored) {
+        .fp8 => try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.gate_up_proj", .{first}),
+        .nvfp4 => try std.fmt.bufPrint(&buf, "model.layers.{d}.mlp.experts.0.gate_proj.weight", .{first}),
+    };
+    if (!ck.has(name)) return error.UnsupportedQuantization;
+}
+
 /// Map every backbone tensor and mark DFly2 and vision prefixes as skipped on purpose.
 pub fn mapped(gpa: std.mem.Allocator, ck: *Checkpoint, text: Text) !Map {
-    const m: Map = .{ .gpa = gpa, .top = try top(ck, text), .layers = try gpa.alloc(Layer, text.num_hidden_layers) };
+    return mappedAs(gpa, ck, text, .fp8);
+}
+
+/// `mapped` for a `stored` build.
+pub fn mappedAs(gpa: std.mem.Allocator, ck: *Checkpoint, text: Text, stored: Stored) !Map {
+    try checkStored(ck, text, stored);
+    const m: Map = .{ .gpa = gpa, .top = try topAs(ck, text, stored), .layers = try gpa.alloc(Layer, text.num_hidden_layers) };
     errdefer gpa.free(m.layers);
-    for (m.layers, 0..) |*l, i| l.* = try layer(ck, text, i);
+    for (m.layers, 0..) |*l, i| l.* = try layerAs(ck, text, i, stored);
     try ck.skip("model.dfly_layers.");
     try ck.skip("vit.");
     return m;
@@ -285,7 +333,12 @@ pub fn mapped(gpa: std.mem.Allocator, ck: *Checkpoint, text: Text) !Map {
 
 /// Map the W8A16 backbone and refuse any unmapped checkpoint tensor, naming it in `why` when given.
 pub fn map(gpa: std.mem.Allocator, ck: *Checkpoint, text: Text, why: ?*core.modelopt.Why) !Map {
-    var m = try mapped(gpa, ck, text);
+    return mapAs(gpa, ck, text, .fp8, why);
+}
+
+/// `map` for a `stored` build.
+pub fn mapAs(gpa: std.mem.Allocator, ck: *Checkpoint, text: Text, stored: Stored, why: ?*core.modelopt.Why) !Map {
+    var m = try mappedAs(gpa, ck, text, stored);
     errdefer m.deinit();
     if (why) |w| for (ck.files.items) |*file| for (file.names.keys()) |key| if (!ck.used.contains(key)) {
         w.set("unused checkpoint tensor {s}", .{key});
