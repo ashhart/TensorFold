@@ -10,8 +10,14 @@ fn equal(source: []const u8, bytes: usize, expected: []const u8) !void {
 }
 fn expectConsistentPositionInputs(declaration: []const u8) !void {
     const open = std.mem.indexOfScalar(u8, declaration, '(').?;
-    const close = std.mem.indexOf(u8, declaration, ") {").?;
-    var params = std.mem.splitScalar(u8, declaration[open + 1 .. close], ',');
+    var close = open + 1;
+    var depth: usize = 1;
+    while (close < declaration.len and depth != 0) : (close += 1) {
+        if (declaration[close] == '(') depth += 1;
+        if (declaration[close] == ')') depth -= 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), depth);
+    var params = std.mem.splitScalar(u8, declaration[open + 1 .. close - 1], ',');
     var width: ?u8 = null;
     while (params.next()) |param| {
         const positional = std.mem.indexOf(u8, param, "thread_position_in_") != null or
@@ -34,12 +40,23 @@ test "every assembled glue kernel uses one scalar or vector width for positional
             try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, ink.glue, "uint t [[thread_position_in_threadgroup]], uint2 at [[threadgroup_position_in_grid]]"));
         }
     }
+    rest = ink.glue;
+    while (std.mem.indexOf(u8, rest, "[[kernel,")) |start| {
+        const at = std.mem.indexOfPos(u8, rest, start, "void ").?;
+        rest = rest[at + "void ".len ..];
+        try expectConsistentPositionInputs(rest);
+    }
+}
+test "position widths cover prototypes and multiline definitions and refuse mixed vectors" {
+    try expectConsistentPositionInputs("prototype(uint3, uint, uint);");
+    try expectConsistentPositionInputs("templated(uint3 g [[threadgroup_position_in_grid]], uint3 p [[thread_position_in_grid]])\n{}");
+    try std.testing.expectError(error.TestUnexpectedResult, expectConsistentPositionInputs("bad(uint3 g [[threadgroup_position_in_grid]], uint2 p [[thread_position_in_grid]]) {}"));
 }
 test "every current generated Inkling and LFM2 library is byte-identical to supplied main" {
     try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
     try equal(ink.prompt_attention, 36507, "2e690463846a822b5c087139eaa3dfbc9a980caa7753e36cb3562afc88a17abd");
     try equal(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
-    try equal(ink.glue, 41376, "d314051ebd95a9684bdc83aa639224d1659d970fea54b4d9197fc1733db61ca3");
+    try equal(ink.glue, 47218, "95a35aec011522752bffc2d682180591db1b7927223036e742bf2cc13a248b04");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
     try equal(ink.dense_mma, 5389, "6d0b015dd66035efbd110ae4d8dd690ca677ed9c500a83837aee7269161b334a");
