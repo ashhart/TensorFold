@@ -3,6 +3,8 @@ const config = @import("config.zig");
 const part = @import("partition.zig");
 
 const Config = config.Config;
+/// The build's MLP storage: the W8A16 release, or the ModelOpt NVFP4 build (hf_quant_config.json).
+pub const Stored = @import("../fp8_weights.zig").Stored;
 
 /// A 128 x 128 block scale's bytes: bf16 as the checkpoint stores it, fp32 as the GPU packs hold it.
 pub const Scale = enum(usize) { stored = 2, packed_ = 4 };
@@ -17,32 +19,53 @@ pub fn projBytes(f: Format, n: usize, k: usize, scale: Scale) usize {
     };
 }
 
-/// The release's formats: layer 0's attention is all bf16; later layers keep q_b, linear_gate and o_proj in e4m3.
-fn attnFormat(layer: usize) Format {
-    return if (layer == 0) .bf16 else .fp8;
+/// An [n, k] NVFP4 projection: codes and a scale a 16 inputs, two fp32 scalars stored; packed: rows to 128, no scalars.
+pub fn lane4Bytes(n: usize, k: usize, scale: Scale) usize {
+    const rows = if (scale == .stored) n else (n + 127) / 128 * 128;
+    return rows * k / 2 + rows * k / 16 + if (scale == .stored) @as(usize, 8) else 0;
 }
 
-fn attnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale) !usize {
+/// One routed NVFP4 expert, width `w` over `l` inputs: gate, up and down blocks, 3 global scales (6 fp32 stored).
+pub fn expert4Bytes(w: usize, l: usize, scale: Scale) usize {
+    return 3 * (w * l / 2 + w * l / 16) + if (scale == .stored) @as(usize, 24) else 12;
+}
+
+/// Release: layer 0's attention bf16, later q_b, linear_gate and o_proj e4m3; the NVFP4 build: all bf16.
+fn attnFormat(layer: usize, stored: Stored) Format {
+    return if (layer == 0 or stored == .nvfp4) .bf16 else .fp8;
+}
+
+fn attnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
     const d = c.hidden;
     const a = try part.Attn.of(c, layer, rank, world);
-    const f = attnFormat(layer);
+    const f = attnFormat(layer, stored);
     var n: usize = 2 * (c.q_lora * d + c.q_lora + (c.kv_lora + c.heads(layer).rope) * d + c.kv_lora + d); // q_a, kv_a, norms
     n += 2 * a.kv_rows.len * c.kv_lora + 4 * a.heads.len; // kv_b, sinks
     n += projBytes(f, a.q_rows.len, c.q_lora, scale) + projBytes(f, a.gate_rows.len, d, scale) + projBytes(f, d, a.o_cols.len, scale);
     if (c.kind[layer] == .indexed) { // the indexer, replicated
         const t = c.index_dim;
-        n += 2 * (c.index_heads * d + c.index_heads * t * c.q_lora + t + t * d) + 4 * (c.index_ratio * t + 2 * t * t + t);
+        n += 2 * (c.index_heads * d + c.index_heads * t * c.q_lora + t + t * d) + 4 * (c.index_ratio * t + 2 * t * t);
+        n += (if (stored == .nvfp4 and scale == .stored) @as(usize, 2) else 4) * t; // key_norm: the NVFP4 export's is bf16
     }
     return n;
 }
 
-fn ffnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale) !usize {
+/// A SwiGLU FFN's share of `width` rows on a rank, and its norm: bf16 in the release, NVFP4 in the NVFP4 build.
+fn swigluBytes(c: Config, width: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
     const d = c.hidden;
-    if (c.dense[layer]) return 2 * 3 * (try part.ffn(c.dense_width, rank, world)).len * d + 2 * d; // and post_fc2_norm
+    const s = (try part.ffn(width, rank, world)).len;
+    if (stored == .fp8) return 2 * 3 * s * d + 2 * d;
+    return 2 * lane4Bytes(s, d, scale) + lane4Bytes(d, s, scale) + 2 * d; // gate, up, down
+}
+
+fn ffnBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
+    const d = c.hidden;
+    if (c.dense[layer]) return swigluBytes(c, c.dense_width, rank, world, scale, stored); // and post_fc2_norm
     const w = (try part.expert(c, rank, world)).len;
     const l = c.latent;
     var n: usize = 2 * c.experts * d + 4 * c.experts + 2 * 2 * l * d; // router, its bias, latent down and up
-    n += 2 * 3 * (try part.ffn(c.shared_width, rank, world)).len * d + 2 * d; // shared expert, combine_output_norm
+    n += try swigluBytes(c, c.shared_width, rank, world, scale, stored); // shared expert, combine_output_norm
+    if (stored == .nvfp4) return n + c.experts * expert4Bytes(w, l, scale);
     return n + c.experts * (projBytes(.fp8, 2 * w, l, scale) + projBytes(.fp8, l, w, scale));
 }
 
@@ -55,11 +78,11 @@ fn engramBytes(c: Config, rank: usize, world: usize) !usize {
 }
 
 /// One decoder layer on a rank, Engram's table excluded.
-pub fn layerBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale) !usize {
+pub fn layerBytes(c: Config, layer: usize, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
     const d = c.hidden;
     const hc = c.hc_mult;
     var n = 2 * 2 * d + 2 * (4 * 2 * hc * hc * d + 4 * 2 * hc + 4 * 2); // the two sandwich norms, iHC pre and post twice
-    n += try attnBytes(c, layer, rank, world, scale) + try ffnBytes(c, layer, rank, world, scale);
+    n += try attnBytes(c, layer, rank, world, scale, stored) + try ffnBytes(c, layer, rank, world, scale, stored);
     if (c.engramSlot(layer) != null) n += try engramBytes(c, rank, world);
     return n;
 }
@@ -71,9 +94,9 @@ pub fn topBytes(c: Config, rank: usize, world: usize) !usize {
 }
 
 /// Every weight a rank holds in GPU memory: everything but the Engram tables.
-pub fn weightBytes(c: Config, rank: usize, world: usize, scale: Scale) !usize {
+pub fn weightBytes(c: Config, rank: usize, world: usize, scale: Scale, stored: Stored) !usize {
     var n = try topBytes(c, rank, world);
-    for (0..c.layers) |l| n += try layerBytes(c, l, rank, world, scale);
+    for (0..c.layers) |l| n += try layerBytes(c, l, rank, world, scale, stored);
     return n;
 }
 
@@ -106,4 +129,5 @@ pub fn ringBytes(c: Config) usize {
 
 test {
     _ = @import("memory_test.zig");
+    _ = @import("memory_nvfp4_test.zig");
 }
