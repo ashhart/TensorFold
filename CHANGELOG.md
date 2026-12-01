@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen 3.8-27B on CUDA: reads the Looped Qwen3.8-27B adapter's settings and checks its tensor names, dtypes and shapes on the header, with a loop count that must fit the checkpoint; nothing loads or runs it yet (refs #5639).
+
 - Kolibri-1: one real layer on Metal and CUDA is judged against the float64 reference within a stated bound, with planted faults that must go red (tests only). Thanks @jschmied.
 
 - ERNIE 5.5: the HCA layer gate runs a whole HCA block on synthetic weights, the same bytes unsplit and on two ranks. Thanks @Bizuayeu.
