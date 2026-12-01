@@ -374,6 +374,7 @@ const TrackedOwner = struct {
 };
 
 test "page disk: post-spawn invalid root releases each worker allocation exactly once" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the page tier is refused on Windows
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();

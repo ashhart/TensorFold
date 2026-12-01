@@ -78,6 +78,7 @@ const Wire = struct {
     }
 };
 test "page disk GLM: native codec preserves different rank bytes through actual leader and follower disk dispatch" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the page tier is refused on Windows
     var d = rec.init();
     d.api.cuCtxGetDevice = Wire.device;
     d.api.cuDeviceGetName = Wire.name;
