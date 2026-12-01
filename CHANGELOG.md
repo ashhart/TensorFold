@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5: the HCA layer gate runs a whole HCA block on synthetic weights, the same bytes unsplit and on two ranks. Thanks @Bizuayeu.
+
 - CUDA: SiTU activation rows (`tf_situ_rows`) in the core act_rows image, sharing one body with the MXFP4 experts, with the same output bits. Thanks @Bizuayeu.
 
 - Quality suite: MMLU and long-context replies get 512 and 1024 tokens (were 32 and 48), so a thinking model that keeps its thinking on reaches an answer; the suite digest is now `cb6d38c977a7`, and the catalog keeps citing the earlier receipts until each checkpoint is run again. Thanks @joshuaswarren.
