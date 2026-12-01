@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (Nemotron-3.5-Lightning): drafted output equals plain decoding again on M1 Macs; drafted verification runs the one-row attention plain decoding uses (#5223).
+
 - Inkling 2 CUDA: a Mini sliding layer runs its message attention once and its three roles' gates and mixes as one launch each, with the same output bits. Thanks @jschmied.
 
 - CUDA: the opt-in two-stage Qwen prompt tile asks for two CTAs an SM (nvcc 13.3 gave it one on GB10), and a stages2 occupancy refusal fails that kernel alone instead of stopping the whole kernel contract (#4951).
