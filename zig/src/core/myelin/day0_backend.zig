@@ -276,7 +276,7 @@ pub const Day0Backend = struct {
                 sp.encoder.setBuffer(cache.v_buf, kv_off, 2);
                 sp.encoder.setBuffer(b.attn_out, 0, 3);
                 sp.encoder.setValue(aargs, 4);
-                sp.encoder.dispatchGroups(mtl.Size.of(c.heads, 1, 1), mtl.Size.of(128, 1, 1));
+                sp.encoder.dispatchGroups(mtl.Size.of(c.heads, 1, 1), mtl.Size.of(@import("day0_admit.zig").attention_threads, 1, 1));
                 sp.encoder.barrier();
                 try sp.end();
             }
