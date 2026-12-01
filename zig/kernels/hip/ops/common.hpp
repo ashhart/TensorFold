@@ -41,6 +41,13 @@ __device__ __forceinline__ float rounded(float v, int kind) {
 __device__ __forceinline__ float silu(float x) { return x / (1.0f + expf(-x)); }
 __device__ __forceinline__ float sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
 
+// torch's argmax order (HIP-TOP1): a NaN beats every value, then the larger value, then the lower index.
+__device__ __forceinline__ bool argmaxBetter(float a, int ia, float b, int ib) {
+    bool na = a != a, nb = b != b;
+    if (na || nb) return na && (!nb || ia < ib);
+    return a > b || (a == b && ia < ib);
+}
+
 __device__ __forceinline__ long long gid() { return static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; }
 
 }  // namespace

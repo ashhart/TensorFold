@@ -752,9 +752,9 @@ written into each other's output.
 HIP names two more baselines for Inkling 2's logits. HIP-SOFTCAP-Z caps a logit's HIP-DOT-Q4 sum v as
 ztanh(bf16(v) / cap) * cap in f32: v rounded once to bf16 (round to nearest even), divided by the cap with a correctly
 rounded division, `ztanh` from `inkling2/zmath.hpp` (Zig 0.17's `std.math.tanh` for f32, operation for operation), then
-one f32 multiply. HIP-TOP1 picks a row's greedy token by a total order: a NaN ahead of every value (the lower id among
-NaNs), then the larger value, then the lower id among equal values, -0 and +0 being equal; any reduction tree gives
-that pick.
+one f32 multiply. HIP-TOP1 picks a row's greedy token by the same total order `tf_argmax` already uses
+(`ops/draw.hpp`): a NaN ahead of every value (the lower id among NaNs), then the larger value, then the lower id among
+equal values, -0 and +0 being equal; any reduction tree gives that pick.
 
 HIP checks Inkling 2's logits (`inkling2/logits.hip`, `contract_inkling2_logits*.zig`, records in
 `hip_records_inkling2_logits.zig`; `tf-hip-kernel-contract image inkling2_logits`), in their own group. `tf_ink2_logits`
