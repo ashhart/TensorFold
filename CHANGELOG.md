@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Web: the packaged page is rebuilt from the current web/ui sources.
+
 - deepseek_v41: a kit with no paged _fused prints the paged contract cases as not run (#5741). Thanks to @Defilan.
 
 
