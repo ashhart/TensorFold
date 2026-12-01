@@ -257,123 +257,141 @@ def myelin_sig_tampered(pub: bytes, msg: bytes, sig: bytes) -> bool:
     return myelin_sign.verify(pub, msg + b"x", sig) or myelin_sign.verify(pub, msg, bytes(64))
 
 
-def test_multi_backend_registry_and_zero_touch_hive_daemon(monkeypatch, tmp_path) -> None:
-    from tensorfold_web import myelin_ed25519 as ed
-    from tensorfold_web.myelin_hive import normalize_backend, sign_pckg
-    from tensorfold_web.myelin_hive_registry import create_registry_app
+def _cuda_genome() -> dict[str, Any]:
+    g = _genome(source='extern "C" __global__ void cuda_silu_mul() {}\n', gid="cuda5090deadbeef12345678")
+    g["hardware"] = {"chip": "NVIDIA GeForce RTX 5090", "chip_norm": "nvidia-geforce-rtx-5090", "backend": "cuda"}
+    g["publisher_pubkey"] = PUB_B
+    g["signature"] = FakeCrypto.sign(SEED_B, signing_message(g)).hex()
+    return g
 
-    assert normalize_backend("metal4") == "metal"
-    assert normalize_backend("CUDA-NVRTC") == "cuda"
 
-    reg_app = create_registry_app(tmp_path / "multi_reg.json")
-    reg = TestClient(reg_app)
-    seed_m = ed.generate_seed().hex()
-    seed_c = ed.generate_seed().hex()
+def test_registry_partitions_genomes_by_a_signed_backend() -> None:
+    from tensorfold_web.myelin_hive import normalize_backend
 
-    metal_pckg = sign_pckg(_make_pckg("kernel void tf_lane_reg() {}\n"), seed_m)
-    cuda_src = 'extern "C" __global__ void cuda_silu_mul() {}\n'
-    cuda_raw = {
-        "schema": SCHEMA,
-        "genome_id": "cuda5090deadbeef12345678",
-        "published_at": 1700000001000,
-        "hardware": {"chip": "NVIDIA GeForce RTX 5090", "chip_norm": "nvidia-geforce-rtx-5090", "backend": "cuda"},
-        "target": {"kind": "open", "arch": "day0", "role": "cuda_silu_mul", "k": 4096, "n": 4096, "xs": True},
-        "payload": {"dna": "SM120_VEC2", "code_sha256": hashlib.sha256(cuda_src.encode()).hexdigest(), "source": cuda_src},
-        "proof": {"bit_exact": True, "baseline_us": 42.0, "active_us": 31.5, "gain_pct": 25.0, "receipt_hash": "b" * 64},
-    }
-    cuda_raw["proof"]["bundle_sha256"] = compute_bundle_sha(cuda_raw)
-    cuda_pckg = sign_pckg(cuda_raw, seed_c)
+    assert normalize_backend("metal4") == "metal" and normalize_backend("CUDA-NVRTC") == "cuda"
+    assert normalize_backend("hip") == "rocm"
+    reg = HiveRegistryStore(None, [PUB_A, PUB_B], FakeCrypto)
+    assert reg.publish(_signed())[0] == 200 and reg.publish(_cuda_genome())[0] == 200
+    assert reg.stats()["backends"] == {"metal": 1, "cuda": 1}
+    assert len(reg.list_genomes(backend="metal")) == 1 and len(reg.list_genomes(backend="cuda")) == 1
+    cuda = _cuda_genome()
+    moved = dict(cuda, hardware=dict(cuda["hardware"], backend="metal"))  # the backend is signed like every field
+    assert verify_pckg(moved, frozenset([PUB_B]), FakeCrypto)[0] is False
 
-    assert reg.post("/v1/genomes", json=metal_pckg).status_code == 200
-    assert reg.post("/v1/genomes", json=cuda_pckg).status_code == 200
 
-    stats = reg.get("/v1/stats").json()
-    assert stats["total_genomes"] == 2
-    assert stats["backends"] == {"metal": 1, "cuda": 1}
-    assert len(reg.get("/v1/genomes?backend=metal").json()["genomes"]) == 1
-    assert len(reg.get("/v1/genomes?backend=cuda").json()["genomes"]) == 1
-    assert target_matches_live(cuda_pckg, {"chip": "Apple M5 Max", "backend": "metal4", "open_kernels": [{"id": 1, "kind": "cuda_silu_mul", "k": 4096, "n": 4096, "xs": True}]}) is None
+class _Engine:
+    """The engine and registry a daemon tick talks to: /v1/load as served, installs recorded, nothing else."""
 
-    # Zero-touch daemon test: startup sync + local 0-ULP verify/activate + thermal budget cap.
-    load_state = {"active": 1, "queued": 0}
-    installs: list[str] = []
-    metal_pckg_2 = _make_pckg("kernel void tf_lane_reg() { /* v2 */ }\n")
-    metal_pckg_2["genome_id"] = "abc123def456789012345679"
-    metal_pckg_2["proof"]["gain_pct"] = 8.50
-    metal_pckg_2["proof"]["bundle_sha256"] = compute_bundle_sha(metal_pckg_2)
-    metal_pckg_2 = sign_pckg(metal_pckg_2, seed_m)
+    def __init__(self, genomes: list[dict[str, Any]]) -> None:
+        self.load: Any = {"running": 1, "waiting": 0}
+        self.genomes = genomes
+        self.installs: list[str] = []
+        self.calls: list[str] = []
 
-    class FakeResp:
-        def __init__(self, data: dict, code: int = 200) -> None:
-            self._data = data
-            self.status_code = code
+    def client(self) -> Any:
+        engine = self
 
-        def json(self) -> dict:
-            return self._data
+        class Resp:
+            def __init__(self, data: Any, code: int = 200) -> None:
+                self._data, self.status_code = data, code
 
-        def raise_for_status(self) -> None:
-            pass
+            def json(self) -> Any:
+                if isinstance(self._data, Exception):
+                    raise self._data
+                return self._data
 
-    class FakeClient:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
+        class Client:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
 
-        def __enter__(self) -> Self:
-            return self
+            def __enter__(self) -> Any:
+                return self
 
-        def __exit__(self, *args) -> None:
-            pass
+            def __exit__(self, *args: Any) -> None:
+                pass
 
-        def get(self, url: str, **kwargs) -> FakeResp:
-            if url.endswith("/v1/myelin/status"):
-                return FakeResp({
-                    "enabled": True,
-                    "chip": "Apple M5 Max",
-                    "backend": "metal4",
-                    "arch": "qwen3_5",
-                    "shapes": [{"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode", "external_sums": True}],
-                })
-            if url.endswith("/v1/load"):
-                return FakeResp(load_state)
-            if "/v1/genomes" in url:
-                return FakeResp({"genomes": [metal_pckg, metal_pckg_2]})
-            return FakeResp({})
+            def get(self, url: str, **kwargs: Any) -> Resp:
+                engine.calls.append(url)
+                if url.endswith("/v1/myelin/status"):
+                    return Resp({"enabled": True, "chip": "Apple M5 Max", "backend": "metal4", "arch": "qwen3_5",
+                                 "shapes": [{"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64,
+                                             "phase": "decode", "external_sums": True}]})
+                if url.endswith("/v1/load"):
+                    return Resp(engine.load)
+                if "/v1/genomes" in url:
+                    return Resp({"genomes": engine.genomes})
+                return Resp({})
 
-        def post(self, url: str, **kwargs) -> FakeResp:
-            if url.endswith("/v1/myelin/install"):
-                installs.append(str(kwargs.get("json", {}).get("label")))
-                return FakeResp({
-                    "ok": True, "installed": True, "outcome": "installed", "tx_id": 22,
-                    "target": "mlp_gate_up", "bit_exact": True, "compile_ms": 40.0, "total_ms": 220.0,
-                    "baseline_us": 195.0, "candidate_us": 176.0, "gain_pct": 9.74,
-                })
-            return FakeResp({})
+            def post(self, url: str, **kwargs: Any) -> Resp:
+                engine.calls.append(url)
+                if url.endswith("/v1/myelin/install"):
+                    engine.installs.append(str(kwargs.get("json", {}).get("label")))
+                    return Resp({"ok": True, "installed": True, "outcome": "installed", "tx_id": 22,
+                                 "target": "mlp_gate_up", "bit_exact": True, "compile_ms": 40.0, "total_ms": 220.0,
+                                 "baseline_us": 195.0, "candidate_us": 176.0, "gain_pct": 9.74})
+                return Resp({})
 
-    monkeypatch.setattr("tensorfold_web.myelin_hive.httpx.Client", FakeClient)
-    monkeypatch.setattr("tensorfold_web.myelin_hive_daemon.httpx.Client", FakeClient)
-    monkeypatch.setattr("tensorfold_web.myelin_hive.httpx.post", lambda *a, **k: FakeResp({"ok": True}))
+        return Client
 
-    hive = MyelinHive(tmp_path / "auto_hive.json", lambda: "http://127.0.0.1:18080", lambda: None)
-    hive.configure({
-        "registry_url": "http://hive.test",
-        "auto_pull": True,
-        "auto_activate_verified": True,
-        "thermal_budget_ms_per_min": 210.0,
-    })
-    hive.stop_daemon()
 
-    # Busy engine must skip local GPU verify/activate even when synced.
-    busy_tick = hive.run_daemon_tick()
-    assert busy_tick["idle"] is False
-    assert busy_tick["auto_activated"] == []
-    assert len(installs) == 0
+def _daemon_hive(tmp: str, engine: _Engine, monkeypatch: Any, *, on: bool = True) -> MyelinHive:
+    monkeypatch.setattr("tensorfold_web.myelin_hive.httpx.Client", engine.client())
+    monkeypatch.setattr("tensorfold_web.myelin_hive_daemon.httpx.Client", engine.client())
+    monkeypatch.setattr("tensorfold_web.myelin_hive.httpx.get", lambda url, **kw: engine.client()().get(url, **kw))
+    return MyelinHive(Path(tmp) / "hive.json", lambda: "http://127.0.0.1:18080", lambda: None,
+                      enabled=lambda: on, publishers=lambda: [PUB_A], crypto=FakeCrypto)
 
-    # Idle engine verifies highest-gain genome (220ms >= 210ms cap) and stops via thermal throttle before the 2nd.
-    load_state["active"] = 0
-    idle_tick = hive.run_daemon_tick()
-    assert idle_tick["idle"] is True
-    assert idle_tick["auto_activated"] == [metal_pckg["genome_id"]]
-    assert idle_tick["budget_throttled"] is True
-    assert len(installs) == 1
-    assert hive.status()["daemon"]["auto_activated"] == 1
-    assert hive.status()["daemon"]["budget_used_ms_last_60s"] >= 220.0
+
+def test_daemon_is_off_by_default_and_does_nothing_while_the_hive_is_off(monkeypatch) -> None:
+    engine = _Engine([_signed()])
+    with tempfile.TemporaryDirectory() as tmp:
+        hive = _daemon_hive(tmp, engine, monkeypatch, on=False)
+        cfg = hive._config
+        assert not (cfg["auto_pull"] or cfg["auto_publish"] or cfg["auto_activate_verified"])
+        assert hive.configure({"auto_pull": True, "auto_activate_verified": True})["ok"] is False
+        assert hive._daemon._thread is None                         # never started
+        assert hive.run_daemon_tick(force_sync=True)["ok"] is False
+        assert engine.calls == [] and engine.installs == []
+
+
+def test_daemon_counts_an_unreadable_or_partial_load_as_busy(monkeypatch) -> None:
+    import httpx
+
+    engine = _Engine([])
+    with tempfile.TemporaryDirectory() as tmp:
+        daemon = _daemon_hive(tmp, engine, monkeypatch)._daemon
+        client = engine.client()()
+        for load in ({"active": 0, "queued": 0}, {"running": 0}, {"running": 0, "waiting": False}, ValueError("not json")):
+            engine.load = load
+            assert daemon._is_engine_idle(client, "http://127.0.0.1:18080") is False
+        engine.load = {"running": 0, "waiting": 0}
+        assert daemon._is_engine_idle(client, "http://127.0.0.1:18080") is True
+
+        class Down:
+            def get(self, *args: Any, **kwargs: Any) -> Any:
+                raise httpx.ConnectError("refused")
+
+        assert daemon._is_engine_idle(Down(), "http://127.0.0.1:18080") is False
+
+
+def test_daemon_activates_pinned_genomes_only_when_idle_within_its_thermal_budget(monkeypatch) -> None:
+    first = _signed()
+    second = _genome(source="kernel void tf_lane_reg() { /* v2 */ }\n", gid="abc123def456789012345679")
+    second["proof"]["gain_pct"] = 8.5
+    second["publisher_pubkey"] = PUB_A
+    second["signature"] = FakeCrypto.sign(SEED_A, signing_message(second)).hex()
+    unpinned = _signed(SEED_B, source="kernel void tf_lane_reg() { /* b */ }\n", gid="abc123def456789012345670")
+    engine = _Engine([first, second, unpinned])
+    with tempfile.TemporaryDirectory() as tmp:
+        hive = _daemon_hive(tmp, engine, monkeypatch)
+        assert hive.configure({"registry_url": "https://hive.test", "auto_pull": True, "auto_activate_verified": True,
+                               "thermal_budget_ms_per_min": 210.0})["enabled"] is True
+        hive.stop_daemon()
+        busy = hive.run_daemon_tick()
+        assert busy["idle"] is False and busy["auto_activated"] == [] and engine.installs == []
+        assert unpinned["genome_id"] not in hive._genomes          # sync stored the pinned publisher's genomes only
+        engine.load = {"running": 0, "waiting": 0}
+        idle = hive.run_daemon_tick()
+        assert idle["idle"] is True and idle["auto_activated"] == [first["genome_id"]]
+        assert idle["budget_throttled"] is True and len(engine.installs) == 1  # 220 ms spent of a 210 ms budget
+        assert hive.status()["daemon"]["auto_activated"] == 1

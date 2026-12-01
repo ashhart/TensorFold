@@ -32,11 +32,11 @@ def test_hive_routes_refuse_while_off_and_for_guests(home) -> None:
     local = TestClient(app, **LOCAL)
     assert local.get("/api/myelin/hive/status").json()["enabled"] is False
     assert local.get("/api/myelin/hive/genomes").json() == {"genomes": []}
-    for route in ("config", "publish", "ingest", "verify", "sync"):
+    for route in ("config", "publish", "ingest", "verify", "sync", "tick"):
         assert local.post(f"/api/myelin/hive/{route}", json={}).status_code == 409
     on = create_app(settings=Settings(engine_url="http://127.0.0.1:18080", myelin_hive=True), token=None)
     guest = TestClient(on, client=("203.0.113.20", 50000), base_url="http://localhost")
-    for route in ("config", "publish", "ingest", "verify", "sync"):
+    for route in ("config", "publish", "ingest", "verify", "sync", "tick"):
         assert guest.post(f"/api/myelin/hive/{route}", json={}).status_code == 403
     assert TestClient(on, **LOCAL).post("/api/myelin/hive/ingest", json={"schema": "x"}).json()["ok"] is False
     pin = {"myelin_hive_publishers": ["a" * 64]}

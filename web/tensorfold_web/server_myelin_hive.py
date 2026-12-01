@@ -37,7 +37,7 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
         publishers=lambda: s.myelin_hive_publishers,
     )
     app.state.myelin_hive = hive
-    if hive._config.get("auto_pull") or hive._config.get("auto_publish"):
+    if hive.enabled() and (hive._config.get("auto_pull") or hive._config.get("auto_publish")):
         hive.start_daemon()
 
     @app.get("/api/myelin/hive/status")
@@ -97,8 +97,8 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
 
     @app.post("/api/myelin/hive/tick")
     async def hive_tick(request: Request):
-        raw = await request.body()
-        body = await request.json() if raw else {}
+        guard(request, hive)
+        body = await _body(request)
         force_sync = bool(body.get("force_sync", False)) if isinstance(body, dict) else False
         return await asyncio.to_thread(hive.run_daemon_tick, force_sync=force_sync)
 
