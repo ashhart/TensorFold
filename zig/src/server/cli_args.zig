@@ -123,4 +123,5 @@ pub const Args = struct {
     myelin_sk: bool = false, // --myelin-sk: opt-in split-K search with accuracy gating (implies --myelin)
     myelin_cache_dir: ?[]const u8 = null, // --myelin-cache-dir: persisted evolved schedule directory
     myelin_no_cache: bool = false, // --myelin-no-cache: start cold without reading or writing disk cache
+    myelin_day0: bool = false, // --myelin-day0: Day-0 for a model type no Metal engine claims (off: main's refusal)
 };

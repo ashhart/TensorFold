@@ -163,6 +163,7 @@ pub const flags = [_]Flag{
     .{ .name = "--myelin-sk", .kind = .store_true, .native = builtin.os.tag == .macos },
     .{ .name = "--myelin-cache-dir", .path = true, .native = builtin.os.tag == .macos },
     .{ .name = "--myelin-no-cache", .kind = .store_true, .native = builtin.os.tag == .macos },
+    .{ .name = "--myelin-day0", .kind = .store_true, .native = builtin.os.tag == .macos },
 };
 
 /// The variables this binary honours as the Python engine does, then the CUDA build's or the Metal build's.
@@ -398,6 +399,8 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.myelin_cache_dir = v;
     } else if (is(name, "--myelin-no-cache")) {
         out.myelin_no_cache = true;
+    } else if (is(name, "--myelin-day0")) {
+        out.myelin_day0 = true;
     } else if (is(name, "--vision")) out.vision = true else if (is(name, "--vision-urls")) out.vision_urls = true else if (is(name, "--vision-pdf")) out.vision_pdf = true else if (is(name, "--vision-image-share")) out.vision_image_share = if (std.mem.eql(u8, v, "fixed")) .fixed else .request else if (is(name, "--vision-max-images")) {
         const n = try int(u, a, name, v);
         if (n < 1 or n > 64) return fail(u, a, "argument --vision-max-images: expected 1 to 64 images: '{s}'", .{v});
@@ -481,6 +484,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .myelin_sk = args.myelin_sk,
         .myelin_cache_dir = args.myelin_cache_dir,
         .myelin_no_cache = args.myelin_no_cache,
+        .myelin_day0 = args.myelin_day0,
     });
 }
 /// ``capabilities --json`` (cli_capabilities.zig): the engine side, then the table's native flags and variables.
