@@ -258,3 +258,7 @@ test "FSR native prompt emits every actual stored width on both fragment paths" 
         };
     }
 }
+
+test {
+    _ = @import("src/families/flashnext/engine_generate.zig");
+}
