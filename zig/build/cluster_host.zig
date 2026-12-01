@@ -24,6 +24,9 @@ pub fn steps(b: *std.Build) void {
     peers.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exchange })).step);
     peers.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = canon_mod })).step);
     const handoff = b.step("test-fabric-handoff-host", "A KV handoff's manifest and frames from the other node, without a GPU");
+    const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = host, .link_libc = true });
+    const fuzz = b.createModule(.{ .root_source_file = b.path("zig/src/link_fuzz_test.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "sys", .module = sys }} });
+    b.step("test-link-fuzz-host", "Every peer-frame decoder on mutants of a valid frame, under an allocation cap").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz })).step);
     for ([_][]const u8{ "zig/src/fabric/manifest.zig", "zig/src/fabric/decoder.zig" }) |root| {
         const m = b.createModule(.{ .root_source_file = b.path(root), .target = host, .link_libc = true });
         handoff.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
