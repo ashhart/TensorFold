@@ -619,15 +619,15 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_KDA_DECODE_WIDE` | release, tool, test | other |
 | `TF_GLM_KDA_PAD` | release, tool, test | other |
 | `TF_GLM_KEEP_SEQS` | release, tool, test | other |
+| `TF_GLM_KV_HOST` | release, tool, test | other |
 | `TF_GLM_KV_HOST_GIB` | release, tool, test | other |
 | `TF_GLM_KV_HOST_SHARED` | release, tool, test | other |
-| `TF_GLM_KV_HOST` | release, tool, test | other |
 | `TF_GLM_KV_LIVE_HALF` | release, tool, test | other |
 | `TF_GLM_KV_SHARE` | release, tool, test | other |
+| `TF_GLM_L2PF` | release, tool, test | other |
 | `TF_GLM_L2PF_CTAS` | release, tool, test | other |
 | `TF_GLM_L2PF_MB` | release, tool, test | other |
 | `TF_GLM_L2PF_PACE_GBPS` | release, tool, test | other |
-| `TF_GLM_L2PF` | release, tool, test | other |
 | `TF_GLM_LAYERS` | release, tool, test | other |
 | `TF_GLM_LINK_WAIT` | release, tool, test | other |
 | `TF_GLM_LOAD_PACK` | release, tool, test | other |
@@ -646,8 +646,8 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_RANK` | release, tool, test | other |
 | `TF_GLM_REQUEST_STARTS` | release, tool, test | other |
 | `TF_GLM_ROCE_MULTI` | release, tool, test | other |
-| `TF_GLM_SHARED_EXPERT` | release, tool, test | other |
 | `TF_GLM_SHARED` | release, tool, test | other |
+| `TF_GLM_SHARED_EXPERT` | release, tool, test | other |
 | `TF_GLM_VISION_FUSED` | release, tool, test | other |
 | `TF_GLM_VISION_HOST` | release, tool, test | other |
 | `TF_GLM_WIDE_EXPERT_TILE` | release, tool, test | other |
