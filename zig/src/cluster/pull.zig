@@ -28,7 +28,7 @@ pub const Agent = struct {
     pump_ctx: *anyopaque,
     sources: []const node.NodeId,
     next_id: u32 = 0,
-    want: ?struct { id: u32, out: []u8, sha: [32]u8 = undefined, status: ?Status = null } = null,
+    want: ?struct { id: u32, from: node.NodeId, link: transport.LinkId, out: []u8, sha: [32]u8 = undefined, status: ?Status = null } = null,
     served: u64 = 0,
     out: []u8 = &.{},
 
@@ -54,7 +54,7 @@ pub const Agent = struct {
                 const status = std.enums.fromInt(Status, in.int(u8) catch return) orelse return;
                 const sha = (in.bytes(32) catch return)[0..32].*;
                 const w = &(ag.want orelse return);
-                if (w.id != id) return;
+                if (w.id != id or w.from != h.from or w.link != link) return;
                 w.status = status;
                 w.sha = sha;
                 if (status == .ok) {
@@ -110,7 +110,7 @@ pub const Agent = struct {
             const m = ag.members.find(src) orelse continue;
             const via = m.route orelse continue;
             ag.next_id += 1;
-            ag.want = .{ .id = ag.next_id, .out = out };
+            ag.want = .{ .id = ag.next_id, .from = src, .link = via, .out = out };
             var req: [64]u8 = undefined;
             var o: wire.Out = .{ .buf = &req };
             try o.int(u32, ag.next_id);
