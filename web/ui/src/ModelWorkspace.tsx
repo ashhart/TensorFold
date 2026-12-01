@@ -26,7 +26,7 @@ export default function ModelWorkspace(ctx: Ctx) {
     <div className="card engine-card">
       <div className="engine-card-head"><span className="engine-mark"><ModelLogo names={[name, engine?.model]} size="lg" /></span>
         <div><div className="small muted">Engine</div><h2>{name ?? 'No model loaded'}</h2><div className="small muted">{ready ? 'Ready for conversations' : engine?.status === 'starting' ? 'Loading model…' : engine?.status === 'unauthorized' ? 'API key refused' : engine?.status === 'failed' ? 'Stopped with a problem' : 'Choose a model below'}</div></div>
-        <a className="btn" href="#monitor">Details</a>
+        <div style={{ display: 'flex', gap: 8 }}><a className="btn" href="#myelin">Myelin</a><a className="btn" href="#monitor">Details</a></div>
       </div>
       <div className="engine-facts"><div><span>State</span><b>{engine?.status ?? 'Connecting'}</b></div><div><span>Memory</span><b>{engine?.memory?.active != null ? gb(engine.memory.active) : '—'}</b></div><div><span>Context</span><b>{engine?.context_length ? `${num(engine.context_length)} tokens` : '—'}</b></div></div>
     </div>
