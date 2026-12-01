@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Multi-machine links: a peer's frames can no longer make a rank over-allocate or read past a layer (plan link, cluster exchange, KV handoff manifests), and a fuzz test covers every peer-frame decoder.
+
 - Quality suite: MMLU and long-context replies get 512 and 1024 tokens (were 32 and 48), so a thinking model that keeps its thinking on reaches an answer; the suite digest is now `cb6d38c977a7`, and the catalog keeps citing the earlier receipts until each checkpoint is run again. Thanks @joshuaswarren.
 
 - Flash Next on CUDA: Living Weights lessons train again. A training pass's kept read-out had too little scratch since the prompt scratch was sized by use, so every lesson stopped at its first training pass with `UnexpectedTensor` and kept nothing; serving is unchanged.
