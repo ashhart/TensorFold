@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on Metal: `TF_INK2_PROF=1` (off by default) logs wall and command-buffer GPU time every 64 decode steps, split by stage and by each visit's convolution, attention, MoE/MLP and router work, with commit, wait and host-read counts; disabled decoding keeps the original command buffer and dispatch sequence.
+
 - Tests: the Metal limits contract resolves the Flash Next penalties launch instead of failing it as unknown. Thanks @jishnuvenugopal.
 
 - CUDA (GLM vision): the q/k norm sums go through the shared `tf_common::warp_sum`, with the same machine code. Thanks @lxman.
