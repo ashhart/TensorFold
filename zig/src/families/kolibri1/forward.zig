@@ -64,6 +64,8 @@ pub const Model = struct {
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     planned: ?usize = null, // a plan: the bytes counted, nothing allocated
     routes: ?Routes = null, // checks only: each layer's picks copied out after its route
+    tap: ?@import("audit.zig").Tap = null, // a check's hook between a forward's stages (audit.zig); null serving
+
     /// Where `launch` copies the picks: int32 [layer][rows][top_k + 1], this call's rows from row `at`.
     pub const Routes = struct { buf: u64, rows: usize, at: usize };
 
@@ -472,7 +474,6 @@ pub const Model = struct {
         const h = c.heads;
         const hk = c.kv_heads;
         const dh = c.head_dim;
-        const lin: cuda.qlinear.Linear = .{ .lane = &o.k.lane };
         // before any layer is launched (forward has staged the inputs)
         if (m.routes) |r| if (r.at + n > r.rows) return error.RoutesOutOfRange;
         try o.embed(w.embed, m.s.ids, n, c.hidden, m.s.x, m.s.res);
@@ -481,9 +482,9 @@ pub const Model = struct {
         const pairs = n * slots_e;
         const tile = if (prompt) experts.promptTile(.fp8g) else 16;
         const items = grouped.maxItems(pairs, c.experts + 1, tile);
-        const gx: experts.Grouped = .{ .fp8g = &o.k.fp8x };
         for (w.layers, 0..) |L, i| {
-            try (if (prompt) lin.prompt(s, L.qkv, .{ .x = m.s.x, .part = m.s.part }, m.s.qkv, n) else lin.decode(s, L.qkv, .{ .x = m.s.x, .part = m.s.part }, m.s.qkv, n));
+            try @import("audit.zig").at(m, i, n, .input);
+            try o.proj(.proj_qkv, prompt, L.qkv, .{ .x = m.s.x, .part = m.s.part }, m.s.qkv, n);
             const len = if (c.full[i]) m.context else m.ring;
             const paged = c.full[i] and m.paged; // the rows kernel writes no cache: `put` copies its k and v rows' bits
             const kn = m.rows_k[i];
@@ -492,6 +493,8 @@ pub const Model = struct {
                 try o.qOnly(m.s.qkv, m.norms[i], m.s.pos, m.s.q, n, h, dh, c.eps);
             } else {
                 try o.qkv(.{ .rows = m.s.qkv, .norms = m.norms[i], .cos = m.cos, .sin = m.sin, .pos = m.s.pos, .slots = m.s.slot, .q = m.s.q, .k = kn, .v = vn, .kc = if (paged) 0 else m.k[i], .vc = if (paged) 0 else m.v[i], .len = len }, n, h, hk, dh, c.eps, !c.full[i]);
+                // Kolibri 1.1: an indexed layer keeps its K and V as NVFP4 (the reference, at every length)
+                if (c.v11 and c.full[i]) try o.fp4(kn, vn, if (paged) 0 else m.k[i], if (paged) 0 else m.v[i], m.s.slot, m.s.pos, n, hk * dh, len);
                 if (paged) {
                     var pw = m.window();
                     pw.win = 0;
@@ -515,8 +518,9 @@ pub const Model = struct {
                 rows.offs += i * streams * 16;
                 try o.full(m.s.q, kn, vn, rows, m.s.tree, cap, ng, m.s.att, n, h, hk, dh, scale(c));
             }
-            try (if (prompt) lin.prompt(s, L.o, .{ .x = m.s.att, .part = m.s.part }, m.s.o, n) else lin.decode(s, L.o, .{ .x = m.s.att, .part = m.s.part }, m.s.o, n));
+            try o.proj(.proj_o, prompt, L.o, .{ .x = m.s.att, .part = m.s.part }, m.s.o, n);
             try o.addRms(m.s.o, m.s.res, L.post_attn_norm, L.pre_moe_norm, m.s.x, n, c.hidden, c.eps);
+            try @import("audit.zig").at(m, i, n, .attn);
             // routed experts by sigmoid + bias, the shared one at weight 1; a dense layer: its MLP alone at weight 1
             const dense = c.dense[i];
             const sl = if (dense) 1 else slots_e;
@@ -529,19 +533,15 @@ pub const Model = struct {
                 try o.topk(m.s.logits_e, L.bias, m.s.pick, m.s.wts, n, c.experts, c.top_k);
                 if (m.routes) |r| try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(r.buf + (i * r.rows + r.at) * slots_e * 4, m.s.pick, n * slots_e * 4, s.handle), "cuMemcpyDtoDAsync");
             }
-            try o.k.router.route(s, pk, np, L.experts.experts, tile, m.s.plan);
+            try o.route(pk, np, L.experts.experts, tile, m.s.plan);
             const up_in: experts.Rows = .{ .x = m.s.x, .stride = c.hidden, .slots = sl };
             const down_in: experts.Rows = .{ .x = m.s.act, .stride = L.experts.width };
-            if (prompt) {
-                try gx.prompt(s, .up, up_in, L.experts, m.s.plan, m.s.act, its, np, tile, -1);
-                try gx.prompt(s, .down_bf16, down_in, L.experts, m.s.plan, m.s.y, its, np, tile, -1);
-            } else {
-                try gx.decode(s, .up, up_in, L.experts, m.s.plan, m.s.act, its, np, tile, -1);
-                try gx.decode(s, .down_f32, down_in, L.experts, m.s.plan, m.s.y, its, np, tile, -1);
-            }
+            try o.experts(prompt, .up, up_in, L.experts, m.s.plan, m.s.act, its, np, tile);
+            try o.experts(prompt, if (prompt) .down_bf16 else .down_f32, down_in, L.experts, m.s.plan, m.s.y, its, np, tile);
             try o.combine(m.s.y, prompt, wt, m.s.mo, n, sl, c.hidden);
             const after = if (i + 1 < w.layers.len) w.layers[i + 1].input_norm else w.norm;
             try o.addRms(m.s.mo, m.s.res, L.post_moe_norm, after, m.s.x, n, c.hidden, c.eps);
+            try @import("audit.zig").at(m, i, n, .out);
         }
         for (pick, 0..) |r, j| try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(m.s.sel + j * c.hidden * 2, m.s.x + r * c.hidden * 2, c.hidden * 2, s.handle), "cuMemcpyDtoDAsync");
         try o.dense(m.s.sel, c.hidden, w.head, out, pick.len, c.hidden, c.vocab);

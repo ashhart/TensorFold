@@ -5,6 +5,7 @@ const core = @import("core");
 const kolibri1 = @import("kolibri1");
 const check = @import("check.zig");
 const ref = @import("kolibri_ref.zig");
+const plants = @import("kolibri_plants.zig");
 const Gpu = check.Gpu;
 
 const fwd = kolibri1.forward;
@@ -22,12 +23,16 @@ pub const Rig = struct {
         r.gpu = gpu;
         r.w = try kolibri1.weights.load(gpu.gpa, gpu.io, gpu.d, model, count);
         errdefer r.w.deinit();
+        plants.before(&r.w); // TF_KOLIBRI_PLANT: the audit's negative controls
         r.k = try kolibri1.kernels.Kernels.load(gpu.ctx);
         errdefer r.k.deinit();
         r.s = try cuda.Stream.init(gpu.d, false);
         errdefer r.s.deinit();
         r.m = try fwd.Model.init(gpu.gpa, gpu.d, r.s, &r.w, &r.k, context, slots, rows, false);
         errdefer r.m.deinit();
+        plants.plant_kernels = &r.k;
+        plants.plant_stream = r.s;
+        try plants.after(gpu.d, r.s, &r.m);
         r.logits = try cuda.DeviceBuffer.alloc(gpu.d, rows * r.w.config.vocab * 4);
     }
 
