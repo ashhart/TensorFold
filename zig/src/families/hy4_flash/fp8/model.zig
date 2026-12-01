@@ -42,8 +42,9 @@ pub const AllKernels = struct {
     sample_mod: cuda.Module,
     draws: cuda.sample.Draws,
 
-    pub fn load(ctx: *const cuda.Context) !AllKernels {
-        var layer = try cuda_layer.Kernels.load(ctx);
+    /// `stored`: the build's MLP storage (names.Stored.read); an NVFP4 build adds the NVFP4 expert kernels.
+    pub fn load(ctx: *const cuda.Context, stored: names.Stored) !AllKernels {
+        var layer = try cuda_layer.Kernels.load(ctx, stored);
         errdefer layer.deinit();
         var idx = try cuda_index.Kernels.load(ctx.d);
         errdefer idx.unload();
@@ -295,12 +296,16 @@ pub const Model = struct {
                 dropCheckpointCache(&ck);
                 ck.close();
             }
-            head = try cuda_head.Head.load(d, try names.top(&ck, text_cfg), c, opts.at);
+            // the build's MLP storage, its kernels loaded with AllKernels and its tensors where the file says
+            const stored = try names.Stored.read(gpa, io, dir);
+            if (stored == .nvfp4 and k.layer.mlp.fp4x == null) return error.FormatNotLoaded;
+            try names.checkStored(&ck, text_cfg, stored);
+            head = try cuda_head.Head.load(d, try names.topAs(&ck, text_cfg, stored), c, opts.at);
             errdefer head.deinit();
             // TF_HY4_SHARD_REP=0 keeps qkv_a and latent_down whole on every rank (on: world 4 gains 0.96 ms a token)
             const shard_rep = opts.tp_sess != null and try env.read(bool, "TF_HY4_SHARD_REP", true);
             for (0..active) |l_idx| {
-                const l = try names.layer(&ck, text_cfg, l_idx);
+                const l = try names.layerAs(&ck, text_cfg, l_idx, stored);
                 layers[l_idx] = try cuda_layer.Layer.loadEx(gpa, d, l, c, l_idx, opts.at, shard_rep);
                 if (l.attn.indexer) |ix| {
                     idx_w[l_idx] = try cuda_index.weights.Weights.load(d, gpa, ix, c);
