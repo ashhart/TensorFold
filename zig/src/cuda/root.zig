@@ -97,6 +97,8 @@ pub const tfq3 = @import("tfq3.zig");
 pub const tfq3_tp = @import("tfq3_tp.zig");
 pub const tfq4 = @import("tfq4.zig");
 pub const tfq5 = @import("tfq5.zig");
+pub const ergo_kernels = @import("ergo_kernels.zig");
+pub const ergo = @import("ergo.zig");
 
 pub const arena = @import("arena.zig");
 pub const pack = @import("pack.zig");
@@ -166,6 +168,8 @@ test {
     _ = tfq3_tp;
     _ = tfq4;
     _ = tfq5;
+    _ = ergo_kernels;
+    _ = ergo;
     _ = @import("modelopt.zig");
     _ = @import("ck.zig");
     _ = @import("tp_watch.zig");

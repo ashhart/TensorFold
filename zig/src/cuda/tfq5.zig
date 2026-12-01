@@ -18,6 +18,9 @@ pub const hasDense = moe_rt.hasDense;
 pub const findMoeShard = moe_rt.findMoeShard;
 pub const hasMoeLayer = moe_rt.hasMoeLayer;
 pub const expertSlice = moe_rt.expertSlice;
+pub const CompactedMoeSlice = moe_rt.CompactedMoeSlice;
+pub const compactMoeSlice = moe_rt.compactMoeSlice;
+pub const uploadMoePathSlice = moe_rt.uploadMoePathSlice;
 pub const uploadMoeLayerSlice = moe_rt.uploadMoeLayerSlice;
 
 const Driver = driver.Driver;
@@ -149,6 +152,8 @@ pub const Kernels = struct {
     moe_gu: Function,
     moe_down: Function,
     moe_own_picks: Function,
+    moe_ergo_up_relu2: Function,
+    moe_ergo_down_rmsnorm_sum: Function,
     xrot: ?DeviceBuffer = null,
     xrot_elems: usize = 0,
     partials: ?DeviceBuffer = null,
@@ -182,6 +187,8 @@ pub const Kernels = struct {
             .moe_gu = try mod.function("tf_tfq5_moe_gu_swiglu"),
             .moe_down = try mod.function("tf_tfq5_moe_down"),
             .moe_own_picks = try mod.function("tf_tfq5_moe_own_picks"),
+            .moe_ergo_up_relu2 = try mod.function("tfq5_moe_ergo_up_relu2_bf16_k"),
+            .moe_ergo_down_rmsnorm_sum = try mod.function("tfq5_moe_ergo_down_rmsnorm_sum_bf16_k"),
         };
     }
 
@@ -476,6 +483,21 @@ pub const Kernels = struct {
     pub fn remapOwnPicks(k: *const Kernels, stream: Stream, picks_in: u64, picks_out: u64, total: u32, first: u32, count: u32) !void {
         return moe_rt.launchOwnPicks(k, stream, picks_in, picks_out, total, first, count);
     }
+
+    /// 2-projection Ergo TFQ5 MoE `up_proj` + fused `bf16(relu(f32(u))^2)`.
+    pub fn moeErgoUpRelu2(k: *const Kernels, stream: Stream, l: MoeLayer, x: u64, x_stride: usize, picks: u64, pick_stride: u32, act_out: u64, rows: usize, top_k: u32, in_f32: bool, act_f32: bool) !void {
+        return moe_rt.launchMoeErgoUpRelu2(k, stream, l, x, x_stride, picks, pick_stride, act_out, rows, top_k, in_f32, act_f32);
+    }
+
+    /// 2-projection Ergo TFQ5 MoE `down_proj` + per-expert output RMSNorm (`eps=1e-12`, BF16 rounded) + FP32 weighted sum.
+    pub fn moeErgoDownRmsNormSum(k: *const Kernels, stream: Stream, l: MoeLayer, act_in: u64, expert_norm_w: u64, picks: u64, pick_stride: u32, weights: u64, weight_stride: u32, out: u64, out_stride: u32, rows: usize, top_k: u32, eps: f32, act_f32: bool, out_f32: bool, norm_w_bf16: bool) !void {
+        return moe_rt.launchMoeErgoDownRmsNormSum(k, stream, l, act_in, expert_norm_w, picks, pick_stride, weights, weight_stride, out, out_stride, rows, top_k, eps, act_f32, out_f32, norm_w_bf16);
+    }
+
+    /// Full 2-projection Ergo TFQ5 MoE (`up_relu2` -> `down_rmsnorm_sum`) using chunked `moe_act` scratch.
+    pub fn moeErgo(k: *const Kernels, stream: Stream, l: MoeLayer, x: u64, x_stride: usize, expert_norm_w: u64, picks: u64, pick_stride: u32, weights: u64, weight_stride: u32, out: u64, out_stride: u32, rows: usize, top_k: u32, eps: f32, in_f32: bool, out_f32: bool, norm_w_bf16: bool) !void {
+        return moe_rt.launchMoeErgo(k, stream, l, x, x_stride, expert_norm_w, picks, pick_stride, weights, weight_stride, out, out_stride, rows, top_k, eps, in_f32, out_f32, norm_w_bf16);
+    }
 };
 
 /// Uploads the canonical in-memory 16 KiB `PWV5` v5 table to device memory.
@@ -540,4 +562,8 @@ test "CUDA TFQ5: DenseWeight.sliceRows Col-TP offsets (uniform and mixed) and Sp
     try std.testing.expectEqual(@as(u64, 0x601000 + 2 * 8), sm.rowblk_word_offs);
     try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336, 1));
     try std.testing.expectEqual(@as(u32, 1), pickSplitK(14336, 4096, 8));
+}
+
+test {
+    _ = moe_rt;
 }

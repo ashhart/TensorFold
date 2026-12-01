@@ -300,6 +300,10 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("cuda_readback_host.zig").tests(b, cuda, step);
     b.step("test-cuda-tfq3-host", "CUDA TFQ3 resource ownership and format refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "CUDA TFQ3:", "CUDA TFQ5:" } })).step);
     b.step("test-cuda-tfq5-host", "CUDA TFQ5 dense weight slicing and Split-K heuristics without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"CUDA TFQ5:"} })).step);
+    const ergo_host = b.step("test-cuda-ergo-host", "Amazon-FMR/Ergo CUDA kernels, residual/router math, 2-proj TFQ5 MoE, and family config without devices");
+    ergo_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "CUDA Ergo:", "CUDA TFQ5:" } })).step);
+    ergo_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/ergo/ergo.zig"), .target = host }) })).step);
+    step.dependOn(ergo_host);
     const many = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"qmmf many:"} }));
     b.step("test-qmmf-many-host", "Grouped NVFP4 tile ownership and compatibility without a GPU").dependOn(&many.step);
     @import("qwen_prompt_stages2.zig").host(b, cuda);

@@ -16,6 +16,7 @@ pub const MoeActMode = enum(u32) {
     swiglu_clamp = 0,
     swiglu_plain = 1,
     swiglu_softcap = 2,
+    relu2 = 3,
 };
 
 pub const ExpertMeta = extern struct {
@@ -36,6 +37,11 @@ pub const ExpertMeta = extern struct {
     down_rate_x2: u32,
     flags: u32,
     pad0: u32 = 0,
+
+    /// True for 3-projection SwiGLU experts (gate+up+down); false for 2-projection ReLU^2 experts (e.g. Ergo).
+    pub fn hasGate(self: ExpertMeta) bool {
+        return self.gate_rate_x2 != 0;
+    }
 };
 
 comptime {
@@ -276,7 +282,17 @@ pub fn parseMoeTensorName(raw: []const u8) ?ParsedExpertTensor {
     return .{ .expert = expert, .proj = proj };
 }
 
-/// Validates a `moe_L{ll}.tffp5` shard and packs per-expert `(gate, up, down)` metadata for `[first, first+count)`.
+/// Returns `true` for 3-projection (`gate`, `up`, `down`) MoE shards and `false` for 2-projection (`up`, `down`, e.g. Ergo) shards.
+pub fn shardHasGate(shard: tfq5.Tfp5Shard, num_experts: u32) Error!bool {
+    if (num_experts == 0) return error.InvalidTfq5Geometry;
+    const ne: usize = num_experts;
+    if (shard.metas.len == ne * 3) return true;
+    if (shard.metas.len == ne * 2) return false;
+    return error.InvalidTfq5Shard;
+}
+
+/// Validates a `moe_L{ll}.tffp5` shard and packs per-expert metadata for `[first, first+count)`.
+/// Supports both 3-projection SwiGLU shards (`gate`, `up`, `down`) and 2-projection Ergo shards (`up`, `down` with `gate_rate_x2 = 0`).
 pub fn buildMoeMetas(
     alloc: std.mem.Allocator,
     shard: tfq5.Tfp5Shard,
@@ -288,7 +304,8 @@ pub fn buildMoeMetas(
 ) (Error || std.mem.Allocator.Error)![]ExpertMeta {
     if (num_experts == 0 or count == 0 or first + count > num_experts) return error.InvalidTfq5Geometry;
     if (hidden == 0 or inter == 0 or (hidden % 128) != 0 or (inter % 128) != 0) return error.InvalidTfq5Geometry;
-    if (shard.metas.len != @as(usize, num_experts) * 3) return error.InvalidTfq5Shard;
+    const has_gate = try shardHasGate(shard, num_experts);
+    const expected_mask: u8 = if (has_gate) 0b111 else 0b110;
 
     const out = try alloc.alloc(ExpertMeta, count);
     errdefer alloc.free(out);
@@ -301,6 +318,7 @@ pub fn buildMoeMetas(
         if (m.isMixed()) return error.InvalidTfq5Rate;
         const parsed = parseMoeTensorName(m.nameSlice()) orelse return error.InvalidTfq5Shard;
         if (parsed.expert >= num_experts) return error.InvalidTfq5Shard;
+        if (!has_gate and parsed.proj == .gate) return error.InvalidTfq5Shard;
         const bit: u8 = @as(u8, 1) << @backingInt(parsed.proj);
         if ((seen[parsed.expert] & bit) != 0) return error.InvalidTfq5Shard;
         seen[parsed.expert] |= bit;
@@ -341,18 +359,32 @@ pub fn buildMoeMetas(
             },
         }
     }
-    for (seen) |mask| if (mask != 0b111) return error.InvalidTfq5Shard;
+    for (seen) |mask| if (mask != expected_mask) return error.InvalidTfq5Shard;
     return out;
 }
 
-fn roundBf16F64(x: f64) f64 {
+/// Validates a 2-projection (`up`, `down`, no `gate`) Ergo `moe_L{ll}.tffp5` shard for `[first, first+count)`.
+pub fn buildMoeMetasUpDown(
+    alloc: std.mem.Allocator,
+    shard: tfq5.Tfp5Shard,
+    num_experts: u32,
+    hidden: u32,
+    inter: u32,
+    first: u32,
+    count: u32,
+) (Error || std.mem.Allocator.Error)![]ExpertMeta {
+    if (try shardHasGate(shard, num_experts)) return error.InvalidTfq5Shard;
+    return buildMoeMetas(alloc, shard, num_experts, hidden, inter, first, count);
+}
+
+pub fn roundBf16F64(x: f64) f64 {
     const f: f32 = @floatCast(x);
     const bits: u32 = @bitCast(f);
     const r = bits +% 0x7FFF +% ((bits >> 16) & 1);
     return @floatCast(@as(f32, @bitCast(r & 0xFFFF0000)));
 }
 
-/// Reference f64 SwiGLU activation matching CUDA/Metal TFQ5 MoE kernels (clamp, plain, or Inkling-2 tanh softcap).
+/// Reference f64 MoE activation matching CUDA/Metal TFQ5 MoE kernels (SwiGLU clamp/plain/softcap or Ergo ReLU^2).
 pub fn moeActivateF64(g: f64, u: f64, mode: MoeActMode, param0: f32, param1: f32) f64 {
     return switch (mode) {
         .swiglu_softcap => blk: {
@@ -375,10 +407,15 @@ pub fn moeActivateF64(g: f64, u: f64, mode: MoeActMode, param0: f32, param1: f32
             break :blk (gv / (1.0 + @exp(-gv))) * uv;
         },
         .swiglu_plain => (g / (1.0 + @exp(-g))) * u,
+        .relu2 => blk: {
+            const uf: f32 = @floatCast(u);
+            const r: f32 = @max(uf, 0.0);
+            break :blk roundBf16F64(@as(f64, r * r));
+        },
     };
 }
 
-/// CPU fp64 reference for one TFQ5 MoE expert (`down(act(gate(x), up(x)))`) with mixed per-projection rates.
+/// CPU fp64 reference for one TFQ5 MoE expert (3-proj SwiGLU or 2-proj Ergo ReLU^2) with mixed per-projection rates.
 pub fn moeExpertRef(
     alloc: std.mem.Allocator,
     words: []align(1) const u32,
@@ -394,38 +431,24 @@ pub fn moeExpertRef(
     param1: f32,
     y_out: []f64,
 ) (Error || std.mem.Allocator.Error)!void {
-    const g_y = try alloc.alloc(f64, inter);
-    defer alloc.free(g_y);
+    const has_gate = em.hasGate();
+    if (!has_gate and mode != .relu2) return error.InvalidTfq5Geometry;
+
     const u_y = try alloc.alloc(f64, inter);
     defer alloc.free(u_y);
     const act = try alloc.alloc(f32, inter);
     defer alloc.free(act);
 
-    const g_su = if ((em.flags & 1) != 0) su_sv[em.gate_su_off..][0..hidden] else null;
-    const g_sv = if ((em.flags & 2) != 0) su_sv[em.gate_sv_off..][0..inter] else null;
     const u_su = if ((em.flags & 4) != 0) su_sv[em.up_su_off..][0..hidden] else null;
     const u_sv = if ((em.flags & 8) != 0) su_sv[em.up_sv_off..][0..inter] else null;
     const d_su = if ((em.flags & 16) != 0) su_sv[em.down_su_off..][0..inter] else null;
     const d_sv = if ((em.flags & 32) != 0) su_sv[em.down_sv_off..][0..hidden] else null;
 
-    const g_wc: usize = @intCast(try tfq5.tensorU32Words(inter, hidden, em.gate_rate_x2));
     const u_wc: usize = @intCast(try tfq5.tensorU32Words(inter, hidden, em.up_rate_x2));
     const d_wc: usize = @intCast(try tfq5.tensorU32Words(hidden, inter, em.down_rate_x2));
     const sc_gu: usize = @intCast(tfq5.matScales(inter, hidden));
     const sc_dn: usize = @intCast(tfq5.matScales(hidden, inter));
 
-    try tfq5.matvecRef(
-        words[@intCast(em.gate_word_off)..][0..g_wc],
-        scales[em.gate_sc_off..][0..sc_gu],
-        inter,
-        hidden,
-        em.gate_rate_x2,
-        lut_fp16,
-        g_su,
-        g_sv,
-        x,
-        g_y,
-    );
     try tfq5.matvecRef(
         words[@intCast(em.up_word_off)..][0..u_wc],
         scales[em.up_sc_off..][0..sc_gu],
@@ -438,7 +461,30 @@ pub fn moeExpertRef(
         x,
         u_y,
     );
-    for (0..inter) |i| act[i] = @floatCast(moeActivateF64(g_y[i], u_y[i], mode, param0, param1));
+
+    if (has_gate and mode != .relu2) {
+        const g_y = try alloc.alloc(f64, inter);
+        defer alloc.free(g_y);
+        const g_su = if ((em.flags & 1) != 0) su_sv[em.gate_su_off..][0..hidden] else null;
+        const g_sv = if ((em.flags & 2) != 0) su_sv[em.gate_sv_off..][0..inter] else null;
+        const g_wc: usize = @intCast(try tfq5.tensorU32Words(inter, hidden, em.gate_rate_x2));
+        try tfq5.matvecRef(
+            words[@intCast(em.gate_word_off)..][0..g_wc],
+            scales[em.gate_sc_off..][0..sc_gu],
+            inter,
+            hidden,
+            em.gate_rate_x2,
+            lut_fp16,
+            g_su,
+            g_sv,
+            x,
+            g_y,
+        );
+        for (0..inter) |i| act[i] = @floatCast(moeActivateF64(g_y[i], u_y[i], mode, param0, param1));
+    } else {
+        for (0..inter) |i| act[i] = @floatCast(moeActivateF64(0.0, u_y[i], .relu2, param0, param1));
+    }
+
     try tfq5.matvecRef(
         words[@intCast(em.down_word_off)..][0..d_wc],
         scales[em.down_sc_off..][0..sc_dn],
