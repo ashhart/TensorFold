@@ -19,7 +19,9 @@ pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.St
     const base = cache.len;
     var at: usize = 0;
     while (at < ids.len) {
-        var end = @min(ids.len, at + self.prompt.rows);
+        const short_prompt_cap: usize = 256;
+        const step = if (base + ids.len <= short_prompt_cap) @min(self.prompt.rows, st.batch_rows) else self.prompt.rows;
+        var end = @min(ids.len, at + step);
         if (stream) |sm| {
             if (sm.isCancelled()) return error.Cancelled;
             for (sm.chunks) |x| if (x > base + at and x < base + end) {
