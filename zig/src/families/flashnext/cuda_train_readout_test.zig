@@ -40,12 +40,12 @@ fn method(comptime head: []const u8) []const u8 {
     return src[at..std.mem.indexOfPos(u8, src, at + head.len, "\n    pub fn ").?];
 }
 
-test "Flash Next reserve: initRank sets every defaulted Engine field reserve reads (gpa.create skips defaults)" {
+test "Flash Next init: initRank sets every defaulted Engine field (gpa.create skips defaults; a pass reads them)" {
+    // keep_rows sized hc_part from garbage (reserve); taught_rows reached the pocket's kernels as row scales
     const init = method("pub fn initRank(");
-    const reserve = method("pub fn reserve(");
     const info = @typeInfo(@import("cuda_prompt.zig").Engine).@"struct";
     inline for (info.field_names, info.field_attrs) |name, attrs| {
-        if (attrs.default_value_ptr != null and std.mem.indexOf(u8, reserve, "e." ++ name) != null) {
+        if (attrs.default_value_ptr != null) {
             if (std.mem.indexOf(u8, init, "e." ++ name ++ " = ") == null) std.debug.print("initRank leaves e.{s} unset\n", .{name});
             try std.testing.expect(std.mem.indexOf(u8, init, "e." ++ name ++ " = ") != null);
         }

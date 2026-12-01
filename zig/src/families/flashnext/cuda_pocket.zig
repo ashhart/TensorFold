@@ -39,6 +39,12 @@ pub const Pockets = struct {
         return p.scales.?.ptr;
     }
 
+    /// `at` when it is the row scales rowScales made last, else 0: a pass launches no scale address it was not given.
+    pub fn scaleOf(p: *const Pockets, at: u64) u64 {
+        const b = p.scales orelse return 0;
+        return if (at != 0 and at == b.ptr) at else 0;
+    }
+
     /// Layer `layer`'s neurons: gate, up and output rows fp32 [n, dims], the first `used` live; made on first use.
     pub fn set(p: *Pockets, d: *cuda.Driver, s: *cuda.Stream, layer: usize, gate: []const f32, up: []const f32, down: []const f32, used: usize) !void {
         if (layer >= layers_n or gate.len % dims != 0) return error.UnexpectedTensor;
