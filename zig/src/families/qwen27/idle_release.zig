@@ -3,6 +3,13 @@ const std = @import("std");
 
 pub fn createModel(comptime Model: type, a: std.mem.Allocator) !*Model {
     const model = try a.create(Model);
+    // every declared default (create applies none); the loader sets the rest
+    const info = @typeInfo(Model).@"struct";
+    inline for (info.field_names, info.field_types, info.field_attrs) |name, T, attrs| {
+        if (!attrs.@"comptime") if (attrs.defaultValue(T)) |v| {
+            @field(model, name) = v;
+        };
+    }
     model.idle_release = null;
     return model;
 }

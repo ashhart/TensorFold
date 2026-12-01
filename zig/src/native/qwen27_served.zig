@@ -306,6 +306,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q
     };
     const h = try parent.create(Host);
     errdefer parent.destroy(h);
+    h.* = .{ .gpa = undefined, .counted = undefined, .model = undefined, .owns_model = undefined, .runner = undefined, .back = undefined, .cfg = undefined, .clock = undefined, .core = undefined, .host = undefined, .warm = undefined }; // its defaults: create applies none
     h.counted = .{ .parent = parent };
     const profiling = platform.c.getenv("TF_Q27_PASS_PROFILE") != null;
     const gpa = if (profiling) h.counted.allocator() else parent;

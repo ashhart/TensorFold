@@ -113,8 +113,9 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const built_dir = if (route.needs_build) try pack_cache.ensure(gpa, io, model_dir, route.root.?, route.identity, PackBuilder{}) else null;
     defer if (built_dir) |dir| gpa.free(dir);
     const pack_dir = route.dir orelse built_dir.?;
-    const e = try gpa.create(Engine); // undefined memory: every defaulted field is set here
+    const e = try gpa.create(Engine); // undefined memory: the literal below applies every declared default
     errdefer gpa.destroy(e);
+    e.* = .{ .gpa = undefined, .arena_state = undefined, .r = undefined, .m = undefined, .pr = undefined, .pr2 = undefined, .g_cs = undefined, .g_so = undefined, .o_cs = undefined, .o_so = undefined, .cins = undefined, .ring = undefined, .hist = undefined, .wids = undefined, .draw_at = undefined, .rows_w = undefined, .mdims_w = undefined, .host = undefined, .gpu_slots = undefined, .tsel = undefined, .msel = undefined };
     e.gpa = gpa;
     e.copy = true;
     e.copy_min = 3;
