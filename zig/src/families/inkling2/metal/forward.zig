@@ -10,6 +10,7 @@ const metal_reset = @import("reset.zig");
 const experts = @import("experts.zig");
 const loop = @import("loop.zig");
 const dense_mma = @import("dense.zig");
+const attention_dense = @import("forward_attention_dense.zig");
 const tree = @import("tree.zig");
 const conv = @import("forward_conv.zig");
 const state = @import("state.zig");
@@ -167,6 +168,7 @@ pub fn canPreFuse(v: *const layer_plan.Visit) bool {
 pub fn canPreFuseNorm(plan: *const layer_plan.Plan, v: *const layer_plan.Visit) bool {
     return canPreFuse(v) and !v.hasMessages() and plan.at(v.layer).kind == .local;
 }
+
 fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, rows: usize) void {
     // The second completed block of the previous pass is B12; its final p is P18.
     if (m.batch_reset) metal_reset.copyBF16Rows(m, e, at(s.blocks, 2 * state.hidden * 2), at(s.bank0, 0), rows) else for (0..rows) |i| {
@@ -436,12 +438,7 @@ fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const la
     try prepareAttentionInputs(m, e, s, v, rows, prev_fused, prev_fused_norm);
     const knorm = if (gated or lp.kind == .global) at(s.k_norm, 0) else at(s.q_norm, 0);
     const vnorm = if (gated or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
-    project(m, e, w.attn.wq, at(s.q_norm, 0), at(s.q_raw, 0), rows);
-    project(m, e, w.attn.wk, knorm, at(s.k_raw, 0), rows);
-    project(m, e, w.attn.wv, vnorm, at(s.v_raw, 0), rows);
-    project(m, e, w.attn.wr, at(s.q_norm, 0), at(s.rel_raw, 0), rows);
-    project(m, e, w.attn.sink, at(s.q_norm, 0), at(s.sink, 0), rows);
-    project(m, e, w.attn.gate, at(s.q_norm, 0), at(s.gate, 0), rows);
+    attention_dense.project(m, e, w, s, knorm, vnorm, rows, project);
     try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode);
     project(m, e, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     postConv(m, e, s, segments, seg_meta, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0));
