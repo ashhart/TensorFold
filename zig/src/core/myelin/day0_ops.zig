@@ -113,6 +113,20 @@ pub fn encodeLinearRows(
     }
 }
 
+/// A decode row's residual add and RMS norm in one kernel (the add_norm open kernel at one row).
+pub fn encodeFusedAddNorm(e: mtl.ComputeEncoder, model: *dm.Day0Model, myelin: *rt.Myelin, h: mtl.Buffer, r: mtl.Buffer, w: dm.Ref, ho: mtl.Buffer, xo: mtl.Buffer, args: dk.NormArgs) void {
+    const d = myelin.observeAndDispatchOpen(.day0_add_norm, args.hidden, 1, false, dk.add_norm_source, model.kernels.fused_add_norm, 1);
+    e.setPipeline(d.pipe);
+    if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
+    e.setBuffer(h, 0, 0);
+    e.setBuffer(r, 0, 1);
+    e.setBuffer(w.buf, w.off, 2);
+    e.setBuffer(ho, 0, 3);
+    e.setBuffer(xo, 0, 4);
+    e.setValue(args, 5);
+    e.dispatchGroups(mtl.Size.of(1, 1, 1), d.launch.resolveTg(256, 1, 1));
+}
+
 pub fn encodeQkNorm(e: mtl.ComputeEncoder, qk: *const dqk.QuantKernels, buf: mtl.Buffer, w: dm.Ref, heads: u32, head_dim: u32, rows: u32, eps: f32) void {
     e.setPipeline(qk.qk_norm);
     e.setBuffer(buf, 0, 0);
