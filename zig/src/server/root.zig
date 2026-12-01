@@ -146,6 +146,7 @@ test {
     if (comptime @import("builtin").os.tag != .windows) _ = @import("pdf_worker.zig"); // spawns /bin/sh workers
     _ = @import("drama_prompt.zig");
     _ = @import("health_test.zig");
+    _ = @import("health_quiesce_test.zig");
     _ = @import("clef_encode_test.zig");
     _ = @import("clef_tokens_test.zig");
     _ = @import("clef_answer_test.zig");
