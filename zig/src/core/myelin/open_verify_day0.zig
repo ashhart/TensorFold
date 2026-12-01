@@ -7,6 +7,8 @@ const ov = @import("open_verify.zig");
 const Day0NormArgs = extern struct { hidden: u32, rows: u32, eps: f32 };
 const Day0GemvArgs = extern struct { n: u32, k: u32, has_bias: u32 };
 const Day0GemmArgs = extern struct { m: u32, n: u32, k: u32, has_bias: u32 };
+const Day0QmvArgs = extern struct { n: u32, k: u32, bits: u32, group: u32, has_bias: u32 };
+const Day0QmmArgs = extern struct { m: u32, n: u32, k: u32, bits: u32, group: u32, has_bias: u32 };
 
 pub fn verifyDay0AddNorm(
     device: mtl.Device,
@@ -300,5 +302,140 @@ pub fn verifyDay0Gemm(
         }
     };
     const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .b = b_buf, .args = args };
+    return ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, out_bytes);
+}
+
+pub fn verifyDay0Qmv(
+    device: mtl.Device,
+    queue: mtl.Queue,
+    key: ok.OpenKey,
+    exact_ref: mtl.Pipeline,
+    bench_base: mtl.Pipeline,
+    base_launch: ok.LaunchSpec,
+    cand: mtl.Pipeline,
+    cand_launch: ok.LaunchSpec,
+) !ok.OpenEvalOutcome {
+    const bits: u32 = if (key.xs) 4 else 8;
+    const group: u32 = 64;
+    const k: u32 = if (key.k >= 64) key.k else 1536;
+    const n: u32 = if (key.n >= 64) @min(key.n, 4096) else 1536;
+    const nw: usize = if (bits == 4) k / 8 else k / 4;
+    const ng: usize = k / group;
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    const x_buf = try device.buffer(@as(usize, k) * 2, opts);
+    defer x_buf.deinit();
+    const w_buf = try device.buffer(@as(usize, n) * nw * 4, opts);
+    defer w_buf.deinit();
+    const s_buf = try device.buffer(@as(usize, n) * ng * 2, opts);
+    defer s_buf.deinit();
+    const b_buf = try device.buffer(@as(usize, n) * ng * 2, opts);
+    defer b_buf.deinit();
+    const bias_buf = try device.buffer(@as(usize, n) * 2, opts);
+    defer bias_buf.deinit();
+    const r_out = try device.buffer(@as(usize, n) * 2, opts);
+    defer r_out.deinit();
+    const c_out = try device.buffer(@as(usize, n) * 2, opts);
+    defer c_out.deinit();
+    ov.fillBf16(x_buf.contents()[0 .. @as(usize, k) * 2], 0x1122_3344);
+    for (w_buf.contents()[0 .. @as(usize, n) * nw * 4], 0..) |*byte, idx| byte.* = @truncate(idx *% 37 +% 13);
+    ov.fillBf16(s_buf.contents()[0 .. @as(usize, n) * ng * 2], 0x5566_7788);
+    ov.fillBf16(b_buf.contents()[0 .. @as(usize, n) * ng * 2], 0x99aa_bbcc);
+    ov.fillBf16(bias_buf.contents()[0 .. @as(usize, n) * 2], 0xddee_ff01);
+    const args: Day0QmvArgs = .{ .n = n, .k = k, .bits = bits, .group = group, .has_bias = 1 };
+
+    const Runner = struct {
+        queue: mtl.Queue, x: mtl.Buffer, w: mtl.Buffer, s: mtl.Buffer, b: mtl.Buffer, bias: mtl.Buffer, args: Day0QmvArgs,
+        pub fn run(self: @This(), pipe: mtl.Pipeline, l: ok.LaunchSpec, out: mtl.Buffer, _: mtl.Buffer, _: mtl.Buffer, reps: usize) !f64 {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = self.queue.commandBuffer();
+            const e = cb.compute(.serial);
+            e.setPipeline(pipe);
+            if (l.tgem_bytes > 0) e.setThreadgroupMemory(l.tgem_bytes, 0);
+            const tg = l.resolveTg(128, 1, 1);
+            const sgs = @max(@as(u32, 1), @as(u32, @intCast(tg.width / 32)));
+            const groups = (self.args.n + sgs - 1) / sgs;
+            for (0..reps) |_| {
+                e.setBuffer(self.x, 0, 0);
+                e.setBuffer(self.w, 0, 1);
+                e.setBuffer(self.s, 0, 2);
+                e.setBuffer(self.b, 0, 3);
+                e.setBuffer(self.bias, 0, 4);
+                e.setBuffer(out, 0, 5);
+                e.setValue(self.args, 6);
+                e.dispatchGroups(mtl.Size.of(groups, 1, 1), tg);
+            }
+            return ov.finishTimed(cb, e, reps);
+        }
+    };
+    const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .s = s_buf, .b = b_buf, .bias = bias_buf, .args = args };
+    return ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, @as(usize, n) * 2);
+}
+
+pub fn verifyDay0Qmm(
+    device: mtl.Device,
+    queue: mtl.Queue,
+    key: ok.OpenKey,
+    exact_ref: mtl.Pipeline,
+    bench_base: mtl.Pipeline,
+    base_launch: ok.LaunchSpec,
+    cand: mtl.Pipeline,
+    cand_launch: ok.LaunchSpec,
+) !ok.OpenEvalOutcome {
+    const bits: u32 = if (key.xs) 4 else 8;
+    const group: u32 = 64;
+    const m: u32 = 32;
+    const k: u32 = if (key.k >= 64) key.k else 1536;
+    const n: u32 = if (key.n >= 64) @min(key.n, 2048) else 1536;
+    const nw: usize = if (bits == 4) k / 8 else k / 4;
+    const ng: usize = k / group;
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    const x_buf = try device.buffer(@as(usize, m) * k * 2, opts);
+    defer x_buf.deinit();
+    const w_buf = try device.buffer(@as(usize, n) * nw * 4, opts);
+    defer w_buf.deinit();
+    const s_buf = try device.buffer(@as(usize, n) * ng * 2, opts);
+    defer s_buf.deinit();
+    const b_buf = try device.buffer(@as(usize, n) * ng * 2, opts);
+    defer b_buf.deinit();
+    const bias_buf = try device.buffer(@as(usize, n) * 2, opts);
+    defer bias_buf.deinit();
+    const out_bytes = @as(usize, m) * n * 2;
+    const r_out = try device.buffer(out_bytes, opts);
+    defer r_out.deinit();
+    const c_out = try device.buffer(out_bytes, opts);
+    defer c_out.deinit();
+    ov.fillBf16(x_buf.contents()[0 .. @as(usize, m) * k * 2], 0x2233_4455);
+    for (w_buf.contents()[0 .. @as(usize, n) * nw * 4], 0..) |*byte, idx| byte.* = @truncate(idx *% 41 +% 7);
+    ov.fillBf16(s_buf.contents()[0 .. @as(usize, n) * ng * 2], 0x6677_8899);
+    ov.fillBf16(b_buf.contents()[0 .. @as(usize, n) * ng * 2], 0xaabb_ccdd);
+    ov.fillBf16(bias_buf.contents()[0 .. @as(usize, n) * 2], 0xeeff_0102);
+    const args: Day0QmmArgs = .{ .m = m, .n = n, .k = k, .bits = bits, .group = group, .has_bias = 1 };
+
+    const Runner = struct {
+        queue: mtl.Queue, x: mtl.Buffer, w: mtl.Buffer, s: mtl.Buffer, b: mtl.Buffer, bias: mtl.Buffer, args: Day0QmmArgs,
+        pub fn run(self: @This(), pipe: mtl.Pipeline, l: ok.LaunchSpec, out: mtl.Buffer, _: mtl.Buffer, _: mtl.Buffer, reps: usize) !f64 {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = self.queue.commandBuffer();
+            const e = cb.compute(.serial);
+            e.setPipeline(pipe);
+            if (l.tgem_bytes > 0) e.setThreadgroupMemory(l.tgem_bytes, 0);
+            const tg = l.resolveTg(128, 1, 1);
+            const sgs = @max(@as(u32, 1), @as(u32, @intCast(tg.width / 32)));
+            for (0..reps) |_| {
+                e.setBuffer(self.x, 0, 0);
+                e.setBuffer(self.w, 0, 1);
+                e.setBuffer(self.s, 0, 2);
+                e.setBuffer(self.b, 0, 3);
+                e.setBuffer(self.bias, 0, 4);
+                e.setBuffer(out, 0, 5);
+                e.setValue(self.args, 6);
+                e.dispatchGroups(mtl.Size.of((self.args.n + sgs - 1) / sgs, (self.args.m + 3) / 4, 1), tg);
+            }
+            return ov.finishTimed(cb, e, reps);
+        }
+    };
+    const r: Runner = .{ .queue = queue, .x = x_buf, .w = w_buf, .s = s_buf, .b = b_buf, .bias = bias_buf, .args = args };
     return ov.verifySingleOut(r, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, c_out, out_bytes);
 }

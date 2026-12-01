@@ -1,9 +1,10 @@
-//! Batched M>1 Metal 4 Tensor-Core prefill executor for the Day-0 Universal Block Graph.
+//! Batched M>1 Metal 4 prefill executor for Day-0 Universal (BF16 & MLX 4/8-bit, QK-Norm, dense & Top-K MoE).
 const std = @import("std");
 const mtl = @import("metal");
 const dm = @import("day0_model.zig");
 const dk = @import("day0_kernels.zig");
 const dpk = @import("day0_prefill_kernels.zig");
+const ops = @import("day0_ops.zig");
 const rt = @import("runtime.zig");
 
 pub const PrefillScratch = struct {
@@ -18,6 +19,10 @@ pub const PrefillScratch = struct {
     mlp_gate: mtl.Buffer,
     mlp_up: mtl.Buffer,
     mlp_act: mtl.Buffer,
+    moe_logits: mtl.Buffer,
+    moe_ids: mtl.Buffer,
+    moe_weights: mtl.Buffer,
+    moe_exp_out: mtl.Buffer,
     max_rows: u32,
 
     pub fn init(device: mtl.Device, c: dm.Day0Config, max_rows: u32) !PrefillScratch {
@@ -25,6 +30,7 @@ pub const PrefillScratch = struct {
         const m: usize = max_rows;
         const q_dim: usize = @as(usize, c.heads) * c.head_dim;
         const kv_dim: usize = @as(usize, c.kv_heads) * c.head_dim;
+        const m_dim: usize = @max(c.intermediate, c.moe_intermediate);
         return .{
             .ids = try device.buffer(m * 4, opts),
             .hidden = try device.buffer(m * c.hidden * 2, opts),
@@ -34,19 +40,23 @@ pub const PrefillScratch = struct {
             .k_buf = try device.buffer(m * kv_dim * 2, opts),
             .v_buf = try device.buffer(m * kv_dim * 2, opts),
             .attn_out = try device.buffer(m * q_dim * 2, opts),
-            .mlp_gate = try device.buffer(m * c.intermediate * 2, opts),
-            .mlp_up = try device.buffer(m * c.intermediate * 2, opts),
-            .mlp_act = try device.buffer(m * c.intermediate * 2, opts),
+            .mlp_gate = try device.buffer(m * m_dim * 2, opts),
+            .mlp_up = try device.buffer(m * m_dim * 2, opts),
+            .mlp_act = try device.buffer(m * m_dim * 2, opts),
+            .moe_logits = try device.buffer(@as(usize, @max(c.experts, 16)) * 2, opts),
+            .moe_ids = try device.buffer(64, opts),
+            .moe_weights = try device.buffer(64, opts),
+            .moe_exp_out = try device.buffer(@as(usize, c.hidden) * 2, opts),
             .max_rows = max_rows,
         };
     }
 
     pub fn deinit(s: *PrefillScratch) void {
-        inline for (.{ s.mlp_act, s.mlp_up, s.mlp_gate, s.attn_out, s.v_buf, s.k_buf, s.q_buf, s.norm_out, s.residual, s.hidden, s.ids }) |buf| buf.deinit();
+        inline for (.{ s.moe_exp_out, s.moe_weights, s.moe_ids, s.moe_logits, s.mlp_act, s.mlp_up, s.mlp_gate, s.attn_out, s.v_buf, s.k_buf, s.q_buf, s.norm_out, s.residual, s.hidden, s.ids }) |buf| buf.deinit();
     }
 };
 
-/// Executes a chunk of `ids.len <= max_rows` prompt tokens in a single Metal 4 Tensor-Core command buffer.
+/// Executes a chunk of `ids.len <= max_rows` prompt tokens in a single Metal 4 command buffer.
 pub fn forwardChunk(
     model: *dm.Day0Model,
     myelin: *rt.Myelin,
@@ -76,20 +86,15 @@ pub fn forwardChunk(
     const cb = model.queue.commandBuffer();
     const e = cb.compute(.serial);
 
-    // 1. Batched token embedding [M, hidden]
-    e.setPipeline(pk.embed_rows);
-    e.setBuffer(model.embed.buf, model.embed.off, 0);
-    e.setBuffer(sc.ids, 0, 1);
-    e.setBuffer(sc.hidden, 0, 2);
-    e.setValue(dpk.EmbedRowsArgs{ .m = m, .hidden = c.hidden }, 3);
-    e.dispatchThreads(mtl.Size.of(c.hidden, m, 1), mtl.Size.of(@min(c.hidden, 256), 1, 1));
+    // 1. Batched token embedding [M, hidden] (BF16 or MLX 4/8-bit)
+    ops.encodeEmbedRows(e, model, pk, sc.ids, sc.hidden, m);
     e.barrier();
 
     const norm_args: dk.NormArgs = .{ .hidden = c.hidden, .rows = m, .eps = c.eps };
     const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
 
     for (model.layers, 0..) |lw, li| {
-        // 2. Input RMSNorm (layers 1..L-1 fuse previous MLP residual + norm in Turbo mode)
+        // 2. Input RMSNorm
         if (li == 0) {
             encodeNormRows(e, k.rms_norm, sc.hidden, lw.in_norm, sc.norm_out, norm_args, m);
         } else if (fused) {
@@ -100,26 +105,22 @@ pub fn forwardChunk(
         }
         e.barrier();
 
-        // 3. Q / K / V Tensor-Core GEMMs
-        encodeGemm(e, myelin, pk, model.zero_bias, sc.norm_out, lw.q_w, lw.q_b, sc.q_buf, m, q_dim, c.hidden, fused);
-        encodeGemm(e, myelin, pk, model.zero_bias, sc.norm_out, lw.k_w, lw.k_b, sc.k_buf, m, kv_dim, c.hidden, fused);
-        encodeGemm(e, myelin, pk, model.zero_bias, sc.norm_out, lw.v_w, lw.v_b, sc.v_buf, m, kv_dim, c.hidden, fused);
+        // 3. Q / K / V projections (BF16 Tensor-Core GEMM or MLX 4/8-bit QMM)
+        ops.encodeLinearRows(e, model, myelin, pk, sc.norm_out, lw.q_w, lw.q_b, sc.q_buf, m, q_dim, c.hidden, fused);
+        ops.encodeLinearRows(e, model, myelin, pk, sc.norm_out, lw.k_w, lw.k_b, sc.k_buf, m, kv_dim, c.hidden, fused);
+        ops.encodeLinearRows(e, model, myelin, pk, sc.norm_out, lw.v_w, lw.v_b, sc.v_buf, m, kv_dim, c.hidden, fused);
         e.barrier();
 
-        // 4. Batched RoPE + KV write + Causal GQA Prefill Attention
+        // 4. Optional QK-Norm + Batched RoPE + KV write + Causal GQA Prefill Attention
+        if (lw.q_norm) |qn| ops.encodeQkNorm(e, &model.quant_kernels, sc.q_buf, qn, c.heads, c.head_dim, m, c.eps);
+        if (lw.k_norm) |kn| ops.encodeQkNorm(e, &model.quant_kernels, sc.k_buf, kn, c.kv_heads, c.head_dim, m, c.eps);
+        if (lw.q_norm != null or lw.k_norm != null) e.barrier();
+
         const kv_off = li * layer_stride_bytes;
         const rargs: dpk.RopePrefillArgs = .{
-            .heads = c.heads,
-            .kv_heads = c.kv_heads,
-            .head_dim = c.head_dim,
-            .start_pos = start_pos,
-            .m = m,
-            .max_seq = capacity,
-            .theta = c.rope_theta,
-            .rope_factor = c.rope_factor,
-            .low_freq = c.rope_low_freq,
-            .high_freq = c.rope_high_freq,
-            .orig_max_pos = c.rope_orig_max_pos,
+            .heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .start_pos = start_pos,
+            .m = m, .max_seq = capacity, .theta = c.rope_theta, .rope_factor = c.rope_factor,
+            .low_freq = c.rope_low_freq, .high_freq = c.rope_high_freq, .orig_max_pos = c.rope_orig_max_pos,
         };
         e.setPipeline(pk.rope_kv_rows);
         e.setBuffer(sc.q_buf, 0, 0);
@@ -132,13 +133,8 @@ pub fn forwardChunk(
         e.barrier();
 
         const aargs: dpk.AttnPrefillArgs = .{
-            .heads = c.heads,
-            .kv_heads = c.kv_heads,
-            .head_dim = c.head_dim,
-            .start_pos = start_pos,
-            .m = m,
-            .max_seq = capacity,
-            .scale = scale,
+            .heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim,
+            .start_pos = start_pos, .m = m, .max_seq = capacity, .scale = scale,
         };
         e.setPipeline(pk.gqa_prefill);
         e.setBuffer(sc.q_buf, 0, 0);
@@ -149,8 +145,8 @@ pub fn forwardChunk(
         e.dispatchGroups(mtl.Size.of(c.heads, m, 1), mtl.Size.of(128, 1, 1));
         e.barrier();
 
-        // 5. Output projection Tensor-Core GEMM
-        encodeGemm(e, myelin, pk, model.zero_bias, sc.attn_out, lw.o_w, null, sc.residual, m, c.hidden, q_dim, fused);
+        // 5. Output projection
+        ops.encodeLinearRows(e, model, myelin, pk, sc.attn_out, lw.o_w, null, sc.residual, m, c.hidden, q_dim, fused);
         e.barrier();
 
         // 6. Post-attention residual add + RMSNorm
@@ -162,39 +158,47 @@ pub fn forwardChunk(
         }
         e.barrier();
 
-        // 7. SwiGLU MLP (Fused Tensor-Core Gate+Up+SiLU GEMM in Autonomous Turbo mode!)
-        if (fused) {
-            const gargs: dpk.GemmArgs = .{ .m = m, .n = c.intermediate, .k = c.hidden, .has_bias = 0 };
-            e.setPipeline(pk.gemm_gate_up_silu);
-            e.setBuffer(sc.norm_out, 0, 0);
-            e.setBuffer(lw.gate_w.buf, lw.gate_w.off, 1);
-            e.setBuffer(lw.up_w.buf, lw.up_w.off, 2);
-            e.setBuffer(sc.mlp_act, 0, 3);
-            e.setValue(gargs, 4);
-            e.dispatchGroups(mtl.Size.of((c.intermediate + 63) / 64, (m + 31) / 32, 1), mtl.Size.of(128, 1, 1));
-            e.barrier();
+        // 7 & 8. FFN: Top-K MoE OR Dense SwiGLU
+        if (lw.moe != null) {
+            for (0..m) |r| {
+                const row_off = r * c.hidden * 2;
+                ops.encodeMoeRow(e, model, myelin, lw, sc.norm_out, row_off, sc.moe_logits, sc.moe_ids, sc.moe_weights, sc.mlp_gate, sc.mlp_up, sc.mlp_act, sc.moe_exp_out, sc.residual, row_off);
+            }
         } else {
-            encodeGemm(e, myelin, pk, model.zero_bias, sc.norm_out, lw.gate_w, null, sc.mlp_gate, m, c.intermediate, c.hidden, false);
-            encodeGemm(e, myelin, pk, model.zero_bias, sc.norm_out, lw.up_w, null, sc.mlp_up, m, c.intermediate, c.hidden, false);
-            e.barrier();
-            const d = myelin.observeAndDispatchOpen(.day0_silu_mul, c.intermediate, 1, false, dk.silu_mul_source, k.silu_mul, m);
-            e.setPipeline(d.pipe);
-            if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
-            e.setBuffer(sc.mlp_gate, 0, 0);
-            e.setBuffer(sc.mlp_up, 0, 1);
-            e.setBuffer(sc.mlp_act, 0, 2);
-            const tot: u32 = m * c.intermediate;
-            e.setValue(tot, 3);
-            e.dispatchThreads(mtl.Size.of(tot, 1, 1), d.launch.resolveTg(256, 1, 1));
+            const gw = lw.gate_w.?;
+            const uw = lw.up_w.?;
+            const dw = lw.down_w.?;
+            if (fused and gw == .bf16 and uw == .bf16) {
+                const gargs: dpk.GemmArgs = .{ .m = m, .n = c.intermediate, .k = c.hidden, .has_bias = 0 };
+                e.setPipeline(pk.gemm_gate_up_silu);
+                e.setBuffer(sc.norm_out, 0, 0);
+                e.setBuffer(gw.bf16.buf, gw.bf16.off, 1);
+                e.setBuffer(uw.bf16.buf, uw.bf16.off, 2);
+                e.setBuffer(sc.mlp_act, 0, 3);
+                e.setValue(gargs, 4);
+                e.dispatchGroups(mtl.Size.of((c.intermediate + 63) / 64, (m + 31) / 32, 1), mtl.Size.of(128, 1, 1));
+                e.barrier();
+            } else {
+                ops.encodeLinearRows(e, model, myelin, pk, sc.norm_out, gw, null, sc.mlp_gate, m, c.intermediate, c.hidden, fused);
+                ops.encodeLinearRows(e, model, myelin, pk, sc.norm_out, uw, null, sc.mlp_up, m, c.intermediate, c.hidden, fused);
+                e.barrier();
+                const d = myelin.observeAndDispatchOpen(.day0_silu_mul, c.intermediate, 1, false, dk.silu_mul_source, k.silu_mul, m);
+                e.setPipeline(d.pipe);
+                if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
+                e.setBuffer(sc.mlp_gate, 0, 0);
+                e.setBuffer(sc.mlp_up, 0, 1);
+                e.setBuffer(sc.mlp_act, 0, 2);
+                const tot: u32 = m * c.intermediate;
+                e.setValue(tot, 3);
+                e.dispatchThreads(mtl.Size.of(tot, 1, 1), d.launch.resolveTg(256, 1, 1));
+                e.barrier();
+            }
+            ops.encodeLinearRows(e, model, myelin, pk, sc.mlp_act, dw, null, sc.residual, m, c.hidden, c.intermediate, fused);
             e.barrier();
         }
-
-        // 8. Down projection Tensor-Core GEMM
-        encodeGemm(e, myelin, pk, model.zero_bias, sc.mlp_act, lw.down_w, null, sc.residual, m, c.hidden, c.intermediate, fused);
-        e.barrier();
     }
 
-    // 9. Final norm + LM head only on the last token row (m - 1) when logits are needed
+    // 9. Final norm + LM head only on the last token row (m - 1)
     if (compute_logits) {
         const last_off = @as(usize, m - 1) * c.hidden * 2;
         const last_norm_args: dk.NormArgs = .{ .hidden = c.hidden, .rows = 1, .eps = c.eps };
@@ -225,17 +229,7 @@ pub fn forwardChunk(
             e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
         }
         e.barrier();
-        const gd = myelin.observeAndDispatchOpen(.day0_gemv, c.hidden, c.vocab, false, dk.gemv_source, k.gemv_bf16, 1);
-        e.setPipeline(gd.pipe);
-        if (gd.launch.tgem_bytes > 0) e.setThreadgroupMemory(gd.launch.tgem_bytes, 0);
-        const tg = gd.launch.resolveTg(128, 1, 1);
-        const sgs: u32 = @max(1, @as(u32, @intCast(tg.width / 32)));
-        e.setBuffer(sc.norm_out, 0, 0);
-        e.setBuffer(model.lm_head.buf, model.lm_head.off, 1);
-        e.setBuffer(model.zero_bias, 0, 2);
-        e.setBuffer(logits, 0, 3);
-        e.setValue(dk.GemvArgs{ .n = c.vocab, .k = c.hidden, .has_bias = 0 }, 4);
-        e.dispatchGroups(mtl.Size.of((c.vocab + sgs - 1) / sgs, 1, 1), tg);
+        ops.encodeLinearM1(e, model, myelin, sc.norm_out, 0, model.lm_head, null, logits, 0, c.vocab, c.hidden);
     }
 
     e.end();
@@ -243,42 +237,6 @@ pub fn forwardChunk(
     cb.wait();
     if (cb.failure() != null) return error.GpuFailed;
     myelin.endRound(m, true, cb.gpuSeconds());
-}
-
-fn encodeGemm(
-    e: mtl.ComputeEncoder,
-    myelin: *rt.Myelin,
-    pk: *const dpk.PrefillKernels,
-    zero_bias: mtl.Buffer,
-    x: mtl.Buffer,
-    w: dm.Ref,
-    bias: ?dm.Ref,
-    y: mtl.Buffer,
-    m: u32,
-    n: u32,
-    k: u32,
-    fused: bool,
-) void {
-    const args: dpk.GemmArgs = .{ .m = m, .n = n, .k = k, .has_bias = @intFromBool(bias != null) };
-    if (fused) {
-        const d = myelin.observeAndDispatchOpen(.day0_gemm, k, n, false, dpk.gemm_source, pk.gemm_turbo, m);
-        e.setPipeline(d.pipe);
-        if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
-        e.setBuffer(x, 0, 0);
-        e.setBuffer(w.buf, w.off, 1);
-        if (bias) |bs| e.setBuffer(bs.buf, bs.off, 2) else e.setBuffer(zero_bias, 0, 2);
-        e.setBuffer(y, 0, 3);
-        e.setValue(args, 4);
-        e.dispatchGroups(mtl.Size.of((n + 63) / 64, (m + 31) / 32, 1), d.launch.resolveTg(128, 1, 1));
-    } else {
-        e.setPipeline(pk.gemm_base);
-        e.setBuffer(x, 0, 0);
-        e.setBuffer(w.buf, w.off, 1);
-        if (bias) |bs| e.setBuffer(bs.buf, bs.off, 2) else e.setBuffer(zero_bias, 0, 2);
-        e.setBuffer(y, 0, 3);
-        e.setValue(args, 4);
-        e.dispatchGroups(mtl.Size.of((n + 31) / 32, (m + 15) / 16, 1), mtl.Size.of(32, 1, 1));
-    }
 }
 
 fn encodeAddRows(e: mtl.ComputeEncoder, pipe: mtl.Pipeline, h: mtl.Buffer, r: mtl.Buffer, ho: mtl.Buffer, total: u32) void {
@@ -300,18 +258,7 @@ fn encodeNormRows(e: mtl.ComputeEncoder, pipe: mtl.Pipeline, x: mtl.Buffer, w: d
     e.dispatchGroups(mtl.Size.of(1, m, 1), mtl.Size.of(256, 1, 1));
 }
 
-fn encodeFusedAddNormRows(
-    e: mtl.ComputeEncoder,
-    myelin: *rt.Myelin,
-    pipe: mtl.Pipeline,
-    h: mtl.Buffer,
-    r: mtl.Buffer,
-    w: dm.Ref,
-    ho: mtl.Buffer,
-    xo: mtl.Buffer,
-    args: dk.NormArgs,
-    m: u32,
-) void {
+fn encodeFusedAddNormRows(e: mtl.ComputeEncoder, myelin: *rt.Myelin, pipe: mtl.Pipeline, h: mtl.Buffer, r: mtl.Buffer, w: dm.Ref, ho: mtl.Buffer, xo: mtl.Buffer, args: dk.NormArgs, m: u32) void {
     const d = myelin.observeAndDispatchOpen(.day0_add_norm, args.hidden, 1, false, dk.add_norm_source, pipe, m);
     e.setPipeline(d.pipe);
     if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
