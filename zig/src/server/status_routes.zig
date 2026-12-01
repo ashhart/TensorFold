@@ -267,6 +267,7 @@ pub fn stats(srv: *Server, conn: *Conn, a: Allocator) void {
     const generation = srv.metrics.generation;
     const drafted = srv.metrics.drafted;
     const accepted = srv.metrics.accepted;
+    const draft_sources = srv.metrics.draft_sources;
     const rounds = srv.metrics.rounds;
     const cached = srv.metrics.cached;
     const median_latency_ms = medianMs(srv.metrics.latency);
@@ -284,6 +285,7 @@ pub fn stats(srv: *Server, conn: *Conn, a: Allocator) void {
     const body = stats_snapshot.statsSnapshot(a, status, memory, prompt, generation, drafted, accepted, rounds, cached, preemptions, requeued, work, srv.config.served_name, srv.config.identity.version, srv.config.identity.backend, srv.config.identity.device, median_latency_ms, median_ttft_ms) catch return;
     const info = if (srv.idle_manager) |m| m.readInfo(srv) else srv.info;
     @import("draft_kv.zig").put(a, body.object, info.draft_kv) catch return;
+    body.object.put(a, "draft_sources", @import("draft_metrics.zig").jsonValue(a, draft_sources) catch return) catch return;
     conn.quiet_log = true;
     routes.sendValue(conn, a, 200, body);
 }
