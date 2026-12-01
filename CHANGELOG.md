@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri-1: scratch rows and sliding rings are sized from the serving context instead of a fixed 8,192-row grid, with the same output tokens. Thanks @jschmied.
+
 - Inkling 2 Mini on Metal: plain decode can pick its tokens on the GPU with TF_INK2_GPU_TOKENS=1 (default off); tokens are unchanged and decode is 2.5-5% faster from 510 to 16K tokens on an M5 Ultra (#5655).
 
 - Inkling 2 CUDA: prompt snapshots persist through the kept-image disk store, with identity checks and safe fallback on bad images.
