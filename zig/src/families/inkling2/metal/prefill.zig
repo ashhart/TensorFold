@@ -98,6 +98,7 @@ pub fn drop(self: anytype, stream: *lanes.Stream) void {
     self.held -= st.cacheBytes(entry.value.capacity);
     entry.value.deinit();
     self.gpa.destroy(entry.value);
+    if (self.room) |r| r.fit(r.ctx, self.options.budget - self.held, null, &.{});
 }
 
 pub fn whole(self: anytype, stream: *lanes.Stream) !void {
@@ -109,6 +110,7 @@ pub fn whole(self: anytype, stream: *lanes.Stream) !void {
     stream.fill_at.store(@intCast(cache.len), .monotonic);
 }
 
+/// One chunk a call. `max_rows` is ignored on purpose, so the cuts and the bits stay the whole pass's.
 pub fn step(self: anytype, stream: *lanes.Stream, _: u32) !bool {
     if (stream.images.len > 0) {
         try whole(self, stream);
