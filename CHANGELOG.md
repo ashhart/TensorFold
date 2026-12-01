@@ -202,6 +202,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `tensorfold log` recognises request-log records by the fields each shape must carry instead of by field count, so a record with an extra field no longer splits a request and its reply into two rows (#5492, thanks @devopsfortunato).
 
+- GLM-5.3-Flash on CUDA: an error or cancellation during `TF_GLM_PREFILL_OVERLAP=1` now drains the TP=2 side tap exchange before returning, so later prompt work and teardown cannot touch its taps in flight (#PR).
+
 - Metal: the DFlash2 drafters' RMS norm rows and Nemotron's group norm come from one kernel body each instead of repeated copies; generated kernels and served output are unchanged (#5313, part of #2251). Thanks to @jschmied.
 
 - Tests: the rows regular-file test no longer shares a temporary path with the block-file test, which made it fail on Windows about one run in three (#5505).
