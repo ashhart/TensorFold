@@ -5,6 +5,7 @@ const lanes = @import("lanes");
 const fwd = @import("forward.zig");
 const st = @import("state.zig");
 const flight = @import("flight.zig");
+const commit = @import("commit.zig");
 const backend = @import("backend.zig");
 
 test {
@@ -138,6 +139,9 @@ const FakeMtl = struct {
     };
 
     pub const CommandBuffer = struct {
+        pub fn retain(cb: CommandBuffer) CommandBuffer {
+            return cb;
+        }
         state: *State,
         index: usize,
 
@@ -170,8 +174,30 @@ fn enqueueFakeFlight(r: *FakeRing, state: *FakeMtl.State, fail: bool, write_toke
     try r.prepare(1);
     const h = try r.take();
     const cb = state.addFlight(h, fail, write_token);
-    r.flights.appendAssumeCapacity(.{ .end = h + 1, .cb = cb });
+    var pieces: commit.Set(FakeMtl) = .{};
+    try pieces.append(cb);
+    r.flights.appendAssumeCapacity(.{ .end = h + 1, .pieces = pieces });
     return h;
+}
+
+test "flight retirement finds a failed middle piece before exposing its token" {
+    var state: FakeMtl.State = .{};
+    var r = try FakeRing.init(std.testing.allocator, .{ .state = &state });
+    try r.prepare(1);
+    const h = try r.take();
+    var pieces: commit.Set(FakeMtl) = .{};
+    for (0..3) |i| try pieces.append(state.addFlight(h, i == 1, if (i == 2) 77 else null));
+    r.flights.appendAssumeCapacity(.{ .end = h + 1, .pieces = pieces });
+
+    try std.testing.expectError(error.GpuFailed, r.read(h, 1024));
+    try std.testing.expect(r.failed);
+    try std.testing.expectEqual(@as(u64, 0), r.landed);
+    for (state.flights[0..3]) |f| {
+        try std.testing.expectEqual(@as(u32, 1), f.waits);
+        try std.testing.expectEqual(@as(u32, 1), f.releases);
+    }
+    r.deinit();
+    try state.expectAllClean();
 }
 
 test "failed flight followed by successful flight latches sticky failure across reads, allocations, and drains" {

@@ -39,6 +39,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_SESSION_RESIDENT", .scope = .dsv41, .kind = .u32, .blank_default = false, .forms = "a whole idle-chat residency count from 0 to 4294967295 (unset: unlimited; 0: none idle)" },
     .{ .name = "TF_DSV41_SESSION_RESIDENT_GIB", .scope = .dsv41, .kind = .real, .blank_default = false, .forms = "a finite nonnegative idle-resident byte budget in GiB (unset: unlimited; 0: none idle)" },
     .{ .name = "TF_DSV41_SESSION_STAGING_MIB", .scope = .dsv41, .kind = .u32, .blank_default = false, .forms = "a whole session staging MiB count from 0 to 4294967295 (unset: 128)" },
+    .{ .name = "TF_INKLING2_COMMIT_VISITS", .scope = .metal, .kind = .u32, .only = &.{ 0, 4, 8, 16, 48 }, .forms = "0, 4, 8, 16 or 48 loop visits per forward command buffer (unset or blank: 8)" },
     .{ .name = "TF_INKLING2_EXL3_DIR", .scope = .cuda, .kind = .path, .forms = "a directory path without control characters holding real Inkling 2 Small EXL3 pack headers (unset or blank: skip the opt-in host test)" },
     .{ .name = "TF_INKLING2_RELBIAS", .scope = .metal, .kind = .u32, .min = 0, .max = 1048576, .blank_default = false, .forms = "0 disables reusable BF16 relative biases, otherwise the first global context length that reuses them (unset: 245761; set blank is invalid)" },
     .{ .name = "TF_QWEN27_WINDOW", .scope = .metal, .kind = .u32, .only = &.{ 16, 32, 64 }, .blank_default = false, .forms = "16, 32 or 64 verification rows (unset: 16; set blank is invalid)" },

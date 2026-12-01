@@ -387,7 +387,7 @@ pub fn recordForward(m: anytype, s: anytype, segments: anytype, ids: []const u32
         seg.cache.conv_backed_up = true;
     };
     if (options.flight) |out| {
-        out.* = cb.retain();
+        try out.append(cb);
     } else cb.wait();
 }
 

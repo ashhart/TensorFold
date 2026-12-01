@@ -12,6 +12,7 @@ const drafter_snap = @import("drafter_snap.zig");
 const policy = @import("gpu_tokens_policy.zig");
 const draws = @import("draw.zig");
 const flight = @import("flight.zig");
+const commit = @import("commit.zig");
 const sample = @import("sample.zig");
 const be = lanes.backend;
 
@@ -397,16 +398,16 @@ pub const Metal = struct {
             .value => |v| try self.ring.takeWrite(v),
         };
         const out = try self.ring.take();
-        var cb: mtl.CommandBuffer = undefined;
+        var pieces: commit.Set(mtl) = .{};
         try fwd.run(self.model, &self.scratch, cache, &.{0}, .{
             .ids = self.ring.slotOf(in),
             .meta = self.ring.setMeta(out, cache.len),
             .decode = true,
             .draw = .{ .how = sample.drawHow(stream.sampling, position), .out = self.ring.slotOf(out) },
-            .flight = &cb,
+            .flight = &pieces,
             .taps = taps,
         });
-        self.ring.flights.appendAssumeCapacity(.{ .end = out + 1, .cb = cb });
+        self.ring.flights.appendAssumeCapacity(.{ .end = out + 1, .pieces = pieces });
         if (self.prepared) cache.tap = .{ .buf = self.scratch.taps, .start = @intCast(cache.len), .rows = 1, .gen = generation };
         cache.len += 1;
         return out;

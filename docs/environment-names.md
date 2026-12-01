@@ -651,6 +651,7 @@ reports the setting's own value, does not count as logging.
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
 | `TF_INKLING2_BATCH_RESET` | release, tool, test | other |
+| `TF_INKLING2_COMMIT_VISITS` | release, tool, test | other |
 | `TF_INKLING2_DRAFT_HEAD_Q4` | release, tool, test | other |
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
