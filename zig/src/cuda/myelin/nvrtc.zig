@@ -27,6 +27,9 @@ pub const Api = struct {
     nvrtcGetPTX: *const fn (Program, [*]u8) callconv(.c) Result,
 };
 
+/// IEEE subnormals, division and square root: the byte check's inputs never reach the cases fast math changes.
+pub const ieee_options = [_][*:0]const u8{ "--std=c++17", "--ftz=false", "--prec-div=true", "--prec-sqrt=true" };
+
 pub const Nvrtc = struct {
     lib: platform.DynLib,
     api: Api,
@@ -95,11 +98,7 @@ pub const Nvrtc = struct {
         const arch_slice = std.fmt.bufPrint(arch_buf[0 .. arch_buf.len - 1], "--gpu-architecture=compute_{d}", .{sm}) catch return error.InvalidArch;
         arch_buf[arch_slice.len] = 0;
         const arch_opt: [:0]const u8 = arch_buf[0..arch_slice.len :0];
-        const opts = [_][*:0]const u8{
-            arch_opt.ptr,
-            "--std=c++17",
-            "--use_fast_math",
-        };
+        const opts = [_][*:0]const u8{arch_opt.ptr} ++ ieee_options;
         const rc = self.api.nvrtcCompileProgram(prog, opts.len, &opts);
         self.captureLog(prog, log_buf, log_len);
         if (rc != success) return error.CompileFailed;
@@ -193,4 +192,60 @@ test "nvrtc mock compiles CUDA source to PTX and captures error logs fail-closed
     Mock.fail = true;
     try std.testing.expectError(error.CompileFailed, nv.compileToPtx(std.testing.allocator, "bad", 120, &log, &log_len));
     try std.testing.expectEqualStrings("syntax error: ;!", log[0..log_len]);
+}
+
+test "nvrtc compiles a candidate with IEEE subnormals, division and square root, never fast math" {
+    const Rec = struct {
+        var seen: [8][]const u8 = undefined;
+        var count: usize = 0;
+        fn ver(ma: *c_int, mi: *c_int) callconv(.c) Result {
+            ma.* = 13;
+            mi.* = 0;
+            return success;
+        }
+        fn create(p: *Program, _: [*:0]const u8, _: ?[*:0]const u8, _: c_int, _: ?[*]const [*:0]const u8, _: ?[*]const [*:0]const u8) callconv(.c) Result {
+            p.* = @ptrFromInt(0x10);
+            return success;
+        }
+        fn destroy(_: *Program) callconv(.c) Result {
+            return success;
+        }
+        fn compile(_: Program, n: c_int, opts: ?[*]const [*:0]const u8) callconv(.c) Result {
+            count = @intCast(n);
+            for (0..count) |i| seen[i] = std.mem.span(opts.?[i]);
+            return success;
+        }
+        fn logSz(_: Program, sz: *usize) callconv(.c) Result {
+            sz.* = 1;
+            return success;
+        }
+        fn logGet(_: Program, dst: [*]u8) callconv(.c) Result {
+            dst[0] = 0;
+            return success;
+        }
+        fn ptxSz(_: Program, sz: *usize) callconv(.c) Result {
+            sz.* = 2;
+            return success;
+        }
+        fn ptxGet(_: Program, dst: [*]u8) callconv(.c) Result {
+            dst[0] = '.';
+            dst[1] = 0;
+            return success;
+        }
+    };
+    const nv: Nvrtc = .{ .lib = undefined, .api = .{ .nvrtcVersion = Rec.ver, .nvrtcCreateProgram = Rec.create, .nvrtcDestroyProgram = Rec.destroy, .nvrtcCompileProgram = Rec.compile, .nvrtcGetProgramLogSize = Rec.logSz, .nvrtcGetProgramLog = Rec.logGet, .nvrtcGetPTXSize = Rec.ptxSz, .nvrtcGetPTX = Rec.ptxGet } };
+    var log: [8]u8 = undefined;
+    var log_len: usize = 0;
+    const ptx = try nv.compileToPtx(std.testing.allocator, "extern \"C\" __global__ void k() {}", 121, &log, &log_len);
+    defer std.testing.allocator.free(ptx);
+    const opts = Rec.seen[0..Rec.count];
+    try std.testing.expectEqualStrings("--gpu-architecture=compute_121", opts[0]);
+    for ([_][]const u8{ "--ftz=false", "--prec-div=true", "--prec-sqrt=true" }) |want| {
+        for (opts) |o| {
+            if (std.mem.eql(u8, o, want)) break;
+        } else return error.MissingIeeeOption;
+    }
+    for (opts) |o| for ([_][]const u8{ "--use_fast_math", "-use_fast_math", "--ftz=true", "--prec-div=false", "--prec-sqrt=false" }) |bad| {
+        try std.testing.expect(!std.mem.eql(u8, o, bad));
+    };
 }
