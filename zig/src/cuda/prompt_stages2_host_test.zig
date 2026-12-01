@@ -114,3 +114,34 @@ test "prompt stages2: exact selection, default launch bytes and unchanged half/r
     try t.expectError(error.PromptStages2RequiresGb10, a.enablePromptStages2(mod));
     try t.expectEqual(before, Mock.attributes);
 }
+
+const KernelText = struct { definition: []const u8, body: []const u8 };
+fn kernelText(source: []const u8, marker: []const u8) !KernelText {
+    const start = std.mem.indexOf(u8, source, marker) orelse return error.MissingKernelDeclaration;
+    const left = std.mem.indexOfScalarPos(u8, source, start, '{') orelse return error.MissingKernelBody;
+    var depth: usize = 0;
+    for (source[left..], left..) |c, i| {
+        if (c == '{') depth += 1;
+        if (c == '}') {
+            depth -= 1;
+            if (depth == 0) return .{ .definition = source[start .. i + 1], .body = source[left + 1 .. i] };
+        }
+    }
+    return error.UnclosedKernelBody;
+}
+
+test "prompt stages2: only the exact specialization has a minimum; the generic definition matches main" {
+    const source = @import("stages2_source").cuda;
+    const generic = try kernelText(source, "template <int GS, int BM, int BN, int WM, int WN, int STAGES, bool F32>\n__global__ void __launch_bounds__(WM * WN * 32) prefill_kernel(");
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(generic.definition, &digest, .{});
+    try t.expectEqualStrings("d93840e642e0c28d4a8b5d8ff731612c162625ff78551680bdb44ec2582c2626", &std.fmt.bytesToHex(digest, .lower));
+    const selected = try kernelText(source, "template <>\n__global__ void __launch_bounds__(256, 2) tf_qmm_prefill::prefill_kernel<64, 128, 128, 2, 4, 2, false>(");
+    const constants = "\n    constexpr int GS = 64, BM = 128, BN = 128, WM = 2, WN = 4, STAGES = 2;\n    constexpr bool F32 = false;";
+    try t.expect(std.mem.startsWith(u8, selected.body, constants));
+    try t.expectEqualStrings(generic.body, selected.body[constants.len..]);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, source, "__launch_bounds__(256, 2)"));
+    try t.expectEqual(@as(usize, 3), std.mem.count(u8, source, "__launch_bounds__"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, source, "template <>"));
+    try t.expectEqual(@as(usize, 0), std.mem.count(u8, source, "template __global__ void tf_qmm_prefill::prefill_kernel<64, 128, 128, 2, 4, 2, false>"));
+}
