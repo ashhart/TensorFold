@@ -267,6 +267,8 @@ pub const Model = struct {
     runtime: [runtime_names.len]mtl.Pipeline,
     batch_reset: bool = false,
     sample: sample_file.SamplePipelines,
+    /// One-row router and loop gates use their original serial chains when true.
+    serial_chains: bool = false,
     tfq3_tables: ?mtl.Buffer = null,
     tfq4_tables: ?ink2_tfq3.LoadedTables4 = null,
     tfq3_maps: std.ArrayList(ink2_tfq3.MappedShard) = .empty,
@@ -305,6 +307,7 @@ pub const Model = struct {
         };
         try admitConfig(&m.config);
         m.batch_reset = try sys.environment.read(bool, "TF_INKLING2_BATCH_RESET", false);
+        m.serial_chains = try sys.environment.read(bool, glue.serial_env, false);
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         m.queue = try m.device.queue();

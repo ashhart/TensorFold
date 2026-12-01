@@ -44,6 +44,15 @@ test "the split gates' three launches follow the kinds' records, one symbol each
     }
 }
 
+test "paired loop gates have one reserved symbol and an exact launch record" {
+    const record = records[records.len - 1];
+    try t.expectEqualStrings("metal inkling2 loop gates chains2 tf_inkling2_loop_gates_chains2", record.name);
+    try t.expectEqual(@as(u32, 256), record.threads);
+    try t.expectEqual(record.threads, record.reserved);
+    try t.expectEqual(@as(u32, 9552), record.tg_memory);
+    try expectMaxThreads(256, "tf_inkling2_loop_gates_chains2");
+}
+
 test "the forward takes the split router and gates from two rows, and main's kernels at one" {
     try t.expect(!p.splitRows(1));
     try t.expect(p.splitRows(2));
