@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: SiTU activation rows (`tf_situ_rows`) in the core act_rows image, sharing one body with the MXFP4 experts, with the same output bits. Thanks @Bizuayeu.
+
 - Quality suite: MMLU and long-context replies get 512 and 1024 tokens (were 32 and 48), so a thinking model that keeps its thinking on reaches an answer; the suite digest is now `cb6d38c977a7`, and the catalog keeps citing the earlier receipts until each checkpoint is run again. Thanks @joshuaswarren.
 
 - Flash Next on CUDA: Living Weights lessons train again. A training pass's kept read-out had too little scratch since the prompt scratch was sized by use, so every lesson stopped at its first training pass with `UnexpectedTensor` and kept nothing; serving is unchanged.
