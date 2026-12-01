@@ -311,7 +311,7 @@ test "environment: a legacy alias is checked only while its canonical name is un
 }
 
 test "environment: the Metal Qwen and slide-learning switches take their forms, read blank as unset and name a refusal" {
-    const flags = [_][:0]const u8{ "GLM_ROUND_PROF", "TF_Q27_MTP_GPU_PICK", "TF_QWEN27_MESSAGE_STARTS", "TF_QWEN27_SLOT_RESUME", "TF_QWEN27_SHARED_PREFIX", "TF_QWEN27_METAL_KV_PAGES", "TF_QWEN27_JOIN", "TF_QWEN27_TIED_HEAD", "TF_QWEN35_METAL_KV_PAGES", "TF_INK2_PROF", "TF_INKLING2_DRAFT_HEAD_Q4", "TF_INKLING2_BATCH_RESET", "GLM_DRAFT_HEAD_Q4", "TF_SLIDE_TAKE_OUT_CHECK", "TF_SLIDE_TAP_CHECK", "TF_INKLING2_PREFILL_CHUNKS" };
+    const flags = [_][:0]const u8{ "GLM_ROUND_PROF", "TF_Q27_MTP_GPU_PICK", "TF_QWEN27_MESSAGE_STARTS", "TF_QWEN27_SLOT_RESUME", "TF_QWEN27_SHARED_PREFIX", "TF_QWEN27_METAL_KV_PAGES", "TF_QWEN27_JOIN", "TF_QWEN27_TIED_HEAD", "TF_QWEN35_METAL_KV_PAGES", "TF_INK2_PROF", "TF_INKLING2_DRAFT_HEAD_Q4", "TF_INKLING2_BATCH_RESET", "GLM_DRAFT_HEAD_Q4", "TF_SLIDE_TAKE_OUT_CHECK", "TF_SLIDE_TAP_CHECK", "TF_INKLING2_PREFILL_CHUNKS", "TF_INKLING2_FEWER_LAUNCHES" };
     for (flags) |name| {
         try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
         try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
@@ -336,6 +336,7 @@ test "environment: the Metal Qwen and slide-learning switches take their forms, 
     try t.expect(!(try e.value(bool, "TF_INKLING2_DRAFT_HEAD_Q4", null, false)) and !(try e.value(bool, "TF_INKLING2_DRAFT_HEAD_Q4", " ", false)) and !(try e.value(bool, "TF_INKLING2_DRAFT_HEAD_Q4", "0", false)) and try e.value(bool, "TF_INKLING2_DRAFT_HEAD_Q4", "1", false));
     try t.expect(!(try e.value(bool, "TF_INKLING2_BATCH_RESET", null, false)) and !(try e.value(bool, "TF_INKLING2_BATCH_RESET", " ", false)) and !(try e.value(bool, "TF_INKLING2_BATCH_RESET", "0", false)) and try e.value(bool, "TF_INKLING2_BATCH_RESET", "1", false));
     try t.expect(!(try e.value(bool, "TF_INK2_PROF", null, false)) and !(try e.value(bool, "TF_INK2_PROF", " ", false)) and !(try e.value(bool, "TF_INK2_PROF", "0", false)) and try e.value(bool, "TF_INK2_PROF", "1", false));
+    try t.expect(try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", null, true) and try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", " ", true) and !(try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", "0", true)) and try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", "1", true));
 }
 
 test "rank aliases name their flag and refuse from their retirement release" {

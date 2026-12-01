@@ -342,6 +342,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .raw = "1", .n = 1 },
     .{ .name = "TF_INKLING2_BATCH_RESET", .raw = "0", .n = 0 },
     .{ .name = "TF_INKLING2_BATCH_RESET", .raw = "1", .n = 1 },
+    .{ .name = "TF_INKLING2_FEWER_LAUNCHES", .raw = "0", .n = 0 },
+    .{ .name = "TF_INKLING2_FEWER_LAUNCHES", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_API_KEY", .raw = " example-key-1, example-key-2\n", .n = 0 },
     .{ .name = "HF_TOKEN", .raw = " hf_Example\n", .n = 0 },
     .{ .name = "HUGGING_FACE_HUB_TOKEN", .raw = "hf_Example", .n = 0 },

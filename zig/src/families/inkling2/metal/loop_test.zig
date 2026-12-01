@@ -19,7 +19,9 @@ test "loop entries have unique symbols, launch records and disabled FP contracti
     const kinds = std.enums.values(p.Kind);
     for (kinds, records[0..kinds.len]) |kind, record| {
         try t.expectEqualStrings(kind.label(), record.name);
-        try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, kind.symbol()));
+        var hdr: [96]u8 = undefined;
+        const declaration = try std.fmt.bufPrint(&hdr, "kernel void {s}(", .{kind.symbol()});
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, declaration));
         try t.expectEqual(@as(u32, 256), record.threads);
         try t.expectEqual(record.threads, record.reserved);
         try t.expectEqual(p.geometry(kind, .{ .rows = 1, .n = 1, .k = 1 }).tg_memory, record.tg_memory);
@@ -42,6 +44,19 @@ test "the split gates' three launches follow the kinds' records, one symbol each
         try t.expectEqual(record.threads, record.reserved);
         try expectMaxThreads(record.threads, symbol);
     }
+}
+
+test "three-role decode gates share the original arithmetic body and launch record" {
+    const record = records[records.len - 1];
+    try t.expectEqualStrings("metal inkling2 loop gates roles tf_inkling2_loop_gates_roles", record.name);
+    try t.expectEqual(@as(u32, 256), record.threads);
+    try t.expectEqual(@as(u32, 9552), record.tg_memory);
+    try t.expectEqual(record.threads, record.reserved);
+    try expectMaxThreads(record.threads, "tf_inkling2_loop_gates_roles");
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, "inline void ink_loop_gates("));
+    // One declaration and exactly two callers: the old one-tuple gate and the new three-role gate.
+    try t.expectEqual(@as(usize, 3), std.mem.count(u8, shader, "ink_loop_gates("));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, "zeta[t] = float(bfloat(dot));"));
 }
 
 test "the forward takes the split router and gates from two rows, and main's kernels at one" {
