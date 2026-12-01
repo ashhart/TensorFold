@@ -680,3 +680,12 @@ local folder outside the repository for the gated tests. Users obtain the checkp
 themselves: [FP8 release](https://huggingface.co/ai-sage/GigaChat4-37B-A4B),
 [BF16 release](https://huggingface.co/ai-sage/GigaChat4-37B-A4B-bf16). TensorFold's Apache-2.0 licence does not
 change those terms. The 37B tests read only user-supplied local config and header files.
+
+## GLM-5.3 MLX test fixture
+
+`zig/src/families/glm_ax/fixtures/header_q4g64.txt` lists the names, dtypes and shapes in the safetensors headers of
+[mlx-community/GLM-5.3-4bit](https://huggingface.co/mlx-community/GLM-5.3-4bit) at revision
+`81ad9b73c6188f808737dbb52458f082d249dcbe` and of the MTP head
+[inferencerlabs/GLM-5.3-MTP-MLX](https://huggingface.co/inferencerlabs/GLM-5.3-MTP-MLX) at revision
+`f1187efee8cf60319a7d782c3488cfd96017c5ce`. TensorFold ships no file of either checkpoint; both keep their own
+GLM-5.3 License, which users accept when they obtain them.
