@@ -160,3 +160,17 @@ test "inkling2 metal GQA 3:1 guard, activeChunks, and batched segment planning" 
     try t.expect(gl_b.tau);
     try t.expectEqual([3]u32{ 24, 2, 1 }, gl_b.grid);
 }
+
+test "inkling2 metal a prompt-kernel layer's tiles never cross its ring's wrap" {
+    var capacity: u32 = 1;
+    while (capacity <= 1 << 20) : (capacity = capacity * 3 / 2 + 7) {
+        const l = p.Layer.global(capacity);
+        try t.expect(p.tilesStayInRing(l));
+        try t.expect(l.ring >= capacity);
+        const r = p.Rows{ .rows = 256, .last_pos = capacity - 1 };
+        const stride = p.slotsFor(l, capacity);
+        if (p.usePrompt(r, l, stride, 0)) _ = try p.attend(r, l, stride, 0);
+    }
+    for ([_]u32{ 1, 16, 256, 1024 }) |rows| try t.expect(p.tilesStayInRing(p.Layer.sliding(1024, rows)));
+    try t.expect(!p.tilesStayInRing(.{ .window = 0, .ring = 1000, .chunk = p.global_chunk, .tau = true }));
+}

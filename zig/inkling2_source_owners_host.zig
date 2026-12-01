@@ -59,8 +59,8 @@ test "position widths cover prototypes and multiline definitions and refuse mixe
 }
 test "unchanged libraries and old prompt prefixes equal main; new depth suffix is pinned" {
     try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
-    try extended(ink.prompt_attention, 36507, "2e690463846a822b5c087139eaa3dfbc9a980caa7753e36cb3562afc88a17abd");
-    try extended(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
+    try extended(ink.prompt_attention, 37948, "4ceb59bb2d3fb8f91fc061fc4cfe01f4f8440e32f50ce6b4f8c70dca2338105d");
+    try extended(ink.prompt_attention_pre_m5, 37972, "8cc2eecf462bb58a1fdeb1479b572a583fda4a98ee50177b11f03cb215e4fc4a");
     try equal(ink.glue, 47218, "95a35aec011522752bffc2d682180591db1b7927223036e742bf2cc13a248b04");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
