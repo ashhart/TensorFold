@@ -159,7 +159,7 @@ export interface ToolContext {
   fileSuggestion?: (input: import('./suggestions').SuggestionInput) => void
   localScripts?: LocalScriptCapability[]
   packagedPlugins?: PackagedPluginCapability[]
-  callMcpTool?: (callName: string, args: Record<string, any>) => Promise<McpToolCallResult>
+  callMcpTool?: (callName: string, args: Record<string, any>, signal?: AbortSignal) => Promise<McpToolCallResult>
   runBrowserAutomation?: (input: BrowserAutomationInput) => Promise<BrowserAutomationResult>
   runControllerAction?: (input: ControllerActionInput) => Promise<ControllerActionResult>
   runComputerUse?: (input: ComputerUseInput) => Promise<{ ok: boolean; output: string; title: string; meta?: string }>
@@ -179,7 +179,7 @@ export interface ToolContext {
 }
 
 export interface ToolResult {
-  ok: boolean
+  ok: boolean; images?: McpToolCallResult['images']
   output: string
   // display hints
   title?: string
@@ -277,8 +277,8 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
     if ((ctx.phoneLocalOnly || ctx.currentThread?.googleLocalOnly) && (name === 'web_search' || name === 'web_fetch')) return { ok: false, output: 'This conversation contains private phone or Google account context and stays local; use a separate chat for public web research.' }
     if (name.startsWith('mcp__')) {
       if (!ctx.callMcpTool) return { ok: false, output: 'MCP host is not configured.' }
-      const result = await ctx.callMcpTool(name, args)
-      return { ok: result.ok, output: result.output, title: result.title, meta: result.meta }
+      const result = await ctx.callMcpTool(name, args, ctx.signal)
+      return { ok: result.ok, output: result.output, title: result.title, meta: result.meta, images: result.images }
     }
 
     if (isRemote(ctx) && REMOTE_UNSUPPORTED_TOOLS.has(name)) {
@@ -863,8 +863,8 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
         const callArgs = args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
           ? args.arguments as Record<string, any>
           : {}
-        const result = await ctx.callMcpTool(name, callArgs)
-        return { ok: result.ok, output: result.output, title: result.title ?? 'Tool call', meta: result.meta ?? name }
+        const result = await ctx.callMcpTool(name, callArgs, ctx.signal)
+        return { ok: result.ok, output: result.output, title: result.title ?? 'Tool call', meta: result.meta ?? name, images: result.images }
       }
 
       case 'ast_grep_search': {

@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "Tambahkan server MCP lokal atau HTTP agar alat tersedia untuk tugas Chat dan Kode.",
+  "Add header": "Tambah header",
+  "Allow private network access": "Izinkan akses jaringan privat",
+  "Connect a local process or a Streamable HTTP endpoint.": "Hubungkan proses lokal atau endpoint Streamable HTTP.",
+  "Header name": "Nama header",
+  "Header value": "Nilai header",
+  "Local process (stdio)": "Proses lokal (stdio)",
+  "MCP endpoint URL": "URL endpoint MCP",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Endpoint publik memerlukan HTTPS. Aktifkan akses privat untuk server lokal atau LAN.",
+  "Request headers": "Header permintaan",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "Nilai header yang disimpan tetap disamarkan. Masukkan kembali setelah mengubah endpoint."
+}

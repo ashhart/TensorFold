@@ -36,6 +36,7 @@ pub const picture = @import("core/picture/picture.zig");
 pub const audio = @import("core/audio.zig");
 pub const ids_json = @import("core/ids_json.zig");
 pub const lanes = @import("lanes");
+pub const explain = @import("core/explain.zig");
 pub const inkling2_native = @import("inkling2_native.zig");
 pub const inkling2_metal_host = @import("families/inkling2/metal/metal.zig");
 pub const inkling2_draft_head_q4 = @import("families/inkling2/metal/draft_head_q4.zig");
@@ -51,6 +52,7 @@ pub const moe_route = @import("core/moe_route.zig");
 /// The checkpoint formats (MLX affine and its fp64 reader for the device checks, exact widen).
 pub const quant = @import("core/quant/quant.zig");
 pub const exl3_format = @import("core/exl3_format.zig");
+pub const exl3_load = @import("core/exl3_load.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
 pub const exlr8 = @import("core/exlr8.zig");
 pub const exlr8_projection = @import("core/exlr8_projection.zig");

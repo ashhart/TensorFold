@@ -51,7 +51,7 @@ pub fn rest(b: *std.Build, engine: *std.Build.Module, lanes: *std.Build.Module) 
     const lfm_run = b.addRunArtifact(b.addTest(.{ .root_module = lfm_root, .filters = &.{"LFM2-MoE Metal steps:"} }));
     lfm_run.has_side_effects = true;
     b.step("test-lfm2-moe-metal-steps-host", "LFM2-MoE Metal's stepped prompt pass on recording fakes, no GPU").dependOn(&lfm_run.step);
-    const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const api = engine.import_table.get("engine_api") orelse b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const host = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen4_metal.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .debug) } } });
     @import("qwen4.zig").metalNative(b, b.graph.host, host);
     const qwen = b.addObject(.{ .name = "qwen4-prefill-widths-compile", .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/qwen4_prefill_widths_compile.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "host", .module = host }} }) });

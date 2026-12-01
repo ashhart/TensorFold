@@ -1,0 +1,64 @@
+//! Hy4-flash FP8 (W8A16) served CUDA runtime on 2x and 4x GB10 (BF16 KV).
+
+pub const config = @import("config.zig");
+pub const Config = config.Config;
+pub const names = @import("../fp8_weights.zig");
+pub const engram_hash = @import("engram_hash.zig");
+pub const engram_pack = @import("../engram_fp8.zig");
+pub const engram_pack_io = @import("engram_pack.zig");
+pub const engram_reader = @import("engram_reader.zig");
+pub const partition = @import("partition.zig");
+pub const memory = @import("memory.zig");
+pub const cuda_hc = @import("../hc_cuda.zig");
+pub const cuda_ihc = @import("../ihc_fused_cuda.zig");
+pub const cuda_dfly = @import("dfly.zig");
+pub const cuda_prof = @import("prof.zig");
+pub const cuda_weights = @import("weights.zig");
+pub const cuda_mlp = @import("mlp.zig");
+pub const cuda_route = @import("../route_cuda.zig");
+pub const cuda_mla = @import("mla.zig");
+pub const cuda_engram = @import("engram.zig");
+pub const cuda_index_weights = @import("index_weights.zig");
+pub const cuda_index = @import("index.zig");
+pub const cuda_head = @import("head.zig");
+pub const cuda_cache = @import("cache.zig");
+pub const cuda_layer = @import("layer.zig");
+pub const cuda_tp = @import("tp.zig");
+pub const cuda_sample = @import("sample.zig");
+pub const cuda_model = @import("model.zig");
+pub const cuda_pages = @import("pages.zig");
+pub const cuda_snap = @import("snap.zig");
+pub const cuda_batch = @import("batch.zig");
+pub const cuda_backend = @import("backend.zig");
+pub const cuda_follower = @import("follower.zig");
+pub const cuda_disk = @import("disk.zig");
+pub const native = @import("native.zig");
+
+test {
+    _ = config;
+    _ = engram_pack_io;
+    _ = engram_reader;
+    _ = memory;
+    _ = cuda_weights;
+    _ = @import("weights_test.zig");
+    _ = cuda_dfly;
+    _ = cuda_mlp;
+    _ = cuda_mla;
+    _ = cuda_engram;
+    _ = cuda_index_weights;
+    _ = cuda_index;
+    _ = cuda_head;
+    _ = cuda_cache;
+    _ = cuda_layer;
+    _ = cuda_tp;
+    _ = cuda_sample;
+    _ = cuda_model;
+    _ = cuda_pages;
+    _ = cuda_snap;
+    _ = cuda_batch;
+    _ = @import("logprobs.zig");
+    _ = cuda_backend;
+    _ = cuda_follower;
+    _ = cuda_disk;
+    _ = native;
+}

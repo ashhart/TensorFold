@@ -32,9 +32,21 @@ __device__ __forceinline__ float silu_mul(float g, float u) {
 }
 
 template <bool Torch>
-__device__ __forceinline__ void swiglu_rows(const __nv_bfloat16* __restrict__ gate, long long g_ld,
-                                            const __nv_bfloat16* __restrict__ up, long long u_ld,
-                                            __nv_bfloat16* __restrict__ out, float* __restrict__ xs, int n) {
+struct SiluMul {
+    __device__ __forceinline__ float operator()(float g, float u) const { return silu_mul<Torch>(g, u); }
+};
+
+// SiTU on the bf16 rows' values: common/act.cuh's body, the one the MXFP4 experts' epilogue runs.
+struct Situ {
+    float beta, lin;
+    __device__ __forceinline__ float operator()(float g, float u) const { return tf_common::situ(g, u, beta, lin); }
+};
+
+// out[r, i] = bf16(f(gate[r * g_ld + i], up[r * u_ld + i])), 8 values a thread; xs (or null) out's 64-value sums.
+template <class Op>
+__device__ __forceinline__ void glu_rows(const __nv_bfloat16* __restrict__ gate, long long g_ld,
+                                         const __nv_bfloat16* __restrict__ up, long long u_ld,
+                                         __nv_bfloat16* __restrict__ out, float* __restrict__ xs, int n, Op f) {
     const int64_t r = blockIdx.x;
     const int c = blockIdx.y * blockDim.x + threadIdx.x; // 8 values
     const bool live = 8 * c < n;
@@ -44,7 +56,7 @@ __device__ __forceinline__ void swiglu_rows(const __nv_bfloat16* __restrict__ ga
         unpack8(*reinterpret_cast<const uint4*>(up + r * u_ld + 8 * c), u);
     }
 #pragma unroll
-    for (int i = 0; i < 8; ++i) o[i] = live ? silu_mul<Torch>(g[i], u[i]) : 0.f;
+    for (int i = 0; i < 8; ++i) o[i] = live ? f(g[i], u[i]) : 0.f;
     const uint4 op = pack8(o);
     if (live) *reinterpret_cast<uint4*>(out + r * n + 8 * c) = op;
     if (xs != nullptr) {
@@ -60,7 +72,7 @@ extern "C" __global__ void __launch_bounds__(NT) tf_swiglu_rows(const __nv_bfloa
                                                                 const __nv_bfloat16* __restrict__ up, long long u_ld,
                                                                 __nv_bfloat16* __restrict__ out, float* __restrict__ xs,
                                                                 int n) {
-    tf_act::swiglu_rows<false>(gate, g_ld, up, u_ld, out, xs, n);
+    tf_act::glu_rows(gate, g_ld, up, u_ld, out, xs, n, tf_act::SiluMul<false>{});
 }
 
 // tf_swiglu_rows with torch's silu, g / (1 + expf(-g)): Inkling 2's DSpark drafter (expf, not tf_exp, for its bits).
@@ -68,7 +80,15 @@ extern "C" __global__ void __launch_bounds__(NT) tf_swiglu_rows_expf(const __nv_
                                                                      const __nv_bfloat16* __restrict__ up, long long u_ld,
                                                                      __nv_bfloat16* __restrict__ out, float* __restrict__ xs,
                                                                      int n) {
-    tf_act::swiglu_rows<true>(gate, g_ld, up, u_ld, out, xs, n);
+    tf_act::glu_rows(gate, g_ld, up, u_ld, out, xs, n, tf_act::SiluMul<true>{});
+}
+
+// out[r, i] = bf16(situ(gate[r * g_ld + i], up[r * u_ld + i])) for i < n (n % 64 == 0); xs (or null) out's sums.
+extern "C" __global__ void __launch_bounds__(NT) tf_situ_rows(const __nv_bfloat16* __restrict__ gate, long long g_ld,
+                                                              const __nv_bfloat16* __restrict__ up, long long u_ld,
+                                                              __nv_bfloat16* __restrict__ out, float* __restrict__ xs,
+                                                              int n, float beta, float lin) {
+    tf_act::glu_rows(gate, g_ld, up, u_ld, out, xs, n, tf_act::Situ{beta, lin});
 }
 
 // out[r, h * d + e] = bf16(o[r, h * d + e] * sigmoid(g[r * g_ld + h * g_hs + e])) (d % 64 == 0); xs (or null) its sums.

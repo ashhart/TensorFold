@@ -9,6 +9,9 @@ pub const prefill = @import("cuda_prefill.zig");
 pub const cache = @import("cuda_cache.zig");
 pub const solo = @import("cuda_solo.zig");
 pub const signatures = @import("cuda_signatures.zig");
+pub const attention = @import("cuda_attention.zig");
+pub const shapes = @import("cuda_shapes.zig");
+pub const mt2 = @import("cuda_mt2.zig");
 pub const cuda_pdl = @import("cuda_pdl.zig");
 pub const native = @import("cuda_native.zig");
 pub const native_loop = @import("cuda_native_loop.zig");
@@ -24,6 +27,7 @@ pub const joint_schema = @import("cuda_joint_schema");
 pub const stage = @import("cuda_stage.zig");
 
 test {
+    _ = @import("cuda_explain_test.zig");
     _ = @import("cuda_projection_many.zig");
     _ = @import("cuda_attention.zig");
     _ = @import("cuda_prompt.zig");
@@ -68,8 +72,10 @@ test {
     _ = @import("cuda_prefix_fault_test.zig");
     _ = @import("cuda_pend_test.zig");
     _ = @import("cuda_reuse_pages_test.zig");
+    _ = @import("cuda_reuse_device_test.zig");
     _ = @import("cuda_warm_turns_test.zig");
     _ = @import("cuda_spares.zig");
+    _ = @import("cuda_keep.zig");
 }
 
 pub const slide = @import("cuda_slide.zig");

@@ -51,6 +51,7 @@ pub const Backend = struct {
     slot: [engine.max_slots][2]cuda.DeviceBuffer = undefined, // each slot's last prompt logits and sampling rule
     next: u64 = 0,
     held: usize = 0, // slots with buffers
+    sink: ?be.FeatureSink = null,
 
     const be = lanes.backend;
 
@@ -82,6 +83,7 @@ pub const Backend = struct {
     /// The server's stream count: one model slot and its buffers per stream.
     pub fn reserve(b: *Backend, streams: u32) !void {
         if (streams > engine.max_slots) return error.Inkling2TooManyStreams;
+        try b.m.dropSlots(b.s);
         try b.m.addSlots(b.s, streams);
         try b.slotBuffers(streams);
     }
@@ -97,6 +99,7 @@ pub const Backend = struct {
 
     fn prepareFeatures(ptr: *anyopaque, taps: []const u32) anyerror!void {
         const b = self(ptr);
+        if (b.m.dflash2_active) return prepareFn(ptr, taps);
         const mtp = b.m.w.c.mtp orelse return error.UnsupportedInkling2Taps;
         if (mtp.taps_n != dspark.taps.len or !std.mem.eql(u32, mtp.taps[0..mtp.taps_n], &dspark.taps) or
             !std.mem.eql(u32, taps, &dspark.taps)) return error.UnsupportedInkling2Taps;
@@ -106,6 +109,7 @@ pub const Backend = struct {
 
     fn features(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
         const b = self(ptr);
+        if (b.m.dflash2_active) return featuresFn(ptr, s, taps, start, count);
         if (!std.mem.eql(u32, taps, &dspark.taps) or b.m.s.taps == 0 or b.k.draft == null) return error.UnpreparedInkling2Taps;
         const l = try b.laneOf(s);
         if (start < l.base or count == 0 or start + count > l.base + l.tap_rows) return error.Inkling2TapsNotHeld;
@@ -122,6 +126,7 @@ pub const Backend = struct {
 
     fn prefillFeatures(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, sink: be.FeatureSink) anyerror!void {
         const b = self(ptr);
+        if (b.m.dflash2_active) return prefillFeaturesFn(ptr, s, taps, sink);
         if (!std.mem.eql(u32, taps, &dspark.taps) or b.m.s.taps == 0 or b.k.draft == null) return error.UnpreparedInkling2Taps;
         const l = try b.opening(s);
         errdefer release(ptr, s);
@@ -229,6 +234,7 @@ pub const Backend = struct {
         l.tap_rows = end - at;
         l.tap_row0 = 0;
         if (done) try b.d.check(b.d.api.cuMemcpyDtoDAsync_v2(l.last, b.m.s.logits, b.m.w.c.text.unpadded_vocab * 4, b.s.handle), "cuMemcpyDtoDAsync");
+        if (b.sink) |sink| try sink.take(sink.ptr, s, try b.featureAt(b.m.slot, at, end - at), at);
         l.len = end;
         l.fill = if (done) null else end;
         s.fill_at.store(@intCast(end), .monotonic);
@@ -372,6 +378,37 @@ pub const Backend = struct {
             l.len = l.base + n;
             at += n;
         }
+    }
+    fn featureAt(b: *Backend, slot: usize, start: usize, count: usize) !be.Features {
+        const view = try b.m.tapFeatures(slot, start, count);
+        return .{ .buffer = view.buffer, .offset = view.offset, .row_bytes = @intCast(view.row_bytes), .rows = @intCast(count), .space = .device, .dtype = .bf16 };
+    }
+
+    fn validateTargetTaps(b: *const Backend, taps: []const u32) !void {
+        const mtp = b.m.w.c.mtp orelse return error.UnsupportedInkling2Taps;
+        if (mtp.taps_n != engine.tap_layers.len or !std.mem.eql(u32, mtp.taps[0..mtp.taps_n], &engine.tap_layers) or !std.mem.eql(u32, taps, &engine.tap_layers)) return error.UnsupportedInkling2Taps;
+    }
+
+    fn prepareFn(ptr: *anyopaque, taps: []const u32) !void {
+        const b: *Backend = @ptrCast(@alignCast(ptr));
+        try b.validateTargetTaps(taps);
+        try b.m.prepareDFlashTaps();
+    }
+
+    fn featuresFn(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
+        const b: *Backend = @ptrCast(@alignCast(ptr));
+        try b.validateTargetTaps(taps);
+        for (b.streams, 0..) |held, slot| if (held == s) return b.featureAt(slot, @intCast(start), count);
+        return error.DraftFeatureStream;
+    }
+
+    fn prefillFeaturesFn(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, sink: be.FeatureSink) !void {
+        const b: *Backend = @ptrCast(@alignCast(ptr));
+        try b.validateTargetTaps(taps);
+        if (b.m.taps == 0) return error.DraftFeaturesUnsupported;
+        b.sink = sink;
+        defer b.sink = null;
+        try prefill(ptr, s);
     }
 
     fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {

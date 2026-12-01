@@ -13,6 +13,7 @@ const pick = @import("cuda_pick.zig").pick;
 const Draft = @import("cuda_draft.zig").Draft;
 const cuda_rope = @import("cuda_rope.zig");
 const prefill = @import("cuda_prefill.zig");
+const keep = @import("cuda_keep.zig");
 const readout = @import("cuda_readout.zig");
 pub const Readout = readout.Readout;
 pub const readout_piece_rows = readout.piece_rows;
@@ -337,6 +338,7 @@ pub const Lanes = struct {
     }
 
     fn drop(self: *Lanes, cache: *E.Cache) void {
+        keep.vacate(self.e, cache, 0); // the states whose rows are only in this cache reach the host first
         if (cache.owner != null) {
             cuda.completion.drain(self.e.d, self.e.stream, "recurrent cache disposal did not drain");
             E.recurrent.completed(self.e);

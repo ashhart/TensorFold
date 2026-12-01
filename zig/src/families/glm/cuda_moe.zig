@@ -120,10 +120,8 @@ pub fn shared(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_s
     const n = hi - lo;
     const bf16_slots = prompt and l.exl3 == null and l.tfq3 == null and l.tfq5 == null;
     const eb: usize = if (bf16_slots) 2 else 4;
-    try projection.matmul(k.set, stream, l.shared_gu, x + lo * x_stride * 2, x_stride, s.sgu + lo * 2 * l.shared * 2, s.mm_part, n, 2 * l.shared, d, false);
-    try glue.swiglu(k.set, stream, s.sgu + lo * 2 * l.shared * 2, s.sact + lo * l.shared * 2, s.sxs + lo * (l.shared / 64) * 4, l.routed.limit, n, l.shared);
-    try projection.matmul(k.set, stream, l.shared_down, s.sact + lo * l.shared * 2, l.shared, s.sy + lo * d * 4, s.mm_part, n, d, l.shared, true);
-    if (direct(k, l, hi, prompt)) { // body ran these rows direct: a decode window, filled whole; fill sums it (combineTail)
+    try project(k, stream, l, s, x, x_stride, lo, hi);
+    if (direct(k, l, hi, prompt)) {
         if (lo != 0) return error.BadWindow;
         return;
     }
@@ -132,6 +130,15 @@ pub fn shared(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_s
     a.add(s.ey + lo * slots * d * eb);
     for ([_]usize{ n, d, slots, l.top_k, @intFromBool(bf16_slots) }) |v| a.add(@as(c_int, @intCast(v)));
     try cuda_pdl.launch(k.put_slot, .{ .grid = .{ .x = @intCast((n * d + 255) / 256) }, .block = .{ .x = 256 } }, stream, &a);
+}
+
+/// The down projection writes the logical shared slot directly; decode can sum this apart from routed slots.
+pub fn project(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_stride: usize, lo: usize, hi: usize) !void {
+    const d = l.routed.dims;
+    const n = hi - lo;
+    try projection.matmul(k.set, stream, l.shared_gu, x + lo * x_stride * 2, x_stride, s.sgu + lo * 2 * l.shared * 2, s.mm_part, n, 2 * l.shared, d, false);
+    try glue.swiglu(k.set, stream, s.sgu + lo * 2 * l.shared * 2, s.sact + lo * l.shared * 2, s.sxs + lo * (l.shared / 64) * 4, l.routed.limit, n, l.shared);
+    try projection.matmul(k.set, stream, l.shared_down, s.sact + lo * l.shared * 2, l.shared, s.sy + lo * d * 4, s.mm_part, n, d, l.shared, true);
 }
 
 /// The already-filled slot rows, summed in slot order into out fp32 (any range, same bits).
@@ -152,4 +159,19 @@ pub fn fill(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
         return glue.combineTail(k.set, stream, y, s.sy, s.wts, out, hi - lo, d, l.top_k + 1);
     }
     try combine(k, stream, l, s, lo, hi, prompt, out);
+}
+
+/// Shared last, with the original routed stride and exact slot-FMA order; the shared projection made no copy.
+pub fn separate(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, rows: usize, out: u64) !void {
+    const d = l.routed.dims;
+    if (direct(k, l, rows, false)) {
+        const y = try exl3.directOut(l.exl3.?, s.x3, rows, l.count, d, l.routed.width, l.routed.limit);
+        return glue.combineTail(k.set, stream, y, s.sy, s.wts, out, rows, d, l.top_k + 1);
+    }
+    try glue.combineShared(k.set, stream, s.ey, s.sy, s.wts, out, rows, d, l.top_k + 1);
+}
+
+test {
+    _ = @import("cuda_shared_schedule.zig");
+    _ = @import("cuda_shared_side.zig");
 }

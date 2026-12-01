@@ -10,12 +10,22 @@ const att_rows = @import("cuda_batch_state.zig").att_rows;
 /// head_local's rows on one GPU: the draft head's lanes (<= 16) times its ids; a split head needs a pass's rows.
 pub const head_rows_one: usize = 32;
 
-/// head_local's rows, the lane's K-slice reduce, a row's expert slots and the widest shared expert (cuda_widths.zig).
-pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w };
+/// head_local's rows, the lane's K-slice reduce, expert slots, the widest shared expert, a training pass's rows.
+pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, keep_rows: usize = 0 };
 
-/// hc_part's rows of (low + 4) floats: hc_sk slices below 64 rows (legacy kernel), <= 8 below 256 (lane), one beyond.
-pub fn hcPartRows(cap: usize) usize {
-    return @max(cap, @max(hc_sk * @min(cap, 63), @as(usize, 8) * @min(cap, 255)));
+/// hc_part's rows of (low + 4) floats: hc_sk slices below 64 rows, <= 8 below 256, one beyond; hc_sk of each kept row.
+pub fn hcPartRows(cap: usize, keep_rows: usize) usize {
+    return @max(@max(cap, hc_sk * keep_rows), @max(hc_sk * @min(cap, 63), @as(usize, 8) * @min(cap, 255)));
+}
+
+/// hc_part's bytes: a kept read-out (a training pass, Pass.readoutKeep) writes hc_sk slices of each of its rows.
+pub fn hcPartBytes(cap: usize, keep_rows: usize) usize {
+    return hcPartRows(cap, keep_rows) * (wt.low + 4) * 4;
+}
+
+/// Engine.reserve keeps a scratch of `cap` rows and `hc_part_bytes`: the rows fit, and a trainer's kept rows.
+pub fn fits(cap: usize, hc_part_bytes: usize, rows: usize, keep_rows: usize) bool {
+    return cap >= rows and hc_part_bytes >= hcPartBytes(cap, keep_rows);
 }
 
 /// part's rows of dims: an out projection's two cap-stride slices or a legacy lane tile's out_sk, or the head's lane.

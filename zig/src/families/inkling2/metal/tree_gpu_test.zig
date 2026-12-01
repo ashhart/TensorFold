@@ -10,6 +10,7 @@ const tree = @import("tree.zig");
 const st = @import("state.zig");
 const backend_ = @import("backend.zig");
 const tp = @import("inkling2_tree_plan");
+const synthetic_model = @import("synthetic_model.zig");
 
 const gpa = std.testing.allocator;
 const taps_ids = [_]u32{ 5, 23, 41, 48 };
@@ -122,7 +123,7 @@ test "Cache beginTree and commitPath compact sliding-wrap KV and all 4 conv hist
     };
 }
 
-fn syntheticConfig() cfg.Config {
+pub fn syntheticConfig() cfg.Config {
     return .{
         .text = .{ .hidden = 2304, .layers = 24, .vocab = 201024, .unpadded_vocab = 200058, .local = .{ .q = 24, .kv = 8, .dim = 128 }, .global = .{ .q = 24, .kv = 8, .dim = 128 }, .window = 1024, .d_rel = 16, .rel_extent = 1024, .log_floor = 8192, .log_alpha = 0.1, .eps = 1e-6, .qk_clip = 22.627416997969522, .rel_clip = 8, .block = 6, .experts = 128, .topk = 8, .expert_inter = 1152, .route_scale = 8, .gate_cap = 4, .up_cap = 25, .logit_cap = 30, .max_context = 1048576, .loop = .{ .core_start = 6, .core_end = 18, .passes = 3, .gate_rank = 64 } },
         .vision = .{ .hidden = 0, .layers = 0, .heads = 0, .patch = 0, .merge = 0, .grid = 0, .mlp_ratio = 0, .proj_hidden = 0, .text_hidden = 0, .eps = 0 },
@@ -161,23 +162,14 @@ fn fillF32Rng(out: []f32, rng: std.Random, amp: f32, bias: f32) void {
 pub fn buildSyntheticModel() !*model_.Model {
     const m = try gpa.create(model_.Model);
     errdefer gpa.destroy(m);
-    m.gpa = gpa;
-    m.config = syntheticConfig();
+    synthetic_model.init(m, syntheticConfig());
+    m.relbias_min = 0;
     m.device = try mtl.Device.init();
     errdefer m.device.deinit();
     m.queue = try m.device.queue();
     errdefer m.queue.deinit();
     m.checkpoint = ck.Checkpoint.init(gpa);
     errdefer m.checkpoint.deinit();
-    m.tfq3_tables = null;
-    m.tfq3_maps = .empty;
-    m.tfq3_bufs = .empty;
-    m.tfq3_pipes = null;
-    m.tfq3_bytes = 0;
-    m.tfq5_tables = null;
-    m.tfq5_layers = .empty;
-    m.tfq5_pipes = null;
-    m.tfq5_bytes = 0;
     var precisions: [24]layer_plan.Precision = undefined;
     for (&precisions, 0..) |*p, i| p.* = if (i < 20) .nvfp4 else .mxfp8;
     m.weight_plan = try layer_plan.build(&m.config.text, &precisions);

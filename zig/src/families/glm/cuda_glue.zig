@@ -47,6 +47,7 @@ pub const Kernels = struct {
     hc_post_own: cuda.Function,
     combine: cuda.Function,
     combine_tail: cuda.Function,
+    combine_shared: cuda.Function,
     slice_sum: cuda.Function,
     top1: cuda.Function,
     top1_sums: cuda.Function,
@@ -223,6 +224,13 @@ pub fn combineTail(set: Set, stream: cuda.Stream, y: u64, tail: u64, wts: u64, o
     var a: cuda.Args = .{};
     inline for (.{ y, tail, wts, out, i64of(d), cint(slots) }) |v| a.add(v);
     try rows8Launch(set.glue.combine_tail, stream, &a, rows, d, .{ y, tail, out });
+}
+
+/// The logical shared slot is separate; routed rows retain [slots][d], including the unused last column.
+pub fn combineShared(set: Set, stream: cuda.Stream, y: u64, shared: u64, wts: u64, out: u64, rows: usize, d: usize, slots: usize) !void {
+    var a: cuda.Args = .{};
+    inline for (.{ y, shared, wts, out, i64of(d), cint(slots) }) |v| a.add(v);
+    try rows8Launch(set.glue.combine_shared, stream, &a, rows, d, .{ y, shared, out });
 }
 
 /// K blocks of the hyper-connection mixing dots (glue.HC_BLOCKS): fixed by the shape, like the router's slices.

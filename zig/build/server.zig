@@ -217,6 +217,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     inkling.has_side_effects = true;
     all.dependOn(&inkling.step);
     b.step("test-server-inkling2-reply-host", "Inkling 2 native reply split, tools and default-model isolation without devices").dependOn(&inkling.step);
+    const fim = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"completions suffix:"} }));
+    fim.has_side_effects = true; // reads TF_TOKENIZER_DIRS on every run
+    b.step("test-completions-fim-host", "Completions' suffix: FIM prompts and end tokens through a real HfText, and TF_TOKENIZER_DIRS' tokenizers").dependOn(&fim.step);
     const quoted = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"quoted markers:"} }));
     quoted.has_side_effects = true; // reads TF_TOKENIZER_DIRS on every run
     b.step("test-quoted-markers-host", "Quoted added-token spellings through the chat route with TF_TOKENIZER_DIRS' tokenizers").dependOn(&quoted.step);

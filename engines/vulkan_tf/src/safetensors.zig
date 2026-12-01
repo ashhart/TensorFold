@@ -1,0 +1,175 @@
+// Zero-copy mmap safetensors loader for single-file and sharded HuggingFace checkpoints.
+const std = @import("std");
+const os = @import("os.zig");
+
+pub const mapFile = os.mapFile;
+pub const unmapFile = os.unmapFile;
+
+pub const Error = error{
+    FileNotFound,
+    MapFailed,
+    InvalidCheckpoint,
+    MissingTensor,
+};
+
+pub const DType = enum {
+    u32,
+    bf16,
+    f16,
+    f32,
+    u8,
+    i8,
+    other,
+
+    pub fn byteSize(self: DType) usize {
+        return switch (self) {
+            .u32, .f32 => 4,
+            .bf16, .f16 => 2,
+            .u8, .i8, .other => 1,
+        };
+    }
+};
+
+pub const Tensor = struct {
+    bytes: []const u8,
+    dtype: DType,
+    shape: [6]usize = @splat(0),
+    rank: usize = 0,
+
+    pub fn asSlice(self: Tensor, comptime T: type) []align(1) const T {
+        return std.mem.bytesAsSlice(T, self.bytes);
+    }
+
+    pub fn elemCount(self: Tensor) usize {
+        if (self.rank == 0) return 0;
+        var n: usize = 1;
+        for (self.shape[0..self.rank]) |d| n *= d;
+        return n;
+    }
+};
+
+pub const Checkpoint = struct {
+    a: std.mem.Allocator,
+    tensors: std.StringHashMapUnmanaged(Tensor) = .empty,
+    maps: std.ArrayList([]const u8) = .empty,
+
+    // Open an indexed multi-shard checkpoint directory or a single model.safetensors directory.
+    pub fn openDir(a: std.mem.Allocator, dir: []const u8) !Checkpoint {
+        var ckpt = Checkpoint{ .a = a };
+        errdefer ckpt.close();
+
+        const index_path = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+        defer a.free(index_path);
+
+        if (os.mapFile(a, index_path)) |index_bytes| {
+            defer os.unmapFile(index_bytes);
+            const parsed = try std.json.parseFromSlice(std.json.Value, a, index_bytes, .{});
+            defer parsed.deinit();
+            if (parsed.value != .object) return error.InvalidCheckpoint;
+            const wm = parsed.value.object.get("weight_map") orelse return error.InvalidCheckpoint;
+            if (wm != .object) return error.InvalidCheckpoint;
+            var seen: std.StringHashMapUnmanaged(void) = .empty;
+            defer seen.deinit(a);
+            var it = wm.object.iterator();
+            while (it.next()) |entry| {
+                if (entry.value_ptr.* != .string) return error.InvalidCheckpoint;
+                const fname = entry.value_ptr.string;
+                if (seen.contains(fname)) continue;
+                try seen.put(a, fname, {});
+                const shard_path = try std.fs.path.join(a, &.{ dir, fname });
+                defer a.free(shard_path);
+                try ckpt.addShard(shard_path);
+            }
+            return ckpt;
+        } else |_| {
+            const single = try std.fs.path.join(a, &.{ dir, "model.safetensors" });
+            defer a.free(single);
+            try ckpt.addShard(single);
+            return ckpt;
+        }
+    }
+
+    pub fn openFile(a: std.mem.Allocator, path: []const u8) !Checkpoint {
+        var ckpt = Checkpoint{ .a = a };
+        errdefer ckpt.close();
+        try ckpt.addShard(path);
+        return ckpt;
+    }
+
+    fn addShard(self: *Checkpoint, path: []const u8) !void {
+        const file = try os.mapFile(self.a, path);
+        self.maps.append(self.a, file) catch |err| {
+            os.unmapFile(file);
+            return err;
+        };
+        if (file.len < 8) return error.InvalidCheckpoint;
+        const header_len = std.mem.readInt(u64, file[0..8], .little);
+        if (header_len > file.len - 8) return error.InvalidCheckpoint;
+
+        const parsed = try std.json.parseFromSlice(std.json.Value, self.a, file[8..][0..@intCast(header_len)], .{});
+        defer parsed.deinit();
+        if (parsed.value != .object) return error.InvalidCheckpoint;
+        const data = file[8 + @as(usize, @intCast(header_len)) ..];
+
+        var it = parsed.value.object.iterator();
+        while (it.next()) |entry| {
+            if (std.mem.eql(u8, entry.key_ptr.*, "__metadata__")) continue;
+            if (entry.value_ptr.* != .object) return error.InvalidCheckpoint;
+            const obj = entry.value_ptr.object;
+            const offsets_val = obj.get("data_offsets") orelse return error.InvalidCheckpoint;
+            if (offsets_val != .array or offsets_val.array.items.len < 2) return error.InvalidCheckpoint;
+            const start: usize = @intCast(offsets_val.array.items[0].integer);
+            const end: usize = @intCast(offsets_val.array.items[1].integer);
+            if (start > end or end > data.len) return error.InvalidCheckpoint;
+
+            const dt_val = obj.get("dtype") orelse return error.InvalidCheckpoint;
+            if (dt_val != .string) return error.InvalidCheckpoint;
+            const dt = parseDType(dt_val.string);
+
+            var t = Tensor{ .bytes = data[start..end], .dtype = dt };
+            const shape_val = obj.get("shape") orelse return error.InvalidCheckpoint;
+            if (shape_val != .array) return error.InvalidCheckpoint;
+            const shape_arr = shape_val.array.items;
+            if (shape_arr.len > t.shape.len) return error.InvalidCheckpoint;
+            for (shape_arr, 0..) |dim, i| t.shape[i] = @intCast(dim.integer);
+            t.rank = shape_arr.len;
+
+            const key_copy = try self.a.dupe(u8, entry.key_ptr.*);
+            if (self.tensors.fetchPut(self.a, key_copy, t)) |old_opt| {
+                if (old_opt) |old| self.a.free(old.key);
+            } else |err| {
+                self.a.free(key_copy);
+                return err;
+            }
+        }
+    }
+
+    pub fn get(self: *const Checkpoint, name: []const u8) Error!Tensor {
+        return self.tensors.get(name) orelse {
+            std.debug.print("Missing tensor: {s}\n", .{name});
+            return error.MissingTensor;
+        };
+    }
+
+    pub fn getOptional(self: *const Checkpoint, name: []const u8) ?Tensor {
+        return self.tensors.get(name);
+    }
+
+    pub fn close(self: *Checkpoint) void {
+        var it = self.tensors.keyIterator();
+        while (it.next()) |k| self.a.free(k.*);
+        self.tensors.deinit(self.a);
+        for (self.maps.items) |m| os.unmapFile(m);
+        self.maps.deinit(self.a);
+    }
+};
+
+fn parseDType(dt_str: []const u8) DType {
+    if (std.mem.eql(u8, dt_str, "U32")) return .u32;
+    if (std.mem.eql(u8, dt_str, "BF16")) return .bf16;
+    if (std.mem.eql(u8, dt_str, "F16")) return .f16;
+    if (std.mem.eql(u8, dt_str, "F32")) return .f32;
+    if (std.mem.eql(u8, dt_str, "U8")) return .u8;
+    if (std.mem.eql(u8, dt_str, "I8")) return .i8;
+    return .other;
+}

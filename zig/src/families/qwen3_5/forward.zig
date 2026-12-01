@@ -5,6 +5,7 @@ const Model = @import("model.zig").Model;
 const st = @import("state.zig");
 const wts = @import("weights.zig");
 const c = @import("config.zig");
+const explain = @import("explain.zig");
 const Buffer = mtl.Buffer;
 pub const Segment = struct { cache: *st.Cache, rows: usize };
 pub const Head = enum { last, all };
@@ -24,6 +25,7 @@ const Encoder = struct {
     }
     fn projection(self: Encoder, linear: wts.Linear, x: Buffer, offset: usize, y: Buffer, y_offset: usize, rows: usize) void {
         const p = self.m.kernels.projection(linear.outputs, linear.inputs).?;
+        explain.reportProjection(linear.outputs, linear.inputs, rows);
         self.e.setPipeline(p.pipeline);
         self.e.setBuffer(x, offset, 0);
         self.e.setValue([2]i32{ @intCast(rows), @intCast(linear.inputs) }, 1);
@@ -101,6 +103,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         enc.projection(block.down, s.act, 0, s.r, 0, total);
     }
     enc.norm(s.h, s.r, m.weights.norm, s.x, total);
+    explain.reportHead(head == .all, total);
     if (head == .all) enc.projection(m.weights.head(), s.x, 0, s.logits, 0, total) else {
         enc.projection(m.weights.head(), s.x, (total - 1) * c.hidden * 2, s.logits, 0, 1);
     }
@@ -203,6 +206,7 @@ fn delta(enc: Encoder, s: *st.Scratch, d: wts.Delta, layer: usize, segments: []c
     enc.projection(d.b, s.x, 0, s.b, 0, total);
     var base: usize = 0;
     const snapshot = s.snapshots[layer].?;
+    explain.reportRecurrence(record, total);
     for (segments) |seg| {
         const cache = seg.cache.blocks[layer].delta;
         enc.pipe("gdn_pre");
@@ -260,6 +264,7 @@ fn attention(enc: Encoder, s: *st.Scratch, a: wts.Attention, layer: usize, segme
     var base: usize = 0;
     for (segments) |seg| {
         const cache = seg.cache.blocks[layer].attention;
+        explain.reportAttention(seg.cache.paged != null, seg.rows, seg.cache.len + seg.rows);
         enc.pipe("qwen35_queries");
         e.setBuffer(s.q, 0, 0);
         e.setBuffer(s.queries, 0, 1);

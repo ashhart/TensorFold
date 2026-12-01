@@ -1,6 +1,7 @@
 //! Host-only Mini window, ring, tau and dispatch/ABI checks; no Metal import.
 const std = @import("std");
 const p = @import("attention_plan.zig");
+const rb = @import("relbias_plan.zig");
 const t = std.testing;
 
 fn tau(pos: usize) f64 {
@@ -17,6 +18,8 @@ test "inkling2 metal ABI matches the shaders" {
     try t.expectEqual(@as(usize, 24), @offsetOf(p.BatchedSeg, "p0"));
     try t.expectEqual(@as(usize, 28), @offsetOf(p.BatchedSeg, "ring"));
     try t.expectEqual(@as(usize, 36), @sizeOf(p.PrepArgs));
+    try t.expectEqual(@as(usize, 8), @sizeOf(rb.Args));
+    try t.expectEqual(@as(u32, 245761), rb.default_min_context);
     try t.expectEqual(@as(usize, 24), @sizeOf(p.MergeArgs));
     try t.expectEqual(@as(usize, 28), @sizeOf(p.PromptArgs));
     try t.expectEqual(@as(u32, 24), (p.Rows{ .rows = 1, .last_pos = 0 }).heads);

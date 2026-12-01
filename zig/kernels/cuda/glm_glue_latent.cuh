@@ -3,6 +3,7 @@
 
 #include "glm_pdl.cuh"
 
+#include "common/reduce.cuh"
 #include "glm_triton.cuh"
 
 using namespace glm_triton;
@@ -57,7 +58,7 @@ extern "C" __global__ void __launch_bounds__(128)
       float a = fmul(w[rep][1], o[1]);
       a = __fmaf_rn(w[rep][0], o[0], a);
       for (int j = 2; j < 8; ++j) a = __fmaf_rn(w[rep][j], o[j], a);
-      for (int s = 16; s > 0; s >>= 1) a = a + __shfl_xor_sync(0xffffffffu, a, s);
+      a = tf_common::warp_sum(a);
       if (lane == 0) smem[(nb + 2 * rep) * 2 + (warp & 1)] = a;
     }
     __syncthreads();
