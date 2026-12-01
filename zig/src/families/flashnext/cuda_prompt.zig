@@ -201,6 +201,7 @@ pub const Engine = struct {
         e.batch_k.native_lane.fuse_split_n = fuse_split_n;
         e.batch_s = null;
         e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
+        e.taught_rows = 0; // nor this one: servePocket hands it to the pocket's kernels as their row scales
         e.scores = null;
         e.chunk = chunk;
         e.busy_chunk = busy;
@@ -249,7 +250,7 @@ pub const Engine = struct {
     fn servePocket(ctx: *anyopaque, layer: usize, x: u64, ids: u64, wts: u64, out: u64, rows: usize) anyerror!void {
         const e: *Engine = @ptrCast(@alignCast(ctx));
         var pk = e.pocketOf(layer) orelse return;
-        pk.scale = e.taught_rows;
+        pk.scale = e.pockets.scaleOf(e.taught_rows);
         try e.pocketOps().?.pocketRows(pk, .{ .x = x, .ids = ids, .wts = wts }, out, true, rows, dims, e.widths.top_k);
     }
 
