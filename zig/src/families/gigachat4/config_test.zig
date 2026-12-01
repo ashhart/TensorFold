@@ -3,27 +3,10 @@ const std = @import("std");
 const config = @import("config.zig");
 
 const t = std.testing;
-/// The 708B release's config.json, byte for byte (MIT); the 37B shape is that file with `small` applied.
+/// The 708B release's config.json, byte for byte (MIT).
 pub const json_708b = @embedFile("fixtures/config_708b.json");
 /// A key set to JSON text, or removed when the text is null.
 pub const Edit = struct { []const u8, ?[]const u8 };
-
-/// The keys in which the 37B release's config.json differs from the 708B's, with the 37B's values.
-pub const small = [_]Edit{
-    .{ "hidden_size", "2560" },
-    .{ "intermediate_size", "8192" },
-    .{ "moe_intermediate_size", "768" },
-    .{ "num_hidden_layers", "32" },
-    .{ "num_attention_heads", "32" },
-    .{ "num_key_value_heads", "32" },
-    .{ "n_routed_experts", "192" },
-    .{ "first_k_dense_replace", "1" },
-    .{ "initializer_range", "0.006" },
-    .{ "full_attention_layers", "[3, 7, 11, 15, 19, 23, 27, 31]" },
-    .{ "linear_num_key_heads", "16" },
-    .{ "linear_num_value_heads", "32" },
-    .{ "swiglu_limit", "10.0" },
-};
 
 /// `base` with `edits` applied, as JSON text in `a`.
 pub fn edited(a: std.mem.Allocator, base: []const u8, edits: []const Edit) ![]const u8 {
@@ -36,9 +19,11 @@ pub fn edited(a: std.mem.Allocator, base: []const u8, edits: []const Edit) ![]co
     return std.json.Stringify.valueAlloc(a, doc, .{});
 }
 
-/// The 37B release's config.json as the edits rebuild it.
+/// The user's own config.json; no 37B configuration values are distributed.
 pub fn json37b(a: std.mem.Allocator) ![]const u8 {
-    return edited(a, json_708b, &small);
+    const path = std.mem.span(std.c.getenv("TF_GIGACHAT4_CONFIG_37B") orelse return error.SkipZigTest);
+    if (std.mem.trim(u8, path, " \t\r\n").len == 0) return error.SkipZigTest;
+    return std.Io.Dir.cwd().readFileAlloc(t.io, path, a, .limited(1 << 20));
 }
 
 /// The 37B BF16 copy's config.json: the 37B's without quantization_config.
@@ -76,25 +61,18 @@ test "the 708B release parses to its published shape" {
     try t.expectEqual(@as(u32, 1), c.mtp_layers);
 }
 
-test "the 37B release and its BF16 copy parse to the 37B shape" {
+test "the local 37B config and its BF16 variant retain the supplied shape (TF_GIGACHAT4_CONFIG_37B)" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const raw = try json37b(a);
     var p: config.Problem = .{};
-    const c = try config.parse(t.allocator, try json37b(a), &p);
-    try t.expectEqual(@as(u32, 2560), c.hidden);
-    try t.expectEqual(@as(u32, 32), c.layers);
-    var buf: [config.max_layers]u32 = undefined;
-    try t.expectEqualSlices(u32, &.{ 3, 7, 11, 15, 19, 23, 27, 31 }, layersOf(&c, &buf));
-    try t.expectEqual(config.Mla{ .heads = 32, .q_lora = 1536, .kv_lora = 512, .nope = 128, .rope = 64, .value = 128 }, c.mla);
-    try t.expectEqual(config.DeltaNet{ .key_heads = 16, .value_heads = 32, .key_dim = 128, .value_dim = 128, .conv = 4, .gate_scale = 2, .eps = 1e-6 }, c.delta);
-    try t.expectEqual(config.Moe{ .experts = 192, .topk = 8, .inter = 768, .shared = 1, .dense_layers = 1, .dense_inter = 8192, .scale = 2.5 }, c.moe);
-    try t.expect(c.isDense(0) and !c.isDense(1) and c.isDsa(3) and !c.isMla(0));
-    try t.expectEqual(config.Storage.fp8, c.storage);
-    const b = try config.parse(t.allocator, try json37bBf16(a), &p);
-    try t.expectEqual(config.Storage.bf16, b.storage);
-    try t.expectEqual(c.mla, b.mla);
-    try t.expectEqual(c.moe, b.moe);
+    const c = try config.parse(t.allocator, raw, &p);
+    const bf16 = try edited(a, raw, &.{.{ "quantization_config", null }});
+    var want = c;
+    want.storage = .bf16;
+    const got = try config.parse(t.allocator, bf16, &p);
+    try t.expect(std.meta.eql(want, got));
 }
 
 test "a pinned key with another value is refused by name, and so is a missing one" {
@@ -169,19 +147,4 @@ test "only the release's FP8 layout or no quantization is admitted" {
         try t.expectError(error.Quant, config.parse(t.allocator, try edited(a, json_708b, &.{.{ "quantization_config", bad }}), &p));
         try t.expect(std.mem.indexOf(u8, p.text(), "quantization_config") != null);
     }
-}
-
-test "the 37B release's own config.json parses as the edits rebuild it (TF_GIGACHAT4_CONFIG_37B)" {
-    const path = std.mem.span(std.c.getenv("TF_GIGACHAT4_CONFIG_37B") orelse return error.SkipZigTest);
-    var arena = std.heap.ArenaAllocator.init(t.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const real = try std.Io.Dir.cwd().readFileAlloc(t.io, path, a, .limited(1 << 20));
-    var p: config.Problem = .{};
-    const want = try config.parse(t.allocator, try json37b(a), &p);
-    const got = try config.parse(t.allocator, real, &p);
-    try t.expect(std.meta.eql(want, got));
-    const r = try std.json.parseFromSliceLeaky(std.json.Value, a, real, .{});
-    const e = try std.json.parseFromSliceLeaky(std.json.Value, a, try json37b(a), .{});
-    try t.expectEqual(r.object.count(), e.object.count());
 }

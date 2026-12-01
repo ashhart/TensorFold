@@ -1,4 +1,4 @@
-"""Rebuild zig/src/families/gigachat4/fixtures from the releases' safetensors headers (range reads) and a config."""
+"""Fetch release headers and the MIT config into an explicit local folder outside the repository."""
 import argparse
 import hashlib
 import json
@@ -8,7 +8,6 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = ROOT / "zig/src/families/gigachat4/fixtures"
 HUB = "https://huggingface.co"
 # (fixture tag, repository, revision, model shards); the drafter in dflash_draft/ is not a model shard
 RELEASES = (
@@ -103,9 +102,13 @@ def files():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, default=FIXTURES)
+    parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--check", action="store_true", help="write nothing; exit 1 if a file differs from --out's")
     args = parser.parse_args()
+    if args.out.resolve().is_relative_to(ROOT):
+        parser.error("--out must be outside the repository: 37B files are not distributed")
+    if not args.check:
+        args.out.mkdir(parents=True, exist_ok=True)
     differ = 0
     for name, data in files().items():
         path = args.out / name

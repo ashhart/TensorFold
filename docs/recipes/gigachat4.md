@@ -9,14 +9,14 @@ Host admission only: nothing is served, and no GPU kernel exists for this family
 | [ai-sage/GigaChat4-708B-A41B](https://huggingface.co/ai-sage/GigaChat4-708B-A41B) | `2baf8b0cf71f1528c14e7a274877d9c8fbf22697` | FP8 E4M3, 128x128 blocks, F32 scales; BF16 elsewhere | MIT |
 
 The 37B weights are for noncommercial use only, under their own licence
-([text](../../LICENSES/GigaChat4-Noncommercial-1.0.txt)); TensorFold's Apache-2.0 licence does not change that.
+([terms](https://huggingface.co/ai-sage/GigaChat4-37B-A4B)); TensorFold's Apache-2.0 licence does not change that.
 Every receipt that names a 37B checkpoint names this licence.
 
 ## What the host package checks
 
 `zig/src/families/gigachat4/` reads `config.json` and refuses, by key, any layout the engine does not run. It maps
-every tensor of the model shards with its dtype and shape: the FP8 releases' 36,700 and 95,616 tensors and the BF16
-copy's 18,742, matched against the releases' safetensors headers, and reports missing, retyped, reshaped and unknown
+every tensor of the model shards with its dtype and shape: the MIT 708B fixture's 95,616 tensors and user-supplied
+local 37B headers are matched against the map, reporting missing, retyped, reshaped and unknown
 tensors by name. It derives the layer plan (Gated DeltaNet or MLA with a DSA indexer per layer, dense or MoE
 feed-forward, the stored MTP layer after the decoder) and the memory floors for one device.
 
@@ -24,8 +24,10 @@ feed-forward, the stored MTP layer after the decoder) and the memory floors for 
 zig build test-gigachat4-host
 ```
 
-With the 37B release's shards (or copies of their headers) in a directory, `TF_GIGACHAT4_HEADERS=DIR` also checks the
-map against them, and `TF_GIGACHAT4_CONFIG_37B=FILE` checks its `config.json`.
+No 37B config values, header tables or licence text are distributed. After obtaining the checkpoint and accepting
+its terms, set `TF_GIGACHAT4_CONFIG_37B=FILE` to its local `config.json` and `TF_GIGACHAT4_HEADERS=DIR` to a local
+folder holding `header_37b_fp8.txt` and `header_37b_bf16.txt`. Unset gates skip their 37B checks; 708B checks still run.
+`python3 tools/zig/gigachat4_fixtures.py --out DIR` fetches headers to that folder; DIR must be outside the repository.
 
 ## Not in this package
 

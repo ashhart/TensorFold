@@ -5,9 +5,9 @@ const fields = @import("config_fields");
 pub const Problem = fields.Problem;
 pub const Error = error{ BadConfig, NotGigaChat4, Unsupported, Layout, Quant };
 
-/// The most decoder layers the plan tables hold (the releases have 32 and 64).
+/// The decoder-layer bound of the plan tables.
 pub const max_layers = 128;
-/// The most routed experts the bounded weight map holds (the releases have 192 and 256).
+/// The routed-expert bound of the weight map.
 pub const max_experts = 1024;
 /// The widest dimension a config may give; every product of two stays far inside u64.
 const max_dim = 1 << 24;
