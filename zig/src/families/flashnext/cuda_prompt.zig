@@ -113,6 +113,8 @@ pub const Engine = struct {
     ngram: ple.Ngram,
     /// The pass's scratch, grown to the widest chunk run.
     batch_s: ?batch.Scratch = null,
+    /// A trainer's pass rows (0: none): the scratch's hc_part holds hc_sk slices of each for its kept read-outs.
+    keep_rows: usize = 0,
     /// Block scores for the sparse rows of an attention block, grown to the longest sequence's need.
     scores: ?cuda.DeviceBuffer = null,
     /// Rows a batched chunk takes at most: TF_FLASHNEXT_CHUNK_SOLO if set, else TF_FLASHNEXT_CHUNK (cuda_chunk.zig).
@@ -380,8 +382,10 @@ pub const Engine = struct {
 
     /// Scratch for chunks of `rows` rows, reallocated only to grow.
     pub fn reserve(e: *Engine, rows: usize) !*batch.Scratch {
+        var cap = rows;
         if (e.batch_s) |*bs| {
-            if (bs.cap >= rows) return bs;
+            if (bs.cap >= rows and bs.hc_part_bytes >= @import("cuda_scratch_sizes.zig").hcPartBytes(bs.cap, e.keep_rows)) return bs;
+            cap = @max(rows, bs.cap); // a trainer's kept rows grow hc_part, never the rows
             try e.complete();
             e.round_graph.clear();
             e.graphs.clear(e.gpa);
@@ -390,8 +394,8 @@ pub const Engine = struct {
         }
         // head_local: the draft head's lanes on one GPU, a pass's rows split; native_part only where the lane reduces
         const parts = @import("cuda_batch_state.zig");
-        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(rows, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared };
-        e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, rows, z);
+        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows };
+        e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
         return &e.batch_s.?;
     }
 
