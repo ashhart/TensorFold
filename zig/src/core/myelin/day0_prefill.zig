@@ -177,7 +177,7 @@ pub fn forwardChunk(
             encodeGemm(e, myelin, pk, model.zero_bias, sc.norm_out, lw.gate_w, null, sc.mlp_gate, m, c.intermediate, c.hidden, false);
             encodeGemm(e, myelin, pk, model.zero_bias, sc.norm_out, lw.up_w, null, sc.mlp_up, m, c.intermediate, c.hidden, false);
             e.barrier();
-            const d = myelin.observeAndDispatchOpen(.day0_silu_mul, c.intermediate, 1, false, dk.silu_mul_source, k.silu_mul);
+            const d = myelin.observeAndDispatchOpen(.day0_silu_mul, c.intermediate, 1, false, dk.silu_mul_source, k.silu_mul, m);
             e.setPipeline(d.pipe);
             if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
             e.setBuffer(sc.mlp_gate, 0, 0);
@@ -199,7 +199,7 @@ pub fn forwardChunk(
         const last_off = @as(usize, m - 1) * c.hidden * 2;
         const last_norm_args: dk.NormArgs = .{ .hidden = c.hidden, .rows = 1, .eps = c.eps };
         if (fused) {
-            const d = myelin.observeAndDispatchOpen(.day0_add_norm, c.hidden, 1, false, dk.add_norm_source, k.fused_add_norm);
+            const d = myelin.observeAndDispatchOpen(.day0_add_norm, c.hidden, 1, false, dk.add_norm_source, k.fused_add_norm, 1);
             e.setPipeline(d.pipe);
             if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
             e.setBuffer(sc.hidden, last_off, 0);
@@ -225,7 +225,7 @@ pub fn forwardChunk(
             e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
         }
         e.barrier();
-        const gd = myelin.observeAndDispatchOpen(.day0_gemv, c.hidden, c.vocab, false, dk.gemv_source, k.gemv_bf16);
+        const gd = myelin.observeAndDispatchOpen(.day0_gemv, c.hidden, c.vocab, false, dk.gemv_source, k.gemv_bf16, 1);
         e.setPipeline(gd.pipe);
         if (gd.launch.tgem_bytes > 0) e.setThreadgroupMemory(gd.launch.tgem_bytes, 0);
         const tg = gd.launch.resolveTg(128, 1, 1);
@@ -261,7 +261,7 @@ fn encodeGemm(
 ) void {
     const args: dpk.GemmArgs = .{ .m = m, .n = n, .k = k, .has_bias = @intFromBool(bias != null) };
     if (fused) {
-        const d = myelin.observeAndDispatchOpen(.day0_gemm, k, n, false, dpk.gemm_source, pk.gemm_turbo);
+        const d = myelin.observeAndDispatchOpen(.day0_gemm, k, n, false, dpk.gemm_source, pk.gemm_turbo, m);
         e.setPipeline(d.pipe);
         if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
         e.setBuffer(x, 0, 0);
@@ -312,7 +312,7 @@ fn encodeFusedAddNormRows(
     args: dk.NormArgs,
     m: u32,
 ) void {
-    const d = myelin.observeAndDispatchOpen(.day0_add_norm, args.hidden, 1, false, dk.add_norm_source, pipe);
+    const d = myelin.observeAndDispatchOpen(.day0_add_norm, args.hidden, 1, false, dk.add_norm_source, pipe, m);
     e.setPipeline(d.pipe);
     if (d.launch.tgem_bytes > 0) e.setThreadgroupMemory(d.launch.tgem_bytes, 0);
     e.setBuffer(h, 0, 0);

@@ -43,8 +43,7 @@ fn executeMatmulInstall(m: *rt.Myelin, p: *tx.PendingInstall, residency: ?mtl.Re
     };
     const xs_opt: ?@import("../lane_projection.zig").Sums = if (sl.key.external_sums) .{ .ref = .{ .buf = m.scratch.xs.?, .off = 0 }, .stride = stride } else null;
     const incumbent = sl.evolved orelse sl.baseline;
-    var g_check = compiled.genome;
-    if (!p.spec_allow_sk) g_check.sk_override = 0;
+    const g_check = compiled.genome;
 
     const out = bench.verifyAndBench(m.queue, sl.key, sl.baseline, incumbent, g_check, compiled.projection, compiled.compile_ms, wts, m.scratch.x.?, xs_opt, m.scratch.y_ref.?, m.scratch.y_cand.?, rows.test_rows, rows.bench_rows, null) catch {
         res.outcome = .gpu_error;
@@ -141,6 +140,7 @@ fn executeMatmulInstall(m: *rt.Myelin, p: *tx.PendingInstall, residency: ?mtl.Re
         .dna_len = prev_dna_len,
     });
     var new_proj = compiled.projection;
+    new_proj.max_rows = @min(new_proj.max_rows, out.served_rows); // main's kernel past the rows it was checked at
     if (residency) |r| mtl.resident.fields.apply(&new_proj, r, true);
     sl.evolved = new_proj;
     sl.witness_calls.store(0, .monotonic);

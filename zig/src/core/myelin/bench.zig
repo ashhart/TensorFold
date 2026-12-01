@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const lane = @import("../lane_projection.zig");
+const exact = @import("exact.zig");
 const fg = @import("genome.zig");
 const codegen = @import("codegen.zig");
 const Allocator = std.mem.Allocator;
@@ -22,6 +23,8 @@ pub const YieldHook = struct {
 
 pub const EvalOutcome = struct {
     passed_exact: bool = false,
+    /// The rows it was checked at, each one byte-equal to main's kernel: the most it may serve (exact.zig).
+    served_rows: u32 = 0,
     bit_exact: bool = false,
     yielded: bool = false,
     max_abs_err: f32 = 0,
@@ -99,33 +102,29 @@ pub fn verifyAndBench(
     y_ref: mtl.Buffer,
     y_cand: mtl.Buffer,
     test_rows: u32,
-    bench_rows: u32,
+    bench_rows_asked: u32,
     yield_hook: ?YieldHook,
 ) !EvalOutcome {
     if (weights.len == 0) return error.NoWeights;
     if (YieldHook.shouldYield(yield_hook)) return .{ .yielded = true, .compile_ms = compile_ms };
 
     const elem_bytes: usize = if (key.output_f32) 4 else 2;
-    const out_bytes = @as(usize, test_rows) * @as(usize, key.n) * elem_bytes;
     const fill_cand: u8 = if (key.skip > 0) 0x5a else 0xa5;
-    @memset(y_ref.contents()[0..out_bytes], 0x5a);
-    @memset(y_cand.contents()[0..out_bytes], fill_cand);
-
-    try runChunked(queue, exact_ref, x, weights[0], xs, y_ref, test_rows);
-    try runChunked(queue, cand_proj, x, weights[0], xs, y_cand, test_rows);
-
-    const exact_bytes = std.mem.eql(u8, y_ref.contents()[0..out_bytes], y_cand.contents()[0..out_bytes]);
-    const require_bits = cand_genome.bitExact(key);
-    var max_err: f32 = 0;
-    var ok = exact_bytes;
-    if (!exact_bytes and !require_bits) {
-        const check = maxDiff(y_ref.contents()[0..out_bytes], y_cand.contents()[0..out_bytes], key.output_f32);
-        max_err = check.max_abs;
-        ok = check.finite_match and max_err <= 0.0625;
+    // equal bytes at every row count it may serve, and a schedule that keeps main's split-K; no tolerance
+    const checked = exact.checkedRows(test_rows, cand_proj.max_rows);
+    const max_err: f32 = 0;
+    if (!cand_genome.bitExact(key)) return .{ .passed_exact = false, .compile_ms = compile_ms };
+    for (1..checked + 1) |r| {
+        const out_bytes = r * @as(usize, key.n) * elem_bytes;
+        @memset(y_ref.contents()[0..out_bytes], 0x5a);
+        @memset(y_cand.contents()[0..out_bytes], fill_cand);
+        try runChunked(queue, exact_ref, x, weights[0], xs, y_ref, @intCast(r));
+        try runChunked(queue, cand_proj, x, weights[0], xs, y_cand, @intCast(r));
+        if (!std.mem.eql(u8, y_ref.contents()[0..out_bytes], y_cand.contents()[0..out_bytes]))
+            return .{ .passed_exact = false, .max_abs_err = maxDiff(y_ref.contents()[0..out_bytes], y_cand.contents()[0..out_bytes], key.output_f32).max_abs, .compile_ms = compile_ms };
     }
-    if (!ok) {
-        return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = max_err, .compile_ms = compile_ms };
-    }
+    const exact_bytes = true;
+    const bench_rows = @min(bench_rows_asked, checked);
 
     if (YieldHook.shouldYield(yield_hook)) {
         return .{ .yielded = true, .passed_exact = true, .bit_exact = exact_bytes, .compile_ms = compile_ms };
@@ -164,6 +163,7 @@ pub fn verifyAndBench(
     const gain_pct = if (wins >= need_wins and stable) med_gain else @min(med_gain, 0);
     return .{
         .passed_exact = true,
+        .served_rows = checked,
         .bit_exact = exact_bytes,
         .max_abs_err = max_err,
         .compile_ms = compile_ms,
@@ -206,6 +206,7 @@ pub fn evaluate(
         return out;
     }
     out.projection = compiled.projection;
+    out.projection.?.max_rows = @min(out.projection.?.max_rows, out.served_rows);
     return out;
 }
 

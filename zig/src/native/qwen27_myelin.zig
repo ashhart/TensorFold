@@ -12,7 +12,6 @@ const Allocator = std.mem.Allocator;
 
 pub const Config = struct {
     on: bool = false,
-    sk: bool = false,
     cache_dir: ?[]const u8 = null,
     no_cache: bool = false,
     model_dir: []const u8 = "",
@@ -31,14 +30,13 @@ pub const Bridge = struct {
     pub fn attach(gpa: Allocator, io: std.Io, h: *Host, cfg: Config) !*Bridge {
         const chip_name = std.mem.span(h.model.device.name());
         const model_label = prettyModelLabel(cfg.model_dir);
-        const cache_path = try resolveCachePath(gpa, chip_name, cfg.model_dir, cfg.sk, cfg.cache_dir, cfg.no_cache);
+        const cache_path = try resolveCachePath(gpa, chip_name, cfg.model_dir, cfg.cache_dir, cfg.no_cache);
         errdefer if (cache_path) |p| gpa.free(p);
 
         const myelin = try my.Myelin.init(gpa, io, h.model.device, h.model.queue, .{
             .chip_name = chip_name,
             .model_name = model_label,
             .model_dir = cfg.model_dir,
-            .allow_sk = cfg.sk,
             .cache_path = cache_path,
             .wake_engine = .{ .ctx = &h.host, .call = api.LaneHost.wakeForMyelin },
         });
@@ -95,7 +93,7 @@ pub const Bridge = struct {
         std.log.info("myelin: active on {s} ({s}, {s}, open-kernel sandbox ready, cache={s})", .{
             chip_name,
             model_label,
-            if (cfg.sk) "0-ULP + SK exploration" else "strict 0-ULP bit-exact",
+            "exact only: output bytes equal to main's at every checked row",
             cache_path orelse "disabled",
         });
         return b;
@@ -152,12 +150,12 @@ pub const Bridge = struct {
         return b.myelin.observeAndDispatch(key, rows, long_prompt, .{ .w = w, .sb = sb }, baseline);
     }
 
-    fn openDispatchFn(ctx: *anyopaque, kind_u8: u8, k: u32, n: u32, xs: bool, src: []const u8, baseline: mtl.Pipeline) q.myelin_open.Dispatch {
+    fn openDispatchFn(ctx: *anyopaque, kind_u8: u8, k: u32, n: u32, xs: bool, src: []const u8, baseline: mtl.Pipeline, rows: u32) q.myelin_open.Dispatch {
         const b = of(ctx);
         const okind: my.open_kernels.OpenKind = @fromBackingInt(@intCast(kind_u8));
         const res = blk: {
             if (src.len > 0 or my.tx.hasOpenTarget(b.myelin, okind, k, n, xs)) {
-                break :blk b.myelin.observeAndDispatchOpen(okind, k, n, xs, src, baseline);
+                break :blk b.myelin.observeAndDispatchOpen(okind, k, n, xs, src, baseline, rows);
             }
             const static_src: ?[]const u8 = switch (okind) {
                 .gdn_post => q.deltanet_source,
@@ -165,7 +163,7 @@ pub const Bridge = struct {
                 .moe_glu => q.runtime_sources.moe,
                 else => null,
             };
-            if (static_src) |s| break :blk b.myelin.observeAndDispatchOpen(okind, k, n, xs, s, baseline);
+            if (static_src) |s| break :blk b.myelin.observeAndDispatchOpen(okind, k, n, xs, s, baseline, rows);
             const qkind: q.quant_gpu.Kind = switch (okind) {
                 .norm_xs => .norm,
                 .norm_input => .input_norm,
@@ -175,7 +173,7 @@ pub const Bridge = struct {
             };
             const owned = q.quant_gpu.specializedSource(b.gpa, .{ .kind = qkind, .k = k, .n = n, .xs = xs }) catch null;
             defer if (owned) |s| b.gpa.free(s);
-            break :blk b.myelin.observeAndDispatchOpen(okind, k, n, xs, owned orelse "", baseline);
+            break :blk b.myelin.observeAndDispatchOpen(okind, k, n, xs, owned orelse "", baseline, rows);
         };
         return .{
             .pipe = res.pipe,
@@ -251,9 +249,7 @@ pub const Bridge = struct {
             .sg_m = spec.sg_m,
             .compact_m1 = spec.compact_m1,
             .inline_sums = spec.inline_sums,
-            .sk_override = spec.sk_override,
             .force_if_exact = spec.force_if_exact,
-            .allow_sk = spec.allow_sk,
         }, a) catch return error.OutOfMemory;
     }
 
@@ -359,9 +355,9 @@ fn prettyModelLabel(model_dir: []const u8) []const u8 {
     return std.fs.path.basename(model_dir);
 }
 
-fn resolveCachePath(gpa: Allocator, chip: []const u8, model_dir: []const u8, allow_sk: bool, dir_override: ?[]const u8, no_cache: bool) !?[]u8 {
+fn resolveCachePath(gpa: Allocator, chip: []const u8, model_dir: []const u8, dir_override: ?[]const u8, no_cache: bool) !?[]u8 {
     if (no_cache) return null;
-    const hash = try my.genome.cacheIdentityHash(gpa, chip, model_dir, allow_sk);
+    const hash = try my.genome.cacheIdentityHash(gpa, chip, model_dir, false);
     defer gpa.free(hash);
     if (dir_override) |dir| {
         return try std.fmt.allocPrint(gpa, "{s}/{s}.myelin", .{ std.mem.trimEnd(u8, dir, "/"), hash });

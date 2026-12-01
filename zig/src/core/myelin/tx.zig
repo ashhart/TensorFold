@@ -18,7 +18,6 @@ pub const PendingInstall = struct {
     kind: PendingKind,
     target_id: u32,
     spec_force: bool,
-    spec_allow_sk: bool,
     label_buf: [48]u8 = @splat(0),
     label_len: u8 = 0,
     t0_ns: i96,
@@ -114,7 +113,9 @@ pub fn observeAndDispatchOpen(
     xs: bool,
     source_text: []const u8,
     baseline: mtl.Pipeline,
+    rows: u32,
 ) open.OpenDispatch {
+    if (!@import("exact.zig").openServes(rows)) return .{ .pipe = baseline }; // checked at one row; more rows run main's
     const key: open.OpenKey = .{ .kind = kind, .k = k, .n = n, .xs = xs };
     for (m.tx.open_targets[0..m.tx.engine_open_count]) |*ot| {
         if (!std.meta.eql(ot.key, key)) continue;
@@ -197,7 +198,6 @@ pub fn installCustom(m: *rt.Myelin, spec: sb.CustomSpec, a: Allocator) ![]u8 {
             .kind = .open_kernel,
             .target_id = spec.open_id,
             .spec_force = spec.force_if_exact,
-            .spec_allow_sk = spec.allow_sk,
             .t0_ns = t0,
             .open_res = compiled,
         }, spec.label);
@@ -230,7 +230,6 @@ pub fn installCustom(m: *rt.Myelin, spec: sb.CustomSpec, a: Allocator) ![]u8 {
         .kind = .matmul,
         .target_id = spec.shape_id,
         .spec_force = spec.force_if_exact,
-        .spec_allow_sk = spec.allow_sk,
         .t0_ns = t0,
         .matmul = compiled,
     }, spec.label);

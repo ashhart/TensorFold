@@ -21,11 +21,13 @@ pub const WakeFn = struct {
     call: *const fn (*anyopaque) void,
 };
 
+/// Exact only: the search never changes split-K, which reorders a projection's sums (genome.bitExact).
+const allow_sk = false;
+
 pub const Options = struct {
     chip_name: []const u8,
     model_name: []const u8,
     model_dir: []const u8 = "",
-    allow_sk: bool = false,
     cache_path: ?[]u8 = null,
     wake_engine: ?WakeFn = null,
 };
@@ -59,7 +61,6 @@ pub const Myelin = struct {
     io: std.Io,
     device: mtl.Device,
     queue: mtl.Queue,
-    allow_sk: bool,
     state: st.State,
     wake_engine: ?WakeFn = null,
     slots: [st.max_shapes]EngineSlot = @splat(.{}),
@@ -93,8 +94,7 @@ pub const Myelin = struct {
             .io = io,
             .device = device,
             .queue = queue,
-            .allow_sk = opts.allow_sk,
-            .state = st.State.init(gpa, io, opts.chip_name, opts.model_name, opts.allow_sk, opts.cache_path),
+            .state = st.State.init(gpa, io, opts.chip_name, opts.model_name, allow_sk, opts.cache_path),
             .wake_engine = opts.wake_engine,
         };
         if (opts.model_dir.len > 0) {
@@ -156,8 +156,8 @@ pub const Myelin = struct {
         return baseline;
     }
 
-    pub fn observeAndDispatchOpen(f: *Myelin, kind: open.OpenKind, k: u32, n: u32, xs: bool, src: []const u8, baseline: mtl.Pipeline) open.OpenDispatch {
-        return tx_mod.observeAndDispatchOpen(f, kind, k, n, xs, src, baseline);
+    pub fn observeAndDispatchOpen(f: *Myelin, kind: open.OpenKind, k: u32, n: u32, xs: bool, src: []const u8, baseline: mtl.Pipeline, rows: u32) open.OpenDispatch {
+        return tx_mod.observeAndDispatchOpen(f, kind, k, n, xs, src, baseline, rows);
     }
 
     pub fn renderStatusJson(f: *Myelin, a: Allocator) ![]u8 {
@@ -317,6 +317,7 @@ pub const Myelin = struct {
 
         if (promoted) {
             var proj = ready.compiled.projection;
+            proj.max_rows = @min(proj.max_rows, outcome.served_rows); // main's kernel past the rows it was checked at
             if (residency) |r| mtl.resident.fields.apply(&proj, r, true);
             tx_mod.pushMatmulJournal(f, sl, ready.shape_idx, residency);
             sl.evolved = proj;
@@ -477,7 +478,7 @@ pub const Myelin = struct {
             s.calls += delta;
             s.total_rows += delta * rows;
             s.last_rows = rows;
-            s.space_size = exp.countReachable(s.key, rows, f.allow_sk);
+            s.space_size = exp.countReachable(s.key, rows, allow_sk);
             const regime_flip = s.key.phase == .decode and (prev_m1 != (rows <= 1));
             if (s.stage >= 3 and (regime_flip or (s.bench_rows > 0 and pol.computeRows(s.key, rows, sl.baseline.max_rows).bench_rows >= s.bench_rows * 3))) {
                 s.stage = 1;
@@ -523,7 +524,7 @@ pub const Myelin = struct {
             &f.state,
             f.cached_entries[0..f.cached_count],
             f.cached_tried[0..f.cached_count],
-            f.allow_sk,
+            allow_sk,
             f.force_step.load(.acquire),
             now_ns,
             f.last_infer_ns.load(.acquire),

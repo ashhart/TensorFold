@@ -65,9 +65,7 @@ const Host = struct {
             .sg_m = spec.sg_m,
             .compact_m1 = spec.compact_m1,
             .inline_sums = spec.inline_sums,
-            .sk_override = spec.sk_override,
             .force_if_exact = spec.force_if_exact,
-            .allow_sk = spec.allow_sk,
         }, a) catch return error.OutOfMemory;
     }
     fn uninstallJsonFn(ctx: *anyopaque, a: Allocator, sid: u32, oid: u32) Allocator.Error![]u8 {
@@ -138,7 +136,6 @@ pub fn tryOpen(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
         .chip_name = chip_name,
         .model_name = model.graph.arch(),
         .model_dir = o.dir,
-        .allow_sk = o.myelin_sk,
         .cache_path = cache_path,
         .wake_engine = .{ .ctx = &h.host, .call = api.LaneHost.wakeForMyelin },
     });

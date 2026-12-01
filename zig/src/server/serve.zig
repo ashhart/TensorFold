@@ -334,9 +334,9 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (srv.witness) |w| log.line("execution witness on: GET {s} with a read key{s}{s}", .{ witness.path, if (w.excluded != null) "; unknown while serving with " else "", w.excluded orelse "" });
     if (args.myelin and srv.engine.myelinApi() != null) {
         if (lis.unix_path == null)
-            log.line("myelin on: live self-evolving Metal 4 runtime ({s}) at http://{s}:{d}/myelin", .{ if (args.myelin_sk) "0-ULP + SK" else "0-ULP bit-exact", args.host, port })
+            log.line("myelin on: live Metal 4 runtime (exact only) at http://{s}:{d}/myelin", .{ args.host, port })
         else
-            log.line("myelin on: live self-evolving Metal 4 runtime ({s}) at /myelin", .{if (args.myelin_sk) "0-ULP + SK" else "0-ULP bit-exact"});
+            log.line("myelin on: live Metal 4 runtime (exact only) at /myelin", .{});
     }
     live.columns_env = env(s, "COLUMNS");
     var ticker: live.Ticker = .{ .read_status = readCurrentStatus, .ctx = srv };

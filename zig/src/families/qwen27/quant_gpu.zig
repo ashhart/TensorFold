@@ -125,8 +125,8 @@ pub const Kernels = struct {
         return p;
     }
 
-    fn getOpen(k: *Kernels, key: Key) !@import("myelin_open.zig").Dispatch {
-        return @import("quant_myelin.zig").open(k.myelin_open, key, try k.get(key));
+    fn getOpen(k: *Kernels, key: Key, rows: u32) !@import("myelin_open.zig").Dispatch {
+        return @import("quant_myelin.zig").open(k.myelin_open, key, try k.get(key), rows);
     }
 
     fn xsGroup(k: *const Kernels, width: u32) u16 {
@@ -449,7 +449,7 @@ pub const Kernels = struct {
         errdefer span.cancel();
         const e = span.encoder;
 
-        const d = try k.getOpen(.{ .kind = .xsum, .k = width });
+        const d = try k.getOpen(.{ .kind = .xsum, .k = width }, rows);
         d.bind(e);
         bind(e, .{ x, dims, xs });
         e.dispatchThreads(mtl.Size.of(width / 64, padded(rows), 1), d.tg(@min(width / 64, 256), 1, 1));
@@ -467,7 +467,7 @@ pub const Kernels = struct {
 
         const xs_group = k.xsGroup(width);
         const xs_on = xs_group != 0;
-        const d = try k.getOpen(.{ .kind = if (residual != null) .norm else .input_norm, .k = width, .xs = xs_on, .xs_group = xs_group, .shift = shift });
+        const d = try k.getOpen(.{ .kind = if (residual != null) .norm else .input_norm, .k = width, .xs = xs_on, .xs_group = xs_group, .shift = shift }, rows);
         d.bind(e);
         if (residual) |r| bind(e, .{ h, r, weight, eps, dims, combined, out, xs }) else bind(e, .{ h, weight, eps, dims, out, xs });
         e.dispatchGroups(mtl.Size.of(1, if (xs_on) padded(rows) else rows, 1), d.tg(width / 16, 1, 1));
@@ -567,7 +567,7 @@ pub const Kernels = struct {
                 return;
             }
         }
-        const d = try k.getOpen(.{ .kind = .mlp, .k = width, .n = width, .xs = xs_on, .xs_group = xs_group });
+        const d = try k.getOpen(.{ .kind = .mlp, .k = width, .n = width, .xs = xs_on, .xs_group = xs_group }, rows);
         d.bind(e);
         bind(e, .{ gate, up, dims, out, xs });
         e.dispatchGroups(mtl.Size.of(width / grp_w, if (xs_on) padded(rows) else rows, 1), d.tg(grp_w, 1, 1));
