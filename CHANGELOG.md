@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA kernel contract: five launch-limit records match their live kernels again (nvcc 13.0).
+
 - Tests: the Metal limits contract resolves the Flash Next penalties launch instead of failing it as unknown. Thanks @jishnuvenugopal.
 
 - CUDA (GLM vision): the q/k norm sums go through the shared `tf_common::warp_sum`, with the same machine code. Thanks @lxman.
