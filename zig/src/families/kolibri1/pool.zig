@@ -44,7 +44,7 @@ pub const Pool = struct {
     pub fn init(m: *fwd.Model, roles: []const Entry) !Pool {
         const c = m.c;
         const block = c.index.compression;
-        if (block == 0 or c.index.pool % block != 0 or c.head_dim != sp.dim) return error.UnsupportedPool;
+        if (c.head_dim != sp.dim) return error.UnsupportedPool; // config refuses a partial block by name
         var x: Pool = .{ .block = block, .kb = keptBlocks(c), .ring_rows = ring_rows_override orelse ringRows(block), .blocks_a_slot = (m.context + block - 1) / block };
         const slots = m.slotCap();
         for (roles, 0..) |e, i| if (e.pool_owner != null and e.pool_owner.? == i) {
