@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Diagnostics: `TF_EXPLAIN=1` logs which kernel or path each operation group took and why a faster one was not chosen (Qwen3.5 on CUDA and Metal, Inkling 2 on Metal); off by default.
+
 - Loading: the checkpoint prefetch planner hands back an exact copy of its read spans, so its allocation no longer depends on the heap's layout. Thanks @Bizuayeu.
 
 - CUDA (Windows): Flash Next INT4 kernels build with NVCC on Windows; the explicit instantiations carry the same qualifiers as their definitions. Thanks @Maharajahu.
