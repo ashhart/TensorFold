@@ -33,6 +33,13 @@ fn chunks(rig: *lt.Rig, slot: usize, ids: []const u32, ends: []const usize, late
     return rig.read(1);
 }
 
+/// One of the engine's taps as `dir/name` (tools/kolibri11_oracle.py pool reads them).
+fn tap(gpu: Gpu, dir: []const u8, name: []const u8, data: []const u8) !void {
+    const path = try std.fmt.allocPrint(gpu.gpa, "{s}/{s}", .{ dir, name });
+    defer gpu.gpa.free(path);
+    try std.Io.Dir.cwd().writeFile(gpu.io, .{ .sub_path = path, .data = data });
+}
+
 const Scored = struct { i: u32, s: f64 };
 
 fn before(_: void, a: Scored, b: Scored) bool {
@@ -177,6 +184,15 @@ pub fn pool(gpu: Gpu, rest: []const []const u8) !void {
     defer a.free(top);
     const picked = try download(gpu, i32, ix.picked[4], rows);
     defer a.free(picked);
+    if (rest.len > 3) { // indexer 4's inputs as written and its blocks and lists, for the Transformers reference
+        for ([_][]const u8{ "keys.bin", "q.bin", "sums.bin", "blocks.bin", "counts.bin", "top.bin", "picked.bin" }, [_][]const u8{
+            std.mem.sliceAsBytes(raw), std.mem.sliceAsBytes(qd),  std.mem.sliceAsBytes(sums),   std.mem.sliceAsBytes(picks),
+            std.mem.sliceAsBytes(pc),  std.mem.sliceAsBytes(top), std.mem.sliceAsBytes(picked),
+        }) |name, data| try tap(gpu, rest[3], name, data);
+        const meta = try std.fmt.allocPrint(a, "{{\"layer\": 4, \"n\": {d}, \"first\": {d}, \"heads\": {d}, \"kb\": {d}, \"topk\": {d}}}\n", .{ n, first, h, p.kb, k });
+        defer a.free(meta);
+        try tap(gpu, rest[3], "meta.json", meta);
+    }
     const keys = try a.alloc(f32, n * D); // key head 0 as cached (NVFP4 values)
     defer a.free(keys);
     for (0..n) |i| for (0..D) |d| {
