@@ -75,7 +75,7 @@ pub fn room(e: *const Engine, cache: *Cache, at: usize, kept: ?*spares.Spares) b
     return true;
 }
 
-/// No buffer had room: today's copy of every row, into a new buffer (today's size plus a slot's) the cache keeps after.
+/// No buffer had room: today's copy of every row, into a new buffer (today's size and a slot's) the cache keeps.
 pub fn seed(e: *Engine, copy: *Copy, cache: *Cache, bytes: usize) !void {
     const row = rowBytes(e, 1);
     const want = @min(cache.cap, (bytes + e.g.stateBytes()) / row);

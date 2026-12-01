@@ -223,7 +223,7 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
     };
     // a cuMemAlloc takes ~4 ms where pinning the same 650 MB takes ~180: on shared memory nothing needs pinning
     const len = l.total();
-    // cuda_keep.zig: the state goes to a slot; its rows stay in `cache` when a host buffer has room, else `seed` copies them
+    // cuda_keep.zig: the state goes to a slot; its rows stay in `cache` if a buffer has room, else `seed` copies them
     const lazy = keep.on() and !device and cache.paged == null;
     const bare = lazy and keep.room(e, cache, at, kept);
     errdefer if (lazy) keep.settle(e, cache); // a buffer `room` gave the cache goes if no state came to need it
