@@ -504,3 +504,35 @@ void tf_df2_q4_head_pf_r32(
     uint2 tg [[threadgroup_position_in_grid]]) {
   df4f_head_pf_body<2, true>(X, W, SB, XS, Y, a, sgi, lanei, tg);
 }
+
+[[kernel, max_total_threads_per_threadgroup(128)]]
+void tf_df2_q4_sk4_pf_r64(
+    const device bfloat* X [[buffer(0)]], const device uint4* W [[buffer(1)]],
+    const device bfloat* SB [[buffer(2)]], const device float* XS [[buffer(3)]],
+    device bfloat* Y [[buffer(4)]], constant Df2Q4FastArgs& a [[buffer(5)]],
+    uint sgi [[simdgroup_index_in_threadgroup]], uint lanei [[thread_index_in_simdgroup]],
+    uint2 tg [[threadgroup_position_in_grid]]) {
+  threadgroup float part[4 * 16 * 32];
+  df4f_linear_pf_body<4, 4, true>(X, W, SB, XS, Y, a, sgi, lanei, tg, part);
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void tf_df2_q4_sk8_8kb_pf_r64(
+    const device bfloat* X [[buffer(0)]], const device uint4* W [[buffer(1)]],
+    const device bfloat* SB [[buffer(2)]], const device float* XS [[buffer(3)]],
+    device bfloat* Y [[buffer(4)]], constant Df2Q4FastArgs& a [[buffer(5)]],
+    uint sgi [[simdgroup_index_in_threadgroup]], uint lanei [[thread_index_in_simdgroup]],
+    uint2 tg [[threadgroup_position_in_grid]]) {
+  threadgroup float part[8 * 8 * 32];
+  df4f_linear_pf_body<8, 4, true>(X, W, SB, XS, Y, a, sgi, lanei, tg, part);
+}
+
+[[kernel, max_total_threads_per_threadgroup(128)]]
+void tf_df2_q4_head_pf_r64(
+    const device bfloat* X [[buffer(0)]], const device uint4* W [[buffer(1)]],
+    const device bfloat* SB [[buffer(2)]], const device float* XS [[buffer(3)]],
+    device bfloat* Y [[buffer(4)]], constant Df2Q4FastArgs& a [[buffer(5)]],
+    uint sgi [[simdgroup_index_in_threadgroup]], uint lanei [[thread_index_in_simdgroup]],
+    uint2 tg [[threadgroup_position_in_grid]]) {
+  df4f_head_pf_body<4, true>(X, W, SB, XS, Y, a, sgi, lanei, tg);
+}
