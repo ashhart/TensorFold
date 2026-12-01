@@ -1,10 +1,11 @@
 //! Inkling 2 Mini's per-stream state and prompt snapshots on one HIP rank: loop_engine.zig's Model without the forward.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
-const loop = @import("loop.zig");
-const attention = @import("hip_attention.zig");
-const hip_weights = @import("hip_weights.zig");
+const family = @import("inkling2_family");
+const config = family.config;
+const loop = family.loop;
+const attention = @import("inkling2_hip");
+const hip_weights = family.hip_weights;
 const snapshot = @import("hip_snapshot.zig");
 
 pub const Weights = hip_weights.Weights;

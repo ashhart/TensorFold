@@ -1,12 +1,13 @@
 //! Inkling 2 Mini's HIP stream state without a device: a runtime that records every call, optionally over host bytes.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
-const plan_ = @import("plan.zig");
-const loop = @import("loop.zig");
+const family = @import("inkling2_family");
+const config = family.config;
+const plan_ = family.plan;
+const loop = family.loop;
 const snapshot = @import("hip_snapshot.zig");
 const engine = @import("hip_engine.zig");
-const config_test = @import("config_test.zig");
+const config_test = family.config_test;
 const t = std.testing;
 
 /// One runtime call as the engine made it; addresses are what `alloc` handed out.

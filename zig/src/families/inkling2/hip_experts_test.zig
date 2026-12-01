@@ -1,9 +1,10 @@
 //! Inkling 2's HIP expert launches without a GPU: the grids, blocks and arguments a mock runtime records, and refusals.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("config.zig");
-const plan = @import("plan.zig");
-const names = @import("names.zig");
+const family = @import("inkling2_family");
+const config = family.config;
+const plan = family.plan;
+const names = family.names;
 const k = @import("hip_experts.zig");
 const t = std.testing;
 
@@ -268,7 +269,7 @@ fn parse(json: []const u8) !config.Text {
 fn formats(header: []const u8, tag: []const u8, layers: comptime_int) ![layers]k.Format {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
-    const entries = try @import("names_test.zig").unfold(arena.allocator(), header, tag);
+    const entries = try family.names_test.unfold(arena.allocator(), header, tag);
     var prec: [layers]plan.Precision = undefined;
     try names.precisions(entries, layers, &prec);
     var out: [layers]k.Format = undefined;
