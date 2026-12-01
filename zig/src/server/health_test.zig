@@ -16,13 +16,13 @@ const Allocator = std.mem.Allocator;
 const earlier = [_][]const u8{ "status", "model", "model_ids", "max_batch_size", "warming", "memory", "live" };
 
 /// Four lanes, some memory, nothing running.
-const Idle = struct {
+pub const Idle = struct {
     healthy: bool = true,
     benchmark: api.Benchmark = .{ .ranks = 1 },
     resets: std.atomic.Value(u32) = .init(0),
     scores: std.atomic.Value(u32) = .init(0),
     submits: std.atomic.Value(u32) = .init(0),
-    fn engine(e: *Idle) api.Engine {
+    pub fn engine(e: *Idle) api.Engine {
         return .{ .ctx = e, .vtable = &.{
             .info = info,
             .submit = submit,
@@ -62,8 +62,8 @@ const Idle = struct {
 };
 
 /// A template-free vocabulary of bytes.
-const Bytes = struct {
-    fn text(t: *Bytes) model_text.Text {
+pub const Bytes = struct {
+    pub fn text(t: *Bytes) model_text.Text {
         return .{ .ctx = t, .vtable = &.{
             .encode = encode,
             .decode = decode,
@@ -118,7 +118,7 @@ const Bytes = struct {
 };
 
 /// An engine module with a GPU, as native/metal.zig and native/cuda.zig are; its name says which device was asked for.
-const WithGpu = struct {
+pub const WithGpu = struct {
     pub const backends: []const []const u8 = &.{"cuda"};
 
     pub fn deviceName(a: Allocator, device: ?u32) ?[]const u8 {
@@ -193,7 +193,7 @@ test "the open health always names the release, and leaves out a backend or GPU 
     for (earlier, test_server.keys()) |want, got| try std.testing.expectEqualStrings(want, got);
 }
 
-const key = "sk-health-test";
+pub const key = "sk-health-test";
 const health_open = "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
 const health_keyed = "GET /health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " ++ key ++
     "\r\nConnection: close\r\n\r\n";
@@ -235,7 +235,7 @@ fn bodyOf(reply: []const u8) ![]const u8 {
 }
 
 /// Stops the accept loop and waits for the connection threads, so the server can be freed.
-fn quiesce(srv: *server.Server, stop: *std.atomic.Value(bool), accept: std.Thread) void {
+pub fn quiesce(srv: *server.Server, stop: *std.atomic.Value(bool), accept: std.Thread) void {
     stop.store(true, .release);
     accept.join();
     var waited: u32 = 0;
