@@ -12,10 +12,10 @@ struct Fp8MatArgs { uint outs, ins, rows, x_stride, y_stride, y_col, sb_cols, pa
 struct Fp8Mat3Args { uint o0, o1, o2, ins, rows, x_stride, y_stride, sb_cols, yc0, yc1, yc2, g0, g1, g2, pad0, pad1; ulong w0, s0, w1, s1, w2, s2; };
 struct MlaArgs { uint rows, heads, head0, slot_keys, proj_stride, q_stride, pad2, kvb_in_blocks; float eps, scale, pad0, pad1; ulong kvb, kvb_scale; uint tree_base, tree_p0, tree_p1, tree_p2, tree_anc[8]; };
 
-inline half4 af_fp8x4_h(uint q) {
+inline float4 af_fp8x4(uint q) {
   const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
   const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return half4(a.x, b.x, a.y, b.y);
+  return float4(float(a.x), float(b.x), float(a.y), float(b.y));
 }
 inline uint af_bf16x2(float a, float b) {
   return uint(as_type<ushort>(bfloat(a))) | (uint(as_type<ushort>(bfloat(b))) << 16);
@@ -25,7 +25,7 @@ inline float af_sum32(float v) {
   return v;
 }
 
-// Constant-arg FP8-only R=1 GEMV helper (Q=2 128t, 8 outs/TG, direct X4, outs%16==0): 567-613 GB/s cold DRAM!
+// Constant-arg FP8-only R=1 GEMV helper (Q=2 128t, 8 outs/TG, direct FP32 X4, outs%16==0).
 inline void af_fp8_gemv1_core(const device float4* X4, const device uchar* W, ulong wo, ulong so, uint outs, uint ins,
                               uint yc, uint sb_cols, device float* Y, uint lg, uint sg, uint lane) {
   const uint o0 = lg * 8u + sg * 2u;
@@ -36,14 +36,14 @@ inline void af_fp8_gemv1_core(const device float4* X4, const device uchar* W, ul
   float a0 = 0.0f, a1 = 0.0f;
   for (uint c = 0u; c < c512; ++c) {
     const uint xo = c * 128u + lane * 4u;
-    const half4 x0 = half4(X4[xo]), x1 = half4(X4[xo + 1u]), x2 = half4(X4[xo + 2u]), x3 = half4(X4[xo + 3u]);
+    const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
     const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u);
-    a0 = fma(float(dot(af_fp8x4_h(q0.x), x0)) + float(dot(af_fp8x4_h(q0.y), x1)) +
-             float(dot(af_fp8x4_h(q0.z), x2)) + float(dot(af_fp8x4_h(q0.w), x3)), s0, a0);
-    a1 = fma(float(dot(af_fp8x4_h(q1.x), x0)) + float(dot(af_fp8x4_h(q1.y), x1)) +
-             float(dot(af_fp8x4_h(q1.z), x2)) + float(dot(af_fp8x4_h(q1.w), x3)), s0, a1);
+    a0 = fma(dot(af_fp8x4(q0.x), x0) + dot(af_fp8x4(q0.y), x1) +
+             dot(af_fp8x4(q0.z), x2) + dot(af_fp8x4(q0.w), x3), s0, a0);
+    a1 = fma(dot(af_fp8x4(q1.x), x0) + dot(af_fp8x4(q1.y), x1) +
+             dot(af_fp8x4(q1.z), x2) + dot(af_fp8x4(q1.w), x3), s0, a1);
   }
   const float v0 = af_sum32(a0), v1 = af_sum32(a1);
   if (lane == 0u) *reinterpret_cast<device float2*>(Y + ulong(yc + o0)) = float2(v0, v1);
@@ -56,7 +56,7 @@ kernel void glm_fp8_gemv_1(const device float4* X4 [[buffer(0)]], const device u
   af_fp8_gemv1_core(X4, W, a.w_off, a.s_off, a.outs, a.ins, a.y_col, a.sb_cols, Y, g, sg, lane);
 }
 
-// Constant-arg FP8-only R=1 Q=4 128t (16 outs/TG, 0 TG barriers, float4+uint2 pack): 659 GB/s cold DRAM on o_proj!
+// Constant-arg FP8-only R=1 Q=4 128t (16 outs/TG, 0 TG barriers, float4+uint2 pack, pure FP32 multiply-add).
 kernel void glm_fp8_o_pack_1(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]],
                              constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]],
                              constant uint4& pk [[buffer(4)]], device uint2* send_base [[buffer(5)]],
@@ -71,20 +71,16 @@ kernel void glm_fp8_o_pack_1(const device float4* X4 [[buffer(0)]], const device
   float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
   for (uint c = 0u; c < c512; ++c) {
     const uint xo = c * 128u + lane * 4u;
-    const half4 x0 = half4(X4[xo]), x1 = half4(X4[xo + 1u]), x2 = half4(X4[xo + 2u]), x3 = half4(X4[xo + 3u]);
+    const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
     const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + a.ins + c * 512u + lane * 16u);
     const uint4 q2 = *reinterpret_cast<const device uint4*>(W + row0 + 2ul * a.ins + c * 512u + lane * 16u);
     const uint4 q3 = *reinterpret_cast<const device uint4*>(W + row0 + 3ul * a.ins + c * 512u + lane * 16u);
-    a0 = fma(float(dot(af_fp8x4_h(q0.x), x0)) + float(dot(af_fp8x4_h(q0.y), x1)) +
-             float(dot(af_fp8x4_h(q0.z), x2)) + float(dot(af_fp8x4_h(q0.w), x3)), s0, a0);
-    a1 = fma(float(dot(af_fp8x4_h(q1.x), x0)) + float(dot(af_fp8x4_h(q1.y), x1)) +
-             float(dot(af_fp8x4_h(q1.z), x2)) + float(dot(af_fp8x4_h(q1.w), x3)), s0, a1);
-    a2 = fma(float(dot(af_fp8x4_h(q2.x), x0)) + float(dot(af_fp8x4_h(q2.y), x1)) +
-             float(dot(af_fp8x4_h(q2.z), x2)) + float(dot(af_fp8x4_h(q2.w), x3)), s0, a2);
-    a3 = fma(float(dot(af_fp8x4_h(q3.x), x0)) + float(dot(af_fp8x4_h(q3.y), x1)) +
-             float(dot(af_fp8x4_h(q3.z), x2)) + float(dot(af_fp8x4_h(q3.w), x3)), s0, a3);
+    a0 = fma(dot(af_fp8x4(q0.x), x0) + dot(af_fp8x4(q0.y), x1) + dot(af_fp8x4(q0.z), x2) + dot(af_fp8x4(q0.w), x3), s0, a0);
+    a1 = fma(dot(af_fp8x4(q1.x), x0) + dot(af_fp8x4(q1.y), x1) + dot(af_fp8x4(q1.z), x2) + dot(af_fp8x4(q1.w), x3), s0, a1);
+    a2 = fma(dot(af_fp8x4(q2.x), x0) + dot(af_fp8x4(q2.y), x1) + dot(af_fp8x4(q2.z), x2) + dot(af_fp8x4(q2.w), x3), s0, a2);
+    a3 = fma(dot(af_fp8x4(q3.x), x0) + dot(af_fp8x4(q3.y), x1) + dot(af_fp8x4(q3.z), x2) + dot(af_fp8x4(q3.w), x3), s0, a3);
   }
   const float v0 = af_sum32(a0), v1 = af_sum32(a1), v2 = af_sum32(a2), v3 = af_sum32(a3);
   if (lane != 0u) return;
@@ -96,11 +92,11 @@ kernel void glm_fp8_o_pack_1(const device float4* X4 [[buffer(0)]], const device
   }
 }
 
-// Constant-arg FP8-only R=6..8 Q=2 256t (16 outs/TG, outs%16==0) GEMV reading pre-cast half4 Xh w/ uint2 peer pack.
+// Constant-arg FP8-only R=6..8 Q=2 256t (16 outs/TG, outs%16==0) GEMV reading FP32 X4 with uint2 peer pack.
 template <uint R, bool PACK>
-inline void af_fp8_q2_256(const device half4* Xh, const device uchar* W, ulong wo, ulong so, uint outs, uint ins,
+inline void af_fp8_q2_256(const device float4* X4, const device uchar* W, ulong wo, ulong so, uint outs, uint ins,
                           uint x_stride, uint y_stride, uint yc, uint sb_cols, device float* Y, uint4 pk,
-                          device uint2* send_base, uint lg, uint sg, uint lane, uint tid, threadgroup half4* xh4) {
+                          device uint2* send_base, uint lg, uint sg, uint lane, uint tid, threadgroup float4* xf4) {
   const uint o0 = lg * 16u + sg * 2u;
   if (o0 >= outs) return;
   const uint c512 = ins >> 9, sub_sb = lane >> 3, xs4 = x_stride >> 2;
@@ -112,24 +108,24 @@ inline void af_fp8_q2_256(const device half4* Xh, const device uchar* W, ulong w
   for (uint c = 0u; c < c512; ++c) {
     for (uint idx = tid; idx < R * 128u; idx += 256u) {
       const uint rr = idx >> 7, col4 = idx & 127u;
-      xh4[idx] = Xh[ulong(rr) * xs4 + c * 128u + col4];
+      xf4[idx] = X4[ulong(rr) * xs4 + c * 128u + col4];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
-    const half4 w00 = af_fp8x4_h(q0.x), w01 = af_fp8x4_h(q0.y), w02 = af_fp8x4_h(q0.z), w03 = af_fp8x4_h(q0.w);
+    const float4 w00 = af_fp8x4(q0.x), w01 = af_fp8x4(q0.y), w02 = af_fp8x4(q0.z), w03 = af_fp8x4(q0.w);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u);
-    const half4 w10 = af_fp8x4_h(q1.x), w11 = af_fp8x4_h(q1.y), w12 = af_fp8x4_h(q1.z), w13 = af_fp8x4_h(q1.w);
+    const float4 w10 = af_fp8x4(q1.x), w11 = af_fp8x4(q1.y), w12 = af_fp8x4(q1.z), w13 = af_fp8x4(q1.w);
     #pragma clang loop unroll(full)
     for (uint r = 0u; r < R; ++r) {
       const uint xb = r * 128u + lane * 4u;
-      const half4 x0 = xh4[xb], x1 = xh4[xb + 1u], x2 = xh4[xb + 2u], x3 = xh4[xb + 3u];
-      a0[r] = fma(float(dot(w00, x0)) + float(dot(w01, x1)) + float(dot(w02, x2)) + float(dot(w03, x3)), s0, a0[r]);
-      a1[r] = fma(float(dot(w10, x0)) + float(dot(w11, x1)) + float(dot(w12, x2)) + float(dot(w13, x3)), s0, a1[r]);
+      const float4 x0 = xf4[xb], x1 = xf4[xb + 1u], x2 = xf4[xb + 2u], x3 = xf4[xb + 3u];
+      a0[r] = fma(dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3), s0, a0[r]);
+      a1[r] = fma(dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3), s0, a1[r]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
-  threadgroup float* y_stg = reinterpret_cast<threadgroup float*>(xh4);
+  threadgroup float* y_stg = reinterpret_cast<threadgroup float*>(xf4);
   #pragma clang loop unroll(full)
   for (uint r = 0u; r < R; ++r) {
     const float v0 = af_sum32(a0[r]), v1 = af_sum32(a1[r]);
@@ -149,11 +145,11 @@ inline void af_fp8_q2_256(const device half4* Xh, const device uchar* W, ulong w
   }
 }
 
-// Zero-barrier R=3..5 Q=2 FP8 GEMV reading pre-cast half4 Xh directly (SG_N=4 128t for x_g/q_b3/o5, SG_N=8 256t o3/o4).
+// Zero-barrier R=2..5 Q=2 FP8 GEMV reading FP32 float4 X4 directly.
 template <uint R, uint SG_N, bool PACK, bool DIRECT_U1>
-inline void af_fp8_dir_xh(const device half4* Xh, const device uchar* W, ulong wo, ulong so, uint outs, uint ins,
-                          uint x_stride, uint y_stride, uint yc, uint sb_cols, device float* Y, uint4 pk,
-                          device uint2* send_base, uint lg, uint sg, uint lane, uint tid, threadgroup float* y_stg) {
+inline void af_fp8_dir(const device float4* X4, const device uchar* W, ulong wo, ulong so, uint outs, uint ins,
+                       uint x_stride, uint y_stride, uint yc, uint sb_cols, device float* Y, uint4 pk,
+                       device uint2* send_base, uint lg, uint sg, uint lane, uint tid, threadgroup float* y_stg) {
   const uint o0 = lg * (SG_N * 2u) + sg * 2u;
   if (o0 >= outs) return;
   const uint c512 = ins >> 9, sub_sb = lane >> 3, xs4 = x_stride >> 2;
@@ -165,15 +161,15 @@ inline void af_fp8_dir_xh(const device half4* Xh, const device uchar* W, ulong w
   for (uint c = 0u; c < c512; ++c) {
     const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
-    const half4 w00 = af_fp8x4_h(q0.x), w01 = af_fp8x4_h(q0.y), w02 = af_fp8x4_h(q0.z), w03 = af_fp8x4_h(q0.w);
+    const float4 w00 = af_fp8x4(q0.x), w01 = af_fp8x4(q0.y), w02 = af_fp8x4(q0.z), w03 = af_fp8x4(q0.w);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u);
-    const half4 w10 = af_fp8x4_h(q1.x), w11 = af_fp8x4_h(q1.y), w12 = af_fp8x4_h(q1.z), w13 = af_fp8x4_h(q1.w);
+    const float4 w10 = af_fp8x4(q1.x), w11 = af_fp8x4(q1.y), w12 = af_fp8x4(q1.z), w13 = af_fp8x4(q1.w);
     #pragma clang loop unroll(full)
     for (uint r = 0u; r < R; ++r) {
       const ulong xb = ulong(r) * xs4 + c * 128u + lane * 4u;
-      const half4 x0 = Xh[xb], x1 = Xh[xb + 1u], x2 = Xh[xb + 2u], x3 = Xh[xb + 3u];
-      a0[r] = fma(float(dot(w00, x0)) + float(dot(w01, x1)) + float(dot(w02, x2)) + float(dot(w03, x3)), s0, a0[r]);
-      a1[r] = fma(float(dot(w10, x0)) + float(dot(w11, x1)) + float(dot(w12, x2)) + float(dot(w13, x3)), s0, a1[r]);
+      const float4 x0 = X4[xb], x1 = X4[xb + 1u], x2 = X4[xb + 2u], x3 = X4[xb + 3u];
+      a0[r] = fma(dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3), s0, a0[r]);
+      a1[r] = fma(dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3), s0, a1[r]);
     }
   }
   device uint* send_u1 = reinterpret_cast<device uint*>(send_base);
@@ -203,9 +199,9 @@ inline void af_fp8_dir_xh(const device half4* Xh, const device uchar* W, ulong w
   }
 }
 
-// Zero-barrier direct Q=4 K=512 128t reading pre-cast half4 Xh (HOIST=true for R=4 q_b: 503 GB/s, 0 bit diffs!).
+// Zero-barrier direct Q=4 K=512 128t reading FP32 float4 X4 directly (pure FP32 multiply-add).
 template <uint R, bool PACK, bool HOIST>
-inline void af_fp8_dir4_core(const device half4* Xh, const device uchar* W, ulong wo, ulong so, uint outs, uint ins,
+inline void af_fp8_dir4_core(const device float4* X4, const device uchar* W, ulong wo, ulong so, uint outs, uint ins,
                              uint x_stride, uint y_stride, uint yc, uint sb_cols, device float* Y, uint4 pk,
                              device uint2* send_base, uint lg, uint sg, uint lane) {
   const uint o0 = lg * 16u + sg * 4u;
@@ -223,32 +219,28 @@ inline void af_fp8_dir4_core(const device half4* Xh, const device uchar* W, ulon
     const uint4 q2 = *reinterpret_cast<const device uint4*>(W + row0 + 2ul * ins + c * 512u + lane * 16u);
     const uint4 q3 = *reinterpret_cast<const device uint4*>(W + row0 + 3ul * ins + c * 512u + lane * 16u);
     if (HOIST) {
-      const half4 w00 = af_fp8x4_h(q0.x), w01 = af_fp8x4_h(q0.y), w02 = af_fp8x4_h(q0.z), w03 = af_fp8x4_h(q0.w);
-      const half4 w10 = af_fp8x4_h(q1.x), w11 = af_fp8x4_h(q1.y), w12 = af_fp8x4_h(q1.z), w13 = af_fp8x4_h(q1.w);
-      const half4 w20 = af_fp8x4_h(q2.x), w21 = af_fp8x4_h(q2.y), w22 = af_fp8x4_h(q2.z), w23 = af_fp8x4_h(q2.w);
-      const half4 w30 = af_fp8x4_h(q3.x), w31 = af_fp8x4_h(q3.y), w32 = af_fp8x4_h(q3.z), w33 = af_fp8x4_h(q3.w);
+      const float4 w00 = af_fp8x4(q0.x), w01 = af_fp8x4(q0.y), w02 = af_fp8x4(q0.z), w03 = af_fp8x4(q0.w);
+      const float4 w10 = af_fp8x4(q1.x), w11 = af_fp8x4(q1.y), w12 = af_fp8x4(q1.z), w13 = af_fp8x4(q1.w);
+      const float4 w20 = af_fp8x4(q2.x), w21 = af_fp8x4(q2.y), w22 = af_fp8x4(q2.z), w23 = af_fp8x4(q2.w);
+      const float4 w30 = af_fp8x4(q3.x), w31 = af_fp8x4(q3.y), w32 = af_fp8x4(q3.z), w33 = af_fp8x4(q3.w);
       #pragma clang loop unroll(full)
       for (uint r = 0u; r < R; ++r) {
         const ulong xo = ulong(r) * xs4 + c * 128u + lane * 4u;
-        const half4 x0 = Xh[xo], x1 = Xh[xo + 1u], x2 = Xh[xo + 2u], x3 = Xh[xo + 3u];
-        a0[r] = fma(float(dot(w00, x0)) + float(dot(w01, x1)) + float(dot(w02, x2)) + float(dot(w03, x3)), s0, a0[r]);
-        a1[r] = fma(float(dot(w10, x0)) + float(dot(w11, x1)) + float(dot(w12, x2)) + float(dot(w13, x3)), s0, a1[r]);
-        a2[r] = fma(float(dot(w20, x0)) + float(dot(w21, x1)) + float(dot(w22, x2)) + float(dot(w23, x3)), s0, a2[r]);
-        a3[r] = fma(float(dot(w30, x0)) + float(dot(w31, x1)) + float(dot(w32, x2)) + float(dot(w33, x3)), s0, a3[r]);
+        const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
+        a0[r] = fma(dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3), s0, a0[r]);
+        a1[r] = fma(dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3), s0, a1[r]);
+        a2[r] = fma(dot(w20, x0) + dot(w21, x1) + dot(w22, x2) + dot(w23, x3), s0, a2[r]);
+        a3[r] = fma(dot(w30, x0) + dot(w31, x1) + dot(w32, x2) + dot(w33, x3), s0, a3[r]);
       }
     } else {
       #pragma clang loop unroll(full)
       for (uint r = 0u; r < R; ++r) {
         const ulong xo = ulong(r) * xs4 + c * 128u + lane * 4u;
-        const half4 x0 = Xh[xo], x1 = Xh[xo + 1u], x2 = Xh[xo + 2u], x3 = Xh[xo + 3u];
-        a0[r] = fma(float(dot(af_fp8x4_h(q0.x), x0)) + float(dot(af_fp8x4_h(q0.y), x1)) +
-                    float(dot(af_fp8x4_h(q0.z), x2)) + float(dot(af_fp8x4_h(q0.w), x3)), s0, a0[r]);
-        a1[r] = fma(float(dot(af_fp8x4_h(q1.x), x0)) + float(dot(af_fp8x4_h(q1.y), x1)) +
-                    float(dot(af_fp8x4_h(q1.z), x2)) + float(dot(af_fp8x4_h(q1.w), x3)), s0, a1[r]);
-        a2[r] = fma(float(dot(af_fp8x4_h(q2.x), x0)) + float(dot(af_fp8x4_h(q2.y), x1)) +
-                    float(dot(af_fp8x4_h(q2.z), x2)) + float(dot(af_fp8x4_h(q2.w), x3)), s0, a2[r]);
-        a3[r] = fma(float(dot(af_fp8x4_h(q3.x), x0)) + float(dot(af_fp8x4_h(q3.y), x1)) +
-                    float(dot(af_fp8x4_h(q3.z), x2)) + float(dot(af_fp8x4_h(q3.w), x3)), s0, a3[r]);
+        const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
+        a0[r] = fma(dot(af_fp8x4(q0.x), x0) + dot(af_fp8x4(q0.y), x1) + dot(af_fp8x4(q0.z), x2) + dot(af_fp8x4(q0.w), x3), s0, a0[r]);
+        a1[r] = fma(dot(af_fp8x4(q1.x), x0) + dot(af_fp8x4(q1.y), x1) + dot(af_fp8x4(q1.z), x2) + dot(af_fp8x4(q1.w), x3), s0, a1[r]);
+        a2[r] = fma(dot(af_fp8x4(q2.x), x0) + dot(af_fp8x4(q2.y), x1) + dot(af_fp8x4(q2.z), x2) + dot(af_fp8x4(q2.w), x3), s0, a2[r]);
+        a3[r] = fma(dot(af_fp8x4(q3.x), x0) + dot(af_fp8x4(q3.y), x1) + dot(af_fp8x4(q3.z), x2) + dot(af_fp8x4(q3.w), x3), s0, a3[r]);
       }
     }
   }
@@ -266,16 +258,16 @@ inline void af_fp8_dir4_core(const device half4* Xh, const device uchar* W, ulon
   }
 }
 
-#define AF_FP8_P_DIR4(R) kernel void glm_fp8_o_pack_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], constant uint4& pk [[buffer(4)]], device uint2* send_base [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { af_fp8_dir4_core<R, true, false>(Xh, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, pk, send_base, g, sg, lane); }
-#define AF_FP8_G_DIR64(R) kernel void glm_fp8_gemv_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { af_fp8_dir_xh<R, 2, false, false>(Xh, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, uint4(0u), nullptr, g, sg, lane, tid, nullptr); }
-#define AF_FP8_G_DIR128(R) kernel void glm_fp8_gemv_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { af_fp8_dir_xh<R, 4, false, false>(Xh, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, uint4(0u), nullptr, g, sg, lane, tid, nullptr); }
-#define AF_FP8_P_DIR64(R) kernel void glm_fp8_o_pack_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], constant uint4& pk [[buffer(4)]], device uint2* send_base [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { threadgroup float y_stg[R * 4]; af_fp8_dir_xh<R, 2, true, false>(Xh, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, pk, send_base, g, sg, lane, tid, y_stg); }
+#define AF_FP8_P_DIR4(R) kernel void glm_fp8_o_pack_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], constant uint4& pk [[buffer(4)]], device uint2* send_base [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { af_fp8_dir4_core<R, true, false>(X4, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, pk, send_base, g, sg, lane); }
+#define AF_FP8_G_DIR64(R) kernel void glm_fp8_gemv_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { af_fp8_dir<R, 2, false, false>(X4, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, uint4(0u), nullptr, g, sg, lane, tid, nullptr); }
+#define AF_FP8_G_DIR128(R) kernel void glm_fp8_gemv_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { af_fp8_dir<R, 4, false, false>(X4, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, uint4(0u), nullptr, g, sg, lane, tid, nullptr); }
+#define AF_FP8_P_DIR64(R) kernel void glm_fp8_o_pack_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], constant uint4& pk [[buffer(4)]], device uint2* send_base [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { threadgroup float y_stg[R * 4]; af_fp8_dir<R, 2, true, false>(X4, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, pk, send_base, g, sg, lane, tid, y_stg); }
 #define AF_FP8_GEMV(R) \
-  kernel void glm_fp8_gemv_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { threadgroup half4 xh4[R * 128]; af_fp8_q2_256<R, false>(Xh, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, uint4(0u), nullptr, g, sg, lane, tid, xh4); } \
-  kernel void glm_fp8_o_pack_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], constant uint4& pk [[buffer(4)]], device uint2* send_base [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { threadgroup half4 xh4[R * 128]; af_fp8_q2_256<R, true>(Xh, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, pk, send_base, g, sg, lane, tid, xh4); }
+  kernel void glm_fp8_gemv_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { threadgroup float4 xf4[R * 128]; af_fp8_q2_256<R, false>(X4, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, uint4(0u), nullptr, g, sg, lane, tid, xf4); } \
+  kernel void glm_fp8_o_pack_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8MatArgs& a [[buffer(2)]], device float* Y [[buffer(3)]], constant uint4& pk [[buffer(4)]], device uint2* send_base [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { threadgroup float4 xf4[R * 128]; af_fp8_q2_256<R, true>(X4, W, a.w_off, a.s_off, a.outs, a.ins, a.x_stride, a.y_stride, a.y_col, a.sb_cols, Y, pk, send_base, g, sg, lane, tid, xf4); }
 AF_FP8_G_DIR64(2) AF_FP8_P_DIR4(2) AF_FP8_G_DIR64(3) AF_FP8_P_DIR64(3) AF_FP8_G_DIR128(4) AF_FP8_P_DIR64(4) AF_FP8_G_DIR64(5) AF_FP8_P_DIR64(5) AF_FP8_GEMV(6) AF_FP8_GEMV(7) AF_FP8_GEMV(8)
 
-// Fused 2-or-3-matrix single-dispatch FP8 GEMV for x_g (q_a+kv_a+wk) and dense_gate+up (outs%16==0): 613 GB/s!
+// Fused 2-or-3-matrix single-dispatch FP8 GEMV for x_g (q_a+kv_a+wk) and dense_gate+up (outs%16==0).
 kernel void glm_fp8_gemv3_1(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]],
                             constant Fp8Mat3Args& a [[buffer(2)]], device float* Y [[buffer(3)]],
                             uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
@@ -288,14 +280,14 @@ kernel void glm_fp8_gemv3_1(const device float4* X4 [[buffer(0)]], const device 
 }
 
 #define AF_FP8_GEMV3_SEL(a, g) ulong wo, so; uint outs, yc, lg; if (g < a.g0) { wo = a.w0; so = a.s0; outs = a.o0; yc = a.yc0; lg = g; } else if (g < a.g0 + a.g1) { wo = a.w1; so = a.s1; outs = a.o1; yc = a.yc1; lg = g - a.g0; } else { wo = a.w2; so = a.s2; outs = a.o2; yc = a.yc2; lg = g - a.g0 - a.g1; }
-#define AF_FP8_GEMV3_DIR4(R) kernel void glm_fp8_gemv3_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8Mat3Args& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { AF_FP8_GEMV3_SEL(a, g); af_fp8_dir4_core<R, false, false>(Xh, W, wo, so, outs, a.ins, a.x_stride, a.y_stride, yc, a.sb_cols, Y, uint4(0u), nullptr, lg, sg, lane); }
-#define AF_FP8_GEMV3_DIR64(R) kernel void glm_fp8_gemv3_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8Mat3Args& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { AF_FP8_GEMV3_SEL(a, g); af_fp8_dir_xh<R, 2, false, false>(Xh, W, wo, so, outs, a.ins, a.x_stride, a.y_stride, yc, a.sb_cols, Y, uint4(0u), nullptr, lg, sg, lane, tid, nullptr); }
-#define AF_FP8_GEMV3(R) kernel void glm_fp8_gemv3_##R(const device half4* Xh [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8Mat3Args& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { AF_FP8_GEMV3_SEL(a, g); threadgroup half4 xh4[R * 128]; af_fp8_q2_256<R, false>(Xh, W, wo, so, outs, a.ins, a.x_stride, a.y_stride, yc, a.sb_cols, Y, uint4(0u), nullptr, lg, sg, lane, tid, xh4); }
+#define AF_FP8_GEMV3_DIR4(R) kernel void glm_fp8_gemv3_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8Mat3Args& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { AF_FP8_GEMV3_SEL(a, g); af_fp8_dir4_core<R, false, false>(X4, W, wo, so, outs, a.ins, a.x_stride, a.y_stride, yc, a.sb_cols, Y, uint4(0u), nullptr, lg, sg, lane); }
+#define AF_FP8_GEMV3_DIR64(R) kernel void glm_fp8_gemv3_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8Mat3Args& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { AF_FP8_GEMV3_SEL(a, g); af_fp8_dir<R, 2, false, false>(X4, W, wo, so, outs, a.ins, a.x_stride, a.y_stride, yc, a.sb_cols, Y, uint4(0u), nullptr, lg, sg, lane, tid, nullptr); }
+#define AF_FP8_GEMV3(R) kernel void glm_fp8_gemv3_##R(const device float4* X4 [[buffer(0)]], const device uchar* W [[buffer(1)]], constant Fp8Mat3Args& a [[buffer(2)]], device float* Y [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { AF_FP8_GEMV3_SEL(a, g); threadgroup float4 xf4[R * 128]; af_fp8_q2_256<R, false>(X4, W, wo, so, outs, a.ins, a.x_stride, a.y_stride, yc, a.sb_cols, Y, uint4(0u), nullptr, lg, sg, lane, tid, xf4); }
 AF_FP8_GEMV3_DIR4(2) AF_FP8_GEMV3_DIR64(3) AF_FP8_GEMV3_DIR64(4) AF_FP8_GEMV3_DIR64(5) AF_FP8_GEMV3(6) AF_FP8_GEMV3(7) AF_FP8_GEMV3(8)
 
-// Single-read split-KV merge into half4 olat (grid=(heads, rows), 128t): eliminates 16x partial reloads in merge_uv!
+// Single-read split-KV merge into FP32 float4 olat (grid=(heads, rows), 128t): eliminates 16x partial reloads.
 kernel void glm_mla_merge_h4(const device float* partial [[buffer(0)]], constant MlaArgs& a [[buffer(1)]],
-                             device half4* olat_h [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                             device float4* olat [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
                              uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float f_tg[64], inv_l_tg;
   const uint r = tg.y, h = tg.x, ns = a.pad2;
@@ -325,18 +317,18 @@ kernel void glm_mla_merge_h4(const device float* partial [[buffer(0)]], constant
       acc = fma(float4(ps2[0], ps2[1]), float4(f), acc);
     }
   }
-  olat_h[(ulong(r) * a.heads + h) * 128u + t] = half4(acc * inv_l_tg);
+  olat[(ulong(r) * a.heads + h) * 128u + t] = acc * inv_l_tg;
 }
 
-// TG-cached Q=2 256t FP8 W_uv projection (grid=(heads*16, 1), 256t): reads W_uv ONCE across all R rows, 0-ULP!
+// TG-cached Q=2 256t FP8 W_uv projection (grid=(heads*16, 1), 256t): reads W_uv ONCE across R rows in pure FP32.
 template <uint R>
-inline void af_mla_uv_n(const device half4* olat_h, const device uchar* W, constant MlaArgs& a, device float* o_out,
-                        uint tg, uint sg, uint lane, uint tid, threadgroup half4* oh) {
+inline void af_mla_uv_n(const device float4* olat, const device uchar* W, constant MlaArgs& a, device float* o_out,
+                        uint tg, uint sg, uint lane, uint tid, threadgroup float4* oh) {
   const uint h = tg >> 4, sub = tg & 15u;
   if (h >= a.heads) return;
   for (uint i = tid; i < R * 128u; i += 256u) {
     const uint r = i >> 7, col = i & 127u;
-    oh[i] = olat_h[(ulong(r) * a.heads + h) * 128u + col];
+    oh[i] = olat[(ulong(r) * a.heads + h) * 128u + col];
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   const uint v_base = sub * 16u + sg * 2u, sub_sb = lane >> 3;
@@ -346,31 +338,28 @@ inline void af_mla_uv_n(const device half4* olat_h, const device uchar* W, const
   const float s0 = S[ulong(og0 >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f;
   const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + lane * 16u);
   const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + AF_LAT + lane * 16u);
-  const half4 w00 = af_fp8x4_h(q0.x), w01 = af_fp8x4_h(q0.y), w02 = af_fp8x4_h(q0.z), w03 = af_fp8x4_h(q0.w);
-  const half4 w10 = af_fp8x4_h(q1.x), w11 = af_fp8x4_h(q1.y), w12 = af_fp8x4_h(q1.z), w13 = af_fp8x4_h(q1.w);
+  const float4 w00 = af_fp8x4(q0.x), w01 = af_fp8x4(q0.y), w02 = af_fp8x4(q0.z), w03 = af_fp8x4(q0.w);
+  const float4 w10 = af_fp8x4(q1.x), w11 = af_fp8x4(q1.y), w12 = af_fp8x4(q1.z), w13 = af_fp8x4(q1.w);
   #pragma clang loop unroll(full)
   for (uint r = 0u; r < R; ++r) {
     const uint b = r * 128u + lane * 4u;
-    const half4 x0 = oh[b], x1 = oh[b + 1u], x2 = oh[b + 2u], x3 = oh[b + 3u];
-    const float v0 = af_sum32((float(dot(w00, x0)) + float(dot(w01, x1)) +
-                               float(dot(w02, x2)) + float(dot(w03, x3))) * s0);
-    const float v1 = af_sum32((float(dot(w10, x0)) + float(dot(w11, x1)) +
-                               float(dot(w12, x2)) + float(dot(w13, x3))) * s0);
+    const float4 x0 = oh[b], x1 = oh[b + 1u], x2 = oh[b + 2u], x3 = oh[b + 3u];
+    const float v0 = af_sum32((dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3)) * s0);
+    const float v1 = af_sum32((dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3)) * s0);
     if (lane == 0u) {
       const ulong off = (ulong(r) * a.heads + h) * AF_VDIM + v_base;
       *reinterpret_cast<device float2*>(o_out + off) = float2(v0, v1);
-      if (a.pad1 != 0.0f) reinterpret_cast<device half2*>(o_out + ulong(16u * a.heads) * AF_VDIM)[off >> 1] = half2(v0, v1);
     }
   }
 }
 
 #define AF_MLA_UV(R)                                                                                                    \
-  kernel void glm_mla_uv_##R(const device half4* olat_h [[buffer(0)]], const device uchar* W [[buffer(1)]],             \
+  kernel void glm_mla_uv_##R(const device float4* olat [[buffer(0)]], const device uchar* W [[buffer(1)]],              \
                              constant MlaArgs& a [[buffer(2)]], device float* o_out [[buffer(3)]],                      \
                              uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],      \
                              uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) {       \
-    threadgroup half4 oh[R * 128];                                                                                      \
-    af_mla_uv_n<R>(olat_h, W, a, o_out, tg, sg, lane, tid, oh);                                                         \
+    threadgroup float4 oh[R * 128];                                                                                     \
+    af_mla_uv_n<R>(olat, W, a, o_out, tg, sg, lane, tid, oh);                                                           \
   }
 AF_MLA_UV(1) AF_MLA_UV(2) AF_MLA_UV(3) AF_MLA_UV(4) AF_MLA_UV(5) AF_MLA_UV(6) AF_MLA_UV(7) AF_MLA_UV(8)
 
@@ -397,7 +386,7 @@ inline void af_mla_absorb_u2_core(const device float* q, const device uchar* W, 
   for (uint k = 0u; k < 16u; ++k) {
     const uint d = d0 + k;
     const uint2 qw = W2[ulong(o_base + d) * 64u + c8];
-    const float4 w0 = float4(af_fp8x4_h(qw.x)), w1 = float4(af_fp8x4_h(qw.y));
+    const float4 w0 = af_fp8x4(qw.x), w1 = af_fp8x4(qw.y);
     #pragma clang loop unroll(full)
     for (uint r = 0u; r < R; ++r) {
       const float4 qv = float4(qs[r * AF_NOPE + d]);
@@ -449,7 +438,7 @@ inline void af_mla_absorb_g16_core(const device float* q, const device uchar* W,
   for (uint r = 0u; r < R; ++r) a0[r] = 0.0f;
   for (uint k = 0u; k < 16u; ++k) {
     const uint d = d0 + k;
-    const float4 w0 = float4(af_fp8x4_h(W1[ulong(o_base + d) * 128u + c4]));
+    const float4 w0 = af_fp8x4(W1[ulong(o_base + d) * 128u + c4]);
     #pragma clang loop unroll(full)
     for (uint r = 0u; r < R; ++r) a0[r] = fma(w0, float4(qs[r * AF_NOPE + d]), a0[r]);
   }

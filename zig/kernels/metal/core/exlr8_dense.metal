@@ -94,10 +94,10 @@ inline float tf_dense_lanes(float v) {
   for (ushort d = 16; d > 0; d >>= 1) v += simd_shuffle_xor(v, d);
   return v;
 }
-inline half4 tf_fp8x4_h(uint q) {
+inline float4 tf_fp8x4(uint q) {
   const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
   const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return half4(a.x, b.x, a.y, b.y);
+  return float4(float(a.x), float(b.x), float(a.y), float(b.y));
 }
 inline uint tf_bf16x2(float a, float b) {
   return uint(as_type<ushort>(bfloat(a))) | (uint(as_type<ushort>(bfloat(b))) << 16);
@@ -127,22 +127,22 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
         if (R == 1u) {
           for (uint c = 0; c < c512; ++c) {
             const uint x_off = c * 128u + lane * 4u, sb = sb0 + c * 4u;
-            const half4 x0 = half4(X4[x_off]), x1 = half4(X4[x_off + 1u]), x2 = half4(X4[x_off + 2u]), x3 = half4(X4[x_off + 3u]);
+            const float4 x0 = X4[x_off], x1 = X4[x_off + 1u], x2 = X4[x_off + 2u], x3 = X4[x_off + 3u];
             for (uint q = 0; q < CQ; ++q) {
               if (o0 + q0 + q >= j.outs) break;
               const uint o = j.out0 + o0 + q0 + q;
               const uint4 qw = *reinterpret_cast<const device uint4*>(W + j.w + ulong(o) * j.in_total + j.in0 + c * 512u + lane * 16u);
               const float s = S[ulong(o / 128u) * sb_cols + sb] * 256.0f;
-              acc[q][0] = fma(float(dot(tf_fp8x4_h(qw.x), x0)) + float(dot(tf_fp8x4_h(qw.y), x1)) +
-                              float(dot(tf_fp8x4_h(qw.z), x2)) + float(dot(tf_fp8x4_h(qw.w), x3)), s, acc[q][0]);
+              acc[q][0] = fma(dot(tf_fp8x4(qw.x), x0) + dot(tf_fp8x4(qw.y), x1) +
+                              dot(tf_fp8x4(qw.z), x2) + dot(tf_fp8x4(qw.w), x3), s, acc[q][0]);
             }
           }
-        } else {
-          threadgroup half4* xh4 = reinterpret_cast<threadgroup half4*>(xs);
+        } else if (R <= 8u) {
+          threadgroup float4* xf4 = reinterpret_cast<threadgroup float4*>(xs);
           for (uint c = 0; c < c512; ++c) {
             for (uint idx = tid; idx < rows * 128u; idx += 256u) {
               const uint rr = idx >> 7, col4 = idx & 127u;
-              xh4[idx] = half4(X4[ulong(rr) * x_s4 + c * 128u + col4]);
+              xf4[idx] = X4[ulong(rr) * x_s4 + c * 128u + col4];
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             const uint sb = sb0 + c * 4u;
@@ -151,15 +151,32 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
               const uint o = j.out0 + o0 + q0 + q;
               const uint4 qw = *reinterpret_cast<const device uint4*>(W + j.w + ulong(o) * j.in_total + j.in0 + c * 512u + lane * 16u);
               const float s = S[ulong(o / 128u) * sb_cols + sb] * 256.0f;
-              const half4 w0 = tf_fp8x4_h(qw.x), w1 = tf_fp8x4_h(qw.y), w2 = tf_fp8x4_h(qw.z), w3 = tf_fp8x4_h(qw.w);
+              const float4 w0 = tf_fp8x4(qw.x), w1 = tf_fp8x4(qw.y), w2 = tf_fp8x4(qw.z), w3 = tf_fp8x4(qw.w);
               for (uint r = 0; r < R; ++r) {
                 if (r >= rows) break;
                 const uint xb = r * 128u + lane * 4u;
-                acc[q][r] = fma(float(dot(w0, xh4[xb])) + float(dot(w1, xh4[xb + 1u])) +
-                                float(dot(w2, xh4[xb + 2u])) + float(dot(w3, xh4[xb + 3u])), s, acc[q][r]);
+                acc[q][r] = fma(dot(w0, xf4[xb]) + dot(w1, xf4[xb + 1u]) +
+                                dot(w2, xf4[xb + 2u]) + dot(w3, xf4[xb + 3u]), s, acc[q][r]);
               }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
+          }
+        } else {
+          for (uint c = 0; c < c512; ++c) {
+            const uint sb = sb0 + c * 4u;
+            for (uint q = 0; q < CQ; ++q) {
+              if (o0 + q0 + q >= j.outs) break;
+              const uint o = j.out0 + o0 + q0 + q;
+              const uint4 qw = *reinterpret_cast<const device uint4*>(W + j.w + ulong(o) * j.in_total + j.in0 + c * 512u + lane * 16u);
+              const float s = S[ulong(o / 128u) * sb_cols + sb] * 256.0f;
+              const float4 w0 = tf_fp8x4(qw.x), w1 = tf_fp8x4(qw.y), w2 = tf_fp8x4(qw.z), w3 = tf_fp8x4(qw.w);
+              for (uint r = 0; r < R; ++r) {
+                if (r >= rows) break;
+                const ulong xb = ulong(r) * x_s4 + c * 128u + lane * 4u;
+                acc[q][r] = fma(dot(w0, X4[xb]) + dot(w1, X4[xb + 1u]) +
+                                dot(w2, X4[xb + 2u]) + dot(w3, X4[xb + 3u]), s, acc[q][r]);
+              }
+            }
           }
         }
       } else if (j.format == TF_BF16) {
@@ -268,7 +285,7 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
                    constant TfDenseRows& a [[buffer(4)]], device uchar* Y [[buffer(5)]],                                \
                    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],                  \
                    uint tid [[thread_index_in_threadgroup]], uint g [[threadgroup_position_in_grid]]) {                 \
-    threadgroup float xs[R * 256];                                                                                       \
+    threadgroup float xs[(R <= 8 ? R * 512 : R * 256)];                                                                  \
     const uint2 at = groups[g];                                                                                        \
     tf_dense_job<R, Q>(X, W, jobs[at.x], at.y, a, Y, sg, lane, tid, xs);                                               \
   }
@@ -293,8 +310,8 @@ kernel void tf_exlr8_dense_q2_1(const device float* X [[buffer(0)]], const devic
   if (o0 >= j.outs) return;
   const bool active1 = (o0 + 1u) < j.outs;
   float a0 = 0.0f, a1 = 0.0f;
-  if ((j.in0 & 127u) == 0u && (j.x_col & 3u) == 0u && (j.ins % 512u) == 0u &&
-      (j.format == TF_FP8_BLOCK || j.format == TF_BF16 || j.format == TF_FP32)) {
+  if ((j.in0 & 127u) == 0u && (j.in_total & 15u) == 0u && (j.w & 15ul) == 0ul && (j.x_col & 3u) == 0u &&
+      (j.ins % 512u) == 0u && (j.format == TF_FP8_BLOCK || j.format == TF_BF16 || j.format == TF_FP32)) {
     const device float4* X4 = reinterpret_cast<const device float4*>(X + j.x_col);
     if (j.format == TF_FP8_BLOCK) {
       const uint c512 = j.ins / 512u, sb_cols = (j.in_total + 127u) / 128u, sub_sb = lane >> 3;
@@ -304,16 +321,16 @@ kernel void tf_exlr8_dense_q2_1(const device float* X [[buffer(0)]], const devic
       const ulong sc0 = ulong(og0 >> 7) * sb_cols + (j.in0 >> 7), sc1 = ulong((og0 + 1u) >> 7) * sb_cols + (j.in0 >> 7);
       for (uint c = 0u; c < c512; ++c) {
         const uint xo = c * 128u + lane * 4u, sb = c * 4u + sub_sb;
-        const half4 x0 = half4(X4[xo]), x1 = half4(X4[xo + 1u]), x2 = half4(X4[xo + 2u]), x3 = half4(X4[xo + 3u]);
+        const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
         const float s0 = S[sc0 + sb] * 256.0f;
         const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
-        a0 = fma(float(dot(tf_fp8x4_h(q0.x), x0)) + float(dot(tf_fp8x4_h(q0.y), x1)) +
-                 float(dot(tf_fp8x4_h(q0.z), x2)) + float(dot(tf_fp8x4_h(q0.w), x3)), s0, a0);
+        a0 = fma(dot(tf_fp8x4(q0.x), x0) + dot(tf_fp8x4(q0.y), x1) +
+                 dot(tf_fp8x4(q0.z), x2) + dot(tf_fp8x4(q0.w), x3), s0, a0);
         if (active1) {
           const float s1 = (sc1 == sc0) ? s0 : (S[sc1 + sb] * 256.0f);
           const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u);
-          a1 = fma(float(dot(tf_fp8x4_h(q1.x), x0)) + float(dot(tf_fp8x4_h(q1.y), x1)) +
-                   float(dot(tf_fp8x4_h(q1.z), x2)) + float(dot(tf_fp8x4_h(q1.w), x3)), s1, a1);
+          a1 = fma(dot(tf_fp8x4(q1.x), x0) + dot(tf_fp8x4(q1.y), x1) +
+                   dot(tf_fp8x4(q1.z), x2) + dot(tf_fp8x4(q1.w), x3), s1, a1);
         }
       }
     } else if (j.format == TF_BF16) {
@@ -374,12 +391,13 @@ inline void tf_dense_tg_impl(const device float* X, const device uchar* W, TfDen
   float a0[R], a1[R];
   #pragma clang loop unroll(full)
   for (uint r = 0u; r < R; ++r) a0[r] = 0.0f, a1[r] = 0.0f;
-  if ((j.in0 & 127u) == 0u && (j.x_col & 3u) == 0u && (a.x_stride & 3u) == 0u && (j.ins % 512u) == 0u &&
+  if ((j.in0 & 127u) == 0u && (j.in_total & 15u) == 0u && (j.w & 15ul) == 0ul && (j.x_col & 3u) == 0u &&
+      (a.x_stride & 3u) == 0u && (j.ins % 512u) == 0u &&
       (j.format == TF_FP8_BLOCK || j.format == TF_BF16 || j.format == TF_FP32)) {
     const device float4* X4 = reinterpret_cast<const device float4*>(X + j.x_col);
     const ulong x_s4 = ulong(a.x_stride >> 2);
     if (j.format == TF_FP8_BLOCK) {
-      threadgroup half4* xh4 = reinterpret_cast<threadgroup half4*>(xs);
+      threadgroup float4* xf4 = reinterpret_cast<threadgroup float4*>(xs);
       const uint c512 = j.ins / 512u, sb_cols = (j.in_total + 127u) / 128u, sub_sb = lane >> 3;
       const device float* S = reinterpret_cast<const device float*>(W + j.s);
       const uint og0 = j.out0 + o0;
@@ -388,23 +406,23 @@ inline void tf_dense_tg_impl(const device float* X, const device uchar* W, TfDen
       for (uint c = 0u; c < c512; ++c) {
         for (uint idx = tid; idx < R * 128u; idx += TH) {
           const uint rr = idx >> 7, col4 = idx & 127u;
-          xh4[idx] = (rr < rows) ? half4(X4[ulong(rr) * x_s4 + c * 128u + col4]) : half4(0.0h);
+          xf4[idx] = (rr < rows) ? X4[ulong(rr) * x_s4 + c * 128u + col4] : float4(0.0f);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (active0) {
           const uint sb = c * 4u + sub_sb;
           const float s0 = S[sc0 + sb] * 256.0f;
           const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
-          const half4 w00 = tf_fp8x4_h(q0.x), w01 = tf_fp8x4_h(q0.y), w02 = tf_fp8x4_h(q0.z), w03 = tf_fp8x4_h(q0.w);
+          const float4 w00 = tf_fp8x4(q0.x), w01 = tf_fp8x4(q0.y), w02 = tf_fp8x4(q0.z), w03 = tf_fp8x4(q0.w);
           const float s1 = active1 ? ((sc1 == sc0) ? s0 : (S[sc1 + sb] * 256.0f)) : 0.0f;
           const uint4 q1 = active1 ? *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u) : uint4(0u);
-          const half4 w10 = tf_fp8x4_h(q1.x), w11 = tf_fp8x4_h(q1.y), w12 = tf_fp8x4_h(q1.z), w13 = tf_fp8x4_h(q1.w);
+          const float4 w10 = tf_fp8x4(q1.x), w11 = tf_fp8x4(q1.y), w12 = tf_fp8x4(q1.z), w13 = tf_fp8x4(q1.w);
           #pragma clang loop unroll(full)
           for (uint r = 0u; r < R; ++r) {
             const uint xb = r * 128u + lane * 4u;
-            const half4 x0 = xh4[xb], x1 = xh4[xb + 1u], x2 = xh4[xb + 2u], x3 = xh4[xb + 3u];
-            a0[r] = fma(float(dot(w00, x0)) + float(dot(w01, x1)) + float(dot(w02, x2)) + float(dot(w03, x3)), s0, a0[r]);
-            if (active1) a1[r] = fma(float(dot(w10, x0)) + float(dot(w11, x1)) + float(dot(w12, x2)) + float(dot(w13, x3)), s1, a1[r]);
+            const float4 x0 = xf4[xb], x1 = xf4[xb + 1u], x2 = xf4[xb + 2u], x3 = xf4[xb + 3u];
+            a0[r] = fma(dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3), s0, a0[r]);
+            if (active1) a1[r] = fma(dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3), s1, a1[r]);
           }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -490,7 +508,7 @@ inline void tf_dense_tg_impl(const device float* X, const device uchar* W, TfDen
                    constant TfDenseRows& a [[buffer(4)]], device uchar* Y [[buffer(5)]],                                 \
                    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],                  \
                    uint tid [[thread_index_in_threadgroup]], uint g [[threadgroup_position_in_grid]]) {                  \
-    threadgroup float xs[R * 256];                                                                                       \
+    threadgroup float xs[R * 512];                                                                                       \
     const uint2 at = groups[g];                                                                                          \
     tf_dense_tg_impl<R, Q, false, SGS>(X, W, jobs[at.x], at.y, a, Y, uint4(0u), nullptr, sg, lane, tid, xs);             \
   }
@@ -510,7 +528,7 @@ TF_EXLR8_TG(6, 2, 8, tf_exlr8_dense_tg2_q2_6)
                    constant uint4& pack [[buffer(6)]], device uint* send_base [[buffer(7)]],                             \
                    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],                  \
                    uint tid [[thread_index_in_threadgroup]], uint g [[threadgroup_position_in_grid]]) {                  \
-    threadgroup float xs[R * 256];                                                                                       \
+    threadgroup float xs[R * 512];                                                                                       \
     const uint2 at = groups[g];                                                                                          \
     tf_dense_tg_impl<R, Q, true, SGS>(X, W, jobs[at.x], at.y, a, Y, pack, send_base, sg, lane, tid, xs);                 \
   }
@@ -543,11 +561,11 @@ kernel void tf_exlr8_dense_1_pack_bf16(const device float* X [[buffer(0)]], cons
   float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
   for (uint c = 0u; c < c512; ++c) {
     const uint xo = c * 128u + lane * 4u, sb = c * 4u + sub_sb;
-    const half4 x0 = half4(X4[xo]), x1 = half4(X4[xo + 1u]), x2 = half4(X4[xo + 2u]), x3 = half4(X4[xo + 3u]);
+    const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
     const float s0 = S[sc0 + sb] * 256.0f;
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
-    acc0 = fma(float(dot(tf_fp8x4_h(q0.x), x0)) + float(dot(tf_fp8x4_h(q0.y), x1)) +
-               float(dot(tf_fp8x4_h(q0.z), x2)) + float(dot(tf_fp8x4_h(q0.w), x3)), s0, acc0);
+    acc0 = fma(dot(tf_fp8x4(q0.x), x0) + dot(tf_fp8x4(q0.y), x1) +
+               dot(tf_fp8x4(q0.z), x2) + dot(tf_fp8x4(q0.w), x3), s0, acc0);
     if (full4) {
       const float s1 = (sc3 == sc0) ? s0 : (S[ulong((og0 + 1u) >> 7) * sb_cols + (j.in0 >> 7) + sb] * 256.0f);
       const float s2 = (sc3 == sc0) ? s0 : (S[ulong((og0 + 2u) >> 7) * sb_cols + (j.in0 >> 7) + sb] * 256.0f);
@@ -555,12 +573,12 @@ kernel void tf_exlr8_dense_1_pack_bf16(const device float* X [[buffer(0)]], cons
       const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + j.in_total + c * 512u + lane * 16u);
       const uint4 q2 = *reinterpret_cast<const device uint4*>(W + row0 + 2ul * j.in_total + c * 512u + lane * 16u);
       const uint4 q3 = *reinterpret_cast<const device uint4*>(W + row0 + 3ul * j.in_total + c * 512u + lane * 16u);
-      acc1 = fma(float(dot(tf_fp8x4_h(q1.x), x0)) + float(dot(tf_fp8x4_h(q1.y), x1)) +
-                 float(dot(tf_fp8x4_h(q1.z), x2)) + float(dot(tf_fp8x4_h(q1.w), x3)), s1, acc1);
-      acc2 = fma(float(dot(tf_fp8x4_h(q2.x), x0)) + float(dot(tf_fp8x4_h(q2.y), x1)) +
-                 float(dot(tf_fp8x4_h(q2.z), x2)) + float(dot(tf_fp8x4_h(q2.w), x3)), s2, acc2);
-      acc3 = fma(float(dot(tf_fp8x4_h(q3.x), x0)) + float(dot(tf_fp8x4_h(q3.y), x1)) +
-                 float(dot(tf_fp8x4_h(q3.z), x2)) + float(dot(tf_fp8x4_h(q3.w), x3)), s3, acc3);
+      acc1 = fma(dot(tf_fp8x4(q1.x), x0) + dot(tf_fp8x4(q1.y), x1) +
+                 dot(tf_fp8x4(q1.z), x2) + dot(tf_fp8x4(q1.w), x3), s1, acc1);
+      acc2 = fma(dot(tf_fp8x4(q2.x), x0) + dot(tf_fp8x4(q2.y), x1) +
+                 dot(tf_fp8x4(q2.z), x2) + dot(tf_fp8x4(q2.w), x3), s2, acc2);
+      acc3 = fma(dot(tf_fp8x4(q3.x), x0) + dot(tf_fp8x4(q3.y), x1) +
+                 dot(tf_fp8x4(q3.z), x2) + dot(tf_fp8x4(q3.w), x3), s3, acc3);
     }
   }
   const float v0 = tf_dense_lanes(acc0), v1 = tf_dense_lanes(acc1), v2 = tf_dense_lanes(acc2), v3 = tf_dense_lanes(acc3);
@@ -575,6 +593,8 @@ kernel void tf_exlr8_dense_1_pack_bf16(const device float* X [[buffer(0)]], cons
     }
   } else {
     Y[at0] = v0;
+    if ((o0 + 1u) < j.outs) Y[at0 + 1u] = v1;
+    if ((o0 + 2u) < j.outs) Y[at0 + 2u] = v2;
   }
 }
 

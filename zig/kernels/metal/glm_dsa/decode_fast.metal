@@ -15,10 +15,10 @@ struct RouterFusedArgs { uint rows, experts, hidden, topk, loc, slots, pad0, pad
 struct WpBf16Args { uint rows, cols, hidden, proj_stride, wp_col, pad0, pad1, pad2; };
 struct EhPackArgs { uint outs, ins, x_col, x_stride, rank, tp_size, slot_u2, pad0; };
 
-inline half4 df_fp8x4_h(uint q) {
+inline float4 df_fp8x4(uint q) {
   const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
   const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return half4(a.x, b.x, a.y, b.y);
+  return float4(float(a.x), float(b.x), float(a.y), float(b.y));
 }
 inline float4 df_bf16x4(uint a, uint b) {
   return float4(as_type<float>(a << 16), as_type<float>(a & 0xFFFF0000u),
@@ -274,7 +274,7 @@ template <uint SUB_N>
 inline void df_mla_attend_uv(const device float* qlat, const device float* qrope, const device MlaRow* rows,
                              const device bfloat* cache, const device uchar* W, constant MlaArgs& a, device float* o_out,
                              uint2 tg, uint tid, uint sg, uint lane, threadgroup float* m_s, threadgroup float* l_s,
-                             threadgroup float4* o_s, threadgroup half4* oh) {
+                             threadgroup float4* o_s, threadgroup float4* oh) {
   const uint r = tg.y, h = tg.x / SUB_N, sub = tg.x % SUB_N;
   if (r >= a.rows || h >= a.heads) return;
   const MlaRow row = rows[r];
@@ -322,10 +322,10 @@ inline void df_mla_attend_uv(const device float* qlat, const device float* qrope
       L += l_s[s] * f;
       acc = fma(o_s[s * 128u + tid], float4(f), acc);
     }
-    oh[tid] = half4(L > 0.0f ? (acc / L) : float4(0.0f));
+    oh[tid] = L > 0.0f ? (acc / L) : float4(0.0f);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  const half4 x0 = oh[lane * 4u], x1 = oh[lane * 4u + 1u], x2 = oh[lane * 4u + 2u], x3 = oh[lane * 4u + 3u];
+  const float4 x0 = oh[lane * 4u], x1 = oh[lane * 4u + 1u], x2 = oh[lane * 4u + 2u], x3 = oh[lane * 4u + 3u];
   constexpr uint PER_SUB = DF_VDIM / SUB_N, PER_SG = PER_SUB / 8u;
   const uint v_base = sub * PER_SUB + sg * PER_SG, sub_sb = lane >> 3;
   const device float* S = reinterpret_cast<const device float*>(W + a.kvb_scale);
@@ -338,18 +338,15 @@ inline void df_mla_attend_uv(const device float* qlat, const device float* qrope
     const float s1 = S[ulong((og0 + 1u) >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f;
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + lane * 16u);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + lane * 16u);
-    const float vv0 = df_sum32((float(dot(df_fp8x4_h(q0.x), x0)) + float(dot(df_fp8x4_h(q0.y), x1)) +
-                                float(dot(df_fp8x4_h(q0.z), x2)) + float(dot(df_fp8x4_h(q0.w), x3))) * s0);
-    const float vv1 = df_sum32((float(dot(df_fp8x4_h(q1.x), x0)) + float(dot(df_fp8x4_h(q1.y), x1)) +
-                                float(dot(df_fp8x4_h(q1.z), x2)) + float(dot(df_fp8x4_h(q1.w), x3))) * s1);
-    if (lane == 0u) {
-      dst[k] = vv0; dst[k + 1u] = vv1;
-      if (a.pad1 != 0.0f) reinterpret_cast<device half2*>(o_out + ulong(DF_MAXR * a.heads) * DF_VDIM)[(((ulong(r) * a.heads + h) * DF_VDIM + v_base + k) >> 1)] = half2(vv0, vv1);
-    }
+    const float vv0 = df_sum32((dot(df_fp8x4(q0.x), x0) + dot(df_fp8x4(q0.y), x1) +
+                                dot(df_fp8x4(q0.z), x2) + dot(df_fp8x4(q0.w), x3)) * s0);
+    const float vv1 = df_sum32((dot(df_fp8x4(q1.x), x0) + dot(df_fp8x4(q1.y), x1) +
+                                dot(df_fp8x4(q1.z), x2) + dot(df_fp8x4(q1.w), x3)) * s1);
+    if (lane == 0u) { dst[k] = vv0; dst[k + 1u] = vv1; }
   }
 }
 #define DF_ATTEND_UV(N) \
-  kernel void glm_mla_attend_uv_##N##s(const device float* ql [[buffer(0)]], const device float* qr [[buffer(1)]], const device MlaRow* ro [[buffer(2)]], const device bfloat* ca [[buffer(3)]], const device uchar* W [[buffer(4)]], constant MlaArgs& a [[buffer(5)]], device float* oo [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { threadgroup float m_s[8], l_s[8]; threadgroup float4 o_s[8 * 128]; threadgroup half4 oh[128]; df_mla_attend_uv<N>(ql, qr, ro, ca, W, a, oo, tg, tid, sg, lane, m_s, l_s, o_s, oh); }
+  kernel void glm_mla_attend_uv_##N##s(const device float* ql [[buffer(0)]], const device float* qr [[buffer(1)]], const device MlaRow* ro [[buffer(2)]], const device bfloat* ca [[buffer(3)]], const device uchar* W [[buffer(4)]], constant MlaArgs& a [[buffer(5)]], device float* oo [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { threadgroup float m_s[8], l_s[8]; threadgroup float4 o_s[8 * 128]; threadgroup float4 oh[128]; df_mla_attend_uv<N>(ql, qr, ro, ca, W, a, oo, tg, tid, sg, lane, m_s, l_s, o_s, oh); }
 DF_ATTEND_UV(4) DF_ATTEND_UV(2) DF_ATTEND_UV(1)
 
 inline float df_q8_dot16(uint4 q, half4 x0, half4 x1, half4 x2, half4 x3) {
@@ -504,10 +501,10 @@ kernel void glm_mtp_accept(const device uint* win_ids [[buffer(0)]], const devic
 }
 struct MtpGateArgs { uint step, n_grids; float thresh, pad0; uint4 grids[15]; };
 
-// Short-ctx 8-sg attend -> half4 olat_h (1-barrier 16KB o_s, 0-ULP vs attend_uv_4s!).
+// Short-ctx 8-sg attend -> FP32 float4 olat (1-barrier 16KB o_s, 0-ULP vs attend_uv_4s!).
 kernel void glm_mla_attend_short_8sg(const device float* qlat [[buffer(0)]], const device float* qrope [[buffer(1)]],
                                      const device MlaRow* rows [[buffer(2)]], const device bfloat* cache [[buffer(3)]],
-                                     constant MlaArgs& a [[buffer(4)]], device half4* olat_h [[buffer(5)]],
+                                     constant MlaArgs& a [[buffer(4)]], device float4* olat [[buffer(5)]],
                                      uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
                                      uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float m_s[8], l_s[8];
@@ -554,7 +551,7 @@ kernel void glm_mla_attend_short_8sg(const device float* qlat [[buffer(0)]], con
       L += l_s[s] * f;
       acc = fma(o_s[s * 128u + tid], float4(f), acc);
     }
-    olat_h[(ulong(r) * a.heads + h) * 128u + tid] = half4(L > 0.0f ? (acc / L) : float4(0.0f));
+    olat[(ulong(r) * a.heads + h) * 128u + tid] = L > 0.0f ? (acc / L) : float4(0.0f);
   }
 }
 

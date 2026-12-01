@@ -125,6 +125,16 @@ pub fn glmTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
         }) });
         b.step(p[0], p[2]).dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
+    const parity_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_dsa_decode_parity_test.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } },
+    });
+    const parity_run = b.addRunArtifact(b.addTest(.{ .root_module = parity_mod }));
+    parity_run.has_side_effects = true;
+    b.step("test-glm-dsa-decode-parity", "GLM-5.3 Metal decode 0-bit parity and FP32 exactness: FP8 GEMV, EXLR8 dense, FP8 MoE, MLA UV").dependOn(&parity_run.step);
 }
 
 /// Actual CUDA contract call bodies, without a CUDA compiler or runtime execution.

@@ -218,9 +218,7 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
         if (m.c.isFirstStage()) m.embedTokens(enc, ids, .{ .buf = s.h }, rows) else m.pair.pipeRecv(enc, .{ .buf = s.h }, rows, hid);
         enc.barrier();
         const L0 = &m.layers[0];
-        var g0 = m.glue(hid, hid);
-        if (rows >= 2 and rows <= 8) g0.pad0 = @intCast(gpu.max_rows * (hid / 4));
-        kn.addRms(&m.K.k, enc, .{ .buf = s.h }, .{ .buf = s.y }, L0.k.at(L0.w.in_norm), g0, .{ .buf = s.x }, rows);
+        kn.addRms(&m.K.k, enc, .{ .buf = s.h }, .{ .buf = s.y }, L0.k.at(L0.w.in_norm), m.glue(hid, hid), .{ .buf = s.x }, rows);
         enc.end();
         cb.commit();
         cb.wait();
@@ -230,13 +228,11 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
     const p = m.pair;
     const t = Ref{ .buf = s.rows, .off = s.rows_off };
     const loc = m.c.localHalves() * 128;
-    const use_xh = rows >= 2 and rows <= 8;
     for (m.layers, 0..) |*L, i| {
         const a = L.w.attn;
-        const ma: kn.MlaArgs = .{ .rows = rows, .heads = nh, .slot_keys = s.context, .proj_stride = wt.proj_width, .q_stride = nh * m.c.qHead(), .pad1 = if (use_xh) 1.0 else 0.0, .kvb = a.kvb_w, .kvb_scale = a.kvb_s };
+        const ma: kn.MlaArgs = .{ .rows = rows, .heads = nh, .slot_keys = s.context, .proj_stride = wt.proj_width, .q_stride = nh * m.c.qHead(), .kvb = a.kvb_w, .kvb_scale = a.kvb_s };
         var mp = ma;
         mp.q_stride = m.c.q_lora;
-        mp.pad2 = if (use_xh) gpu.max_rows * m.c.q_lora else 0;
         const ia: kn.IndexArgs = .{ .rows = rows, .slot_keys = s.context, .proj_stride = wt.proj_width, .k_col = wt.wk_col, .w_col = wt.wp_col, .q_stride = m.c.i_heads * m.c.i_dim, .score_stride = s.context, .key_scale = 1.0 / @sqrt(@as(f32, @floatFromInt(m.c.i_dim))), .head_scale = 1.0 / @sqrt(@as(f32, @floatFromInt(m.c.i_heads))) };
         const next = if (i + 1 < m.layers.len) m.layers[i + 1].k.at(m.layers[i + 1].w.in_norm) else if (m.c.isLastStage()) v.k.at(v.norm) else L.k.at(L.w.in_norm);
         const fuse_uv = L.k.fast_dense and m.c.nope == 192 and m.c.v_dim == 256 and m.c.kv_lora == 512;
@@ -246,21 +242,21 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
                     const m0 = L_.fp8_x[0].?;
                     const m1 = L_.fp8_x[1].?;
                     const m2 = if (L_.fp8_x_n >= 3) L_.fp8_x[2] else null;
-                    const pt: u32 = if (r == 1 or (r >= 3 and r <= 5)) 8 else 16;
-                    kn.fast.fp8Gemv3(&K.k.fast_p, e, if (r >= 2) s_.xhRef(h) else .{ .buf = s_.x }, L_.k.bytes, .{ .o0 = m0.outs, .o1 = m1.outs, .o2 = if (m2) |x| x.outs else 0, .ins = m0.ins, .rows = r, .x_stride = h, .y_stride = wt.proj_width, .sb_cols = m0.sb_cols, .yc0 = m0.y_col, .yc1 = m1.y_col, .yc2 = if (m2) |x| x.y_col else 0, .g0 = (m0.outs + pt - 1) / pt, .g1 = (m1.outs + pt - 1) / pt, .g2 = if (m2) |x| (x.outs + pt - 1) / pt else 0, .w0 = m0.w, .s0 = m0.s, .w1 = m1.w, .s1 = m1.s, .w2 = if (m2) |x| x.w else 0, .s2 = if (m2) |x| x.s else 0 }, .{ .buf = s_.proj }, null);
+                    const pt: u32 = if (r >= 3 and r <= 5) 4 else if (r == 1) 8 else 16;
+                    kn.fast.fp8Gemv3(&K.k.fast_p, e, .{ .buf = s_.x }, L_.k.bytes, .{ .o0 = m0.outs, .o1 = m1.outs, .o2 = if (m2) |x| x.outs else 0, .ins = m0.ins, .rows = r, .x_stride = h, .y_stride = wt.proj_width, .sb_cols = m0.sb_cols, .yc0 = m0.y_col, .yc1 = m1.y_col, .yc2 = if (m2) |x| x.y_col else 0, .g0 = (m0.outs + pt - 1) / pt, .g1 = (m1.outs + pt - 1) / pt, .g2 = if (m2) |x| (x.outs + pt - 1) / pt else 0, .w0 = m0.w, .s0 = m0.s, .w1 = m1.w, .s1 = m1.s, .w2 = if (m2) |x| x.w else 0, .s2 = if (m2) |x| x.s else 0 }, .{ .buf = s_.proj }, null);
                 } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.x }, L_.k.denseFor(L_.groups[ly.Layer.x_g], r), .{ .buf = s_.proj }, r, h, wt.proj_width, true);
             }
             fn qB(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, s_: *const gpu.Scratch, r: u32, ql: u32, nh_: u32, qh: u32) !void {
                 if (r <= 8 and L_.fp8_q_b != null) {
                     const fm = L_.fp8_q_b.?;
-                    kn.fast.fp8Gemv(&K.k.fast_p, e, if (r >= 2) s_.qhRef(ql) else .{ .buf = s_.q_resid }, L_.k.bytes, .{ .outs = fm.outs, .ins = fm.ins, .rows = r, .x_stride = ql, .y_stride = nh_ * qh, .y_col = 0, .sb_cols = fm.sb_cols, .w_off = fm.w, .s_off = fm.s }, .{ .buf = s_.q }, null, 2);
+                    kn.fast.fp8Gemv(&K.k.fast_p, e, .{ .buf = s_.q_resid }, L_.k.bytes, .{ .outs = fm.outs, .ins = fm.ins, .rows = r, .x_stride = ql, .y_stride = nh_ * qh, .y_col = 0, .sb_cols = fm.sb_cols, .w_off = fm.w, .s_off = fm.s }, .{ .buf = s_.q }, null, 2);
                 } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.q_resid }, L_.k.denseFor(L_.groups[ly.Layer.q_b_g], r), .{ .buf = s_.q }, r, ql, nh_ * qh, true);
             }
             fn oProj(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, s_: *const gpu.Scratch, p_: *@import("../../core/pair_mesh.zig").Pair, r: u32, nv: u32, h: u32) !void {
                 const pk = p_.packTarget();
                 if (r <= 8 and L_.fp8_o != null) {
                     const fm = L_.fp8_o.?;
-                    kn.fast.fp8OPack(&K.k.fast_p, e, if (r >= 2) s_.ohRef(nv / 256, 256) else .{ .buf = s_.o }, L_.k.bytes, .{ .outs = fm.outs, .ins = fm.ins, .rows = r, .x_stride = nv, .y_stride = h, .y_col = 0, .sb_cols = fm.sb_cols, .w_off = fm.w, .s_off = fm.s }, p_.part(), pk.info, pk.base, null);
+                    kn.fast.fp8OPack(&K.k.fast_p, e, .{ .buf = s_.o }, L_.k.bytes, .{ .outs = fm.outs, .ins = fm.ins, .rows = r, .x_stride = nv, .y_stride = h, .y_col = 0, .sb_cols = fm.sb_cols, .w_off = fm.w, .s_off = fm.s }, p_.part(), pk.info, pk.base, null);
                 } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.o }, L_.k.denseFor(L_.groups[ly.Layer.o_g], r), p_.part(), r, nv, h, true);
             }
             fn dense(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, g: gpu.Groups, x: Ref, y: Ref, r: u32, xs: usize, ys: usize) !void {
@@ -283,8 +279,7 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
                 _ = kn.attendDecode(&K.k, e, .{ .buf = s_.qlat }, .{ .buf = s_.qrope }, t_, .{ .buf = s_.keys }, .{ .buf = L_.cache }, ma_, .{ .buf = s_.partial }, .{ .buf = s_.olat }, lp_, if (fuv) L_.k.bytes else null, if (fuv) Ref{ .buf = s_.o } else null, null);
             }
             fn addRmsPre(e: mtl.ComputeEncoder, p_: *@import("../../core/pair_mesh.zig").Pair, s_: *const gpu.Scratch, w_: Ref, r_: u32, h_: u32, eps_: f32) !void {
-                const xo4: u32 = if (r_ >= 2 and r_ <= 8) @intCast(gpu.max_rows * (h_ / 4)) else 0;
-                _ = p_.addRmsPrepackedXhGated(e, .{ .buf = s_.h }, w_, .{ .buf = s_.x }, r_, h_, eps_, xo4, null);
+                _ = p_.addRmsPrepackedXhGated(e, .{ .buf = s_.h }, w_, .{ .buf = s_.x }, r_, h_, eps_, 0, null);
             }
             fn routeOp(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, s_: *const gpu.Scratch, c_: *const @import("config.zig").Config, r_: u32) !void {
                 _ = try ly.route(K, L_, s_, e, c_, r_, .{ .buf = s_.x }, null, null);
@@ -322,8 +317,7 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
                 const fm = L_.fp8_moe.?;
                 const ci: usize = if (fa.rows <= 8) fa.rows - 2 else 7;
                 e.setPipeline(K.k.fp8_moe_gu[ci]);
-                const x_ref = if (fa.rows <= 8) s_.xhRef(fa.hidden) else Ref{ .buf = s_.x };
-                e.setBuffer(x_ref.buf, x_ref.off, 0);
+                e.setBuffer(s_.x, 0, 0);
                 inline for (.{ fm.gate_w, fm.gate_s, fm.up_w, fm.up_s }, 1..) |b, bi| e.setBuffer(b, 0, bi);
                 e.setBuffer(s_.moe_jobs, 0, 5);
                 e.setBuffer(s_.members, 0, 6);
