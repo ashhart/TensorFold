@@ -255,7 +255,7 @@ export default function Myelin({ engine, settings, saveSettings, toast }: Ctx) {
       exported_at: new Date().toISOString(),
       hardware: { chip: status.chip, bandwidth_gbs: status.chip_gbs, peak_tflops: status.chip_tflops, peak_achieved_gbs: status.peak_gbs },
       model: status.model,
-      strict_zero_ulp: !status.allow_sk,
+      gate: 'output bytes equal to the replaced kernel on the gate\'s test inputs',
       summary: status.summary,
       model_profile: status.model_profile,
       receipts: status.receipts,
@@ -425,7 +425,7 @@ export default function Myelin({ engine, settings, saveSettings, toast }: Ctx) {
           <div className="my-hmeta"><span>Peak <b>{s?.peak_prefill_tps ? `${nf.format(Math.round(s.peak_prefill_tps))} tok/s` : '—'}</b></span><span>Start <b>{s?.baseline_prefill_tps ? `${nf.format(Math.round(s.baseline_prefill_tps))} tok/s` : '—'}</b></span><span>Prompt chunks</span></div>
         </div>
         <div className="my-hero mix">
-          <div className="my-htop"><span className="my-hlbl">Myelinated Silicon</span><span className="my-delta up">{status?.allow_sk ? '0-ULP + SK' : '0-ULP EXACT'} · GEN {s?.max_gen ?? 1}</span></div>
+          <div className="my-htop"><span className="my-hlbl">Myelinated Silicon</span><span className="my-delta up">BYTES EQUAL · GEN {s?.max_gen ?? 1}</span></div>
           <div className="my-big"><span className="my-num">{s ? `${s.overall_gain_pct >= 0 ? '+' : ''}${s.overall_gain_pct.toFixed(1)}%` : '+0.0%'}</span><span className="my-unit">{s ? `${s.evolved} / ${s.shapes} pathways` : '0 / 0 pathways'}</span></div>
           <div className="my-hmeta"><span>Peak BW <b>{status?.peak_gbs ? `${Math.round(status.peak_gbs)} GB/s (${Math.round(peakBwPct)}%)` : '—'}</b></span><span>Swaps <b>{nf.format(s?.promoted ?? 0)}</b></span><span>Proven <b>{s?.proven ?? 0}/{s?.shapes ?? 0}</b></span></div>
           <div className="my-sheath"><i style={{ width: `${s && s.shapes > 0 ? Math.min(100, (s.evolved / s.shapes) * 100) : 0}%` }} /></div>
