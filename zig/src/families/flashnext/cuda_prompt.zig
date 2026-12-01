@@ -146,6 +146,7 @@ pub const Engine = struct {
         if (fuse_split_n != 0) std.log.info("flashnext: TF_FLASHNEXT_FUSED_SPLIT=1: split-K lane calls of {d} columns or more run on the fused form", .{fuse_split_n});
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
+        e.* = .{ .gpa = undefined, .io = undefined, .driver = undefined, .stream = undefined, .store = undefined, .model_dir = undefined, .table = undefined, .mixer = undefined, .head_q = undefined, .eos = undefined, .layers = undefined, .n_layers = undefined, .batch_k = undefined, .ngram = undefined, .chunk = undefined }; // its defaults: create applies none
         e.gpa = gpa;
         e.io = io;
         e.driver = driver;
