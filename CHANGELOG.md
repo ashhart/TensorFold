@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5 CUDA: a loop schedule no longer implies SenseNova's arithmetic; only a `sensenova_loop` config does. Thanks @philip-pentatonic (#5806).
+
 - CUDA kernel contract: the GLM wide-expert fact-down cases simulate their fp32 sums, so gate 4 checks them.
 
 - CUDA kernel contract: five launch-limit records match their live kernels again (nvcc 13.0).
