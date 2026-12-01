@@ -9,7 +9,8 @@ const engine = @import("engine.zig");
 const Engine = engine.Engine;
 const State = snapshot.State;
 
-const FILE_MAGIC: u32 = 0x46584e53; // "FXNS"
+const FILE_MAGIC: u32 = 0x46584e43; // "FXNC": checksummed (core/snapshot_file.zig)
+const UNCHECKED_MAGIC: u32 = 0x46584e53; // "FXNS": written before checksums, read so a --learn store survives upgrading
 
 /// A learned state's file header: its layout and position, its bytes, and the n-gram history at it.
 const Head = extern struct { magic: u32, layout: u32, at: u64, bytes: u64, hist: [2]i64 };
@@ -43,12 +44,41 @@ pub fn readFile(e: *Engine, gpa: std.mem.Allocator, at: usize, file: [:0]const u
     var head: Head = undefined;
     try get(fd, std.mem.asBytes(&head), 0);
     const layout: u32 = @backingInt(snapshot.layoutOf(e));
-    if (head.magic != FILE_MAGIC or head.at != at or head.layout != layout or head.bytes != snapshot.bytes(at)) return error.SnapshotRead;
+    const known = head.magic == FILE_MAGIC or head.magic == UNCHECKED_MAGIC;
+    if (!known or head.at != at or head.layout != layout or head.bytes != snapshot.bytes(at)) return error.SnapshotRead;
     const st = try snapshot.blank(e, gpa, at);
     errdefer snapshot.drop(gpa, st);
-    try checked.read(fd, std.mem.asBytes(&head), st.buf.contents()[0..st.bytes]);
+    try readPayload(fd, &head, st.buf.contents()[0..st.bytes]);
     st.hist = head.hist;
     return st;
+}
+
+/// The payload after `head`: checked against its SHA-256, or, in a file written before checksums, at its exact length.
+fn readPayload(fd: c_int, head: *const Head, payload: []u8) !void {
+    if (head.magic == FILE_MAGIC) return checked.read(fd, std.mem.asBytes(head), payload);
+    return checked.readUnchecked(fd, @sizeOf(Head), payload);
+}
+
+test "a learned state written before checksums still reads; a checksummed one must match its sum" {
+    var path_buf: [128]u8 = undefined;
+    const name = try std.fmt.bufPrintSentinel(&path_buf, "/tmp/tf-flashnext-learned-test-{d}", .{platform.c.getpid()}, 0);
+    defer _ = platform.c.unlink(name);
+    const fd = platform.c.open(name, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true }, @as(platform.c.mode_t, 0o600));
+    if (fd < 0) return error.TestFile;
+    defer _ = platform.c.close(fd);
+    var payload: [4]u8 = undefined;
+    const old: Head = .{ .magic = UNCHECKED_MAGIC, .layout = 1, .at = 2, .bytes = 4, .hist = .{ 0, 0 } };
+    try std.testing.expectEqual(@sizeOf(Head), @as(usize, @intCast(platform.c.write(fd, std.mem.asBytes(&old), @sizeOf(Head)))));
+    try std.testing.expectEqual(@as(isize, 4), platform.c.write(fd, "body", 4));
+    try readPayload(fd, &old, &payload);
+    try std.testing.expectEqualStrings("body", &payload);
+    try std.testing.expectEqual(@as(c_int, 0), platform.c.ftruncate(fd, 0));
+    _ = platform.c.lseek(fd, 0, platform.c.SEEK.SET);
+    const new: Head = .{ .magic = FILE_MAGIC, .layout = 1, .at = 2, .bytes = 4, .hist = .{ 0, 0 } };
+    try checked.write(fd, std.mem.asBytes(&new), "body");
+    try readPayload(fd, &new, &payload);
+    try std.testing.expectEqualStrings("body", &payload);
+    try std.testing.expectError(error.SnapshotRead, readPayload(fd, &old, &payload)); // a checksummed file is not an old one
 }
 
 fn get(fd: c_int, b: []u8, at: u64) !void {
