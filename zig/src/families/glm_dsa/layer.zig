@@ -247,29 +247,26 @@ pub fn attentionGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch,
     const nh = c.localHeads();
     const a = L.w.attn;
     const hid = c.hidden;
-    const use_xh = rows >= 2 and rows <= 8;
     if (parts) |n| {
-        kn.addRms(&K.k, e, ref(s.h), ref(s.y), L.k.at(L.w.in_norm), .{ .width = hid, .x_stride = hid, .y_stride = hid, .parts = n, .part_stride = gpu.max_rows * hid, .pad0 = if (use_xh) @intCast(gpu.max_rows * (hid / 4)) else 0, .eps = c.eps }, ref(s.x), rows);
+        kn.addRms(&K.k, e, ref(s.h), ref(s.y), L.k.at(L.w.in_norm), .{ .width = hid, .x_stride = hid, .y_stride = hid, .parts = n, .part_stride = gpu.max_rows * hid, .eps = c.eps }, ref(s.x), rows);
         e.barrier();
     }
     const x_in = if (parts != null) ref(s.x) else x;
-    const x_fp8 = if (use_xh) s.xhRef(hid) else x_in;
     if (rows <= 8 and L.fp8_x_n >= 2) {
         const m0 = L.fp8_x[0].?;
         const m1 = L.fp8_x[1].?;
         const m2 = if (L.fp8_x_n >= 3) L.fp8_x[2] else null;
-        kn.fast.fp8Gemv3(&K.k.fast_p, e, x_fp8, L.k.bytes, mat3Args(m0, m1, m2, rows, hid, wt.proj_width, m0.y_col, m1.y_col, if (m2) |m| m.y_col else 0), ref(s.proj), gate);
+        kn.fast.fp8Gemv3(&K.k.fast_p, e, x_in, L.k.bytes, mat3Args(m0, m1, m2, rows, hid, wt.proj_width, m0.y_col, m1.y_col, if (m2) |m| m.y_col else 0), ref(s.proj), gate);
     } else if (rows <= 8 and L.fp8_x_n == 1) {
         const fm = L.fp8_x[0].?;
-        kn.fast.fp8Gemv(&K.k.fast_p, e, x_fp8, L.k.bytes, matArgs(fm, rows, hid, wt.proj_width, fm.y_col), ref(s.proj), gate, 1);
+        kn.fast.fp8Gemv(&K.k.fast_p, e, x_in, L.k.bytes, matArgs(fm, rows, hid, wt.proj_width, fm.y_col), ref(s.proj), gate, 1);
     } else {
         try dg.encodeProject(&K.dg, e, x_in, L.k.denseFor(L.groups[Layer.x_g], rows), ref(s.proj), rows, hid, wt.proj_width, true);
     }
     e.barrier();
-    const ma: kn.MlaArgs = .{ .rows = rows, .heads = nh, .slot_keys = s.context, .proj_stride = wt.proj_width, .q_stride = nh * c.qHead(), .pad1 = if (use_xh) 1.0 else 0.0, .kvb = a.kvb_w, .kvb_scale = a.kvb_s, .tree = tree_args };
+    const ma: kn.MlaArgs = .{ .rows = rows, .heads = nh, .slot_keys = s.context, .proj_stride = wt.proj_width, .q_stride = nh * c.qHead(), .kvb = a.kvb_w, .kvb_scale = a.kvb_s, .tree = tree_args };
     var mp = ma;
     mp.q_stride = c.q_lora;
-    mp.pad2 = if (use_xh) gpu.max_rows * c.q_lora else 0;
     const ia: kn.IndexArgs = .{ .rows = rows, .slot_keys = s.context, .proj_stride = wt.proj_width, .k_col = wt.wk_col, .w_col = wt.wp_col, .q_stride = c.i_heads * c.i_dim, .score_stride = s.context, .key_scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.i_dim))), .head_scale = 1.0 / @sqrt(@as(f32, @floatFromInt(c.i_heads))), .tree = tree_args };
     const need_idx = L.w.full and last_pos >= c.i_topk;
     if (L.w.full) {
@@ -285,10 +282,9 @@ pub fn attentionGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch,
         kn.prep(&K.k, e, ref(s.proj), L.k.at(a.q_norm), L.k.at(a.kv_norm), ref(K.inv), rowsOf(s), mp, ref(s.q_resid), ref(L.cache));
     }
     e.barrier();
-    const q_fp8 = if (use_xh) s.qhRef(c.q_lora) else ref(s.q_resid);
     if (need_idx) {
         if (rows <= 8 and L.fp8_wq_b != null) {
-            kn.fast.fp8Gemv(&K.k.fast_p, e, q_fp8, L.k.bytes, matArgs(L.fp8_wq_b.?, rows, c.q_lora, c.i_heads * c.i_dim, 0), ref(s.qidx), gate, 3);
+            kn.fast.fp8Gemv(&K.k.fast_p, e, ref(s.q_resid), L.k.bytes, matArgs(L.fp8_wq_b.?, rows, c.q_lora, c.i_heads * c.i_dim, 0), ref(s.qidx), gate, 3);
         } else {
             try dg.encodeProject(&K.dg, e, ref(s.q_resid), L.k.denseFor(L.groups[Layer.wq_b_g], rows), ref(s.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
         }
@@ -296,7 +292,7 @@ pub fn attentionGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch,
         kn.indexScoresBlock(&K.k, e, ref(s.qidx), ref(s.proj), ref(L.index_cache.?), rowsOf(s), ia, ref(s.score), ref(K.inv), last_pos, gate);
     }
     if (rows <= 8 and L.fp8_q_b != null) {
-        kn.fast.fp8Gemv(&K.k.fast_p, e, q_fp8, L.k.bytes, matArgs(L.fp8_q_b.?, rows, c.q_lora, nh * c.qHead(), 0), ref(s.q), gate, 2);
+        kn.fast.fp8Gemv(&K.k.fast_p, e, ref(s.q_resid), L.k.bytes, matArgs(L.fp8_q_b.?, rows, c.q_lora, nh * c.qHead(), 0), ref(s.q), gate, 2);
     } else {
         try linear(K, L, e, a.q_b, L.groups[Layer.q_b_g], ref(s.q_resid), c.q_lora, ref(s.rot), ref(s.q), nh * c.qHead(), rows);
     }
@@ -310,13 +306,9 @@ pub fn attentionGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch,
     if (!fused_uv) {
         try dg.encodeProject(&K.dg, e, ref(s.olat), L.k.denseFor(L.groups[Layer.uv_g], rows), ref(s.o), rows, nh * c.kv_lora, nh * c.v_dim, true);
         e.barrier();
-        if (use_xh and L.fp8_o != null) {
-            kn.fast.castXh(&K.k.fast_p, e, ref(s.o), s.ohRef(nh, c.v_dim), (rows * nh * c.v_dim) / 4);
-            e.barrier();
-        }
     }
     if (rows <= 8 and L.fp8_o != null and (hid % 4 == 0) and (rows > 1 or hid % 16 == 0)) {
-        kn.fast.fp8OPack(&K.k.fast_p, e, if (use_xh) s.ohRef(nh, c.v_dim) else ref(s.o), L.k.bytes, matArgs(L.fp8_o.?, rows, nh * c.v_dim, hid, 0), out, pack_info, pack_base, gate);
+        kn.fast.fp8OPack(&K.k.fast_p, e, ref(s.o), L.k.bytes, matArgs(L.fp8_o.?, rows, nh * c.v_dim, hid, 0), out, pack_info, pack_base, gate);
         return pack_info[1] > 1;
     }
     if (rows <= 6 and pack_info[1] > 1 and L.k.fast_dense and a.o == .rows and (nh * c.v_dim % 512 == 0) and (hid % 4 == 0) and (rows > 1 or hid % 16 == 0)) {
@@ -342,19 +334,18 @@ pub fn denseMlp(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mt
 pub fn denseMlpPack(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref, out: Ref, pack_info: [4]u32, pack_base: Ref) !bool {
     const m = L.w.mlp.dense;
     const n = c.localDense();
-    const use_xh = rows >= 2 and rows <= 8;
     if (rows <= 8 and L.fp8_dgate != null and L.fp8_dup != null) {
-        kn.fast.fp8Gemv3(&K.k.fast_p, e, if (use_xh) s.xhRef(c.hidden) else x, L.k.bytes, mat3Args(L.fp8_dgate.?, L.fp8_dup.?, null, rows, c.hidden, 2 * n, 0, n, 0), ref(s.gu), null);
+        kn.fast.fp8Gemv3(&K.k.fast_p, e, x, L.k.bytes, mat3Args(L.fp8_dgate.?, L.fp8_dup.?, null, rows, c.hidden, 2 * n, 0, n, 0), ref(s.gu), null);
     } else {
         try linear(K, L, e, m.gate, L.groups[Layer.dense_gate_g], x, c.hidden, ref(s.rot), ref(s.gu), 2 * n, rows);
         if (m.gate == .trellis or m.up == .trellis) e.barrier();
         try linear(K, L, e, m.up, L.groups[Layer.dense_up_g], x, c.hidden, ref(s.rot), .{ .buf = s.gu, .off = n * 4 }, 2 * n, rows);
     }
     e.barrier();
-    kn.siluMul(&K.k, e, ref(s.gu), .{ .width = n, .x_stride = 2 * n, .y_stride = n, .pad0 = if (use_xh and L.fp8_ddown != null) gpu.max_rows * n else 0 }, ref(s.act), rows);
+    kn.siluMul(&K.k, e, ref(s.gu), .{ .width = n, .x_stride = 2 * n, .y_stride = n }, ref(s.act), rows);
     e.barrier();
     if (rows <= 8 and L.fp8_ddown != null and (c.hidden % 4 == 0) and (rows > 1 or c.hidden % 16 == 0)) {
-        kn.fast.fp8OPack(&K.k.fast_p, e, if (use_xh) s.acthRef(n) else ref(s.act), L.k.bytes, matArgs(L.fp8_ddown.?, rows, n, c.hidden, 0), out, pack_info, pack_base, null);
+        kn.fast.fp8OPack(&K.k.fast_p, e, ref(s.act), L.k.bytes, matArgs(L.fp8_ddown.?, rows, n, c.hidden, 0), out, pack_info, pack_base, null);
         return pack_info[1] > 1;
     }
     try linear(K, L, e, m.down, L.groups[Layer.dense_down_g], ref(s.act), n, ref(s.rot), out, c.hidden, rows);
@@ -461,12 +452,12 @@ pub fn moeGpuGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e:
                 .hid_blocks = hid / 128,
             };
             kn.fast.routerGemv(&K.k.fast_p, e, ref(s.x), L.k.at(fm.router_bf16_off), ra, ref(s.logits));
-            kn.fast.fp8MoeSharedGu(&K.k.fast_p, e, s.xhRef(hid), fm.gate_w, fm.gate_s, fm.up_w, fm.up_s, fa, ref(s.act));
+            kn.fast.fp8MoeSharedGu(&K.k.fast_p, e, ref(s.x), fm.gate_w, fm.gate_s, fm.up_w, fm.up_s, fa, ref(s.act));
             e.barrier();
             kn.fast.routerRouteJobsOnly(&K.k.fast_p, e, ref(s.logits), L.k.at(L.w.mlp.moe.bias), ra, ref(s.route[0]), ref(s.route[1]), ref(s.moe_jobs), ref(s.members), ref(s.wts), ref(s.dispatch), keep_meta);
             kn.fast.fp8MoeSharedDown(&K.k.fast_p, e, ref(s.act), fm.down_w, fm.down_s, fa, ref(s.z));
             e.barrier();
-            kn.fp8MoeDecode(&K.k, e, s.route, ref(s.x), s.xhRef(hid), fm.gate_w, fm.gate_s, fm.up_w, fm.up_s, fm.down_w, fm.down_s, fa, ref(s.moe_jobs), ref(s.members), ref(s.wts), ref(s.dispatch), ref(s.act), ref(s.z), out, pack_info, pack_base, true, null);
+            kn.fp8MoeDecode(&K.k, e, s.route, ref(s.x), fm.gate_w, fm.gate_s, fm.up_w, fm.up_s, fm.down_w, fm.down_s, fa, ref(s.moe_jobs), ref(s.members), ref(s.wts), ref(s.dispatch), ref(s.act), ref(s.z), out, pack_info, pack_base, true, null);
             return pack_info[1] > 1 and (hid % 4 == 0);
         };
     }
@@ -484,7 +475,6 @@ pub fn expertsGpuGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch
             e,
             s.route,
             ref(s.x),
-            s.xhRef(hid),
             fm.gate_w,
             fm.gate_s,
             fm.up_w,
