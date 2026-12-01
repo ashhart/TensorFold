@@ -102,6 +102,8 @@ pub fn validateTfqShare(c: cfg.Config, share: shard.Share) !void {
 
 /// Device buffers owning optional TFQ3/TFQ4/TFQ5 tables, dense stores, and rank-sliced MoE layers.
 pub const Store = struct {
+    root: []u8 = &.{},
+    page_stamp: ?[32]u8 = null,
     tables: cuda.DeviceBuffer,
     tables4: ?cuda.tfq4.UploadedTables = null,
     nonmoe: ?cuda.tfq3.TfpnStore = null,
@@ -114,6 +116,10 @@ pub const Store = struct {
         try cuda.tfq3_format.row_signs.glmNonMoeDirectory(io, dir);
         const s = try gpa.create(Store);
         errdefer gpa.destroy(s);
+        const page_disk = if (@import("profile").get(.TF_KV_PAGE_DISK)) |v| std.mem.eql(u8, v, "1") else false;
+        const root: []u8 = if (page_disk) try gpa.dupe(u8, dir) else &.{};
+        errdefer gpa.free(root);
+        const page_stamp = if (page_disk) try @import("cuda_page_identity.zig").stamps(gpa, io, dir) else null;
         var tables: cuda.DeviceBuffer = .{ .d = d, .ptr = 0, .len = 0 };
         if (cuda.tfq3_format.hasTables(gpa, io, dir)) {
             tables = try cuda.tfq3.uploadTables(gpa, io, d, dir);
@@ -131,7 +137,7 @@ pub const Store = struct {
             nonmoe = try cuda.tfq3.TfpnStore.loadFileWithTables(gpa, io, d, dir, "nonmoe.tffpw", tables.ptr);
             nonmoe_path = try std.fs.path.join(gpa, &.{ dir, "nonmoe.tffpw" });
         }
-        s.* = .{ .tables = tables, .tables4 = tables4, .nonmoe = nonmoe, .nonmoe_path = nonmoe_path, .tfq5 = st5 };
+        s.* = .{ .root = root, .page_stamp = page_stamp, .tables = tables, .tables4 = tables4, .nonmoe = nonmoe, .nonmoe_path = nonmoe_path, .tfq5 = st5 };
         return s;
     }
 
@@ -209,6 +215,7 @@ pub const Store = struct {
         if (s.nonmoe) |*nm| nm.deinit();
         if (s.tables4) |*t4| t4.free();
         s.tables.free();
+        gpa.free(s.root);
         gpa.destroy(s);
     }
 };
