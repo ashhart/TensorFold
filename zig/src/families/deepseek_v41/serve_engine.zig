@@ -312,7 +312,7 @@ pub const Recorder = struct {
 
     pub fn engine(r: *Recorder) api.Engine {
         if (r.path == null) return r.inner;
-        return .{ .ctx = r, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
+        return .{ .ctx = r, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .configure_stall = if (r.inner.vtable.configure_stall == null) null else configureStall } };
     }
 
     fn self(ctx: *anyopaque) *Recorder {
@@ -329,6 +329,11 @@ pub const Recorder = struct {
     }
     fn memory(ctx: *anyopaque, reset_peak: bool) ?api.Memory {
         return self(ctx).inner.memory(reset_peak);
+    }
+
+    fn configureStall(ctx: *anyopaque, config: api.stall.Config) !void {
+        const r = self(ctx);
+        return r.inner.vtable.configure_stall.?(r.inner.ctx, config);
     }
 
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
@@ -350,7 +355,12 @@ pub const Recorder = struct {
                 return error.Busy;
             };
         }
-        return r.inner.submit(id, request, .{ .ctx = x, .event = event });
+        return r.inner.submit(id, request, .{ .ctx = x, .event = event }) catch |err| {
+            r.mutex.lockUncancelable(r.io);
+            defer r.mutex.unlock(r.io);
+            if (r.live.remove(id)) r.drop(x);
+            return err;
+        };
     }
 
     fn event(ctx: *anyopaque, id: api.Id, ev: *const api.Event) void {
@@ -394,4 +404,60 @@ test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDra
     try t.expectEqualStrings("DSpark", active.drafter.?.kind);
     const plain = draftSources(false, true);
     try t.expect(plain.copies and !plain.mtp and plain.drafter == null);
+}
+
+test "token recorder: stall configuration reaches the inner engine" {
+    const Fixture = struct {
+        timeout_ns: u64 = 0,
+        fn configure(ctx: *anyopaque, config: api.stall.Config) !void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            f.timeout_ns = config.timeout_ns;
+        }
+    };
+    var f: Fixture = .{};
+    const inner: api.Engine = .{ .ctx = &f, .vtable = &.{
+        .info = undefined,
+        .submit = undefined,
+        .cancel = undefined,
+        .status = undefined,
+        .memory = undefined,
+        .configure_stall = Fixture.configure,
+    } };
+    var r: Recorder = .{ .gpa = std.testing.allocator, .io = std.testing.io, .inner = inner, .path = "unused" };
+    defer r.deinit();
+    const engine_ = r.engine();
+    try std.testing.expect(engine_.vtable.configure_stall != null);
+    try engine_.vtable.configure_stall.?(engine_.ctx, .{ .timeout_ns = 17 });
+    try std.testing.expectEqual(@as(u64, 17), f.timeout_ns);
+}
+
+test "token recorder: a refused submission releases its prompt and live entry" {
+    const Fixture = struct {
+        calls: usize = 0,
+        fn info(_: *anyopaque) api.Info {
+            return .{};
+        }
+        fn submit(ctx: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            f.calls += 1;
+            return error.Closed;
+        }
+        fn event(_: *anyopaque, _: api.Id, _: *const api.Event) void {}
+    };
+    var f: Fixture = .{};
+    const inner: api.Engine = .{ .ctx = &f, .vtable = &.{
+        .info = Fixture.info,
+        .submit = Fixture.submit,
+        .cancel = undefined,
+        .status = undefined,
+        .memory = undefined,
+    } };
+    var r: Recorder = .{ .gpa = std.testing.allocator, .io = std.testing.io, .inner = inner, .path = "unused" };
+    defer r.deinit();
+    const engine_ = r.engine();
+    const request: api.Request = .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 1 };
+    const sink: api.Sink = .{ .ctx = &f, .event = Fixture.event };
+    for ([_]api.Id{ 41, 42 }) |id| try std.testing.expectError(error.Closed, engine_.submit(id, &request, sink));
+    try std.testing.expectEqual(@as(usize, 2), f.calls);
+    try std.testing.expectEqual(@as(usize, 0), r.live.count());
 }
