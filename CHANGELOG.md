@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5-2B on Metal: the forward runs on a concurrent encoder with same-input launches fused and greedy tokens picked on the GPU, with identical output (`TF_QWEN35_METAL_SERIAL=1` restores the serial path).
+
 - GigaChat 4: a host-only family package (config admission, FP8 and BF16 weight maps, layer plans, norm sites, memory floors) checked against the 708B release; the 37B checks run against a local copy of its headers. Thanks @rootsbymenda.
 
 - Inkling 2 Mini on CUDA: prompt Q, K and V in 128 x 64 tiles with the same fmaf chains; with #5841, prompts run about 2.2x faster on a DGX Spark with identical tokens. Thanks @jschmied.
