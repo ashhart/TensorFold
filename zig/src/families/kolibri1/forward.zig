@@ -24,12 +24,10 @@ pub const round_rows = 64;
 const key_block = 64; // the window kernels' key tile
 /// Positions a full layer's page holds: tree attention's key group (512), whole prompt tiles (64) and step rows (1).
 pub const page_tokens = cuda.tree_attention.span;
-
 /// Prompt rows a forward of a `context`-position model takes at most: the chunk grid, or the whole context if less.
 pub fn rowsFor(context: usize) usize {
     return @min(prompt_rows, (context + 63) / 64 * 64);
 }
-
 /// Keys a sliding layer keeps: a chunk's rows written before its first row reads back its window.
 pub fn ringSize(rows: usize, window: usize) usize {
     return (rows + window + key_block - 1) / key_block * key_block;
@@ -66,7 +64,6 @@ pub const Model = struct {
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     planned: ?usize = null, // a plan: the bytes counted, nothing allocated
     routes: ?Routes = null, // checks only: each layer's picks copied out after its route
-
     /// Where `launch` copies the picks: int32 [layer][rows][top_k + 1], this call's rows from row `at`.
     pub const Routes = struct { buf: u64, rows: usize, at: usize };
 
