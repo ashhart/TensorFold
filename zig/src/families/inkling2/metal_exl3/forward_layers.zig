@@ -136,7 +136,10 @@ pub fn residual(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, queri
 }
 
 /// Ends with a barrier: the cross-pass messages and the restored p are written.
-pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, rows: usize) void {
+pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, rows: usize) !void {
+    const otf = loop.useOtf(&m.loop, @intCast(rows));
+    const need = if (otf) rows * state.message_entries * 2 * 4 else rows * state.message_entries * state.hidden * 4;
+    if (s.messages_bytes < need) return error.Inkling2ScratchRows;
     e.setPipeline(m.runtime[@backingInt(model_file.RuntimeOp.bank_and_reset)]);
     e.setBuffer(s.blocks, 0, 0);
     e.setBuffer(s.p, 0, 1);
@@ -146,7 +149,7 @@ pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, r
     e.setValue(RArgs{ .count = @intCast(rows), .boundary = 2 }, 5);
     e.dispatchThreads(mtl.Size.of(state.hidden / 4, rows, 1), mtl.Size.of(256, 1, 1));
     e.barrier();
-    if (loop.useOtf(&m.loop, @intCast(rows))) {
+    if (otf) {
         loop.crossPassMessageWeights(&m.loop, e, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(r(m.weights.cross_queries)), l(r(m.weights.cross_kv_queries)), l(at(s.messages, 0)), @intCast(rows));
     } else {
         loop.crossPassMessageAttention(&m.loop, e, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(r(m.weights.cross_queries)), l(r(m.weights.cross_kv_queries)), l(at(s.messages, 0)), @intCast(rows));

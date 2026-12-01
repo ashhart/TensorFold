@@ -298,7 +298,7 @@ pub fn postConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segme
     e.barrier();
 }
 
-/// Fused static post-conv (slot 3) + mlp_partial: writes s.p directly and ends with a barrier.
+/// Fused post-conv (slot 3) + mlp_partial: barrier exposes s.p; fast prefill overlaps commitConvHist after it.
 pub fn postConvMlpPartial(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, meta: ?Ref, slot: usize, raw: Ref, weight: ck.Tensor, partial: Ref, p_out: Ref) void {
     const channels = state.convWidth(3);
     if (m.prefill_conv_fast_on and segments.len == 1 and segments[0].rows > state.window_rows and segments[0].cache.pending == null) {
