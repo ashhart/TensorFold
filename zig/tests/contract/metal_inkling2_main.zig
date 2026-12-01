@@ -13,9 +13,13 @@ pub const Suites = struct {
     dense_mma: @import("metal_inkling2_dense_mma.zig").Suite,
     dense_tiled: @import("metal_inkling2_dense_tiled.zig").Suite,
     gates_mma: @import("metal_inkling2_gates_mma.zig").Suite,
+    units: @import("metal_inkling2_units.zig").Suite,
+    logits_units: @import("metal_inkling2_logits_units.zig").Suite,
+    dense_units: @import("metal_inkling2_dense_units.zig").Suite,
     loop: @import("metal_inkling2_loop.zig").Suite,
     runtime: @import("metal_inkling2_runtime.zig").Suite,
     dspark: @import("metal_inkling2_dspark.zig").Suite,
+    dspark_units: @import("metal_inkling2_dspark_units.zig").Suite,
     draft_head_q4: @import("metal_inkling2_draft_head_q4.zig").Suite,
     vision: @import("metal_inkling2_vision.zig").Suite,
     tree: @import("metal_inkling2_tree.zig").Suite,
@@ -37,9 +41,13 @@ pub const Suites = struct {
             .dense_mma = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dense_tiled = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .gates_mma = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .units = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .logits_units = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .dense_units = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .loop = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .runtime = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dspark = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .dspark_units = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .draft_head_q4 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .vision = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .tree = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
@@ -59,9 +67,13 @@ pub const Suites = struct {
         try s.dense_mma.collect(only);
         try s.dense_tiled.collect(only);
         try s.gates_mma.collect(only);
+        try s.units.collect(only);
+        try s.logits_units.collect(only);
+        try s.dense_units.collect(only);
         try s.loop.collect(only);
         try s.runtime.collect(only);
         try s.dspark.collect(only);
+        try s.dspark_units.collect(only);
         try s.draft_head_q4.collect(only);
         try s.vision.collect(only);
         try s.tree.collect(only);
@@ -82,9 +94,13 @@ pub const Suites = struct {
         s.dense_mma.deinit();
         s.dense_tiled.deinit();
         s.gates_mma.deinit();
+        s.units.deinit();
+        s.logits_units.deinit();
+        s.dense_units.deinit();
         s.loop.deinit();
         s.runtime.deinit();
         s.dspark.deinit();
+        s.dspark_units.deinit();
         s.draft_head_q4.deinit();
         s.vision.deinit();
         s.tree.deinit();

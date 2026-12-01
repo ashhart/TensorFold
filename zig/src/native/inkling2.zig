@@ -7,6 +7,7 @@ const Model = @import("../families/inkling2/metal/model.zig").Model;
 const st = @import("../families/inkling2/metal/state.zig");
 const backend = @import("../families/inkling2/metal/backend.zig");
 const dspark = @import("../families/inkling2/metal/dspark.zig");
+const dspark_host = @import("../families/inkling2/dspark_lanes.zig");
 const admit = @import("../families/inkling2/metal/admit.zig");
 const vision = @import("../families/inkling2/metal/vision.zig");
 const dflash2 = @import("../families/inkling2/metal/dflash2.zig");
@@ -38,25 +39,25 @@ const AttachedDrafter = union(enum) {
     }
     fn streamFixed(a: AttachedDrafter) u64 {
         return switch (a) {
-            .dspark => dspark.Drafter.streamBytes(0) + dspark.Drafter.ring_slack * dspark.Drafter.tokenBytes(),
+            .dspark => dspark_host.fitFor(dspark.Drafter).fixed,
             .dflash2 => dflash2.streamBytes(),
         };
     }
     fn streamToken(a: AttachedDrafter) u64 {
         return switch (a) {
-            .dspark => dspark.Drafter.tokenBytes(),
+            .dspark => dspark_host.fitFor(dspark.Drafter).lane,
             .dflash2 => 0,
         };
     }
     fn sharedToken(a: AttachedDrafter) u64 {
         return switch (a) {
-            .dspark => dspark.Drafter.scoreBytes(1) - dspark.Drafter.scoreBytes(0),
+            .dspark => dspark_host.fitFor(dspark.Drafter).shared,
             .dflash2 => 0,
         };
     }
     fn reservedBytes(a: AttachedDrafter, streams: u64, window: usize) u64 {
         return switch (a) {
-            .dspark => streams * dspark.Drafter.streamBytes(window) + dspark.Drafter.scoreBytes(window) - dspark.Drafter.scoreBytes(0),
+            .dspark => streams * dspark_host.laneBytes(window) + dspark.Drafter.scoreBytes(window) - dspark.Drafter.scoreBytes(0),
             .dflash2 => streams * dflash2.streamBytes(),
         };
     }

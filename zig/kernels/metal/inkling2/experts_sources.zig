@@ -3,3 +3,5 @@ const guard = @import("../threadgroup_source.zig");
 pub const experts = guard.normalize(@embedFile("experts.metal") ++ "\n" ++ @embedFile("experts_grouped.metal"));
 /// The same products on simdgroup matrices, for GPUs without tensor units: after the decode helpers above.
 pub const experts_mma = guard.normalize(experts ++ @embedFile("experts_mma.metal"));
+/// Tensor-unit products use the current packed-weight decoders and the same grouped table layout.
+pub const experts_units = guard.normalize(@embedFile("../nax.h") ++ experts ++ @embedFile("units.metal") ++ @embedFile("experts_units.metal"));

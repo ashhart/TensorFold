@@ -153,6 +153,7 @@ pub fn fusedAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
         stageConvStatic(m, e, segs_ref, r(w.attn.k_conv.static), r(w.attn.v_conv.static), segments.len, state.kv_width, 2);
     } else {
         stageConvSegs(m, e, segs_ref, segments.len, state.kv_width, 2);
+        e.barrier();
         if (w.attn.k_conv == .dynamic and w.attn.v_conv == .dynamic) {
             var total: usize = 0;
             for (segments) |seg| total += seg.rows;
@@ -175,7 +176,7 @@ pub fn commitHistories(m: *const Model, e: mtl.ComputeEncoder, cache: *const sta
     e.setPipeline(m.runtime[@backingInt(model_file.RuntimeOp.commit_histories)]);
     e.setBuffer(cache.taps, 0, 0);
     e.setBuffer(cache.conv, 0, 1);
-    e.setValue(CommitHistoriesArgs{ .offset = @intCast(offset), .slots = state.visit_slots, .tap_rows = 3 + state.max_rows }, 2);
+    e.setValue(CommitHistoriesArgs{ .offset = @intCast(offset), .slots = state.visit_slots, .tap_rows = state.stage_rows }, 2);
     e.dispatchThreads(mtl.Size.of(state.visit_slots * 3 * state.conv_row_values, 1, 1), mtl.Size.of(256, 1, 1));
 }
 

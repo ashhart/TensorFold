@@ -2,7 +2,7 @@
 const M = @import("limits.zig").MetalLaunch;
 pub const records = [_]M{
     .{ .name = "metal inkling2 glue embed_norm tf_inkling2_embed_norm", .threads = 256, .tg_memory = 48, .reserved = 256 },
-    .{ .name = "metal inkling2 glue ar tf_inkling2_ar", .threads = 256, .tg_memory = 368, .reserved = 256 },
+    .{ .name = "metal inkling2 glue ar tf_inkling2_ar", .threads = 576, .tg_memory = 720, .reserved = 576 },
     .{ .name = "metal inkling2 glue cached_ar tf_inkling2_cached_ar", .threads = 256, .tg_memory = 240, .reserved = 256 },
     .{ .name = "metal inkling2 glue block_inv_rms tf_inkling2_block_inv_rms", .threads = 256, .tg_memory = 32, .reserved = 256 },
     .{ .name = "metal inkling2 glue attn_partial_ar tf_inkling2_attn_partial_ar", .threads = 256, .tg_memory = 272, .reserved = 256 },

@@ -8,7 +8,8 @@ kernel void tf_inkling2_kv_conv_static(
     constant InkConvArgs& a [[buffer(6)]], uint3 at [[thread_position_in_grid]]) {
   if (at.z >= 2) return;
   const bool is_v = at.z != 0;
-  ink_conv_static_at(is_v ? v_taps : k_taps, is_v ? v_weight : k_weight, is_v ? v_out : k_out, a, at.x, at.y);
+  const device bfloat* taps = is_v ? v_taps : k_taps;
+  ink_conv_static_at(taps, taps + 3u * a.channels, is_v ? v_weight : k_weight, is_v ? v_out : k_out, a, at.x, at.y);
 }
 
 [[max_total_threads_per_threadgroup(256)]]
@@ -23,7 +24,8 @@ kernel void tf_inkling2_kv_conv_dynamic(
   if (tg.y >= 2) return;
   threadgroup float projected[32];
   const bool is_v = tg.y != 0;
-  ink_conv_dynamic_row(is_v ? v_taps : k_taps, is_v ? v_input : k_input,
+  const device bfloat* taps = is_v ? v_taps : k_taps;
+  ink_conv_dynamic_row(taps, taps + 3u * a.channels, is_v ? v_input : k_input,
                        is_v ? v_static_w : k_static_w, is_v ? v_projection : k_projection,
                        is_v ? v_out : k_out, a, t, tg.x, projected);
 }

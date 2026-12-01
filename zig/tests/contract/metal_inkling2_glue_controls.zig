@@ -34,7 +34,7 @@ const Edit = struct { from: []const u8, to: []const u8 };
 fn edit(kind: p.Kind) Edit {
     return switch (kind) {
         .embed_norm => .{ .from = "float(weight[d]) * (float(x[d]) * inverse)", .to = "float(weight[0]) * (float(x[d]) * inverse)" },
-        .ar => .{ .from = "weights[s] = dot * INKLING_AR_SCALE;", .to = "weights[s] = dot;" },
+        .ar => .{ .from = "ar_weights[s] = dot * INKLING_AR_SCALE;", .to = "ar_weights[s] = dot;" },
         .cached_ar => .{ .from = "if (t + 1 < a.sources) means[t] = block_inv_rms[t];", .to = "if (t + 1 < a.sources) means[t] = block_inv_rms[(t + 1) & 3];" },
         .block_inv_rms => .{ .from = "if (t == 0) inv_rms[size_t(row) * 4 + a.slot] = inv;", .to = "if (t == 0) inv_rms[size_t(row) * 4 + a.slot] = inv * 2.0f;" },
         .attn_partial_ar => .{ .from = "means[a.sources - 1] = part_inv;", .to = "means[a.sources - 1] = part_inv * 2.0f;" },
