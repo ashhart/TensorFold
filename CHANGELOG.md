@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5-2B on Metal: the forward runs on a concurrent encoder with same-input launches fused and greedy tokens picked on the GPU, with identical output (`TF_QWEN35_METAL_SERIAL=1` restores the serial path).
+
 - Tests: the Inkling 2 Metal host tests compile again after the relative-bias reuse. Thanks @jishnuvenugopal.
 
 - Multi-machine links: a peer's frames can no longer make a rank over-allocate or read past a layer (plan link, cluster exchange, KV handoff manifests), and a fuzz test covers every peer-frame decoder.
