@@ -260,7 +260,7 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
         @memset(picks_buf.slice(u32, len), fixture.poison);
         var b_ring = try fwd.Model.init(gpa, device, &w, n, n, ctl);
         defer b_ring.deinit();
-        const b_lg = try exact.run(a, &b_ring, ids, dump.chunk, dump.singles, null, picks_buf);
+        const b_lg = try exact.run(a, &b_ring, ids[0..n], dump.chunk, cs.singles, null, picks_buf, null);
         const ab = try std.fmt.allocPrint(a, "{s} Metal A == B (B's calls on A's ring)", .{cs.name});
         ok = selfSame(ab, c, n, arm_a.lg, b_lg, arm_a.rt, picks_buf.slice(u32, len)) and ok;
     }
