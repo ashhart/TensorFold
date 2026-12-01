@@ -50,6 +50,8 @@ pub const OpenKind = enum(u8) {
     day0_gemv = 11,
     day0_gate_up = 12,
     day0_gemm = 13,
+    day0_qmv = 14,
+    day0_qmm = 15,
 
     pub fn name(k: OpenKind) []const u8 {
         return @tagName(k);
@@ -71,6 +73,8 @@ pub const OpenKind = enum(u8) {
             .day0_gemv => "day0_gemv_bf16",
             .day0_gate_up => "day0_fused_gate_up_silu",
             .day0_gemm => "day0_gemm_bf16",
+            .day0_qmv => "day0_qmv_affine",
+            .day0_qmm => "day0_qmm_affine",
         };
     }
 };
