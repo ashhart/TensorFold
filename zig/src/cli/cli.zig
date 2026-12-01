@@ -9,6 +9,7 @@ const pull_tfq5 = @import("pull_tfq5.zig");
 const rm = @import("rm.zig");
 const tfq3 = @import("tfq3.zig");
 const journal_log = @import("journal_log.zig");
+const setup_agents = @import("setup_agents.zig");
 const lora_merge = @import("core").lora_merge;
 /// The checkpoints `models` lists, sized, for `tensorfold device`.
 pub const onDisk = models.onDisk;
@@ -30,6 +31,7 @@ const usage =
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
     \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--target-gib GB] [--fit auto|GB] [--native]
     \\       tensorfold log [list|show ID|follow] [PATH] [--json]   (the request journal, read-only)
+    \\       tensorfold setup <claude-code|cursor|codex|opencode|aider|cline> [--url URL] [--model MODEL] [--json]
     \\
 ;
 
@@ -37,7 +39,7 @@ const usage =
 pub fn wants(args: []const []const u8) bool {
     if (args.len == 0) return false;
     const cmd = args[0];
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "log");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
@@ -129,6 +131,9 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
     if (std.mem.eql(u8, args[0], "tfq3")) {
         return tfq3.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "setup")) {
+        return setup_agents.run(args[1..], &out.interface, &err.interface);
+    }
     const info_start = if (args.len >= 2) info.parseStart(args[2..]) else null;
     if (info_start == null) {
         try err.interface.writeAll(usage);
@@ -145,5 +150,6 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "rm", "Org/Flash@main", "--yes" }));
     try std.testing.expect(wants(&.{ "tfq3", "Qwen/Qwen3.8-27B" }));
     try std.testing.expect(wants(&.{"log"}) and wants(&.{ "log", "show", "chatcmpl-a" }));
+    try std.testing.expect(wants(&.{ "setup", "claude-code" }));
     try std.testing.expect(!wants(&.{"run"}) and !wants(&.{}) and !wants(&.{"serve"}));
 }
