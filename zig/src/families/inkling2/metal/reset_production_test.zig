@@ -189,6 +189,7 @@ test "production reset synthetic constructor initializes batch reset on raw mode
     @memset(std.mem.asBytes(m), 0xaa);
     synthetic_model.init(m, tree_gpu_test.syntheticConfig());
     try t.expectEqual(false, m.batch_reset);
+    try t.expect(m.decode_projections == null);
 }
 
 test "production reset copy wrapper covers the 256-row boundary in one launch" {

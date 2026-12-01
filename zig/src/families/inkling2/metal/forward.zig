@@ -439,11 +439,7 @@ fn visit(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const la
     try prepareAttentionInputs(m, e, s, v, rows, prev_fused, prev_fused_norm);
     const knorm = if (gated or lp.kind == .global) at(s.k_norm, 0) else at(s.q_norm, 0);
     const vnorm = if (gated or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
-    if (m.decode_projections != null and rows == 1) {
-        projection.encodeFused(mtl.ComputeEncoder, m, e, &w.attn, s, knorm, vnorm);
-    } else {
-        attention_dense.project(m, e, w, s, knorm, vnorm, rows, project);
-    }
+    projection.preAttention(mtl.ComputeEncoder, m, e, w, s, knorm, vnorm, rows, attention_dense.project, project);
     try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode);
     project(m, e, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     postConv(m, e, s, segments, seg_meta, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0));
