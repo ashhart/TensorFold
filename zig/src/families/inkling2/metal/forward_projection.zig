@@ -6,6 +6,7 @@ const state = @import("state.zig");
 const dense_file = @import("dense.zig");
 const model_file = @import("model.zig");
 const explain = @import("explain.zig");
+const attention_dense = @import("forward_attention_dense.zig");
 const Model = model_file.Model;
 
 pub const Ref = state.Ref;
@@ -73,4 +74,15 @@ pub fn encodeVisitProjections(comptime Encoder: type, m: anytype, e: Encoder, p:
         return;
     }
     for (p) |d| encodeProjection(Encoder, m, e, d.weight, d.input, d.out, rows);
+}
+
+/// Keep main's dense6 route; fuse only the remaining matrix-route calls at one to 32 rows.
+pub fn encodeMissingVisitProjections(comptime Encoder: type, m: anytype, e: Encoder, p: [6]VisitProjection, rows: usize) bool {
+    if (!m.fewer_launches or rows == 0 or rows > 32) return false;
+    var n_dims: [6]u32 = undefined;
+    for (p, 0..) |d, i| n_dims[i] = @intCast(d.weight.shape[d.weight.rank - 2]);
+    const k: u32 = @intCast(p[0].weight.shape[p[0].weight.rank - 1]);
+    if (attention_dense.route(m.dense_mma != null, m.dense_tiled != null, rows, n_dims, k) == .dense6) return false;
+    encodeVisitProjections(Encoder, m, e, p, rows);
+    return true;
 }

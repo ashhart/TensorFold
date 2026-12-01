@@ -697,10 +697,12 @@ below; these are estimates for planning a port, not results.
     | qwen3_5 (35B-A3B) | score half +0.96 % to +3.27 % decode at one stream with drafts at 131,072 and 258,048 kept tokens; the values' half +3.86 % to +6.94 % on top of it; `"draft": false` and four streams without drafts level; tokens equal | [#4673] and [#3811], gfx1151 |
     | qwen3_5 (27B) | score half +2.59 % to +5.11 %; the values' half +0.43 % to +4.91 % on top of it; the same checks | [#4673] and [#3811], gfx1151 |
 
-40. **Inkling 2 visit projections and decode controller gates.** Candidate: each visit's six independent BF16
-    input projections share one row-concatenated launch, and decode's three independent attention-role gates share
-    `grid.z`; each role keeps its original reduction body. The 48-visit decode step drops 288 launches (360 to 72).
-    `TF_INKLING2_FEWER_LAUNCHES=0` retains the separate dispatches. Device timing and on/off token comparisons for this fixed build are pending.
+40. **Inkling 2 visit projections and decode controller gates.** Candidate: main already fuses matvec projections.
+    #5656 retains that path and fuses only matrix-route calls through 32 rows (M3: 16-32; M5: 8-32).
+    Its z-gridded gate joins three independent decode role gates, with each role's original reduction body.
+    At one row, main's 48 projection dispatches plus 72 role gates become 48 plus 24: 48 launches saved per decode.
+    Higher-row projection gaps save five launches per visit; above 32 rows and the disabled control keep main.
+    Device byte equality, token/state equality and timing remain unrun on the rebased head.
 
     | Family | Gain (measured) | Where |
     | --- | --- | --- |
