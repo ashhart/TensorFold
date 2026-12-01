@@ -88,13 +88,26 @@ inline bool ink_fp8_argmax_better(float a, uint ia, float b, uint ib) {
   return a > b || (a == b && ia < ib);
 }
 
+// Lossless 4x4 uint32 register transpose across the 4 lanes {base+0, base+1, base+8, base+9}.
+inline uint4 ink_fp8_xpose4(uint4 q, bool p0, bool p1) {
+  const uint2 s1 = simd_shuffle_xor(p0 ? uint2(q.x, q.z) : uint2(q.y, q.w), 1u);
+  const uint a0 = p0 ? s1.x : q.x;
+  const uint a1 = p0 ? q.y : s1.x;
+  const uint a2 = p0 ? s1.y : q.z;
+  const uint a3 = p0 ? q.w : s1.y;
+  const uint2 s2 = simd_shuffle_xor(p1 ? uint2(a0, a1) : uint2(a2, a3), 8u);
+  return uint4(p1 ? s2.x : a0, p1 ? s2.y : a1, p1 ? a2 : s2.x, p1 ? a3 : s2.y);
+}
+
 template <bool ROWS8>
 inline void ink_fp8_x_frag(thread tfp::frag<bfloat>& fa, const device bfloat* Xr, uint x_stride,
                            uint r_off, uint k_off, short2 home, uint rows_rem, bool full_band) {
   const uint r0 = r_off + uint(home.y);
   const uint c = k_off + uint(home.x);
   if (ROWS8) {
-    const bfloat4 v0 = (r0 < rows_rem) ? *reinterpret_cast<const device bfloat4*>(Xr + ulong(r0) * x_stride + c) : bfloat4(bfloat(0.0f));
+    const bfloat4 v0 = (full_band || r0 < rows_rem)
+        ? *reinterpret_cast<const device bfloat4*>(Xr + ulong(r0) * x_stride + c)
+        : bfloat4(bfloat(0.0f));
     fa = tfp::frag<bfloat>(v0, bfloat4(bfloat(0.0f)));
     return;
   }
@@ -136,48 +149,6 @@ inline void ink_fp8_fold_cb(thread tfp::frag<float>& tot_lo, thread tfp::frag<fl
       const uint j = uint(e & 3);
       tot_lo[e] = fma(s_lo[j], plo[e], tot_lo[e]);
       tot_hi[e] = fma(s_hi[j], phi[e], tot_hi[e]);
-    }
-  }
-}
-
-template <uint BANDS, bool ROWS8>
-inline void ink_fp8_block_mma(const device bfloat* Xr, uint x_stride, uint rows_rem, uint n_bands,
-                              const device uint* w0, const device uint* w1, const device uint* w2, const device uint* w3,
-                              bool full_n, bool v0, bool v1, bool v2, bool v3, uint cb, short2 home,
-                              thread tfp::frag<float>* part_lo, thread tfp::frag<float>* part_hi) {
-  const uint k_base = cb * 128u;
-  const uint off_cb = cb * 32u;
-  if (full_n) {
-    for (uint kk = 0u; kk < 8u; ++kk) {
-      const uint off4 = off_cb + kk * 4u;
-      const tfp::frag<bfloat> b0(ink_fp8_unpack4(w0[off4]), ink_fp8_unpack4(w1[off4]));
-      const tfp::frag<bfloat> b1(ink_fp8_unpack4(w2[off4]), ink_fp8_unpack4(w3[off4]));
-      TF_UNROLL
-      for (uint bb = 0u; bb < BANDS; ++bb) {
-        if (BANDS == 1u || bb < n_bands) {
-          tfp::frag<bfloat> fa;
-          ink_fp8_x_frag<ROWS8>(fa, Xr, x_stride, bb * 16u, k_base + kk * 16u, home, rows_rem, !ROWS8 && (16u * (bb + 1u) <= rows_rem));
-          ink2_mma(part_lo[bb], part_hi[bb], fa, b0, b1);
-        }
-      }
-    }
-  } else {
-    for (uint kk = 0u; kk < 8u; ++kk) {
-      const uint off4 = off_cb + kk * 4u;
-      const tfp::frag<bfloat> b0(
-          v0 ? ink_fp8_unpack4(w0[off4]) : bfloat4(bfloat(0.0f)),
-          v1 ? ink_fp8_unpack4(w1[off4]) : bfloat4(bfloat(0.0f)));
-      const tfp::frag<bfloat> b1(
-          v2 ? ink_fp8_unpack4(w2[off4]) : bfloat4(bfloat(0.0f)),
-          v3 ? ink_fp8_unpack4(w3[off4]) : bfloat4(bfloat(0.0f)));
-      TF_UNROLL
-      for (uint bb = 0u; bb < BANDS; ++bb) {
-        if (BANDS == 1u || bb < n_bands) {
-          tfp::frag<bfloat> fa;
-          ink_fp8_x_frag<ROWS8>(fa, Xr, x_stride, bb * 16u, k_base + kk * 16u, home, rows_rem, !ROWS8 && (16u * (bb + 1u) <= rows_rem));
-          ink2_mma(part_lo[bb], part_hi[bb], fa, b0, b1);
-        }
-      }
     }
   }
 }
@@ -226,160 +197,123 @@ inline void ink_fp8_store_bands(thread const tfp::frag<float>* tot_lo, thread co
   }
 }
 
-// K-split 32-col LUT accumulator (ascending cb fold on sg 0).
-template <uint BANDS, uint NSG, bool ROWS8>
-inline void ink_fp8_nax_accum_ks(const device bfloat* Xr, const device uchar* W, const device uchar* S,
-                                 uint rows_rem, uint n, uint k, uint kb, uint row_block, uint scale_dtype,
-                                 uint x_stride, uint o_sg, uint sg, uint lane, short2 home,
-                                 threadgroup float* tg_part,
-                                 thread tfp::frag<float>* tot_lo, thread tfp::frag<float>* tot_hi) {
+// Coalesced uint4 + 4-lane shuffle transpose + LUT + 2D-SG (NSG_M x NSG_K) exact 32-col NAX accumulator.
+template <uint NSG_M, uint BANDS, uint NSG_K, bool ROWS8, bool PREFETCH>
+inline void ink_fp8_nax_accum_u4(
+    const device bfloat* Xr, const device uchar* W, const device uchar* S,
+    uint rows_rem, uint n, uint k, uint kb, uint row_block, uint scale_dtype,
+    uint x_stride, uint o_sg, uint sg, uint lane, short2 home,
+    threadgroup float* tg_part,
+    thread tfp::frag<float>* tot_lo, thread tfp::frag<float>* tot_hi) {
   constexpr short E_CNT = ROWS8 ? 4 : 8;
   constexpr uint SLOT_FLOATS = uint(2 * E_CNT) * 32u;
-  const uint n_bands = (BANDS == 1u) ? 1u : (rows_rem == 0u ? 0u : (rows_rem + 15u) / 16u);
-  const uint hy = uint(home.y);
-  const uint hx = uint(home.x);
+  constexpr uint M_BAND_ROWS = ROWS8 ? 8u : (16u * BANDS);
+  const uint sg_m = (NSG_M == 1u) ? 0u : (sg / NSG_K);
+  const uint sg_k = (NSG_M == 1u) ? sg : (sg % NSG_K);
+  const uint m_row0 = sg_m * M_BAND_ROWS;
+  const bool m_live = (m_row0 < rows_rem);
+  const uint m_rows_rem = m_live ? min(rows_rem - m_row0, M_BAND_ROWS) : 0u;
+  const uint n_bands = (BANDS == 1u) ? 1u : (m_rows_rem == 0u ? 0u : (m_rows_rem + 15u) / 16u);
+  const uint hy = uint(home.y), hx = uint(home.x);
+  const bool p0 = (lane & 1u) != 0u, p1 = (lane & 8u) != 0u;
   const bool full_n = (o_sg + 32u <= n);
-  const bool v0 = full_n || (o_sg + hy < n);
-  const bool v1 = full_n || (o_sg + hy + 8u < n);
-  const bool v2 = full_n || (o_sg + hy + 16u < n);
-  const bool v3 = full_n || (o_sg + hy + 24u < n);
-  const device uint* w0 = v0 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy) * k + hx) : nullptr;
-  const device uint* w1 = v1 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy + 8u) * k + hx) : nullptr;
-  const device uint* w2 = v2 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy + 16u) * k + hx) : nullptr;
-  const device uint* w3 = v3 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy + 24u) * k + hx) : nullptr;
+  const bool v0 = full_n || (o_sg + hy < n), v1 = full_n || (o_sg + hy + 8u < n);
+  const bool v2 = full_n || (o_sg + hy + 16u < n), v3 = full_n || (o_sg + hy + 24u < n);
+  const device uchar* w0 = v0 ? (W + ulong(o_sg + hy) * k + hx * 4u) : nullptr;
+  const device uchar* w1 = v1 ? (W + ulong(o_sg + hy + 8u) * k + hx * 4u) : nullptr;
+  const device uchar* w2 = v2 ? (W + ulong(o_sg + hy + 16u) * k + hx * 4u) : nullptr;
+  const device uchar* w3 = v3 ? (W + ulong(o_sg + hy + 24u) * k + hx * 4u) : nullptr;
   const bool block128 = (row_block == 128u);
   const ulong rb128 = ulong(o_sg >> 7);
+  const uint m_stride = (NSG_K > 1u ? (NSG_K - 1u) : 1u) * SLOT_FLOATS;
 
-  TF_UNROLL
-  for (uint bb = 0u; bb < BANDS; ++bb) {
+  TF_UNROLL for (uint bb = 0u; bb < BANDS; ++bb) {
     tot_lo[bb] = tfp::frag<float>(0.0f);
     tot_hi[bb] = tfp::frag<float>(0.0f);
   }
-  if (rows_rem == 0u) return;
+  if (rows_rem == 0u || kb == 0u) return;
 
-  for (uint cb0 = 0u; cb0 < kb; cb0 += NSG) {
-    const uint cb = cb0 + sg;
-    tfp::frag<float> part_lo[BANDS];
-    tfp::frag<float> part_hi[BANDS];
-    if (cb < kb) {
-      TF_UNROLL
-      for (uint bb = 0u; bb < BANDS; ++bb) {
-        part_lo[bb] = tfp::frag<float>(0.0f);
-        part_hi[bb] = tfp::frag<float>(0.0f);
+  const device bfloat* Xm = Xr + ulong(m_row0) * x_stride;
+  uint4 n0(0u), n1(0u), n2(0u), n3(0u);
+  if (PREFETCH && m_live && sg_k < kb) {
+    const uint bo = sg_k * 128u;
+    n0 = (full_n || v0) ? uint4(*reinterpret_cast<const device packed_uint4*>(w0 + bo)) : uint4(0u);
+    n1 = (full_n || v1) ? uint4(*reinterpret_cast<const device packed_uint4*>(w1 + bo)) : uint4(0u);
+    n2 = (full_n || v2) ? uint4(*reinterpret_cast<const device packed_uint4*>(w2 + bo)) : uint4(0u);
+    n3 = (full_n || v3) ? uint4(*reinterpret_cast<const device packed_uint4*>(w3 + bo)) : uint4(0u);
+  }
+
+  for (uint cb0 = 0u; cb0 < kb; cb0 += NSG_K) {
+    const uint cb = cb0 + sg_k;
+    tfp::frag<float> plo[BANDS], phi[BANDS];
+    if (m_live && cb < kb) {
+      TF_UNROLL for (uint bb = 0u; bb < BANDS; ++bb) {
+        plo[bb] = tfp::frag<float>(0.0f);
+        phi[bb] = tfp::frag<float>(0.0f);
       }
-      ink_fp8_block_mma<BANDS, ROWS8>(Xr, x_stride, rows_rem, n_bands, w0, w1, w2, w3, full_n, v0, v1, v2, v3, cb, home, part_lo, part_hi);
-    }
-    const uint n_act = min(NSG, kb - cb0);
-    for (uint bb = 0u; bb < BANDS; ++bb) {
-      const bool band_live = (BANDS == 1u) || (bb < n_bands);
-      if (NSG > 1u && sg > 0u && cb < kb && band_live) {
-        threadgroup float* dst = tg_part + (sg - 1u) * SLOT_FLOATS;
-        TF_UNROLL
-        for (short e = 0; e < E_CNT; ++e) {
-          dst[uint(e) * 32u + lane] = part_lo[bb][e];
-          dst[uint(E_CNT + e) * 32u + lane] = part_hi[bb][e];
+      const uint k_base = cb * 128u;
+      for (uint seg = 0u; seg < 2u; ++seg) {
+        const uint boff = k_base + seg * 64u;
+        uint4 q0, q1, q2, q3;
+        if (PREFETCH) {
+          q0 = n0; q1 = n1; q2 = n2; q3 = n3;
+          const uint nxt = (seg == 0u) ? (k_base + 64u) : ((cb + NSG_K) * 128u);
+          if (seg == 0u || cb + NSG_K < kb) {
+            n0 = (full_n || v0) ? uint4(*reinterpret_cast<const device packed_uint4*>(w0 + nxt)) : uint4(0u);
+            n1 = (full_n || v1) ? uint4(*reinterpret_cast<const device packed_uint4*>(w1 + nxt)) : uint4(0u);
+            n2 = (full_n || v2) ? uint4(*reinterpret_cast<const device packed_uint4*>(w2 + nxt)) : uint4(0u);
+            n3 = (full_n || v3) ? uint4(*reinterpret_cast<const device packed_uint4*>(w3 + nxt)) : uint4(0u);
+          }
+        } else {
+          q0 = (full_n || v0) ? uint4(*reinterpret_cast<const device packed_uint4*>(w0 + boff)) : uint4(0u);
+          q1 = (full_n || v1) ? uint4(*reinterpret_cast<const device packed_uint4*>(w1 + boff)) : uint4(0u);
+          q2 = (full_n || v2) ? uint4(*reinterpret_cast<const device packed_uint4*>(w2 + boff)) : uint4(0u);
+          q3 = (full_n || v3) ? uint4(*reinterpret_cast<const device packed_uint4*>(w3 + boff)) : uint4(0u);
+        }
+        const uint4 t0 = ink_fp8_xpose4(q0, p0, p1);
+        const uint4 t1 = ink_fp8_xpose4(q1, p0, p1);
+        const uint4 t2 = ink_fp8_xpose4(q2, p0, p1);
+        const uint4 t3 = ink_fp8_xpose4(q3, p0, p1);
+        TF_UNROLL for (uint kk = 0u; kk < 4u; ++kk) {
+          const tfp::frag<bfloat> b0(ink_fp8_unpack4(t0[kk]), ink_fp8_unpack4(t1[kk]));
+          const tfp::frag<bfloat> b1(ink_fp8_unpack4(t2[kk]), ink_fp8_unpack4(t3[kk]));
+          const uint k_off = boff + kk * 16u;
+          TF_UNROLL for (uint bb = 0u; bb < BANDS; ++bb) {
+            if (BANDS == 1u || bb < n_bands) {
+              const bool full_band = ROWS8 ? (m_rows_rem >= 8u) : (16u * (bb + 1u) <= m_rows_rem);
+              tfp::frag<bfloat> fa;
+              ink_fp8_x_frag<ROWS8>(fa, Xm, x_stride, bb * 16u, k_off, home, m_rows_rem, full_band);
+              ink2_mma(plo[bb], phi[bb], fa, b0, b1);
+            }
+          }
         }
       }
-      if (NSG > 1u) threadgroup_barrier(mem_flags::mem_threadgroup);
-      if (sg == 0u && band_live) {
-        ink_fp8_fold_cb<E_CNT>(tot_lo[bb], tot_hi[bb], part_lo[bb], part_hi[bb], S, scale_dtype, row_block, rb128, kb, cb0, o_sg, hx, n, block128);
+    }
+    const uint n_act = min(NSG_K, kb - cb0);
+    for (uint bb = 0u; bb < BANDS; ++bb) {
+      const bool band_live = m_live && ((BANDS == 1u) || (bb < n_bands));
+      if (NSG_K > 1u && sg_k > 0u && cb < kb && band_live) {
+        threadgroup float* dst = tg_part + sg_m * m_stride + (sg_k - 1u) * SLOT_FLOATS;
+        TF_UNROLL for (short e = 0; e < E_CNT; ++e) {
+          dst[uint(e) * 32u + lane] = plo[bb][e];
+          dst[uint(E_CNT + e) * 32u + lane] = phi[bb][e];
+        }
+      }
+      if (NSG_K > 1u) threadgroup_barrier(mem_flags::mem_threadgroup);
+      if (sg_k == 0u && band_live) {
+        ink_fp8_fold_cb<E_CNT>(tot_lo[bb], tot_hi[bb], plo[bb], phi[bb], S, scale_dtype, row_block, rb128, kb, cb0, o_sg, hx, n, block128);
         for (uint s = 1u; s < n_act; ++s) {
-          const threadgroup float* sp = tg_part + (s - 1u) * SLOT_FLOATS;
+          const threadgroup float* sp = tg_part + sg_m * m_stride + (s - 1u) * SLOT_FLOATS;
           tfp::frag<float> slo(0.0f), shi(0.0f);
-          TF_UNROLL
-          for (short e = 0; e < E_CNT; ++e) {
+          TF_UNROLL for (short e = 0; e < E_CNT; ++e) {
             slo[e] = sp[uint(e) * 32u + lane];
             shi[e] = sp[uint(E_CNT + e) * 32u + lane];
           }
           ink_fp8_fold_cb<E_CNT>(tot_lo[bb], tot_hi[bb], slo, shi, S, scale_dtype, row_block, rb128, kb, cb0 + s, o_sg, hx, n, block128);
         }
       }
-      if (NSG > 1u && (bb + 1u < BANDS || cb0 + NSG < kb)) threadgroup_barrier(mem_flags::mem_threadgroup);
+      if (NSG_K > 1u && (bb + 1u < BANDS || cb0 + NSG_K < kb)) threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-  }
-}
-
-// Register-direct matmul2d(32, 32, 32) LUT K-split accumulator for r64 GEMM/proj6 and r32 logits.
-template <uint NSG_K, typename DstT>
-inline void ink_fp8_nax_accum_rk32(const device bfloat* Xr, const device uchar* W, const device uchar* S,
-                                   uint rows_rem, uint n, uint k, uint kb, uint row_block, uint scale_dtype,
-                                   uint x_stride, uint o_sg, uint sg, uint lane, short2 home,
-                                   threadgroup float* tg_part, thread DstT& tot) {
-  using namespace mpp::tensor_ops;
-  constexpr auto d_mul = matmul2d_descriptor(32, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply);
-  constexpr auto d_mac = matmul2d_descriptor(32, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
-  matmul2d<d_mul, execution_simdgroup> op_mul;
-  matmul2d<d_mac, execution_simdgroup> op_mac;
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> tx(
-      const_cast<device bfloat*>(Xr), dextents<int32_t, 2>(int(x_stride), int(rows_rem)));
-  auto a0 = tx.slice(0, 0);
-  auto rb = op_mul.template get_right_input_cooperative_tensor<bfloat, bfloat, float>();
-  auto part = op_mul.template get_destination_cooperative_tensor<
-      metal::remove_addrspace_t<decltype(a0)>, metal::remove_addrspace_t<decltype(rb)>, float>();
-  TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] = 0.0f;
-  if (rows_rem == 0u) return;
-
-  const uint hy = uint(home.y), hx = uint(home.x);
-  const bool full_n = (o_sg + 32u <= n);
-  const bool v0 = full_n || (o_sg + hy < n), v1 = full_n || (o_sg + hy + 8u < n);
-  const bool v2 = full_n || (o_sg + hy + 16u < n), v3 = full_n || (o_sg + hy + 24u < n);
-  const device uint* w0 = v0 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy) * k + hx) : nullptr;
-  const device uint* w1 = v1 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy + 8u) * k + hx) : nullptr;
-  const device uint* w2 = v2 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy + 16u) * k + hx) : nullptr;
-  const device uint* w3 = v3 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy + 24u) * k + hx) : nullptr;
-  const bool block128 = (row_block == 128u);
-  const ulong rb128 = ulong(o_sg >> 7);
-  thread bfloat4* rb4 = reinterpret_cast<thread bfloat4*>(&rb[0]);
-
-  for (uint cb0 = 0u; cb0 < kb; cb0 += NSG_K) {
-    const uint cb = cb0 + sg;
-    if (cb < kb) {
-      const uint k_base = cb * 128u, off_cb = cb * 32u;
-      TF_UNROLL for (uint seg = 0u; seg < 4u; ++seg) {
-        const uint off_seg = off_cb + seg * 8u;
-        TF_UNROLL for (uint kk = 0u; kk < 2u; ++kk) {
-          const uint off4 = off_seg + kk * 4u, dst = kk * 4u;
-          rb4[dst + 0u] = (full_n || v0) ? ink_fp8_unpack4(w0[off4]) : bfloat4(bfloat(0.0f));
-          rb4[dst + 1u] = (full_n || v1) ? ink_fp8_unpack4(w1[off4]) : bfloat4(bfloat(0.0f));
-          rb4[dst + 2u] = (full_n || v2) ? ink_fp8_unpack4(w2[off4]) : bfloat4(bfloat(0.0f));
-          rb4[dst + 3u] = (full_n || v3) ? ink_fp8_unpack4(w3[off4]) : bfloat4(bfloat(0.0f));
-        }
-        auto ak = tx.slice(int(k_base + seg * 32u), 0);
-        if (seg == 0u) op_mul.run(ak, rb, part);
-        else op_mac.run(ak, rb, part);
-      }
-      if (NSG_K > 1u && sg > 0u) {
-        threadgroup float* dst = tg_part + (sg - 1u) * 1024u + lane * 32u;
-        TF_UNROLL for (ushort i = 0; i < part.get_capacity(); ++i) dst[i] = part[i];
-      }
-    }
-    if (NSG_K > 1u) threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (sg == 0u) {
-      const uint n_act = min(NSG_K, kb - cb0);
-      if (block128) {
-        const float sc0 = ink_fp8_scale(S, scale_dtype, rb128 * kb + cb0);
-        TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] = fma(sc0, part[i], tot[i]);
-        for (uint s = 1u; s < n_act; ++s) {
-          const float sc = ink_fp8_scale(S, scale_dtype, rb128 * kb + cb0 + s);
-          const threadgroup float* sp = tg_part + (s - 1u) * 1024u + lane * 32u;
-          TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) tot[i] = fma(sc, sp[i], tot[i]);
-        }
-      } else {
-        TF_UNROLL for (ushort i = 0; i < tot.get_capacity(); ++i) {
-          auto idx = tot.get_multidimensional_index(i);
-          const uint col = o_sg + uint(idx[0]);
-          const ulong rblk = (col < n) ? ulong(col / row_block) : 0ul;
-          const float sc0 = (col < n) ? ink_fp8_scale(S, scale_dtype, rblk * kb + cb0) : 0.0f;
-          tot[i] = fma(sc0, part[i], tot[i]);
-          for (uint s = 1u; s < n_act; ++s) {
-            const float sc = (col < n) ? ink_fp8_scale(S, scale_dtype, rblk * kb + cb0 + s) : 0.0f;
-            const threadgroup float* sp = tg_part + (s - 1u) * 1024u + lane * 32u;
-            tot[i] = fma(sc, sp[i], tot[i]);
-          }
-        }
-      }
-    }
-    if (NSG_K > 1u && cb0 + NSG_K < kb) threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 }
 
@@ -451,38 +385,38 @@ inline void ink_fp8_store_coop(thread const DstT& tot, device bfloat* Yo, uint y
   }
 }
 
-template <uint BANDS, uint NSG, bool ROWS8>
-inline void ink_fp8_nax_gemm_ks(const device bfloat* X, const device uchar* W, const device uchar* S,
+template <uint NSG_K, bool ROWS8, bool PREFETCH>
+inline void ink_fp8_nax_gemm_u4(const device bfloat* X, const device uchar* W, const device uchar* S,
                                 device bfloat* Y, constant InkFp8MatmulArgs& a, uint2 tg, uint sg,
                                 uint lane, threadgroup float* tg_part) {
-  constexpr uint TG_ROWS = ROWS8 ? 8u : (16u * BANDS);
+  constexpr uint TG_ROWS = ROWS8 ? 8u : 16u;
   const uint row0 = tg.y * TG_ROWS, o_sg = tg.x * 32u;
   if (row0 >= a.rows || o_sg >= a.n) return;
   const uint rows_rem = min(a.rows - row0, TG_ROWS), n_rem = min(a.n - o_sg, 32u);
   const short2 home = tfp::frag_home(ushort(lane));
-  tfp::frag<float> tot_lo[BANDS], tot_hi[BANDS];
-  ink_fp8_nax_accum_ks<BANDS, NSG, ROWS8>(
+  tfp::frag<float> tot_lo[1], tot_hi[1];
+  ink_fp8_nax_accum_u4<1u, 1u, NSG_K, ROWS8, PREFETCH>(
       X + ulong(row0) * a.x_stride, W, S, rows_rem, a.n, a.k, a.kb, a.row_block, a.scale_dtype,
       a.x_stride, o_sg, sg, lane, home, tg_part, tot_lo, tot_hi);
-  if (sg == 0u) ink_fp8_store_bands<BANDS, ROWS8>(tot_lo, tot_hi, Y + ulong(row0) * a.y_stride + o_sg, a.y_stride, rows_rem, n_rem, home);
+  if (sg == 0u) ink_fp8_store_bands<1u, ROWS8>(tot_lo, tot_hi, Y + ulong(row0) * a.y_stride + o_sg, a.y_stride, rows_rem, n_rem, home);
 }
 
-[[kernel, max_total_threads_per_threadgroup(192)]] void tf_ink2_fp8_gemm_nax_r8(
+[[kernel, max_total_threads_per_threadgroup(96)]] void tf_ink2_fp8_gemm_nax_r8(
     const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
     const device uchar* S [[buffer(2)]], device bfloat* Y [[buffer(3)]],
     constant InkFp8MatmulArgs& a [[buffer(4)]], uint2 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tg_part[5 * 256];
-  ink_fp8_nax_gemm_ks<1u, 6u, true>(X, W, S, Y, a, tg, sg, lane, tg_part);
+  threadgroup float tg_part[2 * 256];
+  ink_fp8_nax_gemm_u4<3u, true, true>(X, W, S, Y, a, tg, sg, lane, tg_part);
 }
 
-[[kernel, max_total_threads_per_threadgroup(192)]] void tf_ink2_fp8_gemm_nax_r16(
+[[kernel, max_total_threads_per_threadgroup(96)]] void tf_ink2_fp8_gemm_nax_r16(
     const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
     const device uchar* S [[buffer(2)]], device bfloat* Y [[buffer(3)]],
     constant InkFp8MatmulArgs& a [[buffer(4)]], uint2 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tg_part[5 * 512];
-  ink_fp8_nax_gemm_ks<1u, 6u, false>(X, W, S, Y, a, tg, sg, lane, tg_part);
+  threadgroup float tg_part[2 * 512];
+  ink_fp8_nax_gemm_u4<3u, false, true>(X, W, S, Y, a, tg, sg, lane, tg_part);
 }
 
 [[kernel, max_total_threads_per_threadgroup(96)]] void tf_ink2_fp8_gemm_nax_r32(
@@ -491,7 +425,7 @@ inline void ink_fp8_nax_gemm_ks(const device bfloat* X, const device uchar* W, c
     constant InkFp8MatmulArgs& a [[buffer(4)]], uint2 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float tg_part[2 * 512];
-  ink_fp8_nax_gemm_ks<1u, 3u, false>(X, W, S, Y, a, tg, sg, lane, tg_part);
+  ink_fp8_nax_gemm_u4<3u, false, true>(X, W, S, Y, a, tg, sg, lane, tg_part);
 }
 
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_ink2_fp8_gemm_nax_r64(
