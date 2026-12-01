@@ -50,7 +50,8 @@ pub fn Piece(comptime O: type, comptime P: type) type {
             // the layer: attention over the head's own cache, its experts
             try pp.writeback(0, m);
             try pp.readout(hh.layer.attn_hc, 0, m);
-            if (r.kv_only) {
+            // Nonfinal prompt pieces only need the persistent head cache; their proposal outputs are discarded.
+            if (r.kv_only or !r.last) {
                 try pp.attnBlockCache(&hh.layer, 0);
                 return;
             }
