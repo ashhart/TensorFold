@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (Nemotron-3.5-Lightning): drafted output equals plain decoding again on M1 Macs; drafted verification runs the one-row attention plain decoding uses (#5223).
+
 - Diagnostics: `TF_EXPLAIN=1` logs which kernel or path each operation group took and why a faster one was not chosen (Qwen3.5 on CUDA and Metal, Inkling 2 on Metal); off by default.
 
 - Loading: the checkpoint prefetch planner hands back an exact copy of its read spans, so its allocation no longer depends on the heap's layout. Thanks @Bizuayeu.
