@@ -1,6 +1,7 @@
 // Inkling 2's logits on HIP: the unembed under HIP-DOT-Q4 and HIP-SOFTCAP-Z, HIP-TOP1's pick, bf16 rows for the drawer.
 #include "inkling2/q4.hpp"
 #include "inkling2/zmath.hpp"
+#include "ops/common.hpp"
 
 namespace ink2l {
 
@@ -75,6 +76,7 @@ enum PickPlant { kPick, kHighId, kNanLast };
 // HIP-TOP1: v at id i beats bv at bi if only v is NaN, if both are and i is lower, if larger, or equal at a lower id.
 template <int P>
 __device__ __forceinline__ bool better(float v, int i, float bv, int bi) {
+    if constexpr (P == kPick) return argmaxBetter(v, i, bv, bi);
     const bool vn = v != v, bn = bv != bv;
     if (P != kNanLast && vn != bn) return vn;
     if (P != kNanLast && vn) return i < bi;
