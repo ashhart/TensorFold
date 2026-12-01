@@ -87,10 +87,7 @@ fn colLaunch(s: cuda.Stream, f: cuda.Function, scale: ?u64, x: u64, w: u64, out:
     try s.synchronize();
 }
 
-/// The column-batched variants at five columns — below every column tile's width — byte-equal to
-/// the per-column kernels they replace, both epilogues at every row tile. The scaled arm's scale
-/// buffer is exactly n floats, so a sanitizer run of this case reports an epilogue that reads
-/// scale past ncol.
+/// Five-column tails match both old epilogues at every row tile; exact-size scales expose out-of-bounds reads.
 fn colsCase(gpu: check.Gpu, a: std.mem.Allocator, s: cuda.Stream, g: *const cuda.dense_rows.DenseRows, rng: std.Random, n: usize, k: usize) !void {
     const xs = try a.alloc(u16, rtiles[rtiles.len - 1] * k);
     for (xs) |*h| h.* = bf16(rng.floatNorm(f32));
