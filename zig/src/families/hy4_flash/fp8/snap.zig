@@ -306,6 +306,10 @@ pub fn restore(m: *Model, s: Stream, slot: usize, k: *const Saved) !void {
     const pos: usize = k.at;
     if (pos > sq.cap) return error.CacheOverflow;
     if (pos > 0) @memcpy(sq.history[0..pos], k.history);
+    if (sq.media) |*old| {
+        old.deinit();
+        sq.media = null;
+    }
     sq.mrope_delta = k.mrope_delta;
     if (k.blob.len > 0 or k.from > 0) {
         if (k.blob.len > 0) {

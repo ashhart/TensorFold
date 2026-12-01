@@ -17,6 +17,7 @@ const cuda_dfly = @import("dfly.zig");
 const cuda_prof = @import("prof.zig");
 const cuda_sample = @import("sample.zig");
 const cuda_tp = @import("tp.zig");
+const cmedia = @import("media.zig");
 const cuda_pages = @import("pages.zig");
 
 const Config = config.Config;
@@ -124,6 +125,7 @@ pub const Seq = struct {
     dfly_topk: DeviceBuffer, // i32 [5][max_window][2048]: saved target topk for DFly2 past 2K context
     history: []u32,
     mrope_delta: i32 = 0,
+    media: ?cmedia.SeqMedia = null,
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, c: Config, layer_ids: []const usize, n_indexed: usize, asked_cap: usize, fmt: cuda_cache.Format) !Seq {
         const cap = std.mem.alignForward(usize, @max(asked_cap, 64), 64);
@@ -144,6 +146,7 @@ pub const Seq = struct {
     }
 
     pub fn deinit(sq: *Seq) void {
+        if (sq.media) |*sm| sm.deinit();
         sq.gpa.free(sq.history);
         sq.dfly_topk.free();
         sq.last_hidden.free();
