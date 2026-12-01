@@ -651,6 +651,7 @@ reports the setting's own value, does not count as logging.
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
 | `TF_KOLIBRI_COPIES` | release, tool, test | other |
 | `TF_KV_PAGES` | release, tool, test | other |
+| `TF_KV_PAGE_DISK` | release, tool, test | other |
 | `TF_KV_POISON` | release, tool, test | other |
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |

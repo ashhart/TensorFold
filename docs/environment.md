@@ -341,3 +341,22 @@ Restored-token/KV/recurrent flags report a successful restore path, not a byte h
 Linux RSS and VmHWM are physical process observations, including trace overhead; VmHWM is a lifetime high-water mark.
 CUDA and pinned peaks are owned-buffer counters since their existing last reset, not a sum with RSS or driver-private memory.
 The trace does not reset these counters. Null physical fields and incomplete/event-unavailable rows cannot qualify a run.
+
+
+## Paged prompt states on disk
+
+`TF_KV_PAGE_DISK=1` on every rank opts GLM CUDA into a per-page disk tier when `TF_KV_SHARE=n`
+and `--prompt-cache-disk DIR` are enabled. It is off by default pending device replay.
+The tier saves each rank's exact KV pages and recurrence state. It reads queued
+requests ahead, extends the available prefix, and recomputes any cut with a missing
+or invalid file. Checkpoint content, serving code, kernels, device and driver,
+arithmetic settings, chunk schedule and exact optional cache salt separate files.
+
+File writes run on a background thread. Disk cap, daily-write cap and free-space
+floor use the existing learned-cache budgets. Incomplete staging yields to request
+memory pressure. The prompt-cache log counts restored cuts and misses from missing
+pages, key mismatch, budget, corrupt files and I/O errors. Host KV pages remain
+unsupported by this opt-in. The whole-state disk image path and other families'
+existing disk caches retain their own rules. Like the paged backend cache itself,
+this tier is outside the shared cache-flush endpoint; that endpoint returns 501.
+Stop serving before removing this tier's files.
