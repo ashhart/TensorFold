@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 on Metal: decode runs its six attention projections as one dispatch over the six output segments, each row computed exactly as by its own projection; on an M3 Ultra Inkling 2 Mini decodes 3% faster at one stream and about 1% faster at four, with every token unchanged (#5005). Thanks to @gilby.
+
 - Flash Next on CUDA: Living Weights lessons train again. A training pass's kept read-out had too little scratch since the prompt scratch was sized by use, so every lesson stopped at its first training pass with `UnexpectedTensor` and kept nothing; serving is unchanged.
 
 - HIP: Inkling 2 dense bf16 projections under HIP-DOT-Q4, with their kernel contract; Inkling 2 HIP modules share one family module. Thanks @AbrahamCete.
