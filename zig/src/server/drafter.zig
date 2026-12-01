@@ -14,9 +14,9 @@ pub fn modelType(config: json.Value) ?[]const u8 {
     return t.str();
 }
 
-/// A drafter made for one family and shape: the target's hidden size and layer count.
-const Known = struct { model_type: []const u8, hidden: i64, layers: i64, repo: []const u8 };
-const known_drafters = [_]Known{.{ .model_type = "qwen3_5", .hidden = 5120, .layers = 64, .repo = "z-lab/Qwen3.8-27B-DFlash2" }};
+/// A drafter made for one family and shape: the target's hidden size and layer count, and the target to pull with it.
+const Known = struct { model_type: []const u8, hidden: i64, layers: i64, repo: []const u8, target: []const u8 };
+const known_drafters = [_]Known{.{ .model_type = "qwen3_5", .hidden = 5120, .layers = 64, .repo = "z-lab/Qwen3.8-27B-DFlash2", .target = "TensorFold/Qwen3.8-27B-MLX-4bit" }};
 
 /// The repo ID of the drafter made for this checkpoint's family and shape (Qwen3.8-27B's DFlash2), else null.
 pub fn knownDrafter(config: json.Value) ?[]const u8 {
@@ -31,6 +31,25 @@ pub fn knownDrafter(config: json.Value) ?[]const u8 {
         }
     }
     return null;
+}
+
+/// A DFlash2 drafter's folder (config.json has dflash_config) given as the model: the line serve refuses it with.
+pub fn servedAsModel(a: std.mem.Allocator, io: std.Io, model: []const u8, dir: []const u8) !?[]const u8 {
+    const bytes = @import("checkpoint_config").optional(a, io, dir) orelse return null;
+    const parsed = try json.parse(a, bytes);
+    if (parsed != .ok or parsed.ok.get("dflash_config") == null) return null;
+    const at_root = try std.fs.path.join(a, &.{ dir, "tokenizer.json" });
+    const in_folder = try std.fs.path.join(a, &.{ dir, "tokenizer", "tokenizer.json" });
+    const has = for ([_][]const u8{ at_root, in_folder }) |p| {
+        if (std.Io.Dir.cwd().access(io, p, .{})) |_| break true else |_| {}
+    } else false;
+    const missing = if (has) "" else try std.fmt.allocPrint(a, " and holds no tokenizer ({s} or {s})", .{ at_root, in_folder });
+    for (known_drafters) |d| {
+        const cached = try std.mem.concat(a, u8, &.{ "models--", try std.mem.replaceOwned(u8, a, d.repo, "/", "--") });
+        if (!std.mem.eql(u8, model, d.repo) and std.mem.indexOf(u8, dir, cached) == null) continue;
+        return try std.fmt.allocPrint(a, "{s} is a DFlash2 drafter, not a model{s}: tensorfold pull {s}, then tensorfold serve {s} --drafter {s}", .{ model, missing, d.target, d.target, model });
+    }
+    return try std.fmt.allocPrint(a, "{s} is a DFlash2 drafter, not a model{s}: serve the model it drafts for with --drafter {s}", .{ model, missing, model });
 }
 
 /// The drafter's directory and the name it was given; `automatic` when serve took it from the table by itself.
