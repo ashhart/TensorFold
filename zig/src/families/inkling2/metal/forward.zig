@@ -459,7 +459,13 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         const next_v: ?*const layer_plan.Visit = if (vi + 1 < visits.len) &visits[vi + 1] else null;
         try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .attention, vi);
         try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, trace, &scope, vi);
-        if (trace == null and commit.pieceBoundary(vi, visits.len, m.commit_visits)) try commit.submit(mtl, &committed, &cb, &e, m.queue, true);
+        if (trace == null and commit.pieceBoundary(vi, visits.len, m.commit_visits)) {
+            try commit.submit(mtl, &committed, &cb, &e, m.queue, true);
+            for (segments) |seg| if (seg.cache.pending != null) {
+                seg.cache.conv_backed_up = true;
+            };
+            if (use_fused_conv) conv.declareConvResources(e, s, segments);
+        }
     }
     try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .head, 0);
     if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
