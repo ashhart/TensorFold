@@ -190,14 +190,15 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_ollama_chat = std.mem.eql(u8, route, "/api/chat");
     const is_ollama_generate = std.mem.eql(u8, route, "/api/generate");
     const is_ollama_embed = std.mem.eql(u8, route, "/api/embed");
+    const is_ollama_embeddings = std.mem.eql(u8, route, "/api/embeddings");
     const is_ollama_show = std.mem.eql(u8, route, "/api/show");
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_embeddings and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
-    const group: api.load_ledger.RouteGroup = if (is_chat or is_ollama_chat or is_ollama_generate) .chat_completions else if (is_responses) .responses else if (is_anthropic) .messages else if (is_embedding or is_ollama_embed) .embeddings else if (is_speech) .speech else if (std.mem.endsWith(u8, route, "/completions")) .completions else .other;
+    const group: api.load_ledger.RouteGroup = if (is_chat or is_ollama_chat or is_ollama_generate) .chat_completions else if (is_responses) .responses else if (is_anthropic) .messages else if (is_embedding or is_ollama_embed or is_ollama_embeddings) .embeddings else if (is_speech) .speech else if (std.mem.endsWith(u8, route, "/completions")) .completions else .other;
     const is_text = is_ocr or is_speech or is_anthropic or is_responses or is_decisions or is_systemone or is_chat or is_ollama_chat or is_ollama_generate or std.mem.endsWith(u8, route, "/completions");
-    const kind: request_gate.RouteKind = .{ .text = is_text, .embedding = is_embedding or is_ollama_embed, .rerank = is_rerank, .systemone = is_systemone };
+    const kind: request_gate.RouteKind = .{ .text = is_text, .embedding = is_embedding or is_ollama_embed or is_ollama_embeddings, .rerank = is_rerank, .systemone = is_systemone };
     var entered = request_gate.enter(srv, a, conn.key_digest, group, kind);
     defer entered.held.release();
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
@@ -210,6 +211,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (is_ollama_chat) return ollama.chat(srv, conn, a);
     if (is_ollama_generate) return ollama.generate(srv, conn, a);
     if (is_ollama_embed) return ollama.embed(srv, conn, a);
+    if (is_ollama_embeddings) return ollama.embeddingsLegacy(srv, conn, a);
     if (is_ollama_show) return ollama.show(srv, conn, a);
     if (is_slide) return slide.learn(srv, conn, a);
     if (is_slide_consolidate) return @import("slide_memory.zig").consolidate(srv, conn, a);

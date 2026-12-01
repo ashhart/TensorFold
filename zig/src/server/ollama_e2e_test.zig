@@ -500,3 +500,37 @@ test "ollama HTTP: stream takes only true, false or nothing" {
     const absent = try std.fmt.allocPrint(a, "{s}}}", .{prefix});
     try t.expect(statusIs(try h.ask(a, "/api/chat", null, absent), 200));
 }
+
+test "ollama HTTP: legacy /api/embeddings answers in Ollama shape and uses Ollama error shape on refusal" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{ .embed = true };
+    var h: Harness = .{};
+    try h.start(&engine, null);
+    defer h.deinit();
+    const ok_reply = try h.ask(a, "/api/embeddings", null, "{\"model\":\"fake-model\",\"prompt\":\"hello\"}");
+    try t.expect(statusIs(ok_reply, 200));
+    const parsed = json.parse(a, bodyOf(ok_reply)) catch return error.BadJson;
+    try t.expectEqual(@as(usize, 2), parsed.ok.get("embedding").?.array.len);
+    try t.expect(parsed.ok.get("embeddings") == null and parsed.ok.get("object") == null);
+
+    const bad_unknown = try h.ask(a, "/api/embeddings", null, "{\"model\":\"fake-model\",\"prompt\":\"hello\",\"keep_alive\":\"5m\"}");
+    try t.expect(statusIs(bad_unknown, 400));
+    const parsed_err = json.parse(a, bodyOf(bad_unknown)) catch return error.BadJson;
+    const err_val = parsed_err.ok.get("error").?;
+    try t.expect(err_val == .string);
+    try t.expect(std.mem.indexOf(u8, err_val.string, "keep_alive") != null);
+
+    const bad_missing = try h.ask(a, "/api/embeddings", null, "{\"model\":\"fake-model\"}");
+    try t.expect(statusIs(bad_missing, 400));
+    const parsed_miss = json.parse(a, bodyOf(bad_missing)) catch return error.BadJson;
+    try t.expect(parsed_miss.ok.get("error").? == .string);
+
+    for ([_][]const u8{ "{not-json", "[]", "null" }) |bad_body| {
+        const bad_json = try h.ask(a, "/api/embeddings", null, bad_body);
+        try t.expect(statusIs(bad_json, 400));
+        const parsed_bad = json.parse(a, bodyOf(bad_json)) catch return error.BadJson;
+        try t.expect(parsed_bad.ok.get("error").? == .string);
+    }
+}
