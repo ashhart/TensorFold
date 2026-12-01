@@ -88,7 +88,7 @@ fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
     return @ptrCast(k);
 }
 
-/// The last scatter brings the state's own file, words first: every rank seals it then (the words place the head).
+/// The last scatter brings the state's own file, words first: every rank seals it then (the words place its cuts).
 fn scatter(ptr: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, in: []const u8) anyerror!void {
     const e = engineOf(ptr);
     const k: *Kept = @ptrCast(@alignCast(saved));
@@ -98,7 +98,7 @@ fn scatter(ptr: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.
         if (ranges[0].len < img.Words.bytes) return error.DiskWords;
         var x: [img.Words.count]u64 = undefined;
         @memcpy(std.mem.sliceAsBytes(&x), in[0..img.Words.bytes]);
-        try ranks.seal(e, k.id, try ranks.decode(e, x, k.at));
+        try ranks.unseal(e, k, x);
     }
     var pieces: std.ArrayList(img.Piece) = .empty;
     defer pieces.deinit(e.gpa);

@@ -8,8 +8,10 @@ const snapshots = @import("cuda_snapshots.zig");
 const pages = @import("cuda_snapshot_pages.zig");
 const fixture = @import("cuda_disk_image_test.zig");
 const State = @import("cuda_state.zig").State;
+const prompt_cuts = @import("cuda_prompt_cuts.zig");
 const Seq = @import("cuda_engine_types.zig").Seq;
 const Engine = @import("cuda_engine.zig").Engine;
+const Kept = @import("cuda_engine.zig").Kept;
 const t = std.testing;
 
 /// The link's kernel and NCCL: the put kernel records each step's header; a broadcast fails, or brings a rank's bytes.
@@ -87,9 +89,13 @@ const Rig = struct {
         e.mtp = true;
         e.has_drafter = false;
         e.slot = 0;
+        e.io = std.testing.io;
+        e.prompt_profs = @splat(null);
         e.stream = .{ .d = &x.d, .handle = null };
         e.m.glue.put_words = .{ .d = &x.d, .handle = null };
         e.share_pages = false;
+        e.snap_drafter = false; // no DFlash2 ring kept: a disk-read state never carries one
+        e.drafter = null;
         e.next_snap = 1;
         e.announce = 0;
         e.snaps = .empty;
@@ -181,9 +187,53 @@ test "GLM disk ranks: a blank state takes bytes past its words and front only on
     try ranks.copy(x.e, id, 0, buf[0..front], false);
     try t.expectError(error.DiskOrder, ranks.copy(x.e, id, front - 8, buf[0..16], false)); // across the front
     try t.expectError(error.DiskOrder, ranks.copy(x.e, id, front, buf[0..1], true)); // read out, too
-    try snapshots.seal(x.e, id, at - 1, .{ 0, 0 }, 0);
+    try snapshots.seal(x.e, id, at - 1, .{ 0, 0 }, 0, 0);
     try ranks.copy(x.e, id, front - 8, buf[0..16], false);
     try ranks.copy(x.e, id, front, buf[0..1], true);
+}
+
+test "GLM disk ranks: a kept state's words carry the digest of the cuts its pass kept it under" {
+    var x: Rig = undefined;
+    try x.init();
+    defer x.deinit();
+    x.e.drafter = null; // keep reads the drafter only with DRAFT_KEEPWIN on, and this engine holds none
+    const at: u32 = 2048;
+    x.seq.st.pos = at;
+    x.seq.st.pending = 0;
+    x.seq.st.mtp_len = 0;
+    try x.seq.cuts.append(t.allocator, 300); // one request start below `at`: the pass cut off the plain grid
+    defer x.seq.cuts.deinit(t.allocator);
+    const id = try snapshots.keep(x.e);
+    const want = prompt_cuts.below(x.seq.cuts.items, at);
+    try t.expect(want != 0);
+    try t.expectEqual(want, (try ranks.wordsOf(x.e, id)).below); // the words gather writes into the image
+    try t.expectEqual(want, x.e.snaps.get(id).?.below); // the snapshot a second gather reads them off
+}
+
+test "GLM disk ranks: a state read back keeps its file's digest, and resumes only a pass that cuts alike" {
+    var x: Rig = undefined;
+    try x.init();
+    defer x.deinit();
+    const at: u32 = 2348; // a grid point past a request start: the position a warm turn resumes at
+    const cuts = [_]u32{300}; // the pass that kept the state: one start below `at`
+    const kept = prompt_cuts.below(&cuts, at);
+    try t.expect(kept != 0);
+    const id = try ranks.blank(x.e, at);
+    var k: Kept = .{ .id = id, .at = at };
+    const file = image.Words{ .at = at, .mtp_len = 0, .base = 0, .mtp_base = 0, .cur = 0, .world = x.e.share.world, .below = kept };
+    try ranks.unseal(x.e, &k, file.encode()); // what scatter does with the state's own file
+    try t.expectEqual(kept, k.below);
+    try t.expectEqual(kept, x.e.snaps.get(id).?.below);
+    try t.expectEqual(@as(?i64, null), x.e.snaps.get(id).?.drafter_from); // no DFlash2 ring: prefillStart restarts it
+    try t.expect(prompt_cuts.resumes(4 * at, &cuts, at, k.below)); // the same cuts below it: resumed
+    try t.expect(!prompt_cuts.resumes(4 * at, &.{ 700, at }, at, k.below)); // another start below it: refused
+    try t.expect(!prompt_cuts.resumes(4 * at, &cuts, at, 0)); // the digest a read back used to lose: refused
+    const id2 = try ranks.blank(x.e, 4096); // a state on the plain grid round-trips with a zero digest
+    var k2: Kept = .{ .id = id2, .at = 4096 };
+    try ranks.unseal(x.e, &k2, (image.Words{ .at = 4096, .mtp_len = 0, .base = 0, .mtp_base = 0, .cur = 0, .world = x.e.share.world }).encode());
+    try t.expectEqual(@as(u64, 0), k2.below);
+    try t.expect(prompt_cuts.resumes(8192, &.{}, 4096, k2.below)); // the plain grid, as before
+    try t.expect(!prompt_cuts.resumes(8192, &.{ 300, 4096 }, 4096, k2.below)); // a start below it: refused, as before
 }
 
 test "GLM disk ranks: a follower refuses a disk step rank 0 does not send, before its states or the link" {

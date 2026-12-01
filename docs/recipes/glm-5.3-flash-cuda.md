@@ -128,8 +128,10 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
   after a reply longer than 2,048 tokens the next turn resumes inside the reply. The cuts are the ones above (starts
   at least 256 tokens apart), so a resumed turn chunks as a cold one and its tokens are the same; a request that
   arrives stops the warm pass at its next chunk. Kept states then carry DFlash2's context ring on every rank, so a
-  resumed turn drafts from the same window as a fresh one. GLM refuses the switch at startup with `TF_KV_SHARE`
-  above 0 or with `--learn-conversations` (#2404, part of #2396; warm turns #3109).
+  resumed turn drafts from the same window as a fresh one. With `--learn-conversations` each state's disk image keeps
+  its cuts digest, so a turn resumes where its previous turn ended even after a restart (not with `TF_KV_SHARE`, whose
+  paged disk tier keeps no cuts digest); the ring stays in memory, so DFlash2 restarts its context there (#2404, part of
+  #2396; warm turns #3109).
 - `TF_GLM_DENSE_BITS=4` (EXL3 at TP=2, off by default) repacks the BF16 dense layers to 4 bits at load. Decode is
   faster (24.8 to 35.0 tok/s in one user's run), but replies differ from the default, so it is lossy and stays opt-in
   (#1761).

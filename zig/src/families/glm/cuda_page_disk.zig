@@ -38,7 +38,8 @@ fn stateCopy(e: *Engine, id: u64, off_: u64, host_: []u8, out: bool) !void {
         } else {
             const h = std.mem.bytesToValue(Header, host[0..@sizeOf(Header)]);
             if (h.at != s.pos or h.world != e.share.world or h.shared != s.shared or h.shared != h.at / page_rows or h.len == 0 or h.len > s.lease.ids.items.len * snaps.pages.page) return error.PageDiskState;
-            try snaps.seal(e, id, h.mtp, .{ h.base, h.mtp_base }, h.cur);
+            // no cuts digest: request starts with --learn-conversations refuse TF_KV_SHARE (requestStartsAlone)
+            try snaps.seal(e, id, h.mtp, .{ h.base, h.mtp_base }, h.cur, 0);
             if (s.len != h.len) return error.PageDiskState;
         }
         host = host[@sizeOf(Header)..];
