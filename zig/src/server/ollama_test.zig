@@ -87,3 +87,22 @@ test "ollama maps json format and tools, and refuses unknown fields by name" {
         try t.expect(std.mem.indexOf(u8, cx.message, field) != null);
     }
 }
+
+test "ollama legacy /api/embeddings translates prompt and refuses unknown fields by name" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: errors.Cx = .{ .a = a };
+    const mapped = try ollama.legacyEmbedBody(a, body(a, "{\"model\":\"bge-m3\",\"prompt\":\"hello\"}"), &cx);
+    try t.expectEqualStrings("hello", mapped.get("input").?.string);
+    try t.expectEqualStrings("bge-m3", mapped.get("model").?.string);
+    try t.expectError(error.Refused, ollama.legacyEmbedBody(a, body(a, "{\"model\":\"bge-m3\"}"), &cx));
+    try t.expectError(error.Refused, ollama.legacyEmbedBody(a, body(a, "{\"prompt\":123}"), &cx));
+    try t.expectError(error.Refused, ollama.legacyEmbedBody(a, body(a, "{\"model\":123,\"prompt\":\"hi\"}"), &cx));
+    for ([_][]const u8{ "options", "keep_alive", "truncate" }) |field| {
+        cx.message = "";
+        const raw = try std.fmt.allocPrint(a, "{{\"prompt\":\"hi\",\"{s}\":1}}", .{field});
+        try t.expectError(error.Refused, ollama.legacyEmbedBody(a, body(a, raw), &cx));
+        try t.expect(std.mem.indexOf(u8, cx.message, field) != null);
+    }
+}

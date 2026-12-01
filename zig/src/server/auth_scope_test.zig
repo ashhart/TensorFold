@@ -241,3 +241,9 @@ test "auth scopes: one key cannot carry two scope sets, so no full copy shadows 
         try t.expectError(error.KeyFile, auth.Store.init(t.allocator, &.{}, "", file.path, false, &problem));
     }
 }
+
+test "auth scopes: POST /api/embeddings requires inference scope and refuses read-only keys" {
+    try t.expect(scope.allows(.{ .inference = true }, "POST", "/api/embeddings"));
+    try t.expect(!scope.allows(.{ .read = true }, "POST", "/api/embeddings"));
+    try t.expect(scope.allows(scope.full, "POST", "/api/embeddings"));
+}
