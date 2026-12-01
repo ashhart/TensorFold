@@ -71,8 +71,9 @@ class HiveDaemon:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
+            on = self._hive.enabled()
             with self._hive._lock:
-                active = bool(self._hive._config.get("auto_pull") or self._hive._config.get("auto_publish"))
+                active = on and bool(self._hive._config.get("auto_pull") or self._hive._config.get("auto_publish"))
                 cadence = float(self._hive._config.get("idle_cadence_s", 30.0))
             if not active:
                 self._wake.wait(timeout=2.0)
@@ -87,21 +88,21 @@ class HiveDaemon:
             self._wake.clear()
 
     def _is_engine_idle(self, client: httpx.Client, root: str) -> bool:
+        """Idle only when /v1/load shows `running` and `waiting` present and zero; an error or a gap is busy."""
+        from .myelin_synth import load_is_idle
+
         try:
             r = client.get(f"{root}/v1/load", headers=self._hive._engine_headers(), timeout=3.0)
-            if r.status_code == 200:
-                data = r.json()
-                active = int(data.get("active", 0) or data.get("in_flight", 0) or 0)
-                queued = int(data.get("queued", 0) or 0)
-                return active == 0 and queued == 0
-        except httpx.HTTPError:
-            return True
-        return True
+            return r.status_code == 200 and load_is_idle(r.json())
+        except (httpx.HTTPError, ValueError):
+            return False
 
     def tick(self, *, force_sync: bool = False) -> dict[str, Any]:
         """Executes one startup/idle Hive cycle with strict rolling thermal budget."""
-        from .myelin_hive import normalize_backend, normalize_chip, target_matches_live
+        from .myelin_hive import OFF, normalize_backend, normalize_chip, target_matches_live
 
+        if not self._hive.enabled():
+            return {"ok": False, "error": OFF}
         now_s = time.monotonic()
         now_ms = int(time.time() * 1000)
         root = self._hive._engine_root().rstrip("/")
