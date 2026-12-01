@@ -101,8 +101,9 @@ pub fn globalRing(capacity: usize) usize {
     return std.mem.alignForward(usize, capacity, global_step);
 }
 
-pub fn scoreBytes(capacity: usize) u64 {
-    return @import("dspark_units.zig").scoreBytes(capacity);
+/// The tensor-unit attention's partial store at `capacity`; a GPU without the units allocates none and charges 0.
+pub fn scoreBytes(capacity: usize, units: bool) u64 {
+    return if (units) @import("dspark_units.zig").scoreBytes(capacity) else 0;
 }
 
 /// Two sliding layers hold two fixed K/V rings; layer 1 holds two global K/V rings.
@@ -286,7 +287,7 @@ test "DSpark stream accounting includes sliding and global context without atten
     try std.testing.expectEqual(@as(u64, 9_437_184 + 4608), laneFixedBytes());
     try std.testing.expectEqual(laneFixedBytes() + 128 * 4096, laneBytes(1));
     try std.testing.expectEqual(laneFixedBytes() + 1152 * 4096, laneBytes(1025));
-    try std.testing.expectEqual(@as(u64, 0), scoreBytes(1024));
+    try std.testing.expectEqual(@as(u64, 0), scoreBytes(1024, false));
     try std.testing.expect(Snap.bytes(0) >= exactSnapBytes(0, false));
     try std.testing.expect(Snap.bytes(1) >= exactSnapBytes(0, true));
     try std.testing.expect(Snap.bytes(1024) >= exactSnapBytes(1024, false));
