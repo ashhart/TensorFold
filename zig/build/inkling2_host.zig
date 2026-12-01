@@ -2,6 +2,10 @@
 const std = @import("std");
 
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8) *std.Build.Module {
+    return moduleWith(b, target, optimize, root, "zig/src/metal/metal.zig");
+}
+
+pub fn moduleWith(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8, metal_root: []const u8) *std.Build.Module {
     const m = b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = optimize, .link_libc = true });
     const dir = "zig/src/core/";
     const tokenizer = b.createModule(.{ .root_source_file = b.path(dir ++ "tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -12,7 +16,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     core.addImport("living", b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     m.addImport("core", core);
     m.addImport("template", b.createModule(.{ .root_source_file = b.path(dir ++ "template/template.zig"), .target = target, .optimize = optimize, .link_libc = true }));
-    const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = target, .optimize = optimize });
+    const metal = b.createModule(.{ .root_source_file = b.path(metal_root), .target = target, .optimize = optimize });
     if (target.result.os.tag == .macos) {
         metal.linkFramework("Metal", .{});
         metal.linkFramework("Foundation", .{});
@@ -62,13 +66,13 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     }) }));
     b.step("test-metal-threadgroup-source-host", "Complete Inkling and masked-prompt Metal sources have one reservation per declaration").dependOn(&sources.step);
     test_step.dependOn(&sources.step);
-    const owners = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .debug, "zig/inkling2_source_owners_host.zig") }));
+    const owners = b.addRunArtifact(b.addTest(.{ .root_module = moduleWith(b, target, .debug, "zig/inkling2_source_owners_host.zig", "zig/src/metal/metal.zig") }));
     b.step("test-inkling2-source-owners-host", "Family and legacy Metal exports share one checked source owner without an SDK").dependOn(&owners.step);
     test_step.dependOn(&owners.step);
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/families/inkling2/host_test.zig") }));
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = moduleWith(b, target, .Debug, "zig/src/families/inkling2/host_test.zig", "zig/src/metal/metal.zig") }));
     b.step("test-inkling2-host", "Inkling 2 family package: config, weight map, layer plan, chat template and tokenizer").dependOn(&run.step);
     test_step.dependOn(&run.step);
-    const reset = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_reset_production_host_test.zig"), .filters = &.{"production reset "} }));
+    const reset = b.addRunArtifact(b.addTest(.{ .root_module = moduleWith(b, target, .Debug, "zig/src/inkling2_reset_production_host_test.zig", "zig/src/metal/metal.zig"), .filters = &.{"production reset "} }));
     b.step("test-inkling2-reset-production-host", "Inkling 2 reset constructor and cached AR wrappers with independent scalar output checks").dependOn(&reset.step);
     test_step.dependOn(&reset.step);
     const explain = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_explain_host_test.zig") }));
@@ -82,15 +86,19 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     b.step("test-inkling2-profile-host", "Inkling 2 profiler counters and unchanged disabled recording-Metal sequence").dependOn(&profile_run.step);
     test_step.dependOn(&profile_run.step);
 
+    const order = b.addRunArtifact(b.addTest(.{ .root_module = moduleWith(b, target, .Debug, "zig/inkling2_forward_order_test.zig", "zig/inkling2_order_recording_metal.zig"), .filters = &.{"Inkling"} }));
+    b.step("test-inkling2-forward-order-host", "Inkling 2 one-row recording-Metal producer barriers and synchronous GPU draw controls").dependOn(&order.step);
+    test_step.dependOn(&order.step);
+
     // The metal module reaches Darwin-only std.c, so these tests run on macOS only, like main's Metal steps.
     if (target.result.os.tag == .macos) {
-        const metal_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_metal_host_test.zig") }));
+        const metal_run = b.addRunArtifact(b.addTest(.{ .root_module = moduleWith(b, target, .Debug, "zig/src/inkling2_metal_host_test.zig", "zig/src/metal/metal.zig") }));
         b.step("test-inkling2-metal-host", "Inkling 2 Mini Metal launch plans and arithmetic references").dependOn(&metal_run.step);
         test_step.dependOn(&metal_run.step);
-        const media_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_media_checks.zig") }));
+        const media_run = b.addRunArtifact(b.addTest(.{ .root_module = moduleWith(b, target, .Debug, "zig/src/inkling2_media_checks.zig", "zig/src/metal/metal.zig") }));
         media_run.has_side_effects = true;
         b.step("test-inkling2-media-metal", "Inkling 2 Mini image tower on this GPU: kernels, tower fixtures and the original checkpoint").dependOn(&media_run.step);
-        const tfq4_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_tfq4_metal_checks.zig") }));
+        const tfq4_run = b.addRunArtifact(b.addTest(.{ .root_module = moduleWith(b, target, .Debug, "zig/src/inkling2_tfq4_metal_checks.zig", "zig/src/metal/metal.zig") }));
         tfq4_run.has_side_effects = true;
         b.step("test-inkling2-tfq4-metal", "Inkling 2 Mini Metal TFQ4 dense (kind 0/2/3, 2b/225b) & hybrid TFPW MoE GPU parity").dependOn(&tfq4_run.step);
         const exl3_parity_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_exl3_parity_metal_checks.zig") }));
@@ -100,7 +108,7 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         exl3_decode_run.has_side_effects = true;
         b.step("test-inkling2-exl3-decode-metal", "Inkling 2 Mini EXL3 2D/SLC prefill decode equals mapped_state_u32 for K=2,3,4 on this GPU").dependOn(&exl3_decode_run.step);
     }
-    const native = b.addObject(.{ .name = "inkling2-native", .root_module = module(b, target, .Debug, "zig/inkling2_native_compile.zig") });
+    const native = b.addObject(.{ .name = "inkling2-native", .root_module = moduleWith(b, target, .Debug, "zig/inkling2_native_compile.zig", "zig/src/metal/metal.zig") });
     _ = native.getEmittedBin();
     b.step("compile-inkling2-native-host", "Analyze the actual Inkling 2 Mini native opener without shaders or devices").dependOn(&native.step);
     test_step.dependOn(&native.step);

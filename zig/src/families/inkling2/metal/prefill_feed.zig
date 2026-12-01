@@ -8,6 +8,8 @@ const img = @import("images.zig");
 const chunks = @import("prefill_chunks.zig");
 
 pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !void {
+    try self.settleCommit();
+    try cache.ensureUsable();
     var batch: chunks.Batch(mtl, st.Scratch) = .{ .gpa = self.gpa };
     defer batch.deinit();
     const enabled = self.prefill_chunks;
