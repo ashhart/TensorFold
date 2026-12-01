@@ -189,8 +189,9 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "flashnext penalties ")) {
         if (!assemble) return undefined;
-        text = tf.metal_penalties.source;
-    } else if (std.mem.startsWith(u8, d.name, "flashnext FSR ")) {
+        return .{ .decl = d, .function = fun, .here = tf.metal_penalties.source, .pre_m5 = tf.metal_penalties.source };
+    }
+    if (std.mem.startsWith(u8, d.name, "flashnext FSR ")) {
         if (!assemble) return undefined;
         const fsr = try tf.flashnext_fsr_contract.source(a, fun);
         const pre = if (fsr.fragments) try preM5(a, "", fsr.text) else fsr.text;
