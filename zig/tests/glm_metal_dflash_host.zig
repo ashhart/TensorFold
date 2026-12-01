@@ -345,7 +345,25 @@ test "a cache hit's drafter context starts where the restored pass does, its ses
 }
 
 test "the per-stream policy: prompts past 32768 use the MTP head, inclusive bound allows 32768" {
-    const P = tf.glm.metal_dflash_rounds.Policy;
+    const rounds = tf.glm.metal_dflash_rounds;
+    const P = rounds.Policy;
+    const env = @import("sys").env;
+    const name = "TF_GLM_DFLASH_MAX_CTX";
+    _ = env.unsetenv(name);
+    defer _ = env.unsetenv(name);
+    try std.testing.expectEqual(@as(u64, 32768), try rounds.maxCtx());
+    _ = env.setenv(name, " \t", 1);
+    try std.testing.expectEqual(@as(u64, 32768), try rounds.maxCtx());
+    _ = env.setenv(name, "0", 1);
+    try std.testing.expectEqual(@as(u64, 0), try rounds.maxCtx());
+    try std.testing.expect((P{ .max_ctx = try rounds.maxCtx() }).ok(1 << 40));
+    _ = env.setenv(name, "8192", 1);
+    try std.testing.expectEqual(@as(u64, 8192), try rounds.maxCtx());
+    _ = env.setenv(name, "32k", 1);
+    try std.testing.expectError(error.InvalidEnvironment, rounds.maxCtx());
+    const why = try @import("sys").environment.describe(std.testing.allocator, name, "32k");
+    defer std.testing.allocator.free(why);
+    try std.testing.expectEqualStrings("TF_GLM_DFLASH_MAX_CTX=\"32k\": expected a whole prompt length past which Metal streams draft with the MTP head (default 32768; 0: DFlash2 at every length)", why);
     try std.testing.expectEqual(@as(u64, 32768), (P{}).max_ctx);
     try std.testing.expect((P{}).ok(32768));
     try std.testing.expect(!(P{}).ok(32769));
