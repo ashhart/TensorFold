@@ -28,6 +28,7 @@ pub fn pieceCount(visits: usize, piece: u8) usize {
 pub fn Set(comptime M: type) type {
     return struct {
         const Self = @This();
+        const Failure = @typeInfo(@TypeOf(M.CommandBuffer.failure)).@"fn".return_type.?;
         buffers: [max_pieces]M.CommandBuffer = undefined,
         len: usize = 0,
 
@@ -46,8 +47,8 @@ pub fn Set(comptime M: type) type {
         }
 
         /// Waits in queue order, reports the first failure, and releases every retained piece once.
-        pub fn wait(s: *Self) ?[*:0]const u8 {
-            var failure: ?[*:0]const u8 = null;
+        pub fn wait(s: *Self) Failure {
+            var failure: Failure = null;
             for (s.buffers[0..s.len]) |cb| {
                 cb.wait();
                 if (failure == null) failure = cb.failure();
