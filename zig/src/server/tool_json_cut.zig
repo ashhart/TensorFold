@@ -16,7 +16,7 @@ const argument_keys = [_][]const u8{ "arguments", "args", "parameters" };
 pub fn cutCalls(a: Allocator, text: []const u8, tools: []const Value) Allocator.Error!?[]Value {
     const start = tool_parse.openCall(text) orelse return null;
     const cut = try cutCall(a, text[start + "<tool_call>".len ..], tools) orelse return null;
-    const before = (try tool_parse.parse(a, text[0..start], tools, null)).calls orelse &.{};
+    const before = (try tool_parse.parseEnvelopes(a, text[0..start], tools, null)).calls orelse &.{};
     return try std.mem.concat(a, Value, &.{ before, &.{cut} });
 }
 
