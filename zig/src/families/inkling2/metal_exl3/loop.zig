@@ -168,6 +168,10 @@ pub const Pipelines = struct {
         p.messages_rms.deinit();
         p.* = undefined;
     }
+
+    pub fn canOtf(p: *const Pipelines) bool {
+        return p.messages_weights != null and p.gates_zeta_r4_otf != null and p.blend_64x96_otf != null;
+    }
 };
 
 fn bind(e: mtl.ComputeEncoder, refs: []const Ref) void {
@@ -336,7 +340,7 @@ pub fn canPrefillNormFuse(p: *const Pipelines) bool {
 }
 
 pub fn useOtf(p: *const Pipelines, rows: u32) bool {
-    return rows > 64 and p.messages_weights != null and p.gates_zeta_r4_otf != null and p.blend_64x96_otf != null;
+    return rows > 64 and p.canOtf();
 }
 
 /// Fused RMS + 48-entry softmax weights (float2 per entry) written into compact msg_w and rms_inv.
