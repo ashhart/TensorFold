@@ -1,0 +1,1 @@
+- Hy4-flash on CUDA: the memory estimate sizes the NVFP4 build as it loads (45.98 GiB a rank at TP=2, was 74.80 GiB), so admission and the cache budget read the right weights (#5837).
