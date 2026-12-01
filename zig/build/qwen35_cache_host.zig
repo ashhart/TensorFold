@@ -13,6 +13,8 @@ pub fn tests(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "metal", .module = recording }, .{ .name = "qwen35_family", .module = family } },
     });
+    const threadgroup = b.createModule(.{ .root_source_file = b.path("zig/src/qwen35_threadgroup_test.zig"), .target = b.graph.host, .imports = &.{.{ .name = "qwen35_family", .module = family }} });
+    b.step("test-qwen35-metal-threadgroup-host", "Every library the Qwen3.5 engine loads declares threadgroup arrays in kernels only (M3 refuses others)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = threadgroup })).step);
     b.step("test-qwen35-metal-schedule-host", "Actual Qwen concurrent forward recording, serial opt-out and planted missing-barrier control").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = schedule })).step);
     const native_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) {
