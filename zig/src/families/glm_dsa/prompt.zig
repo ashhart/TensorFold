@@ -53,6 +53,8 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
     const hid = m.c.hidden;
     const nh = m.c.localHeads();
     const v = &m.vocab;
+    const xh_off4: u32 = @intCast(gpu.prompt_rows * (hid / 4));
+    const atomic_down = rows >= 256 and (@import("sys").environment.read(bool, "TF_GLM_MOE_ATOMIC", true) catch true);
     {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -61,7 +63,9 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
         if (m.c.isFirstStage()) m.embedTokens(enc, .{ .buf = q.ids }, .{ .buf = q.h }, rows) else m.pair.pipeRecv(enc, .{ .buf = q.h }, rows, hid);
         enc.barrier();
         const L0 = &m.layers[0];
-        kn.addRms(&m.K.k, enc, .{ .buf = q.h }, .{ .buf = q.h }, L0.k.at(L0.w.in_norm), m.glue(hid, hid), .{ .buf = q.x }, rows);
+        var g0 = m.glue(hid, hid);
+        g0.pad0 = xh_off4;
+        kn.addRms(&m.K.k, enc, .{ .buf = q.h }, .{ .buf = q.h }, L0.k.at(L0.w.in_norm), g0, .{ .buf = q.x }, rows);
         enc.end();
         cb.commit();
         cb.wait();
@@ -72,6 +76,7 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
     const p = m.pair;
     const t = Ref{ .buf = q.rows };
     const loc = m.c.localHalves() * 128;
+    var has_xh: bool = true;
     for (m.layers, 0..) |*L, i| {
         const a = L.w.attn;
         const ma: kn.MlaArgs = .{ .rows = rows, .heads = nh, .slot_keys = s.context, .proj_stride = wt.proj_width, .q_stride = nh * m.c.qHead(), .kvb = a.kvb_w, .kvb_scale = a.kvb_s };
@@ -81,9 +86,9 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
         if (L.w.full) full_layers += 1;
         const next = if (i + 1 < m.layers.len) m.layers[i + 1].k.at(m.layers[i + 1].w.in_norm) else if (m.c.isLastStage()) v.k.at(v.norm) else L.k.at(L.w.in_norm);
         const S = struct {
-            fn dense(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, g: gpu.Groups, x: Ref, y: Ref, r: u32, xs: usize, ys: usize) !void {
+            fn dense(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, g: gpu.Groups, x: Ref, xh: ?Ref, y: Ref, r: u32, xs: usize, ys: usize) !void {
                 if (L_.k.fast_dense) {
-                    try ly.pp.encodeDenseFast(&K.pp, e, x, L_.k.dense64(g), L_.k.dense(g), y, r, xs, ys, true);
+                    try ly.pp.encodeDenseFastXh(&K.pp, e, x, xh, L_.k.dense64(g), L_.k.dense(g), y, r, xs, ys, true);
                 } else {
                     try ly.pp.encodeDense(&K.pp, e, x, L_.k.dense(g), y, r, xs, ys, true);
                 }
@@ -95,15 +100,23 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
                     kn.prep(&K.k, e, .{ .buf = q_.proj }, L_.k.at(L_.w.attn.q_norm), L_.k.at(L_.w.attn.kv_norm), .{ .buf = K.inv }, t_, mp_, .{ .buf = q_.q_resid }, .{ .buf = L_.cache });
                 }
             }
-            fn idxTop(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, t_: Ref, ia_: kn.IndexArgs, lp_: u32) !void {
-                kn.indexTopk(&K.k, e, .{ .buf = q_.qidx }, .{ .buf = q_.proj }, .{ .buf = L_.index_cache.? }, t_, ia_, .{ .buf = q_.score }, .{ .buf = K.inv }, .{ .buf = q_.keys }, lp_);
+            fn idxTop(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, ia_: kn.IndexArgs, pos0_: u32, r_: u32, iq_s: usize) !void {
+                var ir: u32 = 0;
+                while (ir < r_) : (ir += gpu.score_rows) {
+                    const nr = @min(gpu.score_rows, r_ - ir);
+                    var iak = ia_;
+                    iak.rows = nr;
+                    const tk: Ref = .{ .buf = q_.rows, .off = @as(usize, ir) * @sizeOf(kn.Row) };
+                    kn.indexTopk(&K.k, e, .{ .buf = q_.qidx, .off = @as(usize, ir) * iq_s * 4 }, .{ .buf = q_.proj, .off = @as(usize, ir) * wt.proj_width * 4 }, .{ .buf = L_.index_cache.? }, tk, iak, .{ .buf = q_.score }, .{ .buf = K.inv }, .{ .buf = q_.keys }, pos0_ + ir + nr - 1);
+                    if (ir + nr < r_) e.barrier();
+                }
             }
             fn absorbAll(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, ma_: kn.MlaArgs) !void {
                 kn.absorbPrompt(&K.k, e, .{ .buf = q_.qq }, L_.k.bytes, .{ .buf = q_.rows }, ma_, .{ .buf = q_.qlat }, .{ .buf = q_.qrope }, .{ .buf = K.inv });
             }
-            fn attendAll(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, ma_: kn.MlaArgs, nh_: u32, kl_: u32, rp_: u32, r_: u32) !void {
+            fn attendAll(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, ma_: kn.MlaArgs, nh_: u32, kl_: u32, rp_: u32, r_: u32, pos0_: u32) !void {
                 if (r_ >= 32 and nh_ >= 8 and (nh_ % 8 == 0)) {
-                    kn.attendFlash(&K.k, e, .{ .buf = q_.qlat }, .{ .buf = q_.qrope }, .{ .buf = q_.rows }, .{ .buf = q_.keys }, .{ .buf = L_.cache }, ma_, .{ .buf = q_.olat });
+                    kn.attendFlash(&K.k, e, .{ .buf = q_.qlat }, .{ .buf = q_.qrope }, .{ .buf = q_.rows }, .{ .buf = q_.keys }, .{ .buf = L_.cache }, ma_, .{ .buf = q_.olat }, pos0_);
                     return;
                 }
                 const AR = gpu.prompt_attend_rows;
@@ -116,8 +129,8 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
                     e.barrier();
                 }
             }
-            fn addRmsOp(e: mtl.ComputeEncoder, p_: *@import("../../core/pair.zig").Pair, q_: *const gpu.Prompt, w_: Ref, r_: u32, h_: u32, eps_: f32) !void {
-                p_.addRms(e, .{ .buf = q_.h }, w_, .{ .buf = q_.x }, r_, h_, eps_);
+            fn addRmsOp(e: mtl.ComputeEncoder, p_: *@import("../../core/pair.zig").Pair, q_: *const gpu.Prompt, w_: Ref, r_: u32, h_: u32, eps_: f32, xo4: u32, out_xh: *bool) !void {
+                out_xh.* = p_.addRmsMineXh(e, .{ .buf = q_.part }, .{ .buf = q_.h }, w_, .{ .buf = q_.x }, r_, h_, eps_, xo4);
             }
             fn routeOp(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, s_: *const gpu.Scratch, q_: *const gpu.Prompt, c_: *const @import("config.zig").Config, r_: u32) !void {
                 try lp.route(K, L_, s_, q_, e, c_, r_, .{ .buf = q_.x });
@@ -133,29 +146,59 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
                 e.setBuffer(q_.dispatch, 0, 6);
                 e.dispatchGroups(.{ .width = 1 }, .{ .width = 1024 });
             }
-            fn moeGu(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, fa: kn.Fp8MoeArgs) !void {
+            fn moeGu(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, fa: kn.Fp8MoeArgs, use_xh: bool) !void {
                 const fm = L_.fp8_moe.?;
+                var ah = fa;
+                if (use_xh) ah.slots |= 0x10000;
+                const xr = if (use_xh) q_.xhRef(fa.hidden) else Ref{ .buf = q_.x };
                 e.setPipeline(K.k.fp8_moe_prompt_gu);
-                e.setBuffer(q_.x, 0, 0);
+                e.setBuffer(xr.buf, xr.off, 0);
                 e.setBuffer(fm.gate_w, 0, 1);
                 e.setBuffer(fm.gate_s, 0, 2);
                 e.setBuffer(fm.up_w, 0, 3);
                 e.setBuffer(fm.up_s, 0, 4);
                 e.setBuffer(q_.jobs, 0, 5);
                 e.setBuffer(q_.members, 0, 6);
-                e.setValue(fa, 7);
+                e.setValue(ah, 7);
                 e.setBuffer(q_.act, 0, 8);
                 e.dispatchIndirect(q_.dispatch, 0, .{ .width = 128 });
             }
-            fn moeDown(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, fa: kn.Fp8MoeArgs, o_: Ref) !void {
+            fn moeDown(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, q_: *const gpu.Prompt, fa: kn.Fp8MoeArgs, o_: Ref, use_xh: bool, atom: bool) !void {
                 const fm = L_.fp8_moe.?;
+                var ah = fa;
+                if (use_xh) ah.slots |= 0x10000;
+                if (atom) {
+                    const n4: u32 = (fa.rows * fa.hidden) / 4;
+                    e.setPipeline(K.k.zero_f32);
+                    e.setBuffer(o_.buf, o_.off, 0);
+                    e.setValue(n4, 1);
+                    e.dispatchGroups(.{ .width = (n4 + 255) / 256 }, .{ .width = 256 });
+                    e.barrier();
+                    e.setPipeline(K.k.fp8_moe_prompt_down_atomic);
+                    e.setBuffer(q_.act, 0, 0);
+                    e.setBuffer(fm.down_w, 0, 1);
+                    e.setBuffer(fm.down_s, 0, 2);
+                    e.setBuffer(q_.jobs, 0, 3);
+                    e.setBuffer(q_.members, 0, 4);
+                    e.setValue(ah, 5);
+                    e.setBuffer(q_.wts, 0, 6);
+                    e.setBuffer(o_.buf, o_.off, 7);
+                    e.dispatchIndirect(q_.dispatch, 16, .{ .width = 128 });
+                    e.barrier();
+                    e.setPipeline(K.k.fp8_moe_add_amx);
+                    e.setBuffer(o_.buf, o_.off, 0);
+                    e.setBuffer(o_.buf, o_.off, 1);
+                    e.setValue([2]u32{ n4, 0 }, 2);
+                    e.dispatchGroups(.{ .width = (n4 + 255) / 256 }, .{ .width = 256 });
+                    return;
+                }
                 e.setPipeline(K.k.fp8_moe_prompt_down);
                 e.setBuffer(q_.act, 0, 0);
                 e.setBuffer(fm.down_w, 0, 1);
                 e.setBuffer(fm.down_s, 0, 2);
                 e.setBuffer(q_.jobs, 0, 3);
                 e.setBuffer(q_.members, 0, 4);
-                e.setValue(fa, 5);
+                e.setValue(ah, 5);
                 e.setBuffer(q_.z, 0, 6);
                 e.dispatchIndirect(q_.dispatch, 16, .{ .width = 128 });
                 e.barrier();
@@ -167,27 +210,28 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
                 e.dispatchGroups(.{ .width = (fa.hidden / 4 + 63) / 64, .height = fa.rows }, .{ .width = 64 });
             }
         };
-        try runStep(queue, &gpu_ms[@backingInt(StageIdx.x_g)], &wall_ms[@backingInt(StageIdx.x_g)], S.dense, .{ &m.K, L, L.groups[ly.Layer.x_g], Ref{ .buf = q.x }, Ref{ .buf = q.proj }, rows, hid, wt.proj_width });
+        const xh_opt: ?Ref = if (has_xh) q.xhRef(hid) else null;
+        try runStep(queue, &gpu_ms[@backingInt(StageIdx.x_g)], &wall_ms[@backingInt(StageIdx.x_g)], S.dense, .{ &m.K, L, L.groups[ly.Layer.x_g], Ref{ .buf = q.x }, xh_opt, Ref{ .buf = q.proj }, rows, hid, wt.proj_width });
         try runStep(queue, &gpu_ms[@backingInt(StageIdx.prep_idx)], &wall_ms[@backingInt(StageIdx.prep_idx)], S.prepIdx, .{ &m.K, L, q, t, mp });
-        try runStep(queue, &gpu_ms[@backingInt(StageIdx.q_b)], &wall_ms[@backingInt(StageIdx.q_b)], S.dense, .{ &m.K, L, L.groups[ly.Layer.q_b_g], Ref{ .buf = q.q_resid }, Ref{ .buf = q.qq }, rows, m.c.q_lora, nh * m.c.qHead() });
+        try runStep(queue, &gpu_ms[@backingInt(StageIdx.q_b)], &wall_ms[@backingInt(StageIdx.q_b)], S.dense, .{ &m.K, L, L.groups[ly.Layer.q_b_g], Ref{ .buf = q.q_resid }, null, Ref{ .buf = q.qq }, rows, m.c.q_lora, nh * m.c.qHead() });
         if (L.w.full and (pos0 + rows - 1 >= m.c.i_topk)) {
-            try runStep(queue, &gpu_ms[@backingInt(StageIdx.wq_b)], &wall_ms[@backingInt(StageIdx.wq_b)], S.dense, .{ &m.K, L, L.groups[ly.Layer.wq_b_g], Ref{ .buf = q.q_resid }, Ref{ .buf = q.qidx }, rows, m.c.q_lora, m.c.i_heads * m.c.i_dim });
-            try runStep(queue, &gpu_ms[@backingInt(StageIdx.idx_topk)], &wall_ms[@backingInt(StageIdx.idx_topk)], S.idxTop, .{ &m.K, L, q, t, ia, pos0 + rows - 1 });
+            try runStep(queue, &gpu_ms[@backingInt(StageIdx.wq_b)], &wall_ms[@backingInt(StageIdx.wq_b)], S.dense, .{ &m.K, L, L.groups[ly.Layer.wq_b_g], Ref{ .buf = q.q_resid }, null, Ref{ .buf = q.qidx }, rows, m.c.q_lora, m.c.i_heads * m.c.i_dim });
+            try runStep(queue, &gpu_ms[@backingInt(StageIdx.idx_topk)], &wall_ms[@backingInt(StageIdx.idx_topk)], S.idxTop, .{ &m.K, L, q, ia, pos0, rows, m.c.i_heads * m.c.i_dim });
         }
         try runStep(queue, &gpu_ms[@backingInt(StageIdx.absorb)], &wall_ms[@backingInt(StageIdx.absorb)], S.absorbAll, .{ &m.K, L, q, ma });
-        try runStep(queue, &gpu_ms[@backingInt(StageIdx.attend)], &wall_ms[@backingInt(StageIdx.attend)], S.attendAll, .{ &m.K, L, q, ma, nh, m.c.kv_lora, m.c.rope, rows });
-        try runStep(queue, &gpu_ms[@backingInt(StageIdx.uv_g)], &wall_ms[@backingInt(StageIdx.uv_g)], S.dense, .{ &m.K, L, L.groups[ly.Layer.uv_g], Ref{ .buf = q.olat }, Ref{ .buf = q.o }, rows, nh * m.c.kv_lora, nh * m.c.v_dim });
-        try runStep(queue, &gpu_ms[@backingInt(StageIdx.o_proj)], &wall_ms[@backingInt(StageIdx.o_proj)], S.dense, .{ &m.K, L, L.groups[ly.Layer.o_g], Ref{ .buf = q.o }, p.part(), rows, nh * m.c.v_dim, hid });
-        try runStep(queue, &gpu_ms[@backingInt(StageIdx.add_rms1)], &wall_ms[@backingInt(StageIdx.add_rms1)], S.addRmsOp, .{ p, q, L.k.at(L.w.post_norm), rows, hid, m.c.eps });
-        const o = p.part();
+        try runStep(queue, &gpu_ms[@backingInt(StageIdx.attend)], &wall_ms[@backingInt(StageIdx.attend)], S.attendAll, .{ &m.K, L, q, ma, nh, m.c.kv_lora, m.c.rope, rows, pos0 });
+        try runStep(queue, &gpu_ms[@backingInt(StageIdx.uv_g)], &wall_ms[@backingInt(StageIdx.uv_g)], S.dense, .{ &m.K, L, L.groups[ly.Layer.uv_g], Ref{ .buf = q.olat }, null, Ref{ .buf = q.o }, rows, nh * m.c.kv_lora, nh * m.c.v_dim });
+        try runStep(queue, &gpu_ms[@backingInt(StageIdx.o_proj)], &wall_ms[@backingInt(StageIdx.o_proj)], S.dense, .{ &m.K, L, L.groups[ly.Layer.o_g], Ref{ .buf = q.o }, null, Ref{ .buf = q.part }, rows, nh * m.c.v_dim, hid });
+        try runStep(queue, &gpu_ms[@backingInt(StageIdx.add_rms1)], &wall_ms[@backingInt(StageIdx.add_rms1)], S.addRmsOp, .{ p, q, L.k.at(L.w.post_norm), rows, hid, m.c.eps, xh_off4, &has_xh });
+        const o: Ref = .{ .buf = q.part };
         if (L.w.mlp == .moe and L.fp8_moe != null) {
             const fa: kn.Fp8MoeArgs = .{ .rows = rows, .loc = loc, .hidden = hid, .topk = m.c.topk, .slots = gpu.slots, .experts = m.c.experts, .loc_blocks = m.c.localHalves(), .hid_blocks = hid / 128 };
             try runStep(queue, &gpu_ms[@backingInt(StageIdx.route)], &wall_ms[@backingInt(StageIdx.route)], S.routeOp, .{ &m.K, L, s, q, &m.c, rows });
             try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_jobs)], &wall_ms[@backingInt(StageIdx.moe_jobs)], S.moeJobs, .{ &m.K, q, fa });
-            try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_gu)], &wall_ms[@backingInt(StageIdx.moe_gu)], S.moeGu, .{ &m.K, L, q, fa });
-            try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_down)], &wall_ms[@backingInt(StageIdx.moe_down)], S.moeDown, .{ &m.K, L, q, fa, o });
+            try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_gu)], &wall_ms[@backingInt(StageIdx.moe_gu)], S.moeGu, .{ &m.K, L, q, fa, has_xh and L.k.fast_dense });
+            try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_down)], &wall_ms[@backingInt(StageIdx.moe_down)], S.moeDown, .{ &m.K, L, q, fa, o, has_xh and L.k.fast_dense, atomic_down });
         }
-        try runStep(queue, &gpu_ms[@backingInt(StageIdx.add_rms2)], &wall_ms[@backingInt(StageIdx.add_rms2)], S.addRmsOp, .{ p, q, next, rows, hid, m.c.eps });
+        try runStep(queue, &gpu_ms[@backingInt(StageIdx.add_rms2)], &wall_ms[@backingInt(StageIdx.add_rms2)], S.addRmsOp, .{ p, q, next, rows, hid, m.c.eps, xh_off4, &has_xh });
     }
     if (m.c.rank == 0) {
         const nl: f64 = @floatFromInt(m.layers.len);
@@ -242,7 +286,7 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
                     const m0 = L_.fp8_x[0].?;
                     const m1 = L_.fp8_x[1].?;
                     const m2 = if (L_.fp8_x_n >= 3) L_.fp8_x[2] else null;
-                    const pt: u32 = if (r >= 3 and r <= 5) 4 else if (r == 1) 8 else 16;
+                    const pt: u32 = 4;
                     kn.fast.fp8Gemv3(&K.k.fast_p, e, .{ .buf = s_.x }, L_.k.bytes, .{ .o0 = m0.outs, .o1 = m1.outs, .o2 = if (m2) |x| x.outs else 0, .ins = m0.ins, .rows = r, .x_stride = h, .y_stride = wt.proj_width, .sb_cols = m0.sb_cols, .yc0 = m0.y_col, .yc1 = m1.y_col, .yc2 = if (m2) |x| x.y_col else 0, .g0 = (m0.outs + pt - 1) / pt, .g1 = (m1.outs + pt - 1) / pt, .g2 = if (m2) |x| (x.outs + pt - 1) / pt else 0, .w0 = m0.w, .s0 = m0.s, .w1 = m1.w, .s1 = m1.s, .w2 = if (m2) |x| x.w else 0, .s2 = if (m2) |x| x.s else 0 }, .{ .buf = s_.proj }, null);
                 } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.x }, L_.k.denseFor(L_.groups[ly.Layer.x_g], r), .{ .buf = s_.proj }, r, h, wt.proj_width, true);
             }
@@ -335,7 +379,7 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
                 e.setBuffer(s_.members, 0, 4);
                 e.setValue(fa, 5);
                 e.setBuffer(s_.z, 0, 6);
-                e.dispatchIndirect(s_.dispatch, 16, .{ .width = 256 });
+                e.dispatchIndirect(s_.dispatch, 16, .{ .width = if (fa.rows <= 8) 128 else 256 });
             }
             fn moeCombN(e: mtl.ComputeEncoder, K: *const ly.Kernels, s_: *const gpu.Scratch, fa: kn.Fp8MoeArgs, p_: *@import("../../core/pair.zig").Pair) !void {
                 const pk = p_.packTarget();
@@ -347,7 +391,7 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
                 e.setBuffer(o_.buf, o_.off, 3);
                 e.setValue(pk.info, 4);
                 e.setBuffer(pk.base.buf, pk.base.off, 5);
-                e.dispatchGroups(.{ .width = (fa.hidden / 4 + 31) / 32, .height = fa.rows }, .{ .width = 32 });
+                e.dispatchGroups(.{ .width = (fa.hidden / 4 + 63) / 64, .height = fa.rows }, .{ .width = 64 });
             }
             fn denseMlpOp(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, s_: *const gpu.Scratch, c_: *const @import("config.zig").Config, r_: u32, p_: *@import("../../core/pair.zig").Pair) !void {
                 const pk = p_.packTarget();
@@ -399,20 +443,23 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
 }
 
 /// One decoder layer for the window's rows (consecutive positions from pos0): the TP exchanges cover them all.
-fn layer(m: *Model, L: *const ly.Layer, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.ComputeEncoder, rows: u32, pos0: u32, table: mtl.Buffer, next: Ref) !void {
+fn layer(m: *Model, L: *const ly.Layer, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.ComputeEncoder, rows: u32, pos0: u32, table: Ref, next: Ref, has_xh: *bool, atomic_down: bool) !void {
     const p = m.pair;
     const hid = m.c.hidden;
-    try lp.attention(&m.K, L, s, q, e, &m.c, rows, pos0, table, .{ .buf = q.x }, p.part());
+    const xh_off4: u32 = @intCast(gpu.prompt_rows * (hid / 4));
+    const part: Ref = .{ .buf = q.part };
+    try lp.attention(&m.K, L, s, q, e, &m.c, rows, pos0, table, .{ .buf = q.x }, if (has_xh.*) q.xhRef(hid) else null, part, m.amx);
     e.barrier();
-    p.addRms(e, .{ .buf = q.h }, L.k.at(L.w.post_norm), .{ .buf = q.x }, rows, hid, m.c.eps);
+    has_xh.* = p.addRmsMineXh(e, part, .{ .buf = q.h }, L.k.at(L.w.post_norm), .{ .buf = q.x }, rows, hid, m.c.eps, xh_off4);
     e.barrier();
-    const o = p.part();
+    const xh_m: ?Ref = if (has_xh.*) q.xhRef(hid) else null;
     if (L.w.mlp == .moe) {
+        const sh_seq = lp.kickSharedMoe(&m.K, L, e, &m.c, rows, .{ .buf = q.x }, m.amx);
         try lp.route(&m.K, L, s, q, e, &m.c, rows, .{ .buf = q.x });
-        try lp.experts(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, o);
-    } else try lp.denseMlp(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, o);
+        try lp.experts(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, xh_m, part, atomic_down, m.amx, sh_seq);
+    } else try lp.denseMlp(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, xh_m, part);
     e.barrier();
-    p.addRms(e, .{ .buf = q.h }, next, .{ .buf = q.x }, rows, hid, m.c.eps);
+    has_xh.* = p.addRmsMineXh(e, part, .{ .buf = q.h }, next, .{ .buf = q.x }, rows, hid, m.c.eps, xh_off4);
     e.barrier();
 }
 
@@ -427,6 +474,19 @@ pub fn backbone(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.C
 pub fn backboneTap(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, queue: mtl.Queue, cb: *mtl.CommandBuffer, enc: *mtl.ComputeEncoder, dispatch: mtl.DispatchType, rows: u32, pos0: u32, df2: anytype) !?u64 {
     const hid = m.c.hidden;
     const v = &m.vocab;
+    const env = @import("sys").environment;
+    const atomic_down = rows >= 256 and (env.read(bool, "TF_GLM_MOE_ATOMIC", true) catch true);
+    const use_sp = m.pair.tp >= 3 and rows >= 256 and (hid % 64 == 0) and (env.read(bool, "TF_GLM_PREFILL_SP", true) catch true);
+    const use_2mb = m.pair.tp >= 3 and rows >= 1024 and (hid % 64 == 0) and (env.read(bool, "TF_GLM_PREFILL_2MB", false) catch false);
+    if (use_sp and use_2mb) {
+        return @import("prompt_sp_2mb.zig").backboneTapSp2Mb(m, s, q, queue, cb, enc, dispatch, rows, pos0, atomic_down, df2);
+    }
+    if (use_sp) {
+        return @import("prompt_sp.zig").backboneTapSp(m, s, q, queue, cb, enc, dispatch, rows, pos0, atomic_down, df2);
+    }
+    if (use_2mb) {
+        return @import("prompt_2mb.zig").backboneTap2Mb(m, s, q, queue, cb, enc, dispatch, rows, pos0, atomic_down, df2);
+    }
     if (m.c.isFirstStage()) {
         m.embedTokens(enc.*, .{ .buf = q.ids }, .{ .buf = q.h }, rows);
     } else {
@@ -434,8 +494,11 @@ pub fn backboneTap(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, queue
     }
     enc.barrier();
     const L0 = &m.layers[0];
-    kn.addRms(&m.K.k, enc.*, .{ .buf = q.h }, .{ .buf = q.h }, L0.k.at(L0.w.in_norm), m.glue(hid, hid), .{ .buf = q.x }, rows);
+    var g0 = m.glue(hid, hid);
+    g0.pad0 = @intCast(gpu.prompt_rows * (hid / 4));
+    kn.addRms(&m.K.k, enc.*, .{ .buf = q.h }, .{ .buf = q.h }, L0.k.at(L0.w.in_norm), g0, .{ .buf = q.x }, rows);
     enc.barrier();
+    var has_xh: bool = true;
     var ane_wait: ?u64 = null;
     for (m.layers, 0..) |*L, i| {
         const next = if (i + 1 < m.layers.len)
@@ -444,7 +507,7 @@ pub fn backboneTap(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, queue
             v.k.at(v.norm)
         else
             L.k.at(L.w.in_norm);
-        try layer(m, L, s, q, enc.*, rows, pos0, q.rows, next);
+        try layer(m, L, s, q, enc.*, rows, pos0, .{ .buf = q.rows }, next, &has_xh, atomic_down);
         if (@TypeOf(df2) != @TypeOf(null)) if (df2) |d| {
             const lid = m.c.layer0 + @as(u32, @intCast(i));
             d.tap(enc.*, lid, .{ .buf = q.h }, rows);
@@ -458,35 +521,54 @@ pub fn backboneTap(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, queue
     return ane_wait;
 }
 
-/// The MTP layer over the window's rows: tokens q.ids_mtp, hidden rows m.head.prev, positions pos0 on in q.rows_mtp.
+/// KV-cache-only MTP prompt prefill: populates exact `L.cache` and `L.index_cache` for positions `pos0..pos0+rows`.
 pub fn draft(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.ComputeEncoder, rows: u32, pos0: u32) !void {
     const L = &(m.mtp orelse return error.NoMtpHead);
     const t = L.w.mtp.?;
     const hid = m.c.hidden;
+    const use_sp = m.pair.tp >= 3 and rows >= 256 and t.eh_sharded and (hid % 64 == 0) and (@import("sys").environment.read(bool, "TF_GLM_PREFILL_SP", true) catch true);
+    if (use_sp) {
+        return @import("prompt_sp.zig").draftKvSp(m, s, q, e, rows, pos0);
+    }
+    const xh_off4: u32 = @intCast(gpu.prompt_rows * (hid / 4));
     m.embedTokens(e, .{ .buf = q.ids_mtp }, .{ .buf = q.h }, rows);
     e.barrier();
     kn.addRms(&m.K.k, e, .{ .buf = q.h }, .{ .buf = q.h }, L.k.at(t.enorm), m.glue(hid, 2 * hid), .{ .buf = m.head.cat }, rows);
     kn.addRms(&m.K.k, e, .{ .buf = m.head.prev }, .{ .buf = q.h }, L.k.at(t.hnorm), m.glue(hid, 2 * hid), .{ .buf = m.head.cat, .off = hid * 4 }, rows);
     e.barrier();
+    var has_xh: bool = false;
     if (t.eh_sharded) {
+        const part: Ref = .{ .buf = q.part };
         const count_u4: u32 = (rows * hid) / 4;
         e.setPipeline(m.K.k.zero_f32);
         e.setBuffer(q.h, 0, 0);
         e.setValue(count_u4, 1);
         e.dispatchGroups(.{ .width = (count_u4 + 255) / 256 }, .{ .width = 256 });
         if (L.k.fast_dense and t.eh_bf16_off != 0) {
-            try ly.pp.encodeDenseBf16Fast(&m.K.pp, e, .{ .buf = m.head.cat }, L.k.dense64(L.groups[ly.Layer.eh_g]), L.k.dense(L.groups[ly.Layer.eh_g]), m.pair.part(), rows, 2 * hid, hid, true);
+            try ly.pp.encodeDenseBf16Fast(&m.K.pp, e, .{ .buf = m.head.cat }, L.k.dense64(L.groups[ly.Layer.eh_g]), L.k.dense(L.groups[ly.Layer.eh_g]), part, rows, 2 * hid, hid, true);
         } else {
-            try lp.linear(&m.K, L, e, t.eh, L.groups[ly.Layer.eh_g], .{ .buf = m.head.cat }, 2 * hid, .{ .buf = q.rot }, m.pair.part(), hid, rows);
+            try lp.linear(&m.K, L, e, t.eh, L.groups[ly.Layer.eh_g], .{ .buf = m.head.cat }, 2 * hid, .{ .buf = q.rot }, part, hid, rows);
         }
         e.barrier();
-        m.pair.addRms(e, .{ .buf = q.h }, L.k.at(L.w.in_norm), .{ .buf = q.x }, rows, hid, m.c.eps);
+        has_xh = m.pair.addRmsMineXh(e, part, .{ .buf = q.h }, L.k.at(L.w.in_norm), .{ .buf = q.x }, rows, hid, m.c.eps, xh_off4);
         e.barrier();
     } else {
         try lp.linear(&m.K, L, e, t.eh, L.groups[ly.Layer.eh_g], .{ .buf = m.head.cat }, 2 * hid, .{ .buf = q.rot }, .{ .buf = q.h }, hid, rows);
         e.barrier();
-        kn.addRms(&m.K.k, e, .{ .buf = q.h }, .{ .buf = q.h }, L.k.at(L.w.in_norm), m.glue(hid, hid), .{ .buf = q.x }, rows);
+        var g0 = m.glue(hid, hid);
+        g0.pad0 = xh_off4;
+        kn.addRms(&m.K.k, e, .{ .buf = q.h }, .{ .buf = q.h }, L.k.at(L.w.in_norm), g0, .{ .buf = q.x }, rows);
+        has_xh = true;
         e.barrier();
     }
-    try layer(m, L, s, q, e, rows, pos0, q.rows_mtp, L.k.at(t.head_norm));
+    const a = L.w.attn;
+    try lp.encodeDenseXhPub(&m.K, L, e, L.groups[ly.Layer.x_g], .{ .buf = q.x }, if (has_xh) q.xhRef(hid) else null, .{ .buf = q.proj }, rows, hid, wt.proj_width);
+    e.barrier();
+    const mp: kn.MlaArgs = .{ .rows = rows, .heads = m.c.localHeads(), .slot_keys = s.context, .proj_stride = wt.proj_width, .q_stride = m.c.q_lora, .kvb = a.kvb_w, .kvb_scale = a.kvb_s };
+    if (L.w.full) {
+        kn.prepFull(&m.K.k, e, .{ .buf = q.proj }, L.k.at(a.q_norm), L.k.at(a.kv_norm), .{ .buf = m.K.inv }, .{ .buf = q.rows_mtp }, mp, .{ .buf = q.q_resid }, .{ .buf = L.cache }, L.k.at(a.k_norm), L.k.at(a.k_bias), .{ .buf = L.index_cache.? }, null);
+    } else {
+        kn.prep(&m.K.k, e, .{ .buf = q.proj }, L.k.at(a.q_norm), L.k.at(a.kv_norm), .{ .buf = m.K.inv }, .{ .buf = q.rows_mtp }, mp, .{ .buf = q.q_resid }, .{ .buf = L.cache });
+    }
+    e.barrier();
 }

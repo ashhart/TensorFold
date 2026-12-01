@@ -142,7 +142,7 @@ pub const Drafter = struct {
             .ctx_v = try device.buffer(@as(usize, gpu.prompt_rows) * kv_dim_loc * 4, sh),
             .ids = try device.buffer(block_size * 4, sh),
             .resid = try device.buffer(block_size * c.hidden * 4, sh),
-            .x = try device.buffer(block_size * c.hidden * 4, sh),
+            .x = try device.buffer(block_size * c.hidden * 6, sh),
             .xc = try device.buffer(block_size * c.hidden * 4, sh),
             .dyn = try device.buffer(block_size * 4 * (c.hidden / c.group) * 4, sh),
             .q = try device.buffer(block_size * q_loc * 4, sh),
@@ -213,18 +213,26 @@ pub const Drafter = struct {
         return null;
     }
 
-    /// Capture target layer post-layer residual `s_h` ([rows, 6144] f32) into this rank's K-slice of `taps_loc`.
+    /// Tail of a prompt chunk inside DFlash2's sliding KV window (capped at `<= 2048` to fit RDMA slot).
+    pub fn promptTail(d: *const Drafter, rows: u32) struct { off: u32, len: u32 } {
+        const lim = @min(d.c.window, 2048);
+        const len = @min(rows, lim);
+        return .{ .off = rows - len, .len = len };
+    }
+
+    /// Capture target layer post-layer residual `s_h` ([rows, 6144] f32) tail into this rank's K-slice of `taps_loc`.
     pub fn tap(d: *const Drafter, e: mtl.ComputeEncoder, layer: u32, s_h: Ref, rows: u32) void {
         const ti = d.tapIndex(layer) orelse return;
         const tap_lo = ti * d.c.hidden;
         const ov_lo = @max(tap_lo, d.k_lo);
         const ov_hi = @min(tap_lo + d.c.hidden, d.k_lo + d.k_loc);
         if (ov_lo >= ov_hi) return;
+        const tl = d.promptTail(rows);
         e.setPipeline(d.pipes.tap);
-        e.setBuffer(s_h.buf, s_h.off, 0);
+        e.setBuffer(s_h.buf, s_h.off + @as(usize, tl.off) * d.c.hidden * 4, 0);
         e.setBuffer(d.taps_loc, 0, 1);
-        e.setValue(TapArgs{ .rows = rows, .hidden = d.c.hidden, .k_lo = d.k_lo, .k_loc = d.k_loc, .tap_idx = ti }, 2);
-        e.dispatchThreads(.{ .width = ov_hi - ov_lo, .height = rows }, .{ .width = 256 });
+        e.setValue(TapArgs{ .rows = tl.len, .hidden = d.c.hidden, .k_lo = d.k_lo, .k_loc = d.k_loc, .tap_idx = ti }, 2);
+        e.dispatchThreads(.{ .width = ov_hi - ov_lo, .height = tl.len }, .{ .width = 256 });
     }
 
     fn gemv(d: *const Drafter, e: mtl.ComputeEncoder, x_ref: Ref, w: mtl.Buffer, out: Ref, rows: u32, K: u32, N: u32, in_bf16: bool, pack_info: [4]u32, pack_base: ?Ref) void {
@@ -257,17 +265,20 @@ pub const Drafter = struct {
             e.setBuffer(q.s, 0, 2);
             e.setValue(args, 3);
             e.setBuffer(out.buf, out.off, 4);
+            e.setBuffer(d.meta, 0, 5);
             e.dispatchGroups(.{ .width = N / 2 }, .{ .width = 256 });
             return;
         }
-        if (in_mode == 2 and pack_base == null and (N % 16 == 0) and (K % 512 == 0)) {
+        if (in_mode == 2 and (rows & 0xF) == block_size and (rows & 0x100) == 0 and (N % 16 == 0) and (K % 512 == 0)) {
             e.setPipeline(d.pipes.q8_gemv_q2_xh);
             e.setBuffer(x_ref.buf, x_ref.off, 0);
             e.setBuffer(q.w, 0, 1);
             e.setBuffer(q.s, 0, 2);
             e.setValue(args, 3);
             e.setBuffer(out.buf, out.off, 4);
-            e.dispatchGroups(.{ .width = N / 16 }, .{ .width = 256 });
+            const pb = pack_base orelse out;
+            e.setBuffer(pb.buf, pb.off, 5);
+            e.dispatchGroups(.{ .width = N / 16 }, .{ .width = 128 });
             return;
         }
         e.setPipeline(d.pipes.q8_gemv);
@@ -278,21 +289,23 @@ pub const Drafter = struct {
         e.setBuffer(out.buf, out.off, 4);
         const pb = pack_base orelse out;
         e.setBuffer(pb.buf, pb.off, 5);
+        e.setBuffer(d.meta, 0, 6);
         e.dispatchGroups(.{ .width = (N + 15) / 16 }, .{ .width = 256 });
     }
 
-    /// Launch async 32-core ANE `fc` right after target layer 75 during prompt prefill; returns wait val.
+    /// Launch async 32-core ANE `fc` right after target layer 75 during prompt prefill (tail `<= 520` rows!).
     pub fn startAneFc(d: *Drafter, queue: mtl.Queue, cb: *mtl.CommandBuffer, enc: *mtl.ComputeEncoder, dispatch: mtl.DispatchType, rows: u32) ?u64 {
         const a = d.ane orelse return null;
-        if (a.failed.load(.acquire) or rows < 64 or rows > ane_mod.max_slices * ane_mod.slice_rows) return null;
+        const len = d.promptTail(rows).len;
+        if (a.failed.load(.acquire) or len < 64 or len > ane_mod.max_slices * ane_mod.slice_rows) return null;
         enc.barrier();
-        const used = (rows + ane_mod.slice_rows - 1) / ane_mod.slice_rows;
+        const used = (len + ane_mod.slice_rows - 1) / ane_mod.slice_rows;
         enc.setPipeline(d.pipes.ane_pack);
         for (0..a.chunks) |c| {
             for (0..used) |sl| {
                 enc.setBuffer(d.taps_loc, 0, 0);
                 enc.setBuffer(a.inputs[c][sl].buffer, 0, 1);
-                enc.setValue(AneArgs{ .rows = rows, .channels = ane_mod.chunk_k, .s_ane = ane_mod.slice_rows, .row0 = @intCast(sl * ane_mod.slice_rows), .src_stride = d.k_loc, .src_off = @intCast(c * ane_mod.chunk_k), .add = 0 }, 2);
+                enc.setValue(AneArgs{ .rows = len, .channels = ane_mod.chunk_k, .s_ane = ane_mod.slice_rows, .row0 = @intCast(sl * ane_mod.slice_rows), .src_stride = d.k_loc, .src_off = @intCast(c * ane_mod.chunk_k), .add = 0 }, 2);
                 enc.dispatchThreads(.{ .width = ane_mod.slice_rows, .height = ane_mod.chunk_k }, .{ .width = 16, .height = 16 });
             }
         }
@@ -338,7 +351,7 @@ pub const Drafter = struct {
             const prepack = d.tp > 1 and rows <= 8;
             const taps_ref: Ref = .{ .buf = d.taps_loc, .off = @as(usize, row_off) * d.k_loc * 2 };
             if (rows <= 8) {
-                d.gemvQ8(enc.*, taps_ref, d.fc_q8, part, rows, d.k_loc, d.c.hidden, 1, pk.info, if (prepack) pk.base else null);
+                d.gemvQ8(enc.*, taps_ref, d.fc_q8, part, rows | (if (fused) @as(u32, 0x100) else 0), d.k_loc, d.c.hidden, 1, pk.info, if (prepack) pk.base else null);
             } else {
                 d.gemv(enc.*, taps_ref, d.fc_w, part, rows, d.k_loc, d.c.hidden, true, pk.info, null);
             }
@@ -348,11 +361,12 @@ pub const Drafter = struct {
         }
         const kv_dim = d.kv_loc * 128;
         const dummy = [4]u32{ 0, 1, 0, 0 };
+        const q8_rows = rows | (if (fused) @as(u32, 0x100) else 0);
         for (0..d.c.layers) |i| {
             const L = &d.layers[i];
             if (rows <= 8) {
-                d.gemvQ8(enc.*, .{ .buf = d.hctx }, L.k_q8, .{ .buf = d.ctx_k }, rows, d.c.hidden, kv_dim, 0, dummy, null);
-                d.gemvQ8(enc.*, .{ .buf = d.hctx }, L.v_q8, .{ .buf = d.ctx_v }, rows, d.c.hidden, kv_dim, 0, dummy, null);
+                d.gemvQ8(enc.*, .{ .buf = d.hctx }, L.k_q8, .{ .buf = d.ctx_k }, q8_rows, d.c.hidden, kv_dim, 0, dummy, null);
+                d.gemvQ8(enc.*, .{ .buf = d.hctx }, L.v_q8, .{ .buf = d.ctx_v }, q8_rows, d.c.hidden, kv_dim, 0, dummy, null);
             } else {
                 d.gemv(enc.*, .{ .buf = d.hctx }, L.k_w, .{ .buf = d.ctx_k }, rows, d.c.hidden, kv_dim, false, dummy, null);
                 d.gemv(enc.*, .{ .buf = d.hctx }, L.v_w, .{ .buf = d.ctx_v }, rows, d.c.hidden, kv_dim, false, dummy, null);
@@ -424,10 +438,11 @@ pub const Drafter = struct {
         const n_splits: u32 = ((hi - lo) + split_sz - 1) / split_sz;
         const gqa: u32 = d.heads_loc / d.kv_loc;
 
+        const xh_ref: Ref = .{ .buf = d.x, .off = @as(usize, n) * h * 4 };
         d.encNorm(e, d.resid, d.yc, d.layers[0].in_norm, d.x, false);
         for (0..c.layers) |i| {
             const L = &d.layers[i];
-            d.gemvQ8(e, .{ .buf = d.x }, L.aconv_proj, .{ .buf = d.dyn }, n, h, dyn_w, 0, dummy, null);
+            d.gemvQ8(e, xh_ref, L.aconv_proj, .{ .buf = d.dyn }, n, h, dyn_w, 2, dummy, null);
             e.barrier();
             d.encConv(e, d.x, L.aconv_base, d.xc, 0);
 
@@ -447,7 +462,7 @@ pub const Drafter = struct {
             inline for (.{ d.q_bf16, sl.k[i], sl.v[i] }, 0..) |b, k| e.setBuffer(b, 0, k);
             e.setValue(aa, 3);
             inline for (.{ d.pm, d.pl, d.po, d.meta }, 4..) |b, k| e.setBuffer(b, 0, k);
-            e.dispatchGroups(.{ .width = d.kv_loc, .height = n, .depth = n_splits }, .{ .width = 32 * gqa });
+            e.dispatchGroups(.{ .width = d.kv_loc, .height = 1, .depth = n_splits }, .{ .width = 32 * gqa });
             e.barrier();
             e.setPipeline(d.pipes.merge);
             inline for (.{ d.pm, d.pl, d.po }, 0..) |b, k| e.setBuffer(b, 0, k);
@@ -465,7 +480,7 @@ pub const Drafter = struct {
             }
             d.encConvAddNorm(e, d.resid, d.y, L.aconv_base, L.post_norm, d.x);
 
-            d.gemvQ8(e, .{ .buf = d.x }, L.mconv_proj, .{ .buf = d.dyn }, n, h, dyn_w, 0, dummy, null);
+            d.gemvQ8(e, xh_ref, L.mconv_proj, .{ .buf = d.dyn }, n, h, dyn_w, 2, dummy, null);
             e.barrier();
             d.encConv(e, d.x, L.mconv_base, d.xc, 0);
 
@@ -487,19 +502,22 @@ pub const Drafter = struct {
         }
 
         const x1: Ref = .{ .buf = d.x, .off = @as(usize, h) * 4 };
+        const xh1: Ref = .{ .buf = d.x, .off = @as(usize, n) * h * 4 + @as(usize, h) * 2 };
         const v_loc = m.vocab.part[1] - m.vocab.part[0];
         const use_q4 = m.vocab.lm_q4_w != null and m.vocab.lm_q4_s != null and (h % 64 == 0);
-        const n_tgs = if (use_q4) (v_loc + 63) / 64 else (v_loc + 31) / 32;
+        const use_q8_vec = use_q4 and m.vocab.lm_is_q8 and (h % 512 == 0);
+        const n_tgs = if (use_q4 and !use_q8_vec) (v_loc + 63) / 64 else (v_loc + 31) / 32;
         const la: LmArgs = .{ .vocab_loc = v_loc, .K = h, .vocab_lo = m.vocab.part[0], .rows = draft_tokens, .n_tgs = n_tgs };
         if (use_q4) {
-            e.setPipeline(if (m.vocab.lm_is_q8) d.pipes.lm_q8_topk else d.pipes.lm_q4_topk);
-            e.setBuffer(x1.buf, x1.off, 0);
+            e.setPipeline(if (use_q8_vec) d.pipes.lm_q8_topk else d.pipes.lm_q4_topk);
+            const xin = if (use_q8_vec) xh1 else x1;
+            e.setBuffer(xin.buf, xin.off, 0);
             e.setBuffer(m.vocab.lm_q4_w.?, 0, 1);
             e.setBuffer(m.vocab.lm_q4_s.?, 0, 2);
             e.setValue(la, 3);
             e.setBuffer(d.tv, 0, 4);
             e.setBuffer(d.ti, 0, 5);
-            e.dispatchGroups(.{ .width = n_tgs }, .{ .width = 128 });
+            e.dispatchGroups(.{ .width = n_tgs }, .{ .width = if (use_q8_vec) 256 else 128 });
         } else {
             const lm_ref = m.vocab.k.at(m.vocab.lm_bf16_off);
             e.setPipeline(d.pipes.lm_topk);

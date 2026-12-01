@@ -21,6 +21,9 @@ test {
     _ = weights;
     _ = kernels;
     _ = moe;
+    _ = @import("tree.zig");
+    _ = @import("dflash2_hybrid.zig");
+    _ = @import("backend_timing.zig");
     _ = @import("../../core/pair.zig");
 }
 

@@ -484,4 +484,12 @@ pub const valid = [_]Case{
     .{ .name = "TF_GLM_DFLASH2_ANE", .raw = "1", .n = 1 },
     .{ .name = "TF_GLM_LM_Q8", .raw = "0", .n = 0 },
     .{ .name = "TF_GLM_LM_Q8", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_AMX_PREFILL", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_AMX_PREFILL", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_PREFILL_SP", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_PREFILL_SP", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_PREFILL_2MB", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_PREFILL_2MB", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_MOE_ATOMIC", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_MOE_ATOMIC", .raw = "1", .n = 1 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);

@@ -5,7 +5,7 @@ const ane = mtl.ane;
 
 /// Fixed ANE spatial slice width (128 prompt rows -> 6.70 TFLOPS / 2.16 ms on M3 Ultra 32-core ANE).
 pub const slice_rows: u32 = 128;
-pub const max_slices: u32 = 4; // covers up to 512 rows per prefill chunk (gpu.prompt_rows)
+pub const max_slices: u32 = 16; // covers up to 2048 rows (full DFlash2 sliding window, ~63 MiB IOSurface RAM on TP4!)
 pub const chunk_k: u32 = 9216; // TP4 fc K-width (1 chunk on TP4, 2 on TP2, 4 on TP1)
 pub const max_chunks: u32 = 4;
 

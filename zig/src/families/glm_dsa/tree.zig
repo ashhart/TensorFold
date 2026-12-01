@@ -113,6 +113,7 @@ pub const Plan = struct {
     tokens: [7]u32 = @splat(0),
     parents: [7]i32 = @splat(-1),
     probs: [7]f64 = @splat(0),
+    own: [7]f64 = @splat(0),
 };
 
 const Cand = struct {

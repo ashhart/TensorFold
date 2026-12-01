@@ -10,6 +10,7 @@ const kn = @import("kernels.zig");
 const gpu = @import("gpu.zig");
 const wt = @import("weights.zig");
 const hfw = @import("hf_weights.zig");
+const amx = @import("amx_prefill.zig");
 const pack = ex.pack;
 const Ref = kn.Ref;
 
@@ -45,13 +46,14 @@ pub const Fp8Mat = struct { w: u64, s: u64, outs: u32, ins: u32, y_col: u32, sb_
 pub const Layer = struct {
     w: wt.Layer,
     k: gpu.Packed,
-    groups: [11]gpu.Groups,
+    groups: [14]gpu.Groups,
     cache: mtl.Buffer,
     index_cache: ?mtl.Buffer,
     /// The experts' tables for the EXLR8 jobs kernel (null for native FP8 checkpoints).
     desc: ?mtl.Buffer = null,
     /// Native HF FP8 E4M3 128x128 block-scaled expert weights (null for EXLR8 checkpoints).
     fp8_moe: ?hfw.Fp8Moe = null,
+    amx_w: amx.LayerWeights = .{},
     fp8_x: [3]?Fp8Mat = @splat(null),
     fp8_x_n: u8 = 0,
     fp8_q_b: ?Fp8Mat = null,
@@ -72,6 +74,9 @@ pub const Layer = struct {
     pub const dense_up_g = 8;
     pub const dense_down_g = 9;
     pub const wp_g = 10;
+    pub const x_head_g = 11;
+    pub const qb_head_g = 12;
+    pub const o_head_g = 13;
 
     fn one(r: anytype) pack.Range {
         return switch (r) {
@@ -104,14 +109,21 @@ pub const Layer = struct {
     }
 
     pub fn initWithFp8Queue(gpa: std.mem.Allocator, device: mtl.Device, bq: ?mtl.Queue, w: wt.Layer, p: *const pack.Pack, fp8_moe: ?hfw.Fp8Moe, slots: u32, context: u32, storage: usize) !Layer {
+        return initWithFp8AmxQueue(gpa, device, bq, w, p, fp8_moe, .{}, @splat(.{ .lo = 0, .hi = 0 }), slots, context, storage);
+    }
+
+    pub fn initWithFp8AmxQueue(gpa: std.mem.Allocator, device: mtl.Device, bq: ?mtl.Queue, w: wt.Layer, p: *const pack.Pack, fp8_moe: ?hfw.Fp8Moe, amx_w: amx.LayerWeights, amx_jobs: [3]pack.Range, slots: u32, context: u32, storage: usize) !Layer {
         const a = w.attn;
-        var d: [11]pack.Range = @splat(.{ .lo = 0, .hi = 0 });
+        var d: [14]pack.Range = @splat(.{ .lo = 0, .hi = 0 });
         d[x_g] = a.x_jobs;
         d[uv_g] = a.uv_jobs;
         d[q_b_g] = one(a.q_b);
         if (a.wq_b) |r| d[wq_b_g] = .{ .lo = r.job, .hi = r.job + 1 };
         if (a.wp) |r| d[wp_g] = .{ .lo = r.job, .hi = r.job + 1 };
         d[o_g] = one(a.o);
+        d[x_head_g] = amx_jobs[0];
+        d[qb_head_g] = amx_jobs[1];
+        d[o_head_g] = amx_jobs[2];
         switch (w.mlp) {
             .moe => |m| d[router_g] = .{ .lo = m.router.job, .hi = m.router.job + 1 },
             .dense => |dm| {
@@ -121,7 +133,7 @@ pub const Layer = struct {
             },
         }
         if (w.mtp) |t| d[eh_g] = one(t.eh);
-        var l: Layer = .{ .w = w, .k = undefined, .groups = undefined, .cache = undefined, .index_cache = null, .fp8_moe = fp8_moe };
+        var l: Layer = .{ .w = w, .k = undefined, .groups = undefined, .cache = undefined, .index_cache = null, .fp8_moe = fp8_moe, .amx_w = amx_w };
         const x_cnt = a.x_jobs.hi - a.x_jobs.lo;
         if (x_cnt > 0 and x_cnt <= 3) {
             var all_ok = true;
@@ -172,6 +184,7 @@ pub const Layer = struct {
         if (l.index_cache) |b| b.deinit();
         if (l.desc) |b| b.deinit();
         if (l.fp8_moe) |*fm| fm.deinit();
+        l.amx_w.deinit(gpa);
     }
 };
 
@@ -210,7 +223,7 @@ fn matArgs(m: Fp8Mat, rows: u32, x_stride: u32, y_stride: u32, y_col: u32) kn.fa
 }
 
 fn mat3Args(m0: Fp8Mat, m1: Fp8Mat, m2: ?Fp8Mat, rows: u32, x_stride: u32, y_stride: u32, yc0: u32, yc1: u32, yc2: u32) kn.fast.Fp8Mat3Args {
-    const per_tg: u32 = if (rows >= 3 and rows <= 5) 4 else if (rows == 1) 8 else 16;
+    const per_tg: u32 = 4;
     const g0 = (m0.outs + per_tg - 1) / per_tg;
     const g1 = (m1.outs + per_tg - 1) / per_tg;
     const g2: u32 = if (m2) |m| (m.outs + per_tg - 1) / per_tg else 0;

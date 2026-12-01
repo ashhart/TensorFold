@@ -16,11 +16,16 @@ fn put(e: *Engine, w: []const u32) !void {
 }
 
 pub fn begin(e: *Engine, i: u32, prompt: []const u32) !void {
+    return beginWithDraft(e, i, prompt, true);
+}
+
+pub fn beginWithDraft(e: *Engine, i: u32, prompt: []const u32, draft_enabled: bool) !void {
     e.words.clearRetainingCapacity();
-    try put(e, &.{i});
+    try put(e, &.{i | (if (!draft_enabled) @as(u32, 0x8000_0000) else 0)});
     try put(e, prompt);
     try send(e, .begin);
     try e.begin(i, prompt);
+    e.slots[i].draft_enabled = draft_enabled;
 }
 
 pub fn chunk(e: *Engine, i: u32, at: u32, n: u32, every: bool) !?u32 {
@@ -158,7 +163,13 @@ pub fn follow(e: *Engine) !void {
         var r: Reader = .{ .w = words.items };
         const kind = std.enums.fromInt(Kind, k) orelse return error.CommandOutOfStep;
         const done: anyerror!void = switch (kind) {
-            .begin => e.begin(try r.one(), r.w[1..]),
+            .begin => blk: {
+                const w0 = try r.one();
+                const slot = w0 & 0x7FFF_FFFF;
+                const res = e.begin(slot, r.w[1..]);
+                if (res) |_| e.slots[slot].draft_enabled = (w0 & 0x8000_0000) == 0 else |_| {}
+                break :blk res;
+            },
             .chunk => if (e.chunk(try r.one(), try r.one(), try r.one(), try r.one() != 0)) |_| {} else |err| err,
             .window => blk: {
                 const n = try r.one();

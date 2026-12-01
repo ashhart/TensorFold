@@ -125,7 +125,7 @@ inline void tf_dp_fp8_store8_sc(uint2 q, float sc, threadgroup bfloat* dst) {
   dst[6] = bfloat(float(h1.z) * sc); dst[7] = bfloat(float(h1.w) * sc);
 }
 
-// High-throughput 64x64 half MMA (FP32 accum) prompt GEMM for rows >= 64: 2x2 sgs, coalesced half4 row-major xs!
+// High-throughput 64x64 half MMA (FP32 accum) prompt GEMM for rows >= 64: coalesced float2 stores + optional half X.
 kernel void tf_exlr8_dense_prompt_64x64(const device float* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
                                         const device TfDenseJob* jobs [[buffer(2)]], const device uint2* groups [[buffer(3)]],
                                         constant TfDenseRows& a [[buffer(4)]], device uchar* Y [[buffer(5)]],
@@ -137,12 +137,17 @@ kernel void tf_exlr8_dense_prompt_64x64(const device float* X [[buffer(0)]], con
   const uint2 at = groups[tg.x];
   const TfDenseJob j = jobs[at.x];
   const uint row0 = 64u * tg.y, rows = min(64u, a.rows - row0), n0 = 64u * at.y;
-  const uint sg_n = (sg & 1u) * 32u, sg_m = (sg >> 1) * 32u;
+  const uint sg_m = (sg >> 1) * 32u, sg_n = (sg & 1u) * 32u;
   const bool is_bf16 = (j.format == TF_BF16), is_fp32 = (j.format == TF_FP32);
+  const bool y_f32 = (a.y_f32 & 1u) != 0u, x_half = (a.y_f32 & 2u) != 0u;
   const bool aligned4 = (((a.x_stride | j.x_col | j.in0) & 3u) == 0u);
+  const bool aligned8 = (((a.x_stride | j.x_col | j.in0) & 7u) == 0u);
   const uint sb_cols = (j.in_total + 127u) / 128u;
   const device float4* X4 = reinterpret_cast<const device float4*>(X);
+  const device uint4* Xh8 = reinterpret_cast<const device uint4*>(X);
+  const device half* Xh = reinterpret_cast<const device half*>(X);
   const uint x_s4 = a.x_stride >> 2, x_c4 = j.x_col >> 2;
+  const uint x_s8 = a.x_stride >> 3, x_c8 = j.x_col >> 3;
   const uint oo = tid >> 1, kk16 = (tid & 1u) * 16u;
   const bool w_ok = (n0 + oo) < j.outs;
   const device float* sc_ptr = reinterpret_cast<const device float*>(W + j.s) + ulong((j.out0 + n0 + oo) >> 7) * sb_cols + (j.in0 >> 7);
@@ -152,15 +157,27 @@ kernel void tf_exlr8_dense_prompt_64x64(const device float* X [[buffer(0)]], con
 
   simdgroup_matrix<float, 8, 8> acc[4][4];
   #pragma clang loop unroll(full)
-  for (uint i = 0u; i < 4u; ++i)
+  for (uint m = 0u; m < 4u; ++m)
     #pragma clang loop unroll(full)
-    for (uint m = 0u; m < 4u; ++m) acc[i][m] = simdgroup_matrix<float, 8, 8>(0.0f);
+    for (uint i = 0u; i < 4u; ++i) acc[m][i] = simdgroup_matrix<float, 8, 8>(0.0f);
 
   for (uint c = 0u; c < j.ins / 128u; ++c) {
     const half sc_h = (!is_bf16 && !is_fp32) ? half(sc_ptr[c] * 256.0f) : half(1.0h);
     for (uint kh = 0u; kh < 4u; ++kh) {
       const uint kb = 128u * c + 32u * kh;
-      if (aligned4) {
+      if (x_half && aligned8) {
+        #pragma clang loop unroll(full)
+        for (uint p = 0u; p < 2u; ++p) {
+          const uint idx = p * 128u + tid, rr = idx >> 2, cc8 = idx & 3u;
+          *reinterpret_cast<threadgroup uint4*>(xs + rr * XLD + cc8 * 8u) =
+              (rr < rows) ? Xh8[ulong(row0 + rr) * x_s8 + x_c8 + (kb >> 3) + cc8] : uint4(0u);
+        }
+      } else if (x_half) {
+        for (uint idx = tid; idx < 64u * 32u; idx += 128u) {
+          const uint rr = idx >> 5, cc = idx & 31u;
+          xs[rr * XLD + cc] = (rr < rows) ? Xh[ulong(row0 + rr) * a.x_stride + j.x_col + kb + cc] : half(0.0h);
+        }
+      } else if (aligned4) {
         #pragma clang loop unroll(full)
         for (uint p = 0u; p < 4u; ++p) {
           const uint idx = p * 128u + tid, rr = idx >> 3, cc4 = idx & 7u;
@@ -198,36 +215,41 @@ kernel void tf_exlr8_dense_prompt_64x64(const device float* X [[buffer(0)]], con
       threadgroup_barrier(mem_flags::mem_threadgroup);
       #pragma clang loop unroll(full)
       for (uint kk = 0u; kk < 32u; kk += 8u) {
-        simdgroup_matrix<half, 8, 8> wa[4], xb[4];
+        simdgroup_matrix<half, 8, 8> xa[4], wb[4];
         #pragma clang loop unroll(full)
-        for (uint i = 0u; i < 4u; ++i) simdgroup_load(wa[i], ws + (sg_n + i * 8u) * WLD + kk, WLD, ulong2(0, 0), false);
+        for (uint m = 0u; m < 4u; ++m) simdgroup_load(xa[m], xs + (sg_m + m * 8u) * XLD + kk, XLD, ulong2(0, 0), false);
         #pragma clang loop unroll(full)
-        for (uint m = 0u; m < 4u; ++m) simdgroup_load(xb[m], xs + (sg_m + m * 8u) * XLD + kk, XLD, ulong2(0, 0), true);
+        for (uint i = 0u; i < 4u; ++i) simdgroup_load(wb[i], ws + (sg_n + i * 8u) * WLD + kk, WLD, ulong2(0, 0), true);
         #pragma clang loop unroll(full)
-        for (uint i = 0u; i < 4u; ++i)
+        for (uint m = 0u; m < 4u; ++m)
           #pragma clang loop unroll(full)
-          for (uint m = 0u; m < 4u; ++m) simdgroup_multiply_accumulate(acc[i][m], wa[i], xb[m], acc[i][m]);
+          for (uint i = 0u; i < 4u; ++i) simdgroup_multiply_accumulate(acc[m][i], xa[m], wb[i], acc[m][i]);
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
     }
   }
   const short2 home = tfp::frag_home(ushort(lane));
+  const bool col_aligned2 = (((a.y_stride | j.y_col) & 1u) == 0u);
   #pragma clang loop unroll(full)
-  for (uint i = 0u; i < 4u; ++i) {
-    const uint out_o = n0 + sg_n + i * 8u + uint(home.y);
-    if (out_o >= j.outs) continue;
+  for (uint m = 0u; m < 4u; ++m) {
+    const uint rr = sg_m + m * 8u + uint(home.y);
+    if (rr >= rows) continue;
+    const ulong y_row = ulong(row0 + rr) * a.y_stride + j.y_col;
     #pragma clang loop unroll(full)
-    for (uint m = 0u; m < 4u; ++m) {
-      const uint r0 = sg_m + m * 8u + uint(home.x);
-      if (r0 < rows) {
-        const ulong y0 = ulong(row0 + r0) * a.y_stride + j.y_col + out_o;
-        if (a.y_f32) reinterpret_cast<device float*>(Y)[y0] = acc[i][m].thread_elements()[0];
-        else reinterpret_cast<device bfloat*>(Y)[y0] = bfloat(acc[i][m].thread_elements()[0]);
-      }
-      if (r0 + 1u < rows) {
-        const ulong y1 = ulong(row0 + r0 + 1u) * a.y_stride + j.y_col + out_o;
-        if (a.y_f32) reinterpret_cast<device float*>(Y)[y1] = acc[i][m].thread_elements()[1];
-        else reinterpret_cast<device bfloat*>(Y)[y1] = bfloat(acc[i][m].thread_elements()[1]);
+    for (uint i = 0u; i < 4u; ++i) {
+      const uint c0 = n0 + sg_n + i * 8u + uint(home.x);
+      if (y_f32 && col_aligned2 && (c0 + 1u) < j.outs) {
+        *reinterpret_cast<device float2*>(reinterpret_cast<device float*>(Y) + y_row + c0) =
+            float2(acc[m][i].thread_elements()[0], acc[m][i].thread_elements()[1]);
+      } else {
+        if (c0 < j.outs) {
+          if (y_f32) reinterpret_cast<device float*>(Y)[y_row + c0] = acc[m][i].thread_elements()[0];
+          else reinterpret_cast<device bfloat*>(Y)[y_row + c0] = bfloat(acc[m][i].thread_elements()[0]);
+        }
+        if (c0 + 1u < j.outs) {
+          if (y_f32) reinterpret_cast<device float*>(Y)[y_row + c0 + 1u] = acc[m][i].thread_elements()[1];
+          else reinterpret_cast<device bfloat*>(Y)[y_row + c0 + 1u] = bfloat(acc[m][i].thread_elements()[1]);
+        }
       }
     }
   }
@@ -439,5 +461,115 @@ kernel void tf_exlr8_dense_prompt_bf16_32x64(const device float* X [[buffer(0)]]
       }
     }
   }
+}
+
+// Specialized branchless FP8-only 64x64 half-MMA (f32 or half X, optional dual f32+half2 store when y_f32&4): 24.8 TF!
+template <bool XHALF>
+inline void tf_fp8_64x64_impl(const device uchar* X_raw, const device uchar* W,
+                              const device TfDenseJob* jobs, const device uint2* groups,
+                              constant TfDenseRows& a, device float* Y,
+                              uint sg, uint lane, uint tid, uint2 tg,
+                              threadgroup half* xs, threadgroup half* ws) {
+  constexpr uint XLD = 40u, WLD = 40u;
+  const uint2 at = groups[tg.x];
+  const TfDenseJob j = jobs[at.x];
+  const uint row0 = 64u * tg.y, rows = min(64u, a.rows - row0), n0 = 64u * at.y;
+  const uint sg_m = (sg >> 1) * 32u, sg_n = (sg & 1u) * 32u;
+  const uint sb_cols = (j.in_total + 127u) >> 7;
+  const device float4* X4 = reinterpret_cast<const device float4*>(X_raw);
+  const device uint4* Xh8 = reinterpret_cast<const device uint4*>(X_raw);
+  const uint x_s4 = a.x_stride >> 2, x_c4 = j.x_col >> 2, x_s8 = a.x_stride >> 3, x_c8 = j.x_col >> 3;
+  const uint oo = tid >> 1, kk16 = (tid & 1u) * 16u;
+  const bool w_ok = (n0 + oo) < j.outs;
+  const device float* sc_ptr = reinterpret_cast<const device float*>(W + j.s) + ulong((j.out0 + n0 + oo) >> 7) * sb_cols + (j.in0 >> 7);
+  const ulong w_row = j.w + ulong(j.out0 + n0 + oo) * j.in_total + j.in0;
+  simdgroup_matrix<float, 8, 8> acc[4][4];
+  #pragma clang loop unroll(full)
+  for (uint m = 0u; m < 4u; ++m)
+    #pragma clang loop unroll(full)
+    for (uint i = 0u; i < 4u; ++i) acc[m][i] = simdgroup_matrix<float, 8, 8>(0.0f);
+  for (uint c = 0u; c < (j.ins >> 7); ++c) {
+    const half sc_h = half(sc_ptr[c] * 256.0f);
+    for (uint kh = 0u; kh < 4u; ++kh) {
+      const uint kb = 128u * c + 32u * kh;
+      if (XHALF) {
+        #pragma clang loop unroll(full)
+        for (uint p = 0u; p < 2u; ++p) {
+          const uint idx = p * 128u + tid, rr = idx >> 2, cc8 = idx & 3u;
+          *reinterpret_cast<threadgroup uint4*>(xs + rr * XLD + cc8 * 8u) =
+              (rr < rows) ? Xh8[ulong(row0 + rr) * x_s8 + x_c8 + (kb >> 3) + cc8] : uint4(0u);
+        }
+      } else {
+        #pragma clang loop unroll(full)
+        for (uint p = 0u; p < 4u; ++p) {
+          const uint idx = p * 128u + tid, rr = idx >> 3, cc4 = idx & 7u;
+          *reinterpret_cast<threadgroup half4*>(xs + rr * XLD + cc4 * 4u) =
+              (rr < rows) ? half4(X4[ulong(row0 + rr) * x_s4 + x_c4 + (kb >> 2) + cc4]) : half4(0.0h);
+        }
+      }
+      threadgroup half4* wd4 = reinterpret_cast<threadgroup half4*>(ws + oo * WLD + kk16);
+      if (w_ok) {
+        const uint4 qw = *reinterpret_cast<const device uint4*>(W + w_row + kb + kk16);
+        wd4[0] = tf_dp_fp8x4_h(qw.x) * sc_h; wd4[1] = tf_dp_fp8x4_h(qw.y) * sc_h;
+        wd4[2] = tf_dp_fp8x4_h(qw.z) * sc_h; wd4[3] = tf_dp_fp8x4_h(qw.w) * sc_h;
+      } else {
+        wd4[0] = half4(0.0h); wd4[1] = half4(0.0h); wd4[2] = half4(0.0h); wd4[3] = half4(0.0h);
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      #pragma clang loop unroll(full)
+      for (uint kk = 0u; kk < 32u; kk += 8u) {
+        simdgroup_matrix<half, 8, 8> xa[4], wb[4];
+        #pragma clang loop unroll(full)
+        for (uint m = 0u; m < 4u; ++m) simdgroup_load(xa[m], xs + (sg_m + m * 8u) * XLD + kk, XLD, ulong2(0, 0), false);
+        #pragma clang loop unroll(full)
+        for (uint i = 0u; i < 4u; ++i) simdgroup_load(wb[i], ws + (sg_n + i * 8u) * WLD + kk, WLD, ulong2(0, 0), true);
+        #pragma clang loop unroll(full)
+        for (uint m = 0u; m < 4u; ++m)
+          #pragma clang loop unroll(full)
+          for (uint i = 0u; i < 4u; ++i) simdgroup_multiply_accumulate(acc[m][i], xa[m], wb[i], acc[m][i]);
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+  }
+  const short2 home = tfp::frag_home(ushort(lane));
+  const bool write_h = (a.y_f32 & 4u) != 0u;
+  device half* Yh = write_h ? reinterpret_cast<device half*>(Y + ulong(a.y_f32 >> 8) * a.y_stride) : nullptr;
+  #pragma clang loop unroll(full)
+  for (uint m = 0u; m < 4u; ++m) {
+    const uint rr = sg_m + m * 8u + uint(home.y);
+    if (rr >= rows) continue;
+    const ulong y_row = ulong(row0 + rr) * a.y_stride + j.y_col;
+    #pragma clang loop unroll(full)
+    for (uint i = 0u; i < 4u; ++i) {
+      const uint c0 = n0 + sg_n + i * 8u + uint(home.x);
+      if (c0 + 1u < j.outs) {
+        const float2 v = float2(acc[m][i].thread_elements()[0], acc[m][i].thread_elements()[1]);
+        *reinterpret_cast<device float2*>(Y + y_row + c0) = v;
+        if (write_h) *reinterpret_cast<device half2*>(Yh + y_row + c0) = half2(v);
+      } else if (c0 < j.outs) {
+        const float v = acc[m][i].thread_elements()[0];
+        Y[y_row + c0] = v;
+        if (write_h) Yh[y_row + c0] = half(v);
+      }
+    }
+  }
+}
+
+kernel void tf_exlr8_fp8_prompt_64x64_f32(const device uchar* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
+                                          const device TfDenseJob* jobs [[buffer(2)]], const device uint2* groups [[buffer(3)]],
+                                          constant TfDenseRows& a [[buffer(4)]], device float* Y [[buffer(5)]],
+                                          uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+                                          uint tid [[thread_index_in_threadgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+  threadgroup half xs[64u * 40u], ws[64u * 40u];
+  tf_fp8_64x64_impl<false>(X, W, jobs, groups, a, Y, sg, lane, tid, tg, xs, ws);
+}
+
+kernel void tf_exlr8_fp8_prompt_64x64_xh(const device uchar* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
+                                         const device TfDenseJob* jobs [[buffer(2)]], const device uint2* groups [[buffer(3)]],
+                                         constant TfDenseRows& a [[buffer(4)]], device float* Y [[buffer(5)]],
+                                         uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+                                         uint tid [[thread_index_in_threadgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+  threadgroup half xs[64u * 40u], ws[64u * 40u];
+  tf_fp8_64x64_impl<true>(X, W, jobs, groups, a, Y, sg, lane, tid, tg, xs, ws);
 }
 #endif

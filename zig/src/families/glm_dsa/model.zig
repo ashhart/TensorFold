@@ -10,6 +10,7 @@ const gpu = @import("gpu.zig");
 const ly = @import("layer.zig");
 const wt = @import("weights.zig");
 const hfw = @import("hf_weights.zig");
+const amx_mod = @import("amx_prefill.zig");
 const st = ex.safetensors;
 const pack = ex.pack;
 const Ref = kn.Ref;
@@ -52,6 +53,7 @@ pub const Model = struct {
     bytes: u64 = 0,
     limit: u64,
     device: mtl.Device,
+    amx: ?*amx_mod.Context = null,
     mtp_gate_thresh: f32 = 0.26,
 
     /// Load this rank's slice of `dir` (auto-detecting native HF FP8 vs EXLR8), refused past `limit` bytes.
@@ -75,6 +77,8 @@ pub const Model = struct {
         };
         const want_mtp = mtp and c.mtp > 0 and c.pp == 1;
         if (is_hf) {
+            m.amx = try amx_mod.Context.tryInit(gpa, device, c.hidden, c.localHalves() * 128);
+            errdefer if (m.amx) |a| a.deinit();
             const bq = try device.queue();
             defer bq.deinit();
             var store = try hfw.Store.init(gpa, io, dir);
@@ -133,10 +137,12 @@ pub const Model = struct {
                 var fm_mut = fm;
                 fm_mut.deinit();
             }
+            var amx_mut = loaded.amx_w;
+            amx_mut.deinit(m.gpa);
             return error.OverLoadLimit;
         }
-        const l = try ly.Layer.initWithFp8Queue(m.gpa, device, bq, loaded.layer, &p, loaded.fp8_moe, slots, context, mtl.ResourceOptions.private);
-        m.bytes += l.k.bytes.length() + moe_bytes + l.cache.length() + if (l.index_cache) |b| b.length() else 0;
+        const l = try ly.Layer.initWithFp8AmxQueue(m.gpa, device, bq, loaded.layer, &p, loaded.fp8_moe, loaded.amx_w, loaded.amx_jobs, slots, context, mtl.ResourceOptions.private);
+        m.bytes += l.k.bytes.length() + moe_bytes + l.amx_w.bytes() + l.cache.length() + if (l.index_cache) |b| b.length() else 0;
         return l;
     }
 
@@ -203,7 +209,7 @@ pub const Model = struct {
         _ = if (attn_packed)
             p.addRmsPrepackedXhGated(e, .{ .buf = s.h }, L.k.at(L.w.post_norm), .{ .buf = s.x }, rows, hid, m.c.eps, 0, gate_meta)
         else
-            p.addRmsXh(e, .{ .buf = s.h }, L.k.at(L.w.post_norm), .{ .buf = s.x }, rows, hid, m.c.eps, 0);
+            p.addRmsMineXh(e, p.part(), .{ .buf = s.h }, L.k.at(L.w.post_norm), .{ .buf = s.x }, rows, hid, m.c.eps, 0);
         e.barrier();
         const o = p.part();
         const pk2 = p.packTarget();
@@ -217,7 +223,7 @@ pub const Model = struct {
         _ = if (mlp_packed)
             p.addRmsPrepackedXhGated(e, .{ .buf = s.h }, next, .{ .buf = s.x }, rows, hid, m.c.eps, 0, gate_meta)
         else
-            p.addRmsXh(e, .{ .buf = s.h }, next, .{ .buf = s.x }, rows, hid, m.c.eps, 0);
+            p.addRmsMineXh(e, p.part(), .{ .buf = s.h }, next, .{ .buf = s.x }, rows, hid, m.c.eps, 0);
         e.barrier();
     }
 
@@ -267,7 +273,7 @@ pub const Model = struct {
             const fused_bf16 = !fused_q4 and v.is_bf16 and v.lm_bf16_off != 0 and rows >= 1 and rows <= 16 and (m.c.hidden % 512 == 0);
             if (fused_q4 or fused_bf16) {
                 const pk = m.pair.reservePick(rows, fused_q4);
-                const n_tgs: u32 = (n + 15) / 16;
+                const n_tgs: u32 = if (!fused_q4 and rows >= 2 and rows <= 7) (n + 7) / 8 else (n + 15) / 16;
                 if (fused_q4) {
                     kn.fast.lmDraftArgmax(&m.K.k.fast_p, e, x, .{ .buf = v.lm_q4_w.? }, .{ .buf = v.lm_q4_s.? }, .{ n, m.c.hidden, v.part[0], rows }, .{ .buf = m.logits }, n_tgs, v.lm_is_q8, gate);
                 } else {
@@ -326,8 +332,8 @@ pub const Model = struct {
         const n_voc = m.vocab.part[1] - m.vocab.part[0];
         var gx_x: u32 = 1;
         if (L.fp8_x_n >= 2) {
-            gx_x = (L.fp8_x[0].?.outs + 7) / 8 + (L.fp8_x[1].?.outs + 7) / 8 + (if (L.fp8_x_n >= 3) (L.fp8_x[2].?.outs + 7) / 8 else 0);
-        } else if (L.fp8_x_n == 1) gx_x = (L.fp8_x[0].?.outs + 7) / 8;
+            gx_x = (L.fp8_x[0].?.outs + 3) / 4 + (L.fp8_x[1].?.outs + 3) / 4 + (if (L.fp8_x_n >= 3) (L.fp8_x[2].?.outs + 3) / 4 else 0);
+        } else if (L.fp8_x_n == 1) gx_x = (L.fp8_x[0].?.outs + 3) / 4;
         const fuse_uv = L.k.fast_dense and c.nope == 192 and c.v_dim == 256 and c.kv_lora == 512;
         const att_grid: [4]u32 = if (last_pos < 256 and nh >= 8 and fuse_uv)
             .{ nh * 4, 1, 1, 0 }
@@ -339,15 +345,15 @@ pub const Model = struct {
         a.grids = .{
             .{ (hid + 15) / 16, 1, 1, 0 },
             .{ gx_x, 1, 1, 0 },
-            .{ if (L.fp8_q_b) |q| (q.outs + 7) / 8 else 1, 1, 1, 0 },
-            .{ if (L.fp8_wq_b) |q| (q.outs + 7) / 8 else 1, 1, 1, 0 },
+            .{ if (L.fp8_q_b) |q| (q.outs + 3) / 4 else 1, 1, 1, 0 },
+            .{ if (L.fp8_wq_b) |q| (q.outs + 3) / 4 else 1, 1, 1, 0 },
             .{ c.i_heads, 1, 1, 0 },
-            .{ (hid + 15) / 16, 1, 1, 0 },
+            .{ (hid + 3) / 4, 1, 1, 0 },
             .{ 128, 1, 1, 0 },
             .{ (loc + 7) / 8, gpu.slots, 1, 0 },
             .{ (hid + 15) / 16, 1, 1, 0 },
             .{ (n_voc + 15) / 16, 1, 1, 0 },
-            .{ if (last_pos >= 4096) last_pos / 128 + 1 else last_pos / 32 + 1, 1, 1, 0 },
+            .{ if (last_pos >= 2048) last_pos / 128 + 1 else last_pos / 32 + 1, 1, 1, 0 },
             att_grid,
             .{ nh * 16, 1, 1, 0 },
             .{ 8, nh, 1, 0 },
@@ -429,6 +435,7 @@ pub const Model = struct {
         m.logits.deinit();
         m.head.cat.deinit();
         m.head.prev.deinit();
+        if (m.amx) |a| a.deinit();
         m.K.deinit();
     }
 };
