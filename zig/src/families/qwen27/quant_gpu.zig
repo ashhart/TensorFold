@@ -19,30 +19,7 @@ pub const longPrompt = @import("quant_schedule.zig").longPrompt;
 pub const longKey = @import("quant_schedule.zig").longKey;
 
 pub const MyelinOpenHook = @import("myelin_open.zig").Hook;
-const OpenDispatch = @import("myelin_open.zig").Dispatch;
-
-/// Optional --myelin hook intercepting reg/q8g64 lane projections for live discovery and hot-swap dispatch.
-pub const MyelinHook = struct {
-    ctx: *anyopaque,
-    dispatch: *const fn (
-        ctx: *anyopaque,
-        n: u32,
-        k: u32,
-        bits: u8,
-        group: u16,
-        sk: u8,
-        skip: u32,
-        cut: [2]u32,
-        output_f32: bool,
-        prompt: bool,
-        external_sums: bool,
-        rows: u32,
-        long_prompt: bool,
-        w: lane.Ref,
-        sb: lane.Ref,
-        baseline: *const lane.Projection,
-    ) *const lane.Projection,
-};
+pub const MyelinHook = @import("quant_myelin.zig").Hook;
 
 pub const Kernels = struct {
     allocator: std.mem.Allocator,
@@ -148,20 +125,8 @@ pub const Kernels = struct {
         return p;
     }
 
-    /// --myelin's open kernels (norm, input_norm, mlp, xsum) cover only what their verifier runs: no shift and 64-wide
-    /// sums or none; every other key, and every key with the hook null, is main's pipeline.
-    fn getOpen(k: *Kernels, key: Key) !OpenDispatch {
-        const p = try k.get(key);
-        const mh = k.myelin_open orelse return .{ .pipe = p };
-        const ok: u8 = switch (key.kind) {
-            .norm => 0,
-            .input_norm => 1,
-            .mlp => 2,
-            .xsum => 3,
-            else => return .{ .pipe = p },
-        };
-        if (key.shift or (key.xs and key.xs_group != 64)) return .{ .pipe = p };
-        return mh.dispatch(mh.ctx, ok, key.k, key.n, key.xs, "", p);
+    fn getOpen(k: *Kernels, key: Key) !@import("myelin_open.zig").Dispatch {
+        return @import("quant_myelin.zig").open(k.myelin_open, key, try k.get(key));
     }
 
     fn xsGroup(k: *const Kernels, width: u32) u16 {
