@@ -177,13 +177,13 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     }
     var did_id_copy = false;
     for (options.id_copies) |copy| if (copy.count > 0) {
-        layers.runtime(m, e, .copy_f32, &.{ layers.at(copy.src, copy.src_off), layers.at(s.ids, s.idsOff() + copy.dst_row * 4) }, copy.count, 0);
+        layers.runtime(m, e, .copy_u32, &.{ layers.at(copy.src, copy.src_off), layers.at(s.ids, s.idsOff() + copy.dst_row * 4) }, copy.count, 0);
         did_id_copy = true;
     };
     if (need_deferred_commit or did_id_copy) e.barrier();
     if (need_backup) {
         for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) {
-            layers.runtime(m, e, .copy_f32, &.{ layers.at(seg.cache.conv, 0), layers.at(seg.cache.backup, 0) }, seg.cache.convBytes() / 4, 0);
+            layers.runtime(m, e, .copy_u32, &.{ layers.at(seg.cache.conv, 0), layers.at(seg.cache.backup, 0) }, seg.cache.convBytes() / 4, 0);
         };
     }
     layers.embedNorm(m, e, options.ids orelse layers.at(s.ids, s.idsOff()), layers.at(s.p, 0), @intCast(rows));

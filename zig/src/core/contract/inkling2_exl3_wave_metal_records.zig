@@ -46,7 +46,7 @@ pub const records = [_]M{
     .{ .name = "metal inkling2_exl3 small_fuse_post tf_ink2_conv_static_attn_partial", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "metal inkling2_exl3 small_fuse_post tf_ink2_conv_static_mlp_partial", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "metal inkling2_exl3 runtime tf_ink2_copy_bf16", .threads = 256, .tg_memory = 0, .reserved = 256 },
-    .{ .name = "metal inkling2_exl3 runtime tf_ink2_copy_f32", .threads = 256, .tg_memory = 0, .reserved = 256 },
+    .{ .name = "metal inkling2_exl3 runtime tf_ink2_copy_u32", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "metal inkling2_exl3 dense_units tf_ink2_dense6_units_1", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2_exl3 dense_units tf_ink2_dense6_units_16", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2_exl3 dense_units tf_ink2_dense6_units_32", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
