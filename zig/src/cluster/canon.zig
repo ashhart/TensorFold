@@ -201,4 +201,8 @@ test "canon tiles: a rank split's covers tile the units; a gap, overlap, misalig
         for (rs, parts[0..rs.len]) |r, *p| p.* = .{ .range = r, .data = d };
         try std.testing.expect(!tiles(8, parts[0..rs.len]));
     }
+    // disjoint and covering all 4 units: only the power-of-two, aligned rule refuses [0, 3) (reduce never reaches 2)
+    parts[0] = .{ .range = .{ .begin = 0, .end = 3 }, .data = d };
+    parts[1] = .{ .range = .{ .begin = 3, .end = 4 }, .data = d };
+    try std.testing.expect(!tiles(4, parts[0..2]));
 }

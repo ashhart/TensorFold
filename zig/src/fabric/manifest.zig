@@ -184,9 +184,12 @@ fn parseLayer(arena: Allocator, v: std.json.Value) Error!Layer {
         l.total_heads = try int(o, "total_heads");
         l.head_size = try int(o, "head_size");
     }
-    // the whole page array's bytes fit u64, so no frame's rows times rowBytes can wrap (decoder.frameFits)
-    var bytes: u64 = l.dtype.size();
-    for (shape) |size| bytes = std.math.mul(u64, bytes, size) catch return error.BadManifest;
+    // a page row's bytes, then the layer's, each fit u64 whatever the order (a zero block first cannot hide a wrap)
+    var row: u64 = l.dtype.size();
+    for (shape, dims) |size, d| if (d != .block) {
+        row = std.math.mul(u64, row, size) catch return error.BadManifest;
+    };
+    _ = std.math.mul(u64, row, l.rows()) catch return error.BadManifest;
     return l;
 }
 
@@ -242,4 +245,6 @@ test "manifests that break the schema are refused" {
     try std.testing.expectError(error.BadManifest, parse(a, two_blocks));
     const wide = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [4, 1099511627776, 1099511627776], \"dims\": [\"block\", \"head\", \"head_dim\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
     try std.testing.expectError(error.BadManifest, parse(a, wide)); // its rows' bytes would wrap u64
+    const empty_wide = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [0, 1099511627776, 1099511627776], \"dims\": [\"block\", \"head\", \"head_dim\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
+    try std.testing.expectError(error.BadManifest, parse(a, empty_wide)); // no rows, but rowBytes alone would wrap
 }
