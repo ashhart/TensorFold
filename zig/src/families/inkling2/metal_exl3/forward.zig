@@ -143,27 +143,12 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     defer pool.pop();
     const unretained_cb = m.decode_cb_batch and !stage_split and (options.flight == null or usesCuts(rows));
     var cb = if (unretained_cb) m.queue.commandBufferUnretained() else m.commandBuffer();
-    if (need_deferred_commit) {
-        const ce = cb.compute(.concurrent);
-        for (segments) |seg| {
-            if (seg.cache.deferred_commit) |accepted| commitHistories(m, ce, seg.cache, accepted);
-            if (seg.cache.deferred_tree) |dt| {
-                commitTreeHistories(m, ce, seg.cache, dt.conv_idx);
-                if (dt.compact_kv) commitTreeKv(m, ce, seg.cache, dt.base_pos, dt.path[0..dt.path_len]);
-            }
-        }
-        ce.end();
-    }
-    if (need_conv_clear or need_backup or options.id_copies.len > 0) {
+    if (need_conv_clear) {
         const blit = cb.blit();
-        if (need_conv_clear) for (segments) |seg| if (seg.cache.needs_conv_clear) {
+        for (segments) |seg| if (seg.cache.needs_conv_clear) {
             blit.fill(seg.cache.conv, 0, seg.cache.convBytes(), 0);
             seg.cache.needs_conv_clear = false;
         };
-        if (need_backup) {
-            for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) seg.cache.backupBlit(blit);
-        }
-        for (options.id_copies) |copy| blit.copy(copy.src, copy.src_off, s.ids, s.idsOff() + copy.dst_row * 4, copy.count * 4);
         blit.end();
     }
     var e = cb.compute(.concurrent);
@@ -181,6 +166,26 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     errdefer {
         if (!cb_committed) if (st.e) |enc| enc.end();
         if (cb_committed) cb.wait() else if (n_parts > 0) parts[n_parts - 1].wait();
+    }
+    if (need_deferred_commit) {
+        for (segments) |seg| {
+            if (seg.cache.deferred_commit) |accepted| commitHistories(m, e, seg.cache, accepted);
+            if (seg.cache.deferred_tree) |dt| {
+                commitTreeHistories(m, e, seg.cache, dt.conv_idx);
+                if (dt.compact_kv) commitTreeKv(m, e, seg.cache, dt.base_pos, dt.path[0..dt.path_len]);
+            }
+        }
+    }
+    var did_id_copy = false;
+    for (options.id_copies) |copy| if (copy.count > 0) {
+        layers.runtime(m, e, .copy_f32, &.{ layers.at(copy.src, copy.src_off), layers.at(s.ids, s.idsOff() + copy.dst_row * 4) }, copy.count, 0);
+        did_id_copy = true;
+    };
+    if (need_deferred_commit or did_id_copy) e.barrier();
+    if (need_backup) {
+        for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) {
+            layers.runtime(m, e, .copy_f32, &.{ layers.at(seg.cache.conv, 0), layers.at(seg.cache.backup, 0) }, seg.cache.convBytes() / 4, 0);
+        };
     }
     layers.embedNorm(m, e, options.ids orelse layers.at(s.ids, s.idsOff()), layers.at(s.p, 0), @intCast(rows));
     e.barrier();
