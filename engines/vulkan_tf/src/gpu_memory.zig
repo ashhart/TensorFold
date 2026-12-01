@@ -1,5 +1,6 @@
 //! gpu: findMemoryType, allocBufferWithMem, allocBufferWithMemMask, allocHostBuffer, allocSparseBuffer, allocSparseBacking, bindSparseBuffers, allocDeviceBuffer, allocBuffer, flushMapped, invalidateMapped, upload, copyFromHostStaging, download, freeBuffer in their own module.
 const owner_mod = @import("gpu.zig");
+const device_memory = @import("device_memory.zig");
 const Buffer = owner_mod.Buffer;
 const Context = owner_mod.Context;
 const Error = owner_mod.Error;
@@ -44,80 +45,7 @@ pub const Methods = struct {
     }
 
     pub fn allocBufferWithMemMask(self: *Context, byte_len: usize, required: u32, preferred: u32, forbidden: u32, memory_types: u32) Error!Buffer {
-        const aligned_len = @max((byte_len + 15) & ~@as(usize, 15), 16);
-        if (self.caps.max_alloc_bytes > 0 and aligned_len > self.caps.max_alloc_bytes) {
-            return error.AllocFailed;
-        }
-
-        const buf_ci = vk.VkBufferCreateInfo{
-            .size = aligned_len,
-            .usage = default_buffer_usage,
-            .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
-        };
-        var handle: vk.VkBuffer = vk.VK_NULL_HANDLE;
-        if (self.dev.createBuffer(self.device, &buf_ci, null, &handle) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-        errdefer self.dev.destroyBuffer(self.device, handle, null);
-
-        var req = vk.VkMemoryRequirements{};
-        self.dev.getBufferMemoryRequirements(self.device, handle, &req);
-        const mem_idx = self.findMemoryType(req.memoryTypeBits & memory_types, required, preferred, forbidden) orelse return error.AllocFailed;
-
-        const flags_info = vk.VkMemoryAllocateFlagsInfo{
-            .flags = vk.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
-        };
-        const alloc_info = vk.VkMemoryAllocateInfo{
-            .pNext = &flags_info,
-            .allocationSize = req.size,
-            .memoryTypeIndex = mem_idx,
-        };
-        var memory: vk.VkDeviceMemory = vk.VK_NULL_HANDLE;
-        if (self.dev.allocateMemory(self.device, &alloc_info, null, &memory) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-        errdefer self.dev.freeMemory(self.device, memory, null);
-
-        if (self.dev.bindBufferMemory(self.device, handle, memory, 0) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-        self.device_bytes_allocated += req.size;
-
-        const mt_flags = self.mem_props.memoryTypes[mem_idx].propertyFlags;
-        const host_visible = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
-        const device_local = (mt_flags & vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-        const coherent = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-        const host_cached = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
-
-        var mapped_ptr: ?[*]u8 = null;
-        if (host_visible) {
-            var raw: ?*anyopaque = null;
-            if (self.dev.mapMemory(self.device, memory, 0, vk.VK_WHOLE_SIZE, 0, &raw) != vk.VK_SUCCESS or raw == null) {
-                return error.MapFailed;
-            }
-            mapped_ptr = @ptrCast(raw.?);
-        }
-
-        const addr_info = vk.VkBufferDeviceAddressInfo{ .buffer = handle };
-        const gpu_addr = self.dev.getBufferDeviceAddress(self.device, &addr_info);
-        if (gpu_addr == 0) {
-            if (mapped_ptr != null) self.dev.unmapMemory(self.device, memory);
-            return error.AllocFailed;
-        }
-
-        return .{
-            .handle = handle,
-            .memory = memory,
-            .gpu_addr = gpu_addr,
-            .ptr = mapped_ptr,
-            .len = aligned_len,
-            .host_visible = host_visible,
-            .device_local = device_local,
-            .coherent = coherent,
-            .host_cached = host_cached,
-            .external_host = false,
-            .alloc_bytes = req.size,
-        };
+        return device_memory.allocBufferWithMemMask(self, byte_len, required, preferred, forbidden, memory_types, default_buffer_usage, findMemoryType);
     }
 
     pub fn allocHostBuffer(self: *Context, byte_len: usize) Error!Buffer {
@@ -181,6 +109,10 @@ pub const Methods = struct {
     }
 
     pub fn allocDeviceBuffer(self: *Context, byte_len: usize) Error!Buffer {
+        return device_memory.allocDeviceBuffer(self, byte_len, allocDeviceBufferImpl);
+    }
+
+    fn allocDeviceBufferImpl(self: *Context, byte_len: usize) Error!Buffer {
         if (self.caps.is_uma) {
             const req = vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             return self.allocBufferWithMem(byte_len, req, vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0) catch

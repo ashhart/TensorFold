@@ -121,6 +121,19 @@ pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struc
     return .{ .hdr = hdr, .entries = entries };
 }
 
+pub fn cachePlacementError(ctx: *gpu.Context, err: anyerror, needed: usize) anyerror {
+    if (err == error.OutOfDeviceMemory) {
+        if (ctx.last_memory_failure != null) {
+            var failure = ctx.last_memory_failure.?;
+            failure.operation = .cache;
+            ctx.recordMemoryFailure(failure);
+        } else ctx.noteMemoryFailure(.cache, ctx.requested_context, needed);
+        return error.OutOfDeviceMemory;
+    }
+    std.debug.print("Warm pack cache placement failed ({s}, {d} bytes); repacking was not attempted.\n", .{ @errorName(err), needed });
+    return err;
+}
+
 pub const PackCache = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,

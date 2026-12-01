@@ -2,12 +2,14 @@ pub const std = @import("std");
 pub const builtin = @import("builtin");
 pub const os = @import("os.zig");
 pub const vk = @import("vk.zig");
+const memory_status = @import("memory_status.zig");
 
 pub const Error = error{
     NoVulkanLoader,
     NoVulkanDevice,
     InitFailed,
     AllocFailed,
+    OutOfDeviceMemory,
     MapFailed,
     ShaderFailed,
     PipelineFailed,
@@ -85,6 +87,7 @@ pub const DeviceCaps = struct {
     is_uma: bool = false,
     has_rebar: bool = false,
     has_ext_host_mem: bool = false,
+    has_memory_budget: bool = false,
     has_ext_mem_win32: bool = false,
     has_wmma_fp16_f32: bool = false,
     has_wmma_fp16_f16: bool = false,
@@ -198,6 +201,13 @@ pub const Context = struct {
     has_full_subgroups: bool = false,
     caps: DeviceCaps = .{},
     stats: Stats = .{},
+    last_memory_failure: ?memory_status.Failure = null,
+    requested_context: u32 = 0,
+
+    pub const freeDeviceBytes = @import("device_memory.zig").freeDeviceBytes;
+    pub const noteMemoryFailure = @import("device_memory.zig").noteMemoryFailure;
+    pub const recordMemoryFailure = @import("device_memory.zig").recordMemoryFailure;
+    pub const requireDeviceMemory = @import("device_memory.zig").requireDeviceMemory;
 
     pub const init = @import("gpu_init.zig").Methods.init;
 

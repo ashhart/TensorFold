@@ -343,6 +343,7 @@ pub const Inkling2Model = struct {
     pub const allocHostScratch = @import("inkling2_model_01.zig").allocHostScratch;
     pub const freeScratch = @import("inkling2_model_01.zig").freeScratch;
     pub const allocKvCaches = @import("inkling2_model_01.zig").allocKvCaches;
+    pub const prepareGlobalKvCapacity = @import("inkling2_model_01.zig").prepareGlobalKvCapacity;
     pub const ensureGlobalKvCapacity = @import("inkling2_model_01.zig").ensureGlobalKvCapacity;
     pub const savePrefixSnapshot = @import("inkling2_model_02.zig").savePrefixSnapshot;
     pub const sharedPrefixFingerprint = @import("inkling2_model_02.zig").sharedPrefixFingerprint;

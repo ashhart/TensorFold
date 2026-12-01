@@ -53,6 +53,7 @@ const PFN_vkGetMemoryWin32HandleKHR = module_owner.PFN_vkGetMemoryWin32HandleKHR
 const PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR = module_owner.PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR;
 const PFN_vkGetPhysicalDeviceFeatures2 = module_owner.PFN_vkGetPhysicalDeviceFeatures2;
 const PFN_vkGetPhysicalDeviceMemoryProperties = module_owner.PFN_vkGetPhysicalDeviceMemoryProperties;
+const PFN_vkGetPhysicalDeviceMemoryProperties2 = module_owner.PFN_vkGetPhysicalDeviceMemoryProperties2;
 const PFN_vkGetPhysicalDeviceProperties = module_owner.PFN_vkGetPhysicalDeviceProperties;
 const PFN_vkGetPhysicalDeviceProperties2 = module_owner.PFN_vkGetPhysicalDeviceProperties2;
 const PFN_vkGetPhysicalDeviceQueueFamilyProperties = module_owner.PFN_vkGetPhysicalDeviceQueueFamilyProperties;
@@ -129,6 +130,7 @@ pub const InstanceDispatch = struct {
     getPhysicalDeviceProperties2: PFN_vkGetPhysicalDeviceProperties2,
     getPhysicalDeviceFeatures2: PFN_vkGetPhysicalDeviceFeatures2,
     getPhysicalDeviceMemoryProperties: PFN_vkGetPhysicalDeviceMemoryProperties,
+    getPhysicalDeviceMemoryProperties2: ?PFN_vkGetPhysicalDeviceMemoryProperties2 = null,
     getPhysicalDeviceQueueFamilyProperties: PFN_vkGetPhysicalDeviceQueueFamilyProperties,
     enumerateDeviceExtensionProperties: PFN_vkEnumerateDeviceExtensionProperties,
     createDevice: PFN_vkCreateDevice,
@@ -144,6 +146,8 @@ pub const InstanceDispatch = struct {
             .getPhysicalDeviceFeatures2 = loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceFeatures2, "vkGetPhysicalDeviceFeatures2") orelse
                 loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceFeatures2, "vkGetPhysicalDeviceFeatures2KHR") orelse return null,
             .getPhysicalDeviceMemoryProperties = loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceMemoryProperties, "vkGetPhysicalDeviceMemoryProperties") orelse return null,
+            .getPhysicalDeviceMemoryProperties2 = loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceMemoryProperties2, "vkGetPhysicalDeviceMemoryProperties2") orelse
+                loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceMemoryProperties2, "vkGetPhysicalDeviceMemoryProperties2KHR"),
             .getPhysicalDeviceQueueFamilyProperties = loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceQueueFamilyProperties, "vkGetPhysicalDeviceQueueFamilyProperties") orelse return null,
             .enumerateDeviceExtensionProperties = loadInstProc(gipa, instance, PFN_vkEnumerateDeviceExtensionProperties, "vkEnumerateDeviceExtensionProperties") orelse return null,
             .createDevice = loadInstProc(gipa, instance, PFN_vkCreateDevice, "vkCreateDevice") orelse return null,
