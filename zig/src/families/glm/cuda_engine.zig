@@ -73,6 +73,7 @@ pub const Engine = struct {
     profiling_prompt: ?*prof_mod.Prof = null,
     prompt_profs: [4]?*prof_mod.Prof = @splat(null), // and prompt chunks': to 64, 256, 1024, 2048 rows
     checkpoint_digest: [32]u8,
+    page_kernel_digest: [32]u8 = @splat(0),
     settings: ranks.Settings,
     m: fw.Modules,
     stream: cuda.Stream,
