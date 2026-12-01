@@ -133,3 +133,59 @@ test "Learning persistence: a nonempty pocket read failure is an error, never ze
     if (@typeInfo(@TypeOf(got)) == .error_union) try t.expectError(error.NotReady, got) else try t.expect(false);
     fail_read = false;
 }
+var launches: usize = 0;
+var scale_seen: ?u64 = null;
+/// cuLaunchKernel recorded: the first launch of a pocket pass is tf_fn_pocket_in, its row scales the 11th argument.
+fn launch(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+    launches += 1;
+    if (scale_seen == null) scale_seen = @as(*const u64, @ptrCast(@alignCast(params.?[10].?))).*;
+    return 0;
+}
+/// One served pocket pass (Engine.model's pocket add at layer 3, two rows): the row scales its first launch was given.
+fn servedScale(e: *@import("cuda_prompt.zig").Engine) !u64 {
+    scale_seen = null;
+    const add = e.model().pocket.?;
+    try add.add(add.ctx, 3, 0x1000, 0x2000, 0x3000, 0x4000, 2);
+    return scale_seen.?;
+}
+test "Living Weights serving: an engine's first pocket pass hands its kernels no row scales a round did not make" {
+    live = @splat(false);
+    copies = 0;
+    fail_copy = 0;
+    fail_sync = false;
+    fail_read = false;
+    launches = 0;
+    var d = driver();
+    d.api.cuLaunchKernel = launch;
+    var s: cuda.Stream = .{ .d = &d, .handle = null };
+    // the engine's bytes as gpa.create leaves them in a safe build: no declared default written
+    const e = try t.allocator.create(@import("cuda_prompt.zig").Engine);
+    defer t.allocator.destroy(e);
+    @memset(std.mem.asBytes(e), 0xaa);
+    e.stream = &s;
+    e.n_layers = 0;
+    e.collective = null;
+    e.table.dense = false;
+    e.widths = @import("cuda_widths.zig").default;
+    e.batch_s = .{ .cap = 2, .pocket_act = 0x5000 };
+    e.pockets = .{ .k = .{ .q4 = undefined, .attn = undefined, .fn_mod = undefined, .fns = @splat(.{ .d = &d, .handle = null }) } };
+    defer {
+        e.pockets.k = null;
+        e.pockets.deinit();
+    }
+    const rows: [dims]f32 = @splat(0.5);
+    try e.pockets.set(&d, &s, 3, &rows, &rows, &rows, 1);
+    // the first served pass after a lesson's first round: taught_rows as initRank left it, no round's scales made
+    try t.expectEqual(@as(u64, 0), try servedScale(e));
+    try t.expectEqual(@as(usize, 2), launches); // the pocket's in and out
+    // a round of taught and untaught streams: its own scales reach the kernels, and once it ends none do
+    e.taught_rows = try e.pockets.rowScales(&d, &s, &.{ 1, 0 });
+    const made = e.taught_rows;
+    try t.expectEqual(made, try servedScale(e));
+    e.taught_rows = 0;
+    try t.expectEqual(@as(u64, 0), try servedScale(e));
+    // a later round's scales replace them: the freed address is never handed on
+    _ = try e.pockets.rowScales(&d, &s, &.{ 0, 1 });
+    e.taught_rows = made;
+    try t.expectEqual(@as(u64, 0), try servedScale(e));
+}
