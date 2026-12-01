@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from .myelin_hive import SCHEMA, normalize_chip, pinned_keys, verify_pckg, vote_message
+from .myelin_hive import SCHEMA, normalize_backend, normalize_chip, pinned_keys, verify_pckg, vote_message
 
 
 class HiveRegistryStore:
@@ -50,15 +50,20 @@ class HiveRegistryStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(json.dumps({"genomes": list(self._genomes.values())}, indent=1), encoding="utf-8")
 
-    def list_genomes(self, chip: str | None = None, arch: str | None = None) -> list[dict[str, Any]]:
+    def list_genomes(
+        self, chip: str | None = None, arch: str | None = None, backend: str | None = None
+    ) -> list[dict[str, Any]]:
         cn = normalize_chip(chip) if chip else ""
         al = arch.strip().lower() if arch else ""
+        bn = normalize_backend(backend) if backend else ""
         with self._lock:
             items = list(self._genomes.values())
         if cn:
             items = [g for g in items if normalize_chip(str((g.get("hardware") or {}).get("chip_norm") or "")) == cn]
         if al:
             items = [g for g in items if str((g.get("target") or {}).get("arch") or "").lower() == al]
+        if bn:
+            items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
         items.sort(key=lambda g: float((g.get("proof") or {}).get("gain_pct", 0.0)), reverse=True)
         return items
 
@@ -66,8 +71,12 @@ class HiveRegistryStore:
         items = self.list_genomes()
         chips = sorted({str((g.get("hardware") or {}).get("chip_norm") or "") for g in items
                         if (g.get("hardware") or {}).get("chip_norm")})
+        backends: dict[str, int] = {}
+        for g in items:
+            b = normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) or "unknown"
+            backends[b] = backends.get(b, 0) + 1
         votes = sum(int((g.get("hive") or {}).get("verifications", 1)) for g in items)
-        return {"ok": True, "total_genomes": len(items), "chips": chips, "total_verifications": votes}
+        return {"ok": True, "total_genomes": len(items), "chips": chips, "backends": backends, "total_verifications": votes}
 
     def publish(self, pckg: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         ok, why = verify_pckg(pckg, self._publishers, self._crypto())
@@ -138,8 +147,8 @@ def create_registry_app(store_path: Path | None = None, publishers: Iterable[str
         return store.stats()
 
     @app.get("/v1/genomes")
-    def genomes(chip: str | None = None, arch: str | None = None) -> dict[str, Any]:
-        return {"genomes": store.list_genomes(chip, arch)}
+    def genomes(chip: str | None = None, arch: str | None = None, backend: str | None = None) -> dict[str, Any]:
+        return {"genomes": store.list_genomes(chip, arch, backend)}
 
     @app.post("/v1/genomes")
     async def publish(request: Request) -> JSONResponse:

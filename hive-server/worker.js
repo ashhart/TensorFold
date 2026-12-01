@@ -95,6 +95,14 @@ async function verifyPckg(p, pinned) {
   return [true, "ok"];
 }
 
+function normalizeBackend(raw) {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val.startsWith("metal")) return "metal";
+  if (val.startsWith("cuda")) return "cuda";
+  if (val.startsWith("rocm") || val.startsWith("hip")) return "rocm";
+  return val;
+}
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -121,6 +129,7 @@ export default {
     if (request.method === "GET" && (url.pathname === "/v1/genomes" || url.pathname === "/v1/stats")) {
       const chip = (url.searchParams.get("chip") || "").trim().toLowerCase();
       const arch = (url.searchParams.get("arch") || "").trim().toLowerCase();
+      const backend = normalizeBackend(url.searchParams.get("backend") || "");
       const ids = JSON.parse((await kv.get("index:genomes")) || "[]");
       const items = [];
       for (const gid of ids) {
@@ -129,13 +138,19 @@ export default {
         const g = JSON.parse(raw);
         if (chip && String((g.hardware || {}).chip_norm || "").toLowerCase() !== chip) continue;
         if (arch && String((g.target || {}).arch || "").toLowerCase() !== arch) continue;
+        if (backend && normalizeBackend((g.hardware || {}).backend || "") !== backend) continue;
         items.push(g);
       }
       items.sort((a, b) => Number((b.proof || {}).gain_pct || 0) - Number((a.proof || {}).gain_pct || 0));
       if (url.pathname === "/v1/stats") {
         const chips = [...new Set(items.map((g) => (g.hardware || {}).chip_norm).filter(Boolean))];
+        const backends = {};
+        for (const g of items) {
+          const b = normalizeBackend((g.hardware || {}).backend || "") || "unknown";
+          backends[b] = (backends[b] || 0) + 1;
+        }
         const votes = items.reduce((acc, g) => acc + Number((g.hive || {}).verifications || 1), 0);
-        return json({ ok: true, total_genomes: items.length, chips, total_verifications: votes });
+        return json({ ok: true, total_genomes: items.length, chips, backends, total_verifications: votes });
       }
       return json({ genomes: items });
     }

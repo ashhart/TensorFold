@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .myelin_hive_daemon import HiveDaemon
+
 SCHEMA = "myelin.pckg.v2"
 VOTE_SCHEMA = "myelin.vote.v2"
 DEFAULT_HIVE_URL = ""
@@ -131,11 +133,29 @@ def normalize_chip(raw: str) -> str:
     return "".join(out).strip("-") or "unknown-chip"
 
 
+def normalize_backend(raw: str | None) -> str:
+    """Canonical backend family ('metal', 'cuda', 'rocm') for multi-vendor Hive partitioning."""
+    val = (raw or "").strip().lower()
+    if val.startswith("metal"):
+        return "metal"
+    if val.startswith("cuda"):
+        return "cuda"
+    if val.startswith(("rocm", "hip")):
+        return "rocm"
+    return val
+
+
 def target_matches_live(pckg: dict[str, Any], status: dict[str, Any]) -> tuple[str, int] | None:
-    """Matches a genome's chip and exact tensor signature against the live running model."""
+    """Matches a genome's chip, backend and exact tensor signature against the live running model."""
     hw = pckg.get("hardware") or {}
     live_chip = normalize_chip(str(status.get("chip") or ""))
-    if hw.get("chip_norm") and live_chip and hw["chip_norm"] != live_chip:
+    if hw.get("chip_norm") and live_chip and normalize_chip(str(hw["chip_norm"])) != live_chip:
+        return None
+    pckg_backend = normalize_backend(str(hw.get("backend") or ""))
+    live_backend = normalize_backend(
+        str(status.get("backend") or ("metal" if "apple" in live_chip else "cuda" if "nvidia" in live_chip else ""))
+    )
+    if pckg_backend and live_backend and pckg_backend != live_backend:
         return None
     tgt = pckg.get("target") or {}
     kind = tgt.get("kind")
@@ -186,9 +206,17 @@ class MyelinHive:
         self._publishers = publishers
         self._crypto_mod = crypto
         self._lock = threading.Lock()
-        self._config: dict[str, Any] = {"registry_url": DEFAULT_HIVE_URL, "auto_publish": False}
+        self._config: dict[str, Any] = {
+            "registry_url": DEFAULT_HIVE_URL,
+            "auto_publish": False,
+            "auto_pull": False,
+            "auto_activate_verified": False,
+            "idle_cadence_s": 30.0,
+            "thermal_budget_ms_per_min": 5000.0,
+        }
         self._genomes: dict[str, dict[str, Any]] = {}
         self._verifications: list[dict[str, Any]] = []
+        self._daemon = HiveDaemon(self)
         self._load()                              # a local file read only: no key, no network, Hive on or off
 
     def enabled(self) -> bool:
@@ -253,6 +281,7 @@ class MyelinHive:
     def configure(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not self.enabled():
             return {"ok": False, "error": OFF}
+        should_start = False
         with self._lock:
             if "registry_url" in patch and isinstance(patch["registry_url"], str):
                 url = patch["registry_url"].strip().rstrip("/")
@@ -261,10 +290,31 @@ class MyelinHive:
                 self._config["registry_url"] = url
             if "auto_publish" in patch and isinstance(patch["auto_publish"], bool):
                 self._config["auto_publish"] = patch["auto_publish"]
+            if "auto_pull" in patch and isinstance(patch["auto_pull"], bool):
+                self._config["auto_pull"] = patch["auto_pull"]
+            if "auto_activate_verified" in patch and isinstance(patch["auto_activate_verified"], bool):
+                self._config["auto_activate_verified"] = patch["auto_activate_verified"]
+            if "idle_cadence_s" in patch and isinstance(patch["idle_cadence_s"], (int, float)):
+                self._config["idle_cadence_s"] = max(2.0, min(600.0, float(patch["idle_cadence_s"])))
+            if "thermal_budget_ms_per_min" in patch and isinstance(patch["thermal_budget_ms_per_min"], (int, float)):
+                self._config["thermal_budget_ms_per_min"] = max(200.0, min(60000.0, float(patch["thermal_budget_ms_per_min"])))
+            should_start = bool(self._config.get("auto_pull") or self._config.get("auto_publish"))
             self._save_locked()
+        if should_start:
+            self._daemon.start()
+            self._daemon.wake()
         return self.status()
 
-    def list_public_genomes(self, chip_norm: str | None = None) -> list[dict[str, Any]]:
+    def start_daemon(self) -> None:
+        self._daemon.start()
+
+    def stop_daemon(self) -> None:
+        self._daemon.stop()
+
+    def run_daemon_tick(self, *, force_sync: bool = False) -> dict[str, Any]:
+        return self._daemon.tick(force_sync=force_sync)
+
+    def list_public_genomes(self, chip_norm: str | None = None, backend: str | None = None) -> list[dict[str, Any]]:
         """Serves the stored genomes to peers; nothing while the Hive is off."""
         if not self.enabled():
             return []
@@ -272,7 +322,10 @@ class MyelinHive:
             items = list(self._genomes.values())
         if chip_norm:
             cn = normalize_chip(chip_norm)
-            items = [g for g in items if (g.get("hardware") or {}).get("chip_norm") == cn]
+            items = [g for g in items if normalize_chip(str((g.get("hardware") or {}).get("chip_norm") or "")) == cn]
+        if backend:
+            bn = normalize_backend(backend)
+            items = [g for g in items if normalize_backend(str((g.get("hardware") or {}).get("backend") or "")) == bn]
         items.sort(key=lambda g: float((g.get("proof") or {}).get("gain_pct", 0.0)), reverse=True)
         return items
 
@@ -293,6 +346,7 @@ class MyelinHive:
             items = list(self._genomes.values())
             verifs = list(self._verifications)
             cfg = dict(self._config)
+            daemon_info = self._daemon.snapshot_locked(cfg)
         summary_list: list[dict[str, Any]] = []
         matched_count = 0
         for g in items:
@@ -321,6 +375,7 @@ class MyelinHive:
             "publisher_pubkey": own[1] if own else "",
             "pinned_publishers": sorted(pinned_keys(self._publishers())),
             "config": cfg,
+            "daemon": daemon_info,
             "peers_connected": len(peers),
             "total_genomes": len(summary_list),
             "matched_genomes": matched_count,
@@ -475,14 +530,21 @@ class MyelinHive:
             self._push_verify_vote(genome_id, str(pay.get("code_sha256") or ""), chip, float(res.get("gain_pct", 0.0)))
         return {"ok": True, "verification": rec, "install": res}
 
-    def sync_fleet_and_registry(self, chip_norm: str | None = None) -> dict[str, Any]:
+    def sync_fleet_and_registry(self, chip_norm: str | None = None, backend: str | None = None) -> dict[str, Any]:
         """Pulls genomes from Fleet peers and the registry; each is stored only if it verifies here."""
         if not self.enabled():
             return {"ok": False, "error": OFF}
         imported = 0
         rejected = 0
         sources_checked: list[str] = []
-        query = f"?chip={normalize_chip(chip_norm)}" if chip_norm else ""
+        qparts: list[str] = []
+        if chip_norm:
+            qparts.append(f"chip={normalize_chip(chip_norm)}")
+        if backend:
+            bn = normalize_backend(backend)
+            if bn:
+                qparts.append(f"backend={bn}")
+        query = f"?{'&'.join(qparts)}" if qparts else ""
         with self._lock:
             reg_url = str(self._config.get("registry_url") or "")
         urls: list[tuple[str, str, dict[str, str]]] = []

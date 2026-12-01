@@ -255,3 +255,125 @@ def myelin_sig_tampered(pub: bytes, msg: bytes, sig: bytes) -> bool:
     from tensorfold_web import myelin_sign
 
     return myelin_sign.verify(pub, msg + b"x", sig) or myelin_sign.verify(pub, msg, bytes(64))
+
+
+def test_multi_backend_registry_and_zero_touch_hive_daemon(monkeypatch, tmp_path) -> None:
+    from tensorfold_web import myelin_ed25519 as ed
+    from tensorfold_web.myelin_hive import normalize_backend, sign_pckg
+    from tensorfold_web.myelin_hive_registry import create_registry_app
+
+    assert normalize_backend("metal4") == "metal"
+    assert normalize_backend("CUDA-NVRTC") == "cuda"
+
+    reg_app = create_registry_app(tmp_path / "multi_reg.json")
+    reg = TestClient(reg_app)
+    seed_m = ed.generate_seed().hex()
+    seed_c = ed.generate_seed().hex()
+
+    metal_pckg = sign_pckg(_make_pckg("kernel void tf_lane_reg() {}\n"), seed_m)
+    cuda_src = 'extern "C" __global__ void cuda_silu_mul() {}\n'
+    cuda_raw = {
+        "schema": SCHEMA,
+        "genome_id": "cuda5090deadbeef12345678",
+        "published_at": 1700000001000,
+        "hardware": {"chip": "NVIDIA GeForce RTX 5090", "chip_norm": "nvidia-geforce-rtx-5090", "backend": "cuda"},
+        "target": {"kind": "open", "arch": "day0", "role": "cuda_silu_mul", "k": 4096, "n": 4096, "xs": True},
+        "payload": {"dna": "SM120_VEC2", "code_sha256": hashlib.sha256(cuda_src.encode()).hexdigest(), "source": cuda_src},
+        "proof": {"bit_exact": True, "baseline_us": 42.0, "active_us": 31.5, "gain_pct": 25.0, "receipt_hash": "b" * 64},
+    }
+    cuda_raw["proof"]["bundle_sha256"] = compute_bundle_sha(cuda_raw)
+    cuda_pckg = sign_pckg(cuda_raw, seed_c)
+
+    assert reg.post("/v1/genomes", json=metal_pckg).status_code == 200
+    assert reg.post("/v1/genomes", json=cuda_pckg).status_code == 200
+
+    stats = reg.get("/v1/stats").json()
+    assert stats["total_genomes"] == 2
+    assert stats["backends"] == {"metal": 1, "cuda": 1}
+    assert len(reg.get("/v1/genomes?backend=metal").json()["genomes"]) == 1
+    assert len(reg.get("/v1/genomes?backend=cuda").json()["genomes"]) == 1
+    assert target_matches_live(cuda_pckg, {"chip": "Apple M5 Max", "backend": "metal4", "open_kernels": [{"id": 1, "kind": "cuda_silu_mul", "k": 4096, "n": 4096, "xs": True}]}) is None
+
+    # Zero-touch daemon test: startup sync + local 0-ULP verify/activate + thermal budget cap.
+    load_state = {"active": 1, "queued": 0}
+    installs: list[str] = []
+    metal_pckg_2 = _make_pckg("kernel void tf_lane_reg() { /* v2 */ }\n")
+    metal_pckg_2["genome_id"] = "abc123def456789012345679"
+    metal_pckg_2["proof"]["gain_pct"] = 8.50
+    metal_pckg_2["proof"]["bundle_sha256"] = compute_bundle_sha(metal_pckg_2)
+    metal_pckg_2 = sign_pckg(metal_pckg_2, seed_m)
+
+    class FakeResp:
+        def __init__(self, data: dict, code: int = 200) -> None:
+            self._data = data
+            self.status_code = code
+
+        def json(self) -> dict:
+            return self._data
+
+        def raise_for_status(self) -> None:
+            pass
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args) -> None:
+            pass
+
+        def get(self, url: str, **kwargs) -> FakeResp:
+            if url.endswith("/v1/myelin/status"):
+                return FakeResp({
+                    "enabled": True,
+                    "chip": "Apple M5 Max",
+                    "backend": "metal4",
+                    "arch": "qwen3_5",
+                    "shapes": [{"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode", "external_sums": True}],
+                })
+            if url.endswith("/v1/load"):
+                return FakeResp(load_state)
+            if "/v1/genomes" in url:
+                return FakeResp({"genomes": [metal_pckg, metal_pckg_2]})
+            return FakeResp({})
+
+        def post(self, url: str, **kwargs) -> FakeResp:
+            if url.endswith("/v1/myelin/install"):
+                installs.append(str(kwargs.get("json", {}).get("label")))
+                return FakeResp({
+                    "ok": True, "installed": True, "outcome": "installed", "tx_id": 22,
+                    "target": "mlp_gate_up", "bit_exact": True, "compile_ms": 40.0, "total_ms": 220.0,
+                    "baseline_us": 195.0, "candidate_us": 176.0, "gain_pct": 9.74,
+                })
+            return FakeResp({})
+
+    monkeypatch.setattr("tensorfold_web.myelin_hive.httpx.Client", FakeClient)
+    monkeypatch.setattr("tensorfold_web.myelin_hive_daemon.httpx.Client", FakeClient)
+    monkeypatch.setattr("tensorfold_web.myelin_hive.httpx.post", lambda *a, **k: FakeResp({"ok": True}))
+
+    hive = MyelinHive(tmp_path / "auto_hive.json", lambda: "http://127.0.0.1:18080", lambda: None)
+    hive.configure({
+        "registry_url": "http://hive.test",
+        "auto_pull": True,
+        "auto_activate_verified": True,
+        "thermal_budget_ms_per_min": 210.0,
+    })
+    hive.stop_daemon()
+
+    # Busy engine must skip local GPU verify/activate even when synced.
+    busy_tick = hive.run_daemon_tick()
+    assert busy_tick["idle"] is False
+    assert busy_tick["auto_activated"] == []
+    assert len(installs) == 0
+
+    # Idle engine verifies highest-gain genome (220ms >= 210ms cap) and stops via thermal throttle before the 2nd.
+    load_state["active"] = 0
+    idle_tick = hive.run_daemon_tick()
+    assert idle_tick["idle"] is True
+    assert idle_tick["auto_activated"] == [metal_pckg["genome_id"]]
+    assert idle_tick["budget_throttled"] is True
+    assert len(installs) == 1
+    assert hive.status()["daemon"]["auto_activated"] == 1
+    assert hive.status()["daemon"]["budget_used_ms_last_60s"] >= 220.0

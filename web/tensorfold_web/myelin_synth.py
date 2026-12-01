@@ -295,7 +295,7 @@ class SelfSynthesizer:
                 boost += float(buckets.get("deltanet_pct", 0.0)) * 0.25
             elif kind_name.startswith("attn"):
                 boost += float(buckets.get("attention_pct", 0.0)) * 0.25
-            elif kind_name in ("day0_gemm", "day0_gate_up"):
+            elif kind_name in ("day0_gemm", "day0_gate_up", "day0_qmv", "day0_qmm"):
                 boost += 4.0
             elif kind_name.startswith("day0"):
                 boost += 2.0
