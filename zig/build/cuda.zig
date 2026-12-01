@@ -294,6 +294,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     // ReleaseSafe keeps every runtime check and takes seconds, not minutes (#2242).
     const cuda = runtime(b, host, .ReleaseSafe, &.{});
     b.step("test-nccl-version-host", "Shared NCCL minimum without a communicator or GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"NCCL minimum:"} })).step);
+    b.step("test-cuda-myelin-host", "CUDA Myelin's NVRTC options, launch specs and byte gate, with mocks: no GPU or NVRTC").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "nvrtc ", "cuda launch spec", "cuda myelin sandbox" } })).step);
     // H3's library opens its checkpoint with mmap: not Windows
     if (host.result.os.tag != .windows) @import("h3_host.zig").targets(b, cuda, step);
     b.step("test-gradient-host", "Gradient bounds through real wrappers with recorded CUDA launches").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"train launch bounds:"} })).step);
