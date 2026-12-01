@@ -158,8 +158,8 @@ pub const SsdDepth = struct {
     }
 
     pub fn observe(s: *SsdDepth, i: usize, ticks: u64, emitted: usize) void {
-        if (emitted <= 1) return; // the first token came from prefill, before this timed decode
-        const cost = @as(f64, @floatFromInt(ticks)) / @as(f64, @floatFromInt(emitted - 1));
+        std.debug.assert(emitted > 0);
+        const cost = @as(f64, @floatFromInt(ticks)) / @as(f64, @floatFromInt(emitted));
         s.cost[i] = if (s.cost[i] == 0) cost else (s.cost[i] + cost) / 2;
         s.replies += 1;
     }
@@ -169,18 +169,25 @@ test "SSD selector explores depths and prefers the least elapsed time per emitte
     var s: SsdDepth = .{};
     for ([_]u64{ 100, 300, 200 }, 0..) |ticks, i| {
         try std.testing.expectEqual(i, s.pick());
-        s.observe(i, ticks, 11);
+        s.observe(i, ticks, 10);
     }
     try std.testing.expectEqual(@as(usize, 0), s.pick());
 }
 
 test "short SSD replies still explore every draft depth" {
     var s: SsdDepth = .{};
-    s.observe(0, 100, 1); // no decode round to measure
-    try std.testing.expectEqual(@as(usize, 0), s.pick());
     for ([_]u64{ 100, 300, 200 }, 0..) |ticks, i| {
         try std.testing.expectEqual(i, s.pick());
         s.observe(i, ticks, 2); // one token from decode
+    }
+    try std.testing.expectEqual(@as(usize, 0), s.pick());
+}
+
+test "SSD selector counts replies ending after the prompt's first token" {
+    var s: SsdDepth = .{};
+    for ([_]u64{ 100, 300, 200 }, 0..) |ticks, i| {
+        try std.testing.expectEqual(i, s.pick());
+        s.observe(i, ticks, 1);
     }
     try std.testing.expectEqual(@as(usize, 0), s.pick());
 }

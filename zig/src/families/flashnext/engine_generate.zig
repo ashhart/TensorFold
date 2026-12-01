@@ -38,16 +38,26 @@ const DecodePlan = struct {
     adaptive: bool,
     arm: usize,
     depth: ?usize,
+    started: u64 = 0,
 
     fn select(e: *Engine, requested: ?usize, max_tokens: usize, handoff: ?*Handoff) DecodePlan {
         const adaptive = requested == null and handoff == null and e.r.fsr != null and e.r.fsr.?.pool != null and
             e.tree == null and e.gate == null and max_tokens >= 32;
         const arm = if (adaptive) e.ssd_depth.pick() else 0;
-        return .{ .adaptive = adaptive, .arm = arm, .depth = if (adaptive) @import("drafts_cost.zig").SsdDepth.depth(arm) else requested };
+        return .{
+            .adaptive = adaptive,
+            .arm = arm,
+            .depth = if (adaptive) @import("drafts_cost.zig").SsdDepth.depth(arm) else requested,
+            .started = if (adaptive) platform.c.mach_absolute_time() else 0,
+        };
     }
 
     fn promptKeys(p: DecodePlan, retain: bool, from: usize, marks: usize, paired: bool) bool {
         return p.depth != 0 or retain or from != 0 or marks != 0 or paired;
+    }
+
+    fn observe(p: DecodePlan, e: *Engine, emitted: usize) void {
+        if (p.adaptive) e.ssd_depth.observe(p.arm, platform.c.mach_absolute_time() - p.started, emitted);
     }
 };
 
@@ -166,7 +176,10 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     const first_stop = out.tokens(out.ctx, &.{pick}) or isEos(eos, pick);
     try dr.flush(e, out); // after the first token: the slots, rows and tail stay put till the rounds
     if (e.call_log) calls.log(if (r.tp) |tp| tp.rank else 0);
-    if (try e.agree(first_stop)) return .{ .reason = .stop };
+    if (try e.agree(first_stop)) {
+        plan.observe(e, 1);
+        return .{ .reason = .stop };
+    }
     if (max_tokens <= 1) return .{ .reason = .length };
     return decodeWithPlan(e, prompt, pick, .{ .b = m.last.b, .off = m.last.off + (last_n - 1) * WIDE * 2 }, max_tokens, eos, plan, &watch, out, null);
 }
@@ -182,10 +195,7 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     const m = e.m;
     defer e.hostMode();
     var res: Result = .{ .reason = .length };
-    const adaptive = plan.adaptive;
-    const arm = plan.arm;
     const depth = plan.depth;
-    const start = if (adaptive) platform.c.mach_absolute_time() else 0;
     var emitted: usize = 1;
     const ar = r.ar.b.slice(i32, fz.AR_WORDS);
     if (m.state == 1) { // the state into the rounds' state buffers
@@ -462,8 +472,7 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
     r.event_value = base + round + 1;
     if (failed) |err| return err;
     if (handoff) |h| if (res.reason == .cancelled) try e.handOver(h, round, kv_len);
-    if (adaptive and res.reason != .cancelled)
-        e.ssd_depth.observe(arm, platform.c.mach_absolute_time() - start, emitted);
+    if (res.reason != .cancelled) plan.observe(e, emitted);
     return res;
 }
 
