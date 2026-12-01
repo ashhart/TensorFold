@@ -10,13 +10,12 @@ const R = gpu.max_rows;
 
 const CompactTapsArgs = extern struct { kept: u32, k_loc: u32, pad0: u32 = 0, pad1: u32 = 0, path: [8]u32 = @splat(0) };
 
-/// Read exact 7-node GPU best-first speculative tree grown inside `df2_merge_walk` (`seq[1..22]`).
+/// Read exact 7-node GPU best-first speculative tree grown inside `df2_merge_walk` (`seq[1..30]`).
 pub fn readDf2Tree(seq_u: []const u32, seq_f: []const f32, depth: u32, use_tree: bool) tr.Plan {
     var plan: tr.Plan = .{};
     const cap = @min(depth, 7);
     if (!use_tree or cap < 2) return plan;
     var has_branch = false;
-    var branch_strong = false;
     for (0..cap) |k| {
         const tok = seq_u[1 + k];
         const rp: f64 = std.math.clamp(@as(f64, seq_f[8 + k]), 0.0, 0.99);
@@ -26,14 +25,19 @@ pub fn readDf2Tree(seq_u: []const u32, seq_f: []const f32, depth: u32, use_tree:
         plan.tokens[k] = tok;
         plan.parents[k] = par;
         plan.probs[k] = rp;
-        if (par != @as(i32, @intCast(k)) - 1) {
-            has_branch = true;
-            if (rp >= 0.16) branch_strong = true;
-        }
+        plan.own[k] = std.math.clamp(@as(f64, seq_f[24 + k]), 0.0, 0.99);
+        if (par != @as(i32, @intCast(k)) - 1) has_branch = true;
         plan.n += 1;
     }
-    plan.use_tree = has_branch and branch_strong and plan.n >= 2;
+    plan.use_tree = has_branch and plan.n >= 2;
     return plan;
+}
+
+fn finishDf2Tree(s: anytype, d: *const df2.Drafter, depth: u32, use_tree: bool) void {
+    s.tree = readDf2Tree(d.seq.slice(u32, 32), d.seq.slice(f32, 32), depth, use_tree);
+    if (use_tree and !s.tree.use_tree and s.tree.n < s.held_n) {
+        for (s.tree.n..s.held_n) |j| s.held_probs[j] = 0;
+    }
 }
 
 /// Single-CB fused verify + GPU greedy accept + DFlash2 absorb + parallel 7-token block draft!
@@ -103,7 +107,7 @@ pub fn windowFused(d: *df2.Drafter, e: anytype, slot: u32, tokens: []const u32, 
     s.fused_valid = true;
     s.held_probs_valid = pred_depth > 0;
     if (pred_depth > 0) d.readSeq(base_pos + kept, kept, pred_depth, e.gpu_ms, &s.held, &s.held_probs);
-    s.tree = readDf2Tree(d.seq.slice(u32, 32), d.seq.slice(f32, 32), pred_depth, e.use_tree);
+    finishDf2Tree(s, d, pred_depth, e.use_tree);
     try afterFused(d, e, slot, base_pos, tokens[0], picks[0..kept], pred_depth);
 }
 
@@ -195,7 +199,7 @@ pub fn windowTreeFused(d: *df2.Drafter, e: anytype, slot: u32, tokens: []const u
     s.fused_valid = true;
     s.held_probs_valid = pred_depth > 0;
     if (pred_depth > 0) d.readSeq(base_pos + kept, kept, pred_depth, e.gpu_ms, &s.held, &s.held_probs);
-    s.tree = readDf2Tree(d.seq.slice(u32, 32), d.seq.slice(f32, 32), pred_depth, e.use_tree);
+    finishDf2Tree(s, d, pred_depth, e.use_tree);
     try afterFused(d, e, slot, base_pos, tokens[0], s.fused_picks[0..kept], pred_depth);
 }
 
@@ -254,7 +258,7 @@ pub fn draftSlot(d: *df2.Drafter, e: anytype, q: anytype) !void {
     }
     s.held_n = q.depth;
     s.held_probs_valid = q.depth > 0;
-    s.tree = readDf2Tree(d.seq.slice(u32, 32), d.seq.slice(f32, 32), q.depth, e.use_tree);
+    finishDf2Tree(s, d, q.depth, e.use_tree);
     if (record_hist) {
         try afterFused(d, e, q.slot, base_before, s.win_tok0, q.follow, q.depth);
         s.fused_valid = false;
@@ -286,18 +290,9 @@ pub fn afterFused(d: *df2.Drafter, e: anytype, slot: u32, base_pos: u32, tok0: u
     for (sl.last6) |v| sum6 += v;
     const long_ctx = s.prompt.items.len > d.c.window;
     const should_switch = if (long_ctx)
-        (sl.df2_rounds == 1 and kept <= 1) or
-            (sl.df2_rounds == 2 and sl.df2_toks <= 5) or
-            (sl.df2_rounds == 3 and sl.df2_toks <= 9) or
-            (sl.df2_rounds == 4 and sl.df2_toks <= 12) or
-            (sl.df2_rounds >= 6 and sum6 < 20)
+        (sl.df2_rounds >= 6 and sum6 < 14 and sl.df2_toks * 6 < sl.df2_rounds * 15)
     else
-        (sl.df2_rounds == 1 and kept <= 1) or
-            (sl.df2_rounds == 2 and sl.df2_toks <= 5) or
-            (sl.df2_rounds == 3 and sl.df2_toks <= 9) or
-            (sl.df2_rounds == 4 and sl.df2_toks <= 13) or
-            (sl.df2_rounds == 5 and sl.df2_toks <= 16) or
-            (sl.df2_rounds >= 6 and sum6 < 19);
+        (sl.df2_rounds >= 8 and sum6 < 13 and sl.df2_toks * 6 < sl.df2_rounds * 13);
     if (should_switch and sl.hist_n > 0 and s.len + pred_depth + 1 <= e.context) {
         if (d.tp_rank == 0) std.log.info("glm_dsa hybrid: slot {d} DFlash2 {d} tok/{d} rounds (last6={d}) -> switching to Native MTP", .{
             slot, sl.df2_toks, sl.df2_rounds, sum6,
@@ -323,7 +318,8 @@ fn switchToMtp(d: *df2.Drafter, e: anytype, slot: u32, pred_depth: u32) !void {
     if (use_prompt) {
         for (0..K) |j| {
             e.q.ids_mtp.slice(u32, gpu.prompt_rows)[j] = sl.hist_toks[j];
-            e.q.rows_mtp.slice(kn.Row, gpu.prompt_rows)[j] = .{ .slot = slot, .pos = sl.hist_pos0 + @as(u32, @intCast(j)), .list = @intCast(j * e.m.c.i_topk) };
+            const pos = sl.hist_pos0 + @as(u32, @intCast(j));
+            e.q.rows_mtp.slice(kn.Row, gpu.prompt_rows)[j] = .{ .slot = slot, .pos = pos, .list = @intCast(j * e.m.c.i_topk), .nkeys = @min(pos + 1, e.m.c.i_topk) };
         }
         e.pass[1].ids.slice(u32, R)[0] = sl.hist_toks[K];
         e.setRow(1, 0, slot, sl.hist_pos0 + K);
@@ -376,4 +372,25 @@ fn switchToMtp(d: *df2.Drafter, e: anytype, slot: u32, pred_depth: u32) !void {
     s.fused_valid = true;
     s.fused_b1 = has_b1;
     tr.finishMtpPicks(e, s, main_n, all_prob, has_b1);
+}
+
+test "readDf2Tree preserves all branches >= 0.03 and conditional own probs" {
+    var seq_u: [32]u32 = @splat(0);
+    var seq_f: [32]f32 = @splat(0);
+    const toks = [_]u32{ 10, 11, 20, 12, 30 };
+    const pars = [_]i32{ -1, 0, -1, 1, -1 };
+    const rps = [_]f32{ 0.70, 0.50, 0.07, 0.35, 0.02 };
+    const owns = [_]f32{ 0.70, 0.71, 0.07, 0.70, 0.02 };
+    for (0..toks.len) |k| {
+        seq_u[1 + k] = toks[k];
+        seq_f[8 + k] = rps[k];
+        seq_u[16 + k] = @bitCast(pars[k]);
+        seq_f[24 + k] = owns[k];
+    }
+    const p = readDf2Tree(&seq_u, &seq_f, 5, true);
+    try std.testing.expect(p.use_tree);
+    try std.testing.expectEqual(@as(u32, 4), p.n);
+    try std.testing.expectEqual(@as(i32, -1), p.parents[2]);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.71), p.own[1], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.07), p.own[2], 1e-6);
 }

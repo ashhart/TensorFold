@@ -43,6 +43,7 @@ pub const memory_restore = @import("memory_restore.zig");
 pub const shared_head_cost_check = @import("shared_head_cost_check.zig");
 pub const shared_draft_check = @import("shared_draft_check.zig");
 pub const invariance = @import("invariance.zig");
+pub const draft_breakdown = @import("draft_breakdown.zig");
 pub const drafter = @import("drafter.zig");
 pub const drafted = @import("drafted.zig");
 pub const draft_tree = @import("draft_tree.zig");
@@ -119,6 +120,7 @@ pub const learned_disk = @import("learned_disk.zig");
 pub const learned_dirs = @import("learned_dirs.zig");
 
 test {
+    _ = @import("draft_breakdown.zig");
     _ = @import("context_copy_price_test.zig");
     _ = @import("lone_copy_price_test.zig");
     _ = @import("lone_copy_sampled_test.zig");

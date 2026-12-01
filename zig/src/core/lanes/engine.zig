@@ -44,6 +44,7 @@ pub const Engine = struct {
     live: std.ArrayList(*Stream) = .empty, // admitted streams in admission order (Python `_live`)
     drafted: u64 = 0,
     accepted: u64 = 0,
+    draft_sources: @import("draft_breakdown.zig").Breakdown = .{},
     shared_rounds: u64 = 0,
     late: @import("late_draft.zig").State = .{},
     alone: bool = true, // this step has one live stream: its copies may take their ramp
@@ -285,6 +286,9 @@ pub const Engine = struct {
                 e.accepted += kept;
                 s.drafted += rows - 1;
                 s.accepted += kept;
+                const round_sources = @import("draft_breakdown.zig").classify(p.kind, rows, p.branch_from, p.grammar_from, path);
+                e.draft_sources.add(round_sources);
+                s.draft_sources.add(round_sources);
                 // the proposal's own rows: the grammar's drafts after them are neither the proposer's nor the head's
                 const own_end = if (p.grammar_from > 0) p.grammar_from else rows;
                 var own_kept: usize = 0;

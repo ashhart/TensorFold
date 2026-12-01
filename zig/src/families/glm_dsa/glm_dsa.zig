@@ -6,6 +6,7 @@ pub const kernels = @import("kernels.zig");
 pub const gpu = @import("gpu.zig");
 pub const layer = @import("layer.zig");
 pub const layer_prompt = @import("layer_prompt.zig");
+pub const prompt_sp = @import("prompt_sp.zig");
 pub const moe = @import("moe.zig");
 pub const model = @import("model.zig");
 pub const engine = @import("engine.zig");
@@ -21,6 +22,9 @@ test {
     _ = weights;
     _ = kernels;
     _ = moe;
+    _ = @import("tree.zig");
+    _ = @import("dflash2_hybrid.zig");
+    _ = @import("backend_timing.zig");
     _ = @import("../../core/pair.zig");
 }
 

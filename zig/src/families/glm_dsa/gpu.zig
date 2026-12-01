@@ -36,7 +36,7 @@ pub fn uploadPrivate(device: mtl.Device, queue: mtl.Queue, bytes: []const u8) !m
 }
 
 /// A run of dense groups in the layer's group buffers: 32-row, 64-row (fast prompt), 16-row (r=1), and 8-row blocks.
-pub const Groups = struct { off: usize, count: usize, off8: usize = 0, count8: usize = 0, off16: usize = 0, count16: usize = 0, off64: usize = 0, count64: usize = 0 };
+pub const Groups = struct { off: usize, count: usize, off8: usize = 0, count8: usize = 0, off16: usize = 0, count16: usize = 0, off64: usize = 0, count64: usize = 0, fp8_only: bool = false };
 
 pub const Packed = struct {
     bytes: mtl.Buffer,
@@ -75,12 +75,16 @@ pub const Packed = struct {
             g.off8 = list8.items.len * 8;
             g.off16 = list16.items.len * 8;
             g.off64 = list64.items.len * 8;
+            var all_fp8 = r.hi > r.lo;
             for (r.lo..r.hi) |j| {
-                for (0..(p.dense_jobs.items[j].outs + 31) / 32) |b| try k.group_list.append(gpa, .{ @intCast(j), @intCast(b) });
-                for (0..(p.dense_jobs.items[j].outs + 7) / 8) |b| try list8.append(gpa, .{ @intCast(j), @intCast(b) });
-                for (0..(p.dense_jobs.items[j].outs + 15) / 16) |b| try list16.append(gpa, .{ @intCast(j), @intCast(b) });
-                for (0..(p.dense_jobs.items[j].outs + 63) / 64) |b| try list64.append(gpa, .{ @intCast(j), @intCast(b) });
+                const dj = p.dense_jobs.items[j];
+                if (dj.format != 4 or dj.in0 % 128 != 0 or dj.ins % 128 != 0 or dj.in_total % 16 != 0 or dj.w % 16 != 0 or dj.x_col % 8 != 0 or dj.y_col % 2 != 0) all_fp8 = false;
+                for (0..(dj.outs + 31) / 32) |b| try k.group_list.append(gpa, .{ @intCast(j), @intCast(b) });
+                for (0..(dj.outs + 7) / 8) |b| try list8.append(gpa, .{ @intCast(j), @intCast(b) });
+                for (0..(dj.outs + 15) / 16) |b| try list16.append(gpa, .{ @intCast(j), @intCast(b) });
+                for (0..(dj.outs + 63) / 64) |b| try list64.append(gpa, .{ @intCast(j), @intCast(b) });
             }
+            g.fp8_only = all_fp8;
             g.count = k.group_list.items.len - g.off / 8;
             g.count8 = list8.items.len - g.off8 / 8;
             g.count16 = list16.items.len - g.off16 / 8;
@@ -141,14 +145,16 @@ pub const slots = 9;
 pub const max_experts = max_rows * 8 + 1;
 pub const gu_cap = max_experts * 2 * 16;
 
-/// The rows a prompt window takes at most, and the batch size for prompt MLA attention.
-pub const prompt_rows = 2048;
+/// The rows a prompt window takes at most, score tile rows, and the batch size for prompt MLA attention.
+pub const prompt_rows = 4096;
+pub const score_rows = 512;
 pub const prompt_attend_rows = 64;
 
 /// A prompt window's buffers beside the 16-row scratch: its rows' hidden states and the experts' work for all of them.
 pub const Prompt = struct {
     h: mtl.Buffer,
     x: mtl.Buffer,
+    part: mtl.Buffer,
     rot: mtl.Buffer,
     proj: mtl.Buffer,
     q_resid: mtl.Buffer,
@@ -200,22 +206,34 @@ pub const Prompt = struct {
         const gu_floats = @max(if (is_fp8) 0 else S * 2 * loc, P * 2 * @as(usize, c.localDense()));
         const act_floats = @max(S * loc, P * @as(usize, c.localDense()));
         const sizes = .{
-            .{ &q.h, P * c.hidden * 4 },                                                                                            .{ &q.x, P * c.hidden * 4 },                   .{ &q.rot, if (is_fp8) 16 else P * 16384 * 4 },
-            .{ &q.proj, P * 2784 * 4 },                                                                                             .{ &q.q_resid, P * c.q_lora * 4 },             .{ &q.qq, P * nh * c.qHead() * 4 },
-            .{ &q.qlat, P * nh * c.kv_lora * 4 },                                                                                   .{ &q.qrope, P * nh * c.rope * 4 },            .{ &q.partial, prompt_attend_rows * nh * kn.splits * 514 * 4 },
-            .{ &q.qidx, P * c.i_heads * c.i_dim * 4 },                                                                              .{ &q.olat, P * nh * c.kv_lora * 4 },          .{ &q.o, P * nh * c.v_dim * 4 },
-            .{ &q.keys, P * c.i_topk * 4 },                                                                                         .{ &q.score, P * @as(usize, context) * 4 },    .{ &q.logits, P * c.experts * 4 },
-            .{ &q.rows, P * @sizeOf(kn.Row) },                                                                                      .{ &q.ids, P * 4 },                            .{ &q.pick, P * c.topk * 4 },
-            .{ &q.rows_mtp, P * @sizeOf(kn.Row) },                                                                                  .{ &q.ids_mtp, P * 4 },                        .{ &q.picks, P * 4 },
-            .{ &q.idx, P * 4 },                                                                                                     .{ &q.wts8, P * c.topk * 4 },                  .{ &q.gu, gu_floats * 4 },
-            .{ &q.act, act_floats * 4 },                                                                                            .{ &q.arot, if (is_fp8) 16 else S * loc * 4 }, .{ &q.wts, S * 4 },
-            .{ &q.sv, if (is_fp8) 16 else S * 4 },                                                                                  .{ &q.suh, if (is_fp8) 16 else S * 4 },        .{ &q.members, @as(usize, tiles) * 64 * 4 },
-            .{ &q.jobs, if (is_fp8) @as(usize, tiles) * 16 else (@as(usize, cap) + @as(usize, tiles) * 48) * @sizeOf(ex.job.Job) }, .{ &q.dispatch, 32 },
+            .{ &q.h, P * c.hidden * 4 },                                    .{ &q.x, P * c.hidden * 6 },                                                                                            .{ &q.part, P * c.hidden * 4 },
+            .{ &q.rot, if (is_fp8) 16 else P * 16384 * 4 },                 .{ &q.proj, P * 2784 * 4 },                                                                                             .{ &q.q_resid, P * c.q_lora * 6 },
+            .{ &q.qq, P * nh * c.qHead() * 4 },                             .{ &q.qlat, P * nh * c.kv_lora * 4 },                                                                                   .{ &q.qrope, P * nh * c.rope * 4 },
+            .{ &q.partial, prompt_attend_rows * nh * kn.splits * 514 * 4 }, .{ &q.qidx, P * c.i_heads * c.i_dim * 4 },                                                                              .{ &q.olat, P * nh * c.kv_lora * 4 },
+            .{ &q.o, P * nh * c.v_dim * 6 },                                .{ &q.keys, P * c.i_topk * 4 },                                                                                         .{ &q.score, score_rows * @as(usize, context) * 4 },
+            .{ &q.logits, P * c.experts * 4 },                              .{ &q.rows, P * @sizeOf(kn.Row) },                                                                                      .{ &q.ids, P * 4 },
+            .{ &q.pick, P * c.topk * 4 },                                   .{ &q.rows_mtp, P * @sizeOf(kn.Row) },                                                                                  .{ &q.ids_mtp, P * 4 },
+            .{ &q.picks, P * 4 },                                           .{ &q.idx, P * 4 },                                                                                                     .{ &q.wts8, P * c.topk * 4 },
+            .{ &q.gu, gu_floats * 4 },                                      .{ &q.act, act_floats * 4 },                                                                                            .{ &q.arot, if (is_fp8) 16 else S * loc * 4 },
+            .{ &q.wts, S * 4 },                                             .{ &q.sv, if (is_fp8) 16 else S * 4 },                                                                                  .{ &q.suh, if (is_fp8) 16 else S * 4 },
+            .{ &q.members, @as(usize, tiles) * 64 * 4 },                    .{ &q.jobs, if (is_fp8) @as(usize, tiles) * 16 else (@as(usize, cap) + @as(usize, tiles) * 48) * @sizeOf(ex.job.Job) }, .{ &q.dispatch, 32 },
         };
         inline for (sizes) |e| e[0].* = try device.buffer(@max(e[1], 16), mtl.ResourceOptions.shared);
         q.z = try device.buffer(@max(S * c.hidden * 4, 16), mtl.ResourceOptions.private);
         for (q.idx.slice(u32, P), 0..) |*v, i| v.* = @intCast(i);
         return q;
+    }
+
+    pub fn xhRef(q: *const Prompt, hid: usize) Ref {
+        return .{ .buf = q.x, .off = prompt_rows * hid * 4 };
+    }
+
+    pub fn qhRef(q: *const Prompt, q_lora: usize) Ref {
+        return .{ .buf = q.q_resid, .off = prompt_rows * q_lora * 4 };
+    }
+
+    pub fn ohRef(q: *const Prompt, nh: usize, v_dim: usize) Ref {
+        return .{ .buf = q.o, .off = prompt_rows * nh * v_dim * 4 };
     }
 
     pub fn deinit(q: *Prompt) void {

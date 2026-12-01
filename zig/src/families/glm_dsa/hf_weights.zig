@@ -7,6 +7,7 @@ const job = @import("../../core/exlr8_job.zig");
 const st = @import("../../core/safetensors.zig");
 const cfg = @import("config.zig");
 const wt = @import("weights.zig");
+const amx = @import("amx_prefill.zig");
 const pack = ex.pack;
 
 /// Format numbers matching `zig/kernels/metal/core/exlr8_dense.metal`.
@@ -232,7 +233,7 @@ pub fn loadLayer(
     c: *const cfg.Config,
     n: u32,
     p: *pack.Pack,
-) !struct { layer: wt.Layer, fp8_moe: ?Fp8Moe } {
+) !struct { layer: wt.Layer, fp8_moe: ?Fp8Moe, amx_w: amx.LayerWeights, amx_jobs: [3]pack.Range } {
     defer s.clearOpen();
     const scratch = try gpa.alloc(u8, 4 << 20);
     defer gpa.free(scratch);
@@ -341,7 +342,42 @@ pub fn loadLayer(
             .eh_ins = @intCast(local_in),
         };
     }
-    return .{ .layer = l, .fp8_moe = fp8_moe };
+    var amx_w: amx.LayerWeights = .{};
+    var amx_jobs: [3]pack.Range = @splat(.{ .lo = 0, .hi = 0 });
+    errdefer amx_w.deinit(gpa);
+    if (amx.isEnabled() and n <= c.layers) {
+        const qj = p.dense_jobs.items[q_b.job];
+        if (qj.format == FMT_FP8_BLOCK and qj.outs >= 2048 and qj.outs > amx.QB_TAIL) {
+            const qh_lo: u32 = @intCast(p.dense_jobs.items.len);
+            var jq = qj;
+            jq.outs = qj.outs - amx.QB_TAIL;
+            try p.dense_jobs.append(p.gpa, jq);
+            amx_jobs[1] = .{ .lo = qh_lo, .hi = qh_lo + 1 };
+            const qt = try gpa.alloc(f32, @as(usize, amx.QB_TAIL) * qj.ins);
+            amx.dequantFp8Block(p.bytes.items[qj.w..], p.bytes.items[qj.s..], jq.outs, amx.QB_TAIL, qj.ins, qt);
+            amx_w.qb_tail = qt;
+            amx_w.qb_head_n = jq.outs;
+            amx_w.qb_in = qj.ins;
+        }
+        const oj = p.dense_jobs.items[o_proj.job];
+        if (oj.format == FMT_FP8_BLOCK and oj.outs == c.hidden and oj.outs >= 2048) {
+            const oh_lo: u32 = @intCast(p.dense_jobs.items.len);
+            var jo = oj;
+            jo.outs = oj.outs - amx.O_TAIL;
+            try p.dense_jobs.append(p.gpa, jo);
+            amx_jobs[2] = .{ .lo = oh_lo, .hi = oh_lo + 1 };
+            const ot = try gpa.alloc(f32, @as(usize, amx.O_TAIL) * oj.ins);
+            amx.dequantFp8Block(p.bytes.items[oj.w..], p.bytes.items[oj.s..], jo.outs, amx.O_TAIL, oj.ins, ot);
+            amx_w.o_tail = ot;
+            amx_w.o_head_n = jo.outs;
+            amx_w.o_in = oj.ins;
+        }
+        if (fp8_moe) |*fm| {
+            const loc: usize = @as(usize, c.localHalves()) * 128;
+            try amx.loadSharedExpert(gpa, &amx_w, fm.gate_w.contents()[0..fm.gate_w.length()], fm.gate_s.contents()[0..fm.gate_s.length()], fm.up_w.contents()[0..fm.up_w.length()], fm.up_s.contents()[0..fm.up_s.length()], fm.down_w.contents()[0..fm.down_w.length()], fm.down_s.contents()[0..fm.down_s.length()], c.experts, loc, c.hidden);
+        }
+    }
+    return .{ .layer = l, .fp8_moe = fp8_moe, .amx_w = amx_w, .amx_jobs = amx_jobs };
 }
 
 const ExpertTask = struct {
@@ -507,7 +543,7 @@ pub fn loadVocab(gpa: std.mem.Allocator, device: mtl.Device, bq: mtl.Queue, s: *
     var lm_bf16_off: u64 = 0;
     var lm_q4_w: ?mtl.Buffer = null;
     var lm_q4_s: ?mtl.Buffer = null;
-    const lm_is_q8 = @import("sys").environment.read(bool, "TF_GLM_LM_Q8", false) catch false;
+    const lm_is_q8 = @import("sys").environment.read(bool, "TF_GLM_LM_Q8", true) catch true;
     errdefer {
         if (lm_q4_w) |b| b.deinit();
         if (lm_q4_s) |b| b.deinit();

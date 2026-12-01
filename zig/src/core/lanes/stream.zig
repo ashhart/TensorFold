@@ -227,6 +227,7 @@ pub const Stream = struct {
     copied_broke: [2]f64 = .{ 0, 0 }, // and its copies that broke before their end
     drafted: u64 = 0,
     accepted: u64 = 0,
+    draft_sources: @import("draft_breakdown.zig").Breakdown = .{},
     branch_rows: u64 = 0, // suffix-match branch rows verified (lanes/fill.zig)
     branch_accepted: u64 = 0, // of those, rows on the accepted path
     graft_hit: f64 = 1, // recent share of grafted rows kept; a read of the chain that grafted none counts as a miss
