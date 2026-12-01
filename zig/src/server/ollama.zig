@@ -362,3 +362,52 @@ pub fn version(srv: *const Server, conn: *Conn, a: Allocator) void {
     o.put(a, "version", .{ .string = srv.config.identity.version }) catch return;
     routes.sendValue(conn, a, 200, .{ .object = o });
 }
+
+/// Translates legacy Ollama `/api/embeddings` (`prompt` -> `input`), refusing unknown fields by name.
+pub fn legacyEmbedBody(a: Allocator, raw: Value, cx: *Cx) errors.Refused!Value {
+    if (raw != .object) return cx.refuse("request body must be an object");
+    var it = raw.object.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (!std.mem.eql(u8, key, "model") and !std.mem.eql(u8, key, "prompt")) {
+            return cx.refuse(std.fmt.allocPrint(cx.a, "field {s} is not supported by this engine", .{key}) catch return error.OutOfMemory);
+        }
+    }
+    const prompt = raw.get("prompt") orelse return cx.refuse("prompt is required for /api/embeddings");
+    if (prompt != .string) return cx.refuse("prompt must be a string");
+    const out = try json.newObject(a);
+    if (raw.get("model")) |m| {
+        if (m != .string) return cx.refuse("model must be a string");
+        try out.put(a, "model", m);
+    }
+    try out.put(a, "input", prompt);
+    return .{ .object = out };
+}
+
+fn sendOllamaError(conn: *Conn, a: Allocator, status: u16, cx: *const Cx) void {
+    const raw_msg = if (cx.message.len > 0) cx.message else "the request failed";
+    const shown = if (output.active()) output.lineMessage(status, null) else raw_msg;
+    const o = json.newObject(a) catch return;
+    o.put(a, "error", .{ .string = shown }) catch return;
+    routes.sendValue(conn, a, status, .{ .object = o });
+}
+
+/// Legacy Ollama `POST /api/embeddings` returning `{"embedding": [...]}` with Ollama-shaped errors.
+pub fn embeddingsLegacy(srv: *Server, conn: *Conn, a: Allocator) void {
+    var cx: Cx = .{ .a = a };
+    const raw = http_body.readJson(conn, &cx) catch return sendOllamaError(conn, a, cx.status(), &cx);
+    const req = legacyEmbedBody(a, raw, &cx) catch return sendOllamaError(conn, a, cx.status(), &cx);
+    const Gone = struct {
+        c: *Conn,
+        pub fn check(g: @This()) bool {
+            return g.c.peerGone();
+        }
+    };
+    const value = embeddings.reply(srv, &cx, req, Gone{ .c = conn }) catch return sendOllamaError(conn, a, cx.status(), &cx);
+    const out = json.newObject(a) catch return;
+    const source = if (value == .object) value.get("data") else null;
+    const rows: []const Value = if (source != null and source.? == .array) source.?.array else &.{};
+    const vec = if (rows.len > 0 and rows[0] == .object) rows[0].get("embedding") orelse Value{ .array = &.{} } else Value{ .array = &.{} };
+    out.put(a, "embedding", vec) catch return;
+    return routes.sendValue(conn, a, 200, .{ .object = out });
+}
