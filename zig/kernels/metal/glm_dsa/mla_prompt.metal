@@ -495,7 +495,7 @@ kernel void glm_mla_merge_uv(const device float* partial [[buffer(0)]], const de
                              uint2 tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
                              uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float f_tg[64], inv_l_tg;
-  threadgroup half4 oh[128];
+  threadgroup float4 oh[128];
   const uint r = tg.y, h = tg.x >> 4, sub = tg.x & 15u, ns = a.pad2;
   if (r >= a.rows || h >= a.heads) return;
   const device float* p = partial + (ulong(r) * a.heads + h) * ns * (LAT + 2u);
@@ -523,9 +523,9 @@ kernel void glm_mla_merge_uv(const device float* partial [[buffer(0)]], const de
       acc = fma(float4(ps2[0], ps2[1]), float4(f), acc);
     }
   }
-  oh[t] = half4(acc * inv_l_tg);
+  oh[t] = acc * inv_l_tg;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  const half4 x0 = oh[lane * 4u], x1 = oh[lane * 4u + 1u], x2 = oh[lane * 4u + 2u], x3 = oh[lane * 4u + 3u];
+  const float4 x0 = oh[lane * 4u], x1 = oh[lane * 4u + 1u], x2 = oh[lane * 4u + 2u], x3 = oh[lane * 4u + 3u];
   const uint v_base = sub * 16u + sg * 4u, sub_sb = lane >> 3;
   const uint og0 = 448u * (a.head0 + h) + NOPE + v_base;
   const ulong row0 = a.kvb + ulong(og0) * LAT;
@@ -538,14 +538,14 @@ kernel void glm_mla_merge_uv(const device float* partial [[buffer(0)]], const de
   const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + LAT + lane * 16u);
   const uint4 q2 = *reinterpret_cast<const device uint4*>(W + row0 + 2ul * LAT + lane * 16u);
   const uint4 q3 = *reinterpret_cast<const device uint4*>(W + row0 + 3ul * LAT + lane * 16u);
-  const float v0 = mlap_sum((float(dot(mlap_fp8x4_h(q0.x), x0)) + float(dot(mlap_fp8x4_h(q0.y), x1)) +
-                             float(dot(mlap_fp8x4_h(q0.z), x2)) + float(dot(mlap_fp8x4_h(q0.w), x3))) * s0);
-  const float v1 = mlap_sum((float(dot(mlap_fp8x4_h(q1.x), x0)) + float(dot(mlap_fp8x4_h(q1.y), x1)) +
-                             float(dot(mlap_fp8x4_h(q1.z), x2)) + float(dot(mlap_fp8x4_h(q1.w), x3))) * s1);
-  const float v2 = mlap_sum((float(dot(mlap_fp8x4_h(q2.x), x0)) + float(dot(mlap_fp8x4_h(q2.y), x1)) +
-                             float(dot(mlap_fp8x4_h(q2.z), x2)) + float(dot(mlap_fp8x4_h(q2.w), x3))) * s2);
-  const float v3 = mlap_sum((float(dot(mlap_fp8x4_h(q3.x), x0)) + float(dot(mlap_fp8x4_h(q3.y), x1)) +
-                             float(dot(mlap_fp8x4_h(q3.z), x2)) + float(dot(mlap_fp8x4_h(q3.w), x3))) * s3);
+  const float v0 = mlap_sum((dot(float4(mlap_fp8x4_h(q0.x)), x0) + dot(float4(mlap_fp8x4_h(q0.y)), x1) +
+                             dot(float4(mlap_fp8x4_h(q0.z)), x2) + dot(float4(mlap_fp8x4_h(q0.w)), x3)) * s0);
+  const float v1 = mlap_sum((dot(float4(mlap_fp8x4_h(q1.x)), x0) + dot(float4(mlap_fp8x4_h(q1.y)), x1) +
+                             dot(float4(mlap_fp8x4_h(q1.z)), x2) + dot(float4(mlap_fp8x4_h(q1.w)), x3)) * s1);
+  const float v2 = mlap_sum((dot(float4(mlap_fp8x4_h(q2.x)), x0) + dot(float4(mlap_fp8x4_h(q2.y)), x1) +
+                             dot(float4(mlap_fp8x4_h(q2.z)), x2) + dot(float4(mlap_fp8x4_h(q2.w)), x3)) * s2);
+  const float v3 = mlap_sum((dot(float4(mlap_fp8x4_h(q3.x)), x0) + dot(float4(mlap_fp8x4_h(q3.y)), x1) +
+                             dot(float4(mlap_fp8x4_h(q3.z)), x2) + dot(float4(mlap_fp8x4_h(q3.w)), x3)) * s3);
   if (lane == 0u) *reinterpret_cast<device float4*>(o_out + (ulong(r) * a.heads + h) * VDIM + v_base) = float4(v0, v1, v2, v3);
 }
 #endif

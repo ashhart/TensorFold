@@ -310,9 +310,9 @@ pub fn castXh(p: *const Pipelines, e: mtl.ComputeEncoder, src: Ref, dst: Ref, n4
     e.dispatchGroups(.{ .width = (n4 + 255) / 256 }, .{ .width = 256 });
 }
 
-pub fn fp8MoeSharedGu(p: *const Pipelines, e: mtl.ComputeEncoder, xh: Ref, gate_w: mtl.Buffer, gate_s: mtl.Buffer, up_w: mtl.Buffer, up_s: mtl.Buffer, a: anytype, act: Ref) void {
+pub fn fp8MoeSharedGu(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, gate_w: mtl.Buffer, gate_s: mtl.Buffer, up_w: mtl.Buffer, up_s: mtl.Buffer, a: anytype, act: Ref) void {
     e.setPipeline(p.fp8_moe_shared_gu[a.rows - 2]);
-    bind(e, 0, xh);
+    bind(e, 0, x);
     inline for (.{ gate_w, gate_s, up_w, up_s }, 1..) |b, i| e.setBuffer(b, 0, i);
     e.setValue(a, 5);
     bind(e, 6, act);
@@ -355,11 +355,11 @@ pub fn attendUv1s(p: *const Pipelines, e: mtl.ComputeEncoder, qlat: Ref, qrope: 
     attendUvNs(p.attend_uv_1s, 1, e, qlat, qrope, rows, cache, weights, a, o_out, gate);
 }
 
-pub fn attendShort8sg(p: *const Pipelines, e: mtl.ComputeEncoder, qlat: Ref, qrope: Ref, rows: Ref, cache: Ref, a: anytype, olat_h: Ref) void {
+pub fn attendShort8sg(p: *const Pipelines, e: mtl.ComputeEncoder, qlat: Ref, qrope: Ref, rows: Ref, cache: Ref, a: anytype, olat: Ref) void {
     e.setPipeline(p.attend_short_8sg);
     inline for (.{ qlat, qrope, rows, cache }, 0..) |r, i| bind(e, i, r);
     e.setValue(a, 4);
-    bind(e, 5, olat_h);
+    bind(e, 5, olat);
     e.dispatchGroups(.{ .width = a.heads, .height = a.rows }, .{ .width = 256 });
 }
 
@@ -503,17 +503,17 @@ pub fn mlaAbsorbU2(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, weights: 
     dispOr(e, gate, 13, .{ .width = gx, .height = a.heads }, .{ .width = 96 });
 }
 
-pub fn mlaMergeH4(p: *const Pipelines, e: mtl.ComputeEncoder, partial: Ref, a: anytype, olat_h: Ref) void {
+pub fn mlaMergeH4(p: *const Pipelines, e: mtl.ComputeEncoder, partial: Ref, a: anytype, olat: Ref) void {
     e.setPipeline(p.mla_merge_h4);
     bind(e, 0, partial);
     e.setValue(a, 1);
-    bind(e, 2, olat_h);
+    bind(e, 2, olat);
     e.dispatchGroups(.{ .width = a.heads, .height = a.rows }, .{ .width = 128 });
 }
 
-pub fn mlaUv(p: *const Pipelines, e: mtl.ComputeEncoder, olat_h: Ref, weights: mtl.Buffer, a: anytype, o_out: Ref, gate: ?mtl.Buffer) void {
+pub fn mlaUv(p: *const Pipelines, e: mtl.ComputeEncoder, olat: Ref, weights: mtl.Buffer, a: anytype, o_out: Ref, gate: ?mtl.Buffer) void {
     e.setPipeline(p.mla_uv[a.rows - 1]);
-    bind(e, 0, olat_h);
+    bind(e, 0, olat);
     e.setBuffer(weights, 0, 1);
     e.setValue(a, 2);
     bind(e, 3, o_out);

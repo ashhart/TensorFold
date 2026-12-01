@@ -506,8 +506,8 @@ pub fn moeJobsPrompt(p: *const Pipelines, e: mtl.ComputeEncoder, pick: Ref, wts:
     e.dispatchGroups(.{ .width = 1 }, .{ .width = 1024 });
 }
 
-/// FP8 MoE decode path (1-16 rows): r=1 fused DC+pack, r=2..8 zero-barrier half4 Xh GU, r=9..16 TG-cached GU.
-pub fn fp8MoeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, route_out: [9]mtl.Buffer, x: Ref, xh: Ref, gate_w: mtl.Buffer, gate_s: mtl.Buffer, up_w: mtl.Buffer, up_s: mtl.Buffer, down_w: mtl.Buffer, down_s: mtl.Buffer, a: Fp8MoeArgs, groups: Ref, members: Ref, wts9: Ref, dispatch: Ref, act: Ref, z: Ref, out: Ref, pack_info: [4]u32, pack_base: Ref, jobs_ready: bool, gate: ?mtl.Buffer) void {
+/// FP8 MoE decode path (1-16 rows): pure FP32 activations, r=1 fused DC+pack, r=2..8 direct GU, r=9..16 TG-cached.
+pub fn fp8MoeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, route_out: [9]mtl.Buffer, x: Ref, gate_w: mtl.Buffer, gate_s: mtl.Buffer, up_w: mtl.Buffer, up_s: mtl.Buffer, down_w: mtl.Buffer, down_s: mtl.Buffer, a: Fp8MoeArgs, groups: Ref, members: Ref, wts9: Ref, dispatch: Ref, act: Ref, z: Ref, out: Ref, pack_info: [4]u32, pack_base: Ref, jobs_ready: bool, gate: ?mtl.Buffer) void {
     if (a.rows == 1) {
         e.setPipeline(p.fp8_moe_gu1_fast);
         bind(e, 0, x);
@@ -536,7 +536,7 @@ pub fn fp8MoeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, route_out: [9]mt
     }
     const ci = fp8Cap(a.rows);
     e.setPipeline(p.fp8_moe_gu[ci]);
-    bind(e, 0, if (a.rows <= 8) xh else x);
+    bind(e, 0, x);
     inline for (.{ gate_w, gate_s, up_w, up_s }, 1..) |b, i| e.setBuffer(b, 0, i);
     inline for (.{ groups, members }, 5..) |r, i| bind(e, i, r);
     e.setValue(a, 7);

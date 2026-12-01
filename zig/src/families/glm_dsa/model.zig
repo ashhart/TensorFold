@@ -197,19 +197,14 @@ pub const Model = struct {
     fn layerGated(m: *Model, L: *const ly.Layer, s: *const gpu.Scratch, e: mtl.ComputeEncoder, rows: u32, last_pos: u32, next: Ref, gate: ?mtl.Buffer, gate_meta: ?mtl.Buffer, tree_args: kn.TreeArgs, keep_meta: ?mtl.Buffer) !void {
         const p = m.pair;
         const hid = m.c.hidden;
-        const xh_off4: u32 = if (rows >= 2 and rows <= 8) @intCast(gpu.max_rows * (hid / 4)) else 0;
         const pk1 = p.packTarget();
         const attn_packed = try ly.attentionGated(&m.K, L, s, e, &m.c, rows, last_pos, null, .{ .buf = s.x }, p.part(), pk1.info, pk1.base, gate, tree_args);
         e.barrier();
-        const xh1 = if (attn_packed)
-            p.addRmsPrepackedXhGated(e, .{ .buf = s.h }, L.k.at(L.w.post_norm), .{ .buf = s.x }, rows, hid, m.c.eps, xh_off4, gate_meta)
+        _ = if (attn_packed)
+            p.addRmsPrepackedXhGated(e, .{ .buf = s.h }, L.k.at(L.w.post_norm), .{ .buf = s.x }, rows, hid, m.c.eps, 0, gate_meta)
         else
-            p.addRmsXh(e, .{ .buf = s.h }, L.k.at(L.w.post_norm), .{ .buf = s.x }, rows, hid, m.c.eps, xh_off4);
+            p.addRmsXh(e, .{ .buf = s.h }, L.k.at(L.w.post_norm), .{ .buf = s.x }, rows, hid, m.c.eps, 0);
         e.barrier();
-        if (xh_off4 != 0 and !xh1) {
-            kn.fast.castXh(&m.K.k.fast_p, e, .{ .buf = s.x }, s.xhRef(hid), (rows * hid) / 4);
-            e.barrier();
-        }
         const o = p.part();
         const pk2 = p.packTarget();
         var mlp_packed = false;
@@ -219,15 +214,11 @@ pub const Model = struct {
             mlp_packed = try ly.denseMlpPack(&m.K, L, s, e, &m.c, rows, .{ .buf = s.x }, o, pk2.info, pk2.base);
         }
         e.barrier();
-        const xh2 = if (mlp_packed)
-            p.addRmsPrepackedXhGated(e, .{ .buf = s.h }, next, .{ .buf = s.x }, rows, hid, m.c.eps, xh_off4, gate_meta)
+        _ = if (mlp_packed)
+            p.addRmsPrepackedXhGated(e, .{ .buf = s.h }, next, .{ .buf = s.x }, rows, hid, m.c.eps, 0, gate_meta)
         else
-            p.addRmsXh(e, .{ .buf = s.h }, next, .{ .buf = s.x }, rows, hid, m.c.eps, xh_off4);
+            p.addRmsXh(e, .{ .buf = s.h }, next, .{ .buf = s.x }, rows, hid, m.c.eps, 0);
         e.barrier();
-        if (xh_off4 != 0 and !xh2) {
-            kn.fast.castXh(&m.K.k.fast_p, e, .{ .buf = s.x }, s.xhRef(hid), (rows * hid) / 4);
-            e.barrier();
-        }
     }
 
     /// The window's rows through this stage's layers (with PP recv/send at stage boundaries).
@@ -249,9 +240,7 @@ pub const Model = struct {
         }
         e.barrier();
         const L0 = &m.layers[0];
-        var g0 = m.glue(hid, hid);
-        if (rows >= 2 and rows <= 8) g0.pad0 = @intCast(gpu.max_rows * (hid / 4));
-        kn.addRms(&m.K.k, e, .{ .buf = s.h }, .{ .buf = s.y }, L0.k.at(L0.w.in_norm), g0, .{ .buf = s.x }, rows);
+        kn.addRms(&m.K.k, e, .{ .buf = s.h }, .{ .buf = s.y }, L0.k.at(L0.w.in_norm), m.glue(hid, hid), .{ .buf = s.x }, rows);
         e.barrier();
         for (m.layers, 0..) |*L, i| {
             const next = if (i + 1 < m.layers.len)
@@ -419,19 +408,12 @@ pub const Model = struct {
                 try ly.linear(&m.K, L, e, t.eh, L.groups[ly.Layer.eh_g], .{ .buf = m.head.cat }, 2 * hid, .{ .buf = s.rot }, p.part(), hid, rows);
             }
             e.barrier();
-            const xh_off4: u32 = if (rows >= 2 and rows <= 8) @intCast(gpu.max_rows * (hid / 4)) else 0;
-            const xh_ok = p.addRmsReplaceXhGated(e, .{ .buf = s.h }, L.k.at(L.w.in_norm), .{ .buf = s.x }, rows, hid, m.c.eps, prepacked, xh_off4, gate_meta);
+            _ = p.addRmsReplaceXhGated(e, .{ .buf = s.h }, L.k.at(L.w.in_norm), .{ .buf = s.x }, rows, hid, m.c.eps, prepacked, 0, gate_meta);
             e.barrier();
-            if (xh_off4 != 0 and !xh_ok) {
-                kn.fast.castXh(&m.K.k.fast_p, e, .{ .buf = s.x }, s.xhRef(hid), (rows * hid) / 4);
-                e.barrier();
-            }
         } else {
             try ly.linear(&m.K, L, e, t.eh, L.groups[ly.Layer.eh_g], .{ .buf = m.head.cat }, 2 * hid, .{ .buf = s.rot }, .{ .buf = s.h }, hid, rows);
             e.barrier();
-            var g0 = m.glue(hid, hid);
-            if (rows >= 2 and rows <= 8) g0.pad0 = @intCast(gpu.max_rows * (hid / 4));
-            kn.addRms(&m.K.k, e, .{ .buf = s.h }, .{ .buf = s.y }, L.k.at(L.w.in_norm), g0, .{ .buf = s.x }, rows);
+            kn.addRms(&m.K.k, e, .{ .buf = s.h }, .{ .buf = s.y }, L.k.at(L.w.in_norm), m.glue(hid, hid), .{ .buf = s.x }, rows);
             e.barrier();
         }
         try m.layerGated(L, s, e, rows, last_pos, L.k.at(t.head_norm), gate, gate_meta, tree_args, keep_meta);

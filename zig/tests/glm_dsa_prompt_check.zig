@@ -200,6 +200,7 @@ fn narrow(K: *g.layer.Kernels, L: *g.layer.Layer, q: *g.gpu.Prompt, queue: mtl.Q
             };
             const same = std.mem.eql(u8, out[0].slice(u8, rows * cs.out * 4), out[1].slice(u8, rows * cs.out * 4));
             std.debug.print("  {s:<14} {d} rows: four a simdgroup {d:.3} ms, one {d:.3} ms, {s}\n", .{ cs.name, rows, ms[0], ms[1], if (same) "byte-equal" else "DIFFERENT" });
+            if (!same) return error.NarrowDispatchMismatch;
         }
     }
 }
