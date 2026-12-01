@@ -118,3 +118,17 @@ test "myelin server: install compiles nothing without --myelin, API keys and an 
     try t.expectEqual(@as(u32, 1), e.installs);
     try t.expect(std.mem.indexOf(u8, admin.body, "\"label\":\"mine\"") != null);
 }
+
+test "myelin server: graph inspect reads the served model only, never a path from the request" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{};
+    const srv = try serve(&e);
+    defer srv.deinit();
+    const probe = try post(srv, a, "/v1/myelin/graph/inspect", "{\"dir\":\"/etc\"}", true, scope.full);
+    try t.expectEqual(@as(u16, 400), probe.status);
+    try t.expectEqual(@as(?[]const u8, null), e.inspected);
+    try t.expectEqual(@as(u16, 200), (try post(srv, a, "/v1/myelin/graph/inspect", "{}", true, scope.full)).status);
+    try t.expectEqualStrings("", e.inspected.?);
+}
