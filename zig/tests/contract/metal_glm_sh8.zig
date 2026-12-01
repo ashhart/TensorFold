@@ -131,6 +131,46 @@ pub const Probe = struct {
     base_y: rig_.Ref = undefined,
     out_bytes: std.ArrayList(u8) = .empty,
 
+    pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, ss: [8][]u8, bad_gu: []const u8) !Probe {
+        const specs = [_]struct { src: []const u8, sym: [:0]const u8 }{
+            .{ .src = ss[0], .sym = "glm_moe_gateup_0_sh8" },
+            .{ .src = ss[1], .sym = "glm_moe_down_0_sh8" },
+            .{ .src = if (v.kind == .batch) bad_gu else ss[2], .sym = "glm_moe_gateup_0_sh8_one" },
+            .{ .src = ss[3], .sym = "glm_moe_down_0_sh8_one" },
+            .{ .src = if (v.kind == .pick) bad_gu else ss[4], .sym = "glm_moe_gateup_0_sh8_pick" },
+            .{ .src = ss[5], .sym = "glm_moe_down_0_sh8_pick" },
+            .{ .src = ss[6], .sym = kernels.generatedFunction("moe_combine") },
+            .{ .src = kernels.generatedSource("moe_gateup_2"), .sym = kernels.generatedFunction("moe_gateup_2") },
+            .{ .src = kernels.generatedSource("moe_down_2"), .sym = kernels.generatedFunction("moe_down_2") },
+            .{ .src = kernels.generatedSource("moe_combine"), .sym = kernels.generatedFunction("moe_combine") },
+            .{ .src = ss[7], .sym = moe_route.names[1] },
+        };
+        var pipes: [11]mtl.Pipeline = undefined;
+        var made: usize = 0;
+        errdefer for (pipes[0..made]) |pp| pp.deinit();
+        for (specs) |sp| {
+            pipes[made] = try pipeFrom(device, sp.src, sp.sym);
+            made += 1;
+        }
+        return .{
+            .a = a,
+            .rig = .{ .a = a, .device = device, .queue = queue },
+            .v = v,
+            .gu4 = pipes[0],
+            .dn4 = pipes[1],
+            .gu2 = pipes[2],
+            .dn2 = pipes[3],
+            .gu_pick = pipes[4],
+            .dn_pick = pipes[5],
+            .comb0 = pipes[6],
+            .base_gu = pipes[7],
+            .base_dn = pipes[8],
+            .base_comb = pipes[9],
+            .route_sel = pipes[10],
+            .wide = try tf.glm.wide.load(a, device),
+        };
+    }
+
     pub fn deinit(p: *Probe) void {
         p.rig.deinit();
         p.out_bytes.deinit(p.a);
@@ -373,8 +413,11 @@ pub const Suite = struct {
     const list = [_]Variant{ .{ .kind = .batch }, .{ .kind = .pick }, .{ .kind = .batch, .control = true }, .{ .kind = .pick, .control = true } };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, ks: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
+        const base_len = ks.items.len;
+        errdefer ks.items.len = base_len;
         const s = try a.create(Suite);
         s.* = .{ .a = a };
+        errdefer s.destroy();
         var srcs: ?[8][]u8 = null;
         defer if (srcs) |ss| for (ss) |txt| a.free(txt);
         for (list) |v| {
@@ -389,25 +432,10 @@ pub const Suite = struct {
                 try a.dupe(u8, ss[if (v.kind == .batch) 2 else 4]);
             defer a.free(bad_gu);
             const p = try a.create(Probe);
-            p.* = .{
-                .a = a,
-                .rig = .{ .a = a, .device = device, .queue = queue },
-                .v = v,
-                .gu4 = try pipeFrom(device, ss[0], "glm_moe_gateup_0_sh8"),
-                .dn4 = try pipeFrom(device, ss[1], "glm_moe_down_0_sh8"),
-                .gu2 = try pipeFrom(device, if (v.kind == .batch) bad_gu else ss[2], "glm_moe_gateup_0_sh8_one"),
-                .dn2 = try pipeFrom(device, ss[3], "glm_moe_down_0_sh8_one"),
-                .gu_pick = try pipeFrom(device, if (v.kind == .pick) bad_gu else ss[4], "glm_moe_gateup_0_sh8_pick"),
-                .dn_pick = try pipeFrom(device, ss[5], "glm_moe_down_0_sh8_pick"),
-                .comb0 = try pipeFrom(device, ss[6], kernels.generatedFunction("moe_combine")),
-                .base_gu = try pipeFrom(device, kernels.generatedSource("moe_gateup_2"), kernels.generatedFunction("moe_gateup_2")),
-                .base_dn = try pipeFrom(device, kernels.generatedSource("moe_down_2"), kernels.generatedFunction("moe_down_2")),
-                .base_comb = try pipeFrom(device, kernels.generatedSource("moe_combine"), kernels.generatedFunction("moe_combine")),
-                .route_sel = try pipeFrom(device, ss[7], moe_route.names[1]),
-                .wide = try tf.glm.wide.load(a, device),
-            };
-            try s.probes.append(a, p);
-            try ks.append(a, p.kernel());
+            errdefer a.destroy(p);
+            p.* = try Probe.init(a, device, queue, v, ss, bad_gu);
+            errdefer p.deinit();
+            try contract.register(a, &s.probes, ks, p, p.kernel());
         }
         return s;
     }
@@ -421,3 +449,29 @@ pub const Suite = struct {
         s.a.destroy(s);
     }
 };
+
+test "glm sh8 suite: a failed allocation at each step of create frees all it took" {
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        const a = failing.allocator();
+        var ks: std.ArrayList(g.Kernel) = .empty;
+        defer ks.deinit(a);
+        const s = Suite.create(a, device, queue, &ks, "pick") catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(@as(usize, 0), ks.items.len);
+            continue;
+        };
+        defer s.destroy();
+        try std.testing.expectEqual(@as(usize, 2), s.probes.items.len);
+        try std.testing.expectEqual(@as(usize, 2), ks.items.len);
+        try std.testing.expect(fail_index >= 5);
+        break;
+    }
+}
