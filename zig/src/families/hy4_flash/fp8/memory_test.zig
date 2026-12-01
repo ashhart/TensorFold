@@ -17,11 +17,11 @@ const engram_bytes = 47_782_856; // an Engram layer's tensors besides its table
 
 test "one rank holds the release's text weights as stored, byte for byte (headers, DFly2 and vision skipped)" {
     const c = try release();
-    try testing.expectEqual(@as(usize, 402_782_160), try memory.layerBytes(c, 0, 0, 1, .stored)); // dense, bf16 attention
-    try testing.expectEqual(@as(usize, 139_598_800 + experts_bytes + engram_bytes), try memory.layerBytes(c, 1, 0, 1, .stored));
-    try testing.expectEqual(@as(usize, 207_793_488 + experts_bytes), try memory.layerBytes(c, 2, 0, 1, .stored)); // sliding
-    try testing.expectEqual(@as(usize, 139_598_800 + experts_bytes), try memory.layerBytes(c, 5, 0, 1, .stored)); // indexed
-    try testing.expectEqual(@as(usize, 158_445_453_396), try memory.weightBytes(c, 0, 1, .stored));
+    try testing.expectEqual(@as(usize, 402_782_160), try memory.layerBytes(c, 0, 0, 1, .stored, .fp8)); // dense, bf16 attention
+    try testing.expectEqual(@as(usize, 139_598_800 + experts_bytes + engram_bytes), try memory.layerBytes(c, 1, 0, 1, .stored, .fp8));
+    try testing.expectEqual(@as(usize, 207_793_488 + experts_bytes), try memory.layerBytes(c, 2, 0, 1, .stored, .fp8)); // sliding
+    try testing.expectEqual(@as(usize, 139_598_800 + experts_bytes), try memory.layerBytes(c, 5, 0, 1, .stored, .fp8)); // indexed
+    try testing.expectEqual(@as(usize, 158_445_453_396), try memory.weightBytes(c, 0, 1, .stored, .fp8));
     try testing.expectEqual(@as(usize, 126_721_231_872), try memory.engramTableBytes(c, 0, 1, .stored));
 }
 
@@ -54,10 +54,10 @@ test "two ranks: equal halves of every split, on whole heads and 128-row blocks"
 
 test "two ranks: about 75 GiB of weights each, 30 GiB of Engram rows packed, 16.5 KiB of KV a token" {
     const c = try release();
-    const w = [2]usize{ try memory.weightBytes(c, 0, 2, .packed_), try memory.weightBytes(c, 1, 2, .packed_) };
+    const w = [2]usize{ try memory.weightBytes(c, 0, 2, .packed_, .fp8), try memory.weightBytes(c, 1, 2, .packed_, .fp8) };
     try testing.expectEqual(w[0], w[1]);
     try testing.expect(w[0] > 74 * GiB and w[0] < 76 * GiB);
-    try testing.expect(w[0] + w[1] > try memory.weightBytes(c, 0, 1, .packed_)); // replicated parts counted twice
+    try testing.expect(w[0] + w[1] > try memory.weightBytes(c, 0, 1, .packed_, .fp8)); // replicated parts counted twice
     const rows = [2]usize{ try memory.engramTableBytes(c, 0, 2, .packed_), try memory.engramTableBytes(c, 1, 2, .packed_) };
     try testing.expectEqual(@as(usize, 660_006_416 * 100), rows[0] + rows[1]);
     try testing.expect(rows[0] > 30 * GiB and rows[0] < 31 * GiB);
@@ -76,8 +76,8 @@ test "four ranks: equal quarters on whole heads and 128-row blocks, ~38.4 GiB we
     var w_sum: usize = 0;
     var row_sum: usize = 0;
     for (0..4) |r| {
-        const w = try memory.weightBytes(c, r, 4, .packed_);
-        try testing.expectEqual(try memory.weightBytes(c, 0, 4, .packed_), w);
+        const w = try memory.weightBytes(c, r, 4, .packed_, .fp8);
+        try testing.expectEqual(try memory.weightBytes(c, 0, 4, .packed_, .fp8), w);
         try testing.expect(w > 38 * GiB and w < 39 * GiB);
         w_sum += w;
         const e = try part.Engram.of(c, r, 4);
@@ -87,7 +87,7 @@ test "four ranks: equal quarters on whole heads and 128-row blocks, ~38.4 GiB we
         try testing.expect(rows > 15 * GiB and rows < 16 * GiB);
         row_sum += rows;
     }
-    try testing.expect(w_sum > try memory.weightBytes(c, 0, 1, .packed_));
+    try testing.expect(w_sum > try memory.weightBytes(c, 0, 1, .packed_, .fp8));
     try testing.expectEqual(@as(usize, 660_006_416 * 100), row_sum);
 }
 
