@@ -1,4 +1,4 @@
-//! High-grid decode 32-thr tree post-conv partial kernels (72*n_segs TGs, 1.2KB TG, 0-ULP).
+//! High-grid decode 32-thr tree post-conv partial kernels (72*n_segs TGs, 0 B TG, 0-ULP).
 #include <metal_stdlib>
 #pragma METAL fp contract(off)
 using namespace metal;
@@ -21,7 +21,7 @@ struct InkW10PostTreeArgs {
   uint width, n_segs, boundary, pad;
 };
 
-// High-grid 32-thr single-pass tree stage_conv + mlp_partial (72*n_segs TGs, 1216 B TG, 0-ULP).
+// High-grid 32-thr single-pass tree stage_conv + mlp_partial (72*n_segs TGs, 0 B TG, 0-ULP).
 [[max_total_threads_per_threadgroup(32)]]
 kernel void tf_ink2_w10_stage_conv_mlp_partial_tree(
     const device InkW10PostConvSeg* segs [[buffer(0)]], const device InkW10PostTreeSeg* tsegs [[buffer(1)]],
@@ -38,11 +38,11 @@ kernel void tf_ink2_w10_stage_conv_mlp_partial_tree(
   device bfloat* staged = (device bfloat*)seg.staged0;
   const size_t w = a.width;
   const size_t base_elem = size_t((seg.raw0 - a.raw_base) >> 1u);
-  threadgroup bfloat tg_buf[19][32];
+  bfloat buf[19];
   const bfloat h0 = hist[c], h1 = hist[w + c], h2 = hist[2u * w + c];
-  tg_buf[0][lane] = h0;
-  tg_buf[1][lane] = h1;
-  tg_buf[2][lane] = h2;
+  buf[0] = h0;
+  buf[1] = h1;
+  buf[2] = h2;
   staged[c] = h0;
   staged[w + c] = h1;
   staged[2u * w + c] = h2;
@@ -50,27 +50,27 @@ kernel void tf_ink2_w10_stage_conv_mlp_partial_tree(
   const float norm = precise::sqrt(5.0f);
   for (uint r = 0u; r < seg.rows; ++r) {
     const bfloat rv = raw[size_t(r) * w + c];
-    tg_buf[3u + r][lane] = rv;
+    buf[3u + r] = rv;
     staged[size_t(3u + r) * w + c] = rv;
     const uint4 idx = tseg.conv_taps[r];
-    const bfloat t3 = tg_buf[idx.w][lane];
+    const bfloat t3 = buf[idx.w];
     float sum = float(t3);
-    sum += ww.x * float(tg_buf[idx.x][lane]);
-    sum += ww.y * float(tg_buf[idx.y][lane]);
-    sum += ww.z * float(tg_buf[idx.z][lane]);
+    sum += ww.x * float(buf[idx.x]);
+    sum += ww.y * float(buf[idx.y]);
+    sum += ww.z * float(buf[idx.z]);
     sum += ww.w * float(t3);
     const bfloat conv_bf = bfloat(precise::divide(sum, norm));
     const size_t out_idx = base_elem + size_t(r) * w + c;
     p_out[out_idx] = bfloat(partial[out_idx] + float(conv_bf));
   }
   if (seg.commit != 0u) {
-    hist[c] = tg_buf[seg.rows][lane];
-    hist[w + c] = tg_buf[seg.rows + 1u][lane];
-    hist[2u * w + c] = tg_buf[seg.rows + 2u][lane];
+    hist[c] = buf[seg.rows];
+    hist[w + c] = buf[seg.rows + 1u];
+    hist[2u * w + c] = buf[seg.rows + 2u];
   }
 }
 
-// High-grid 32-thr single-pass tree stage_conv + attn_partial fallback (72*n_segs TGs, 1216 B TG, 0-ULP).
+// High-grid 32-thr single-pass tree stage_conv + attn_partial fallback (72*n_segs TGs, 0 B TG, 0-ULP).
 [[max_total_threads_per_threadgroup(32)]]
 kernel void tf_ink2_w10_stage_conv_attn_partial_tree(
     const device InkW10PostConvSeg* segs [[buffer(0)]], const device InkW10PostTreeSeg* tsegs [[buffer(1)]],
@@ -88,11 +88,11 @@ kernel void tf_ink2_w10_stage_conv_attn_partial_tree(
   device bfloat* staged = (device bfloat*)seg.staged0;
   const size_t w = a.width;
   const size_t row0 = size_t((seg.raw0 - a.raw_base) >> 1u) / w;
-  threadgroup bfloat tg_buf[19][32];
+  bfloat buf[19];
   const bfloat h0 = hist[c], h1 = hist[w + c], h2 = hist[2u * w + c];
-  tg_buf[0][lane] = h0;
-  tg_buf[1][lane] = h1;
-  tg_buf[2][lane] = h2;
+  buf[0] = h0;
+  buf[1] = h1;
+  buf[2] = h2;
   staged[c] = h0;
   staged[w + c] = h1;
   staged[2u * w + c] = h2;
@@ -100,14 +100,14 @@ kernel void tf_ink2_w10_stage_conv_attn_partial_tree(
   const float norm = precise::sqrt(5.0f);
   for (uint r = 0u; r < seg.rows; ++r) {
     const bfloat rv = raw[size_t(r) * w + c];
-    tg_buf[3u + r][lane] = rv;
+    buf[3u + r] = rv;
     staged[size_t(3u + r) * w + c] = rv;
     const uint4 idx = tseg.conv_taps[r];
-    const bfloat t3 = tg_buf[idx.w][lane];
+    const bfloat t3 = buf[idx.w];
     float sum = float(t3);
-    sum += ww.x * float(tg_buf[idx.x][lane]);
-    sum += ww.y * float(tg_buf[idx.y][lane]);
-    sum += ww.z * float(tg_buf[idx.z][lane]);
+    sum += ww.x * float(buf[idx.x]);
+    sum += ww.y * float(buf[idx.y]);
+    sum += ww.z * float(buf[idx.z]);
     sum += ww.w * float(t3);
     const bfloat conv_bf = bfloat(precise::divide(sum, norm));
     const size_t gr = row0 + size_t(r);
@@ -117,8 +117,8 @@ kernel void tf_ink2_w10_stage_conv_attn_partial_tree(
     if (a.boundary != 0u) blocks[(gr * 4u + size_t(a.boundary - 1u)) * w + c] = pv;
   }
   if (seg.commit != 0u) {
-    hist[c] = tg_buf[seg.rows][lane];
-    hist[w + c] = tg_buf[seg.rows + 1u][lane];
-    hist[2u * w + c] = tg_buf[seg.rows + 2u][lane];
+    hist[c] = buf[seg.rows];
+    hist[w + c] = buf[seg.rows + 1u];
+    hist[2u * w + c] = buf[seg.rows + 2u];
   }
 }
