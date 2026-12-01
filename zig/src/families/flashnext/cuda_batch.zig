@@ -120,6 +120,8 @@ pub fn Pass(comptime Tri: type) type {
         staged: bool = false,
         /// This round's lanes take their attention in one launch a kernel (batch_lanes, TF_FLASHNEXT_ATTN_LANES).
         lanes_attn: bool = false,
+        /// This prompt chunk produced only layer-47's KV/indexer/pool cache; its final streams await the MTP flush.
+        deferred_layer47: bool = false,
 
         // ---- launches ----------------------------------------------------------------------------------------
 
@@ -507,6 +509,7 @@ pub fn Pass(comptime Tri: type) type {
             self.pos0 = pos0;
             self.pending = null;
             self.pending_f32 = false;
+            self.deferred_layer47 = false;
             // the gather writes the scratch's pinned rows, so the last pass's uploads must have read them first
             if (!self.prepared and !self.staged) try s.ready();
             const emb = s.hostEmb(n);
@@ -535,6 +538,10 @@ pub fn Pass(comptime Tri: type) type {
                     }
                     if (self.pending != null) try self.writeback(0, n);
                     try self.pleBlock(lw, ids);
+                }
+                if (layer == layers_n - 1 and self.hooks.layer47.deferred) {
+                    try @import("cuda_mtp_stage.zig").deferLayer47(self, lw, keep);
+                    continue;
                 }
                 if (hc.fuses(self, lw.attn_hc, n, keep.attn_hc)) {
                     try hc.writebackNorm(self, lw.attn_hc, 0, n);
@@ -567,27 +574,20 @@ pub fn Pass(comptime Tri: type) type {
             try self.head(logits_host);
         }
 
-        /// A non-final prompt chunk on one rank that nothing taps: its last layer's MLP stream and experts go unread.
         fn unreadTail(self: *const Self) bool {
             const h = self.hooks;
             return self.m.collective == null and h.logits == .none and h.streams == 0 and h.keep == null and h.moe_add == null;
         }
-
         pub fn complete(self: *Self) !void {
             if (self.m.collective) |c| return c.finish(self.stream);
             try self.stream.synchronize();
         }
-
-        /// Column tiles keep their own reduction order; each gathered row restores global vocabulary order.
         pub fn projectHead(self: *Self, out: u64, n: usize) !void {
             return @import("cuda_batch_head.zig").projectHead(self, out, n);
         }
-
-        /// After a layer's experts, when something adds to or keeps its output: the slots' fp32 sum, adds, kept branch.
         pub fn moeAdds(self: *Self, layer: usize, keep: LayerKeep) !void {
             return @import("cuda_batch_moe.zig").moeAdds(self, layer, keep);
         }
-
         pub fn head(self: *Self, logits_host: ?[]u8) !void {
             return @import("cuda_batch_head.zig").head(self, logits_host);
         }
