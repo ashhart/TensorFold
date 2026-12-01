@@ -22,6 +22,8 @@ pub const batch_words: usize = 2 * hold_words + 2;
 
 /// Largest plan either side accepts: 64M words (512 MiB), so a garbled length cannot become a 4 GiB allocation.
 pub const max_frame_words: usize = 64 << 20;
+/// A growable receive takes at most this many words more before they arrive.
+const grow_words: usize = 64 << 10;
 
 comptime {
     std.debug.assert(builtin.cpu.arch.endian() == .little); // the ints go out as they are in memory
@@ -148,8 +150,15 @@ pub const PlanLink = struct {
             try p.drop(n);
             return error.TooLarge;
         }
-        try buf.resize(gpa, n);
-        const got = try p.body(buf.items);
+        // grown as the words arrive, not to rank 0's stated length: a frame that stops short costs what it sent
+        buf.clearRetainingCapacity();
+        while (buf.items.len < n) {
+            const at = buf.items.len;
+            try buf.resize(gpa, at + @min(n - at, grow_words));
+            sock.recvExact(p.fds[0], std.mem.sliceAsBytes(buf.items[at..]), null) catch return error.PeerClosed;
+        }
+        p.received += 1;
+        const got = buf.items;
         if (got.len > 0 and got[0] == batch) {
             try p.unpack(got);
             return p.recvGrow(gpa, buf);
@@ -360,6 +369,66 @@ test "an admission-sized plan (1.2M words) arrives whole through the growable pa
     t.join();
     try std.testing.expect(buf.capacity >= prompt.len); // kept for the next admission
 }
+
+test "a frame stated at the most words but stopping short allocates what arrived, not what it stated" {
+    const bootstrap = @import("bootstrap.zig");
+    const l = try bootstrap.testListener();
+    defer sock.close(l.fd);
+    const deadline = sock.nowNs() + 5 * std.time.ns_per_s;
+    const a = try sock.connect("localhost", l.port, deadline);
+    const b = try sock.accept(l.fd, deadline);
+    var f1: [max_ranks]sock.Fd = @splat(-1);
+    f1[0] = a;
+    var follow = PlanLink.init(1, 2, f1);
+    defer follow.close();
+    const len: u32 = @intCast(max_frame_words * 8);
+    try sock.sendBefore(b, std.mem.asBytes(&len), deadline);
+    const words: [16]u8 = @splat(7);
+    try sock.sendBefore(b, &words, deadline);
+    sock.close(b);
+    // 4 MiB for a frame that states 512 MiB: the old resize asked for all of it before a word arrived
+    var cap: Cap = .{ .left = 4 << 20 };
+    var buf: std.ArrayList(i64) = .empty;
+    defer buf.deinit(cap.allocator());
+    try std.testing.expectError(error.PeerClosed, follow.recvGrow(cap.allocator(), &buf));
+    try std.testing.expect(!cap.over);
+}
+
+/// An allocator that refuses past `left` bytes and records that it did.
+const Cap = struct {
+    left: usize,
+    over: bool = false,
+    fn allocator(c: *Cap) std.mem.Allocator {
+        return .{ .ptr = c, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(ctx: *anyopaque, len: usize, al: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const c: *Cap = @ptrCast(@alignCast(ctx));
+        if (len > c.left) {
+            c.over = true;
+            return null;
+        }
+        c.left -= len;
+        return std.testing.allocator.rawAlloc(len, al, ra);
+    }
+    fn resize(ctx: *anyopaque, m: []u8, al: std.mem.Alignment, len: usize, ra: usize) bool {
+        const c: *Cap = @ptrCast(@alignCast(ctx));
+        if (len > m.len and len - m.len > c.left) {
+            c.over = true;
+            return false;
+        }
+        if (!std.testing.allocator.rawResize(m, al, len, ra)) return false;
+        c.left = c.left + m.len - len;
+        return true;
+    }
+    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+        return null;
+    }
+    fn free(ctx: *anyopaque, m: []u8, al: std.mem.Alignment, ra: usize) void {
+        const c: *Cap = @ptrCast(@alignCast(ctx));
+        c.left += m.len;
+        std.testing.allocator.rawFree(m, al, ra);
+    }
+};
 
 test "TF_TP_PLAN_LINK=rdma: a spinning follower gets every plan, late or early; TF_TP_PLAN_PIN pins the thread" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
