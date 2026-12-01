@@ -152,7 +152,7 @@ pub fn Parts(comptime Set: type, comptime Buf: type) type {
             const part = (ram orelse return 1) / 8;
             if (part == 0) return 1;
             var total: u64 = 0;
-            for (buffers) |b| total += b.length();
+            for (buffers) |b| total +|= b.length();
             return std.math.clamp(std.math.divCeil(u64, total, part) catch 1, 1, max);
         }
 
@@ -247,7 +247,7 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             const gop = h.members.getOrPutAssumeCapacity(key(b));
             if (gop.found_existing) return;
             gop.value_ptr.* = .{ .bytes = b.length(), .part = null };
-            h.bytes += b.length();
+            h.bytes +|= b.length();
         }
 
         fn place(h: *Self, b: Buf) void {
@@ -385,6 +385,8 @@ test "a set is built only inside the 70% limit, and never when RAM could not be 
     defer h.deinit();
     try std.testing.expectEqual(Fake{ .adds = 3, .commits = 1 }, f);
     try std.testing.expectEqual(172 * GiB + 64, h.bytes);
+    const huge = [_]Fake.Buffer{ .{ .id = &ids[0], .len = std.math.maxInt(u64) }, .{ .id = &ids[1], .len = std.math.maxInt(u64) } };
+    try std.testing.expect((try H.init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &huge, scratch, "test", 256 * GiB)) == null); // counts saturate
 }
 
 test "buffers made later wait for a flush inside the limit, and leave at once before they are freed" {
@@ -586,6 +588,8 @@ test "parts: one part for a model under an eighth of RAM, up to six for the 70% 
     try std.testing.expectEqual(@as(usize, 6), p.countFor(&.{ .{ .id = &id, .len = 155 * GiB }, .{ .id = &id, .len = 9 * GiB } }, 256 * GiB));
     try std.testing.expectEqual(@as(usize, 6), p.countFor(&.{.{ .id = &id, .len = 400 * GiB }}, 256 * GiB));
     try std.testing.expectEqual(@as(usize, 1), p.countFor(&.{.{ .id = &id, .len = 400 * GiB }}, null));
+    const huge: Fake.Buffer = .{ .id = &id, .len = std.math.maxInt(u64) };
+    try std.testing.expectEqual(@as(usize, 6), p.countFor(&.{ huge, huge }, 256 * GiB)); // saturates, never overflows
 }
 
 pub const Streams = @import("stream_resident.zig").Streams;

@@ -169,6 +169,57 @@ test "residency owner GLM: zero and a failed bound never publish a set or keepal
     }
 }
 
+/// `n` buffers of 32 GiB each: an eighth of the recording's 256 GiB, so one part apiece.
+fn eighths(record: *mtl.Record, n: usize) ![]mtl.Buffer {
+    const out = try a.alloc(mtl.Buffer, n);
+    for (out) |*b| b.* = try record.device().buffer(32 * mtl.ResidencySet.GiB, mtl.ResourceOptions.shared);
+    return out;
+}
+
+test "residency owner parts: every part is requested, attached and probed, and deinit removes and releases each" {
+    var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
+    defer record.deinit();
+    const weights = try eighths(&record, 5);
+    defer a.free(weights);
+    var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "parts")).?;
+    try std.testing.expectEqual(@as(usize, 5), owner.sets().len);
+    try std.testing.expectEqual(@as(usize, 5), record.sets.items.len);
+    for (record.sets.items) |s| try std.testing.expect(s.live and s.requested and s.attached);
+    for (weights, 0..) |b, i| for (weights[i + 1 ..]) |c| try std.testing.expect(b.id.set != c.id.set); // one apiece
+    try std.testing.expect(owner.scratch.id.enrolled); // the keepalive's scratch sits in a part
+    try record.check();
+    var t = owner.target();
+    mtl.keepalive.Target.tick(&t);
+    for (record.sets.items) |s| try std.testing.expectEqual(@as(usize, 1), s.uses);
+    owner.deinit();
+    for (weights) |b| b.deinit();
+    try record.allFreed();
+}
+
+test "residency owner parts: a refused hold releases every part it made" {
+    { // past the 70% limit: all six parts made, then refused
+        var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
+        defer record.deinit();
+        const weights = try eighths(&record, 6);
+        defer a.free(weights);
+        try std.testing.expect(try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "parts") == null);
+        try std.testing.expectEqual(@as(usize, 6), record.sets.items.len);
+        try std.testing.expectEqual(@as(usize, 7), record.allocations.items.len); // the scratch was made, then freed
+        for (weights) |b| b.deinit();
+        try record.allFreed();
+    }
+    { // the third part cannot be made: the two before it are released
+        var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6, .refuse_set_at = 2 };
+        defer record.deinit();
+        const weights = try eighths(&record, 5);
+        defer a.free(weights);
+        try std.testing.expectError(error.InjectedSetUnavailable, mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "parts"));
+        try std.testing.expectEqual(@as(usize, 2), record.sets.items.len);
+        for (weights) |b| b.deinit();
+        try record.allFreed();
+    }
+}
+
 test {
     _ = @import("residency_gemma_tests.zig");
     _ = @import("residency_step5_tests.zig");
