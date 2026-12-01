@@ -202,6 +202,8 @@ test "EXL3 V3 Metal source embeds exact 8KB V3 kernel and GU2 meta slot" {
     inline for (.{
         "EXL3_GU2_ARG",
         "void tf_exl3_units_v3_8kb",
+        "finish_band(acc0, band, p0, p1, true, true);",
+        "finish_band(acc1, band + 16u, p2, p3, live2, live3);",
     }) |needle| {
         try std.testing.expect(std.mem.indexOf(u8, src.experts_exl3_units, needle) != null);
     }

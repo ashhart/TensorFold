@@ -242,107 +242,157 @@ inline void exl3_v3_body(
     return;
   }
 
-  for (uint band = 0u; band < count; band += 16u) {
-    const uint m0 = band + hy, m1 = band + hy + 8u;
-    const bool live0 = m0 < count, live1 = m1 < count;
-    const uint p0 = live0 ? members[mbase + m0] : 0u;
-    const uint p1 = live1 ? members[mbase + m1] : 0u;
-    device const half* x0 = X + ulong(exl3_x_row(p0, x_div)) * K + hx + 16u * k_sg;
-    device const half* x1 = X + ulong(exl3_x_row(p1, x_div)) * K + hx + 16u * k_sg;
-    device const uchar* r0 = base0;
-    device const uchar* r1 = base1;
-    auto acc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>,
-                                                              metal::remove_addrspace_t<decltype(right)>, float>();
-    TF_UNROLL
-    for (short e = 0; e < 16; ++e) acc[e] = 0.0f;
-    for (uint step = 0u; step < steps; ++step) {
-      const half4 z = half4(half(0.0));
-      const half4 lx0 = live0 ? *(device const half4*)x0 : z;
-      const half4 lx1 = live1 ? *(device const half4*)x1 : z;
-      x0 += 16u;
-      x1 += 16u;
-      device const uint* t0 = reinterpret_cast<const device uint*>(r0);
-      device const uint* t1 = reinterpret_cast<const device uint*>(r1);
-      r0 += ks;
-      r1 += ks;
-      load_right(t0, t1);
-      left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
-      left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
-      op.run(left, right, acc);
-    }
+  auto finish_band = [&](auto& acc_b, uint b_off, uint bp0, uint bp1, bool bl0, bool bl1) {
     if (SK == 1u) {
-      if (live0) {
-        device float* dst = sums + ulong(p0) * a.n + w0 + hx;
-        *(device float4*)dst = float4(acc[0], acc[1], acc[2], acc[3]);
-        *(device float4*)(dst + 16u) = float4(acc[8], acc[9], acc[10], acc[11]);
+      if (bl0) {
+        device float* dst = sums + ulong(bp0) * a.n + w0 + hx;
+        *(device float4*)dst = float4(acc_b[0], acc_b[1], acc_b[2], acc_b[3]);
+        *(device float4*)(dst + 16u) = float4(acc_b[8], acc_b[9], acc_b[10], acc_b[11]);
       }
-      if (live1) {
-        device float* dst = sums + ulong(p1) * a.n + w0 + hx;
-        *(device float4*)dst = float4(acc[4], acc[5], acc[6], acc[7]);
-        *(device float4*)(dst + 16u) = float4(acc[12], acc[13], acc[14], acc[15]);
+      if (bl1) {
+        device float* dst = sums + ulong(bp1) * a.n + w0 + hx;
+        *(device float4*)dst = float4(acc_b[4], acc_b[5], acc_b[6], acc_b[7]);
+        *(device float4*)(dst + 16u) = float4(acc_b[12], acc_b[13], acc_b[14], acc_b[15]);
       }
     } else if (SK == 8u) {
-      const uint n_lo = min(8u, count - band);
-      if (live0) {
+      const uint n_lo = min(8u, count - b_off);
+      if (bl0) {
         const uint base = (sg * 8u + hy) * 32u + hx;
         TF_UNROLL
         for (short e = 0; e < 4; ++e) {
-          part[base + uint(e)] = acc[e];
-          part[base + 16u + uint(e)] = acc[8 + e];
+          part[base + uint(e)] = acc_b[e];
+          part[base + 16u + uint(e)] = acc_b[8 + e];
         }
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
       if (sg < n_lo) {
-        const uint pair = members[mbase + band + sg];
+        const uint pair = members[mbase + b_off + sg];
         float v = part[sg * 32u + lane];
         TF_UNROLL
         for (uint o = 1u; o < 8u; ++o) v += part[(o * 8u + sg) * 32u + lane];
         sums[ulong(pair) * a.n + w0 + lane] = v;
       }
-      if (band + 8u < count) {
-        const uint n_hi = min(8u, count - (band + 8u));
+      if (b_off + 8u < count) {
+        const uint n_hi = min(8u, count - (b_off + 8u));
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (live1) {
+        if (bl1) {
           const uint base = (sg * 8u + hy) * 32u + hx;
           TF_UNROLL
           for (short e = 0; e < 4; ++e) {
-            part[base + uint(e)] = acc[4 + e];
-            part[base + 16u + uint(e)] = acc[12 + e];
+            part[base + uint(e)] = acc_b[4 + e];
+            part[base + 16u + uint(e)] = acc_b[12 + e];
           }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (sg < n_hi) {
-          const uint pair = members[mbase + band + 8u + sg];
+          const uint pair = members[mbase + b_off + 8u + sg];
           float v = part[sg * 32u + lane];
           TF_UNROLL
           for (uint o = 1u; o < 8u; ++o) v += part[(o * 8u + sg) * 32u + lane];
           sums[ulong(pair) * a.n + w0 + lane] = v;
         }
       }
-      if (band + 16u < count) threadgroup_barrier(mem_flags::mem_threadgroup);
     } else {
-      if (live0) {
+      if (bl0) {
         TF_UNROLL
         for (short e = 0; e < 4; ++e) {
-          part[(sg * 8u + uint(e)) * 32u + lane] = acc[e];
-          part[(sg * 8u + 4u + uint(e)) * 32u + lane] = acc[8 + e];
+          part[(sg * 8u + uint(e)) * 32u + lane] = acc_b[e];
+          part[(sg * 8u + 4u + uint(e)) * 32u + lane] = acc_b[8 + e];
         }
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
-      exl3_v3_reduce4(part, p0, live0, w0, hx, sg, lane, sums, a.n);
-      if (band + 8u < count) {
+      exl3_v3_reduce4(part, bp0, bl0, w0, hx, sg, lane, sums, a.n);
+      if (b_off + 8u < count) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (live1) {
+        if (bl1) {
           TF_UNROLL
           for (short e = 0; e < 4; ++e) {
-            part[(sg * 8u + uint(e)) * 32u + lane] = acc[4 + e];
-            part[(sg * 8u + 4u + uint(e)) * 32u + lane] = acc[12 + e];
+            part[(sg * 8u + uint(e)) * 32u + lane] = acc_b[4 + e];
+            part[(sg * 8u + 4u + uint(e)) * 32u + lane] = acc_b[12 + e];
           }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        exl3_v3_reduce4(part, p1, live1, w0, hx, sg, lane, sums, a.n);
+        exl3_v3_reduce4(part, bp1, bl1, w0, hx, sg, lane, sums, a.n);
       }
-      if (band + 16u < count) threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+  };
+
+  for (uint band = 0u; band < count; ) {
+    const half4 z = half4(half(0.0));
+    if (band + 16u < count) {
+      const uint p0 = members[mbase + band + hy];
+      const uint p1 = members[mbase + band + hy + 8u];
+      const uint m2 = band + 16u + hy, m3 = band + 24u + hy;
+      const bool live2 = m2 < count, live3 = m3 < count;
+      const uint p2 = live2 ? members[mbase + m2] : 0u;
+      const uint p3 = live3 ? members[mbase + m3] : 0u;
+      device const half* x0 = X + ulong(exl3_x_row(p0, x_div)) * K + hx + 16u * k_sg;
+      device const half* x1 = X + ulong(exl3_x_row(p1, x_div)) * K + hx + 16u * k_sg;
+      device const half* x2 = X + ulong(exl3_x_row(p2, x_div)) * K + hx + 16u * k_sg;
+      device const half* x3 = X + ulong(exl3_x_row(p3, x_div)) * K + hx + 16u * k_sg;
+      device const uchar* r0 = base0;
+      device const uchar* r1 = base1;
+      auto acc0 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>,
+                                                                 metal::remove_addrspace_t<decltype(right)>, float>();
+      auto acc1 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>,
+                                                                 metal::remove_addrspace_t<decltype(right)>, float>();
+      TF_UNROLL
+      for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; }
+      for (uint step = 0u; step < steps; ++step) {
+        const half4 lx0 = *(device const half4*)x0;
+        const half4 lx1 = *(device const half4*)x1;
+        x0 += 16u;
+        x1 += 16u;
+        device const uint* t0 = reinterpret_cast<const device uint*>(r0);
+        device const uint* t1 = reinterpret_cast<const device uint*>(r1);
+        r0 += ks;
+        r1 += ks;
+        load_right(t0, t1);
+        left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
+        left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
+        op.run(left, right, acc0);
+        const half4 lx2 = live2 ? *(device const half4*)x2 : z;
+        const half4 lx3 = live3 ? *(device const half4*)x3 : z;
+        x2 += 16u;
+        x3 += 16u;
+        left[0] = lx2[0]; left[1] = lx2[1]; left[2] = lx2[2]; left[3] = lx2[3];
+        left[4] = lx3[0]; left[5] = lx3[1]; left[6] = lx3[2]; left[7] = lx3[3];
+        op.run(left, right, acc1);
+      }
+      finish_band(acc0, band, p0, p1, true, true);
+      if (SK != 1u) threadgroup_barrier(mem_flags::mem_threadgroup);
+      finish_band(acc1, band + 16u, p2, p3, live2, live3);
+      band += 32u;
+      if (SK != 1u && band < count) threadgroup_barrier(mem_flags::mem_threadgroup);
+    } else {
+      const uint m0 = band + hy, m1 = band + hy + 8u;
+      const bool live0 = m0 < count, live1 = m1 < count;
+      const uint p0 = live0 ? members[mbase + m0] : 0u;
+      const uint p1 = live1 ? members[mbase + m1] : 0u;
+      device const half* x0 = X + ulong(exl3_x_row(p0, x_div)) * K + hx + 16u * k_sg;
+      device const half* x1 = X + ulong(exl3_x_row(p1, x_div)) * K + hx + 16u * k_sg;
+      device const uchar* r0 = base0;
+      device const uchar* r1 = base1;
+      auto acc = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>,
+                                                                metal::remove_addrspace_t<decltype(right)>, float>();
+      TF_UNROLL
+      for (short e = 0; e < 16; ++e) acc[e] = 0.0f;
+      for (uint step = 0u; step < steps; ++step) {
+        const half4 lx0 = live0 ? *(device const half4*)x0 : z;
+        const half4 lx1 = live1 ? *(device const half4*)x1 : z;
+        x0 += 16u;
+        x1 += 16u;
+        device const uint* t0 = reinterpret_cast<const device uint*>(r0);
+        device const uint* t1 = reinterpret_cast<const device uint*>(r1);
+        r0 += ks;
+        r1 += ks;
+        load_right(t0, t1);
+        left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
+        left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
+        op.run(left, right, acc);
+      }
+      finish_band(acc, band, p0, p1, live0, live1);
+      band += 16u;
     }
   }
 }
