@@ -350,10 +350,9 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
     var r: Reader = .{ .data = data };
     var ops: usize = 0;
     var containers: usize = 0;
-    const op_cap = @min(max_vm_opcodes, @max(@as(usize, 4096), data.len));
     while (true) {
         ops += 1;
-        if (ops > op_cap or stack.items.len > max_vm_stack or marks.items.len > max_vm_stack) return error.PickleBudgetExceeded;
+        if (ops > max_vm_opcodes or stack.items.len > max_vm_stack or marks.items.len > max_vm_stack) return error.PickleBudgetExceeded;
         const op = try r.byte();
         switch (op) {
             0x80 => { // PROTO

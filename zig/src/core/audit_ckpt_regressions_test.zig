@@ -1,4 +1,4 @@
-//! Focused regression tests for P1/P2 audit findings: CKPT-1, CKPT-2, CKPT-3, and STATE-3.
+//! Regression tests for the checkpoint audit findings CKPT-1 to CKPT-3; each fails without its fix.
 const std = @import("std");
 const testing = std.testing;
 const ckpt_id = @import("checkpoint_identity.zig");
@@ -47,20 +47,102 @@ test "CKPT-1: checkpoint_identity enumerates unindexed numbered model-*.safetens
     try testing.expect(!std.mem.eql(u8, &id1, &id2));
 }
 
-test "CKPT-2: DFloat11 pattern matcher completes adversarial repeated \\d+ in polynomial time" {
+test "CKPT-1: a model.safetensors beside other model*.safetensors files stays the one file, as before" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fs.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"llama\"}" });
+    try writeMinimalSafetensors(tmp.dir, io, "model.safetensors", "AAAA");
+    try writeMinimalSafetensors(tmp.dir, io, "model.fp16.safetensors", "BBBB");
+    try writeMinimalSafetensors(tmp.dir, io, "model-00001-of-00001.safetensors", "CCCC");
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    // 32 consecutive \d+ atoms followed by failing literal 'x' against 80 digits (exponential under naive recursion).
+    const names = try ckpt_id.shardNames(arena.allocator(), io, dir);
+    try testing.expectEqual(@as(usize, 1), names.len);
+    try testing.expectEqualStrings("model.safetensors", names[0]);
+}
+
+test "CKPT-1: without model.safetensors or an index, only the numbered shards are read, not other model*.safetensors" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fs.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"llama\"}" });
+    for ([_][]const u8{ "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors", "model.fp16.safetensors", "model-x-of-2.safetensors" }) |n|
+        try writeMinimalSafetensors(tmp.dir, io, n, "AAAA");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const names = try ckpt_id.shardNames(arena.allocator(), io, dir);
+    try testing.expectEqual(@as(usize, 2), names.len);
+    try testing.expectEqualStrings("model-00002-of-00002.safetensors", names[1]);
+}
+
+const Dfloat11 = dfloat11.Config;
+
+const Match = struct {
+    cfg: *const Dfloat11,
+    name: []const u8,
+    found: bool = false,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(m: *Match) void {
+        m.found = (m.cfg.group(m.name) catch null) != null;
+        m.done.store(true, .release);
+    }
+};
+
+/// `name` against `cfg` on its own thread; null when it is still matching after two seconds (exponential time).
+fn matchWithin(cfg: *const Dfloat11, name: []const u8, m: *Match) !?bool {
+    m.* = .{ .cfg = cfg, .name = name };
+    const t = try std.Thread.spawn(.{}, Match.run, .{m});
+    for (0..2000) |_| {
+        if (m.done.load(.acquire)) {
+            t.join();
+            return m.found;
+        }
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    t.detach(); // the slow match keeps running; its config and name are never freed
+    return null;
+}
+
+test "CKPT-2: DFloat11 matching takes polynomial time on 24 \\d+ atoms against 80 digits" {
+    // page memory, never freed on failure: a match still running after the deadline keeps reading it
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     const cfg_json =
         \\{"dfloat11_config":{"bytes_per_thread":8,"pattern_dict":{
         \\"a\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+\\d+x":["w"]
         \\},"threads_per_block":[512],"version":"0.2.0"}}
     ;
-    const parsed = (try dfloat11.parse(arena.allocator(), cfg_json)).?;
-    const evil_name = "a11111111111111111111111111111111111111111111111111111111111111111111111111111111y";
-    try testing.expect((try parsed.group(evil_name)) == null);
-    const good_name = "a1111111111111111111111111111111111111111x";
-    try testing.expect((try parsed.group(good_name)) != null);
+    const parsed = try arena.allocator().create(Dfloat11);
+    parsed.* = (try dfloat11.parse(arena.allocator(), cfg_json)).?;
+    const m = try arena.allocator().create(Match);
+    const evil = "a11111111111111111111111111111111111111111111111111111111111111111111111111111111y";
+    const found = try matchWithin(parsed, evil, m) orelse return error.MatcherTooSlow;
+    try testing.expect(!found);
+    try testing.expect((try parsed.group("a1111111111111111111111111111111111111111x")) != null);
+    arena.deinit();
+}
+
+test "CKPT-2: a name of any length matches; a pattern past 2048 bytes is refused by name, not silently unmatched" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg = (try dfloat11.parse(a,
+        \\{"dfloat11_config":{"bytes_per_thread":8,"pattern_dict":{"x\\d+y":["w"]},"threads_per_block":[512],"version":"0.2.0"}}
+    )).?;
+    const long = try a.alloc(u8, 3000);
+    @memset(long, '7');
+    long[0] = 'x';
+    long[long.len - 1] = 'y';
+    try testing.expect((try cfg.group(long)) != null);
+    const big = try a.alloc(u8, 2049); // one byte past the longest pattern a config may hold
+    @memset(big, 'a');
+    const text = try std.fmt.allocPrint(a, "{{\"dfloat11_config\":{{\"bytes_per_thread\":8,\"pattern_dict\":{{\"{s}\":[\"w\"]}},\"threads_per_block\":[512],\"version\":\"0.2.0\"}}}}", .{big});
+    try testing.expectError(error.UnsupportedDfloat11Pattern, dfloat11.parse(a, text));
 }
 
 test "CKPT-3: PyTorch pickle VM enforces container/opcode budget on repeated EMPTY_DICT bomb" {

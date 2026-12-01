@@ -47,6 +47,10 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) !?Config {
     var it = dict.object.iterator();
     for (patterns) |*p| {
         const kv = it.next().?;
+        if (kv.key_ptr.len > max_pattern_bytes) {
+            if (!@import("builtin").is_test) std.log.err("dfloat11_config: a pattern is longer than {d} bytes", .{max_pattern_bytes});
+            return error.UnsupportedDfloat11Pattern;
+        }
         if (!readable(kv.key_ptr.*)) {
             if (!@import("builtin").is_test) std.log.err("dfloat11_config: pattern {s} uses more than letters, digits, _ - . \\. \\d and \\d+", .{kv.key_ptr.*});
             return error.UnsupportedDfloat11Pattern;
@@ -110,41 +114,44 @@ fn readable(pattern: []const u8) bool {
     return true;
 }
 
-const max_match_bytes = 2048;
+/// The longest pattern a config may hold; a longer one is refused by name when the config is read.
+pub const max_pattern_bytes = 2048;
 
-/// Whether `name` is the whole of what `pattern` (a readable one) describes, in O(|atoms|*|name|) iterative time.
+/// Whether `name` (any length) is the whole of what `pattern` (a readable one) describes, in O(atoms * name) time.
 fn matches(pattern: []const u8, name: []const u8) bool {
-    if (name.len > max_match_bytes or pattern.len > max_match_bytes) return false;
-    var curr: [max_match_bytes + 1]bool = @splat(false);
-    var next: [max_match_bytes + 1]bool = @splat(false);
-    curr[0] = true;
-    var p = pattern;
-    while (p.len > 0) {
-        const a = Atom.read(p).?;
-        p = p[a.len..];
-        @memset(next[0 .. name.len + 1], false);
+    if (pattern.len > max_pattern_bytes) return false;
+    var at: [max_pattern_bytes + 1]u16 = undefined; // each atom's offset in the pattern
+    var n: usize = 0;
+    var p: usize = 0;
+    while (p < pattern.len) : (n += 1) {
+        at[n] = @intCast(p);
+        p += Atom.read(pattern[p..]).?.len;
+    }
+    // live[i]: the name read so far is the whole of atoms 0..i
+    var live: [max_pattern_bytes + 1]bool = @splat(false);
+    var next: [max_pattern_bytes + 1]bool = undefined;
+    live[0] = true;
+    for (name) |c| {
+        @memset(next[0 .. n + 1], false);
         var any = false;
-        if (!a.many) {
-            for (name, 0..) |c, j| if (curr[j] and a.takes(c)) {
-                next[j + 1] = true;
+        for (0..n + 1) |i| {
+            if (!live[i]) continue;
+            if (i < n and Atom.read(pattern[at[i]..]).?.takes(c)) {
+                next[i + 1] = true;
                 any = true;
-            };
-        } else {
-            var active = false;
-            for (name, 0..) |c, j| {
-                if (a.takes(c)) {
-                    active = active or curr[j];
-                    if (active) {
-                        next[j + 1] = true;
-                        any = true;
-                    }
-                } else active = false;
+            }
+            if (i > 0) {
+                const prev = Atom.read(pattern[at[i - 1]..]).?;
+                if (prev.many and prev.takes(c)) {
+                    next[i] = true;
+                    any = true;
+                }
             }
         }
         if (!any) return false;
-        @memcpy(curr[0 .. name.len + 1], next[0 .. name.len + 1]);
+        @memcpy(live[0 .. n + 1], next[0 .. n + 1]);
     }
-    return curr[name.len];
+    return live[n];
 }
 
 const testing = std.testing;
