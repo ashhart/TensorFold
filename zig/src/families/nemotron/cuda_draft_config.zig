@@ -133,7 +133,7 @@ pub const Config = struct {
                     .integer => |i| @as(f64, @floatFromInt(i)),
                     else => return error.BadDraftConfig,
                 };
-                if (@abs(eps - 1e-4) > 1e-9) return error.UnsupportedDraftConfig;
+                if (eps != 1e-4) return error.UnsupportedDraftConfig; // exact compare (ask-b: a 1e-9 window is ~80 f32 steps)
             }
         }
         try slidingLayers(o, c.layers);
