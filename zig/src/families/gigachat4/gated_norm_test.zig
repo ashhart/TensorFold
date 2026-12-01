@@ -81,17 +81,25 @@ test "a NaN in the row makes the whole row NaN, as torch's mean of squares does"
     for (out) |o| try std.testing.expect(std.math.isNan(o));
 }
 
-test "the norm sites the kernel serves are the gated ones, at both releases' widths" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+fn checkNormSites(c: *const config.Config) !void {
+    for ([_]norms.Site{ .input, .post_self_attn, .post_attention, .post_feedforward, .q_a, .kv_a, .final }) |site| {
+        try std.testing.expectEqual(norms.Kind.gated, norms.kind(site));
+        const w = norms.width(c, site);
+        try gn.check(1, w, w, w);
+    }
+}
+
+test "the norm sites the kernel serves are gated at the MIT 708B widths" {
     var p: config.Problem = .{};
     const big = try config.parse(std.testing.allocator, ct.json_708b, &p);
-    const small = try config.parse(std.testing.allocator, try ct.edited(a, ct.json_708b, &ct.small), &p);
-    for ([_]config.Config{ big, small }) |c| for ([_]norms.Site{ .input, .post_self_attn, .post_attention, .post_feedforward, .q_a, .kv_a, .final }) |s| {
-        try std.testing.expectEqual(norms.Kind.gated, norms.kind(s));
-        const w = norms.width(&c, s);
-        try gn.check(1, w, w, w);
-    };
-    try std.testing.expectEqual(@as(u32, 2560), norms.width(&small, .input));
+    try checkNormSites(&big);
+}
+
+test "the local 37B norm sites follow its config (TF_GIGACHAT4_CONFIG_37B)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var p: config.Problem = .{};
+    const local = try config.parse(std.testing.allocator, try ct.json37b(arena.allocator()), &p);
+    try checkNormSites(&local);
+    try std.testing.expectEqual(local.hidden, norms.width(&local, .input));
 }
