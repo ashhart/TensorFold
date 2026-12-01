@@ -203,25 +203,23 @@ pub const Files = struct {
         return .{ .arena = arena, .model = model, .side = try side.toOwnedSlice(a) };
     }
 
-    /// The MTP head's chosen source: side, model, or main. `own` means the main table already holds the head.
-    pub fn mtpSource(f: *const Files, own: bool) ?MtpSource {
+    /// The one MTP source selection: side files, the main table's own `mtp.*`, then the model shards; null when none.
+    pub fn mtpSource(f: *const Files, gpa: std.mem.Allocator, io: Io) !?MtpSource {
         if (f.side.len > 0) return .{ .paths = f.side, .side = true, .main = false };
-        if (!own) return .{ .paths = f.model, .side = false, .main = false };
-        return .{ .paths = &.{}, .side = false, .main = true };
-    }
-
-    /// Whether the model shards hold a head with either the `mtp.` or `language_model.mtp.` prefix.
-    pub fn hasOwnHead(f: *const Files, gpa: std.mem.Allocator, io: Io) !bool {
+        var stripped = false;
         for (f.model) |path| {
             var shard = try Shard.open(gpa, io, path);
             defer shard.close(io);
             var it = shard.names.iterator();
             while (it.next()) |kv| {
                 const key = kv.key_ptr.*;
-                if (isMtpKey(key) or isMtpKey(stripPrefix(key))) return true;
+                // an unprefixed head is the main table's own; a `language_model.` one needs that strip
+                if (isMtpKey(key)) return .{ .paths = f.model, .side = false, .main = true };
+                if (isMtpKey(stripPrefix(key))) stripped = true;
             }
         }
-        return false;
+        if (stripped) return .{ .paths = f.model, .side = false, .main = false };
+        return null;
     }
 };
 
@@ -244,10 +242,12 @@ pub const MtpSource = struct {
     main: bool,
 };
 
-/// The bytes of a bf16 checkpoint's text tower and head (its index's shards): what loads, not the vision tower.
-pub fn textBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
+/// The bytes of a bf16 checkpoint's text tower and head as stored; a declared `mtp_layers` means the loader refuses it.
+pub fn textBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8, mtp_layers: usize) !u64 {
     var files = try Files.indexed(gpa, io, dir, false);
     defer files.deinit();
+    const source = if (mtp_layers == 0) try files.mtpSource(gpa, io) else null;
+    const own = if (source) |s| s.main else false;
     var total: u64 = 0;
     for (files.model) |path| {
         var shard = try Shard.open(gpa, io, path);
@@ -257,26 +257,31 @@ pub fn textBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
             const key = kv.key_ptr.*;
             const text = std.mem.startsWith(u8, key, "model.language_model.");
             const head = std.mem.startsWith(u8, key, "lm_head.");
-            const mtp = std.mem.startsWith(u8, key, "mtp.");
-            if (!text and !head and !mtp) continue;
+            if (!text and !head) {
+                // a head these shards hold counts only when the main table is its source, and once
+                if (!own or !isMtpKey(key)) continue;
+            }
             total += kv.value_ptr.end - kv.value_ptr.begin;
         }
+    }
+    if (source) |s| {
+        if (!s.main) total += try headBytes(gpa, io, s.paths, false);
     }
     return total;
 }
 
-/// Selects the MTP source as `Checkpoint.open` does, then counts the device bytes.
+/// Selects the MTP source once, as `Checkpoint.open` does, then counts the device bytes.
 pub fn deviceBytesAt(gpa: std.mem.Allocator, io: Io, dir: []const u8) !u64 {
     var files = try Files.indexed(gpa, io, dir, true);
     defer files.deinit();
-    const own = try files.hasOwnHead(gpa, io);
-    return deviceBytes(gpa, io, dir, files.mtpSource(own).?);
+    return deviceBytes(gpa, io, dir, try files.mtpSource(gpa, io));
 }
 
 /// The bytes a ModelOpt checkpoint takes on the device: codes as stored, a widened tensor at F32, a table at BF16.
-pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8, source: MtpSource) !u64 {
+pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8, source: ?MtpSource) !u64 {
     var files = try Files.indexed(gpa, io, dir, true);
     defer files.deinit();
+    const own = if (source) |s| s.main else false;
     var total: u64 = 0;
     for (files.model) |path| {
         var shard = try Shard.open(gpa, io, path);
@@ -285,33 +290,39 @@ pub fn deviceBytes(gpa: std.mem.Allocator, io: Io, dir: []const u8, source: MtpS
         while (it.next()) |kv| {
             const key = kv.key_ptr.*;
             if (!loaded(key)) continue;
-            // when the source is not the main table, the head is counted from that source below
-            if (!source.main and (isMtpKey(key) or isMtpKey(stripPrefix(key)))) continue;
+            // the head is counted from its own source below, never from these shards as well
+            if (!own and (isMtpKey(key) or isMtpKey(stripPrefix(key)))) continue;
             total += deviceSize(key, kv.value_ptr.*);
         }
     }
-    if (!source.main) {
-        // count the head exactly once: one entry per mapped name, as `Table.open` handles repeats
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        var bytes = std.StringHashMapUnmanaged(u64).empty;
-        defer bytes.deinit(a);
-        for (source.paths) |path| {
-            var shard = try Shard.open(gpa, io, path);
-            defer shard.close(io);
-            var it = shard.names.iterator();
-            while (it.next()) |kv| {
-                const key = kv.key_ptr.*;
-                const name = stripPrefix(key);
-                if (!isMtpKey(name)) continue;
-                const gop = try bytes.getOrPut(a, try a.dupe(u8, name));
-                gop.value_ptr.* = deviceSize(name, kv.value_ptr.*);
-            }
-        }
-        var bit = bytes.valueIterator();
-        while (bit.next()) |v| total += v.*;
+    if (source) |s| {
+        if (!s.main) total += try headBytes(gpa, io, s.paths, true);
     }
+    return total;
+}
+
+/// The selected head's bytes, one entry per name as `Table.open` maps repeats; `device` counts the device copy.
+fn headBytes(gpa: std.mem.Allocator, io: Io, paths: []const []const u8, comptime device: bool) !u64 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var bytes: std.StringHashMapUnmanaged(u64) = .empty;
+    defer bytes.deinit(a);
+    for (paths) |path| {
+        var shard = try Shard.open(gpa, io, path);
+        defer shard.close(io);
+        var it = shard.names.iterator();
+        while (it.next()) |kv| {
+            const name = stripPrefix(kv.key_ptr.*);
+            if (!isMtpKey(name)) continue;
+            const stored: u64 = @intCast(kv.value_ptr.end - kv.value_ptr.begin);
+            const gop = try bytes.getOrPut(a, try a.dupe(u8, name));
+            gop.value_ptr.* = if (device) deviceSize(name, kv.value_ptr.*) else stored;
+        }
+    }
+    var total: u64 = 0;
+    var bit = bytes.valueIterator();
+    while (bit.next()) |v| total += v.*;
     return total;
 }
 

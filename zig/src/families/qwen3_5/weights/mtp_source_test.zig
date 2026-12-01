@@ -106,6 +106,27 @@ fn writeIndex(dir: std.Io.Dir, f: *const File, shard: []const u8) !void {
     try dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = index.items });
 }
 
+/// The source preflight settles on, exactly as `Checkpoint.open` does.
+fn preflightSource(root: []const u8) !?table.MtpSource {
+    var files = try table.Files.indexed(gpa, io, root, true);
+    defer files.deinit();
+    return files.mtpSource(gpa, io);
+}
+
+/// The same selection reached through the other entry point, for a ModelOpt checkpoint.
+fn preflightDeviceBytes(root: []const u8) !u64 {
+    var files = try table.Files.indexed(gpa, io, root, true);
+    defer files.deinit();
+    return table.deviceBytes(gpa, io, root, try files.mtpSource(gpa, io));
+}
+
+fn expectSameSource(want: ?table.MtpSource, got: ?table.MtpSource) !void {
+    if (want == null or got == null) return std.testing.expect(want == null and got == null);
+    try std.testing.expectEqual(want.?.side, got.?.side);
+    try std.testing.expectEqual(want.?.main, got.?.main);
+    try std.testing.expectEqual(want.?.paths.len, got.?.paths.len);
+}
+
 test "MTP source: device bytes count the selected head once with both copies present" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -122,13 +143,16 @@ test "MTP source: device bytes count the selected head once with both copies pre
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try modeloptConfig(&conf) });
     const root = try rootOf(tmp);
     defer gpa.free(root);
-    const indexed_only = try table.deviceBytesAt(gpa, io, root);
+    const head_only = try table.deviceBytesAt(gpa, io, root);
     var side = File.init();
     defer side.deinit();
     try putMtpHead(&side, "language_model.mtp.", false);
     try side.write(tmp.dir, "mtp.safetensors");
-    // the same head from a side file must not add a second copy's bytes
-    try std.testing.expectEqual(indexed_only, try table.deviceBytesAt(gpa, io, root));
+    // the same head from a side file must not add a second copy's bytes: 64 embed + 50432 flash head
+    const both = try table.deviceBytesAt(gpa, io, root);
+    try std.testing.expectEqual(@as(u64, 64 + 50432), both);
+    try std.testing.expectEqual(head_only, both);
+    try std.testing.expect((try preflightSource(root)).?.side);
 }
 
 test "MTP source: an embedded head loads when the config declares zero layers" {
@@ -147,9 +171,16 @@ test "MTP source: an embedded head loads when the config declares zero layers" {
     var ck = try checkpoint.Checkpoint.open(gpa, io, root);
     defer ck.close();
     try std.testing.expectEqual(@as(usize, 0), ck.spec().mtp_layers);
+    // the loader and preflight reach the same source, and it is the main table
+    try expectSameSource(try preflightSource(root), ck.mtp_source);
+    try std.testing.expect(ck.mtp_source.?.main);
     var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
     defer m.deinit();
     try std.testing.expect(m.owned == null);
+    // a plain bf16 checkpoint is counted by `textBytes`: the tower and the head it reads, 2048 + 66432
+    try std.testing.expectEqual(@as(u64, 2048 + 66432), try table.textBytes(gpa, io, root, 0));
+    // a config that declares MTP layers makes the loader refuse this head, so its bytes stay out
+    try std.testing.expectEqual(@as(u64, 2048), try table.textBytes(gpa, io, root, 1));
 }
 
 test "MTP source: an indexed model-mtp.safetensors head loads and is accounted for" {
@@ -236,18 +267,21 @@ test "MTP source: an ordinary-shard head and a side file load and count from the
     var files = try table.Files.indexed(gpa, io, root, true);
     defer files.deinit();
     try std.testing.expectEqual(@as(usize, 1), files.side.len);
-    const source = files.mtpSource(true).?;
-    try std.testing.expect(source.side);
-    try std.testing.expect(!source.main);
     var ck = try checkpoint.Checkpoint.open(gpa, io, root);
     defer ck.close();
+    // the side file wins, and both the loader and preflight observe that same source
+    const source = ck.mtp_source orelse return error.TestUnexpectedResult;
+    try std.testing.expect(source.side);
+    try std.testing.expect(!source.main);
+    try expectSameSource(try preflightSource(root), ck.mtp_source);
     var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
     defer m.deinit();
     try std.testing.expect(m.owned != null);
-    // the byte total follows the side source, not the indexed copy
-    const gated_bytes = try table.deviceBytesAt(gpa, io, root);
-    const flash_bytes = try fixtureBytes(false);
-    try std.testing.expect(gated_bytes != flash_bytes);
+    // the gated head is what the side file holds: 2048 embed + 67328 gated head, the indexed copy left out
+    try std.testing.expectEqual(@as(u64, 2048 + 67328), try preflightDeviceBytes(root));
+    try std.testing.expectEqual(@as(u64, 2048 + 67328), try table.deviceBytesAt(gpa, io, root));
+    // a flash side head in the same layout adds up to a different, exact total
+    try std.testing.expectEqual(@as(u64, 2048 + 50432), try fixtureBytes(false));
 }
 
 /// Device bytes of the same checkpoint with a flash instead of gated side head, in its own directory.
@@ -286,13 +320,13 @@ test "MTP source: an embedded language_model.mtp head loads with no side file" {
     var files = try table.Files.indexed(gpa, io, root, true);
     defer files.deinit();
     try std.testing.expectEqual(@as(usize, 0), files.side.len);
-    try std.testing.expect(try files.hasOwnHead(gpa, io));
-    const source = files.mtpSource(false).?;
-    try std.testing.expect(!source.side);
-    try std.testing.expect(!source.main);
-    try std.testing.expect(try table.deviceBytesAt(gpa, io, root) > 0);
     var ck = try checkpoint.Checkpoint.open(gpa, io, root);
     defer ck.close();
+    // the loader and preflight agree this head comes from the model shards, not the main table
+    try expectSameSource(try preflightSource(root), ck.mtp_source);
+    try std.testing.expect(!ck.mtp_source.?.side);
+    try std.testing.expect(!ck.mtp_source.?.main);
+    try std.testing.expectEqual(@as(u64, 2048 + 50432), try preflightDeviceBytes(root));
     var m = (try ck.mtp()) orelse return error.TestUnexpectedResult;
     defer m.deinit();
     try std.testing.expect(m.owned != null);
