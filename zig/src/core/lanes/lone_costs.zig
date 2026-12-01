@@ -93,8 +93,22 @@ pub fn prices(e: anytype, a: std.mem.Allocator, p: anytype, line: bool) !Table {
     return out;
 }
 
+/// What a sampled width's retry must be able to beat: the priced pick's expected tokens a ms, by the round's chances.
+pub const Bar = struct { chances: []const f64, rate: f64 };
+
+/// A sampled width no retry can make win: its tokens over the fastest time it or a narrower width has taken.
+fn hopeless(samples: Table, rows: u32, bar: Bar) bool {
+    var floor: ?f64 = null;
+    for (0..rows) |i| if (samples.get(@intCast(i))) |ms| if (usable(ms)) {
+        floor = if (floor) |f| @min(f, ms) else ms;
+    };
+    var expected: f64 = 1;
+    for (bar.chances[0..@min(rows - 1, bar.chances.len)]) |c| expected += c;
+    return if (floor) |f| expected / f < bar.rate else false;
+}
+
 /// Keep overdue calibration through short offers; space later probes from the completed trial.
-pub fn probe(e: anytype, p: anytype) ?u32 {
+pub fn probe(e: anytype, p: anytype, bar: ?Bar) ?u32 {
     const s = p.stream;
     if (s.rounds < s.cost_probe_after) return null;
     const samples = observed(s);
@@ -108,7 +122,8 @@ pub fn probe(e: anytype, p: anytype) ?u32 {
             const cd = s.cost_probes[rows];
             if (s.rounds >= cd.after) {
                 if (!usable(samples.get(rows - 1))) return rows - 1;
-                if (cd.retry and (retry == null or cd.after < earliest)) {
+                const worth = if (bar) |b| !hopeless(samples, rows, b) else true;
+                if (cd.retry and worth and (retry == null or cd.after < earliest)) {
                     retry = rows - 1;
                     earliest = cd.after;
                 }
@@ -213,7 +228,11 @@ pub fn choose(e: anytype, a: std.mem.Allocator, p: anytype, chances: []const f64
     const priced = try prices(e, a, p, line);
     const counts = try @import("allocate.zig").allocateDrafts(a, &.{1}, &.{chances}, &priced, 0, @max(1, e.cfg.batch_rows), .{ .least_rows = least_rows });
     var out: Pick = .{ .counts = counts, .prices = priced, .trial = null };
-    if (probe(e, p)) |drafts| {
+    var expected: f64 = 1;
+    for (chances[0..@min(counts[0], chances.len)]) |c| expected += c;
+    const ms = priced.get(counts[0] + 1);
+    const bar: ?Bar = if (usable(ms)) .{ .chances = chances, .rate = expected / ms.? } else null;
+    if (probe(e, p, bar)) |drafts| {
         counts[0] = drafts;
         out.trial = drafts + 1;
         p.stream.cost_probe_trial = trial(p.stream, chances, drafts + 1);
