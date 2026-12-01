@@ -44,7 +44,53 @@ pub const ProbStats = struct {
     }
 };
 
-pub const SlotCal = struct { pred0: f64 = 0, hit0: f64 = 0, pred: f64 = 0, hit: f64 = 0, was_mtp: bool = false };
+pub const SlotCal = struct {
+    pred0: f64 = 0,
+    hit0: f64 = 0,
+    pred: f64 = 0,
+    hit: f64 = 0,
+    was_mtp: bool = false,
+
+    pub fn decay(c: *SlotCal) void {
+        if (c.pred0 > 40.0) {
+            c.pred0 *= 0.85;
+            c.hit0 *= 0.85;
+        }
+        if (c.pred > 40.0) {
+            c.pred *= 0.85;
+            c.hit *= 0.85;
+        }
+    }
+
+    pub fn observeDf2Tree(c: *SlotCal, ps: []const i32, wt: []const u32, picks: []const u32, plan: *const eng.tr.Plan) void {
+        var on_path: [8]bool = @splat(false);
+        on_path[0] = true;
+        var cur: usize = 0;
+        while (true) {
+            var nxt: ?usize = null;
+            for (cur + 1..wt.len) |r| if (ps[r] == @as(i32, @intCast(cur)) and wt[r] == picks[cur]) {
+                nxt = r;
+                break;
+            };
+            if (nxt) |n| {
+                on_path[n] = true;
+                cur = n;
+            } else break;
+        }
+        for (1..wt.len) |r| {
+            if (r - 1 >= plan.n) break;
+            const par_row: usize = @intCast(ps[r]);
+            if (!on_path[par_row]) continue;
+            if (par_row == 0) {
+                c.pred0 += plan.own[r - 1];
+                if (on_path[r]) c.hit0 += 1.0;
+            } else {
+                c.pred += plan.own[r - 1];
+                if (on_path[r]) c.hit += 1.0;
+            }
+        }
+    }
+};
 
 fn ms(io: std.Io, t0: std.Io.Timestamp) f64 {
     return @as(f64, @floatFromInt(t0.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds)) / 1e6;
@@ -120,4 +166,20 @@ pub fn time(e: *eng.Engine, io: std.Io, costs: *[R]lanes.config.Cost) !f64 {
     fl.release(e, 0);
     std.log.info("glm_dsa timing: r1={d:.2} r2={d:.2} r3={d:.2} r4={d:.2} r5={d:.2} r6={d:.2} r7={d:.2} r8={d:.2} head={d:.2} ms", .{ costs[0].ms, costs[1].ms, costs[2].ms, costs[3].ms, costs[4].ms, costs[5].ms, costs[6].ms, costs[7].ms, head_ms });
     return head_ms;
+}
+
+test "SlotCal.observeDf2Tree calibrates root and winning-path children unbiasedly" {
+    var cal: SlotCal = .{};
+    var plan: eng.tr.Plan = .{ .n = 4, .use_tree = true };
+    plan.own[0..4].* = .{ 0.60, 0.25, 0.80, 0.70 };
+    // Window rows: 0=root, 1=node0(par=0), 2=node1(par=0), 3=node2(par=1), 4=node3(par=2).
+    const ps = [_]i32{ -1, 0, 0, 1, 2 };
+    const wt = [_]u32{ 100, 10, 20, 11, 21 };
+    // Alternate root branch wins: picks[0]=20 (row 2 hits), picks[2]=21 (row 4 hits); row 3's parent (row 1) missed.
+    const picks = [_]u32{ 20, 99, 21, 99, 99 };
+    cal.observeDf2Tree(&ps, &wt, &picks, &plan);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.85), cal.pred0, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), cal.hit0, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.70), cal.pred, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), cal.hit, 1e-9);
 }

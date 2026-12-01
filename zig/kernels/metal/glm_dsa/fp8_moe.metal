@@ -20,7 +20,7 @@ inline float fp8_dot4(uint4 q, float4 a0, float4 a1, float4 a2, float4 a3) {
          dot(fp8_e4m3x4(q.z), a2) + dot(fp8_e4m3x4(q.w), a3);
 }
 
-// Single-row fast path: double-buffered TG float4 X cache (4 KB), uint4 loads, Q=2 128t, pure FP32 multiply-add.
+// Single-row fast path: double-buffered TG float4 X cache (4 KB), uint4 loads, Q=2 128t, writes FP32 act.
 kernel void glm_fp8_moe_gu_silu_1_fast(const device float* X [[buffer(0)]], const device uint4* gate_w [[buffer(1)]],
                                        const device float* gate_s [[buffer(2)]], const device uint4* up_w [[buffer(3)]],
                                        const device float* up_s [[buffer(4)]], const device int* pick [[buffer(5)]],
@@ -70,7 +70,7 @@ inline uint fp8_bf16x2(float a, float b) {
   return uint(as_type<ushort>(bfloat(a))) | (uint(as_type<ushort>(bfloat(b))) << 16);
 }
 
-// Single-row Q=4 fused down+combine+peer-BF16-pack: 4 outputs/sg (16/TG), hoisted simd reduce, 646 GB/s on M3 Ultra.
+// Single-row Q=4 fused down+combine+peer-BF16-pack reading FP32 float4 act directly (pure FP32 multiply-add).
 kernel void glm_fp8_moe_down_combine_1_fast(const device float* act [[buffer(0)]], const device uchar* down_w [[buffer(1)]],
                                             const device float* down_s [[buffer(2)]], const device int* pick [[buffer(3)]],
                                             const device float* wts [[buffer(4)]], constant Fp8MoeArgs& a [[buffer(5)]],
@@ -209,7 +209,7 @@ kernel void glm_cast_xh(const device float4* src [[buffer(0)]], device half4* ds
   if (gid < n4) dst[gid] = half4(src[gid]);
 }
 
-// Zero-barrier R=2..8 FP8 MoE fused gate+up+SiLU*up reading FP32 float4 X directly (routed or standalone shared).
+// Zero-barrier R=2..8 FP8 MoE fused gate+up+SiLU*up reading FP32 float4 X directly, writing FP32 act.
 template <uint R, uint SG_PER_TG, bool SHARED>
 inline void glm_fp8_moe_gu_tg_impl(const device float4* X4, const device uint4* gate_w, const device float* gate_s,
                                    const device uint4* up_w, const device float* up_s, const device Fp8MoeGroup* groups,
@@ -271,137 +271,88 @@ inline void glm_fp8_moe_gu_tg_impl(const device float4* X4, const device uint4* 
   kernel void glm_fp8_moe_shared_gu_##R(const device float4* X4 [[buffer(0)]], const device uint4* gate_w [[buffer(1)]], const device float* gate_s [[buffer(2)]], const device uint4* up_w [[buffer(3)]], const device float* up_s [[buffer(4)]], constant Fp8MoeArgs& a [[buffer(5)]], device float* act [[buffer(6)]], uint gx [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { glm_fp8_moe_gu_tg_impl<R, 4, true>(X4, gate_w, gate_s, up_w, up_s, nullptr, nullptr, a, act, uint2(gx, 0u), sg, lane); }
 GLM_FP8_MOE_GU(2, 4) GLM_FP8_MOE_GU(3, 4) GLM_FP8_MOE_GU(4, 4) GLM_FP8_MOE_GU(5, 4) GLM_FP8_MOE_GU(6, 8) GLM_FP8_MOE_GU(7, 8) GLM_FP8_MOE_GU(8, 8)
 
-// Fast R=2..8 (MTP decode) spill-free Q=2 256t (16 outs/TG) FP32 down projection (routed or standalone shared).
+// Zero-barrier Q=4 128t (16 outs/TG) down projection reading FP32 float4 act directly (pure FP32 multiply-add).
 template <uint R, bool SHARED>
-inline void glm_fp8_moe_dn_tg_impl(const device float* act, const device uchar* down_w, const device float* down_s,
-                                   const device Fp8MoeGroup* groups, const device uint* members, constant Fp8MoeArgs& a,
-                                   device float* z, uint2 tg, uint sg, uint lane, uint tid, threadgroup float4* xs4) {
+inline void glm_fp8_moe_dn_dir_impl(const device float* act, const device uchar* down_w, const device float* down_s,
+                                    const device Fp8MoeGroup* groups, const device uint* members, constant Fp8MoeArgs& a,
+                                    device float* z, uint2 tg, uint sg, uint lane) {
   const uint ex = SHARED ? FP8_SHARED : groups[tg.y].expert;
   const uint mem_off = SHARED ? 0u : groups[tg.y].mem_off;
-  const uint o0 = tg.x * 16u + sg * 2u, cnt = SHARED ? R : min(groups[tg.y].count, R);
-  const bool active0 = o0 < a.hidden, active1 = (o0 + 1u) < a.hidden;
-  const ulong row_b0 = (ulong(ex) * a.hidden + o0) * a.loc, row_b1 = row_b0 + a.loc;
-  const ulong sc_base = (ulong(ex) * a.hid_blocks + o0 / 128u) * a.loc_blocks;
+  const uint o0 = tg.x * 16u + sg * 4u, cnt = SHARED ? R : min(groups[tg.y].count, R);
+  if (o0 >= a.hidden) return;
+  const bool full4 = (o0 + 3u) < a.hidden;
+  const ulong row_b0 = (ulong(ex) * a.hidden + o0) * a.loc;
+  const ulong sc_base = (ulong(ex) * a.hid_blocks + (o0 >> 7)) * a.loc_blocks;
   const device float4* A4 = reinterpret_cast<const device float4*>(act);
   const uint c512 = a.loc / 512u, rem_blocks = (a.loc % 512u) / 128u, sub_sb = lane >> 3, loc4 = a.loc >> 2;
-  if (c512 == 1u && rem_blocks == 0u) {
-    for (uint idx = tid; idx < cnt * 128u; idx += 256u) {
-      const uint m = idx >> 7, col4 = idx & 127u;
-      const uint slot = SHARED ? (m * a.slots + a.slots - 1u) : (members[mem_off + m] & 0xFFFFu);
-      xs4[idx] = A4[ulong(slot) * loc4 + col4];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (!active0) return;
+  if (c512 == 1u && rem_blocks == 0u && full4) {
     const float s = down_s[sc_base + sub_sb] * 256.0f;
-    const uint4 q0 = *reinterpret_cast<const device uint4*>(down_w + row_b0 + lane * 16u);
+    const device uint4* W4 = reinterpret_cast<const device uint4*>(down_w + row_b0);
+    const uint4 q0 = W4[lane], q1 = W4[32u + lane], q2 = W4[64u + lane], q3 = W4[96u + lane];
+    if (!SHARED && cnt == 1u) {
+      const uint slot = members[mem_off] & 0xFFFFu;
+      const device float4* A0 = A4 + ulong(slot) * 128u + lane * 4u;
+      const float4 x0 = A0[0], x1 = A0[1], x2 = A0[2], x3 = A0[3];
+      const float v0 = fp8_lanes(fp8_dot4(q0, x0, x1, x2, x3) * s);
+      const float v1 = fp8_lanes(fp8_dot4(q1, x0, x1, x2, x3) * s);
+      const float v2 = fp8_lanes(fp8_dot4(q2, x0, x1, x2, x3) * s);
+      const float v3 = fp8_lanes(fp8_dot4(q3, x0, x1, x2, x3) * s);
+      if (lane == 0u) *reinterpret_cast<device float4*>(z + ulong(slot) * a.hidden + o0) = float4(v0, v1, v2, v3);
+      return;
+    }
     const float4 w00 = fp8_e4m3x4(q0.x), w01 = fp8_e4m3x4(q0.y), w02 = fp8_e4m3x4(q0.z), w03 = fp8_e4m3x4(q0.w);
-    const uint4 q1 = active1 ? *reinterpret_cast<const device uint4*>(down_w + row_b1 + lane * 16u) : uint4(0u);
     const float4 w10 = fp8_e4m3x4(q1.x), w11 = fp8_e4m3x4(q1.y), w12 = fp8_e4m3x4(q1.z), w13 = fp8_e4m3x4(q1.w);
-    #pragma clang loop unroll(full)
-    for (uint m = 0u; m < R; ++m) if (SHARED || m < cnt) {
-      const uint b = m * 128u + lane * 4u;
-      const float4 x0 = xs4[b], x1 = xs4[b + 1u], x2 = xs4[b + 2u], x3 = xs4[b + 3u];
-      const float v0 = fp8_lanes((dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3)) * s);
-      const float v1 = active1 ? fp8_lanes((dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3)) * s) : 0.0f;
-      if (lane == 0u) {
-        const uint slot = SHARED ? (m * a.slots + a.slots - 1u) : (members[mem_off + m] & 0xFFFFu);
-        const ulong at = ulong(slot) * a.hidden + o0;
-        if (active1) *reinterpret_cast<device float2*>(z + at) = float2(v0, v1);
-        else z[at] = v0;
-      }
-    }
-    return;
-  }
-  if (!SHARED && cnt == 1u) {
-    const uint s0 = members[mem_off] & 0xFFFFu;
-    const device float4* A0 = A4 + ulong(s0) * loc4;
-    float acc0 = 0.0f, acc1 = 0.0f;
-    if (c512 > 0u && tid < 128u) xs4[tid] = A0[tid];
-    if (c512 > 0u) threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint c = 0u; c < c512; ++c) {
-      const uint cur = (c & 1u) * 128u, nxt = ((c + 1u) & 1u) * 128u;
-      if (c + 1u < c512 && tid < 128u) xs4[nxt + tid] = A0[(c + 1u) * 128u + tid];
-      if (active0) {
-        const uint b = cur + lane * 4u;
-        const float4 a0 = xs4[b], a1 = xs4[b + 1u], a2 = xs4[b + 2u], a3 = xs4[b + 3u];
-        const float s = down_s[sc_base + c * 4u + sub_sb] * 256.0f;
-        acc0 = fma(fp8_dot4(*reinterpret_cast<const device uint4*>(down_w + row_b0 + c * 512u + lane * 16u), a0, a1, a2, a3), s, acc0);
-        if (active1) acc1 = fma(fp8_dot4(*reinterpret_cast<const device uint4*>(down_w + row_b1 + c * 512u + lane * 16u), a0, a1, a2, a3), s, acc1);
-      }
-      if (c + 1u < c512) threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (!active0) return;
-    if (rem_blocks > 0u) {
-      for (uint r = 0u; r < rem_blocks; ++r) {
-        const float4 av = A0[c512 * 128u + r * 32u + lane];
-        const float s = down_s[sc_base + c512 * 4u + r] * 256.0f;
-        acc0 = fma(dot(fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + row_b0 + ulong(c512) * 512u)[r * 32u + lane]), av), s, acc0);
-        if (active1) acc1 = fma(dot(fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + row_b1 + ulong(c512) * 512u)[r * 32u + lane]), av), s, acc1);
-      }
-    }
-    const float v0 = fp8_lanes(acc0); if (lane == 0u) z[ulong(s0) * a.hidden + o0] = v0;
-    if (active1) { const float v1 = fp8_lanes(acc1); if (lane == 0u) z[ulong(s0) * a.hidden + o0 + 1u] = v1; }
-    return;
-  }
-  float acc0[R], acc1[R];
-  #pragma clang loop unroll(full)
-  for (uint m = 0u; m < R; ++m) acc0[m] = 0.0f, acc1[m] = 0.0f;
-  for (uint c = 0u; c < c512; ++c) {
-    for (uint idx = tid; idx < cnt * 128u; idx += 256u) {
-      const uint m = idx >> 7, col4 = idx & 127u;
+    const float4 w20 = fp8_e4m3x4(q2.x), w21 = fp8_e4m3x4(q2.y), w22 = fp8_e4m3x4(q2.z), w23 = fp8_e4m3x4(q2.w);
+    const float4 w30 = fp8_e4m3x4(q3.x), w31 = fp8_e4m3x4(q3.y), w32 = fp8_e4m3x4(q3.z), w33 = fp8_e4m3x4(q3.w);
+    for (uint m = 0u; m < cnt; ++m) {
       const uint slot = SHARED ? (m * a.slots + a.slots - 1u) : (members[mem_off + m] & 0xFFFFu);
-      xs4[idx] = A4[ulong(slot) * loc4 + c * 128u + col4];
+      const device float4* A0 = A4 + ulong(slot) * 128u + lane * 4u;
+      const float4 x0 = A0[0], x1 = A0[1], x2 = A0[2], x3 = A0[3];
+      const float v0 = fp8_lanes((dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3)) * s);
+      const float v1 = fp8_lanes((dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3)) * s);
+      const float v2 = fp8_lanes((dot(w20, x0) + dot(w21, x1) + dot(w22, x2) + dot(w23, x3)) * s);
+      const float v3 = fp8_lanes((dot(w30, x0) + dot(w31, x1) + dot(w32, x2) + dot(w33, x3)) * s);
+      if (lane == 0u) *reinterpret_cast<device float4*>(z + ulong(slot) * a.hidden + o0) = float4(v0, v1, v2, v3);
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (active0) {
+    return;
+  }
+  uint slots[R];
+  #pragma clang loop unroll(full)
+  for (uint m = 0u; m < R; ++m) slots[m] = SHARED ? (m * a.slots + a.slots - 1u) : ((m < cnt) ? (members[mem_off + m] & 0xFFFFu) : 0u);
+  for (uint k = 0u; k < 4u && (o0 + k) < a.hidden; ++k) {
+    const ulong rk = row_b0 + ulong(k) * a.loc;
+    float acc[R];
+    #pragma clang loop unroll(full)
+    for (uint m = 0u; m < R; ++m) acc[m] = 0.0f;
+    for (uint c = 0u; c < c512; ++c) {
       const float s = down_s[sc_base + c * 4u + sub_sb] * 256.0f;
-      const uint4 q0 = *reinterpret_cast<const device uint4*>(down_w + row_b0 + c * 512u + lane * 16u);
-      const uint4 q1 = active1 ? *reinterpret_cast<const device uint4*>(down_w + row_b1 + c * 512u + lane * 16u) : uint4(0u);
-      const float4 w00 = fp8_e4m3x4(q0.x), w01 = fp8_e4m3x4(q0.y), w02 = fp8_e4m3x4(q0.z), w03 = fp8_e4m3x4(q0.w);
-      const float4 w10 = fp8_e4m3x4(q1.x), w11 = fp8_e4m3x4(q1.y), w12 = fp8_e4m3x4(q1.z), w13 = fp8_e4m3x4(q1.w);
+      const uint4 q = *reinterpret_cast<const device uint4*>(down_w + rk + c * 512u + lane * 16u);
+      const float4 w0 = fp8_e4m3x4(q.x), w1 = fp8_e4m3x4(q.y), w2 = fp8_e4m3x4(q.z), w3 = fp8_e4m3x4(q.w);
       #pragma clang loop unroll(full)
       for (uint m = 0u; m < R; ++m) if (SHARED || m < cnt) {
-        const uint b = m * 128u + lane * 4u;
-        const float4 x0 = xs4[b], x1 = xs4[b + 1u], x2 = xs4[b + 2u], x3 = xs4[b + 3u];
-        acc0[m] = fma(dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3), s, acc0[m]);
-        if (active1) acc1[m] = fma(dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3), s, acc1[m]);
+        const device float4* A0 = A4 + ulong(slots[m]) * loc4 + c * 128u + lane * 4u;
+        acc[m] = fma(dot(w0, A0[0]) + dot(w1, A0[1]) + dot(w2, A0[2]) + dot(w3, A0[3]), s, acc[m]);
       }
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-  if (rem_blocks > 0u) {
     for (uint r = 0u; r < rem_blocks; ++r) {
-      for (uint idx = tid; idx < cnt * 32u; idx += 256u) {
-        const uint m = idx >> 5, col4 = idx & 31u;
-        const uint slot = SHARED ? (m * a.slots + a.slots - 1u) : (members[mem_off + m] & 0xFFFFu);
-        xs4[idx] = A4[ulong(slot) * loc4 + c512 * 128u + r * 32u + col4];
+      const float s = down_s[sc_base + c512 * 4u + r] * 256.0f;
+      const float4 wd = fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + rk + ulong(c512) * 512u)[r * 32u + lane]);
+      #pragma clang loop unroll(full)
+      for (uint m = 0u; m < R; ++m) if (SHARED || m < cnt) {
+        acc[m] = fma(dot(wd, A4[ulong(slots[m]) * loc4 + c512 * 128u + r * 32u + lane]), s, acc[m]);
       }
-      threadgroup_barrier(mem_flags::mem_threadgroup);
-      if (active0) {
-        const float s = down_s[sc_base + c512 * 4u + r] * 256.0f;
-        const float4 wd0 = fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + row_b0 + ulong(c512) * 512u)[r * 32u + lane]);
-        const float4 wd1 = active1 ? fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + row_b1 + ulong(c512) * 512u)[r * 32u + lane]) : float4(0.0f);
-        #pragma clang loop unroll(full)
-        for (uint m = 0u; m < R; ++m) if (SHARED || m < cnt) {
-          const float4 xv = xs4[m * 32u + lane];
-          acc0[m] = fma(dot(wd0, xv), s, acc0[m]);
-          if (active1) acc1[m] = fma(dot(wd1, xv), s, acc1[m]);
-        }
-      }
-      threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-  }
-  if (!active0) return;
-  for (uint m = 0u; m < cnt; ++m) {
-    const uint slot = SHARED ? (m * a.slots + a.slots - 1u) : (members[mem_off + m] & 0xFFFFu);
-    const float v0 = fp8_lanes(acc0[m]); if (lane == 0u) z[ulong(slot) * a.hidden + o0] = v0;
-    if (active1) { const float v1 = fp8_lanes(acc1[m]); if (lane == 0u) z[ulong(slot) * a.hidden + o0 + 1u] = v1; }
+    #pragma clang loop unroll(full)
+    for (uint m = 0u; m < R; ++m) if (SHARED || m < cnt) {
+      const float v = fp8_lanes(acc[m]);
+      if (lane == 0u) z[ulong(slots[m]) * a.hidden + o0 + k] = v;
+    }
   }
 }
 
 #define GLM_FP8_MOE_DN(R) \
-  kernel void glm_fp8_moe_down_##R(const device float* act [[buffer(0)]], const device uchar* down_w [[buffer(1)]], const device float* down_s [[buffer(2)]], const device Fp8MoeGroup* gr [[buffer(3)]], const device uint* members [[buffer(4)]], constant Fp8MoeArgs& a [[buffer(5)]], device float* z [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { threadgroup float4 xs4[R * 128]; glm_fp8_moe_dn_tg_impl<R, false>(act, down_w, down_s, gr, members, a, z, tg, sg, lane, tid, xs4); } \
-  kernel void glm_fp8_moe_shared_down_##R(const device float* act [[buffer(0)]], const device uchar* down_w [[buffer(1)]], const device float* down_s [[buffer(2)]], constant Fp8MoeArgs& a [[buffer(3)]], device float* z [[buffer(4)]], uint gx [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { threadgroup float4 xs4[R * 128]; glm_fp8_moe_dn_tg_impl<R, true>(act, down_w, down_s, nullptr, nullptr, a, z, uint2(gx, 0u), sg, lane, tid, xs4); }
+  kernel void glm_fp8_moe_down_##R(const device float* act [[buffer(0)]], const device uchar* down_w [[buffer(1)]], const device float* down_s [[buffer(2)]], const device Fp8MoeGroup* gr [[buffer(3)]], const device uint* members [[buffer(4)]], constant Fp8MoeArgs& a [[buffer(5)]], device float* z [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { glm_fp8_moe_dn_dir_impl<R, false>(act, down_w, down_s, gr, members, a, z, tg, sg, lane); } \
+  kernel void glm_fp8_moe_shared_down_##R(const device float* act [[buffer(0)]], const device uchar* down_w [[buffer(1)]], const device float* down_s [[buffer(2)]], constant Fp8MoeArgs& a [[buffer(3)]], device float* z [[buffer(4)]], uint gx [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { glm_fp8_moe_dn_dir_impl<R, true>(act, down_w, down_s, nullptr, nullptr, a, z, uint2(gx, 0u), sg, lane); }
 GLM_FP8_MOE_DN(2) GLM_FP8_MOE_DN(3) GLM_FP8_MOE_DN(4) GLM_FP8_MOE_DN(5) GLM_FP8_MOE_DN(6) GLM_FP8_MOE_DN(7) GLM_FP8_MOE_DN(8)
 
 // Fast batched decode (9-16 rows) fused gate+up+SiLU*up: 256t, 8 outs/TG, uint4 loads, float4 TG cache (8-row chunks).
@@ -455,7 +406,7 @@ kernel void glm_fp8_moe_gu_silu_16(const device float* X [[buffer(0)]], const de
   }
 }
 
-// Fast batched decode (9-16 rows) down: 256t, 16 outs/TG (Q=2), uint4 loads, float4 TG cache (8-row chunks).
+// Fast batched decode (9-16 rows) down: 256t, 16 outs/TG (Q=2), uint4 loads, float4 act TG cache (8-row chunks).
 kernel void glm_fp8_moe_down_16(const device float* act [[buffer(0)]], const device uchar* down_w [[buffer(1)]],
                                 const device float* down_s [[buffer(2)]], const device Fp8MoeGroup* groups [[buffer(3)]],
                                 const device uint* members [[buffer(4)]], constant Fp8MoeArgs& a [[buffer(5)]],
@@ -554,4 +505,29 @@ kernel void glm_fp8_moe_combine_pack_bf16(const device float4* z4 [[buffer(0)]],
     const uint2 pk = uint2(fp8_bf16x2(sum.x, sum.y), fp8_bf16x2(sum.z, sum.w));
     for (uint p = 0u; p < pack.y; ++p) if (p != pack.x) send_base[ulong(p) * pack.z + idx2] = pk;
   }
+}
+#if __METAL_VERSION__ >= 320
+#define MOE_COH_F4 const coherent(device) device float4*
+#else
+#define MOE_COH_F4 const device float4*
+#endif
+// Dequant deterministic int32 fixed-point (2^18) atomic MoE down in-place + optional coherent CPU AMX shared add.
+kernel void glm_fp8_moe_add_amx(MOE_COH_F4 sh4 [[buffer(0)]], device float4* out4 [[buffer(1)]],
+                                constant uint2& cfg [[buffer(2)]], uint gid [[thread_position_in_grid]]) {
+  if (gid >= cfg.x) return;
+  const int4 q = reinterpret_cast<device int4*>(out4)[gid];
+  const float4 v = float4(q) * (1.0f / 262144.0f);
+  out4[gid] = (cfg.y != 0u) ? (v + sh4[gid]) : v;
+}
+// Routed topk-only weighted combine (slots 0..topk-1) + add coherent CPU AMX shared expert (after 1-TG glm_amx_wait).
+kernel void glm_fp8_moe_combine_amx(const device float4* z4 [[buffer(0)]], const device float* wts9 [[buffer(1)]],
+                                    constant Fp8MoeArgs& a [[buffer(2)]], device float4* out4 [[buffer(3)]],
+                                    MOE_COH_F4 sh4 [[buffer(4)]], uint2 tg [[threadgroup_position_in_grid]],
+                                    uint t [[thread_index_in_threadgroup]]) {
+  const uint r = tg.y, i4 = tg.x * 64u + t, hid4 = a.hidden >> 2;
+  if (r >= a.rows || i4 >= hid4) return;
+  float4 sum = float4(0.0f);
+  const ulong bs = ulong(r) * a.slots;
+  for (uint k = 0u; k < a.topk; ++k) sum = fma(float4(wts9[bs + k]), z4[(bs + k) * hid4 + i4], sum);
+  out4[ulong(r) * hid4 + i4] = sum + sh4[ulong(r) * hid4 + i4];
 }

@@ -15,6 +15,8 @@ pub const Pipelines = struct {
     dense: mtl.Pipeline,
     dense_fast: ?mtl.Pipeline = null,
     dense_fast64: ?mtl.Pipeline = null,
+    fp8_fast64_f32: ?mtl.Pipeline = null,
+    fp8_fast64_xh: ?mtl.Pipeline = null,
     dense_bf16_32: ?mtl.Pipeline = null,
 
     fn library(gpa: std.mem.Allocator, device: mtl.Device, parts: []const []const u8) !mtl.Library {
@@ -47,12 +49,20 @@ pub const Pipelines = struct {
             try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt_64x64", false)
         else
             null;
+        const fp8_f32: ?mtl.Pipeline = if (!device.tensorUnits())
+            try mtl.Pipeline.init(device, ld, "tf_exlr8_fp8_prompt_64x64_f32", false)
+        else
+            null;
+        const fp8_xh: ?mtl.Pipeline = if (!device.tensorUnits())
+            try mtl.Pipeline.init(device, ld, "tf_exlr8_fp8_prompt_64x64_xh", false)
+        else
+            null;
         const dbf32: ?mtl.Pipeline = if (!device.tensorUnits())
             try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt_bf16_32x64", false)
         else
             null;
         if (p.simdWidth() != 32 or p.maxThreads() < 256 or d.maxThreads() < 64) return error.UnsupportedExlr8Pipeline;
-        return .{ .prompt = p, .dense = d, .dense_fast = df, .dense_fast64 = df64, .dense_bf16_32 = dbf32 };
+        return .{ .prompt = p, .dense = d, .dense_fast = df, .dense_fast64 = df64, .fp8_fast64_f32 = fp8_f32, .fp8_fast64_xh = fp8_xh, .dense_bf16_32 = dbf32 };
     }
 
     pub fn deinit(p: *Pipelines) void {
@@ -60,6 +70,8 @@ pub const Pipelines = struct {
         p.dense.deinit();
         if (p.dense_fast) |df| df.deinit();
         if (p.dense_fast64) |df64| df64.deinit();
+        if (p.fp8_fast64_f32) |fp| fp.deinit();
+        if (p.fp8_fast64_xh) |fp| fp.deinit();
         if (p.dense_bf16_32) |dbf| dbf.deinit();
     }
 };
@@ -111,15 +123,22 @@ pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.
 
 /// Fast 4-simdgroup (64x64 half MMA for rows>=64, 64x32 bfloat MMA otherwise) dense prompt dispatch on M3/M4.
 pub fn encodeDenseFast(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t64: dg.Tables, t32: dg.Tables, y: op.Ref, rows: usize, x_stride: usize, y_stride: usize, y_f32: bool) !void {
+    return encodeDenseFastXh(p, e, x, null, t64, t32, y, rows, x_stride, y_stride, y_f32);
+}
+
+/// Fast dense prompt dispatch reading pre-cast half `xh` (when provided & rows>=64) for 2x less X DRAM bandwidth.
+pub fn encodeDenseFastXh(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, xh: ?op.Ref, t64: dg.Tables, t32: dg.Tables, y: op.Ref, rows: usize, x_stride: usize, y_stride: usize, y_f32: bool) !void {
     if (rows >= 64) {
         if (p.dense_fast64) |df64| {
             if (t64.count == 0) return error.InvalidExlr8Rows;
+            const xr = xh orelse x;
+            const flags: u32 = @as(u32, @intFromBool(y_f32)) | (if (xh != null) @as(u32, 2) else 0);
             e.setPipeline(df64);
-            e.setBuffer(x.buf, x.off, 0);
+            e.setBuffer(xr.buf, xr.off, 0);
             e.setBuffer(t64.weights, 0, 1);
             e.setBuffer(t64.jobs, 0, 2);
             e.setBuffer(t64.groups, t64.groups_off, 3);
-            e.setValue(job.Rows{ .rows = @intCast(rows), .x_stride = @intCast(x_stride), .y_stride = @intCast(y_stride), .y_f32 = @intFromBool(y_f32) }, 4);
+            e.setValue(job.Rows{ .rows = @intCast(rows), .x_stride = @intCast(x_stride), .y_stride = @intCast(y_stride), .y_f32 = flags }, 4);
             e.setBuffer(y.buf, y.off, 5);
             e.dispatchGroups(.{ .width = t64.count, .height = (rows + 63) / 64 }, .{ .width = 128 });
             return;
@@ -138,6 +157,29 @@ pub fn encodeDenseFast(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t6
         return;
     }
     return encodeDense(p, e, x, t32, y, rows, x_stride, y_stride, y_f32);
+}
+
+/// Branchless FP8-only 64x64 half MMA with optional dual f32+half2 output (returns true when specialized kernel ran).
+pub fn encodeFp8Fast(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, xh: ?op.Ref, t64: dg.Tables, t32: dg.Tables, y: op.Ref, rows: usize, x_stride: usize, y_stride: usize, y_f32: bool, dual_half_rows: usize) !bool {
+    if (rows >= 64 and y_f32 and (x_stride % 8 == 0) and (y_stride % 2 == 0)) {
+        const pipe_opt = if (xh != null) p.fp8_fast64_xh else p.fp8_fast64_f32;
+        if (pipe_opt) |pipe| {
+            if (t64.count == 0) return error.InvalidExlr8Rows;
+            const xr = xh orelse x;
+            const flags: u32 = 1 | (if (dual_half_rows > 0) (@as(u32, 4) | (@as(u32, @intCast(dual_half_rows)) << 8)) else 0);
+            e.setPipeline(pipe);
+            e.setBuffer(xr.buf, xr.off, 0);
+            e.setBuffer(t64.weights, 0, 1);
+            e.setBuffer(t64.jobs, 0, 2);
+            e.setBuffer(t64.groups, t64.groups_off, 3);
+            e.setValue(job.Rows{ .rows = @intCast(rows), .x_stride = @intCast(x_stride), .y_stride = @intCast(y_stride), .y_f32 = flags }, 4);
+            e.setBuffer(y.buf, y.off, 5);
+            e.dispatchGroups(.{ .width = t64.count, .height = (rows + 63) / 64 }, .{ .width = 128 });
+            return true;
+        }
+    }
+    try encodeDenseFastXh(p, e, x, xh, t64, t32, y, rows, x_stride, y_stride, y_f32);
+    return false;
 }
 
 /// Native BF16 MMA 32x64 prompt dispatch (ideal for 256-expert router GEMM on M3/M4, -21% vs 64x64 half).

@@ -623,6 +623,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GEMMA4_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GEMMA4_COPIES` | release, tool, test | other |
 | `TF_GEMMA4_FUSE_ROWS` | release, tool, test | other |
+| `TF_GLM_AMX_PREFILL` | release, tool, test | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
 | `TF_GLM_CONCURRENT` | release, tool, test | other |
@@ -670,11 +671,14 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_LOAD_PACK` | release, tool, test | other |
 | `TF_GLM_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_GLM_MM` | release, tool, test | other |
+| `TF_GLM_MOE_ATOMIC` | release, tool, test | other |
 | `TF_GLM_MOE_DIRECT` | release, tool, test | other |
 | `TF_GLM_OVERLAP_PIECES` | release, tool, test | other |
 | `TF_GLM_PAIR_EXPERTS` | release, tool, test | other |
 | `TF_GLM_PDL` | release, tool, test | other |
+| `TF_GLM_PREFILL_2MB` | release, tool, test | other |
 | `TF_GLM_PREFILL_REDUCE` | release, tool, test | other |
+| `TF_GLM_PREFILL_SP` | release, tool, test | other |
 | `TF_GLM_PRICED_WINDOWS` | release, tool, test | other |
 | `TF_GLM_PROF` | release, tool, test | logs |
 | `TF_GLM_PROMPT_K` | release, tool, test | other |

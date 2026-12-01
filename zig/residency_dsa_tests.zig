@@ -52,6 +52,7 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
             layer[0].desc = try buffers.take(64);
             layer[0].fp8_moe = null;
             e.m.layers = &layer;
+            e.m.amx = null;
             e.m.mtp = null;
             if (mtp) {
                 var extra: g.layer.Layer = undefined;

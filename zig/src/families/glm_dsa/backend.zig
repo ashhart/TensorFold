@@ -101,7 +101,7 @@ pub const Backend = struct {
             .speculate_early = false,
             .gpu_tokens = false,
             .plain_guard = true,
-            .fixed_draft_block = df2 and !b.e.hasMtp(),
+            .fixed_draft_block = df2,
             .draft_prior = if (df2) &.{ 0.88, 0.84, 0.80, 0.76, 0.72, 0.68, 0.64 } else &.{ 0.80, 0.72, 0.65, 0.58, 0.52, 0.46, 0.40 },
             .drafts = eng.max_depth,
             .draft_probabilities = b.e.hasDraft() and b.use_draft_probs,
@@ -123,11 +123,26 @@ pub const Backend = struct {
         const st = &b.e.slots[slot];
         const is_df2 = if (b.e.dflash2) |d| !d.slots[slot].use_mtp else false;
         const cal = &b.cal[slot];
-        const sc0: f64 = if (cal.was_mtp == !is_df2 and !is_df2) std.math.clamp((cal.hit0 + 8.0) / (cal.pred0 + 8.0), 0.82, 1.02) else 1.0;
-        const scale: f64 = if (cal.was_mtp == !is_df2) std.math.clamp((cal.hit + 4.5) / (cal.pred + 4.5), 0.58, 1.02) else 1.0;
+        const cal_match = cal.was_mtp == !is_df2;
+        const sc0: f64 = if (!cal_match) 1.0 else if (is_df2)
+            std.math.clamp((cal.hit0 + 6.0) / (cal.pred0 + 6.0), 0.70, 1.05)
+        else
+            std.math.clamp((cal.hit0 + 8.0) / (cal.pred0 + 8.0), 0.82, 1.02);
+        const scale: f64 = if (!cal_match) 1.0 else if (is_df2)
+            std.math.clamp((cal.hit + 4.5) / (cal.pred + 4.5), 0.52, 1.05)
+        else
+            std.math.clamp((cal.hit + 4.5) / (cal.pred + 4.5), 0.58, 1.02);
         const long_c = st.len >= 2048;
         if (b.use_tree and st.tree.use_tree and out.len <= st.tree.n) {
-            for (0..out.len) |j| out[j] = if (long_c and j > 0) st.tree.probs[j] * 0.92 else if (!is_df2) st.tree.probs[j] else if (st.tree.parents[j] >= 0) st.tree.probs[j] * scale else st.tree.probs[j];
+            if (!is_df2) {
+                for (0..out.len) |j| out[j] = if (long_c and j > 0) st.tree.probs[j] * 0.92 else st.tree.probs[j];
+            } else {
+                for (0..out.len) |j| {
+                    const par = st.tree.parents[j];
+                    const p_cal = std.math.clamp(st.tree.own[j] * (if (par < 0) sc0 else scale), 0.0, 0.99);
+                    out[j] = if (par < 0) p_cal else out[@intCast(par)] * p_cal;
+                }
+            }
             return true;
         }
         if (!st.held_probs_valid or out.len > st.held_n) return false;
@@ -188,7 +203,7 @@ pub const Backend = struct {
         b.last_draft_depth[i] = 0;
         b.cal[i] = .{};
         try b.by.put(b.gpa, s, i);
-        try fl.begin(e, i, prompt);
+        try fl.beginWithDraft(e, i, prompt, s.drafts);
         s.cached = 0;
         var at: u32 = 0;
         if (s.reuse.saved) |saved| { // a kept state of this prompt's prefix: the pass starts there
@@ -295,10 +310,15 @@ pub const Backend = struct {
             try b.wins.append(b.gpa, .{ .slot = i, .tokens = b.toks.items[at..] });
         }
         const is_tree = windows.len == 1 and if (windows[0].parents) |ps| !lanes.accept.isChain(ps) else false;
-        const from_tree = windows.len == 1 and e.slots[b.wins.items[0].slot].tree.use_tree;
+        const from_tree = windows.len == 1 and blk: {
+            const st_t = &e.slots[b.wins.items[0].slot].tree;
+            const wt_t = windows[0].tokens;
+            break :blk st_t.use_tree and wt_t.len > 0 and wt_t.len <= st_t.n and std.mem.eql(u32, wt_t, st_t.tokens[0..wt_t.len]);
+        };
         var prev_probs: [eng.max_depth]f32 = @splat(0);
         var prev_top4_ids: [4]u32 = @splat(0);
         var prev_top4_p: [4]f32 = @splat(0);
+        var prev_tree: eng.tr.Plan = .{};
         var had_probs = false;
         var was_mtp = false;
         var p_slot: u32 = 0;
@@ -308,6 +328,7 @@ pub const Backend = struct {
             prev_probs = st0.held_probs;
             prev_top4_ids = st0.held_top4_ids;
             prev_top4_p = st0.held_top4_p;
+            prev_tree = st0.tree;
             had_probs = st0.held_probs_valid;
             was_mtp = if (e.dflash2) |d| d.slots[p_slot].use_mtp else true;
         }
@@ -334,7 +355,7 @@ pub const Backend = struct {
             e.slots[w0_slot].cal0_scale = if (cal0.was_mtp) std.math.clamp((cal0.hit0 + 8.0) / (cal0.pred0 + 8.0), 0.82, 1.02) else 1.0;
             e.slots[w0_slot].cal_scale = sc1;
             const long_c = e.cacheLen(w0_slot) >= 2048;
-            const cap_d: u32 = if (!long_c and cal0.was_mtp and cal0.pred >= 2.5 and sc1 < 0.82) 2 else if (long_c or (cal0.was_mtp and sc1 < 0.94)) 4 else 5;
+            const cap_d: u32 = if (long_c or (cal0.was_mtp and sc1 < 0.94)) 4 else 5;
             pred_depth = @min(cap_d, room);
             break :blk pred_depth > 0;
         };
@@ -371,10 +392,10 @@ pub const Backend = struct {
                     const pv: f64 = std.math.clamp(@as(f64, prev_probs[j]), 0.0, 0.999999);
                     const p_base: f64 = if (pv <= 1e-6) 0.0 else if (!was_mtp) pv else if (j == 0) eng.tr.calD0(pv) else eng.tr.calNext(pv, long_cal);
                     const hit = picks[j] == wt[j + 1];
-                    if (j == 0 and was_mtp) {
+                    if (j == 0) {
                         cal.pred0 += p_base;
                         if (hit) cal.hit0 += 1.0;
-                    } else if (j >= 1) {
+                    } else {
                         cal.pred += p_base;
                         if (hit) cal.hit += 1.0;
                     }
@@ -409,7 +430,10 @@ pub const Backend = struct {
                         } else break;
                     }
                 }
+            } else if (!was_mtp and windows[0].parents != null and wt.len >= 2 and prev_tree.n > 0) {
+                cal.observeDf2Tree(windows[0].parents.?, wt, &picks, &prev_tree);
             }
+            cal.decay();
         }
         var row: usize = 0;
         for (windows, out, b.wins.items) |w, o, win| {
