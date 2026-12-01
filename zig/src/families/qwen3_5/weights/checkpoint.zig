@@ -196,9 +196,10 @@ pub const Checkpoint = struct {
         if (!source.main) {
             var cand = try Table.open(c.gpa, c.io, source.paths, "language_model.", c.config.quant);
             cand.modelopt = c.config.modelopt;
-            if (!cand.has("mtp.norm_e.weight") and !cand.has("mtp.pre_fc_norm_embedding.weight")) {
+            // `mtpSource` chose these files for a first norm; a table without one is not the head it chose
+            if (!cand.hasMtpNorm()) {
                 cand.close(c.io);
-                return null;
+                return error.MtpHeadWithoutNorm;
             }
             opened = cand;
             t = &opened.?;
