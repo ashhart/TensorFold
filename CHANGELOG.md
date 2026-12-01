@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- MOSS-Image: runtime LoRAs chosen per request (`"loras"` in `POST /v1/images/generations`, up to 8, from `TF_LORA_DIR`) on top of the checkpoint's own bf16 weights through one exact path; nothing is merged, and requests without LoRAs are unchanged (#4732). Thanks to @ZackSample.
+
 - Web: the packaged page is rebuilt from the current web/ui sources.
 
 - deepseek_v41: a kit with no paged _fused prints the paged contract cases as not run (#5741). Thanks to @Defilan.
