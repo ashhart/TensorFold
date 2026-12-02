@@ -155,7 +155,11 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                         if (!rows_only) try shared(e, if (shape.paged) e.fns.attn_partial else e.fns.attn_partial_whole, sig.attn_partial, .{ total, max_chunks, g.kv_heads }, 128, args);
                         try shared(e, if (shape.join) e.fns.attn_rows_join else if (shape.paged) e.fns.attn_rows else e.fns.attn_rows_whole, sig.attn_rows, .{ groups, max_chunks, g.kv_heads }, 256, bf16_rows_args);
                     }
-                    try launch(e, e.fns.attn_merge, sig.attn_merge, .{ g.q_heads, total, 1 }, .{ 32, 1, 1 }, .{ geo, e.pm, e.pl, e.po, t_segs, t_rows, t_anc, t_params, e.y });
+                    const merge_args = .{ geo, e.pm, e.pl, e.po, t_segs, t_rows, t_anc, t_params, e.y };
+                    if (e.merge.wide) |wide| {
+                        try launch(e, wide, sig.attn_merge, .{ g.q_heads, total, 1 }, .{ 256, 1, 1 }, merge_args);
+                        if (e.merge.verify != 0 and e.logits != 0) try @import("cuda_merge_wide.zig").check(e, total, aw, t_params);
+                    } else try launch(e, e.fns.attn_merge, sig.attn_merge, .{ g.q_heads, total, 1 }, .{ 32, 1, 1 }, merge_args);
                 }
                 // the tail's rows from their own pointers, so no device row count (0: the launch's rows are real)
                 const gp: u64 = if (tail) 0 else t_params;

@@ -145,6 +145,7 @@ pub const Engine = struct {
     po: u64,
     logits: u64,
     mt2: @import("cuda_mt2.zig").Mt2,
+    merge: @import("cuda_merge_wide.zig").Merge = .{}, // TF_QWEN_MERGE_WIDE: a thread per value in the attention merge
     routed: routed.Scratch = .{}, // qwen3_5_moe's routed rows
     amax: u64, // the argmax slices' bests: most_verify rows of argmaxSlices(vocab) (f32, i32)
     picks: u64, // drawRows' slice scratch: most_verify rows of cuda.sample.Draws.row_scratch
@@ -268,6 +269,7 @@ pub const Engine = struct {
         e.plan = try cuda.grouped.Router.resolve(e.mods[10]);
         e.moe = try cuda.moe.Fns.resolve(e.mods[13]);
         inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(e.fns, name) = try e.mods[4].function("tf_q35_" ++ name);
+        e.merge = try @import("cuda_merge_wide.zig").Merge.resolve(e.mods[4]);
         // bf16 tiles' two buffers
         for ([_]cuda.Function{ e.fns.attn_partial, e.fns.attn_rows, e.fns.attn_rows_join, e.fns.attn_partial_whole, e.fns.attn_rows_whole }) |f| try f.allowDynamicShared(@import("cuda_forward.zig").attn_tiles);
         inline for (@typeInfo(Keeps).@"struct".field_names) |name| @field(e.keeps, name) = try e.mods[6].function("tf_q35k_" ++ name);
