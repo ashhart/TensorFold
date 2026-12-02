@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA returns `logprobs` and `top_logprobs` for the first token and each verified row, from the same logits the token is drawn from; tokens are unchanged (#5210).
+
 - Server: `POST /v1/prompt_cache/flush` now refuses a caller that may not flush before reading its body, so a refused request with a body over 64 KiB is closed unread. A tokenizer.json nested deeper than 900 levels now fails to load with `TokenizerNestingTooDeep` instead of exhausting memory or the stack; real tokenizers load as before.
 
 - Lanes: a stream count whose shared rounds run over twice the load-time table takes its plain-price trial in its next two rounds instead of waiting for rounds 64 and 128, and a drafted point no drafted round has refreshed for a while stops pricing rows; drafting choices only, tokens unchanged (#4993). Thanks to @AbrahamCete.
