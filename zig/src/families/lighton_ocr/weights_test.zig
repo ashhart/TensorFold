@@ -76,6 +76,107 @@ test "LightOnOCR weights preserve wider queries and the learned merger without a
     try std.testing.expectEqual(@as(u64, 0), l.embedding);
 }
 
+test "LightOnOCR embedding compaction returns bytes and rebases every remaining offset" {
+    var f: Fake = .{ .gpa = a };
+    defer f.deinit();
+    var l = try weights.Layout.init(a, &f, try small());
+    defer l.deinit();
+
+    const old_entries = try a.dupe(weights.Entry, l.entries.items);
+    defer a.free(old_entries);
+    const old_text = try a.dupe(weights.TextLayer, l.text);
+    defer a.free(old_text);
+    const old_vision = try a.dupe(weights.VisionLayer, l.vision);
+    defer a.free(old_vision);
+    const old_offsets = scalarOffsets(&l);
+    const old_bytes = l.bytes;
+    const embedding = old_entries[0];
+    const span = std.mem.alignForward(usize, embedding.bytes.len, 256);
+    const shift: u64 = @intCast(span);
+
+    const returned = try l.compactEmbedding();
+
+    try std.testing.expectEqualSlices(u8, embedding.bytes, returned.bytes);
+    try std.testing.expectEqual(embedding.offset, returned.offset);
+    try std.testing.expectEqual(old_entries.len - 1, l.entries.items.len);
+    try std.testing.expectEqual(old_bytes - span, l.bytes);
+    try std.testing.expectEqual(@as(u64, 0), l.embedding);
+    for (old_entries[1..], l.entries.items) |before, after| {
+        try std.testing.expectEqual(before.offset - shift, after.offset);
+        try std.testing.expectEqualSlices(u8, before.bytes, after.bytes);
+    }
+    for (old_text, l.text) |before, after| try expectRebased(before, after, shift);
+    for (old_vision, l.vision) |before, after| try expectRebased(before, after, shift);
+    try expectRebased(old_offsets, scalarOffsets(&l), shift);
+}
+
+test "LightOnOCR embedding compaction validates all offsets before mutating the layout" {
+    var f: Fake = .{ .gpa = a };
+    defer f.deinit();
+    var l = try weights.Layout.init(a, &f, try small());
+    defer l.deinit();
+
+    const shift: u64 = @intCast(std.mem.alignForward(usize, l.entries.items[0].bytes.len, 256));
+    l.vision[0].down = shift - 1;
+    const old_entries = try a.dupe(weights.Entry, l.entries.items);
+    defer a.free(old_entries);
+    const old_text = try a.dupe(weights.TextLayer, l.text);
+    defer a.free(old_text);
+    const old_vision = try a.dupe(weights.VisionLayer, l.vision);
+    defer a.free(old_vision);
+    const old_offsets = scalarOffsets(&l);
+    const old_bytes = l.bytes;
+
+    try std.testing.expectError(error.BadEmbeddingLayout, l.compactEmbedding());
+
+    try std.testing.expectEqual(old_entries.len, l.entries.items.len);
+    try std.testing.expectEqual(old_bytes, l.bytes);
+    try std.testing.expectEqual(@as(u64, 0), l.embedding);
+    for (old_entries, l.entries.items) |before, after| {
+        try std.testing.expectEqual(before.offset, after.offset);
+        try std.testing.expectEqualSlices(u8, before.bytes, after.bytes);
+    }
+    for (old_text, l.text) |before, after| try expectSameOffsets(before, after);
+    for (old_vision, l.vision) |before, after| try expectSameOffsets(before, after);
+    try expectSameOffsets(old_offsets, scalarOffsets(&l));
+}
+
+test "LightOnOCR embedding compaction leaves the layout unchanged on allocation failure" {
+    for (0..3) |fail_after| {
+        var f: Fake = .{ .gpa = a };
+        defer f.deinit();
+        var l = try weights.Layout.init(a, &f, try small());
+        defer l.deinit();
+
+        const old_entries = try a.dupe(weights.Entry, l.entries.items);
+        defer a.free(old_entries);
+        const old_text = try a.dupe(weights.TextLayer, l.text);
+        defer a.free(old_text);
+        const old_vision = try a.dupe(weights.VisionLayer, l.vision);
+        defer a.free(old_vision);
+        const old_offsets = scalarOffsets(&l);
+        const old_bytes = l.bytes;
+
+        var failing = std.testing.FailingAllocator.init(a, .{});
+        l.gpa = failing.allocator();
+        defer l.gpa = a;
+        failing.fail_index = failing.alloc_index + fail_after;
+
+        try std.testing.expectError(error.OutOfMemory, l.compactEmbedding());
+
+        try std.testing.expectEqual(old_entries.len, l.entries.items.len);
+        try std.testing.expectEqual(old_bytes, l.bytes);
+        try std.testing.expectEqual(@as(u64, 0), l.embedding);
+        for (old_entries, l.entries.items) |before, after| {
+            try std.testing.expectEqual(before.offset, after.offset);
+            try std.testing.expectEqualSlices(u8, before.bytes, after.bytes);
+        }
+        for (old_text, l.text) |before, after| try expectSameOffsets(before, after);
+        for (old_vision, l.vision) |before, after| try expectSameOffsets(before, after);
+        try expectSameOffsets(old_offsets, scalarOffsets(&l));
+    }
+}
+
 test "LightOnOCR weights reject missing projections and inconsistent tensor byte counts" {
     var f: Fake = .{ .gpa = a, .missing_query = true };
     defer f.deinit();
@@ -94,4 +195,42 @@ fn allocationFailures(gpa: std.mem.Allocator, c: config.Config) !void {
     defer f.deinit();
     var l = try weights.Layout.init(gpa, &f, c);
     defer l.deinit();
+}
+
+fn scalarOffsets(l: *const weights.Layout) struct {
+    final_norm: u64,
+    patch: u64,
+    pre_norm: u64,
+    projector_norm: u64,
+    merger: u64,
+    project1: u64,
+    project2: u64,
+} {
+    return .{
+        .final_norm = l.final_norm,
+        .patch = l.patch,
+        .pre_norm = l.pre_norm,
+        .projector_norm = l.projector_norm,
+        .merger = l.merger,
+        .project1 = l.project1,
+        .project2 = l.project2,
+    };
+}
+
+fn expectRebased(before: anytype, after: @TypeOf(before), shift: u64) !void {
+    const info = @typeInfo(@TypeOf(before)).@"struct";
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (Field == u64) {
+            try std.testing.expectEqual(@field(before, name) - shift, @field(after, name));
+        }
+    }
+}
+
+fn expectSameOffsets(before: anytype, after: @TypeOf(before)) !void {
+    const info = @typeInfo(@TypeOf(before)).@"struct";
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (Field == u64) {
+            try std.testing.expectEqual(@field(before, name), @field(after, name));
+        }
+    }
 }

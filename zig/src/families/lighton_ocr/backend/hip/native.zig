@@ -13,6 +13,7 @@ const tower = @import("tower.zig");
 const vision = @import("vision.zig");
 const backend = @import("backend.zig");
 const snapshot = @import("snapshot.zig");
+const embedding = @import("embedding.zig");
 const Allocator = std.mem.Allocator;
 
 pub const model_type = "mistral3";
@@ -24,6 +25,7 @@ pub const reasoning = false;
 pub const prefill_step: u32 = backend.prompt_rows;
 pub const slide_refusal = "--slide: LightOnOCR does not learn on HIP";
 pub const confidence_refusal = "--mtp-confidence: LightOnOCR has no MTP head; it verifies copies from the shared lane core";
+pub const supports_embedding_residency = true;
 pub const Vision = backend.Vision;
 pub const Options = serve.Options;
 
@@ -60,6 +62,7 @@ const Owned = struct {
     shared: hip.Launcher,
     layout: weights.Layout,
     device_weights: hip.DeviceBuffer,
+    host_embedding: ?hip.HostBuffer = null,
     text: text.Text,
     tower: ?tower.Tower = null,
     vision: ?Vision = null,
@@ -68,41 +71,7 @@ const Owned = struct {
     startup: []u8,
 };
 
-/// Pure memory plan: raw BF16 offsets double into an FP32 arena, preserving every checkpoint value exactly.
-pub const Plan = struct {
-    weight_bytes: usize,
-    fixed_bytes: usize,
-    stream_bytes: usize,
-    capacity: usize,
-
-    pub fn init(c: cfg.Config, raw_bytes: usize, window: usize, limits: ?vision.Limits) !Plan {
-        if (window == 0 or window > c.context) return error.PastContext;
-        if (limits) |v| try v.check(window);
-        const capacity = try std.math.add(usize, window, backend.max_window);
-        var fixed = try std.math.add(usize, try text.scratchBytes(c, capacity), backend.fixedBytes(c));
-        if (limits != null) fixed = try std.math.add(usize, fixed, try tower.scratchBytes(c));
-        return .{
-            .weight_bytes = try std.math.mul(usize, raw_bytes, 2),
-            .fixed_bytes = fixed,
-            .stream_bytes = try std.math.add(usize, try text.streamBytes(c, capacity), backend.slotBytes(c, limits)),
-            .capacity = capacity,
-        };
-    }
-
-    pub fn total(p: Plan, streams: usize) !usize {
-        return std.math.add(usize, try std.math.add(usize, p.weight_bytes, p.fixed_bytes), try std.math.mul(usize, streams, p.stream_bytes));
-    }
-
-    pub fn fit(p: Plan, room: usize, asked: usize, fixed: bool) !usize {
-        if (fixed and asked > backend.round_rows) return error.ParallelPastRows;
-        const base = try std.math.add(usize, p.weight_bytes, p.fixed_bytes);
-        if (room <= base or p.stream_bytes == 0) return error.NoStreamFits;
-        const count = @min(@min(@max(asked, 1), backend.round_rows), (room - base) / p.stream_bytes);
-        if (count == 0) return error.NoStreamFits;
-        if (fixed and count < asked) return error.ParallelPastMemory;
-        return count;
-    }
-};
+pub const Plan = embedding.Plan;
 
 /// The measured pool and full proposed allocation, retained even when admission refuses before allocation.
 const Admission = struct {
@@ -111,6 +80,10 @@ const Admission = struct {
     held: u64,
     room: usize,
     plan: Plan,
+    device_plan: ?Plan = null,
+    host_admission: ?embedding.HostAdmission = null,
+    host_failure: ?[]const u8 = null,
+    mapped_embedding: usize = 0,
     window: usize,
     streams: usize,
     fixed: bool,
@@ -118,11 +91,24 @@ const Admission = struct {
     pub fn format(d: Admission, w: *std.Io.Writer) std.Io.Writer.Error!void {
         try w.print("HIP device {d} admission: free={d} total={d} reserve={d} limit={?d} held={d} room={d} bytes; " ++
             "weights={d} scratch={d} per_stream={d} minimum={d} requested={d} bytes; " ++
-            "window={d} physical={d} streams={d} fixed={} unified={}", .{
-            d.device,            d.pool.free,        d.pool.total,        d.pool.reserve,                               d.pool.limit,                                                  d.held,   d.room,
-            d.plan.weight_bytes, d.plan.fixed_bytes, d.plan.stream_bytes, d.plan.total(1) catch std.math.maxInt(usize), d.plan.total(@max(d.streams, 1)) catch std.math.maxInt(usize), d.window, d.plan.capacity,
-            d.streams,           d.fixed,            d.pool.unified,
+            "mapped_embedding={d} bytes; ", .{
+            d.device,            d.pool.free,        d.pool.total,        d.pool.reserve,                               d.pool.limit,                                                  d.held,             d.room,
+            d.plan.weight_bytes, d.plan.fixed_bytes, d.plan.stream_bytes, d.plan.total(1) catch std.math.maxInt(usize), d.plan.total(@max(d.streams, 1)) catch std.math.maxInt(usize), d.mapped_embedding,
         });
+        if (d.device_plan) |plan| try w.print("device_resident_minimum={d} bytes; ", .{plan.total(1) catch std.math.maxInt(usize)});
+        if (d.host_failure) |failure| try w.print("host_candidate_failure={s}; ", .{failure});
+        if (d.host_admission) |host| {
+            if (host.host_info_available) {
+                try w.print("host_available={d} bytes host_pinned_held={d} bytes host_reserve={d} bytes host_additional_room={d} bytes host_required_peak={d} bytes host_allowed={}; ", .{
+                    host.host_available, host.held_pages, host.host_reserve, host.additional_room, host.required_peak, host.allowed,
+                });
+            } else {
+                try w.print("host_available=unknown host_pinned_held={d} bytes host_reserve=unknown host_additional_room=unknown host_required_peak={d} bytes host_allowed={}; ", .{
+                    host.held_pages, host.required_peak, host.allowed,
+                });
+            }
+        } else try w.writeAll("host_admission=not-calculated; ");
+        try w.print("window={d} physical={d} streams={d} fixed={} unified={}", .{ d.window, d.plan.capacity, d.streams, d.fixed, d.pool.unified });
     }
 };
 
@@ -151,6 +137,7 @@ fn load(gpa: Allocator, io: std.Io, dev: hip.Device, dir: []const u8, o: anytype
     own.cache = null;
     own.tower = null;
     own.vision = null;
+    own.host_embedding = null;
     const c = try cfg.Config.read(gpa, io, dir);
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer ck.close();
@@ -158,37 +145,89 @@ fn load(gpa: Allocator, io: std.Io, dev: hip.Device, dir: []const u8, o: anytype
     errdefer own.layout.deinit();
     const limits: ?vision.Limits = if (@hasField(@TypeOf(o), "vision")) if (o.vision) |v| .{ .image_tokens = @intCast(@min(v.image_tokens, o.window)), .max_images = v.max_images, .image_share = v.image_share } else null else null;
     if (limits != null) try image.readProcessor(gpa, io, dir, c);
-    const plan = try Plan.init(c, own.layout.bytes, o.window, limits);
+    const plan = try embedding.Plan.init(c, own.layout.bytes, o.window, limits);
+    const cache_budget = try cacheBytes(o.cache_gib, dev.policy.slots);
     own.r = try hip.Runtime.open();
     errdefer own.r.close();
     own.ctx = try hip.Context.init(&own.r, dev.index);
     errdefer own.ctx.deinit();
+    errdefer if (own.host_embedding) |*host| host.freeOrExit();
     _ = try hip.Device.kernelCaps(&own.r, dev.index);
     const pool = try hip.admission.budget(gpa, io, own.ctx);
     const held = hip.usage(false).device;
     const room: usize = @intCast(pool.room(held));
-    admission.* = .{
-        .device = dev.index,
-        .pool = pool,
-        .held = held,
-        .room = room,
-        .plan = plan,
-        .window = o.window,
-        .streams = o.streams,
-        .fixed = o.fixed,
+    const integrated = (own.ctx.attribute(.integrated) catch 1) != 0;
+    const supports_host_embedding = !integrated and !pool.unified;
+    const pinned_context = .{ .device = dev.index, .pool = pool, .held = held, .room = room };
+    const residency = o.embedding_residency;
+    var placement = try embedding.choose(plan, room, o.streams, o.fixed, residency, supports_host_embedding);
+    placement.fit(room, o.streams, o.fixed) catch |err| {
+        if (placement.host) placement.host_failure = @errorName(err);
+        admission.* = makeAdmission(pinned_context, placement, o);
+        return err;
     };
+    if (placement.host) {
+        const held_host = hip.usage(false).host;
+        const memory = hip.admission.hostAdmissionInfo(gpa, io);
+        const host_plan: embedding.HostPlan = .{
+            .embedding = placement.mapped_embedding,
+            .upload_staging = 4 << 20,
+            .serving_metadata = text.hostBytes(),
+            .sampling = try serve.draw.Drawer.hostBytes(backend.round_rows, @intCast(c.vocab)),
+            .prompt_cache = cache_budget,
+        };
+        const host = embedding.admitHost(memory, held_host, host_plan);
+        placement.host_admission = host;
+        if (!host.allowed) {
+            placement.host_failure = "pinned-host estimate";
+            admission.* = makeAdmission(pinned_context, placement, o);
+            if (residency != .auto) {
+                return error.HostEmbeddingPinnedMemoryLimit;
+            }
+            return error.AutoResidencyUnavailable;
+        }
+    }
+    if (placement.host) {
+        if (hip.HostBuffer.allocMapped(&own.r, placement.mapped_embedding)) |host| {
+            own.host_embedding = host;
+            if (host.device()) |address| {
+                placement.mapped_address = address;
+                const embedding_entry = try own.layout.compactEmbedding();
+                try widenEmbedding(host, embedding_entry);
+            } else |err| {
+                placement.host_failure = @errorName(err);
+                if (residency != .auto) {
+                    admission.* = makeAdmission(pinned_context, placement, o);
+                    return error.HostEmbeddingMappingFailed;
+                }
+                if (own.host_embedding) |*mapped| mapped.freeOrExit();
+                own.host_embedding = null;
+                admission.* = makeAdmission(pinned_context, placement, o);
+                return error.AutoResidencyUnavailable;
+            }
+        } else |err| {
+            placement.host_failure = @errorName(err);
+            if (residency != .auto) {
+                admission.* = makeAdmission(pinned_context, placement, o);
+                return error.HostEmbeddingMappingFailed;
+            }
+            admission.* = makeAdmission(pinned_context, placement, o);
+            return error.AutoResidencyUnavailable;
+        }
+    }
+    admission.* = makeAdmission(pinned_context, placement, o);
     std.debug.print("[tensorfold] {f}\n", .{admission.*.?});
-    const streams = try plan.fit(room, o.streams, o.fixed);
     own.s = try hip.Stream.init(&own.r);
     errdefer own.s.deinit();
     own.shared = try hip.Launcher.load(&own.r, dev.policy.choices(), hip.kernels.images);
     errdefer own.shared.unload();
-    own.device_weights = try hip.DeviceBuffer.alloc(&own.r, plan.weight_bytes);
+    own.device_weights = try hip.DeviceBuffer.alloc(&own.r, placement.plan.weight_bytes);
     errdefer own.device_weights.free();
     try uploadWeights(&own.r, own.s, own.device_weights, own.layout.entries.items);
     own.layout.entries.deinit(gpa);
     own.layout.entries = .empty;
-    own.text = try text.Text.init(gpa, &own.r, own.s, &own.layout, own.device_weights.base(), plan.capacity, streams, &own.shared);
+    const embedding_address = placement.mapped_address orelse try weightAddress(own.device_weights.base(), own.layout.embedding);
+    own.text = try text.Text.init(gpa, &own.r, own.s, &own.layout, own.device_weights.base(), embedding_address, placement.plan.capacity, placement.streams, &own.shared);
     errdefer own.text.deinit();
     if (limits) |v| {
         own.tower = try tower.Tower.init(gpa, &own.r, own.s, &own.layout, own.device_weights.base(), &own.shared);
@@ -197,7 +236,6 @@ fn load(gpa: Allocator, io: std.Io, dev: hip.Device, dir: []const u8, o: anytype
     errdefer if (own.tower) |*v| v.deinit();
     own.lanes = try backend.Hip.init(gpa, &own.ctx, &own.text, &own.shared, if (own.vision) |*v| v else null, o.window);
     errdefer own.lanes.deinit();
-    const cache_budget = try cacheBytes(o.cache_gib, dev.policy.slots);
     if (cache_budget > 0) {
         const cache = try gpa.create(api.prompt_cache.Store);
         cache.* = api.prompt_cache.Store.init(gpa, own.lanes.snapshots(), .{ .lookahead = 0, .min_prompt = 0, .chunk = backend.prompt_rows }, cache_budget);
@@ -208,8 +246,8 @@ fn load(gpa: Allocator, io: std.Io, dev: hip.Device, dir: []const u8, o: anytype
         cache.deinit();
         gpa.destroy(cache);
     };
-    own.startup = try std.fmt.allocPrint(gpa, "HIP {s} device {d}: LightOnOCR BF16 rows, lossless FP32 weights {d:.2} GiB; {d} streams at {d} tokens, {d:.2} GiB each; images {s}; host prompt cache {d:.2} GiB", .{ hip.kernels.arch, dev.index, gib(plan.weight_bytes), streams, o.window, gib(plan.stream_bytes), if (limits != null) "on" else "off", gib(cache_budget) });
-    return .{ .backend = own.lanes.backend(), .facts = own.lanes.facts(), .rows = backend.max_window, .ctx = own, .deinit = release, .streams = streams, .startup = own.startup, .offer = .{
+    own.startup = try std.fmt.allocPrint(gpa, "HIP {s} device {d}: LightOnOCR BF16 rows, lossless FP32 weights {d:.2} GiB, embedding={s}, mapped host={d:.2} GiB; {d} streams at {d} tokens, {d:.2} GiB each; images {s}; host prompt cache {d:.2} GiB", .{ hip.kernels.arch, dev.index, gib(placement.plan.weight_bytes), if (own.host_embedding != null) "mapped" else "device", gib(placement.mapped_embedding), placement.streams, o.window, gib(placement.plan.stream_bytes), if (limits != null) "on" else "off", gib(cache_budget) });
+    return .{ .backend = own.lanes.backend(), .facts = own.lanes.facts(), .rows = backend.max_window, .ctx = own, .deinit = release, .streams = placement.streams, .startup = own.startup, .offer = .{
         .vision = serve.vision.offer(if (own.vision) |*v| v else null),
         .cache = own.cache,
     } };
@@ -218,7 +256,7 @@ fn load(gpa: Allocator, io: std.Io, dev: hip.Device, dir: []const u8, o: anytype
 /// One bounded pinned stage widens every BF16 word losslessly; source mappings are released only after completion.
 fn uploadWeights(r: *const hip.Runtime, s: hip.Stream, target: hip.DeviceBuffer, entries: []const weights.Entry) !void {
     var stage = try hip.HostBuffer.alloc(r, 4 << 20);
-    defer stage.free();
+    defer stage.freeOrExit();
     errdefer snapshot.drain(s);
     for (entries) |entry| {
         const words = std.mem.bytesAsSlice(u16, entry.bytes);
@@ -236,6 +274,35 @@ fn uploadWeights(r: *const hip.Runtime, s: hip.Stream, target: hip.DeviceBuffer,
     }
 }
 
+fn makeAdmission(base: anytype, placement: embedding.Placement, o: anytype) Admission {
+    return .{
+        .device = base.device,
+        .pool = base.pool,
+        .held = base.held,
+        .room = base.room,
+        .plan = placement.plan,
+        .device_plan = if (placement.host) placement.device_plan else null,
+        .host_admission = if (placement.host_admission.required_peak > 0) placement.host_admission else null,
+        .host_failure = placement.host_failure,
+        .mapped_embedding = placement.mapped_embedding,
+        .window = o.window,
+        .streams = if (placement.streams == 0) o.streams else placement.streams,
+        .fixed = o.fixed,
+    };
+}
+
+fn widenEmbedding(host: hip.HostBuffer, entry: weights.Entry) !void {
+    if (entry.bytes.len % 2 != 0) return error.UnexpectedTensor;
+    const words = std.mem.bytesAsSlice(u16, entry.bytes);
+    if (host.bytes.len != try std.math.mul(usize, words.len, 4)) return error.UnexpectedTensor;
+    const out = host.slice(u32);
+    for (out, words) |*dst, word| dst.* = @as(u32, word) << 16;
+}
+
+fn weightAddress(base: u64, offset: u64) !u64 {
+    return std.math.add(u64, base, try std.math.mul(u64, offset, 2));
+}
+
 fn release(ptr: *anyopaque) void {
     const own: *Owned = @ptrCast(@alignCast(ptr));
     own.ctx.makeCurrent() catch {
@@ -250,6 +317,7 @@ fn release(ptr: *anyopaque) void {
     own.lanes.deinit();
     if (own.tower) |*v| v.deinit();
     own.text.deinit();
+    if (own.host_embedding) |*host| host.freeOrExit();
     own.device_weights.free();
     own.layout.deinit();
     own.shared.unload();
@@ -281,6 +349,11 @@ fn explain(err: anyerror) []const u8 {
         error.NoStreamFits => "the HIP memory budget cannot fit the model, scratch and one stream",
         error.ParallelPastMemory => "the requested parallel count exceeds the HIP memory budget",
         error.ParallelPastRows => "the requested parallel count exceeds the shared forward's row capacity",
+        error.EmbeddingHostOffloadUnavailableOnUnifiedMemory => "mapped embedding offload is supported only on discrete HIP GPUs with separate device memory",
+        error.HostEmbeddingPinnedMemoryLimit => "the mapped embedding phase peak exceeds available host memory after the shared reserve",
+        error.HostEmbeddingMappingFailed => "this HIP runtime could not create or map pinned host memory for the embedding",
+        error.AutoResidencyUnavailable => "automatic host placement was unavailable and the device-resident plan cannot admit the requested stream count",
+        error.BadEmbeddingSize => "the checkpoint embedding size does not fit the host-offload plan",
         error.PastContext => "the requested context exceeds this checkpoint's window",
         error.BadImageLimits => "image limits must fit the context and allow at least one image and token",
         error.UnsupportedLightOnConfig, error.UnsupportedLightOnGeometry => "this Mistral3 checkpoint is not the implemented LightOnOCR graph",
@@ -332,9 +405,61 @@ test "LightOnOCR HIP admission explains measured pool and complete requested all
     const message = try std.fmt.allocPrint(std.testing.allocator, "{f}", .{d});
     defer std.testing.allocator.free(message);
     try std.testing.expectEqualStrings("HIP device 0 admission: free=180 total=1000 reserve=20 limit=150 held=10 " ++
-        "room=140 bytes; weights=100 scratch=20 per_stream=40 minimum=160 requested=200 bytes; " ++
+        "room=140 bytes; weights=100 scratch=20 per_stream=40 minimum=160 requested=200 bytes; mapped_embedding=0 bytes; host_admission=not-calculated; " ++
         "window=100 physical=116 streams=2 fixed=true unified=false", message);
     try std.testing.expectError(error.NoStreamFits, d.plan.fit(d.room, d.streams, d.fixed));
+}
+
+test "LightOnOCR HIP host admission diagnostics name the distinct memory quantities" {
+    const d: Admission = .{
+        .device = 0,
+        .pool = .{ .free = 180, .total = 1000, .reserve = 20, .limit = 150, .unified = false },
+        .held = 10,
+        .room = 140,
+        .plan = .{ .weight_bytes = 100, .fixed_bytes = 20, .stream_bytes = 40, .capacity = 116 },
+        .device_plan = .{ .weight_bytes = 200, .fixed_bytes = 20, .stream_bytes = 40, .capacity = 116 },
+        .host_admission = .{
+            .host_info_available = true,
+            .host_available = 8 << 30,
+            .host_reserve = 1 << 30,
+            .held_pages = 7 << 30,
+            .additional_room = 7 << 30,
+            .required_peak = 8 << 30,
+            .allowed = false,
+        },
+        .host_failure = "pinned-host estimate",
+        .mapped_embedding = 593 << 20,
+        .window = 100,
+        .streams = 1,
+        .fixed = false,
+    };
+    const message = try std.fmt.allocPrint(std.testing.allocator, "{f}", .{d});
+    defer std.testing.allocator.free(message);
+    try std.testing.expect(std.mem.indexOf(u8, message, "mapped_embedding=621805568 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "device_resident_minimum=260 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "host_candidate_failure=pinned-host estimate") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "host_available=8589934592 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "host_pinned_held=7516192768 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "host_reserve=1073741824 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "host_additional_room=7516192768 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "host_required_peak=8589934592 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "host_allowed=false") != null);
+    try std.testing.expectError(error.NoStreamFits, d.device_plan.?.fit(d.room, 1, false));
+    try std.testing.expectEqualStrings(
+        "automatic host placement was unavailable and the device-resident plan cannot admit the requested stream count",
+        explain(error.AutoResidencyUnavailable),
+    );
+
+    var unknown = d;
+    unknown.host_admission = embedding.admitHost(null, 7 << 30, .{ .embedding = 593 << 20, .upload_staging = 4 << 20, .serving_metadata = 0, .sampling = 0, .prompt_cache = 0 });
+    const unknown_message = try std.fmt.allocPrint(std.testing.allocator, "{f}", .{unknown});
+    defer std.testing.allocator.free(unknown_message);
+    try std.testing.expect(std.mem.indexOf(u8, unknown_message, "host_available=unknown") != null);
+    try std.testing.expect(std.mem.indexOf(u8, unknown_message, "host_pinned_held=7516192768 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, unknown_message, "host_reserve=unknown") != null);
+    try std.testing.expect(std.mem.indexOf(u8, unknown_message, "host_additional_room=unknown") != null);
+    try std.testing.expect(std.mem.indexOf(u8, unknown_message, "host_required_peak=625999872 bytes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, unknown_message, "host_allowed=false") != null);
 }
 
 test "LightOnOCR HIP receipt server plan fits an idle 30 GiB card" {

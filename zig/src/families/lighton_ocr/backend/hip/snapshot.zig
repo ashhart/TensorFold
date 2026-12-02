@@ -12,10 +12,7 @@ pub fn bytes(c: cfg.Config, at: u32) u64 {
 
 /// Release GPU dependencies only after the stream or device proves completion.
 pub fn drain(s: hip.Stream) void {
-    if (s.synchronize()) |_| return else |_| {}
-    if (hip.runtime.check(s.r.api.hipDeviceSynchronize())) |_| return else |_| {}
-    std.log.err("LightOnOCR HIP work did not drain; live resources cannot be freed", .{});
-    std.c._exit(1);
+    s.drain();
 }
 
 pub fn save(gpa: Allocator, m: anytype, slot: usize, at: u32) !*Saved {
@@ -23,7 +20,7 @@ pub fn save(gpa: Allocator, m: anytype, slot: usize, at: u32) !*Saved {
     const kept = try gpa.create(Saved);
     errdefer gpa.destroy(kept);
     kept.* = .{ .at = at, .layers = m.c.layers, .kv_width = m.c.kvWidth(), .host = try hip.HostBuffer.alloc(m.s.r, @intCast(bytes(m.c, at))) };
-    errdefer kept.host.free();
+    errdefer kept.host.freeOrExit();
     errdefer drain(m.s);
     try each(m, slot, at, Copy{ .stream = m.s, .host = kept.host.bytes, .out = true });
     try m.s.synchronize();
@@ -40,7 +37,7 @@ pub fn restore(m: anytype, slot: usize, kept: *const Saved) !void {
 
 pub fn drop(gpa: Allocator, s: hip.Stream, kept: *Saved) void {
     drain(s);
-    kept.host.free();
+    kept.host.freeOrExit();
     gpa.destroy(kept);
 }
 
