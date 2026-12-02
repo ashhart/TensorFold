@@ -1,4 +1,4 @@
-//! `ernie5_5-upload`: a written all-dense folder loaded by the family, each tensor on the device the layer gates'.
+//! `ernie5_5-upload`: a written folder (MoE in layers 1 and 2) loaded by the family, each tensor the layer gates'.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -11,10 +11,10 @@ const c = core.contract.spec;
 const Weight = cuda.qmmf.Weight;
 const fp8 = cuda.fp8;
 
-/// The first GPU gate's checkpoint: HCA, HCA and DSA, each with the dense feed-forward, vocab 2,048, one tap.
+/// The first GPU gate's checkpoint: HCA with the dense feed-forward, then HCA and DSA with MoE, vocab 2,048, one tap.
 const edits = [_]ernie.load.config_edit.Edit{
     .{ "num_hidden_layers", "3" },         .{ "compress_ratios", "[128, 128, -2]" },
-    .{ "first_k_dense_replace", "3" },     .{ "vocab_size", "2048" },
+    .{ "first_k_dense_replace", "1" },     .{ "vocab_size", "2048" },
     .{ "dspark_target_layer_ids", "[2]" },
 };
 const dir = ".zig-cache/tmp/ernie5_5-upload";
@@ -168,16 +168,74 @@ fn dsaLayer(x: *Cmp, rig: *rig_.Rig, a: std.mem.Allocator, cfg: *const ernie.con
     try x.same(try n(a, pre, "wv"), w.wv, std.mem.sliceAsBytes(wv));
 }
 
-fn denseAndHyper(x: *Cmp, rig: *rig_.Rig, a: std.mem.Allocator, cfg: *const ernie.config.Config, i: usize, l: ernie.weights.Layer) !void {
+/// A SiTU-GLU's gate, up and down (the dense feed-forward's or the shared expert's) and its two ranks' columns.
+fn glu(x: *Cmp, rig: *rig_.Rig, a: std.mem.Allocator, hidden: usize, inter: usize, mlp: []const u8, tails: [3][]const u8, f: anytype) !void {
+    try x.lane(mlp, f.gate, try gate(rig, a, try name(a, "{s}{s}", .{ mlp, tails[0] }), inter, hidden, 0, inter, 0, hidden));
+    try x.lane(mlp, f.up, try gate(rig, a, try name(a, "{s}{s}", .{ mlp, tails[1] }), inter, hidden, 0, inter, 0, hidden));
+    for (f.down, 0..) |d, j| try x.lane(mlp, d, try gate(rig, a, try name(a, "{s}{s}", .{ mlp, tails[2] }), hidden, inter, 0, hidden, j * inter / 2, inter / 2));
+    for (f.gate_ranks, f.up_ranks, 0..) |g, u, j| {
+        try x.lane(mlp, g, try cuda.qmmf.pinned(try gate(rig, a, try name(a, "{s}{s}", .{ mlp, tails[0] }), inter, hidden, j * inter / 2, inter / 2, 0, hidden), cuda.qmmf.slices(f.gate)));
+        try x.lane(mlp, u, try cuda.qmmf.pinned(try gate(rig, a, try name(a, "{s}{s}", .{ mlp, tails[1] }), inter, hidden, j * inter / 2, inter / 2, 0, hidden), cuda.qmmf.slices(f.up)));
+    }
+}
+
+/// Device bytes at `ptr` into `out`.
+fn download(d: *const cuda.Driver, ptr: u64, out: []u8) !void {
+    const v: cuda.DeviceBuffer = .{ .d = d, .ptr = ptr, .len = out.len, .borrowed = true };
+    try v.download(0, out);
+}
+
+/// An MoE layer's router, latent projections and norm, shared expert, and every routed expert's matrices as stored.
+fn moeLayer(x: *Cmp, rig: *rig_.Rig, a: std.mem.Allocator, cfg: *const ernie.config.Config, i: usize, f: ernie.weights.Moe) !bool {
     const hidden: usize = cfg.hidden;
-    const inter: usize = cfg.moe.dense_inter;
+    const m = cfg.moe;
+    const e: usize = m.experts;
+    const mlp = try name(a, "model.layers.{d}.block_sparse_moe.", .{i});
+    const g0 = try l1.bf16Of(a, try name(a, "{s}gate.weight", .{mlp}), &.{ e, hidden });
+    const g1 = try l1.bf16Of(a, try name(a, "{s}gate.weight_1", .{mlp}), &.{ e, hidden });
+    try x.lane(mlp, f.router, try bf16Gate(rig, a, try std.mem.concat(a, u16, &.{ g0, g1 }), 2 * e, hidden));
+    try x.same(mlp, f.bias, std.mem.sliceAsBytes(try l1.f32Of(a, try name(a, "{s}e_score_correction_bias", .{mlp}), &.{e})));
+    try x.same(mlp, f.rscale, std.mem.sliceAsBytes(try l1.f32Of(a, try name(a, "{s}gate.routed_scaling_factor_param", .{mlp}), &.{e})));
+    try x.lane(mlp, f.fc1, try gate(rig, a, try name(a, "{s}fc1_latent_proj.weight", .{mlp}), m.latent, hidden, 0, m.latent, 0, hidden));
+    try x.lane(mlp, f.fc2, try gate(rig, a, try name(a, "{s}fc2_latent_proj.weight", .{mlp}), hidden, m.latent, 0, hidden, 0, m.latent));
+    try x.same(mlp, f.latent_norm, try widened(a, try l1.bf16Of(a, try name(a, "{s}latent_norm.weight", .{mlp}), &.{m.latent})));
+    const shared = .{ .gate = f.s_gate, .up = f.s_up, .down = f.s_down, .gate_ranks = f.s_gate_ranks, .up_ranks = f.s_up_ranks };
+    try glu(x, rig, a, hidden, m.inter, mlp, .{ "shared_experts.w1.weight", "shared_experts.w3.weight", "shared_experts.w2.weight" }, shared);
+    // the routed experts one matrix at a time (3.4 GB a layer at the release's width); the control: w1 against w3
+    const bytes = @as(usize, m.inter) * m.latent / 2;
+    const want = try a.alloc(u8, bytes);
+    const got = try a.alloc(u8, bytes);
+    const wsc = try a.alloc(u8, bytes / 16);
+    const gsc = try a.alloc(u8, bytes / 16);
+    var nb: [160]u8 = undefined;
+    var sb: [176]u8 = undefined;
+    var ok = true;
+    var ctl = false;
+    for (0..e) |ex| for ([3]ernie.pack.Mat{ .w1, .w3, .w2 }, [3]usize{ 2 * ex, 2 * ex + 1, ex }, [3]usize{ 0, 0, 2 }) |mat, at, bi| {
+        const n: u64 = if (mat == .w2) m.latent else m.inter;
+        const k: u64 = if (mat == .w2) m.inter else m.latent;
+        const nm = try std.fmt.bufPrint(&nb, "{s}experts.{d}.{s}.weight", .{ mlp, ex, @tagName(mat) });
+        try ernie.synth.fill(nm, .i8, &.{ n, k / 2 }, 0, want);
+        try ernie.synth.fill(try std.fmt.bufPrint(&sb, "{s}_scale_inv", .{nm}), .f8_e8m0, &.{ n, k / 32 }, 0, wsc);
+        try download(x.d, f.experts[bi] + at * bytes, got);
+        try download(x.d, f.experts[bi + 1] + at * wsc.len, gsc);
+        ok = ok and std.mem.eql(u8, want, got) and std.mem.eql(u8, wsc, gsc);
+        if (ex == 0 and mat == .w3) { // expert 0's w3 fill against its w1 on the device
+            try download(x.d, f.experts[0], got);
+            ctl = !std.mem.eql(u8, want, got);
+        }
+    };
+    try x.note(try name(a, "{s}experts", .{mlp}), ok);
+    return ctl;
+}
+
+fn ffnAndHyper(x: *Cmp, rig: *rig_.Rig, a: std.mem.Allocator, cfg: *const ernie.config.Config, i: usize, l: ernie.weights.Layer) !bool {
+    const hidden: usize = cfg.hidden;
     const mlp = try name(a, "model.layers.{d}.mlp.", .{i});
-    try x.lane(mlp, l.ffn.gate, try gate(rig, a, try name(a, "{s}gate_proj.weight", .{mlp}), inter, hidden, 0, inter, 0, hidden));
-    try x.lane(mlp, l.ffn.up, try gate(rig, a, try name(a, "{s}up_proj.weight", .{mlp}), inter, hidden, 0, inter, 0, hidden));
-    for (l.ffn.down, 0..) |d, j| try x.lane(mlp, d, try gate(rig, a, try name(a, "{s}down_proj.weight", .{mlp}), hidden, inter, 0, hidden, j * inter / 2, inter / 2));
-    for (l.ffn.gate_ranks, l.ffn.up_ranks, 0..) |g, u, j| {
-        try x.lane(mlp, g, try cuda.qmmf.pinned(try gate(rig, a, try name(a, "{s}gate_proj.weight", .{mlp}), inter, hidden, j * inter / 2, inter / 2, 0, hidden), cuda.qmmf.slices(l.ffn.gate)));
-        try x.lane(mlp, u, try cuda.qmmf.pinned(try gate(rig, a, try name(a, "{s}up_proj.weight", .{mlp}), inter, hidden, j * inter / 2, inter / 2, 0, hidden), cuda.qmmf.slices(l.ffn.up)));
+    var ctl = true;
+    switch (l.ffn) {
+        .dense => |f| try glu(x, rig, a, hidden, cfg.moe.dense_inter, mlp, .{ "gate_proj.weight", "up_proj.weight", "down_proj.weight" }, f),
+        .moe => |f| ctl = try moeLayer(x, rig, a, cfg, i, f),
     }
     const s: usize = cfg.hc.streams;
     const wide = s * hidden;
@@ -202,6 +260,7 @@ fn denseAndHyper(x: *Cmp, rig: *rig_.Rig, a: std.mem.Allocator, cfg: *const erni
             try x.same(hc, hy.fnb, std.mem.sliceAsBytes(fnb));
         }
     }
+    return ctl;
 }
 
 pub fn run(gpu: check.Gpu) !void {
@@ -212,15 +271,18 @@ pub fn run(gpu: check.Gpu) !void {
     cwd.deleteTree(gpu.io, dir) catch {};
     defer cwd.deleteTree(gpu.io, dir) catch {};
     var out = try cwd.createDirPathOpen(gpu.io, dir, .{});
+    const tw = std.Io.Clock.awake.now(gpu.io);
     try ernie.load.fixture.write(gpu.gpa, gpu.io, out, try ernie.load.config_edit.edited(a, &edits), false);
     out.close(gpu.io);
     const t0 = std.Io.Clock.awake.now(gpu.io);
+    const written = @divTrunc(tw.durationTo(t0).nanoseconds, 1_000_000);
     var w = try ernie.weights.load(gpu.gpa, gpu.io, gpu.d, dir, null);
     defer w.deinit();
     const ms = @divTrunc(t0.durationTo(std.Io.Clock.awake.now(gpu.io)).nanoseconds, 1_000_000);
     const cfg = w.config;
     var x: Cmp = .{ .d = gpu.d, .a = a };
     var ctl_differs = false;
+    var moe_ctl = true;
     for (w.layers, 0..) |l, i| {
         var layer_arena = std.heap.ArenaAllocator.init(gpu.gpa);
         defer layer_arena.deinit();
@@ -234,7 +296,7 @@ pub fn run(gpu: check.Gpu) !void {
             .hca => |h| try hcaLayer(&lx, &rig, la, &cfg, i, h),
             .dsa => |d| try dsaLayer(&lx, &rig, la, &cfg, i, d),
         }
-        try denseAndHyper(&lx, &rig, la, &cfg, i, l);
+        moe_ctl = moe_ctl and try ffnAndHyper(&lx, &rig, la, &cfg, i, l);
         if (i == 0) { // the control: o_proj's second half held to the gate's first half (k0 left at 0) must differ
             const grouped: usize = @as(usize, cfg.hca.o_groups) * cfg.hca.o_lora;
             const first = try gate(&rig, la, "model.layers.0.self_attn.o_proj.weight", cfg.hidden, grouped, 0, cfg.hidden, 0, grouped / 2);
@@ -263,5 +325,6 @@ pub fn run(gpu: check.Gpu) !void {
     try x.note("fold scale", w.fold_scale == (try l1.f32Of(a, "model.mhc_contract.hc_head_scale", &.{1}))[0]);
     try check.expect(x.bad == null, "ernie5_5-upload: {s} differs from the layer gates' upload of the same fill", .{x.bad orelse ""});
     try check.expect(ctl_differs, "ernie5_5-upload: the control (o_proj's second half against the first) matched", .{});
-    check.pass("ernie5_5-upload: a written folder (layers [128, 128, -2], every one dense, vocab {d}) loaded in {d} ms; {d} tensors equal on the device to the layer gates' Fp8.make(name).upload and packing of the same fill; its control (o_proj's second half against the first) differs", .{ vocab, ms, x.n });
+    try check.expect(moe_ctl, "ernie5_5-upload: the control (an expert's w3 against its w1) matched", .{});
+    check.pass("ernie5_5-upload: a folder (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}) written in {d} ms and loaded in {d} ms; {d} tensors equal on the device to the layer gates' Fp8.make(name).upload and packing of the same fill, the routed experts as stored; its controls (o_proj's second half against the first, an expert's w3 against its w1) differ", .{ vocab, written, ms, x.n });
 }
