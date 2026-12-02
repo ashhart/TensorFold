@@ -2,8 +2,8 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
-const ernie = @import("ernie5_5_hca_cuda");
-const synth = @import("ernie5_5_synth");
+const ernie = @import("ernie5_5").hca_cuda;
+const synth = @import("ernie5_5").synth;
 const rig_ = @import("contract_rig.zig");
 
 const c = core.contract.spec;

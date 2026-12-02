@@ -2,7 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
-const ernie = @import("ernie5_5_index_cuda");
+const ernie = @import("ernie5_5").index_cuda;
 const check_ = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 
