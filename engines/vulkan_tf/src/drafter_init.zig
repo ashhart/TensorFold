@@ -158,7 +158,18 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir
             const spv_bf = try kmath.buildGemvBf16(a);
             defer a.free(spv_bf);
             d.p_gemv_bf16 = try ctx.createPipeline(spv_bf, "df_gemv_bf16", true);
-            if (use_wmma) {
+            if (use_wmma and ctx.caps.has_wmma_bf16_f32) {
+                const wbf_nat = try kmath.buildGemmWmmaBf16Native(a);
+                defer a.free(wbf_nat);
+                if (ctx.createPipeline(wbf_nat, "df_wmma_bf16_native", true)) |pipe| {
+                    d.p_gemm_wmma_bf16 = pipe;
+                    d.p_gemm_wmma_bf16_native = true;
+                    const f2bf = try kops.buildF32ToBf16(a);
+                    defer a.free(f2bf);
+                    d.p_f32_to_bf16 = try ctx.createPipeline(f2bf, "df_f2bf", false);
+                } else |_| {}
+            }
+            if (use_wmma and d.p_gemm_wmma_bf16 == null) {
                 const wbf = try kmath.buildGemmWmmaBf16(a);
                 defer a.free(wbf);
                 d.p_gemm_wmma_bf16 = ctx.createPipeline(wbf, "df_wmma_bf16", true) catch null;
