@@ -242,6 +242,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN_PROMPT_SPLITK", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_PROMPT_SPLITK_VERIFY", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_PROMPT_SPLITK_ROWS", .scope = .common, .kind = .u32, .forms = "rows from 0 to 4294967295 (default 0: off)" },
+    .{ .name = "TF_QWEN_INT8_TILES", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_LAZY_SAVE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_LAZY_SAVE_VERIFY", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_GLM_PROMPT_STEPS", .scope = .glm, .kind = .flag, .forms = "0 or 1" },

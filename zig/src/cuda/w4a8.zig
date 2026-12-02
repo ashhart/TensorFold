@@ -4,6 +4,7 @@ const Function = @import("module.zig").Function;
 const Stream = @import("stream.zig").Stream;
 const launch_ = @import("launch.zig");
 const Affine4 = @import("qlinear.zig").Affine4;
+const env = @import("sys").environment;
 
 /// tf_w4a8_prefill's four stages: 128 rows of 64 inputs, their scales and sums, 128 columns' words, scales, biases.
 pub const smem = 4 * (128 * 64 + 128 * 8 + 128 * 32 + 128 * 4);
@@ -11,10 +12,22 @@ pub const smem = 4 * (128 * 64 + 128 * 8 + 128 * 32 + 128 * 4);
 pub const Kernels = struct {
     quantize: Function,
     prefill: Function,
+    tiles: [tile_shapes.len]Function = undefined, // [0] is prefill
+    sms: usize = 170,
 
     pub fn resolve(m: Module) !Kernels {
-        const k: Kernels = .{ .quantize = try m.function("tf_w4a8_quantize"), .prefill = try m.function("tf_w4a8_prefill") };
+        var k: Kernels = .{ .quantize = try m.function("tf_w4a8_quantize"), .prefill = try m.function("tf_w4a8_prefill") };
         try k.prefill.allowDynamicShared(smem);
+        k.tiles[0] = k.prefill;
+        inline for (tile_shapes[1..], 1..) |t, i| {
+            k.tiles[i] = try m.function(t.name);
+            try k.tiles[i].allowDynamicShared(t.smem);
+        }
+        var dev: @import("abi.zig").Device = 0;
+        try m.d.check(m.d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
+        var sms: c_int = 0;
+        try m.d.check(m.d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
+        k.sms = @intCast(@max(sms, 1));
         return k;
     }
 
@@ -44,12 +57,58 @@ pub const Kernels = struct {
         const xs = xa + rows * groups * 4;
         try kk.quantizeRows(s, x, ws, xa, xs, rows, q.k, q.k, flag, exceptional);
         if (exceptional.* != 0) return;
-        const rows_t = (rows + 127) / 128;
-        const band = (12 << 20) / (128 * q.k * 2); // the bf16 prompt GEMM's row bands
+        const i = if (tilesOn()) chooseTile(rows, q.n, q.k, kk.sms) else 0;
+        const t = tile_shapes[i];
+        const rows_t = (rows + t.bm - 1) / t.bm;
+        const band = (12 << 20) / (t.bm * q.k * 2); // the bf16 prompt GEMM's row bands
         const group = @max(1, @min(rows_t, band));
         var b: launch_.Args = .{};
         inline for (.{ ws, xa, xs, q.w, q.s, q.b, out }) |v| b.add(v);
         inline for (.{ rows, q.n, q.k, q.npad, group }) |v| b.add(@as(c_int, @intCast(v)));
-        try launch_.launch(kk.prefill, .{ .grid = .{ .x = @intCast(rows_t * ((q.n + 127) / 128)) }, .block = .{ .x = 256 }, .shared = smem }, s, &b);
+        try launch_.launch(kk.tiles[i], .{ .grid = .{ .x = @intCast(rows_t * ((q.n + t.bn - 1) / t.bn)) }, .block = .{ .x = t.threads }, .shared = t.smem }, s, &b);
     }
 };
+
+/// TF_QWEN_INT8_TILES=1: a tile changes which outputs a block holds, never an output's chain; 0 keeps the 128 x 128.
+pub const TileShape = struct { name: [:0]const u8, bm: usize, bn: usize, threads: u32, smem: u32, floor_us: f32, block_group_us: f32 };
+/// floor_us: a block's K loop at K = 5,120 (one block an SM); block_group_us: an SM's time per 64-input group.
+pub const tile_shapes = [_]TileShape{
+    .{ .name = "tf_w4a8_prefill", .bm = 128, .bn = 128, .threads = 256, .smem = smem, .floor_us = 70.5, .block_group_us = 0.98 },
+    .{ .name = "tf_w4a8_prefill_m64", .bm = 64, .bn = 128, .threads = 256, .smem = 4 * (64 * 64 + 64 * 8 + 128 * 32 + 128 * 4), .floor_us = 40.3, .block_group_us = 0.461 },
+    .{ .name = "tf_w4a8_prefill_m32", .bm = 32, .bn = 128, .threads = 256, .smem = 4 * (32 * 64 + 32 * 8 + 128 * 32 + 128 * 4), .floor_us = 28.2, .block_group_us = 0.272 },
+    .{ .name = "tf_w4a8_prefill_m16", .bm = 16, .bn = 64, .threads = 128, .smem = 4 * (16 * 64 + 16 * 8 + 64 * 32 + 64 * 4), .floor_us = 15.6, .block_group_us = 0.1025 },
+};
+var tiles_cached: ?bool = null;
+pub fn tilesOn() bool {
+    if (tiles_cached) |v| return v;
+    const v = env.value(bool, "TF_QWEN_INT8_TILES", @import("profile").lookup("TF_QWEN_INT8_TILES"), false) catch false;
+    tiles_cached = v;
+    if (v) @import("std").log.info("TF_QWEN_INT8_TILES=1: int8 prompt GEMMs take a smaller tile where the 128 x 128 grid leaves SMs idle", .{});
+    return v;
+}
+
+/// The tile with the least predicted time: one block's K loop, or the grid's block-groups spread over the SMs.
+pub fn chooseTile(rows: usize, n: usize, k: usize, sms: usize) usize {
+    var best: usize = 0;
+    var best_t: f32 = 0;
+    for (tile_shapes, 0..) |t, i| {
+        const blocks: f32 = @floatFromInt(((rows + t.bm - 1) / t.bm) * ((n + t.bn - 1) / t.bn));
+        const kf: f32 = @floatFromInt(k);
+        const p = @max(t.floor_us * kf / 5120.0, blocks * (kf / 64.0) * t.block_group_us / @as(f32, @floatFromInt(sms)));
+        const v = if (i == 0) p else p / 0.97; // a smaller tile must win by 3 %
+        if (i == 0 or v < best_t) {
+            best_t = v;
+            best = i;
+        }
+    }
+    return best;
+}
+
+test "w4a8 prompt tiles: the measured winners" {
+    const t = @import("std").testing;
+    // (rows, n, k) -> tile, on an RTX 5090 at 170 SMs
+    for ([_][4]usize{ .{ 7, 17408, 5120, 3 }, .{ 7, 5120, 17408, 3 }, .{ 110, 48, 5120, 3 }, .{ 110, 17408, 5120, 1 }, .{ 410, 12288, 5120, 1 }, .{ 1510, 17408, 5120, 1 } }) |c|
+        try t.expectEqual(c[3], chooseTile(c[0], c[1], c[2], 170));
+    // shared memory: Tile8<BM, BN, WM, WN, 4>::SMEM
+    for (tile_shapes, [_]u32{ 55296, 36864, 27648, 13824 }) |s, bytes| try t.expectEqual(bytes, s.smem);
+}
