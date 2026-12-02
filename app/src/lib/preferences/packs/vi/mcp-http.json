@@ -8,6 +8,7 @@
   "Local process (stdio)": "Tiến trình cục bộ (stdio)",
   "MCP endpoint URL": "URL điểm cuối MCP",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Điểm cuối công khai yêu cầu HTTPS. Bật truy cập mạng riêng cho máy chủ cục bộ hoặc LAN.",
+  "Re-enter the saved header value before renaming the header.": "Nhập lại giá trị tiêu đề đã lưu trước khi đổi tên tiêu đề.",
   "Request headers": "Tiêu đề yêu cầu",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "Giá trị tiêu đề đã lưu vẫn được ẩn. Nhập lại sau khi thay đổi điểm cuối."
 }
