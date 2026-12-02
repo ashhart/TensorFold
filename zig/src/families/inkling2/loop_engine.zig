@@ -27,11 +27,9 @@ pub const Kernels = struct {
     tfq3: ?cuda.tfq3.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
     draft: ?dspark.Kernels = null,
-
     pub fn load(ctx: *const cuda.Context) !Kernels {
         return loadWith(ctx, false, false, 0, 0, 0);
     }
-
     pub fn loadWith(ctx: *const cuda.Context, has_tfq3: bool, has_tfq5: bool, hidden: usize, topk: usize, expert_inter: usize) !Kernels {
         const d = ctx.d;
         var glue = try ops.Kernels.load(d);
@@ -72,7 +70,6 @@ pub const Kernels = struct {
             .tfq5 = tfq5,
         };
     }
-
     pub fn deinit(k: *Kernels) void {
         if (k.tfq5) |*tk| tk.unload();
         if (k.tfq3) |*tk| tk.unload();
@@ -166,6 +163,7 @@ pub const Model = struct {
     dflash2_taps_buf: ?cuda.DeviceBuffer = null,
     feature_parts: [max_slots]FeaturePart = undefined,
     feature_count: usize = 0,
+    graphs: @import("loop_graphs.zig").Graphs = .{},
 
     /// Bytes between two slots' caches in `caches`.
     pub fn stride(m: *const Model) usize {
@@ -178,6 +176,7 @@ pub const Model = struct {
         m.taps = m.dflash2_taps_buf.?.ptr;
     }
     pub fn clearDFlashTaps(m: *Model) void {
+        m.graphs.drop();
         m.taps = 0;
         m.feature_count = 0;
         m.dflash2_active = false;
@@ -214,7 +213,6 @@ pub const Model = struct {
         }
         return error.DraftFeatureStream;
     }
-
     pub fn slotBase(m: *const Model) u64 {
         return m.caches.ptr + m.slot * m.stride();
     }
@@ -248,6 +246,7 @@ pub const Model = struct {
             }
         }
         try s.synchronize();
+        m.graphs.drop();
         if (old > 0) m.caches.free(); // commit: nothing below can fail
         m.caches = caches;
         for (m.slots[0..old], moved[0..old]) |*slot, b| {
@@ -262,6 +261,7 @@ pub const Model = struct {
     pub fn dropSlots(m: *Model, s: cuda.Stream) !void {
         if (m.n_slots == 0) return;
         try s.synchronize();
+        m.graphs.drop();
         for (m.slots[0..m.n_slots]) |*x| freeSlot(x);
         m.caches.free();
         m.n_slots = 0;
@@ -290,7 +290,6 @@ pub const Model = struct {
         const hist = try cuda.DeviceBuffer.alloc(m.d, sizes[3]);
         return .{ .sites = sites, .backup = backup, .hist = hist };
     }
-
     pub fn freeSlot(slot: *Slot) void {
         for ([3]*cuda.DeviceBuffer{ &slot.hist, &slot.backup, &slot.sites }) |b| b.free();
     }
@@ -301,7 +300,6 @@ pub const Model = struct {
         try m.buffers.append(m.gpa, b);
         return b.ptr;
     }
-
     pub fn upload(m: *const Model, s: cuda.Stream, dst: u64, bytes: []const u8) !void {
         try cuda.copy_source.enqueue(m.d, dst, bytes, s);
     }
@@ -432,6 +430,7 @@ pub const Model = struct {
     }
 
     pub fn clearTaps(m: *Model) void {
+        m.graphs.drop();
         m.s.taps = 0;
         if (m.taps_buf) |*buf| {
             buf.free();
@@ -445,6 +444,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        m.graphs.deinit(m.gpa);
         m.clearDFlashTaps();
         m.clearTaps();
         m.deinitBuffers();
@@ -505,7 +505,7 @@ pub const Model = struct {
     }
 
     pub const Chain = round.Chain;
-    pub const forwardChains = round.forward;
+    pub const forwardChains = round.captured;
 
     pub const Saved = struct {
         at: u32,
