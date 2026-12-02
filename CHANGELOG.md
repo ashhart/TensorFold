@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: the link fuzz now mutates either side of the cluster exchange, and a new check pins the part alignment rule on its own (a two-unit span that starts off a 2-unit boundary is refused, one on it is taken) (#5932, refs #5844).
+
 - vulkan_tf: the largest source files are split below 600 lines; code moves only.
 
 - vulkan_tf: Ergo reads its published config field names and refuses a config missing one, or wider than the kernels hold, by the field's name.
