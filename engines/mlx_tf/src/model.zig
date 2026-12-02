@@ -532,7 +532,6 @@ const Tfq3Pipes = struct {
     }
 };
 
-
 const Tfq5Params = extern struct {
     rows: u32,
     n: u32,
@@ -2039,7 +2038,6 @@ pub const Model = struct {
         _ = self.dispatchTfq3Rotated(enc, m, y, ldo, rows, add_residual);
     }
 
-
     fn dispatchTfq5(self: *const Model, enc: *mtl.Encoder, x: BufferRef, m: Tfq5Matrix, y: BufferRef, ldx: u32, ldo: u32, rows: u32, add_residual: bool) void {
         const tp = self.p.tfq5.?;
         const dummy = self.w.tfq5_store.?.dummyRef();
@@ -3444,7 +3442,6 @@ pub const Model = struct {
         self.last_timing = .{ .wall_ms = wall_ms, .encode_ms = encode_ms };
     }
 
-
     fn executeErgo(
         self: *Model,
         rows: u32,
@@ -3474,7 +3471,7 @@ pub const Model = struct {
         enc.setValue(ErgoEmbedParams{
             .rows = rows,
             .hidden = H,
-            .embed_dtype = @intFromEnum(self.w.embed.sb_dtype),
+            .embed_dtype = @backingInt(self.w.embed.sb_dtype),
             .eps = c.rms_eps,
         }, 5);
         enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });

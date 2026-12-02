@@ -703,7 +703,7 @@ pub fn fwht128Cpu(v: *[128]f32) void {
     while (h < 128) : (h <<= 1) {
         var i: usize = 0;
         while (i < 128) : (i += h * 2) {
-            for (i .. i + h) |j| {
+            for (i..i + h) |j| {
                 const x = v[j];
                 const y = v[j + h];
                 v[j] = x + y;
@@ -1778,7 +1778,7 @@ test "Metal GPU live verification: Ergo 2-proj ReLU2+RMSNorm MoE (fused & split)
 
         var u_out: [I]f32 = undefined;
         matvecCpu(
-            words[@intCast(ud.word_off) ..][0..blk_words],
+            words[@intCast(ud.word_off)..][0..blk_words],
             scales[ud.sc_off..][0..1],
             su_sv[ud.su_off..][0..H],
             su_sv[ud.sv_off..][0..I],
@@ -1801,7 +1801,7 @@ test "Metal GPU live verification: Ergo 2-proj ReLU2+RMSNorm MoE (fused & split)
         }
         var d_out: [H]f32 = undefined;
         matvecCpu(
-            words[@intCast(dd.word_off) ..][0..blk_words],
+            words[@intCast(dd.word_off)..][0..blk_words],
             scales[dd.sc_off..][0..1],
             su_sv[dd.su_off..][0..I],
             su_sv[dd.sv_off..][0..H],
@@ -1829,7 +1829,7 @@ test "Metal GPU live verification: Ergo 2-proj ReLU2+RMSNorm MoE (fused & split)
         // 3-proj SwiGLU reference
         var g_out: [I]f32 = undefined;
         matvecCpu(
-            words[@intCast(gd.word_off) ..][0..blk_words],
+            words[@intCast(gd.word_off)..][0..blk_words],
             scales[gd.sc_off..][0..1],
             su_sv[gd.su_off..][0..H],
             su_sv[gd.sv_off..][0..I],
@@ -1851,7 +1851,7 @@ test "Metal GPU live verification: Ergo 2-proj ReLU2+RMSNorm MoE (fused & split)
         }
         var sw_d: [H]f32 = undefined;
         matvecCpu(
-            words[@intCast(dd.word_off) ..][0..blk_words],
+            words[@intCast(dd.word_off)..][0..blk_words],
             scales[dd.sc_off..][0..1],
             su_sv[dd.su_off..][0..I],
             su_sv[dd.sv_off..][0..H],
