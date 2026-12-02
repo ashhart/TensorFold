@@ -1,6 +1,7 @@
 //! libc's surface on Windows (`sys.c`): descriptors over the UCRT, CreateFileW with every share mode, -1 and errno.
 
 const std = @import("std");
+const win_path = @import("win_path.zig");
 
 pub const fd_t = c_int;
 pub const mode_t = c_uint;
@@ -100,6 +101,7 @@ extern "kernel32" fn FindNextFileW(h: HANDLE, data: *FindData) callconv(.winapi)
 extern "kernel32" fn FindClose(h: HANDLE) callconv(.winapi) BOOL;
 extern "kernel32" fn GetDiskFreeSpaceExW(dir: [*:0]const u16, avail: ?*u64, total: ?*u64, free: ?*u64) callconv(.winapi) BOOL;
 extern "kernel32" fn GetTempPathW(len: u32, buf: [*]u16) callconv(.winapi) u32;
+extern "kernel32" fn GetFullPathNameW(name: [*:0]const u16, len: u32, buf: [*]u16, part: ?*?[*:0]u16) callconv(.winapi) u32;
 extern "kernel32" fn GetModuleFileNameW(module: ?HANDLE, buf: [*]u16, len: u32) callconv(.winapi) u32;
 extern "kernel32" fn CreateHardLinkW(new: [*:0]const u16, existing: [*:0]const u16, security: ?*anyopaque) callconv(.winapi) BOOL;
 extern "kernel32" fn CreateSymbolicLinkW(link: [*:0]const u16, target: [*:0]const u16, flags: u32) callconv(.winapi) u8;
@@ -195,7 +197,17 @@ fn wide(buf: *Wide, path: []const u8) ?[*:0]const u16 {
         return null;
     };
     buf[at + n] = 0;
-    return buf[0 .. at + n :0].ptr;
+    if (!win_path.needsLong(at + n)) return buf[0 .. at + n :0].ptr;
+    // past MAX_PATH: the full path (separators, . and .. resolved) in the \\?\ form CreateFileW opens at any length
+    var full: Wide = undefined;
+    const m = GetFullPathNameW(buf[0 .. at + n :0].ptr, full.len - 1, &full, null);
+    const long: ?usize = if (m == 0 or m >= full.len - 1) null else win_path.extend(buf[0 .. buf.len - 1], full[0..m]);
+    const k = long orelse {
+        _ = fail(.NAMETOOLONG);
+        return null;
+    };
+    buf[k] = 0;
+    return buf[0..k :0].ptr;
 }
 
 /// Directory descriptors: open(O.DIRECTORY) remembers the path; openat and unlinkat join onto it.
