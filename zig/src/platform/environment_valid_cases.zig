@@ -121,6 +121,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_QWEN_PROMPT_SPLITK", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_PROMPT_SPLITK_VERIFY", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN_PROMPT_SPLITK_VERIFY", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN_PROMPT_COOP", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN_PROMPT_COOP", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_LAZY_SAVE", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN_LAZY_SAVE", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_LAZY_SAVE_VERIFY", .raw = "0", .n = 0 },
