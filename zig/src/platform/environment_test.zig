@@ -178,7 +178,7 @@ test "environment: a switch-only setting stays out of an opt-out startup and is 
     const name = "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S";
     try t.expect((try e.refusal(a, Env{ .name = name, .raw = "typo" }, .{})) == null); // the switch is off
     try t.expect((try e.refusal(a, Env{ .name = name, .raw = "0" }, .{})) == null);
-    for ([_][]const u8{ "typo", "0", "86401", "-1" }) |raw| {
+    for ([_][]const u8{ "typo", "0", "601", "-1" }) |raw| {
         try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
         const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .model_switch = true })).?;
         defer a.free(why);
