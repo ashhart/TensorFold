@@ -69,12 +69,16 @@ pub fn spvErgoExpertRmsNormSum(a: std.mem.Allocator) ![]u32 {
     const sf1 = b.uadd(b.umul(row, top_k), s1);
     const ey_row = b.addr2D(ey_base, sf1, hidden, b.constU32(0), 2);
     const sq_v = b.declVarInit(tf32, b.constF32(0.0));
-    b.storeVar(d_v, tid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_sq = b.loopBegin();
-    const ds = b.loadVar(d_v, tu32);
-    b.loopCond(lp_sq, b.uLt(ds, hidden));
+    const bs = b.loadVar(d_v, tu32);
+    b.loopCond(lp_sq, b.uLt(bs, hidden));
+    const ds = b.uadd(bs, tid);
+    const if_sq = b.ifBegin(b.uLt(ds, hidden));
     const yv = b.loadF32(b.addrF32(ey_row, ds));
     b.storeVar(sq_v, b.fma(yv, yv, b.loadVar(sq_v, tf32)));
+    b.ifEnd(if_sq);
+    b.subgroupBarrier();
     b.loopContinue(lp_sq);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp_sq);
@@ -96,12 +100,15 @@ pub fn spvErgoExpertRmsNormSum(a: std.mem.Allocator) ![]u32 {
     const norm_shift = b.select(tu32, b.iEqual(scale_dtype, b.constU32(0)), b.constU32(2), b.constU32(1));
     const norm_shift64 = b.u32ToU64(norm_shift);
 
-    b.storeVar(d_v, tid);
+    const acc_v = b.declVar(tf32);
+    b.storeVar(d_v, b.constU32(0));
     const lp_d = b.loopBegin();
-    const d = b.loadVar(d_v, tu32);
-    b.loopCond(lp_d, b.uLt(d, hidden));
+    const bd = b.loadVar(d_v, tu32);
+    b.loopCond(lp_d, b.uLt(bd, hidden));
+    const d = b.uadd(bd, tid);
+    const if_d = b.ifBegin(b.uLt(d, hidden));
 
-    const acc_v = b.declVarInit(tf32, b.constF32(0.0));
+    b.storeVar(acc_v, b.constF32(0.0));
     b.storeVar(s_v, b.constU32(0));
     const lp_s2 = b.loopBegin();
     const s2 = b.loadVar(s_v, tu32);
@@ -126,6 +133,8 @@ pub fn spvErgoExpertRmsNormSum(a: std.mem.Allocator) ![]u32 {
     const sum_f32 = b.loadVar(acc_v, tf32);
     const out_val = b.select(tf32, round_bf16, emitBf16RoundF32(&b, sum_f32), sum_f32);
     b.storeF32(b.addrF32(out_row, d), out_val);
+    b.ifEnd(if_d);
+    b.subgroupBarrier();
 
     b.loopContinue(lp_d);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
