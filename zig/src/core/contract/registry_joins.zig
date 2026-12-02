@@ -69,6 +69,7 @@ pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_de
     @import("qwen_whole_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
     @import("qwen_prompt_split_records.zig").records ++
+    @import("qwen_prompt_coop_records.zig").records ++
     @import("flashnext_tile_records.zig").pending ++
     @import("int4_records.zig").records ++
     @import("exl3_prompt_pending.zig").records ++
