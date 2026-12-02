@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Two-Mac speed-up mode: a peer that goes silent or a GPU that stops signalling now fails by name instead of hanging, the server can still stop, and a GLM paired load that fails closes its link.
+
 - Inkling 2 Mini EXL3 on Metal: a prompt's tokens no longer depend on the Mac's prompt chunk size, so every Mac and both profiles give the same tokens; on Macs with 32 GB or more, prompts ending 64 rows or fewer past a 128-row block can give different tokens from 1.3.8's, now matching every other Mac. New `TF_INK_PROMPT_ROWS` (fast profile only) sets the chunk to 128, 512, 1024, 2048 or 4096 rows.
 
 - Docs: the quantization format is named TFQ throughout (the quantization guide, two recipes and the 1.3.8 release document); command, flag and repository names are unchanged.
