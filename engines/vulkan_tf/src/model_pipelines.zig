@@ -301,13 +301,26 @@ pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *cons
         defer a.free(spvbf);
         p.gemv_bf16 = try ctx.createPipeline(spvbf, "gemv_bf16", true);
 
-        if (use_wmma) {
+        if (!force_simd and ctx.caps.has_wmma_bf16_f32) {
+            const wbf_nat = try kmath.buildGemmWmmaBf16Native(a);
+            defer a.free(wbf_nat);
+            if (ctx.createPipeline(wbf_nat, "gemm_wmma_bf16_native", true)) |pipe| {
+                p.gemm_wmma_bf16 = pipe;
+                p.gemm_wmma_bf16_native = true;
+            } else |_| {}
+        }
+        if (p.gemm_wmma_bf16 == null and use_wmma) {
             const wbf_spv = try kmath.buildGemmWmmaBf16(a);
             defer a.free(wbf_spv);
             p.gemm_wmma_bf16 = ctx.createPipeline(wbf_spv, "gemm_wmma_bf16", true) catch null;
         }
     }
-    if (need_f16 or any_wmma_q4 or p.gemm_wmma_qk4 != null or p.gemm_wmma_qk4_m16 != null or p.gemm_wmma_qk4_m16_v4 != null or p.gemm_wmma_128x64_qk4_256_k64_v4 != null or p.gemm_wmma_bf16 != null) {
+    if (p.gemm_wmma_bf16 != null and p.gemm_wmma_bf16_native) {
+        const f2bf_spv = try kops.buildF32ToBf16(a);
+        defer a.free(f2bf_spv);
+        p.f32_to_bf16 = try ctx.createPipeline(f2bf_spv, "f32_to_bf16", false);
+    }
+    if (need_f16 or any_wmma_q4 or p.gemm_wmma_qk4 != null or p.gemm_wmma_qk4_m16 != null or p.gemm_wmma_qk4_m16_v4 != null or p.gemm_wmma_128x64_qk4_256_k64_v4 != null or (p.gemm_wmma_bf16 != null and !p.gemm_wmma_bf16_native)) {
         const f2h_spv = try kops.buildF32ToF16(a);
         defer a.free(f2h_spv);
         p.f32_to_f16 = try ctx.createPipeline(f2h_spv, "f32_to_f16", false);
@@ -498,5 +511,6 @@ pub fn deinit(self: *Pipelines) void {
     if (self.copy_f32) |x| self.ctx.destroyPipeline(x);
     if (self.splice_embs_f32) |x| self.ctx.destroyPipeline(x);
     if (self.f32_to_f16) |x| self.ctx.destroyPipeline(x);
+    if (self.f32_to_bf16) |x| self.ctx.destroyPipeline(x);
     if (self.logit_softcap) |x| self.ctx.destroyPipeline(x);
 }

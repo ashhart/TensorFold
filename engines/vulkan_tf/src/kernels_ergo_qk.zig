@@ -79,13 +79,17 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
 
     // 1. Load head vector into sm_vec and compute sum-of-squares
     const sq_v = b.declVarInit(tf32, b.constF32(0.0));
-    const d_v = b.declVarInit(tu32, lid);
+    const d_v = b.declVarInit(tu32, b.constU32(0));
     const lp_ld = b.loopBegin();
-    const d0 = b.loadVar(d_v, tu32);
-    b.loopCond(lp_ld, b.uLt(d0, head_dim));
+    const b0 = b.loadVar(d_v, tu32);
+    b.loopCond(lp_ld, b.uLt(b0, head_dim));
+    const d0 = b.uadd(b0, lid);
+    const if_ld = b.ifBegin(b.uLt(d0, head_dim));
     const v0 = b.loadF32(b.addrF32(src_head_addr, d0));
     b.storeWorkgroup(sm_vec, d0, v0);
     b.storeVar(sq_v, b.fma(v0, v0, b.loadVar(sq_v, tf32)));
+    b.ifEnd(if_ld);
+    b.subgroupBarrier();
     b.loopContinue(lp_ld);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_ld);
@@ -94,14 +98,18 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     const inv_rms = b.inverseSqrt(b.fadd(b.fdiv(total_sq, b.uToF(tf32, head_dim)), eps));
 
     // 2. Apply per-head RMSNorm (eps=1e-12) and round to BF16
-    b.storeVar(d_v, lid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_n = b.loopBegin();
-    const dn = b.loadVar(d_v, tu32);
-    b.loopCond(lp_n, b.uLt(dn, head_dim));
+    const bn = b.loadVar(d_v, tu32);
+    b.loopCond(lp_n, b.uLt(bn, head_dim));
+    const dn = b.uadd(bn, lid);
+    const if_n = b.ifBegin(b.uLt(dn, head_dim));
     const wn = emitLoadWeightDynamic(&b, norm_w_addr, dn, norm_dtype);
     const normed = b.fmul(b.fmul(b.loadWorkgroup(sm_vec, dn), inv_rms), wn);
     const normed_r = b.select(tf32, round_bf16, emitBf16RoundF32(&b, normed), normed);
     b.storeWorkgroup(sm_vec, dn, normed_r);
+    b.ifEnd(if_n);
+    b.subgroupBarrier();
     b.loopContinue(lp_n);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_n);
@@ -153,12 +161,16 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     var if_q_store = b.ifBegin(is_q);
     const q_linear_head = b.uadd(b.umul(row, n_heads), head_idx);
     const q_dst = b.addr2D(q_out_base, q_linear_head, head_dim, b.constU32(0), 2);
-    b.storeVar(d_v, lid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_wq = b.loopBegin();
-    const dq = b.loadVar(d_v, tu32);
-    b.loopCond(lp_wq, b.uLt(dq, head_dim));
+    const bq = b.loadVar(d_v, tu32);
+    b.loopCond(lp_wq, b.uLt(bq, head_dim));
+    const dq = b.uadd(bq, lid);
+    const if_wq = b.ifBegin(b.uLt(dq, head_dim));
     const q_scaled = b.fmul(b.loadWorkgroup(sm_vec, dq), qk_scale);
     b.storeF32(b.addrF32(q_dst, dq), b.select(tf32, round_bf16, emitBf16RoundF32(&b, q_scaled), q_scaled));
+    b.ifEnd(if_wq);
+    b.subgroupBarrier();
     b.loopContinue(lp_wq);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_wq);
@@ -178,10 +190,12 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     const v_src_off = b.umul(b.uadd(total_heads, kv_h), head_dim);
     const v_src = b.addrF32(qkv_row_addr, v_src_off);
 
-    b.storeVar(d_v, lid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_wkv = b.loopBegin();
-    const dkv = b.loadVar(d_v, tu32);
-    b.loopCond(lp_wkv, b.uLt(dkv, head_dim));
+    const bkv = b.loadVar(d_v, tu32);
+    b.loopCond(lp_wkv, b.uLt(bkv, head_dim));
+    const dkv = b.uadd(bkv, lid);
+    const if_wkv = b.ifBegin(b.uLt(dkv, head_dim));
     const k_scaled = b.fmul(b.loadWorkgroup(sm_vec, dkv), qk_scale);
     const k_rounded = b.select(tf32, round_bf16, emitBf16RoundF32(&b, k_scaled), k_scaled);
     const kv_k = b.fClamp(k_rounded, b.constF32(-65504.0), b.constF32(65504.0));
@@ -189,6 +203,8 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     const v_raw = b.loadF32(b.addrF32(v_src, dkv));
     const v_r = b.select(tf32, round_bf16, emitBf16RoundF32(&b, v_raw), v_raw);
     b.storeF32AsF16(b.addrF16(v_dst, dkv), b.fClamp(v_r, b.constF32(-65504.0), b.constF32(65504.0)));
+    b.ifEnd(if_wkv);
+    b.subgroupBarrier();
     b.loopContinue(lp_wkv);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_wkv);
