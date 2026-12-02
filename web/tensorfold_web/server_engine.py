@@ -17,7 +17,7 @@ from fastapi.responses import (
 
 from . import settings as settings_mod
 from .gate import Busy
-from .pull import NoRoom
+from .pull import NoRoom, SnapshotUnavailable, repo_id
 from .server_http import (
     LOGS_COOKIE,
     LOGS_STREAM,
@@ -159,25 +159,37 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
 
     @app.post("/api/pull")
     def pull_start(body: dict[str, Any]):
-        repo = body.get("repo")
-        if not isinstance(repo, str) or "/" not in repo:
-            raise HTTPException(400, "repo must be owner/name")
+        try:
+            repo = repo_id(body.get("repo"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         try:
             with gate.hold("a download's start"):
+                if not cat.allows_pull(repo):
+                    raise HTTPException(403, "only catalog checkpoints and their drafters can be downloaded")
                 return dl.start(repo, total_bytes=cat.size_of(repo)).to_dict()
         except Busy as exc:
             raise HTTPException(409, str(exc)) from exc
         except NoRoom as exc:
             raise HTTPException(507, str(exc)) from exc
+        except SnapshotUnavailable as exc:
+            raise HTTPException(502, str(exc)) from exc
 
     @app.get("/api/pull/{owner}/{name}")
     def pull_status(owner: str, name: str):
-        return dl.get(f"{owner}/{name}").to_dict()
+        try:
+            return dl.get(repo_id(f"{owner}/{name}")).to_dict()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.delete("/api/pull/{owner}/{name}")
     def pull_cancel(owner: str, name: str):
         """Stops a download; what reached the disk stays and the next Download resumes it."""
-        if not dl.cancel(f"{owner}/{name}"):
+        try:
+            repo = repo_id(f"{owner}/{name}")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if not dl.cancel(repo):
             raise HTTPException(404, "no download of that model is going")
-        return dl.get(f"{owner}/{name}").to_dict()
+        return dl.get(repo).to_dict()
     return engine_info
