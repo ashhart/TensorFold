@@ -23,17 +23,27 @@ pub fn noFollow(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Lease {
     return take(a, dir, true, true);
 }
 
+/// Hold a folder that is not a link exclusively; `wait` waits for another process instead of failing Busy.
+pub fn holdWriter(path: [:0]const u8, wait: bool) error{ Busy, Unlockable }!Lease {
+    return lock(path, true, true, wait);
+}
+
 fn take(a: std.mem.Allocator, dir: []const u8, exclusive: bool, no_follow: bool) error{ Busy, Unlockable, OutOfMemory }!Lease {
     const path = try a.dupeSentinel(u8, dir, 0);
     defer a.free(path);
+    return lock(path, exclusive, no_follow, false);
+}
+
+fn lock(path: [:0]const u8, exclusive: bool, no_follow: bool, wait: bool) error{ Busy, Unlockable }!Lease {
     const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true, .NOFOLLOW = no_follow }, @as(platform.c.mode_t, 0));
     if (fd < 0) return error.Unlockable;
     const kind: c_int = if (exclusive) platform.c.LOCK.EX else platform.c.LOCK.SH;
-    const rc = platform.c.flock(fd, kind | platform.c.LOCK.NB);
-    if (rc != 0) {
+    while (true) {
+        const rc = platform.c.flock(fd, kind | @as(c_int, if (wait) 0 else platform.c.LOCK.NB));
+        if (rc == 0) return .{ .fd = fd };
         const why = platform.c.errno(rc);
+        if (why == .INTR) continue;
         _ = platform.c.close(fd);
         return if (why == .AGAIN) error.Busy else error.Unlockable;
     }
-    return .{ .fd = fd };
 }

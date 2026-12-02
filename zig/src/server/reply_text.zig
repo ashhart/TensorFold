@@ -429,10 +429,10 @@ pub const Stops = struct {
         return if (best != null) which else null;
     }
 
-    /// Tokens the engine's stop check decodes: the longest stop's length plus 8.
+    /// Tokens the engine's stop check decodes: the longest stop's bytes plus 8, as a token may carry one byte.
     pub fn tail(s: Stops) usize {
         var longest: usize = 0;
-        for (s.strings) |stop| longest = @max(longest, charCount(stop));
+        for (s.strings) |stop| longest = @max(longest, stop.len);
         return longest + 8;
     }
 };
