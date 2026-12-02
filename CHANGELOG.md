@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: performance PRs can carry a receipt (mirrored A/B plus a greedy token hash with a planted control); a check verifies it, and a trusted follow-up compares the hashes with maintainer-held golden values.
+
 - Server: a streamed GLM tool call's header is sent only after its whole envelope parses, so a malformed call can no longer reach the client as raw text after a header delta; non-streamed replies are unchanged (refs #6031).
 
 - Flash Next on Metal: a patched kernel variant found again no longer takes run-arena memory, so the arena stays flat over long runs instead of growing about 3 MB a request; output is unchanged (#5857). Thanks to @mgoldwasser.
