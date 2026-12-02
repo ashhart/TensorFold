@@ -47,3 +47,4 @@ fn bytesOn(device: mtl.Device, parts: []const Triple) bool {
 pub fn prepare(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.ArrayList(mtl.Buffer), parts: []const Triple, tile: u32) !Linear {
     return shared.prepareWithBytes(device, allocator, owned, parts, tile, bytesOn(device, parts));
 }
+pub const prepareLanes = shared.prepareLanes;
