@@ -171,6 +171,7 @@ pub const usage =
     \\  qwen-mt2-paged            paged MT2 through the engine's dispatch == the four-tile kernel and the whole cache, red controls
     \\  qwen-prompt-split         TF_QWEN_PROMPT_SPLITK's passes == hpattn8's bytes, whole and paged, red controls
     \\  qwen-prompt-coop          TF_QWEN_PROMPT_COOP's four shapes == hpattn8's bytes, whole and paged, red controls
+    \\  qwen-merge-wide           TF_QWEN_MERGE_WIDE's tf_q35_attn_merge_wide == tf_q35_attn_merge's bytes, 1-64 chunks and rows, red controls
     \\  qwen-shared-prefix [time] attn_rows's classes across streams on shared pages == each stream alone, red controls; time: A/B
     \\  qwen-norm-shift           qwen35.cu's _shift norms (BF16 checkpoints): 1 + w in FP32 within a BF16 ulp of float64, red controls
     \\  clef tiny DIR | head MODEL CASES OUT [--piece N]  Clef's joint schema head: the tiny fixture, gate 3's logits

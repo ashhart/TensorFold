@@ -41,6 +41,9 @@ pub const attn_rows8_whole = Sig{ .name = "attn_rows8_whole", .handle = "e.fp8.a
 /// The merge: a row's chunks' partials into each (row, query head)'s output.
 pub const attn_merge = Sig{ .name = "attn_merge", .handle = "e.fns.attn_merge", .symbol = "tf_q35_attn_merge", .params = &.{ .geo, .ptr, .ptr, .ptr, .ptr, .ptr, .ptr, .ptr, .ptr } };
 
+/// The merge with a thread per head value: the same list.
+pub const attn_merge_wide = Sig{ .name = "attn_merge_wide", .handle = "e.fns.attn_merge_wide", .symbol = "tf_q35_attn_merge_wide", .params = attn_merge.params };
+
 /// The gate: the attention's outputs through the second half of each query head's q_proj rows.
 pub const attn_gate = Sig{ .name = "attn_gate", .handle = "e.fns.attn_gate", .symbol = "tf_q35_attn_gate", .params = &.{ .geo, .ptr, .ptr, .ptr, .i32, .ptr, .ptr } };
 
@@ -61,7 +64,7 @@ pub const attn_rows8_mt2 = Sig{ .name = "attn_rows8_mt2", .handle = "e.mt2.paged
 pub const attn_rows8_mt2_whole = Sig{ .name = "attn_rows8_mt2_whole", .handle = "e.mt2.whole", .symbol = "tf_q35_attn_rows8_mt2_whole", .params = attn_rows8.params };
 pub const attn_rows8_w2_whole = Sig{ .name = "attn_rows8_w2_whole", .handle = "e.mt2.w2whole", .symbol = "tf_q35_attn_rows8_w2_whole", .params = attn_rows8.params };
 
-pub const all = [_]Sig{ attn_rows8_mt2, attn_rows8_mt2_whole, attn_rows8_w2_whole, attn_partial, attn_partial8, attn_rows, attn_rows8, attn_merge, attn_gate, rope, rope8, draft_partial, draft_merge, attn_partial_whole, attn_partial8_whole, attn_rows_whole, attn_rows8_whole, attn_rows_join, attn_rows8_join };
+pub const all = [_]Sig{ attn_rows8_mt2, attn_rows8_mt2_whole, attn_rows8_w2_whole, attn_partial, attn_partial8, attn_rows, attn_rows8, attn_merge, attn_merge_wide, attn_gate, rope, rope8, draft_partial, draft_merge, attn_partial_whole, attn_partial8_whole, attn_rows_whole, attn_rows8_whole, attn_rows_join, attn_rows8_join };
 
 /// The list a launch site's handle names, if the table holds one.
 pub fn byHandle(handle: []const u8) ?Sig {

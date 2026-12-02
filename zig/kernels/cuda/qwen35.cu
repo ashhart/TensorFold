@@ -515,6 +515,9 @@ extern "C" __global__ void __launch_bounds__(32) tf_q35_attn_merge(Geo geo, cons
     for (int i = 0; i < DPL; i++) OUT[(m * QH + qh) * HD + lane * DPL + i] = __float2bfloat16_rn(acc[i] / lsum);
 }
 
+// TF_QWEN_MERGE_WIDE: the same merge with a thread per output value.
+#include "qwen35_attn_merge_wide.cuh"
+
 // A 256-thread block's outputs' 64-entry group sums into XS (null: none); rows are whole groups, so a block's are too.
 __device__ __forceinline__ void block_sums(__nv_bfloat16* done, size_t total, float* XS) {
     if (XS == nullptr) return;

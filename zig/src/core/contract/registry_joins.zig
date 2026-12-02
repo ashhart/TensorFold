@@ -69,6 +69,7 @@ pub const cuda_sets_after = [_]registry.CudaSet{.{ .release = .{ .major = 13, .m
 pub const cuda_pending = @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_records.zig").cuda ++ @import("loop_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("qwen_whole_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
+    @import("qwen_merge_wide_records.zig").records ++
     @import("qwen_prompt_split_records.zig").records ++
     @import("qwen_prompt_coop_records.zig").records ++
     @import("qwen_int8_tiles_records.zig").records ++

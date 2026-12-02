@@ -72,6 +72,7 @@ pub const Fns = struct {
     attn_partial_whole: cuda.Function,
     attn_rows_whole: cuda.Function,
     attn_merge: cuda.Function,
+    attn_merge_wide: cuda.Function,
     attn_gate: cuda.Function,
     mlp_act: cuda.Function,
     argmax: cuda.Function,
