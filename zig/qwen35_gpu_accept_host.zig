@@ -1,6 +1,8 @@
-//! The drafted verify's acceptance, pinned without a device: the shared tree-round contract beside the
-//! lanes' host path, and the qwen3_5 CUDA verify's GPU tree-round wiring, which issue 3628 ports the
-//! family's host acceptance onto. The wiring pin below is RED until that port lands.
+// The drafted verify's acceptance, pinned without a device: the shared tree-round contract beside the
+
+// lanes' host path, and the qwen3_5 CUDA verify's GPU tree-round wiring, which issue 3628 ports the
+
+// family's host acceptance onto. The wiring pin below is RED until that port lands.
 
 const std = @import("std");
 const core = @import("core");
