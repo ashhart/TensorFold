@@ -207,12 +207,20 @@ fn wideIn(buf: *Wide, path: []const u8, comptime past: fn (usize) bool) ?[*:0]co
         return null;
     };
     buf[at + n] = 0;
-    if (!past(at + n)) return buf[0 .. at + n :0].ptr;
-    // past MAX_PATH: the full path (separators, . and .. resolved) in the \\?\ form CreateFileW opens at any length
+    const held = buf[0 .. at + n :0].ptr;
+    // only a relative path's full form can outgrow what is held, so only it is made full before deciding
+    const rel = win_path.canLengthen(at, buf[at..][0..n]);
+    if (!rel and !past(at + n)) return held;
+    // past the limit, or relative: the full path (separators, . and .. resolved) decides
     var full: Wide = undefined;
-    const m = GetFullPathNameW(buf[0 .. at + n :0].ptr, full.len - 1, &full, null);
-    const long: ?usize = if (m == 0 or m >= full.len - 1) null else win_path.extend(buf[0 .. buf.len - 1], full[0..m]);
-    const k = long orelse {
+    const m = GetFullPathNameW(held, full.len - 1, &full, null);
+    if (m == 0 or m >= full.len - 1) {
+        if (!past(at + n)) return held; // a short path the call could not make full keeps the old route
+        _ = fail(.NAMETOOLONG);
+        return null;
+    }
+    if (!past(at + n) and !past(m)) return held; // short as written and made full: the old route
+    const k = win_path.extend(buf[0 .. buf.len - 1], full[0..m]) orelse {
         _ = fail(.NAMETOOLONG);
         return null;
     };
