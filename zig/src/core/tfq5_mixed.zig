@@ -473,6 +473,22 @@ pub fn checkBlockMetaTablesDisjoint(metas: []align(1) const tfq5.Tfp5TensorMeta)
     if (ranges.firstShared(metas.len, metas, 1, tableRange) != null) return error.Tfq5SharedTable;
 }
 
+/// A tensor's words, scales, and su/sv vectors, in their sections' units (words, then halfs).
+fn payloadRange(metas: []align(1) const tfq5.Tfp5TensorMeta, i: usize) [4]ranges.Range {
+    const m = &metas[i];
+    return .{
+        .{ .section = 0, .off = m.word_off, .len = m.word_count },
+        .{ .section = 1, .off = m.sc_off, .len = tfq5.matScales(m.r, m.c) },
+        .{ .section = 2, .off = m.su_off, .len = if (m.hasSu()) m.c else 0 },
+        .{ .section = 2, .off = m.sv_off, .len = if (m.hasSv()) m.r else 0 },
+    };
+}
+
+/// Refuses two tensors whose words, scales or su/sv vectors partly share units, unless one is an exact copy.
+pub fn checkPayloadRangesDisjoint(metas: []align(1) const tfq5.Tfp5TensorMeta) Error!void {
+    if (ranges.firstShared(metas.len, metas, 4, payloadRange) != null) return error.Tfq5SharedRange;
+}
+
 /// Rejects `block_meta_off` overlapping header, metadata, scales, used `su`/`sv`, or weights.
 pub fn checkBlockMetaNonOverlap(h: tfq5.Tfp5Header, m: *align(1) const tfq5.Tfp5TensorMeta, meta_end: u64, sc_end: u64, susv_end: u64, w_end: u64) Error!void {
     const bm_end = std.math.add(u64, m.block_meta_off, rowblkMetaBytes(m.r / 128)) catch return error.Tfq5Overflow;
