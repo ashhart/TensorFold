@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on Metal: requests with a grammar (a `"strict": true` tool, `response_format`, `guided_*`) now keep and resume the same prompt states as ordinary requests, so a repeated strict request no longer re-reads the whole conversation; replies are unchanged (#5982, fixes #5780).
+
 - Inkling 2 Mini on CUDA: the row-dot prompt kernel stages its next tile during the sums; same bytes, prompt processing about 2.5% faster on GB10.
 
 - Prompt-cache restores queued together reuse prefix blocks another restore has already read and checked, instead of reading the file again; output is unchanged.
