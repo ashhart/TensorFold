@@ -8,6 +8,7 @@
 namespace ink2r {
 
 constexpr int kRows = 32, kOuts = 16, kCols = 128;
+constexpr int kLoads = (kRows + kOuts) * kCols / 8 / 256;  // uint4 loads a thread a column block
 
 __device__ __forceinline__ float bf(uint16_t u) { return __uint_as_float(static_cast<uint32_t>(u) << 16); }
 __device__ __forceinline__ uint16_t tobf(float f) { return __bfloat16_as_ushort(__float2bfloat16_rn(f)); }
@@ -28,23 +29,34 @@ _Pragma("unroll")                                                               
     for (int i = 0; i < 4; ++i)                                                                                        \
 _Pragma("unroll")                                                                                                      \
         for (int j = 0; j < kOuts; ++j) acc[i][j] = 0.0f;                                                              \
-    for (int c0 = 0; c0 < C; c0 += kCols) {                                                                            \
-        __syncthreads();                                                                                               \
-        for (int e = threadIdx.x; e < (kRows + kOuts) * kCols / 8; e += 256) {                                         \
-            const int r = e / (kCols / 8), c = (e % (kCols / 8)) * 8;                                                  \
+    uint4 pre[kLoads];                                                                                                 \
+    const auto load = [&](int c0) {                                                                                    \
+_Pragma("unroll")                                                                                                      \
+        for (int k = 0; k < kLoads; ++k) {                                                                             \
+            const int e = threadIdx.x + 256 * k, r = e / (kCols / 8), c = (e % (kCols / 8)) * 8;                       \
             const bool wrow = r >= kRows;                                                                              \
             const int src = wrow ? j0 + r - kRows : r0 + r;                                                            \
-            uint4 v = make_uint4(0, 0, 0, 0);                                                                          \
+            pre[k] = make_uint4(0, 0, 0, 0);                                                                           \
             if (src < (wrow ? J : rows))                                                                               \
-                v = *reinterpret_cast<const uint4*>((wrow ? W : x) + static_cast<size_t>(src) * C + c0 + c);           \
-            float* d = wrow ? &ws[r - kRows][c] : &xs[r][c];                                                           \
-            const uint32_t u[4] = {v.x, v.y, v.z, v.w};                                                                \
-            for (int k = 0; k < 4; ++k) {                                                                              \
-                d[2 * k] = ink2r::bf(static_cast<uint16_t>(u[k] & 0xffffu));                                           \
-                d[2 * k + 1] = ink2r::bf(static_cast<uint16_t>(u[k] >> 16));                                           \
+                pre[k] = *reinterpret_cast<const uint4*>((wrow ? W : x) + static_cast<size_t>(src) * C + c0 + c);      \
+        }                                                                                                              \
+    };                                                                                                                 \
+    load(0);                                                                                                           \
+    for (int c0 = 0; c0 < C; c0 += kCols) {                                                                            \
+        __syncthreads();                                                                                               \
+_Pragma("unroll")                                                                                                      \
+        for (int k = 0; k < kLoads; ++k) {                                                                             \
+            const int e = threadIdx.x + 256 * k, r = e / (kCols / 8), c = (e % (kCols / 8)) * 8;                       \
+            float* d = r >= kRows ? &ws[r - kRows][c] : &xs[r][c];                                                     \
+            const uint32_t u[4] = {pre[k].x, pre[k].y, pre[k].z, pre[k].w};                                            \
+_Pragma("unroll")                                                                                                      \
+            for (int q = 0; q < 4; ++q) {                                                                              \
+                d[2 * q] = ink2r::bf(static_cast<uint16_t>(u[q] & 0xffffu));                                           \
+                d[2 * q + 1] = ink2r::bf(static_cast<uint16_t>(u[q] >> 16));                                           \
             }                                                                                                          \
         }                                                                                                              \
         __syncthreads();                                                                                               \
+        if (c0 + kCols < C) load(c0 + kCols);                                                                          \
         for (int m = 0; m < kCols / 32; ++m) {                                                                         \
             const int c = m * 32 + lane;                                                                               \
             float xv[4], wv[kOuts];                                                                                    \

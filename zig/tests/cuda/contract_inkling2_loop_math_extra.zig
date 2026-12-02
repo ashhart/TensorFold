@@ -442,11 +442,125 @@ pub const RoundBf16 = struct {
     }
 };
 
+const down_shapes = [_]c.Shape{
+    .{ .rows = 129, .n = 257, .k = 514 },
+    .{ .rows = 16, .n = mini_h, .k = 2 * mini_h },
+    .{ .rows = 17, .n = mini_h, .k = 2 * mini_h },
+    .{ .rows = 128, .n = mini_h, .k = 2 * mini_h },
+    .{ .rows = 129, .n = mini_h, .k = 2 * mini_h },
+    .{ .rows = 2048, .n = mini_h, .k = 2 * mini_h },
+    .{ .rows = 129, .n = mini_h + 1, .k = 2 * (mini_h + 1) },
+};
+
+const GateDown = struct {
+    rig: rig_.Rig,
+    kern: *const lm.Kernels,
+    short: bool = false,
+    shape: c.Shape = undefined,
+    at: [4]u64 = undefined,
+    legacy: u64 = 0,
+    planted: u64 = 0,
+    host: [lm.rank]u16 = undefined,
+
+    const vt = g.hooks(GateDown);
+
+    fn kernel(self: *GateDown) g.Kernel {
+        const name = if (self.short)
+            "control: inkling2 loop prompt gate down with its final weight slice zeroed"
+        else
+            "inkling2 loop prompt gate down, BF16 zeta bytes and pinned host reduction";
+        return .{
+            .spec = .{
+                .name = name,
+                .accum = .none,
+                .depth = ref.noSums,
+                .out = .bf16,
+                .served = if (self.short) down_shapes[0..1] else &down_shapes,
+                .replaces = "tf_ink2_loop_gate_down (256 threads per row and rank pair)",
+            },
+            .ctx = self,
+            .vt = &vt,
+            .control = if (self.short) .shapes else null,
+        };
+    }
+
+    pub fn prepare(self: *GateDown, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        self.rig.reset();
+        const a = self.rig.gpu.gpa;
+        self.shape = shape;
+        var rng: std.Random.DefaultPrng = .init(seed);
+        const h = try ref.f32s(a, rng.random(), shape.rows * shape.n, -1, 1);
+        defer a.free(h);
+        const m = try ref.f32s(a, rng.random(), shape.rows * shape.n, -1, 1);
+        defer a.free(m);
+        const d = try ref.bfs(a, rng.random(), lm.rank * shape.k, -0.1, 0.1);
+        defer a.free(d);
+        if (fill == .nonfinite) ref.plant(f32, m, shape.rows, shape.n, ref.asF32);
+        @memset(h[0..shape.n], 1);
+        @memset(m[0..shape.n], -1);
+        @memset(d[0..shape.k], 0);
+        d[shape.k - 1] = c.toBf16(1);
+        const n = try a.alloc(f32, shape.k);
+        defer a.free(n);
+        const w = try a.alloc(f32, shape.k);
+        defer a.free(w);
+        @memset(n[0..shape.n], 1);
+        @memset(n[shape.n..], -1);
+        for (&self.host, 0..) |*z, rank| {
+            const start = rank * shape.k;
+            for (w, d[start..][0..shape.k]) |*v, b| v.* = bf(b);
+            z.* = c.toBf16(reduce(w, n, 256));
+        }
+        self.at = .{
+            try ref.input(&self.rig, h),           try ref.input(&self.rig, m), try ref.input(&self.rig, d),
+            try self.rig.output(self.count() * 2),
+        };
+        self.legacy = try self.rig.scratch(self.count() * 2);
+        if (self.short) {
+            for (0..lm.rank) |rank| @memset(d[(rank + 1) * shape.k - 32 ..][0..32], 0);
+            self.planted = try ref.input(&self.rig, d);
+        }
+        return true;
+    }
+
+    pub fn run(self: *GateDown) !void {
+        const d = if (self.short) self.planted else self.at[2];
+        try lm.gateDown(self.kern, self.rig.s, self.at[0], self.at[1], d, self.at[3], self.shape.rows, lm.rank / 2, self.shape.n, eps);
+    }
+
+    pub fn count(self: *GateDown) usize {
+        return self.shape.rows * lm.rank;
+    }
+
+    pub fn reference(_: *GateDown, _: []f64, _: []f64) !void {
+        return error.UseGateDownByteReference;
+    }
+
+    pub fn replaced(self: *GateDown) ![]const u8 {
+        if (!try self.rig.intact()) return error.GateDownGuardChanged;
+        var at = self.at;
+        at[3] = self.legacy;
+        try lm.gateDownPerPair(self.kern, self.rig.s, at, self.shape.rows, lm.rank / 2, self.shape.n, eps);
+        const want = try self.rig.bytes(self.legacy, self.count() * 2);
+        if (!std.mem.eql(u8, want[0 .. lm.rank * 2], std.mem.sliceAsBytes(&self.host))) {
+            return error.GateDownHostChainMismatch;
+        }
+        return want;
+    }
+
+    pub fn check(self: *GateDown, _: g.Gate) !?[]const u8 {
+        const got = try self.rig.outputBytes();
+        const want = try self.replaced();
+        return if (std.mem.eql(u8, got, want)) null else "zeta differs from the legacy gate down";
+    }
+};
+
 pub const Set = struct {
     k: lm.Kernels = undefined,
     loaded: bool = false,
     messages: [2]K(Messages) = undefined,
     gates: [3]K(Gate) = undefined,
+    gate_downs: [2]GateDown = undefined,
     qkvs: [4]K(ProjectQkv) = undefined,
     ars: [3]K(Ar) = undefined,
     rounds: [2]K(RoundBf16) = undefined,
@@ -459,16 +573,19 @@ pub const Set = struct {
         const rig: rig_.Rig = .{ .gpu = gpu, .s = s };
         for (&set.messages, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .aliased = i == 1 } } };
         for (&set.gates, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .fault = @fromBackingInt(@intCast(i)) } } };
+        for (&set.gate_downs, 0..) |*x, i| x.* = .{ .rig = rig, .kern = k, .short = i == 1 };
         for (&set.qkvs, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .shared_input = i == 1, .short_rows = i == 2, .short_k = i == 3 } } };
         for (&set.ars, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .partial_bf16 = i == 1, .short = i == 2 } } };
         for (&set.rounds, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .{ .kern = k, .short = i == 1 } } };
         for (&set.gate_roles, 0..) |*x, i| x.* = .{ .inner = .{ .rig = rig, .k = .init(k, if (i == 1) .shared else .none) } };
         inline for (.{ "messages", "gates", "qkvs", "ars", "rounds", "gate_roles" }) |f| for (&@field(set, f)) |*x| try list.append(a, x.kernel());
+        for (&set.gate_downs) |*x| try list.append(a, x.kernel());
     }
 
     pub fn deinit(set: *Set) void {
         if (!set.loaded) return;
         inline for (.{ "messages", "gates", "qkvs", "ars", "rounds", "gate_roles" }) |f| for (&@field(set, f)) |*x| x.deinit();
+        for (&set.gate_downs) |*x| x.rig.deinit();
         set.k.unload();
         set.loaded = false;
     }
