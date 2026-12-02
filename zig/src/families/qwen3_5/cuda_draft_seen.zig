@@ -11,6 +11,10 @@ pub const Seen = struct {
     tiles: [seen_tiles]u32 = undefined, // head tiles (row / 64), first-seen order; columns follow this order
     n: usize = 0,
     copied: usize = 0,
+    gen: u32 = 1, // bumped when a full cache is cleared: every stream rescans its whole context against the new one
+    resets: u64 = 0,
+    narrow_holds: u64 = 0,
+    wide_holds: u64 = 0,
     buf: cuda.DeviceBuffer,
     npad: usize = seen_tiles * 64,
     // TF_X_DRAFT_HEAD_SEEN=2 (verify): every narrow hold also runs the full head and compares the rows' words
@@ -59,7 +63,7 @@ pub const Seen = struct {
             for (0..topk) |j| same = same and a[2 + j] == b[2 + j] and a[2 + 20 + j] == b[2 + 20 + j];
             if (same) v.equal += 1 else if (unseen) v.unseen += 1 else v.other += 1;
         }
-        if (v.holds % 200 == 0) std.debug.print("seen-verify: holds {d} rows {d} equal {d} differ-unseen {d} differ-other {d} rows-with-oos-in-full-topk {d} seen-tiles {d}\n", .{ v.holds, v.rows, v.equal, v.unseen, v.other, v.oos, sn.n });
+        if (v.holds % 200 == 0) std.debug.print("seen-verify: holds {d} rows {d} equal {d} differ-unseen {d} differ-other {d} rows-with-oos-in-full-topk {d} seen-tiles {d} narrow-holds {d} wide-holds {d} resets {d}\n", .{ v.holds, v.rows, v.equal, v.unseen, v.other, v.oos, sn.n, sn.narrow_holds, sn.wide_holds, sn.resets });
     }
     pub fn has(sn: *const Seen, tile: u32) bool {
         for (sn.tiles[0..sn.n]) |t| if (t == tile) return true;
@@ -87,9 +91,14 @@ pub const Seen = struct {
     }
 };
 
-/// TF_X_DRAFT_HEAD_SEEN's scan: out-of-span tokens add their tile to the cache instead of widening the stream.
-pub fn scanSeen(ctx: *draft.Ctx, toks: []const u32, sn: *Seen) void {
-    for (toks[@min(ctx.scanned, toks.len)..]) |t| if (t >= frame.spans[0][1] and t < frame.spans[1][0]) {
+/// TF_X_DRAFT_HEAD_SEEN's scan: an out-of-span token adds its tile to the cache or widens the stream; false: full.
+fn scanSeenOne(ctx: *draft.Ctx, toks: []const u32, sn: *Seen) bool {
+    if (ctx.seen_gen != sn.gen) {
+        ctx.seen_gen = sn.gen;
+        ctx.scanned = 0;
+        ctx.wide = false;
+    }
+    for (toks[@min(ctx.scanned, toks.len)..], @min(ctx.scanned, toks.len)..) |t, at| if (t >= frame.spans[0][1] and t < frame.spans[1][0]) {
         if (t >= frame.tail_tile) {
             ctx.wide = true; // the tail view drops these columns
             continue;
@@ -97,13 +106,33 @@ pub fn scanSeen(ctx: *draft.Ctx, toks: []const u32, sn: *Seen) void {
         const tile: u32 = t / 64;
         if (sn.has(tile)) continue;
         if (sn.n == seen_tiles) {
-            ctx.wide = true;
-            continue;
+            ctx.scanned = at;
+            return false;
         }
         sn.tiles[sn.n] = tile;
         sn.n += 1;
     };
     ctx.scanned = toks.len;
+    return true;
+}
+
+/// Every held stream's scan; a full cache is cleared (a new generation, so all streams rescan) and scanned again.
+pub fn scanSeen(contexts: []const *draft.Ctx, tokens: []const []const u32, sn: *Seen) void {
+    var overflow = false;
+    for (contexts, tokens) |ctx, toks| if (!scanSeenOne(ctx, toks, sn)) {
+        overflow = true;
+    };
+    if (!overflow) return;
+    sn.n = 0;
+    sn.copied = 0;
+    sn.gen +%= 1;
+    if (sn.gen == 0) sn.gen = 1;
+    sn.resets += 1;
+    std.debug.print("seen tiles: cache full, cleared (reset {d})\n", .{sn.resets});
+    for (contexts, tokens) |ctx, toks| if (!scanSeenOne(ctx, toks, sn)) {
+        ctx.wide = true;
+        ctx.scanned = toks.len;
+    };
 }
 
 /// A packed top-k column's token id under TF_X_DRAFT_HEAD_SEEN: the first span, the seen tiles in slot order, the tail.

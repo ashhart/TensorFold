@@ -382,3 +382,12 @@ __device__ __forceinline__ void partial64(const __nv_bfloat16* Q, const __nv_bfl
 extern "C" __global__ void __launch_bounds__(256) tf_q35d_attn_partial_kv(TF_Q35D_KV_ARGS) {
     tf_q35d_kv::partial64<4>(Q, KB, VB, segments, block_rows, heads, kv_heads, W, window, layer, chunks, PM, PL, PO);
 }
+
+// TF_X_DRAFT_ATTN_KV=2: the staged kernel's partials against the old kernel's, a block a slot; any difference traps.
+extern "C" __global__ void __launch_bounds__(128) tf_q35d_attn_check(const float* PM, const float* PL, const float* PO,
+        const float* PM2, const float* PL2, const float* PO2) {
+    const size_t slot = blockIdx.x;
+    bool bad = threadIdx.x == 0 && (__float_as_uint(PM[slot]) != __float_as_uint(PM2[slot]) || __float_as_uint(PL[slot]) != __float_as_uint(PL2[slot]));
+    if (PL2[slot] > 0.0f) bad = bad || __float_as_uint(PO[slot * HD + threadIdx.x]) != __float_as_uint(PO2[slot * HD + threadIdx.x]);
+    if (bad) __trap();
+}

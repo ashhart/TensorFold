@@ -34,6 +34,7 @@ pub const Ctx = struct {
     // the stream's tokens draft_frame has read, and whether one lay outside its spans (then drafts take the whole head)
     scanned: usize = 0,
     wide: bool = false,
+    seen_gen: u32 = 0, // TF_X_DRAFT_HEAD_SEEN: the seen-tile cache generation this stream's scan was made against
 };
 pub fn fullHeadEnabled() bool {
     return platform.environment.read(bool, "TF_QWEN_DRAFT_FULL_HEAD", true) catch true;

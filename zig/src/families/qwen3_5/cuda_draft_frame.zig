@@ -73,10 +73,27 @@ pub fn attention(d: anytype, rows: usize, layer: usize) !void {
     if (kv != null and c.kind != .dspine) {
         // TF_X_DRAFT_ATTN_KV: a block a (4 rows, kv head, chunk) from staged keys and values, the same partials
         try launch(d, kv.?, sig.draft_partial, .{ rows / 4, c.kv_heads, c.chunks() }, .{ 256, 1, 1 }, partial);
+        const check: ?AttnCheck = if (@hasField(@TypeOf(d.*), "attn_check")) d.attn_check else null;
+        if (check) |chk| if (rows <= attn_check_rows) {
+            // TF_X_DRAFT_ATTN_KV=2: the old kernel into scratch, then a trap on any differing byte; =3 plants one.
+            const slots = rows * c.heads * c.chunks();
+            const pm2 = chk.buf.ptr;
+            const pl2 = pm2 + attn_check_slots * 4;
+            const po2 = pl2 + attn_check_slots * 4;
+            const win: usize = if (chk.control) c.window - 1 else c.window;
+            const old = .{ d.q, d.kb, d.vb, d.segments, @as(c_int, @intCast(c.block)), @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.ringRows())), @as(c_int, @intCast(win)), @as(c_int, @intCast(layer)), @as(c_int, @intCast(c.chunks())), @as(c_int, 0), pm2, pl2, po2 };
+            try launch(d, d.fns.attn_partial, sig.draft_partial, .{ rows, c.heads, c.chunks() }, .{ 128, 1, 1 }, old);
+            try d.e.run(chk.check, .{ slots, 1, 1 }, .{ 128, 1, 1 }, .{ d.pm, d.pl, d.po, pm2, pl2, po2 });
+        };
     } else try launch(d, d.fns.attn_partial, sig.draft_partial, .{ rows, c.heads, c.chunks() }, .{ 128, 1, 1 }, partial);
     const merge = .{ d.pm, d.pl, d.po, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.chunks())), d.att };
     try launch(d, d.fns.attn_merge, sig.draft_merge, .{ rows, c.heads, 1 }, .{ 32, 1, 1 }, merge);
 }
+/// TF_X_DRAFT_ATTN_KV=2's scratch: the old kernel's partials for frames of up to 16 streams.
+pub const attn_check_rows = 16 * 16;
+pub const attn_check_slots = attn_check_rows * 32 * 9;
+pub const AttnCheck = struct { buf: cuda.DeviceBuffer, check: cuda.Function, control: bool };
+
 pub fn publish(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
     defer d.selection_base = 0;
     for (items, contexts, 0..) |it, ctx, i| {
@@ -149,6 +166,9 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
     if (!mixed) try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + words_at, d.words, rows * lp_words * 4, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + hp_at, d.hp, rows * c.rank * 2, e.stream.handle), "cuMemcpyDtoHAsync");
     const vseen = seen.seenOf(d);
+    if (vseen) |sn| {
+        if (spanned != null) sn.narrow_holds += 1 else sn.wide_holds += 1;
+    }
     const verifying = spanned != null and vseen != null and vseen.?.verify != null;
     if (verifying) try vseen.?.fullWords(d, rows);
     try e.stream.synchronize();

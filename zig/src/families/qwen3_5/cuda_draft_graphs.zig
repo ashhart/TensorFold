@@ -238,7 +238,8 @@ fn boundHolds(g: *Graphs, streams: u8) ?HoldKey {
 
 /// A hold frame's kernels from their graph, keyed by what changes them; returns the packed logits when spanned.
 pub fn hold(d: anytype, streams: usize, contexts: anytype, narrow: bool, comptime body: anytype) !?u64 {
-    if (!live(d)) {
+    const seen = @hasField(@TypeOf(d.*), "head_seen") and d.head_seen != null; // TF_X_DRAFT_HEAD_SEEN: widths vary, eager only
+    if (!live(d) or seen) {
         if (d.graphs.stats.on) try d.graphs.stats.note(d.gpa, try holdKey(streams, contexts, narrow, @backingInt(d.projection_role)), "eager");
         return body(d, streams, contexts);
     }

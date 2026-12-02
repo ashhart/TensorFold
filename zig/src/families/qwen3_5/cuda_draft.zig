@@ -47,6 +47,7 @@ pub const Draft = struct {
     fns: Fns,
     // engine-x-drafter switches, all default off: TF_X_DRAFT_ATTN_KV, TF_X_DRAFT_GATHER, TF_X_DRAFT_HEAD_RECENT
     attn_kv: ?cuda.Function = null,
+    attn_check: ?frame.AttnCheck = null, // TF_X_DRAFT_ATTN_KV=2 (verify) or 3 (planted control)
     gather_vec: ?struct { taps: cuda.Function, rows: cuda.Function } = null,
     head_recent: usize = 0,
     head_seen: ?*seen.Seen = null, // TF_X_DRAFT_HEAD_SEEN: the narrow head plus the seen out-of-span tiles
@@ -126,13 +127,17 @@ pub const Draft = struct {
         d.mod = try cuda.Module.load(e.d, cuda.kernels.qwen35_draft);
         errdefer d.mod.unload();
         inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(d.fns, name) = try d.mod.function("tf_q35d_" ++ name);
-        if (c.kind == .dflash2 and c.heads == 4 * c.kv_heads and c.block % 4 == 0 and try platform.environment.read(bool, "TF_X_DRAFT_ATTN_KV", false)) d.attn_kv = try d.mod.function("tf_q35d_attn_partial_kv");
+        const kv_mode = try platform.environment.read(u32, "TF_X_DRAFT_ATTN_KV", 0);
+        if (c.kind == .dflash2 and c.heads == 4 * c.kv_heads and c.block % 4 == 0 and kv_mode > 0) {
+            d.attn_kv = try d.mod.function("tf_q35d_attn_partial_kv");
+            if (kv_mode >= 2 and c.heads == 32 and c.chunks() == 9) d.attn_check = .{ .buf = try DeviceBuffer.alloc(e.d, frame.attn_check_slots * (2 + c.head_dim) * 4), .check = try d.mod.function("tf_q35d_attn_check"), .control = kv_mode == 3 };
+        }
         if ((c.n_taps * c.hidden) % 8 == 0 and try platform.environment.read(bool, "TF_X_DRAFT_GATHER", false)) d.gather_vec = .{ .taps = try d.mod.function("tf_q35d_gather_taps_vec"), .rows = try d.mod.function("tf_q35d_gather_rows_vec") };
         if (c.kind == .dflash2) d.head_recent = try platform.environment.read(usize, "TF_X_DRAFT_HEAD_RECENT", 0);
         const seen_mode = if (c.kind == .dflash2) try platform.environment.read(u32, "TF_X_DRAFT_HEAD_SEEN", 0) else 0;
         if (seen_mode > 0) d.head_seen = try seen.Seen.create(gpa, e);
         if (seen_mode == 2) if (d.head_seen) |sn| try sn.startVerify(gpa, e);
-        if (d.attn_kv != null or d.gather_vec != null or d.head_recent > 0 or d.head_seen != null) std.debug.print("engine-x-drafter: TF_X_DRAFT_ATTN_KV={d} TF_X_DRAFT_GATHER={d} TF_X_DRAFT_HEAD_RECENT={d} TF_X_DRAFT_HEAD_SEEN={d}\n", .{ @intFromBool(d.attn_kv != null), @intFromBool(d.gather_vec != null), d.head_recent, @intFromBool(d.head_seen != null) });
+        if (d.attn_kv != null or d.gather_vec != null or d.head_recent > 0 or d.head_seen != null) std.debug.print("engine-x-drafter: TF_X_DRAFT_ATTN_KV={d} TF_X_DRAFT_GATHER={d} TF_X_DRAFT_HEAD_RECENT={d} TF_X_DRAFT_HEAD_SEEN={d}\n", .{ if (d.attn_check) |k| @as(u32, if (k.control) 3 else 2) else @intFromBool(d.attn_kv != null), @intFromBool(d.gather_vec != null), d.head_recent, @intFromBool(d.head_seen != null) });
         d.w = try weights.load(gpa, io, e, dir, .{ .hidden = c.hidden, .intermediate = c.intermediate, .layers = c.layers, .vocab = c.vocab, .q_width = c.qWidth(), .kv_width = c.kvWidth(), .head_dim = c.head_dim, .dynamic = c.dynamic(), .rank = c.rank, .taps = c.n_taps, .dflash2 = c.kind == .dflash2 });
         errdefer d.w.deinit(gpa);
         if (c.kind == .dspine) d.spine = try spine.init(gpa, io, e, dir, c, d.mod);
@@ -468,7 +473,14 @@ pub const Draft = struct {
         var contexts: [frame.max_streams]*Ctx = undefined;
         for (items, contexts[0..items.len]) |it, *ctx| {
             ctx.* = d.streams.get(it.stream) orelse return error.UnknownStream;
-            if (d.head_seen) |sn| seen.scanSeen(ctx.*, it.tokens, sn) else if (d.head_recent > 0) seen.scanRecent(ctx.*, it.tokens, d.head_recent) else frame.scan(ctx.*, it.tokens);
+            if (d.head_seen == null) {
+                if (d.head_recent > 0) seen.scanRecent(ctx.*, it.tokens, d.head_recent) else frame.scan(ctx.*, it.tokens);
+            }
+        }
+        if (d.head_seen) |sn| {
+            var toks: [frame.max_streams][]const u32 = undefined;
+            for (items, toks[0..items.len]) |it, *t| t.* = it.tokens;
+            seen.scanSeen(contexts[0..items.len], toks[0..items.len], sn);
         }
         // a hold lands whole or not at all: any failed frame clears every context's drafts
         errdefer frame.clearDrafts(contexts[0..items.len]);
