@@ -8,6 +8,7 @@
   "Local process (stdio)": "로컬 프로세스(stdio)",
   "MCP endpoint URL": "MCP 엔드포인트 URL",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "공개 엔드포인트에는 HTTPS가 필요합니다. 로컬 또는 LAN 서버를 사용하려면 사설 네트워크 접근을 활성화하세요.",
+  "Re-enter the saved header value before renaming the header.": "헤더 이름을 바꾸기 전에 저장된 헤더 값을 다시 입력하세요.",
   "Request headers": "요청 헤더",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "저장된 헤더 값은 계속 숨겨집니다. 엔드포인트를 변경한 후에는 다시 입력하세요."
 }
