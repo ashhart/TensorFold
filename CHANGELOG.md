@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Two-Mac pair mode with `TF_TP_HOST_SYNC=1`: short host waits poll briefly before they sleep, so paired decode is about 7% faster plain and 3% faster drafted on two M5 Ultras, with the same tokens; `TF_TP_STATS` prints where each exchange spends its time.
+
 - CUDA GLM vision: glm_vis_qkv sums through the shared warp_sum, with identical machine code. Thanks @lxman.
 
 - Inkling 2 Mini on CUDA: the expert plan before each MoE layer runs on one warp instead of one thread, writing the same bytes; prompt processing is about 13% faster on a GB10 with the same tokens (#5912).
