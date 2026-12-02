@@ -3,7 +3,15 @@ const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("sys");
 const abi = @import("abi.zig");
-pub const Error = error{ DriverUnavailable, MissingSymbol, HipFailed, Invalid, MappedHostProbeFailed };
+pub const Error = error{
+    DriverUnavailable,
+    MissingSymbol,
+    HipFailed,
+    Invalid,
+    MappedHostProbeFailed,
+    HostMappingUnsupported,
+    HostMemoryExhausted,
+};
 
 /// Prefer Windows' versioned runtimes because the unversioned driver DLL can carry an older ABI.
 const names: []const []const u8 = if (builtin.os.tag == .windows)

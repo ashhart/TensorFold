@@ -28,6 +28,49 @@ FP32 without changing their values. Activations stay BF16. Allow room for
 this storage, the vision tower, scratch buffers and each request's caches.
 Do not change checkpoint files or add quantization metadata.
 
+For the 1B LightOnOCR model on a discrete HIP GPU, `--embedding-residency host`
+keeps the dense FP32 embedding table in mapped pinned host memory and removes
+it from the device weight arena. The table is widened losslessly from the BF16
+checkpoint. The default keeps the embedding on the device. `--embedding-residency device`
+selects that placement explicitly. `--embedding-residency host` explicitly
+requests mapped host storage and refuses on unified memory or when its
+point-in-time host-memory estimate fails. `--embedding-residency auto` checks
+whether the device-resident plan fits the requested fixed `--parallel` count
+before choosing a placement. For adaptive parallelism, it keeps device storage
+when at least one stream fits and allows admission to choose the available
+count. If host admission or HIP mapping fails, auto refuses with the host result
+and the requested device-resident stream count.
+Host residency saves device memory, but embedding gathers and the tied output
+read cross the GPU link. Admission uses the shared mapped-host reserve
+`max(1 GiB, physical RAM / 32)` and the current `MemAvailable` value, with no
+separate pinned-memory cap. Process-local HIP `HostBuffer` usage is reported for
+diagnostics; `MemAvailable` already reflects existing pinned allocations, so
+they are not subtracted a second time. The HIP peak is the larger of loading
+(mapped table plus upload staging) and serving (mapped table, metadata, sampling
+and prompt-cache buffers), which accounts for the allocations held in each
+phase without summing buffers that are never live together.
+The standard server runs one active engine and closes it before an idle reload.
+This is a point-in-time estimate; it does not reserve pages against external
+processes or concurrent HIP allocations. The mapped embedding and later serving
+buffers can still fail if memory changes or HIP rejects a pin or mapping.
+
+The general HIP kernel contract probes mapped pinned memory. If that probe fails,
+it prints an N/A reason and omits only the mapped-memory cases. Run the strict
+host-offload contract on each GPU being qualified; it fails when mapping or a
+mapped allocation is unavailable. It compares tf_embed_dense and the tied
+tf_dense_rows projection against device-resident FP32 tables, including the
+production 151936-by-1024 output-head geometry:
+
+~~~sh
+zig build hip-host-offload-contract -Dhip=true -Dhip-arch=gfx1201 \
+  -Dhipcc=/opt/rocm/core/bin/hipcc -j4
+~~~
+
+This contract establishes mapped-versus-device placement equivalence; its FP32
+accumulation gate is N/A. Existing dense projection contracts cover arithmetic
+correctness. It does not replace whole-model parity, memory-footprint or
+performance qualification.
+
 ## Build and serve
 
 Use Zig 0.17.0 and the local HIP compiler. Select the target GPU architecture

@@ -136,6 +136,23 @@ pub fn steps(b: *std.Build, o: Options) void {
     pair_host.has_side_effects = true;
     o.test_step.dependOn(&pair_host.step);
     b.step("test-hip-pair-contract-host", "Paired projection simulation without uninitialized magnitude reads or GPU calls").dependOn(&pair_host.step);
+    const mapped_cleanup_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_mapped.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "hip", .module = o.host },
+            .{ .name = "core", .module = o.host.import_table.get("core").? },
+            .{ .name = "hip_controls", .module = controls(b, "", null, null) },
+        },
+    }) }));
+    o.test_step.dependOn(&mapped_cleanup_host.step);
+    const mapped_admission_host = b.addRunArtifact(b.addTest(.{ .root_module = o.host, .filters = &.{ "mapped host admission:", "mapped host kernel probe:" } }));
+    o.test_step.dependOn(&mapped_admission_host.step);
+    const mapped_cleanup = b.step("test-hip-mapped-cleanup-host", "Mapped HIP admission probes and cleanup failures without a device");
+    mapped_cleanup.dependOn(&mapped_cleanup_host.step);
+    mapped_cleanup.dependOn(&mapped_admission_host.step);
     const select_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_select.zig"),
         .target = b.graph.host,
@@ -334,6 +351,9 @@ pub fn steps(b: *std.Build, o: Options) void {
     const run = b.addRunArtifact(exe);
     const gates = "Every registered HIP kernel through the contract's gates on this GPU, each control red";
     b.step("hip-kernel-contract", gates).dependOn(&run.step);
+    const host_offload = b.addRunArtifact(exe);
+    host_offload.addArg("host-offload");
+    b.step("hip-host-offload-contract", "Strict mapped HIP embedding and tied-head contracts on this GPU").dependOn(&host_offload.step);
     const all = auditObjects(b, o.hipcc, .bringup);
     _ = all.addCopyFile(version_file, "gfx942/compiler-version.txt");
     const measured = auditObjects(b, o.hipcc, .measured);

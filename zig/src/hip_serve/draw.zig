@@ -97,11 +97,19 @@ pub const Drawer = struct {
         return rows * (8 + max_candidates * 6);
     }
 
+    /// Pinned bytes a drawer of rows and vocabulary holds while serving.
+    pub fn hostBytes(rows: usize, vocab: usize) !usize {
+        const scratch = try std.math.mul(usize, rows, 8 + max_candidates * 6);
+        const row = try std.math.mul(usize, vocab, 2);
+        const screen = try std.math.mul(usize, max_screen_rows, 4);
+        return std.math.add(usize, try std.math.add(usize, scratch, row), screen);
+    }
+
     pub fn init(gpa: std.mem.Allocator, d: *const hip.Runtime, dtype: sample.Dtype, vocab: usize, rows: usize) !Drawer {
         const bytes = deviceBytes(rows);
         const screen_off = std.mem.alignForward(usize, bytes, 4);
         var host = try hip.HostBuffer.alloc(d, screen_off + max_screen_rows * 4);
-        errdefer host.free();
+        errdefer host.freeOrExit();
         @memset(host.bytes[screen_off..][0 .. max_screen_rows * 4], 0);
         var dev = try hip.DeviceBuffer.alloc(d, bytes);
         errdefer dev.free();
@@ -109,9 +117,9 @@ pub const Drawer = struct {
     }
 
     pub fn deinit(w: *Drawer) void {
-        w.row.free();
+        w.row.freeOrExit();
         w.dev.free();
-        w.host.free();
+        w.host.freeOrExit();
     }
 
     /// Row r's offsets into the scratch of `stride` candidates a row, as byte counts: ks, argmax, ids, values.
@@ -354,4 +362,9 @@ test "Request.screenK certifies greedy and bounded top_k draws and falls back fo
     const pen_req: Request = .{ .sampling = null, .position = 0, .repetition = 1.1 };
     try std.testing.expectEqual(@as(?u32, null), pen_req.screenK());
     try std.testing.expect(!pen_req.isGreedy());
+}
+
+test "drawer pinned-host plan counts candidate scratch and one logits row" {
+    try std.testing.expectEqual(@as(usize, 698240), try Drawer.hostBytes(128, 151936));
+    try std.testing.expectError(error.Overflow, Drawer.hostBytes(std.math.maxInt(usize), 1));
 }

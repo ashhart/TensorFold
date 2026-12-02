@@ -18,6 +18,14 @@ pub const Stream = struct {
         try runtime.check(self.r.api.hipStreamSynchronize(self.handle));
     }
 
+    /// Complete queued work before releasing its buffers, falling back to a device-wide drain on stream error.
+    pub fn drain(self: Stream) void {
+        if (self.synchronize()) |_| return else |_| {}
+        if (runtime.check(self.r.api.hipDeviceSynchronize())) |_| return else |_| {}
+        std.log.err("HIP work did not drain; live resources cannot be freed", .{});
+        std.c._exit(1);
+    }
+
     /// True once every queued item has finished.
     pub fn done(self: Stream) runtime.Error!bool {
         return finished(self.r.api.hipStreamQuery(self.handle));

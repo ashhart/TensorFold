@@ -7,6 +7,10 @@ const mapped_host = @import("mapped_host.zig");
 const Launcher = @import("launches.zig").Launcher;
 const Stream = @import("stream.zig").Stream;
 
+fn mockErrorName(_: abi.Result) callconv(.c) ?[*:0]const u8 {
+    return "hipErrorInvalidValue";
+}
+
 const Mock = struct {
     const alias: usize = 4096;
     const Fault = enum { none, host_alloc, null_host, mapping, null_mapping, device_alloc, null_device, read, write, sync, sync_write, download, upload, mismatch_read, mismatch_write, noop_write };
@@ -28,6 +32,7 @@ const Mock = struct {
         mappings = 0;
         syncs = 0;
         var r: runtime.Runtime = undefined;
+        r.api.hipGetErrorName = mockErrorName;
         r.api.hipHostMalloc = hostAlloc;
         r.api.hipHostFree = hostFree;
         r.api.hipHostGetDevicePointer = mapping;
@@ -254,6 +259,7 @@ const KernelMock = struct {
         seen_count = 0;
         pending_sync_err = false;
         var r: runtime.Runtime = undefined;
+        r.api.hipGetErrorName = mockErrorName;
         r.api.hipHostMalloc = hostAlloc;
         r.api.hipHostFree = hostFree;
         r.api.hipHostGetDevicePointer = mapping;
