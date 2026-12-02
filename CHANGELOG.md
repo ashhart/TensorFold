@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `tools/bench_concurrent.py --mixed` reports a steady concurrent decode rate only when every requested stream was measured and all of them share an output window, and says how long that window was (`steady_overlap_s`).
+
 - Inkling 2 Mini on CUDA returns `logprobs` and `top_logprobs` for the first token and each verified row, from the same logits the token is drawn from; tokens are unchanged (#5210).
 
 - Server: `POST /v1/prompt_cache/flush` now refuses a caller that may not flush before reading its body, so a refused request with a body over 64 KiB is closed unread. A tokenizer.json nested deeper than 900 levels now fails to load with `TokenizerNestingTooDeep` instead of exhausting memory or the stack; real tokenizers load as before.
