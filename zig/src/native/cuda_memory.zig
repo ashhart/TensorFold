@@ -53,33 +53,11 @@ fn listed(io: std.Io, d: std.Io.Dir) !u64 {
     return total;
 }
 
-/// What /proc/meminfo says: MemTotal and MemAvailable in bytes (the page cache counts as available).
-pub const MemInfo = struct { total: u64, available: u64 };
-
-pub fn meminfo(text: []const u8) ?MemInfo {
-    var total: ?u64 = null;
-    var available: ?u64 = null;
-    var rows = std.mem.tokenizeScalar(u8, text, '\n');
-    while (rows.next()) |row| {
-        var words = std.mem.tokenizeAny(u8, row, ": \t");
-        const key = words.next() orelse continue;
-        const is_total = std.mem.eql(u8, key, "MemTotal");
-        if (!is_total and !std.mem.eql(u8, key, "MemAvailable")) continue;
-        const kib = std.fmt.parseInt(u64, words.next() orelse return null, 10) catch return null;
-        if (!std.mem.eql(u8, words.next() orelse return null, "kB") or words.next() != null) return null;
-        const bytes = std.math.mul(u64, kib, 1024) catch return null;
-        if (is_total) {
-            if (total != null) return null;
-            total = bytes;
-        } else {
-            if (available != null) return null;
-            available = bytes;
-        }
-    }
-    const t = total orelse return null;
-    const a = available orelse return null;
-    return if (t > 0 and a <= t) .{ .total = t, .available = a } else null;
-}
+/// Host availability helpers also used at the Gemma mapped-allocation boundary.
+pub const MemInfo = cuda.host_memory.MemInfo;
+pub const HostEmbeddingPlan = cuda.host_memory.HostEmbeddingPlan;
+pub const hostReserveBytes = cuda.host_memory.hostReserveBytes;
+pub const meminfo = cuda.host_memory.meminfo;
 
 /// MemAvailable plus the free pages parked on the per-CPU lists (`zones`, read after it), at most MemTotal.
 pub fn counting(m: MemInfo, zones: ?[]const u8) MemInfo {
@@ -112,36 +90,11 @@ pub fn hostCacheBudget(asked: ?f64, available: u64, room: u64, streams: u64, uni
     return if (unified) automaticCache(left, 8 << 30) else @min(8 << 30, available / 2);
 }
 
-/// What GlobalMemoryStatusEx says about physical memory, in bytes (Windows; null where the call fails).
-fn windowsMem() ?MemInfo {
-    var s: MemoryStatusEx = std.mem.zeroes(MemoryStatusEx);
-    s.dwLength = @sizeOf(MemoryStatusEx);
-    if (GlobalMemoryStatusEx(&s) == 0) return null;
-    return .{ .total = s.ullTotalPhys, .available = s.ullAvailPhys };
-}
-
-const BOOL = c_int;
-const MemoryStatusEx = extern struct {
-    dwLength: u32,
-    dwMemoryLoad: u32,
-    ullTotalPhys: u64,
-    ullAvailPhys: u64,
-    ullTotalPageFile: u64,
-    ullAvailPageFile: u64,
-    ullTotalVirtual: u64,
-    ullAvailVirtual: u64,
-    ullAvailExtendedVirtual: u64,
-};
-extern "kernel32" fn GlobalMemoryStatusEx(lpBuffer: *MemoryStatusEx) BOOL;
-
-/// A /proc file's text, streamed: procfs reports size 0, and a positional read (readFileAlloc) stops there.
-pub fn procText(a: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
-    var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
-    defer file.close(io);
-    var buf: [4096]u8 = undefined;
-    var r = file.readerStreaming(io, &buf);
-    return r.interface.allocRemaining(a, .limited(1 << 20)) catch null;
-}
+pub const hostMemoryInfo = cuda.host_memory.hostMemoryInfo;
+pub const admitHostEmbedding = cuda.host_memory.admitHostEmbedding;
+pub const admitHostLoad = cuda.host_memory.admitHostLoad;
+const windowsMem = cuda.host_memory.windowsMem;
+pub const procText = cuda.host_memory.procText;
 
 /// CUDA allocation room after the reserve and optional process-memory cap.
 pub const Pool = struct {

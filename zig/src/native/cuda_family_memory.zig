@@ -54,8 +54,32 @@ pub fn poolForCached(comptime windows: bool, comptime Host: type, a: Allocator, 
     return .{ .free = free, .total = total, .reserve = reserve, .limit = limit, .unified = unified, .parked = free -| measured.available };
 }
 
+/// A family's persistent mapped table and temporary mapped staging peak; absent hooks mean no host placement.
+pub fn hostEmbeddingPlan(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?budget.HostEmbeddingPlan {
+    if (@hasDecl(F, "hostEmbeddingPlan")) {
+        const p = F.hostEmbeddingPlan(a, io, o) catch |err| {
+            problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot plan mapped host embedding ({s})", .{@errorName(err)});
+            return null;
+        };
+        return .{ .persistent = p.persistent, .staging = p.staging };
+    }
+    const persistent = if (@hasDecl(F, "hostEmbeddingWeightBytes")) F.hostEmbeddingWeightBytes(a, io, o) catch |err| {
+        problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size mapped host embedding ({s})", .{@errorName(err)});
+        return null;
+    } else 0;
+    const staging = if (@hasDecl(F, "hostEmbeddingPinnedStageBytes")) F.hostEmbeddingPinnedStageBytes(a, io, o) catch |err| {
+        problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size mapped host staging ({s})", .{@errorName(err)});
+        return null;
+    } else 0;
+    return .{ .persistent = persistent, .staging = staging };
+}
+
+/// Shared arithmetic for mapped host allocations; this is a preflight, not a reservation of host RAM.
+pub const admitHostEmbedding = budget.admitHostEmbedding;
+pub const admitHostLoad = budget.admitHostLoad;
+
 /// `F`'s weight bytes on this rank: tensors or files, a split's share, a tower beside; null if tensors are unreadable.
-pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?u64 {
+pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8, host: budget.HostEmbeddingPlan) !?u64 {
     // a family that counts some formats by tensor (`textWeightBytes`, null for the rest) before the files
     const counted: ?u64 = if (@hasDecl(F, "textWeightBytes")) F.textWeightBytes(a, io, o.dir) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "cannot read checkpoint tensor sizes ({s})", .{@errorName(err)});
@@ -72,7 +96,140 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size this rank's weights ({s})", .{@errorName(err)});
         return null;
     } else whole;
-    return text + try @import("cuda_vision_offer.zig").weightBytes(F, a, io, o);
+    const total = std.math.add(u64, text, try @import("cuda_vision_offer.zig").weightBytes(F, a, io, o)) catch {
+        problem.* = "checkpoint device weight estimate overflows 64-bit byte accounting";
+        return null;
+    };
+    if (host.persistent > total) {
+        problem.* = "mapped host embedding estimate exceeds total checkpoint weight estimate; refusing CUDA admission";
+        return null;
+    }
+    return total - host.persistent;
+}
+
+/// The family-specific load-stage estimate participates in admission before any weights are loaded.
+pub fn loadStageBytes(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?u64 {
+    if (!@hasDecl(F, "hostEmbeddingStageBytes")) return 0;
+    return F.hostEmbeddingStageBytes(a, io, o) catch |err| {
+        problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size the family load staging ({s})", .{@errorName(err)});
+        return null;
+    };
+}
+
+/// Refuse a checkpoint before loading if resident weights and their largest staging buffer exceed the pool.
+pub fn admitLoad(a: Allocator, weight_bytes: u64, stage: u64, pool_: budget.Pool, held: u64, problem: *[]const u8) !bool {
+    const total = std.math.add(u64, weight_bytes, stage) catch {
+        problem.* = "checkpoint weights plus CUDA packing staging overflow byte accounting; refusing CUDA admission";
+        return false;
+    };
+    const room_ = pool_.room(held);
+    if (total <= room_) return true;
+    problem.* = if (stage > 0)
+        try std.fmt.allocPrint(a, "the checkpoint's {d:.1} GiB of resident weights plus {d:.2} GiB of packing staging need {d:.2} GiB during load, but the CUDA budget grants {d:.1} GiB ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free device memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(weight_bytes), toGib(stage), toGib(total), toGib(room_), toGib(pool_.free), toGib(pool_.reserve), if (pool_.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" })
+    else
+        try std.fmt.allocPrint(a, "the checkpoint's {d:.1} GiB of weights do not fit the {d:.1} GiB the CUDA memory budget grants ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free device memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(weight_bytes), toGib(room_), toGib(pool_.free), toGib(pool_.reserve), if (pool_.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" });
+    return false;
+}
+
+test "CUDA load admission accepts exact fits and refuses every byte below them" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const p: budget.Pool = .{ .free = 120, .total = 120, .reserve = 0, .limit = null, .unified = false };
+    const Case = struct { weights: u64, stage: u64, room: u64, accept: bool };
+    for ([_]Case{
+        .{ .weights = 100, .stage = 0, .room = 100, .accept = true },
+        .{ .weights = 100, .stage = 0, .room = 99, .accept = false },
+        .{ .weights = 100, .stage = 20, .room = 120, .accept = true },
+        .{ .weights = 100, .stage = 20, .room = 119, .accept = false },
+        .{ .weights = 80, .stage = 10, .room = 90, .accept = true },
+        .{ .weights = 80, .stage = 10, .room = 89, .accept = false },
+    }) |case| {
+        var problem: []const u8 = "";
+        var pool_ = p;
+        pool_.free = case.room;
+        try std.testing.expectEqual(case.accept, try admitLoad(arena.allocator(), case.weights, case.stage, pool_, 0, &problem));
+    }
+    var problem: []const u8 = "";
+    try std.testing.expect(!(try admitLoad(arena.allocator(), std.math.maxInt(u64), 1, p, 0, &problem)));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "overflow") != null);
+}
+
+test "host placement hooks default to device, return pinned plan bytes, and explain format refusal" {
+    const NoHooks = struct {};
+    const Hooked = struct {
+        pub fn hostEmbeddingWeightBytes(_: Allocator, _: std.Io, _: api.Open) !u64 {
+            return 90;
+        }
+        pub fn hostEmbeddingPinnedStageBytes(_: Allocator, _: std.Io, _: api.Open) !u64 {
+            return 10;
+        }
+        pub fn hostEmbeddingStageBytes(_: Allocator, _: std.Io, _: api.Open) !u64 {
+            return 30;
+        }
+    };
+    const Placement = struct {
+        pub fn hostEmbeddingPlan(_: Allocator, _: std.Io, o: api.Open) !budget.HostEmbeddingPlan {
+            return if (o.embedding_residency == .host) .{ .persistent = 90, .staging = 10 } else .{};
+        }
+    };
+    const Unsupported = struct {
+        pub const explains_open = true;
+        pub fn hostEmbeddingPlan(_: Allocator, _: std.Io, _: api.Open) !budget.HostEmbeddingPlan {
+            return error.UnsupportedHostFormat;
+        }
+        pub fn explain(_: ?[]const u8, err: anyerror) ?[]const u8 {
+            return if (err == error.UnsupportedHostFormat) "host placement supports packed affine-4 only" else null;
+        }
+    };
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const o: api.Open = .{ .dir = "d", .model_type = "m" };
+    var problem: []const u8 = "";
+    try std.testing.expectEqual(@as(u64, 0), (try loadStageBytes(NoHooks, a, std.testing.io, o, &problem)).?);
+    const empty = (try hostEmbeddingPlan(NoHooks, arena.allocator(), std.testing.io, o, &problem)).?;
+    try std.testing.expectEqual(@as(u64, 0), try empty.peak());
+    const hooked = (try hostEmbeddingPlan(Hooked, arena.allocator(), std.testing.io, o, &problem)).?;
+    try std.testing.expectEqual(@as(u64, 90), hooked.persistent);
+    try std.testing.expectEqual(@as(u64, 10), hooked.staging);
+    try std.testing.expectEqual(@as(u64, 30), (try loadStageBytes(Hooked, arena.allocator(), std.testing.io, o, &problem)).?);
+    const device = (try hostEmbeddingPlan(Placement, arena.allocator(), std.testing.io, o, &problem)).?;
+    try std.testing.expectEqual(@as(u64, 0), try device.peak());
+    const host_opt_in = (try hostEmbeddingPlan(Placement, arena.allocator(), std.testing.io, .{ .dir = "d", .model_type = "m", .embedding_residency = .host }, &problem)).?;
+    try std.testing.expectEqual(@as(u64, 100), try host_opt_in.peak());
+    try std.testing.expect(try admitHostLoad(a, std.testing.io, empty, false, &problem));
+    problem = "";
+    try std.testing.expect((try hostEmbeddingPlan(Unsupported, a, std.testing.io, o, &problem)) == null);
+    try std.testing.expectEqualStrings("host placement supports packed affine-4 only", problem);
+}
+
+test "pinned host admission keeps the reserve, counts both buffers, and does not double-count current pins" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const g: u64 = 1 << 30;
+    const host: budget.MemInfo = .{ .total = 32 * g, .available = 10 * g };
+    const plan: budget.HostEmbeddingPlan = .{ .persistent = 8 * g, .staging = g };
+    var problem: []const u8 = "";
+    try std.testing.expect(try admitHostEmbedding(arena.allocator(), plan, host, 8 * g, false, &problem));
+    try std.testing.expect(!(try admitHostEmbedding(arena.allocator(), .{ .persistent = 8 * g, .staging = g + 1 }, host, 8 * g, false, &problem)));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "already pinned") != null);
+    try std.testing.expect(!(try admitHostEmbedding(arena.allocator(), plan, host, 0, true, &problem)));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "unified memory") != null);
+    try std.testing.expect(!(try admitHostEmbedding(arena.allocator(), .{ .persistent = std.math.maxInt(u64), .staging = 1 }, host, 0, false, &problem)));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "overflows") != null);
+}
+
+test "weight placement refuses a mapped table larger than all estimated checkpoint weights" {
+    const TooSmall = struct {
+        pub fn tensorWeightBytes(_: Allocator, _: std.Io, _: []const u8, _: bool) !u64 {
+            return 50;
+        }
+    };
+    var problem: []const u8 = "";
+    const got = try weights(TooSmall, std.testing.allocator, std.testing.io, .{ .dir = "unused", .model_type = "test" }, &problem, .{ .persistent = 51 });
+    try std.testing.expectEqual(@as(?u64, null), got);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "exceeds total checkpoint") != null);
 }
 
 /// `F.weightShare`, plain bytes or an error union (a family whose split settings can be refused).
@@ -153,7 +310,7 @@ test "weight-files admission: an unreadable named shard refuses before family lo
     var path: [64]u8 = undefined;
     const dir = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     var problem: []const u8 = "";
-    const got = try weights(struct {}, a, io, .{ .dir = dir, .model_type = "test" }, &problem);
+    const got = try weights(struct {}, a, io, .{ .dir = dir, .model_type = "test" }, &problem, .{});
     defer if (problem.len > 0) a.free(problem);
     try std.testing.expectEqual(@as(?u64, null), got);
     try std.testing.expect(std.mem.indexOf(u8, problem, "refusing CUDA admission") != null);
