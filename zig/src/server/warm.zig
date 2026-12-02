@@ -41,8 +41,9 @@ pub fn echoesReasoning(messages: Value) bool {
 }
 
 /// Prefill the conversation, the reply as its client will send it back and the next turn's opening (warm_turns).
-pub fn reply(srv: *Server, input: chat.Input, message: Value, reasoning: ?[]const u8, thinking: bool, effort: ?[]const u8, prompt_len: usize) void {
+pub fn reply(srv: *Server, input: chat.Input, message: Value, reasoning: ?[]const u8, thinking: bool, effort: ?[]const u8, prompt_len: usize, structured: bool) void {
     if (!srv.info.warm_turns or input.prompt != null or input.messages != .array) return;
+    if (structured and srv.info.structured_states == .own) return; // its next turn reads states this pass cannot keep
     start(srv, input, message, reasoning, thinking, effort, prompt_len) catch |e| log.line("next turn: no background prefill ({s})", .{@errorName(e)});
 }
 
