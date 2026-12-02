@@ -21,18 +21,22 @@ const headlessImport = find((node) => ts.isImportDeclaration(node) && ts.isStrin
 const printer = ts.createPrinter()
 const readySource = ts.transpileModule(`${printer.printNode(ts.EmitHint.Unspecified, headlessImport, tree)}\nreturn (${printer.printNode(ts.EmitHint.Unspecified, readyCallback, tree)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
 const bootOptions = (readyCallback.body as ts.CallExpression).arguments[0] as ts.ObjectLiteralExpression
-const collaboratorNames = bootOptions.properties.flatMap((property) => ts.isShorthandPropertyAssignment(property) ? [property.name.text] : [])
+const collaboratorNames = bootOptions.properties.flatMap((property) => {
+  if (ts.isShorthandPropertyAssignment(property)) return [property.name.text]
+  return ts.isPropertyAssignment(property) && ts.isIdentifier(property.initializer) ? [property.initializer.text] : []
+})
 collaboratorNames.push('agent', 'workspaceApi', 'appWindowApi', 'desktopModeRuntime', 'automationApi', 'botPollingApi', 'jobControlApi')
 const parameterNames = [...new Set(collaboratorNames)].filter((name) => !['HEADLESS_MODE', 'headlessBootstrapMessages', 'prepareHeadlessRemoteControl'].includes(name))
 const inert: (...args: unknown[]) => unknown = new Proxy((..._args: unknown[]) => {}, { get: () => inert })
-type CapturedBoot = { HEADLESS_MODE: boolean; prepareHeadlessRemoteControl: typeof prepareHeadlessRemoteControl; headlessBootstrapMessages: typeof headlessBootstrapMessages }
+const recoverInterruptedConnectorDeliveries = async () => {}
+type CapturedBoot = { HEADLESS_MODE: boolean; prepareHeadlessRemoteControl: typeof prepareHeadlessRemoteControl; headlessBootstrapMessages: typeof headlessBootstrapMessages; recoverConnectorDeliveries: typeof recoverInterruptedConnectorDeliveries }
 function captureReadyCallback(headless: boolean, bootAppState: (deps: CapturedBoot) => unknown) {
   const load = (specifier: string) => {
     assert.equal(specifier, './main/host/headless-bootstrap')
     return { headlessBootstrapMessages, prepareHeadlessRemoteControl }
   }
   return new Function('require', 'exports', 'bootAppState', 'HEADLESS_MODE', ...parameterNames, readySource)(
-    load, {}, bootAppState, headless, ...parameterNames.map(() => inert),
+    load, {}, bootAppState, headless, ...parameterNames.map((name) => name === 'recoverInterruptedConnectorDeliveries' ? recoverInterruptedConnectorDeliveries : inert),
   ) as () => unknown
 }
 for (const headless of [false, true]) {
@@ -42,6 +46,7 @@ for (const headless of [false, true]) {
   assert.equal(boots[0].HEADLESS_MODE, headless, 'app-ready preserves GUI/headless boot selection')
   assert.equal(boots[0].prepareHeadlessRemoteControl, prepareHeadlessRemoteControl)
   assert.equal(boots[0].headlessBootstrapMessages, headlessBootstrapMessages, 'app-ready resolves the imported bootstrap messages instead of a free identifier')
+  assert.equal(boots[0].recoverConnectorDeliveries, recoverInterruptedConnectorDeliveries, 'app-ready wires the durable interrupted-send recovery callback')
 }
 const registration = compile(find((node) => ts.isCallExpression(node) && node.expression.getText(tree) === 'app.on' && node.arguments[0]?.getText(tree) === "'before-quit'"))
 const resume = compile(find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'resumeAfterFailedQuit'))
