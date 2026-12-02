@@ -23,9 +23,21 @@ pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
     if (srv.idle_manager) |m| {
         m.readStatus(srv, &status, &.{}); // the manager lock guards the read: no closed-engine race with a park
     } else srv.engine.status(&status, &.{});
-    if (!status.healthy) return conn.sendJson(503, "{\"status\": \"unavailable\"}");
+    if (!status.healthy) return unavailable(conn, a, status);
     if (srv.keys) |k| if (k.enabled()) return conn.sendJson(200, "{\"status\": \"ok\"}");
-    routes.sendValue(conn, a, 200, try openHealth(srv, a, false));
+    const body = try openHealth(srv, a, false);
+    const ready = std.mem.eql(u8, body.strField("status") orelse "", "ok");
+    routes.sendValue(conn, a, if (ready) 200 else 503, body);
+}
+
+fn unavailable(conn: *Conn, a: Allocator, status: api.Status) !void {
+    if (status.failure) |why| {
+        const o = try json.newObject(a);
+        try o.put(a, "status", .{ .string = "unavailable" });
+        try o.put(a, "error", .{ .string = why });
+        return routes.sendValue(conn, a, 503, .{ .object = o });
+    }
+    return conn.sendJson(503, "{\"status\": \"unavailable\"}");
 }
 
 /// The open health body: model, lanes, memory and live counts, then whichever of release, backend and GPU it knows.
@@ -49,6 +61,8 @@ pub fn openHealth(srv: *Server, a: Allocator, reset_peak: bool) !Value {
         srv.engine.status(&status, &.{});
         device = srv.engine.memory(reset_peak);
     }
+    if (!status.healthy) try o.put(a, "status", .{ .string = "unavailable" });
+    if (status.failure) |why| try o.put(a, "error", .{ .string = why });
     try o.put(a, "warming", .{ .bool = status.warming }); // a parked stub reports unhealthy: warming false, honestly
     const memory = try json.newObject(a);
     if (device) |mem| {

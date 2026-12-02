@@ -3,7 +3,6 @@ const std = @import("std");
 const process = @import("process_memory.zig");
 const resident = @import("process_resident.zig");
 const api = @import("engine_api");
-
 const prefix = "tensorfold:";
 /// Upper edges shared by the request and time-to-first-token histograms; +Inf is added when rendered.
 pub const buckets = [_]f64{ 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0 };
@@ -196,6 +195,7 @@ pub const Metrics = struct {
             try family(w, "requests_total", "counter", "HTTP replies by API key label and status.");
             for (requests) |r| try w.print("{s}requests_total{{key=\"{s}\",status=\"{d}\"}} {d}\n", .{ prefix, r.key, r.status, r.count });
         }
+        try @import("peer_metrics.zig").write(w, status);
         try gauge(w, "requests_running", "gauge", "Requests in prefill or decode.", status.running);
         try gauge(w, "requests_waiting", "gauge", "Requests queued or held until a lane is free.", status.waiting);
         try gauge(w, "generation_tokens_running", "gauge", "Generated tokens held by live streams.", status.generation_tokens);

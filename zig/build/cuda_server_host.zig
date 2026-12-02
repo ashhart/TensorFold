@@ -14,6 +14,11 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         .link_libc = true,
         .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template }, .{ .name = "living", .module = mods.living }, .{ .name = "core", .module = mods.core } },
     });
+    const pair_fabric = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = host, .link_libc = true });
+    pair_fabric.addImport("verbs", @import("tp.zig").verbsModule(b, host, .debug));
+    const pair_server = b.createModule(.{ .root_source_file = b.path("zig/pair_health_tests.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template }, .{ .name = "living", .module = mods.living }, .{ .name = "core", .module = mods.core }, .{ .name = "fabric", .module = pair_fabric }, .{ .name = "lanes", .module = mods.lanes } } });
+    _ = @import("server.zig").addTo(b, pair_server, host, .debug);
+    b.step("test-pair-health-host", "Pair failure status, public health and follower owner shutdown without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair_server, .filters = &.{"pair failure:"} })).step);
     const server_json = @import("server.zig").addTo(b, server_tests, host, .debug);
     @import("rank_secret_host.zig").cliTests(b, host, server_tests);
     const confidential_cli = b.createModule(.{

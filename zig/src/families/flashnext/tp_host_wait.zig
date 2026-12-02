@@ -1,4 +1,5 @@
 const std = @import("std");
+const failure = @import("../../core/peer_failure.zig");
 const words = @import("fabric").words;
 const poll = @import("tp_poll.zig");
 
@@ -6,10 +7,16 @@ pub const State = struct {
     failed: *const std.atomic.Value(bool),
     quitting: *const std.atomic.Value(bool),
     stop: *const std.atomic.Value(bool),
+    peer: ?failure.Probe = null,
+    cause: ?*const std.atomic.Value(u32) = null,
 
-    pub fn check(s: State) error{ TpPeerFailed, TpStopping }!void {
-        if (s.failed.load(.acquire)) return error.TpPeerFailed;
+    pub fn check(s: State) !void {
+        if (s.failed.load(.acquire)) {
+            const code = if (s.cause) |cause| cause.load(.acquire) else 0;
+            return failure.cause(code, error.TpPeerFailed);
+        }
         if (s.quitting.load(.acquire) or s.stop.load(.acquire)) return error.TpStopping;
+        if (s.peer) |peer| if (peer.down(peer.ctx)) return error.TpPeerSilent;
     }
 };
 

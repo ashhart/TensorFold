@@ -103,6 +103,11 @@ const Metal = struct {
 const Sync = @import("src/families/flashnext/tp_sync.zig").Session(Metal, Clock);
 const seam = @import("src/families/flashnext/tp_sync_exchange.zig");
 const Fake = struct {
+    pub const failure_default = error.TpPeerFailed;
+    pub const silent_error = error.TpPeerSilent;
+    failure_code: std.atomic.Value(u32) = .init(0),
+    peer_probe: ?@import("src/core/peer_failure.zig").Probe = null,
+
     stats: bool = false,
     rank: u32 = 0,
     sync: Sync = .{ .event = .{}, .active = true },

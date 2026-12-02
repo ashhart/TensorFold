@@ -4,6 +4,8 @@ const platform = @import("sys");
 const mtl = @import("metal");
 const fabric = @import("fabric");
 const sync_exchange = @import("tp_sync_exchange.zig");
+const failure = @import("../../core/peer_failure.zig");
+const request_wait = @import("tp_request_wait.zig");
 const host_wait = @import("tp_host_wait.zig");
 const tp_seq = @import("tp_seq.zig");
 const D = 2560;
@@ -108,6 +110,14 @@ pub const Write = @import("tp_job.zig").Write;
 const Job = @import("tp_job.zig").Job;
 const JOBS = 1024;
 pub const Tp2 = struct {
+    pub const failure_default = error.TpPeerFailed;
+    pub const silent_error = error.TpPeerSilent;
+    pub const failureName = failure.name;
+    pub const quarantine = failure.note;
+    pub const healthSource = failure.health;
+    failure_code: std.atomic.Value(u32) = .init(0),
+    follower_done: std.atomic.Value(bool) = .init(false),
+    peer_probe: ?failure.Probe = null,
     sync: @import("tp_sync.zig").Session(mtl, sync_exchange.Clock) = .{},
     sync_queue: ?mtl.Queue = null,
     owned: @import("../../core/owned.zig").Owner(mtl) = .{},
@@ -176,6 +186,7 @@ pub const Tp2 = struct {
             .rank = s.rank,
             .peer = 1 - s.rank,
             .ep = ep,
+            .peer_probe = failure.probe(ep),
             .rd = rd,
             .win = win,
             .wbuf = try owned.keep(gpa, try device.bufferNoCopy(win.ptr, win.len, opts)),
@@ -191,7 +202,10 @@ pub const Tp2 = struct {
             .ids_pipe = try owned.keep(gpa, try mtl.Pipeline.init(device, lib_m, "tp_ids", false)),
             .jobs = try gpa.alloc(Job, JOBS),
         };
-        if (host_sync) t.sync.event = try owned.keep(gpa, try device.sharedEvent());
+        if (host_sync) {
+            t.sync.event = try owned.keep(gpa, try device.sharedEvent());
+            t.sync.guard = failure.state(t, host_wait.State);
+        }
         t.owned = owned;
         errdefer gpa.free(t.jobs);
         t.one.slice(i32, 1)[0] = 1;
@@ -355,9 +369,14 @@ pub const Tp2 = struct {
     }
     /// The host side alone: copy `writes` and signal now (after a command buffer has completed).
     pub fn sendNow(t: *Tp2, writes: []const Write, flag: usize, value: u64) !void {
-        return @import("tp_sync_exchange.zig").sendNow(t, writes, flag, value);
+        try failure.check(t);
+        return sync_exchange.sendNow(t, writes, flag, value) catch |err| {
+            failure.note(t, err);
+            return err;
+        };
     }
     pub fn writeNow(t: *Tp2, writes: []const Write, flag: usize, value: u64) !void {
+        try failure.check(t);
         for (writes, 0..) |w, j| {
             if (j + 1 == writes.len) try t.rd.write2Signal(t.peer, w.dst, w.src[0..w.len], &.{}, flag, value) else try t.rd.write(t.peer, w.dst, w.src[0..w.len]);
         }
@@ -365,6 +384,7 @@ pub const Tp2 = struct {
     }
     /// Served, rank 0: hand rank 1 the next request (`head` then the prompt's tokens) in one message.
     pub fn sendRequest(t: *Tp2, head: []const u8, prompt: []const u32) !void {
+        try failure.check(t);
         if (head.len > 64 or prompt.len > REQ_TOKENS) return error.TpRequestTooLarge;
         t.req += 1;
         var h64: [64]u8 = @splat(0);
@@ -381,43 +401,19 @@ pub const Tp2 = struct {
     }
     /// Served, rank 0: rank 1's answer for the request just sent: true when it restored the same resume state.
     pub fn waitAck(t: *Tp2) !bool {
-        const t0 = platform.c.mach_absolute_time();
-        while (true) {
-            const v = @atomicLoad(u64, t.word64(ACK_FLAG), .acquire);
-            if (v >> 1 >= t.req) return v >> 1 == t.req and v & 1 != 0;
-            if (platform.c.mach_absolute_time() - t0 > 7_200_000_000) return error.TpPeerSilent; // 300 s: rank 1 may still be loading
-            std.atomic.spinLoopHint();
-        }
+        return request_wait.ack(t, ACK_FLAG);
     }
     /// Served, rank 1, between requests: whether rank 0 has written one this Mac has not taken (or the wait is ending).
-    pub fn requestWaiting(t: *const Tp2) bool {
-        return t.quitting.load(.acquire) or @atomicLoad(u64, t.word64(REQ_FLAG), .acquire) > t.req;
+    pub fn requestWaiting(t: *Tp2) bool {
+        return request_wait.waiting(t, REQ_FLAG);
     }
-    /// Served, rank 1: wait for rank 0's next request (64-byte head + prompt tokens); null when `quitting` ends wait.
-    pub fn waitRequest(t: *Tp2) ?struct { head: *const [64]u8, tokens: [*]const u32 } {
-        t.req += 1;
-        if (t.sync.event != null) {
-            host_wait.wait(t.word64(REQ_FLAG), t.req, .{ .failed = &t.failed, .quitting = &t.quitting, .stop = &t.stop }, 300 * std.time.ns_per_s) catch |err| {
-                t.sync.failure = err;
-                std.log.warn("TP request wait refused: {s}", .{@errorName(err)});
-                t.failed.store(true, .release);
-                return null;
-            };
-            return .{ .head = @ptrCast(t.win.ptr + REQ), .tokens = @ptrCast(@alignCast(t.win.ptr + REQ + 64)) };
-        }
-        var spins: usize = 0;
-        while (@atomicLoad(u64, t.word64(REQ_FLAG), .acquire) < t.req) {
-            if (t.quitting.load(.acquire)) return null;
-            spins += 1;
-            if (spins > 100_000) { // idle: back off
-                const ts: platform.c.timespec = .{ .sec = 0, .nsec = 50_000 };
-                _ = platform.c.nanosleep(&ts, null);
-            } else std.atomic.spinLoopHint();
-        }
-        return .{ .head = @ptrCast(t.win.ptr + REQ), .tokens = @ptrCast(@alignCast(t.win.ptr + REQ + 64)) };
+    /// Rank one ends its wait by name when the transport reports the lead gone.
+    pub fn waitRequest(t: *Tp2) !?request_wait.Request {
+        return request_wait.wait(t, REQ_FLAG, REQ);
     }
     /// A step both ranks take in order: rank 0's stop reaches rank 1, so both end together; rank 1 waits.
     pub fn agree(t: *Tp2, quit: bool, depth: u32) !struct { quit: bool, depth: u32 } {
+        try failure.check(t);
         t.ctrl += 1;
         if (t.rank == 0) {
             try t.rd.signal(t.peer, CTRL_FLAG, (t.ctrl << 6) | (@as(u64, depth & 31) << 1) | @intFromBool(quit));
@@ -425,17 +421,18 @@ pub const Tp2 = struct {
         }
         const t0 = platform.c.mach_absolute_time();
         while (true) {
+            try failure.check(t);
             const v = @atomicLoad(u64, t.word64(CTRL_FLAG), .acquire);
             if (v >> 6 >= t.ctrl) return .{ .quit = quit or (v >> 6 == t.ctrl and v & 1 != 0), .depth = @intCast((v >> 1) & 31) };
-            if (platform.c.mach_absolute_time() - t0 > 240_000_000) return error.TpPeerSilent; // 10 s
+            if (platform.c.mach_absolute_time() - t0 > 240_000_000) return failure.timeout(t); // 10 s
             std.atomic.spinLoopHint();
         }
     }
     /// The host waits until the window's word at `off` reaches `value`.
     pub fn hostWait(t: *Tp2, off: usize, value: u64) !void {
         if (t.trace) std.debug.print("TP rank{d} host waits for word {d} >= {d} (now {d})\n", .{ t.rank, off, value, @atomicLoad(u64, t.word64(off), .acquire) });
-        host_wait.wait(t.word64(off), value, .{ .failed = &t.failed, .quitting = &t.quitting, .stop = &t.stop }, 10 * std.time.ns_per_s) catch |err| {
-            if (err != error.TpStopping) t.failed.store(true, .release);
+        host_wait.wait(t.word64(off), value, .{ .failed = &t.failed, .quitting = &t.quitting, .stop = &t.stop, .peer = t.peer_probe, .cause = &t.failure_code }, 10 * std.time.ns_per_s) catch |err| {
+            if (err != error.TpStopping) failure.note(t, err);
             return err;
         };
         if (t.trace) std.debug.print("TP rank{d} word {d} reached {d}\n", .{ t.rank, off, value });
@@ -459,13 +456,19 @@ pub const Tp2 = struct {
         const flag = t.word64(FLAG);
         var seq = first;
         var want: u64 = 0; // the last exchange sent, and when (0: none yet)
+        var probe_at: u64 = 0;
         var want_at: u64 = 0;
         while (true) {
             var w = @atomicLoad(u32, posted, .acquire);
             while (!postReached(w, seq) or !reached(t.queued.load(.acquire), seq)) {
                 if (t.stop.load(.acquire)) return;
+                const now = platform.c.mach_absolute_time();
+                if (now -% probe_at >= 24_000) {
+                    probe_at = now;
+                    if (failure.poll(t, flag, @truncate(want))) |err| t.fail(seq, err);
+                }
                 if (want_at > 0 and !reached(@truncate(@atomicLoad(u64, flag, .acquire)), @truncate(want)) and !t.failed.load(.acquire) and platform.c.mach_absolute_time() - want_at > 240_000_000) { // 10 s of 24 MHz ticks
-                    t.fail(seq, error.PeerSilent);
+                    t.fail(seq, error.TpPeerSilent);
                     t.land(want);
                 }
                 std.atomic.spinLoopHint();
@@ -518,7 +521,7 @@ pub const Tp2 = struct {
     }
     fn fail(t: *Tp2, seq: u32, err: anyerror) void {
         std.log.err("TP=2 rank {d}: sequence {d} failed: {s}", .{ t.rank, seq, @errorName(err) });
-        t.failed.store(true, .release);
+        failure.note(t, err);
     }
 };
 
