@@ -10,8 +10,10 @@ const admission = @import("model_switch_admission.zig");
 const switch_text = @import("model_switch_text.zig");
 const Generation = @import("model_switch_generation.zig").Generation;
 const stage_mod = @import("model_switch_stage.zig");
-const cancel_ids = @import("cancel_ids.zig");
+const plan_cache = @import("model_switch_plan_cache.zig");
+const auth_scope = @import("auth_scope.zig");
 const auth_scope_reply = @import("auth_scope_reply.zig");
+const cancel_ids = @import("cancel_ids.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
 const Allocator = std.mem.Allocator;
@@ -37,6 +39,9 @@ pub const State = enum(u8) {
 /// The words a straggler's reply ends with at the drain's deadline.
 pub const cancel_reason = "cancelled by model switch";
 pub const default_drain_s: u64 = 120;
+/// The ceiling `TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` enforces at startup; `settle` never waits past it.
+pub const max_drain_s: u64 = 600;
+pub const max_model_bytes: usize = 4096;
 /// The drain's straggler polls after the halt, as the restart drain's 100 × 20 ms.
 const straggler_polls: u32 = 100;
 
@@ -89,6 +94,10 @@ pub const Switch = struct {
     plan: ?api.Plan = null,
     /// TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S, read once at startup.
     drain_s: u64 = default_drain_s,
+    /// A failed drain's cooldown: no switch is accepted until this instant (0: none).
+    cooldown_until_ns: std.atomic.Value(i64) = .init(0),
+    /// The planner's last answer per candidate folder and folder stamp, bounded to a few entries.
+    cache: plan_cache.Cache = .{},
     readings: Readings = .{},
     /// The last failed step's words; empty while ready.
     problem: []const u8 = "",
@@ -114,10 +123,42 @@ fn setState(sw: *Switch, s: State) void {
 }
 
 /// Copies `text` into the switch's own buffer: the words outlive the request arena and the candidate scratch.
-fn setProblem(sw: *Switch, text: []const u8) void {
-    const n = @min(text.len, sw.problem_buf.len);
+pub fn setProblem(sw: *Switch, text: []const u8) void {
+    const n = utf8Cut(text, sw.problem_buf.len);
     @memcpy(sw.problem_buf[0..n], text[0..n]);
     sw.problem = sw.problem_buf[0..n];
+}
+
+/// The byte length of `text` after cutting to `max`, backed up past a multi-byte sequence that would split.
+pub fn utf8Cut(text: []const u8, max: usize) usize {
+    var n = @min(text.len, max);
+    while (n > 0 and n < text.len and (text[n] & 0xC0) == 0x80) n -= 1;
+    return n;
+}
+
+/// `text` as one log line: control characters, quotes and backslashes escaped, capped so a caller cannot flood it.
+pub fn escapeLog(a: Allocator, text: []const u8) []const u8 {
+    const cap = 512;
+    var out: std.ArrayList(u8) = .empty;
+    for (text) |ch| {
+        if (out.items.len >= cap) break;
+        switch (ch) {
+            '\n' => out.appendSlice(a, "\\n") catch return "<unprintable>",
+            '\r' => out.appendSlice(a, "\\r") catch return "<unprintable>",
+            '\t' => out.appendSlice(a, "\\t") catch return "<unprintable>",
+            '"', '\\' => {
+                out.append(a, '\\') catch return "<unprintable>";
+                out.append(a, ch) catch return "<unprintable>";
+            },
+            0...8, 11, 12, 14...0x1f, 0x7f => {
+                var buf: [4]u8 = undefined;
+                out.appendSlice(a, std.fmt.bufPrint(&buf, "\\x{x:0>2}", .{ch}) catch return "<unprintable>") catch return "<unprintable>";
+            },
+            else => out.append(a, ch) catch return "<unprintable>",
+        }
+    }
+    if (text.len > cap) out.appendSlice(a, "...") catch {};
+    return out.items;
 }
 
 /// Ends the attempt with `text` as its standing problem, published under the switch's lock.
@@ -141,8 +182,24 @@ pub fn allows(sw: *const Switch, target: []const u8) bool {
     // the served name (`--name`, a folder's basename) is never consulted: it is not a way into hub.resolve
     if (sw.startup_model.len > 0 and std.mem.eql(u8, target, sw.startup_model)) return true;
     if (sw.startup_dir.len > 0 and std.mem.eql(u8, target, sw.startup_dir)) return true;
+    return listed(sw, target);
+}
+
+/// Whether the operator named `target` itself with `--allow-switch`.
+pub fn listed(sw: *const Switch, target: []const u8) bool {
     for (sw.targets) |allowed| if (std.mem.eql(u8, target, allowed)) return true;
     return false;
+}
+
+/// Whether a resolved folder is a newer snapshot of the startup spelling that the operator never named.
+pub fn snapshotMoved(sw: *const Switch, model: []const u8, resolved: []const u8) bool {
+    if (sw.startup_dir.len == 0 or samePath(resolved, sw.startup_dir)) return false;
+    return !listed(sw, model) and !listed(sw, resolved);
+}
+
+/// Two spellings of one folder: a trailing separator is the only difference the resolve keeps.
+fn samePath(x: []const u8, y: []const u8) bool {
+    return std.mem.eql(u8, std.mem.trimEnd(u8, x, "/\\"), std.mem.trimEnd(u8, y, "/\\"));
 }
 
 /// Takes the engine lock for a status read; true: a switch holds it, so skip the engine and its metadata.
@@ -200,8 +257,10 @@ fn failRequest(conn: *Conn, a: Allocator, code: u16, message: []const u8, name: 
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     const sw = srv.switch_state orelse return;
     const keyed = if (srv.keys) |k| k.enabled() else false;
-    if (!cancel_ids.allowed(keyed, conn)) {
-        if (keyed) return auth_scope_reply.deny(conn, false, .route);
+    if (keyed) {
+        // switching is an explicit grant: `[switch]` or `[admin]`, never a key with no scope list
+        if (!auth_scope.maySwitch(conn.key_scopes)) return auth_scope_reply.deny(conn, false, .route);
+    } else if (!cancel_ids.allowed(false, conn)) {
         return fail(conn, a, 403, "without API keys, only a direct loopback caller may switch the model", "loopback_only");
     }
     // a server that is stopping takes no switch: the drain owns its engine from here
@@ -210,6 +269,15 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
         .bad => |why| return failRequest(conn, a, 400, why, "invalid_request"),
         .ok => |m| m,
     };
+    // a failed drain's cooldown refuses new switches before they touch the state, so inference keeps serving
+    const now_ns: i64 = @intCast(std.Io.Clock.awake.now(srv.io).toNanoseconds());
+    const cooling = sw.cooldown_until_ns.load(.acquire);
+    if (now_ns < cooling) {
+        const left_s: u64 = @intCast(@divTrunc(cooling - now_ns, std.time.ns_per_s) + 1);
+        const message = std.fmt.allocPrint(a, "a switch failed to drain this server a moment ago: no switch starts for another {d} s, and the current model keeps serving", .{left_s}) catch "a switch failed to drain this server a moment ago: no switch starts yet";
+        return fail(conn, a, 429, message, "switch_cooldown");
+    }
+    log.line("switch: requested target {s}", .{escapeLog(a, model)});
     // one accepted call at a time, and a failed switch may be retried: both are the busy flag's business
     if (sw.busy.swap(true, .acq_rel)) return fail(conn, a, 409, "a model switch is already in progress", "concurrent_switch");
     defer sw.busy.store(false, .release);
@@ -227,8 +295,17 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     setState(sw, .draining);
     const drain = drainInFlight(srv, sw);
     if (!drain.clear) {
-        // a terminal halt leaves no live engine to report ready, and a live reply is never closed under
-        return refuse(conn, a, sw, srv, .switch_failed, "the drain deadline passed with a reply still in progress: the engine was halted and the current model is not reported ready", "switch_drain_timeout");
+        // A was never torn down, so it keeps serving: publish ready again and cool down before another attempt
+        const cooldown_ns = @as(i64, @intCast(sw.drain_s)) * std.time.ns_per_s;
+        sw.cooldown_until_ns.store(@intCast(std.Io.Clock.awake.now(srv.io).toNanoseconds() + cooldown_ns), .release);
+        sw.mutex.lockUncancelable(srv.io);
+        sw.readings = .{};
+        sw.plan = null;
+        setProblem(sw, "the drain deadline passed with a reply still in progress: the engine was halted, the current model keeps serving, and no switch starts again until the cooldown ends");
+        setState(sw, .ready);
+        sw.mutex.unlock(srv.io);
+        log.line("switch: refused (switch_drain_timeout): cooling down for {d} s", .{sw.drain_s});
+        return fail(conn, a, 503, sw.problem, "switch_drain_timeout");
     }
     if (srv.draining.load(.seq_cst)) return refuse(conn, a, sw, srv, .switch_failed, "the server stopped during the switch: the candidate was not loaded", "server_restarting");
     beginReadings(sw, srv);
@@ -247,20 +324,20 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     const opened = openCandidate(srv, sw, &stage, a, &opened_why) catch |e| {
         // the words and the state publish together, under one lock, from the request's own scratch
         failState(srv, sw, .switch_failed, if (opened_why.len > 0) opened_why else "the candidate could not be opened");
-        log.line("switch: SWITCH_FAILED ({s})", .{sw.problem});
+        log.line("switch: SWITCH_FAILED ({s})", .{escapeLog(a, sw.problem)});
         return fail(conn, a, 503, sw.problem, if (e == error.VerifyFailed) "model_switch_verify_failed" else "model_switch_load_failed");
     };
     _ = opened;
     // the reply carries this sequence's readings, so it is built before they are cleared for the next call
     const reply = commit(srv, sw, &stage, a);
-    log.line("switch: serving {s} from {s}", .{ sw.gen.?.name, sw.gen.?.dir });
+    log.line("switch: serving {s} from {s}", .{ escapeLog(a, sw.gen.?.name), escapeLog(a, sw.gen.?.dir) });
     routes.sendValue(conn, a, 200, reply orelse return);
 }
 
 /// Ends a refused or failed attempt: the problem and state publish together, then the 503.
 fn refuse(conn: *Conn, a: Allocator, sw: *Switch, srv: *Server, s: State, text: []const u8, name: []const u8) void {
     failState(srv, sw, s, text);
-    log.line("switch: refused ({s}): {s}", .{ name, sw.problem });
+    log.line("switch: refused ({s}): {s}", .{ name, escapeLog(a, sw.problem) });
     return fail(conn, a, 503, sw.problem, name);
 }
 
@@ -288,6 +365,7 @@ fn requestModel(a: Allocator, raw: []const u8) Wanted {
     const m = v.get("model") orelse return .{ .bad = "the body must be {\"model\": \"NAME\"}" };
     if (m != .string) return .{ .bad = "model must be a string" };
     if (m.string.len == 0) return .{ .bad = "model must name a checkpoint folder or a cached repo id" };
+    if (m.string.len > max_model_bytes) return .{ .bad = "model must be at most 4096 bytes" };
     return .{ .ok = m.string };
 }
 
@@ -375,9 +453,10 @@ fn proveRelease(srv: *Server, sw: *Switch) bool {
 /// Opens and verifies the candidate; its error carries only borrow-free words because the scratch dies here.
 fn openCandidate(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocator, why: *[]const u8) !?api.Opened {
     const g = stage.gen.?;
+    var vc: VerifyCtx = .{ .sw = sw, .gpa = srv.gpa, .io = srv.io, .text = stage.text, .dir = g.dir, .model_type = g.model_type };
     if (srv.idle_manager) |m| {
         var outcome: idle_unload.ReloadOutcome = .opened;
-        idle_unload.reloadAt(m, srv, a, g.dir, g.model_type, why, .{ .ctx = sw, .check = verify }, &outcome) catch |e| switch (e) {
+        idle_unload.reloadAt(m, srv, a, g.dir, g.model_type, why, .{ .ctx = @ptrCast(&vc), .check = verify }, &outcome) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EngineOpenFailed => return error.LoadFailed,
             error.ReloadFailed => return if (sw.state.load(.acquire) == .verifying) error.VerifyFailed else error.LoadFailed,
@@ -403,9 +482,9 @@ fn openCandidate(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocato
         why.* = "the candidate does not draft from the recall record";
         return error.VerifyFailed;
     };
-    if (!verify(sw, opened)) {
+    if (!verify(@ptrCast(&vc), opened)) {
         opened.close(opened.ctx);
-        why.* = "the candidate engine does not name itself";
+        why.* = if (vc.mismatch) "the candidate's tokenizer, EOS or chat template changed between the admission check and the open: nothing was published" else "the candidate engine does not name itself";
         return error.VerifyFailed;
     }
     var info = opened.engine.info();
@@ -431,11 +510,30 @@ fn openCandidate(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocato
     return opened;
 }
 
-/// VERIFYING: the opened engine must name itself before anything publishes, on the manager's path and the direct one.
+/// The candidate as `candidate` read it, for VERIFYING to re-resolve from the folder the engine opened.
+const VerifyCtx = struct {
+    sw: *Switch,
+    gpa: Allocator,
+    io: std.Io,
+    text: switch_text.Identity,
+    dir: []const u8,
+    model_type: []const u8,
+    /// Set by `verify` when the folder's text identity no longer matches what admission checked.
+    mismatch: bool = false,
+};
+
+/// VERIFYING: the opened engine must name itself, and the folder must still serve the text admission checked.
 fn verify(ctx: *anyopaque, opened: api.Opened) bool {
-    const sw: *Switch = @ptrCast(@alignCast(ctx));
-    setState(sw, .verifying);
-    return opened.engine.info().name.len > 0;
+    const v: *VerifyCtx = @ptrCast(@alignCast(ctx));
+    setState(v.sw, .verifying);
+    if (opened.engine.info().name.len == 0) return false;
+    var arena: std.heap.ArenaAllocator = .init(v.gpa);
+    defer arena.deinit();
+    const after = switch_text.resolve(arena.allocator(), v.gpa, v.io, v.dir, v.model_type, v.sw.template_fixed) catch return false;
+    if (after == null) return false;
+    const same = switch_text.same(arena.allocator(), v.text, after.?, v.sw.template_fixed) catch return false;
+    if (!same) v.mismatch = true;
+    return same;
 }
 
 /// READY: the generation publishes with its config, and the reply carries this sequence's readings before they clear.
@@ -492,6 +590,7 @@ test {
     _ = @import("model_switch_install_test.zig");
     _ = @import("model_switch_test.zig");
     _ = @import("model_switch_allowlist_test.zig");
+    _ = @import("model_switch_security_test.zig");
     _ = @import("model_switch_states_http_test.zig");
     _ = @import("model_switch_review_http_test.zig");
 }

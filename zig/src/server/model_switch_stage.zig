@@ -7,6 +7,7 @@ const engines = @import("engines.zig");
 const idle_unload = @import("idle_unload.zig");
 const admission = @import("model_switch_admission.zig");
 const switch_text = @import("model_switch_text.zig");
+const plan_cache = @import("model_switch_plan_cache.zig");
 const Generation = @import("model_switch_generation.zig").Generation;
 const Server = @import("server.zig").Server;
 const switch_mod = @import("model_switch.zig");
@@ -53,6 +54,9 @@ pub fn candidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: 
         return .{ .code = 500, .message = "out of memory", .name = "out_of_memory" };
     if (resolved == null) return .{ .code = 400, .message = problem, .name = "unknown_model" };
     stage.dir = stage.arena.allocator().dupe(u8, resolved.?) catch return outOfMemory();
+    // a startup repo id's ref can move: the pinned folder is the only one its spelling may reach un-listed
+    if (switch_mod.snapshotMoved(sw, model, stage.dir))
+        return .{ .code = 400, .message = "the startup target now resolves to a cached snapshot this server did not start from: name that folder in --allow-switch to switch to it", .name = "startup_snapshot_moved" };
     const sa = stage.arena.allocator();
     // the backend's own planner: the same one the cold path opens with, over this server's effective arguments
     const make = sw.plan_make orelse return .{ .code = 503, .message = "this build's backend has no non-loading checkpoint planner, so a switch cannot admit a candidate", .name = "model_plan_unavailable" };
@@ -63,12 +67,18 @@ pub fn candidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: 
         error.OutOfMemory => return outOfMemory(),
         else => return .{ .code = 400, .message = "the candidate's checkpoint request could not be built", .name = "not_a_checkpoint" },
     };
-    const made = make(sa, srv.io, open, &problem) catch |e| switch (e) {
+    // one plan per folder and live state; the cache keeps both fits and refusals
+    const owned_now = if (sw.owned) |read| read() else api.Owned{};
+    const resident = if (sw.gen) |g| g.dir else "";
+    const stamp = plan_cache.stamp(sa, srv.io, stage.dir, owned_now, resident);
+    const answer = sw.cache.plan(sa, srv.io, stage.dir, stamp, make, open, &problem) catch |e| switch (e) {
         error.OutOfMemory => return outOfMemory(),
         else => return .{ .code = 503, .message = "the candidate's plan could not be computed", .name = "model_plan_unavailable" },
     };
-    const plan = made orelse
-        return .{ .code = 503, .message = if (problem.len > 0) problem else "the candidate's plan cannot be established", .name = "model_plan_unavailable" };
+    const plan = switch (answer) {
+        .plan => |p| p,
+        .refused => |why| return .{ .code = 503, .message = if (why.len > 0) why else "the candidate's plan cannot be established", .name = "model_plan_unavailable" },
+    };
     stage.plan = plan;
     stage.model_type = sa.dupe(u8, plan.open.model_type) catch return outOfMemory();
     const live_type = if (sw.gen) |g| g.model_type else "";
@@ -115,7 +125,7 @@ pub fn candidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: 
     // the same model-folder hold the cold start takes, kept while the candidate is opened and serves
     stage.hold = api.originals.serving(sa, stage.dir, sw.args.slide, &problem) catch return outOfMemory();
     // a folder that cannot be locked is served unheld, exactly as the cold start serves it
-    if (stage.hold == null and problem.len > 0) log.line("{s}", .{problem});
+    if (stage.hold == null and problem.len > 0) log.line("{s}", .{switch_mod.escapeLog(sa, problem)});
     stage.gen = Generation.create(srv.gpa) catch return outOfMemory();
     const name = hub.servedName("", model, stage.dir);
     stage.gen.?.adopt(.{ .name = name, .dir = stage.dir, .model_type = stage.model_type, .text = stage.text, .hold = stage.hold }) catch

@@ -57,6 +57,8 @@ pub var plan_persistent: u64 = 0; // the device persistent pool a candidate's pl
 pub var plan_persistent_host: u64 = 0; // and its host pool, which must not relax the device's rules
 /// The backend ledger the fixture reports from before the model loaded (a non-zero baseline proves the credit math).
 pub var baseline_device: u64 = 0;
+/// A test's edit just before a candidate folder opens: the TOCTOU window between admission and the engine's load.
+pub var before_open: ?*const fn (fx: *Fixture, dir: []const u8) void = null;
 /// Extra targets the fixture adds to --allow-switch (a test's own checkpoint folder, or an unlisted one).
 pub var allow_extra: []const []const u8 = &.{};
 /// The name the fixture server reports (`--name`), distinct from the startup target when a test needs the two apart.
@@ -266,6 +268,7 @@ pub const Fixture = struct {
         plan_persistent_host = 0;
         baseline_device = 0;
         allow_extra = &.{};
+        before_open = null;
         served_name = "model-a";
         switching = true;
         plan_calls.store(0, .release);
@@ -336,6 +339,7 @@ pub const Fixture = struct {
         _ = .{ gpa, io, model_type, args };
         const fx = cast(ctx);
         _ = fx.opened.fetchAdd(1, .acq_rel);
+        if (before_open) |hook| hook(fx, dir_path);
         while (fx.hold_open.load(.acquire)) std.Io.sleep(fx.io, .fromMilliseconds(5), .awake) catch {};
         if (fx.fail_open.swap(false, .acq_rel) or fx.fail_open_scratch) {
             if (fx.fail_open_scratch) {
