@@ -140,7 +140,7 @@ pub fn computeCacheKey(a: std.mem.Allocator, model_dir: []const u8, c: ModelConf
     fnvUpdate(&h, std.mem.asBytes(&c.num_layers));
     fnvUpdate(&h, std.mem.asBytes(&c.hidden_size));
     fnvUpdate(&h, std.mem.asBytes(&c.vocab_size));
-    const arch_u32: u32 = @intFromEnum(c.arch);
+    const arch_u32: u32 = @backingInt(c.arch);
     fnvUpdate(&h, std.mem.asBytes(&arch_u32));
 
     // Include config.json bytes + index/single safetensors file size for automatic invalidation
@@ -265,7 +265,7 @@ pub fn tryLoad(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_di
     if (!std.mem.eql(u8, &hdr.magic, &cache_magic) or
         hdr.version != cache_version or
         hdr.config_hash != hash or
-        hdr.arch != @intFromEnum(c.arch) or
+        hdr.arch != @backingInt(c.arch) or
         hdr.num_layers != c.num_layers or
         hdr.num_buffers == 0)
     {
@@ -328,7 +328,7 @@ pub fn tryLoad(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_di
 
     for (0..c.num_layers) |li| {
         const ld = layer_descs[li];
-        const kind: cfg_mod.LayerKind = @enumFromInt(ld.kind);
+        const kind: cfg_mod.LayerKind = @fromBackingInt(@intCast(ld.kind));
         var lw = LayerWeights{
             .kind = kind,
             .input_norm = descToRef(bufs, ld.input_norm),
@@ -427,7 +427,7 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
 
     const hdr: *FileHeader = @ptrCast(@alignCast(hdr_buf.ptr));
     hdr.* = .{
-        .arch = @intFromEnum(c.arch),
+        .arch = @backingInt(c.arch),
         .num_buffers = @intCast(n_bufs),
         .num_layers = @intCast(c.num_layers),
         .config_hash = hash,
@@ -443,7 +443,7 @@ pub fn save(a: std.mem.Allocator, c: ModelConfig, model_dir: []const u8, w: *con
     for (0..c.num_layers) |li| {
         const lw = w.layers[li];
         var ld = LayerDesc{
-            .kind = @intFromEnum(lw.kind),
+            .kind = @backingInt(lw.kind),
             .input_norm = refToDesc(bufs, lw.input_norm),
             .post_attn_norm = refToDesc(bufs, lw.post_attn_norm),
         };
