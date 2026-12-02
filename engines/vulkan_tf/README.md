@@ -48,6 +48,8 @@ The server retains eight recent page-boundary checkpoints for edited prompts and
 The sliding-window and recurrent state still use bounded snapshots, and continuation from a shared partial page copies only the rows already written in that page.
 Set `VULKAN_TF_INK2_PREFILL_CHUNK` to `4096` or `8192` to benchmark larger chunks with more GPU scratch space.
 The default is `2048`.
+Before an Inkling 2 load allocates anything, its weights, prefill scratch and KV are counted against the device-local heap less `VULKAN_TF_VRAM_RESERVE_MIB` (default `1024`, `0` for none), and a load that does not fit is refused by name.
+A chat request's `thinking_budget` (tokens, above 0) caps an Inkling 2 reply's thinking: past it, the next tokens close the thought and the answer follows; the DSpark drafter path ignores it and logs so.
 
 ## Verified Live Benchmarks (AMD Ryzen AI Max+ PRO 395, AMD Radeon 8060S Strix Halo `gfx1151`, Windows 11)
 
