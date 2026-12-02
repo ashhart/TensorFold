@@ -358,7 +358,7 @@ pub const Context = struct {
             objc.send(void, opts, "setMathMode:", .{@as(isize, 0)}); // safe IEEE math
         }
         if (objc.responds(opts, "setMathFloatingPointFunctions:")) {
-            objc.send(void, opts, "setMathFloatingPointFunctions:", .{@intFromEnum(precision)});
+            objc.send(void, opts, "setMathFloatingPointFunctions:", .{@backingInt(precision)});
         }
 
         var err: ?Id = null;
