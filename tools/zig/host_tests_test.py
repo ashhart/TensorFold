@@ -17,9 +17,6 @@ EXCLUDED = (
     "test-startup-states-timing",
     "test-imprint-ops-timing",
     "test-host-draw-timing",
-    "test-qwen35-draft-frame-host",
-    "test-qwen35-frame-invalidation-host",
-    "test-gradient-serving",
 )
 
 
