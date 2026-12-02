@@ -35,7 +35,7 @@ fn minimaxDsml(a: Allocator, at: *const At) !void {
     std.mem.doNotOptimizeAway((try tool_minimax.dsml(a, at.text, at.tools)).len);
 }
 fn splitPending(a: Allocator, at: *const At) !void {
-    std.mem.doNotOptimizeAway((try reply_text.splitThinkingAt(a, at.text, false, reply_text.think_markers, .pending)).reasoning.len);
+    std.mem.doNotOptimizeAway((try reply_text.splitThinkingAt(a, at.text, false, reply_text.think_markers, .pending, null)).reasoning.len);
 }
 fn stopVisible(_: Allocator, at: *const At) !void {
     const stops: reply_text.Stops = .{ .strings = &.{"END OF ANSWER"} };
@@ -48,7 +48,7 @@ fn closeRewrite(a: Allocator, at: *const At) !void {
     std.mem.doNotOptimizeAway(try tool_minimax.closeAfterRewrite(a, at.text, at.tools, .{ .token = at.close }));
 }
 fn splitToken(a: Allocator, at: *const At) !void {
-    std.mem.doNotOptimizeAway((try reply_text.splitThinkingAt(a, at.text, false, reply_text.think_markers, .{ .token = at.close })).answer.len);
+    std.mem.doNotOptimizeAway((try reply_text.splitThinkingAt(a, at.text, false, reply_text.think_markers, .{ .token = at.close }, null)).answer.len);
 }
 fn answerSteps(a: Allocator, at: *const At) !void {
     var hidden: std.ArrayList(u8) = .empty;
