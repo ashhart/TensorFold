@@ -489,7 +489,9 @@ pub const Server = struct {
         const path = auth.routePath(conn.path);
         // a Responses WebSocket upgrade opens with an inference key; the socket checks each response.create again
         const upgrade = @import("ws_upgrade.zig").requested(conn) and std.mem.eql(u8, responses.route(path) orelse "-", "");
-        if (matched != null and (scope.allows(conn.key_scopes, conn.method, conn.path) or (upgrade and scope.allowsUpgrade(conn.key_scopes)))) return true;
+        // with `--allow-switch` off and an admin key, /v1/switch is main's unknown path, never a scope 403
+        const switch_off = std.mem.eql(u8, path, "/v1/switch") and srv.switch_state == null and conn.key_scopes.admin;
+        if (matched != null and (switch_off or scope.allows(conn.key_scopes, conn.method, conn.path) or (upgrade and scope.allowsUpgrade(conn.key_scopes)))) return true;
         const messages = for ([_][]const u8{ "/v1/messages", "/v1/messages/count_tokens", "/messages", "/messages/count_tokens" }) |p| {
             if (std.mem.eql(u8, path, p)) break true;
         } else false;

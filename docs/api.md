@@ -1668,7 +1668,10 @@ With `serve --allow-switch NAME_OR_DIR` a running server swaps the checkpoint it
 its own loopback or admin route. The flag is repeatable, one target per flag (a path, or a repo id already in the
 Hugging Face cache), and its presence alone publishes the route; the startup model is always allowed, so a switch
 away and back needs no extra flag. Without any `--allow-switch` there is no route, no state field, no gauge and no
-reply change: every byte is the plain server's.
+reply change: every byte is the plain server's. On a keyed server the route also needs an explicit `[switch]` or
+`[admin]` scope in the key file; a key with no scope list keeps every other route but cannot switch. With the flag
+off the path is unknown exactly as in main: an admin key gets `404`, while an inference or read key keeps main's
+`403 insufficient_scope`.
 
 `POST /v1/switch` takes `{"model": "NAME"}`, where `NAME` must be one of the targets the server was started with
 (or the startup model itself) and may be a path or a repo id already in the Hugging Face cache (nothing is
@@ -1686,11 +1689,12 @@ downloaded); it answers the compact switch object:
 | --- | --- |
 | 200 | The switch passed: `state` is `ready` and `model` names the new checkpoint |
 | 400 | The body is not `{"model": "NAME"}`; the target is not one the server was started with (`model_not_allowed`, one generic refusal, see below); the folder holds no weights or no `config.json`; this build serves no family for its `model_type`; or its tokenizer or chat template differs from the serving server's |
-| 403 | Keys are off and the caller is not a direct loopback peer; or the key lacks the admin scope |
+| 403 | Keys are off and the caller is not a direct loopback peer; or the key lacks an explicit `[switch]` or `[admin]` scope |
 | 404 | `--allow-switch` is off: the path is unknown, as on any server without the flag |
 | 409 | A switch is already in progress (`concurrent_switch`) |
 | 413 | Admission: the candidate's plan needs more device or host room than the plan's own domains grant (`model_does_not_fit`). Nothing was torn down |
-| 503 | The backend cannot establish the candidate's plan or release evidence (`model_plan_unavailable`); a reply outlasted the drain after its terminal halt (`switch_drain_timeout`); the close could not be proven (`model_memory_not_released`, `model_not_closed`); a step failed closed (`model_switch_load_failed`, `model_switch_verify_failed`); or the server is stopping |
+| 429 | A failed drain's cooldown is still running (`switch_cooldown`); no state changed and the current model keeps serving |
+| 503 | The backend cannot establish the candidate's plan or release evidence (`model_plan_unavailable`); a reply outlasted the drain (`switch_drain_timeout`, the engine keeps serving and a cooldown starts); the close could not be proven (`model_memory_not_released`, `model_not_closed`); a step failed closed (`model_switch_load_failed`, `model_switch_verify_failed`); or the server is stopping |
 
 A target the operator did not name is refused before any probe: no `stat`, no `config.json` read, no tokenizer
 comparison, and no teardown. Every unlisted string — a path that does not exist, a directory that is no checkpoint, a
@@ -1729,10 +1733,11 @@ While a switch runs, new inference on any route answers 503 with `code` `engine_
 same place the server's drain refuses; so do the admin routes that borrow the engine outside inference (token and
 apply-template routes, folded-memory deletes, the prompt-cache flush), which are counted so a drain waits for them.
 A request refused there neither wakes a parked engine nor rearms its idle window. In-flight replies finish within
-`TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` seconds (default 120, from 1 to 86400); a reply that outlasts it is halted through
-the engine's own drain path and ends `cancelled by model switch`. A halt is terminal, so if a reply is still running
-after it the switch answers 503 `switch_drain_timeout` and the server does not report `ready`: the engine is never
-closed under a live request and is never called live again after a halt. The idle-unload close path frees the outgoing
+`TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` seconds (default 120, from 1 to 600); a reply that outlasts the deadline is never
+halted: the switch answers 503 `switch_drain_timeout`, publishes `ready` again with no `problem`, and starts a
+cooldown of one drain window during which another `POST /v1/switch` answers 429 `switch_cooldown` while inference
+keeps serving. Only after every in-flight reply has finished does the switch close the outgoing engine, so a terminal
+halt and the engine's close always happen with no live request. The idle-unload close path frees the outgoing
 engine, so `--idle-unload` and `--allow-switch` compose: after a switch the new model is resident again, and a later
 idle park's wake reloads the checkpoint the switch published. The transition is serialized with the timer and with
 shutdown, and an engine swap publishes only when the specific engine this switch closed is gone and this switch's own
