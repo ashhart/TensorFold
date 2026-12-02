@@ -6,6 +6,14 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`. (#5972)
 
+- Docs: the quantization format is named TFQ throughout (the quantization guide, two recipes and the 1.3.8 release document); command, flag and repository names are unchanged.
+
+- Core: host-tested helpers that read a Hugging Face config.json into model shapes and dequantize Q8_0/Q4_0 blocks exactly, plus a GPU/RAM memory-budget calculator; nothing in serving uses them yet.
+
+- Server: without API keys, the routes that wipe or rewrite stored state (DELETE `/v1/imprint`, `/v1/slide/graph`, `/v1/slide/facts`, `/v1/slide/fact/ID`, `/v1/recall` and `/v1/voices/NAME`, and POST `/v1/slide/consolidate`) answer only a direct loopback caller, as the prompt-cache flush does; anyone else gets 403 `loopback_only`. Servers with API keys keep their scope rules.
+
+- Docs: `docs/releases/1.3.7.md` records what 1.3.7 fixed, improved and added, how to upgrade, which checks ran for it and what remains unverified.
+
 - Docs: `docs/releases/1.3.8.md` records what 1.3.8 fixed, improved and added, how to upgrade, which checks ran for it and what remains unverified.
 
 - Inkling 2 Mini on Metal: `TF_INK2_PROF=1` (off by default) logs wall and command-buffer GPU time every 64 decode steps, split by stage and by each visit's convolution, attention, MoE/MLP and router work, with commit, wait and host-read counts; disabled decoding keeps the original command buffer and dispatch sequence.

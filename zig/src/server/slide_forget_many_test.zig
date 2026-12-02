@@ -255,7 +255,7 @@ fn dispatchDelete(multiple: bool) !void {
     var capture: Capture = .{};
     defer capture.bytes.deinit(t.allocator);
     var headers = [_]@import("http_conn.zig").Header{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) }};
-    var conn: Conn = .{ .fd = -1, .peer = "", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .method = "DELETE", .path = if (multiple) "/v1/slide/facts" else "/v1/slide/fact/3", .version = "HTTP/1.1", .headers = &headers, .write_hooks = .{ .ctx = &capture, .write = Capture.write } };
+    var conn: Conn = .{ .fd = -1, .peer = "127.0.0.1", .buf = try a.dupe(u8, body), .end = body.len, .gpa = a, .method = "DELETE", .path = if (multiple) "/v1/slide/facts" else "/v1/slide/fact/3", .version = "HTTP/1.1", .headers = &headers, .write_hooks = .{ .ctx = &capture, .write = Capture.write } };
     @import("routes.zig").dispatch(f.srv, &conn, a);
     try t.expectEqual(if (multiple) [3]bool{ true, true, false } else [3]bool{ false, false, true }, m.saved);
     try t.expectEqual(@as(usize, 1), m.cuts);
