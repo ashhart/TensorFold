@@ -26,6 +26,7 @@ pub const prompt = @import("prompt.zig");
 pub const prompt_layer = @import("prompt_layer.zig");
 pub const prompt_scratch = @import("prompt_scratch.zig");
 pub const dspark = @import("dspark.zig");
+pub const markov = @import("markov.zig");
 pub const dspark_plan = @import("dspark_plan.zig");
 pub const dspark_stage = @import("dspark_stage.zig");
 pub const dspark_weights = @import("dspark_weights.zig");
