@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const mhc_ = @import("ernie5_5").mhc_cuda;
 const moe_ = @import("ernie5_5").moe_cuda;
+const fam = @import("ernie5_5");
 const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const ref = @import("ernie5_5_layer_moe_ref.zig");
@@ -26,49 +27,18 @@ const pairs = ref.pairs;
 const half = inter / 2;
 const tile = ex_.promptTile(.mxfp4);
 
-/// The kernels the half runs, on the rig's stream.
+/// The gate's own kernels on the rig's stream: mHC, and the lane and norms for a control's fp32 fc2.
 const Device = struct {
     r: *rig_.Rig,
     lane: *const cuda.qmmf.Lane,
     norms: *const cuda.norms.Norms,
     mhc: *const mhc_.Mhc,
-    moe: *const moe_.Moe,
-    glue: *const cuda.moe_glue.MoeGlue,
-    act: *const cuda.act_rows.ActRows,
-    ex: ex_.Grouped,
-    plan: grouped.Router,
     part: u64,
 
     fn mm(x: Device, in: u64, ldx: usize, w: cuda.qmmf.Weight, y: u64, out: cuda.qmmf.Out) !void {
         try x.lane.matmulOut(x.r.s, in, ldx, T, w, y, out, x.part);
     }
-
-    /// The plan over l's experts from `picks` (ids outside skipped), the up (SiTU) and the fp32 down into y.
-    fn routed(x: Device, picks: u64, l: ex_.Layer, pl: grouped.Plan, lat: u64, up: u64, y: u64) !void {
-        const items = grouped.maxItems(pairs, l.experts, tile);
-        try x.plan.route(x.r.s, picks, pairs, l.experts, tile, pl);
-        try x.ex.prompt(x.r.s, .up, .{ .x = lat, .stride = latent, .slots = topk }, l, pl, up, items, pairs, tile, -1);
-        try x.ex.prompt(x.r.s, .down_f32, .{ .x = up, .stride = inter }, l, pl, y, items, pairs, tile, -1);
-    }
-
-    /// The shared expert's halves added into o.pair's slot 1, fc2 (slot 0) and it added in bf16, then mHC post.
-    fn finish(x: Device, dd: anytype, o: anytype, shalves: u64) !void {
-        try util.addHalves(x.r, x.lane, shalves, o.pair + T * hidden * 2, T * hidden);
-        // the two slots weighted 1 in fp32, rounded once: torch's bf16 add of the routed and shared outputs
-        try x.glue.combine(x.r.s, o.pair, .bf16, dd.ones, o.ffn, .bf16, 1, 2, T * hidden);
-        try x.mhc.postSide(x.r.s, o.ffn, dd.x, o.post, o.comb, o.out, .{ .rows = T });
-        try x.r.s.synchronize();
-    }
 };
-
-/// mHC pre, the router's picks (scored with `bias`) and fc1 into o's buffers: the half's replicated head.
-fn front(x: Device, dd: anytype, ww: anytype, o: anytype, bias: u64) !void {
-    const s = x.r.s;
-    try x.mhc.pre(s, dd.x, dd.fnw, dd.sc, dd.base, dd.hcw, o.post, o.comb, o.h, .{ .rows = T }, ref.params);
-    try x.mm(o.h, hidden, ww.router, o.logits, .f32);
-    try x.moe.picks(s, o.logits, bias, dd.rscale, o.ids, o.wts, .{ .rows = T });
-    try x.mm(o.h, hidden, ww.fc1, o.lat, .bf16);
-}
 
 fn owner(e: i32) usize {
     return @intCast(@divTrunc(e, own));
@@ -79,41 +49,6 @@ fn i32s(a: std.mem.Allocator, bytes: []const u8) ![]i32 {
     const out = try a.alloc(i32, bytes.len / 4);
     @memcpy(std.mem.sliceAsBytes(out), bytes);
     return out;
-}
-
-/// Host bytes into a device buffer of the rig's, after the stream drains.
-fn put(r: *rig_.Rig, ptr: u64, data: []const u8) !void {
-    try r.s.synchronize();
-    const b: cuda.DeviceBuffer = .{ .d = r.gpu.d, .ptr = ptr, .len = data.len, .borrowed = true };
-    try b.upload(0, data);
-}
-
-/// The unsplit pass: every expert in one plan on the global picks, then each rank's slots summed (the rest weighted 0).
-fn pass(x: Device, dd: anytype, ww: anytype) !void {
-    const s = x.r.s;
-    const gpa = x.r.gpu.gpa;
-    try front(x, dd, ww, dd, dd.bias);
-    try x.routed(dd.ids, ww.all, dd.plan, dd.lat, dd.up, dd.y);
-    const ids = try i32s(gpa, try x.r.bytes(dd.ids, pairs * 4));
-    defer gpa.free(ids);
-    const wm = try gpa.alloc(f32, 2 * pairs);
-    defer gpa.free(wm);
-    @memcpy(std.mem.sliceAsBytes(wm[0..pairs]), try x.r.bytes(dd.wts, pairs * 4));
-    for (ids, 0..) |e, p| {
-        wm[pairs + p] = if (owner(e) == 1) wm[p] else 0;
-        if (owner(e) != 0) wm[p] = 0;
-    }
-    try put(x.r, dd.wm, std.mem.sliceAsBytes(wm));
-    for (0..2) |i| try x.glue.combine(s, dd.y, .f32, dd.wm + i * pairs * 4, dd.halves + i * T * latent * 4, .f32, T, topk, latent);
-    try util.addHalves(x.r, x.lane, dd.halves, dd.rsum, T * latent);
-    try x.norms.rms(s, dd.rsum, .bf16, dd.ln_w, dd.ln, .bf16, T, latent, ref.eps);
-    try x.mm(dd.ln, latent, ww.fc2, dd.pair, .bf16);
-    // the shared expert: every column at once, its down as the ranks' two input halves in fp32
-    try x.mm(dd.h, hidden, ww.s_gate, dd.sg, .bf16);
-    try x.mm(dd.h, hidden, ww.s_up, dd.su, .bf16);
-    try x.act.situ(s, dd.sg, inter, dd.su, inter, dd.sa, null, T, inter, ref.beta, ref.lin);
-    for (ww.s_down, 0..) |wd, i| try x.mm(dd.sa + i * half * 2, inter, wd, dd.shalves + i * T * hidden * 4, .f32);
-    try x.finish(dd, dd, dd.shalves);
 }
 
 /// Rank r of the split run: the replicated head, its experts on remapped picks, its shared-expert columns.
@@ -142,35 +77,55 @@ const Rank = struct {
 /// The planted controls: routed partials not summed, the latent norm on each partial, the router's bias left out.
 const Ctl = enum { none, no_reduce, norm_first, no_bias };
 
-/// The decided split at world 2: experts by owner, shared expert by columns, the rest replicated; `ctl` plants one.
-fn splitPass(x: Device, dd: anytype, ww: anytype, rk: []const Rank, sp: anytype, ctl: Ctl) !void {
+/// The family's MoE (ernie5_5/forward.zig) on the gate's modules, the release config and the gate's weights.
+const Fam = struct { k: fam.forward.Kernels, x: fam.forward.MoeKernels, c: *const fam.config.Config, w: *const fam.weights.Moe };
+
+/// A run's rows as the family's MoE buffers; the ranks share the halves, the weights' masks and the host rows.
+fn moeBufs(o: anytype, dd: anytype, halves: u64, shalves: u64) fam.forward.MoeBufs {
+    return .{ .logits = o.logits, .ids = o.ids, .wts = o.wts, .own = o.own, .wm = dd.wm, .lat = o.lat, .up = o.up, .y = o.y, .halves = halves, .rsum = o.rsum, .ln = o.ln, .pair = o.pair, .sg = o.sg, .su = o.su, .sa = o.sa, .shalves = shalves, .ones = dd.ones, .plan = o.plan, .ids_host = dd.ids_host, .wts_host = dd.wts_host, .wm_host = dd.wm_host };
+}
+
+/// mHC post on o's feed-forward out.
+fn post(x: Device, dd: anytype, o: anytype) !void {
+    try x.mhc.postSide(x.r.s, o.ffn, dd.x, o.post, o.comb, o.out, .{ .rows = T });
+    try x.r.s.synchronize();
+}
+
+/// The unsplit pass: mHC pre, the family's MoE half, mHC post.
+fn pass(x: Device, f: Fam, dd: anytype) !void {
+    try x.mhc.pre(x.r.s, dd.x, dd.fnw, dd.sc, dd.base, dd.hcw, dd.post, dd.comb, dd.h, .{ .rows = T }, ref.params);
+    try fam.forward.moeFfn(f.k, f.x, x.r.s, f.c, f.w, moeBufs(dd, dd, dd.halves, dd.shalves), dd.h, dd.ffn, T);
+    try post(x, dd, dd);
+}
+
+/// The family's split at world 2 on two virtual ranks; `ctl` plants one, a rank's halves alone or the bias zeroed.
+fn splitPass(x: Device, f: Fam, dd: anytype, rk: []const Rank, sp: anytype, ctl: Ctl) !void {
     const s = x.r.s;
-    const gpa = x.r.gpu.gpa;
     const alone = ctl == .no_reduce or ctl == .norm_first;
-    for (rk, 0..) |r, i| {
-        try front(x, dd, ww, r, if (ctl == .no_bias) dd.zbias else dd.bias);
-        // its picks as its experts' ids (others -1), its pairs' y from 0, all ten slots summed (the rest add 0)
-        const ids = try i32s(gpa, try x.r.bytes(r.ids, pairs * 4));
-        defer gpa.free(ids);
-        for (ids) |*e| e.* = if (owner(e.*) == i) e.* - @as(i32, @intCast(i * own)) else -1;
-        try put(x.r, r.own, std.mem.sliceAsBytes(ids));
-        try x.r.zero(r.y, pairs * latent * 4);
-        try x.routed(r.own, ww.view[i], r.plan, r.lat, r.up, r.y);
-        if (alone) try x.glue.combine(s, r.y, .f32, r.wts, r.rsum, .bf16, T, topk, latent) // its own partial, rounded
-        else try x.glue.combine(s, r.y, .f32, r.wts, sp.halves + i * T * latent * 4, .f32, T, topk, latent);
+    var nb = f.w.*;
+    nb.bias = dd.zbias;
+    const w = if (ctl == .no_bias) &nb else f.w;
+    const part = 2 * T * latent * 4;
+    if (alone) try x.r.zero(sp.alone, 2 * part);
+    var b: [2]fam.forward.MoeBufs = undefined;
+    for (rk, &b, 0..) |r, *bi, i| bi.* = moeBufs(r, dd, if (alone) sp.alone + i * part else sp.halves, sp.shalves);
+    for (rk, b, 0..) |r, bi, i| {
+        try x.mhc.pre(s, dd.x, dd.fnw, dd.sc, dd.base, dd.hcw, r.post, r.comb, r.h, .{ .rows = T }, ref.params);
+        try fam.forward.moeShared(f.k, f.x, s, f.c, w, bi, r.h, T);
+        try fam.forward.moeRank(f.k, f.x, s, f.c, w, bi, i, T);
     }
-    for (rk, 0..) |r, i| {
-        if (!alone) try util.addHalves(x.r, x.lane, sp.halves, r.rsum, T * latent);
-        try x.norms.rms(s, r.rsum, .bf16, dd.ln_w, r.ln, .bf16, T, latent, ref.eps);
-        try x.mm(r.ln, latent, ww.fc2, if (ctl == .norm_first) sp.fhalves + i * T * hidden * 4 else r.pair, if (ctl == .norm_first) .f32 else .bf16);
-        try x.mm(r.h, hidden, ww.r_gate[i], r.sg, .bf16);
-        try x.mm(r.h, hidden, ww.r_up[i], r.su, .bf16);
-        try x.act.situ(s, r.sg, half, r.su, half, r.sa, null, T, half, ref.beta, ref.lin);
-        try x.mm(r.sa, half, ww.s_down[i], sp.shalves + i * T * hidden * 4, .f32);
+    for (rk, b, 0..) |r, bi, i| {
+        if (ctl == .norm_first) {
+            try util.addHalves(x.r, x.lane, bi.halves, r.rsum, T * latent);
+            try x.norms.rms(s, r.rsum, .bf16, dd.ln_w, r.ln, .bf16, T, latent, ref.eps);
+            try x.mm(r.ln, latent, w.fc2, sp.fhalves + i * T * hidden * 4, .f32);
+        } else try fam.forward.moeBack(f.k, s, f.c, w, bi, T);
+        try fam.forward.moeSharedRank(f.k, s, f.c, w, bi, r.h, i, T);
     }
-    for (rk) |r| {
+    for (rk, b) |r, bi| {
         if (ctl == .norm_first) try util.addHalves(x.r, x.lane, sp.fhalves, r.pair, T * hidden);
-        try x.finish(dd, r, sp.shalves);
+        try fam.forward.moeFinish(f.k, f.x, s, f.c, bi, r.ffn, T);
+        try post(x, dd, r);
     }
 }
 
@@ -222,11 +177,6 @@ const Bank = struct {
     fn free(x: *Bank) void {
         for (&x.b) |*b| b.free();
     }
-
-    /// The layer view of experts [first, first + count): pointers offset to them, ids 0 .. count - 1.
-    fn view(x: Bank, first: usize, count: usize) ex_.Layer {
-        return .{ .format = .mxfp4, .up = x.b[0].ptr + first * 2 * ref.mat_codes, .up_scale = x.b[1].ptr + first * 2 * ref.mat_scales, .down = x.b[2].ptr + first * ref.mat_codes, .down_scale = x.b[3].ptr + first * ref.mat_scales, .width = inter, .dims = latent, .experts = count, .situ = .{ ref.beta, ref.lin } };
-    }
 };
 
 /// A plan's scratch over `count` experts (the wide path: more than 1,024 pairs).
@@ -259,6 +209,11 @@ pub fn run(gpu: check.Gpu) !void {
     defer mx.unload();
     var emod = try cuda.Module.load(gpu.d, cuda.kernels.experts);
     defer emod.unload();
+    // the family's kernels take MLA and HCA's modules; the MoE half launches neither
+    var mla = try cuda.mla.Mla.load(gpu.d);
+    defer mla.unload();
+    var hk = try fam.hca_cuda.Hca.load(gpu.d);
+    defer hk.unload();
     var bank = try Bank.make(gpu.d, gpu.gpa);
     defer bank.free();
 
@@ -294,8 +249,6 @@ pub fn run(gpu: check.Gpu) !void {
         .s_down = s_down,
         .r_gate = r_gate,
         .r_up = r_up,
-        .all = bank.view(0, experts),
-        .view = [2]ex_.Layer{ bank.view(0, own), bank.view(own, own) },
     };
     const zeros: [experts]f32 = @splat(0);
     const ones = [2]f32{ 1, 1 };
@@ -317,9 +270,13 @@ pub fn run(gpu: check.Gpu) !void {
         .ids = try rig.output(pairs * 4),
         .wts = try rig.output(pairs * 4),
         .lat = try rig.output(T * latent * 2),
+        .own = try rig.scratch(pairs * 4),
         .up = try rig.output(pairs * inter * 2),
         .y = try rig.output(pairs * latent * 4),
         .wm = try rig.scratch(2 * pairs * 4),
+        .ids_host = try a.alloc(i32, pairs),
+        .wts_host = try a.alloc(f32, pairs),
+        .wm_host = try a.alloc(f32, 2 * pairs),
         .halves = try rig.output(2 * T * latent * 4),
         .rsum = try rig.output(T * latent * 2),
         .ln = try rig.output(T * latent * 2),
@@ -357,15 +314,21 @@ pub fn run(gpu: check.Gpu) !void {
             .plan = try planOf(&rig, own),
         };
     }
-    const sp = .{ .halves = try rig.output(2 * T * latent * 4), .shalves = try rig.output(2 * T * hidden * 4), .fhalves = try rig.output(2 * T * hidden * 4) };
+    const sp = .{ .halves = try rig.output(2 * T * latent * 4), .shalves = try rig.output(2 * T * hidden * 4), .fhalves = try rig.output(2 * T * hidden * 4), .alone = try rig.output(2 * 2 * T * latent * 4) };
     var most: usize = 0;
     for ([_]cuda.qmmf.Weight{ ww.router, ww.fc1, ww.fc2, s_gate, s_up, s_down[0], r_gate[0], r_up[0] }) |x| most = @max(most, lane.partBytes(T, x));
-    const dev: Device = .{ .r = &rig, .lane = &lane, .norms = &norms, .mhc = &mk, .moe = &moe, .glue = &glue, .act = &act, .ex = .{ .mxfp4 = &mx }, .plan = try grouped.Router.resolve(emod), .part = if (most == 0) 0 else try rig.scratch(most) };
+    const dev: Device = .{ .r = &rig, .lane = &lane, .norms = &norms, .mhc = &mk, .part = if (most == 0) 0 else try rig.scratch(most) };
+    var problem: fam.config.Problem = .{};
+    const cfg = try fam.config.parse(a, fam.load.config_edit.release_json, &problem);
+    const mo = cfg.moe;
+    try check.expect(mo.experts == experts and mo.topk == topk and mo.latent == latent and mo.inter == inter and cfg.hidden == hidden and cfg.situ_beta == ref.beta and cfg.situ_linear_beta == ref.lin and @as(f32, @floatCast(cfg.eps)) == ref.eps, "ernie5_5-layer-moe: the release config's MoE is not the gate's", .{});
+    const fw: fam.weights.Moe = .{ .router = ww.router, .bias = d.bias, .rscale = d.rscale, .fc1 = ww.fc1, .fc2 = ww.fc2, .latent_norm = d.ln_w, .s_gate = s_gate, .s_up = s_up, .s_down = s_down, .s_gate_ranks = r_gate, .s_up_ranks = r_up, .experts = .{ bank.b[0].ptr, bank.b[1].ptr, bank.b[2].ptr, bank.b[3].ptr } };
+    const f: Fam = .{ .k = .{ .d = gpu.d, .lane = &lane, .norms = &norms, .mla = &mla, .act = &act, .mhc = &mk, .hca = &hk, .part = dev.part }, .x = .{ .moe = &moe, .glue = &glue, .ex = .{ .mxfp4 = &mx }, .plan = try grouped.Router.resolve(emod) }, .c = &cfg, .w = &fw };
 
     // the unsplit pass twice: the same bytes, all finite
-    try pass(dev, d, ww);
+    try pass(dev, f, d);
     const first = try a.dupe(u8, try rig.bytes(d.out, T * wide * 2));
-    try pass(dev, d, ww);
+    try pass(dev, f, d);
     try check.expect(std.mem.eql(u8, first, try rig.bytes(d.out, T * wide * 2)), "ernie5_5-layer-moe: two passes differ", .{});
     const out = std.mem.bytesAsSlice(u16, first);
     var nonfinite: usize = 0;
@@ -400,7 +363,7 @@ pub fn run(gpu: check.Gpu) !void {
     var same_sk = true;
     for (0..2) |i| same_sk = same_sk and cuda.qmmf.slices(r_gate[i]) == cuda.qmmf.slices(s_gate) and cuda.qmmf.slices(r_up[i]) == cuda.qmmf.slices(s_up);
     try check.expect(same_sk, "ernie5_5-layer-moe: a rank's shared gate or up slices K unlike the unsplit weight", .{});
-    try splitPass(dev, d, ww, &rk, sp, .none);
+    try splitPass(dev, f, d, &rk, sp, .none);
     var stage_diff: usize = 0;
     inline for (.{
         .{ "post", "post", T * 4, 4 },                    .{ "comb", "comb", T * 16, 4 },           .{ "logits", "logits", T * 2 * experts, 4 },
@@ -435,7 +398,7 @@ pub fn run(gpu: check.Gpu) !void {
     const names = [_][]const u8{ "", "each rank's routed partial alone (no all-reduce)", "the latent norm and fc2 on each partial, then summed", "the router's top-k without the bias" };
     var ctl: [3]usize = undefined;
     for ([_]Ctl{ .no_reduce, .norm_first, .no_bias }, &ctl) |k, *n| {
-        try splitPass(dev, d, ww, &rk, sp, k);
+        try splitPass(dev, f, d, &rk, sp, k);
         n.* = util.diffCols(first, try rig.bytes(rk[0].out, T * wide * 2), T, wide, wide, 0);
         std.debug.print("control, {s}: {d} of {d} bf16 outputs of rank 0 differ\n", .{ names[@backingInt(k)], n.*, T * wide });
         try check.expect(n.* > 0, "ernie5_5-layer-moe: the control ({s}) matched the unsplit run", .{names[@backingInt(k)]});
