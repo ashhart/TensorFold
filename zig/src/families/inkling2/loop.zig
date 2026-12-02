@@ -6,6 +6,7 @@ const plan_ = @import("plan.zig");
 pub fn validateLoad(c: *const config.Config, rank: usize, images: bool) !void {
     if (rank != 1) return error.Inkling2LoopOneRankOnly;
     if (images) return error.Inkling2LoopTextOnly;
+    if (c.quant != .modelopt_nvfp4) return error.UnsupportedQuant;
     const lp = c.text.loop orelse return error.Inkling2LoopRequired;
     if (lp.gate_rank != 64) return error.UnsupportedLoopGateRank;
 }
@@ -165,4 +166,24 @@ test "pass snapshots and rollback layout cover every visit" {
     try std.testing.expectEqual(@as(u32, 48), layout.n);
     try std.testing.expect(layout.at(17).kv_offset != layout.at(29).kv_offset);
     try std.testing.expectEqual(@as(u64, layout.at(46).conv_offset + layout.at(46).conv_bytes), layout.at(47).conv_offset);
+}
+
+test "Mini loop load refuses EXL3 Mini v1 and v2 checkpoints with UnsupportedQuant" {
+    const t = std.testing;
+    const from =
+        \\  "quantization_config": {
+        \\    "quant_method": "modelopt",
+        \\    "quant_algo": "NVFP4"
+        \\  }
+    ;
+    for ([_][]const u8{ "inkling2-mini-exl3-v1", "inkling2-mini-exl3-v2" }) |fmt| {
+        const to = try std.fmt.allocPrint(t.allocator, "  \"quantization_config\": {{\n    \"quant_method\": \"exl3\",\n    \"format\": \"{s}\"\n  }}", .{fmt});
+        defer t.allocator.free(to);
+        const edited = try std.mem.replaceOwned(u8, t.allocator, @import("config_test.zig").mini, from, to);
+        defer t.allocator.free(edited);
+        var why: config.Why = .{};
+        const c = try config.parse(t.allocator, edited, &why);
+        try t.expectEqual(config.Quant.exl3_mini_v1, c.quant);
+        try t.expectError(error.UnsupportedQuant, validateLoad(&c, 1, false));
+    }
 }

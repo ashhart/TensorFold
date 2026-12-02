@@ -16,6 +16,7 @@ const Fake = struct {
     var compute_open = false;
     var blit_open = false;
     var can_complete = true;
+    var never_signals = false; // a GPU that stopped signalling: a bounded wait runs out
     fn log(e: Event) void {
         events[used] = e;
         used += 1;
@@ -32,6 +33,7 @@ const Fake = struct {
         compute_open = false;
         blit_open = false;
         can_complete = true;
+        never_signals = false;
     }
     pub const Buffer = struct {};
     pub const objc = struct {
@@ -88,6 +90,10 @@ const Fake = struct {
         pub fn wait(c: CommandBuffer) void {
             waits += 1;
             if (can_complete) done[c.index] = true;
+        }
+        pub fn waitWithin(c: CommandBuffer, _: u64) error{MetalCommandTimeout}!void {
+            if (never_signals) return error.MetalCommandTimeout;
+            c.wait();
         }
         pub fn status(c: CommandBuffer) enum { committed, completed, @"error" } {
             return if (!done[c.index]) .committed else if (bad[c.index]) .@"error" else .completed;
@@ -175,6 +181,20 @@ test "Metal session: incomplete drains retain buffers; a retry releases only aft
     try T.expectError(error.MetalCommandIncomplete, s.deinit());
     try T.expectEqual(@as(usize, 1), Fake.refs[0]);
     try T.expectEqual(@as(usize, 1), s.pending.items.len);
+    Fake.can_complete = true;
+    try s.deinit();
+    try T.expectEqual(@as(usize, 0), Fake.refs[0]);
+}
+test "Metal session: a buffer the GPU never signals fails the drain by name and stays retained" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    try s.zero(.{}, 0, 64);
+    Fake.can_complete = false;
+    Fake.never_signals = true;
+    try T.expectError(error.MetalCommandTimeout, s.deinit()); // main: an unbounded wait, then MetalCommandIncomplete
+    try T.expectEqual(@as(usize, 1), Fake.refs[0]);
+    try T.expectEqual(@as(usize, 1), s.pending.items.len);
+    Fake.never_signals = false;
     Fake.can_complete = true;
     try s.deinit();
     try T.expectEqual(@as(usize, 0), Fake.refs[0]);

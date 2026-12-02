@@ -292,5 +292,36 @@ test "TFQ3 check: a 4-bit record's words start on the 16 bytes the kernels' uint
     const buf5 = try layerFile(gpa, 5, &h5, &e5);
     defer gpa.free(buf5);
     e5.gate_word_off = 1;
+    e5.up_word_off = 1; // one exact copy of gate's words, so no projection overlaps another
     _ = try check.layer(layerBytes(buf5, h5, e5), lw);
+}
+
+test "TFQ3 check: experts' projections or dense records on partly the same words are refused; an exact copy stays" {
+    var h: check.LayerHeader = undefined;
+    var e: check.ExpertMeta = undefined;
+    const bytes = try layerFile(t.allocator, 4, &h, &e);
+    defer t.allocator.free(bytes);
+    _ = try check.layer(layerBytes(bytes, h, e), lw);
+    const words: usize = 2048 * 4096 * 4 / 32;
+    var copy = e;
+    copy.up_word_off = 0; // up an exact copy of gate's words
+    _ = try check.layer(layerBytes(bytes, h, copy), lw);
+    var half = e;
+    half.up_word_off = words / 2;
+    try t.expectError(error.Tfq3SharedRange, check.layer(layerBytes(bytes, h, half), lw));
+
+    const nm = try t.allocator.alloc(u8, nm_weights + 2 * 2048 * 4);
+    defer t.allocator.free(nm);
+    @memset(nm, 0);
+    const nh: check.NonMoeHeader = .{ .magic = check.magic_nonmoe, .version = check.format_version, .num_tensors = 2, .pad0 = 0, .off_meta = 128, .off_scales = nm_scales, .off_weights = nm_weights, .total_scale_halfs = 2, .total_weight_words = 2 * 2048, .pad1 = 0 };
+    @memcpy(nm[0..@sizeOf(check.NonMoeHeader)], std.mem.asBytes(&nh));
+    const a = nmMeta("lm_head", 128, 128, 4);
+    var b = a;
+    for ([_]u64{ 2048, 0, 1024 }, [_]bool{ true, true, false }) |word_off, ok| {
+        b.word_off = word_off;
+        b.sc_off = if (word_off == 2048) 1 else 0;
+        @memcpy(nm[128..][0..@sizeOf(check.NonMoeTensorMeta)], std.mem.asBytes(&a));
+        @memcpy(nm[256..][0..@sizeOf(check.NonMoeTensorMeta)], std.mem.asBytes(&b));
+        if (ok) _ = try check.nonMoe(nm) else try t.expectError(error.Tfq3SharedRange, check.nonMoe(nm));
+    }
 }

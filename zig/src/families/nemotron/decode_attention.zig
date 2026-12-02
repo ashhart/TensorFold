@@ -30,8 +30,15 @@ pub fn enabled(tensor_units: bool, bolt: bool) bool {
     return !tensor_units and !bolt;
 }
 
+/// Host multi-row verification uses one-row attention for either cache layout.
 pub fn serialForSegment(verify: bool, paged: bool, lone: bool, tree: bool, gpu: bool) bool {
-    return verify and paged and !lone and !tree and !gpu;
+    _ = paged;
+    return verify and !lone and !tree and !gpu;
+}
+
+/// Generation 13 routes lone greedy drafts through host verification instead of the GPU-only round driver.
+pub fn gpuRoundEnabled(generation: u32) bool {
+    return generation != 13;
 }
 
 fn bind(e: anytype, r: Ref, index: usize) void {

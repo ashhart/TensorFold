@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const src = @import("inkling2_metal");
 pub const planning = @import("attention_plan.zig");
 pub const relbias = @import("relbias_plan.zig");
+const explain = @import("explain.zig");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 pub const Cache = struct { k: Ref, v: Ref };
@@ -34,6 +35,7 @@ pub const Kernels = struct {
         var scalar_lib = try mtl.Library.fromSource(device, src.attention, mtl.CompileOptions.mlx());
         errdefer scalar_lib.deinit();
         const units = device.tensorUnits();
+        explain.reportAttentionSource(units);
         const prompt_src = try a.dupe(u8, if (units) src.prompt_attention else src.prompt_attention_pre_m5);
         defer a.free(prompt_src);
         var prompt_lib = try mtl.Library.fromSource(device, prompt_src, mtl.CompileOptions.mlx());
@@ -135,6 +137,7 @@ pub fn prepTree(k: *const Kernels, e: mtl.ComputeEncoder, r: planning.Rows, l: p
 
 fn attendImpl(k: *const Kernels, e: anytype, r: planning.Rows, l: planning.Layer, stride: u32, slots: usize, meta: RowMeta, q: Ref, kv: Cache, rel: Ref, proj: Ref, part_o: Ref, part_ml: Ref, sink: Ref, gate: Ref, out: Ref, cached: ?Ref) !void {
     const launch = try planning.attend(r, l, stride, slots);
+    explain.reportAttention(launch, r.rows);
     const scale: f32 = 1.0 / @sqrt(@as(f32, planning.head_dim));
     switch (launch.path) {
         .decode, .decode_gqa => {
@@ -244,6 +247,7 @@ pub fn prepBatched(k: *const Kernels, e: mtl.ComputeEncoder, r: planning.Rows, t
 
 pub fn attendBatched(k: *const Kernels, e: mtl.ComputeEncoder, launch: planning.BatchedLaunch, heads: u32, kv_heads: u32, pos: Ref, seg_of: Ref, caches: []const BatchedCache, q: Ref, rel: Ref, proj: Ref, part_o: Ref, part_ml: Ref, sink: Ref, gate: Ref, out: Ref) !void {
     var seg_buf: [planning.max_batched_segments]planning.BatchedSeg = undefined;
+    explain.reportBatched(launch);
     const segs = try fillBatchedSegs(e, caches, mtl.ResourceUsage.read, &seg_buf);
     const scale: f32 = 1.0 / @sqrt(@as(f32, planning.head_dim));
     e.setPipeline(k.decode_gqa_batched);
@@ -261,6 +265,7 @@ pub fn attendBatched(k: *const Kernels, e: mtl.ComputeEncoder, launch: planning.
 
 pub fn attendTree(k: *const Kernels, e: mtl.ComputeEncoder, r: planning.Rows, l: planning.Layer, stride: u32, start: u32, meta: RowMeta, tree_paths: Ref, tail_o: Ref, tail_ml: Ref, q: Ref, kv: Cache, rel: Ref, proj: Ref, part_o: Ref, part_ml: Ref, sink: Ref, gate: Ref, out: Ref) !void {
     const launch = try planning.attendTree(r, l, stride, start);
+    explain.reportTree(launch, r.rows);
     const scale: f32 = 1.0 / @sqrt(@as(f32, planning.head_dim));
     if (launch.global) {
         const prompt_segs = meta.prompt_segs orelse meta.segs;

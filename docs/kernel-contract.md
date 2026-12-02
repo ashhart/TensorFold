@@ -216,9 +216,8 @@ MLX's formula keeps the infinity, because its codes enter the MMAs as q + 128 an
 `tf_glm_scores` scores a NaN dot as 0 where float64 keeps the NaN: its relu is `fmaxf(x, 0)`, as `tl.maximum` is in the
 Python family's Triton glue it was ported from. Nemotron's Metal `tf_xup_w3` gives 0 for a NaN dot where float64 keeps
 the NaN: its relu2 is `metal::max(bfloat(acc), 0.0f)`; the other up pipelines give its bytes on the same inputs.
-HIP's prompt attention tile (`tf_fa_paged_*`, `tf_fa_wide_*`) writes 0 for a row whose every score is NaN where
-float64 gives NaN, as its running max is `fmaxf` and a row at max -inf takes p = 0; and an infinite value at a key
-the row sees under fp32's least weight gives NaN where float64 gives inf, as 0 x inf enters its P x V.
+HIP's prompt attention tile (`tf_fa_paged_*`, `tf_fa_wide_*`) gives NaN for an infinite value at a key the row sees
+under fp32's least weight, where float64 gives inf, as 0 x inf enters its P x V.
 Qwen3.8 Flash Next's `tf_sattn_nax` and `tf_attn256_nax` score masked keys -FLT_MAX, the value each row's running
 max starts from, so a row whose every score is -Inf weighs its masked keys 1 and gives a finite average where float64
 gives NaN. `tf_sattn_nax`'s padding lanes also read key 0 at p = 0, so a non-finite value in key 0's row reaches every
@@ -750,6 +749,44 @@ fp16, and the ones lost in bf16. Seven controls go red at `shapes`, at each chec
 serial chain, contiguous quarters, a sequential join, products rounded before their add, x one row late, and q and k
 written into each other's output.
 
+HIP names two more baselines for Inkling 2's logits. HIP-SOFTCAP-Z caps a logit's HIP-DOT-Q4 sum v as
+ztanh(bf16(v) / cap) * cap in f32: v rounded once to bf16 (round to nearest even), divided by the cap with a correctly
+rounded division, `ztanh` from `inkling2/zmath.hpp` (Zig 0.17's `std.math.tanh` for f32, operation for operation), then
+one f32 multiply. HIP-TOP1 picks a row's greedy token by the same total order `tf_argmax` already uses
+(`ops/draw.hpp`): a NaN ahead of every value (the lower id among NaNs), then the larger value, then the lower id among
+equal values, -0 and +0 being equal; any reduction tree gives that pick.
+
+HIP checks Inkling 2's logits (`inkling2/logits.hip`, `contract_inkling2_logits*.zig`, records in
+`hip_records_inkling2_logits.zig`; `tf-hip-kernel-contract image inkling2_logits`), in their own group. `tf_ink2_logits`
+takes up to 128 rows of x bf16 [rows][k] from row head0 against the unembed's first n rows, w bf16 [n][k], and writes
+f32 logits [rows][n] under HIP-DOT-Q4 and HIP-SOFTCAP-Z; it runs `inkling2/q4.hpp`'s rows loop, the one
+`tf_ink2_dense` runs, with the cap as its store. `tf_ink2_top1` writes each row's HIP-TOP1 id over its first n f32
+logits, plus a base, and that logit. `tf_ink2_tobf` writes the bf16 rows the HIP drawer reads: the first n logits
+rounded to nearest even, every NaN to 0x7fc0, -inf to the row's width, from a column col0 of a wider out row.
+`hip_logits.zig`'s `geometry` reads hidden_size, vocab_size, unpadded_vocab_size and final_logit_softcapping from the
+parsed config; it refuses a hidden_size that is not a multiple of 128 through the dense projections' geometry
+(`UnsupportedDenseDepth`) and a cap that is not a positive finite number (`UnsupportedLogitsCap`, whose message names
+the field and its value). config.zig already refuses an unpadded_vocab_size past vocab_size. The launches refuse a
+depth of 0 or not a multiple of 128 and a cap that is not positive and finite, as the geometry does; no rows or more
+than 128, no columns, a pick whose columns pass its stride or whose last id passes i32, and a bf16 row whose columns
+pass its width or stride or whose width passes its out row (`Inkling2LogitsShape`); and an x or w base off 16 bytes or
+an f32 base off 4, or a bf16 out base off 2 (`Inkling2LogitsAlign`). The host model in `contract_inkling2_logits_ref.zig`
+caps the dense projections' host model's HIP-DOT-Q4 sums with `std.math.tanh`, and `check` compares every logit's bits,
+NaN as a class, every pick's id and logit, and every bf16 of the out row, the columns outside the window included. The
+cells cover Inkling 2 Mini's and tiny-inkling2-mini's unembeds, 200,058 columns over 2,304 and over 256, at 1, 2, 4,
+8, 16, 17 and 128 rows, with edges at 1, 255, 256 and 257 columns; x sits two NaN rows past its buffer's start. The
+last x row is the dense projections' cell row with -2^63 at input 67, and the first 34 columns hold the cells: the
+chain and join cells, which stay apart through the cap; a fused cell (w = 2^64 at inputs 65, 66 and 67) whose dot is 1
+through `fmaf` and inf with the products rounded first; and dots of one input each at both sides of ztanh's branch
+points (|v / 30| about log(3) / 2, log(5 / 3) / 2, 10 and 2^-126, with 0x1.ep-122 / 30 exactly 2^-126), at 0, where
+gfx1151's `tanhf` and `ztanh` differ, and where x * (1 / 30) and x / 30 differ. Gate 4's stress plants the dense
+projections' column, so fp16 sums give NaN and bf16 sums lose the ones before the cap. The pick's rows are eighths with
+ties, a row with two NaNs, a row whose largest values are -0 and +0, and a row of -inf, each followed by 64 NaN
+columns past n; its edges are at 1, 1,023, 1,024 and 1,025 columns. The bf16 rows hold fp32 bit patterns of every
+class with exact ties between two bf16 values. Eleven controls go red at `shapes`: at each checkpoint, the device's
+`tanhf` for `ztanh`, the cap applied before the bf16 round, x * (1 / cap) for the division and W32 lanes for
+HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the
@@ -1044,6 +1081,13 @@ between torch's form at both ends of the fp32 sigmoid's error (core's `headGateR
 8,192 values, 64 of DSA's 16,384, 4 of a TP=2 rank's 4,096, and widths around a block's 2,048; with no sums, gate 4
 does not apply (`ernie5_5-out-gate`; two controls: the sigmoid left in fp32 for the product, as core's `tf_gate_rows`
 has it, which only the ends catch, and the sigmoid of -g).
+CUDA also checks ERNIE 5.5's router (`ernie5_5/moe.cu`, `tf_ernie55_route`): a row's 512 experts scored from its two
+routers' fp32 logits as sigmoid(l0) + sigmoid(l1), the top 10 of score + bias by core's row select (ties to the lower
+id, a NaN never picked, the picks in ascending ids), and each pick's score over the picks' sum, at least 1e-20, times
+its expert's scale, as vLLM-ERNIE's routing forms them. The picks must rank as the host's (`ernie5_5/route.zig`), with
+only near-ties swapped and exact ties to the lower id, and the weights must be within 2^-20 of its float64 ones, at
+a decode row, a verify window and a prompt chunk (`ernie5_5-moe`; two controls: one sigmoid of the two logits
+summed, and weights from score + bias).
 
 CPU: Qwen3.5-2B's affine projection (4 bits, groups of 64, `cpu_kernels.zig`) at the widths the 2B calls it, one row
 to a 128-row prompt chunk, registered once for each chain count of its projection classes (16; 32 for the delta rule's

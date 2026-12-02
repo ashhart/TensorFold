@@ -47,6 +47,7 @@ pub fn isReal(kind: Kind) bool {
 }
 
 const stock_rules = [_]Rule{
+    .{ .name = "TF_TP_HOST_SYNC", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; both Flash Next TP ranks use CPU publication and shared-event command buffers)" },
     .{ .name = "TF_INK2_GPU_TOKENS", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables Inkling plain decode GPU token flights)" },
     .{ .name = "TF_CUDA_PREFILL_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; one CUDA Qwen prompt stage ledger)" },
     .{ .name = "TF_INK2_ROUND_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; one exact accepted-path receipt per Inkling lane round)" },
@@ -61,6 +62,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN35_ATTN_ALL_ROWS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 runs exact all-length BF16 rows for multi-row Qwen decode windows)" },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; exact two-stage GB10 Qwen affine-4 prompt tiles at N5120 K17408 or K6144)" },
     .{ .name = "TF_CACHE_WHY", .scope = .common, .kind = .flag, .forms = "0 or 1 (1 adds tensorfold.prompt_cache to each reply: why its prompt resumed no further)" },
+    .{ .name = "TF_EXPLAIN", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; one chosen kernel/path line per operation group and shape class)" },
     .{ .name = "TF_STARTUP_RECEIPT", .scope = .common, .kind = .flag, .forms = "0 or 1 (opt-in startup and first completion receipts)" },
     .{ .name = "TF_SHARED_PRICE_LOG", .scope = .common, .kind = .flag, .forms = "0 or 1 (1 logs the shared plain price, a line a round)" },
     .{ .name = "TENSORFOLD_DEVICE_CHECK", .scope = .common, .kind = .flag, .forms = "0 or 1 (0 skips serve's device-profile check; default 1)" },
@@ -91,6 +93,19 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QMMF_HALF_BELOW", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size block count (0 disables half tiles)" },
     .{ .name = "TF_QMMF_HALF_BN", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 adds FP4, FP8 and FP8G half tiles below two blocks an SM; default 0)" },
     .{ .name = "TF_HY4_MEM_FLOOR_GIB", .scope = .cuda, .kind = .size, .forms = "whole GiB of MemAvailable below which the Hy4-flash CUDA loader stops (default 10)" },
+    .{ .name = "TF_HY4_ENGRAM_DIR", .scope = .cuda, .kind = .path, .forms = "a directory path without control characters holding packed Hy4-flash Engram files" },
+    .{ .name = "TF_HY4_ENGRAM_MODE", .scope = .cuda, .kind = .word, .words = &.{ "nvme", "resident" }, .forms = "nvme or resident (where Hy4-flash's CUDA Engram tables live; default nvme)" },
+    .{ .name = "TF_HY4_ENGRAM_CACHE", .scope = .cuda, .kind = .u32, .forms = "a whole number of cached Hy4-flash Engram rows per layer from 0 to 4294967295" },
+    .{ .name = "TF_HY4_LAYERS", .scope = .cuda, .kind = .size, .forms = "a whole layer count for Hy4-flash (unset: all layers)" },
+    .{ .name = "TF_HY4_DFLY", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (built-in 5-layer DFly2 speculative drafting on Hy4-flash CUDA; default 1)" },
+    .{ .name = "TF_HY4_DFLY_FP8_HEAD", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 packs DFly2's draft-only lm_head as 1x64 FP8G while verification keeps bf16; default 1)" },
+    .{ .name = "TF_HY4_DFLY_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (CUDA Graph replay for DFly2 draft steps on Hy4-flash CUDA; default 1)" },
+    .{ .name = "TF_HY4_SWA_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (CUDA Graph replay for sliding-window decode layers on Hy4-flash CUDA; default 1)" },
+    .{ .name = "TF_HY4_SHARD_REP", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 shards replicated qkv_a and latent_down decode rows across ranks; default 1)" },
+    .{ .name = "TF_HY4_KV_PAGES", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (paged BF16 KV cache on Hy4-flash CUDA; default 1)" },
+    .{ .name = "TF_HY4_PROF", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (CUDA-event and wall-clock profiler on Hy4-flash CUDA rank 0; default 0)" },
+    .{ .name = "TF_HY4_COPIES", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (verified root/context copy drafting on Hy4-flash CUDA; default follows --no-drafts)" },
+    .{ .name = "NCCL_GRAPH_FILE", .scope = .cuda, .kind = .path, .forms = "a path without control characters to an NCCL topology graph XML file" },
     // Qwen 3.5 CUDA and HIP settings, read through this table:
     .{ .name = "TENSORFOLD_MEMORY_RESERVE_GIB", .scope = .cuda, .kind = .real, .forms = "a finite GiB amount (the HIP admission's floor and the memory's size still bound it)" },
     .{ .name = "TENSORFOLD_HIP_MEMORY_LIMIT_GB", .scope = .cuda, .kind = .real, .forms = "a finite GiB amount (the HIP admission still fits its byte count in a 64-bit size)" },
@@ -160,7 +175,9 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN27_TIED_HEAD", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 lets a dense Qwen with a tied head load, its head read from the embedding; unset or blank is 0)" },
     .{ .name = "TF_MTP_PLAIN_GUARD", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables plain-round guard alongside MTP; unset or blank is 1)" },
     .{ .name = "TF_MTP_BITS", .scope = .metal, .kind = .u32, .only = &.{ 4, 16 }, .first_digit = true, .forms = "4 or 16 (MTP weight bits; unset or blank defaults to 4)" },
+    .{ .name = "TF_QWEN35_METAL_SERIAL", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 keeps serial dispatch, separate projections and host greedy draws; unset or blank is 0)" },
     .{ .name = "TF_QWEN35_METAL_KV_PAGES", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 puts the streams' keys and values in core-pool pages; unset or blank is 0)" },
+    .{ .name = "TF_INK2_PROF", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs Inkling 2 Mini Metal decode GPU stage timings and host counts every 64 steps; default 0)" },
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 quantizes Inkling 2 Mini's draft head to 4-bit affine groups of 64 at load when memory allows; target verification keeps BF16; default 0)" },
     .{ .name = "TF_INKLING2_BATCH_RESET", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 batches Inkling 2 Mini's reset bank copies and cached attention-reset rows without changing their arithmetic; default 0)" },
     .{ .name = "TF_QWEN35_CHUNK", .scope = .metal, .kind = .size, .min = 1, .forms = "whole prompt rows a prefill pass, 1 to the served context window (default 128)" },
@@ -307,7 +324,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_SEED", .scope = .flashnext, .kind = .u64, .blank_default = false, .forms = "a whole unsigned 64-bit sampling seed (unset keeps sampling off)" },
 };
 
-pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules;
+pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule);
 /// An alias the server refuses at `version` (semantic versions; a pre-release is before its release), else null.
 pub fn retired(name: []const u8, version: []const u8) ?Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) {
@@ -550,5 +567,5 @@ pub const Process = struct {
 test {
     _ = .{ @import("environment_test.zig"), @import("environment_flashnext_test.zig") };
     _ = .{ @import("environment_kv_test.zig"), @import("environment_kolibri_test.zig") };
-    _ = @import("environment_prefill_test.zig");
+    _ = .{ @import("environment_prefill_test.zig"), @import("environment_inkling2_test.zig") };
 }

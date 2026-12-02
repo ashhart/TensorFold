@@ -20,6 +20,7 @@ const finish = Model.finish;
 
 pub fn mtpRun(m: *Model, nexts: []const u32, streams: Buf) !u32 {
     const r = m.r;
+    if (r.tp) |tp| try tp.sync.check();
     const h = &m.mtp;
     const rows = nexts.len;
     h.pos -= h.drafted;
@@ -29,7 +30,7 @@ pub fn mtpRun(m: *Model, nexts: []const u32, streams: Buf) !u32 {
     for (0..MAXR) |i| ids[i] = if (i < rows) nexts[i] else 0;
     const cb = r.queue.commandBuffer();
     r.begin(cb, if (r.serial) .serial else .concurrent);
-    errdefer if (r.fsr != null) r.abort();
+    errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
     try m.mtpEncode(0, rows, h.slots[0].ids8, streams, h.pick);
     try m.finish(cb);
     h.pos += rows;
@@ -161,7 +162,7 @@ pub fn mtpLayer(m: *Model, sl: *Slot, rows: usize, ids: Buf, streams: Buf, out: 
         r.denseTiles(x, D, six, h.logits, t0, tn);
         const lo = @min(t0 * 32, h.ids_n);
         const hi = @min((t0 + tn) * 32, h.ids_n);
-        tp.argmax(r.enc, h.logits, n, lo, hi - lo, Buf{ .b = tp.pick_tmp }, Buf{ .b = tp.one }, 1);
+        try tp.argmax(&r.enc, h.logits, n, lo, hi - lo, Buf{ .b = tp.pick_tmp }, Buf{ .b = tp.one }, 1);
         tp.mapIds(r.enc, h.ids, out);
         return;
     }

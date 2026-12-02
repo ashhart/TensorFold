@@ -8,6 +8,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 
 | Variable | Accepted explicit value |
 | --- | --- |
+| `TF_TP_HOST_SYNC` | Exactly `0` or `1`; default `0`. Both Flash Next Metal TP ranks must set `1` to complete producer command buffers, acquire peer flags on the CPU and publish shared events before consumer buffers. GPU completion has a 30 s deadline; peer handoff 10 s; idle rank-1 request wait 300 s. A timeout refuses the reply. An incomplete GPU or transport submission retains the engine backing until process exit; restart that process. FSR, local fake transport and multiple local prompt segments are refused in this mode. Arithmetic, reductions and token selection are unchanged. |
 | `TF_INK2_GPU_TOKENS` | Exactly `0` or `1`; default `0` keeps Inkling 2 Mini Metal plain decode on host token draws. `1` opts into GPU token flights and queues a step ahead. Tap-backed drafters, grammar masks and logprobs retain the synchronous host path. |
 | `TF_CACHE_EVICT` | `main` (default) or `decayed_resume`. The opt-in gives recently resumed RAM snapshots bounded recency credit, within the same cache budget. It changes victim choice, not stored state or token arithmetic. Paged stores keep their own policy. Blank keeps `main`; other values are refused at server startup. |
 | `TENSORFOLD_VIDEO_TOKENS` | Nonnegative whole video-token budget; default 16384; stored as an unsigned 64-bit count |
@@ -26,6 +27,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_RANK_SECRET_FILE` | The path of the file that holds the key the ranks of a multi-GPU group prove to each other ([SECURITY.md](../SECURITY.md#ranks-on-more-than-one-host)). The file must be a regular file (a symbolic link to one is followed) that only its owner can read or write (`chmod 600`), with 32 to 4096 bytes in it, and the path must not contain control characters. When this is unset or blank, ranks meet only on one host. `serve --rank-secret FILE` sets it |
 | `TF_CACHE_WHY` | Exactly `0` or `1`; default off. `1` adds `prompt_cache` to each reply's `tensorfold` block: why its prompt resumed no further ([API](api.md#prompt-cache-reasons)). Only for a single-user server: the reason reads other clients' kept prompts |
 | `TF_STARTUP_RECEIPT` | Exactly `0` or `1`; default off. `1` writes the startup and first completion receipts |
+| `TF_EXPLAIN` | Exactly `0` or `1`; default off. `1` logs each selected Qwen3.5 CUDA/Metal or Inkling2 Metal kernel/path and why the available faster alternatives were rejected, once per operation group and shape class. It logs diagnostics only; selection, arithmetic and token choices are unchanged. Other values are refused at startup |
 | `TENSORFOLD_DEVICE_CHECK` | Exactly `0` or `1`; default 1. `0` skips serve's pre-load check against the saved [device profile](device.md) |
 | `TF_SHARED_PRICE_LOG` | Exactly `0` or `1`; default off. `1` logs, at an engine's first priced shared round, the load-time shared forward costs and head steps, then one `shared price: round` line a priced shared round: its trial flag, rows, time, each stream's drafts and next depth, the plain and row prices and each stream's acceptance estimates |
 | `TF_CUDA_DEVICE` | Whole ordinal 0 through 4294967295, or empty; default 0 |
@@ -158,6 +160,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_DSV41_ENGRAM_CACHE` | DeepSeek-V4.1 on Metal: whole u32 count of Engram records a layer kept cached; default 4194304 (about 1.2 GiB a layer) |
 | `TF_DSV41_MARKOV_GPU` | DeepSeek-V4.1 on Metal: `1` draws DSpark drafts (greedy, and keyed ones whose sampling races the whole row) on the GPU right behind the drafter's head from the Markov-biased logits over the whole vocabulary, the release's rule; `0` draws them on the host from each row's 64 best logits; drafts only, replies are unchanged; default 1 |
 | `TF_DSV41_DSPARK_BLOCK` | DeepSeek-V4.1 on Metal: drafts a DSpark pass makes, 1 to 15, after a window that verified the checkpoint's whole block of 5 (a pass after any other window makes 5); a block under 5 applies to every pass, and the depth may verify up to all of them; drafts only, replies are unchanged; `0` keeps the checkpoint's block; default 7 |
+| `TF_INK2_PROF` | Inkling 2 Mini on Metal: exactly `0` or `1`; unset, blank or `0` is off. `1` logs one cumulative line every 64 completed decode steps: wall and GPU milliseconds per step, GPU milliseconds for embedding, each visit's convolution, attention, MoE/MLP and router work, final norm, head and sampling, plus command-buffer commits, completion waits and host reads per step. Enabled profiling splits command buffers and waits at stage boundaries; disabled serving keeps its original dispatch sequence |
 | `TF_INKLING2_DRAFT_HEAD_Q4` | Inkling 2 Mini on Metal: exactly `0` or `1`; default `0` (off). `1` quantizes the drafter's copy of the unembedding head to 4-bit affine groups of 64 at load when memory allows (~247 MiB), leaving target verification on unmodified BF16 weights so replies stay identical; unset or blank keeps BF16 |
 | `TF_INKLING2_BATCH_RESET` | Inkling 2 Mini on Metal: exactly `0` or `1`, default `0` (off). `1` batches each reset visit's bank-0 row copies and all cached attention-reset `(role,row)` launches; BF16 values, FP32 reduction order, outputs and 256-row prompt chunks stay unchanged; unset or blank keeps the existing scalar launches |
 | `TF_DSV41_PREFILL_PIECES` | DeepSeek-V4.1: exactly `0` or `1`, default 0. On CUDA, `1` lets the round planner run prompt pieces and decode rows in one pass; on Metal, `1` runs a prompt a chunk at a time between the other streams' rounds (as `--decode-share` above 0, `TENSORFOLD_PREFILL_ORDER=srpt` or a `TENSORFOLD_PREFILL_POLICY`, `_SHARE` or `_BUDGET` also do), replies taking `--decode-share`, else `TENSORFOLD_PREFILL_SHARE`, else 0.25 of wall time beside it; malformed text stops the start naming it |
@@ -294,6 +297,36 @@ checks a solo chunk reaches at least the chunk `TF_FLASHNEXT_CHUNK` resolves to,
 the rows it must reach. An unset or blank solo chunk is the larger of that chunk and 8192 on a server of one stream
 (`--parallel 1` on one rank), and that chunk elsewhere, where solo passes are off. An empty or whitespace-only value of
 either setting takes the unset default above, like every other setting here.
+
+## Inkling 2 Mini Metal EXL3
+
+Inkling 2 Mini Metal EXL3 validates these 21 settings when the engine loads, before any device or checkpoint work:
+a malformed value stops startup with the variable, the supplied text and the accepted forms.
+
+| Name | Accepted values |
+| --- | --- |
+| `TF_EXL3_DISP` | 0 or 1 (1 logs EXL3 dispatch and barrier totals; default 0) |
+| `TF_INK_AUTO_DRAFTER` | 0 or 1 (1 auto-loads a bundled Inkling 2 Mini drafter/ or dflash2/ DFlash2 sidecar when --drafter is omitted; default 1) |
+| `TF_INK_DF2_CHANCES` | 0 or 1 (1 records DFlash2 draft token probabilities; default 0) |
+| `TF_INK_DF2_CONF_LOG` | 0 or 1 (1 logs DFlash2 confidence; default 0) |
+| `TF_INK_DF2_FLOOR` | a finite probability from 0 to 1 (DFlash2 verification floor; default 0.4 in fast profile) |
+| `TF_INK_DF2_GUMBEL_ALPHA` | positive number <= 2 (Gumbel noise weight alpha for sampled Inkling 2 Mini DFlash2 drafting; default 0.85) |
+| `TF_INK_DF2_GUMBEL_COUPLE` | 0 or 1 (1 couples Inkling 2 Mini DFlash2 drafts on sampled streams to target keyed Gumbel-Max noise; default 1) |
+| `TF_INK_DF2_TREE` | 0 or 1 (1 enables fixed-budget calibrated best-first DFlash2 tree verify on Inkling 2 Mini; default 1 in fast profile, 0 in bare) |
+| `TF_INK_DF2_TREE_BUDGET` | integer 2..16 (total verify rows for lone Inkling 2 Mini DFlash2 tree; default 8) |
+| `TF_INK_DF2_TREE_SLOPE` | positive number <= 4 (initial logistic calibration slope for Inkling 2 Mini DFlash2 tree; default 0.85) |
+| `TF_INK_DF2_VOCAB` | a path to a DFlash2 shortlist vocab table |
+| `TF_INK_DRAFTER` | dspark or dflash2 (overrides drafter type auto-detection) |
+| `TF_INK_DRAFT_CONF` | 0 or 1 (1 computes DSpark draft confidence; default 0) |
+| `TF_INK_DRAFT_CONF_LOG` | 0 or 1 (1 logs DSpark draft confidence; default 0) |
+| `TF_INK_DRAFT_FLOOR` | a finite probability from 0 to 1 (DSpark verification floor) |
+| `TF_INK_DRAFT_MAX_LANES` | a whole lane count (0 drafts at every width; default 12 in fast profile, 0 in bare) |
+| `TF_INK_FAST_PROFILE` | 0 or 1 (1 enables the proven Inkling 2 Mini Metal fast-path defaults when unset; set 0 to use bare defaults; default 1) |
+| `TF_INK_PROMPT_ROWS` | 128, 512, 1024, 2048 or 4096 (Inkling 2 Mini Metal fast-profile prompt chunk rows; default from RAM: 4096 at 32 GB or more, 512 from 20 GB, else 128) |
+| `TF_INK_SHARED_DRAFTS` | a whole draft cap per stream in a shared round (clamped to 1..7; default 7 in fast profile, 3 in bare) |
+| `TF_INK_STAGE_MS` | 0 or 1 (1 splits pass stages into separate command buffers for stagems logging; default 0) |
+| `TF_INK_STAGE_MS_PREFILL` | 0 or 1 (1 extends TF_INK_STAGE_MS per-stage GPU timing to prefill chunks past 16 rows; default 0) |
+| `TF_INK_TAIL_HASH` | 0 or 1 (1 logs prefill tail hidden hash; default 0) |
 
 ## Existing lenient switches
 

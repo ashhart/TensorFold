@@ -126,8 +126,8 @@ pub const Vision = struct {
     eps: f32, // layer_norm_eps
 };
 
-/// Checkpoint quantization declared by config.json: official ModelOpt NVFP4 or a kortexa EXL3 pack.
-pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1 };
+/// Checkpoint quantization declared by config.json: official ModelOpt NVFP4 or an EXL3 pack.
+pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1 };
 
 pub const Config = struct {
     text: Text,
@@ -409,15 +409,23 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
     };
     const method = text(q, "quant_method") orelse "";
     if (std.ascii.eqlIgnoreCase(method, "exl3")) {
+        const fmt = text(q, "format") orelse "";
+        if (std.mem.eql(u8, fmt, "kortexa-inkling2-exl3-v1")) {
+            if (!small) {
+                why.set("quantization_config: kortexa-inkling2-exl3-v1 is admitted for Inkling 2 Small only", .{});
+                return error.Quant;
+            }
+            return .exl3_kortexa_v1;
+        }
+        if (!small and (fmt.len == 0 or std.mem.eql(u8, fmt, "inkling2-mini-exl3-v1") or std.mem.eql(u8, fmt, "inkling2-mini-exl3-v2"))) {
+            return .exl3_mini_v1;
+        }
         if (!small) {
-            why.set("quantization_config: kortexa-inkling2-exl3-v1 is admitted for Inkling 2 Small only", .{});
+            why.set("quantization_config: Inkling 2 Mini EXL3 format must be inkling2-mini-exl3-v1 or inkling2-mini-exl3-v2", .{});
             return error.Quant;
         }
-        if (!std.mem.eql(u8, text(q, "format") orelse "", "kortexa-inkling2-exl3-v1")) {
-            why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
-            return error.Quant;
-        }
-        return .exl3_kortexa_v1;
+        why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
+        return error.Quant;
     }
     const ok = std.ascii.eqlIgnoreCase(method, "modelopt") and
         std.ascii.eqlIgnoreCase(text(q, "quant_algo") orelse "", "NVFP4");

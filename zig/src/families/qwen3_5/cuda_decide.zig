@@ -12,7 +12,7 @@ pub const Asked = struct { drafter: bool = false, slide: bool = false, vision: b
 /// True: BF16 decisions; false: other formats or image chat; refused: no head or tower, flags, a quantized/tied head.
 pub fn check(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, asked: Asked) !bool {
     const g = geometry.Geometry.read(gpa, io, dir) catch return false;
-    if (g.loop != null) {
+    if (g.arith == .sensenova) {
         if (asked.vision) return error.SenseNovaVision;
         if (asked.drafter) return error.SenseNovaDrafter;
         if (asked.slide) return error.SenseNovaLearning;

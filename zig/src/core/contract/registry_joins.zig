@@ -136,6 +136,9 @@ pub const all_metal = @import("penalties_records.zig").records ++
     @import("inkling2_attention_metal_records.zig").records ++
     @import("inkling2_glue_metal_records.zig").records ++
     @import("inkling2_experts_metal_records.zig").records ++
+    @import("inkling2_exl3_units_metal_records.zig").records ++
+    @import("inkling2_exl3_wave_metal_records.zig").records ++
+    @import("inkling2_exl3_draft_metal_records.zig").records ++
     @import("inkling2_mma_metal_records.zig").records ++
     @import("inkling2_dense_metal_records.zig").records ++
     @import("inkling2_loop_metal_records.zig").records ++
@@ -195,6 +198,9 @@ test {
     _ = @import("inkling2_attention_metal_records.zig");
     _ = @import("inkling2_glue_metal_records.zig");
     _ = @import("inkling2_experts_metal_records.zig");
+    _ = @import("inkling2_exl3_units_metal_records.zig");
+    _ = @import("inkling2_exl3_wave_metal_records.zig");
+    _ = @import("inkling2_exl3_draft_metal_records.zig");
     _ = @import("inkling2_mma_metal_records.zig");
     _ = @import("inkling2_dense_metal_records.zig");
     _ = @import("inkling2_loop_metal_records.zig");

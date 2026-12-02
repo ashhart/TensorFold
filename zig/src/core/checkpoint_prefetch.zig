@@ -91,7 +91,10 @@ pub fn cut(ck: *const Checkpoint, prefix: []const u8) ![]Span {
             while (lo < hi) : (lo = @min(lo + chunk, hi)) try out.append(gpa, .{ .path = f.path, .lo = lo, .hi = @min(lo + chunk, hi) });
         }
     }
-    return out.toOwnedSlice(gpa);
+    // an exact copy, so the slice's allocation never depends on an in-place remap
+    const owned = try gpa.dupe(Span, out.items);
+    out.clearAndFree(gpa);
+    return owned;
 }
 
 fn lower(_: void, x: [2]u64, y: [2]u64) bool {

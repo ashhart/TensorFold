@@ -191,7 +191,7 @@ fn copy(e: *Engine, buf: mtl.Buffer, at: usize, to_buf: bool, passed: ?Engine.Pa
     const n = parts(e.m, at, passed, &list);
     const cb = r.queue.commandBuffer();
     r.begin(cb, .serial);
-    errdefer if (r.fsr != null) r.abort();
+    errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
     var off: usize = 0;
     for (list[0..n]) |p| {
         if (p.len == 0) continue;

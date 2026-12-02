@@ -5,8 +5,8 @@ at once, stream i with seed ``seed + i`` (greedy: all ``seed``), each ``--tokens
 (tokens - 1) / (last token - first token) and time to first token. Aggregate tok/s = the streams' tokens after
 their first / (last token of any stream - first token of any stream). Medians over ``--reps``.
 
-``--mixed``: request i takes prompt i % 2 and seed seed + i // 2; also reports the steady aggregate, over the time
-every stream is live (tokens split by the characters each stream delivered inside that window).
+``--mixed``: request i takes prompt i % 2 and seed seed + i // 2. The steady aggregate needs every stream measured
+and a shared output window. It estimates tokens from the characters each stream delivered in that window.
 ``--alone``: runs every request alone first and checks each concurrent reply's token-id hash (``token_sha256``)
 against it; ``--serial`` checks the alone runs against ``"draft": false``. Both counts are a report, not a gate:
 the cell names them ``vacuous`` when they compared nothing (``alone``: a rep in which no two streams decoded at once,
@@ -161,20 +161,24 @@ def together(base: str, model: str, specs: list[tuple[dict, int | None]], tokens
 def aggregates(runs: list[dict]) -> dict:
     done = [r for r in runs if r["decode_tps"] is not None]
     out: dict = {"failed": sum(1 for r in runs if r.get("error")), "unmeasured": sum(1 for r in runs if r.get("unmeasured")),
-                 "aggregate_tps": 0.0, **bench_timing.workload(runs)}
+                 "aggregate_tps": 0.0, "steady_overlap_s": None, "measured_decode_requests": len(done),
+                 **bench_timing.workload(runs)}
     if not done:
         return out
     first = min(r["first"] for r in done)
     last = max(r["last"] for r in done)
     if last > first:
         out["aggregate_tps"] = sum(r["tokens"] - 1 for r in done) / (last - first)
-    lo, hi = max(r["first"] for r in done), min(r["last"] for r in done)       # every stream live
-    if len(done) > 1 and hi > lo:
+    if len(done) < 2 or len(done) != len(runs) or not out["timing_valid"]:
+        return out
+    lo, hi = max(r["first"] for r in done), min(r["last"] for r in done)
+    if hi > lo:
         share = 0.0
         for r in done:
             chars = sum(c for _, c in r["pieces"]) or 1
             share += r["tokens"] * sum(c for t, c in r["pieces"] if lo <= t <= hi) / chars
         out["steady_tps"] = share / (hi - lo)
+        out["steady_overlap_s"] = hi - lo
     return out
 
 
@@ -364,7 +368,9 @@ def main() -> None:
                 cell["timing_valid"] = valid
                 for key in ("end_to_end_tps", "makespan_s"):
                     cell[key] = statistics.median(r[key] for r in reps) if valid else None
-                if all("steady_tps" in r for r in reps):
+                steady = all(r["steady_overlap_s"] is not None for r in reps)
+                cell["steady_overlap_s"] = statistics.median(r["steady_overlap_s"] for r in reps) if steady else None
+                if steady:
                     cell["steady_tps"] = round(statistics.median(r["steady_tps"] for r in reps), 1)
                 if alone:
                     checks = [v for r in reps for v in r["equal_alone"]]

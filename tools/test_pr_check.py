@@ -1,7 +1,9 @@
 """Planted contributor failures stay errors; advisories never turn a clean check red."""
 from collections import Counter
+import os
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import patch
 import pr_check as pc
@@ -127,6 +129,25 @@ class ContributorChecks(unittest.TestCase):
         self.assertTrue(any('600 lines' in m for _, m in found))
         self.assertTrue(any('patch path' in m for _, m in found))
         self.assertTrue(any(level == 'WARN' and 'new.md' in m for level, m in found))
+
+    def test_unchanged_tracked_text_comes_from_base_and_everything_else_from_disk(self):
+        disk = {'zig/same.zig': 'disk', 'zig/changed.zig': 'new', 'zig/new.zig': 'untracked', 'zig/assumed.zig': 'edited',
+                'zig/skipped.zig': 'edited', 'zig/gone.zig': 'x', 'zig/crlf.zig': 'a\r\nb'}
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, env, clear=True):
+            root = Path(folder)
+            pc.git(root, 'init', '-q')
+            (root / 'zig').mkdir()
+            for name, text in disk.items():
+                (root / name).write_bytes(text.encode())
+            pc.git(root, 'add', '--', *sorted(set(disk) - {'zig/new.zig'}))
+            pc.git(root, 'update-index', '--assume-unchanged', 'zig/assumed.zig')
+            pc.git(root, 'update-index', '--skip-worktree', 'zig/skipped.zig')
+            (root / 'zig/gone.zig').unlink()
+            base = {**{name: 'base' for name in disk if name != 'zig/new.zig'}, 'zig/crlf.zig': 'a\r\nb'}
+            found = pc.worktree_text(root, {'zig/changed.zig', 'zig/new.zig'}, base)
+        self.assertEqual(found, {'zig/same.zig': 'base', 'zig/changed.zig': 'new', 'zig/new.zig': 'untracked',
+                                 'zig/assumed.zig': 'edited', 'zig/skipped.zig': 'edited', 'zig/crlf.zig': 'a\nb'})
 
     def test_advisories_exit_zero_errors_exit_one_and_incomplete_exit_two(self):
         counts = dict(merge_base='base', changed_files=1, lean_base=1, lean_head=1, new_lean=0, **CYCLES)

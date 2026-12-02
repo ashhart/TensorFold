@@ -112,8 +112,9 @@ pub const Engine = struct {
     /// `load` with EP link `ep_path`, `vision`, `GLM_POOL_TOKENS` (`cap`: its pool) and `--drafter` flags.
     pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cap: u32, ep_path: ?[]const u8, learn: bool, vision: ?vision_mod.Limits, defer_residency: bool, pool_tokens: ?u32, external_drafter: bool) !*Engine {
         const keep_resident = try residency.policy.flag(platform.getenv("GLM_RESIDENCY"));
-        const e = try gpa.create(Engine); // undefined memory: every field is set below
+        const e = try gpa.create(Engine); // undefined memory: the literal applies the defaults, the rest is set below
         errdefer gpa.destroy(e);
+        e.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .event = undefined, .c = undefined, .k = undefined, .w = undefined, .arena = undefined, .s = undefined, .sc = undefined, .prompt_ids = undefined, .pick_ring = undefined, .pr = undefined, .ep = undefined, .ep_arena = undefined, .vision_rows = undefined, .keepalive_target = undefined, .limit = undefined };
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const t0 = platform.c.mach_absolute_time();
@@ -245,6 +246,7 @@ pub const Engine = struct {
             me.rest[2] = @intFromBool(learn); // --learn on both Macs or neither: each holds its half of a learned state
             e.ep = try ep_mod.Ep.init(gpa, io, e.device, s, me);
         }
+        errdefer if (e.ep) |ep| ep.deinit(gpa); // a failed warm-up closes the link: its thread, sockets and buffers
         if (vision) |lim| try vision_mod.attach(e, gpa, dir, f.bytes[0..f.size], lim); // --vision: the tower and its rows
         errdefer if (e.vision) |v| v.deinit();
         // a process's first prompt pays a one-time cost: every rank of a pair pays it here at the same step
@@ -358,10 +360,12 @@ pub const Engine = struct {
         if (e.ep) |ep| if (ep.failed.load(.acquire) or ep.gaveUp() > 0) return error.EpLinkFailed;
     }
 
-    /// Wait until every command buffer this engine committed has completed (before the host touches shared state).
-    pub fn sync(e: *Engine) void {
+    /// Every committed command buffer completed before the host touches shared state; after 120 s it fails by name.
+    pub fn sync(e: *Engine) error{GlmGpuTimeout}!void {
         if (e.event.value() >= e.ev) return;
-        if (!e.event.wait(e.ev, 120_000)) std.log.err("glm: the GPU did not finish within 120 s", .{});
+        if (e.event.wait(e.ev, 120_000)) return;
+        std.log.err("glm: the GPU did not finish within 120 s", .{});
+        return error.GlmGpuTimeout;
     }
 
     /// One bf16 row of `D` values from `src` to `dst`.
@@ -396,7 +400,7 @@ pub const Engine = struct {
         if (prompt.len + max_tokens + d + 1 > e.s.cap) return error.ContextFull;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        e.sync();
+        try e.sync();
         e.s.reset();
         @memcpy(u32s(e.prompt_ids, prompt.len), prompt);
         var x = e.ctx();

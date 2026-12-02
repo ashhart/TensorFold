@@ -92,6 +92,7 @@ const linux_fast = [_][]const u8{
     "test-native-options-host",
     "test-template-limits-host",
     "test-originals-host",
+    "test-model-helpers-host",
     "test-tokenizer-host",
 };
 
@@ -238,6 +239,8 @@ const linux_host = [_][]const u8{
     "test-qwen35-decode-records-host",
     "test-qwen35-images-host",
     "test-qwen35-metal-host",
+    "test-qwen35-explain-host",
+    "test-inkling2-explain-host",
     "test-qwen35-metal-scope-host",
     "test-qwen35-rounds-host",
     "test-qwen35-stack-symbols-host",
@@ -337,10 +340,12 @@ const macos_fast = [_][]const u8{
     "test-originals-host",
     "test-persistence-identity-host",
     "test-qwen27-bank-boundary-host",
+    "test-qwen27-outgrown-host",
     "test-qwen27-prompt-floor-host",
     "test-qwen27-reply-cache-host",
     "test-qwen27-startup-host",
     "test-template-limits-host",
+    "test-model-helpers-host",
     "test-tokenizer-host",
 };
 
