@@ -64,3 +64,37 @@ test "the server's open serves a damaged graph and refuses one another process h
     defer again.deinit();
     try testing.expect(again.usage_invalid);
 }
+
+test "an unavailable sidecar lease never permits an unlocked graph write" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try graphPath(&tmp);
+    defer a.free(path);
+    const original = "{\"next\":1,\"facts\":[]}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "graph.json", .data = original });
+    try tmp.dir.createDir(io, "graph.json.lock", .default_dir);
+    var g = try slide_graph.Graph.open(a, io, path);
+    defer g.deinit();
+    try testing.expect(g.lease == null);
+    _ = g.add("Must stay in memory.", "chat", 1);
+    try testing.expectError(error.Unlockable, g.persist());
+    const after = try tmp.dir.readFileAlloc(io, "graph.json", a, .limited(256));
+    defer a.free(after);
+    try testing.expectEqualStrings(original, after);
+}
+
+test "a stale unlocked sidecar from an exited writer does not block graph open" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try graphPath(&tmp);
+    defer a.free(path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "graph.json.lock", .data = "" });
+    var g = try slide_graph.Graph.open(a, io, path);
+    defer g.deinit();
+    try testing.expect(g.lease != null);
+    try g.persist();
+}
