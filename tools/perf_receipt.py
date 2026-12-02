@@ -365,7 +365,8 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
             errors.append(f"prompt {pid!r} incomplete or empty")
         if not (SHA64.fullmatch(bsha) and SHA64.fullmatch(hsha) and bsha == hsha):
             errors.append(f"prompt {pid!r} token_sha256 mismatch between base and head")
-    if not errors and receipt.get("exactness_sha256") != exactness_digest(prompts):
+    all_prompts_present = all(isinstance(prompts.get(pid), dict) for pid in expected_ids)
+    if all_prompts_present and receipt.get("exactness_sha256") != exactness_digest(prompts):
         errors.append("exactness_sha256 does not match prompt token_sha256 entries")
     draft_check = receipt.get("draft_check")
     if draft_check is not None and not draft_check.get("equal"):

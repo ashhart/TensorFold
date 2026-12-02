@@ -45,8 +45,8 @@ jobs:
         run: |
           set -euo pipefail
           base_sha=$(git merge-base "$HEAD_SHA" "origin/$BASE_REF")
-          mapfile -t receipts < <(git diff --name-only --diff-filter=AM "$base_sha" "$HEAD_SHA" -- 'docs/receipts/**/perf-receipt*.json')
-          is_perf=$(python3 -c 'import json,os; print("1" if "perf" in json.loads(os.environ["LABELS_JSON"]) else "0")')
+          mapfile -t receipts < <(git diff --name-only --diff-filter=AM "$base_sha" "$HEAD_SHA" -- 'docs/receipts/perf-receipt*.json' 'docs/receipts/**/perf-receipt*.json')
+          is_perf=$(python3 -c 'import json,os; lbls={x.lower() for x in json.loads(os.environ["LABELS_JSON"])}; print("1" if ("perf" in lbls or "kind:perf" in lbls) else "0")')
           if [ "${#receipts[@]}" -eq 0 ]; then
             if [ "$is_perf" = "1" ]; then
               echo "PR is labeled 'perf' but includes no docs/receipts/**/perf-receipt*.json for head $HEAD_SHA" >&2
