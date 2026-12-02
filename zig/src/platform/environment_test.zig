@@ -466,3 +466,47 @@ test "environment: Flash Next EXL3 settings are ignored under non-Flash-Next CUD
     defer a.free(why);
     try t.expect(std.mem.indexOf(u8, why, "TF_FLASHNEXT_EXL3_ROUTED=\"DEVICE\"") != null);
 }
+
+test "environment: every EXL3 rule is refused only for Flash Next CUDA startup" {
+    const Fixture = struct {
+        name: []const u8,
+        pub fn get(f: @This(), name: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, name, f.name)) "invalid\n" else null;
+        }
+    };
+    const exl3 = @import("environment_exl3_rules.zig").rules;
+    try t.expect(exl3.len > 0);
+    for (exl3) |r| {
+        const fixture = Fixture{ .name = r.name };
+        for ([_]e.Flags{ .{ .cuda = true }, .{ .cuda = true, .glm = true }, .{ .cuda = true, .gemma4 = true } }) |flags| {
+            const why = try e.refusal(a, fixture, flags);
+            defer if (why) |text| a.free(text);
+            try t.expect(why == null);
+        }
+        const why = (try e.refusal(a, fixture, .{ .cuda = true, .flashnext = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.startsWith(u8, why, r.name));
+        try e.checkScope(.cuda, fixture);
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.flashnext, fixture));
+    }
+}
+
+test "environment: shared CUDA reserve keeps its untrimmed nonblank forms in every family" {
+    const name = "TENSORFOLD_MEMORY_RESERVE_GIB";
+    const Fixture = struct {
+        raw: []const u8,
+        pub fn get(f: @This(), key: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, key, name)) f.raw else null;
+        }
+    };
+    try t.expectEqual(@as(?u64, @bitCast(@as(f64, 0.5))), try e.parse(name, "0.5"));
+    for ([_]?[]const u8{ null, "", " \t\r\n" }) |blank| try t.expectEqual(@as(?u64, null), try e.parse(name, blank));
+    for ([_][]const u8{ " 0.5 ", " 0.5", "0.5 ", "\t0.5\n" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        for ([_]e.Flags{ .{ .cuda = true }, .{ .cuda = true, .glm = true }, .{ .cuda = true, .flashnext = true }, .{ .cuda = true, .gemma4 = true } }) |flags| {
+            const why = (try e.refusal(a, Fixture{ .raw = raw }, flags)).?;
+            defer a.free(why);
+            try t.expect(std.mem.startsWith(u8, why, name));
+        }
+    }
+}
