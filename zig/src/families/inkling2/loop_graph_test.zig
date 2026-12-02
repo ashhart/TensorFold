@@ -188,3 +188,63 @@ test "Inkling decode graph argument witness rejects stale driver updates after a
     try round.runPrepared(&f.model, &f.kernels, s, &next, 0, 1, false);
     try compare(&want);
 }
+
+test "Inkling decode graph eviction waits for the stream before it frees the oldest graph" {
+    rec.reset();
+    var d = rec.driver();
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var f: fixture.Fixture = undefined;
+    try f.init(&d);
+    defer f.deinit();
+    for (1..12) |rows| { // shapes nine to eleven each evict the oldest right after the last round's launch
+        const frame = fixture.frame(&.{rows}, 2048);
+        try round.runPrepared(&f.model, &f.kernels, s, &frame, 0, rows, true);
+        try t.expect(rec.pending);
+    }
+    try t.expectEqual(@as(usize, 0), rec.unordered);
+}
+
+/// A sub-allocator's free is host bookkeeping: the span is reusable at once, so it must follow every pending launch.
+const Taps = struct {
+    var frees: usize = 0;
+    var next: u64 = 0x500000000;
+    fn alloc(_: *anyopaque, len: usize) ?u64 {
+        const p = next;
+        next += std.mem.alignForward(u64, len, 512);
+        return p;
+    }
+    fn free(_: *anyopaque, _: u64) bool {
+        rec.freeing();
+        frees += 1;
+        return true;
+    }
+};
+
+test "Inkling decode graph tap clears wait for every pending launch before they free the tap buffers" {
+    rec.reset();
+    var d = rec.driver();
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var f: fixture.Fixture = undefined;
+    try f.init(&d);
+    defer f.deinit();
+    f.enableDSpark();
+    var ctx: u8 = 0;
+    const before = cuda.memory.currentHook();
+    cuda.memory.setHook(.{ .ctx = &ctx, .alloc = Taps.alloc, .free = Taps.free });
+    defer cuda.memory.setHook(before);
+    Taps.frees = 0;
+    try f.model.prepareTaps();
+    const frame = fixture.frame(&.{1}, 2048);
+    try round.runPrepared(&f.model, &f.kernels, s, &frame, 0, 1, true); // its launches read the tap buffer
+    try t.expect(rec.pending and rec.live == 1);
+    f.model.clearTaps(); // a drafter's close
+    try t.expect(Taps.frees == 1 and rec.live == 0 and f.model.taps_buf == null);
+    try t.expectEqual(@as(usize, 0), rec.unordered);
+    f.model.dflash2_active = true;
+    try f.model.prepareDFlashTaps();
+    try round.runPrepared(&f.model, &f.kernels, s, &frame, 0, 1, true);
+    try t.expect(rec.pending and rec.live == 1);
+    f.model.clearDFlashTaps();
+    try t.expect(Taps.frees == 2 and rec.live == 0 and f.model.dflash2_taps_buf == null);
+    try t.expectEqual(@as(usize, 0), rec.unordered);
+}

@@ -24,6 +24,9 @@ pub var refuse = false;
 pub var stale = false;
 pub var captured: Trace = .{};
 pub var executed: Trace = .{};
+/// Launched work no stream or context sync has waited for yet, and the frees made while it was.
+pub var pending = false;
+pub var unordered: usize = 0;
 var images: [16]Trace = undefined;
 var held: [16]bool = @splat(false);
 
@@ -39,9 +42,17 @@ pub fn reset() void {
     captured = .{};
     executed = .{};
     held = @splat(false);
+    pending = false;
+    unordered = 0;
+}
+/// A free of something launched work may read: counted when no sync has waited for that work.
+pub fn freeing() void {
+    if (pending) unordered += 1;
 }
 fn emit(hash: [32]u8, is_kernel: bool) void {
-    if (recording) captured.append(hash, is_kernel) else executed.append(hash, is_kernel);
+    if (recording) return captured.append(hash, is_kernel);
+    executed.append(hash, is_kernel);
+    pending = true;
 }
 fn hashValue(h: *std.crypto.hash.sha2.Sha256, value: anytype) void {
     h.update(std.mem.asBytes(&value));
@@ -121,6 +132,7 @@ fn destroy(_: abi.Graph) callconv(.c) i32 {
 fn destroyExec(exec: abi.GraphExec) callconv(.c) i32 {
     const i = @intFromPtr(exec) - 1;
     std.debug.assert(held[i]);
+    freeing();
     held[i] = false;
     live -= 1;
     return 0;
@@ -131,6 +143,7 @@ fn upload(_: abi.GraphExec, _: abi.Stream) callconv(.c) i32 {
 fn replay(exec: abi.GraphExec, _: abi.Stream) callconv(.c) i32 {
     launches += 1;
     executed = images[@intFromPtr(exec) - 1];
+    pending = true;
     return 0;
 }
 
@@ -193,6 +206,11 @@ fn eventDone(_: abi.Event) callconv(.c) i32 {
     return 0;
 }
 fn streamDone(_: abi.Stream) callconv(.c) i32 {
+    pending = false;
+    return 0;
+}
+fn contextDone() callconv(.c) i32 {
+    pending = false;
     return 0;
 }
 
@@ -207,6 +225,7 @@ pub fn driver() cuda.Driver {
     d.api.cuEventDestroy_v2 = eventDone;
     d.api.cuEventSynchronize = eventDone;
     d.api.cuStreamSynchronize = streamDone;
+    d.api.cuCtxSynchronize = contextDone;
     d.api.cuLaunchKernel = kernel;
     d.api.cuLaunchKernelEx = kernelEx;
     d.api.cuMemcpyDtoDAsync_v2 = copy;
