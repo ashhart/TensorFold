@@ -2,6 +2,10 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
+    const sampler_prob = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM sampler PROB output"} }));
+    const sampler_prob_step = b.step("test-glm-sampler-prob-host", "GLM CUDA sampler output pointer and storage without a GPU");
+    sampler_prob_step.dependOn(&sampler_prob.step);
+    step.dependOn(&sampler_prob.step);
     // GLM CUDA's startup watcher (named phases, a warning while NCCL init or a load blocks), from cuda.zig's room
     b.step("test-startup-watch-host", "Blocked startup phase warnings without a driver or communicator").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"startup watcher:"} })).step);
     const host = b.graph.host;
@@ -19,6 +23,11 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     b.step("test-glm-decode-contract-host", "GLM gather/shared CUDA contract shapes, controls and FP64 accumulator stress").dependOn(&decode_contract.step);
     const shared_host = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM shared expert:"} }));
     b.step("test-glm-shared-expert-host", "GLM production fork/join, private scratch and strict opt-out").dependOn(&shared_host.step);
+    const page_disk = b.createModule(.{ .root_source_file = b.path("zig/src/core/prompt_page_disk_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = mods.lanes }} });
+    const page_disk_run = b.addRunArtifact(b.addTest(.{ .root_module = page_disk, .filters = &.{"page disk:"} }));
+    b.step("test-page-disk-host", "Paged disk eviction/restore, identity isolation, corruption and multi-turn exact replay without GPU").dependOn(&page_disk_run.step);
+    step.dependOn(&page_disk_run.step);
+
     @import("glm_wide_expert_host.zig").steps(b, cuda, glm, mods.core, step);
     const pdl = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM PDL policy:"} }));
     b.step("test-glm-pdl-policy-host", "GLM PDL environment and compute-capability launch policy without a GPU").dependOn(&pdl.step);
@@ -101,6 +110,11 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const admission_run = b.addRunArtifact(b.addTest(.{ .root_module = admission, .filters = &.{"GLM CUDA admission:"} }));
     b.step("test-glm-admission-host", "Real GLM admission capabilities through the lane worker without GPU work").dependOn(&admission_run.step);
     step.dependOn(&admission_run.step);
+    const bridge = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_glm_page_disk.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "glm_cuda", .module = glm }, .{ .name = "cuda", .module = cuda }, .{ .name = "engine_api", .module = api } } });
+    const page_native = b.createModule(.{ .root_source_file = b.path("zig/glm_page_disk_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "page_bridge", .module = bridge }, .{ .name = "engine_api", .module = api }, .{ .name = "glm", .module = glm }, .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
+    const page_native_run = b.addRunArtifact(b.addTest(.{ .root_module = page_native, .filters = &.{"page disk GLM:"} }));
+    b.step("test-page-disk-glm-host", "Actual GLM raw page and shared-prefix state disk codec, with byte and refusal controls").dependOn(&page_native_run.step);
+    step.dependOn(&page_native_run.step);
     const copies = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_snaps.zig"), .target = host, .optimize = .debug, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "core", .module = mods.core } } });
     const snapshots = b.createModule(.{ .root_source_file = b.path("zig/glm_snapshot_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "glm", .module = glm }, .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core }, .{ .name = "engine_api", .module = api }, .{ .name = "copies", .module = copies } } });
     const snapshots_run = b.addRunArtifact(b.addTest(.{ .root_module = snapshots }));

@@ -92,6 +92,8 @@ pub fn main(init: std.process.Init) !void {
     const prompts = meta.value.object.get("prompts").?.array.items;
     const gold_ids_arr = meta.value.object.get("token_ids").?.array.items;
     var text_embs = try aa.alloc(f32, prompts.len * d);
+    var text_tok_flat: std.ArrayList(u32) = .empty;
+    var text_spans = try aa.alloc(api.EmbeddingTextSpan, prompts.len);
     for (prompts, gold_ids_arr, 0..) |p_val, g_val, i| {
         const raw_ids = try tok.encode(aa, p_val.string);
         const ids = try aa.alloc(u32, raw_ids.len + 2);
@@ -103,6 +105,9 @@ pub fn main(init: std.process.Init) !void {
             if (got_id != @as(u32, @intCast(want_v.integer))) return error.TokenizerIdMismatch;
         }
         const got = text_embs[i * d ..][0..d];
+        const t_start: u32 = @intCast(text_tok_flat.items.len);
+        try text_tok_flat.appendSlice(aa, ids);
+        text_spans[i] = .{ .start = t_start, .end = @intCast(text_tok_flat.items.len) };
         try e.runText(ids, got);
         const cb = cosine(got, gold_txt_bf16[i * d ..][0..d]);
         const cf = cosine(got, gold_txt_fp32[i * d ..][0..d]);
@@ -115,9 +120,11 @@ pub fn main(init: std.process.Init) !void {
     const gold_img_bf16 = try readF32(aa, init.io, try std.fs.path.join(aa, &.{ fix_dir, "img_kr_emb_bf16.f32" }));
     const gold_img_fp32 = try readF32(aa, init.io, try std.fs.path.join(aa, &.{ fix_dir, "img_kr_emb_fp32.f32" }));
     var img_embs = try aa.alloc(f32, img_files.len * d);
+    var img0_prep: api.PreparedImage = undefined;
     for (img_files, 0..) |name, i| {
         const img_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, try std.fs.path.join(aa, &.{ fix_dir, name }), aa, .limited(32 << 20));
         const prep = try mc.image.prepare(init.io, aa, img_bytes);
+        if (i == 0) img0_prep = prep;
         const got = img_embs[i * d ..][0..d];
         try e.runImage(prep.pixels, prep.gh, prep.gw, got);
         const cb = cosine(got, gold_img_bf16[i * d ..][0..d]);
@@ -136,6 +143,31 @@ pub fn main(init: std.process.Init) !void {
     const vcf = cosine(vid_emb, gold_vid_fp32);
     min_cos = @min(min_cos, @min(vcb, vcf));
     std.debug.print("VIDEO frames={d} grid={d}x{d} cos_bf16={d:.6} cos_fp32={d:.6}\n", .{ vprep.frames, vprep.gh, vprep.gw, vcb, vcf });
+
+    // 4. Mixed-batch integration test: text runs at row offsets i=1..2 and i=4 after image and video.
+    const mix_items = [_]api.EmbeddingItem{
+        .{ .image = .{ .pixels = img0_prep.pixels, .gh = img0_prep.gh, .gw = img0_prep.gw } },
+        .{ .text = text_spans[0] },
+        .{ .text = text_spans[1] },
+        .{ .video = .{ .pixels = vprep.pixels, .frames = vprep.frames, .gh = vprep.gh, .gw = vprep.gw } },
+        .{ .text = text_spans[2] },
+    };
+    const mix_out = try aa.alloc(f32, mix_items.len * d);
+    try e.runBatch(text_tok_flat.items, .{ .ends = &.{}, .items = &mix_items, .dimensions = d, .output = mix_out }, mix_out);
+    const solo_refs = [_][]const f32{
+        img_embs[0..d],
+        text_embs[0..d],
+        text_embs[d .. 2 * d],
+        vid_emb,
+        text_embs[2 * d .. 3 * d],
+    };
+    var mix_min_cos: f64 = 1.0;
+    for (solo_refs, 0..) |want, mi| {
+        const c_mix = cosine(mix_out[mi * d ..][0..d], want);
+        mix_min_cos = @min(mix_min_cos, c_mix);
+        if (c_mix < 0.99999) return error.MixedBatchMismatch;
+    }
+    std.debug.print("MIXED-BATCH[img0,text0,text1,vid,text2] min_cos_vs_solo={d:.6}\n", .{mix_min_cos});
 
     std.debug.print("CROSS-MODAL text0 vs img0..2 = ({d:.4}, {d:.4}, {d:.4}); text3 vs vid = {d:.4}\n", .{
         cosine(text_embs[0..d], img_embs[0..d]),

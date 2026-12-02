@@ -17,4 +17,5 @@ test {
     _ = config;
     _ = image;
     _ = video;
+    _ = engine;
 }

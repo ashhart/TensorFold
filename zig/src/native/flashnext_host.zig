@@ -58,6 +58,7 @@ pub const Host = struct {
     live_generated: u64 = 0,
     prefilling: bool = false, // the engine thread's prompt pass is running (status reads it under this lock)
     cache: ?pc.Store = null, // kept prompt states (engine thread only); null: no reuse (rank 1, a zero budget)
+    constrained: ?*@import("flashnext_constraint_run.zig").Cache = null, // strict replies' own states, made on first use
     cache_status: ?api.Status.PromptCache = null, // published under the lock; status never reads the store
     disk_status: ?api.Status.DiskCache = null, // published beside it, after the store stops mutating
     fsr: FsrRun = null, // the engine's FSR counters, set at open: status never reads the engine itself
@@ -521,6 +522,7 @@ pub fn close(ctx: *anyopaque) void {
         th.join();
     }
     const rows = if (h.cache) |*store| store.disk else null;
+    if (h.constrained) |c| c.deinit(); // its states go back to the engine's pool before the ordinary store's
     if (h.cache) |*store| store.deinit();
     if (rows) |r| r.deinit(); // after the store: its entries leave the write queue as they go
     if (h.learned) |*m| m.deinit();

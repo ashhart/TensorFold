@@ -1,10 +1,13 @@
 //! A completed producer and a CPU publication precede every consumer command buffer.
 const std = @import("std");
+const poll = @import("tp_poll.zig");
 
 pub fn Session(comptime Metal: type, comptime Clock: type) type {
     return struct {
         const Self = @This();
+        pub const Timer = Clock;
         pub const timeout_ns = 30 * std.time.ns_per_s;
+        metrics: @import("tp_sync_stats.zig").Stats = .{},
         event: ?Metal.SharedEvent = null,
         ticket: u64 = 0,
         active: bool = false,
@@ -35,8 +38,9 @@ pub fn Session(comptime Metal: type, comptime Clock: type) type {
                 s.abandoned = true;
             };
             const began = try Clock.now();
+            var backoff: poll.Backoff = .{};
             var polls: u64 = 0;
-            while (polls <= timeout_ns / 50_000 + 1) : (polls += 1) {
+            while (polls <= timeout_ns / poll.sleep_ns + poll.spin_polls + 1) : (polls += 1) {
                 switch (cb.status()) {
                     .completed => {
                         completed = true;
@@ -52,7 +56,7 @@ pub fn Session(comptime Metal: type, comptime Clock: type) type {
                 const now = try Clock.now();
                 if (now < began) return error.TpClockFailed;
                 if (now - began >= timeout_ns) return error.TpGpuTimeout;
-                Clock.pause(50_000);
+                backoff.pause(Clock, now - began);
             }
             return error.TpGpuTimeout;
         }

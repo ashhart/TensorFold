@@ -4,10 +4,11 @@
 //!   - NVIDIA Nemotron-H / Nemotron-3.5 Sparse MoE + Mamba-2 + NoPE GQA (4-bit MLX checkpoints)
 const std = @import("std");
 const safetensors = @import("safetensors.zig");
+const shaders = @import("shaders");
 
-pub const Arch = enum { qwen35_hybrid, qwen2_dense, nemotron_h };
+pub const Arch = enum { qwen35_hybrid, qwen2_dense, nemotron_h, ergo };
 pub const LayerKind = enum { linear, full, mamba, moe, short_conv };
-pub const QuantFormat = enum { affine, tfq3, bf16 };
+pub const QuantFormat = enum { affine, tfq3, tfq5, bf16 };
 pub const MoeStyle = enum { none, relu2_sigmoid, swiglu_softmax };
 pub const RopeType = enum { default, llama3, linear, yarn };
 pub const max_layers = 128;
@@ -97,6 +98,13 @@ pub const ModelConfig = struct {
     layer_head_dim: [max_layers]usize = @splat(0),
     layer_kv_heads: [max_layers]usize = @splat(0),
     layer_k_eq_v: [max_layers]bool = @splat(false),
+    // Amazon-FMR/Ergo (ErgoForCausalLM) geometry
+    first_dense_intermediate_size: usize = 0,
+    global_attention_every_n_layers: usize = 4,
+    local_attention_window: usize = 512,
+    global_attention_scale: f32 = 1.0,
+    moe_expert_output_rms_norm: bool = false,
+    num_dense_blocks: usize = 0,
     // Quantization & embeddings
     quant_format: QuantFormat = .affine,
     bits: usize = 4,
@@ -252,6 +260,29 @@ pub const ModelConfig = struct {
         return n;
     }
 
+    pub fn isErgoLocalLayer(self: ModelConfig, li: usize) bool {
+        const n = @max(@as(usize, 1), self.global_attention_every_n_layers);
+        return ((li + 1) % n) != 0;
+    }
+
+    pub fn isErgoMoeLayer(self: ModelConfig, li: usize) bool {
+        return li >= self.num_dense_blocks;
+    }
+
+    pub fn numErgoLocalLayers(self: ModelConfig) usize {
+        if (self.arch != .ergo) return 0;
+        var n: usize = 0;
+        for (0..self.num_layers) |li| if (self.isErgoLocalLayer(li)) {
+            n += 1;
+        };
+        return n;
+    }
+
+    pub fn numErgoGlobalLayers(self: ModelConfig) usize {
+        if (self.arch != .ergo) return 0;
+        return self.num_layers - self.numErgoLocalLayers();
+    }
+
     pub fn isEos(self: ModelConfig, tok: u32) bool {
         for (self.eos_ids[0..self.eos_count]) |e| {
             if (e == tok) return true;
@@ -264,7 +295,10 @@ pub const ModelConfig = struct {
         defer a.free(path);
         const bytes = try safetensors.mapFile(a, path);
         defer safetensors.unmapFile(bytes);
+        return parseJson(a, bytes);
+    }
 
+    pub fn parseJson(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         const parsed = try std.json.parseFromSlice(std.json.Value, a, bytes, .{});
         defer parsed.deinit();
         const root = parsed.value.object;
@@ -274,6 +308,19 @@ pub const ModelConfig = struct {
         if (num_layers > max_layers) return error.TooManyLayers;
 
         const mtype = if (tc.get("model_type")) |mv| mv.string else "qwen3_5";
+        var is_ergo = std.mem.eql(u8, mtype, "ergo");
+        if (!is_ergo) {
+            if (root.get("architectures")) |av| {
+                if (av == .array) {
+                    for (av.array.items) |item| {
+                        if (item == .string and std.mem.eql(u8, item.string, "ErgoForCausalLM")) {
+                            is_ergo = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         const is_nemotron = std.mem.eql(u8, mtype, "nemotron_h");
         const is_llama = std.mem.eql(u8, mtype, "llama");
         const is_mistral = std.mem.eql(u8, mtype, "mistral");
@@ -302,7 +349,7 @@ pub const ModelConfig = struct {
         const is_lfm2_moe = std.mem.eql(u8, mtype, "lfm2_moe");
         const is_lfm = is_lfm2 or is_lfm2_moe;
         const is_dense_attn = is_qwen2 or is_llama or is_mistral or is_mixtral or is_qwen3 or is_qwen3_moe or is_gemma or is_mla or is_glm or is_lfm;
-        const arch: Arch = if (is_nemotron) .nemotron_h else if (is_dense_attn) .qwen2_dense else .qwen35_hybrid;
+        const arch: Arch = if (is_ergo) .ergo else if (is_nemotron) .nemotron_h else if (is_dense_attn) .qwen2_dense else .qwen35_hybrid;
 
         const hidden_size = getUsize(tc, "hidden_size");
         const num_heads = getUsize(tc, "num_attention_heads");
@@ -316,13 +363,13 @@ pub const ModelConfig = struct {
             10_000.0
         else if (is_llama)
             500_000.0
-        else if (is_dense_attn)
+        else if (is_dense_attn or is_ergo)
             1_000_000.0
         else
             10_000_000.0;
         var rope_local_theta: f64 = if (tc.get("rope_local_base_freq")) |v| asF64(v) else 10_000.0;
         var global_partial_rotary: f64 = if (is_gemma4) 0.25 else 1.0;
-        var partial_rotary: f64 = if (is_glm4 or is_glm4_moe) 0.5 else if (is_dense_attn or is_nemotron) 1.0 else 0.25;
+        var partial_rotary: f64 = if (is_glm4 or is_glm4_moe) 0.5 else if (is_dense_attn or is_nemotron or is_ergo) 1.0 else 0.25;
         var rope_type: RopeType = .default;
         var rope_factor: f64 = 1.0;
         var rope_low_freq_factor: f64 = 1.0;
@@ -368,42 +415,73 @@ pub const ModelConfig = struct {
             asF64(e)
         else if (tc.get("norm_eps")) |e|
             asF64(e)
+        else if (is_ergo)
+            @as(f64, 1e-12)
         else
-            1e-6);
+            @as(f64, 1e-6));
 
-        const is_swiglu_moe = is_mixtral or is_qwen3_moe or is_qwen35_moe or is_glm4_moe or is_lfm2_moe or
+        const is_swiglu_moe = !is_ergo and (is_mixtral or is_qwen3_moe or is_qwen35_moe or is_glm4_moe or is_lfm2_moe or
             (getUsizeOr(tc, "num_experts", 0) > 0 and !is_nemotron) or
             (getUsizeOr(tc, "num_local_experts", 0) > 0 and !is_nemotron) or
-            (getUsizeOr(tc, "n_routed_experts", 0) > 0 and !is_nemotron);
-        const moe_style: MoeStyle = if (is_nemotron) .relu2_sigmoid else if (is_swiglu_moe) .swiglu_softmax else .none;
+            (getUsizeOr(tc, "n_routed_experts", 0) > 0 and !is_nemotron));
+        const moe_style: MoeStyle = if (is_ergo or is_nemotron) .relu2_sigmoid else if (is_swiglu_moe) .swiglu_softmax else .none;
         const scoring_str = if (tc.get("scoring_func")) |v| (if (v == .string) v.string else "") else "";
         const moe_use_sigmoid = if (scoring_str.len > 0)
             std.mem.eql(u8, scoring_str, "sigmoid")
         else
-            (is_deepseek_v3 or is_glm4_moe or is_glm_mla or is_lfm2_moe);
-        const n_routed: usize = if (is_nemotron)
+            (is_ergo or is_deepseek_v3 or is_glm4_moe or is_glm_mla or is_lfm2_moe);
+        const n_routed: usize = if (is_ergo)
+            getUsizeOr(tc, "num_routed_experts", getUsizeOr(tc, "n_routed_experts", getUsizeOr(tc, "num_experts", 256)))
+        else if (is_nemotron)
             getUsizeOr(tc, "n_routed_experts", 128)
         else if (is_swiglu_moe)
             getUsizeOr(tc, "num_experts", getUsizeOr(tc, "num_local_experts", getUsizeOr(tc, "n_routed_experts", 0)))
         else
             0;
-        const top_k: usize = if (is_nemotron)
+        const top_k: usize = if (is_ergo)
+            getUsizeOr(tc, "num_experts_per_tok", getUsizeOr(tc, "top_k", 8))
+        else if (is_nemotron)
             getUsizeOr(tc, "num_experts_per_tok", 6)
         else if (is_swiglu_moe)
             getUsizeOr(tc, "num_experts_per_tok", 2)
         else
             0;
-        const moe_inter: usize = if (is_nemotron)
+        // The router kernels' threadgroup arrays hold this many experts and picks; a wider config writes past them.
+        if (is_ergo and n_routed > shaders.ergo_max_router_experts) return error.TooManyRouterExperts;
+        if (is_ergo and top_k > shaders.ergo_max_router_topk) return error.RouterTopKTooLarge;
+        const moe_inter: usize = if (is_ergo)
+            getUsizeOr(tc, "moe_intermediate_size", 4096)
+        else if (is_nemotron)
             getUsizeOr(tc, "moe_intermediate_size", 1856)
         else if (is_swiglu_moe)
             getUsizeOr(tc, "moe_intermediate_size", getUsizeOr(tc, "intermediate_size", 0))
         else
             0;
         const n_sh_exp = getUsizeOr(tc, "n_shared_experts", 0);
-        const shared_inter: usize = if (is_nemotron)
+        const shared_inter: usize = if (is_ergo)
+            getUsizeOr(tc, "shared_intermediate_size", getUsizeOr(tc, "shared_expert_intermediate_size", getUsizeOr(tc, "moe_shared_expert_intermediate_size", 8192)))
+        else if (is_nemotron)
             getUsizeOr(tc, "moe_shared_expert_intermediate_size", 3712)
         else if (is_swiglu_moe)
             getUsizeOr(tc, "shared_expert_intermediate_size", getUsizeOr(tc, "moe_shared_expert_intermediate_size", n_sh_exp * moe_inter))
+        else
+            0;
+        const first_dense_inter: usize = if (is_ergo)
+            getUsizeOr(tc, "first_dense_intermediate_size", getUsizeOr(tc, "intermediate_size", 32768))
+        else
+            0;
+        const ergo_global_every: usize = getUsizeOr(tc, "global_attention_every_n_layers", 4);
+        const ergo_local_win: usize = getUsizeOr(tc, "local_attention_window", getUsizeOr(tc, "sliding_window", 512));
+        const ergo_global_scale: f32 = if (tc.get("global_attention_scale")) |v|
+            (if (v == .null) 1.0 else @floatCast(asF64(v)))
+        else
+            1.0;
+        const ergo_expert_out_rms: bool = if (tc.get("moe_expert_output_rms_norm")) |v|
+            (v == .bool and v.bool)
+        else
+            is_ergo;
+        const ergo_num_dense_blocks: usize = if (is_ergo)
+            getUsizeOr(tc, "num_dense_blocks", getUsizeOr(tc, "first_k_dense_replace", 1))
         else
             0;
 
@@ -422,7 +500,7 @@ pub const ModelConfig = struct {
                 rope_mscale_val = @floatCast(ms / mscale_all);
             }
         }
-        const rope_interleaved = if (is_mla)
+        const rope_interleaved = if (is_mla or is_ergo)
             true
         else if (is_glm4)
             (if (tc.get("rope_traditional")) |v| (if (v == .bool) v.bool else true) else true)
@@ -430,8 +508,8 @@ pub const ModelConfig = struct {
             false;
         const glm4_moe_qk_norm = is_glm4_moe and (if (tc.get("use_qk_norm")) |v| (v == .bool and v.bool) else false);
 
-        const use_sw = if (tc.get("use_sliding_window")) |v| (v == .bool and v.bool) else (is_mistral or is_mixtral or is_gemma);
-        const sw_val = if (use_sw) getUsizeOr(tc, "sliding_window", if (is_gemma2) 4096 else if (is_gemma) 1024 else 0) else 0;
+        const use_sw = if (tc.get("use_sliding_window")) |v| (v == .bool and v.bool) else (is_mistral or is_mixtral or is_gemma or is_ergo);
+        const sw_val = if (is_ergo) ergo_local_win else if (use_sw) getUsizeOr(tc, "sliding_window", if (is_gemma2) 4096 else if (is_gemma) 1024 else 0) else 0;
         const embed_scale: f32 = if (is_gemma) blk: {
             const raw_s: f32 = @sqrt(@as(f32, @floatFromInt(hidden_size)));
             const bits_u: u32 = @bitCast(raw_s);
@@ -462,7 +540,7 @@ pub const ModelConfig = struct {
         const global_kv_h: usize = if (is_gemma4) getUsizeOr(tc, "num_global_key_value_heads", num_kv_h) else num_kv_h;
 
         // LFM2 optional auto_adjust_ff_dim intermediate size calculation
-        var inter_size: usize = getUsizeOr(tc, "intermediate_size", getUsizeOr(tc, "block_ff_dim", moe_inter));
+        var inter_size: usize = if (is_ergo) first_dense_inter else getUsizeOr(tc, "intermediate_size", getUsizeOr(tc, "block_ff_dim", moe_inter));
         if (is_lfm2) {
             const auto_adj = if (tc.get("block_auto_adjust_ff_dim")) |v| (v == .bool and v.bool) else false;
             if (auto_adj) {
@@ -501,7 +579,12 @@ pub const ModelConfig = struct {
             .moe_shared_intermediate_size = shared_inter,
             .has_shared_expert = shared_inter > 0,
             .shared_expert_gated = is_qwen35_moe,
-            .routed_scaling_factor = if (tc.get("routed_scaling_factor")) |v| @floatCast(asF64(v)) else 1.0,
+            .routed_scaling_factor = if (tc.get("moe_routed_scaling_factor") orelse tc.get("routed_scaling_factor")) |v|
+                @floatCast(asF64(v))
+            else if (is_ergo)
+                @as(f32, 2.8284271247461903)
+            else
+                1.0,
             .norm_topk_prob = if (tc.get("norm_topk_prob")) |v| (if (v == .bool) v.bool else true) else true,
             .n_group = getUsizeOr(tc, "n_group", 0),
             .topk_group = getUsizeOr(tc, "topk_group", 0),
@@ -538,7 +621,7 @@ pub const ModelConfig = struct {
             .embed_scale = embed_scale,
             .query_pre_attn_scalar = q_pre_scalar,
             .rms_norm_add_one = is_gemma2 or is_gemma3,
-            .has_post_norms = is_gemma or is_glm4,
+            .has_post_norms = is_gemma or is_glm4 or is_ergo,
             .use_geglu = use_geglu,
             .has_v_norm = is_gemma4,
             .has_dual_rope = is_gemma3 or is_gemma4,
@@ -546,12 +629,18 @@ pub const ModelConfig = struct {
             .global_head_dim = global_hd,
             .global_kv_heads = global_kv_h,
             .global_partial_rotary = global_partial_rotary,
+            .first_dense_intermediate_size = first_dense_inter,
+            .global_attention_every_n_layers = ergo_global_every,
+            .local_attention_window = ergo_local_win,
+            .global_attention_scale = ergo_global_scale,
+            .moe_expert_output_rms_norm = ergo_expert_out_rms,
+            .num_dense_blocks = ergo_num_dense_blocks,
             .tie_word_embeddings = if (tc.get("tie_word_embeddings")) |v| v.bool else (if (root.get("tie_word_embeddings")) |v| v.bool else (is_gemma or is_lfm)),
             .attn_output_gate = if (arch == .qwen35_hybrid) (if (tc.get("attn_output_gate")) |v| v.bool else true) else false,
-            .has_qk_norm = (arch == .qwen35_hybrid) or is_qwen3 or is_qwen3_moe or is_gemma3 or is_gemma4 or glm4_moe_qk_norm or is_lfm,
+            .has_qk_norm = (arch == .qwen35_hybrid) or is_qwen3 or is_qwen3_moe or is_gemma3 or is_gemma4 or glm4_moe_qk_norm or is_lfm or is_ergo,
             .has_qkv_bias = if (tc.get("attention_bias")) |v| (v == .bool and v.bool) else (is_qwen2 or is_glm4),
-            .bos_token_id = if (tc.get("bos_token_id")) |v| (if (v == .integer) @as(u32, @intCast(v.integer)) else null) else null,
-            .max_position = getUsizeOr(tc, "max_position_embeddings", 262144),
+            .bos_token_id = if (tc.get("bos_token_id")) |v| (if (v == .integer) @as(u32, @intCast(v.integer)) else null) else if (is_ergo) @as(u32, 2) else null,
+            .max_position = getUsizeOr(tc, "max_position_embeddings", if (is_ergo) 1048576 else 262144),
         };
 
         // Per-layer sliding vs global attention schedule & Gemma 4 per-layer head_dim/kv_heads/k_eq_v
@@ -560,7 +649,10 @@ pub const ModelConfig = struct {
         for (0..num_layers) |li| {
             cfg.layer_head_dim[li] = head_dim;
             cfg.layer_kv_heads[li] = num_kv_h;
-            if (is_gemma) {
+            if (is_ergo) {
+                cfg.layer_is_sliding[li] = ((li + 1) % @max(@as(usize, 1), ergo_global_every)) != 0;
+                cfg.layer_is_moe[li] = (li >= ergo_num_dense_blocks);
+            } else if (is_gemma) {
                 const is_sliding = if (tc.get("layer_types")) |lt|
                     (li < lt.array.items.len and std.mem.eql(u8, lt.array.items[li].string, "sliding_attention"))
                 else if (is_gemma2)
@@ -609,8 +701,12 @@ pub const ModelConfig = struct {
                 cfg.bits = getUsizeOr(qo, "bits", 4);
                 cfg.group_size = getUsizeOr(qo, "group_size", 64);
                 if (qo.get("mode")) |mv| {
-                    if (mv == .string and std.mem.eql(u8, mv.string, "tfq3")) {
-                        cfg.quant_format = .tfq3;
+                    if (mv == .string) {
+                        if (std.mem.eql(u8, mv.string, "tfq3")) {
+                            cfg.quant_format = .tfq3;
+                        } else if (std.mem.eql(u8, mv.string, "tfq5")) {
+                            cfg.quant_format = .tfq5;
+                        }
                     }
                 }
             }
@@ -666,7 +762,7 @@ pub const ModelConfig = struct {
                     }
                 }
             }
-        } else if (is_dense_attn) {
+        } else if (is_dense_attn or is_ergo) {
             for (0..num_layers) |i| cfg.layer_kinds[i] = .full;
         } else if (tc.get("layer_types")) |lt| {
             for (lt.array.items, 0..) |item, i| {
@@ -690,7 +786,12 @@ pub const ModelConfig = struct {
                 else => {},
             }
         }
-        if (is_nemotron) {
+        if (is_ergo) {
+            if (cfg.eos_count == 0) {
+                addEos(&cfg, 1);
+                addEos(&cfg, 248);
+            }
+        } else if (is_nemotron) {
             addEos(&cfg, 2);
             addEos(&cfg, 11); // Nemotron-3.5 <|im_end|>
         } else if (is_qwen2 or is_qwen3 or is_qwen3_moe) {

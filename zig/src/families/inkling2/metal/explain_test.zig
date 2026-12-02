@@ -201,3 +201,22 @@ test "TF_EXPLAIN Inkling attention records input row classes and fused-role symb
     try t.expect(!x.roles(8, 3, true, &w));
     try t.expect(std.mem.indexOf(u8, w.buffered(), "tf_inkling2_loop_roles_norm+tf_inkling2_loop_roles_zeta+tf_inkling2_loop_roles_blend") != null);
 }
+
+test "TF_EXPLAIN depth names all three dispatches and stays opt-in" {
+    core.resetForTest();
+    defer core.resetForTest();
+    var buf: [4096]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    const launch = @import("decode_depth.zig").geometry(16384, 2, 64).?;
+    try t.expect(!x.depth(launch, false, &w));
+    try t.expectEqual(@as(usize, 0), w.buffered().len);
+    try t.expect(x.depth(launch, true, &w));
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "tf_ink2_attn_depth_raw+tf_ink2_attn_depth_fold+tf_ink2_merge") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "context=8192 ") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "live_keys=16385;") != null);
+    const before = w.buffered().len;
+    try t.expect(!x.depth(@import("decode_depth.zig").geometry(16385, 2, 64).?, true, &w));
+    try t.expectEqual(before, w.buffered().len);
+    try t.expect(x.depth(@import("decode_depth.zig").geometry(17408, 2, 64).?, true, &w));
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "live_keys=17409;") != null);
+}

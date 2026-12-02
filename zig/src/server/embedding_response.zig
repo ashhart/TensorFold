@@ -9,7 +9,9 @@ pub fn encode(cx: *errors.Cx, model: []const u8, parsed: Parsed, output: []f32) 
     const full: usize = parsed.full_dimensions;
     const wanted: usize = parsed.dimensions;
     const n = if (parsed.count > 0) parsed.count else parsed.ends.len;
-    const usage_tokens = if (parsed.prompt_tokens > 0) parsed.prompt_tokens else parsed.tokens.len;
+    if (parsed.items.len > 0 and parsed.prompt_tokens == 0)
+        return cx.fail(.server, "multimodal embedding request is missing prompt_tokens", .{});
+    const usage_tokens = if (parsed.items.len > 0) parsed.prompt_tokens else if (parsed.prompt_tokens > 0) parsed.prompt_tokens else parsed.tokens.len;
     const size = std.math.mul(usize, n, full) catch return cx.refuse("embedding output size overflows");
     if (full == 0 or wanted == 0 or wanted > full or output.len != size)
         return cx.fail(.server, "invalid embedding output shape", .{});

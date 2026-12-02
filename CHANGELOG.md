@@ -6,6 +6,46 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`. (#5972)
 
+- Prompt cache: GLM on CUDA with shared KV pages can keep its prompt pages on disk per page (`TF_KV_PAGE_DISK=1`, off by default), keyed by checkpoint, profile, build and arithmetic; with the switch off nothing changes.
+
+- Web: GET routes that run probes refuse cross-site callers like writes do, JSON bodies are capped (16 MiB; 256 MiB for custom suites), model strings and engine API keys are validated, and the diagnostic report redacts short secrets too.
+
+- Tests: the link fuzz now mutates either side of the cluster exchange, and a new check pins the part alignment rule on its own (a two-unit span that starts off a 2-unit boundary is refused, one on it is taken) (#5932, refs #5844).
+
+- vulkan_tf: the largest source files are split below 600 lines; code moves only.
+
+- vulkan_tf: Ergo reads its published config field names and refuses a config missing one, or wider than the kernels hold, by the field's name.
+
+- Inkling 2: the host arithmetic reference for attention follows the CUDA kernels' rounding points step by step; served output is unchanged (#4367).
+
+- Inkling 2 Mini on CUDA: decode rounds run as captured CUDA graphs with the same kernels in the same order; decode is 5 to 10% faster on a GB10 with the same tokens (`TF_GRAPH_CACHE=0` turns it off).
+
+- `engines/mlx_tf`: an Amazon Ergo config with more router experts or a larger top-k than the kernels hold is refused at load, and a TFQ weight range that would wrap is refused.
+
+- GLM and MiniMax M3 on CUDA: sampling no longer writes the unused probability output, with the same tokens (#4665).
+
+- Inkling 2 on Metal: one-row decode at 8K-64K context computes its attention states in parallel and folds them in a fixed order; tokens unchanged, one-stream decode at 16K up from 12 to 31 tok/s on M5 Ultra.
+
+- Tests: the Inkling 2 Mini Metal gpu_tokens ring-boundary test runs the GPU flight path it checks again, with the drafted runs on their own backend (#5896, part of #5814).
+
+- `engines/vulkan_tf`: serves Amazon Ergo, with TFQ trellis kernels for its mixed-rate MoE experts.
+
+- `engines/mlx_tf`: serves Amazon Ergo on Apple Silicon, with TFQ trellis Metal kernels for its mixed-rate MoE experts.
+
+- Desktop app: terminal, artifact, skill and provider-status reads need the operator role, terminal scrollback is read only within the session's own project, workspace listings no longer follow links out of the workspace or list blocked paths like `.git` and `.env`, the local TTS URL is checked when settings are saved, and refused window links are logged.
+
+- Two-Mac pair mode with `TF_TP_HOST_SYNC=1`: short host waits poll briefly before they sleep, so paired decode is about 7% faster plain and 3% faster drafted on two M5 Ultras, with the same tokens; `TF_TP_STATS` prints where each exchange spends its time.
+
+- CUDA GLM vision: glm_vis_qkv sums through the shared warp_sum, with identical machine code. Thanks @lxman.
+
+- Inkling 2 Mini on CUDA: the expert plan before each MoE layer runs on one warp instead of one thread, writing the same bytes; prompt processing is about 13% faster on a GB10 with the same tokens (#5912).
+
+- Qwen3-ASR: a WER/CER and one-stream throughput check over 40 public clips, and the 1.7B model's admission; serving is unchanged (#2250, part of #2105).
+
+- TensorFold Web: `data/models.json` lists each model's support by backend and its measured runs, each number copied from a linked receipt and labelled per stream or as a steady-state total, with `models.schema.json` and a test that the receipts still carry the numbers; `web/models-preview` serves a supported-models page from that file, so a new number needs a commit and no site deploy (#3515). Thanks to @jayleaton.
+- TensorFold Web: `data/models.json` lists each model's support by backend and its measured runs apart, each number copied from a linked receipt and labelled per stream or as a steady-state total, with `models.schema.json` and a test that the receipts still carry the numbers. `web/models-preview` serves a supported-models page from that file or its raw GitHub copy, so new numbers need a commit and no site deploy. Thanks to @jayleaton.
+- Flash Next on Metal: requests with a grammar (a `"strict": true` tool, `response_format`, `guided_*`) now keep and resume the same prompt states as ordinary requests, so a repeated strict request no longer re-reads the whole conversation; replies are unchanged (#5982, fixes #5780).
+
 - Inkling 2 Mini on CUDA: the row-dot prompt kernel stages its next tile during the sums; same bytes, prompt processing about 2.5% faster on GB10.
 
 - Prompt-cache restores queued together reuse prefix blocks another restore has already read and checked, instead of reading the file again; output is unchanged.

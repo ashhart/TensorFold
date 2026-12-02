@@ -1,6 +1,7 @@
 //! The production host seam with a recording command queue and transport, without Metal or RDMA.
 const std = @import("std");
 const t = std.testing;
+const Job = @import("src/families/flashnext/tp_job.zig").Job;
 const Step = enum { end, retain, commit, release, relay, flush, peer, signal, buffer, wait, encoder };
 var steps: [64]Step = undefined;
 var n: usize = 0;
@@ -9,17 +10,37 @@ var jump: u64 = 1;
 var bad_clock = false;
 var gpu_state: enum { pending, done, failed } = .done;
 var signaled: u64 = 0;
+var now_step: u64 = 0;
+var sleeps: usize = 0;
+var ready_at: ?u64 = null;
+var publish_at: ?u64 = null;
+var publish_word: ?*u64 = null;
+var cancel_at: ?u64 = null;
+var cancel_word: ?*std.atomic.Value(bool) = null;
 fn note(s: Step) void {
     steps[n] = s;
     n += 1;
 }
+fn publishReady() void {
+    if (publish_at) |at| if (now_ns >= at) {
+        @atomicStore(u64, publish_word.?, 1, .release);
+    };
+    if (cancel_at) |at| if (now_ns >= at) {
+        cancel_word.?.store(true, .release);
+    };
+}
 const Clock = struct {
     pub fn now() !u64 {
         if (bad_clock) return error.ClockUnavailable;
-        return now_ns;
+        const out = now_ns;
+        now_ns +%= now_step;
+        publishReady();
+        return out;
     }
     pub fn pause(_: u64) void {
+        sleeps += 1;
         now_ns +%= jump;
+        publishReady();
     }
 };
 const Metal = struct {
@@ -42,6 +63,7 @@ const Metal = struct {
             note(.commit);
         }
         pub fn status(_: @This()) enum { committed, completed, @"error" } {
+            if (ready_at) |at| if (now_ns >= at) return .completed;
             return switch (gpu_state) {
                 .pending => .committed,
                 .done => .completed,
@@ -81,6 +103,8 @@ const Metal = struct {
 const Sync = @import("src/families/flashnext/tp_sync.zig").Session(Metal, Clock);
 const seam = @import("src/families/flashnext/tp_sync_exchange.zig");
 const Fake = struct {
+    stats: bool = false,
+    rank: u32 = 0,
     sync: Sync = .{ .event = .{}, .active = true },
     sync_queue: ?Metal.Queue = .{},
     failed: std.atomic.Value(bool) = .init(false),
@@ -93,10 +117,10 @@ const Fake = struct {
     stopped: bool = false,
     send_failed: bool = false,
     sent: ?u8 = null,
-    pub fn relay(f: *@This(), job: u8) !void {
+    pub fn relay(f: *@This(), job: Job) !void {
         note(.relay);
         if (f.send_failed) return error.PeerDown;
-        f.sent = job;
+        f.sent = @intCast(job.value);
     }
     pub fn hostWait(f: *@This(), _: usize, _: u64) !void {
         note(.peer);
@@ -111,18 +135,25 @@ fn reset() void {
     bad_clock = false;
     gpu_state = .done;
     signaled = 0;
+    now_step = 0;
+    sleeps = 0;
+    ready_at = null;
+    publish_at = null;
+    publish_word = null;
+    cancel_at = null;
+    cancel_word = null;
 }
 
 test "TP host sync: producer completion, transport flush and peer acquire precede the event and consumer" {
     reset();
     var f: Fake = .{};
     var enc: Metal.ComputeEncoder = .{};
-    try seam.cut(&f, &enc, @as(?u8, 3), 8, 0xffff_ffff);
+    try seam.cut(&f, &enc, @as(?Job, .{ .value = 3 }), 8, 0xffff_ffff);
     try t.expectEqualSlices(Step, &.{ .end, .retain, .commit, .release, .relay, .flush, .peer, .signal, .buffer, .wait, .encoder }, steps[0..n]);
     try t.expectEqual(@as(?u8, 3), f.sent);
     try t.expect(f.sync.active and !f.sync.abandoned);
     try t.expectEqual(@as(u64, 1), f.sync.ticket);
-    try seam.cut(&f, &enc, @as(?u8, null), 8, 0);
+    try seam.cut(&f, &enc, @as(?Job, null), 8, 0);
     try t.expectEqual(@as(u64, 2), f.sync.ticket);
 }
 
@@ -132,11 +163,11 @@ test "TP host sync: a missing peer or shutdown never signals or creates a consum
         var f: Fake = .{ .missing = !stop, .stopped = stop };
         var enc: Metal.ComputeEncoder = .{};
         const err = if (stop) error.TpStopping else error.TpPeerSilent;
-        try t.expectError(err, seam.cut(&f, &enc, @as(?u8, 1), 8, 7));
+        try t.expectError(err, seam.cut(&f, &enc, @as(?Job, .{ .value = 1 }), 8, 7));
         try t.expectEqual(@as(u64, 0), signaled);
         try t.expect(!f.sync.active and !f.sync.abandoned and f.failed.load(.acquire));
         const count = n;
-        try t.expectError(err, seam.cut(&f, &enc, @as(?u8, 2), 8, 8));
+        try t.expectError(err, seam.cut(&f, &enc, @as(?Job, .{ .value = 2 }), 8, 8));
         try t.expectEqual(count, n);
     }
 }
@@ -147,7 +178,7 @@ test "TP host sync: timed out producers retain backing and prevent every later s
     jump = Sync.timeout_ns;
     var f: Fake = .{};
     var enc: Metal.ComputeEncoder = .{};
-    try t.expectError(error.TpGpuTimeout, seam.cut(&f, &enc, @as(?u8, 1), 8, 7));
+    try t.expectError(error.TpGpuTimeout, seam.cut(&f, &enc, @as(?Job, .{ .value = 1 }), 8, 7));
     try t.expectEqualSlices(Step, &.{ .end, .retain, .commit }, steps[0..n]);
     try t.expect(f.sync.abandoned and !f.sync.active);
     try t.expectEqual(@as(u64, 0), signaled);
@@ -160,7 +191,7 @@ test "TP host sync: a completed GPU error releases its handle but refuses public
     gpu_state = .failed;
     var f: Fake = .{};
     var enc: Metal.ComputeEncoder = .{};
-    try t.expectError(error.TpGpuFailed, seam.cut(&f, &enc, @as(?u8, 1), 8, 7));
+    try t.expectError(error.TpGpuFailed, seam.cut(&f, &enc, @as(?Job, .{ .value = 1 }), 8, 7));
     try t.expectEqualSlices(Step, &.{ .end, .retain, .commit, .release }, steps[0..n]);
     try t.expect(!f.sync.abandoned and !f.sync.active);
 }
@@ -169,7 +200,7 @@ test "TP host sync: failed transport retains its registered source and never pub
     reset();
     var f: Fake = .{ .send_failed = true };
     var enc: Metal.ComputeEncoder = .{};
-    try t.expectError(error.PeerDown, seam.cut(&f, &enc, @as(?u8, 1), 8, 7));
+    try t.expectError(error.PeerDown, seam.cut(&f, &enc, @as(?Job, .{ .value = 1 }), 8, 7));
     try t.expect(f.sync.abandoned);
     try t.expectEqual(@as(u64, 0), signaled);
 }
@@ -305,4 +336,110 @@ test "TP host sync: prefix GPU durations are consumed once across prompt and dec
     try s.submit(.{});
     try t.expectEqual(@as(f64, 2), s.takeSeconds());
     try t.expectEqual(@as(f64, 0), s.takeSeconds());
+}
+
+test "TP host sync: a short real producer wait completes without a sleep quantum" {
+    reset();
+    now_step = 1000;
+    jump = 50_000;
+    gpu_state = .pending;
+    ready_at = 20_000;
+    var s: Sync = .{};
+    try s.submit(.{});
+    try t.expectEqual(@as(usize, 0), sleeps);
+    try t.expect(now_ns >= 20_000 and now_ns < 30_000);
+    try t.expect(!s.abandoned);
+    try t.expectEqualSlices(Step, &.{ .retain, .commit, .release }, steps[0..n]);
+}
+
+test "TP host sync: a long producer wait yields after the bounded spin" {
+    reset();
+    now_step = 1000;
+    jump = 50_000;
+    gpu_state = .pending;
+    ready_at = 250_000;
+    var s: Sync = .{};
+    try s.submit(.{});
+    try t.expect(sleeps > 0 and sleeps <= 4);
+    try t.expect(now_ns >= 250_000 and now_ns < 305_000);
+    try t.expect(!s.abandoned);
+}
+
+test "TP host sync: actual peer acquire catches a short arrival without sleeping and still times out" {
+    const waiter = @import("src/families/flashnext/tp_host_wait.zig");
+    var failed: std.atomic.Value(bool) = .init(false);
+    var stop: std.atomic.Value(bool) = .init(false);
+    var quitting: std.atomic.Value(bool) = .init(false);
+    const state: waiter.State = .{ .failed = &failed, .stop = &stop, .quitting = &quitting };
+    reset();
+    now_step = 1000;
+    jump = 50_000;
+    var flag: u64 = 0;
+    publish_word = &flag;
+    publish_at = 20_000;
+    try waiter.waitWith(Clock, &flag, 1, state, 100_000);
+    try t.expectEqual(@as(usize, 0), sleeps);
+    try t.expect(now_ns >= 20_000 and now_ns < 30_000);
+    try t.expectEqual(@as(u64, 1), flag);
+    reset();
+    now_step = 1000;
+    flag = 0;
+    try t.expectError(error.TpPeerSilent, waiter.waitWith(Clock, &flag, 1, state, 10_000));
+    try t.expectEqual(@as(usize, 0), sleeps);
+    try t.expect(now_ns <= 12_000);
+}
+
+test "TP host sync: cancellation and failure during spinning refuse even an arriving peer flag" {
+    const waiter = @import("src/families/flashnext/tp_host_wait.zig");
+    for (0..3) |which| {
+        var failed: std.atomic.Value(bool) = .init(false);
+        var stop: std.atomic.Value(bool) = .init(false);
+        var quitting: std.atomic.Value(bool) = .init(false);
+        const state: waiter.State = .{ .failed = &failed, .stop = &stop, .quitting = &quitting };
+        reset();
+        now_step = 1000;
+        var flag: u64 = 0;
+        publish_word = &flag;
+        publish_at = 20_000;
+        cancel_word = switch (which) {
+            0 => &failed,
+            1 => &stop,
+            else => &quitting,
+        };
+        cancel_at = 20_000;
+        try t.expectError(if (which == 0) error.TpPeerFailed else error.TpStopping, waiter.waitWith(Clock, &flag, 1, state, 100_000));
+        try t.expectEqual(@as(usize, 0), sleeps);
+    }
+}
+
+test "TP host sync: a frozen clock exhausts the finite spin count and then sleeps" {
+    const poll = @import("src/families/flashnext/tp_poll.zig");
+    reset();
+    var backoff: poll.Backoff = .{};
+    for (0..poll.spin_polls) |_| backoff.pause(Clock, 0);
+    try t.expectEqual(@as(usize, 0), sleeps);
+    backoff.pause(Clock, 0);
+    try t.expectEqual(@as(usize, 1), sleeps);
+    reset();
+    backoff = .{};
+    backoff.pause(Clock, poll.spin_ns);
+    try t.expectEqual(@as(usize, 1), sleeps);
+}
+
+test "TP host sync: optional successful-stage timings do not change recorded exchange order" {
+    reset();
+    now_step = 1;
+    var f: Fake = .{ .stats = true };
+    var enc: Metal.ComputeEncoder = .{};
+    try seam.cut(&f, &enc, @as(?Job, .{ .kind = .reduce, .value = 3 }), 8, 1);
+    try t.expectEqualSlices(Step, &.{ .end, .retain, .commit, .release, .relay, .flush, .peer, .signal, .buffer, .wait, .encoder }, steps[0..n]);
+    try t.expectEqual(@as(u64, 1), f.sync.metrics.calls);
+    const b = f.sync.metrics.kinds[@backingInt(@import("src/families/flashnext/tp_sync_stats.zig").Kind.reduce)];
+    try t.expectEqual(@as(u64, 1), b.calls);
+    try t.expectEqualSlices(u64, &.{ 2, 1, 1, 1 }, &b.ns);
+    try t.expectEqual(@as(u64, 5), b.max_ns);
+    reset();
+    f = .{};
+    try seam.cut(&f, &enc, @as(?Job, .{ .value = 3 }), 8, 1);
+    try t.expectEqual(@as(u64, 0), f.sync.metrics.calls);
 }

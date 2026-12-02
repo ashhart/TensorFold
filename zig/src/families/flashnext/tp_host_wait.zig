@@ -1,5 +1,6 @@
 const std = @import("std");
 const words = @import("fabric").words;
+const poll = @import("tp_poll.zig");
 
 pub const State = struct {
     failed: *const std.atomic.Value(bool),
@@ -21,8 +22,9 @@ pub fn wait(word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
 
 pub fn waitWith(comptime Clock: type, word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
     const began = try Clock.now();
+    var backoff: poll.Backoff = .{};
     var polls: u64 = 0;
-    while (polls <= timeout_ns / 50_000 + 1) : (polls += 1) {
+    while (polls <= timeout_ns / poll.sleep_ns + poll.spin_polls + 1) : (polls += 1) {
         try state.check();
         const got: u32 = @truncate(@atomicLoad(u64, word, .acquire));
         const want: u32 = @truncate(value);
@@ -33,7 +35,7 @@ pub fn waitWith(comptime Clock: type, word: *const u64, value: u64, state: State
         const now = try Clock.now();
         if (now < began) return error.TpClockFailed;
         if (now - began >= timeout_ns) return error.TpPeerSilent;
-        Clock.pause(50_000);
+        backoff.pause(Clock, now - began);
     }
     return error.TpPeerSilent;
 }

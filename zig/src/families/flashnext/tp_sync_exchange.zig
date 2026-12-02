@@ -1,6 +1,7 @@
 //! Host-only exchange at a completed producer boundary, using the transport's existing ordered writes.
 const std = @import("std");
 const fabric = @import("fabric");
+const stats = @import("tp_sync_stats.zig");
 pub const Clock = struct {
     pub const now = fabric.words.checkedNowNs;
     pub const pause = fabric.words.pause;
@@ -18,10 +19,13 @@ pub fn cut(t: anytype, enc: anytype, job: anytype, flag: usize, value: u64) !voi
 }
 
 fn cutInner(t: anytype, enc: anytype, job: anytype, flag: usize, value: u64) !void {
+    const Timer = @TypeOf(t.sync).Timer;
+    var span = stats.Span.begin(Timer, t.stats);
     const mode = enc.dispatchType();
     const cb = enc.commandBuffer();
     t.sync.end(enc.*);
     try t.sync.submit(cb);
+    span.mark(Timer, 0);
     if (job) |j| {
         t.relay(j) catch |err| {
             t.sync.abandoned = true;
@@ -32,8 +36,14 @@ fn cutInner(t: anytype, enc: anytype, job: anytype, flag: usize, value: u64) !vo
             return err;
         };
     }
+    span.mark(Timer, 1);
     if (flag != 0) try t.hostWait(flag, value);
+    span.mark(Timer, 2);
     enc.* = try t.sync.resumeAfterPublication(t.sync_queue.?, mode);
+    span.mark(Timer, 3);
+    const kind: stats.Kind = if (job) |j| @fromBackingInt(@intCast(@backingInt(j.kind))) else .wait;
+    t.sync.metrics.record(kind, span);
+    if (t.stats) t.sync.metrics.report(t.rank);
 }
 
 pub fn negotiate(t: anytype, offset: usize, enabled: bool) !void {

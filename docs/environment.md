@@ -8,7 +8,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 
 | Variable | Accepted explicit value |
 | --- | --- |
-| `TF_TP_HOST_SYNC` | Exactly `0` or `1`; default `0`. Both Flash Next Metal TP ranks must set `1` to complete producer command buffers, acquire peer flags on the CPU and publish shared events before consumer buffers. GPU completion has a 30 s deadline; peer handoff 10 s; idle rank-1 request wait 300 s. A timeout refuses the reply. An incomplete GPU or transport submission retains the engine backing until process exit; restart that process. FSR, local fake transport and multiple local prompt segments are refused in this mode. Arithmetic, reductions and token selection are unchanged. |
+| `TF_TP_HOST_SYNC` | Exactly `0` or `1`; default `0`. Both Flash Next Metal TP ranks must set `1` to complete producer command buffers, acquire peer flags on the CPU and publish shared events before consumer buffers. GPU completion and peer waits poll for at most 100 us or 4,096 checks before using 50 us sleeps. GPU completion has a 30 s deadline; peer handoff 10 s; idle rank-1 request wait 300 s. A timeout refuses the reply. An incomplete GPU or transport submission retains the engine backing until process exit; restart that process. FSR, local fake transport and multiple local prompt segments are refused in this mode. Arithmetic, reductions and token selection are unchanged. |
 | `TF_INK2_GPU_TOKENS` | Exactly `0` or `1`; default `0` keeps Inkling 2 Mini Metal plain decode on host token draws. `1` opts into GPU token flights and queues a step ahead. Tap-backed drafters, grammar masks and logprobs retain the synchronous host path. |
 | `TF_CACHE_EVICT` | `main` (default) or `decayed_resume`. The opt-in gives recently resumed RAM snapshots bounded recency credit, within the same cache budget. It changes victim choice, not stored state or token arithmetic. Paged stores keep their own policy. Blank keeps `main`; other values are refused at server startup. |
 | `TENSORFOLD_VIDEO_TOKENS` | Nonnegative whole video-token budget; default 16384; stored as an unsigned 64-bit count |
@@ -333,6 +333,9 @@ a malformed value stops startup with the variable, the supplied text and the acc
 These settings retain their existing boolean policies rather than gaining new aliases or refusals:
 
 - `TF_GRAPH_CACHE`: exact `0` or case-insensitive `off` disables graphs; every other value leaves the family's settings unchanged.
+  Inkling 2 Mini CUDA uses up to eight refreshing graphs for native decode and eligible chain verification rounds.
+  Prompt forwards, TFQ3/TFQ5 experts and unsupported shapes keep direct launches. The graph refresh records each
+  round's live arguments; capture/refresh refusal keeps the direct path. `0` provides the same-kernel eager A/B arm.
 - Kolibri pages: exact `TENSORFOLD_KOLIBRI_KV_PAGES=0` disables requested pages; other text keeps the option unchanged.
 - Dory pages: unset or exact `TENSORFOLD_DORY_KV_PAGES=0` uses windows; every other present value selects pages.
 - `TF_SLIDE_EDIT`, `TF_SLIDE_PROBE` and `TF_SLIDE_ROUTED` select modes by presence, even empty or `0`; probe wins over edit.
@@ -343,6 +346,10 @@ These settings retain their existing boolean policies rather than gaining new al
 - The existing tool-grammar, rows-sync, log-time, memory-pressure and XPU-MTP boolean policies are unchanged.
 - Flash Next keeps its lenient readers where they are: `TF_FLASHNEXT_TP` and `TF_FLASHNEXT_LOGITS` take a path,
   `TF_FLASHNEXT_OWNED` a list, and `TF_FLASHNEXT_DEPTH_LOG` and `TF_TP_TRACE`/`TF_TP_LOCAL`/`TF_TP_STATS` select by presence.
+  In host-sync mode, `TF_TP_STATS` reports cumulative successful-handoff counts by kind every 4,096 cuts, with mean
+  host microseconds for producer end/commit/completion, relay plus flush, peer acquire, and shared-event/consumer
+  encoder creation, plus maximum total handoff time. GPU execution and scheduling are included in producer wall time;
+  later layer encoding and final submission are outside those samples. Leave it unset for throughput measurements.
   The tool-only sampling settings of the MTP check and the `FZ_` developer switches are strict rows above.
 The fabric/tp config helper keeps its runtime-name lookup instead of gaining a startup row: it carries the lenient switches above and transport names read only by tools, which no server would set.
 
@@ -378,3 +385,22 @@ Restored-token/KV/recurrent flags report a successful restore path, not a byte h
 Linux RSS and VmHWM are physical process observations, including trace overhead; VmHWM is a lifetime high-water mark.
 CUDA and pinned peaks are owned-buffer counters since their existing last reset, not a sum with RSS or driver-private memory.
 The trace does not reset these counters. Null physical fields and incomplete/event-unavailable rows cannot qualify a run.
+
+
+## Paged prompt states on disk
+
+`TF_KV_PAGE_DISK=1` on every rank opts GLM CUDA into a per-page disk tier when `TF_KV_SHARE=n`
+and `--prompt-cache-disk DIR` are enabled. It is off by default pending device replay.
+The tier saves each rank's exact KV pages and recurrence state. It reads queued
+requests ahead, extends the available prefix, and recomputes any cut with a missing
+or invalid file. Checkpoint content, serving code, kernels, device and driver,
+arithmetic settings, chunk schedule and exact optional cache salt separate files.
+
+File writes run on a background thread. Disk cap, daily-write cap and free-space
+floor use the existing learned-cache budgets. Incomplete staging yields to request
+memory pressure. The prompt-cache log counts restored cuts and misses from missing
+pages, key mismatch, budget, corrupt files and I/O errors. Host KV pages remain
+unsupported by this opt-in. The whole-state disk image path and other families'
+existing disk caches retain their own rules. Like the paged backend cache itself,
+this tier is outside the shared cache-flush endpoint; that endpoint returns 501.
+Stop serving before removing this tier's files.

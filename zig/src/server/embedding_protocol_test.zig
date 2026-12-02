@@ -198,3 +198,44 @@ test "embeddings protocol: multimodal requests accept text, image_url and mixed 
     try t.expectError(error.Refused, request.parseWithMedia(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, vid)).ok, FakeMedia.media(), null));
     try t.expectEqualStrings("video embeddings are not supported by this model", cx.message);
 }
+
+test "embeddings protocol: media URLs enforce vision fetch limits and multimodal usage requires prompt_tokens" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var cx: errors.Cx = .{ .a = arena.allocator() };
+    var mm = cap;
+    mm.multimodal = true;
+    mm.mrl_dimensions = &.{};
+    mm.max_batch_tokens = 64;
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+
+    // Plain http:// and remote https:// (without --vision-urls fetch) are refused.
+    const http_img = "{\"input\":{\"type\":\"image_url\",\"image_url\":{\"url\":\"http://example.com/a.png\"}}}";
+    try t.expectError(error.Refused, request.parseWithMedia(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, http_img)).ok, FakeMedia.media(), null));
+    try t.expectEqualStrings("images require data URLs or public HTTPS URLs", cx.message);
+
+    const https_img = "{\"input\":{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/a.png\"}}}";
+    try t.expectError(error.Refused, request.parseWithMedia(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, https_img)).ok, FakeMedia.media(), null));
+    try t.expect(std.mem.indexOf(u8, cx.message, "--vision-urls") != null);
+
+    // Custom tight ByteLimits enforces pre-decode data: URL size cap.
+    const tight: request.MediaLimits = .{ .max_images = 1, .images = .{ .each = 8, .total = 8 } };
+    const single_img = "{\"input\":{\"type\":\"image_url\",\"image_url\":{\"url\":\"" ++ png ++ "\"}}}";
+    try t.expectError(error.Refused, request.parseWithMediaLimits(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, single_img)).ok, FakeMedia.media(), null, tight));
+
+    // max_images limit enforced.
+    const two_imgs = "{\"input\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"" ++ png ++ "\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"" ++ png ++ "\"}}]}";
+    try t.expectError(error.Refused, request.parseWithMediaLimits(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, two_imgs)).ok, FakeMedia.media(), null, .{ .max_images = 1 }));
+    try t.expectEqualStrings("a request may hold at most 1 images (--vision-max-images)", cx.message);
+
+    // Multimodal response fails closed if prompt_tokens == 0, and reports explicit prompt_tokens when present.
+    var one_item = [_]api.EmbeddingItem{.{ .image = .{ .pixels = &.{}, .gh = 2, .gw = 2 } }};
+    var out_vec = [_]f32{ 1.0, 0.0, 0.0, 0.0 };
+    const missing_usage: request.Parsed = .{ .tokens = &.{}, .ends = &.{}, .items = &one_item, .count = 1, .prompt_tokens = 0, .full_dimensions = 4, .dimensions = 4, .format = .float };
+    try t.expectError(error.Refused, response.encode(&cx, "m", missing_usage, &out_vec));
+    try t.expectEqualStrings("multimodal embedding request is missing prompt_tokens", cx.message);
+
+    const valid_usage: request.Parsed = .{ .tokens = &.{}, .ends = &.{}, .items = &one_item, .count = 1, .prompt_tokens = 3, .full_dimensions = 4, .dimensions = 4, .format = .float };
+    const encoded = try response.encode(&cx, "m", valid_usage, &out_vec);
+    try t.expectEqualStrings("3", encoded.object.get("usage").?.object.get("prompt_tokens").?.int);
+}

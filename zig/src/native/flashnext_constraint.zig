@@ -63,14 +63,45 @@ fn reply(h: *Host, id: api.Id, request: *const api.Request, hooks: run.Hooks) !r
     defer scope.restore(h.eng);
     h.eng.hostMode();
     h.eng.r.gdn_pipe = h.shared_gdn_pipe;
-    var back = try tf.flashnext_backend.Backend.init(h.gpa, h.eng, &.{h.eng.r.window.capacity});
+    var back = try Backend.init(h.gpa, h.eng, &.{h.eng.r.window.capacity});
     defer back.deinit();
     if (h.vis != null) back.images = .{ .ctx = h, .build = buildImages, .release = releaseImages };
     h.prompt = request.prompt;
     var info = h.info_;
     info.lanes = 1;
     info.prefill_step = @intCast(h.eng.pr.step);
-    return run.run(h.gpa, h.io, back.backend(), back.facts(), info, run.isolatedCache(h), id, request, hooks);
+    const ordinary: ?*api.prompt_cache.Store = if (h.cache) |*s| s else null;
+    const picked = try run.pick(h.gpa, &h.constrained, ordinary, request, &snapshots, &back);
+    defer run.done(picked, ordinary);
+    if (picked.shared) { // the ordinary states (Kept.st): its calls run past marks and keep there, as the driver's do
+        back.unwrap_snapshot = keptState;
+        back.sessions[0].m.marks = h.eng.m.marks;
+        back.taps = true;
+    }
+    const strict = if (picked.shared) request.* else try run.planned(h.gpa, request, picked.store, &back, Backend.promptRows);
+    defer run.unplanned(h.gpa, &strict, request);
+    return run.run(h.gpa, h.io, back.backend(), back.facts(), info, picked.store, id, &strict, hooks);
+}
+
+fn keptState(saved: *anyopaque) *tf.flashnext_snapshot.State {
+    return @as(*const @import("flashnext_disk.zig").Kept, @ptrCast(@alignCast(saved))).st;
+}
+
+/// The constrained backend's states (snapshot.zig) for the constrained store: saved from the reply's backend.
+const snapshots: api.prompt_cache.Snapshots.VTable = .{ .bytes = snapBytes, .save = snapSave, .restore = snapRestore, .drop = snapDrop, .charged = Backend.snapCharged };
+const Backend = tf.flashnext_backend.Backend;
+
+fn snapBytes(ptr: *anyopaque, at: u32) u64 {
+    return Backend.snapBytes(run.Cache.of(ptr).on orelse return std.math.maxInt(u64), at); // between replies: no keep
+}
+fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
+    return Backend.snapSave(run.Cache.of(ptr).on orelse return error.NoConstrainedReply, owner, at);
+}
+fn snapRestore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) anyerror!void {
+    return error.BackendRestores; // the backend's prompt pass restores the lookup's state itself
+}
+fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
+    tf.flashnext_snapshot.drop(run.Cache.of(ptr).gpa, @ptrCast(@alignCast(saved)));
 }
 
 fn buildImages(ptr: *anyopaque, a: std.mem.Allocator, imgs: []const api.Image, prompt_len: usize, from: usize) anyerror!*VisPrompt {

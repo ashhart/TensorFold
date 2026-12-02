@@ -151,6 +151,7 @@ test {
     _ = @import("families/deepseek_v41/metal/vision.zig"); // its config refusals; no other test root reaches it
     _ = @import("families/inkling2/metal/small_forward_test.zig");
     _ = @import("families/inkling2/metal/small_oracle_test.zig");
+    _ = mistral_contrastive;
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");

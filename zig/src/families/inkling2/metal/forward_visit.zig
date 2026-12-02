@@ -43,6 +43,10 @@ pub fn transition(m: *const Model, s: *state.Scratch, segments: []const Segment,
 }
 
 fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta, decode: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
+    const original = switch (m.weight_plan.at(v.layer).precision) {
+        .nvfp4, .mxfp8 => true,
+        else => false,
+    };
     const fused = fusedConv(segments, seg_meta);
     if (fused) {
         try transition(m, s, segments, fused, trace, scope, e, .conv, visit_index);
@@ -118,7 +122,8 @@ fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v:
             const stride = ap.slotsFor(layer, @as(usize, last_pos) + 1);
             if (stride > state.max_attention_stride) return error.Inkling2Partials;
             attention.prep(&m.attention, e.*, rr, layer, prep, meta, raw_refs, scale_refs, q_ref, rel_ref, kv);
-            try attention.attendReusable(&m.attention, e.*, rr, layer, stride, 0, meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref, m.relbias_min, segments.len, false, decode, a(at(s.rel_bias, 0)));
+            const depth = attention.attendDepth(&m.attention, e.*, .{ .decode = decode, .pending_rows = cache.pending, .original = original, .segments = segments.len }, rr, layer, stride, s.depthStride(cache.capacity), meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref);
+            if (!depth) try attention.attendReusable(&m.attention, e.*, rr, layer, stride, 0, meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref, m.relbias_min, segments.len, false, decode, a(at(s.rel_bias, 0)));
         }
         base += rows;
     }

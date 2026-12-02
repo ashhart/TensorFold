@@ -414,6 +414,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     b.step("test-lfm2-dspark", "LFM2's taps for a drafter: the tap kernel on this Mac's GPU").dependOn(&lfm2_dspark.step);
     const inkling2_small = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"inkling2 small:"} }));
     b.step("test-inkling2-small-metal", "Inkling 2 Small EXL3 Metal forward bit-exactness on a synthetic 6-layer model").dependOn(&inkling2_small.step);
+    b.step("test-mistral-contrastive-host", "Mistral-Contrastive config, media preparation, and batch host unit tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{ "mistral_contrastive", "keepRatioSize", "video frame sampling", "video prepare validates", "engine nextTextRun" } })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes })).step);
     // the fake fabric maps windows with mmap (the Macs' RDMA, not Windows); verbs is its own module, with its own root
     if (target.result.os.tag != .windows) {

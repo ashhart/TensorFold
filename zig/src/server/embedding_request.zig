@@ -26,6 +26,11 @@ pub fn parse(cx: *Cx, text: Text, cap: api.EmbeddingInfo, context: u32, body: Va
     return parseWithMedia(cx, text, cap, context, body, null, null);
 }
 
+pub const MediaLimits = struct {
+    max_images: u32 = 4,
+    images: images.ByteLimits = .{},
+};
+
 pub fn parseWithMedia(
     cx: *Cx,
     text: Text,
@@ -34,6 +39,19 @@ pub fn parseWithMedia(
     body: Value,
     media: ?api.EmbeddingMedia,
     fetch: ?images.Fetch,
+) errors.Refused!Parsed {
+    return parseWithMediaLimits(cx, text, cap, context, body, media, fetch, .{});
+}
+
+pub fn parseWithMediaLimits(
+    cx: *Cx,
+    text: Text,
+    cap: api.EmbeddingInfo,
+    context: u32,
+    body: Value,
+    media: ?api.EmbeddingMedia,
+    fetch: ?images.Fetch,
+    media_limits: MediaLimits,
 ) errors.Refused!Parsed {
     if (body != .object) return cx.refuse("request body must be an object");
     for ([_][]const u8{ "images", "image_url", "audio", "input_audio", "video", "video_url" }) |key|
@@ -63,7 +81,7 @@ pub fn parseWithMedia(
         if (!cap.multimodal) return cx.refuse("embedding inputs support text only");
         const m = media orelse return cx.fail(.server, "multimodal embedding engine exposes no media helper", .{});
         const list = if (input == .object) (&input)[0..1] else input.array;
-        return parseMultimodal(cx, text, cap, context, list, m, fetch, dimensions, format);
+        return parseMultimodal(cx, text, cap, context, list, m, fetch, media_limits, dimensions, format);
     }
     var tokens: std.ArrayList(u32) = .empty;
     errdefer tokens.deinit(cx.a);
@@ -113,6 +131,7 @@ fn parseMultimodal(
     raw_items: []const Value,
     media: api.EmbeddingMedia,
     fetch: ?images.Fetch,
+    media_limits: MediaLimits,
     dimensions: u32,
     format: Format,
 ) errors.Refused!Parsed {
@@ -135,7 +154,7 @@ fn parseMultimodal(
         else
             .{ .nanoseconds = 0 },
     };
-    const limits: images.ByteLimits = .{};
+    const limits: images.ByteLimits = media_limits.images;
     for (raw_items, 0..) |entry, i| {
         items[i] = try parseMultimodalItem(
             cx,
@@ -146,6 +165,7 @@ fn parseMultimodal(
             i,
             media,
             fetch,
+            media_limits.max_images,
             limits,
             &img_used,
             deadline,
@@ -178,6 +198,7 @@ fn parseMultimodalItem(
     i: usize,
     media: api.EmbeddingMedia,
     fetch: ?images.Fetch,
+    max_images: u32,
     limits: images.ByteLimits,
     img_used: *usize,
     deadline: std.Io.Timestamp,
@@ -210,6 +231,9 @@ fn parseMultimodalItem(
         return encodeTextSpan(cx, text, cap, context, s.string, tokens, prompt_tokens);
     }
     if (std.mem.eql(u8, kind.string, "image_url") or std.mem.eql(u8, kind.string, "image")) {
+        if (img_idx.* >= max_images) {
+            return cx.refuse(try std.fmt.allocPrint(cx.a, "a request may hold at most {d} images (--vision-max-images)", .{max_images}));
+        }
         const url = try extractMediaUrl(cx, part, kind.string, "image");
         const idx = img_idx.*;
         img_idx.* += 1;

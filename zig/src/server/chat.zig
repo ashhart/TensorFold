@@ -128,6 +128,7 @@ pub const Reply = struct {
     loop_stop: ?u32 = null, // the loop period when --loop-guard-stop ended the reply in its reasoning
     reasoning_recovered: bool = false, // ended at its end token in an unclosed think block: content repeats it
     execution_witness: ?Value = null, // the reply binding, when the request asked (witness_reply.zig)
+    structured: bool = false, // its request carried a grammar ("strict" tools, response_format, guided_*)
 };
 
 pub const Failure = error{ Refused, Cancelled, Failed, OutOfMemory };
