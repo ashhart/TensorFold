@@ -222,7 +222,7 @@ pub fn weightLoadSpec(raw_name: []const u8) WeightSpec {
         return .{ .dtype = .f32, .transpose_on_load = false, .role = .expert_output_norm };
     }
     if (std.mem.endsWith(u8, name, ".feed_forward.shared_expert_output_norm.scale")) {
-        return .{ .dtype = .bf16, .transpose_on_load = false, .role = .shared_output_norm };
+        return .{ .dtype = .f32, .transpose_on_load = false, .role = .shared_output_norm };
     }
     if (std.mem.endsWith(u8, name, ".post_attention_residual.scale") or std.mem.endsWith(u8, name, ".post_ffn_residual.scale")) {
         return .{ .dtype = .f32, .transpose_on_load = false, .role = .residual_scale };
@@ -239,7 +239,7 @@ pub fn weightLoadSpec(raw_name: []const u8) WeightSpec {
     {
         return .{ .dtype = .f32, .transpose_on_load = false, .role = .norm_weight };
     }
-    if (std.mem.startsWith(u8, name, "layers.0.feed_forward.up_proj") or std.mem.startsWith(u8, name, "layers.0.feed_forward.down_proj")) {
+    if (std.mem.startsWith(u8, name, "layers.0.feed_forward.up") or std.mem.startsWith(u8, name, "layers.0.feed_forward.down")) {
         return .{ .dtype = .bf16, .transpose_on_load = false, .role = .dense_ffn };
     }
     if ((std.mem.endsWith(u8, name, ".up") or std.mem.endsWith(u8, name, ".down")) and name.len >= 4 and (name[0] == 'e' or name[0] == 'E')) {
