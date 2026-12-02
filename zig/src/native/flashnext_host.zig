@@ -401,12 +401,12 @@ pub const Host = struct {
                 job.cached = 0;
                 break :retry h.eng.generateFrom(r.prompt, 0, plan.marks, r.max_tokens, r.eos, depth, budget, out) catch |e2| {
                     if (!job.prefill_sent) emit(job, .{ .prefilled = 0 });
-                    fin.message = @errorName(e2);
+                    fin.message = @errorName(h.eng.pairError(e2));
                     return;
                 };
             }
             if (!job.prefill_sent) emit(job, .{ .prefilled = 0 });
-            fin.message = @errorName(e);
+            fin.message = @errorName(h.eng.pairError(e));
             return;
         };
         if (res.reason == .cancelled and h.eng.r.tp == null) @import("flashnext_cancel.zig").keep(h.gpa, job.prefilled == null, @intCast(h.eng.m.pos), job.cached, r.prompt.len, &c, Ctx.marked);
@@ -493,6 +493,7 @@ pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, 
     errdefer if (h.cache) |*store| if (store.disk) |r| r.deinit();
     if (eng.r.fsr) |stream| stream.trace_enabled = true;
     try h.start();
+    if (eng.r.tp) |t| t.live.start(t) catch |err| std.log.warn("speed-up mode: no idle beat ({s})", .{@errorName(err)});
     return h;
 }
 
@@ -520,6 +521,7 @@ pub fn close(ctx: *anyopaque) void {
     if (h.vis) |v| v.deinit(); // out of the residency set first
     h.saved.deinit(h.gpa);
     h.eng.deinit();
+    if (fx.Engine.retainedBacking()) api.retained_backing.store(true, .release); // the server exits without freeing
     h.gpa.destroy(h);
 }
 

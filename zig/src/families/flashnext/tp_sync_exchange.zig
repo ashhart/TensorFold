@@ -18,7 +18,7 @@ pub fn cut(t: anytype, enc: anytype, job: anytype, flag: usize, value: u64) !voi
 }
 
 fn cutInner(t: anytype, enc: anytype, job: anytype, flag: usize, value: u64) !void {
-    try failure.check(t);
+    try failure.checkFailed(t);
     try t.sync.check();
     const Timer = @TypeOf(t.sync).Timer;
     var span = stats.Span.begin(Timer, t.stats);
@@ -60,7 +60,14 @@ pub fn negotiate(t: anytype, offset: usize, enabled: bool) !void {
         return error.TpSyncModeMismatch;
 }
 
+/// False keeps the GPU's backing for good: the process is marked to exit without freeing it (failure.retained).
 pub fn prepareDrop(t: anytype, objects: anytype, queue: anytype) bool {
+    const ready = prepareDropInner(t, objects, queue);
+    if (!ready) failure.retained.store(true, .release);
+    return ready;
+}
+
+fn prepareDropInner(t: anytype, objects: anytype, queue: anytype) bool {
     if (t.sync.abandoned) return false;
     if (t.sync.drop_ready) return true;
     // Teardown may drain a failed session, but it may never release an incomplete producer or registered source.

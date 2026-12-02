@@ -7,7 +7,7 @@ const request_wait = @import("src/families/flashnext/tp_request_wait.zig");
 const failure = @import("src/core/peer_failure.zig");
 const t = std.testing;
 
-fn pair(ep: *fabric.mcdma.Endpoint, win: []u8) tp.Tp2 {
+pub fn pair(ep: *fabric.mcdma.Endpoint, win: []u8) tp.Tp2 {
     return .{ .rank = ep.config.rank, .peer = 1 - ep.config.rank, .ep = ep, .rd = undefined, .win = win, .wbuf = undefined, .post = undefined, .wait = undefined, .branch_pipe = undefined, .argmax_pipe = undefined, .pick_pipe = undefined, .merge_pipe = undefined, .plain_pipe = undefined, .one = undefined, .pick_tmp = undefined, .ids_pipe = undefined, .jobs = &.{}, .peer_probe = failure.probe(ep) };
 }
 
@@ -29,13 +29,13 @@ test "pair failure: a fabric peer-down ends an absent host handoff before cancel
     defer release.join();
     fake.why = "the other end said goodbye";
     const began = try fabric.words.checkedNowNs();
-    try t.expectError(error.TpPeerSilent, p.hostWait(0, 1));
+    try t.expectError(error.TpPeerDown, p.hostWait(0, 1));
     try t.expect((try fabric.words.checkedNowNs()) - began < 100 * std.time.ns_per_ms);
     try t.expect(p.failed.load(.acquire));
-    try t.expectEqualStrings("TpPeerSilent", p.failureName().?);
+    try t.expectEqualStrings("TpPeerDown", p.failureName().?);
     fake.why = "";
-    try t.expectError(error.TpPeerSilent, p.hostWait(0, 0));
-    try t.expectError(error.TpPeerSilent, p.sendRequest("", &.{}));
+    try t.expectError(error.TpPeerDown, p.hostWait(0, 0));
+    try t.expectError(error.TpPeerDown, p.sendRequest("", &.{}));
     try t.expectEqual(@as(usize, 0), fake.n);
     try t.expectEqual(@as(u64, 0), p.req);
 }
@@ -50,9 +50,9 @@ test "pair failure: a lost lead ends the idle request wait with the same name" {
     defer release.join();
     fake.why = "the other end said goodbye";
     try t.expect(request_wait.waiting(&p, 0));
-    try t.expectError(error.TpPeerSilent, request_wait.wait(&p, 0, 64));
+    try t.expectError(error.TpPeerDown, request_wait.wait(&p, 0, 64));
     try t.expect(p.failed.load(.acquire));
-    try t.expectEqualStrings("TpPeerSilent", p.failureName().?);
+    try t.expectEqualStrings("TpPeerDown", p.failureName().?);
     try t.expectEqual(@as(usize, 0), fake.n);
 }
 
@@ -88,6 +88,7 @@ test "pair failure: an older fabric library without a status hook retains the bo
 
 test {
     _ = @import("src/families/flashnext/tp_host_wait.zig");
+    _ = @import("pair_failure_more_tests.zig");
 }
 
 test "pair failure: progress releases an outstanding GPU exchange only after quarantine, including wrap" {
@@ -100,7 +101,7 @@ test "pair failure: progress releases an outstanding GPU exchange only after qua
     try t.expect(failure.poll(&p, &flag, 0) == null);
     try t.expectEqual(@as(u64, 0xffff_ffff), flag);
     fake.why = "the other end said goodbye";
-    try t.expectEqual(@as(?anyerror, error.TpPeerSilent), failure.poll(&p, &flag, 0));
+    try t.expectEqual(@as(?anyerror, error.TpPeerDown), failure.poll(&p, &flag, 0));
     try t.expectEqual(@as(u64, 0), flag);
     fake.why = "";
     try t.expect(failure.poll(&p, &flag, 1) == null);
@@ -118,8 +119,8 @@ test "pair failure: the first failed post uses the peer-down name when its notic
     var p = pair(ep, &win);
     fake.why = "the other end said goodbye";
     failure.note(&p, error.McdmaFailure);
-    try t.expectEqualStrings("TpPeerSilent", p.failureName().?);
-    try t.expectError(error.TpPeerSilent, p.hostWait(0, 0));
+    try t.expectEqualStrings("TpPeerDown", p.failureName().?);
+    try t.expectError(error.TpPeerDown, p.hostWait(0, 0));
     fake.why = "";
     var other = pair(ep, &win);
     failure.note(&other, error.McdmaFailure);
@@ -164,9 +165,9 @@ test "pair failure: host-sync producer loss retains backing and never publishes 
     p.sync.guard = failure.state(&p, host_wait.State);
     var enc: metal.ComputeEncoder = .{};
     const Job = @typeInfo(@FieldType(tp.Tp2, "jobs")).pointer.child;
-    try t.expectError(error.TpPeerSilent, @import("src/families/flashnext/tp_sync_exchange.zig").cut(&p, &enc, @as(?Job, null), 8, 0));
+    try t.expectError(error.TpPeerDown, @import("src/families/flashnext/tp_sync_exchange.zig").cut(&p, &enc, @as(?Job, null), 8, 0));
     try t.expect(p.failed.load(.acquire) and p.sync.abandoned);
-    try t.expectEqualStrings("TpPeerSilent", p.failureName().?);
+    try t.expectEqualStrings("TpPeerDown", p.failureName().?);
     try t.expectEqual(@as(usize, 1), metal.command_commits);
     try t.expectEqual(@as(usize, 0), metal.command_releases);
     try t.expectEqual(@as(usize, 0), metal.event_signals);
@@ -192,7 +193,8 @@ test "pair failure: host-sync peer loss after producer completion refuses the ha
     p.sync.guard = failure.state(&p, host_wait.State);
     var enc: metal.ComputeEncoder = .{};
     const Job = @typeInfo(@FieldType(tp.Tp2, "jobs")).pointer.child;
-    try t.expectError(error.TpPeerSilent, @import("src/families/flashnext/tp_sync_exchange.zig").cut(&p, &enc, @as(?Job, null), 8, 0));
+    // rank 0's word is absent: the handoff's wait reads the notice
+    try t.expectError(error.TpPeerDown, @import("src/families/flashnext/tp_sync_exchange.zig").cut(&p, &enc, @as(?Job, null), 8, 1));
     try t.expect(p.failed.load(.acquire) and !p.sync.abandoned);
     try t.expectEqual(@as(usize, 1), metal.command_commits);
     try t.expectEqual(@as(usize, 1), metal.command_releases);
@@ -209,11 +211,11 @@ test "pair failure: host-sync idle requests and the final publication guard obse
     p.sync.guard = failure.state(&p, host_wait.State);
     fake.why = "the other end said goodbye";
     metal.event_signals = 0;
-    try t.expectError(error.TpPeerSilent, p.sync.resumeAfterPublication(.{}, .serial));
-    try t.expectEqual(@as(usize, 0), metal.event_signals);
-    try t.expectError(error.TpPeerSilent, request_wait.wait(&p, 0, 64));
+    try t.expectError(error.TpPeerDown, request_wait.wait(&p, 0, 64)); // a waiting rank reads the notice
     try t.expect(p.failed.load(.acquire));
-    try t.expectEqual(@as(?anyerror, error.TpPeerSilent), p.sync.failure);
+    try t.expectEqual(@as(?anyerror, error.TpPeerDown), p.sync.failure);
+    try t.expectError(error.TpPeerDown, p.sync.resumeAfterPublication(.{}, .serial));
+    try t.expectEqual(@as(usize, 0), metal.event_signals);
 }
 
 /// The request-ack wait's clock in a test: real time, or a fake one that raises a notice or an ack from a sleep.
@@ -231,7 +233,8 @@ const Ack = struct {
             fake_ns += std.time.ns_per_us;
             return fake_ns;
         }
-        pub fn pause(_: u64) void {
+        pub fn pause(ns: u64) void {
+            fake_ns += ns;
             sleeps += 1;
             if (sleeps != at) return;
             if (word) |w| @atomicStore(u64, w, (1 << 1) | 1, .release) else fake.why = "the other end said goodbye";
@@ -269,23 +272,23 @@ test "pair failure: rank 0's request-ack wait sleeps between polls and keeps its
     try t.expectEqual(@as(usize, 0), fake.n);
 }
 
-test "pair failure: a peer-down notice ends rank 0's request-ack wait at once, asleep or not" {
+test "pair failure: a peer-down notice ends rank 0's request-ack wait within a millisecond, asleep or not" {
     fake.reset(fabric.mcdma_abi.thunderbolt);
     const ep = try fake.endpoint(fake.cx);
     defer ep.deinit();
     var win: [64]u8 align(64) = @splat(0);
     var p = pair(ep, &win);
     p.req = 1;
-    Ack.reset(3, null); // the third sleep raises the notice
-    try t.expectError(error.TpPeerSilent, request_wait.ackWith(Ack.Fake, &p, 0, 300 * std.time.ns_per_s));
-    try t.expectEqual(@as(usize, 3), Ack.sleeps);
-    try t.expectEqualStrings("TpPeerSilent", p.failureName().?);
+    Ack.reset(3, null); // the third sleep raises the notice: the next read of the transport, a millisecond on, ends it
+    try t.expectError(error.TpPeerDown, request_wait.ackWith(Ack.Fake, &p, 0, 300 * std.time.ns_per_s));
+    try t.expect(Ack.sleeps > 3 and Ack.fake_ns <= 2 * std.time.ns_per_ms);
+    try t.expectEqualStrings("TpPeerDown", p.failureName().?);
     var q = pair(ep, &win);
     q.req = 1;
     const began = try fabric.words.checkedNowNs();
-    try t.expectError(error.TpPeerSilent, request_wait.ack(&q, 0));
+    try t.expectError(error.TpPeerDown, request_wait.ack(&q, 0));
     try t.expect((try fabric.words.checkedNowNs()) - began < 100 * std.time.ns_per_ms);
-    try t.expectEqualStrings("TpPeerSilent", q.failureName().?);
+    try t.expectEqualStrings("TpPeerDown", q.failureName().?);
     try t.expectEqual(@as(usize, 0), fake.n);
 }
 

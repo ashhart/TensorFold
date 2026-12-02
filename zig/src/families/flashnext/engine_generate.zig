@@ -42,6 +42,7 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     const r = e.r;
     const m = e.m;
     if (r.tp) |tp| try tp.sync.check();
+    defer if (r.tp) |tp| tp.live.idle(); // rank 0's paired request ends: the liveness beat resumes
     if (prompt.len == 0) return error.EmptyPrompt;
     if (prompt.len + max_tokens + MARGIN > e.m.cap) return error.ContextFull;
     if (from >= prompt.len or (from > 0 and m.pos != from)) return error.NotResumed;

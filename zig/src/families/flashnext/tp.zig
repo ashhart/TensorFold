@@ -60,7 +60,8 @@ pub const MTP_FLAG = BACK_FLAG + 8;
 const REQ_FLAG = MTP_FLAG + 8; // served: the last request rank 0 has written
 const CTRL_FLAG = REQ_FLAG + 8; // rank 0's decision at each step both ranks take: (step << 6) | (next depth << 1) | quit
 const ACK_FLAG = CTRL_FLAG + 8; // served: rank 1's answer to a request's resume, (request << 1) | restored
-pub const MARK_FLAG = FLAGS + 512; // a passed mark's states have landed in MARK (ACK_FLAG + 8 stays free for the link probe)
+pub const LIVE_FLAG = ACK_FLAG + 8; // the peer's liveness beat while the pair is idle (tp_live.zig)
+pub const MARK_FLAG = FLAGS + 512; // a passed mark's states have landed in MARK
 pub const MARK_READY = MARK_FLAG + 8; // the receiver's MARK is free for that sequence
 const GPU = 1024;
 const GAVE_UP = 2048;
@@ -82,7 +83,7 @@ pub fn layerSlot(i: usize) usize {
 test "control words are distinct and inside the flag page" {
     var words: [LAYERS + 13]usize = undefined;
     var n: usize = 0;
-    for ([_]usize{ FLAG, HELLO, SYNC_MODE, TAIL_FLAG, BACK_FLAG, MTP_FLAG, REQ_FLAG, CTRL_FLAG, ACK_FLAG, ACK_FLAG + 8, MARK_FLAG, MARK_READY }) |w| {
+    for ([_]usize{ FLAG, HELLO, SYNC_MODE, TAIL_FLAG, BACK_FLAG, MTP_FLAG, REQ_FLAG, CTRL_FLAG, ACK_FLAG, LIVE_FLAG, MARK_FLAG, MARK_READY }) |w| {
         words[n] = w;
         n += 1;
     }
@@ -112,12 +113,15 @@ const JOBS = 1024;
 pub const Tp2 = struct {
     pub const failure_default = error.TpPeerFailed;
     pub const silent_error = error.TpPeerSilent;
+    pub const down_error = error.TpPeerDown;
+    pub const live_flag = LIVE_FLAG;
     pub const failureName = failure.name;
     pub const quarantine = failure.note;
     pub const healthSource = failure.health;
     failure_code: std.atomic.Value(u32) = .init(0),
     follower_done: std.atomic.Value(bool) = .init(false),
     peer_probe: ?failure.Probe = null,
+    live: @import("tp_live.zig").Live = .{},
     sync: @import("tp_sync.zig").Session(mtl, sync_exchange.Clock) = .{},
     sync_queue: ?mtl.Queue = null,
     owned: @import("../../core/owned.zig").Owner(mtl) = .{},
@@ -234,6 +238,7 @@ pub const Tp2 = struct {
         }
     }
     pub fn stopService(t: *Tp2) void {
+        t.live.stop();
         if (!t.sync.drop_ready) t.rd.flush() catch {}; // what this rank sent (rank 0's last request) is out before the link closes
         t.stop.store(true, .release);
         if (t.thread) |th| th.join();
@@ -369,14 +374,14 @@ pub const Tp2 = struct {
     }
     /// The host side alone: copy `writes` and signal now (after a command buffer has completed).
     pub fn sendNow(t: *Tp2, writes: []const Write, flag: usize, value: u64) !void {
-        try failure.check(t);
+        try failure.checkFailed(t);
         return sync_exchange.sendNow(t, writes, flag, value) catch |err| {
             failure.note(t, err);
             return err;
         };
     }
     pub fn writeNow(t: *Tp2, writes: []const Write, flag: usize, value: u64) !void {
-        try failure.check(t);
+        try failure.checkFailed(t);
         for (writes, 0..) |w, j| {
             if (j + 1 == writes.len) try t.rd.write2Signal(t.peer, w.dst, w.src[0..w.len], &.{}, flag, value) else try t.rd.write(t.peer, w.dst, w.src[0..w.len]);
         }
@@ -386,6 +391,7 @@ pub const Tp2 = struct {
     pub fn sendRequest(t: *Tp2, head: []const u8, prompt: []const u32) !void {
         try failure.check(t);
         if (head.len > 64 or prompt.len > REQ_TOKENS) return error.TpRequestTooLarge;
+        t.live.busy();
         t.req += 1;
         var h64: [64]u8 = @splat(0);
         @memcpy(h64[0..head.len], head);
@@ -413,20 +419,14 @@ pub const Tp2 = struct {
     }
     /// A step both ranks take in order: rank 0's stop reaches rank 1, so both end together; rank 1 waits.
     pub fn agree(t: *Tp2, quit: bool, depth: u32) !struct { quit: bool, depth: u32 } {
-        try failure.check(t);
+        try failure.checkFailed(t);
         t.ctrl += 1;
         if (t.rank == 0) {
             try t.rd.signal(t.peer, CTRL_FLAG, (t.ctrl << 6) | (@as(u64, depth & 31) << 1) | @intFromBool(quit));
             return .{ .quit = quit, .depth = depth };
         }
-        const t0 = platform.c.mach_absolute_time();
-        while (true) {
-            try failure.check(t);
-            const v = @atomicLoad(u64, t.word64(CTRL_FLAG), .acquire);
-            if (v >> 6 >= t.ctrl) return .{ .quit = quit or (v >> 6 == t.ctrl and v & 1 != 0), .depth = @intCast((v >> 1) & 31) };
-            if (platform.c.mach_absolute_time() - t0 > 240_000_000) return failure.timeout(t); // 10 s
-            std.atomic.spinLoopHint();
-        }
+        const v = try request_wait.control(t, CTRL_FLAG);
+        return .{ .quit = quit or (v >> 6 == t.ctrl and v & 1 != 0), .depth = @intCast((v >> 1) & 31) };
     }
     /// The host waits until the window's word at `off` reaches `value`.
     pub fn hostWait(t: *Tp2, off: usize, value: u64) !void {

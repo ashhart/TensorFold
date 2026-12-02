@@ -105,6 +105,7 @@ const seam = @import("src/families/flashnext/tp_sync_exchange.zig");
 const Fake = struct {
     pub const failure_default = error.TpPeerFailed;
     pub const silent_error = error.TpPeerSilent;
+    pub const down_error = error.TpPeerDown;
     failure_code: std.atomic.Value(u32) = .init(0),
     peer_probe: ?@import("src/core/peer_failure.zig").Probe = null,
 
