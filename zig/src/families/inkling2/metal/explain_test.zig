@@ -212,4 +212,11 @@ test "TF_EXPLAIN depth names all three dispatches and stays opt-in" {
     try t.expectEqual(@as(usize, 0), w.buffered().len);
     try t.expect(x.depth(launch, true, &w));
     try t.expect(std.mem.indexOf(u8, w.buffered(), "tf_ink2_attn_depth_raw+tf_ink2_attn_depth_fold+tf_ink2_merge") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "context=8192 ") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "live_keys=16385;") != null);
+    const before = w.buffered().len;
+    try t.expect(!x.depth(@import("decode_depth.zig").geometry(16385, 2, 64).?, true, &w));
+    try t.expectEqual(before, w.buffered().len);
+    try t.expect(x.depth(@import("decode_depth.zig").geometry(17408, 2, 64).?, true, &w));
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "live_keys=17409;") != null);
 }
