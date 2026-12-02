@@ -535,6 +535,7 @@ test {
         _ = @import("qwen27_draft_block.zig");
         _ = @import("qwen27_mtp.zig");
         _ = @import("qwen27_share_fit.zig");
+        _ = @import("qwen27_outgrown_test.zig");
         _ = @import("qwen27_served_test.zig");
         _ = @import("qwen27_startup_test.zig");
         _ = @import("qwen27_startup_line.zig");

@@ -6,6 +6,26 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`. (#5972)
 
+- Inkling 2 Mini on CUDA: the row-dot prompt kernel stages its next tile during the sums; same bytes, prompt processing about 2.5% faster on GB10.
+
+- Prompt-cache restores queued together reuse prefix blocks another restore has already read and checked, instead of reading the file again; output is unchanged.
+
+- `tools/bench_concurrent.py --mixed` reports a steady concurrent decode rate only when every requested stream was measured and all of them share an output window, and says how long that window was (`steady_overlap_s`).
+
+- Inkling 2 Mini on CUDA returns `logprobs` and `top_logprobs` for the first token and each verified row, from the same logits the token is drawn from; tokens are unchanged (#5210).
+
+- Server: `POST /v1/prompt_cache/flush` now refuses a caller that may not flush before reading its body, so a refused request with a body over 64 KiB is closed unread. A tokenizer.json nested deeper than 900 levels now fails to load with `TokenizerNestingTooDeep` instead of exhausting memory or the stack; real tokenizers load as before.
+
+- Lanes: a stream count whose shared rounds run over twice the load-time table takes its plain-price trial in its next two rounds instead of waiting for rounds 64 and 128, and a drafted point no drafted round has refreshed for a while stops pricing rows; drafting choices only, tokens unchanged (#4993). Thanks to @AbrahamCete.
+
+- Lanes: a backend may say before a verify that a stream's next rows find no memory (`Backend.grow`); that stream ends with `length` and a message, and the round's other streams run on instead of the whole round failing. Qwen3.8-27B on Metal with `TF_QWEN27_METAL_KV_PAGES=1` says so when a slot's next rows find no KV page (#3378, part of #1293).
+
+
+
+- Metal tensor parallel: opt-in `TF_TP_HOST_SYNC=1` exchanges through the CPU and shared events instead of GPU kernels spinning on peer-written flags, for macOS releases where those writes are not seen (#5943).
+
+- `TENSORFOLD_PREFILL_POLICY=fcfs` keeps a backend's own prompt cut unless the backend declares chunk invariance, so the policy no longer changes output on Flash Next or Gemma 4 on CUDA.
+
 - Two-Mac speed-up mode: a peer that goes silent or a GPU that stops signalling now fails by name instead of hanging, the server can still stop, and a GLM paired load that fails closes its link.
 
 - `serve --confidential` refuses `BRAVE_SEARCH_API_KEY` in the environment, like the variables it already names, and on Windows checkpoint and cache paths of 260 characters or more now open through the `\\?\` long form instead of failing as file not found. The run guide says to pass API keys by file or environment on shared machines.

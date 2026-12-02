@@ -265,6 +265,9 @@ pub const CommandBuffer = struct {
     pub fn gpuEnd(_: CommandBuffer) f64 {
         return 0;
     }
+    pub fn gpuTimes(_: CommandBuffer) ?[2]f64 {
+        return .{ 0, 0 };
+    }
     pub fn gpuSeconds(_: CommandBuffer) f64 {
         return 0;
     }

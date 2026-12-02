@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const rig_ = @import("contract_rig.zig");
 const ref = @import("contract_inkling2_ops_ref.zig");
+const stage = @import("contract_inkling2_rowdot_stage.zig");
 
 const c = core.contract.spec;
 const g = core.contract.gates;
@@ -165,6 +166,12 @@ pub fn dotSpec(d: Dot, tiles: bool, short: bool, offset: bool) c.Spec {
 pub const Rowdot = struct {
     kern: *const ops.Kernels,
     dot: Dot,
+    staged: bool = false,
+    stage_probe: bool = false,
+    pattern: stage.Pattern = .q,
+    // Small gate probes pad zero rows to129 so they still exercise the production prompt dispatcher.
+    tile_rows: usize = 0,
+    tile_out: u64 = 0,
     tiles: bool = false,
     short: bool = false,
     offset: bool = false, // x and W 2 bytes past 16-byte alignment: ops.rowdot keeps tf_ink2_rowdot
@@ -179,6 +186,7 @@ pub const Rowdot = struct {
     pub const sums = {};
 
     pub fn spec(self: *const Rowdot) c.Spec {
+        if (self.staged) return stage.spec(self.pattern, self.short, self.offset, self.stage_probe, dotDepth);
         return dotSpec(self.dot, self.tiles, self.short, self.offset);
     }
 
@@ -199,13 +207,15 @@ pub const Rowdot = struct {
 
     /// Values in [-1, 1); stress: integers in [8, 16], each row's second half its first's mirror one step on.
     pub fn prepare(self: *Rowdot, a: std.mem.Allocator, rig: *rig_.Rig, shape: c.Shape, fill: g.Fill, rng: std.Random) !bool {
-        if (shape.rows == 0 or shape.n == 0 or (shape.k % 128 != 0 and self.dot != .proj)) return false;
+        if (shape.rows == 0 or shape.n == 0 or (shape.k % 128 != 0 and self.dot != .proj and !self.staged)) return false;
         self.free(a);
         self.shape = shape;
+        self.tile_rows = if (self.staged and (fill != .random or self.stage_probe) and shape.k % 128 == 0 and shape.n >= 32 and !self.offset) @max(shape.rows, 129) else shape.rows;
         const K = shape.k;
         const wl: f32 = if (self.dot == .router) 0.1 else 1;
         self.x = try ref.bfs(a, rng, shape.rows * K, -1, 1);
         self.w = try ref.bfs(a, rng, shape.n * K, -wl, wl);
+        if (self.staged and fill == .random) stage.fill(self.pattern, self.x, self.w, K);
         if (fill == .stress) {
             const h = K / 2;
             for ([_][]u16{ self.x, self.w }, 0..) |m, mi| for (0..m.len / K) |r| {
@@ -217,8 +227,22 @@ pub const Rowdot = struct {
                 }
             };
         }
-        if (fill == .nonfinite) ref.plant(u16, self.x, shape.rows, K, ref.asBf);
+        if (self.staged and self.short) {
+            @memset(self.x, 0);
+            @memset(self.w, 0);
+            for (0..shape.rows) |r| @memset(self.x[r * K + K - 128 ..][0..128], c.toBf16(1));
+            for (0..shape.n) |j| @memset(self.w[j * K + K - 128 ..][0..128], c.toBf16(1));
+        }
+        if (fill == .nonfinite or (self.staged and self.pattern == .nonfinite and fill == .random)) ref.plant(u16, self.x, shape.rows, K, ref.asBf);
+        if (self.staged and self.pattern == .nonfinite and fill == .random) ref.plant(u16, self.w, shape.n, K, ref.asBf);
         self.dev = .{ try self.upload(a, rig, self.x), try self.upload(a, rig, self.w) };
+        if (self.tile_rows != shape.rows) {
+            const padded = try a.alloc(u16, self.tile_rows * K);
+            defer a.free(padded);
+            @memset(padded, 0);
+            @memcpy(padded[0..self.x.len], self.x);
+            self.dev[0] = try ref.input(rig, padded);
+        }
         if (self.short and self.tiles) { // a skipped last step: C stays K, so the strides are unchanged
             const z = try a.dupe(u16, self.x);
             defer a.free(z);
@@ -226,7 +250,8 @@ pub const Rowdot = struct {
             self.planted = try self.upload(a, rig, z);
         }
         self.out = try rig.output(self.outBytes());
-        if (self.tiles) self.base = try rig.scratch(self.outBytes());
+        self.tile_out = if (self.tile_rows != shape.rows) try rig.scratch(self.tile_rows * shape.n * 2) else self.out;
+        if (self.tiles) self.base = try rig.scratch(self.tile_rows * shape.n * @as(usize, if (bf16Out(self.dot)) 2 else 4));
         return true;
     }
 
@@ -251,11 +276,20 @@ pub const Rowdot = struct {
         if (self.short and !self.tiles) return self.plain(rig.s, self.out, self.shape.k - 32);
         if (!self.tiles) return self.plain(rig.s, self.out, self.shape.k);
         const x = if (self.short) self.planted else self.dev[0];
-        try ops.rowdot(self.kern, rig.s, x, self.dev[1], self.out, self.shape.rows, self.shape.n, self.shape.k, bf16Out(self.dot), sigmoidOf(self.dot));
+        try ops.rowdot(self.kern, rig.s, x, self.dev[1], self.tile_out, self.tile_rows, self.shape.n, self.shape.k, bf16Out(self.dot), sigmoidOf(self.dot));
+        if (self.tile_out != self.out) {
+            const b: cuda.DeviceBuffer = .{ .d = rig.gpu.d, .ptr = self.out, .len = self.outBytes(), .borrowed = true };
+            try b.copyFrom(0, self.tile_out, self.outBytes(), rig.s.handle);
+        }
     }
 
     pub fn replaced(self: *Rowdot, rig: *rig_.Rig) ![]const u8 {
-        try self.plain(rig.s, self.base, self.shape.k);
+        if (self.staged and self.tile_rows >= 129 and self.shape.n >= 32 and self.shape.k % 128 == 0 and !self.offset) {
+            var a: cuda.Args = .{};
+            for ([_]u64{ self.dev[0], self.dev[1], self.base }) |v| a.add(v);
+            for ([_]usize{ self.tile_rows, self.shape.n, self.shape.k, @intFromBool(sigmoidOf(self.dot)) }) |v| a.add(@as(i32, @intCast(v)));
+            try cuda.launch.launch(self.kern.rowdot_tiles_bf16_reference, .{ .grid = .{ .x = @intCast((self.tile_rows + 31) / 32), .y = @intCast((self.shape.n + 15) / 16) }, .block = .{ .x = 256 } }, rig.s, &a);
+        } else try self.plain(rig.s, self.base, self.shape.k);
         return rig.bytes(self.base, self.outBytes());
     }
 

@@ -6,15 +6,23 @@ pub const State = struct {
     quitting: *const std.atomic.Value(bool),
     stop: *const std.atomic.Value(bool),
 
-    fn check(s: State) error{ TpPeerFailed, TpStopping }!void {
+    pub fn check(s: State) error{ TpPeerFailed, TpStopping }!void {
         if (s.failed.load(.acquire)) return error.TpPeerFailed;
         if (s.quitting.load(.acquire) or s.stop.load(.acquire)) return error.TpStopping;
     }
 };
 
 pub fn wait(word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
-    const began = try words.checkedNowNs();
-    while (true) {
+    return waitWith(struct {
+        pub const now = words.checkedNowNs;
+        pub const pause = words.pause;
+    }, word, value, state, timeout_ns);
+}
+
+pub fn waitWith(comptime Clock: type, word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
+    const began = try Clock.now();
+    var polls: u64 = 0;
+    while (polls <= timeout_ns / 50_000 + 1) : (polls += 1) {
         try state.check();
         const got: u32 = @truncate(@atomicLoad(u64, word, .acquire));
         const want: u32 = @truncate(value);
@@ -22,9 +30,12 @@ pub fn wait(word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
             try state.check();
             return;
         }
-        if ((try words.checkedNowNs()) -| began >= timeout_ns) return error.TpPeerSilent;
-        std.atomic.spinLoopHint();
+        const now = try Clock.now();
+        if (now < began) return error.TpClockFailed;
+        if (now - began >= timeout_ns) return error.TpPeerSilent;
+        Clock.pause(50_000);
     }
+    return error.TpPeerSilent;
 }
 
 test "completed words preserve the wrapping call counter" {

@@ -48,6 +48,7 @@ pub const Kernels = struct {
     rows_mod: cuda.Module,
     rowdot_tiles: cuda.Function,
     rowdot_tiles_bf16: cuda.Function,
+    rowdot_tiles_bf16_reference: cuda.Function,
     prompt_tail: cuda.Function,
     embed: cuda.Function,
     mix: cuda.Function,
@@ -73,7 +74,8 @@ pub const Kernels = struct {
             .mod = mod,
             .rows_mod = rows_mod,
             .rowdot_tiles = try rows_mod.function("tf_ink2_rowdot_tiles"),
-            .rowdot_tiles_bf16 = try rows_mod.function("tf_ink2_rowdot_tiles_bf16"),
+            .rowdot_tiles_bf16 = try rows_mod.function("tf_ink2_rowdot_tiles_bf16_staged"),
+            .rowdot_tiles_bf16_reference = try rows_mod.function("tf_ink2_rowdot_tiles_bf16"),
             .prompt_tail = try rows_mod.function("tf_ink2_prompt_tail"),
             .embed = try mod.function("tf_ink2_embed"),
             .mix = try mod.function("tf_ink2_mix"),
@@ -266,4 +268,8 @@ test "ops.rowdot: which calls take the tile kernels" {
     try t.expect(!tiled(129, 32, 2304 + 1, 0, 0, true));
     try t.expect(!tiled(31, 16, 2304, 0, 0, false)); // fp32 as before: 32 rows, c % 128
     try t.expect(!tiled(32, 16, 2304, 2, 2, false)); // misaligned fp32 bases fall back: uint4 tile loads need 16 bytes
+}
+
+test {
+    _ = @import("rowdot_dispatch_test.zig");
 }
