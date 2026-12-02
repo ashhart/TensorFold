@@ -150,3 +150,24 @@ test "frame elements: today's bits on every zero, subnormal, infinity and tie; a
     try std.testing.expectEqual(@as(u16, 0x8000), old.spelled(@bitCast(@as(u32, 0x7fff8001)))); // and its -0
     for ([_]u32{ 0x7f800001, 0x7fff8001, 0xffff8001, 0x7fc00000, 0xffffffff, 0x7fbfffff, 0xffa00000 }) |u| try old.kept(u);
 }
+
+/// Whether 32-bit counter a has reached b across the wrap.
+pub fn reached(a: u32, b: u32) bool {
+    return @as(i32, @bitCast(a -% b)) >= 0;
+}
+
+test "the window's regions do not overlap and its words sit on their pages" {
+    const l: Layout = .{ .slot = pages(stageBytes(256, 6144)) };
+    try std.testing.expect(l.send(1) >= l.recv(1) + l.slot and l.send(0) >= 2 * l.slot + PAGE and l.send(0) + l.slot <= l.send(1));
+    try std.testing.expect(l.cmdIn() >= l.send(1) + l.slot and l.cmdOut() >= l.cmdIn() + CMD_BYTES + 64);
+    try std.testing.expect(l.flags() >= l.cmdOut() + 8 + 4 * command_words and BEAT + 8 <= PAGE and l.window() % PAGE == 0);
+    try std.testing.expect(reached(1, 0xFFFFFFFF) and !reached(5, 6));
+}
+
+test "the parity ring alternates and one sentinel releases every exchange" {
+    try std.testing.expect(slotOf(1) == .b and slotOf(2) == .a and slotOf(3) == .b);
+    const l: Layout = .{ .slot = pages(stageBytes(16, 5120)) };
+    try std.testing.expect(l.recv(1) == l.slot and l.recv(2) == 0 and l.send(2) == 2 * l.slot + PAGE);
+    try std.testing.expectEqual(pages(stageBytes(16, 5120)), l.slot); // the 27B's 16-row prefill part, page-rounded
+    try std.testing.expect(seam_failed > std.math.maxInt(u32)); // every waitFor(x) in a buffer is satisfied by it
+}

@@ -8,6 +8,8 @@ const settings = @import("tp_settings.zig");
 const Fence = @import("fence.zig").Fence;
 const Owner = @import("owned.zig").Owner;
 const pair_layout = @import("pair_rows_layout.zig");
+const reached = pair_layout.reached;
+const Trace = @import("pair_rows_trace.zig").Trace;
 const pair_loopback = @import("pair_rows_loopback.zig");
 const pair_start = @import("pair_rows_start.zig");
 
@@ -118,11 +120,6 @@ pub fn raise() void {
     if (raised) return;
     _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0);
     raised = true;
-}
-
-/// Whether 32-bit counter a has reached b across the wrap.
-fn reached(a: u32, b: u32) bool {
-    return @as(i32, @bitCast(a -% b)) >= 0;
 }
 
 fn ticksNow() u64 {
@@ -565,48 +562,6 @@ const Kit = struct {
         return std.Thread.spawn(.{}, Pair.service, .{p});
     }
 };
-
-/// Host-side atomic-step timings for TF_Q27_PAIR_TRACE: where a relayed seam's wall time goes.
-const Trace = struct {
-    n: u64 = 0,
-    /// Step 1: from the loop top to posted(x) — encode/commit lag while the seam is queued.
-    post_wait: u64 = 0,
-    /// Step 2: the writeSignalFrom call itself (kext submit, no flush).
-    submit: u64 = 0,
-    /// Step 3: from submit to the peer's flag word reaching x (the peer land RTT).
-    peer_wait: u64 = 0,
-
-    /// The mean over the last `n` exchanges, the TF_Q27_PAIR_TRACE_EVERY that ended them.
-    fn log(t: *Trace, rank: u32, n: u64) void {
-        const us = struct {
-            fn f(ticks: u64, count: u64) u64 {
-                return if (count == 0) 0 else ticks * 1000 / (count * ticks_per_ms);
-            }
-        }.f;
-        std.log.info("pair rank {d}: trace n={d} post_wait={d}us submit={d}us peer_wait={d}us sum={d}us/exchange", .{
-            rank, t.n, us(t.post_wait, n), us(t.submit, n), us(t.peer_wait, n), us(t.post_wait + t.submit + t.peer_wait, n),
-        });
-        t.post_wait = 0;
-        t.submit = 0;
-        t.peer_wait = 0;
-    }
-};
-
-test "the window's regions do not overlap and its words sit on their pages" {
-    const l: Layout = .{ .slot = pages(stageBytes(256, 6144)) };
-    try std.testing.expect(l.send(1) >= l.recv(1) + l.slot and l.send(0) >= 2 * l.slot + PAGE and l.send(0) + l.slot <= l.send(1));
-    try std.testing.expect(l.cmdIn() >= l.send(1) + l.slot and l.cmdOut() >= l.cmdIn() + CMD_BYTES + 64);
-    try std.testing.expect(l.flags() >= l.cmdOut() + 8 + 4 * command_words and BEAT + 8 <= PAGE and l.window() % PAGE == 0);
-    try std.testing.expect(reached(1, 0xFFFFFFFF) and !reached(5, 6));
-}
-
-test "the parity ring alternates and one sentinel releases every exchange" {
-    try std.testing.expect(slotOf(1) == .b and slotOf(2) == .a and slotOf(3) == .b);
-    const l: Layout = .{ .slot = pages(stageBytes(16, 5120)) };
-    try std.testing.expect(l.recv(1) == l.slot and l.recv(2) == 0 and l.send(2) == 2 * l.slot + PAGE);
-    try std.testing.expectEqual(pages(stageBytes(16, 5120)), l.slot); // the 27B's 16-row prefill part, page-rounded
-    try std.testing.expect(seam_failed > std.math.maxInt(u32)); // every waitFor(x) in a buffer is satisfied by it
-}
 
 /// A Pair over a plain window: its command wait only, with no link, device, events or service thread.
 fn bare(win: []u8, silent_ms: u64) Pair {
