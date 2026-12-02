@@ -45,6 +45,9 @@ pub const Device = struct {
         @memset(data, 0);
         return .{ .id = @intFromPtr(data.ptr), .data = data };
     }
+    pub fn sharedEvent(_: Device) !SharedEvent {
+        return .{};
+    }
     pub fn event(_: Device) !Event {
         return .{};
     }
@@ -158,6 +161,12 @@ pub const ComputeEncoder = struct {
     pub fn waitForFence(_: ComputeEncoder, _: objc.Id) void {
         fsr_fence_waits += 1;
     }
+    pub fn commandBuffer(_: ComputeEncoder) CommandBuffer {
+        return .{};
+    }
+    pub fn dispatchType(_: ComputeEncoder) DispatchType {
+        return .serial;
+    }
     pub fn end(_: ComputeEncoder) void {}
 };
 pub const Queue = struct {
@@ -179,6 +188,13 @@ pub const CommandBuffer = struct {
     }
     pub fn commit(_: CommandBuffer) void {}
     pub fn wait(_: CommandBuffer) void {}
+    pub fn waitFor(_: CommandBuffer, _: SharedEvent, _: u64) void {}
+    pub fn status(_: CommandBuffer) @import("src/metal/types.zig").CommandBufferStatus {
+        return .completed;
+    }
+    pub fn gpuTimes(_: CommandBuffer) ?[2]f64 {
+        return .{ 0, 0 };
+    }
     pub fn gpuSeconds(_: CommandBuffer) f64 {
         return 0;
     }
@@ -223,6 +239,7 @@ pub const ResidencySet = struct {
 };
 pub const SharedEvent = struct {
     id: usize = 0,
+    pub fn set(_: SharedEvent, _: u64) void {}
     pub fn deinit(_: @This()) void {}
 };
 pub const Event = struct {

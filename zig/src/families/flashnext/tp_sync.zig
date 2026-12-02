@@ -1,0 +1,83 @@
+//! A completed producer and a CPU publication precede every consumer command buffer.
+const std = @import("std");
+
+pub fn Session(comptime Metal: type, comptime Clock: type) type {
+    return struct {
+        const Self = @This();
+        pub const timeout_ns = 30 * std.time.ns_per_s;
+        event: ?Metal.SharedEvent = null,
+        ticket: u64 = 0,
+        active: bool = false,
+        abandoned: bool = false,
+        drop_ready: bool = false,
+        failure: ?anyerror = null,
+        seconds: f64 = 0,
+
+        pub fn check(s: *const Self) !void {
+            if (s.failure) |err| return err;
+            if (s.abandoned) return error.TpGpuTimeout;
+        }
+
+        /// Retain the submitted buffer on an incomplete refusal; its owner must retain all backing storage too.
+        pub fn submit(s: *Self, buffer: Metal.CommandBuffer) !void {
+            return s.submitInner(buffer) catch |err| {
+                s.failure = err;
+                return err;
+            };
+        }
+
+        fn submitInner(s: *Self, buffer: Metal.CommandBuffer) !void {
+            try s.check();
+            const cb = buffer.retain();
+            cb.commit();
+            var completed = false;
+            defer if (completed) cb.release() else {
+                s.abandoned = true;
+            };
+            const began = try Clock.now();
+            var polls: u64 = 0;
+            while (polls <= timeout_ns / 50_000 + 1) : (polls += 1) {
+                switch (cb.status()) {
+                    .completed => {
+                        completed = true;
+                        if (cb.gpuTimes()) |t| s.seconds += t[1] - t[0];
+                        return;
+                    },
+                    .@"error" => {
+                        completed = true;
+                        return error.TpGpuFailed;
+                    },
+                    else => {},
+                }
+                const now = try Clock.now();
+                if (now < began) return error.TpClockFailed;
+                if (now - began >= timeout_ns) return error.TpGpuTimeout;
+                Clock.pause(50_000);
+            }
+            return error.TpGpuTimeout;
+        }
+
+        /// Only the caller that confirmed the peer's payload may publish this next buffer's dependency.
+        pub fn resumeAfterPublication(s: *Self, queue: Metal.Queue, mode: Metal.DispatchType) !Metal.ComputeEncoder {
+            try s.check();
+            if (s.ticket == std.math.maxInt(u64)) return error.TpEventExhausted;
+            s.ticket += 1;
+            s.event.?.set(s.ticket);
+            const next = queue.commandBuffer();
+            next.waitFor(s.event.?, s.ticket);
+            s.active = true;
+            return next.compute(mode);
+        }
+
+        pub fn takeSeconds(s: *Self) f64 {
+            const seconds = s.seconds;
+            s.seconds = 0;
+            return seconds;
+        }
+
+        pub fn end(s: *Self, enc: Metal.ComputeEncoder) void {
+            if (s.active) enc.end();
+            s.active = false;
+        }
+    };
+}
