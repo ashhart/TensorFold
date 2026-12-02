@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: without API keys, the routes that wipe or rewrite stored state (DELETE `/v1/imprint`, `/v1/slide/graph`, `/v1/slide/facts`, `/v1/slide/fact/ID`, `/v1/recall` and `/v1/voices/NAME`, and POST `/v1/slide/consolidate`) answer only a direct loopback caller, as the prompt-cache flush does; anyone else gets 403 `loopback_only`. Servers with API keys keep their scope rules.
+
 - Inkling 2 Mini on Metal: `TF_INK2_PROF=1` (off by default) logs wall and command-buffer GPU time every 64 decode steps, split by stage and by each visit's convolution, attention, MoE/MLP and router work, with commit, wait and host-read counts; disabled decoding keeps the original command buffer and dispatch sequence.
 
 - TP bootstrap: rank 0 listens on the address the ranks reach it by instead of every interface; `TF_TP_LISTEN` overrides it.
