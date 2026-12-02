@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `tools/bench_concurrent.py --mixed` reports a steady concurrent decode rate only when every requested stream was measured and all of them share an output window, and says how long that window was (`steady_overlap_s`).
+
 - Prompt-cache restores queued together reuse prefix blocks another restore has already read and checked, instead of reading the file again; output is unchanged.
 
 - `tools/bench_concurrent.py --mixed` reports a steady concurrent decode rate only when every requested stream was measured and all of them share an output window, and says how long that window was (`steady_overlap_s`).
