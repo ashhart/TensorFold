@@ -304,6 +304,17 @@ pub const Draft = struct {
         try streamRows(rows).sizes(gpa, out);
     }
 
+    /// Rows [at, at + m) of a paged draft's streams into the pass's s.h, which the head piece reads before it writes.
+    pub fn gatherStreams(d: *const Draft, p: anytype, at: usize, m: usize) !void {
+        const placed: kv_pieces.Placed = .{ .bases = d.stream_blocks, .rows = streamRows(d.rows_cap), .from = @intCast(at) };
+        var i: u32 = 0;
+        while (i < m) {
+            const x = placed.next(i, @intCast(m));
+            try p.copy(p.s.h + i * wide * 2, x.addr, x.rows * wide * 2);
+            i += x.rows;
+        }
+    }
+
     /// `streams` read through pages by row: blocks of max_rows rows, so a window's rows are block 0's.
     pub fn streamRows(rows: usize) kv_pieces.Rows {
         return .{ .rows = @intCast(@max(rows, max_rows)), .block = max_rows, .row = wide * 2 };

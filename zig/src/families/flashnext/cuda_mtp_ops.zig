@@ -97,7 +97,7 @@ fn verifyTail(o: anytype, seq: *prompt.Seq, d: *Draft, ids: []const u32, hooks: 
         }
         if (ahead) {
             tail.head = o.h;
-            tail.scores = d.logits.ptr;
+            tail.scores = if (hooks.logits_out != 0) hooks.logits_out else d.logits.ptr; // paged: scored elsewhere
             tail.vocab = vocab;
             tail.rows = n;
             tail.best = d.best.ptr;
@@ -198,22 +198,11 @@ pub fn Ops(comptime Tri: type) type {
                 try p.stage(next[at..][0..m]);
                 // on pages a piece past the first block of streams is gathered into the pass's free rows first
                 const paged = d.stream_blocks.len > 0 and rows == d.streams.ptr and at + m > mtp.max_rows;
-                if (paged) try gather(&p, d, at, m);
+                if (paged) try d.gatherStreams(&p, at, m);
                 const one: pieces.Piece(Self, batch.Pass(Tri)) = .{ .o = o, .p = &p, .d = d, .input = if (paged) s.h else rows + at * wide * 2, .m = m, .last = at + m == next.len, .score = at + m == next.len and scores, .kv_only = lean };
                 try pieces.runPiece(one, score_rows);
                 d.len += m;
                 at += m;
-            }
-        }
-
-        /// Rows [at, at + m) of a paged draft's streams into s.h, which the head piece reads before it writes.
-        fn gather(p: *batch.Pass(Tri), d: *const Draft, at: usize, m: usize) !void {
-            const placed: kv_pieces.Placed = .{ .bases = d.stream_blocks, .rows = Draft.streamRows(d.rows_cap), .from = @intCast(at) };
-            var i: u32 = 0;
-            while (i < m) {
-                const x = placed.next(i, @intCast(m));
-                try p.copy(p.s.h + i * wide * 2, x.addr, x.rows * wide * 2);
-                i += x.rows;
             }
         }
 
