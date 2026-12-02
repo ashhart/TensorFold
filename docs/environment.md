@@ -343,6 +343,10 @@ These settings retain their existing boolean policies rather than gaining new al
 - The existing tool-grammar, rows-sync, log-time, memory-pressure and XPU-MTP boolean policies are unchanged.
 - Flash Next keeps its lenient readers where they are: `TF_FLASHNEXT_TP` and `TF_FLASHNEXT_LOGITS` take a path,
   `TF_FLASHNEXT_OWNED` a list, and `TF_FLASHNEXT_DEPTH_LOG` and `TF_TP_TRACE`/`TF_TP_LOCAL`/`TF_TP_STATS` select by presence.
+  In host-sync mode, `TF_TP_STATS` reports cumulative successful-handoff counts by kind every 4,096 cuts, with mean
+  host microseconds for producer end/commit/completion, relay plus flush, peer acquire, and shared-event/consumer
+  encoder creation, plus maximum total handoff time. GPU execution and scheduling are included in producer wall time;
+  later layer encoding and final submission are outside those samples. Leave it unset for throughput measurements.
   The tool-only sampling settings of the MTP check and the `FZ_` developer switches are strict rows above.
 The fabric/tp config helper keeps its runtime-name lookup instead of gaining a startup row: it carries the lenient switches above and transport names read only by tools, which no server would set.
 
