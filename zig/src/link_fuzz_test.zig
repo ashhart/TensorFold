@@ -25,6 +25,7 @@ const Decoder = enum {
     round,
     manifest,
     parts, // an exchange message beside a fixed one, decoded and then reduced, as allReduce does
+    parts_b, // the same with the fixed message fuzzed instead, so both sides of the exchange are reached
     frames, // a KV handoff DATA header unpacked, then checked against its layer
 
     /// Whether `b` decoded; an allocation past the cap fails the test, a refusal does not.
@@ -43,6 +44,11 @@ const Decoder = enum {
             .parts => if (exchange.decodeParts(a, &.{ b, &part_b }, 2, 4)) |got| blk: {
                 var out: [2]f32 = undefined;
                 canon.reduce(4, got, &out); // parts that do not tile 4 units never get here
+                break :blk true;
+            } else |e| if (e == error.OutOfMemory) return error.OverAllocated else false,
+            .parts_b => if (exchange.decodeParts(a, &.{ &part_a, b }, 2, 4)) |got| blk: {
+                var out: [2]f32 = undefined;
+                canon.reduce(4, got, &out);
                 break :blk true;
             } else |e| if (e == error.OutOfMemory) return error.OverAllocated else false,
             .frames => switch (wire.unpack(b)) {
@@ -64,6 +70,7 @@ fn partMsg(begin: u32, end: u32) [4 + 8 + 8]u8 {
     return m;
 }
 const part_b = partMsg(2, 4);
+const part_a = partMsg(0, 2);
 
 /// A layer of 4 rows of 16 bytes: the handoff seed's frame carries rows 2..4 of it.
 const frame_layer: manifest.Layer = .{ .index = 0, .kind = .attention, .shape = &.{ 4, 8 }, .dims = &.{ .block, .head_dim }, .dtype = .bfloat16 };
@@ -117,9 +124,24 @@ test "link fuzz: every peer-frame decoder takes its valid frame and survives eve
     total += try fuzz(.round, command);
     total += try fuzz(.manifest, json.written());
     // the two checks #5840 added: parts that must tile, and a frame's rows whose sum or product must not wrap
-    total += try fuzz(.parts, &partMsg(0, 2));
+    total += try fuzz(.parts, &part_a);
+    total += try fuzz(.parts_b, &part_b);
     var handoff: [wire.header_bytes + 32]u8 = @splat(5);
     handoff[0..wire.header_bytes].* = wire.pack(.{ .kind = .data, .handoff = @splat(1), .frames = 1, .row_start = 2, .rows = 2, .nbytes = 32 });
     total += try fuzz(.frames, &handoff);
     try t.expect(total > 2000);
+}
+
+test "cluster exchange: a part off its own size's boundary is refused, one on it is taken" {
+    var refused: std.heap.ArenaAllocator = .init(t.allocator);
+    defer refused.deinit();
+    // [1, 3) has the right 2-unit size but starts off a 2-unit boundary, so the tree cannot hold it
+    const off = partMsg(1, 3);
+    try t.expectError(error.Corrupt, exchange.decodeParts(refused.allocator(), &.{ &off, &part_b }, 2, 4));
+    var taken: std.heap.ArenaAllocator = .init(t.allocator);
+    defer taken.deinit();
+    const parts = try exchange.decodeParts(taken.allocator(), &.{ &part_a, &part_b }, 2, 4);
+    try t.expectEqual(@as(usize, 2), parts.len);
+    try t.expectEqual(canon.Range{ .begin = 0, .end = 2 }, parts[0].range);
+    try t.expectEqual(canon.Range{ .begin = 2, .end = 4 }, parts[1].range);
 }
