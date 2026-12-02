@@ -14,9 +14,21 @@ pub fn source(a: std.mem.Allocator, s: Shape) ![]u8 {
 }
 
 pub const names = [2][:0]const u8{ "tf_route_logits", "tf_route_select" };
+pub const prompt_select_name: [:0]const u8 = "tf_route_select_prompt";
 
 fn bind(e: mtl.ComputeEncoder, i: usize, r: anytype) void {
     e.setBuffer(r.buf, r.off, i);
+}
+
+/// One-dispatch prompt top-k routing (1 simdgroup per row, bit-exact with `select`).
+pub fn selectPrompt(e: mtl.ComputeEncoder, pipe: mtl.Pipeline, logits_in: anytype, bias: anytype, scale: f32, rows: u32, pick: anytype, wts: anytype) void {
+    e.setPipeline(pipe);
+    bind(e, 0, logits_in);
+    bind(e, 1, bias);
+    e.setValue(Args{ .rows = @intCast(rows), .lo = 0, .hi = 0, .scale = scale }, 2);
+    bind(e, 3, pick);
+    bind(e, 4, wts);
+    e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(32, 1, 1));
 }
 
 /// Logits [rows, experts] fp32 from bf16 rows `x` and the router packed by `pack` (a 4-expert block a threadgroup).

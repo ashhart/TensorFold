@@ -9,6 +9,7 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     inline for (.{ "core_row_projection", "core_exl3_projection", "core_exlr8_projection", "core_exlr8_dense", "core_tfq5_moe", "core_pair", "core_pair_rows", "core_lane_order", "core_deltanet", "core_block_rows", "core_moe_sigmoid", "core_row_glue", "core_simd_qmm", "core_simd_qmm_bits", "core_grammar_mask" }) |name|
         try s.raw("core", name, @field(ks, name));
     try s.fragments("core", "tfq5", ks.core_tfq5);
+    try s.fragments("core", "tfq5-moe-fast", ks.core_tfq5_moe_fast);
     try s.fragments("core", "binned-projection", ks.core_binned_projection);
     try s.fragments("core", "tfq5", ks.core_tfq5);
     const weight_only = @import("../src/core/weight_only_metal_impl.zig").Adapter(@import("../src/core/weight_only.zig"), mtl);
