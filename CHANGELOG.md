@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Web: GET routes that run probes refuse cross-site callers like writes do, JSON bodies are capped (16 MiB; 256 MiB for custom suites), model strings and engine API keys are validated, and the diagnostic report redacts short secrets too.
+
 - Tests: the link fuzz now mutates either side of the cluster exchange, and a new check pins the part alignment rule on its own (a two-unit span that starts off a 2-unit boundary is refused, one on it is taken) (#5932, refs #5844).
 
 - vulkan_tf: the largest source files are split below 600 lines; code moves only.
