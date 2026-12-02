@@ -32,7 +32,6 @@ const Job = struct {
     keep_ns: i96 = 0, // the cache's saves at the pass's marks
     key: []const u32 = &.{}, // the cache's words for its states: the prompt, or with images its image-keyed words
 };
-
 /// The engine's thread owns the GPU; requests wait their turn, foreground first, each in arrival order.
 pub const Host = struct {
     gpa: Allocator,
@@ -47,6 +46,7 @@ pub const Host = struct {
     wake: std.Io.Condition = .init,
     queued: std.ArrayList(*Job) = .empty,
     cancels: std.ArrayList(api.Id) = .empty,
+    health_source: ?api.HealthSource = null,
     follower: ?std.Thread = null, // speed-up mode's rank 1: the thread running rank 0's requests
     running: ?*Job = null,
     closing: bool = false,
@@ -68,14 +68,11 @@ pub const Host = struct {
     disk: api.ImprintDisk = .{}, // the Mac app's questions about kept states, and the disk writer's quiet
     served: u64 = 0, // requests taken from the queue: a new one restarts the writer's quiet
     vis: ?*images.Vision = null, // --vision: the image tower and its prompt rows
-
     const Mark = struct { at: i96, tokens: u64 };
     const window_ns: i96 = 2 * std.time.ns_per_s;
-
     pub fn start(h: *Host) !void {
         h.thread = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, run, .{h});
     }
-
     /// Stops admitting, cancels what waits, lets the running reply end at its next round and joins the thread.
     pub fn stop(h: *Host) void {
         drainFn(h);
@@ -84,7 +81,6 @@ pub const Host = struct {
         h.cancels.deinit(h.gpa);
         h.decoded.deinit(h.gpa);
     }
-
     /// A container constant: a literal with a call in a field lives on the stack, so engine() handed it out dangling.
     const vtable: api.Engine.VTable = .{ .info = infoFn, .submit = submitFn, .cancel = cancelFn, .status = statusFn, .memory = memoryFn, .keepalive = keepaliveFn, .imprint = disk.ask(Host), .drain = drainFn };
 
@@ -131,7 +127,7 @@ pub const Host = struct {
         job.* = .{ .id = id, .request = request, .sink = sink, .queued = h.now() };
         h.lock();
         defer h.unlock();
-        if (h.closing) {
+        if (h.closing or (if (h.health_source) |source| !source.read(source.ctx) else false)) {
             h.gpa.destroy(job);
             return error.Closed;
         }
@@ -175,7 +171,9 @@ pub const Host = struct {
             n = 1;
         }
         out.* = .{
-            .healthy = !h.closing,
+            .healthy = !h.closing and (if (h.health_source) |source| source.read(source.ctx) else true),
+            .failure = if (h.health_source) |source| (if (source.reason) |read| read(source.ctx) else null) else null,
+            .stop = if (h.health_source) |source| (if (source.stop) |read| read(source.ctx) else null) else null,
             .running = @intFromBool(h.running != null),
             .waiting = @intCast(h.queued.items.len),
             .decode_tokens_per_second = @as(f64, @floatFromInt(tokens)) / 2.0,
@@ -471,7 +469,7 @@ pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, 
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
     const context_limit: i64 = @as(i64, @intCast(eng.r.window.capacity)) - fx.MARGIN;
-    h.* = .{ .gpa = gpa, .io = io, .eng = eng, .follower = follower, .load_limit = limit orelse 0, .vis = vis, .info_ = .{ .benchmark_ranks = if (eng.r.tp != null) 2 else 1, .benchmark_group = if (eng.r.tp) |t| t.benchmark_group else null, .name = "flashnext-zig", .draft_kv = .{ .bytes = eng.m.mtp.keys.b.length() + eng.m.mtp.vals.b.length(), .dtype = .bf16, .scope = .rank }, .draft_sources = draft_sources, .prompt_cache_plan = cache_plan, .lanes = 1, .greedy_only = eng.r.tp != null, .context_window = @intCast(if (window > 0) @min(window, context_limit) else context_limit) } };
+    h.* = .{ .gpa = gpa, .io = io, .eng = eng, .follower = follower, .health_source = if (eng.r.tp) |t| t.healthSource(api.HealthSource) else null, .load_limit = limit orelse 0, .vis = vis, .info_ = .{ .benchmark_ranks = if (eng.r.tp != null) 2 else 1, .benchmark_group = if (eng.r.tp) |t| t.benchmark_group else null, .name = "flashnext-zig", .draft_kv = .{ .bytes = eng.m.mtp.keys.b.length() + eng.m.mtp.vals.b.length(), .dtype = .bf16, .scope = .rank }, .draft_sources = draft_sources, .prompt_cache_plan = cache_plan, .lanes = 1, .greedy_only = eng.r.tp != null, .context_window = @intCast(if (window > 0) @min(window, context_limit) else context_limit) } };
     h.shared_gdn_pipe = eng.r.gdn_pipe;
     h.fsr = eng.r.fsr;
     h.warm = .{ .queue = eng.r.queue };
@@ -511,7 +509,11 @@ fn prepareImage(ctx: *anyopaque, a: Allocator, bytes: []const u8, max_tokens: u3
 }
 
 fn follow(eng: *fx.Engine) void {
-    eng.follow() catch |err| std.log.err("speed-up mode: following rank 0 ended: {s}", .{@errorName(err)});
+    defer if (eng.r.tp) |t| t.follower_done.store(true, .release);
+    eng.follow() catch |err| {
+        if (eng.r.tp) |t| t.quarantine(err);
+        std.log.err("speed-up mode: following rank 0 ended: {s}", .{@errorName(err)});
+    };
 }
 
 pub fn close(ctx: *anyopaque) void {
