@@ -113,3 +113,50 @@ test "Thunderbolt's two-sided links: four ranks join on the control link and agr
         try std.testing.expectEqual(@as(u64, 470), m.leader);
     }
 }
+
+test "security: a one-sided control message past this side's room is refused and released, and the link keeps flowing" {
+    const layout = fabric_link.Layout.init(2, 4096, 256);
+    const c = try cluster(2, layout);
+    defer c.deinit();
+    var a = try fabric_link.Link.init(gpa, c.endpoint(0), layout);
+    defer a.deinit();
+    var b = try fabric_link.Link.init(gpa, c.endpoint(1), layout);
+    defer b.deinit();
+    const big: [200]u8 = @splat(0x55);
+    try a.transport().send(1, &big);
+    // b takes 64 bytes; five small messages follow, more than the pipe's two slots hold without b's credits
+    var buf: [64]u8 = @splat(0xaa);
+    var other: [64]u8 = undefined;
+    var got: u8 = 0;
+    var sent: u8 = 0;
+    var rounds: usize = 0;
+    while (got < 5 and rounds < 100) : (rounds += 1) {
+        if (sent < 5) {
+            try a.transport().send(1, &[_]u8{sent});
+            sent += 1;
+        }
+        _ = a.transport().recv(&other); // a sends its backlog as b's credits come back
+        if (b.transport().recv(&buf)) |r| {
+            try std.testing.expectEqual(@as(usize, 1), r.len);
+            try std.testing.expectEqual(got, buf[0]);
+            got += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(u8, 5), got); // main: the 200-byte message stays pending and nothing after it arrives
+}
+
+test "security: a two-sided control message past this side's room is refused whole: no byte of it reaches the buffer" {
+    const sr = try fabric.sendrecv_fake.Cluster.init(gpa, 2, false);
+    defer sr.deinit();
+    const data = try fabric.sendrecv_fake.Cluster.init(gpa, 2, false);
+    defer data.deinit();
+    var a = fabric_link.TwoSided.init(data.link(0), sr.link(0));
+    var b = fabric_link.TwoSided.init(data.link(1), sr.link(1));
+    const big: [200]u8 = @splat(0x55);
+    try a.transport().send(1, &big);
+    try a.transport().send(1, "hi");
+    var buf: [64]u8 = @splat(0xaa);
+    const r = b.transport().recv(&buf) orelse b.transport().recv(&buf) orelse return error.TestNothingReceived;
+    try std.testing.expectEqualStrings("hi", buf[0..r.len]);
+    for (buf[r.len..]) |x| try std.testing.expectEqual(@as(u8, 0xaa), x); // main: the refused message's first 64 bytes were copied in
+}
