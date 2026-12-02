@@ -376,7 +376,7 @@ pub fn validateTfp5TensorMeta(
     const nbc: u32 = m.C / 128;
     const expected_sc: u64 = @as(u64, nbr) * @as(u64, nbc);
     if (@as(u64, m.sc_off) + expected_sc > hdr.total_scale_halfs) return error.Tfq5BadBounds;
-    if (m.word_off + m.word_count > hdr.total_weight_words) return error.Tfq5BadBounds;
+    if (m.word_off > hdr.total_weight_words or m.word_count > hdr.total_weight_words - m.word_off) return error.Tfq5BadBounds;
 
     const su_sv_halfs: u64 = (hdr.off_weights - hdr.off_su_sv) / 2;
     if (m.hasSu()) {
