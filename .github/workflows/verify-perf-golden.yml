@@ -1,0 +1,74 @@
+name: Verify performance golden hashes
+
+on:
+  workflow_run:
+    workflows: ["Verify performance receipt"]
+    types: [completed]
+
+permissions:
+  contents: read
+  statuses: write
+
+# Security boundary: runs ONLY default-branch code against plain JSON artifacts uploaded by Verify performance receipt.
+# Never checks out PR code, so secrets.TF_GOLDEN_TOKEN_HASHES stays isolated from untrusted fork PRs.
+jobs:
+  golden-check:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download receipt bundle artifact (data only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/receipts"
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n perf-receipt-bundle -D "$RUNNER_TEMP/receipts" || true
+      - name: Verify receipts against secret golden token_sha256 map and publish commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUSTED_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          TF_GOLDEN_TOKEN_HASHES: ${{ secrets.TF_GOLDEN_TOKEN_HASHES }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          meta="$RUNNER_TEMP/receipts/meta.json"
+          if [ ! -f "$meta" ]; then
+            echo "No perf-receipt-bundle artifact in triggering run; skipping."
+            exit 0
+          fi
+          head_sha="$TRUSTED_HEAD_SHA"
+          base_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_sha"])' "$meta")
+          if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || ! [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid SHA format in workflow metadata" >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$base_sha" origin/main; then
+            echo "base_sha $base_sha is not an ancestor of origin/main" >&2
+            exit 1
+          fi
+          ok=1
+          for path in "$RUNNER_TEMP/receipts"/*.json; do
+            [ "$(basename "$path")" = "meta.json" ] && continue
+            if ! python3 tools/perf_receipt.py verify "$path" --expect-base "$base_sha" --expect-head "$head_sha"; then
+              ok=0
+            fi
+          done
+          if [ "$ok" = "1" ]; then
+            state="success"
+            desc="Receipt hash and golden token_sha256 verified"
+          else
+            state="failure"
+            desc="Receipt failed golden token_sha256 verification"
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$head_sha" \
+            -f state="$state" \
+            -f context="ci/perf-golden-hash" \
+            -f description="$desc" \
+            -f target_url="$RUN_URL" >/dev/null
+          [ "$ok" = "1" ]

@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""Generate, verify, and optionally Ed25519-sign tamper-evident TensorFold performance receipts."""
+import argparse
+import base64
+from datetime import datetime, timezone
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+import bench_evidence  # noqa: E402
+
+SCHEMA = 1
+DEFAULT_PACK = TOOLS_DIR / "receipt_prompts.json"
+SIGN_PREFIX = b"tensorfold-perf-receipt-v1\n"
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+SHA64 = re.compile(r"^[0-9a-f]{64}$")
+HOME_PATH = re.compile(r"(?:/(?:Users|home)/[^/\s]+|/root(?:/|$)|[A-Za-z]:[\\/]Users[\\/][^\\/\s]+)")
+IPV4 = re.compile(r"(?<![\d.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\d.])")
+
+
+def canonical_json(obj):
+    """Serialize obj deterministically with sorted keys and compact separators."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+
+
+def sha256_bytes(data):
+    """Return lowercase 64-char SHA-256 hex digest of bytes."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    """Stream-hash a file without loading large binaries into memory."""
+    h = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_pack(path=DEFAULT_PACK):
+    """Load the deterministic challenge prompt pack and compute its canonical pack_sha256."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return data, sha256_bytes(canonical_json(data))
+
+
+def exactness_digest(prompts_map):
+    """Compute a single SHA-256 over sorted (prompt_id, head_token_sha256) pairs."""
+    rows = [[pid, prompts_map[pid]["head"]["token_sha256"]] for pid in sorted(prompts_map)]
+    return sha256_bytes(canonical_json(rows))
+
+
+def receipt_digest(receipt):
+    """Compute receipt_sha256 over the canonical payload excluding receipt_sha256 and attestation."""
+    body = {k: v for k, v in receipt.items() if k not in ("receipt_sha256", "attestation")}
+    return sha256_bytes(canonical_json(body))
+
+
+def has_private_text(text):
+    """Detect home-directory paths or non-loopback IPv4 literals in serialized receipt text."""
+    if HOME_PATH.search(text):
+        return "receipt contains a home-directory path"
+    for match in IPV4.finditer(text):
+        try:
+            addr = ipaddress.IPv4Address(match.group(0))
+        except ipaddress.AddressValueError:
+            continue
+        if str(addr) != "127.0.0.1":
+            return "receipt contains a non-loopback IPv4 address"
+    return ""
+
+
+def _stream_chat(base_url, model, prompt, draft, seed_override=None, api_key="", timeout=300):
+    """Execute one streaming OpenAI chat request and collect token_sha256, output_sha256 and timing."""
+    body = {
+        "model": model,
+        "messages": prompt["messages"],
+        "max_tokens": prompt["max_tokens"],
+        "temperature": prompt["temperature"],
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "draft": draft,
+    }
+    seed = seed_override if seed_override is not None else prompt.get("seed")
+    if seed is not None:
+        body["seed"] = seed
+        body["top_p"] = 0.95
+        body["top_k"] = 20
+        body["min_p"] = 0
+    req = urllib.request.Request(
+        base_url.rstrip("/") + "/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    if api_key:
+        req.add_header("Authorization", f"Bearer {api_key}")
+    ev = bench_evidence.Evidence()
+    usage, runtime, complete = {}, {}, False
+    t0 = time.perf_counter()
+    first_tok = None
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        for raw in resp:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                complete = True
+                break
+            chunk = json.loads(payload)
+            if isinstance(chunk.get("usage"), dict):
+                usage = chunk["usage"]
+            if isinstance(chunk.get("tensorfold"), dict):
+                runtime.update(chunk["tensorfold"])
+            for choice in chunk.get("choices") or []:
+                kinds = ev.add(choice)
+                if kinds and first_tok is None:
+                    first_tok = time.perf_counter() - t0
+    wall = max(time.perf_counter() - t0, 1e-6)
+    res = ev.finish(usage, runtime, complete)
+    tokens = res["tokens"] or 0
+    decode_s = max(wall - (first_tok or 0.0), 1e-6)
+    res["wall_s"] = round(wall, 4)
+    res["ttft_s"] = round(first_tok if first_tok is not None else wall, 4)
+    res["tok_s"] = round(tokens / decode_s, 3) if tokens > 0 else 0.0
+    return res
+
+
+def _start_server(binary, model, port, extra_args):
+    """Launch tensorfold-native on loopback with prompt cache disabled and wait for /health."""
+    cmd = [str(binary), "serve", str(model), "--host", "127.0.0.1", "--port", str(port), "--prompt-cache-gib", "0"]
+    cmd.extend(extra_args)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            out = (proc.stdout.read() if proc.stdout else "")[-600:]
+            raise RuntimeError(f"server exited early ({proc.returncode}): {out}")
+        try:
+            with urllib.request.urlopen(url + "/health", timeout=2) as r:
+                if r.status == 200:
+                    return proc, url
+        except (urllib.error.URLError, OSError):
+            time.sleep(0.5)
+    proc.terminate()
+    raise RuntimeError("server did not become healthy within 300s")
+
+
+def _stop_server(proc):
+    """Gracefully terminate a child server process started by this script."""
+    if proc is None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def _free_port():
+    """Reserve an unused loopback TCP port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _run_arm_round(url, model, prompts, draft, api_key):
+    """Run all challenge prompts once on an arm and return aggregate tok/s and per-prompt results."""
+    per_prompt, total_tokens, total_decode = {}, 0, 0.0
+    for prompt in prompts:
+        out = _stream_chat(url, model, prompt, draft, api_key=api_key)
+        per_prompt[prompt["id"]] = out
+        total_tokens += out.get("tokens") or 0
+        total_decode += max((out["wall_s"] - out["ttft_s"]), 1e-6)
+    return {"agg_tok_s": round(total_tokens / max(total_decode, 1e-6), 3), "prompts": per_prompt}
+
+
+def _abba_order(pairs):
+    """Build mirrored ABBA round order for the requested number of mirrored pairs."""
+    order = []
+    for _ in range(pairs):
+        order.extend(["base", "head", "head", "base"])
+    return order
+
+
+def build_receipt(args):
+    """Run warm-up, planted negative control, and mirrored ABBA rounds and return a canonical receipt."""
+    pack, pack_sha = load_pack(args.pack)
+    prompts = pack["prompts"]
+    seeded = next((p for p in prompts if p.get("control_seed") is not None), None)
+    if seeded is None:
+        raise ValueError("prompt pack must declare a prompt with control_seed for negative control")
+    order = _abba_order(args.pairs)
+    rounds = []
+    arm_latest = {}
+    control = {}
+    draft_check = None
+    arms_cfg = {
+        "base": (args.base_url, args.base_bin),
+        "head": (args.head_url, args.head_bin),
+    }
+    def with_arm(arm_name, fn):
+        url, binary = arms_cfg[arm_name]
+        if url:
+            return fn(url)
+        proc, live_url = _start_server(binary, args.model, _free_port(), args.serve_arg)
+        try:
+            return fn(live_url)
+        finally:
+            _stop_server(proc)
+    with_arm("base", lambda u: _stream_chat(u, args.served_model, prompts[0], args.draft, api_key=args.api_key))
+    def run_control(u):
+        a = _stream_chat(u, args.served_model, seeded, args.draft, seed_override=seeded["seed"], api_key=args.api_key)
+        b = _stream_chat(u, args.served_model, seeded, args.draft, seed_override=seeded["control_seed"], api_key=args.api_key)
+        return {"prompt_id": seeded["id"], "seed_a": seeded["seed"], "seed_b": seeded["control_seed"],
+                "base_token_sha256": a["token_sha256"], "alt_token_sha256": b["token_sha256"],
+                "diverged": bool(a["token_sha256"] and b["token_sha256"] and a["token_sha256"] != b["token_sha256"])}
+    control = with_arm("base", run_control)
+    if not control["diverged"]:
+        raise RuntimeError("planted negative control failed: distinct seeds produced identical or missing token hashes")
+    for idx, arm in enumerate(order):
+        r = with_arm(arm, lambda u: _run_arm_round(u, args.served_model, prompts, args.draft, args.api_key))
+        rounds.append({"index": idx, "arm": arm, "agg_tok_s": r["agg_tok_s"]})
+        arm_latest[arm] = r["prompts"]
+    if args.check_draft:
+        plain = with_arm("head", lambda u: _stream_chat(u, args.served_model, prompts[0], False, api_key=args.api_key))
+        drafted = arm_latest["head"][prompts[0]["id"]]
+        draft_check = {"prompt_id": prompts[0]["id"], "plain_token_sha256": plain["token_sha256"],
+                       "draft_token_sha256": drafted["token_sha256"],
+                       "equal": bool(plain["token_sha256"] and plain["token_sha256"] == drafted["token_sha256"])}
+    prompt_pairs = {}
+    for p in prompts:
+        pid = p["id"]
+        b, h = arm_latest["base"][pid], arm_latest["head"][pid]
+        prompt_pairs[pid] = {
+            "base": {k: b[k] for k in ("tokens", "prompt_tokens", "cached_tokens", "complete",
+                                       "token_sha256", "output_sha256", "tok_s", "ttft_s")},
+            "head": {k: h[k] for k in ("tokens", "prompt_tokens", "cached_tokens", "complete",
+                                       "token_sha256", "output_sha256", "tok_s", "ttft_s")},
+            "token_equal": bool(b["token_sha256"] and b["token_sha256"] == h["token_sha256"]),
+        }
+    base_rates = [r["agg_tok_s"] for r in rounds if r["arm"] == "base"]
+    head_rates = [r["agg_tok_s"] for r in rounds if r["arm"] == "head"]
+    noise_pct = round(((max(base_rates) - min(base_rates)) / max(min(base_rates), 1e-9)) * 100.0, 3)
+    mean_base = sum(base_rates) / len(base_rates)
+    mean_head = sum(head_rates) / len(head_rates)
+    gain_pct = round(((mean_head - mean_base) / max(mean_base, 1e-9)) * 100.0, 3)
+    receipt = {
+        "schema": SCHEMA,
+        "pack_id": pack["pack_id"],
+        "pack_sha256": pack_sha,
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "claim": args.claim,
+        "git": {"base_sha": args.base_sha, "head_sha": args.head_sha},
+        "environment": {
+            "chip": args.chip,
+            "os": platform.system().lower(),
+            "arch": platform.machine().lower(),
+            "checkpoint_id": args.checkpoint_id,
+            "draft": bool(args.draft),
+            "base_binary_sha256": sha256_file(args.base_bin) if args.base_bin else args.base_binary_sha256,
+            "head_binary_sha256": sha256_file(args.head_bin) if args.head_bin else args.head_binary_sha256,
+        },
+        "control": control,
+        "draft_check": draft_check,
+        "order": order,
+        "rounds": rounds,
+        "summary": {"mean_base_tok_s": round(mean_base, 3), "mean_head_tok_s": round(mean_head, 3),
+                    "gain_pct": gain_pct, "base_noise_pct": noise_pct},
+        "prompts": prompt_pairs,
+        "exactness_sha256": exactness_digest(prompt_pairs),
+    }
+    receipt["receipt_sha256"] = receipt_digest(receipt)
+    return receipt
+
+
+def _verify_ed25519(receipt_sha, sig_b64, pubkey_path):
+    """Verify Ed25519 signature over SIGN_PREFIX + receipt_sha using openssl pkeyutl."""
+    sig_bytes = base64.b64decode(sig_b64)
+    with tempfile.TemporaryDirectory(prefix="tf-sig-") as td:
+        msg_p, sig_p = Path(td) / "msg", Path(td) / "sig"
+        msg_p.write_bytes(SIGN_PREFIX + receipt_sha.encode("ascii"))
+        sig_p.write_bytes(sig_bytes)
+        proc = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(pubkey_path),
+             "-rawin", "-in", str(msg_p), "-sigfile", str(sig_p)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        return proc.returncode == 0
+
+
+def sign_receipt(receipt, key_path, signer):
+    """Sign a verified receipt's receipt_sha256 with an Ed25519 private key via openssl pkeyutl."""
+    rsha = receipt["receipt_sha256"]
+    with tempfile.TemporaryDirectory(prefix="tf-sign-") as td:
+        msg_p, sig_p = Path(td) / "msg", Path(td) / "sig"
+        msg_p.write_bytes(SIGN_PREFIX + rsha.encode("ascii"))
+        subprocess.run(
+            ["openssl", "pkeyutl", "-sign", "-inkey", str(key_path),
+             "-rawin", "-in", str(msg_p), "-out", str(sig_p)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        sig_b64 = base64.b64encode(sig_p.read_bytes()).decode("ascii")
+    out = dict(receipt)
+    out["attestation"] = {
+        "signer": signer,
+        "signed_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "sig_b64": sig_b64,
+    }
+    return out
+
+
+def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_head=None,
+                   golden=None, require_golden=False, min_gain_pct=0.5, require_speedup=True,
+                   pubkey_path=None, require_signed=False):
+    """Validate receipt integrity, SHA pins, negative control, exactness, ABBA gain, golden hashes and signature."""
+    errors = []
+    if receipt.get("schema") != SCHEMA:
+        errors.append(f"unsupported schema {receipt.get('schema')!r}; expected {SCHEMA}")
+    raw_text = json.dumps(receipt, sort_keys=True)
+    if leak := has_private_text(raw_text):
+        errors.append(leak)
+    pack, expected_pack_sha = load_pack(pack_path)
+    if receipt.get("pack_sha256") != expected_pack_sha:
+        errors.append("pack_sha256 does not match tools/receipt_prompts.json")
+    if receipt.get("receipt_sha256") != receipt_digest(receipt):
+        errors.append("receipt_sha256 mismatch (receipt payload was modified after generation)")
+    git_info = receipt.get("git") or {}
+    base_sha, head_sha = str(git_info.get("base_sha", "")), str(git_info.get("head_sha", ""))
+    if not SHA40.fullmatch(base_sha) or not SHA40.fullmatch(head_sha):
+        errors.append("git.base_sha and git.head_sha must be 40-char lowercase hex SHAs")
+    if expect_base and base_sha != expect_base:
+        errors.append(f"stale base_sha {base_sha[:12]} != expected merge-base {expect_base[:12]}")
+    if expect_head and head_sha != expect_head:
+        errors.append(f"stale head_sha {head_sha[:12]} != expected PR head {expect_head[:12]}")
+    ctrl = receipt.get("control") or {}
+    ca, cb = str(ctrl.get("base_token_sha256", "")), str(ctrl.get("alt_token_sha256", ""))
+    if not (ctrl.get("diverged") is True and SHA64.fullmatch(ca) and SHA64.fullmatch(cb) and ca != cb):
+        errors.append("planted negative control did not prove distinct token_sha256 on distinct seeds")
+    prompts = receipt.get("prompts") or {}
+    expected_ids = [p["id"] for p in pack["prompts"]]
+    for pid in expected_ids:
+        entry = prompts.get(pid)
+        if not isinstance(entry, dict):
+            errors.append(f"missing challenge prompt {pid!r}")
+            continue
+        b, h = entry.get("base") or {}, entry.get("head") or {}
+        bsha, hsha = str(b.get("token_sha256", "")), str(h.get("token_sha256", ""))
+        if not (b.get("complete") and h.get("complete") and (b.get("tokens") or 0) > 0 and (h.get("tokens") or 0) > 0):
+            errors.append(f"prompt {pid!r} incomplete or empty")
+        if not (SHA64.fullmatch(bsha) and SHA64.fullmatch(hsha) and bsha == hsha):
+            errors.append(f"prompt {pid!r} token_sha256 mismatch between base and head")
+    if not errors and receipt.get("exactness_sha256") != exactness_digest(prompts):
+        errors.append("exactness_sha256 does not match prompt token_sha256 entries")
+    draft_check = receipt.get("draft_check")
+    if draft_check is not None and not draft_check.get("equal"):
+        errors.append("draft_check failed: drafted tokens differed from plain")
+    order = receipt.get("order") or []
+    rounds = receipt.get("rounds") or []
+    if len(order) < 4 or len(order) % 4 != 0 or order != _abba_order(len(order) // 4):
+        errors.append("round order must be mirrored ABBA (['base', 'head', 'head', 'base'] repeated)")
+    elif len(rounds) != len(order) or [r.get("arm") for r in rounds] != order:
+        errors.append("rounds entries do not match declared mirrored ABBA order")
+    else:
+        base_rates = [float(r["agg_tok_s"]) for r in rounds if r["arm"] == "base"]
+        head_rates = [float(r["agg_tok_s"]) for r in rounds if r["arm"] == "head"]
+        if any(x <= 0 for x in base_rates + head_rates):
+            errors.append("all round agg_tok_s measurements must be positive")
+        else:
+            noise_pct = ((max(base_rates) - min(base_rates)) / min(base_rates)) * 100.0
+            gain_pct = ((sum(head_rates) / len(head_rates) - sum(base_rates) / len(base_rates))
+                        / (sum(base_rates) / len(base_rates))) * 100.0
+            if require_speedup:
+                for i in range(0, len(rounds), 4):
+                    b1, h1, h2, b2 = [float(rounds[i + j]["agg_tok_s"]) for j in range(4)]
+                    if h1 <= b1 or h2 <= b2:
+                        errors.append(f"ABBA pair {i // 4} did not beat base in both mirrored arms")
+                floor = max(noise_pct, min_gain_pct)
+                if gain_pct <= floor:
+                    errors.append(f"mean speedup {gain_pct:.2f}% does not exceed noise/min floor {floor:.2f}%")
+    ckpt = (receipt.get("environment") or {}).get("checkpoint_id", "")
+    golden_checked = False
+    if golden and ckpt in golden:
+        golden_checked = True
+        expected_map = golden[ckpt]
+        for pid, want in expected_map.items():
+            got = ((prompts.get(pid) or {}).get("head") or {}).get("token_sha256")
+            if got != want:
+                errors.append(f"golden token_sha256 mismatch on {ckpt}:{pid}")
+    elif require_golden:
+        errors.append(f"no golden token_sha256 reference configured for checkpoint {ckpt!r}")
+    att = receipt.get("attestation")
+    if require_signed and not att:
+        errors.append("signed hardware attestation required but missing")
+    if att and pubkey_path:
+        if not _verify_ed25519(receipt.get("receipt_sha256", ""), att.get("sig_b64", ""), pubkey_path):
+            errors.append("Ed25519 hardware attestation signature failed verification")
+    return errors, {"golden_checked": golden_checked, "signed": bool(att)}
+
+
+def format_markdown(receipt):
+    """Render a concise PR-ready summary block for a performance receipt."""
+    s = receipt["summary"]
+    env = receipt["environment"]
+    g = receipt["git"]
+    lines = [
+        f"### Performance Receipt (`{receipt['receipt_sha256'][:16]}`)",
+        f"- Claim: {receipt['claim']}",
+        f"- Base `{g['base_sha'][:12]}` vs Head `{g['head_sha'][:12]}` | Chip: `{env['chip']}` (`{env['os']}/{env['arch']}`) | Checkpoint: `{env['checkpoint_id']}`",
+        f"- Speedup: **{s['gain_pct']:+.2f}%** (`{s['mean_base_tok_s']} -> {s['mean_head_tok_s']} tok/s`, base-vs-base noise `{s['base_noise_pct']:.2f}%`, order `{','.join(receipt['order'])}`)",
+        f"- Exactness hash: `{receipt['exactness_sha256']}` | Receipt hash: `{receipt['receipt_sha256']}`",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _git_sha(ref):
+    """Resolve a local git ref to a 40-char SHA."""
+    return subprocess.run(["git", "rev-parse", ref], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, check=True).stdout.strip()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    run_p = sub.add_parser("run", help="run mirrored ABBA benchmark + exactness hash receipt")
+    run_p.add_argument("--base-url", help="already-running base server URL")
+    run_p.add_argument("--head-url", help="already-running head server URL")
+    run_p.add_argument("--base-bin", help="path to base tensorfold-native binary")
+    run_p.add_argument("--head-bin", help="path to head tensorfold-native binary")
+    run_p.add_argument("--model", help="local checkpoint path (required with --base-bin/--head-bin)")
+    run_p.add_argument("--served-model", default="local-model", help="model name in /v1/chat/completions")
+    run_p.add_argument("--checkpoint-id", required=True, help="public checkpoint repo@revision identifier")
+    run_p.add_argument("--chip", required=True, help="public GPU/chip identifier (e.g. rtx-5090, gb10, apple-m5)")
+    run_p.add_argument("--claim", required=True, help="one-sentence falsifiable speedup claim")
+    run_p.add_argument("--base-sha", help="40-char base commit SHA (defaults to merge-base with origin/main)")
+    run_p.add_argument("--head-sha", help="40-char head commit SHA (defaults to HEAD)")
+    run_p.add_argument("--base-binary-sha256", default="", help="base binary SHA-256 when using --base-url")
+    run_p.add_argument("--head-binary-sha256", default="", help="head binary SHA-256 when using --head-url")
+    run_p.add_argument("--pairs", type=int, default=1, help="number of ABBA 4-round blocks (default: 1)")
+    run_p.add_argument("--draft", action="store_true", help="enable speculative drafting on requests")
+    run_p.add_argument("--check-draft", action="store_true", help="also verify drafted == plain on head")
+    run_p.add_argument("--serve-arg", action="append", default=[], help="extra argument passed to tensorfold-native serve")
+    run_p.add_argument("--api-key", default="", help="optional Bearer key for already-running servers")
+    run_p.add_argument("--pack", default=str(DEFAULT_PACK), help="challenge prompt pack JSON path")
+    run_p.add_argument("--out", required=True, help="output path for canonical receipt JSON")
+    ver_p = sub.add_parser("verify", help="verify receipt hashes, SHAs, ABBA speedup, golden hashes and signature")
+    ver_p.add_argument("receipt", help="path to receipt JSON")
+    ver_p.add_argument("--pack", default=str(DEFAULT_PACK), help="challenge prompt pack JSON path")
+    ver_p.add_argument("--expect-base", help="required 40-char base SHA")
+    ver_p.add_argument("--expect-head", help="required 40-char head SHA")
+    ver_p.add_argument("--golden-json", help="JSON file mapping checkpoint_id -> {prompt_id: token_sha256}")
+    ver_p.add_argument("--golden-env", default="TF_GOLDEN_TOKEN_HASHES", help="env var holding golden hash JSON")
+    ver_p.add_argument("--require-golden", action="store_true", help="fail if checkpoint is absent from golden map")
+    ver_p.add_argument("--min-gain-pct", type=float, default=0.5, help="minimum required speedup percent (default: 0.5)")
+    ver_p.add_argument("--allow-no-speedup", action="store_true", help="verify exactness/integrity without speedup floor")
+    ver_p.add_argument("--pubkey", help="Ed25519 public key PEM to verify hardware attestation")
+    ver_p.add_argument("--require-signed", action="store_true", help="require a valid Ed25519 hardware attestation")
+    sign_p = sub.add_parser("sign", help="sign a verified receipt with a maintainer Ed25519 private key")
+    sign_p.add_argument("receipt", help="path to receipt JSON")
+    sign_p.add_argument("--key", required=True, help="Ed25519 private key PEM path")
+    sign_p.add_argument("--signer", default="tensorfold-hw-ci", help="public signer label")
+    sign_p.add_argument("--out", help="output path (defaults to overwriting receipt in place)")
+    args = parser.parse_args(argv)
+    if args.cmd == "run":
+        if not ((args.base_url and args.head_url) or (args.base_bin and args.head_bin and args.model)):
+            parser.error("supply either (--base-url and --head-url) or (--base-bin, --head-bin and --model)")
+        args.base_sha = args.base_sha or subprocess.run(
+            ["git", "merge-base", "origin/main", "HEAD"], stdout=subprocess.PIPE, text=True, check=True
+        ).stdout.strip()
+        args.head_sha = args.head_sha or _git_sha("HEAD")
+        receipt = build_receipt(args)
+        Path(args.out).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        print(format_markdown(receipt))
+        return 0
+    if args.cmd == "verify":
+        receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
+        golden = None
+        if args.golden_json:
+            golden = json.loads(Path(args.golden_json).read_text(encoding="utf-8"))
+        elif os.environ.get(args.golden_env, "").strip():
+            golden = json.loads(os.environ[args.golden_env])
+        errors, meta = verify_receipt(
+            receipt, pack_path=args.pack, expect_base=args.expect_base, expect_head=args.expect_head,
+            golden=golden, require_golden=args.require_golden, min_gain_pct=args.min_gain_pct,
+            require_speedup=not args.allow_no_speedup, pubkey_path=args.pubkey, require_signed=args.require_signed,
+        )
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        if errors:
+            print(f"FAIL perf-receipt ({len(errors)} error(s))")
+            return 1
+        print(f"PASS perf-receipt {receipt['receipt_sha256'][:16]} "
+              f"(golden={'yes' if meta['golden_checked'] else 'no'}, signed={'yes' if meta['signed'] else 'no'})")
+        return 0
+    receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
+    errors, _ = verify_receipt(receipt, require_speedup=False)
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+    signed = sign_receipt(receipt, args.key, args.signer)
+    Path(args.out or args.receipt).write_text(json.dumps(signed, indent=2) + "\n", encoding="utf-8")
+    print(f"SIGNED perf-receipt {signed['receipt_sha256'][:16]} by {args.signer}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -163,6 +163,28 @@ Before asking us for a run on our machines, please post main-against-your-branch
 Once your numbers are in and there are no requested changes left, we repeat what your files can reach, where we have the hardware and checkpoint to do it. If your numbers show a loss, please fix it or show it's noise first.
 No machine to run on? Say so in the description: we review every PR either way, and we'll work out what we can do. If you have a chip we don't, your numbers are the evidence, so please post them.
 
+### Performance receipt hash run (required before hardware review)
+
+For any PR claiming an inference speedup, generate a tamper-evident receipt against the merge base using `tools/perf_receipt.py` and the fixed challenge prompt pack in `tools/receipt_prompts.json`, and commit it as `docs/receipts/<slug>/perf-receipt.json`:
+
+```sh
+python3 tools/perf_receipt.py run \
+  --base-bin /path/to/main-tensorfold-native \
+  --head-bin /path/to/branch-tensorfold-native \
+  --model /path/to/checkpoint \
+  --checkpoint-id Org/Model@revision \
+  --chip your-gpu-name \
+  --claim "Candidate decodes X% faster than main with identical tokens." \
+  --out docs/receipts/<slug>/perf-receipt.json
+python3 tools/perf_receipt.py verify docs/receipts/<slug>/perf-receipt.json \
+  --expect-base "$(git merge-base origin/main HEAD)" \
+  --expect-head "$(git rev-parse HEAD)"
+```
+
+`tools/perf_receipt.py` runs an unscored warm-up, a planted negative control (distinct seeds must produce distinct `token_sha256` hashes), and mirrored ABBA rounds (`base -> head -> head -> base`), then hashes the canonical payload (`receipt_sha256`) and all head token digests (`exactness_sha256`).
+The `Verify performance receipt` and `Verify performance golden hashes` GitHub checks automatically reject stale SHAs, hand-edited numbers, vacuous controls, token drift (including against secret golden `token_sha256` digests for qualified checkpoints), non-ABBA ordering, gains inside base-vs-base noise, and private path/IP leaks.
+Speed PRs are only queued onto project hardware for final signed confirmation after these automated checks are green on the current head commit and code review is complete.
+
 Memory receipts include peak physical process footprint and device/pinned allocations where the backend reports them.
 State the hardware RAM class and context; a budget on a larger host is not a measurement on a smaller machine.
 Use a single model process per test machine, the existing GPU lock and admission guard, and record load/cleanup boundaries.
