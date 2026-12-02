@@ -181,3 +181,99 @@ test "dsv41 metal early picks: filtered picker matches host across greedy, raced
         try testing.expectEqual(want, got[r]);
     }
 }
+
+test "dsv41 metal early picks: boundaries (min_p around 0, top_k 256/257, nucleus ties, temperature 1e-6 clamp)" {
+    const a = testing.allocator;
+    const device = try mtl.Device.init();
+    const queue = try device.queue();
+    var picks = try pkg.early_picks.Picks.init(device);
+    defer picks.deinit();
+    const vocab: u32 = 4096;
+
+    try testing.expect(pkg.early_picks.supported(.{ .seed = 1, .temperature = 0.8, .top_k = 256, .top_p = 0.95 }, vocab));
+    try testing.expect(!pkg.early_picks.supported(.{ .seed = 1, .temperature = 0.8, .top_k = 257, .top_p = 0.95 }, vocab));
+    try testing.expect(pkg.early_picks.supported(.{ .seed = 1, .temperature = 0.8, .top_k = 257, .top_p = 0.95 }, 257));
+
+    // min_p around 0 (including sub-f32 and >1), top_k 256/257, nucleus ties, and T=1e-6/1e-9 clamp
+    const cases = [_]lanes.Sampling{
+        .{ .seed = 11, .temperature = 0.8, .top_k = 0, .top_p = 1.0, .min_p = -1e-7 },
+        .{ .seed = 12, .temperature = 0.8, .top_k = 0, .top_p = 1.0, .min_p = 0.0 },
+        .{ .seed = 13, .temperature = 0.8, .top_k = 0, .top_p = 1.0, .min_p = 1e-7 },
+        .{ .seed = 14, .temperature = 1.0, .top_k = 0, .top_p = 1.0, .min_p = 1e-50 },
+        .{ .seed = 15, .temperature = 0.8, .top_k = 0, .top_p = 1.0, .min_p = 1.5 },
+        .{ .seed = 16, .temperature = 0.8, .top_k = 256, .top_p = 0.95 },
+        .{ .seed = 17, .temperature = 0.8, .top_k = 257, .top_p = 0.95 },
+        .{ .seed = 18, .temperature = 1.0, .top_k = 0, .top_p = 0.75 },
+        .{ .seed = 19, .temperature = 1.0, .top_k = 0, .top_p = 0.95 },
+        .{ .seed = 20, .temperature = 1e-6, .top_k = 0, .top_p = 0.95 },
+        .{ .seed = 21, .temperature = 1e-9, .top_k = 0, .top_p = 0.95 },
+    };
+    const rows: u32 = cases.len;
+    const lg = try device.buffer(rows * @as(usize, vocab) * 4, mtl.ResourceOptions.shared);
+    defer lg.deinit();
+    const out = try device.buffer(rows * 4, mtl.ResourceOptions.shared);
+    defer out.deinit();
+    const specs_buf = try device.buffer(rows * @sizeOf(pkg.early_picks.Row), mtl.ResourceOptions.shared);
+    defer specs_buf.deinit();
+    var prng = std.Random.DefaultPrng.init(4194);
+    const rnd = prng.random();
+    const logits = lg.slice(f32, rows * vocab);
+    for (0..rows) |r| {
+        const row = logits[r * vocab ..][0..vocab];
+        for (row) |*v| v.* = rnd.floatNorm(f32) * 1.5 - 6.0;
+        for (0..12) |k| row[(r * 31 + k * 97) % vocab] = 4.0 - @as(f32, @floatFromInt(k)) * 0.45;
+    }
+    // row 3: one peak at 100 and one runner-up at -20 (below 100 + ln(1e-50) = -15.13), rest -200
+    @memset(logits[3 * vocab .. 4 * vocab], -200.0);
+    logits[3 * vocab + 50] = 100.0;
+    logits[3 * vocab + 51] = -20.0;
+    // row 5: dense integer ties for top_k = 256
+    for (logits[5 * vocab .. 6 * vocab]) |*v| v.* = @floatFromInt(rnd.intRangeAtMost(i32, -8, 8));
+    // row 7: exact 4-way tie at 10.0, all others -100.0 -> top_p=0.75 keeps lowest 3 ids (100, 200, 300)
+    @memset(logits[7 * vocab .. 8 * vocab], -100.0);
+    for ([_]usize{ 100, 200, 300, 400 }) |id| logits[7 * vocab + id] = 10.0;
+    // row 8: 300 equal tokens -> nucleus tail exceeds 256 -> must return TF_NONE for host fallback
+    @memset(logits[8 * vocab .. 9 * vocab], -100.0);
+    for (0..300) |j| logits[8 * vocab + j * 7] = 5.0;
+    // rows 9 & 10: vmax=100.0 with close rivals differing by 1e-6 at T=1e-6 / 1e-9
+    for ([_]usize{ 9, 10 }) |r| {
+        const row = logits[r * vocab ..][0..vocab];
+        @memset(row, -100.0);
+        row[10] = 100.0;
+        row[20] = 100.0;
+        row[30] = 99.99999; // ~1e-5 below 100.0 -> (v - vmax)/1e-6 = -7.6 in f32
+    }
+
+    const ids = try a.alloc(u64, vocab);
+    defer a.free(ids);
+    for (ids, 0..) |*id, i| id.* = i;
+    const vals = try a.alloc(f64, vocab);
+    defer a.free(vals);
+    const specs: []pkg.early_picks.Row = @alignCast(std.mem.bytesAsSlice(pkg.early_picks.Row, specs_buf.contents()[0 .. rows * @sizeOf(pkg.early_picks.Row)]));
+
+    // run 32 draw positions so tied/clamped rows exercise different Gumbel winners
+    for (0..32) |d| {
+        for (cases, 0..) |c, r| specs[r] = pkg.early_picks.Row.of(c, 500 + d * 17 + r);
+        {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = queue.commandBuffer();
+            const e = cb.compute(.serial);
+            picks.encodeRows(e, .{ .buf = lg }, .{ .buf = out }, .{ .buf = specs_buf }, rows, vocab);
+            e.end();
+            cb.commit();
+            cb.wait();
+        }
+        const got = out.slice(u32, rows);
+        for (cases, 0..) |c, r| {
+            if (r == 6 or r == 8) {
+                try testing.expectEqual(none, got[r]);
+                continue;
+            }
+            const row = logits[r * vocab ..][0..vocab];
+            for (vals, row) |*o, v| o.* = v;
+            const want: u32 = @intCast(try lanes.sampling.choose(a, vals, ids, 500 + d * 17 + r, c));
+            try testing.expectEqual(want, got[r]);
+        }
+    }
+}
