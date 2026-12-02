@@ -79,7 +79,7 @@ pub fn Session(comptime M: type) type {
             var bad = false;
             while (s.pending.items.len > 0) {
                 const cb = s.pending.items[0];
-                if (wait) cb.wait();
+                if (wait) try cb.waitWithin(@import("command.zig").wait_ms); // a GPU that never signals fails the drain by name
                 const status = cb.status();
                 if (status != .completed and status != .@"error") break;
                 bad = bad or cb.failure() != null;
