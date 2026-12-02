@@ -4,7 +4,7 @@
 // operations through this interface so the agent loop is unchanged whether the
 // workspace is local or remote.
 
-import { constants, promises as fs } from 'node:fs'
+import { constants, promises as fs, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { SshSftpLike } from './ssh-connection'
 import { atomicWriteWorkspaceFile, workspaceContentSha256 } from './atomic-file-write'
@@ -114,13 +114,24 @@ export class LocalBackend implements WorkspaceBackend {
     await atomicWriteWorkspaceFile(this.rootCwd, absPath, content, options)
   }
 
+  // Canonical at the call, as reads are: a link swapped in after resolve is refused, never followed.
+  private async canonicalStat<T>(absPath: string, use: (resolved: string) => Promise<T>): Promise<{ value: T; stat: Stats }> {
+    const resolved = await canonicalWorkspacePath(this.rootCwd, absPath, 'read')
+    const stat = await fs.lstat(resolved)
+    const value = await use(resolved)
+    const current = await canonicalWorkspacePath(this.rootCwd, absPath, 'read')
+    const now = await fs.lstat(current)
+    if (current !== resolved || now.dev !== stat.dev || now.ino !== stat.ino) throw new Error('Workspace path changed during the call.')
+    return { value, stat }
+  }
+
   async readdir(absPath: string): Promise<WorkspaceFileEntry[]> {
-    const entries = await fs.readdir(absPath, { withFileTypes: true })
+    const { value: entries } = await this.canonicalStat(absPath, (resolved) => fs.readdir(resolved, { withFileTypes: true }))
     return entries.map((e) => ({ name: e.name, isDirectory: e.isDirectory(), isFile: e.isFile(), size: 0 }))
   }
 
   async stat(absPath: string): Promise<WorkspaceStat> {
-    const s = await fs.stat(absPath)
+    const { stat: s } = await this.canonicalStat(absPath, async () => undefined)
     return { isDirectory: s.isDirectory(), isFile: s.isFile(), size: s.size, mtimeMs: s.mtimeMs }
   }
 
