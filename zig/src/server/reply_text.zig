@@ -109,16 +109,23 @@ pub fn closeWhere(a: Allocator, decode: anytype, ctx: anytype, tokens: []const u
 
 /// (reasoning, answer) of a thinking reply; while it streams, a tail that could begin a marker is held back.
 pub fn splitThinking(a: Allocator, full: []const u8, finished: bool, m: Markers) Allocator.Error!Split {
-    return splitThinkingAt(a, full, finished, m, .spelled);
+    return splitThinkingAt(a, full, finished, m, .spelled, null);
 }
 
 /// As `splitThinkingAt`, but the close is found in the reply's tokens: the close token's own bytes end the reasoning.
 pub fn splitThinkingTokens(a: Allocator, decode: anytype, ctx: anytype, full: []const u8, finished: bool, m: Markers, tokens: []const u32, close_id: ?u32) !Split {
-    return splitThinkingAt(a, full, finished, m, try closeWhere(a, decode, ctx, tokens, close_id));
+    return splitThinkingAt(a, full, finished, m, try closeWhere(a, decode, ctx, tokens, close_id), null);
 }
 
+/// ``splitThinkingAt``'s progress on a reply that only grows: offsets in the stripped text are kept once found.
+pub const SplitScan = struct {
+    close_at: ?usize = null, // the spelled close marker's offset in the stripped text
+    call_at: ?usize = null, // the first call opener's offset in the stripped text
+    scanned: usize = 0, // the stripped text to here held no close or call opener start
+};
+
 /// As `splitThinking`, but the close marker is the model's own close token: the reasoning ends at that token's bytes.
-pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Markers, close: Close) Allocator.Error!Split {
+pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Markers, close: Close, scan: ?*SplitScan) Allocator.Error!Split {
     const o = openersOf(m);
     var text = full;
     var at: ?usize = switch (close) {
@@ -132,7 +139,7 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
             const inner = try splitThinkingAt(a, text[start..], finished, m, switch (close) {
                 .spelled, .pending => close,
                 .token => |v| .{ .token = if (v >= start) v - start else 0 },
-            });
+            }, null);
             return .{ .reasoning = inner.reasoning, .answer = try std.mem.concat(a, u8, &.{ prefix, inner.answer }) };
         };
         if (!finished) {
@@ -161,8 +168,21 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
         return .{ .reasoning = "", .answer = text[0 .. text.len - held] };
     }
     if (at) |v| at = if (v >= shift) v - shift else null;
+    // a marker find starts at the last scanned offset less the longest needle: a partial one could begin there
+    var sc = scan;
+    var longest: usize = @max(1, m.close.len);
+    for (o.calls) |c| longest = @max(longest, c[0].len);
+    if (m.close.len == 0) sc = null; // an empty needle's find is 0, not a frontier offset
+    for (o.calls) |c| {
+        if (c[0].len == 0) sc = null;
+    }
+    const searched: usize = if (sc) |s| @min(s.scanned, text.len) -| (longest - 1) else 0;
     const end: ?usize = switch (close) {
-        .spelled => find(text, m.close),
+        .spelled => if (sc) |s| (s.close_at orelse found: {
+            const p = findTag(text, searched, m.close);
+            if (p) |v| s.close_at = v;
+            break :found p;
+        }) else find(text, m.close),
         .pending => null,
         .token => at,
     };
@@ -177,7 +197,14 @@ pub fn splitThinkingAt(a: Allocator, full: []const u8, finished: bool, m: Marker
         // the close token's bytes are not where the text says: the whole text is reasoning
     }
     var call: ?usize = null;
-    for (o.calls) |c| if (find(text, c[0])) |at_call| {
+    if (sc) |s| {
+        call = s.call_at;
+        if (call == null) for (o.calls) |c| if (findTag(text, searched, c[0])) |at_call| {
+            if (call == null or at_call < call.?) call = at_call;
+        };
+        s.call_at = call;
+        s.scanned = text.len;
+    } else for (o.calls) |c| if (find(text, c[0])) |at_call| {
         if (call == null or at_call < call.?) call = at_call;
     };
     if (call) |at_call| {
@@ -395,47 +422,8 @@ pub fn spaceAt(s: []const u8, i: usize) usize {
     };
 }
 
-/// Request stop strings: the visible text ends before the first, and a possible start is held while streaming.
-pub const Stops = struct {
-    strings: []const []const u8,
-
-    pub fn visible(s: Stops, text: []const u8, partial: bool) []const u8 {
-        var first: ?usize = null;
-        for (s.strings) |stop| if (std.mem.indexOf(u8, text, stop)) |at| {
-            if (first == null or at < first.?) first = at;
-        };
-        if (first) |at| return text[0..at];
-        if (!partial) return text;
-        var held: usize = 0;
-        for (s.strings) |stop| {
-            var size: usize = 1;
-            while (size < stop.len and size <= text.len) : (size += 1) {
-                if (std.mem.endsWith(u8, text, stop[0..size])) held = @max(held, size);
-            }
-        }
-        return text[0 .. text.len - held];
-    }
-
-    /// The first stop the text holds, ties in request order (``matched_stop``).
-    pub fn matched(s: Stops, text: []const u8) ?[]const u8 {
-        var best: ?usize = null;
-        var which: []const u8 = "";
-        for (s.strings) |stop| if (std.mem.indexOf(u8, text, stop)) |at| {
-            if (best == null or at < best.?) {
-                best = at;
-                which = stop;
-            }
-        };
-        return if (best != null) which else null;
-    }
-
-    /// Tokens the engine's stop check decodes: the longest stop's bytes plus 8, as a token may carry one byte.
-    pub fn tail(s: Stops) usize {
-        var longest: usize = 0;
-        for (s.strings) |stop| longest = @max(longest, stop.len);
-        return longest + 8;
-    }
-};
+/// Request stop strings, moved to reply_stops.zig.
+pub const Stops = @import("reply_stops.zig").Stops;
 
 /// The text a stream has sent: Python's ``streamed = visible``, grown by its delta while it only grows.
 pub const Shown = struct {
