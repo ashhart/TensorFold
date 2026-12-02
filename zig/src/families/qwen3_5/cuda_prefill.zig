@@ -468,7 +468,7 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
     const solo = max_rows == 0 and rows > E.grid_rows and stream.yield_check == null and f.media == null and
         !cuda_solo.othersDecode(self, stream);
     const marks = if (f.kept) |k| k.marks else stream.reuse.marks;
-    const merged = merge.admits(self, stream, f);
+    const merged = merge.admits(self, stream, f, solo);
     const end = if (merged)
         merge.end(ids.len, stream.chunks, f, max_rows, merge.rows(rows, solo, max_rows), marks)
     else if (solo) soloEnd(ids.len, stream.chunks, f, rows, marks) else capped(ids.len, stream.chunks, f, max_rows);

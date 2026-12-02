@@ -21,11 +21,16 @@ pub fn on() bool {
     return flag.?;
 }
 
-/// Whether `f`'s pass may merge: request starts cut it, no images, no MTP suffix cut, and not GB10's projection shapes.
-pub fn admits(self: anytype, stream: *const lanes.Stream, f: *const Fill) bool {
+/// Whether `f`'s pass may merge: request starts cut it, no images, no MTP suffix cut, and `keeps` does not hold.
+pub fn admits(self: anytype, stream: *const lanes.Stream, f: *const Fill, solo: bool) bool {
     if (!on() or stream.chunks.len == 0 or f.media != null or f.mtp_tap_from != null or f.direct_mtp_norm) return false;
-    if (comptime @TypeOf(self.e) == *E.Engine) return !self.e.affine.pdl;
+    if (comptime @TypeOf(self.e) == *E.Engine) return !keeps(self.e.affine.pdl, solo, self.e.int8.on);
     return true;
+}
+
+/// Whether a pass keeps its unmerged forwards: GB10's projection shapes, and an int8 solo pass, which falls back whole.
+pub fn keeps(pdl: bool, solo: bool, int8: bool) bool {
+    return pdl or (solo and int8);
 }
 
 /// A merged forward's rows at most: a capped step's, else the solo rows a lone pass may take, else the grid chunk.
@@ -105,4 +110,7 @@ test "Qwen merged starts: cold chunks of more than 16 rows join up to the rows; 
     try t.expectEqual(@as(usize, 8192), rows(8192, true, 0));
     try t.expectEqual(@as(usize, 4096), rows(8192, false, 0));
     try t.expectEqual(@as(usize, 384), rows(4096, false, 500));
+    // GB10 and an int8 solo pass keep their forwards; a bf16 solo pass and an int8 grid pass merge
+    try t.expect(keeps(true, false, false) and keeps(false, true, true));
+    try t.expect(!keeps(false, true, false) and !keeps(false, false, true));
 }
