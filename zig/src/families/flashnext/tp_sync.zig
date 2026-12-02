@@ -4,7 +4,9 @@ const std = @import("std");
 pub fn Session(comptime Metal: type, comptime Clock: type) type {
     return struct {
         const Self = @This();
+        pub const Timer = Clock;
         pub const timeout_ns = 30 * std.time.ns_per_s;
+        metrics: @import("tp_sync_stats.zig").Stats = .{},
         event: ?Metal.SharedEvent = null,
         ticket: u64 = 0,
         active: bool = false,
