@@ -70,6 +70,7 @@ test "switch review: a 16 GiB B fits a 24 GiB card once A's own 16 GiB are credi
     try t.expectEqual(@as(u32, 0), c.fx.closed.load(.acquire)); // and nothing was torn down
     // a 16 GiB candidate is admitted: A's own 16 GiB are credited before the close
     fixture.plan_device_need = 16 * gib;
+    sw.cache.reset(); // this test changes the planner's own setting outside a folder edit
     try expectStatus(try request(a, t.io, srv.port, "POST", "/v1/switch", try switchBody(a, try c.fx.dir(a, "model-b")), ""), 200);
 }
 
