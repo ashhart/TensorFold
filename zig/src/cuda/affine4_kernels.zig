@@ -53,6 +53,9 @@ pub const Affine4Kernels = struct {
     split: ?Split, // every GPU but GB10: lane_gemv's slices on CTAs of their own (one stream's decode() at a time)
     pdl: bool, // GB10: the decode kernels launch with programmatic dependent launch
     wide_verify: bool, // off GB10: verify windows of 17 to 32 rows share one weight pass (sm_120, when its engine says)
+    // gate sweep (test only, default off): GB10's paths on other GPUs, read once at load
+    many_test: bool = false, // TF_X_GEMV_MANY=1: decodeMany takes gemvMany (one PDL grid, K slices kept in a CTA)
+    seg_mlp: bool = false, // TF_X_MLP_SEG=1: decode MLP gate and up as one decodeMany launch (windows of 16 rows or fewer)
 
     /// From loaded qmm_group, qmm_prefill, lane_gemv and affine4_pack modules; GB10 decodes without the split form.
     pub fn resolve(d: *const Driver, group_mod: Module, prefill_mod: Module, gemv_mod: Module, pack_mod: Module, sms: usize, gb10: bool) !Affine4Kernels {
@@ -98,6 +101,9 @@ pub const Affine4Kernels = struct {
         a.gemv_blocks = @max(1, try a.gemv_fn.occupancy(128, group_smem)) * sms;
         a.pdl = gb10;
         a.wide_verify = false;
+        a.many_test = sweepOn(@import("sys").environment.rawText("TF_X_GEMV_MANY"));
+        a.seg_mlp = sweepOn(@import("sys").environment.rawText("TF_X_MLP_SEG"));
+        if (a.many_test or a.seg_mlp) std.log.info("gate sweep: {s}TF_X_GEMV_MANY {s}TF_X_MLP_SEG", .{ if (a.many_test) "on" else "off", if (a.seg_mlp) "on" else "off" });
         a.split = if (gb10) null else try Split.initFor(d, segs_max);
         return a;
     }
@@ -151,7 +157,7 @@ pub const Affine4Kernels = struct {
     /// decode() of each projection of one input; without GB10 one segmented launch, each keeping its split's bits.
     pub fn decodeMany(a: *const Affine4Kernels, s: Stream, x: u64, xs: u64, outs: []const Out, rows: usize) !void {
         if (rows > max_rows) return error.WindowTooWide;
-        if (a.pdl and outs.len > 1) return a.gemvMany(s, x, xs, outs, rows);
+        if ((a.pdl or a.many_test) and outs.len > 1) return a.gemvMany(s, x, xs, outs, rows);
         const sp = a.split orelse {
             for (outs) |o| try a.decode(s, x, xs, o.q, o.out, rows);
             return;
@@ -213,7 +219,7 @@ pub const Affine4Kernels = struct {
 
     /// One decode-sized PDL grid over independent persistent member grids.
     pub fn gemvMany(a: *const Affine4Kernels, s: Stream, x: u64, xs: u64, outs: []const Out, rows: usize) !void {
-        if (!a.pdl or rows == 0 or rows > max_rows) return error.WindowTooWide;
+        if (!(a.pdl or a.many_test) or rows == 0 or rows > max_rows) return error.WindowTooWide;
         if (outs.len < 2 or outs.len > segs_max) return error.TooManyParts;
         var parts: linear.GemvManyParts = std.mem.zeroes(linear.GemvManyParts);
         var blocks: usize = 0;
@@ -430,6 +436,11 @@ pub const Affine4Kernels = struct {
 
 test {
     _ = @import("gemv_many_host_test.zig");
+}
+
+/// A gate-sweep switch: exactly "1" turns one on, anything else (unset included) leaves it off.
+fn sweepOn(v: ?[]const u8) bool {
+    return if (v) |s| std.mem.eql(u8, s, "1") else false;
 }
 
 /// Only the two ordinary Qwen prompt projections from the GB10 profile use this opt-in tile.
