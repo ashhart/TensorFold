@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Two-Mac pair mode with `TF_TP_HOST_SYNC=1`: short host waits poll briefly before they sleep, so paired decode is about 7% faster plain and 3% faster drafted on two M5 Ultras, with the same tokens; `TF_TP_STATS` prints where each exchange spends its time.
+
 - Metal tensor parallel: opt-in `TF_TP_HOST_SYNC=1` exchanges through the CPU and shared events instead of GPU kernels spinning on peer-written flags, for macOS releases where those writes are not seen (#5943).
 
 - `TENSORFOLD_PREFILL_POLICY=fcfs` keeps a backend's own prompt cut unless the backend declares chunk invariance, so the policy no longer changes output on Flash Next or Gemma 4 on CUDA.
