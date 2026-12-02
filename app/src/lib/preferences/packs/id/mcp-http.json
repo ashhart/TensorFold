@@ -8,6 +8,7 @@
   "Local process (stdio)": "Proses lokal (stdio)",
   "MCP endpoint URL": "URL endpoint MCP",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Endpoint publik memerlukan HTTPS. Aktifkan akses privat untuk server lokal atau LAN.",
+  "Re-enter the saved header value before renaming the header.": "Masukkan kembali nilai header yang disimpan sebelum mengganti nama header.",
   "Request headers": "Header permintaan",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "Nilai header yang disimpan tetap disamarkan. Masukkan kembali setelah mengubah endpoint."
 }
