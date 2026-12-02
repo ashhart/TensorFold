@@ -57,10 +57,12 @@ pub fn spvErgoSigmoidTopkRouter(a: std.mem.Allocator) ![]u32 {
     const has_bias = b.iNotEqual(bias_base, b.constU64(0));
 
     // Step 1: Compute probs[e] = sigmoid(logits[e]) and sel[e] = probs[e] + bias[e]
-    const e_v = b.declVarInit(tu32, tid);
+    const e_v = b.declVarInit(tu32, b.constU32(0));
     const lp_p = b.loopBegin();
-    const e = b.loadVar(e_v, tu32);
-    b.loopCond(lp_p, b.uLt(e, num_experts));
+    const be = b.loadVar(e_v, tu32);
+    b.loopCond(lp_p, b.uLt(be, num_experts));
+    const e = b.uadd(be, tid);
+    const if_e = b.ifBegin(b.uLt(e, num_experts));
     const lg = b.loadF32(b.addrF32(logits_row, e));
     // Clamp -lg to [-88, 88] for overflow-free exp
     const neg_lg = b.fClamp(b.fneg(lg), b.constF32(-88.0), b.constF32(88.0));
@@ -73,6 +75,8 @@ pub fn spvErgoSigmoidTopkRouter(a: std.mem.Allocator) ![]u32 {
     b.storeVar(sel_v, b.fadd(prob, bv));
     b.ifEnd(if_b);
     b.storeWorkgroup(sm_sel, e, b.loadVar(sel_v, tf32));
+    b.ifEnd(if_e);
+    b.subgroupBarrier();
 
     b.loopContinue(lp_p);
     b.storeVar(e_v, b.uadd(b.loadVar(e_v, tu32), b.constU32(WG_SIZE)));
