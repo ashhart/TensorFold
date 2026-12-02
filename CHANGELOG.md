@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes: a stream count whose shared rounds run over twice the load-time table takes its plain-price trial in its next two rounds instead of waiting for rounds 64 and 128, and a drafted point no drafted round has refreshed for a while stops pricing rows; drafting choices only, tokens unchanged (#4993). Thanks to @AbrahamCete.
+
 - Lanes: a backend may say before a verify that a stream's next rows find no memory (`Backend.grow`); that stream ends with `length` and a message, and the round's other streams run on instead of the whole round failing. Qwen3.8-27B on Metal with `TF_QWEN27_METAL_KV_PAGES=1` says so when a slot's next rows find no KV page (#3378, part of #1293).
 
 
