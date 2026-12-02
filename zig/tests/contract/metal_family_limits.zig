@@ -64,6 +64,11 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const body = try tf.lfm2_moe.source.prompt(device, a, true);
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
     }
+    if (std.mem.startsWith(u8, d.name, "flashnext tfq3 ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const tfq3 = tf.flashnext_replay.tfq3;
+        return .{ .decl = d, .function = fun, .here = try tfq3.buildSource(a, device.tensorUnits()), .pre_m5 = try tfq3.buildSource(a, false) };
+    }
     if (std.mem.startsWith(u8, d.name, "tree round picks ")) {
         if (!assemble) return @as(Launch, undefined);
         return .{ .decl = d, .function = fun, .here = sources.core_tree_round, .pre_m5 = sources.core_tree_round };
