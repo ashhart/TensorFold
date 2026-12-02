@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `engines/mlx_tf`: an Amazon Ergo config with more router experts or a larger top-k than the kernels hold is refused at load, and a TFQ weight range that would wrap is refused.
+
 - `engines/mlx_tf`: serves Amazon Ergo on Apple Silicon, with TFQ trellis Metal kernels for its mixed-rate MoE experts.
 
 - Desktop app: terminal, artifact, skill and provider-status reads need the operator role, terminal scrollback is read only within the session's own project, workspace listings no longer follow links out of the workspace or list blocked paths like `.git` and `.env`, the local TTS URL is checked when settings are saved, and refused window links are logged.
