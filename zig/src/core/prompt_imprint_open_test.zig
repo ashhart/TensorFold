@@ -320,3 +320,20 @@ test "reopen keeps the records and files the old linear scans kept, over a rando
     }
     try expectFiles(a, dir, &want);
 }
+
+test "an identity under /tmp takes its lock once: a second hold is busy until the first is released" {
+    const dirs = @import("lanes").learned_dirs;
+    var root_buf: [128]u8 = undefined;
+    const root = try scratch(&root_buf, "lock");
+    defer rmTree(root);
+    var dir_buf: [200]u8 = undefined;
+    const dir = try identityDir(&dir_buf, root, 7);
+    var root_z: [128]u8 = undefined;
+    _ = platform.c.mkdir(try std.fmt.bufPrintSentinel(&root_z, "{s}", .{root}, 0), 0o700);
+    try std.testing.expectEqual(@as(c_int, 0), platform.c.mkdir(dir, 0o700));
+    const first = (try dirs.lockIdentity(dir, false)) orelse return error.TestUnexpectedResult;
+    try std.testing.expect((try dirs.lockIdentity(dir, false)) == null);
+    first.release();
+    const again = (try dirs.lockIdentity(dir, false)) orelse return error.TestUnexpectedResult;
+    again.release();
+}
