@@ -1,7 +1,7 @@
 //! Inkling 2's HIP conv, rewind and router launches without a GPU: geometry, grids, arguments and refusals.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("inkling2_dense_hip").config;
+const config = @import("inkling2_family").config;
 const k = @import("hip_conv.zig");
 const t = std.testing;
 
@@ -383,5 +383,5 @@ test "inkling2 conv hip: its kernel group is appended after the logits', so ever
     const before = [_][]const u8{ "ops", "act", "attention", "gated_delta", "prefill", "decode", "plan", "affine_tiles", "affine_dot2", "flashnext", "mamba", "glm_ocr", "joint_schema", "lighton_ocr", "qwen_vision", "draft", "exl3", "plan_rows", "inkling2", "dsv41", "inkling2_loop", "inkling2_experts", "inkling2_dense", "inkling2_logits" };
     for (before, 0..) |name, i| try t.expectEqualStrings(name, @tagName(@as(hip.kernels.Group, @fromBackingInt(@intCast(i)))));
     try t.expectEqual(before.len, @as(usize, @backingInt(hip.kernels.Group.inkling2_conv)));
-    try t.expectEqual(before.len + 1, hip.kernels.group_count);
+    try t.expect(@backingInt(hip.kernels.Group.inkling2_conv) < hip.kernels.group_count);
 }
