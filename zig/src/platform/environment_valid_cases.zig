@@ -139,6 +139,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_QWEN_INT8_TILES", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_LAZY_SAVE", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN_LAZY_SAVE", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN_STARTS_MERGE", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN_STARTS_MERGE", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_LAZY_SAVE_VERIFY", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN_LAZY_SAVE_VERIFY", .raw = "1", .n = 1 },
     .{ .name = "TF_Q35_GROUP_PROJ", .raw = "0", .n = 0 },
