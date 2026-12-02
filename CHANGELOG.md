@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `--learn`: servers sharing one learned directory take turns writing it instead of tearing its index, and an index from another format version stops startup with its directory named and its files kept. Stop strings of emoji or CJK characters are now caught when a tokenizer spells them one byte per token.
+
 - Inkling 2: the host arithmetic reference for attention follows the CUDA kernels' rounding points step by step; served output is unchanged (#4367).
 
 - Inkling 2 Mini on CUDA: decode rounds run as captured CUDA graphs with the same kernels in the same order; decode is 5 to 10% faster on a GB10 with the same tokens (`TF_GRAPH_CACHE=0` turns it off).
