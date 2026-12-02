@@ -472,9 +472,9 @@ export interface TensorFoldStudioApi extends ClusterWorkspaceApi, InputHistoryAp
   listTerminals(projectId: string): Promise<CliSession[]>
   restorableTerminals(projectId: string): Promise<CliSession[]>
   restoreTerminal(sessionId: string): Promise<CliSession>
-  terminalBacklog(sessionId: string): Promise<string>
+  terminalBacklog(sessionId: string, projectId: string): Promise<string>
   // Sequenced gap-fill (VST-039): reconnect/paired clients resume output from a cursor.
-  terminalSince(sessionId: string, since?: number): Promise<{ chunks: { seq: number; data: string }[]; gap: boolean; head: number }>
+  terminalSince(sessionId: string, projectId: string, since?: number): Promise<{ chunks: { seq: number; data: string }[]; gap: boolean; head: number }>
   onTerminalData(cb: (p: { sessionId: string; chunk: string; orchestratorHostId?: string | null }) => void): () => void
   onTerminalStatus(cb: (p: { sessionId: string; status: CliSession['status']; orchestratorHostId?: string | null }) => void): () => void
   onTerminalSessions(cb: (p: { projectId: string; sessions: CliSession[]; orchestratorHostId?: string | null }) => void): () => void
