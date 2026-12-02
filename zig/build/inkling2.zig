@@ -22,6 +22,11 @@ pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build
     const run = b.addRunArtifact(b.addTest(.{ .root_module = fam }));
     const step = b.step("test-inkling2-cuda-host", "Inkling 2's CUDA family host regressions (no GPU work)");
     step.dependOn(&run.step);
+    const graphs = b.addRunArtifact(b.addTest(.{ .root_module = fam, .filters = &.{"Inkling decode graph"} }));
+    const graph_step = b.step("test-inkling2-cuda-graphs-host", "Actual Mini round launch/copy order and live-argument graph refresh without a GPU");
+    graph_step.dependOn(&graphs.step);
+    const shared = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "graph cache", "graph refresh", "CUDA graph" } }));
+    graph_step.dependOn(&shared.step);
     all.dependOn(&run.step);
     // the projection groups' contract registrations: shapes, controls and launch hooks, type-checked without nvcc
     const group5 = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_group5.zig"), .target = host, .optimize = .debug, .link_libc = true });
