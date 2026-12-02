@@ -338,6 +338,94 @@ test "TP host sync: prefix GPU durations are consumed once across prompt and dec
     try t.expectEqual(@as(f64, 0), s.takeSeconds());
 }
 
+test "TP host sync: a short real producer wait completes without a sleep quantum" {
+    reset();
+    now_step = 1000;
+    jump = 50_000;
+    gpu_state = .pending;
+    ready_at = 20_000;
+    var s: Sync = .{};
+    try s.submit(.{});
+    try t.expectEqual(@as(usize, 0), sleeps);
+    try t.expect(now_ns >= 20_000 and now_ns < 30_000);
+    try t.expect(!s.abandoned);
+    try t.expectEqualSlices(Step, &.{ .retain, .commit, .release }, steps[0..n]);
+}
+
+test "TP host sync: a long producer wait yields after the bounded spin" {
+    reset();
+    now_step = 1000;
+    jump = 50_000;
+    gpu_state = .pending;
+    ready_at = 250_000;
+    var s: Sync = .{};
+    try s.submit(.{});
+    try t.expect(sleeps > 0 and sleeps <= 4);
+    try t.expect(now_ns >= 250_000 and now_ns < 305_000);
+    try t.expect(!s.abandoned);
+}
+
+test "TP host sync: actual peer acquire catches a short arrival without sleeping and still times out" {
+    const waiter = @import("src/families/flashnext/tp_host_wait.zig");
+    var failed: std.atomic.Value(bool) = .init(false);
+    var stop: std.atomic.Value(bool) = .init(false);
+    var quitting: std.atomic.Value(bool) = .init(false);
+    const state: waiter.State = .{ .failed = &failed, .stop = &stop, .quitting = &quitting };
+    reset();
+    now_step = 1000;
+    jump = 50_000;
+    var flag: u64 = 0;
+    publish_word = &flag;
+    publish_at = 20_000;
+    try waiter.waitWith(Clock, &flag, 1, state, 100_000);
+    try t.expectEqual(@as(usize, 0), sleeps);
+    try t.expect(now_ns >= 20_000 and now_ns < 30_000);
+    try t.expectEqual(@as(u64, 1), flag);
+    reset();
+    now_step = 1000;
+    flag = 0;
+    try t.expectError(error.TpPeerSilent, waiter.waitWith(Clock, &flag, 1, state, 10_000));
+    try t.expectEqual(@as(usize, 0), sleeps);
+    try t.expect(now_ns <= 12_000);
+}
+
+test "TP host sync: cancellation and failure during spinning refuse even an arriving peer flag" {
+    const waiter = @import("src/families/flashnext/tp_host_wait.zig");
+    for (0..3) |which| {
+        var failed: std.atomic.Value(bool) = .init(false);
+        var stop: std.atomic.Value(bool) = .init(false);
+        var quitting: std.atomic.Value(bool) = .init(false);
+        const state: waiter.State = .{ .failed = &failed, .stop = &stop, .quitting = &quitting };
+        reset();
+        now_step = 1000;
+        var flag: u64 = 0;
+        publish_word = &flag;
+        publish_at = 20_000;
+        cancel_word = switch (which) {
+            0 => &failed,
+            1 => &stop,
+            else => &quitting,
+        };
+        cancel_at = 20_000;
+        try t.expectError(if (which == 0) error.TpPeerFailed else error.TpStopping, waiter.waitWith(Clock, &flag, 1, state, 100_000));
+        try t.expectEqual(@as(usize, 0), sleeps);
+    }
+}
+
+test "TP host sync: a frozen clock exhausts the finite spin count and then sleeps" {
+    const poll = @import("src/families/flashnext/tp_poll.zig");
+    reset();
+    var backoff: poll.Backoff = .{};
+    for (0..poll.spin_polls) |_| backoff.pause(Clock, 0);
+    try t.expectEqual(@as(usize, 0), sleeps);
+    backoff.pause(Clock, 0);
+    try t.expectEqual(@as(usize, 1), sleeps);
+    reset();
+    backoff = .{};
+    backoff.pause(Clock, poll.spin_ns);
+    try t.expectEqual(@as(usize, 1), sleeps);
+}
+
 test "TP host sync: optional successful-stage timings do not change recorded exchange order" {
     reset();
     now_step = 1;
