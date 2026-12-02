@@ -36,7 +36,7 @@ const Second = struct {
     }
 };
 
-test "QB2: a second server opening one identity mid-learn keeps the first server's payload and sees its record" {
+test "a second server opening one identity mid-learn keeps the first server's payload and sees its record" {
     const a = std.testing.allocator;
     var buf: [128]u8 = undefined;
     const root = try scratch(&buf, "writers");
@@ -72,7 +72,7 @@ test "QB2: a second server opening one identity mid-learn keeps the first server
     try std.testing.expect(second.opened.?.has(key)); // main: it opened before the record was written
 }
 
-test "QB2: an index in another format version refuses open by name and keeps every file" {
+test "an index in another format version refuses open by name and keeps every file" {
     const a = std.testing.allocator;
     var buf: [128]u8 = undefined;
     const root = try scratch(&buf, "version");
@@ -109,7 +109,7 @@ test "QB2: an index in another format version refuses open by name and keeps eve
     try std.testing.expectEqual(@as(i64, @sizeOf(@TypeOf(head))), platform.c.lseek(fd, 0, platform.c.SEEK.END));
 }
 
-test "QB2: a cap eviction by another identity's server keeps an identity a live server is learning into" {
+test "a cap eviction by another identity's server keeps an identity a live server is learning into" {
     const a = std.testing.allocator;
     var buf: [128]u8 = undefined;
     const root = try scratch(&buf, "evict");
