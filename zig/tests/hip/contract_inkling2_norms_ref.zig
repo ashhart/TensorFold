@@ -3,7 +3,7 @@ const std = @import("std");
 const bf = @import("bf16_round");
 const core = @import("core");
 const K = @import("inkling2_norms_hip");
-const w32 = @import("contract_inkling2_norms_w32.zig");
+const w32 = @import("contract_inkling2_w32.zig");
 
 const Accum = core.contract.spec.Accum;
 const Rows = core.contract.rows.Order;

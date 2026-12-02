@@ -1,11 +1,10 @@
 //! Inkling 2's embedding norm and attention-residual mixes on HIP (zig/kernels/hip/inkling2/norms.hip).
 const std = @import("std");
 const hip = @import("hip");
-const dense = @import("inkling2_dense_hip");
-const config = dense.config;
+const config = @import("inkling2_family").config;
 
 /// Most rows a call takes: the CUDA engine's 2,048-row prompt chunk.
-pub const max_rows = dense.max_rows;
+pub const max_rows = 2048;
 /// Most completed blocks a residual call reads, and its sources with the partial.
 pub const max_blocks = config.max_blocks;
 pub const max_sources = max_blocks + 1;

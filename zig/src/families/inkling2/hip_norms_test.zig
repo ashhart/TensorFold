@@ -1,7 +1,7 @@
 //! Inkling 2's HIP norm and residual launches without a GPU: geometry, grids, arguments and refusals.
 const std = @import("std");
 const hip = @import("hip");
-const config = @import("inkling2_dense_hip").config;
+const config = @import("inkling2_family").config;
 const k = @import("hip_norms.zig");
 const t = std.testing;
 

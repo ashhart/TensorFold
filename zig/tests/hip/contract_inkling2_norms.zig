@@ -6,7 +6,7 @@ const K = @import("inkling2_norms_hip");
 const Rig = @import("contract_rig.zig").Rig;
 const Profile = @import("contract_entry.zig").Profile;
 const ref = @import("contract_inkling2_norms_ref.zig");
-const w32 = @import("contract_inkling2_norms_w32.zig");
+const w32 = @import("contract_inkling2_w32.zig");
 const bf = @import("bf16_round");
 
 const c = core.contract.spec;

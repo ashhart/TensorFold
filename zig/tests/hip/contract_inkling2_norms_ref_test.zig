@@ -3,7 +3,7 @@ const std = @import("std");
 const bf = @import("bf16_round");
 const core = @import("core");
 const K = @import("inkling2_norms_hip");
-const w32 = @import("contract_inkling2_norms_w32.zig");
+const w32 = @import("contract_inkling2_w32.zig");
 const ref = @import("contract_inkling2_norms_ref.zig");
 
 const Rows = core.contract.rows.Order;
@@ -458,5 +458,5 @@ test "gate 4's rows at eps 0.25: a quarter zeros and +-1 make mean + eps exactly
 }
 
 test {
-    _ = @import("contract_inkling2_norms_w32.zig");
+    _ = @import("contract_inkling2_w32.zig");
 }
