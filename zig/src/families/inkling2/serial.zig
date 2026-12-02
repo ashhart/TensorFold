@@ -126,7 +126,8 @@ test "serial: rank 0 rebuilds the whole row from two unequal padded spans, each 
     const vals = std.mem.bytesAsSlice(u32, parts);
     for (0..w) |j| {
         vals[j] = @intCast(j); // rank 0's column j is vocabulary row j
-        vals[w + j] = if (j < spans[1].len()) @intCast(spans[1].lo + j) else 0xdead; // rank 1's last slot is gather padding
+        // rank 1's last slot is gather padding
+        vals[w + j] = if (j < spans[1].len()) @intCast(spans[1].lo + j) else 0xdead;
     }
     const out = try gpa.alloc(u8, 201088 * 4);
     defer gpa.free(out);
