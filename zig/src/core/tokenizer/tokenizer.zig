@@ -16,7 +16,7 @@ pub const eos = @import("checkpoint_eos"); // a shared module: std-only families
 pub const identity = @import("identity.zig").identity; // what ids mean as loaded: what Recall keys its record by
 
 pub const Kind = models.Kind;
-pub const Error = models.Error || std.json.ParseError(std.json.Scanner) || error{ UnsupportedAddedToken, BadRequestSpans, UnsafeNormalizedAddedTokenMask, UnsafeAddedTokenMask };
+pub const Error = models.Error || std.json.ParseError(std.json.Scanner) || error{ UnsupportedAddedToken, BadRequestSpans, UnsafeNormalizedAddedTokenMask, UnsafeAddedTokenMask, TokenizerNestingTooDeep };
 pub const Span = [2]usize;
 pub const MaskWork = trie_mod.MaskWork;
 const Trie = trie_mod.Trie;
@@ -403,6 +403,8 @@ pub fn loadTokenizer(io: std.Io, a: Allocator, path: []const u8) !Tokenizer {
 }
 
 pub fn parse(a: Allocator, json: []const u8) Error!Tokenizer {
+    const depth = @import("json_depth.zig");
+    if (depth.deeperThan(json, depth.max_depth)) return error.TokenizerNestingTooDeep;
     const arena = try a.create(std.heap.ArenaAllocator);
     arena.* = .init(a);
     var t = Tokenizer{ .allocator = a, .arena = arena, .vocab = .init(a), .id_to_token = .{ .allocator = a }, .model = .empty(.bpe) };
@@ -535,6 +537,7 @@ test "an added token whose new id would be 2^32 - 1 or more is refused, not wrap
 
 test {
     _ = @import("tokenizer_test.zig");
+    _ = @import("json_depth.zig");
     _ = @import("masked_test.zig");
     _ = @import("unicode_nfkc_test.zig");
     _ = @import("fast_bpe_test.zig");
