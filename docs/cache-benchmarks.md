@@ -98,6 +98,10 @@ arrivals it records. Every time is the client's clock, so each includes HTTP and
   token timing (`streams_token_timed`).
 - Aggregate prompt/TTFT tok/s: the cold requests' prompt tokens over the time from the first send to the last
   first chunk, for requests sent together; null unless every request in the group is cold.
+- Concurrent steady rate (`steady_tps`): an estimate over a positive client output interval shared by every
+  requested stream. The estimate apportions tokens by delivered characters. A repeat reports
+  `measured_decode_requests` and its common interval as `steady_overlap_s`. The cell has a steady rate only when
+  every repeat has a common interval. Use the engine's round trace to prove simultaneous device work.
 - `collector_us_per_chunk` (`bench_concurrent` receipts): the client's own parsing and clock cost a chunk, measured on
   an in-memory stream at start.
 
