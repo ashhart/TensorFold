@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Docs: the quantization format is named TFQ throughout (the quantization guide, two recipes and the 1.3.8 release document); command, flag and repository names are unchanged.
+
 - Docs: `docs/releases/1.3.8.md` records what 1.3.8 fixed, improved and added, how to upgrade, which checks ran for it and what remains unverified.
 
 - Inkling 2 Mini on Metal: `TF_INK2_PROF=1` (off by default) logs wall and command-buffer GPU time every 64 decode steps, split by stage and by each visit's convolution, attention, MoE/MLP and router work, with commit, wait and host-read counts; disabled decoding keeps the original command buffer and dispatch sequence.
