@@ -632,6 +632,7 @@ const ErgoQkRopeParams = extern struct {
     use_rope: u32,
     ring_size: u32,
     eps: f32,
+    qk_scale: f32, // global layers: bf16(sqrt(global_attention_scale)); 0: none
 };
 
 const ErgoAttnParams = extern struct {
@@ -3456,7 +3457,7 @@ pub const Model = struct {
         const hd: u32 = @intCast(c.head_dim);
         const qkv_stride: u32 = @intCast(c.num_heads * c.head_dim + 2 * c.num_kv_heads * c.head_dim);
         const local_scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
-        const global_scale: f32 = local_scale * c.global_attention_scale;
+        const qk_scale = ergo_mod.qkScale(c.global_attention_scale); // Q and K each, in bf16, on global layers
 
         var cb = self.ctx.beginCommandBuffer();
         var enc = cb.beginCompute();
@@ -3485,8 +3486,7 @@ pub const Model = struct {
         for (0..c.num_layers) |li| {
             const el = self.w.layers[li].ergo;
 
-            // Optional Ergo-dspark aux hidden state capture: bf16(residual) before layer l
-            if (self.taps_buf) |tbuf| {
+            if (self.taps_buf) |tbuf| { // optional Ergo-dspark aux capture: bf16(residual) before layer l
                 if (tap_cursor < ergo_mod.dspark_target_layers.len and li == ergo_mod.dspark_target_layers[tap_cursor]) {
                     const cnt: u32 = rows * H;
                     enc.setPipeline(ep.f32_to_bf16);
@@ -3532,6 +3532,7 @@ pub const Model = struct {
                 .use_rope = if (el.is_local) 1 else 0,
                 .ring_size = ring_sz,
                 .eps = c.rms_eps,
+                .qk_scale = if (el.is_local) 0 else qk_scale,
             }, 9);
             enc.dispatchGroups(.{ .width = c.num_heads + c.num_kv_heads, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
             enc.barrier();
@@ -3548,7 +3549,7 @@ pub const Model = struct {
                 .num_kv_heads = @intCast(c.num_kv_heads),
                 .ring_size = ring_sz,
                 .sliding_window = if (el.is_local) @intCast(c.local_attention_window) else 0,
-                .scale = if (el.is_local) local_scale else global_scale,
+                .scale = local_scale, // global layers' scale is in Q and K (qk_scale)
             }, 5);
             enc.dispatchGroups(.{ .width = c.num_heads, .height = rows, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
             enc.barrier();
@@ -3592,8 +3593,7 @@ pub const Model = struct {
                 self.dispatchQk(&enc, self.proj_big_buf.view(0), el.dense_down, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
                 enc.barrier();
             } else {
-                // Router: FP32 logits + sigmoid + router_bias top-8 + scaling factor 2*sqrt(2)
-                enc.setPipeline(ep.router);
+                enc.setPipeline(ep.router); // router: FP32 logits, sigmoid + bias top-8, scaled by 2*sqrt(2)
                 enc.setBuffer(self.normed_buf, 0, 0);
                 enc.setRef(el.gate_kernel_t, 1);
                 enc.setRef(el.router_bias, 2);
