@@ -40,6 +40,9 @@ pub const Packed = struct {
 
 /// Rows `rows` and columns `cols` of a row-major [n_all, k_all] matrix of `elem`-byte values, copied out.
 pub fn block(gpa: std.mem.Allocator, bytes: []const u8, k_all: usize, elem: usize, rows: Share, cols: Share) ![]u8 {
+    // a share outside the tensor's columns or bytes is refused, never read past (callers derive both from one geometry)
+    const rows_bytes = std.math.mul(usize, std.math.mul(usize, rows.lo + rows.len, k_all) catch return error.ProjectionShape, elem) catch return error.ProjectionShape;
+    if (cols.lo + cols.len > k_all or rows_bytes > bytes.len) return error.ProjectionShape;
     const out = try gpa.alloc(u8, rows.len * cols.len * elem);
     for (0..rows.len) |r| {
         const src = ((rows.lo + r) * k_all + cols.lo) * elem;
@@ -52,7 +55,7 @@ pub fn block(gpa: std.mem.Allocator, bytes: []const u8, k_all: usize, elem: usiz
 pub fn pack(d: *const cuda.Driver, gpa: std.mem.Allocator, p: names.Proj, n_all: usize, k_all: usize, rows: Share, cols: Share) !Packed {
     const n = rows.len;
     const k = cols.len;
-    if (k % qmmf.group != 0) return error.ProjectionShape;
+    if (k % qmmf.group != 0 or rows.lo + rows.len > n_all) return error.ProjectionShape;
     switch (p) {
         .bf16 => |t| {
             const src = try block(gpa, t.bytes, k_all, 2, rows, cols);
@@ -210,6 +213,14 @@ test "block: a rank's rows and input columns of a row-major matrix, in order" {
     const got = try block(gpa, std.mem.sliceAsBytes(&m), 8, 2, .{ .lo = 2, .len = 3 }, .{ .lo = 4, .len = 4 });
     defer gpa.free(got);
     for (0..3) |r| for (0..4) |c| try std.testing.expectEqual(@as(u16, @intCast((2 + r) * 8 + 4 + c)), std.mem.readInt(u16, got[(r * 4 + c) * 2 ..][0..2], .little));
+}
+
+test "block: a share past the tensor's columns or rows is refused, not read from the next row or past the bytes" {
+    const gpa = std.testing.allocator;
+    var m: [6 * 8]u16 = undefined;
+    for (&m, 0..) |*v, i| v.* = @intCast(i);
+    try std.testing.expectError(error.ProjectionShape, block(gpa, std.mem.sliceAsBytes(&m), 8, 2, .{ .lo = 0, .len = 2 }, .{ .lo = 6, .len = 4 }));
+    try std.testing.expectError(error.ProjectionShape, block(gpa, std.mem.sliceAsBytes(&m), 8, 2, .{ .lo = 4, .len = 3 }, .{ .lo = 0, .len = 8 }));
 }
 
 test "geometry: Hy4-flash's heads split in whole tiles at worlds 1, 2 and 4, and nothing else" {
