@@ -36,7 +36,7 @@ import { buildWorkspaceRetrievalIndex, filterRetrievalProjectMemorySources, filt
 import { checkEditedSyntax, isGatedCodePath, syntaxGateMessage } from './edit-syntax-gate'
 import { canRecallThread, formatSessionReadResult, formatSessionSearchResult, readSessionThread, searchSessionThreads, type SessionSearchOptions, type SessionSearchResult } from './session-recall'
 import { buildDeferredToolCatalog, findDeferredTool, formatDeferredToolDescription, formatToolCatalogSearch, searchDeferredToolCatalog } from './tool-disclosure'
-import { LocalBackend, type WorkspaceBackend, type LocalExecImpl } from './workspace-backend'
+import { inspectFailure, LocalBackend, type WorkspaceBackend, type LocalExecImpl } from './workspace-backend'
 import { rel, safeResolve } from './tool-paths'
 export { safeResolve } from './tool-paths'
 import { collectFiles, combinedDiff, DEFAULT_GLOB_RESULTS, MAX_GLOB_RESULTS, parseApplyPatchText, patchSummary, replaceLiteral, replacementHunksFromArgs, SKIP_DIRS, stagePatchOperations, stageReplacementHunks, validateRelativePattern, writeAppliedChanges } from './tool-patch'
@@ -406,8 +406,8 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
             const info = await workspaceBackend(ctx).stat(filePath)
             if (!info.isFile || !Number.isSafeInteger(info.size) || info.size < 0) throw new Error('not a regular file')
             sizeBytes = info.size
-          } catch {
-            return { ok: false, output: `Cannot inspect ${args.path} — the artifact must be an existing regular file.`, meta: 'missing' }
+          } catch (err) {
+            return inspectFailure(args.path, err)
           }
         }
         const artifact = ctx.registerArtifact({
