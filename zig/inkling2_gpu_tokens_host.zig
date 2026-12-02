@@ -9,6 +9,31 @@ const glue = @import("src/families/inkling2/metal/glue.zig");
 const plan = @import("src/families/inkling2/plan.zig");
 const config = @import("src/families/inkling2/config.zig");
 const t = std.testing;
+
+test "Inkling GPU default: long depth borrows counted scratch without adding an allocation" {
+    const st = @import("src/families/inkling2/metal/state.zig");
+    const depth = @import("src/families/inkling2/metal/decode_depth.zig");
+    var record: m.Record = .{ .gpa = t.allocator };
+    defer record.deinit();
+    const device = m.Device{ .record = &record };
+    for ([_]usize{ st.batch_rows, st.prompt_rows }) |rows| {
+        var scratch = try st.Scratch.init(device, rows);
+        defer scratch.deinit();
+        var allocated: usize = 0;
+        inline for (st.fields) |field| allocated += @field(scratch, field).length();
+        try t.expectEqual(st.scratchBytes(rows), allocated);
+        const before = device.allocated();
+        for ([_]usize{ 65536, 65537, 131072, depth.max_context }) |context| {
+            const capacity = scratch.depthStride(context);
+            try t.expectEqual(depth.capacity(context, @intCast(rows * st.max_attention_stride)), capacity);
+            try t.expect(@as(usize, capacity) * 24 * 128 * 4 <= scratch.part_o.length());
+            try t.expect(@as(usize, capacity) * 24 * 8 <= scratch.part_ml.length());
+            const stride: u32 = @intCast((context - 1) / 16384 + 1);
+            try t.expect(depth.geometry(@intCast(context - 1), stride, capacity) != null);
+        }
+        try t.expectEqual(before, device.allocated());
+    }
+}
 const Fixture = struct {
     record: m.Record = .{ .gpa = t.allocator },
     target: model.Model = undefined,
