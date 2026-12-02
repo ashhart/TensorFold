@@ -27,7 +27,9 @@ const Channel = enum { content, reasoning, tool, dropped };
 /// Visible bytes of one channel; an open range may still grow while the reply streams.
 const Range = struct { start: usize, end: usize, channel: Channel, index: usize = 0, open: bool = false };
 /// One entry: token `token` shows bytes [lo, hi); settled once later text cannot change it.
-const Piece = struct { token: usize, lo: usize, hi: usize, settled: bool };
+const Piece = struct { token: usize, lo: usize, hi: usize, settled: bool, range: usize = 0 };
+/// Where a channel's un-emitted pieces begin, and how many rebuilt pieces ahead of them were already sent.
+const Tail = struct { range: usize = 0, token: usize = 0, skip: usize = 0 };
 /// What the reply shows: its prose, reasoning and, for a whole reply, the calls the tool policy kept.
 const Shown = struct { content: []const u8, reasoning: ?[]const u8, tools: []const V = &.{}, calls: ?usize = null };
 
@@ -55,6 +57,19 @@ pub const Live = struct {
     sent: Sent = .{},
     positions: bool = false, // a token stream: settled entries also name their raw token positions
     opts: Options = .{},
+    // Per-chunk scan state: `spelled` and the shown text only grow, so every cursor moves only forward.
+    scan: rt.Stops.Scan = .{},
+    split_scan: rt.SplitScan = .{},
+    close: ?rt.Close = null,
+    close_tag: ?usize = null, // a .spelled close's position, once it lands
+    open_tag: ?usize = null,
+    reasoning_at: ?usize = null,
+    reasoning_len: usize = 0,
+    ranges: std.ArrayList(Range) = .empty, // reasoning at 0 when found, then content in text order
+    held: usize = 0,
+    cursor: usize = 0,
+    wanted: usize = 0,
+    tail: [2]Tail = .{ .{}, .{} }, // piece frontier per channel: content, reasoning
 
     pub fn add(l: *Live, srv: *Server, a: A, tokens: []const u32) Error!void {
         return l.spelled.add(srv, a, tokens);
@@ -62,10 +77,10 @@ pub const Live = struct {
 
     /// ``{content, reasoning_content}`` entries the text now settles, and a token stream's ``positions``; null if none.
     pub fn settle(l: *Live, srv: *Server, a: A, tokens: []const u32, thinking: bool, stops: rt.Stops, content: []const u8, reasoning: []const u8) Error!?V {
-        const visible = stops.visible(l.spelled.raw.items, false);
-        const ranges = try layout(srv, a, visible, tokens, thinking, false, .{ .content = content, .reasoning = reasoning });
-        const prose = try fresh(a, &l.spelled, ranges, .content, &l.sent.content);
-        const thought = try fresh(a, &l.spelled, ranges, .reasoning, &l.sent.reasoning);
+        const visible = stops.visibleScan(l.spelled.raw.items, false, &l.scan);
+        try l.liveRanges(srv, a, visible, tokens, thinking, .{ .content = content, .reasoning = reasoning });
+        const prose = try fresh(a, &l.spelled, l.ranges.items, .content, &l.sent.content, &l.tail[0]);
+        const thought = try fresh(a, &l.spelled, l.ranges.items, .reasoning, &l.sent.reasoning, &l.tail[1]);
         if (prose.len == 0 and thought.len == 0) return null;
         const out = try json.newObject(a);
         try out.put(a, "content", .{ .array = try values(srv, a, &l.spelled, tokens, l.rows.items, prose, .entries, l.opts) });
@@ -78,16 +93,115 @@ pub const Live = struct {
         }
         return .{ .object = out };
     }
+
+    /// `layout` for a stream: the same ranges, rebuilt only over text added per chunk. `whole` keeps `layout`.
+    fn liveRanges(l: *Live, srv: *Server, a: A, visible: []const u8, tokens: []const u32, thinking: bool, shown: Shown) Error!void {
+        var answer_at: usize = 0;
+        var prose_end: usize = visible.len; // stray prose before a think block ends where the block starts
+        var resume_at: usize = visible.len;
+        var reasoning_from: usize = 0;
+        var closed = true;
+        if (thinking) {
+            const m = srv.markers;
+            if (l.close == null or l.close.? == .pending) l.close = try rt.closeWhere(a, rt.decodeText, srv.text, tokens, srv.close_id);
+            const close = l.close.?;
+            const split = try rt.splitThinkingAt(a, visible, false, m, close, &l.split_scan);
+            const seen = switch (close) {
+                .token => true,
+                .spelled => blk: {
+                    if (l.close_tag == null) l.close_tag = rt.findTag(visible, 0, m.close);
+                    break :blk l.close_tag != null;
+                },
+                .pending => false,
+            };
+            closed = seen and split.answer.len > 0;
+            reasoning_from = offset(visible, split.reasoning) orelse 0;
+            answer_at = offset(visible, split.answer) orelse visible.len;
+            if (split.answer.len > 0 and answer_at == visible.len) {
+                // the answer joins prose written before the block to the text after its close
+                const open_at = if (l.open_tag) |p| p else if (rt.findTag(visible, 0, m.open)) |p| blk: {
+                    l.open_tag = p;
+                    break :blk p;
+                } else 0;
+                const stray = open_at - rt.partialTag(visible[0..open_at], m.open);
+                answer_at = 0;
+                prose_end = stray;
+                resume_at = visible.len -| (split.answer.len -| stray);
+            }
+        }
+        if (shown.reasoning) |r| if (r.len > 0) {
+            var at: ?usize = null;
+            if (l.reasoning_at) |p| {
+                // `r` only extends since `p` was found and `visible` is frozen there: check the new tail
+                if (r.len >= l.reasoning_len and p + r.len <= visible.len and std.mem.eql(u8, visible[p + l.reasoning_len .. p + r.len], r[l.reasoning_len..])) at = p else l.reasoning_at = null;
+            }
+            if (at == null) {
+                if (std.mem.indexOfPos(u8, visible, reasoning_from, r)) |f| {
+                    if (f < visible.len) at = f;
+                }
+            }
+            if (at) |p| {
+                l.reasoning_at = p;
+                l.reasoning_len = r.len;
+                if (l.held == 0) {
+                    try l.ranges.insert(a, 0, .{ .start = p, .end = p + r.len, .channel = .reasoning, .open = !closed });
+                    for (&l.tail) |*t| t.range += 1; // every tracked range index moved one
+                    l.held = 1;
+                }
+                l.ranges.items[0].end = p + r.len;
+                l.ranges.items[0].open = !closed;
+            }
+        };
+        // settle sees no calls: `shown.calls` stays null, `whole` lays the call ranges out at finish
+        var cursor = @max(l.cursor, answer_at);
+        if (prose_end < visible.len and cursor > prose_end and cursor < resume_at) cursor = resume_at; // `resume_at` moved since the last chunk
+        var wanted = l.wanted;
+        while (wanted < shown.content.len and cursor < visible.len) {
+            if (cursor == prose_end) cursor = @max(cursor, resume_at);
+            if (cursor >= visible.len) break;
+            if (heldBy(l.ranges.items[0..l.held], cursor)) |end| {
+                cursor = end;
+                continue;
+            }
+            if (visible[cursor] != shown.content[wanted]) {
+                cursor += 1;
+                continue;
+            }
+            const start = cursor;
+            while (wanted < shown.content.len and cursor < visible.len and cursor != prose_end and visible[cursor] == shown.content[wanted] and heldBy(l.ranges.items[0..l.held], cursor) == null) {
+                wanted += 1;
+                cursor += 1;
+            }
+            const last = if (l.ranges.items.len > l.held) &l.ranges.items[l.ranges.items.len - 1] else null;
+            if (last != null and last.?.channel == .content and last.?.open and last.?.end == start) {
+                last.?.end = cursor; // the run only paused at the chunk edge: one range, as `layout` draws it
+            } else {
+                if (last != null) last.?.open = false;
+                try l.ranges.append(a, .{ .start = start, .end = cursor, .channel = .content });
+            }
+        }
+        l.cursor = cursor;
+        l.wanted = wanted;
+        if (l.ranges.items.len > l.held) l.ranges.items[l.ranges.items.len - 1].open = true;
+    }
 };
 
-/// The newly settled pieces of one channel past `sent`, which grows by their count.
-fn fresh(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, sent: *usize) Error![]const Piece {
-    const all = try pieces(a, s, ranges, channel, 0);
-    var end = sent.*;
+/// The newly settled pieces of one channel past `sent`, which grows by their count; `tail` skips what was sent.
+fn fresh(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, sent: *usize, tail: *Tail) Error![]const Piece {
+    const all = try pieces(a, s, ranges, channel, 0, tail.*);
+    var end = tail.skip;
     while (end < all.len and all[end].settled) end += 1;
-    if (end <= sent.*) return &.{};
-    defer sent.* = end;
-    return all[sent.*..end];
+    if (end <= tail.skip) return &.{};
+    const batch = all[tail.skip..end];
+    sent.* += batch.len;
+    const at = if (end < all.len) all[end] else batch[batch.len - 1]; // first un-emitted, else the edge of what was sent
+    tail.* = .{ .range = at.range, .token = at.token, .skip = 0 };
+    for (all[0..end]) |p| tail.skip += @intFromBool(p.range == at.range and p.token == at.token);
+    if (end == all.len and at.hi == s.ends.items[at.token]) {
+        tail.token += 1;
+        tail.skip = 0;
+    }
+    return batch;
 }
 
 /// ``choices[0].logprobs``: prose in ``content``, ``reasoning_content``, and one ``{index, content}`` group a call.
@@ -108,14 +222,14 @@ fn whole(srv: *Server, a: A, c: Capture, shown: Shown, form: Form) Error!V {
     const text = if (c.closer.len > 0) try std.mem.concat(a, u8, &.{ visible, c.closer }) else visible;
     const ranges = try layout(srv, a, text, c.tokens, c.thinking, true, shown);
     const out = try json.newObject(a);
-    try out.put(a, "content", .{ .array = try values(srv, a, &s, c.tokens, c.rows, try pieces(a, &s, ranges, .content, 0), form, c.opts) });
-    if (shown.reasoning != null or c.thinking) try out.put(a, "reasoning_content", .{ .array = try values(srv, a, &s, c.tokens, c.rows, try pieces(a, &s, ranges, .reasoning, 0), form, c.opts) });
+    try out.put(a, "content", .{ .array = try values(srv, a, &s, c.tokens, c.rows, try pieces(a, &s, ranges, .content, 0, .{}), form, c.opts) });
+    if (shown.reasoning != null or c.thinking) try out.put(a, "reasoning_content", .{ .array = try values(srv, a, &s, c.tokens, c.rows, try pieces(a, &s, ranges, .reasoning, 0, .{}), form, c.opts) });
     const count = shown.calls orelse return .{ .object = out };
     const groups = try a.alloc(V, count);
     for (groups, 0..) |*slot, i| {
         const o = try json.newObject(a);
         try o.put(a, "index", try json.intValue(a, i));
-        try o.put(a, "content", .{ .array = try values(srv, a, &s, c.tokens, c.rows, try pieces(a, &s, ranges, .tool, i), form, c.opts) });
+        try o.put(a, "content", .{ .array = try values(srv, a, &s, c.tokens, c.rows, try pieces(a, &s, ranges, .tool, i, .{}), form, c.opts) });
         slot.* = .{ .object = o };
     }
     try out.put(a, "tool_calls", .{ .array = groups });
@@ -162,18 +276,19 @@ fn values(srv: *Server, a: A, s: *const Spelled, tokens: []const u32, rows: []co
     return out;
 }
 
-/// One channel's entries in token order: each token's overlap with each of the channel's ranges.
-fn pieces(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, index: usize) A.Error![]Piece {
+/// One channel's entries in token order: each token's overlap with each of the channel's ranges, from `from` onward.
+fn pieces(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, index: usize, from: Tail) A.Error![]Piece {
     var out: std.ArrayList(Piece) = .empty;
-    var i: usize = 0;
-    for (ranges) |r| {
+    var i: usize = from.token;
+    const at = @min(from.range, ranges.len);
+    for (ranges[at..], at..) |r, ri| {
         if (r.channel != channel or r.index != index) continue;
         while (i < s.ends.items.len and s.ends.items[i] <= r.start) i += 1;
         var j = i;
         while (j < s.ends.items.len and s.from(j) < r.end) : (j += 1) {
             const lo = @max(s.from(j), r.start);
             const hi = @min(s.ends.items[j], r.end);
-            if (lo < hi) try out.append(a, .{ .token = j, .lo = lo, .hi = hi, .settled = !r.open or hi == s.ends.items[j] });
+            if (lo < hi) try out.append(a, .{ .token = j, .lo = lo, .hi = hi, .settled = !r.open or hi == s.ends.items[j], .range = ri });
         }
     }
     return out.items;
