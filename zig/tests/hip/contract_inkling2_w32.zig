@@ -1,4 +1,4 @@
-//! HIP-RMS-W32 and HIP-RETRIEVE-W32's W32 sums on the host, as the loop kernels' host model defines them.
+//! Shared W32 host model (HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-ZETA-W32) for Inkling 2's loop and norm contracts.
 const std = @import("std");
 const bf = @import("bf16_round");
 const core = @import("core");
