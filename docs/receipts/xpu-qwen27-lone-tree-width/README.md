@@ -378,21 +378,39 @@ To tell that gap from the spread, the same two binaries ran the 34- and 7,588-to
   about 6.5 degrees of freedom, p about 0.12). A per-round cost of that size on the first request is neither shown nor
   ruled out; it is the remaining cold-request tradeoff.
 
+## Many prompts a regime (2026-12-02)
+
+A single greedy prompt replays the same rounds on every server, so it cannot tell a width rule's cost from that
+prompt's draw. This series measures 10 short text, 10 short code, 16 ~7,600-token and 8 ~121,000-token prompts, each
+regime's first being the reference prompt above, and replays every width rule exactly from one-token-a-round traces.
+Full tables, controls and the pre-registered criterion: `runs/prompts44/summary.md`.
+
+| Regime | Best fixed width | Adaptive against it | Prompts ahead | Per prompt |
+|---|---:|---:|---:|---|
+| ~30 text | 13 | −0.21 % ± 0.75 | 4/10 | −3.5 % to +3.8 % |
+| ~35 code | 14 | +0.36 % ± 0.56 | 7/10 | −2.4 % to +3.4 % |
+| ~7,600 | 7 | −0.29 % ± 0.53 | 6/16 | −6.3 % to +3.1 % |
+| ~121,000 | 3 | +6.17 % ± 1.26 | 8/8 | +1.7 % to +10.5 % |
+
+On the head with `a lone round that is never timed takes no calibration trial` and `a lone calibration retries no
+sampled width that no round time could make beat the priced pick`; the same tokens on every prompt and arm.
+
 ## Tests
 
-Host tests on the final head (`5ce953e90`): `zig build test-shared-lane-regressions-host` passes 513 with 1 skip, and
-`zig build test-draft-xpu-host` passes 23; on a trial merge into main `044703688`, 523 with 1 skip and 23. The prior's
+Host tests on the final head: `zig build test-shared-lane-regressions-host` passes 514 with 1 skip, and
+`zig build test-draft-xpu-host` passes 28; on a trial merge into main `202e7e26a`, 534 with 1 skip and 28. The prior's
 edges (2,047 to 2,049 and 8,191 to 8,193) and prompts of several lengths in one band (9K, 16,383 and 12K in band 1,
 then 28K in the next band; 3,000, 8,191 and 2,049 in band 0) have host tests in `xpu_dflash2_lone_test.zig`.
-No kernel file changed; the device tests and
-the kernel contract of the first version of this receipt were not rerun on this head.
+No kernel file changed; the device tests and the kernel contract of the first version of this receipt were not rerun
+on this head.
 
 ## Reproduce
 
 `scripts/build_corp_code.sh inputs/corp_code.txt` rebuilds the prompts' text from the Ubuntu 26.04 python3.14 standard
 library (expected SHA-256 `31b2f903b4a2ea01728927e53436d924994c93cf3114c7b7f35e58d906961e30`). Then
 `BINMAIN=... BINHEAD=... MODEL=... DRAFTER=... OUT=... scripts/driver.sh` runs the passes and `scripts/analyse.py OUT`
-prints the tables.
+prints the tables. For `runs/prompts44/`, see its `scripts/README.md`: the text corpus is
+`../xpu-qwen27-attn-merge/inputs/corp_text.txt.xz`.
 
 ## Files
 
@@ -401,4 +419,5 @@ ending in `b` is a repeat pass of the same variant, `fix` is the head). `analyse
 `scripts/`: the drivers. `runs/cold/`, `runs/cold-prior/`, `runs/cold-grow/`, `runs/cold-seed/`: the four
 first-request series, and `runs/cold-noise/` the six-server spread check (`raw/`: one JSON line per cell, `summary.md`:
 its tables, `binaries.sha256`); `scripts/cold/`: its driver (`series.sh`, with
-`--dry-run`), client, prompts and summary.
+`--dry-run`), client, prompts and summary. `runs/prompts44/`: the many-prompt series (`requests/` per arm, `traces/` the
+trace lines the replay reads, `scripts/`, `summary.md`, `criterion.out`).
