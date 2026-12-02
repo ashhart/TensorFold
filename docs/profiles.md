@@ -42,6 +42,9 @@ profile supplies no value. Registry metadata comes directly from the table. Regi
 Coverage includes:
 
 - Qwen3.5 dense/MoE on CUDA: `TF_QWEN_KV_PAGES`, `TF_QWEN_KV_PAGES_ALL`, `TF_QWEN_KV_SHARE`.
+- For Qwen3.8-27B ModelOpt NVFP4 on CUDA, `TF_QWEN_BYTEHINGE_EMBED=1` packs the device-resident BF16 input
+  embedding at load and reconstructs requested rows on the GPU. Set `--embedding-residency device` to compare
+  both modes on the same GPU. With the switch unset or set to `0`, the loader uses its usual embedding storage.
 - GLM on CUDA: `TF_KV_PAGES`, `TF_GLM_KV_HOST`, `TF_GLM_KV_HOST_SHARED`, `TF_GLM_PROMPT_TAIL`, and the exact 0/1
   switches `TF_GLM_HOST_CACHE`, `TF_GLM_VISION_HOST`, `TF_GLM_PAIR_EXPERTS` (off unless `1`) and `TF_GLM_PDL`,
   `TF_GLM_PROMPT_STEPS`, `TF_GLM_SHARED` (on unless `0`).

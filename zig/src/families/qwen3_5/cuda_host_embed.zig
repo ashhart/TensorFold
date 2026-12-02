@@ -58,10 +58,10 @@ fn autoRoomUnknown(fit: Fit) bool {
 }
 
 /// The engine's arena of weights and scratch rows, with any host memory for the embedding rows made first.
-pub fn arena(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit) !cuda.DeviceBuffer {
+pub fn arena(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit, saved: usize) !cuda.DeviceBuffer {
     e.host_embed = null;
     errdefer if (e.host_embed) |*h| h.free();
-    const bytes = try measure(e, io, ctx, ck, fit);
+    const bytes = try measure(e, io, ctx, ck, fit, saved);
     return cuda.DeviceBuffer.alloc(e.d, bytes);
 }
 
@@ -72,7 +72,7 @@ pub fn release(e: anytype) void {
 }
 
 /// The weights' bytes on the card (EXL3: a dry run of its loader, as trellis widths come from the tensors).
-fn measure(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit) !usize {
+fn measure(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit, saved: usize) !usize {
     const weights = @import("cuda_weights.zig");
     const modelopt = @import("cuda_modelopt.zig");
     const format_supported = supported(e.g);
@@ -83,7 +83,7 @@ fn measure(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?
         return if (e.g.exl3) try @import("cuda_exl3_weights.zig").measure(e, ck) else weights.total(e.g);
     }
 
-    const bytes = if (e.g.exl3) try @import("cuda_exl3_weights.zig").measure(e, ck) else weights.total(e.g);
+    const bytes = if (e.g.exl3) try @import("cuda_exl3_weights.zig").measure(e, ck) else weights.total(e.g) - saved;
     const f = fit orelse return bytes;
     if (f.residency == .device) return bytes;
     if (autoRoomUnknown(f)) return bytes;
