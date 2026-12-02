@@ -5,6 +5,7 @@ const hca_cuda = @import("cuda_hca.zig");
 const hca = @import("hca.zig");
 const index_cuda = @import("cuda_index.zig");
 const mhc_cuda = @import("cuda_mhc.zig");
+const moe_cuda = @import("cuda_moe.zig");
 const window = index_cuda.window;
 const key = index_cuda.key;
 const state = @import("state.zig");
@@ -394,4 +395,124 @@ pub fn denseRank(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weights
     try k.mm(s, h, hidden, n, w.up_ranks[i], r.u, .bf16);
     try act.situ(s, r.g, half, r.u, half, r.a, null, n, half, @floatCast(c.situ_beta), @floatCast(c.situ_linear_beta));
     try k.mm(s, r.a, half, n, w.down[i], sp.halves + i * n * hidden * 4, .f32);
+}
+
+/// The latent MoE's modules: the routers' picks, the experts' plan and MXFP4 kernels, moe_glue's combine.
+pub const MoeKernels = struct { moe: *const moe_cuda.Moe, glue: *const cuda.moe_glue.MoeGlue, ex: cuda.experts.Grouped, plan: cuda.grouped.Router };
+
+/// An MoE call's device rows for n rows (n x topk pairs), and host room for the picks.
+pub const MoeBufs = struct {
+    logits: u64, // fp32 [n][2 x experts]
+    ids: u64, // i32 [pairs]
+    wts: u64, // fp32 [pairs]
+    own: u64, // i32 [pairs]: a rank's picks as its experts' ids, the others -1
+    wm: u64, // fp32 [2][pairs]: each owner's weights, the other's slots 0
+    lat: u64, // bf16 [n][latent]
+    up: u64, // bf16 [pairs][inter]
+    y: u64, // fp32 [pairs][latent]
+    halves: u64, // fp32 [2][n][latent]: the owners' partials
+    rsum: u64, // bf16 [n][latent]
+    ln: u64,
+    pair: u64, // bf16 [2][n][hidden]: fc2's out, then the shared expert's
+    sg: u64, // bf16 [n][inter]
+    su: u64,
+    sa: u64,
+    shalves: u64, // fp32 [2][n][hidden]
+    ones: u64, // fp32 {1, 1}
+    plan: cuda.grouped.Plan,
+    ids_host: []i32,
+    wts_host: []f32,
+    wm_host: []f32,
+};
+
+/// The MoE head every rank runs alike: the routers' fp32 logits, the picks with their weights, fc1.
+pub fn moeShared(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, h: u64, n: usize) !void {
+    const hidden: usize = c.hidden;
+    try k.mm(s, h, hidden, n, w.router, b.logits, .f32);
+    try x.moe.picks(s, b.logits, w.bias, w.rscale, b.ids, b.wts, .{ .rows = n });
+    try k.mm(s, h, hidden, n, w.fc1, b.lat, .bf16);
+}
+
+/// The pairs' experts in `view` from `picks` (ids outside it skipped): SiTU's up and the fp32 down into b.y.
+fn routed(x: MoeKernels, s: cuda.Stream, c: *const Config, view: cuda.experts.Layer, picks: u64, b: MoeBufs, n: usize) !void {
+    const pairs = n * c.moe.topk;
+    const tile = cuda.experts.promptTile(.mxfp4);
+    const items = cuda.grouped.maxItems(pairs, view.experts, tile);
+    try x.plan.route(s, picks, pairs, view.experts, tile, b.plan);
+    try x.ex.prompt(s, .up, .{ .x = b.lat, .stride = c.moe.latent, .slots = c.moe.topk }, view, b.plan, b.up, items, pairs, tile, -1);
+    try x.ex.prompt(s, .down_f32, .{ .x = b.up, .stride = c.moe.inter }, view, b.plan, b.y, items, pairs, tile, -1);
+}
+
+fn borrowed(k: Kernels, ptr: u64, len: usize) cuda.DeviceBuffer {
+    return .{ .d = k.d, .ptr = ptr, .len = len, .borrowed = true };
+}
+
+/// A latent MoE half over h into out: every expert in one plan, the owners' partials added, latent norm, fc2, shared.
+pub fn moeFfn(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, h: u64, out: u64, n: usize) !void {
+    const m = c.moe;
+    const pairs = n * m.topk;
+    const own = m.experts / 2;
+    try moeShared(k, x, s, c, w, b, h, n);
+    try routed(x, s, c, w.view(c, 0, m.experts), b.ids, b, n);
+    // cc-defer: the owners' weights masked on the host from the picks read back; a device mask before serving
+    try s.synchronize();
+    try borrowed(k, b.ids, pairs * 4).download(0, std.mem.sliceAsBytes(b.ids_host[0..pairs]));
+    try borrowed(k, b.wts, pairs * 4).download(0, std.mem.sliceAsBytes(b.wts_host[0..pairs]));
+    for (b.ids_host[0..pairs], b.wts_host[0..pairs], 0..) |e, v, p| {
+        b.wm_host[p] = if (e < own) v else 0;
+        b.wm_host[pairs + p] = if (e < own) 0 else v;
+    }
+    try borrowed(k, b.wm, 2 * pairs * 4).upload(0, std.mem.sliceAsBytes(b.wm_host[0 .. 2 * pairs]));
+    for (0..2) |i| try x.glue.combine(s, b.y, .f32, b.wm + i * pairs * 4, b.halves + i * n * m.latent * 4, .f32, n, m.topk, m.latent);
+    try moeBack(k, s, c, w, b, n);
+    const act = k.act orelse return error.NoSitu;
+    const hidden: usize = c.hidden;
+    const inter: usize = m.inter;
+    try k.mm(s, h, hidden, n, w.s_gate, b.sg, .bf16);
+    try k.mm(s, h, hidden, n, w.s_up, b.su, .bf16);
+    try act.situ(s, b.sg, inter, b.su, inter, b.sa, null, n, inter, @floatCast(c.situ_beta), @floatCast(c.situ_linear_beta));
+    for (w.s_down, 0..) |wd, i| try k.mm(s, b.sa + i * (inter / 2) * 2, inter, n, wd, b.shalves + i * n * hidden * 4, .f32);
+    try moeFinish(k, x, s, c, b, out, n);
+}
+
+/// Rank i's routed experts at world 2: its picks as its experts' ids (the others -1), its slots into its fp32 partial.
+pub fn moeRank(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, i: usize, n: usize) !void {
+    const m = c.moe;
+    const pairs = n * m.topk;
+    const own: i32 = @intCast(m.experts / 2);
+    const first: i32 = @as(i32, @intCast(i)) * own;
+    // cc-defer: a rank's picks remapped on the host from the picks read back; on the device before serving
+    try s.synchronize();
+    try borrowed(k, b.ids, pairs * 4).download(0, std.mem.sliceAsBytes(b.ids_host[0..pairs]));
+    for (b.ids_host[0..pairs]) |*e| e.* = if (e.* >= first and e.* < first + own) e.* - first else -1;
+    try borrowed(k, b.own, pairs * 4).upload(0, std.mem.sliceAsBytes(b.ids_host[0..pairs]));
+    try borrowed(k, b.y, pairs * m.latent * 4).fill8(0, s.handle);
+    try routed(x, s, c, w.view(c, i * (m.experts / 2), m.experts / 2), b.own, b, n);
+    try x.glue.combine(s, b.y, .f32, b.wts, b.halves + i * n * m.latent * 4, .f32, n, m.topk, m.latent);
+}
+
+/// The owners' partials added (the all-reduce at world 2), the latent norm and fc2 into the pair's first slot.
+pub fn moeBack(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, n: usize) !void {
+    const lat: usize = c.moe.latent;
+    try k.addHalves(s, b.halves, b.rsum, n * lat);
+    try k.norms.rms(s, b.rsum, .bf16, w.latent_norm, b.ln, .bf16, n, lat, @floatCast(c.eps));
+    try k.mm(s, b.ln, lat, n, w.fc2, b.pair, .bf16);
+}
+
+/// Rank i's shared-expert columns: its gate and up, SiTU, its half of down's inputs into shalves' half i.
+pub fn moeSharedRank(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, h: u64, i: usize, n: usize) !void {
+    const act = k.act orelse return error.NoSitu;
+    const hidden: usize = c.hidden;
+    const half: usize = c.moe.inter / 2;
+    try k.mm(s, h, hidden, n, w.s_gate_ranks[i], b.sg, .bf16);
+    try k.mm(s, h, hidden, n, w.s_up_ranks[i], b.su, .bf16);
+    try act.situ(s, b.sg, half, b.su, half, b.sa, null, n, half, @floatCast(c.situ_beta), @floatCast(c.situ_linear_beta));
+    try k.mm(s, b.sa, half, n, w.s_down[i], b.shalves + i * n * hidden * 4, .f32);
+}
+
+/// The shared halves into the pair's second slot, both slots weighted 1 in fp32 and rounded once: torch's bf16 add.
+pub fn moeFinish(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, b: MoeBufs, out: u64, n: usize) !void {
+    const hidden: usize = c.hidden;
+    try k.addHalves(s, b.shalves, b.pair + n * hidden * 2, n * hidden);
+    try x.glue.combine(s, b.pair, .bf16, b.ones, out, .bf16, 1, 2, n * hidden);
 }

@@ -11,6 +11,7 @@ const hca_cuda = @import("cuda_hca.zig");
 const index_cuda = @import("cuda_index.zig");
 const mhc_cuda = @import("cuda_mhc.zig");
 const head_cuda = @import("cuda_head.zig");
+const moe_cuda = @import("cuda_moe.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 const window = index_cuda.window;
@@ -29,6 +30,11 @@ pub const Kernels = struct {
     topk: cuda.topk_rows.TopkRows,
     index: index_cuda.Index,
     head: head_cuda.Head,
+    moe: moe_cuda.Moe,
+    glue: cuda.moe_glue.MoeGlue,
+    mx: cuda.experts.Mxfp4Experts,
+    experts: cuda.Module, // the plan's kernels
+    router: cuda.grouped.Router,
 
     pub fn load(d: *const cuda.Driver, sm: u32) !Kernels {
         var k: Kernels = undefined;
@@ -55,10 +61,24 @@ pub const Kernels = struct {
         k.index = try index_cuda.Index.load(d);
         errdefer k.index.unload();
         k.head = try head_cuda.Head.load(d);
+        errdefer k.head.unload();
+        k.moe = try moe_cuda.Moe.load(d);
+        errdefer k.moe.unload();
+        k.glue = try cuda.moe_glue.MoeGlue.load(d);
+        errdefer k.glue.unload();
+        k.mx = try cuda.experts.Mxfp4Experts.load(d, k.lane.prompt_sms);
+        errdefer k.mx.unload();
+        k.experts = try cuda.Module.load(d, cuda.kernels.experts);
+        errdefer k.experts.unload();
+        k.router = try cuda.grouped.Router.resolve(k.experts);
         return k;
     }
 
     pub fn unload(k: *Kernels) void {
+        k.experts.unload();
+        k.mx.unload();
+        k.glue.unload();
+        k.moe.unload();
         k.head.unload();
         k.index.unload();
         k.topk.unload();
@@ -119,6 +139,8 @@ pub const Model = struct {
     hr: [2]forward.HcaRankBufs = undefined,
     dr: [2]forward.DsaRankBufs = undefined,
     fr: [2]forward.DenseRankBufs = undefined,
+    mb: forward.MoeBufs = undefined, // set when a layer is MoE
+    moe_host: []i32 = &.{}, // mb's host room for the picks
     row: u64 = 0, // the last row folded, then normed
     rown: u64 = 0,
     logits: u64 = 0, // fp32 [vocab]: the last row's MultiMax logits
@@ -171,7 +193,14 @@ pub const Model = struct {
                     most = @max(most, k.lane.partBytes(rows, y));
                 },
             }
-            for ([_]cuda.qmmf.Weight{ l.ffn.gate, l.ffn.up, l.ffn.down[0] }) |x| most = @max(most, k.lane.partBytes(rows, x));
+            switch (l.ffn) {
+                .dense => |f| for ([_]cuda.qmmf.Weight{ f.gate, f.up, f.down[0] }) |x| {
+                    most = @max(most, k.lane.partBytes(rows, x));
+                },
+                .moe => |f| for ([_]cuda.qmmf.Weight{ f.router, f.fc1, f.fc2, f.s_gate, f.s_up, f.s_down[0] }) |x| {
+                    most = @max(most, k.lane.partBytes(rows, x));
+                },
+            }
         }
         most = @max(most, k.lane.partBytes(1, w.head));
         if (most > 0) m.part = try m.buf(most);
@@ -283,6 +312,7 @@ pub const Model = struct {
             };
             for (&m.fr) |*r| r.* = .{ .g = try m.buf(rows * inter / 2 * 2), .u = try m.buf(rows * inter / 2 * 2), .a = try m.buf(rows * inter / 2 * 2) };
         }
+        if (c.layers > c.moe.dense_layers) try m.moeBufs(c, rows);
         m.row = try m.buf(hidden * 2);
         m.rown = try m.buf(hidden * 2);
         m.logits = try m.buf(@as(usize, c.vocab) * 4);
@@ -296,7 +326,43 @@ pub const Model = struct {
         m.buffers.deinit(m.gpa);
         m.gpa.free(m.tok_host);
         m.gpa.free(m.cnt_host);
+        m.gpa.free(m.moe_host);
         m.* = undefined;
+    }
+
+    /// The MoE half's rows for `rows` rows: every expert's plan, the owners' partials, the shared expert's halves.
+    fn moeBufs(m: *Model, c: *const Config, rows: usize) !void {
+        const mo = c.moe;
+        const hidden: usize = c.hidden;
+        const pairs = rows * mo.topk;
+        const items = cuda.grouped.maxItems(pairs, mo.experts, cuda.experts.promptTile(.mxfp4));
+        const ones = [2]f32{ 1, 1 };
+        m.moe_host = try m.gpa.alloc(i32, 4 * pairs);
+        const host = m.moe_host;
+        const f: [*]f32 = @ptrCast(host.ptr);
+        m.mb = .{
+            .logits = try m.buf(rows * 2 * @as(usize, mo.experts) * 4),
+            .ids = try m.buf(pairs * 4),
+            .wts = try m.buf(pairs * 4),
+            .own = try m.buf(pairs * 4),
+            .wm = try m.buf(2 * pairs * 4),
+            .lat = try m.buf(rows * @as(usize, mo.latent) * 2),
+            .up = try m.buf(pairs * @as(usize, mo.inter) * 2),
+            .y = try m.buf(pairs * @as(usize, mo.latent) * 4),
+            .halves = try m.buf(2 * rows * @as(usize, mo.latent) * 4),
+            .rsum = try m.buf(rows * @as(usize, mo.latent) * 2),
+            .ln = try m.buf(rows * @as(usize, mo.latent) * 2),
+            .pair = try m.buf(2 * rows * hidden * 2),
+            .sg = try m.buf(rows * @as(usize, mo.inter) * 2),
+            .su = try m.buf(rows * @as(usize, mo.inter) * 2),
+            .sa = try m.buf(rows * @as(usize, mo.inter) * 2),
+            .shalves = try m.buf(2 * rows * hidden * 4),
+            .ones = try m.put(std.mem.sliceAsBytes(&ones)),
+            .plan = .{ .members = try m.buf(pairs * 4), .items = try m.buf(items * 12), .counts = try m.buf(8), .rank = try m.buf(pairs * 4), .hist = try m.buf((pairs + 1023) / 1024 * mo.experts * 4) },
+            .ids_host = host[0..pairs],
+            .wts_host = f[pairs .. 2 * pairs],
+            .wm_host = f[2 * pairs .. 4 * pairs],
+        };
     }
 
     /// A stream's state for every layer, `store.positions` positions each.
@@ -330,6 +396,11 @@ pub const Model = struct {
         }
         try st.buffers.append(m.gpa, b);
         return b.ptr;
+    }
+
+    fn moeKernels(m: *const Model) forward.MoeKernels {
+        const k = m.k;
+        return .{ .moe = &k.moe, .glue = &k.glue, .ex = .{ .mxfp4 = &k.mx }, .plan = k.router };
     }
 
     fn kernels(m: *const Model) forward.Kernels {
@@ -417,11 +488,22 @@ pub const Model = struct {
             try forward.mhcPost(k, s, m.mix, m.x, m.res[cur], m.res[1 - cur], n);
             cur = 1 - cur;
             try forward.mhcPre(k, s, c, wl.hyper[1], m.mix, m.res[cur], m.h, n);
-            if (!m.split) {
-                try forward.denseFfn(k, s, c, &wl.ffn, m.fb, m.h, m.x, n);
-            } else {
-                for (m.fr, 0..) |r, i| try forward.denseRank(k, s, c, &wl.ffn, r, m.sb, m.h, i, n);
-                try forward.addRanks(k, s, c, m.sb, m.x, n);
+            switch (wl.ffn) {
+                .dense => |*f| if (!m.split) {
+                    try forward.denseFfn(k, s, c, f, m.fb, m.h, m.x, n);
+                } else {
+                    for (m.fr, 0..) |r, i| try forward.denseRank(k, s, c, f, r, m.sb, m.h, i, n);
+                    try forward.addRanks(k, s, c, m.sb, m.x, n);
+                },
+                .moe => |*f| if (!m.split) {
+                    try forward.moeFfn(k, m.moeKernels(), s, c, f, m.mb, m.h, m.x, n);
+                } else {
+                    try forward.moeShared(k, m.moeKernels(), s, c, f, m.mb, m.h, n);
+                    for (0..2) |i| try forward.moeRank(k, m.moeKernels(), s, c, f, m.mb, i, n);
+                    try forward.moeBack(k, s, c, f, m.mb, n);
+                    for (0..2) |i| try forward.moeSharedRank(k, s, c, f, m.mb, m.h, i, n);
+                    try forward.moeFinish(k, m.moeKernels(), s, c, m.mb, m.x, n);
+                },
             }
             try forward.mhcPost(k, s, m.mix, m.x, m.res[cur], m.res[1 - cur], n);
             cur = 1 - cur;
