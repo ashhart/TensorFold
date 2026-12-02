@@ -356,7 +356,7 @@ pub const Backend = struct {
         l.base = l.len;
         l.tap_rows = 1;
         l.tap_row0 = 0;
-        try b.m.forward(b.k, b.s, &.{token}, l.len, 0, 1, false);
+        try b.m.forwardChains(b.k, b.s, &.{.{ .slot = b.m.slot, .p0 = l.len, .tokens = &.{token} }}, 0, 1, false);
         l.len += 1;
         const h = b.next;
         try b.drawRows(l, b.m.s.logits, 1, position, b.handle());

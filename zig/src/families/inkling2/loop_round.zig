@@ -27,10 +27,10 @@ fn tapChannel(visit: plan.Visit) ?usize {
 }
 
 /// A stream's rows of the shared scratch.
-const Part = struct { slot: usize, p0: usize, row0: usize, n: usize };
+pub const Part = struct { slot: usize, p0: usize, row0: usize, n: usize };
 
 /// Streams in one attention call: rows <= split_rows, so each global layer takes its solo (split) kernel.
-const Group = struct {
+pub const Group = struct {
     first: usize,
     n: usize,
     row0: usize,
@@ -40,7 +40,7 @@ const Group = struct {
 };
 
 /// Streams in order, a new group where the rows would pass split_rows.
-fn groupsOf(parts: []const Part, out: []Group) []Group {
+pub fn groupsOf(parts: []const Part, out: []Group) []Group {
     var g: usize = 0;
     for (parts, 0..) |p, i| {
         const last = p.p0 + p.n - 1;
@@ -57,9 +57,44 @@ fn groupsOf(parts: []const Part, out: []Group) []Group {
 }
 
 /// Every chain's rows in one pass; logits of rows [head0, head0 + heads). Each stream's bits are its solo forward's.
+pub const Frame = struct { parts: [max_slots]Part, groups: [max_slots]Group, streams: usize, n_groups: usize, rows: usize };
+
+/// Validate and stage live host metadata before stream capture starts.
 pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool) !void {
+    const f = try prepare(m, s, chains, head0, heads, record);
+    try launches(m, k, s, &f, head0, heads, record);
+}
+
+/// Native decode/verification entry; prompt forwards retain their direct entry point.
+pub fn captured(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool) !void {
+    const f = try prepare(m, s, chains, head0, heads, record);
+    try runPrepared(m, k, s, &f, head0, heads, record);
+}
+
+pub fn runPrepared(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, head0: usize, heads: usize, record: bool) !void {
+    const graphs = @import("loop_graphs.zig");
+    var body = Body{ .m = m, .k = k, .f = f, .head0 = head0, .heads = heads, .record = record };
+    const key = graphs.keyOf(f.parts[0..f.streams], head0, heads, record, m.s.taps != 0, m.taps != 0);
+    const fp = cuda.graph_cache.fingerprintOf(&.{ m.caches.ptr, m.s.ids, m.s.partial_a, m.s.taps, m.taps, @intFromPtr(k), @intFromPtr(m.w) });
+    const supported = k.tfq3 == null and k.tfq5 == null;
+    try m.graphs.run(m.gpa, m.d, s, if (supported) key else null, fp, .{ .ctx = &body, .run = Body.run });
+}
+
+const Body = struct {
+    m: *Model,
+    k: *const Kernels,
+    f: *const Frame,
+    head0: usize,
+    heads: usize,
+    record: bool,
+    fn run(ctx: *anyopaque, s: cuda.Stream) anyerror!void {
+        const b: *Body = @ptrCast(@alignCast(ctx));
+        try launches(b.m, b.k, s, b.f, b.head0, b.heads, b.record);
+    }
+};
+
+fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool) !Frame {
     const c = m.w.c.text;
-    const h: usize = c.hidden;
     if (chains.len == 0 or chains.len > max_slots) return error.BadLoopRows;
     for (chains) |ch| for (ch.tokens) |token| if (token >= c.vocab) return error.InvalidToken; // every stream, before any launch
     var parts: [max_slots]Part = undefined;
@@ -102,14 +137,23 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
     }
     if (!record and heads > window_rows * chains.len) return error.BadLoopRows;
     if (head0 + heads > rows) return error.BadLoopRows;
-    const ps = parts[0..chains.len];
-    const keep = m.slot;
-    defer m.slot = keep;
     try m.upload(s, m.s.ids, std.mem.sliceAsBytes(ids[0..rows]));
     try m.upload(s, m.s.pos, std.mem.sliceAsBytes(pos[0..rows]));
     try m.upload(s, m.s.seg_of, std.mem.sliceAsBytes(seg_of[0..rows]));
     try m.upload(s, m.s.segs, std.mem.sliceAsBytes(segs[0..chains.len]));
     try m.upload(s, m.s.tiles, std.mem.sliceAsBytes(tiles[0 .. groups.len * 2 * max_tiles]));
+    return .{ .parts = parts, .groups = group_buf, .streams = chains.len, .n_groups = groups.len, .rows = rows };
+}
+
+/// Only device work over staged metadata; direct execution and graphs call this same function.
+pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, head0: usize, heads: usize, record: bool) !void {
+    const c = m.w.c.text;
+    const h: usize = c.hidden;
+    const rows = f.rows;
+    const ps = f.parts[0..f.streams];
+    const groups = f.groups[0..f.n_groups];
+    const keep = m.slot;
+    defer m.slot = keep;
     for (ps) |p| {
         m.recorded[p.slot] = record;
         m.slot = p.slot;
