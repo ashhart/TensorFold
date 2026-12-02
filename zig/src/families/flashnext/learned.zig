@@ -78,7 +78,7 @@ test "a learned state written before checksums still reads; a checksummed one mu
     try checked.write(fd, std.mem.asBytes(&new), "body");
     try readPayload(fd, &new, &payload);
     try std.testing.expectEqualStrings("body", &payload);
-    try std.testing.expectError(error.SnapshotRead, readPayload(fd, &old, &payload)); // a checksummed file is not an old one
+    try std.testing.expectError(error.SnapshotRead, readPayload(fd, &old, &payload)); // checksum is not legacy
 }
 
 fn get(fd: c_int, b: []u8, at: u64) !void {

@@ -522,6 +522,7 @@ pub const Graph = struct {
         if (g.busy) return error.Busy;
         if (g.usage_invalid) return error.BadGraph;
         const path = g.path orelse return @import("slide_usage.zig").written(g);
+        if (g.lease == null) return error.Unlockable;
         var scratch = std.heap.ArenaAllocator.init(g.gpa);
         defer scratch.deinit();
         const a = scratch.allocator();
