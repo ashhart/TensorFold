@@ -43,6 +43,82 @@ fn find(hay: []const u8, needle: []const u8, from: usize) ?usize {
     return std.mem.indexOfPos(u8, hay, from, needle);
 }
 
+/// A GLM/XML value span opening at `at`: its content's start and matching close tag.
+fn dataSpan(text: []const u8, at: usize) ?struct { past_open: usize, close: []const u8 } {
+    if (std.ascii.startsWithIgnoreCase(text[at..], "<arg_value>")) return .{ .past_open = at + 11, .close = "</arg_value>" };
+    if (std.ascii.startsWithIgnoreCase(text[at..], "<arg_key>")) return .{ .past_open = at + 9, .close = "</arg_key>" };
+    if (std.ascii.startsWithIgnoreCase(text[at..], "<parameter=")) {
+        const g = find(text, ">", at + 11) orelse return null;
+        return .{ .past_open = g + 1, .close = "</parameter>" };
+    }
+    return null;
+}
+
+/// A same-family opener between `from` and `closer` claims that closer; the earlier
+/// opener then never closed (#6031). `ci` matches the family's own opener check, and the
+/// `code` scanner shared with `envelopes` keeps openers quoted in code spans prose.
+/// Openers inside a JSON-led payload's strings or inside an argument's value span are the
+/// call's own text, as `tool_json_close` and the value parsers already read them.
+fn openedBefore(text: []const u8, from: usize, closer: usize, opener: []const u8, ci: bool, code: *reply_code.Scanner) ?usize {
+    var i = from;
+    while (i < closer and (text[i] == ' ' or text[i] == '\t' or text[i] == '\r' or text[i] == '\n')) i += 1;
+    const json_led = i < closer and (text[i] == '{' or text[i] == '[');
+    var in_string = false;
+    var escaped = false;
+    while (i < closer) : (i += 1) {
+        const ch = text[i];
+        if (json_led and in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                in_string = false;
+            }
+            continue;
+        }
+        if (ch != '<') {
+            if (json_led and ch == '"') in_string = true;
+            continue;
+        }
+        if (code.check(text, i, true) == .skip) {
+            i = code.skip_end -| 1;
+            continue;
+        }
+        if (dataSpan(text, i)) |span| {
+            const end = findCI(text, span.close, span.past_open) orelse return null;
+            i = end + span.close.len - 1;
+            continue;
+        }
+        if (if (ci) std.ascii.startsWithIgnoreCase(text[i..], opener) else std.mem.startsWith(u8, text[i..], opener)) return i;
+    }
+    return null;
+}
+
+/// The next `<name:tool_call>` opener before `closer`, by the same test `envelopes` applies.
+fn nsOpenedBefore(text: []const u8, from: usize, closer: usize, code: *reply_code.Scanner) ?usize {
+    var at = from;
+    while (at < closer and (std.mem.indexOfScalarPos(u8, text, at, '<') orelse return null) < closer) {
+        const s = std.mem.indexOfScalarPos(u8, text, at, '<').?;
+        if (code.check(text, s, true) == .skip) {
+            at = code.skip_end;
+            continue;
+        }
+        if (dataSpan(text, s)) |span| {
+            at = (findCI(text, span.close, span.past_open) orelse return null) + span.close.len;
+            continue;
+        }
+        var j = s + 1;
+        if (j < text.len and (std.ascii.isAlphabetic(text[j]) or text[j] == '_')) {
+            j += 1;
+            while (j < text.len and tool_closers.nameByte(text[j])) j += 1;
+            if (std.ascii.startsWithIgnoreCase(text[j..], ":tool_call>")) return s;
+        }
+        at = s + 1;
+    }
+    return null;
+}
+
 /// Python's ``\w`` on one byte, non-ASCII bytes counting as letters.
 fn word(ch: u8) bool {
     return std.ascii.isAlphanumeric(ch) or ch == '_' or ch >= 0x80;
@@ -75,12 +151,19 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
             }
             if (!no_tc and std.ascii.startsWithIgnoreCase(text[s..], "<tool_call>")) {
                 if (tool_json_close.find(text, s + 11)) |e| {
+                    // the closer a nearer opener claims belongs to it: this one never closed (#6031)
+                    if (openedBefore(text, s + 11, e, "<tool_call>", true, &code)) |n| {
+                        break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
+                    }
                     break :blk .{ .start = s, .end = e + 12, .payload = strip(text[s + 11 .. e]) };
                 }
                 no_tc = true;
             }
             if (!no_gemma and std.mem.startsWith(u8, text[s..], "<|tool_call>")) {
                 if (find(text, "<tool_call|>", s + 12)) |e| {
+                    if (openedBefore(text, s + 12, e, "<|tool_call>", false, &code)) |n| {
+                        break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
+                    }
                     break :blk .{ .start = s, .end = e + 12, .payload = strip(text[s + 12 .. e]) };
                 }
                 no_gemma = true;
@@ -91,6 +174,9 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
             while (j < text.len and tool_closers.nameByte(text[j])) j += 1;
             if (!std.ascii.startsWithIgnoreCase(text[j..], ":tool_call>")) break :blk null;
             const e = (try closers.next(a, text[s + 1 .. j], j + 11)) orelse break :blk null;
+            if (nsOpenedBefore(text, j + 11, e, &code)) |n| {
+                break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
+            }
             break :blk .{ .start = s, .end = e + j - s + 12, .payload = strip(text[j + 11 .. e]) };
         };
         if (env) |item| {
