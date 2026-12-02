@@ -147,8 +147,14 @@ pub const Mutation = enum {
 pub fn apply(a: std.mem.Allocator, text: []const u8, m: Mutation) ![]u8 {
     if (m == .none) return a.dupe(u8, text);
     const e = m.edit();
-    if (std.mem.count(u8, text, e.from) != 1) return error.ControlEditMissing;
-    return std.mem.replaceOwned(u8, a, text, e.from, e.to);
+    // The original prompt controls mutate only their own entry, preserving the independent depth producer.
+    const prompt = isPrompt(m.which());
+    const first = if (prompt) std.mem.indexOf(u8, text, "kernel void tf_ink2_attn_prompt(") orelse return error.ControlEditMissing else 0;
+    const end = if (prompt) std.mem.indexOfPos(u8, text, first, "struct InkPromptTreeArgs") orelse return error.ControlEditMissing else text.len;
+    if (std.mem.count(u8, text[first..end], e.from) != 1) return error.ControlEditMissing;
+    const body = try std.mem.replaceOwned(u8, a, text[first..end], e.from, e.to);
+    defer a.free(body);
+    return std.mem.concat(a, u8, &.{ text[0..first], body, text[end..] });
 }
 
 test "Inkling 2 attention controls each hit one live statement and cannot apply twice" {
@@ -161,6 +167,12 @@ test "Inkling 2 attention controls each hit one live statement and cannot apply 
         const edited = try apply(a, plain, m);
         defer a.free(edited);
         try std.testing.expect(std.mem.indexOf(u8, edited, m.edit().to) != null);
+        if (isPrompt(w)) {
+            const marker = "//! Parallel raw prompt states";
+            const old_tail = std.mem.indexOf(u8, plain, marker).?;
+            const new_tail = std.mem.indexOf(u8, edited, marker).?;
+            try std.testing.expectEqualStrings(plain[old_tail..], edited[new_tail..]);
+        }
         try std.testing.expectError(error.ControlEditMissing, apply(a, edited, m));
         try std.testing.expectEqual(contract.gates.Gate.shapes, m.gate().?);
     }
