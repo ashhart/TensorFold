@@ -46,7 +46,7 @@ fn dirLock(slot: c.fd_t, dir: []const u8) ?isize {
     const held = &dir_locks[@intCast(slot)];
     if (held.* != invalid) return held.*;
     var path: [1100]u8 = undefined;
-    const p = std.fmt.bufPrint(&path, "{s}\\.tensorfold-lock", .{dir}) catch {
+    const p = std.fmt.bufPrint(&path, "{s}\\" ++ @import("folder_lock.zig").lock_file, .{dir}) catch {
         _ = c.fail(.NAMETOOLONG);
         return null;
     };

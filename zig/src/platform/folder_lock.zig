@@ -2,6 +2,14 @@
 const std = @import("std");
 const platform = @import("sys.zig");
 
+/// The file Windows keeps a folder's lock in, inside the folder (win_lock.zig); POSIX locks the folder itself.
+pub const lock_file = ".tensorfold-lock";
+
+/// Whether a folder entry is that lock file: no listing of the folder's own files counts, sweeps or removes it.
+pub fn isLockFile(name: []const u8) bool {
+    return std.mem.eql(u8, name, lock_file);
+}
+
 pub const Lease = struct {
     fd: platform.c.fd_t,
 
