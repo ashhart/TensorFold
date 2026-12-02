@@ -5,6 +5,13 @@ per-head normalization, interleaved rotary positions, sigmoid routing, squared R
 TFQ experts. The CUDA runtime exposes these operators to callers; a complete native serving opener
 and forward pass are not included in this port.
 
+The config readers require the published geometry and policy fields. They read `local_attention_window`,
+`global_attention_every_n_layers`, `moe_routed_scaling_factor` and `first_dense_intermediate_size`.
+The dense first-layer width is separate from the routed expert width. Missing or malformed required
+fields are refused with the field name. The implemented routing method is `sigmoid_topk`, with
+`moe_expert_output_rms_norm` enabled; other policies are refused.
+Supported Ergo geometry allows at most 256 experts and 128 layers; larger counts are refused by field name.
+
 The numerical checks use synthetic data. They cover the intended hidden and expert widths, all
 stored TFQ rates, prompt and decode rows, repeated execution and independent streams. The fused
 residual also checks both sides of its 8192-element implementation boundary.

@@ -73,27 +73,7 @@ test "CUDA Ergo: 3:1 local/global schedule, MoE layers, config JSON parsing, and
     const expected_local: u64 = 48 * 512 * 4096;
     try std.testing.expectEqual(expected_global + expected_local, kv_1m);
 
-    const sample_json =
-        \\{
-        \\  "model_type": "ergo",
-        \\  "architectures": ["ErgoForCausalLM"],
-        \\  "num_hidden_layers": 64,
-        \\  "hidden_size": 8192,
-        \\  "vocab_size": 262144,
-        \\  "max_position_embeddings": 1048576,
-        \\  "num_attention_heads": 64,
-        \\  "num_key_value_heads": 8,
-        \\  "head_dim": 128,
-        \\  "sliding_window": 512,
-        \\  "rope_theta": 1000000.0,
-        \\  "rms_norm_eps": 1e-12,
-        \\  "num_experts": 256,
-        \\  "num_experts_per_tok": 8,
-        \\  "moe_intermediate_size": 4096,
-        \\  "shared_intermediate_size": 8192,
-        \\  "routed_scaling_factor": 2.8284271247461903
-        \\}
-    ;
+    const sample_json = @import("ergo_config_test.zig").sample_json;
     try std.testing.expect(ErgoConfig.isErgoJson(std.testing.allocator, sample_json));
     const parsed = try ErgoConfig.parseJson(std.testing.allocator, sample_json);
     try std.testing.expectEqual(@as(u32, 64), parsed.num_hidden_layers);
@@ -182,4 +162,8 @@ test "CUDA Ergo: host BF16 rounding preserves nonfinite classes and finite RNE b
         const expected: f32 = @bitCast(@as(u32, round.bits(value)) << 16);
         if (std.math.isNan(expected)) try std.testing.expect(std.math.isNan(got)) else try std.testing.expectEqual(@as(u32, @bitCast(expected)), @as(u32, @bitCast(got)));
     }
+}
+
+test {
+    _ = @import("ergo_config_test.zig");
 }

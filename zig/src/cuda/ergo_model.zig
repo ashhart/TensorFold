@@ -22,6 +22,8 @@ pub const ErgoConfig = struct {
     global_attention_scale: f32 = 1.0,
     rms_norm_eps: f32 = default_rms_norm_eps,
     dense_intermediate_size: u32 = 32768,
+    num_dense_blocks: u32 = 1,
+    moe_expert_output_rms_norm: bool = true,
     num_experts: u32 = 256,
     top_k: u32 = 8,
     moe_intermediate_size: u32 = 4096,
@@ -32,7 +34,7 @@ pub const ErgoConfig = struct {
     eos_token_ids: [2]u32 = .{ 1, 248 },
     dspark_target_layers: [5]u32 = .{ 1, 16, 31, 46, 61 },
 
-    /// 3:1 local/global schedule: `(l + 1) % 4 != 0` is local (sliding window 512 + interleaved RoPE);
+    /// Uses the configured interval of global layers; other layers use local attention.
     pub fn isLocalLayer(self: ErgoConfig, layer: u32) bool {
         return ((layer + 1) % self.local_layer_period) != 0;
     }
@@ -41,10 +43,9 @@ pub const ErgoConfig = struct {
         return !self.isLocalLayer(layer);
     }
 
-    /// Layer 0 uses dense non-gated ReLU^2 FFN; layers 1..63 use 256-expert top-8 MoE + shared expert.
+    /// Layers before num_dense_blocks use the dense FFN; later layers use routed experts.
     pub fn isMoeLayer(self: ErgoConfig, layer: u32) bool {
-        _ = self;
-        return layer >= 1;
+        return layer >= self.num_dense_blocks;
     }
 
     pub fn localLayerCount(self: ErgoConfig) u32 {
@@ -69,12 +70,16 @@ pub const ErgoConfig = struct {
     }
 
     pub fn validate(self: ErgoConfig) !void {
-        if (self.num_hidden_layers == 0 or self.hidden_size == 0 or (self.hidden_size % 128) != 0) return error.InvalidErgoConfig;
+        if (self.num_experts == 0 or self.num_experts > 256) return Required.bad("num_experts");
+        if (self.num_hidden_layers == 0 or self.num_hidden_layers > 128) return Required.bad("num_hidden_layers");
+        if (self.num_dense_blocks > self.num_hidden_layers) return Required.bad("num_dense_blocks");
+        if (!self.moe_expert_output_rms_norm) return Required.bad("moe_expert_output_rms_norm");
+        if (self.hidden_size == 0 or (self.hidden_size % 128) != 0) return error.InvalidErgoConfig;
         if (self.num_attention_heads == 0 or self.num_key_value_heads == 0 or self.head_dim == 0 or (self.head_dim % 2) != 0) return error.InvalidErgoConfig;
         if ((self.num_attention_heads % self.num_key_value_heads) != 0) return error.InvalidErgoConfig;
         if (self.local_layer_period == 0 or self.sliding_window == 0) return error.InvalidErgoConfig;
         if (self.rms_norm_eps <= 0.0 or !std.math.isFinite(self.rms_norm_eps)) return error.InvalidErgoConfig;
-        if (self.num_experts == 0 or self.top_k == 0 or self.top_k > self.num_experts or self.top_k > 32) return error.InvalidErgoConfig;
+        if (self.top_k == 0 or self.top_k > self.num_experts or self.top_k > 32) return error.InvalidErgoConfig;
         if (self.moe_intermediate_size == 0 or (self.moe_intermediate_size % 128) != 0) return error.InvalidErgoConfig;
     }
 
@@ -92,32 +97,37 @@ pub const ErgoConfig = struct {
         defer parsed.deinit();
         if (parsed.value != .object) return error.InvalidErgoConfig;
         const o = parsed.value.object;
+        const model_type_value = o.get("model_type") orelse return Required.bad("model_type");
+        if (model_type_value != .string) return Required.bad("model_type");
         if (!isErgoObject(o)) return error.NotErgoArchitecture;
 
         var cfg: ErgoConfig = .{};
-        if (jsonU32(o, "num_hidden_layers")) |v| cfg.num_hidden_layers = v;
-        if (jsonU32(o, "hidden_size")) |v| cfg.hidden_size = v;
-        if (jsonU32(o, "vocab_size")) |v| cfg.vocab_size = v;
-        if (jsonU32(o, "max_position_embeddings")) |v| cfg.max_position_embeddings = v;
-        if (jsonU32(o, "num_attention_heads")) |v| cfg.num_attention_heads = v;
-        if (jsonU32(o, "num_key_value_heads")) |v| cfg.num_key_value_heads = v;
-        if (jsonU32(o, "head_dim")) |v| cfg.head_dim = v;
-        if (jsonU32(o, "sliding_window")) |v| cfg.sliding_window = v;
-        if (jsonU32(o, "local_layer_period")) |v| cfg.local_layer_period = v;
-        if (jsonF32(o, "rope_theta")) |v| cfg.rope_theta = v;
-        if (jsonF32(o, "global_attention_scale")) |v| cfg.global_attention_scale = v;
-        if (jsonF32(o, "rms_norm_eps")) |v| cfg.rms_norm_eps = v;
-        if (jsonU32(o, "intermediate_size")) |v| cfg.dense_intermediate_size = v;
-        if (jsonU32(o, "num_experts") orelse jsonU32(o, "num_routed_experts")) |v| cfg.num_experts = v;
-        if (jsonU32(o, "num_experts_per_tok") orelse jsonU32(o, "top_k")) |v| cfg.top_k = v;
-        if (jsonU32(o, "moe_intermediate_size")) |v| cfg.moe_intermediate_size = v;
-        if (jsonU32(o, "shared_intermediate_size") orelse jsonU32(o, "shared_expert_intermediate_size")) |v| cfg.shared_intermediate_size = v;
-        if (jsonF32(o, "routed_scaling_factor")) |v| cfg.routed_scaling_factor = v;
+        cfg.num_hidden_layers = try Required.integer(o, "num_hidden_layers", 1);
+        cfg.hidden_size = try Required.integer(o, "hidden_size", 1);
+        cfg.vocab_size = try Required.integer(o, "vocab_size", 1);
+        cfg.max_position_embeddings = try Required.integer(o, "max_position_embeddings", 1);
+        cfg.num_attention_heads = try Required.integer(o, "num_attention_heads", 1);
+        cfg.num_key_value_heads = try Required.integer(o, "num_key_value_heads", 1);
+        cfg.head_dim = try Required.integer(o, "head_dim", 1);
+        cfg.sliding_window = try Required.integer(o, "local_attention_window", 1);
+        cfg.local_layer_period = try Required.integer(o, "global_attention_every_n_layers", 1);
+        cfg.rope_theta = try Required.number(o, "rope_theta");
+        cfg.global_attention_scale = try Required.number(o, "global_attention_scale");
+        cfg.rms_norm_eps = try Required.number(o, "rms_norm_eps");
+        cfg.dense_intermediate_size = try Required.integer(o, "first_dense_intermediate_size", 1);
+        cfg.num_experts = try Required.integer(o, "num_experts", 1);
+        cfg.top_k = try Required.integer(o, "num_experts_per_tok", 1);
+        cfg.moe_intermediate_size = try Required.integer(o, "moe_intermediate_size", 1);
+        cfg.shared_intermediate_size = try Required.integer(o, "shared_intermediate_size", 1);
+        cfg.routed_scaling_factor = try Required.number(o, "moe_routed_scaling_factor");
+        cfg.num_dense_blocks = try Required.integer(o, "num_dense_blocks", 0);
+        cfg.moe_expert_output_rms_norm = try Required.flag(o, "moe_expert_output_rms_norm");
+        try Required.routing(o);
         try cfg.validate();
         return cfg;
     }
 
-    /// Hybrid BF16 KV cache byte footprint: 48 fixed sliding-window rings + 16 global NoPE layers.
+    /// BF16 KV footprint from configured local windows and full-context global layers.
     pub fn kvCacheBytes(self: ErgoConfig, context_tokens: u64) u64 {
         const per_layer_tok: u64 = 2 * @as(u64, self.num_key_value_heads) * @as(u64, self.head_dim) * 2;
         const local_bytes: u64 = @as(u64, self.localLayerCount()) * @min(context_tokens, @as(u64, self.sliding_window)) * per_layer_tok;
@@ -139,20 +149,37 @@ fn isErgoObject(o: std.json.ObjectMap) bool {
     return true;
 }
 
-fn jsonU32(o: std.json.ObjectMap, key: []const u8) ?u32 {
-    const v = o.get(key) orelse return null;
-    if (v != .integer or v.integer < 0) return null;
-    return std.math.cast(u32, v.integer);
-}
-
-fn jsonF32(o: std.json.ObjectMap, key: []const u8) ?f32 {
-    const v = o.get(key) orelse return null;
-    return switch (v) {
-        .float => @floatCast(v.float),
-        .integer => @floatFromInt(v.integer),
-        else => null,
-    };
-}
+const Required = struct {
+    const fields = @import("config_fields");
+    const Fault = error{ InvalidErgoConfig_model_type, InvalidErgoConfig_num_hidden_layers, InvalidErgoConfig_hidden_size, InvalidErgoConfig_vocab_size, InvalidErgoConfig_max_position_embeddings, InvalidErgoConfig_num_attention_heads, InvalidErgoConfig_num_key_value_heads, InvalidErgoConfig_head_dim, InvalidErgoConfig_local_attention_window, InvalidErgoConfig_global_attention_every_n_layers, InvalidErgoConfig_rope_theta, InvalidErgoConfig_global_attention_scale, InvalidErgoConfig_rms_norm_eps, InvalidErgoConfig_first_dense_intermediate_size, InvalidErgoConfig_num_experts, InvalidErgoConfig_num_experts_per_tok, InvalidErgoConfig_moe_intermediate_size, InvalidErgoConfig_shared_intermediate_size, InvalidErgoConfig_moe_routed_scaling_factor, InvalidErgoConfig_moe_expert_output_rms_norm, InvalidErgoConfig_num_dense_blocks, InvalidErgoConfig_moe_routing_method };
+    fn bad(comptime key: []const u8) Fault {
+        return @field(Fault, "InvalidErgoConfig_" ++ key);
+    }
+    fn integer(o: std.json.ObjectMap, comptime key: []const u8, min: i64) Fault!u32 {
+        var problem: fields.Problem = .{};
+        const reader: fields.Reader = .{ .object = o, .source = "config.json Ergo", .problem = &problem };
+        return reader.requiredInt(u32, key, .{ .min = min, .max = std.math.maxInt(u32) }) catch bad(key);
+    }
+    fn number(o: std.json.ObjectMap, comptime key: []const u8) Fault!f32 {
+        var problem: fields.Problem = .{};
+        const reader: fields.Reader = .{ .object = o, .source = "config.json Ergo", .problem = &problem };
+        const value = reader.requiredFloat(key) catch return bad(key);
+        const narrow: f32 = @floatCast(value);
+        if (!std.math.isFinite(value) or !std.math.isFinite(narrow)) return bad(key);
+        if ((std.mem.eql(u8, key, "rms_norm_eps") or std.mem.eql(u8, key, "rope_theta")) and narrow <= 0) return bad(key);
+        return narrow;
+    }
+    fn flag(o: std.json.ObjectMap, comptime key: []const u8) Fault!bool {
+        var problem: fields.Problem = .{};
+        const reader: fields.Reader = .{ .object = o, .source = "config.json Ergo", .problem = &problem };
+        const v = reader.value(key) catch return bad(key);
+        return fields.flag(v, reader.at(key), &problem) catch bad(key);
+    }
+    fn routing(o: std.json.ObjectMap) Fault!void {
+        const v = o.get("moe_routing_method") orelse return bad("moe_routing_method");
+        if (v != .string or !std.mem.eql(u8, v.string, "sigmoid_topk")) return bad("moe_routing_method");
+    }
+};
 
 /// Weight dtype and transpose specification for Ergo checkpoint loading.
 pub const WeightDtype = enum { f32, bf16, tfq5 };
