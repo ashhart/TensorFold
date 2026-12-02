@@ -73,8 +73,13 @@ pub const Methods = struct {
         // an unrecognised model_type is refused by name, not served as a Qwen3.5 hybrid: a wrong architecture shows up later as a bad tensor
         const arch: Arch = if (is_ergo) .ergo else if (is_nemotron) .nemotron_h else if (is_dense_attn) .qwen2_dense else if (is_qwen35) .qwen35_hybrid else return error.UnsupportedModelType;
 
-        const hidden_size = getUsize(tc, "hidden_size");
-        const num_heads = getUsize(tc, "num_attention_heads");
+        const hidden_size = if (is_ergo) try ergoCount(tc, "hidden_size", null) else getUsize(tc, "hidden_size");
+        const num_heads = if (is_ergo) try ergoCount(tc, "num_attention_heads", null) else getUsize(tc, "num_attention_heads");
+        if (is_ergo) {
+            if (hidden_size % 128 != 0) return error.InvalidErgoConfig_hidden_size;
+            const kv_heads = try ergoCount(tc, "num_key_value_heads", num_heads);
+            if (num_heads % kv_heads != 0) return error.InvalidErgoConfig_num_key_value_heads;
+        }
         const q_lora_rank: usize = if (is_mla) getUsizeOr(tc, "q_lora_rank", 0) else 0;
         const kv_lora_rank: usize = if (is_mla) getUsizeOr(tc, "kv_lora_rank", 512) else 0;
         const qk_nope_head_dim: usize = if (is_mla) getUsizeOr(tc, "qk_nope_head_dim", 128) else 0;
@@ -538,3 +543,11 @@ pub const Methods = struct {
         return cfg;
     }
 };
+
+fn ergoCount(o: std.json.ObjectMap, comptime key: []const u8, fallback: ?usize) !usize {
+    const fault = @field(anyerror, "InvalidErgoConfig_" ++ key);
+    const v = o.get(key) orelse return fallback orelse fault;
+    if (v == .null) return fallback orelse fault;
+    if (v != .integer or v.integer <= 0) return fault;
+    return std.math.cast(usize, v.integer) orelse fault;
+}
