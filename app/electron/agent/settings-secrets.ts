@@ -241,10 +241,12 @@ export function mergeMcpServerSecrets(next: McpServerConfig, existing?: McpServe
   const env = Object.fromEntries(Object.entries(next.env ?? {}).map(([key, value]) => [key, isSecretMask(value) ? (previousEnv[key] ?? '') : value]))
   const same = !!existing && next.transport === existing.transport
     && next.url === existing.url && next.allowPrivateNetwork === existing.allowPrivateNetwork
+  // saved headers by their own keys, in any case: a masked `constructor` is never Object's own property
+  const saved = new Map(Object.entries(existing?.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]))
   const headers = Object.fromEntries(Object.entries(next.headers ?? {}).map(([key, value]) => {
     if (!isSecretMask(value)) return [key, value]
     if (!same) throw new Error('Re-enter MCP headers after changing the endpoint or network access.')
-    const stored = existing?.headers?.[key]
+    const stored = saved.get(key.toLowerCase())
     if (stored === undefined) throw new Error('Re-enter the MCP header value before renaming the header.')
     return [key, stored]
   }))
