@@ -228,6 +228,9 @@ export async function bootAppState(deps: BootStateDeps): Promise<void> {
   }
   store.settings = await loadSettings()
   await loadConfiguredPlugins(store.settings)
+  store.connectorEvents = await loadConnectorEvents()
+  // Recover durable pending sends before headless bootstrap or any runtime consumer starts.
+  await deps.recoverConnectorDeliveries?.()
   const headlessBootstrap = HEADLESS_MODE
     ? prepareHeadlessRemoteControl(store.settings.remoteControl, { newToken: makeRemoteControlToken })
     : null
@@ -266,10 +269,6 @@ export async function bootAppState(deps: BootStateDeps): Promise<void> {
   store.rooms = await loadRooms()
   store.tickets = await loadTickets()
   store.automations = await loadAutomations()
-  store.connectorEvents = await loadConnectorEvents()
-  // A durable pending send never becomes an implicit retry after restart. Recover
-  // before creating windows, exposing remote control, or starting scheduled work.
-  await deps.recoverConnectorDeliveries?.()
   store.contacts = await loadContactDirectory()
   // The terminals that were live at the last (clean) quit — terminal:restore re-spawns + resumes them.
   store.cliSessions = await loadCliSessions()
