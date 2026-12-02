@@ -13,7 +13,10 @@ permissions:
 # Never checks out PR code, so secrets.TF_GOLDEN_TOKEN_HASHES stays isolated from untrusted fork PRs.
 jobs:
   golden-check:
-    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request' }}
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.path == '.github/workflows/verify-perf-receipt.yml' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -53,15 +56,23 @@ jobs:
             exit 1
           fi
           ok=1
+          require_args=()
+          if [ -n "${TF_GOLDEN_TOKEN_HASHES:-}" ]; then
+            require_args+=(--require-golden)
+          fi
           for path in "$RUNNER_TEMP/receipts"/*.json; do
             [ "$(basename "$path")" = "meta.json" ] && continue
-            if ! python3 tools/perf_receipt.py verify "$path" --expect-base "$base_sha" --expect-head "$head_sha"; then
+            if ! python3 tools/perf_receipt.py verify "$path" --expect-base "$base_sha" --expect-head "$head_sha" "${require_args[@]}"; then
               ok=0
             fi
           done
           if [ "$ok" = "1" ]; then
             state="success"
-            desc="Receipt hash and golden token_sha256 verified"
+            if [ -n "${TF_GOLDEN_TOKEN_HASHES:-}" ]; then
+              desc="Receipt hash and golden token_sha256 verified"
+            else
+              desc="Receipt verified (no golden hash map configured yet)"
+            fi
           else
             state="failure"
             desc="Receipt failed golden token_sha256 verification"
