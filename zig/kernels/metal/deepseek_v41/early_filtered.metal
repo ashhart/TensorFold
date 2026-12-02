@@ -60,7 +60,7 @@ struct TfEarlyRow {
   uint sampled;
   uint top_k;
   float top_p;
-  float min_p;
+  float min_log;
   uint pad;
 };
 
@@ -117,11 +117,11 @@ struct TfEarlyRow {
 
   const bool has_topk = (r.top_k > 0u && r.top_k < args.vocab);
   const bool has_topp = (r.top_p > 0.0f && r.top_p < 1.0f);
+  const bool has_minp = (r.min_log > -INFINITY);
 
   // Case 2: Raced or min_p-only over full vocabulary (no sort needed, exact).
   if (!has_topk && !has_topp) {
-    float floor_v = -INFINITY;
-    if (r.min_p > 0.0f) {
+    if (has_minp) {
       float gv = -INFINITY;
       uint gi = TF_NONE, bad = 0u;
       for (uint i = tid; i < args.vocab; i += TF_TG) {
@@ -148,16 +148,16 @@ struct TfEarlyRow {
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
       if (sh_bad != 0u) { if (tid == 0u) picks[row] = TF_NONE; return; }
-      floor_v = sh_vmax / r.t + precise::log(r.min_p);
     }
 
     float bs = -INFINITY, bv = -INFINITY;
     uint bi = TF_NONE, bad = 0u;
     for (uint i = tid; i < args.vocab; i += TF_TG) {
       const float v = x[i];
-      const float xv = v / r.t;
-      if (!tf_key_finite(v) || !tf_key_finite(xv)) { bad = 1u; continue; }
-      if (!(xv >= floor_v)) continue;
+      const float raw_x = v / r.t;
+      if (!tf_key_finite(v) || !tf_key_finite(raw_x)) { bad = 1u; continue; }
+      const float xv = has_minp ? ((v - sh_vmax) / r.t) : raw_x;
+      if (has_minp && !(xv >= r.min_log)) continue;
       tf_key_beats(bs, bv, bi, xv + tf_key_gumbel(tf_key_mix(r.base ^ ulong(i))), v, i);
     }
     for (ushort off = 16; off > 0; off >>= 1) {
@@ -172,7 +172,7 @@ struct TfEarlyRow {
       tf_key_beats(bs, bv, bi, simd_shuffle_down(bs, off), simd_shuffle_down(bv, off), simd_shuffle_down(bi, off));
       bad |= simd_shuffle_down(bad, off);
     }
-    if (lane == 0u) picks[row] = bad != 0u ? TF_NONE : (bi == TF_NONE ? sh_greedy : bi);
+    if (lane == 0u) picks[row] = bad != 0u ? TF_NONE : (bi == TF_NONE ? (has_minp ? sh_greedy : 0u) : bi);
     return;
   }
 
@@ -207,9 +207,8 @@ struct TfEarlyRow {
 
   // Pure nucleus needs exact full-vocab softmax denominator Z_full.
   if (pure_nucleus) {
-    const float x0_full = sh_vmax / r.t;
     float zp = 0.0f;
-    for (uint i = tid; i < args.vocab; i += TF_TG) zp += precise::exp(x[i] / r.t - x0_full);
+    for (uint i = tid; i < args.vocab; i += TF_TG) zp += precise::exp((x[i] - sh_vmax) / r.t);
     zp = simd_sum(zp);
     if (lane == 0u) part_s[simd] = zp;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -310,8 +309,8 @@ struct TfEarlyRow {
     }
   }
 
-  const float x0 = sv[0] / r.t;
-  if (has_topp && tid < M) sprob[tid] = precise::exp(sv[tid] / r.t - x0);
+  const float v0 = sv[0];
+  if (has_topp && tid < M) sprob[tid] = precise::exp((sv[tid] - v0) / r.t);
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
   if (tid == 0u) {
@@ -331,11 +330,10 @@ struct TfEarlyRow {
         keep = min(M, below + 1u);
       }
     }
-    if (keep > 0u && r.min_p > 0.0f) {
-      const float floor_v = x0 + precise::log(r.min_p);
+    if (keep > 0u && has_minp) {
       uint n_keep = 0u;
       for (uint c = 0u; c < keep; ++c) {
-        if (sv[c] / r.t >= floor_v) n_keep += 1u;
+        if ((sv[c] - v0) / r.t >= r.min_log) n_keep += 1u;
       }
       keep = max(1u, n_keep);
     }
@@ -354,7 +352,7 @@ struct TfEarlyRow {
   if (tid < keep && si[tid] != TF_NONE) {
     const float v = sv[tid];
     const uint id = si[tid];
-    bs = v / r.t + tf_key_gumbel(tf_key_mix(r.base ^ ulong(id)));
+    bs = (v - v0) / r.t + tf_key_gumbel(tf_key_mix(r.base ^ ulong(id)));
     bv = v;
     bi = id;
   }
