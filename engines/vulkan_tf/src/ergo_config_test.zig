@@ -263,3 +263,47 @@ test "Ergo config: oversized expert and layer counts are refused by name" {
         }
     }
 }
+
+test "Ergo config: aligned hidden size and integral GQA ratios are accepted" {
+    const a = std.testing.allocator;
+    const published = try parse(sample_json);
+    try std.testing.expectEqual(@as(usize, 8192), published.hidden_size);
+    try std.testing.expectEqual(@as(usize, 64), published.num_heads);
+    try std.testing.expectEqual(@as(usize, 8), published.num_kv_heads);
+    for ([_]i64{ 8, 16, 64 }) |heads| {
+        const json = try changed("num_attention_heads", .{ .integer = heads });
+        defer a.free(json);
+        try std.testing.expectEqual(@as(usize, @intCast(heads)), (try parse(json)).num_heads);
+    }
+    const aligned = try changed("hidden_size", .{ .integer = 128 });
+    defer a.free(aligned);
+    try std.testing.expectEqual(@as(usize, 128), (try parse(aligned)).hidden_size);
+}
+
+test "Ergo config: nine heads over eight KV heads is refused by field name" {
+    const json = try changed("num_attention_heads", .{ .integer = 9 });
+    defer std.testing.allocator.free(json);
+    try refused(json, "num_key_value_heads");
+}
+
+test "Ergo config: unaligned hidden size is refused by field name" {
+    for ([_]i64{ 1, 127, 8191, 8193 }) |size| {
+        const json = try changed("hidden_size", .{ .integer = size });
+        defer std.testing.allocator.free(json);
+        try refused(json, "hidden_size");
+    }
+}
+
+test "Ergo config: zero counts and fewer heads than KV heads are refused by field name" {
+    inline for (.{
+        .{ "num_attention_heads", 0, "num_attention_heads" },
+        .{ "num_attention_heads", 4, "num_key_value_heads" },
+        .{ "num_key_value_heads", 0, "num_key_value_heads" },
+        .{ "num_key_value_heads", 128, "num_key_value_heads" },
+        .{ "hidden_size", 0, "hidden_size" },
+    }) |edit| {
+        const json = try changed(edit[0], .{ .integer = edit[1] });
+        defer std.testing.allocator.free(json);
+        try refused(json, edit[2]);
+    }
+}
