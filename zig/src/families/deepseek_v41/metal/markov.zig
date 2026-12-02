@@ -223,6 +223,25 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, t: *const Tables, o: *
     }
 }
 
+/// Exact 2-stage radix top-K extraction of `total_rows` rows into `o.cand` / `o.base` by (value desc, id asc).
+pub fn encodeTopKSelect(p: *const Pipelines, e: mtl.ComputeEncoder, o: *const Out, logits: Ref, vocab: u32, total_rows: u32, topk: u32) void {
+    const a: Args = .{ .vocab = vocab, .rows = total_rows, .step = 0, .parts = parts, .dim = 0, .asks = 1, .topk = topk };
+    e.setPipeline(p.topk_part);
+    e.setValue(a, 0);
+    e.setBuffer(logits.buf, logits.off, 1);
+    e.setBuffer(o.buf, Out.pval_at, 2);
+    e.setBuffer(o.buf, Out.ptid_at, 3);
+    e.dispatchGroups(mtl.Size.of(topk_slices, total_rows, 1), mtl.Size.of(256, 1, 1));
+    e.barrier();
+    e.setPipeline(p.topk_merge);
+    e.setValue(a, 0);
+    e.setBuffer(o.buf, Out.pval_at, 1);
+    e.setBuffer(o.buf, Out.ptid_at, 2);
+    e.setBuffer(o.buf, Out.cand_at, 3);
+    e.setBuffer(o.buf, Out.base_at, 4);
+    e.dispatchGroups(mtl.Size.of(1, total_rows, 1), mtl.Size.of(256, 1, 1));
+}
+
 /// Top-K GPU candidate extraction + single-TG resident Markov chain (all B steps in 1 dispatch + GPU cand/base).
 pub fn encodeTopK(p: *const Pipelines, e: mtl.ComputeEncoder, t: *const Tables, o: *const Out, logits: Ref, hf: Ref, ids: Ref, vocab: u32, dim: u32, asks: u32, rows: u32, topk: u32) void {
     const total_rows = asks * rows;
@@ -234,21 +253,7 @@ pub fn encodeTopK(p: *const Pipelines, e: mtl.ComputeEncoder, t: *const Tables, 
     e.setBuffer(o.buf, Out.hid_at, 3);
     e.dispatchGroups(mtl.Size.of(total_rows, 1, 1), mtl.Size.of(1024, 1, 1));
 
-    e.setPipeline(p.topk_part);
-    e.setValue(a, 0);
-    e.setBuffer(logits.buf, logits.off, 1);
-    e.setBuffer(o.buf, Out.pval_at, 2);
-    e.setBuffer(o.buf, Out.ptid_at, 3);
-    e.dispatchGroups(mtl.Size.of(topk_slices, total_rows, 1), mtl.Size.of(256, 1, 1));
-
-    e.barrier();
-    e.setPipeline(p.topk_merge);
-    e.setValue(a, 0);
-    e.setBuffer(o.buf, Out.pval_at, 1);
-    e.setBuffer(o.buf, Out.ptid_at, 2);
-    e.setBuffer(o.buf, Out.cand_at, 3);
-    e.setBuffer(o.buf, Out.base_at, 4);
-    e.dispatchGroups(mtl.Size.of(1, total_rows, 1), mtl.Size.of(256, 1, 1));
+    encodeTopKSelect(p, e, o, logits, vocab, total_rows, topk);
 
     e.barrier();
     e.setPipeline(p.chain_topk);
