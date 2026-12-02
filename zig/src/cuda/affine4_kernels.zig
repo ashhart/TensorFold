@@ -49,6 +49,7 @@ pub const Affine4Kernels = struct {
     half_prompt: bool = false, // prompts on prefill22_fn: its four warps a block and two stages are quicker on an RTX 5090
     words_fn: Function, // affine4_pack.cu: MLX words into the tiles
     scales_fn: Function, // affine4_pack.cu: (n, kg) scales or biases into (kg, npad)
+    scales_part_fn: ?Function = null, // affine4_pack.cu: one row chunk into a full table's (kg, npad) metadata
     gemv_blocks: usize, // resident lane_gemv CTAs: per SM times SMs
     split: ?Split, // every GPU but GB10: lane_gemv's slices on CTAs of their own (one stream's decode() at a time)
     pdl: bool, // GB10: the decode kernels launch with programmatic dependent launch
@@ -84,6 +85,7 @@ pub const Affine4Kernels = struct {
         a.seg_fn = try gemv_mod.function(symbols.gemv_seg);
         a.words_fn = try pack_mod.function(symbols.pack_words);
         a.scales_fn = try pack_mod.function(symbols.pack_scales);
+        a.scales_part_fn = pack_mod.function(symbols.pack_scales_part) catch null; // older captured sets still serve non-chunked callers
         try a.group_fn.allowDynamicShared(group_smem);
         try a.verify_fn.allowDynamicShared(linear.verify_smem);
         try a.verify64_fn.allowDynamicShared(linear.verify64_smem);
@@ -137,6 +139,79 @@ pub const Affine4Kernels = struct {
             t.add(out);
             const cells = @as(u64, kg) * q.npad;
             try launch_.launch(a.scales_fn, .{ .grid = .{ .x = @intCast((cells + 255) / 256) }, .block = .{ .x = 256 } }, s, &t);
+        }
+    }
+
+    /// Pack one row-aligned chunk into word tiles and the metadata of a larger table.
+    pub fn packRows(a: *const Affine4Kernels, s: Stream, words: u64, scales: u64, biases: u64, q: Affine4, row0: usize, full_npad: usize) !void {
+        if (q.n == 0 or q.k == 0 or q.k % 64 != 0 or q.npad != q.n or full_npad == 0 or full_npad % 128 != 0 or
+            row0 % 128 != 0 or q.n % 128 != 0 or row0 > full_npad or q.n > full_npad - row0) return error.Invalid;
+        const scales_part_fn = a.scales_part_fn orelse return error.PartMetadataPackerUnavailable;
+        const kg = q.k / 64;
+        const total: u64 = @as(u64, @intCast(q.npad / 64)) * kg * 512;
+        var g: launch_.Args = .{};
+        g.add(words);
+        for ([_]usize{ q.n, q.k / 8, kg }) |v| g.add(int(v));
+        g.add(q.w);
+        g.add(@as(c_longlong, @intCast(total)));
+        try launch_.launch(a.words_fn, .{ .grid = .{ .x = @intCast((total + 255) / 256) }, .block = .{ .x = 256 } }, s, &g);
+
+        for ([_]u64{ scales, biases }, [_]u64{ q.s, q.b }) |src, out| {
+            var t: launch_.Args = .{};
+            t.add(src);
+            for ([_]usize{ q.n, kg, full_npad, row0 }) |v| t.add(int(v));
+            t.add(out);
+            const cells = @as(u64, @intCast(kg)) * q.n;
+            try launch_.launch(scales_part_fn, .{ .grid = .{ .x = @intCast((cells + 255) / 256) }, .block = .{ .x = 256 } }, s, &t);
+        }
+    }
+
+    /// Mapped staging bytes for one chunk of MLX affine-4 words, scales and biases.
+    pub fn mappedRowsStageBytes(chunk_rows: usize, k: usize) !usize {
+        if (chunk_rows == 0 or chunk_rows % 128 != 0 or k == 0 or k % 64 != 0) return error.Invalid;
+        const word_bytes = std.math.mul(usize, chunk_rows, k / 2) catch return error.Invalid;
+        const table_row_bytes = std.math.mul(usize, k / 64, @sizeOf(u16)) catch return error.Invalid;
+        const table_bytes = std.math.mul(usize, chunk_rows, table_row_bytes) catch return error.Invalid;
+        const metadata_bytes = std.math.mul(usize, table_bytes, 2) catch return error.Invalid;
+        return std.math.add(usize, word_bytes, metadata_bytes) catch return error.Invalid;
+    }
+
+    /// Pack successive source chunks into a mapped-host Affine4 table, synchronizing before staging is reused.
+    pub fn packMappedRows(a: *const Affine4Kernels, s: Stream, stage: []u8, stage_device: u64, words: []const u8, scales: []const u8, biases: []const u8, q: Affine4, chunk_rows: usize) !void {
+        if (q.n == 0 or q.k == 0 or q.k % 64 != 0 or chunk_rows == 0 or chunk_rows % 128 != 0 or q.npad != Affine4.layout(q.n, q.k).npad) return error.Invalid;
+        const word_row_bytes = q.k / 2;
+        const table_row_bytes = q.k / 64 * @sizeOf(u16);
+        const word_len = std.math.mul(usize, q.n, word_row_bytes) catch return error.Invalid;
+        const table_len = std.math.mul(usize, q.n, table_row_bytes) catch return error.Invalid;
+        if (words.len != word_len or scales.len != table_len or biases.len != table_len or stage.len < try mappedRowsStageBytes(chunk_rows, q.k)) return error.Invalid;
+
+        const full_layout = Affine4.layout(q.n, q.k);
+        var first: usize = 0;
+        var launched = false;
+        errdefer if (launched) @import("completion.zig").drain(s.d, s, "mapped affine4 packing did not drain");
+        while (first < q.n) : (first += chunk_rows) {
+            const rows = @min(chunk_rows, q.n - first);
+            if (rows % 128 != 0) return error.Invalid;
+            const word_bytes = rows * word_row_bytes;
+            const table_bytes = rows * table_row_bytes;
+            const word_at = first * word_row_bytes;
+            const table_at = first * table_row_bytes;
+            @memcpy(stage[0..word_bytes], words[word_at..][0..word_bytes]);
+            @memcpy(stage[word_bytes..][0..table_bytes], scales[table_at..][0..table_bytes]);
+            @memcpy(stage[word_bytes + table_bytes ..][0..table_bytes], biases[table_at..][0..table_bytes]);
+
+            const chunk = Affine4.layout(rows, q.k);
+            const tile: Affine4 = .{
+                .w = q.w + @as(u64, @intCast(word_at)),
+                .s = q.s,
+                .b = q.b,
+                .n = rows,
+                .k = q.k,
+                .npad = chunk.npad,
+            };
+            launched = true;
+            try a.packRows(s, stage_device, stage_device + @as(u64, @intCast(word_bytes)), stage_device + @as(u64, @intCast(word_bytes + table_bytes)), tile, first, full_layout.npad);
+            try s.synchronize();
         }
     }
 
@@ -427,6 +502,19 @@ pub const Affine4Kernels = struct {
         try launch_.launch(a.prefill_many_fn, .{ .grid = .{ .x = u(blocks) }, .block = .{ .x = 256 }, .shared = prefill_smem }, s, &g);
     }
 };
+
+test "affine4 packRows rejects shapes that cannot preserve the full table layout" {
+    const a: Affine4Kernels = undefined;
+    const s: Stream = undefined;
+    const q: Affine4 = .{ .w = 1, .s = 1, .b = 1, .n = 128, .k = 128, .npad = 128 };
+    try std.testing.expectError(error.Invalid, a.packRows(s, 1, 1, 1, .{ .w = 1, .s = 1, .b = 1, .n = 0, .k = 128, .npad = 0 }, 0, 128));
+    try std.testing.expectError(error.Invalid, a.packRows(s, 1, 1, 1, .{ .w = 1, .s = 1, .b = 1, .n = 128, .k = 0, .npad = 128 }, 0, 128));
+    try std.testing.expectError(error.Invalid, a.packRows(s, 1, 1, 1, .{ .w = 1, .s = 1, .b = 1, .n = 128, .k = 63, .npad = 128 }, 0, 128));
+    try std.testing.expectError(error.Invalid, a.packRows(s, 1, 1, 1, q, 0, 127));
+    try std.testing.expectError(error.Invalid, a.packRows(s, 1, 1, 1, .{ .w = 1, .s = 1, .b = 1, .n = 128, .k = 128, .npad = 256 }, 0, 256));
+    try std.testing.expectError(error.Invalid, a.packRows(s, 1, 1, 1, q, 128, 128));
+    try std.testing.expectError(error.Invalid, a.packRows(s, 1, 1, 1, q, 0, 64));
+}
 
 test {
     _ = @import("gemv_many_host_test.zig");

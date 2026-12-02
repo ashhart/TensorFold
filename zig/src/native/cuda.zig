@@ -266,9 +266,11 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     const witness = if (cuda_witness.wanted(F, o)) try cuda_witness.openOrFailed(gpa, io, o.dir, kernels) else null; // before the load
     defer cuda_witness.release(witness);
     const before = try pool(a, io, &g.ctx, problem) orelse return null;
-    // a family split over hosts holds only its rank's share (GLM-5.3-Flash's TP)
-    const weights = try family_memory.weights(F, a, io, o, problem) orelse return null;
     const held0 = cuda.usage(false).device;
+    // a family split over hosts holds only its rank's share (GLM-5.3-Flash's TP)
+    const host_plan = try family_memory.hostEmbeddingPlan(F, a, io, o, problem) orelse return null;
+    const weights = try family_memory.weights(F, a, io, o, problem, host_plan) orelse return null;
+    const load_stage = try family_memory.loadStageBytes(F, a, io, o, problem) orelse return null;
     // a family over hosts reads every rank's room after its load, by this budget, and admits by the smallest
     const Probe = struct {
         a: Allocator,
@@ -288,10 +290,8 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     var opts: F.Options = .{ .context = @intCast(window), .drafts = o.drafts, .segments = segments, .slide = o.slide };
     if (!family_options.set(F, o, &opts, problem)) return null;
     if (@hasField(F.Options, "room")) opts.room = .{ .ctx = &probe, .read = Probe.read };
-    if (weights > before.room(held0)) {
-        problem.* = try std.fmt.allocPrint(a, "the checkpoint's {d:.1} GiB of weights do not fit the {d:.1} GiB the CUDA memory budget grants ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free device memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(weights), toGib(before.room(held0)), toGib(before.free), toGib(before.reserve), if (before.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" });
-        return null;
-    }
+    if (!try family_memory.admitHostLoad(a, io, host_plan, before.unified, problem)) return null;
+    if (!try family_memory.admitLoad(a, weights, load_stage, before, held0, problem)) return null;
     const loaded = F.open(gpa, io, &g.ctx, o.dir, kernels, opts) catch |e| {
         cuda.tp_watch.fail(@errorName(e)); // a family over hosts: its other ranks stop with this error
         if (@import("sys").optional_libraries.explain(e) orelse (if (@hasDecl(F, "explains_open")) F.explain(null, e) else null) orelse cuda.tp_watch.explain(e)) |text| {
@@ -355,7 +355,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     const learn_bytes: usize = if (@hasField(L, "learn_bytes")) loaded.learn_bytes else 0;
     const host_cache = try kv_pages.placeHost(F, a, loaded, o, after.room(model), @intCast(window), served.stream_bytes, problem) orelse return null;
     // The old floor sizes staging only; the final cache follows stream admission.
-    const staging_budget = if (host_cache and @hasDecl(F, "snap_save")) budget.hostCacheBytes(a, io, o.prompt_cache_gib orelse 8, std.math.maxInt(u64), 0, false) else 0;
+    const staging_budget = if (host_cache and @hasDecl(F, "snap_save")) budget.hostCacheBytesWithCommitment(a, io, o.prompt_cache_gib orelse 8, std.math.maxInt(u64), 0, false, host_plan.host_future_commitment, host_plan.hasCommitments()) else 0;
     var room = try @import("cuda_startup_costs.zig").room(a, served.prepare, try kv_pages.startupRoom(F, a, loaded, o, after.room(model), staging_budget, problem) orelse return null, problem) orelse return null;
     var low: []const u8 = ""; // names the rank whose room bounds the streams, when it is not this one
     if (@hasField(@TypeOf(loaded), "peer_room")) if (loaded.peer_room) |pr| if (pr.bytes < room) {
@@ -367,7 +367,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     const streams = counted.streams;
     const held = served.stream_bytes * (streams -| free);
     const cache_room = @import("cuda_streams.zig").cacheRoom(room, served.stream_bytes, free, counted);
-    const final_host_budget = if (host_cache and @hasDecl(F, "snap_save")) budget.hostCacheBytes(a, io, o.prompt_cache_gib, cache_room.room, cache_room.streams, after.unified) else 0;
+    const final_host_budget = if (host_cache and @hasDecl(F, "snap_save")) budget.hostCacheBytesWithCommitment(a, io, o.prompt_cache_gib, cache_room.room, cache_room.streams, after.unified, host_plan.host_future_commitment, host_plan.hasCommitments()) else 0;
     const layout = counted.layout;
     var paged = counted.paged;
     if (!try kv_pages.attach(F, a, loaded.ctx, paged, counted.planned, problem) or !try drafted.price(F, a, io, &g.ctx, o.dir, loaded.ctx, &served, problem)) return null;

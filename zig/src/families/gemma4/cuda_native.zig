@@ -1,6 +1,7 @@
 //! Gemma 4 (affine-4/64 text) behind the native CUDA registry; images, widths, drafters (steps 9-12) refused.
 const std = @import("std");
 const cuda = @import("cuda");
+const api = @import("engine_api");
 const lanes = @import("lanes");
 const wts = @import("cuda_weights.zig");
 const kern = @import("cuda_kernels.zig");
@@ -13,6 +14,7 @@ const tw = @import("cuda_tower.zig");
 const kv = @import("core").kv_pool;
 const shared = @import("cuda_shared.zig");
 const dfl = @import("cuda_dflash.zig");
+const cfg = @import("cuda_config.zig");
 
 /// The registry's entry for one model_type: gemma4_unified (12B) or gemma4 (31B).
 pub fn Family(comptime name: []const u8) type {
@@ -41,6 +43,9 @@ pub fn Family(comptime name: []const u8) type {
         pub const Options = native.Options;
         pub const Loaded = native.Loaded;
         pub const open = native.open;
+        pub const hostEmbeddingWeightBytes = native.hostEmbeddingWeightBytes;
+        pub const hostEmbeddingStageBytes = native.hostEmbeddingStageBytes;
+        pub const hostEmbeddingPlan = native.hostEmbeddingPlan;
         pub const snap_bytes = native.snap_bytes;
         pub const snap_save = native.snap_save;
         pub const snap_restore = native.snap_restore;
@@ -53,8 +58,9 @@ const native = @This();
 
 /// The server's reading of the room left after the weights; null if unreadable.
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
+pub const HostEmbeddingPlan = cuda.host_memory.HostEmbeddingPlan;
 /// No `precision` field (refused by name). --vision: the 12B's embedder. kv_pages false, a drafter or env =0: linear.
-pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, lanes: u32 = 8, lanes_fixed: bool = false, room: ?Room = null, vision: ?cv.Limits = null, drafter: ?[]const u8 = null, kv_pages: bool = true };
+pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, lanes: u32 = 8, lanes_fixed: bool = false, room: ?Room = null, vision: ?cv.Limits = null, drafter: ?[]const u8 = null, kv_pages: bool = true, embedding_residency: api.EmbeddingResidency = .auto, embedding_residency_explicit: bool = false };
 
 pub const Loaded = struct {
     backend: lanes.backend.Backend,
@@ -131,6 +137,13 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     const priority_copies = try cuda.priority_copies.read("TF_GEMMA4_COPIES", o.drafts);
     if (kernels != null) return error.CapturedKernels;
     if (o.lanes_fixed and o.lanes > be.round_rows) return error.ParallelPastRound;
+    var host_plan: HostEmbeddingPlan = .{};
+    if (o.embedding_residency == .host) {
+        if ((try ctx.attribute(.integrated)) != 0) return error.GemmaEmbeddingHostUnavailableOnUnifiedMemory;
+        const c = try cfg.Config.read(gpa, io, dir);
+        if (!wts.supportsHostEmbedding(c)) return error.GemmaEmbeddingHostFormatUnsupported;
+        host_plan = try plannedHostEmbedding(c);
+    }
     // TF_KV_SHARE keeps prompts as the pool's pages, so it pages too; otherwise the default, unless turned off
     const paged = try @import("core").kv_prompts.sharing() > 0 or pagesOn(o);
     const own = try gpa.create(Owned);
@@ -141,8 +154,9 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (paged) try own.k.win.loadPages(ctx.d);
     own.s = try cuda.Stream.init(ctx.d, false);
     errdefer own.s.deinit();
-    own.w = try wts.load(gpa, io, ctx.d, own.s, &own.k, dir, null, o.vision != null);
+    own.w = try wts.loadWithHostEmbedding(gpa, io, ctx, own.s, &own.k, dir, null, o.vision != null, o.embedding_residency == .host, host_plan);
     errdefer own.w.deinit();
+    if (own.w.host_embed) |table| std.log.info("gemma4: moved {d:.2} GiB of packed affine token embeddings and tied-head weights from device memory to mapped pinned host RAM", .{gib(@intCast(table.bytes.len))});
     // pages alias a shared layer's owner (cuda_pages.alias); the TF_KV_SHARE store is not checked with them yet
     if (try @import("core").kv_prompts.sharing() > 0 and own.w.config.geo.shared_layers > 0) return error.SharedCacheOwnersNotServed;
     const context = @min(positions(o.context), own.w.config.context);
@@ -263,6 +277,14 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.DrafterBitsUnsupported => "--drafter-bits: the Gemma 4 assistant runs at 4 bits on CUDA",
         error.NoGemmaVision => "--vision: this Gemma 4 checkpoint has no image embedder (vision_embedder. and embed_vision. tensors)",
         error.GemmaVisionDenseQuantized => "--vision: this checkpoint's patch_dense is quantized, and the embedder reads it as bf16 (as the reference does): use a conversion that keeps it bf16",
+        error.GemmaEmbeddingHostUnavailableOnUnifiedMemory => "--embedding-residency host: mapped host offload needs separate system and device memory; this CUDA device uses unified memory",
+        error.GemmaEmbeddingHostFormatUnsupported => "--embedding-residency host: Gemma 4 on CUDA supports host offload for the packed 4-bit, group-64 token table only",
+        error.GemmaEmbeddingHostAdmissionRefused => "--embedding-residency host: the mapped host placement and serving commitments do not fit the current host memory budget",
+        error.GemmaEmbeddingHostAllocationFailed => "--embedding-residency host: could not allocate the packed token table or its staging in mapped pinned host RAM",
+        error.GemmaEmbeddingHostMappingFailed => "--embedding-residency host: CUDA could not map pinned host memory into the device address space",
+        error.GemmaEmbeddingHostShapeUnsupported => "--embedding-residency host: this packed token table's dimensions cannot be tiled safely for mapped host storage",
+        error.PartMetadataPackerUnavailable => "--embedding-residency host: the loaded CUDA affine4 pack module does not include the chunked metadata packer required for this table",
+        error.GemmaLayerInputBf16NotServed => "Gemma 4 E-series on CUDA requires packed affine per-layer input linears and table; this checkpoint has a BF16 per-layer input tensor",
         error.GemmaServedWithoutVision => "this request has images, and the server was started without --vision",
         error.StructuresUnsupported => "structured output is not built for Gemma 4 on CUDA yet",
         error.NonFiniteLogits => "the model's logits went non-finite at this row: the request is stopped rather than answered from them",
@@ -274,6 +296,42 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.NoStreamFits => "the CUDA memory budget fits no Gemma 4 stream after the weights: lower --context, free device memory, or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB",
         else => null,
     };
+}
+
+/// Device weight bytes removed from admission for the single tied Q4 table stored on the host.
+pub fn hostEmbeddingWeightBytes(gpa: std.mem.Allocator, io: std.Io, o: api.Open) !u64 {
+    if (o.embedding_residency == null or o.embedding_residency.? != .host) return 0;
+    const c = try cfg.Config.read(gpa, io, o.dir);
+    try wts.requireSupportedConfig(c);
+    if (!wts.supportsHostEmbedding(c)) return error.GemmaEmbeddingHostFormatUnsupported;
+    return wts.hostEmbeddingBytes(c) orelse 0;
+}
+
+/// Plan the mapped table, its packing peak, and any fixed pinned buffer used by serving.
+pub fn hostEmbeddingPlan(gpa: std.mem.Allocator, io: std.Io, o: api.Open) !HostEmbeddingPlan {
+    if (o.embedding_residency == null or o.embedding_residency.? != .host) return .{};
+    const c = try cfg.Config.read(gpa, io, o.dir);
+    try wts.requireSupportedConfig(c);
+    return plannedHostEmbedding(c);
+}
+
+fn plannedHostEmbedding(c: cfg.Config) !HostEmbeddingPlan {
+    const persistent = wts.hostEmbeddingBytes(c) orelse return error.GemmaEmbeddingHostFormatUnsupported;
+    const staging = try wts.hostEmbeddingMappedStageBytes(c);
+    const graph = if (@import("cuda_argmax_graph.zig").on())
+        @as(u64, @intCast(@import("cuda_argmax_graph.zig").hostBytes(try @import("cuda_solo.zig").rows())))
+    else
+        0;
+    const serving = std.math.add(u64, persistent, graph) catch return error.GemmaEmbeddingHostShapeUnsupported;
+    return .{ .persistent = persistent, .staging = staging, .host_serving = serving };
+}
+
+/// The non-head device staging peak remaining after a mapped-host embedding request.
+pub fn hostEmbeddingStageBytes(gpa: std.mem.Allocator, io: std.Io, o: api.Open) !u64 {
+    if (o.embedding_residency == null or o.embedding_residency.? != .host) return 0;
+    const c = try cfg.Config.read(gpa, io, o.dir);
+    if (!wts.supportsHostEmbedding(c)) return 0;
+    return @intCast(try wts.hostEmbeddingStageBytes(c, o.vision != null));
 }
 
 /// --drafter: the target's MTP assistant over its caches, or z-lab's DFlash drafter on the 31B's taps.

@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Gemma 4 on CUDA: packed affine-4 tied embeddings can opt into mapped-host residency without changing checkpoint bytes; this capacity mode remains unqualified for throughput (#6134, refs #5074).
+
 - Tests: the Inkling 2 Mini Metal gpu_tokens ring-boundary test runs the GPU flight path it checks again, with the drafted runs on their own backend (#5896, part of #5814).
 
 - `engines/vulkan_tf`: serves Amazon Ergo, with TFQ trellis kernels for its mixed-rate MoE experts.
