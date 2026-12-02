@@ -101,8 +101,8 @@ pub const HfText = struct {
             return error.Load;
         };
         if (model_config == .object) if (model_config.object.get("model_type")) |kind| {
-            // the Inkling 2 family's two model types (families/inkling2/config.zig): Small's and Mini's looped one
-            t.native_inkling2 = template_override == null and kind == .string and
+            // Inkling 2's model types (families/inkling2/config.zig): an override keeps the model's reply blocks
+            t.native_inkling2 = kind == .string and
                 (std.mem.eql(u8, kind.string, "inkling2") or std.mem.eql(u8, kind.string, "inkling2_loop"));
             t.native_deepseek = template_override == null and kind == .string and
                 (std.mem.eql(u8, kind.string, "deepseek_v4") or std.mem.eql(u8, kind.string, "deepseek_v41"));
