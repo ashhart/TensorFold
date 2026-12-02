@@ -127,7 +127,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/chat/completions` | Text chat, optional image input, tools and reasoning; streamed or non-streamed |
 | `POST /v1/completions` | Raw text without a chat template, or token IDs |
 | `POST /v1/messages` | Anthropic Messages: text, supported images, function tools and thinking; JSON or SSE |
-| `POST /v1/messages/count_tokens` | Render the same model prompt without generating |
+| `POST /v1/messages/count_tokens` | Count the rendered text prompt; media placeholders are not expanded |
 | `POST /tokenize`, `POST /v1/tokenize` | vLLM's: a `prompt`'s token IDs, or the IDs a chat request's `messages` render to |
 | `POST /detokenize`, `POST /v1/detokenize` | vLLM's: the text of `tokens`, special tokens included |
 | `POST /apply-template`, `POST /v1/apply-template` | `{"prompt": TEXT}`: the text a `/tokenize` body's `messages` render to (tools, `reasoning_effort`, `chat_template_kwargs`, `add_generation_prompt`, media expanded), special tokens included; no engine work |
@@ -2110,9 +2110,12 @@ running is refused), and it is kept, evicted and lost on restart as every stored
 
 `POST /v1/responses/{id}/cancel` (or `/responses/{id}/cancel`) cancels a queued or running one. A running reply ends
 as [Cancel a request](#cancel-a-request) ends it, with the text it had; the route waits up to 2 s for that end and
-answers 200 with the response, `status: "cancelled"`. `POST /v1/requests/{id}/cancel` with the same `resp_` id does
-the same. A second cancel answers the cancelled response again, a background response that has already ended
-otherwise answers 400, as does a response not created with `background`, and an unknown id 404.
+answers 200 with the response, `status: "cancelled"`. A second cancel answers the cancelled response again; a
+background response that has already ended otherwise answers 400, as does a response not created with `background`,
+and an unknown id 404. The generic `POST /v1/requests/{id}/cancel` also accepts a queued or running `resp_` id owned
+by its caller, under the admin or direct-loopback rules in [Cancel a request](#cancel-a-request). It answers the
+`request.cancel` acknowledgment immediately, without waiting for a final response. Once the job has left the running
+set it answers 404, including for a stored cancelled response; use the Responses cancel route for its final response.
 `DELETE /v1/responses/{id}` on a running one stops it, and nothing of it is kept.
 
 `background: true` needs `store: true` (the default) and refuses `stream: true`: there is no event stream to start
@@ -2191,8 +2194,9 @@ requires a vision-capable model served with `--vision` (natively GLM-5.3-Flash a
 models answer image blocks with HTTP 400. Thinking is off unless enabled or adaptive. A request without `thinking`
 renders thinking off as before and is never refused for it. Only a `thinking: {"type": "disabled"}` the client sends
 is an explicit off, which returns HTTP 400 when the template cannot honor it (see [Reasoning](#reasoning));
-`/v1/messages/count_tokens` gives the same refusal for the same body, and otherwise counts the prompt
-`/v1/messages` submits.
+`/v1/messages/count_tokens` gives the same thinking refusal for the same body. For text-only input it counts the
+prompt `/v1/messages` submits, including output-format template fields. Image inputs currently count rendered
+placeholders without expanding them into the vision tokens generation uses; this is not the final media-token count.
 A request whose last message is the assistant's continues that message instead of opening a new turn, as Messages'
 prefill does. The reply's `content` holds only the continuation, and `usage.input_tokens` and `count_tokens` count
 the prefilled text as input. Without a `thinking` field, or with `{"type": "disabled"}`, the continuation runs with
