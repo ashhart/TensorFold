@@ -1532,7 +1532,7 @@ pub fn listTffp5Files(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
 
         while (true) {
             const name = std.mem.sliceTo(&fd_data.cFileName, 0);
-            if (std.mem.endsWith(u8, name, ".tffp5")) {
+            if (name.len > 0 and name[0] != 0x2e and std.mem.endsWith(u8, name, ".tffp5")) {
                 try out.append(a, try a.dupe(u8, name));
             }
             if (win.FindNextFileA(h, &fd_data) == 0) break;
@@ -1545,7 +1545,7 @@ pub fn listTffp5Files(a: std.mem.Allocator, dir: []const u8) ![][]u8 {
 
         while (std.c.readdir(dp)) |ent| {
             const name = std.mem.sliceTo(&ent.name, 0);
-            if (std.mem.endsWith(u8, name, ".tffp5")) {
+            if (name.len > 0 and name[0] != 0x2e and std.mem.endsWith(u8, name, ".tffp5")) {
                 try out.append(a, try a.dupe(u8, name));
             }
         }
