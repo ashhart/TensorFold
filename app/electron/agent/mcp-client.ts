@@ -12,7 +12,8 @@ import { SECRET_MASK } from './security'
 import { connectMcpHttp, type McpHttpHostState } from './mcp-http-host'
 import { mcpHttpUrl } from './mcp-http-config'
 import type { McpHttpDeps } from './mcp-http'
-import { assertListPageBudget, coalesceMcpCatalog, redactMcpConfig } from './mcp-host-utils'
+import { assertListPageBudget, redactMcpConfig } from './mcp-host-utils'
+import { refreshMcpCatalog, refreshMcpDiscovery, type McpDiscoveryScope } from './mcp-discovery'
 export { assertListPageBudget } from './mcp-host-utils'
 import type {
   McpPromptDefinition,
@@ -39,6 +40,7 @@ interface PendingRequest {
   resolve: (value: any) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
+  cleanup?: () => void
 }
 
 interface ClientState extends McpHttpHostState {
@@ -122,9 +124,7 @@ export class McpHost {
   async refresh(id: string): Promise<McpServerRuntime> {
     const state = this.clients.get(id)
     if (!state || state.runtime.status !== 'connected') return this.connect(id)
-    await this.refreshTools(state)
-    await this.refreshResources(state)
-    await this.refreshPrompts(state)
+    await refreshMcpDiscovery(state, this.httpDeps.discovery, (scope) => this.refreshCatalogs(state, scope))
     return state.runtime
   }
 
@@ -147,6 +147,7 @@ export class McpHost {
   }
 
   async callTool(callName: string, args: Record<string, any>, signal?: AbortSignal): Promise<McpToolCallResult> {
+    if (signal?.aborted) throw new Error('tools/call cancelled.')
     const tool = this.toolDefinitions().find((candidate) => candidate.callName === callName)
     if (!tool) throw new Error(`MCP tool not found: ${callName}`)
     const state = await this.ensureConnected(tool.serverId)
@@ -249,7 +250,7 @@ export class McpHost {
     const config = state.config
     if (config.transport === 'streamable_http') return connectMcpHttp(state, this.httpDeps,
       () => this.assertLaunchCurrent(state, fingerprint, generation),
-      async () => { await this.refreshTools(state); await this.refreshResources(state); await this.refreshPrompts(state) },
+      () => refreshMcpDiscovery(state, this.httpDeps.discovery, (scope) => this.refreshCatalogs(state, scope)),
       (message) => this.handleMessage(state, JSON.stringify(message)))
     let finishStartupStderr: (() => void) | undefined
     try {
@@ -300,9 +301,7 @@ export class McpHost {
         serverInfo: isRecord(initialized?.serverInfo) ? initialized.serverInfo as { name?: string; version?: string } : null,
       }
       await this.notify(state, 'notifications/initialized')
-      await this.refreshTools(state)
-      await this.refreshResources(state)
-      await this.refreshPrompts(state)
+      await refreshMcpDiscovery(state, this.httpDeps.discovery, (scope) => this.refreshCatalogs(state, scope))
       this.assertLaunchCurrent(state, fingerprint, generation)
       finishStartupStderr()
       state.runtime = {
@@ -324,11 +323,17 @@ export class McpHost {
     }
   }
 
-  private refreshTools(state: ClientState) { return coalesceMcpCatalog(state, 'tools', () => this.loadTools(state)) }
-  private refreshResources(state: ClientState) { return coalesceMcpCatalog(state, 'resources', () => this.loadResources(state)) }
-  private refreshPrompts(state: ClientState) { return coalesceMcpCatalog(state, 'prompts', () => this.loadPrompts(state)) }
+  private async refreshCatalogs(state: ClientState, scope?: McpDiscoveryScope) {
+    await this.refreshTools(state, scope)
+    await this.refreshResources(state, scope)
+    await this.refreshPrompts(state, scope)
+  }
 
-  private async loadTools(state: ClientState) {
+  private refreshTools(state: ClientState, scope?: McpDiscoveryScope) { return refreshMcpCatalog(state, 'tools', this.httpDeps.discovery, scope, (active) => this.loadTools(state, active)) }
+  private refreshResources(state: ClientState, scope?: McpDiscoveryScope) { return refreshMcpCatalog(state, 'resources', this.httpDeps.discovery, scope, (active) => this.loadResources(state, active)) }
+  private refreshPrompts(state: ClientState, scope?: McpDiscoveryScope) { return refreshMcpCatalog(state, 'prompts', this.httpDeps.discovery, scope, (active) => this.loadPrompts(state, active)) }
+
+  private async loadTools(state: ClientState, scope?: McpDiscoveryScope) {
     if (!serverSupports(state, 'tools')) {
       state.runtime = { ...state.runtime, tools: [] }
       return
@@ -340,18 +345,21 @@ export class McpHost {
     let page = 0
     do {
       assertListPageBudget(state.config.name, 'tools/list', ++page, cursor, seenCursors)
-      const result = await this.request(state, 'tools/list', cursor ? { cursor } : undefined)
+      const result = await this.request(state, 'tools/list', cursor ? { cursor } : undefined, REQUEST_TIMEOUT_MS, scope?.signal,
+        scope ? (bytes) => scope.chargeBytes(bytes) : undefined)
       for (const tool of Array.isArray(result?.tools) ? result.tools : []) {
         const name = String(tool?.name ?? '').trim()
         if (!name) continue
-        tools.push(normalizeTool(state.config, tool, name, tools.length, usedCallNames))
+        const normalized = normalizeTool(state.config, tool, name, tools.length, usedCallNames)
+        scope?.retain(normalized)
+        tools.push(normalized)
       }
       cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined
     } while (cursor)
     state.runtime = { ...state.runtime, tools, lastError: null }
   }
 
-  private async loadResources(state: ClientState) {
+  private async loadResources(state: ClientState, scope?: McpDiscoveryScope) {
     if (!serverSupports(state, 'resources')) {
       state.runtime = { ...state.runtime, resources: [] }
       return
@@ -362,17 +370,21 @@ export class McpHost {
     let page = 0
     do {
       assertListPageBudget(state.config.name, 'resources/list', ++page, cursor, seenCursors)
-      const result = await this.request(state, 'resources/list', cursor ? { cursor } : undefined)
+      const result = await this.request(state, 'resources/list', cursor ? { cursor } : undefined, REQUEST_TIMEOUT_MS, scope?.signal,
+        scope ? (bytes) => scope.chargeBytes(bytes) : undefined)
       for (const resource of Array.isArray(result?.resources) ? result.resources : []) {
         const normalized = normalizeMcpResource(state.config, resource, resources.length)
-        if (normalized) resources.push(normalized)
+        if (normalized) {
+          scope?.retain(normalized)
+          resources.push(normalized)
+        }
       }
       cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined
     } while (cursor)
     state.runtime = { ...state.runtime, resources, lastError: null }
   }
 
-  private async loadPrompts(state: ClientState) {
+  private async loadPrompts(state: ClientState, scope?: McpDiscoveryScope) {
     if (!serverSupports(state, 'prompts')) {
       state.runtime = { ...state.runtime, prompts: [] }
       return
@@ -383,34 +395,43 @@ export class McpHost {
     let page = 0
     do {
       assertListPageBudget(state.config.name, 'prompts/list', ++page, cursor, seenCursors)
-      const result = await this.request(state, 'prompts/list', cursor ? { cursor } : undefined)
+      const result = await this.request(state, 'prompts/list', cursor ? { cursor } : undefined, REQUEST_TIMEOUT_MS, scope?.signal,
+        scope ? (bytes) => scope.chargeBytes(bytes) : undefined)
       for (const prompt of Array.isArray(result?.prompts) ? result.prompts : []) {
         const normalized = normalizeMcpPrompt(state.config, prompt, prompts.length)
-        if (normalized) prompts.push(normalized)
+        if (normalized) {
+          scope?.retain(normalized)
+          prompts.push(normalized)
+        }
       }
       cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined
     } while (cursor)
     state.runtime = { ...state.runtime, prompts, lastError: null }
   }
 
-  private request(state: ClientState, method: string, params?: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS, signal?: AbortSignal): Promise<any> {
+  private request(state: ClientState, method: string, params?: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS, signal?: AbortSignal, onBytes?: (count: number) => void): Promise<any> {
     if (state.http) {
       const generation = state.generation
-      return state.http.request(method, params, timeoutMs, signal).then((value) => {
+      return state.http.request(method, params, timeoutMs, signal, onBytes).then((value) => {
         if (state.generation !== generation) throw new Error('MCP configuration changed during the request.')
         return value
       })
     }
+    if (signal?.aborted) return Promise.reject(new Error(`${method} cancelled.`))
     if (!state.proc || !state.proc.stdin.writable) return Promise.reject(new Error(`${state.config.name} is not running.`))
     const id = state.nextId++
     const message: Record<string, unknown> = { jsonrpc: '2.0', id, method }
     if (params !== undefined) message.params = params
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        state.pending.delete(id)
-        reject(new Error(`${method} timed out after ${Math.round(timeoutMs / 1000)}s.`))
-      }, timeoutMs)
-      state.pending.set(id, { resolve, reject, timer })
+      const abort = () => {
+        const pending = this.removePending(state, id); if (!pending) return
+        pending.reject(new Error(`${method} cancelled.`))
+        this.notify(state, 'notifications/cancelled', { requestId: id, reason: 'Client stopped waiting.' })
+      }
+      const cleanup = () => signal?.removeEventListener('abort', abort)
+      const timer = setTimeout(() => this.removePending(state, id)?.reject(new Error(`${method} timed out after ${Math.round(timeoutMs / 1000)}s.`)), timeoutMs)
+      state.pending.set(id, { resolve, reject, timer, cleanup })
+      signal?.addEventListener('abort', abort, { once: true })
       state.proc!.stdin.write(`${JSON.stringify(message)}\n`, 'utf8')
     })
   }
@@ -460,10 +481,8 @@ export class McpHost {
     }
 
     if (message.id != null && (message.result !== undefined || message.error !== undefined)) {
-      const pending = state.pending.get(message.id)
+      const pending = this.removePending(state, message.id)
       if (!pending) return
-      clearTimeout(pending.timer)
-      state.pending.delete(message.id)
       if (message.error) pending.reject(new Error(message.error?.message || JSON.stringify(message.error)))
       else pending.resolve(message.result)
       return
@@ -546,12 +565,14 @@ export class McpHost {
     }
   }
 
+  private removePending(state: ClientState, id: JsonRpcId): PendingRequest | undefined {
+    const pending = state.pending.get(id)
+    if (!pending) return
+    state.pending.delete(id); clearTimeout(pending.timer); pending.cleanup?.()
+    return pending
+  }
   private rejectAll(state: ClientState, error: Error) {
-    for (const pending of state.pending.values()) {
-      clearTimeout(pending.timer)
-      pending.reject(error)
-    }
-    state.pending.clear()
+    for (const [id, pending] of state.pending) { this.removePending(state, id); pending.reject(error) }
   }
 
   private stopState(state: ClientState) {
