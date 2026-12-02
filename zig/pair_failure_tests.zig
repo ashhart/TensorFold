@@ -215,3 +215,96 @@ test "pair failure: host-sync idle requests and the final publication guard obse
     try t.expect(p.failed.load(.acquire));
     try t.expectEqual(@as(?anyerror, error.TpPeerSilent), p.sync.failure);
 }
+
+/// The request-ack wait's clock in a test: real time, or a fake one that raises a notice or an ack from a sleep.
+const Ack = struct {
+    var fake_ns: u64 = 0;
+    var sleeps: usize = 0;
+    var at: usize = 0; // the sleep that acts, zero for none
+    var word: ?*u64 = null; // set: that sleep stores rank 1's ack; unset: it raises the peer-down notice
+    const Real = struct {
+        pub const now = fabric.words.checkedNowNs;
+        pub const pause = fabric.words.pause;
+    };
+    const Fake = struct {
+        pub fn now() error{ClockUnavailable}!u64 {
+            fake_ns += std.time.ns_per_us;
+            return fake_ns;
+        }
+        pub fn pause(_: u64) void {
+            sleeps += 1;
+            if (sleeps != at) return;
+            if (word) |w| @atomicStore(u64, w, (1 << 1) | 1, .release) else fake.why = "the other end said goodbye";
+        }
+    };
+    fn reset(act_at: usize, w: ?*u64) void {
+        fake_ns = 0;
+        sleeps = 0;
+        at = act_at;
+        word = w;
+    }
+    /// This thread's CPU time: other tests' threads don't count.
+    fn cpuNs() u64 {
+        var ts: std.c.timespec = undefined;
+        _ = std.c.clock_gettime(.THREAD_CPUTIME_ID, &ts);
+        return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+    }
+};
+
+test "pair failure: rank 0's request-ack wait sleeps between polls and keeps its bound" {
+    fake.reset(fabric.mcdma_abi.thunderbolt);
+    const ep = try fake.endpoint(fake.cx);
+    defer ep.deinit();
+    var win: [64]u8 align(64) = @splat(0);
+    var p = pair(ep, &win);
+    p.req = 1;
+    const c0 = Ack.cpuNs();
+    const t0 = try fabric.words.checkedNowNs();
+    try t.expectError(error.TpPeerSilent, request_wait.ackWith(Ack.Real, &p, 0, 200 * std.time.ns_per_ms));
+    const wall = (try fabric.words.checkedNowNs()) - t0;
+    try t.expect(wall >= 200 * std.time.ns_per_ms);
+    // a wait that never sleeps spends the whole bound on one core
+    try t.expect(Ack.cpuNs() - c0 < wall / 4);
+    try t.expectEqualStrings("TpPeerSilent", p.failureName().?);
+    try t.expectEqual(@as(usize, 0), fake.n);
+}
+
+test "pair failure: a peer-down notice ends rank 0's request-ack wait at once, asleep or not" {
+    fake.reset(fabric.mcdma_abi.thunderbolt);
+    const ep = try fake.endpoint(fake.cx);
+    defer ep.deinit();
+    var win: [64]u8 align(64) = @splat(0);
+    var p = pair(ep, &win);
+    p.req = 1;
+    Ack.reset(3, null); // the third sleep raises the notice
+    try t.expectError(error.TpPeerSilent, request_wait.ackWith(Ack.Fake, &p, 0, 300 * std.time.ns_per_s));
+    try t.expectEqual(@as(usize, 3), Ack.sleeps);
+    try t.expectEqualStrings("TpPeerSilent", p.failureName().?);
+    var q = pair(ep, &win);
+    q.req = 1;
+    const began = try fabric.words.checkedNowNs();
+    try t.expectError(error.TpPeerSilent, request_wait.ack(&q, 0));
+    try t.expect((try fabric.words.checkedNowNs()) - began < 100 * std.time.ns_per_ms);
+    try t.expectEqualStrings("TpPeerSilent", q.failureName().?);
+    try t.expectEqual(@as(usize, 0), fake.n);
+}
+
+test "pair failure: rank 1's answer still ends rank 0's request-ack wait, before or during its sleeps" {
+    fake.reset(fabric.mcdma_abi.thunderbolt);
+    const ep = try fake.endpoint(fake.cx);
+    defer ep.deinit();
+    var win: [64]u8 align(64) = @splat(0);
+    const word: *u64 = @ptrCast(&win);
+    var p = pair(ep, &win);
+    p.req = 1;
+    word.* = (1 << 1) | 1;
+    try t.expect(try request_wait.ack(&p, 0));
+    word.* = 1 << 1; // rank 1 could not restore the resume state
+    try t.expect(!try request_wait.ack(&p, 0));
+    word.* = 0;
+    Ack.reset(2, word); // the answer lands during the second sleep
+    try t.expect(try request_wait.ackWith(Ack.Fake, &p, 0, 300 * std.time.ns_per_s));
+    try t.expectEqual(@as(usize, 2), Ack.sleeps);
+    try t.expect(p.failureName() == null);
+    try t.expect(!p.failed.load(.acquire));
+}
