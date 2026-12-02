@@ -194,7 +194,7 @@ pub const Found = struct {
 pub fn canFusePair(a: Found, b: Found) bool {
     if (a.shard_idx != b.shard_idx) return false;
     if (a.tfq3.k != b.tfq3.k or a.tfq3.bits != b.tfq3.bits) return false;
-    const expected_sc: u32 = a.sc_off + (a.tfq3.n / 128) * (a.tfq3.k / 128);
+    const expected_sc: u64 = @as(u64, a.sc_off) + @as(u64, a.tfq3.n / 128) * @as(u64, a.tfq3.k / 128);
     if (b.sc_off != expected_sc) return false;
     return b.word_off == a.word_off + a.word_count;
 }
@@ -303,15 +303,21 @@ pub const Store = struct {
             if (hdr.off_scales % page_size != 0 or hdr.off_weights % page_size != 0) return error.Tfq3Unaligned;
             if (hdr.off_meta < @sizeOf(TfpnHeader)) return error.Tfq3BadBounds;
 
+            const meta_off_file: usize = @intCast(hdr.off_meta);
             const meta_bytes = @as(usize, hdr.num_tensors) * @sizeOf(TfpnTensorMeta);
-            const meta_end = @as(usize, @intCast(hdr.off_meta)) + meta_bytes;
             const sc_off_file: usize = @intCast(hdr.off_scales);
+            const wt_off_file: usize = @intCast(hdr.off_weights);
+            if (meta_off_file > sc_off_file or meta_bytes > sc_off_file - meta_off_file or
+                sc_off_file > wt_off_file or hdr.total_scale_halfs > (wt_off_file - sc_off_file) / 2 or
+                wt_off_file > mf.bytes.len or hdr.total_weight_words > (mf.bytes.len - wt_off_file) / 4)
+            {
+                return error.Tfq3BadBounds;
+            }
             const sc_bytes = @as(usize, @intCast(hdr.total_scale_halfs)) * 2;
             const sc_map_len = align16K(@max(sc_bytes, page_size));
-            const wt_off_file: usize = @intCast(hdr.off_weights);
             const wt_bytes = @as(usize, @intCast(hdr.total_weight_words)) * 4;
             const wt_map_len = align16K(@max(wt_bytes, page_size));
-            if (meta_end > sc_off_file or sc_off_file + sc_map_len > wt_off_file or wt_off_file + wt_map_len > mf.bytes.len) {
+            if (sc_map_len > wt_off_file - sc_off_file or wt_map_len > mf.bytes.len - wt_off_file) {
                 return error.Tfq3BadBounds;
             }
 
@@ -329,7 +335,7 @@ pub const Store = struct {
                 const expected_wd: u64 = @as(u64, m.R / 16) * @as(u64, m.C / 128) * @as(u64, m.b_bits * 2) * 32;
                 if (m.word_count != expected_wd) return error.Tfq3BadTensorMeta;
                 if (@as(u64, m.sc_off) + expected_sc > hdr.total_scale_halfs) return error.Tfq3BadBounds;
-                if (m.word_off + m.word_count > hdr.total_weight_words) return error.Tfq3BadBounds;
+                if (m.word_off > hdr.total_weight_words or m.word_count > hdr.total_weight_words - m.word_off) return error.Tfq3BadBounds;
             }
 
             const sc_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + sc_off_file, sc_map_len);
