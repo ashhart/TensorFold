@@ -48,7 +48,7 @@ test "depth production encoder records raw fold and the unchanged merge with exa
     k.merge = .{ .id = @ptrFromInt(103) };
     const meta = attn.RowMeta{ .pos = ref(1), .seg_of = ref(2), .segs = ref(3), .prompt_segs = ref(4) };
     const l = p.Layer.global(131072);
-    for ([_]u32{ 8191, 8192, 16383, 16384, 32767, 65535 }) |pos| {
+    for ([_]u32{ 1023, 2047, 4095, 7167, 8191, 8192, 16383, 16384, 32767, 65535 }) |pos| {
         var r: Record = .{};
         const stride = p.slotsFor(l, @as(usize, pos) + 1);
         try t.expect(attn.attendDepth(&k, &r, .{ .decode = true, .original = true, .segments = 1 }, .{ .rows = 1, .last_pos = pos }, l, stride, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
@@ -81,7 +81,7 @@ test "depth production encoder records raw fold and the unchanged merge with exa
         }
     }
     var r: Record = .{};
-    try t.expect(!attn.attendDepth(&k, &r, .{ .decode = true, .original = true, .segments = 1 }, .{ .rows = 1, .last_pos = 2047 }, l, 1, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
+    try t.expect(!attn.attendDepth(&k, &r, .{ .decode = true, .original = true, .segments = 1 }, .{ .rows = 1, .last_pos = 1022 }, l, 1, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
     try t.expectEqual(@as(usize, 0), r.used);
 }
 
@@ -92,7 +92,7 @@ test "depth production request admits a pending single-row verification with the
     k.merge = .{ .id = @ptrFromInt(103) };
     const meta = attn.RowMeta{ .pos = ref(1), .seg_of = ref(2), .segs = ref(3), .prompt_segs = ref(4) };
     const layer = p.Layer.global(65536);
-    for ([_]u32{ 8191, 16383, 16384, 32767 }) |pos| {
+    for ([_]u32{ 1023, 2047, 4095, 7167, 8191, 16383, 16384, 32767 }) |pos| {
         var record: Record = .{};
         const request = attn.depth.Request{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 };
         const stride = p.slotsFor(layer, @as(usize, pos) + 1);
@@ -113,7 +113,9 @@ test "depth production request rejects prefill drafts batched and non-original r
         .{ .request = .{ .decode = false, .pending_rows = 1, .original = false, .segments = 1 } },
         .{ .request = .{ .decode = false, .pending_rows = 1, .original = true, .segments = 2 } },
         .{ .request = served, .rows = 2 },
-        .{ .request = served, .pos = 2047 },
+        .{ .request = served, .pos = 1022 },
+        .{ .request = .{ .decode = false, .pending_rows = 2, .original = true, .segments = 1 }, .rows = 2 },
+        .{ .request = .{ .decode = false, .pending_rows = 16, .original = true, .segments = 1 }, .rows = 16 },
         .{ .request = served, .pos = 65536 },
         .{ .request = served, .capacity = 31 },
     };

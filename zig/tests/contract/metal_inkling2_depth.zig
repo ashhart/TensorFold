@@ -11,8 +11,9 @@ const g = contract.gates;
 const Mutation = enum { none, drop_last, empty_fold };
 const frozen = @embedFile("baselines/inkling2_depth_prompt_main.metal.txt");
 const shapes = blk: {
-    var result: [12]c.Shape = undefined;
-    for ([_]usize{ 1023, 1024, 1025, 2048, 8191, 8192, 8193, 16383, 16384, 16385, 32768, 65536 }, &result) |k, *s| s.* = .{ .rows = 1, .n = 24 * 128, .k = k };
+    const keys = [_]usize{ 1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 7167, 7168, 7169, 8191, 8192, 8193, 16383, 16384, 16385, 32768, 65536 };
+    var result: [keys.len]c.Shape = undefined;
+    for (keys, &result) |k, *s| s.* = .{ .rows = 1, .n = 24 * 128, .k = k };
     break :blk result;
 };
 fn depth(_: c.Shape) usize {
@@ -92,6 +93,8 @@ pub const Probe = struct {
         if (fill == .nonfinite) s.rows = 1;
         if (s.rows != 1 or s.k == 0 or s.k > 65536) return false;
         if (!try p.base.prepare(s, fill, seed)) return false;
+        const old = try plan.attend(.{ .rows = 1, .last_pos = @intCast(s.k - 1) }, p.base.layer, plan.slotsFor(p.base.layer, s.k), 0);
+        if (old.path != .prompt) return error.DepthReferencePathChanged;
         p.po = try p.rig.scratch(24 * 64 * 128 * 4);
         p.pml = try p.rig.scratch(24 * 64 * 8);
         if (p.empty) {
@@ -103,10 +106,15 @@ pub const Probe = struct {
     pub fn run(p: *Probe) !void {
         const b = &p.base;
         const stride = plan.slotsFor(b.layer, b.shape.k);
-        const launch = host.depth.geometry(@intCast(b.shape.k - 1), stride, 64) orelse return error.DepthGeometry;
+        const rows = plan.Rows{ .rows = 1, .last_pos = @intCast(b.shape.k - 1) };
+        const selected = if (b.shape.k < host.depth.min_context)
+            host.depth.geometry(rows.last_pos, stride, 64)
+        else
+            host.depth.selectServed(.{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 }, rows, b.layer, stride, 64);
+        const launch = selected orelse return error.DepthGeometry;
         const pipes = .{ .depth_raw = p.raw, .depth_fold = p.fold, .merge = b.merge };
         const pass = p.rig.begin();
-        host.encodeDepth(&pipes, pass.e, .{ .rows = 1, .last_pos = @intCast(b.shape.k - 1) }, b.layer, launch, .{ .pos = hr(b.meta[0]), .seg_of = hr(b.meta[1]), .segs = hr(b.meta[2]) }, hr(b.refs[0]), .{ .k = hr(b.refs[1]), .v = hr(b.refs[2]) }, hr(b.refs[3]), hr(b.refs[4]), hr(p.po), hr(p.pml), hr(b.refs[5]), hr(b.refs[6]), hr(b.out[0]));
+        host.encodeDepth(&pipes, pass.e, rows, b.layer, launch, .{ .pos = hr(b.meta[0]), .seg_of = hr(b.meta[1]), .segs = hr(b.meta[2]) }, hr(b.refs[0]), .{ .k = hr(b.refs[1]), .v = hr(b.refs[2]) }, hr(b.refs[3]), hr(b.refs[4]), hr(p.po), hr(p.pml), hr(b.refs[5]), hr(b.refs[6]), hr(b.out[0]));
         try p.rig.finish(pass);
     }
     fn packedBytes(p: *Probe, into: *std.ArrayList(u8), po: rig_.Ref, ml: rig_.Ref, stride: usize) ![]const u8 {
