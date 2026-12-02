@@ -185,7 +185,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: the start-CLI Ctrl-C test for deferred downloads works when the test runner was started with SIGINT ignored (#5650).
 
-- Tests: the Hy4-flash NVFP4 weights host test asserts its expected BF16 rejection instead of printing it as a mismatch (#5649).
+- Tests: the Hunyuan-4 Flash NVFP4 weights host test asserts its expected BF16 rejection instead of printing it as a mismatch (#5649).
 
 - CUDA: Flash Next's `FZ_` switches take exactly `0` or `1`, and malformed `TF_FLASHNEXT_*` settings are refused at startup by name with their accepted forms, before the loader takes a stream (#3512).
 
@@ -219,7 +219,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen3.5 on CUDA: DFlash2 drafting with ModelOpt `.ql` heads splits a hold of 18 or more streams into frames under the fused 256-row limit, so those streams get drafts instead of a refusal; drafted tokens match plain decoding (#4682). Thanks to @devopsfortunato.
 
-- Hy4-flash CUDA gains paged sparse-indexer kernels with causal selection, exact pooled-score paging contracts and 43 planted controls (#5095). Thanks to @GrgaPalcic.
+- Hunyuan-4 Flash CUDA gains paged sparse-indexer kernels with causal selection, exact pooled-score paging contracts and 43 planted controls (#5095). Thanks to @GrgaPalcic.
 
 - Server: a list of strings in `chat_template_kwargs.hidden_tools` now reaches the chat template as `hidden_tools`, so a template that filters its tool block by it shows only the chosen schemas; templates that do not read it render as before (#5537). Thanks to @hieulengoc.
 
@@ -239,7 +239,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: `zig build test-metal-compile` now runs in pull-request macOS CI and compiles every runtime Metal source with its loader's options and defines; exact host provenance rejects unregistered exports, wrong compiler options or altered prefixes, with a planted duplicate-attribute compiler failure (#5347, refs #4593).
 
-- Hy4 Flash CUDA gains paged absorbed MLA and C1/C2 kernels with exact paging/indexed-list contracts and five-SM launch records (#5109). Thanks to @GrgaPalcic.
+- Hunyuan-4 Flash CUDA gains paged absorbed MLA and C1/C2 kernels with exact paging/indexed-list contracts and five-SM launch records (#5109). Thanks to @GrgaPalcic.
 
 - Tests: the Qwen27 mixed-input Metal byte checks now run their 2,048-row cases on GPUs without tensor units too (#5587, fixes #2940).
 
