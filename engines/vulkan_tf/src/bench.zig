@@ -207,6 +207,7 @@ pub fn runBenchEx(a: std.mem.Allocator, ctx: *gpu.Context, dump_isa: bool) !u8 {
     var p_wmma_q4: ?gpu.Pipeline = null;
     var p_wmma_qk4: ?gpu.Pipeline = null;
     var p_wmma_bf16: ?gpu.Pipeline = null;
+    var wmma_bf16_native = false;
     if (ctx.caps.has_wmma_fp16_f32) {
         const spv_nn = try kmath.buildGemmWmmaF16NN(a);
         defer a.free(spv_nn);
@@ -228,9 +229,19 @@ pub fn runBenchEx(a: std.mem.Allocator, ctx: *gpu.Context, dump_isa: bool) !u8 {
         defer a.free(spv_wqk4);
         p_wmma_qk4 = ctx.createPipeline(spv_wqk4, "gemm_wmma_qk4", true) catch null;
 
-        const spv_wbf = try kmath.buildGemmWmmaBf16(a);
-        defer a.free(spv_wbf);
-        p_wmma_bf16 = ctx.createPipeline(spv_wbf, "gemm_wmma_bf16", true) catch null;
+        if (ctx.caps.has_wmma_bf16_f32) {
+            const spv_wbf_nat = try kmath.buildGemmWmmaBf16Native(a);
+            defer a.free(spv_wbf_nat);
+            if (ctx.createPipeline(spv_wbf_nat, "gemm_wmma_bf16_native", true)) |pipe| {
+                p_wmma_bf16 = pipe;
+                wmma_bf16_native = true;
+            } else |_| {}
+        }
+        if (p_wmma_bf16 == null) {
+            const spv_wbf = try kmath.buildGemmWmmaBf16(a);
+            defer a.free(spv_wbf);
+            p_wmma_bf16 = ctx.createPipeline(spv_wbf, "gemm_wmma_bf16", true) catch null;
+        }
     }
     defer if (p_wmma_nn) |pw| ctx.destroyPipeline(pw);
     defer if (p_wmma_nt) |pw| ctx.destroyPipeline(pw);
@@ -269,7 +280,7 @@ pub fn runBenchEx(a: std.mem.Allocator, ctx: *gpu.Context, dump_isa: bool) !u8 {
         if (!try benchWmmaQk4(a, ctx, pwqk, 256, 4096, 4096)) failures += 1;
     }
     if (p_wmma_bf16) |pwbf| {
-        if (!try benchWmmaBf16(a, ctx, pwbf, 256, 4096, 4096)) failures += 1;
+        if (!try benchWmmaBf16(a, ctx, pwbf, wmma_bf16_native, 256, 4096, 4096)) failures += 1;
     }
 
     // 7. Zero-copy VK_EXT_external_memory_host verification + Dedicated DMA Transfer Queue bandwidth.
@@ -1960,7 +1971,7 @@ fn benchWmmaQ4Only(a: std.mem.Allocator, ctx: *gpu.Context, p_wmma_q4: gpu.Pipel
     return ok;
 }
 
-fn benchWmmaBf16(a: std.mem.Allocator, ctx: *gpu.Context, p_wmma_bf16: gpu.Pipeline, m: u32, n: u32, k: u32) !bool {
+fn benchWmmaBf16(a: std.mem.Allocator, ctx: *gpu.Context, p_wmma_bf16: gpu.Pipeline, is_native: bool, m: u32, n: u32, k: u32) !bool {
     var rng = samp.Rng.init(0xBF16_0256);
     const a_elems: usize = @as(usize, m) * k;
     const b_elems: usize = @as(usize, n) * k;
@@ -1968,7 +1979,7 @@ fn benchWmmaBf16(a: std.mem.Allocator, ctx: *gpu.Context, p_wmma_bf16: gpu.Pipel
 
     const a_host = try a.alloc(u16, a_elems);
     defer a.free(a_host);
-    for (a_host) |*v| v.* = f32ToF16Bits(randF32(&rng, -0.5, 0.5));
+    for (a_host) |*v| v.* = if (is_native) f32ToBf16(randF32(&rng, -0.5, 0.5)) else f32ToF16Bits(randF32(&rng, -0.5, 0.5));
 
     const b_host = try a.alloc(u16, b_elems);
     defer a.free(b_host);
@@ -2037,7 +2048,7 @@ fn benchWmmaBf16(a: std.mem.Allocator, ctx: *gpu.Context, p_wmma_bf16: gpu.Pipel
         const nr: usize = if (si == 63) n - 1 else (si * 193 + 11) % n;
         var acc: f64 = 0.0;
         for (0..k) |kk| {
-            const av: f64 = f16BitsToF32(a_host[mr * k + kk]);
+            const av: f64 = if (is_native) bf16ToF32(a_host[mr * k + kk]) else f16BitsToF32(a_host[mr * k + kk]);
             const bv: f64 = bf16ToF32(b_host[nr * k + kk]);
             acc += av * bv;
         }
