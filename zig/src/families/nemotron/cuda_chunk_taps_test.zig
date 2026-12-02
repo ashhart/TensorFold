@@ -317,14 +317,13 @@ test "chunk post: unread no-tap chunk returns before chunkPost at stop" {
     try rig.init(a, 6, 16);
     defer rig.deinit();
     rig.ff.n_draft_taps = 0; // NO requested taps (init pre-arms six taps at layer 5 - zero it)
-    rig.ff.unread = true;    // the unread final chunk
+    rig.ff.unread = true; // the unread final chunk
     const rows = 4;
     try rig.chunkDrive(rows, 20);
-    // blocks = dense, moe, moe; no taps => stop = lastState = 0. main parity: the loop
-    // returns BEFORE chunkPost at stop (block 0); later blocks are never visited.
-    try std.testing.expectEqual(@as(u32, 1), rig.ff.pre_visits[0]);  // block 0 pre ran
+    // Blocks dense, moe, moe with no taps stop at block 0: the loop returns before chunkPost there, as on main.
+    try std.testing.expectEqual(@as(u32, 1), rig.ff.pre_visits[0]); // block 0 pre ran
     try std.testing.expectEqual(@as(u32, 0), rig.ff.post_visits[0]); // chunkPost skipped at stop (the ask)
-    try std.testing.expectEqual(@as(u32, 0), rig.ff.pre_visits[2]);  // never reached
+    try std.testing.expectEqual(@as(u32, 0), rig.ff.pre_visits[2]); // never reached
     try std.testing.expectEqual(@as(u32, 0), rig.ff.post_visits[2]); // never reached
 }
 
@@ -346,10 +345,9 @@ test "chunk post: unread taps-at-stop stops after block-1 post" {
         rig.rec.r[m * D + i] = rBits(1, pos + m);
     };
     try rig.chunkDrive(rows, pos);
-    // blocks = dense, moe, moe; taps all at 1 => stop = 1. chunkPost runs once at stop (the
-    // taps fire there), block 2 is never visited, chunkFinish never runs.
+    // Taps all at 1 stop at block 1: chunkPost runs once there for the taps; block 2 and chunkFinish never run.
     try std.testing.expectEqual(@as(u32, 1), rig.ff.post_visits[1]); // chunkPost ran at stop
-    try std.testing.expectEqual(@as(u32, 0), rig.ff.pre_visits[2]);  // block 2 never visited
+    try std.testing.expectEqual(@as(u32, 0), rig.ff.pre_visits[2]); // block 2 never visited
     try std.testing.expectEqual(@as(u32, 0), rig.ff.post_visits[2]);
-    try std.testing.expectEqual(@as(u32, 0), rig.ff.finish_visits);  // head/sample never ran
+    try std.testing.expectEqual(@as(u32, 0), rig.ff.finish_visits); // head/sample never ran
 }

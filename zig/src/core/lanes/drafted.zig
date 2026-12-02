@@ -11,7 +11,6 @@ const dp = @import("drafted_profile.zig");
 const profileOn = dp.profileOn;
 const profileNow = dp.profileNow;
 const profStart = dp.profStart; // a gated section's start: the clock is read only when TF_ROUND_PROFILE is set
-const draft_stats = &dp.draft_stats;
 const profile = &dp.profile;
 const profile_depths = &dp.profile_depths;
 const profile_offers_at = &dp.profile_offers_at;
@@ -330,66 +329,7 @@ pub const Drafted = struct {
         if (windows.len != x.windows.items.len) return error.WindowMismatch;
         for (windows, x.windows.items) |w, v| if (w.stream != v.stream) return error.WindowMismatch;
 
-        // Count draft statistics if enabled (the gate reads the env ONCE, lazily)
-        if (dp.draft_stats_env == null) dp.draft_stats_env = (@import("sys").environment.read(bool, "TF_DRAFT_STATS", false) catch false);
-        if (dp.draft_stats_env.?) {
-            // Only count when lengths match (same as existing error handling)
-            if (windows.len == paths.len) {
-                _ = draft_stats.rounds.fetchAdd(1, .monotonic);
-                var draft_rounds_inc: u64 = 0;
-
-                var offered_sum: u64 = 0;
-                var kept_sum: u64 = 0;
-                var held_max: u64 = 0;
-                var kept_max: u64 = 0;
-
-                for (windows, paths) |w, p| {
-                    if (w.held > 0) {
-                        draft_rounds_inc = 1;
-                        offered_sum += w.held;
-                        // p.len includes the pending row (row 0): only rows > 0 are kept drafts, worth p.len - 1
-                        kept_sum += if (p.len > 0) p.len - 1 else 0;
-                        held_max = @max(held_max, w.held);
-                        kept_max = @max(kept_max, if (p.len > 0) p.len - 1 else 0);
-                    }
-                }
-
-                _ = draft_stats.draft_rounds.fetchAdd(draft_rounds_inc, .monotonic);
-                _ = draft_stats.offered.fetchAdd(offered_sum, .monotonic);
-                _ = draft_stats.kept.fetchAdd(kept_sum, .monotonic);
-                if (held_max > 0) {
-                    _ = draft_stats.held_max.store(held_max, .monotonic);
-                    _ = draft_stats.kept_max.store(kept_max, .monotonic);
-                }
-
-                // Print stats every 64 rounds
-                const rounds_now = draft_stats.rounds.load(.monotonic);
-                if (rounds_now % 64 == 0) {
-                    const draft_rounds_now = draft_stats.draft_rounds.load(.monotonic);
-                    const offered_now = draft_stats.offered.load(.monotonic);
-                    const kept_now = draft_stats.kept.load(.monotonic);
-                    const held_max_now = draft_stats.held_max.load(.monotonic);
-                    const kept_max_now = draft_stats.kept_max.load(.monotonic);
-                    const acceptance = if (offered_now > 0) @as(f64, @floatFromInt(kept_now)) / @as(f64, @floatFromInt(offered_now)) else 0.0;
-                    const per_cycle = @as(f64, @floatFromInt(kept_now)) / @as(f64, @floatFromInt(rounds_now));
-                    std.debug.print("[draft-stats] rounds={d} draft_rounds={d} offered={d} kept={d} held_max={d} kept_max={d} acceptance={d:.3} per_cycle={d:.2}\n", .{ rounds_now, draft_rounds_now, offered_now, kept_now, held_max_now, kept_max_now, acceptance, per_cycle });
-                }
-            }
-        }
-
-        // Debug prints for draft proposals
-        if (dp.draft_debug_env == null) dp.draft_debug_env = (@import("sys").environment.read(bool, "TF_DRAFT_DEBUG", false) catch false);
-        if (dp.draft_debug_env.?) {
-            for (windows, paths) |w, p| {
-                if (w.held > 0) {
-                    const kept_n = p.len;
-                    const max_print: usize = @min(4, kept_n);
-                    std.debug.print("[draft-debug-t] pending={d} kept_n={d} kept[0..{d}]=", .{ w.pending, kept_n, max_print });
-                    for (0..max_print) |ki| std.debug.print("{d} ", .{p[ki]});
-                    std.debug.print("\n", .{});
-                }
-            }
-        }
+        dp.noteKeep(windows, paths);
 
         const t_keep = profStart();
         const kept_r = x.target.keep(x.windows.items, paths);
