@@ -1,4 +1,4 @@
-//! create(T) sites that must apply T's field defaults (D1314), checked from their source on any host.
+//! create(T) sites that must apply T's field defaults, checked from their source on any host.
 const std = @import("std");
 
 pub fn steps(b: *std.Build, test_step: *std.Build.Step) void {

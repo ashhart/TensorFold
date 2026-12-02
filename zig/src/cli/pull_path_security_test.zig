@@ -1,4 +1,4 @@
-//! KP50 hub regressions: EXLR8 path containment and credential reflection/redaction.
+//! Credential hub regressions: EXLR8 path containment and credential reflection/redaction.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const pull = @import("pull.zig");
@@ -93,7 +93,7 @@ fn traversalFixture(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?
     return true;
 }
 
-test "security KP50-1: EXLR8 LFS paths obey snapshotPathOk before filesystem or URL use" {
+test "security: EXLR8 LFS paths obey snapshotPathOk before filesystem or URL use" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -109,7 +109,7 @@ test "security KP50-1: EXLR8 LFS paths obey snapshotPathOk before filesystem or 
     _ = try std.fmt.hexToBytes(&digest, fake.weights_sha_hex);
 
     const stamp = std.Io.Clock.awake.now(io).toNanoseconds();
-    const sandbox = try std.fmt.allocPrint(a, ".tf-pull-kp50-paths-{d}", .{stamp});
+    const sandbox = try std.fmt.allocPrint(a, ".tf-pull-credential-paths-{d}", .{stamp});
     defer std.Io.Dir.cwd().deleteTree(io, sandbox) catch {};
     const names = [_][]const u8{
         "../outside",               "absolute",                           "a/../b",                      "..\\outside",
