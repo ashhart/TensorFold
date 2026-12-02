@@ -176,14 +176,10 @@ pub const Model = struct {
         m.taps = m.dflash2_taps_buf.?.ptr;
     }
     pub fn clearDFlashTaps(m: *Model) void {
-        m.graphs.drop();
         m.taps = 0;
         m.feature_count = 0;
         m.dflash2_active = false;
-        if (m.dflash2_taps_buf) |*buf| {
-            buf.free();
-            m.dflash2_taps_buf = null;
-        }
+        m.graphs.release(&m.dflash2_taps_buf, "the target's DFlash2 tap buffer still had pending readers");
     }
     pub fn tapRowBytes(m: *const Model) usize {
         return tap_layers.len * m.w.c.text.hidden * 2;
@@ -430,12 +426,8 @@ pub const Model = struct {
     }
 
     pub fn clearTaps(m: *Model) void {
-        m.graphs.drop();
         m.s.taps = 0;
-        if (m.taps_buf) |*buf| {
-            buf.free();
-            m.taps_buf = null;
-        }
+        m.graphs.release(&m.taps_buf, "the target's tap buffer still had pending readers");
     }
 
     fn deinitBuffers(m: *Model) void {

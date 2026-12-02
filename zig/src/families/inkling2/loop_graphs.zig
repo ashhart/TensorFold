@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const gc = cuda.graph_cache;
 
 pub const max_graphs = 8;
+/// A topology identity, not a value one: positions, token IDs, tile counts and page tables are staged again every hit.
 pub const Key = struct {
     widths: [16]u8 = @splat(0),
     slots: [16]u8 = @splat(0),
@@ -37,6 +38,15 @@ pub const Graphs = struct {
 
     pub fn drop(g: *Graphs) void {
         if (g.state) |s| s.cache.dropAll();
+    }
+
+    /// As growSlots: the context's pending launches finish, then the graphs that read `buf` and `buf` itself go.
+    pub fn release(g: *Graphs, buf: *?cuda.DeviceBuffer, why: []const u8) void {
+        const b = if (buf.*) |*live| live else return g.drop();
+        cuda.completion.drainContext(b.d, why);
+        g.drop();
+        b.free();
+        buf.* = null;
     }
 
     pub fn deinit(g: *Graphs, gpa: std.mem.Allocator) void {
