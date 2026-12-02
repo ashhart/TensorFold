@@ -248,7 +248,7 @@ pub fn toolPieces(s: *Settings, comptime get: *const fn ([:0]const u8) ?[]const 
 
 /// What every rank must agree on, as bytes the communicator carries.
 pub const Fingerprint = extern struct {
-    layout: u32 = 24, // this struct's version (23, plus keep_seqs)
+    layout: u32 = 25, // this struct's version (24, plus shared_first)
     world: u32,
     rank: u32,
     kv8: u32 = 0,
@@ -277,6 +277,7 @@ pub const Fingerprint = extern struct {
     keep_seqs: u32 = 0, // TF_GLM_KEEP_SEQS: every rank keeps a released slot's sequence alike
     l2pf: [4]u32 = @splat(0), // TF_GLM_L2PF's words: every rank prefetches alike, so none waits on a slower one's windows
     shared_expert: u32 = 1,
+    shared_first: u32 = 0,
     gather_post: u32 = 1,
     bits: u32 = 16 << 8 | 16, // TF_GLM_DENSE_BITS << 8 | TF_GLM_HEAD_BITS: every rank's matmuls read the same codes
     capacity: u64, // tokens a sequence holds
@@ -317,6 +318,7 @@ pub const Fingerprint = extern struct {
         solo,
         l2pf,
         shared_expert,
+        shared_first,
         gather_post,
         bits,
         capacity,
@@ -363,6 +365,7 @@ pub const Fingerprint = extern struct {
             .keep_seqs = @intFromBool(s.keep_seqs),
             .l2pf = s.l2pf.words(),
             .shared_expert = @intFromBool(s.shared_expert),
+            .shared_first = @intFromBool(s.shared_first),
             .gather_post = @intFromBool(s.gather_post),
             .bits = @as(u32, s.dense_bits) << 8 | s.head_bits,
             .capacity = capacity,
@@ -411,6 +414,7 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
             "keep_seqs",
             "l2pf",
             "shared_expert",
+            "shared_first",
             "gather_post",
             "bits",
             "capacity",
@@ -541,6 +545,7 @@ fn explain(f: Fingerprint.Field) []const u8 {
         .solo => "TF_GLM_CHUNK_SOLO",
         .l2pf => "TF_GLM_L2PF, _MB, _CTAS or _PACE_GBPS",
         .shared_expert => "TF_GLM_SHARED_EXPERT",
+        .shared_first => "TF_GLM_SHARED_FIRST",
         .gather_post => "TF_GLM_GATHER_POST",
         .bits => "TF_GLM_DENSE_BITS or TF_GLM_HEAD_BITS",
         .capacity => "the sequence capacity (the context)",

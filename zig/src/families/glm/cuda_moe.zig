@@ -151,8 +151,8 @@ pub fn combine(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, lo: usize,
 }
 
 /// The opt-in decode order leaves prompt chunks and EXL3 on their existing path.
-fn sharedInBody(k: Kernels, l: Layer, prompt: bool) bool {
-    return k.shared_first and !prompt and l.exl3 == null;
+pub fn sharedInBody(k: Kernels, l: Layer, prompt: bool) bool {
+    return k.shared_first and !prompt and l.exl3 == null and l.tfq3 == null and l.tfq5 == null;
 }
 
 /// moe_block's fill of rows lo..hi: shared expert into the last slot, slot sum into out fp32 (any range, same bits).
@@ -183,10 +183,12 @@ test {
     _ = @import("cuda_shared_side.zig");
 }
 
-test "the shared-first switch moves only a decode window's shared chain into the body" {
+test "GLM shared expert: shared-first moves only the original decode chain into the body" {
     const t = std.testing;
     var l: Layer = undefined; // sharedInBody reads only `exl3`
     l.exl3 = null;
+    l.tfq3 = null;
+    l.tfq5 = null;
     const off: Kernels = .{ .set = undefined, .experts = undefined, .exl3 = undefined, .put_slot = undefined };
     const on: Kernels = .{ .set = undefined, .experts = undefined, .exl3 = undefined, .put_slot = undefined, .shared_first = true };
     // decode + switch on: router, select, shared chain, routed experts in body; fill keeps only combine
@@ -197,4 +199,22 @@ test "the shared-first switch moves only a decode window's shared chain into the
     const e: exl3.Experts = undefined;
     l.exl3 = e;
     try t.expect(!sharedInBody(on, l, false));
+    l.exl3 = null;
+    l.tfq3 = @as(cuda.tfq3.MoeLayer, undefined);
+    try t.expect(!sharedInBody(on, l, false));
+    l.tfq3 = null;
+    l.tfq5 = @as(cuda.tfq5.MoeLayer, undefined);
+    try t.expect(!sharedInBody(on, l, false));
+}
+
+test "GLM shared expert: shared-first rank settings must agree before loading" {
+    const ranks = @import("cuda_ranks.zig");
+    const h: [32]u8 = @splat(0);
+    var all = [_]ranks.Fingerprint{
+        ranks.Fingerprint.of(2, 0, .{}, 8192, true, h, h, h),
+        ranks.Fingerprint.of(2, 1, .{}, 8192, true, h, h, h),
+    };
+    try std.testing.expect(ranks.mismatch(&all) == null);
+    all[1] = ranks.Fingerprint.of(2, 1, .{ .shared_first = true }, 8192, true, h, h, h);
+    try std.testing.expectEqual(ranks.Fingerprint.Field.shared_first, ranks.mismatch(&all).?.field);
 }
