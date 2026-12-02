@@ -7,6 +7,7 @@ const fwd = @import("forward.zig");
 const img = @import("../metal/images.zig");
 const snapshot = @import("snapshot.zig");
 const prefill_warm = @import("../prefill_warm.zig");
+const prefill_steps = @import("prefill_steps.zig");
 const be_base = @import("backend.zig");
 const Metal = be_base.Metal;
 const SavedSnap = be_base.SavedSnap;
@@ -19,18 +20,9 @@ pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.St
     const base = cache.len;
     var at: usize = 0;
     while (at < ids.len) {
-        const short_prompt_cap: usize = 256;
-        const step = if (base + ids.len <= short_prompt_cap) @min(self.prompt.rows, st.batch_rows) else self.prompt.rows;
-        var end = @min(ids.len, at + step);
-        if (stream) |sm| {
-            if (sm.isCancelled()) return error.Cancelled;
-            for (sm.chunks) |x| if (x > base + at and x < base + end) {
-                end = x - base;
-            };
-            for (sm.reuse.marks) |x| if (x > base + at and x < base + end) {
-                end = x - base;
-            };
-        }
+        if (stream) |sm| if (sm.isCancelled()) return error.Cancelled;
+        const marks: [2][]const u32 = if (stream) |sm| .{ sm.chunks, sm.reuse.marks } else .{ &.{}, &.{} };
+        const end = prefill_steps.stepEnd(base, at, ids.len, self.prompt.rows, st.batch_rows, &marks);
         const s = if (end - at > st.batch_rows) &self.prompt else &self.scratch;
         const warm_df2 = self.prefill_warm_drafter and self.drafter != null and self.drafter.? == .dflash2;
         const need_taps = if (warm_df2 and stream != null) blk: {
