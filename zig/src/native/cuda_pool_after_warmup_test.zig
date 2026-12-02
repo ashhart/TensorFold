@@ -43,6 +43,30 @@ test "CUDA pool after warmup: configured limit, reserve loss and geometry never 
     try t.expectEqual(std.math.maxInt(usize), try sizing.size(std.math.maxInt(usize) - 1, std.math.maxInt(usize), 1, pool(std.math.maxInt(u64)), 0));
 }
 
+test "CUDA pool after warmup: a unified cap counts all live device and pinned allocations" {
+    // This is the process-wide sample after temporary warm-up staging has been released.
+    const Usage = struct { device: u64, host: u64 };
+    const existing_context = Usage{ .device = 80, .host = 40 };
+    const qwen_context = Usage{ .device = 120, .host = 60 };
+    const usage = Usage{
+        .device = existing_context.device + qwen_context.device,
+        .host = existing_context.host + qwen_context.host,
+    };
+    var unified_pool = pool(4096);
+    unified_pool.limit = 299;
+    unified_pool.unified = true;
+    const unified_held = sizing.liveHeld(usage, unified_pool.unified).?;
+    var discrete_pool = pool(4096);
+    discrete_pool.limit = 299;
+    const discrete_held = sizing.liveHeld(usage, discrete_pool.unified).?;
+    try t.expectEqual(@as(u64, 300), unified_held);
+    try t.expectEqual(@as(u64, 200), discrete_held);
+
+    try t.expectError(error.PoolReserveUnavailable, sizing.size(2, 8, 64, unified_pool, unified_held));
+    try t.expectEqual(@as(usize, 3), try sizing.size(2, 8, 64, discrete_pool, discrete_held));
+    try t.expectEqual(@as(?u64, null), sizing.liveHeld(.{ .device = std.math.maxInt(u64), .host = @as(u64, 1) }, true));
+}
+
 const Fake = struct {
     const Lane = struct { used: bool = false };
     const Pages = struct {

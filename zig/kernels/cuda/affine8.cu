@@ -19,6 +19,15 @@ struct Part {
     int n, npad, sk, tiles;
 };
 
+// MLX's unchanged row-major code, scale and bias tables (not the tiled resident copy).
+struct RawPart {
+    const uint32_t* w;
+    const __nv_bfloat16* scales;
+    const __nv_bfloat16* biases;
+    void* out;
+    int n, sk, tiles;
+};
+
 // lane_gemv's tile with BITS bits a weight: 16 rows, BN columns over four warps, one 64-group a stage.
 template <int GS, int BN, int STAGES, int BITS = 8>
 struct Tile {
@@ -35,8 +44,8 @@ struct Tile {
 };
 
 // lane_gemv's gemv_items over 8-bit tiles [tile][group][8][32][GS / 16] or narrow ones [tile][group][4][32][BITS].
-template <int GS, int BN, int STAGES, int BITS, typename Map, typename After>
-__device__ __forceinline__ void items(const __nv_bfloat16* __restrict__ x, const float* __restrict__ xs, const Part& P, int M, int K,
+template <int GS, int BN, int STAGES, int BITS, bool RAW = false, typename Params, typename Map, typename After>
+__device__ __forceinline__ void items(const __nv_bfloat16* __restrict__ x, const float* __restrict__ xs, const Params& P, int M, int K,
                                       int ldx, int count, Map map, float (&acc)[Tile<GS, BN, STAGES, BITS>::NT][4], After after) {
     using T = Tile<GS, BN, STAGES, BITS>;
     static_assert(BITS == 8 || (GS == 64 && BN == 64 && BITS >= 2 && BITS <= 6), "narrow tiles are 64 by 64, 2 to 6 bits");
@@ -45,9 +54,10 @@ __device__ __forceinline__ void items(const __nv_bfloat16* __restrict__ x, const
     extern __shared__ __align__(128) unsigned char buf[];
     const int tid = threadIdx.x, lane = tid & 31, wn = tid >> 5;
     const int KG = K / GS;
-    auto stage = [&](int s) { return buf + s * T::STAGE; };
-    const int rows = min(16, M);
     constexpr int TILE_BYTES = 64 * GS * BITS / 8;
+    constexpr int STAGE_BYTES = T::STAGE + (RAW ? TILE_BYTES : 0);
+    auto stage = [&](int s) { return buf + s * STAGE_BYTES; };
+    const int rows = min(16, M);
     constexpr int XC = (16 * T::CHUNKS + T::THREADS - 1) / T::THREADS, WC = (T::W / 16 + T::THREADS - 1) / T::THREADS;
     constexpr int SC = (2 * T::S / 16 + T::THREADS - 1) / T::THREADS;
     const __nv_bfloat16* xsrc[XC];
@@ -90,13 +100,62 @@ __device__ __forceinline__ void items(const __nv_bfloat16* __restrict__ x, const
         const int2 at = map(i);
         const int g = at.x, n0 = at.y;
         unsigned char* p = stage(s);
-        const unsigned char* wb = reinterpret_cast<const unsigned char*>(P.w) + static_cast<size_t>(n0 / 64) * KG * TILE_BYTES + (n0 % 64) * GS * BITS / 8;
+        if constexpr (RAW) {
+            static_assert(BITS == 6 || BITS == 8, "raw affine decode serves six and eight bits");
+            unsigned char* raw = p + T::STAGE;
+            constexpr int RAW_WORDS_PER_ROW = GS * BITS / 32;
+            constexpr int RAW_WORDS = TILE_BYTES / 4;
+            for (int q = tid; q < RAW_WORDS; q += T::THREADS) {
+                const int r = q / RAW_WORDS_PER_ROW, word = q % RAW_WORDS_PER_ROW;
+                const int col = n0 + r;
+                const size_t row_words = static_cast<size_t>(K) * BITS / 32;
+                reinterpret_cast<uint32_t*>(raw)[q] = col < P.n ? P.w[static_cast<size_t>(col) * row_words + static_cast<size_t>(g) * RAW_WORDS_PER_ROW + word] : 0;
+            }
+            __syncthreads();
+            uint32_t* dst = reinterpret_cast<uint32_t*>(p + T::X);
+            if constexpr (BITS == 8) {
+                for (int q = tid; q < RAW_WORDS; q += T::THREADS) {
+                    const int kt = q & 3, lane = (q >> 2) & 31, j = q >> 7;
+                    const int row = j * 8 + (lane >> 2), c = lane & 3;
+                    const unsigned char* src = raw + row * GS;
+                    const int k0 = 16 * kt + 2 * c;
+                    dst[q] = static_cast<uint32_t>(src[k0]) | (static_cast<uint32_t>(src[k0 + 1]) << 8) |
+                             (static_cast<uint32_t>(src[k0 + 8]) << 16) | (static_cast<uint32_t>(src[k0 + 9]) << 24);
+                }
+            } else {
+                for (int q = tid; q < RAW_WORDS; q += T::THREADS) {
+                    const int v = q % BITS, rest = q / BITS, lane = rest & 31, wn = (rest >> 5) & 3;
+                    const int c = lane & 3;
+                    uint32_t word = 0;
 #pragma unroll
-        for (int j = 0; j < WC; ++j)
-            if (wok[j]) cp16(p + wdst[j], wb + woff[j] + static_cast<size_t>(g) * TILE_BYTES);
+                    for (int b = 0; b < 16; ++b) {
+                        const int sb = 16 * v + b, code = sb / BITS, j = code >> 3, kt = (code >> 1) & 3, h = code & 1;
+                        const int row = (wn * 2 + j) * 8 + (lane >> 2);
+                        const uint32_t* src = reinterpret_cast<const uint32_t*>(raw) + row * RAW_WORDS_PER_ROW;
+                        const int k0 = 16 * kt + 2 * c + 8 * h;
+                        word |= ((code_at(src, k0, BITS) >> (sb % BITS)) & 1u) << b;
+                        word |= ((code_at(src, k0 + 1, BITS) >> (sb % BITS)) & 1u) << (16 + b);
+                    }
+                    dst[q] = word;
+                }
+            }
+            auto* ps = reinterpret_cast<__nv_bfloat16*>(p + T::X + T::W);
+            for (int col = tid; col < BN; col += T::THREADS) {
+                const int row = n0 + col;
+                const size_t table = static_cast<size_t>(row) * KG + g;
+                ps[col] = row < P.n ? P.scales[table] : __float2bfloat16_rn(0.0f);
+                ps[BN + col] = row < P.n ? P.biases[table] : __float2bfloat16_rn(0.0f);
+            }
+            __syncthreads();
+        } else {
+            const unsigned char* wb = reinterpret_cast<const unsigned char*>(P.w) + static_cast<size_t>(n0 / 64) * KG * TILE_BYTES + (n0 % 64) * GS * BITS / 8;
 #pragma unroll
-        for (int j = 0; j < SC; ++j)
-            if (sok[j]) cp16(p + sdst[j], (sbias[j] ? P.biases : P.scales) + n0 + soff[j] + static_cast<size_t>(g) * P.npad);
+            for (int j = 0; j < WC; ++j)
+                if (wok[j]) cp16(p + wdst[j], wb + woff[j] + static_cast<size_t>(g) * TILE_BYTES);
+#pragma unroll
+            for (int j = 0; j < SC; ++j)
+                if (sok[j]) cp16(p + sdst[j], (sbias[j] ? P.biases : P.scales) + n0 + soff[j] + static_cast<size_t>(g) * P.npad);
+        }
     };
 
     for (int c = tid; c < 16 * T::CHUNKS; c += T::THREADS)
@@ -185,8 +244,8 @@ __device__ __forceinline__ void items(const __nv_bfloat16* __restrict__ x, const
 }
 
 // Rows below M of the BN columns at n0 as bf16, from fp32 pairs got(j, h, row, col) in the accumulator's layout.
-template <int BN, int NT, typename Got>
-__device__ __forceinline__ void store(const Part& P, int M, int n0, Got got) {
+template <int BN, int NT, typename Params, typename Got>
+__device__ __forceinline__ void store(const Params& P, int M, int n0, Got got) {
     const int lane = threadIdx.x & 31, wn = threadIdx.x >> 5, row = lane >> 2, N = P.n;
 #pragma unroll
     for (int j = 0; j < NT; ++j)
@@ -206,8 +265,8 @@ __device__ __forceinline__ void store(const Part& P, int M, int n0, Got got) {
 }
 
 // lane_gemv's gemv_kernel: CTAs loop over column tiles, each tile's K slices summed in slice order.
-template <int GS, int BN, int STAGES, int BITS>
-__device__ __forceinline__ void gemv(const __nv_bfloat16* __restrict__ x, const float* __restrict__ xs, const Part& P, int M, int K, int ldx) {
+template <int GS, int BN, int STAGES, int BITS, bool RAW = false, typename Params>
+__device__ __forceinline__ void gemv(const __nv_bfloat16* __restrict__ x, const float* __restrict__ xs, const Params& P, int M, int K, int ldx) {
     constexpr int NT = Tile<GS, BN, STAGES, BITS>::NT;
     const int KG = K / GS, per = KG / P.sk;
     const int mine = P.tiles > (int)blockIdx.x ? (P.tiles - 1 - (int)blockIdx.x) / (int)gridDim.x + 1 : 0;
@@ -217,7 +276,7 @@ __device__ __forceinline__ void gemv(const __nv_bfloat16* __restrict__ x, const 
     for (int j = 0; j < NT; ++j)
 #pragma unroll
         for (int e = 0; e < 4; ++e) acc[j][e] = tot[j][e] = 0.0f;
-    items<GS, BN, STAGES, BITS>(x, xs, P, M, K, ldx, mine * KG, [&](int i) { return make_int2(i % KG, tile_of_item(i) * BN); }, acc, [&](int it) {
+    items<GS, BN, STAGES, BITS, RAW>(x, xs, P, M, K, ldx, mine * KG, [&](int i) { return make_int2(i % KG, tile_of_item(i) * BN); }, acc, [&](int it) {
         const int g = it % KG;
         if ((g + 1) % per != 0) return;
         const bool first = g + 1 == per;
@@ -315,6 +374,19 @@ TF_AFFINE_NARROW(3)
 TF_AFFINE_NARROW(5)
 TF_AFFINE_NARROW(6)
 #undef TF_AFFINE_NARROW
+
+// Raw heads preserve the same staged MMA bytes, but transpose one packed row-major group per stage.
+#define TF_AFFINE_RAW(B)                                                                                                            \
+    static_assert(tf_affine8::Tile<64, 64, 6, B>::SMEM + 6 * (64 * 64 * B / 8) == 14208 + 3072 * B + 6 * (64 * 64 * B / 8),          \
+                  "raw affine gemv shared bytes");                                                                                   \
+    extern "C" __global__ void __launch_bounds__(128) tf_affine##B##_raw_gemv(const __nv_bfloat16* __restrict__ x, const float* __restrict__ xs, \
+                                                                               const __grid_constant__ tf_affine8::RawPart P, int M, int K, int ldx) { \
+        tf_affine8::gemv<64, 64, 6, B, true>(x, xs, P, M, K, ldx);                                                                  \
+    }
+
+TF_AFFINE_RAW(6)
+TF_AFFINE_RAW(8)
+#undef TF_AFFINE_RAW
 
 // MLX words of 2, 3, 5 or 6 bits -> narrow tiles: a lane's pairs' first codes in low halves, second in high.
 extern "C" __global__ void tf_affinen_pack(const uint32_t* __restrict__ w, int bits, int n, int kw, int kg, uint32_t* __restrict__ out,

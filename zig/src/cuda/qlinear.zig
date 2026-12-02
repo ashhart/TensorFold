@@ -10,6 +10,7 @@ const nvfp4 = @import("nvfp4.zig");
 const ck = @import("ck.zig");
 const exl3 = @import("exl3.zig");
 const ggml = @import("ggml.zig");
+const affine_chunks = @import("affine_chunks.zig");
 const Driver = driver.Driver;
 const Module = module.Module;
 const Function = module.Function;
@@ -47,6 +48,9 @@ pub const AffineN = struct {
         return .{ .npad = npad, .words = npad * k * bits / 8, .scales = k / 64 * npad * 2 };
     }
 };
+
+/// Unchanged row-major MLX affine codes and [n, k / 64] BF16 tables for raw-head decode.
+pub const AffineNRaw = struct { w: u64, s: u64, b: u64, n: usize, k: usize, bits: u8 };
 
 /// The width an MLX code of `bits` is served at: its own, but 7 on the 8-bit tiles.
 pub fn servedBits(bits: u8) u8 {
@@ -256,6 +260,9 @@ pub const PrefillParts = extern struct { p: [4]PrefillPart, count: c_int };
 /// lane_gemv.cu's Part: one projection whose column tiles the CTAs share out.
 pub const GemvPart = extern struct { w: u64, scales: u64, biases: u64, out: u64, n: c_int, npad: c_int, sk: c_int, tiles: c_int };
 
+/// affine8.cu's raw row-major head descriptor; only its output-column geometry is passed separately.
+pub const RawGemvPart = extern struct { w: u64, scales: u64, biases: u64, out: u64, n: c_int, sk: c_int, tiles: c_int };
+
 /// GB10 member-local persistent grids; its split stays within the original CTA.
 pub const GemvManyPart = extern struct { p: GemvPart, first: c_int, blocks: c_int };
 pub const GemvManyParts = extern struct { p: [4]GemvManyPart, count: c_int };
@@ -269,6 +276,7 @@ comptime {
     std.debug.assert(@sizeOf(PrefillPart) == 48 and @sizeOf(PrefillParts) == 200);
     std.debug.assert(@sizeOf(GemvManyPart) == 56 and @sizeOf(GemvManyParts) == 232);
     std.debug.assert(@sizeOf(Seg) == 64 and @sizeOf(Segs) == 264);
+    std.debug.assert(@sizeOf(RawGemvPart) == 48);
 }
 
 pub const group_smem: u32 = 35328; // LaneTile<64, 16, 64, 1, 4, 8>::SMEM
@@ -332,6 +340,11 @@ pub fn gemvSmem(bits: u8) u32 {
     return if (bits == 8) 38784 else 14208 + 3072 * @as(u32, bits);
 }
 
+/// Raw GEMV keeps one row-major 64x64 group beside each stage while it transposes into the resident tile bytes.
+pub fn rawGemvSmem(bits: u8) u32 {
+    return gemvSmem(bits) + 6 * (64 * 64 * @as(u32, bits) / 8);
+}
+
 pub fn splitSmem(bits: u8) u32 {
     return if (bits == 8) 25856 else 9472 + 2048 * @as(u32, bits);
 }
@@ -348,11 +361,17 @@ fn widthAt(bits: u8) !usize {
     return std.mem.indexOfScalar(u8, &tile_widths, bits) orelse error.UnsupportedWidth;
 }
 
+pub const RawHeadKernels = struct {
+    functions: [2]Function, // raw MLX heads: six-bit and eight-bit
+    blocks: [2]usize,
+};
+
 /// Every MLX width but 4: codes of 2, 3, 5 and 6 bits on tiles of their width, 7 and 8 on 8-bit tiles, unrounded.
 pub const AffineNKernels = struct {
     gemv_fns: [tile_widths.len]Function,
     split_fns: [tile_widths.len]Function,
     prefill_fns: [tile_widths.len]Function,
+    raw_head: ?RawHeadKernels = null,
     pack4_fn: Function, // MLX codes of 2 to 4 bits into the affine-4 tiles
     pack8_fn: Function, // MLX codes of 5 to 8 bits into the 8-bit tiles
     packn_fn: Function, // MLX codes of 2, 3, 5 or 6 bits into tiles of that width
@@ -364,7 +383,17 @@ pub const AffineNKernels = struct {
 
     /// From loaded affine8, affine_prefill and affine4_pack modules; GB10 decodes without the split form.
     pub fn resolve(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool) !AffineNKernels {
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, false);
+    }
+
+    /// Like `resolve`, but also resolves the raw mapped-table head kernels for opt-in host embedding residency.
+    pub fn resolveWithRawHead(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool) !AffineNKernels {
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, true);
+    }
+
+    fn resolveImpl(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool, with_raw_head: bool) !AffineNKernels {
         var a: AffineNKernels = undefined;
+        a.raw_head = null;
         for (tile_widths, &a.gemv_fns, &a.split_fns, &a.prefill_fns, &a.gemv_blocks) |bits, *g, *sp, *pf, *blocks| {
             var name: [32]u8 = undefined;
             g.* = try mod.function(try std.fmt.bufPrintSentinel(&name, "tf_affine{d}_gemv", .{bits}, 0));
@@ -375,6 +404,16 @@ pub const AffineNKernels = struct {
             try pf.allowDynamicShared(prefillSmem(bits));
             blocks.* = @max(1, try g.occupancy(128, gemvSmem(bits))) * sms;
         }
+        if (with_raw_head) {
+            var raw: RawHeadKernels = undefined;
+            for ([_]u8{ 6, 8 }, &raw.functions, &raw.blocks) |bits, *f, *blocks| {
+                var name: [40]u8 = undefined;
+                f.* = try mod.function(try std.fmt.bufPrintSentinel(&name, "tf_affine{d}_raw_gemv", .{bits}, 0));
+                try f.allowDynamicShared(rawGemvSmem(bits));
+                blocks.* = @max(1, try f.occupancy(128, rawGemvSmem(bits))) * sms;
+            }
+            a.raw_head = raw;
+        }
         a.pack4_fn = try mod.function("tf_affine8_pack4");
         a.pack8_fn = try mod.function("tf_affine8_pack8");
         a.packn_fn = try mod.function("tf_affinen_pack");
@@ -383,6 +422,10 @@ pub const AffineNKernels = struct {
         a.pdl = gb10;
         a.split = if (gb10) null else try Split.init(d);
         return a;
+    }
+
+    fn requireRawHead(a: *const AffineNKernels) error{RawHeadKernelsUnavailable}!RawHeadKernels {
+        return a.raw_head orelse error.RawHeadKernelsUnavailable;
     }
 
     pub fn deinit(a: *AffineNKernels) void {
@@ -446,7 +489,7 @@ pub const AffineNKernels = struct {
 
     /// x (rows, k) bf16 with group sums xs -> out (rows, n) bf16; a row's bits the same at every row count up to 16.
     pub fn decode(a: *const AffineNKernels, s: Stream, x: u64, xs: u64, q: AffineN, out: u64, rows: usize) !void {
-        if (rows > 16) return error.WindowTooWide;
+        if (rows > affine_chunks.decode_rows_per_tile) return error.WindowTooWide;
         const at = try widthAt(q.bits);
         const sk = splitK(q.n, q.k);
         const tiles = (q.n + 63) / 64;
@@ -464,6 +507,26 @@ pub const AffineNKernels = struct {
         };
         const cfg: launch_.Config = .{ .grid = .{ .x = u(@min(tiles, a.gemv_blocks[at])) }, .block = .{ .x = 128 }, .shared = gemvSmem(q.bits), .pdl = a.pdl };
         try launch_.launch(a.gemv_fns[at], cfg, s, &g);
+    }
+
+    /// Raw MLX [n, k] packed weights and [n, k/64] BF16 tables -> out (rows, n), byte-equal to tiled decode.
+    pub fn decodeRaw(a: *const AffineNKernels, s: Stream, x: u64, xs: u64, q: AffineNRaw, out: u64, rows: usize) !void {
+        if (rows == 0) return error.UnsupportedShape;
+        if (rows > affine_chunks.decode_rows_per_tile) return error.WindowTooWide;
+        if (q.bits != 6 and q.bits != 8) return error.UnsupportedWidth;
+        if (q.n == 0 or q.k == 0 or q.k % 64 != 0) return error.UnsupportedShape;
+        const raw = try a.requireRawHead();
+        const at: usize = if (q.bits == 6) 0 else 1;
+        const sk = splitK(q.n, q.k);
+        const tiles = (q.n + 63) / 64;
+        const part: RawGemvPart = .{ .w = q.w, .scales = q.s, .biases = q.b, .out = out, .n = int(q.n), .sk = int(sk), .tiles = int(tiles) };
+        var g: launch_.Args = .{};
+        g.add(x);
+        g.add(xs);
+        g.add(part);
+        for ([_]usize{ rows, q.k, q.k }) |v| g.add(int(v));
+        const cfg: launch_.Config = .{ .grid = .{ .x = u(@min(tiles, raw.blocks[at])) }, .block = .{ .x = 128 }, .shared = rawGemvSmem(q.bits), .pdl = a.pdl };
+        try launch_.launch(raw.functions[at], cfg, s, &g);
     }
 
     /// Prompt rows x (rows, k) -> out (rows, n), bf16: Affine4Kernels.prompt's blocks and bands over AffineN's tiles.
@@ -493,6 +556,14 @@ test "AffineN's tiles hold `bits` a weight over Affine4's padding" {
     try std.testing.expectEqual(@as(u32, 38784), gemvSmem(8));
     try std.testing.expectEqual(@as(u32, 14208 + 3072 * 2), gemvSmem(2));
     try std.testing.expectError(error.UnsupportedWidth, widthAt(4));
+    try std.testing.expectEqual(@as(u32, 51072), rawGemvSmem(6));
+    try std.testing.expectEqual(@as(u32, 63360), rawGemvSmem(8));
+}
+
+test "AffineN raw head requires opt-in resolution" {
+    var kernels: AffineNKernels = undefined;
+    kernels.raw_head = null;
+    try std.testing.expectError(error.RawHeadKernelsUnavailable, kernels.requireRawHead());
 }
 
 test "split_k follows the Python shapes" {
