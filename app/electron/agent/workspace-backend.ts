@@ -73,6 +73,17 @@ function shellQuote(value: string): string {
 
 export type LocalExecImpl = (command: string, options: WorkspaceExecOptions) => Promise<WorkspaceExecResult>
 
+/** A path swapped between canonicalStat's resolve and its re-check, named so a caller does not report it missing. */
+export const WORKSPACE_PATH_CHANGED = 'WORKSPACE_PATH_CHANGED'
+
+/** save_artifact's reply for a path it could not inspect: a raced swap says so; any other failure is a missing file. */
+export function inspectFailure(shown: unknown, err: unknown): { ok: false; output: string; meta: string } {
+  if ((err as { code?: unknown } | null)?.code === WORKSPACE_PATH_CHANGED) {
+    return { ok: false, output: `Cannot inspect ${shown} — the path changed while it was being inspected; retry with the path as it is now.`, meta: 'path_changed' }
+  }
+  return { ok: false, output: `Cannot inspect ${shown} — the artifact must be an existing regular file.`, meta: 'missing' }
+}
+
 export class LocalBackend implements WorkspaceBackend {
   readonly kind = 'local' as const
   constructor(readonly rootCwd: string, private readonly execImpl: LocalExecImpl) {}
@@ -121,7 +132,7 @@ export class LocalBackend implements WorkspaceBackend {
     const value = await use(resolved)
     const current = await canonicalWorkspacePath(this.rootCwd, absPath, 'read')
     const now = await fs.lstat(current)
-    if (current !== resolved || now.dev !== stat.dev || now.ino !== stat.ino) throw new Error('Workspace path changed during the call.')
+    if (current !== resolved || now.dev !== stat.dev || now.ino !== stat.ino) throw Object.assign(new Error(`Workspace path changed during the call: ${absPath} no longer resolves to the same file.`), { code: WORKSPACE_PATH_CHANGED })
     return { value, stat }
   }
 

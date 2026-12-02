@@ -15,7 +15,7 @@ import type { Project } from '../../agent/types'
 import { store } from '../state'
 import { saveCliSessions } from '../../store'
 import { handle } from './ipc'
-import { auditEvent, requireSecurityRole } from './audit'
+import { auditEvent, currentSecurityRole, requireSecurityRole, SECURITY_ROLE_RANK } from './audit'
 import { auditPreview } from '../../agent/security'
 import { blockedCommandReason } from '../../agent/command-policy'
 import { agentTerminalRefusal } from '../../agent/planning-guard'
@@ -212,6 +212,8 @@ export function registerTerminalIpc(opts: { remoteSink?: (ev: TerminalEvent) => 
   }
 
   function emit(channel: string, payload: unknown) {
+    // Terminal pushes are reads: below operator the renderer gets none, as the pulls refuse it (no audit per chunk)
+    if (SECURITY_ROLE_RANK[currentSecurityRole()] < SECURITY_ROLE_RANK.operator) return
     // FIX 6: guard against send-after-destroy
     if (store.win && !store.win.webContents.isDestroyed()) store.win.webContents.send(channel, payload)
   }
@@ -535,6 +537,7 @@ export function registerTerminalIpc(opts: { remoteSink?: (ev: TerminalEvent) => 
 
   const remoteApi = {
     listClis(): CliDefinition[] {
+      requireSecurityRole('operator', 'list terminal CLIs')
       return cliToolStatuses(knownClis(), store.settings.providers, { overrides: store.settings.cliToolOverrides })
         .filter((tool) => tool.installed)
         .map(({ installed, version, effectiveCommand, configuredPath, providerIds, ...cli }) => ({
@@ -578,9 +581,11 @@ export function registerTerminalIpc(opts: { remoteSink?: (ev: TerminalEvent) => 
       emitSessions(t.session.projectId)
     },
     list(projectId: string): CliSession[] {
+      requireSecurityRole('operator', 'list project terminals')
       return [...live.values()].filter((t) => t.session.projectId === projectId && t.session.managedBy === 'external').map((t) => t.session)
     },
     backlog(sessionId: string): string {
+      requireSecurityRole('operator', 'read terminal output')
       return remoteLive(sessionId).buffer
     },
   }
