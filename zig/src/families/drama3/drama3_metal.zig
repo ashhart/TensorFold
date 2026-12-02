@@ -38,6 +38,7 @@ test {
     _ = @import("codec_schema.zig");
     _ = @import("codec_net.zig");
     _ = @import("weight_names_test.zig");
+    _ = @import("tts_test.zig");
     _ = prompt;
     _ = wav;
     _ = kernels;
