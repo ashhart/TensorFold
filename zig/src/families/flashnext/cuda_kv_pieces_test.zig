@@ -44,10 +44,10 @@ test "Flash Next pieces at 256-row pages: 37 pages with the head (45 with pendin
     const run = lanes.layout(40960, 256, head, 0);
     const l = try lanes.layoutPieces(40960, 256, head, 0);
     try t.expectEqual(@as(usize, 41), run.statePages());
-    try t.expectEqual(kv.groups.Pieces{ .n = 186, .pages = 37, .bytes = 270_008_832 }, l.pieces.?);
+    try t.expectEqual(kv.groups.Pieces{ .n = 186, .pages = 37, .bytes = 288_993_792 }, l.pieces.?); // 48-row windows
     try t.expectEqual(@as(usize, 37), l.statePages());
     try t.expectEqual(@as(u64, 0), l.run_bytes);
-    try t.expectEqual(@as(u64, 31_457_280 + 15_892_480), l.outside);
+    try t.expectEqual(@as(u64, 31_457_280 + 23_838_720), l.outside);
     try t.expectEqual(run.fixed_bytes + l.outside, l.fixed_bytes);
     try t.expectEqual(run.pageBytes(), l.pageBytes());
     Draft.late_on = true;

@@ -291,7 +291,7 @@ pub const Draft = struct {
         try out.appendNTimes(gpa, l.conv, linear_n); // saved conv windows
         try out.appendNTimes(gpa, max_rows * l.proj, linear_n); // saved projection rows
         // saved n-gram tail and rows, the head's output row, the draft head's scores, best values
-        try out.appendSlice(gpa, &.{ l.nrow_at - l.tail_at, l.saved - l.nrow_at, wide * 2, draft_n * 2, best_bytes });
+        try out.appendSlice(gpa, &.{ l.nrow_at - l.tail_at, l.saved - l.nrow_at, wide * 2, draft_n * 2, bestBytes(l.rows) });
         if (!late()) return;
         try out.append(gpa, log_ctl_bytes); // the pending-row log's control word, then each layer's log
         try out.appendNTimes(gpa, layer_log_bytes, linear_n);
@@ -322,7 +322,7 @@ pub const Draft = struct {
         d.saved_nrow = at[3 * n + 1];
         d.out = B.of(driver, at[3 * n + 2], wide * 2);
         d.dlogits = B.of(driver, at[3 * n + 3], draft_n * 2);
-        d.best = B.of(driver, at[3 * n + 4], best_bytes);
+        d.best = B.of(driver, at[3 * n + 4], bestBytes(l.rows));
         if (late()) d.log = B.of(driver, at[3 * n + 5], log_ctl_bytes);
         var li: usize = 0;
         for (&d.keep.layers, 0..) |*lk, layer| {
