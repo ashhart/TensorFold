@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA: decode rounds run as captured CUDA graphs with the same kernels in the same order; decode is 5 to 10% faster on a GB10 with the same tokens (`TF_GRAPH_CACHE=0` turns it off).
+
 - Tests: the Inkling 2 Mini Metal gpu_tokens ring-boundary test runs the GPU flight path it checks again, with the drafted runs on their own backend (#5896, part of #5814).
 
 - `engines/vulkan_tf`: serves Amazon Ergo, with TFQ trellis kernels for its mixed-rate MoE experts.
