@@ -11,12 +11,23 @@ pub const State = struct {
     cause: ?*const std.atomic.Value(u32) = null,
 
     pub fn check(s: State) !void {
+        try s.checkFlags();
+        try s.checkPeer();
+    }
+    /// The quarantine and a stop: atomic loads only, every poll.
+    pub fn checkFlags(s: State) !void {
+        try s.checkFailed();
+        if (s.quitting.load(.acquire) or s.stop.load(.acquire)) return error.TpStopping;
+    }
+    pub fn checkFailed(s: State) !void {
         if (s.failed.load(.acquire)) {
             const code = if (s.cause) |cause| cause.load(.acquire) else 0;
             return failure.cause(code, error.TpPeerFailed);
         }
-        if (s.quitting.load(.acquire) or s.stop.load(.acquire)) return error.TpStopping;
-        if (s.peer) |peer| if (peer.down(peer.ctx)) return error.TpPeerSilent;
+    }
+    /// The transport's notice that the peer is down: a waiting rank reads it at most once a millisecond (failure.Gate).
+    pub fn checkPeer(s: State) !void {
+        if (s.peer) |peer| if (peer.down(peer.ctx)) return error.TpPeerDown;
     }
 };
 
@@ -30,17 +41,19 @@ pub fn wait(word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
 pub fn waitWith(comptime Clock: type, word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
     const began = try Clock.now();
     var backoff: poll.Backoff = .{};
+    var gate: failure.Gate = .{};
     var polls: u64 = 0;
     while (polls <= timeout_ns / poll.sleep_ns + poll.spin_polls + 1) : (polls += 1) {
-        try state.check();
+        try state.checkFlags();
         const got: u32 = @truncate(@atomicLoad(u64, word, .acquire));
         const want: u32 = @truncate(value);
         if (@as(i32, @bitCast(got -% want)) >= 0) {
-            try state.check();
+            try state.checkFlags();
             return;
         }
         const now = try Clock.now();
         if (now < began) return error.TpClockFailed;
+        if (gate.due(now - began)) try state.checkPeer();
         if (now - began >= timeout_ns) return error.TpPeerSilent;
         backoff.pause(Clock, now - began);
     }

@@ -1,4 +1,8 @@
 //! Engine readiness and status values, read without entering a device context.
+const std = @import("std");
+
+/// Set by a host whose teardown kept GPU backing after an incomplete command buffer: the server exits without freeing.
+pub var retained_backing: std.atomic.Value(bool) = .init(false);
 
 /// Thread-safe backend readiness; no GPU context or blocking device work is allowed on HTTP threads.
 pub const HealthSource = struct {

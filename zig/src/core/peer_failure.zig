@@ -15,33 +15,60 @@ pub fn probe(ep: anytype) Probe {
     };
     return .{ .ctx = ep, .down = H.down };
 }
+/// The first failure, named by what happened: the transport's notice or a failed post is the peer down.
 pub fn note(t: anytype, err: anyerror) void {
-    const why = if (t.peer_probe) |p| (if (p.down(p.ctx)) @TypeOf(t.*).silent_error else err) else err;
+    const T = @TypeOf(t.*);
+    const why = if (err == error.PeerDown or down(t)) T.down_error else err;
     _ = t.failure_code.cmpxchgStrong(0, @intFromError(why), .acq_rel, .acquire);
     t.failed.store(true, .release);
 }
+fn down(t: anytype) bool {
+    const p = t.peer_probe orelse return false;
+    return p.down(p.ctx);
+}
 pub fn timeout(t: anytype) anyerror {
     note(t, @TypeOf(t.*).silent_error);
-    return @TypeOf(t.*).silent_error;
+    return recorded(t);
 }
 pub fn cause(code: u32, fallback: anyerror) anyerror {
     return if (code != 0) @errorFromInt(@as(u16, @intCast(code))) else fallback;
 }
+fn recorded(t: anytype) anyerror {
+    return cause(t.failure_code.load(.acquire), @TypeOf(t.*).failure_default);
+}
 pub fn name(t: anytype) ?[]const u8 {
     if (!t.failed.load(.acquire)) return null;
-    const code = t.failure_code.load(.acquire);
-    return @errorName(cause(code, @TypeOf(t.*).failure_default));
+    return @errorName(recorded(t));
 }
+/// The quarantine alone, for a hot path: no transport call.
+pub fn checkFailed(t: anytype) !void {
+    if (t.failed.load(.acquire)) return recorded(t);
+}
+/// The quarantine, then the transport's peer status; a down peer is quarantined by its name.
 pub fn check(t: anytype) !void {
-    if (t.failed.load(.acquire)) {
-        const code = t.failure_code.load(.acquire);
-        return cause(code, @TypeOf(t.*).failure_default);
+    try checkFailed(t);
+    if (down(t)) {
+        note(t, @TypeOf(t.*).down_error);
+        return recorded(t);
     }
-    if (t.peer_probe) |p| if (p.down(p.ctx)) {
-        note(t, @TypeOf(t.*).silent_error);
-        return @TypeOf(t.*).silent_error;
-    };
 }
+/// A request's error after a pair failure is that failure's name; a failed post quarantines the pair first.
+pub fn named(t: anytype, err: anyerror) anyerror {
+    if (err == error.PeerDown) note(t, err);
+    return if (t.failed.load(.acquire)) recorded(t) else err;
+}
+/// Waits read the transport's peer status at most once a millisecond of waiting: a short healthy handoff never does.
+pub const Gate = struct {
+    pub const every_ns = std.time.ns_per_ms;
+    at_ns: u64 = 0,
+    pub fn due(g: *Gate, elapsed_ns: u64) bool {
+        if (elapsed_ns -% g.at_ns < every_ns) return false;
+        g.at_ns = elapsed_ns;
+        return true;
+    }
+};
+/// Set when a teardown keeps GPU backing after an incomplete command buffer: the process exits without freeing it.
+pub var retained: std.atomic.Value(bool) = .init(false);
 /// Observe peer loss and release the last GPU exchange only after quarantine; healthy words stay untouched.
 pub fn poll(t: anytype, word: *u64, value: u32) ?anyerror {
     var why: ?anyerror = null;
@@ -60,8 +87,11 @@ pub fn health(t: anytype, comptime Source: type) Source {
         fn of(ctx: *anyopaque) T {
             return @ptrCast(@alignCast(ctx));
         }
+        /// Rank 0 also reads the transport: an idle peer's goodbye is a 503 at once; rank 1 leaves it to its follower.
         fn read(ctx: *anyopaque) bool {
-            return name(of(ctx)) == null;
+            const p = of(ctx);
+            if (p.rank == 0) check(p) catch {};
+            return name(p) == null;
         }
         fn reason(ctx: *anyopaque) ?[]const u8 {
             return name(of(ctx));

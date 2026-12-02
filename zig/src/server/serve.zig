@@ -360,6 +360,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         log.line("shutting down: exiting with {d} idle connection(s) still open", .{srv.open_connections.load(.acquire)});
         std.process.exit(0); // connections still open: end without freeing what they read
     }
+    if (api.retained_backing.load(.acquire)) { // a pair teardown kept GPU backing: freeing it would report leaks
+        log.line("shutting down: stopped; GPU backing kept after a pair failure is left to the process exit", .{});
+        std.process.exit(0);
+    }
     log.line("shutting down: stopped", .{});
     return 0;
 }

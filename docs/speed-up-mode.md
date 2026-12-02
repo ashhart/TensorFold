@@ -150,8 +150,14 @@ These were measured on our machines. They aren't a promise for yours.
   169 tokens a second on a short story, and the next request was back to speed. On one Mac this no longer happens
   ([#2237](https://github.com/ashhart/TensorFold/pull/2237)); we haven't rerun it on a pair since.
 - A failed link quarantines the pair until both servers restart. Rank 0 stays up, refuses further paired work and
-  returns HTTP 503 from `/health` with the failure's name in `error`. Live status names it, and `/metrics` exposes
-  `tensorfold:pair_failed{reason="TpPeerSilent"} 1` for that failure.
-- With MCDMA's optional peer-status hook, host waits observe peer loss immediately; older libraries retain the
-  existing wait bounds. Rank 1 exits when it detects the lost lead or its following loop ends, logging the reason.
+  returns HTTP 503 from `/health` with the failure's name in `error`; a request it failed reports the same name. Live
+  status names it, and `/metrics` exposes `tensorfold:pair_failed{reason="TpPeerDown"} 1` for that failure.
+  `TpPeerDown` means MCDMA reported the peer down (its goodbye, or a failed transfer); `TpPeerSilent` means the peer
+  sent nothing within a bound.
+- While no request runs, the Macs exchange a beat each second. A peer silent for 5 s is `TpPeerSilent` on both, so a
+  Mac killed while idle is noticed within about 6 s and rank 1 exits. A Mac killed mid-reply is still noticed only
+  when MCDMA's 60-second transfer timeout ends.
+- With MCDMA's optional peer-status hook, waits read a goodbye within a millisecond; older libraries retain the
+  existing wait bounds. Rank 1 exits when it detects the lost lead or its following loop ends, logging the reason. A
+  stop after a peer loss gives its last transport calls 2 s.
 - Flash Next 6-bit only. We have run speed-up mode only on two M5 Ultras.

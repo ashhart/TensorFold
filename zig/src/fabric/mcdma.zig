@@ -238,6 +238,11 @@ pub const Endpoint = struct {
         for (self.ports) |*port| if (port.context != null) self.library.api.close(&port.context);
     }
 
+    /// Close the link (the peer hears the goodbye) but keep the window: a retained GPU buffer may still use it.
+    pub fn hangUp(self: *Endpoint) void {
+        self.closePorts();
+    }
+
     /// The caller stops GPU access first; progress threads close before their registered memory or code is freed.
     pub fn deinit(self: *Endpoint) void {
         self.closePorts();
