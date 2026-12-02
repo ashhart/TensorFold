@@ -18,8 +18,8 @@ test "dense serving: owned CUDA images retain their reviewed lane and decode byt
     try std.testing.expectEqualStrings("8780fd710be3ce2f04e53fa1e69eb062809d3bec6391d9bd49983d0588e374d0", &hash(group));
     // #2825 hoists copy addresses before the K loop; #5763: two CTAs for the 2x4 two-stage instance only
     try std.testing.expectEqualStrings("1d2ba21f6340872568ed78ec99de6a1437b31c13a2d85cbe1f6b0421173165eb", &hash(@embedFile("kernels/cuda/qmm_prefill.cu")));
-    // KIA14 adds all_rows (false keeps selection/arithmetic); #4706 adds TF_QWEN_PDL prologues
-    try std.testing.expectEqualStrings("7a42deb533fcb6558edb3edc765f3f6f53f7caa63759fc3c618dcdbb40382808", &hash(@embedFile("kernels/cuda/qwen35.cu")));
+    // KIA14 adds all_rows (false keeps selection/arithmetic); #4706 adds TF_QWEN_PDL prologues; #ISSUE wide merge
+    try std.testing.expectEqualStrings("3aa43cb982d96f0f75dbedc203b9c3818d2119ca00322f3360f5dcc3273bd36d", &hash(@embedFile("kernels/cuda/qwen35.cu")));
     // #1879's bytes: a comment names cuda_scratch.zig, where max_chunks moved; the code is unchanged
     try std.testing.expectEqualStrings("f9e4a040cf219aac8db211df25d264dba390fce4a7e8da45557652c6ff0f28ba", &hash(@embedFile("kernels/cuda/qwen35.cuh")));
     // 67711a6aa7's bytes: the opt-in DSpine draft kernels (#2633); default serving unchanged

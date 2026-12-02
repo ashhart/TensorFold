@@ -32,6 +32,7 @@ test {
     _ = @import("cuda_attention.zig");
     _ = @import("cuda_prompt.zig");
     _ = @import("cuda_prompt_coop.zig");
+    _ = @import("cuda_merge_wide.zig");
     _ = @import("cuda_prompt_tail.zig");
     _ = @import("cuda_solo.zig");
     _ = @import("cuda_forward.zig");
