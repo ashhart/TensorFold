@@ -41,7 +41,9 @@ pub const Context = struct {
         var dev: abi.Device = 0;
         try d.check(d.api.cuDeviceGet(&dev, ordinal), "cuDeviceGet");
         var ctx: abi.Context = null;
+        @import("xstart.zig").mark("primary context retain begins");
         try d.check(d.api.cuDevicePrimaryCtxRetain(&ctx, dev), "cuDevicePrimaryCtxRetain");
+        @import("xstart.zig").mark("primary context retained");
         errdefer _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
         try d.check(d.api.cuCtxSetCurrent(ctx), "cuCtxSetCurrent");
         try @import("context_health.zig").retain(d, ctx);

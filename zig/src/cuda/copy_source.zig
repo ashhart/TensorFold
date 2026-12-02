@@ -9,6 +9,7 @@ const streams = @import("stream.zig");
 const budget = @import("copy_source_budget.zig");
 const durable = std.heap.page_allocator;
 const capture_scope = @import("copy_source_capture.zig");
+const start_copy = @import("start_copy.zig");
 threadlocal var current_context: abi.Context = null;
 var mutex: custody_sync.Mutex = .{};
 var changed: custody_sync.Condition = .{};
@@ -210,7 +211,7 @@ fn completed(d: *const Driver, context: abi.Context, stream: abi.Stream, all: bo
         releaseTracked(n);
     }
 }
-fn hasRetained(d: *const Driver, context: abi.Context) bool {
+pub fn hasRetained(d: *const Driver, context: abi.Context) bool {
     lock();
     defer unlock();
     var at = head;
@@ -310,6 +311,10 @@ pub fn streamDone(d: *const Driver, stream: abi.Stream) @import("driver.zig").Er
 /// The allocator argument is a compatibility hint; escaped custody never borrows it.
 pub fn synchronousCopy(d: *const Driver, dst: u64, bytes: []const u8, gpa: std.mem.Allocator) @import("driver.zig").Error!void {
     if (capture_scope.active(d, current_context)) return error.UnownedCaptureSource;
+    if (bytes.len > 0 and start_copy.mine()) {
+        if (hasRetained(d, current_context)) try synchronizeContext(d);
+        return start_copy.copy(d, current_context, dst, bytes);
+    }
     var at: usize = 0;
     while (at < bytes.len) {
         const n = @min(bytes.len - at, 64 << 20);
@@ -329,8 +334,7 @@ fn syncChunk(d: *const Driver, dst: u64, bytes: []const u8, _: std.mem.Allocator
     n.driver = @intFromPtr(d);
     n.context = current_context;
     n.data = .{ .cpu = owned };
-    @memcpy(owned, bytes);
-    const result = d.api.cuMemcpyHtoD_v2(dst, owned.ptr, owned.len);
+    const result = start_copy.timedUpload(d, dst, owned, bytes);
     synchronizeStream(d, null) catch |e| {
         transferred = true;
         n.failed = true;

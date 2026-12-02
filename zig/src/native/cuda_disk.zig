@@ -243,9 +243,12 @@ pub fn attachKept(comptime K: type, name: []const u8, a: Allocator, io: std.Io, 
     // a module that opens the store itself (several ranks' parts, say) declares attach, and takes identityOf from here
     if (comptime @hasDecl(K, "attach")) return K.attach(a, io, ctx, o, root, kernels, loaded, store) else {
         if (@hasDecl(K, "bind")) K.bind(loaded.target, ctx); // the context the store's copies make current
-        const p = try K.probe(a, io, loaded.backend, loaded.target);
+        cuda.xstart.mark("learn: identity probe begins");
+        const p = try @import("xstart_probe_cache.zig").probe(K, a, io, ctx, o.dir, loaded.backend, loaded.target);
+        cuda.xstart.mark("learn: identity probe done");
         const staging = stagingOf(K, loaded.target);
         const id = try keptKey(K, a, io, ctx, o.dir, kernels, loaded.target, p.hash, .{ .family = name, .backend = "cuda" });
+        cuda.xstart.mark("learn: store key made");
         // a kept image's key also binds the prompt's files and a drafter's checkpoint (native/cuda_kept.zig)
         const key = if (comptime @hasDecl(K, "prompted")) try K.prompted(a, io, o, id) else id;
         const longest: u32 = if (comptime @hasDecl(K, "longest")) K.longest(loaded.target) else 0;
@@ -271,6 +274,7 @@ fn open(o: api.Open, root: []const u8, id: u64, rate: f64, store: *api.prompt_ca
     const r = try rows.attach(store.gpa, store, opts);
     r.prefill_rate = rate;
     std.log.info("{s}: conversation states on disk in {s} ({d} states, {d} MiB of {d} MiB)", .{ name, r.dir, r.states.items.len, r.held() >> 20, r.cap >> 20 });
+    cuda.xstart.mark("learn: store open");
 }
 
 test {

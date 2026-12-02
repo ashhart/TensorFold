@@ -37,6 +37,8 @@ const FileReader = struct {
 };
 
 pub fn fromFile(file: std.Io.File, io: std.Io, trace: bool) !Seed {
+    // x-start (arm 11): the seed TF_X_EXE_PREHASH computed while the model loaded, when it read this very file
+    if (!trace and @import("builtin").os.tag == .linux) if (@import("sys").file_identity.prehashedFor(file.handle)) |p| if (p.size < max_executable_bytes) return .{ .prefix = p.seed, .executable_sha256 = null };
     return fromSource(FileReader{ .file = file, .io = io }, trace);
 }
 

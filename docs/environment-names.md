@@ -855,8 +855,16 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_STATS` | release, tool, test | logs |
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
+| `TF_X_DRAFT_CACHE` | release, tool, test | writes, loads |
+| `TF_X_DRAFT_CACHE_DIR` | release, tool, test | writes, loads |
+| `TF_X_EXE_PREHASH` | release, tool, test | other |
 | `TF_X_GEMV_MANY` | release, tool, test | other |
 | `TF_X_MLP_SEG` | release, tool, test | other |
+| `TF_X_PROBE_CACHE` | release, tool, test | writes, loads |
+| `TF_X_PROBE_CACHE_DIR` | release, tool, test | writes, loads |
+| `TF_X_START_COPY` | release, tool, test | other |
+| `TF_X_START_HASH` | release, tool, test | logs |
+| `TF_X_START_LOG` | release, tool, test | logs |
 | `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |
 | `USERPROFILE` | release, tool, test | writes-content, loads |

@@ -100,6 +100,8 @@ fn closeMtp(p: *anyopaque) void {
 fn calibrateDrafter(p: *anyopaque) !lanes.drafter.Facts {
     const l: *Lanes = @ptrCast(@alignCast(p));
     const d = l.calibration orelse return error.MissingCalibrationDrafter;
+    @import("cuda").start_copy.end(); // TF_X_START_COPY's window ends with the load
+    @import("cuda").xstart.mark("window costs begin");
     if (d.n_costs == 0) {
         if (l.pool.items.len == 0 and !l.engine_paged) return error.MissingReservedQwenCache;
         // engine_paged: no reserved window, so the timing makes a window_rows cache of its own (null)
@@ -110,6 +112,7 @@ fn calibrateDrafter(p: *anyopaque) !lanes.drafter.Facts {
     var phases = l.startup;
     phases.add(d.startup);
     phases.print();
+    @import("cuda").xstart.mark("window costs done");
     return d.drafter().facts();
 }
 

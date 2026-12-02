@@ -182,6 +182,8 @@ pub const Engine = struct {
     pub fn initStage(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32) !*Engine {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         const started = profile.now(io);
+        const xs = cuda.xstart;
+        xs.mark("engine init begins");
         var g = try stage_fwd.geometry(try Geometry.read(gpa, io, dir), span);
         if (loops) |n| g = try g.withLoops(n);
         const d = ctx.d;
@@ -231,11 +233,16 @@ pub const Engine = struct {
         errdefer e.stream.deinit();
         if (span != null) e.boundary = try cuda.HostBuffer.alloc(d, stage_fwd.bytes(g.hidden, grid_rows));
         errdefer if (e.boundary) |*b| b.free();
+        xs.mark("engine: stream made, checkpoint opens");
         var ck = try core.Checkpoint.openModel(gpa, io, dir);
         defer core.checkpoint.cache.close(&ck);
+        xs.mark("engine: checkpoint open");
         e.arena = try hosted.arena(e, io, ctx, &ck, fit);
         errdefer hosted.release(e);
+        xs.markf("engine: arena allocated ({d} MiB)", .{e.arena.len >> 20});
         try e.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
+        if (xs.enabled()) try cuda.copy_source.synchronizeStream(d, null); // timing only: the fill lands anyway
+        xs.mark("engine: arena zeroed");
         const kk = cuda.kernels;
         const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample, kk.qwen35_keep, kk.affine8, kk.affine_prefill, kk.qwen35_kv8, kk.experts, kk.experts_prefill, kk.experts_pack, kk.moe, kk.experts3, kk.experts3_prefill, kk.prefill_attention, kk.gdn_prefill, kk.w4a8_prefill };
         var loaded: usize = 0;
@@ -244,6 +251,7 @@ pub const Engine = struct {
             e.mods[i] = try cuda.Module.load(d, img);
             loaded += 1;
         }
+        xs.mark("engine: 19 modules loaded");
         if (g.loop) |c| if (c.mhc) |m| {
             e.mhc = try @import("cuda_mhc.zig").Runtime.load(d, m);
         };
@@ -284,6 +292,7 @@ pub const Engine = struct {
         errdefer gpa.free(e.steps);
         e.layers = try gpa.alloc(Layer, g.layers);
         errdefer gpa.free(e.layers);
+        xs.mark("engine: kernels resolved, weights load");
         if (g.exl3 or g.tfq3 or g.tfq5) {
             try tfq5w.loadQuantized(e, gpa, io, d, dir, g, &ck, @intCast(10 * major + minor), S.passRows(e));
         } else {
@@ -292,8 +301,11 @@ pub const Engine = struct {
             defer stage.free();
             try weights.load(e, &ck, &stage);
         }
+        xs.markf("engine: weights loaded ({d} MiB of arena)", .{e.arena_at >> 20});
+        if (xs.hashing()) try @import("cuda_xstart_hash.zig").device(e.d, "engine arena", e.arena.ptr, e.arena_at);
         if (e.mo) |*m| try m.reserveParts(e);
         try @import("cuda_engine_tail.zig").finish(e, io, started);
+        xs.mark("engine: tail and warm-ups done");
         return e;
     }
     pub fn finishWarm(e: *Engine, io: std.Io, started: i96) !void {

@@ -112,6 +112,7 @@ pub const Draft = struct {
     pub fn init(gpa: std.mem.Allocator, io: std.Io, e: *E, dir: []const u8) !*Draft {
         const nodes = try tree.nodes();
         const started = profile.now(io);
+        cuda.xstart.mark("drafter init begins");
         const c = try Config.read(gpa, io, dir, e.g);
         const d = try gpa.create(Draft);
         errdefer gpa.destroy(d);
@@ -122,6 +123,12 @@ pub const Draft = struct {
         inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(d.fns, name) = try d.mod.function("tf_q35d_" ++ name);
         d.w = try weights.load(gpa, io, e, dir, .{ .hidden = c.hidden, .intermediate = c.intermediate, .layers = c.layers, .vocab = c.vocab, .q_width = c.qWidth(), .kv_width = c.kvWidth(), .head_dim = c.head_dim, .dynamic = c.dynamic(), .rank = c.rank, .taps = c.n_taps, .dflash2 = c.kind == .dflash2 });
         errdefer d.w.deinit(gpa);
+        cuda.xstart.markf("drafter: weights loaded ({d} MiB)", .{d.w.arena_at >> 20});
+        if (cuda.xstart.hashing()) {
+            const h = @import("cuda_xstart_hash.zig");
+            try h.device(e.d, "drafter arena", d.w.arena.ptr, d.w.arena_at);
+            h.host("drafter codebooks", std.mem.sliceAsBytes(d.w.predecessor), std.mem.sliceAsBytes(d.w.successor));
+        }
         if (c.kind == .dspine) d.spine = try spine.init(gpa, io, e, dir, c, d.mod);
         errdefer if (c.kind == .dspine) spine.deinit(gpa, d.spine);
         d.scratch = try DeviceBuffer.alloc(e.d, try d.scratchBytes());
@@ -160,6 +167,7 @@ pub const Draft = struct {
             t.steps = try gpa.alloc(tree.GrowNode, frame.max_streams * (engine.most_window + 1) * lanes.draft_tree.branch);
             t.captures = try gpa.alloc(tree.GrowTrace, frame.max_streams);
         }
+        cuda.xstart.mark("drafter: scratch, contexts and hold timing done");
         return d;
     }
     /// The drafter's taps (the target's layers it reads).

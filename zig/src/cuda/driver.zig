@@ -36,7 +36,9 @@ pub const Driver = struct {
             };
         }
         const d: Driver = .{ .lib = lib, .api = api, .func_name = lib.lookup(FuncGetName, "cuFuncGetName") };
+        @import("xstart.zig").mark("cuInit begins");
         try d.check(api.cuInit(0), "cuInit");
+        @import("xstart.zig").mark("cuInit done");
         var buf: [256]u8 = undefined;
         if (d.tooOld(&buf)) |why| {
             std.log.err("{s}", .{why});

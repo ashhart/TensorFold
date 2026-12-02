@@ -162,8 +162,10 @@ pub fn ledgerPool(p: *anyopaque) ?*@import("core").kv_pool.Pool {
 }
 
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
+    cuda.xstart.openStart(); // TF_X_START_LOG's first mark, TF_X_EXE_PREHASH's thread, TF_X_START_COPY's window
     const clef = try decide.check(gpa, io, dir, .{ .drafter = o.drafter != null, .slide = o.slide, .vision = o.vision != null, .kv8 = o.kv8, .prompt_int8 = o.prompt_int8 });
     var loaded = try openLanes(gpa, io, ctx, dir, kernels, o);
+    if (o.drafter == null) cuda.start_copy.end(); // no drafter load follows
     if (!clef) return loaded;
     errdefer loaded.deinit(loaded.ctx);
     if (loaded.layout != null) return error.QwenJointPages;
