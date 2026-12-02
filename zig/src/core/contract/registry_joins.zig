@@ -130,6 +130,7 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("weight_only_records.zig").cuda ++
     @import("weight_only_fast_records.zig").cuda ++
     @import("projection_tile_records.zig").cuda ++
+    @import("affine_raw_cuda_records.zig").cuda ++
     @import("hc_activation_records.zig").cuda ++
     @import("qwen4_hcn_rows.zig").cuda ++
     @import("qwen4_records.zig").cuda ++

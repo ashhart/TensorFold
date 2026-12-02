@@ -168,6 +168,7 @@ hip: add hipHostRegisterMapped (RegisteredHost) primitive for UMA mappings (#127
 
 - Docker: remove inherited `LD_LIBRARY_PATH` from the final runtime image via `FROM scratch` and `ld.so.conf` so `serve --confidential` can start in the container (#12689). Thanks to @kotevcode.
 
+- CUDA LFM2-MoE: support explicit host residency for 6/8-bit embeddings and the tied output head (#12855).
 
 ## 1.5.2
 

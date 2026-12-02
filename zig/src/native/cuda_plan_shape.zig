@@ -8,29 +8,57 @@ const Allocator = std.mem.Allocator;
 /// A family's resolved placement and window, before any driver work.
 pub const Resolved = struct { open: api.Open, window: i64 };
 
-/// A family's weight plan and the device pool it would allocate into, with the host's own counters.
-pub const Weighed = struct { weights: u64, pool: budget.Pool, held: u64, host: ?budget.MemInfo = null };
+/// A family's placement plan and the memory pools it allocates into, with the host's own counters.
+pub const Weighed = struct {
+    weights: u64,
+    pool: budget.Pool,
+    held: u64,
+    placement: ?family_memory.Placement = null,
+    held_device: u64 = 0,
+    held_host: u64 = 0,
+    host: ?budget.MemInfo = null,
+    host_room: ?u64 = null,
+    unavailable: []const u8 = "",
+};
+const family_memory = @import("cuda_family_memory.zig");
 
 /// The typed plan: placement, window, weights and the per-domain pool; loading still establishes the KV and staging.
 pub fn shape(r: Resolved, w: Weighed) api.Plan {
     const usage = cuda.usage(false);
+    const p = w.placement orelse .{ .device_weights = w.weights, .checkpoint_cache_bytes = w.weights };
+    const device_peak = p.devicePeak();
+    const device_need = if (device_peak) |peak|
+        std.math.add(u64, peak, if (w.pool.unified) p.pinned_host else 0) catch std.math.maxInt(u64)
+    else
+        std.math.maxInt(u64);
+    const placement_overflow = device_peak == null or device_need == std.math.maxInt(u64);
+    const host_room_missing = p.pinned_host > 0 and !w.pool.unified and w.host_room == null;
+    const unavailable = if (w.unavailable.len > 0)
+        w.unavailable
+    else if (placement_overflow)
+        "the model's CUDA placement estimate overflows a 64-bit byte count"
+    else if (host_room_missing)
+        "cannot read physical host-memory availability or apply TENSORFOLD_MEMORY_RESERVE_GIB; refusing mapped embedding admission before loading"
+    else
+        "";
     return .{
         .open = r.open,
         .context = @intCast(@max(r.window, 0)),
         .weights = w.weights,
-        .device_need = w.weights, // the one device allocation the pre-load path can prove, as the cold path prices it
-        .host_need = 0,
+        .device_need = device_need, // weights, staging, and mapped bytes on unified memory
+        .host_need = p.pinned_host,
         .device = .{ .capacity = w.pool.total, .available = w.pool.free, .owned = w.held, .limit = w.pool.limit, .reserve = w.pool.reserve },
         // the host's own counters (meminfo, or GlobalMemoryStatusEx) and the pinned bytes this process holds
         .host = .{
             .capacity = if (w.host) |h| h.total else null,
-            .available = if (w.host) |h| h.available else null,
-            .owned = usage.host,
+            .available = if (host_room_missing) null else if (w.host) |h| h.available else null,
+            .owned = if (w.placement != null) w.held_host else usage.host,
+            .reserve = if (w.host_room) |room| (if (w.host) |h| h.available -| room else 0) else 0,
         },
         .release = .cuda_process_ledger,
         .persistent = .{}, // the process ledger counts live buffers; a clean close returns them all
         // nothing is left unestablished: the cold path admits these weights against this pool, and load prices the rest
-        .unavailable = "",
+        .unavailable = unavailable,
     };
 }
 
@@ -75,6 +103,51 @@ test "plan shape: the host domain carries the host's own counters, and none when
     const blind = shape(r, .{ .weights = 1 << 30, .held = 0, .pool = w.pool });
     try std.testing.expectEqual(@as(?u64, null), blind.host.capacity);
     try std.testing.expectEqual(@as(?u64, null), blind.host.available);
+}
+
+test "plan shape: placement carries staging and mapped bytes through both memory domains" {
+    const r: Resolved = .{ .open = .{ .dir = "x", .model_type = "lfm2_moe" }, .window = 4096 };
+    const placement: family_memory.Placement = .{ .device_weights = 700, .device_staging = 100, .pinned_host = 150, .checkpoint_cache_bytes = 900 };
+    const host: budget.MemInfo = .{ .total = 2_000, .available = 700 };
+    const discrete = shape(r, .{
+        .weights = 900,
+        .pool = .{ .free = 1_000, .total = 2_000, .reserve = 100, .limit = null, .unified = false },
+        .held = 20,
+        .placement = placement,
+        .held_device = 20,
+        .held_host = 10,
+        .host = host,
+        .host_room = 500,
+    });
+    try std.testing.expectEqual(@as(u64, 800), discrete.device_need);
+    try std.testing.expectEqual(@as(u64, 150), discrete.host_need);
+    try std.testing.expectEqual(@as(u64, 500), discrete.host.room().?);
+    try std.testing.expectEqual(@as(u64, 10), discrete.host.owned);
+    try std.testing.expectEqual(@as(usize, 0), discrete.unavailable.len);
+
+    const unified = shape(r, .{
+        .weights = 900,
+        .pool = .{ .free = 1_000, .total = 2_000, .reserve = 100, .limit = null, .unified = true },
+        .held = 30,
+        .placement = placement,
+        .held_device = 20,
+        .held_host = 10,
+        .host = host,
+    });
+    try std.testing.expectEqual(@as(u64, 950), unified.device_need);
+    try std.testing.expectEqual(@as(u64, 150), unified.host_need);
+}
+
+test "plan shape: mapped host placement without a physical host reading is unavailable" {
+    const r: Resolved = .{ .open = .{ .dir = "x", .model_type = "lfm2_moe" }, .window = 4096 };
+    const p = shape(r, .{
+        .weights = 900,
+        .pool = .{ .free = 1_000, .total = 2_000, .reserve = 100, .limit = null, .unified = false },
+        .held = 0,
+        .placement = .{ .device_weights = 700, .pinned_host = 150, .checkpoint_cache_bytes = 900 },
+    });
+    try std.testing.expect(p.unavailable.len > 0);
+    try std.testing.expectEqual(@as(?u64, null), p.host.available);
 }
 
 test "plan shape: a device plan past its room is visible before any teardown" {

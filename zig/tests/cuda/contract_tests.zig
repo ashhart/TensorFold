@@ -83,10 +83,10 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer s.deinit();
     var norms = try cuda.norms.Norms.load(gpu.d);
     defer norms.unload();
-    var mods: [8]cuda.Module = undefined;
+    var mods: [10]cuda.Module = undefined;
     var loaded: usize = 0;
     defer for (mods[0..loaded]) |*m| m.unload();
-    for ([_][]const u8{ kk.nemotron_route, kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, &@import("contract_control_image.zig").controls, kk.experts, kk.nemotron_mamba }, 0..) |img, i| {
+    for ([_][]const u8{ kk.nemotron_route, kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, &@import("contract_control_image.zig").controls, kk.experts, kk.nemotron_mamba, kk.affine8, kk.affine_prefill }, 0..) |img, i| {
         mods[i] = try cuda.Module.load(gpu.d, img);
         loaded += 1;
     }
@@ -114,8 +114,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer gumbel.deinit();
     try sk1.append(a, &kernels);
     try prefill_v2.append(a, &kernels);
-    const exact_tiles = try @import("contract_qmmf_exact.zig").Registrations.create(a, gpu, s, lane, cap, &kernels);
-    defer exact_tiles.destroy(a);
+    var affine_regs = try @import("contract_affine_registrations.zig").Registrations.create(a, gpu, s, lane, cap, &mods, &kernels);
+    defer affine_regs.deinit(a);
     var vit = try cuda.vit.Kernels.load(gpu.d);
     defer vit.unload();
     var glue: [12]vit_k.Glue = undefined;

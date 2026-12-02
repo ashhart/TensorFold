@@ -63,8 +63,60 @@ pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, prob
 /// The family's weight plan and the pool it allocates into; a `cold` open's pool settles first (#7189).
 pub fn weigh(comptime F: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, cold: bool, problem: *[]const u8) !?Weighed {
     const pool = try (if (cold) family_memory.poolSettled(a, io, ctx, problem) else family_memory.pool(a, io, ctx, problem)) orelse return null;
-    const weights = try family_memory.weights(F, a, io, o, problem) orelse return null;
-    return .{ .weights = weights, .pool = pool, .held = cuda.usage(false).device, .host = budget.hostMemory(a, io) };
+    const placement = try family_memory.estimate(F, a, io, o, problem) orelse return null;
+    const usage = cuda.usage(false);
+    const held = family_memory.effectiveHeld(usage.device, usage.host, pool.unified) orelse {
+        problem.* = "existing CUDA and pinned-host allocations overflow memory admission";
+        return null;
+    };
+    const host_room = if (placement.pinned_host > 0 and !pool.unified) family_memory.pinnedHostRoom(a, io) else null;
+    const unavailable: []const u8 = if (placement.pinned_host > 0 and family_memory.requiresDiscreteHostMapping(F, o.embedding_residency == .host) and pool.unified)
+        "host embedding offload requires a discrete CUDA GPU; use --embedding-residency device"
+    else if (placement.pinned_host > 0 and !pool.unified and host_room == null)
+        "cannot read physical host-memory availability or apply TENSORFOLD_MEMORY_RESERVE_GIB; refusing mapped embedding admission before loading"
+    else
+        "";
+    return .{
+        .weights = placement.checkpoint_cache_bytes,
+        .placement = placement,
+        .pool = pool,
+        .held = held,
+        .held_device = usage.device,
+        .held_host = usage.host,
+        .host = budget.hostMemory(a, io),
+        .host_room = host_room,
+        .unavailable = unavailable,
+    };
+}
+
+/// Admit the same placement that the non-loading plan describes, before the family starts allocating.
+pub fn admitPlacement(
+    comptime F: type,
+    a: Allocator,
+    io: std.Io,
+    ctx: *const cuda.Context,
+    resolved: Resolved,
+    weighed: Weighed,
+    problem: *[]const u8,
+) !?family_memory.Admission {
+    const placement = weighed.placement orelse return error.PlacementNotEstimated;
+    const shaped = shape(resolved, weighed);
+    if (shaped.unavailable.len > 0) {
+        problem.* = shaped.unavailable;
+        return null;
+    }
+    return family_memory.admitPlacementEstimate(
+        F,
+        a,
+        io,
+        resolved.open,
+        ctx,
+        weighed.pool,
+        placement,
+        weighed.held_device,
+        weighed.held_host,
+        problem,
+    );
 }
 
 /// The plan for `asked` on this build, read from a short-lived primary-context retain; null with `problem` set.

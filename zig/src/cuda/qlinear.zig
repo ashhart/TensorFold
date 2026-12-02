@@ -3,7 +3,6 @@ const std = @import("std");
 const driver = @import("driver.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
-const memory = @import("memory.zig");
 const stream_ = @import("stream.zig");
 const qmmf = @import("qmmf.zig");
 const nvfp4 = @import("nvfp4.zig");
@@ -12,6 +11,7 @@ const exl3 = @import("exl3.zig");
 const ggml = @import("ggml.zig");
 const tfq6 = @import("tfq6.zig");
 pub const tfq6_project = @import("tfq6_project.zig");
+const affine_chunks = @import("affine_chunks.zig");
 const Driver = driver.Driver;
 const Module = module.Module;
 const Function = module.Function;
@@ -56,6 +56,9 @@ pub const AffineN = struct {
         return .{ .npad = npad, .words = npad * k * bits / 8, .scales = k / group * npad * 2 };
     }
 };
+
+/// Unchanged row-major MLX affine codes and [n, k / 64] BF16 tables for raw-head decode.
+pub const AffineNRaw = struct { w: u64, s: u64, b: u64, n: usize, k: usize, bits: u8 };
 
 /// The width an MLX code of `bits` is served at: its own, but 7 on the 8-bit tiles.
 pub fn servedBits(bits: u8) u8 {
@@ -260,82 +263,34 @@ pub const symbols = struct {
     pub const pack_scales = "tf_transpose_pad16";
 };
 
-/// qmm_group.cu's Part and Parts, passed by value: four projections at most, one used here.
-pub const Part = extern struct { w: u64, scales: u64, biases: u64, out: u64, n: c_int, npad: c_int, sk: c_int, tiles: c_int, first: c_int };
-pub const Parts = extern struct { p: [4]Part, count: c_int };
-
-/// qmm_prefill.cu's projection descriptors for one prompt grid over a shared bf16 input.
-pub const PrefillPart = extern struct { w: u64, scales: u64, biases: u64, out: u64, n: c_int, npad: c_int, first: c_int };
-pub const PrefillParts = extern struct { p: [4]PrefillPart, count: c_int };
-
-/// lane_gemv.cu's Part: one projection whose column tiles the CTAs share out.
-pub const GemvPart = extern struct { w: u64, scales: u64, biases: u64, out: u64, n: c_int, npad: c_int, sk: c_int, tiles: c_int };
-
-/// GB10 member-local persistent grids; its split stays within the original CTA.
-pub const GemvManyPart = extern struct { p: GemvPart, first: c_int, blocks: c_int };
-pub const GemvManyParts = extern struct { p: [4]GemvManyPart, count: c_int };
-
-/// Split-K descriptors own independent partials and tickets.
-pub const Seg = extern struct { p: GemvPart, first: c_int, work_at: c_int, tick_at: c_int, pad: c_int = 0 };
-pub const Segs = extern struct { s: [4]Seg, count: c_int };
-
-comptime {
-    std.debug.assert(@sizeOf(Part) == 56 and @sizeOf(Parts) == 232 and @sizeOf(GemvPart) == 48);
-    std.debug.assert(@sizeOf(PrefillPart) == 48 and @sizeOf(PrefillParts) == 200);
-    std.debug.assert(@sizeOf(GemvManyPart) == 56 and @sizeOf(GemvManyParts) == 232);
-    std.debug.assert(@sizeOf(Seg) == 64 and @sizeOf(Segs) == 264);
-}
-
-pub const group_smem: u32 = 35328; // LaneTile<64, 16, 64, 1, 4, 8>::SMEM
-pub const verify_smem: u32 = 32640; // LaneTile<64, 32, 64, 1, 4, 5>::SMEM
-pub const verify64_smem: u32 = 43008; // LaneTile<64, 64, 64, 1, 4, 4>::SMEM
-pub const verify128_smem: u32 = 57600; // LaneTile<64, 128, 64, 1, 4, 3>::SMEM
-pub const split_smem: u32 = 17664; // LaneTile<64, 16, 64, 1, 4, 4>::SMEM: four stages, so more split CTAs fit an SM
-pub const prefill_smem: u32 = 62976; // Tile<64, 128, 128, 2, 4, 3>::SMEM
-pub const prefill22_smem: u32 = 41984; // Tile<64, 128, 128, 2, 2, 2>::SMEM
-pub const prefill2_smem: u32 = 41984; // Tile<64, 128, 128, 2, 4, 2>::SMEM
-
-/// Split-K lane_gemv's fp32 slice partials and per-tile tickets: splitK keeps tiles * sk under 384 and tiles under 192.
-pub const Split = struct {
-    work: memory.DeviceBuffer,
-    tickets: memory.DeviceBuffer,
-
-    pub const tiles_max = 192;
-    const work_bytes = 384 * 16 * 64 * 4;
-
-    pub fn init(d: *const Driver) !Split {
-        return initFor(d, 1);
-    }
-
-    /// Room for `parts` split projections at once (one segmented launch).
-    pub fn initFor(d: *const Driver, parts: usize) !Split {
-        var work = try memory.DeviceBuffer.alloc(d, parts * work_bytes);
-        errdefer work.free();
-        var tickets = try memory.DeviceBuffer.alloc(d, parts * tiles_max * 4);
-        errdefer tickets.free();
-        try d.check(d.api.cuMemsetD32_v2(tickets.ptr, 0, parts * tiles_max), "cuMemsetD32");
-        return .{ .work = work, .tickets = tickets };
-    }
-
-    pub fn deinit(sp: *Split) void {
-        sp.work.free();
-        sp.tickets.free();
-    }
-};
-
-/// qmm.split_k: K slices fixed by the weight's shape, never by the row count.
-pub fn splitK(n: usize, k: usize) usize {
-    return splitKGroup(n, k, 64);
-}
-
-/// K slices for an `(n, k)` affine weight at `group` inputs per scale/bias group.
-pub fn splitKGroup(n: usize, k: usize, group: u8) usize {
-    const tiles = (n + 63) / 64;
-    const groups = k / group;
-    var sk: usize = 1;
-    while (sk < 8 and tiles * sk < 192 and groups % (sk * 2) == 0 and groups / (sk * 2) >= 8) sk *= 2;
-    return sk;
-}
+const affine_support = @import("qlinear_affine_support.zig");
+pub const Part = affine_support.Part;
+pub const Parts = affine_support.Parts;
+pub const PrefillPart = affine_support.PrefillPart;
+pub const PrefillParts = affine_support.PrefillParts;
+pub const GemvPart = affine_support.GemvPart;
+pub const RawGemvPart = affine_support.RawGemvPart;
+pub const GemvManyPart = affine_support.GemvManyPart;
+pub const GemvManyParts = affine_support.GemvManyParts;
+pub const Seg = affine_support.Seg;
+pub const Segs = affine_support.Segs;
+pub const group_smem = affine_support.group_smem;
+pub const verify_smem = affine_support.verify_smem;
+pub const verify64_smem = affine_support.verify64_smem;
+pub const verify128_smem = affine_support.verify128_smem;
+pub const split_smem = affine_support.split_smem;
+pub const prefill_smem = affine_support.prefill_smem;
+pub const prefill22_smem = affine_support.prefill22_smem;
+pub const prefill2_smem = affine_support.prefill2_smem;
+pub const Split = affine_support.Split;
+pub const splitK = affine_support.splitK;
+pub const splitKGroup = affine_support.splitKGroup;
+pub const gemvSmem = affine_support.gemvSmem;
+pub const rawGemvSmem = affine_support.rawGemvSmem;
+pub const splitSmem = affine_support.splitSmem;
+pub const prefillSmem = affine_support.prefillSmem;
+pub const tile_widths = affine_support.tile_widths;
+const widthAt = affine_support.widthAt;
 
 fn int(x: usize) c_int {
     return @intCast(x);
@@ -347,20 +302,6 @@ fn u(x: usize) u32 {
 
 pub const Affine4Kernels = @import("affine4_kernels.zig").Affine4Kernels;
 
-/// affine8.cu's shared bytes a width: Tile<64, 64, 6, bits>::SMEM for gemv, Tile<64, 64, 4, bits>::SMEM for split.
-pub fn gemvSmem(bits: u8) u32 {
-    return if (bits == 8) 38784 else 14208 + 3072 * @as(u32, bits);
-}
-
-pub fn splitSmem(bits: u8) u32 {
-    return if (bits == 8) 25856 else 9472 + 2048 * @as(u32, bits);
-}
-
-/// affine8.cu's Prefill<bits>::SMEM: the prompt GEMM's three stages.
-pub fn prefillSmem(bits: u8) u32 {
-    return 50688 + 3072 * @as(u32, bits);
-}
-
 /// Group-32 8-bit pre-dequantized tile shared bytes (affine8.cu and affine_prefill.cu).
 const g32 = @import("qlinear_g32.zig");
 pub const g32_gemv_smem: u32 = g32.gemv_smem;
@@ -368,12 +309,11 @@ pub const g32_split_smem: u32 = g32.split_smem;
 pub const g32_prefill_smem: u32 = g32.prefill_smem;
 pub const g32_prefill_fold_smem: u32 = g32.prefill_fold_smem;
 
-/// The widths AffineNKernels serves, in the order of its function tables.
-pub const tile_widths = [_]u8{ 2, 3, 5, 6, 8 };
-
-fn widthAt(bits: u8) !usize {
-    return std.mem.indexOfScalar(u8, &tile_widths, bits) orelse error.UnsupportedWidth;
-}
+/// Optional direct decode from unchanged row-major mapped MLX embedding tables.
+pub const RawHeadKernels = struct {
+    functions: [2]Function, // raw MLX heads: six-bit and eight-bit
+    blocks: [2]usize,
+};
 
 /// Every MLX width but 4 (2/3/5/6/8-bit g64 and pre-dequantized 8-bit g32 tiles, bit-exact across gemv/split/prefill).
 pub const AffineNKernels = struct {
@@ -384,6 +324,7 @@ pub const AffineNKernels = struct {
     g32_split_fns: [2]Function, // [0] bf16 out, [1] f32 out
     g32_prefill_fns: [2]Function, // [0] bf16 out, [1] f32 out (128x128, sk == 1)
     g32_prefill_fold_fns: [2]Function, // [0] bf16 out, [1] f32 out (64x128, sk > 1)
+    raw_head: ?RawHeadKernels = null,
     pack4_fn: Function, // MLX codes of 2 to 4 bits into the affine-4 tiles
     pack8_fn: Function, // MLX codes of 5 to 8 bits into the 8-bit tiles
     pack8_g32_fn: Function, // MLX 8-bit group-32 codes into 8-bit group-32 tiles
@@ -403,7 +344,22 @@ pub const AffineNKernels = struct {
 
     /// `resolve`, optionally keeping `Split` allocated on GB10 so small-N group-32 shapes can saturate all SMs.
     pub fn resolveWithSplit(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool, force_split: bool) !AffineNKernels {
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, force_split, false);
+    }
+
+    /// Like `resolve`, but also resolves the raw mapped-table head kernels for opt-in host embedding residency.
+    pub fn resolveWithRawHead(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool) !AffineNKernels {
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, false, true);
+    }
+
+    /// Resolves raw mapped-table kernels while retaining the caller's explicit Split allocation choice.
+    pub fn resolveWithSplitAndRawHead(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool, force_split: bool) !AffineNKernels {
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, force_split, true);
+    }
+
+    fn resolveImpl(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool, force_split: bool, with_raw_head: bool) !AffineNKernels {
         var a: AffineNKernels = undefined;
+        a.raw_head = null;
         for (tile_widths, &a.gemv_fns, &a.split_fns, &a.prefill_fns, &a.gemv_blocks) |bits, *g, *sp, *pf, *blocks| {
             var name: [32]u8 = undefined;
             g.* = try mod.function(try std.fmt.bufPrintSentinel(&name, "tf_affine{d}_gemv", .{bits}, 0));
@@ -429,6 +385,16 @@ pub const AffineNKernels = struct {
             try a.g32_prefill_fold_fns[i].allowDynamicShared(g32_prefill_fold_smem);
             a.g32_gemv_blocks[i] = @max(1, try a.g32_gemv_fns[i].occupancy(128, g32_gemv_smem)) * sms;
         }
+        if (with_raw_head) {
+            var raw: RawHeadKernels = undefined;
+            for ([_]u8{ 6, 8 }, &raw.functions, &raw.blocks) |bits, *f, *blocks| {
+                var name: [40]u8 = undefined;
+                f.* = try mod.function(try std.fmt.bufPrintSentinel(&name, "tf_affine{d}_raw_gemv", .{bits}, 0));
+                try f.allowDynamicShared(rawGemvSmem(bits));
+                blocks.* = @max(1, try f.occupancy(128, rawGemvSmem(bits))) * sms;
+            }
+            a.raw_head = raw;
+        }
         a.pack4_fn = try mod.function("tf_affine8_pack4");
         a.pack8_fn = try mod.function("tf_affine8_pack8");
         a.pack8_g32_fn = try mod.function("tf_affine8_pack8_g32");
@@ -439,6 +405,10 @@ pub const AffineNKernels = struct {
         a.pdl = gb10;
         a.split = if (gb10 and !force_split) null else try Split.init(d);
         return a;
+    }
+
+    fn requireRawHead(a: *const AffineNKernels) error{RawHeadKernelsUnavailable}!RawHeadKernels {
+        return a.raw_head orelse error.RawHeadKernelsUnavailable;
     }
 
     pub fn deinit(a: *AffineNKernels) void {
@@ -539,6 +509,26 @@ pub const AffineNKernels = struct {
         return g32.decode(a, s, x, ldx, q, out, rows, f32_out);
     }
 
+    /// Raw MLX [n, k] packed weights and [n, k/64] BF16 tables -> out (rows, n), byte-equal to tiled decode.
+    pub fn decodeRaw(a: *const AffineNKernels, s: Stream, x: u64, xs: u64, q: AffineNRaw, out: u64, rows: usize) !void {
+        if (rows == 0) return error.UnsupportedShape;
+        if (rows > affine_chunks.decode_rows_per_tile) return error.WindowTooWide;
+        if (q.bits != 6 and q.bits != 8) return error.UnsupportedWidth;
+        if (q.n == 0 or q.k == 0 or q.k % 64 != 0) return error.UnsupportedShape;
+        const raw = try a.requireRawHead();
+        const at: usize = if (q.bits == 6) 0 else 1;
+        const sk = splitK(q.n, q.k);
+        const tiles = (q.n + 63) / 64;
+        const part: RawGemvPart = .{ .w = q.w, .scales = q.s, .biases = q.b, .out = out, .n = int(q.n), .sk = int(sk), .tiles = int(tiles) };
+        var g: launch_.Args = .{};
+        g.add(x);
+        g.add(xs);
+        g.add(part);
+        for ([_]usize{ rows, q.k, q.k }) |v| g.add(int(v));
+        const cfg: launch_.Config = .{ .grid = .{ .x = u(@min(tiles, raw.blocks[at])) }, .block = .{ .x = 128 }, .shared = rawGemvSmem(q.bits), .pdl = a.pdl };
+        try launch_.launch(raw.functions[at], cfg, s, &g);
+    }
+
     /// Prompt rows x (rows, k) -> out (rows, n), bf16: Affine4Kernels.prompt's blocks and bands over AffineN's tiles.
     pub fn prompt(a: *const AffineNKernels, s: Stream, x: u64, q: AffineN, out: u64, rows: usize) !void {
         if (q.group == 32) return a.promptG32(s, x, q.k, q, out, rows, false);
@@ -577,6 +567,14 @@ test "AffineN's tiles hold `bits` a weight over Affine4's padding" {
     try std.testing.expectEqual(@as(u32, 38784), gemvSmem(8));
     try std.testing.expectEqual(@as(u32, 14208 + 3072 * 2), gemvSmem(2));
     try std.testing.expectError(error.UnsupportedWidth, widthAt(4));
+    try std.testing.expectEqual(@as(u32, 51072), rawGemvSmem(6));
+    try std.testing.expectEqual(@as(u32, 63360), rawGemvSmem(8));
+}
+
+test "AffineN raw head requires opt-in resolution" {
+    var kernels: AffineNKernels = undefined;
+    kernels.raw_head = null;
+    try std.testing.expectError(error.RawHeadKernelsUnavailable, kernels.requireRawHead());
 }
 
 test "split_k follows the Python shapes" {

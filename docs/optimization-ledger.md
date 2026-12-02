@@ -222,7 +222,7 @@ are in the [guide](recipes/horizon-kv-metal.md).
 | 38. Greedy readback | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | ? | ? | ? | ? |
 | 40. CPU KDA heads | n/a | n/a | n/a | done CPU, exact independent heads (Refs #1247) |
-| 41. Mapped host embeddings | ? | ? | ? | ? |
+| 41. Mapped host embeddings | yes | ? | ? | ? |
 | 42. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | done¹ M (q4_route, 32 lanes per row) | ? |
 | 43. Small-row FP8 prompt tile | no | done [#5244] (opt-in) | no | no |

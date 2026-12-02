@@ -23,7 +23,7 @@ fn gemma4HeadRule() Rule {
     return .{ .source = "zig/kernels/cuda/gemma4_moe_head.cuh", .names = &.{"tf_gemma4_head_argmax_part"}, .wait = "grid_wait();", .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
 }
 fn affineRule() Rule {
-    return .{ .source = "zig/kernels/cuda/affine8.cu", .names = &.{ "tf_affine8_gemv", "tf_affine8_g32_gemv", "tf_affine##B##_gemv" }, .wait = "grid_wait();", .delegates = &.{"tf_affine8::gemv<"}, .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
+    return .{ .source = "zig/kernels/cuda/affine8.cu", .names = &.{ "tf_affine8_gemv", "tf_affine8_g32_gemv", "tf_affine##B##_gemv", "tf_affine##B##_raw_gemv" }, .wait = "grid_wait();", .delegates = &.{"tf_affine8::gemv<"}, .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
 }
 fn qmmGroupRule() Rule {
     return .{ .source = "zig/kernels/cuda/qmm_group.cu", .names = &.{"group_kernel"}, .wait = "grid_wait();", .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
@@ -77,6 +77,7 @@ const bindings = [_]Binding{
     .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "if (tuned)", .rules = &.{qmmGroupRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qlinear.zig", .handle = "a.gemv_fns", .rules = &.{affineRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qlinear_g32.zig", .handle = "a.g32_gemv_fns", .rules = &.{affineRule()}, .prefix = true },
+    .{ .path = "zig/src/cuda/qlinear.zig", .handle = "raw.functions", .rules = &.{affineRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qmmf.zig", .handle = "f", .rules = &.{qmmfRule()}, .predicate = "!prompt" },
     .{ .path = "zig/src/cuda/qmmf.zig", .handle = "l.reduce", .rules = &.{reduceRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qmmf_group.zig", .handle = "g.fns", .rules = &.{qmmfGroupRule()}, .prefix = true },

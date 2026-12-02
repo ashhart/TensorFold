@@ -28,20 +28,18 @@ const Pass = struct {
         if (prompt) return switch (l) {
             .a4 => |q| k.affine.prompt(p.s, x, q, out, rows),
             .an => |q| k.wide.prompt(p.s, x, q, out, rows),
+            .raw => error.RawAffinePromptUnsupported,
         };
         const tile: usize = switch (l) {
             .a4 => k.affine.verifyRows(),
-            .an => 16,
+            .an, .raw => cuda.affine_chunks.decode_rows_per_tile,
         };
-        var at: usize = 0;
-        while (at < rows) : (at += tile) {
-            const n = @min(tile, rows - at);
-            const xa = x + at * l.k() * 2;
-            const sa = xs + at * (l.k() / 64) * 4;
-            const oa = out + at * l.n() * 2;
+        var chunks = try cuda.affine_chunks.ProjectionChunks.init(x, xs, out, rows, l.n(), l.k(), tile);
+        while (chunks.next()) |chunk| {
             switch (l) {
-                .a4 => |q| try k.affine.verify(p.s, xa, sa, q, oa, n),
-                .an => |q| try k.wide.decode(p.s, xa, sa, q, oa, n),
+                .a4 => |q| try k.affine.verify(p.s, chunk.x, chunk.xs, q, chunk.out, chunk.rows),
+                .an => |q| try k.wide.decode(p.s, chunk.x, chunk.xs, q, chunk.out, chunk.rows),
+                .raw => |q| try k.wide.decodeRaw(p.s, chunk.x, chunk.xs, q, chunk.out, chunk.rows),
             }
         }
     }
