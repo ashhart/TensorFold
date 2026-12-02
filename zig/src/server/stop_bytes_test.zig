@@ -1,4 +1,4 @@
-//! QB3: a stop whose characters the tokenizer spells one byte a token is found when its last byte lands.
+//! A stop whose characters the tokenizer spells one byte a token is found when its last byte lands.
 const std = @import("std");
 const t = std.testing;
 const json = @import("json");
