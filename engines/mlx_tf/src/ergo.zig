@@ -14,6 +14,14 @@ const std = @import("std");
 const cfg_mod = @import("config.zig");
 const st = @import("safetensors.zig");
 const tfq5_mod = @import("tfq5.zig");
+const ref = @import("ergo_ref.zig"); // the reference math, host-testable: bf16, router and rope
+pub const bf16ToF32 = ref.bf16ToF32;
+pub const f32ToBf16 = ref.f32ToBf16;
+pub const bf16Round = ref.bf16Round;
+pub const qkScale = ref.qkScale;
+pub const qkScaled = ref.qkScaled;
+pub const sigmoidTopkRouterCpu = ref.sigmoidTopkRouterCpu;
+pub const interleavedRopeCpu = ref.interleavedRopeCpu;
 
 pub const default_rms_norm_eps: f32 = 1e-12;
 pub const default_rope_theta: f64 = 1_000_000.0;
@@ -58,18 +66,6 @@ pub fn sphericalCoefs(s: f32) SphericalCoefs {
         break :blk sig * @sqrt(@mulAdd(f32, 2.0, es, es * es));
     };
     return .{ .branch_coef = sig, .res_coef = res_coef };
-}
-
-pub inline fn bf16ToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
-
-pub inline fn f32ToBf16(x: f32) u16 {
-    const u: u32 = @bitCast(x);
-    if ((u & 0x7FFFFFFF) > 0x7F800000) return @truncate((u >> 16) | 0x0040); // NaN
-    const lsb: u32 = (u >> 16) & 1;
-    const rounding_bias: u32 = 0x7FFF + lsb;
-    return @truncate((u +% rounding_bias) >> 16);
 }
 
 pub inline fn roundBf16(x: f32) f32 {
@@ -181,71 +177,6 @@ pub fn residualNormCpu(
     const inv_r = 1.0 / @sqrt(sq_r / @as(f32, @floatFromInt(H)) + eps);
     for (0..H) |c| {
         next_in_bf16[c] = f32ToBf16(residual_f32[c] * inv_r * next_w[c]);
-    }
-}
-
-/// Exact CPU reference for `ergo_sigmoid_topk_router` selection & renormalization.
-pub fn sigmoidTopkRouterCpu(
-    logits: []const f32,
-    router_bias: ?[]const f32,
-    top_k: usize,
-    scaling_factor: f32,
-    out_ids: []u32,
-    out_weights: []f32,
-) void {
-    std.debug.assert(logits.len <= 512);
-    std.debug.assert(top_k <= out_ids.len and top_k <= out_weights.len);
-
-    var probs: [512]f32 = undefined;
-    var scores: [512]f32 = undefined;
-    for (logits, 0..) |l, e| {
-        const p: f32 = if (l >= 0.0)
-            1.0 / (1.0 + @exp(-l))
-        else blk: {
-            const ep = @exp(l);
-            break :blk ep / (1.0 + ep);
-        };
-        probs[e] = p;
-        scores[e] = if (router_bias) |rb| (p + rb[e]) else p;
-    }
-
-    var denom: f32 = 0.0;
-    for (0..top_k) |k| {
-        var best_v: f32 = -std.math.inf(f32);
-        var best_i: usize = 0;
-        for (0..logits.len) |e| {
-            if (scores[e] > best_v) {
-                best_v = scores[e];
-                best_i = e;
-            }
-        }
-        out_ids[k] = @intCast(best_i);
-        out_weights[k] = probs[best_i];
-        denom += probs[best_i];
-        scores[best_i] = -std.math.inf(f32);
-    }
-
-    const scale = if (denom > 0.0) (scaling_factor / denom) else 0.0;
-    for (0..top_k) |k| {
-        out_weights[k] *= scale;
-    }
-}
-
-/// Exact CPU reference for interleaved-pair `(2i, 2i+1)` FP32 RoPE (`theta = 1e6`).
-pub fn interleavedRopeCpu(vec: []f32, pos: u32, theta: f64) void {
-    const hd = vec.len;
-    const half = hd / 2;
-    const pos_f: f64 = @floatFromInt(pos);
-    const hd_f: f64 = @floatFromInt(hd);
-    for (0..half) |i| {
-        const inv_freq = 1.0 / std.math.pow(f64, theta, (2.0 * @as(f64, @floatFromInt(i))) / hd_f);
-        const angle: f32 = @floatCast(pos_f * inv_freq);
-        const c = @cos(angle);
-        const s = @sin(angle);
-        const a = vec[2 * i];
-        const b = vec[2 * i + 1];
-        vec[2 * i] = a * c - b * s;
-        vec[2 * i + 1] = a * s + b * c;
     }
 }
 
@@ -591,7 +522,7 @@ test "Metal GPU live verification: ergo_residual_norm, ergo_qk_norm_interleaved_
 
     const ResP = extern struct { rows: u32, hidden: u32, has_shared: u32, has_next_norm: u32, eps: f32, pad0: u32 = 0 };
     const RtrP = extern struct { rows: u32, hidden: u32, n_experts: u32, top_k: u32, has_bias: u32, routed_scaling_factor: f32 };
-    const QkP = extern struct { rows: u32, num_heads: u32, num_kv_heads: u32, head_dim: u32, qkv_stride: u32, use_rope: u32, ring_size: u32, eps: f32 };
+    const QkP = extern struct { rows: u32, num_heads: u32, num_kv_heads: u32, head_dim: u32, qkv_stride: u32, use_rope: u32, ring_size: u32, eps: f32, qk_scale: f32 };
 
     var cb = ctx.beginCommandBuffer();
     var enc = cb.beginCompute();
@@ -633,7 +564,7 @@ test "Metal GPU live verification: ergo_residual_norm, ergo_qk_norm_interleaved_
     enc.setBuffer(b_qout, 0, 6);
     enc.setBuffer(b_kcache, 0, 7);
     enc.setBuffer(b_vcache, 0, 8);
-    enc.setValue(QkP{ .rows = 1, .num_heads = 2, .num_kv_heads = 1, .head_dim = hd, .qkv_stride = qkv_len, .use_rope = 1, .ring_size = 512, .eps = default_rms_norm_eps }, 9);
+    enc.setValue(QkP{ .rows = 1, .num_heads = 2, .num_kv_heads = 1, .head_dim = hd, .qkv_stride = qkv_len, .use_rope = 1, .ring_size = 512, .eps = default_rms_norm_eps, .qk_scale = 0 }, 9);
     enc.dispatchGroups(.{ .width = 3, .height = 1, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
 
     enc.end();
@@ -683,4 +614,21 @@ test "Metal GPU live verification: ergo_residual_norm, ergo_qk_norm_interleaved_
     for (0..hd) |d| {
         try std.testing.expectApproxEqAbs(k0_cpu[d], bf16ToF32(got_k0[d]), 0.02);
     }
+
+    // Global layers: no rope; Q and K each times qk_scale (bf16 of sqrt(2) here), the product in bf16 (:247-249)
+    const qs = qkScale(2.0);
+    var cb2 = ctx.beginCommandBuffer();
+    var enc2 = cb2.beginCompute();
+    enc2.setPipeline(p_qk);
+    for ([_]mtl.Buffer{ b_qkv, b_qn, b_kn, b_invf, b_pos, b_slot, b_qout, b_kcache, b_vcache }, 0..) |buf, i| enc2.setBuffer(buf, 0, @intCast(i));
+    enc2.setValue(QkP{ .rows = 1, .num_heads = 2, .num_kv_heads = 1, .head_dim = hd, .qkv_stride = qkv_len, .use_rope = 0, .ring_size = 512, .eps = default_rms_norm_eps, .qk_scale = qs }, 9);
+    enc2.dispatchGroups(.{ .width = 3, .height = 1, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+    enc2.end();
+    cb2.commit();
+    try ctx.waitIdle();
+    var qg: [hd]f32 = undefined;
+    for (0..hd) |d| qg[d] = bf16ToF32(qkv_in[d]);
+    rmsNormF32(&qg, &qn, default_rms_norm_eps, &qg);
+    const got_qg = b_qout.slice(u16, 2 * hd)[0..hd];
+    for (0..hd) |d| try std.testing.expectApproxEqAbs(qkScaled(roundBf16(qg[d]), qs), bf16ToF32(got_qg[d]), 0.02);
 }

@@ -102,7 +102,7 @@ pub const ModelConfig = struct {
     first_dense_intermediate_size: usize = 0,
     global_attention_every_n_layers: usize = 4,
     local_attention_window: usize = 512,
-    global_attention_scale: f32 = 1.0,
+    global_attention_scale: f64 = 1.0, // as config.json writes it: the reference takes its sqrt in f64
     moe_expert_output_rms_norm: bool = false,
     num_dense_blocks: usize = 0,
     // Quantization & embeddings
@@ -472,8 +472,8 @@ pub const ModelConfig = struct {
             0;
         const ergo_global_every: usize = getUsizeOr(tc, "global_attention_every_n_layers", 4);
         const ergo_local_win: usize = getUsizeOr(tc, "local_attention_window", getUsizeOr(tc, "sliding_window", 512));
-        const ergo_global_scale: f32 = if (tc.get("global_attention_scale")) |v|
-            (if (v == .null) 1.0 else @floatCast(asF64(v)))
+        const ergo_global_scale: f64 = if (tc.get("global_attention_scale")) |v|
+            (if (v == .null) 1.0 else asF64(v))
         else
             1.0;
         const ergo_expert_out_rms: bool = if (tc.get("moe_expert_output_rms_norm")) |v|
