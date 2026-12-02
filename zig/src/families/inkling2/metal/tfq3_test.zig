@@ -162,3 +162,18 @@ test "Inkling-2 Metal TFQ3 validates TP=2 and TP=4 expert sharding and rejects u
     try std.testing.expectError(error.UnevenTpExperts, tfq3.validateLayerRank(shard8, want8, 3, 0));
     try std.testing.expectError(error.BadTpRank, tfq3.validateLayerRank(shard8, want8, 2, 2));
 }
+
+test "Inkling-2 Metal TFQ3 refuses experts that partly share words; an exact copy (a dedup) stays" {
+    const gpa = std.testing.allocator;
+    const buf = try buildTestTfpw(gpa, 0, 128, 128, &.{ 3, 4 }, false);
+    defer gpa.free(buf);
+    const want: tfq3.LayerWant = .{ .layer = 0, .experts = 2, .hidden = 128, .inter = 128 };
+    const parsed = try tfq3.validateLayer(buf, want);
+    const at = parsed.meta.off + @sizeOf(tfq3.ExpertMeta);
+    var em = std.mem.bytesToValue(tfq3.ExpertMeta, buf[parsed.meta.off..][0..@sizeOf(tfq3.ExpertMeta)]);
+    @memcpy(buf[at..][0..@sizeOf(tfq3.ExpertMeta)], std.mem.asBytes(&em));
+    _ = try tfq3.validateLayer(buf, want);
+    em.gate_word_off += try tfq3.matWords(128, 128, em.b_bits) / 2;
+    @memcpy(buf[at..][0..@sizeOf(tfq3.ExpertMeta)], std.mem.asBytes(&em));
+    try std.testing.expectError(error.Tfq3SharedRange, tfq3.validateLayer(buf, want));
+}

@@ -4,6 +4,7 @@ pub const tfq4 = @import("tfq4_format.zig");
 pub const tfq5 = @import("tfq5_format.zig");
 pub const tfq_tp = @import("tfq_tp.zig");
 pub const row_signs = @import("tfq3_row_signs.zig");
+pub const ranges = @import("tfq_ranges.zig");
 
 pub const magic_layer: u32 = 0x57504654; // "TFPW": layer_NN.tffpw and mtp_00.tffpw, routed experts
 pub const magic_nonmoe: u32 = 0x4E504654; // "TFPN": nonmoe.tffpw and dense shards
@@ -96,6 +97,24 @@ pub fn overlaps(head: usize, spans: []const Span) bool {
     return false;
 }
 
+const Experts = struct { meta: []const u8, hidden: usize, inter: usize };
+
+fn expertRanges(e: Experts, i: usize) [6]ranges.Range {
+    const m = std.mem.bytesToValue(ExpertMeta, e.meta[i * @sizeOf(ExpertMeta) ..][0..@sizeOf(ExpertMeta)]);
+    const gu = checkedMatWords(e.inter, e.hidden, m.b_bits) orelse 0;
+    const dn = checkedMatWords(e.hidden, e.inter, m.b_bits) orelse 0;
+    const s = (e.inter / 128) * (e.hidden / 128);
+    return .{
+        .{ .section = 0, .off = m.gate_word_off, .len = gu }, .{ .section = 0, .off = m.up_word_off, .len = gu }, .{ .section = 0, .off = m.down_word_off, .len = dn },
+        .{ .section = 1, .off = m.gate_sc_off, .len = s },    .{ .section = 1, .off = m.up_sc_off, .len = s },    .{ .section = 1, .off = m.down_sc_off, .len = s },
+    };
+}
+
+/// The first of `experts` bounded records in `meta` whose words or scales partly share its own or an earlier one's.
+pub fn sharedExpert(meta: []const u8, experts: usize, hidden: usize, inter: usize) ?usize {
+    return ranges.firstShared(experts, Experts{ .meta = meta, .hidden = hidden, .inter = inter }, 6, expertRanges);
+}
+
 comptime {
     std.debug.assert(@sizeOf(LayerHeader) == 144);
     std.debug.assert(@sizeOf(ExpertMeta) == 64);
@@ -117,6 +136,7 @@ test {
     _ = tfq4;
     _ = tfq5;
     _ = tfq_tp;
+    _ = ranges;
     _ = @import("tfq3_arith_test.zig");
 }
 
