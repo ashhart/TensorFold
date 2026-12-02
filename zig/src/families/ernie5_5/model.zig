@@ -1,0 +1,450 @@
+//! ERNIE 5.5 on one GPU: a stream's rows through every layer, the fold, the norm, the head and MultiMax.
+const std = @import("std");
+const cuda = @import("cuda");
+const core = @import("core");
+const Config = @import("config.zig").Config;
+const forward = @import("forward.zig");
+const weights = @import("weights.zig");
+const state = @import("state.zig");
+const plan = @import("plan.zig");
+const hca_cuda = @import("cuda_hca.zig");
+const index_cuda = @import("cuda_index.zig");
+const mhc_cuda = @import("cuda_mhc.zig");
+const head_cuda = @import("cuda_head.zig");
+
+const DeviceBuffer = cuda.DeviceBuffer;
+const window = index_cuda.window;
+
+/// The modules the blocks launch from.
+pub const Kernels = struct {
+    lane: cuda.qmmf.Lane,
+    norms: cuda.norms.Norms,
+    mla: cuda.mla.Mla,
+    attn: hca_cuda.Attn,
+    hca: hca_cuda.Hca,
+    act: cuda.act_rows.ActRows,
+    mhc: mhc_cuda.Mhc,
+    qk: cuda.qk_rows.QkRows,
+    si: cuda.sparse_index.SparseIndex,
+    topk: cuda.topk_rows.TopkRows,
+    index: index_cuda.Index,
+    head: head_cuda.Head,
+
+    pub fn load(d: *const cuda.Driver, sm: u32) !Kernels {
+        var k: Kernels = undefined;
+        k.lane = try cuda.qmmf.Lane.load(d, sm);
+        errdefer k.lane.unload();
+        k.norms = try cuda.norms.Norms.load(d);
+        errdefer k.norms.unload();
+        k.mla = try cuda.mla.Mla.load(d);
+        errdefer k.mla.unload();
+        k.attn = try hca_cuda.Attn.load(d);
+        errdefer k.attn.unload();
+        k.hca = try hca_cuda.Hca.load(d);
+        errdefer k.hca.unload();
+        k.act = try cuda.act_rows.ActRows.load(d);
+        errdefer k.act.unload();
+        k.mhc = try mhc_cuda.Mhc.load(d);
+        errdefer k.mhc.unload();
+        k.qk = try cuda.qk_rows.QkRows.load(d);
+        errdefer k.qk.unload();
+        k.si = try cuda.sparse_index.SparseIndex.load(d);
+        errdefer k.si.unload();
+        k.topk = try cuda.topk_rows.TopkRows.load(d);
+        errdefer k.topk.unload();
+        k.index = try index_cuda.Index.load(d);
+        errdefer k.index.unload();
+        k.head = try head_cuda.Head.load(d);
+        return k;
+    }
+
+    pub fn unload(k: *Kernels) void {
+        k.head.unload();
+        k.index.unload();
+        k.topk.unload();
+        k.si.unload();
+        k.qk.unload();
+        k.mhc.unload();
+        k.act.unload();
+        k.hca.unload();
+        k.attn.unload();
+        k.mla.unload();
+        k.norms.unload();
+        k.lane.unload();
+    }
+};
+
+/// A layer's attention state for one stream, by position.
+const LayerState = union(plan.Attention) {
+    hca: struct { store: u64, st: u64 },
+    dsa: struct { cache: u64, ixk: u64 },
+};
+
+/// One stream's state on the device: every layer's keys by position, and the positions it holds.
+pub const Stream = struct {
+    layers: []LayerState,
+    buffers: std.ArrayList(DeviceBuffer) = .empty,
+    len: usize = 0,
+};
+
+pub const Model = struct {
+    gpa: std.mem.Allocator,
+    d: *const cuda.Driver,
+    s: cuda.Stream,
+    w: *const weights.Weights,
+    k: *const Kernels,
+    plan: plan.Plan,
+    /// The most rows a call takes, and the most positions a stream holds.
+    rows: usize,
+    store: state.Store,
+    part: u64 = 0,
+    freq: u64 = 0, // HCA's YaRN
+    inv: u64 = 0, // DSA's plain RoPE
+    posv: u64 = 0, // i32 [positions]: 0 ..
+    icnt: u64 = 0, // i32 [positions]: max(0, p + 1 - 128), DSA's keys before a row's window
+    fold_scale: u64 = 0,
+    // a call's work rows
+    e: u64 = 0,
+    res: [2]u64 = .{ 0, 0 },
+    h: u64 = 0,
+    x: u64 = 0,
+    mix: forward.MhcBufs = .{ .post = 0, .comb = 0 },
+    hb: forward.HcaBufs = undefined,
+    db: forward.DsaBufs = undefined,
+    fb: forward.DenseBufs = undefined,
+    /// Two virtual ranks in place of one (#3476's definition of the split): each rank's rows, where they meet.
+    split: bool = false,
+    sk: forward.SplitKernels = undefined,
+    sb: forward.SplitBufs = undefined,
+    hr: [2]forward.HcaRankBufs = undefined,
+    dr: [2]forward.DsaRankBufs = undefined,
+    fr: [2]forward.DenseRankBufs = undefined,
+    row: u64 = 0, // the last row folded, then normed
+    rown: u64 = 0,
+    logits: u64 = 0, // fp32 [vocab]: the last row's MultiMax logits
+    tok_host: []i32 = &.{},
+    cnt_host: []i32 = &.{},
+    buffers: std.ArrayList(DeviceBuffer) = .empty,
+
+    fn buf(m: *Model, len: usize) !u64 {
+        const b = try DeviceBuffer.alloc(m.d, @max(len, 4));
+        errdefer {
+            var x = b;
+            x.free();
+        }
+        try m.buffers.append(m.gpa, b);
+        return b.ptr;
+    }
+
+    fn put(m: *Model, bytes: []const u8) !u64 {
+        const b = try DeviceBuffer.fromHost(m.d, bytes);
+        errdefer {
+            var x = b;
+            x.free();
+        }
+        try m.buffers.append(m.gpa, b);
+        return b.ptr;
+    }
+
+    pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const weights.Weights, k: *const Kernels, rows: usize, positions: u32, split: bool) !Model {
+        const c = &w.config;
+        var m: Model = .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .plan = plan.build(c), .rows = rows, .store = .{ .positions = positions }, .split = split };
+        errdefer m.deinit();
+        if (w.layers.len != c.layers) return error.LayersCapped;
+        const hidden: usize = c.hidden;
+        const wide = hidden * c.hc.streams;
+        const a = c.hca;
+        const ml = c.mla;
+        const ix = c.index;
+        const hd: usize = a.head_dim;
+        const g_wide: usize = @as(usize, a.o_groups) * a.o_lora;
+        const mrow: usize = @as(usize, ml.kv_lora) + ml.rope;
+        const list = window.topk + window.window;
+        // the lane's partials for its widest call
+        var most: usize = 0;
+        for (w.layers) |l| {
+            switch (l.attention) {
+                .hca => |h| for ([_]cuda.qmmf.Weight{ h.q_down, h.kv, h.q_up, h.wa[0], h.gate, h.wb[0], h.ckv }) |x| {
+                    most = @max(most, k.lane.partBytes(rows, x));
+                },
+                .dsa => |x| for ([_]cuda.qmmf.Weight{ x.q_a, x.kv_a, x.q_b, x.gate, x.ix_q, x.wo[0], x.ix_k, x.ix_w }) |y| {
+                    most = @max(most, k.lane.partBytes(rows, y));
+                },
+            }
+            for ([_]cuda.qmmf.Weight{ l.ffn.gate, l.ffn.up, l.ffn.down[0] }) |x| most = @max(most, k.lane.partBytes(rows, x));
+        }
+        most = @max(most, k.lane.partBytes(1, w.head));
+        if (most > 0) m.part = try m.buf(most);
+        const yarn = core.rope_yarn.yarn(c.rope.compress_theta, c.rope.factor, c.rope.original).freq;
+        m.freq = try m.put(std.mem.sliceAsBytes(&yarn));
+        const plain = cuda.mla.ropeFreqs(c.rope.theta);
+        m.inv = try m.put(std.mem.sliceAsBytes(&plain));
+        const pv = try gpa.alloc(i32, positions);
+        defer gpa.free(pv);
+        for (pv, 0..) |*v, p| v.* = @intCast(p);
+        m.posv = try m.put(std.mem.sliceAsBytes(pv));
+        for (pv, 0..) |*v, p| v.* = @intCast(if (p + 1 > window.window) p + 1 - window.window else 0);
+        m.icnt = try m.put(std.mem.sliceAsBytes(pv));
+        m.fold_scale = try m.put(std.mem.asBytes(&w.fold_scale));
+        m.e = try m.buf(rows * hidden * 2);
+        for (&m.res) |*r| r.* = try m.buf(rows * wide * 2);
+        m.h = try m.buf(rows * hidden * 2);
+        m.x = try m.buf(rows * hidden * 2);
+        m.mix = .{ .post = try m.buf(rows * c.hc.streams * 4), .comb = try m.buf(rows * c.hc.streams * c.hc.streams * 4) };
+        const width = m.store.width();
+        const hca_nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
+        const hca_part = hca_nch * rows * a.heads;
+        m.hb = .{
+            .store = 0,
+            .st = 0,
+            .pos = 0,
+            .block_pos = 0,
+            .tok = try m.buf(rows * width * 4),
+            .cnt = try m.buf(rows * 4),
+            .freq = m.freq,
+            .qr = try m.buf(rows * a.q_lora * 2),
+            .kv = try m.buf(rows * hd * 2),
+            .qrn = try m.buf(rows * a.q_lora * 2),
+            .kvn = try m.buf(rows * hd * 2),
+            .q = try m.buf(rows * a.heads * hd * 2),
+            .qn = try m.buf(rows * a.heads * hd * 2),
+            .o = try m.buf(rows * a.heads * hd * 2),
+            .ov = try m.buf(rows * a.heads * hd * 2),
+            .oi = try m.buf(rows * a.heads * hd * 2),
+            .zt = try m.buf(rows * a.o_lora * 2),
+            .z = try m.buf(rows * g_wide * 2),
+            .g = try m.buf(rows * g_wide * 2),
+            .y = try m.buf(rows * g_wide * 2),
+            .halves = try m.buf(2 * rows * hidden * 4),
+            .parts = .{ .po = try m.buf(hca_part * hd * 4), .pm = try m.buf(hca_part * 4), .pl = try m.buf(hca_part * 4) },
+        };
+        const dsa_part = (list + 511) / 512 * rows * ml.heads;
+        m.db = .{
+            .cache = 0,
+            .ixk = 0,
+            .pos = 0,
+            .icnt = 0,
+            .inv = m.inv,
+            .qr = try m.buf(rows * ml.q_lora * 2),
+            .qrn = try m.buf(rows * ml.q_lora * 2),
+            .kv = try m.buf(rows * mrow * 2),
+            .kvc = try m.buf(rows * ml.kv_lora * 2),
+            .kvn = try m.buf(rows * ml.kv_lora * 2),
+            .q = try m.buf(rows * ml.heads * (@as(usize, ml.nope) + ml.rope) * 2),
+            .qa = try m.buf(rows * ml.heads * mrow * 2),
+            .ixk_raw = try m.buf(rows * ix.dim * 2),
+            .qi_raw = try m.buf(rows * @as(usize, ix.heads) * ix.dim * 2),
+            .qi = try m.buf(rows * @as(usize, ix.heads) * ix.dim * 2),
+            .wts = try m.buf(rows * @as(usize, ix.heads) * 4),
+            .scores = try m.buf(rows * positions * 4),
+            .picks = try m.buf(rows * window.topk * 4),
+            .picked = try m.buf(rows * 4),
+            .tok = try m.buf(rows * list * 4),
+            .cnt = try m.buf(rows * 4),
+            .ol = try m.buf(rows * ml.heads * ml.kv_lora * 2),
+            .o = try m.buf(rows * ml.heads * ml.value * 2),
+            .ov = try m.buf(rows * ml.heads * ml.value * 2),
+            .g = try m.buf(rows * ml.heads * ml.value * 2),
+            .y = try m.buf(rows * ml.heads * ml.value * 2),
+            .halves = try m.buf(2 * rows * hidden * 4),
+            .parts = .{ .po = try m.buf(dsa_part * ml.kv_lora * 4), .pm = try m.buf(dsa_part * 4), .pl = try m.buf(dsa_part * 4) },
+        };
+        const inter: usize = c.moe.dense_inter;
+        m.fb = .{ .g = try m.buf(rows * inter * 2), .u = try m.buf(rows * inter * 2), .a = try m.buf(rows * inter * 2), .halves = try m.buf(2 * rows * hidden * 4) };
+        if (split) {
+            m.sk = try forward.splitKernels(&k.hca);
+            const z: usize = rows * @max(hd, ml.value) * hca_cuda.hca.vha_rank * 4;
+            m.sb = .{ .zparts = try m.buf(2 * z), .zsum = try m.buf(z), .halves = try m.buf(2 * rows * hidden * 4) };
+            const rh: usize = a.heads / 2;
+            const hp = hca_nch * rows * rh;
+            for (&m.hr) |*r| r.* = .{
+                .q = try m.buf(rows * rh * hd * 2),
+                .qn = try m.buf(rows * rh * hd * 2),
+                .o = try m.buf(rows * rh * hd * 2),
+                .ov = try m.buf(rows * rh * hd * 2),
+                .oi = try m.buf(rows * rh * hd * 2),
+                .zt = try m.buf(rows * a.o_lora * 2),
+                .z = try m.buf(rows * g_wide / 2 * 2),
+                .g = try m.buf(rows * g_wide / 2 * 2),
+                .y = try m.buf(rows * g_wide / 2 * 2),
+                .parts = .{ .po = try m.buf(hp * hd * 4), .pm = try m.buf(hp * 4), .pl = try m.buf(hp * 4) },
+            };
+            const mh: usize = ml.heads / 2;
+            const dp = (list + 511) / 512 * rows * mh;
+            for (&m.dr) |*r| r.* = .{
+                .q = try m.buf(rows * mh * (@as(usize, ml.nope) + ml.rope) * 2),
+                .qa = try m.buf(rows * mh * mrow * 2),
+                .ol = try m.buf(rows * mh * ml.kv_lora * 2),
+                .o = try m.buf(rows * mh * ml.value * 2),
+                .ov = try m.buf(rows * mh * ml.value * 2),
+                .g = try m.buf(rows * mh * ml.value * 2),
+                .y = try m.buf(rows * mh * ml.value * 2),
+                .parts = .{ .po = try m.buf(dp * ml.kv_lora * 4), .pm = try m.buf(dp * 4), .pl = try m.buf(dp * 4) },
+            };
+            for (&m.fr) |*r| r.* = .{ .g = try m.buf(rows * inter / 2 * 2), .u = try m.buf(rows * inter / 2 * 2), .a = try m.buf(rows * inter / 2 * 2) };
+        }
+        m.row = try m.buf(hidden * 2);
+        m.rown = try m.buf(hidden * 2);
+        m.logits = try m.buf(@as(usize, c.vocab) * 4);
+        m.tok_host = try gpa.alloc(i32, rows * width);
+        m.cnt_host = try gpa.alloc(i32, rows);
+        return m;
+    }
+
+    pub fn deinit(m: *Model) void {
+        for (m.buffers.items) |*b| b.free();
+        m.buffers.deinit(m.gpa);
+        m.gpa.free(m.tok_host);
+        m.gpa.free(m.cnt_host);
+        m.* = undefined;
+    }
+
+    /// A stream's state for every layer, `store.positions` positions each.
+    pub fn open(m: *Model) !Stream {
+        const c = &m.w.config;
+        var st: Stream = .{ .layers = try m.gpa.alloc(LayerState, c.layers) };
+        errdefer m.close(&st);
+        const p: usize = m.store.positions;
+        // cc-defer: compressor rows kept for every position (16 MB a layer at 4,096); a 128-row ring for long contexts
+        for (st.layers, m.plan.layers[0..c.layers]) |*l, kind| {
+            l.* = switch (kind.attention) {
+                .hca => .{ .hca = .{ .store = try streamBuf(m, &st, m.store.rows() * @as(usize, c.hca.head_dim) * 2), .st = try streamBuf(m, &st, p * 2 * @as(usize, c.hca.head_dim) * 4) } },
+                .dsa => .{ .dsa = .{ .cache = try streamBuf(m, &st, p * (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2), .ixk = try streamBuf(m, &st, p * @as(usize, c.index.dim) * 2) } },
+            };
+        }
+        return st;
+    }
+
+    pub fn close(m: *Model, st: *Stream) void {
+        for (st.buffers.items) |*b| b.free();
+        st.buffers.deinit(m.gpa);
+        m.gpa.free(st.layers);
+        st.* = undefined;
+    }
+
+    fn streamBuf(m: *Model, st: *Stream, len: usize) !u64 {
+        const b = try DeviceBuffer.alloc(m.d, len);
+        errdefer {
+            var x = b;
+            x.free();
+        }
+        try st.buffers.append(m.gpa, b);
+        return b.ptr;
+    }
+
+    fn kernels(m: *const Model) forward.Kernels {
+        const k = m.k;
+        return .{ .d = m.d, .lane = &k.lane, .norms = &k.norms, .mla = &k.mla, .attn = &k.attn, .hca = &k.hca, .act = &k.act, .mhc = &k.mhc, .part = m.part };
+    }
+
+    /// `ids` at the stream's next positions, `rows` at a time; the last row's MultiMax logits into `logits`.
+    pub fn feed(m: *Model, st: *Stream, ids: []const u32) !void {
+        if (ids.len == 0) return error.NoRows;
+        if (st.len + ids.len > m.store.positions) return error.StoreFull;
+        var at: usize = 0;
+        while (at < ids.len) {
+            const n = @min(m.rows, ids.len - at);
+            try m.chunk(st, ids[at..][0..n], n == ids.len - at);
+            at += n;
+        }
+    }
+
+    fn chunk(m: *Model, st: *Stream, ids: []const u32, last: bool) !void {
+        const c = &m.w.config;
+        const k = m.kernels();
+        const s = m.s;
+        const n = ids.len;
+        const p0 = st.len;
+        const hidden: usize = c.hidden;
+        const wide = hidden * c.hc.streams;
+        // cc-defer: the embedding copied a row at a time (layer 0's broadcast fills the streams); a gather kernel later
+        for (ids, 0..) |id, r| {
+            if (id >= c.vocab) return error.TokenOutOfVocab;
+            try copy(k, s, m.w.embed + id * hidden * 2, m.e + r * hidden * 2, hidden * 2);
+        }
+        // cc-defer: HCA lists built on the host (one for every HCA layer), so the last call's kernels finish first
+        try s.synchronize();
+        const width = m.store.width();
+        try m.store.lists(p0, n, width, m.tok_host, m.cnt_host);
+        const hb_tok = DeviceBuffer{ .d = m.d, .ptr = m.hb.tok, .len = n * width * 4, .borrowed = true };
+        try hb_tok.upload(0, std.mem.sliceAsBytes(m.tok_host[0 .. n * width]));
+        const hb_cnt = DeviceBuffer{ .d = m.d, .ptr = m.hb.cnt, .len = n * 4, .borrowed = true };
+        try hb_cnt.upload(0, std.mem.sliceAsBytes(m.cnt_host[0..n]));
+        const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
+        var cur: usize = 0;
+        for (m.w.layers, st.layers, 0..) |*wl, ls, li| {
+            if (li == 0) {
+                try forward.mhcBroadcast(k, s, c, wl.hyper[0], m.mix, m.e, m.res[cur], m.h, n);
+            } else {
+                try forward.mhcPre(k, s, c, wl.hyper[0], m.mix, m.res[cur], m.h, n);
+            }
+            switch (ls) {
+                .hca => |h| {
+                    var b = m.hb;
+                    b.store = h.store;
+                    b.st = h.st;
+                    b.pos = m.posv + p0 * 4;
+                    b.block_pos = m.posv + state.blocks(p0, n).first * hca_cuda.hca.ratio * 4;
+                    const l: forward.Lists = .{ .w = width, .nch = nch };
+                    if (!m.split) {
+                        try forward.hcaAttention(k, s, c, &wl.attention.hca, m.store, b, m.h, m.x, p0, n, l);
+                    } else {
+                        try forward.hcaShared(k, s, c, &wl.attention.hca, m.store, b, m.h, p0, n);
+                        for (m.hr, 0..) |r, i| try forward.hcaRankFront(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, i, n, l);
+                        try forward.sumZ(k, s, m.sb, n * @as(usize, c.hca.head_dim) * hca_cuda.hca.vha_rank);
+                        for (m.hr, 0..) |r, i| try forward.hcaRankBack(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, m.sb.zsum, i, n);
+                        try forward.addRanks(k, s, c, m.sb, m.x, n);
+                    }
+                },
+                .dsa => |x| {
+                    var b = m.db;
+                    b.cache = x.cache;
+                    b.ixk = x.ixk;
+                    b.pos = m.posv + p0 * 4;
+                    b.icnt = m.icnt + p0 * 4;
+                    const kx: forward.DsaKernels = .{ .qk = &m.k.qk, .si = &m.k.si, .topk = &m.k.topk, .index = &m.k.index };
+                    if (!m.split) {
+                        try forward.dsaAttention(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, m.x, p0, n);
+                    } else {
+                        try forward.dsaShared(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, p0, n);
+                        for (m.dr, 0..) |r, i| try forward.dsaRankFront(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, i, n);
+                        try forward.sumZ(k, s, m.sb, n * @as(usize, c.mla.value) * hca_cuda.hca.vha_rank);
+                        for (m.dr, 0..) |r, i| try forward.dsaRankBack(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, m.sb.zsum, i, n);
+                        try forward.addRanks(k, s, c, m.sb, m.x, n);
+                    }
+                },
+            }
+            try forward.mhcPost(k, s, m.mix, m.x, m.res[cur], m.res[1 - cur], n);
+            cur = 1 - cur;
+            try forward.mhcPre(k, s, c, wl.hyper[1], m.mix, m.res[cur], m.h, n);
+            if (!m.split) {
+                try forward.denseFfn(k, s, c, &wl.ffn, m.fb, m.h, m.x, n);
+            } else {
+                for (m.fr, 0..) |r, i| try forward.denseRank(k, s, c, &wl.ffn, r, m.sb, m.h, i, n);
+                try forward.addRanks(k, s, c, m.sb, m.x, n);
+            }
+            try forward.mhcPost(k, s, m.mix, m.x, m.res[cur], m.res[1 - cur], n);
+            cur = 1 - cur;
+        }
+        st.len += n;
+        if (!last) return;
+        // the last row: the streams folded, normed, the head's fp32 logits, MultiMax in place
+        const eps: f32 = @floatCast(c.eps);
+        try m.k.mhc.head(s, m.res[cur] + (n - 1) * wide * 2, m.w.fold_fnw, m.fold_scale, m.w.fold_base, m.row, .{ .rows = 1 }, eps, @floatCast(c.hc.eps));
+        try m.k.norms.rms(s, m.row, .bf16, m.w.norm, m.rown, .bf16, 1, hidden, eps);
+        try m.k.lane.matmulOut(s, m.rown, hidden, 1, m.w.head, m.logits, .f32, m.part);
+        try m.k.head.apply(s, m.logits, c.vocab, head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
+    }
+
+    /// The last fed row's MultiMax logits, after the stream's work.
+    pub fn readLogits(m: *Model, out: []f32) !void {
+        try m.s.synchronize();
+        const v = DeviceBuffer{ .d = m.d, .ptr = m.logits, .len = out.len * 4, .borrowed = true };
+        try v.download(0, std.mem.sliceAsBytes(out));
+    }
+};
+
+/// `len` bytes from src to dst on s.
+fn copy(k: forward.Kernels, s: cuda.Stream, src: u64, dst: u64, len: usize) !void {
+    try k.copy2d(s, src, len, dst, len, len, 1);
+}
