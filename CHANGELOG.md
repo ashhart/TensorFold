@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: without API keys, the routes that wipe or rewrite stored state (DELETE `/v1/imprint`, `/v1/slide/graph`, `/v1/slide/facts`, `/v1/slide/fact/ID`, `/v1/recall` and `/v1/voices/NAME`, and POST `/v1/slide/consolidate`) answer only a direct loopback caller, as the prompt-cache flush does; anyone else gets 403 `loopback_only`. Servers with API keys keep their scope rules.
+
 - Docs: `docs/releases/1.3.7.md` records what 1.3.7 fixed, improved and added, how to upgrade, which checks ran for it and what remains unverified.
 
 - Docs: `docs/releases/1.3.8.md` records what 1.3.8 fixed, improved and added, how to upgrade, which checks ran for it and what remains unverified.
