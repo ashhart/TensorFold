@@ -114,6 +114,9 @@ test "GLM shared prefill: legacy experimental formats decode and unset flag reta
     k.shared_once = false;
     try t.expect(!glm.moe.sharedOnce(k, l, true));
     k.shared_once = true;
+    l.tfq5 = @as(cuda.tfq5.MoeLayer, undefined);
+    try t.expect(!glm.moe.sharedOnce(k, l, true));
+    l.tfq5 = null;
     l.shared_gu = .{ .mxfp8 = undefined };
     try t.expect(!glm.moe.sharedOnce(k, l, true));
 }

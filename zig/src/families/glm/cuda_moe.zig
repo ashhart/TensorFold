@@ -84,7 +84,7 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
 
 /// Only the BF16 prompt tile with one K slice; other formats retain their existing shared path.
 pub fn sharedOnce(k: Kernels, l: Layer, prompt: bool) bool {
-    if (!k.shared_once or !prompt or !k.set.prompt or l.exl3 != null or l.tfq3 != null or l.routed.format != .nvfp4) return false;
+    if (!k.shared_once or !prompt or !k.set.prompt or l.exl3 != null or l.tfq3 != null or l.tfq5 != null or l.routed.format != .nvfp4) return false;
     if (l.shared_gu != .bf16 or l.shared_down != .bf16) return false;
     const tiled = k.set.mm orelse return false;
     return !tiled.prompt_fixed_k;
