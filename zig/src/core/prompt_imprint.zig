@@ -505,6 +505,7 @@ test {
     _ = @import("prompt_imprint_open_test.zig");
     _ = @import("prompt_imprint_keys_test.zig");
     _ = @import("learned_disk.zig");
+    _ = @import("learned_index_shared_test.zig");
 }
 
 test "a failed tail truncation keeps the bytes and refuses repair" {
