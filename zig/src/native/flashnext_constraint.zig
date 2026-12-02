@@ -70,12 +70,21 @@ fn reply(h: *Host, id: api.Id, request: *const api.Request, hooks: run.Hooks) !r
     var info = h.info_;
     info.lanes = 1;
     info.prefill_step = @intCast(h.eng.pr.step);
-    const cache = try run.Cache.open(h.gpa, &h.constrained, if (h.cache) |*s| s else null, &snapshots);
-    const store = if (cache) |c| c.begin(&h.cache.?, &back) else null;
-    defer if (cache) |c| c.end(&h.cache.?);
-    const strict = try run.planned(h.gpa, request, store, &back, Backend.promptRows);
+    const ordinary: ?*api.prompt_cache.Store = if (h.cache) |*s| s else null;
+    const picked = try run.pick(h.gpa, &h.constrained, ordinary, request, &snapshots, &back);
+    defer run.done(picked, ordinary);
+    if (picked.shared) { // the ordinary states (Kept.st): its calls run past marks and keep there, as the driver's do
+        back.unwrap_snapshot = keptState;
+        back.sessions[0].m.marks = h.eng.m.marks;
+        back.taps = true;
+    }
+    const strict = if (picked.shared) request.* else try run.planned(h.gpa, request, picked.store, &back, Backend.promptRows);
     defer run.unplanned(h.gpa, &strict, request);
-    return run.run(h.gpa, h.io, back.backend(), back.facts(), info, store, id, &strict, hooks);
+    return run.run(h.gpa, h.io, back.backend(), back.facts(), info, picked.store, id, &strict, hooks);
+}
+
+fn keptState(saved: *anyopaque) *tf.flashnext_snapshot.State {
+    return @as(*const @import("flashnext_disk.zig").Kept, @ptrCast(@alignCast(saved))).st;
 }
 
 /// The constrained backend's states (snapshot.zig) for the constrained store: saved from the reply's backend.

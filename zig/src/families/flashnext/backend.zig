@@ -53,6 +53,7 @@ pub const Backend = struct {
     images: ?Images = null, // --vision: the tower's rows for a stream's images; null: an image stream fails
     grammar: grammar.Masks, // structured output: the rounds' mask rows and first rows
     unwrap_snapshot: ?*const fn (*anyopaque) *snap.State = null,
+    taps: bool = false, // a prompt call runs past up to marks.MARKS marks and keeps them, as the driver does
     times: RoundTimes = .{}, // FZ_ROUND_TIMES=1: a shared round's phases
     fence: ?mtl.counters.Fence = null, // orders a round's state copies before its forward in one command buffer
     packed_drafts: batch_draft.State = .{}, // every stream's draft steps packed into one pass a step (FZ_BATCH_MTP_ROWS=0: off)
