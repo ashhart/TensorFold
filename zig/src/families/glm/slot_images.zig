@@ -13,7 +13,7 @@ pub fn encode(sl: *Slots, i: u32, imgs: []const Image) !void {
     if (i >= sl.slots.len or !sl.slots[i].used) return error.SlotOutOfStep;
     v.spans.clearRetainingCapacity();
     try sl.flush();
-    e.sync();
+    try e.sync();
     var row: u32 = 0;
     for (imgs) |img| {
         if (row + img.tokens > e.vision_limits.image_tokens or img.gh * img.gw != img.tokens * vision_mod.patches_per_token) return error.ImageTooLarge;

@@ -49,6 +49,16 @@ const HELLO = 64;
 const CMD_FLAG = 128; // u64, at rank 1: the last command rank 0 has written
 const CMD_ACK = 192; // u64, at rank 0: the last command rank 1 has copied out
 const READY = 256; // u64: the peer has loaded its model
+const BEAT = 320; // u64: the peer's sending thread beats here once a second while it runs
+
+/// Mach's clock: 24 MHz, so a millisecond is 24,000 ticks.
+const ticks_per_ms: u64 = 24_000;
+/// How often each Mac's sending thread beats; a beat is one 8-byte signal.
+const beat_ms: u64 = 1_000;
+/// A peer that beat once and then stays silent this long is gone or wedged: 60 missed beats, never a slow load.
+pub const peer_silent_ms: u64 = 60_000;
+/// Rank 0's wait for rank 1 to take the last command: the bound `send` has always had.
+const cmd_ack_ms: u64 = 60_000;
 
 threadlocal var raised = false;
 
@@ -88,6 +98,9 @@ pub const Pair = struct {
     failed: std.atomic.Value(bool) = .init(false),
     /// Commands sent (rank 0) or taken (rank 1) so far.
     cmd: u64 = 0,
+    /// Beats this Mac sent; and how long a beating peer may stay silent (tests shorten it).
+    beats: u64 = 0,
+    silent_ms: u64 = peer_silent_ms,
 
     /// Connect to the peer named in `settings_path` (speed-up mode's file), exchanges up to `bytes`, and start sending.
     pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, settings_path: []const u8, bytes: usize) !*Pair {
@@ -198,7 +211,7 @@ pub const Pair = struct {
         if (p.rank != 0) return error.FollowsPeer;
         if (words.len > command_words) return error.CommandTooLong;
         raise();
-        try p.reach(p.l.flags() + CMD_ACK, p.cmd, true);
+        try p.reach(p.l.flags() + CMD_ACK, p.cmd, .deadline);
         p.cmd += 1;
         const head: [2]u32 = .{ kind, @intCast(words.len) };
         const out = p.l.cmdOut();
@@ -210,7 +223,7 @@ pub const Pair = struct {
     /// Rank 1: rank 0's next command's words into `out` and its kind; null once rank 0 is done or this Mac stops.
     pub fn next(p: *Pair, gpa: std.mem.Allocator, out: *std.ArrayList(u32)) !?u32 {
         raise();
-        p.reach(p.l.flags() + CMD_FLAG, p.cmd + 1, false) catch |err| return if (err == error.PairStopped) null else err;
+        p.reach(p.l.flags() + CMD_FLAG, p.cmd + 1, .peer_alive) catch |err| return if (err == error.PairStopped) null else err;
         p.cmd += 1;
         const in = p.l.cmdIn();
         const head: *const [2]u32 = @ptrCast(@alignCast(p.win.ptr + in));
@@ -222,10 +235,10 @@ pub const Pair = struct {
         return if (kind == 0) null else kind;
     }
 
-    /// Both Macs loaded before the first command: a word each way, waited for without a bound.
+    /// Both Macs loaded before the first command: a word each way, waited for while the peer beats.
     pub fn ready(p: *Pair) !void {
         try p.rd.signal(p.peer, p.l.flags() + READY, 1);
-        try p.reach(p.l.flags() + READY, 1, false);
+        try p.reach(p.l.flags() + READY, 1, .peer_alive);
     }
 
     /// This Mac's command wait ends (rank 1 at close).
@@ -233,14 +246,26 @@ pub const Pair = struct {
         p.stop.store(true, .release);
     }
 
-    /// Wait until this Mac's word at `off` reaches `value`: spins, then short sleeps (`bounded`: 60 s at most).
-    fn reach(p: *Pair, off: usize, value: u64, bounded: bool) !void {
+    /// Until this Mac's word at `off` reaches `value`: 60 s (`.deadline`), or while a peer that beat still beats.
+    fn reach(p: *Pair, off: usize, value: u64, bound: enum { deadline, peer_alive }) !void {
         const t0 = platform.c.mach_absolute_time();
+        var beat = @atomicLoad(u64, p.word64(p.l.flags() + BEAT), .acquire);
+        var heard = t0;
         var spins: usize = 0;
         while (@atomicLoad(u64, p.word64(off), .acquire) < value) {
             if (p.stop.load(.acquire)) return error.PairStopped;
             if (p.failed.load(.acquire)) return error.PairLinkFailed;
-            if (bounded and platform.c.mach_absolute_time() - t0 > 60 * 24_000_000) return error.PairPeerSilent;
+            const t = platform.c.mach_absolute_time();
+            if (bound == .deadline and t -% t0 > cmd_ack_ms * ticks_per_ms) return error.PairPeerSilent;
+            const now_beat = @atomicLoad(u64, p.word64(p.l.flags() + BEAT), .acquire);
+            if (now_beat != beat) {
+                beat = now_beat;
+                heard = t;
+            } else if (bound == .peer_alive and beat != 0 and t -% heard > p.silent_ms * ticks_per_ms) {
+                std.log.err("pair rank {d}: the peer's beat stopped {d} s ago (beat {d}): it is gone or its link is wedged; restart both processes", .{ p.rank, p.silent_ms / 1000, beat });
+                p.failed.store(true, .release);
+                return error.PairPeerSilent;
+            }
             spins += 1;
             if (spins > 200_000) {
                 const ts: platform.c.timespec = .{ .sec = 0, .nsec = 20_000 };
@@ -254,7 +279,17 @@ pub const Pair = struct {
         raise();
         var next_x: u32 = 1;
         var idle: usize = 0;
+        var beat_at: u64 = 0;
         while (!p.stop.load(.acquire)) {
+            const now = platform.c.mach_absolute_time();
+            if (!p.failed.load(.acquire) and (beat_at == 0 or now -% beat_at > beat_ms * ticks_per_ms)) {
+                beat_at = now;
+                p.beats += 1;
+                p.rd.signal(p.peer, p.l.flags() + BEAT, p.beats) catch |err| {
+                    std.log.err("pair rank {d}: beat {d} failed: {s}", .{ p.rank, p.beats, @errorName(err) });
+                    p.failed.store(true, .release);
+                };
+            }
             const posted = @atomicLoad(u32, p.word32(p.l.sync()), .acquire);
             if (!reached(posted, next_x) or !reached(p.queued.load(.acquire), next_x)) {
                 idle += 1;
@@ -279,6 +314,56 @@ test "the window's regions do not overlap and its words sit on their pages" {
     const l: Layout = .{ .slot = pages(256 * 6144 * 4) };
     try std.testing.expect(l.send(1) >= l.recv(1) + l.slot and l.send(0) >= 2 * l.slot + PAGE and l.send(0) + l.slot <= l.send(1));
     try std.testing.expect(l.cmdIn() >= l.send(1) + l.slot and l.cmdOut() >= l.cmdIn() + CMD_BYTES + 64);
-    try std.testing.expect(l.flags() >= l.cmdOut() + 8 + 4 * command_words and READY + 8 <= PAGE and l.window() % PAGE == 0);
+    try std.testing.expect(l.flags() >= l.cmdOut() + 8 + 4 * command_words and BEAT + 8 <= PAGE and l.window() % PAGE == 0);
     try std.testing.expect(reached(1, 0xFFFFFFFF) and !reached(5, 6));
+}
+
+/// A Pair over a plain window: its wait paths only, with no link, device or sending thread.
+fn bare(win: []u8, silent_ms: u64) Pair {
+    return .{ .rank = 1, .peer = 0, .l = .{ .slot = PAGE }, .ep = undefined, .rd = undefined, .win = win, .wbuf = undefined, .add_rms = undefined, .argmax_pipe = undefined, .pick_pipe = undefined, .bytes = undefined, .silent_ms = silent_ms };
+}
+
+const Beater = struct {
+    p: *Pair,
+    beating: bool,
+    /// For `ms`, beats every 5 ms (or stays silent), then stops the wait as a close would.
+    fn run(b: Beater, ms: u64) void {
+        var n: u64 = 1;
+        while (n * 5 < ms) : (n += 1) {
+            if (b.beating) @atomicStore(u64, b.p.word64(b.p.l.flags() + BEAT), n, .release);
+            std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+        }
+        b.p.stopFollowing();
+    }
+};
+
+test "a peer whose beat stops ends the command and ready waits by name; a beating or older peer is waited for" {
+    const a = std.testing.allocator;
+    const l: Layout = .{ .slot = PAGE };
+    const words = try a.alloc(u64, l.window() / 8);
+    defer a.free(words);
+    const win = std.mem.sliceAsBytes(words);
+    var out: std.ArrayList(u32) = .empty;
+    defer out.deinit(a);
+    // the peer beat once and went quiet: rank 1's command wait and the ready wait end, and the pair is failed
+    @memset(words, 0);
+    @atomicStore(u64, @as(*u64, @ptrCast(@alignCast(win.ptr + l.flags() + BEAT))), 7, .release);
+    var silent = bare(win, 200);
+    try std.testing.expectError(error.PairPeerSilent, silent.next(a, &out)); // main: waits forever
+    try std.testing.expect(silent.failed.load(.acquire));
+    var loading = bare(win, 200);
+    try std.testing.expectError(error.PairPeerSilent, loading.reach(l.flags() + READY, 1, .peer_alive));
+    // a peer that beats through an idle stretch five times the bound is never failed; the close ends the wait
+    @memset(words, 0);
+    var idle = bare(win, 200);
+    const t = try std.Thread.spawn(.{}, Beater.run, .{ Beater{ .p = &idle, .beating = true }, 1000 });
+    try std.testing.expectEqual(@as(?u32, null), try idle.next(a, &out));
+    t.join();
+    try std.testing.expect(!idle.failed.load(.acquire));
+    // a peer that never beat (a build without beats) keeps the old unbounded wait: silent five times the bound
+    @memset(words, 0);
+    var older = bare(win, 200);
+    const s = try std.Thread.spawn(.{}, Beater.run, .{ Beater{ .p = &older, .beating = false }, 1000 });
+    try std.testing.expectEqual(@as(?u32, null), try older.next(a, &out));
+    s.join();
 }
