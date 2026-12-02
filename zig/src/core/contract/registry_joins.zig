@@ -111,6 +111,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     registry.metal ++
     @import("q27_mixed_records.zig").records ++
     @import("q27_qk_records.zig").records ++
+    @import("qwen27_records.zig").metal ++
     @import("delta_slots_records.zig").records ++
     @import("delta_slots_records.zig").columns ++
     @import("q27_out_sums_records.zig").records ++
