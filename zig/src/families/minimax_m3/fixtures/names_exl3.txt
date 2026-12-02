@@ -1,0 +1,28 @@
+minimax-m3-exl3 22962 7fcf7c5bec41d21770883af3c8de31a9e4debe73d38e58881fa62cfb958a6619
+language_model.model.embed_tokens.weight
+language_model.model.norm.weight
+language_model.lm_head
+language_model.model.layers.{L}.input_layernorm.weight 0-59
+language_model.model.layers.{L}.post_attention_layernorm.weight 0-59
+language_model.model.layers.{L}.self_attn.index_q_proj.weight 0-59
+language_model.model.layers.{L}.self_attn.index_k_proj.weight 0-59
+language_model.model.layers.{L}.self_attn.q_proj 0-59
+language_model.model.layers.{L}.self_attn.k_proj 0-59
+language_model.model.layers.{L}.self_attn.v_proj 0-59
+language_model.model.layers.{L}.self_attn.o_proj 0-59
+language_model.model.layers.{L}.self_attn.q_norm.weight 0-59
+language_model.model.layers.{L}.self_attn.k_norm.weight 0-59
+language_model.model.layers.{L}.self_attn.index_q_norm.weight 0-59
+language_model.model.layers.{L}.self_attn.index_k_norm.weight 0-59
+language_model.model.layers.{L}.mlp.gate_proj 0-2
+language_model.model.layers.{L}.mlp.up_proj 0-2
+language_model.model.layers.{L}.mlp.down_proj 0-2
+language_model.model.layers.{L}.block_sparse_moe.gate.weight 3-59
+language_model.model.layers.{L}.block_sparse_moe.e_score_correction_bias 3-59
+language_model.model.layers.{L}.block_sparse_moe.shared_experts.gate_proj 3-59
+language_model.model.layers.{L}.block_sparse_moe.shared_experts.up_proj 3-59
+language_model.model.layers.{L}.block_sparse_moe.shared_experts.down_proj 3-59
+language_model.model.layers.{L}.block_sparse_moe.experts 3-59
+language_model.model.layers.{L}.block_sparse_moe.experts.{E}.w1 3-59 128
+language_model.model.layers.{L}.block_sparse_moe.experts.{E}.w3 3-59 128
+language_model.model.layers.{L}.block_sparse_moe.experts.{E}.w2 3-59 128
