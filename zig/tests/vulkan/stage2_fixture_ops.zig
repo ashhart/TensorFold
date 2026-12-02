@@ -60,7 +60,7 @@ pub const AddCase = struct { name: []const u8, elems: usize, at: Offsets = .{}, 
 pub const add_cases = [_]AddCase{
     .{ .name = "random 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 } },
     .{ .name = "cancel 512", .elems = 512, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .cancel },
-    .{ .name = "classes 36", .elems = 36, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
+    .{ .name = "classes 40", .elems = 40, .at = .{ .a = 128, .b = 256, .out = 384 }, .fill = .classes },
 };
 
 /// Planted classes-case inputs; every pair is exercised (elems == len).
@@ -85,6 +85,11 @@ pub const class_pairs = [_][2]u16{
     .{ 0x4f00, 0xb080 }, // 2^31 - 2^-29, huge spread: f32 rounds to 2^31
     .{ 0x42f6, 0xc2f6 }, // ±123 -> +0
     .{ 0x3f00, 0xc000 }, // 0.5 + -2 -> -1.5 exact
+    // Large against tiny, opposite signs, both orders: the larger exponent is above 8, so these take the fp path.
+    .{ 0x4f00, 0x8080 }, // +2^31 + -min-normal -> 0x4f00
+    .{ 0x8080, 0x4f00 }, // same, swapped -> 0x4f00
+    .{ 0xcf00, 0x0080 }, // -2^31 + +min-normal -> 0xcf00
+    .{ 0x0080, 0xcf00 }, // same, swapped -> 0xcf00
     // The integer path carries every pair whose nonzero exact sum can be F32-subnormal (FTZ would corrupt it).
     .{ 0x0400, 0x83ff }, // exp 8 - exp 7*(255/256): exact sum 2^-127 -> 0x0040
     .{ 0x83ff, 0x0400 }, // same, swapped -> 0x0040
