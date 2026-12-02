@@ -96,7 +96,6 @@ test "switch: a reply still running after the drain deadline starts a cooldown a
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fixture.halt_ignored.store(true, .release); // the deadline's halt does nothing: the reply outlives it
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -116,11 +115,13 @@ test "switch: a reply still running after the drain deadline starts a cooldown a
     const reply = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
     try expectStatus(reply, 503);
     try t.expect(std.mem.indexOf(u8, reply.body, "\"code\": \"switch_drain_timeout\"") != null);
-    // A was never torn down: the server publishes ready again and starts a cooldown before another switch
+    // A was never halted or torn down: the server publishes ready again and starts a cooldown before another switch
     try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
     try t.expectEqual(@as(u32, 0), fx.closed.load(.acquire));
     try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    try t.expectEqual(@as(u32, 0), fx.a.halts.load(.acquire)); // no terminal halt before the drain is clear
     try t.expect(sw.cooldown_until_ns.load(.acquire) > 0);
+    try expectStatus(try request(a, io, srv.port, "GET", "/health", "", ""), 200);
     const inference = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
     try expectStatus(inference, 200); // inference serves while the cooldown runs
     fx.a.release.store(true, .release);
@@ -143,7 +144,7 @@ test "switch: keyed /health stays the bare status in every switch state and fail
     const a = arena.allocator();
     var sw: model_switch.Switch = undefined;
     const key_path = try std.fmt.allocPrint(a, "{s}/keys", .{fx.root});
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = key_path, .data = "ops[admin]: admin-secret\n" });
+    try fixture.writeKeyFile(gpa, io, key_path, "ops[admin]: admin-secret\n");
     var args = switchArgs();
     args.api_key_file = key_path;
     const srv = try start(&fx, &env, args, &sw);
@@ -253,9 +254,9 @@ test "switch: an effective template only one side serves is refused before any t
     defer arena.deinit();
     const a = arena.allocator();
     // the templates hf_text reads: the embedded one is as effective as chat_template.jinja
-    try writeInto(&fx, io, "model-a", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"a{{ messages }}\"}");
-    try writeInto(&fx, io, "model-b", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"a{{ messages }}\"}");
-    try writeInto(&fx, io, "model-other", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"b{{ messages }}\"}");
+    try writeInto(fx.gpa, io, fx.root, "model-a", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"a{{ messages }}\"}");
+    try writeInto(fx.gpa, io, fx.root, "model-b", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"a{{ messages }}\"}");
+    try writeInto(fx.gpa, io, fx.root, "model-other", "tokenizer_config.json", "{\"eos_token\":\"a\",\"chat_template\":\"b{{ messages }}\"}");
     var sw: model_switch.Switch = undefined;
     const srv = try startSwitch(&fx, &env, &sw);
     defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
@@ -380,7 +381,7 @@ test "switch: editing the serving checkpoint's files cannot make another tokeniz
     const srv = try startSwitch(&fx, &env, &sw);
     defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
     // the live text's identity is pinned at startup: rewriting the serving folder's files changes no bytes it serves
-    try writeInto(&fx, io, "model-a", "tokenizer.json", fixture.tokenizer_other);
+    try writeInto(fx.gpa, io, fx.root, "model-a", "tokenizer.json", fixture.tokenizer_other);
     const refused = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, try fx.dir(a, "model-other")), "");
     try expectStatus(refused, 400);
     try t.expect(std.mem.indexOf(u8, refused.body, "\"code\": \"tokenizer_mismatch\"") != null);

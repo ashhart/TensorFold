@@ -24,7 +24,6 @@ test "switch: a failed drain cools down switches while inference keeps serving, 
     defer tmp.cleanup();
     var fx = try Fixture.init(gpa, io, &tmp);
     defer fx.deinit();
-    fixture.halt_ignored.store(true, .release); // the deadline's halt does nothing: the reply outlives it
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put("TENSORFOLD_NO_LIVE", "1");
@@ -46,11 +45,16 @@ test "switch: a failed drain cools down switches while inference keeps serving, 
     try t.expect(std.mem.indexOf(u8, timed_out.body, "\"code\": \"switch_drain_timeout\"") != null);
     try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
     try t.expect(sw.cooldown_until_ns.load(.acquire) > 0);
+    try t.expectEqual(@as(u32, 0), fx.a.halts.load(.acquire)); // a failed drain never halts the live engine
+    try t.expectEqualStrings("", sw.problem); // ready carries no leftover problem
 
-    // inference serves while the cooldown runs: A was never torn down
+    // inference serves while the cooldown runs: A was never halted or torn down
     const inference = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
     try expectStatus(inference, 200);
     try t.expectEqualStrings("AAAA", messageContent(a, inference.body).?);
+    const health = try request(a, io, srv.port, "GET", "/health", "", "");
+    try expectStatus(health, 200);
+    try t.expect(std.mem.indexOf(u8, health.body, "\"problem\"") == null);
     const retry = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
     try expectStatus(retry, 429);
     try t.expect(std.mem.indexOf(u8, retry.body, "\"code\": \"switch_cooldown\"") != null);
@@ -92,11 +96,22 @@ test "switch: the planner answers once per unchanged folder, and a folder edit r
     // the same folder under the same resident model: admission reads the cached plan
     try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), ""), 200);
     try t.expectEqual(@as(u32, 2), fixture.plan_calls.load(.acquire));
-    // a rewritten file changes the folder's stamp, so the next switch plans fresh
+    // a rewritten tokenizer or a replaced weight shard changes the folder's stamp, so the next switch plans fresh
     std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
-    try writeInto(&fx, io, "model-b", "tokenizer.json", fixture.tokenizer_a);
+    try writeInto(fx.gpa, io, fx.root, "model-b", "tokenizer.json", fixture.tokenizer_a);
     try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), ""), 200);
     try t.expectEqual(@as(u32, 3), fixture.plan_calls.load(.acquire));
+    std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
+    try writeInto(fx.gpa, io, fx.root, "model-b", "model.safetensors", "\x00\x00\x00\x00");
+    try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), ""), 200);
+    try t.expectEqual(@as(u32, 4), fixture.plan_calls.load(.acquire));
+    // an expired verdict re-plans against live memory, and the re-plan refreshes the slot so the next call hits again
+    sw.cache.ttl_ns = -1; // any stored instant is already older than this
+    try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), ""), 200);
+    try t.expectEqual(@as(u32, 5), fixture.plan_calls.load(.acquire));
+    sw.cache.ttl_ns = 5 * std.time.ns_per_s;
+    try expectStatus(try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), ""), 200);
+    try t.expectEqual(@as(u32, 5), fixture.plan_calls.load(.acquire)); // refreshed, so this one hit the cache
 }
 
 test "switch: the model field is capped at 4096 bytes before any resolve" {
@@ -145,7 +160,7 @@ test "switch: a key needs an explicit [switch] or [admin] scope, and an unscoped
     const a = arena.allocator();
     var sw: model_switch.Switch = undefined;
     const key_path = try std.fmt.allocPrint(a, "{s}/keys", .{fx.root});
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = key_path, .data = "wide: wide-secret\napp[inference]: infer-secret\nops[admin]: admin-secret\nflip[switch]: flip-secret\n" });
+    try fixture.writeKeyFile(gpa, io, key_path, "wide: wide-secret\napp[inference]: infer-secret\nops[admin]: admin-secret\nflip[switch]: flip-secret\n");
     var args = switchArgs();
     args.api_key_file = key_path;
     const srv = try start(&fx, &env, args, &sw);
@@ -196,6 +211,42 @@ test "switch: a tokenizer edited between admission and open is refused, and A's 
     try t.expectEqual(model_switch.State.switch_failed, sw.state.load(.acquire));
     try t.expectEqualStrings("model-a", sw.gen.?.name); // the live generation is still A's
     try t.expectEqualStrings(fx.a_dir, sw.gen.?.dir);
+}
+
+test "switch: with --allow-switch off a keyed server answers main's 404, never a scope 403" {
+    const gpa = t.allocator;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var fx = try Fixture.init(gpa, io, &tmp);
+    defer fx.deinit();
+    fixture.switching = false; // the flag is off: /v1/switch is an unknown path exactly as in main
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sw: model_switch.Switch = undefined;
+    const key_path = try std.fmt.allocPrint(a, "{s}/keys", .{fx.root});
+    try fixture.writeKeyFile(gpa, io, key_path, "wide: wide-secret\nrest[inference]: rest-secret\nops[admin]: admin-secret\n");
+    var args = switchArgs();
+    args.api_key_file = key_path;
+    const srv = try start(&fx, &env, args, &sw);
+    defer t.expectEqual(@as(u8, 0), stop(srv)) catch @panic("the server did not stop cleanly");
+    const body = try switchBody(a, try fx.dir(a, "model-b"));
+
+    const post = try request(a, io, srv.port, "POST", "/v1/switch", body, "wide-secret");
+    try expectStatus(post, 404);
+    try t.expect(std.mem.indexOf(u8, post.body, "\"message\": \"unknown path /v1/switch\"") != null);
+    try t.expect(std.mem.indexOf(u8, post.body, "insufficient_scope") == null);
+    const restricted = try request(a, io, srv.port, "POST", "/v1/switch", body, "rest-secret");
+    try expectStatus(restricted, 403); // main's scope gate refuses a restricted key before the body is read
+    try t.expect(std.mem.indexOf(u8, restricted.body, "\"code\": \"insufficient_scope\"") != null);
+    const get = try request(a, io, srv.port, "GET", "/v1/switch", "", "admin-secret");
+    try expectStatus(get, 404);
+    try t.expect(std.mem.indexOf(u8, get.body, "\"message\": \"unknown path /v1/switch\"") != null);
+    try t.expect(std.mem.indexOf(u8, get.body, "insufficient_scope") == null);
 }
 
 test "switch: a startup repo id that resolves to a newer snapshot is refused unless the folder is listed" {
