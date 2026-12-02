@@ -18,6 +18,8 @@ pub const cuda = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_put_words", .symbol = "tf_ink2_put_words", .image = "inkling2_ops", .threads = 128, .min_sm = 80 }, .usage = .{ .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 10, .static = 0, .bound = 0 }, .{ .regs = 10, .static = 0, .bound = 0 } } },
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_tiles", .symbol = "tf_ink2_rowdot_tiles", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 106, .static = 24576, .bound = 256 }, .{ .regs = 106, .static = 24576, .bound = 256 } } },
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_tiles_bf16", .symbol = "tf_ink2_rowdot_tiles_bf16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 97, .static = 24576, .bound = 256 }, .{ .regs = 97, .static = 24576, .bound = 256 }, .{ .regs = 97, .static = 24576, .bound = 256 }, .{ .regs = 95, .static = 24576, .bound = 256 }, .{ .regs = 95, .static = 24576, .bound = 256 } } },
+    // Staging stays unmeasured until exact-source nvcc receipts replace these zero rows.
+    .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_tiles_bf16_staged", .symbol = "tf_ink2_rowdot_tiles_bf16_staged", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = registry.none, .later_pending = true },
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_prompt_tail", .symbol = "tf_ink2_prompt_tail", .image = "inkling2_rows", .threads = 32, .min_sm = 80 }, .usage = .{ .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 30, .static = 0, .bound = 32 }, .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 24, .static = 0, .bound = 32 }, .{ .regs = 24, .static = 0, .bound = 32 } } },
 };
 /// nvcc 13.2's, where it differs: pending (no 13.2 compiler measured).
@@ -30,12 +32,13 @@ pub const cuda_133 = [_]registry.Override{
     .{ .name = "inkling2 ops tf_ink2_prompt_tail", .usage = .{ .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 30, .static = 0, .bound = 32 }, .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 23, .static = 0, .bound = 32 }, .{ .regs = 23, .static = 0, .bound = 32 } } },
 };
 
-test "Inkling 2 glue: every launch is registered once and fits every SM" {
+test "Inkling 2 glue: every launch is registered once and unmeasured staging refuses qualification" {
     const std = @import("std");
     for (cuda) |r| {
         var found: usize = 0;
         for (registry.all_cuda) |active| found += @intFromBool(std.mem.eql(u8, active.launch.name, r.launch.name));
         try std.testing.expectEqual(@as(usize, 1), found);
-        try std.testing.expectEqual(@as(usize, 0), try registry.checkCuda(std.testing.allocator, &.{r}, true));
+        const pending = std.mem.eql(u8, r.launch.symbol, "tf_ink2_rowdot_tiles_bf16_staged") and std.meta.eql(r.usage, registry.none);
+        try std.testing.expectEqual(@as(usize, if (pending) 5 else 0), try registry.checkCuda(std.testing.allocator, &.{r}, true));
     }
 }
