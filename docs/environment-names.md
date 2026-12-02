@@ -821,6 +821,7 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_DEVICE` | release, tool, test | other |
 | `TF_TP_FAILFAST` | release, tool, test | other |
 | `TF_TP_FAILFAST_GRACE_S` | release, tool, test | other |
+| `TF_TP_HOST_SYNC` | release, tool, test | other |
 | `TF_TP_KERNEL_IMAGE` | release, tool, test | loads |
 | `TF_TP_LINK` | release, tool, test | other |
 | `TF_TP_LISTEN` | release, tool, test | other |

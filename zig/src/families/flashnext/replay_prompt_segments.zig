@@ -233,7 +233,7 @@ pub fn bytesOf(b: Buf) [*]const u8 {
     return b.b.contents() + b.off;
 }
 
-pub fn pairSend(pr: *const Pair, m: *Model, s: *Seg, i: usize) void {
+pub fn pairSend(pr: *const Pair, m: *Model, s: *Seg, i: usize) !void {
     const L = &m.layers[i];
     const slot = tpm.layerSlot(i);
     var ws: [8]tpm.Write = undefined;
@@ -255,15 +255,15 @@ pub fn pairSend(pr: *const Pair, m: *Model, s: *Seg, i: usize) void {
         ws[n] = .{ .src = bytesOf(s.p.b.cin) + s.rows * WIDE * 2, .len = PLE_TAIL * WIDE * 2, .dst = tpm.TAIL };
         n += 1;
     }
-    pr.tp.send(s.p.r.enc, ws[0..n], tpm.LAYER_FLAG + 8 * i, pr.call);
+    try pr.tp.send(&s.p.r.enc, ws[0..n], tpm.LAYER_FLAG + 8 * i, pr.call);
 }
 
-pub fn pairTake(pr: *const Pair, m: *Model, s: *Seg, i: usize) void {
+pub fn pairTake(pr: *const Pair, m: *Model, s: *Seg, i: usize) !void {
     const L = &m.layers[i];
     const w = pr.tp.window();
     const slot = tpm.layerSlot(i);
     const p = s.p;
-    pr.tp.waitWord(p.r.enc, tpm.LAYER_FLAG + 8 * i, pr.call);
+    try pr.tp.waitWord(&p.r.enc, tpm.LAYER_FLAG + 8 * i, pr.call);
     if (L.linear) {
         p.copyWords(.{ .b = w, .off = slot }, L.cs[1 - pr.a], CS_ROW / 4);
         p.copyWords(.{ .b = w, .off = slot + CS_ROW }, L.so[1 - pr.a], SO_ROW / 4);
@@ -315,14 +315,14 @@ pub const Hooks = struct {
     }
     pub fn pre(h: *Hooks, l: *segments.Lane, i: usize) !void {
         const s = h.at(l);
-        if (h.pair) |pr| if (pr.k == 1 and i == 1) pairTake(pr, h.m, s, i);
+        if (h.pair) |pr| if (pr.k == 1 and i == 1) try pairTake(pr, h.m, s, i);
         try segPre(s, h.m, i);
     }
     pub fn mixer(h: *Hooks, l: *segments.Lane, i: usize) !void {
         const s = h.at(l);
-        if (h.pair) |pr| if (pr.k == 1 and i != 1) pairTake(pr, h.m, s, i);
+        if (h.pair) |pr| if (pr.k == 1 and i != 1) try pairTake(pr, h.m, s, i);
         try segMixer(s, h.m, i);
-        if (h.pair) |pr| if (pr.k == 0) pairSend(pr, h.m, s, i);
+        if (h.pair) |pr| if (pr.k == 0) try pairSend(pr, h.m, s, i);
     }
     pub fn post(h: *Hooks, l: *segments.Lane, i: usize) !void {
         try segPost(h.at(l), h.m, i);
