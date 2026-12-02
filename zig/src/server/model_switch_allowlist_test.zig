@@ -162,6 +162,7 @@ test "switch: a non-zero pre-load baseline is credited exactly, and a false admi
     try t.expectEqualStrings("AAAA", messageContent(a, (try request(a, t.io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "")).body).?);
     // a 20 GiB candidate is within the credit and is admitted
     fixture.plan_device_need = 20 * gib;
+    sw.cache.reset(); // this test changes the planner's own setting outside a folder edit
     const admitted = try request(a, t.io, srv.port, "POST", "/v1/switch", try switchBody(a, c.fx.b_dir), "");
     try expectStatus(admitted, 200);
     try t.expectEqualStrings("BBBBBB", messageContent(a, (try request(a, t.io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "")).body).?);

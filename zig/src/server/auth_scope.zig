@@ -7,7 +7,11 @@ pub const Scopes = packed struct(u8) {
     inference: bool = false,
     read: bool = false,
     admin: bool = false,
-    padding: u5 = 0,
+    /// An explicit `[switch]` grant: `POST /v1/switch` needs this or `[admin]`, never an unscoped key.
+    switching: bool = false,
+    /// The key file spelled its scopes in brackets; a line with none is the wildcard, not an explicit grant.
+    listed: bool = false,
+    padding: u3 = 0,
 
     pub fn eql(a: Scopes, b: Scopes) bool {
         return @as(u8, @bitCast(a)) == @as(u8, @bitCast(b));
@@ -16,6 +20,11 @@ pub const Scopes = packed struct(u8) {
 
 /// Every key without a scope list, from a flag, the environment or a plain file line.
 pub const full: Scopes = .{ .admin = true };
+
+/// `POST /v1/switch` is never implied by an unscoped key: it needs an explicit `[switch]` or `[admin]`.
+pub fn maySwitch(scopes: Scopes) bool {
+    return scopes.listed and (scopes.admin or scopes.switching);
+}
 
 /// Automatic learning takes an admin key's turns (no keys: every turn), any key's only with TF_SLIDE_AUTO_ALL.
 pub fn learnsFrom(scopes: Scopes) bool {
@@ -41,6 +50,8 @@ pub fn parseLabel(raw: []const u8) ParseError!Label {
             .{ .inference = true }
         else if (std.mem.eql(u8, text, "read"))
             .{ .read = true }
+        else if (std.mem.eql(u8, text, "switch"))
+            .{ .switching = true }
         else if (std.mem.eql(u8, text, "admin"))
             full
         else
@@ -50,7 +61,8 @@ pub fn parseLabel(raw: []const u8) ParseError!Label {
         if (before & added != 0) return error.InvalidScopes;
         scopes = @bitCast(before | added);
     }
-    if (scopes.admin and (scopes.inference or scopes.read)) return error.InvalidScopes;
+    if (scopes.admin and (scopes.inference or scopes.read or scopes.switching)) return error.InvalidScopes;
+    scopes.listed = true; // the brackets are the grant; a plain line stays the wildcard
     return .{ .name = name, .scopes = scopes };
 }
 
@@ -77,8 +89,10 @@ const inferring = [_][]const u8{
 
 /// A gated request a key may make: the route as the dispatcher reads it, matched exactly, never by suffix.
 pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
-    if (scopes.admin) return true;
     const route = routePath(raw_path);
+    // an explicit switch grant reaches only the switch route; an unscoped key's admin bit does not switch
+    if (std.mem.eql(u8, route, "/v1/switch")) return std.mem.eql(u8, method, "POST") and scopes.listed and (scopes.switching or scopes.admin);
+    if (scopes.admin) return true;
     if (std.mem.eql(u8, method, "GET")) {
         if ((scopes.inference or scopes.read) and (oneOf(route, &listing) or modelId(route) != null)) return true;
         return scopes.read and oneOf(route, &reading);

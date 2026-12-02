@@ -89,7 +89,7 @@ test "switch: a host that reports no free memory refuses the candidate and keeps
     try t.expectEqualStrings("AAAA", messageContent(a, chat.body).?);
 }
 
-test "switch: a reply still running after the drain deadline is never reported ready" {
+test "switch: a reply still running after the drain deadline starts a cooldown and A keeps serving" {
     const gpa = t.allocator;
     const io = t.io;
     var tmp = t.tmpDir(.{});
@@ -116,12 +116,13 @@ test "switch: a reply still running after the drain deadline is never reported r
     const reply = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
     try expectStatus(reply, 503);
     try t.expect(std.mem.indexOf(u8, reply.body, "\"code\": \"switch_drain_timeout\"") != null);
-    // the halt may be terminal: the engine is never called live again, so the server is not ready
-    try t.expectEqual(model_switch.State.switch_failed, sw.state.load(.acquire));
+    // A was never torn down: the server publishes ready again and starts a cooldown before another switch
+    try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
     try t.expectEqual(@as(u32, 0), fx.closed.load(.acquire));
     try t.expectEqual(@as(u32, 0), fx.opened.load(.acquire));
+    try t.expect(sw.cooldown_until_ns.load(.acquire) > 0);
     const inference = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
-    try expectStatus(inference, 503);
+    try expectStatus(inference, 200); // inference serves while the cooldown runs
     fx.a.release.store(true, .release);
     bg.join();
     try expectStatus(held.reply.?, 200);

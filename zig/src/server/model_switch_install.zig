@@ -82,6 +82,7 @@ fn publish(srv: *Server, sw: *model_switch.Switch, args: cli_args.Args, re: idle
 pub fn detach(srv: *Server) void {
     const sw = srv.switch_state orelse return;
     srv.switch_state = null;
+    sw.cache.deinit(); // the planner answers it kept are this switch's own
     idle_unload.stopServer(srv); // the manager may name a slice in this switch's buffers: stop it first
     if (sw.stand_in) |stub| idle_unload.destroyStandIn(srv.gpa, stub);
     // the folder holds and the config's names end with the process: every generation this process published
@@ -100,7 +101,7 @@ pub fn detach(srv: *Server) void {
 pub fn settle(srv: *Server, io: std.Io) bool {
     const sw = srv.switch_state orelse return true;
     // the switch's own drain may take `drain_s` and its unload a little more: never stop waiting before both
-    const window_s = @as(u64, sw.drain_s) +| 30;
+    const window_s = @min(sw.drain_s, model_switch.max_drain_s) +| 30;
     const window_ns = std.math.mul(i96, @intCast(window_s), std.time.ns_per_s) catch std.math.maxInt(i96);
     const deadline = window_ns +| std.Io.Clock.awake.now(io).toNanoseconds();
     while (sw.busy.load(.acquire) and std.Io.Clock.awake.now(io).toNanoseconds() < deadline)
@@ -123,7 +124,8 @@ pub fn readStatus(srv: *Server, out: *api.Status, stream_tokens: []u32) void {
 /// TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S through the strict table, read once at startup; unset or blank keeps 120 s.
 pub fn drainSeconds(environ: ?*const std.process.Environ.Map) u64 {
     const raw = if (environ) |m| m.get("TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S") else null;
-    return @import("sys").environment.value(u64, "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", raw, model_switch.default_drain_s) catch model_switch.default_drain_s;
+    const got = @import("sys").environment.value(u64, "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", raw, model_switch.default_drain_s) catch model_switch.default_drain_s;
+    return @min(got, model_switch.max_drain_s); // the table already refuses above 600; settle never waits past it either
 }
 
 /// Whether the server can still serve: ready and a transition are ok (the server answers), a failed switch is not.
