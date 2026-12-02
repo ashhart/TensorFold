@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: the Inkling 2 Mini Metal gpu_tokens ring-boundary test runs the GPU flight path it checks again, with the drafted runs on their own backend (#5896, part of #5814).
+
 - TensorFold Web: `data/models.json` lists each model's support by backend and its measured runs, each number copied from a linked receipt and labelled per stream or as a steady-state total, with `models.schema.json` and a test that the receipts still carry the numbers; `web/models-preview` serves a supported-models page from that file, so a new number needs a commit and no site deploy (#3515). Thanks to @jayleaton.
 - TensorFold Web: `data/models.json` lists each model's support by backend and its measured runs apart, each number copied from a linked receipt and labelled per stream or as a steady-state total, with `models.schema.json` and a test that the receipts still carry the numbers. `web/models-preview` serves a supported-models page from that file or its raw GitHub copy, so new numbers need a commit and no site deploy. Thanks to @jayleaton.
 - Flash Next on Metal: requests with a grammar (a `"strict": true` tool, `response_format`, `guided_*`) now keep and resume the same prompt states as ordinary requests, so a repeated strict request no longer re-reads the whole conversation; replies are unchanged (#5982, fixes #5780).
