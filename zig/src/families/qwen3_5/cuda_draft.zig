@@ -24,6 +24,7 @@ const lp_top = support.lp_top;
 
 pub const Config = @import("cuda_draft_config.zig").Config;
 pub const frame = @import("cuda_draft_frame.zig");
+pub const seen = @import("cuda_draft_seen.zig");
 pub const memory = @import("cuda_draft_memory.zig");
 pub const spine = @import("cuda_dspine_frame.zig");
 pub const graphs = @import("cuda_draft_graphs.zig");
@@ -44,6 +45,12 @@ pub const Draft = struct {
     w: weights.Weights,
     mod: cuda.Module,
     fns: Fns,
+    // engine-x-drafter switches, all default off: TF_X_DRAFT_ATTN_KV, TF_X_DRAFT_GATHER, TF_X_DRAFT_HEAD_RECENT
+    attn_kv: ?cuda.Function = null,
+    attn_kv_rows: usize = 4, // rows a block of the staged kernel: 2 (TF_X_DRAFT_ATTN_KV=2) or 4
+    gather_vec: ?struct { taps: cuda.Function, rows: cuda.Function } = null,
+    head_recent: usize = 0,
+    head_seen: ?*seen.Seen = null, // TF_X_DRAFT_HEAD_SEEN: the narrow head plus the seen out-of-span tiles
     scratch: DeviceBuffer,
     selection_base: usize = 0,
     drawn: struct { sampling: ?lanes.Sampling = null, position: u64 = 0 } = .{},
@@ -120,6 +127,20 @@ pub const Draft = struct {
         d.mod = try cuda.Module.load(e.d, cuda.kernels.qwen35_draft);
         errdefer d.mod.unload();
         inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(d.fns, name) = try d.mod.function("tf_q35d_" ++ name);
+        const kv_mode = try platform.environment.read(u32, "TF_X_DRAFT_ATTN_KV", 0);
+        if (c.kind == .dflash2 and c.heads == 4 * c.kv_heads and c.block % 4 == 0 and kv_mode > 0) {
+            // 1 or 64: four rows, 64-key tiles; 2: two rows, 32-key tiles; 4: four rows, 32-key tiles
+            d.attn_kv_rows = if (kv_mode == 2) 2 else 4;
+            d.attn_kv = try d.mod.function(switch (kv_mode) {
+                2 => "tf_q35d_attn_partial_kv",
+                4 => "tf_q35d_attn_partial_kv4",
+                else => "tf_q35d_attn_partial_kv64",
+            });
+        }
+        if ((c.n_taps * c.hidden) % 8 == 0 and try platform.environment.read(bool, "TF_X_DRAFT_GATHER", false)) d.gather_vec = .{ .taps = try d.mod.function("tf_q35d_gather_taps_vec"), .rows = try d.mod.function("tf_q35d_gather_rows_vec") };
+        if (c.kind == .dflash2) d.head_recent = try platform.environment.read(usize, "TF_X_DRAFT_HEAD_RECENT", 0);
+        if (c.kind == .dflash2 and try platform.environment.read(bool, "TF_X_DRAFT_HEAD_SEEN", false)) d.head_seen = try seen.Seen.create(gpa, e);
+        if (d.attn_kv != null or d.gather_vec != null or d.head_recent > 0 or d.head_seen != null) std.debug.print("engine-x-drafter: TF_X_DRAFT_ATTN_KV={d} TF_X_DRAFT_GATHER={d} TF_X_DRAFT_HEAD_RECENT={d} TF_X_DRAFT_HEAD_SEEN={d}\n", .{ if (d.attn_kv != null) d.attn_kv_rows else 0, @intFromBool(d.gather_vec != null), d.head_recent, @intFromBool(d.head_seen != null) });
         d.w = try weights.load(gpa, io, e, dir, .{ .hidden = c.hidden, .intermediate = c.intermediate, .layers = c.layers, .vocab = c.vocab, .q_width = c.qWidth(), .kv_width = c.kvWidth(), .head_dim = c.head_dim, .dynamic = c.dynamic(), .rank = c.rank, .taps = c.n_taps, .dflash2 = c.kind == .dflash2 });
         errdefer d.w.deinit(gpa);
         if (c.kind == .dspine) d.spine = try spine.init(gpa, io, e, dir, c, d.mod);
@@ -455,7 +476,7 @@ pub const Draft = struct {
         var contexts: [frame.max_streams]*Ctx = undefined;
         for (items, contexts[0..items.len]) |it, *ctx| {
             ctx.* = d.streams.get(it.stream) orelse return error.UnknownStream;
-            frame.scan(ctx.*, it.tokens);
+            if (d.head_seen) |sn| seen.scanSeen(ctx.*, it.tokens, sn) else if (d.head_recent > 0) seen.scanRecent(ctx.*, it.tokens, d.head_recent) else frame.scan(ctx.*, it.tokens);
         }
         // a hold lands whole or not at all: any failed frame clears every context's drafts
         errdefer frame.clearDrafts(contexts[0..items.len]);

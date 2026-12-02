@@ -8,15 +8,16 @@ const engine = @import("cuda_engine.zig");
 const tree = @import("cuda_draft_tree.zig");
 const layers = @import("cuda_layers.zig");
 const sig = @import("cuda_signatures.zig");
+const seen = @import("cuda_draft_seen.zig");
 pub const ql_span = @import("cuda_draft_ql_span.zig");
 pub const max_streams = @import("cuda_engine.zig").max_segs;
 pub const max_rows = max_streams * 16;
 const lp_words = 43;
 /// DFlash2's draft vocabulary as the Metal drafter and qwen27 engine read it: the head's first 98,304 rows, last 288.
-const spans = [2][2]usize{ .{ 0, 98304 }, .{ 248032, 248320 } };
-const span_width = spans[0][1] + spans[1][1] - spans[1][0];
+pub const spans = [2][2]usize{ .{ 0, 98304 }, .{ 248032, 248320 } };
+pub const span_width = spans[0][1] + spans[1][1] - spans[1][0];
 /// The tail span's 64-row tile: projected from row 248,000, its first 32 columns dropped.
-const tail_tile = spans[1][0] / 64 * 64;
+pub const tail_tile = spans[1][0] / 64 * 64;
 pub const Segment = extern struct { ring: u64, begin: i64, position: i64 };
 pub const segments_at = max_rows * 4;
 pub const words_at = segments_at + max_streams * @sizeOf(Segment);
@@ -68,7 +69,12 @@ pub fn attention(d: anytype, rows: usize, layer: usize) !void {
     const c = d.c;
     // causal: DSpine's block rows see the rows up to their own; DFlash2's see the whole block
     const partial = .{ d.q, d.kb, d.vb, d.segments, @as(c_int, @intCast(c.block)), @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.ringRows())), @as(c_int, @intCast(c.window)), @as(c_int, @intCast(layer)), @as(c_int, @intCast(c.chunks())), @as(c_int, @intFromBool(c.kind == .dspine)), d.pm, d.pl, d.po };
-    try launch(d, d.fns.attn_partial, sig.draft_partial, .{ rows, c.heads, c.chunks() }, .{ 128, 1, 1 }, partial);
+    const kv: ?cuda.Function = if (@hasField(@TypeOf(d.*), "attn_kv")) d.attn_kv else null;
+    if (kv != null and c.kind != .dspine) {
+        // TF_X_DRAFT_ATTN_KV: a block a (2 or 4 rows, kv head, chunk) from staged keys and values, the same partials
+        const rg = d.attn_kv_rows;
+        try launch(d, kv.?, sig.draft_partial, .{ rows / rg, c.kv_heads, c.chunks() }, .{ 64 * rg, 1, 1 }, partial);
+    } else try launch(d, d.fns.attn_partial, sig.draft_partial, .{ rows, c.heads, c.chunks() }, .{ 128, 1, 1 }, partial);
     const merge = .{ d.pm, d.pl, d.po, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.chunks())), d.att };
     try launch(d, d.fns.attn_merge, sig.draft_merge, .{ rows, c.heads, 1 }, .{ 32, 1, 1 }, merge);
 }
@@ -148,6 +154,10 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
         for (0..c.block - 1) |r| {
             const row = i * (c.block - 1) + r;
             const w = std.mem.bytesAsSlice(u32, st[words_at + row * lp_words * 4 ..][0 .. lp_words * 4]);
+            if (seen.seenOf(d)) |sn| {
+                for (w[2..][0..c.topk]) |*id| id.* = seen.columnIdSeen(id.*, sn);
+                continue;
+            }
             for (w[2..][0..c.topk]) |*id| id.* = columnId(id.*);
         }
     };
@@ -190,7 +200,7 @@ fn kernels(d: anytype, streams: usize, contexts: []const *draft.Ctx) !?u64 {
         try mixedHead(d, contexts, d.staged.bytes);
         break :blk null;
     } else try logitsOf(d, contexts, d.x, d.logits, rows);
-    if (!mixed) try e.draws.topkRows(e.stream, spanned orelse d.logits, if (spanned != null) span_width else c.vocab, @intCast(c.topk), d.parts, d.words, rows);
+    if (!mixed) try e.draws.topkRows(e.stream, spanned orelse d.logits, if (spanned != null) seen.packedWidth(d) else c.vocab, @intCast(c.topk), d.parts, d.words, rows);
     try d.proj(d.w.selector, d.x, d.hp, rows);
     return spanned;
 }
@@ -472,7 +482,7 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
     const tail_n = spans[1][1] - tail_at;
     const a = logits; // rows x 98,304, then rows x the tail's columns, then the packed rows x 98,592
     const b = a + rows * spans[0][1] * 2;
-    const out = b + rows * tail_n * 2;
+    var out = b + rows * tail_n * 2;
     if (e.affine.pdl and first == .a4 and tail == .a4) {
         try e.projManySums(&.{ first, tail }, x, d.xs, &.{ a, b }, rows, false, 0);
     } else {
@@ -480,6 +490,24 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
         try draft.precision.project(e, tail, x, d.xs, b, rows, .proposal, draft.precision.dflash_projection_prompt_cutoff);
     }
     const skip = spans[1][0] - tail_at;
+    if (seen.seenOf(d)) |sn| if (e.head == .a4) {
+        // TF_X_DRAFT_HEAD_SEEN: the side matrix's logits after the tail's, then packed between the two spans
+        const q = e.head.a4;
+        try sn.sync(e, q);
+        const cs = out; // rows x seen_tiles x 64
+        out = cs + rows * sn.npad * 2;
+        try draft.precision.project(e, sn.proj(q), x, d.xs, cs, rows, .proposal, draft.precision.dflash_projection_prompt_cutoff);
+        const width = span_width + sn.n * 64;
+        const seen_cols = sn.n * 64;
+        const copies = [3]cuda.abi.Memcpy2D{
+            .{ .src = a, .src_pitch = spans[0][1] * 2, .dst = out, .dst_pitch = width * 2, .width = spans[0][1] * 2, .height = rows },
+            .{ .src = cs, .src_pitch = sn.npad * 2, .dst = out + spans[0][1] * 2, .dst_pitch = width * 2, .width = @max(seen_cols, 1) * 2, .height = rows },
+            .{ .src = b + skip * 2, .src_pitch = tail_n * 2, .dst = out + (spans[0][1] + seen_cols) * 2, .dst_pitch = width * 2, .width = (tail_n - skip) * 2, .height = rows },
+        };
+        // no seen tile yet: skip the middle copy (a zero-width copy is refused)
+        for (copies, 0..) |m, i| if (i != 1 or seen_cols > 0) try e.d.check(e.d.api.cuMemcpy2DAsync_v2(&m, e.stream.handle), "cuMemcpy2DAsync");
+        return out;
+    };
     const copies = [2]cuda.abi.Memcpy2D{
         .{ .src = a, .src_pitch = spans[0][1] * 2, .dst = out, .dst_pitch = span_width * 2, .width = spans[0][1] * 2, .height = rows },
         .{ .src = b + skip * 2, .src_pitch = tail_n * 2, .dst = out + spans[0][1] * 2, .dst_pitch = span_width * 2, .width = (tail_n - skip) * 2, .height = rows },
