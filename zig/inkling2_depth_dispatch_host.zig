@@ -51,7 +51,7 @@ test "depth production encoder records raw fold and the unchanged merge with exa
     for ([_]u32{ 8191, 8192, 16383, 16384, 32767, 65535 }) |pos| {
         var r: Record = .{};
         const stride = p.slotsFor(l, @as(usize, pos) + 1);
-        try t.expect(attn.attendDepth(&k, &r, .{ .rows = 1, .last_pos = pos }, l, stride, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
+        try t.expect(attn.attendDepth(&k, &r, .{ .decode = true, .original = true, .segments = 1 }, .{ .rows = 1, .last_pos = pos }, l, stride, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
         try t.expectEqual(@as(usize, 3), r.used);
         try t.expectEqual(@as(usize, 2), r.barriers);
         for (r.calls, 0..) |c, i| try t.expectEqual(@as(usize, 101) + i, c.pipe);
@@ -81,6 +81,50 @@ test "depth production encoder records raw fold and the unchanged merge with exa
         }
     }
     var r: Record = .{};
-    try t.expect(!attn.attendDepth(&k, &r, .{ .rows = 1, .last_pos = 2047 }, l, 1, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
+    try t.expect(!attn.attendDepth(&k, &r, .{ .decode = true, .original = true, .segments = 1 }, .{ .rows = 1, .last_pos = 2047 }, l, 1, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
     try t.expectEqual(@as(usize, 0), r.used);
+}
+
+test "depth production request admits a pending single-row verification with the decode hint unset" {
+    var k: attn.Kernels = undefined;
+    k.depth_raw = .{ .id = @ptrFromInt(101) };
+    k.depth_fold = .{ .id = @ptrFromInt(102) };
+    k.merge = .{ .id = @ptrFromInt(103) };
+    const meta = attn.RowMeta{ .pos = ref(1), .seg_of = ref(2), .segs = ref(3), .prompt_segs = ref(4) };
+    const layer = p.Layer.global(65536);
+    for ([_]u32{ 8191, 16383, 16384, 32767 }) |pos| {
+        var record: Record = .{};
+        const request = attn.depth.Request{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 };
+        const stride = p.slotsFor(layer, @as(usize, pos) + 1);
+        try t.expect(attn.attendDepth(&k, &record, request, .{ .rows = 1, .last_pos = pos }, layer, stride, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
+        try t.expectEqual(@as(usize, 3), record.used);
+        try t.expectEqual(@as(usize, 2), record.barriers);
+        try t.expectEqual(mtl.Size.of(1, 8, pos / 1024 + 1), record.calls[0].grid);
+        for (record.calls, 0..) |call, i| try t.expectEqual(@as(usize, 101) + i, call.pipe);
+    }
+}
+
+test "depth production request rejects prefill drafts batched and non-original routes before encoding" {
+    const Case = struct { request: attn.depth.Request, rows: u32 = 1, pos: u32 = 16384, capacity: u32 = 64 };
+    const served = attn.depth.Request{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 };
+    const cases = [_]Case{
+        .{ .request = .{ .decode = false, .original = true, .segments = 1 } },
+        .{ .request = .{ .decode = false, .pending_rows = 2, .original = true, .segments = 1 } },
+        .{ .request = .{ .decode = false, .pending_rows = 1, .original = false, .segments = 1 } },
+        .{ .request = .{ .decode = false, .pending_rows = 1, .original = true, .segments = 2 } },
+        .{ .request = served, .rows = 2 },
+        .{ .request = served, .pos = 2047 },
+        .{ .request = served, .pos = 65536 },
+        .{ .request = served, .capacity = 31 },
+    };
+    const k: attn.Kernels = undefined;
+    const meta = attn.RowMeta{ .pos = ref(1), .seg_of = ref(2), .segs = ref(3), .prompt_segs = ref(4) };
+    const layer = p.Layer.global(131072);
+    for (cases) |case| {
+        var record: Record = .{};
+        const stride = p.slotsFor(layer, @as(usize, case.pos) + 1);
+        try t.expect(!attn.attendDepth(&k, &record, case.request, .{ .rows = case.rows, .last_pos = case.pos }, layer, stride, case.capacity, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
+        try t.expectEqual(@as(usize, 0), record.used);
+        try t.expectEqual(@as(usize, 0), record.barriers);
+    }
 }
