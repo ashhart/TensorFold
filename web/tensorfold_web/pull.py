@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ class Progress:
     finished_at: float | None = None
     error: str | None = None
     path: str | None = None
+    revision: str | None = None
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -36,6 +38,39 @@ class NoRoom(RuntimeError):
     """The disk cannot hold the download."""
 
 
+class SnapshotUnavailable(RuntimeError):
+    """The hub did not resolve one immutable snapshot with complete file sizes."""
+
+
+def repo_id(value: object) -> str:
+    """The native engine's owner/name rule, before a repository reaches a cache path."""
+
+    if not isinstance(value, str) or len(value) > 193:
+        raise ValueError("repo must be owner/name with valid repository components")
+    parts = value.split("/")
+    part = r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?"
+    if len(parts) != 2 or any(not re.fullmatch(part, p) or "--" in p or ".." in p for p in parts):
+        raise ValueError("repo must be owner/name with valid repository components")
+    return value
+
+
+def _snapshot(repo: str) -> tuple[str, int]:
+    """Resolve both the revision and its admission size from the same hub response."""
+
+    from huggingface_hub import HfApi
+
+    try:
+        info = HfApi().model_info(repo, files_metadata=True, timeout=15.0)
+        if not isinstance(info.sha, str) or not re.fullmatch(r"[0-9a-f]{40}", info.sha):
+            raise ValueError("no resolved commit")
+        sizes = [s.size for s in info.siblings or []]
+        if not sizes or any(type(n) is not int or n < 0 for n in sizes):
+            raise ValueError("incomplete file sizes")
+        return info.sha, sum(sizes)
+    except Exception as exc:
+        raise SnapshotUnavailable("could not resolve the checkpoint revision and its file sizes; retry later") from exc
+
+
 def cache_root() -> Path:
     from huggingface_hub import constants
 
@@ -43,7 +78,8 @@ def cache_root() -> Path:
 
 
 def blobs_dir(repo: str) -> Path:
-    return cache_root() / f"models--{repo.replace('/', '--')}" / "blobs"
+    valid = repo_id(repo)
+    return cache_root() / f"models--{valid.replace('/', '--')}" / "blobs"
 
 
 def bytes_on_disk(repo: str) -> int:
@@ -70,11 +106,15 @@ def free_bytes() -> int:
     return shutil.disk_usage(p).free
 
 
-def command(repo: str) -> list[str]:
+def command(repo: str, revision: str) -> list[str]:
     """The download as its own process: the hub library in this interpreter, the path printed at the end."""
 
+    repo_id(repo)
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("download revision must be a resolved commit")
     return [sys.executable, "-c",
-            "import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))", repo]
+            ("import sys; from huggingface_hub import snapshot_download; "
+             "print(snapshot_download(sys.argv[1], revision=sys.argv[2]))"), repo, revision]
 
 
 def _gb(n: int) -> str:
@@ -88,6 +128,7 @@ class Downloads:
         self._lock = threading.Lock()
 
     def get(self, repo: str) -> Progress:
+        repo_id(repo)
         with self._lock:
             job = self.jobs.setdefault(repo, Progress(repo))
         if job.state != "running":
@@ -102,24 +143,30 @@ class Downloads:
     def start(self, repo: str, *, total_bytes: int | None = None) -> Progress:
         """Start one job for ``repo``; a second call while it runs returns the running job (checked under the lock)."""
 
+        repo_id(repo)
+        with self._lock:
+            old = self.jobs.get(repo)
+            if old is not None and old.state == "running":
+                return old
+        revision, measured = _snapshot(repo)
+        total_bytes = max(int(total_bytes or 0), measured)
         with self._lock:
             old = self.jobs.get(repo)
             if old is not None and old.state == "running":
                 return old
             # each attempt its own record: a stopped attempt's worker, finishing late, writes only to its own
-            job = Progress(repo)
+            job = Progress(repo, revision=revision)
             on_disk = bytes_on_disk(repo)
-            if total_bytes:
-                need, free = max(0, int(total_bytes) - on_disk) + MARGIN_BYTES, free_bytes()
-                if free < need:
-                    raise NoRoom(f"not enough room on disk: this download needs {_gb(need)} more "
-                                 f"(a {_gb(MARGIN_BYTES)} margin included) and {_gb(free)} are free")
+            need, free = max(0, total_bytes - on_disk) + MARGIN_BYTES, free_bytes()
+            if free < need:
+                raise NoRoom(f"not enough room on disk: this download needs {_gb(need)} more "
+                             f"(a {_gb(MARGIN_BYTES)} margin included) and {_gb(free)} are free")
             self.jobs[repo] = job
             job.state, job.error, job.started_at, job.finished_at = "running", None, time.time(), None
             job.total_bytes, job.done_bytes = int(total_bytes or 0), on_disk
             env = {**os.environ, "HF_HUB_DISABLE_PROGRESS_BARS": "1"}
             try:
-                proc = subprocess.Popen(command(repo), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                proc = subprocess.Popen(command(repo, revision), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                         env=env, start_new_session=True)
             except OSError as exc:
                 job.state, job.error, job.finished_at = "failed", str(exc)[:300], time.time()
@@ -132,6 +179,7 @@ class Downloads:
     def cancel(self, repo: str) -> bool:
         """Ends a running download; what reached the disk stays, and the next start resumes it."""
 
+        repo_id(repo)
         with self._lock:
             job, proc = self.jobs.get(repo), self._procs.get(repo)
             if job is None or job.state != "running" or proc is None:
