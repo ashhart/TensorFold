@@ -1,4 +1,4 @@
-//! The pipeline ring's TF_STAGE_* settings (fabric/stage): a box's rank, the ring's size, peers, secret, wait and layers.
+//! The pipeline ring's TF_STAGE_* settings (fabric/stage): rank, ring size, peers, secret, wait and layers.
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
