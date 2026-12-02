@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- TensorFold Web: `data/models.json` lists each model's support by backend and its measured runs, each number copied from a linked receipt and labelled per stream or as a steady-state total, with `models.schema.json` and a test that the receipts still carry the numbers; `web/models-preview` serves a supported-models page from that file, so a new number needs a commit and no site deploy (#3515). Thanks to @jayleaton.
+
 - Two-Mac speed-up mode: a peer that goes silent or a GPU that stops signalling now fails by name instead of hanging, the server can still stop, and a GLM paired load that fails closes its link.
 
 - `serve --confidential` refuses `BRAVE_SEARCH_API_KEY` in the environment, like the variables it already names, and on Windows checkpoint and cache paths of 260 characters or more now open through the `\\?\` long form instead of failing as file not found. The run guide says to pass API keys by file or environment on shared machines.
