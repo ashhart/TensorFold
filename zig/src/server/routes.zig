@@ -62,7 +62,7 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
             const model_switch_install = @import("model_switch_install.zig");
             const lease = model_switch_install.enter(srv);
             defer lease.release(srv);
-            if (lease.why) |why| return leaseRefusal(conn, a, why);
+            if (lease.why) |why| return leaseRefusal(conn, a, why, !delete_body);
             if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.forget(srv, conn, a);
             if (std.mem.eql(u8, route, "/v1/slide/facts")) return @import("slide_forget_many.zig").route(srv, conn, a);
             return slide_forget.route(srv, conn, a, route[fact_path.len..]);
@@ -73,7 +73,7 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
             const model_switch_install = @import("model_switch_install.zig");
             const lease = model_switch_install.enter(srv);
             defer lease.release(srv);
-            if (lease.why) |why| return leaseRefusal(conn, a, why);
+            if (lease.why) |why| return leaseRefusal(conn, a, why, !delete_body);
             return imprint.forget(srv, conn, a);
         }
         if (srv.config.voice.manage and std.mem.startsWith(u8, route, voice_path)) return voice_routes.delete(srv, conn, a, route[voice_path.len..]);
@@ -219,7 +219,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         const model_switch_install = @import("model_switch_install.zig");
         const lease = model_switch_install.enter(srv);
         defer lease.release(srv);
-        if (lease.why) |why| return leaseRefusal(conn, a, why);
+        if (lease.why) |why| return leaseRefusal(conn, a, why, false); // POST: the dispatcher skipped the body here
         return tokens.post(srv, conn, a, route);
     };
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
@@ -331,9 +331,9 @@ pub fn waiting(conn: *Conn, anthropic_shape: bool, w: wait.Wait) void {
     sendDraining(conn, if (anthropic_shape) wait.anthropicBody(&buf, w) else wait.body(&buf, w));
 }
 
-/// An admin route's lease refusal: the same 503 shapes the gate sends for inference.
-fn leaseRefusal(conn: *Conn, a: Allocator, why: @import("model_switch_install.zig").LeaseError) void {
-    discardBody(conn, a);
+/// An admin route's lease refusal: the gate's 503 shapes; `body_read` says the dispatcher read the body.
+fn leaseRefusal(conn: *Conn, a: Allocator, why: @import("model_switch_install.zig").LeaseError, body_read: bool) void {
+    if (!body_read) discardBody(conn, a);
     switch (why) {
         .draining => draining(conn, false),
         .switching => waiting(conn, false, wait.engine_switching),

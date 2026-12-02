@@ -35,7 +35,6 @@ fn liveEos(_: *anyopaque) []const u32 {
 }
 
 /// A halt that does nothing (a reply outlives the drain), and a stand-in allocation that fails.
-pub var halt_ignored: std.atomic.Value(bool) = .init(false);
 pub var stand_in_fail: bool = false;
 /// The fixture's backend ledger, per domain: a model's open charges the device, its close refunds what it gives back.
 pub var owned_device: std.atomic.Value(u64) = .init(0);
@@ -196,7 +195,6 @@ pub const Model = struct {
 
     /// A halt is a round boundary: every reply has ended before it returns, as the drain expects.
     fn haltOpened(ctx: *anyopaque, reason: []const u8) void {
-        if (halt_ignored.load(.acquire)) return; // a test's engine that keeps working past the halt
         const m = cast(ctx);
         m.reason = reason;
         _ = m.halts.fetchAdd(1, .monotonic);
@@ -247,7 +245,6 @@ pub const Fixture = struct {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const root = try gpa.dupe(u8, buf[0..try tmp.dir.realPath(io, &buf)]);
 
-        halt_ignored.store(false, .release);
         stand_in_fail = false;
         owned_device.store(0, .release);
         owned_host.store(0, .release);
@@ -392,13 +389,6 @@ pub const Fixture = struct {
     }
 };
 
-/// Writes one more file into a checkpoint folder the fixture made, as a real cache's own tokenizer files would be.
-pub fn writeInto(fx: *const Fixture, io: std.Io, name: []const u8, file: []const u8, data: []const u8) !void {
-    const path = try std.fs.path.join(fx.gpa, &.{ fx.root, name, file });
-    defer fx.gpa.free(path);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
-}
-
 fn writeCheckpoint(tmp: *std.testing.TmpDir, io: std.Io, name: []const u8, tokenizer: []const u8, context: anytype) !void {
     try tmp.dir.createDirPath(io, name);
     var path: [160]u8 = undefined;
@@ -410,10 +400,11 @@ fn writeCheckpoint(tmp: *std.testing.TmpDir, io: std.Io, name: []const u8, token
     try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&path, "{s}/tokenizer_config.json", .{name}), .data = "{\"eos_token\":\"a\"}" });
 }
 
-/// The fixture's HTTP client, its waits and the switch's published state, from the shared host-test file.
 pub const http = @import("model_switch_http.zig");
 pub const Reply = http.Reply;
 pub const request = http.request;
+pub const writeKeyFile = http.writeKeyFile;
+pub const writeInto = http.writeInto;
 pub const isParked = http.isParked;
 pub const waitParked = http.waitParked;
 pub const waitUntil = http.waitUntil;
@@ -457,17 +448,17 @@ pub const Watched = struct {
 
 pub const Runner = struct {
     gpa: Allocator,
-    code: u8 = 255,
+    code: std.atomic.Value(u8) = .init(255),
 };
 
 fn runServer(x: *Runner, gpa: Allocator, io: std.Io, args: cli.Args, setup: serve.Setup) void {
-    x.code = serve.run(gpa, io, args, setup);
+    x.code.store(serve.run(gpa, io, args, setup), .release);
 }
 
 pub const Server = struct {
     thread: std.Thread,
     port: u16,
-    code: *u8,
+    code: *std.atomic.Value(u8),
     runner: *Runner,
 };
 
@@ -581,7 +572,16 @@ fn launch(fx: *Fixture, env: ?*std.process.Environ.Map, args_in: cli.Args, sw: ?
         .idle_stub_make = idleStub,
     };
     const thread = try std.Thread.spawn(.{}, runServer, .{ served, fx.gpa, fx.io, args, setup });
-    while (drain_test.listen_port.load(.acquire) == 0) std.Io.sleep(fx.io, .fromMilliseconds(2), .awake) catch {};
+    var spins: u32 = 0;
+    while (drain_test.listen_port.load(.acquire) == 0) : (spins += 1) {
+        if (served.code.load(.acquire) != 255) {
+            thread.join();
+            served.gpa.destroy(served);
+            return error.ServerExited;
+        }
+        if (spins > 30_000) return error.ServerListenTimeout; // 60 s at the 2 ms poll
+        std.Io.sleep(fx.io, .fromMilliseconds(2), .awake) catch {};
+    }
     return .{ .thread = thread, .port = drain_test.listen_port.load(.acquire), .code = &served.code, .runner = served };
 }
 
@@ -592,7 +592,7 @@ pub fn startSwitch(fx: *Fixture, env: *std.process.Environ.Map, sw: *model_switc
 pub fn stop(srv: Server) u8 {
     posix.raise(.TERM) catch {};
     srv.thread.join();
-    const code = srv.code.*;
+    const code = srv.code.load(.acquire);
     srv.runner.gpa.destroy(srv.runner);
     return code;
 }

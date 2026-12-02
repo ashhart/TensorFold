@@ -14,6 +14,7 @@ const Entry = struct {
     used: bool = false,
     dir: [32]u8 = @splat(0),
     stamp: [32]u8 = @splat(0),
+    stored_ns: i64 = 0,
     arena: ?std.heap.ArenaAllocator = null,
     plan: ?api.Plan = null,
     problem: []const u8 = "",
@@ -31,19 +32,19 @@ pub const Cache = struct {
     mutex: std.Io.Mutex = .init,
     entries: [cap]Entry = .{ .{}, .{}, .{}, .{} },
     next: u8 = 0,
+    /// How long a verdict stays usable: live free memory moves, so a cached admission is never trusted for long.
+    ttl_ns: i64 = 5 * std.time.ns_per_s,
+    /// The switch's own allocator, set by its first call, so a cached answer never lands on a process global.
+    gpa: ?Allocator = null,
 
-    /// The planner's answer for `dir` and `stamp`: a copy from the cache when both match, else a fresh `make`.
-    pub fn plan(c: *Cache, a: Allocator, io: std.Io, dir: []const u8, key: [32]u8, make: Make, open: api.Open, problem: *[]const u8) anyerror!Answer {
+    /// The planner's answer for `dir` and `key`: a copy from the cache when both match and it is fresh, else `make`.
+    pub fn plan(c: *Cache, a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, key: [32]u8, make: Make, open: api.Open, problem: *[]const u8) anyerror!Answer {
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(dir, &digest, .{});
         c.mutex.lockUncancelable(io);
-        for (&c.entries) |*e| {
-            if (!e.used or !std.mem.eql(u8, &e.dir, &digest) or !std.mem.eql(u8, &e.stamp, &key)) continue;
-            const answer: Answer = if (e.plan) |p| .{ .plan = try copyPlan(a, p) } else .{ .refused = try a.dupe(u8, e.problem) };
-            c.mutex.unlock(io);
-            return answer;
-        }
+        if (c.gpa == null) c.gpa = gpa;
         c.mutex.unlock(io);
+        if (try c.lookup(io, digest, key, a)) |answer| return answer;
         problem.* = "";
         // the caller's arena owns this answer; the cache keeps its own copy below
         const made = make(a, io, open, problem) catch |e| switch (e) {
@@ -55,17 +56,37 @@ pub const Cache = struct {
         return answer;
     }
 
+    fn lookup(c: *Cache, io: std.Io, digest: [32]u8, key: [32]u8, a: Allocator) !?Answer {
+        c.mutex.lockUncancelable(io);
+        defer c.mutex.unlock(io); // an OOM below must never keep the cache locked
+        const now: i64 = @intCast(std.Io.Clock.awake.now(io).toNanoseconds());
+        for (&c.entries) |*e| {
+            if (!e.used or !std.mem.eql(u8, &e.dir, &digest) or !std.mem.eql(u8, &e.stamp, &key)) continue;
+            if (now - e.stored_ns > c.ttl_ns) {
+                e.clear(); // free the expired answer so the next store refreshes this slot instead of wedging it
+                return null;
+            }
+            return if (e.plan) |p| .{ .plan = try copyPlan(a, p) } else .{ .refused = try a.dupe(u8, e.problem) };
+        }
+        return null;
+    }
+
     fn store(c: *Cache, io: std.Io, digest: [32]u8, key: [32]u8, answer: Answer) !void {
         c.mutex.lockUncancelable(io);
         defer c.mutex.unlock(io);
-        // a concurrent miss may have filled the same slot first: keep the first answer
+        // a matching slot (a concurrent miss or an expired one) is refreshed in place, not left stale
         for (&c.entries) |*e| {
-            if (e.used and std.mem.eql(u8, &e.dir, &digest) and std.mem.eql(u8, &e.stamp, &key)) return;
+            if (e.used and std.mem.eql(u8, &e.dir, &digest) and std.mem.eql(u8, &e.stamp, &key))
+                return c.fill(e, io, digest, key, answer);
         }
         const slot = &c.entries[c.next % cap];
         c.next +%= 1;
+        try c.fill(slot, io, digest, key, answer);
+    }
+
+    fn fill(c: *Cache, slot: *Entry, io: std.Io, digest: [32]u8, key: [32]u8, answer: Answer) !void {
         slot.clear();
-        slot.arena = .init(std.heap.smp_allocator);
+        slot.arena = .init(c.gpa orelse std.heap.smp_allocator);
         const ea = slot.arena.?.allocator();
         switch (answer) {
             .plan => |p| slot.plan = try copyPlan(ea, p),
@@ -73,6 +94,7 @@ pub const Cache = struct {
         }
         slot.dir = digest;
         slot.stamp = key;
+        slot.stored_ns = @intCast(std.Io.Clock.awake.now(io).toNanoseconds());
         slot.used = true;
     }
 
@@ -120,24 +142,36 @@ fn copyPlan(a: Allocator, p: api.Plan) !api.Plan {
     };
 }
 
-/// A folder's identity while unchanged: the checkpoint files' size, mtime and inode, and the directory itself.
+/// A folder's identity while unchanged: the directory itself and every entry's name, size, mtime and inode.
 pub fn folderStamp(a: Allocator, io: std.Io, dir: []const u8) [32]u8 {
+    _ = a;
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(dir);
-    const names = [_][]const u8{ "config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json", "model.safetensors.index.json" };
-    for (names) |name| {
-        h.update(name);
-        const path = std.fs.path.join(a, &.{ dir, name }) catch {
-            h.update("!oom");
-            continue;
-        };
-        const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch {
+    const dir_st = std.Io.Dir.cwd().statFile(io, dir, .{}) catch {
+        h.update("missing");
+        return h.finalResult();
+    };
+    h.update(std.mem.asBytes(&dir_st.mtime.nanoseconds));
+    h.update(std.mem.asBytes(&dir_st.inode));
+    var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch {
+        h.update("unreadable");
+        return h.finalResult();
+    };
+    defer d.close(io);
+    var it = d.iterate();
+    var count: u64 = 0;
+    while (it.next(io) catch null) |e| {
+        h.update(e.name);
+        h.update(std.mem.asBytes(&e.kind));
+        const es = d.statFile(io, e.name, .{}) catch {
             h.update("missing");
             continue;
         };
-        h.update(std.mem.asBytes(&st.size));
-        h.update(std.mem.asBytes(&st.mtime.nanoseconds));
-        h.update(std.mem.asBytes(&st.inode));
+        h.update(std.mem.asBytes(&es.size));
+        h.update(std.mem.asBytes(&es.mtime.nanoseconds));
+        h.update(std.mem.asBytes(&es.inode));
+        count += 1;
     }
+    h.update(std.mem.asBytes(&count));
     return h.finalResult();
 }
