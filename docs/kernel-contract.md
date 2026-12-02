@@ -831,10 +831,10 @@ boundary, the state kept one row behind, and a rewind reading one row past the k
 
 HIP names two baselines for Inkling 2's router. HIP-SIGMOID-Z scores an expert's f32 dot (the dense projections' router
 output) as 1 / (1 + zexp(-d)), `zexp` from `inkling2/zmath.hpp` (Zig 0.17's f32 `@exp`) and the division correctly
-rounded: the sigmoid of HIP3's expert activation. HIP-ROUTE-ID ranks the keys score + bias (one f32 add) by a total
-order, a NaN key ahead of every number (the lower id among NaNs), then the larger key, then the lower id; it stores a
-row's top k in ascending id, each with the weight (score / den) * route_scale, den summed from +0 over the picks' scores
-in ascending id, then + binary32(1e-20).
+rounded: the sigmoid of HIP3's expert activation. HIP-ROUTE-ID ranks the keys score + bias (one f32 add) by the same
+total order as HIP-TOP1 (`argmaxBetter` in `ops/common.hpp`): a NaN key ahead of every number (the lower id among NaNs),
+then the larger key, then the lower id; it stores a row's top k in ascending id, each with the weight
+(score / den) * route_scale, den summed from +0 over the picks' scores in ascending id, then + binary32(1e-20).
 
 HIP checks the router in the same group. `tf_ink2_route` takes a wave a row of f32 dots [rows][experts] and the f32 bias
 [experts], and writes ids i32 [rows][k] and weights f32 [rows][k], the layout HIP3's expert launches read. The geometry
