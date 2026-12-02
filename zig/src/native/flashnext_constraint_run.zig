@@ -59,6 +59,22 @@ pub const Cache = struct {
     }
 };
 
+/// A strict reply's store: the ordinary one for a text prompt; an image prompt's own, keyed without the image frame.
+pub const Pick = struct { store: ?*api.prompt_cache.Store = null, own: ?*Cache = null, shared: bool = false };
+
+/// The store for `request` on `on` (the reply's backend); none when the ordinary path keeps no states.
+pub fn pick(gpa: std.mem.Allocator, slot: *?*Cache, ordinary: ?*api.prompt_cache.Store, request: *const api.Request, snapshots: *const api.prompt_cache.Snapshots.VTable, on: *anyopaque) !Pick {
+    const kept = ordinary orelse return .{};
+    if (request.images.len == 0) return .{ .store = kept, .shared = true };
+    const c = (try Cache.open(gpa, slot, kept, snapshots)).?;
+    return .{ .store = c.begin(kept, on), .own = c };
+}
+
+/// After the reply: an own store leaves the ordinary one the room its states do not hold.
+pub fn done(p: Pick, ordinary: ?*api.prompt_cache.Store) void {
+    if (p.own) |c| c.end(ordinary.?);
+}
+
 /// Where an uncached pass over `len` rows starts its calls (`rows`: the backend's), up to one that naming would move.
 pub fn cuts(gpa: std.mem.Allocator, len: u32, ctx: anytype, comptime rows: fn (@TypeOf(ctx), u32, u32) u32) ![]u32 {
     var out: std.ArrayList(u32) = .empty;
