@@ -119,13 +119,20 @@ class PerfReceiptTests(unittest.TestCase):
             subprocess.run(["openssl", "pkey", "-in", str(priv), "-pubout", "-out", str(pub)],
                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             signed = pr.sign_receipt(rec, priv, "test-hw-ci")
+            unverified_errors, unverified_meta = pr.verify_receipt(signed)
+            self.assertEqual(unverified_errors, [])
+            self.assertFalse(unverified_meta["signed"])
+            req_errors, req_meta = pr.verify_receipt(signed, require_signed=True)
+            self.assertTrue(any("--pubkey" in e for e in req_errors))
+            self.assertFalse(req_meta["signed"])
             errors, meta = pr.verify_receipt(signed, pubkey_path=pub, require_signed=True)
             self.assertEqual(errors, [])
             self.assertTrue(meta["signed"])
             signed["claim"] = "Tampered claim"
             signed["receipt_sha256"] = pr.receipt_digest(signed)
-            bad_errors, _ = pr.verify_receipt(signed, pubkey_path=pub, require_signed=True)
+            bad_errors, bad_meta = pr.verify_receipt(signed, pubkey_path=pub, require_signed=True)
             self.assertTrue(any("Ed25519" in e for e in bad_errors))
+            self.assertFalse(bad_meta["signed"])
 
 
 if __name__ == "__main__":

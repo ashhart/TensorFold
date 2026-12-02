@@ -51,28 +51,34 @@ jobs:
             echo "Invalid SHA format in workflow metadata" >&2
             exit 1
           fi
+          pr_num=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["pr"]))' "$meta")
+          if [ -z "${TF_GOLDEN_TOKEN_HASHES:-}" ]; then
+            echo "TF_GOLDEN_TOKEN_HASHES secret is not configured; skipping commit status."
+            exit 0
+          fi
           if ! git merge-base --is-ancestor "$base_sha" origin/main; then
             echo "base_sha $base_sha is not an ancestor of origin/main" >&2
             exit 1
           fi
-          ok=1
-          require_args=()
-          if [ -n "${TF_GOLDEN_TOKEN_HASHES:-}" ]; then
-            require_args+=(--require-golden)
+          git fetch --no-tags origin "pull/$pr_num/head" >/dev/null 2>&1 || true
+          if git cat-file -e "$head_sha^{commit}" 2>/dev/null; then
+            expected_base=$(git merge-base "$head_sha" origin/main)
+            if [ "$base_sha" != "$expected_base" ]; then
+              echo "base_sha $base_sha != merge-base $expected_base for $head_sha" >&2
+              exit 1
+            fi
           fi
+          ok=1
           for path in "$RUNNER_TEMP/receipts"/*.json; do
             [ "$(basename "$path")" = "meta.json" ] && continue
-            if ! python3 tools/perf_receipt.py verify "$path" --expect-base "$base_sha" --expect-head "$head_sha" "${require_args[@]}"; then
+            if ! python3 tools/perf_receipt.py verify "$path" \
+                --expect-base "$base_sha" --expect-head "$head_sha" --require-golden; then
               ok=0
             fi
           done
           if [ "$ok" = "1" ]; then
             state="success"
-            if [ -n "${TF_GOLDEN_TOKEN_HASHES:-}" ]; then
-              desc="Receipt hash and golden token_sha256 verified"
-            else
-              desc="Receipt verified (no golden hash map configured yet)"
-            fi
+            desc="Receipt schema and golden token_sha256 verified"
           else
             state="failure"
             desc="Receipt failed golden token_sha256 verification"
