@@ -145,6 +145,14 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     for (&w4a8_cases, w4a8_configs) |*case, cfg| case.* = .{ .rig = .{ .gpu = gpu, .s = s }, .kind = cfg.kind, .fault = cfg.fault, .kernels = w4a8_fns, .arena = .init(a) };
     defer for (&w4a8_cases) |*case| case.deinit();
     for (&w4a8_cases) |*case| try kernels.append(a, case.kernel());
+    var w4a8_tiled = w4a8_fns;
+    w4a8_tiled.smaller_tiles = true;
+    w4a8_tiled.sms = sms;
+    const w4a8_tile_kinds = [_]w4a8_k.Kind{ .prefill_m64, .prefill_m32, .prefill_m16 };
+    var w4a8_tile_cases: [2 * w4a8_tile_kinds.len]w4a8_k.Case = undefined;
+    for (&w4a8_tile_cases, 0..) |*case, i| case.* = .{ .rig = .{ .gpu = gpu, .s = s }, .kind = w4a8_tile_kinds[i % w4a8_tile_kinds.len], .fault = if (i < w4a8_tile_kinds.len) .none else .short_k, .kernels = w4a8_tiled, .arena = .init(a) };
+    defer for (&w4a8_tile_cases) |*case| case.deinit();
+    for (&w4a8_tile_cases) |*case| try kernels.append(a, case.kernel());
     var q35_bf16 = try cuda.qwen35_bf16_rows.Kernels.load(gpu.d);
     defer q35_bf16.unload();
     const Q35Bf16Case = q35_bf16_k.Case(@TypeOf(q35_bf16));

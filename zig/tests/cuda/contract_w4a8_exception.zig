@@ -26,7 +26,7 @@ pub fn prepare(self: *Case) !void {
 }
 pub fn run(self: *Case) !void {
     const s = self.shape;
-    const stride = if (self.kind == .prefill) s.k else s.k + 64;
+    const stride = if (self.kind != .quantize) s.k else s.k + 64;
     const work = try self.arena.allocator().alloc(u8, cuda.w4a8.Kernels.scratch(s.rows, s.k));
     @memset(work, 0xa5);
     const out = try self.arena.allocator().alloc(u8, s.rows * s.n * 2);
@@ -60,7 +60,7 @@ pub fn run(self: *Case) !void {
             self.exception_failure = "exceptional group wrote a scale or sum";
             return;
         }
-        if (self.kind == .prefill and !std.mem.eql(u8, out, try self.rig.bytes(self.out, out.len))) {
+        if (self.kind != .quantize and !std.mem.eql(u8, out, try self.rig.bytes(self.out, out.len))) {
             self.exception_failure = "an exceptional chunk consumed int8 outputs";
             return;
         }

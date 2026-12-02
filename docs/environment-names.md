@@ -771,6 +771,7 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
 | `TF_QWEN_GRAPH_STATS` | release, tool, test | logs |
+| `TF_QWEN_INT8_TILES` | release, tool, test | other |
 | `TF_QWEN_KEEP_LATE` | release, tool, test | other |
 | `TF_QWEN_KV_HOST` | release, tool, test | other |
 | `TF_QWEN_KV_HOST_GIB` | release, tool, test | other |
