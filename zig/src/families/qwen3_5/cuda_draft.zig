@@ -204,6 +204,7 @@ pub const Draft = struct {
         d.pool.deinit(d.gpa);
         d.staged.free();
         d.scratch.free();
+        if (d.head_seen) |sn| sn.destroy(d.gpa);
         if (d.c.kind == .dspine) spine.deinit(d.gpa, d.spine);
         d.w.deinit(d.gpa);
         d.mod.unload();

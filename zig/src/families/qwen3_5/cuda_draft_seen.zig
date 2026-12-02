@@ -37,6 +37,15 @@ pub const Seen = struct {
     pub fn startVerify(sn: *Seen, gpa: std.mem.Allocator, e: anytype) !void {
         sn.verify = .{ .words = try cuda.DeviceBuffer.alloc(e.d, frame.max_rows * frame.lp_words * 4), .host = try gpa.alloc(u32, frame.max_rows * frame.lp_words) };
     }
+    /// Frees what create and startVerify allocated, then the value; without it a SafeAllocator line reports it.
+    pub fn destroy(sn: *Seen, gpa: std.mem.Allocator) void {
+        sn.buf.free();
+        if (sn.verify) |*v| {
+            v.words.free();
+            gpa.free(v.host);
+        }
+        gpa.destroy(sn);
+    }
     /// The full head's words for the same rows (x still holds the frame's normed rows), into the verify buffer.
     pub fn fullWords(sn: *Seen, d: anytype, rows: usize) !void {
         const v = &sn.verify.?;
