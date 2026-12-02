@@ -6,6 +6,7 @@ test {
     _ = @import("convert.zig");
     _ = @import("dflash2_ink2.zig");
     _ = @import("drafter.zig");
+    _ = @import("drafter_test.zig");
     _ = @import("dspark.zig");
     _ = @import("gguf.zig");
     _ = @import("gpu.zig");
