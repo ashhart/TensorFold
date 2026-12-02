@@ -313,7 +313,7 @@ pub const Pool = struct {
     }
 
     /// Ownership changes update page classes once; holders and leases remain the authoritative per-page state.
-    fn ownership(p: *Pool, id: usize, refs: u32, leased: u32) void {
+    pub fn ownership(p: *Pool, id: usize, refs: u32, leased: u32) void {
         const r = p.refs[id];
         const l = p.leased[id];
         p.nreclaimable = p.nreclaimable - @intFromBool(r == 1 and l == 0) + @intFromBool(refs == 1 and leased == 0);
@@ -431,25 +431,7 @@ pub const Pool = struct {
         return id;
     }
 
-    /// `n` pages from `l`'s promise for its state, held until `finish`: the highest free ids: KV pages stay together.
-    pub fn takeState(p: *Pool, l: *Lease, n: usize) error{ PastReservation, OutOfMemory }!void {
-        p.enter();
-        defer p.leave();
-        if (l.promised < n) return error.PastReservation;
-        try l.state.ensureUnusedCapacity(p.gpa, n);
-        const cut = pieces.nthHighest(p.free[0..p.nfree], n);
-        var kept: usize = 0;
-        for (p.free[0..p.nfree]) |id| if (id >= cut) {
-            p.ownership(id, 1, 1); // held as a lease holds its pages: never the store's to reclaim
-            l.state.appendAssumeCapacity(id);
-        } else {
-            p.free[kept] = id;
-            kept += 1;
-        };
-        p.nfree = kept;
-        l.promised -= n;
-        p.promised -= n;
-    }
+    pub const takeState = @import("kv_pool_take_state.zig").takeState;
 
     /// Pages a store's resume retained for this stream (its matched path), at the head of its table.
     pub fn adopt(p: *Pool, l: *Lease, ids: []const u32) error{OutOfMemory}!void {
