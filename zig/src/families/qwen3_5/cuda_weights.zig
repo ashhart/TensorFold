@@ -356,18 +356,29 @@ fn embedWords(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer, m: []const
     return out;
 }
 
-pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
+pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer, embed_plan: ?@import("cuda_bytehinge.zig").Plan) !void {
     const g = e.g;
     const mo = g.kinds.modelopt;
     const m = if (mo) modelopt.prefix else "language_model.model.";
     if (g.whole != 0) try loadStage(e, ck, stage, m) else if (mo) {
         e.embed_bits = 16; // bf16 rows as stored
-        e.embed_w = if (e.host_embed) |host| blk: {
-            var buf: [160]u8 = undefined;
-            const name = try std.fmt.bufPrint(&buf, "{s}embed_tokens.weight", .{m});
-            const t = try ck.expect(name, .bf16, &.{ g.vocab, g.hidden });
-            break :blk try @import("cuda_host_embed.zig").rows(host, t.bytes);
-        } else try tensor(e, ck, "{s}embed_tokens.weight", .{m}, .bf16, &.{ g.vocab, g.hidden });
+        const t = try ck.expect(modelopt.prefix ++ "embed_tokens.weight", .bf16, &.{ g.vocab, g.hidden });
+        const start = aligned(e.arena_at);
+        if (e.host_embed) |host| {
+            e.embed_w = try @import("cuda_host_embed.zig").rows(host, t.bytes);
+        } else if (embed_plan) |p| {
+            e.mo.?.bytehinge = try p.upload(e, t.bytes, stage.*);
+            e.embed_w = 0; // No raw table: all ModelOpt token lookups share the directory.
+        } else e.embed_w = try put(e, t);
+        if (@import("cuda_bytehinge.zig").supported(g)) {
+            const packed_table = e.mo.?.bytehinge != null;
+            const storage: []const u8 = if (packed_table) "bytehinge" else if (e.host_embed != null) "host" else "bf16";
+            std.log.info("Qwen CUDA embedding storage={s} table_device_bytes={d} directory_bytes={d} verified_rows={d} arena_device_bytes={d}", .{
+                storage,                                                                            if (e.host_embed == null) e.arena_at - start else 0,
+                if (packed_table) @as(usize, @import("cuda_bytehinge.zig").directory_bytes) else 0, if (packed_table) g.vocab else 0,
+                e.arena.len,
+            });
+        }
         e.embed_s = 0;
         e.embed_b = 0;
         // a tied plain BF16 head is the embedding's rows, packed again into the lane's layout

@@ -90,6 +90,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 39. Drafted rows share the walk | open H[#4673] | ? | ? | ? | ? |
 | 40. Mapped host embeddings | yes | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | yes C [#3711] | ? | ? |
+| 42. Lossless BF16 embedding storage | open C [Qwen NVFP4](https://github.com/ashhart/TensorFold/issues/6073) | ? | ? | ? | ? |
 
 | Optimization | kol1 | spk25 | dory | mm3 | dsv41 |
 | --- | --- | --- | --- | --- | --- |

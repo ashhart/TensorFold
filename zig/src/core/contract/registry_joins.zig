@@ -23,6 +23,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("lane_fused_records.zig").cuda ++
     @import("pocket_records.zig").cuda ++
     @import("minimax_cuda_records.zig").cuda ++
+    @import("bytehinge_cuda_records.zig").cuda ++
     @import("inkling2_cuda_records.zig").cuda ++
     @import("inkling2_dflash2_cuda_records.zig").cuda ++
     @import("ernie5_5_records.zig").cuda ++
@@ -53,18 +54,20 @@ pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("experts_bf16_records.zig").cuda_132 ++
     @import("pocket_records.zig").cuda_132 ++
     @import("minimax_cuda_records.zig").cuda_132 ++
+    @import("bytehinge_cuda_records.zig").cuda_132 ++
     @import("inkling2_cuda_records.zig").cuda_132 ++
     @import("qwen3_asr_cuda_records.zig").cuda_132;
 pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("glm_cuda_records.zig").cuda_133 ++
     @import("nvcc_133_records.zig").cuda_133 ++
     @import("minimax_cuda_records.zig").cuda_133 ++
+    @import("bytehinge_cuda_records.zig").cuda_133 ++
     @import("inkling2_cuda_records.zig").cuda_133 ++
     @import("nvfp4_experts32_records.zig").cuda_133 ++
     @import("paging_pending.zig").cuda_133 ++
     @import("experts_bf16_records.zig").cuda_133 ++
     @import("int4_records.zig").cuda_133;
-pub const cuda_sets_after = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 }};
+pub const cuda_sets_after = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 4 }, .usage = &(@import("mhc_cuda_records.zig").cuda_134 ++ @import("bytehinge_cuda_records.zig").cuda_134) }};
 pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("qwen_whole_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
