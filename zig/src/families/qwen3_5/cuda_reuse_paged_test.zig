@@ -49,17 +49,7 @@ test "a paged fp8 cache keeps each key, value and scale piece a run a page, the 
     e.d = &d;
     e.stream = .{ .d = &d, .handle = null };
     e.kv8 = true;
-    var g: geometry.Geometry = undefined;
-    g.hidden = 5120;
-    g.k_heads = 16;
-    g.v_heads = 48;
-    g.q_heads = 32;
-    g.kv_heads = 2;
-    g.layers = 8;
-    g.first = 0; // one engine, not a pipeline stage
-    g.whole = 0;
-    @memset(&g.linear, false);
-    for (0..8) |i| g.linear[i] = i % 4 != 3; // two attention layers
+    const g = reuse.testGeometry(8, 4, 2); // the 27B's shape at 8 layers, two of them attention, no loop schedule
     e.g = g;
     var ids = [_]u32{ 5, 0, 3, 1 }; // the stream's pages in row order, shuffled in the arena
     const tokens = 16;
