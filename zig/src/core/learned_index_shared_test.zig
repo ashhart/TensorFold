@@ -131,3 +131,44 @@ test "QB2: a cap eviction by another identity's server keeps an identity a live 
     try std.testing.expectError(error.LearnedBusy, @import("lanes").learned_dirs.removeOther(root, "-", 2)); // main: removed
     try std.testing.expect(exists(payload));
 }
+
+const Releaser = struct {
+    /// Another server's learn ends: its lock goes after `ms`.
+    fn after(fd: c_int, ms: u64) void {
+        std.Io.sleep(std.testing.io, .fromMilliseconds(@intCast(ms)), .awake) catch {};
+        _ = platform.c.flock(fd, platform.c.LOCK.UN);
+    }
+};
+
+test "an open waits for another server's learn, and refuses by name once that writer holds it past the wait" {
+    const a = std.testing.allocator;
+    var buf: [128]u8 = undefined;
+    const root = try scratch(&buf, "wait");
+    defer @import("prompt_imprint_test.zig").rmTree(root);
+    var dir_buf: [1200]u8 = undefined;
+    var dir: [:0]const u8 = undefined;
+    {
+        var first = try Imprint.open(a, root, 4, 1 << 20);
+        defer first.deinit();
+        dir = try std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{first.dir}, 0);
+    }
+    var path: [1300]u8 = undefined;
+    const payload = try std.fmt.bufPrintSentinel(&path, "{s}/00000000000000af.bin", .{dir}, 0);
+    {
+        const fd = platform.c.open(payload, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(platform.c.mode_t, 0o600));
+        if (fd < 0) return error.TestFile;
+        defer _ = platform.c.close(fd);
+        try imprint.writeAll(fd, "kept");
+    }
+    const held = platform.c.open(dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, @as(platform.c.mode_t, 0));
+    if (held < 0) return error.TestFile;
+    defer _ = platform.c.close(held);
+    try std.testing.expectEqual(@as(c_int, 0), platform.c.flock(held, platform.c.LOCK.EX)); // a wedged writer
+    try std.testing.expectError(error.LearnedBusy, Imprint.openWithin(a, root, 4, 1 << 20, 150));
+    try std.testing.expect(exists(payload)); // the refusal keeps the writer's files
+    // the writer finishes during the wait: the open goes on once the lock is free
+    const t = try std.Thread.spawn(.{}, Releaser.after, .{ held, 100 });
+    var m = try Imprint.openWithin(a, root, 4, 1 << 20, 5_000);
+    m.deinit();
+    t.join();
+}
