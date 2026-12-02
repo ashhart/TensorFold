@@ -365,4 +365,5 @@ test "security: a body that does not parse under a valid CRC is dropped alone, a
     try std.testing.expect(at_a.settled() and !Seat.lost(at_a));
     try std.testing.expectEqual(membership.State.alive, at_a.find(110).?.entry.state);
     try std.testing.expectEqualStrings("c", at_a.find(120).?.inv.name.str());
+    try std.testing.expectEqual(@as(u64, 5), at_a.malformed);
 }
