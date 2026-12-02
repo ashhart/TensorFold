@@ -356,7 +356,7 @@ fn embedWords(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer, m: []const
     return out;
 }
 
-pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer, embed_plan: ?@import("cuda_bytehinge.zig").Plan) !void {
+pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
     const g = e.g;
     const mo = g.kinds.modelopt;
     const m = if (mo) modelopt.prefix else "language_model.model.";
@@ -364,9 +364,10 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer, embed_plan: 
         e.embed_bits = 16; // bf16 rows as stored
         const t = try ck.expect(modelopt.prefix ++ "embed_tokens.weight", .bf16, &.{ g.vocab, g.hidden });
         const start = aligned(e.arena_at);
+        defer @import("cuda_bytehinge.zig").Plan.release(e.gpa, &e.embed_plan);
         if (e.host_embed) |host| {
             e.embed_w = try @import("cuda_host_embed.zig").rows(host, t.bytes);
-        } else if (embed_plan) |p| {
+        } else if (e.embed_plan) |p| {
             e.mo.?.bytehinge = try p.upload(e, t.bytes, stage.*);
             e.embed_w = 0; // No raw table: all ModelOpt token lookups share the directory.
         } else e.embed_w = try put(e, t);

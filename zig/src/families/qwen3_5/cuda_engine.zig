@@ -105,6 +105,7 @@ pub const Engine = struct {
     // weights
     embed_w: u64,
     embed_s: u64,
+    embed_plan: ?@import("cuda_bytehinge.zig").Plan = null, // host directory until the embedding has loaded
     embed_b: u64,
     embed_bits: u8, // 4, 8, or 16 (bf16 rows: EXL3/ModelOpt/TFQ3)
     host_embed: ?cuda.HostBuffer = null, // BF16 rows in mapped host memory when selected or explicitly requested
@@ -232,11 +233,7 @@ pub const Engine = struct {
         errdefer if (e.boundary) |*b| b.free();
         var ck = try core.Checkpoint.openModel(gpa, io, dir);
         defer core.checkpoint.cache.close(&ck);
-        const bytehinge = @import("cuda_bytehinge.zig");
-        const embed_plan = try bytehinge.Plan.init(gpa, g, &ck, if (fit) |f| f.residency == .host else false);
-        defer if (embed_plan) |p| gpa.free(p.directory);
-        const saved = if (embed_plan) |p| bytehinge.raw_bytes - p.bytes() else 0;
-        e.arena = try hosted.arena(e, io, ctx, &ck, fit, saved);
+        e.arena = try hosted.arena(e, io, ctx, &ck, fit);
         errdefer hosted.release(e);
         try e.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
         const kk = cuda.kernels;
@@ -292,7 +289,7 @@ pub const Engine = struct {
             // each projection as stored, packed from here; freed before the server counts what streams can use
             var stage = try DeviceBuffer.alloc(d, weights.stageBytes(g));
             defer stage.free();
-            try weights.load(e, &ck, &stage, embed_plan);
+            try weights.load(e, &ck, &stage);
         }
         if (e.mo) |*m| try m.reserveParts(e);
         try @import("cuda_engine_tail.zig").finish(e, io, started);

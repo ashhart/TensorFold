@@ -32,8 +32,9 @@ pub const Case = struct {
         self.rig.deinit();
     }
 
+    const vt = gates.hooks(Case);
+
     pub fn kernel(self: *Case) gates.Kernel {
-        const vt = gates.hooks(Case);
         return .{ .ctx = self, .vt = &vt, .control = if (self.control) .shapes else null, .spec = .{
             .name = if (self.control) "control: ByteHinge embedding with one packed mantissa bit flipped" else "cuda embed_rows ByteHinge Qwen BF16 round trip and lookup",
             .accum = .none,

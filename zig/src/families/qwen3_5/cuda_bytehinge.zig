@@ -54,6 +54,11 @@ pub const Plan = struct {
         return p.heap_bytes + directory_bytes;
     }
 
+    pub fn release(gpa: std.mem.Allocator, plan: *?Plan) void {
+        if (plan.*) |p| gpa.free(p.directory);
+        plan.* = null;
+    }
+
     pub fn init(gpa: std.mem.Allocator, g: geometry.Geometry, ck: *core.Checkpoint, host: bool) !?Plan {
         if (!try @import("sys").environment.read(bool, "TF_QWEN_BYTEHINGE_EMBED", false)) return null;
         if (!supported(g)) return error.ByteHingeNeedsUntiedQwen27ModelOptNvfp4;
@@ -135,6 +140,14 @@ test "format coexistence: ByteHinge chooses raw, four-bit or three-bit exponent 
     words[2151] = 0x0080;
     const row = rowChoice(&words);
     try std.testing.expectEqual(Choice{ .tag = 1, .exceptions = 3, .bytes = 7056 }, row);
+}
+
+test "format coexistence: ByteHinge releases a pending directory once across load and arena cleanup" {
+    const gpa = std.testing.allocator;
+    var pending: ?Plan = .{ .directory = try gpa.alloc(Descriptor, 2), .heap_bytes = 256 };
+    Plan.release(gpa, &pending);
+    try std.testing.expect(pending == null);
+    Plan.release(gpa, &pending);
 }
 
 test "format coexistence: ByteHinge refuses a tied head, a staged model and a different stored format" {
