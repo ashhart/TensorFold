@@ -177,13 +177,7 @@ coop_kernel(const __nv_bfloat16* __restrict__ q, const uint8_t* __restrict__ kc,
         }
     };
     auto values = [&](const uint32_t (&pa0)[4], const uint32_t (&pa1)[4], const uint4* sl) {
-#pragma unroll
-        for (int i = 0; i < DT; i += 2) {
-            uint32_t b[4];
-            ldmatrix4t(b, sl + sw<8 * CS>(8 * (mt % 2) + lane % 8, (part * DT + i + mt / 2) ^ PATTN_VLANE));
-            mma(o[i], pa0, b[0], b[1]);
-            mma(o[i + 1], pa0, b[2], b[3]);
-        }
+#if defined(TF_COOP_PLANT) && TF_COOP_PLANT == 2  // negative control: keys 16-31 before keys 0-15
 #pragma unroll
         for (int i = 0; i < DT; i += 2) {
             uint32_t b[4];
@@ -191,10 +185,30 @@ coop_kernel(const __nv_bfloat16* __restrict__ q, const uint8_t* __restrict__ kc,
             mma(o[i], pa1, b[0], b[1]);
             mma(o[i + 1], pa1, b[2], b[3]);
         }
+#endif
+#pragma unroll
+        for (int i = 0; i < DT; i += 2) {
+            uint32_t b[4];
+            ldmatrix4t(b, sl + sw<8 * CS>(8 * (mt % 2) + lane % 8, (part * DT + i + mt / 2) ^ PATTN_VLANE));
+            mma(o[i], pa0, b[0], b[1]);
+            mma(o[i + 1], pa0, b[2], b[3]);
+        }
+#if !defined(TF_COOP_PLANT) || TF_COOP_PLANT != 2
+#pragma unroll
+        for (int i = 0; i < DT; i += 2) {
+            uint32_t b[4];
+            ldmatrix4t(b, sl + sw<8 * CS>(16 + 8 * (mt % 2) + lane % 8, (part * DT + i + mt / 2) ^ PATTN_VLANE));
+            mma(o[i], pa1, b[0], b[1]);
+            mma(o[i + 1], pa1, b[2], b[3]);
+        }
+#endif
     };
     uint32_t* xpc = xp + chain * 8 * 2 * 32;
     float* xwc = xw + chain * 8 * 16;
     float* xtc = xt + chain * P * 16;
+#if defined(TF_COOP_PLANT) && TF_COOP_PLANT == 3  // negative control: a group folds only its own rows' tiles
+    const int own_tiles = (p0 + min(wrow + 15, W - 1)) / BN + 1;
+#endif
     for (int t = 0; t < tiles; ++t) {
         const int it = 4 * t;
         scores(&sc[0], take(it));
@@ -269,7 +283,7 @@ coop_kernel(const __nv_bfloat16* __restrict__ q, const uint8_t* __restrict__ kc,
         for (int j = 0; j < 4; ++j)
 #pragma unroll
             for (int w = 0; w < 4; ++w) pa[j][w] = xpc[((2 * j + w / 2) * 2 + w % 2) * 32 + lane];
-#ifdef TF_COOP_PLANT  // the duel's negative control only: rowsum's tree reassociated (a wrong port must be caught)
+#if defined(TF_COOP_PLANT) && TF_COOP_PLANT == 1  // the negative controls' only use: rowsum's tree reassociated
         const float s0 = __fadd_rn(__fadd_rn(__fadd_rn(wa[0], wa[1]), __fadd_rn(wa[2], wa[3])),
                                    __fadd_rn(__fadd_rn(wa[4], wa[5]), __fadd_rn(wa[6], wa[7])));
 #else
@@ -278,6 +292,14 @@ coop_kernel(const __nv_bfloat16* __restrict__ q, const uint8_t* __restrict__ kc,
 #endif
         const float s1 = __fadd_rn(__fadd_rn(__fadd_rn(wb[0], wb[4]), __fadd_rn(wb[2], wb[6])),
                                    __fadd_rn(__fadd_rn(wb[1], wb[5]), __fadd_rn(wb[3], wb[7])));
+#if defined(TF_COOP_PLANT) && TF_COOP_PLANT == 3
+        if (t >= own_tiles) {
+            done(it + 2);
+            take(it + 3);
+            done(it + 3);
+            continue;
+        }
+#endif
         l0 = __fmaf_rn(l0, a0, s0);
         l1 = __fmaf_rn(l1, a1, s1);
         m0 = n0;
