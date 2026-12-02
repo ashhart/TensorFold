@@ -343,6 +343,58 @@ test "Inkling GPU default: DSpark and DFlash2 tap-backed rounds preserve the CPU
     }
 }
 
+test "Inkling GPU default: host-path greedy decode takes the GPU's pick: same tokens, no logits scanned past the first" {
+    var host: Fixture = .{};
+    try host.init(false);
+    defer host.deinit();
+    var gpu: Fixture = .{};
+    try gpu.init(true);
+    defer gpu.deinit();
+    const a = try scenario(&host, .{});
+    defer a.deinit();
+    const b = try scenario(&gpu, .{});
+    defer b.deinit();
+    try t.expectEqualSlices(u32, b.tokens[0], a.tokens[0]);
+    try t.expectEqual(@as(usize, 1), host.record.host_scans); // the prompt's first token alone
+    var sampled: Fixture = .{};
+    try sampled.init(false);
+    defer sampled.deinit();
+    const c = try scenario(&sampled, .{ .sampling = .{ .seed = 1234, .temperature = 1, .top_k = 20, .top_p = 0.95 } });
+    defer c.deinit();
+    try t.expect(sampled.record.host_scans > 1); // a sampled decode still draws on the host
+}
+
+test "Inkling GPU default: a drafted greedy decode verifies on the GPU's picks: same tokens, no logits scanned" {
+    var plain: Fixture = .{};
+    try plain.init(false);
+    defer plain.deinit();
+    const reference = try scenario(&plain, .{});
+    defer reference.deinit();
+    var f: Fixture = .{};
+    try f.init(false);
+    defer f.deinit();
+    var d: @import("inkling2_gpu_tokens_draft.zig").CopyDrafter = .{ .kind = "DSpark", .oracle = reference.tokens[0], .prompt_len = 3 };
+    defer d.deinit();
+    var wrapped = try lanes.drafted.Drafted.init(t.allocator, f.be.backend(), d.drafter());
+    defer wrapped.deinit();
+    var facts = wrapped.facts(f.be.facts());
+    facts.exact_width = 8;
+    var costs: [8]lanes.config.Cost = undefined;
+    for (&costs, 1..) |*c, i| c.* = .{ .width = @intCast(i), .ms = @floatFromInt(i) };
+    facts.window_costs = &costs;
+    var cfg = try lanes.Config.init(t.allocator, facts, 8, 8);
+    defer cfg.deinit(t.allocator);
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(t.allocator, &cfg, wrapped.backend(), clock.clock());
+    defer e.deinit();
+    var stream = try lanes.Stream.init(t.allocator, .{ .id = "drafted", .prompt = &.{ 1, 2, 3 }, .max_new = 8 });
+    defer stream.deinit(t.allocator);
+    try e.addStream(&stream);
+    while (e.activeCount() > 0) try e.step();
+    try t.expectEqualSlices(u32, reference.tokens[0], stream.emitted());
+    try t.expectEqual(@as(usize, 1), f.record.host_scans); // the prompt's first token alone
+}
+
 test "Inkling GPU default: explicit opt-out reports host token selection" {
     var f: Fixture = .{};
     try f.init(false);
