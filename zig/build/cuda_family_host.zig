@@ -17,7 +17,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const loop_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/loop_schedule_test.zig"), .target = host }) }));
     const loop_step = b.step("test-qwen35-loop-host", "Loop configuration and execution slots without devices");
     loop_step.dependOn(&loop_tests.step);
-    const looped_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_adapter_test.zig"), .target = host }) }));
+    const looped_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_adapter_test.zig"), .target = host, .imports = &.{.{ .name = "core", .module = mods.core }} }) }));
     loop_step.dependOn(&looped_tests.step);
     step.dependOn(&looped_tests.step);
     step.dependOn(&loop_tests.step);
