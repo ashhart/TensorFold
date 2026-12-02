@@ -1,8 +1,9 @@
 //! Synthetic ERNIE 5.5 weights for the layer gates, made from each tensor's name (tools/zig/ernie5_5_synth.py too).
 const std = @import("std");
 const st = @import("safetensors");
-const config = @import("config.zig");
-const names = @import("names.zig");
+/// The config and weight map these weights follow, for modules that import this one (load.zig).
+pub const config = @import("config.zig");
+pub const names = @import("names.zig");
 
 /// The release's sizes for the weight map's `any` dims (fixtures/release_header.txt): the VHA rank, MultiMax's pieces.
 pub const vha_rank = 16;
