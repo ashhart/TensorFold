@@ -256,6 +256,83 @@ test "Flash Next constraint: strict replies keep and resume their own states, an
     }
 }
 
+/// The fake's prompt calls: four rows at a time, as a backend with a four-row step cuts them.
+fn fourRows(_: void, at: u32, end: u32) u32 {
+    return @min(4, end - at);
+}
+
+test "Flash Next constraint: a strict request with no chunk starts, as Flash Next's server sends it, resumes at the backend's cuts" {
+    const old = lanes.grammar_fake.install();
+    defer _ = lanes.grammar.swapLibrary(old);
+    var compiler = lanes.grammar_fake.compiler();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    // server.zig plans chunk starts only for an engine with a prefill step; Flash Next's host advertises none
+    const sent: api.Request = .{ .prompt = &prompt, .history_len = 8, .max_tokens = 24, .structure = .{ .kind = .json, .compiler = &compiler } };
+    for ([_]bool{ false, true }) |plan| {
+        var target: lanes.fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        Constrained.fake = &target;
+        var probe: CacheProbe = .{ .target = &target };
+        var driver = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .min_gap = 1, .min_prompt = 0, .chunk = 4 }, 1 << 20);
+        defer driver.deinit();
+        var slot: ?*run.Cache = null;
+        defer if (slot) |c| c.deinit();
+        var cached: [2]u32 = undefined;
+        var tokens: [2][]u32 = undefined;
+        for (&cached, &tokens, 1..) |*c, *t, id| {
+            const cache = (try run.Cache.open(a, &slot, &driver, &Constrained.vtable)).?;
+            const store = cache.begin(&driver, &target);
+            // the reply's request: unchanged as sent (#5982 alone), or with the backend's cuts as its chunk starts
+            const strict = if (plan) try run.planned(a, &sent, store, {}, fourRows) else sent;
+            defer run.unplanned(a, &strict, &sent);
+            if (plan) try std.testing.expectEqualSlices(u32, &.{ 0, 4, 8, 12 }, strict.chunks);
+            var box: Box = .{};
+            defer box.tokens.deinit(a);
+            const f = try run.run(a, io, target.backend(), facts, .{ .lanes = 1, .structures = true }, store, id, &strict, box.hooks());
+            cache.end(&driver);
+            try std.testing.expectEqual(api.Reason.length, f.reason);
+            c.* = box.cached;
+            t.* = try a.dupe(u32, box.tokens.items);
+        }
+        defer for (tokens) |t| a.free(t);
+        try std.testing.expectEqual(@as(u32, 0), cached[0]);
+        // the device run's 0 without the cuts: a planned store keeps only at chunk starts, and the request names none
+        try std.testing.expectEqual(@as(u32, if (plan) 8 else 0), cached[1]);
+        try std.testing.expectEqualSlices(u32, tokens[0], tokens[1]);
+    }
+}
+
+/// Rows of a Metal prompt call (prefill_metal.rows) at positions under the step's halving: the staggered split.
+fn metalRows(_: void, at: u32, end: u32) u32 {
+    return @intCast(@import("stagger").next(end - at, 8192, 4096).rows);
+}
+
+/// A backend whose call to a start differs from its call to the end: half the rows left, two or fewer whole.
+fn halves(_: void, at: u32, end: u32) u32 {
+    return if (end - at > 2) (end - at + 1) / 2 else end - at;
+}
+
+test "Flash Next constraint: strict replies' chunk starts are where an uncached pass cuts, and a start that moves a call is left out" {
+    for ([_]struct { u32, []const u32 }{ .{ 4821, &.{0} }, .{ 16384, &.{0} }, .{ 20000, &.{ 0, 10000 } }, .{ 40001, &.{ 0, 13334, 26668 } } }) |c| {
+        const got = try run.cuts(a, c[0], {}, metalRows);
+        defer a.free(got);
+        try std.testing.expectEqualSlices(u32, c[1], got); // 4821, the reporter's prompt: one call, so no state to keep
+        for (got, 0..) |at, k| try std.testing.expectEqual(if (k + 1 < got.len) got[k + 1] - at else c[0] - at, metalRows({}, at, c[0]));
+    }
+    const got = try run.cuts(a, 16, {}, halves); // the calls 0, 8, 12, 14 cut; a pass told 8 would call 4 rows first
+    defer a.free(got);
+    try std.testing.expectEqualSlices(u32, &.{0}, got);
+    var store = api.prompt_cache.Store.init(a, .{ .ptr = undefined, .vtable = &Constrained.vtable }, .{ .planned = true }, 0);
+    defer store.deinit();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    const named: api.Request = .{ .prompt = &prompt, .chunks = &.{ 0, 4 }, .max_tokens = 1 };
+    // one start: the request as sent
+    const whole = try run.planned(a, &.{ .prompt = &prompt, .max_tokens = 1 }, &store, {}, halves);
+    try std.testing.expectEqual(@as(usize, 0), whole.chunks.len);
+    try std.testing.expectEqual(named.chunks.ptr, (try run.planned(a, &named, &store, {}, fourRows)).chunks.ptr);
+    try std.testing.expectEqual(@as(usize, 0), (try run.planned(a, &.{ .prompt = &prompt, .max_tokens = 1 }, null, {}, fourRows)).chunks.len);
+}
+
 test "Flash Next constraint: a host that keeps no prompt states gives strict replies none" {
     var slot: ?*run.Cache = null;
     try std.testing.expect((try run.Cache.open(a, &slot, null, &Constrained.vtable)) == null);

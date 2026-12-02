@@ -59,6 +59,39 @@ pub const Cache = struct {
     }
 };
 
+/// Where an uncached pass over `len` rows starts its calls (`rows`: the backend's), up to one that naming would move.
+pub fn cuts(gpa: std.mem.Allocator, len: u32, ctx: anytype, comptime rows: fn (@TypeOf(ctx), u32, u32) u32) ![]u32 {
+    var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(gpa);
+    try out.append(gpa, 0);
+    var at: u32 = 0;
+    while (at < len) {
+        const n = rows(ctx, at, len);
+        if (n == 0 or n > len - at) break;
+        at += n;
+        if (at < len) try out.append(gpa, at);
+    }
+    for (out.items[0 .. out.items.len - 1], out.items[1..], 1..) |from, to, k| if (rows(ctx, from, to) != to - from) {
+        out.shrinkRetainingCapacity(k);
+        break;
+    };
+    return out.toOwnedSlice(gpa);
+}
+
+/// `request` with `store` and no chunk starts named (Flash Next plans none): the backend's `cuts`, adding no call.
+pub fn planned(gpa: std.mem.Allocator, request: *const api.Request, store: ?*api.prompt_cache.Store, ctx: anytype, comptime rows: fn (@TypeOf(ctx), u32, u32) u32) !api.Request {
+    var out = request.*;
+    if (store == null or request.chunks.len > 0) return out;
+    const starts = try cuts(gpa, @intCast(request.prompt.len), ctx, rows);
+    if (starts.len > 1) out.chunks = starts else gpa.free(starts);
+    return out;
+}
+
+/// Frees the starts `planned` gave `strict` over `sent`.
+pub fn unplanned(gpa: std.mem.Allocator, strict: *const api.Request, sent: *const api.Request) void {
+    if (strict.chunks.ptr != sent.chunks.ptr) gpa.free(strict.chunks);
+}
+
 pub fn run(gpa: std.mem.Allocator, io: std.Io, target: lanes.backend.Backend, facts: lanes.Model, info: api.Info, cache: ?*api.prompt_cache.Store, id: api.Id, request: *const api.Request, hooks: Hooks) !Finished {
     if (request.structure == null) return error.UnconstrainedRequest;
     if (hooks.cancelled(hooks.sink.ctx)) return .{ .reason = .cancelled };
