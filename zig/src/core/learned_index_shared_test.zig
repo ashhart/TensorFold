@@ -1,4 +1,4 @@
-//! QB2: servers sharing a learned root keep each other's states; an index this build cannot read refuses by name.
+//! Servers sharing a learned root keep each other's states; an index this build cannot read refuses by name.
 const std = @import("std");
 const platform = @import("sys");
 const imprint = @import("prompt_imprint.zig");
