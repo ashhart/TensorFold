@@ -57,7 +57,6 @@ fn publish(srv: *Server, sw: *model_switch.Switch, args: cli_args.Args, re: idle
     // the operator's allowlist, and the startup target with the folder it resolved to, so A -> B -> A needs no flag
     sw.targets = args.allow_switch;
     sw.startup_model = std.mem.trim(u8, args.model, " \t");
-    sw.startup_dir = startup.dir;
     sw.family_ok = startup.family_ok;
     sw.drain_s = drainSeconds(startup.environ);
     if (sw.owned_baseline == null) sw.owned_baseline = startup.owned_baseline;
@@ -71,6 +70,7 @@ fn publish(srv: *Server, sw: *model_switch.Switch, args: cli_args.Args, re: idle
     defer scratch.deinit();
     const identity = startup.identity orelse switch_text.capture(scratch.allocator(), srv.io, .{ .text = startup.text, .tokenizer = startup.text_identity, .dir = startup.dir });
     try gen.adopt(.{ .name = startup.served, .dir = startup.dir, .model_type = startup.model_type, .text = identity, .ids = srv.config.model_ids });
+    sw.startup_dir = gen.dir; // the generation owns the folder for the process's life
     gen.next = sw.gens; // the list allocates nothing: publishing a generation can never fail
     sw.gens = gen;
     sw.gen = gen;
