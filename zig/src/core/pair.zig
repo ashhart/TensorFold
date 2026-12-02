@@ -80,6 +80,7 @@ const PairRows = extern struct { width: u32, stride: u32, rank: u32, x: u32, eps
 pub const Pair = struct {
     pub const failure_default = error.PairLinkFailed;
     pub const silent_error = error.PairPeerSilent;
+    pub const down_error = error.PairPeerDown;
     pub const quarantine = failure.note;
     pub const healthSource = failure.health;
     failure_code: std.atomic.Value(u32) = .init(0),
@@ -256,17 +257,24 @@ pub const Pair = struct {
     }
 
     /// Until this Mac's word at `off` reaches `value`: 60 s (`.deadline`), or while a peer that beat still beats.
-    fn reach(p: *Pair, off: usize, value: u64, bound: enum { deadline, peer_alive }) !void {
-        const t0 = platform.c.mach_absolute_time();
+    fn reach(p: *Pair, off: usize, value: u64, bound: Bound) !void {
+        return p.reachWith(@import("../families/flashnext/tp_request_wait.zig").Clock, off, value, bound);
+    }
+    pub const Bound = enum { deadline, peer_alive };
+    /// Spins the short handoffs' poll count, then sleeps 20 us a poll; the transport is read once a waited millisecond.
+    pub fn reachWith(p: *Pair, comptime C: type, off: usize, value: u64, bound: Bound) !void {
+        const t0 = try C.now();
         var beat = @atomicLoad(u64, p.word64(p.l.flags() + BEAT), .acquire);
         var heard = t0;
         var spins: usize = 0;
-        try failure.check(p);
+        var gate: failure.Gate = .{};
+        try failure.checkFailed(p);
         while (@atomicLoad(u64, p.word64(off), .acquire) < value) {
-            try failure.check(p);
+            try failure.checkFailed(p);
             if (p.stop.load(.acquire)) return error.PairStopped;
-            const t = platform.c.mach_absolute_time();
-            if (bound == .deadline and t -% t0 > cmd_ack_ms * ticks_per_ms) {
+            const t = try C.now();
+            if (gate.due(t -% t0)) try failure.check(p);
+            if (bound == .deadline and t -% t0 > cmd_ack_ms * std.time.ns_per_ms) {
                 failure.note(p, error.PairPeerSilent);
                 return error.PairPeerSilent;
             }
@@ -274,16 +282,13 @@ pub const Pair = struct {
             if (now_beat != beat) {
                 beat = now_beat;
                 heard = t;
-            } else if (bound == .peer_alive and beat != 0 and t -% heard > p.silent_ms * ticks_per_ms) {
+            } else if (bound == .peer_alive and beat != 0 and t -% heard > p.silent_ms * std.time.ns_per_ms) {
                 std.log.err("pair rank {d}: the peer's beat stopped {d} s ago (beat {d}): it is gone or its link is wedged; restart both processes", .{ p.rank, p.silent_ms / 1000, beat });
                 failure.note(p, error.PairPeerSilent);
                 return error.PairPeerSilent;
             }
             spins += 1;
-            if (spins > 200_000) {
-                const ts: platform.c.timespec = .{ .sec = 0, .nsec = 20_000 };
-                _ = platform.c.nanosleep(&ts, null);
-            } else std.atomic.spinLoopHint();
+            if (spins > @import("../families/flashnext/tp_poll.zig").spin_polls) C.pause(20_000) else std.atomic.spinLoopHint();
         }
     }
 
@@ -385,4 +390,33 @@ test "a peer whose beat stops ends the command and ready waits by name; a beatin
     const s = try std.Thread.spawn(.{}, Beater.run, .{ Beater{ .p = &older, .beating = false }, 1000 });
     try std.testing.expectEqual(@as(?u32, null), try older.next(a, &out));
     s.join();
+}
+
+const FrozenClock = struct {
+    var polls: usize = 0;
+    var first: usize = 0;
+    var p: *Pair = undefined;
+    pub fn now() error{ClockUnavailable}!u64 {
+        polls += 1;
+        return 0;
+    }
+    pub fn pause(_: u64) void {
+        if (first == 0) first = polls;
+        p.stop.store(true, .release);
+    }
+};
+
+test "pair failure: the GLM pair's waits spin the short handoffs' poll count, then sleep" {
+    const a = std.testing.allocator;
+    const l: Layout = .{ .slot = PAGE };
+    const words = try a.alloc(u64, l.window() / 8);
+    defer a.free(words);
+    @memset(words, 0);
+    var p = bare(std.mem.sliceAsBytes(words), 200);
+    FrozenClock.polls = 0;
+    FrozenClock.first = 0;
+    FrozenClock.p = &p;
+    try std.testing.expectError(error.PairStopped, p.reachWith(FrozenClock, l.flags() + READY, 1, .peer_alive));
+    const spin = @import("../families/flashnext/tp_poll.zig").spin_polls;
+    try std.testing.expect(FrozenClock.first > spin and FrozenClock.first <= spin + 2);
 }

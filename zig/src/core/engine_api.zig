@@ -355,6 +355,7 @@ pub const HealthSource = @import("engine_status.zig").HealthSource;
 pub const Memory = @import("engine_status.zig").Memory;
 pub const MemorySource = @import("engine_status.zig").MemorySource;
 pub const Status = @import("engine_status.zig").Status;
+pub const retained_backing = &@import("engine_status.zig").retained_backing;
 
 pub const SubmitError = error{ Closed, Busy, InvalidSpans, Stale, InvalidRequest, MemoryPressure }; // Stale: put-back has not reached the device
 

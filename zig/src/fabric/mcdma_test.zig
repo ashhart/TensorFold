@@ -14,7 +14,7 @@ const statusName = mcdma.statusName;
 
 /// libmcdma-fabric as the tests below drive it: one peer, every post recorded in order, each status set per test.
 pub const Fake = struct {
-    const Call = union(enum) {
+    pub const Call = union(enum) {
         write: [3]u64, // local, offset, length
         signal: [2]u64, // offset, value
         write_signal: [5]u64, // local, offset, length, flag, value
@@ -30,11 +30,12 @@ pub const Fake = struct {
     var mtu: c_int = 0;
     var length: u64 = 0;
     var opens: usize = 0;
-    var closes: usize = 0;
+    pub var closes: usize = 0;
     var connects: usize = 0;
     var lists: usize = 0;
-    var disconnects: usize = 0;
-    var calls: [16]Call = undefined;
+    pub var disconnects: usize = 0;
+    pub var calls: [16]Call = undefined;
+    pub var timeout_ns: u64 = std.time.ns_per_s; // the endpoint's transport bound
     pub var n: usize = 0;
     var context: u8 = 0;
     var peer: u8 = 0;
@@ -56,6 +57,7 @@ pub const Fake = struct {
         connects = 0;
         lists = 0;
         disconnects = 0;
+        timeout_ns = std.time.ns_per_s;
         n = 0;
     }
 
@@ -149,7 +151,7 @@ pub const Fake = struct {
     }
 
     fn config(links: []const Link) Config {
-        return .{ .rank = 0, .ranks = 2, .window_bytes = 4 * alignment, .staging_bytes = 2 * alignment, .links = links, .timeout_ns = std.time.ns_per_s };
+        return .{ .rank = 0, .ranks = 2, .window_bytes = 4 * alignment, .staging_bytes = 2 * alignment, .links = links, .timeout_ns = timeout_ns };
     }
 
     pub const cx: Link = .{ .peer = 1, .device = "rdma_mcrdma1", .via = "en0/192.0.2.2", .port = 7490, .name = "pair" };

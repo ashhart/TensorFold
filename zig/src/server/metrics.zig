@@ -195,7 +195,6 @@ pub const Metrics = struct {
             try family(w, "requests_total", "counter", "HTTP replies by API key label and status.");
             for (requests) |r| try w.print("{s}requests_total{{key=\"{s}\",status=\"{d}\"}} {d}\n", .{ prefix, r.key, r.status, r.count });
         }
-        try @import("peer_metrics.zig").write(w, status);
         try gauge(w, "requests_running", "gauge", "Requests in prefill or decode.", status.running);
         try gauge(w, "requests_waiting", "gauge", "Requests queued or held until a lane is free.", status.waiting);
         try gauge(w, "generation_tokens_running", "gauge", "Generated tokens held by live streams.", status.generation_tokens);
