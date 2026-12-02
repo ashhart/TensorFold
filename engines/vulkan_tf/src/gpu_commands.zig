@@ -15,7 +15,7 @@ pub const CommandBuffer = struct {
     failed: bool = false,
 
     pub fn beginCompute(self: CommandBuffer) Encoder {
-        return .{ .ctx = self.ctx, .cmd = self.handle };
+        return .{ .ctx = self.ctx, .cmd = self.handle, .failed = self.failed };
     }
 
     pub fn copyBuffer(self: CommandBuffer, dst: Buffer, dst_offset: u64, src: Buffer, src_offset: u64, size: u64) void {
@@ -44,6 +44,39 @@ pub const CommandBuffer = struct {
 
     pub fn commit(self: CommandBuffer) Error!void {
         if (self.failed) return error.SubmitFailed;
+        // Timeline semaphore signals make writes available to the device domain only, not the
+        // host domain (Vulkan spec §7.5/§7.6). Flush device writes to HOST_READ before ending the
+        // command buffer so CPU reads after waitIdle() observe coherent GPU writes on UMA/ReBAR/staging.
+        if (self.ctx.has_sync2) {
+            const mb = vk.VkMemoryBarrier2{
+                .srcStageMask = vk.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                .srcAccessMask = vk.VK_ACCESS_2_MEMORY_WRITE_BIT,
+                .dstStageMask = vk.VK_PIPELINE_STAGE_2_HOST_BIT,
+                .dstAccessMask = vk.VK_ACCESS_2_HOST_READ_BIT,
+            };
+            const dep = vk.VkDependencyInfo{
+                .memoryBarrierCount = 1,
+                .pMemoryBarriers = @ptrCast(&mb),
+            };
+            self.ctx.dev.cmdPipelineBarrier2.?(self.handle, &dep);
+        } else {
+            const mb = vk.VkMemoryBarrier{
+                .srcAccessMask = vk.VK_ACCESS_MEMORY_WRITE_BIT,
+                .dstAccessMask = vk.VK_ACCESS_HOST_READ_BIT,
+            };
+            self.ctx.dev.cmdPipelineBarrier(
+                self.handle,
+                vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                vk.VK_PIPELINE_STAGE_HOST_BIT,
+                0,
+                1,
+                @ptrCast(&mb),
+                0,
+                null,
+                0,
+                null,
+            );
+        }
         if (self.ctx.dev.endCommandBuffer(self.handle) != vk.VK_SUCCESS) {
             return error.SubmitFailed;
         }
@@ -110,9 +143,15 @@ pub const Encoder = struct {
     slots: PushSlots = .{},
     slots_dirty: bool = false,
     dirty: bool = false,
+    failed: bool = false,
     bound_pipeline: vk.VkPipeline = vk.VK_NULL_HANDLE,
 
     pub fn setPipeline(self: *Encoder, p: Pipeline) void {
+        if (self.failed) return;
+        if (p.handle == vk.VK_NULL_HANDLE) {
+            self.failed = true;
+            return;
+        }
         if (p.handle != self.bound_pipeline) {
             self.ctx.dev.cmdBindPipeline(self.cmd, vk.VK_PIPELINE_BIND_POINT_COMPUTE, p.handle);
             self.bound_pipeline = p.handle;
@@ -173,6 +212,7 @@ pub const Encoder = struct {
     }
 
     pub fn dispatchGroups(self: *Encoder, gx: u32, gy: u32, gz: u32) void {
+        if (self.failed) return;
         if (self.slots_dirty) {
             self.ctx.dev.cmdPushConstants(
                 self.cmd,
@@ -190,6 +230,7 @@ pub const Encoder = struct {
     }
 
     pub fn dispatchIndirect(self: *Encoder, buf: Buffer, offset: u64) void {
+        if (self.failed) return;
         if (self.slots_dirty) {
             self.ctx.dev.cmdPushConstants(
                 self.cmd,
@@ -207,7 +248,7 @@ pub const Encoder = struct {
     }
 
     pub fn barrier(self: *Encoder) void {
-        if (!self.dirty) return;
+        if (self.failed or !self.dirty) return;
         self.dirty = false;
         self.ctx.stats.barriers += 1;
         if (self.ctx.has_sync2) {
@@ -243,6 +284,7 @@ pub const Encoder = struct {
     }
 
     pub fn indirectBarrier(self: *Encoder) void {
+        if (self.failed) return;
         self.dirty = false;
         self.ctx.stats.barriers += 1;
         if (self.ctx.has_sync2) {
@@ -278,6 +320,7 @@ pub const Encoder = struct {
     }
 
     pub fn writeTimestamp(self: *Encoder, query_index: u32) void {
+        if (self.failed) return;
         self.ctx.recordTimestamp(self.cmd, query_index);
     }
 
