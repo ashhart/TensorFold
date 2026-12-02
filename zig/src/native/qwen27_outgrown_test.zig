@@ -1,4 +1,4 @@
-//! Backend.grow as qwen27_slots.grow answers it, over slot_pages and a host pool: a slot out of pages ends its stream.
+//! Backend.grow as qwen27_grow.grow answers it, over slot_pages and a host pool: a slot out of pages ends its stream.
 const std = @import("std");
 const tf = @import("tensorfold");
 const lanes = tf.lanes;
