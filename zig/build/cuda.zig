@@ -153,7 +153,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     runner.addImport("ernie5_5", ernie);
     @import("ernie5_5_cuda.zig").compile(b, runner, target, optimize);
     b.step("test-ernie5_5-cuda-host", "ERNIE 5.5's model folder, its synthetic fixture and the host pack, no GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ernie })).step);
-    runner.addImport("gemma4_cuda", @import("gemma4_cuda.zig").module(b, target, optimize, cuda, mods.core, mods.lanes));
+    runner.addImport("gemma4_cuda", @import("gemma4_cuda.zig").module(b, target, optimize, cuda, mods.core, mods.lanes, native.api));
     runner.addImport("spark25", @import("spark25.zig").module(b, target, optimize, cuda, mods.core, mods.lanes));
     // the served family and its engine, for the dots runner
     const dots = native.engines.import_table.get("dots_mocr_cuda").?;
