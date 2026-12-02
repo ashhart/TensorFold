@@ -16,6 +16,7 @@ from . import (
     living_versions,
 )
 from .gate import Busy
+from .server_security import probes
 from .settings import engine_root
 
 
@@ -234,6 +235,7 @@ def install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng,
         return {"cancelling": teacher.cancel(now=bool((body or {}).get("now"))) or chore_going}
 
     @app.get("/api/living/copies/{name}/facts")
+    @probes
     def living_facts(name: str):
         try:
             living.folder(name)

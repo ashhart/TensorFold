@@ -13,6 +13,7 @@ from . import (
 )
 from .catalog import capacity_of
 from .machine import detect
+from .server_security import probes
 
 
 def install(app, cat, kept, s, used, eng):
@@ -39,6 +40,7 @@ def install(app, cat, kept, s, used, eng):
         return used.summary(days)
 
     @app.get("/api/machine")
+    @probes
     def machine():
         m = detect()
         cap = capacity_of(m)
@@ -64,12 +66,14 @@ def install(app, cat, kept, s, used, eng):
         return catalog_view()
 
     @app.get("/api/catalog")
+    @probes
     def catalog_view():
         m = detect()
         return {"models": cat.view(m, fraction=s.budget_fraction), "sizes_known": bool(cat._sizes),
                 "refreshing": cat.refreshing, "refreshed_at": cat.refreshed_at}
 
     @app.get("/api/catalog/{ref}/verdicts")
+    @probes
     def copy_verdicts(ref: str):
         """A Living Weights copy (``living:<name>``) takes the memory of the model it was copied from."""
 
@@ -84,6 +88,7 @@ def install(app, cat, kept, s, used, eng):
         return verdicts(*base.split("/", 1))
 
     @app.get("/api/catalog/{owner}/{name}/verdicts")
+    @probes
     def verdicts(owner: str, name: str):
         """The verdict at every budget from the default to the raised one, each one for exactly that budget."""
 
