@@ -57,8 +57,20 @@ them. Streams lease 512-position pages of keys and values from one pool as they 
 (`TENSORFOLD_LFM2_KV_PAGES=0` gives each stream fixed pages instead). The prompt cache keeps a chat's state at its
 history marks, the conv states and the K/V rows before the mark, in pages allocated once inside its budget
 (`--prompt-cache-gib`). The family reads MLX affine 4-bit weights in groups of
-64, with the embedding at 4, 6 or 8 bits. The 6- and 8-bit exports are refused by name and stay on Metal. Drafts
-are the lane core's copy drafts from the prompt's own text; there is no draft head yet.
+64, with the tied embedding at 4, 6 or 8 bits. On a 6- or 8-bit embedding checkpoint, pass
+`--embedding-residency host` to keep its packed codes and row parameters in mapped pinned host memory and read them
+for both token lookup and the tied output head:
+
+```bash
+zig-out/native/bin/tensorfold-native serve "$HOME/models/lfm2.5-24b-a2b" --port 8080 --parallel 8 --embedding-residency host
+```
+
+The default `auto` placement keeps the table on the device; `--embedding-residency device` requests that explicitly.
+Host mapping is opt-in because the tied output head reads the full vocabulary table during every decode step, which
+can lower decode speed. It requires a discrete CUDA GPU; explicit host residency is refused on integrated GPUs with
+unified memory because it does not provide a separate device-memory saving there. The body projections and experts
+still need the 4-bit export. Drafts are the lane core's copy drafts from the prompt's own text; there is no draft head
+yet.
 
 Most launches are shared CUDA operators: the affine linears and experts, the norms, `qk_rows`, the MoE combine, the
 pick and the draws. The family adds three kernels: the router (fp32 weights, sigmoid plus bias, top-4) in
