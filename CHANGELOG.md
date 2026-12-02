@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA GLM vision: glm_vis_qkv sums through the shared warp_sum, with identical machine code. Thanks @lxman.
+
 - Inkling 2 Mini on CUDA: the expert plan before each MoE layer runs on one warp instead of one thread, writing the same bytes; prompt processing is about 13% faster on a GB10 with the same tokens (#5912).
 
 - Qwen3-ASR: a WER/CER and one-stream throughput check over 40 public clips, and the 1.7B model's admission; serving is unchanged (#2250, part of #2105).
