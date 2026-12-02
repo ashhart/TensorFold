@@ -1644,7 +1644,7 @@ pub const Model = struct {
             .ldo = @intCast(self.c.hidden_size),
             .bits = self.w.embed.bits,
             .gs = self.w.embed.gs,
-            .sb_dtype = @intFromEnum(self.w.embed.sb_dtype),
+            .sb_dtype = @backingInt(self.w.embed.sb_dtype),
             .add_res = 0,
         }, 5);
         enc.dispatchGroups(.{ .width = (self.c.hidden_size + 31) / 32, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
@@ -1671,7 +1671,7 @@ pub const Model = struct {
             .ldo = ldo,
             .bits = m.bits,
             .gs = m.gs,
-            .sb_dtype = @intFromEnum(m.sb_dtype),
+            .sb_dtype = @backingInt(m.sb_dtype),
             .add_res = if (add_residual) 1 else 0,
         };
         if (rows == 1) {
@@ -2818,7 +2818,7 @@ pub const Model = struct {
                     .N = @intCast(c.moe_intermediate_size),
                     .bits = mw.bits,
                     .gs = mw.gs,
-                    .sb_dtype = @intFromEnum(mw.sb_dtype),
+                    .sb_dtype = @backingInt(mw.sb_dtype),
                     .x_per_expert = 0,
                     .code_stride = mw.gu_code_stride,
                     .sb_stride = mw.gu_sb_stride,
@@ -2830,7 +2830,7 @@ pub const Model = struct {
                     .N = @intCast(c.hidden_size),
                     .bits = mw.bits,
                     .gs = mw.gs,
-                    .sb_dtype = @intFromEnum(mw.sb_dtype),
+                    .sb_dtype = @backingInt(mw.sb_dtype),
                     .x_per_expert = 1,
                     .code_stride = mw.dn_code_stride,
                     .sb_stride = mw.dn_sb_stride,
@@ -2965,52 +2965,52 @@ pub const Model = struct {
                 enc.dispatchThreads(.{ .width = c.hidden_size, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
                 enc.barrier();
             } else {
-            // MLP gate+up -> SwiGLU (or GeGLU for Gemma) -> down
-            if (use_res_fusion and !c.use_geglu and lw.gate_up.isQk4()) {
-                const gu_qk = lw.gate_up.qk4;
-                const small_inter = (c.intermediate_size <= 4096);
-                enc.setPipeline(if (small_inter) self.p.qmv_1_silu_mul_sk4 else self.p.qmv_1_silu_mul);
-                enc.setBuffer(self.normed_buf, 0, 0);
-                enc.setRef(gu_qk.ref, 1);
-                enc.setBuffer(self.act_buf, 0, 2);
-                enc.setValue(QkParams{
-                    .M = 1,
-                    .K = @intCast(gu_qk.k),
-                    .N = @intCast(c.intermediate_size),
-                    .G = @intCast(gu_qk.groups()),
-                    .first_row = 0,
-                    .sums_stride = 0,
-                    .tile_first = 0,
-                }, 3);
-                if (small_inter) {
-                    enc.dispatchGroups(.{ .width = c.intermediate_size / 16, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                // MLP gate+up -> SwiGLU (or GeGLU for Gemma) -> down
+                if (use_res_fusion and !c.use_geglu and lw.gate_up.isQk4()) {
+                    const gu_qk = lw.gate_up.qk4;
+                    const small_inter = (c.intermediate_size <= 4096);
+                    enc.setPipeline(if (small_inter) self.p.qmv_1_silu_mul_sk4 else self.p.qmv_1_silu_mul);
+                    enc.setBuffer(self.normed_buf, 0, 0);
+                    enc.setRef(gu_qk.ref, 1);
+                    enc.setBuffer(self.act_buf, 0, 2);
+                    enc.setValue(QkParams{
+                        .M = 1,
+                        .K = @intCast(gu_qk.k),
+                        .N = @intCast(c.intermediate_size),
+                        .G = @intCast(gu_qk.groups()),
+                        .first_row = 0,
+                        .sums_stride = 0,
+                        .tile_first = 0,
+                    }, 3);
+                    if (small_inter) {
+                        enc.dispatchGroups(.{ .width = c.intermediate_size / 16, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                    } else {
+                        enc.dispatchGroups(.{ .width = c.intermediate_size / 32, .height = 1, .depth = 1 }, .{ .width = 64, .height = 1, .depth = 1 });
+                    }
+                    enc.barrier();
                 } else {
-                    enc.dispatchGroups(.{ .width = c.intermediate_size / 32, .height = 1, .depth = 1 }, .{ .width = 64, .height = 1, .depth = 1 });
+                    self.dispatchQk(&enc, self.normed_buf.view(0), lw.gate_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, self.gu_parts);
+                    enc.barrier();
+
+                    enc.setPipeline(if (c.use_geglu) self.p.geglu_activate_sums else self.p.gu_activate_sums);
+                    enc.setBuffer(self.proj_big_buf, 0, 0);
+                    enc.setBuffer(self.act_buf, 0, 1);
+                    enc.setBuffer(self.sums_buf, 0, 2);
+                    enc.setValue(MlpActParams{
+                        .rows = rows,
+                        .inter = @intCast(c.intermediate_size),
+                        .sums_stride = self.sums_stride,
+                    }, 3);
+                    enc.dispatchGroups(.{ .width = c.intermediate_size / 64, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+                    enc.barrier();
+                }
+
+                if (use_res_fusion) {
+                    self.dispatchQkOpt(&enc, self.act_buf.view(0), lw.down_proj, self.sums_buf.view(0), self.h_buf.view(0), rows, 1, true);
+                } else {
+                    self.dispatchQk(&enc, self.act_buf.view(0), lw.down_proj, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
                 }
                 enc.barrier();
-            } else {
-                self.dispatchQk(&enc, self.normed_buf.view(0), lw.gate_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, self.gu_parts);
-                enc.barrier();
-
-                enc.setPipeline(if (c.use_geglu) self.p.geglu_activate_sums else self.p.gu_activate_sums);
-                enc.setBuffer(self.proj_big_buf, 0, 0);
-                enc.setBuffer(self.act_buf, 0, 1);
-                enc.setBuffer(self.sums_buf, 0, 2);
-                enc.setValue(MlpActParams{
-                    .rows = rows,
-                    .inter = @intCast(c.intermediate_size),
-                    .sums_stride = self.sums_stride,
-                }, 3);
-                enc.dispatchGroups(.{ .width = c.intermediate_size / 64, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-                enc.barrier();
-            }
-
-            if (use_res_fusion) {
-                self.dispatchQkOpt(&enc, self.act_buf.view(0), lw.down_proj, self.sums_buf.view(0), self.h_buf.view(0), rows, 1, true);
-            } else {
-                self.dispatchQk(&enc, self.act_buf.view(0), lw.down_proj, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
-            }
-            enc.barrier();
             }
 
             // Post-MLP residual + next layer norm (or final_norm)
