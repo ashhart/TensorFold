@@ -23,10 +23,76 @@ pub const after =
 pub const raw = [_][]const u8{q.runtime_sources.attention_prompt};
 const pins = [_][]const u8{"9e91642dba22185a7edb4e61b7633f2ca5fd8ca1061c617157277fd66a051b2d"};
 
+// Reverse only the exact opt-in additions before checking main's frozen arithmetic reference.
+fn withoutOptInSkip(a: std.mem.Allocator, text: []const u8) ![]u8 {
+    const edits = [_][2][]const u8{
+        .{
+            \\struct Q27PromptArgs { int start, rows, chunks, rp, key_stride, value_stride; float scale2; int kv_heads, causal_skip; };
+            ++ "\n",
+            \\struct Q27PromptArgs { int start, rows, chunks, rp, key_stride, value_stride; float scale2; int kv_heads; };
+            ++ "\n",
+        },
+        .{
+            \\
+            \\// One past the last key any row of this threadgroup sees (0 if it holds no row); a chunk from there on is neutral.
+            \\inline int q27_prompt_group_keys(constant Q27PromptArgs& args, int group, int tiles) {
+            \\  const int first = group * tiles * 16, end = min(first + tiles * 16, args.rows * PG);
+            \\  return end > first ? args.start + (end - 1) / PG + 1 : 0;
+            \\}
+            ++ "\n",
+            "",
+        },
+        .{
+            \\  const bool skip = args.causal_skip != 0 && kbeg >= q27_prompt_group_keys(args, int(tg.z), SG / 2);  // PM -inf, PL 0: merge skips PO
+            ++ "\n",
+            "",
+        },
+        .{
+            \\  int kt = skip ? kend : kbeg;
+            ++ "\n",
+            \\  int kt = kbeg;
+            ++ "\n",
+        },
+        .{
+            \\    const ushort mask = !skip && q27_nonfinite(v, max(seen, kbeg), kend, lane) ? 0x8000 : 0;
+            ++ "\n",
+            \\    const ushort mask = q27_nonfinite(v, max(seen, kbeg), kend, lane) ? 0x8000 : 0;
+            ++ "\n",
+        },
+        .{
+            \\  if (!skip) {
+            \\    _Pragma("clang loop unroll(full)")
+            \\    for (int j = 0; j < 8; j++) {
+            \\      device float* dst = PO + (base + fm) * PD + h * PH + j * 16 + fn;
+            \\      *(device float4*)dst = float4(r.O[j][0], r.O[j][1], r.O[j][2], r.O[j][3]);
+            \\      *(device float4*)(dst + 8 * PD) = float4(r.O[j][4], r.O[j][5], r.O[j][6], r.O[j][7]);
+            \\    }
+            ++ "\n",
+            \\  _Pragma("clang loop unroll(full)")
+            \\  for (int j = 0; j < 8; j++) {
+            \\    device float* dst = PO + (base + fm) * PD + h * PH + j * 16 + fn;
+            \\    *(device float4*)dst = float4(r.O[j][0], r.O[j][1], r.O[j][2], r.O[j][3]);
+            \\    *(device float4*)(dst + 8 * PD) = float4(r.O[j][4], r.O[j][5], r.O[j][6], r.O[j][7]);
+            ++ "\n",
+        },
+    };
+    var out = try a.dupe(u8, text);
+    errdefer a.free(out);
+    for (edits) |edit| {
+        if (std.mem.count(u8, out, edit[0]) != 1) return error.CausalSource;
+        const next = try std.mem.replaceOwned(u8, a, out, edit[0], edit[1]);
+        a.free(out);
+        out = next;
+    }
+    return out;
+}
+
 pub fn baseline(a: std.mem.Allocator, text: []const u8) ![]u8 {
-    const count = std.mem.count(u8, text, after ++ "\n");
+    const off = try withoutOptInSkip(a, text);
+    defer a.free(off);
+    const count = std.mem.count(u8, off, after ++ "\n");
     if (count != 1) return error.CausalSource;
-    return std.mem.replaceOwned(u8, a, text, after ++ "\n", before ++ "\n");
+    return std.mem.replaceOwned(u8, a, off, after ++ "\n", before ++ "\n");
 }
 
 pub fn planted(a: std.mem.Allocator, text: []const u8, cap: bool) ![]u8 {
