@@ -164,10 +164,12 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         try:
-            with gate.hold("a download's start"):
+            with gate.hold("a download's start"):  # busy first, then the catalog: a refused pull never reaches the hub
                 if not cat.allows_pull(repo):
                     raise HTTPException(403, "only catalog checkpoints and their drafters can be downloaded")
-                return dl.start(repo, total_bytes=cat.size_of(repo)).to_dict()
+            resolved = dl.resolve(repo)  # the hub round-trip, with the gate free for every other engine change
+            with gate.hold("a download's start"):  # the disk check and the job's publication
+                return dl.start(repo, total_bytes=cat.size_of(repo), resolved=resolved).to_dict()
         except Busy as exc:
             raise HTTPException(409, str(exc)) from exc
         except NoRoom as exc:

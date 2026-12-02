@@ -19,6 +19,7 @@ def local(tmp_path, monkeypatch):
     cat.refresh_sizes_async = lambda: None
     calls = []
     monkeypatch.setattr(pull.Downloads, "start", lambda self, repo, **kw: calls.append(repo) or pull.Progress(repo))
+    monkeypatch.setattr(pull, "_snapshot", lambda repo: (SHA, 0))  # the route resolves before start: never the hub
 
     def client(token=None):
         s = settings.Settings(remote=True, engine_url="http://127.0.0.1:9")
@@ -91,14 +92,51 @@ def test_valid_engine_repo_components_remain_accepted(tmp_path, monkeypatch, rep
 
 
 def test_unavailable_snapshot_is_a_retryable_http_error(local, monkeypatch):
-    make, cat, _ = local
+    make, cat, calls = local
 
-    def unavailable(self, repo, **kwargs):
+    def unavailable(repo):
         raise pull.SnapshotUnavailable("metadata unavailable")
 
-    monkeypatch.setattr(pull.Downloads, "start", unavailable)
+    monkeypatch.setattr(pull, "_snapshot", unavailable)
     response = make().post("/api/pull", json={"repo": cat.entries[0].id})
     assert response.status_code == 502 and response.json()["detail"] == "metadata unavailable"
+    assert calls == []  # a first start with no hub stays a 502, and no job is published
+
+
+def test_the_hub_round_trip_never_holds_the_engine_gate(local, monkeypatch):
+    make, cat, _ = local
+    client = make()
+    gate = client.app.state.gate
+    repo = cat.entries[0].id
+    hub, started = [], []
+    # pull._snapshot is what the route's own call reaches (Downloads.resolve looks it up at call time)
+    monkeypatch.setattr(pull, "_snapshot", lambda r: hub.append((r, gate.holder)) or (SHA, 100))
+    monkeypatch.setattr(pull.Downloads, "start",
+                        lambda self, r, **kw: started.append((r, gate.holder, kw)) or pull.Progress(r))
+    assert client.post("/api/pull", json={"repo": repo}).status_code == 200
+    assert hub == [(repo, None)]  # the PR head: no route call, the hub was asked inside start under the gate
+    assert [(r, holder, kw["resolved"]) for r, holder, kw in started] == [(repo, "a download's start", (SHA, 100))]
+    assert gate.holder is None
+
+
+def test_refused_pulls_never_reach_the_hub(local, monkeypatch):
+    make, cat, calls = local
+    client = make()
+    monkeypatch.setattr(pull, "_snapshot", lambda repo: pytest.fail("a refused pull reached the hub"))
+    assert client.post("/api/pull", json={"repo": "unlisted/checkpoint"}).status_code == 403
+    client.app.state.gate.take("a comparison of configurations")
+    try:
+        response = client.post("/api/pull", json={"repo": cat.entries[0].id})
+        assert response.status_code == 409 and "comparison" in response.json()["detail"]
+    finally:
+        client.app.state.gate.give()
+    assert calls == []
+
+
+def test_a_start_given_the_resolved_snapshot_asks_no_hub(downloader):
+    dl, _, asked, started = downloader
+    job = dl.start("org/name", resolved=("b" * 40, 50))
+    assert asked == [] and job.revision == "b" * 40 and job.total_bytes == 50 and len(started) == 1
 
 
 @pytest.fixture
