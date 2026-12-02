@@ -1,0 +1,1 @@
+- Inkling 2 Mini: NVFP4 expert decode unpacks codes by bit placement and packs BF16 pairs with one conversion; every output bit equals the previous decode, and a new exhaustive check compares it against the prior arithmetic over all code words, scale bytes and 11 outer factors (#6085, refs #5572).
