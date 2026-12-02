@@ -919,6 +919,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_SSE_KEEPALIVE_DELTA` | release, tool, test | other |
 | `TF_SSE_KEEPALIVE_S` | release, tool, test | other |
 | `TF_STAGE_DUMP` | release, tool, test | logs-content |
+| `TF_STAGE_LAYOUT` | release, tool, test | other |
 | `TF_STAGE_PEERS` | release, tool, test | other |
 | `TF_STAGE_RANK` | release, tool, test | other |
 | `TF_STAGE_SECRET_FILE` | release, tool, test | loads |
