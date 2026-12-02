@@ -25,15 +25,20 @@ pub const Imprint = struct {
 
     /// The states learned under `identity` in `root` (made when missing); other identities past `cap` go, oldest first.
     pub fn open(gpa: Allocator, root: []const u8, identity: u64, cap: u64) !Imprint {
+        return openWithin(gpa, root, identity, cap, @import("lanes").learned_dirs.open_wait_ms);
+    }
+
+    /// As `open`, waiting at most `wait_ms` for another server's learn on this identity (LearnedBusy past it).
+    pub fn openWithin(gpa: Allocator, root: []const u8, identity: u64, cap: u64, wait_ms: u64) !Imprint {
         var dir_buf: [1100]u8 = undefined;
         const where = std.fmt.bufPrint(&dir_buf, "{s}/{x:0>16}", .{ root, identity }) catch root;
-        return openLocked(gpa, root, identity, cap) catch |err| {
+        return openLocked(gpa, root, identity, cap, wait_ms) catch |err| {
             if (!@import("builtin").is_test) std.log.err("--learn: the learned prompt states in {s} cannot be opened ({s}); its files are kept: move that directory away, or serve without --learn", .{ where, refusal(err) });
             return err;
         };
     }
 
-    fn openLocked(gpa: Allocator, root: []const u8, identity: u64, cap: u64) !Imprint {
+    fn openLocked(gpa: Allocator, root: []const u8, identity: u64, cap: u64, wait_ms: u64) !Imprint {
         var m: Imprint = paths: {
             const r = try gpa.dupe(u8, root);
             errdefer gpa.free(r);
@@ -43,7 +48,7 @@ pub const Imprint = struct {
             break :paths .{ .gpa = gpa, .root = r, .dir = dir, .cap = cap };
         };
         errdefer m.deinit();
-        _ = m.hold() catch return error.ImprintRead; // another server of this identity finishes its learn first
+        m.lease = @import("lanes").learned_dirs.lockForOpen(m.dir, wait_ms) catch |err| return if (err == error.LearnedBusy) error.LearnedBusy else error.ImprintRead;
         @import("lanes").learned_dirs.cleanupParts(root, m.dir) catch return error.ImprintRead;
         try m.load();
         try @import("lanes").learned_dirs.removeUnindexed(gpa, m.dir, m.metas.items);
@@ -352,6 +357,7 @@ pub const Imprint = struct {
 fn refusal(err: anyerror) []const u8 {
     return switch (err) {
         error.LearnedIndexVersion => "its index was written in another index format version",
+        error.LearnedBusy => "another server's learn held it past the open's wait",
         error.ImprintWrite => "its index's torn tail could not be truncated",
         error.ImprintDir => "the directory cannot be made",
         error.ImprintRead => "a file or directory there cannot be read, or is not a regular file or directory",
