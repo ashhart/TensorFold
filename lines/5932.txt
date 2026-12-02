@@ -1,0 +1,1 @@
+- Tests: the link fuzz now mutates either side of the cluster exchange, and a new check pins the part alignment rule on its own (a two-unit span that starts off a 2-unit boundary is refused, one on it is taken) (#5932, refs #5844).
