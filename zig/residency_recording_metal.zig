@@ -304,5 +304,8 @@ pub const ComputeEncoder = struct {
     pub fn barrier(_: @This()) void {}
     pub fn updateFence(_: @This(), _: objc.Id) void {}
     pub fn waitForFence(_: @This(), _: objc.Id) void {}
+    pub fn dispatchType(_: @This()) DispatchType {
+        return .serial;
+    }
     pub fn end(_: @This()) void {}
 };
