@@ -182,3 +182,9 @@ TF_W4A8_TILE(tf_w4a8_prefill_m64, 64, 128, 2, 4)
 TF_W4A8_TILE(tf_w4a8_prefill_m32, 32, 128, 1, 8)
 TF_W4A8_TILE(tf_w4a8_prefill_m16, 16, 64, 1, 4)
 #undef TF_W4A8_TILE
+
+// TF_QWEN_INT8_TILES_VERIFY: count the bf16 words of two outputs that differ, bitwise.
+extern "C" __global__ void tf_w4a8_diff(const uint16_t* __restrict__ a, const uint16_t* __restrict__ b, long long n, unsigned* bad) {
+    for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (long long)gridDim.x * blockDim.x)
+        if (a[i] != b[i]) atomicAdd(bad, 1u);
+}

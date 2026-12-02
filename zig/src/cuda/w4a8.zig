@@ -13,6 +13,7 @@ pub const Kernels = struct {
     quantize: Function,
     prefill: Function,
     tiles: [tile_shapes.len]Function = undefined, // [0] is prefill
+    diff: Function = undefined, // TF_QWEN_INT8_TILES_VERIFY's bitwise comparison
     sms: usize = 170,
 
     pub fn resolve(m: Module) !Kernels {
@@ -23,6 +24,7 @@ pub const Kernels = struct {
             k.tiles[i] = try m.function(t.name);
             try k.tiles[i].allowDynamicShared(t.smem);
         }
+        k.diff = try m.function("tf_w4a8_diff");
         var dev: @import("abi.zig").Device = 0;
         try m.d.check(m.d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
         var sms: c_int = 0;
@@ -66,8 +68,56 @@ pub const Kernels = struct {
         inline for (.{ ws, xa, xs, q.w, q.s, q.b, out }) |v| b.add(v);
         inline for (.{ rows, q.n, q.k, q.npad, group }) |v| b.add(@as(c_int, @intCast(v)));
         try launch_.launch(kk.tiles[i], .{ .grid = .{ .x = @intCast(rows_t * ((q.n + t.bn - 1) / t.bn)) }, .block = .{ .x = t.threads }, .shared = t.smem }, s, &b);
+        if (i != 0 and verifyLevel() != 0) try kk.verifyTile(s, ws, xa, xs, q, out, rows, i);
+    }
+
+    /// TF_QWEN_INT8_TILES_VERIFY: tf_w4a8_prefill beside the chosen tile, word for word; level 2 makes it differ.
+    fn verifyTile(kk: Kernels, s: Stream, ws: u64, xa: u64, xs: u64, q: Affine4, out: u64, rows: usize, i: usize) !void {
+        const words = rows * q.n;
+        if (verify_ref == null or verify_ref.?.len < words * 2) {
+            if (verify_ref) |*r| r.free();
+            verify_ref = null;
+            try s.synchronize();
+            verify_ref = try DeviceBuffer.alloc(s.d, words * 2);
+        }
+        if (verify_bad == null) verify_bad = try DeviceBuffer.alloc(s.d, 4);
+        const ref = verify_ref.?.ptr;
+        const bad = verify_bad.?.ptr;
+        const rows_t = (rows + 127) / 128;
+        const group = @max(1, @min(rows_t, (12 << 20) / (128 * q.k * 2)));
+        var b: launch_.Args = .{};
+        inline for (.{ ws, if (verifyLevel() == 2) xs else xa, xs, q.w, q.s, q.b, ref }) |v| b.add(v);
+        inline for (.{ rows, q.n, q.k, q.npad, group }) |v| b.add(@as(c_int, @intCast(v)));
+        try launch_.launch(kk.prefill, .{ .grid = .{ .x = @intCast(rows_t * ((q.n + 127) / 128)) }, .block = .{ .x = 256 }, .shared = smem }, s, &b);
+        try s.d.check(s.d.api.cuMemsetD8Async(bad, 0, 4, s.handle), "cuMemsetD8Async");
+        var c: launch_.Args = .{};
+        inline for (.{ out, ref }) |v| c.add(v);
+        c.add(@as(i64, @intCast(words)));
+        c.add(bad);
+        try launch_.launch(kk.diff, .{ .grid = .{ .x = @intCast(@min((words + 255) / 256, 4096)) }, .block = .{ .x = 256 } }, s, &c);
+        var n: u32 = 0;
+        try s.d.check(s.d.api.cuMemcpyDtoHAsync_v2(&n, bad, 4, s.handle), "cuMemcpyDtoHAsync");
+        try s.synchronize();
+        if (n != 0) {
+            @import("std").log.err("TF_QWEN_INT8_TILES_VERIFY: {d} of {d} words differ ({d} rows, n {d}, k {d}, tile {s})", .{ n, words, rows, q.n, q.k, tile_shapes[i].name });
+            @panic("TF_QWEN_INT8_TILES_VERIFY: a smaller int8 tile differs from tf_w4a8_prefill");
+        }
     }
 };
+
+const DeviceBuffer = @import("memory.zig").DeviceBuffer;
+var verify_ref: ?DeviceBuffer = null;
+var verify_bad: ?DeviceBuffer = null;
+var verify_cached: ?u8 = null;
+/// TF_QWEN_INT8_TILES_VERIFY: 1 compares a smaller-tile GEMM with tf_w4a8_prefill; 2 makes the reference differ.
+pub fn verifyLevel() u8 {
+    if (verify_cached) |v| return v;
+    const x: u32 = env.value(u32, "TF_QWEN_INT8_TILES_VERIFY", @import("profile").lookup("TF_QWEN_INT8_TILES_VERIFY"), 0) catch 0;
+    const v: u8 = if (x == 1) 1 else if (x == 2) 2 else 0;
+    verify_cached = v;
+    if (v != 0) @import("std").log.info("TF_QWEN_INT8_TILES_VERIFY={d}: smaller-tile int8 GEMMs are compared with tf_w4a8_prefill{s}", .{ v, if (v == 2) " (planted difference: must abort)" else "" });
+    return v;
+}
 
 /// TF_QWEN_INT8_TILES=1: a tile changes which outputs a block holds, never an output's chain; 0 keeps the 128 x 128.
 pub const TileShape = struct { name: [:0]const u8, bm: usize, bn: usize, threads: u32, smem: u32, floor_us: f32, block_group_us: f32 };
