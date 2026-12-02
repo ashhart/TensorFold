@@ -154,6 +154,7 @@ pub fn build(b: *std.Build) void {
         const runtime_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const empty = b.addWriteFiles().add("runtime-coverage-no-shaders.metallib", "");
         runtime_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
+        glm_checks.drafterPolicyHost(b, runtime_mods.metal, runtime_mods.engine, test_step);
         @import("zig/build/glm_tfq3_host.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
         @import("zig/build/myelin_compile.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
         @import("zig/build/metal_prompt_sources.zig").hostSteps(b, runtime_mods.metal, runtime_mods.engine, test_step);
