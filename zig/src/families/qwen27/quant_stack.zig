@@ -38,7 +38,7 @@ pub fn place(k: *Kernels, input_encoder: mtl.ComputeEncoder, x: Ref, y: Ref, p: 
     try span.end();
 }
 
-const stack_source =
+pub const stack_source =
     \\#include <metal_stdlib>
     \\using namespace metal;
     \\struct Stack { uint rows, width, stride, offset; };

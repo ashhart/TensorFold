@@ -7,6 +7,11 @@ const Ref = quant.Ref;
 const projection = @import("projection.zig");
 const profile = @import("core").gpu_profile;
 
+/// Specialized Metal source for `tf_byte` and `tf_byte_sums` at `(n, k, sk)`.
+pub fn source(allocator: std.mem.Allocator, n: u32, k: u32, sk: u32) ![]u8 {
+    return std.fmt.allocPrint(allocator, "#define TF_N {d}\n#define TF_K {d}\n#define TF_SK {d}\n{s}", .{ n, k, sk, byte_source });
+}
+
 /// tf_lane's arithmetic on a `bytes` matrix (same codes, sums, K split and order: same bits), all rows at once.
 pub fn product(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, y: Ref, rows: u32, stride: u32) !void {
     if (rows == 0 or p.n % 32 != 0 or p.group != 64) return error.BadCoreProjectionRows;
@@ -15,7 +20,7 @@ pub fn product(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Lin
     const entry = try k.byte_pipelines.getOrPut(k.allocator, key);
     if (!entry.found_existing) {
         errdefer _ = k.byte_pipelines.remove(key);
-        const text = try std.fmt.allocPrint(k.allocator, "#define TF_N {d}\n#define TF_K {d}\n#define TF_SK {d}\n{s}", .{ p.n, p.k, sk, byte_source });
+        const text = try source(k.allocator, p.n, p.k, sk);
         defer k.allocator.free(text);
         const library = try mtl.Library.fromSource(k.device, text, mtl.CompileOptions.mlx());
         defer library.deinit();

@@ -34,6 +34,13 @@ test "qwen27 memory: an eight-tap fusing drafter's prompt taps cost what its pla
     try std.testing.expectEqual(@as(usize, 18 * 4096 * 2), tapRowBytes(4096, 8, true));
 }
 
+/// Lazy prompt-chunk staging buffers owned by quant_gpu.Kernels: mixed-stack placement and 5-bit byte group sums.
+pub fn quantStageBytes(c: Config, rows: u32) usize {
+    const stack_n = @max(c.intermediate, @max(c.qDim(), @max(c.gdnQkvDim(), c.zbaDim())));
+    const sums_k = @max(c.hidden, @max(c.intermediate, c.qDim()));
+    return buffers([_]usize{ @as(usize, rows) * stack_n * 2, @as(usize, rows) * (sums_k / 64) * 4 });
+}
+
 /// Frame bytes already belong to the model; these are the runner's future bytes at its peak (`planes`: its tap planes).
 pub fn runnerBytes(c: Config, context: u32, slots: u32, rows: u32, shared: bool, ring: usize, planes: usize) !usize {
     return runnerBytesTaps(c, context, slots, rows, shared, ring, tapRowBytes(c.hidden, planes, false));
@@ -51,7 +58,7 @@ pub fn runnerBytesTaps(c: Config, context: u32, slots: u32, rows: u32, shared: b
     const bindings = attention * buffers([_]usize{ (planning.global_words + planning.max_streams * planning.stream_words) * 4, planning.max_streams * 16, rows * 16 });
     const before = if (slots > 1) buffers([_]usize{budget.state}) else 0;
     const taps = buffers([_]usize{@as(usize, rows) * tap_row});
-    return kv + bindings + before + taps + buffers(scratch.sizes) + buffers(budget.allocationSizes()) + slots * (ring + (256 << 20));
+    return kv + bindings + before + taps + quantStageBytes(c, rows) + buffers(scratch.sizes) + buffers(budget.allocationSizes()) + slots * (ring + (256 << 20));
 }
 
 pub const Fit = struct {
