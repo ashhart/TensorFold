@@ -1435,6 +1435,12 @@ An over-long input is named before the batch limit is checked, so a client learn
 not that the batch is too full. `dimensions` crops each vector to that many leading values and renormalizes it; a
 model with Matryoshka (MRL) widths takes any width in its declared range (32 to 4,096 for Qwen3-Embedding-8B).
 
+Multimodal embedding families such as `mistral_contrastive` (`Mistral-Multimodal-Embed-1B`) also accept typed part
+objects inside `input` on both `POST /v1/embeddings` and `POST /api/embed`: `{"type": "text", "text": "..."}`,
+`{"type": "image_url", "image_url": {"url": "..."}}`, `{"type": "video_url", "video_url": {"url": "..."}}`, or
+`{"content": [...]}`, including mixed batches in one request. Top-level `images` on `POST /api/embed` and MRL
+`dimensions` on non-MRL families are refused with HTTP 400 `invalid_request_error`.
+
 ## Speech speed
 
 `POST /v1/audio/speech` takes `speed`. Absent, `null` or `1` sends the take exactly as before. Any other value needs

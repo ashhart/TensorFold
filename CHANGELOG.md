@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`.
+
 - Inkling 2 Mini EXL3 on Metal: `--parallel` lanes are capped to what the stream-state pool holds for short requests, so a 16 GB Mac at `--parallel 8` runs 5 lanes instead of failing extra streams with InklingStateFull; larger Macs keep every lane. Thanks @grantoverton.
 
 - Qwen3.5-2B on Metal: the forward runs on a concurrent encoder with same-input launches fused and greedy tokens picked on the GPU, with identical output (`TF_QWEN35_METAL_SERIAL=1` restores the serial path).

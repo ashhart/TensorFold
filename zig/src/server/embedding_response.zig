@@ -8,11 +8,13 @@ const Parsed = @import("embedding_request.zig").Parsed;
 pub fn encode(cx: *errors.Cx, model: []const u8, parsed: Parsed, output: []f32) errors.Refused!json.Value {
     const full: usize = parsed.full_dimensions;
     const wanted: usize = parsed.dimensions;
-    const size = std.math.mul(usize, parsed.ends.len, full) catch return cx.refuse("embedding output size overflows");
+    const n = if (parsed.count > 0) parsed.count else parsed.ends.len;
+    const usage_tokens = if (parsed.prompt_tokens > 0) parsed.prompt_tokens else parsed.tokens.len;
+    const size = std.math.mul(usize, n, full) catch return cx.refuse("embedding output size overflows");
     if (full == 0 or wanted == 0 or wanted > full or output.len != size)
         return cx.fail(.server, "invalid embedding output shape", .{});
     for (output) |value| if (!std.math.isFinite(value)) return cx.fail(.server, "embedding output is not finite", .{});
-    const data = try cx.a.alloc(json.Value, parsed.ends.len);
+    const data = try cx.a.alloc(json.Value, n);
     for (data, 0..) |*item, i| {
         const values = output[i * full ..][0..wanted];
         if (wanted < full) api.embedding_vector.normalize(values) catch return cx.fail(.server, "embedding truncation has no finite nonzero norm", .{});
@@ -38,8 +40,8 @@ pub fn encode(cx: *errors.Cx, model: []const u8, parsed: Parsed, output: []f32) 
         item.* = .{ .object = object };
     }
     const usage = try json.newObject(cx.a);
-    try usage.put(cx.a, "prompt_tokens", try json.intValue(cx.a, parsed.tokens.len));
-    try usage.put(cx.a, "total_tokens", try json.intValue(cx.a, parsed.tokens.len));
+    try usage.put(cx.a, "prompt_tokens", try json.intValue(cx.a, usage_tokens));
+    try usage.put(cx.a, "total_tokens", try json.intValue(cx.a, usage_tokens));
     const result = try json.newObject(cx.a);
     try result.put(cx.a, "object", .{ .string = "list" });
     try result.put(cx.a, "data", .{ .array = data });

@@ -70,61 +70,71 @@ const Decoder = struct {
     }
 };
 
-/// Video `i` (0-based) of the request at `url`, prepared within `max_tokens` tokens.
-pub fn prepare(
-    cx: *Cx,
-    offer: api.VideoOffer,
-    ctx: *anyopaque,
-    fetch: ?images.Fetch,
-    url: []const u8,
-    i: usize,
-    max_tokens: u32,
-    b: *Budget,
-) errors.Refused!api.PreparedVideo {
-    const bytes = try bytesOf(cx, fetch, url, b);
-    // without libtfvideo this server takes no video: the request's refusal (400), as a model without video gets (#3004)
-    var d: Decoder = .{ .v = api.tfvideo.Video.open(bytes) catch |e| return switch (e) {
-        error.NoLibrary => cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: this server takes no video input: {s}", .{ i + 1, @import("sys").optional_libraries.spec(.video).message })),
-        error.NoStream => cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: the video has no video stream", .{i + 1})),
-        error.OutOfMemory => error.OutOfMemory,
-        else => cx.refuse(try std.fmt.allocPrint(
+const Opened = struct {
+    d: Decoder,
+
+    fn open(cx: *Cx, fetch: ?images.Fetch, url: []const u8, i: usize, b: *Budget) errors.Refused!Opened {
+        const bytes = try bytesOf(cx, fetch, url, b);
+        // without libtfvideo this server takes no video: the request's refusal (400), as a model without video gets
+        var d: Decoder = .{ .v = api.tfvideo.Video.open(bytes) catch |e| return switch (e) {
+            error.NoLibrary => cx.refuse(try std.fmt.allocPrint(
+                cx.a,
+                "video {d}: this server takes no video input: {s}",
+                .{ i + 1, @import("sys").optional_libraries.spec(.video).message },
+            )),
+            error.NoStream => cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: the video has no video stream", .{i + 1})),
+            error.OutOfMemory => error.OutOfMemory,
+            else => cx.refuse(try std.fmt.allocPrint(
+                cx.a,
+                "video {d}: the video's bytes are invalid or unsupported; " ++
+                    "use MP4 or WebM (H.264, HEVC, VP8, VP9 or MPEG-4)",
+                .{i + 1},
+            )),
+        } };
+        errdefer d.v.close();
+        const info = d.v.info;
+        if (info.width <= 0 or info.height <= 0 or info.width > max_side or info.height > max_side)
+            return cx.refuse(try std.fmt.allocPrint(
+                cx.a,
+                "video {d}: video dimensions are missing or exceed the pixel limit",
+                .{i + 1},
+            ));
+        if (info.frames <= 0 or info.rate_num <= 0 or info.rate_den <= 0)
+            return cx.refuse(try std.fmt.allocPrint(
+                cx.a,
+                "video {d}: the video's frame count or rate is missing",
+                .{i + 1},
+            ));
+        const length = @as(f64, @floatFromInt(info.frames)) * @as(f64, @floatFromInt(info.rate_den)) /
+            @as(f64, @floatFromInt(info.rate_num));
+        if (length > max_seconds) return cx.refuse(try std.fmt.allocPrint(
             cx.a,
-            "video {d}: the video's bytes are invalid or unsupported; " ++
-                "use MP4 or WebM (H.264, HEVC, VP8, VP9 or MPEG-4)",
-            .{i + 1},
-        )),
-    } };
-    defer d.v.close();
-    const info = d.v.info;
-    if (info.width <= 0 or info.height <= 0 or info.width > max_side or info.height > max_side)
-        return cx.refuse(try std.fmt.allocPrint(
-            cx.a,
-            "video {d}: video dimensions are missing or exceed the pixel limit",
-            .{i + 1},
+            "video {d}: videos are limited to {d} minutes",
+            .{ i + 1, max_seconds / 60 },
         ));
-    if (info.frames <= 0 or info.rate_num <= 0 or info.rate_den <= 0)
-        return cx.refuse(try std.fmt.allocPrint(
-            cx.a,
-            "video {d}: the video's frame count or rate is missing",
-            .{i + 1},
-        ));
-    const length = @as(f64, @floatFromInt(info.frames)) * @as(f64, @floatFromInt(info.rate_den)) /
-        @as(f64, @floatFromInt(info.rate_num));
-    if (length > max_seconds) return cx.refuse(try std.fmt.allocPrint(
-        cx.a,
-        "video {d}: videos are limited to {d} minutes",
-        .{ i + 1, max_seconds / 60 },
-    ));
-    const src: api.VideoSource = .{
-        .frames = @intCast(info.frames),
-        .rate_num = @intCast(info.rate_num),
-        .rate_den = @intCast(info.rate_den),
-        .width = @intCast(info.width),
-        .height = @intCast(info.height),
-        .ctx = &d,
-        .decode = Decoder.decode,
-    };
-    return offer.prepare(ctx, cx.a, src, max_tokens, offer.max_frames) catch |e| switch (e) {
+        return .{ .d = d };
+    }
+
+    fn close(o: *Opened) void {
+        o.d.v.close();
+    }
+
+    fn source(o: *Opened) api.VideoSource {
+        const info = o.d.v.info;
+        return .{
+            .frames = @intCast(info.frames),
+            .rate_num = @intCast(info.rate_num),
+            .rate_den = @intCast(info.rate_den),
+            .width = @intCast(info.width),
+            .height = @intCast(info.height),
+            .ctx = &o.d,
+            .decode = Decoder.decode,
+        };
+    }
+};
+
+fn mapPrepareError(cx: *Cx, i: usize, e: anyerror) errors.Refused {
+    return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.VideoTooShort => cx.refuse(try std.fmt.allocPrint(
             cx.a,
@@ -142,6 +152,40 @@ pub fn prepare(
                 "use MP4 or WebM (H.264, HEVC, VP8, VP9 or MPEG-4)",
             .{i + 1},
         )),
+    };
+}
+
+/// Video `i` (0-based) of the request at `url`, prepared within `max_tokens` tokens.
+pub fn prepare(
+    cx: *Cx,
+    offer: api.VideoOffer,
+    ctx: *anyopaque,
+    fetch: ?images.Fetch,
+    url: []const u8,
+    i: usize,
+    max_tokens: u32,
+    b: *Budget,
+) errors.Refused!api.PreparedVideo {
+    var ov = try Opened.open(cx, fetch, url, i, b);
+    defer ov.close();
+    return offer.prepare(ctx, cx.a, ov.source(), max_tokens, offer.max_frames) catch |e| mapPrepareError(cx, i, e);
+}
+
+/// Video `i` (0-based) at `url`, prepared for a multimodal embedding engine.
+pub fn prepareEmbedding(
+    cx: *Cx,
+    media: api.EmbeddingMedia,
+    fetch: ?images.Fetch,
+    url: []const u8,
+    i: usize,
+    b: *Budget,
+) errors.Refused!api.PreparedEmbeddingVideo {
+    const prep = media.prepare_video orelse return cx.refuse("video embeddings are not supported by this model");
+    var ov = try Opened.open(cx, fetch, url, i, b);
+    defer ov.close();
+    return prep(media.ctx, cx.a, ov.source()) catch |e| {
+        if (media.explain) |words| if (words(e)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: {s}", .{ i + 1, w }));
+        return mapPrepareError(cx, i, e);
     };
 }
 
