@@ -359,6 +359,7 @@ export function registerTerminalIpc(opts: { remoteSink?: (ev: TerminalEvent) => 
   // Lists the CLIs that are actually installed on this machine (plus the always-present plain shell),
   // so the renderer only offers launchers the user can really run. Reuses the binary-presence probe.
   handle('terminal:listClis', async () => {
+    requireSecurityRole('operator', 'list terminal CLIs')
     return cliToolStatuses(knownClis(), store.settings.providers, { overrides: store.settings.cliToolOverrides })
       .filter((tool) => tool.installed)
       .map(({ installed, version, effectiveCommand, configuredPath, providerIds, ...cli }) => ({
@@ -368,6 +369,7 @@ export function registerTerminalIpc(opts: { remoteSink?: (ev: TerminalEvent) => 
   })
 
   handle('terminal:listCliTools', async (): Promise<CliToolStatus[]> => {
+    requireSecurityRole('operator', 'list terminal CLIs')
     // Two passes: probe installed versions first, then rebuild statuses WITH the probed
     // versions + cached latest-version feeds so `cliToolStatuses` can compute version
     // advisories (VST-037). Building advisories from a null version would always read
@@ -460,13 +462,22 @@ export function registerTerminalIpc(opts: { remoteSink?: (ev: TerminalEvent) => 
     emitSessions(t.session.projectId)
   })
 
+  // Reads answer only for the project the caller names, and only while that project exists.
+  const projectExists = (projectId: unknown) => typeof projectId === 'string' && store.projects.some((p) => p.id === projectId)
+  const ownedLive = (sessionId: unknown, projectId: unknown) => {
+    const t = projectExists(projectId) ? live.get(String(sessionId)) : undefined
+    return t?.session.projectId === projectId ? t : undefined
+  }
   handle('terminal:list', async (_e, projectId: string) => {
+    requireSecurityRole('operator', 'list project terminals')
+    if (!projectExists(projectId)) return []
     return [...live.values()].filter((t) => t.session.projectId === projectId).map((t) => t.session)
   })
 
   // Persisted-but-not-running sessions for a project: terminals that were live at the last quit and
   // can be restored. The renderer auto-restores these when the project's terminal view opens.
   handle('terminal:restorable', async (_e, projectId: string) => {
+    requireSecurityRole('operator', 'list restorable terminals')
     return store.cliSessions.filter((s) => s.projectId === projectId && !live.has(s.id))
   })
 
@@ -493,8 +504,9 @@ export function registerTerminalIpc(opts: { remoteSink?: (ev: TerminalEvent) => 
   })
 
   // Replayed by a re-opened pane to restore its scrollback (the PTY outlives the xterm).
-  handle('terminal:backlog', async (_e, sessionId: string) => {
-    return live.get(sessionId)?.buffer ?? ''
+  handle('terminal:backlog', async (_e, payload: { sessionId: string; projectId: string }) => {
+    requireSecurityRole('operator', 'read terminal output')
+    return ownedLive(payload?.sessionId, payload?.projectId)?.buffer ?? ''
   })
 
   // Sequenced gap-fill (VST-039): a reconnecting/paired client passes its last cursor and
@@ -502,8 +514,9 @@ export function registerTerminalIpc(opts: { remoteSink?: (ev: TerminalEvent) => 
   // telling it to clear and take the live tail. `head` is its new cursor. Passing the returned
   // head as `since` next time IS the ack (the ring evicts to the byte cap regardless, so an
   // absent consumer can never grow it without bound).
-  handle('terminal:since', async (_e, payload: { sessionId: string; since?: number }) => {
-    const t = live.get(payload.sessionId)
+  handle('terminal:since', async (_e, payload: { sessionId: string; projectId: string; since?: number }) => {
+    requireSecurityRole('operator', 'read terminal output')
+    const t = ownedLive(payload?.sessionId, payload?.projectId)
     if (!t) return { chunks: [], gap: false, head: 0 }
     const cursor = Number.isFinite(payload?.since) ? Number(payload.since) : 0
     t.output.ack(cursor) // the client confirmed everything through its cursor → free the ring
