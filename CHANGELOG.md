@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA: the expert plan before each MoE layer runs on one warp instead of one thread, writing the same bytes; prompt processing is about 13% faster on a GB10 with the same tokens (#5912).
+
 - Qwen3-ASR: a WER/CER and one-stream throughput check over 40 public clips, and the 1.7B model's admission; serving is unchanged (#2250, part of #2105).
 
 - TensorFold Web: `data/models.json` lists each model's support by backend and its measured runs, each number copied from a linked receipt and labelled per stream or as a steady-state total, with `models.schema.json` and a test that the receipts still carry the numbers; `web/models-preview` serves a supported-models page from that file, so a new number needs a commit and no site deploy (#3515). Thanks to @jayleaton.
