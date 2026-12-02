@@ -1,4 +1,4 @@
-//! Built-in Apple Silicon Metal GPU TFQ3 quantizer (`mlx_tf convert SRC DST --format tfq3`).
+//! Built-in Apple Silicon Metal GPU TFQ quantizer (`mlx_tf convert SRC DST --format tfq`).
 //!
 //! Zero Apple MLX, zero external C++ tools, 100% data-free (zero calibration data):
 //!   - Generates (or loads cached) deterministic 16 KiB `pw_v3_tables.bin` (`PWV3`) codebook

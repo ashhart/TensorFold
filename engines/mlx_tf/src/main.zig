@@ -79,7 +79,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     if (std.mem.eql(u8, cmd, "convert")) {
         if (args.len < 4) {
-            std.debug.print("usage: mlx_tf convert SRC_DIR DST_DIR [--format affine|tfq3] [--bits 2..8] [--group-size 32|64|128] [--profile 3b|3.5b|4b|5b]\n", .{});
+            std.debug.print("usage: mlx_tf convert SRC_DIR DST_DIR [--format tfq|affine] [--bits 2..8] [--group-size 32|64|128] [--profile 3b|3.5b|4b|5b]\n", .{});
             return 2;
         }
         return cmdConvert(a, model_dir, args[3], args[4..]);
@@ -150,7 +150,7 @@ fn printUsage() void {
         \\
         \\Commands:
         \\  mlx_tf inspect      MODEL_DIR [--bf16]
-        \\  mlx_tf convert      SRC_DIR DST_DIR [--format affine|tfq3] [--bits 2..8] [--group-size 32|64|128]
+        \\  mlx_tf convert      SRC_DIR DST_DIR [--format tfq|affine] [--bits 2..8] [--group-size 32|64|128]
         \\                      [--profile 3b|3.5b|4b|5b] [--head-bits 3|4|5] [--keep-head-bf16]
         \\  mlx_tf generate     MODEL_DIR --prompt "..." [--image PATH ...] [--max-tokens N] [--max-context N]
         \\                      [--draft DFLASH] [--cross-draft DRAFT] [--temp F] [--top-p F] [--top-k N] [--min-p F]
@@ -175,7 +175,7 @@ fn printUsage() void {
 }
 
 fn cmdConvert(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const u8, rest: []const [:0]const u8) !u8 {
-    var format: []const u8 = "affine";
+    var format: []const u8 = "tfq";
     var bits: usize = 4;
     var gs: usize = 64;
     var profile: []const u8 = "";
@@ -203,15 +203,15 @@ fn cmdConvert(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const u8, re
         }
     }
 
-    if (std.mem.eql(u8, format, "tfq3")) {
+    if (std.mem.eql(u8, format, "tfq") or std.mem.eql(u8, format, "tfq3")) {
         const stats = try tfq3_conv.convertModelTfq3(a, src_dir, dst_dir, .{
             .bits = bits,
             .profile = profile,
             .head_bits = head_bits,
             .quantize_head = quantize_head,
         });
-        std.debug.print("Converted {s} -> {s} (TFQ3 v3)\n", .{ src_dir, dst_dir });
-        std.debug.print("  Tensors: {d} TFQ3 ({s}{d}-bit, mean SNR {d:.2} dB) + {d} BF16 residual across {d} shard(s)\n", .{
+        std.debug.print("Converted {s} -> {s} (TFQ)\n", .{ src_dir, dst_dir });
+        std.debug.print("  Tensors: {d} TFQ ({s}{d}-bit, mean SNR {d:.2} dB) + {d} BF16 residual across {d} shard(s)\n", .{
             stats.tensors_tfq3,
             if (profile.len > 0) profile else "",
             bits,
@@ -258,7 +258,7 @@ fn cmdInspect(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8) !u
             @tagName(c.arch), c.hidden_size, c.intermediate_size, c.num_layers, c.numLinearLayers(), c.numFullLayers(), c.vocab_size, c.tie_word_embeddings,
         });
     }
-    std.debug.print("Packed {d:.1} MiB into {d} Metal buffers (tfq3={}, shards={d}) in {d:.1} ms.\n", .{
+    std.debug.print("Packed {d:.1} MiB into {d} Metal buffers (tfq={}, shards={d}) in {d:.1} ms.\n", .{
         @as(f64, @floatFromInt(w.total_bytes)) / (1024.0 * 1024.0),
         w.buffers.items.len,
         w.tfq3_store != null,
@@ -272,7 +272,6 @@ fn cmdInspect(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8) !u
     }
     return 0;
 }
-
 
 fn cmdVerify(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, ref_path: []const u8, key: []const u8) !u8 {
     const t0 = nowMs();
@@ -628,7 +627,6 @@ fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, r
     return 0;
 }
 
-
 fn cmdBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
     var prompt_len: usize = 128;
     var gen_tokens: usize = 128;
@@ -710,7 +708,6 @@ fn cmdBench(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest
     });
     return 0;
 }
-
 
 fn readU32Json(a: std.mem.Allocator, path: []const u8) ![]u32 {
     const bytes = try st.mapFile(a, path);
@@ -1075,7 +1072,6 @@ fn cmdTimeline(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, _
     return 0;
 }
 
-
 fn cmdServe(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest: []const [:0]const u8) !u8 {
     var host: []const u8 = "127.0.0.1";
     var port: u16 = 8080;
@@ -1152,7 +1148,6 @@ fn cmdServe(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, rest
     try srv.serveHost(host, port);
     return 0;
 }
-
 
 fn cmdCrossCheck(a: std.mem.Allocator, ctx: *mtl.Context, target_dir: []const u8, draft_dir: []const u8, rest: []const [:0]const u8) !u8 {
     var k_steps: usize = 5;

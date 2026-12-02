@@ -5,7 +5,7 @@ Verifies:
   1. CLI flags (--version, --help) & C ABI version + zero Apple MLX import
   2. Multi-turn chat templates across all 8 architecture families
   3. Runtime context-length bounds & clamping (no crash/UB in --release=fast)
-  4. Python `mlx_tf.convert()` for both MLX affine (4b g64) & native TFQ3 (3.5b)
+  4. Python `mlx_tf.convert()` for both MLX affine (4b g64) & native TFQ (3.5b)
   5. 4-row-tiled Metal ViT encoder (`model.encode_image` + live spatial VLM QA)
   6. Live OpenAI HTTP/SSE server (/health, /v1/models, chat JSON, SSE streaming,
      multimodal base64 `image_url`, HTTP 400 context overflow, early-disconnect SIGPIPE immunity)
@@ -233,7 +233,7 @@ def test_4_python_convert_affine_and_tfq3(tmp: str) -> None:
     with mlx_tf.load(dst_tfq3, max_context=128)[0] as m_tfq:
         out_tfq = mlx_tf.generate(m_tfq, None, prompt="hello", max_tokens=6, temp=0.0)
         assert isinstance(out_tfq, str)
-    print(f"[PASS 4/7] Python mlx_tf.convert() verified for affine 4b/g64 & native TFQ3 3.5b ({tffpw_files[0]})")
+    print(f"[PASS 4/7] Python mlx_tf.convert() verified for affine 4b/g64 & native TFQ 3.5b ({tffpw_files[0]})")
 
 
 def test_5_vision_4row_speed_and_accuracy(tmp: str) -> None:
