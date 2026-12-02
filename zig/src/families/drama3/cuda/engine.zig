@@ -1,6 +1,5 @@
 //! Drama 3 generation on one GPU: prompt frame rows in chunks, then one frame a step replayed as a CUDA graph.
 const std = @import("std");
-const model = @import("../model.zig");
 const cuda = @import("cuda");
 const cfg = @import("../config.zig");
 const wts = @import("weights.zig");
@@ -8,12 +7,12 @@ const kern = @import("kernels.zig");
 const fwd = @import("forward.zig");
 const ref_rows = @import("reference_rows.zig");
 const common = @import("../common.zig");
+const shared = @import("../engine.zig");
 
 pub const Options = common.Options;
 pub const Sampling = common.Sampling;
 pub const Probe = common.Probe;
 pub const nowNs = common.nowNs;
-const ms = common.ms;
 
 const H = cfg.hidden;
 const W = cfg.frame_width;
@@ -150,13 +149,7 @@ pub const Engine = struct {
             e.stream2.synchronize() catch {};
             if (e.graph) |*g| g.deinit();
         }
-        if (o.warmup) {
-            var rows: [4][W]i32 = @splat(@splat(0));
-            for (&rows, 0..) |*r, i| r[0] = @intCast(198 + i);
-            try e.prefill(&rows, null);
-            for (0..2) |_| try e.frameStep(.{}, true, null);
-            try e.stream.synchronize();
-        }
+        if (o.warmup) try shared.warmup(e.binding(), shared.cuda_policy);
         return e;
     }
 
@@ -368,92 +361,29 @@ pub const Engine = struct {
 
     /// Run the prompt rows (int32 [n][11]) through the backbone and the tower, leaving the frame step ready.
     pub fn prefill(e: *Engine, rows: []const [W]i32, probe: ?Probe) !void {
-        try e.startPrompt(rows);
-        const R = e.o.max_rows;
-        if (probe != null and rows.len > R) return error.ProbeNeedsOneChunk;
-        var at: usize = 0;
-        while (at < rows.len) : (at += R) try e.promptChunk(rows.len, at, e.o.promptRows(rows.len - at), probe);
-        try e.finishPrompt(rows);
+        return shared.prefill(e.binding(), shared.cuda_policy, rows, probe);
     }
 
     pub fn startPrompt(e: *Engine, rows: []const [W]i32) !void {
-        try model.validate(rows, e.c.ids, e.o.max_ctx, 1);
-        const n = rows.len;
-        if (n < 2) return error.PromptTooShort;
-        if (n + 2 > e.o.max_ctx) return error.PromptTooLong;
-        try e.reset();
-        try e.put(e.pframes, std.mem.sliceAsBytes(rows));
+        return shared.startPrompt(e.binding(), rows);
     }
 
     /// The backbone over prompt rows c0..c0+t of n, keeping the last row's final norm; no codec tower work.
     pub fn backboneChunk(e: *Engine, n: usize, c0: usize, t: usize, probe: ?Probe) !void {
-        if (t == 0 or t > e.o.max_rows or c0 >= n or t > n - c0) return error.BadPromptChunk;
-        const k = &e.k;
-        const s = e.stream;
-        try e.setPos(c0);
-        try k.embedBackbone(s, e.pframes + c0 * W * 4, e.w.embed, e.w.cb_emb, e.x, t, H, e.c.ids.sem_begin, e.c.ids.sem_end, cfg.codebook_size);
-        if (probe) |p| try p.f(p.ctx, "backbone_input_embeds", e.x, t, H, false);
-        for (0..cfg.layers) |li| {
-            try fwd.backboneLayer(e, fwd.laneBB(e, e.pos), li, t, c0);
-            if (probe) |p| {
-                var nb: [64]u8 = undefined;
-                try p.f(p.ctx, try std.fmt.bufPrint(&nb, "backbone_hidden.layer{d:0>2}", .{li}), e.x, t, H, false);
-            }
-        }
-        try k.rmsnorm(s, e.x, H, e.w.final_norm, e.hfin, H, t, H, cfg.eps, true);
-        if (probe) |p| try p.f(p.ctx, "backbone_final_norm", e.hfin, t, H, false);
-        if (c0 + t == n) try e.copyRow(e.hfin + (t - 1) * H * 2, e.hlast, H * 2);
+        return shared.backboneChunk(e.binding(), n, c0, t, probe);
     }
 
     pub fn promptChunk(e: *Engine, n: usize, c0: usize, t: usize, probe: ?Probe) !void {
-        try e.backboneChunk(n, c0, t, probe);
-        // the tower over this chunk's rows that have a next prompt row
-        const tt = @min(c0 + t, n - 1) - c0;
-        if (tt > 0) {
-            var hin = e.hfin;
-            for (0..cfg.tower_layers) |ti| {
-                const hout = e.th[ti % 2];
-                try fwd.towerLayer(e, fwd.laneTW(e, e.stream), ti, tt, c0, hin, hout, e.pframes + (c0 + 1) * W * 4, W, e.pframes + c0 * W * 4);
-                if (probe) |p| {
-                    var nb: [64]u8 = undefined;
-                    try p.f(p.ctx, try std.fmt.bufPrint(&nb, "tower_prefill.layer{d:0>2}", .{ti}), hout, tt, H, false);
-                }
-                hin = hout;
-            }
-        }
+        return shared.promptChunk(e.binding(), n, c0, t, probe);
     }
 
     pub fn finishPrompt(e: *Engine, rows: []const [W]i32) !void {
-        const n = rows.len;
-        // decode state: the last prompt row is the newest row, and the RAS window holds the last 16 main tokens
-        try e.setPos(n - 1);
-        try e.put(e.cur_input, std.mem.asBytes(&rows[n - 1]));
-        var win: [16]i32 = @splat(-1);
-        const m = @min(16, n);
-        for (0..m) |i| win[16 - m + i] = rows[n - m + i][0];
-        try e.put(e.window, std.mem.asBytes(&win));
-        const one: u64 = 1;
-        try e.put(e.step, std.mem.asBytes(&one));
-        try e.stream.synchronize();
-        e.prompt_rows = n;
-        e.rows_done = n;
+        return shared.finishPrompt(e.binding(), shared.cuda_policy, rows);
     }
 
     /// Parity: the tower prefill alone over rows 0..n-2 from host final-norm rows hfin, on prefill()'s prompt rows.
     pub fn towerOnly(e: *Engine, n: usize, hfin: []const u8, probe: ?Probe) !void {
-        if (n > e.o.max_rows) return error.ProbeNeedsOneChunk;
-        try e.put(e.hfin, hfin);
-        try e.setPos(0);
-        var hin = e.hfin;
-        for (0..cfg.tower_layers) |ti| {
-            const hout = e.th[ti % 2];
-            try fwd.towerLayer(e, fwd.laneTW(e, e.stream), ti, n - 1, 0, hin, hout, e.pframes + W * 4, W, e.pframes);
-            if (probe) |p| {
-                var nb: [64]u8 = undefined;
-                try p.f(p.ctx, try std.fmt.bufPrint(&nb, "tower_prefill.layer{d:0>2}", .{ti}), hout, n - 1, H, false);
-            }
-            hin = hout;
-        }
+        return shared.towerOnly(e.binding(), n, hfin, probe);
     }
 
     pub fn copyRow(e: *Engine, src: u64, dst: u64, bytes: usize) !void {
@@ -499,11 +429,11 @@ pub const Engine = struct {
     }
 
     /// Teacher forcing for parity: each pick goes to `picks`, then `frame`'s value (device int32 [11]) replaces it.
-    pub const Force = struct { frame: u64, picks: u64 };
+    pub const Force = shared.Force;
 
     /// One teacher-forced greedy frame, eager, with an optional probe of its logits.
     pub fn frameForced(e: *Engine, force: Force, probe: ?Probe) !void {
-        try fwd.enqueueFrame(e, .{ .temperature = 0, .top_k = 1 }, probe, force);
+        return shared.frameForced(e.binding(), force, probe);
     }
 
     /// One frame (eager, or replaying the captured graph when `graphs`).
@@ -526,42 +456,11 @@ pub const Engine = struct {
         try e.graph.?.launchOn(e.stream);
     }
 
-    pub const Result = struct {
-        frames: [][W]i32, // without the end-of-speech frame
-        eos: bool,
-        prefill_ms: f64,
-        first_frame_ms: f64, // from the request's start to the first frame on the host
-        decode_ms: f64,
-    };
+    pub const Result = shared.Result;
 
     /// Generate up to max_frames frames after the prompt rows, stopping at the end-of-speech frame.
     pub fn generate(e: *Engine, io: std.Io, rows: []const [W]i32, smp: Sampling, max_frames: usize, graphs: bool, sync_every: usize) !Result {
-        const t0 = nowNs(io);
-        try e.prefill(rows, null);
-        const t1 = nowNs(io);
-        const limit = @min(max_frames, e.o.max_frames, e.o.max_ctx - rows.len - 1);
-        var made: usize = 0;
-        var eos = false;
-        var first_ms: f64 = 0;
-        const every = @max(sync_every, 1);
-        const host = try e.gpa.alloc([W]i32, limit);
-        errdefer e.gpa.free(host);
-        var checked: usize = 0;
-        while (made < limit and !eos) {
-            const burst = @min(if (made == 0) 1 else every, limit - made);
-            for (0..burst) |_| try e.frameStep(smp, graphs, null);
-            made += burst;
-            try e.get(e.frames_out + checked * W * 4, std.mem.sliceAsBytes(host[checked..made]));
-            if (checked == 0) first_ms = ms(t0, nowNs(io));
-            for (host[checked..made], checked..) |f, i| if (f[0] == e.c.ids.eos) {
-                eos = true;
-                made = i;
-                break;
-            };
-            checked = made;
-        }
-        const t2 = nowNs(io);
-        return .{ .frames = try model.finishFrames(e.gpa, host, made), .eos = eos, .prefill_ms = ms(t0, t1), .first_frame_ms = first_ms, .decode_ms = ms(t1, t2) };
+        return shared.generate(e.binding(), shared.cuda_policy, io, rows, smp, max_frames, graphs, sync_every);
     }
 
     pub fn download(e: *Engine, src: u64, out: []u8) !void {
@@ -572,6 +471,91 @@ pub const Engine = struct {
     pub fn scratch(e: *Engine, bytes: usize) !u64 {
         return e.alloc(bytes);
     }
+
+    fn binding(e: *Engine) Binding {
+        return .{ .e = e };
+    }
+
+    const Binding = struct {
+        e: *Engine,
+
+        pub fn options(b: Binding) Options {
+            return b.e.o;
+        }
+        pub fn ids(b: Binding) cfg.Ids {
+            return b.e.c.ids;
+        }
+        pub fn allocator(b: Binding) std.mem.Allocator {
+            return b.e.gpa;
+        }
+        pub fn bufX(b: Binding) u64 {
+            return b.e.x;
+        }
+        pub fn bufHfin(b: Binding) u64 {
+            return b.e.hfin;
+        }
+        pub fn bufTower(b: Binding, slot: usize) u64 {
+            return b.e.th[slot];
+        }
+        pub fn reset(b: Binding) !void {
+            return b.e.reset();
+        }
+        pub fn setPos(b: Binding, p: usize) !void {
+            return b.e.setPos(p);
+        }
+        pub fn uploadPromptFrames(b: Binding, rows: []const [W]i32) !void {
+            return b.e.put(b.e.pframes, std.mem.sliceAsBytes(rows));
+        }
+        pub fn uploadHfin(b: Binding, hfin: []const u8) !void {
+            return b.e.put(b.e.hfin, hfin);
+        }
+        pub fn uploadCurInput(b: Binding, row: *const [W]i32) !void {
+            return b.e.put(b.e.cur_input, std.mem.asBytes(row));
+        }
+        pub fn uploadWindow(b: Binding, win: *const [16]i32) !void {
+            return b.e.put(b.e.window, std.mem.asBytes(win));
+        }
+        pub fn uploadStep(b: Binding, step_val: u64) !void {
+            var v = step_val;
+            return b.e.put(b.e.step, std.mem.asBytes(&v));
+        }
+        pub fn setPromptCounts(b: Binding, n: usize) void {
+            b.e.prompt_rows = n;
+            b.e.rows_done = n;
+        }
+        pub fn embedBackbone(b: Binding, c0: usize, t: usize) !void {
+            const e = b.e;
+            return e.k.embedBackbone(e.stream, e.pframes + c0 * W * 4, e.w.embed, e.w.cb_emb, e.x, t, H, e.c.ids.sem_begin, e.c.ids.sem_end, cfg.codebook_size);
+        }
+        pub fn backboneLayer(b: Binding, li: usize, t: usize, c0: usize) !void {
+            const e = b.e;
+            return fwd.backboneLayer(e, fwd.laneBB(e, e.pos), li, t, c0);
+        }
+        pub fn finalNorm(b: Binding, t: usize) !void {
+            const e = b.e;
+            return e.k.rmsnorm(e.stream, e.x, H, e.w.final_norm, e.hfin, H, t, H, cfg.eps, true);
+        }
+        pub fn copyLastHidden(b: Binding, last_row: usize) !void {
+            const e = b.e;
+            return e.copyRow(e.hfin + last_row * H * 2, e.hlast, H * 2);
+        }
+        pub fn towerLayer(b: Binding, ti: usize, tt: usize, c0: usize, hin: u64, hout: u64) !void {
+            const e = b.e;
+            return fwd.towerLayer(e, fwd.laneTW(e, e.stream), ti, tt, c0, hin, hout, e.pframes + (c0 + 1) * W * 4, W, e.pframes + c0 * W * 4);
+        }
+        pub fn enqueueFrame(b: Binding, smp: Sampling, probe: ?Probe, force: ?Force) !void {
+            return fwd.enqueueFrame(b.e, smp, probe, force);
+        }
+        pub fn frameStep(b: Binding, smp: Sampling, graphs: bool, probe: ?Probe) !void {
+            return b.e.frameStep(smp, graphs, probe);
+        }
+        pub fn sync(b: Binding) !void {
+            return b.e.stream.synchronize();
+        }
+        pub fn downloadFrames(b: Binding, start_frame: usize, out: [][W]i32) !void {
+            return b.e.download(b.e.frames_out + start_frame * W * 4, std.mem.sliceAsBytes(out));
+        }
+    };
 };
 
 /// The device's peak allocation in bytes so far (the runtime's own count).

@@ -44,6 +44,7 @@ test {
     _ = guidance;
     _ = @import("guidance.zig");
     _ = wav;
+    _ = @import("engine_test.zig");
 }
 
 test {

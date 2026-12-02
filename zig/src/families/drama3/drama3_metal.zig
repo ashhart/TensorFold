@@ -40,6 +40,7 @@ test {
     _ = @import("weight_names_test.zig");
     _ = prompt;
     _ = wav;
+    _ = @import("engine_test.zig");
     _ = kernels;
     _ = load_limit;
     _ = guidance;
