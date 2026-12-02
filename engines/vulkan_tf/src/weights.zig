@@ -2274,9 +2274,11 @@ fn loadErgo(
         };
 
         if (!layers[li].is_moe) {
-            // Layer 0: dense non-gated ReLU^2 FFN.
-            layers[li].up_proj = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "feed_forward.up_proj", c.intermediate_size, h, false);
-            layers[li].down_proj = try loadErgoLinear(arena, pctx, ckpt, prefix, li, "feed_forward.down_proj", h, c.intermediate_size, false);
+            // Layer 0: dense non-gated ReLU^2 FFN (canonical Ergo uses feed_forward.{up,down}.weight; accept up_proj/down_proj too).
+            const up_mod: []const u8 = if (getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.up.weight") != null) "feed_forward.up" else "feed_forward.up_proj";
+            const dn_mod: []const u8 = if (getLayerOpt(ckpt, &nb, prefix, li, "feed_forward.down.weight") != null) "feed_forward.down" else "feed_forward.down_proj";
+            layers[li].up_proj = try loadErgoLinear(arena, pctx, ckpt, prefix, li, up_mod, c.intermediate_size, h, false);
+            layers[li].down_proj = try loadErgoLinear(arena, pctx, ckpt, prefix, li, dn_mod, h, c.intermediate_size, false);
         } else {
             // Layers 1..63: Ergo MoE (256 routed ReLU^2 experts + BF16 shared expert).
             var mw = MoeWeights{
