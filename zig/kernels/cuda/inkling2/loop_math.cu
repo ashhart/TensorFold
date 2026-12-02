@@ -262,40 +262,10 @@ __device__ void gateDown(const float* __restrict__ h, const float* __restrict__ 
     }
 }
 
-// A gate's up half: a thread an output column, forget/gain FP32 through tanh (A7(a)), the same ascending rank chains.
-__device__ void gateUp(const float* h, const float* __restrict__ m, const uint16_t* __restrict__ zeta,
-                       const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain, float* out, int c) {
-    __shared__ float z[kRank];
-    const size_t row = blockIdx.x;
-    if (threadIdx.x < kRank) z[threadIdx.x] = bf(zeta[row * kRank + threadIdx.x]);
-    __syncthreads();
-    const int i = static_cast<int>(blockIdx.y) * blockDim.x + threadIdx.x;
-    if (i >= c) return;
-    const uint4* f = reinterpret_cast<const uint4*>(forget + static_cast<size_t>(i) * kRank);
-    const uint4* g = reinterpret_cast<const uint4*>(gain + static_cast<size_t>(i) * kRank);
-    float sf = 0.0f, sg = 0.0f;
-#pragma unroll
-    for (int q = 0; q < kRank / 8; ++q) {
-        const uint4 fq = __ldg(f + q), gq = __ldg(g + q);
-        const uint32_t fw[4] = {fq.x, fq.y, fq.z, fq.w}, gw[4] = {gq.x, gq.y, gq.z, gq.w};
-#pragma unroll
-        for (int t = 0; t < 8; ++t) {
-            const float zr = z[8 * q + t];
-            const uint16_t fb = static_cast<uint16_t>(fw[t >> 1] >> (16 * (t & 1)));
-            const uint16_t gb = static_cast<uint16_t>(gw[t >> 1] >> (16 * (t & 1)));
-            sf = __fmaf_rn(bf(fb), zr, sf);
-            sg = __fmaf_rn(bf(gb), zr, sg);
-        }
-    }
-    const float fg = tanhf(sf), gg = tanhf(sg);
-    // The reference's four FP32 rounding steps, kept explicit so contraction cannot erase any of them.
-    const float keep = __fsub_rn(1.0f, fg);
-    const float old = __fmul_rn(keep, h[row * c + i]);
-    const float added = __fmul_rn(gg, m[row * c + i]);
-    out[row * c + i] = __fadd_rn(old, added);
-}
-
+// A prompt gate reuses one normalized BF16 row across rank groups while keeping the 256-thread sums.
 }  // namespace ink2l
+
+#include "loop_gate.cuh"
 
 extern "C" __global__ void __launch_bounds__(256)
     tf_ink2_loop_messages(const uint16_t* __restrict__ bank0, const uint16_t* __restrict__ bank1,
@@ -312,17 +282,25 @@ extern "C" __global__ void __launch_bounds__(256)
     ink2l::gate(h, m, down, forget, gain, out, c, eps);
 }
 
-// Gate down: grid (rows, 32 rank pairs). Gate up: grid (rows, c / 64); it may write `out` in place of h.
+// Gate down: grid (rows, 32 rank pairs), prompt (rows / 4, 1). Gate up: (rows / 8, c / 64), may write out over h.
 extern "C" __global__ void __launch_bounds__(256)
     tf_ink2_loop_gate_down(const float* __restrict__ h, const float* __restrict__ m, const uint16_t* __restrict__ down,
                            uint16_t* __restrict__ zeta, int c, float eps) {
     ink2l::gateDown(h, m, down, zeta, c, eps);
 }
 
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ink2_loop_gate_down_prompt(const float* __restrict__ h, const float* __restrict__ m,
+                                  const uint16_t* __restrict__ down, uint16_t* __restrict__ zeta, int c, float eps,
+                                  int rows) {
+    ink2l::gateDownPrompt(h, m, down, zeta, c, eps, rows);
+}
+
 extern "C" __global__ void __launch_bounds__(64)
     tf_ink2_loop_gate_up(const float* h, const float* __restrict__ m, const uint16_t* __restrict__ zeta,
-                         const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain, float* out, int c) {
-    ink2l::gateUp(h, m, zeta, forget, gain, out, c);
+                         const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain, float* out, int c,
+                         int rows) {
+    ink2l::gateUp(h, m, zeta, forget, gain, out, c, rows);
 }
 
 // A message site's gates, one launch a half: role z has its own state, message, weights, zeta and output.
@@ -336,6 +314,7 @@ struct GateRoles {
     float* out[3];
     int c;
     float eps;
+    int rows;
 };
 
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_loop_gate_down_roles(const GateRoles r) {
@@ -343,9 +322,13 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_loop_gate_down_roles(c
     ink2l::gateDown(r.h[z], r.m[z], r.down[z], r.zeta[z], r.c, r.eps);
 }
 
+extern "C" __global__ void __launch_bounds__(256) tf_ink2_loop_gate_down_prompt_roles(const GateRoles r) {
+    ink2l::gateDownPrompt(r.h[blockIdx.z], r.m[blockIdx.z], r.down[blockIdx.z], r.zeta[blockIdx.z], r.c, r.eps, r.rows);
+}
+
 extern "C" __global__ void __launch_bounds__(64) tf_ink2_loop_gate_up_roles(const GateRoles r) {
     const int z = blockIdx.z;
-    ink2l::gateUp(r.h[z], r.m[z], r.zeta[z], r.forget[z], r.gain[z], r.out[z], r.c);
+    ink2l::gateUp(r.h[z], r.m[z], r.zeta[z], r.forget[z], r.gain[z], r.out[z], r.c, r.rows);
 }
 
 // Mini QKV launch uses three independently normalized inputs; other kernels and cache/partial layouts are unchanged.
