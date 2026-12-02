@@ -1,5 +1,6 @@
 //! DSpark's greedy chain on the GPU over the whole vocabulary against the host's reference (draft/dspark.chainFull).
 const std = @import("std");
+const mtl = @import("metal");
 const pkg = @import("dsv41_metal");
 const host = @import("dsv41");
 const fixture = @import("fixture.zig");
@@ -135,4 +136,88 @@ test "dsv41 metal markov: top-K single-TG GPU chain matches host candidateRows a
         }
     }
     try testing.expectEqual(@as(usize, 0), bad);
+}
+
+test "dsv41 metal markov: radix top-K tie order matches host candidateRows across K=1/64/256 and full vocab" {
+    const a = testing.allocator;
+    const device = try mtl.Device.init();
+    const queue = try device.queue();
+    var p = try pkg.markov.Pipelines.load(device, 256);
+    defer p.deinit();
+    var o = try pkg.markov.Out.init(device);
+    defer o.deinit();
+    const rows: u32 = 4;
+    for ([_]u32{ 4096, 129280 }) |V| {
+        const lg = try device.buffer(@as(usize, rows) * V * 4, mtl.ResourceOptions.shared);
+        defer lg.deinit();
+        const logits = lg.slice(f32, @as(usize, rows) * V);
+        var prng = std.Random.DefaultPrng.init(4191 +% V);
+        const rnd = prng.random();
+        // row 0: all equal with alternating +/-0.0
+        for (logits[0..V], 0..) |*v, i| v.* = if (i % 2 == 0) 0.0 else -0.0;
+        // row 1: dense integer ties across the whole vocabulary
+        for (logits[V .. 2 * V]) |*v| v.* = @floatFromInt(rnd.intRangeAtMost(i32, -9, 9));
+        // row 2: tie plateau straddling the K-th cutoff across all 16 slices, plus later higher peaks
+        @memset(logits[2 * V .. 3 * V], -5.0);
+        const step = @max(1, V / 512);
+        var idx: usize = 3;
+        while (idx < V) : (idx += step) logits[2 * V + idx] = 2.5;
+        for (0..32) |j| logits[2 * V + V - 1 - j * 37] = 6.0;
+        // row 3: -inf, negative ties, and +/-0.0 ties
+        @memset(logits[3 * V .. 4 * V], -std.math.inf(f32));
+        for (0..400) |j| logits[3 * V + (j * 251) % V] = if (j % 3 == 0) -0.0 else if (j % 3 == 1) 0.0 else -1.5;
+
+        for ([_]u32{ 1, 64, 256 }) |K| {
+            {
+                const pool = mtl.objc.Pool.push();
+                defer pool.pop();
+                const cb = queue.commandBuffer();
+                const e = cb.compute(.serial);
+                pkg.markov.encodeTopKSelect(&p, e, &o, .{ .buf = lg }, V, rows, K);
+                e.end();
+                cb.commit();
+                cb.wait();
+            }
+            const cand_want = try a.alloc(i32, @as(usize, rows) * K);
+            defer a.free(cand_want);
+            const base_want = try a.alloc(f32, @as(usize, rows) * K);
+            defer a.free(base_want);
+            try host.dspark.candidateRows(logits, V, K, cand_want, base_want);
+            const cand_got = o.cand(rows, K);
+            const base_got = o.base(rows, K);
+            try testing.expectEqualSlices(i32, cand_want, cand_got);
+            for (base_want, base_got) |w, g| try testing.expectEqual(w, g);
+        }
+    }
+}
+
+test "dsv41 metal markov: topk=0 and greedy/raced tree asks never select the top-K path" {
+    const a = testing.allocator;
+    var c = fixture.dsparkConfig();
+    c.dspark_markov_rank = 256;
+    const K: usize = 64;
+    const filtered: host.dspark.Params = .{ .seed = 101, .pos0 = 301, .sampled = true, .temperature = 0.8, .top_k = 20, .top_p = 0.95 };
+    const raced_p: host.dspark.Params = .{ .seed = 202, .pos0 = 301, .sampled = true, .temperature = 0.8, .top_k = 0, .top_p = 1.0 };
+    const greedy_p: host.dspark.Params = .{ .pos0 = 301 };
+
+    // markov_topk = 0: filtered stays off GPU, greedy/raced stay on full-vocab even with tree candidates
+    const ds0 = try fds.Ds.initWith(a, testing.io, c, limit, 85, 2, .{ .gpu_chain = true, .markov_topk = 0, .candidates = K });
+    defer ds0.deinit();
+    try testing.expectEqual(@as(u32, 0), ds0.pass.mk.?.topk);
+    try testing.expect(!ds0.pass.drawsOnGpu(filtered));
+    try testing.expect(ds0.pass.drawsOnGpu(greedy_p));
+    try testing.expect(ds0.pass.drawsOnGpu(raced_p));
+
+    // markov_topk = 64: greedy/raced-only asks stay on full-vocab (use_topk = false) even when tree cands are requested
+    const ds64 = try fds.Ds.initWith(a, testing.io, c, limit, 86, 2, .{ .gpu_chain = true, .markov_topk = K, .candidates = K });
+    defer ds64.deinit();
+    try testing.expect(!ds64.pass.needsTopK(greedy_p));
+    try testing.expect(!ds64.pass.needsTopK(raced_p));
+    try testing.expect(ds64.pass.needsTopK(filtered));
+    ds64.pass.reset(0);
+    try ds64.ingest(0, 150, 150, 71);
+    const asks = [_]pkg.dspark.Ask{fds.Ds.ask(0, 7, 300, raced_p)};
+    const l = try ds64.pass.prepare(&asks);
+    try testing.expect(l.gpu);
+    try testing.expect(!l.use_topk);
 }
