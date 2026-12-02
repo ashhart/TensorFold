@@ -585,9 +585,12 @@ reports the setting's own value, does not count as logging.
 | `TF_GEMMA4_COPIES` | release, tool, test | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
+| `TF_GLM_CONCURRENT` | release, tool, test | other |
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |
 | `TF_GLM_COPIES` | release, tool, test | other |
 | `TF_GLM_DENSE_BITS` | release, tool, test | other |
+| `TF_GLM_DFLASH2` | release, tool, test | loads |
+| `TF_GLM_DFLASH2_ANE` | release, tool, test | other |
 | `TF_GLM_DFLASH2_LOG` | release, tool, test | logs-content |
 | `TF_GLM_DFLASH2_PROF` | release, tool, test | logs |
 | `TF_GLM_DRAFT_BETA` | release, tool, test | other |
@@ -595,6 +598,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_DRAFT_CUTS` | release, tool, test | other |
 | `TF_GLM_DRAFT_EDGE` | release, tool, test | other |
 | `TF_GLM_DRAFT_NOISE` | release, tool, test | other |
+| `TF_GLM_DRAFT_PROBS` | release, tool, test | other |
 | `TF_GLM_DRAFT_SPLIT` | release, tool, test | other |
 | `TF_GLM_DSCORES` | release, tool, test | other |
 | `TF_GLM_DSEL` | release, tool, test | other |
@@ -618,6 +622,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_L2PF_PACE_GBPS` | release, tool, test | other |
 | `TF_GLM_LAYERS` | release, tool, test | other |
 | `TF_GLM_LINK_WAIT` | release, tool, test | other |
+| `TF_GLM_LM_Q8` | release, tool, test | other |
 | `TF_GLM_LOAD_PACK` | release, tool, test | other |
 | `TF_GLM_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_GLM_MM` | release, tool, test | other |
@@ -629,6 +634,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_PROF` | release, tool, test | logs |
 | `TF_GLM_PROMPT_K` | release, tool, test | other |
 | `TF_GLM_PROMPT_PAIR` | release, tool, test | other |
+| `TF_GLM_PROMPT_PROFILE` | release, tool, test | logs |
 | `TF_GLM_PROMPT_STEPS` | release, tool, test | other |
 | `TF_GLM_PROMPT_TAIL` | release, tool, test | other |
 | `TF_GLM_RANK` | release, tool, test | other |
@@ -718,6 +724,9 @@ reports the setting's own value, does not count as logging.
 | `TF_NEMOTRON_WORLD` | release, tool, test | other |
 | `TF_NO_TREES` | release, tool, test | other |
 | `TF_NVFP4_DECODE_WARPS` | release, tool, test | other |
+| `TF_PAIR_FUSED_WAIT` | release, tool, test | other |
+| `TF_PAIR_INLINE_TX_MAX` | release, tool, test | other |
+| `TF_PAIR_Q8_MIN_ROWS` | release, tool, test | other |
 | `TF_POLICY` | tool, test | other |
 | `TF_PROMPT_INTERMEDIATE` | release, tool, test | other |
 | `TF_PROMPT_ROWS` | release, tool, test | other |
