@@ -44,7 +44,7 @@ test "Flash Next pieces at 256-row pages: streams by row, no logits of its own, 
     const run = lanes.layout(40960, 256, head, 0);
     const l = try lanes.layoutPieces(40960, 256, head, 0);
     try t.expectEqual(@as(usize, 41), run.statePages());
-    try t.expectEqual(kv.groups.Pieces{ .n = 234, .pages = 41, .bytes = 270_008_832 + 31_457_280 }, l.pieces.?);
+    try t.expectEqual(kv.groups.Pieces{ .n = 218, .pages = 41, .bytes = 288_993_792 + 31_457_280 }, l.pieces.?);
     try t.expectEqual(run.statePages(), l.statePages());
     try t.expectEqual(@as(u64, 0), l.run_bytes);
     try t.expectEqual(@as(u64, 0), l.outside);
@@ -52,9 +52,10 @@ test "Flash Next pieces at 256-row pages: streams by row, no logits of its own, 
     try t.expectEqual(run.pageBytes(), l.pageBytes());
     Draft.late_on = true;
     const late = try lanes.layoutPieces(40960, 256, head, 0);
-    try t.expectEqual(@as(u32, 271), late.pieces.?.n);
-    try t.expectEqual(@as(u32, 48), late.pieces.?.pages);
-    try t.expectEqual(lanes.layout(40960, 256, head, 0).statePages(), late.statePages());
+    try t.expectEqual(@as(u32, 255), late.pieces.?.n);
+    try t.expectEqual(@as(u32, 49), late.pieces.?.pages);
+    // with 48-row windows the pending-row logs pack into one page past the run's
+    try t.expectEqual(lanes.layout(40960, 256, head, 0).statePages() + 1, late.statePages());
     try t.expectEqual(@as(u64, 0), late.outside);
     const plain = try lanes.layoutPieces(40960, 256, null, 0);
     try t.expectEqual(@as(u32, 73), plain.pieces.?.n);
@@ -167,7 +168,7 @@ test "two lanes with the head: every piece inside its own lane's state pages, no
         defer r.deinit(t.allocator);
         try expectPlaced(r.items, p.arena.buf.ptr, l.pageBytes(), p.lanes[j].lease.state.items);
         try all.appendSlice(t.allocator, r.items);
-        try t.expectEqual(@as(usize, 48), dr.stream_blocks.len);
+        try t.expectEqual(@as(usize, 32), dr.stream_blocks.len); // 1536 rows in 48-row blocks
         try t.expectEqual(dr.stream_blocks[0], dr.streams.ptr);
         try t.expect(dr.logit_paged and dr.logits.len == 0); // no scores of its own: its verify's rows
         try t.expectError(error.FlashNextPagedDraftVerify, dr.windowScores()); // a lone verify refused, by name
