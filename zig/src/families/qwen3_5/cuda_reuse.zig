@@ -127,12 +127,13 @@ fn partOf(cache: *const Cache, l: Layout, i: usize, p: Piece) W.Part {
 fn walkKept(e: *Engine, cache: *const Cache, l: Layout, copy: *const Copy, n: usize, out: bool) !void {
     const ids: []const u32 = if (cache.paged) |pg| pg.ids else &.{};
     const h: KeptCopy = .{ .e = e, .out = out, .device = copy.dev != null };
-    const base: u64 = if (copy.dev) |b| b.ptr else @intFromPtr(copy.host.bytes.ptr);
     var off: usize = 0;
     for (0..n) |i| {
         const p = l.piece(i);
         const part = partOf(cache, l, i, p);
-        try W.each((&part)[0..1], ids, .{ .base = base + off }, h, KeptCopy.run);
+        // a restore reads a host piece where cuda_keep.zig holds it: lazily kept rows sit in their conversation buffer
+        const base: u64 = if (copy.dev) |b| b.ptr + off else if (out) @intFromPtr(copy.host.bytes.ptr) + off else @intFromPtr(keep.piece(e, copy, i, off));
+        try W.each((&part)[0..1], ids, .{ .base = base }, h, KeptCopy.run);
         off += p.len;
     }
 }
@@ -296,7 +297,7 @@ pub fn restoreCache(e: *Engine, cache: *Cache, saved: *anyopaque, seen: []const 
     errdefer if (e.stream.synchronize()) |_| {
         copy.reading = false;
     } else |_| std.log.warn("qwen3_5: a failed restore's stream did not drain: its kept state's copy stays", .{});
-    // bf16 pages: the state through the walk, keys and values a 2D copy a page; a cache holding its rows takes the state
+    // bf16 pages: the state through the walk, keys and values a 2D copy a page; a cache with its rows takes the state
     const whole = !here and copy.rows == null and wholePages(cache, l);
     try walkKept(e, cache, l, copy, if (here or whole) 1 else l.count(), false);
     if (whole) try pageCopies(e, cache, l, copy, l.piece(0).len, .restore);
