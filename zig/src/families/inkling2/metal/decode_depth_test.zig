@@ -49,6 +49,46 @@ test "depth decode refuses insufficient storage and leaves every other route unc
     try t.expect(d.select(r, p.Layer.sliding(1024, 1), 5, 64) == null);
 }
 
+test "depth decode borrows the row partial pool through the served context ceiling" {
+    const l = p.Layer.global(1048576);
+    const request = d.Request{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 };
+    for ([_]u32{ 65536, 65537, 131072, 1048576 }) |keys| {
+        const stride = p.slotsFor(l, keys);
+        const rows = p.Rows{ .rows = 1, .last_pos = keys - 1 };
+        try t.expect(d.selectServed(request, rows, l, stride, 32 * 64) != null);
+        const got = d.selectServed(request, rows, l, stride, 32 * 64).?;
+        try t.expectEqual(stride * 16, got.raw_stride);
+        try t.expectEqual((keys - 1) / 1024 + 1, got.active_subs);
+        try t.expectEqual(keys, got.live_keys);
+        try t.expectEqual([3]u32{ 1, 8, got.active_subs }, got.raw_grid);
+        var visited: u32 = 0;
+        for (0..got.original_chunks) |chunk_| {
+            const chunk: u32 = @intCast(chunk_);
+            const last: u32 = @min(@as(u32, 15), (keys - 1 - chunk * 16384) / 1024);
+            for (0..last + 1) |sub| {
+                try t.expectEqual(visited * 1024, chunk * 16384 + @as(u32, @intCast(sub)) * 1024);
+                visited += 1;
+            }
+            try t.expect(chunk < (chunk + 1) * 16);
+        }
+        try t.expectEqual(got.active_subs, visited);
+    }
+    try t.expect(d.select(.{ .rows = 1, .last_pos = 1048576 }, l, 65, 2048) == null);
+    try t.expect(d.select(.{ .rows = 1, .last_pos = 65536 }, l, 5, 79) == null);
+}
+
+test "depth capacity rounds by original chunks and never exceeds the allocated scratch" {
+    for ([_]struct { keys: usize, raw: u32 }{
+        .{ .keys = 65536, .raw = 64 },   .{ .keys = 65537, .raw = 80 },
+        .{ .keys = 131072, .raw = 128 }, .{ .keys = 1048576, .raw = 1024 },
+    }) |case| {
+        try t.expectEqual(case.raw, d.capacity(case.keys, 2048));
+        try t.expectEqual(@min(case.raw, 64), d.capacity(case.keys, 64));
+    }
+    try t.expectEqual(@as(u32, 0), d.capacity(0, 2048));
+    try t.expectEqual(@as(u32, 0), d.capacity(1048577, 2048));
+}
+
 test "depth raw tiles match main's subchunk boundaries and in-place folds cannot overwrite unread states" {
     for (0..65536) |pos_| {
         const pos: u32 = @intCast(pos_);

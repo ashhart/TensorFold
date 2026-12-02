@@ -11,7 +11,7 @@ const g = contract.gates;
 const Mutation = enum { none, drop_last, empty_fold };
 const frozen = @embedFile("baselines/inkling2_depth_prompt_main.metal.txt");
 const shapes = blk: {
-    const keys = [_]usize{ 1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 7167, 7168, 7169, 8191, 8192, 8193, 16383, 16384, 16385, 32768, 65536 };
+    const keys = [_]usize{ 1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 7167, 7168, 7169, 8191, 8192, 8193, 16383, 16384, 16385, 32768, 65536, 65537, 131071, 131072, 131073, 1048575, 1048576 };
     var result: [keys.len]c.Shape = undefined;
     for (keys, &result) |k, *s| s.* = .{ .rows = 1, .n = 24 * 128, .k = k };
     break :blk result;
@@ -91,15 +91,17 @@ pub const Probe = struct {
         // Gate 1 asks for five rows; this fixed one-row launch plants all three classes in separate heads.
         var s = requested;
         if (fill == .nonfinite) s.rows = 1;
-        if (s.rows != 1 or s.k == 0 or s.k > 65536) return false;
+        if (s.rows != 1 or s.k == 0 or s.k > host.depth.max_context) return false;
         if (!try p.base.prepare(s, fill, seed)) return false;
         const old = try plan.attend(.{ .rows = 1, .last_pos = @intCast(s.k - 1) }, p.base.layer, plan.slotsFor(p.base.layer, s.k), 0);
         if (old.path != .prompt) return error.DepthReferencePathChanged;
-        p.po = try p.rig.scratch(24 * 64 * 128 * 4);
-        p.pml = try p.rig.scratch(24 * 64 * 8);
+        const slots = host.depth.capacity(s.k, host.depth.max_stride);
+        p.po = try p.rig.scratch(24 * slots * 128 * 4);
+        p.pml = try p.rig.scratch(24 * slots * 8);
         if (p.empty) {
             @memset(p.base.kc[0 .. @min(s.k, 1024) * 128], 0x7fc0);
-            @memcpy(p.rig.bytes(p.base.refs[1], p.base.kc.len * 2), std.mem.sliceAsBytes(p.base.kc));
+            const first = std.mem.sliceAsBytes(p.base.kc[0 .. @min(s.k, 1024) * 128]);
+            @memcpy(p.rig.bytes(p.base.refs[1], first.len), first);
         }
         return true;
     }
@@ -107,10 +109,11 @@ pub const Probe = struct {
         const b = &p.base;
         const stride = plan.slotsFor(b.layer, b.shape.k);
         const rows = plan.Rows{ .rows = 1, .last_pos = @intCast(b.shape.k - 1) };
+        const capacity: u32 = @intCast(p.po.buf.length() / (24 * 128 * 4));
         const selected = if (b.shape.k < host.depth.min_context)
-            host.depth.geometry(rows.last_pos, stride, 64)
+            host.depth.geometry(rows.last_pos, stride, capacity)
         else
-            host.depth.selectServed(.{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 }, rows, b.layer, stride, 64);
+            host.depth.selectServed(.{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 }, rows, b.layer, stride, capacity);
         const launch = selected orelse return error.DepthGeometry;
         const pipes = .{ .depth_raw = p.raw, .depth_fold = p.fold, .merge = b.merge };
         const pass = p.rig.begin();
