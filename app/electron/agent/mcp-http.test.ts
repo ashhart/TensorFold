@@ -142,10 +142,10 @@ async function main() {
       mode = failure; const t = direct(); await assert.rejects(t.initialize(), /invalid session|unsupported initialization/); await t.close()
     }
     for (const test of [
-      { mode: 'aggregate-bytes', limits: { maxBytes: 2600 } },
-      { mode: 'aggregate-items', limits: { maxEntries: 4 } },
-      { mode: 'aggregate-schema', limits: { maxCharacters: 2600 } },
-      { mode: 'slow-discovery', limits: { timeoutMs: 55 } },
+      { mode: 'aggregate-bytes', limits: { maxBytes: 2600 }, error: 'MCP discovery exceeded 2600 aggregate response bytes.' },
+      { mode: 'aggregate-items', limits: { maxEntries: 4 }, error: 'MCP discovery exceeded 4 catalogue entries.' },
+      { mode: 'aggregate-schema', limits: { maxCharacters: 2600 }, error: 'MCP discovery exceeded its aggregate schema/description size.' },
+      { mode: 'slow-discovery', limits: { timeoutMs: 55 }, error: 'MCP discovery exceeded its refresh deadline.' },
     ]) {
       mode = test.mode
       const toolPagesBefore = calls.filter((call) => call.rpc?.method === 'tools/list').length
@@ -156,7 +156,7 @@ async function main() {
         await assert.rejects(limited.connect(config.id))
         const runtime = limited.snapshot().servers[0].runtime
         assert.equal(runtime.status, 'error')
-        assert.match(runtime.lastError ?? '', /cancelled|deadline|aggregate/)
+        assert.equal(runtime.lastError, test.error)
         assert.deepEqual(runtime.tools, [], `${test.mode} exposes no partial tools`)
         assert.deepEqual(runtime.resources, [], `${test.mode} exposes no partial resources`)
         assert.deepEqual(runtime.prompts, [], `${test.mode} exposes no partial prompts`)

@@ -8,6 +8,7 @@
   "Local process (stdio)": "स्थानीय प्रक्रिया (stdio)",
   "MCP endpoint URL": "MCP एंडपॉइंट URL",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "सार्वजनिक एंडपॉइंट के लिए HTTPS आवश्यक है। स्थानीय या LAN सर्वर के लिए निजी पहुँच सक्षम करें।",
+  "Re-enter the saved header value before renaming the header.": "हेडर का नाम बदलने से पहले सहेजा गया हेडर मान फिर से दर्ज करें।",
   "Request headers": "अनुरोध के हेडर",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "सहेजे गए हेडर मान छिपे रहते हैं। एंडपॉइंट बदलने के बाद उन्हें फिर से दर्ज करें।"
 }

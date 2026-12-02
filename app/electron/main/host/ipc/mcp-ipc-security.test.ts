@@ -124,7 +124,7 @@ await test('same-destination name-only edits retain credentials without exposing
   const snapshot = await f.invoke('mcp:saveServer', { id: http.id, name: 'Renamed MCP' })
   assert.equal(f.current(http.id)?.name, 'Renamed MCP')
   assert.deepEqual(f.current(http.id)?.headers, http.headers)
-  assert.equal(snapshot.servers[0]?.headers?.Authorization, '[set]')
+  assert.deepEqual(snapshot.servers[0]?.headers, { authorization: '[set]' })
   assert.ok(!JSON.stringify(snapshot).includes('Bearer synthetic-secret'))
 })
 const changes: Array<[string, McpServerConfig, McpServerConfig]> = [

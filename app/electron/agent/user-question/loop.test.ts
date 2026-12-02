@@ -62,9 +62,18 @@ async function scenario(action: 'answer' | 'skip' | 'stop' | 'deadline' | 'deadl
     assert.ok(question, 'the actual native loop must park and persist the structured question')
     assert.equal(requests.length, 1, 'the model is not called again before an explicit answer or skip')
     assert.ok(requests[0].tools.some((tool: any) => tool.function.name === 'ask_user'))
+    if (!deadline) {
+      assert.ok(questionSignal, 'untimed ask_user reaches the question dispatcher')
+      assert.equal(questionTimer, undefined)
+      assert.equal(questionSignal.aborted, false)
+      assert.equal(questionSignal, controller.signal, 'an untimed question uses only the caller signal')
+    }
     if (action === 'answer') await questions.answer({ questionId: question.id, threadId: thread.id, runId: 'run', action: 'answer', answer: 'Use Amber; switch to auto if you want' })
     if (action === 'skip') await questions.answer({ questionId: question.id, threadId: thread.id, runId: 'run', action: 'skip' })
-    if (action === 'stop') controller.abort()
+    if (action === 'stop') {
+      controller.abort()
+      assert.equal(questionSignal?.aborted, true, 'Stop must abort the actual parked question signal')
+    }
     if (deadline) {
       assert.ok(clock && questionTimer && questionSignal)
       assert.notEqual(questionSignal, controller.signal, 'a timed question composes the wall-budget signal')
@@ -72,12 +81,6 @@ async function scenario(action: 'answer' | 'skip' | 'stop' | 'deadline' | 'deadl
       assert.equal(questionSignal.aborted, false)
       clock.expire(questionTimer, action === 'deadline-clock-skew')
       assert.equal(questionSignal.aborted, true, 'expiry must reach the actual parked question signal')
-    }
-    if (!deadline) {
-      assert.ok(questionSignal, 'untimed ask_user reaches the question dispatcher')
-      assert.equal(questionTimer, undefined)
-      assert.equal(questionSignal.aborted, false)
-      assert.equal(questionSignal, controller.signal, 'an untimed question uses only the caller signal')
     }
     await pending
     if (action === 'answer') {
