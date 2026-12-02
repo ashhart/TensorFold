@@ -523,6 +523,8 @@ test "N-link direct configurations reject invalid ports and vias before opening 
     try std.testing.expectError(error.InvalidConfig, memberCount(std.testing.allocator, link));
 }
 
+pub const recording = if (@import("builtin").is_test) @import("mcdma_test.zig").Fake else void;
+
 test {
     _ = @import("mcdma_test.zig");
 }

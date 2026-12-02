@@ -4,6 +4,7 @@ const platform = @import("sys");
 const mtl = @import("metal");
 const fabric = @import("fabric");
 const sources = @import("kernel_sources");
+const failure = @import("peer_failure.zig");
 const settings = @import("tp_settings.zig");
 
 pub const Settings = settings.Settings;
@@ -77,6 +78,13 @@ fn reached(a: u32, b: u32) bool {
 const PairRows = extern struct { width: u32, stride: u32, rank: u32, x: u32, eps: f32, pad0: f32 = 0, pad1: f32 = 0, pad2: f32 = 0 };
 
 pub const Pair = struct {
+    pub const failure_default = error.PairLinkFailed;
+    pub const silent_error = error.PairPeerSilent;
+    pub const quarantine = failure.note;
+    pub const healthSource = failure.health;
+    failure_code: std.atomic.Value(u32) = .init(0),
+    follower_done: std.atomic.Value(bool) = .init(false),
+    peer_probe: ?failure.Probe = null,
     benchmark_group: ?[]const u8 = null,
     benchmark_allocator: ?std.mem.Allocator = null,
     rank: u32,
@@ -122,6 +130,7 @@ pub const Pair = struct {
             .peer = 1 - s.rank,
             .l = l,
             .ep = ep,
+            .peer_probe = failure.probe(ep),
             .rd = rd,
             .win = win,
             .wbuf = try device.bufferNoCopy(win.ptr, win.len, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked),
@@ -252,18 +261,22 @@ pub const Pair = struct {
         var beat = @atomicLoad(u64, p.word64(p.l.flags() + BEAT), .acquire);
         var heard = t0;
         var spins: usize = 0;
+        try failure.check(p);
         while (@atomicLoad(u64, p.word64(off), .acquire) < value) {
+            try failure.check(p);
             if (p.stop.load(.acquire)) return error.PairStopped;
-            if (p.failed.load(.acquire)) return error.PairLinkFailed;
             const t = platform.c.mach_absolute_time();
-            if (bound == .deadline and t -% t0 > cmd_ack_ms * ticks_per_ms) return error.PairPeerSilent;
+            if (bound == .deadline and t -% t0 > cmd_ack_ms * ticks_per_ms) {
+                failure.note(p, error.PairPeerSilent);
+                return error.PairPeerSilent;
+            }
             const now_beat = @atomicLoad(u64, p.word64(p.l.flags() + BEAT), .acquire);
             if (now_beat != beat) {
                 beat = now_beat;
                 heard = t;
             } else if (bound == .peer_alive and beat != 0 and t -% heard > p.silent_ms * ticks_per_ms) {
                 std.log.err("pair rank {d}: the peer's beat stopped {d} s ago (beat {d}): it is gone or its link is wedged; restart both processes", .{ p.rank, p.silent_ms / 1000, beat });
-                p.failed.store(true, .release);
+                failure.note(p, error.PairPeerSilent);
                 return error.PairPeerSilent;
             }
             spins += 1;
@@ -280,14 +293,20 @@ pub const Pair = struct {
         var next_x: u32 = 1;
         var idle: usize = 0;
         var beat_at: u64 = 0;
+        var probe_at: u64 = 0;
         while (!p.stop.load(.acquire)) {
             const now = platform.c.mach_absolute_time();
+            if (now -% probe_at >= 24_000) {
+                probe_at = now;
+                if (failure.poll(p, p.word64(p.l.flags() + FLAG), next_x -% 1)) |err|
+                    std.log.err("pair rank {d}: peer lost: {s}", .{ p.rank, @errorName(err) });
+            }
             if (!p.failed.load(.acquire) and (beat_at == 0 or now -% beat_at > beat_ms * ticks_per_ms)) {
                 beat_at = now;
                 p.beats += 1;
                 p.rd.signal(p.peer, p.l.flags() + BEAT, p.beats) catch |err| {
                     std.log.err("pair rank {d}: beat {d} failed: {s}", .{ p.rank, p.beats, @errorName(err) });
-                    p.failed.store(true, .release);
+                    failure.note(p, err);
                 };
             }
             const posted = @atomicLoad(u32, p.word32(p.l.sync()), .acquire);
@@ -302,7 +321,7 @@ pub const Pair = struct {
             idle = 0;
             if (!p.failed.load(.acquire)) p.ep.writeSignalFrom(p.peer, p.l.send(next_x), p.l.recv(next_x), p.bytes[next_x % JOBS], p.l.flags() + FLAG, next_x) catch |err| {
                 std.log.err("pair rank {d}: exchange {d} failed: {s}", .{ p.rank, next_x, @errorName(err) });
-                p.failed.store(true, .release);
+                failure.note(p, err);
             };
             if (p.failed.load(.acquire)) @atomicStore(u64, p.word64(p.l.flags() + FLAG), next_x, .release);
             next_x +%= 1;

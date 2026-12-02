@@ -2,23 +2,24 @@
 const std = @import("std");
 const fabric = @import("fabric");
 const stats = @import("tp_sync_stats.zig");
+const failure = @import("../../core/peer_failure.zig");
 pub const Clock = struct {
     pub const now = fabric.words.checkedNowNs;
     pub const pause = fabric.words.pause;
 };
 
 pub fn cut(t: anytype, enc: anytype, job: anytype, flag: usize, value: u64) !void {
-    try t.sync.check();
-    if (t.failed.load(.acquire)) return error.TpLinkFailed;
     return cutInner(t, enc, job, flag, value) catch |err| {
         t.sync.failure = err;
-        t.failed.store(true, .release);
+        failure.note(t, err);
         std.log.warn("TP host synchronization refused: {s}", .{@errorName(err)});
         return err;
     };
 }
 
 fn cutInner(t: anytype, enc: anytype, job: anytype, flag: usize, value: u64) !void {
+    try failure.check(t);
+    try t.sync.check();
     const Timer = @TypeOf(t.sync).Timer;
     var span = stats.Span.begin(Timer, t.stats);
     const mode = enc.dispatchType();
@@ -64,6 +65,9 @@ pub fn prepareDrop(t: anytype, objects: anytype, queue: anytype) bool {
     if (t.sync.drop_ready) return true;
     // Teardown may drain a failed session, but it may never release an incomplete producer or registered source.
     t.sync.failure = null;
+    const guard = t.sync.guard;
+    t.sync.guard = null;
+    defer t.sync.guard = guard;
     objects.drainUsing(&t.sync) catch {
         t.sync.abandoned = true;
         return false;
