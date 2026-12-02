@@ -426,6 +426,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Prompt cache: a state the disk tier recalls within `min_gap` under the rewind point becomes the rewind state, so the store no longer keeps a second copy of the rewind beside it (about 684 MiB less in the RAM tier per rewind turn at 21k tokens, same replies) (#5738).
 
+- CUDA: Ripple-65B-Preview (ricursive) takes the publisher's DFlash2 drafter (`ricursiveAI/Ripple-65B-Preview-DFlash2`) with `--drafter`, with drafted replies equal to plain ones; several streams' shared rounds are priced by times taken at load, and structured output (`response_format`) and forced tool calls are served with the drafter as without it (#2475, fixes #2474). Thanks to @jrb-ai.
+
+- Ripple-65B-Preview on CUDA serves structured output (`response_format`) and forced tool calls (`tool_choice` `"required"` or a named function): a grammar's rows are drawn on the GPU from a copy with the disallowed tokens at -inf, by the same draw and argmax kernels, and logprob rows read the unmasked logits; a request with no grammar runs the launches it ran before (#5363, fixes #5252). Thanks to @jrb-ai.
+
 
 ## 1.3.7
 
