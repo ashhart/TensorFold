@@ -1,11 +1,10 @@
 //! Inkling 2's short convolutions, their rewind and the router's picks on HIP (zig/kernels/hip/inkling2/conv.hip).
 const std = @import("std");
 const hip = @import("hip");
-const dense = @import("inkling2_dense_hip");
-const config = dense.config;
+const config = @import("inkling2_family").config;
 
 /// Most rows a conv or route call takes: the CUDA engine's 2,048-row prompt chunk.
-pub const max_rows = dense.max_rows;
+pub const max_rows = 2048;
 /// Sites a conv launch takes: a layer's k and v convs, or one attention or MLP conv.
 pub const max_sites = 2;
 /// Rows a conv block walks in order; a later block recomputes the three inputs before its first row.
