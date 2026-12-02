@@ -207,6 +207,7 @@ struct ErgoQkRopeParams {
     uint  use_rope;      // 1 for local layers ((l+1)%4 != 0), 0 for global NoPE layers
     uint  ring_size;     // 512 for local sliding-window ring buffer, 0 for linear global cache
     float eps;           // 1e-12
+    float qk_scale;      // global layers: bf16(sqrt(global_attention_scale)), Q and K each times it in bf16; 0: none
 };
 
 kernel void ergo_qk_norm_interleaved_rope(
@@ -250,15 +251,14 @@ kernel void ergo_qk_norm_interleaved_rope(
             float b = float(bfloat(float(src[2u * i + 1u]) * inv * q_norm[2u * i + 1u]));
             if (p.use_rope != 0u) {
                 float angle = pos * inv_freq[i];
-                float c = cos(angle);
-                float s = sin(angle);
+                float c = float(bfloat(cos(angle))), s = float(bfloat(sin(angle))); // bf16, as the reference
                 float ra = a * c - b * s;
                 float rb = a * s + b * c;
                 a = ra;
                 b = rb;
             }
-            dst[2u * i]      = bfloat(a);
-            dst[2u * i + 1u] = bfloat(b);
+            dst[2u * i]      = p.qk_scale != 0.0f ? bfloat(float(bfloat(a)) * p.qk_scale) : bfloat(a);
+            dst[2u * i + 1u] = p.qk_scale != 0.0f ? bfloat(float(bfloat(b)) * p.qk_scale) : bfloat(b);
         }
         return;
     }
@@ -289,15 +289,14 @@ kernel void ergo_qk_norm_interleaved_rope(
         float b = float(bfloat(float(k_src[2u * i + 1u]) * inv * k_norm[2u * i + 1u]));
         if (p.use_rope != 0u) {
             float angle = pos * inv_freq[i];
-            float c = cos(angle);
-            float s = sin(angle);
+            float c = float(bfloat(cos(angle))), s = float(bfloat(sin(angle))); // bf16, as the reference
             float ra = a * c - b * s;
             float rb = a * s + b * c;
             a = ra;
             b = rb;
         }
-        k_dst[2u * i]      = bfloat(a);
-        k_dst[2u * i + 1u] = bfloat(b);
+        k_dst[2u * i]      = p.qk_scale != 0.0f ? bfloat(float(bfloat(a)) * p.qk_scale) : bfloat(a);
+        k_dst[2u * i + 1u] = p.qk_scale != 0.0f ? bfloat(float(bfloat(b)) * p.qk_scale) : bfloat(b);
         v_dst[2u * i]      = v_src[2u * i];
         v_dst[2u * i + 1u] = v_src[2u * i + 1u];
     }
@@ -519,7 +518,7 @@ kernel void ergo_sigmoid_topk_router(
         device float* w_dst  = out_weights + ulong(row) * p.top_k;
         for (uint k = 0u; k < p.top_k; ++k) {
             id_dst[k] = sel_idx[k];
-            w_dst[k]  = sel_prob[k] * scale;
+            w_dst[k]  = float(bfloat(sel_prob[k] * scale)); // to bf16 and back, as the reference (:405)
         }
     }
 }
