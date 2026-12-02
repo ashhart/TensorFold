@@ -155,7 +155,7 @@ test "switch: keys gate it (no key, read scope), an admin key switches, and keye
     const a = arena.allocator();
     var sw: model_switch.Switch = undefined;
     const key_path = try std.fmt.allocPrint(a, "{s}/keys", .{fx.root});
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = key_path, .data = "app[inference]: infer-secret\nops[admin]: admin-secret\n" });
+    try fixture.writeKeyFile(gpa, io, key_path, "app[inference]: infer-secret\nops[admin]: admin-secret\n");
     var args: cli.Args = .{ .api_key_file = key_path };
     args.no_drafts = true;
     args.keep_warm = 0;
@@ -233,7 +233,7 @@ test "switch: while one runs, a second switch is a 409 and inference is a 503 en
     try t.expectEqualStrings("BBBBBB", messageContent(a, after.body).?);
 }
 
-test "switch: an in-flight reply finishes before the unload, and a straggler ends \"cancelled by model switch\"" {
+test "switch: an in-flight reply finishes before the unload, and a straggler past the deadline never halts A" {
     const gpa = t.allocator;
     const io = t.io;
     var tmp = t.tmpDir(.{});
@@ -279,13 +279,23 @@ test "switch: an in-flight reply finishes before the unload, and a straggler end
         const started = std.Io.Clock.awake.now(io);
         const reply = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
         const spent = started.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds();
-        bg.join();
-        try expectStatus(reply, 200);
+        try expectStatus(reply, 503);
+        try t.expect(std.mem.indexOf(u8, reply.body, "\"code\": \"switch_drain_timeout\"") != null);
         try t.expect(spent >= std.time.ns_per_s); // the deadline bounded the wait, it did not skip it
-        try t.expect(!slow.failed);
-        try t.expectEqualStrings(model_switch.cancel_reason, errorMessage(a, slow.reply.?.body) orelse "");
-        try t.expect(fx.b.halts.load(.acquire) >= 1);
+        // a straggler past the deadline never halts the live engine: B keeps serving and the state is clean
+        try t.expectEqual(@as(u32, 0), fx.b.halts.load(.acquire));
         try t.expectEqual(model_switch.State.ready, sw.state.load(.acquire));
+        try t.expectEqualStrings("", sw.problem);
+        try t.expect(sw.cooldown_until_ns.load(.acquire) > 0);
+        const health = try request(a, io, srv.port, "GET", "/health", "", "");
+        try expectStatus(health, 200);
+        try t.expect(std.mem.indexOf(u8, health.body, "\"problem\"") == null);
+        fx.b.release.store(true, .release);
+        bg.join();
+        try t.expect(!slow.failed);
+        try expectStatus(slow.reply.?, 200); // the held reply finished on its own
+        try t.expect(std.mem.indexOf(u8, slow.reply.?.body, "cancelled by model switch") == null);
+        try t.expectEqual(@as(u32, 0), fx.b.halts.load(.acquire));
     }
 }
 
@@ -399,7 +409,7 @@ test "switch: a load failure fails closed and keeps the server diagnosable" {
     const health = try request(a, io, srv.port, "GET", "/health", "", "");
     try expectStatus(health, 503);
     try t.expect(std.mem.indexOf(u8, health.body, "shard is missing") != null);
-    try t.expectEqual(@as(u8, 255), srv.code.*);
+    try t.expectEqual(@as(u8, 255), srv.code.load(.acquire));
 
     const retried = try request(a, io, srv.port, "POST", "/v1/switch", try switchBody(a, b_dir), "");
     try expectStatus(retried, 200);

@@ -36,14 +36,11 @@ pub const State = enum(u8) {
     switch_failed,
 };
 
-/// The words a straggler's reply ends with at the drain's deadline.
-pub const cancel_reason = "cancelled by model switch";
+/// The default drain window a switch waits for in-flight replies before it gives up without touching the engine.
 pub const default_drain_s: u64 = 120;
 /// The ceiling `TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` enforces at startup; `settle` never waits past it.
 pub const max_drain_s: u64 = 600;
 pub const max_model_bytes: usize = 4096;
-/// The drain's straggler polls after the halt, as the restart drain's 100 × 20 ms.
-const straggler_polls: u32 = 100;
 
 /// A sequence's own readings, published with its outcome and kept across a retry.
 pub const Readings = struct {
@@ -115,7 +112,7 @@ pub const Switch = struct {
 };
 
 fn setState(sw: *Switch, s: State) void {
-    sw.state.store(s, .release);
+    sw.state.store(s, .seq_cst);
     if (sw.history_len < sw.history.len) {
         sw.history[sw.history_len] = s;
         sw.history_len += 1;
@@ -140,8 +137,12 @@ pub fn utf8Cut(text: []const u8, max: usize) usize {
 pub fn escapeLog(a: Allocator, text: []const u8) []const u8 {
     const cap = 512;
     var out: std.ArrayList(u8) = .empty;
+    var truncated = false;
     for (text) |ch| {
-        if (out.items.len >= cap) break;
+        if (out.items.len >= cap) {
+            truncated = true;
+            break;
+        }
         switch (ch) {
             '\n' => out.appendSlice(a, "\\n") catch return "<unprintable>",
             '\r' => out.appendSlice(a, "\\r") catch return "<unprintable>",
@@ -157,7 +158,7 @@ pub fn escapeLog(a: Allocator, text: []const u8) []const u8 {
             else => out.append(a, ch) catch return "<unprintable>",
         }
     }
-    if (text.len > cap) out.appendSlice(a, "...") catch {};
+    if (truncated) out.appendSlice(a, "...") catch {};
     return out.items;
 }
 
@@ -171,7 +172,7 @@ fn failState(srv: *Server, sw: *Switch, s: State, text: []const u8) void {
 
 /// Whether the server is between models: the gate refuses inference, and status reads skip the engine.
 pub fn switching(sw: *const Switch) bool {
-    return sw.state.load(.acquire) != .ready;
+    return sw.state.load(.seq_cst) != .ready;
 }
 
 /// What an unlisted target is refused with: one refusal for every case, so it is never a filesystem oracle.
@@ -295,17 +296,17 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, raw: []const u8) void {
     setState(sw, .draining);
     const drain = drainInFlight(srv, sw);
     if (!drain.clear) {
-        // A was never torn down, so it keeps serving: publish ready again and cool down before another attempt
+        // nothing was halted or torn down: A genuinely keeps serving, so publish ready with no problem and cool down
         const cooldown_ns = @as(i64, @intCast(sw.drain_s)) * std.time.ns_per_s;
         sw.cooldown_until_ns.store(@intCast(std.Io.Clock.awake.now(srv.io).toNanoseconds() + cooldown_ns), .release);
         sw.mutex.lockUncancelable(srv.io);
         sw.readings = .{};
         sw.plan = null;
-        setProblem(sw, "the drain deadline passed with a reply still in progress: the engine was halted, the current model keeps serving, and no switch starts again until the cooldown ends");
+        setProblem(sw, "");
         setState(sw, .ready);
         sw.mutex.unlock(srv.io);
         log.line("switch: refused (switch_drain_timeout): cooling down for {d} s", .{sw.drain_s});
-        return fail(conn, a, 503, sw.problem, "switch_drain_timeout");
+        return fail(conn, a, 503, "the drain deadline passed with a reply still in progress: the engine keeps serving, and no switch starts again until the cooldown ends", "switch_drain_timeout");
     }
     if (srv.draining.load(.seq_cst)) return refuse(conn, a, sw, srv, .switch_failed, "the server stopped during the switch: the candidate was not loaded", "server_restarting");
     beginReadings(sw, srv);
@@ -369,21 +370,17 @@ fn requestModel(a: Allocator, raw: []const u8) Wanted {
     return .{ .ok = m.string };
 }
 
-/// The drain's outcome: clear is false when a reply outlived the deadline and the halt left it running.
-const Drain = struct { clear: bool, halted: bool };
+/// The drain's outcome: clear is false when a reply outlived the deadline, and the engine was left untouched.
+const Drain = struct { clear: bool };
 
 fn drainInFlight(srv: *Server, sw: *Switch) Drain {
     const io = srv.io;
     const deadline = @as(i96, @intCast(sw.drain_s)) * std.time.ns_per_s + std.Io.Clock.awake.now(io).toNanoseconds();
     while (inFlight(srv) > 0 and std.Io.Clock.awake.now(io).toNanoseconds() < deadline)
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
-    if (inFlight(srv) == 0) return .{ .clear = true, .halted = false };
-    log.line("switch: drain deadline with {d} reply(s) in progress: they end \"{s}\"", .{ inFlight(srv), cancel_reason });
-    if (srv.idle_manager) |m| idle_unload.haltHeld(m, cancel_reason) else if (sw.re.halt_held) |h| h(sw.re.ctx, cancel_reason);
-    var waited: u32 = 0;
-    while (inFlight(srv) > 0 and waited < straggler_polls) : (waited += 1)
-        std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
-    return .{ .clear = inFlight(srv) == 0, .halted = true };
+    const idle = inFlight(srv) == 0;
+    if (!idle) log.line("switch: drain deadline with {d} reply(s) in progress: the engine keeps serving and no switch starts", .{inFlight(srv)});
+    return .{ .clear = idle };
 }
 
 fn inFlight(srv: *Server) u32 {
@@ -459,7 +456,13 @@ fn openCandidate(srv: *Server, sw: *Switch, stage: *stage_mod.Stage, a: Allocato
         idle_unload.reloadAt(m, srv, a, g.dir, g.model_type, why, .{ .ctx = @ptrCast(&vc), .check = verify }, &outcome) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EngineOpenFailed => return error.LoadFailed,
-            error.ReloadFailed => return if (sw.state.load(.acquire) == .verifying) error.VerifyFailed else error.LoadFailed,
+            error.ReloadFailed => {
+                if (sw.state.load(.acquire) == .verifying) {
+                    why.* = "the candidate opened but did not pass VERIFYING (its text identity or name no longer matches): nothing was published";
+                    return error.VerifyFailed;
+                }
+                return error.LoadFailed;
+            },
         };
         if (outcome != .opened) return error.AlreadyResident; // a concurrent reload won: this switch does not relabel it
         return null;
