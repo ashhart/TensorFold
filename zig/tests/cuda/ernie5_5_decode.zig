@@ -1,0 +1,135 @@
+//! `ernie5_5-decode`: the lane core's round loop on the ERNIE backend at one rank, greedy and sampled, alone or four.
+const std = @import("std");
+const cuda = @import("cuda");
+const lanes = @import("lanes");
+const ernie = @import("ernie5_5");
+const check = @import("check.zig");
+
+/// The first GPU gate's folder (ernie5_5-model's): HCA, HCA and DSA, each dense, vocab 2,048, one tap, decisive.
+const edits = [_]ernie.load.config_edit.Edit{
+    .{ "num_hidden_layers", "3" },         .{ "compress_ratios", "[128, 128, -2]" },
+    .{ "first_k_dense_replace", "3" },     .{ "vocab_size", "2048" },
+    .{ "dspark_target_layer_ids", "[2]" },
+};
+const dir = ".zig-cache/tmp/ernie5_5-decode";
+const drawn = 12;
+const sampled: lanes.Sampling = .{ .seed = 7, .temperature = 0.8, .top_k = 20, .top_p = 0.95 };
+
+const Case = struct { prompt: []const u32, sampling: ?lanes.Sampling = null };
+
+/// Cases admitted together into one lane engine on the backend, run to the end: each stream's emitted tokens.
+fn lanesRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, cases: []const Case) ![][]u32 {
+    var cfg = try lanes.Config.init(gpa, kb.facts(), 1, 0);
+    defer cfg.deinit(gpa);
+    var clock: lanes.fake.FixedClock = .{};
+    var engine = lanes.Engine.init(gpa, &cfg, kb.backend(), clock.clock());
+    defer engine.deinit();
+    const streams = try gpa.alloc(lanes.Stream, cases.len);
+    defer gpa.free(streams);
+    for (cases, streams) |c, *s| s.* = try lanes.Stream.init(gpa, .{ .id = "e", .prompt = c.prompt, .max_new = drawn, .sampling = c.sampling, .drafts = false });
+    defer for (streams) |*s| s.deinit(gpa);
+    for (streams) |*s| try engine.addStream(s);
+    while (engine.activeCount() > 0) try engine.step();
+    const out = try gpa.alloc([]u32, cases.len);
+    for (out, streams) |*o, *s| o.* = try gpa.dupe(u32, s.emitted());
+    return out;
+}
+
+/// One stream: its prompt in the server's prefill steps of `max_rows` (null: addStream), a kept state when `saved`.
+fn oneRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, c: Case, max_rows: ?u32, saved: ?*anyopaque) !struct { out: []u32, failed: bool, cached: u32 } {
+    var cfg = try lanes.Config.init(gpa, kb.facts(), 1, 0);
+    defer cfg.deinit(gpa);
+    var clock: lanes.fake.FixedClock = .{};
+    var engine = lanes.Engine.init(gpa, &cfg, kb.backend(), clock.clock());
+    defer engine.deinit();
+    var s = try lanes.Stream.init(gpa, .{ .id = "e", .prompt = c.prompt, .max_new = drawn, .sampling = c.sampling, .drafts = false, .reuse = .{ .saved = saved, .at = if (saved != null) 1000 else 0 } });
+    defer s.deinit(gpa);
+    if (max_rows) |rows| {
+        var first = true;
+        while (!try engine.fillStreamCommitted(&s, first, null, rows)) first = false;
+    } else try engine.addStream(&s);
+    while (engine.activeCount() > 0) try engine.step();
+    return .{ .out = try gpa.dupe(u32, s.emitted()), .failed = s.reuse_failed, .cached = s.cached };
+}
+
+/// The model's own greedy draws after `ids`, outside the lane core.
+fn greedy(a: std.mem.Allocator, m: *ernie.model.Model, ids: []const u32) ![]u32 {
+    var st = try m.open();
+    defer m.close(&st);
+    try m.feed(&st, ids);
+    const logits = try a.alloc(f32, m.w.config.vocab);
+    const out = try a.alloc(u32, drawn);
+    for (out, 0..) |*t, i| {
+        try m.readLogits(logits);
+        var best: u32 = 0;
+        for (logits, 0..) |v, j| if (v > logits[best]) {
+            best = @intCast(j);
+        };
+        t.* = best;
+        if (i + 1 < out.len) try m.feed(&st, &.{best});
+    }
+    return out;
+}
+
+pub fn run(gpu: check.Gpu) !void {
+    var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+    cwd.deleteTree(gpu.io, dir) catch {};
+    defer cwd.deleteTree(gpu.io, dir) catch {};
+    var folder = try cwd.createDirPathOpen(gpu.io, dir, .{});
+    try ernie.load.fixture.write(gpu.gpa, gpu.io, folder, try ernie.load.config_edit.edited(a, &edits), true);
+    folder.close(gpu.io);
+    var w = try ernie.weights.load(gpu.gpa, gpu.io, gpu.d, dir, null);
+    defer w.deinit();
+    var k = try ernie.model.Kernels.load(gpu.d, (try gpu.ctx.capability()) / 10);
+    defer k.unload();
+    var s = try cuda.Stream.init(gpu.d, false);
+    defer s.deinit();
+    var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, 256, 4096, false);
+    defer m.deinit();
+    var kb = try ernie.backend.Ernie.init(gpu.gpa, &m, 4);
+    defer kb.deinit();
+    // the same backend on two virtual ranks (#3476: the ranks equal the unsplit run, greedy and sampled)
+    var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, 256, 4096, true);
+    defer mv.deinit();
+    var kv = try ernie.backend.Ernie.init(gpu.gpa, &mv, 4);
+    defer kv.deinit();
+
+    // two prompts: one past DSA's first choosing row (2,176), one inside the first windows
+    var prng = std.Random.DefaultPrng.init(0x6465_636f);
+    const long = try a.alloc(u32, 2400);
+    for (long) |*x| x.* = prng.random().uintLessThan(u32, w.config.vocab);
+    const short = try a.alloc(u32, 300);
+    for (short) |*x| x.* = prng.random().uintLessThan(u32, w.config.vocab);
+
+    const want = try greedy(a, &m, long);
+    const plain = (try lanesRun(a, &kb, &.{.{ .prompt = long }}))[0];
+    try check.expect(std.mem.eql(u32, want, plain), "ernie5_5-decode: the lane core's greedy draws {any} differ from the model's {any}", .{ plain, want });
+    const s1 = (try lanesRun(a, &kb, &.{.{ .prompt = long, .sampling = sampled }}))[0];
+    const s2 = (try lanesRun(a, &kb, &.{.{ .prompt = long, .sampling = sampled }}))[0];
+    try check.expect(std.mem.eql(u32, s1, s2), "ernie5_5-decode: two sampled runs differ: {any} and {any}", .{ s1, s2 });
+    // the draws carry content: greedy steps through ids, and sampling leaves the greedy path somewhere
+    try check.expect(plain[0] != plain[drawn - 1], "ernie5_5-decode: the greedy draws stay at {d}", .{plain[0]});
+    try check.expect(!std.mem.eql(u32, s1, plain), "ernie5_5-decode: the sampled draws are the greedy ones", .{});
+    const cases = [_]Case{ .{ .prompt = long }, .{ .prompt = long, .sampling = sampled }, .{ .prompt = short }, .{ .prompt = short, .sampling = sampled } };
+    const together = try lanesRun(a, &kb, &cases);
+    var differ: usize = 0;
+    for (cases, together) |c, t| {
+        const alone = (try lanesRun(a, &kb, &.{c}))[0];
+        differ += @intFromBool(!std.mem.eql(u32, alone, t));
+    }
+    std.debug.print("ernie5_5-decode: greedy {any}; sampled {any}; four together {any} {any} {any} {any}\n", .{ plain, s1, together[0], together[1], together[2], together[3] });
+    try check.expect(differ == 0, "ernie5_5-decode: {d} of 4 streams run together differ from their runs alone", .{differ});
+    // the server's prefill steps, 100 prompt rows a chunk, then a kept state that cannot be restored (no snapshots)
+    const stepped = try oneRun(a, &kb, .{ .prompt = long }, 100, null);
+    try check.expect(std.mem.eql(u32, stepped.out, plain), "ernie5_5-decode: the prompt in prefill steps draws {any}, not {any}", .{ stepped.out, plain });
+    var dummy: u8 = 0;
+    const resumed = try oneRun(a, &kb, .{ .prompt = long, .sampling = sampled }, null, &dummy);
+    try check.expect(resumed.failed and resumed.cached == 0 and std.mem.eql(u32, resumed.out, s1), "ernie5_5-decode: a kept state: failed {}, cached {d}, draws {any}", .{ resumed.failed, resumed.cached, resumed.out });
+    const vg = (try lanesRun(a, &kv, &.{.{ .prompt = long }}))[0];
+    const vs = (try lanesRun(a, &kv, &.{.{ .prompt = long, .sampling = sampled }}))[0];
+    try check.expect(std.mem.eql(u32, vg, plain) and std.mem.eql(u32, vs, s1), "ernie5_5-decode: two virtual ranks draw greedy {any} and sampled {any}", .{ vg, vs });
+    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], dense, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the prompt in prefill steps of 100 rows draws the same, and a kept state is refilled from 0 (reuse_failed) to the same draws", .{ w.config.vocab, drawn });
+}
