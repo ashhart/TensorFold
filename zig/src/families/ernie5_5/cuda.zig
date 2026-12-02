@@ -1,9 +1,14 @@
-//! ERNIE 5.5 on CUDA: config and weight map, the synthetic fill, the kernels.
+//! ERNIE 5.5 on CUDA: config and weight map, the model folder and its synthetic fixture, the kernels.
 pub const config = @import("config.zig");
 pub const names = @import("names.zig");
 pub const synth = @import("synth.zig");
+pub const load = @import("load.zig");
 pub const head_cuda = @import("cuda_head.zig");
 pub const hca_cuda = @import("cuda_hca.zig");
 pub const index_cuda = @import("cuda_index.zig");
 pub const mhc_cuda = @import("cuda_mhc.zig");
 pub const moe_cuda = @import("cuda_moe.zig");
+
+test {
+    _ = @import("load_test.zig");
+}
