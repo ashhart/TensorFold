@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: a streamed GLM tool call's header is sent only after its whole envelope parses, so a malformed call can no longer reach the client as raw text after a header delta; non-streamed replies are unchanged (refs #6031).
+
 - Flash Next on Metal: a patched kernel variant found again no longer takes run-arena memory, so the arena stays flat over long runs instead of growing about 3 MB a request; output is unchanged (#5857). Thanks to @mgoldwasser.
 
 - Prompt cache: GLM on CUDA with shared KV pages can keep its prompt pages on disk per page (`TF_KV_PAGE_DISK=1`, off by default), keyed by checkpoint, profile, build and arithmetic; with the switch off nothing changes.
