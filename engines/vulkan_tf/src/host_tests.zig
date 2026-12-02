@@ -22,6 +22,7 @@ test {
     _ = @import("kernels_pack.zig");
     _ = @import("main.zig");
     _ = @import("model.zig");
+    _ = @import("model_test.zig");
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");
