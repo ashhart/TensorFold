@@ -266,6 +266,7 @@ const Builder = struct {
             first += run.linear.n;
         }
         var fused = runs[0].linear;
+        fused.bytes = false;
         fused.n = first;
         fused.gn = 0;
         for (runs) |run| fused.gn += run.linear.gn;
@@ -489,11 +490,11 @@ pub fn laneOrder(a: std.mem.Allocator, device: mtl.Device, layers: []const Layer
     if (jobs.items.len > 0) try lane.regOrder(device, jobs.items);
 }
 
-/// 4-, 5-, and 6-bit g64 matrices take the reg kernel; other widths keep lane_projection.weight_layout.
+/// Packed 4-, 5-, and 6-bit g64 matrices take the reg kernel; byte codes and other widths keep their layout.
 fn regJobs(a: std.mem.Allocator, jobs: *std.ArrayList(lane.Order), p: Linear) std.mem.Allocator.Error!void {
     for (p.runs) |r| try regJobs(a, jobs, r.linear);
     const reg_bits = p.bits == 4 or p.bits == 5 or p.bits == 6;
-    if (p.runs.len == 0 and !p.plain and reg_bits and p.group == 64 and p.n % 32 == 0) try jobs.append(a, .{ .w = .{ .buf = p.words.buffer, .off = p.words.offset }, .n = p.n, .k = p.k, .bits = p.bits });
+    if (p.runs.len == 0 and !p.bytes and !p.plain and reg_bits and p.group == 64 and p.n % 32 == 0) try jobs.append(a, .{ .w = .{ .buf = p.words.buffer, .off = p.words.offset }, .n = p.n, .k = p.k, .bits = p.bits });
 }
 
 /// A borrowed quantized tensor as the row kernels' matrix.
@@ -530,4 +531,16 @@ test "A_log loads in bf16 or in f32, as mlx-vlm conversions store it, and refuse
     t.dtype = .f32;
     t.bytes = 32 * 4;
     try std.testing.expectError(error.BadNativeTensor, decayLog(t, &.{48}));
+}
+
+test "byte-code matrices avoid register ordering; lane matrices remain its control" {
+    var jobs: std.ArrayList(lane.Order) = .empty;
+    defer jobs.deinit(std.testing.allocator);
+    const bytes: Linear = .{ .words = .{ .buffer = undefined }, .pairs = .{ .buffer = undefined }, .n = 32, .k = 64, .tile = 32, .slices = 1, .bits = 5, .group = 64, .bytes = true };
+    try regJobs(std.testing.allocator, &jobs, bytes);
+    try std.testing.expectEqual(@as(usize, 0), jobs.items.len);
+    var lanes = bytes;
+    lanes.bytes = false;
+    try regJobs(std.testing.allocator, &jobs, lanes);
+    try std.testing.expectEqual(@as(usize, 1), jobs.items.len);
 }
