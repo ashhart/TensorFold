@@ -43,6 +43,8 @@ from . import (
     server_fleet,
     server_lessons,
     server_living,
+    server_myelin_hive,
+    server_myelin_synth,
     server_page,
     server_relay,
     server_security,
@@ -537,7 +539,9 @@ def create_app(*, settings: settings_mod.Settings | None = None, engine: Engine 
     server_connect.install(app, eng, s, token)
     server_fleet.install(app, eng, engine_info, fleet_body, machine, peers, run_checks, s, token, used)
     server_storage.install(app, catalog_repos, gate, in_use)
-    server_relay.install(app, proxy)
+    server_relay.install(app, proxy, _engine_key_given)
+    server_myelin_synth.install(app, s, eng)
+    server_myelin_hive.install(app, s, eng, peers)
     server_living.install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gate, launch, looked_for_base, no_store, peers, run_chore, runner, served_copy, served_name, settled, teacher, view_cookie, wait_running)
     server_lessons.install(app, cat, chore, chore_cancel, chore_lock, copy_name, creating, eng, gate, launch, lesson_target, run_chore, s, served_copy, teacher, wait_running)
     server_page.install(app)

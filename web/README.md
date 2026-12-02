@@ -50,7 +50,8 @@ usual places):
 - `capabilities --json`: the families and formats it serves on this chip, the `serve` flags;
 - `info <model>`: a downloaded checkpoint's weights, memory floor and context;
 - `serve <model> --host … --port …` with `--context`, `--thinking`/`--no-thinking`, `--slide` for a copy that learns,
-  `--cortheon` when Settings' Web research is on (off by default), and the API key through `TENSORFOLD_API_KEY` (never on the command line); the startup lines are read for the admitted
+  `--cortheon` when Settings' Web research is on (off by default), `--myelin` when Settings' Myelin kernel search is on
+  (off by default; see [Myelin in TensorFold Web](../docs/myelin-web.md)), and the API key through `TENSORFOLD_API_KEY` (never on the command line); the startup lines are read for the admitted
   context, the load time and the CUDA sizing.
 
 Its HTTP API: `/health`, `/metrics`, `/v1/models`, `/v1/chat/completions` (streamed, with the `tensorfold` and
