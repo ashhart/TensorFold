@@ -3,7 +3,7 @@
 Drop-in replacement for `mlx_lm` backed directly by `libmlxtf.dylib` (Zig + handwritten Metal):
   - Zero Apple MLX imported or required
   - Universal Apple Silicon M1 through M5 (auto-selects M5 tensor ops or M1-M4 simdgroup GEMM)
-  - Supports Native TFQ3 (3/3.5/4/5-bit + built-in Metal GPU quantizer), MLX Affine (2..8-bit, g32/64/128,
+  - Supports Native TFQ (3/3.5/4/5-bit + built-in Metal GPU quantizer), MLX Affine (2..8-bit, g32/64/128,
     mixed precision), and Lossless BF16/FP16
   - Supports Qwen3.5/3.8 (Dense & MoE), Qwen2/2.5/3 (Dense & MoE), Llama 3/3.1/3.2/3.3, Mistral/Mixtral,
     Gemma 2/3/4, DeepSeek-V2/V3/R1/V3.2 (MLA), GLM-4/4.5/4.7/5, LiquidAI LFM2/LFM2.5/LFM2-MoE,
@@ -411,7 +411,7 @@ class MlxTfModel:
         max_context: int = 8192,
         max_streams: int = 16,
         force_simd: bool = False,
-        keep_bf16: bool = False,
+        keep_bf16: bool = True,
     ):
         self._lib = _load_dylib()
         self.model_dir = model_dir
@@ -477,7 +477,7 @@ def load(
     max_context: int = 8192,
     max_streams: int = 16,
     force_simd: bool = False,
-    keep_bf16: bool = False,
+    keep_bf16: bool = True,
     allow_download: bool = True,
 ) -> tuple[MlxTfModel, MlxTfTokenizer]:
     """Drop-in replacement for `mlx_lm.load(...)` with zero Apple MLX dependency."""
@@ -745,17 +745,17 @@ def convert(
     q_group_size: int = 64,
     bits: Optional[int] = None,
     group_size: Optional[int] = None,
-    format: str = "affine",
+    format: str = "tfq",
     profile: str = "",
     head_bits: int = 0,
     quantize_head: bool = True,
 ) -> str:
-    """Quantize a raw HuggingFace BF16/FP16/F32 checkpoint to MLX affine (2..8-bit) or Native TFQ3 (3/3.5/4/5-bit) on disk (zero Apple MLX)."""
+    """Quantize a raw HuggingFace BF16/FP16/F32 checkpoint to MLX affine (2..8-bit) or Native TFQ (3/3.5/4/5-bit) on disk (zero Apple MLX)."""
     lib = _load_dylib()
     src = resolve_model_path(hf_path)
     dst = os.path.abspath(os.path.expanduser(mlx_path))
     b = bits if bits is not None else q_bits
-    if format == "tfq3":
+    if format in ("tfq", "tfq3"):
         rc = lib.mlxtf_convert_tfq3(
             src.encode("utf-8"),
             dst.encode("utf-8"),
