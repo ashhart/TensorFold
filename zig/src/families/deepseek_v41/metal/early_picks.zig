@@ -18,7 +18,7 @@ pub const Row = extern struct {
     sampled: u32 = 0,
     top_k: u32 = 0,
     top_p: f32 = 1,
-    min_p: f32 = 0,
+    min_log: f32 = -std.math.inf(f32),
     pad: u32 = 0,
 
     pub fn of(smp: ?lanes.Sampling, draw: u64) Row {
@@ -30,7 +30,7 @@ pub const Row = extern struct {
             .sampled = 1,
             .top_k = s.top_k,
             .top_p = @floatCast(s.top_p),
-            .min_p = @floatCast(s.min_p),
+            .min_log = @floatCast(s.minLog()),
         };
     }
 };
@@ -132,6 +132,12 @@ test "the keyed pick races only rows the host races" {
     try std.testing.expect(!raced(.{ .seed = 1, .temperature = 1.0, .top_k = 0, .top_p = 1.0, .min_p = 0.05 }, 1000));
     try std.testing.expect(!raced(.{ .seed = 1, .temperature = 0, .top_k = 0, .top_p = 1.0 }, 1000));
     try std.testing.expect(supported(.{ .seed = 1, .temperature = 0.8, .top_k = 20, .top_p = 0.95, .min_p = 0.05 }, 129280));
+    try std.testing.expect(supported(.{ .seed = 1, .temperature = 0.8, .top_k = 256, .top_p = 0.95 }, 129280));
+    try std.testing.expect(!supported(.{ .seed = 1, .temperature = 0.8, .top_k = 257, .top_p = 0.95 }, 129280));
     try std.testing.expect(supported(.{ .seed = 1, .temperature = 0.8, .top_k = 0, .top_p = 0.95 }, 129280));
     try std.testing.expect(!supported(.{ .seed = 1, .temperature = 0.8, .top_k = 500, .top_p = 0.95 }, 129280));
+    try std.testing.expectEqual(-std.math.inf(f32), Row.of(.{ .seed = 1, .temperature = 1.0, .min_p = -1e-7 }, 0).min_log);
+    try std.testing.expectEqual(-std.math.inf(f32), Row.of(.{ .seed = 1, .temperature = 1.0, .min_p = 0.0 }, 0).min_log);
+    try std.testing.expect(std.math.isFinite(Row.of(.{ .seed = 1, .temperature = 1.0, .min_p = 1e-50 }, 0).min_log));
+    try std.testing.expectEqual(@as(f32, 1e-6), Row.of(.{ .seed = 1, .temperature = 1e-9, .top_k = 0, .top_p = 0.95 }, 0).t);
 }
