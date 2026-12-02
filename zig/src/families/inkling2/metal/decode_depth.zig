@@ -2,7 +2,8 @@
 const p = @import("attention_plan.zig");
 
 pub const min_context: u32 = 1024;
-pub const max_stride: u32 = 64;
+pub const max_context: u32 = 1048576;
+pub const max_stride: u32 = max_context / raw_chunk;
 pub const raw_chunk: u32 = p.global_sub;
 pub const per_chunk: u32 = p.subs;
 pub const Plan = struct {
@@ -16,14 +17,22 @@ pub const Plan = struct {
 
 pub const Request = struct { decode: bool, pending_rows: ?usize = null, original: bool, segments: usize };
 
+/// Bound the raw layout by the served context and the partial slots actually allocated per head.
+pub fn capacity(context: usize, allocated: u32) u32 {
+    if (context == 0 or context > max_context) return 0;
+    const chunks: u32 = @intCast((context - 1) / p.global_chunk + 1);
+    return @min(allocated, chunks * per_chunk);
+}
+
 /// Keep the served request gate beside the geometry so dispatch tests exercise both.
-pub fn selectServed(request: Request, r: p.Rows, l: p.Layer, stride: u32, capacity: u32) ?Plan {
+pub fn selectServed(request: Request, r: p.Rows, l: p.Layer, stride: u32, allocated_stride: u32) ?Plan {
     if (!(request.decode or request.pending_rows == 1) or !request.original or request.segments != 1) return null;
-    return select(r, l, stride, capacity);
+    return select(r, l, stride, allocated_stride);
 }
 
 /// The explicit capacity is the caller's real allocation, not the number of currently active chunks.
 pub fn geometry(last_pos: u32, original_stride: u32, capacity_stride: u32) ?Plan {
+    if (last_pos >= max_context) return null;
     const cap = @min(capacity_stride, max_stride);
     const needed = last_pos / p.global_chunk + 1;
     if (original_stride != needed or original_stride > cap / per_chunk) return null;
