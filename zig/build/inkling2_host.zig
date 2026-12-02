@@ -36,6 +36,24 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 }
 
 pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const depth = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/inkling2_depth_host.zig"), .target = target, .optimize = .Debug }) }));
+    b.step("test-inkling2-decode-depth-host", "Frozen main arithmetic, ordered fold witnesses and bounded depth geometry").dependOn(&depth.step);
+    test_step.dependOn(&depth.step);
+    const dispatch = module(b, target, .debug, "zig/inkling2_depth_dispatch_host.zig");
+    const dispatch_run = b.addRunArtifact(b.addTest(.{ .root_module = dispatch }));
+    b.step("test-inkling2-decode-depth-dispatch-host", "Record actual depth encoder buffers, ABI values and barriers").dependOn(&dispatch_run.step);
+    test_step.dependOn(&dispatch_run.step);
+    const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+    const check = module(b, mac, .debug, "zig/inkling2_depth_compile.zig");
+    // This object only analyzes code; unresolved Metal symbols are never linked or executed.
+    const check_metal = check.import_table.get("metal").?;
+    check_metal.frameworks.clearRetainingCapacity();
+    check_metal.link_objects.clearRetainingCapacity();
+    check.addImport("tensorfold", check);
+    check.addImport("contract", check);
+    const obj = b.addObject(.{ .name = "inkling2-depth-check", .root_module = check });
+    _ = obj.getEmittedBin();
+    b.step("compile-inkling2-decode-depth-host", "Analyze actual depth GPU probes for macOS without shaders or devices").dependOn(&obj.step);
     @import("inkling2_gpu_tokens_host.zig").tests(b, test_step);
     const sources = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/metal_threadgroup_source_host.zig"),
