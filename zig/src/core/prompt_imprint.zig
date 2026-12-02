@@ -450,6 +450,7 @@ fn sweep(gpa: Allocator, root: []const u8, keep: []const u8, room: u64) u64 {
         var sub: [1100]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(&sub, "{s}/{s}", .{ root, &x.name }, 0) catch continue;
         _ = files(path, true);
+        @import("lanes").learned_dirs.dropLockFile(path); // a held identity keeps its lock file, so its folder stays
         if (platform.c.rmdir(path) == 0) held -|= x.bytes;
     }
     return held;
@@ -462,7 +463,7 @@ fn files(dir: []const u8, remove: bool) u64 {
     defer _ = platform.c.closedir(d);
     var n: u64 = 0;
     while (platform.c.readdir(d)) |ent| {
-        if (ent.type != platform.c.DT.REG) continue;
+        if (ent.type != platform.c.DT.REG or platform.folder_lock.isLockFile(std.mem.sliceTo(&ent.name, 0))) continue;
         var p: [1400]u8 = undefined;
         const f = std.fmt.bufPrintSentinel(&p, "{s}/{s}", .{ dir, std.mem.sliceTo(&ent.name, 0) }, 0) catch continue;
         const fd = platform.c.open(f, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));

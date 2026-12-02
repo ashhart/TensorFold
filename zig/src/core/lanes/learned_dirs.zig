@@ -144,7 +144,7 @@ pub fn bytes(dir: [:0]const u8) !u64 {
     var n: u64 = 0;
     while (platform.c.readdir(d)) |ent| {
         const name = std.mem.sliceTo(&ent.name, 0);
-        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or platform.folder_lock.isLockFile(name)) continue;
         if (ent.type != platform.c.DT.REG) return error.LearnedDirectoryType;
         var buf: [1400]u8 = undefined;
         const f = try std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, name }, 0);
@@ -201,6 +201,19 @@ pub fn used(root: []const u8, id: u64) !u64 {
         done += @intCast(count);
     }
     return n;
+}
+/// The folder's lock file (Windows keeps the identity lock in one) goes while this caller holds the lock; held: kept.
+pub fn dropLockFile(dir: []const u8) void {
+    var buf: [1100]u8 = undefined;
+    var dir_buf: [1100]u8 = undefined;
+    const file = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, platform.folder_lock.lock_file }, 0) catch return;
+    const fd = platform.c.open(file, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
+    if (fd < 0) return; // none (POSIX never makes one): nothing to take
+    _ = platform.c.close(fd);
+    const z = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{dir}, 0) catch return;
+    const held = (lockIdentity(z, false) catch return) orelse return; // another server holds it: it stays
+    defer held.release();
+    unlink(file) catch {};
 }
 /// Another identity's files and directory go, unless a live server holds it now (LearnedBusy).
 pub fn removeOther(root: []const u8, keep: []const u8, id: u64) !void {
