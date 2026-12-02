@@ -35,6 +35,7 @@ test {
     _ = @import("cuda_merge_wide.zig");
     _ = @import("cuda_prompt_tail.zig");
     _ = @import("cuda_solo.zig");
+    _ = @import("cuda_prefill_merge.zig");
     _ = @import("cuda_forward.zig");
     _ = engine;
     _ = @import("cuda_modelopt.zig");

@@ -13,6 +13,7 @@ pub const State = struct {
     capacity: usize = 0,
     fell: u32 = 0, // this prompt chunk's projections that took bf16 (a non-finite input or a group's scale overflow)
     fallbacks: u64 = 0, // prompt chunks with any such projection
+    pieces: Pieces = .{}, // TF_QWEN_STARTS_MERGE: set while a merged forward runs
 
     /// TF_QWEN_INT8_TILES lets a projection take a tile smaller than 128 x 128 on a card of `sms` multiprocessors.
     pub fn resolve(s: *State, m: cuda.Module, sms: usize) !void {
@@ -101,6 +102,14 @@ pub fn Allocation(comptime Engine: type) type {
             return e;
         }
     };
+}
+
+/// A merged forward's cold chunks: their starts after its first, from its row 0, and its rows.
+pub const Pieces = struct { starts: []const u32 = &.{}, rows: usize = 0 };
+
+/// Whether a projection of `rows` rows spans the merged forward in flight, whose chunks then fall back one by one.
+pub fn merged(e: anytype, rows: usize) bool {
+    return e.int8.pieces.starts.len != 0 and rows == e.int8.pieces.rows;
 }
 
 /// A prompt chunk starts: no projection of it has taken bf16 yet.

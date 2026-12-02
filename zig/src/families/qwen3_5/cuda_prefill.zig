@@ -9,6 +9,7 @@ const readout = @import("cuda_readout.zig");
 const keep = @import("cuda_keep.zig");
 const attribution = @import("cuda_prefill_stages.zig");
 const cuda_solo = @import("cuda_solo.zig");
+const merge = @import("cuda_prefill_merge.zig");
 
 /// Where a prompt pass from `at` cuts its chunk: grid_rows rows on, or the request's next chunk start before that.
 fn nextCut(len: usize, chunks: []const u32, at: usize, max_rows: u32) usize {
@@ -110,7 +111,7 @@ test "direct-normalized MTP keeps the target's original stepped chunk boundary" 
 }
 
 /// Shared page-edge marks join each fresh request chunk's compute grid, so resumed passes cut identically.
-fn keptCut(len: usize, chunks: []const u32, f: *const Fill, at: usize) usize {
+pub fn keptCut(len: usize, chunks: []const u32, f: *const Fill, at: usize) usize {
     var end = nextCut(len, chunks, at, 0);
     if (f.kept != null) {
         var anchor: usize = 0;
@@ -135,7 +136,7 @@ test "Qwen stepped prefill: a shared resume continues the latest request chunk's
 }
 
 /// The end of `f`'s next step under `max_rows` (0: the cold cut), its cold cut renewed once the last one landed.
-fn capped(len: usize, chunks: []const u32, f: *Fill, max_rows: u32) usize {
+pub fn capped(len: usize, chunks: []const u32, f: *Fill, max_rows: u32) usize {
     if (f.cold <= f.at) f.cold = keptCut(len, chunks, f, f.at);
     return lanes.step_cap.end(f.at, f.cold, max_rows, cap_grid);
 }
@@ -336,6 +337,8 @@ pub const Fill = struct {
     mtp_prompt_taps: bool = false,
     direct_mtp_norm: bool = false,
     kept: ?struct { gpa: std.mem.Allocator, marks: []const u32 } = null,
+    pieces: [merge.most]u32 = undefined, // TF_QWEN_STARTS_MERGE: the forward in flight's inner cold cuts, from f.at
+    n_pieces: usize = 0,
 
     pub fn deinit(f: *Fill) void {
         if (f.media) |*m| m.deinit();
@@ -465,8 +468,18 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
     const solo = max_rows == 0 and rows > E.grid_rows and stream.yield_check == null and f.media == null and
         !cuda_solo.othersDecode(self, stream);
     const marks = if (f.kept) |k| k.marks else stream.reuse.marks;
-    const end = if (solo) soloEnd(ids.len, stream.chunks, f, rows, marks) else capped(ids.len, stream.chunks, f, max_rows);
+    const merged = merge.admits(self, stream, f);
+    const end = if (merged)
+        merge.end(ids.len, stream.chunks, f, max_rows, merge.rows(rows, solo, max_rows), marks)
+    else if (solo) soloEnd(ids.len, stream.chunks, f, rows, marks) else capped(ids.len, stream.chunks, f, max_rows);
     const forward_end = targetForwardEnd(f.at, end, f.mtp_tap_from, f.stepped, f.direct_mtp_norm);
+    if (merged) merge.note(f, merge.rows(rows, solo, max_rows));
+    // an int8 projection that falls back in a merged forward does so chunk by chunk (cuda_projection.projectPieces)
+    const real = comptime @TypeOf(self.e) == *E.Engine;
+    if (real and merged and f.n_pieces > 0 and forward_end == end) self.e.int8.pieces = .{ .starts = f.pieces[0..f.n_pieces], .rows = forward_end - f.at };
+    defer if (real) {
+        self.e.int8.pieces = .{};
+    };
     if (comptime @hasField(EngineType, "mtp_prompt")) {
         const previous_tap = self.e.mtp_prompt.setForPrompt(f.mtp_tap_from, forward_end, f.direct_mtp_norm, f.mtp_prompt_taps);
         defer self.e.mtp_prompt.restoreTapConfig(previous_tap);
