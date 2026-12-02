@@ -20,11 +20,13 @@ from .server_http import (
     connect_ctx,
     lan_hostname,
 )
+from .server_security import probes
 from .settings import engine_root
 
 
 def install(app, eng, s, token) -> None:
     @app.get("/api/connect")
+    @probes
     def connect(where: str = "here", relay: str = ""):
 
         h = eng.last_health or eng.health()
@@ -69,6 +71,7 @@ def install(app, eng, s, token) -> None:
         return recipes.test(rec, c)
 
     @app.get("/api/connect/compose/open-webui")
+    @probes
     def connect_compose():
         h = eng.last_health or eng.health()
         c = connect_ctx(engine_root(s.engine_url), h.model if h else None, share=s.share, api_key=eng.key_in_use())
