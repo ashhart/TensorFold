@@ -720,8 +720,8 @@ reports the setting's own value, does not count as logging.
 | `TF_POLICY` | tool, test | other |
 | `TF_PROMPT_INTERMEDIATE` | release, tool, test | other |
 | `TF_PROMPT_ROWS` | release, tool, test | other |
-| `TF_Q27_COPY_ROWS` | release, tool, test | other |
 | `TF_Q27_CONV_INPLACE` | release, tool, test | other |
+| `TF_Q27_COPY_ROWS` | release, tool, test | other |
 | `TF_Q27_DFLASH_ABSORB_BATCH` | release, tool, test | other |
 | `TF_Q27_DFLASH_ADAPTIVE_BLOCK` | release, tool, test | other |
 | `TF_Q27_DRAFT_CONCURRENT` | release, tool, test | other |
