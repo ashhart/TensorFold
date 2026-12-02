@@ -47,7 +47,6 @@ pub const Draft = struct {
     fns: Fns,
     // engine-x-drafter switches, all default off: TF_X_DRAFT_ATTN_KV, TF_X_DRAFT_GATHER, TF_X_DRAFT_HEAD_RECENT
     attn_kv: ?cuda.Function = null,
-    attn_kv_rows: usize = 4, // rows a block of the staged kernel: 2 (TF_X_DRAFT_ATTN_KV=2) or 4
     gather_vec: ?struct { taps: cuda.Function, rows: cuda.Function } = null,
     head_recent: usize = 0,
     head_seen: ?*seen.Seen = null, // TF_X_DRAFT_HEAD_SEEN: the narrow head plus the seen out-of-span tiles
@@ -127,22 +126,13 @@ pub const Draft = struct {
         d.mod = try cuda.Module.load(e.d, cuda.kernels.qwen35_draft);
         errdefer d.mod.unload();
         inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(d.fns, name) = try d.mod.function("tf_q35d_" ++ name);
-        const kv_mode = try platform.environment.read(u32, "TF_X_DRAFT_ATTN_KV", 0);
-        if (c.kind == .dflash2 and c.heads == 4 * c.kv_heads and c.block % 4 == 0 and kv_mode > 0) {
-            // 1 or 64: four rows, 64-key tiles; 2: two rows, 32-key tiles; 4: four rows, 32-key tiles
-            d.attn_kv_rows = if (kv_mode == 2) 2 else 4;
-            d.attn_kv = try d.mod.function(switch (kv_mode) {
-                2 => "tf_q35d_attn_partial_kv",
-                4 => "tf_q35d_attn_partial_kv4",
-                else => "tf_q35d_attn_partial_kv64",
-            });
-        }
+        if (c.kind == .dflash2 and c.heads == 4 * c.kv_heads and c.block % 4 == 0 and try platform.environment.read(bool, "TF_X_DRAFT_ATTN_KV", false)) d.attn_kv = try d.mod.function("tf_q35d_attn_partial_kv");
         if ((c.n_taps * c.hidden) % 8 == 0 and try platform.environment.read(bool, "TF_X_DRAFT_GATHER", false)) d.gather_vec = .{ .taps = try d.mod.function("tf_q35d_gather_taps_vec"), .rows = try d.mod.function("tf_q35d_gather_rows_vec") };
         if (c.kind == .dflash2) d.head_recent = try platform.environment.read(usize, "TF_X_DRAFT_HEAD_RECENT", 0);
         const seen_mode = if (c.kind == .dflash2) try platform.environment.read(u32, "TF_X_DRAFT_HEAD_SEEN", 0) else 0;
         if (seen_mode > 0) d.head_seen = try seen.Seen.create(gpa, e);
         if (seen_mode == 2) if (d.head_seen) |sn| try sn.startVerify(gpa, e);
-        if (d.attn_kv != null or d.gather_vec != null or d.head_recent > 0 or d.head_seen != null) std.debug.print("engine-x-drafter: TF_X_DRAFT_ATTN_KV={d} TF_X_DRAFT_GATHER={d} TF_X_DRAFT_HEAD_RECENT={d} TF_X_DRAFT_HEAD_SEEN={d}\n", .{ if (d.attn_kv != null) d.attn_kv_rows else 0, @intFromBool(d.gather_vec != null), d.head_recent, @intFromBool(d.head_seen != null) });
+        if (d.attn_kv != null or d.gather_vec != null or d.head_recent > 0 or d.head_seen != null) std.debug.print("engine-x-drafter: TF_X_DRAFT_ATTN_KV={d} TF_X_DRAFT_GATHER={d} TF_X_DRAFT_HEAD_RECENT={d} TF_X_DRAFT_HEAD_SEEN={d}\n", .{ @intFromBool(d.attn_kv != null), @intFromBool(d.gather_vec != null), d.head_recent, @intFromBool(d.head_seen != null) });
         d.w = try weights.load(gpa, io, e, dir, .{ .hidden = c.hidden, .intermediate = c.intermediate, .layers = c.layers, .vocab = c.vocab, .q_width = c.qWidth(), .kv_width = c.kvWidth(), .head_dim = c.head_dim, .dynamic = c.dynamic(), .rank = c.rank, .taps = c.n_taps, .dflash2 = c.kind == .dflash2 });
         errdefer d.w.deinit(gpa);
         if (c.kind == .dspine) d.spine = try spine.init(gpa, io, e, dir, c, d.mod);

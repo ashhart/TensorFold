@@ -110,7 +110,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TENSORFOLD_MEMORY_RESERVE_GIB", .scope = .cuda, .kind = .real, .forms = "a finite GiB amount (the HIP admission's floor and the memory's size still bound it)" },
     .{ .name = "TENSORFOLD_HIP_MEMORY_LIMIT_GB", .scope = .cuda, .kind = .real, .forms = "a finite GiB amount (the HIP admission still fits its byte count in a 64-bit size)" },
     .{ .name = "TF_QWEN_KEEP_LATE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
-    .{ .name = "TF_X_DRAFT_ATTN_KV", .scope = .cuda, .kind = .u32, .forms = "0 (off, default), 1 or 64 (four rows a block, 64-key tiles), 2 (two rows, 32-key tiles) or 4 (four rows, 32-key tiles)" },
+    .{ .name = "TF_X_DRAFT_ATTN_KV", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_X_DRAFT_GATHER", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_X_DRAFT_HEAD_SEEN", .scope = .cuda, .kind = .u32, .forms = "0 (off, default), 1 (on) or 2 (on, and every narrow hold compares its words with the full head's)" },
     .{ .name = "TF_X_DRAFT_HEAD_RECENT", .scope = .cuda, .kind = .size, .forms = "a whole token count (0 or unset: the sticky scan)" },
