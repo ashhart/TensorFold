@@ -147,8 +147,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             keep: ?*Keep = null,
             streams: u64 = 0, // Device [rows, wide] bf16: rows' streams after last write-back; 0: none.
             taps: Taps = .{}, // target hidden-state taps for an external drafter (e.g. DFlash2); count 0: none
-            /// With blocks, `streams` by row through pages (TF_FLASHNEXT_STATE_PAGES): the pass's row 0 is row `from`.
-            stream_rows: @import("core").kv_pool.pieces.Placed = .{},
+            stream_rows: @import("core").kv_pool.pieces.Placed = .{}, // pieces: `streams` by row, row 0 is `from`
             /// A training pass's adds to each layer's MoE output, in place of the model's own (Model.pocket).
             moe_add: ?MoeAdd = null,
             /// The rows are prompt tokens (a fill), not a decode or verify window.
