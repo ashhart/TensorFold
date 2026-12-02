@@ -18,6 +18,19 @@ pub const Options = struct {
 
 /// hip-kernel-contract (gates 1-5 on this GPU), hip-kernel-contract-objects and hip-kernel-contract-limits (no GPU).
 pub fn steps(b: *std.Build, o: Options) void {
+    const mapped_cleanup_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_mapped.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "hip", .module = o.host },
+            .{ .name = "core", .module = o.host.import_table.get("core").? },
+            .{ .name = "hip_controls", .module = controls(b, "", null) },
+        },
+    }) }));
+    o.test_step.dependOn(&mapped_cleanup_host.step);
+    b.step("test-hip-mapped-cleanup-host", "Mapped HIP cleanup receipts reject injected release failures without a device").dependOn(&mapped_cleanup_host.step);
     const pair_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_relu2_pair.zig"),
         .target = b.graph.host,
@@ -155,6 +168,9 @@ pub fn steps(b: *std.Build, o: Options) void {
     const run = b.addRunArtifact(exe);
     const gates = "Every registered HIP kernel through the contract's gates on this GPU, each control red";
     b.step("hip-kernel-contract", gates).dependOn(&run.step);
+    const host_offload = b.addRunArtifact(exe);
+    host_offload.addArg("host-offload");
+    b.step("hip-host-offload-contract", "Strict mapped HIP embedding and tied-head contracts on this GPU").dependOn(&host_offload.step);
     const all = b.addWriteFiles();
     for (limits.rdna) |t| {
         _ = all.addCopyDirectory(hip.objectFiles(b, o.hipcc, t.name).getDirectory(), t.name, .{});

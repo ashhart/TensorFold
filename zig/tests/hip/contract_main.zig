@@ -38,6 +38,7 @@ const route_k = @import("contract_route.zig");
 const kit = @import("contract_kit.zig");
 const item_k = @import("contract_wmma_item.zig");
 const embed_k = @import("contract_embed.zig");
+const head_k = @import("contract_head.zig");
 const columns_k = @import("contract_columns.zig");
 const vision_k = @import("contract_vision.zig");
 const full_k = @import("contract_vision_attention.zig");
@@ -48,8 +49,20 @@ const sparse_k = @import("contract_sparse_lanes.zig");
 const skew_k = @import("contract_wmma_skew.zig");
 const idx_k = @import("contract_idx_scores.zig");
 const items_k = @import("contract_stream_items.zig");
+const mapped_k = @import("contract_mapped.zig");
 
 const g = core.contract.gates;
+const RunMode = enum { all, host_offload };
+
+fn resetMappedEmbed(ctx: *anyopaque) anyerror!void {
+    const fixture: *embed_k.Embed = @ptrCast(@alignCast(ctx));
+    return fixture.rig.resetChecked();
+}
+
+fn resetMappedHead(ctx: *anyopaque) anyerror!void {
+    const fixture: *head_k.Head = @ptrCast(@alignCast(ctx));
+    return fixture.rig.resetChecked();
+}
 
 pub fn main(init: std.process.Init) !u8 {
     const a = init.gpa;
@@ -61,12 +74,14 @@ pub fn main(init: std.process.Init) !u8 {
             std.debug.print("FAIL kernel-contract: {s} ({s})\n", .{ select.explain(err), bad });
             return 2;
         };
-        return if (try run(a, init.io) > 0) 1 else 0;
+        return if (try run(a, init.io, .all) > 0) 1 else 0;
     }
+    if (args.len == 2 and std.mem.eql(u8, args[1], "host-offload"))
+        return if (try run(a, init.io, .host_offload) > 0) 1 else 0;
     const image_args = args.len == 3 or args.len == 4;
     if (image_args and std.mem.eql(u8, args[1], "image")) return image(a, init.io, args[2], if (args.len == 4) args[3] else "full");
     if (args.len != 3 or !std.mem.eql(u8, args[1], "limits")) {
-        std.debug.print("usage: tf-hip-kernel-contract [image GROUP [smoke|full] | limits DIR]\n", .{});
+        std.debug.print("usage: tf-hip-kernel-contract [host-offload | image GROUP [smoke|full] | limits DIR]\n", .{});
         return 2;
     }
     const n = try gate5.objects(a, init.io, args[2]);
@@ -130,7 +145,7 @@ fn ms(io: std.Io) i96 {
 }
 
 /// Gates 1-4 on every registered HIP kernel, each control and every family entry, then gate 5; returns the problems.
-fn run(a: std.mem.Allocator, io: std.Io) !usize {
+fn run(a: std.mem.Allocator, io: std.Io, mode: RunMode) !usize {
     var built: [2]usize = .{ hip.kernels.images[0].len, controls.bytes.len };
     _ = &built; // runtime-known, so a stub build still compiles all that follows
     if (built[0] == 0 or built[1] == 0) {
@@ -150,12 +165,30 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     }
     var s = try hip.Stream.init(&r);
     defer s.deinit();
+    if (mode == .host_offload) {
+        var l = try hip.Launcher.load(&r, .{}, hip.kernels.images);
+        defer l.unload();
+        return mapped_k.runStrict(a, io, &r, ctx, s, &l);
+    }
     var l = try hip.Launcher.load(&r, .{}, hip.kernels.images);
     defer l.unload();
+    const mapping_supported = switch (mapped_k.probe(&r, s, &l)) {
+        .ready => true,
+        .unavailable => |info| blk: {
+            std.debug.print("N/A  mapped HIP host memory {t} at {s}: {s}\n", .{ info.kind, info.operation, info.detail });
+            break :blk false;
+        },
+        .failed => |info| {
+            std.debug.print("FAIL mapped HIP host memory probe {s}: {s}\n", .{ info.operation, info.detail });
+            return 1;
+        },
+    };
     var ctl = try hip.Module.load(&r, &controls.bytes);
     defer ctl.unload();
     var kernels: std.ArrayList(g.Kernel) = .empty;
     defer kernels.deinit(a);
+    var mapped_kernels: std.ArrayList(mapped_k.OptionalCase) = .empty;
+    defer mapped_kernels.deinit(a);
     const which = comptime std.enums.values(rows_k.Which);
     var row_list: [which.len]rows_k.Row = undefined;
     var nrows: usize = 0;
@@ -351,14 +384,24 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         items[item_k.cases.len].planted = try ctl.function(item_k.control.symbol);
         for (&items) |*x| try kernels.append(a, x.kernel());
     }
-    var embeds: [4]embed_k.Embed = undefined;
+    var embeds: [std.enums.values(embed_k.Which).len]embed_k.Embed = undefined;
     var nembeds: usize = 0;
     defer for (embeds[0..nembeds]) |*x| x.deinit();
     for (std.enums.values(embed_k.Which)) |w| {
-        embeds[nembeds] = try .init(a, &r, s, &l, ctl, w);
+        if (w == .mapped_f32_table and !mapping_supported) continue;
+        embeds[nembeds] = try .init(a, &r, s, &l, ctl, w, false);
         nembeds += 1;
+        const kernel = embeds[nembeds - 1].kernel();
+        if (w == .mapped_f32_table) {
+            try mapped_kernels.append(a, .{ .kernel = kernel, .checked_cleanup = resetMappedEmbed });
+        } else try kernels.append(a, kernel);
     }
-    for (embeds[0..nembeds]) |*x| try kernels.append(a, x.kernel());
+    var mapped_head: ?head_k.Head = null;
+    defer if (mapped_head) |*head| head.deinit();
+    if (mapping_supported) {
+        mapped_head = head_k.Head.init(a, &r, s, &l, false);
+        if (mapped_head) |*head| try mapped_kernels.append(a, .{ .kernel = head.kernel(), .checked_cleanup = resetMappedHead });
+    }
     var columns: [std.enums.values(columns_k.Which).len]columns_k.Columns = undefined;
     var columns_count: usize = 0;
     defer for (columns[0..columns_count]) |*x| x.deinit();
@@ -427,6 +470,12 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     const t0 = ms(io);
     try g.runAll(a, kernels.items, 0x6b63, &t);
     const own = t.problems();
+    const mapped = try mapped_k.runOptional(a, mapped_kernels.items, 0x6b63);
+    if (mapped_kernels.items.len > 0) {
+        std.debug.print("SUMMARY mapped HIP {s}: {d} cases passed, {d} unavailable by typed host-mapping/resource errors, {d} failed\n", .{
+            hip.kernels.arch, mapped.passed, mapped.unavailable, mapped.failed,
+        });
+    }
     const fam = try select.runEntries(a, io, &families.entries, .full); // each family's own gates 1-4
     t = select.merge(t, fam.tally);
     const t1 = ms(io);
@@ -435,5 +484,5 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     const tally = .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, t1 - t0, t2 - t1 };
     std.debug.print("SUMMARY {s} {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: " ++
         "{d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{arch} ++ tally);
-    return own + fam.problems + lim;
+    return own + fam.problems + lim + mapped.failed;
 }

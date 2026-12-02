@@ -231,53 +231,53 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 40. Mapped host embeddings | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | ? | ? |
 
-| Optimization | gdsa | kimi | qwen3 | snloop |
+| Optimization | gdsa | kimi | qwen3 | snloop | lighton |
 | --- | --- | --- | --- | --- |
-| 1. Prompt tail | no (Metal) | no (Metal) | no (HIP only) | done M¹ |
-| 2. Paged KV | yes | yes | no (prompt) | done M[#2283] |
-| 3. Prompt store | yes | yes | no (prompt) | yes |
-| 4. iGPU states | no (unified) | no (unified) | no (prompt) | no (unified) |
-| 5. State walk | yes | yes | no (prompt) | yes |
-| 6. KV ledger | yes | yes | no (prompt) | yes |
-| 7. Host KV tier | yes | yes | no (prompt) | yes |
-| 8. Disk cache | yes | yes | no (prompt) | done¹ |
-| 9. FP8 KV | yes | yes | no (prompt) | yes |
-| 10. FP4/FP8 decode | no (Metal) | no (Metal) | no (bf16) | no (Metal) |
-| 11. Fused proj. | yes | yes | yes | open M[#3859] |
-| 12. Add + norm | done¹ | done M¹ | yes | open M[#3859] |
-| 13. MoE grouped | done¹ | done¹ | no (dense) | no (dense) |
-| 14. CUDA graphs | no (Metal) | no (Metal) | no (prompt) | no (Metal) |
-| 15. MTP | done¹ | no (DSpark) | no (prompt) | open M |
-| 16. DFlash(2) | yes | yes | no (prompt) | yes |
-| 17. DSpark | yes | yes | no (prompt) | yes |
-| 18. Copy drafts | done M¹ | done [#2221] | no (prompt) | done¹ |
-| 19. Shared drafts | yes | yes | no (prompt) | open M |
-| 20. Solo chunks | yes | yes | no (prompt) | yes |
-| 21. Read-ahead | no (Metal) | no (Metal) | yes | no (Metal) |
-| 22. Direct load | yes | yes | yes | yes |
-| 23. Page drop | done M[#1888] | yes | yes | done M[#1885] |
-| 24. L2 prefetch | no (Metal) | no (Metal) | no (prompt) | no (Metal) |
-| 25. TP ranks | yes | yes | no (small) | no (9B) |
-| 26. Pipeline | yes | yes | no (small) | no (9B) |
-| 27. Profiles | yes | yes | yes | yes |
-| 28. Scale index | ? | ? | ? | ? |
-| 29. DSpine | no (no drafter) | no (no drafter) | no (prompt) | no (no drafter) |
-| 30. Small-kernel fusion | ? | ? | ? | ? |
-| 31. Stream-tile prefetch | ? | ? | ? | ? |
-| 32. Filled-item prompt grid | ? | ? | ? | ? |
-| 33. Dependent launches | ? | ? | ? | ? |
-| 34. Rows together | no (Metal) | no (Metal) | no (prompt) | ? |
-| 35. FP8 KV prefill waits | ? | ? | ? | ? |
-| 36. Qwen normalization and head | ? | ? | ? | ? |
-| 37. Text metadata uploads | ? | ? | ? | ? |
-| 38. Greedy readback | ? | ? | ? | ? |
-| 39. Drafted rows share the walk | ? | ? | ? | ? |
-| 40. Mapped host embeddings | ? | ? | ? | ? |
-| 41. Optional sampler probability output | ? | ? | ? | ? |
+| 1. Prompt tail | no (Metal) | no (Metal) | no (HIP only) | done M¹ | ? |
+| 2. Paged KV | yes | yes | no (prompt) | done M[#2283] | ? |
+| 3. Prompt store | yes | yes | no (prompt) | yes | ? |
+| 4. iGPU states | no (unified) | no (unified) | no (prompt) | no (unified) | ? |
+| 5. State walk | yes | yes | no (prompt) | yes | ? |
+| 6. KV ledger | yes | yes | no (prompt) | yes | ? |
+| 7. Host KV tier | yes | yes | no (prompt) | yes | ? |
+| 8. Disk cache | yes | yes | no (prompt) | done¹ | ? |
+| 9. FP8 KV | yes | yes | no (prompt) | yes | ? |
+| 10. FP4/FP8 decode | no (Metal) | no (Metal) | no (bf16) | no (Metal) | ? |
+| 11. Fused proj. | yes | yes | yes | open M[#3859] | ? |
+| 12. Add + norm | done¹ | done M¹ | yes | open M[#3859] | ? |
+| 13. MoE grouped | done¹ | done¹ | no (dense) | no (dense) | ? |
+| 14. CUDA graphs | no (Metal) | no (Metal) | no (prompt) | no (Metal) | ? |
+| 15. MTP | done¹ | no (DSpark) | no (prompt) | open M | ? |
+| 16. DFlash(2) | yes | yes | no (prompt) | yes | ? |
+| 17. DSpark | yes | yes | no (prompt) | yes | ? |
+| 18. Copy drafts | done M¹ | done [#2221] | no (prompt) | done¹ | ? |
+| 19. Shared drafts | yes | yes | no (prompt) | open M | ? |
+| 20. Solo chunks | yes | yes | no (prompt) | yes | ? |
+| 21. Read-ahead | no (Metal) | no (Metal) | yes | no (Metal) | ? |
+| 22. Direct load | yes | yes | yes | yes | ? |
+| 23. Page drop | done M[#1888] | yes | yes | done M[#1885] | ? |
+| 24. L2 prefetch | no (Metal) | no (Metal) | no (prompt) | no (Metal) | ? |
+| 25. TP ranks | yes | yes | no (small) | no (9B) | ? |
+| 26. Pipeline | yes | yes | no (small) | no (9B) | ? |
+| 27. Profiles | yes | yes | yes | yes | ? |
+| 28. Scale index | ? | ? | ? | ? | ? |
+| 29. DSpine | no (no drafter) | no (no drafter) | no (prompt) | no (no drafter) | ? |
+| 30. Small-kernel fusion | ? | ? | ? | ? | ? |
+| 31. Stream-tile prefetch | ? | ? | ? | ? | ? |
+| 32. Filled-item prompt grid | ? | ? | ? | ? | ? |
+| 33. Dependent launches | ? | ? | ? | ? | ? |
+| 34. Rows together | no (Metal) | no (Metal) | no (prompt) | ? | ? |
+| 35. FP8 KV prefill waits | ? | ? | ? | ? | ? |
+| 36. Qwen normalization and head | ? | ? | ? | ? | ? |
+| 37. Text metadata uploads | ? | ? | ? | ? | ? |
+| 38. Greedy readback | ? | ? | ? | ? | ? |
+| 39. Drafted rows share the walk | ? | ? | ? | ? | ? |
+| 40. Mapped host embeddings | ? | ? | ? | ? | yes |
+| 41. Optional sampler probability output | ? | ? | ? | ? | ? |
 
 q27 `qwen27` (M: Qwen3.8-27B and Qwen3.5-MoE), lfm2 `lfm2` (C: LFM2-VL, scores decisions and writes no text),
 llama `llama` (M), step5 `step5` (M), gdsa `glm_dsa` (M), kimi `kimi_k3` (M, native serving on [#2221]),
-qwen3 `qwen3` (H: embeddings and rerankers, prompt only), snloop `sensenova_loop` (M: SenseNova-Loop-9B via `qwen27`).
+qwen3 `qwen3` (H: embeddings and rerankers, prompt only), snloop `sensenova_loop` (M: SenseNova-Loop-9B via `qwen27`), lighton `lighton_ocr` (H: LightOnOCR-3 1B).
 
 Not in the table: `h3` (MiniMax H3 denoising blocks), `drama3` (speech), `moss_image`, `qwen_image`, `radio`, and
 the HIP OCR families `dots_mocr` and `glm_ocr`. They are not autoregressive text servers on the lane host, so few rows

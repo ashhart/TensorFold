@@ -177,7 +177,13 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     native_ocr.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"GLM-OCR native flags:"} })).step);
     native_ocr.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native.import_table.get("glm_ocr").?, .filters = &.{"GLM-OCR native admission:"} })).step);
     b.step("test-hip-family-offers-host", "HIP optional native family metadata without device execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"HIP optional family offers:"} })).step);
-    b.step("test-hip-native-options-host", "Shared HIP native open settings without device execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.serve, .filters = &.{"HIP native options:"} })).step);
+    const serve_host_tests = b.addRunArtifact(b.addTest(.{ .root_module = host.serve, .filters = &.{ "HIP native options:", "drawer pinned-host plan" } }));
+    const host_memory_filters = &.{ "failed pinned-host release", "mapped host status names" };
+    const host_memory_tests = b.addRunArtifact(b.addTest(.{ .root_module = host.hip, .filters = host_memory_filters }));
+    const hip_native_options_host = b.step("test-hip-native-options-host", "Shared HIP native settings and pinned draw buffers without device execution");
+    hip_native_options_host.dependOn(&serve_host_tests.step);
+    hip_native_options_host.dependOn(&host_memory_tests.step);
+    test_step.dependOn(&host_memory_tests.step);
     @import("hip_followers.zig").steps(b, &.{ host.serve, host.flashnext, host.nemotron });
     @import("dots_mocr.zig").hipTests(b, host.hip, test_step);
     b.step("test-dots-native-host", "dots.mocr registry, reasoning, and unsupported flags without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{ "dots refuses", "every registered family", "a HIP family declares replies without reasoning" } })).step);

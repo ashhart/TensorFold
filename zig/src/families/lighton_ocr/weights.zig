@@ -114,6 +114,55 @@ pub const Layout = struct {
         l.* = undefined;
     }
 
+    /// Removes the leading embedding, rebases every remaining offset and returns its borrowed checkpoint bytes.
+    pub fn compactEmbedding(l: *Layout) !Entry {
+        if (l.embedding != 0 or l.entries.items.len == 0) return error.BadEmbeddingLayout;
+        const embedding = l.entries.items[0];
+        if (embedding.offset != 0) return error.BadEmbeddingLayout;
+        const span = try alignedSpan(embedding.bytes.len);
+        if (l.bytes < span) return error.BadEmbeddingLayout;
+        const shift: u64 = @intCast(span);
+
+        const entries = try l.gpa.alloc(Entry, l.entries.items.len - 1);
+        defer l.gpa.free(entries);
+        for (l.entries.items[1..], entries) |entry, *rebased| {
+            if (entry.offset < shift) return error.BadEmbeddingLayout;
+            rebased.* = .{ .offset = entry.offset - shift, .bytes = entry.bytes };
+        }
+
+        const text_layers = try l.gpa.alloc(TextLayer, l.text.len);
+        defer l.gpa.free(text_layers);
+        for (l.text, text_layers) |layer, *rebased| rebased.* = try checkedRebase(layer, shift);
+
+        const vision_layers = try l.gpa.alloc(VisionLayer, l.vision.len);
+        defer l.gpa.free(vision_layers);
+        for (l.vision, vision_layers) |layer, *rebased| rebased.* = try checkedRebase(layer, shift);
+
+        const offsets = try checkedRebase(LayoutOffsets{
+            .final_norm = l.final_norm,
+            .patch = l.patch,
+            .pre_norm = l.pre_norm,
+            .projector_norm = l.projector_norm,
+            .merger = l.merger,
+            .project1 = l.project1,
+            .project2 = l.project2,
+        }, shift);
+
+        std.mem.copyForwards(Entry, l.entries.items[0..entries.len], entries);
+        l.entries.items.len = entries.len;
+        @memcpy(l.text, text_layers);
+        @memcpy(l.vision, vision_layers);
+        l.bytes -= span;
+        l.final_norm = offsets.final_norm;
+        l.patch = offsets.patch;
+        l.pre_norm = offsets.pre_norm;
+        l.projector_norm = offsets.projector_norm;
+        l.merger = offsets.merger;
+        l.project1 = offsets.project1;
+        l.project2 = offsets.project2;
+        return embedding;
+    }
+
     fn named(l: *Layout, ck: anytype, prefix: []const u8, name: []const u8, shape: []const usize) !u64 {
         var buf: [256]u8 = undefined;
         return l.tensor(ck, try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, name }), shape);
@@ -131,6 +180,33 @@ pub const Layout = struct {
         return offset;
     }
 };
+
+fn alignedSpan(bytes: usize) !usize {
+    return (try std.math.add(usize, bytes, 255)) & ~@as(usize, 255);
+}
+
+const LayoutOffsets = struct {
+    final_norm: u64,
+    patch: u64,
+    pre_norm: u64,
+    projector_norm: u64,
+    merger: u64,
+    project1: u64,
+    project2: u64,
+};
+
+/// Rebase every u64 offset in a tensor record, rejecting underflow before returning a changed copy.
+fn checkedRebase(value: anytype, shift: u64) !@TypeOf(value) {
+    var rebased = value;
+    const info = @typeInfo(@TypeOf(value)).@"struct";
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (Field != u64) @compileError("embedding offset records may contain only u64 fields");
+        const offset = @field(value, name);
+        if (offset < shift) return error.BadEmbeddingLayout;
+        @field(rebased, name) = offset - shift;
+    }
+    return rebased;
+}
 
 test {
     _ = @import("weights_test.zig");

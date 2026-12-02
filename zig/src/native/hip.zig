@@ -1,5 +1,4 @@
 //! The engines a native server opens on HIP: the GPU, its policy, the tensor-parallel group, round loop and lane host.
-
 const std = @import("std");
 const hip = @import("hip");
 const api = @import("engine_api");
@@ -26,7 +25,7 @@ pub const backends: []const []const u8 = &.{"hip"};
 /// No per-thread alternate signal stack: its thread-local leaves RCCL's and HIP's threads too little stack to start.
 pub const std_options: std.Options = .{ .signal_stack_size = null };
 /// The serve flags past the common ones this backend takes (server/cli.zig lists and parses them).
-pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--backend=rocm" };
+pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--embedding-residency", "--backend=rocm" };
 pub const families: []const api.Family = fam.list(registry);
 
 /// The GPU family gate entries name ("rdna2" for gfx103x, "rdna3" for gfx11 / gfx12); null without a usable GPU.
@@ -139,6 +138,7 @@ fn ready(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open
             .world = o.tp,
             .cache_gib = o.prompt_cache_gib,
             .cache_over_cap = o.prompt_cache_over_cap,
+            .embedding_residency = o.embedding_residency orelse .device,
             .vision = o.vision,
             .drafter = hip_drafter.drafterOf(o),
         },
