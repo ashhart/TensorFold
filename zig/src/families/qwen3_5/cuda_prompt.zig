@@ -6,6 +6,7 @@ const geometry = @import("cuda_geometry.zig");
 const Seg = @import("cuda_cache.zig").Seg;
 const head_dim = geometry.head_dim;
 const split = @import("cuda_prompt_split.zig");
+const coop = @import("cuda_prompt_coop.zig");
 
 /// Two 32-key slots of 256 dims beside eight warps' staged queries (hpattn_kernel<256, 8, 2, 2>).
 pub const smem: u32 = 98304;
@@ -15,7 +16,7 @@ pub const page_ids: u32 = 768;
 const hpc = 2;
 const block_rows = 16 * (8 / hpc);
 
-pub const Fns = struct { bf16: cuda.Function, fp8: cuda.Function, bf16_whole: cuda.Function, fp8_whole: cuda.Function, bf16_p256: cuda.Function, bf16_p256_ids: cuda.Function, chain: cuda.Function, split: split.Fns };
+pub const Fns = struct { bf16: cuda.Function, fp8: cuda.Function, bf16_whole: cuda.Function, fp8_whole: cuda.Function, bf16_p256: cuda.Function, bf16_p256_ids: cuda.Function, chain: cuda.Function, split: split.Fns, coop: coop.Fns };
 
 pub const symbols = struct {
     pub const bf16 = "_ZN20tf_prefill_attention13hpattn_kernelILi256ELi8ELi2ELi2EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifiPKixi";
@@ -29,8 +30,8 @@ pub const symbols = struct {
 /// gdn_prefill.cu's value rows a block (two threads a row).
 const chain_rows = 64;
 
-pub fn resolve(attention: cuda.Module, gdn: cuda.Module) !Fns {
-    const f: Fns = .{ .bf16 = try attention.function(symbols.bf16), .fp8 = try attention.function(symbols.fp8), .bf16_whole = try attention.function(symbols.bf16_whole), .fp8_whole = try attention.function(symbols.fp8_whole), .bf16_p256 = try attention.function(symbols.bf16_p256), .bf16_p256_ids = try attention.function(symbols.bf16_p256_ids), .chain = try gdn.function(symbols.chain), .split = try split.resolve(attention) };
+pub fn resolve(attention: cuda.Module, gdn: cuda.Module, sms: usize) !Fns {
+    const f: Fns = .{ .bf16 = try attention.function(symbols.bf16), .fp8 = try attention.function(symbols.fp8), .bf16_whole = try attention.function(symbols.bf16_whole), .fp8_whole = try attention.function(symbols.fp8_whole), .bf16_p256 = try attention.function(symbols.bf16_p256), .bf16_p256_ids = try attention.function(symbols.bf16_p256_ids), .chain = try gdn.function(symbols.chain), .split = try split.resolve(attention), .coop = try coop.resolve(attention, sms) };
     try f.bf16.allowDynamicShared(smem);
     try f.fp8.allowDynamicShared(smem);
     try f.bf16_whole.allowDynamicShared(smem);
@@ -44,8 +45,8 @@ fn arguments(e: *const E.Engine, sg: Seg, layer: usize, rows: usize, at: u64) cu
     return argumentsInto(e, sg, layer, rows, at, e.y + at);
 }
 
-/// `arguments` with the rows written at `out`.
-fn argumentsInto(e: *const E.Engine, sg: Seg, layer: usize, rows: usize, at: u64, out: u64) cuda.Args {
+/// `arguments` with the rows written at `out` (the tile kernel's ABI, which the cooperative kernel shares).
+pub fn argumentsInto(e: *const E.Engine, sg: Seg, layer: usize, rows: usize, at: u64, out: u64) cuda.Args {
     const g = e.g;
     const kvh: u64 = g.kv_heads;
     const cap: u64 = @intCast(sg.cap);
@@ -103,6 +104,15 @@ pub fn runFrom(e: *E.Engine, layer: usize, from: usize, end: usize) !void {
     const cfg: cuda.Config = .{ .grid = .{ .x = @intCast((rows + block_rows - 1) / block_rows), .y = @intCast(g.kv_heads * (group / hpc)) }, .block = .{ .x = 256 }, .shared = smem + 4 * ids };
     // 256-position pages: the kernel with the page size a constant, page ids in shared memory if they fit
     const f = if (paged) (if (e.kv8) e.prompt_attn.fp8 else if (sg.ptok == 256) (if (ids > 0) e.prompt_attn.bf16_p256_ids else e.prompt_attn.bf16_p256) else e.prompt_attn.bf16) else (if (e.kv8) e.prompt_attn.fp8_whole else e.prompt_attn.bf16_whole);
+    if (coop.admits(e, rows)) {
+        const at = from * g.q_heads * head_dim * 2;
+        try coop.run(e, sg, layer, rows, at, e.y + at);
+        if (!coop.verifies()) return;
+        // the tile kernel's rows into e.pm, which a prompt chunk leaves unused, and every word compared
+        var b = argumentsInto(e, sg, layer, rows, at, e.pm);
+        try cuda.launch.launch(f, cfg, e.stream, &b);
+        return split.same(e, e.y + at, e.pm, rows * g.q_heads * head_dim, layer, rows);
+    }
     if (split.admits(e, sg, rows)) {
         const at = from * g.q_heads * head_dim * 2;
         try split.run(e, sg, layer, rows, at, e.y + at);
@@ -193,5 +203,18 @@ test "Qwen prompt layout: 256-position pages pass their page-id count while ever
             try t.expectEqual(@as(u64, if (fp8) 256 else c[2]), a.integer(np + 9).?);
         }
         try t.expectEqual(@as(u32, @intCast(c[2])), pageIds(sg, c[1]));
+    }
+}
+
+test "Qwen prompt layout: the cooperative kernel's block shape per chunk size and its shared bytes" {
+    const t = std.testing;
+    // 170 SMs, 4 key heads: blocks of 8 chains in 8 warps win from a chunk of 256 rows on; null keeps the tile kernel
+    for ([_][2]usize{ .{ 49, 0 }, .{ 100, 0 }, .{ 224, 0 }, .{ 256, 1 }, .{ 320, 1 }, .{ 352, 2 }, .{ 448, 2 }, .{ 480, 3 }, .{ 640, 3 }, .{ 960, 1 }, .{ 1024, 3 }, .{ 1344, 3 } }) |c|
+        try t.expectEqual(@as(?usize, c[1]), coop.choose(c[0], 170, 4));
+    for ([_]usize{ 704, 896, 1408, 1536 }) |rows| try t.expectEqual(@as(?usize, null), coop.choose(rows, 170, 4));
+    // the dynamic shared bytes the kernel is launched with, within the 99 KiB a block may ask for
+    for (coop.mid_cfgs, [_]u32{ 54784, 65792, 76288, 98048 }) |c, bytes| {
+        try t.expectEqual(bytes, c.smem());
+        try t.expect(c.smem() <= 99 * 1024);
     }
 }

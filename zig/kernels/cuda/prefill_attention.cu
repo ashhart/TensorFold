@@ -382,3 +382,20 @@ TF_SPLIT_SCORES(0, true);
 TF_SPLIT_SCORES(1, true);
 TF_SPLIT_CHAIN(false);
 TF_SPLIT_CHAIN(true);
+
+// TF_QWEN_PROMPT_SPLITK_ROWS: hpattn8(_whole)_kernel<256, 8, 2, 2>'s rows, bit for bit, P warps a chain (coop .cuh).
+#include "prefill_attention_coop.cuh"
+#define TF_COOP_GEO const __nv_bfloat16* __restrict__, const uint8_t* __restrict__, const uint8_t* __restrict__, \
+    const float* __restrict__, const float* __restrict__, __nv_bfloat16* __restrict__, int, int, int, int, int, float, \
+    int, const int* __restrict__, long long, int
+#define TF_COOP_INST(P, CH, PG) template __global__ void tf_prefill_attention_coop::coop_kernel<P, CH, PG>(TF_COOP_GEO)
+TF_COOP_INST(4, 2, false);
+TF_COOP_INST(4, 2, true);
+TF_COOP_INST(4, 3, false);
+TF_COOP_INST(4, 3, true);
+TF_COOP_INST(2, 4, false);
+TF_COOP_INST(2, 4, true);
+TF_COOP_INST(2, 6, false);
+TF_COOP_INST(2, 6, true);
+#undef TF_COOP_INST
+#undef TF_COOP_GEO
