@@ -53,8 +53,8 @@ pub fn seed(e: *lanes.Engine, s: *Stream) !void {
     try lone_costs.seed(e.gpa, kept, s);
 }
 
-/// A lone round's drafts: the most expected tokens a ms over its band's priced rounds (a cold band: its prior).
-pub fn width(e: *lanes.Engine, s: *Stream, chance: []const f64) !Width {
+/// A lone round's drafts: the most expected tokens a ms over its band's priced rounds; untimed, it takes no trial.
+pub fn width(e: *lanes.Engine, s: *Stream, chance: []const f64, timed: bool) !Width {
     const tokens: [16]u32 = @splat(0);
     const p: lanes.windows.Plan = .{ .stream = s, .position = s.cache_len, .kind = .head, .tokens = tokens[0..chance.len] };
     try seed(e, s);
@@ -62,6 +62,9 @@ pub fn width(e: *lanes.Engine, s: *Stream, chance: []const f64) !Width {
     // the prices and the counts are the round's temporaries: a lone tree prices at most 17 widths, 16 bytes each
     var buf: [2048]u8 align(16) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buf);
+    const due = s.cost_probe_after;
+    if (!timed) s.cost_probe_after = std.math.maxInt(u64); // no time would close a trial: the next timed round takes it
+    defer s.cost_probe_after = due;
     // least_rows 2: a lone tree drafts at least one node; a line through its sampled widths, not one timing
     const pick = try lone_costs.choose(e, fixed.allocator(), p, chance, 2, true);
     return .{ .nodes = pick.counts[0], .trial = pick.trial };
@@ -92,14 +95,15 @@ pub fn lone(comptime D: type, comptime now: fn () f64, b: anytype, d: *D.Drafter
     const g = try D.grow(d, pending, b.block - 1, if (s.lone_cold > 0) @min(s.lone_cold, cap) else cap, drawer);
     var chance: [15]f64 = undefined;
     chances(&b.landing, s.sampling != null, g.par[1..], g.own[1..], chance[0..g.n]);
-    const pick = try width(x, s, chance[0..g.n]);
+    // the first round has the prefill switch, the one after a cold restart no drafter context: neither is timed
+    const timed = s.rounds > 0 and !skip.*;
+    const pick = try width(x, s, chance[0..g.n], timed);
     const round = try D.settle(d, &g, pick.nodes, drawer, note, out);
     try b.runner.d.sync(); // the round as the stream pays it, taps included
     const ms = (now() - t0) * 1e3;
     s.rounds += 1;
     b.landing.observeTree(s.sampling != null, g.par[1..], g.own[1..], round.drafted, round.path[0..round.rows]);
-    // the first round has the prefill switch, the one after a cold restart no drafter context
-    if (s.rounds > 1 and !skip.*) try measured(x, s, pick.trial, round.drafted, ms);
+    if (timed) try measured(x, s, pick.trial, round.drafted, ms);
     skip.* = false;
     return round;
 }

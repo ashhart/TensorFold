@@ -43,7 +43,7 @@ fn lone(e: *lanes.Engine, context: usize, world: World, rounds: usize, nodes: u3
     var least: u32 = 99;
     var most: u32 = 0;
     for (0..rounds) |i| {
-        const pick = try ad.width(e, &s, chance[0..n]);
+        const pick = try ad.width(e, &s, chance[0..n], s.rounds > 0);
         if (i == 0) first = pick.nodes;
         last = pick.nodes;
         least = @min(least, pick.nodes);
@@ -96,6 +96,42 @@ test "draft sources: a lone tree's width follows its context band's measured rou
     // each band's next stream starts on what its band measured: the deep one narrow, the short one still wide
     try std.testing.expectEqual(narrow.last, (try lone(&e, long + 9, deep, 1, 15)).first);
     try std.testing.expectEqual(wide.last, (try lone(&e, 120, shallow, 1, 15)).first);
+}
+
+test "draft sources: a calibration trial due on an untimed round waits for the next timed round" {
+    var cfg: lanes.Config = undefined;
+    var target: lanes.fake.Fake = undefined;
+    var clock: lanes.fake.FixedClock = undefined;
+    var e = try engine(&cfg, &target, &clock);
+    defer e.deinit();
+    defer cfg.deinit(gpa);
+    defer target.deinit();
+    const shallow: World = .{ .base = 30, .per = 1 };
+    _ = try lone(&e, 100, shallow, 120, 15); // the band's prior
+    _ = try lone(&e, 100, shallow, 120, 15); // and its priced widths: the next stream starts calibrated
+    var prompt: [100]u32 = undefined;
+    var s = try firstCommitted(&prompt, "lone-due-trial");
+    defer s.deinit(gpa);
+    try ad.seed(&e, &s);
+    try std.testing.expectEqual(@as(u32, 0), s.lone_cold);
+    // every width overdue, as a kept deadline that passed before this stream began
+    s.cost_probe_after = 0;
+    for (&s.cost_probes) |*cd| cd.* = .{ .after = 0, .spacing = 8, .retry = true };
+    var b: Host = .{};
+    _ = try grows(&e, &b, &s, 1); // the first round: the prefill switch, never timed
+    try std.testing.expect(s.cost_probe_trial == null);
+    try std.testing.expectEqual(@as(u64, 0), s.cost_probe_after);
+    var parents: [15]i32 = undefined;
+    var own: [15]f64 = undefined;
+    for (&parents, &own, 0..) |*p, *o, i| {
+        p.* = @as(i32, @intCast(i)) - 1;
+        o.* = @log(0.85);
+    }
+    var landing: lanes.draft_tree.Landing = .{};
+    var chance: [15]f64 = undefined;
+    ad.chances(&landing, false, &parents, &own, &chance);
+    try std.testing.expect((try ad.width(&e, &s, &chance, false)).trial == null);
+    try std.testing.expect((try ad.width(&e, &s, &chance, true)).trial != null); // the next timed round takes it
 }
 
 test "draft sources: a cold band's first request draws a prior by prompt length, under the cap" {
@@ -373,7 +409,7 @@ fn wallRounds(e: *lanes.Engine, s: *lanes.Stream, world: World, rounds: usize) !
     var chance: [15]f64 = undefined;
     ad.chances(&landing, false, &parents, &own, &chance);
     for (0..rounds) |_| {
-        const pick = try ad.width(e, s, &chance);
+        const pick = try ad.width(e, s, &chance, s.rounds > 0);
         s.rounds += 1;
         if (s.rounds > 1) try ad.measured(e, s, pick.trial, pick.nodes, world.base + world.per * @as(f64, @floatFromInt(pick.nodes)));
     }
