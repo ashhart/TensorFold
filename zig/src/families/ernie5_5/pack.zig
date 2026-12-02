@@ -249,6 +249,67 @@ pub fn dense(a: std.mem.Allocator, ck: *Checkpoint, c: *const Config, layer: usi
     };
 }
 
+/// A latent MoE layer's feed-forward on one GPU but its routed experts, which go up as stored (`expert`).
+pub const Moe = struct {
+    router: []u16, // gate.weight then gate.weight_1: [2 x experts, hidden] bf16 in the lane's layout
+    bias: []const u8, // e_score_correction_bias, fp32 [experts]
+    rscale: []const u8, // gate.routed_scaling_factor_param, fp32 [experts]
+    fc1: Fp8,
+    fc2: Fp8,
+    latent_norm: []f32,
+    s_gate: Fp8, // the shared expert, split as the dense feed-forward
+    s_up: Fp8,
+    s_down: [2]Fp8,
+    s_gate_ranks: [2]Fp8,
+    s_up_ranks: [2]Fp8,
+};
+
+/// Layer `layer`'s latent MoE feed-forward from the folder, the routed experts left in it.
+pub fn moe(a: std.mem.Allocator, ck: *Checkpoint, c: *const Config, layer: usize) !Moe {
+    const m = c.moe;
+    var buf: [320]u8 = undefined;
+    const pre = try std.fmt.bufPrint(&buf, "model.layers.{d}.block_sparse_moe.", .{layer});
+    var nb: [320]u8 = undefined;
+    const rows: usize = 2 * @as(usize, m.experts);
+    const both = try a.alloc(u16, rows * c.hidden);
+    defer a.free(both);
+    for ([_][]const u8{ "gate.weight", "gate.weight_1" }, 0..) |tail, i| {
+        const g = try stored(ck, try named(&nb, pre, tail), .bf16, m.experts * c.hidden);
+        @memcpy(std.mem.sliceAsBytes(both[i * m.experts * c.hidden ..][0 .. m.experts * c.hidden]), g);
+    }
+    const router = try a.alloc(u16, fp8.padded(rows) * c.hidden);
+    cuda.qmmf.packBf16(router, both, rows, c.hidden);
+    const inter: usize = m.inter;
+    var s_down: [2]Fp8 = undefined;
+    for (&s_down, 0..) |*x, i| x.* = try slice(a, ck, try named(&nb, pre, "shared_experts.w2.weight"), 0, c.hidden, i * inter / 2, inter / 2);
+    return .{
+        .router = router,
+        .bias = try stored(ck, try named(&nb, pre, "e_score_correction_bias"), .f32, m.experts),
+        .rscale = try stored(ck, try named(&nb, pre, "gate.routed_scaling_factor_param"), .f32, m.experts),
+        .fc1 = try whole(a, ck, try named(&nb, pre, "fc1_latent_proj.weight")),
+        .fc2 = try whole(a, ck, try named(&nb, pre, "fc2_latent_proj.weight")),
+        .latent_norm = try widen(a, ck, try named(&nb, pre, "latent_norm.weight"), m.latent),
+        .s_gate = try whole(a, ck, try named(&nb, pre, "shared_experts.w1.weight")),
+        .s_up = try whole(a, ck, try named(&nb, pre, "shared_experts.w3.weight")),
+        .s_down = s_down,
+        .s_gate_ranks = try ranks(a, ck, try named(&nb, pre, "shared_experts.w1.weight"), inter / 2),
+        .s_up_ranks = try ranks(a, ck, try named(&nb, pre, "shared_experts.w3.weight"), inter / 2),
+    };
+}
+
+/// A routed expert's matrix: gate (w1) and up (w3) [inter][latent], down (w2) [latent][inter].
+pub const Mat = enum { w1, w3, w2 };
+
+/// Expert `e`'s matrix `mat` in layer `layer` as stored: E2M1 codes two a byte and an E8M0 scale a 32-input group.
+pub fn expert(ck: *Checkpoint, c: *const Config, layer: usize, e: usize, mat: Mat) !struct { codes: []const u8, scales: []const u8 } {
+    const n: usize = if (mat == .w2) c.moe.latent else c.moe.inter;
+    const k: usize = if (mat == .w2) c.moe.inter else c.moe.latent;
+    var buf: [320]u8 = undefined;
+    const name = try std.fmt.bufPrint(&buf, "model.layers.{d}.block_sparse_moe.experts.{d}.{s}.weight", .{ layer, e, @tagName(mat) });
+    var sb: [336]u8 = undefined;
+    return .{ .codes = try stored(ck, name, .i8, n * k / 2), .scales = try stored(ck, try named(&sb, name, "_scale_inv"), .f8_e8m0, n * k / 32) };
+}
+
 /// fp32 [rows, cols] as stored, read as its transpose [cols][rows]: the mHC kernels' mapping and fold weights.
 fn turned(a: std.mem.Allocator, ck: *Checkpoint, name: []const u8, rows: usize, cols: usize) ![]f32 {
     const bytes = try stored(ck, name, .f32, rows * cols);

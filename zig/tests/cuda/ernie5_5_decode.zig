@@ -5,10 +5,10 @@ const lanes = @import("lanes");
 const ernie = @import("ernie5_5");
 const check = @import("check.zig");
 
-/// The first GPU gate's folder (ernie5_5-model's): HCA, HCA and DSA, each dense, vocab 2,048, one tap, decisive.
+/// ernie5_5-model's folder: HCA with the dense feed-forward, then HCA and DSA with MoE, vocab 2,048, one tap, decisive.
 const edits = [_]ernie.load.config_edit.Edit{
     .{ "num_hidden_layers", "3" },         .{ "compress_ratios", "[128, 128, -2]" },
-    .{ "first_k_dense_replace", "3" },     .{ "vocab_size", "2048" },
+    .{ "first_k_dense_replace", "1" },     .{ "vocab_size", "2048" },
     .{ "dspark_target_layer_ids", "[2]" },
 };
 const dir = ".zig-cache/tmp/ernie5_5-decode";
@@ -131,5 +131,5 @@ pub fn run(gpu: check.Gpu) !void {
     const vg = (try lanesRun(a, &kv, &.{.{ .prompt = long }}))[0];
     const vs = (try lanesRun(a, &kv, &.{.{ .prompt = long, .sampling = sampled }}))[0];
     try check.expect(std.mem.eql(u32, vg, plain) and std.mem.eql(u32, vs, s1), "ernie5_5-decode: two virtual ranks draw greedy {any} and sampled {any}", .{ vg, vs });
-    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], dense, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the prompt in prefill steps of 100 rows draws the same, and a kept state is refilled from 0 (reuse_failed) to the same draws", .{ w.config.vocab, drawn });
+    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the prompt in prefill steps of 100 rows draws the same, and a kept state is refilled from 0 (reuse_failed) to the same draws", .{ w.config.vocab, drawn });
 }

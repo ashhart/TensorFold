@@ -4,10 +4,10 @@ const cuda = @import("cuda");
 const ernie = @import("ernie5_5");
 const check = @import("check.zig");
 
-/// HCA, HCA and DSA, each with the dense feed-forward, vocab 2,048, one tap; decisive (the margins far from ties).
+/// HCA with the dense feed-forward, then HCA and DSA with MoE, vocab 2,048, one tap; decisive (margins far from ties).
 const edits = [_]ernie.load.config_edit.Edit{
     .{ "num_hidden_layers", "3" },         .{ "compress_ratios", "[128, 128, -2]" },
-    .{ "first_k_dense_replace", "3" },     .{ "vocab_size", "2048" },
+    .{ "first_k_dense_replace", "1" },     .{ "vocab_size", "2048" },
     .{ "dspark_target_layer_ids", "[2]" },
 };
 const dir = ".zig-cache/tmp/ernie5_5-model";
@@ -119,6 +119,26 @@ pub fn run(gpu: check.Gpu) !void {
     // across the prompt (#3476): every prompt row's logits on two virtual ranks against the unsplit run's
     const rows_unsplit = try promptRows(a, &m, ids);
     const rows_virtual = try promptRows(a, &mv, ids);
+    // the picks layer 2 routes by in the prompt's last chunk, fed whole: how many experts, and each owner's slots
+    const tail_rows = prompt_len - (prompt_len - 1) / rows * rows;
+    const topk: usize = w.config.moe.topk;
+    const picks = try a.alloc(i32, tail_rows * topk);
+    {
+        var st = try m.open();
+        defer m.close(&st);
+        try m.feed(&st, ids);
+        try s.synchronize();
+        const b: cuda.DeviceBuffer = .{ .d = gpu.d, .ptr = m.mb.ids, .len = picks.len * 4, .borrowed = true };
+        try b.download(0, std.mem.sliceAsBytes(picks));
+    }
+    var per: [2]usize = .{ 0, 0 };
+    var experts: usize = 0;
+    for (picks, 0..) |e, i| {
+        per[@intFromBool(e >= @as(i32, @intCast(w.config.moe.experts / 2)))] += 1;
+        experts += @intFromBool(std.mem.indexOfScalar(i32, picks[0..i], e) == null);
+    }
+    std.debug.print("ernie5_5-model: layer 2's picks over the prompt's last {d} rows: {d} experts, the owners {d} and {d} slots\n", .{ tail_rows, experts, per[0], per[1] });
+    try check.expect(per[0] > 0 and per[1] > 0, "ernie5_5-model: one owner holds every slot ({d} and {d})", .{ per[0], per[1] });
 
     var distinct: usize = 0;
     for (whole.tokens, 0..) |t, i| distinct += @intFromBool(std.mem.indexOfScalar(u32, whole.tokens[0..i], t) == null);
@@ -143,5 +163,5 @@ pub fn run(gpu: check.Gpu) !void {
     try check.expect(same(rows_unsplit, rows_virtual), "ernie5_5-model: a prompt row's logits differ on two virtual ranks", .{});
     try check.expect(same(whole.logits[0..v], rows_unsplit[(prompt_len - 1) * v ..]), "ernie5_5-model: the prompt's last row differs fed whole and a row at a time", .{});
     try check.expect(same(whole.logits, virt.logits) and same(whole.logits, virt_cut.logits), "ernie5_5-model: two virtual ranks' logits differ from the unsplit run's (whole {}, in chunks {})", .{ !same(whole.logits, virt.logits), !same(whole.logits, virt_cut.logits) });
-    check.pass("ernie5_5-model: layers [128, 128, -2], every one dense, vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, and on two virtual ranks whole, in chunks and at every prompt row; least top-1 margin {e:.3}", .{ v, prompt_len, drawn, distinct, taught, whole.margin });
+    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, and on two virtual ranks whole, in chunks and at every prompt row; least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, whole.margin });
 }

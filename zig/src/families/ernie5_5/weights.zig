@@ -1,6 +1,7 @@
 //! ERNIE 5.5's weights on one GPU: each layer packed on the host (pack.zig), then uploaded as lane weights.
 const std = @import("std");
 const cuda = @import("cuda");
+const core = @import("core");
 const folder = @import("load.zig");
 const pack = @import("pack.zig");
 const plan = @import("plan.zig");
@@ -58,12 +59,46 @@ pub const Dense = struct {
     up_ranks: [2]Weight,
 };
 
+pub const Moe = struct {
+    router: Weight, // both routers' rows, bf16, fp32 logits out
+    bias: u64, // fp32 [experts]
+    rscale: u64,
+    fc1: Weight,
+    fc2: Weight,
+    latent_norm: u64, // fp32 [latent]
+    s_gate: Weight,
+    s_up: Weight,
+    s_down: [2]Weight,
+    s_gate_ranks: [2]Weight, // at world 2, a rank's half of the shared expert's columns, K sliced as the whole's
+    s_up_ranks: [2]Weight,
+    experts: [4]u64, // MXFP4 as stored: w1 and w3 codes interleaved by expert, their scales, then w2's codes and scales
+
+    /// The routed experts [first, first + count) as the MXFP4 kernels' layer: pointers at them, ids 0 .. count - 1.
+    pub fn view(m: Moe, c: *const folder.config.Config, first: usize, count: usize) cuda.experts.Layer {
+        const mx = cuda.experts.Mxfp4Experts;
+        const e = c.moe;
+        return .{
+            .format = .mxfp4,
+            .up = m.experts[0] + mx.codeBytes(2 * first, e.inter, e.latent),
+            .up_scale = m.experts[1] + mx.scaleBytes(2 * first, e.inter, e.latent),
+            .down = m.experts[2] + mx.codeBytes(first, e.latent, e.inter),
+            .down_scale = m.experts[3] + mx.scaleBytes(first, e.latent, e.inter),
+            .width = e.inter,
+            .dims = e.latent,
+            .experts = count,
+            .situ = .{ @floatCast(c.situ_beta), @floatCast(c.situ_linear_beta) },
+        };
+    }
+};
+
+pub const Ffn = union(plan.Ffn) { dense: Dense, moe: Moe };
+
 /// A side's hyper connection: mapping [mixes][streams x hidden] and its 3 alphas fp32, the bias, the side's bf16 norm.
 pub const Hyper = struct { fnw: u64, fnb: u64 = 0, scale: u64, base: u64, norm: u64 };
 
 pub const Layer = struct {
     attention: union(plan.Attention) { hca: Hca, dsa: Dsa },
-    ffn: Dense,
+    ffn: Ffn,
     hyper: [2]Hyper, // the attention side's, then the feed-forward's
 };
 
@@ -173,6 +208,46 @@ pub const Weights = struct {
         const fnb: u64 = if (h.fnb.len == 0) 0 else try w.upload(d, std.mem.sliceAsBytes(h.fnb));
         return .{ .fnw = try w.upload(d, std.mem.sliceAsBytes(h.fnw)), .fnb = fnb, .scale = try w.upload(d, std.mem.sliceAsBytes(&h.scale)), .base = try w.upload(d, h.base), .norm = try w.upload(d, h.norm) };
     }
+
+    fn dense(w: *Weights, d: *const cuda.Driver, x: pack.Dense) !Dense {
+        const gate = try w.lane(d, x.gate);
+        const up = try w.lane(d, x.up);
+        return .{ .gate = gate, .up = up, .down = .{ try w.lane(d, x.down[0]), try w.lane(d, x.down[1]) }, .gate_ranks = try w.rankLanes(d, x.gate_ranks, gate), .up_ranks = try w.rankLanes(d, x.up_ranks, up) };
+    }
+
+    /// An MoE layer's feed-forward, its routed experts copied from the folder's map matrix by matrix.
+    fn moe(w: *Weights, d: *const cuda.Driver, ck: *core.checkpoint.Checkpoint, c: *const folder.config.Config, layer: usize, x: pack.Moe) !Moe {
+        const m = c.moe;
+        const mx = cuda.experts.Mxfp4Experts;
+        var bank: [4]DeviceBuffer = undefined;
+        for (&bank, [4]usize{ mx.codeBytes(2 * m.experts, m.inter, m.latent), mx.scaleBytes(2 * m.experts, m.inter, m.latent), mx.codeBytes(m.experts, m.latent, m.inter), mx.scaleBytes(m.experts, m.latent, m.inter) }) |*b, n| {
+            b.* = try DeviceBuffer.alloc(d, n);
+            errdefer b.free();
+            try w.buffers.append(w.gpa, b.*);
+        }
+        for (0..m.experts) |e| for ([3]pack.Mat{ .w1, .w3, .w2 }, [3]usize{ 2 * e, 2 * e + 1, e }, [3]usize{ 0, 0, 2 }) |mat, at, bi| {
+            const s = try pack.expert(ck, c, layer, e, mat);
+            try mx.checkScales(s.scales);
+            try bank[bi].upload(at * s.codes.len, s.codes);
+            try bank[bi + 1].upload(at * s.scales.len, s.scales);
+        };
+        const s_gate = try w.lane(d, x.s_gate);
+        const s_up = try w.lane(d, x.s_up);
+        return .{
+            .router = try w.bf16(d, x.router, 2 * @as(usize, m.experts), c.hidden),
+            .bias = try w.upload(d, x.bias),
+            .rscale = try w.upload(d, x.rscale),
+            .fc1 = try w.lane(d, x.fc1),
+            .fc2 = try w.lane(d, x.fc2),
+            .latent_norm = try w.upload(d, std.mem.sliceAsBytes(x.latent_norm)),
+            .s_gate = s_gate,
+            .s_up = s_up,
+            .s_down = .{ try w.lane(d, x.s_down[0]), try w.lane(d, x.s_down[1]) },
+            .s_gate_ranks = try w.rankLanes(d, x.s_gate_ranks, s_gate),
+            .s_up_ranks = try w.rankLanes(d, x.s_up_ranks, s_up),
+            .experts = .{ bank[0].ptr, bank[1].ptr, bank[2].ptr, bank[3].ptr },
+        };
+    }
 };
 
 /// The model folder at `dir` checked against the weight map, then layer by layer; `layers` caps them (tests).
@@ -187,8 +262,6 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
     w.layers = try gpa.alloc(Layer, count);
     for (w.layers) |*l| l.attention = .{ .dsa = undefined }; // deinit frees an HCA layer's groups alone
     for (w.layers, p.layers[0..count], 0..) |*out, kind, i| {
-        // cc-defer: an MoE layer is refused here; its router and experts come with the MoE layer gate (#5854) on main
-        if (kind.ffn == .moe) return error.MoeLayer;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -200,10 +273,10 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
             .ffn = undefined,
             .hyper = undefined,
         };
-        const x = try pack.dense(a, &f.ck, &c, i);
-        const gate = try w.lane(d, x.gate);
-        const up = try w.lane(d, x.up);
-        out.ffn = .{ .gate = gate, .up = up, .down = .{ try w.lane(d, x.down[0]), try w.lane(d, x.down[1]) }, .gate_ranks = try w.rankLanes(d, x.gate_ranks, gate), .up_ranks = try w.rankLanes(d, x.up_ranks, up) };
+        out.ffn = switch (kind.ffn) {
+            .dense => .{ .dense = try w.dense(d, try pack.dense(a, &f.ck, &c, i)) },
+            .moe => .{ .moe = try w.moe(d, &f.ck, &c, i, try pack.moe(a, &f.ck, &c, i)) },
+        };
         out.hyper = .{ try w.hyper(d, try pack.hyper(a, &f.ck, &c, i, .attention)), try w.hyper(d, try pack.hyper(a, &f.ck, &c, i, .mlp)) };
     }
     var arena: std.heap.ArenaAllocator = .init(gpa);

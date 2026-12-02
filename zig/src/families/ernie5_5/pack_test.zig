@@ -246,6 +246,60 @@ test "every layer dense: the config, the written folder and each layer's SiTU-GL
     }
 }
 
+test "an MoE layer: both routers in the lane's bf16 layout, the latent side, the shared expert split as the dense one" {
+    const x = try written(&(lane_small ++ [_]edit.Edit{ .{ "moe_intermediate_size", "256" }, .{ "moe_latent_size", "128" } }));
+    defer done(x);
+    const a = x.arena.allocator();
+    const c = x.f.config;
+    const hidden: usize = c.hidden;
+    const m = c.moe;
+    const e: usize = m.experts;
+    const inter: usize = m.inter;
+    var layers: usize = 0;
+    for (0..c.layers) |l| if (!c.isDense(@intCast(l))) {
+        layers += 1;
+        const got = try pack.moe(a, &x.f.ck, &c, l);
+        const pre = try std.fmt.allocPrint(a, "model.layers.{d}.block_sparse_moe.", .{l});
+        const n = struct {
+            fn of(al: std.mem.Allocator, p: []const u8, tail: []const u8) ![]const u8 {
+                return std.fmt.allocPrint(al, "{s}{s}", .{ p, tail });
+            }
+        }.of;
+        const both = try std.mem.concat(a, u16, &.{ try bf16Of(a, try n(a, pre, "gate.weight"), &.{ e, hidden }), try bf16Of(a, try n(a, pre, "gate.weight_1"), &.{ e, hidden }) });
+        const router = try a.alloc(u16, fp8.padded(2 * e) * hidden);
+        cuda.qmmf.packBf16(router, both, 2 * e, hidden);
+        try t.expectEqualSlices(u16, router, got.router);
+        for ([_][]const u8{ "e_score_correction_bias", "gate.routed_scaling_factor_param" }, [_][]const u8{ got.bias, got.rscale }) |tail, g| {
+            const v = try a.alloc(u8, e * 4);
+            try synth.fill(try n(a, pre, tail), .f32, &.{e}, 0, v);
+            try t.expectEqualSlices(u8, v, g);
+        }
+        try expectFp8(try want(a, try n(a, pre, "fc1_latent_proj.weight"), m.latent, hidden, 0, m.latent, 0, hidden), got.fc1);
+        try expectFp8(try want(a, try n(a, pre, "fc2_latent_proj.weight"), hidden, m.latent, 0, hidden, 0, m.latent), got.fc2);
+        try t.expectEqualSlices(f32, try widened(a, try bf16Of(a, try n(a, pre, "latent_norm.weight"), &.{m.latent})), got.latent_norm);
+        try expectFp8(try want(a, try n(a, pre, "shared_experts.w1.weight"), inter, hidden, 0, inter, 0, hidden), got.s_gate);
+        try expectFp8(try want(a, try n(a, pre, "shared_experts.w3.weight"), inter, hidden, 0, inter, 0, hidden), got.s_up);
+        for (got.s_down, 0..) |half, i| try expectFp8(try want(a, try n(a, pre, "shared_experts.w2.weight"), hidden, inter, 0, hidden, i * inter / 2, inter / 2), half);
+        for (got.s_gate_ranks, got.s_up_ranks, 0..) |g, u, i| {
+            try expectFp8(try want(a, try n(a, pre, "shared_experts.w1.weight"), inter, hidden, i * inter / 2, inter / 2, 0, hidden), g);
+            try expectFp8(try want(a, try n(a, pre, "shared_experts.w3.weight"), inter, hidden, i * inter / 2, inter / 2, 0, hidden), u);
+        }
+        for (0..e) |ex| for ([3]pack.Mat{ .w1, .w3, .w2 }) |mat| {
+            const s = try pack.expert(&x.f.ck, &c, l, ex, mat);
+            const rows: u64 = if (mat == .w2) m.latent else m.inter;
+            const k: u64 = if (mat == .w2) m.inter else m.latent;
+            const name = try std.fmt.allocPrint(a, "{s}experts.{d}.{s}.weight", .{ pre, ex, @tagName(mat) });
+            const codes = try a.alloc(u8, rows * k / 2);
+            try synth.fill(name, .i8, &.{ rows, k / 2 }, 0, codes);
+            const scales = try a.alloc(u8, rows * k / 32);
+            try synth.fill(try n(a, name, "_scale_inv"), .f8_e8m0, &.{ rows, k / 32 }, 0, scales);
+            try t.expectEqualSlices(u8, codes, s.codes);
+            try t.expectEqualSlices(u8, scales, s.scales);
+        };
+    };
+    try t.expect(layers > 0);
+}
+
 test "a layer's two hyper connections: mapping_proj turned to [mixes][streams x hidden], the side's norm as stored" {
     const x = try written(&lane_small);
     defer done(x);
