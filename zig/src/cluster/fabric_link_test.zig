@@ -143,6 +143,7 @@ test "security: a one-sided control message past this side's room is refused and
         }
     }
     try std.testing.expectEqual(@as(u8, 5), got); // main: the 200-byte message stays pending and nothing after it arrives
+    try std.testing.expectEqual(@as(u64, 1), b.refused);
 }
 
 test "security: a two-sided control message past this side's room is refused whole: no byte of it reaches the buffer" {
@@ -159,4 +160,5 @@ test "security: a two-sided control message past this side's room is refused who
     const r = b.transport().recv(&buf) orelse b.transport().recv(&buf) orelse return error.TestNothingReceived;
     try std.testing.expectEqualStrings("hi", buf[0..r.len]);
     for (buf[r.len..]) |x| try std.testing.expectEqual(@as(u8, 0xaa), x); // main: the refused message's first 64 bytes were copied in
+    try std.testing.expectEqual(@as(u64, 1), b.refused);
 }
