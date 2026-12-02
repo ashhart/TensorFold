@@ -35,7 +35,7 @@ pub fn chances(landing: *const Landing, sampled: bool, parents: []const i32, own
 /// Prompt rows from which a cold band's prior narrows: the drafter's window plus one (xpu/drafter.zig WIN + 1).
 pub const cold_context = 2048;
 
-/// A cold band's fixed nodes by prompt rows: the full tree, then 7 in band 0, then 3 (the best fixed trees measured).
+/// A cold band's fixed nodes by prompt rows: the full tree, then 7 in band 0, then 3 (the receipt's best fixed trees).
 pub fn prior(rows: usize) u32 {
     return if (rows < cold_context) 15 else if (lone_costs.band(rows) == 0) 7 else 3;
 }
@@ -90,7 +90,7 @@ pub fn lone(comptime D: type, comptime now: fn () f64, b: anytype, d: *D.Drafter
     };
     const t0 = now();
     try seed(x, s); // before the first grow: a new cold stream grows its prior, not the cap
-    // a cold band draws its prior alone: the host grows no node that no round will verify (0.2 ms a round at 15)
+    // a cold band draws its prior alone: the host grows no node that no round will verify
     const cap = priced(b.nodes).?;
     const g = try D.grow(d, pending, b.block - 1, if (s.lone_cold > 0) @min(s.lone_cold, cap) else cap, drawer);
     var chance: [15]f64 = undefined;
