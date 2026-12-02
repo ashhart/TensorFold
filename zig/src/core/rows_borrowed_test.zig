@@ -41,19 +41,34 @@ fn restored(x: *fixture.Fixture, tokens: []const u32, at: u32) !void {
 const Keep = struct {
     x: *fixture.Fixture,
     tokens: []const u32,
-    started: std.atomic.Value(bool) = .init(false),
+    waiting: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
+    earlier_published: bool = false,
     err: ?anyerror = null,
     heard: notes.Heard = .{},
 
     fn run(k: *@This()) void {
+        k.heard.signal = &k.waiting;
+        k.heard.signal_text = "1000 borrowed tokens";
         notes.sink = &k.heard;
         defer notes.sink = null;
-        k.started.store(true, .release);
         k.x.keep(k.tokens, 1000) catch |err| {
             k.err = err;
         };
+        for (k.x.r.states.items) |state| if (state.at == 900) {
+            k.earlier_published = true;
+            break;
+        };
         k.done.store(true, .release);
+    }
+
+    fn reachedWait(k: *@This()) !bool {
+        const end = waits.deadline();
+        while (!k.waiting.load(.acquire) and !k.done.load(.acquire)) {
+            if (rows.write.nowNs() >= end) return error.KeepTimedOut;
+            rows.write.io.nap();
+        }
+        return k.waiting.load(.acquire);
     }
 };
 
@@ -77,16 +92,12 @@ test "borrowed spill: a newest keep waits for the earlier write and restores aft
         const next = if (oversized) fixture.prompt(76) else tokens;
         var keep: Keep = .{ .x = x, .tokens = &next };
         const thread = try std.Thread.spawn(.{}, Keep.run, .{&keep});
-        const started = fixture.Gate.wait(&keep.started);
-        // Only a broken keep can return while its predecessor still owns the permit.
-        const until = rows.write.nowNs() + 100 * std.time.ns_per_ms;
-        while (!keep.done.load(.acquire) and rows.write.nowNs() < until) rows.write.io.nap();
-        const premature = keep.done.load(.acquire);
+        const waiting = keep.reachedWait();
         hold.release.store(true, .release);
         thread.join();
-        try started;
+        try t.expect(try waiting);
         if (keep.err) |err| return err;
-        try t.expectEqual(false, premature);
+        try t.expect(keep.earlier_published);
         const reason = if (oversized) "StagingFull" else "StagingBusy";
         try t.expectEqual(@as(usize, 1), std.mem.count(u8, keep.heard.text(), reason));
         try t.expect(std.mem.indexOf(u8, keep.heard.text(), "1000 borrowed tokens") != null);

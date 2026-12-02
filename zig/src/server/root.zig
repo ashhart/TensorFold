@@ -19,6 +19,7 @@ pub const Config = server.Config;
 
 test {
     _ = @import("cache_flush.zig");
+    _ = @import("keyless_destructive_test.zig");
     _ = @import("drafter_test.zig");
     _ = @import("startup_receipt.zig");
     _ = @import("kimi_prompt_test.zig");
@@ -216,6 +217,7 @@ test {
     _ = @import("compact_auto_test.zig");
     _ = @import("request_log.zig");
     _ = @import("completion_prompt_test.zig");
+    _ = @import("completion_fim_test.zig");
     _ = @import("cancel_ids.zig");
     _ = @import("cancel_route_test.zig");
     _ = @import("prompt_list_test.zig");

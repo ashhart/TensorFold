@@ -18,4 +18,17 @@ pub fn steps(b: *std.Build) void {
     step.dependOn(&validate_run.step);
     const exe = b.addExecutable(.{ .name = "tf-config-validate", .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/validate_main.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon }, .{ .name = "core", .module = core } } }) });
     b.step("tf-config-validate", "Validate a cluster.json without planning or probes").dependOn(&b.addInstallArtifact(exe, .{}).step);
+    const canon_mod = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/canon.zig"), .target = host });
+    const exchange = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/exchange.zig"), .target = host, .imports = &.{.{ .name = "canon", .module = canon_mod }} });
+    const peers = b.step("test-cluster-exchange-host", "A peer's exchange parts and the canonical tree they must tile, without a GPU");
+    peers.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exchange })).step);
+    peers.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = canon_mod })).step);
+    const handoff = b.step("test-fabric-handoff-host", "A KV handoff's manifest and frames from the other node, without a GPU");
+    const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = host, .link_libc = true });
+    const fuzz = b.createModule(.{ .root_source_file = b.path("zig/src/link_fuzz_test.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "sys", .module = sys }, .{ .name = "canon", .module = canon_mod } } });
+    b.step("test-link-fuzz-host", "Every peer-frame decoder on mutants of a valid frame, under an allocation cap").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz })).step);
+    for ([_][]const u8{ "zig/src/fabric/manifest.zig", "zig/src/fabric/decoder.zig" }) |root| {
+        const m = b.createModule(.{ .root_source_file = b.path(root), .target = host, .link_libc = true });
+        handoff.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    }
 }

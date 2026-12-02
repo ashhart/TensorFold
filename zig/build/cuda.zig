@@ -142,6 +142,10 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     runner.addImport("ernie5_5_mhc_cuda", b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/cuda_mhc.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
     runner.addImport("hy4_mla_paged_cuda", b.createModule(.{ .root_source_file = b.path("zig/src/families/hy4_flash/mla_paged_cuda.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
     runner.addImport("hy4_index_paged", b.createModule(.{ .root_source_file = b.path("zig/src/families/hy4_flash/index_paged_cuda.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
+    runner.addImport("ernie5_5_hca_cuda", b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/cuda_hca.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
+    const ernie_st = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/ernie5_5_synth_st.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = mods.core }} });
+    runner.addImport("ernie5_5_synth", b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/synth.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "safetensors", .module = ernie_st }} }));
+    runner.addImport("ernie5_5_moe_cuda", b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/cuda_moe.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
     runner.addImport("gemma4_cuda", @import("gemma4_cuda.zig").module(b, target, optimize, cuda, mods.core, mods.lanes));
     runner.addImport("spark25", @import("spark25.zig").module(b, target, optimize, cuda, mods.core, mods.lanes));
     // the served family and its engine, for the dots runner
@@ -149,6 +153,15 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     for ([_]struct { []const u8, *std.Build.Module }{ .{ "dots_mocr_cuda", dots }, .{ "cuda_dense", dots.import_table.get("cuda_dense").? } }) |m| runner.addImport(m[0], m[1]);
     runner.addImport("moss_image_cuda", b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda_kernels.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
     runner.addImport("prompt_pages", b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_prompt_pages.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = mods.api }, .{ .name = "core", .module = mods.core } } })); // TF_KV_SHARE's store, for the pages checks
+    // ERNIE 5.5's contract files' own tests over the runner's modules, no GPU (test-cuda-host runs this step)
+    const ernie_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_ernie5_5_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    var runner_imports = runner.import_table.iterator();
+    while (runner_imports.next()) |e| ernie_contract.addImport(e.key_ptr.*, e.value_ptr.*);
+    b.step("test-ernie5_5-contract-host", "ERNIE 5.5's contract files' own tests, no GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ernie_contract })).step);
+    const kolibri_ids = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/kolibri_ids_host_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    var kolibri_imports = runner.import_table.iterator();
+    while (kolibri_imports.next()) |e| kolibri_ids.addImport(e.key_ptr.*, e.value_ptr.*);
+    b.step("test-kolibri-ids-host", "Kolibri-1 layer tests refuse a short IDs fixture and stray token IDs, no GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kolibri_ids })).step);
     const runner_exe = b.addExecutable(.{ .name = "tf-cuda-test", .root_module = runner });
     @import("qwen_prompt_stages2.zig").consumers(b, runner);
     b.installArtifact(runner_exe);
@@ -248,6 +261,7 @@ pub fn nativeServer(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
 pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *std.Build.Step.Options, all: *std.Build.Step, server_steps: bool) void {
     const step = b.step("test-cuda-host", "The CUDA side's host unit tests alone (no GPU work)");
     all.dependOn(step);
+    if (b.top_level_steps.get("test-qwen-prompt-stages2-refusal-host")) |refusal| step.dependOn(&refusal.step);
     @import("release_version.zig").tests(b, step);
     @import("environment.zig").tests(b, step);
     @import("machine.zig").tests(b, step);
@@ -337,10 +351,19 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
         exl3_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
     }
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_arch_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } }) })).step);
+    // targets makes this step with the runner's imports; macOS calls no targets, so it has none
+    if (b.top_level_steps.get("test-ernie5_5-contract-host")) |t| step.dependOn(&t.step);
+    if (b.top_level_steps.get("test-kolibri-ids-host")) |t| step.dependOn(&t.step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } }) })).step);
     @import("flashnext_glue_host.zig").steps(b, cuda, mods.core, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), step);
     @import("flashnext_scoring_host.zig").steps(b, cuda, mods.core, mods.lanes, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), step);
     b.step("test-pocket-device-host", "Actual pocket device hooks under CUDA ABI failures").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), .filters = &.{"Learning persistence:"} })).step);
+    const train_readout = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_train_readout_test.zig"), .target = host, .link_libc = true });
+    var train_readout_imports = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api).import_table.iterator();
+    while (train_readout_imports.next()) |e| train_readout.addImport(e.key_ptr.*, e.value_ptr.*);
+    const train_readout_step = b.step("test-flashnext-train-readout-host", "Flash Next's trainer scratch holds a full pass's kept read-out, without a GPU");
+    train_readout_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = train_readout })).step);
+    step.dependOn(train_readout_step);
     b.step("test-flashnext-readout-fused-host", "The fused read-out's down tile choice and its refusals by name, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), .filters = &.{"fused read-out:"} })).step);
     b.step("test-living-host", "Family-neutral learner, saved form and commit gate on host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.living })).step);
     const folded = b.createModule(.{ .root_source_file = b.path("zig/src/living/memory/memory.zig"), .target = host, .optimize = .debug, .link_libc = true });
@@ -381,6 +404,8 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     b.step("test-nemotron-wide-walk-host", "A 32-row Nemotron wide round through every row limit, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.nemotron, .filters = &.{ "wide round walk:", "wide rounds:" } })).step);
     @import("rows_host.zig").tests(b, native_modules.api, step);
     const native = native_modules.engines;
+    const inkling_dflash2 = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "Inkling 2 Mini admits", "CUDA DFlash2 target compatibility" } }));
+    b.step("test-inkling2-dflash2-host", "Inkling DFlash2 admission and loop-visit compatibility without devices").dependOn(&inkling_dflash2.step);
     const prompt_rows = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{ "CUDA startup:", "Qwen prompt rows:", "slide admission: cuda" } }));
     prompt_rows.has_side_effects = true;
     b.step("test-qwen35-prompt-rows-host", "Loaded Qwen prompt rows and unchanged planned cache behavior without devices").dependOn(&prompt_rows.step);
@@ -428,10 +453,11 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     }) });
     const moss_stopped_run = b.addRunArtifact(moss_stopped);
     step.dependOn(&moss_stopped_run.step);
-    b.step("test-moss-out-of-service", "MOSS-Image's stopped engine logs its reason at err without a GPU").dependOn(&moss_stopped_run.step);
+    b.step("test-moss-out-of-service", "MOSS-Image's stopped engine logs its reason at err, a bad LoRA fails its request alone, no GPU").dependOn(&moss_stopped_run.step);
     b.step("test-snap-fork-host", "CUDA prompt-cache rules: no fork marks unless a family sets snap_fork, its marks when it does").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"snap fork:"} })).step);
     b.step("test-snap-hooks-host", "CUDA prompt-cache hooks: a family's spare, trim and reuses reach the store").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"snap hooks:"} })).step);
     @import("disk_identity_host.zig").steps(b, native, step, host, mods.api, mods.core);
+    @import("hy4_flash_fp8.zig").host(b, native.import_table.get("hy4_flash_fp8").?, step);
     const merge_checks = b.step("test-kv-merge-host", "KV page integration with landed snapshot modes and budgets");
     for ([_]*std.Build.Module{ native, mods.nemotron }) |m| merge_checks.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"kv merge:"} })).step);
     const nemo_safety = b.step("test-nemotron-learning-host", "Actual Nemotron CUDA close, checked pocket reads and retry under fake driver failures");

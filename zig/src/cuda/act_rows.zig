@@ -35,17 +35,23 @@ pub const ActRows = struct {
     swiglu_l2_fn: Function,
     head_gate_fn: Function,
     gelu_erf_fn: Function,
+    situ_fn: Function,
 
     pub fn load(d: *const Driver) !ActRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.act_rows);
         errdefer mod.unload();
-        return .{ .mod = mod, .swiglu_fn = try mod.function("tf_swiglu_rows"), .gate_fn = try mod.function("tf_gate_rows"), .sums_fn = try mod.function("tf_group_sums_rows"), .dconv_fn = try mod.function("tf_dconv_rows"), .geglu_fn = try mod.function("tf_geglu_rows"), .swiglu_round_fn = try mod.function("tf_swiglu_rows_round"), .softcap_fn = try mod.function("tf_softcap_rows"), .gate_l2_fn = try mod.function("tf_gate_l2_rows"), .swiglu_l2_fn = try mod.function("tf_swiglu_l2_rows"), .head_gate_fn = try mod.function("tf_head_gate_rows"), .gelu_erf_fn = try mod.function("tf_gelu_erf_rows") };
+        return .{ .mod = mod, .swiglu_fn = try mod.function("tf_swiglu_rows"), .gate_fn = try mod.function("tf_gate_rows"), .sums_fn = try mod.function("tf_group_sums_rows"), .dconv_fn = try mod.function("tf_dconv_rows"), .geglu_fn = try mod.function("tf_geglu_rows"), .swiglu_round_fn = try mod.function("tf_swiglu_rows_round"), .softcap_fn = try mod.function("tf_softcap_rows"), .gate_l2_fn = try mod.function("tf_gate_l2_rows"), .swiglu_l2_fn = try mod.function("tf_swiglu_l2_rows"), .head_gate_fn = try mod.function("tf_head_gate_rows"), .gelu_erf_fn = try mod.function("tf_gelu_erf_rows"), .situ_fn = try mod.function("tf_situ_rows") };
+    }
+
+    /// out = bf16(situ(gate, up)) at betas beta and lin (ERNIE 5.5's 4 and 25), rows as swiglu's; xs: sums.
+    pub fn situ(g: *const ActRows, s: Stream, gate: u64, g_ld: usize, up: u64, u_ld: usize, out: u64, xs: ?u64, rows: usize, n: usize, beta: f32, lin: f32) !void {
+        return g.glu(g.situ_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n, .{ beta, lin });
     }
 
     /// out = bf16(bf16(gelu_erf(gate)) * up) as PyTorch's exact GELU then the product, rows as swiglu's; xs: sums.
     pub fn gegluErf(g: *const ActRows, s: Stream, gate: u64, g_ld: usize, up: u64, u_ld: usize, out: u64, xs: ?u64, rows: usize, n: usize) !void {
-        return g.glu(g.gelu_erf_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n);
+        return g.glu(g.gelu_erf_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n, null);
     }
 
     /// out [rows, heads d] = bf16(o * bf16(sigmoid(gate))), one gate a head at r * g_ld + h; o packed; xs: sums.
@@ -70,20 +76,21 @@ pub const ActRows = struct {
 
     /// out [rows, n] = bf16(silu(gate) * up), rows at strides g_ld, u_ld; xs (or null): out's 64-value sums.
     pub fn swiglu(g: *const ActRows, s: Stream, gate: u64, g_ld: usize, up: u64, u_ld: usize, out: u64, xs: ?u64, rows: usize, n: usize) !void {
-        return g.glu(g.swiglu_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n);
+        return g.glu(g.swiglu_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n, null);
     }
 
     /// swiglu in MLX's bf16 steps (tf_draft_swiglu's: exp, 1 + e, its reciprocal, the sigmoid, silu, each rounded).
     pub fn swigluRound(g: *const ActRows, s: Stream, gate: u64, g_ld: usize, up: u64, u_ld: usize, out: u64, xs: ?u64, rows: usize, n: usize) !void {
-        return g.glu(g.swiglu_round_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n);
+        return g.glu(g.swiglu_round_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n, null);
     }
 
     /// out = bf16(gelu_tanh(gate) * up) as mlx_lm's geglu in MLX's bf16 ops, rows as swiglu's; xs (or null): sums.
     pub fn geglu(g: *const ActRows, s: Stream, gate: u64, g_ld: usize, up: u64, u_ld: usize, out: u64, xs: ?u64, rows: usize, n: usize) !void {
-        return g.glu(g.geglu_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n);
+        return g.glu(g.geglu_fn, s, gate, g_ld, up, u_ld, out, xs, rows, n, null);
     }
 
-    fn glu(_: *const ActRows, f: Function, s: Stream, gate: u64, g_ld: usize, up: u64, u_ld: usize, out: u64, xs: ?u64, rows: usize, n: usize) !void {
+    /// The gated rows' launch; betas (or null): SiTU's two.
+    fn glu(_: *const ActRows, f: Function, s: Stream, gate: u64, g_ld: usize, up: u64, u_ld: usize, out: u64, xs: ?u64, rows: usize, n: usize, betas: ?[2]f32) !void {
         if (n % 64 != 0 or !aligned(&.{ gate, up, out }, &.{ g_ld, u_ld })) return error.RowShape;
         if (rows == 0) return;
         var a: launch_.Args = .{};
@@ -94,6 +101,7 @@ pub const ActRows = struct {
         a.add(out);
         a.add(xs orelse 0);
         a.add(@as(i32, @intCast(n)));
+        if (betas) |b| for (b) |v| a.add(v);
         const t = launch_.rowThreads(rows, threads, 128);
         try launch_.launch(f, .{ .grid = grid(rows, n, t), .block = .{ .x = t } }, s, &a);
     }

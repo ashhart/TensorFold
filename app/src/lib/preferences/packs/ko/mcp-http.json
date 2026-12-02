@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "로컬 또는 HTTP MCP 서버를 추가하면 채팅 및 코드 실행에서 도구를 사용할 수 있습니다.",
+  "Add header": "헤더 추가",
+  "Allow private network access": "사설 네트워크 접근 허용",
+  "Connect a local process or a Streamable HTTP endpoint.": "로컬 프로세스 또는 Streamable HTTP 엔드포인트에 연결합니다.",
+  "Header name": "헤더 이름",
+  "Header value": "헤더 값",
+  "Local process (stdio)": "로컬 프로세스(stdio)",
+  "MCP endpoint URL": "MCP 엔드포인트 URL",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "공개 엔드포인트에는 HTTPS가 필요합니다. 로컬 또는 LAN 서버를 사용하려면 사설 네트워크 접근을 활성화하세요.",
+  "Request headers": "요청 헤더",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "저장된 헤더 값은 계속 숨겨집니다. 엔드포인트를 변경한 후에는 다시 입력하세요."
+}

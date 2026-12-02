@@ -1,4 +1,4 @@
-import { streamCodexCli } from './codex-cli'
+import { mcpImageWireMessages } from './mcp-images'; import { streamCodexCli } from './codex-cli'
 import { streamClaudeCli, type ClaudeCliChunk, type ClaudeResumeCursor } from './claude-cli'
 import { streamCodexAppServer, latestUserMessageText, type CodexAppServerChunk, type CodexRateLimitSnapshotWire, type CodexResumeCursor } from './codex-app-server'
 import { runOpenCodeTurn, createOpenCodeHttpTransport, isOpenCodeProtocol, type OpenCodeStreamChunk, type OpenCodeResumeCursor } from './opencode-engine'
@@ -603,7 +603,7 @@ export async function* streamChat(p: ChatParams): AsyncGenerator<StreamChunk> {
     },
     body: JSON.stringify({
       model: p.model,
-      messages: p.messages,
+      messages: mcpImageWireMessages(p.messages),
       stream: true,
       ...(wantUsage ? { stream_options: { include_usage: true } } : {}),
       ...(engine && p.modelSettings ? {

@@ -36,6 +36,73 @@ pub fn decisiveOf(s: Shape) Shape {
     return x;
 }
 
+/// The seed of the selftest's prompt ids, which the Metal and CUDA arms both draw with `prompt`.
+pub const prompt_seed = 0x4b31;
+
+/// Token ids below `vocab` from `r`: the prompt every arm runs over these checkpoints.
+pub fn prompt(r: std.Random, out: []u32, vocab: usize) void {
+    for (out) |*t| t.* = r.uintLessThan(u32, @intCast(vocab));
+}
+
+/// sha256 of `dir`'s config.json then model.safetensors; refused unless the loader resolves `path` to that one file.
+pub fn digest(gpa: std.mem.Allocator, io: std.Io, path: []const u8, dir: std.Io.Dir) ![32]u8 {
+    const files = try core.checkpoint_host.shardFiles(gpa, io, path);
+    defer {
+        for (files) |f| gpa.free(f);
+        gpa.free(files);
+    }
+    const want = try std.fmt.allocPrint(gpa, "{s}/model.safetensors", .{path});
+    defer gpa.free(want);
+    if (files.len != 1 or !std.mem.eql(u8, files[0], want)) return error.StaleCheckpoint;
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    for ([_][]const u8{ "config.json", "model.safetensors" }) |name| {
+        const bytes = try dir.readFileAlloc(io, name, gpa, .limited(1 << 32));
+        defer gpa.free(bytes);
+        h.update(bytes);
+    }
+    return h.finalResult();
+}
+
+/// The cross-backend run over these checkpoints (CUDA `kolibri-fixture`, Metal `against`): one prompt, two arms.
+pub const dump = struct {
+    pub const tokens_n = 640; // past one 576-key ring of 16-row calls, as the selftest
+    pub const chunk = 16; // B: 16-row calls, then one row at a time from `singles`
+    pub const singles = 592;
+    pub const cases = [_]struct { name: []const u8, shape: Shape, exact: bool }{
+        .{ .name = "parity", .shape = parity, .exact = false },
+        .{ .name = "parity-exact", .shape = decisiveOf(parity), .exact = true },
+        .{ .name = "wide", .shape = wide, .exact = false },
+        .{ .name = "wide-exact", .shape = decisiveOf(wide), .exact = true },
+    };
+};
+
+/// A route slot no backend writes: route buffers start filled with it, so a missed copy shows.
+pub const poison: u32 = 0xffff_ffff;
+
+/// The first `[layer][row][top_k + 1]` row not a route: unwritten, past the experts, repeated, shared slot not last.
+pub fn badRoute(routes: []const u32, rows: usize, top_k: usize, experts: usize) ?struct { layer: usize, row: usize } {
+    const slots = top_k + 1;
+    for (0..routes.len / (rows * slots)) |l| for (0..rows) |r| {
+        const p = routes[(l * rows + r) * slots ..][0..slots];
+        var ok = p[top_k] == experts;
+        for (p[0..top_k], 0..) |e, i| {
+            if (e >= experts or std.mem.indexOfScalar(u32, p[0..i], e) != null) ok = false;
+        }
+        if (!ok) return .{ .layer = l, .row = r };
+    };
+    return null;
+}
+
+/// Each row's argmax (equal logits: the lower id), or the first row holding a NaN or an infinity.
+pub fn argmaxRows(logits: []const f32, vocab: usize, out: []u32) ?usize {
+    for (out, 0..) |*t, r| {
+        const row = logits[r * vocab ..][0..vocab];
+        for (row) |x| if (!std.math.isFinite(x)) return r;
+        t.* = @intCast(std.mem.indexOfMax(f32, row));
+    }
+    return null;
+}
+
 /// All 384 experts top-6 in one sliding layer: upper expert ids, uneven groups and the real router width.
 pub const wide: Shape = .{ .full = &.{false}, .experts = 384 };
 
@@ -169,6 +236,46 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, s: Shape) !voi
     try dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = out.written() });
 }
 
+/// A tensor `repack` copied: its released name, its name in the one-layer file, its byte count and sha256.
+pub const Copied = struct { from: []const u8, to: []const u8, len: usize, sha: [32]u8 };
+
+/// `src`'s layer `layer` and first `vocab` embedding and head rows as a one-layer checkpoint in `out`, every tensor.
+pub fn repack(a: std.mem.Allocator, io: std.Io, src: []const u8, label: []const u8, layer: usize, vocab: usize, out: std.Io.Dir) ![]const Copied {
+    const c = try @import("config.zig").Config.read(a, io, src);
+    if (c.v11 or layer >= c.layers or vocab > c.vocab or c.shared_width != c.moe_width or c.rope_theta != 10000 or c.eps != 1e-6) return error.NotRepackable;
+    const pre = try std.fmt.allocPrint(a, "model.layers.{d}.", .{layer});
+    const rowed = [_][]const u8{ "model.embed_tokens.", "lm_head." }; // [vocab, hidden]: the first `vocab` rows kept
+    var ck = try core.checkpoint.Checkpoint.openModelPrefixes(a, io, src, &.{ pre, rowed[0], rowed[1], "model.norm." });
+    defer ck.close();
+    var list: std.ArrayList(fixture.Entry) = .empty;
+    var copied: std.ArrayList(Copied) = .empty;
+    for (ck.files.items) |*f| for (f.names.keys()) |name| {
+        const t = f.get(name).?;
+        const shape = try a.dupe(usize, t.shape[0..t.rank]);
+        var bytes = t.bytes;
+        if (std.mem.startsWith(u8, name, rowed[0]) or std.mem.startsWith(u8, name, rowed[1])) {
+            shape[0] = vocab;
+            bytes = bytes[0 .. bytes.len / t.shape[0] * vocab];
+        }
+        const to = if (std.mem.startsWith(u8, name, pre)) try std.fmt.allocPrint(a, "model.layers.0.{s}", .{name[pre.len..]}) else name;
+        const dtype: []const u8 = switch (t.dtype) {
+            .bf16 => "BF16",
+            .f32 => "F32",
+            .f8_e4m3 => "F8_E4M3",
+            else => return error.NotRepackable,
+        };
+        try list.append(a, .{ .name = to, .dtype = dtype, .shape = shape, .bytes = bytes });
+        var h: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &h, .{});
+        try copied.append(a, .{ .from = name, .to = to, .len = bytes.len, .sha = h });
+    };
+    const s: Shape = .{ .full = &.{c.full[layer]}, .experts = c.experts, .top_k = c.top_k, .vocab = vocab, .hidden = c.hidden, .heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .width = c.moe_width, .window = c.window, .eos = @intCast(vocab - 1) };
+    const text = try configText(a, s);
+    try out.writeFile(io, .{ .sub_path = "config.json", .data = try std.fmt.allocPrint(a, "{{\"repacked_from\": \"{s}\", {s}", .{ label, text[1..] }) });
+    try out.writeFile(io, .{ .sub_path = "model.safetensors", .data = try fixture.aligned(a, list.items) });
+    return copied.items;
+}
+
 const testing = std.testing;
 
 test "Kolibri fixture: its config parses with the released geometry, every tensor maps, none is left over" {
@@ -235,4 +342,61 @@ test "Kolibri fixture: the split checkpoint puts layer 1's expert 0 gate and up 
     };
     try testing.expect(in.file(&ck, e.gate.w) != in.file(&ck, e.up.w));
     try testing.expectEqual(in.file(&ck, m.layers[0].experts[0].gate.w), in.file(&ck, m.layers[0].experts[0].down.w));
+}
+
+test "Kolibri fixture: a dump's routes and logits are refused at the first unwritten, invalid or non-finite row" {
+    // two layers x two rows of top-2 + shared (id 4): every refusal names its row
+    var r = [_]u32{ 0, 1, 4, 2, 3, 4, 1, 0, 4, 3, 2, 4 };
+    try testing.expect(badRoute(&r, 2, 2, 4) == null);
+    for ([_]struct { at: usize, v: u32, layer: usize, row: usize }{
+        .{ .at = 4, .v = poison, .layer = 0, .row = 1 }, // unwritten
+        .{ .at = 7, .v = 1, .layer = 1, .row = 0 }, // a repeat
+        .{ .at = 9, .v = 4, .layer = 1, .row = 1 }, // the shared id in a routed slot
+        .{ .at = 11, .v = 3, .layer = 1, .row = 1 }, // no shared slot last
+    }) |x| {
+        var bad = r;
+        bad[x.at] = x.v;
+        const got = badRoute(&bad, 2, 2, 4).?;
+        try testing.expectEqual(x.layer, got.layer);
+        try testing.expectEqual(x.row, got.row);
+    }
+    var lg = [_]f32{ 1, 3, 3, 0, 2, 1 };
+    var t: [2]u32 = undefined;
+    try testing.expect(argmaxRows(&lg, 3, &t) == null);
+    try testing.expectEqual([2]u32{ 1, 1 }, t); // equal logits: the lower id
+    lg[4] = std.math.nan(f32);
+    try testing.expectEqual(@as(?usize, 1), argmaxRows(&lg, 3, &t));
+}
+
+test "Kolibri fixture: a repack keeps one layer's bytes and the first embedding and head rows, renamed to layer 0" {
+    const config = @import("config.zig");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src = testing.tmpDir(.{});
+    defer src.cleanup();
+    var dst = testing.tmpDir(.{});
+    defer dst.cleanup();
+    const small: Shape = .{ .full = &.{ false, true }, .experts = 3, .top_k = 2, .vocab = 64, .hidden = 256, .heads = 4, .kv_heads = 1, .width = 128, .eos = 63 };
+    try write(testing.allocator, testing.io, src.dir, small);
+    const cwd = try std.process.currentPathAlloc(testing.io, a);
+    const sp = try std.fmt.allocPrint(a, "{s}/.zig-cache/tmp/{s}", .{ cwd, src.sub_path });
+    const dp = try std.fmt.allocPrint(a, "{s}/.zig-cache/tmp/{s}", .{ cwd, dst.sub_path });
+    const got = try repack(a, testing.io, sp, "test", 1, 16, dst.dir);
+    const c = try config.Config.read(a, testing.io, dp);
+    try testing.expect(c.layers == 1 and c.full[0] and c.vocab == 16 and c.experts == 3);
+    var in = try core.checkpoint.Checkpoint.openModel(a, testing.io, sp);
+    defer in.close();
+    var ck = try core.checkpoint.Checkpoint.openModel(a, testing.io, dp);
+    defer ck.close();
+    try testing.expectEqual(got.len, ck.files.items[0].names.count());
+    var layer: usize = 0;
+    for (got) |g| {
+        const old = (try in.get(g.from)).bytes;
+        const rows = std.mem.eql(u8, g.from, "model.embed_tokens.weight") or std.mem.eql(u8, g.from, "lm_head.weight");
+        try testing.expectEqualSlices(u8, if (rows) old[0 .. 16 * 256 * 2] else old, (try ck.get(g.to)).bytes);
+        if (std.mem.startsWith(u8, g.from, "model.layers.1.")) layer += 1 else try testing.expect(!std.mem.startsWith(u8, g.from, "model.layers."));
+    }
+    // every layer-1 tensor, plus the embedding, the final norm and the head
+    try testing.expectEqual(got.len - 3, layer);
 }

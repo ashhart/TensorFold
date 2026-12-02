@@ -1,6 +1,8 @@
 //! Inkling 2 Mini on one HIP rank, text only: the serve flags it refuses before any load.
 const std = @import("std");
 const api = @import("engine_api");
+const config = @import("config.zig");
+const loop = @import("loop.zig");
 
 /// config.json's name for Inkling 2 Mini, as the CUDA and Metal families read it.
 pub const model_type = "inkling2_loop";
@@ -20,4 +22,9 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     // a negative budget is the host's own refusal (native/hip.zig checkGroup)
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g > most_cache_gib) return "inkling2_loop: --prompt-cache-gib must be a finite budget of at most 1048576 GiB; serve with a smaller one";
     return null;
+}
+
+/// Checkpoint config admission on one HIP rank: refuses EXL3 Mini and any non-ModelOpt quantization.
+pub fn validateConfig(c: *const config.Config) !void {
+    return loop.validateLoad(c, 1, false);
 }

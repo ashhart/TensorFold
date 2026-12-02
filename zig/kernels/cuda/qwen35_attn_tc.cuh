@@ -220,6 +220,8 @@ __device__ __forceinline__ bool same_pages(const Seg* __restrict__ segs, int a, 
     }
 }
 
+#include "qwen35_attn_rows.cuh"
+
 // RB rows a block (MT m16 tiles of query heads); a stream's rows of one chunk width read each key tile once.
 template <int MT, class Tiles, bool JOIN = false>  // JOIN: another stream's rows join over the same pages
 __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_bfloat16* __restrict__ Q, const Seg* __restrict__ segs,
@@ -268,41 +270,18 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
         }
     }
     __syncthreads();
-    {
-        bool any = false;
-        for (int j = 0; j < RB; j++) any |= r_seg[j] >= 0;
-        if (!any) return;
-    }
+    if (!any_row(r_seg, RB)) return;
     // this warp's m16 tile (lines 16 mt on) and key half for the scores; its query fragments, zero past the rows
     const int mt = warp >> 1, half = warp & 1;
     uint32_t qa[HD / 16][4];
-    {
-        const int l0 = 16 * mt + g, l1 = l0 + 8;
-        const int j0 = l0 / G, j1 = l1 / G;
-        const bool in0 = j0 < RB && r_seg[j0] >= 0, in1 = j1 < RB && r_seg[j1] >= 0;
-        const uint32_t* q0 = reinterpret_cast<const uint32_t*>(Q + ((size_t)(m0 + j0) * QH + h * G + l0 % G) * HD);
-        const uint32_t* q1 = reinterpret_cast<const uint32_t*>(Q + ((size_t)(m0 + j1) * QH + h * G + l1 % G) * HD);
-#pragma unroll
-        for (int k = 0; k < HD / 16; k++) {
-            qa[k][0] = in0 ? q0[8 * k + qd] : 0u;
-            qa[k][1] = in1 ? q1[8 * k + qd] : 0u;
-            qa[k][2] = in0 ? q0[8 * k + qd + 4] : 0u;
-            qa[k][3] = in1 ? q1[8 * k + qd + 4] : 0u;
-        }
-    }
+    query_frags(qa, Q, r_seg, RB, G, QH, m0, h, mt, g, qd);
     for (unsigned done = 0;;) {
         // a class: the group's rows left of one stream and chunk width, so their chunk starts at one logical key
-        int lead = -1;
-        for (int j = 0; j < RB && lead < 0; j++)
-            if (r_seg[j] >= 0 && !(done >> j & 1)) lead = j;
+        const int lead = first_left(r_seg, done, RB);
         if (lead < 0) break;
         unsigned cls = 0;
         int kend = 0;
-        for (int j = lead; j < RB; j++)
-            if (JOIN ? !(done >> j & 1) && (r_mate[lead] >> j & 1) : r_seg[j] == r_seg[lead] && r_ck[j] == r_ck[lead]) {
-                cls |= 1u << j;
-                kend = max(kend, r_k1[j]);
-            }
+        class_of<JOIN>(cls, kend, lead, done, r_seg, r_ck, r_k1, r_mate, RB);
         done |= cls;
         const int k0 = r_k0[lead];
         const Seg sg = segs[r_seg[lead]];
@@ -310,35 +289,9 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
             if constexpr (Tiles::paged_layout) return Tiles(store, sg, layer, KVH, h);
             else return Tiles(store, sg, layer, KVH);
         }();
-        // the cache position of logical key t for row j (-1: past its keys)
-        auto rowof = [&](int j, int t) -> int {
-            if (t >= r_k1[j]) return -1;
-            if constexpr (Tiles::paged_layout) return t < sg.len ? t : sg.len + seen_row(r_anc[j], t - sg.len);
-            else return h * sg.cap + (t < sg.len ? t : sg.len + seen_row(r_anc[j], t - sg.len));
-        };
-        // a tile's rows for row j (j < 0: a tile of stream keys only, shared by every row of the class)
-        auto fetch = [&](int t0, int j) {
-            tiles.fetch(t0, [&](int t) {
-                if constexpr (Tiles::paged_layout) return t >= kend ? -1 : j < 0 ? t : rowof(j, t);
-                else return t >= kend ? -1 : j < 0 ? h * sg.cap + t : rowof(j, t);
-            });
-        };
-        // scores of this warp's lines over its 16 keys of the tile staged last
-        auto scores = [&](float (&s)[2][4]) {
-            const uint4* kt = tiles.keys();
-#pragma unroll
-            for (int k = 0; k < HD / 16; k++) {
-                uint32_t b[4];
-                qmm_frag::ldmatrix4(b, kt + swz(16 * half + 8 * (lane >> 4) + lane % 8, 2 * k + (lane >> 3 & 1)));
-                if (k == 0) {
-                    qmm_frag::mma0(s[0], qa[k], b[0], b[1]);
-                    qmm_frag::mma0(s[1], qa[k], b[2], b[3]);
-                } else {
-                    qmm_frag::mma(s[0], qa[k], b[0], b[1]);
-                    qmm_frag::mma(s[1], qa[k], b[2], b[3]);
-                }
-            }
-        };
+        const ClassRows<Tiles::paged_layout> rows{sg, h, kend, r_k1, r_anc};
+        auto rowof = [&](int j, int t) -> int { return rows.rowof(j, t); };
+        auto fetch = [&](int t0, int j) { tiles.fetch(t0, [&](int t) { return rows.source(j, t); }); };
         float o[MT][NT][4];
 #pragma unroll
         for (int a = 0; a < MT; a++)
@@ -358,7 +311,7 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
                 tiles.put(true);
                 __syncthreads();
                 if (t0 + 2 * TK <= sg.len && t0 + TK < kend) fetch(t0 + TK, -1);
-                scores(s);
+                tile_scores(s, qa, tiles.keys(), half, lane);
             } else {
                 // a tile holding window keys: each row of the class over its own keys, its lines kept
                 for (int j = 0; j < RB; j++) {
@@ -368,7 +321,7 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
                     tiles.put(true);
                     __syncthreads();
                     float x[2][4];
-                    scores(x);
+                    tile_scores(x, qa, tiles.keys(), half, lane);
 #pragma unroll
                     for (int n = 0; n < 2; n++) {
                         if (ja == j) { s[n][0] = x[n][0]; s[n][1] = x[n][1]; }
@@ -378,37 +331,9 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
                 if (!ina) for (int n = 0; n < 2; n++) s[n][0] = s[n][1] = 0.0f;
                 if (!inb) for (int n = 0; n < 2; n++) s[n][2] = s[n][3] = 0.0f;
             }
-            // each key's scale for the two lines: a shared tile's staged one, a window tile's from each line's own row
-            float ka[2][2], kb[2][2];
-#pragma unroll
-            for (int n = 0; n < 2; n++)
-#pragma unroll
-                for (int e = 0; e < 2; e++) {
-                    const int u = 16 * half + 8 * n + 2 * qd + e;
-                    if (shared) {
-                        ka[n][e] = kb[n][e] = tiles.kscale(u);
-                    } else {
-                        const int ra = ina ? rowof(ja, t0 + u) : -1, rb = inb ? rowof(jb, t0 + u) : -1;
-                        ka[n][e] = ra >= 0 ? tiles.key_scale(ra) : 0.0f;
-                        kb[n][e] = rb >= 0 ? tiles.key_scale(rb) : 0.0f;
-                    }
-                }
-            // scaled and masked: a key counts for a line while it is below the line's row's k1
-            float tma = -INFINITY, tmb = -INFINITY;
-#pragma unroll
-            for (int n = 0; n < 2; n++)
-#pragma unroll
-                for (int e = 0; e < 2; e++) {
-                    const int t = t0 + 16 * half + 8 * n + 2 * qd + e;
-                    s[n][e] = ina && t < r_k1[ja] ? s[n][e] * ka[n][e] * scale : -INFINITY;
-                    s[n][2 + e] = inb && t < r_k1[jb] ? s[n][2 + e] * kb[n][e] * scale : -INFINITY;
-                    tma = fmaxf(tma, s[n][e]);
-                    tmb = fmaxf(tmb, s[n][2 + e]);
-                }
-            for (int x = 1; x <= 2; x *= 2) {
-                tma = fmaxf(tma, __shfl_xor_sync(0xffffffffu, tma, x));
-                tmb = fmaxf(tmb, __shfl_xor_sync(0xffffffffu, tmb, x));
-            }
+            float ka[2][2], kb[2][2], tma, tmb;
+            key_scales(ka, kb, tiles, rowof, shared, half, qd, t0, ina, inb, ja, jb);
+            mask_max(s, tma, tmb, ka, kb, half, qd, t0, ina, inb, ja, jb, r_k1, scale);
             if (qd == 0) {
                 red[half][la] = tma;
                 red[half][lb] = tmb;
@@ -417,23 +342,9 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
             tma = fmaxf(red[0][la], red[1][la]);
             tmb = fmaxf(red[0][lb], red[1][lb]);
             const bool acta = tma != -INFINITY, actb = tmb != -INFINITY;
-            const float na = acta ? fmaxf(mxa, tma) : mxa, nb = actb ? fmaxf(mxb, tmb) : mxb;
-            const float aa = acta ? (mxa == -INFINITY ? 0.0f : texp(mxa - na)) : 1.0f;
-            const float ab = actb ? (mxb == -INFINITY ? 0.0f : texp(mxb - nb)) : 1.0f;
-            float pa = 0.0f, pb = 0.0f;
-#pragma unroll
-            for (int n = 0; n < 2; n++)
-#pragma unroll
-                for (int e = 0; e < 2; e++) {
-                    s[n][e] = acta && s[n][e] != -INFINITY ? texp(s[n][e] - na) : 0.0f;
-                    s[n][2 + e] = actb && s[n][2 + e] != -INFINITY ? texp(s[n][2 + e] - nb) : 0.0f;
-                    pa += s[n][e];
-                    pb += s[n][2 + e];
-                }
-            for (int x = 1; x <= 2; x *= 2) {
-                pa += __shfl_xor_sync(0xffffffffu, pa, x);
-                pb += __shfl_xor_sync(0xffffffffu, pb, x);
-            }
+            float na, nb, aa, ab, pa, pb;
+            step_max(acta, actb, tma, tmb, mxa, mxb, na, nb, aa, ab);
+            exp_scores(s, pa, pb, acta, actb, na, nb);
             __syncthreads();  // every half's max is read before the sums take red
             if (qd == 0) {
                 red[half][la] = pa;
@@ -461,16 +372,7 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
                 }
             }
             auto values = [&](int only) {
-                // pt: this warp's p times each key's value scale, lines of row `only` (-1: all), others zero
-#pragma unroll
-                for (int n = 0; n < 2; n++)
-#pragma unroll
-                    for (int e = 0; e < 2; e++) {
-                        const int u = 16 * half + 8 * n + 2 * qd + e;
-                        const bool wa = only < 0 || ja == only, wb = only < 0 || jb == only;
-                        pt[la][u] = __float2bfloat16_rn(wa ? s[n][e] * tiles.vscale(u) : 0.0f);
-                        pt[lb][u] = __float2bfloat16_rn(wb ? s[n][2 + e] * tiles.vscale(u) : 0.0f);
-                    }
+                stage_p(pt, s, tiles, half, qd, only, la, lb, ja, jb);
                 __syncthreads();
                 const int mq = lane >> 3;
                 const uint4* vt = tiles.values();
@@ -502,30 +404,9 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
             if (!shared && t0 + TK < kend && t0 + 2 * TK <= sg.len) fetch(t0 + TK, -1);
         }
         // the class's partials (a row whose chunk is past its keys: empty), stats from the first key half
-        if (half == 0 && qd == 0) {
-            if (ina) {
-                const size_t sl = ((size_t)(m0 + ja) * QH + h * G + la % G) * MAXCH + c;
-                PM[sl] = r_k1[ja] > k0 ? mxa : -INFINITY;
-                PL[sl] = r_k1[ja] > k0 ? sa : 0.0f;
-            }
-            if (inb) {
-                const size_t sl = ((size_t)(m0 + jb) * QH + h * G + lb % G) * MAXCH + c;
-                PM[sl] = r_k1[jb] > k0 ? mxb : -INFINITY;
-                PL[sl] = r_k1[jb] > k0 ? sb : 0.0f;
-            }
-        }
+        if (half == 0 && qd == 0) store_stats(PM, PL, m0, QH, h, G, c, k0, r_k1, ina, inb, ja, jb, la, lb, mxa, mxb, sa, sb);
 #pragma unroll
-        for (int a = 0; a < MT; a++) {
-            const int l0 = 16 * a + g, l1 = l0 + 8, j0 = l0 / G, j1 = l1 / G;
-#pragma unroll
-            for (int n = 0; n < NT; n++) {
-                const int d = 8 * (NT * warp + n) + 2 * qd;
-                if (j0 < RB && (cls >> j0 & 1) && r_k1[j0] > k0)
-                    *reinterpret_cast<float2*>(PO + (((size_t)(m0 + j0) * QH + h * G + l0 % G) * MAXCH + c) * HD + d) = make_float2(o[a][n][0], o[a][n][1]);
-                if (j1 < RB && (cls >> j1 & 1) && r_k1[j1] > k0)
-                    *reinterpret_cast<float2*>(PO + (((size_t)(m0 + j1) * QH + h * G + l1 % G) * MAXCH + c) * HD + d) = make_float2(o[a][n][2], o[a][n][3]);
-            }
-        }
+        for (int a = 0; a < MT; a++) store_values(PO, o[a], a, NT * warp, g, qd, m0, QH, h, G, RB, c, k0, cls, r_k1);
         __syncthreads();
     }
 }

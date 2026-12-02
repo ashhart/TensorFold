@@ -16,6 +16,8 @@ const sample_file = @import("sample.zig");
 const ink2_tfq3 = @import("tfq3.zig");
 const tfq5_metal = @import("../../../core/tfq5_metal.zig");
 const tfq5_store = @import("../../../core/tfq5_metal_store.zig");
+const sys = @import("sys");
+const env = @import("sys").environment;
 
 pub const Tensor = ck.Tensor;
 pub const DynamicConv = struct { static_w: Tensor, projection: Tensor };
@@ -73,7 +75,7 @@ pub const Weights = struct {
 /// Scalar copies and residuals around dispatch stay on Metal; forward never reads tensors back to the host.
 pub const runtime_source = sources.inkling2_runtime;
 
-pub const RuntimeOp = enum { copy_bf16, copy_f32, widen, attention_partial, mlp_partial, capture_tap, stage_conv, stage_conv_segs, stage_conv_static, commit_histories };
+pub const RuntimeOp = enum { copy_bf16, copy_f32, widen, attention_partial, mlp_partial, capture_tap, stage_conv, stage_conv_segs, stage_conv_static, commit_histories, copy_bf16_rows };
 pub const runtime_names = [_][:0]const u8{
     "tf_ink2_copy_bf16",
     "tf_ink2_copy_f32",
@@ -85,6 +87,7 @@ pub const runtime_names = [_][:0]const u8{
     "tf_ink2_stage_conv_segs",
     "tf_ink2_stage_conv_static",
     "tf_ink2_commit_histories",
+    "tf_ink2_copy_bf16_rows",
 };
 
 pub fn admitConfig(c: *const cfg.Config) !void {
@@ -252,6 +255,7 @@ pub const Model = struct {
     weights: Weights,
     weight_plan: layer_plan.Plan,
     attention: attention.Kernels,
+    relbias_min: u32,
     glue: glue.Pipelines,
     experts: experts.Pipelines,
     loop: loop.Pipelines,
@@ -263,6 +267,7 @@ pub const Model = struct {
     /// A prompt's register-tiled bf16 projections, where the GPU has tensor units (M5+).
     dense_tiled: ?dense_file.Tiled,
     runtime: [runtime_names.len]mtl.Pipeline,
+    batch_reset: bool = false,
     sample: sample_file.SamplePipelines,
     tfq3_tables: ?mtl.Buffer = null,
     tfq4_tables: ?ink2_tfq3.LoadedTables4 = null,
@@ -301,6 +306,8 @@ pub const Model = struct {
             return err;
         };
         try admitConfig(&m.config);
+        m.batch_reset = try sys.environment.read(bool, "TF_INKLING2_BATCH_RESET", false);
+        m.relbias_min = try env.read(u32, "TF_INKLING2_RELBIAS", attention.relbias.default_min_context);
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         m.queue = try m.device.queue();

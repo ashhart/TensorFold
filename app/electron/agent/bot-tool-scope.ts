@@ -26,9 +26,9 @@ export function scopeBotToolContext<T extends Partial<ToolContext>>(bot: BotThre
     allowedToolNames,
     mcpTools: (base.mcpTools ?? []).filter((tool) => allowedToolNames.includes(tool.callName)),
     packagedPlugins: [],
-    callMcpTool: call ? async (name, args) => {
+    callMcpTool: call ? async (name, args, signal) => {
       const reason = botToolBlockReason(captured, name, args, allowedToolNames)
-      return reason ? { ok: false, output: reason } : call(name, args)
+      return reason ? { ok: false, output: reason } : call(name, args, signal)
     } : undefined,
   } as T
 }

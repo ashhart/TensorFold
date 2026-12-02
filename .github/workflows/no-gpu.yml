@@ -25,6 +25,10 @@ concurrency:
 # tip, and the hosted queue (58 runs behind ~13 jobs) held main's and contributors' checks for hours. A train
 # whose local run is red starts this workflow on its branch by hand (workflow_dispatch) for GitHub's verdict.
 # Forks never skip these jobs.
+# 29 Nov (Ash: "fix 1 2 and 3"): GitHub's free runners ran ~8 h behind (54 runs queued, 5 of these an hour), while every
+# landing train runs Linux, Windows, Mac and pytest in our local CI on the merged tip. Pull requests now run the Linux
+# jobs only (comfyui installer, Linux benchmark clients, pytest, zig); zig-b, zig-windows, release-paths and the macOS
+# dev tools run on main, nightly and dispatch, where zig-b also starts from main's warm cache instead of a cold one.
 jobs:
   comfyui-moss-installer:
     runs-on: ubuntu-latest
@@ -42,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
@@ -224,9 +228,9 @@ jobs:
   # budget. Same git inputs, Zig setup and restored cache as `zig`; no lean/fmt/python checks and no cache save (only
   # `zig` saves the shared cache). The host graph regressions still run here so a bad shard split fails both jobs.
   zig-b:
-    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    if: ${{ github.event_name != 'pull_request' }}  # 29 Nov (Ash): main, nightly and dispatch only; trains run it in local CI
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -272,7 +276,7 @@ jobs:
         run: zig build -Dfixed-cpu test-host-b --test-timeout 20m
 
   zig-windows:
-    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    if: ${{ github.event_name != 'pull_request' }}  # 29 Nov (Ash): main, nightly and dispatch only; trains run it in local CI
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -318,7 +322,7 @@ jobs:
   # The release's own path check on each platform's dist server (no fatbins), so a leak fails here, not at release.
   # Pull requests check Linux x86_64 and macOS; main's pushes and the nightly run also check Linux arm64.
   release-paths:
-    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    if: ${{ github.event_name != 'pull_request' }}  # 29 Nov (Ash): main, nightly and dispatch only; trains run it in local CI
     strategy:
       fail-fast: false
       matrix:
@@ -366,7 +370,7 @@ jobs:
           path: .zig-cache
           key: zig-build-v3-paths-${{ matrix.os }}-0.17.0-${{ steps.cache-key.outputs.shared }}-${{ github.sha }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   zig-macos-dev-tools:
-    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    if: ${{ github.event_name != 'pull_request' }}  # 29 Nov (Ash): main, nightly and dispatch only; trains run it in local CI
     runs-on: macos-26
     timeout-minutes: 45
     steps:

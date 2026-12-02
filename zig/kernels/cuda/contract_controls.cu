@@ -492,3 +492,95 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_ctl_pattn_64(const __nv_
 }
 }  // namespace tf_prefill_attention
 #include "contract_ctl_router.cuh"
+
+#include "contract_glm_post_base.cuh"
+// DFlash2 selectors: one accepts non-finite scores and one folds a rejected predecessor to row zero.
+namespace tf_ctl_ink2_df2 {
+constexpr int TOPK = 16;
+__device__ __forceinline__ float bf(uint16_t x) { return __uint_as_float((uint32_t)x << 16); }
+__device__ __forceinline__ uint16_t rb(float x) { return __bfloat16_as_ushort(__float2bfloat16_rn(x)); }
+using tf_common::warp_sum;
+__device__ __forceinline__ bool beats(float v, int id, float ov, int oid) {
+  return v > ov || (v == ov && id < oid);
+}
+struct TopkArgs { uint32_t rows, vocab, k, stride; };
+struct WalkArgs { uint32_t slots, rank, top, vocab; float softcap; };
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_ctl_ink2_df2_topk_nonfinite(
+    const uint16_t* __restrict__ logits, tf_ctl_ink2_df2::TopkArgs a, float* __restrict__ vals, uint32_t* __restrict__ ids) {
+  using namespace tf_ctl_ink2_df2;
+  __shared__ float hv[256];
+  __shared__ int hi[256], ht[256];
+  const int row = blockIdx.x, t = threadIdx.x;
+  if (row >= a.rows) return;
+  const uint16_t* x = logits + (size_t)row * a.stride;
+  float v[TOPK];
+  int id[TOPK];
+#pragma unroll
+  for (int k = 0; k < TOPK; ++k) { v[k] = -INFINITY; id[k] = 0x7fffffff; }
+  for (uint32_t tok = t; tok < a.vocab; tok += 256) {
+    const float score = bf(x[tok]);
+    if (!beats(score, tok, v[TOPK - 1], id[TOPK - 1])) continue;
+    int k = TOPK - 1;
+    while (k > 0 && beats(score, tok, v[k - 1], id[k - 1])) { v[k] = v[k - 1]; id[k] = id[k - 1]; --k; }
+    v[k] = score; id[k] = tok;
+  }
+  __syncthreads();
+  int ptr = 0;
+  for (int pick = 0; pick < TOPK; ++pick) {
+    hv[t] = ptr < TOPK ? v[ptr] : -INFINITY;
+    hi[t] = ptr < TOPK ? id[ptr] : 0x7fffffff;
+    ht[t] = t;
+    __syncthreads();
+#pragma unroll
+    for (int o = 128; o > 0; o >>= 1) {
+      if (t < o && beats(hv[t + o], hi[t + o], hv[t], hi[t])) { hv[t] = hv[t + o]; hi[t] = hi[t + o]; ht[t] = ht[t + o]; }
+      __syncthreads();
+    }
+    if (t == 0 && pick < a.k) {
+      vals[(size_t)row * a.k + pick] = hv[0];
+      ids[(size_t)row * a.k + pick] = (uint32_t)hi[0];
+    }
+    const int won = ht[0];
+    __syncthreads();
+    if (t == won) ++ptr;
+  }
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_ctl_ink2_df2_walk_nonfinite(
+    const float* __restrict__ uv, const uint32_t* __restrict__ ui, const uint16_t* __restrict__ h,
+    const uint16_t* __restrict__ A, const uint16_t* __restrict__ B, tf_ctl_ink2_df2::WalkArgs a, uint32_t* __restrict__ seq) {
+  using namespace tf_ctl_ink2_df2;
+  __shared__ float part[8][TOPK];
+  __shared__ uint32_t prev;
+  const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+  if (t == 0) prev = seq[0];
+  __syncthreads();
+  for (uint32_t e = 0; e < a.slots; ++e) {
+    const uint32_t src = prev < a.vocab ? prev : 0;
+    const float ah = bf(rb(bf(A[(size_t)src * a.rank + t]) * bf(h[(size_t)e * a.rank + t])));
+    for (uint32_t c = 0; c < a.top; ++c) {
+      const uint32_t cand = ui[e * a.top + c];
+      const float bv = cand < a.vocab ? bf(B[(size_t)cand * a.rank + t]) : 0.f;
+      const float s = warp_sum(ah * bv);
+      if (lane == 0) part[warp][c] = s;
+    }
+    __syncthreads();
+    if (t == 0) {
+      float best = -INFINITY;
+      uint32_t best_id = 0xffffffffu;
+      for (uint32_t c = 0; c < a.top; ++c) {
+        const uint32_t cand = ui[e * a.top + c];
+        if (cand >= a.vocab) continue;
+        float s = uv[e * a.top + c];
+        for (uint32_t k = 0; k < a.rank / 32; ++k) s += part[k][c];
+        if (a.softcap > 0.f) s = a.softcap * tanhf(s / a.softcap);
+        if (isfinite(s) && s > best) { best = s; best_id = cand; }
+      }
+      prev = best_id;
+      seq[1 + e] = prev;
+    }
+    __syncthreads();
+  }
+}

@@ -375,6 +375,7 @@ pub const Engine = struct {
             f("path", .{ .u32s = path }),                             f("got", .{ .u32s = got }),
             f("cut", if (cut) |c| int(c) else .null),
         });
+        @import("round_receipt.zig").emit(s.id, @tagName(p.kind), tokens, sampled, path, got);
         return .{ .got = got, .path = path, .cut = cut, .follow = committed.items[0..keep] };
     }
 

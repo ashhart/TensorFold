@@ -236,7 +236,7 @@ pub fn Staging(comptime Q: type) type {
 const sizes = @import("cuda_scratch_sizes.zig");
 pub const head_rows_one = sizes.head_rows_one;
 pub const Sizes = sizes.Sizes;
-const hcPartRows = sizes.hcPartRows;
+const hcPartBytes = sizes.hcPartBytes;
 const partRows = sizes.partRows;
 
 /// Device scratch for chunks of up to `cap` rows.
@@ -388,7 +388,7 @@ pub const Scratch = struct {
         const items = cdiv(pairs, tile) + experts_n + 1;
         var n: usize = 0;
         n += cap * 4 + (cap + 1) * 16;
-        n += cap * streams * 4 + cap * wide * 2 * 2 + cap * pss_n * 4 + cap * (low + 4) * 2 + hcPartRows(cap) * (low + 4) * 4;
+        n += cap * streams * 4 + cap * wide * 2 * 2 + cap * pss_n * 4 + cap * (low + 4) * 2 + hcPartBytes(cap, z.keep_rows);
         n += cap * wide * 2 + (if (z.lane_reduce) 8 * cap * dims * 4 else 0);
         n += cap * low * 2 + cap * (low / 32) * 4 + cap * streams * 2 + cap * dims * 2 + cap * (dims / 32) * 4;
         n += cap * proj_row * 2 + partRows(cap) * dims * 4 + cap * gdn.value_dim * (2 + 4 + 4) + cap * (gdn.value_dim / 32) * 4;
@@ -424,7 +424,7 @@ pub const Scratch = struct {
         s.norm = try s.add(gpa, d, cap * wide * 2);
         s.rinv = try s.add(gpa, d, cap * streams * 4);
         s.dn = try s.add(gpa, d, cap * (low + 4) * 2);
-        s.hc_part_bytes = hcPartRows(cap) * (low + 4) * 4;
+        s.hc_part_bytes = hcPartBytes(cap, z.keep_rows);
         s.hc_part = try s.add(gpa, d, s.hc_part_bytes);
         s.hc_up = try s.add(gpa, d, cap * wide * 2);
         if (z.lane_reduce) s.native_part = try s.add(gpa, d, 8 * cap * dims * 4);

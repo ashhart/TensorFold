@@ -5,7 +5,10 @@ const sources = @import("kernel_sources");
 const ink2_src = @import("inkling2_metal");
 const ck = @import("../../../core/checkpoint_metal.zig");
 const dense = @import("dense.zig");
+const attention_dense = @import("forward_attention_dense.zig");
 const fwd = @import("forward.zig");
+const model_file = @import("model.zig");
+const state = @import("state.zig");
 const t = std.testing;
 
 const FakeModel = struct { dense: [6]u32 = .{ 1, 2, 4, 8, 16, 32 } };
@@ -401,5 +404,158 @@ test "tf_ink2_dense_tiled is bit-equal to matvec_1 on tight X buffers across all
     }
     for ([_]usize{ 5, 7, 9, 17 }) |rows| {
         try checkTiledExact(device, queue, model.dense[0], tiled, rows, 24, 512, true);
+    }
+}
+
+fn dummyWeight(tag: usize, n: usize) ck.Tensor {
+    return .{
+        .buffer = dummyBuf(tag),
+        .offset = tag * 64,
+        .bytes = n * state.hidden * 2,
+        .dtype = .bf16,
+        .shape = .{ n, state.hidden, 1, 1, 1 },
+        .rank = 2,
+    };
+}
+
+const FakeAttnModel = struct {
+    dense_mma: ?u8 = null,
+    dense_tiled: ?u8 = null,
+};
+
+const FakeAttnScratch = struct {
+    q_norm: mtl.Buffer = dummyBuf(10),
+    q_raw: mtl.Buffer = dummyBuf(11),
+    k_raw: mtl.Buffer = dummyBuf(12),
+    v_raw: mtl.Buffer = dummyBuf(13),
+    rel_raw: mtl.Buffer = dummyBuf(14),
+    sink: mtl.Buffer = dummyBuf(15),
+    gate: mtl.Buffer = dummyBuf(16),
+};
+
+const AttnCall = struct {
+    w_off: usize,
+    in_buf: mtl.Buffer,
+    out_buf: mtl.Buffer,
+    rows: usize,
+};
+
+const AttnRecorder = struct {
+    one_count: usize = 0,
+    one_calls: [6]AttnCall = undefined,
+    dense6_count: usize = 0,
+    dense6_rows: usize = 0,
+    dense6_knorm: state.Ref = undefined,
+    dense6_vnorm: state.Ref = undefined,
+
+    fn projectOne(_: *const FakeAttnModel, rec: *AttnRecorder, weight: ck.Tensor, input: state.Ref, out: state.Ref, rows: usize) void {
+        rec.one_calls[rec.one_count] = .{ .w_off = weight.offset, .in_buf = input.buf, .out_buf = out.buf, .rows = rows };
+        rec.one_count += 1;
+    }
+
+    fn projectDense6(_: *const FakeAttnModel, rec: *AttnRecorder, _: *const model_file.LayerWeights, _: *FakeAttnScratch, knorm: state.Ref, vnorm: state.Ref, rows: usize) void {
+        rec.dense6_count += 1;
+        rec.dense6_rows = rows;
+        rec.dense6_knorm = knorm;
+        rec.dense6_vnorm = vnorm;
+    }
+};
+
+fn dummyLayerWeights() model_file.LayerWeights {
+    var w: model_file.LayerWeights = undefined;
+    w.attn.wq = dummyWeight(1, 3072);
+    w.attn.wk = dummyWeight(2, 1024);
+    w.attn.wv = dummyWeight(3, 1024);
+    w.attn.wr = dummyWeight(4, 384);
+    w.attn.sink = dummyWeight(5, 24);
+    w.attn.gate = dummyWeight(6, 3072);
+    return w;
+}
+
+test "attention projection routing keeps dense_tiled for M5 prompts and dense_mma for pre-M5 prompts" {
+    const mini_n = [6]u32{ 3072, 384, 24, 3072, 1024, 1024 };
+    const k = state.hidden;
+
+    // On M5 (dense_tiled only): decode rows 1..7 take fused dense6, prompt rows >= 8 take dense_tiled.
+    try t.expectEqual(attention_dense.Route.dense6, attention_dense.route(false, true, 0, mini_n, k));
+    for (1..dense.tiled_min_rows) |rows| {
+        try t.expectEqual(attention_dense.Route.dense6, attention_dense.route(false, true, rows, mini_n, k));
+    }
+    for ([_]usize{ 8, 9, 15, 16, 64, 256 }) |rows| {
+        try t.expectEqual(attention_dense.Route.tiled, attention_dense.route(false, true, rows, mini_n, k));
+    }
+
+    // On pre-M5 (dense_mma only): rows 1..15 take fused dense6, prompt rows >= 16 take dense_mma.
+    try t.expectEqual(attention_dense.Route.dense6, attention_dense.route(true, false, 0, mini_n, k));
+    for (1..dense.min_rows) |rows| {
+        try t.expectEqual(attention_dense.Route.dense6, attention_dense.route(true, false, rows, mini_n, k));
+    }
+    for ([_]usize{ 16, 17, 64, 256 }) |rows| {
+        try t.expectEqual(attention_dense.Route.mma, attention_dense.route(true, false, rows, mini_n, k));
+    }
+
+    // Without either matrix path every row count uses fused dense6; both set preserves forward.project precedence.
+    for ([_]usize{ 1, 7, 8, 16, 64, 256 }) |rows| {
+        try t.expectEqual(attention_dense.Route.dense6, attention_dense.route(false, false, rows, mini_n, k));
+    }
+    for (1..dense.min_rows) |rows| {
+        try t.expectEqual(attention_dense.Route.dense6, attention_dense.route(true, true, rows, mini_n, k));
+    }
+    try t.expectEqual(attention_dense.Route.mma, attention_dense.route(true, true, 16, mini_n, k));
+
+    // Unaligned weight widths fall back to dense6 because neither Mma.serves nor Tiled.serves accepts them.
+    const unaligned_n = [6]u32{ 3072, 384, 12, 3072, 1024, 1024 };
+    try t.expectEqual(attention_dense.Route.dense6, attention_dense.route(false, true, 64, unaligned_n, k));
+    try t.expectEqual(attention_dense.Route.dense6, attention_dense.route(true, false, 64, unaligned_n, k));
+}
+
+test "attention projection dispatch invokes projectOne for M5/pre-M5 prompts and dense6 for decode rows" {
+    const w = dummyLayerWeights();
+    var s = FakeAttnScratch{};
+    const knorm = state.Ref{ .buf = dummyBuf(20), .off = 0 };
+    const vnorm = state.Ref{ .buf = dummyBuf(21), .off = 0 };
+
+    const m5 = FakeAttnModel{ .dense_mma = null, .dense_tiled = 1 };
+    for (1..dense.tiled_min_rows) |rows| {
+        var rec = AttnRecorder{};
+        const chosen = attention_dense.dispatch(&m5, &rec, &w, &s, knorm, vnorm, rows, AttnRecorder.projectOne, AttnRecorder.projectDense6);
+        try t.expectEqual(attention_dense.Route.dense6, chosen);
+        try t.expectEqual(@as(usize, 0), rec.one_count);
+        try t.expectEqual(@as(usize, 1), rec.dense6_count);
+        try t.expectEqual(rows, rec.dense6_rows);
+        try t.expectEqual(knorm.buf, rec.dense6_knorm.buf);
+        try t.expectEqual(vnorm.buf, rec.dense6_vnorm.buf);
+    }
+    for ([_]usize{ 8, 16, 64, 256 }) |rows| {
+        var rec = AttnRecorder{};
+        const chosen = attention_dense.dispatch(&m5, &rec, &w, &s, knorm, vnorm, rows, AttnRecorder.projectOne, AttnRecorder.projectDense6);
+        try t.expectEqual(attention_dense.Route.tiled, chosen);
+        try t.expectEqual(@as(usize, 6), rec.one_count);
+        try t.expectEqual(@as(usize, 0), rec.dense6_count);
+        const want = [6]AttnCall{
+            .{ .w_off = w.attn.wq.offset, .in_buf = s.q_norm, .out_buf = s.q_raw, .rows = rows },
+            .{ .w_off = w.attn.wk.offset, .in_buf = knorm.buf, .out_buf = s.k_raw, .rows = rows },
+            .{ .w_off = w.attn.wv.offset, .in_buf = vnorm.buf, .out_buf = s.v_raw, .rows = rows },
+            .{ .w_off = w.attn.wr.offset, .in_buf = s.q_norm, .out_buf = s.rel_raw, .rows = rows },
+            .{ .w_off = w.attn.sink.offset, .in_buf = s.q_norm, .out_buf = s.sink, .rows = rows },
+            .{ .w_off = w.attn.gate.offset, .in_buf = s.q_norm, .out_buf = s.gate, .rows = rows },
+        };
+        try t.expectEqualSlices(AttnCall, &want, &rec.one_calls);
+    }
+
+    const pre_m5 = FakeAttnModel{ .dense_mma = 1, .dense_tiled = null };
+    for (1..dense.min_rows) |rows| {
+        var rec = AttnRecorder{};
+        const chosen = attention_dense.dispatch(&pre_m5, &rec, &w, &s, knorm, vnorm, rows, AttnRecorder.projectOne, AttnRecorder.projectDense6);
+        try t.expectEqual(attention_dense.Route.dense6, chosen);
+        try t.expectEqual(@as(usize, 0), rec.one_count);
+        try t.expectEqual(@as(usize, 1), rec.dense6_count);
+    }
+    for ([_]usize{ 16, 64, 256 }) |rows| {
+        var rec = AttnRecorder{};
+        const chosen = attention_dense.dispatch(&pre_m5, &rec, &w, &s, knorm, vnorm, rows, AttnRecorder.projectOne, AttnRecorder.projectDense6);
+        try t.expectEqual(attention_dense.Route.mma, chosen);
+        try t.expectEqual(@as(usize, 6), rec.one_count);
+        try t.expectEqual(@as(usize, 0), rec.dense6_count);
     }
 }

@@ -658,3 +658,18 @@ against those outputs; no source is copied. `tools/zig/ernie5_5_fixtures.py` reb
 `Inkling2DSparkDecoder.mix`, `Inkling2DraftSelfAttention`, `Inkling2DraftMLP` and the recurrent `Inkling2MarkovHead`.
 The drafter's weights ship in Thinking Machines' Inkling 2 Small release under Apache-2.0. The kernels are TensorFold's
 own.
+
+## GigaChat 4 test fixtures
+
+`zig/src/families/gigachat4/fixtures/config_708b.json` is a byte-identical copy of the `config.json` of
+[ai-sage/GigaChat4-708B-A41B](https://huggingface.co/ai-sage/GigaChat4-708B-A41B) at revision
+`2baf8b0cf71f1528c14e7a274877d9c8fbf22697`, MIT License, Copyright (c) 2026 Giga (see
+[the license text](LICENSES/GigaChat4-MIT.txt)); `header_708b_fp8.txt` lists the names, dtypes and shapes in that
+release's 45 model shards' safetensors headers.
+
+TensorFold ships no GigaChat 4 37B weights or files. `tools/zig/gigachat4_fixtures.py` fetches their headers to a
+local folder outside the repository for the gated tests. Users obtain the checkpoint and accept its
+[Noncommercial License for individuals 1.0](https://huggingface.co/ai-sage/GigaChat4-37B-A4B)
+themselves: [FP8 release](https://huggingface.co/ai-sage/GigaChat4-37B-A4B),
+[BF16 release](https://huggingface.co/ai-sage/GigaChat4-37B-A4B-bf16). TensorFold's Apache-2.0 licence does not
+change those terms. The 37B tests read only user-supplied local config and header files.

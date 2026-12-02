@@ -1,6 +1,7 @@
 import { createHash, verify } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { mcpHttpHeaders, verifyMcpHttpManifest } from './mcp-http-config'
 import { canUseMacSandbox, macSandboxProfile } from './sandbox'
 export { mcpSpawnFingerprint } from './mcp-launch-identity'
 import type { McpDockerGatewayConfig, McpDockerMount, McpDockerNetworkMode, McpServerConfig, McpServerProvenance } from './types'
@@ -64,7 +65,10 @@ export function normalizeServerConfig(config: McpServerConfig): McpServerConfig 
   const approvalMode = config.approvalMode === 'trusted' && !trustedMcpAllowed() ? 'ask' : (config.approvalMode ?? 'ask')
   return {
     ...config,
-    transport: 'stdio',
+    transport: config.transport === 'streamable_http' ? 'streamable_http' : 'stdio',
+    url: typeof config.url === 'string' ? config.url.trim() : '',
+    headers: mcpHttpHeaders(config.headers),
+    allowPrivateNetwork: config.allowPrivateNetwork === true,
     launchMode: config.launchMode === 'docker_gateway' ? 'docker_gateway' : 'direct',
     args: Array.isArray(config.args) ? config.args.map(String) : [],
     env: { ...config.env },
@@ -85,7 +89,10 @@ export function createMcpServer(input: Partial<McpServerConfig>): McpServerConfi
   return normalizeServerConfig({
     id: input.id || `mcp_${Math.random().toString(36).slice(2, 9)}`,
     name: input.name || 'New MCP server',
-    transport: 'stdio',
+    transport: input.transport === 'streamable_http' ? 'streamable_http' : 'stdio',
+    url: input.url,
+    headers: input.headers,
+    allowPrivateNetwork: input.allowPrivateNetwork,
     launchMode: input.launchMode === 'docker_gateway' ? 'docker_gateway' : 'direct',
     command: input.command || '',
     args: input.args ?? [],
@@ -127,6 +134,10 @@ export async function verifyConfiguredManifest(config: McpServerConfig): Promise
     const signature = Buffer.from(config.manifestSignature, 'base64')
     const ok = verify(null, Buffer.from(canonical), config.manifestPublicKey, signature)
     if (!ok) return { ok: false, digest, error: 'MCP manifest signature verification failed.' }
+    if (config.transport === 'streamable_http') {
+      const error = verifyMcpHttpManifest(config, manifest)
+      return { ok: !error, digest, error }
+    }
     const expectedCommand = typeof manifest.command === 'string' ? manifest.command : null
     const expectedArgs = Array.isArray(manifest.args) ? manifest.args.map(String) : null
     if (expectedCommand && expectedCommand !== config.command) return { ok: false, digest, error: 'MCP manifest command does not match server config.' }

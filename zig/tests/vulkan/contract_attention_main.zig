@@ -1,4 +1,4 @@
-// The attention gate checks rope_bf16, sdpa_rows_bf16 and sdpa_rows_f32q: decode=1, prefill<=32, keys=1..7168.
+// The attention gate checks rope_bf16, sdpa_rows_bf16 and sdpa_rows_f32q: decode=1, prefill<=64, keys=1..7168.
 const std = @import("std");
 const vk = @import("vulkan");
 const shaders = @import("stage3_shaders");

@@ -180,7 +180,7 @@ pub const Prefetch = struct {
     }
 
     /// Disk state `i` read ahead (engine thread), or joined if one reads it already; null past the bounds or off.
-    pub fn start(f: *Prefetch, r: *const Rows, i: usize) ?Name {
+    pub fn start(f: *Prefetch, r: *Rows, i: usize) ?Name {
         if (!f.on()) return null;
         const s = &r.states.items[i];
         f.lock();
@@ -189,6 +189,15 @@ pub const Prefetch = struct {
         if (f.find(s.name) != null) return s.name;
         if (f.held_reads >= f.limits.reads) return null;
         var plan = Plan.of(r, f.gpa, s) catch return null;
+        var all_cached = true;
+        for (plan.pieces) |piece| if (r.read_cache.get(r.gpa, piece.name, piece.kind) == null) {
+            all_cached = false;
+            break;
+        };
+        if (all_cached) {
+            plan.deinit(f.gpa);
+            return null;
+        }
         const rd = f.gpa.create(Read) catch null;
         if (plan.bytes > f.limits.bytes -| f.held_bytes or rd == null or !f.spawn()) {
             plan.deinit(f.gpa);

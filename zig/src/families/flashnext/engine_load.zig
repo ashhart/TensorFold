@@ -113,8 +113,9 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const built_dir = if (route.needs_build) try pack_cache.ensure(gpa, io, model_dir, route.root.?, route.identity, PackBuilder{}) else null;
     defer if (built_dir) |dir| gpa.free(dir);
     const pack_dir = route.dir orelse built_dir.?;
-    const e = try gpa.create(Engine); // undefined memory: every defaulted field is set here
+    const e = try gpa.create(Engine); // undefined memory: the literal below applies every declared default
     errdefer gpa.destroy(e);
+    e.* = .{ .gpa = undefined, .arena_state = undefined, .r = undefined, .m = undefined, .pr = undefined, .pr2 = undefined, .g_cs = undefined, .g_so = undefined, .o_cs = undefined, .o_so = undefined, .cins = undefined, .ring = undefined, .hist = undefined, .wids = undefined, .draw_at = undefined, .rows_w = undefined, .mdims_w = undefined, .host = undefined, .gpu_slots = undefined, .tsel = undefined, .msel = undefined };
     e.gpa = gpa;
     e.copy = true;
     e.copy_min = 3;
@@ -209,7 +210,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         var widths = try @import("widths.zig").Widths.init(arena, &cfg);
         defer widths.deinit();
         const direct = try @import("engine_widths.zig").read(&cfg, &widths, r.ngram);
-        r.fsr = try @import("fsr_runtime.zig").Runtime.init(r, @import("index.zig").mtpRoot(index.object.get("weight_map").?.object), direct.ple, e.identity_hash);
+        r.fsr = try @import("fsr_runtime.zig").Runtime.init(r, io, @import("index.zig").mtpRoot(index.object.get("weight_map").?.object), direct.ple, e.identity_hash);
     }
     if (dump_dir) |d| {
         const ref_file = try r.mapFile(try std.fmt.allocPrintSentinel(arena, "{s}/ref.json", .{d}, 0));

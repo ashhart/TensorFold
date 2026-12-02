@@ -51,6 +51,8 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, m, "POST") or put_rerank) return post(srv, conn, a);
     if (std.mem.eql(u8, m, "DELETE")) {
         const route = auth.routePath(conn.path);
+        const local = @import("keyless_local.zig");
+        if (local.deleting(srv, route)) |what| if (!local.allows(srv, conn)) return local.refuse(conn, a, what, delete_body);
         if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.forget(srv, conn, a);
         if (std.mem.eql(u8, route, "/v1/slide/facts")) return @import("slide_forget_many.zig").route(srv, conn, a);
         if (std.mem.startsWith(u8, route, fact_path)) return slide_forget.route(srv, conn, a, route[fact_path.len..]);
@@ -153,6 +155,8 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_systemone = std.mem.endsWith(u8, route, "/systemone");
     const is_slide = std.mem.eql(u8, route, "/v1/slide/learn");
     const is_slide_consolidate = std.mem.eql(u8, route, "/v1/slide/consolidate");
+    const local = @import("keyless_local.zig");
+    if (is_slide_consolidate and !local.allows(srv, conn)) return local.refuse(conn, a, "consolidate the learned facts", true);
     const is_pin = std.mem.startsWith(u8, route, @import("slide_pin.zig").prefix) and std.mem.endsWith(u8, route, "/pin");
     const imprint_op: ?api.ImprintOp = if (std.mem.eql(u8, route, "/v1/imprint/resume")) .where else if (std.mem.eql(u8, route, "/v1/imprint/load")) .load else null;
     const is_chat = std.mem.endsWith(u8, route, "/chat/completions");

@@ -141,7 +141,7 @@ pub const Probe = struct {
             .depth = depth,
             .ops = if (self.kind == .stage_conv_static) 96 else if (self.kind == .attention_partial or self.kind == .mlp_partial) 1 else 0,
             .out = switch (self.kind) {
-                .copy_bf16, .mlp_partial, .capture_tap, .stage_conv, .stage_conv_segs, .stage_conv_static, .commit_histories => .bf16,
+                .copy_bf16, .copy_bf16_rows, .mlp_partial, .capture_tap, .stage_conv, .stage_conv_segs, .stage_conv_static, .commit_histories => .bf16,
                 .copy_f32, .widen, .attention_partial => .f32,
             },
             .in_place = staged,
@@ -255,9 +255,9 @@ pub const Probe = struct {
             return true;
         }
         const n = shape.rows * shape.n;
-        self.f[0] = try self.floats(n, rng);
+        self.f[0] = try self.floats(if (self.kind == .copy_bf16_rows) shape.rows * p.block_slots * shape.n else n, rng);
         switch (self.kind) {
-            .copy_bf16, .widen, .capture_tap => round(self.f[0]),
+            .copy_bf16, .copy_bf16_rows, .widen, .capture_tap => round(self.f[0]),
             .attention_partial => {
                 self.f[1] = try self.floats(n, rng);
                 round(self.f[0]);
@@ -278,9 +278,9 @@ pub const Probe = struct {
             .stage_conv, .stage_conv_segs, .stage_conv_static, .commit_histories => unreachable,
         }
         if (fill == .nonfinite) self.f[0][0] = std.math.nan(f32);
-        self.refs[0] = try self.input(self.f[0], self.kind == .copy_bf16 or self.kind == .widen or self.kind == .attention_partial or self.kind == .capture_tap);
+        self.refs[0] = try self.input(self.f[0], self.kind == .copy_bf16 or self.kind == .copy_bf16_rows or self.kind == .widen or self.kind == .attention_partial or self.kind == .capture_tap);
         const elem: c.Elem = switch (self.kind) {
-            .copy_bf16, .mlp_partial, .capture_tap => .bf16,
+            .copy_bf16, .copy_bf16_rows, .mlp_partial, .capture_tap => .bf16,
             .copy_f32, .widen, .attention_partial => .f32,
             .stage_conv, .stage_conv_segs, .stage_conv_static, .commit_histories => unreachable,
         };
@@ -345,6 +345,11 @@ pub const Probe = struct {
                 e.setBuffer(self.refs[0].buf, self.refs[0].off, 0);
                 e.setBuffer(self.out.buf, self.out.off, 1);
                 e.setValue(p.args(self.kind, call), 2);
+            },
+            .copy_bf16_rows => {
+                e.setBuffer(self.refs[0].buf, self.refs[0].off, 0);
+                e.setBuffer(self.out.buf, self.out.off, 1);
+                e.setValue(p.copyRowsArgs(call), 2);
             },
             .attention_partial => {
                 e.setBuffer(self.refs[0].buf, self.refs[0].off, 0);
@@ -452,10 +457,10 @@ pub const Probe = struct {
             return;
         }
         for (want, mag, 0..) |*w, *m, i| {
-            const x = self.f[0][i];
+            const x = self.f[0][if (self.kind == .copy_bf16_rows) (i / p.hidden) * p.block_slots * p.hidden + i % p.hidden else i];
             const y = if (self.f[1].len == 0) 0 else self.f[1][i];
             w.* = switch (self.kind) {
-                .copy_bf16, .copy_f32, .widen, .capture_tap => x,
+                .copy_bf16, .copy_bf16_rows, .copy_f32, .widen, .capture_tap => x,
                 .attention_partial => p.attentionPartial(x, y, self.shape.k),
                 .mlp_partial => p.mlpPartial(x, y),
                 .stage_conv, .stage_conv_segs, .stage_conv_static, .commit_histories => unreachable,

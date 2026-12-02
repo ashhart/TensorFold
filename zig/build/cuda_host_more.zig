@@ -93,6 +93,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const signs = b.step("test-tfq3-row-signs-host", "TFQ3 declarations, pre-upload refusals, encoding and reporting without devices");
     const admission_metal = b.createModule(.{ .root_source_file = b.path("zig/tfq3_admission_metal.zig"), .target = host });
     const admission = b.createModule(.{ .root_source_file = b.path("zig/tfq3_admission_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "metal", .module = admission_metal }} });
+    admission.addImport("engine_api", native_modules.api);
     admission.addImport("flashnext_memory", b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/load_memory.zig"), .target = host }));
     signs.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission, .filters = &.{"TFQ3 row signs:"} })).step);
     const caps = b.createModule(.{ .root_source_file = b.path("zig/src/server/cli_capabilities.zig"), .target = host, .optimize = .debug, .link_libc = true });

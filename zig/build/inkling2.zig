@@ -29,4 +29,9 @@ pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build
     const contract = b.addRunArtifact(b.addTest(.{ .root_module = group5, .filters = &.{"contract_inkling2_group5:"} }));
     step.dependOn(&contract.step);
     all.dependOn(&contract.step);
+    const dflash = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_dflash2.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    for ([_][]const u8{ "cuda", "core", "inkling2" }, [_]*std.Build.Module{ cuda, core, fam }) |n, m| dflash.addImport(n, m);
+    const dflash_contract = b.addRunArtifact(b.addTest(.{ .root_module = dflash, .filters = &.{"CUDA DFlash2 contract"} }));
+    step.dependOn(&dflash_contract.step);
+    all.dependOn(&dflash_contract.step);
 }

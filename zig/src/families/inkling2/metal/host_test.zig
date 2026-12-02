@@ -1,7 +1,10 @@
 //! Host-only Inkling 2 Mini Metal launch plans and scalar arithmetic references.
+const builtin = @import("builtin");
 
 test {
     _ = @import("attention_test.zig");
+    _ = @import("relbias_test.zig");
+    _ = @import("explain_test.zig");
     _ = @import("dense_tail_test.zig");
     _ = @import("glue_test.zig");
     _ = @import("experts_test.zig");
@@ -33,4 +36,8 @@ test {
     _ = @import("tree_test.zig");
     _ = @import("tfq3.zig");
     _ = @import("tfq3_test.zig");
+}
+
+test {
+    if (builtin.os.tag.isDarwin()) _ = @import("relbias_gpu_test.zig");
 }
