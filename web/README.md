@@ -63,3 +63,10 @@ only for the families the native engine does not serve yet, when it is installed
 
 Apache License 2.0, as TensorFold. The logos in `ui/src/assets/` belong to their owners; each folder's README says
 where each one comes from.
+
+Downloads are limited to the shipped catalog's checkpoints and their required or optional drafters.
+Custom repository IDs are refused, including from authenticated clients. A download resolves one
+40-hex commit and its file sizes before checking disk space, and the child fetches that exact revision.
+If the hub cannot supply a commit and complete sizes, the request fails with HTTP 502 and can be retried.
+The progress object includes `revision`. Existing Web token, Host and Origin checks also cover `/api/pull`;
+tokenless loopback mode still accepts same-origin and non-browser local callers for catalog downloads.
