@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const plan = @import("../plan.zig");
 const ap = @import("attention_plan.zig");
+const depth = @import("decode_depth.zig");
 const rb = @import("relbias_plan.zig");
 const experts_plan = @import("experts_plan.zig");
 const tree = @import("tree.zig");
@@ -125,7 +126,7 @@ pub const Cache = struct {
     follow: ?mtl.ResidencySet.Follow = null,
 
     pub fn init(device: mtl.Device, capacity: usize, schedule: *const plan.Plan) !Cache {
-        if (capacity == 0 or capacity > 1048576 or schedule.n_visits != visit_slots) return error.Inkling2CacheShape;
+        if (capacity == 0 or capacity > depth.max_context or schedule.n_visits != visit_slots) return error.Inkling2CacheShape;
         var out: Cache = .{
             .kv = undefined,
             .conv = undefined,
@@ -486,6 +487,11 @@ pub const Scratch = struct {
     /// Opt-in DSpark features [row][tap][H], allocated by prepare_features.
     taps: ?mtl.Buffer = null,
     rows: usize,
+
+    /// The single-row, single-segment depth path may borrow all rows' existing partial storage.
+    pub fn depthStride(s: *const Scratch, context: usize) u32 {
+        return depth.capacity(context, @intCast(s.rows * max_attention_stride));
+    }
 
     pub fn init(device: mtl.Device, rows: usize) !Scratch {
         @setEvalBranchQuota(10_000);

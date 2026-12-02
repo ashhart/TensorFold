@@ -47,11 +47,11 @@ test "depth production encoder records raw fold and the unchanged merge with exa
     k.depth_fold = .{ .id = @ptrFromInt(102) };
     k.merge = .{ .id = @ptrFromInt(103) };
     const meta = attn.RowMeta{ .pos = ref(1), .seg_of = ref(2), .segs = ref(3), .prompt_segs = ref(4) };
-    const l = p.Layer.global(131072);
-    for ([_]u32{ 1023, 2047, 4095, 7167, 8191, 8192, 16383, 16384, 32767, 65535 }) |pos| {
+    const l = p.Layer.global(1048576);
+    for ([_]u32{ 1023, 2047, 4095, 7167, 8191, 8192, 16383, 16384, 32767, 65535, 65536, 131071, 1048575 }) |pos| {
         var r: Record = .{};
         const stride = p.slotsFor(l, @as(usize, pos) + 1);
-        try t.expect(attn.attendDepth(&k, &r, .{ .decode = true, .original = true, .segments = 1 }, .{ .rows = 1, .last_pos = pos }, l, stride, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
+        try t.expect(attn.attendDepth(&k, &r, .{ .decode = true, .original = true, .segments = 1 }, .{ .rows = 1, .last_pos = pos }, l, stride, 2048, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
         try t.expectEqual(@as(usize, 3), r.used);
         try t.expectEqual(@as(usize, 2), r.barriers);
         for (r.calls, 0..) |c, i| try t.expectEqual(@as(usize, 101) + i, c.pipe);
@@ -91,12 +91,12 @@ test "depth production request admits a pending single-row verification with the
     k.depth_fold = .{ .id = @ptrFromInt(102) };
     k.merge = .{ .id = @ptrFromInt(103) };
     const meta = attn.RowMeta{ .pos = ref(1), .seg_of = ref(2), .segs = ref(3), .prompt_segs = ref(4) };
-    const layer = p.Layer.global(65536);
-    for ([_]u32{ 1023, 2047, 4095, 7167, 8191, 16383, 16384, 32767 }) |pos| {
+    const layer = p.Layer.global(1048576);
+    for ([_]u32{ 1023, 2047, 4095, 7167, 8191, 16383, 16384, 32767, 65535, 65536, 131071, 1048575 }) |pos| {
         var record: Record = .{};
         const request = attn.depth.Request{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 };
         const stride = p.slotsFor(layer, @as(usize, pos) + 1);
-        try t.expect(attn.attendDepth(&k, &record, request, .{ .rows = 1, .last_pos = pos }, layer, stride, 64, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
+        try t.expect(attn.attendDepth(&k, &record, request, .{ .rows = 1, .last_pos = pos }, layer, stride, 2048, meta, ref(5), .{ .k = ref(6), .v = ref(7) }, ref(8), ref(9), ref(10), ref(11), ref(12), ref(13), ref(14)));
         try t.expectEqual(@as(usize, 3), record.used);
         try t.expectEqual(@as(usize, 2), record.barriers);
         try t.expectEqual(mtl.Size.of(1, 8, pos / 1024 + 1), record.calls[0].grid);
