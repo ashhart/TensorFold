@@ -648,10 +648,7 @@ pub const PackCache = struct {
             }
             const slab_len = @min(slab_end, data_bytes) - slab_start;
 
-            const db = ctx.allocDeviceBuffer(slab_len) catch {
-                cache.deinit();
-                return null;
-            };
+            const db = ctx.allocDeviceBuffer(slab_len) catch return @import("vram.zig").unplaced(&cache, slab_len);
             if (!rf.seek(data_off + @as(u64, slab_start))) {
                 ctx.freeBuffer(db);
                 cache.deinit();

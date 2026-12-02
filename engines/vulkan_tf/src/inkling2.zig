@@ -11,6 +11,8 @@ const kmath = @import("kernels_math.zig");
 const kops = @import("kernels_ops.zig");
 const kpack = @import("kernels_pack.zig");
 const kink2 = @import("kernels_inkling2.zig");
+const kv_grow = @import("kv_grow.zig");
+const vram = @import("vram.zig");
 const kprefill = @import("kernels_inkling2_prefill.zig");
 const km4 = @import("kernels_inkling2_m4.zig");
 const kdsp = @import("kernels_dspark.zig");
@@ -66,10 +68,10 @@ const CONV_SITE_OFF_K: usize = 0;
 const CONV_SITE_OFF_V: usize = 3 * @as(usize, KV_DIM) * 4;
 const CONV_SITE_OFF_ATTN: usize = 6 * @as(usize, KV_DIM) * 4;
 const CONV_SITE_OFF_MLP: usize = 6 * @as(usize, KV_DIM) * 4 + 3 * @as(usize, HIDDEN_SIZE) * 4;
-const CONV_VISIT_STRIDE: usize = 6 * @as(usize, KV_DIM) * 4 + 6 * @as(usize, HIDDEN_SIZE) * 4;
+pub const CONV_VISIT_STRIDE: usize = 6 * @as(usize, KV_DIM) * 4 + 6 * @as(usize, HIDDEN_SIZE) * 4;
 const SPLITK_BUF_BYTES: usize = 16 * 1024 * 1024;
-const ATTN_MAX_SPLITS: u32 = 64;
-const ATTN_SPLIT_MAX_ROWS: u32 = 8;
+pub const ATTN_MAX_SPLITS: u32 = 64;
+pub const ATTN_SPLIT_MAX_ROWS: u32 = 8;
 
 fn prefillChunkRows(value: ?[]const u8) !u32 {
     const raw = value orelse return MAX_PREFILL_CHUNK;
@@ -970,7 +972,7 @@ const PackSpec = struct {
     }
 };
 
-fn buildPackSpecs(vocab_size: u32, use_tfq3: bool) [PACKED_ENTRY_COUNT]PackSpec {
+pub fn buildPackSpecs(vocab_size: u32, use_tfq3: bool) [PACKED_ENTRY_COUNT]PackSpec {
     var specs: [PACKED_ENTRY_COUNT]PackSpec = undefined;
     var idx: usize = 0;
 
@@ -1328,7 +1330,7 @@ const Inkling2Weights = struct {
         return true;
     }
 
-    fn load(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, use_tfq3: bool) !Inkling2Weights {
+    fn load(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, use_tfq3: bool, extra: u64) !Inkling2Weights {
         var gf = try gguf.GgufFile.open(a, gguf_path);
         defer gf.close();
 
@@ -1353,6 +1355,7 @@ const Inkling2Weights = struct {
         errdefer w.deinit();
 
         const specs = buildPackSpecs(vocab_size, use_tfq3);
+        try vram.refuse(&specs, extra, ctx.caps.device_local_bytes, use_tfq3); // before the first allocation
         const fp = computeFingerprintFor(gguf_path, gf.fileSize(), vocab_size, unpadded_vocab, use_tfq3);
         w.model_fingerprint = fp;
         const cache_disabled = pack_cache.isDisabled();
@@ -1363,6 +1366,8 @@ const Inkling2Weights = struct {
         }
 
         if (cache_path_opt) |cpath| {
+            vram.unplaced_bytes = 0;
+            defer if (vram.unplaced_bytes > 0) std.debug.print("vulkan_tf: the warm pack cache's {d}-byte slab could not be placed in device memory: not re-packing\n", .{vram.unplaced_bytes});
             if (pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| {
                 var pc = loaded;
                 if (w.tryBindPackCache(&pc, &specs)) {
@@ -1376,6 +1381,7 @@ const Inkling2Weights = struct {
         }
 
         if (!w.cache_hit) {
+            if (vram.unplaced_bytes > 0) return error.VramShortfall; // the re-pack would place the same bytes
             try w.packAndUploadQuantized(&gf, &specs, fp, cache_path_opt);
         }
 
@@ -2290,6 +2296,7 @@ pub const Inkling2Model = struct {
 
     conv_hist_buf: Buffer = .{},
     global_kv_bufs: std.ArrayList(Buffer) = .empty,
+    kv_growth: ?kv_grow.Failed = null, // the last global KV growth that could not allocate (the server names it)
     visit_k_buf: [NUM_VISITS]Buffer = @splat(.{}),
     visit_k_off: [NUM_VISITS]usize = @splat(0),
     visit_v_buf: [NUM_VISITS]Buffer = @splat(.{}),
@@ -2462,7 +2469,7 @@ pub const Inkling2Model = struct {
         const gguf_owned = try a.dupe(u8, gguf_path);
         errdefer a.free(gguf_owned);
 
-        var w = try Inkling2Weights.load(a, ctx, gguf_path, use_tfq3);
+        var w = try Inkling2Weights.load(a, ctx, gguf_path, use_tfq3, vram.extraFor(max_context, chunk_rows));
         errdefer w.deinit();
 
         var cache_path_opt: ?[]u8 = null;
@@ -2919,12 +2926,6 @@ pub const Inkling2Model = struct {
         }
 
         const new_bytes: usize = align256(@as(usize, NUM_KV_HEADS) * @as(usize, new_ring) * @as(usize, HEAD_DIM) * 2);
-        var new_bufs: std.ArrayList(Buffer) = .empty;
-        errdefer {
-            for (new_bufs.items) |b| self.ctx.freeBuffer(b);
-            new_bufs.deinit(self.a);
-        }
-
         var g_vis: [8]usize = undefined;
         var n_g: usize = 0;
         for (0..NUM_VISITS) |vi| {
@@ -2933,40 +2934,7 @@ pub const Inkling2Model = struct {
                 n_g += 1;
             }
         }
-        try new_bufs.ensureTotalCapacity(self.a, n_g * 2);
-        for (0..n_g * 2) |_| {
-            const nb = try self.ctx.allocDeviceBuffer(new_bytes);
-            new_bufs.appendAssumeCapacity(nb);
-        }
-
-        if (self.pos > 0) {
-            const old_head_stride: u64 = @as(u64, self.global_ring) * @as(u64, HEAD_DIM) * 2;
-            const new_head_stride: u64 = @as(u64, new_ring) * @as(u64, HEAD_DIM) * 2;
-            const copy_len: u64 = @as(u64, self.pos) * @as(u64, HEAD_DIM) * 2;
-            const cb = self.ctx.beginCommandBuffer();
-            for (0..n_g) |gi| {
-                const vi = g_vis[gi];
-                const dst_k = new_bufs.items[gi * 2 + 0];
-                const dst_v = new_bufs.items[gi * 2 + 1];
-                const src_k = self.visit_k_buf[vi];
-                const src_v = self.visit_v_buf[vi];
-                for (0..NUM_KV_HEADS) |kvh| {
-                    const old_off = @as(u64, kvh) * old_head_stride;
-                    const new_off = @as(u64, kvh) * new_head_stride;
-                    cb.copyBuffer(dst_k, new_off, src_k, old_off, copy_len);
-                    cb.copyBuffer(dst_v, new_off, src_v, old_off, copy_len);
-                }
-            }
-            try cb.commit();
-            try self.ctx.waitIdle();
-        }
-
-        for (self.global_kv_bufs.items) |b| self.ctx.freeBuffer(b);
-        self.global_kv_bufs.deinit(self.a);
-        self.global_kv_bufs = new_bufs;
-
-        for (0..n_g) |gi| {
-            const vi = g_vis[gi];
+        defer for (g_vis[0..n_g], 0..) |vi, gi| { // each global visit follows its pair, moved or not
             const kb = self.global_kv_bufs.items[gi * 2 + 0];
             const vb = self.global_kv_bufs.items[gi * 2 + 1];
             self.visit_k_buf[vi] = kb;
@@ -2975,7 +2943,15 @@ pub const Inkling2Model = struct {
             self.visit_v_off[vi] = 0;
             self.visit_k_cache[vi] = kb.view(0);
             self.visit_v_cache[vi] = vb.view(0);
-        }
+        };
+        const row: u64 = @as(u64, HEAD_DIM) * 2;
+        var moved: usize = 0;
+        kv_grow.pairs(self.ctx, self.global_kv_bufs.items, NUM_KV_HEADS, self.global_ring * row, new_ring * row, self.pos * row, new_bytes, &moved) catch |err| {
+            if (moved > 0) self.reset(); // those pairs hold the new ring's layout under the old ring: the KV starts over
+            if (err != error.AllocFailed) return err;
+            self.kv_growth = .{ .context = new_ring, .bytes = 2 * n_g * new_bytes, .device_local = self.ctx.caps.device_local_bytes };
+            return error.KvGrowthFailed;
+        };
         self.global_ring = new_ring;
     }
 
