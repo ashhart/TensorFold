@@ -474,7 +474,7 @@ pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, 
     h.fsr = eng.r.fsr;
     h.warm = .{ .queue = eng.r.queue };
     h.info_.structures = eng.r.tp == null;
-    if (vis) |v| h.info_.vision = images.offer(v, h, prepareImage, prepareVideo);
+    if (vis) |v| h.info_.vision = images.offer(v, h, images.Prepare(Host).image, images.Prepare(Host).video);
     // macOS unwires idle GPU memory within seconds: the engine's buffers join one set the idle keepalive's ticks use
     if (std.c.getenv("FLASHNEXT_NO_RESIDENCY") == null) holdResident(h) catch |err| std.log.warn("flash next: no residency set ({s}): the first request after an idle second waits for the model's memory", .{@errorName(err)});
     errdefer dropResident(h);
@@ -494,18 +494,6 @@ pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, 
     if (eng.r.fsr) |stream| stream.trace_enabled = true;
     try h.start();
     return h;
-}
-
-/// Info.vision's video prepare: on the HTTP thread.
-fn prepareVideo(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
-    const h: *Host = @ptrCast(@alignCast(ctx));
-    return images.prepareVideo(h.vis.?, a, src, max_tokens, max_frames);
-}
-
-/// Info.vision's prepare, on the HTTP thread: the tower's patches for an image's bytes.
-fn prepareImage(ctx: *anyopaque, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
-    const h: *Host = @ptrCast(@alignCast(ctx));
-    return images.prepare(h.vis.?, h.io, a, bytes, max_tokens);
 }
 
 fn follow(eng: *fx.Engine) void {
