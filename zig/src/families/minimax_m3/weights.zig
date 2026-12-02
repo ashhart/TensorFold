@@ -4,6 +4,7 @@ const ck = @import("../../core/checkpoint_metal.zig");
 const rows = @import("../../core/row_projection.zig");
 const mlx_affine = @import("../../core/quant/mlx_affine.zig");
 const cfg = @import("config.zig");
+const names = @import("names.zig");
 
 pub const Tensor = ck.Tensor;
 pub const Linear = rows.Weights;
@@ -27,25 +28,13 @@ pub const Weights = struct {
     }
 };
 
-fn name(buf: []u8, a: []const u8, b: []const u8) ![]const u8 {
-    return std.fmt.bufPrint(buf, "{s}{s}", .{ a, b });
-}
-
-fn tensor(c: *const ck.Checkpoint, prefix: []const u8, suffix: []const u8, dtype: ck.DType, dims: []const usize) !Tensor {
-    var buf: [256]u8 = undefined;
-    const n = try name(&buf, prefix, suffix);
-    const t = try c.get(n);
+fn tensor(c: *const ck.Checkpoint, name: []const u8, dtype: ck.DType, dims: []const usize) !Tensor {
+    const t = try c.get(name);
     mlx_affine.require(t, dtype, dims) catch {
-        std.log.err("minimax_m3: {s} is not {s}{any}", .{ n, @tagName(dtype), dims });
+        std.log.err("minimax_m3: {s} is not {s}{any}", .{ name, @tagName(dtype), dims });
         return error.UnexpectedMiniMaxTensor;
     };
     return t;
-}
-
-/// An affine [.., n, k] matrix: bits and group read from the stored shapes, which must agree with each other.
-fn affine(c: *const ck.Checkpoint, prefix: []const u8, suffix: []const u8, stack: usize, n: usize, k: usize) !Linear {
-    var buf: [256]u8 = undefined;
-    return module(c, try name(&buf, prefix, suffix), stack, n, k);
 }
 
 /// The affine module named `base` (core/quant/mlx_affine.zig) as a row-kernel matrix.
@@ -53,57 +42,68 @@ pub fn module(c: *const ck.Checkpoint, base: []const u8, stack: usize, n: usize,
     return rows.affine(try mlx_affine.read(c, base, .{ .stack = stack, .n = n, .k = k }));
 }
 
+/// The MLX loader's side of `names.layer`'s calls: each name lands in its layer's field.
+const Sink = struct {
+    c: *const ck.Checkpoint,
+    f: *const cfg.Config,
+    h: usize,
+    qn: usize,
+    d: usize,
+    w: *Weights = undefined,
+    l: Layer = undefined,
+    dense: Mlp = undefined,
+    moe: Moe = undefined,
+    shared: Mlp = undefined,
+
+    pub fn put(s: *Sink, name: []const u8, role: names.Role, kind: names.Kind) !void {
+        _ = kind; // the role decides how the name is read
+        const f = s.f;
+        switch (role) {
+            .embed => s.w.embed = try module(s.c, name, 1, f.vocab, s.h),
+            .head => s.w.head = try module(s.c, name, 1, f.vocab, s.h),
+            .final_norm => s.w.norm = try tensor(s.c, name, .bf16, &.{s.h}),
+            .in_norm => s.l.input_norm = try tensor(s.c, name, .bf16, &.{s.h}),
+            .post_norm => s.l.post_norm = try tensor(s.c, name, .bf16, &.{s.h}),
+            .qkv_proj => s.l.attn.qkv = try module(s.c, name, 1, f.qkvRows(), s.h),
+            .o_proj => s.l.attn.o = try module(s.c, name, 1, s.h, s.qn),
+            .q_norm => s.l.attn.q_norm = try tensor(s.c, name, .bf16, &.{s.d}),
+            .k_norm => s.l.attn.k_norm = try tensor(s.c, name, .bf16, &.{s.d}),
+            .index_q_norm => s.l.attn.iq_norm = try tensor(s.c, name, .bf16, &.{f.index_dim}),
+            .index_k_norm => s.l.attn.ik_norm = try tensor(s.c, name, .bf16, &.{f.index_dim}),
+            .dense_gate_up => s.dense.gu = try module(s.c, name, 1, 2 * @as(usize, f.dense_intermediate), s.h),
+            .dense_down => s.dense.down = try module(s.c, name, 1, s.h, f.dense_intermediate),
+            .router => s.moe.router = try tensor(s.c, name, .f32, &.{ f.experts, s.h }),
+            .router_bias => s.moe.bias = try tensor(s.c, name, .f32, &.{f.experts}),
+            .switch_gate_up => s.moe.gu = .{ .one = try module(s.c, name, f.experts, 2 * @as(usize, f.moe_intermediate), s.h), .experts = f.experts, .repeat = 1 },
+            .switch_down => s.moe.down = .{ .one = try module(s.c, name, f.experts, s.h, f.moe_intermediate), .experts = f.experts, .repeat = 1 },
+            .shared_gate_up => s.shared.gu = try module(s.c, name, 1, 2 * @as(usize, f.shared_intermediate), s.h),
+            .shared_down => s.shared.down = try module(s.c, name, 1, s.h, f.shared_intermediate),
+            else => unreachable, // the pack's own roles never come up under .mlx
+        }
+    }
+
+    /// The layer as the emitted names left it.
+    fn out(s: *const Sink, moe: bool) Layer {
+        var l = s.l;
+        if (moe) {
+            var m = s.moe;
+            m.shared = s.shared;
+            l.ffn = .{ .moe = m };
+        } else l.ffn = .{ .dense = s.dense };
+        return l;
+    }
+};
+
 pub fn load(gpa: std.mem.Allocator, c: *const ck.Checkpoint, f: *const cfg.Config) !Weights {
     try cfg.validate(f);
-    const h: usize = f.hidden;
-    const w = Weights{
-        .embed = try affine(c, "model.", "embed_tokens", 1, f.vocab, h),
-        .head = try affine(c, "", "lm_head", 1, f.vocab, h),
-        .norm = try tensor(c, "model.", "norm.weight", .bf16, &.{h}),
-        .layers = try gpa.alloc(Layer, f.layers),
-    };
+    var w: Weights = .{ .embed = undefined, .head = undefined, .norm = undefined, .layers = try gpa.alloc(Layer, f.layers) };
     errdefer gpa.free(w.layers);
-    const qn: usize = f.heads * f.head_dim;
-    const d: usize = f.head_dim;
+    var s: Sink = .{ .c = c, .f = f, .h = f.hidden, .qn = f.heads * f.head_dim, .d = f.head_dim, .w = &w };
+    try names.top(.mlx, &s);
     for (w.layers, 0..) |*l, i| {
-        var pb: [64]u8 = undefined;
-        const p = try std.fmt.bufPrint(&pb, "model.layers.{d}.", .{i});
-        var ab: [96]u8 = undefined;
-        const a = try name(&ab, p, "self_attn");
-        l.input_norm = try tensor(c, p, "input_layernorm.weight", .bf16, &.{h});
-        l.post_norm = try tensor(c, p, "post_attention_layernorm.weight", .bf16, &.{h});
-        l.attn = .{
-            .qkv = try affine(c, a, ".qkv_proj", 1, f.qkvRows(), h),
-            .o = try affine(c, a, ".o_proj", 1, h, qn),
-            .q_norm = try tensor(c, a, ".q_norm.weight", .bf16, &.{d}),
-            .k_norm = try tensor(c, a, ".k_norm.weight", .bf16, &.{d}),
-            .iq_norm = try tensor(c, a, ".index_q_norm.weight", .bf16, &.{f.index_dim}),
-            .ik_norm = try tensor(c, a, ".index_k_norm.weight", .bf16, &.{f.index_dim}),
-        };
-        var mb: [96]u8 = undefined;
-        const m = try name(&mb, p, "mlp");
-        if (!f.layer[i].moe) {
-            l.ffn = .{ .dense = .{
-                .gu = try affine(c, m, ".gate_up_proj", 1, 2 * @as(usize, f.dense_intermediate), h),
-                .down = try affine(c, m, ".down_proj", 1, h, f.dense_intermediate),
-            } };
-            continue;
-        }
-        const e: usize = f.experts;
-        var sb: [128]u8 = undefined;
-        const sh = try name(&sb, m, ".shared_experts");
-        var xb: [128]u8 = undefined;
-        const sw = try name(&xb, m, ".switch_mlp");
-        l.ffn = .{ .moe = .{
-            .router = try tensor(c, m, ".gate.weight", .f32, &.{ e, h }),
-            .bias = try tensor(c, m, ".e_score_correction_bias", .f32, &.{e}),
-            .gu = .{ .one = try affine(c, sw, ".gate_up_proj", e, 2 * @as(usize, f.moe_intermediate), h), .experts = e, .repeat = 1 },
-            .down = .{ .one = try affine(c, sw, ".down_proj", e, h, f.moe_intermediate), .experts = e, .repeat = 1 },
-            .shared = .{
-                .gu = try affine(c, sh, ".gate_up_proj", 1, 2 * @as(usize, f.shared_intermediate), h),
-                .down = try affine(c, sh, ".down_proj", 1, h, f.shared_intermediate),
-            },
-        } };
+        s.l = undefined;
+        try names.layer(.mlx, f, i, &s);
+        l.* = s.out(f.layer[i].moe);
     }
     return w;
 }
