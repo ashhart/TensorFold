@@ -1,6 +1,7 @@
 //! Metal 4 under command.zig's calls: slots of command buffers, argument tables, constants pages, barriers, an event.
 const std = @import("std");
 const sys = @import("sys");
+const wait_ms = @import("command.zig").wait_ms;
 const objc = @import("objc.zig");
 const types = @import("types.zig");
 const Timeline = @import("metal4_timeline.zig").Timeline;
@@ -187,11 +188,12 @@ pub const Slot = struct {
         s.q.commit(s);
     }
 
-    /// Blocks until use `use` of this slot completed (at once for a later use's handle or one never committed).
-    pub fn wait(s: *Slot, use: u32) void {
-        if (use != s.use or s.value == 0) return;
-        s.q.reach(s.value);
+    /// Blocks until use `use` of this slot completed, or `ms` ran out (false); at once for a later or uncommitted use.
+    pub fn waitWithin(s: *Slot, use: u32, ms: u64) bool {
+        if (use != s.use or s.value == 0) return true;
+        if (!s.q.reach(s.value, ms)) return false;
         s.q.drain();
+        return true;
     }
 
     /// The GPU's start and end of use `use`, in host seconds; null when gone or, unless `block`, not yet reported.
@@ -400,7 +402,7 @@ pub const State = struct {
             s.open = false;
             q.unsent -= 1;
         }
-        if (s.value > 0) q.reach(s.value);
+        if (s.value > 0 and !q.reach(s.value, wait_ms)) std.debug.panic("MetalCommandTimeout: a Metal 4 slot's last use did not complete within {d} s; restart the process", .{wait_ms / 1000});
         objc.msg(void, s.allocator, "reset", .{});
         objc.msg(void, s.cb, "beginCommandBufferWithAllocator:", .{s.allocator});
         s.use +%= 1;
@@ -439,14 +441,16 @@ pub const State = struct {
         for (s.signals[0..s.nsignals]) |g| objc.msg(void, q.queue, "signalEvent:value:", .{ g.id, g.value });
     }
 
-    /// Blocks until the queue's event reaches `v`.
-    fn reach(q: *State, v: u64) void {
-        if (objc.msg(u64, q.event, "signaledValue", .{}) >= v) return;
-        var seconds: u32 = 0;
+    /// Blocks until the queue's event reaches `v`, or `ms` ran out (false).
+    fn reach(q: *State, v: u64, ms: u64) bool {
+        if (objc.msg(u64, q.event, "signaledValue", .{}) >= v) return true;
+        var seconds: u64 = 0;
         while (!objc.msg(bool, q.event, "waitUntilSignaledValue:timeoutMS:", .{ v, @as(u64, 1000) })) {
             seconds += 1;
             if (seconds == 10) std.log.warn("metal 4: a command buffer has run for 10 s", .{});
+            if (seconds * 1000 >= ms) return false;
         }
+        return true;
     }
 
     /// With nothing in flight or being encoded, the buffers their owners freed leave the set.
@@ -532,7 +536,7 @@ pub const State = struct {
             _ = registered.fetchSub(1, .acq_rel);
             break;
         };
-        if (q.tick > 0) q.reach(q.tick);
+        if (q.tick > 0 and !q.reach(q.tick, wait_ms)) return true; // the GPU never finished: its memory is kept, not freed under it
         var left = naps;
         var owed = false;
         for (&q.slots) |*s| {

@@ -99,7 +99,7 @@ pub const Slots = struct {
 
     pub fn deinit(sl: *Slots, gpa: std.mem.Allocator) void {
         sl.land() catch {};
-        sl.e.sync();
+        sl.e.sync() catch {}; // logged; the slots' memory goes either way at close
         rp.report(sl.prof);
         rp.destroy(sl.prof, gpa);
         sl.dropRing();
@@ -213,7 +213,7 @@ pub const Slots = struct {
         errdefer sl.gpa.free(tokens);
         sl.settleAll(); // the prompt pass overwrites the projections a window's keep replays
         try sl.flush();
-        sl.e.sync();
+        try sl.e.sync();
         sl.dropRing(); // a released stream's last queued round, finished and never read
         const slot = &sl.slots[i];
         slot.s.reset();

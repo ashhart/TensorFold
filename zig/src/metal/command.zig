@@ -9,6 +9,16 @@ const Event = @import("sync.zig").Event;
 const IndirectCommandBuffer = @import("icb.zig").IndirectCommandBuffer;
 const ResidencySet = @import("residency.zig").ResidencySet;
 const metal4 = @import("metal4.zig");
+const sys = @import("sys");
+
+/// The host's wait for one command buffer: ten minutes, far past any healthy pass, then it fails by name.
+pub const wait_ms: u64 = 600_000;
+
+fn monotonicMs() u64 {
+    var t: sys.c.timespec = undefined;
+    _ = sys.c.clock_gettime(sys.c.CLOCK.MONOTONIC, &t);
+    return @as(u64, @intCast(t.sec)) * 1000 + @as(u64, @intCast(t.nsec)) / 1_000_000;
+}
 
 const Id = objc.Id;
 const Size = types.Size;
@@ -138,10 +148,27 @@ pub const CommandBuffer = struct {
         objc.msg(void, self.id, "commit", .{});
     }
 
+    /// Until the buffer completed or failed; a GPU that never signals stops the process by name, never hangs a thread.
     pub fn wait(self: CommandBuffer) void {
+        self.waitWithin(wait_ms) catch |err| std.debug.panic("{s}: a Metal command buffer did not complete within {d} s: the GPU stopped signalling; restart the process", .{ @errorName(err), wait_ms / 1000 });
+    }
+
+    /// Until the buffer completed or failed (then check `failure`), or `ms` ran out: error.MetalCommandTimeout.
+    pub fn waitWithin(self: CommandBuffer, ms: u64) error{MetalCommandTimeout}!void {
         const metrics = @import("pass_metrics.zig");
         const start = metrics.time();
-        if (self.slot()) |s| s.wait(self.use) else objc.msg(void, self.id, "waitUntilCompleted", .{});
+        if (self.slot()) |s| {
+            if (!s.waitWithin(self.use, ms)) return error.MetalCommandTimeout;
+        } else {
+            const t0 = monotonicMs();
+            while (true) {
+                const now = self.status();
+                if (now == .completed or now == .@"error") break;
+                if (monotonicMs() -| t0 > ms) return error.MetalCommandTimeout;
+                const t: sys.c.timespec = .{ .sec = 0, .nsec = 20_000 };
+                _ = sys.c.nanosleep(&t, null);
+            }
+        }
         if (start != 0) metrics.wait(start, self.gpuSeconds());
         @import("phase_trace.zig").waited(self);
     }
