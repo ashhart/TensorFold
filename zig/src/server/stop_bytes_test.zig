@@ -5,7 +5,7 @@ const json = @import("json");
 const server = @import("root.zig");
 const late = @import("late_system_test.zig");
 
-test "QB3: a four-emoji stop spelled one byte a token ends the reply at its last byte, not at the reply's end" {
+test "a four-emoji stop spelled one byte a token ends the reply at its last byte, not at the reply's end" {
     const stop = "\u{1F642}\u{1F642}\u{1F642}\u{1F642}"; // 16 bytes, 4 characters
     const before = "Hello ";
     var text: late.DropLate = .{};
@@ -35,7 +35,7 @@ test "QB3: a four-emoji stop spelled one byte a token ends the reply at its last
     }
 }
 
-test "QB3: the stop window holds every stop spelled one byte a token, for the engine's hook and the server's check" {
+test "the stop window holds every stop spelled one byte a token, for the engine's hook and the server's check" {
     const reply_text = @import("reply_text.zig");
     for ([_][]const u8{ "END", "\u{1F642}\u{1F642}\u{1F642}\u{1F642}", "\u{505C}\u{6B62}\u{3057}\u{307E}\u{3059}" }) |stop| {
         const window = (reply_text.Stops{ .strings = &.{stop} }).tail();
