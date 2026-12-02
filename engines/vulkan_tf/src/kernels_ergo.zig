@@ -165,12 +165,16 @@ pub fn spvErgoRmsNormBf16(a: std.mem.Allocator) ![]u32 {
     const out_row = b.addr2D(out_base, row, hidden, b.constU32(0), 2);
 
     const sq_v = b.declVarInit(tf32, b.constF32(0.0));
-    const d_v = b.declVarInit(tu32, tid);
+    const d_v = b.declVarInit(tu32, b.constU32(0));
     const lp1 = b.loopBegin();
-    const d1 = b.loadVar(d_v, tu32);
-    b.loopCond(lp1, b.uLt(d1, hidden));
+    const b1 = b.loadVar(d_v, tu32);
+    b.loopCond(lp1, b.uLt(b1, hidden));
+    const d1 = b.uadd(b1, tid);
+    const if1 = b.ifBegin(b.uLt(d1, hidden));
     const xv = b.loadF32(b.addrF32(x_row, d1));
     b.storeVar(sq_v, b.fma(xv, xv, b.loadVar(sq_v, tf32)));
+    b.ifEnd(if1);
+    b.subgroupBarrier();
     b.loopContinue(lp1);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp1);
@@ -178,14 +182,18 @@ pub fn spvErgoRmsNormBf16(a: std.mem.Allocator) ![]u32 {
     const total_sq = emitLdsSum256(&b, b.loadVar(sq_v, tf32), sm_red, tid);
     const inv_rms = b.inverseSqrt(b.fadd(b.fdiv(total_sq, b.uToF(tf32, hidden)), eps));
 
-    b.storeVar(d_v, tid);
+    b.storeVar(d_v, b.constU32(0));
     const lp2 = b.loopBegin();
-    const d2 = b.loadVar(d_v, tu32);
-    b.loopCond(lp2, b.uLt(d2, hidden));
+    const b2 = b.loadVar(d_v, tu32);
+    b.loopCond(lp2, b.uLt(b2, hidden));
+    const d2 = b.uadd(b2, tid);
+    const if2 = b.ifBegin(b.uLt(d2, hidden));
     const x2 = b.loadF32(b.addrF32(x_row, d2));
     const w2 = emitLoadWeightDynamic(&b, w_base, d2, w_dtype);
     const y2 = emitBf16RoundF32(&b, b.fmul(b.fmul(x2, inv_rms), w2));
     b.storeF32(b.addrF32(out_row, d2), y2);
+    b.ifEnd(if2);
+    b.subgroupBarrier();
     b.loopContinue(lp2);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp2);
@@ -258,12 +266,16 @@ pub fn spvErgoResidualNorm(a: std.mem.Allocator) ![]u32 {
     var if_sh = b.ifBegin(has_shared);
     const shared_row = b.addr2D(shared_base, row, hidden, b.constU32(0), 2);
     const sq_s_v = b.declVarInit(tf32, b.constF32(0.0));
-    b.storeVar(d_v, tid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_sh1 = b.loopBegin();
-    const ds1 = b.loadVar(d_v, tu32);
-    b.loopCond(lp_sh1, b.uLt(ds1, hidden));
+    const bs1 = b.loadVar(d_v, tu32);
+    b.loopCond(lp_sh1, b.uLt(bs1, hidden));
+    const ds1 = b.uadd(bs1, tid);
+    const if_s1 = b.ifBegin(b.uLt(ds1, hidden));
     const sv1 = b.loadF32(b.addrF32(shared_row, ds1));
     b.storeVar(sq_s_v, b.fma(sv1, sv1, b.loadVar(sq_s_v, tf32)));
+    b.ifEnd(if_s1);
+    b.subgroupBarrier();
     b.loopContinue(lp_sh1);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp_sh1);
@@ -271,10 +283,12 @@ pub fn spvErgoResidualNorm(a: std.mem.Allocator) ![]u32 {
     const total_sq_s = emitLdsSum256(&b, b.loadVar(sq_s_v, tf32), sm_red, tid);
     const inv_s = b.inverseSqrt(b.fma(total_sq_s, inv_h, eps));
 
-    b.storeVar(d_v, tid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_sh2 = b.loopBegin();
-    const ds2 = b.loadVar(d_v, tu32);
-    b.loopCond(lp_sh2, b.uLt(ds2, hidden));
+    const bs2 = b.loadVar(d_v, tu32);
+    b.loopCond(lp_sh2, b.uLt(bs2, hidden));
+    const ds2 = b.uadd(bs2, tid);
+    const if_s2 = b.ifBegin(b.uLt(ds2, hidden));
     const sv2 = b.loadF32(b.addrF32(shared_row, ds2));
     const sw2 = emitLoadWeightDynamic(&b, shared_sc_base, ds2, shared_sc_dtype);
     const s_norm = emitBf16RoundF32(&b, b.fmul(b.fmul(sv2, inv_s), sw2));
@@ -283,17 +297,23 @@ pub fn spvErgoResidualNorm(a: std.mem.Allocator) ![]u32 {
     // Thread-owned store read back by the SAME thread tid in Step 2 (zero global sync needed)
     b.storeF32(b.addrF32(branch_row, ds2), b_merged);
     b.storeVar(sq_b_v, b.fma(b_merged, b_merged, b.loadVar(sq_b_v, tf32)));
+    b.ifEnd(if_s2);
+    b.subgroupBarrier();
     b.loopContinue(lp_sh2);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp_sh2);
 
     b.elseBegin(&if_sh);
-    b.storeVar(d_v, tid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_b1 = b.loopBegin();
-    const db1 = b.loadVar(d_v, tu32);
-    b.loopCond(lp_b1, b.uLt(db1, hidden));
+    const bb1 = b.loadVar(d_v, tu32);
+    b.loopCond(lp_b1, b.uLt(bb1, hidden));
+    const db1 = b.uadd(bb1, tid);
+    const if_b1 = b.ifBegin(b.uLt(db1, hidden));
     const bv1 = b.loadF32(b.addrF32(branch_row, db1));
     b.storeVar(sq_b_v, b.fma(bv1, bv1, b.loadVar(sq_b_v, tf32)));
+    b.ifEnd(if_b1);
+    b.subgroupBarrier();
     b.loopContinue(lp_b1);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp_b1);
@@ -305,10 +325,12 @@ pub fn spvErgoResidualNorm(a: std.mem.Allocator) ![]u32 {
     const inv_b = b.inverseSqrt(b.fma(total_sq_b, inv_h, eps));
 
     const sq_r_v = b.declVarInit(tf32, b.constF32(0.0));
-    b.storeVar(d_v, tid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_res = b.loopBegin();
-    const dr = b.loadVar(d_v, tu32);
-    b.loopCond(lp_res, b.uLt(dr, hidden));
+    const br = b.loadVar(d_v, tu32);
+    b.loopCond(lp_res, b.uLt(br, hidden));
+    const dr = b.uadd(br, tid);
+    const if_r = b.ifBegin(b.uLt(dr, hidden));
     const bv2 = b.loadF32(b.addrF32(branch_row, dr));
     const pw = emitLoadWeightDynamic(&b, post_w_base, dr, post_w_dtype);
     const b_norm = b.fmul(b.fmul(bv2, inv_b), pw);
@@ -318,6 +340,8 @@ pub fn spvErgoResidualNorm(a: std.mem.Allocator) ![]u32 {
     const res_new = b.fma(alp, b_norm, b.fmul(bet, res_old));
     b.storeF32(b.addrF32(res_row, dr), res_new);
     b.storeVar(sq_r_v, b.fma(res_new, res_new, b.loadVar(sq_r_v, tf32)));
+    b.ifEnd(if_r);
+    b.subgroupBarrier();
     b.loopContinue(lp_res);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp_res);
@@ -326,10 +350,12 @@ pub fn spvErgoResidualNorm(a: std.mem.Allocator) ![]u32 {
     const total_sq_r = emitLdsSum256(&b, b.loadVar(sq_r_v, tf32), sm_red, tid);
     const inv_r = b.inverseSqrt(b.fma(total_sq_r, inv_h, eps));
 
-    b.storeVar(d_v, tid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_nxt = b.loopBegin();
-    const dn = b.loadVar(d_v, tu32);
-    b.loopCond(lp_nxt, b.uLt(dn, hidden));
+    const bn = b.loadVar(d_v, tu32);
+    b.loopCond(lp_nxt, b.uLt(bn, hidden));
+    const dn = b.uadd(bn, tid);
+    const if_n = b.ifBegin(b.uLt(dn, hidden));
     const rv = b.loadF32(b.addrF32(res_row, dn));
     const nw = emitLoadWeightDynamic(&b, next_w_base, dn, next_w_dtype);
     const ny = b.fmul(b.fmul(rv, inv_r), nw);
@@ -339,6 +365,8 @@ pub fn spvErgoResidualNorm(a: std.mem.Allocator) ![]u32 {
     const ny_out = b.select(tf32, round_next, emitBf16RoundF32(&b, ny), ny);
     b.storeF32(b.addr2D(next_in_base, row, hidden, dn, 2), ny_out);
     b.ifEnd(if_obf);
+    b.ifEnd(if_n);
+    b.subgroupBarrier();
     b.loopContinue(lp_nxt);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp_nxt);
@@ -409,13 +437,17 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
 
     // 1. Load head vector into sm_vec and compute sum-of-squares
     const sq_v = b.declVarInit(tf32, b.constF32(0.0));
-    const d_v = b.declVarInit(tu32, lid);
+    const d_v = b.declVarInit(tu32, b.constU32(0));
     const lp_ld = b.loopBegin();
-    const d0 = b.loadVar(d_v, tu32);
-    b.loopCond(lp_ld, b.uLt(d0, head_dim));
+    const b0 = b.loadVar(d_v, tu32);
+    b.loopCond(lp_ld, b.uLt(b0, head_dim));
+    const d0 = b.uadd(b0, lid);
+    const if_ld = b.ifBegin(b.uLt(d0, head_dim));
     const v0 = b.loadF32(b.addrF32(src_head_addr, d0));
     b.storeWorkgroup(sm_vec, d0, v0);
     b.storeVar(sq_v, b.fma(v0, v0, b.loadVar(sq_v, tf32)));
+    b.ifEnd(if_ld);
+    b.subgroupBarrier();
     b.loopContinue(lp_ld);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_ld);
@@ -424,14 +456,18 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     const inv_rms = b.inverseSqrt(b.fadd(b.fdiv(total_sq, b.uToF(tf32, head_dim)), eps));
 
     // 2. Apply per-head RMSNorm (eps=1e-12) and round to BF16
-    b.storeVar(d_v, lid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_n = b.loopBegin();
-    const dn = b.loadVar(d_v, tu32);
-    b.loopCond(lp_n, b.uLt(dn, head_dim));
+    const bn = b.loadVar(d_v, tu32);
+    b.loopCond(lp_n, b.uLt(bn, head_dim));
+    const dn = b.uadd(bn, lid);
+    const if_n = b.ifBegin(b.uLt(dn, head_dim));
     const wn = emitLoadWeightDynamic(&b, norm_w_addr, dn, norm_dtype);
     const normed = b.fmul(b.fmul(b.loadWorkgroup(sm_vec, dn), inv_rms), wn);
     const normed_r = b.select(tf32, round_bf16, emitBf16RoundF32(&b, normed), normed);
     b.storeWorkgroup(sm_vec, dn, normed_r);
+    b.ifEnd(if_n);
+    b.subgroupBarrier();
     b.loopContinue(lp_n);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_n);
@@ -481,11 +517,15 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     var if_q_store = b.ifBegin(is_q);
     const q_linear_head = b.uadd(b.umul(row, n_heads), head_idx);
     const q_dst = b.addr2D(q_out_base, q_linear_head, head_dim, b.constU32(0), 2);
-    b.storeVar(d_v, lid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_wq = b.loopBegin();
-    const dq = b.loadVar(d_v, tu32);
-    b.loopCond(lp_wq, b.uLt(dq, head_dim));
+    const bq = b.loadVar(d_v, tu32);
+    b.loopCond(lp_wq, b.uLt(bq, head_dim));
+    const dq = b.uadd(bq, lid);
+    const if_wq = b.ifBegin(b.uLt(dq, head_dim));
     b.storeF32(b.addrF32(q_dst, dq), b.loadWorkgroup(sm_vec, dq));
+    b.ifEnd(if_wq);
+    b.subgroupBarrier();
     b.loopContinue(lp_wq);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_wq);
@@ -505,15 +545,19 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     const v_src_off = b.umul(b.uadd(total_heads, kv_h), head_dim);
     const v_src = b.addrF32(qkv_row_addr, v_src_off);
 
-    b.storeVar(d_v, lid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_wkv = b.loopBegin();
-    const dkv = b.loadVar(d_v, tu32);
-    b.loopCond(lp_wkv, b.uLt(dkv, head_dim));
+    const bkv = b.loadVar(d_v, tu32);
+    b.loopCond(lp_wkv, b.uLt(bkv, head_dim));
+    const dkv = b.uadd(bkv, lid);
+    const if_wkv = b.ifBegin(b.uLt(dkv, head_dim));
     const kv_k = b.fClamp(b.loadWorkgroup(sm_vec, dkv), b.constF32(-65504.0), b.constF32(65504.0));
     b.storeF32AsF16(b.addrF16(k_dst, dkv), kv_k);
     const v_raw = b.loadF32(b.addrF32(v_src, dkv));
     const v_r = b.select(tf32, round_bf16, emitBf16RoundF32(&b, v_raw), v_raw);
     b.storeF32AsF16(b.addrF16(v_dst, dkv), b.fClamp(v_r, b.constF32(-65504.0), b.constF32(65504.0)));
+    b.ifEnd(if_wkv);
+    b.subgroupBarrier();
     b.loopContinue(lp_wkv);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_wkv);
@@ -565,10 +609,12 @@ pub fn spvErgoSigmoidTopkRouter(a: std.mem.Allocator) ![]u32 {
     const has_bias = b.iNotEqual(bias_base, b.constU64(0));
 
     // Step 1: Compute probs[e] = sigmoid(logits[e]) and sel[e] = probs[e] + bias[e]
-    const e_v = b.declVarInit(tu32, tid);
+    const e_v = b.declVarInit(tu32, b.constU32(0));
     const lp_p = b.loopBegin();
-    const e = b.loadVar(e_v, tu32);
-    b.loopCond(lp_p, b.uLt(e, num_experts));
+    const be = b.loadVar(e_v, tu32);
+    b.loopCond(lp_p, b.uLt(be, num_experts));
+    const e = b.uadd(be, tid);
+    const if_e = b.ifBegin(b.uLt(e, num_experts));
     const lg = b.loadF32(b.addrF32(logits_row, e));
     // Clamp -lg to [-88, 88] for overflow-free exp
     const neg_lg = b.fClamp(b.fneg(lg), b.constF32(-88.0), b.constF32(88.0));
@@ -581,6 +627,8 @@ pub fn spvErgoSigmoidTopkRouter(a: std.mem.Allocator) ![]u32 {
     b.storeVar(sel_v, b.fadd(prob, bv));
     b.ifEnd(if_b);
     b.storeWorkgroup(sm_sel, e, b.loadVar(sel_v, tf32));
+    b.ifEnd(if_e);
+    b.subgroupBarrier();
 
     b.loopContinue(lp_p);
     b.storeVar(e_v, b.uadd(b.loadVar(e_v, tu32), b.constU32(WG_SIZE)));
@@ -733,12 +781,16 @@ pub fn spvErgoExpertRmsNormSum(a: std.mem.Allocator) ![]u32 {
     const sf1 = b.uadd(b.umul(row, top_k), s1);
     const ey_row = b.addr2D(ey_base, sf1, hidden, b.constU32(0), 2);
     const sq_v = b.declVarInit(tf32, b.constF32(0.0));
-    b.storeVar(d_v, tid);
+    b.storeVar(d_v, b.constU32(0));
     const lp_sq = b.loopBegin();
-    const ds = b.loadVar(d_v, tu32);
-    b.loopCond(lp_sq, b.uLt(ds, hidden));
+    const bs = b.loadVar(d_v, tu32);
+    b.loopCond(lp_sq, b.uLt(bs, hidden));
+    const ds = b.uadd(bs, tid);
+    const if_sq = b.ifBegin(b.uLt(ds, hidden));
     const yv = b.loadF32(b.addrF32(ey_row, ds));
     b.storeVar(sq_v, b.fma(yv, yv, b.loadVar(sq_v, tf32)));
+    b.ifEnd(if_sq);
+    b.subgroupBarrier();
     b.loopContinue(lp_sq);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));
     b.loopEnd(lp_sq);
@@ -760,12 +812,15 @@ pub fn spvErgoExpertRmsNormSum(a: std.mem.Allocator) ![]u32 {
     const norm_shift = b.select(tu32, b.iEqual(scale_dtype, b.constU32(0)), b.constU32(2), b.constU32(1));
     const norm_shift64 = b.u32ToU64(norm_shift);
 
-    b.storeVar(d_v, tid);
+    const acc_v = b.declVar(tf32);
+    b.storeVar(d_v, b.constU32(0));
     const lp_d = b.loopBegin();
-    const d = b.loadVar(d_v, tu32);
-    b.loopCond(lp_d, b.uLt(d, hidden));
+    const bd = b.loadVar(d_v, tu32);
+    b.loopCond(lp_d, b.uLt(bd, hidden));
+    const d = b.uadd(bd, tid);
+    const if_d = b.ifBegin(b.uLt(d, hidden));
 
-    const acc_v = b.declVarInit(tf32, b.constF32(0.0));
+    b.storeVar(acc_v, b.constF32(0.0));
     b.storeVar(s_v, b.constU32(0));
     const lp_s2 = b.loopBegin();
     const s2 = b.loadVar(s_v, tu32);
@@ -790,6 +845,8 @@ pub fn spvErgoExpertRmsNormSum(a: std.mem.Allocator) ![]u32 {
     const sum_f32 = b.loadVar(acc_v, tf32);
     const out_val = b.select(tf32, round_bf16, emitBf16RoundF32(&b, sum_f32), sum_f32);
     b.storeF32(b.addrF32(out_row, d), out_val);
+    b.ifEnd(if_d);
+    b.subgroupBarrier();
 
     b.loopContinue(lp_d);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(WG_SIZE)));

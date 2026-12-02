@@ -10,7 +10,7 @@ pub const GEMM_F16_TILE_N: u32 = 64;
 pub const FWHT_BLOCK_SIZE: u32 = 128;
 pub const TFQ3_BLOCK_SIZE: u32 = 32;
 
-const WmmaBMode = enum { f16_nn, f16_nt, bf16_nt, q4_nt, q8_nt };
+const WmmaBMode = enum { f16_nn, f16_nt, bf16_nt, bf16_native_nt, q4_nt, q8_nt };
 
 // 32-lane butterfly reduction valid in both wave32 and wave64
 fn reduceWave32(b: *spv.Builder, val_f32: u32) u32 {
@@ -629,54 +629,44 @@ pub fn buildQ4DequantF16(a: std.mem.Allocator, group_size: u32, scale_is_bf16: b
     return try b.finish();
 }
 
-// Compact runtime tail loader for 8 f16 elements into LDS
-fn emitTailLoad8F16(b: *spv.Builder, src_base: u32, row_in_bounds: u32, row: u32, stride: u32, col0: u32, col_limit: u32, lds_arr: u32, lds_base: u32, i_var: u32, tmp_f16: u32) void {
-    const tu32 = b.typeU32();
-    const tf16 = b.typeF16();
-    b.storeVar(i_var, b.constU32(0));
-    const lp = b.loopBegin();
-    const i = b.loadVar(i_var, tu32);
-    b.loopCond(lp, b.uLt(i, b.constU32(8)));
-    const col = b.uadd(col0, i);
-    b.storeVar(tmp_f16, b.constF16Bits(0));
-    const ok = b.ifBegin(b.logicalAnd(row_in_bounds, b.uLt(col, col_limit)));
-    b.storeVar(tmp_f16, b.loadF16(b.addr2D(src_base, row, stride, col, 1)));
-    b.ifEnd(ok);
-    b.storeWorkgroup(lds_arr, b.uadd(lds_base, i), b.loadVar(tmp_f16, tf16));
-    b.loopContinue(lp);
-    b.storeVar(i_var, b.uadd(b.loadVar(i_var, tu32), b.constU32(1)));
-    b.loopEnd(lp);
+// Unrolled runtime tail loader for 8 f16 or native bf16 elements into LDS
+fn emitTailLoad8Elem(b: *spv.Builder, comptime is_bf16_native: bool, src_base: u32, row_in_bounds: u32, row: u32, stride: u32, col0: u32, col_limit: u32, lds_arr: u32, lds_base: u32, tmp_elem: u32) void {
+    const elem_ty = if (is_bf16_native) b.typeBf16() else b.typeF16();
+    const zero_v = if (is_bf16_native) b.constNull(elem_ty) else b.constF16Bits(0);
+    inline for (0..8) |i| {
+        const col = if (i == 0) col0 else b.uadd(col0, b.constU32(i));
+        b.storeVar(tmp_elem, zero_v);
+        const ok = b.ifBegin(b.logicalAnd(row_in_bounds, b.uLt(col, col_limit)));
+        const loaded = if (is_bf16_native)
+            b.bitcast(elem_ty, b.loadU16(b.addr2D(src_base, row, stride, col, 1)))
+        else
+            b.loadF16(b.addr2D(src_base, row, stride, col, 1));
+        b.storeVar(tmp_elem, loaded);
+        b.ifEnd(ok);
+        const dst_idx = if (i == 0) lds_base else b.uadd(lds_base, b.constU32(i));
+        b.storeWorkgroup(lds_arr, dst_idx, b.loadVar(tmp_elem, elem_ty));
+    }
 }
 
-// Compact runtime tail loader for 8 bf16 elements converted to f16 into LDS
-fn emitTailLoad8Bf16ToF16(b: *spv.Builder, src_base: u32, row_in_bounds: u32, row: u32, stride: u32, col0: u32, col_limit: u32, lds_arr: u32, lds_base: u32, i_var: u32, tmp_f16: u32) void {
-    const tu32 = b.typeU32();
+// Unrolled runtime tail loader for 8 bf16 elements converted to f16 into LDS
+fn emitTailLoad8Bf16ToF16(b: *spv.Builder, src_base: u32, row_in_bounds: u32, row: u32, stride: u32, col0: u32, col_limit: u32, lds_arr: u32, lds_base: u32, tmp_f16: u32) void {
     const tf16 = b.typeF16();
-    b.storeVar(i_var, b.constU32(0));
-    const lp = b.loopBegin();
-    const i = b.loadVar(i_var, tu32);
-    b.loopCond(lp, b.uLt(i, b.constU32(8)));
-    const col = b.uadd(col0, i);
-    b.storeVar(tmp_f16, b.constF16Bits(0));
-    const ok = b.ifBegin(b.logicalAnd(row_in_bounds, b.uLt(col, col_limit)));
-    b.storeVar(tmp_f16, b.fConvert(tf16, b.loadBf16AsF32(b.addr2D(src_base, row, stride, col, 1))));
-    b.ifEnd(ok);
-    b.storeWorkgroup(lds_arr, b.uadd(lds_base, i), b.loadVar(tmp_f16, tf16));
-    b.loopContinue(lp);
-    b.storeVar(i_var, b.uadd(b.loadVar(i_var, tu32), b.constU32(1)));
-    b.loopEnd(lp);
+    inline for (0..8) |i| {
+        const col = if (i == 0) col0 else b.uadd(col0, b.constU32(i));
+        b.storeVar(tmp_f16, b.constF16Bits(0));
+        const ok = b.ifBegin(b.logicalAnd(row_in_bounds, b.uLt(col, col_limit)));
+        b.storeVar(tmp_f16, b.fConvert(tf16, b.loadBf16AsF32(b.addr2D(src_base, row, stride, col, 1))));
+        b.ifEnd(ok);
+        const dst_idx = if (i == 0) lds_base else b.uadd(lds_base, b.constU32(i));
+        b.storeWorkgroup(lds_arr, dst_idx, b.loadVar(tmp_f16, tf16));
+    }
 }
 
-fn emitZero8F16Lds(b: *spv.Builder, lds_arr: u32, lds_base: u32, i_var: u32) void {
-    const tu32 = b.typeU32();
-    b.storeVar(i_var, b.constU32(0));
-    const lp = b.loopBegin();
-    const i = b.loadVar(i_var, tu32);
-    b.loopCond(lp, b.uLt(i, b.constU32(8)));
-    b.storeWorkgroup(lds_arr, b.uadd(lds_base, i), b.constF16Bits(0));
-    b.loopContinue(lp);
-    b.storeVar(i_var, b.uadd(b.loadVar(i_var, tu32), b.constU32(1)));
-    b.loopEnd(lp);
+fn emitZero8F16Lds(b: *spv.Builder, lds_arr: u32, lds_base: u32) void {
+    inline for (0..8) |i| {
+        const dst_idx = if (i == 0) lds_base else b.uadd(lds_base, b.constU32(i));
+        b.storeWorkgroup(lds_arr, dst_idx, b.constF16Bits(0));
+    }
 }
 
 // High-throughput 4-wave32 K_TILE=32 2x2-accumulator WMMA 16x16x16 GEMM (8 WMMAs per barrier, zero LDS transpose)
@@ -684,20 +674,22 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
     var b = spv.Builder.init(a, 32, 4, 1);
     defer b.deinit();
 
+    const is_bf16_native = (mode == .bf16_native_nt);
     const tu32 = b.typeU32();
-    const tf16 = b.typeF16();
+    const tu64 = b.typeU64();
     const tf32 = b.typeF32();
-    const tv2f16 = b.typeV2F16();
+    const elem_ty = if (is_bf16_native) b.typeBf16() else b.typeF16();
+    const vec2_ty = if (is_bf16_native) b.typeV2Bf16() else b.typeV2F16();
 
     const sa_stride: u32 = 40;
     const sb_stride: u32 = if (mode == .f16_nn) 72 else 40;
     const sb_elems: u32 = if (mode == .f16_nn) 32 * sb_stride else 64 * sb_stride;
-    const shared_a = b.declareWorkgroupArray(tf16, 64 * sa_stride);
-    const shared_b = b.declareWorkgroupArray(tf16, sb_elems);
+    const shared_a = b.declareWorkgroupArray(elem_ty, 64 * sa_stride);
+    const shared_b = b.declareWorkgroupArray(elem_ty, sb_elems);
     const shared_c = b.declareWorkgroupArray(tf32, 4 * 16 * 16);
 
-    const mat_a_ty = b.typeCoopMat(tf16, spv.Scope.subgroup, 16, 16, spv.CoopMatUse.matrix_a);
-    const mat_b_ty = b.typeCoopMat(tf16, spv.Scope.subgroup, 16, 16, spv.CoopMatUse.matrix_b);
+    const mat_a_ty = b.typeCoopMat(elem_ty, spv.Scope.subgroup, 16, 16, spv.CoopMatUse.matrix_a);
+    const mat_b_ty = b.typeCoopMat(elem_ty, spv.Scope.subgroup, 16, 16, spv.CoopMatUse.matrix_b);
     const mat_c_ty = b.typeCoopMat(tf32, spv.Scope.subgroup, 16, 16, spv.CoopMatUse.accumulator);
 
     const is_quant = (mode == .q4_nt or mode == .q8_nt);
@@ -713,6 +705,8 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
     const wg_n0 = b.shl32(b.workgroupIdX(), b.constU32(6));
     const wg_m0 = b.shl32(b.workgroupIdY(), b.constU32(6));
     const k_aligned8 = b.iEqual(b.and32(k_dim, b.constU32(7)), b.constU32(0));
+    const a_aligned16 = b.iEqual(b.bitAnd(tu64, a_base, b.constU64(15)), b.constU64(0));
+    const b_aligned16 = b.iEqual(b.bitAnd(tu64, b_base, b.constU64(15)), b.constU64(0));
     const n_aligned8 = if (mode == .f16_nn) b.iEqual(b.and32(n_dim, b.constU32(7)), b.constU32(0)) else 0;
     const k_words = if (mode == .q4_nt) b.shr32(k_dim, b.constU32(3)) else if (mode == .q8_nt) b.shr32(k_dim, b.constU32(2)) else 0;
     const n_groups = if (is_quant) divByGroupSize(&b, k_dim, group_size) else 0;
@@ -723,7 +717,7 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
     const acc10_v = b.declVarInit(mat_c_ty, zero_mat);
     const acc11_v = b.declVarInit(mat_c_ty, zero_mat);
 
-    const tmp_f16 = b.declVar(tf16);
+    const tmp_elem = b.declVar(elem_ty);
     const tail_i = b.declVar(tu32);
     const kt_v = b.declVarInit(tu32, b.constU32(0));
 
@@ -739,7 +733,9 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
     const row_base_a = b.shr32(tid, b.constU32(2));
     const col_a = b.shl32(b.and32(tid, b.constU32(3)), b.constU32(3));
     const a_gk0 = b.uadd(kt, col_a);
-    const a_k_ok = b.logicalAnd(k_aligned8, b.uLe(b.uadd(a_gk0, b.constU32(8)), k_dim));
+    const k_vec_ok = b.logicalAnd(k_aligned8, b.uLe(b.uadd(a_gk0, b.constU32(8)), k_dim));
+    const a_k_ok = b.logicalAnd(a_aligned16, k_vec_ok);
+    const b_k_ok = b.logicalAnd(b_aligned16, k_vec_ok);
 
     inline for (0..2) |p| {
         const lr = if (p == 0) row_base_a else b.uadd(row_base_a, b.constU32(32));
@@ -749,12 +745,12 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
         var a_if = b.ifBegin(b.logicalAnd(gm_ok, a_k_ok));
         const av = b.loadV4U32(b.addr2D(a_base, gm, k_dim, a_gk0, 1));
         inline for (0..4) |wi| {
-            const pair = b.bitcast(tv2f16, b.compositeExtract(tu32, av, wi));
-            b.storeWorkgroup(shared_a, b.uadd(lds_base, b.constU32(wi * 2)), b.compositeExtract(tf16, pair, 0));
-            b.storeWorkgroup(shared_a, b.uadd(lds_base, b.constU32(wi * 2 + 1)), b.compositeExtract(tf16, pair, 1));
+            const pair = b.bitcast(vec2_ty, b.compositeExtract(tu32, av, wi));
+            b.storeWorkgroup(shared_a, b.uadd(lds_base, b.constU32(wi * 2)), b.compositeExtract(elem_ty, pair, 0));
+            b.storeWorkgroup(shared_a, b.uadd(lds_base, b.constU32(wi * 2 + 1)), b.compositeExtract(elem_ty, pair, 1));
         }
         b.elseBegin(&a_if);
-        emitTailLoad8F16(&b, a_base, gm_ok, gm, k_dim, a_gk0, k_dim, shared_a, lds_base, tail_i, tmp_f16);
+        emitTailLoad8Elem(&b, is_bf16_native, a_base, gm_ok, gm, k_dim, a_gk0, k_dim, shared_a, lds_base, tmp_elem);
         b.ifEnd(a_if);
     }
 
@@ -763,7 +759,7 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
         const bk_base = b.shr32(tid, b.constU32(3));
         const bn_col = b.shl32(b.and32(tid, b.constU32(7)), b.constU32(3));
         const b_gn0 = b.uadd(wg_n0, bn_col);
-        const b_n_ok = b.logicalAnd(n_aligned8, b.uLe(b.uadd(b_gn0, b.constU32(8)), n_dim));
+        const b_n_ok = b.logicalAnd(b_aligned16, b.logicalAnd(n_aligned8, b.uLe(b.uadd(b_gn0, b.constU32(8)), n_dim)));
 
         inline for (0..2) |p| {
             const lk = if (p == 0) bk_base else b.uadd(bk_base, b.constU32(16));
@@ -773,29 +769,29 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
             var b_if = b.ifBegin(b.logicalAnd(gk_ok, b_n_ok));
             const bv = b.loadV4U32(b.addr2D(b_base, gk, n_dim, b_gn0, 1));
             inline for (0..4) |wi| {
-                const pair = b.bitcast(tv2f16, b.compositeExtract(tu32, bv, wi));
-                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2)), b.compositeExtract(tf16, pair, 0));
-                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2 + 1)), b.compositeExtract(tf16, pair, 1));
+                const pair = b.bitcast(vec2_ty, b.compositeExtract(tu32, bv, wi));
+                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2)), b.compositeExtract(elem_ty, pair, 0));
+                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2 + 1)), b.compositeExtract(elem_ty, pair, 1));
             }
             b.elseBegin(&b_if);
-            emitTailLoad8F16(&b, b_base, gk_ok, gk, n_dim, b_gn0, n_dim, shared_b, lds_base, tail_i, tmp_f16);
+            emitTailLoad8Elem(&b, false, b_base, gk_ok, gk, n_dim, b_gn0, n_dim, shared_b, lds_base, tmp_elem);
             b.ifEnd(b_if);
         }
-    } else if (mode == .f16_nt) {
+    } else if (mode == .f16_nt or mode == .bf16_native_nt) {
         inline for (0..2) |p| {
             const ln = if (p == 0) row_base_a else b.uadd(row_base_a, b.constU32(32));
             const gn = b.uadd(wg_n0, ln);
             const lds_base = b.uadd(b.umul(ln, b.constU32(sb_stride)), col_a);
             const gn_ok = b.uLt(gn, n_dim);
-            var b_if = b.ifBegin(b.logicalAnd(gn_ok, a_k_ok));
+            var b_if = b.ifBegin(b.logicalAnd(gn_ok, b_k_ok));
             const bv = b.loadV4U32(b.addr2D(b_base, gn, k_dim, a_gk0, 1));
             inline for (0..4) |wi| {
-                const pair = b.bitcast(tv2f16, b.compositeExtract(tu32, bv, wi));
-                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2)), b.compositeExtract(tf16, pair, 0));
-                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2 + 1)), b.compositeExtract(tf16, pair, 1));
+                const pair = b.bitcast(vec2_ty, b.compositeExtract(tu32, bv, wi));
+                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2)), b.compositeExtract(elem_ty, pair, 0));
+                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2 + 1)), b.compositeExtract(elem_ty, pair, 1));
             }
             b.elseBegin(&b_if);
-            emitTailLoad8F16(&b, b_base, gn_ok, gn, k_dim, a_gk0, k_dim, shared_b, lds_base, tail_i, tmp_f16);
+            emitTailLoad8Elem(&b, is_bf16_native, b_base, gn_ok, gn, k_dim, a_gk0, k_dim, shared_b, lds_base, tmp_elem);
             b.ifEnd(b_if);
         }
     } else if (mode == .bf16_nt) {
@@ -804,15 +800,15 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
             const gn = b.uadd(wg_n0, ln);
             const lds_base = b.uadd(b.umul(ln, b.constU32(sb_stride)), col_a);
             const gn_ok = b.uLt(gn, n_dim);
-            var b_if = b.ifBegin(b.logicalAnd(gn_ok, a_k_ok));
+            var b_if = b.ifBegin(b.logicalAnd(gn_ok, b_k_ok));
             const bv = b.loadV4U32(b.addr2D(b_base, gn, k_dim, a_gk0, 1));
             inline for (0..4) |wi| {
                 const w = b.compositeExtract(tu32, bv, wi);
-                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2)), b.fConvert(tf16, b.bf16FromU32Lo(w)));
-                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2 + 1)), b.fConvert(tf16, b.bf16FromU32Hi(w)));
+                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2)), b.fConvert(elem_ty, b.bf16FromU32Lo(w)));
+                b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(wi * 2 + 1)), b.fConvert(elem_ty, b.bf16FromU32Hi(w)));
             }
             b.elseBegin(&b_if);
-            emitTailLoad8Bf16ToF16(&b, b_base, gn_ok, gn, k_dim, a_gk0, k_dim, shared_b, lds_base, tail_i, tmp_f16);
+            emitTailLoad8Bf16ToF16(&b, b_base, gn_ok, gn, k_dim, a_gk0, k_dim, shared_b, lds_base, tmp_elem);
             b.ifEnd(b_if);
         }
     } else if (mode == .q4_nt) {
@@ -828,11 +824,11 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
             const sc = loadScaleOrBias(&b, b.addr2D(s_base, gn, n_groups, g_idx, 1), scale_is_bf16);
             const bi = loadScaleOrBias(&b, b.addr2D(bi_base, gn, n_groups, g_idx, 1), scale_is_bf16);
             inline for (0..8) |i| {
-                const v = b.fConvert(tf16, b.fma(extractNibbleF32(&b, word, i), sc, bi));
+                const v = b.fConvert(elem_ty, b.fma(extractNibbleF32(&b, word, i), sc, bi));
                 b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(i)), v);
             }
             b.elseBegin(&b_if);
-            emitZero8F16Lds(&b, shared_b, lds_base, tail_i);
+            emitZero8F16Lds(&b, shared_b, lds_base);
             b.ifEnd(b_if);
         }
     } else if (mode == .q8_nt) {
@@ -849,13 +845,13 @@ fn emitWmmaGemm(a: std.mem.Allocator, comptime mode: WmmaBMode, group_size: u32,
             const sc = loadScaleOrBias(&b, b.addr2D(s_base, gn, n_groups, g_idx, 1), scale_is_bf16);
             const bi = loadScaleOrBias(&b, b.addr2D(bi_base, gn, n_groups, g_idx, 1), scale_is_bf16);
             inline for (0..4) |i| {
-                const v0 = b.fConvert(tf16, b.fma(extractByteF32(&b, w0, i), sc, bi));
+                const v0 = b.fConvert(elem_ty, b.fma(extractByteF32(&b, w0, i), sc, bi));
                 b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(i)), v0);
-                const v1 = b.fConvert(tf16, b.fma(extractByteF32(&b, w1, i), sc, bi));
+                const v1 = b.fConvert(elem_ty, b.fma(extractByteF32(&b, w1, i), sc, bi));
                 b.storeWorkgroup(shared_b, b.uadd(lds_base, b.constU32(i + 4)), v1);
             }
             b.elseBegin(&b_if);
-            emitZero8F16Lds(&b, shared_b, lds_base, tail_i);
+            emitZero8F16Lds(&b, shared_b, lds_base);
             b.ifEnd(b_if);
         }
     }
@@ -962,9 +958,14 @@ pub fn buildGemmWmmaQ8(a: std.mem.Allocator, group_size: u32, scale_is_bf16: boo
     return emitWmmaGemm(a, .q8_nt, group_size, scale_is_bf16);
 }
 
-// 7e. Fused BF16 -> FP16 -> Hardware WMMA GEMM: grid=(ceil(N/64), ceil(M/64), 1), local=(32, 4, 1)
+// 7e. Fused BF16 -> FP16 -> Hardware WMMA GEMM fallback (for GPUs without BFloat16CooperativeMatrixKHR)
 pub fn buildGemmWmmaBf16(a: std.mem.Allocator) ![]u32 {
     return emitWmmaGemm(a, .bf16_nt, 0, false);
+}
+
+// 7f. Native VK_KHR_shader_bfloat16 16x16x16 BF16xBF16->F32 Hardware WMMA GEMM: grid=(ceil(N/64), ceil(M/64), 1), local=(32, 4, 1)
+pub fn buildGemmWmmaBf16Native(a: std.mem.Allocator) ![]u32 {
+    return emitWmmaGemm(a, .bf16_native_nt, 0, false);
 }
 
 // 8. Universal non-WMMA 64x64 tiled FP16 GEMM fallback: grid=(ceil(N/64), ceil(M/64), 1), local=(16, 16, 1)
@@ -1308,4 +1309,34 @@ test "validate all math kernels spirv modules" {
     const k10 = try buildGemvTfq3(a);
     defer a.free(k10);
     try spv.validateModule(k10);
+}
+
+test "buildGemmWmmaBf16Native emits BFloat16CooperativeMatrixKHR and NonPrivatePointer" {
+    const a = std.testing.allocator;
+    const words = try buildGemmWmmaBf16Native(a);
+    defer a.free(words);
+    try spv.validateModule(words);
+
+    var saw_bf16_type = false;
+    var saw_bf16_cm = false;
+    var saw_cm_load_np = false;
+    var saw_cm_store_np = false;
+    var pos: usize = 5;
+    while (pos < words.len) {
+        const wc: usize = words[pos] >> 16;
+        const op: u16 = @truncate(words[pos]);
+        if (op == spv.Op.capability and wc >= 2) {
+            if (words[pos + 1] == spv.Cap.bfloat16_type_khr) saw_bf16_type = true;
+            if (words[pos + 1] == spv.Cap.bfloat16_coop_mat_khr) saw_bf16_cm = true;
+        } else if (op == spv.Op.coop_mat_load_khr and wc >= 7) {
+            if ((words[pos + 6] & spv.MemoryOperands.non_private_pointer) != 0) saw_cm_load_np = true;
+        } else if (op == spv.Op.coop_mat_store_khr and wc >= 6) {
+            if ((words[pos + 5] & spv.MemoryOperands.non_private_pointer) != 0) saw_cm_store_np = true;
+        }
+        pos += wc;
+    }
+    try std.testing.expect(saw_bf16_type);
+    try std.testing.expect(saw_bf16_cm);
+    try std.testing.expect(saw_cm_load_np);
+    try std.testing.expect(saw_cm_store_np);
 }

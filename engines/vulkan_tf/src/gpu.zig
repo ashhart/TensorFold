@@ -87,6 +87,7 @@ pub const DeviceCaps = struct {
     has_ext_mem_win32: bool = false,
     has_wmma_fp16_f32: bool = false,
     has_wmma_fp16_f16: bool = false,
+    has_wmma_bf16_f32: bool = false,
     has_wmma_i8_i32: bool = false,
     has_bf16: bool = false,
     has_sparse_buffers: bool = false,
@@ -420,6 +421,14 @@ pub const Context = struct {
                                     cm.ResultType == vk.VK_COMPONENT_TYPE_FLOAT16_KHR)
                                 {
                                     caps.has_wmma_fp16_f16 = true;
+                                } else if (cm.AType == vk.VK_COMPONENT_TYPE_BFLOAT16_KHR and
+                                    cm.BType == vk.VK_COMPONENT_TYPE_BFLOAT16_KHR and
+                                    cm.CType == vk.VK_COMPONENT_TYPE_FLOAT32_KHR and
+                                    cm.ResultType == vk.VK_COMPONENT_TYPE_FLOAT32_KHR and
+                                    ext_bf16 and bf16_feats.shaderBFloat16Type != 0 and
+                                    bf16_feats.shaderBFloat16CooperativeMatrix != 0)
+                                {
+                                    caps.has_wmma_bf16_f32 = true;
                                 } else if (cm.AType == vk.VK_COMPONENT_TYPE_SINT8_KHR and
                                     cm.BType == vk.VK_COMPONENT_TYPE_SINT8_KHR and
                                     cm.CType == vk.VK_COMPONENT_TYPE_SINT32_KHR and
@@ -609,7 +618,7 @@ pub const Context = struct {
             }
         }
 
-        const enable_coop = caps.has_wmma_fp16_f32 or caps.has_wmma_fp16_f16 or caps.has_wmma_i8_i32;
+        const enable_coop = caps.has_wmma_fp16_f32 or caps.has_wmma_fp16_f16 or caps.has_wmma_bf16_f32 or caps.has_wmma_i8_i32;
         if (enable_coop) {
             chainPNext(&en_feats2.pNext, &en_coop);
             en_exts[en_ext_count] = "VK_KHR_cooperative_matrix";
@@ -802,7 +811,32 @@ pub const Context = struct {
         const stg_size: usize = if (ctx.caps.is_uma) 8 * 1024 * 1024 else staging_bytes;
         ctx.staging_buf = ctx.allocHostBuffer(stg_size) catch (ctx.allocHostBuffer(8 * 1024 * 1024) catch null);
 
+        try ctx.primeCommandPool();
+
         return ctx;
+    }
+
+    // Prime and reset the compute command pool during init so driver-internal pool/channel
+    // state is initialized before Model.init and the first vkCmdDispatch.
+    fn primeCommandPool(self: *Context) Error!void {
+        if (self.dev.resetCommandPool(self.device, self.cmd_pool, 0) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        const cb = self.cmd_buffers[0];
+        const begin_info = vk.VkCommandBufferBeginInfo{
+            .flags = vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        if (self.dev.beginCommandBuffer(cb, &begin_info) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        const cmd_buf = CommandBuffer{ .ctx = self, .handle = cb, .failed = false };
+        cmd_buf.commit() catch return error.InitFailed;
+        self.waitIdle() catch return error.InitFailed;
+        if (self.dev.resetCommandPool(self.device, self.cmd_pool, 0) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        self.cmd_used = 0;
+        self.constants_bump = 0;
     }
 
     fn destroyOwnedResources(self: *Context) void {
@@ -1656,8 +1690,11 @@ pub const Context = struct {
             self.waitIdle() catch {};
         }
         var need_cmd_qreset = self.queries_need_cmd_reset;
+        var reset_ok = true;
         if (self.waited_tick == self.tick) {
-            _ = self.dev.resetCommandPool(self.device, self.cmd_pool, 0);
+            if (self.cmd_used > 0) {
+                reset_ok = self.dev.resetCommandPool(self.device, self.cmd_pool, 0) == vk.VK_SUCCESS;
+            }
             self.cmd_used = 0;
             self.constants_bump = 0;
             if (self.queries_dirty) {
@@ -1668,6 +1705,9 @@ pub const Context = struct {
                     need_cmd_qreset = true;
                 }
             }
+        }
+        if (!reset_ok or self.cmd_used >= max_cmd_buffers) {
+            return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
         }
         const cb = self.cmd_buffers[self.cmd_used];
         self.cmd_used += 1;
@@ -1844,7 +1884,7 @@ pub const CommandBuffer = struct {
     failed: bool = false,
 
     pub fn beginCompute(self: CommandBuffer) Encoder {
-        return .{ .ctx = self.ctx, .cmd = self.handle };
+        return .{ .ctx = self.ctx, .cmd = self.handle, .failed = self.failed };
     }
 
     pub fn copyBuffer(self: CommandBuffer, dst: Buffer, dst_offset: u64, src: Buffer, src_offset: u64, size: u64) void {
@@ -1873,6 +1913,39 @@ pub const CommandBuffer = struct {
 
     pub fn commit(self: CommandBuffer) Error!void {
         if (self.failed) return error.SubmitFailed;
+        // Timeline semaphore signals make writes available to the device domain only, not the
+        // host domain (Vulkan spec §7.5/§7.6). Flush device writes to HOST_READ before ending the
+        // command buffer so CPU reads after waitIdle() observe coherent GPU writes on UMA/ReBAR/staging.
+        if (self.ctx.has_sync2) {
+            const mb = vk.VkMemoryBarrier2{
+                .srcStageMask = vk.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                .srcAccessMask = vk.VK_ACCESS_2_MEMORY_WRITE_BIT,
+                .dstStageMask = vk.VK_PIPELINE_STAGE_2_HOST_BIT,
+                .dstAccessMask = vk.VK_ACCESS_2_HOST_READ_BIT,
+            };
+            const dep = vk.VkDependencyInfo{
+                .memoryBarrierCount = 1,
+                .pMemoryBarriers = @ptrCast(&mb),
+            };
+            self.ctx.dev.cmdPipelineBarrier2.?(self.handle, &dep);
+        } else {
+            const mb = vk.VkMemoryBarrier{
+                .srcAccessMask = vk.VK_ACCESS_MEMORY_WRITE_BIT,
+                .dstAccessMask = vk.VK_ACCESS_HOST_READ_BIT,
+            };
+            self.ctx.dev.cmdPipelineBarrier(
+                self.handle,
+                vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                vk.VK_PIPELINE_STAGE_HOST_BIT,
+                0,
+                1,
+                @ptrCast(&mb),
+                0,
+                null,
+                0,
+                null,
+            );
+        }
         if (self.ctx.dev.endCommandBuffer(self.handle) != vk.VK_SUCCESS) {
             return error.SubmitFailed;
         }
@@ -1939,9 +2012,15 @@ pub const Encoder = struct {
     slots: PushSlots = .{},
     slots_dirty: bool = false,
     dirty: bool = false,
+    failed: bool = false,
     bound_pipeline: vk.VkPipeline = vk.VK_NULL_HANDLE,
 
     pub fn setPipeline(self: *Encoder, p: Pipeline) void {
+        if (self.failed) return;
+        if (p.handle == vk.VK_NULL_HANDLE) {
+            self.failed = true;
+            return;
+        }
         if (p.handle != self.bound_pipeline) {
             self.ctx.dev.cmdBindPipeline(self.cmd, vk.VK_PIPELINE_BIND_POINT_COMPUTE, p.handle);
             self.bound_pipeline = p.handle;
@@ -2002,6 +2081,7 @@ pub const Encoder = struct {
     }
 
     pub fn dispatchGroups(self: *Encoder, gx: u32, gy: u32, gz: u32) void {
+        if (self.failed) return;
         if (self.slots_dirty) {
             self.ctx.dev.cmdPushConstants(
                 self.cmd,
@@ -2019,6 +2099,7 @@ pub const Encoder = struct {
     }
 
     pub fn dispatchIndirect(self: *Encoder, buf: Buffer, offset: u64) void {
+        if (self.failed) return;
         if (self.slots_dirty) {
             self.ctx.dev.cmdPushConstants(
                 self.cmd,
@@ -2036,7 +2117,7 @@ pub const Encoder = struct {
     }
 
     pub fn barrier(self: *Encoder) void {
-        if (!self.dirty) return;
+        if (self.failed or !self.dirty) return;
         self.dirty = false;
         self.ctx.stats.barriers += 1;
         if (self.ctx.has_sync2) {
@@ -2072,6 +2153,7 @@ pub const Encoder = struct {
     }
 
     pub fn indirectBarrier(self: *Encoder) void {
+        if (self.failed) return;
         self.dirty = false;
         self.ctx.stats.barriers += 1;
         if (self.ctx.has_sync2) {
@@ -2107,6 +2189,7 @@ pub const Encoder = struct {
     }
 
     pub fn writeTimestamp(self: *Encoder, query_index: u32) void {
+        if (self.failed) return;
         self.ctx.recordTimestamp(self.cmd, query_index);
     }
 
@@ -2290,4 +2373,147 @@ test "encoder indirect barrier and dispatchIndirect behavior" {
     try std.testing.expectEqual(vk.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | vk.VK_ACCESS_2_SHADER_READ_BIT | vk.VK_ACCESS_2_SHADER_WRITE_BIT, Mock.b2_dst_access);
     try std.testing.expectEqual(@as(u32, 2), ctx.stats.barriers);
     try std.testing.expect(!enc.dirty);
+}
+
+test "primeCommandPool lifecycle and Encoder failed-state dispatch guard" {
+    const Mock = struct {
+        var reset_count: u32 = 0;
+        var begin_count: u32 = 0;
+        var end_count: u32 = 0;
+        var submit2_count: u32 = 0;
+        var wait_count: u32 = 0;
+        var host_barrier_count: u32 = 0;
+        var dispatch_count: u32 = 0;
+        var push_count: u32 = 0;
+        var bind_count: u32 = 0;
+        var fail_begin: bool = false;
+
+        fn initState() void {
+            reset_count = 0;
+            begin_count = 0;
+            end_count = 0;
+            submit2_count = 0;
+            wait_count = 0;
+            host_barrier_count = 0;
+            dispatch_count = 0;
+            push_count = 0;
+            bind_count = 0;
+            fail_begin = false;
+        }
+
+        fn resetPool(_: vk.VkDevice, _: vk.VkCommandPool, _: vk.VkFlags) callconv(vk.VKAPI_CALL) vk.VkResult {
+            reset_count += 1;
+            return vk.VK_SUCCESS;
+        }
+        fn beginCb(_: vk.VkCommandBuffer, _: *const vk.VkCommandBufferBeginInfo) callconv(vk.VKAPI_CALL) vk.VkResult {
+            begin_count += 1;
+            return if (fail_begin) vk.VK_ERROR_OUT_OF_HOST_MEMORY else vk.VK_SUCCESS;
+        }
+        fn endCb(_: vk.VkCommandBuffer) callconv(vk.VKAPI_CALL) vk.VkResult {
+            end_count += 1;
+            return vk.VK_SUCCESS;
+        }
+        fn submit2(_: vk.VkQueue, _: u32, _: [*]const vk.VkSubmitInfo2, _: vk.VkFence) callconv(vk.VKAPI_CALL) vk.VkResult {
+            submit2_count += 1;
+            return vk.VK_SUCCESS;
+        }
+        fn waitSem(_: vk.VkDevice, _: *const vk.VkSemaphoreWaitInfo, _: u64) callconv(vk.VKAPI_CALL) vk.VkResult {
+            wait_count += 1;
+            return vk.VK_SUCCESS;
+        }
+        fn barrier2(_: vk.VkCommandBuffer, dep: *const vk.VkDependencyInfo) callconv(vk.VKAPI_CALL) void {
+            if (dep.memoryBarrierCount == 1) {
+                const mb = dep.pMemoryBarriers.?[0];
+                if ((mb.dstStageMask & vk.VK_PIPELINE_STAGE_2_HOST_BIT) != 0 and
+                    (mb.dstAccessMask & vk.VK_ACCESS_2_HOST_READ_BIT) != 0)
+                {
+                    host_barrier_count += 1;
+                }
+            }
+        }
+        fn bindPipe(_: vk.VkCommandBuffer, _: i32, _: vk.VkPipeline) callconv(vk.VKAPI_CALL) void {
+            bind_count += 1;
+        }
+        fn pushConst(_: vk.VkCommandBuffer, _: vk.VkPipelineLayout, _: vk.VkShaderStageFlags, _: u32, _: u32, _: *const anyopaque) callconv(vk.VKAPI_CALL) void {
+            push_count += 1;
+        }
+        fn dispatch(_: vk.VkCommandBuffer, _: u32, _: u32, _: u32) callconv(vk.VKAPI_CALL) void {
+            dispatch_count += 1;
+        }
+    };
+
+    Mock.initState();
+    var dummy_dev: u8 = 0;
+    var dummy_q: u8 = 0;
+    var dummy_cbs: [Context.max_cmd_buffers]u8 = @splat(0);
+
+    var ctx: Context = undefined;
+    ctx.device = @ptrCast(&dummy_dev);
+    ctx.compute_queue = @ptrCast(&dummy_q);
+    ctx.cmd_pool = 0x1111;
+    for (0..Context.max_cmd_buffers) |i| ctx.cmd_buffers[i] = @ptrCast(&dummy_cbs[i]);
+    ctx.cmd_used = 0;
+    ctx.pipeline_layout = 0x2222;
+    ctx.timeline_sem = 0x3333;
+    ctx.tick = 0;
+    ctx.waited_tick = 0;
+    ctx.sparse_tick = 0;
+    ctx.queries_dirty = false;
+    ctx.queries_need_cmd_reset = false;
+    ctx.has_sync2 = true;
+    ctx.has_host_query_reset = true;
+    ctx.constants_bump = 0;
+    ctx.stats = .{};
+    ctx.dev.resetCommandPool = &Mock.resetPool;
+    ctx.dev.beginCommandBuffer = &Mock.beginCb;
+    ctx.dev.endCommandBuffer = &Mock.endCb;
+    ctx.dev.queueSubmit2 = &Mock.submit2;
+    ctx.dev.cmdPipelineBarrier2 = &Mock.barrier2;
+    ctx.dev.waitSemaphores = &Mock.waitSem;
+    ctx.dev.cmdBindPipeline = &Mock.bindPipe;
+    ctx.dev.cmdPushConstants = &Mock.pushConst;
+    ctx.dev.cmdDispatch = &Mock.dispatch;
+
+    try ctx.primeCommandPool();
+    try std.testing.expectEqual(@as(u32, 2), Mock.reset_count);
+    try std.testing.expectEqual(@as(u32, 1), Mock.begin_count);
+    try std.testing.expectEqual(@as(u32, 1), Mock.end_count);
+    try std.testing.expectEqual(@as(u32, 1), Mock.submit2_count);
+    try std.testing.expectEqual(@as(u32, 1), Mock.wait_count);
+    try std.testing.expectEqual(@as(u32, 1), Mock.host_barrier_count);
+    try std.testing.expectEqual(@as(u64, 1), ctx.tick);
+    try std.testing.expectEqual(@as(u64, 1), ctx.waited_tick);
+    try std.testing.expectEqual(@as(usize, 0), ctx.cmd_used);
+    try std.testing.expectEqual(@as(u32, 0), ctx.stats.command_buffers);
+
+    // First beginCommandBuffer after prime does not redundantly reset an already-fresh pool.
+    const cb1 = ctx.beginCommandBuffer();
+    try std.testing.expect(!cb1.failed);
+    try std.testing.expectEqual(@as(u32, 2), Mock.reset_count);
+    var enc1 = cb1.beginCompute();
+    enc1.setPipeline(.{ .handle = 0x4444 });
+    enc1.dispatchGroups(1, 1, 1);
+    try std.testing.expectEqual(@as(u32, 1), Mock.bind_count);
+    try std.testing.expectEqual(@as(u32, 1), Mock.dispatch_count);
+    try cb1.commit();
+    try ctx.waitIdle();
+
+    // Next beginCommandBuffer after a completed submit resets the pool cleanly.
+    const cb2 = ctx.beginCommandBuffer();
+    try std.testing.expect(!cb2.failed);
+    try std.testing.expectEqual(@as(u32, 3), Mock.reset_count);
+    var enc2 = cb2.beginCompute();
+    enc2.setPipeline(.{ .handle = vk.VK_NULL_HANDLE });
+    enc2.dispatchGroups(1, 1, 1);
+    try std.testing.expect(enc2.failed);
+    try std.testing.expectEqual(@as(u32, 1), Mock.dispatch_count);
+
+    // Failed beginCommandBuffer prevents Encoder from invoking vkCmdDispatch.
+    Mock.fail_begin = true;
+    const cb3 = ctx.beginCommandBuffer();
+    try std.testing.expect(cb3.failed);
+    var enc3 = cb3.beginCompute();
+    enc3.setPipeline(.{ .handle = 0x5555 });
+    enc3.dispatchGroups(1, 1, 1);
+    try std.testing.expectEqual(@as(u32, 1), Mock.dispatch_count);
 }

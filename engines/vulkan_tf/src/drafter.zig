@@ -244,6 +244,8 @@ pub const DFlashDrafter = struct {
     p_head_wmma_q4: ?Pipeline = null,
     p_gemv_bf16: ?Pipeline = null,
     p_gemm_wmma_bf16: ?Pipeline = null,
+    p_gemm_wmma_bf16_native: bool = false,
+    p_f32_to_bf16: ?Pipeline = null,
     p_gemv_f16: ?Pipeline = null,
     p_gemm_simd_f16: ?Pipeline = null,
     p_gemm_wmma_f16_nt: ?Pipeline = null,
@@ -343,6 +345,7 @@ pub const DFlashDrafter = struct {
         if (self.p_head_wmma_q4) |p| self.ctx.destroyPipeline(p);
         if (self.p_gemv_bf16) |p| self.ctx.destroyPipeline(p);
         if (self.p_gemm_wmma_bf16) |p| self.ctx.destroyPipeline(p);
+        if (self.p_f32_to_bf16) |p| self.ctx.destroyPipeline(p);
         if (self.p_gemv_f16) |p| self.ctx.destroyPipeline(p);
         if (self.p_gemm_simd_f16) |p| self.ctx.destroyPipeline(p);
         if (self.p_gemm_wmma_f16_nt) |p| self.ctx.destroyPipeline(p);

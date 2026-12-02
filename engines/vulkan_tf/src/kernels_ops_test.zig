@@ -5,6 +5,7 @@ const spv = @import("spv.zig");
 const verifyKernelModule = @import("kernels_ops_verify.zig").verifyKernelModule;
 const buildArgmaxF32 = kernels_ops.buildArgmaxF32;
 const buildF32ToF16 = kernels_ops.buildF32ToF16;
+const buildF32ToBf16 = kernels_ops.buildF32ToBf16;
 const buildF16ToF32 = kernels_ops.buildF16ToF32;
 const buildLogitSoftcap = kernels_ops.buildLogitSoftcap;
 const buildEmbedLookup = kernels_ops.buildEmbedLookup;
@@ -278,4 +279,37 @@ test "wave17 rms norm wave spirv structure and numeric parity" {
             }
         }
     }
+}
+
+test "buildArgmaxF32 emits subgroup barriers in scan loops and buildF32ToBf16 validates" {
+    const a = std.testing.allocator;
+    const arg_words = try buildArgmaxF32(a);
+    defer a.free(arg_words);
+    try spv.validateModule(arg_words);
+
+    var subgroup_barriers: u32 = 0;
+    var workgroup_barriers: u32 = 0;
+    var const_u32 = std.AutoHashMap(u32, u32).init(a);
+    defer const_u32.deinit();
+
+    var pos: usize = 5;
+    while (pos < arg_words.len) {
+        const wc: usize = arg_words[pos] >> 16;
+        const op: u16 = @truncate(arg_words[pos]);
+        if (op == spv.Op.constant and wc == 4) {
+            try const_u32.put(arg_words[pos + 2], arg_words[pos + 3]);
+        } else if (op == spv.Op.control_barrier and wc == 4) {
+            if (const_u32.get(arg_words[pos + 1])) |scope_v| {
+                if (scope_v == spv.Scope.subgroup) subgroup_barriers += 1;
+                if (scope_v == spv.Scope.workgroup) workgroup_barriers += 1;
+            }
+        }
+        pos += wc;
+    }
+    try std.testing.expect(subgroup_barriers >= 2);
+    try std.testing.expect(workgroup_barriers >= 2);
+
+    const bf_words = try buildF32ToBf16(a);
+    defer a.free(bf_words);
+    try spv.validateModule(bf_words);
 }

@@ -97,10 +97,13 @@ pub fn dispatchLinearGroup(self: *const Model, enc: *gpu.Encoder, x_ref: BufferR
             return;
         }
     }
-    var x_f16 = false;
+    const XBufFmt = enum { none, f16, bf16 };
+    var x_fmt: XBufFmt = .none;
     for (projs) |pr| {
-        const used = self.dispatchLinear(enc, x_ref, pr.lw, pr.y_ref, rows, x_f16);
-        x_f16 = x_f16 or used;
+        const want_bf16 = (pr.lw.kind == .bf16 and self.p.gemm_wmma_bf16_native);
+        const ready = if (want_bf16) (x_fmt == .bf16) else (x_fmt == .f16);
+        const used = self.dispatchLinear(enc, x_ref, pr.lw, pr.y_ref, rows, ready);
+        if (used) x_fmt = if (want_bf16) .bf16 else .f16;
     }
 }
 
@@ -395,19 +398,20 @@ pub fn dispatchLinear(self: *const Model, enc: *gpu.Encoder, x_ref: BufferRef, l
             return true;
         },
         .bf16 => {
-            if (rows >= 4 and self.p.gemm_wmma_bf16 != null and self.x_f16_buf != null) {
-                const xf16 = self.x_f16_buf.?;
+            const cast_pipe = if (self.p.gemm_wmma_bf16_native) self.p.f32_to_bf16 else self.p.f32_to_f16;
+            if (rows >= 4 and self.p.gemm_wmma_bf16 != null and self.x_f16_buf != null and cast_pipe != null) {
+                const x16 = self.x_f16_buf.?;
                 if (!x_is_f16_ready) {
                     const x_elems = rows * lw.k;
-                    enc.setPipeline(self.p.f32_to_f16.?);
+                    enc.setPipeline(cast_pipe.?);
                     enc.setRef(x_ref, 0);
-                    enc.setBuffer(xf16, 0, 1);
+                    enc.setBuffer(x16, 0, 1);
                     enc.setU32Pair(x_elems, 0, 2);
                     enc.dispatchGroups(ceilDiv(x_elems, kops.conv_elems_per_wg), 1, 1);
                     enc.barrier();
                 }
                 enc.setPipeline(self.p.gemm_wmma_bf16.?);
-                enc.setBuffer(xf16, 0, 0);
+                enc.setBuffer(x16, 0, 0);
                 enc.setRef(lw.w, 1);
                 enc.setRef(y_ref, 2);
                 enc.setU32Pair(rows, lw.n, 3);
