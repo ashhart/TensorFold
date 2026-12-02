@@ -19,6 +19,7 @@ pub const step_cap = @import("step_cap.zig");
 pub const shape = @import("shape.zig");
 pub const plan_lanes = @import("plan_lanes.zig");
 pub const cost_cache = @import("cost_cache.zig");
+pub const control_run = @import("control_run.zig"); // a start that doubles every forward must not define a table
 pub const cost_rule = @import("cost_rule.zig");
 pub const gpu_rule = @import("gpu_rule.zig");
 pub const gpu_full = @import("gpu_full.zig");

@@ -18,6 +18,8 @@ pub fn identify(l: anytype, dir: []const u8, kind: Kind) void {
 
 pub fn identity(l: anytype, d: anytype, reserved: ?*E.Cache) !costs.Keys {
     if (l.e.learning != null or l.e.pockets.any() or l.e.features != 0) return error.NonTextCostProfile;
+    // A control run doubles every forward, so its table would price the copy; it keeps none.
+    if (lanes.control_run.active()) return error.NonTextCostProfile;
     const ctx = l.cost_context orelse return error.MissingCostContext;
     const stamp = l.cost_identity orelse return error.MissingDrafterIdentity;
     var name: [256]u8 = undefined;
@@ -38,7 +40,8 @@ pub fn identity(l: anytype, d: anytype, reserved: ?*E.Cache) !costs.Keys {
     defer l.gpa.free(facts);
     const checkpoint = std.fmt.bytesToHex(stamp, .lower);
     const target_hex = std.fmt.bytesToHex(target, .lower);
-    const parts = [_][]const u8{ "qwen35-cuda/wall-chain-greedy-v2", gpu, release, geometry, policy, taps, @tagName(l.cost_kind), draft, facts, &checkpoint, &target_hex };
+    // v3: v1 and v2 tables could be timed by a control run, whose doubled forwards inflated them.
+    const parts = [_][]const u8{ "qwen35-cuda/wall-chain-greedy-v3", gpu, release, geometry, policy, taps, @tagName(l.cost_kind), draft, facts, &checkpoint, &target_hex };
     const trace = try platform.environment.read(bool, "TF_COST_KEY_TRACE", false);
     if (trace) {
         const names = [_][]const u8{ "profile", "gpu", "driver", "geometry", "policy", "target-taps", "draft-kind", "draft-config", "draft-facts", "draft-checkpoint", "target-checkpoint" };
