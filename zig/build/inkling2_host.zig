@@ -96,6 +96,9 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         const exl3_parity_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_exl3_parity_metal_checks.zig") }));
         exl3_parity_run.has_side_effects = true;
         b.step("test-inkling2-exl3-parity-metal", "Inkling 2 Mini EXL3 Metal GPU byte-equality parity tests and planted controls").dependOn(&exl3_parity_run.step);
+        const exl3_decode_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_exl3_decode_metal_checks.zig") }));
+        exl3_decode_run.has_side_effects = true;
+        b.step("test-inkling2-exl3-decode-metal", "Inkling 2 Mini EXL3 2D/SLC prefill decode equals mapped_state_u32 for K=2,3,4 on this GPU").dependOn(&exl3_decode_run.step);
     }
     const native = b.addObject(.{ .name = "inkling2-native", .root_module = module(b, target, .Debug, "zig/inkling2_native_compile.zig") });
     _ = native.getEmittedBin();
