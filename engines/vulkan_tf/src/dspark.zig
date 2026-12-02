@@ -1136,7 +1136,7 @@ const DrafterWeights = struct {
         errdefer w.deinit();
 
         if (!pack_cache.isDisabled()) {
-            if (pack_cache.PackCache.tryLoadPath(a, ctx, cache_path, fp, false)) |loaded_cache| {
+            if (try pack_cache.PackCache.tryLoadPath(a, ctx, cache_path, fp, false)) |loaded_cache| {
                 w.cache = loaded_cache;
                 if (w.bindFromCache(&w.cache.?)) {
                     const hot_ids_bytes: usize = @as(usize, HOT_VOCAB_MAX) * 4;

@@ -17,6 +17,8 @@ const kdsp = @import("kernels_dspark.zig");
 const dspark = @import("dspark.zig");
 const dflash2_ink2 = @import("dflash2_ink2.zig");
 const sampler = @import("sampler.zig");
+const allocation = @import("inkling2_alloc.zig");
+const kv_growth = @import("inkling2_kv_growth.zig");
 
 const is_windows = builtin.os.tag == .windows;
 
@@ -66,10 +68,10 @@ const CONV_SITE_OFF_K: usize = 0;
 const CONV_SITE_OFF_V: usize = 3 * @as(usize, KV_DIM) * 4;
 const CONV_SITE_OFF_ATTN: usize = 6 * @as(usize, KV_DIM) * 4;
 const CONV_SITE_OFF_MLP: usize = 6 * @as(usize, KV_DIM) * 4 + 3 * @as(usize, HIDDEN_SIZE) * 4;
-const CONV_VISIT_STRIDE: usize = 6 * @as(usize, KV_DIM) * 4 + 6 * @as(usize, HIDDEN_SIZE) * 4;
-const SPLITK_BUF_BYTES: usize = 16 * 1024 * 1024;
-const ATTN_MAX_SPLITS: u32 = 64;
-const ATTN_SPLIT_MAX_ROWS: u32 = 8;
+pub const CONV_VISIT_STRIDE: usize = 6 * @as(usize, KV_DIM) * 4 + 6 * @as(usize, HIDDEN_SIZE) * 4;
+pub const SPLITK_BUF_BYTES: usize = 16 * 1024 * 1024;
+pub const ATTN_MAX_SPLITS: u32 = 64;
+pub const ATTN_SPLIT_MAX_ROWS: u32 = 8;
 
 fn prefillChunkRows(value: ?[]const u8) !u32 {
     const raw = value orelse return MAX_PREFILL_CHUNK;
@@ -1328,7 +1330,7 @@ const Inkling2Weights = struct {
         return true;
     }
 
-    fn load(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, use_tfq3: bool) !Inkling2Weights {
+    fn load(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, use_tfq3: bool, memory: allocation.LoadOptions) !Inkling2Weights {
         var gf = try gguf.GgufFile.open(a, gguf_path);
         defer gf.close();
 
@@ -1353,6 +1355,7 @@ const Inkling2Weights = struct {
         errdefer w.deinit();
 
         const specs = buildPackSpecs(vocab_size, use_tfq3);
+        try ctx.requireDeviceMemory(.load, memory.context, allocation.loadBytes(&specs, vocab_size, unpadded_vocab, memory, ctx.caps.is_uma));
         const fp = computeFingerprintFor(gguf_path, gf.fileSize(), vocab_size, unpadded_vocab, use_tfq3);
         w.model_fingerprint = fp;
         const cache_disabled = pack_cache.isDisabled();
@@ -1363,7 +1366,7 @@ const Inkling2Weights = struct {
         }
 
         if (cache_path_opt) |cpath| {
-            if (pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| {
+            if (try pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| {
                 var pc = loaded;
                 if (w.tryBindPackCache(&pc, &specs)) {
                     w.weight_bytes += pc.total_bytes;
@@ -1447,80 +1450,16 @@ const Inkling2Weights = struct {
     }
 
     fn loadSmallTensors(self: *Inkling2Weights, gf: *gguf.GgufFile) !void {
-        const SmallItem = struct {
-            off: usize,
-            bytes: usize,
-        };
-
-        var total_bytes: usize = 0;
-        const reserve = struct {
-            fn f(cur: *usize, n_bytes: usize) SmallItem {
-                const off = cur.*;
-                cur.* += align256(n_bytes);
-                return .{ .off = off, .bytes = n_bytes };
-            }
-        }.f;
-
         const h_f32: usize = @as(usize, HIDDEN_SIZE) * 4;
-        const emb_norm_it = reserve(&total_bytes, h_f32);
-        const out_rq_it = reserve(&total_bytes, h_f32);
-        const out_norm_it = reserve(&total_bytes, h_f32);
-        const all_msg_it = reserve(&total_bytes, LOOP_CORE_LAYERS * 4 * h_f32);
-
-        const CtrlItems = struct { down: SmallItem, forget: SmallItem, gain: SmallItem };
-        var ctrl_items: [LOOP_CORE_LAYERS][4]CtrlItems = undefined;
-        for (0..LOOP_CORE_LAYERS) |ci| {
-            for (0..4) |ri| {
-                ctrl_items[ci][ri] = .{
-                    .down = reserve(&total_bytes, @as(usize, GATE_RANK) * (2 * @as(usize, HIDDEN_SIZE)) * 2),
-                    .forget = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * @as(usize, GATE_RANK) * 2),
-                    .gain = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * @as(usize, GATE_RANK) * 2),
-                };
-            }
-        }
-
-        const LayerItems = struct {
-            attn_rq: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_rq: SmallItem = .{ .off = 0, .bytes = 0 },
-            qkv_norms: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_norm: SmallItem = .{ .off = 0, .bytes = 0 },
-            k_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            v_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            attn_post_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_post_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            k_conv_proj: SmallItem = .{ .off = 0, .bytes = 0 },
-            v_conv_proj: SmallItem = .{ .off = 0, .bytes = 0 },
-            q_clip: SmallItem = .{ .off = 0, .bytes = 0 },
-            rel_clip: SmallItem = .{ .off = 0, .bytes = 0 },
-            rel_bias: SmallItem = .{ .off = 0, .bytes = 0 },
-            router_w: SmallItem = .{ .off = 0, .bytes = 0 },
-            router_b: SmallItem = .{ .off = 0, .bytes = 0 },
-        };
-        var l_items: [NUM_LAYERS]LayerItems = undefined;
-        for (0..NUM_LAYERS) |li| {
-            const glob = isGlobalLayer(li);
-            var it = LayerItems{};
-            if (li >= 1) {
-                it.attn_rq = reserve(&total_bytes, if (glob) 3 * h_f32 else h_f32);
-            }
-            it.ffn_rq = reserve(&total_bytes, h_f32);
-            it.qkv_norms = reserve(&total_bytes, if (glob) 3 * h_f32 else h_f32);
-            it.ffn_norm = reserve(&total_bytes, h_f32);
-            it.k_conv = reserve(&total_bytes, @as(usize, KV_DIM) * CONV_TAPS * 4);
-            it.v_conv = reserve(&total_bytes, @as(usize, KV_DIM) * CONV_TAPS * 4);
-            it.attn_post_conv = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * CONV_TAPS * 4);
-            it.ffn_post_conv = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * CONV_TAPS * 4);
-            if (glob) {
-                it.k_conv_proj = reserve(&total_bytes, @as(usize, DYN_CONV_DIM) * @as(usize, HIDDEN_SIZE) * 2);
-                it.v_conv_proj = reserve(&total_bytes, @as(usize, DYN_CONV_DIM) * @as(usize, HIDDEN_SIZE) * 2);
-            }
-            it.q_clip = reserve(&total_bytes, @as(usize, Q_DIM) * 4);
-            it.rel_clip = reserve(&total_bytes, @as(usize, REL_DIM) * 4);
-            it.rel_bias = reserve(&total_bytes, @as(usize, REL_EXTENT) * @as(usize, D_REL) * 2);
-            it.router_w = reserve(&total_bytes, @as(usize, NUM_EXPERTS) * @as(usize, HIDDEN_SIZE) * 2);
-            it.router_b = reserve(&total_bytes, @as(usize, NUM_EXPERTS) * 4);
-            l_items[li] = it;
-        }
+        const layout = allocation.smallLayout();
+        const SmallItem = allocation.SmallItem;
+        const total_bytes = layout.total_bytes;
+        const emb_norm_it = layout.emb_norm_it;
+        const out_rq_it = layout.out_rq_it;
+        const out_norm_it = layout.out_norm_it;
+        const all_msg_it = layout.all_msg_it;
+        const ctrl_items = layout.ctrl_items;
+        const l_items = layout.l_items;
 
         const small_buf = try self.allocWeightBuf(total_bytes);
 
@@ -2462,9 +2401,6 @@ pub const Inkling2Model = struct {
         const gguf_owned = try a.dupe(u8, gguf_path);
         errdefer a.free(gguf_owned);
 
-        var w = try Inkling2Weights.load(a, ctx, gguf_path, use_tfq3);
-        errdefer w.deinit();
-
         var cache_path_opt: ?[]u8 = null;
         defer if (cache_path_opt) |cp| a.free(cp);
         if (os.getCacheDir(a)) |cdir| {
@@ -2602,6 +2538,16 @@ pub const Inkling2Model = struct {
         }
 
         const eff_ctx: u32 = if (max_context == 0) 8192 else max_context;
+        const paged = if (os.getEnv("VULKAN_TF_INK2_PAGED_KV")) |setting| std.mem.eql(u8, setting, "1") else false;
+        var w = try Inkling2Weights.load(a, ctx, gguf_path, use_tfq3, .{
+            .context = eff_ctx,
+            .chunk_rows = chunk_rows,
+            .initial_global_ring = @min(eff_ctx, INITIAL_GLOBAL_RING),
+            .buckets = p.moe_bucket_build != null or p.moe_bucket_build_tiled != null,
+            .splitk = p.splitk_reduce != null,
+            .paged = paged,
+        });
+        errdefer w.deinit();
         const local_ring: u32 = @min(eff_ctx, SWA_WINDOW + chunk_rows);
         const global_ring: u32 = @min(eff_ctx, INITIAL_GLOBAL_RING);
         const has_wmma = use_wmma and (p.gemm_wmma_qk4 != null or p.gemm_wmma_qk4_m16 != null or p.gemm_wmma_qk4_m16_v4 != null or p.gemm_wmma_64x64_qk4_256 != null or p.gemm_wmma_128x64_qk4_256 != null or p.gemm_wmma_128x64_qk4_256_k64 != null or p.gemm_wmma_128x64_qk4_256_k64_v4 != null or p.gemm_wmma_qk3 != null or p.moe_bucket_build != null or p.gemm_wmma_f16_nt != null or p.attn_prefill_wmma != null or p.attn_prefill_wmma_v4 != null or p.attn_prefill_wmma_bn64 != null or p.attn_prefill_wmma_bm64 != null);
@@ -2622,72 +2568,27 @@ pub const Inkling2Model = struct {
         };
         errdefer m.freeScratch();
 
-        const mr: usize = chunk_rows;
-        const h: usize = HIDDEN_SIZE;
-        const kv: usize = KV_DIM;
-        const qd: usize = Q_DIM;
-
-        m.tokens_buf = try m.allocHostScratch(mr * 4);
-        m.out_tok_buf = try m.allocHostScratch(64);
-        m.p_buf = try m.allocDevScratch(mr * h * 4);
-        m.partial_buf = try m.allocDevScratch(mr * h * 4);
-        m.prelude_buf = try m.allocDevScratch(mr * h * 4);
-        m.bank0_buf = try m.allocDevScratch(mr * h * 4);
-        m.bank1_buf = try m.allocDevScratch(mr * h * 4);
-        m.blocks_buf = try m.allocDevScratch(mr * 4 * h * 4);
-        m.msg_weights_buf = try m.allocDevScratch(kink2.LOOP_MSG_COUNT * mr * 2 * 4);
-        m.hm_norm_buf = try m.allocDevScratch(3 * mr * (2 * h) * 4);
-        m.zeta_buf = try m.allocDevScratch(3 * mr * GATE_RANK * 4);
-        m.ar_buf = try m.allocDevScratch(3 * mr * h * 4);
-        m.norm_buf = try m.allocDevScratch(3 * mr * h * 4);
-        m.qgrs_buf = try m.allocDevScratch(mr * QGRS_STRIDE * 4);
-        m.kv_raw_buf = try m.allocDevScratch(2 * mr * kv * 4);
-        m.k_conv_buf = try m.allocDevScratch(mr * kv * 4);
-        m.v_conv_buf = try m.allocDevScratch(mr * kv * 4);
-        m.k_dyn_proj_buf = try m.allocDevScratch(mr * DYN_CONV_DIM * 4);
-        m.v_dyn_proj_buf = try m.allocDevScratch(mr * DYN_CONV_DIM * 4);
-        m.q_f16_buf = try m.allocDevScratch(mr * qd * 2);
-        m.r_f16_buf = try m.allocDevScratch(mr * REL_DIM * 2);
-        m.attn_split_buf = try m.allocDevScratch(@as(usize, ATTN_SPLIT_MAX_ROWS) * @as(usize, NUM_HEADS) * @as(usize, ATTN_MAX_SPLITS) * @as(usize, kink2.ATTN_SPLIT_STRIDE) * 4);
-        m.attn_out_buf = try m.allocDevScratch(mr * qd * 4);
-        m.attn_dense_buf = try m.allocDevScratch(mr * h * 4);
-        m.router_logits_buf = try m.allocDevScratch(mr * NUM_EXPERTS * 4);
-        m.route_ids_buf = try m.allocDevScratch(mr * TOP_K * 4);
-        m.route_weights_buf = try m.allocDevScratch(mr * TOP_K * 4);
-        m.moe_act_buf = try m.allocDevScratch(mr * TOP_K * FFN_INTERMEDIATE * 4);
-
-        if (m.p.moe_bucket_build != null or m.p.moe_bucket_build_tiled != null) {
-            const total_pairs: usize = mr * TOP_K;
-            const max_tiles: usize = kink2.maxBucketTiles(chunk_rows, TOP_K);
-            const par_bucket_bytes: usize = @as(usize, kprefill.MOE_BUCKET_PAR_CHUNKS) * @as(usize, NUM_EXPERTS) * 4;
-            m.bucket_tok_buf = try m.allocDevScratch(total_pairs * 4);
-            m.bucket_wt_buf = try m.allocDevScratch(total_pairs * 4);
-            m.bucket_chunk_cnt_buf = try m.allocDevScratch(par_bucket_bytes);
-            m.bucket_chunk_off_buf = try m.allocDevScratch(par_bucket_bytes);
-            m.inv_pos_buf = try m.allocDevScratch(total_pairs * 4);
-            m.tile_meta_buf = try m.allocDevScratch(max_tiles * 3 * 4);
-            m.total_tiles_buf = try m.allocDevScratch(TOTAL_TILES_BUF_BYTES);
-            m.gu_bucket_buf = try m.allocDevScratch(total_pairs * (2 * @as(usize, FFN_INTERMEDIATE)) * 4);
-            m.act_bucket_f16_buf = try m.allocDevScratch(total_pairs * FFN_INTERMEDIATE * 2);
-        }
-
-        m.x_f16_stride = align256(mr * (2 * h) * 2);
-        m.x_f16_buf = try m.allocDevScratch(3 * m.x_f16_stride);
-        if (m.p.splitk_reduce != null) {
-            m.splitk_buf = try m.allocDevScratch(SPLITK_BUF_BYTES);
-        }
-        m.argmax_vals_buf = try m.allocDevScratch(mr * @as(usize, kink2.ARGMAX_STAGE0_GROUPS) * 4);
-        m.argmax_idxs_buf = try m.allocDevScratch(mr * @as(usize, kink2.ARGMAX_STAGE0_GROUPS) * 4);
-        m.logits_buf = try m.allocScratch(@as(usize, m.w.vocab_size) * 4);
-        m.host_logits = try a.alloc(f32, m.w.unpadded_vocab);
-
-        m.conv_hist_buf = try m.allocDevScratch(NUM_VISITS * CONV_VISIT_STRIDE);
-        if (os.getEnv("VULKAN_TF_INK2_PAGED_KV")) |setting| {
-            if (std.mem.eql(u8, setting, "1")) {
-                const pool = try paged_kv.Pool.create(a, ctx, 16, NUM_KV_HEADS, HEAD_DIM * 2, eff_ctx);
-                m.global_pages = pool;
-                m.global_ring = pool.ring();
+        const plan = allocation.Scratch.init(chunk_rows, m.w.vocab_size, m.w.unpadded_vocab, m.p.moe_bucket_build != null or m.p.moe_bucket_build_tiled != null, m.p.splitk_reduce != null);
+        m.x_f16_stride = plan.x_f16_stride;
+        inline for (@typeInfo(allocation.Scratch).@"struct".field_names) |name| {
+            if (comptime @FieldType(allocation.Scratch, name) == allocation.Entry) {
+                const entry = @field(plan, name);
+                if (comptime std.mem.eql(u8, name, "host_logits")) {
+                    m.host_logits = try a.alloc(f32, entry.bytes / 4);
+                } else if (entry.bytes > 0) {
+                    @field(m, name) = switch (entry.kind) {
+                        .host => try m.allocHostScratch(entry.bytes),
+                        .device => try m.allocDevScratch(entry.bytes),
+                        .automatic => try m.allocScratch(entry.bytes),
+                        .cpu => unreachable,
+                    };
+                }
             }
+        }
+        if (paged) {
+            const pool = try paged_kv.Pool.create(a, ctx, 16, NUM_KV_HEADS, HEAD_DIM * 2, eff_ctx);
+            m.global_pages = pool;
+            m.global_ring = pool.ring();
         }
         try m.allocKvCaches();
         m.reset();
@@ -2904,6 +2805,11 @@ pub const Inkling2Model = struct {
         }
     }
 
+    pub fn prepareGlobalKvCapacity(self: *Inkling2Model, need_pos: u32) !void {
+        try self.flushPendingDSparkCommit();
+        try self.ensureGlobalKvCapacity(need_pos);
+    }
+
     pub fn ensureGlobalKvCapacity(self: *Inkling2Model, need_pos: u32) !void {
         if (need_pos > self.max_context) return error.ContextLengthExceeded;
         if (self.dspark_drafter) |*ds| {
@@ -2912,71 +2818,7 @@ pub const Inkling2Model = struct {
         if (self.global_pages) |pool| return pool.prepareWrite(self.pos, need_pos);
         if (need_pos <= self.global_ring) return;
 
-        var new_ring: u32 = @max(self.global_ring, 1);
-        while (new_ring < need_pos) {
-            const next = @as(u64, new_ring) * 2;
-            new_ring = @intCast(@min(next, @as(u64, self.max_context)));
-        }
-
-        const new_bytes: usize = align256(@as(usize, NUM_KV_HEADS) * @as(usize, new_ring) * @as(usize, HEAD_DIM) * 2);
-        var new_bufs: std.ArrayList(Buffer) = .empty;
-        errdefer {
-            for (new_bufs.items) |b| self.ctx.freeBuffer(b);
-            new_bufs.deinit(self.a);
-        }
-
-        var g_vis: [8]usize = undefined;
-        var n_g: usize = 0;
-        for (0..NUM_VISITS) |vi| {
-            if (visitSchedule(vi).is_global) {
-                g_vis[n_g] = vi;
-                n_g += 1;
-            }
-        }
-        try new_bufs.ensureTotalCapacity(self.a, n_g * 2);
-        for (0..n_g * 2) |_| {
-            const nb = try self.ctx.allocDeviceBuffer(new_bytes);
-            new_bufs.appendAssumeCapacity(nb);
-        }
-
-        if (self.pos > 0) {
-            const old_head_stride: u64 = @as(u64, self.global_ring) * @as(u64, HEAD_DIM) * 2;
-            const new_head_stride: u64 = @as(u64, new_ring) * @as(u64, HEAD_DIM) * 2;
-            const copy_len: u64 = @as(u64, self.pos) * @as(u64, HEAD_DIM) * 2;
-            const cb = self.ctx.beginCommandBuffer();
-            for (0..n_g) |gi| {
-                const vi = g_vis[gi];
-                const dst_k = new_bufs.items[gi * 2 + 0];
-                const dst_v = new_bufs.items[gi * 2 + 1];
-                const src_k = self.visit_k_buf[vi];
-                const src_v = self.visit_v_buf[vi];
-                for (0..NUM_KV_HEADS) |kvh| {
-                    const old_off = @as(u64, kvh) * old_head_stride;
-                    const new_off = @as(u64, kvh) * new_head_stride;
-                    cb.copyBuffer(dst_k, new_off, src_k, old_off, copy_len);
-                    cb.copyBuffer(dst_v, new_off, src_v, old_off, copy_len);
-                }
-            }
-            try cb.commit();
-            try self.ctx.waitIdle();
-        }
-
-        for (self.global_kv_bufs.items) |b| self.ctx.freeBuffer(b);
-        self.global_kv_bufs.deinit(self.a);
-        self.global_kv_bufs = new_bufs;
-
-        for (0..n_g) |gi| {
-            const vi = g_vis[gi];
-            const kb = self.global_kv_bufs.items[gi * 2 + 0];
-            const vb = self.global_kv_bufs.items[gi * 2 + 1];
-            self.visit_k_buf[vi] = kb;
-            self.visit_k_off[vi] = 0;
-            self.visit_v_buf[vi] = vb;
-            self.visit_v_off[vi] = 0;
-            self.visit_k_cache[vi] = kb.view(0);
-            self.visit_v_cache[vi] = vb.view(0);
-        }
-        self.global_ring = new_ring;
+        return kv_growth.grow(self, need_pos, @import("inkling2.zig"));
     }
 
     pub fn savePrefixSnapshot(self: *Inkling2Model, a: std.mem.Allocator, tokens: []const u32) !PrefixSnapshot {

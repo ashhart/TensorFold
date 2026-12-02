@@ -2,12 +2,15 @@ const std = @import("std");
 const builtin = @import("builtin");
 const os = @import("os.zig");
 const vk = @import("vk.zig");
+const memory_status = @import("memory_status.zig");
+const device_memory = @import("device_memory.zig");
 
 pub const Error = error{
     NoVulkanLoader,
     NoVulkanDevice,
     InitFailed,
     AllocFailed,
+    OutOfDeviceMemory,
     MapFailed,
     ShaderFailed,
     PipelineFailed,
@@ -84,6 +87,7 @@ pub const DeviceCaps = struct {
     is_uma: bool = false,
     has_rebar: bool = false,
     has_ext_host_mem: bool = false,
+    has_memory_budget: bool = false,
     has_ext_mem_win32: bool = false,
     has_wmma_fp16_f32: bool = false,
     has_wmma_fp16_f16: bool = false,
@@ -195,6 +199,8 @@ pub const Context = struct {
     has_full_subgroups: bool = false,
     caps: DeviceCaps = .{},
     stats: Stats = .{},
+    last_memory_failure: ?memory_status.Failure = null,
+    requested_context: u32 = 0,
 
     pub fn init(a: std.mem.Allocator, device_index: ?u32) Error!Context {
         const loader = vk.Loader.open() orelse return error.NoVulkanLoader;
@@ -435,6 +441,7 @@ pub const Context = struct {
         }
 
         caps.has_bf16 = ext_bf16 and bf16_feats.shaderBFloat16Type != 0;
+        caps.has_memory_budget = hasExtension(exts, "VK_EXT_memory_budget") and inst.getPhysicalDeviceMemoryProperties2 != null;
         caps.has_ext_mem_win32 = ext_mem_win32;
         caps.has_exec_props = ext_exec_props and exec_feats.pipelineExecutableInfo != 0;
         caps.has_ray_query = ext_ray_query and ray_feats.rayQuery != 0 and accel_feats.accelerationStructure != 0;
@@ -582,7 +589,7 @@ pub const Context = struct {
             .shaderBufferFloat32AtomicAdd = vk.VK_TRUE,
         };
 
-        var en_exts: [16][*:0]const u8 = undefined;
+        var en_exts: [24][*:0]const u8 = undefined;
         var en_ext_count: u32 = 0;
 
         chainPNext(&en_feats2.pNext, &en_vk11);
@@ -646,6 +653,11 @@ pub const Context = struct {
         if (caps.has_atomic_float32_add) {
             chainPNext(&en_feats2.pNext, &en_atomic_float);
             en_exts[en_ext_count] = "VK_EXT_shader_atomic_float";
+            en_ext_count += 1;
+        }
+
+        if (caps.has_memory_budget) {
+            en_exts[en_ext_count] = "VK_EXT_memory_budget";
             en_ext_count += 1;
         }
 
@@ -897,78 +909,7 @@ pub const Context = struct {
     }
 
     fn allocBufferWithMemMask(self: *Context, byte_len: usize, required: u32, preferred: u32, forbidden: u32, memory_types: u32) Error!Buffer {
-        const aligned_len = @max((byte_len + 15) & ~@as(usize, 15), 16);
-        if (self.caps.max_alloc_bytes > 0 and aligned_len > self.caps.max_alloc_bytes) {
-            return error.AllocFailed;
-        }
-
-        const buf_ci = vk.VkBufferCreateInfo{
-            .size = aligned_len,
-            .usage = default_buffer_usage,
-            .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
-        };
-        var handle: vk.VkBuffer = vk.VK_NULL_HANDLE;
-        if (self.dev.createBuffer(self.device, &buf_ci, null, &handle) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-        errdefer self.dev.destroyBuffer(self.device, handle, null);
-
-        var req = vk.VkMemoryRequirements{};
-        self.dev.getBufferMemoryRequirements(self.device, handle, &req);
-        const mem_idx = self.findMemoryType(req.memoryTypeBits & memory_types, required, preferred, forbidden) orelse return error.AllocFailed;
-
-        const flags_info = vk.VkMemoryAllocateFlagsInfo{
-            .flags = vk.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
-        };
-        const alloc_info = vk.VkMemoryAllocateInfo{
-            .pNext = &flags_info,
-            .allocationSize = req.size,
-            .memoryTypeIndex = mem_idx,
-        };
-        var memory: vk.VkDeviceMemory = vk.VK_NULL_HANDLE;
-        if (self.dev.allocateMemory(self.device, &alloc_info, null, &memory) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-        errdefer self.dev.freeMemory(self.device, memory, null);
-
-        if (self.dev.bindBufferMemory(self.device, handle, memory, 0) != vk.VK_SUCCESS) {
-            return error.AllocFailed;
-        }
-
-        const mt_flags = self.mem_props.memoryTypes[mem_idx].propertyFlags;
-        const host_visible = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
-        const device_local = (mt_flags & vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-        const coherent = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-        const host_cached = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
-
-        var mapped_ptr: ?[*]u8 = null;
-        if (host_visible) {
-            var raw: ?*anyopaque = null;
-            if (self.dev.mapMemory(self.device, memory, 0, vk.VK_WHOLE_SIZE, 0, &raw) != vk.VK_SUCCESS or raw == null) {
-                return error.MapFailed;
-            }
-            mapped_ptr = @ptrCast(raw.?);
-        }
-
-        const addr_info = vk.VkBufferDeviceAddressInfo{ .buffer = handle };
-        const gpu_addr = self.dev.getBufferDeviceAddress(self.device, &addr_info);
-        if (gpu_addr == 0) {
-            if (mapped_ptr != null) self.dev.unmapMemory(self.device, memory);
-            return error.AllocFailed;
-        }
-
-        return .{
-            .handle = handle,
-            .memory = memory,
-            .gpu_addr = gpu_addr,
-            .ptr = mapped_ptr,
-            .len = aligned_len,
-            .host_visible = host_visible,
-            .device_local = device_local,
-            .coherent = coherent,
-            .host_cached = host_cached,
-            .external_host = false,
-        };
+        return device_memory.allocBufferWithMemMask(self, byte_len, required, preferred, forbidden, memory_types, default_buffer_usage, findMemoryType);
     }
 
     pub fn allocHostBuffer(self: *Context, byte_len: usize) Error!Buffer {
@@ -1031,7 +972,16 @@ pub const Context = struct {
         self.sparse_tick = next_tick;
     }
 
+    pub const freeDeviceBytes = device_memory.freeDeviceBytes;
+    pub const noteMemoryFailure = device_memory.noteMemoryFailure;
+    pub const recordMemoryFailure = device_memory.recordMemoryFailure;
+    pub const requireDeviceMemory = device_memory.requireDeviceMemory;
+
     pub fn allocDeviceBuffer(self: *Context, byte_len: usize) Error!Buffer {
+        return device_memory.allocDeviceBuffer(self, byte_len, allocDeviceBufferImpl);
+    }
+
+    fn allocDeviceBufferImpl(self: *Context, byte_len: usize) Error!Buffer {
         if (self.caps.is_uma) {
             const req = vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             return self.allocBufferWithMem(byte_len, req, vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0) catch

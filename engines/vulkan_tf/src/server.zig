@@ -620,6 +620,7 @@ pub fn runInkling2GenerateEx(
 }
 
 pub const ServerEngine = struct {
+    stream_started: bool = false,
     a: std.mem.Allocator,
     ctx: *gpu.Context,
     backend: Backend,
@@ -800,7 +801,12 @@ pub const ServerEngine = struct {
             const client = net.acceptClient(srv) orelse continue;
             self.handleClient(client) catch |err| {
                 std.debug.print("HTTP request error: {}\n", .{err});
-                sendError(client, 500, "internal_error", "internal server error");
+                if (err == error.OutOfDeviceMemory) {
+                    if (self.ctx.last_memory_failure) |failure| {
+                        var reply: [1024]u8 = undefined;
+                        _ = net.sendAll(client, @import("memory_status.zig").response(failure, self.stream_started, &reply));
+                    } else sendError(client, 503, "out_of_memory", "device memory exhausted; allocation details unavailable");
+                } else sendError(client, 500, "internal_error", "internal server error");
             };
             net.closeSock(client);
         }
@@ -845,6 +851,9 @@ pub const ServerEngine = struct {
     }
 
     fn handleClient(self: *ServerEngine, sock: net.Socket) !void {
+        self.stream_started = false;
+        self.ctx.last_memory_failure = null;
+        self.ctx.requested_context = 0;
         var req_buf: std.ArrayList(u8) = .empty;
         defer req_buf.deinit(self.a);
 
@@ -1133,6 +1142,12 @@ pub const ServerEngine = struct {
         }
         const avail_tokens: usize = @as(usize, max_ctx) - prompt_ids.len;
         const max_tokens_clamped: u32 = @intCast(@min(max_tokens, avail_tokens));
+        self.ctx.requested_context = @intCast(prompt_ids.len);
+        if (self.backend == .inkling2) {
+            const ink2 = self.backend.inkling2;
+            if (ink2.global_pages == null and prompt_ids.len > ink2.global_ring)
+                try ink2.prepareGlobalKvCapacity(@intCast(prompt_ids.len));
+        }
 
         const Ink2Phase = enum { idle, after_model, thinking, text, tool_json };
 
@@ -1345,6 +1360,7 @@ pub const ServerEngine = struct {
         defer emit_ctx.deinit();
 
         if (stream) {
+            self.stream_started = true;
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
         }
 
@@ -1726,6 +1742,7 @@ pub const ServerEngine = struct {
         defer emit.deinit(n_streams);
 
         if (stream) {
+            self.stream_started = true;
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
         }
 
@@ -1862,6 +1879,7 @@ fn sendJson(sock: net.Socket, status: u16, body: []const u8) void {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        503 => "Service Unavailable",
         else => "Internal Server Error",
     };
     const hdr = std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{
@@ -1994,43 +2012,6 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
     }
 }
 
-fn resolveInkling2Effort(obj: std.json.ObjectMap, buf: *[16]u8) []const u8 {
-    if (obj.get("reasoning_effort")) |rv| {
-        switch (rv) {
-            .string => |raw| {
-                const s = std.mem.trim(u8, raw, " \t\r\n");
-                if (std.ascii.eqlIgnoreCase(s, "none") or std.ascii.eqlIgnoreCase(s, "off")) return "0";
-                if (std.ascii.eqlIgnoreCase(s, "minimal")) return "0.1";
-                if (std.ascii.eqlIgnoreCase(s, "low")) return "0.2";
-                if (std.ascii.eqlIgnoreCase(s, "medium")) return "0.7";
-                if (std.ascii.eqlIgnoreCase(s, "high")) return "0.9";
-                if (std.ascii.eqlIgnoreCase(s, "xhigh") or std.ascii.eqlIgnoreCase(s, "max")) return "0.99";
-            },
-            .float => |f| {
-                const c = std.math.clamp(f, 0.0, 0.99);
-                if (c <= 0.0) return "0";
-                return std.fmt.bufPrint(buf, "{d:.2}", .{c}) catch "0.9";
-            },
-            .integer => |i| {
-                if (i <= 0) return "0";
-                return "0.99";
-            },
-            else => {},
-        }
-    }
-    if (obj.get("enable_thinking")) |ev| {
-        if (ev == .bool) return if (ev.bool) "0.9" else "0";
-    }
-    if (obj.get("chat_template_kwargs")) |ctk| {
-        if (ctk == .object) {
-            if (ctk.object.get("enable_thinking")) |ev| {
-                if (ev == .bool) return if (ev.bool) "0.9" else "0";
-            }
-        }
-    }
-    return "0.9";
-}
-
 fn lookupToolNameById(msgs: []const std.json.Value, tool_call_id: []const u8) ?[]const u8 {
     for (msgs) |item| {
         if (item != .object) continue;
@@ -2088,8 +2069,8 @@ pub fn formatInkling2ChatRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, 
         }
     }
 
-    var eff_buf: [16]u8 = undefined;
-    const effort = resolveInkling2Effort(obj, &eff_buf);
+    var eff_buf: @import("inkling2_effort.zig").Buffer = undefined;
+    const effort = @import("inkling2_effort.zig").resolve(obj, &eff_buf);
     var effort_emitted = false;
 
     for (msgs) |item| {
