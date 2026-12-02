@@ -4,9 +4,17 @@ const std = @import("std");
 /// CreateFileW's limit without the long form: 260 units, its terminating zero included.
 pub const max_path = 260;
 
+/// CreateDirectoryW's limit without the long form: a new folder also keeps room for its short name.
+pub const max_dir = 248;
+
 /// Whether a converted path of `len` units needs the long form (it is past what CreateFileW takes as written).
 pub fn needsLong(len: usize) bool {
     return len >= max_path;
+}
+
+/// Whether a folder path of `len` units needs the long form to be created.
+pub fn needsLongDir(len: usize) bool {
+    return len >= max_dir;
 }
 
 /// `full` (normalized, absolute, backslashes) in the long form into `out`, and its length; null if it does not fit.
@@ -60,4 +68,12 @@ test "only paths at or past 260 units take the long form" {
     try std.testing.expect(!needsLong(259));
     try std.testing.expect(needsLong(260));
     try std.testing.expect(needsLong(32766));
+}
+
+test "a folder created at 248 to 259 units needs the long form 12 units before a file does" {
+    try std.testing.expect(!needsLong(248)); // a file path of 248 units still opens as written
+    try std.testing.expect(!needsLongDir(247));
+    try std.testing.expect(needsLongDir(248));
+    try std.testing.expect(needsLongDir(259));
+    try std.testing.expect(!needsLong(259));
 }
