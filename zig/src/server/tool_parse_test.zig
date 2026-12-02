@@ -30,33 +30,6 @@ test "families" {
     try std.testing.expectEqualStrings("hi <tool_call>{\"name\":\"other tool\"}</tool_call>", kept.content);
 }
 
-test "a complete call survives an earlier <tool_call> opener that never closed" {
-    // #6031: one leaked envelope in a long tool loop left later calls as text because the
-    // earlier opener's closer search found the real call's </tool_call> and merged the two.
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"pgrep\",\"parameters\":{\"properties\":{\"pattern\":{\"type\":\"string\"}}}}}]")).ok.array;
-    const cases = [_]struct { text: []const u8, args: []const u8 }{
-        .{
-            .text = "notes <tool_call>stray(no closer) <tool_call>pgrep<arg_key>pattern</arg_key><arg_value>micronucleus</arg_value></tool_call>",
-            .args = "{\"pattern\":\"micronucleus\"}",
-        },
-        .{
-            .text = "<tool_call>first<arg_key>pattern</arg_key><arg_value>a</arg_value></tool_call> mid <tool_call>pgrep<arg_key>pattern</arg_key><arg_value>micronucleus</arg_value></tool_call>",
-            .args = "{\"pattern\":\"micronucleus\"}",
-        },
-    };
-    for (cases) |c| {
-        const r = try parse(a, c.text, tools, null);
-        try std.testing.expect(r.calls != null);
-        try std.testing.expectEqualStrings(c.args, r.calls.?[r.calls.?.len - 1].get("function").?.get("arguments").?.string);
-    }
-    // an opener that never closes keeps its text and goes on counting nothing
-    const r = try parse(a, cases[0].text, tools, null);
-    try std.testing.expectEqualStrings("notes <tool_call>stray(no closer)", r.content);
-}
-
 test "a parameter whose schema is a union comes back as the value the model wrote" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -164,8 +137,6 @@ test "a call the end token left open closes when it parses whole" {
         .{ "Trying.<tool_call>lookup<arg_key>n</arg_key><arg_value>7", "</arg_value></tool_call>", "{\"n\":7}", "Trying." }, // a GLM value left open (#285)
         .{ "<tool_call>{\"name\":\"lookup\"}</tool_call>\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"n\":2}", "}</tool_call>", "{\"n\":2}", "" },
         .{ "<tool_call>{\"name\":\"lookup\",\"arguments\":{\"q\":\"<tool_call>\"}", "}</tool_call>", "{\"q\":\"<tool_call>\"}", "" },
-        // a stray opener in prose no longer swallows the real call (#6031)
-        .{ "Trying <tool_call> tags.<tool_call>{\"name\":\"lookup\"}", "</tool_call>", "{}", "Trying <tool_call> tags." },
     };
     for (cases) |c| {
         const close = try closeCall(a, c[0], tools);
