@@ -3,6 +3,9 @@ const std = @import("std");
 const contract = @import("core").contract;
 const gates = contract.gates;
 const spec = contract.spec;
+const rows = @import("checkpoint_rows.zig");
+const gguf = @import("core").gguf;
+const embeddings = @import("gemma_embeddings");
 
 const Variant = enum(c_int) { serial, grouped };
 const Fault = enum(c_int) { none, tail_bit, drop_nan, guard };
@@ -123,9 +126,21 @@ const Probe = struct {
 
 pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len != 2) {
-        std.debug.print("usage: tf-hexagon-contract PATH_TO_SCALE_TRANSPORT\n", .{});
+    const model = args.len >= 5 and std.mem.eql(u8, args[2], "--embedding-rows");
+    if (args.len != 2 and !model) {
+        std.debug.print("usage: tf-hexagon-contract PROVIDER [--embedding-rows CHECKPOINT TOKEN_ID ...]\n", .{});
         return 2;
+    }
+    var checkpoint: ?gguf.File = null;
+    defer if (checkpoint) |*f| f.close(init.io);
+    var ids: []const u32 = &.{};
+    var tables: [2]embeddings.Table = undefined;
+    if (model) {
+        var err = std.Io.File.stderr().writerStreaming(init.io, &.{});
+        checkpoint = try gguf.File.open(init.gpa, init.io, args[3], .{});
+        if (!try @import("hexagon_inspector").validate(&checkpoint.?.document, &err.interface)) return 2;
+        tables = try embeddings.tables(&checkpoint.?.document);
+        ids = try rows.tokenIds(init.arena.allocator(), tables, args[4..]);
     }
     var lib = try std.DynLib.open(args[1]);
     defer lib.close();
@@ -138,7 +153,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("Hexagon open returned 0x{x}\n", .{@as(u32, @bitCast(status))});
         return error.DeviceOpenFailed;
     }
-    const result = runContract(init.gpa, handle, apply);
+    const result = if (model) rows.run(init.gpa, init.io, tables, ids, handle, apply) else runContract(init.gpa, handle, apply);
     const closed = close(handle);
     const verdict = try result;
     if (closed != 0) return error.DeviceCloseFailed;
@@ -187,4 +202,8 @@ test "Hexagon scale gates catch each fault and reject a run that misses them" {
     defer gates.quiet = previous;
     try std.testing.expectEqual(@as(u8, 0), try runContract(std.testing.allocator, 0, hostApply));
     try std.testing.expectEqual(@as(u8, 1), try runContract(std.testing.allocator, 0, hostIgnoresFaults));
+}
+
+test {
+    _ = rows;
 }
