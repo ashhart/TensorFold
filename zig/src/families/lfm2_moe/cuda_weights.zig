@@ -8,12 +8,60 @@ const kern = @import("cuda_kernels.zig");
 const DeviceBuffer = cuda.DeviceBuffer;
 const Affine4 = cuda.qlinear.Affine4;
 const AffineN = cuda.qlinear.AffineN;
+const AffineNRaw = cuda.qlinear.AffineNRaw;
 const A4 = cuda.experts.Affine4Experts;
 
-/// A projection at its MLX width: affine-4 tiles, or the tiles of every other width (the head).
+pub const EmbeddingResidency = enum { auto, device, host };
+pub const PlacementEstimate = struct { device_weights: u64, device_staging: u64 = 0, pinned_host: u64 = 0 };
+
+pub fn supportsHostEmbedding(bits: u8) bool {
+    return bits == 6 or bits == 8;
+}
+
+/// The checkpoint's row-major words, scales and biases for the tied embedding.
+pub fn rawEmbeddingBytes(bits: u8) usize {
+    const words = c.vocab * c.hidden * @as(usize, bits) / 8;
+    const table = c.vocab * (c.hidden / 64) * 2;
+    return words + 2 * table;
+}
+
+/// Pinned allocation length, including the same 256-byte offsets used by the loader.
+pub fn mappedEmbeddingBytes(bits: u8) usize {
+    const words = c.vocab * c.hidden * @as(usize, bits) / 8;
+    const table = c.vocab * (c.hidden / 64) * 2;
+    const scales_at = align256(words);
+    const biases_at = align256(scales_at + table);
+    return biases_at + table;
+}
+
+/// Persistent words, scales and biases in the resident tiled output-head layout.
+pub fn tiledEmbeddingBytes(bits: u8) usize {
+    const tiled = AffineN.layout(c.vocab, c.hidden, bits);
+    return tiled.words + 2 * tiled.scales;
+}
+
+/// Peak weight and staging allocations for this family's tied embedding placement.
+pub fn placementBytes(checkpoint_bytes: u64, bits: u8, residency: EmbeddingResidency) error{ InvalidWeightEstimate, WeightEstimateOverflow }!PlacementEstimate {
+    if (residency == .host) {
+        if (!supportsHostEmbedding(bits)) return .{ .device_weights = checkpoint_bytes };
+        const body = std.math.sub(u64, checkpoint_bytes, @intCast(rawEmbeddingBytes(bits))) catch return error.InvalidWeightEstimate;
+        return .{
+            .device_weights = body,
+            .device_staging = @intCast(stageBytesFor(bits, .host)),
+            .pinned_host = @intCast(mappedEmbeddingBytes(bits)),
+        };
+    }
+    return .{
+        .device_weights = std.math.add(u64, checkpoint_bytes, @as(u64, @intCast(tiledEmbeddingBytes(bits)))) catch return error.WeightEstimateOverflow,
+        .device_staging = @intCast(stageBytes(bits)),
+    };
+}
+
+/// A projection at its MLX width: affine-4 tiles, tiled other widths, or a mapped raw embedding and head.
 pub const Proj = union(enum) {
     a4: Affine4,
     an: AffineN,
+    raw: AffineNRaw,
 
     pub fn n(p: Proj) usize {
         return switch (p) {
@@ -48,6 +96,7 @@ pub const Weights = struct {
     embed_w: u64 = 0,
     embed_s: u64 = 0,
     embed_b: u64 = 0,
+    mapped_embed: ?cuda.HostBuffer = null,
     head: Proj = undefined,
     final_norm: u64 = 0,
     layers: []Layer = &.{},
@@ -56,6 +105,7 @@ pub const Weights = struct {
     pub fn deinit(w: *Weights) void {
         for (w.buffers.items) |*b| b.free();
         w.buffers.deinit(w.gpa);
+        if (w.mapped_embed) |*b| b.free();
         w.gpa.free(w.layers);
         w.* = undefined;
     }
@@ -154,30 +204,74 @@ const Ctx = struct {
     }
 };
 
-/// Bytes the stage needs: the largest of the head's table as stored and one expert table (words, scales, biases).
+/// Device staging bytes for the resident path: the head table or one expert table, whichever is larger.
 pub fn stageBytes(embed_bits: u8) usize {
+    return stageBytesFor(embed_bits, .device);
+}
+
+/// Host placement skips the full raw embedding table in the device staging allocation.
+pub fn stageBytesFor(embed_bits: u8, residency: EmbeddingResidency) usize {
     const head = c.vocab * c.hidden * @as(usize, embed_bits) / 8 + 2 * c.vocab * (c.hidden / 64) * 2;
     const table = c.experts * c.moe_intermediate * (c.hidden / 2 + 2 * (c.hidden / 64) * 2);
-    return @max(head, table) + 4 * 256;
+    return (if (residency == .host) table else @max(head, table)) + 4 * 256;
 }
 
 /// Every tensor checked against the admitted geometry; projections and experts at 4 bits. `layers` caps them.
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, layers: ?usize) !Weights {
+    return loadWithResidency(gpa, io, d, s, k, dir, layers, .device);
+}
+
+/// The packed embedding stays byte-for-byte MLX affine when mapped; `.auto` remains the resident path here.
+pub fn loadWithResidency(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, layers: ?usize, residency: EmbeddingResidency) !Weights {
     const config = try c.Config.read(gpa, io, dir);
     if (config.bits != 4) return error.UnsupportedLfmQuantization; // the experts' kernels read 4-bit tables
+    const host_embed = residency == .host;
+    if (host_embed and !supportsHostEmbedding(config.embed_bits)) return error.EmbeddingHostOffloadUnsupported;
     var w: Weights = .{ .gpa = gpa, .config = config };
     errdefer w.deinit();
     var ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
     defer ck.close();
     const h = c.hidden;
     const eb = config.embed_bits;
-    var stage = try DeviceBuffer.alloc(d, stageBytes(eb));
+    var stage = try DeviceBuffer.alloc(d, stageBytesFor(eb, if (host_embed) .host else .device));
     defer stage.free();
+    errdefer cuda.completion.drain(d, s, "LFM2-MoE weight loading did not drain before its staging or weights were freed");
     var x: Ctx = .{ .gpa = gpa, .w = &w, .d = d, .s = s, .k = k, .ck = &ck, .stage = stage };
-    w.embed_w = try x.tensor("model.embed_tokens.weight", .u32, &.{ c.vocab, h * @as(usize, eb) / 32 });
-    w.embed_s = try x.tensor("model.embed_tokens.scales", .bf16, &.{ c.vocab, h / 64 });
-    w.embed_b = try x.tensor("model.embed_tokens.biases", .bf16, &.{ c.vocab, h / 64 });
-    w.head = try x.linear(&.{"model.embed_tokens"}, &.{c.vocab}, h, eb);
+    if (host_embed) {
+        const words = try ck.expect("model.embed_tokens.weight", .u32, &.{ c.vocab, h * @as(usize, eb) / 32 });
+        const scales = try ck.expect("model.embed_tokens.scales", .bf16, &.{ c.vocab, h / 64 });
+        const biases = try ck.expect("model.embed_tokens.biases", .bf16, &.{ c.vocab, h / 64 });
+        const scales_at = align256(words.bytes.len);
+        const biases_at = align256(scales_at + scales.bytes.len);
+        const mapped = cuda.HostBuffer.allocMapped(d, biases_at + biases.bytes.len) catch |err| {
+            std.log.err("LFM2-MoE: mapped host embedding allocation failed ({s})", .{@errorName(err)});
+            return error.EmbeddingHostMappingUnavailable;
+        };
+        w.mapped_embed = mapped;
+        @memcpy(mapped.bytes[0..words.bytes.len], words.bytes);
+        @memcpy(mapped.bytes[scales_at..][0..scales.bytes.len], scales.bytes);
+        @memcpy(mapped.bytes[biases_at..][0..biases.bytes.len], biases.bytes);
+        const base = mapped.device() catch |err| {
+            std.log.err("LFM2-MoE: pinned embedding memory could not be mapped into the CUDA address space ({s})", .{@errorName(err)});
+            return error.EmbeddingHostMappingUnavailable;
+        };
+        w.embed_w = base;
+        w.embed_s = base + @as(u64, @intCast(scales_at));
+        w.embed_b = base + @as(u64, @intCast(biases_at));
+        w.head = .{ .raw = .{ .w = w.embed_w, .s = w.embed_s, .b = w.embed_b, .n = c.vocab, .k = h, .bits = eb } };
+        const tiled = AffineN.layout(c.vocab, h, eb);
+        const resident_bytes = words.bytes.len + scales.bytes.len + biases.bytes.len + tiled.words + 2 * tiled.scales;
+        std.log.info("lfm2_moe: {d}-bit tied embedding uses {d:.2} MiB pinned host memory; avoids {d:.2} MiB of device embedding/head tables", .{
+            eb,
+            @as(f64, @floatFromInt(mapped.bytes.len)) / (1 << 20),
+            @as(f64, @floatFromInt(resident_bytes)) / (1 << 20),
+        });
+    } else {
+        w.embed_w = try x.tensor("model.embed_tokens.weight", .u32, &.{ c.vocab, h * @as(usize, eb) / 32 });
+        w.embed_s = try x.tensor("model.embed_tokens.scales", .bf16, &.{ c.vocab, h / 64 });
+        w.embed_b = try x.tensor("model.embed_tokens.biases", .bf16, &.{ c.vocab, h / 64 });
+        w.head = try x.linear(&.{"model.embed_tokens"}, &.{c.vocab}, h, eb);
+    }
     w.final_norm = try x.tensor("model.embedding_norm.weight", .bf16, &.{h});
     const n = @min(layers orelse c.layers, c.layers);
     w.layers = try gpa.alloc(Layer, n);
@@ -233,7 +327,41 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.S
     return w;
 }
 
-test "the stage holds the 6-bit head's table and one expert table" {
+fn align256(n: usize) usize {
+    return (n + 255) & ~@as(usize, 255);
+}
+
+test "host residency supports packed embedding widths and sizes the expert stage" {
+    const experts = c.experts * c.moe_intermediate * (c.hidden / 2 + 2 * (c.hidden / 64) * 2);
+    const gate_up = 2 * c.intermediate * c.hidden / 2 + 4 * c.intermediate * (c.hidden / 64) * 2;
+    const largest = @max(experts, gate_up);
     try std.testing.expect(stageBytes(6) >= c.vocab * c.hidden * 6 / 8);
-    try std.testing.expect(stageBytes(4) >= c.experts * c.moe_intermediate * c.hidden / 2);
+    try std.testing.expect(stageBytes(4) >= largest);
+    try std.testing.expect(stageBytesFor(6, .host) >= largest);
+    try std.testing.expectEqual(stageBytesFor(6, .host), stageBytesFor(8, .host));
+    try std.testing.expect(stageBytesFor(6, .host) < stageBytes(6));
+    try std.testing.expect(stageBytesFor(8, .host) < stageBytes(8));
+    try std.testing.expect(!supportsHostEmbedding(4));
+    try std.testing.expect(supportsHostEmbedding(6));
+    try std.testing.expect(supportsHostEmbedding(8));
+}
+
+test "6- and 8-bit placement sizes match raw, mapped and tiled embedding representations" {
+    for ([_]u8{ 6, 8 }) |bits| {
+        const raw = rawEmbeddingBytes(bits);
+        const mapped = mappedEmbeddingBytes(bits);
+        try std.testing.expect(mapped >= raw);
+        try std.testing.expect(mapped - raw < 3 * 256);
+        try std.testing.expectEqual(raw, tiledEmbeddingBytes(bits));
+        try std.testing.expect(stageBytesFor(bits, .host) < stageBytes(bits));
+        const checkpoint: u64 = 1 << 30;
+        const host = try placementBytes(checkpoint, bits, .host);
+        try std.testing.expectEqual(checkpoint - @as(u64, @intCast(raw)), host.device_weights);
+        try std.testing.expectEqual(@as(u64, @intCast(stageBytesFor(bits, .host))), host.device_staging);
+        try std.testing.expectEqual(@as(u64, @intCast(mapped)), host.pinned_host);
+        const resident = try placementBytes(checkpoint, bits, .device);
+        try std.testing.expectEqual(checkpoint + @as(u64, @intCast(raw)), resident.device_weights);
+        try std.testing.expectEqual(@as(u64, @intCast(stageBytes(bits))), resident.device_staging);
+        try std.testing.expectEqual(@as(u64, 0), resident.pinned_host);
+    }
 }

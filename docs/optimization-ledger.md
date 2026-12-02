@@ -194,7 +194,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 38. Greedy readback | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | ? | ? | ? | ? |
 | 40. CPU KDA heads | n/a | n/a | n/a | done CPU, exact independent heads (Refs #1247) |
-| 41. Mapped host embeddings | ? | ? | ? | ? |
+| 41. Mapped host embeddings | yes | ? | ? | ? |
 | 42. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
 | 43. Small-row FP8 prompt tile | no | open [#5244] | no | no |

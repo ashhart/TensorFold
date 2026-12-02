@@ -54,6 +54,7 @@ pub const segments = @import("segments.zig");
 pub const grouped = @import("grouped.zig");
 pub const qlinear = @import("qlinear.zig");
 pub const volta_affine = @import("volta_affine.zig");
+pub const affine_chunks = @import("affine_chunks.zig");
 pub const w4a8 = @import("w4a8.zig");
 pub const norms = @import("norms.zig");
 pub const embed_rows = @import("embed_rows.zig");
@@ -132,6 +133,7 @@ test {
     _ = train_attn;
     _ = @import("memory.zig");
     _ = @import("host_wait.zig");
+    _ = @import("memory_release_test.zig");
     _ = @import("download_stage_test.zig");
     _ = memory_receipt;
     _ = @import("grouped.zig");

@@ -1,6 +1,7 @@
 //! Device memory and pinned host memory, each owned by one value; copies and fills, blocking or on a stream.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const abi = @import("abi.zig");
 const Driver = @import("driver.zig").Driver;
 const Error = @import("driver.zig").Error;
@@ -13,9 +14,32 @@ var host_bytes: std.atomic.Value(u64) = .init(0);
 var host_peak_bytes: std.atomic.Value(u64) = .init(0);
 var peak_bytes: std.atomic.Value(u64) = .init(0);
 var driver_allocs: std.atomic.Value(u64) = .init(0); // live DeviceBuffers from cuMemAlloc itself, not from a hook
+var release_failures: std.atomic.Value(u64) = .init(0);
 var counts_mutex: std.atomic.Mutex = .unlocked;
 var allocation_limit: ?u64 = null;
 var reserved_bytes: u64 = 0;
+
+pub const test_support = if (builtin.is_test) struct {
+    /// Restores the process-wide memory counters after a fault-injected test.
+    pub fn restoreUsage(snapshot: Usage) void {
+        lockCounts();
+        defer counts_mutex.unlock();
+        device_bytes.store(snapshot.device, .monotonic);
+        host_bytes.store(snapshot.host, .monotonic);
+        peak_bytes.store(snapshot.peak, .monotonic);
+        host_peak_bytes.store(snapshot.host_peak, .monotonic);
+        driver_allocs.store(snapshot.allocs, .monotonic);
+    }
+} else struct {};
+
+/// Number of CUDA allocation-release failures observed by this process.
+pub fn releaseFailureCount() u64 {
+    return release_failures.load(.monotonic);
+}
+
+fn noteReleaseFailure() void {
+    _ = release_failures.fetchAdd(1, .monotonic);
+}
 
 /// Caps DeviceBuffer plus pinned HostBuffer bytes (driver-private ones excluded); returns the previous limit.
 pub fn setAllocationLimit(limit: ?u64) Error!?u64 {
@@ -170,15 +194,27 @@ pub const DeviceBuffer = struct {
 
     pub fn free(self: *DeviceBuffer) void {
         if (!self.borrowed) {
+            var released = true;
             if (self.ptr != 0) {
                 if (self.owner) |h| {
-                    std.debug.assert(h.free(h.ctx, self.ptr));
+                    released = h.free(h.ctx, self.ptr);
+                    if (!released) {
+                        noteReleaseFailure();
+                        if (!builtin.is_test) std.log.err("retaining {d} device bytes in allocation accounting after allocator-hook release failed", .{self.len});
+                    }
                 } else {
-                    _ = self.d.api.cuMemFree_v2(self.ptr);
-                    _ = driver_allocs.fetchSub(1, .monotonic);
+                    const result = self.d.api.cuMemFree_v2(self.ptr);
+                    if (result == abi.success) {
+                        _ = driver_allocs.fetchSub(1, .monotonic);
+                    } else {
+                        noteReleaseFailure();
+                        self.d.check(result, "cuMemFree") catch {};
+                        if (!builtin.is_test) std.log.err("retaining {d} device bytes in allocation accounting after cuMemFree failed", .{self.len});
+                        released = false;
+                    }
                 }
             }
-            freed(&device_bytes, self.len);
+            if (released) freed(&device_bytes, self.len);
         }
         self.* = undefined;
     }
@@ -282,6 +318,7 @@ pub const HostBuffer = struct {
     pub fn device(self: HostBuffer) Error!abi.DevicePtr {
         var p: abi.DevicePtr = 0;
         try self.d.check(self.d.api.cuMemHostGetDevicePointer_v2(&p, self.bytes.ptr, 0), "cuMemHostGetDevicePointer");
+        if (p == 0) return error.Invalid;
         return p;
     }
 
@@ -297,8 +334,16 @@ pub const HostBuffer = struct {
     }
 
     pub fn free(self: *HostBuffer) void {
-        _ = self.d.api.cuMemFreeHost(self.bytes.ptr);
-        freed(&host_bytes, self.bytes.len);
+        const bytes = self.bytes.len;
+        const result = self.d.api.cuMemFreeHost(self.bytes.ptr);
+        if (result == abi.success) {
+            freed(&host_bytes, bytes);
+        } else {
+            // Keep the bytes charged; a failed free may follow an async error and must not be retried.
+            noteReleaseFailure();
+            self.d.check(result, "cuMemFreeHost") catch {};
+            if (!builtin.is_test) std.log.err("retaining {d} pinned-host bytes in allocation accounting after cuMemFreeHost failed", .{bytes});
+        }
         self.* = undefined;
     }
 
@@ -318,34 +363,6 @@ test "usage counts held bytes and the device peak" {
     try std.testing.expectEqual(before.device + 1000, after.peak);
     try std.testing.expectEqual(before.device, usage(true).peak);
     freed(&host_bytes, 24);
-}
-
-test "freeing a borrowed span leaves the driver and the counts alone" {
-    const before = usage(false);
-    var b: DeviceBuffer = .{ .d = undefined, .ptr = 0x1000, .len = 4096, .borrowed = true };
-    b.free();
-    try std.testing.expectEqual(before.device, usage(false).device);
-}
-
-test "a buffer the hook owns is freed by the hook, never by the driver" {
-    const Owner = struct {
-        var frees: u32 = 0;
-        fn alloc(_: *anyopaque, _: usize) ?abi.DevicePtr {
-            return 0x2000;
-        }
-        fn free(_: *anyopaque, p: abi.DevicePtr) bool {
-            frees += 1;
-            return p == 0x2000;
-        }
-    };
-    var ctx: u8 = 0;
-    setHook(.{ .ctx = &ctx, .alloc = Owner.alloc, .free = Owner.free });
-    defer setHook(null);
-    var b = try DeviceBuffer.alloc(undefined, 4096);
-    b.free();
-    var c: DeviceBuffer = .{ .d = undefined, .ptr = 0x3000, .len = 64, .borrowed = true };
-    c.free();
-    try std.testing.expectEqual(@as(u32, 1), Owner.frees);
 }
 
 test "the driver allocation count follows cuMemAlloc and cuMemFree, not a hook's or a borrowed span's" {
@@ -571,30 +588,4 @@ pub fn releaseRetainedHost(bytes: usize) void {
 /// Counts pinned bytes the driver allocated directly (a download's bounce), so `usage` and the limit see them.
 pub fn retainHost(bytes: usize) void {
     held(&host_bytes, bytes);
-}
-
-test "Failure boundaries: a buffer keeps its allocation hook when the installed hook changes" {
-    const Owner = struct {
-        freed: usize = 0,
-        fn alloc(_: *anyopaque, _: usize) ?abi.DevicePtr {
-            return 0x2000;
-        }
-        fn free(ctx: *anyopaque, _: abi.DevicePtr) bool {
-            const o: *@This() = @ptrCast(@alignCast(ctx));
-            o.freed += 1;
-            return true;
-        }
-        fn hook(o: *@This()) Hook {
-            return .{ .ctx = o, .alloc = alloc, .free = free };
-        }
-    };
-    var first: Owner = .{};
-    var second: Owner = .{};
-    setHook(first.hook());
-    defer setHook(null);
-    var b = try DeviceBuffer.alloc(undefined, 64);
-    setHook(second.hook());
-    b.free();
-    try std.testing.expectEqual(@as(usize, 1), first.freed);
-    try std.testing.expectEqual(@as(usize, 0), second.freed);
 }
