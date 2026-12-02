@@ -203,6 +203,10 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const http = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"tool visibility HTTP:"} }));
     http.has_side_effects = true;
     b.step("test-tool-visibility-http-host", "Rejected tool envelopes survive actual chat JSON and SSE replies").dependOn(&http.step);
+    const glm_commit = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"GLM commit:"} }));
+    b.step("test-tool-glm-commit-host", "GLM envelope commitment, whole/SSE parity and kept counters without a socket").dependOn(&glm_commit.step);
+    const stream_regressions = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "tool_glm_stream_test.", "tool_stream_test.", "tool_cut_test.", "tool_json_cut_routes_test.", "tool_dsml_stream_test." } }));
+    b.step("test-tool-stream-regressions-host", "Tool delta, GLM, DSML and length-cut regressions without devices").dependOn(&stream_regressions.step);
     const finish = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"tool finish:"} }));
     b.step("test-tool-finish-host", "A capped tool reply's finish_reason, whole and streamed, without devices").dependOn(&finish.step);
     const windows = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "Nemotron window:", "model discovery", "thinking reserve" } }));
