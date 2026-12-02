@@ -148,6 +148,8 @@ pub const Cap = struct {
     pub const storage_buffer_16bit_access: u32 = 4433;
     pub const storage_buffer_8bit_access: u32 = 4448;
     pub const bfloat16_type_khr: u32 = 5116;
+    pub const bfloat16_dot_product_khr: u32 = 5117;
+    pub const bfloat16_coop_mat_khr: u32 = 5118;
     pub const vulkan_memory_model: u32 = 5345;
     pub const vulkan_memory_model_device_scope: u32 = 5346;
     pub const physical_storage_buffer_addresses: u32 = 5347;
@@ -601,6 +603,10 @@ pub const Builder = struct {
         return self.typeVec(self.typeF16(), 4);
     }
 
+    pub fn typeV2Bf16(self: *Builder) u32 {
+        return self.typeVec(self.typeBf16(), 2);
+    }
+
     pub fn typeArray(self: *Builder, elem_ty: u32, count: u32) u32 {
         return self.typeArrayStrided(elem_ty, count, 0);
     }
@@ -643,6 +649,10 @@ pub const Builder = struct {
         if (self.coop_mat_types.get(key)) |id| return id;
         self.addCap(Cap.cooperative_matrix_khr);
         self.addExt("SPV_KHR_cooperative_matrix");
+        if (elem_ty != 0 and elem_ty == self.t_bf16) {
+            self.addCap(Cap.bfloat16_coop_mat_khr);
+            self.addExt("SPV_KHR_bfloat16");
+        }
         const c_scope = self.constU32(scope);
         const c_rows = self.constU32(rows);
         const c_cols = self.constU32(cols);
@@ -793,6 +803,8 @@ pub const Builder = struct {
         const elem_ty = self.coop_mat_elem.get(mat_ty) orelse self.typeF32();
         const zero_scalar = if (elem_ty == self.t_f16)
             self.constF16Bits(0)
+        else if (elem_ty != 0 and elem_ty == self.t_bf16)
+            self.constNull(self.t_bf16)
         else if (elem_ty == self.t_i32)
             self.constI32(0)
         else if (elem_ty == self.t_u32)
@@ -973,7 +985,7 @@ pub const Builder = struct {
     // PhysicalStorageBuffer wrapper struct cache for aligned raw 64-bit pointer loads/stores
     fn ensurePsbWrap(self: *Builder, elem_ty: u32) PsbWrap {
         if (self.psb_wraps.get(elem_ty)) |w| return w;
-        if (elem_ty == self.t_f16 or elem_ty == self.t_u16 or elem_ty == self.t_i16) {
+        if (elem_ty == self.t_f16 or (elem_ty != 0 and elem_ty == self.t_bf16) or elem_ty == self.t_u16 or elem_ty == self.t_i16) {
             self.addCap(Cap.storage_buffer_16bit_access);
             self.addExt("SPV_KHR_16bit_storage");
         } else if (elem_ty == self.t_u8) {
@@ -996,7 +1008,7 @@ pub const Builder = struct {
     pub fn psbArrayElemPtr(self: *Builder, elem_ty: u32, elem_stride_bytes: u32, base_addr_u64: u32, elem_idx_u32: u32) u32 {
         const key = PsbArrKey{ .elem_ty = elem_ty, .stride = elem_stride_bytes };
         const w = self.psb_arr_wraps.get(key) orelse blk: {
-            if (elem_ty == self.t_f16 or elem_ty == self.t_u16 or elem_ty == self.t_i16) {
+            if (elem_ty == self.t_f16 or (elem_ty != 0 and elem_ty == self.t_bf16) or elem_ty == self.t_u16 or elem_ty == self.t_i16) {
                 self.addCap(Cap.storage_buffer_16bit_access);
                 self.addExt("SPV_KHR_16bit_storage");
             }
@@ -1031,7 +1043,8 @@ pub const Builder = struct {
         const fptr = self.allocId();
         self.emitInst(&self.body, Op.access_chain, &.{ w.ptr_elem_ty, fptr, sptr, c0 });
         const val = self.allocId();
-        const mem_ops: u32 = if (nontemporal) (MemoryOperands.aligned | MemoryOperands.nontemporal) else MemoryOperands.aligned;
+        const base_ops: u32 = MemoryOperands.aligned | MemoryOperands.non_private_pointer;
+        const mem_ops: u32 = if (nontemporal) (base_ops | MemoryOperands.nontemporal) else base_ops;
         self.emitInst(&self.body, Op.load, &.{ elem_ty, val, fptr, mem_ops, alignment });
         return val;
     }
@@ -1063,7 +1076,7 @@ pub const Builder = struct {
         const c0 = self.constI32(0);
         const fptr = self.allocId();
         self.emitInst(&self.body, Op.access_chain, &.{ w.ptr_elem_ty, fptr, sptr, c0 });
-        self.emitInst(&self.body, Op.store, &.{ fptr, val, MemoryOperands.aligned, alignment });
+        self.emitInst(&self.body, Op.store, &.{ fptr, val, MemoryOperands.aligned | MemoryOperands.non_private_pointer, alignment });
     }
 
     pub fn loadU8(self: *Builder, addr_u64: u32) u32 {
@@ -1331,13 +1344,13 @@ pub const Builder = struct {
         const elem_ty = self.wg_elem_types.get(arr_var) orelse self.typeF32();
         const ptr = self.workgroupElemPtr(arr_var, idx_u32);
         const val = self.allocId();
-        self.emitInst(&self.body, Op.load, &.{ elem_ty, val, ptr });
+        self.emitInst(&self.body, Op.load, &.{ elem_ty, val, ptr, MemoryOperands.non_private_pointer });
         return val;
     }
 
     pub fn storeWorkgroup(self: *Builder, arr_var: u32, idx_u32: u32, val: u32) void {
         const ptr = self.workgroupElemPtr(arr_var, idx_u32);
-        self.emitInst(&self.body, Op.store, &.{ ptr, val });
+        self.emitInst(&self.body, Op.store, &.{ ptr, val, MemoryOperands.non_private_pointer });
     }
 
     pub fn workgroupBarrier(self: *Builder) void {
@@ -2042,25 +2055,25 @@ pub const Builder = struct {
     pub fn coopMatLoad(self: *Builder, mat_ty: u32, ptr: u32, stride_u32: u32, layout: u32) u32 {
         const c_layout = self.constU32(layout);
         const id = self.allocId();
-        self.emitInst(&self.body, Op.coop_mat_load_khr, &.{ mat_ty, id, ptr, c_layout, stride_u32 });
+        self.emitInst(&self.body, Op.coop_mat_load_khr, &.{ mat_ty, id, ptr, c_layout, stride_u32, MemoryOperands.non_private_pointer });
         return id;
     }
 
     pub fn coopMatLoadAligned(self: *Builder, mat_ty: u32, ptr: u32, stride_u32: u32, layout: u32, alignment: u32) u32 {
         const c_layout = self.constU32(layout);
         const id = self.allocId();
-        self.emitInst(&self.body, Op.coop_mat_load_khr, &.{ mat_ty, id, ptr, c_layout, stride_u32, MemoryOperands.aligned, alignment });
+        self.emitInst(&self.body, Op.coop_mat_load_khr, &.{ mat_ty, id, ptr, c_layout, stride_u32, MemoryOperands.aligned | MemoryOperands.non_private_pointer, alignment });
         return id;
     }
 
     pub fn coopMatStore(self: *Builder, ptr: u32, obj: u32, stride_u32: u32, layout: u32) void {
         const c_layout = self.constU32(layout);
-        self.emitInst(&self.body, Op.coop_mat_store_khr, &.{ ptr, obj, c_layout, stride_u32 });
+        self.emitInst(&self.body, Op.coop_mat_store_khr, &.{ ptr, obj, c_layout, stride_u32, MemoryOperands.non_private_pointer });
     }
 
     pub fn coopMatStoreAligned(self: *Builder, ptr: u32, obj: u32, stride_u32: u32, layout: u32, alignment: u32) void {
         const c_layout = self.constU32(layout);
-        self.emitInst(&self.body, Op.coop_mat_store_khr, &.{ ptr, obj, c_layout, stride_u32, MemoryOperands.aligned, alignment });
+        self.emitInst(&self.body, Op.coop_mat_store_khr, &.{ ptr, obj, c_layout, stride_u32, MemoryOperands.aligned | MemoryOperands.non_private_pointer, alignment });
     }
 
     pub fn coopMatMulAdd(self: *Builder, res_ty: u32, a: u32, b: u32, c: u32, operands: u32) u32 {
@@ -2324,4 +2337,65 @@ test "spv builder atomicFAddF32 and subgroupBarrier" {
     try std.testing.expect(saw_dev_scope_cap);
     try std.testing.expect(saw_atomic_op);
     try std.testing.expect(saw_barrier_op);
+}
+
+test "spv builder emits NonPrivatePointer on PSB, workgroup, and native bf16 coopMat" {
+    const a = std.testing.allocator;
+    var b = Builder.init(a, 32, 4, 1);
+    defer b.deinit();
+
+    const tbf16 = b.typeBf16();
+    const tf32 = b.typeF32();
+    const sh_a = b.declareWorkgroupArray(tbf16, 16 * 16);
+    const sh_c = b.declareWorkgroupArray(tf32, 16 * 16);
+    const mat_a = b.typeCoopMat(tbf16, Scope.subgroup, 16, 16, CoopMatUse.matrix_a);
+    const mat_b = b.typeCoopMat(tbf16, Scope.subgroup, 16, 16, CoopMatUse.matrix_b);
+    const mat_c = b.typeCoopMat(tf32, Scope.subgroup, 16, 16, CoopMatUse.accumulator);
+
+    const src = b.loadSlot(0);
+    const dst = b.loadSlot(1);
+    const lid = b.localIdX();
+    const raw = b.loadU16(b.addrU16(src, lid));
+    b.storeWorkgroup(sh_a, lid, b.bitcast(tbf16, raw));
+    b.workgroupBarrier();
+
+    const ptr_a = b.workgroupElemPtr(sh_a, b.constU32(0));
+    const ptr_c = b.workgroupElemPtr(sh_c, b.constU32(0));
+    const ma = b.coopMatLoad(mat_a, ptr_a, b.constU32(16), CoopMatLayout.row_major);
+    const mb = b.coopMatLoad(mat_b, ptr_a, b.constU32(16), CoopMatLayout.col_major);
+    const mc = b.coopMatMulAdd(mat_c, ma, mb, b.coopMatConstantZero(mat_c), CoopMatOperands.none);
+    b.coopMatStore(ptr_c, mc, b.constU32(16), CoopMatLayout.row_major);
+    b.workgroupBarrier();
+    b.storeF32(b.addrF32(dst, lid), b.loadWorkgroup(sh_c, lid));
+
+    const words = try b.finish();
+    defer a.free(words);
+    try validateModule(words);
+
+    var saw_bf16_type = false;
+    var saw_bf16_cm = false;
+    var coop_loads: u32 = 0;
+    var coop_stores: u32 = 0;
+    var pos: usize = 5;
+    while (pos < words.len) {
+        const wc: usize = words[pos] >> 16;
+        const op: u16 = @truncate(words[pos]);
+        if (op == Op.capability and wc >= 2) {
+            if (words[pos + 1] == Cap.bfloat16_type_khr) saw_bf16_type = true;
+            if (words[pos + 1] == Cap.bfloat16_coop_mat_khr) saw_bf16_cm = true;
+        } else if (op == Op.coop_mat_load_khr) {
+            coop_loads += 1;
+            try std.testing.expect(wc >= 7);
+            try std.testing.expect((words[pos + 6] & MemoryOperands.non_private_pointer) != 0);
+        } else if (op == Op.coop_mat_store_khr) {
+            coop_stores += 1;
+            try std.testing.expect(wc >= 6);
+            try std.testing.expect((words[pos + 5] & MemoryOperands.non_private_pointer) != 0);
+        }
+        pos += wc;
+    }
+    try std.testing.expect(saw_bf16_type);
+    try std.testing.expect(saw_bf16_cm);
+    try std.testing.expectEqual(@as(u32, 2), coop_loads);
+    try std.testing.expectEqual(@as(u32, 1), coop_stores);
 }

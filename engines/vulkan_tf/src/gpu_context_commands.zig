@@ -16,8 +16,11 @@ pub const Methods = struct {
             self.waitIdle() catch {};
         }
         var need_cmd_qreset = self.queries_need_cmd_reset;
+        var reset_ok = true;
         if (self.waited_tick == self.tick) {
-            _ = self.dev.resetCommandPool(self.device, self.cmd_pool, 0);
+            if (self.cmd_used > 0) {
+                reset_ok = self.dev.resetCommandPool(self.device, self.cmd_pool, 0) == vk.VK_SUCCESS;
+            }
             self.cmd_used = 0;
             self.constants_bump = 0;
             if (self.queries_dirty) {
@@ -28,6 +31,9 @@ pub const Methods = struct {
                     need_cmd_qreset = true;
                 }
             }
+        }
+        if (!reset_ok or self.cmd_used >= max_cmd_buffers) {
+            return .{ .ctx = self, .handle = self.cmd_buffers[0], .failed = true };
         }
         const cb = self.cmd_buffers[self.cmd_used];
         self.cmd_used += 1;
@@ -42,6 +48,29 @@ pub const Methods = struct {
             self.queries_dirty = false;
         }
         return .{ .ctx = self, .handle = cb, .failed = !ok };
+    }
+
+    // Prime and reset the compute command pool during init so driver-internal pool/channel
+    // state is initialized before Model.init and the first vkCmdDispatch.
+    pub fn primeCommandPool(self: *Context) Error!void {
+        if (self.dev.resetCommandPool(self.device, self.cmd_pool, 0) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        const cb = self.cmd_buffers[0];
+        const begin_info = vk.VkCommandBufferBeginInfo{
+            .flags = vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        if (self.dev.beginCommandBuffer(cb, &begin_info) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        const cmd_buf = CommandBuffer{ .ctx = self, .handle = cb, .failed = false };
+        cmd_buf.commit() catch return error.InitFailed;
+        self.waitIdle() catch return error.InitFailed;
+        if (self.dev.resetCommandPool(self.device, self.cmd_pool, 0) != vk.VK_SUCCESS) {
+            return error.InitFailed;
+        }
+        self.cmd_used = 0;
+        self.constants_bump = 0;
     }
 
     pub fn waitIdle(self: *Context) Error!void {
