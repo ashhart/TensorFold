@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 on Metal: one-row decode at 8K-64K context computes its attention states in parallel and folds them in a fixed order; tokens unchanged, one-stream decode at 16K up from 12 to 31 tok/s on M5 Ultra.
+
 - Tests: the Inkling 2 Mini Metal gpu_tokens ring-boundary test runs the GPU flight path it checks again, with the drafted runs on their own backend (#5896, part of #5814).
 
 - `engines/vulkan_tf`: serves Amazon Ergo, with TFQ trellis kernels for its mixed-rate MoE experts.
