@@ -151,7 +151,8 @@ def test_10_load_sweeps_of_different_suites_are_not_compared():
 
 def test_11_a_stopped_attempt_finishing_late_leaves_the_new_one_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(pull, "cache_root", lambda: tmp_path)
-    monkeypatch.setattr(pull, "command", lambda repo: [sys.executable, "-c", "import time; time.sleep(30)"])
+    monkeypatch.setattr(pull, "_snapshot", lambda repo: ("a" * 40, 0))
+    monkeypatch.setattr(pull, "command", lambda repo, revision: [sys.executable, "-c", "import time; time.sleep(30)"])
     dl = pull.Downloads()
     first = dl.start("org/name")
     assert dl.cancel("org/name")
