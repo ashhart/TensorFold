@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `--learn`: servers sharing one learned directory take turns writing it instead of tearing its index, and an index from another format version stops startup with its directory named and its files kept. Stop strings of emoji or CJK characters are now caught when a tokenizer spells them one byte per token.
+
 - `serve --confidential` refuses `BRAVE_SEARCH_API_KEY` in the environment, like the variables it already names, and on Windows checkpoint and cache paths of 260 characters or more now open through the `\\?\` long form instead of failing as file not found. The run guide says to pass API keys by file or environment on shared machines.
 
 - Checkpoint loading: TFQ3 and TFQ5 files whose records partly share weight words, scales or row-block tables are refused at load, while exact shared copies still load; empty TFQ4 dense shards and MiniMax fc cuts that are not whole 64-input groups are refused too. Checkpoints that load give the same tokens as before.
