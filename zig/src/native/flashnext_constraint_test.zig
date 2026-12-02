@@ -201,7 +201,7 @@ const Constrained = struct {
     }
 };
 
-test "Flash Next constraint: strict replies keep and resume their own states, and the driver's cache stays untouched" {
+test "Flash Next constraint: an own store (image prompts) keeps and resumes its states, and the driver's stays untouched" {
     const old = lanes.grammar_fake.install();
     defer _ = lanes.grammar.swapLibrary(old);
     var compiler = lanes.grammar_fake.compiler();
@@ -261,7 +261,7 @@ fn fourRows(_: void, at: u32, end: u32) u32 {
     return @min(4, end - at);
 }
 
-test "Flash Next constraint: a strict request with no chunk starts, as Flash Next's server sends it, resumes at the backend's cuts" {
+test "Flash Next constraint: an own store resumes a request with no chunk starts, as the server sends it, at the backend's cuts" {
     const old = lanes.grammar_fake.install();
     defer _ = lanes.grammar.swapLibrary(old);
     var compiler = lanes.grammar_fake.compiler();
@@ -331,6 +331,74 @@ test "Flash Next constraint: strict replies' chunk starts are where an uncached 
     try std.testing.expectEqual(@as(usize, 0), whole.chunks.len);
     try std.testing.expectEqual(named.chunks.ptr, (try run.planned(a, &named, &store, {}, fourRows)).chunks.ptr);
     try std.testing.expectEqual(@as(usize, 0), (try run.planned(a, &.{ .prompt = &prompt, .max_tokens = 1 }, null, {}, fourRows)).chunks.len);
+}
+
+test "Flash Next constraint: strict text replies keep and resume in the ordinary store, and a plain reply's state serves them" {
+    const old = lanes.grammar_fake.install();
+    defer _ = lanes.grammar.swapLibrary(old);
+    var compiler = lanes.grammar_fake.compiler();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    // the request as the server sends it: no chunk starts; the history ends before the generation prompt
+    const sent: api.Request = .{ .prompt = &prompt, .history_len = 8, .max_tokens = 24, .structure = .{ .kind = .json, .compiler = &compiler } };
+    for ([_]bool{ false, true }) |plain_first| {
+        var target: lanes.fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        Constrained.fake = &target;
+        var probe: CacheProbe = .{ .target = &target };
+        // the ordinary store's rules (flashnext_host.zig): any row, warm passes kept
+        var ordinary = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .lookahead = 1, .chunk = 1, .warm = .on }, 1 << 20);
+        defer ordinary.deinit();
+        if (plain_first) { // a plain reply's pass kept its state at 4
+            var early = try lanes.Stream.init(a, .{ .id = "plain", .prompt = prompt[0..4], .max_new = 1 });
+            defer early.deinit(a);
+            try target.backend().prefill(&early);
+            defer target.backend().release(&early);
+            try std.testing.expect(ordinary.keep(&prompt, 4, &early, &.{}, &.{}));
+        }
+        var slot: ?*run.Cache = null;
+        defer if (slot) |c| c.deinit();
+        var cached: [2]u32 = undefined;
+        var tokens: [2][]u32 = undefined;
+        for (&cached, &tokens, 1..) |*c, *t, id| {
+            const picked = try run.pick(a, &slot, &ordinary, &sent, &Constrained.vtable, &target);
+            defer run.done(picked, &ordinary);
+            try std.testing.expect(picked.shared and picked.store == &ordinary);
+            var box: Box = .{};
+            defer box.tokens.deinit(a);
+            const f = try run.run(a, io, target.backend(), facts, .{ .lanes = 1, .structures = true }, picked.store, id, &sent, box.hooks());
+            try std.testing.expectEqual(api.Reason.length, f.reason);
+            c.* = box.cached;
+            t.* = try a.dupe(u32, box.tokens.items);
+        }
+        defer for (tokens) |t| a.free(t);
+        try std.testing.expectEqual(@as(u32, if (plain_first) 4 else 0), cached[0]);
+        try std.testing.expectEqual(@as(u64, 1 << 20), ordinary.budget); // its states hold none of the ordinary room
+        try std.testing.expectEqualSlices(u32, tokens[0], tokens[1]);
+        try std.testing.expect(slot == null); // no store of its own
+        try std.testing.expect(ordinary.counts.hits >= 1 and ordinary.counts.kept >= 1); // strict lookups and keeps
+    }
+}
+
+test "Flash Next constraint: an image prompt's strict reply keeps its own store, and none without the ordinary one" {
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    Constrained.fake = &target;
+    var probe: CacheProbe = .{ .target = &target };
+    var ordinary = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .lookahead = 1, .chunk = 1, .warm = .on }, 1 << 20);
+    defer ordinary.deinit();
+    var slot: ?*run.Cache = null;
+    defer if (slot) |c| c.deinit();
+    const pixels = [_]f32{0};
+    const image: api.Image = .{ .pixels = &pixels, .gh = 1, .gw = 1, .at = 1, .tokens = 1 };
+    const prompt = [_]u32{ 1, 2, 3, 4 };
+    const pictured: api.Request = .{ .prompt = &prompt, .images = &.{image}, .max_tokens = 1 };
+    const picked = try run.pick(a, &slot, &ordinary, &pictured, &Constrained.vtable, &target);
+    try std.testing.expect(!picked.shared and picked.own == slot.? and picked.store == &slot.?.store);
+    run.done(picked, &ordinary);
+    try std.testing.expectEqual(ordinary.budget, @as(u64, 1 << 20)); // its states leave the ordinary store all the room
+    const text: api.Request = .{ .prompt = &prompt, .max_tokens = 1 };
+    const none = try run.pick(a, &slot, null, &text, &Constrained.vtable, &target);
+    try std.testing.expect(none.store == null and !none.shared);
 }
 
 test "Flash Next constraint: a host that keeps no prompt states gives strict replies none" {
