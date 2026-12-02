@@ -23,3 +23,19 @@ pub const cuda_134 = [_]registry.Override{
     .{ .name = "embed_rows bh_embed_lookup_short", .usage = .{ .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 32, .static = 0, .bound = 128 }, .{ .regs = 32, .static = 0, .bound = 128 } } },
     .{ .name = "embed_rows bh_embed_restore", .usage = .{ .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 32, .static = 0, .bound = 128 }, .{ .regs = 32, .static = 0, .bound = 128 } } },
 };
+
+/// Add this codec's measured overrides to the matching compiler release, preserving every other launch.
+pub fn withCompilerSets(comptime base: anytype) [base.len + 1]registry.CudaSet {
+    var sets = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 1 }, .usage = &cuda_131 }} ++ base;
+    for (base, 1..) |set, i| {
+        if (set.release.major != 13) continue;
+        const extra: []const registry.Override = switch (set.release.minor) {
+            2 => &cuda_132,
+            3 => &cuda_133,
+            4 => &cuda_134,
+            else => continue,
+        };
+        sets[i].usage = &(set.usage[0..set.usage.len].* ++ extra[0..extra.len].*);
+    }
+    return sets;
+}

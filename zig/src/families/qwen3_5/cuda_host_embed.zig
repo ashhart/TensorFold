@@ -58,15 +58,20 @@ fn autoRoomUnknown(fit: Fit) bool {
 }
 
 /// The engine's arena of weights and scratch rows, with any host memory for the embedding rows made first.
-pub fn arena(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit, saved: usize) !cuda.DeviceBuffer {
+pub fn arena(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit) !cuda.DeviceBuffer {
     e.host_embed = null;
     errdefer if (e.host_embed) |*h| h.free();
+    const bytehinge = @import("cuda_bytehinge.zig");
+    e.embed_plan = try bytehinge.Plan.init(e.gpa, e.g, ck, if (fit) |f| f.residency == .host else false);
+    errdefer bytehinge.Plan.release(e.gpa, &e.embed_plan);
+    const saved = if (e.embed_plan) |p| bytehinge.raw_bytes - p.bytes() else 0;
     const bytes = try measure(e, io, ctx, ck, fit, saved);
     return cuda.DeviceBuffer.alloc(e.d, bytes);
 }
 
 /// The arena and the host memory `arena` made.
 pub fn release(e: anytype) void {
+    @import("cuda_bytehinge.zig").Plan.release(e.gpa, &e.embed_plan);
     e.arena.free();
     if (e.host_embed) |*h| h.free();
 }
