@@ -685,6 +685,7 @@ reports the setting's own value, does not count as logging.
 | `TF_INK_DRAFT_FLOOR` | release, tool, test | other |
 | `TF_INK_DRAFT_MAX_LANES` | release, tool, test | other |
 | `TF_INK_FAST_PROFILE` | release, tool, test | other |
+| `TF_INK_PROMPT_ROWS` | release, tool, test | other |
 | `TF_INK_SHARED_DRAFTS` | release, tool, test | other |
 | `TF_INK_STAGE_MS` | release, tool, test | logs |
 | `TF_INK_STAGE_MS_PREFILL` | release, tool, test | logs |

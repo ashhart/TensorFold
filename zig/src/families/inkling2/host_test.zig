@@ -39,4 +39,5 @@ test {
     _ = @import("exl3_swiglu_rot_test.zig");
     _ = @import("attention_prep_fuse_test.zig");
     _ = @import("decode_600_test.zig");
+    _ = @import("prefill_chunks_test.zig");
 }

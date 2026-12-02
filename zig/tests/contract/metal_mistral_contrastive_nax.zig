@@ -24,10 +24,60 @@ pub fn replaceOnce(a: std.mem.Allocator, src: []const u8, needle: []const u8, re
     return std.mem.replaceOwned(u8, a, src, needle, repl);
 }
 
+const MatvecArgs = extern struct { rows: u32, n: u32, k: u32, ldy: u32 };
+
 pub const GemmProbe = struct {
+    pub const Kind = enum {
+        nax,
+        mv_1,
+        mv_2,
+        mv_4,
+        mv_8,
+        mv_16,
+        mv_32,
+
+        pub fn label(k: Kind) []const u8 {
+            return switch (k) {
+                .nax => "mistral_contrastive gemm mc_gemm_bf16",
+                .mv_1 => "mistral_contrastive ops mc_matvec_1",
+                .mv_2 => "mistral_contrastive ops mc_matvec_2",
+                .mv_4 => "mistral_contrastive ops mc_matvec_4",
+                .mv_8 => "mistral_contrastive ops mc_matvec_8",
+                .mv_16 => "mistral_contrastive ops mc_matvec_16",
+                .mv_32 => "mistral_contrastive ops mc_matvec_32",
+            };
+        }
+
+        pub fn fnName(k: Kind) [:0]const u8 {
+            return switch (k) {
+                .nax => mc.gemm_name,
+                .mv_1 => "mc_matvec_1",
+                .mv_2 => "mc_matvec_2",
+                .mv_4 => "mc_matvec_4",
+                .mv_8 => "mc_matvec_8",
+                .mv_16 => "mc_matvec_16",
+                .mv_32 => "mc_matvec_32",
+            };
+        }
+
+        pub fn capRows(k: Kind) u32 {
+            return switch (k) {
+                .nax => 0,
+                .mv_1 => 1,
+                .mv_2 => 2,
+                .mv_4 => 4,
+                .mv_8 => 8,
+                .mv_16 => 16,
+                .mv_32 => 32,
+            };
+        }
+    };
+
     a: std.mem.Allocator,
     rig: rig_.Rig,
     pipe: mtl.Pipeline,
+    kind: Kind,
+    served_buf: [2]c.Shape = undefined,
     shape: c.Shape = .{ .rows = 0, .n = 0, .k = 0 },
     A: []u16 = &.{},
     B: []u16 = &.{},
@@ -35,12 +85,21 @@ pub const GemmProbe = struct {
     br: rig_.Ref = undefined,
     out: rig_.Ref = undefined,
 
-    pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue) !GemmProbe {
-        const src = try mc.gemmSource(device, a);
+    pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kind: Kind) !GemmProbe {
+        const src = if (kind == .nax) try mc.gemmSource(device, a) else try a.dupe(u8, mc.opsSource());
         defer a.free(src);
-        const lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
+        var opts = mtl.CompileOptions.mlx();
+        if (kind != .nax) opts.math_functions = .precise;
+        const lib = try mtl.Library.fromSource(device, src, opts);
         defer lib.deinit();
-        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .pipe = try mtl.Pipeline.init(device, lib, mc.gemm_name, false) };
+        const r = kind.capRows();
+        const served_buf: [2]c.Shape = if (kind == .nax)
+            .{ .{ .rows = 1, .n = 128, .k = 588 }, .{ .rows = 17, .n = 1024, .k = 1024 } }
+        else if (r == 1)
+            .{ .{ .rows = 1, .n = 32, .k = 512 }, .{ .rows = 1, .n = 64, .k = 512 } }
+        else
+            .{ .{ .rows = r - 1, .n = 32, .k = 512 }, .{ .rows = r, .n = 64, .k = 512 } };
+        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .pipe = try mtl.Pipeline.init(device, lib, kind.fnName(), false), .kind = kind, .served_buf = served_buf };
     }
 
     pub fn deinit(p: *GemmProbe) void {
@@ -62,13 +121,14 @@ pub const GemmProbe = struct {
             .ctx = p,
             .vt = &vt,
             .spec = .{
-                .name = "mistral_contrastive gemm mc_gemm_bf16",
+                .name = p.kind.label(),
                 .accum = .f32,
                 .depth = depthK,
                 .ops = 0,
                 .mids = 0,
                 .out = .bf16,
-                .served = &.{ .{ .rows = 1, .n = 128, .k = 588 }, .{ .rows = 17, .n = 1024, .k = 1024 }, .{ .rows = 33, .n = 256, .k = 588 } },
+                .tiles = if (p.kind == .nax) .{ .{}, .{}, .{} } else .{ .{ .size = p.kind.capRows(), .step = 1, .min = 1 }, .{ .size = 8, .step = 1, .min = 1 }, .{ .size = 1024, .step = 256, .min = 256 } },
+                .served = if (p.kind == .nax) &.{ .{ .rows = 1, .n = 128, .k = 588 }, .{ .rows = 17, .n = 1024, .k = 1024 }, .{ .rows = 33, .n = 256, .k = 588 } } else &p.served_buf,
                 .sums = .{ .f16 = 50, .bf16 = 50, .exact = true, .why = "tensor-unit fp32 accumulation preserves cancellation" },
             },
         };
@@ -116,17 +176,31 @@ pub const GemmProbe = struct {
         const m = p.shape.rows;
         const n = p.shape.n;
         const k = p.shape.k;
-        const tn = (n + 127) / 128;
-        const tm = (m + 63) / 64;
-        var params: [16]i32 = @splat(0);
-        const vals = [_]usize{ m, n, k, k, k, n, tn, tm, 0, k / 256, 0, 0, 0, 0, 0 };
-        for (vals, 0..) |v, idx| params[idx] = @intCast(v);
         e.setPipeline(p.pipe);
         e.setBuffer(p.ar.buf, p.ar.off, 0);
         e.setBuffer(p.br.buf, p.br.off, 1);
-        e.setBytes(std.mem.asBytes(&params), 2);
         e.setBuffer(p.out.buf, p.out.off, 3);
-        e.dispatchGroups(mtl.Size.of(tn, tm, 1), mtl.Size.of(32, 4, 2));
+        if (p.kind == .nax) {
+            const tn = (n + 127) / 128;
+            const tm = (m + 63) / 64;
+            var params: [16]i32 = @splat(0);
+            const vals = [_]usize{ m, n, k, k, k, n, tn, tm, 0, k / 256, 0, 0, 0, 0, 0 };
+            for (vals, 0..) |v, idx| params[idx] = @intCast(v);
+            e.setBytes(std.mem.asBytes(&params), 2);
+            e.dispatchGroups(mtl.Size.of(tn, tm, 1), mtl.Size.of(32, 4, 2));
+        } else {
+            const cap = p.kind.capRows();
+            var at: usize = 0;
+            while (at < m) : (at += cap) {
+                const here: u32 = @intCast(@min(cap, m - at));
+                e.setBuffer(p.ar.buf, p.ar.off + at * k * 2, 0);
+                e.setBuffer(p.br.buf, p.br.off, 1);
+                e.setBuffer(p.out.buf, p.out.off + at * n * 2, 3);
+                const args: MatvecArgs = .{ .rows = here, .n = @intCast(n), .k = @intCast(k), .ldy = @intCast(n) };
+                e.setBytes(std.mem.asBytes(&args), 2);
+                e.dispatchGroups(mtl.Size.of((n + 7) / 8, 1, 1), mtl.Size.of(32, 8, 1));
+            }
+        }
         try p.rig.finish(pass);
     }
 

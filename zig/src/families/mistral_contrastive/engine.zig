@@ -51,7 +51,7 @@ pub const Engine = struct {
     }
 
     pub fn scratchBytes(e: *Engine, window: usize) !usize {
-        return scr.Scratch.bytesFor(&e.spec, @min(window, 2048), 1024, 1024);
+        return scr.Scratch.bytesFor(&e.spec, @min(window, 3072), 3072);
     }
 
     pub fn size(e: *Engine, window: usize) !void {
@@ -77,19 +77,38 @@ pub const Engine = struct {
     pub fn runBatch(e: *Engine, tokens: []const u32, batch: api.EmbeddingBatch, out: []f32) !void {
         const d = e.spec.projection_dim;
         if (batch.items.len == 0) {
-            var start: u32 = 0;
-            for (batch.ends, 0..) |end, i| {
-                try e.runText(tokens[start..end], out[i * d ..][0..d]);
-                start = end;
-            }
-            return;
+            return txt.runBatch(e.queue, &e.kernels, &e.weights, &e.spec, &e.scratch, tokens, batch.ends, out);
         }
-        for (batch.items, 0..) |item, i| {
-            const dst = out[i * d ..][0..d];
-            switch (item) {
-                .text => |span| try e.runText(tokens[span.start..span.end], dst),
-                .image => |im| try e.runImage(im.pixels, im.gh, im.gw, dst),
-                .video => |vd| try e.runVideo(vd.pixels, vd.frames, vd.gh, vd.gw, dst),
+        var i: usize = 0;
+        while (i < batch.items.len) {
+            switch (batch.items[i]) {
+                .text => |first| {
+                    var ends_buf: [scr.max_proj_rows]u32 = undefined;
+                    var j = i;
+                    var prev_end = first.end;
+                    ends_buf[0] = first.end - first.start;
+                    while (j + 1 < batch.items.len) {
+                        const next_span = switch (batch.items[j + 1]) {
+                            .text => |sp| sp,
+                            else => break,
+                        };
+                        if (next_span.start != prev_end) break;
+                        j += 1;
+                        ends_buf[j - i] = next_span.end - first.start;
+                        prev_end = next_span.end;
+                    }
+                    const count = j - i + 1;
+                    try txt.runBatch(e.queue, &e.kernels, &e.weights, &e.spec, &e.scratch, tokens[first.start..prev_end], ends_buf[0..count], out[i * d ..][0 .. count * d]);
+                    i = j + 1;
+                },
+                .image => |im| {
+                    try e.runImage(im.pixels, im.gh, im.gw, out[i * d ..][0..d]);
+                    i += 1;
+                },
+                .video => |vd| {
+                    try e.runVideo(vd.pixels, vd.frames, vd.gh, vd.gw, out[i * d ..][0..d]);
+                    i += 1;
+                },
             }
         }
     }

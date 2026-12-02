@@ -24,6 +24,12 @@ pub const ops_names = [_][]const u8{
     "mc_add_bias",
     "mc_unfold_2x2",
     "mc_amax_pool",
+    "mc_matvec_1",
+    "mc_matvec_2",
+    "mc_matvec_4",
+    "mc_matvec_8",
+    "mc_matvec_16",
+    "mc_matvec_32",
 };
 
 pub fn available(device: mtl.Device) bool {

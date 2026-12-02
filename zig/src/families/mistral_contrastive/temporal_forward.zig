@@ -1,4 +1,4 @@
-//! Spatio-temporal 3D-RoPE video encoder: per-frame ViT, temporal blocks, norm, amax, projection.
+//! Spatio-temporal 3D-RoPE video encoder: single-CB batched ViT, 4 temporal blocks, amax, proj.
 const std = @import("std");
 const mtl = @import("metal");
 const cfg = @import("config.zig");
@@ -19,55 +19,69 @@ pub fn runVideo(
     gw: u32,
     out: []f32,
 ) !void {
-    if (frames == 0 or out.len != spec.projection_dim) return error.InvalidBatch;
-    const patches_per_frame = @as(usize, gh) * gw;
-    const frame_pixels = patches_per_frame * spec.patchCols();
-    if (pixels.len != @as(usize, frames) * frame_pixels) return error.InvalidVideoPixels;
+    if (frames == 0 or gh == 0 or gw == 0 or gh % spec.spatial_merge_size != 0 or gw % spec.spatial_merge_size != 0)
+        return error.InvalidVisionGrid;
+    if (out.len != spec.projection_dim) return error.InvalidBatch;
+    const total_patches = @as(usize, frames) * gh * gw;
+    if (pixels.len != total_patches * spec.patchCols()) return error.InvalidVideoPixels;
 
     const mh = gh / spec.spatial_merge_size;
     const mw = gw / spec.spatial_merge_size;
-    const merged_per_frame = @as(usize, mh) * mw;
-    const total_rows = @as(usize, frames) * merged_per_frame;
-    try s.ensure(spec, @max(patches_per_frame, total_rows), patches_per_frame, total_rows);
-
-    for (0..frames) |t| {
-        const slice = pixels[t * frame_pixels ..][0..frame_pixels];
-        const dst_off = t * merged_per_frame * spec.vision_dim * 2;
-        try vis.encodePatches(queue, k, w, spec, s, slice, gh, gw, s.clip, dst_off);
-    }
-    // Move packed clip tokens into s.resid for the 4 temporal attention blocks.
-    @memcpy(s.resid.slice(u16, total_rows * spec.vision_dim), s.clip.slice(u16, total_rows * spec.vision_dim));
+    const total_rows = @as(usize, frames) * mh * mw;
+    try s.ensure(spec, @max(total_patches, total_rows), total_patches);
+    scr.uploadPixelsBf16(s.patches, pixels);
 
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const cb = queue.commandBuffer();
-    const e = cb.compute(.serial);
+    const e = cb.compute(.concurrent);
+
+    vis.encodePatchesInto(k, e, w, spec, s, frames, gh, gw, s.resid, 0);
+    e.barrier();
 
     for (w.temporal_blocks) |blk| {
         k.layerNorm(e, s.resid, blk.norm1_w, blk.norm1_b, s.norm, total_rows, spec.vision_dim, 1e-5);
-        k.linearBias(e, blk.q, s.norm, s.q, total_rows);
-        k.linearBias(e, blk.k, s.norm, s.k, total_rows);
-        k.linearBias(e, blk.v, s.norm, s.v, total_rows);
+        e.barrier();
+        k.gemm(e, blk.q.weight, s.norm, s.q, 0, total_rows);
+        k.gemm(e, blk.k.weight, s.norm, s.k, 0, total_rows);
+        k.gemm(e, blk.v.weight, s.norm, s.v, 0, total_rows);
+        e.barrier();
+        k.addBias(e, s.q, blk.q.bias, total_rows, blk.q.weight.n);
+        k.addBias(e, s.k, blk.k.bias, total_rows, blk.k.weight.n);
+        k.addBias(e, s.v, blk.v.bias, total_rows, blk.v.weight.n);
+        e.barrier();
         k.rope3d(e, s.q, total_rows, mh, mw, spec.temporal_heads, spec.temporal_rope_theta);
         k.rope3d(e, s.k, total_rows, mh, mw, spec.temporal_heads, spec.temporal_rope_theta);
+        e.barrier();
         k.attn(e, false, s.q, s.k, s.v, s.attn, total_rows, spec.temporal_heads);
+        e.barrier();
         k.linearBias(e, blk.o, s.attn, s.norm, total_rows);
+        e.barrier();
         k.addResidual(e, s.resid, 0, s.norm, total_rows * spec.vision_dim);
+        e.barrier();
 
         k.layerNorm(e, s.resid, blk.norm2_w, blk.norm2_b, s.norm, total_rows, spec.vision_dim, 1e-5);
+        e.barrier();
         k.linearBias(e, blk.c_fc, s.norm, s.gate, total_rows);
+        e.barrier();
         k.geluExact(e, s.gate, total_rows * blk.c_fc.weight.n);
+        e.barrier();
         k.linearBias(e, blk.c_proj, s.gate, s.norm, total_rows);
+        e.barrier();
         k.addResidual(e, s.resid, 0, s.norm, total_rows * spec.vision_dim);
+        e.barrier();
     }
 
     if (w.temporal_norm_w) |nw| {
         k.layerNorm(e, s.resid, nw, w.temporal_norm_b.?, s.norm, total_rows, spec.vision_dim, 1e-5);
+        e.barrier();
         k.rmsNorm(e, s.norm, 0, w.contrastive_pre_norm, s.resid, total_rows, spec.vision_dim, spec.vision_norm_eps);
     } else {
         k.rmsNorm(e, s.resid, 0, w.contrastive_pre_norm, s.resid, total_rows, spec.vision_dim, spec.vision_norm_eps);
     }
+    e.barrier();
     k.amaxPool(e, s.resid, s.pool, total_rows, spec.vision_dim);
+    e.barrier();
     k.gemm(e, w.visual_proj, s.pool, s.proj, 0, 1);
 
     e.end();

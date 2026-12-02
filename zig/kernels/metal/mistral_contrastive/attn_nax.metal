@@ -93,9 +93,10 @@ inline void mc_prob_put(threadgroup float* pt, int r, int c, short2 home, thread
   const int r0 = int(tg.x) * RT;
   const int q_rows = min(RT, R - r0);
   if (q_rows <= 0) return;
-  const device bfloat* q = Q + long(r0) * LD + h_idx * MC_DH;
-  const device bfloat* kc = K + h_idx * MC_DH;
-  const device bfloat* vc = V + h_idx * MC_DH + int(sg) * 64;
+  const long b_off = long(tg.z) * long(R) * LD;
+  const device bfloat* q = Q + b_off + long(r0) * LD + h_idx * MC_DH;
+  const device bfloat* kc = K + b_off + h_idx * MC_DH;
+  const device bfloat* vc = V + b_off + h_idx * MC_DH + int(sg) * 64;
   const short2 home = frag_home(ushort(lane));
   threadgroup float pt[RT * PP];
   threadgroup float rowmax[NS][RT];
@@ -209,7 +210,7 @@ inline void mc_prob_put(threadgroup float* pt, int r, int c, short2 home, thread
     for (int u = 0; u < NS; u++) t += rowmax[u][home.y + 8 * j];
     inv[j] = 1.0f / t;
   }
-  device bfloat* o = O + long(r0) * LD + h_idx * MC_DH + int(sg) * 64;
+  device bfloat* o = O + b_off + long(r0) * LD + h_idx * MC_DH + int(sg) * 64;
   TF_UNROLL
   for (short i = 0; i < 8; i++) {
     TF_UNROLL

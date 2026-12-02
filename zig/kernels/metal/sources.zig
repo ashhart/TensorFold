@@ -395,7 +395,7 @@ pub const glm_dflash_opt = @embedFile("glm_dflash_opt.metal");
 pub const q27_mlp_xs = @embedFile("qwen27/mlp_xs.metal");
 
 /// Mistral-Contrastive elementwise, normalization, 1D/2D/3D RoPE, unfold and pool kernels.
-pub const mistral_contrastive_ops = core_activations ++ @embedFile("mistral_contrastive/ops.metal");
+pub const mistral_contrastive_ops = core_activations ++ @embedFile("core/bf16_matvec.metal") ++ @embedFile("mistral_contrastive/ops.metal");
 /// Mistral-Contrastive BF16 NAX GEMM (including patch_conv).
 pub const mistral_contrastive_gemm = gemm_nax ++ @embedFile("mistral_contrastive/gemm.metal");
 /// Mistral-Contrastive causal (text) and bidirectional (vision/temporal) NAX self-attention.

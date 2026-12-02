@@ -20,6 +20,7 @@ struct Rope1dArgs {
 
 struct Rope2dArgs {
   uint rows;
+  uint frame_rows;
   uint gw;
   uint heads;
   uint head_dim;
@@ -36,6 +37,7 @@ struct Rope3dArgs {
 };
 
 struct UnfoldArgs {
+  uint frames;
   uint mh;
   uint mw;
   uint dim;
@@ -140,8 +142,9 @@ inline float mc_erf(float value) {
   const uint half_dim = p.head_dim / 2;
   if (gid.x >= half_dim || gid.y >= p.heads || gid.z >= p.rows) return;
   const uint qh = half_dim / 2;
-  const uint gy = gid.z / p.gw;
-  const uint gx = gid.z % p.gw;
+  const uint local = gid.z % p.frame_rows;
+  const uint gy = local / p.gw;
+  const uint gx = local % p.gw;
   const uint pos = (gid.x < qh) ? gy : gx;
   const uint freq_idx = (gid.x < qh) ? (2 * gid.x) : (2 * (gid.x - qh) + 1);
   const float freq = metal::precise::pow(p.theta, -float(2 * freq_idx) / float(p.head_dim));
@@ -224,15 +227,19 @@ inline float mc_erf(float value) {
 [[kernel]] void mc_unfold_2x2(const device bfloat* in [[buffer(0)]], device bfloat* out [[buffer(1)]],
                               constant UnfoldArgs& p [[buffer(2)]], uint2 at [[thread_position_in_grid]]) {
   const uint out_w = 4 * p.dim;
-  if (at.x >= out_w || at.y >= p.mh * p.mw) return;
+  const uint per = p.mh * p.mw;
+  if (at.x >= out_w || at.y >= p.frames * per) return;
   const uint d = at.x >> 2;
   const uint sub = at.x & 3u;
   const uint kh = sub >> 1;
   const uint kw = sub & 1u;
-  const uint mr = at.y / p.mw;
-  const uint mc = at.y % p.mw;
+  const uint frame = at.y / per;
+  const uint local = at.y % per;
+  const uint mr = local / p.mw;
+  const uint mc = local % p.mw;
+  const uint gh = 2 * p.mh;
   const uint gw = 2 * p.mw;
-  const uint src_row = (2 * mr + kh) * gw + (2 * mc + kw);
+  const uint src_row = frame * gh * gw + (2 * mr + kh) * gw + (2 * mc + kw);
   out[ulong(at.y) * out_w + at.x] = in[ulong(src_row) * p.dim + d];
 }
 
@@ -247,3 +254,6 @@ inline float mc_erf(float value) {
   }
   out[col] = bfloat(best);
 }
+
+// Small-M BF16 linear projections (mc_matvec_1..32, fp32 accumulators).
+TF_BF16_MATVECS(mc)

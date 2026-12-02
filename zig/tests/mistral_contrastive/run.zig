@@ -144,6 +144,61 @@ pub fn main(init: std.process.Init) !void {
         cosine(text_embs[3 * d .. 4 * d], vid_emb),
     });
 
+    if (args.len > 3 and std.mem.eql(u8, args[3], "--bench")) {
+        const io = init.io;
+        var out_tmp: [1024]f32 = undefined;
+        var t_ids: [256]u32 = undefined;
+        const p0_ids = try tok.encode(aa, prompts[0].string);
+        const t0 = try aa.alloc(u32, p0_ids.len + 2);
+        t0[0] = 1;
+        @memcpy(t0[1 .. 1 + p0_ids.len], p0_ids);
+        t0[t0.len - 1] = 2;
+        for (0..t_ids.len) |idx| t_ids[idx] = t0[idx % t0.len];
+        const prep_png = try mc.image.prepare(io, aa, try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(aa, &.{ fix_dir, "landscape.png" }), aa, .limited(32 << 20)));
+        const prep_jpg = try mc.image.prepare(io, aa, try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(aa, &.{ fix_dir, "portrait.jpg" }), aa, .limited(32 << 20)));
+        const batch_tok = try aa.alloc(u32, 51);
+        var bpos: usize = 0;
+        var bends: [4]u32 = undefined;
+        for (prompts, 0..) |pv, bi| {
+            const ri = try tok.encode(aa, pv.string);
+            batch_tok[bpos] = 1;
+            @memcpy(batch_tok[bpos + 1 .. bpos + 1 + ri.len], ri);
+            batch_tok[bpos + 1 + ri.len] = 2;
+            bpos += ri.len + 2;
+            bends[bi] = @intCast(bpos);
+        }
+        var bout: [4 * 1024]f32 = undefined;
+        const cases = [_][]const u8{ "text9", "text256", "text4x", "img_png", "img_jpg", "vid16f" };
+        for (cases, 0..) |label, ci| {
+            for (0..2) |_| {
+                switch (ci) {
+                    0 => try e.runText(t0, &out_tmp),
+                    1 => try e.runText(&t_ids, &out_tmp),
+                    2 => try e.runBatch(batch_tok, .{ .ends = &bends, .dimensions = 1024, .output = &bout }, &bout),
+                    3 => try e.runImage(prep_png.pixels, prep_png.gh, prep_png.gw, &out_tmp),
+                    4 => try e.runImage(prep_jpg.pixels, prep_jpg.gh, prep_jpg.gw, &out_tmp),
+                    5 => try e.runVideo(vprep.pixels, vprep.frames, vprep.gh, vprep.gw, &out_tmp),
+                    else => unreachable,
+                }
+            }
+            var best: u64 = std.math.maxInt(u64);
+            for (0..5) |_| {
+                const start_ns = std.Io.Clock.awake.now(io).nanoseconds;
+                switch (ci) {
+                    0 => try e.runText(t0, &out_tmp),
+                    1 => try e.runText(&t_ids, &out_tmp),
+                    2 => try e.runBatch(batch_tok, .{ .ends = &bends, .dimensions = 1024, .output = &bout }, &bout),
+                    3 => try e.runImage(prep_png.pixels, prep_png.gh, prep_png.gw, &out_tmp),
+                    4 => try e.runImage(prep_jpg.pixels, prep_jpg.gh, prep_jpg.gw, &out_tmp),
+                    5 => try e.runVideo(vprep.pixels, vprep.frames, vprep.gh, vprep.gw, &out_tmp),
+                    else => unreachable,
+                }
+                const dt: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds - start_ns);
+                best = @min(best, dt);
+            }
+            std.debug.print("GPU-ONLY {s}: min={d:.2}ms\n", .{ label, @as(f64, @floatFromInt(best)) / 1e6 });
+        }
+    }
     if (min_cos < 0.999) return error.OracleQualificationFailed;
     std.debug.print("PASS all HF oracle cosines >= 0.999 (min={d:.6})\n", .{min_cos});
 }

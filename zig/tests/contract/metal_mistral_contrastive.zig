@@ -88,9 +88,9 @@ pub const OpKind = enum {
 
 const RmsArgs = extern struct { width: u32, eps: f32 };
 const Rope1dArgs = extern struct { rows: u32, heads: u32, head_dim: u32, row_offset: u32, theta: f32 };
-const Rope2dArgs = extern struct { rows: u32, gw: u32, heads: u32, head_dim: u32, theta: f32 };
+const Rope2dArgs = extern struct { rows: u32, frame_rows: u32, gw: u32, heads: u32, head_dim: u32, theta: f32 };
 const Rope3dArgs = extern struct { rows: u32, mh: u32, mw: u32, heads: u32, head_dim: u32, theta: f32 };
-const UnfoldArgs = extern struct { mh: u32, mw: u32, dim: u32 };
+const UnfoldArgs = extern struct { frames: u32, mh: u32, mw: u32, dim: u32 };
 const AmaxArgs = extern struct { rows: u32, dim: u32 };
 
 pub const OpProbe = struct {
@@ -271,7 +271,7 @@ pub const OpProbe = struct {
                 e.dispatchThreads(mtl.Size.of(mc.head_dim / 2, mc.text_heads, rows), mtl.Size.of(64, 4, 1));
             },
             .rope_2d => {
-                const args: Rope2dArgs = .{ .rows = rows, .gw = p.gw, .heads = mc.vision_heads, .head_dim = mc.head_dim, .theta = 10_000.0 };
+                const args: Rope2dArgs = .{ .rows = rows, .frame_rows = rows, .gw = p.gw, .heads = mc.vision_heads, .head_dim = mc.head_dim, .theta = 10_000.0 };
                 e.setBuffer(p.out.buf, p.out.off, 0);
                 e.setBytes(std.mem.asBytes(&args), 1);
                 e.dispatchThreads(mtl.Size.of(mc.head_dim / 2, mc.vision_heads, rows), mtl.Size.of(64, 4, 1));
@@ -299,7 +299,7 @@ pub const OpProbe = struct {
             .unfold_2x2 => {
                 const mh: u32 = @intCast(if (p.shape.rows == 4) @as(usize, 1) else 2);
                 const mw: u32 = @intCast(if (p.shape.rows == 4) @as(usize, 1) else 2);
-                const args: UnfoldArgs = .{ .mh = mh, .mw = mw, .dim = width };
+                const args: UnfoldArgs = .{ .frames = 1, .mh = mh, .mw = mw, .dim = width };
                 e.setBuffer(p.arg0.buf, p.arg0.off, 0);
                 e.setBuffer(p.out.buf, p.out.off, 1);
                 e.setBytes(std.mem.asBytes(&args), 2);
@@ -492,10 +492,12 @@ pub const Suite = struct {
             errdefer p.deinit();
             try contract.register(a, &s.ops, &kernels, p, p.kernel());
         }
-        if (tensor and wanted(only, "mistral_contrastive gemm mc_gemm_bf16")) {
+        for (std.enums.values(GemmProbe.Kind)) |kind| {
+            if (kind == .nax and !tensor) continue;
+            if (!wanted(only, kind.label())) continue;
             const p = try a.create(GemmProbe);
             errdefer a.destroy(p);
-            p.* = try GemmProbe.init(a, device, queue);
+            p.* = try GemmProbe.init(a, device, queue, kind);
             errdefer p.deinit();
             try contract.register(a, &s.gemms, &kernels, p, p.kernel());
         }
