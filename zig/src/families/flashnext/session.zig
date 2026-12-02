@@ -141,7 +141,7 @@ pub const Session = struct {
         @memcpy(h.slots[0].ids8.b.slice(u32, follow.len), follow);
         const cb = r.queue.commandBuffer();
         r.begin(cb, if (r.serial) .serial else .concurrent);
-        errdefer if (r.fsr != null) r.abort();
+        errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
         var ended = false;
         errdefer if (!ended) r.abort();
         for (0..depth) |i| {
@@ -177,8 +177,12 @@ pub const Session = struct {
         blit.copy(m.ple.cin.b, m.ple.cin.off, d.ple.cin.b, d.ple.cin.off, (fz.PLE_TAIL + fz.MAXR) * fz.WIDE * 2);
         blit.copy(s.last.b, s.last.off, dst.last.b, dst.last.off, fz.WIDE * 2);
         blit.end();
-        cb.commit();
-        cb.wait();
+        if (e.r.tp != null and e.r.tp.?.sync.event != null) {
+            try e.r.tp.?.sync.submit(cb);
+        } else {
+            cb.commit();
+            cb.wait();
+        }
         if (cb.failure()) |message| {
             std.log.err("session move failed: {s}", .{message});
             return error.GpuFailed;

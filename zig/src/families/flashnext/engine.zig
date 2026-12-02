@@ -274,6 +274,10 @@ pub const Engine = struct {
                 tp.sendRequest(std.mem.asBytes(&none), &.{}) catch {};
             }
         }
+        if (!e.r.prepareTpDrop()) {
+            std.log.err("TP shutdown retained GPU backing after an incomplete command buffer; restart the process", .{});
+            return;
+        }
         const gpa = e.gpa;
         var kept = e.peer_kept.valueIterator();
         while (kept.next()) |st| snapshot.drop(gpa, st.*);
