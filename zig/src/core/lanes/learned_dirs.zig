@@ -62,6 +62,24 @@ pub fn lockIdentity(dir: [:0]const u8, wait: bool) !?platform.folder_lock.Lease 
     return platform.folder_lock.holdWriter(dir, wait) catch |err| return if (err == error.Busy) null else error.LearnedLock;
 }
 
+/// The open's wait for another server's learn: a learn is bounded disk writes, so a writer held past this is wedged.
+pub const open_wait_ms: u64 = 600_000;
+
+/// An identity's lock for an open, after any other server's learn, logged while waiting; LearnedBusy past `limit_ms`.
+pub fn lockForOpen(dir: [:0]const u8, limit_ms: u64) !platform.folder_lock.Lease {
+    if (try lockIdentity(dir, false)) |l| return l;
+    const quiet = @import("builtin").is_test;
+    if (!quiet) std.log.info("--learn: {s} is held by another server's learn; waiting for it (at most {d} s)", .{ dir, limit_ms / 1000 });
+    var waited: u64 = 0;
+    while (waited < limit_ms) : (waited += 50) {
+        const nap: platform.c.timespec = .{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
+        _ = platform.c.nanosleep(&nap, null);
+        if (try lockIdentity(dir, false)) |l| return l;
+        if (!quiet and waited > 0 and waited % 60_000 == 0) std.log.info("--learn: still waiting for {s} ({d} s)", .{ dir, waited / 1000 });
+    }
+    return error.LearnedBusy;
+}
+
 /// Stale .part files go: `own` (its lock the caller's) and other identities no live server holds; links never followed.
 pub fn cleanupParts(root: []const u8, own: []const u8) !void {
     var buf: [1100]u8 = undefined;
