@@ -30,11 +30,38 @@ pub fn buildArgmaxF32(a: std.mem.Allocator) ![]u32 {
 
     const best_v = b.declVarInit(tf32, neg_max);
     const best_i = b.declVarInit(tu32, sentinel);
-    const idx_v = b.declVarInit(tu32, lid);
+    const vec_limit = b.and32(vocab_size, b.constU32(0xFFFFFC00));
+    const base_v = b.declVarInit(tu32, b.constU32(0));
 
-    const lp = b.loopBegin();
-    const idx = b.loadVar(idx_v, tu32);
-    b.loopCond(lp, b.uLt(idx, vocab_size));
+    // Vectorized 4-wide (1024-elem/WG) bulk scan with uniform loop header and subgroup barrier.
+    const lp_vec = b.loopBegin();
+    const base = b.loadVar(base_v, tu32);
+    b.loopCond(lp_vec, b.uLt(base, vec_limit));
+    const idx0 = b.uadd(base, b.shl32(lid, b.constU32(2)));
+    const v4 = b.loadV4F32A(b.addrF32(row_base, idx0), 4);
+    inline for (0..4) |ci| {
+        const v = b.compositeExtract(tf32, v4, ci);
+        const idx = if (ci == 0) idx0 else b.uadd(idx0, b.constU32(ci));
+        const is_fin = b.iNotEqual(b.and32(b.bitcast(tu32, v), exp_mask), exp_mask);
+        const cur_v = b.loadVar(best_v, tf32);
+        const cur_i = b.loadVar(best_i, tu32);
+        const is_empty = b.iEqual(cur_i, sentinel);
+        const better = b.logicalOr(is_empty, b.logicalOr(b.fGt(v, cur_v), b.logicalAnd(b.fEq(v, cur_v), b.uLt(idx, cur_i))));
+        const wins = b.logicalAnd(is_fin, better);
+        b.storeVar(best_v, b.select(tf32, wins, v, cur_v));
+        b.storeVar(best_i, b.select(tu32, wins, idx, cur_i));
+    }
+    b.subgroupBarrier();
+    b.loopContinue(lp_vec);
+    b.storeVar(base_v, b.uadd(b.loadVar(base_v, tu32), b.constU32(1024)));
+    b.loopEnd(lp_vec);
+
+    // Uniform-header scalar tail for remaining <1024 elements.
+    const lp_tail = b.loopBegin();
+    const tbase = b.loadVar(base_v, tu32);
+    b.loopCond(lp_tail, b.uLt(tbase, vocab_size));
+    const idx = b.uadd(tbase, lid);
+    const if_in = b.ifBegin(b.uLt(idx, vocab_size));
     const v = b.loadF32(b.addrF32(row_base, idx));
     const is_fin = b.iNotEqual(b.and32(b.bitcast(tu32, v), exp_mask), exp_mask);
     const cur_v = b.loadVar(best_v, tf32);
@@ -44,9 +71,11 @@ pub fn buildArgmaxF32(a: std.mem.Allocator) ![]u32 {
     const wins = b.logicalAnd(is_fin, better);
     b.storeVar(best_v, b.select(tf32, wins, v, cur_v));
     b.storeVar(best_i, b.select(tu32, wins, idx, cur_i));
-    b.loopContinue(lp);
-    b.storeVar(idx_v, b.uadd(b.loadVar(idx_v, tu32), b.constU32(256)));
-    b.loopEnd(lp);
+    b.ifEnd(if_in);
+    b.subgroupBarrier();
+    b.loopContinue(lp_tail);
+    b.storeVar(base_v, b.uadd(b.loadVar(base_v, tu32), b.constU32(256)));
+    b.loopEnd(lp_tail);
 
     b.storeWorkgroup(shared_v, lid, b.loadVar(best_v, tf32));
     b.storeWorkgroup(shared_i, lid, b.loadVar(best_i, tu32));
@@ -82,7 +111,6 @@ pub fn buildF32ToF16(a: std.mem.Allocator) ![]u32 {
     var b = Builder.init(a, 256, 1, 1);
     defer b.deinit();
 
-    const tu32 = b.typeU32();
     const tf32 = b.typeF32();
     const tv2f32 = b.typeV2F32();
     const tv2u32 = b.typeV2U32();
@@ -107,14 +135,52 @@ pub fn buildF32ToF16(a: std.mem.Allocator) ![]u32 {
     const dst_addr = b.addU64(dst, b.shlU64(b.u32ToU64(base), 1));
     b.storePsb(tv2u32, dst_addr, b.compositeConstruct(tv2u32, &.{ p0, p1 }), 4);
     b.elseBegin(&if_vec);
-    const i_v = b.declVarInit(tu32, base);
-    const lp = b.loopBegin();
-    const i = b.loadVar(i_v, tu32);
-    b.loopCond(lp, b.uLt(i, n_elems));
-    b.storeF32AsF16(b.addrF16(dst, i), b.loadF32(b.addrF32(src, i)));
-    b.loopContinue(lp);
-    b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(1)));
-    b.loopEnd(lp);
+    inline for (0..3) |t| {
+        const idx = if (t == 0) base else b.uadd(base, b.constU32(t));
+        const ok = b.ifBegin(b.uLt(idx, n_elems));
+        b.storeF32AsF16(b.addrF16(dst, idx), b.loadF32(b.addrF32(src, idx)));
+        b.ifEnd(ok);
+    }
+    b.ifEnd(if_vec);
+
+    return try b.finish();
+}
+
+// Slots: 0=src_f32, 1=dst_bf16, 2=pack(n_elems, 0). Grid: (ceil(n_elems/1024), 1, 1).
+pub fn buildF32ToBf16(a: std.mem.Allocator) ![]u32 {
+    var b = Builder.init(a, 256, 1, 1);
+    defer b.deinit();
+
+    const tu32 = b.typeU32();
+    const tf32 = b.typeF32();
+    const tv2u32 = b.typeV2U32();
+
+    const src = b.loadSlot(0);
+    const dst = b.loadSlot(1);
+    const n_elems = b.loadSlotU32Lo(2);
+
+    const base = b.shl32(b.globalIdX(), b.constU32(2));
+    const oob = b.ifBegin(b.uGe(base, n_elems));
+    b.ret();
+    b.ifEnd(oob);
+
+    var if_vec = b.ifBegin(b.uLe(b.uadd(base, b.constU32(4)), n_elems));
+    const v4 = b.loadV4F32A(b.addU64(src, b.shlU64(b.u32ToU64(base), 2)), 4);
+    const b0 = b.uConvert(tu32, b.f32ToBf16(b.compositeExtract(tf32, v4, 0)));
+    const b1 = b.uConvert(tu32, b.f32ToBf16(b.compositeExtract(tf32, v4, 1)));
+    const b2 = b.uConvert(tu32, b.f32ToBf16(b.compositeExtract(tf32, v4, 2)));
+    const b3 = b.uConvert(tu32, b.f32ToBf16(b.compositeExtract(tf32, v4, 3)));
+    const p0 = b.or32(b0, b.shl32(b1, b.constU32(16)));
+    const p1 = b.or32(b2, b.shl32(b3, b.constU32(16)));
+    const dst_addr = b.addU64(dst, b.shlU64(b.u32ToU64(base), 1));
+    b.storePsb(tv2u32, dst_addr, b.compositeConstruct(tv2u32, &.{ p0, p1 }), 4);
+    b.elseBegin(&if_vec);
+    inline for (0..3) |t| {
+        const idx = if (t == 0) base else b.uadd(base, b.constU32(t));
+        const ok = b.ifBegin(b.uLt(idx, n_elems));
+        b.storeU16(b.addrU16(dst, idx), b.f32ToBf16(b.loadF32(b.addrF32(src, idx))));
+        b.ifEnd(ok);
+    }
     b.ifEnd(if_vec);
 
     return try b.finish();
@@ -151,14 +217,12 @@ pub fn buildF16ToF32(a: std.mem.Allocator) ![]u32 {
     });
     b.storeV4F32A(b.addU64(dst, b.shlU64(b.u32ToU64(base), 2)), v4, 4);
     b.elseBegin(&if_vec);
-    const i_v = b.declVarInit(tu32, base);
-    const lp = b.loopBegin();
-    const i = b.loadVar(i_v, tu32);
-    b.loopCond(lp, b.uLt(i, n_elems));
-    b.storeF32(b.addrF32(dst, i), b.loadF16AsF32(b.addrF16(src, i)));
-    b.loopContinue(lp);
-    b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(1)));
-    b.loopEnd(lp);
+    inline for (0..3) |t| {
+        const idx = if (t == 0) base else b.uadd(base, b.constU32(t));
+        const ok = b.ifBegin(b.uLt(idx, n_elems));
+        b.storeF32(b.addrF32(dst, idx), b.loadF16AsF32(b.addrF16(src, idx)));
+        b.ifEnd(ok);
+    }
     b.ifEnd(if_vec);
 
     return try b.finish();

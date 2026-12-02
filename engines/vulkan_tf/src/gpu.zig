@@ -87,6 +87,7 @@ pub const DeviceCaps = struct {
     has_ext_mem_win32: bool = false,
     has_wmma_fp16_f32: bool = false,
     has_wmma_fp16_f16: bool = false,
+    has_wmma_bf16_f32: bool = false,
     has_wmma_i8_i32: bool = false,
     has_bf16: bool = false,
     has_sparse_buffers: bool = false,
@@ -320,6 +321,8 @@ pub const Context = struct {
 
     pub const beginCommandBuffer = @import("gpu_context_commands.zig").Methods.beginCommandBuffer;
 
+    pub const primeCommandPool = @import("gpu_context_commands.zig").Methods.primeCommandPool;
+
     pub const waitIdle = @import("gpu_context_commands.zig").Methods.waitIdle;
 
     pub const recordTimestamp = @import("gpu_context_commands.zig").Methods.recordTimestamp;
@@ -337,4 +340,5 @@ pub const Encoder = @import("gpu_commands.zig").Encoder;
 
 test {
     _ = @import("gpu_test.zig");
+    _ = @import("gpu_prime_test.zig");
 }

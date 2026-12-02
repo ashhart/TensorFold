@@ -200,8 +200,8 @@ fn loadWorkgroupV4Lane(b: *Builder, arr_var: u32, v4_idx: u32, sub_idx: u32) u32
         b.oom = true;
     };
     const val = b.allocId();
-    const ld_hdr = (@as(u32, 4) << 16) | spv.Op.load;
-    b.body.appendSlice(b.a, &.{ ld_hdr, tu32, val, ptr }) catch {
+    const ld_hdr = (@as(u32, 5) << 16) | spv.Op.load;
+    b.body.appendSlice(b.a, &.{ ld_hdr, tu32, val, ptr, spv.MemoryOperands.non_private_pointer }) catch {
         b.oom = true;
     };
     return val;

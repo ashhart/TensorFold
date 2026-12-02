@@ -42,12 +42,16 @@ pub fn buildRmsNorm(a: std.mem.Allocator, weight_dtype: WeightDType) ![]u32 {
     const out_row = b.addU64(out_addr, row_bytes_out);
 
     const sq_v = b.declVarInit(tf32, b.constF32(0.0));
-    const i_v = b.declVarInit(tu32, lid);
+    const i_v = b.declVarInit(tu32, b.constU32(0));
     const lp1 = b.loopBegin();
-    const idx1 = b.loadVar(i_v, tu32);
-    b.loopCond(lp1, b.uLt(idx1, dim));
+    const base1 = b.loadVar(i_v, tu32);
+    b.loopCond(lp1, b.uLt(base1, dim));
+    const idx1 = b.uadd(base1, lid);
+    const if1 = b.ifBegin(b.uLt(idx1, dim));
     const xv1 = b.loadF32(b.addrF32(x_row, idx1));
     b.storeVar(sq_v, b.fma(xv1, xv1, b.loadVar(sq_v, tf32)));
+    b.ifEnd(if1);
+    b.subgroupBarrier();
     b.loopContinue(lp1);
     b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(256)));
     b.loopEnd(lp1);
@@ -56,10 +60,12 @@ pub fn buildRmsNorm(a: std.mem.Allocator, weight_dtype: WeightDType) ![]u32 {
     const inv = b.inverseSqrt(b.fadd(b.fdiv(total_sq, b.uToF(tf32, dim)), eps));
     const plus_one = b.iNotEqual(b.and32(flags, b.constU32(RMS_FLAG_PLUS_ONE)), b.constU32(0));
 
-    b.storeVar(i_v, lid);
+    b.storeVar(i_v, b.constU32(0));
     const lp2 = b.loopBegin();
-    const idx2 = b.loadVar(i_v, tu32);
-    b.loopCond(lp2, b.uLt(idx2, dim));
+    const base2 = b.loadVar(i_v, tu32);
+    b.loopCond(lp2, b.uLt(base2, dim));
+    const idx2 = b.uadd(base2, lid);
+    const if2 = b.ifBegin(b.uLt(idx2, dim));
     const xv2 = b.loadF32(b.addrF32(x_row, idx2));
     const wv = emitLoadWeight(&b, w_addr, idx2, weight_dtype);
     const w_eff = b.select(tf32, plus_one, b.fadd(wv, b.constF32(1.0)), wv);
@@ -69,6 +75,8 @@ pub fn buildRmsNorm(a: std.mem.Allocator, weight_dtype: WeightDType) ![]u32 {
     b.elseBegin(&if_f16);
     b.storeF32(b.addrF32(out_row, idx2), y);
     b.ifEnd(if_f16);
+    b.ifEnd(if2);
+    b.subgroupBarrier();
     b.loopContinue(lp2);
     b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(256)));
     b.loopEnd(lp2);
@@ -222,15 +230,19 @@ pub fn buildAddRmsNorm(a: std.mem.Allocator, weight_dtype: WeightDType) ![]u32 {
     const has_out_sum = b.iNotEqual(out_sum_addr, b.constU64(0));
 
     const sq_v = b.declVarInit(tf32, b.constF32(0.0));
-    const i_v = b.declVarInit(tu32, lid);
+    const i_v = b.declVarInit(tu32, b.constU32(0));
     const lp1 = b.loopBegin();
-    const idx1 = b.loadVar(i_v, tu32);
-    b.loopCond(lp1, b.uLt(idx1, dim));
+    const base1 = b.loadVar(i_v, tu32);
+    b.loopCond(lp1, b.uLt(base1, dim));
+    const idx1 = b.uadd(base1, lid);
+    const if1 = b.ifBegin(b.uLt(idx1, dim));
     const s1 = b.fadd(b.loadF32(b.addrF32(a_row, idx1)), b.loadF32(b.addrF32(b_row, idx1)));
     const if_ws = b.ifBegin(has_out_sum);
     b.storeF32(b.addrF32(sum_row, idx1), s1);
     b.ifEnd(if_ws);
     b.storeVar(sq_v, b.fma(s1, s1, b.loadVar(sq_v, tf32)));
+    b.ifEnd(if1);
+    b.subgroupBarrier();
     b.loopContinue(lp1);
     b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(256)));
     b.loopEnd(lp1);
@@ -240,10 +252,12 @@ pub fn buildAddRmsNorm(a: std.mem.Allocator, weight_dtype: WeightDType) ![]u32 {
     const plus_one = b.iNotEqual(b.and32(flags, b.constU32(RMS_FLAG_PLUS_ONE)), b.constU32(0));
 
     const s_cur_v = b.declVar(tf32);
-    b.storeVar(i_v, lid);
+    b.storeVar(i_v, b.constU32(0));
     const lp2 = b.loopBegin();
-    const idx2 = b.loadVar(i_v, tu32);
-    b.loopCond(lp2, b.uLt(idx2, dim));
+    const base2 = b.loadVar(i_v, tu32);
+    b.loopCond(lp2, b.uLt(base2, dim));
+    const idx2 = b.uadd(base2, lid);
+    const if2 = b.ifBegin(b.uLt(idx2, dim));
     var if_rs = b.ifBegin(has_out_sum);
     b.storeVar(s_cur_v, b.loadF32(b.addrF32(sum_row, idx2)));
     b.elseBegin(&if_rs);
@@ -252,6 +266,8 @@ pub fn buildAddRmsNorm(a: std.mem.Allocator, weight_dtype: WeightDType) ![]u32 {
     const wv = emitLoadWeight(&b, w_addr, idx2, weight_dtype);
     const w_eff = b.select(tf32, plus_one, b.fadd(wv, b.constF32(1.0)), wv);
     b.storeF32(b.addrF32(norm_row, idx2), b.fmul(b.fmul(b.loadVar(s_cur_v, tf32), inv), w_eff));
+    b.ifEnd(if2);
+    b.subgroupBarrier();
     b.loopContinue(lp2);
     b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(256)));
     b.loopEnd(lp2);
