@@ -182,8 +182,8 @@ python3 tools/perf_receipt.py verify docs/receipts/<slug>/perf-receipt.json \
 ```
 
 `tools/perf_receipt.py` runs an unscored warm-up, a planted negative control (distinct seeds must produce distinct `token_sha256` hashes), and mirrored ABBA rounds (`base -> head -> head -> base`), then hashes the canonical payload (`receipt_sha256`) and all head token digests (`exactness_sha256`).
-The `Verify performance receipt` and `Verify performance golden hashes` GitHub checks automatically reject stale SHAs, hand-edited numbers, vacuous controls, token drift (including against secret golden `token_sha256` digests for qualified checkpoints), non-ABBA ordering, gains inside base-vs-base noise, and private path/IP leaks.
-Speed PRs are only queued onto project hardware for final signed confirmation after these automated checks are green on the current head commit and code review is complete.
+The `Verify performance receipt` and `Verify performance golden hashes` GitHub checks automatically reject stale SHAs, vacuous controls, token drift (including against secret golden `token_sha256` digests for qualified checkpoints), non-ABBA ordering, gains inside base-vs-base noise, and private path/IP leaks.
+These automated checks verify deterministic token exactness and receipt structure rather than hardware speed; `ci/perf-golden-hash` never queues project hardware automatically, and maintainers still review the PR and run device A/Bs before landing.
 
 Memory receipts include peak physical process footprint and device/pinned allocations where the backend reports them.
 State the hardware RAM class and context; a budget on a larger host is not a measurement on a smaller machine.

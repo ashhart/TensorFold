@@ -383,7 +383,7 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
         if any(x <= 0 for x in base_rates + head_rates):
             errors.append("all round agg_tok_s measurements must be positive")
         else:
-            noise_pct = ((max(base_rates) - min(base_rates)) / min(base_rates)) * 100.0
+            noise_pct = ((max(base_rates) - min(base_rates)) / max(min(base_rates), 1e-9)) * 100.0
             gain_pct = ((sum(head_rates) / len(head_rates) - sum(base_rates) / len(base_rates))
                         / (sum(base_rates) / len(base_rates))) * 100.0
             if require_speedup:
@@ -406,12 +406,17 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
     elif require_golden:
         errors.append(f"no golden token_sha256 reference configured for checkpoint {ckpt!r}")
     att = receipt.get("attestation")
+    verified_sig = False
     if require_signed and not att:
         errors.append("signed hardware attestation required but missing")
+    if require_signed and not pubkey_path:
+        errors.append("signed hardware attestation requested without --pubkey")
     if att and pubkey_path:
-        if not _verify_ed25519(receipt.get("receipt_sha256", ""), att.get("sig_b64", ""), pubkey_path):
+        if _verify_ed25519(receipt.get("receipt_sha256", ""), att.get("sig_b64", ""), pubkey_path):
+            verified_sig = True
+        else:
             errors.append("Ed25519 hardware attestation signature failed verification")
-    return errors, {"golden_checked": golden_checked, "signed": bool(att)}
+    return errors, {"golden_checked": golden_checked, "signed": verified_sig}
 
 
 def format_markdown(receipt):
