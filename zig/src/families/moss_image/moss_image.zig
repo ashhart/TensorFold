@@ -34,4 +34,6 @@ test {
     _ = reference;
     _ = decoder;
     _ = png;
+    _ = @import("weight_names_test.zig");
+    _ = @import("transformer_test.zig");
 }
