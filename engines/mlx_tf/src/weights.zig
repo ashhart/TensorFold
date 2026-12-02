@@ -2137,7 +2137,6 @@ fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li: usi
     }
 }
 
-
 // ============================================================================
 // Amazon-FMR/Ergo (ErgoForCausalLM) Weight Loader (BF16/F32 non-MoE + zero-copy TFQ5 MoE)
 //   Handles verified checkpoint invariants from ERGO_TENSORFOLD_SPEC.md:
