@@ -5,6 +5,7 @@ test {
     _ = @import("qwen3_asr_cuda_records.zig");
 }
 const limits = @import("limits.zig");
+const pending_132 = @import("pending_132.zig");
 const none = registry.none;
 const cuda_pending = registry.cuda_pending;
 const dsv41_pending = registry.dsv41_pending;
@@ -60,7 +61,7 @@ test "Dory resources qualify all five measured SMs and preserve pending later co
         try std.testing.expectEqual(@as(usize, 0), try checkCuda(std.testing.allocator, &.{r}, true));
         try std.testing.expectEqual(r.usage, registry.usageFor(r, .{ .major = 13, .minor = 0 }));
         for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 14, .minor = 0 } }) |version|
-            try std.testing.expectEqual(none, registry.usageFor(r, version));
+            try std.testing.expectEqual(pending_132.lookup(r.launch.name, version) orelse none, registry.usageFor(r, version));
     }
 }
 
