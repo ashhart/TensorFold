@@ -223,7 +223,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "tfq4", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ5 1.5..5.0 bpw Weyl-Golden-Angle Gaussian Trellis Split-K decode and FP16/FP8 MMA prefill kernels.
     .{ .name = "tfq5", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
-    // Amazon-FMR/Ergo (ErgoForCausalLM) fused residual/norm, QK-norm+RoPE/NoPE, router, ReLU^2, and expert finalize kernels.
+    // Amazon-FMR/Ergo (ErgoForCausalLM) fused residual/norm, QK-norm+RoPE/NoPE, router, ReLU^2, and expert.
     .{ .name = "ergo", .flags = glue, .min_sm = 80 },
     .{ .name = "glm_vision", .flags = &.{"-O3"} }, // ours: GLM's image tower steps around cuBLASLt (norms, rotary, softmax, merger)
     .{ .name = "glm_mm", .flags = &.{"-O3"} }, // ours: GLM's bf16 linears on tensor cores, weights tiled at load, row-stable

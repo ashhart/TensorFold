@@ -1,5 +1,5 @@
-// TensorFold Amazon-FMR/Ergo (ErgoForCausalLM) native CUDA serving kernels.
-// Compiled with IEEE-exact glue flags (--fmad=false --ftz=false --prec-div=true --prec-sqrt=true).
+// TensorFold Amazon Ergo CUDA operators; strict glue arithmetic flags.
+
 #include <cuda_bf16.h>
 #include <math.h>
 #include <stdint.h>
@@ -26,9 +26,9 @@ static __device__ __forceinline__ float ergo_load_norm_w(const void* w, uint64_t
 }
 
 // Numerically stable Ergo spherical residual coefficients:
-//   alpha = sigmoid(s)
-//   beta  = sqrt(1 - alpha^2)                   for s < 1
-//         = alpha * sqrt(2*exp(-s) + exp(-2*s)) for s >= 1 (avoids cancellation at large s)
+
+
+
 static __device__ __forceinline__ void ergo_spherical_coeffs(float s, float& alpha, float& beta) {
     float ems = expf(-s);
     alpha = __fdiv_rn(1.0f, 1.0f + ems);
@@ -63,13 +63,13 @@ static __device__ __forceinline__ float ergo_block_sum_256(float v, float* s_red
     return total;
 }
 
-// ============================================================================
 // 1. Fused Ergo Sublayer Boundary:
-//    optional shared RMSNorm (bf16) -> bf16 add -> post_norm (eps=1e-12) ->
-//    gated spherical residual (s<1 / s>=1) -> FP32 residual + next_norm -> bf16 next_input
-//    grid = (num_tokens, 1, 1), block = 256.
-//    flags: bit 0 = post_w_bf16, bit 1 = next_w_bf16, bit 2 = shared_scale_bf16.
-// ============================================================================
+
+
+
+
+
+
 extern "C" __global__ __launch_bounds__(256) void ergo_residual_norm_f32_bf16_k(
     const uint16_t* __restrict__ branch_bf16,
     const float* __restrict__ residual_in,
@@ -217,12 +217,12 @@ extern "C" __global__ __launch_bounds__(256) void ergo_residual_norm_f32_bf16_k(
     }
 }
 
-// ============================================================================
 // 2. Per-Head QK RMSNorm (eps=1e-12, BF16 rounded) + Interleaved-Pair (2i, 2i+1)
-//    FP32 RoPE (theta=1e6, double-precision phase for 1M context) for local layers.
-//    grid = (num_q_heads + num_kv_heads, num_tokens, 1), block = 32 (1 warp/head).
-//    flags: bit 0 = q_norm_bf16, bit 1 = k_norm_bf16.
-// ============================================================================
+
+
+
+
+
 extern "C" __global__ __launch_bounds__(32) void ergo_qk_norm_interleaved_rope_k(
     uint16_t* __restrict__ q_bf16,
     uint16_t* __restrict__ k_bf16,
@@ -281,11 +281,11 @@ extern "C" __global__ __launch_bounds__(32) void ergo_qk_norm_interleaved_rope_k
     }
 }
 
-// ============================================================================
 // 3. Per-Head QK RMSNorm (eps=1e-12, BF16 rounded) for global NoPE layers.
-//    grid = (num_q_heads + num_kv_heads, num_tokens, 1), block = 32 (1 warp/head).
-//    flags: bit 0 = q_norm_bf16, bit 1 = k_norm_bf16.
-// ============================================================================
+
+
+
+
 extern "C" __global__ __launch_bounds__(32) void ergo_qk_norm_nope_k(
     uint16_t* __restrict__ q_bf16,
     uint16_t* __restrict__ k_bf16,
@@ -326,13 +326,13 @@ extern "C" __global__ __launch_bounds__(32) void ergo_qk_norm_nope_k(
     }
 }
 
-// ============================================================================
 // 4. Ergo Sigmoid + Router-Bias Top-K Router (top_k = 8, scale = 2*sqrt(2)):
-//    probs = sigmoid(logits), sel = probs + router_bias
-//    top_ids = argtopk(sel, k) (tie-break: lower expert id wins)
-//    top_weights[r] = (probs[top_ids[r]] / sum_j probs[top_ids[j]]) * routed_scaling_factor
-//    grid = (num_tokens, 1, 1), block = 32 (1 warp/token).
-// ============================================================================
+
+
+
+
+
+
 extern "C" __global__ __launch_bounds__(32) void ergo_sigmoid_topk_router_k(
     const float* __restrict__ logits,
     const float* __restrict__ router_bias,
@@ -408,10 +408,10 @@ extern "C" __global__ __launch_bounds__(32) void ergo_sigmoid_topk_router_k(
     }
 }
 
-// ============================================================================
 // 5. Exact BF16 ReLU^2 Activation: bf16(relu(f32(x))^2)
-//    Used for Layer 0 dense FFN (32768) and L01..L63 shared experts (8192).
-// ============================================================================
+
+
+
 extern "C" __global__ __launch_bounds__(256) void ergo_relu2_bf16_k(
     const uint16_t* __restrict__ x_in,
     uint16_t* __restrict__ y_out,
@@ -426,14 +426,14 @@ extern "C" __global__ __launch_bounds__(256) void ergo_relu2_bf16_k(
     }
 }
 
-// ============================================================================
 // 6. Standalone Ergo Per-Expert Output RMSNorm + Weighted Top-K Sum Finalize:
-//    For each active slot s in 0..top_k-1 with owned eid in [0, num_experts):
-//      y_norm_s = bf16(rms_norm_f32(ey[row, s, :], expert_norm_w[eid, :], eps))
-//    out[row, j] = bf16_or_f32(sum_{s} weights[row, s] * f32(y_norm_s[j]))
-//    grid = (rows, 1, 1), block = 256 (8 warps compute top_k=8 norms in parallel).
-//    flags: bit 0 = in_f32, bit 1 = out_f32, bit 2 = norm_w_bf16.
-// ============================================================================
+
+
+
+
+
+
+
 extern "C" __global__ __launch_bounds__(256) void ergo_expert_rmsnorm_weighted_sum_bf16_k(
     const void* __restrict__ ey,
     const void* __restrict__ expert_norm_w,

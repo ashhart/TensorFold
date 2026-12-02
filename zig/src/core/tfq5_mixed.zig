@@ -282,7 +282,7 @@ pub fn parseMoeTensorName(raw: []const u8) ?ParsedExpertTensor {
     return .{ .expert = expert, .proj = proj };
 }
 
-/// Returns `true` for 3-projection (`gate`, `up`, `down`) MoE shards and `false` for 2-projection (`up`, `down`, e.g. Ergo) shards.
+/// Returns `true` for 3-projection (`gate`, `up`, `down`) MoE shards and `false` for 2-projection (`up`, `down`,.
 pub fn shardHasGate(shard: tfq5.Tfp5Shard, num_experts: u32) Error!bool {
     if (num_experts == 0) return error.InvalidTfq5Geometry;
     const ne: usize = num_experts;
@@ -292,7 +292,6 @@ pub fn shardHasGate(shard: tfq5.Tfp5Shard, num_experts: u32) Error!bool {
 }
 
 /// Validates a `moe_L{ll}.tffp5` shard and packs per-expert metadata for `[first, first+count)`.
-/// Supports both 3-projection SwiGLU shards (`gate`, `up`, `down`) and 2-projection Ergo shards (`up`, `down` with `gate_rate_x2 = 0`).
 pub fn buildMoeMetas(
     alloc: std.mem.Allocator,
     shard: tfq5.Tfp5Shard,

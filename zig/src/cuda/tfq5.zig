@@ -165,6 +165,10 @@ pub const Kernels = struct {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.tfq5);
         errdefer mod.unload();
+        return fromModule(d, mod);
+    }
+
+    pub fn fromModule(d: *const Driver, mod: Module) !Kernels {
         var dec: [8]Function = undefined;
         var pf16: [8]Function = undefined;
         var pf8: [8]Function = undefined;
@@ -489,7 +493,7 @@ pub const Kernels = struct {
         return moe_rt.launchMoeErgoUpRelu2(k, stream, l, x, x_stride, picks, pick_stride, act_out, rows, top_k, in_f32, act_f32);
     }
 
-    /// 2-projection Ergo TFQ5 MoE `down_proj` + per-expert output RMSNorm (`eps=1e-12`, BF16 rounded) + FP32 weighted sum.
+    /// 2-projection Ergo TFQ MoE `down_proj` + per-expert output RMSNorm (`eps=1e-12`, BF16 rounded) + FP32.
     pub fn moeErgoDownRmsNormSum(k: *const Kernels, stream: Stream, l: MoeLayer, act_in: u64, expert_norm_w: u64, picks: u64, pick_stride: u32, weights: u64, weight_stride: u32, out: u64, out_stride: u32, rows: usize, top_k: u32, eps: f32, act_f32: bool, out_f32: bool, norm_w_bf16: bool) !void {
         return moe_rt.launchMoeErgoDownRmsNormSum(k, stream, l, act_in, expert_norm_w, picks, pick_stride, weights, weight_stride, out, out_stride, rows, top_k, eps, act_f32, out_f32, norm_w_bf16);
     }

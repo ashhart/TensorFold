@@ -287,9 +287,9 @@ static __device__ __forceinline__ float tfq5m_block_sum_256(float v, float* s_re
     return total;
 }
 
-// Ergo 2-projection TFQ5 MoE up_proj (no gate) -> inv-FWHT -> up_sv -> bf16(relu(f32(u))^2) -> act_out.
-// grid = (inter >> 7, rows * top_k, 1), block = 256.
-// flags: bit 0 = in_f32, bit 2 = act_f32 (BF16 rounded either way).
+// Ergo 2-projection TFQ MoE up_proj (no gate) -> inv-FWHT -> up_sv -> bf16(relu(f32(u))^2) -> act_out.
+
+
 extern "C" __global__ __launch_bounds__(256) void tfq5_moe_ergo_up_relu2_bf16_k(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,
@@ -359,10 +359,10 @@ extern "C" __global__ __launch_bounds__(256) void tfq5_moe_ergo_up_relu2_bf16_k(
     }
 }
 
-// Ergo 2-projection TFQ5 MoE down_proj + per-expert output RMSNorm (eps=1e-12, BF16 rounded) +
-// FP32-accumulated weighted top-k sum across owned slots. Zero global scratch, deterministic order.
-// grid = (rows, 1, 1), block = 256. Supports dims multiple of 128 up to 8192.
-// flags: bit 1 = out_f32, bit 2 = act_f32, bit 3 = norm_w_bf16.
+// Ergo 2-projection TFQ MoE down_proj + per-expert output RMSNorm (eps=1e-12, BF16 rounded) +
+
+
+
 extern "C" __global__ __launch_bounds__(256) void tfq5_moe_ergo_down_rmsnorm_sum_bf16_k(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales,
     const uint16_t* __restrict__ su_sv, const Tfq5ExpertMeta* __restrict__ metas,

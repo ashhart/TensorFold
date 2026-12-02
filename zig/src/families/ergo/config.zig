@@ -50,7 +50,6 @@ pub const Config = struct {
     dspark: DSparkConfig = .{},
 
     /// 3:1 hybrid attention schedule: `(l + 1) % 4 != 0` is local (512-tok sliding window + interleaved RoPE),
-    /// `(l + 1) % 4 == 0` (layers 3, 7, 11, ..., 63) is global full-causal NoPE.
     pub fn isLocalLayer(self: Config, layer: u32) bool {
         return ((layer + 1) % self.local_layer_period) != 0;
     }
