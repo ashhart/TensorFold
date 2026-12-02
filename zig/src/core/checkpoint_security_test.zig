@@ -191,3 +191,7 @@ test "security: shard and snapshot atomic writes cannot follow preexisting tempo
 test {
     _ = @import("audit_ckpt_regressions_test.zig");
 }
+
+test {
+    _ = @import("torch_reduce_budget_test.zig");
+}

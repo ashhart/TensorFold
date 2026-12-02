@@ -439,6 +439,10 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             'R' => { // REDUCE
                 const args = try pop(&stack);
                 const f = try pop(&stack);
+                if (f == .global and f.global == .ordered_dict) {
+                    containers += 1;
+                    if (containers > max_vm_containers) return error.PickleBudgetExceeded;
+                }
                 try stack.append(a, try reduce(a, f, args));
             },
             's' => { // SETITEM
