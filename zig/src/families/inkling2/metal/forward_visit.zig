@@ -122,7 +122,7 @@ fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v:
             const stride = ap.slotsFor(layer, @as(usize, last_pos) + 1);
             if (stride > state.max_attention_stride) return error.Inkling2Partials;
             attention.prep(&m.attention, e.*, rr, layer, prep, meta, raw_refs, scale_refs, q_ref, rel_ref, kv);
-            const depth = decode and original and segments.len == 1 and attention.attendDepth(&m.attention, e.*, rr, layer, stride, state.max_attention_stride, meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref);
+            const depth = attention.attendDepth(&m.attention, e.*, .{ .decode = decode, .pending_rows = cache.pending, .original = original, .segments = segments.len }, rr, layer, stride, state.max_attention_stride, meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref);
             if (!depth) try attention.attendReusable(&m.attention, e.*, rr, layer, stride, 0, meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref, m.relbias_min, segments.len, false, decode, a(at(s.rel_bias, 0)));
         }
         base += rows;

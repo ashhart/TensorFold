@@ -6,6 +6,7 @@ pub const max_stride: u32 = 64;
 pub const raw_chunk: u32 = p.global_sub;
 pub const per_chunk: u32 = p.subs;
 pub const Plan = struct {
+    live_keys: u32,
     raw_stride: u32,
     active_subs: u32,
     original_chunks: u32,
@@ -13,12 +14,21 @@ pub const Plan = struct {
     fold_grid: [3]u32,
 };
 
+pub const Request = struct { decode: bool, pending_rows: ?usize = null, original: bool, segments: usize };
+
+/// Keep the served request gate beside the geometry so dispatch tests exercise both.
+pub fn selectServed(request: Request, r: p.Rows, l: p.Layer, stride: u32, capacity: u32) ?Plan {
+    if (!(request.decode or request.pending_rows == 1) or !request.original or request.segments != 1) return null;
+    return select(r, l, stride, capacity);
+}
+
 /// The explicit capacity is the caller's real allocation, not the number of currently active chunks.
 pub fn geometry(last_pos: u32, original_stride: u32, capacity_stride: u32) ?Plan {
     const cap = @min(capacity_stride, max_stride);
     const needed = last_pos / p.global_chunk + 1;
     if (original_stride != needed or original_stride > cap / per_chunk) return null;
     return .{
+        .live_keys = last_pos + 1,
         .raw_stride = original_stride * per_chunk,
         .active_subs = last_pos / raw_chunk + 1,
         .original_chunks = original_stride,
