@@ -212,8 +212,8 @@ pub fn encodeDepth(k: anytype, e: anytype, r: planning.Rows, l: planning.Layer, 
     e.dispatchGroups(mtl.Size.of(launch.fold_grid[0], 1, 1), mtl.Size.of(planning.merge_threads, 1, 1));
 }
 
-pub fn attendDepth(k: *const Kernels, e: anytype, r: planning.Rows, l: planning.Layer, stride: u32, capacity_stride: u32, meta: RowMeta, q: Ref, kv: Cache, rel: Ref, proj: Ref, part_o: Ref, part_ml: Ref, sink: Ref, gate: Ref, out: Ref) bool {
-    const launch = depth.select(r, l, stride, capacity_stride) orelse return false;
+pub fn attendDepth(k: *const Kernels, e: anytype, request: depth.Request, r: planning.Rows, l: planning.Layer, stride: u32, capacity_stride: u32, meta: RowMeta, q: Ref, kv: Cache, rel: Ref, proj: Ref, part_o: Ref, part_ml: Ref, sink: Ref, gate: Ref, out: Ref) bool {
+    const launch = depth.selectServed(request, r, l, stride, capacity_stride) orelse return false;
     explain.reportDepth(launch);
     encodeDepth(k, e, r, l, launch, meta, q, kv, rel, proj, part_o, part_ml, sink, gate, out);
     return true;
