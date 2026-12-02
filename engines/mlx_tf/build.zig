@@ -135,6 +135,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
         .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
     }) });
     const host_config_run = b.addRunArtifact(host_config);
     test_step.dependOn(&host_config_run.step);
