@@ -13,7 +13,7 @@ const pick = @import("contract_inkling2_ops_pick.zig");
 
 const G = ref.Gated;
 const K = ref.Checked;
-const groups = .{ "embeds", "mixes", "mix_roles", "dots", "topks", "gateups", "convs", "rewinds", "caps", "tails", "top1s", "races", "tobfs", "words" };
+const groups = .{ "embeds", "mixes", "mix_roles", "dots", "staged_dots", "topks", "gateups", "convs", "rewinds", "caps", "tails", "top1s", "races", "tobfs", "words" };
 
 pub const Set = struct {
     k: ref.Kernels = undefined,
@@ -23,6 +23,7 @@ pub const Set = struct {
     mix_roles: [2]G(roles.Roles(.mix)) = undefined,
     embeds: [2]G(rows.Embed) = undefined,
     dots: [11]G(rows.Rowdot) = undefined,
+    staged_dots: [9]G(rows.Rowdot) = undefined,
     caps: [2]G(rows.Softcap) = undefined,
     topks: [2]K(route.Topk) = undefined,
     gateups: [2]G(route.Gateup) = undefined,
@@ -48,6 +49,16 @@ pub const Set = struct {
         for (&set.embeds, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .shifted = i == 1 } };
         const dots = [_]rows.Dot{ .router, .sink, .taps, .router, .taps, .router, .proj, .proj, .proj, .sink, .proj };
         for (&set.dots, dots, 0..) |*x, d, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .dot = d, .tiles = i == 3 or i == 4 or i >= 7, .short = i == 5 or i == 8, .offset = i == 10 } };
+        for (&set.staged_dots, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{
+            .kern = k,
+            .dot = if (i == 6) .sink else .proj,
+            .staged = true,
+            .stage_probe = i == 8,
+            .tiles = true,
+            .pattern = @fromBackingInt(@intCast(@min(i, 3))),
+            .short = i == 4,
+            .offset = i == 5,
+        } };
         for (&set.caps, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .wrong = i == 1 } };
         for (&set.topks, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .unbiased = i == 1 } };
         for (&set.gateups, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .capped = set.ex.capped, .swapped = i == 1 } };

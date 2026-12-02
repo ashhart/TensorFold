@@ -29,6 +29,18 @@ pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build
     const contract = b.addRunArtifact(b.addTest(.{ .root_module = group5, .filters = &.{"contract_inkling2_group5:"} }));
     step.dependOn(&contract.step);
     all.dependOn(&contract.step);
+    const staged = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_rowdot_stage.zig"), .target = host, .optimize = .debug });
+    staged.addImport("core", core);
+    const staged_fixture = b.addRunArtifact(b.addTest(.{ .root_module = staged }));
+    step.dependOn(&staged_fixture.step);
+    all.dependOn(&staged_fixture.step);
+    const stage_words = b.createModule(.{ .root_source_file = b.path("zig/inkling2_rowdot_stage_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .link_libcpp = true });
+    stage_words.addIncludePath(b.path("zig/kernels/cuda"));
+    stage_words.addCSourceFile(.{ .file = b.path("zig/tests/cuda/inkling2_rowdot_stage_host.cpp"), .flags = &.{"-std=c++17"} });
+    const stage_test = b.addRunArtifact(b.addTest(.{ .root_module = stage_words }));
+    b.step("test-inkling2-rowdot-stage-host", "Production row-dot staging loads on host words, without CUDA").dependOn(&stage_test.step);
+    step.dependOn(&stage_test.step);
+    all.dependOn(&stage_test.step);
     const dflash = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_dflash2.zig"), .target = host, .optimize = .debug, .link_libc = true });
     for ([_][]const u8{ "cuda", "core", "inkling2" }, [_]*std.Build.Module{ cuda, core, fam }) |n, m| dflash.addImport(n, m);
     const dflash_contract = b.addRunArtifact(b.addTest(.{ .root_module = dflash, .filters = &.{"CUDA DFlash2 contract"} }));
