@@ -40,4 +40,5 @@ test {
 
 test {
     if (builtin.os.tag.isDarwin()) _ = @import("relbias_gpu_test.zig");
+    if (builtin.os.tag.isDarwin()) _ = @import("argmax_gpu_test.zig");
 }
