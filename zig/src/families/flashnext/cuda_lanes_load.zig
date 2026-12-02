@@ -106,7 +106,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (own.engine.loop != null) own.parts.on = false;
             // the MTP head unless --no-drafts (TF_FLASHNEXT_DRAFTS and _CONFIDENCE: the chain's rule, 6 and -0.4)
             if (o.drafts and (o.tp == 1 or o.rank == 0)) {
-                own.head = try mtp.Head.init(gpa, io, driver, &own.stream, dir, e.widths);
+                const head = try mtp.Head.init(gpa, io, driver, &own.stream, dir, e.widths);
+                own.head = head;
+                // the head's layer may carry a BF16 tail the scratch predates: rebuild with tail rows
+                if (head.layer.carriesTail()) {
+                    e.tail_loaded = true;
+                    if (e.batch_s) |*bs| {
+                        const rows = bs.cap;
+                        bs.free(e.gpa);
+                        e.batch_s = null;
+                        _ = try e.reserve(rows);
+                    }
+                }
                 const drafts = try @import("sys").environment.read(usize, "TF_FLASHNEXT_DRAFTS", mtp.default_depth);
                 own.depth = @max(1, @min(mtp.max_chain, drafts));
                 const greedy = try @import("sys").environment.read(usize, "TF_FLASHNEXT_DRAFTS_GREEDY", mtp.default_depth_greedy);
