@@ -71,7 +71,7 @@ pub fn candidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: 
     const owned_now = if (sw.owned) |read| read() else api.Owned{};
     const resident = if (sw.gen) |g| g.dir else "";
     const stamp = plan_cache.stamp(sa, srv.io, stage.dir, owned_now, resident);
-    const answer = sw.cache.plan(sa, srv.io, stage.dir, stamp, make, open, &problem) catch |e| switch (e) {
+    const answer = sw.cache.plan(sa, srv.gpa, srv.io, stage.dir, stamp, make, open, &problem) catch |e| switch (e) {
         error.OutOfMemory => return outOfMemory(),
         else => return .{ .code = 503, .message = "the candidate's plan could not be computed", .name = "model_plan_unavailable" },
     };
