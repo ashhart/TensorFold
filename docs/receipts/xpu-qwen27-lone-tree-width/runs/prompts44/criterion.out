@@ -1,0 +1,30 @@
+  [curve] text half 0: D=12 mu=50 tok/s kappa=0.7 muC=90
+  [curve] code half 0: D=13 mu=70 tok/s kappa=0.7 muC=70
+  [curve] deep half 0: D=7 mu=70 tok/s kappa=0.7 muC=80
+  [curve] text half 1: D=14 mu=90 tok/s kappa=0.7 muC=60
+  [curve] code half 1: D=14 mu=120 tok/s kappa=0.7 muC=120
+  [curve] deep half 1: D=8 mu=90 tok/s kappa=0.7 muC=80
+
+### accounting: curve
+A: fail | text: vs best -0.22 ± 0.50, vs D +0.56 ± 0.64 | code: vs best +1.03 ± 0.41, vs D +1.18 ± 0.56 | deep: vs best +0.15 ± 0.58, vs D +0.54 ± 0.74
+B_regime: fail | text: vs best -0.07 ± 0.67, vs D +0.72 ± 0.97 | code: vs best +0.32 ± 0.41, vs D +0.47 ± 0.47 | deep: vs best -0.04 ± 0.81, vs D +0.35 ± 0.98
+B_unique: fail | text: vs best +0.06 ± 0.39, vs D +0.87 ± 0.96 | code: vs best +1.07 ± 0.53, vs D +1.23 ± 0.70 | deep: vs best -0.40 ± 0.96, vs D -0.02 ± 1.01
+C: fail | text: vs best -0.46 ± 0.82, vs D +0.30 ± 0.75 | code: vs best +0.36 ± 0.49, vs D +0.51 ± 0.54 | deep: vs best +0.11 ± 0.80, vs D +0.50 ± 0.91
+D text: vs best fixed (15) -0.73 ± 0.90
+D code: vs best fixed (14) -0.14 ± 0.29
+D deep: vs best fixed (7) -0.36 ± 0.41
+  [prices] text half 0: D=12 mu=50 tok/s kappa=0.7 muC=90
+  [prices] code half 0: D=13 mu=70 tok/s kappa=0.7 muC=70
+  [prices] deep half 0: D=7 mu=70 tok/s kappa=0.7 muC=80
+  [prices] text half 1: D=15 mu=90 tok/s kappa=0.7 muC=60
+  [prices] code half 1: D=14 mu=120 tok/s kappa=0.7 muC=120
+  [prices] deep half 1: D=8 mu=90 tok/s kappa=0.7 muC=100
+
+### accounting: prices
+A: fail | text: vs best -0.12 ± 0.50, vs D +0.59 ± 0.73 | code: vs best +0.92 ± 0.39, vs D +1.13 ± 0.52 | deep: vs best +0.48 ± 0.56, vs D +0.81 ± 0.73
+B_regime: fail | text: vs best +0.00 ± 0.68, vs D +0.74 ± 1.10 | code: vs best +0.23 ± 0.37, vs D +0.45 ± 0.41 | deep: vs best +0.33 ± 0.80, vs D +0.67 ± 0.97
+B_unique: fail | text: vs best +0.13 ± 0.40, vs D +0.87 ± 0.97 | code: vs best +0.99 ± 0.48, vs D +1.21 ± 0.65 | deep: vs best -0.23 ± 0.81, vs D +0.09 ± 0.89
+C: fail | text: vs best -0.35 ± 0.80, vs D +0.35 ± 0.79 | code: vs best +0.25 ± 0.45, vs D +0.46 ± 0.48 | deep: vs best +0.50 ± 0.85, vs D +0.83 ± 0.98
+D text: vs best fixed (15) -0.67 ± 0.81
+D code: vs best fixed (14) -0.21 ± 0.30
+D deep: vs best fixed (7) -0.30 ± 0.40
