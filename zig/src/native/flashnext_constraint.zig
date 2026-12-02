@@ -73,7 +73,9 @@ fn reply(h: *Host, id: api.Id, request: *const api.Request, hooks: run.Hooks) !r
     const cache = try run.Cache.open(h.gpa, &h.constrained, if (h.cache) |*s| s else null, &snapshots);
     const store = if (cache) |c| c.begin(&h.cache.?, &back) else null;
     defer if (cache) |c| c.end(&h.cache.?);
-    return run.run(h.gpa, h.io, back.backend(), back.facts(), info, store, id, request, hooks);
+    const strict = try run.planned(h.gpa, request, store, &back, Backend.promptRows);
+    defer run.unplanned(h.gpa, &strict, request);
+    return run.run(h.gpa, h.io, back.backend(), back.facts(), info, store, id, &strict, hooks);
 }
 
 /// The constrained backend's states (snapshot.zig) for the constrained store: saved from the reply's backend.
