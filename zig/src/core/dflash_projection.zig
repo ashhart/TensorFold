@@ -132,7 +132,10 @@ pub fn prepareWithBytes(device: mtl.Device, allocator: std.mem.Allocator, owned:
         if (p.scales.dtype != .bf16 or p.biases.dtype != .bf16 or p.scales.rank != 2 or p.biases.rank != 2 or p.scales.shape[0] != rows or p.biases.shape[0] != rows or p.scales.shape[1] != k / group or p.biases.shape[1] != k / group) return error.BadAffineMetadata;
         n = try std.math.add(usize, n, rows);
     }
-    if (allow_bytes) return prepareBytes(device, allocator, owned, parts, k, tile);
+    if (allow_bytes) {
+        if (bits != 5 or group != 64 or n % 32 != 0 or !device.tensorUnits()) return error.BadProjectionByteFormat;
+        return prepareBytes(device, allocator, owned, parts, k, tile);
+    }
     if (!device.tensorUnits() or n % tile != 0) return prepareRows(device, allocator, owned, parts, n, k, tile, slices, gn);
     slices = laneSplit(bits, group, key);
     if (bits != 4 or group != 64) return prepareLanes(device, allocator, owned, parts, n, k, tile, slices, gn);
@@ -271,7 +274,7 @@ fn prepareRows(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.Arr
 }
 
 /// Widths other than 4/64 on tensor units: lane_projection.weight_layout byte copies; 8-bit g64 then takes reg order.
-fn prepareLanes(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.ArrayList(mtl.Buffer), parts: []const Triple, n: usize, k: usize, tile: u32, slices: u32, gn: usize) !Linear {
+pub fn prepareLanes(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.ArrayList(mtl.Buffer), parts: []const Triple, n: usize, k: usize, tile: u32, slices: u32, gn: usize) !Linear {
     const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     const layout = lane.Layout{ .n = n, .k = k, .format = .{ .bits = parts[0].bits, .group = parts[0].group }, .sk = slices };
     try layout.validate();
