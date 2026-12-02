@@ -10,9 +10,9 @@
 
 | Format | Precision & Group Sizes | Notes |
 |---|---|---|
-| **Native TFQ3 (`.tffpw`)** | `3-bit`, **`3.5-bit` mixed**, `4-bit`, `5-bit` (2D FWHT-128 + 2D-AffineCoset/half4) | Built-in data-free Metal GPU quantizer (`mlx_tf convert --format tfq3 --profile 3b\|3.5b\|4b\|5b`), zero-copy 16 KiB-aligned `.tffpw` loader, cross-platform Metal + CUDA bit-exact format |
+| **Native TFQ (`.tffpw`)** | `3-bit`, **`3.5-bit` mixed**, `4-bit`, `5-bit` (2D FWHT-128 + 2D-AffineCoset/half4) | Built-in data-free Metal GPU quantizer (`mlx_tf convert --format tfq --profile 3b\|3.5b\|4b\|5b`), zero-copy 16 KiB-aligned `.tffpw` loader, cross-platform Metal + CUDA bit-exact format |
 | **MLX Affine (`safetensors`)** | `2-bit`, `3-bit`, `4-bit`, `5-bit`, `6-bit`, `8-bit` × `gs ∈ {32, 64, 128}` + **mixed precision** | Ultra-fast `qk4_g64` tile path (M5 hardware `tensor_ops` + M1–M4 SIMD) plus universal `qmv_affine_any` / `qmm_affine_any` & mixed per-tensor bit-width support; built-in GCD `mlx_tf convert --bits 2..8 --group-size 32\|64\|128` |
-| **Lossless BF16 / FP16 / F32** | Raw HuggingFace `bfloat16` / `float16` / `float32` | Lossless inference via `MLX_TF_BF16=1` (or automatic parallel GCD 4-bit on-the-fly quantization when unset) |
+| **Lossless BF16 / FP16 / F32** | Raw HuggingFace `bfloat16` / `float16` / `float32` | Loaded as they are: nothing is quantized on load |
 
 ---
 
@@ -34,11 +34,11 @@
 
 ## Highlights
 
-- **Zero Apple MLX:** `import mlx_tf` never imports `mlx` or `mlx_lm`. Every GEMM/GEMV, TFQ3 FWHT/beam kernel, RMSNorm, LayerNorm, RoPE, FlashAttention, MLA, Gated DeltaNet, ShortConv, Mamba-2 SSD, Sparse MoE, and Vision Transformer kernel runs on handwritten Metal compute shaders via direct Objective-C runtime dispatch.
+- **Zero Apple MLX:** `import mlx_tf` never imports `mlx` or `mlx_lm`. Every GEMM/GEMV, TFQ FWHT/beam kernel, RMSNorm, LayerNorm, RoPE, FlashAttention, MLA, Gated DeltaNet, ShortConv, Mamba-2 SSD, Sparse MoE, and Vision Transformer kernel runs on handwritten Metal compute shaders via direct Objective-C runtime dispatch.
 - **Zero-Copy `.mlxtf` Pre-Packed Tile Cache (`newBufferWithBytesNoCopy`):** Persists pre-packed `1152B` `qk` Metal buffers at Apple Silicon `16 KiB` VM page boundaries in `~/.cache/tensorfold/pack_cache/` (disable with `MLX_TF_NO_CACHE=1`), mapping `15–17 GB` models in **`144–199 ms`** (**`8.8×–13.0×` faster** than `mlx_lm`, **`17.7×` faster** than `llama.cpp`).
 - **Universal Apple Silicon (M1–M5) + Auto-Hybrid Metal 4/3:** Automatically uses Metal 4.1 hardware `mpp::tensor_ops` on M5+ and seamlessly falls back to pure Metal 3.1 SIMD kernels on M1–M4 / macOS 14–15 (verified `100%` token-exact with `--force-simd`).
 - **Built-in Bare-Metal Quantizers (`mlx_tf convert`):**
-  - `--format tfq3`: Data-free Metal GPU TFQ3 quantizer (`--profile 3b|3.5b|4b|5b`, `--bits 3|4|5`, `--head-bits`, `--keep-head-bf16`).
+  - `--format tfq`: Data-free Metal GPU TFQ quantizer (`--profile 3b|3.5b|4b|5b`, `--bits 3|4|5`, `--head-bits`, `--keep-head-bf16`).
   - `--format affine`: Parallel GCD BF16/FP16/F32 → MLX `2..8`-bit affine `g32/64/128` safetensors converter (`100%` cross-compatible with `mlx_lm`).
 - **Production OpenAI HTTP/SSE Server (`mlx_tf serve`):** `/health`, `/v1/models`, `/v1/chat/completions` (including multimodal `content: [{"type":"text",...}, {"type":"image_url",...}]`), `/v1/completions`, and `/v1/stream-parallel` with `stop` sequence streaming buffering, penalties, and `stream_options.include_usage`.
 
@@ -92,21 +92,21 @@ if model.has_vision:
     print(reply)
 ```
 
-### CLI, Quantizers (TFQ3 & Affine) & Multimodal Server
+### CLI, Quantizers (TFQ & Affine) & Multimodal Server
 
 ```bash
 # Text or VLM generation (also supports --force-simd on any M1-M5 Mac)
 ./zig-out/bin/mlx_tf generate /path/to/Qwen3.5-0.8B-4bit --prompt "Write a haiku about Metal."
 ./zig-out/bin/mlx_tf generate /path/to/Qwen3.5-0.8B-4bit --image photo.png --prompt "What is in this image?"
 
-# Quantize raw HF weights to native TFQ3 (3 / 3.5 / 4 / 5-bit, data-free on Metal GPU)
-./zig-out/bin/mlx_tf convert /path/to/HF-Model ./model-tfq3-3.5b --format tfq3 --profile 3.5b
+# Quantize raw HF weights to native TFQ (3 / 3.5 / 4 / 5-bit, data-free on Metal GPU)
+./zig-out/bin/mlx_tf convert /path/to/HF-Model ./model-tfq-3.5b --format tfq --profile 3.5b
 
 # Quantize raw HF weights to MLX affine (2..8-bit, g32/64/128, zero Apple MLX)
 ./zig-out/bin/mlx_tf convert /path/to/Qwen2.5-7B ./qwen25-7b-4bit --format affine --bits 4 --group-size 64
 
-# Run raw BF16 weights losslessly (without on-the-fly 4-bit quantization)
-MLX_TF_BF16=1 ./zig-out/bin/mlx_tf generate /path/to/BF16-Model --prompt "Hello!"
+# Raw BF16 weights load as they are (no quantization on load)
+./zig-out/bin/mlx_tf generate /path/to/BF16-Model --prompt "Hello!"
 
 # OpenAI-compatible HTTP/SSE + multimodal + /v1/stream-parallel server
 ./zig-out/bin/mlx_tf serve /path/to/Qwen3.5-0.8B-4bit --port 8080
@@ -155,6 +155,6 @@ Reproducible via [`bench/compare_mlx_lm.py`](bench/compare_mlx_lm.py) (raw JSONs
 
 ### Additional Verified Capabilities
 
-- **Universal Architecture & Quantization Parity:** Bit-exact / token-exact verification across **TFQ3** (`3b/3.5b/4b/5b`), **MLX affine** (`2/3/4/5/6/8-bit`, `g32/64/128`, mixed precision), **BF16** (`Meta-Llama-3.1-8B-Instruct` `224/224` exact), **Llama 3 / Mistral / Mixtral / Qwen3 Dense & MoE / Qwen3.5 MoE**, **Gemma 2 / 3 / 4**, **DeepSeek-V2 / V3 / V3.2 (HF & MLX split MLA)**, **GLM-4 / 4.5 MoE / 5 (`glm_moe_dsa`)**, **LiquidAI LFM2 / LFM2.5 / LFM2-MoE**, and **VLM Vision Encoders** (**Qwen3.5-VL** `cos=0.999178` vs PyTorch `Qwen3_5VisionModel` on real `Qwen3.5-0.8B-4bit` + live multimodal CLI & Python image understanding; **Gemma 3-VL SigLIP** `hd=72` + `AvgPool2d` + `Gemma3RMSNorm` `8/8` exact).
+- **Universal Architecture & Quantization Parity:** Bit-exact / token-exact verification across **TFQ** (`3b/3.5b/4b/5b`), **MLX affine** (`2/3/4/5/6/8-bit`, `g32/64/128`, mixed precision), **BF16** (`Meta-Llama-3.1-8B-Instruct` `224/224` exact), **Llama 3 / Mistral / Mixtral / Qwen3 Dense & MoE / Qwen3.5 MoE**, **Gemma 2 / 3 / 4**, **DeepSeek-V2 / V3 / V3.2 (HF & MLX split MLA)**, **GLM-4 / 4.5 MoE / 5 (`glm_moe_dsa`)**, **LiquidAI LFM2 / LFM2.5 / LFM2-MoE**, and **VLM Vision Encoders** (**Qwen3.5-VL** `cos=0.999178` vs PyTorch `Qwen3_5VisionModel` on real `Qwen3.5-0.8B-4bit` + live multimodal CLI & Python image understanding; **Gemma 3-VL SigLIP** `hd=72` + `AvgPool2d` + `Gemma3RMSNorm` `8/8` exact).
 - **Universal M1–M4 SIMD (`--force-simd`):** `100%` token-exact greedy parity vs M5 tensor ops (`21/21` branching tree speculative verification + `92/92 (100% BIT-EXACT)` adaptive copy lookahead on `Qwen3.5-0.8B-4bit`).
 - **OpenAI Server (`/v1/stream-parallel` & Multimodal `/v1/chat/completions`):** 4-stream zero-copy prefix-forked wave on `Qwen3.5-0.8B-4bit` (`1,018.7 tok/s` aggregate decode), full OpenAI `image_url` vision support, streaming/non-streaming `stop` sequences, penalties, and `stream_options.include_usage`.

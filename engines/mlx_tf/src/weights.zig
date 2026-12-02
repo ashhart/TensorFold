@@ -27,9 +27,8 @@ extern "c" fn dispatch_get_global_queue(identifier: isize, flags: usize) ?*anyop
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 
 pub fn preferBf16() bool {
-    const v = getenv("MLX_TF_BF16") orelse return false;
-    const s = std.mem.span(v);
-    return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+    // Raw BF16 weights always load as BF16: the engine adds no rounding of its own on load.
+    return true;
 }
 
 pub const qk_nt: usize = 32;
@@ -335,7 +334,7 @@ pub const ModelWeights = struct {
     }
 
     pub fn load(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_dir: []const u8) !ModelWeights {
-        if (!preferBf16() and c.moe_style != .swiglu_softmax and !c.is_gemma and !c.use_mla and !c.has_post_norms and !c.is_lfm and c.quant_format == .affine and c.bits == 4 and c.group_size == 64) {
+        if (c.moe_style != .swiglu_softmax and !c.is_gemma and !c.use_mla and !c.has_post_norms and !c.is_lfm and c.quant_format == .affine and c.bits == 4 and c.group_size == 64) {
             if (pcache.tryLoad(a, ctx, c, model_dir)) |cached| {
                 return cached;
             }
