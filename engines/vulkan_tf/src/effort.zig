@@ -1,8 +1,7 @@
 //! Inkling 2's thinking effort as its chat template writes it: the request's level, or 0.9 when it names none.
 const std = @import("std");
 
-/// The level `v` names: none/off 0, minimal 0.1, low 0.2, medium 0.7, high 0.9, xhigh/max 0.99, a number clamped to
-/// [0, 0.99] in its shortest form (0.5, not 0.50), a positive integer 0.99; null for anything else.
+/// `v`'s level: none/off 0, minimal 0.1, low 0.2, medium 0.7, high 0.9, xhigh/max 0.99, numbers clamped to [0, 0.99].
 fn level(v: std.json.Value, buf: []u8) ?[]const u8 {
     switch (v) {
         .string => |raw| {
@@ -25,8 +24,7 @@ fn level(v: std.json.Value, buf: []u8) ?[]const u8 {
     }
 }
 
-/// The request's effort: reasoning_effort, then chat_template_kwargs.reasoning_effort, then enable_thinking (top level,
-/// then in chat_template_kwargs) as 0.9 or 0; 0.9 when none of them says.
+/// The effort: reasoning_effort, its chat_template_kwargs twin, then enable_thinking (top, kwargs) as 0.9/0; else 0.9.
 pub fn resolve(obj: std.json.ObjectMap, buf: []u8) []const u8 {
     const kwargs: ?std.json.ObjectMap = if (obj.get("chat_template_kwargs")) |k| (if (k == .object) k.object else null) else null;
     if (obj.get("reasoning_effort")) |v| if (level(v, buf)) |l| return l;

@@ -37,8 +37,7 @@ pub const Budget = struct {
     }
 };
 
-/// `thinking_budget` (tokens, > 0) for an Inkling 2 model whose markers `tok` encodes, enforced by the plain decode
-/// loop; null when the request sends none, the model is not Inkling 2, or the DSpark drafter decodes (logged).
+/// `thinking_budget` (tokens > 0) for Inkling 2's plain decode; null if unsent, not Inkling 2 or DSpark (logged).
 pub fn ofRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, tok: anytype, inkling2: bool, dspark: bool) ?Budget {
     const v = obj.get("thinking_budget") orelse return null;
     if (v != .integer or v.integer <= 0 or !inkling2) return null;

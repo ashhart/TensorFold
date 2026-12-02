@@ -4,9 +4,7 @@ const std = @import("std");
 /// A growth that could not allocate: the context it was growing to and the bytes one ring at that size takes.
 pub const Failed = struct { context: u32, bytes: u64, device_local: u64 };
 
-/// Each pair of `bufs` (K at 2g, V at 2g + 1) moved to new buffers of `new_bytes`: each head's first `pos` rows copied
-/// from `old_stride` to `new_stride` bytes a head, at the same offsets and lengths as one copy of the whole ring, then
-/// the old pair freed before the next pair is allocated. `moved` counts the pairs already in new buffers on an error.
+/// Re-strides each K/V pair of `bufs` into `new_bytes` buffers, freeing it before the next; `moved`: pairs done.
 pub fn pairs(ctx: anytype, bufs: anytype, heads: u32, old_stride: u64, new_stride: u64, copy_len: u64, new_bytes: usize, moved: *usize) !void {
     moved.* = 0;
     var g: usize = 0;
