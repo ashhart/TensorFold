@@ -553,7 +553,7 @@ test "Bolt's shared slot holds a plan for every window row count" {
     }
 }
 
-test "wide rounds: with the switch off the shared plans are main's, in bytes and in where each row count's plan sits (REV83 2)" {
+test "wide rounds: with the switch off the shared plans are main's, in bytes and in where each row count's plan sits" {
     var c: Config = .{ .hidden = 8, .vocab = 16, .layers = 2, .mamba_heads = 2, .mamba_head_dim = 4, .groups = 1, .state = 4, .conv_kernel = 4, .heads = 2, .kv_heads = 1, .head_dim = 4, .experts = 4, .top_k = 2, .expert_width = 4, .shared_width = 8, .routed_scaling = 1, .eps = 1e-5 };
     // main: 16 rows of members a half, then 8 words a row count (items at 0, counts at 6)
     try std.testing.expectEqual(@as(usize, (2 * 16 + 8 * 16) * 4), sharedBytes(c));

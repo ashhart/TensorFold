@@ -125,7 +125,7 @@ fn round(g: glue.Glue, l: Layout, first: usize, n: usize, b: Buffers, parts: ?us
         for (0..rowsOf(l, i)) |r| Device.put(b.qkv + (row + r) * base_shape.nqkv * 2, 100_000 + i * 100 + r + @intFromBool(plant == i and r == 0));
         row += rowsOf(l, i) + l.gap;
     }
-    // whole, as the forward and the MTP head call it; or in parts of `parts`, as they called it before REV60 1
+    // whole, as the forward and the MTP head call it; or in parts of `parts`, as the original path called it
     const step = parts orelse n;
     var k0: usize = 0;
     while (k0 < n) : (k0 += step) try g.attentionSegs(segs[k0..@min(n, k0 + step)], b.qkv, b.po, b.pm, b.pl, b.out, b.xs, shapeOf(l));

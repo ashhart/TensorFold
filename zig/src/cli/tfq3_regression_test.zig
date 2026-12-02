@@ -1,4 +1,4 @@
-//! KR135 regression tests: revision routing, safe native encoding, complete inspection and exact serialization.
+//! TFQ3 regression tests: revision routing, safe native encoding, complete inspection and exact serialization.
 const std = @import("std");
 const tfq3 = @import("tfq3.zig");
 const encode = @import("tfq3_encode.zig");
@@ -49,7 +49,7 @@ fn expectNativeRefusal(a: std.mem.Allocator, io: std.Io, root: []const u8, src: 
     try std.testing.expect(absent(io, out_path));
 }
 
-test "KR135.2: owner/name@rev selects that cached revision before and after pull" {
+test "tfq3 regression: owner/name@rev selects that cached revision before and after pull" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -83,7 +83,7 @@ test "KR135.2: owner/name@rev selects that cached revision before and after pull
     try std.testing.expect(std.mem.endsWith(u8, pulled.argv[2], pulled_rev));
 }
 
-test "KR135.3: native output cannot alias source, reuse stale output, or survive a failed write" {
+test "tfq3 regression: native output cannot alias source, reuse stale output, or survive a failed write" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -110,7 +110,7 @@ test "KR135.3: native output cannot alias source, reuse stale output, or survive
     try std.testing.expect(absent(io, failed_out));
 }
 
-test "KR135.4: malformed Safetensors shapes and offsets are rejected before output" {
+test "tfq3 regression: malformed Safetensors shapes and offsets are rejected before output" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -133,7 +133,7 @@ test "KR135.4: malformed Safetensors shapes and offsets are rejected before outp
     }
 }
 
-test "KR135.5: native encoding streams compressed tensors within a bounded live allocation" {
+test "tfq3 regression: native encoding streams compressed tensors within a bounded live allocation" {
     var fixture_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer fixture_arena.deinit();
     const fa = fixture_arena.allocator();
@@ -162,7 +162,7 @@ test "KR135.5: native encoding streams compressed tensors within a bounded live 
     try std.testing.expectEqual(@as(u32, 8), std.mem.readInt(u32, shard[8..12], .little));
 }
 
-test "KR135.6: unsupported native options fail by name before writing" {
+test "tfq3 regression: unsupported native options fail by name before writing" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -184,7 +184,7 @@ test "KR135.6: unsupported native options fail by name before writing" {
     try expectNativeRefusal(a, io, root, src, "qwen27", &.{});
 }
 
-test "KR135.7: inspect rejects corrupt tensor ranges and table values behind valid headers" {
+test "tfq3 regression: inspect rejects corrupt tensor ranges and table values behind valid headers" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -215,7 +215,7 @@ test "KR135.7: inspect rejects corrupt tensor ranges and table values behind val
     try std.testing.expectEqual(@as(u8, 1), try run(a, dir, &cap, &.{ "inspect", dir }, &out.writer, &err.writer));
 }
 
-test "KR135.8: distinct tensor names sharing their last 79 bytes cannot collide" {
+test "tfq3 regression: distinct tensor names sharing their last 79 bytes cannot collide" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -236,7 +236,7 @@ test "KR135.8: distinct tensor names sharing their last 79 bytes cannot collide"
     try std.testing.expect(absent(io, out_path));
 }
 
-test "KR135.9: residual tensor names and dtypes are valid JSON strings" {
+test "tfq3 regression: residual tensor names and dtypes are valid JSON strings" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -256,7 +256,7 @@ test "KR135.9: residual tensor names and dtypes are valid JSON strings" {
     try std.testing.expect(parsed.value.object.get("model.norm.\"quoted\\.weight") != null);
 }
 
-test "KR135.10: unaligned native matrices refuse; aligned output passes inspection" {
+test "tfq3 regression: unaligned native matrices refuse; aligned output passes inspection" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -276,7 +276,7 @@ test "KR135.10: unaligned native matrices refuse; aligned output passes inspecti
     try std.testing.expectEqual(@as(u8, 0), try convert(a, io, .{ .src_dir = aligned, .out_dir = aligned_out, .bits = 4 }));
 }
 
-test "KR135.1 and .11: impossible and huge budgets refuse; an ordinary exact budget succeeds" {
+test "tfq3 regression: impossible and huge budgets refuse; an ordinary exact budget succeeds" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -295,7 +295,7 @@ test "KR135.1 and .11: impossible and huge budgets refuse; an ordinary exact bud
     try std.testing.expectEqual(@as(u32, 5), std.mem.bytesToValue(encode.TfpnTensorMeta, shard[64..192]).b_bits);
 }
 
-test "KR135.6: drafter quantization follows tensor role, not a global metadata flag" {
+test "tfq3 regression: drafter quantization follows tensor role, not a global metadata flag" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -323,7 +323,7 @@ test "KR135.6: drafter quantization follows tensor role, not a global metadata f
     try std.testing.expect((drafter.pad[2] & encode.flag_drafter) != 0);
 }
 
-test "KR135.12: an explicit bare converter uses PATH and never a CWD decoy" {
+test "tfq3 regression: an explicit bare converter uses PATH and never a CWD decoy" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -333,7 +333,7 @@ test "KR135.12: an explicit bare converter uses PATH and never a CWD decoy" {
     const root = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const src = try std.fs.path.join(a, &.{ root, "src" });
     try fixture.writeSyntheticBf16Ckpt(a, io, src, 128);
-    const converter_name = "tfq3-kr135-cwd-must-not-win";
+    const converter_name = "tfq3-converter-cwd-must-not-win";
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = converter_name, .data = "cwd decoy" });
     defer std.Io.Dir.cwd().deleteFile(io, converter_name) catch {};
     const bin = try std.fs.path.join(a, &.{ root, "bin" });
@@ -362,7 +362,7 @@ test "KR135.12: an explicit bare converter uses PATH and never a CWD decoy" {
     try std.testing.expectEqualStrings(selected, cap.argv[0]);
 }
 
-test "KR135.13: generic native CLI conversion refuses a layout no engine loads" {
+test "tfq3 regression: generic native CLI conversion refuses a layout no engine loads" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -381,7 +381,7 @@ test "KR135.13: generic native CLI conversion refuses a layout no engine loads" 
     try std.testing.expect(absent(io, out_path));
 }
 
-test "KR135.14: overlapping Safetensors tensors with distinct names are refused" {
+test "tfq3 regression: overlapping Safetensors tensors with distinct names are refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -396,7 +396,7 @@ test "KR135.14: overlapping Safetensors tensors with distinct names are refused"
     try std.testing.expectError(error.InvalidSafetensors, st.parseFile(a, io, src, "model.safetensors", &tensors));
 }
 
-test "KR135.15: staging rejects nested and symlinked source/output containment" {
+test "tfq3 regression: staging rejects nested and symlinked source/output containment" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -427,7 +427,7 @@ test "KR135.15: staging rejects nested and symlinked source/output containment" 
     }
 }
 
-test "KR135.16: inspect refuses a missing explicitly named converter" {
+test "tfq3 regression: inspect refuses a missing explicitly named converter" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

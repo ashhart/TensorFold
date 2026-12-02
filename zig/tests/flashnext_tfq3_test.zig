@@ -216,7 +216,7 @@ test "Flash Next TFQ3: header sizes, sidecar scan, and shader compilation" {
     try tmp.dir.writeFile(io, .{ .sub_path = "pw_v3_tables.bin", .data = &tbl });
     try tmp.dir.writeFile(io, .{ .sub_path = "layer_00.tffpw", .data = "0123456789abcdef" });
     try tmp.dir.writeFile(io, .{ .sub_path = "mtp_00.tffpw", .data = "0123456789abcdef" });
-    // present but 16 bytes: refused by name before admission (E332), never counted by presence
+    // present but 16 bytes: refused by name before admission, never counted by presence
     try std.testing.expect(tfq3.files.hasLayer(io, dir, 0));
     try std.testing.expectError(error.Tfq3Truncated, tfq3.files.scan(io, dir, 48));
 

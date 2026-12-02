@@ -553,7 +553,7 @@ test "start CLI: managed logs redact percent-encoded ASCII and Latin-1 credentia
         for ([_][]const u8{ r.out.written(), r.err.written() }) |text|
             try std.testing.expect(std.mem.indexOf(u8, text, secret) == null);
 }
-test "start CLI: KR66 managed logs redact repeatedly encoded ASCII and Latin-1 credentials" {
+test "start CLI: managed logs redact repeatedly encoded ASCII and Latin-1 credentials" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -575,7 +575,7 @@ test "start CLI: KR66 managed logs redact repeatedly encoded ASCII and Latin-1 c
             try std.testing.expect(std.mem.indexOf(u8, text, secret) == null);
 }
 test {
-    _ = @import("start_cli_kr67_test.zig");
+    _ = @import("start_cli_containment_test.zig");
     _ = @import("start_cli_persistent_test.zig");
     _ = @import("start_cli_reasoning_test.zig");
 }

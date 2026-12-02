@@ -16,28 +16,28 @@ fn budget(s: Settings, ctx: Ctx) !memory.Budget {
     return memory.budgetLiveFor(0, s.capacity, resident, ctx.extra + ctx.existing + p.extra, ctx.existing, s.sibling(ctx.paired));
 }
 
-test "REV99 SSD budget runs in all and the Linux host shard" {
+test "SSD regression: SSD budget runs in all and the Linux host shard" {
     const build = @embedFile("build/flashnext_batch_host.zig");
     const ci = @embedFile("build/host_ci.zig");
     try t.expect(std.mem.indexOf(u8, ci, "\"test-flashnext-ssd-budget-host\"") != null);
     try t.expect(std.mem.indexOf(u8, build, "all.dependOn(&bounded_run.step)") != null);
 }
 
-test "REV99 automatic cache includes unfaulted allocated pool pages" {
+test "SSD regression: automatic cache includes unfaulted allocated pool pages" {
     const cache = @import("src/native/flashnext_cache_budget.zig");
     try t.expectEqual(@as(u64, 0), try cache.automatic(24 * GiB, 15 * GiB, 22 * GiB));
     try t.expectEqual(@as(u64, 2 * GiB), try cache.automatic(24 * GiB, 15 * GiB, 20 * GiB));
     try t.expectEqual(@as(u64, 3 * GiB), try cache.automatic(24 * GiB, 19 * GiB, 12 * GiB));
 }
 
-test "REV99 native automatic pool budget uses the allocated-page ceiling before its receipt" {
+test "SSD regression: native automatic pool budget uses the allocated-page ceiling before its receipt" {
     const source = @embedFile("src/native/flashnext_cache_setup.zig");
     try t.expect(std.mem.indexOf(u8, source, "flashnext_cache_budget.zig") != null);
     try t.expect(std.mem.indexOf(u8, source, "budgetUnderMaximum") != null);
     try t.expect(std.mem.indexOf(u8, source, "gib == null") != null);
 }
 
-test "REV99 fitted placement reprices caller and existing charges before the final budget" {
+test "SSD regression: fitted placement reprices caller and existing charges before the final budget" {
     const source = @embedFile("src/families/flashnext/engine_load.zig");
     const placed = std.mem.indexOf(u8, source, "placement = try @import(\"fsr_layout.zig\").ofForShape(admitted.shape, admitted.has_mtp, source_inventory,") orelse return error.TestUnexpectedResult;
     const charged = std.mem.indexOfPos(u8, source, placed, "base_extra = try std.math.add") orelse return error.TestUnexpectedResult;
@@ -45,7 +45,7 @@ test "REV99 fitted placement reprices caller and existing charges before the fin
     try t.expect(charged < priced);
 }
 
-test "REV99 a refused tensor-unit pool retains rotary headroom when a smaller pool permits it" {
+test "SSD regression: a refused tensor-unit pool retains rotary headroom when a smaller pool permits it" {
     var exact = settings;
     const p = (try layout.of(inventory, exact)).pool.?;
     exact.ssd_experts = 768 * p.stride;
@@ -83,7 +83,7 @@ fn measured(slots: usize) !usize {
     return bytes;
 }
 
-test "REV99 slot metadata covers actual demand and forecast job allocations" {
+test "SSD regression: slot metadata covers actual demand and forecast job allocations" {
     const plan = layout.plan;
     const small = try plan.pool(4 * 36, @splat(4), 16, 4);
     const large = try plan.pool(8 * 36, @splat(4), 16, 4);
@@ -126,7 +126,7 @@ const Recording = struct {
     }
 };
 
-test "REV99 every failed slab registration releases only its unowned buffer" {
+test "SSD regression: every failed slab registration releases only its unowned buffer" {
     const own = @import("src/families/flashnext/fsr_buffer.zig");
     for ([_]usize{ 3, 9 }) |count| for (1..count + 1) |fail_at| {
         var r: Recording = .{ .fail_at = fail_at };
@@ -139,7 +139,7 @@ test "REV99 every failed slab registration releases only its unowned buffer" {
     };
 }
 
-test "REV99 expert and PLE slabs share the checked ownership handoff" {
+test "SSD regression: expert and PLE slabs share the checked ownership handoff" {
     const source = @embedFile("src/families/flashnext/fsr_storage.zig");
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, source, "@import(\"fsr_buffer.zig\").allocate(r, n)"));
 }

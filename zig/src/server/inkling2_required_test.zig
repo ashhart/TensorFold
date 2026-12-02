@@ -78,7 +78,7 @@ fn endsOwn(a: std.mem.Allocator, text: []const u8) ![]const u32 {
     return std.mem.concat(a, u32, &.{ try h.encodeReply(a, text), &.{2} });
 }
 
-test "Inkling 2 reply: KS62 1, a bare end of message in a reply with no tools or auto tools does not end it" {
+test "Inkling 2 reply: a bare end of message in a reply with no tools or auto tools does not end it" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -91,7 +91,7 @@ test "Inkling 2 reply: KS62 1, a bare end of message in a reply with no tools or
     }
 }
 
-test "Inkling 2 reply: KS62 2, a JSON grammar keeps its own ends and is not cut at an end of message" {
+test "Inkling 2 reply: a JSON grammar keeps its own ends and is not cut at an end of message" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -117,7 +117,7 @@ test "Inkling 2 reply: a required call grammar takes the end of message, and onl
     try t.expectEqualStrings("tool_calls", got.finish);
 }
 
-test "Inkling 2 reply: KS64, a complete call then an open one: the end of message inside it does not end the turn" {
+test "Inkling 2 reply: a complete call then an open one: the end of message inside it does not end the turn" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();

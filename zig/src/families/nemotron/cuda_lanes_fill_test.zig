@@ -123,7 +123,7 @@ test "nemotron cuda steps: a cancel between chunks ends the pass at its next ste
     try std.testing.expect(r.b.lanes.contains(&s)); // the lane host releases the stream itself
 }
 
-test "nemotron cuda steps: the lanes report each chunk's fill, so the host accounts it and Drafted steps them (REV59 1)" {
+test "nemotron cuda steps: the lanes report each chunk's fill, so the host accounts it and Drafted steps them" {
     var r: Rig = .{};
     r.init();
     defer r.deinit();
@@ -150,7 +150,7 @@ fn between(r: *Rig, s: *lanes.Stream, prompt: []const u32, at: usize) !void {
     try r.b.fills.put(a, s, .{ .prompt = prompt, .from = 0, .s = at, .dump = null, .head = null, .cancel = cancel, .keep = null, .chunks = &.{}, .lessons = false, .wide = true, .background = false });
 }
 
-test "nemotron cuda steps: a lane-host cancel between chunks keeps the prefix its last chunk reached (REV59 2)" {
+test "nemotron cuda steps: a lane-host cancel between chunks keeps the prefix its last chunk reached" {
     var r: Rig = .{};
     r.init();
     r.e.vision = null;
@@ -169,7 +169,7 @@ test "nemotron cuda steps: a lane-host cancel between chunks keeps the prefix it
     try std.testing.expectEqual(&r.e.own, r.e.bound); // saved from the stream's own sequence
 }
 
-test "nemotron cuda steps: a kept state refused at open leaves the fill at 0, not where it was kept (REV59 3)" {
+test "nemotron cuda steps: a kept state refused at open leaves the fill at 0, not where it was kept" {
     var r: Rig = .{};
     r.init();
     r.e.vision = null;
@@ -185,7 +185,7 @@ test "nemotron cuda steps: a kept state refused at open leaves the fill at 0, no
     try std.testing.expectEqual(@as(u32, 0), s.fill_at.load(.monotonic));
 }
 
-test "nemotron cuda steps: a stream cancelled while it waited opens nothing and never reaches the tower (REV59 4)" {
+test "nemotron cuda steps: a stream cancelled while it waited opens nothing and never reaches the tower" {
     var r: Rig = .{};
     r.init();
     defer r.deinit();
@@ -200,7 +200,7 @@ test "nemotron cuda steps: a stream cancelled while it waited opens nothing and 
     try std.testing.expectEqual(@as(usize, 0), r.b.lanes.count());
 }
 
-test "nemotron cuda steps: the backend's end frees a pass still between its chunks (REV59 5)" {
+test "nemotron cuda steps: the backend's end frees a pass still between its chunks" {
     var r: Rig = .{};
     r.init();
     r.e.vision = null;
@@ -211,7 +211,7 @@ test "nemotron cuda steps: the backend's end frees a pass still between its chun
     r.b.deinit(); // the testing allocator reports a pass left behind
 }
 
-test "nemotron cuda steps: a step failing other than by a cancel releases its lane once its work landed (REV59 6)" {
+test "nemotron cuda steps: a step failing other than by a cancel releases its lane once its work landed" {
     var r: Rig = .{};
     r.init();
     r.e.vision = null;
@@ -228,7 +228,7 @@ test "nemotron cuda steps: a step failing other than by a cancel releases its la
     try std.testing.expectEqual(@as(usize, 0), r.b.lanes.count());
 }
 
-test "nemotron cuda steps: an unfinished chunk waits for its GPU work when the host bills its time (REV59 7)" {
+test "nemotron cuda steps: an unfinished chunk waits for its GPU work when the host bills its time" {
     var r: Rig = .{};
     r.init();
     defer r.deinit();
