@@ -140,7 +140,12 @@ class Downloads:
             jobs = list(self.jobs.values())
         return [j.to_dict() for j in jobs]
 
-    def start(self, repo: str, *, total_bytes: int | None = None) -> Progress:
+    def resolve(self, repo: str) -> tuple[str, int]:
+        """The revision and size a start pins: the hub round-trip, which the route makes outside the engine gate."""
+
+        return _snapshot(repo_id(repo))
+
+    def start(self, repo: str, *, total_bytes: int | None = None, resolved: tuple[str, int] | None = None) -> Progress:
         """Start one job for ``repo``; a second call while it runs returns the running job (checked under the lock)."""
 
         repo_id(repo)
@@ -148,7 +153,7 @@ class Downloads:
             old = self.jobs.get(repo)
             if old is not None and old.state == "running":
                 return old
-        revision, measured = _snapshot(repo)
+        revision, measured = resolved if resolved is not None else _snapshot(repo)
         total_bytes = max(int(total_bytes or 0), measured)
         with self._lock:
             old = self.jobs.get(repo)
