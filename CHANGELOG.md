@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: host-tested helpers that read a Hugging Face config.json into model shapes and dequantize Q8_0/Q4_0 blocks exactly, plus a GPU/RAM memory-budget calculator; nothing in serving uses them yet.
+
 - Inkling 2 Mini on Metal: `TF_INK2_PROF=1` (off by default) logs wall and command-buffer GPU time every 64 decode steps, split by stage and by each visit's convolution, attention, MoE/MLP and router work, with commit, wait and host-read counts; disabled decoding keeps the original command buffer and dispatch sequence.
 
 - TP bootstrap: rank 0 listens on the address the ranks reach it by instead of every interface; `TF_TP_LISTEN` overrides it.
