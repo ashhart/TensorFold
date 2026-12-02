@@ -194,6 +194,13 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("dsv41_serve.zig").install(b, target, optimize, cuda, nvcc != null or prebuilt != null);
     @import("hy4_cuda.zig").install(b, target, optimize, cuda, mods.core);
     const server_exe = nativeServer(b, target, optimize, cuda, mods.core, mods.lanes, mods.nemotron, mods.heat, mods.qwen35, mods.qwen_vision, mods.tokenizer, mods.living, build_options, true, strip);
+    // a kernel-less server runs nothing: every model open returns error.BuiltWithoutKernels
+    if (prebuilt == null and (nvcc == null or !catalog.anyImage(&kernels, sms))) {
+        b.top_level_steps.get("native").?.step.dependOn(&b.addFail(if (nvcc == null)
+            "zig build native embeds no CUDA kernels: pass -Dnvcc=PATH (optionally -Dsm=LIST for the card; default 121) or -Dfatbins=DIR with prebuilt images"
+        else
+            b.fmt("zig build native embeds no CUDA kernels: -Dsm={s} is below every kernel's min_sm", .{sms})).step);
+    }
     b.step("compile-config-server", "Compile the actual CUDA server config entry point without installing or running").dependOn(&server_exe.step);
     // tf-qwen35-cuda: the Qwen CUDA forward's rows for a reference to compare, and its tower on picture files
     const q35 = b.createModule(.{ .root_source_file = b.path("zig/tests/qwen35_cuda_main.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip });
