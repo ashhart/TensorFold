@@ -4,6 +4,7 @@
 //!   - NVIDIA Nemotron-H / Nemotron-3.5 Sparse MoE + Mamba-2 + NoPE GQA (4-bit MLX checkpoints)
 const std = @import("std");
 const safetensors = @import("safetensors.zig");
+const shaders = @import("shaders");
 
 pub const Arch = enum { qwen35_hybrid, qwen2_dense, nemotron_h, ergo };
 pub const LayerKind = enum { linear, full, mamba, moe, short_conv };
@@ -445,6 +446,9 @@ pub const ModelConfig = struct {
             getUsizeOr(tc, "num_experts_per_tok", 2)
         else
             0;
+        // The router kernels' threadgroup arrays hold this many experts and picks; a wider config writes past them.
+        if (is_ergo and n_routed > shaders.ergo_max_router_experts) return error.TooManyRouterExperts;
+        if (is_ergo and top_k > shaders.ergo_max_router_topk) return error.RouterTopKTooLarge;
         const moe_inter: usize = if (is_ergo)
             getUsizeOr(tc, "moe_intermediate_size", 4096)
         else if (is_nemotron)

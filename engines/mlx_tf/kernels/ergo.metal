@@ -418,8 +418,8 @@ kernel void ergo_flash_attn(
 struct ErgoRouterParams {
     uint  rows;
     uint  hidden;
-    uint  n_experts;             // <= 512 (256 for Ergo)
-    uint  top_k;                 // <= 16  (8 for Ergo)
+    uint  n_experts;             // <= ERGO_MAX_ROUTER_EXPERTS (256 for Ergo)
+    uint  top_k;                 // <= ERGO_MAX_ROUTER_TOPK (8 for Ergo)
     uint  has_bias;              // 1 for Ergo router_bias
     float routed_scaling_factor; // 2.8284271247461903
 };
@@ -439,8 +439,8 @@ kernel void ergo_sigmoid_topk_router(
     uint row = gid.y;
     if (row >= p.rows) return;
 
-    threadgroup float probs_s[512];
-    threadgroup float score_s[512];
+    threadgroup float probs_s[ERGO_MAX_ROUTER_EXPERTS];
+    threadgroup float score_s[ERGO_MAX_ROUTER_EXPERTS];
     threadgroup float sg_v[8];
     threadgroup uint  sg_i[8];
 
@@ -466,8 +466,8 @@ kernel void ergo_sigmoid_topk_router(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // 2. Exact deterministic top-k selection by sel_scores (tie-break: lower expert id)
-    threadgroup uint  sel_idx[16];
-    threadgroup float sel_prob[16];
+    threadgroup uint  sel_idx[ERGO_MAX_ROUTER_TOPK];
+    threadgroup float sel_prob[ERGO_MAX_ROUTER_TOPK];
 
     for (uint k = 0u; k < p.top_k; ++k) {
         float best_v = -INFINITY;
@@ -549,7 +549,7 @@ kernel void ergo_relu2_bf16(
 struct ErgoExpertCombineParams {
     uint  rows;
     uint  hidden;
-    uint  top_k;   // <= 16 (8 for Ergo)
+    uint  top_k;   // <= ERGO_MAX_ROUTER_TOPK (8 for Ergo)
     float eps;     // 1e-12
 };
 
@@ -569,9 +569,9 @@ kernel void ergo_expert_rmsnorm_weighted_sum(
     if (row >= p.rows) return;
     uint H = p.hidden;
 
-    threadgroup float tg_inv_rms[16];
-    threadgroup uint  tg_eids[16];
-    threadgroup float tg_w[16];
+    threadgroup float tg_inv_rms[ERGO_MAX_ROUTER_TOPK];
+    threadgroup uint  tg_eids[ERGO_MAX_ROUTER_TOPK];
+    threadgroup float tg_w[ERGO_MAX_ROUTER_TOPK];
 
     // Each simdgroup computes inv_rms for expert slots sg, sg+8, ... in parallel!
     for (uint k = uint(sg); k < p.top_k; k += 8u) {
@@ -619,9 +619,9 @@ kernel void ergo_expert_rmsnorm_weighted_sum_f32(
     if (row >= p.rows) return;
     uint H = p.hidden;
 
-    threadgroup float tg_inv_rms[16];
-    threadgroup uint  tg_eids[16];
-    threadgroup float tg_w[16];
+    threadgroup float tg_inv_rms[ERGO_MAX_ROUTER_TOPK];
+    threadgroup uint  tg_eids[ERGO_MAX_ROUTER_TOPK];
+    threadgroup float tg_w[ERGO_MAX_ROUTER_TOPK];
 
     for (uint k = uint(sg); k < p.top_k; k += 8u) {
         const device float* yk = expert_out + (ulong(row) * p.top_k + k) * H;

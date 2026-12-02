@@ -1,4 +1,5 @@
 //! Embedded Metal shader sources so TensorFold mlx_tf is a completely self-contained binary / dylib.
+const std = @import("std");
 pub const qk = @embedFile("qk.metal");
 pub const qk_universal = @embedFile("qk_universal.metal");
 pub const norm_ops = @embedFile("norm_ops.metal");
@@ -13,5 +14,11 @@ pub const affine_any = @embedFile("affine_any.metal");
 pub const tfq3 = @embedFile("tfq3.metal");
 pub const tfq3_encode = @embedFile("tfq3_encode.metal");
 pub const tfq5 = @embedFile("tfq5.metal");
-pub const ergo = @embedFile("ergo.metal");
+/// Ergo's router workgroup arrays: one entry per expert, and one per pick; the config refuses an Ergo config wider.
+pub const ergo_max_router_experts = 512;
+pub const ergo_max_router_topk = 16;
+pub const ergo = std.fmt.comptimePrint("#define ERGO_MAX_ROUTER_EXPERTS {d}\n#define ERGO_MAX_ROUTER_TOPK {d}\n", .{
+    ergo_max_router_experts,
+    ergo_max_router_topk,
+}) ++ @embedFile("ergo.metal");
 pub const vision = @embedFile("vision.metal");
