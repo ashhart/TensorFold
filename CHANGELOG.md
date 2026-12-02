@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 on Metal: one-row decode at 8K-64K context computes its attention states in parallel and folds them in a fixed order; tokens unchanged, one-stream decode at 16K up from 12 to 31 tok/s on M5 Ultra.
+
 - Checkpoint loading: TFQ3 and TFQ5 files whose records partly share weight words, scales or row-block tables are refused at load, while exact shared copies still load; empty TFQ4 dense shards and MiniMax fc cuts that are not whole 64-input groups are refused too. Checkpoints that load give the same tokens as before.
 
 - engines/mlx_tf: a standalone Apple Silicon Metal LLM and VLM engine with its own server, C API and Python package. Raw BF16 checkpoints load exactly as they are; pre-quantized MLX checkpoints are served as stored; `mlx_tf convert` writes TFQ by default.
