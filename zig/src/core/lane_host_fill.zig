@@ -37,13 +37,9 @@ fn pick(h: *const LaneHost, among: enum { all, short, long }) ?usize {
             if (j.fill_wait > best.fill_wait) found = i;
         } else if (j.request.background != best.request.background) {
             if (!j.request.background) found = i;
-        } else if (rankRemaining(h, j) < rankRemaining(h, best)) found = i;
+        } else if (@min(remaining(h, j), j.estimatedPassRows()) < @min(remaining(h, best), best.estimatedPassRows())) found = i;
     }
     return found;
-}
-
-fn rankRemaining(h: *const LaneHost, j: *const LaneHost.Job) u64 {
-    return @min(remaining(h, j), j.estimatedPassRows());
 }
 
 fn remaining(h: *const LaneHost, j: *const LaneHost.Job) u64 {
