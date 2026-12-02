@@ -3,16 +3,37 @@ const d = @import("decode_depth.zig");
 const p = @import("attention_plan.zig");
 const t = std.testing;
 
-test "depth decode keeps 2K on main and shares one stage among three heads at depth" {
+test "depth decode admits one-row global raw states from 1K through the allocated limit" {
     const l = p.Layer.global(65536);
-    try t.expect(d.select(.{ .rows = 1, .last_pos = 2047 }, l, 1, 64) == null);
-    for ([_]u32{ 8191, 8192, 16383, 16384, 32767, 65535 }) |pos| {
+    try t.expect(d.select(.{ .rows = 1, .last_pos = 1022 }, l, 1, 64) == null);
+    for ([_]u32{ 1023, 1024, 2047, 4095, 7167, 8190, 8191, 8192, 16383, 16384, 32767, 65535 }) |pos| {
         const stride = p.slotsFor(l, @as(usize, pos) + 1);
+        try t.expect(d.select(.{ .rows = 1, .last_pos = pos }, l, stride, 64) != null);
         const got = d.select(.{ .rows = 1, .last_pos = pos }, l, stride, 64).?;
         try t.expectEqual([3]u32{ 1, 8, pos / 1024 + 1 }, got.raw_grid);
         try t.expectEqual([3]u32{ 24, 1, 1 }, got.fold_grid);
         try t.expectEqual(stride * 16, got.raw_stride);
+        try t.expectEqual(pos + 1, got.live_keys);
         try t.expect(got.raw_stride <= 64 and got.active_subs <= got.raw_stride);
+    }
+}
+
+test "short depth replaces the served prompt route and keeps wider verification windows on their old paths" {
+    const l = p.Layer.global(65536);
+    const request = d.Request{ .decode = false, .pending_rows = 1, .original = true, .segments = 1 };
+    for ([_]u32{ 1024, 2048, 4096, 7168 }) |keys| {
+        const rows = p.Rows{ .rows = 1, .last_pos = keys - 1 };
+        const old = try p.attend(rows, l, 1, 0);
+        try t.expectEqual(p.Path.prompt, old.path);
+        try t.expectEqual([3]u32{ 1, 8, 1 }, old.grid);
+        try t.expect(d.selectServed(request, rows, l, 1, 64) != null);
+        const launch = d.selectServed(request, rows, l, 1, 64).?;
+        try t.expectEqual([3]u32{ 1, 8, keys / 1024 }, launch.raw_grid);
+        try t.expectEqual(@as(u32, 1), launch.original_chunks);
+    }
+    for ([_]u32{ 2, 4, 8, 16 }) |rows| {
+        const verify = d.Request{ .decode = false, .pending_rows = rows, .original = true, .segments = 1 };
+        try t.expect(d.selectServed(verify, .{ .rows = rows, .last_pos = 2047 }, l, 1, 64) == null);
     }
 }
 
