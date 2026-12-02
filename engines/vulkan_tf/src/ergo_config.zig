@@ -90,6 +90,8 @@ pub fn parse(o: Object) Fault!Fields {
         .global_attention_scale = try narrow(o, "global_attention_scale"),
         .routed_scaling_factor = try narrow(o, "moe_routed_scaling_factor"),
     };
+    if (f.hidden_size % 128 != 0) return bad("hidden_size");
+    if (f.num_heads % f.num_kv_heads != 0) return bad("num_key_value_heads");
     if (f.num_experts > 256) return bad("num_experts");
     if (f.num_layers > 128) return bad("num_hidden_layers");
     if (f.num_dense_blocks > f.num_layers) return bad("num_dense_blocks");
