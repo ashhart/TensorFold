@@ -31,21 +31,31 @@ pub const Options = struct {
     meta: ?Ref = null,
     flight: ?*mtl.CommandBuffer = null,
     taps: ?state.Ref = null,
+    tap_from: usize = 0,
+    need_logits: bool = true,
     logits_mode: LogitMode = .logits,
     argmax_out: ?Ref = null,
     images: []const ImageRows = &.{},
 };
 
-pub const FinalPlan = struct { work_rows: usize, logits_rows: usize, logits_row: usize, capture_rows: usize };
+pub const FinalPlan = struct { work_from: usize = 0, work_rows: usize, logits_rows: usize, logits_row: usize, capture_rows: usize };
 
 /// Features normalize all rows; without full logits, only the last unembeds. taps=null preserves the original plan.
 pub fn finalPlan(rows: usize, all: bool, taps: bool) FinalPlan {
-    std.debug.assert(rows > 0);
+    return finalPlanFrom(rows, all, taps, 0);
+}
+
+/// Tail-only final plan: normalizes and captures only rows [tap_from, rows) when taps are requested.
+pub fn finalPlanFrom(rows: usize, all: bool, taps: bool, tap_from: usize) FinalPlan {
+    std.debug.assert(rows > 0 and tap_from < rows);
+    const wf: usize = if (all) 0 else if (taps) tap_from else rows - 1;
+    const wr: usize = rows - wf;
     return .{
-        .work_rows = if (all or taps) rows else 1,
+        .work_from = wf,
+        .work_rows = wr,
         .logits_rows = if (all) rows else 1,
-        .logits_row = if (!all and taps) rows - 1 else 0,
-        .capture_rows = if (taps) rows else 0,
+        .logits_row = if (all) 0 else wr - 1,
+        .capture_rows = if (taps) wr else 0,
     };
 }
 
@@ -83,6 +93,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     var base: usize = 0;
     var need_backup = false;
     var need_deferred_commit = false;
+    var need_conv_clear = false;
     if (options.id_copies.len > 0) {
         if (options.ids != null) return error.Inkling2Segments;
         for (options.id_copies) |copy| if (copy.dst_row + copy.count > rows) return error.Inkling2RowsExceeded;
@@ -91,6 +102,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         if (seg.rows == 0 or seg.rows > state.max_rows or seg.cache.len + seg.rows > seg.cache.capacity) return error.Inkling2ContextFull;
         if (seg.rows > state.window_rows and seg.cache.pending != null) return error.Inkling2CacheTransaction;
         if (segments.len > 1 and seg.rows > state.window_rows) return error.Inkling2RowsExceeded;
+        if (seg.cache.needs_conv_clear) need_conv_clear = true;
         if (seg.cache.deferred_commit != null or seg.cache.deferred_tree != null) need_deferred_commit = true;
         if (seg.cache.pending) |pending| {
             if (pending != seg.rows) return error.Inkling2CacheTransaction;
@@ -98,13 +110,14 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         }
         total += seg.rows;
         if (options.meta == null) {
-            const pos = s.pos.slice(i32, rows);
-            const seg_of = s.seg_of.slice(i32, rows);
+            const pos: [*]i32 = @ptrCast(@alignCast(s.pos.contents() + s.posOff()));
+            const seg_of: [*]i32 = @ptrCast(@alignCast(s.seg_of.contents() + s.segOfOff()));
+            const segs_ptr: [*]ap.Seg = @ptrCast(@alignCast(s.segs.contents() + s.segsOff()));
             if (seg.tree) |tr| {
                 for (0..seg.rows) |i| pos[base + i] = @intCast(seg.cache.len + tr.depths[i]);
             } else for (0..seg.rows) |i| pos[base + i] = @intCast(seg.cache.len + i);
             @memset(seg_of[base .. base + seg.rows], @intCast(si % ap.max_slots));
-            s.segs.slice(ap.Seg, state.max_segments)[si] = .{ .row0 = 0, .n = @intCast(seg.rows), .p0 = @intCast(seg.cache.len), .off = 0 };
+            segs_ptr[si] = .{ .row0 = 0, .n = @intCast(seg.rows), .p0 = @intCast(seg.cache.len), .off = 0 };
         }
         base += seg.rows;
     }
@@ -117,41 +130,30 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     }
     if (options.ids == null) {
         for (ids) |id| if (id >= m.config.text.vocab) return error.Inkling2Token;
-        @memcpy(s.ids.slice(u32, rows), ids);
+        const dst_ids: [*]u32 = @ptrCast(@alignCast(s.ids.contents() + s.idsOff()));
+        @memcpy(dst_ids[0..rows], ids);
     }
     const use_fused_conv = segments.len > 1 or rows <= state.window_rows;
     if (use_fused_conv) layers.prepareConvTables(m, s, segments, options.meta);
     if (layers.hasTree(segments)) layers.populateTreeSegs(s, segments);
     const stage_split = m.stage_ms and (rows <= 16 or m.stage_ms_prefill);
     const decode_cut = decodeCut(m.split_cb, rows, m.stage_ms);
-    const split_cuts = !stage_split and options.flight == null and (usesCuts(rows) or decode_cut > 0);
+    const split_cuts = !stage_split and (usesCuts(rows) or (options.flight == null and decode_cut > 0));
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const decode_cb_fast = m.decode_cb_batch and !stage_split and options.flight == null and rows <= 64;
-    var cb = if (decode_cb_fast) m.queue.commandBufferUnretained() else m.commandBuffer();
-    if (need_deferred_commit) {
-        const ce = cb.compute(.concurrent);
-        for (segments) |seg| {
-            if (seg.cache.deferred_commit) |accepted| commitHistories(m, ce, seg.cache, accepted);
-            if (seg.cache.deferred_tree) |dt| {
-                commitTreeHistories(m, ce, seg.cache, dt.conv_idx);
-                if (dt.compact_kv) commitTreeKv(m, ce, seg.cache, dt.base_pos, dt.path[0..dt.path_len]);
-            }
-        }
-        ce.end();
-    }
-    if (need_backup or options.id_copies.len > 0) {
+    const unretained_cb = m.decode_cb_batch and !stage_split and (options.flight == null or usesCuts(rows));
+    var cb = if (unretained_cb) m.queue.commandBufferUnretained() else m.commandBuffer();
+    if (need_conv_clear) {
         const blit = cb.blit();
-        if (need_backup) {
-            for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) seg.cache.backupBlit(blit);
-        }
-        for (options.id_copies) |copy| blit.copy(copy.src, copy.src_off, s.ids, copy.dst_row * 4, copy.count * 4);
+        for (segments) |seg| if (seg.cache.needs_conv_clear) {
+            blit.fill(seg.cache.conv, 0, seg.cache.convBytes(), 0);
+        };
         blit.end();
     }
     var e = cb.compute(.concurrent);
     var st: layers.Stages = .{ .queue = m.queue, .split = stage_split, .cb = cb, .e = e };
     if (use_fused_conv) layers.declareConvResources(e, s, segments);
-    if (decode_cb_fast) if (m.exl3) |*xs| {
+    if (!stage_split) if (m.exl3) |*xs| {
         xs.declareWeightResources(e);
         st.weights_declared = true;
     };
@@ -164,7 +166,27 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         if (!cb_committed) if (st.e) |enc| enc.end();
         if (cb_committed) cb.wait() else if (n_parts > 0) parts[n_parts - 1].wait();
     }
-    layers.embedNorm(m, e, options.ids orelse layers.at(s.ids, 0), layers.at(s.p, 0), @intCast(rows));
+    if (need_deferred_commit) {
+        for (segments) |seg| {
+            if (seg.cache.deferred_commit) |accepted| commitHistories(m, e, seg.cache, accepted);
+            if (seg.cache.deferred_tree) |dt| {
+                commitTreeHistories(m, e, seg.cache, dt.conv_idx);
+                if (dt.compact_kv) commitTreeKv(m, e, seg.cache, dt.base_pos, dt.path[0..dt.path_len]);
+            }
+        }
+    }
+    var did_id_copy = false;
+    for (options.id_copies) |copy| if (copy.count > 0) {
+        layers.runtime(m, e, .copy_u32, &.{ layers.at(copy.src, copy.src_off), layers.at(s.ids, s.idsOff() + copy.dst_row * 4) }, copy.count, 0);
+        did_id_copy = true;
+    };
+    if (need_deferred_commit or did_id_copy) e.barrier();
+    if (need_backup) {
+        for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) {
+            layers.runtime(m, e, .copy_u32, &.{ layers.at(seg.cache.conv, 0), layers.at(seg.cache.backup, 0) }, seg.cache.convBytes() / 4, 0);
+        };
+    }
+    layers.embedNorm(m, e, options.ids orelse layers.at(s.ids, s.idsOff()), layers.at(s.p, 0), @intCast(rows));
     e.barrier();
     if (options.images.len > 0) {
         for (options.images) |im| layers.copyBf16(m, e, layers.at(im.buf, im.off), layers.at(s.p, im.row * state.hidden * 2), im.rows * state.hidden);
@@ -172,85 +194,87 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     }
     for (visits, 0..) |*v, vi| {
         const ms_before = if (st.split) st.sum() else 0;
-        try layers.visit(m, &st, s, v, segments, rows, options.taps, options.meta);
+        try layers.visit(m, &st, s, v, segments, rows, options.taps, options.tap_from, options.meta);
         if (st.split and vi < st.visit_ms.len) st.visit_ms[vi] = st.sum() - ms_before;
         if (split_cuts and n_parts < cuts.len and vi + 1 == (if (decode_cut > 0) decode_cut else cuts[n_parts])) {
             e.end();
             cb.commit();
-            if (n_parts == 0) for (segments) |seg| {
-                seg.cache.deferred_commit = null;
-                seg.cache.deferred_tree = null;
-                if (seg.cache.pending != null) seg.cache.conv_backed_up = true;
-            };
+            if (n_parts == 0) {
+                for (segments) |seg| {
+                    seg.cache.deferred_commit = null;
+                    seg.cache.deferred_tree = null;
+                    seg.cache.needs_conv_clear = false;
+                    if (seg.cache.pending != null) seg.cache.conv_backed_up = true;
+                }
+            }
             parts[n_parts] = cb.retain();
             n_parts += 1;
-            cb = if (decode_cb_fast) m.queue.commandBufferUnretained() else m.commandBuffer();
+            cb = if (unretained_cb) m.queue.commandBufferUnretained() else m.commandBuffer();
             e = cb.compute(.concurrent);
             st.cb = cb;
             st.e = e;
             if (use_fused_conv) layers.declareConvResources(e, s, segments);
-            if (decode_cb_fast) if (m.exl3) |*xs| {
+            if (!stage_split) if (m.exl3) |*xs| {
                 xs.declareWeightResources(e);
                 st.weights_declared = true;
             };
         }
     }
-    const final = finalPlan(rows, options.all, options.taps != null);
-    if (m.fuse_ungated_norm) {
-        const blocks_ref = if (final.work_rows == rows) layers.at(s.blocks, 0) else layers.at(s.blocks, (rows - 1) * state.block_slots * state.hidden * 2);
-        const p_ref = if (final.work_rows == rows) layers.at(s.p, 0) else layers.row(s.p, rows - 1, state.hidden * 2);
-        const nw = layers.r(m.weights.norm);
-        const out = layers.at(s.mlp_normed, 0);
-        glue.arBf16NormReg(&m.glue, st.enc(), blocks_ref, p_ref, layers.r(m.weights.output_query), .{ nw, nw, nw }, .{ out, out, out }, m.weight_plan.final_sources, 1, @intCast(final.work_rows));
-        e = st.enc();
-        e.barrier();
-    } else {
-        if (final.work_rows == rows) {
-            layers.arMix(m, st.enc(), layers.at(s.blocks, 0), layers.at(s.p, 0), layers.r(m.weights.output_query), layers.at(s.mlp_ar, 0), m.weight_plan.final_sources, 1, @intCast(rows), true);
+    if (options.need_logits or options.taps != null or options.all) {
+        const final = finalPlanFrom(rows, options.all, options.taps != null, options.tap_from);
+        const blocks_ref = layers.at(s.blocks, final.work_from * state.block_slots * state.hidden * 2);
+        const p_ref = layers.row(s.p, final.work_from, state.hidden * 2);
+        if (m.fuse_ungated_norm) {
+            const nw = layers.r(m.weights.norm);
+            const out = layers.at(s.mlp_normed, 0);
+            glue.arBf16NormReg(&m.glue, st.enc(), blocks_ref, p_ref, layers.r(m.weights.output_query), .{ nw, nw, nw }, .{ out, out, out }, m.weight_plan.final_sources, 1, @intCast(final.work_rows));
+            e = st.enc();
+            e.barrier();
         } else {
-            const i = rows - 1;
-            layers.arMix(m, st.enc(), layers.at(s.blocks, i * state.block_slots * state.hidden * 2), layers.row(s.p, i, state.hidden * 2), layers.r(m.weights.output_query), layers.at(s.mlp_ar, 0), m.weight_plan.final_sources, 1, 1, true);
+            layers.arMix(m, st.enc(), blocks_ref, p_ref, layers.r(m.weights.output_query), layers.at(s.mlp_ar, 0), m.weight_plan.final_sources, 1, @intCast(final.work_rows), true);
+            e = st.enc();
+            e.barrier();
+            layers.norm(m, e, layers.at(s.mlp_ar, 0), m.weights.norm, layers.at(s.mlp_normed, 0), final.work_rows);
+            e.barrier();
         }
-        e = st.enc();
-        e.barrier();
-        layers.norm(m, e, layers.at(s.mlp_ar, 0), m.weights.norm, layers.at(s.mlp_normed, 0), final.work_rows);
-        e.barrier();
-    }
-    if (options.taps) |to| layers.captureTap(m, e, layers.at(s.mlp_normed, 0), to, final.capture_rows, 3);
-    const logits = if (options.all) layers.at(s.logits_all, 0) else layers.at(segments[0].cache.logits, 0);
-    const hidden_rows = layers.at(s.mlp_normed, final.logits_row * state.hidden * 2);
-    if (m.weights.unembed_scale) |sc| {
-        m.fp8.?.logits(
-            &m.glue,
-            e,
-            hidden_rows,
-            m.weights.unembed,
-            sc,
-            logits,
-            layers.at(s.argmax_vals, 0),
-            layers.at(s.argmax_part_ids, 0),
-            options.argmax_out orelse layers.at(s.argmax_ids, 0),
-            final.logits_rows,
-            m.config.text.unpadded_vocab,
-            options.logits_mode != .argmax,
-            options.logits_mode != .logits,
-        );
-    } else {
-        switch (options.logits_mode) {
-            .logits => glue.logits(&m.glue, e, hidden_rows, layers.r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab),
-            .argmax, .both => glue.logitsArgmax(
-                &m.glue,
-                e,
-                hidden_rows,
-                layers.r(m.weights.unembed),
-                logits,
-                layers.at(s.argmax_vals, 0),
-                layers.at(s.argmax_part_ids, 0),
-                options.argmax_out orelse layers.at(s.argmax_ids, 0),
-                @intCast(final.logits_rows),
-                m.config.text.unpadded_vocab,
-                options.logits_mode == .both,
-            ),
+        if (options.taps) |to| layers.captureTap(m, e, layers.at(s.mlp_normed, 0), to, final.capture_rows, 3);
+        if (options.need_logits or options.all) {
+            const logits = if (options.all) layers.at(s.logits_all, 0) else layers.at(segments[0].cache.logits, 0);
+            const hidden_rows = layers.at(s.mlp_normed, final.logits_row * state.hidden * 2);
+            if (m.weights.unembed_scale) |sc| {
+                m.fp8.?.logits(
+                    &m.glue,
+                    e,
+                    hidden_rows,
+                    m.weights.unembed,
+                    sc,
+                    logits,
+                    layers.at(s.argmax_vals, 0),
+                    layers.at(s.argmax_part_ids, 0),
+                    options.argmax_out orelse layers.at(s.argmax_ids, 0),
+                    final.logits_rows,
+                    m.config.text.unpadded_vocab,
+                    options.logits_mode != .argmax,
+                    options.logits_mode != .logits,
+                );
+            } else {
+                switch (options.logits_mode) {
+                    .logits => glue.logits(&m.glue, e, hidden_rows, layers.r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab),
+                    .argmax, .both => glue.logitsArgmax(
+                        &m.glue,
+                        e,
+                        hidden_rows,
+                        layers.r(m.weights.unembed),
+                        logits,
+                        layers.at(s.argmax_vals, 0),
+                        layers.at(s.argmax_part_ids, 0),
+                        options.argmax_out orelse layers.at(s.argmax_ids, 0),
+                        @intCast(final.logits_rows),
+                        m.config.text.unpadded_vocab,
+                        options.logits_mode == .both,
+                    ),
+                }
+            }
         }
     }
     commitFullHistories(m, e, s, segments);
@@ -260,6 +284,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     if (n_parts == 0) for (segments) |seg| {
         seg.cache.deferred_commit = null;
         seg.cache.deferred_tree = null;
+        seg.cache.needs_conv_clear = false;
         if (seg.cache.pending != null) seg.cache.conv_backed_up = true;
     };
     if (st.split) {
@@ -271,6 +296,10 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         st.ms[@backingInt(layers.Stage.final)] += st.cb.?.gpuSeconds() * 1e3;
     }
     if (options.flight) |flight| {
+        for (parts[0..n_parts]) |part| if (part.failure()) |msg| {
+            std.log.err("inkling2_loop forward: {s}", .{msg});
+            return error.GpuFailed;
+        };
         flight.* = st.cb.?.retain();
         if (st.split) logStages(&st, rows, segments.len, visits.len);
         return;

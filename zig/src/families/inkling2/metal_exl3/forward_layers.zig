@@ -136,7 +136,10 @@ pub fn residual(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, queri
 }
 
 /// Ends with a barrier: the cross-pass messages and the restored p are written.
-pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, rows: usize) void {
+pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, rows: usize) !void {
+    const otf = loop.useOtf(&m.loop, @intCast(rows));
+    const need = if (otf) rows * state.message_entries * 2 * 4 else rows * state.message_entries * state.hidden * 4;
+    if (s.messages_bytes < need) return error.Inkling2ScratchRows;
     e.setPipeline(m.runtime[@backingInt(model_file.RuntimeOp.bank_and_reset)]);
     e.setBuffer(s.blocks, 0, 0);
     e.setBuffer(s.p, 0, 1);
@@ -146,7 +149,11 @@ pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, r
     e.setValue(RArgs{ .count = @intCast(rows), .boundary = 2 }, 5);
     e.dispatchThreads(mtl.Size.of(state.hidden / 4, rows, 1), mtl.Size.of(256, 1, 1));
     e.barrier();
-    loop.crossPassMessageAttention(&m.loop, e, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(r(m.weights.cross_queries)), l(r(m.weights.cross_kv_queries)), l(at(s.messages, 0)), @intCast(rows));
+    if (otf) {
+        loop.crossPassMessageWeights(&m.loop, e, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(r(m.weights.cross_queries)), l(r(m.weights.cross_kv_queries)), l(at(s.messages, 0)), @intCast(rows));
+    } else {
+        loop.crossPassMessageAttention(&m.loop, e, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(r(m.weights.cross_queries)), l(r(m.weights.cross_kv_queries)), l(at(s.messages, 0)), @intCast(rows));
+    }
     // The prelude p is restored before messages finish; one trailing barrier exposes both.
     e.barrier();
 }
@@ -188,7 +195,7 @@ pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.
                 it.* = .{ .h = lw8Ref(arRow(s, source_role, rows, 0, false)), .m = lw8Ref(messageRow(s, core, role, 0)), .down = lw8Ref(r(c.down)), .forget = lw8Ref(r(c.forget)), .gain = lw8Ref(r(c.gain)), .gated = lw8Ref(arRow(s, role, rows, 0, true)), .norm_w = lw8Ref(nws[role]), .out = lw8Ref(outs[role]) };
             }
             const q = m.weights.attn_queries[v.layer - 1];
-            if (rows <= 8) {
+            if (rows <= 4) {
                 pw10.encodeArMix(e, at(s.blocks, 0), at(s.p, 0), r(q), at(s.ar, 0), lp.attn_sources, @intCast(lp.attn_queries), @intCast(rows), true);
                 e.barrier();
                 m.decode_loop_w8.?.encodeLoopRoles(&m.loop, e, &items, @intCast(rows), state.message_entries * state.hidden);
@@ -250,6 +257,22 @@ pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.
             e.barrier();
             return false;
         }
+        if (loop.useOtf(&m.loop, @intCast(rows))) {
+            if (m.one_tg) |*ot| {
+                loop.gatesEachNormPrefillOtf(&m.loop, ot, e, &roles, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(at(s.messages, 0)), @intCast(core * 4), .{ r(w.attn.q_norm), r(w.attn.k_norm), r(w.attn.v_norm) }, .{ at(s.q_norm, 0), at(s.k_norm, 0), at(s.v_norm, 0) }, @intCast(rows));
+                const deq_done = encodeDeqProj5IfReady(m, e, w, v.layer, rows);
+                e.barrier();
+                return deq_done;
+            }
+            loop.gatesEachOtf(&m.loop, e, &roles, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(at(s.messages, 0)), @intCast(core * 4), @intCast(rows));
+            e.barrier();
+            norm(m, e, arRow(s, 0, rows, 0, true), w.attn.q_norm, at(s.q_norm, 0), rows);
+            norm(m, e, arRow(s, 1, rows, 0, true), w.attn.k_norm, at(s.k_norm, 0), rows);
+            norm(m, e, arRow(s, 2, rows, 0, true), w.attn.v_norm, at(s.v_norm, 0), rows);
+            const deq_done = encodeDeqProj5IfReady(m, e, w, v.layer, rows);
+            e.barrier();
+            return deq_done;
+        }
         if (m.one_tg != null and rows > state.batch_rows and loop.canPrefillNormFuse(&m.loop)) {
             loop.gatesEachNormPrefill(&m.loop, &m.one_tg.?, e, &roles, .{ r(w.attn.q_norm), r(w.attn.k_norm), r(w.attn.v_norm) }, .{ at(s.q_norm, 0), at(s.k_norm, 0), at(s.v_norm, 0) }, @intCast(rows), state.message_entries * state.hidden);
             const deq_done = encodeDeqProj5IfReady(m, e, w, v.layer, rows);
@@ -296,8 +319,18 @@ pub fn logitsArgmax(m: *const Model, e: mtl.ComputeEncoder, hidden_rows: Ref, lo
 
 /// The attention output projection: native Block-FP8 when stored as F8_E4M3, else BF16.
 pub fn outProj(m: *const Model, e: mtl.ComputeEncoder, layer: usize, input: Ref, out: Ref, rows: usize) void {
+    outProjWithDeq(m, e, layer, input, out, rows, false);
+}
+
+/// Attention output projection skipping wo FP8 dequant when `deq_done` already populated `w_bf16` before a barrier.
+pub fn outProjWithDeq(m: *const Model, e: mtl.ComputeEncoder, layer: usize, input: Ref, out: Ref, rows: usize, deq_done: bool) void {
     if (m.weights.attn_scales[layer][5]) |sc| {
-        m.fp8.?.project(e, input, m.weights.layers[layer].attn.wo, sc, out, rows);
+        const fp = &m.fp8.?;
+        if (deq_done) {
+            fp.prefill.?.encodeGemmChecked(e, input, m.weights.layers[layer].attn.wo, sc, out, rows);
+            return;
+        }
+        fp.project(e, input, m.weights.layers[layer].attn.wo, sc, out, rows);
         return;
     }
     dense(m, e, m.weights.layers[layer].attn.wo, input, out, rows);
@@ -305,6 +338,10 @@ pub fn outProj(m: *const Model, e: mtl.ComputeEncoder, layer: usize, input: Ref,
 
 /// Runs wo, attention static conv and partial; returns true when deferred into attnPartialArNorm.
 pub fn attnOutAndPartial(m: *const Model, st: *Stages, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, meta: ?Ref, rows: usize, defer_partial_ar_norm: bool) bool {
+    return attnOutAndPartialWithDeq(m, st, e, s, v, segments, meta, rows, defer_partial_ar_norm, false);
+}
+
+pub fn attnOutAndPartialWithDeq(m: *const Model, st: *Stages, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, meta: ?Ref, rows: usize, defer_partial_ar_norm: bool, deq_wo_done: bool) bool {
     const lp = m.weight_plan.at(v.layer);
     const w = &m.weights.layers[v.layer];
     const boundary: usize = if (lp.boundary) lp.blocks_in + 1 else 0;
@@ -334,7 +371,7 @@ pub fn attnOutAndPartial(m: *const Model, st: *Stages, e: mtl.ComputeEncoder, s:
             return false;
         };
     }
-    outProj(m, e, v.layer, at(s.att, 0), at(s.attn_dense, 0), rows);
+    outProjWithDeq(m, e, v.layer, at(s.att, 0), at(s.attn_dense, 0), rows, deq_wo_done);
     e.barrier();
     if (m.fuse_flags.mlp_post or (any_tree and m.tree_conv_fuse_w10 != null) or (m.prefill_conv_fast_on and segments.len == 1 and rows > state.window_rows and segments[0].cache.pending == null)) {
         conv.postConvAttnPartial(m, e, s, segments, meta, v.cache_slot, at(s.attn_dense, 0), w.attn_conv, at(s.p, 0), at(s.blocks, 0), at(s.partial, 0), boundary);
