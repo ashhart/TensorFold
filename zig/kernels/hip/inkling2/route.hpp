@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "inkling2/zmath.hpp"
+#include "ops/common.hpp"
 
 namespace ink2r {
 
@@ -26,9 +27,10 @@ __device__ __forceinline__ float sigmoid(float d) {
     return 1.0f / (1.0f + (P == kExpf ? expf(-d) : ink2z::zexp(-d)));
 }
 
-// HIP-ROUTE-ID: v at id i ranks before bv at bi if only v is NaN, both are and i < bi, v > bv, or equal at a lower id.
+// HIP-ROUTE-ID: same total order as HIP-TOP1 (argmaxBetter in ops/common.hpp); controls flip ties or NaNs.
 template <int P>
 __device__ __forceinline__ bool before(float v, int i, float bv, int bi) {
+    if constexpr (P != kNanLast && P != kHighId) return argmaxBetter(v, i, bv, bi);
     if (P != kNanLast) {
         const bool vn = v != v, bn = bv != bv;
         if (vn != bn) return vn;
