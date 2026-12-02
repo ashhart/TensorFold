@@ -1,4 +1,4 @@
-//! Tool calls while they are written: XML, GLM and DSML calls as argument deltas.
+//! Tool-call deltas: XML and DSML as written, GLM after its envelope is validated.
 const std = @import("std");
 const json = @import("json");
 const ids = @import("ids.zig");
@@ -74,6 +74,8 @@ pub const Streamer = struct {
     json_closer: tool_json_close.Closer = .{ .at = 0 },
     code: reply_code.Scanner = .{},
     finished: bool = false,
+    cutting: bool = false,
+    deferred: bool = false,
 
     pub fn init(a: Allocator, tools: []const Value) Allocator.Error!Streamer {
         var s: Streamer = .{ .a = a, .schemas = try tool_params.schemas(a, tools), .tools = tools };
@@ -194,7 +196,7 @@ pub const Streamer = struct {
                         if (std.mem.startsWith(u8, text[start..], "<tool_call>")) {
                             s.buffered_start = start;
                             s.pos = start + "<tool_call>".len;
-                            s.glm = .{ .base = s.pos, .scan = s.pos };
+                            s.glm = .{ .base = s.pos, .scan = s.pos, .closer = .{ .at = s.pos } };
                             s.state = .call;
                             break;
                         }
@@ -243,7 +245,7 @@ pub const Streamer = struct {
                         continue;
                     }
                     const trimmed = reply_text.pyStrip(rest);
-                    // GLM's ``NAME<arg_key>K</arg_key><arg_value>V</arg_value>`` arguments stream as written
+                    // GLM's header waits until its complete envelope passes the same parser as the final reply
                     if (!s.dsml_seen and !std.mem.startsWith(u8, trimmed, "<function=")) {
                         if (!try s.glmStep(text, out)) return;
                         continue;
@@ -382,6 +384,35 @@ pub const Streamer = struct {
 
     /// One GLM state-machine step: whether ``feed`` goes on with the state the step left.
     fn glmStep(s: *Streamer, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!bool {
+        if (!s.cutting and tool_glm_stream.candidate(s.glm, text)) {
+            const end = tool_glm_stream.complete(&s.glm, text) orelse return false;
+            const parsed = try tool_parse.parse(s.a, text[s.buffered_start..end], s.tools, null);
+            if (parsed.calls != null) {
+                const before = out.items.len;
+                const index = s.index;
+                const streamed = s.streamed;
+                if (try tool_glm_stream.feed(s, text[0..end], out) != .outside) {
+                    out.items.len = before;
+                    s.index = index;
+                    s.streamed = streamed;
+                    s.buffered_close = "</tool_call>";
+                    s.dsml_searched = s.pos;
+                    return s.giveUp();
+                }
+                if (!try s.sameArguments(parsed.calls.?, out.items[before..])) {
+                    out.items.len = before;
+                    s.index = index;
+                    s.streamed = streamed;
+                    s.deferred = true;
+                    s.state = .abort;
+                    return false;
+                }
+            }
+            s.pos = end;
+            s.searched = end;
+            s.state = .outside;
+            return true;
+        }
         switch (try tool_glm_stream.feed(s, text, out)) {
             .wait => return false,
             .outside => return true,
@@ -392,6 +423,28 @@ pub const Streamer = struct {
             },
             .more => unreachable,
         }
+    }
+
+    /// Repeated keys or repaired spellings can serialize differently; they wait for the final reply policy.
+    fn sameArguments(s: *Streamer, calls: []const Value, deltas: []const Value) Allocator.Error!bool {
+        if (calls.len != 1) return false;
+        var arguments: std.ArrayList(u8) = .empty;
+        for (deltas) |d| for (d.get("tool_calls").?.array) |one| {
+            try arguments.appendSlice(s.a, one.get("function").?.get("arguments").?.string);
+        };
+        return std.mem.eql(u8, arguments.items, calls[0].get("function").?.get("arguments").?.string);
+    }
+
+    /// Only calls not already committed: the unchanged whole-reply cut policy wins when the token cap ends it.
+    fn deferredCalls(s: *Streamer, text: []const u8, out: *std.ArrayList(Value), cut: bool) Allocator.Error!void {
+        const parsed = try tool_parse.parse(s.a, text, s.tools, null);
+        const calls = if (cut) (try cutCalls(s.a, text, s.tools)) orelse parsed.calls else parsed.calls;
+        const sent: usize = @intCast(s.index + 1);
+        if (calls) |list| if (list.len > sent) try s.emitCalls(list[sent..], out);
+        s.deferred = false;
+        s.pos = text.len;
+        s.searched = text.len;
+        s.state = .outside;
     }
 
     /// One DSML state-machine step: whether ``feed`` goes on; a block it cannot stream parses whole at its closer.
@@ -421,12 +474,22 @@ pub const Streamer = struct {
     /// ``feed`` at the reply's end: resolves any open backtick ambiguity without cutting open values.
     pub fn finish(s: *Streamer, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!void {
         s.finished = true;
+        if (s.deferred) return s.deferredCalls(text, out, false);
         return s.feed(text, out);
     }
 
     /// ``feed`` of the reply's final text; a value it cuts sends the bytes held back for a closer that never came.
     pub fn finishCut(s: *Streamer, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!void {
+        s.cutting = true;
+        if (s.deferred) return s.deferredCalls(text, out, true);
         try s.finish(text, out);
+        if (s.state == .buffered or s.state == .call) {
+            const calls = (try tool_glm_cut.cutCalls(s.a, text, s.tools)) orelse
+                (try tool_json_cut.cutCalls(s.a, text, s.tools)) orelse return;
+            const sent: usize = @intCast(s.index + 1);
+            if (calls.len > sent) try s.emitCalls(calls[sent..], out);
+            return;
+        }
         if (s.state == .glm) return tool_glm_stream.cut(s, text, out); // a GLM value's held bytes
         if (s.state == .dsml) return tool_dsml_stream.cut(s, text, out); // a DSML value's held bytes
         if (s.state != .value) return;
