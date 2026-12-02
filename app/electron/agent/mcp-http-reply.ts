@@ -4,6 +4,31 @@ export const MAX_MCP_HTTP_BYTES = 8 * 1024 * 1024
 const MAX_MESSAGES = 128
 export interface McpHttpRequestState { transmitted: boolean; pending: boolean }
 
+// Event-stream lines from decoded text, each character scanned once (readMcpHttpReply scans its own buffer in place).
+export class McpSseLines {
+  scanned = 0
+  private parts: string[] = []
+  private afterCr = false
+  push(text: string): string[] {
+    const out: string[] = []
+    let start = this.afterCr && text.charCodeAt(0) === 10 ? 1 : 0
+    if (text.length) this.afterCr = false
+    for (let i = start; i < text.length; i++) {
+      this.scanned++
+      const ch = text.charCodeAt(i)
+      if (ch !== 10 && ch !== 13) continue
+      this.parts.push(text.slice(start, i))
+      out.push(this.parts.join(''))
+      this.parts = []
+      if (ch === 13 && i + 1 === text.length) this.afterCr = true
+      else if (ch === 13 && text.charCodeAt(i + 1) === 10) i++
+      start = i + 1
+    }
+    if (start < text.length) this.parts.push(text.slice(start))
+    return out
+  }
+}
+
 export async function readMcpHttpReply(
   response: Response,
   id: number,
