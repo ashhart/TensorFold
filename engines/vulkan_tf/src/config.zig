@@ -448,7 +448,7 @@ pub const ModelConfig = struct {
         const glm4_moe_qk_norm = is_glm4_moe and (if (tc.get("use_qk_norm")) |v| (v == .bool and v.bool) else false);
 
         const use_sw = if (tc.get("use_sliding_window")) |v| (v == .bool and v.bool) else (is_mistral or is_mixtral or is_gemma or is_ergo);
-        const sw_val = if (use_sw) getUsizeOr(tc, "sliding_window", if (is_ergo) 512 else if (is_gemma2) 4096 else if (is_gemma) 1024 else 0) else 0;
+        const sw_val = if (use_sw) (if (is_ergo) getUsizeOr(tc, "local_attention_window", getUsizeOr(tc, "sliding_window", 512)) else getUsizeOr(tc, "sliding_window", if (is_gemma2) 4096 else if (is_gemma) 1024 else 0)) else 0;
         const global_attn_scale: f32 = if (tc.get("global_attention_scale")) |v| (if (v == .null) 1.0 else @floatCast(asF64(v))) else 1.0;
         const embed_scale: f32 = if (is_gemma) blk: {
             const raw_s: f32 = @sqrt(@as(f32, @floatFromInt(hidden_size)));
@@ -480,7 +480,7 @@ pub const ModelConfig = struct {
         const global_kv_h: usize = if (is_gemma4) getUsizeOr(tc, "num_global_key_value_heads", num_kv_h) else num_kv_h;
 
         // LFM2 optional auto_adjust_ff_dim intermediate size calculation
-        var inter_size: usize = getUsizeOr(tc, "intermediate_size", getUsizeOr(tc, "block_ff_dim", moe_inter));
+        var inter_size: usize = if (is_ergo) getUsizeOr(tc, "first_dense_intermediate_size", getUsizeOr(tc, "intermediate_size", 32768)) else getUsizeOr(tc, "intermediate_size", getUsizeOr(tc, "block_ff_dim", moe_inter));
         if (is_lfm2) {
             const auto_adj = if (tc.get("block_auto_adjust_ff_dim")) |v| (v == .bool and v.bool) else false;
             if (auto_adj) {
