@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3-ASR: a WER/CER and one-stream throughput check over 40 public clips, and the 1.7B model's admission; serving is unchanged (#2250, part of #2105).
+
 - Two-Mac speed-up mode: a peer that goes silent or a GPU that stops signalling now fails by name instead of hanging, the server can still stop, and a GLM paired load that fails closes its link.
 
 - `serve --confidential` refuses `BRAVE_SEARCH_API_KEY` in the environment, like the variables it already names, and on Windows checkpoint and cache paths of 260 characters or more now open through the `\\?\` long form instead of failing as file not found. The run guide says to pass API keys by file or environment on shared machines.
