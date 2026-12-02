@@ -57,8 +57,13 @@ fn unlinkAt(fd: c_int, name: [*:0]const u8) !void {
     if (rc != 0 and platform.c.errno(rc) != .NOENT) return error.LearnedUnlink;
 }
 
-/// Only the configured root may be an alias; cleanup never follows an identity or file link.
-pub fn cleanupParts(root: []const u8) !void {
+/// An identity's lock, an flock on its directory (no file): one server learns, indexes or sweeps it; null when busy.
+pub fn lockIdentity(dir: [:0]const u8, wait: bool) !?platform.folder_lock.Lease {
+    return platform.folder_lock.holdWriter(dir, wait) catch |err| return if (err == error.Busy) null else error.LearnedLock;
+}
+
+/// Stale .part files go: `own` (its lock the caller's) and other identities no live server holds; links never followed.
+pub fn cleanupParts(root: []const u8, own: []const u8) !void {
     var buf: [1100]u8 = undefined;
     const fd = platform.c.open(try std.fmt.bufPrintSentinel(&buf, "{s}", .{root}, 0), .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, @as(platform.c.mode_t, 0));
     if (fd < 0) return error.LearnedDirectoryRead;
@@ -75,6 +80,10 @@ pub fn cleanupParts(root: []const u8) !void {
         }
         if (!identityName(name)) continue;
         if (ent.type != platform.c.DT.DIR) return error.LearnedDirectoryType;
+        var sub_buf: [1100]u8 = undefined;
+        const sub_path = try std.fmt.bufPrintSentinel(&sub_buf, "{s}/{s}", .{ root, name }, 0);
+        const held = if (std.mem.eql(u8, std.fs.path.basename(own), name)) null else (try lockIdentity(sub_path, false)) orelse continue;
+        defer if (held) |l| l.release();
         const sub_fd = platform.c.openat(fd, @ptrCast(&ent.name), .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .NOFOLLOW = true }, @as(platform.c.mode_t, 0));
         if (sub_fd < 0) return error.LearnedDirectoryRead;
         const sub = platform.c.fdopendir(sub_fd) orelse {
@@ -175,19 +184,24 @@ pub fn used(root: []const u8, id: u64) !u64 {
     }
     return n;
 }
+/// Another identity's files and directory go, unless a live server holds it now (LearnedBusy).
 pub fn removeOther(root: []const u8, keep: []const u8, id: u64) !void {
     if (isCurrent(keep, id)) return;
     var buf: [1100]u8 = undefined;
     const dir = try path(&buf, root, id);
     _ = try bytes(dir);
-    const d = platform.c.opendir(dir) orelse return if (platform.c.errno(-1) == .NOENT) {} else error.LearnedDirectoryRead;
-    defer _ = platform.c.closedir(d);
-    while (platform.c.readdir(d)) |ent| {
-        const name = std.mem.sliceTo(&ent.name, 0);
-        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-        if (ent.type != platform.c.DT.REG) return error.LearnedDirectoryType;
-        var f: [1400]u8 = undefined;
-        try unlink(try std.fmt.bufPrintSentinel(&f, "{s}/{s}", .{ dir, name }, 0));
+    const held = (lockIdentity(dir, false) catch |err| return if (platform.c.errno(-1) == .NOENT) {} else err) orelse return error.LearnedBusy;
+    {
+        defer held.release(); // before rmdir: on Windows the lock is a file inside the directory
+        const d = platform.c.opendir(dir) orelse return if (platform.c.errno(-1) == .NOENT) {} else error.LearnedDirectoryRead;
+        defer _ = platform.c.closedir(d);
+        while (platform.c.readdir(d)) |ent| {
+            const name = std.mem.sliceTo(&ent.name, 0);
+            if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+            if (ent.type != platform.c.DT.REG) return error.LearnedDirectoryType;
+            var f: [1400]u8 = undefined;
+            try unlink(try std.fmt.bufPrintSentinel(&f, "{s}/{s}", .{ dir, name }, 0));
+        }
     }
     const rc = platform.c.rmdir(dir);
     if (rc != 0 and platform.c.errno(rc) != .NOENT) return error.LearnedUnlink;

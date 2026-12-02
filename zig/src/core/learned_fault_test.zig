@@ -123,7 +123,7 @@ test "invalid complete records salvage the valid prefix but unknown versions rem
             var unexpected = value;
             unexpected.deinit();
             return error.FutureIndexAccepted;
-        } else |err| try std.testing.expectEqual(error.ImprintRead, err);
+        } else |err| try std.testing.expectEqual(error.LearnedIndexVersion, err);
         try std.testing.expectEqual(@as(u64, 104), try im.indexScratchBytes());
         var path: [1200]u8 = undefined;
         const fd = platform.c.open(try std.fmt.bufPrintSentinel(&path, "{s}/index", .{im.dir}, 0), .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
@@ -188,7 +188,7 @@ test "a live unknown-version suffix refuses add without publishing a new record"
     try learnOne(&im, &first);
     const future = [_]u32{ 0x494d5052, 3, 99, 0, 1, 2, 0, 100, 0 };
     try appendIndex(im.dir, std.mem.sliceAsBytes(&future));
-    try std.testing.expectError(error.ImprintRead, im.add(Imprint.keyOf(&.{ 31, 32 }), 1, &.{ 31, 32 }, &.{}, 100));
+    try std.testing.expectError(error.LearnedIndexVersion, im.add(Imprint.keyOf(&.{ 31, 32 }), 1, &.{ 31, 32 }, &.{}, 100));
     try std.testing.expectEqual(@as(u64, 96), try im.indexScratchBytes());
     try std.testing.expectEqual(@as(usize, 1), im.metas.items.len);
 }
@@ -216,12 +216,12 @@ test "short future-version prefixes preserve index bytes and payloads on open an
             try std.testing.expect(@import("prompt_imprint.zig").readAt(fd, expected[0..len], 0));
             try put(im.dir, "00000000000000af.bin", 7);
             if (live) {
-                try std.testing.expectError(error.ImprintRead, im.add(Imprint.keyOf(&.{ 31, 32 }), 1, &.{ 31, 32 }, &.{}, 100));
+                try std.testing.expectError(error.LearnedIndexVersion, im.add(Imprint.keyOf(&.{ 31, 32 }), 1, &.{ 31, 32 }, &.{}, 100));
             } else if (Imprint.open(a, r, 1, 1 << 20)) |value| {
                 var unexpected = value;
                 unexpected.deinit();
                 return error.FuturePrefixAccepted;
-            } else |err| try std.testing.expectEqual(error.ImprintRead, err);
+            } else |err| try std.testing.expectEqual(error.LearnedIndexVersion, err);
             try std.testing.expectEqual(@as(u64, @intCast(len)), try im.indexScratchBytes());
             var actual: [96]u8 = undefined;
             try std.testing.expect(@import("prompt_imprint.zig").readAt(fd, actual[0..len], 0));
