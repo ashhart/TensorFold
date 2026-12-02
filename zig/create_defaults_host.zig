@@ -110,8 +110,11 @@ fn closing(c: []const u8, open: usize) !usize {
     return error.Unbalanced;
 }
 
+/// A struct field's name and its declared default (trimmed).
+const Field = struct { name: []const u8, value: []const u8 };
+
 /// The fields of `ty` (`const ty = struct {`, or a generic `fn ty(...)` returning one) given a value besides undefined.
-fn defaulted(a: std.mem.Allocator, c: []const u8, ty: []const u8) !std.ArrayList([]const u8) {
+fn defaulted(a: std.mem.Allocator, c: []const u8, ty: []const u8) !std.ArrayList(Field) {
     const head = try std.fmt.allocPrint(a, "const {s} = ", .{ty});
     var at: usize = 0;
     const open = while (std.mem.indexOfPos(u8, c, at, head)) |h| : (at = h + head.len) {
@@ -124,7 +127,7 @@ fn defaulted(a: std.mem.Allocator, c: []const u8, ty: []const u8) !std.ArrayList
         break :generic std.mem.indexOfScalarPos(u8, c, r, '{').?;
     };
     const end = try closing(c, open);
-    var out: std.ArrayList([]const u8) = .empty;
+    var out: std.ArrayList(Field) = .empty;
     var depth: usize = 0;
     var i = open + 1;
     while (i < end - 1) {
@@ -144,7 +147,8 @@ fn defaulted(a: std.mem.Allocator, c: []const u8, ty: []const u8) !std.ArrayList
             const colon = std.mem.indexOfScalar(u8, field, ':').?;
             const name = std.mem.trim(u8, field[0..colon], " \t\r\n");
             if (defaultOf(field[colon + 1 ..])) |value| {
-                if (!std.mem.eql(u8, std.mem.trim(u8, value, " \t\r\n"), "undefined")) try out.append(a, name);
+                const v = std.mem.trim(u8, value, " \t\r\n");
+                if (!std.mem.eql(u8, v, "undefined")) try out.append(a, .{ .name = name, .value = v });
             }
             i = j + 1;
             continue;
@@ -222,14 +226,122 @@ fn named(text: []const u8, v: []const u8, rest: []const u8) bool {
 /// The defaulted fields of the site's struct its init leaves unset; empty when a full literal or reflection sets all.
 fn unset(a: std.mem.Allocator, s: Site) !std.ArrayList([]const u8) {
     const fields = try defaulted(a, try code(a, s.decl), s.ty);
-    const b = try body(try code(a, s.src), s.src, s.sig);
+    return missingIn(a, try body(try code(a, s.src), s.src, s.sig), s.v, fields.items);
+}
+
+/// The `fields` that `b` leaves unset on `v`, after a whole write, a defaultValue loop or zeroing (zero defaults only).
+fn missingIn(a: std.mem.Allocator, b: []const u8, v: []const u8, fields: []const Field) !std.ArrayList([]const u8) {
     var missing: std.ArrayList([]const u8) = .empty;
-    if (named(b, s.v, ".* = .{") or std.mem.indexOf(u8, b, ".defaultValue(") != null) return missing;
-    for (fields.items) |f| {
-        const rest = try std.fmt.allocPrint(a, ".{s} =", .{f});
-        if (!named(b, s.v, rest)) try missing.append(a, f);
+    if (wholeSet(b, v) or std.mem.indexOf(u8, b, ".defaultValue(") != null) return missing;
+    const zeroed = std.mem.indexOf(u8, b, try std.fmt.allocPrint(a, "@memset(std.mem.asBytes({s}), 0)", .{v})) != null;
+    for (fields) |f| {
+        if (zeroed and zero(f.value)) continue;
+        if (!named(b, v, try std.fmt.allocPrint(a, ".{s} =", .{f.name}))) try missing.append(a, f.name);
     }
     return missing;
+}
+
+/// Whether `b` writes all of `v` at once (`v.* = ` anything but undefined): a literal, a copy or a constructor's value.
+fn wholeSet(b: []const u8, v: []const u8) bool {
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, b, at, v)) |i| : (at = i + 1) {
+        if (i > 0 and (std.ascii.isAlphanumeric(b[i - 1]) or b[i - 1] == '_' or b[i - 1] == '.')) continue;
+        const rest = b[i + v.len ..];
+        if (!std.mem.startsWith(u8, rest, ".* = ")) continue;
+        if (!std.mem.startsWith(u8, std.mem.trimStart(u8, rest[".* = ".len..], " "), "undefined")) return true;
+    }
+    return false;
+}
+
+/// Whether a default is all zero bytes, so a `@memset(..., 0)` applies it.
+fn zero(value: []const u8) bool {
+    for ([_][]const u8{ "0", "false", "null", "@splat(0)", "&.{}" }) |z| {
+        if (std.mem.eql(u8, value, z)) return true;
+    }
+    return false;
+}
+
+/// A create in a walked file whose struct keeps defaults its block never applies.
+const Found = struct { line: usize, ty: []const u8, missing: std.ArrayList([]const u8) };
+
+/// The name a create's result lands in, from the line's text before `.create(`: `const e`, `var e: *T`, `self.e`.
+fn target(before: []const u8) ?[]const u8 {
+    var eq: usize = 0;
+    const at = while (std.mem.indexOfScalarPos(u8, before, eq, '=')) |i| : (eq = i + 1) {
+        if (i + 1 < before.len and before[i + 1] == '=') continue;
+        if (i > 0 and std.mem.indexOfScalar(u8, "=!<>", before[i - 1]) != null) continue;
+        break i;
+    } else return null;
+    var lhs = std.mem.trim(u8, before[0..at], " \t");
+    for ([_][]const u8{ "const ", "var " }) |p| {
+        if (std.mem.startsWith(u8, lhs, p)) lhs = lhs[p.len..];
+    }
+    if (std.mem.indexOfScalar(u8, lhs, ':')) |colon| lhs = lhs[0..colon];
+    lhs = std.mem.trim(u8, lhs, " \t");
+    if (lhs.len == 0 or lhs[0] == '.') return null; // a literal's field: no name to follow
+    return lhs;
+}
+
+/// Whether `at` sits inside a `test` block of the comment-blanked source `c`.
+fn inTest(c: []const u8, at: usize) !bool {
+    var from = at;
+    while (std.mem.lastIndexOf(u8, c[0..from], "test ")) |t| : (from = t) {
+        if (t > 0 and !std.ascii.isWhitespace(c[t - 1])) continue;
+        const rest = std.mem.trimStart(u8, c[t + "test ".len ..], " ");
+        if (rest.len == 0 or (rest[0] != '"' and rest[0] != '{')) continue;
+        const open = std.mem.indexOfScalarPos(u8, c, t, '{') orelse return false;
+        return try closing(c, open) > at; // tests don't nest, so the nearest one decides
+    }
+    return false;
+}
+
+/// The index of the `}` closing the block that holds `from`, or the source's end.
+fn blockEnd(c: []const u8, from: usize) usize {
+    var depth: usize = 0;
+    for (c[from..], from..) |ch, i| switch (ch) {
+        '{' => depth += 1,
+        '}' => {
+            if (depth == 0) return i;
+            depth -= 1;
+        },
+        else => {},
+    };
+    return c.len;
+}
+
+/// Each create(T) outside a test, T a struct with defaults in `src` and not listed in `sites`, whose block leaves one.
+fn walkFile(a: std.mem.Allocator, path: []const u8, src: []const u8, found: *std.ArrayList(Found)) !usize {
+    const c = try code(a, src);
+    var checked: usize = 0;
+    var at: usize = 0;
+    next: while (std.mem.indexOfPos(u8, c, at, ".create(")) |i| : (at = i + 1) {
+        const open = i + ".create(".len;
+        var k = open;
+        while (k < c.len and (std.ascii.isAlphanumeric(c[k]) or c[k] == '_')) k += 1;
+        if (k == open or k >= c.len or c[k] != ')') continue;
+        const ty = c[open..k];
+        if (try inTest(c, i)) continue;
+        for (sites) |s| {
+            if (std.mem.eql(u8, s.file, path) and std.mem.eql(u8, s.ty, ty)) continue :next;
+        }
+        const fields = defaulted(a, c, ty) catch |err| switch (err) {
+            error.NoStruct => continue, // shortcut: T from another file isn't resolved; list its init in `sites` by hand
+            else => return err,
+        };
+        if (fields.items.len == 0) continue;
+        checked += 1;
+        const line_start = if (std.mem.lastIndexOfScalar(u8, c[0..i], '\n')) |n| n + 1 else 0;
+        const line = 1 + std.mem.count(u8, c[0..i], "\n");
+        const v = target(c[line_start..i]) orelse {
+            var all: std.ArrayList([]const u8) = .empty; // returned or handed on as create left it
+            for (fields.items) |f| try all.append(a, f.name);
+            try found.append(a, .{ .line = line, .ty = ty, .missing = all });
+            continue;
+        };
+        const missing = try missingIn(a, c[k..blockEnd(c, k)], v, fields.items);
+        if (missing.items.len > 0) try found.append(a, .{ .line = line, .ty = ty, .missing = missing });
+    }
+    return checked;
 }
 
 test "create defaults: every listed engine, host and model init applies each declared default" {
@@ -290,12 +402,100 @@ test "create defaults control: a struct's defaults, and a site that sets one of 
     const a = arena.allocator();
     const fields = try defaulted(a, try code(a, decl), "Thing");
     try std.testing.expectEqual(@as(usize, 2), fields.items.len);
-    try std.testing.expectEqualStrings("b", fields.items[0]);
-    try std.testing.expectEqualStrings("c", fields.items[1]);
+    try std.testing.expectEqualStrings("b", fields.items[0].name);
+    try std.testing.expectEqualStrings("c", fields.items[1].name);
     const s: Site = .{ .file = "inline", .src = init, .sig = "pub fn make(gpa: Alloc", .v = "t", .decl = decl, .ty = "Thing" };
     const missing = try unset(a, s);
     try std.testing.expectEqual(@as(usize, 1), missing.items.len);
     try std.testing.expectEqualStrings("c", missing.items[0]);
     const full: Site = .{ .file = "inline", .src = "fn make(x: u8) void {\n    t.* = .{ .a = 1 };\n}\n", .sig = "fn make(x: u8", .v = "t", .decl = decl, .ty = "Thing" };
     try std.testing.expectEqual(@as(usize, 0), (try unset(a, full)).items.len);
+}
+
+test "create defaults: every create of a struct with defaults declared in its own file applies them, listed or not" {
+    const io = std.testing.io;
+    var dir = try std.Io.Dir.cwd().openDir(io, "zig/src", .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(std.testing.allocator);
+    defer walker.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var checked: usize = 0;
+    var bad: usize = 0;
+    while (try walker.next(io)) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.basename, ".zig") or std.mem.indexOf(u8, e.basename, "test") != null) continue;
+        defer _ = arena.reset(.free_all);
+        const a = arena.allocator();
+        var found: std.ArrayList(Found) = .empty;
+        const path = try std.fmt.allocPrint(a, "src/{s}", .{try std.mem.replaceOwned(u8, a, e.path, "\\", "/")});
+        checked += try walkFile(a, path, try e.dir.readFileAlloc(io, e.basename, a, .limited(16 << 20)), &found);
+        for (found.items) |f| {
+            bad += 1;
+            std.debug.print("zig/{s}:{d}: create({s}) leaves", .{ path, f.line, f.ty });
+            for (f.missing.items) |m| std.debug.print(" {s}", .{m});
+            std.debug.print(" as create left it: set them, or list the init that does in `sites`\n", .{});
+        }
+    }
+    try std.testing.expect(checked > 0);
+    try std.testing.expectEqual(@as(usize, 0), bad);
+}
+
+test "create defaults control: the walk flags unset defaults, and skips tests, whole writes and other files' types" {
+    const src =
+        \\const Other = @import("other.zig").Other;
+        \\pub const Thing = struct {
+        \\    a: u32,
+        \\    b: ?*u8 = null,
+        \\    c: u8 = 7,
+        \\};
+        \\fn bad(gpa: Alloc) !*Thing {
+        \\    const t = try gpa.create(Thing);
+        \\    t.a = 1;
+        \\    t.c = 7;
+        \\    return t;
+        \\}
+        \\fn good(gpa: Alloc, self: *Self) !void {
+        \\    self.thing = try gpa.create(Thing);
+        \\    self.thing.* = .{ .a = 1 };
+        \\    const t = try gpa.create(Thing);
+        \\    t.* = self.thing.*;
+        \\    _ = try gpa.create(Other);
+        \\}
+        \\fn zeroed(gpa: Alloc) !*Thing {
+        \\    const z = try gpa.create(Thing);
+        \\    @memset(std.mem.asBytes(z), 0);
+        \\    z.a = 1;
+        \\    return z;
+        \\}
+        \\fn undef(gpa: Alloc) !*Thing {
+        \\    const u = try gpa.create(Thing);
+        \\    u.* = undefined;
+        \\    u.a = 1;
+        \\    u.b = null;
+        \\    return u;
+        \\}
+        \\fn handed(gpa: Alloc) !*Thing {
+        \\    return try gpa.create(Thing);
+        \\}
+        \\test "a test's create is not served" {
+        \\    const t = try gpa.create(Thing);
+        \\    t.a = 1;
+        \\}
+    ;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var found: std.ArrayList(Found) = .empty;
+    try std.testing.expectEqual(@as(usize, 6), try walkFile(arena.allocator(), "inline", src, &found));
+    const want = [_]struct { line: usize, missing: []const []const u8 }{
+        .{ .line = 8, .missing = &.{"b"} }, // c set by hand, b not
+        .{ .line = 21, .missing = &.{"c"} }, // zeroing applies b's null, not c's 7
+        .{ .line = 27, .missing = &.{"c"} }, // `= undefined` is no whole write
+        .{ .line = 34, .missing = &.{ "b", "c" } }, // handed on as create left it
+    };
+    try std.testing.expectEqual(want.len, found.items.len);
+    for (want, found.items) |w, f| {
+        try std.testing.expectEqual(w.line, f.line);
+        try std.testing.expectEqual(w.missing.len, f.missing.items.len);
+        for (w.missing, f.missing.items) |x, y| try std.testing.expectEqualStrings(x, y);
+    }
 }
