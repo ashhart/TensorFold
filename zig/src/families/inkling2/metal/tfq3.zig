@@ -69,6 +69,7 @@ pub const Error = error{
     Tfq3ChecksumMismatch,
     UnevenTpExperts,
     BadTpRank,
+    Tfq3SharedRange, // two experts on the same words or scales, other than one exact copy (a dedup)
 } || format.row_signs.Error;
 
 pub const Span = struct { off: usize, len: usize };
@@ -258,6 +259,8 @@ pub fn validateLayer(bytes: []const u8, want: LayerWant) Error!LayerLayout {
             if (try add(so, sl) > halfs) return error.Tfq3Truncated;
         }
     }
+    const experts: Experts = .{ .meta = bytes[meta.off..][0..meta.len], .hidden = h.hidden_size, .inter = h.moe_inter };
+    if (format.ranges.firstShared(h.num_experts, experts, 6, expertRanges) != null) return error.Tfq3SharedRange;
     return .{
         .header = h,
         .meta = meta,
@@ -267,6 +270,20 @@ pub fn validateLayer(bytes: []const u8, want: LayerWant) Error!LayerLayout {
         .has_tfq3 = has_tfq3,
         .has_tfq4 = has_tfq4,
         .needs_e8p1024 = needs_e8p1024,
+    };
+}
+
+const Experts = struct { meta: []const u8, hidden: usize, inter: usize };
+
+/// A bounded expert's gate, up and down words (section 0) and scales (section 1), at its own 2/225/3/4/5-bit width.
+fn expertRanges(e: Experts, i: usize) [6]format.ranges.Range {
+    const m = std.mem.bytesToValue(ExpertMeta, e.meta[i * @sizeOf(ExpertMeta) ..][0..@sizeOf(ExpertMeta)]);
+    const gu = matWords(e.inter, e.hidden, m.b_bits) catch 0;
+    const dn = matWords(e.hidden, e.inter, m.b_bits) catch 0;
+    const s = (e.inter / 128) * (e.hidden / 128);
+    return .{
+        .{ .section = 0, .off = m.gate_word_off, .len = gu }, .{ .section = 0, .off = m.up_word_off, .len = gu }, .{ .section = 0, .off = m.down_word_off, .len = dn },
+        .{ .section = 1, .off = m.gate_sc_off, .len = s },    .{ .section = 1, .off = m.up_sc_off, .len = s },    .{ .section = 1, .off = m.down_sc_off, .len = s },
     };
 }
 

@@ -27,6 +27,7 @@ pub const Error = error{
     Tfq3Bits, // an expert width the kernels do not decode
     Tfq3Layer, // a layer file holding another layer
     Tfq3Table, // TFQ3 shards without the shared table, or a table too short or not version 3
+    Tfq3SharedRange, // two experts on the same words or scales, other than one exact copy (a dedup)
 } || format.row_signs.Error;
 
 pub const Span = format.Span;
@@ -104,6 +105,7 @@ pub fn experts(meta: []const u8, l: *Layout) Error!void {
             if (try add(so, matScales(rc[0], rc[1])) > l.halfs) return error.Tfq3Truncated;
         }
     }
+    if (format.sharedExpert(meta, num_experts, hidden_size, moe_inter) != null) return error.Tfq3SharedRange;
 }
 
 /// A whole shard held in memory (the loader's mapping): header, sections and every expert's matrices.
