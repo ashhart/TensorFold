@@ -133,6 +133,8 @@ pub const Engine = struct {
     taught_rows: u64 = 0,
     /// The routing and shared widths config.json selects (cuda_widths.zig); the scratch is sized and laid out by them.
     widths: @import("cuda_widths.zig").Widths = @import("cuda_widths.zig").default,
+    /// A loaded projection carries a BF16 tail (cuda_projection.zig): the scratch holds the [cap, tail_n] staging rows.
+    tail_loaded: bool = false,
     pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8) !*Engine {
         return initRank(gpa, io, driver, stream, model_dir, 1, 0);
     }
@@ -219,6 +221,7 @@ pub const Engine = struct {
             learned += used;
         }
         e.heads = e.layers[0].heads;
+        for (e.layers[0..e.n_layers]) |*l| e.tail_loaded = e.tail_loaded or l.carriesTail();
         for (e.layers[0..e.n_layers]) |*l| if (!l.heads.eql(e.heads)) return error.UnexpectedTensor;
         if (learned > 0) std.log.info("flashnext: the folder's Living Weights pockets hold {d} learned neurons beside the shared experts", .{learned});
         e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
@@ -396,7 +399,7 @@ pub const Engine = struct {
         }
         // head_local: the draft head's lanes on one GPU, a pass's rows split; native_part only where the lane reduces
         const parts = @import("cuda_batch_state.zig");
-        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows };
+        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .tail = e.tail_loaded };
         e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
         return &e.batch_s.?;
     }

@@ -127,7 +127,7 @@ pub fn Pass(comptime Tri: type) type {
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
             if (w.tail) |t| {
                 // the FP8G rows over the whole output, its zero rows where the tail goes, then the tail copied in
-                if (sk != 1) return error.UnexpectedTensor;
+                if (sk != 1 or self.s.tail == 0) return error.UnexpectedTensor;
                 const used = try tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, m, sk);
                 if (used != 1) return error.UnexpectedTensor;
                 try self.k.nativeMatmul(self.stream, x, w.k, m, t.native, self.s.tail, self.s.native_part, .bf16);
