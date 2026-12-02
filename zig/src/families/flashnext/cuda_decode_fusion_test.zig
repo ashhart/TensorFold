@@ -84,9 +84,9 @@ test "decode fusion: MXFP8 real launcher preserves addresses strides scales tile
     lane.shared_down8 = .{ .{ .d = &driver, .handle = @ptrFromInt(1) }, .{ .d = &driver, .handle = @ptrFromInt(2) } };
     var k: K = .{ .native_lane = lane };
     var glue: Glue = .{};
-    var scratch = .{ .y = @as(u64, 0x100000), .shared_out = @as(u64, 0x200000), .native_part = @as(u64, 0x300000) };
+    var scratch = .{ .y = @as(u64, 0x100000), .shared_out = @as(u64, 0x200000), .native_part = @as(u64, 0x300000), .slots = @as(usize, 11) };
     var p = .{ .k = &k, .s = &scratch, .tri = .{ .own = @as(?*Glue, &glue) } };
-    var native: struct { shared: [3]struct { native: ?cuda.qmmf.Weight } } = undefined;
+    var native: struct { shared: [3]struct { native: ?cuda.qmmf.Weight }, shared_width: usize } = .{ .shared = undefined, .shared_width = 640 };
     native.shared[2].native = cuda.mxfp8.weight(11, 22, 2560, 640);
     native.shared[2].native.?.scale = 0.75;
     for (1..17) |n| for ([_]bool{ false, true }) |half| {

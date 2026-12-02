@@ -18,7 +18,6 @@ const threads = 128; // WM 1 x WN 4 warps
 
 /// The packed formats (qmmf.cu Mode): FP4 with e4m3 scales a 16, e4m3 with one scale or fp32 a 64, and bf16.
 pub const Mode = enum(u3) { fp4 = 0, fp8 = 1, mxfp8 = 2, fp8g = 3, bf16 = 4 };
-
 const modes = [_]Mode{ .fp4, .fp8, .mxfp8, .fp8g, .bf16 };
 
 fn modeIndex(mode: Mode) usize {
