@@ -309,8 +309,27 @@ fn blockEnd(c: []const u8, from: usize) usize {
     return c.len;
 }
 
-/// Each create(T) outside a test, T a struct with defaults in `src` and not listed in `sites`, whose block leaves one.
-fn walkFile(a: std.mem.Allocator, path: []const u8, src: []const u8, found: *std.ArrayList(Found)) !usize {
+/// Where `src` imports `ty` from: `const ty = @import("f.zig").ty;` or `const ty = m.ty;` with `m` imported.
+fn importOf(a: std.mem.Allocator, c: []const u8, src: []const u8, ty: []const u8) !?[]const u8 {
+    var module: ?[]const u8 = null;
+    const via = try std.fmt.allocPrint(a, "const {s} = ", .{ty});
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, c, at, via)) |h| : (at = h + 1) {
+        const rest = c[h + via.len ..];
+        var k: usize = 0;
+        while (k < rest.len and (std.ascii.isAlphanumeric(rest[k]) or rest[k] == '_')) k += 1;
+        if (k > 0 and std.mem.startsWith(u8, rest[k..], try std.fmt.allocPrint(a, ".{s};", .{ty}))) module = rest[0..k];
+    }
+    const head = try std.fmt.allocPrint(a, "const {s} = @import(\"", .{module orelse ty});
+    const p = (std.mem.indexOf(u8, c, head) orelse return null) + head.len;
+    const q = std.mem.indexOfScalarPos(u8, c, p, '"') orelse return null;
+    const tail = if (module == null) try std.fmt.allocPrint(a, "\").{s};", .{ty}) else "\");";
+    if (!std.mem.startsWith(u8, c[q..], tail) or !std.mem.endsWith(u8, src[p..q], ".zig")) return null;
+    return src[p..q]; // `code` blanks string literals, so the path comes from `src` at the same offsets
+}
+
+/// Each unlisted create(T) outside a test, T a struct here or read through `imports`, whose block leaves a default.
+fn walkFile(a: std.mem.Allocator, path: []const u8, src: []const u8, imports: anytype, found: *std.ArrayList(Found)) !usize {
     const c = try code(a, src);
     var checked: usize = 0;
     var at: usize = 0;
@@ -325,7 +344,15 @@ fn walkFile(a: std.mem.Allocator, path: []const u8, src: []const u8, found: *std
             if (std.mem.eql(u8, s.file, path) and std.mem.eql(u8, s.ty, ty)) continue :next;
         }
         const fields = defaulted(a, c, ty) catch |err| switch (err) {
-            error.NoStruct => continue, // shortcut: T from another file isn't resolved; list its init in `sites` by hand
+            error.NoStruct => from: {
+                // shortcut: `Self = @This()` and other spellings aren't resolved; list such an init in `sites` by hand
+                const rel = try importOf(a, c, src, ty) orelse continue;
+                const other = try imports.read(a, rel) orelse continue;
+                break :from defaulted(a, try code(a, other), ty) catch |e| switch (e) {
+                    error.NoStruct => continue,
+                    else => return e,
+                };
+            },
             else => return err,
         };
         if (fields.items.len == 0) continue;
@@ -412,7 +439,28 @@ test "create defaults control: a struct's defaults, and a site that sets one of 
     try std.testing.expectEqual(@as(usize, 0), (try unset(a, full)).items.len);
 }
 
-test "create defaults: every create of a struct with defaults declared in its own file applies them, listed or not" {
+/// A walked file's imports, read from its own folder.
+const Beside = struct {
+    dir: std.Io.Dir,
+    io: std.Io,
+    fn read(b: Beside, a: std.mem.Allocator, rel: []const u8) !?[]const u8 {
+        return b.dir.readFileAlloc(b.io, rel, a, .limited(16 << 20)) catch |err| switch (err) {
+            error.FileNotFound => null,
+            else => err,
+        };
+    }
+};
+
+/// Imports for the controls: `far.zig` and `mod.zig` are known, any other is unreadable.
+const Stub = struct {
+    fn read(_: Stub, _: std.mem.Allocator, rel: []const u8) !?[]const u8 {
+        if (std.mem.eql(u8, rel, "far.zig")) return "pub const Far = struct {\n    rows: usize = 0,\n    x: u8,\n};\n";
+        if (std.mem.eql(u8, rel, "mod.zig")) return "pub const Near = struct {\n    on: bool = false,\n};\n";
+        return null;
+    }
+};
+
+test "create defaults: every create of a struct with defaults, declared in its file or imported by name, applies them" {
     const io = std.testing.io;
     var dir = try std.Io.Dir.cwd().openDir(io, "zig/src", .{ .iterate = true });
     defer dir.close(io);
@@ -428,7 +476,8 @@ test "create defaults: every create of a struct with defaults declared in its ow
         const a = arena.allocator();
         var found: std.ArrayList(Found) = .empty;
         const path = try std.fmt.allocPrint(a, "src/{s}", .{try std.mem.replaceOwned(u8, a, e.path, "\\", "/")});
-        checked += try walkFile(a, path, try e.dir.readFileAlloc(io, e.basename, a, .limited(16 << 20)), &found);
+        const beside: Beside = .{ .dir = e.dir, .io = io };
+        checked += try walkFile(a, path, try e.dir.readFileAlloc(io, e.basename, a, .limited(16 << 20)), beside, &found);
         for (found.items) |f| {
             bad += 1;
             std.debug.print("zig/{s}:{d}: create({s}) leaves", .{ path, f.line, f.ty });
@@ -485,7 +534,7 @@ test "create defaults control: the walk flags unset defaults, and skips tests, w
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var found: std.ArrayList(Found) = .empty;
-    try std.testing.expectEqual(@as(usize, 6), try walkFile(arena.allocator(), "inline", src, &found));
+    try std.testing.expectEqual(@as(usize, 6), try walkFile(arena.allocator(), "inline", src, Stub{}, &found));
     const want = [_]struct { line: usize, missing: []const []const u8 }{
         .{ .line = 8, .missing = &.{"b"} }, // c set by hand, b not
         .{ .line = 21, .missing = &.{"c"} }, // zeroing applies b's null, not c's 7
@@ -498,4 +547,28 @@ test "create defaults control: the walk flags unset defaults, and skips tests, w
         try std.testing.expectEqual(w.missing.len, f.missing.items.len);
         for (w.missing, f.missing.items) |x, y| try std.testing.expectEqualStrings(x, y);
     }
+}
+
+test "create defaults control: the walk reads a struct imported by name, directly or through its module" {
+    const src =
+        \\const std = @import("std");
+        \\const Far = @import("far.zig").Far;
+        \\const mod = @import("mod.zig");
+        \\const Near = mod.Near;
+        \\const Gone = @import("gone.zig").Gone;
+        \\fn imported(gpa: Alloc) !void {
+        \\    const f = try gpa.create(Far);
+        \\    f.x = 1;
+        \\    const n = try gpa.create(Near);
+        \\    n.* = .{};
+        \\    _ = try gpa.create(Gone);
+        \\}
+    ;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var found: std.ArrayList(Found) = .empty;
+    try std.testing.expectEqual(@as(usize, 2), try walkFile(arena.allocator(), "inline", src, Stub{}, &found));
+    try std.testing.expectEqual(@as(usize, 1), found.items.len);
+    try std.testing.expectEqual(@as(usize, 7), found.items[0].line);
+    try std.testing.expectEqualStrings("rows", found.items[0].missing.items[0]);
 }
