@@ -319,6 +319,8 @@ __device__ __forceinline__ void combine(const int32_t* __restrict__ pick, const 
 
 } // namespace ink2o
 
+#include "modelopt_prompt.cuh"
+
 // Pair indices are row * slots + slot. Items hold a physical expert ID, a global member offset and a count.
 namespace ink2o {
 constexpr int kPlanExperts = 512; // modelopt.zig's max_experts; run() refuses more
@@ -398,19 +400,17 @@ extern "C" __global__ void __launch_bounds__(32) tf_ink2moe_plan(const int32_t* 
   if (lane == 0) *item_count = made;
 }
 
-#define TF_INK2_MOE(NAME, RT, NT)                                                                                     \
-  extern "C" __global__ void __launch_bounds__(128) NAME(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, \
-      ink2o::Weight w, int KG, int NB, const int* __restrict__ items, const int* __restrict__ item_count,            \
-      const int* __restrict__ members, void* __restrict__ out, int N, int skip) {                                    \
-    ink2o::body<RT, 4, NT>(X, x_stride, slots, w, KG, NB, items, item_count, members, out, N, skip);                   \
-  }
 // Decode: `up` set means the gate and up projections at once over w13's rows in order (row_step 1).
 extern "C" __global__ void __launch_bounds__(128) tf_ink2moe_up(const __nv_bfloat16* __restrict__ X, int x_stride,
     int slots, ink2o::Weight w, int KG, int NB, const int* __restrict__ items, const int* __restrict__ item_count,
     const int* __restrict__ members, void* __restrict__ out, int N, int skip, void* __restrict__ up) {
   ink2o::body<1, 4, ink2o::kDecodeTiles>(X, x_stride, slots, w, KG, NB, items, item_count, members, out, N, skip, up);
 }
-TF_INK2_MOE(tf_ink2moe_prompt_up, 4, NTW)
+extern "C" __global__ void __launch_bounds__(128) tf_ink2moe_prompt_up(const __nv_bfloat16* __restrict__ X,
+    int x_stride, int slots, ink2o::Weight w, int KG, int NB, const int* __restrict__ items,
+    const int* __restrict__ item_count, const int* __restrict__ members, void* __restrict__ out, int N, int skip) {
+  ink2o::body_prompt(X, x_stride, slots, w, KG, NB, items, item_count, members, out, N, skip);
+}
 extern "C" __global__ void __launch_bounds__(256) tf_ink2moe_act(const __nv_bfloat16* g, const __nv_bfloat16* u, __nv_bfloat16* o, int n, float gc, float uc) {
   ink2o::act(g, u, o, n, gc, uc);
 }
