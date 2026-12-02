@@ -316,9 +316,10 @@ test "clearing target taps frees the tap buffer and restores plain state" {
     var why: config.Why = .{};
     var w: @import("loop_weights.zig").Weights = undefined;
     w.c = try config.parse(std.testing.allocator, @import("config_test.zig").mini, &why);
+    var d = @import("loop_graph_recording.zig").driver(); // a clear waits for the context before it frees
     var m: engine.Model = .{
         .gpa = std.testing.allocator,
-        .d = @ptrFromInt(0x1000),
+        .d = &d,
         .w = &w,
         .context = 64,
         .layout = undefined,
