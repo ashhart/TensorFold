@@ -111,6 +111,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         qwen4.metal_tfq6.matches(gpa, io, o.dir, o.model_type) or qwen4.moe_quant.matches(gpa, io, o.dir, o.model_type) or qwen4.exlr8_release.matches(io, o.dir, o.model_type))
         return @import("qwen4_metal.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("qwen3_metal.zig").open(a, gpa, io, o, problem);
+    if (std.mem.eql(u8, o.model_type, "mistral_contrastive")) return @import("mistral_contrastive_metal.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "hy_v4_flash")) return @import("hy4_metal.zig").open(a, gpa, io, o, problem);
     const dense = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
     if (try refusal(a, o, dense)) |why| {
