@@ -1,7 +1,7 @@
 //! Parallelize main's independent 1,024-key raw states while preserving both ordered folds.
 const p = @import("attention_plan.zig");
 
-pub const min_context: u32 = 8192;
+pub const min_context: u32 = 1024;
 pub const max_stride: u32 = 64;
 pub const raw_chunk: u32 = p.global_sub;
 pub const per_chunk: u32 = p.subs;
