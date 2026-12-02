@@ -15,7 +15,7 @@ pub fn statsEnabled() bool {
     return platform.environment.read(bool, "TF_QWEN_GRAPH_STATS", false) catch false;
 }
 
-const HoldKey = struct { streams: u8, narrow: bool, projection_role: u8, width_mask: u128 };
+const HoldKey = struct { streams: u8, per_stream: u8, narrow: bool, projection_role: u8, width_mask: u128 };
 const Hold = struct { exec: graph.Exec, spanned: ?u64 };
 
 const Count = struct { captured: usize = 0, replayed: usize = 0, eager: usize = 0, key_miss: usize = 0, eviction: usize = 0, width_not_graphable: usize = 0 };
@@ -202,14 +202,14 @@ pub fn absorb(d: anytype, ctx: anytype, ring: u64, start: u64, rows: usize, rs: 
     try a.exec.launchOn(d.e.stream);
     return true;
 }
-/// The launches and captured host-copy destinations vary with every stream's width class.
-fn holdKey(streams: usize, contexts: anytype, narrow: bool, projection_role: u8) !HoldKey {
-    if (streams != contexts.len or streams > 128) return error.BadDraftGraph;
+/// The launches and captured host-copy destinations vary with every stream's width class and scored row count.
+fn holdKey(streams: usize, per_stream: usize, contexts: anytype, narrow: bool, projection_role: u8) !HoldKey {
+    if (streams != contexts.len or streams > 128 or per_stream == 0 or per_stream > std.math.maxInt(u8)) return error.BadDraftGraph;
     var width_mask: u128 = 0;
     for (contexts, 0..) |ctx, i| {
         if (ctx.wide) width_mask |= @as(u128, 1) << @intCast(i);
     }
-    return .{ .streams = @intCast(streams), .narrow = narrow, .projection_role = projection_role, .width_mask = width_mask };
+    return .{ .streams = @intCast(streams), .per_stream = @intCast(per_stream), .narrow = narrow, .projection_role = projection_role, .width_mask = width_mask };
 }
 
 /// Eight resident variants per stream count bound graph memory; a ninth evicts one.
@@ -230,11 +230,21 @@ fn boundHolds(g: *Graphs, streams: u8) ?HoldKey {
 
 /// A hold frame's kernels from their graph, keyed by what changes them; returns the packed logits when spanned.
 pub fn hold(d: anytype, streams: usize, contexts: anytype, narrow: bool, comptime body: anytype) !?u64 {
+    const Adapter = struct {
+        fn call(draft: anytype, count: usize, ctxs: anytype, _: usize) !?u64 {
+            return body(draft, count, ctxs);
+        }
+    };
+    return holdRows(d, streams, contexts, narrow, d.c.block - 1, Adapter.call);
+}
+
+/// A hold frame's kernels for `per_stream` scored rows per stream, keyed separately from full-row holds.
+pub fn holdRows(d: anytype, streams: usize, contexts: anytype, narrow: bool, per_stream: usize, comptime body: anytype) !?u64 {
     if (!live(d)) {
-        if (d.graphs.stats.on) try d.graphs.stats.note(d.gpa, try holdKey(streams, contexts, narrow, @backingInt(d.projection_role)), "eager");
-        return body(d, streams, contexts);
+        if (d.graphs.stats.on) try d.graphs.stats.note(d.gpa, try holdKey(streams, per_stream, contexts, narrow, @backingInt(d.projection_role)), "eager");
+        return body(d, streams, contexts, per_stream);
     }
-    const key = try holdKey(streams, contexts, narrow, @backingInt(d.projection_role));
+    const key = try holdKey(streams, per_stream, contexts, narrow, @backingInt(d.projection_role));
     if (d.graphs.holds.get(key)) |h| {
         try d.graphs.stats.note(d.gpa, key, "replayed");
         try h.exec.launchOn(d.e.stream);
@@ -243,7 +253,7 @@ pub fn hold(d: anytype, streams: usize, contexts: anytype, narrow: bool, comptim
     try d.graphs.stats.note(d.gpa, key, "key_miss");
     const stream = d.e.stream;
     try graph.beginCapture(stream, .thread_local);
-    const spanned = body(d, streams, contexts) catch |err| {
+    const spanned = body(d, streams, contexts, per_stream) catch |err| {
         var broken = graph.endCapture(stream) catch return err;
         broken.deinit();
         return err;
@@ -254,7 +264,7 @@ pub fn hold(d: anytype, streams: usize, contexts: anytype, narrow: bool, comptim
         if (err != error.GraphNotPermitted) return err;
         try d.graphs.stats.note(d.gpa, key, "eager");
         d.graphs.on = false;
-        return body(d, streams, contexts);
+        return body(d, streams, contexts, per_stream);
     };
     if (boundHolds(&d.graphs, key.streams)) |old| try d.graphs.stats.note(d.gpa, old, "eviction");
     try d.graphs.stats.note(d.gpa, key, "captured");
@@ -267,10 +277,24 @@ pub fn hold(d: anytype, streams: usize, contexts: anytype, narrow: bool, comptim
 }
 
 fn writeCount(w: anytype, key: HoldKey, c: Count) !void {
-    try w.print("qwen draft graphs: streams={d} narrow={} role={d} width_mask={x:0>32} captured={d} replayed={d} eager={d} key_miss={d} eviction={d} width_not_graphable={d}\n", .{ key.streams, key.narrow, key.projection_role, key.width_mask, c.captured, c.replayed, c.eager, c.key_miss, c.eviction, c.width_not_graphable });
+    try w.print("qwen draft graphs: streams={d} rows={d} narrow={} role={d} width_mask={x:0>32} captured={d} replayed={d} eager={d} key_miss={d} eviction={d} width_not_graphable={d}\n", .{ key.streams, key.per_stream, key.narrow, key.projection_role, key.width_mask, c.captured, c.replayed, c.eager, c.key_miss, c.eviction, c.width_not_graphable });
 }
 
 pub fn writeStats(g: *const Graphs, w: anytype) !void {
     var it = g.stats.counts.iterator();
     while (it.next()) |entry| try writeCount(w, entry.key_ptr.*, entry.value_ptr.*);
+}
+
+test "DFlash head pruning: graph HoldKey separates pruned and full-row holds" {
+    const t = std.testing;
+    const Ctx = struct { wide: bool = false };
+    var c0: Ctx = .{ .wide = false };
+    var c1: Ctx = .{ .wide = true };
+    const refs = [_]*Ctx{ &c0, &c1 };
+    const pruned = try holdKey(2, 7, &refs, false, 2);
+    const full = try holdKey(2, 15, &refs, false, 2);
+    try t.expect(!std.meta.eql(pruned, full));
+    try t.expectEqual(@as(u8, 7), pruned.per_stream);
+    try t.expectEqual(@as(u8, 15), full.per_stream);
+    try t.expectError(error.BadDraftGraph, holdKey(2, 0, &refs, false, 2));
 }
