@@ -41,13 +41,10 @@ fn depth(s: c.Shape) usize {
 /// qmm.comp built -DACT_F32 only, an operator bring-up gate: no BF16 or model claim; served lists the bring-up cases.
 pub const spec: c.Spec = .{ .name = "vulkan qmm_f32 affine q4 g64", .accum = .f32, .depth = depth, .out = .f32, .served = &served };
 
-/// Element byte width of each of the five bindings, in binding order (x, w, scales, biases, out).
-/// The probe's compiled SPIR-V must declare the same widths; probe.zig fails when they differ.
+/// Element byte width of each of the five bindings, in binding order (x, w, scales, biases, out); probe.zig fails when the compiled SPIR-V differs.
 pub const binding_bytes = [_]u32{ 4, 4, 2, 2, 4 };
 
-/// The widths a qmm.comp built without -DACT_F32 would declare: the deliberate mismatch
-/// control. probe.zig compares the compiled shader's binding_bytes against the fixture's
-/// before it builds the pipeline, so a build disagreeing with this fixture refuses early.
+/// The widths a qmm.comp built without -DACT_F32 would declare: the deliberate mismatch control; probe.zig compares the compiled shader's binding_bytes against the fixture's before it builds the pipeline, so a build disagreeing with this fixture refuses early.
 pub const wrong_binding_bytes = [_]u32{ 2, 4, 2, 2, 2 };
 
 const served = blk: {
@@ -63,8 +60,7 @@ pub const Report = struct { worst: f64 = 0, row: usize = 0, col: usize = 0, max_
 pub const Fixture = struct {
     a: std.mem.Allocator,
     case: Case,
-    /// Logical codes and bf16 values the float64 reference reads; the uploaded bindings follow
-    /// qmm.comp's -DACT_F32 layout: x/out f32, scales/biases bf16 u16 as ops_q4.zig binds them.
+    /// Logical codes and bf16 values the float64 reference reads; the uploaded bindings follow qmm.comp's -DACT_F32 layout: x/out f32, scales/biases bf16 u16 as ops_q4.zig binds them.
     q: Affine,
     /// Binding 0: x [m, k] at at.x.
     x: []f32,
@@ -291,8 +287,7 @@ test "vulkan qmm fixture: push constants carry MLX's routing, bases apart and on
 }
 
 test "vulkan qmm fixture: the binding-width control disagrees with a no-ACT_F32 build" {
-    // wrong_binding_bytes stands in for a compiled shader that dropped -DACT_F32:
-    // the probe compares it against binding_bytes and refuses before dispatch.
+    // wrong_binding_bytes stands in for a compiled shader that dropped -DACT_F32: the probe compares it against binding_bytes and refuses before dispatch.
     try testing.expect(!std.mem.eql(u32, &binding_bytes, &wrong_binding_bytes));
     try testing.expectEqualSlices(u32, &.{ 4, 4, 2, 2, 4 }, &binding_bytes);
 }
