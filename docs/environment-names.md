@@ -724,6 +724,7 @@ reports the setting's own value, does not count as logging.
 | `TF_Q27_DFLASH_ABSORB_BATCH` | release, tool, test | other |
 | `TF_Q27_DFLASH_ADAPTIVE_BLOCK` | release, tool, test | other |
 | `TF_Q27_DRAFT_SLOTS` | release, tool, test | other |
+| `TF_Q27_DRAW_POOL` | release, tool, test | other |
 | `TF_Q27_FLAT_GLUE` | release, tool, test | other |
 | `TF_Q27_GEMM` | release, tool, test | other |
 | `TF_Q27_IDLE_RELEASE` | release, tool, test | writes |

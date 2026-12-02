@@ -126,6 +126,7 @@ pub const Metal = struct {
         errdefer @import("qwen27_phase_trace.zig").destroy(gpa, b.phase_trace);
         b.draw_pool_on = try @import("sys").environment.read(bool, "TF_Q27_DRAW_POOL", false);
         if (b.draw_pool_on) b.draw_pool.start();
+        errdefer b.draw_pool.deinit();
         errdefer b.freeContexts();
         if (draft) |d| {
             const g = d.model.ring();
