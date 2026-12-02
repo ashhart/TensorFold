@@ -117,3 +117,20 @@ pub const Background = struct {
         };
     }
 };
+
+/// Writes one file into `dir/name` as a real cache's own tokenizer or weight file would be.
+pub fn writeInto(gpa: Allocator, io: std.Io, dir: []const u8, name: []const u8, file: []const u8, data: []const u8) !void {
+    const path = try std.fs.path.join(gpa, &.{ dir, name, file });
+    defer gpa.free(path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+}
+
+/// Writes a key file with the 0600 permissions auth.Store requires on POSIX, where CI runs these same tests.
+pub fn writeKeyFile(gpa: Allocator, io: std.Io, path: []const u8, data: []const u8) !void {
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+    if (@import("builtin").os.tag == .windows) return; // NTFS keeps ACLs; auth checks mode bits only on POSIX
+    const sys = @import("sys");
+    const pathz = try std.fmt.allocPrintSentinel(gpa, "{s}", .{path}, 0);
+    defer gpa.free(pathz);
+    if (sys.c.fchmodat(sys.posix.AT.FDCWD, pathz, 0o600, 0) != 0) return error.KeyPermissions;
+}
