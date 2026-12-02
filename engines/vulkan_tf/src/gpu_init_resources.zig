@@ -108,5 +108,7 @@ pub const Methods = struct {
         ctx.constants_buf = try ctx.allocHostBuffer(constants_ring_bytes);
         const stg_size: usize = if (ctx.caps.is_uma) 8 * 1024 * 1024 else staging_bytes;
         ctx.staging_buf = ctx.allocHostBuffer(stg_size) catch (ctx.allocHostBuffer(8 * 1024 * 1024) catch null);
+
+        try ctx.primeCommandPool();
     }
 };
