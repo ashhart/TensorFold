@@ -697,16 +697,17 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
     const off_meta: usize = @intCast(hdr.off_meta);
     const meta_bytes: usize = @as(usize, hdr.num_tensors) * @sizeOf(Tfp5TensorMeta);
     const off_scales: usize = @intCast(hdr.off_scales);
-    const sc_bytes: usize = @as(usize, @intCast(hdr.total_scale_halfs)) * @sizeOf(u16);
     const off_su_sv: usize = @intCast(hdr.off_su_sv);
     const off_weights: usize = @intCast(hdr.off_weights);
-    const w_bytes: usize = @as(usize, @intCast(hdr.total_weight_words)) * @sizeOf(u32);
 
     if (off_meta < @sizeOf(Tfp5Header)) return error.Tfq5BadBounds;
-    if (off_meta + meta_bytes > off_scales) return error.Tfq5BadBounds;
-    if (off_scales + sc_bytes > off_su_sv) return error.Tfq5BadBounds;
+    if (off_meta > off_scales or meta_bytes > off_scales - off_meta) return error.Tfq5BadBounds;
+    if (off_scales > off_su_sv or hdr.total_scale_halfs > (off_su_sv - off_scales) / @sizeOf(u16)) return error.Tfq5BadBounds;
     if (off_su_sv > off_weights) return error.Tfq5BadBounds;
-    if (off_weights + w_bytes > bytes.len) return error.Tfq5BadBounds;
+    if (off_weights > bytes.len or hdr.total_weight_words > (bytes.len - off_weights) / @sizeOf(u32)) return error.Tfq5BadBounds;
+
+    const sc_bytes: usize = @as(usize, @intCast(hdr.total_scale_halfs)) * @sizeOf(u16);
+    const w_bytes: usize = @as(usize, @intCast(hdr.total_weight_words)) * @sizeOf(u32);
 
     const metas = std.mem.bytesAsSlice(Tfp5TensorMeta, bytes[off_meta .. off_meta + meta_bytes]);
     const scales = std.mem.bytesAsSlice(u16, bytes[off_scales .. off_scales + sc_bytes]);
@@ -2064,4 +2065,36 @@ test "tfq5 2-projection Ergo MoE and 3-projection gated MoE metadata layout" {
     try std.testing.expectEqual(@as(u32, 1), g_moe.num_experts);
     try std.testing.expectEqual(@as(u32, 5), g_moe.metas[0].gate_rate_x2);
     try std.testing.expectEqual(expert_flag_has_gate, g_moe.metas[0].flags);
+}
+
+test "tfq5 TFP5 header: range checks refuse fields whose sums wrap u64" {
+    const a = std.testing.allocator;
+    const buf = try a.alloc(u8, 4 * page_size);
+    defer a.free(buf);
+    @memset(buf, 0);
+
+    const good = Tfp5Header{
+        .off_meta = @sizeOf(Tfp5Header),
+        .off_scales = page_size,
+        .off_su_sv = page_size,
+        .off_weights = 3 * page_size,
+        .total_weight_words = page_size / @sizeOf(u32),
+    };
+    @memcpy(buf[0..@sizeOf(Tfp5Header)], std.mem.asBytes(&good));
+    _ = try parseTfp5Bytes(buf, false);
+
+    const cases = [_]Tfp5Header{
+        // off_meta + meta_bytes wraps to below off_scales
+        .{ .num_tensors = 1, .off_meta = std.math.maxInt(u64) - @sizeOf(Tfp5TensorMeta) + 1, .off_scales = page_size, .off_su_sv = page_size, .off_weights = 3 * page_size, .total_weight_words = page_size / @sizeOf(u32) },
+        // total_scale_halfs * 2 wraps to zero
+        .{ .off_meta = @sizeOf(Tfp5Header), .off_scales = page_size, .off_su_sv = page_size, .off_weights = 3 * page_size, .total_scale_halfs = @as(u64, 1) << 63, .total_weight_words = page_size / @sizeOf(u32) },
+        // total_weight_words * 4 wraps to zero
+        .{ .off_meta = @sizeOf(Tfp5Header), .off_scales = page_size, .off_su_sv = page_size, .off_weights = 3 * page_size, .total_weight_words = @as(u64, 1) << 62 },
+        // off_weights + w_bytes wraps to a small value inside the file
+        .{ .off_meta = @sizeOf(Tfp5Header), .off_scales = page_size, .off_su_sv = page_size, .off_weights = std.math.maxInt(u64) - page_size + 1, .total_weight_words = 2 * page_size / @sizeOf(u32) },
+    };
+    for (cases) |hdr| {
+        @memcpy(buf[0..@sizeOf(Tfp5Header)], std.mem.asBytes(&hdr));
+        try std.testing.expectError(error.Tfq5BadBounds, parseTfp5Bytes(buf, false));
+    }
 }
