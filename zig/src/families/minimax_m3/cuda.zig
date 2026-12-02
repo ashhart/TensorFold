@@ -24,4 +24,5 @@ test {
     _ = native;
     _ = @import("cuda_prompt_tail.zig"); // which prompt rows the last layer runs
     _ = @import("cuda_graphs.zig"); // TF_MINIMAX_GRAPHS
+    _ = @import("cuda_dspark.zig"); // the drafter's tap slots and fc cut
 }
