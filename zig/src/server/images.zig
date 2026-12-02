@@ -161,8 +161,9 @@ pub fn sniff(bytes: []const u8) Format {
     return .other;
 }
 
-fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.Refused {
-    if (v.explain) |words| if (words(err)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: {s}", .{ i + 1, w }));
+/// Map an image preprocessor failure into a HTTP 400/500 refusal for 0-based image `i`.
+pub fn refusalFor(cx: *Cx, explain: ?*const fn (anyerror) ?[]const u8, i: usize, each: usize, err: anyerror) errors.Refused {
+    if (explain) |words| if (words(err)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: {s}", .{ i + 1, w }));
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Oversized => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} exceeds the limits: {s} encoded, 8192 pixels a side, 16 megapixels", .{ i + 1, try megabytes(cx.a, each) })),
@@ -170,6 +171,10 @@ fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.
         error.ImageTooSmall => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: the visual-token budget is too small for an image", .{i + 1})),
         else => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} could not be decoded; send PNG, JPEG or WebP", .{i + 1})),
     };
+}
+
+fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.Refused {
+    return refusalFor(cx, v.explain, i, each, err);
 }
 
 /// The prompt with image placeholders expanded to tokens and video ones to frame groups, its images and cache ids.
