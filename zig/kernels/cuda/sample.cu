@@ -523,6 +523,11 @@ extern "C" __global__ void __launch_bounds__(256) tf_topk_slices(const __nv_bflo
     tf_logprob::topk_slice(L, V, k, slices, PV, PI);
 }
 
+extern "C" __global__ void __launch_bounds__(256) tf_topk_slices_w(const __nv_bfloat16* L, unsigned V, unsigned k, unsigned slices, float* PV,
+                                                                   unsigned* PI) {
+    tf_logprob::topk_slice_w(L, V, k, slices, PV, PI);
+}
+
 extern "C" __global__ void __launch_bounds__(256) tf_topk_merge(const float* PV, const unsigned* PI, unsigned n, unsigned k, unsigned* OUT) {
     tf_logprob::topk_merge(PV, PI, n, k, OUT + static_cast<size_t>(blockIdx.x) * tf_logprob::LP_WORDS);
 }

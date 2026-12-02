@@ -13,6 +13,8 @@ pub const Seen = struct {
     copied: usize = 0,
     buf: cuda.DeviceBuffer,
     npad: usize = seen_tiles * 64,
+    // TF_X_DRAFT_HEAD_SEEN=2 (verify): every narrow hold also runs the full head and compares the rows' words
+    verify: ?struct { words: cuda.DeviceBuffer, host: []u32, rows: u64 = 0, equal: u64 = 0, unseen: u64 = 0, other: u64 = 0, oos: u64 = 0, holds: u64 = 0 } = null,
 
     pub fn create(gpa: std.mem.Allocator, e: anytype) !?*Seen {
         const q = switch (e.head) {
@@ -27,6 +29,37 @@ pub const Seen = struct {
         sn.* = .{ .buf = try cuda.DeviceBuffer.alloc(e.d, bytes) };
         try sn.buf.fill8(0, null);
         return sn;
+    }
+    pub fn startVerify(sn: *Seen, gpa: std.mem.Allocator, e: anytype) !void {
+        sn.verify = .{ .words = try cuda.DeviceBuffer.alloc(e.d, frame.max_rows * frame.lp_words * 4), .host = try gpa.alloc(u32, frame.max_rows * frame.lp_words) };
+    }
+    /// The full head's words for the same rows (x still holds the frame's normed rows), into the verify buffer.
+    pub fn fullWords(sn: *Seen, d: anytype, rows: usize) !void {
+        const v = &sn.verify.?;
+        _ = try frame.full(d, d.x, d.logits, rows);
+        try d.e.draws.topkRows(d.e.stream, d.logits, d.c.vocab, @intCast(d.c.topk), d.parts, v.words.ptr, rows);
+        try d.e.d.check(d.e.d.api.cuMemcpyDtoHAsync_v2(v.host.ptr, v.words.ptr, rows * frame.lp_words * 4, d.e.stream.handle), "cuMemcpyDtoHAsync");
+    }
+    /// After the sync: each row's seen-head words against the full head's; an unpackable difference is "unseen".
+    pub fn compare(sn: *Seen, st: []u8, rows: usize, topk: usize) void {
+        const v = &sn.verify.?;
+        v.holds += 1;
+        for (0..rows) |row| {
+            const a = std.mem.bytesAsSlice(u32, st[frame.words_at + row * frame.lp_words * 4 ..][0 .. frame.lp_words * 4]);
+            const b = v.host[row * frame.lp_words ..][0..frame.lp_words];
+            v.rows += 1;
+            var has_oos = false;
+            var unseen = false;
+            for (b[2..][0..topk]) |id| if (id >= frame.spans[0][1] and id < frame.spans[1][0]) {
+                has_oos = true;
+                if (id >= frame.tail_tile or !sn.has(id / 64)) unseen = true;
+            };
+            if (has_oos) v.oos += 1;
+            var same = true;
+            for (0..topk) |j| same = same and a[2 + j] == b[2 + j] and a[2 + 20 + j] == b[2 + 20 + j];
+            if (same) v.equal += 1 else if (unseen) v.unseen += 1 else v.other += 1;
+        }
+        if (v.holds % 200 == 0) std.debug.print("seen-verify: holds {d} rows {d} equal {d} differ-unseen {d} differ-other {d} rows-with-oos-in-full-topk {d} seen-tiles {d}\n", .{ v.holds, v.rows, v.equal, v.unseen, v.other, v.oos, sn.n });
     }
     pub fn has(sn: *const Seen, tile: u32) bool {
         for (sn.tiles[0..sn.n]) |t| if (t == tile) return true;

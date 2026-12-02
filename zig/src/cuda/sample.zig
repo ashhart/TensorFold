@@ -67,6 +67,8 @@ pub const Draws = struct {
     logprob_rows_fn: Function,
     topk_slices_fn: Function,
     topk_merge_fn: Function,
+    /// TF_X_DRAFT_TOPK=1: tf_topk_slices_w, topkRows' first stage by warp selections (the same words; null: off).
+    topk_w_fn: ?Function = null,
     /// tf_draw_rows; null in a kernel set built before it, where drawRows falls back to one launch a row.
     draw_rows_fn: ?Function = null,
     /// tf_draw_ids_rows: rows under per-row rules at an offset, columns mapped by IDS (null: whole head).
@@ -85,7 +87,7 @@ pub const Draws = struct {
     pub const topk_slice = 4096;
 
     pub fn resolve(mod: Module) !Draws {
-        return .{ .draw_fn = try mod.function("tf_draw"), .draw_ids_fn = try mod.function("tf_draw_ids"), .logprob_rows_fn = try mod.function("tf_logprob_rows"), .topk_slices_fn = try mod.function("tf_topk_slices"), .topk_merge_fn = try mod.function("tf_topk_merge"), .draw_rows_fn = mod.function("tf_draw_rows") catch null, .draw_ids_rows_fn = mod.function("tf_draw_ids_rows") catch null, .slices = slicesOf(mod), .penalize_fn = mod.function("tf_penalize_rows") catch null };
+        return .{ .draw_fn = try mod.function("tf_draw"), .draw_ids_fn = try mod.function("tf_draw_ids"), .logprob_rows_fn = try mod.function("tf_logprob_rows"), .topk_slices_fn = try mod.function("tf_topk_slices"), .topk_merge_fn = try mod.function("tf_topk_merge"), .draw_rows_fn = mod.function("tf_draw_rows") catch null, .draw_ids_rows_fn = mod.function("tf_draw_ids_rows") catch null, .slices = slicesOf(mod), .penalize_fn = mod.function("tf_penalize_rows") catch null, .topk_w_fn = if (std.mem.eql(u8, @import("sys").environment.rawText("TF_X_DRAFT_TOPK") orelse "0", "1")) mod.function("tf_topk_slices_w") catch null else null };
     }
 
     fn slicesOf(mod: Module) ?[2]Function {
@@ -213,7 +215,7 @@ pub const Draws = struct {
         a.add(@as(u32, @intCast(slices)));
         a.add(pv);
         a.add(pi);
-        try launch_.launch(d.topk_slices_fn, .{ .grid = .{ .x = @intCast(slices), .y = @intCast(rows), .z = 1 }, .block = .{ .x = 256 } }, s, &a);
+        try launch_.launch(d.topk_w_fn orelse d.topk_slices_fn, .{ .grid = .{ .x = @intCast(slices), .y = @intCast(rows), .z = 1 }, .block = .{ .x = 256 } }, s, &a);
         var b: launch_.Args = .{};
         b.add(pv);
         b.add(pi);

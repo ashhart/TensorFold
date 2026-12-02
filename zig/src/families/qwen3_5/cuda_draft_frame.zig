@@ -12,7 +12,7 @@ const seen = @import("cuda_draft_seen.zig");
 pub const ql_span = @import("cuda_draft_ql_span.zig");
 pub const max_streams = @import("cuda_engine.zig").max_segs;
 pub const max_rows = max_streams * 16;
-const lp_words = 43;
+pub const lp_words = 43;
 /// DFlash2's draft vocabulary as the Metal drafter and qwen27 engine read it: the head's first 98,304 rows, last 288.
 pub const spans = [2][2]usize{ .{ 0, 98304 }, .{ 248032, 248320 } };
 pub const span_width = spans[0][1] + spans[1][1] - spans[1][0];
@@ -149,6 +149,9 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
     const spanned = try draft.graphs.hold(d, items.len, contexts, narrow(contexts), kernels);
     if (!mixed) try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + words_at, d.words, rows * lp_words * 4, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + hp_at, d.hp, rows * c.rank * 2, e.stream.handle), "cuMemcpyDtoHAsync");
+    const vseen = seen.seenOf(d);
+    const verifying = spanned != null and vseen != null and vseen.?.verify != null;
+    if (verifying) try vseen.?.fullWords(d, rows);
     try e.stream.synchronize();
     if (spanned != null or mixed) for (contexts, 0..) |ctx, i| if (spanned != null or !ctx.wide) {
         for (0..c.block - 1) |r| {
@@ -161,6 +164,7 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
             for (w[2..][0..c.topk]) |*id| id.* = columnId(id.*);
         }
     };
+    if (verifying) vseen.?.compare(st, rows, c.topk);
     try publish(d, items, contexts);
 }
 
@@ -517,7 +521,7 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
 }
 
 /// The rows' draft logits over the whole vocabulary, in `logits`.
-fn full(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
+pub fn full(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
     try draft.precision.project(d.e, d.e.head, x, d.xs, logits, rows, .proposal, draft.precision.dflash_projection_prompt_cutoff);
     return null;
 }

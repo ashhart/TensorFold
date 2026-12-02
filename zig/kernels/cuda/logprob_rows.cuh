@@ -238,4 +238,72 @@ __device__ void topk_merge(const float* PV, const unsigned* PI, unsigned n, unsi
     }
 }
 
+// TF_X_DRAFT_TOPK: stage one by warp selections, an exact pick of the same k words topk_slice writes.
+constexpr unsigned TOPKW_PER = TOPK_SLICE / TOPK_TG;  // 16 entries a lane
+__device__ __forceinline__ void warp_best(const float (&v)[TOPKW_PER], const unsigned (&id)[TOPKW_PER], unsigned taken,
+                                          float& bv, unsigned& bi, unsigned& bj) {
+    bv = -INFINITY; bi = 0xFFFFFFFFu; bj = TOPKW_PER;
+#pragma unroll
+    for (unsigned j = 0; j < TOPKW_PER; ++j)
+        if (!((taken >> j) & 1u) && better(v[j], id[j], bv, bi)) { bv = v[j]; bi = id[j]; bj = j; }
+}
+__device__ void topk_slice_w(const __nv_bfloat16* L, unsigned V, unsigned k, unsigned slices, float* PV, unsigned* PI) {
+    __shared__ float cv[TOPK_TG / 32][LP_TOP];
+    __shared__ unsigned ci[TOPK_TG / 32][LP_TOP];
+    const unsigned row = blockIdx.y, base = blockIdx.x * TOPK_SLICE, lane = threadIdx.x & 31u, warp = threadIdx.x >> 5;
+    const unsigned n = V - base < TOPK_SLICE ? V - base : TOPK_SLICE;
+    const __nv_bfloat16* x = L + static_cast<size_t>(row) * V + base;
+    float v[TOPKW_PER];
+    unsigned id[TOPKW_PER];
+#pragma unroll
+    for (unsigned j = 0; j < TOPKW_PER; ++j) {
+        const unsigned e = warp * (TOPK_SLICE / (TOPK_TG / 32)) + j * 32 + lane;
+        id[j] = base + e;
+        v[j] = e < n ? __bfloat162float(x[e]) : NAN;  // past the slice: never qualifies
+    }
+    unsigned taken = 0;
+    for (unsigned r = 0; r < k; ++r) {
+        float bv; unsigned bi, bj;
+        warp_best(v, id, taken, bv, bi, bj);
+        unsigned owner = lane;
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            const float v2 = __shfl_xor_sync(FULL, bv, off);
+            const unsigned i2 = __shfl_xor_sync(FULL, bi, off), o2 = __shfl_xor_sync(FULL, owner, off);
+            if (better(v2, i2, bv, bi)) { bv = v2; bi = i2; owner = o2; }
+        }
+        if (lane == owner && bj < TOPKW_PER) taken |= 1u << bj;
+        if (lane == 0) { cv[warp][r] = bv; ci[warp][r] = bi; }
+    }
+    __syncthreads();
+    if (warp != 0) return;
+    // warp 0: the slice's k best of the 8 warps' k candidates (lane l holds candidates l, l + 32, ...)
+    constexpr unsigned C = (TOPK_TG / 32) * LP_TOP / 32;  // 5 a lane at k <= 20
+    float w[C];
+    unsigned wi[C];
+#pragma unroll
+    for (unsigned j = 0; j < C; ++j) {
+        const unsigned c = j * 32 + lane, ww = c / LP_TOP, rr = c % LP_TOP;
+        const bool live = rr < k;
+        w[j] = live ? cv[ww][rr] : NAN;
+        wi[j] = live ? ci[ww][rr] : 0xFFFFFFFFu;
+    }
+    unsigned taken2 = 0;
+    const size_t at = (static_cast<size_t>(row) * slices + blockIdx.x) * k;
+    for (unsigned r = 0; r < k; ++r) {
+        float bv = -INFINITY; unsigned bi = 0xFFFFFFFFu, bj = C, owner = lane;
+#pragma unroll
+        for (unsigned j = 0; j < C; ++j)
+            if (!((taken2 >> j) & 1u) && better(w[j], wi[j], bv, bi)) { bv = w[j]; bi = wi[j]; bj = j; }
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            const float v2 = __shfl_xor_sync(FULL, bv, off);
+            const unsigned i2 = __shfl_xor_sync(FULL, bi, off), o2 = __shfl_xor_sync(FULL, owner, off);
+            if (better(v2, i2, bv, bi)) { bv = v2; bi = i2; owner = o2; }
+        }
+        if (lane == owner && bj < C) taken2 |= 1u << bj;
+        if (lane == 0) { PV[at + r] = bv; PI[at + r] = bi; }
+    }
+}
+
 }  // namespace tf_logprob

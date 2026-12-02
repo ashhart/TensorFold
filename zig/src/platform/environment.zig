@@ -112,7 +112,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN_KEEP_LATE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_X_DRAFT_ATTN_KV", .scope = .cuda, .kind = .u32, .forms = "0 (off, default), 1 or 64 (four rows a block, 64-key tiles), 2 (two rows, 32-key tiles) or 4 (four rows, 32-key tiles)" },
     .{ .name = "TF_X_DRAFT_GATHER", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
-    .{ .name = "TF_X_DRAFT_HEAD_SEEN", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
+    .{ .name = "TF_X_DRAFT_HEAD_SEEN", .scope = .cuda, .kind = .u32, .forms = "0 (off, default), 1 (on) or 2 (on, and every narrow hold compares its words with the full head's)" },
     .{ .name = "TF_X_DRAFT_HEAD_RECENT", .scope = .cuda, .kind = .size, .forms = "a whole token count (0 or unset: the sticky scan)" },
     .{ .name = "TF_Q35_GROUP_PROJ", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 groups same-input ModelOpt decode projections in one launch; default 0)" },
     .{ .name = "TF_QWEN_KV_PAGE_TEST", .scope = .cuda, .kind = .size, .min = 1, .max = 2147483647, .forms = "a whole page size from 1 to 2147483647 (unset: off)" },
