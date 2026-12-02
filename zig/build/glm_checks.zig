@@ -195,3 +195,17 @@ pub fn sampler(
     b.step("tf-glm-sample-check", "Build the checkpoint-free GLM sampler gate").dependOn(&b.addInstallArtifact(exe, .{}).step);
     b.step("test-glm-sampling", "Run the real GLM sampler against its host reference").dependOn(&b.addRunArtifact(exe).step);
 }
+
+/// The length policy and its environment reader run without Objective-C or a Metal device.
+pub fn drafterPolicyHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, parent: *std.Build.Step) void {
+    const tests = b.addTest(.{ .filters = &.{ "the per-stream policy:", "the Metal DFlash cap" }, .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_metal_dflash_host.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } },
+    }) });
+    const run = b.addRunArtifact(tests);
+    b.step("test-glm-metal-dflash-policy-host", "GLM Metal DFlash length cap and source admission without a device").dependOn(&run.step);
+    parent.dependOn(&run.step);
+}
