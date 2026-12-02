@@ -169,15 +169,15 @@ With the default 0 no cap applies: short prompts run as one burst beside decoder
 
 `TENSORFOLD_PREFILL_POLICY` takes `fcfs`.
 Unset or empty keeps the default order described above. `serve` refuses any other text at start.
-Under `fcfs` the host fills only the oldest long prompt (more than 512 uncached rows) on each visit, in chunks of `TENSORFOLD_PREFILL_TOKENS` rows, and the decoding streams take one round after each chunk.
-A long prompt with no stream decoding beside it takes the engine's own cut, so a lone request runs exactly as without the policy.
+Under `fcfs` the host takes one step of the oldest long prompt (more than 512 uncached rows) on each visit, and the decoding streams take one round after each chunk.
+When a decoder is active and the backend declares chunk invariance, the step uses the `TENSORFOLD_PREFILL_TOKENS` row limit. Other calls use the engine's own cut.
 Short prompts run as they do without the policy. `TENSORFOLD_PREFILL_BUDGET` does not apply under a policy; `TENSORFOLD_PREFILL_SHARE` is checked once per visit.
 
 `TENSORFOLD_PREFILL_TOKENS` takes a whole number of prompt rows from 64 to 16384. Values outside the range are clamped.
 The default is 2048, and empty text or 0 gives the default. `serve` refuses text that is not a whole number at start.
-It only matters when `TENSORFOLD_PREFILL_POLICY` is set.
+It applies to chunk-invariant backends under `TENSORFOLD_PREFILL_POLICY=fcfs`.
 Smaller chunks shorten each pause the decoding streams see while a prompt fills; larger chunks let later prompts start sooner.
-On flashnext Metal with eight 14336-row prompts arriving together, `fcfs` at 2048 paused decoders about 1.7 s per chunk with the last first token at about 94 s;
+In an earlier Flash Next Metal experiment with eight 14336-row prompts arriving together, `fcfs` at 2048 paused decoders about 1.7 s per chunk with the last first token at about 94 s;
 4096 gave about 3.1 s and 87 s; 8192 gave about 5.9 s and 83 s. 16384 matches 8192 at that prompt length.
 
 ## Linux and CUDA
