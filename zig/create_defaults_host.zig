@@ -7,7 +7,7 @@ fn site(comptime file: []const u8, comptime sig: []const u8, comptime v: []const
     return .{ .file = file, .src = @embedFile(file), .sig = sig, .v = v, .decl = @embedFile(decl), .ty = ty };
 }
 
-/// Every non-test create of a struct with defaults (D1314's sweep) at its init; a new by-hand init belongs here.
+/// Every non-test create of a struct with defaults at its init; a new by-hand init belongs here.
 const sites = [_]Site{
     site("src/cuda/roce.zig", "fn setup(g: *Gather", "g", "src/cuda/roce.zig", "Gather"),
     site("src/native/inkling2.zig", "pub fn open(a: std.mem.Allocator", "h", "src/native/inkling2.zig", "Host"),

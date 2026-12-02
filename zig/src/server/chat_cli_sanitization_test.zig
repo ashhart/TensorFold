@@ -1,4 +1,4 @@
-//! KR67 regressions for post-redaction cleaning and credential-valued replacement text.
+//! Credential regressions for post-redaction cleaning and credential-valued replacement text.
 const std = @import("std");
 const chat = @import("chat_cli.zig");
 const fake = @import("benchmark_fake.zig");
@@ -98,7 +98,7 @@ fn expectClean(texts: []const []const u8, secrets: []const []const u8) !void {
     for (texts) |text| try absent(text, secrets);
 }
 
-test "chat CLI: KR67 ESC sanitization preserves adjacent Unicode in terminal and history" {
+test "chat CLI: ESC sanitization preserves adjacent Unicode in terminal and history" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -126,7 +126,7 @@ test "chat CLI: KR67 ESC sanitization preserves adjacent Unicode in terminal and
     try std.testing.expect(std.mem.indexOf(u8, try postBody(f, 2), "split\\u00e9 csi\\u00e9") != null);
 }
 
-test "chat CLI: KR67 control-split keys leave neither terminal streams, history nor HTTP and SSE errors" {
+test "chat CLI: control-split keys leave neither terminal streams, history nor HTTP and SSE errors" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -182,7 +182,7 @@ fn discoveryRun(a: Allocator, tmp: *std.testing.TmpDir, keys: []const u8, model:
     try expectClean(&.{ shown.items, try postBody(f, 0) }, secrets);
 }
 
-test "chat CLI: KR67 discovered control-split AB leaves neither its banner nor follow-up POST" {
+test "chat CLI: discovered control-split AB leaves neither its banner nor follow-up POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -191,7 +191,7 @@ test "chat CLI: KR67 discovered control-split AB leaves neither its banner nor f
     try discoveryRun(a, &tmp, "AB", "A\\u0001B", &.{"AB"});
 }
 
-test "chat CLI: KR67 discovery truncation exposes neither a split 256-byte key nor its 255-byte prefix" {
+test "chat CLI: discovery truncation exposes neither a split 256-byte key nor its 255-byte prefix" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -201,7 +201,7 @@ test "chat CLI: KR67 discovery truncation exposes neither a split 256-byte key n
     try discoveryRun(a, &tmp, control.key, control.split, &.{ control.key, control.key[0..255] });
 }
 
-test "chat CLI: KR67 exact marker and substring keys vanish from raw and encoded streams and history" {
+test "chat CLI: exact marker and substring keys vanish from raw and encoded streams and history" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -221,7 +221,7 @@ test "chat CLI: KR67 exact marker and substring keys vanish from raw and encoded
     try expectClean(&.{ r.out.written(), r.err.written(), try postBody(f, 0), try postBody(f, 1), try postBody(f, 2) }, &marker_secrets);
 }
 
-test "chat CLI: KR67 exact marker and substring discovery suppresses the unsafe model before any POST" {
+test "chat CLI: exact marker and substring discovery suppresses the unsafe model before any POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -239,7 +239,7 @@ test "chat CLI: KR67 exact marker and substring discovery suppresses the unsafe 
     try std.testing.expectEqual(@as(usize, 0), postCount(f));
 }
 
-test "chat CLI: KR67 exact marker and substring keys vanish from HTTP and SSE errors" {
+test "chat CLI: exact marker and substring keys vanish from HTTP and SSE errors" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -260,7 +260,7 @@ test "chat CLI: KR67 exact marker and substring keys vanish from HTTP and SSE er
     try expectClean(&.{ shown.items, try postBody(f, 0), try postBody(f, 1) }, &marker_secrets);
 }
 
-test "chat CLI: KR67 containment runs after composing the HTTP 401 credential hint" {
+test "chat CLI: containment runs after composing the HTTP 401 credential hint" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -276,7 +276,7 @@ test "chat CLI: KR67 containment runs after composing the HTTP 401 credential hi
     try expectClean(&.{ r.out.written(), r.err.written(), try postBody(f, 0) }, &.{synthesized_hint});
 }
 
-test "chat CLI: KR67 token replacement cannot synthesize another key in streams or history" {
+test "chat CLI: token replacement cannot synthesize another key in streams or history" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -296,7 +296,7 @@ test "chat CLI: KR67 token replacement cannot synthesize another key in streams 
     try expectClean(&.{ r.out.written(), r.err.written(), try postBody(f, 0), try postBody(f, 1), try postBody(f, 2) }, &.{ "token", synthesized });
 }
 
-test "chat CLI: KR67 synthesized-key discovery suppresses the unsafe model before any POST" {
+test "chat CLI: synthesized-key discovery suppresses the unsafe model before any POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -314,7 +314,7 @@ test "chat CLI: KR67 synthesized-key discovery suppresses the unsafe model befor
     try std.testing.expectEqual(@as(usize, 0), postCount(f));
 }
 
-test "chat CLI: KR67 token replacement cannot synthesize another key in HTTP or SSE errors" {
+test "chat CLI: token replacement cannot synthesize another key in HTTP or SSE errors" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

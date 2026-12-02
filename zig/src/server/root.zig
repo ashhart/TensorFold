@@ -30,9 +30,9 @@ test {
     _ = @import("inkling2_call_ids_test.zig");
     _ = @import("inkling2_reply_test.zig");
     _ = @import("inkling2_boundary_test.zig");
-    _ = @import("inkling2_ks51_test.zig");
+    _ = @import("inkling2_utf8_test.zig");
     _ = @import("inkling2_required_test.zig");
-    _ = @import("inkling2_ks53_test.zig");
+    _ = @import("inkling2_stop_bytes_test.zig");
     _ = @import("profile_line.zig");
     _ = @import("auth_scope_test.zig");
     _ = @import("family_sampling.zig");
@@ -343,9 +343,9 @@ test {
     if (comptime @import("builtin").os.tag != .windows) {
         _ = @import("chat_cli_child.zig");
         _ = @import("chat_cli_test.zig");
-        _ = @import("chat_cli_kr67_test.zig");
-        _ = @import("chat_cli_kia68_test.zig");
-        _ = @import("chat_cli_kr69_test.zig");
+        _ = @import("chat_cli_sanitization_test.zig");
+        _ = @import("chat_cli_legacy_keys_test.zig");
+        _ = @import("chat_cli_serialization_test.zig");
     }
 }
 

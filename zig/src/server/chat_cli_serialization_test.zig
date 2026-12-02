@@ -1,4 +1,4 @@
-//! KR69 regressions at terminal, discovery, retained-history and serialized-POST boundaries.
+//! Credential regressions at terminal, discovery, retained-history and serialized-POST boundaries.
 const std = @import("std");
 const chat = @import("chat_cli.zig");
 const fake = @import("benchmark_fake.zig");
@@ -71,7 +71,7 @@ fn longKey(a: Allocator) ![]u8 {
     return key;
 }
 
-test "chat CLI: KR69 held raw and nested prefixes never reach output or a following POST" {
+test "chat CLI: held raw and nested prefixes never reach output or a following POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -106,7 +106,7 @@ test "chat CLI: KR69 held raw and nested prefixes never reach output or a follow
     for (0..f.count()) |i| if (std.mem.eql(u8, f.request(i).method, "POST")) try absent(f.request(i).body, &attacks);
 }
 
-test "chat CLI: KR69 already-truncated raw and nested credentials stay out of HTTP and SSE errors" {
+test "chat CLI: already-truncated raw and nested credentials stay out of HTTP and SSE errors" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -132,7 +132,7 @@ test "chat CLI: KR69 already-truncated raw and nested credentials stay out of HT
     try absent(shown.items, &.{ raw, "%66ixture-secre" });
 }
 
-test "chat CLI: KR69 an already-truncated discovered key suppresses the model before any POST" {
+test "chat CLI: an already-truncated discovered key suppresses the model before any POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -158,7 +158,7 @@ fn discoveryFailure(a: Allocator, status: []const u8) !*fake.Fake {
     }), null);
 }
 
-test "chat CLI: KR69 discovery 401 contains its credential-valued hint" {
+test "chat CLI: discovery 401 contains its credential-valued hint" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -176,7 +176,7 @@ test "chat CLI: KR69 discovery 401 contains its credential-valued hint" {
     try std.testing.expectEqual(@as(usize, 0), postCount(f));
 }
 
-test "chat CLI: KR69 generic discovery errors contain encoded credential URLs" {
+test "chat CLI: generic discovery errors contain encoded credential URLs" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -193,7 +193,7 @@ test "chat CLI: KR69 generic discovery errors contain encoded credential URLs" {
     try std.testing.expectEqual(@as(usize, 0), postCount(f));
 }
 
-test "chat CLI: KR69 no-thinking guidance passes final discovery containment" {
+test "chat CLI: no-thinking guidance passes final discovery containment" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -227,7 +227,7 @@ fn unsafeModel(a: Allocator, secret: []const u8, model_json: []const u8) !void {
     try absent(r.err.written(), &.{secret});
 }
 
-test "chat CLI: KR69 JSON model serialization cannot synthesize non-ASCII quote or backslash keys" {
+test "chat CLI: JSON model serialization cannot synthesize non-ASCII quote or backslash keys" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -236,7 +236,7 @@ test "chat CLI: KR69 JSON model serialization cannot synthesize non-ASCII quote 
     try unsafeModel(a, "\\\"", "\\\\");
 }
 
-test "chat CLI: KR69 a finished Unicode reply cannot synthesize a key in the following history POST" {
+test "chat CLI: a finished Unicode reply cannot synthesize a key in the following history POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -296,7 +296,7 @@ fn waitFor(comptime ready: anytype, arg: anytype) bool {
     return false;
 }
 
-test "chat CLI: KR69 a stopped Unicode reply cannot synthesize a key in the following history POST" {
+test "chat CLI: a stopped Unicode reply cannot synthesize a key in the following history POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -338,7 +338,7 @@ test "chat CLI: KR69 a stopped Unicode reply cannot synthesize a key in the foll
     for (0..f.count()) |i| try absent(f.request(i).body, &.{"\\u00e9"});
 }
 
-test "chat CLI: KR71 same-delta and cross-delta prefixes stay out of output, history and every following POST" {
+test "chat CLI: same-delta and cross-delta prefixes stay out of output, history and every following POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -372,7 +372,7 @@ test "chat CLI: KR71 same-delta and cross-delta prefixes stay out of output, his
     };
 }
 
-test "chat CLI: KR71 one hostile table covers discovery and HTTP or SSE errors" {
+test "chat CLI: one hostile table covers discovery and HTTP or SSE errors" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
