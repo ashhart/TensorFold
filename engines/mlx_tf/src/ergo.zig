@@ -252,6 +252,10 @@ pub fn interleavedRopeCpu(vec: []f32, pos: u32, theta: f64) void {
 // ============================================================================
 // Unit Tests
 // ============================================================================
+test {
+    _ = @import("ergo_bounds_test.zig");
+}
+
 test "Ergo config.json parsing verifies all ErgoForCausalLM geometry and constants" {
     const alloc = std.testing.allocator;
     const json =
