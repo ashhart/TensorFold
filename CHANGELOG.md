@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `engines/mlx_tf`: serves Amazon Ergo on Apple Silicon, with TFQ trellis Metal kernels for its mixed-rate MoE experts.
+
 - Desktop app: terminal, artifact, skill and provider-status reads need the operator role, terminal scrollback is read only within the session's own project, workspace listings no longer follow links out of the workspace or list blocked paths like `.git` and `.env`, the local TTS URL is checked when settings are saved, and refused window links are logged.
 
 - Two-Mac pair mode with `TF_TP_HOST_SYNC=1`: short host waits poll briefly before they sleep, so paired decode is about 7% faster plain and 3% faster drafted on two M5 Ultras, with the same tokens; `TF_TP_STATS` prints where each exchange spends its time.
