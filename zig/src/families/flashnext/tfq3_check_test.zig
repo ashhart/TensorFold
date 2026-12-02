@@ -61,11 +61,11 @@ test "Flash Next TFQ3 check: a valid shard passes, and each bad header, section 
     try t.expect(!(try check.layer(shard(buf, header(3), expert(3)), 3)).has_5b);
     // the MTP shard is checked whole with no layer to match
     _ = try check.layer(shard(buf, header(47), expert(4)), null);
-    // metadata off its 8-byte alignment is decoded by copy, never read through a misaligned pointer (E332)
+    // metadata off its 8-byte alignment is decoded by copy, never read through a misaligned pointer
     var odd = header(3);
     odd.off_meta = 145;
     _ = try check.layer(shard(buf, odd, expert(4)), 3);
-    // E332: layer 1's shard named layer_00.tffpw
+    // Regression: layer 1's shard named layer_00.tffpw
     try t.expectError(error.Tfq3Layer, check.layer(shard(buf, header(1), expert(4)), 0));
     const Case = struct { anyerror, check.LayerHeader, check.ExpertMeta };
     var cases: [13]Case = undefined;
@@ -78,11 +78,11 @@ test "Flash Next TFQ3 check: a valid shard passes, and each bad header, section 
     cases[2][0] = error.Tfq3Geometry;
     cases[3][1].hidden_size = 4096;
     cases[3][0] = error.Tfq3Geometry;
-    cases[4][1].off_meta = std.math.maxInt(u64) - 16383; // wrapped to 16384 unchecked (E332)
+    cases[4][1].off_meta = std.math.maxInt(u64) - 16383; // wrapped to 16384 unchecked
     cases[4][0] = error.Tfq3Overflow;
-    cases[5][1].scale_halfs = @as(u64, 1) << 63; // times two wrapped to zero unchecked (E332)
+    cases[5][1].scale_halfs = @as(u64, 1) << 63; // times two wrapped to zero unchecked
     cases[5][0] = error.Tfq3Overflow;
-    cases[6][1].stream_words = @as(u64, 1) << 62; // times four wrapped to zero unchecked (E332)
+    cases[6][1].stream_words = @as(u64, 1) << 62; // times four wrapped to zero unchecked
     cases[6][0] = error.Tfq3Overflow;
     cases[7][1].off_weights = at_scales;
     cases[7][0] = error.Tfq3Overlap;
@@ -96,7 +96,7 @@ test "Flash Next TFQ3 check: a valid shard passes, and each bad header, section 
     for (cases) |c| try t.expectError(c[0], check.layer(shard(buf, c[1], c[2]), 3));
 }
 
-test "Flash Next TFQ3 check: E332's 65,540-byte shard cannot back its experts' matrices" {
+test "Flash Next TFQ3 check: a 65,540-byte shard cannot back its experts' matrices" {
     const buf = try t.allocator.alloc(u8, 65540);
     defer t.allocator.free(buf);
     var h = header(0);
@@ -163,7 +163,7 @@ test "Flash Next TFQ3 check: the sidecar scan admits checked shards only, and na
     try t.expect(p.any and p.layers[0] and !p.layers[1] and p.mtp);
     try t.expectEqual(@as(u64, 2 * file_len), p.routed_bytes);
     try t.expectEqual(@as(u64, 2 * file_len + check.tables_bytes), p.total_bytes);
-    // E332: a 16-byte sidecar relaxed admission by its presence alone; now it is refused before any construction
+    // Regression: a 16-byte sidecar relaxed admission by its presence alone; now it is refused before any construction
     try tmp.dir.writeFile(io, .{ .sub_path = "layer_01.tffpw", .data = "0123456789abcdef" });
     try t.expectError(error.Tfq3Truncated, files.scan(io, dir, 48));
     // a layer file holding another layer's shard
@@ -173,10 +173,10 @@ test "Flash Next TFQ3 check: the sidecar scan admits checked shards only, and na
     try t.expect((try files.scan(io, dir, 1)).layers[0]);
 }
 
-test "Flash Next TFQ3 check: a 4-bit projection's words start on the 16 bytes the kernels' uint4 loads read (E333)" {
+test "Flash Next TFQ3 check: a 4-bit projection's words start on the 16 bytes the kernels' uint4 loads read" {
     const buf = try t.allocator.alloc(u8, file_len);
     defer t.allocator.free(buf);
-    // E333's witness and its siblings: each 4-bit projection one word off is refused by name
+    // Regression witnesses: each 4-bit projection one word off is refused by name
     for (0..3) |p| {
         var e = expert(4);
         switch (p) {
@@ -186,7 +186,7 @@ test "Flash Next TFQ3 check: a 4-bit projection's words start on the 16 bytes th
         }
         try t.expectError(error.Tfq3Misaligned, check.layer(shard(buf, header(3), e), 3));
     }
-    // controls: gate at 0 is E333's aligned control, and 3/5-bit words read one at a time take any offset
+    // controls: gate at 0 is the aligned control, and 3/5-bit words read one at a time take any offset
     var aligned = expert(4);
     aligned.gate_word_off = 4;
     _ = try check.layer(shard(buf, header(3), aligned), 3);

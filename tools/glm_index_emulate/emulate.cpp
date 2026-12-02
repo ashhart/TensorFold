@@ -338,7 +338,7 @@ static void scores_case(std::mt19937_64& g, const Case& c, bool check_model) {
   fails += score_diff + pool_diff + token_diff;
 }
 
-// REV25 E8: a copied gather room versus direct own partials, including x/xout aliasing and a poisoned own slot.
+// Direct gather: a copied gather room versus direct own partials, including x/xout aliasing and a poisoned own slot.
 static void hc_post_own_case(std::mt19937_64& g) {
   constexpr int R = 3, D = 4096, S = 4, WORLD = 2, N = R * D;
   std::normal_distribution<float> nd(0.0f, 1.0f);
@@ -372,7 +372,7 @@ static void hc_post_own_case(std::mt19937_64& g) {
     });
     const int plain_diff = std::memcmp(copied.data(), direct.data(), copied.size() * 2) != 0;
     const int alias_diff = std::memcmp(alias_a.data(), alias_b.data(), alias_a.size() * 2) != 0;
-    printf("REV25 E8 hc_post rank %d: copied/direct %d, aliased %d (own gather slot poisoned)\n", me, plain_diff, alias_diff);
+    printf("GLM direct hc_post rank %d: copied/direct %d, aliased %d (own gather slot poisoned)\n", me, plain_diff, alias_diff);
     fails += plain_diff + alias_diff;
   }
 }
@@ -412,10 +412,10 @@ static void fill(std::mt19937_64& g, float* row, int np, int limit, Kind kind) {
 }
 
 int main(int argc, char** argv) {
-  const bool rev25 = argc == 2 && std::strcmp(argv[1], "--rev25") == 0;
-  if (argc != (rev25 ? 2 : 1)) return 2;
+  const bool direct_gather = argc == 2 && std::strcmp(argv[1], "--rev25") == 0;
+  if (argc != (direct_gather ? 2 : 1)) return 2;
   std::mt19937_64 g(0x101);
-  if (rev25) {
+  if (direct_gather) {
     for (const Case& c : {Case{3000, 24, 1024, 16, 32, true}, Case{12000, 8, 4096, 3, 32, false},
                           Case{32767, 8, 8192, 4, 32, true}, Case{3000, 9, 4096, 4, 32, true, 1, 64},
                           Case{32767, 8, 8192, 4, 32, true, 1, 64}})
@@ -430,7 +430,7 @@ int main(int argc, char** argv) {
       scores_case(g, c, true);
   }
   hc_post_own_case(g);
-  if (rev25) {
+  if (direct_gather) {
     printf("%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
     return fails != 0;
   }

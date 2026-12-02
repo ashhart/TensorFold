@@ -104,10 +104,10 @@ test "wide rounds: 16 streams only with the switch, and only where each row's ke
     var tp: Config = small;
     tp.world = 2;
     try std.testing.expect(!allowed(tp, true, false));
-    try std.testing.expect(!allowed(small, true, true)); // lessons reach 8 streams' rows a pass (REV60 2)
+    try std.testing.expect(!allowed(small, true, true)); // lessons reach 8 streams' rows a pass
 }
 
-test "wide rounds: the shared-widths check's rounds reach 17 to 32 rows with the switch, a stream's within 16 (REV60 5)" {
+test "wide rounds: the shared-widths check's rounds reach 17 to 32 rows with the switch, a stream's within 16" {
     for ([_]bool{ false, true }) |switched| {
         var c: Config = small;
         c.wide_rounds = switched;
@@ -133,7 +133,7 @@ test "wide rounds: the shared-widths check's rounds reach 17 to 32 rows with the
     }
 }
 
-test "wide rounds: the switch set where it cannot apply says why, so it is never silently ignored (REV60 7)" {
+test "wide rounds: the switch set where it cannot apply says why, so it is never silently ignored" {
     try std.testing.expect(refusal(small, true, false) == null);
     try std.testing.expect(refusal(small, false, false) != null);
     try std.testing.expect(refusal(small, true, true) != null);
@@ -145,7 +145,7 @@ test "wide rounds: the switch set where it cannot apply says why, so it is never
     try std.testing.expect(std.mem.indexOf(u8, @embedFile("cuda_engine.zig"), "if (wide.on()) if (wide.refusal(") != null);
 }
 
-test "wide rounds: saved lessons loaded after init put rounds back at 8 streams and say why (REV74 1)" {
+test "wide rounds: saved lessons loaded after init put rounds back at 8 streams and say why" {
     var c: Config = small;
     try std.testing.expect(withLessons(&c) == null); // the switch off: nothing to undo
     c.wide_rounds = true;
@@ -155,7 +155,7 @@ test "wide rounds: saved lessons loaded after init put rounds back at 8 streams 
     try std.testing.expect(std.mem.indexOf(u8, @embedFile("cuda_slide.zig"), "if (@import(\"cuda_wide.zig\").withLessons(&e.c)) |why|") != null);
 }
 
-test "wide rounds: a draft call batches the switch's streams, main's 8 with it off (REV83 1)" {
+test "wide rounds: a draft call batches the switch's streams, main's 8 with it off" {
     var c: Config = small;
     try std.testing.expect(batches(c, 7, 0, 1));
     try std.testing.expect(!batches(c, 8, 0, 1)); // the ninth drafts alone, as on main

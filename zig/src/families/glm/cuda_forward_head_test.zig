@@ -104,7 +104,7 @@ fn check(prefill: bool, head: bool, rows: usize) !void {
     }
 }
 
-test "prefill exact: E4 non-final lm_head is unread, final and decode heads keep their rows" {
+test "prefill exact: non-final lm_head is unread, final and decode heads keep their rows" {
     try check(true, false, 128);
     try check(true, true, 128);
     try check(false, true, 128);

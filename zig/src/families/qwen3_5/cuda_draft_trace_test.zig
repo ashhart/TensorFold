@@ -7,7 +7,7 @@ fn bits(x: f64) u64 {
     return @bitCast(x);
 }
 
-test "N15 trace: local scores, ordered frontier and accepted path round-trip exactly" {
+test "Qwen draft trace: local scores, ordered frontier and accepted path round-trip exactly" {
     const a = std.testing.allocator;
     var words: [trace.lp_words * 2]u32 = undefined;
     for (&words, 0..) |*x, i| x.* = @intCast(1000 + i * 17);
@@ -88,7 +88,7 @@ test "N15 trace: local scores, ordered frontier and accepted path round-trip exa
     try std.testing.expectError(error.UnsupportedTraceVersion, trace.parse(a, "{\"v\":1}"));
 }
 
-test "N15 trace: sampled replay preserves its seed and exact temperature" {
+test "Qwen draft trace: sampled replay preserves its seed and exact temperature" {
     const a = std.testing.allocator;
     var words: [trace.lp_words]u32 = @splat(0);
     var hp: [4]u16 = .{ 0x3f80, 0xbf80, 0x0000, 0x8000 };
@@ -126,7 +126,7 @@ test "N15 trace: sampled replay preserves its seed and exact temperature" {
     try std.testing.expectEqual(bits(sampling.temperature), bits(replay.temperature));
 }
 
-test "N15 trace: all fifteen rows preserve candidate scores without raw projections" {
+test "Qwen draft trace: all fifteen rows preserve candidate scores without raw projections" {
     const a = std.testing.allocator;
     var words: [15 * trace.lp_words]u32 = undefined;
     for (&words, 0..) |*x, i| x.* = @bitCast(@as(f32, @floatFromInt(i)));
@@ -171,7 +171,7 @@ test "N15 trace: all fifteen rows preserve candidate scores without raw projecti
     try std.testing.expectEqual(@as(usize, 0), got.value.frontier.len);
 }
 
-test "N15 trace: writer rejects inconsistent lengths, offered counts and frontier values" {
+test "Qwen draft trace: writer rejects inconsistent lengths, offered counts and frontier values" {
     var words: [trace.lp_words]u32 = @splat(0);
     const hp: [4]u16 = @splat(0);
     const candidates: lanes.draft_tree.Candidates = .{ .words = std.mem.sliceAsBytes(&words), .projected = std.mem.sliceAsBytes(&hp), .topk = 3, .predecessor = &.{}, .successor = &.{}, .rank = 4 };
@@ -208,7 +208,7 @@ test "N15 trace: writer rejects inconsistent lengths, offered counts and frontie
     try std.testing.expectError(error.BadDraftTrace, trace.writeRecord(&text.writer, bad));
 }
 
-test "N15 trace: actual grow JSONL serializes every insertion and exact priority" {
+test "Qwen draft trace: actual grow JSONL serializes every insertion and exact priority" {
     const a = std.testing.allocator;
     var words: [2 * trace.lp_words]u32 = @splat(0);
     const unary = [2][4]f32{ .{ 3, 1, 0, -1 }, .{ 2, 2, -5, -5 } };
@@ -263,7 +263,7 @@ test "N15 trace: actual grow JSONL serializes every insertion and exact priority
     std.debug.print("{s}", .{text.written()});
 }
 
-test "N15 trace: a held snapshot survives another hold reusing shared staging" {
+test "Qwen draft trace: a held snapshot survives another hold reusing shared staging" {
     const a = std.testing.allocator;
     var words: [2 * trace.lp_words]u32 = undefined;
     for (&words, 0..) |*x, i| x.* = @intCast(1000 + i * 17);
@@ -319,7 +319,7 @@ test "N15 trace: a held snapshot survives another hold reusing shared staging" {
     try std.testing.expectEqualStrings(before.written(), after.written());
 }
 
-test "N15 trace: no environment path means no file and no logger" {
+test "Qwen draft trace: no environment path means no file and no logger" {
     try std.testing.expectEqual(@as(?*trace.Trace, null), trace.openPath(std.testing.allocator, std.testing.io, null));
     try std.testing.expectEqual(@as(?*trace.Trace, null), trace.openPath(std.testing.allocator, std.testing.io, ""));
     var tmp = std.testing.tmpDir(.{});

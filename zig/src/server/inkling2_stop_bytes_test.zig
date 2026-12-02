@@ -1,4 +1,4 @@
-//! KS53's two Inkling 2 findings and the stop boundaries around them, whole and streamed at strides 1, 2, 3 and 256.
+//! Inkling 2 byte-stop regressions and the stop boundaries around them, whole and streamed at strides 1, 2, 3 and 256.
 const std = @import("std");
 const h = @import("inkling2_chat_test.zig");
 const t = std.testing;
@@ -17,7 +17,7 @@ fn raw(a: std.mem.Allocator, reply: []const u32, extra: []const u8) !h.Seen {
     return whole;
 }
 
-test "Inkling 2 reply: KS53 1, a raw reply opening on an invalid byte meets a replacement stop at offset zero" {
+test "Inkling 2 reply: a raw reply opening on an invalid byte meets a replacement stop at offset zero" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -32,7 +32,7 @@ test "Inkling 2 reply: KS53 1, a raw reply opening on an invalid byte meets a re
     try t.expectEqual(@as(i64, 5), spelled.usage.completion);
 }
 
-test "Inkling 2 reply: KS53 2, a stop right after a bare envelope keeps its call, as the cut reply reads it" {
+test "Inkling 2 reply: a stop right after a bare envelope keeps its call, as the cut reply reads it" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
