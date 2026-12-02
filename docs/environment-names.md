@@ -792,6 +792,7 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN_PROMPT_SPLITK` | release, tool, test | other |
 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | release, tool, test | other |
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
+| `TF_QWEN_STARTS_MERGE` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
 | `TF_ROCE` | release, tool, test | other |
 | `TF_ROCE_GID_INDEX` | release, tool, test | other |
