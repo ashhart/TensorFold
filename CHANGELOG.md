@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 on Metal: one-row decode at 8K-64K context computes its attention states in parallel and folds them in a fixed order; tokens unchanged, one-stream decode at 16K up from 12 to 31 tok/s on M5 Ultra.
+
 - CUDA GLM vision: glm_vis_qkv sums through the shared warp_sum, with identical machine code. Thanks @lxman.
 
 - Two-Mac speed-up mode: a peer that goes silent or a GPU that stops signalling now fails by name instead of hanging, the server can still stop, and a GLM paired load that fails closes its link.
