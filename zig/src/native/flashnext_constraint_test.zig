@@ -183,7 +183,25 @@ const CacheProbe = struct {
     }
 };
 
-test "Flash Next constraint: empty and populated driver caches remain untouched" {
+/// The constrained store's snapshots over the fake backend a reply runs on (`Cache.on`).
+const Constrained = struct {
+    var fake: ?*lanes.fake.Fake = null; // the drops after a reply (deinit) find the fake here
+    var saves: usize = 0;
+    const vtable: api.prompt_cache.Snapshots.VTable = .{ .bytes = CacheProbe.bytes, .save = save, .restore = restore, .drop = drop };
+    fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
+        const target: *lanes.fake.Fake = @ptrCast(@alignCast(run.Cache.of(ptr).on orelse return error.NoConstrainedReply));
+        saves += 1;
+        return target.save(@ptrCast(@alignCast(owner.?)), at);
+    }
+    fn restore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) !void {
+        return error.BackendRestores;
+    }
+    fn drop(_: *anyopaque, saved: api.prompt_cache.Saved) void {
+        fake.?.drop(saved);
+    }
+};
+
+test "Flash Next constraint: strict replies keep and resume their own states, and the driver's cache stays untouched" {
     const old = lanes.grammar_fake.install();
     defer _ = lanes.grammar.swapLibrary(old);
     var compiler = lanes.grammar_fake.compiler();
@@ -191,41 +209,55 @@ test "Flash Next constraint: empty and populated driver caches remain untouched"
     for ([_]bool{ false, true }) |populated| {
         var target: lanes.fake.Fake = .{ .gpa = a };
         defer target.deinit();
+        Constrained.fake = &target;
+        Constrained.saves = 0;
         var probe: CacheProbe = .{ .target = &target };
-        const Driver = struct { cache: ?api.prompt_cache.Store };
-        var driver: Driver = .{ .cache = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .min_gap = 1, .min_prompt = 0, .chunk = 4 }, 1 << 20) };
-        defer driver.cache.?.deinit();
-        const store = &driver.cache.?;
+        var driver = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .min_gap = 1, .min_prompt = 0, .chunk = 4 }, 1 << 20);
+        defer driver.deinit();
         if (populated) {
             var early = try lanes.Stream.init(a, .{ .id = "driver", .prompt = prompt[0..4], .max_new = 1 });
             defer early.deinit(a);
             try target.backend().prefill(&early);
             defer target.backend().release(&early);
-            try std.testing.expect(store.keep(&prompt, 4, &early, &.{}, &.{}));
+            try std.testing.expect(driver.keep(&prompt, 4, &early, &.{}, &.{}));
         }
-        const before = store.*;
-        const saved = if (populated) store.entries.items[0].* else null;
-        const image: []const u32 = if (saved) |s| try a.dupe(u32, @as(*std.ArrayList(u32), @ptrCast(@alignCast(s.saved))).items) else &.{};
-        defer a.free(image);
+        const before = driver;
+        const saved = if (populated) driver.entries.items[0].* else null;
         const callbacks = .{ probe.saves, probe.restores, probe.drops };
-        var box: Box = .{};
-        defer box.tokens.deinit(a);
+        var slot: ?*run.Cache = null;
+        defer if (slot) |c| c.deinit();
         const request: api.Request = .{ .prompt = &prompt, .chunks = &.{ 0, 4, 8, 12 }, .history_len = 8, .max_tokens = 24, .structure = .{ .kind = .json, .compiler = &compiler } };
-        const f = try run.run(a, io, target.backend(), facts, .{ .lanes = 1, .structures = true }, run.isolatedCache(&driver), 1, &request, box.hooks());
-        try std.testing.expectEqual(api.Reason.length, f.reason);
-        try std.testing.expectEqual(@as(usize, 24), box.tokens.items.len);
-        try std.testing.expectEqual(@as(u32, 0), box.cached);
-        try std.testing.expectEqualDeep(before.rules, store.rules);
-        try std.testing.expectEqualDeep(before.counts, store.counts);
-        try std.testing.expectEqual(before.held, store.held);
-        try std.testing.expectEqual(before.clock, store.clock);
-        try std.testing.expectEqual(before.entries.items.len, store.entries.items.len);
-        try std.testing.expectEqual(before.shared_keys.items.len, store.shared_keys.items.len);
-        try std.testing.expectEqualDeep(callbacks, .{ probe.saves, probe.restores, probe.drops });
-        if (saved) |s| {
-            try std.testing.expectEqualDeep(s, store.entries.items[0].*);
-            try std.testing.expectEqualSlices(u32, image, @as(*std.ArrayList(u32), @ptrCast(@alignCast(s.saved))).items);
+        var cached: [2]u32 = undefined;
+        var tokens: [2][]u32 = undefined;
+        for (&cached, &tokens, 1..) |*c, *t, id| {
+            const cache = (try run.Cache.open(a, &slot, &driver, &Constrained.vtable)).?;
+            var box: Box = .{};
+            defer box.tokens.deinit(a);
+            const f = try run.run(a, io, target.backend(), facts, .{ .lanes = 1, .structures = true }, cache.begin(&driver, &target), id, &request, box.hooks());
+            cache.end(&driver);
+            try std.testing.expectEqual(api.Reason.length, f.reason);
+            c.* = box.cached;
+            t.* = try a.dupe(u32, box.tokens.items);
         }
+        defer for (tokens) |t| a.free(t);
+        try std.testing.expectEqual(@as(u32, 0), cached[0]);
+        try std.testing.expectEqual(@as(u32, 8), cached[1]); // the history mark: the prefix every next turn shares
+        try std.testing.expectEqualSlices(u32, tokens[0], tokens[1]);
+        try std.testing.expect(Constrained.saves > 0 and slot.?.store.entries.items.len > 0);
+        // The driver's store: same rules, counts, entries and callbacks; its budget leaves the constrained states room.
+        try std.testing.expectEqualDeep(before.rules, driver.rules);
+        try std.testing.expectEqualDeep(before.counts, driver.counts);
+        try std.testing.expectEqual(before.held, driver.held);
+        try std.testing.expectEqual(before.entries.items.len, driver.entries.items.len);
+        try std.testing.expectEqualDeep(callbacks, .{ probe.saves, probe.restores, probe.drops });
+        if (saved) |e| try std.testing.expectEqualDeep(e, driver.entries.items[0].*);
+        try std.testing.expectEqual((1 << 20) - slot.?.store.held, driver.budget);
         try std.testing.expectEqual(@as(usize, 0), target.lanes.count());
     }
+}
+
+test "Flash Next constraint: a host that keeps no prompt states gives strict replies none" {
+    var slot: ?*run.Cache = null;
+    try std.testing.expect((try run.Cache.open(a, &slot, null, &Constrained.vtable)) == null);
+    try std.testing.expect(slot == null);
 }

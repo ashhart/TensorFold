@@ -204,6 +204,7 @@ test {
     _ = @import("stream_memory_wire_test.zig");
     _ = @import("warm_reasoning_test.zig");
     _ = @import("warm_hidden_tools_test.zig");
+    _ = @import("warm_structured_test.zig");
     _ = @import("stream_scan_stages.zig");
     _ = @import("think_tool_tail_test.zig");
     _ = @import("deepseek_reply_test.zig");

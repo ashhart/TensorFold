@@ -18,10 +18,46 @@ pub const Finished = struct {
     }
 };
 
-// Driver snapshots use different GDN and chunk arithmetic until a device gate qualifies sharing.
-pub fn isolatedCache(_: anytype) ?*api.prompt_cache.Store {
-    return null;
-}
+/// Strict replies' own states: the ordinary path's arithmetic differs, so neither reads the other's; one shared budget.
+pub const Cache = struct {
+    gpa: std.mem.Allocator,
+    store: api.prompt_cache.Store,
+    total: u64,
+    on: ?*anyopaque = null, // the backend a constrained reply runs on, for the snapshot callbacks; null between replies
+
+    pub fn of(ptr: *anyopaque) *Cache {
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    /// The cache in `slot`, made on first use with `snapshots` over it; null when the host keeps no prompt states.
+    pub fn open(gpa: std.mem.Allocator, slot: *?*Cache, ordinary: ?*api.prompt_cache.Store, snapshots: *const api.prompt_cache.Snapshots.VTable) !?*Cache {
+        const kept = ordinary orelse return null;
+        if (slot.*) |c| return c;
+        const c = try gpa.create(Cache);
+        c.* = .{ .gpa = gpa, .total = kept.budget, .store = undefined };
+        c.store = .init(gpa, .{ .ptr = c, .vtable = snapshots }, .{ .lookahead = 1, .planned = true, .warm = .on }, kept.budget);
+        slot.* = c;
+        return c;
+    }
+
+    /// The store for one constrained reply on `on`: the budget the ordinary store's states leave.
+    pub fn begin(c: *Cache, ordinary: *const api.prompt_cache.Store, on: *anyopaque) *api.prompt_cache.Store {
+        c.on = on;
+        c.store.budget = c.total -| ordinary.held;
+        return &c.store;
+    }
+
+    /// After the reply: the ordinary store keeps room for the states this one holds.
+    pub fn end(c: *Cache, ordinary: *api.prompt_cache.Store) void {
+        c.on = null;
+        ordinary.budget = c.total -| c.store.held;
+    }
+
+    pub fn deinit(c: *Cache) void {
+        c.store.deinit();
+        c.gpa.destroy(c);
+    }
+};
 
 pub fn run(gpa: std.mem.Allocator, io: std.Io, target: lanes.backend.Backend, facts: lanes.Model, info: api.Info, cache: ?*api.prompt_cache.Store, id: api.Id, request: *const api.Request, hooks: Hooks) !Finished {
     if (request.structure == null) return error.UnconstrainedRequest;

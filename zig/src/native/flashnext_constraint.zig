@@ -63,14 +63,34 @@ fn reply(h: *Host, id: api.Id, request: *const api.Request, hooks: run.Hooks) !r
     defer scope.restore(h.eng);
     h.eng.hostMode();
     h.eng.r.gdn_pipe = h.shared_gdn_pipe;
-    var back = try tf.flashnext_backend.Backend.init(h.gpa, h.eng, &.{h.eng.r.window.capacity});
+    var back = try Backend.init(h.gpa, h.eng, &.{h.eng.r.window.capacity});
     defer back.deinit();
     if (h.vis != null) back.images = .{ .ctx = h, .build = buildImages, .release = releaseImages };
     h.prompt = request.prompt;
     var info = h.info_;
     info.lanes = 1;
     info.prefill_step = @intCast(h.eng.pr.step);
-    return run.run(h.gpa, h.io, back.backend(), back.facts(), info, run.isolatedCache(h), id, request, hooks);
+    const cache = try run.Cache.open(h.gpa, &h.constrained, if (h.cache) |*s| s else null, &snapshots);
+    const store = if (cache) |c| c.begin(&h.cache.?, &back) else null;
+    defer if (cache) |c| c.end(&h.cache.?);
+    return run.run(h.gpa, h.io, back.backend(), back.facts(), info, store, id, request, hooks);
+}
+
+/// The constrained backend's states (snapshot.zig) for the constrained store: saved from the reply's backend.
+const snapshots: api.prompt_cache.Snapshots.VTable = .{ .bytes = snapBytes, .save = snapSave, .restore = snapRestore, .drop = snapDrop, .charged = Backend.snapCharged };
+const Backend = tf.flashnext_backend.Backend;
+
+fn snapBytes(ptr: *anyopaque, at: u32) u64 {
+    return Backend.snapBytes(run.Cache.of(ptr).on orelse return std.math.maxInt(u64), at); // between replies: no keep
+}
+fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
+    return Backend.snapSave(run.Cache.of(ptr).on orelse return error.NoConstrainedReply, owner, at);
+}
+fn snapRestore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) anyerror!void {
+    return error.BackendRestores; // the backend's prompt pass restores the lookup's state itself
+}
+fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
+    tf.flashnext_snapshot.drop(run.Cache.of(ptr).gpa, @ptrCast(@alignCast(saved)));
 }
 
 fn buildImages(ptr: *anyopaque, a: std.mem.Allocator, imgs: []const api.Image, prompt_len: usize, from: usize) anyerror!*VisPrompt {
