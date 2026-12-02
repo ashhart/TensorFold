@@ -46,6 +46,18 @@ pub fn nativeFp(gpa: std.mem.Allocator, k: Kernel, on: bool) Kernel {
     return out;
 }
 
+/// Whether `sms` leaves at least one of `ks` a real image: every target below every kernel's min_sm embeds nothing.
+pub fn anyImage(ks: []const Kernel, sms: []const u8) bool {
+    var it = std.mem.tokenizeScalar(u8, sms, ',');
+    while (it.next()) |sm| {
+        const n = Target.parse(sm).number;
+        for (ks) |k| {
+            if (n >= k.min_sm) return true;
+        }
+    }
+    return false;
+}
+
 /// The torch-op replacements' qualification flags (runs/006): no contraction, no flush to zero.
 const torch_ops = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false" };
 
@@ -249,6 +261,15 @@ pub const torch_flags = [_][]const u8{
     "--expt-relaxed-constexpr",
     "-std=c++20",
 };
+
+test "anyImage: at least one kernel builds when a target reaches its min_sm, none below every floor" {
+    const a: Kernel = .{ .name = "a", .flags = &.{}, .min_sm = 80 };
+    const b_: Kernel = .{ .name = "b", .flags = &.{}, .min_sm = 120 };
+    const ks = [_]Kernel{ a, b_ };
+    try std.testing.expect(anyImage(&ks, "75,86"));
+    try std.testing.expect(anyImage(&ks, "120"));
+    try std.testing.expect(!anyImage(&ks, "60,70"));
+}
 
 test "nativeFp: off or a unit without the path keeps the kernel; on adds the define and sm_<n>a" {
     const p16: Kernel = .{ .name = "p16", .flags = &.{"-O3"}, .native_fp = true };
