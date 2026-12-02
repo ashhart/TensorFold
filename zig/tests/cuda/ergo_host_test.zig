@@ -148,3 +148,18 @@ test "Ergo launch ABI: all eight real wrappers retain C widths, shape geometry, 
     try e.relu2Bf16(stream, 1, 2, 0);
     try std.testing.expectEqual(count, fake.launches);
 }
+
+test "Ergo routing reference: the CUDA NaN rule differs from serial top-k selection" {
+    var logits: [256]f32 = @splat(0);
+    const bias: [256]f32 = @splat(0);
+    logits[1] = std.math.nan(f32);
+    var serial: [8]i32 = undefined;
+    var weights: [8]f32 = undefined;
+    try cuda.ergo.ErgoRouter.routeTokenRef(&logits, &bias, 8, 1, &serial, &weights);
+    var warp: [8]i32 = undefined;
+    var probabilities: [8]f64 = undefined;
+    @import("contract_ergo_router.zig").select(&logits, &bias, &warp, &probabilities);
+    try std.testing.expectEqual(@as(i32, 1), serial[1]);
+    try std.testing.expectEqual(@as(i32, 2), warp[1]);
+    try std.testing.expect(!std.mem.eql(i32, &serial, &warp));
+}

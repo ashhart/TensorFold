@@ -172,3 +172,14 @@ test "CUDA Ergo: fused residualNormRefF32 with and without shared expert" {
     try ErgoResidual.residualNormRefF32(&branch, &res_in, &post_w, &r_sc, &next_w, &shared, &sh_sc, default_rms_norm_eps, &res_sh, &nxt_sh, &scratch);
     try std.testing.expect(res_sh[0] != res_out[0]);
 }
+
+test "CUDA Ergo: host BF16 rounding preserves nonfinite classes and finite RNE bits" {
+    const round = @import("bf16_round");
+    const cases = [_]u32{ 0x7fffffff, 0xffffffff, 0x7f800001, 0xff800001, 0x7f800000, 0xff800000, 0, 0x80000000, 1, 0x00008000, 0x3f808000, 0x3f818000, 0x7f7fffff };
+    for (cases) |bits| {
+        const value: f32 = @bitCast(bits);
+        const got = ErgoResidual.roundBf16(value);
+        const expected: f32 = @bitCast(@as(u32, round.bits(value)) << 16);
+        if (std.math.isNan(expected)) try std.testing.expect(std.math.isNan(got)) else try std.testing.expectEqual(@as(u32, @bitCast(expected)), @as(u32, @bitCast(got)));
+    }
+}

@@ -1,5 +1,6 @@
 //! Ergo architecture, tensor roles and host arithmetic references.
 const std = @import("std");
+const bf16_round = @import("bf16_round");
 
 pub const default_rms_norm_eps: f32 = 1e-12;
 pub const default_rope_theta: f32 = 1_000_000.0;
@@ -245,7 +246,7 @@ pub fn transposeBf16Matrix(src: []const u16, dst: []u16, rows_in: usize, cols_ou
     }
 }
 
-/// Exact Ergo spherical residual gating & fused boundary math (CPU reference + load-time precomputation).
+/// Ergo spherical coefficients and a host residual reference with explicit BF16 storage nodes.
 pub const ErgoResidual = struct {
     pub const Coeffs = struct { alpha: f32, beta: f32 };
 
@@ -261,12 +262,10 @@ pub const ErgoResidual = struct {
     }
 
     pub fn roundBf16(x: f32) f32 {
-        const bits: u32 = @bitCast(x);
-        const r = bits +% 0x7FFF +% ((bits >> 16) & 1);
-        return @bitCast(r & 0xFFFF0000);
+        return bf16_round.value(bf16_round.bits(x));
     }
 
-    /// Reference single-token fused `residual_norm` matching `ergo_residual_norm_f32_bf16_k`.
+    /// Serial FP32 residual reference; CUDA reduces its norms in a different order.
     pub fn residualNormRefF32(
         branch_bf16: []const f32,
         residual_in: []const f32,
@@ -322,7 +321,7 @@ pub const ErgoResidual = struct {
     }
 };
 
-/// Exact Ergo sigmoid + router_bias top-k router CPU reference matching `ergo_sigmoid_topk_router_k`.
+/// Serial FP32 router helper; CUDA requires a separate reference for warp ordering and nonfinite selection.
 pub const ErgoRouter = struct {
     pub fn routeTokenRef(
         logits: []const f32,
