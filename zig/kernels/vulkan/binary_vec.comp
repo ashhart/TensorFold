@@ -105,14 +105,13 @@ uint bf16_add_mixed(uint hn, uint hs) {
 //     add would flush the small operand on FTZ devices).
 //   * otherwise, the fp path when no nonzero exact sum can be F32-
 //     subnormal: same-sign pairs cannot cancel, and opposite-sign pairs
-//     cancel only to their smaller ulp, which is F32-normal for min
-//     exponent >= 8 (ulp >= 2^-126).
-//   * the rest - both exponents <= 7, or opposite-sign pairs touching
-//     exponent 7 - take the integer path: exp-8 against exp-7 cancellation
-//     can produce an F32-subnormal sum (2^-127) that hardware FTZ would
-//     corrupt. The accumulation stays within int: same-sign pairs here
-//     bound each addend at 0xff << 22, and opposite-sign pairs cancel, so
-//     the magnitude never exceeds one addend's 0xff << 23.
+//     with an exponent above 8 cancel only to the smaller operand's ulp,
+//     which is F32-normal (an exponent-9 operand's ulp is 2^-125).
+//   * the rest - both exponents <= 7, or opposite-sign pairs whose larger
+//     exponent is at most 8 - take the integer path: exp-8 against exp-7
+//     cancellation can produce an F32-subnormal sum (2^-127) that hardware
+//     FTZ would corrupt. The bound also keeps every shift <= 23, and the
+//     magnitude never exceeds one addend's 0xff << 23.
 uint bf16_add_bits(uint ha, uint hb) {
     uint ea = (ha >> 7u) & 0xffu;
     uint eb = (hb >> 7u) & 0xffu;
@@ -123,7 +122,7 @@ uint bf16_add_bits(uint ha, uint hb) {
     }
     if (ea > 7u || eb > 7u) {
         bool differ = ((ha ^ hb) & 0x8000u) != 0u;
-        if (!differ || (ea >= 8u && eb >= 8u)) {
+        if (!differ || ea > 8u || eb > 8u) {
             return floatBitsToUint(bf16_to_f32(ha) + bf16_to_f32(hb));
         }
     }
