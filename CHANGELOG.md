@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Web: GET routes that run probes refuse cross-site callers like writes do, JSON bodies are capped (16 MiB; 256 MiB for custom suites), model strings and engine API keys are validated, and the diagnostic report redacts short secrets too.
+
 - Inkling 2 Mini on CUDA: decode rounds run as captured CUDA graphs with the same kernels in the same order; decode is 5 to 10% faster on a GB10 with the same tokens (`TF_GRAPH_CACHE=0` turns it off).
 
 - `engines/mlx_tf`: an Amazon Ergo config with more router experts or a larger top-k than the kernels hold is refused at load, and a TFQ weight range that would wrap is refused.
