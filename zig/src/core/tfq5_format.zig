@@ -122,6 +122,7 @@ pub const Error = error{
     Tfq5ChecksumMismatch,
     Tfq5Overflow,
     Tfq5SharedTable, // two mixed-rate tensors' row-block tables share bytes, other than as one exact copy
+    Tfq5SharedRange, // two tensors' words, scales or su/sv vectors partly share their section's units
 };
 
 pub const RateParams = struct {
@@ -316,6 +317,7 @@ pub fn validateTfp5Shard(bytes: []const u8) Error!Tfp5Shard {
             return error.Tfq5ChecksumMismatch;
         }
     }
+    try mixed.checkPayloadRangesDisjoint(metas);
     try mixed.checkBlockMetaTablesDisjoint(metas);
     return .{
         .bytes = bytes,
