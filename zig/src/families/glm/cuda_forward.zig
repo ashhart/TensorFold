@@ -194,6 +194,7 @@ pub const Forward = struct {
     ranks: []const Rank, // every rank of a local check, or this process's one
     exchange: Exchange,
     kda_wide: bool = true, // TF_GLM_KDA_DECODE_WIDE (the Python family's default): decode windows on KDA's three-kernel chain
+    shared_first: bool = false, // TF_GLM_SHARED_FIRST: shared work before routed work on decode
     pieces: ?*const Pieces = null, // a prompt chunk's exchanges in row pieces on a second stream (null: whole)
     split: bool = true, // TF_GLM_PREFILL_REDUCE=split (the default with send/recv): each rank glues its own rows
     ring: bool = false, // TF_GLM_PREFILL_REDUCE=ring: split, its exchanges passed along the ring (cuda_relay)
@@ -292,7 +293,7 @@ pub const Forward = struct {
                 if (out) |o| try mlp.fill(f.mlpKernels(), f.stream, m, b.dense, 0, rows, b.prefill, o);
             },
             .moe => |m| {
-                if (!b.prefill and out != null) if (f.shared_side) |side|
+                if (!b.prefill and out != null and !moe.sharedInBody(f.moeKernels(), m, false)) if (f.shared_side) |side|
                     return side.run(f.moeKernels(), f.stream, m, b.moe, b.normed, c.hidden, rows, out.?);
                 try moe.body(f.moeKernels(), f.stream, m, b.moe, b.normed, c.hidden, rows, b.prefill);
                 if (out) |o| try moe.fill(f.moeKernels(), f.stream, m, b.moe, b.normed, c.hidden, 0, rows, b.prefill, o);
@@ -305,7 +306,7 @@ pub const Forward = struct {
     }
 
     pub fn moeKernels(f: *const Forward) moe.Kernels {
-        return .{ .set = f.set(), .experts = &f.m.experts, .exl3 = &f.m.exl3, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .put_slot = f.m.put_slot, .prof = f.prof, .direct = f.m.moe_direct };
+        return .{ .set = f.set(), .experts = &f.m.experts, .exl3 = &f.m.exl3, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .put_slot = f.m.put_slot, .prof = f.prof, .direct = f.m.moe_direct, .shared_first = f.shared_first };
     }
 
     pub const Site = enum { mixer, ffn };
