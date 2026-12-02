@@ -663,6 +663,7 @@ reports the setting's own value, does not count as logging.
 | `TF_HY4_SWA_GRAPH` | release, tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
+| `TF_INK2_PROF` | release, tool, test | logs |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
 | `TF_INKLING2_BATCH_RESET` | release, tool, test | other |
 | `TF_INKLING2_DRAFT_HEAD_Q4` | release, tool, test | other |
@@ -821,6 +822,7 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_FAILFAST_GRACE_S` | release, tool, test | other |
 | `TF_TP_KERNEL_IMAGE` | release, tool, test | loads |
 | `TF_TP_LINK` | release, tool, test | other |
+| `TF_TP_LISTEN` | release, tool, test | other |
 | `TF_TP_LOCAL` | release, tool, test | other |
 | `TF_TP_MAILBOX_MAX_KB` | release, tool, test | other |
 | `TF_TP_MAILBOX_TIMEOUT_S` | release, tool, test | other |

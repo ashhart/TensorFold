@@ -15,4 +15,5 @@ test {
     _ = @import("hca_test.zig");
     _ = @import("synth.zig");
     _ = @import("synth_test.zig");
+    _ = @import("route_test.zig");
 }
