@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed the server's open-call detection to pick the last unclosed <tool_call> opener, so a stray unclosed opener earlier in a reply no longer hides a genuinely (#6124).
+
 - DeepSeek V4.1: a host check for the R5-A loop adapter's sidecar (manifest, payloads, TP partition and resident memory at depths one and two) (#6170, carries #6149). Thanks to @francip.
 
 - CI: skip Zig builds for non-Zig CI workflows and standalone Python tool PRs (#6169)
