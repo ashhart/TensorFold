@@ -118,19 +118,15 @@ pub fn spvErgoSigmoidTopkRouter(a: std.mem.Allocator) ![]u32 {
     b.loopEnd(lp_k);
 
     const sum_p = b.loadVar(sum_p_v, tf32);
-    const scale_mult = b.select(
-        tf32,
-        b.fGt(sum_p, b.constF32(1.0e-20)),
-        b.fdiv(routed_scale, sum_p),
-        b.constF32(0.0),
-    );
+    const denom = b.fadd(sum_p, b.constF32(1.0e-20));
 
     b.storeVar(k_v, b.constU32(0));
     const lp_w = b.loopBegin();
     const kw = b.loadVar(k_v, tu32);
     b.loopCond(lp_w, b.uLt(kw, top_k));
-    const wk = b.fmul(b.loadWorkgroup(sm_top_p, kw), scale_mult);
-    b.storeF32(b.addrF32(w_row, kw), wk);
+    const normalized = b.fdiv(b.loadWorkgroup(sm_top_p, kw), denom);
+    const wk = b.fmul(normalized, routed_scale);
+    b.storeF32(b.addrF32(w_row, kw), emitBf16RoundF32(&b, wk));
     b.loopContinue(lp_w);
     b.storeVar(k_v, b.uadd(b.loadVar(k_v, tu32), b.constU32(1)));
     b.loopEnd(lp_w);
