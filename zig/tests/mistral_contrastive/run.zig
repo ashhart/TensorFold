@@ -92,6 +92,7 @@ pub fn main(init: std.process.Init) !void {
     const prompts = meta.value.object.get("prompts").?.array.items;
     const gold_ids_arr = meta.value.object.get("token_ids").?.array.items;
     var text_embs = try aa.alloc(f32, prompts.len * d);
+    const text_ids = try aa.alloc([]const u32, prompts.len);
     for (prompts, gold_ids_arr, 0..) |p_val, g_val, i| {
         const raw_ids = try tok.encode(aa, p_val.string);
         const ids = try aa.alloc(u32, raw_ids.len + 2);
@@ -102,6 +103,7 @@ pub fn main(init: std.process.Init) !void {
         for (ids, g_val.array.items) |got_id, want_v| {
             if (got_id != @as(u32, @intCast(want_v.integer))) return error.TokenizerIdMismatch;
         }
+        text_ids[i] = ids;
         const got = text_embs[i * d ..][0..d];
         try e.runText(ids, got);
         const cb = cosine(got, gold_txt_bf16[i * d ..][0..d]);
@@ -115,9 +117,11 @@ pub fn main(init: std.process.Init) !void {
     const gold_img_bf16 = try readF32(aa, init.io, try std.fs.path.join(aa, &.{ fix_dir, "img_kr_emb_bf16.f32" }));
     const gold_img_fp32 = try readF32(aa, init.io, try std.fs.path.join(aa, &.{ fix_dir, "img_kr_emb_fp32.f32" }));
     var img_embs = try aa.alloc(f32, img_files.len * d);
+    var img0_prep: api.PreparedImage = undefined;
     for (img_files, 0..) |name, i| {
         const img_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, try std.fs.path.join(aa, &.{ fix_dir, name }), aa, .limited(32 << 20));
         const prep = try mc.image.prepare(init.io, aa, img_bytes);
+        if (i == 0) img0_prep = prep;
         const got = img_embs[i * d ..][0..d];
         try e.runImage(prep.pixels, prep.gh, prep.gw, got);
         const cb = cosine(got, gold_img_bf16[i * d ..][0..d]);
@@ -143,6 +147,20 @@ pub fn main(init: std.process.Init) !void {
         cosine(text_embs[0..d], img_embs[2 * d .. 3 * d]),
         cosine(text_embs[3 * d .. 4 * d], vid_emb),
     });
+
+    var mixed_usage: [3]u32 = @splat(0);
+    const mixed_items = [_]api.EmbeddingItem{
+        .{ .image = .{ .pixels = img0_prep.pixels, .gh = img0_prep.gh, .gw = img0_prep.gw } },
+        .{ .text = .{ .start = 0, .end = @intCast(text_ids[0].len) } },
+        .{ .video = .{ .pixels = vprep.pixels, .frames = vprep.frames, .gh = vprep.gh, .gw = vprep.gw } },
+    };
+    const mixed = try aa.alloc(f32, mixed_items.len * d);
+    try e.runBatch(text_ids[0], .{ .items = &mixed_items, .ends = &.{}, .dimensions = d, .output = mixed, .tokens_out = &mixed_usage }, mixed);
+    const expected_usage = [_]u32{ img0_prep.tokens, @intCast(text_ids[0].len), vprep.tokens };
+    if (!std.mem.eql(u32, &mixed_usage, &expected_usage)) return error.MixedBatchTokenUsageMismatch;
+    for ([_][]const f32{img_embs[0..d], text_embs[0..d], vid_emb}, 0..) |want, row| {
+        if (!std.mem.eql(f32, want, mixed[row * d ..][0..d])) return error.MixedBatchEmbeddingMismatch;
+    }
 
     if (min_cos < 0.999) return error.OracleQualificationFailed;
     std.debug.print("PASS all HF oracle cosines >= 0.999 (min={d:.6})\n", .{min_cos});
