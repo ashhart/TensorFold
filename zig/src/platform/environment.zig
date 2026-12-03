@@ -270,6 +270,8 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_GLM_GATHER_POST", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_GLM_SHARED_EXPERT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_GLM_MOE_DIRECT", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
+    .{ .name = "TF_GLM_DENSE_EXL3", .scope = .glm, .kind = .path, .trim = " \t\r\n", .forms = "one or more ':'-separated safetensors paths without control characters holding EXL3 dense projections" },
+    .{ .name = "TF_GLM_DENSE_EXL3_PFD_MIN", .scope = .glm, .kind = .size, .trim = " \t\r\n", .forms = "whole row threshold for fused EXL3 dense prefill (default 65)" },
     .{ .name = "TF_GLM_DFLASH2_LOG", .scope = .glm, .kind = .u64, .forms = "a whole unsigned 64-bit round count (0 logs no drafts)" },
     .{ .name = "TF_GLM_DRAFT_CONFIDENCE", .scope = .glm, .kind = .real, .max = 1, .forms = "a finite chain-chance cut from 0 to 1 (default 0.7 on CUDA, 0.5 on Metal)" },
     .{ .name = "TF_GLM_DRAFT_NOISE", .scope = .glm, .kind = .real, .forms = "a finite weight of at least 0 for the target's keyed draw in a sampled stream's DFlash2 pick (default 0, off)" },

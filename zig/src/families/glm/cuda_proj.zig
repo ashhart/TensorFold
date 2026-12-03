@@ -14,6 +14,8 @@ pub const Proj = union(enum) {
     tfq3_pair: [2]cuda.tfq3.DenseWeight,
     tfq5: cuda.tfq5.DenseWeight,
     tfq5_pair: [2]cuda.tfq5.DenseWeight,
+    exl3: cuda.exl3.Weight,
+    exl3_pair: [2]cuda.exl3.Weight,
 };
 
 /// x [m][k] (rows `x_stride` apart) by `w` into out [m][n]: bf16, or fp32 with `wide`; `part` the bf16 path's slices.
@@ -59,6 +61,16 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
             const elem: usize = if (wide) 4 else 2;
             try tk.dense(stream, p[0], x, x_stride, out, n, m, false, wide, set.tfq5_prefill);
             return tk.dense(stream, p[1], x, x_stride, out + p[0].n * elem, n, m, false, wide, set.tfq5_prefill);
+        },
+        .exl3 => |q| {
+            if (q.n != n or q.k != k) return error.ShapeMismatch;
+            const de = set.exl3_dense orelse return error.FormatNotLoaded;
+            return de.matmul(stream, q, x, x_stride, out, n, m, wide, set.copy_rows);
+        },
+        .exl3_pair => |p| {
+            if (@as(usize, p[0].n) + @as(usize, p[1].n) != n or p[0].k != k or p[1].k != k) return error.ShapeMismatch;
+            const de = set.exl3_dense orelse return error.FormatNotLoaded;
+            return de.matmulGroup(stream, &p, x, x_stride, out, &.{ 0, p[0].n }, n, m, wide, set.copy_rows);
         },
     }
 }

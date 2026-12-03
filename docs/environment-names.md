@@ -597,6 +597,8 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |
 | `TF_GLM_COPIES` | release, tool, test | other |
 | `TF_GLM_DENSE_BITS` | release, tool, test | other |
+| `TF_GLM_DENSE_EXL3` | release, tool, test | loads |
+| `TF_GLM_DENSE_EXL3_PFD_MIN` | release, tool, test | other |
 | `TF_GLM_DFLASH2_LOG` | release, tool, test | logs-content |
 | `TF_GLM_DFLASH2_PROF` | release, tool, test | logs |
 | `TF_GLM_DRAFT_BETA` | release, tool, test | other |
