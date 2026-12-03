@@ -102,8 +102,11 @@ test {
     _ = @import("cuda_completion.zig");
 }
 
+pub const sm70_modes = @import("cuda_sm70_modes.zig");
+
 test {
     _ = @import("cuda_sm110_modes.zig");
+    _ = sm70_modes;
     _ = train;
     _ = @import("cuda_read_cost_test.zig");
 }

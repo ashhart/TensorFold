@@ -248,6 +248,7 @@ fn bf16Prompt(rows: usize) !void {
     e.kit = &kit;
     e.affine.mlp128 = false;
     e.affine.split = null;
+    e.affine.volta = null;
     e.xs = 0;
     e.tables.ptr = 0x100000;
     const x = 0x10000;

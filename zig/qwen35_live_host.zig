@@ -68,6 +68,7 @@ test "selected live shape reaches real tiled projections and DeltaNet scan dispa
     e.affine.pdl = false;
     e.affine.wide_verify = false;
     e.affine.split = null;
+    e.affine.volta = null;
     e.tables = .{ .d = &d, .ptr = 0x1000, .len = q.round.bytes };
     e.g.v_heads = 4;
     e.geo = .{ .hid = 512, .nk = 2, .nv = 4, .qh = 4, .kvh = 1, .nl = 1 };

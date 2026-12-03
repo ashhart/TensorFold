@@ -105,6 +105,7 @@ fn device(d: *cuda.Driver, gb10: bool, wide: bool) q.engine.Engine {
     if (@hasField(cuda.qlinear.Affine4Kernels, "verify128_fn")) e.affine.verify128_fn = function(d, 7);
     e.affine.gemv_blocks = 1;
     e.affine.split = null;
+    e.affine.volta = null;
     e.affine.pdl = gb10;
     e.affine.wide_verify = wide;
     return e;
@@ -247,6 +248,7 @@ test "MLP128 leaves the lane GEMV column coverage unchanged" {
     var d: cuda.Driver = undefined;
     d.api.cuLaunchKernel = Probe.launch;
     var a: cuda.qlinear.Affine4Kernels = undefined;
+    a.volta = null;
     a.mlp128 = true;
     a.gemv_fn = function(&d, 2);
     a.gemv_blocks = 1000;

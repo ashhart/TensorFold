@@ -254,6 +254,7 @@ test "proposal rows: selected affine4 uses the existing packer and refuses anoth
     var d: Driver = undefined;
     d.api.cuLaunchKernel = PackTrace.launch;
     var kernels: q.Affine4Kernels = undefined;
+    kernels.volta = null;
     kernels.words_fn = Trace.function(&d, 90);
     kernels.scales_fn = Trace.function(&d, 91);
     const s: Stream = .{ .d = &d, .handle = null };

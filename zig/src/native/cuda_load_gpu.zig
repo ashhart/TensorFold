@@ -193,6 +193,7 @@ test "native Bolt load failure keeps destinations and kernel GPU parents through
     e.k.bf16x = null;
     e.k.triton = null;
     e.k.affine.split = null;
+    e.k.affine.volta = null;
     e.k.latent = null;
     e.k.ck = null;
     const module: cuda.Module = .{ .d = d, .handle = @ptrFromInt(6) };
@@ -303,6 +304,7 @@ fn partialEngine(g: *Gpu) !*nemotron.Engine {
     e.k.bf16x = null;
     e.k.triton = null;
     e.k.affine.split = null;
+    e.k.affine.volta = null;
     e.k.latent = null;
     e.k.ck = null;
     const module: cuda.Module = .{ .d = d, .handle = @ptrFromInt(6) };

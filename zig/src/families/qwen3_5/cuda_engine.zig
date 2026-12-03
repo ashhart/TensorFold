@@ -78,6 +78,8 @@ pub const Engine = struct {
     geo: Geo,
     stream: cuda.Stream,
     mods: [19]cuda.Module,
+    n_mods: usize = 19,
+    volta: bool = false,
     kv8: bool, // attention caches as e4m3 rows with a scale each
     attention_all_rows: bool = false, // exact opt-in all-length BF16 rows for multi-row decode windows
     rope_table: u64 = 0, // YaRN's attention factor and 32 frequencies on the device (cuda_rope.zig); 0: plain rope
@@ -236,45 +238,51 @@ pub const Engine = struct {
         e.arena = try hosted.arena(e, io, ctx, &ck, fit);
         errdefer hosted.release(e);
         try e.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
-        const kk = cuda.kernels;
-        const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample, kk.qwen35_keep, kk.affine8, kk.affine_prefill, kk.qwen35_kv8, kk.experts, kk.experts_prefill, kk.experts_pack, kk.moe, kk.experts3, kk.experts3_prefill, kk.prefill_attention, kk.gdn_prefill, kk.w4a8_prefill };
-        var loaded: usize = 0;
-        errdefer for (e.mods[0..loaded]) |*m| m.unload();
-        for (images, 0..) |img, i| {
-            e.mods[i] = try cuda.Module.load(d, img);
-            loaded += 1;
+        const sms: usize = @intCast(try ctx.attribute(.multiprocessor_count));
+        const major = try ctx.attribute(.compute_capability_major);
+        const minor = try ctx.attribute(.compute_capability_minor);
+        e.volta = false;
+        e.n_mods = 0;
+        if (major == 7 and minor == 0) {
+            try @import("cuda_sm70_init.zig").load(e, d);
+        } else {
+            const kk = cuda.kernels;
+            const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample, kk.qwen35_keep, kk.affine8, kk.affine_prefill, kk.qwen35_kv8, kk.experts, kk.experts_prefill, kk.experts_pack, kk.moe, kk.experts3, kk.experts3_prefill, kk.prefill_attention, kk.gdn_prefill, kk.w4a8_prefill };
+            errdefer for (e.mods[0..e.n_mods]) |*m| m.unload();
+            for (images, 0..) |img, i| {
+                e.mods[i] = try cuda.Module.load(d, img);
+                e.n_mods += 1;
+            }
+            const mt2 = @import("cuda_mt2.zig");
+            e.mt2 = try mt2.Mt2.resolve(e.mods[9], @intCast(10 * major + minor), sms, mt2.qualifies(g));
+            const gb10 = major == 12 and minor == 1;
+            e.affine = try cuda.qlinear.Affine4Kernels.resolve(d, e.mods[0], e.mods[1], e.mods[2], e.mods[3], sms, gb10);
+            e.affine.half_prompt = !gb10; // the 27B's prompt tile (Tile<64, 128, 128, 2, 2, 2>), quicker on an RTX 5090
+            if (try @import("sys").environment.read(bool, "TF_CUDA_QWEN_PROMPT_STAGES2", false))
+                try e.affine.enablePromptStages2(e.mods[1]);
+            // sm_120 too: a 32-row window of the 27B verifies in 17.8 ms on one weight pass, 22.3 ms on two 16-row ones
+            if (major == 12 and minor == 0) e.affine.wide_verify = true;
+            e.wide = try cuda.qlinear.AffineNKernels.resolve(d, e.mods[7], e.mods[8], e.mods[3], sms, gb10);
+            e.draws = try cuda.sample.Draws.resolve(e.mods[5]);
+            e.experts = try cuda.experts.Affine4Experts.resolve(e.mods[10], e.mods[11], e.mods[12], sms);
+            e.experts3 = try cuda.experts3.Affine3Experts.resolve(e.mods[14], e.mods[15], sms);
+            e.plan = try cuda.grouped.Router.resolve(e.mods[10]);
+            e.moe = try cuda.moe.Fns.resolve(e.mods[13]);
+            inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(e.fns, name) = try e.mods[4].function("tf_q35_" ++ name);
+            // bf16 tiles' two buffers
+            for ([_]cuda.Function{ e.fns.attn_partial, e.fns.attn_rows, e.fns.attn_rows_join, e.fns.attn_partial_whole, e.fns.attn_rows_whole }) |f| try f.allowDynamicShared(@import("cuda_forward.zig").attn_tiles);
+            inline for (@typeInfo(Keeps).@"struct".field_names) |name| @field(e.keeps, name) = try e.mods[6].function("tf_q35k_" ++ name);
+            e.prompt_attn = try @import("cuda_prompt.zig").resolve(e.mods[16], e.mods[17], sms);
+            try e.int8.resolve(e.mods[18]);
+            e.fp8 = .{ .rope = try e.mods[9].function("tf_q35_rope8"), .attn_partial = try e.mods[9].function("tf_q35_attn_partial8"), .attn_rows = try e.mods[9].function("tf_q35_attn_rows8"), .attn_rows_join = try e.mods[9].function("tf_q35_attn_rows8_join"), .attn_partial8_whole = try e.mods[9].function("tf_q35_attn_partial8_whole"), .attn_rows8_whole = try e.mods[9].function("tf_q35_attn_rows8_whole"), .compact = try e.mods[9].function("tf_q35k_compact8") };
         }
+        errdefer for (e.mods[0..e.n_mods]) |*m| m.unload();
+        errdefer e.affine.deinit();
+        errdefer if (!e.volta) e.wide.deinit();
         if (g.loop) |c| if (c.mhc) |m| {
             e.mhc = try @import("cuda_mhc.zig").Runtime.load(d, m);
         };
         errdefer e.mhc.deinit();
-        const sms: usize = @intCast(try ctx.attribute(.multiprocessor_count));
-        const major = try ctx.attribute(.compute_capability_major);
-        const minor = try ctx.attribute(.compute_capability_minor);
-        const mt2 = @import("cuda_mt2.zig");
-        e.mt2 = try mt2.Mt2.resolve(e.mods[9], @intCast(10 * major + minor), sms, mt2.qualifies(g));
-        const gb10 = major == 12 and minor == 1;
-        e.affine = try cuda.qlinear.Affine4Kernels.resolve(d, e.mods[0], e.mods[1], e.mods[2], e.mods[3], sms, gb10);
-        e.affine.half_prompt = !gb10; // the 27B's prompt tile (Tile<64, 128, 128, 2, 2, 2>), quicker on an RTX 5090
-        errdefer e.affine.deinit();
-        if (try @import("sys").environment.read(bool, "TF_CUDA_QWEN_PROMPT_STAGES2", false))
-            try e.affine.enablePromptStages2(e.mods[1]);
-        // sm_120 too: a 32-row window of the 27B verifies in 17.8 ms on one weight pass, 22.3 ms on two 16-row ones
-        if (major == 12 and minor == 0) e.affine.wide_verify = true;
-        e.wide = try cuda.qlinear.AffineNKernels.resolve(d, e.mods[7], e.mods[8], e.mods[3], sms, gb10);
-        errdefer e.wide.deinit();
-        e.draws = try cuda.sample.Draws.resolve(e.mods[5]);
-        e.experts = try cuda.experts.Affine4Experts.resolve(e.mods[10], e.mods[11], e.mods[12], sms);
-        e.experts3 = try cuda.experts3.Affine3Experts.resolve(e.mods[14], e.mods[15], sms);
-        e.plan = try cuda.grouped.Router.resolve(e.mods[10]);
-        e.moe = try cuda.moe.Fns.resolve(e.mods[13]);
-        inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(e.fns, name) = try e.mods[4].function("tf_q35_" ++ name);
-        // bf16 tiles' two buffers
-        for ([_]cuda.Function{ e.fns.attn_partial, e.fns.attn_rows, e.fns.attn_rows_join, e.fns.attn_partial_whole, e.fns.attn_rows_whole }) |f| try f.allowDynamicShared(@import("cuda_forward.zig").attn_tiles);
-        inline for (@typeInfo(Keeps).@"struct".field_names) |name| @field(e.keeps, name) = try e.mods[6].function("tf_q35k_" ++ name);
-        e.prompt_attn = try @import("cuda_prompt.zig").resolve(e.mods[16], e.mods[17], sms);
-        try e.int8.resolve(e.mods[18]);
-        e.fp8 = .{ .rope = try e.mods[9].function("tf_q35_rope8"), .attn_partial = try e.mods[9].function("tf_q35_attn_partial8"), .attn_rows = try e.mods[9].function("tf_q35_attn_rows8"), .attn_rows_join = try e.mods[9].function("tf_q35_attn_rows8_join"), .attn_partial8_whole = try e.mods[9].function("tf_q35_attn_partial8_whole"), .attn_rows8_whole = try e.mods[9].function("tf_q35_attn_rows8_whole"), .compact = try e.mods[9].function("tf_q35k_compact8") };
         try @import("cuda_pdl.zig").bind(ctx);
         e.mo = if (g.kinds.modelopt) try modelopt.Kernels.load(d, @intCast(10 * major + minor), sms, g.moe()) else null;
         errdefer if (e.mo) |*m| m.unload();
@@ -344,11 +352,11 @@ pub const Engine = struct {
         e.gpa.free(e.steps);
         e.gpa.free(e.dir);
         e.affine.deinit();
-        e.wide.deinit();
+        if (!e.volta) e.wide.deinit();
         e.int8.deinit();
         if (e.mo) |*m| m.unload();
         e.mhc.deinit();
-        for (&e.mods) |*m| m.unload();
+        for (e.mods[0..e.n_mods]) |*m| m.unload();
         e.stream.deinit();
         e.gpa.destroy(e);
     }

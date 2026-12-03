@@ -74,6 +74,7 @@ const images = struct {
 pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const opt = try @import("contract_shard.zig").parse(gpu.gpa, args);
     defer opt.deinit(gpu.gpa);
+    if (try gpu.ctx.capability() == 70) return @import("contract_volta.zig").run(gpu, opt);
     var t0: i96 = undefined;
     var listed: usize = undefined;
     const t = try registered(gpu, opt, &t0, &listed);

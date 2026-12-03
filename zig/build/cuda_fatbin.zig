@@ -10,13 +10,24 @@ pub const Profile = catalog.Profile;
 pub const profile = catalog.profile;
 
 pub fn fatbin(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPath, k: Kernel, sms: []const u8) std.Build.LazyPath {
+    return fatbinGuarded(b, nvcc, version, k, sms, null);
+}
+
+pub fn fatbinGuarded(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPath, k: Kernel, sms: []const u8, guard: ?*std.Build.Step) std.Build.LazyPath {
     var choices = std.mem.tokenizeScalar(u8, sms, ',');
     var any = false;
+    var has_volta = false;
     while (choices.next()) |sm| {
-        any = any or Target.parse(sm).number >= k.min_sm;
+        const target = Target.parse(sm);
+        if (profile(k, target) != null) {
+            any = true;
+            has_volta = has_volta or target.number == 70;
+        }
     }
     if (!any) return b.addWriteFiles().add(b.fmt("unsupported-{s}.fatbin", .{k.name}), "");
     const run = b.addSystemCommand(&.{ nvcc, "-fatbin" });
+    if (guard) |g| run.step.dependOn(g);
+    if (has_volta) run.addArg("-Wno-deprecated-gpu-targets");
     run.addFileInput(version);
     run.addArgs(&torch_flags);
     // CUDA 13's headers with cl.exe need MSVC's conforming preprocessor and M_SQRT2's math define.

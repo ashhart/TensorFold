@@ -22,11 +22,11 @@ pub fn supports(capability: u32) ?bool {
     return covers(target_sms, capability);
 }
 
-/// Whether SASS for one of `sms` runs on a `capability` GPU: the same SM or, below sm_90, a lower minor of its major.
+/// Whether SASS for `sms` runs on `capability`: exact match (including sm_70), or on 8.x a lower minor of its major.
 pub fn covers(sms: []const u32, capability: u32) bool {
     for (sms) |sm| {
         if (sm == capability) return true;
-        if (sm < 90 and sm / 10 == capability / 10 and sm % 10 <= capability % 10) return true;
+        if (sm >= 80 and sm < 90 and sm / 10 == capability / 10 and sm % 10 <= capability % 10) return true;
     }
     return false;
 }
@@ -54,6 +54,7 @@ pub const experts_prefill: []const u8 = if (available) &Blob("fatbin_experts_pre
 pub const experts_pack: []const u8 = if (available) &Blob("fatbin_experts_pack").bytes else &.{};
 pub const experts_rows: []const u8 = if (available) &Blob("fatbin_experts_rows").bytes else &.{};
 pub const prefill_attention: []const u8 = if (available) &Blob("fatbin_prefill_attention").bytes else &.{};
+pub const prefill_attention_volta: []const u8 = if (available) &Blob("fatbin_prefill_attention_volta").bytes else &.{};
 pub const lfm2: []const u8 = if (available) &Blob("fatbin_lfm2").bytes else &.{};
 pub const lfm2_moe: []const u8 = if (available) &Blob("fatbin_lfm2_moe").bytes else &.{};
 pub const dots_mocr: []const u8 = if (available) &Blob("fatbin_dots_mocr").bytes else &.{};
@@ -67,6 +68,7 @@ pub const scan_rows: []const u8 = if (available) &Blob("fatbin_scan_rows").bytes
 pub const nemotron_ops: []const u8 = if (available) &Blob("fatbin_nemotron_ops").bytes else &.{};
 pub const lane_gemv: []const u8 = if (available) &Blob("fatbin_lane_gemv").bytes else &.{};
 pub const affine4_pack: []const u8 = if (available) &Blob("fatbin_affine4_pack").bytes else &.{};
+pub const qmm_volta: []const u8 = if (available) &Blob("fatbin_qmm_volta").bytes else &.{};
 pub const affine8: []const u8 = if (available) &Blob("fatbin_affine8").bytes else &.{};
 pub const affine_prefill: []const u8 = if (available) &Blob("fatbin_affine_prefill").bytes else &.{};
 pub const fp8_experts: []const u8 = if (available) &Blob("fatbin_fp8_experts").bytes else &.{};
@@ -246,3 +248,10 @@ pub const train_attn: []const u8 = if (available) &Blob("fatbin_train_attn").byt
 pub const flashnext_train: []const u8 = if (available) &Blob("fatbin_flashnext_train").bytes else &.{};
 pub const attn_train: []const u8 = if (available) &Blob("fatbin_attn_train").bytes else &.{};
 pub const qwen27_train: []const u8 = if (available) &Blob("fatbin_qwen27_train").bytes else &.{};
+
+test "covers restricts minor fallback to sm_8x and keeps sm_70 exact-match only" {
+    try std.testing.expect(covers(&.{70}, 70));
+    try std.testing.expect(!covers(&.{70}, 75));
+    try std.testing.expect(!covers(&.{70}, 80));
+    try std.testing.expect(covers(&.{80}, 86));
+}

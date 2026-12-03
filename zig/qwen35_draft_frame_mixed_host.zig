@@ -202,6 +202,7 @@ fn mixedHeadContract(block: usize, wide_even: bool) !void {
     e.stream = .{ .d = &driver, .handle = null };
     e.kit = null;
     e.affine.split = null;
+    e.affine.volta = null;
     e.affine.mlp128 = false;
     e.affine.pdl = false;
     e.affine.wide_verify = false;

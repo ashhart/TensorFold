@@ -185,6 +185,7 @@ test "verify contract: the actual replacement producer really runs 32 separate o
     var a: cuda.qlinear.Affine4Kernels = undefined;
     a.mlp128 = false;
     a.pdl = false;
+    a.volta = null;
     a.split = null;
     a.group_fn = .{ .d = &d, .handle = @ptrFromInt(2) };
     var data: [32 * 64]u16 = @splat(0x3f80);
@@ -219,6 +220,7 @@ test "verify contract: both compiled device controls really truncate the new lau
     var a: cuda.qlinear.Affine4Kernels = undefined;
     a.mlp128 = false;
     a.pdl = false;
+    a.volta = null;
     a.verify_fn = .{ .d = &d, .handle = @ptrFromInt(2) };
     for ([_]mm.Kind{ .verify32_bits, .verify32_fp64 }) |kind| {
         var product: mm.Mm = .{ .rig = .{ .gpu = .{ .d = &d, .ctx = undefined, .gpa = t.allocator, .io = undefined }, .s = .{ .d = &d, .handle = null } }, .kind = kind, .sm = 121, .affine4 = &a, .truncate_verify = true, .q = .{ .w = 1, .s = 2, .b = 3, .n = 64, .k = 512, .npad = 128 }, .f = .{ .a = t.allocator, .shape = .{ .rows = 32, .n = 64, .k = 512 }, .bits = 4, .group = 64, .x = undefined, .codes = undefined, .scales = undefined, .biases = undefined } };

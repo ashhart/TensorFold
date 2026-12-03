@@ -477,9 +477,12 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
     const first: layers.Proj, const tail: layers.Proj, const tail_at: usize = switch (e.head) {
         .a4 => |q| blk: {
             if (q.n != spans[1][1] or q.k % 64 != 0) return full(d, x, logits, rows);
+            const is_volta = @hasField(@TypeOf(e.affine), "volta") and e.affine.volta != null;
+            if (@hasField(@TypeOf(e.*), "volta")) std.debug.assert(!e.volta or is_volta);
+            const sb_off = if (is_volta) tail_tile * (q.k / 64) * 2 else tail_tile * 2;
             break :blk .{
                 .{ .a4 = .{ .w = q.w, .s = q.s, .b = q.b, .n = spans[0][1], .k = q.k, .npad = q.npad } },
-                .{ .a4 = .{ .w = q.w + tail_tile * q.k / 2, .s = q.s + tail_tile * 2, .b = q.b + tail_tile * 2, .n = q.n - tail_tile, .k = q.k, .npad = q.npad } },
+                .{ .a4 = .{ .w = q.w + tail_tile * q.k / 2, .s = q.s + sb_off, .b = q.b + sb_off, .n = q.n - tail_tile, .k = q.k, .npad = q.npad } },
                 tail_tile,
             };
         },

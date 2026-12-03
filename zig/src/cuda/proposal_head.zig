@@ -130,9 +130,15 @@ pub fn affine4(kernels: *const q.Affine4Kernels, s: Stream, selected: anytype, o
         .affine4 => |w| w,
         else => return error.ProposalBasisUnsupported,
     };
+    const is_volta = if (kernels.volta) |v| blk: {
+        if (v.sm != 70) return error.ProposalBasisUnsupported;
+        break :blk true;
+    } else false;
+    const sk_src = if (is_volta) @import("volta_affine.zig").splitK(source.n, source.k) else q.splitK(source.n, source.k);
+    const sk_dst = if (is_volta) @import("volta_affine.zig").splitK(tiled.n, tiled.k) else q.splitK(tiled.n, tiled.k);
     if (selected.output_f32 or selected.storage != .affine or selected.bits != 4 or selected.group != 64 or selected.hidden != source.k or selected.vocab != source.n or
         tiled.k != source.k or tiled.n != selected.physical or tiled.npad != tiled.n or tiled.n % 128 != 0 or
-        q.splitK(source.n, source.k) != q.splitK(tiled.n, tiled.k)) return error.ProposalBasisUnsupported;
+        sk_src != sk_dst) return error.ProposalBasisUnsupported;
     const role: Role = switch (selected.recipe) {
         .qlinear_decode => .decode,
         .qlinear_prompt => .prompt,
