@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: ERNIE 5.5 on CUDA gets a one-layer test of a latent MoE layer with mHC on synthetic weights, unsplit and on two ranks, against a float64 reference (#5854). Thanks to @Bizuayeu.
+
 - Server: a streamed GLM tool call's header is sent only after its whole envelope parses, so a malformed call can no longer reach the client as raw text after a header delta; non-streamed replies are unchanged (refs #6031).
 
 - Flash Next on Metal: a patched kernel variant found again no longer takes run-arena memory, so the arena stays flat over long runs instead of growing about 3 MB a request; output is unchanged (#5857). Thanks to @mgoldwasser.
