@@ -14,13 +14,23 @@ pub fn tableLen(capacity: usize) usize {
     return (capacity + state.page_rows - 1) / state.page_rows;
 }
 
-/// What a stream of engine `e` holds: its fixed part and table (and `extra`, its other buffers), 13,056 bytes a token.
+/// Stream layout on pages: fixed part + table (+ `extra`), and token bytes (13,056 bf16, 6,960 E4M3 with MTP head).
 pub fn layout(gpa: std.mem.Allocator, e: *const Engine, extra: u64) !kv.Layout {
-    const fixed = try state.State.pagedBytes(gpa, &e.w, e.capacity, tableLen(e.capacity), e.settings.kv_split);
+    const fixed = try state.State.pagedBytesOf(gpa, &e.w, e.capacity, tableLen(e.capacity), e.settings.kv_split, e.mtp);
     // TF_GLM_KV_HOST: a page costs the device only its pooled keys (the pages themselves are in host memory)
-    const page = if (kv_host.onHost()) state.pkPageBytes(&e.w) else state.pageBytes(&e.w);
+    const page = if (kv_host.onHost()) state.pkPageBytes(&e.w) else pageBytes(e);
     const classes: u32 = if (e.settings.kv_split) @intCast(e.share.world) else 1; // TF_GLM_KV_SPLIT: an owner class a rank
     return .{ .fixed_bytes = fixed + extra, .token_bytes = page / state.page_rows, .page_tokens = state.page_rows, .snap_bytes = 0, .classes = classes };
+}
+
+/// A page's bytes for engine `e`: its cache format's parts, the target MTP head's only when it is loaded.
+pub fn pageBytes(e: *const Engine) u64 {
+    return state.pageBytesOf(&e.w, e.settings.kv8, e.mtp);
+}
+
+/// A paged sequence of engine `e`'s format on the pages at `at`.
+fn pagedState(e: *const Engine, at: state.Paged) !fw.State {
+    return fw.State.initPagedFormat(e.gpa, e.d, &e.w, e.capacity, at, e.settings.kv8, e.mtp);
 }
 
 /// TF_KV_SHARE: a kept state's slot (`e.share_pages`: its prefix's pages left to the store), at the window's last mark.
@@ -47,7 +57,7 @@ pub fn ownSequence(e: *Engine) !void {
     if (e.seqs.items[0] != null) return error.SlotTaken;
     const q = try e.gpa.create(types.Seq);
     errdefer e.gpa.destroy(q);
-    q.* = .{ .st = try fw.State.initPaged(e.gpa, e.d, &e.w, e.capacity, on(e, 0, 0)) };
+    q.* = .{ .st = try pagedState(e, on(e, 0, 0)) };
     e.seqs.items[0] = q;
     e.cur = q;
     e.slot = 0;
@@ -55,10 +65,10 @@ pub fn ownSequence(e: *Engine) !void {
 
 /// A sequence's place on `n` pages at `base` (TF_GLM_KV_SPLIT: every pooled key first, then every latent row).
 fn on(e: *const Engine, base: u64, n: usize) state.Paged {
-    const at: state.Paged = .{ .kv = base, .pages = tableLen(e.capacity), .page_bytes = state.pageBytes(&e.w) };
+    const at: state.Paged = .{ .kv = base, .pages = tableLen(e.capacity), .page_bytes = pageBytes(e) };
     if (!e.settings.kv_split) return at;
     const pooled = state.pkPageBytes(&e.w);
-    return .{ .kv = base + n * pooled, .pages = at.pages, .page_bytes = state.latentPageBytes(&e.w), .pk = base, .pk_page = pooled, .split = true };
+    return .{ .kv = base + n * pooled, .pages = at.pages, .page_bytes = state.latentPageBytesOf(&e.w, e.settings.kv8, e.mtp), .pk = base, .pk_page = pooled, .split = true };
 }
 
 pub const Pages = struct {
@@ -77,6 +87,7 @@ pub const Pages = struct {
     leader: bool,
     poison: bool, // TF_KV_POISON=1: a stream's pages start as NaN, so a row read before its write shows in the reply
     prompts: ?kp.Prompts = null, // TF_KV_SHARE: the shared prompt store over this pool (rank 0's), from the server
+    waiting: ?usize = null, // the page count of the request admission is holding back (for one-line wait logs)
 
     /// `streams` sequences from slot 0 on `pages` pages: the engine's own (`ownSequence`) placed, the others made now.
     pub fn init(gpa: std.mem.Allocator, e: *Engine, l: kv.Layout, streams: usize, pages: usize, leader: bool) !*Pages {
@@ -88,7 +99,7 @@ pub const Pages = struct {
         }
         const p = try gpa.create(Pages);
         errdefer gpa.destroy(p);
-        const page = if (kv_host.onHost()) state.pageBytes(&e.w) else l.pageBytes();
+        const page = if (kv_host.onHost()) pageBytes(e) else l.pageBytes();
         p.* = .{ .gpa = gpa, .e = e, .layout = l, .page = page, .pool = try kv.Pool.initClasses(gpa, pages, page, l.classes), .arena = null, .leases = &.{}, .used = &.{}, .leader = leader, .poison = poisoned() };
         errdefer p.pool.deinit();
         const host = kv_host.onHost() and pages > 0;
@@ -133,7 +144,7 @@ pub const Pages = struct {
             if (q.* != null) return error.SlotTaken; // attach comes before any stream
             const s = try e.gpa.create(types.Seq);
             errdefer e.gpa.destroy(s);
-            s.* = .{ .st = try fw.State.initPaged(e.gpa, e.d, &e.w, e.capacity, at) };
+            s.* = .{ .st = try pagedState(e, at) };
             q.* = s;
             made += 1;
         }
@@ -200,11 +211,49 @@ pub const Pages = struct {
         return slot < p.used.len;
     }
 
-    /// Whether a request's pages fit now and a paged sequence is free for it.
-    pub fn fits(p: *const Pages, prompt: usize, max_tokens: usize) bool {
-        const n = need(p.layout, prompt, max_tokens);
-        for (p.used) |u| if (!u) return p.pool.fitsAny(n); // past a class: the lane host refuses it (kvNeed)
-        return false;
+    /// Max reply length the pool holds for `prompt` (window + run included), or null if even the prompt exceeds it.
+    pub fn replyFor(p: *const Pages, prompt: usize, max_tokens: usize) ?usize {
+        const budget = p.pool.total();
+        if (need(p.layout, prompt, max_tokens) <= budget) return max_tokens;
+        const rows = (budget -| p.layout.runPages()) * @as(usize, p.layout.page_tokens);
+        if (prompt + fw.window_rows > rows) return null;
+        return rows - prompt - fw.window_rows;
+    }
+
+    /// Cap `max_new` to `replyFor` when the pool holds fewer pages than requested, logging once.
+    pub fn capReply(p: *const Pages, prompt: usize, max_new: *u32) void {
+        if (p.replyFor(prompt, max_new.*)) |capped| if (capped < max_new.*) {
+            std.log.info("kv pool: a request of {d} prompt tokens asks {d} reply tokens and opens with {d}: the pool holds no more pages", .{ prompt, max_new.*, capped });
+            max_new.* = @intCast(capped);
+        };
+    }
+
+    /// Whether pages fit now and a paged sequence is free; over-pool prompts admit immediately to fail cleanly.
+    pub fn fits(p: *Pages, prompt: usize, max_tokens: usize) bool {
+        const capped = if (p.pool.classes > 1) max_tokens else p.replyFor(prompt, max_tokens) orelse max_tokens;
+        const n = need(p.layout, prompt, capped);
+        const free_seq = for (p.used) |u| {
+            if (!u) break true;
+        } else false;
+        const ok = free_seq and ((p.pool.classes == 1 and n > p.pool.total()) or p.pool.fitsAny(n));
+        p.noteWait(n, prompt, max_tokens, ok, free_seq);
+        return ok;
+    }
+
+    /// One line when admission starts holding a request back, saying for what, and one when it fits again.
+    fn noteWait(p: *Pages, n: usize, prompt: usize, max_tokens: usize, ok: bool, free_seq: bool) void {
+        if (@import("builtin").is_test) return;
+        if (ok) { // the held-back request's own admission ends its wait (another request fitting beside it does not)
+            if (p.waiting == n) {
+                std.log.info("kv pool: the request waiting for {d} pages fits now ({d} free of {d})", .{ n, p.pool.available(), p.pool.total() });
+                p.waiting = null;
+            }
+            return;
+        }
+        if (p.waiting == n) return;
+        p.waiting = n;
+        if (!free_seq) return std.log.info("kv pool: a request ({d} prompt + {d} reply tokens, {d} pages) waits for a stream: all {d} paged sequences are busy", .{ prompt, max_tokens, n, p.used.len });
+        std.log.info("kv pool: a request ({d} prompt + {d} reply tokens) waits for {d} pages: {d} free and {d} reclaimable of {d}, while the running streams hold the rest", .{ prompt, max_tokens, n, p.pool.available(), p.pool.reclaimable(), p.pool.total() });
     }
 
     /// Whether a request can never fit: past a stream's table or the pool's pages (a zero-page pool refuses nothing).
@@ -243,11 +292,14 @@ pub const Pages = struct {
         const n = need(p.layout, prompt, max_tokens);
         if (n > tableLen(p.e.capacity) or adopted.len > n) return error.PromptTooLong;
         if (p.pool.classes > 1 and n > p.pool.classCap()) return error.ClassTooSmall; // not LaneMemory: never requeued
+        const reply = if (p.pool.classes > 1) max_tokens else p.replyFor(prompt, max_tokens) orelse return error.PoolTooSmall;
+        const m = need(p.layout, prompt, reply);
+        if (adopted.len > m) return error.PoolTooSmall;
         const in = owner orelse if (adopted.len > 0) adopted[0] % p.pool.classes else null; // a resume keeps its class
         if (in) |c| if (c >= p.pool.classes) return error.BadStep;
         for (adopted) |id| if (id % p.pool.classes != in.?) return error.ResidueMismatch; // one class a lease
         const l = &p.leases[slot];
-        p.pool.reserve(l, n - adopted.len, in) catch |e| return if (e == error.BadClass) error.BadStep else e;
+        p.pool.reserve(l, m - adopted.len, in) catch |e| return if (e == error.BadClass) error.BadStep else e;
         errdefer p.pool.finish(l);
         if (adopted.len > 0) {
             held = false;
@@ -255,7 +307,7 @@ pub const Pages = struct {
         }
         var up: Upload = .{ .p = p, .slot = slot };
         if (adopted.len > 0) try Upload.write(&up, l.ids.items, 0);
-        try p.pool.cover(l, n, .{ .ctx = &up, .write = Upload.write });
+        try p.pool.cover(l, m, .{ .ctx = &up, .write = Upload.write });
         try p.mapped(slot, l.ids.items, adopted.len);
         return l.ids.items;
     }
@@ -283,6 +335,8 @@ pub const Pages = struct {
 
     /// The slot's sequence reaches its pages' rows (past the `kept` first, NaN first under TF_KV_POISON).
     fn mapped(p: *Pages, slot: u32, ids: []const u32, kept: usize) !void {
+        // Every id must index this pool so kernels reading pt[pos / 512] stay within the page arena.
+        for (ids) |id| if (id >= p.pool.total()) return error.BadStep;
         const st = &p.e.seqs.items[slot].?.st;
         if (p.poison) for (ids[kept..]) |id| for (p.parts()) |r| if (r.bytes > 0) try p.e.d.check(p.e.d.api.cuMemsetD32Async(r.at + id * r.bytes, 0xFFFF_FFFF, r.bytes / 4, p.e.stream.handle), "cuMemsetD32Async");
         st.pages = ids;
