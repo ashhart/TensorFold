@@ -10,12 +10,6 @@ constexpr int kWRow = 80;     // a staged code row: 64 bytes + 16, distinct bank
 // Byte offset of input chunk c (16 bytes) of staged row lr: rows 2 and 3 of every 4 swap chunk pairs.
 __device__ __forceinline__ int xslot(int lr, int c) { return lr * 64 + ((c ^ (((lr >> 1) & 1) << 1)) << 4); }
 
-// Eight input bytes to shared memory, zeros when !read: rows not 16-byte aligned stage in two halves.
-__device__ __forceinline__ void cp8z(void* dst, const void* src, bool read) {
-  asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(tf_common::smem(dst)), "l"(src),
-               "r"(read ? 8 : 0));
-}
-
 __device__ __forceinline__ void tile_codes(const Weight& w, long long e, int cb, int g0, int steps, int lane,
                                            uint8_t* dst) {
   const int bytes = steps * (w.format ? 32 : 16);
@@ -136,8 +130,8 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
           if (a16) {
             tf_common::cp16z(d, p, rd[i]);
           } else {
-            cp8z(d, p, rd[i]);
-            cp8z(d + 8, p + (rd[i] ? 4 : 0), rd[i]);
+            tf_common::cp8z(d, p, rd[i]);  // rows not 16-byte aligned stage in two halves
+            tf_common::cp8z(d + 8, p + (rd[i] ? 4 : 0), rd[i]);
           }
         }
       };
