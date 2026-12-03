@@ -18,7 +18,7 @@ pub inline fn bf16Round(x: f32) f32 {
     return bf16ToF32(f32ToBf16(x));
 }
 
-/// The global layers' qk_scale: sqrt(global_attention_scale) in f64, an f32 tensor, then bf16 (modeling_ergo.py:206, :247).
+/// The global layers' qk_scale: sqrt(global_attention_scale) in f64, an f32 tensor, then bf16 (:206, :247).
 pub fn qkScale(global_attention_scale: f64) f32 {
     return bf16Round(@floatCast(@sqrt(global_attention_scale)));
 }
@@ -69,26 +69,42 @@ pub fn sigmoidTopkRouterCpu(
         scores[best_i] = -std.math.inf(f32);
     }
 
-    const scale = if (denom > 0.0) (scaling_factor / denom) else 0.0;
-    for (0..top_k) |k| {
-        out_weights[k] = bf16Round(out_weights[k] * scale); // to bf16 and back, as the reference (:405)
+    for (0..top_k) |k| { // w / (sum + 1e-20) * routed_scaling_factor in fp32, in that order (:404), then bf16 (:405)
+        out_weights[k] = bf16Round(out_weights[k] / (denom + 1e-20) * scaling_factor);
     }
 }
 
-/// Exact CPU reference for interleaved-pair `(2i, 2i+1)` FP32 RoPE (`theta = 1e6`).
+/// RoPE's inverse frequency `i` as the reference makes it, in fp32: 1 / theta^(2i / dim) (modeling_ergo.py:105).
+pub fn invFreq(i: usize, dim: usize, theta: f64) f32 {
+    const e: f32 = @as(f32, @floatFromInt(2 * i)) / @as(f32, @floatFromInt(dim));
+    const p: f32 = @floatCast(std.math.pow(f64, @as(f32, @floatCast(theta)), e)); // fp32 pow: f64 pow rounded to f32
+    return 1.0 / p;
+}
+
+/// cos and sin of position `pos` at `inv_freq`: an fp64 angle and fp64 trig, rounded to fp32 (:113-118).
+pub fn ropeCosSin(pos: u32, inv_freq: f32) [2]f32 {
+    const angle = @as(f64, @floatFromInt(pos)) * @as(f64, inv_freq);
+    return .{ @floatCast(@cos(angle)), @floatCast(@sin(angle)) };
+}
+
+/// The per-row table ergo_qk_norm_interleaved_rope reads: each row's cos and sin for pairs 0 .. head_dim / 2.
+pub fn ropeTable(out: [][2]f32, positions: []const u32, head_dim: usize, theta: f64) void {
+    const half = head_dim / 2;
+    var inv: [256]f32 = undefined; // the frequencies once a call, not once a row
+    std.debug.assert(half <= inv.len);
+    for (inv[0..half], 0..) |*f, i| f.* = invFreq(i, head_dim, theta);
+    for (positions, 0..) |pos, r| for (inv[0..half], 0..) |f, i| {
+        out[r * half + i] = ropeCosSin(pos, f);
+    };
+}
+
+/// Interleaved-pair `(2i, 2i+1)` RoPE as the reference applies it: fp32 cos/sin, each product rounded, then summed.
 pub fn interleavedRopeCpu(vec: []f32, pos: u32, theta: f64) void {
-    const hd = vec.len;
-    const half = hd / 2;
-    const pos_f: f64 = @floatFromInt(pos);
-    const hd_f: f64 = @floatFromInt(hd);
-    for (0..half) |i| {
-        const inv_freq = 1.0 / std.math.pow(f64, theta, (2.0 * @as(f64, @floatFromInt(i))) / hd_f);
-        const angle: f32 = @floatCast(pos_f * inv_freq);
-        const c = bf16Round(@cos(angle)); // cos and sin to bf16 before the rotate, as the reference (:118)
-        const s = bf16Round(@sin(angle));
+    for (0..vec.len / 2) |i| {
+        const cs = ropeCosSin(pos, invFreq(i, vec.len, theta));
         const a = vec[2 * i];
         const b = vec[2 * i + 1];
-        vec[2 * i] = a * c - b * s;
-        vec[2 * i + 1] = a * s + b * c;
+        vec[2 * i] = a * cs[0] - b * cs[1];
+        vec[2 * i + 1] = b * cs[0] + a * cs[1];
     }
 }
