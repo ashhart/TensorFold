@@ -188,3 +188,32 @@ test "a missing handover scope fails without fetching a replacement remote prefi
     try t.expectEqual(@as(u32, 0), peer.fills);
     try t.expectEqual(@as(usize, 0), seen.tokens);
 }
+
+test "a scoped export is refused before a shared cache entry can be borrowed" {
+    var store = cache();
+    defer store.deinit();
+    try t.expect(store.keep(&six, 4, null, &.{}, &.{}));
+    const entry = store.entries.items[0];
+    const before = entry.borrowers;
+    var peer: Peer = .{ .at = 4 };
+    defer peer.kept.deinit(t.allocator);
+    var exp: Exp = .{};
+    try t.expectError(error.InvalidRequest, runKeep(&peer, &.{ .prompt = &six, .max_tokens = 1, .scope = 7, .handoff = id }, &exp, &store, .{ .scope = 7, .scope_at = 5 }));
+    try t.expectEqual(before, entry.borrowers);
+    try t.expectEqual(@as(u32, 0), exp.calls);
+    try t.expectEqual(@as(u32, 0), peer.fills);
+    try unborrowed(&store);
+}
+
+test "a live scope restores its own state with a global remote source present" {
+    var store = cache();
+    defer store.deinit();
+    try t.expect(store.keep(&six, 3, null, &.{}, &.{}));
+    var peer: Peer = .{ .at = 5 };
+    defer peer.kept.deinit(t.allocator);
+    const seen = try runKeep(&peer, &.{ .prompt = &six, .max_tokens = 2, .scope = 7 }, null, &store, .{ .scope = 7, .scope_at = 4 });
+    try t.expect(seen.restoring and !seen.remote and !seen.failed);
+    try t.expectEqual(@as(u32, 4), seen.at);
+    try t.expectEqual(@as(u32, 0), peer.fills);
+    try unborrowed(&store);
+}
