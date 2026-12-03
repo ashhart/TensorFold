@@ -15,6 +15,12 @@ const kw = state.cache_width;
 pub const smem: u32 = 2 * 64 * (24 + 16) * 16;
 /// Query rows a tf_ling_pattn block takes.
 pub const block_rows = 128;
+/// The fp32 carry a row and head keeps between key blocks: o [128], then m and l.
+pub const carry_bytes = 128 * 4 + 2 * 4;
+
+comptime {
+    std.debug.assert(carry_bytes <= 512 * 2); // within b.ol's bf16 [512] a row and head (state.zig)
+}
 
 /// Whether MLA rows take the expanded form: prompt rows.
 pub fn takes(o: Ops, b: *const state.Buffers) bool {
@@ -32,7 +38,8 @@ pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.G
     const st = sg.st;
     const end = st.pos + sg.rows;
     const kb = blockKeys(b);
-    const co = b.ol; // fp32 carry [rows][heads][128], then m and l [rows][heads]: inside the unused latent-output area
+    // b.ol is a buffer of its own, apart from b.vn; the expanded form runs no absorbed attention or expand_v on it
+    const co = b.ol; // fp32 carry o [rows][heads][128], then m and l [rows][heads]
     const cm = co + b.rows * H * 128 * 4;
     const cl = cm + b.rows * H * 4;
     const cache = st.cacheAt(mi);
@@ -40,6 +47,7 @@ pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.G
     while (k0 < end) : (k0 += kb) {
         const n = @min(kb, end - k0);
         const rows_at = cache + k0 * kw * 2;
+        // b.qa holds this block's n keys and values; the kernel zero-fills keys past n and masks rows past sg.rows
         var j: usize = 0; // kv_b on the decode lane, as the absorbed copies were made
         while (j < n) : (j += b.rows) try o.m.linear().decode(o.s, a.kv_b, .{ .x = rows_at + j * kw * 2, .ldx = kw, .part = o.part }, b.qa + j * H * 256 * 2, @min(b.rows, n - j));
         var x: cuda.Args = .{};
