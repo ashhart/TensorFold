@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: prices Looped sequence and prompt-snapshot storage by execution count, preserving the stock `T=1` byte layout exactly and adding only the extra core state (refs #6159).
+
 - Flash Next on CUDA: constructs the Looped execution schedule with independent per-pass GDN/QSA state slots and an exact stock `T=1` identity; the schedule is not called by serving yet (refs #6159).
 
 - Flash Next on CUDA: reads the Looped Qwen3.8-Flash-Next v3 adapter's settings and checks all 863 tensor names, dtypes, shapes and parameter counts on the header, with a bounded loop count; nothing loads or runs the adapter yet (refs #6159).
