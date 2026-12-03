@@ -257,3 +257,7 @@ test "looped Flash Next tensors: check runs on core's parsed safetensors header"
     const small = try safetensors.parseHeader(arena.allocator(), "{\"x\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]}}", 8);
     try t.expectError(error.MissingAdapterTensor, adapter.check(a, .{}, &small));
 }
+
+test {
+    _ = @import("looped_file.zig");
+}
