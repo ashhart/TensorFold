@@ -3,6 +3,7 @@ const std = @import("std");
 const spv = @import("spv.zig");
 const Builder = spv.Builder;
 const common = @import("kernels_ergo_common.zig");
+const phase = @import("ergo_rope64.zig");
 const WG_SIZE = common.WG_SIZE;
 const QK_WG_SIZE = common.QK_WG_SIZE;
 const MAX_ROUTER_EXPERTS = common.MAX_ROUTER_EXPERTS;
@@ -53,6 +54,7 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     const norm_dtype = loadParamU32(&b, params, 28);
     const rope_theta = loadParamF32(&b, params, 32);
     const eps = loadParamF32(&b, params, 36);
+    const qk_scale = emitBf16RoundF32(&b, loadParamF32(&b, params, 40));
 
     const head_idx = b.workgroupIdX();
     const row = b.workgroupIdY();
@@ -105,14 +107,15 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     b.loopEnd(lp_n);
     b.workgroupBarrier();
 
-    // 3. If local layer: apply interleaved-pair (2i, 2i+1) FP32 RoPE (theta = 1e6), then round back to BF16.
+    // 3. Local RoPE uses FP64 trig, FP32 coefficients and rotation, then BF16 Q/K.
     //    If global layer: NoPE (skip RoPE completely!).
     const if_rope = b.ifBegin(is_local);
     const half_d = b.shr32(head_dim, b.constU32(1));
     const has_ifreq = b.iNotEqual(inv_freq_addr, b.constU64(0));
     const inv_hd = b.fdiv(b.constF32(1.0), b.uToF(tf32, head_dim));
     const neg_log_theta = b.fneg(b.log(rope_theta));
-    const tok_pos = b.uToF(tf32, b.uadd(pos, row));
+    const fp64 = phase.Shader.init(&b);
+    const tok_pos = b.uToF(fp64.ty, b.uadd(pos, row));
     const freq_v = b.declVar(tf32);
 
     b.storeVar(d_v, lid);
@@ -127,15 +130,16 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     b.storeVar(freq_v, b.exp(b.fmul(b.fmul(neg_log_theta, two_i), inv_hd)));
     b.ifEnd(if_f);
 
-    const angle = b.fmul(tok_pos, b.loadVar(freq_v, tf32));
-    const cos_a = b.cos(angle);
-    const sin_a = b.sin(angle);
+    const angle = fp64.mul(tok_pos, b.fConvert(fp64.ty, b.loadVar(freq_v, tf32)));
+    const cs = phase.scaledTrig(fp64, angle, fp64.constant(phase.default_attention_scaling));
+    const cos_a = b.fConvert(tf32, cs.cos);
+    const sin_a = b.fConvert(tf32, cs.sin);
     const idx0 = b.shl32(ri, b.constU32(1)); // 2*i
     const idx1 = b.uadd(idx0, b.constU32(1)); // 2*i + 1
     const a0 = b.loadWorkgroup(sm_vec, idx0);
     const a1 = b.loadWorkgroup(sm_vec, idx1);
-    const r0 = b.fsub(b.fmul(a0, cos_a), b.fmul(a1, sin_a));
-    const r1 = b.fadd(b.fmul(a1, cos_a), b.fmul(a0, sin_a));
+    const r0 = phase.noContraction(&b, b.fsub(phase.noContraction(&b, b.fmul(a0, cos_a)), phase.noContraction(&b, b.fmul(a1, sin_a))));
+    const r1 = phase.noContraction(&b, b.fadd(phase.noContraction(&b, b.fmul(a1, cos_a)), phase.noContraction(&b, b.fmul(a0, sin_a))));
     b.storeWorkgroup(sm_vec, idx0, b.select(tf32, round_bf16, emitBf16RoundF32(&b, r0), r0));
     b.storeWorkgroup(sm_vec, idx1, b.select(tf32, round_bf16, emitBf16RoundF32(&b, r1), r1));
 
@@ -153,7 +157,8 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     const lp_wq = b.loopBegin();
     const dq = b.loadVar(d_v, tu32);
     b.loopCond(lp_wq, b.uLt(dq, head_dim));
-    b.storeF32(b.addrF32(q_dst, dq), b.loadWorkgroup(sm_vec, dq));
+    const q_scaled = b.fmul(b.loadWorkgroup(sm_vec, dq), qk_scale);
+    b.storeF32(b.addrF32(q_dst, dq), b.select(tf32, round_bf16, emitBf16RoundF32(&b, q_scaled), q_scaled));
     b.loopContinue(lp_wq);
     b.storeVar(d_v, b.uadd(b.loadVar(d_v, tu32), b.constU32(QK_WG_SIZE)));
     b.loopEnd(lp_wq);
@@ -177,7 +182,9 @@ pub fn spvErgoQkNormInterleavedRope(a: std.mem.Allocator) ![]u32 {
     const lp_wkv = b.loopBegin();
     const dkv = b.loadVar(d_v, tu32);
     b.loopCond(lp_wkv, b.uLt(dkv, head_dim));
-    const kv_k = b.fClamp(b.loadWorkgroup(sm_vec, dkv), b.constF32(-65504.0), b.constF32(65504.0));
+    const k_scaled = b.fmul(b.loadWorkgroup(sm_vec, dkv), qk_scale);
+    const k_rounded = b.select(tf32, round_bf16, emitBf16RoundF32(&b, k_scaled), k_scaled);
+    const kv_k = b.fClamp(k_rounded, b.constF32(-65504.0), b.constF32(65504.0));
     b.storeF32AsF16(b.addrF16(k_dst, dkv), kv_k);
     const v_raw = b.loadF32(b.addrF32(v_src, dkv));
     const v_r = b.select(tf32, round_bf16, emitBf16RoundF32(&b, v_raw), v_raw);
