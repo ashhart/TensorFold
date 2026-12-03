@@ -19,6 +19,8 @@ pub const env = "TF_THOR_FA4_UNION";
 pub const lib_env = "TF_THOR_FA4U_LIB";
 pub const dsl_env = "TF_THOR_CUTE_DSL_LIB";
 pub const prof_env = "TF_THOR_ATTN_PROF";
+pub const default_lib = "/cache/fa4u/libfa4u.so";
+pub const default_dsl = "/cache/fa4u/libcute_dsl_runtime.so";
 pub const capability = 110;
 pub const symbol = "tf_thor_union";
 pub const abi_version: c_int = 37;
@@ -29,7 +31,16 @@ pub const tile_m: usize = 128; // FA4's query tile (the varlen scheduler's m-blo
 pub const key_reach: usize = 262144; // the pre-pass bitmap's reach: 65,536 blocks of 4 keys (full 262k context)
 pub const max_rows: usize = 1024; // cuda_batch_state.fused_rows: a fused launch's rows at most
 
-/// Off unless TF_THOR_FA4_UNION is set to something other than 0 (dev: default OFF until the served rule passes).
+/// Mode from TF_THOR_FA4_UNION: 0 = strict off (kill switch), unset/empty = auto-enable on cc 11.0 when libfa4u.so
+/// is present (graceful fallback to tf_thor_attn when absent), any other value = strict on (errors if library missing).
+pub const Mode = enum { off, auto, force };
+
+pub fn modeFrom(v: ?[]const u8) Mode {
+    const s = v orelse return .auto;
+    if (s.len == 0) return .auto;
+    return if (std.mem.eql(u8, s, "0")) .off else .force;
+}
+
 pub fn wanted(v: ?[]const u8) bool {
     return if (v) |s| s.len > 0 and !std.mem.eql(u8, s, "0") else false;
 }
@@ -95,18 +106,27 @@ pub const Fa4Union = struct {
     lay: Layout,
     warm_ms: f32,
 
-    /// Null unless TF_THOR_FA4_UNION is on; then compute capability 11.0, this model's attention shape and a loadable
-    /// libfa4u.so are required (an error, not a silent fallback: an ON run must never measure the OFF path).
+    /// Auto-enabled on cc 11.0 when libfa4u.so is present (default /cache/fa4u/libfa4u.so or TF_THOR_FA4U_LIB; graceful
+    /// fallback to tf_thor_attn if absent). TF_THOR_FA4_UNION=0 strictly disables; =1 strictly requires libfa4u.so.
     pub fn load(d: *const cuda.Driver) !?Fa4Union {
-        if (!wanted(if (std.c.getenv(env)) |v| std.mem.span(v) else null)) return null;
-        if (!cuda.kernels.available or cuda.kernels.thor_union.len == 0) return error.Fa4UnionUnavailable;
-        if ((try d.capability(0)) != capability) return error.Fa4UnionUnavailable;
-        if (wt.head_dim != 256 or wt.kv_heads == 0 or wt.q_heads / wt.kv_heads != 12 or wt.q_heads % wt.kv_heads != 0) return error.Fa4UnionShape;
-        const lib_path = std.mem.span(std.c.getenv(lib_env) orelse return error.Fa4UnionNoLibrary);
+        const mode = modeFrom(if (std.c.getenv(env)) |v| std.mem.span(v) else null);
+        if (mode == .off) return null;
+        const strict = mode == .force;
+        if (!cuda.kernels.available or cuda.kernels.thor_union.len == 0) return if (strict) error.Fa4UnionUnavailable else null;
+        if ((try d.capability(0)) != capability) return if (strict) error.Fa4UnionUnavailable else null;
+        if (wt.head_dim != 256 or wt.kv_heads == 0 or wt.q_heads / wt.kv_heads != 12 or wt.q_heads % wt.kv_heads != 0) return if (strict) error.Fa4UnionShape else null;
+        const lib_path: []const u8 = if (std.c.getenv(lib_env)) |v| std.mem.span(v) else default_lib;
         var dsl: ?platform.DynLib = null;
-        if (std.c.getenv(dsl_env)) |p| dsl = platform.DynLib.open(std.mem.span(p)) catch return error.Fa4UnionNoDslRuntime;
+        if (std.c.getenv(dsl_env)) |p| {
+            dsl = platform.DynLib.open(std.mem.span(p)) catch return if (strict) error.Fa4UnionNoDslRuntime else null;
+        } else {
+            dsl = platform.DynLib.open(default_dsl) catch null;
+        }
         errdefer if (dsl) |*x| x.close();
-        var lib = platform.DynLib.open(lib_path) catch return error.Fa4UnionNoLibrary;
+        var lib = platform.DynLib.open(lib_path) catch {
+            if (dsl) |*x| x.close();
+            return if (strict) error.Fa4UnionNoLibrary else null;
+        };
         errdefer lib.close();
         const abi_fn = lib.lookup(LoadFn, "fa4u_union_abi") orelse return error.Fa4UnionNoLibrary;
         if (abi_fn() != abi_version) return error.Fa4UnionAbi;
@@ -237,9 +257,11 @@ pub const Prof = struct {
     }
 };
 
-test "TF_THOR_FA4_UNION: off by default and at 0, on when set to anything else" {
-    try std.testing.expect(!wanted(null));
-    try std.testing.expect(!wanted(""));
+test "TF_THOR_FA4_UNION: auto when unset/empty, strict off at 0, strict on otherwise" {
+    try std.testing.expectEqual(Mode.auto, modeFrom(null));
+    try std.testing.expectEqual(Mode.auto, modeFrom(""));
+    try std.testing.expectEqual(Mode.off, modeFrom("0"));
+    try std.testing.expectEqual(Mode.force, modeFrom("1"));
     try std.testing.expect(!wanted("0"));
     try std.testing.expect(wanted("1"));
 }

@@ -544,6 +544,12 @@ fn flashnextChecks(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     const compare_run = b.addRunArtifact(b.addExecutable(.{ .name = "flashnext-compare", .root_module = compare_check }));
     if (embed_model != null and embed_kernels != null and prompt_ids != null) compare_run.addArgs(&.{ embed_model.?, embed_kernels.?, prompt_ids.? });
     b.step("flashnext-compare", "Our Flash Next glue against a captured set: every prompt row's scores, perplexity, greedy replies").dependOn(&compare_run.step);
+    // installed, TEST-ONLY (not in the serving path): teacher-forced reply scores on the served prompt engine (G-B gate)
+    const score_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_score_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    score_check.addImport("cuda", cuda);
+    score_check.addImport("flashnext", flashnext);
+    const score_install = b.addInstallArtifact(b.addExecutable(.{ .name = "flashnext-score", .root_module = score_check }), .{});
+    b.step("flashnext-score", "TEST-ONLY: teacher-forced reply scores on the served Flash Next prompt engine").dependOn(&score_install.step);
     // not installed: the native block selection against Triton's lists (capture_sparse.sh's fixtures)
     const select_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_select_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
     select_check.addImport("cuda", cuda);
