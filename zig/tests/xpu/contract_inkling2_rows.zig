@@ -90,7 +90,7 @@ fn baseName(o: Options) []const u8 {
         "inkling2 xpu attn global rows at bf16 P's own bits (q 0, no sink, gate 1, integer v)";
     const sliding = o.kind == .sliding;
     return switch (o.mode) {
-        .reference => if (sliding) "inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (sliding layers: window 1,024, 128-key chunks)" else "inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (global layers: 256-key chunks)",
+        .reference => if (sliding) "inkling2 xpu attn ink2_attn + ink2_merge, ink2_attn_pf (sliding layers: window 1,024, 128-key chunks)" else "inkling2 xpu attn ink2_attn + ink2_merge, ink2_attn_pf (global layers: 256-key chunks)",
         .frozen => if (sliding) "inkling2 xpu attn sliding layers against the frozen ink-xpu-baseline kernels" else "inkling2 xpu attn global layers against the frozen ink-xpu-baseline kernels",
         .one_row => if (sliding) "inkling2 xpu attn sliding verify rows and prompt windows against one-row decode" else "inkling2 xpu attn global verify rows and prompt windows against one-row decode",
         .apart => if (sliding) "inkling2 xpu attn sliding: three streams' rows and caches in one launch" else "inkling2 xpu attn global: three streams' rows and caches in one launch",

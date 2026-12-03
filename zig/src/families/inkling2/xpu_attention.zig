@@ -9,7 +9,7 @@ pub const global_chunk = 256;
 pub const sliding_chunk = 128;
 /// Keys a K/V tile holds (attention_body.h TILE); a ring holds whole tiles.
 pub const tile_keys = 64;
-/// (row, head) pairs a work-group holds: 2 tiles of 16 for ink2_attn, 4 for ink2_attn_pq.
+/// (row, head) pairs a work-group holds: 2 tiles of 16 for ink2_attn, 4 for ink2_attn_pq, 4 passes of 16 for _pf.
 pub const decode_pairs = 32;
 pub const prompt_pairs = 64;
 /// Most rows a call takes the decode kernel for (the verify windows); more rows run the prompt kernel in windows.
@@ -204,6 +204,7 @@ pub fn Attention(comptime Dev: type) type {
             rel_table: Dev.Kernel,
             attn: Dev.Kernel,
             attn_pq: Dev.Kernel,
+            attn_pf: Dev.Kernel,
             merge: Dev.Kernel,
 
             pub fn load(ctx: *const Dev.Context, image: []const u8, geometry: Geometry) !Kernels {
@@ -219,12 +220,14 @@ pub fn Attention(comptime Dev: type) type {
                 errdefer Dev.deinit(&attn_k);
                 var pq_k = try Dev.kernel(mod, "ink2_attn_pq", .{ 128, 1, 1 });
                 errdefer Dev.deinit(&pq_k);
+                var pf_k = try Dev.kernel(mod, "ink2_attn_pf", .{ 128, 1, 1 });
+                errdefer Dev.deinit(&pf_k);
                 const merge_k = try Dev.kernel(mod, "ink2_merge", .{ 128, 1, 1 });
-                return .{ .geometry = geometry, .mod = mod, .prep = prep_k, .rel_table = rel_k, .attn = attn_k, .attn_pq = pq_k, .merge = merge_k };
+                return .{ .geometry = geometry, .mod = mod, .prep = prep_k, .rel_table = rel_k, .attn = attn_k, .attn_pq = pq_k, .attn_pf = pf_k, .merge = merge_k };
             }
 
             pub fn unload(k: *Kernels) void {
-                inline for (.{ "prep", "rel_table", "attn", "attn_pq", "merge" }) |name| Dev.deinit(&@field(k, name));
+                inline for (.{ "prep", "rel_table", "attn", "attn_pq", "attn_pf", "merge" }) |name| Dev.deinit(&@field(k, name));
                 Dev.unload(&k.mod);
                 k.* = undefined;
             }
@@ -245,7 +248,7 @@ pub fn Attention(comptime Dev: type) type {
             try Dev.dispatch(k.rel_table, s, .{ r.rows * k.geometry.heads, 1, 1 }, .{ rel, proj, tab });
         }
 
-        /// Chunk partials, then the merge: up to `decode_rows` rows run ink2_attn, more run ink2_attn_pq in windows.
+        /// Up to `decode_rows` rows run ink2_attn and ink2_merge (chunk partials), more run ink2_attn_pf in windows.
         pub fn attend(k: *const Kernels, s: Dev.Stream, r: Rows, l: Layer, p: Partials, q: Ptr, kv: Cache, tab: Ptr, sink: Ptr, gate: Ptr, out: Ptr) !void {
             const g = k.geometry;
             try ringFits(l, r.rows);
@@ -270,13 +273,10 @@ pub fn Attention(comptime Dev: type) type {
             var t0: usize = 0;
             while (t0 < r.n_tiles) : (t0 += per) {
                 const nt: u32 = @intCast(@min(per, r.n_tiles - t0));
-                const r0: usize = t0 * tile_rows;
-                const rn: u32 = @intCast(@min(@as(usize, nt) * tile_rows, r.rows - r0));
-                try Dev.dispatch(k.attn_pq, s, .{ nt, g.kv_heads, z }, .{
-                    q,      kv.k,     kv.v,    tab,         r.segs,   at(r.tiles, t0 * @sizeOf(Tile)), p.o,                    p.ml,
-                    l.ring, l.window, l.chunk, @as(u32, 0), p.stride, scale,                           @as(u32, @intCast(r0)),
+                // a tile names its rows through its segment, so sink, gate and out are the call's own
+                try Dev.dispatch(k.attn_pf, s, .{ nt, g.kv_heads, 1 }, .{
+                    q, kv.k, kv.v, tab, r.segs, at(r.tiles, t0 * @sizeOf(Tile)), sink, gate, out, l.ring, l.window, l.chunk, scale,
                 });
-                try merge(k, s, g.heads, l, p, rn, at(r.pos, r0 * 4), at(sink, r0 * g.heads * 2), at(gate, r0 * g.heads * head_dim * 2), at(out, r0 * g.heads * head_dim * 2));
             }
         }
 
