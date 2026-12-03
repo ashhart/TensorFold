@@ -1,4 +1,4 @@
-//! Video frame sampling and preprocessing for mistral_contrastive (16 frames, linspace.round, keep_ratio 224).
+//! Video frame sampling and preprocessing for mistral_contrastive (default 16 frames, linspace.round, keep_ratio 224).
 const std = @import("std");
 const api = @import("engine_api");
 const image = @import("image.zig");
@@ -8,6 +8,7 @@ pub const num_frames: u32 = 16;
 /// Sample `count` indices matching np.linspace(0, total - 1, count).round().
 pub fn sampleIndices(a: std.mem.Allocator, total_frames: u64, count: u32) ![]u32 {
     if (total_frames == 0 or count == 0) return error.VideoTooShort;
+    if (total_frames - 1 > std.math.maxInt(u32)) return error.InvalidVideoFrame;
     const out = try a.alloc(u32, count);
     if (count == 1 or total_frames == 1) {
         @memset(out, 0);
@@ -17,14 +18,21 @@ pub fn sampleIndices(a: std.mem.Allocator, total_frames: u64, count: u32) ![]u32
     const denom: f64 = @floatFromInt(count - 1);
     for (out, 0..) |*slot, i| {
         const raw = @round(@as(f64, @floatFromInt(i)) * last / denom);
-        const capped = @min(@as(u64, @intFromFloat(raw)), total_frames - 1);
+        const clamped = if (!std.math.isFinite(raw)) last else std.math.clamp(raw, 0.0, last);
+        const capped = @min(@as(u64, @intFromFloat(clamped)), total_frames - 1);
         slot.* = @intCast(capped);
     }
     return out;
 }
 
-pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddingVideo {
-    const slots = try sampleIndices(a, src.frames, num_frames);
+pub fn prepareWith(
+    a: std.mem.Allocator,
+    src: api.VideoSource,
+    frame_count: u32,
+    target_size: u32,
+    transform: image.Transform,
+) !api.PreparedEmbeddingVideo {
+    const slots = try sampleIndices(a, src.frames, frame_count);
     defer a.free(slots);
 
     // Deduplicate sorted frame indices for a single FFmpeg pass over unique frames.
@@ -49,6 +57,8 @@ pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddin
     const State = struct {
         a: std.mem.Allocator,
         decoded: [][]f32,
+        target_size: u32,
+        transform: image.Transform,
         gh: u32 = 0,
         gw: u32 = 0,
         tokens: u32 = 0,
@@ -56,7 +66,8 @@ pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddin
 
         fn take(ctx: *anyopaque, k: usize, rgb: []const u8, w: u32, h: u32, stride: usize) anyerror!void {
             const st: *@This() = @ptrCast(@alignCast(ctx));
-            const prep = image.prepareRgbSlice(st.a, rgb, w, h, stride, image.video_target) catch |e| {
+            if (k >= st.decoded.len or st.decoded[k].len != 0 or w == 0 or h == 0 or stride < @as(usize, w) * 3 or rgb.len < @as(usize, h) * stride) return error.InvalidVideoFrame;
+            const prep = image.prepareRgbSliceWith(st.a, rgb, w, h, stride, st.target_size, st.transform) catch |e| {
                 st.err = e;
                 return e;
             };
@@ -71,23 +82,28 @@ pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddin
         }
     };
 
-    var st = State{ .a = a, .decoded = decoded };
+    var st = State{ .a = a, .decoded = decoded, .target_size = target_size, .transform = transform };
     try src.decode(src.ctx, unique.items, .{ .ctx = &st, .take = State.take });
     if (st.err) |e| return e;
     if (st.gh == 0 or st.gw == 0) return error.InvalidVideoFrameSize;
 
+    for (decoded) |buf| if (buf.len == 0 or buf.len != decoded[0].len) return error.InvalidVideoFrameSize;
     const frame_floats = decoded[0].len;
-    const all = try a.alloc(f32, num_frames * frame_floats);
+    const all = try a.alloc(f32, frame_count * frame_floats);
     for (slot_to_unique, 0..) |ui, si| {
         @memcpy(all[si * frame_floats ..][0..frame_floats], decoded[ui]);
     }
     return .{
         .pixels = all,
-        .frames = num_frames,
+        .frames = frame_count,
         .gh = st.gh,
         .gw = st.gw,
-        .tokens = num_frames * st.tokens,
+        .tokens = frame_count * st.tokens,
     };
+}
+
+pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddingVideo {
+    return prepareWith(a, src, num_frames, image.video_target, .keep_ratio);
 }
 
 test "video frame sampling matches numpy linspace.round" {
