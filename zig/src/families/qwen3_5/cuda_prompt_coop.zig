@@ -26,6 +26,8 @@ pub const Shape = struct {
 pub const shapes = [_]Shape{ .{ .p = 4, .ch = 2 }, .{ .p = 4, .ch = 3 }, .{ .p = 2, .ch = 4 }, .{ .p = 2, .ch = 6 } };
 /// Each shape's block time against the tile kernel's block (8 chains in 8 warps), one block of either on every SM.
 const block_time = [_]f32{ 0.335, 0.422, 0.52, 0.71 };
+/// The SM count the block times are fitted on; a card of another count keeps the other prompt kernels.
+pub const tuned_sms = 170;
 /// Chunks of up to `fewest_rows` - 1 rows keep the other prompt kernels.
 pub const fewest_rows = 49;
 pub const most_rows = 1536;
@@ -82,7 +84,8 @@ pub fn admits(e: *const E.Engine, sg: Seg, rows: usize) bool {
 /// The rule: a chunk's shape from its rows, the cached keys, the card's SMs, the heads and the cache type, else null.
 pub fn pick(rows: usize, cached: usize, sms: usize, kv_heads: usize, q_heads: usize, fp8: bool) ?usize {
     _ = cached; // a shape's block and the tile kernel's scan the same keys, so the cache's length moves neither's waves
-    if (!fp8 or kv_heads == 0 or q_heads != group * kv_heads or rows < fewest_rows or rows > most_rows) return null;
+    if (sms != tuned_sms or !fp8 or kv_heads == 0 or q_heads != group * kv_heads) return null;
+    if (rows < fewest_rows or rows > most_rows) return null;
     return choose(rows, sms, kv_heads);
 }
 
@@ -146,6 +149,8 @@ test "Qwen prompt coop: 47 and 48 rows keep the split passes' rows, 49 rows take
         try t.expectEqual(@as(?usize, null), pick(49, cached, 170, 4, 24, false));
         try t.expectEqual(@as(?usize, null), pick(49, cached, 170, 4, 16, true));
         try t.expectEqual(@as(?usize, null), pick(49, cached, 170, 0, 0, true));
+        // a card of another SM count than the block times' own keeps them too
+        for ([_]usize{ 0, 48, 82, 84, 188 }) |sms| try t.expectEqual(@as(?usize, null), pick(49, cached, sms, 4, 24, true));
     }
 }
 
