@@ -152,7 +152,8 @@ pub const Reader = struct {
     /// One EXL3 group as main's exl3_load admits it: trellis int16 [k/16][n/16][16 bits], fp16 suh [k] and svh [n].
     pub const Group = struct { trellis: Tensor, suh: Tensor, svh: Tensor, halves: u32, codebook: cuda.exl3.Codebook, n: usize };
 
-    pub fn exl3Group(ck: *core.Checkpoint, module: []const u8, n: usize, k: usize) !Group {
+    /// `want`: the config's declared codebook, which every group's markers must agree with (null: markers alone).
+    pub fn exl3Group(ck: *core.Checkpoint, module: []const u8, n: usize, k: usize, want: ?config.Codebook) !Group {
         var b: [256]u8 = undefined;
         const t = try ck.get(try std.fmt.bufPrint(&b, "{s}.trellis", .{module}));
         const halves = if (t.rank == 3) t.shape[2] / 8 else 0;
@@ -175,6 +176,10 @@ pub const Reader = struct {
                 .mul1 => .mul1,
             };
         };
+        if (want) |w| if (!std.mem.eql(u8, @tagName(w), @tagName(codebook))) {
+            std.log.warn("{s}: the config declares the {t} codebook, the markers make it {t}", .{ module, w, codebook });
+            return error.CodebookDiffers;
+        };
         if (halves % 2 == 1 and codebook != .mul1) return wrong(module, .exl3, t, n, k); // half steps are mul1's alone
         const suh = try ck.get(try std.fmt.bufPrint(&b, "{s}.suh", .{module}));
         const svh = try ck.get(try std.fmt.bufPrint(&b, "{s}.svh", .{module}));
@@ -184,7 +189,7 @@ pub const Reader = struct {
 
     /// An n-by-k EXL3 projection, its trellis as stored (exl3.Dense reads the stored layout), on qlinear's exl3 arm.
     fn exl3Linear(r: *Reader, module: []const u8, n: usize, k: usize) !cuda.exl3.Weight {
-        const g = try Reader.exl3Group(r.ck, module, n, k);
+        const g = try Reader.exl3Group(r.ck, module, n, k, r.c.codebook);
         const st = cuda.exl3.strides(k, g.n, g.halves, false);
         return .{
             .trellis = try r.store.keep(g.trellis.bytes, module),
@@ -333,7 +338,7 @@ pub const Reader = struct {
             defer r.gpa.free(parts);
             var at: usize = 0;
             for (0..count) |e| {
-                const g = try Reader.exl3Group(r.ck, try expertModule(&b, i, e, proj), n, k);
+                const g = try Reader.exl3Group(r.ck, try expertModule(&b, i, e, proj), n, k, r.c.codebook);
                 if (codebook) |c| (if (c != g.codebook) return error.MixedExperts) else codebook = g.codebook;
                 parts[e] = if (cut) |s| try cuts.expertTrellis(arena.allocator(), g, k, m < 2, s) else g.trellis.bytes;
                 ptrs[e] = at; // offsets until the one upload below
