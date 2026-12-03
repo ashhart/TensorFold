@@ -8,6 +8,7 @@ pub const chain = @import("rows_chain.zig");
 pub const file = @import("rows_file.zig");
 const start_rules = @import("rows_starts.zig");
 pub const write = @import("rows_write.zig");
+pub const cadence = @import("rows_cadence.zig");
 pub const read = @import("rows_read.zig");
 const dirs = @import("lanes").learned_dirs;
 const Admission = @import("lanes").learned_disk.Admission;
@@ -70,6 +71,7 @@ pub const Options = struct {
     staging_bytes: u64 = 1 << 30,
     longest: u32 = 0, // the longest state the host keeps: the permit takes one whole, within the RAM store's budget
     slots: ?usize = null, // --checkpoint-slots: the RAM store's states at most, beside this one (null: the family's)
+    cadence: ?cadence.Policy = null, // null reads TF_IMPRINT_MIN_* strictly at open; set overrides in host tests
 };
 
 /// The store under `o`, the RAM store's disk: `o.slots` bounds what it keeps in RAM.
@@ -122,6 +124,7 @@ pub const Rows = struct {
     failures: write.Failures = .{},
     fetch: ?*@import("rows_prefetch.zig").Prefetch = null, // states read ahead for queued requests (a lane host's)
     second_sight: @import("rows_second_sight.zig").SecondSight = .{},
+    cadence: cadence.Cadence = .{},
     read_cache: @import("rows_read_cache.zig").Cache = .{},
 
     /// The store under `o.root` for `o.identity` (made 0700 when missing); its files are read, unreferenced blocks go.
@@ -144,6 +147,7 @@ pub const Rows = struct {
     /// A store holding only its names, nothing read: from here `deinit` alone owns `r` and its strings.
     fn init(gpa: Allocator, family: pc.Snapshots, o: Options) !*Rows {
         const img = family.vtable.rows orelse return error.RowsUnsupported;
+        const cadence_policy = o.cadence orelse try cadence.Policy.fromEnv();
         const r = try gpa.create(Rows);
         errdefer gpa.destroy(r);
         var h = std.hash.Wyhash.init(0x726f7773);
@@ -152,7 +156,7 @@ pub const Rows = struct {
         const root = try gpa.dupe(u8, o.root);
         errdefer gpa.free(root);
         const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ o.root, id }, 0);
-        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
+        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill, .cadence = .{ .policy = cadence_policy } };
         return r;
     }
 
@@ -162,6 +166,7 @@ pub const Rows = struct {
         r.read_cache.deinit(r.gpa);
         if (r.job) |j| write.abort(r, j);
         for (r.queue.items) |q| r.gpa.free(q.starts);
+        r.cadence.deinit(r.gpa);
         for (r.states.items) |*s| freeState(r.gpa, s);
         r.states.deinit(r.gpa);
         r.blocks.deinit(r.gpa);
@@ -411,6 +416,7 @@ pub const Rows = struct {
         if (r.job) |j| write.abort(r, j);
         for (r.queue.items) |q| r.gpa.free(q.starts);
         r.queue.clearRetainingCapacity();
+        r.cadence.reset(r.gpa);
         const before = r.held();
         for (r.states.items) |*s| {
             unlinkName(r.dir, s.name, ".st");

@@ -165,6 +165,30 @@ pub const Worker = struct {
         return j.done.load(.acquire) and j.failure != null;
     }
 
+    /// Longest position among live current-generation jobs matching `matchFn`.
+    pub fn longestMatching(w: *Worker, ctx: anytype, comptime matchFn: fn (@TypeOf(ctx), u32, []const u32, []const Span, []const u32) bool) ?u32 {
+        w.lock();
+        defer w.mutex.unlock();
+        const generation = w.generation.load(.acquire);
+        var best: ?u32 = null;
+        for (w.slots) |s| if (s) |j| if (j.generation == generation and !lost(j)) {
+            if (best != null and j.at <= best.?) continue;
+            if (matchFn(ctx, j.at, j.tokens, j.spans, j.starts)) best = j.at;
+        };
+        return best;
+    }
+
+    /// True when any live current-generation job matches `matchFn`.
+    pub fn anyMatching(w: *Worker, ctx: anytype, comptime matchFn: fn (@TypeOf(ctx), u32, []const u32, []const Span, []const u32) bool) bool {
+        w.lock();
+        defer w.mutex.unlock();
+        const generation = w.generation.load(.acquire);
+        for (w.slots) |s| if (s) |j| if (j.generation == generation and !lost(j)) {
+            if (matchFn(ctx, j.at, j.tokens, j.spans, j.starts)) return true;
+        };
+        return false;
+    }
+
     fn lists(j: *const Job, stem: chain.Stem) bool {
         for (j.wants) |want| if (std.mem.eql(u8, want.name[0..16], &stem)) return true;
         return false;

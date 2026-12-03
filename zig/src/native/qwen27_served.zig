@@ -142,6 +142,9 @@ pub fn keepEnd(store: *pc.Store, gpa: Allocator, s: *lanes.Stream, stands: u32) 
     defer if (pin) |e| {
         e.borrowers -= 1;
     };
+    const previous_gen = store.request_gen;
+    if (s.reuse.generation != 0) store.request_gen = s.reuse.generation;
+    defer store.request_gen = previous_gen;
     _ = store.keepBorn(keyed, prompt, stands, s, s.chunks, spans);
 }
 

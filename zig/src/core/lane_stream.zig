@@ -150,7 +150,7 @@ fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
     job.why = l.why;
     job.kept0 = store.counts.kept;
     job.marks = l.marks;
-    return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted } };
+    return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted }, .generation = job.request_gen };
 }
 
 /// #2349: a scoped job's lookup in its scope's own store, keyed as the shared lookup is; never the shared store.
