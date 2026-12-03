@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan config loaders now reject routed-expert models whose per-token expert count is zero or exceeds the number of routed experts (#6138).
+
 - Fixed a server panic when request JSON numbers (top_k, max_tokens) exceed u32 range; out-of-range values are now clamped or skipped (#6117).
 
 - CI: batch 300 ms keep-alive probes in `test-golden`, share Metal inventory and kernel-contract host test compiles, and consolidate serial `zig build` workflow steps (#6205).
