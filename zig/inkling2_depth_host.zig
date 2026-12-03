@@ -18,7 +18,7 @@ fn kernel(text: []const u8, start: []const u8, end: []const u8) []const u8 {
 }
 
 test "depth source: full main shader and fragment helpers remain frozen" {
-    try pin(frozen, "d0bd224cebdb888fdb52d29677c5559071328b7d3759c4c798e25a5f435d633a");
+    try pin(frozen, "4afe6bb11afc8e175fa4b7849fd7a6610e01adb2e6eb3c5a29a3e42d7c49d05e");
     try pin(scalar, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
     try pin(@embedFile("kernels/metal/nax.h"), "e74f7baedfe3532e5b8d2004cffe69a596b9e6cf4a82b262eabe2356c97b97ca");
     try t.expectEqualStrings(frozen, current);
@@ -73,6 +73,110 @@ test "depth source: reverse only raw-state transport and recover every main arit
             \\    part_ml[prow * a.chunks + c - a.c0] = float2(top[h], mass[h]);
             ++ "\n",
             \\    part_ml[prow * a.chunks + c - a.c0] = float2(upper[h], whole[h]);
+            ++ "\n",
+        },
+        // #4645: on M5 the prompt kernel reads tiles from the cache; transport only, under #ifdef TF_SIMD_FRAGS / #else
+        .{
+            \\    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint t [[thread_index_in_threadgroup]]) {
+            \\  threadgroup bfloat ks[KEYS * D], vs[KEYS * D];
+            ++ "\n",
+            \\    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint t [[thread_index_in_threadgroup]]) {
+            \\#ifdef TF_SIMD_FRAGS
+            \\  threadgroup bfloat ks[KEYS * D], vs[KEYS * D];
+            ++ "\n",
+        },
+        .{
+            \\  threadgroup bfloat ks[KEYS * D], vs[KEYS * D];
+            \\  const InkPromptSeg s = segs[0];
+            ++ "\n",
+            \\  threadgroup bfloat ks[KEYS * D], vs[KEYS * D];
+            \\#endif
+            \\  const InkPromptSeg s = segs[0];
+            ++ "\n",
+        },
+        .{
+            \\    const uint tile_end = min(kt + KEYS, k_hi + 1);
+            \\    for (uint e = t; e < KEYS * D; e += 256) {
+            ++ "\n",
+            \\    const uint tile_end = min(kt + KEYS, k_hi + 1);
+            \\#ifdef TF_SIMD_FRAGS
+            \\    for (uint e = t; e < KEYS * D; e += 256) {
+            ++ "\n",
+        },
+        .{
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup);
+            \\    if ((kt - b_lo) % 1024 == 0) {
+            ++ "\n",
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup);
+            \\#else
+            \\    // Tiles start at multiples of 64 and rings are multiples of 64 rows (attention_plan.attend), so none wraps.
+            \\    const device bfloat* tile_k = kc + hb + size_t(kt % a.ring) * D;
+            \\    const device bfloat* tile_v = vc + hb + size_t(kt % a.ring) * D;
+            \\    const int keys = int(tile_end - kt);
+            \\#endif
+            \\    if ((kt - b_lo) % 1024 == 0) {
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+            \\        tfp::frag_get_t(kb0, ks, D, 0, 16 * d, home);
+            ++ "\n",
+            \\        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+            \\#ifdef TF_SIMD_FRAGS
+            \\        tfp::frag_get_t(kb0, ks, D, 0, 16 * d, home);
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag_get_t(kb3, ks, D, 48, 16 * d, home);
+            \\        tfp::mma_16x32<false, true>(score[0], score[1], qa, kb0, kb1);
+            ++ "\n",
+            \\        tfp::frag_get_t(kb3, ks, D, 48, 16 * d, home);
+            \\#else
+            \\        ink_tile_get(kb0, tile_k, 0, 16 * d, home, keys);
+            \\        ink_tile_get(kb1, tile_k, 16, 16 * d, home, keys);
+            \\        ink_tile_get(kb2, tile_k, 32, 16 * d, home, keys);
+            \\        ink_tile_get(kb3, tile_k, 48, 16 * d, home, keys);
+            \\#endif
+            \\        tfp::mma_16x32<false, true>(score[0], score[1], qa, kb0, kb1);
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag<bfloat> v0, v1;
+            \\        tfp::frag_get(v0, vs, D, 16 * f, 16 * d, home);
+            ++ "\n",
+            \\        tfp::frag<bfloat> v0, v1;
+            \\#ifdef TF_SIMD_FRAGS
+            \\        tfp::frag_get(v0, vs, D, 16 * f, 16 * d, home);
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag_get(v1, vs, D, 16 * f, 16 * d + 16, home);
+            \\        tfp::mma_16x32<false, false>(acc[d], acc[d + 1], p[f], v0, v1);
+            ++ "\n",
+            \\        tfp::frag_get(v1, vs, D, 16 * f, 16 * d + 16, home);
+            \\#else
+            \\        ink_tile_get(v0, tile_v, 16 * f, 16 * d, home, keys);
+            \\        ink_tile_get(v1, tile_v, 16 * f, 16 * d + 16, home, keys);
+            \\#endif
+            \\        tfp::mma_16x32<false, false>(acc[d], acc[d + 1], p[f], v0, v1);
+            ++ "\n",
+        },
+        .{
+            \\    }
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup); // no simdgroup reads ks/vs when the next tile overwrites them
+            ++ "\n",
+            \\    }
+            \\#ifdef TF_SIMD_FRAGS
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup); // no simdgroup reads ks/vs when the next tile overwrites them
+            ++ "\n",
+        },
+        .{
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup); // no simdgroup reads ks/vs when the next tile overwrites them
+            \\  }
+            ++ "\n",
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup); // no simdgroup reads ks/vs when the next tile overwrites them
+            \\#endif
+            \\  }
             ++ "\n",
         },
     };
