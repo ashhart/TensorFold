@@ -19,6 +19,9 @@
 //   - tfq5_moe_down_rmsnorm_sum_bf16           : Ergo down_proj + per-expert RMSNorm (eps=1e-12, BF16) + top-k sum
 //   - tfq5_moe_gate_up_silu_bf16               : 3-proj SwiGLU routed expert gate+up + SiLU*up
 //   - tfq5_moe_down_sum_bf16                   : 3-proj SwiGLU routed expert down_proj + FP32 weighted sum
+//   - tfq5_moe_bucket_tokens                   : GPU-resident expert bucketing & flat work-tile emission (<= 512 experts)
+//   - tfq5_moe_up_relu2_batched_bf16           : Bit-exact batched Ergo MoE up_proj + ReLU(x)^2 (M >= 16)
+//   - tfq5_moe_down_batched_f32                : Bit-exact batched Ergo MoE down_proj -> FP32 (M >= 16)
 #include <metal_stdlib>
 using namespace metal;
 

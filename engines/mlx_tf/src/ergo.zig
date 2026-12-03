@@ -188,3 +188,7 @@ pub fn residualNormCpu(
 test {
     _ = @import("ergo_test.zig");
 }
+
+test {
+    _ = @import("ergo_batched_test.zig");
+}
