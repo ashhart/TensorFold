@@ -124,6 +124,8 @@ pub const VisionConfig = struct {
             out.vision_end_token_id = @intCast(getUsize(root, "eoi_token_index", 256000));
         }
 
+        if (out.num_heads == 0 or out.patch_size == 0) return null;
+
         return out;
     }
 };
@@ -528,4 +530,27 @@ pub fn buildMultimodalPrompt(
     }
 
     return ids.toOwnedSlice(a);
+}
+
+test "vision config with zero head or patch dims is refused" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"}}" });
+    try std.testing.expect((try VisionConfig.load(a, dir)) != null);
+
+    const bad = [_][]const u8{
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"num_heads\":0}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"patch_size\":0}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"num_attention_heads\":0}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"patch_size\":0}}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expect((try VisionConfig.load(a, dir)) == null);
+    }
 }
