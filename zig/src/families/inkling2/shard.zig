@@ -58,7 +58,7 @@ test "shard: two ranks take whole key heads with their query groups, 128-wide ex
     try std.testing.expectEqual(Span{ .lo = 0, .hi = 4 }, r0.kv);
     try std.testing.expectEqual(Span{ .lo = 24, .hi = 48 }, r1.heads);
     try std.testing.expectEqual(Span{ .lo = 1152, .hi = 2304 }, r1.inter);
-    // 201,088 = 1,571 blocks of 128: rank 0 takes the odd one
+    // 201,088 = 1,571 blocks of 128: rank 0 takes the odd block
     try std.testing.expectEqual(Span{ .lo = 0, .hi = 786 * 128 }, r0.vocab);
     try std.testing.expectEqual(@as(usize, 201088), r1.vocab.hi);
     const one = try Share.of(&c, 201088, 0, 1);
