@@ -154,6 +154,35 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(all(cell["alone"]["equal"] == 0 and cell["alone"]["failed"] == 1 for cell in cells))
         self.assertTrue(all(cell["serial"]["equal"] == 0 and cell["serial"]["failed"] == 1 for cell in cells))
 
+    def test_serial_evidence_counts_distinct_references_at_each_level(self):
+        def reply(request, **kwargs):
+            if request.data is None:
+                return io.BytesIO(b'{"data":[]}')
+            body = json.loads(request.data)
+            second = body["seed"] == 1235
+            plain = body.get("draft") is False
+            digest = "b" if second and plain else "a"
+            counters = {"accepted": int(second and not plain), "drafted": int(second and not plain)}
+            chunks = [{"choices": [{"text": "reply"}], "speculative": counters}]
+            return response(usage(), chunks=chunks, runtime={"token_sha256": digest * 64})
+
+        argv = ["bench_concurrent.py", "http://localhost", "fixture", "--levels", "2,1", "--reps", "1",
+                "--temperatures", "1,0", "--seed", "1234", "--serial"]
+        with patch.object(sys, "argv", argv), patch.object(bench_concurrent.urllib.request, "urlopen", side_effect=reply):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                bench_concurrent.main()
+        cells = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(len(cells), 8)
+        for cell in cells:
+            with self.subTest(prompt=cell["prompt"], streams=cell["streams"], temperature=cell["temperature"]):
+                if cell["temperature"] and cell["streams"] == 2:
+                    self.assertEqual(cell["serial"], {"equal": 1, "unequal": 1, "failed": 0,
+                                                      "accepted": 1, "plain_drafted": 0})
+                else:
+                    self.assertEqual(cell["serial"], {"equal": 1, "unequal": 0, "failed": 0,
+                                                      "accepted": 0, "plain_drafted": 0,
+                                                      "vacuous": "the drafted runs accepted no draft"})
+
     def test_concurrent_report_retains_full_pairs_and_real_http_intervals(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "report.json"
