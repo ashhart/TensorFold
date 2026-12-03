@@ -1,6 +1,7 @@
 //! One file from the hub into the blob store: range resume, size and sha256 checks, retries, and its snapshot link.
 const std = @import("std");
 const platform = @import("sys");
+const hub = @import("hub.zig");
 const route = @import("pull_route.zig");
 const Allocator = std.mem.Allocator;
 const Auth = @import("pull_auth.zig").Auth;
@@ -224,7 +225,7 @@ pub fn linkIntoSnapshot(a: Allocator, io: std.Io, snapshot_dir: []const u8, path
     if (!snapshotPathOk(path)) return error.SnapshotPath;
     if (!snapshotPathOk(blob_name) or std.mem.indexOfScalar(u8, blob_name, '/') != null) return error.SnapshotPath;
     const link_path = try std.fs.path.join(a, &.{ snapshot_dir, path });
-    if (std.fs.path.dirname(link_path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
+    if (std.fs.path.dirname(link_path)) |parent| try hub.ensureDirPath(io, parent);
     std.Io.Dir.cwd().deleteFile(io, link_path) catch {};
     var target: std.ArrayList(u8) = .empty;
     for (0..2 + std.mem.count(u8, path, "/")) |_| try target.appendSlice(a, "../");

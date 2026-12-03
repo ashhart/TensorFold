@@ -1,6 +1,7 @@
 //! `tfq-profiles-v1` JSON manifest parser and canonical 16 KiB-aligned `TFP5` v5 shard writer.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const hub = @import("hub.zig");
 
 pub const schema_version = "tfq-profiles-v1";
 pub const magic_tfp5: u32 = 0x3550_4654;
@@ -384,7 +385,7 @@ pub fn writeTfp5Shard(a: Allocator, io: std.Io, out_path: []const u8, items: []c
     @memcpy(buf[@intCast(off_weights)..][0..w_all.items.len], w_all.items);
 
     const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(out_path)) |par| try cwd.createDirPath(io, par);
+    if (std.fs.path.dirname(out_path)) |par| try hub.ensureDirPath(io, par);
     const tmp = try std.fmt.allocPrint(a, "{s}.tmp", .{out_path});
     const f = try cwd.createFile(io, tmp, .{ .truncate = true });
     errdefer {
