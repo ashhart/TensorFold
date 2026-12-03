@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: ERNIE 5.5 on CUDA gets a one-layer test of a latent MoE layer with mHC on synthetic weights, unsplit and on two ranks, against a float64 reference (#5854). Thanks to @Bizuayeu.
+
 - Two-Mac pair mode: a lost or stopped peer fails by name within seconds on both Macs (an idle loss in about 5 s), /health and /metrics report it, and the survivor stops cleanly; tokens unchanged.
 
 - Handoff manifest: a zero dimension empties a layer's row wherever it is listed, so the same dimensions are accepted or refused independently of their order; a row that really wraps is still refused (#5979, refs #5844).
