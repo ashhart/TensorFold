@@ -1,11 +1,16 @@
-// Host stand-ins for the CUDA names glm_index_*.cuh use: a block's threads are OS threads, __syncthreads a barrier.
+// Host stand-ins for the CUDA names glm_index_*.cuh use: cooperative fibers per block on x86_64/aarch64, OS threads elsewhere.
 #pragma once
 #include <algorithm>
-#include <atomic>
-#include <barrier>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
+#define EMU_USE_FIBERS 1
+#else
+#define EMU_USE_FIBERS 0
+#include <atomic>
+#include <barrier>
+#endif
 #define __global__
 #define __device__
 #define __forceinline__ inline
@@ -18,6 +23,71 @@ struct dim3 { unsigned x, y, z; };
 struct float4 { float x, y, z, w; };
 struct uint4 { unsigned x, y, z, w; };
 inline float4 make_float4(float x, float y, float z, float w) { return {x, y, z, w}; }
+#if EMU_USE_FIBERS
+inline dim3 threadIdx, blockIdx, blockDim;
+extern "C" void emu_fiber_switch(void** from_sp, void* to_sp);
+namespace emu {
+inline constexpr int MAX_THREADS = 1024;
+inline constexpr size_t STACK_BYTES = 65536;
+enum State : uint8_t { RUN = 0, AT_BLOCK_BAR = 1, DONE = 2 };
+inline void* main_sp = nullptr;
+inline void* fiber_sp[MAX_THREADS];
+inline State state[MAX_THREADS];
+inline int cur = -1;
+inline int warp_base = 0;
+inline uint32_t warp_run_mask = 0;
+inline uint32_t warp_bar_mask = 0;
+inline uint32_t xbuf[MAX_THREADS];
+inline const void* pbuf[MAX_THREADS];
+
+inline void switch_to_next_in_warp(int from) {
+  if (warp_run_mask == 0) {
+    if (warp_bar_mask != 0) {
+      warp_run_mask = warp_bar_mask;
+      warp_bar_mask = 0;
+    } else {
+      cur = -1;
+      emu_fiber_switch(&fiber_sp[from], main_sp);
+      return;
+    }
+  }
+  const int next = warp_base + __builtin_ctz(warp_run_mask);
+  if (next == from) return;
+  cur = next;
+  threadIdx.x = (unsigned)next;
+  emu_fiber_switch(&fiber_sp[from], fiber_sp[next]);
+}
+
+inline void yield_warp() {
+  const int from = cur;
+  const uint32_t bit = 1u << (from - warp_base);
+  warp_run_mask &= ~bit;
+  warp_bar_mask |= bit;
+  switch_to_next_in_warp(from);
+}
+
+inline void yield_block() {
+  const int from = cur;
+  const uint32_t bit = 1u << (from - warp_base);
+  warp_run_mask &= ~bit;
+  state[from] = AT_BLOCK_BAR;
+  switch_to_next_in_warp(from);
+}
+
+[[noreturn]] inline void finish_fiber() {
+  const int from = cur;
+  const uint32_t bit = 1u << (from - warp_base);
+  warp_run_mask &= ~bit;
+  state[from] = DONE;
+  switch_to_next_in_warp(from);
+  __builtin_unreachable();
+}
+}  // namespace emu
+inline void __syncthreads() { emu::yield_block(); }
+inline void warp_sync() { emu::yield_warp(); }
+inline int atomicAdd(int* p, int v) { const int old = *p; *p = old + v; return old; }
+inline int atomicMax(int* p, int v) { const int old = *p; if (v > old) *p = v; return old; }
+#else
 inline thread_local dim3 threadIdx, blockIdx, blockDim;
 namespace emu {
 inline std::barrier<>* block_bar;
@@ -27,8 +97,16 @@ inline const void* pbuf[1024];
 }  // namespace emu
 inline void __syncthreads() { emu::block_bar->arrive_and_wait(); }
 inline void warp_sync() { emu::warp_bar[threadIdx.x >> 5]->arrive_and_wait(); }
-template <class T>
-inline T shuffle(T v, int src_of(int lane)) {
+inline int atomicAdd(int* p, int v) { return std::atomic_ref<int>(*p).fetch_add(v); }
+inline int atomicMax(int* p, int v) {
+  std::atomic_ref<int> a(*p);
+  int old = a.load();
+  while (old < v && !a.compare_exchange_weak(old, v)) {}
+  return old;
+}
+#endif
+template <class T, class Fn>
+inline T shuffle(T v, Fn src_of) {
   const int t = (int)threadIdx.x, l = t & 31, base = t - l;
   uint32_t w;
   std::memcpy(&w, &v, 4);
@@ -40,14 +118,10 @@ inline T shuffle(T v, int src_of(int lane)) {
   return v;
 }
 inline int __shfl_up_sync(unsigned, int v, int d) {
-  static thread_local int delta;
-  delta = d;
-  return shuffle(v, [](int l) { return l >= delta ? l - delta : -1; });
+  return shuffle(v, [d](int l) { return l >= d ? l - d : -1; });
 }
 inline float __shfl_xor_sync(unsigned, float v, int o) {
-  static thread_local int mask;
-  mask = o;
-  return shuffle(v, [](int l) { return l ^ mask; });
+  return shuffle(v, [o](int l) { return l ^ o; });
 }
 // the warp votes glm_index_decode.cuh takes: every lane of the warp calls them, as on the device
 inline unsigned __ballot_sync(unsigned, int pred) {
@@ -71,13 +145,6 @@ inline unsigned __match_any_sync(unsigned, int v) {
 }
 inline int __popc(unsigned x) { return __builtin_popcount(x); }
 inline int __ffs(int x) { return __builtin_ffs(x); }
-inline int atomicAdd(int* p, int v) { return std::atomic_ref<int>(*p).fetch_add(v); }
-inline int atomicMax(int* p, int v) {
-  std::atomic_ref<int> a(*p);
-  int old = a.load();
-  while (old < v && !a.compare_exchange_weak(old, v)) {}
-  return old;
-}
 inline int __float_as_int(float f) { int i; std::memcpy(&i, &f, 4); return i; }
 inline float __int_as_float(int i) { float f; std::memcpy(&f, &i, 4); return f; }
 inline unsigned __float_as_uint(float f) { unsigned u; std::memcpy(&u, &f, 4); return u; }
