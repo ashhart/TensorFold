@@ -70,6 +70,10 @@ pub const Params = struct {
     confident_match: i64 = 24,
     codec: ?TextCodec = null,
     prompt_len: usize = 0,
+    /// Earlier positions of the query n-gram a lookup compares, newest first (0: all of them).
+    max_scan: usize = 0,
+    /// Chain index (newest pos + prev link) vs per-n-gram list; both give the same proposals.
+    chain: bool = true,
 };
 
 /// Continuations backed by enough matching context; silent for `silence_rounds` asks (not rounds) after rejections.
@@ -77,6 +81,8 @@ pub const SuffixLookup = struct {
     gpa: Allocator,
     params: Params,
     index: std.AutoHashMapUnmanaged(Key, std.ArrayList(u32)) = .empty,
+    head: std.AutoHashMapUnmanaged(Key, u32) = .empty, // chain: each n-gram's newest position
+    prev: std.ArrayList(u32) = .empty, // chain: a position's previous position of the same n-gram (none: maxInt)
     indexed: usize = 0,
     last_key: Key = undefined,
     recent: std.ArrayList(i64) = .empty,
@@ -105,6 +111,8 @@ pub const SuffixLookup = struct {
         s.json.deinit();
         s.clearIndex();
         s.index.deinit(s.gpa);
+        s.head.deinit(s.gpa);
+        s.prev.deinit(s.gpa);
         s.recent.deinit(s.gpa);
         s.out.deinit(s.gpa);
     }
@@ -144,6 +152,8 @@ pub const SuffixLookup = struct {
         var it = s.index.valueIterator();
         while (it.next()) |list| list.deinit(s.gpa);
         s.index.clearRetainingCapacity();
+        s.head.clearRetainingCapacity();
+        s.prev.clearRetainingCapacity();
     }
 
     fn keyAt(s: *const SuffixLookup, context: []const u32, end: usize) Key {
@@ -156,6 +166,18 @@ pub const SuffixLookup = struct {
     fn extend(s: *SuffixLookup, context: []const u32) !void {
         const n = s.params.ngram;
         var position = @max(s.indexed, n - 1);
+        if (s.params.chain) {
+            if (s.prev.items.len < position) try s.prev.appendNTimes(s.gpa, none, position - s.prev.items.len);
+            try s.head.ensureUnusedCapacity(s.gpa, @intCast(context.len - @min(context.len, position)));
+            try s.prev.ensureTotalCapacity(s.gpa, context.len);
+            while (position < context.len) : (position += 1) {
+                const got = s.head.getOrPutAssumeCapacity(s.keyAt(context, position + 1));
+                s.prev.appendAssumeCapacity(if (got.found_existing) got.value_ptr.* else none);
+                got.value_ptr.* = @intCast(position);
+            }
+            s.indexed = context.len;
+            return;
+        }
         while (position < context.len) : (position += 1) {
             const got = try s.index.getOrPut(s.gpa, s.keyAt(context, position + 1));
             if (!got.found_existing) got.value_ptr.* = .empty;
@@ -184,14 +206,18 @@ pub const SuffixLookup = struct {
         const len = std.math.add(usize, history.len, tail.len) catch return error.ContextTooLong;
         var key: Key = @splat(0xFFFF_FFFF);
         for (key[0..n], len - n..) |*k, i| k.* = joined(history, tail, i);
-        const positions = (s.index.get(key) orelse return .{}).items;
+        var cursor: Cursor = if (s.params.chain)
+            .{ .chain = .{ .at = s.head.get(key) orelse return .{}, .prev = s.prev.items } }
+        else
+            .{ .list = .{ .left = (s.index.get(key) orelse return .{}).items } };
         var best_end: usize = 0;
         var best_len: i64 = 0;
-        var i = positions.len;
-        while (i > 0) {
-            i -= 1;
-            const end: usize = positions[i] + 1;
+        var scanned: usize = 0;
+        while (cursor.next()) |at| {
+            const end: usize = at + 1;
             if (end >= history.len) continue;
+            if (s.params.max_scan != 0 and scanned == s.params.max_scan) break; // positions compared, newest first
+            scanned += 1;
             var length: i64 = 0;
             while (length < s.params.max_extension and length < end and history[end - 1 - @as(usize, @intCast(length))] == joined(history, tail, len - 1 - @as(usize, @intCast(length)))) length += 1;
             if (length > best_len) {
@@ -260,6 +286,31 @@ pub const SuffixLookup = struct {
         return s.out.items;
     }
 
+    const none = std.math.maxInt(u32);
+
+    /// An n-gram's earlier positions, newest first: the chain's links, or the list read backwards.
+    const Cursor = union(enum) {
+        chain: struct { at: u32, prev: []const u32 },
+        list: struct { left: []const u32 },
+
+        fn next(c: *Cursor) ?u32 {
+            switch (c.*) {
+                .chain => |*x| {
+                    if (x.at == none) return null;
+                    const at = x.at;
+                    x.at = x.prev[at];
+                    return at;
+                },
+                .list => |*x| {
+                    if (x.left.len == 0) return null;
+                    const at = x.left[x.left.len - 1];
+                    x.left = x.left[0 .. x.left.len - 1];
+                    return at;
+                },
+            }
+        }
+    };
+
     fn joined(history: []const u32, tail: []const u32, i: usize) u32 {
         return if (i < history.len) history[i] else tail[i - history.len];
     }
@@ -284,6 +335,41 @@ pub const SuffixLookup = struct {
         }
     }
 };
+
+test "suffix lookup: the chain index proposes what the list index does, ask by ask; max_scan stops the walk early" {
+    const gpa = std.testing.allocator;
+    var chain = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 4 });
+    defer chain.deinit();
+    var list = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 4, .chain = false });
+    defer list.deinit();
+    var history: [3000]u32 = undefined;
+    var x: u32 = 12345;
+    for (&history, 0..) |*t, i| {
+        x = x *% 1103515245 +% 12345;
+        // a small vocabulary with repeated passages: copies of every length
+        t.* = if (i > 600 and (x >> 20) % 3 == 0) history[i - 517] else (x >> 16) % 11;
+    }
+    var asks: usize = 0;
+    var end: usize = 8;
+    while (end <= history.len) : (end += 7) {
+        const a = try chain.propose(history[0..end], 12);
+        const b = try list.propose(history[0..end], 12);
+        try std.testing.expectEqualSlices(u32, b, a);
+        try std.testing.expectEqual(list.last_match, chain.last_match);
+        try std.testing.expectEqual(list.last_end, chain.last_end);
+        if (a.len > 0) asks += 1;
+    }
+    try std.testing.expect(asks > 50);
+    var capped = try SuffixLookup.init(gpa, .{ .ngram = 2, .min_match = 2, .max_scan = 1 });
+    defer capped.deinit();
+    // newest [1, 2] at 6 matches 2 back; older at 2 matches 3: max_scan=1 keeps newest
+    const ctx2 = [_]u32{ 0, 1, 2, 3, 8, 1, 2, 4, 0, 1, 2 };
+    const got = try capped.propose(&ctx2, 1);
+    try std.testing.expectEqualSlices(u32, &.{4}, got);
+    var full = try SuffixLookup.init(gpa, .{ .ngram = 2, .min_match = 2 });
+    defer full.deinit();
+    try std.testing.expectEqualSlices(u32, &.{3}, try full.propose(&ctx2, 1));
+}
 
 test "suffix lookup copies the continuation after a repeated n-gram" {
     const gpa = std.testing.allocator;
