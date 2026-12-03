@@ -110,6 +110,8 @@ pub const Setup = struct {
     /// --execution-witness: the binary `main` opened and the text stamps it took before the load (null: unknown).
     witness_binary: ?@import("witness_parts.zig").Binary = null,
     witness_text: ?*const @import("witness_parts.zig").Text = null,
+    /// --listen-fd's socket as `main` took it before the load, with the parent it recorded then; null: `run` takes it.
+    listener: ?listener_mod.Listener = null,
 };
 
 /// `halt` (optional) ends the rounds at a boundary at the drain's deadline, so `close` never meets a running round.
@@ -136,15 +138,25 @@ pub fn validateEnvironment() !void {
 
 /// Serves until a stop signal; the process exit status.
 pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
-    validateEnvironment() catch return 1;
-    log.setJson(args.log_json);
-    stop_requested.store(false, .release);
-    stop_count.store(0, .release);
-    stop_signal.store(0, .release);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    // every entry point refuses and hardens first: no settings check, key file or log line can show a value before it
+    if (@import("confidential.zig").enforce(a, args, s.environ) catch return 1) |why| {
+        std.debug.print("tensorfold: {s}\n", .{why});
+        return 2;
+    }
+    validateEnvironment() catch return 1;
+    log.setJson(args.log_json);
+    if (args.confidential) log.line("--confidential: prompt cache and checkpoint states are off", .{});
+    stop_requested.store(false, .release);
+    stop_count.store(0, .release);
+    stop_signal.store(0, .release);
     var problem: []const u8 = "";
+    if (@import("listen_fd.zig").keyRefusal(args, env(s, "TENSORFOLD_API_KEY") orelse "")) |why| {
+        std.debug.print("tensorfold: {s}\n", .{why});
+        return 2;
+    }
     var store = auth.Store.init(gpa, args.api_key, env(s, "TENSORFOLD_API_KEY") orelse "", args.api_key_file, args.metrics_open, &problem) catch {
         std.debug.print("tensorfold: {s}\n", .{if (problem.len > 0) problem else "API key file cannot be opened safely"});
         return 1;
@@ -223,12 +235,16 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .seed_salt = salt,
         .silence_mid = args.silence.mid_seconds != null,
         .silence_guard = args.silence.enabled(),
+        .speech = args.speech,
         .cfg = args.cfg.options(),
         .prompt_seed = args.prompt_seed,
+        .cache_salt_per_key = args.cache_salt_per_key,
         .sse_keepalive_s = keepalive_s,
         .request_log = env(s, "TENSORFOLD_REQUEST_LOG"),
+        .request_log_replies = if (env(s, "TENSORFOLD_REQUEST_LOG_REPLIES")) |v| std.mem.eql(u8, v, "1") else false,
         .journal = journal,
         .phase_metrics = if (env(s, "TENSORFOLD_PHASE_METRICS")) |v| std.mem.eql(u8, v, "1") else false,
+        .cache_why = @import("sys").environment.value(bool, "TF_CACHE_WHY", env(s, "TF_CACHE_WHY"), false) catch return 1,
         .spark_stats = spark_stats,
         .dashboard = args.dashboard,
         .compact_at = if (args.compact_auto) .{ .auto = {} } else if (args.compact_fraction) |f| .{ .fraction = f } else null,
@@ -236,11 +252,14 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .compact_memory = args.compact_memory,
         .slide_graph = args.slide_graph,
         .slide_drift_gate = args.slide_drift_gate,
+        .slide_forget = args.slide and args.slide_forget,
         .slide_take_out_check = take_out_check,
         .slide_forget_fail = s.forget_fail,
         .cortheon = args.cortheon,
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
         .saved_conversations = args.learn_conversations,
+        .confidential = args.confidential,
+        .handover = args.handover,
         .identity = s.identity,
         .environ = s.environ,
         .tool_id_key = s.tool_id_key,
@@ -248,6 +267,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     const srv = server_mod.Server.init(gpa, io, s.engine, s.text, config, if (store.enabled()) &store else null) catch |err| {
         if (err == error.InvalidVisionMarkers)
             std.debug.print("tensorfold: --vision requires added-token markers; image and video input cannot be served safely with this tokenizer\n", .{})
+        else if (err == error.HandoverPlatform)
+            std.debug.print("tensorfold: --handover is not supported on Windows (HandoverPlatform): its bundles need POSIX links and modes\n", .{})
         else
             std.debug.print("tensorfold: the server could not start: {s}\n", .{@errorName(err)});
         return 1;
@@ -270,8 +291,13 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         std.debug.print("tensorfold: {s} is not supported by this native engine\n", .{if (args.loop_guard_stop) "--loop-guard-stop" else "--loop-guard"});
         return 2;
     }
+    if (args.cache_salt_per_key and !srv.info.capability(.cache_salt)) {
+        std.debug.print("tensorfold: --cache-salt-per-key is not supported by backend '{s}': its prompt cache does not key requests by salt\n", .{srv.backendName()});
+        return 2;
+    }
+    if (args.cache_salt_per_key and !store.enabled()) log.line("--cache-salt-per-key: no API keys are set, so no request is salted by one", .{});
     if (raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
-    const lis = (if (args.unix_socket) |path| openUnix(a, path) else openTcp(io, args)) orelse return 1;
+    const lis = (if (s.listener) |held| held else if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) else if (args.unix_socket) |path| openUnix(a, path) else openTcp(io, args)) orelse return 1;
     installSignals(store.enabled());
     const port = lis.port();
     platform.optional_libraries.warnMissing(.grammar, a, io, platform);
@@ -296,6 +322,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     // the TCP line keeps its exact form: the benchmark server reads the port from it (benchmark_server_test.zig)
     if (lis.unix_path) |path| {
         log.line("serving {s} on Unix socket {s}, /v1 (sampling: {s}{s}; drafts: {f}; context: {s}; loaded in {d:.1}s)", .{ s.served, path, sampling, instruct, drafts, context, loaded });
+    } else if (lis.inherited) {
+        log.line("serving {s} on --listen-fd {d} to its parent, /v1 (sampling: {s}{s}; drafts: {f}; context: {s}; loaded in {d:.1}s)", .{ s.served, lis.fd, sampling, instruct, drafts, context, loaded });
     } else {
         log.line("serving {s} at http://{s}:{d}/v1 (sampling: {s}{s}; drafts: {f}; context: {s}; loaded in {d:.1}s)", .{ s.served, args.host, port, sampling, instruct, drafts, context, loaded });
     }
@@ -316,8 +344,12 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     const accept = std.Thread.spawn(.{}, server_mod.Server.serve, .{ srv, lis, &accept_stop }) catch return 1;
     @import("startup_receipt.zig").ready(port);
     if (srv.witness) |w| w.start(srv); // hashing starts after ready, on its own thread, never on the startup path
-    while (!stop_requested.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
-    drain(srv, io, s.stop, drain_s);
+    // --listen-fd: the parent's exit stops the server at once, ending the connections it had already taken
+    const ended = @import("peer_stop.zig").wait(srv, lis, io, &stop_requested);
+    const orphaned = ended.orphaned;
+    if (ended.pair) |why| log.line("pair hold rank ended: {s}; stopping", .{why});
+    if (orphaned) log.line("--listen-fd: the process that passed the socket exited; stopping without a drain", .{});
+    drain(srv, io, s.stop, if (orphaned or ended.pair != null) 0 else drain_s);
     if (journal) |j| j.stopped(); // a stop, not a crash: requests still open are not quarantined
     accept_stop.store(true, .release);
     accept.join();
@@ -330,6 +362,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (!closeIdle(srv, s.stop)) {
         log.line("shutting down: exiting with {d} idle connection(s) still open", .{srv.open_connections.load(.acquire)});
         std.process.exit(0); // connections still open: end without freeing what they read
+    }
+    if (api.retained_backing.load(.acquire)) { // a pair teardown kept GPU backing: freeing it would report leaks
+        log.line("shutting down: stopped; GPU backing kept after a pair failure is left to the process exit", .{});
+        std.process.exit(0);
     }
     log.line("shutting down: stopped", .{});
     return 0;

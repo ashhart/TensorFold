@@ -16,6 +16,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, dir: ?[]const u8, 
     const step = b.step("grammar", "libtfgrammar (structured output) from an xgrammar " ++ pinned ++ " checkout: -Dxgrammar=DIR");
     const budget = b.step("test-grammar-budget", "grammar_budget's masks against brute force through a real libtfgrammar: -Dxgrammar=DIR");
     const tools = b.step("test-grammar-tools", "tool_grammar's call grammars walked through a real libtfgrammar: -Dxgrammar=DIR");
+    // Declared before the early returns, so every target lists it (tools/zig/build_options_test.py).
+    const real_tokenizer = b.option([]const u8, "grammar-real-tokenizer", "Real Qwen3.8 tokenizer.json for the CPU budget regression");
     const root = dir orelse {
         step.dependOn(&b.addFail("zig build grammar needs -Dxgrammar=DIR: " ++ clone).step);
         budget.dependOn(&b.addFail("zig build test-grammar-budget needs -Dxgrammar=DIR: " ++ clone).step);
@@ -30,13 +32,26 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, dir: ?[]const u8, 
         return;
     };
     step.dependOn(&installNative(b, lib).step);
-    const native = target.result.os.tag == b.graph.host.result.os.tag and target.result.cpu.arch == b.graph.host.result.cpu.arch;
-    const host = if (native) lib else library(b, b.graph.host, root).?;
+    const host = if (hostCompatible(target, b.graph.host)) lib else library(b, b.graph.host, root).?;
     const options = b.addOptions();
     options.addOptionPath("library", host.getEmittedBin());
     const check = b.createModule(.{ .root_source_file = b.path("zig/grammar_budget_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     check.addOptions("grammar_budget_library", options);
-    budget.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = check })).step);
+    const mask_checks = b.addRunArtifact(b.addTest(.{ .root_module = check }));
+    budget.dependOn(&mask_checks.step);
+    // Optional real-checkpoint CPU regression; ordinary host checks need neither tokenizer files nor xgrammar.
+    if (real_tokenizer) |tokenizer| {
+        const real_options = b.addOptions();
+        real_options.addOptionPath("library", host.getEmittedBin());
+        real_options.addOption([]const u8, "tokenizer", tokenizer);
+        const real = @import("server.zig").plain(b, "zig/src/server/grammar_real_budget_host.zig", b.graph.host, .debug, lanes);
+        real.addOptions("grammar_real_budget", real_options);
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = real, .filters = &.{"real grammar budget:"} }));
+        run.has_side_effects = true;
+        const real_step = b.step("test-grammar-real-budget-host", "Real Qwen3.8 fixed/client budget policy, cache isolation, masks and server refusals, CPU only");
+        real_step.dependOn(&run.step);
+        real_step.dependOn(&mask_checks.step);
+    }
     const walk = @import("server.zig").plain(b, "zig/src/server/tool_grammar_xgrammar_test.zig", b.graph.host, .debug, lanes);
     walk.addOptions("grammar_library", options);
     tools.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = walk })).step);
@@ -60,6 +75,16 @@ pub fn hostTests(b: *std.Build, all: *std.Build.Step, lanes: *std.Build.Module) 
         const install = installNative(b, lib);
         options.addOption([]const u8, @tagName(os), relativeDir(install.dest_dir.?));
     }
+    const v3 = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 } });
+    const v4 = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v4 } });
+    const v3_mod = b.createModule(.{ .target = v3, .optimize = .ReleaseFast, .link_libcpp = true, .strip = true });
+    const v4_mod = b.createModule(.{ .target = v4, .optimize = .ReleaseFast, .link_libcpp = true, .strip = true });
+    const avx512f = @backingInt(std.Target.x86.Feature.avx512f);
+    options.addOption(bool, "v3_has_avx512f", v3_mod.resolved_target.?.result.cpu.features.isEnabled(avx512f));
+    options.addOption(bool, "v4_has_avx512f", v4_mod.resolved_target.?.result.cpu.features.isEnabled(avx512f));
+    options.addOption(bool, "v3_matches_v3", hostCompatible(v3, v3));
+    options.addOption(bool, "v4_matches_v3", hostCompatible(v4, v3));
+    options.addOption(bool, "v3_matches_v4", hostCompatible(v3, v4));
     const root = b.createModule(.{ .root_source_file = b.path("zig/grammar_install_host.zig"), .target = b.graph.host });
     root.addOptions("grammar_layout", options);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
@@ -139,4 +164,12 @@ fn relativeDir(dir: std.Build.InstallDir) []const u8 {
         .header => "include",
         .prefix => "",
     };
+}
+
+/// Whether `target` matches `host` closely enough for host grammar tests to reuse `lib` directly.
+pub fn hostCompatible(target: std.Build.ResolvedTarget, host: std.Build.ResolvedTarget) bool {
+    return target.result.os.tag == host.result.os.tag and
+        target.result.cpu.arch == host.result.cpu.arch and
+        target.result.cpu.model == host.result.cpu.model and
+        target.result.cpu.features.eql(host.result.cpu.features);
 }

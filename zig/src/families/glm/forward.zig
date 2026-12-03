@@ -38,8 +38,8 @@ pub const Ctx = struct {
     draws: ?*const Draws = null, // the rows' draw rules in row order (null: every row draws greedily)
     moe_branch: bool = false, // the pending branch is the last MoE block's ye and wts: the next expand combines them
     q_normed: bool = false, // mlaKeys normed the rows' queries into qr (with the cache writes): mlaAttend's projection next
+    keep_logits: bool = false, // GLM_RANKS=1 keeps full m_logits for draft rank inspection
 };
-
 pub const Inject = struct { rows: Ref, spans: []const Span }; // tower rows: [at,at+n) -> [row,row+n)
 pub const Span = struct { at: u32, n: u32, row: u32 };
 /// The image rows among `rows` embedding rows (positions pos..) written over `out`; nothing without an injection.
@@ -261,11 +261,9 @@ pub fn kdaStep(x: *const Ctx, e: mtl.ComputeEncoder, ki: usize, w: *const wts.Kd
         gb = .{ g, g, g };
     }
     // An Ultra's GPU, 2+ rows: each head on two threadgroups (raw outputs, gates in gu), then each row's head normed
-    const parts = gate == .generated and x.k.kda_split and c.tp == 1 and rows > 1;
-    e.setPipeline(switch (gate) {
-        .generated => if (parts) x.k.kda_parts else if (rows > 1) (if (c.tp > 1) x.k.kda_window_tp else x.k.kda_window) else if (c.tp > 1) x.k.kda_rows_tp else x.k.kda_rows,
-        .pre, .fused => |p| p,
-    });
+    const sel = x.k.kdaSelect(gate, wide.tfq3.q8Kda(w.in_proj, w.f_b, w.g_b), c.tp, rows);
+    const parts = sel.parts;
+    e.setPipeline(sel.pipe);
     bind(e, 0, .{proj});
     shape(e, 1, .{ rows, c.kdaProj() });
     bind(e, 2, .{ L.cs[cur], w.conv_w, fb[0], fb[1], fb[2], gb[0], gb[1], gb[2], w.a, w.dt_bias, L.st[cur], if (parts) x.sc.gu else w.o_norm });
@@ -486,6 +484,7 @@ fn denseMlp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const wts.Dense, x_in: Ref
     if (!on(x, "dense")) return;
     const c = x.c;
     const sc = x.sc;
+    if (c.tp == 1 and wide.tfq3.dispatch.tryDenseGlu(if (x.k.wide) |*w_p| if (w_p.tfq3) |*t| t else null else null, e, w.gate_up, x_in, sc.actd, c.dense_inter, rows, c.swiglu_limit)) return qmv(x, e, x.k.qmv_dense_down, sc.actd, w.down, sc.branch, rows);
     qmv(x, e, if (c.tp > 1) x.k.qmv_dense_gu_tp else x.k.qmv_dense_gu, x_in, w.gate_up, sc.gu, rows);
     e.setPipeline(x.k.swiglu);
     bind(e, 0, .{ sc.gu, sc.actd });
@@ -560,6 +559,7 @@ pub fn headWith(x: *const Ctx, e: mtl.ComputeEncoder, hw: wts.Affine, in: Ref, l
     const part = x.c.vocabPart(); // TP2: this Mac's half, its picks merged with the peer's
     const n: u32 = if (vocab > part[0]) @min(vocab, part[1]) - part[0] else 0;
     if (n > 0) {
+        if (@import("kernels.zig").tryHeadTop1(x.k, e, in, hw, logits, picks, rows, n, x.c.tp, x.m_row, greedy and !x.keep_logits and on(x, "head_qmv") and on(x, "head_argmax"))) return;
         var q = hw;
         q.n = n;
         if (on(x, "head_qmv")) qmv(x, e, if (x.c.tp > 1) x.k.qmv_head_tp else x.k.qmv_head, in, q, logits, rows);
@@ -570,7 +570,6 @@ pub fn headWith(x: *const Ctx, e: mtl.ComputeEncoder, hw: wts.Affine, in: Ref, l
     }
     if (x.c.tp > 1) x.ep.?.argmax(e, logits, picks, n, part[0], rows);
 }
-
 /// A judged window's first `keep` of `rows` in each KDA layer, replayed from the round's entry state on a rejection.
 pub fn keepKda(x: *Ctx, e: mtl.ComputeEncoder, rows: u32, keep: u32) void {
     keepKdaAt(x, e, 0, rows, keep);

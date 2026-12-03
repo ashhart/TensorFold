@@ -26,6 +26,8 @@ The `INFO` line `tf-tp-test` prints at start shows the embedded kernel's size; `
 | `NCCL_IB_HCA` | NCCL | the same as above; NCCL otherwise picks its own devices |
 | `NCCL_SOCKET_IFNAME` | NCCL bootstrap | the host has several IP interfaces and NCCL picks one the peer cannot reach |
 | `TF_TP_MASTER` | the TCP bootstrap | always on two hosts: rank 0's address as the other rank reaches it |
+| `TF_TP_LISTEN` | the TCP bootstrap | rank 0's listening address; default `TF_TP_MASTER` (every interface when it is a hostname resolving to loopback), `0.0.0.0` listens on every interface |
+| `TF_RANK_SECRET_FILE` | the TCP bootstrap | always on two hosts: the same owner-only key file on each, proven on every connection |
 
 `TF_TP_ROCE_HCA` is `name[:gid],name[:gid]`: up to two devices, and optionally each one's RoCE v2 GID index.
 Without it the rank picks the devices itself, at most `TF_TP_ROCE_HCAS` (default 2).
@@ -145,8 +147,8 @@ the connection table and the existing NCCL byte probe must agree before the wire
 Default mesh and two- and three-rank paths keep their existing protocol.
 
 Each neighbour receives both halves and forwards one to the opposite rank. Consumers wait for six flags.
-The proxy completes each forward before posting the other direction and posts sequence s only after consuming
-s-2 and receiving every rank's s-1. Variable-length shards carry their padded length beside each half flag.
+The proxy forwards each half as soon as it lands, the two directions independently, and posts sequence s only
+after every post of s-1 has completed, consuming s-2 and receiving every rank's s-1. Variable-length shards carry their padded length beside each half flag.
 A producer must use the existing sequential stream contract: its preceding consumer completes before staging
 another collective. One proxy owns every QP. Wait failures report the source rank and sequence.
 

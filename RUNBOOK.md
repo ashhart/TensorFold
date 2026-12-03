@@ -19,7 +19,7 @@ For an archive installation, download the arm64 asset and its companion checksum
 [latest release](https://github.com/ashhart/TensorFold/releases/latest), with `V` set to its version:
 
 ```sh
-V=1.3.3
+V=1.3.8
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-macos-arm64.tar.gz
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-macos-arm64.tar.gz.sha256
 shasum -a 256 -c tensorfold-$V-macos-arm64.tar.gz.sha256
@@ -112,6 +112,7 @@ Omit `--parallel` to use `auto`, which asks for up to eight streams as memory an
 Use `--parallel N` for an explicit cap; the engine refuses a count it cannot fit.
 Read the startup capacity line, such as `8 streams at once` on CUDA, for the accepted count.
 For example, `--parallel 4` keeps at most four requests active while the fifth and later requests wait.
+On Metal, a GLM-5.3-Flash shared round holds 16 rows, one per active stream. Drafts fill only the rows left over: 8 spare rows at 8 streams, none at 16, so drafting speeds up fewer streams as the stream count rises. Replies are the same tokens either way. See #4311 for the measurements.
 Completing or cancelling an active request frees its slot; cancelling a waiting request removes it from the queue.
 
 Leave the server running and check it from another terminal:
@@ -168,15 +169,15 @@ With the default 0 no cap applies: short prompts run as one burst beside decoder
 
 `TENSORFOLD_PREFILL_POLICY` takes `fcfs`.
 Unset or empty keeps the default order described above. `serve` refuses any other text at start.
-Under `fcfs` the host fills only the oldest long prompt (more than 512 uncached rows) on each visit, in chunks of `TENSORFOLD_PREFILL_TOKENS` rows, and the decoding streams take one round after each chunk.
-A long prompt with no stream decoding beside it takes the engine's own cut, so a lone request runs exactly as without the policy.
+Under `fcfs` the host takes one step of the oldest long prompt (more than 512 uncached rows) on each visit, and the decoding streams take one round after each chunk.
+When a decoder is active and the backend declares chunk invariance, the step uses the `TENSORFOLD_PREFILL_TOKENS` row limit. Other calls use the engine's own cut.
 Short prompts run as they do without the policy. `TENSORFOLD_PREFILL_BUDGET` does not apply under a policy; `TENSORFOLD_PREFILL_SHARE` is checked once per visit.
 
 `TENSORFOLD_PREFILL_TOKENS` takes a whole number of prompt rows from 64 to 16384. Values outside the range are clamped.
 The default is 2048, and empty text or 0 gives the default. `serve` refuses text that is not a whole number at start.
-It only matters when `TENSORFOLD_PREFILL_POLICY` is set.
+It applies to chunk-invariant backends under `TENSORFOLD_PREFILL_POLICY=fcfs`.
 Smaller chunks shorten each pause the decoding streams see while a prompt fills; larger chunks let later prompts start sooner.
-On flashnext Metal with eight 14336-row prompts arriving together, `fcfs` at 2048 paused decoders about 1.7 s per chunk with the last first token at about 94 s;
+In an earlier Flash Next Metal experiment with eight 14336-row prompts arriving together, `fcfs` at 2048 paused decoders about 1.7 s per chunk with the last first token at about 94 s;
 4096 gave about 3.1 s and 87 s; 8192 gave about 5.9 s and 83 s. 16384 matches 8192 at that prompt length.
 
 ## Linux and CUDA
@@ -192,7 +193,8 @@ and RTX PRO 6000 Blackwell (sm_120). A receipt on one sm_86 card does not measur
 Flash Next MLX 4-bit has served on a GB10 ([native recipe](docs/recipes/flash-next-cuda.md)).
 [GLM-5.3-Flash](docs/recipes/glm-5.3-flash-cuda.md) has recorded native TP=2 and TP=3 runs, including FP4-Local and
 XSFP4 on two and three GB10s. GLM uses `TF_GLM_RANK`, `TF_GLM_WORLD` and `NCCL_COMM_ID`; other ranked families use
-their supported `--tp` options. [Gemma 4](CHANGELOG.md#114) 12B and 31B MLX checkpoints have served on a GB10 too.
+their supported `--tp` options. Ranks on more than one host need `TF_RANK_SECRET_FILE` set to the same owner-only
+key file on each ([SECURITY.md](SECURITY.md#ranks-on-more-than-one-host)). [Gemma 4](CHANGELOG.md#114) 12B and 31B MLX checkpoints have served on a GB10 too.
 The largest recorded CUDA server is GLM on three GB10s; GLM refuses more than 16 ranks and `--tp` offers only
 1, 2, 4 or 8, so no native family serves 32 GPUs as one server and no run beyond three is recorded.
 
@@ -210,7 +212,7 @@ Qwen4 has synthetic gates only.
 On a GB10 arm64 host (an x86_64 host uses `linux-x86_64` in the same commands):
 
 ```sh
-V=1.3.3
+V=1.3.8
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-linux-aarch64.tar.gz
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-linux-aarch64.tar.gz.sha256
 sha256sum -c tensorfold-$V-linux-aarch64.tar.gz.sha256
@@ -261,7 +263,8 @@ zig build -Dgpu=spark -Dnvcc=/usr/local/cuda/bin/nvcc            # zig-out/nativ
 zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/core/bin/hipcc          # zig-out/native-hip/bin/tensorfold-native
 ```
 
-- `-Dgpu`: `sm_80`, `sm_86`, `sm_89`, `sm_120`, `sm_121`, `spark` (GB10, sm_121), or an exact HIP architecture from `zig/src/hip/caps.zig`. It replaces `-Dsm`, `-Dhip` and `-Dhip-arch`.
+- `-Dgpu`: `sm_80`, `sm_86`, `sm_89`, `sm_110`, `sm_120`, `sm_121`, `spark` (GB10, sm_121), or an exact HIP architecture from `zig/src/hip/caps.zig`. It replaces `-Dsm`, `-Dhip` and `-Dhip-arch`.
+- `sm_110` serves Qwen3.8-27B text on one Thor GPU with BF16 KV and DFlash2. Its checkpoint formats are MLX affine 4-bit/group-64 and the NVIDIA ModelOpt NVFP4 export.
 - `sm_89` builds, but the release set (sm_80, 86, 120, 121) holds no image qualified on it.
 - The server refuses a GPU of another architecture at startup and names the `-Dgpu` that fits it (HIP already refuses one at device open).
 - CUDA needs `-Dnvcc`, or `-Dfatbins` with prebuilt images; each prebuilt image must hold exactly the one SASS profile its kernel needs on that GPU. `-Dstrip=false` keeps debug info.
@@ -469,11 +472,19 @@ After a memory refusal, reduce the context or reply limit, or choose a smaller q
 `--learn` writes a shared prompt state to disk only while the disk keeps `--learn-min-free-gib` free, 4 GiB by default.
 Below that, learning pauses with a log line and serving goes on; a refused write is tried again after 1 to 60 seconds, sooner when space comes back.
 Each learned file carries a checksum over its header and contents, so a damaged, truncated or older file is refused and learned again.
-`--prompt-cache-disk DIR` writes every kept prompt state behind to that directory, while the engine idles,
-and a SIGTERM stop writes what waits within 20 seconds. It is equivalent to `--learn-conversations --learn-dir DIR`;
+`--prompt-cache-disk DIR` writes kept prompt states to that directory; most families write while idle.
+A SIGTERM stop writes what waits within 20 seconds. It is equivalent to `--learn-conversations --learn-dir DIR`;
 the old flags remain supported, and `--learn-conversations` alone keeps its existing default directory.
 Use either spelling: combining `--prompt-cache-disk` with `--learn-dir` or `--learn-conversations` is refused.
 The startup line names the disk directory and the device budget when the engine reports one.
+GLM on Metal stages every resident keep, including each planned mark, before its borrowed MLA rows can be reused.
+It does so whatever `--spill-gib` is set to: with `--spill-gib`, those keeps are staged when kept, not at eviction.
+That moves the gather and its GPU wait into the request path.
+A busy staging permit waits and retries; an image larger than the permit finishes through the chunk writer there.
+The log names `StagingBusy` when a keep waits, or `StagingFull` when it streams bounded pieces.
+Other admission or copy failures are named in the log; that keep remains in RAM only, without an automatic retry.
+The synchronous writer finishes at keep; otherwise an owned staged image publishes in the background.
+More marks can write more bytes per turn and consume the daily budget sooner; inspect the disk log's byte counts.
 Stop a server with SIGTERM, not SIGKILL, so its last turn is kept.
 `--learn-daily-gib` caps those writes a day (32 GiB by default); `DELETE /v1/imprint` forgets one model's conversation states.
 

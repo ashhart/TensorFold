@@ -1,6 +1,7 @@
 """Real Zig build graphs must include new host checks and keep reviewed external requirements outside CI."""
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,12 +16,13 @@ EXCLUDED = (
     "check-release-paths",
     "test-startup-states-timing",
     "test-imprint-ops-timing",
+    "test-host-draw-timing",
 )
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "test-host is a native Linux CI aggregate")
 class HostTestGraphTests(unittest.TestCase):
-    ASSIGN = '        if (shardFor(name) == 0) shard_a.dependOn(step) else shard_b.dependOn(step);'
+    ASSIGN = '        if (shardForStep(step, name, &reach_a, &reach_b) == 0) shard_a.dependOn(step) else shard_b.dependOn(step);'
     def setUp(self):
         self.zig = os.environ.get("ZIG") or shutil.which("zig")
         if not self.zig:
@@ -70,6 +72,10 @@ pub fn build(b: *std.Build) void {
     b.step("check-new-host", "compile only").dependOn(&check.step);''')
         self.assert_failed_with(result, "new compile check reached")
 
+    def test_fixture_gates_are_the_reviewed_exclusions(self):
+        block = POLICY.read_text().split("const exclusions = [_]Exclusion{", 1)[1].split("};", 1)[0]
+        self.assertEqual(sorted(EXCLUDED), sorted(re.findall(r'\.name = "([^"]+)"', block)))
+
     def test_reviewed_external_requirements_are_not_executed(self):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -97,7 +103,7 @@ pub fn build(b: *std.Build) void {
     def test_cross_target_does_not_acquire_a_native_host_aggregate(self):
         result = self.build(args=["--help", "-Dtarget=x86_64-windows-gnu"])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("test-host", result.stdout)
+        self.assertNotRegex(result.stdout, r"(?m)^\s+test-host\s")
 
     def test_new_named_host_test_is_in_exactly_one_shard(self):
         extra = '    b.step("test-new-host", "new host test").dependOn(&b.addFail("new host test reached").step);'
@@ -120,6 +126,17 @@ pub fn build(b: *std.Build) void {
         result = self.build(extra=extra)
         self.assert_failed_with(result, "check test-orphan is in neither shard")
         self.assertNotIn("orphan reached", result.stdout + result.stderr)
+
+    def test_child_of_pinned_aggregate_stays_in_same_shard(self):
+        extra = (
+            '    const child = b.step("test-child-in-b", "child check");\n'
+            '    child.dependOn(&b.addFail("child reached").step);\n'
+            '    b.step("test-host-ci-linux-host", "pinned a").dependOn(child);\n'
+        )
+        a = self.build(extra=extra, args=["test-host-a", "--summary", "all"])
+        b = self.build(extra=extra, args=["test-host-b", "--summary", "all"])
+        self.assertIn("child reached", a.stdout + a.stderr)
+        self.assertNotIn("child reached", b.stdout + b.stderr)
 
     def test_test_host_runs_the_union_of_both_shards(self):
         extra = (

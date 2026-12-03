@@ -58,6 +58,9 @@ pub const Model = struct {
     close: *const fn (ptr: *anyopaque) void,
     /// image input (the lanes' Info.vision); null: text only
     vision: ?api.Vision = null,
+    draft_kv: ?api.DraftKv = null,
+    /// the device and weights a stored cost table is specific to (0: none named)
+    calib_id: u64 = 0,
     /// the calibration knobs (null: TF_DSV41_CALIB / _DIR / _FILE and HOME, as read at open)
     calib: ?calib_env.Knobs = null,
     /// the draft trees' knobs (null: TF_DSV41_TREE / _DUP_MS / _ROWS, as read at open)
@@ -131,7 +134,7 @@ pub const Served = struct {
         const window: u64 = @intCast(@min(context orelse limit, limit));
         // draft pricing: the cached calibration and depth knobs (TF_DSV41_CALIB=measure: timed now, stored)
         const knobs = backend.calib orelse calib_env.Knobs.fromEnv();
-        const want: calib_env.Shape = .{ .slots = backend.slots, .world = backend.world, .dspark = dspark_on, .context = window };
+        const want: calib_env.Shape = .{ .slots = backend.slots, .world = backend.world, .dspark = dspark_on, .context = window, .id = backend.calib_id };
         var cal = try calib_env.load(gpa, io, knobs, want, 64);
         defer if (cal.path) |p| gpa.free(p);
         if (cal.source == .measure) {
@@ -171,7 +174,7 @@ pub const Served = struct {
         s.clock = .{ .io = io };
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
-        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .lanes = backend.slots, .context_window = @intCast(window), .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share });
+        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .draft_kv = backend.draft_kv, .lanes = backend.slots, .context_window = @intCast(window), .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share });
         applyShare(&s.host, backend);
         if (backend.steps) std.log.info("dsv41 prompts: {d} rows a step between the other streams' rounds, prompts {d:.2} of wall time beside replies", .{ backend.prefill_step, s.host.share.p });
         s.host.info_.draft_sources = draftSources(dspark_on, s.cfg.max_copy > 0);

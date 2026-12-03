@@ -5,10 +5,20 @@ For opt-in phase timings from native entry to the first completed reply, see the
 The native engine serves `TensorFold/Qwen3.8-27B-MLX-4bit` on Metal, qualified on M5 Max and M3 Ultra, from
 `zig/src/families/qwen27/`. It drafts with DFlash2 (`zig/src/families/qwen27/dflash/`) when `--drafter` names
 the drafter, or by itself when the cache holds `z-lab/Qwen3.8-27B-DFlash2`; `--drafter none` serves without it.
+The model's MTP head drafts with `--mtp-drafts` on M1 to M4 (below); without a drafter or the MTP head it decodes
+plain.
 On CUDA the native engine serves the MLX affine checkpoints (2, 3,
 4, 5, 6 and 8 bits in groups of 64) from `zig/src/families/qwen3_5/cuda_*.zig`, with DFlash2 drafts and
 `--kv-cache fp8`. It also reads ModelOpt NVFP4 and FP8 exports, and turboderp's EXL3 packs (`mul1` codebook) with
 DFlash2 drafts through the shared EXL3 module, on one GPU.
+
+For EXL3 and ModelOpt or compressed-tensors NVFP4 checkpoints (including Unsloth exports),
+the default `auto` policy keeps the BF16 input embedding on the GPU when the one-stream estimate of weight, scratch,
+ModelOpt workspace, and selected DFlash2 or MTP drafter memory fits, and maps it to pinned host RAM when estimated
+device room is short. This is a residency heuristic, not a guarantee that the full startup, optional features, or
+concurrent streams will fit. `device` forces GPU residency; `host` forces mapped host residency on a discrete GPU,
+useful when maximizing context or parallel streams. Explicit `host` requires pinned system RAM and is unavailable on
+integrated GPUs. Explicitly setting any residency mode is rejected for other checkpoint formats.
 
 The Metal dense loader reads aligned hidden, intermediate, layer and head counts from `config.json`.
 It retains the existing attention/DeltaNet head layouts and layer schedule. The untied 9B geometry
@@ -81,6 +91,9 @@ Larger or unbounded cuts keep the general draw. Sampling time has its own pass-p
 On Metal, M5 prompt passes request 2,048 rows when no other request is decoding. The dense 27B and 9B default
 frame follows the attention geometry at model load and serving. The qualified shared-prefix path keeps the
 512-row default before M5; `TF_QWEN27_SHARED_PREFIX=0` on those chips uses a 128-row frame for its 128-row passes.
+M1-M4 solo prompt chains take that frame's rows when the prompt attention kernels build, otherwise they keep
+128-row passes. Decoded spans, trees and verifies keep their 128-row limit before M5; a live decoder caps the
+next prompt chunk at 128 rows before M5, or 512 with tensor units.
 Valid `TF_PROMPT_ROWS` values and a caller's explicit row count remain unchanged, as do M5 and routed defaults.
 Less unused scratch on the unshared path may let a tight startup fit or admit more streams.
 The larger frame must fit the configured context and all streams beside loaded weights and the 8 GiB
@@ -113,6 +126,19 @@ DeltaNet step is three dispatches a layer rather than five: `tf_delta_gdn_pre_st
 window into its history as it reads it, so the commit and publication kernels go, and spreads a 128-wide head over
 four simdgroups (each lane's squares still summed in order); 1.19 ms a token where 1.75 (`QWEN27_STEPCHECK` checks
 the state, history and logits bytes against the general path).
+
+## MTP drafts on M1 to M4
+
+`--mtp-drafts N` drafts up to N tokens a round (at most 15) with Qwen3.8-27B's MTP head, through the lane core's
+drafter as on CUDA, so every stream of a shared round drafts. `--mtp-confidence F` (0 to 1) stops a chain where its
+cumulative chance falls below F, and needs `--mtp-drafts`. The head is read from `mtp-4bit.safetensors` beside the
+checkpoint (MLX affine 4-bit, groups of 64, norms stored as 1 + w); no head file is published yet, so it is built
+from the release's `mtp.*` weights and placed there by hand. The flags are off by default, refused with `--drafter`,
+with `TF_QWEN27_METAL_KV_PAGES=1` and on an M5, and replies are byte-equal to `"draft": false`.
+
+```bash
+tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --mtp-drafts 3 --name bench
+```
 
 ## GGUF host adapter
 
@@ -225,12 +251,25 @@ tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --name bench
 DFlash2 is used automatically once pulled. On MLX, `--drafter none` disables that draft model;
 `--no-drafts` disables all drafts on either backend. On CUDA, `--drafter` can name DFlash2 or a compatible
 checkpoint with MTP weights; use `--no-drafts` to disable all drafts.
-The HIP engine runs no DFlash2 drafter yet: `serve --drafter` is refused before the engine opens the GPU or
-loads any weights. Refusing DFlash2 does not turn off the engine's own drafts: the model's MTP head where the
+On HIP, `serve --drafter DIR` runs the DFlash2 drafter over the dense checkpoints: the target taps the
+drafter's layers into a ring beside each stream's caches, budgeted before the streams are sized, and the
+drafter's chains reach the round loop through the lane core's drafter wrapper. It runs on one rank at 4 bits:
+`--drafter` with `--tp` above 1 and `--drafter-bits 0` are refused before any load, and the other HIP families
+(the sparse `qwen3_5_moe` among them) refuse `--drafter` by name, as BF16 checkpoints do: the engine times no
+BF16 windows to price the drafter's rounds. Prompts reach the drafter whole, as their prompt pass ends.
+A hold runs only its deepest stream's drafts and the pending row, not the whole block, so the round loop's price
+of a draft holds. On gfx1151 at T=0, plain to drafted decode: one stream 14.4 to 34.8 tok/s (code) and 14.8 to
+28.0 (chat); two streams 27.2 to 49.2 and 27.5 to 38.1; four streams 46.2 to 54.5 (code), while four chat streams
+decode at 44.7 drafted against 45.8 plain.
+Without `--drafter` the engine still drafts on its own: the model's MTP head where the
 checkpoint has one, and copies from the stream's own context. `TensorFold/Qwen3.8-27B-MLX-4bit` has no MTP
-head, so on HIP it drafts copies only. `--mtp-drafts 0` stops the MTP head's drafts alone; `--no-drafts` turns
-both off and decodes plain.
+head, so on HIP it then drafts copies only. `--mtp-drafts 0` stops the MTP head's drafts alone; `--no-drafts`
+turns every draft off (the drafter is not loaded) and decodes plain.
 The target verifies every proposed token against its own serial sample.
+`tf-qwen35-test check <model dir> --drafter DIR` (`zig build tf-qwen35-test -Dhip=true`) runs the HIP model checks
+with the drafter in front of the target, opened as the server opens it, so the lane checks compare drafted
+replies with serial ones (greedy and seeded), solo with together and graph with eager under the drafter; without
+`--drafter` the 27B has no draft head and skips the drafted == serial checks.
 
 ## CUDA
 
@@ -238,9 +277,11 @@ This section is the Python engine's (0.6.6). The native CUDA engine reads the ML
 NVFP4 and FP8 exports, and turboderp's EXL3 packs through the shared EXL3 module of #832; its own measurements are
 not the ones below.
 
-### Native engine on sm_110 (development build)
+### Native engine on sm_110
 
-On NVIDIA Thor (sm_110), build the native CUDA engine with `-Dsm=110`. This is a development target; `-Dgpu=sm_110` is not a product target yet. The measured path uses the MLX affine 4-bit/group-64 checkpoint, one GPU, BF16 KV and prompt activations, and the DFlash2 drafter. Text and PNG image requests were checked against `"draft": false` with greedy and seeded sampling, solo and concurrent streams, cancelled requests and resumed prompts. The device receipt belongs to the commit and checkpoint hashes recorded with the test run; it does not qualify other checkpoints or image decoders.
+Use `-Dgpu=sm_110` for the Thor product server. It serves Qwen3.8-27B text on one GPU with BF16 KV and DFlash2,
+using the MLX affine 4-bit/group-64 or NVIDIA ModelOpt NVFP4 checkpoint. The device receipt pins the revisions.
+Use `-Dsm=110` for developmental validation, where MLX text and PNG requests have been exercised.
 
 The SM110 Qwen loader refuses `--slide`, DSpine `--drafter`, `TF_DSPINE_WINDOW`, `--kv-cache fp8`, `--prompt-precision int8`, `--rope-yarn`, `TF_QWEN_KV_PAGES`, `TF_QWEN_KV_PAGES_ALL=1`, `TF_QWEN_KV_SHARE`, `TF_QWEN_REQUEST_STARTS=1`, `TF_QWEN_KV_PAGE_TEST`, `TF_QWEN_KEEP_LATE=1`, `TF_NO_TREES` and `TF_DRAFT_NODES` when they would change the default serving path. Their other-GPU behavior is unchanged. Unset or explicit off values for the `TF_QWEN_*` switches keep the default path; `TF_NO_TREES` and `TF_DRAFT_NODES` must be unset.
 
@@ -377,6 +418,23 @@ serves 147.5 and 112.0 tok/s.
 (at the `v0.6.6` tag) builds the workload and
 `tools/shared_prefix_load.py` sends it (`--concurrency`, `--mem` for the memory peak).
 
+### DSpine window on sm_120
+
+With `tencent/Qwen3.8-27B-DSpine-b16` as the `--drafter`, `TF_DSPINE_WINDOW=4096` narrows the drafter's
+sliding window from the checkpoint's 8192. It is optional, and unset keeps the checkpoint's window; replies are
+token-identical either way. The measurements below support it only for the card and workload they cover, not as
+a default:
+
+- One RTX PRO 4500 Blackwell (sm_120, 200 W) on release 1.2.9, `--context 131072 --kv-cache fp8
+  --prompt-cache-gib 0 --parallel 1`, 8 SWE-rebench OpenHands agent turns cut at about 7.6k and 14k prompt
+  tokens, 512-token cap, T=0 and T=1, thinking off and `xhigh`: DSpine against DFlash2 by geometric mean is
+  1.202 at 8192, 1.255 at 4096 and 1.241 at 2048, with equal token hashes across all boots (#2592). 4096 is the
+  best of the three overall; 2048 loses at 14k, where the prompt is longer than the window.
+- Caveat: on one RTX 5090 (sm_120, 170 SMs) with stock main `c464c9128` (1.3.6), `--kv-cache fp8 --context 32768`,
+  one stream, greedy, 27 short prompts at the checkpoint's window, DSpine against DFlash2 is +24% on tool calls,
+  +12% on code, +1% on JSON, -14% with thinking on and -19% on prose (#2592). There the gain depends on the kind
+  of text, so measure your own workload before setting the window.
+
 ### Structured output
 
 With `pip install 'tensorfold[grammar]'` (xgrammar), serving on one or two GPUs enforces `response_format` and the
@@ -482,3 +540,17 @@ Endpoint, rewind and shared states have priority within the same byte and slot c
 is published in `tensorfold:prompt_cache_states` and `tensorfold:prompt_cache_bytes`; restored tokens also count
 in `tensorfold:prompt_tokens_cached_total`. Synthetic host checks cover the two-request pattern and exact
 output. Real-model parity and TTFT for this state still need the Metal gate.
+
+### Edited histories
+
+`TF_QWEN27_MESSAGE_STARTS=1` (opt-in) keeps states at up to four of a chat request's latest message starts, the
+exact token offsets the server records for every message (#3679), and moves the rewind state back to the last user
+message's start, role header included. A later request that edits a tool result or replaces a message in that
+history then resumes from that message's start instead of re-reading the whole prompt. The starts take only room the
+cache can already promise beside the request's own endpoint: they never displace another kept state, and under
+pressure they are trimmed before the pass. The rewind state of a prompt among the last 16 with a rewind state is the
+exception: a full store evicts for it right after the endpoint, though never another conversation's rewind state, so
+a repeating client's next question with the same system prompt and tools resumes there. A growing conversation plans
+none, since its resume point already sits at the previous reply's end. Raw-token prompts carry no starts and are
+unchanged, and SenseNova-Loop checkpoints, which the same Metal host serves, keep main's plan with the switch on.
+Replies are token-identical to a fresh cache-off pass, greedy and seeded, with and without DFlash2 (#3617).

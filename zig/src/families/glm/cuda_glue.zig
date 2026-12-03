@@ -19,6 +19,13 @@ pub const Set = struct {
     dsel: bool = false,
     /// A decode window's index scores on glm_index_scores (TF_GLM_DSCORES; null keeps tf_glm_scores).
     dscore: ?*const index_mod.Kernels = null,
+    /// Full GLM-5.3's roped latent rows (576): cuda.mla's absorb, rope and 16-head chunk tiles; GLM-5.3-Flash: none.
+    mla: ?*const cuda.mla.Mla = null,
+    /// TFQ3 (3/4/5-bit 2D-FWHT) dense matmul kernels when loaded for a TFQ3 checkpoint.
+    tfq3: ?*const cuda.tfq3.Kernels = null,
+    /// TFQ5 (1.5..5.0 bpw Gaussian Trellis) dense matmul kernels when loaded for a TFQ5 checkpoint.
+    tfq5: ?*const cuda.tfq5.Kernels = null,
+    tfq5_prefill: cuda.tfq5.PrefillKind = .fp16,
 };
 
 /// A hidden-size norm's weight: bf16, or float32 (FP4-Local's) read as float32 by the _f32w kernels.
@@ -29,12 +36,18 @@ pub const Kernels = struct {
     rmsnorm_4096: cuda.Function,
     rmsnorm_1536: cuda.Function,
     rmsnorm_512: cuda.Function,
+    rmsnorm_6144: cuda.Function, // full GLM-5.3's hidden size
+    rmsnorm_2048: cuda.Function, // and its q_lora
     rmsnorm_4096_f32w: cuda.Function,
     residual_add: cuda.Function,
+    residual_add_own: cuda.Function, // full GLM-5.3's under split prefill (#4510)
     stream_mean: cuda.Function,
     rank_sum: cuda.Function,
     hc_post: cuda.Function,
+    hc_post_own: cuda.Function,
     combine: cuda.Function,
+    combine_tail: cuda.Function,
+    combine_shared: cuda.Function,
     slice_sum: cuda.Function,
     top1: cuda.Function,
     top1_sums: cuda.Function,
@@ -118,6 +131,8 @@ pub fn rmsnorm(set: Set, stream: cuda.Stream, x: u64, x_stride: usize, w: u64, o
         4096 => .{ set.glue.rmsnorm_4096, 8 },
         1536 => .{ set.glue.rmsnorm_1536, 4 },
         512 => .{ set.glue.rmsnorm_512, 4 },
+        6144 => .{ set.glue.rmsnorm_6144, 8 },
+        2048 => .{ set.glue.rmsnorm_2048, 4 },
         else => return error.NoRmsnormWidth,
     };
     var a: cuda.Args = .{};
@@ -189,11 +204,11 @@ pub fn router(set: Set, stream: cuda.Stream, x: u64, x_stride: usize, w: u64, ou
     try sliceSum(set, stream, part, out, m * ne, router_ks, true);
 }
 
-/// glue.select: top_k by sigmoid + bias (lower id on ties), normed if `norm`, times `scale`, then the shared expert.
-pub fn select(set: Set, stream: cuda.Stream, logits: u64, bias: u64, pick: u64, wts: u64, rows: usize, top_k: usize, experts: usize, scale: f32, norm: bool) !void {
+/// glue.select: top_k by sigmoid + bias (lower id on ties), normed, times `scale`, then shared; `flat`: [rows][top_k].
+pub fn select(set: Set, stream: cuda.Stream, logits: u64, bias: u64, pick: u64, wts: u64, rows: usize, top_k: usize, experts: usize, scale: f32, norm: bool, flat: ?u64) !void {
     if (experts > 512 or top_k >= 32) return error.TopkTooWide;
     var a: cuda.Args = .{};
-    inline for (.{ logits, bias, pick, wts, scale, cint(experts), cint(top_k), @as(c_int, @intFromBool(norm)) }) |v| a.add(v);
+    inline for (.{ logits, bias, pick, wts, scale, cint(experts), cint(top_k), @as(c_int, @intFromBool(norm)), flat orelse @as(u64, 0) }) |v| a.add(v);
     try cuda_pdl.launch(set.glue.topk, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 32 } }, stream, &a);
 }
 
@@ -202,6 +217,20 @@ pub fn combine(set: Set, stream: cuda.Stream, y: u64, y_f32: bool, wts: u64, out
     var a: cuda.Args = .{};
     inline for (.{ y, @as(c_int, @intFromBool(y_f32)), wts, out, i64of(d), cint(slots) }) |v| a.add(v);
     try rows8Launch(set.glue.combine, stream, &a, rows, d, .{ y, out });
+}
+
+/// glue.combine with the last slot apart: y fp32 [rows][slots - 1][d], tail fp32 [rows][d]; combine's bytes.
+pub fn combineTail(set: Set, stream: cuda.Stream, y: u64, tail: u64, wts: u64, out: u64, rows: usize, d: usize, slots: usize) !void {
+    var a: cuda.Args = .{};
+    inline for (.{ y, tail, wts, out, i64of(d), cint(slots) }) |v| a.add(v);
+    try rows8Launch(set.glue.combine_tail, stream, &a, rows, d, .{ y, tail, out });
+}
+
+/// The logical shared slot is separate; routed rows retain [slots][d], including the unused last column.
+pub fn combineShared(set: Set, stream: cuda.Stream, y: u64, shared: u64, wts: u64, out: u64, rows: usize, d: usize, slots: usize) !void {
+    var a: cuda.Args = .{};
+    inline for (.{ y, shared, wts, out, i64of(d), cint(slots) }) |v| a.add(v);
+    try rows8Launch(set.glue.combine_shared, stream, &a, rows, d, .{ y, shared, out });
 }
 
 /// K blocks of the hyper-connection mixing dots (glue.HC_BLOCKS): fixed by the shape, like the router's slices.
@@ -241,6 +270,14 @@ pub fn hcPost(set: Set, stream: cuda.Stream, x: u64, xout: u64, g: u64, post: u6
     try rows8Launch(set.glue.hc_post, stream, &a, rows, d, .{ x, xout, g });
 }
 
+/// Split prefill's hc_post: rank me reads own in place instead of its unused slot in gathered g.
+pub fn hcPostOwn(set: Set, stream: cuda.Stream, x: u64, xout: u64, g: u64, post: u64, comb: u64, rows: usize, d: usize, s: usize, world: usize, own: u64, me: usize) !void {
+    if (s != 4) return error.StreamsNotFour;
+    var a: cuda.Args = .{};
+    inline for (.{ x, xout, g, post, comb, i64of(rows * d), i64of(d), cint(world), own, cint(me) }) |v| a.add(v);
+    try rows8Launch(set.glue.hc_post_own, stream, &a, rows, d, .{ x, xout, own, g });
+}
+
 /// glue.rank_sum: out bf16 = partials summed rank 0 first, `me`'s from `own`, others' from `peers` in rank order.
 pub fn rankSum(set: Set, stream: cuda.Stream, own: u64, peers: u64, peer_stride: usize, out: u64, me: usize, rows: usize, d: usize, world: usize) !void {
     var a: cuda.Args = .{};
@@ -253,6 +290,13 @@ pub fn residualAdd(set: Set, stream: cuda.Stream, x: u64, xout: u64, g: u64, row
     var a: cuda.Args = .{};
     inline for (.{ x, xout, g, i64of(rows * d), i64of(d), cint(world) }) |v| a.add(v);
     try rows8Launch(set.glue.residual_add, stream, &a, rows, d, .{ x, xout, g });
+}
+
+/// Split prefill's residualAdd: rank me reads own in place instead of its unused slot in gathered g.
+pub fn residualAddOwn(set: Set, stream: cuda.Stream, x: u64, xout: u64, g: u64, rows: usize, d: usize, world: usize, own: u64, me: usize) !void {
+    var a: cuda.Args = .{};
+    inline for (.{ x, xout, g, i64of(rows * d), i64of(d), cint(world), own, cint(me) }) |v| a.add(v);
+    try rows8Launch(set.glue.residual_add_own, stream, &a, rows, d, .{ x, xout, own, g });
 }
 
 /// glue.stream_mean: out [rows][d] = bf16 of the s streams' mean (the final collapse).

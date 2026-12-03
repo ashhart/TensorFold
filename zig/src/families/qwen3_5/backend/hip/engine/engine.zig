@@ -19,6 +19,7 @@ const scratch = @import("scratch.zig");
 const mtp = @import("mtp.zig");
 const admission = hip.admission;
 const prefix = @import("prefix.zig");
+const prompt_poll = @import("prompt_poll.zig");
 const plan = @import("../forward/plan.zig");
 const config = @import("../../../weights/config.zig");
 const table = @import("../../../weights/table.zig");
@@ -66,20 +67,22 @@ fn gib(bytes: usize) f64 {
     return @as(f64, @floatFromInt(bytes)) / (1 << 30);
 }
 
-/// The checkpoint's device bytes, near enough to refuse before reading: bf16 text, doubled when `chat` widens it.
+/// The checkpoint's device bytes, near enough to refuse before reading: a ModelOpt one's own, or bf16 text.
 fn checkpointBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, chat: bool) !u64 {
     var c = try config.Config.read(gpa, io, dir);
     defer c.deinit();
+    // a ModelOpt checkpoint keeps its codes as stored and widens its group tables: count what the device holds
+    if (c.modelopt) return table.deviceBytesAt(gpa, io, dir);
     if (c.quant != .bf16) return admission.weightBytes(io, dir);
-    const bf16 = try table.textBytes(gpa, io, dir);
+    const bf16 = try table.textBytes(gpa, io, dir, c.spec.mtp_layers);
     return if (chat) 2 * bf16 else bf16;
 }
 
-/// A bf16 checkpoint served for chat (chatBf16): its projections run widened, on the row-invariant dense kernels.
-fn chatCheckpoint(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
-    var c = config.Config.read(gpa, io, dir) catch return false;
+/// What the checkpoint's config says about serving it: chat widening (chatBf16), and ModelOpt's own products.
+fn shape(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) struct { chat: bool, modelopt: bool } {
+    var c = config.Config.read(gpa, io, dir) catch return .{ .chat = false, .modelopt = false };
     defer c.deinit();
-    return c.quant == .bf16 and chatBf16(gpa, io, dir);
+    return .{ .chat = c.quant == .bf16 and chatBf16(gpa, io, dir), .modelopt = c.modelopt };
 }
 
 /// Whether a bf16 checkpoint serves chat: an image tower the engine reads and no joint_head_config.json (Clef's).
@@ -113,10 +116,13 @@ pub const Engine = struct {
     pub const Rows = lane_round.Rows;
 
     gpa: std.mem.Allocator,
+    /// A ModelOpt checkpoint: its text layers decode in flight, its vision tower reads dense.
+    modelopt: bool = false,
     driver: hip.Runtime,
     ctx: hip.Context,
     lib: hip.Launcher,
     stream: hip.Stream,
+    edge_events: [2]hip.Event = undefined, // a polled prompt pass's layer edges (Poll)
     weights: weights.Model,
     bridge: *bridge.Bridge,
     o: Options,
@@ -156,11 +162,12 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         e.gpa = gpa;
-        // --vision on a checkpoint without a tower serves text, as before; an unreadable tower still refuses at open
-        const seen: @FieldType(Options, "vision") = if (o.vision == null) null else if (vision.Vision.config(gpa, io, dir)) |_| o.vision else |err| switch (err) {
-            error.NoQwenVision => null,
+        // --vision on a checkpoint without a tower refuses by name (core's gate); an unreadable tower refuses too
+        const tower = if (o.vision == null) false else if (vision.Vision.config(gpa, io, dir)) |_| true else |err| switch (err) {
+            error.NoQwenVision => false,
             else => return err,
         };
+        const seen: @FieldType(Options, "vision") = if (try @import("engine_api").visionGate(o.vision != null, tower)) o.vision else null;
         e.o = o;
         e.o.prompt_rows = @max(o.prompt_rows, o.cut_rows); // a test's cut is one piece: the prompts arena holds it
         e.o.vision = seen;
@@ -186,6 +193,10 @@ pub const Engine = struct {
         if (seen != null and e.act != .bf16) return error.VisionRequiresBf16;
         e.stream = try hip.Stream.init(&e.driver);
         errdefer e.stream.deinit();
+        e.edge_events[0] = try hip.Event.init(&e.driver, false);
+        errdefer e.edge_events[0].deinit();
+        e.edge_events[1] = try hip.Event.init(&e.driver, false);
+        errdefer e.edge_events[1].deinit();
         const group: ?slicing.Rank = if (o.world > 1) .{ .rank = o.rank, .world = o.world } else null;
         // RCCL's init waits for every rank: none enters it unless every rank got this far
         _ = try steps.done(.{ 0, 0 }, .first);
@@ -193,23 +204,30 @@ pub const Engine = struct {
         errdefer if (group != null) e.comm.close();
         _ = try steps.done(.{ 0, 0 }, .first);
         // a chat checkpoint's drafted and concurrent rounds equal its solo ones: rocBLAS products vary with rows
-        const chat = chatCheckpoint(gpa, io, dir);
+        const ckpt = shape(gpa, io, dir);
+        const chat = ckpt.chat;
+        e.modelopt = ckpt.modelopt;
         if (o.preflight) |pf| {
             // a rank loads its share of the checkpoint, near enough to refuse before reading it
             pf.* = .{ .pool = try e.budget(io), .held = hip.usage(false).device, .weights = try checkpointBytes(gpa, io, dir, chat) / o.world };
             if (seen) |limits| pf.weights += try vision.Vision.bytes(try vision.Vision.config(gpa, io, dir), limits);
             if (pf.weights > pf.pool.room(pf.held)) return error.WeightsDoNotFit;
         }
+        // a ModelOpt checkpoint's own products: bf16 activations and one rank, refused before its shards are read
+        if (e.modelopt and (e.act != .bf16 or o.world > 1)) {
+            std.log.err("a ModelOpt checkpoint needs bf16 activations on one rank", .{});
+            return error.UnsupportedQuantization;
+        }
         _ = try steps.done(.{ 0, 0 }, .first);
         e.weights = try weights.Model.loadRankWith(gpa, io, &e.driver, dir, group, chat);
         errdefer e.weights.deinit();
-        if (e.plain() or chat) {
-            // a bf16 checkpoint's products (rocBLAS, or widened for chat): one rank, not qualified under graphs
-            if (e.act != .bf16) {
+        if (e.plain() or chat or e.modelopt) {
+            // bf16 products (rocBLAS, or the dense kernels a ModelOpt or chat checkpoint reads): no graphs
+            if ((e.plain() or chat) and e.act != .bf16) {
                 std.log.err("a bf16 checkpoint needs bf16 activations; this GPU computes in fp16", .{});
                 return error.UnsupportedQuantization;
             }
-            if (o.world > 1) {
+            if ((e.plain() or chat) and o.world > 1) {
                 std.log.err("a bf16 checkpoint runs on one rank", .{});
                 return error.UnsupportedQuantization;
             }
@@ -260,6 +278,7 @@ pub const Engine = struct {
         errdefer e.pool.deinit();
         e.round = try lane_round.State.init(e);
         errdefer e.round.deinit(e);
+        // rocBLAS serves an unquantized checkpoint's projections alone: a ModelOpt one reads dense
         if (e.plain()) {
             e.workspace = try hip.DeviceBuffer.alloc(&e.driver, hip.blas.workspace_bytes);
             e.blas = hip.blas.Blas.open(e.stream) catch |err| {
@@ -294,7 +313,10 @@ pub const Engine = struct {
 
     /// The checkpoint's projections are BF16 as stored (an unquantized HF checkpoint): rocBLAS runs them.
     pub fn plain(e: *const Engine) bool {
-        return e.weights.embed == .bf16;
+        return switch (e.weights.embed) {
+            .core => |d| std.meta.activeTag(d) == .bf16,
+            .nvfp4, .fp8 => false,
+        };
     }
 
     fn closeBlas(e: *Engine) void {
@@ -303,6 +325,17 @@ pub const Engine = struct {
             e.workspace.free();
         }
         e.blas = null;
+    }
+
+    /// Rows a prompt pass takes through a layer at once (every rank the same: `prompt_rows.step`).
+    pub fn stepRows(e: *const Engine) usize {
+        return @import("prompt_rows.zig").step(e.o.prompt_rows, e.o.policy);
+    }
+
+    /// The share of `sizeBytes` that grows with the prompt rows: the prompts arena and the ids a pass uploads.
+    pub fn promptBytes(e: *Engine, capacity: usize) !usize {
+        const prompt_rows = @min(e.o.prompt_rows, capacity);
+        return try scratch.prompts(e, prompt_rows, capacity) + prompt_rows * 4;
     }
 
     /// Device bytes `size(capacity, pool_pages)` would allocate with `rows` rows a forward: what admission weighs.
@@ -374,6 +407,7 @@ pub const Engine = struct {
         if (e.rope) |*k| k.deinit();
         e.bridge.deinit();
         e.weights.deinit();
+        for (&e.edge_events) |*ev| ev.deinit();
         e.stream.deinit();
         e.lib.unload();
         if (e.o.world > 1) e.comm.close();
@@ -468,26 +502,14 @@ pub const Engine = struct {
         return .{ .ptr = whole, .kind = slice.kind };
     }
 
-    /// Asked after each layer of a long prompt (the stream is idle then): true ends the pass with `error.Cancelled`.
-    pub const Cancel = @import("lanes").stream.CancelCheck;
+    /// Asked at a long prompt's layer edges once the layer before is done: true drains, then `error.Cancelled`.
+    pub const Cancel = prompt_poll.Cancel;
 
-    const Poll = struct {
-        stream: hip.Stream,
-        cancel: Cancel,
-
-        fn layer(ctx: *anyopaque, _: usize, _: hip.ops.Tensor, _: usize) anyerror!void {
-            const p: *Poll = @ptrCast(@alignCast(ctx));
-            try p.stream.synchronize();
-            try @import("hip_serve").cancel.poll(p.cancel);
-        }
-    };
+    const Poll = prompt_poll.Poll;
 
     /// The pass over `len` rows polling the cancel after each layer; null where it cannot stop (a short prompt, or tp).
     fn poll(e: *Engine, cancel: ?Cancel, len: usize, p: *Poll) ?fwd.Trace {
-        const c = cancel orelse return null;
-        if (!prefix.pollsLayers(e.o.world, len)) return null;
-        p.* = .{ .stream = e.stream, .cancel = c };
-        return .{ .ctx = p, .layer = Poll.layer, .reads = false };
+        return prompt_poll.trace(e.o.world, e.stream, e.edge_events, cancel, len, p);
     }
 
     /// What each prompt pass reads of its final rows: a cut none, the prompt's last chunk its last row, a readout all.
@@ -517,7 +539,7 @@ pub const Engine = struct {
         for (ids) |t| if (t >= e.model().spec.vocab) return error.InvalidQwenToken; // no kernel bounds an id
         try e.ids_dev.uploadAsync(0, e.ids.view(0, 4 * ids.len), e.stream);
         var p: Poll = undefined;
-        const rows = try fwd.spanFor(e.ops(&e.prompts), e.model(), caches, e.ids_dev.base(), end - pos0, pos0, e.poll(cancel, end - pos0, &p), reads);
+        const rows = try fwd.spanFor(e.ops(&e.prompts), e.model(), caches, e.ids_dev.base(), end - pos0, pos0, e.stepRows(), e.poll(cancel, end - pos0, &p), reads);
         try e.stream.synchronize();
         return rows;
     }
@@ -536,7 +558,7 @@ pub const Engine = struct {
         const o = e.ops(&e.prompts);
         var p: Poll = undefined;
         // the last row's logits and MTP's input are read: past its keys, the last layer runs that row's tile
-        const kept = try fwd.spanFor(o, m, caches, e.ids_dev.base(), len, pos0, e.poll(cancel, len, &p), passes.prefill);
+        const kept = try fwd.spanFor(o, m, caches, e.ids_dev.base(), len, pos0, e.stepRows(), e.poll(cancel, len, &p), passes.prefill);
         const row = kept.row(len - 1, m.spec.hidden);
         if (last) |b| try hip.raw.copy(b, 0, row.ptr, m.spec.hidden * m.act.size(), e.stream.handle);
         var token: [1]u32 = undefined;

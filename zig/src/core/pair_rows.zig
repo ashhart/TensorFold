@@ -4,9 +4,9 @@ const platform = @import("sys");
 const mtl = @import("metal");
 const fabric = @import("fabric");
 const sources = @import("kernel_sources");
-const settings = @import("../families/flashnext/tp_settings.zig");
+const settings = @import("tp_settings.zig");
 const Fence = @import("fence.zig").Fence;
-const Owner = @import("../families/flashnext/owned.zig").Owner;
+const Owner = @import("owned.zig").Owner;
 const pair_layout = @import("pair_rows_layout.zig");
 const pair_loopback = @import("pair_rows_loopback.zig");
 
@@ -61,6 +61,10 @@ const cmd_ack_timeout_ms: u64 = 60_000;
 
 /// How long either rank waits for the other's ready word: a cold 27B load on the far Mac, five minutes at most.
 const ready_timeout_ms: u64 = 300_000;
+
+/// The service thread beats this often; a peer that beat and is then silent 60 beats is gone or wedged.
+const beat_ms: u64 = 1_000;
+pub const peer_silent_ms: u64 = 60_000;
 
 /// The close's last flush: microseconds when the peer is there, and never the library's whole timeout when it is gone.
 const last_flush_ns: u64 = 2 * std.time.ns_per_s;
@@ -121,6 +125,8 @@ pub const Pair = struct {
     cmd: u64 = 0,
     /// Beats this Mac's watchdog has signalled to the peer: its counter for the peer's silence check.
     beats: u64 = 0,
+    /// How long a beating peer may go silent in rank 1's command wait (tests shorten it).
+    silent_ms: u64 = peer_silent_ms,
     /// The GPU objects this pair holds: released in `deinit`, the window's buffer before the memory behind it.
     owned: Owner(mtl) = .{},
     /// The allocator `init` was given: `bytes`, the settings arena and this struct go back to it.
@@ -356,7 +362,7 @@ pub const Pair = struct {
     /// Rank 1: rank 0's next command's words into `out` and its kind; null once rank 0 is done or this Mac stops.
     pub fn next(p: *Pair, gpa: std.mem.Allocator, out: *std.ArrayList(u32)) !?u32 {
         raise();
-        p.reach(p.l.flags() + CMD_FLAG, p.cmd + 1, 0) catch |err| return if (err == error.PairStopped) null else err;
+        p.reach(p.l.flags() + CMD_FLAG, p.cmd + 1, 0) catch |err| return if (err == error.PairStopped) null else err; // idle as long as rank 0 beats
         p.cmd += 1;
         const in = p.l.cmdIn();
         const head: *const [2]u32 = @ptrCast(@alignCast(p.win.ptr + in));
@@ -379,14 +385,25 @@ pub const Pair = struct {
         p.stop.store(true, .release);
     }
 
-    /// Wait until this Mac's word at `off` is `value`: spins, then short sleeps, or fails after `limit_ms` (0: none).
+    /// Until this Mac's word at `off` is `value`: `limit_ms`, or (0) while a peer that beat still beats.
     fn reach(p: *Pair, off: usize, value: u64, limit_ms: u64) !void {
         const t0 = ticksNow();
+        var last_beat = p.heartbeats();
+        var heard = t0;
         var spins: usize = 0;
         while (@atomicLoad(u64, p.word64(off), .acquire) < value) {
             if (p.stop.load(.acquire)) return error.PairStopped;
             if (p.failed()) return error.PairLinkFailed;
-            if (limit_ms != 0 and ticksNow() -% t0 > limit_ms * ticks_per_ms) return error.PairPeerSilent;
+            const t = ticksNow();
+            if (limit_ms != 0 and t -% t0 > limit_ms * ticks_per_ms) return error.PairPeerSilent;
+            if (p.heartbeats() != last_beat) {
+                last_beat = p.heartbeats();
+                heard = t;
+            } else if (limit_ms == 0 and last_beat != 0 and t -% heard > p.silent_ms * ticks_per_ms) {
+                std.log.err("pair rank {d}: the peer's beat stopped {d} s ago (beat {d}): it is gone or its link is wedged; restart both processes", .{ p.rank, p.silent_ms / 1000, last_beat });
+                p.broken.store(true, .release);
+                return error.PairPeerSilent;
+            }
             spins += 1;
             if (spins > 200_000) sleepUs(20) else std.atomic.spinLoopHint();
         }
@@ -408,6 +425,7 @@ pub const Pair = struct {
         var x: u32 = 1;
         // Ticks after which this link is no longer cold: set at the first relay, when both ranks have just loaded.
         var cold_until: u64 = 0;
+        var beat_at: u64 = 0;
         while (!p.stop.load(.acquire)) {
             p.seam_x.store(x, .release);
             // 1. The GPU must reach the seam: sleep while idle, spin once published, fail if it never arrives.
@@ -415,6 +433,10 @@ pub const Pair = struct {
             while (p.posted.value() < @as(u64, x)) {
                 if (p.stop.load(.acquire)) return;
                 if (!reached(p.queued.load(.acquire), x)) {
+                    if (!p.failed() and (beat_at == 0 or ticksNow() -% beat_at > beat_ms * ticks_per_ms)) {
+                        beat_at = ticksNow();
+                        p.beat(); // idle: the peer's command and ready waits know this Mac is alive
+                    }
                     sleepUs(20);
                     continue;
                 }
@@ -460,4 +482,40 @@ test "the parity ring alternates and one sentinel releases every exchange" {
     try std.testing.expect(l.recv(1) == l.slot and l.recv(2) == 0 and l.send(2) == 2 * l.slot + PAGE);
     try std.testing.expectEqual(pages(stageBytes(16, 5120)), l.slot); // the 27B's 16-row prefill part, page-rounded
     try std.testing.expect(seam_failed > std.math.maxInt(u32)); // every waitFor(x) in a buffer is satisfied by it
+}
+
+/// A Pair over a plain window: its command wait only, with no link, device, events or service thread.
+fn bare(win: []u8, silent_ms: u64) Pair {
+    return .{ .rank = 1, .peer = 0, .l = .{ .slot = PAGE }, .ep = undefined, .rd = undefined, .win = win, .wbuf = undefined, .stage_pipe = undefined, .gather_pipe = undefined, .argmax_pipe = undefined, .pick_pipe = undefined, .fence = undefined, .posted = undefined, .landed = undefined, .bytes = undefined, .gpa = std.testing.allocator, .arena = undefined, .silent_ms = silent_ms };
+}
+
+test "rank 1's command wait ends by name once a beating peer goes silent, and waits on while it beats" {
+    const a = std.testing.allocator;
+    const l: Layout = .{ .slot = PAGE };
+    const words = try a.alloc(u64, l.window() / 8);
+    defer a.free(words);
+    const win = std.mem.sliceAsBytes(words);
+    var out: std.ArrayList(u32) = .empty;
+    defer out.deinit(a);
+    @memset(words, 0);
+    @atomicStore(u64, @as(*u64, @ptrCast(@alignCast(win.ptr + l.flags() + BEAT))), 3, .release);
+    var silent = bare(win, 200);
+    try std.testing.expectError(error.PairPeerSilent, silent.next(a, &out)); // main: waits forever
+    try std.testing.expect(silent.failed());
+    const Beats = struct {
+        fn run(p: *Pair) void {
+            var n: u64 = 4;
+            while (n < 204) : (n += 1) {
+                @atomicStore(u64, p.word64(p.l.flags() + BEAT), n, .release);
+                std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+            }
+            p.stopFollowing();
+        }
+    };
+    @memset(words, 0);
+    var idle = bare(win, 200);
+    const t = try std.Thread.spawn(.{}, Beats.run, .{&idle});
+    try std.testing.expectEqual(@as(?u32, null), try idle.next(a, &out));
+    t.join();
+    try std.testing.expect(!idle.failed());
 }

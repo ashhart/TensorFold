@@ -4,6 +4,7 @@ const lanes = @import("lanes");
 const CallGate = @import("engine_request_controls.zig").CallGate;
 const Structure = @import("engine_request_controls.zig").Structure;
 const Image = lanes.stream.Image;
+const Audio = lanes.stream.Audio;
 const Sampling = lanes.Sampling;
 const Penalties = lanes.Penalties;
 
@@ -15,6 +16,8 @@ pub const Stop = struct {
 
 /// A reply to decode. The request and every slice in it stay valid until its ``finished`` event.
 pub const Request = struct {
+    /// Accounts for an external request when usage collection is enabled.
+    usage: ?lanes.pocket_usage.Observer = null,
     prompt: []const u32,
     embedding: ?lanes.embedding.Batch = null,
     readout: ?*const lanes.readout.Spec = null, // an answer from the prompt's rows (Info.readouts engines only)
@@ -68,10 +71,29 @@ pub const Request = struct {
     prompt_logprobs: ?u8 = null,
     /// Images whose rows replace placeholder tokens of ``prompt``, in order; only when ``Info.vision`` is set.
     images: []const Image = &.{},
+    /// Audio clips whose rows replace placeholder tokens of ``prompt``, in order; only when ``Info.audio`` is set.
+    audios: []const Audio = &.{},
     /// The prompt as the prompt cache matches it (each image's placeholders by its content); empty: ``prompt``.
     cache_key: []const u32 = &.{},
     /// A streamed reply's tokens its client has not read yet (the server's mailbox counts them); null: not watched.
     unread: ?*const std.atomic.Value(u32) = null,
+    /// ``cache_key`` is salted (cache_salt): the lane host neither drafts from nor adds to Recall's shared record.
+    salted: bool = false,
+    /// A streamed prompt can report progress before its first token.
+    return_progress: bool = false,
+    /// The full salt id that produced `cache_key`, compared separately from its non-injective masked words.
+    cache_salt: u64 = 0,
+    /// #2349: a handover scope's private prompt store (0: the shared cache). Never falls back to the shared one.
+    scope: u64 = 0,
+    /// Folded Memory Weights v3: latest user-turn token ids for the neural gate (empty: skip memory gating).
+    memory_query: []const u32 = &.{},
+    /// Leading prompt tokens to strip when memory fires (e.g. an empty template system header).
+    memory_strip: u32 = 0,
+
+    /// The cache-tenant identity: null for an unsalted request, the exact numeric salt otherwise.
+    pub fn cacheSalt(r: *const Request) ?u64 {
+        return if (r.salted) r.cache_salt else null;
+    }
 
     /// The prompt as the prompt cache matches it: an image request's placeholders stand for their images.
     pub fn cacheKey(r: *const Request) []const u32 {

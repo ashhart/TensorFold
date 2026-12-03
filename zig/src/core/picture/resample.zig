@@ -1,4 +1,4 @@
-//! Resizes of 8-bit RGB: Keys' cubic (a = -0.5), Pillow's triangle or Lanczos-3, widened when shrinking, width first.
+//! 8-bit RGB resizes, width first: Keys' cubic (a = -0.5), Pillow's triangle or Lanczos-3 (RGBA too), wider shrinking.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -39,15 +39,21 @@ fn sinc(x: f64) f64 {
     return @sin(t) / t;
 }
 
-/// RGB rows `stride` bytes apart.
+/// Pixel rows `stride` bytes apart, `channels` bytes a pixel (3 RGB, or 4 RGBA with each channel alike).
 pub const View = struct {
     pixels: []const u8,
     width: usize,
     height: usize,
     stride: usize,
+    channels: usize = 3,
 
     pub fn of(pixels: []const u8, width: usize, height: usize) View {
         return .{ .pixels = pixels, .width = width, .height = height, .stride = width * 3 };
+    }
+
+    /// Packed rows of `channels` bytes a pixel.
+    pub fn ofChannels(pixels: []const u8, width: usize, height: usize, channels: usize) View {
+        return .{ .pixels = pixels, .width = width, .height = height, .stride = width * channels, .channels = channels };
     }
 };
 
@@ -58,7 +64,7 @@ pub fn resize(a: Allocator, kind: Kind, src: View, w: usize, h: usize) Allocator
 
 /// `resize` with `filter`'s kernel.
 pub fn resizeWith(a: Allocator, kind: Kind, filter: Filter, src: View, w: usize, h: usize) Allocator.Error![]u8 {
-    const out = try a.alloc(u8, w * h * 3);
+    const out = try a.alloc(u8, w * h * src.channels);
     errdefer a.free(out);
     try intoWith(a, kind, filter, src, w, h, out);
     return out;
@@ -71,37 +77,38 @@ pub fn into(a: Allocator, kind: Kind, src: View, w: usize, h: usize, out: []u8) 
 
 /// `into` with `filter`'s kernel.
 pub fn intoWith(a: Allocator, kind: Kind, filter: Filter, src: View, w: usize, h: usize, out: []u8) Allocator.Error!void {
-    std.debug.assert(out.len == w * h * 3);
+    const ch = src.channels;
+    std.debug.assert(out.len == w * h * ch);
     var mid = src;
     var wide: ?[]u8 = null;
     defer if (wide) |p| a.free(p);
     if (w != src.width) {
         const dst = if (h == src.height) out else blk: {
-            wide = try a.alloc(u8, w * src.height * 3);
+            wide = try a.alloc(u8, w * src.height * ch);
             break :blk wide.?;
         };
         var t = try Taps.init(a, kind, filter, src.width, w);
         defer t.deinit(a);
         for (0..src.height) |y| {
-            const row = src.pixels[y * src.stride ..][0 .. src.width * 3];
-            const to = dst[y * w * 3 ..][0 .. w * 3];
+            const row = src.pixels[y * src.stride ..][0 .. src.width * ch];
+            const to = dst[y * w * ch ..][0 .. w * ch];
             for (0..w) |x| {
                 const first, const k = t.at(x);
-                for (0..3) |c| {
+                for (0..ch) |c| {
                     var acc = t.half();
-                    for (k, 0..) |kv, j| acc += @as(i64, row[(first + j) * 3 + c]) * kv;
-                    to[x * 3 + c] = t.round(acc);
+                    for (k, 0..) |kv, j| acc += @as(i64, row[(first + j) * ch + c]) * kv;
+                    to[x * ch + c] = t.round(acc);
                 }
             }
         }
-        mid = View.of(dst, w, src.height);
+        mid = View.ofChannels(dst, w, src.height, ch);
     }
     if (h != src.height) {
         var t = try Taps.init(a, kind, filter, src.height, h);
         defer t.deinit(a);
         for (0..h) |y| {
             const first, const k = t.at(y);
-            const to = out[y * w * 3 ..][0 .. w * 3];
+            const to = out[y * w * ch ..][0 .. w * ch];
             for (to, 0..) |*o, i| {
                 var acc = t.half();
                 for (k, 0..) |kv, j| acc += @as(i64, mid.pixels[(first + j) * mid.stride + i]) * kv;
@@ -109,7 +116,7 @@ pub fn intoWith(a: Allocator, kind: Kind, filter: Filter, src: View, w: usize, h
             }
         }
     } else if (w == src.width) {
-        for (0..h) |y| @memcpy(out[y * w * 3 ..][0 .. w * 3], src.pixels[y * src.stride ..][0 .. w * 3]);
+        for (0..h) |y| @memcpy(out[y * w * ch ..][0 .. w * ch], src.pixels[y * src.stride ..][0 .. w * ch]);
     }
 }
 
@@ -226,7 +233,7 @@ const Taps = struct {
 
 /// torch's antialiased bicubic on float samples, sums fused as its arm64 build fuses them: RGB to f32 [3][h][w].
 pub fn bicubicPlanes(a: Allocator, src: View, w: usize, h: usize, out: []f32) Allocator.Error!void {
-    std.debug.assert(out.len == 3 * w * h);
+    std.debug.assert(src.channels == 3 and out.len == 3 * w * h);
     const mid = if (h == src.height) out else try a.alloc(f32, 3 * src.height * w);
     defer if (h != src.height) a.free(mid);
     if (w != src.width) {
@@ -406,4 +413,43 @@ test "lanczos: sinc(x) sinc(x / 3) within 3, normalized taps, flat stays flat, r
     try std.testing.expectEqual(@as(u8, 0), std.mem.min(u8, up[3 * 2 .. 3 * 6]));
     try std.testing.expectEqual(@as(u8, 255), std.mem.max(u8, up[3 * 10 .. 3 * 14]));
     try std.testing.expect(up[3 * 1] > 0 and up[3 * 14] < 255);
+}
+
+test "lanczos matches Pillow 13's Image.resize(LANCZOS): shrinking, enlarging, both at once, and a canvas's ratio" {
+    const a = std.testing.allocator;
+    var px: [7 * 5 * 3]u8 = undefined;
+    for (&px, 0..) |*p, i| p.* = @intCast((i * 37 + 11) % 256);
+    const small = try resizeWith(a, .pillow, .lanczos, .of(&px, 7, 5), 3, 2);
+    defer a.free(small);
+    try std.testing.expectEqualSlices(u8, &.{ 109, 85, 138, 172, 134, 98, 125, 180, 133, 84, 120, 157, 134, 96, 131, 160, 155, 75 }, small);
+    const big = try resizeWith(a, .pillow, .lanczos, .of(px[0 .. 4 * 2 * 3], 4, 2), 6, 3);
+    defer a.free(big);
+    try std.testing.expectEqualSlices(u8, &.{
+        0,   7,   79, 38,  110, 164, 167, 153, 187, 249, 5,   40,  170, 48,  86,  79, 151, 188,
+        110, 144, 41, 83,  136, 103, 107, 122, 173, 200, 112, 154, 131, 98,  132, 37, 90,  127,
+        242, 255, 2,  128, 161, 41,  47,  90,  158, 150, 218, 255, 92,  147, 177, 0,  28,  65,
+    }, big);
+    const both = try resizeWith(a, .pillow, .lanczos, .of(&px, 7, 5), 4, 9);
+    defer a.free(both);
+    try std.testing.expectEqualSlices(u8, &.{
+        67,  94,  129, 182, 75,  120, 128, 173, 67,  119, 154, 176, 70,  97,  132, 183, 78,  123,
+        131, 174, 68,  122, 157, 194, 76,  103, 138, 188, 84,  129, 137, 179, 74,  128, 163, 198,
+        83,  109, 144, 212, 89,  132, 142, 203, 89,  134, 170, 133, 86,  113, 148, 201, 94,  134,
+        147, 192, 103, 138, 173, 59,  85,  116, 152, 125, 103, 138, 156, 116, 109, 141, 172, 48,
+        86,  121, 158, 59,  113, 144, 166, 50,  113, 146, 173, 72,  91,  127, 164, 63,  119, 150,
+        172, 54,  119, 152, 178, 77,  95,  130, 167, 81,  120, 153, 173, 72,  122, 155, 182, 78,
+    }, both);
+    // 1280 x 720 drawn on 2720 x 1536 scales by 0.4706 and 0.4688: here 170 x 96 to 80 x 45, its bytes' FNV-1a
+    const w = 170;
+    const h = 96;
+    const pic = try a.alloc(u8, w * h * 3);
+    defer a.free(pic);
+    for (0..h) |y| for (0..w) |x| for (0..3) |c| {
+        pic[(y * w + x) * 3 + c] = @intCast((x * 13 + y * 7 + c * 91 + (x * y) % 29) % 256);
+    };
+    const out = try resizeWith(a, .pillow, .lanczos, .of(pic, w, h), 80, 45);
+    defer a.free(out);
+    var f: u64 = 0xcbf29ce484222325;
+    for (out) |b| f = (f ^ b) *% 0x100000001b3;
+    try std.testing.expectEqual(@as(u64, 0x06d024b99dfb8c23), f);
 }

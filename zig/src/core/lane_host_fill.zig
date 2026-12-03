@@ -13,8 +13,7 @@ pub fn next(h: *const LaneHost) usize {
     return took(h, pick(h, .all).?);
 }
 
-/// Fill `at` taken: its wait starts over, every other one's grows.
-fn took(h: *const LaneHost, at: usize) usize {
+fn took(h: *const LaneHost, at: usize) usize { // Fill `at` taken: its wait starts over, every other one's grows.
     for (h.filling.items, 0..) |j, i| j.fill_wait = if (i == at) 0 else j.fill_wait +| 1;
     return at;
 }
@@ -53,8 +52,7 @@ fn remaining(h: *const LaneHost, j: *const LaneHost.Job) u64 {
     return j.stream.prompt_len -| completed;
 }
 
-/// Takes `job` off the filling list, wherever it is.
-pub fn unfill(h: *LaneHost, job: anytype) void {
+pub fn unfill(h: *LaneHost, job: anytype) void { // Takes `job` off the filling list, wherever it is.
     for (h.filling.items, 0..) |j, i| if (j == job) {
         _ = h.filling.orderedRemove(i);
         return;
@@ -82,52 +80,52 @@ pub const Share = struct {
     pub const default_arm_rows: u64 = 32768; // an engine default's share and cap arm only past this many rows left to fill
 
     pub fn fromEnv() Share {
-        const share_text = std.c.getenv("TENSORFOLD_PREFILL_SHARE");
-        var s: Share = if (share_text) |t| fromText(std.mem.span(t)) else .{};
+        const environment = @import("sys").environment;
+        const share_text = environment.rawText("TENSORFOLD_PREFILL_SHARE");
+        var s: Share = if (share_text) |text| blk: {
+            const p = environment.value(f64, "TENSORFOLD_PREFILL_SHARE", text, 1) catch break :blk fromText(text);
+            break :blk .{ .p = if (p >= min_share and p <= 1) p else 1 };
+        } else .{};
         s.env_share = share_text != null;
-        if (std.c.getenv("TENSORFOLD_PREFILL_BUDGET")) |text| s.rows = budget(std.mem.span(text));
-        if (std.c.getenv("TENSORFOLD_PREFILL_POLICY")) |text| s.policy = policyOf(std.mem.span(text));
-        if (std.c.getenv("TENSORFOLD_PREFILL_TOKENS")) |text| s.tokens = tokensOf(std.mem.span(text));
+        if (environment.rawText("TENSORFOLD_PREFILL_BUDGET")) |text| s.rows = environment.value(u32, "TENSORFOLD_PREFILL_BUDGET", text, 0) catch @intCast(budget(text));
+        if (environment.rawText("TENSORFOLD_PREFILL_POLICY")) |text| s.policy = if ((environment.value(?u32, "TENSORFOLD_PREFILL_POLICY", text, null) catch null) == null) policyOf(text) else .fcfs;
+        if (environment.rawText("TENSORFOLD_PREFILL_TOKENS")) |text| {
+            const n: u32 = environment.value(u32, "TENSORFOLD_PREFILL_TOKENS", text, 0) catch @intCast(budget(text));
+            s.tokens = if (n == 0) default_tokens else std.math.clamp(n, min_tokens, max_tokens);
+        }
         return s;
     }
-
     /// `fcfs`; anything else is the default order.
     pub fn policyOf(text: []const u8) Policy {
         const t = std.mem.trim(u8, text, " \t");
         if (std.mem.eql(u8, t, "fcfs")) return .fcfs;
         return .stock;
     }
-
     /// Whole rows clamped to [min_tokens, max_tokens]; no number is the default.
     pub fn tokensOf(text: []const u8) u32 {
         return @intCast(if (budget(text) == 0) default_tokens else std.math.clamp(budget(text), min_tokens, max_tokens));
     }
-
     /// A share from its text: anything but a number in [min_share, 1] is the default, 1.
     pub fn fromText(text: []const u8) Share {
         const p = std.fmt.parseFloat(f64, text) catch return .{};
         return .{ .p = if (p >= min_share and p <= 1) p else 1 };
     }
-
     /// A row budget from its text: whole rows; 0 or anything else is none.
     pub fn budget(text: []const u8) u64 {
         const t = std.mem.trim(u8, text, " \t");
         if (t.len == 0 or t[0] < '0' or t[0] > '9') return 0;
         return std.fmt.parseInt(u32, t, 10) catch 0;
     }
-
     /// A step that took `ns` while `decoding` streams were live: the decode time it owes them.
     pub fn stepped(s: *Share, ns: i64, decoding: bool) void {
         s.steppedAt(ns, decoding, s.p);
     }
-
     /// `stepped` with this step's own share `p` (TENSORFOLD_PREFILL_ORDER=srpt varies it a step at a time).
     pub fn steppedAt(s: *Share, ns: i64, decoding: bool, p: f64) void {
         if (p >= 1 or !decoding) return;
         const owed = @as(f64, @floatFromInt(ns)) * (1 - p) / p;
         s.debt_ns +|= @intFromFloat(@min(owed, @as(f64, @floatFromInt(std.math.maxInt(i64) / 2))));
     }
-
     /// A decode round of `ns` pays the debt down.
     pub fn rounded(s: *Share, ns: i64) void {
         s.debt_ns = @max(0, s.debt_ns - ns);
@@ -189,20 +187,17 @@ fn policyRun(h: *LaneHost) void {
     _ = longStep(h, at);
 }
 
-/// The first long prompt in `filling`, which is in admission order: admitOne appends, removal keeps the order.
-fn oldestLong(h: *const LaneHost) ?usize {
+fn oldestLong(h: *const LaneHost) ?usize { // first long prompt in `filling` (admission order: admitOne appends)
     for (h.filling.items, 0..) |j, i| if (!short(j)) return i;
     return null;
 }
 
-/// The long prompt `pick` takes, once it has waited `preference_rounds` choices; null otherwise.
-fn agedLong(h: *const LaneHost) ?usize {
+fn agedLong(h: *const LaneHost) ?usize { // long prompt `pick` takes after `preference_rounds` choices; null otherwise
     const at = pick(h, .long) orelse return null;
     return if (h.filling.items[at].fill_wait >= preference_rounds) at else null;
 }
 
-/// Between two prompt calls: cancels, then queued requests into free lanes.
-fn between(h: *LaneHost) void {
+fn between(h: *LaneHost) void { // Between two prompt calls: cancels, then queued requests into free lanes.
     @import("lane_host_end.zig").takeCancels(h);
     while (h.admitOne()) {}
 }
@@ -229,9 +224,17 @@ fn fillAt(h: *LaneHost, at: usize) void {
         };
         return;
     };
+    // a backend restores a kept state in its pass's first call: the store gets it back now, not at the pass's end
+    if (first and restoreSettled(&job.stream)) job.reported();
+    if (job.refusesHandover()) { // #2349: before any round can send a token of the fresh prefill
+        unfill(h, job);
+        _ = h.drop(job, LaneHost.Job.refused_reason);
+        return;
+    }
     load.progress(h, job);
+    @import("lane_host_status.zig").publish(h); // a reader sees the rows this chunk added
     if (h.trace != null) line.rows_to = if (done) job.stream.prompt_len else job.stream.fill_at.load(.monotonic);
-    if (!done) return;
+    if (!done) return @import("lane_host_progress.zig").chunk(h, job);
     _ = h.filling.orderedRemove(at);
     h.prefilled(job, job.began);
     if (job.request.promptOnly()) {
@@ -241,9 +244,12 @@ fn fillAt(h: *LaneHost, at: usize) void {
     _ = h.deliver(job);
 }
 
+pub const restoreSettled = @import("lane_job.zig").restoreSettled;
+
 /// Fill `at`'s next call: the rows it advanced (all it had, if it left the list); no progress shown spends any budget.
 pub fn step(h: *LaneHost, at: usize) u64 {
     const job = h.filling.items[at];
+    job.reborrow(); // a first call's kept state borrowed again first: its rows are counted from what it resumes
     const before = remaining(h, job);
     fillAt(h, took(h, at));
     // the call can finish, cancel or requeue the job: it is read again only while it is still filling
@@ -256,6 +262,7 @@ pub fn step(h: *LaneHost, at: usize) u64 {
 
 /// A long prompt's step, timed while its share owes decoders a part of it; its rows as `step` counts them.
 fn longStep(h: *LaneHost, at: usize) u64 {
+    h.filling.items[at].reborrow(); // as step's: its share and srpt read the rows it has left after it
     const decoding = runnable(h) > 0;
     if (h.srpt.on) return srptStep(h, at, decoding);
     // an engine default shares only while the prompt has the threshold's rows left; the flag shares every long prompt
@@ -293,10 +300,11 @@ fn short(j: *const LaneHost.Job) bool {
     return j.stream.prompt_len -| j.stream.cached <= Share.short_rows;
 }
 
-/// Fill chunks' cap: the flag or a default past the threshold, a chunk-invariant family and live decoders; else 0.
+/// Only chunk-invariant backends can take a scheduler cut in place of their own.
 pub fn capRows(h: *const LaneHost, rows: u64) u32 {
+    if (!h.core.backend.chunk_invariant) return 0;
     if (h.share.policy != .stock and h.share.call_rows > 0) return h.share.call_rows; // policyRun's hint for the call in flight
-    if (!h.decode_cap or !h.core.backend.chunk_invariant) return 0;
+    if (!h.decode_cap) return 0;
     if (h.share.defaulted and rows < Share.default_arm_rows) return 0; // the engine's default arms only past the threshold
     if (h.share.p >= 1) return 0;
     return if (runnable(h) > 0) decode_cap_rows else 0;

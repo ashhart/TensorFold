@@ -6,6 +6,7 @@ const api = @import("engine_api");
 const reuse = @import("cuda_reuse.zig");
 const engine = @import("cuda_engine.zig");
 const spares = @import("cuda_spares.zig");
+const keep = @import("cuda_keep.zig");
 const rows = api.prompt_cache.rows;
 const Target = reuse.Target;
 const Copy = reuse.Copy;
@@ -40,9 +41,11 @@ fn wordsOf(c: *const Copy) Words {
     return .{ .at = @intCast(c.at), .delta = c.delta, .format = @backingInt(c.format) };
 }
 
-fn gather(_: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, out: []u8) anyerror!void {
-    const c: *const Copy = @ptrCast(@alignCast(saved));
+fn gather(ptr: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, out: []u8) anyerror!void {
+    const t: *Target = @ptrCast(@alignCast(ptr));
+    const c: *Copy = @ptrCast(@alignCast(saved));
     if (c.dev != null) return error.KeptOnDevice; // the disk tier's states are saved on the host (Target.ctx)
+    try keep.stash(t.e, c); // cuda_keep.zig: a state whose rows are still only in its cache
     const w = wordsOf(c);
     var o: usize = 0;
     for (ranges) |g| {
@@ -57,7 +60,7 @@ fn gather(_: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.ima
             len -= n;
         }
         if (len == 0) continue;
-        @memcpy(out[o..][0..len], c.host.bytes[off - words ..][0..len]);
+        keep.read(t.e, c, off - words, out[o..][0..len]);
         o += len;
     }
 }
@@ -143,10 +146,17 @@ pub fn probe(a: Allocator, io: std.Io, backend: lanes.backend.Backend, t: *Targe
         break :pass std.Io.Clock.awake.now(io).toNanoseconds() - t0;
     };
     const saved = hook.saved orelse return hook.failed orelse error.ProbeUnmarked;
-    const c: *const Copy = @ptrCast(@alignCast(saved));
+    const c: *Copy = @ptrCast(@alignCast(saved));
+    try keep.stash(t.e, c);
     var h = std.hash.Wyhash.init(0x7135);
     h.update(std.mem.asBytes(&wordsOf(c)));
-    h.update(c.host.bytes[0..c.len]);
+    var buf: [1 << 16]u8 = undefined;
+    var o: usize = 0;
+    while (o < c.len) : (o += buf.len) {
+        const n: usize = @intCast(@min(buf.len, c.len - o));
+        keep.read(t.e, c, o, buf[0..n]);
+        h.update(buf[0..n]);
+    }
     return .{ .hash = h.final(), .rate = @as(f64, @floatFromInt(toks.len)) / (@as(f64, @floatFromInt(@max(ns, 1))) / 1e9) };
 }
 
@@ -157,7 +167,7 @@ pub fn witnessPath(t: *const Target) ?[]const u8 {
 
 /// `witnessPath` over a loaded geometry.
 pub fn pathOf(g: anytype) ?[]const u8 {
-    if (g.hidden != 2048 or g.layers != 24 or g.experts != 0 or g.exl3 or g.bf16 or g.kinds.modelopt or g.kinds.ct) return null;
+    if (g.hidden != 2048 or g.layers != 24 or g.experts != 0 or g.exl3 or g.tfq3 or g.tfq5 or g.bf16 or g.kinds.modelopt or g.kinds.ct) return null;
     return if (g.bits.mixed(g.layers)) null else "qwen3_5-2b/cuda/tp1/mlx-q4g64/text";
 }
 

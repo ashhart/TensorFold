@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "Adicione um servidor MCP local ou HTTP para disponibilizar ferramentas em conversas e tarefas de código.",
+  "Add header": "Adicionar cabeçalho",
+  "Allow private network access": "Permitir acesso à rede privada",
+  "Connect a local process or a Streamable HTTP endpoint.": "Conecte um processo local ou um ponto de acesso Streamable HTTP.",
+  "Header name": "Nome do cabeçalho",
+  "Header value": "Valor do cabeçalho",
+  "Local process (stdio)": "Processo local (stdio)",
+  "MCP endpoint URL": "URL do ponto de acesso MCP",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Pontos de acesso públicos exigem HTTPS. Ative o acesso privado para um servidor local ou na rede local.",
+  "Request headers": "Cabeçalhos da solicitação",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "Os valores salvos dos cabeçalhos ficam ocultos. Digite-os novamente depois de alterar o ponto de acesso."
+}

@@ -1,6 +1,7 @@
 //! One file from the hub into the blob store: range resume, size and sha256 checks, retries, and its snapshot link.
 const std = @import("std");
 const platform = @import("sys");
+const route = @import("pull_route.zig");
 const Allocator = std.mem.Allocator;
 const Auth = @import("pull_auth.zig").Auth;
 
@@ -8,6 +9,8 @@ const Auth = @import("pull_auth.zig").Auth;
 pub const Entry = struct { path: []const u8, size: u64, sha256: ?[32]u8 = null, git_sha1: ?[20]u8 = null };
 
 const attempts = 5;
+/// Resumes after no-progress timeouts before pull gives up on a file.
+pub const max_resumes = 3;
 
 /// The blob's cache name, as huggingface_hub names it: the LFS sha256, else the git blob sha1, else the path.
 pub fn blobName(a: Allocator, e: Entry) ![]const u8 {
@@ -30,8 +33,20 @@ pub fn downloadRetrying(a: Allocator, io: std.Io, client: *std.http.Client, auth
     var wait_ms: i64 = 250;
     var restarted = false;
     var attempt: u32 = 1;
+    var resumes: u32 = 0;
     while (true) : (attempt += 1) {
+        const stalls = route.stalls();
         if (download(a, io, client, auth, out, url, blobs_dir, e)) |name| return name else |err| {
+            if (err == error.HubCredentialBody) {
+                std.Io.Dir.cwd().deleteFile(io, try partialPath(a, blobs_dir, e)) catch {};
+                return err;
+            }
+            if (route.stalls() != stalls) { // no bytes within the stall timeout: resume from the .incomplete bytes now
+                resumes += 1;
+                if (resumes > max_resumes) return error.Stalled;
+                attempt -= 1;
+                continue;
+            }
             if (attempt == attempts or err == error.HubDenied or (err == error.ShaMismatch and restarted)) return err;
             if (err == error.ShaMismatch) {
                 restarted = true;
@@ -54,6 +69,7 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
         if (fileStat(io, partial_path)) |size| resume_from = size else |_| {}
     }
     if (resume_from >= e.size) resume_from = 0;
+    if (resume_from > 0 and (auth.fileContains(a, io, partial_path) catch true)) return error.HubCredentialBody;
 
     var headers: [1]std.http.Header = undefined;
     var range_buf: [32]u8 = undefined;
@@ -78,6 +94,8 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     // Read access too: a resumed blob feeds its on-disk prefix into the same digest.
     const file = try w.createFile(io, partial_path, .{ .read = true, .truncate = restart });
     defer file.close(io);
+    var body: Auth.Body = .init(auth);
+    defer body.deinit(a);
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     const check_git = e.sha256 == null and e.git_sha1 != null;
     var git = std.crypto.hash.Sha1.init(.{}); // git's blob id: sha1 of "blob SIZE\0" and the bytes
@@ -92,6 +110,8 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
             const read = file.readPositionalAll(io, prefix_buf[0..want], at) catch 0;
             if (read == 0) break;
             hash.update(prefix_buf[0..read]);
+            const safe = try body.feed(a, prefix_buf[0..read]);
+            body.commit(safe.len);
             at += read;
         }
     }
@@ -100,13 +120,27 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     var chunk: [32 << 10]u8 = undefined;
     var offset = resume_from;
     while (true) {
-        const n = r.readSliceShort(&chunk) catch return error.ReadFailed;
-        if (n == 0) break;
-        if (n > e.size - offset) return error.SizeMismatch;
-        hash.update(chunk[0..n]);
-        if (check_git) git.update(chunk[0..n]);
-        try file.writePositionalAll(io, chunk[0..n], offset);
-        offset += n;
+        const prefix = r.buffered(); // persist progress before any underlying read can fail and advance
+        for ([_][]const u8{prefix}) |bytes| {
+            if (bytes.len > e.size - offset) return error.SizeMismatch;
+            hash.update(bytes);
+            if (check_git) git.update(bytes);
+            try writeGuarded(a, io, file, &body, bytes, offset);
+            offset += bytes.len;
+        }
+        r.toss(prefix.len);
+        var vecs = [_][]u8{&chunk};
+        const got = r.readVec(&vecs);
+        const left = r.buffered();
+        for ([_][]const u8{ chunk[0 .. got catch 0], left }) |bytes| {
+            if (bytes.len > e.size - offset) return error.SizeMismatch;
+            hash.update(bytes);
+            if (check_git) git.update(bytes);
+            try writeGuarded(a, io, file, &body, bytes, offset);
+            offset += bytes.len;
+        }
+        r.toss(left.len);
+        _ = got catch |err| if (err == error.EndOfStream) break else return error.ReadFailed;
     }
     const total = offset;
     if (total != e.size) return error.SizeMismatch;
@@ -117,11 +151,26 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     } else if (e.git_sha1) |want| {
         if (!std.mem.eql(u8, &git.finalResult(), &want)) return error.ShaMismatch;
     }
+    const tail = try body.finish(a);
+    if (tail.len > 0) {
+        try file.writePositionalAll(io, tail, total - @as(u64, @intCast(tail.len)));
+        body.commit(tail.len);
+    }
     try file.setLength(io, total);
     file.sync(io) catch {};
     try std.Io.Dir.cwd().rename(partial_path, std.Io.Dir.cwd(), final_path, io);
     try out.print("  {s}: {d:.2} MiB\n", .{ e.path, @as(f64, @floatFromInt(total)) / (1 << 20) });
     return final_name;
+}
+
+/// Write only the proven-safe prefix, retaining ambiguous bytes at `offset - held` until later input.
+fn writeGuarded(a: Allocator, io: std.Io, file: std.Io.File, body: *Auth.Body, bytes: []const u8, offset: u64) !void {
+    if (body.auth.bearer == null) return file.writePositionalAll(io, bytes, offset);
+    const held = body.buffered();
+    const safe = try body.feed(a, bytes);
+    if (safe.len == 0) return;
+    try file.writePositionalAll(io, safe, offset - @as(u64, @intCast(held)));
+    body.commit(safe.len);
 }
 
 /// Whether an existing cached blob still has the digest and byte count the hub advertised.
@@ -157,7 +206,7 @@ pub fn fileStat(io: std.Io, path: []const u8) !u64 {
 }
 
 /// A snapshot's path a hub tree names: relative, and no traversal segments.
-fn snapshotPathOk(path: []const u8) bool {
+pub fn snapshotPathOk(path: []const u8) bool {
     if (path.len == 0 or path[0] == '/') return false;
     if (std.mem.indexOfAny(u8, path, "\\:\x00") != null) return false;
     var it = std.mem.splitScalar(u8, path, '/');

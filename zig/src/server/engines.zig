@@ -25,7 +25,7 @@ pub fn environment(a: Allocator, args: cli.Args) !?[]const u8 {
 /// The serve flags past the common ones the backend lists (tensor parallelism, MTP, kept entries, policy).
 pub const serves: []const []const u8 = if (@hasDecl(native, "serves")) native.serves else &.{};
 
-/// Whether this binary's engines use Metal 4 (the DeepSeek server's do): the Metal wrapper compiles it in only then.
+/// Whether the Metal wrapper compiles in Metal 4 for this server's engines.
 pub const metal4: bool = @hasDecl(native, "metal4") and native.metal4;
 
 /// The backend's std options when it has any (HIP: no alternate signal stack for RCCL's threads); else the defaults.
@@ -59,7 +59,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
         return null;
     }
     if (args.idle_unload > 0) {
-        const world = if (std.c.getenv("TF_GLM_WORLD")) |value| std.mem.span(value) else null;
+        const world = @import("sys").environment.rawText("TF_GLM_WORLD");
         if (@import("idle_unload_policy.zig").refusal(native.backends, model_type, args.idle_unload, world, args.tp)) |why| {
             problem.* = why;
             return null;
@@ -69,7 +69,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
         problem.* = "--record writes rows from the CUDA engine only so far: serve without --record";
         return null;
     }
-    return native.open(a, gpa, io, try cli.request(a, dir, model_type, args), problem);
+    return native.open(a, gpa, io, try released(a, dir, model_type, args), problem);
 }
 
 /// A tensor-parallel rank above 0 runs rank 0's steps until it stops; false with ``problem`` set when it cannot.
@@ -82,7 +82,14 @@ pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_t
         problem.* = "this build has no tensor-parallel ranks";
         return false;
     }
-    return native.follow(a, gpa, io, try cli.request(a, dir, model_type, args), problem);
+    return native.follow(a, gpa, io, try released(a, dir, model_type, args), problem);
+}
+
+/// The engine's request with this build's release, by which a CUDA family's rank aliases retire.
+fn released(a: Allocator, dir: []const u8, model_type: []const u8, args: cli.Args) !api.Open {
+    var o = try cli.request(a, dir, model_type, args);
+    o.release = @import("build_options").version;
+    return o;
 }
 
 /// `tensorfold device`'s side of the join: what `capabilities --json` lists, without its chip probe or a driver.

@@ -8,7 +8,7 @@ const config = @import("config.zig");
 const segments = @import("../../core/segments.zig");
 const snapshot = @import("snapshot.zig");
 const CallLog = @import("call_log.zig").CallLog;
-const tp_settings = @import("tp_settings.zig");
+const tp_settings = @import("../../core/tp_settings.zig");
 const follow_mod = @import("follow.zig");
 const marks_mod = @import("marks.zig");
 const pack_io = @import("pack_io.zig");
@@ -133,6 +133,7 @@ pub const Engine = struct {
     // while copies land worse than the head's drafts, only 8-token matches the head agrees with are copied
     wids: Buf,
     draw_at: Buf, // a sampled window's draw positions (sample.zig)
+    penalties: ?@import("penalties.zig").Rows = null, // shared rounds' presence and frequency entries, once asked
     rows_w: [MAXR + 1]Buf,
     mdims_w: [MAXR + 1]Buf,
     host: struct { rows: Buf, mdims: Buf, pos8: Buf, nk8: Buf, kvmeta: Buf, slots: [2 * MAXR]Slot },
@@ -229,6 +230,16 @@ pub const Engine = struct {
         return if (e.r.tp) |tp| tp.rank == 1 else false;
     }
 
+    /// Whether a speed-up teardown kept GPU backing (an incomplete command buffer): the process must not free it.
+    pub fn retainedBacking() bool {
+        return @import("../../core/peer_failure.zig").retained.load(.acquire);
+    }
+
+    /// A request's error after a pair failure is the failure's own name, the one /health shows.
+    pub fn pairError(e: *const Engine, err: anyerror) anyerror {
+        return if (e.r.tp) |tp| @import("../../core/peer_failure.zig").named(tp, err) else err;
+    }
+
     /// Served speed-up mode, rank 1: end `follow`'s wait for rank 0's next request (before deinit).
     pub fn stopFollowing(e: *Engine) void {
         if (e.r.tp) |tp| tp.quitting.store(true, .release);
@@ -268,10 +279,16 @@ pub const Engine = struct {
 
     pub fn deinit(e: *Engine) void {
         if (e.r.tp) |tp| { // rank 1's follow ends on rank 0's empty request; then the link closes, before the memory
+            @import("tp_live.zig").teardown(tp);
             if (tp.rank == 0) {
                 const none: [12]u32 = @splat(0);
                 tp.sendRequest(std.mem.asBytes(&none), &.{}) catch {};
             }
+        }
+        if (!e.r.prepareTpDrop()) {
+            std.log.err("TP shutdown retained GPU backing after an incomplete command buffer; restart the process", .{});
+            if (e.r.tp) |tp| tp.ep.hangUp(); // the peer still hears the goodbye; the window's memory stays
+            return;
         }
         const gpa = e.gpa;
         var kept = e.peer_kept.valueIterator();
@@ -279,6 +296,8 @@ pub const Engine = struct {
         e.peer_kept.deinit(gpa);
         e.snap_pool.deinit();
         e.peer_drops.deinit(gpa);
+        if (e.penalties) |*p| p.deinit(gpa);
+        if (e.r.gx) |g| g.logCounts();
         e.r.deinit();
         e.r.device.deinit();
         e.arena_state.deinit();

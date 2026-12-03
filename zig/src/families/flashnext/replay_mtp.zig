@@ -6,6 +6,7 @@ const dense = fz.dense;
 const lane_w = fz.lane_w;
 const rows_load = fz.rows_load;
 const variants = fz.variants;
+const tfq3 = @import("tfq3.zig");
 const D = fz.D;
 const WIDE = fz.WIDE;
 const MAXR = fz.MAXR;
@@ -19,6 +20,7 @@ const finish = Model.finish;
 
 pub fn mtpRun(m: *Model, nexts: []const u32, streams: Buf) !u32 {
     const r = m.r;
+    if (r.tp) |tp| try tp.sync.check();
     const h = &m.mtp;
     const rows = nexts.len;
     h.pos -= h.drafted;
@@ -28,7 +30,7 @@ pub fn mtpRun(m: *Model, nexts: []const u32, streams: Buf) !u32 {
     for (0..MAXR) |i| ids[i] = if (i < rows) nexts[i] else 0;
     const cb = r.queue.commandBuffer();
     r.begin(cb, if (r.serial) .serial else .concurrent);
-    errdefer if (r.fsr != null) r.abort();
+    errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
     try m.mtpEncode(0, rows, h.slots[0].ids8, streams, h.pick);
     try m.finish(cb);
     h.pos += rows;
@@ -142,7 +144,7 @@ pub fn mtpLayer(m: *Model, sl: *Slot, rows: usize, ids: Buf, streams: Buf, out: 
     try m.mtpProject(h.h[0], h.mhc, down[1], up[1], t.inj_m, md1);
     try r.router("mtp:q4_router_float@mtp.moe", t.mixed, h.router, md1, t.lg, 1);
     if (r.fsr) |stream| try stream.prepare(r, fz.LAYERS, t.lg, md1, t.pick, t.wts, 1, t.mixed, null, @import("fsr_runtime.zig").guarded(h.xw));
-    if (h.xw) |w| try variants.experts(r, "mtp:qa_expert_gateup@mtp.moe.gate", "mtp:qa_expert_down_y@mtp.moe.down", t.mixed, t.lg, h.ex, t.act, t.pick, t.wts, md1, t.ydown, w) else try r.experts("mtp:qa_expert_gateup@mtp.moe.gate", "mtp:qa_expert_down_y@mtp.moe.down", t.mixed, t.lg, h.ex, t.act, t.pick, t.wts, md1, t.ydown);
+    if (h.tfq3) |*tl| tfq3.dispatch.moeDecode(r.tfq3.?, r, tl, t.mixed, t.lg, h.ex, t.act, t.pick, t.wts, md1, t.ydown, 1, h.xw) else if (h.xw) |w| try variants.experts(r, "mtp:qa_expert_gateup@mtp.moe.gate", "mtp:qa_expert_down_y@mtp.moe.down", t.mixed, t.lg, h.ex, t.act, t.pick, t.wts, md1, t.ydown, w) else try r.experts("mtp:qa_expert_gateup@mtp.moe.gate", "mtp:qa_expert_down_y@mtp.moe.down", t.mixed, t.lg, h.ex, t.act, t.pick, t.wts, md1, t.ydown);
     try r.call("mtp:q4_hc_norm_grouped#[10240]", &.{ h.h[0], t.inj_m, t.ydown, t.wts, t.lg }, &.{ h.h[1], t.ssp });
     h.last = h.h[1];
     try m.mtpProject(h.h[1], h.mix, down[2], up[2], t.inj_a, md1);
@@ -160,7 +162,7 @@ pub fn mtpLayer(m: *Model, sl: *Slot, rows: usize, ids: Buf, streams: Buf, out: 
         r.denseTiles(x, D, six, h.logits, t0, tn);
         const lo = @min(t0 * 32, h.ids_n);
         const hi = @min((t0 + tn) * 32, h.ids_n);
-        tp.argmax(r.enc, h.logits, n, lo, hi - lo, Buf{ .b = tp.pick_tmp }, Buf{ .b = tp.one }, 1);
+        try tp.argmax(&r.enc, h.logits, n, lo, hi - lo, Buf{ .b = tp.pick_tmp }, Buf{ .b = tp.one }, 1);
         tp.mapIds(r.enc, h.ids, out);
         return;
     }

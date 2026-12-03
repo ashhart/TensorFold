@@ -1,0 +1,11 @@
+container_id ceadfb6e02689ac71d39aa2c59875cd17c1249014664d76139dbd38b4582afff
+cgroup_path /sys/fs/cgroup/system.slice/docker-ceadfb6e02689ac71d39aa2c59875cd17c1249014664d76139dbd38b4582afff.scope
+cgroup_memory_peak_bytes 6473056256
+cgroup_memory_current_bytes 5478088704
+cgroup_memory_peak_mib 6173.2
+server_vmhwm_max_kb 6096704
+server_vmhwm_max_mib 5953.8
+nvidia_smi_compute_apps_used_mib 78169
+nvidia_smi_gpu_memory_used_raw [N/A] (unified memory: [N/A])
+parallel parallel 2
+host_memavail_gib 29

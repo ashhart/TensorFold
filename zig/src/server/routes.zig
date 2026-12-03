@@ -24,6 +24,7 @@ const slide = @import("slide.zig");
 const recall = @import("recall_routes.zig");
 const imprint = @import("imprint_routes.zig");
 const flush = @import("cache_flush.zig");
+const handover_routes = @import("handover_routes.zig");
 const slide_forget = @import("slide_forget.zig");
 const voice_routes = @import("drama_voice_routes.zig");
 const Server = @import("server.zig").Server;
@@ -51,12 +52,18 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, m, "POST") or put_rerank) return post(srv, conn, a);
     if (std.mem.eql(u8, m, "DELETE")) {
         const route = auth.routePath(conn.path);
+        const local = @import("keyless_local.zig");
+        if (local.deleting(srv, route)) |what| if (!local.allows(srv, conn)) return local.refuse(conn, a, what, delete_body);
         if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.forget(srv, conn, a);
         if (std.mem.eql(u8, route, "/v1/slide/facts")) return @import("slide_forget_many.zig").route(srv, conn, a);
         if (std.mem.startsWith(u8, route, fact_path)) return slide_forget.route(srv, conn, a, route[fact_path.len..]);
         if (std.mem.eql(u8, route, recall.path)) return recall.empty(srv, conn, a);
         if (std.mem.eql(u8, route, "/v1/imprint")) return imprint.forget(srv, conn, a);
         if (srv.config.voice.manage and std.mem.startsWith(u8, route, voice_path)) return voice_routes.delete(srv, conn, a, route[voice_path.len..]);
+        if (std.mem.eql(u8, route, handover_routes.delete_path)) {
+            if (srv.config.handover) return handover_routes.delete(srv, conn, a);
+            return unknown(conn, a);
+        }
         return responses.delete(srv, conn, a, responses.route(route));
     }
     const message = std.fmt.allocPrint(a, "Unsupported method ({s})", .{http_conn.pyRepr(a, m) catch m}) catch return;
@@ -94,7 +101,7 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     const route = auth.routePath(conn.path);
     if (std.mem.eql(u8, route, "/v1/voices")) {
         if (srv.info.speech == null) return unknown(conn, a);
-        const value = srv.voices.listing(a) catch return;
+        const value = @import("speech_voices.zig").listing(srv, a) catch return;
         return sendValue(conn, a, 200, value);
     }
     if (std.mem.eql(u8, route, "/memory") or std.mem.eql(u8, route, "/v1/memory"))
@@ -110,6 +117,7 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/slide")) return slide.view(srv, conn, a);
     if (std.mem.startsWith(u8, route, "/slide/")) return slide.script(srv, conn, a, route["/slide/".len..]);
     if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.graph(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/slide/inflight")) return @import("slide_memory.zig").inflightStatus(srv, conn, a);
     if (std.mem.eql(u8, route, recall.path)) return recall.get(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/benchmark/manifest")) return status.manifestRoute(srv, conn, a) catch {};
     if (std.mem.eql(u8, route, witness.path)) return witness.route(srv, conn, a);
@@ -139,7 +147,6 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         return @import("responses_background.zig").cancel(srv, conn, a, rid);
     }
     if (std.mem.eql(u8, route, flush.path)) { // an admin action outside admission: it waits for requests, holding no slot
-        discardBody(conn, a);
         return flush.post(srv, conn, a);
     }
     for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) return tokens.post(srv, conn, a, route);
@@ -152,15 +159,20 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_decisions = std.mem.endsWith(u8, route, "/decisions");
     const is_systemone = std.mem.endsWith(u8, route, "/systemone");
     const is_slide = std.mem.eql(u8, route, "/v1/slide/learn");
+    const is_slide_consolidate = std.mem.eql(u8, route, "/v1/slide/consolidate");
+    const local = @import("keyless_local.zig");
+    if (is_slide_consolidate and !local.allows(srv, conn)) return local.refuse(conn, a, "consolidate the learned facts", true);
+    const is_pin = std.mem.startsWith(u8, route, @import("slide_pin.zig").prefix) and std.mem.endsWith(u8, route, "/pin");
     const imprint_op: ?api.ImprintOp = if (std.mem.eql(u8, route, "/v1/imprint/resume")) .where else if (std.mem.eql(u8, route, "/v1/imprint/load")) .load else null;
     const is_chat = std.mem.endsWith(u8, route, "/chat/completions");
+    const handover_post = if (srv.config.handover) handover_routes.postRoute(route) else null;
     const is_rerank = @import("score_routes.zig").route(route);
-    const is_ocr = std.mem.eql(u8, route, "/v1/ocr");
+    const is_ocr = std.mem.eql(u8, route, "/ocr") or std.mem.eql(u8, route, "/v1/ocr");
     const is_ollama_chat = std.mem.eql(u8, route, "/api/chat");
     const is_ollama_generate = std.mem.eql(u8, route, "/api/generate");
     const is_ollama_embed = std.mem.eql(u8, route, "/api/embed");
     const is_ollama_show = std.mem.eql(u8, route, "/api/show");
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_slide and imprint_op == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
@@ -169,6 +181,8 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const kind: request_gate.RouteKind = .{ .text = is_text, .embedding = is_embedding or is_ollama_embed, .rerank = is_rerank, .systemone = is_systemone };
     var entered = request_gate.enter(srv, a, conn.key_digest, group, kind);
     defer entered.held.release();
+    conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
+    defer conn.lease = null;
     if (entered.refusal) |refusal| return refuse(conn, a, is_anthropic, refusal);
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
@@ -179,13 +193,16 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (is_ollama_embed) return ollama.embed(srv, conn, a);
     if (is_ollama_show) return ollama.show(srv, conn, a);
     if (is_slide) return slide.learn(srv, conn, a);
+    if (is_slide_consolidate) return @import("slide_memory.zig").consolidate(srv, conn, a);
+    if (is_pin) return @import("slide_pin.zig").route(srv, conn, a, route);
     if (imprint_op) |op| return imprint.post(srv, conn, a, op);
+    if (handover_post) |h| return handover_routes.post(srv, conn, a, h);
     if (is_rerank) return @import("score_routes.zig").post(srv, conn, a);
     if (is_decisions) return decisions.post(srv, conn, a);
     if (is_systemone) return systemone.post(srv, conn, a);
     if (is_anthropic) return anthropic.post(srv, conn, a);
     if (is_responses) return responses.postGated(srv, conn, a, &entered.held);
-    if (is_ocr) return @import("ocr/route.zig").post(srv, conn, a);
+    if (is_ocr) return @import("ocr/route.zig").post(srv, conn, a, route);
     openai.post(srv, conn, a, is_chat);
 }
 
@@ -204,7 +221,7 @@ fn refuse(conn: *Conn, a: Allocator, anthropic_shape: bool, refusal: request_gat
 }
 
 /// 429 with Retry-After in the API's own error shape; the unread body is left behind with the connection.
-fn overloaded(conn: *Conn, anthropic_shape: bool, refusal: admission.Refusal) void {
+pub fn overloaded(conn: *Conn, anthropic_shape: bool, refusal: admission.Refusal) void {
     var buf: [320]u8 = undefined;
     const body = (if (anthropic_shape)
         std.fmt.bufPrint(&buf, "{{\"type\": \"error\", \"error\": {{\"type\": \"rate_limit_error\", \"message\": \"{s}\"}}}}", .{admission.message(refusal.reason)})

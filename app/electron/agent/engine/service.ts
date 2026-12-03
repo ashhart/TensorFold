@@ -587,6 +587,17 @@ export class EngineService {
 
   setCortheon(enabled: boolean): Promise<EngineStatus> { return this.features.setCortheon(enabled) }
   envOverrides(): EngineEnvOverrides { return this.features.envOverrides() }
+  // A running launch keeps its TENSORFOLD_REQUEST_LOG; a stopped engine follows the saved preference.
+  requestLogPath(): string | null {
+    const state = this.supervisor.status().state
+    // A running launch is definitive: it either was given a path or it logs nothing, and a later
+    // save cannot move either answer. Only a stopped engine follows the values its next launch gets.
+    if (state === 'starting' || state === 'ready') return this.supervisor.launchedRequestLogPath
+    return this.preferences.get().envOverrides.TENSORFOLD_REQUEST_LOG?.trim()
+      || process.env.TENSORFOLD_REQUEST_LOG?.trim()
+      || null
+  }
+
   setEnvOverrides(next: EngineEnvOverrides): Promise<EngineEnvOverrides> { return this.features.setEnvOverrides(next) }
   declaredEngineEnv(): Promise<string[] | null> { return this.features.declaredEngineEnv() }
   setLearning(enabled: boolean, model?: string): Promise<EngineLearningSnapshot> { return this.features.setLearning(enabled, model) }

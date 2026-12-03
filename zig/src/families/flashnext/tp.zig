@@ -3,6 +3,9 @@ const std = @import("std");
 const platform = @import("sys");
 const mtl = @import("metal");
 const fabric = @import("fabric");
+const sync_exchange = @import("tp_sync_exchange.zig");
+const failure = @import("../../core/peer_failure.zig");
+const request_wait = @import("tp_request_wait.zig");
 const host_wait = @import("tp_host_wait.zig");
 const tp_seq = @import("tp_seq.zig");
 const D = 2560;
@@ -49,6 +52,7 @@ fn sendA(slot: u32) usize {
 }
 const FLAG = FLAGS; // decode: the last sequence whose outputs have landed
 const HELLO = FLAGS + 8;
+const SYNC_MODE = FLAGS + 16;
 pub const LAYER_FLAG = FLAGS + 64; // prefill: a word a layer, then the n-gram tail, back, and MTP words
 pub const TAIL_FLAG = LAYER_FLAG + LAYERS * 8;
 pub const BACK_FLAG = TAIL_FLAG + 8;
@@ -56,7 +60,8 @@ pub const MTP_FLAG = BACK_FLAG + 8;
 const REQ_FLAG = MTP_FLAG + 8; // served: the last request rank 0 has written
 const CTRL_FLAG = REQ_FLAG + 8; // rank 0's decision at each step both ranks take: (step << 6) | (next depth << 1) | quit
 const ACK_FLAG = CTRL_FLAG + 8; // served: rank 1's answer to a request's resume, (request << 1) | restored
-pub const MARK_FLAG = FLAGS + 512; // a passed mark's states have landed in MARK (ACK_FLAG + 8 stays free for the link probe)
+pub const LIVE_FLAG = ACK_FLAG + 8; // the peer's liveness beat while the pair is idle (tp_live.zig)
+pub const MARK_FLAG = FLAGS + 512; // a passed mark's states have landed in MARK
 pub const MARK_READY = MARK_FLAG + 8; // the receiver's MARK is free for that sequence
 const GPU = 1024;
 const GAVE_UP = 2048;
@@ -76,9 +81,9 @@ pub fn layerSlot(i: usize) usize {
     return PREFILL + (i - att) * DN_SLOT + att * ATT_SLOT;
 }
 test "control words are distinct and inside the flag page" {
-    var words: [LAYERS + 12]usize = undefined;
+    var words: [LAYERS + 13]usize = undefined;
     var n: usize = 0;
-    for ([_]usize{ FLAG, HELLO, TAIL_FLAG, BACK_FLAG, MTP_FLAG, REQ_FLAG, CTRL_FLAG, ACK_FLAG, ACK_FLAG + 8, MARK_FLAG, MARK_READY }) |w| {
+    for ([_]usize{ FLAG, HELLO, SYNC_MODE, TAIL_FLAG, BACK_FLAG, MTP_FLAG, REQ_FLAG, CTRL_FLAG, ACK_FLAG, LIVE_FLAG, MARK_FLAG, MARK_READY }) |w| {
         words[n] = w;
         n += 1;
     }
@@ -100,13 +105,26 @@ test "prefill slots tile the region without overlap" {
     try std.testing.expectEqual(TAIL, end);
 }
 pub const Settings = settings.Settings;
-const settings = @import("tp_settings.zig");
+const settings = @import("../../core/tp_settings.zig");
 const source = @import("tp_source.zig").source;
 pub const Write = @import("tp_job.zig").Write;
 const Job = @import("tp_job.zig").Job;
 const JOBS = 1024;
 pub const Tp2 = struct {
-    owned: @import("owned.zig").Owner(mtl) = .{},
+    pub const failure_default = error.TpPeerFailed;
+    pub const silent_error = error.TpPeerSilent;
+    pub const down_error = error.TpPeerDown;
+    pub const live_flag = LIVE_FLAG;
+    pub const failureName = failure.name;
+    pub const quarantine = failure.note;
+    pub const healthSource = failure.health;
+    failure_code: std.atomic.Value(u32) = .init(0),
+    follower_done: std.atomic.Value(bool) = .init(false),
+    peer_probe: ?failure.Probe = null,
+    live: @import("tp_live.zig").Live = .{},
+    sync: @import("tp_sync.zig").Session(mtl, sync_exchange.Clock) = .{},
+    sync_queue: ?mtl.Queue = null,
+    owned: @import("../../core/owned.zig").Owner(mtl) = .{},
     allocator: ?std.mem.Allocator = null,
     benchmark_group: ?[]const u8 = null,
     rank: u32,
@@ -151,18 +169,20 @@ pub const Tp2 = struct {
     }
     /// Connect to the peer named in the settings file and start the host's service thread.
     pub fn init(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, settings_path: []const u8) !*Tp2 {
+        const host_sync = try platform.environment.read(bool, "TF_TP_HOST_SYNC", false);
+        if (host_sync and platform.c.getenv("TF_TP_LOCAL") != null) return error.TpSyncLocalUnsupported;
         const f = try mtl.MappedFile.open(try gpa.dupeSentinel(u8, settings_path, 0));
         const s = try settings.read(gpa, f.bytes[0..f.size]);
         if (s.rank > 1 or s.links.len != 1) return error.TpTwoRanksOneLink;
         const lib = try gpa.dupeSentinel(u8, s.library, 0);
         const ep = try fabric.mcdma.Endpoint.create(gpa, lib, .{ .rank = s.rank, .ranks = 2, .window_bytes = WINDOW, .staging_bytes = 32 << 20, .links = s.links, .timeout_ns = 60 * std.time.ns_per_s, .connect_timeout_ns = 300 * std.time.ns_per_s });
         errdefer ep.deinit();
-        var owned: @import("owned.zig").Owner(mtl) = .{};
+        var owned: @import("../../core/owned.zig").Owner(mtl) = .{};
         errdefer owned.deinit();
         const rd = ep.rdma();
         const win = rd.window(); // zeroed by the endpoint before it connected: a fast peer's first words may be here already
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
-        const lib_m = try owned.keep(gpa, try mtl.Library.fromSource(device, source, mtl.CompileOptions.mlx()));
+        const lib_m = try owned.keep(gpa, try mtl.Library.fromSource(device, if (host_sync) @import("tp_source.zig").host_source else source, mtl.CompileOptions.mlx()));
         const t = try gpa.create(Tp2);
         errdefer gpa.destroy(t);
         t.* = .{
@@ -170,6 +190,7 @@ pub const Tp2 = struct {
             .rank = s.rank,
             .peer = 1 - s.rank,
             .ep = ep,
+            .peer_probe = failure.probe(ep),
             .rd = rd,
             .win = win,
             .wbuf = try owned.keep(gpa, try device.bufferNoCopy(win.ptr, win.len, opts)),
@@ -185,21 +206,28 @@ pub const Tp2 = struct {
             .ids_pipe = try owned.keep(gpa, try mtl.Pipeline.init(device, lib_m, "tp_ids", false)),
             .jobs = try gpa.alloc(Job, JOBS),
         };
+        if (host_sync) {
+            t.sync.event = try owned.keep(gpa, try device.sharedEvent());
+            t.sync.guard = failure.state(t, host_wait.State);
+        }
         t.owned = owned;
         errdefer gpa.free(t.jobs);
         t.one.slice(i32, 1)[0] = 1;
         t.trace = platform.c.getenv("TF_TP_TRACE") != null;
         t.local = platform.c.getenv("TF_TP_LOCAL") != null;
         t.stats = platform.c.getenv("TF_TP_STATS") != null;
+        try rd.signal(t.peer, SYNC_MODE, if (host_sync) 2 else 1);
         // both ranks up before the first round: a word each way
         t.benchmark_group = try @import("core").benchmark_group.metal(gpa, io, device, rd, FLAGS + 4096, HELLO, 2);
         errdefer if (t.benchmark_group) |b| gpa.free(b);
-        t.thread = try std.Thread.spawn(.{}, service, .{ t, t.seq +% 1 });
+        try sync_exchange.negotiate(t, SYNC_MODE, host_sync);
+        if (!host_sync) t.thread = try std.Thread.spawn(.{}, service, .{ t, t.seq +% 1 });
         std.log.info("TP=2 rank {d} connected", .{t.rank});
         return t;
     }
     /// Stop the host's service thread and close the link; every GPU use of the window has ended.
     pub fn deinit(t: *Tp2) void {
+        if (t.sync.abandoned) return;
         t.stopService();
         t.owned.deinit();
         t.ep.deinit();
@@ -210,7 +238,8 @@ pub const Tp2 = struct {
         }
     }
     pub fn stopService(t: *Tp2) void {
-        t.rd.flush() catch {}; // what this rank sent (rank 0's last request) is out before the link closes
+        t.live.stop();
+        if (!t.sync.drop_ready) t.rd.flush() catch {}; // what this rank sent (rank 0's last request) is out before the link closes
         t.stop.store(true, .release);
         if (t.thread) |th| th.join();
         t.thread = null;
@@ -238,7 +267,8 @@ pub const Tp2 = struct {
         enc.dispatchThreads(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
     }
     /// On the serial encoder: the GPU waits until the window's 32-bit word at `off` reaches `value`.
-    pub fn waitWord(t: *Tp2, enc: mtl.ComputeEncoder, off: usize, value: u32) void {
+    pub fn waitWord(t: *Tp2, enc: *mtl.ComputeEncoder, off: usize, value: u32) !void {
+        if (t.sync.event != null) return sync_exchange.cut(t, enc, @as(?Job, null), off, value);
         enc.setPipeline(t.wait);
         enc.setBuffer(t.wbuf, off, 0);
         enc.setBytes(std.mem.asBytes(&value), 1);
@@ -261,7 +291,8 @@ pub const Tp2 = struct {
         }
     }
     /// Last exchange posted, MoE branches into streams: this rank's rows from send buffer at once, peer's on arrival.
-    pub fn combine(t: *Tp2, enc: mtl.ComputeEncoder, h: anytype, inj: anytype, out: anytype, ssp: anytype, rows_buf: anytype, rows: usize) void {
+    pub fn combine(t: *Tp2, enc: *mtl.ComputeEncoder, h: anytype, inj: anytype, out: anytype, ssp: anytype, rows_buf: anytype, rows: usize) !void {
+        if (t.sync.event != null) try sync_exchange.cut(t, enc, @as(?Job, t.jobs[t.last_seq % JOBS]), FLAG, t.last_x.flag);
         const own = t.ownRows(rows);
         const peer_lo: usize = if (t.rank == 0) own[1] else 0;
         const split = [4]u32{ @intCast(own[0]), @intCast(own[1]), @intCast(peer_lo), 0 };
@@ -280,7 +311,7 @@ pub const Tp2 = struct {
         enc.dispatchThreads(mtl.Size.of(D, rows, 1), mtl.Size.of(256, 1, 1));
     }
     /// Head picks from vocab cols [lo,lo+n) (both ranks): argmax swapped, merged (larger wins, lower index on tie).
-    pub fn argmax(t: *Tp2, enc: mtl.ComputeEncoder, logits: anytype, vocab: usize, lo: usize, n: usize, picks: anytype, rows_buf: anytype, rows: usize) void {
+    pub fn argmax(t: *Tp2, enc: *mtl.ComputeEncoder, logits: anytype, vocab: usize, lo: usize, n: usize, picks: anytype, rows_buf: anytype, rows: usize) !void {
         const m = t.seqs.pick();
         const x = m.flag;
         const seq = t.queue(.{ .kind = .pick, .value = x, .slot = m.slot, .bytes = tp_seq.bytes(.pick, t.rank, rows) });
@@ -290,6 +321,7 @@ pub const Tp2 = struct {
         enc.setBuffer(t.wbuf, sendA(m.slot), 1);
         enc.setBytes(std.mem.asBytes(&dims), 2);
         enc.dispatchThreads(mtl.Size.of(1024 * rows, 1, 1), mtl.Size.of(1024, 1, 1));
+        if (t.sync.event != null) try sync_exchange.cut(t, enc, @as(?Job, t.jobs[seq % JOBS]), FLAG, x);
         enc.setPipeline(t.pick_pipe);
         enc.setBuffer(t.wbuf, SYNC, 0);
         enc.setBytes(std.mem.asBytes(&[2]u32{ seq, x }), 1);
@@ -300,7 +332,6 @@ pub const Tp2 = struct {
         enc.setBuffer(t.wbuf, FLAG, 6);
         enc.dispatchThreads(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
     }
-
     /// After `argmax` over the MTP head's draft logits into `pick_tmp`: the merged pick's token id into `out`.
     pub fn mapIds(t: *Tp2, enc: mtl.ComputeEncoder, ids: anytype, out: anytype) void {
         enc.setPipeline(t.ids_pipe);
@@ -309,17 +340,16 @@ pub const Tp2 = struct {
         enc.setBuffer(out.b, out.off, 2);
         enc.dispatchThreads(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
     }
-
     /// Where the next reduce's partial goes (fp32, rows x 2560): the host sends it from there.
     pub fn partNext(t: *const Tp2) struct { b: mtl.Buffer, off: usize } {
         return .{ .b = t.wbuf, .off = sendR(t.seqs.nextReduceSlot()) };
     }
-
     /// After split projection wrote `part`: post, wait for host swap, then q4_hc_norm_plain folds into `out`/`ssp`.
-    pub fn plain(t: *Tp2, enc: mtl.ComputeEncoder, h: anytype, inj: anytype, out: anytype, ssp: anytype, rows_buf: anytype, rows: usize) void {
+    pub fn plain(t: *Tp2, enc: *mtl.ComputeEncoder, h: anytype, inj: anytype, out: anytype, ssp: anytype, rows_buf: anytype, rows: usize) !void {
         const m = t.seqs.reduce();
         const x = m.flag;
         const seq = t.queue(.{ .kind = .reduce, .value = x, .slot = m.slot, .bytes = tp_seq.bytes(.reduce, t.rank, rows) });
+        if (t.sync.event != null) try sync_exchange.cut(t, enc, @as(?Job, t.jobs[seq % JOBS]), FLAG, x);
         enc.setPipeline(t.plain_pipe);
         enc.setBuffer(t.wbuf, SYNC, 0);
         enc.setBytes(std.mem.asBytes(&[2]u32{ seq, x }), 1);
@@ -334,115 +364,91 @@ pub const Tp2 = struct {
         enc.setBuffer(t.wbuf, FLAG, 10);
         enc.dispatchThreads(mtl.Size.of(D, rows, 1), mtl.Size.of(256, 1, 1));
     }
-
     /// On serial encoder, once GPU arrives host copies `writes` to peer's window and sets flag; GPU does not wait.
-    pub fn send(t: *Tp2, enc: mtl.ComputeEncoder, writes: []const Write, flag: usize, value: u64) void {
+    pub fn send(t: *Tp2, enc: *mtl.ComputeEncoder, writes: []const Write, flag: usize, value: u64) !void {
         var job: Job = .{ .kind = .send, .n = writes.len, .flag = flag, .value = value };
         @memcpy(job.writes[0..writes.len], writes);
         const seq = t.queue(job);
-        t.encodePost(enc, seq, t.one, 0);
+        if (t.sync.event != null) return sync_exchange.cut(t, enc, @as(?Job, job), 0, 0);
+        t.encodePost(enc.*, seq, t.one, 0);
     }
-
     /// The host side alone: copy `writes` and signal now (after a command buffer has completed).
     pub fn sendNow(t: *Tp2, writes: []const Write, flag: usize, value: u64) !void {
+        try failure.checkFailed(t);
+        return sync_exchange.sendNow(t, writes, flag, value) catch |err| {
+            failure.note(t, err);
+            return err;
+        };
+    }
+    pub fn writeNow(t: *Tp2, writes: []const Write, flag: usize, value: u64) !void {
+        try failure.checkFailed(t);
         for (writes, 0..) |w, j| {
             if (j + 1 == writes.len) try t.rd.write2Signal(t.peer, w.dst, w.src[0..w.len], &.{}, flag, value) else try t.rd.write(t.peer, w.dst, w.src[0..w.len]);
         }
         if (writes.len == 0) try t.rd.signal(t.peer, flag, value);
     }
-
     /// Served, rank 0: hand rank 1 the next request (`head` then the prompt's tokens) in one message.
     pub fn sendRequest(t: *Tp2, head: []const u8, prompt: []const u32) !void {
+        try failure.check(t);
         if (head.len > 64 or prompt.len > REQ_TOKENS) return error.TpRequestTooLarge;
+        t.live.busy();
         t.req += 1;
         var h64: [64]u8 = @splat(0);
         @memcpy(h64[0..head.len], head);
         try t.rd.write2Signal(t.peer, REQ, &h64, std.mem.sliceAsBytes(prompt), REQ_FLAG, t.req);
     }
-
     /// After a pair chunk: this Mac's MARK is free for the peer's states of mark exchange `seq`.
     pub fn markReady(t: *Tp2, seq: u64) !void {
         try t.rd.signal(t.peer, MARK_READY, seq);
     }
-
     /// Served, rank 1: tell rank 0 whether this request's resume state is in place (it waits before its prompt pass).
     pub fn ackRequest(t: *Tp2, ok: bool) !void {
         try t.rd.signal(t.peer, ACK_FLAG, (t.req << 1) | @intFromBool(ok));
     }
-
     /// Served, rank 0: rank 1's answer for the request just sent: true when it restored the same resume state.
     pub fn waitAck(t: *Tp2) !bool {
-        const t0 = platform.c.mach_absolute_time();
-        while (true) {
-            const v = @atomicLoad(u64, t.word64(ACK_FLAG), .acquire);
-            if (v >> 1 >= t.req) return v >> 1 == t.req and v & 1 != 0;
-            if (platform.c.mach_absolute_time() - t0 > 7_200_000_000) return error.TpPeerSilent; // 300 s: rank 1 may still be loading
-            std.atomic.spinLoopHint();
-        }
+        return request_wait.ack(t, ACK_FLAG);
     }
-
     /// Served, rank 1, between requests: whether rank 0 has written one this Mac has not taken (or the wait is ending).
-    pub fn requestWaiting(t: *const Tp2) bool {
-        return t.quitting.load(.acquire) or @atomicLoad(u64, t.word64(REQ_FLAG), .acquire) > t.req;
+    pub fn requestWaiting(t: *Tp2) bool {
+        return request_wait.waiting(t, REQ_FLAG);
     }
-
-    /// Served, rank 1: wait for rank 0's next request (64-byte head + prompt tokens); null when `quitting` ends wait.
-    pub fn waitRequest(t: *Tp2) ?struct { head: *const [64]u8, tokens: [*]const u32 } {
-        t.req += 1;
-        var spins: usize = 0;
-        while (@atomicLoad(u64, t.word64(REQ_FLAG), .acquire) < t.req) {
-            if (t.quitting.load(.acquire)) return null;
-            spins += 1;
-            if (spins > 100_000) { // idle: back off
-                const ts: platform.c.timespec = .{ .sec = 0, .nsec = 50_000 };
-                _ = platform.c.nanosleep(&ts, null);
-            } else std.atomic.spinLoopHint();
-        }
-        return .{ .head = @ptrCast(t.win.ptr + REQ), .tokens = @ptrCast(@alignCast(t.win.ptr + REQ + 64)) };
+    /// Rank one ends its wait by name when the transport reports the lead gone.
+    pub fn waitRequest(t: *Tp2) !?request_wait.Request {
+        return request_wait.wait(t, REQ_FLAG, REQ);
     }
-
     /// A step both ranks take in order: rank 0's stop reaches rank 1, so both end together; rank 1 waits.
     pub fn agree(t: *Tp2, quit: bool, depth: u32) !struct { quit: bool, depth: u32 } {
+        try failure.checkFailed(t);
         t.ctrl += 1;
         if (t.rank == 0) {
             try t.rd.signal(t.peer, CTRL_FLAG, (t.ctrl << 6) | (@as(u64, depth & 31) << 1) | @intFromBool(quit));
             return .{ .quit = quit, .depth = depth };
         }
-        const t0 = platform.c.mach_absolute_time();
-        while (true) {
-            const v = @atomicLoad(u64, t.word64(CTRL_FLAG), .acquire);
-            if (v >> 6 >= t.ctrl) return .{ .quit = quit or (v >> 6 == t.ctrl and v & 1 != 0), .depth = @intCast((v >> 1) & 31) };
-            if (platform.c.mach_absolute_time() - t0 > 240_000_000) return error.TpPeerSilent; // 10 s
-            std.atomic.spinLoopHint();
-        }
+        const v = try request_wait.control(t, CTRL_FLAG);
+        return .{ .quit = quit or (v >> 6 == t.ctrl and v & 1 != 0), .depth = @intCast((v >> 1) & 31) };
     }
-
     /// The host waits until the window's word at `off` reaches `value`.
     pub fn hostWait(t: *Tp2, off: usize, value: u64) !void {
         if (t.trace) std.debug.print("TP rank{d} host waits for word {d} >= {d} (now {d})\n", .{ t.rank, off, value, @atomicLoad(u64, t.word64(off), .acquire) });
-        host_wait.wait(t.word64(off), value, .{ .failed = &t.failed, .quitting = &t.quitting, .stop = &t.stop }, 10 * std.time.ns_per_s) catch |err| {
-            if (err != error.TpStopping) t.failed.store(true, .release);
+        host_wait.wait(t.word64(off), value, .{ .failed = &t.failed, .quitting = &t.quitting, .stop = &t.stop, .peer = t.peer_probe, .cause = &t.failure_code }, 10 * std.time.ns_per_s) catch |err| {
+            if (err != error.TpStopping) failure.note(t, err);
             return err;
         };
         if (t.trace) std.debug.print("TP rank{d} word {d} reached {d}\n", .{ t.rank, off, value });
     }
-
     pub fn window(t: *const Tp2) mtl.Buffer {
         return t.wbuf;
     }
-
     pub fn bytes(t: *const Tp2, off: usize) [*]u8 {
         return t.win.ptr + off;
     }
-
     fn word32(t: *const Tp2, off: usize) *u32 {
         return @ptrCast(@alignCast(t.win.ptr + off));
     }
-
     fn word64(t: *const Tp2, off: usize) *u64 {
         return @ptrCast(@alignCast(t.win.ptr + off));
     }
-
     /// Each posted sequence: decode exchange (send part, wait for peer) or prefill send; idle: 10s no peer fails link.
     fn service(t: *Tp2, first: u32) void {
         _ = platform.c.pthread_set_qos_class_self_np(.USER_INTERACTIVE, 0); // busy CPUs must not hold back a send
@@ -450,13 +456,19 @@ pub const Tp2 = struct {
         const flag = t.word64(FLAG);
         var seq = first;
         var want: u64 = 0; // the last exchange sent, and when (0: none yet)
+        var probe_at: u64 = 0;
         var want_at: u64 = 0;
         while (true) {
             var w = @atomicLoad(u32, posted, .acquire);
             while (!postReached(w, seq) or !reached(t.queued.load(.acquire), seq)) {
                 if (t.stop.load(.acquire)) return;
+                const now = platform.c.mach_absolute_time();
+                if (now -% probe_at >= 24_000) {
+                    probe_at = now;
+                    if (failure.poll(t, flag, @truncate(want))) |err| t.fail(seq, err);
+                }
                 if (want_at > 0 and !reached(@truncate(@atomicLoad(u64, flag, .acquire)), @truncate(want)) and !t.failed.load(.acquire) and platform.c.mach_absolute_time() - want_at > 240_000_000) { // 10 s of 24 MHz ticks
-                    t.fail(seq, error.PeerSilent);
+                    t.fail(seq, error.TpPeerSilent);
                     t.land(want);
                 }
                 std.atomic.spinLoopHint();
@@ -471,12 +483,7 @@ pub const Tp2 = struct {
             }
             if (t.trace) std.debug.print("TP rank{d} seq {d} {s} writes {d} flag {d} value {d} gave_up {d}\n", .{ t.rank, seq, @tagName(job.kind), job.n, job.flag, job.value, t.gaveUp() });
             const x = job.value;
-            switch (job.kind) {
-                .exchange => t.ep.writeSignalFrom(t.peer, sendX(job.slot), DECODE + job.slot * SLOT, job.bytes, FLAG, x) catch |err| t.fail(seq, err),
-                .reduce => t.ep.writeSignalFrom(t.peer, sendR(job.slot), REDUCE + job.slot * PART, job.bytes, FLAG, x) catch |err| t.fail(seq, err),
-                .pick => t.ep.writeSignalFrom(t.peer, sendA(job.slot), RECVA + job.slot * PAGE, job.bytes, FLAG, x) catch |err| t.fail(seq, err),
-                .send => t.sendNow(job.writes[0..job.n], job.flag, job.value) catch |err| t.fail(seq, err),
-            }
+            t.relay(job) catch |err| t.fail(seq, err);
             if (job.kind != .send) {
                 want = x;
                 want_at = platform.c.mach_absolute_time();
@@ -499,16 +506,22 @@ pub const Tp2 = struct {
             seq +%= 1;
         }
     }
-
+    pub fn relay(t: *Tp2, job: Job) !void {
+        switch (job.kind) {
+            .exchange => try t.ep.writeSignalFrom(t.peer, sendX(job.slot), DECODE + job.slot * SLOT, job.bytes, FLAG, job.value),
+            .reduce => try t.ep.writeSignalFrom(t.peer, sendR(job.slot), REDUCE + job.slot * PART, job.bytes, FLAG, job.value),
+            .pick => try t.ep.writeSignalFrom(t.peer, sendA(job.slot), RECVA + job.slot * PAGE, job.bytes, FLAG, job.value),
+            .send => try t.writeNow(job.writes[0..job.n], job.flag, job.value),
+        }
+    }
     /// A drained exchange: the flag the GPU waits on set here, as if the peer's message had landed (its bytes stale).
     fn land(t: *Tp2, x: u64) void {
         const flag = t.word64(FLAG);
         if (!reached(@truncate(@atomicLoad(u64, flag, .acquire)), @truncate(x))) @atomicStore(u64, flag, x, .release);
     }
-
     fn fail(t: *Tp2, seq: u32, err: anyerror) void {
         std.log.err("TP=2 rank {d}: sequence {d} failed: {s}", .{ t.rank, seq, @errorName(err) });
-        t.failed.store(true, .release);
+        failure.note(t, err);
     }
 };
 

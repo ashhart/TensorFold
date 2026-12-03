@@ -1,5 +1,6 @@
 //! Ollama's HTTP API on the native server: chat, generate, embeddings and discovery, translated onto the OpenAI seam.
 const std = @import("std");
+const output = @import("confidential_output.zig");
 const json = @import("json");
 const openai = @import("openai.zig");
 const embeddings = @import("embeddings.zig");
@@ -159,8 +160,9 @@ const Wire = struct {
                 e.string
             else
                 "the request failed";
+            const shown = if (output.active()) output.lineMessage(null, e) else message; // fixed words, same line
             const o = json.newObject(w.a) catch return error.Closed;
-            o.put(w.a, "error", .{ .string = message }) catch return error.Closed;
+            o.put(w.a, "error", .{ .string = shown }) catch return error.Closed;
             w.line(.{ .object = o }) catch return error.Closed;
             w.finished = true;
             return;
@@ -186,7 +188,8 @@ const Wire = struct {
                 (if (payload.get("error")) |e| (if (e == .object) e.strField("message") else e.str()) else payload.strField("message")) orelse "the request failed"
             else
                 "the request failed";
-            o.put(w.a, "error", .{ .string = message }) catch return;
+            const shown = if (output.active()) output.lineMessage(status, payload.get("error")) else message;
+            o.put(w.a, "error", .{ .string = shown }) catch return;
             w.line(.{ .object = o }) catch return;
             w.finished = true;
             return;
@@ -269,8 +272,8 @@ fn serve(srv: *Server, conn: *Conn, a: Allocator, is_generate: bool) void {
         const err = openai.errorBody(a, &cx, "messages") catch return;
         return routes.sendValue(conn, a, cx.status(), openai.wrapError(a, err) catch return);
     };
-    // A refusal must keep its status: plan before the 200 head goes out.
-    var pre: Cx = .{ .a = a };
+    // A refusal keeps its status: plan decides it before the 200 head; the request line is written once in runNamed.
+    var pre: Cx = .{ .a = a, .skip_request_log = true };
     _ = openai.plan(srv, &pre, true, translated, null, true) catch {
         const err = openai.errorBody(a, &pre, "messages") catch return;
         return routes.sendValue(conn, a, pre.status(), openai.wrapError(a, err) catch return);
@@ -288,7 +291,7 @@ fn serve(srv: *Server, conn: *Conn, a: Allocator, is_generate: bool) void {
     conn.addHeader("Content-Type", "application/x-ndjson") catch return;
     conn.addHeader("Connection", "close") catch return;
     conn.finish("") catch return;
-    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, translated, null, true, true);
+    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, translated, null, true, false);
 }
 
 pub fn embed(srv: *Server, conn: *Conn, a: Allocator) void {

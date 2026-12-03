@@ -90,9 +90,37 @@ fn same(a: []const f32, b: []const f32) bool {
     return std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b));
 }
 
+/// The reference's (first ID, rows) cases: three short rows, then one past 1,024 positions (RoPE, the ring's wrap).
+pub const reference_cases = [_][2]usize{ .{ 0, 24 }, .{ 200, 24 }, .{ 400, 24 }, .{ 1000, 1100 } };
+/// The window check's rows and the full layer's reach, both read from the IDs file's start.
+pub const window_rows = 1200;
+pub const reach_rows = 3000;
+
+/// The IDs the reference reads: the furthest case's end (2,100).
+pub fn referenceNeeds() usize {
+    var most: usize = 0;
+    for (reference_cases) |cs| most = @max(most, cs[0] + cs[1]);
+    return most;
+}
+
+/// A fixture shorter than its cases read is refused by name, before any model loads (a slice would read past it).
+pub fn needIds(ids: []const u32, needs: usize) error{KolibriIdsTooShort}!void {
+    if (ids.len < needs) return error.KolibriIdsTooShort;
+}
+
+fn readNeeded(gpu: Gpu, path: []const u8, needs: usize, what: []const u8) ![]u32 {
+    const ids = try readIds(gpu, path);
+    errdefer gpu.gpa.free(ids);
+    needIds(ids, needs) catch |err| {
+        std.debug.print("FAIL kolibri1 {s}: {s} holds {d} IDs, its cases read {d}\n", .{ what, path, ids.len, needs });
+        return err;
+    };
+    return ids;
+}
+
 /// Layer 0 and the head against float64 (routing bias, the shared expert, FP8 block scales): decode and prompt rows.
 pub fn reference(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
-    const ids = try readIds(gpu, ids_file);
+    const ids = try readNeeded(gpu, ids_file, referenceNeeds(), "reference");
     defer gpu.gpa.free(ids);
     var rig: Rig = undefined;
     try rig.init(gpu, model, 1, 4096, 2, fwd.prompt_rows);
@@ -105,9 +133,9 @@ pub fn reference(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
     c.layers = 1;
     var worst: f64 = 0;
     var bad: usize = 0;
-    const n = 24;
-    for (0..3) |case| {
-        const toks = ids[case * 200 ..][0..n];
+    for (reference_cases, 0..) |cs, case| {
+        const n = cs[1];
+        const toks = ids[cs[0]..][0..n];
         var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
         defer arena.deinit();
         const want = try ref.lastLogits(arena.allocator(), &map, c, toks);
@@ -134,13 +162,13 @@ pub fn reference(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
 
 /// The window is 513 keys in prompt and decode rows (layer 0), and layer 4's full attention reaches key 0.
 pub fn layers(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
-    const ids = try readIds(gpu, ids_file);
+    const ids = try readNeeded(gpu, ids_file, @max(window_rows, reach_rows), "layers");
     defer gpu.gpa.free(ids);
     var rig: Rig = undefined;
     try rig.init(gpu, model, 5, 4096, 2, fwd.prompt_rows);
     defer rig.deinit();
     const win = rig.w.config.window;
-    const n = 1200;
+    const n = window_rows;
     var base: [n]u32 = undefined;
     @memcpy(&base, ids[0..n]);
     // one layer: the last row (position n - 1) reads keys n - win through n - 1, nothing before
@@ -162,7 +190,7 @@ pub fn layers(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
         }
     }
     // five layers, four sliding: they reach 4 * (win - 1) keys back, so key 0 moves row 2,999 only through layer 4
-    const far = 3000;
+    const far = reach_rows;
     const longer = try gpu.gpa.alloc(u32, far);
     defer gpu.gpa.free(longer);
     @memcpy(longer, ids[0..far]);

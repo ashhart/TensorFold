@@ -16,7 +16,7 @@ pub fn drain(ctx: *anyopaque) void {
 
 pub fn drainThread(h: *LaneHost) void {
     h.lock();
-    h.closing = true;
+    h.closing.store(true, .release);
     h.wake.broadcast(h.io);
     h.unlock();
     if (h.thread) |t| t.join();
@@ -28,7 +28,7 @@ pub fn ask(ctx: *anyopaque, a: *api.ImprintAsk) bool {
     const h: *LaneHost = @ptrCast(@alignCast(ctx));
     h.lock();
     defer h.unlock();
-    if (h.closing or (a.op == .flush and h.cache == null) or !h.disk.push(h.gpa, a)) return false; // no store: 501
+    if (h.closing.load(.acquire) or (a.op == .flush and h.cache == null) or !h.disk.push(h.gpa, a)) return false; // no store: 501
     h.wake.signal(h.io);
     return true;
 }
@@ -45,7 +45,7 @@ pub fn answer(h: *LaneHost) void {
     h.unlock();
     defer h.gpa.free(list);
     defer flushes.deinit(h.gpa);
-    for (list) |a| a.answer(h.cache, .{ .spans = h.decoded_rows }); // keyed as its lookups are
+    for (list) |a| if (a.op.handover()) @import("handover_engine.zig").answer(h, a) else a.answer(h.cache, .{ .spans = h.decoded_rows }); // keyed as its lookups are
     for (flushes.items) |a| a.answer(h.cache, .{});
     if (flushes.items.len > 0) published(h);
 }
@@ -70,7 +70,7 @@ pub fn ready(h: *LaneHost) bool {
     const store = h.cache orelse return false;
     const r = store.disk orelse return false;
     if (!rows.write.ready(r)) return false;
-    if (h.queued.items.len > 0 or h.admitted.items.len > 0 or h.cancels.items.len > 0 or h.closing) return false;
+    if (h.queued.items.len > 0 or h.admitted.items.len > 0 or h.cancels.items.len > 0 or h.closing.load(.acquire)) return false;
     return !r.sync_writes or h.disk.quiet(h.admissions, std.Io.Clock.awake.now(h.io).toNanoseconds());
 }
 
@@ -89,6 +89,7 @@ pub fn idle(h: *LaneHost) bool {
 
 /// The engine thread's last act on a stop: what waits is written under `stop_ns`, and --learn's half-made cut settled.
 pub fn flush(h: *LaneHost) void {
+    h.scoped.deinit(h.gpa, h.cache);
     const store = h.cache orelse return;
     if (store.imprint) |im| @import("prompt_learn.zig").settle(store, im);
     const r = store.disk orelse return;

@@ -3,23 +3,32 @@
 pub const Config = @import("config.zig").Config;
 pub const config = @import("config.zig");
 pub const names = @import("names.zig");
+pub const fixture = @import("fixture.zig");
+pub const bound = @import("bound.zig");
+pub const ref = @import("ref.zig");
 pub const pack = @import("pack.zig");
 pub const weights = @import("weights.zig");
 pub const tree = @import("tree.zig");
 pub const kernels = @import("kernels.zig");
 pub const forward = @import("forward.zig");
+pub const rounds = @import("rounds.zig");
 pub const snap = @import("snap.zig");
 pub const backend = @import("backend.zig");
 pub const native = @import("native.zig");
 
 test {
     _ = @import("config.zig");
+    _ = @import("config_v11.zig");
     _ = @import("names.zig");
+    _ = @import("fixture.zig");
+    _ = @import("bound.zig");
+    _ = @import("ref.zig");
     _ = @import("pack.zig");
     _ = @import("weights.zig");
     _ = @import("tree.zig");
     _ = @import("kernels.zig");
     _ = @import("forward.zig");
+    _ = @import("rounds.zig");
     _ = @import("snap.zig");
     _ = @import("backend.zig");
     _ = @import("native.zig");

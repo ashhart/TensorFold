@@ -20,10 +20,10 @@ pub const path = "/v1/execution/witness";
 /// The component digests a known snapshot names, in the order `content` hashes them.
 pub const components = [_][]const u8{ "engine", "binary", "text", "preparation", "environment" };
 
-/// --execution-witness answers only authenticated readers: an API key, or the owner-only --unix-socket.
+/// --execution-witness answers only authenticated readers: an API key, the owner-only --unix-socket or --listen-fd.
 pub fn refusal(args: cli.Args, keys: bool) ?[]const u8 {
-    if (!args.execution_witness or keys or args.unix_socket != null) return null;
-    return "--execution-witness needs an API key (--api-key, --api-key-file or TENSORFOLD_API_KEY) or --unix-socket";
+    if (!args.execution_witness or keys or args.unix_socket != null or args.listen_fd != null) return null;
+    return "--execution-witness needs an API key (--api-key, --api-key-file or TENSORFOLD_API_KEY), --unix-socket or --listen-fd";
 }
 
 /// Whether the flags or TENSORFOLD_API_KEY give the key store a key before the load; serve refuses a malformed one.
@@ -34,7 +34,7 @@ pub fn keysNamed(a: Allocator, args: cli.Args, env_keys: []const u8) bool {
     return keys.enabled() or args.api_key_file != null;
 }
 
-/// The first flag outside the witness's first path: learning, drafting, imprint, Cortheon, compaction, kept disk state.
+/// First excluded flag: learning, drafting, steering, imprint, Cortheon, compaction or kept disk state.
 pub fn excluded(args: cli.Args) ?[]const u8 {
     const checks = [_]struct { []const u8, bool }{
         .{ "--slide", args.slide },
@@ -48,11 +48,13 @@ pub fn excluded(args: cli.Args) ?[]const u8 {
         .{ "--drafter", args.drafter != null },
         .{ "--mtp-drafts", (args.mtp_drafts orelse 0) > 0 },
         .{ "--record", args.record != null },
+        .{ "--glp", args.glp != null },
         .{ "--vision", args.vision },
         .{ "--tp", args.tp > 1 },
         .{ "--speed-up", args.speed_up != null },
         .{ "--kv-cache", !std.mem.eql(u8, args.kv_cache, "bf16") },
         .{ "--prompt-precision", !std.mem.eql(u8, args.prompt_precision, "bf16") },
+        .{ "--embedding-residency", args.embedding_residency != null },
         .{ "--rope-yarn", args.rope_yarn != null },
     };
     for (checks) |c| if (c[1]) return c[0];
@@ -65,6 +67,7 @@ pub const Composed = struct { path: []const u8, content: [32]u8, witness: [32]u8
 pub const Snapshot = struct {
     instance: [16]u8,
     epoch: u64,
+    confidential: bool = false, // --confidential, which `preparation` also binds
     result: union(enum) { unknown: struct { reason: Reason, feature: ?[]const u8 = null }, known: Composed },
 
     fn unknown(s: Snapshot, reason: Reason, feature: ?[]const u8) Snapshot {
@@ -122,6 +125,7 @@ pub const State = struct {
     io: Io,
     instance: [16]u8,
     excluded: ?[]const u8,
+    confidential: bool,
     preparation: [32]u8,
     environment: [32]u8,
     binary: ?parts.Binary,
@@ -142,7 +146,7 @@ pub const State = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const s = try gpa.create(State);
-        s.* = .{ .gpa = gpa, .io = io, .instance = instance, .excluded = excluded(args), .preparation = undefined, .environment = undefined, .binary = binary, .text = text };
+        s.* = .{ .gpa = gpa, .io = io, .instance = instance, .excluded = excluded(args), .confidential = args.confidential, .preparation = undefined, .environment = undefined, .binary = binary, .text = text };
         errdefer gpa.destroy(s);
         s.preparation = try parts.preparation(a, srv.config, srv.text);
         s.environment = try parts.environment(a, srv.config.environ);
@@ -196,7 +200,7 @@ pub const State = struct {
 
     /// The engine's facts and epoch read together under the lock every engine swap takes; then the server parts.
     pub fn read(s: *State, srv: *Server) Snapshot {
-        var snap: Snapshot = .{ .instance = s.instance, .epoch = s.epoch.load(.acquire), .result = undefined };
+        var snap: Snapshot = .{ .instance = s.instance, .epoch = s.epoch.load(.acquire), .confidential = s.confidential, .result = undefined };
         if (s.excluded) |flag| return snap.unknown(.feature_excluded, flag);
         const engine = switch (s.engineFacts(srv, &snap.epoch)) {
             .pending => return snap.unknown(.pending, null),
@@ -246,18 +250,19 @@ pub fn route(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.sendJson(200, render(a, state.read(srv)) catch return);
 }
 
-/// The snapshot's JSON: known with its digests, or unknown with its reason (and the excluded flag).
+/// The snapshot's JSON: known with its digests or unknown with its reason, and `confidential` when that flag is on.
 pub fn render(a: Allocator, snap: Snapshot) ![]u8 {
     const instance = std.fmt.bytesToHex(snap.instance, .lower);
+    const confidential: ?bool = if (snap.confidential) true else null;
     switch (snap.result) {
-        .unknown => |u| return std.json.Stringify.valueAlloc(a, .{ .schema = 1, .state = "unknown", .reason = @tagName(u.reason), .feature = u.feature, .instance = instance[0..], .epoch = snap.epoch }, .{ .emit_null_optional_fields = false }),
+        .unknown => |u| return std.json.Stringify.valueAlloc(a, .{ .schema = 1, .state = "unknown", .reason = @tagName(u.reason), .feature = u.feature, .confidential = confidential, .instance = instance[0..], .epoch = snap.epoch }, .{ .emit_null_optional_fields = false }),
         .known => |k| {
             var hex: [components.len][64]u8 = undefined;
             for (k.parts, &hex) |p, *x| x.* = std.fmt.bytesToHex(p, .lower);
             const witness = std.fmt.bytesToHex(k.witness, .lower);
             const content = std.fmt.bytesToHex(k.content, .lower);
             const named = .{ .engine = hex[0][0..], .binary = hex[1][0..], .text = hex[2][0..], .preparation = hex[3][0..], .environment = hex[4][0..] };
-            return std.json.Stringify.valueAlloc(a, .{ .schema = 1, .state = "known", .witness = witness[0..], .content = content[0..], .instance = instance[0..], .epoch = snap.epoch, .path = k.path, .components = named }, .{});
+            return std.json.Stringify.valueAlloc(a, .{ .schema = 1, .state = "known", .confidential = confidential, .witness = witness[0..], .content = content[0..], .instance = instance[0..], .epoch = snap.epoch, .path = k.path, .components = named }, .{ .emit_null_optional_fields = false });
         },
     }
 }

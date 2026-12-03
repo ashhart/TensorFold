@@ -187,10 +187,13 @@ pub const TpComm = struct {
                 }
             }
             for (0..c.tp) |r| {
-                try ze.check(gpus[r].api.zeCommandListAppendWaitOnEvents(lists[r], @intCast(c.tp), &rs_waits));
-                for (0..c.tp) |src_r| {
+                // Local slice first (already ordered on lists[r]), then cyclic ring so peers run 1:1 bidirectional DMA.
+                const local_dst: *anyopaque = @ptrFromInt(@intFromPtr(dst[r]) + r * slice_bytes);
+                try ze.check(gpus[r].api.zeCommandListAppendMemoryCopy(lists[r], local_dst, c.rs_buf[r][slot], slice_bytes, null, 0, null));
+                for (1..c.tp) |step| {
+                    const src_r = (r + step) % c.tp;
                     const dst_slice: *anyopaque = @ptrFromInt(@intFromPtr(dst[r]) + src_r * slice_bytes);
-                    try ze.check(gpus[r].api.zeCommandListAppendMemoryCopy(lists[r], dst_slice, c.rs_buf[src_r][slot], slice_bytes, null, 0, null));
+                    try ze.check(gpus[r].api.zeCommandListAppendMemoryCopy(lists[r], dst_slice, c.rs_buf[src_r][slot], slice_bytes, null, 1, rs_waits[src_r..].ptr));
                 }
             }
         }
@@ -268,10 +271,12 @@ pub const TpComm = struct {
                 try ze.check(g.api.zeCommandListAppendLaunchKernel(lists[r], k, &groups, rev, 4, &waits));
             }
             for (0..4) |r| {
-                try ze.check(gpus[r].api.zeCommandListAppendWaitOnEvents(lists[r], 4, &rs_waits));
-                for (0..4) |src_r| {
+                const local_dst: *anyopaque = @ptrFromInt(@intFromPtr(dst[r]) + r * slice_bytes);
+                try ze.check(gpus[r].api.zeCommandListAppendMemoryCopy(lists[r], local_dst, c.rs_buf[r][slot], slice_bytes, null, 0, null));
+                for (1..4) |step| {
+                    const src_r = (r + step) % 4;
                     const dst_slice: *anyopaque = @ptrFromInt(@intFromPtr(dst[r]) + src_r * slice_bytes);
-                    try ze.check(gpus[r].api.zeCommandListAppendMemoryCopy(lists[r], dst_slice, c.rs_buf[src_r][slot], slice_bytes, null, 0, null));
+                    try ze.check(gpus[r].api.zeCommandListAppendMemoryCopy(lists[r], dst_slice, c.rs_buf[src_r][slot], slice_bytes, null, 1, rs_waits[src_r..].ptr));
                 }
             }
         }

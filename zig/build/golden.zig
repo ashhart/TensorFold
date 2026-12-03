@@ -32,6 +32,7 @@ pub fn step(b: *std.Build, target: std.Build.ResolvedTarget, server: *std.Build.
         if (std.mem.eql(u8, file, "security-cases.json")) b.step("test-security-golden-host", "Native HTTP key, host and origin security with the local fake server").dependOn(&run.step);
     }
     const security = b.step("test-server-security", "API authentication and hostile HTTP framing on the CPU");
+    security.dependOn(@import("nccl_auth_host.zig").step(b)); // NCCL opens only behind the rank key proof
     const wire = b.addSystemCommand(&.{"python3"});
     wire.addFileArg(b.path("zig/tests/server/security_check.py"));
     wire.addArtifactArg(fake_serve);
@@ -39,6 +40,13 @@ pub fn step(b: *std.Build, target: std.Build.ResolvedTarget, server: *std.Build.
     wire.addDirectoryArg(b.path("zig/tests/server/fixtures"));
     wire.setCwd(b.path("."));
     security.dependOn(&wire.step);
+    const inherited = b.addSystemCommand(&.{"python3"}); // --listen-fd through a real parent, sibling and orphaned server
+    inherited.addFileArg(b.path("zig/tests/server/listen_fd_check.py"));
+    inherited.addArtifactArg(fake_serve);
+    inherited.addArg("--fixtures");
+    inherited.addDirectoryArg(b.path("zig/tests/server/fixtures"));
+    inherited.setCwd(b.path("."));
+    security.dependOn(&inherited.step);
     security.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"security:"} })).step);
     const pull = b.step("test-pull-security", "Checkpoint download paths, byte limits and metadata refusal on the CPU");
     for ([_][]const u8{ "zig/src/cli/hub.zig", "zig/src/cli/pull.zig", "zig/src/cli/pull_test.zig", "zig/src/cli/pull_security_test.zig" }) |path| {

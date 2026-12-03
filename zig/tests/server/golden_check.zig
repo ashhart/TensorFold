@@ -5,6 +5,7 @@ const platform = @import("sys");
 const posix = platform.posix;
 const Io = std.Io;
 const wire = @import("wire.zig");
+const probe = @import("golden_probe.zig");
 const Reply = wire.Reply;
 
 const context_tokens = "1024";
@@ -169,18 +170,6 @@ const Conn = struct {
             self.end = got;
         }
     }
-
-    /// Closed probe: event within 300 ms = kept/dropped, silence = open. Poll; a second setsockopt can fail on reset.
-    fn probeClosed(self: *Conn) ![]const u8 {
-        var pfd: [1]posix.pollfd = .{.{ .fd = self.fd, .events = posix.POLL.IN, .revents = 0 }};
-        const n = posix.poll(&pfd, 300) catch return "open";
-        if (n == 0) return "open";
-        const got = posix.read(self.fd, &self.buf) catch return "closed";
-        if (got == 0) return "closed";
-        self.start = 0;
-        self.end = got;
-        return "data";
-    }
 };
 
 fn parseReply(a: std.mem.Allocator, conn: *Conn, skip_body: bool) !Reply {
@@ -250,15 +239,24 @@ fn fileName(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     return out.toOwnedSlice(a);
 }
 
-fn runCase(a: std.mem.Allocator, io: Io, golden_dir: []const u8, port: u16, case: std.json.Value) !void {
+fn applyProbeResult(a: std.mem.Allocator, res: probe.Result) !void {
+    if (std.mem.eql(u8, res.expected, res.actual)) return;
+    const o = &outcomes.items[res.outcome_idx];
+    o.why = try probe.appendWhy(a, o.why, res);
+    o.verdict = .differ;
+}
+
+fn runCase(a: std.mem.Allocator, io: Io, golden_dir: []const u8, port: u16, case: std.json.Value, batch: *probe.Batch, allow_batch: bool) !void {
     const group = case.object.get("group").?.string;
     const name = case.object.get("name").?.string;
+    const exclusive = !allow_batch or probe.caseNeedsExclusive(group, name);
+    if (exclusive) try batch.drainAll(io, a, applyProbeResult);
     const opts = case.object.get("opts").?.object;
     const half_close = if (opts.get("half_close")) |v| v == .bool and v.bool else false;
     const leave = if (opts.get("leave_after_events")) |v| if (v == .integer) @as(u32, @intCast(v.integer)) else null else null;
-
     var conn = try Conn.connect(port);
-    defer conn.close();
+    var conn_owned = true;
+    defer if (conn_owned) conn.close();
     var replies: std.ArrayList(Reply) = .empty;
     var closed: []const u8 = "";
     var why: std.ArrayList([]const u8) = .empty;
@@ -321,7 +319,10 @@ fn runCase(a: std.mem.Allocator, io: Io, golden_dir: []const u8, port: u16, case
         };
         replies.append(a, parsed) catch return error.OutOfMemory;
     }
-    if (closed.len == 0) closed = conn.probeClosed() catch "open";
+    var deferred_probe = false;
+    if (!failed and closed.len == 0) {
+        if (exclusive) closed = probe.blocking(conn.fd) else if (probe.immediate(conn.fd)) |st| closed = st else deferred_probe = true;
+    }
 
     // the golden comparison
     var path_buf: [512]u8 = undefined;
@@ -335,7 +336,7 @@ fn runCase(a: std.mem.Allocator, io: Io, golden_dir: []const u8, port: u16, case
 
     if (!failed) {
         const g_closed = g.get("closed").?.string;
-        if (!std.mem.eql(u8, g_closed, closed)) try why.append(a, try std.fmt.allocPrint(a, "connection after: golden {s}, zig {s}", .{ g_closed, closed }));
+        if (!deferred_probe and !std.mem.eql(u8, g_closed, closed)) try why.append(a, try std.fmt.allocPrint(a, "connection after: golden {s}, zig {s}", .{ g_closed, closed }));
         const g_replies = g.get("replies").?.array;
         if (g_replies.items.len != replies.items.len) try why.append(a, try std.fmt.allocPrint(a, "replies: golden {d}, zig {d}", .{ g_replies.items.len, replies.items.len }));
         for (g_replies.items, replies.items, 0..) |gv, zr, i| {
@@ -369,7 +370,12 @@ fn runCase(a: std.mem.Allocator, io: Io, golden_dir: []const u8, port: u16, case
     }
 
     const verdict: Verdict = if (why.items.len == 0) .equal else .differ;
+    const outcome_idx = outcomes.items.len;
     try outcomes.append(a, .{ .group = group, .name = name, .verdict = verdict, .why = try why.toOwnedSlice(a) });
+    if (!failed and deferred_probe) {
+        try batch.push(io, conn.fd, outcome_idx, g.get("closed").?.string, a, applyProbeResult);
+        conn_owned = false;
+    }
 }
 
 const Server = struct {
@@ -462,21 +468,20 @@ pub fn main(init: std.process.Init) !void {
     const plan = try std.json.parseFromSliceLeaky(std.json.Value, init.arena.allocator(), plan_text, .{});
 
     var server: ?Server = null;
-    defer if (server) |*s| if (s.child.id) |pid| {
-        posix.kill(pid, posix.SIG.TERM) catch {};
-    };
-
-    const steps = plan.object.get("steps").?.array.items;
-    for (steps) |step| {
+    defer if (server) |*s| if (s.child.id) |pid| posix.kill(pid, posix.SIG.TERM) catch {};
+    var batch: probe.Batch = .{};
+    defer batch.closeAll();
+    const arena = init.arena.allocator();
+    for (plan.object.get("steps").?.array.items) |step| {
         const obj = step.object;
-        if (server) |*s| if (s.child.id) |pid| {
-            posix.kill(pid, posix.SIG.TERM) catch {};
-        };
+        if (server) |*s| if (s.child.id) |pid| posix.kill(pid, posix.SIG.TERM) catch {};
         var argv: std.ArrayList([]const u8) = .empty;
-        for (obj.get("args").?.array.items) |v| try argv.append(init.arena.allocator(), v.string);
-        server = try spawnServer(init.arena.allocator(), io, binary, fixtures, argv.items, obj.get("env").?.object, tmp_dir, if (obj.get("key_file")) |kf| kf.string else null);
+        for (obj.get("args").?.array.items) |v| try argv.append(arena, v.string);
+        const allow_batch = probe.stepAllowsBatch(argv.items);
+        server = try spawnServer(arena, io, binary, fixtures, argv.items, obj.get("env").?.object, tmp_dir, if (obj.get("key_file")) |kf| kf.string else null);
         if (obj.get("cases")) |cases| {
-            for (cases.array.items) |case| try runCase(init.arena.allocator(), io, golden_dir, server.?.port, case);
+            for (cases.array.items) |case| try runCase(arena, io, golden_dir, server.?.port, case, &batch, allow_batch);
+            try batch.drainAll(io, arena, applyProbeResult);
         }
         var after_signal = false; // Windows: a step's cases after a signal it cannot send are skipped, and said so
         for (obj.get("then").?.array.items) |then| {
@@ -488,7 +493,8 @@ pub fn main(init: std.process.Init) !void {
                     std.debug.print("SKIPPED {d} cases after a signal Windows cannot send\n", .{t.get("cases").?.array.items.len});
                     continue;
                 }
-                for (t.get("cases").?.array.items) |case| try runCase(init.arena.allocator(), io, golden_dir, s.port, case);
+                for (t.get("cases").?.array.items) |case| try runCase(arena, io, golden_dir, s.port, case, &batch, allow_batch);
+                try batch.drainAll(io, arena, applyProbeResult);
             } else if (std.mem.eql(u8, kind, "sleep")) {
                 std.Io.sleep(io, .fromMilliseconds(@intFromFloat(t.get("seconds").?.float * 1000.0)), .awake) catch {};
             } else if (std.mem.eql(u8, kind, "sigterm")) {
@@ -507,6 +513,10 @@ pub fn main(init: std.process.Init) !void {
                     .why = if (term == .exited and term.exited == 0) &.{} else try init.arena.allocator().dupe([]const u8, &.{try std.fmt.allocPrint(init.arena.allocator(), "fake_serve did not exit 0 on SIGTERM", .{})}),
                 });
             } else if (std.mem.eql(u8, kind, "compare_log")) {
+                if (builtin.os.tag == .windows) {
+                    std.debug.print("SKIPPED lifecycle/request-log: the request log refuses Windows, where NTFS keeps access in ACLs\n", .{});
+                    continue;
+                }
                 const golden_log = try std.fmt.allocPrint(init.arena.allocator(), "{s}/{s}", .{ golden_dir, t.get("golden").?.string });
                 // a checkout with autocrlf gives the frozen log CRLF endings, the server writes LF: both compare as LF
                 const want = try std.mem.replaceOwned(u8, init.arena.allocator(), Io.Dir.cwd().readFileAlloc(io, golden_log, init.arena.allocator(), .limited(1 << 28)) catch "", "\r\n", "\n");

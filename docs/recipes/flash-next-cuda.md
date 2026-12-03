@@ -35,6 +35,9 @@ tensorfold-native serve nvidia/Qwen3.8-Flash-Next-NVFP4 --tp 2 --rank 0 --master
 
 - Both ranks run the same executable (they compare it) and need NCCL 2.30 or later; set `NCCL_SOCKET_IFNAME` and
   `NCCL_IB_HCA` for the link between the hosts. `--master-port` (default 29551) names rank 0's control port.
+- Ranks on two hosts prove a shared key before they exchange anything: add `--rank-secret rank.key` to both commands,
+  with the same owner-only file on each host. Without it, a rank that reaches another host refuses to start. See
+  [Ranks on more than one host](../../SECURITY.md#ranks-on-more-than-one-host).
 - A GB10's ConnectX-7 reaches the chip over two PCIe links, so each cabled port is two RDMA devices (`rocep1s0f0` and
   `roceP2p1s0f0` for the first port), and one device alone carries about 112 of the port's 200 Gb/s. Give both
   devices' interfaces an address, list both (`NCCL_IB_HCA==rocep1s0f0:1,roceP2p1s0f0:1`) and, when the interfaces
@@ -97,9 +100,10 @@ its path.
 - `--no-drafts` serves without the MTP head; `"draft": false` on a request does the same for that request.
 - `TF_FLASHNEXT_READOUT_ROWS` (default 64, `0` never) is the rows from which the hyper-connection read-out takes the prompt
   tiles. Same bits either way; `128` keeps 16-stream decode rounds on the row kernels, up to 7% quicker on a GB10.
-- `TF_FLASHNEXT_READOUT_FUSED=1` (default off) runs a prompt pass's BF16 hyper-connection read-out, from 768 rows, on
-  two fused tiles that form the normed rows on chip. Same bits; cold prompts of 8k to 64k tokens 2.8% to 3.5% quicker
-  on a GB10 with the NVFP4 checkpoint. Metal, HIP and an MLX affine read-out refuse it by name.
+- `TF_FLASHNEXT_READOUT_FUSED` (default on, `0` restores the five launches) runs a prompt pass's BF16
+  hyper-connection read-out, from 768 rows, on two fused tiles that form the normed rows on chip. Same bits; cold
+  prompts of 8k to 64k tokens 2.8% to 3.5% quicker on a GB10 with the NVFP4 checkpoint. Metal, HIP and an MLX affine
+  read-out refuse an explicit `1` and keep their own read-out when it is unset.
 - `TF_FLASHNEXT_CHUNK` (1 to 16,384, default 3,072) caps the rows of one prompt pass. Every pass reads the weights
   of every expert its rows route to, so fewer, larger passes cost less a token; but a pass runs to its end, so a
   stream decoding during a pass waits up to the whole pass for its next token. See
@@ -141,6 +145,11 @@ The family plugs into the core's pieces and adds no scheduler:
 - The core's prompt cache keeps and resumes a stream's state at the marks it asks for. The family copies the state
   (`cuda_snap.zig`), with the MTP head's cache rows for a drafting stream; the head reads one token past a row, so
   states keep with a lookahead of 1, as Nemotron's do.
+- Warm turns, on one GPU with a prompt cache: after a chat reply, once nothing else has run for 150 ms, a background
+  pass prefills the reply as the next turn's prompt renders it and keeps the state one token short of its end, as
+  Nemotron's warm turns do, so the next turn resumes past the reply. The pass runs in chunks of the busy chunk's rows
+  (1,536 by default). A request that arrives, or a prompt still going in, stops it before its next chunk, and the
+  cache keeps what it filled. With `--tp`, no pass runs.
 - For a last user message of at least 8,192 tokens, the lane cache may also keep one state inside that message.
   It chooses the latest existing cold chunk cut leaving at least 2,048 tokens outside the state's key, for a
   replacement question after the same document. It uses the loaded prompt pass size and adds no chunk split.

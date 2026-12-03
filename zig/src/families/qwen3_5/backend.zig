@@ -7,6 +7,7 @@ const st = @import("state.zig");
 const fwd = @import("forward.zig");
 const Model = @import("model.zig").Model;
 const kvp = @import("../../core/metal_kv_pages.zig");
+const explain = @import("explain.zig");
 const kv = @import("../../core/kv_pool.zig");
 const be = lanes.backend;
 
@@ -19,6 +20,16 @@ test "zero grant: an attached Qwen drafter resumes after a long shared skip" {
 const snapshot = @import("snapshot.zig");
 const prefill = @import("prefill.zig");
 
+fn fastPath() !bool {
+    const settings = @import("sys").environment;
+    comptime settings.registered("TF_QWEN35_METAL_SERIAL");
+    return !(try settings.read(bool, "TF_QWEN35_METAL_SERIAL", false));
+}
+
+fn gpuGreedy(stream: *const lanes.Stream, fast: bool, masked: bool) bool {
+    return fwd.gpuPick(fast, stream.sampling != null, stream.logprobs != null, masked);
+}
+
 pub const Options = struct { capacity: usize, chunk: usize = 128, streams: u32 = 8 };
 
 pub const Metal = struct {
@@ -26,6 +37,7 @@ pub const Metal = struct {
     gpa: std.mem.Allocator,
     model: *Model,
     options: Options,
+    fast: bool,
     scratch: st.Scratch,
     width: u32 = 1,
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *st.Cache) = .empty,
@@ -36,16 +48,18 @@ pub const Metal = struct {
     pub fn init(gpa: std.mem.Allocator, model: *Model, options: Options) !*Metal {
         const out = try gpa.create(Metal);
         errdefer gpa.destroy(out);
-        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = try st.Scratch.init(gpa, model.device, @max(options.chunk, st.batch_rows), options.capacity) };
+        out.* = .{ .gpa = gpa, .model = model, .options = options, .fast = try fastPath(), .scratch = try st.Scratch.init(gpa, model.device, @max(options.chunk, st.batch_rows), options.capacity) };
         errdefer out.scratch.deinit();
         @import("qualify.zig").check(model, &out.scratch) catch |err| switch (err) {
             error.QwenCacheLengthMismatch, error.QwenRecurrenceMismatch, error.QwenAttentionCacheMismatch, error.QwenWindowLogitsMismatch, error.QwenCommittedLogitsMismatch => {
                 std.log.warn("Qwen wider lanes failed the local exactness check ({s}); keeping one-row lane rounds", .{@errorName(err)});
+                explain.reportWidth(out.width);
                 return out;
             },
             else => return err,
         };
         out.width = st.window_rows;
+        explain.reportWidth(out.width);
         return out;
     }
 
@@ -131,7 +145,9 @@ pub const Metal = struct {
         if (!self.fills.contains(stream)) {
             const cache = try self.opening(stream);
             errdefer self.drop(stream);
-            try self.fills.put(self.gpa, stream, prefill.open(cache, stream));
+            const at = prefill.open(cache, stream);
+            if (stream.reuse_failed) try lanes.memory_restore.refuseFallback(stream); // never a placeholder row as text
+            try self.fills.put(self.gpa, stream, at);
         }
         errdefer self.drop(stream);
         const done = try prefill.step(try self.cacheOf(stream), stream, self.fills.getPtr(stream).?, self.options.chunk, self, promptChunk);
@@ -157,13 +173,18 @@ pub const Metal = struct {
 
     fn promptChunk(self: *Metal, cache: *st.Cache, ids: []const u32) !void {
         try coverRows(cache, cache.len + ids.len);
-        try fwd.run(self.model, &self.scratch, &.{.{ .cache = cache, .rows = ids.len }}, ids, false, .last);
+        try fwd.run(self.model, &self.scratch, &.{.{ .cache = cache, .rows = ids.len }}, ids, false, .last, self.fast, &.{});
     }
 
     fn firstFn(ptr: *anyopaque, stream: *lanes.Stream, position: u64) !u64 {
         const self = cast(ptr);
         const cache = try self.cacheOf(stream);
         if (position != cache.len) return error.InvalidQwenPosition;
+        if (gpuGreedy(stream, self.fast, false)) {
+            try fwd.greedyOne(self.model, cache.logits, 0, self.scratch.picks, 0);
+            const token = self.scratch.picks.slice(u32, 1)[0];
+            if (token != fwd.no_pick) return token;
+        }
         return try draw(self.gpa, cache.logits.slice(u16, c.vocab), stream.sampling, position, &.{});
     }
 
@@ -183,7 +204,13 @@ pub const Metal = struct {
             .handle => |h| @intCast(h),
         };
         try coverRows(cache, cache.len + 1);
-        try fwd.run(self.model, &self.scratch, &.{.{ .cache = cache, .rows = 1 }}, &.{token}, false, .all);
+        const gpu = gpuGreedy(stream, self.fast, false);
+        try fwd.run(self.model, &self.scratch, &.{.{ .cache = cache, .rows = 1 }}, &.{token}, false, .all, self.fast, &.{gpu});
+        if (gpu) {
+            const pick = self.scratch.picks.slice(u32, 1)[0];
+            if (pick != fwd.no_pick) return pick;
+            return try draw(self.gpa, self.scratch.logits.slice(u16, c.vocab), stream.sampling, position, &.{});
+        }
         return try draw(self.gpa, cache.logits.slice(u16, c.vocab), stream.sampling, position, &.{});
     }
 
@@ -194,6 +221,7 @@ pub const Metal = struct {
 
     fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !void {
         const self = cast(ptr);
+        var gpu: [st.batch_rows]bool = @splat(false);
         var segments: [st.batch_rows]fwd.Segment = undefined;
         var ids: [st.batch_rows]u32 = undefined;
         var total: usize = 0;
@@ -206,17 +234,25 @@ pub const Metal = struct {
             for (w.positions, 0..) |p, r| if (p != cache.len + r + 1) return error.InvalidQwenPosition;
             try coverRows(cache, cache.len + rows);
             segments[i] = .{ .cache = cache, .rows = rows };
+            gpu[i] = gpuGreedy(w.stream, self.fast, w.masks.len != 0);
             ids[total] = w.pending;
             @memcpy(ids[total + 1 ..][0..w.tokens.len], w.tokens);
             total += rows;
         }
-        try fwd.run(self.model, &self.scratch, segments[0..windows.len], ids[0..total], true, .all);
+        try fwd.run(self.model, &self.scratch, segments[0..windows.len], ids[0..total], true, .all, self.fast, gpu[0..windows.len]);
         const logits = self.scratch.logits.slice(u16, total * c.vocab);
         var base: usize = 0;
-        for (windows, out) |w, o| {
+        for (windows, out, 0..) |w, o, i| {
             if (o.sampled.len != w.rows() or o.drafts.len != w.tokens.len) return error.InvalidQwenOutputs;
             for (o.sampled, w.positions, 0..) |*t, p, r| {
                 const mask = if (w.masks.len > 0) w.masks[r * mask_words ..][0..mask_words] else &.{};
+                if (gpu[i]) {
+                    const pick = self.scratch.picks.slice(u32, total)[base + r];
+                    if (pick != fwd.no_pick) {
+                        t.* = pick;
+                        continue;
+                    }
+                }
                 t.* = try draw(self.gpa, logits[(base + r) * c.vocab ..][0..c.vocab], w.stream.sampling, p, mask);
             }
             @memcpy(o.drafts, w.tokens);

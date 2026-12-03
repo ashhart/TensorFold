@@ -5,6 +5,8 @@ const engine = @import("cuda_engine.zig");
 const follow = @import("cuda_follow.zig");
 const fw = @import("cuda_forward.zig");
 const dflash = @import("dflash.zig");
+const draw = @import("dflash_draw.zig");
+const sampler = @import("cuda_sampler.zig");
 const prompt_lp = @import("cuda_prompt_logprobs.zig");
 const share_mod = @import("cuda_share.zig");
 const cuda = @import("cuda");
@@ -231,10 +233,10 @@ pub const Lanes = struct {
     }
 
     /// One chunk of the stream's prompt pass (other rounds run between); true once the first token is drawn.
-    fn prefillStepFn(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
-        return prefillStep(of(ptr), s);
+    fn prefillStepFn(ptr: *anyopaque, s: *lanes.Stream, cap: u32) anyerror!bool {
+        return prefillStep(of(ptr), s, cap);
     }
-    pub fn prefillStep(self: anytype, s: *lanes.Stream) !bool {
+    pub fn prefillStep(self: anytype, s: *lanes.Stream, cap: u32) !bool {
         const going: ?usize = if (self.lanes.getPtr(s)) |l| l.fill else null;
         const from = if (going == null) try self.opening(s) else null;
         if (going == null) try self.images(s, from);
@@ -247,14 +249,14 @@ pub const Lanes = struct {
         self.x.e.prompt_logprobs = sink.want();
         defer self.x.e.prompt_logprobs = null;
         var keeps: share_mod.Keeps = undefined;
-        const step = try self.x.chunk(s.prompt(), at, !@import("cuda_prompt_solo.zig").othersDecode(&self.lanes, s), from, .{ .ptr = s, .check = cancelled }, self.marksOf(s, &keeps));
+        const step = try self.x.chunkCapped(s.prompt(), at, !@import("cuda_prompt_solo.zig").othersDecode(&self.lanes, s), from, .{ .ptr = s, .check = cancelled }, self.marksOf(s, &keeps), cap); // the lane host's row cap
         if (step.first) |first| {
             lanes.prefill_widths.completed(self.x.e.gpa, s, step.rows);
             l.first = self.take(first);
             l.fill = null;
             return true;
         }
-        l.fill = at + step.rows; // a cold pass's cut (cuda_prompt_cuts), so uncapped; the share still works by time
+        l.fill = at + step.rows; // a cold cut, or full GLM-5.3's capped step's end on its chunk's grid (cuda_prompt_cuts)
         if (s.settle_step) { // its tail would land in the next decode round's time
             try self.x.e.stream.synchronize();
             lanes.prefill_widths.completed(self.x.e.gpa, s, step.rows);
@@ -266,10 +268,11 @@ pub const Lanes = struct {
         const self = of(ptr);
         const l = self.lanes.getPtr(s) orelse return;
         const at = l.fill orelse return;
-        if (at <= s.cached or s.reuse.hook == null) return;
-        try self.x.bind(l.slot);
+        if (at <= s.cached) return;
         var keeps: share_mod.Keeps = undefined;
-        _ = self.x.chunk(s.prompt(), at, false, null, .{ .ptr = null, .check = cancelNow }, self.marksOf(s, &keeps)) catch |err| {
+        const marks = self.marksOf(s, &keeps) orelse return;
+        try self.x.bind(l.slot);
+        _ = self.x.chunk(s.prompt(), at, false, null, .{ .ptr = null, .check = cancelNow }, marks) catch |err| {
             if (err == error.Cancelled) return;
             return err;
         };
@@ -550,19 +553,16 @@ pub const Lanes = struct {
                 n = rows.len;
                 break :a r.follow[rows.len - 1];
             } else self.value(r.first orelse return error.NoFirstToken);
-            reqs[i] = .{ .slot = l.slot, .pos = 0, .n = n, .anchor = anchor, .propose = r.depth > 0, .out = &l.held, .probs = &l.chances };
+            reqs[i] = .{ .slot = l.slot, .pos = 0, .n = n, .anchor = anchor, .propose = r.depth > 0, .out = &l.held, .probs = &l.chances, .sampling = sampler.check(r.stream.sampling) };
             held[i] = l;
         }
         try self.x.block(reqs[0..requests.len]);
-        const cut = try dflash.confidence();
+        var drafting: usize = 0; // the streams this pass drafts for (the block's S): the chain cut is chosen by their count
+        for (requests) |r| drafting += @intFromBool(r.depth > 0);
+        const cut = self.x.e.drafter.?.knobs.cutFor(drafting, try dflash.confidence());
         for (requests, held[0..requests.len]) |r, l| {
             l.held_n = @min(r.depth, max_held);
-            var chain: f64 = 1; // glm_cuda's rule: past the first, a chain stops where its product falls under the cut
-            for (l.chances[0..l.held_n], 0..) |*c, j| {
-                chain *= c.*;
-                if (j > 0 and chain < cut) c.* = 0; // held with chance 0: the window sizing leaves it out
-                if (c.* == 0) chain = 0;
-            }
+            draw.holdChain(l.chances[0..l.held_n], cut); // past the first, a chain stops where its chance product falls under the cut
         }
     }
 

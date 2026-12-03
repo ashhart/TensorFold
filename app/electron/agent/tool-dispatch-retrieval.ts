@@ -178,8 +178,8 @@ export async function executeRetrievalTool(name: string, args: Record<string, an
       const callArgs = args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
         ? args.arguments as Record<string, any>
         : {}
-      const result = await ctx.callMcpTool(name, callArgs)
-      return { ok: result.ok, output: result.output, title: result.title ?? 'Tool call', meta: result.meta ?? name }
+      const result = await ctx.callMcpTool(name, callArgs, ctx.signal)
+      return { ok: result.ok, output: result.output, title: result.title ?? 'Tool call', meta: result.meta ?? name, images: result.images }
     }
 
     case 'ast_grep_search': {

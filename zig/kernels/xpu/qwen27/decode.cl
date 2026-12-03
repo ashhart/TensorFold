@@ -74,6 +74,9 @@ KERNEL(16) void gdn_step(global const ushort *Q, global const ushort *K, global 
 
 // Decode attention by key slices: one subgroup per (row, K/V head, query part, slice). Grid y is AKV * QPARTS.
 #define SPLIT 32
+#if Q27_QPG > 8
+#error "attn_decode keeps head a's running max in lanes a and a + 8: at most 8 heads"
+#endif
 KERNEL(16) void attn_decode(global const ushort *Q, global const ushort *KC, global const ushort *VC, global float *PM,
                             global float *PL, global float *PO, int p0, int NS, float scale, global const int *TREE,
                             global const ulong *MT, global const int *POS, int cap) {
@@ -93,7 +96,7 @@ KERNEL(16) void attn_decode(global const ushort *Q, global const ushort *KC, glo
     base = TREE ? POS[wf] : 0x7fffffff;
   }
   const int last = MT ? POS[t] : p0 + DEPTH(t), j0 = sp * SPLIT, j1 = min(j0 + SPLIT, last + 1);
-  float q[Q27_QPG][16], o[Q27_QPG][16], m[Q27_QPG], l[Q27_QPG];
+  float q[Q27_QPG][16], o[Q27_QPG][16], l[Q27_QPG], mv = -INFINITY; // mv: head a's running max in lanes a and a + 8
   for (int a = 0; a < Q27_QPG; a++) {
     for (int i = 0; i < 16; i++) {
 #if Q27_QPARTS == 1
@@ -103,7 +106,6 @@ KERNEL(16) void attn_decode(global const ushort *Q, global const ushort *KC, glo
 #endif
       o[a][i] = 0.0f;
     }
-    m[a] = -INFINITY;
     l[a] = 0.0f;
   }
   for (int j = j0; j < j1; j++) {
@@ -127,12 +129,16 @@ KERNEL(16) void attn_decode(global const ushort *Q, global const ushort *KC, glo
       for (int i = 0; i < 16; i++) kv[i] = (float)v8[i * 16 + lane] * vs;
     } else
       for (int i = 0; i < 16; i++) kv[i] = bf2f(VC[(kr * Q27_AKV + hk) * 256 + i * 16 + lane]);
+    // The running maxima sit in lanes a and a + 8 of mv, the scores in sv: all the exponentials are one vector exp.
+    float sv = -INFINITY;
+    for (int a = 0; a < Q27_QPG; a++) sv = select(sv, sc[a], (int)((lane & 7) == a));
+    const float mn = fmax(mv, sv);
+    const float e = exp((lane < 8 ? mv : sv) - mn); // lanes below 8: exp(m - mn), the others: exp(sc - mn)
+    mv = mn;
     for (int a = 0; a < Q27_QPG; a++) {
-      const float mn = fmax(m[a], sc[a]);
-      const float al = exp(m[a] - mn), p = exp(sc[a] - mn);
+      const float al = sub_group_broadcast(e, a), p = sub_group_broadcast(e, a + 8);
       l[a] = l[a] * al + p;
       for (int i = 0; i < 16; i++) o[a][i] = o[a][i] * al + p * kv[i];
-      m[a] = mn;
     }
   }
   for (int a = 0; a < Q27_QPG; a++) {
@@ -141,30 +147,38 @@ KERNEL(16) void attn_decode(global const ushort *Q, global const ushort *KC, glo
 #else
     const long base = ((long)t * Q27_AQ + qh0 + a) * NS + sp;
 #endif
+    const float ma = sub_group_broadcast(mv, a);
     if (lane == 0) {
-      PM[base] = m[a];
+      PM[base] = ma;
       PL[base] = l[a];
     }
     for (int i = 0; i < 16; i++) PO[base * 256 + i * 16 + lane] = o[a][i];
   }
 }
 
-// Merge of the slices, in order: O bf16 [T, Q27_AQ, 256]. One subgroup per (head, row).
+// Merge of the slices in order: O bf16 [T, Q27_AQ, 256], 16 subgroups per (head, row), 16 of the 256 dims each.
 KERNEL(16) void attn_merge(global const float *PM, global const float *PL, global const float *PO, global ushort *O,
                            int p0, int NS, global const int *TREE, global const int *POS) {
-  const int hh = get_group_id(0), t = get_group_id(1), lane = get_sub_group_local_id();
+  const int hh = get_group_id(0) / 16, g = get_group_id(0) % 16, t = get_group_id(1), lane = get_sub_group_local_id();
   const int used = (POS ? POS[t] : p0 + DEPTH(t)) / SPLIT + 1; // non-empty slices of row t
   const long base = ((long)t * Q27_AQ + hh) * NS;
   float m = -INFINITY;
-  for (int s = 0; s < used; s++) m = fmax(m, PM[base + s]);
-  float l = 0.0f, o[16];
-  for (int i = 0; i < 16; i++) o[i] = 0.0f;
-  for (int s = 0; s < used; s++) {
-    const float w = exp(PM[base + s] - m);
-    l += PL[base + s] * w;
-    for (int i = 0; i < 16; i++) o[i] += PO[(base + s) * 256 + i * 16 + lane] * w;
+  for (int s0 = 0; s0 < used; s0 += 16) m = fmax(m, sub_group_reduce_max(s0 + lane < used ? PM[base + s0 + lane] : -INFINITY));
+  float l = 0.0f, o = 0.0f;
+  for (int s0 = 0; s0 < used; s0 += 16) {
+    const bool ok = s0 + lane < used;
+    const float wj = ok ? exp(PM[base + s0 + lane] - m) : 0.0f, lj = ok ? PL[base + s0 + lane] : 0.0f;
+    float v[16];
+    #pragma unroll
+    for (int k = 0; k < 16; k++) v[k] = s0 + k < used ? PO[(base + s0 + k) * 256 + g * 16 + lane] : 0.0f;
+    #pragma unroll
+    for (int k = 0; k < 16; k++) {
+      const float w = sub_group_broadcast(wj, k); // 0 past the last slice, with a 0 value: adds an exact zero
+      l += sub_group_broadcast(lj, k) * w;
+      o += v[k] * w;
+    }
   }
-  for (int i = 0; i < 16; i++) O[((long)t * Q27_AQ + hh) * 256 + i * 16 + lane] = f2bf(o[i] / l);
+  O[((long)t * Q27_AQ + hh) * 256 + g * 16 + lane] = f2bf(o / l);
 }
 
 // Commit of a kept path: its K, V rows move to positions p0 + depth in depth order, never overwriting an unread row.

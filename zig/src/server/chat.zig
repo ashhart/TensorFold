@@ -27,8 +27,10 @@ const Allocator = std.mem.Allocator;
 pub const Prompt = union(enum) { text: []const u8, ids: []const u32 };
 /// What a route hands the reply: Python's chat() arguments.
 pub const Input = struct {
+    usage: ?*@import("slide_usage_stream.zig").Scope = null,
     /// The client itself asked for thinking off (no server, template or route default counts): it must be honored.
     explicit_off: bool = false,
+    learns: bool = false, // automatic learning may take this turn (auth_scope.learnsFrom): set by the route
     trace: ?*@import("request_trace.zig").Trace = null, // the request's journal records; null when the journal is off
     /// The server's own request (a compaction summary, a lesson's wordings): it never takes --instruct-sampling's set.
     own: bool = false,
@@ -39,6 +41,11 @@ pub const Input = struct {
     temperature: f64 = 0,
     /// The sampling fields: the request's own (``k in body``), its thinking switches and ``tool_call_required``.
     fields: Value,
+    /// This reply's index among the request's ``n`` choices (``choices``); choice 0 keeps the request's seed.
+    choice: u32 = 0,
+    choices: u32 = 1,
+    /// #2349: the handover scope this request runs in, checked by its token (0: the shared cache).
+    scope: u64 = 0,
     /// The reply's id as its client gets it, so the server's lines for the request carry the same id.
     id: []const u8 = "",
     /// POST /v1/requests/{id}/cancel's ask for the client's request (cancel_ids.zig); a server-made request has none.
@@ -47,6 +54,16 @@ pub const Input = struct {
     logprobs: ?u8 = null,
     /// ``/v1/completions``' ``prompt_logprobs``: rows for the prompt with this many alternatives; null: not asked.
     prompt_logprobs: ?u8 = null,
+    /// The prompt cache's salt (cache_salt.zig): a hash, 0 for none; states kept under one salt serve only that salt.
+    cache_salt: u64 = 0,
+    /// ``echo: true`` on ``/v1/completions``: the reply's text and legacy logprobs start with the prompt's own.
+    echo: bool = false,
+    /// ``echo`` with ``max_tokens: 0``: the engine draws one token the reply drops, so the reply is the prompt alone.
+    prompt_only: bool = false,
+    /// ``kept_probs``: each logprob entry also gives the sampler's kept set and its probabilities (kept_probs.zig).
+    kept_probs: bool = false,
+    /// The reply's end tokens when they are not only the model's: a FIM reply also ends at its FIM end tokens.
+    eos: ?[]const u32 = null,
     /// The client's own name for the grammar field (text.format, output_config.format); null on chat and completions.
     format: ?[]const u8 = null,
     /// The encoded image bytes the request may send; chat's limits unless a route (OCR) sets its own.
@@ -55,6 +72,15 @@ pub const Input = struct {
     fill_room: bool = false,
     /// ``"execution_witness": true``: the reply binds the witness, its prompt, resolved request and tokens.
     execution_witness: bool = false,
+    /// The reply continues the final assistant message (continue_final_message, or a Messages prefill): prefill.zig.
+    prefill: bool = false,
+
+    /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
+    pub fn promptRows(input: Input) ?u8 {
+        const echoed: ?u8 = if (input.echo) input.logprobs else null;
+        const asked = input.prompt_logprobs orelse return echoed;
+        return @max(asked, echoed orelse 0);
+    }
 };
 
 /// A streamed piece: content text (a string) or a delta object (reasoning or tool calls).
@@ -64,6 +90,8 @@ pub const Sink = struct {
     /// Called only after admission, with cancellation and mailbox draining already guarded.
     begin: ?*const fn (ctx: *anyopaque, prompt_len: usize) error{Closed}!void = null,
     tokens: ?*const fn (ctx: *anyopaque, offset: usize, ids: []const u32) error{Closed}!void = null,
+    /// A prompt's progress, for ``return_progress`` requests; null: the stream shows none, and the engine sends none.
+    progress: ?*const fn (ctx: *anyopaque, p: api.Progress) error{Closed}!void = null,
 };
 
 pub const Reply = struct {
@@ -73,6 +101,8 @@ pub const Reply = struct {
     tool_calls_streamed: bool,
     native_tool_format: bool = false,
     native_calls: ?[]Value = null,
+    native_cut_calls: bool = false, // a native parser's calls were cut by the token cap: finish_reason stays length
+    native_cut_call: ?*json.Object = null, // a native bare parser's last call came from open-envelope cap recovery
     finish_reason: []const u8,
     prompt_tokens: usize,
     cached_tokens: usize,
@@ -95,15 +125,87 @@ pub const Reply = struct {
     decode_tps: f64 = 0,
     /// ``choices[0].prompt_logprobs`` (vLLM's form) for a request that asked; null otherwise.
     prompt_logprobs: ?Value = null,
+    /// The engine's prompt rows, one a prompt token after the first, for a request that asked (completion_echo.zig).
+    prompt_rows: ?[]const api.LogprobRow = null,
     loop_stop: ?u32 = null, // the loop period when --loop-guard-stop ended the reply in its reasoning
     reasoning_recovered: bool = false, // ended at its end token in an unclosed think block: content repeats it
     execution_witness: ?Value = null, // the reply binding, when the request asked (witness_reply.zig)
+    structured: bool = false, // its request carried a grammar ("strict" tools, response_format, guided_*)
 };
 
 pub const Failure = error{ Refused, Cancelled, Failed, OutOfMemory };
-
 const nowNs = clock.nowNs;
 const seconds = clock.seconds;
+
+fn extractMsgText(a: Allocator, msg: Value) ?[]const u8 {
+    const content = msg.field("content") orelse return null;
+    if (content == .string) {
+        const t = std.mem.trim(u8, content.string, " \t\r\n");
+        return if (t.len > 0) t else null;
+    }
+    if (content == .array) {
+        var buf: std.ArrayList(u8) = .empty;
+        for (content.array) |part| {
+            if (part.strField("text")) |s| {
+                if (buf.items.len > 0) buf.append(a, '\n') catch return null;
+                buf.appendSlice(a, s) catch return null;
+            }
+        }
+        const t = std.mem.trim(u8, buf.items, " \t\r\n");
+        return if (t.len > 0) t else null;
+    }
+    return null;
+}
+
+/// Extracts the trimmed text of the latest user message for the Folded Memory Weights neural gate.
+fn lastUserText(a: Allocator, messages: Value) ?[]const u8 {
+    if (messages != .array or messages.array.len == 0) return null;
+    var i = messages.array.len;
+    while (i > 0) {
+        i -= 1;
+        const msg = messages.array[i];
+        const role = msg.strField("role") orelse continue;
+        if (!std.mem.eql(u8, role, "user")) continue;
+        return extractMsgText(a, msg);
+    }
+    return null;
+}
+
+const Exchange = struct {
+    prev_assistant: ?[]const u8 = null,
+    user: []const u8,
+};
+
+/// Extracts the latest `(prev_assistant, user)` exchange for v6 implicit multi-turn correction learning.
+fn lastExchange(a: Allocator, messages: Value) ?Exchange {
+    if (messages != .array or messages.array.len == 0) return null;
+    var i = messages.array.len;
+    var user_idx: ?usize = null;
+    var user_txt: []const u8 = "";
+    while (i > 0) {
+        i -= 1;
+        const msg = messages.array[i];
+        const role = msg.strField("role") orelse continue;
+        if (std.mem.eql(u8, role, "user")) {
+            user_txt = extractMsgText(a, msg) orelse return null;
+            user_idx = i;
+            break;
+        }
+    }
+    const ui = user_idx orelse return null;
+    var prev_asst: ?[]const u8 = null;
+    var j = ui;
+    while (j > 0) {
+        j -= 1;
+        const msg = messages.array[j];
+        const role = msg.strField("role") orelse continue;
+        if (std.mem.eql(u8, role, "assistant")) {
+            prev_asst = extractMsgText(a, msg);
+            break;
+        }
+    }
+    return .{ .prev_assistant = prev_asst, .user = user_txt };
+}
 
 test "Server recovery: token staging allocation failure ends the loop without consuming tokens" {
     for (0..2) |fail_index| {
@@ -164,14 +266,16 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
     if (preparing) _ = srv.preparing.fetchAdd(1, .acq_rel);
     errdefer srv.release(preparing, null);
     if (gone.check()) return error.Cancelled;
-    const thinking = input.prompt == null and (fields_mod.flag(f, "enable_thinking") orelse srv.config.enable_thinking);
+    // a continued final message thinks only when the request turns thinking on: the server's default is off for it
+    const thinking = input.prompt == null and (fields_mod.flag(f, "enable_thinking") orelse (srv.config.enable_thinking and !input.prefill));
     const instruct = input.prompt == null and !thinking and !input.own; // a client's chat with thinking off may take --instruct-sampling's set
-    const reasoning = thinking and srv.info.capability(.reasoning) and (srv.text.vtable.format != .kimi or input.prompt == null); // the prompt renders `thinking`; the reply reads `reasoning`
+    const reasoning = (thinking or (srv.markers.optional and input.prompt == null)) and srv.info.capability(.reasoning) and (srv.text.vtable.format != .kimi or input.prompt == null); // the prompt renders `thinking`; the reply reads `reasoning`
     const asked = if (f.get("reasoning_effort")) |e| (if (e == .string) e.string else null) else null;
     const effort = srv.effortFor(asked);
     cx.named_effort = if (input.prompt == null) fields_mod.namedEffort(asked, srv.effort_levels) else null; // a raw prompt has no template
     cx.clear_thinking = fields_mod.flag(f, "clear_thinking");
     cx.template_fields = f;
+    try srv.admitToolChoice(cx, f, input.tools.len > 0); // before the prompt renders: nothing to undo
     const rendered = try prompt_mod.prepare(srv, cx, input, thinking, effort);
     if (gone.check()) return error.Cancelled;
     if (rendered.ids.len == 0) return cx.refuse("rendered prompt is empty");
@@ -188,7 +292,8 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
     if (system_len > 0) for ([_]i64{ @as(i64, @intCast(system_len)) - 2048, @as(i64, @intCast(system_len)) - 512, @intCast(system_len) }) |cut| {
         if (cut >= 512) try shared.append(a, @intCast(cut));
     };
-    const sampling = try srv.resolveSampling(cx, f, input.temperature, rendered.ids, instruct);
+    var sampling = try srv.resolveSampling(cx, f, input.temperature, rendered.ids, instruct);
+    if (sampling) |*s| s.seed = @import("choices.zig").seedOf(s.seed, input.choice); // choice 0: the seed as is
     const draft_field = f.get("draft");
     const drafts = srv.config.use_drafts and !(draft_field != null and draft_field.? == .bool and !draft_field.?.bool);
     var request: api.Request = .{
@@ -196,7 +301,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
         .max_tokens = @intCast(@min(limit, std.math.maxInt(u32))),
         .sampling = sampling,
         .penalties = try srv.resolvePenalties(cx, f, instruct),
-        .eos = if (stops_opt.ignore_eos) &.{} else srv.eos,
+        .eos = if (stops_opt.ignore_eos) &.{} else input.eos orelse srv.eos,
         .drafts = drafts,
         .background = background,
         .history_len = @intCast(rendered.history_len),
@@ -211,8 +316,27 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
         .tools_json = if (input.tools.len > 0) try json.stringify(a, .{ .array = @constCast(input.tools) }, .{ .ascii = false }) else "",
         .decide = if (input.prompt == null and !background) prompt_mod.decideOf(srv, rendered.ids) else null,
         .images = rendered.images,
+        .audios = rendered.audios,
         .cache_key = rendered.cache_key,
+        .scope = input.scope,
     };
+    // the latest user turn as a memory query, only for an engine serving learning: off, no extra encode
+    if (srv.info.folded_memory and input.prompt == null and !background and !input.own) {
+        if (lastUserText(a, input.messages)) |q_text| {
+            if (srv.text.encode(a, q_text, false)) |q_ids| {
+                request.memory_query = q_ids;
+            } else |_| {}
+        }
+        if (srv.empty_system_prefix.len > 0 and rendered.ids.len > srv.empty_system_prefix.len and
+            std.mem.eql(u32, rendered.ids[0..srv.empty_system_prefix.len], srv.empty_system_prefix))
+        {
+            request.memory_strip = @intCast(srv.empty_system_prefix.len);
+        }
+    }
+    const salt = if (input.cache_salt != 0) input.cache_salt else cx.cache_salt;
+    if (salt != 0) request.cache_key = try @import("cache_salt.zig").key(srv, cx, request.cacheKey(), salt);
+    request.salted = salt != 0;
+    request.cache_salt = salt;
     try srv.checkFeatures(cx, f, input.tools.len > 0, reasoning, rendered.ids, input.tools, &request);
     server_mod.nameStructure(input.format, &request);
     errdefer srv.release(false, request);
@@ -233,7 +357,9 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
         if (srv.info.capability(.answer_limit)) @import("thinking_reserve.zig").apply(&request, srv.config.thinking_reserve, if (window > 0) window - n else std.math.maxInt(u32), srv.think_close_end);
     }
     request.logprobs = input.logprobs;
-    request.prompt_logprobs = input.prompt_logprobs;
+    request.prompt_logprobs = input.promptRows();
+    if (input.kept_probs) request.logprobs = try @import("kept_probs.zig").admit(cx, &request);
+    request.return_progress = fields_mod.flag(f, "return_progress") orelse false;
     if (try engine_refusal.of(srv.engine, cx, &request)) |message| return cx.refuse(message);
     const deadline: ?i96 = if (f.get("deadline_s")) |v| blk: {
         const s = (if (v == .bool) null else v.float64()) orelse return cx.refuse("deadline_s must be a number of seconds");
@@ -249,6 +375,9 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     const a = cx.a;
     const io = srv.io;
     var request = prepared.request;
+    if (!request.background and request.max_tokens > 0) if (prepared.input.usage) |s| {
+        request.usage = s.observer();
+    };
     const input = prepared.input;
     const received = prepared.received;
     const effort = prepared.effort;
@@ -269,6 +398,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     if (srv.info.capability(.decides)) return cx.refuse("this model makes decisions and does not write text: use POST /v1/systemone");
     var stop_hook: StopHook = .{ .srv = srv, .stops = .{ .strings = stops_opt.strings } };
     if (stops_opt.strings.len > 0) request.stop = .{ .ctx = &stop_hook, .check = StopHook.check };
+    request.return_progress = request.return_progress and sink != null and sink.?.progress != null; // a stream that shows it
     var box: Mailbox = .{ .io = io, .gpa = srv.gpa };
     defer box.deinit();
     if (sink != null) request.unread = &box.unread; // a streamed reply's reader can fall behind; a whole one cannot
@@ -286,13 +416,14 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     };
     srv.release(preparing, null); // a background request waits only while a foreground one prepares
     preparing = false;
-    var gen: Generation = .{ .srv = srv, .a = a, .box = &box, .id = id, .asked = input.cancel, .reply_id = input.id, .seed = if (request.sampling) |v| v.seed else null, .sink = sink, .thinking = prepared.reasoning or (srv.text.vtable.format != .kimi and srv.info.capability(.reasoning) and reply_text.isChannel(srv.markers)), .chat = input.prompt == null, .stops = .{ .strings = stops_opt.strings }, .ignore_eos = stops_opt.ignore_eos, .grammar = if (request.structure) |st| (if (st.after) |t| .{ .after = t } else .on) else .none, .max_tokens = request.max_tokens, .tools = input.tools, .token_ids = prepared.token_ids, .lp = if (request.logprobs != null) .{ .positions = if (sink) |s| s.tokens != null else false } else null, .loop_stop = request.loop_stop, .single = fields_mod.flag(input.fields, "tool_call_single") orelse false, .required = fields_mod.flag(input.fields, "tool_call_required") orelse false, .recover = input.prompt == null and request.structure == null, .deadline_ns = prepared.deadline_ns };
+    var gen: Generation = .{ .srv = srv, .a = a, .box = &box, .id = id, .asked = input.cancel, .reply_id = input.id, .seed = if (request.sampling) |v| v.seed else null, .report_seed = input.choices > 1, .sink = sink, .thinking = prepared.reasoning or (srv.text.vtable.format != .kimi and srv.info.capability(.reasoning) and reply_text.isChannel(srv.markers)), .chat = input.prompt == null, .stops = .{ .strings = stops_opt.strings }, .ignore_eos = stops_opt.ignore_eos, .ends = input.eos orelse srv.eos, .grammar = if (request.structure) |st| (if (st.after) |t| .{ .after = t } else .on) else .none, .max_tokens = if (input.prompt_only) 0 else request.max_tokens, .tools = input.tools, .token_ids = prepared.token_ids, .return_progress = request.return_progress, .lp = if (request.logprobs != null) .{ .positions = if (sink) |s| s.tokens != null else false, .opts = @import("kept_probs.zig").opts(input.logprobs, input.kept_probs, &request) } else null, .loop_stop = request.loop_stop, .single = fields_mod.flag(input.fields, "tool_call_single") orelse false, .required = fields_mod.flag(input.fields, "tool_call_required") orelse false, .recover = input.prompt == null and request.structure == null, .deadline_ns = prepared.deadline_ns, .message_starts = request.message_starts };
+    gen.call_end = @import("chat_inkling2.zig").callEnd(srv, gen.required, request.structure);
     defer srv.noteRequest(prepared.prompt_len, cached_tokens.within(box.cached, prepared.prompt_len), gen.collected.items.len, box.stats.drafted, box.stats.accepted, box.stats.rounds, received, gen.first_ns, gen.last_ns, box.stats.prefill_seconds, if (box.stats.prefill_seconds != null) box.stats.queued_seconds else null);
     errdefer if (!gen.engine_done) gen.cancel(); // the engine writes to the mailbox until it says finished
     if (srv.recipients and input.prompt == null) gen.recipient = try recipient_reply.Reading.of(a, srv.text, request.prompt, input.tools, prepared.reasoning);
     const result: Failure!Reply = blk: {
         if (sink) |s| if (s.begin) |begin| begin(s.ctx, prepared.prompt_len) catch break :blk error.Cancelled;
-        if (sink != null and input.tools.len > 0 and srv.text.vtable.format != .kimi) gen.calls = tool_stream.Streamer.init(a, input.tools) catch |e| break :blk e;
+        if (sink != null and input.tools.len > 0 and srv.text.vtable.format != .kimi and !@import("chat_inkling2.zig").enabled(srv)) gen.calls = tool_stream.Streamer.init(a, input.tools) catch |e| break :blk e;
         gen.loop(gone) catch |e| break :blk e;
         break :blk gen.finish(cx, prepared.prompt_len, received, prepared.thinking, prepared.reasoning, effort, prepared.sampled, prepared.drafts);
     };
@@ -302,6 +433,12 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     };
     if (input.trace) |trace| trace.timed(reply);
     if (bound) |b| reply.execution_witness = try witness_reply.value(a, srv, b, gen.collected.items, reply.finish_reason);
+    // In-flight memory: queue learnable user statements and corrections for background learning.
+    if (srv.inflight.enabled and input.learns and input.prompt == null and !request.background and !input.own and !request.untaught) {
+        if (lastExchange(a, input.messages)) |ex| {
+            srv.inflight.maybeEnqueueExchange(ex.prev_assistant, ex.user, input.fields);
+        }
+    }
     return reply;
 }
 
@@ -312,8 +449,7 @@ fn logEnded(id: []const u8, e: Failure, message: []const u8, prompt: usize, toke
         error.Refused => message, // once submitted, only the engine's own failure refuses
         else => @errorName(e),
     };
-    var buf: [1024]u8 = undefined;
-    log.line("{s}", .{log.ended(&buf, id, why, prompt, tokens, after)});
+    log.endedLine(id, why, prompt, tokens, after);
 }
 
 /// The reply to ``input``; ``sink`` hears the stream (null: not streamed). ``gone`` says the client left.

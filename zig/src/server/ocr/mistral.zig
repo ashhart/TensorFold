@@ -42,7 +42,8 @@ pub const Request = struct { options: Options, source: types.Source, doc_size: u
 /// Answers one POST /v1/ocr whose body has been read; a client that leaves gets nothing.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator, body: []const u8, gone: anytype) void {
     var fault: Fault = .{ .class = .internal, .message = "" };
-    const out = handle(srv, a, body, gone, &fault) catch |e| switch (e) {
+    const salt = @import("../cache_salt.zig").ofRequest(srv, 0, conn.key_digest);
+    const out = handle(srv, a, body, gone, &fault, salt) catch |e| switch (e) {
         error.Faulted => return reply.sendFault(conn, a, fault),
         error.OutOfMemory => return reply.sendFault(conn, a, .{ .class = .internal, .message = "out of memory" }),
         error.Cancelled => {
@@ -58,7 +59,7 @@ pub fn refuseBody(conn: *Conn, a: Allocator, message: []const u8) void {
     reply.sendFault(conn, a, .{ .class = .bad_input, .message = message });
 }
 
-fn handle(srv: *Server, a: Allocator, body: []const u8, gone: anytype, fault: *Fault) Step![]const u8 {
+fn handle(srv: *Server, a: Allocator, body: []const u8, gone: anytype, fault: *Fault, salt: u64) Step![]const u8 {
     try run.gate(srv, a, fault);
     const raw = switch (try json.parse(a, body)) {
         .ok => |v| v,
@@ -66,7 +67,7 @@ fn handle(srv: *Server, a: Allocator, body: []const u8, gone: anytype, fault: *F
     };
     const req = try decode(a, raw, Facts.of(srv), fault);
     var enc: reply.Encoder = .{ .o = req.options, .gpa = srv.gpa };
-    try run.run(srv, a, &.{req.source}, enc.sink(), fault, gone);
+    try run.runSalted(srv, a, &.{req.source}, enc.sink(), fault, gone, salt);
     return enc.reply(a, openai.replyModel(srv, raw), req.doc_size);
 }
 
@@ -113,11 +114,11 @@ pub fn decode(a: Allocator, body: Value, facts: Facts, fault: *Fault) Step!Reque
     if (is_pdf) {
         if (!facts.pdf) return bad(a, fault, &.{ "body", "document" }, "{s}", .{pdf.off_message});
         const sel: pdf.Selection = if (pages) |l| .{ .list = l } else .{ .all_within = std.math.maxInt(u32) };
-        return .{ .options = o, .source = .{ .bytes = bytes, .kind = .pdf, .sel = sel }, .doc_size = bytes.len };
+        return .{ .options = o, .source = .{ .name = "document", .bytes = bytes, .kind = .pdf, .sel = sel }, .doc_size = bytes.len };
     }
     if (!image) return bad(a, fault, &.{ "body", "document" }, "the document is not a PDF, PNG, JPEG or WebP file", .{});
     if (pages) |l| if (l.len != 1 or l[0] != 0) return bad(a, fault, &.{ "body", "pages" }, "an image has one page; pages may select only page 0", .{});
-    return .{ .options = o, .source = .{ .bytes = bytes, .kind = .image, .sel = .{ .all_within = 1 } }, .doc_size = bytes.len };
+    return .{ .options = o, .source = .{ .name = "document", .bytes = bytes, .kind = .image, .sel = .{ .all_within = 1 } }, .doc_size = bytes.len };
 }
 
 fn flag(a: Allocator, fault: *Fault, body: Value, name: []const u8) Step!?bool {

@@ -36,10 +36,11 @@ test "a compiler's records: its own set, else the newest below it, else 13.0's" 
         .{ null, .{ .major = 13, .minor = 0 }, 121, 45 },
         .{ .{ .major = 12, .minor = 8 }, .{ .major = 13, .minor = 0 }, 121, 45 },
         .{ .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 0 }, 121, 45 },
-        .{ .{ .major = 13, .minor = 1 }, .{ .major = 13, .minor = 0 }, 121, 45 },
+        .{ .{ .major = 13, .minor = 1 }, .{ .major = 13, .minor = 1 }, 121, 45 },
         .{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 2 }, 121, 43 },
         .{ .{ .major = 13, .minor = 3 }, .{ .major = 13, .minor = 3 }, 122, 43 },
-        .{ .{ .major = 14, .minor = 0 }, .{ .major = 13, .minor = 3 }, 122, 43 },
+        .{ .{ .major = 13, .minor = 4 }, .{ .major = 13, .minor = 4 }, 122, 43 },
+        .{ .{ .major = 14, .minor = 0 }, .{ .major = 13, .minor = 4 }, 122, 43 },
     };
     for (cases) |c| {
         try std.testing.expectEqual(c[1], setFor(c[0]));
@@ -49,11 +50,27 @@ test "a compiler's records: its own set, else the newest below it, else 13.0's" 
     }
 }
 
+test "mHC receipts: nvcc 13.0 has its own records and 13.1 through 13.3 remain pending" {
+    const route = named("qwen35_mhc route").?;
+    const old = usageFor(route, .{ .major = 13, .minor = 0 });
+    try std.testing.expectEqual(@as(u32, 39), old[3].regs);
+    try std.testing.expectEqual(@as(u32, 1068), old[3].static);
+    for (1..4) |minor| {
+        try std.testing.expectEqual(registry.none, usageFor(route, .{ .major = 13, .minor = @intCast(minor) }));
+    }
+    const usage = usageFor(route, .{ .major = 13, .minor = 4 });
+    try std.testing.expectEqual(@as(u32, 39), usage[3].regs);
+    try std.testing.expectEqual(@as(u32, 1068), usage[3].static);
+    try std.testing.expectEqual(usage, usageFor(route, .{ .major = 14, .minor = 0 }));
+}
+
 test {
     _ = @import("pending_132_test.zig");
     _ = @import("exl3_grouped_records.zig");
+    _ = @import("ernie5_5_records.zig");
     _ = @import("proposal_sampling_records.zig");
     _ = @import("pocket_records.zig");
     _ = @import("experts_bf16_records.zig");
+    _ = @import("experts_mxfp4_records.zig");
     _ = @import("nemo_audio_cuda_records.zig");
 }

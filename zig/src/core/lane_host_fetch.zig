@@ -8,10 +8,23 @@ const write = @import("rows_write.zig");
 const Name = @import("rows_chain.zig").Name;
 
 /// A queued job's read ahead: looked for once while others run, and the disk state it waits for.
-pub const Ticket = struct { looked: bool = false, name: ?Name = null, writing: ?Name = null, since: i128 = 0 };
+pub const Ticket = struct { page_name: ?Name = null, page_looked: bool = false, looked: bool = false, name: ?Name = null, writing: ?Name = null, since: i128 = 0 };
 
 /// Reads no queued request names go; then reads start for queued requests a disk state serves (the lock held).
 pub fn queue(h: *LaneHost) void {
+    if (h.page_disk) |d| {
+        d.sweep(h, pageNamed);
+        for (h.queued.items) |job| {
+            if (job.fetch.page_looked or job.request.background or !keyed(job.request)) continue;
+            job.fetch.page_looked = true;
+            const r = job.request;
+            var q: @import("prompt_radix.zig").Query = .of(r.cacheKey());
+            q.salt = r.cacheSalt();
+            q.starts = r.chunks;
+            job.fetch.page_name = d.requestName(q);
+            d.prefetch(q);
+        }
+    }
     const store = h.cache orelse return;
     const r = store.disk orelse return;
     if (r.fetch) |f| f.sweep(h, named);
@@ -60,6 +73,13 @@ pub fn stop(h: *LaneHost) void {
     f.stopAt(write.nowNs());
 }
 
+fn pageNamed(ctx: *anyopaque, name: Name) bool {
+    const h: *LaneHost = @ptrCast(@alignCast(ctx));
+    for (h.queued.items) |j| if (j.fetch.page_name) |n| if (std.mem.eql(u8, &n, &name)) return true;
+    for (h.admitted.items) |j| if (j.fetch.page_name) |n| if (std.mem.eql(u8, &n, &name)) return true;
+    return false;
+}
+
 fn named(h: *LaneHost, name: Name) bool {
     for (h.queued.items) |j| if (j.fetch.name) |n| if (std.mem.eql(u8, &n, &name)) return true;
     return false;
@@ -67,7 +87,7 @@ fn named(h: *LaneHost, name: Name) bool {
 
 /// A request the host's lookup keys by its tokens alone (no pictures), as `lane_stream.open` looks it up.
 fn keyed(r: *const api.Request) bool {
-    return !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and r.images.len == 0 and r.cacheKey().len > 0;
+    return r.scope == 0 and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and r.images.len == 0 and r.audios.len == 0 and r.cacheKey().len > 0;
 }
 
 /// A read finished: the engine thread, perhaps idle with every queued request waiting, looks again.

@@ -10,10 +10,11 @@ const g = core.contract.gates;
 const Iv = ref.Iv;
 const Sums = ref.Sums;
 const ops = ref.ops;
-const C = ref.hidden;
+const small_hidden = ref.hidden;
+const mini_hidden = 2304;
 
-/// forward.zig's mixes: attention's (q, k and v queries, bf16 stream), the MLP's (fp32 residual), layer 0's (no query).
-pub const Form = enum { attn, mlp, first };
+/// The mixes: attention's (q, k, v queries), the MLP's (fp32 residual), layer 0's, a message role's (fp32, no query).
+pub const Form = enum { attn, mlp, first, message };
 
 /// The served kernel, or the control: tf_ink2_mix_rows told one completed block fewer than its rows hold.
 pub const Fault = enum { none, short };
@@ -23,16 +24,16 @@ fn nq(f: Form) usize {
 }
 
 /// A thread's columns 512 apart, then the block's two shuffle stages.
-fn depth(_: c.Shape) usize {
-    return ref.blockDepth(C, 512);
+fn depth(s: c.Shape) usize {
+    return ref.blockDepth(s.n, 512);
 }
 
 /// Rows x hidden x blocks (completed blocks + the partial): mix_rows takes calls of more than 16 rows, mix the rest.
 pub fn mixSpec(f: Form, narrow: bool, fault: Fault) c.Spec {
-    const wide = &[_]c.Shape{ .{ .rows = 17, .n = C, .k = 9 }, .{ .rows = 64, .n = C, .k = 5 }, .{ .rows = 2048, .n = C, .k = 9 }, .{ .rows = 128, .n = C, .k = 1 }, .{ .rows = 32, .n = C, .k = 2 } };
-    const decode = &[_]c.Shape{ .{ .rows = 1, .n = C, .k = 9 }, .{ .rows = 16, .n = C, .k = 9 }, .{ .rows = 8, .n = C, .k = 5 }, .{ .rows = 2, .n = C, .k = 1 }, .{ .rows = 4, .n = C, .k = 2 } };
-    const one = &[_]c.Shape{ .{ .rows = 17, .n = C, .k = 1 }, .{ .rows = 2048, .n = C, .k = 1 }, .{ .rows = 64, .n = C, .k = 1 } };
-    const one_decode = &[_]c.Shape{ .{ .rows = 1, .n = C, .k = 1 }, .{ .rows = 16, .n = C, .k = 1 }, .{ .rows = 5, .n = C, .k = 1 } };
+    const wide = &[_]c.Shape{ .{ .rows = 17, .n = small_hidden, .k = 9 }, .{ .rows = 64, .n = small_hidden, .k = 5 }, .{ .rows = 2048, .n = small_hidden, .k = 9 }, .{ .rows = 128, .n = small_hidden, .k = 1 }, .{ .rows = 32, .n = small_hidden, .k = 2 }, .{ .rows = 17, .n = mini_hidden, .k = 5 }, .{ .rows = 64, .n = mini_hidden, .k = 3 }, .{ .rows = 2048, .n = mini_hidden, .k = 5 }, .{ .rows = 128, .n = mini_hidden, .k = 1 }, .{ .rows = 32, .n = mini_hidden, .k = 2 } };
+    const decode = &[_]c.Shape{ .{ .rows = 1, .n = small_hidden, .k = 9 }, .{ .rows = 16, .n = small_hidden, .k = 9 }, .{ .rows = 8, .n = small_hidden, .k = 5 }, .{ .rows = 2, .n = small_hidden, .k = 1 }, .{ .rows = 4, .n = small_hidden, .k = 2 }, .{ .rows = 1, .n = mini_hidden, .k = 5 }, .{ .rows = 16, .n = mini_hidden, .k = 5 }, .{ .rows = 8, .n = mini_hidden, .k = 3 }, .{ .rows = 2, .n = mini_hidden, .k = 1 }, .{ .rows = 4, .n = mini_hidden, .k = 2 } };
+    const one = &[_]c.Shape{ .{ .rows = 17, .n = small_hidden, .k = 1 }, .{ .rows = 2048, .n = small_hidden, .k = 1 }, .{ .rows = 64, .n = small_hidden, .k = 1 }, .{ .rows = 17, .n = mini_hidden, .k = 1 }, .{ .rows = 2048, .n = mini_hidden, .k = 1 }, .{ .rows = 64, .n = mini_hidden, .k = 1 } };
+    const one_decode = &[_]c.Shape{ .{ .rows = 1, .n = small_hidden, .k = 1 }, .{ .rows = 16, .n = small_hidden, .k = 1 }, .{ .rows = 5, .n = small_hidden, .k = 1 }, .{ .rows = 1, .n = mini_hidden, .k = 1 }, .{ .rows = 16, .n = mini_hidden, .k = 1 }, .{ .rows = 5, .n = mini_hidden, .k = 1 } };
     const names = [2][3][]const u8{
         .{ "inkling2 ops tf_ink2_mix_rows attention (3 queries, bf16 stream)", "inkling2 ops tf_ink2_mix_rows MLP (1 query, fp32 residual)", "inkling2 ops tf_ink2_mix_rows layer 0 (no query)" },
         .{ "inkling2 ops tf_ink2_mix attention (3 queries, bf16 stream)", "inkling2 ops tf_ink2_mix MLP (1 query, fp32 residual)", "inkling2 ops tf_ink2_mix layer 0 (no query)" },
@@ -88,15 +89,20 @@ pub const Mix = struct {
     }
 
     fn bf16Part(self: *const Mix) bool {
-        return self.form != .mlp;
+        return self.form != .mlp and self.form != .message;
+    }
+
+    fn queried(self: *const Mix) bool {
+        return self.form != .first and self.form != .message;
     }
 
     /// Values in [-2, 2) with one in 61 eight times larger, queries in [-1, 1); stress: integers in [-16, 16].
     pub fn prepare(self: *Mix, a: std.mem.Allocator, rig: *rig_.Rig, shape: c.Shape, fill: g.Fill, rng: std.Random) !bool {
-        if (shape.rows == 0 or shape.n != C or shape.k < 1 or shape.k > ops.max_blocks + 1) return false;
+        if (shape.rows == 0 or (shape.n != small_hidden and shape.n != mini_hidden) or shape.k < 1 or shape.k > ops.max_blocks + 1) return false;
         self.free(a);
         self.shape = shape;
-        const rows = shape.rows;
+        const C = self.shape.n;
+        const rows = self.shape.rows;
         const nb = shape.k - 1;
         const q = nq(self.form);
         const stress = fill == .stress;
@@ -116,7 +122,7 @@ pub const Mix = struct {
             if (nb == 0) ref.plant(f32, self.part, 1, C, ref.asF32);
             if (rows > 1) ref.plant(f32, self.part[C..], @min(rows - 1, 3), C, ref.asF32);
         }
-        var m: ops.MixArgs = .{ .partial = 0, .query = 0, .out = 0, .n_blocks = @intCast(nb), .partial_bf16 = @intFromBool(self.bf16Part()), .nq = @intCast(q), .rows = @intCast(rows), .c = C, .eps = ref.eps };
+        var m: ops.MixArgs = .{ .partial = 0, .query = 0, .out = 0, .n_blocks = @intCast(nb), .partial_bf16 = @intFromBool(self.bf16Part()), .nq = @intCast(q), .rows = @intCast(rows), .c = @intCast(C), .eps = ref.eps };
         for (0..nb) |j| m.blocks[j] = try ref.input(rig, self.blocks[j * rows * C ..][0 .. rows * C]);
         if (self.bf16Part()) {
             const h = try a.alloc(u16, rows * C);
@@ -124,7 +130,7 @@ pub const Mix = struct {
             for (h, self.part) |*d, v| d.* = c.toBf16(v);
             m.partial = try ref.input(rig, h);
         } else m.partial = try ref.input(rig, self.part);
-        if (self.form != .first) m.query = try ref.input(rig, self.query);
+        if (self.queried()) m.query = try ref.input(rig, self.query);
         for (0..q) |j| m.norm[j] = try ref.input(rig, self.norm[j * C ..][0..C]);
         m.out = try rig.output(q * rows * C * 2);
         if (self.narrow) self.base = try rig.scratch(q * rows * C * 2);
@@ -153,16 +159,19 @@ pub const Mix = struct {
     }
 
     pub fn count(self: *const Mix) usize {
+        const C = self.shape.n;
         return nq(self.form) * self.shape.rows * C;
     }
 
     fn at(self: *const Mix, j: usize, r: usize, col: usize) f64 {
+        const C = self.shape.n;
         const nb = self.shape.k - 1;
         return if (j < nb) ref.bf(self.blocks[(j * self.shape.rows + r) * C + col]) else self.part[r * C + col];
     }
 
     /// Each row as the kernels compute it: every block's RMS and query dots, a softmax a query, the mix, its norm.
     pub fn solve(self: *const Mix, a: std.mem.Allocator, s: Sums, out: []Iv) !void {
+        const C = self.shape.n;
         const rows = self.shape.rows;
         const n = self.shape.k;
         const q = nq(self.form);
@@ -173,17 +182,17 @@ pub const Mix = struct {
         const h = try a.alloc(Iv, q * C);
         defer a.free(h);
         const d = depth(self.shape);
-        const root = Iv.of(C).rsqrt();
+        const root = Iv.of(@as(f64, @floatFromInt(C))).rsqrt();
         for (0..rows) |r| {
             var rr: [ops.max_blocks + 1]Iv = undefined;
             var w: [ops.max_queries][ops.max_blocks + 1]Iv = undefined;
-            if (self.form != .first) {
+            if (self.queried()) {
                 for (0..n) |j| {
                     for (terms, 0..) |*t, col| t.* = Iv.of(self.at(j, r, col)).mul(Iv.of(self.at(j, r, col)));
                     rr[j] = ref.rms(s.sum(terms, d, scratch), C, 1e-6);
                     for (0..q) |qi| {
-                        for (terms, 0..) |*t, col| t.* = Iv.of(self.at(j, r, col)).mul(Iv.of(self.query[qi * C + col]));
-                        w[qi][j] = s.sum(terms, d, scratch).mul(rr[j]).mul(root);
+                        for (terms, 0..) |*t, col| t.* = Iv.of(self.at(j, r, col)).mul(rr[j]).mul(Iv.of(self.query[qi * C + col]));
+                        w[qi][j] = s.sum(terms, d, scratch).mul(root);
                     }
                 }
                 for (0..q) |qi| softmax(w[qi][0..n]);
@@ -191,7 +200,7 @@ pub const Mix = struct {
             for (0..q) |qi| {
                 const hq = h[qi * C ..][0..C];
                 for (hq, 0..) |*v, col| {
-                    if (self.form == .first) {
+                    if (!self.queried()) {
                         v.* = Iv.of(self.at(n - 1, r, col));
                         continue;
                     }
@@ -199,7 +208,7 @@ pub const Mix = struct {
                     for (0..n) |j| acc = acc.add(w[qi][j].mul(Iv.of(self.at(j, r, col)).mul(rr[j])));
                     v.* = acc;
                 }
-                const st: Sums = if (self.form == .first) s else ref.later(s);
+                const st: Sums = if (!self.queried()) s else ref.later(s);
                 for (terms, hq) |*t, v| t.* = ref.sq(v).mul(Iv.of(1));
                 const rq = ref.rms(st.sum(terms, d, scratch), C, ref.eps);
                 for (out[(qi * rows + r) * C ..][0..C], hq, self.norm[qi * C ..][0..C]) |*o, v, nw| o.* = Iv.of(ref.bf(nw)).mul(v.mul(rq)).bf();
@@ -219,4 +228,27 @@ fn softmax(l: []Iv) void {
         t = t.add(e[j]);
     }
     for (l, 0..) |*v, j| v.* = e[j].div(t);
+}
+
+test "mix normalizes each FP32 query term before reduction and scales after its dot" {
+    const source = [_]f32{
+        @bitCast(@as(u32, 0x3f800008)), @bitCast(@as(u32, 0x3f800001)),
+        @bitCast(@as(u32, 0x40400001)), 0,
+    };
+    const query = [_]f32{
+        @bitCast(@as(u32, 0x3f800010)), @bitCast(@as(u32, 0x3fffffff)),
+        @bitCast(@as(u32, 0xc0000001)), 0,
+    };
+    const inv: f32 = @bitCast(@as(u32, 0x3f800001));
+    var dot: f32 = 0;
+    var raw_dot: f32 = 0;
+    for (source, query) |x, q| {
+        dot = @mulAdd(f32, q, x * inv, dot);
+        raw_dot = @mulAdd(f32, q, x, raw_dot);
+    }
+    const inverse_root_h: f32 = 0.5;
+    const scaled = dot * inverse_root_h;
+    const old = raw_dot * inv * inverse_root_h;
+    try std.testing.expectEqual(@as(u32, 0xbfbffffb), @as(u32, @bitCast(scaled)));
+    try std.testing.expectEqual(@as(u32, 0xbfbffffa), @as(u32, @bitCast(old)));
 }

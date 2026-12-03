@@ -109,7 +109,7 @@ export interface ToolContext {
   fileSuggestion?: (input: import('./suggestions').SuggestionInput) => void
   localScripts?: LocalScriptCapability[]
   packagedPlugins?: PackagedPluginCapability[]
-  callMcpTool?: (callName: string, args: Record<string, any>) => Promise<McpToolCallResult>
+  callMcpTool?: (callName: string, args: Record<string, any>, signal?: AbortSignal) => Promise<McpToolCallResult>
   runBrowserAutomation?: (input: BrowserAutomationInput) => Promise<BrowserAutomationResult>
   runControllerAction?: (input: ControllerActionInput) => Promise<ControllerActionResult>
   runComputerUse?: (input: ComputerUseInput) => Promise<{ ok: boolean; output: string; title: string; meta?: string }>
@@ -130,6 +130,7 @@ export interface ToolContext {
 
 export interface ToolResult {
   ok: boolean
+  images?: McpToolCallResult['images']
   output: string
   // display hints
   title?: string

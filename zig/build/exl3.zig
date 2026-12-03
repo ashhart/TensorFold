@@ -3,11 +3,17 @@ const std = @import("std");
 pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, host_tests: *std.Build.Step) void {
     const files = b.addWriteFiles();
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_projection.metal"), "exl3_projection.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_rows.metal"), "exl3_rows.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/deepseek_v41/segs.h"), "segs.h");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/deepseek_v41/fused.metal"), "fused.metal");
     const sources = b.createModule(.{
-        .root_source_file = files.add("sources.zig", "pub const core_exl3_projection = @embedFile(\"exl3_projection.metal\");\n"),
+        .root_source_file = files.add("sources.zig", "pub const core_exl3_projection = @embedFile(\"exl3_projection.metal\");\n" ++
+            "pub const core_exl3_rows = core_exl3_projection ++ @embedFile(\"exl3_rows.metal\");\n" ++
+            "pub const dsv41 = struct {\n    pub const fused = @embedFile(\"segs.h\") ++ @embedFile(\"fused.metal\");\n};\n"),
     });
+    const exl3_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const imports: []const std.Build.Module.Import =
-        &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } };
+        &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "core", .module = exl3_core } };
     const projection = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exl3_projection.zig"),
         .target = target,
@@ -24,6 +30,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     }) });
     b.step("tf-exl3-bench", "Standalone deterministic EXL3 FP64 oracle and relative operator benchmark")
         .dependOn(&b.addInstallArtifact(bench, .{}).step);
+    const core_host = b.addRunArtifact(b.addTest(.{ .root_module = exl3_core }));
+    core_host.setCwd(b.path("."));
     const host = b.addRunArtifact(b.addTest(.{ .root_module = projection }));
     host.setCwd(b.path("."));
     const oracle_tests = b.addRunArtifact(b.addTest(.{ .root_module = bench.root_module }));
@@ -36,6 +44,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .imports = &.{ .{ .name = "exl3_projection", .module = projection }, .{ .name = "metal", .module = metal } },
     }) });
     host_step.dependOn(&load_check.step);
+    host_step.dependOn(&core_host.step);
     host_step.dependOn(&host.step);
     host_step.dependOn(&oracle_tests.step);
     host_tests.dependOn(host_step);

@@ -57,19 +57,19 @@ fn legacyRow(symbol: []const u8) bool {
     }) |name| if (std.mem.eql(u8, symbol, name)) return true;
     return false;
 }
-test "all fifteen row launches have measured 13.0 resources" {
+test "all sixteen row launches have measured 13.0 resources" {
     var count: usize = 0;
     for (core.contract.registry.all_cuda) |r| {
         const image = r.launch.image;
         if (!std.mem.eql(u8, image, "act_rows") and !std.mem.eql(u8, image, "gdn_prep") and !std.mem.eql(u8, image, "qk_rows")) continue;
-        // New launches in the same images have their own records; this check retains the original fifteen.
+        // New launches in the same images have their own records; this keeps the first fifteen and tf_qk_rows at 128.
         if (!legacyRow(r.launch.symbol)) continue;
         count += 1;
         for (r.usage) |u| try std.testing.expect(u.regs > 0);
         try std.testing.expectEqual(@as(usize, 0), try core.contract.registry.checkCuda(std.testing.allocator, &.{r}, true));
         try std.testing.expectEqualDeep(core.contract.registry.none, core.contract.registry.usageFor(r, .{ .major = 13, .minor = 2 }));
     }
-    try std.testing.expectEqual(@as(usize, 15), count);
+    try std.testing.expectEqual(@as(usize, 16), count);
 }
 test "bf16 stress non-distinction is explicit and retains declared fp32 arithmetic" {
     for ([_]usize{ 64, 128, 256 }) |dim| for ([_]gdn.Part{ .qk, .v }) |part| {

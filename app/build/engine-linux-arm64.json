@@ -1,10 +1,10 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.8",
   "platform": "linux-aarch64",
-  "archive": "tensorfold-1.2.0-linux-aarch64.tar.gz",
-  "root": "tensorfold-1.2.0-linux-aarch64",
-  "url": "https://github.com/ashhart/TensorFold/releases/download/v1.2.0/tensorfold-1.2.0-linux-aarch64.tar.gz",
-  "sha256": "afb52c8c023bd31e22f28f66b4c294a9683fc7c909ec814e1b6b2d5afb114288",
+  "archive": "tensorfold-1.2.8-linux-aarch64.tar.gz",
+  "root": "tensorfold-1.2.8-linux-aarch64",
+  "url": "https://github.com/ashhart/TensorFold/releases/download/v1.2.8/tensorfold-1.2.8-linux-aarch64.tar.gz",
+  "sha256": "7e4c57f819dad3057bc0c5cc0cf1ce6ae3925e6e3a1d28181629bc8ff0e1a4dd",
   "required": [
     "bin/tensorfold-native",
     "lib/libtfgrammar.so",
@@ -18,5 +18,5 @@
     "bin/tensorfold-native",
     "lib/libtfgrammar.so"
   ],
-  "sourceCommit": "a388876f41e19f863ccd82e99e028bd8e9486802"
+  "sourceCommit": "09a9eb33176df8c3f56c86fceb9af94c3ac1618f"
 }

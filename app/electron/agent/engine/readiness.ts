@@ -22,30 +22,36 @@ export async function freeLoopbackPort(): Promise<number> {
   })
 }
 
-function engineJson(port: number, apiKey: string, method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = 2000): Promise<any | null> {
-  return new Promise(resolve => {
+// One JSON request with the launch key; ok is false only for a transport or timeout failure.
+function engineJson(port: number, apiKey: string, method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = 2000): Promise<{ ok: boolean; doc: any | null }> {
+  return new Promise((resolve) => {
     const payload = body === undefined ? undefined : JSON.stringify(body)
-    const headers = { Authorization: `Bearer ${apiKey}`, ...(payload ? { 'Content-Type': 'application/json' } : {}) }
-    const req = http.request({ host: '127.0.0.1', port, path, method, headers, timeout: timeoutMs }, res => {
+    const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}`, ...(payload ? { 'Content-Type': 'application/json' } : {}) }
+    let settled = false
+    const settle = (value: { ok: boolean; doc: any | null }) => { if (!settled) { settled = true; resolve(value) } }
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers, timeout: timeoutMs }, (res) => {
       let text = ''
       res.setEncoding('utf8')
-      res.on('data', chunk => { if (text.length < 65_536) text += chunk })
+      res.on('data', (chunk) => { if (text.length < 65_536) text += chunk })
       res.on('end', () => {
-        if (res.statusCode !== 200) return resolve(null)
-        try { resolve(JSON.parse(text)) } catch { resolve(null) }
+        if (res.statusCode !== 200) return settle({ ok: true, doc: null })
+        try { settle({ ok: true, doc: JSON.parse(text) }) } catch { settle({ ok: true, doc: null }) }
       })
-      res.on('error', () => resolve(null))
-      res.on('aborted', () => resolve(null))
+      // A child that dies mid-response never fires 'end': settle on the stream's fate, not the timeout.
+      res.once('aborted', () => settle({ ok: false, doc: null }))
+      res.once('error', () => settle({ ok: false, doc: null }))
+      res.once('close', () => { if (!res.complete) settle({ ok: false, doc: null }) })
     })
-    req.on('timeout', () => req.destroy())
-    req.on('error', () => resolve(null))
+    req.on('timeout', () => req.destroy(new Error('Engine request timed out.')))
+    req.on('error', () => settle({ ok: false, doc: null }))
     req.end(payload)
   })
 }
 
+// GET /v1/models; the model list once the server answers, else null.
 export async function probeModels(port: number, apiKey: string, timeoutMs = 2000): Promise<EngineModels | null> {
-  const doc = await engineJson(port, apiKey, 'GET', '/v1/models', undefined, timeoutMs)
-  return Array.isArray(doc?.data) ? doc : null
+  const { ok, doc } = await engineJson(port, apiKey, 'GET', '/v1/models', undefined, timeoutMs)
+  return ok && Array.isArray(doc?.data) ? doc : null
 }
 
 function positiveInt(value: unknown): number | null {
@@ -56,8 +62,9 @@ export async function readContextWindow(port: number, apiKey: string, model: str
   const entry = models?.data.find(item => item?.id === model) ?? models?.data[0]
   const listed = positiveInt(entry?.max_model_len) ?? positiveInt(entry?.context_length)
   if (listed) return listed
-  const tokenized = await engineJson(port, apiKey, 'POST', '/tokenize', { prompt: 'hi' })
-  return positiveInt(tokenized?.max_model_len)
+  const { ok, doc } = await engineJson(port, apiKey, 'POST', '/tokenize', { prompt: 'hi' })
+  if (!ok) throw new Error(`${model} stopped answering during the context check.`)
+  return positiveInt(doc?.max_model_len)
 }
 
 export const engineReadinessProbe: EngineReadinessProbe = { models: probeModels, context: readContextWindow }

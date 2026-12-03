@@ -45,6 +45,7 @@ pub fn route(srv: *Server, conn: *Conn, a: Allocator, raw_id: []const u8) void {
     };
     const reason = body.strField("reason") orelse "deleted on request";
     const id = std.fmt.parseInt(u32, raw_id, 10) catch return slide.refuse(conn, a, 400, "a fact's id is a whole number, as GET /v1/slide/graph lists it");
+    if (srv.info.folded_memory) return @import("slide_memory.zig").forgetOne(srv, conn, a, id, reason);
     if (admit(srv, a)) |r| return slide.refuse(conn, a, r.code, r.message);
     defer srv.teacher.learning.unlock(srv.io);
     const facts = srv.slide.snapshot(a) catch return slide.refuse(conn, a, 500, "out of memory");
@@ -88,6 +89,7 @@ fn find(facts: []const Fact, id: u32) ?usize {
 
 /// Why fact `f` has nothing to delete (its neurons zero already, or none), or null.
 pub fn nothing(a: Allocator, f: Fact) ?[]const u8 {
+    if (f.pinned) return "fact is pinned: unpin it before forgetting it";
     const why: []const u8 = switch (f.state) {
         .replaced => "was replaced by a newer fact, so its neurons are zero already",
         .deleted => "was deleted already",

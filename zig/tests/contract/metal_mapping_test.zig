@@ -15,6 +15,16 @@ test "Metal launch map: every registered launch and control has a resolver branc
     try std.testing.expectEqual(@as(usize, 0), missing);
 }
 
+test "Metal launch map: every DSpark limit pipeline has a resolver branch" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "metal inkling2 dspark ")) continue;
+        try launches.requireMapped(d);
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 12), count);
+}
+
 test "Metal launch map: unknown registrations stay errors on every chip" {
     try std.testing.expectError(error.UnknownLaunch, launches.requireMapped(.{ .name = "unregistered family missing_kernel", .threads = 32, .tg_memory = 0 }));
 }
@@ -62,10 +72,22 @@ test "Metal launch map: paged prompt variants follow M5 and simdgroup eligibilit
     for (registry.all_metal) |d| {
         if (!std.mem.startsWith(u8, d.name, "qwen27 prompt ")) continue;
         count += 1;
-        const units = std.mem.indexOf(u8, d.name, " m5 ") != null;
+        const units = std.mem.indexOf(u8, d.name, " m5 ") != null or std.mem.indexOf(u8, d.name, " tensor ") != null;
         try launches.requireMapped(d);
         try std.testing.expectEqual(!units, launches.supported(.{ .units = false }, d));
         try std.testing.expectEqual(units, launches.supported(.{ .units = true }, d));
     }
-    try std.testing.expectEqual(@as(usize, 32), count);
+    try std.testing.expectEqual(@as(usize, 36), count);
+}
+
+test "Metal launch map: Inkling2 MMA launches resolve and support all Metal GPUs" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "metal inkling2 mma ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 8), count);
 }

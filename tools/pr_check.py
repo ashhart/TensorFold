@@ -153,19 +153,21 @@ def base_text(root, revision):
     return files
 
 
-def worktree_text(root, needed=()):
-    """Include staged, unstaged and untracked files; never read through a symlink."""
-    names = set(git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split(b'\0'))
-    result = {}
-    for raw in names - {b''}:
-        name = raw.decode('utf-8', 'surrogateescape')
+def worktree_text(root, needed=(), base=None):
+    """Include staged, unstaged and untracked files; never read through a symlink; take unchanged text from base."""
+    listed = git(root, 'ls-files', '-z', '-v', '--cached', '--others', '--exclude-standard').split(b'\0')
+    tags = {raw[2:].decode('utf-8', 'surrogateescape'): raw[:1] for raw in listed if raw}
+    base, result = base or {}, {}
+    for name, tag in tags.items():
         if name not in needed and name != 'CHANGELOG.md' and Path(name).suffix not in SOURCE_SUFFIXES and not ('/' not in name and Path(name).suffix.lower() == '.md'):
             continue
         path = root / name
         if path.is_symlink():
             result[name] = str(path.readlink())
         elif path.is_file():
-            result[name] = path.read_text(encoding='utf-8', errors='replace')
+            # Git diffs every H entry (no assume-unchanged or skip-worktree); a text read turns a CR into a newline
+            unchanged = tag == b'H' and name not in needed and name in base and '\r' not in base[name]
+            result[name] = base[name] if unchanged else path.read_text(encoding='utf-8', errors='replace')
     return result
 
 
@@ -177,7 +179,7 @@ def check(root, requested=None, pr=None):
                git(root, 'diff', '--name-only', '-z', '--no-ext-diff', revision, '--').split(b'\0') if p}
     changes.update(p.decode('utf-8', 'surrogateescape') for p in
                    git(root, 'ls-files', '-z', '--others', '--exclude-standard').split(b'\0') if p)
-    current = worktree_text(root, changes)
+    current = worktree_text(root, changes, base)
     tracked = {p.decode('utf-8', 'surrogateescape') for p in git(root, 'ls-files', '-z').split(b'\0') if p}
     additions = {}
     for name in changes:
@@ -190,8 +192,15 @@ def check(root, requested=None, pr=None):
     checker = runpy.run_path(str(root / 'tools/zig/lean_check.py'))
     before, after = lean_counts(base, checker), lean_counts(current, checker)
     findings.extend(new_lean(before, after))
+    structure_findings, structure = import_cycles(root, base, current)
+    findings.extend(structure_findings)
     return findings, dict(merge_base=revision,changed_files=len(changes),lean_base=sum(before.values()),
-                          lean_head=sum(after.values()),new_lean=sum((after - before).values()))
+                          lean_head=sum(after.values()),new_lean=sum((after - before).values()), **structure)
+
+
+def import_cycles(root, base, current):
+    """New closing cycles, core imports and unapproved cross-family edges are ERRORs."""
+    return runpy.run_path(str(root / 'tools/zig/structure_check.py'))['compare'](base, current)
 
 
 def main(argv=None):
@@ -214,7 +223,12 @@ def main(argv=None):
     for level, message in findings:
         print(level + ': ' + message)
     print(f"merge base {counts['merge_base']}; {counts['changed_files']} changed files; "
-          f"lean {counts['lean_head']} vs {counts['lean_base']}, {counts['new_lean']} new")
+          f"lean {counts['lean_head']} vs {counts['lean_base']}, {counts['new_lean']} new; "
+          f"import cycle edges {counts['cycle_head']} vs {counts['cycle_base']}, {counts['new_cycle']} new "
+          f"({counts['closing_cycle']} closing on their own), {counts['removed_cycle']} removed; "
+          f"cross-family edges {counts['family_head']} vs {counts['family_base']}, "
+          f"{counts['new_family']} new, {counts['removed_family']} removed, "
+          f"{counts['allowed_family']} allowed")
     errors = sum(level == 'ERROR' for level, _ in findings)
     warnings = sum(level == 'WARN' for level, _ in findings)
     print(f'{errors} error(s), {warnings} warning(s); warnings are advisory')

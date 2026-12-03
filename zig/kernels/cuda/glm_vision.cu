@@ -3,6 +3,9 @@
 #include <cuda_bf16.h>
 #include <stdint.h>
 #include "glm_pdl.cuh"
+#include "common/reduce.cuh"
+
+#include "glm_vis_qk.cuh"
 
 namespace {
 __device__ __forceinline__ float bf(__nv_bfloat16 x) { return __bfloat162float(x); }
@@ -93,7 +96,7 @@ extern "C" __global__ void glm_vis_qkv(const __nv_bfloat16* __restrict__ qkv, co
         const __nv_bfloat16* wn = which ? kn : qn;
         float a = bf(src[lane]), b = bf(src[lane + 32]);
         float ss = a * a + b * b;
-        for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+        ss = tf_common::warp_sum(ss);
         const float inv = rsqrtf(ss / 64.f + eps);
         a = bf(tobf(a * inv * bf(wn[lane])));
         b = bf(tobf(b * inv * bf(wn[lane + 32])));
@@ -106,6 +109,14 @@ extern "C" __global__ void glm_vis_qkv(const __nv_bfloat16* __restrict__ qkv, co
     const __nv_bfloat16* v = base + 2 * H * 64;
     vt[(blk * 64 + lane) * seg + j] = v[lane];
     vt[(blk * 64 + lane + 32) * seg + j] = v[lane + 32];
+}
+
+// vit's full attention inputs: glm_vis_qkv's q and k, in place in qkv's rows [N, 3 H 64]; a warp a (row, head).
+extern "C" __global__ void glm_vis_qk(__nv_bfloat16* qkv, const __nv_bfloat16* __restrict__ qn,
+                                      const __nv_bfloat16* __restrict__ kn, const int* __restrict__ pos,
+                                      const float* __restrict__ inv_freq, int N, int H, float eps) {
+    glm_pdl::enter();
+    glm_vis_rows::qk<true>(qkv, qn, kn, pos, inv_freq, N, H, eps);
 }
 
 // A scores row's softmax: pr = bf16(exp(scale (s - max))) and its sum (of the bf16 values), a block a row

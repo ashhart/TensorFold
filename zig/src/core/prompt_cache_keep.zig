@@ -14,12 +14,20 @@ const note = pc.note;
 const sharedKey = pc.Store.sharedKey;
 
 pub fn keepBorn(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span) bool {
+    if (place(s, prompt, born, at, owner, starts, spans)) return true;
+    pc.why.refused(s, prompt, at, spans); // a later prompt on this path says not_kept, not cold
+    return false;
+}
+
+/// The state at `at` kept, or the same one touched; false when nothing was kept.
+fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span) bool {
     s.collectExpired();
     const n = @as(usize, at) + s.rules.lookahead;
     if (at == 0 or n > prompt.len or s.hold) return false;
     s.clock += 1;
     const shared = std.mem.indexOfScalar(u64, s.shared_keys.items, sharedKey(prompt[0..n])) != null;
-    for (s.entries.items) |e| if (!e.expired and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
+    for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
+        if (s.disk) |r| if (r.second_sight.enabledNow()) rows.write.queued(r, e, starts);
         e.used = e.seen.touch(s.clock); // the same state again: no copy
         e.shared = e.shared or shared;
         @import("prompt_cache_decay.zig").kept(s, e, prompt);
@@ -86,7 +94,7 @@ pub fn keepBorn(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*any
         return s.fail(at, err);
     };
     const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else bytes;
-    e.* = .{ .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last };
     owns_decoded = false;
     owns_images = false;
     index.add(s, e) catch {

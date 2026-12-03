@@ -1,6 +1,6 @@
+import engineManifest from '../../../build/engine.json'
 import { assertCortheonReleaseAllowed, CORTHEON_RELEASE_POLICY } from '../../../shared/release-feature-policy'
 import { normalizeEngineEnvOverrides } from '../../../shared/engine-advanced-env'
-import engineManifest from '../../../build/engine.json'
 import type { EngineRuntimeSnapshot } from '../../../electron/agent/types/engine-runtime'
 import type { EngineEvent, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Readiness, SuggestedModel } from '../types'
 import type { TensorFoldStudioApi } from '../ipc'

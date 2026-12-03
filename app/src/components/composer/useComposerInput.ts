@@ -217,7 +217,7 @@ export function useComposerInput({ mode, thread, seed, settings, draft, work, ta
     // `terminalBacklog` is host-local. Never probe it for an Orchestrator session: a same-id local
     // PTY would leak the wrong output, and legacy remote rows intentionally fail closed.
     if (activeTerminalSession.hostLocation !== 'orchestrator') {
-      try { backlog = await api.terminalBacklog(activeTerminalSession.id) } catch { /* keep empty → honest "no output" note */ }
+      try { backlog = await api.terminalBacklog(activeTerminalSession.id, activeTerminalSession.projectId) } catch { /* keep empty → honest "no output" note */ }
     }
     const reference = buildTerminalReference(activeTerminalSession.title || 'terminal', backlog)
     const ta = taRef.current

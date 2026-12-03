@@ -1,0 +1,262 @@
+//! Host tests for EXL3 projection stage dispatch barrier discipline and indexed route selection.
+const std = @import("std");
+const mtl = @import("metal");
+const proj = @import("exl3_projection.zig");
+
+const StageEvent = enum { dispatch, barrier };
+
+const DispatchRecord = struct {
+    pipeline: ?mtl.objc.Id,
+    grid_w: usize,
+    grid_h: usize,
+    bound_slot6: ?mtl.objc.Id,
+};
+
+const MockEncoder = struct {
+    events: [16]StageEvent = undefined,
+    len: usize = 0,
+    dispatches: [8]DispatchRecord = undefined,
+    dispatch_len: usize = 0,
+    current_pipeline: ?mtl.objc.Id = null,
+    current_slot6: ?mtl.objc.Id = null,
+
+    pub fn setPipeline(self: *MockEncoder, pipe: mtl.Pipeline) void {
+        self.current_pipeline = pipe.id;
+        self.current_slot6 = null;
+    }
+    pub fn setBuffer(self: *MockEncoder, buf: mtl.Buffer, _: usize, index: usize) void {
+        if (index == 6) self.current_slot6 = buf.id;
+    }
+    pub fn setValue(_: *MockEncoder, _: anytype, _: usize) void {}
+    pub fn dispatchGroups(self: *MockEncoder, grid: mtl.Size, _: mtl.Size) void {
+        self.events[self.len] = .dispatch;
+        self.len += 1;
+        self.dispatches[self.dispatch_len] = .{
+            .pipeline = self.current_pipeline,
+            .grid_w = grid.width,
+            .grid_h = grid.height,
+            .bound_slot6 = self.current_slot6,
+        };
+        self.dispatch_len += 1;
+    }
+    pub fn dispatchIndirect(self: *MockEncoder, _: anytype, _: usize, _: anytype) void {
+        self.events[self.len] = .dispatch;
+        self.len += 1;
+        self.dispatches[self.dispatch_len] = .{
+            .pipeline = self.current_pipeline,
+            .grid_w = 0,
+            .grid_h = 0,
+            .bound_slot6 = self.current_slot6,
+        };
+        self.dispatch_len += 1;
+    }
+    pub fn barrier(self: *MockEncoder) void {
+        self.events[self.len] = .barrier;
+        self.len += 1;
+    }
+    fn slice(self: *const MockEncoder) []const StageEvent {
+        return self.events[0..self.len];
+    }
+    fn dispatched(self: *const MockEncoder) []const DispatchRecord {
+        return self.dispatches[0..self.dispatch_len];
+    }
+};
+
+fn fakePipeline(tag: usize) mtl.Pipeline {
+    return .{ .id = @ptrFromInt(tag) };
+}
+
+fn fakeBuffer(tag: usize) mtl.Buffer {
+    return .{ .id = @ptrFromInt(tag) };
+}
+
+fn expectNoBackToBackBarriers(events: []const StageEvent) !void {
+    for (1..events.len) |i| {
+        try std.testing.expect(!(events[i - 1] == .barrier and events[i] == .barrier));
+    }
+}
+
+fn sampleArgs() proj.Args {
+    return .{
+        .k = 2304,
+        .n = 1152,
+        .rows = 8,
+        .halves = 6,
+        .codebook = 2,
+        .su_signs = 0,
+        .sv_signs = 0,
+        .has_bias = 0,
+        .output_f32 = 0,
+        .input_ids = 0,
+        .output_ids = 0,
+        .routed = 1,
+        .expert_id = 0,
+        .repeat = 8,
+        .indexed = 1,
+        .experts = 128,
+        .x_stride = 2304,
+        .y_stride = 1152,
+        .tile_k_stride = 0,
+        .tile_n_stride = 0,
+    };
+}
+
+test "EXL3 stages never emit back-to-back barriers across units and indexed modes" {
+    const pipes: proj.Pipelines = .{
+        .rotate_in = fakePipeline(0x1000),
+        .matmul = fakePipeline(0x2000),
+        .rotate_out = fakePipeline(0x3000),
+        .prefill = null,
+        .route32 = null,
+        .lut = fakeBuffer(0x9000),
+    };
+    const v: proj.View = .{ .buffer = fakeBuffer(0x8000), .offset = 0 };
+    const a = sampleArgs();
+    const r: proj.Rows = .{ .count = 8, .x_stride = 2304, .y_stride = 1152 };
+
+    const Case = struct {
+        middle: proj.Middle,
+        want: []const StageEvent,
+    };
+    const ul: proj.UnitsLaunch = .{
+        .pipeline = fakePipeline(0x5000),
+        .counts = v,
+        .members = v,
+        .meta = fakeBuffer(0x7000),
+        .arg_word = 0,
+        .cap = 512,
+        .experts = 128,
+    };
+
+    const u_fused_rot = blk: {
+        var u = ul;
+        u.rotate_in = true;
+        u.rotate_out = false;
+        u.barriers = true;
+        break :blk u;
+    };
+    const u_fused_hoist = blk: {
+        var u = ul;
+        u.rotate_in = false;
+        u.rotate_out = false;
+        u.barriers = true;
+        break :blk u;
+    };
+    const u_par_gate = blk: {
+        var u = ul;
+        u.rotate_in = false;
+        u.rotate_out = false;
+        u.barriers = false;
+        break :blk u;
+    };
+    const u_full = blk: {
+        var u = ul;
+        u.rotate_in = true;
+        u.rotate_out = true;
+        u.barriers = true;
+        break :blk u;
+    };
+    const u_rot_no_trail = blk: {
+        var u = ul;
+        u.rotate_in = false;
+        u.rotate_out = true;
+        u.barriers = false;
+        break :blk u;
+    };
+
+    const cases = [_]Case{
+        .{ .middle = .{ .indexed = true }, .want = &.{ .dispatch, .barrier, .dispatch, .barrier, .dispatch, .barrier } },
+        .{ .middle = .{ .units = u_full }, .want = &.{ .dispatch, .barrier, .dispatch, .barrier, .dispatch, .barrier } },
+        .{ .middle = .{ .units = u_fused_rot }, .want = &.{ .dispatch, .barrier, .dispatch, .barrier } },
+        .{ .middle = .{ .units = u_fused_hoist }, .want = &.{ .dispatch, .barrier } },
+        .{ .middle = .{ .units = u_par_gate }, .want = &.{.dispatch} },
+        .{ .middle = .{ .units = u_rot_no_trail }, .want = &.{ .dispatch, .barrier, .dispatch } },
+    };
+
+    for (cases) |c| {
+        var enc: MockEncoder = .{};
+        proj.stagesOn(&pipes, &enc, a, v, v, v, v, v, v, v, v, r, c.middle);
+        try std.testing.expectEqualSlices(StageEvent, c.want, enc.slice());
+        try expectNoBackToBackBarriers(enc.slice());
+    }
+}
+
+test "EXL3 indexed dispatch: encodeIndexed keeps matmul while encodeIndexedRoute32 selects route32" {
+    const t = std.testing;
+    std.mem.doNotOptimizeAway(&proj.encodeIndexed);
+    std.mem.doNotOptimizeAway(&proj.encodeIndexedRoute32);
+
+    const rot_in = fakePipeline(0x1000);
+    const matmul = fakePipeline(0x2000);
+    const rot_out = fakePipeline(0x3000);
+    const route32 = fakePipeline(0x4000);
+    const lut = fakeBuffer(0x9000);
+    const pipes: proj.Pipelines = .{
+        .rotate_in = rot_in,
+        .matmul = matmul,
+        .rotate_out = rot_out,
+        .prefill = null,
+        .route32 = route32,
+        .lut = lut,
+    };
+    const v: proj.View = .{ .buffer = fakeBuffer(0x8000), .offset = 0 };
+    const a = sampleArgs();
+    const r: proj.Rows = .{ .count = 8, .x_stride = 2304, .y_stride = 1152 };
+
+    // encodeIndexed always dispatches p.matmul even when p.route32 is present and descriptors are aligned.
+    {
+        var enc: MockEncoder = .{};
+        proj.stagesOn(&pipes, &enc, a, v, v, v, v, v, v, v, v, r, proj.indexedMiddle(.matmul, true));
+        const ds = enc.dispatched();
+        try t.expectEqual(@as(usize, 3), ds.len);
+        try t.expectEqual(rot_in.id, ds[0].pipeline.?);
+        try t.expectEqual(matmul.id, ds[1].pipeline.?);
+        try t.expectEqual(@as(usize, a.n / 16), ds[1].grid_w);
+        try t.expectEqual(@as(usize, a.rows), ds[1].grid_h);
+        try t.expect(ds[1].bound_slot6 == null);
+        try t.expectEqual(rot_out.id, ds[2].pipeline.?);
+    }
+
+    // encodeIndexedRoute32 with aligned descriptors dispatches p.route32 (grid width a.n / 32, LUT at slot 6).
+    {
+        var enc: MockEncoder = .{};
+        proj.stagesOn(&pipes, &enc, a, v, v, v, v, v, v, v, v, r, proj.indexedMiddle(.route32, true));
+        const ds = enc.dispatched();
+        try t.expectEqual(@as(usize, 3), ds.len);
+        try t.expectEqual(rot_in.id, ds[0].pipeline.?);
+        try t.expectEqual(route32.id, ds[1].pipeline.?);
+        try t.expectEqual(@as(usize, a.n / 32), ds[1].grid_w);
+        try t.expectEqual(@as(usize, a.rows), ds[1].grid_h);
+        try t.expectEqual(lut.id, ds[1].bound_slot6.?);
+        try t.expectEqual(rot_out.id, ds[2].pipeline.?);
+    }
+
+    // Unaligned descriptors fall back to p.matmul even under IndexedRoute.route32.
+    {
+        var enc: MockEncoder = .{};
+        proj.stagesOn(&pipes, &enc, a, v, v, v, v, v, v, v, v, r, proj.indexedMiddle(.route32, false));
+        const ds = enc.dispatched();
+        try t.expectEqual(matmul.id, ds[1].pipeline.?);
+        try t.expectEqual(@as(usize, a.n / 16), ds[1].grid_w);
+    }
+
+    // Grouped indexed rows (a.indexed == 2) stay on p.matmul.
+    {
+        var grouped = a;
+        grouped.indexed = 2;
+        var enc: MockEncoder = .{};
+        proj.stagesOn(&pipes, &enc, grouped, v, v, v, v, v, v, v, v, r, proj.indexedMiddle(.route32, true));
+        const ds = enc.dispatched();
+        try t.expectEqual(matmul.id, ds[1].pipeline.?);
+    }
+
+    // Missing p.route32 falls back to p.matmul cleanly.
+    {
+        var no_r32 = pipes;
+        no_r32.route32 = null;
+        var enc: MockEncoder = .{};
+        proj.stagesOn(&no_r32, &enc, a, v, v, v, v, v, v, v, v, r, proj.indexedMiddle(.route32, true));
+        const ds = enc.dispatched();
+        try t.expectEqual(matmul.id, ds[1].pipeline.?);
+    }
+}

@@ -5,6 +5,8 @@ const Checkpoint = @import("checkpoint.zig").Checkpoint;
 pub const Span = prefetch.Span;
 pub const chunk = prefetch.chunk;
 pub const readerCount = prefetch.readerCount;
+/// A family's own subset of the tensors a layer will read (see prefetch.Keep).
+pub const Keep = prefetch.Keep;
 const none = std.math.maxInt(usize);
 
 pub fn readers() !usize {
@@ -20,9 +22,9 @@ pub fn optInCount(value: ?[]const u8) !usize {
 }
 
 pub fn optInReaders() !usize {
-    return optInCount(if (std.c.getenv("TF_LOAD_PREFETCH")) |v| std.mem.span(v) else null) catch |err| {
+    return @import("sys").environment.read(usize, "TF_LOAD_PREFETCH", 0) catch {
         if (!@import("builtin").is_test) std.log.err("TF_LOAD_PREFETCH: expected 0 to {d} reader threads", .{prefetch.max_readers});
-        return err;
+        return error.BadLoadPrefetch;
     };
 }
 
@@ -153,9 +155,9 @@ fn refusal(prefix: []const u8, err: anyerror) anyerror {
     return err;
 }
 
-pub fn checkpoint(ck: *const Checkpoint, prefix: []const u8, count: usize) !Scope {
+pub fn checkpoint(ck: *const Checkpoint, prefix: []const u8, count: usize, keep: ?Keep) !Scope {
     if (count == 0) return .{};
-    const spans = prefetch.cut(ck, prefix) catch |err| return refusal(prefix, err);
+    const spans = prefetch.cut(ck, prefix, keep) catch |err| return refusal(prefix, err);
     return .{ .reader = start(ck.gpa, ck.io, spans, count) catch |err| return refusal(prefix, err) };
 }
 
@@ -192,7 +194,9 @@ fn packInner(gpa: std.mem.Allocator, io: std.Io, p: anytype, prefix: []const u8,
             }
         }
     }
-    const owned = try spans.toOwnedSlice(gpa);
+    // an exact copy, so the slice's allocation never depends on an in-place remap
+    const owned = try gpa.dupe(Span, spans.items);
+    spans.clearAndFree(gpa);
     const reader = try start(gpa, io, owned, count);
     return .{ .reader = reader, .arena = arena };
 }

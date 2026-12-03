@@ -16,6 +16,7 @@ const ep_mod = @import("ep.zig");
 const CopyIndex = @import("../../core/copy_index.zig").CopyIndex;
 const checks = @import("checks.zig");
 const load_plan = @import("load_plan.zig");
+const pool_size = @import("pool_size.zig");
 const plain_rounds = @import("plain_rounds.zig");
 const ranks = @import("ranks.zig");
 const frags = @import("../../core/frags.zig");
@@ -105,14 +106,15 @@ pub const Engine = struct {
 
     /// Checkpoint `dir`, caches for `cap` tokens; GLM_LAYERS=N: the first N layers; GLM_EP=settings: half the experts.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cap: u32) !*Engine {
-        return loadWith(gpa, io, dir, cap, if (platform.c.getenv("GLM_EP")) |v| std.mem.span(v) else null, false, null, false);
+        return loadWith(gpa, io, dir, cap, if (platform.c.getenv("GLM_EP")) |v| std.mem.span(v) else null, false, null, false, null, false);
     }
 
-    /// `load` with expert parallel over `ep_path`'s link (one Mac when null) and `vision`'s image tower and rows.
-    pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cap: u32, ep_path: ?[]const u8, learn: bool, vision: ?vision_mod.Limits, defer_residency: bool) !*Engine {
+    /// `load` with EP link `ep_path`, `vision`, `GLM_POOL_TOKENS` (`cap`: its pool) and `--drafter` flags.
+    pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cap: u32, ep_path: ?[]const u8, learn: bool, vision: ?vision_mod.Limits, defer_residency: bool, pool_tokens: ?u32, external_drafter: bool) !*Engine {
         const keep_resident = try residency.policy.flag(platform.getenv("GLM_RESIDENCY"));
-        const e = try gpa.create(Engine); // undefined memory: every field is set below
+        const e = try gpa.create(Engine); // undefined memory: the literal applies the defaults, the rest is set below
         errdefer gpa.destroy(e);
+        e.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .event = undefined, .c = undefined, .k = undefined, .w = undefined, .arena = undefined, .s = undefined, .sc = undefined, .prompt_ids = undefined, .pick_ring = undefined, .pr = undefined, .ep = undefined, .ep_arena = undefined, .vision_rows = undefined, .keepalive_target = undefined, .limit = undefined };
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const t0 = platform.c.mach_absolute_time();
@@ -185,15 +187,22 @@ pub const Engine = struct {
         // --vision: the image tower and its rows count against the limit beside the weights and caches
         const tower = if (vision) |lim| vision_mod.planBytes(lim, e.c.hidden) else 0;
         var plan_bytes = try load_plan.planBytes(gpa, e.device, dir, &e.c);
-        if (e.c.mtp > 0 and link == null and plan_bytes + tower + try load_plan.leastArena(gpa, &e.c, cap, chunked) > limit) { // one Mac: the MTP head stays on disk when only it passes the limit
-            var lean = e.c;
-            lean.mtp = 0;
-            const lean_bytes = try load_plan.planBytes(gpa, e.device, dir, &lean);
-            if (lean_bytes + tower + try load_plan.leastArena(gpa, &lean, cap, chunked) <= limit) {
-                std.log.info("glm: the MTP head would pass this Mac's {d:.1} GB load limit ({s}); loading without it (no MTP drafts, copy drafts stay)", .{ @as(f64, @floatFromInt(limit)) / 1e9, e.limit.source() });
-                e.c = lean;
-                plan_bytes = lean_bytes;
+        const LeanPlan = struct {
+            gpa: std.mem.Allocator,
+            device: mtl.Device,
+            dir: []const u8,
+            pub fn planBytes(self: @This(), lean: *const cfg.Config) !usize {
+                return load_plan.planBytes(self.gpa, self.device, self.dir, lean);
             }
+        };
+        var pool_why: [400]u8 = undefined;
+        switch (try pool_size.planFit(&pool_why, gpa, &e.c, pool_tokens, cap, chunked, link != null, tower, limit, e.limit.source(), &plan_bytes, LeanPlan{ .gpa = gpa, .device = e.device, .dir = dir })) {
+            .ok => {},
+            .dropped_mtp => std.log.info("glm: the MTP head would pass this Mac's {d:.1} GB load limit ({s}); loading without it (no MTP drafts, copy drafts stay)", .{ @as(f64, @floatFromInt(limit)) / 1e9, e.limit.source() }),
+            .refused => |why| {
+                std.log.err("glm: {s}", .{why}); // GLM_POOL_TOKENS, by name
+                return error.OverMemoryLimit;
+            },
         }
         if (platform.c.getenv("GLM_DRY") != null) return error.DryRun;
         e.arena = .{ .device = e.device, .gpa = gpa };
@@ -226,6 +235,8 @@ pub const Engine = struct {
             gpa.destroy(e.w);
         }
         if (!wts.native(e.w, &e.c)) try e.k.widen(gpa, e.device); // a width, split stack or layout past the 4/64 kernels
+        if (e.w.has_tfq3) try e.k.enableTfq3(gpa, e.device);
+        try @import("draft_head_q4.zig").maybeMakeFromEnv(gpa, e.device, e.w, &e.c, external_drafter, e.w.bytes + e.arena.bytes + tower, limit);
         try e.prepare();
         if (link) |s| {
             const rows = e.c.byRows();
@@ -235,6 +246,7 @@ pub const Engine = struct {
             me.rest[2] = @intFromBool(learn); // --learn on both Macs or neither: each holds its half of a learned state
             e.ep = try ep_mod.Ep.init(gpa, io, e.device, s, me);
         }
+        errdefer if (e.ep) |ep| ep.deinit(gpa); // a failed warm-up closes the link: its thread, sockets and buffers
         if (vision) |lim| try vision_mod.attach(e, gpa, dir, f.bytes[0..f.size], lim); // --vision: the tower and its rows
         errdefer if (e.vision) |v| v.deinit();
         // a process's first prompt pays a one-time cost: every rank of a pair pays it here at the same step
@@ -313,7 +325,7 @@ pub const Engine = struct {
     }
 
     pub fn ctx(e: *Engine) fwd.Ctx {
-        return .{ .k = e.k, .c = &e.c, .w = e.w, .s = &e.s, .sc = &e.sc, .ep = e.ep, .fused_route = e.fused_route, .taps = if (e.dflash) |d| d.taps else null, .draft_vocab = e.draft_vocab };
+        return .{ .k = e.k, .c = &e.c, .w = e.w, .s = &e.s, .sc = &e.sc, .ep = e.ep, .fused_route = e.fused_route, .taps = if (e.dflash) |d| d.taps else null, .draft_vocab = e.draft_vocab, .keep_logits = e.rank_log };
     }
 
     /// A command buffer ordered after the last one this engine committed.
@@ -348,10 +360,12 @@ pub const Engine = struct {
         if (e.ep) |ep| if (ep.failed.load(.acquire) or ep.gaveUp() > 0) return error.EpLinkFailed;
     }
 
-    /// Wait until every command buffer this engine committed has completed (before the host touches shared state).
-    pub fn sync(e: *Engine) void {
+    /// Every committed command buffer completed before the host touches shared state; after 120 s it fails by name.
+    pub fn sync(e: *Engine) error{GlmGpuTimeout}!void {
         if (e.event.value() >= e.ev) return;
-        if (!e.event.wait(e.ev, 120_000)) std.log.err("glm: the GPU did not finish within 120 s", .{});
+        if (e.event.wait(e.ev, 120_000)) return;
+        std.log.err("glm: the GPU did not finish within 120 s", .{});
+        return error.GlmGpuTimeout;
     }
 
     /// One bf16 row of `D` values from `src` to `dst`.
@@ -386,7 +400,7 @@ pub const Engine = struct {
         if (prompt.len + max_tokens + d + 1 > e.s.cap) return error.ContextFull;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        e.sync();
+        try e.sync();
         e.s.reset();
         @memcpy(u32s(e.prompt_ids, prompt.len), prompt);
         var x = e.ctx();

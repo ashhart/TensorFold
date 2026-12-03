@@ -4,6 +4,7 @@ import * as execution from '../../lib/execution-target'
 import * as workspace from '../../lib/thread-workspace'
 import * as format from '../../lib/format'
 import { terminalSessionKey } from '../../lib/terminal-sessions'
+import { isPickerGuidance, PICKER_GUIDANCE_MESSAGE } from '../../lib/store/slices/uiSlice'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -24,7 +25,8 @@ function mount() {
   const hooks = harness()
   const { useComposerWorkspace } = load('src/components/composer/useComposerWorkspace.tsx', {
     react: hooks.hooks, 'react/jsx-runtime': jsx,
-    '../../lib/store': { useStore }, '../../lib/ipc': { api }, '../../lib/format': format,
+    '../../lib/store': { useStore },
+    '../../lib/store/slices/uiSlice': { isPickerGuidance, PICKER_GUIDANCE_MESSAGE }, '../../lib/ipc': { api }, '../../lib/format': format,
     '../../lib/execution-target': execution, '../../lib/thread-workspace': workspace,
     '../../lib/terminal-sessions': { terminalSessionKey }, '../../lib/icons': { Icon: 'icon' },
     '../ui': { Button: 'button', MenuItem: 'menu-item' },

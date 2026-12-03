@@ -16,6 +16,11 @@ pub const Scopes = packed struct(u8) {
 
 /// Every key without a scope list, from a flag, the environment or a plain file line.
 pub const full: Scopes = .{ .admin = true };
+
+/// Automatic learning takes an admin key's turns (no keys: every turn), any key's only with TF_SLIDE_AUTO_ALL.
+pub fn learnsFrom(scopes: Scopes) bool {
+    return scopes.admin or (@import("sys").environment.read(bool, "TF_SLIDE_AUTO_ALL", false) catch false);
+}
 pub const Label = struct { name: []const u8, scopes: Scopes };
 pub const ParseError = error{ InvalidLabel, InvalidScopes };
 
@@ -64,10 +69,10 @@ const inferring = [_][]const u8{
     "/responses",             "/v1/responses",        "/tokenize",              "/v1/tokenize",
     "/detokenize",            "/v1/detokenize",       "/v1/audio/speech",       "/v1/embeddings",
     "/v1/images/generations", "/decisions",           "/v1/decisions",          "/systemone",
-    "/v1/systemone",          "/rerank",              "/v1/rerank",             "/v1/ocr",
-    "/v2/rerank",             "/score",               "/v1/score",              "/api/chat",
-    "/api/generate",          "/api/embed",           "/api/show",              "/apply-template",
-    "/v1/apply-template",
+    "/v1/systemone",          "/rerank",              "/v1/rerank",             "/ocr",
+    "/v1/ocr",                "/v2/rerank",           "/score",                 "/v1/score",
+    "/api/chat",              "/api/generate",        "/api/embed",             "/api/show",
+    "/apply-template",        "/v1/apply-template",
 };
 
 /// A gated request a key may make: the route as the dispatcher reads it, matched exactly, never by suffix.
@@ -106,14 +111,14 @@ fn oneOf(route: []const u8, names: []const []const u8) bool {
     return false;
 }
 
-pub const Denial = enum { route, response_history, response_storage, execution_witness };
+pub const Denial = enum { route, response_history, response_storage, execution_witness, confidential_history, confidential_storage };
 
-/// The stored Responses are the server's, so a restricted key's request must be stateless: store false, no parent.
-pub fn responseDenial(scopes: Scopes, body: json.Value) ?Denial {
-    if (scopes.admin or body != .object) return null;
-    if (body.get("previous_response_id")) |parent| if (parent != .null) return .response_history;
-    const store = body.get("store") orelse return .response_storage;
-    if (store != .bool or store.bool) return .response_storage;
+/// The stored Responses are the server's, so a restricted key's request, and any under --confidential, is stateless.
+pub fn responseDenial(scopes: Scopes, confidential: bool, body: json.Value) ?Denial {
+    if ((scopes.admin and !confidential) or body != .object) return null;
+    if (body.get("previous_response_id")) |parent| if (parent != .null) return if (confidential) .confidential_history else .response_history;
+    const store = body.get("store") orelse return if (confidential) .confidential_storage else .response_storage;
+    if (store != .bool or store.bool) return if (confidential) .confidential_storage else .response_storage;
     return null;
 }
 

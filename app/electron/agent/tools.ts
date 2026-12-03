@@ -121,8 +121,8 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
     if ((ctx.phoneLocalOnly || ctx.currentThread?.googleLocalOnly) && (name === 'web_search' || name === 'web_fetch')) return { ok: false, output: 'This conversation contains private phone or Google account context and stays local; use a separate chat for public web research.' }
     if (name.startsWith('mcp__')) {
       if (!ctx.callMcpTool) return { ok: false, output: 'MCP host is not configured.' }
-      const result = await ctx.callMcpTool(name, args)
-      return { ok: result.ok, output: result.output, title: result.title, meta: result.meta }
+      const result = await ctx.callMcpTool(name, args, ctx.signal)
+      return { ok: result.ok, output: result.output, title: result.title, meta: result.meta, images: result.images }
     }
 
     if (isRemote(ctx) && REMOTE_UNSUPPORTED_TOOLS.has(name)) {

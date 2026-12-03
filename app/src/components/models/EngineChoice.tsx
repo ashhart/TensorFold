@@ -17,7 +17,7 @@ export function EngineChoice({ onOpenModels, onUse, minimal = false }: { onOpenM
   const { snapshot, error } = useEngine()
   const status = snapshot?.status
   const installed = snapshot?.installed ?? []
-  const usable = installed.filter((m) => m.fitsMemory !== false)
+  const usable = installed.filter((m) => m.fitsMemory !== false && !m.runtimeUnavailable)
   const ready = !error && engineReadiness(snapshot).ready
   const loading = !!status?.available && status.state === 'starting'
   const budget = status?.memoryLimitBytes

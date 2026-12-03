@@ -1,33 +1,49 @@
 //! The kernel contract every GPU kernel's test registers with: its spec, the gates and the input families.
 pub const delta_slots_ref = @import("contract/delta_slots_ref.zig");
+pub const inkling2_attn_ref = @import("contract/inkling2_attn_ref.zig");
 pub const delta_slots_records = @import("contract/delta_slots_records.zig");
 pub const spec = @import("contract/contract.zig");
 pub const gates = @import("contract/gates.zig");
+/// A probe and its kernel published together: see contract/register.zig.
+pub const register = @import("contract/register.zig").register;
 pub const attention_pv = @import("contract/attention_pv.zig");
 pub const rows = @import("contract/rows.zig");
 pub const reference_threads = @import("contract/reference_threads.zig");
 pub const affine = @import("contract/affine.zig");
+pub const steer = @import("contract/steer.zig");
 pub const dense = @import("contract/dense.zig");
+pub const norms_ref = @import("norms_ref.zig");
 pub const bf16_round = @import("bf16_round");
 pub const attention_range = @import("attention_range.zig");
 pub const limits = @import("contract/limits.zig");
+pub const inkling2_glue_metal_records = @import("contract/inkling2_glue_metal_records.zig");
+pub const inkling2_dspark_metal_records = @import("contract/inkling2_dspark_metal_records.zig");
+pub const inkling2_dflash2_metal_records = @import("contract/inkling2_dflash2_metal_records.zig");
+pub const inkling2_loop_metal_records = @import("contract/inkling2_loop_metal_records.zig");
+pub const inkling2_runtime_metal_records = @import("contract/inkling2_runtime_metal_records.zig");
+pub const inkling2_tree_metal_records = @import("contract/inkling2_tree_metal_records.zig");
 pub const lane_q8 = @import("contract/lane_q8_records.zig");
 pub const q27_prompt = @import("contract/qwen27_prompt_records.zig");
+pub const sensenova_linear_records = @import("contract/sensenova_linear_records.zig");
 pub const registry = @import("contract/registry.zig");
+pub const h3_image_records = @import("contract/h3_image_records.zig");
 pub const cubin = @import("contract/cubin.zig");
 pub const hsaco = @import("contract/hsaco.zig");
 pub const hip_records = @import("contract/hip_records.zig");
 pub const vulkan_records = @import("contract/vulkan_records.zig");
 pub const xpu_limits = @import("contract/xpu_limits.zig");
 pub const xpu_records = @import("contract/xpu_records.zig");
+pub const qwen3_asr_xpu_records = @import("contract/qwen3_asr_xpu_records.zig");
 pub const xpu_ref = @import("contract/xpu_ref.zig");
 pub const zebin = @import("contract/zebin.zig");
 pub const zeinfo = @import("contract/zeinfo.zig");
 test {
     _ = vulkan_records;
+    _ = h3_image_records;
 }
 test {
     _ = xpu_records;
+    _ = qwen3_asr_xpu_records;
 }
 test {
     _ = xpu_ref;
@@ -39,11 +55,13 @@ test {
 test {
     _ = @import("contract/qwen_served_records.zig");
     _ = @import("contract/delta_slots_records.zig");
+    _ = @import("contract/q27_stack_records.zig");
     _ = @import("contract/vit_records.zig");
     _ = @import("contract/simd_pairs_records.zig");
     _ = @import("contract/simd_half_records.zig");
     _ = @import("contract/glm_rows_records.zig");
     _ = @import("contract/glm_tap_records.zig");
+    _ = @import("contract/core_blocks_records.zig");
     _ = @import("contract/glm_dflash_records.zig");
     _ = @import("contract/row_wide_records.zig");
     _ = @import("contract/nemotron_experts_records.zig");
@@ -66,11 +84,20 @@ test {
     _ = cubin;
     _ = hsaco;
     _ = hip_records;
+    _ = inkling2_attn_ref;
     _ = @import("contract/hip_records_qwen3.zig");
     _ = @import("contract/hip_records_families.zig");
     _ = @import("contract/fakes.zig");
+    _ = sensenova_linear_records;
+    _ = @import("contract/sensenova_mhc_records.zig");
 }
 
 test {
     _ = @import("contract/seed_test.zig");
+}
+
+pub const q27_stack_sums = @import("contract/q27_stack_sums.zig");
+test {
+    _ = @import("contract/register.zig");
+    _ = q27_stack_sums;
 }

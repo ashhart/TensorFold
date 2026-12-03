@@ -5,6 +5,7 @@ const check = @import("check.zig");
 const g = @import("core").contract.gates;
 const ref = @import("contract_inkling2_ops_ref.zig");
 const mix = @import("contract_inkling2_ops_mix.zig");
+const roles = @import("contract_inkling2_loop_roles.zig");
 const rows = @import("contract_inkling2_ops_rows.zig");
 const route = @import("contract_inkling2_ops_route.zig");
 const conv = @import("contract_inkling2_ops_conv.zig");
@@ -12,14 +13,17 @@ const pick = @import("contract_inkling2_ops_pick.zig");
 
 const G = ref.Gated;
 const K = ref.Checked;
-const groups = .{ "embeds", "mixes", "dots", "topks", "gateups", "convs", "rewinds", "caps", "tails", "top1s", "races", "tobfs", "words" };
+const groups = .{ "embeds", "mixes", "mix_roles", "dots", "staged_dots", "topks", "gateups", "convs", "rewinds", "caps", "tails", "top1s", "races", "tobfs", "words" };
 
 pub const Set = struct {
     k: ref.Kernels = undefined,
+    ex: cuda.exl3_experts.Experts = undefined,
     loaded: bool = false,
     mixes: [7]G(mix.Mix) = undefined,
+    mix_roles: [2]G(roles.Roles(.mix)) = undefined,
     embeds: [2]G(rows.Embed) = undefined,
-    dots: [6]G(rows.Rowdot) = undefined,
+    dots: [11]G(rows.Rowdot) = undefined,
+    staged_dots: [9]G(rows.Rowdot) = undefined,
     caps: [2]G(rows.Softcap) = undefined,
     topks: [2]K(route.Topk) = undefined,
     gateups: [2]G(route.Gateup) = undefined,
@@ -34,17 +38,30 @@ pub const Set = struct {
     /// Every registration, each control after the kernel it breaks, appended to `list`.
     pub fn init(set: *Set, gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !void {
         set.k = try ref.Kernels.load(gpu.d);
+        errdefer set.k.unload();
+        set.ex = try cuda.exl3_experts.Experts.load(gpu.d);
         set.loaded = true;
         const k = &set.k;
         const rig: @import("contract_rig.zig").Rig = .{ .gpu = gpu, .s = s };
         const forms = [_]mix.Form{ .attn, .mlp, .first, .attn, .mlp, .first, .mlp };
         for (&set.mixes, forms, 0..) |*x, f, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .form = f, .narrow = i >= 3 and i < 6, .fault = if (i == 6) .short else .none } };
+        for (&set.mix_roles, 0..) |*x, i| x.* = .{ .rig = rig, .k = .init(k, if (i == 1) .shared else .none) };
         for (&set.embeds, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .shifted = i == 1 } };
-        const dots = [_]rows.Dot{ .router, .sink, .taps, .router, .taps, .router };
-        for (&set.dots, dots, 0..) |*x, d, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .dot = d, .tiles = i == 3 or i == 4, .short = i == 5 } };
+        const dots = [_]rows.Dot{ .router, .sink, .taps, .router, .taps, .router, .proj, .proj, .proj, .sink, .proj };
+        for (&set.dots, dots, 0..) |*x, d, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .dot = d, .tiles = i == 3 or i == 4 or i >= 7, .short = i == 5 or i == 8, .offset = i == 10 } };
+        for (&set.staged_dots, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{
+            .kern = k,
+            .dot = if (i == 6) .sink else .proj,
+            .staged = true,
+            .stage_probe = i == 8,
+            .tiles = true,
+            .pattern = @fromBackingInt(@intCast(@min(i, 3))),
+            .short = i == 4,
+            .offset = i == 5,
+        } };
         for (&set.caps, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .wrong = i == 1 } };
         for (&set.topks, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .unbiased = i == 1 } };
-        for (&set.gateups, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .swapped = i == 1 } };
+        for (&set.gateups, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .capped = set.ex.capped, .swapped = i == 1 } };
         for (&set.tails, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .f32_out = i == 1, .shifted = i == 2 } };
         const cf = [_]conv.Form{ .kv_static, .kv_dynamic, .attn, .attn_boundary, .mlp, .kv_static, .attn, .kv_static };
         for (&set.convs, cf, 0..) |*x, f, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .form = f, .view = if (i == 5 or i == 6) .state else .out, .fault = if (i == 7) .one_slot else .none } };
@@ -59,6 +76,7 @@ pub const Set = struct {
     pub fn deinit(set: *Set) void {
         if (!set.loaded) return;
         inline for (groups) |f| for (&@field(set, f)) |*x| x.deinit();
+        set.ex.unload();
         set.k.unload();
         set.loaded = false;
     }

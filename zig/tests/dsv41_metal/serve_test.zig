@@ -19,6 +19,7 @@ test {
     _ = @import("steps_test.zig");
     _ = @import("steps_serve_test.zig");
     _ = @import("vision_boot_test.zig");
+    _ = @import("calib_test.zig");
 }
 
 /// Replies that have shown their first tokens so far (Box.first).
@@ -474,16 +475,45 @@ test "dsv41 metal serve: (j) with a residency owner the server gets an idle tick
         defer Served.close(s);
         const k = s.engine().keepaliveTarget() orelse return error.NoKeepalive;
         for (0..3) |_| k.tick(k.ctx); // the idle ticker's tick: waiting joins committed, a tiny blit through the set
+        // the probe a long prompt gets each interval: the set in use, its waiting joins left waiting
+        const probe = k.probe orelse return error.NoKeepaliveProbe;
+        probe(k.ctx);
         var drafted: u64 = 0;
         var got: [1][]u32 = undefined;
         try serve(s.engine(), &.{.{ .prompt = &.{ 11, 12, 13, 14 }, .max = 8 }}, false, &got, &drafted);
         defer freeAll(&got);
         k.tick(k.ctx); // and again after a request
-        say(got[0].len == 8, "(j) idle ticker on a model with a residency owner: 4 ticks, a reply of {d} tokens between them", .{got[0].len});
+        say(got[0].len == 8, "(j) idle ticker on a model with a residency owner: 4 ticks and a probe, a reply of {d} tokens between them", .{got[0].len});
         try testing.expectEqual(@as(usize, 8), got[0].len);
     }
     const m = try fs.open(gpa, io, seed, .{});
     const s = try Served.open(gpa, io, m.model(), ".", null);
     defer Served.close(s);
     try testing.expect(s.engine().keepaliveTarget() == null);
+}
+
+test "dsv41 metal serve: (k) the round profile on: the same replies, and every round and drafter pass is counted" {
+    const p0 = try ids(150, 1);
+    defer gpa.free(p0);
+    const p1 = try ids(620, 2);
+    defer gpa.free(p1);
+    const asks = [_]Ask{ .{ .prompt = p0 }, .{ .prompt = p1 } };
+    var want: [2][]u32 = undefined;
+    try reference(&asks, &want);
+    defer freeAll(&want);
+    const m = try fs.open(gpa, io, seed, .{ .round_prof = true });
+    const s = try Served.open(gpa, io, m.model(), ".", null);
+    defer Served.close(s);
+    var drafted: u64 = 0;
+    var got: [2][]u32 = undefined;
+    try serve(s.engine(), &asks, true, &got, &drafted);
+    defer freeAll(&got);
+    const bad = same(&want, &got);
+    const p = m.rp.?;
+    var sum: u64 = 0;
+    for (p.ev) |e| sum += e.n;
+    say(bad == 0 and p.rounds == m.t.stats.launches and sum > 0, "(k) profiled vs serial: {d} differ; {d} rounds profiled of {d} launches, {d} drafter events", .{ bad, p.rounds, m.t.stats.launches, sum });
+    try testing.expectEqual(@as(usize, 0), bad);
+    try testing.expectEqual(m.t.stats.launches, p.rounds);
+    try testing.expect(sum > 0 and drafted > 0);
 }

@@ -13,6 +13,7 @@ pub const DeviceBuffer = @import("memory.zig").DeviceBuffer;
 pub const HostBuffer = @import("memory.zig").HostBuffer;
 pub const memory = @import("memory.zig");
 pub const download_stage = @import("download_stage.zig");
+pub const prefill_attribution = @import("prefill_attribution.zig");
 pub const memory_receipt = @import("memory_receipt.zig");
 pub const setAllocationLimit = @import("memory.zig").setAllocationLimit;
 pub const usage = @import("memory.zig").usage;
@@ -34,9 +35,13 @@ pub const roce = @import("roce.zig");
 pub const roce_pair_rule = @import("roce_pair_rule.zig");
 pub const triton = @import("triton.zig");
 pub const aot = @import("aot.zig");
+pub const aot_pdl = @import("aot_pdl.zig");
 pub const kernels = @import("kernels.zig");
 pub const qmmf_shared = @import("qmmf_shared.zig");
 pub const qmmf = @import("qmmf.zig");
+pub const qmmf_part_bytes = @import("qmmf_part_bytes.zig");
+pub const qmmf_group = @import("qmmf_group.zig");
+pub const qmmf_half = @import("qmmf_half.zig");
 pub const fp8 = @import("fp8.zig");
 pub const mxfp8 = @import("mxfp8.zig");
 pub const exlr8 = @import("exlr8.zig");
@@ -56,7 +61,10 @@ pub const kda = @import("kda.zig");
 pub const gdn_prep = @import("gdn_prep.zig");
 pub const qk_rows = @import("qk_rows.zig");
 pub const experts = @import("experts.zig");
+pub const pair_experts = @import("experts_pair.zig");
 pub const affine_experts = @import("affine_experts.zig");
+/// GPTQ int4 g128 routed experts and the dense head (fn_int4.cu): the packer and the launches.
+pub const int4 = @import("int4.zig");
 pub const experts32 = @import("experts32.zig");
 pub const experts_waves = @import("experts_waves.zig");
 pub const sample = @import("sample.zig");
@@ -64,6 +72,7 @@ pub const rank_scatter = @import("rank_scatter.zig");
 pub const relay_plan = @import("relay_plan.zig");
 pub const tp_group = @import("tp_group.zig");
 pub const tp_watch = @import("tp_watch.zig");
+pub const rendezvous = @import("rendezvous.zig");
 pub const startup_log = @import("startup_log.zig");
 pub const startup_watch = @import("startup_watch.zig");
 pub const p2p_report = @import("p2p_report.zig");
@@ -71,6 +80,9 @@ pub const ck = @import("ck.zig");
 pub const modelopt = @import("modelopt.zig");
 pub const tree_attention = @import("tree_attention.zig");
 pub const block_attention = @import("block_attention.zig");
+pub const sparse_attention = @import("sparse_attention.zig");
+pub const topk_rows = @import("topk_rows.zig");
+pub const sparse_index = @import("sparse_index.zig");
 pub const window_attention = @import("window_attention.zig");
 pub const moe_glue = @import("moe_glue.zig");
 pub const mla = @import("mla.zig");
@@ -80,10 +92,16 @@ pub const exl3_experts = @import("exl3_experts.zig");
 pub const exl3_upload = @import("exl3_upload.zig");
 pub const exl3_candidate = @import("exl3_candidate.zig");
 pub const exl3_grouped = @import("exl3_grouped.zig");
+pub const tfq3_format = @import("tfq3_format.zig");
+pub const tfq3 = @import("tfq3.zig");
+pub const tfq3_tp = @import("tfq3_tp.zig");
+pub const tfq4 = @import("tfq4.zig");
+pub const tfq5 = @import("tfq5.zig");
 
 pub const arena = @import("arena.zig");
 pub const pack = @import("pack.zig");
 pub const graph_cache = @import("graph_cache.zig");
+pub const keyed_graph = @import("keyed_graph.zig");
 
 test {
     _ = priority_copies;
@@ -117,6 +135,7 @@ test {
     _ = @import("experts.zig");
     _ = @import("experts32.zig");
     _ = @import("experts_waves.zig");
+    _ = int4;
     _ = @import("sample.zig");
     _ = @import("roce.zig");
     _ = @import("roce_nap.zig");
@@ -128,9 +147,12 @@ test {
     _ = launch;
     _ = abi;
     _ = aot;
+    _ = @import("aot_pdl_test.zig");
     _ = segments;
     _ = @import("qmmf.zig");
     _ = @import("qmmf_shared.zig");
+    _ = @import("qmmf_group.zig");
+    _ = @import("qmmf_half.zig");
     _ = @import("fp8.zig");
     _ = @import("mxfp8.zig");
     _ = carveout;
@@ -139,12 +161,22 @@ test {
     _ = exl3;
     _ = exl3_experts;
     _ = exl3_upload;
+    _ = tfq3_format;
+    _ = tfq3;
+    _ = tfq3_tp;
+    _ = tfq4;
+    _ = tfq5;
     _ = @import("modelopt.zig");
     _ = @import("ck.zig");
     _ = @import("tp_watch.zig");
+    _ = @import("rendezvous.zig");
+    _ = @import("tp_line.zig");
     _ = @import("shared_test.zig");
     _ = @import("tree_attention.zig");
     _ = @import("block_attention.zig");
+    _ = @import("sparse_attention.zig");
+    _ = @import("topk_rows.zig");
+    _ = @import("sparse_index.zig");
     _ = @import("window_attention.zig");
     _ = @import("moe_glue.zig");
     _ = @import("mla.zig");
@@ -176,6 +208,8 @@ test {
     _ = @import("graph_cache_regression_test.zig");
     _ = @import("graph_cache_ranks_test.zig");
     _ = @import("graph_cache_shapes_test.zig");
+    _ = @import("graph_cache_refresh_test.zig");
+    _ = @import("keyed_graph_test.zig");
     _ = exl3.block.dense;
     _ = exl3.block.experts;
     _ = exl3.block.lin2;
@@ -190,3 +224,11 @@ test {
     _ = @import("graph_instantiate_failure_test.zig");
 }
 pub const qwen35_bf16_rows = @import("qwen35_bf16_rows.zig");
+
+test {
+    _ = @import("tfq3_lifecycle_test.zig");
+}
+
+test {
+    _ = @import("prefill_attribution_test.zig");
+}

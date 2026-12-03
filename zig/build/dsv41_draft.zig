@@ -23,7 +23,7 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-wait-reasons-host", "DeepSeek planner verdicts reach the load ledger as their wait reasons, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = verdicts })).step);
     inline for (.{ false, true }) |cross| {
         const target = if (cross) b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu }) else b.graph.host;
-        const root = @import("dsv41_cuda.zig").module(b, target, "device_host_test.zig", cross);
+        const root = @import("dsv41_cuda.zig").moduleAt(b, target, if (cross) .Debug else .ReleaseSafe, "device_host_test.zig", cross);
         const tests = b.addTest(.{ .root_module = root });
         if (cross) {
             _ = tests.getEmittedBin();
@@ -49,7 +49,7 @@ pub fn steps(b: *std.Build) void {
 }
 
 fn server(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
-    return serverOn(b, target, .ReleaseSafe, @import("dsv41_cuda.zig").module(b, target, "serve_engine.zig", true));
+    return serverOn(b, target, .Debug, @import("dsv41_cuda.zig").module(b, target, "serve_engine.zig", true));
 }
 
 /// tensorfold-dsv41, the native server over the DeepSeek lane `engine`, its own modules at `optimize`.
@@ -62,8 +62,7 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     const api = engine.import_table.get("engine_api").?;
     const tokenizer = engine.import_table.get("tokenizer").?;
     const template = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    const exlr8 = @import("exlr8.zig").cliImport(b, target, optimize, engine.import_table.get("core").?);
-    const cli = b.createModule(.{ .root_source_file = b.path("zig/src/cli/cli.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "native_engines", .module = engine }, .{ .name = "core", .module = engine.import_table.get("core").? }, exlr8 } });
+    const cli = @import("cuda.zig").checkpointCli(b, target, optimize, null, engine, engine.import_table.get("core").?);
     const m = b.createModule(.{
         .root_source_file = b.path("zig/src/server/main.zig"),
         .target = target,
@@ -81,6 +80,8 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addImport("uocr_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/uocr/chat.zig"), .target = target, .optimize = optimize }));
     // the server's Drama voice catalog reads the prompt builder; this engine set has no drama3 family to share
     m.addImport("drama_prompt", b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/prompt.zig"), .target = target, .optimize = optimize }));
+    // likewise ZONOS3's request side, which tells its release folder by its files
+    m.addImport("zonos_request", b.createModule(.{ .root_source_file = b.path("zig/src/families/zonos3/request.zig"), .target = target, .optimize = optimize }));
     const exe = b.addExecutable(.{ .name = name, .root_module = m });
     _ = exe.getEmittedBin();
     return exe;

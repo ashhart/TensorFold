@@ -72,6 +72,8 @@ pub const Fake = struct {
     release_hook: ?*const fn (ctx: *anyopaque, s: *Stream) void = null, // after a stream's release, as a backend ending another
     release_hook_ctx: ?*anyopaque = null,
     refuse_sampled: bool = false, // prefill refuses a sampled stream with error.SamplingRefused
+    refuse_restores: bool = false, // a kept state is refused as a backend refuses one: reuse_failed, prefilled from 0
+    refuse_restore_at: ?u32 = null, // refuse a restore of this length; a shorter one of the same prompt still restores
     ranked: bool = false, // the head gives its held chain back (alternatives)
     memory_lanes: ?usize = null, // prefill past this many live lanes fails with error.LaneMemory (no room yet)
     reserve: ?Reserve = null, // a new lane's caches come from here first (LaneMemory: no room yet); release gives them back
@@ -92,6 +94,8 @@ pub const Fake = struct {
     image_rows: usize = 0, // image rows fed (`image_words`): the rows a tower had to make
     gpu_charge: ?f64 = null, // each verify and step charges its streams this many GPU seconds, as a timed backend does
     head_accepts: ?usize = null, // head drafts a round right before one wrong (null: one in five wrong)
+    keep_calls: usize = 0, // backend keep calls, including fully accepted lone windows when opted in
+    full_keeps: usize = 0, // of those, windows kept whole (every row accepted): main never makes these
 
     pub fn deinit(x: *Fake) void {
         var it = x.lanes.valueIterator();
@@ -347,6 +351,10 @@ pub const Fake = struct {
     fn seed(x: *Fake, l: *Lane, s: *Stream) !void {
         const saved = s.reuse.saved orelse return; // the host drops it once the pass has restored it
         if (l.history.items.len > 0) return;
+        if (x.refuse_restores or x.refuse_restore_at == s.reuse.at) {
+            s.reuse_failed = true;
+            return;
+        }
         const kept: *std.ArrayList(u32) = @ptrCast(@alignCast(saved));
         try l.history.appendSlice(x.gpa, kept.items);
         l.restored = s.reuse.at;
@@ -479,7 +487,9 @@ pub const Fake = struct {
 
     fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
         const x = self(ptr);
+        x.keep_calls += 1;
         for (windows, paths) |w, path| {
+            if (path.len == w.rows()) x.full_keeps += 1;
             const l = x.lane(w.stream);
             l.history.shrinkRetainingCapacity(l.base);
             for (path) |r| try l.history.append(x.gpa, l.rows.items[r]);

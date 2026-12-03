@@ -32,7 +32,7 @@ test "Metal runtime source modes: every restricted entry agrees with its loader 
         defer arena.deinit();
         const device = mtl.Device{ .units = generation >= 17, .gen = generation };
         const set = try root.generate(arena.allocator(), device.units, generation);
-        const allowed = [_]bool{ lfm2.optionalAvailable(device), llama.available(device), fused.available(device), gemma.draftAvailable(device), moss.available(device), h3.available(device), xm.units(device) };
+        const allowed = [_]bool{ lfm2.optionalAvailable(device), llama.available(device), fused.available(device), gemma.draftAvailable(device), moss.available(device), h3.available(device), @import("dsv41.zig").expertUnits(device) };
         var counts: [allowed.len]usize = @splat(0);
         var dense: usize = 0;
         for (set.entries.items) |e| {
@@ -65,7 +65,7 @@ test "Metal runtime source modes: H3 preserves the loader's complete prefix and 
     const gemm = try std.mem.replaceOwned(u8, a, gemm_text, "#include \"../nax.h\"", sources.nax);
     for ([_]usize{ 56, 16 }, [_]usize{ 288, 4 }, [_][]const u8{ "", "#define H3_TEST 1\n" }) |heads, tiles, defines| {
         const sizes = try std.fmt.allocPrint(a, "#define H3_HEADS {d}\n#define H3_SLOTS {d}\n#define H3_TILES {d}\n{s}\n{s}", .{ heads, tiles * 64, tiles, defines, kernels.source });
-        const before = try std.mem.concat(a, u8, &.{ gemm, sizes });
+        const before = try std.mem.concat(a, u8, &.{ gemm, sizes, kernels.gemm_source });
         const after = try h3.library(a, heads, tiles * 64, tiles, defines);
         try t.expect(std.mem.eql(u8, before, after));
     }

@@ -4,6 +4,7 @@ const platform = @import("sys");
 
 pub fn drop(r: anytype) void {
     if (r.closed) return;
+    if (comptime @hasDecl(@TypeOf(r.*), "prepareTpDrop")) if (!r.prepareTpDrop()) return;
     r.closed = true;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -11,14 +12,23 @@ pub fn drop(r: anytype) void {
     if (comptime @hasField(@TypeOf(r.*), "fsr")) {
         if (r.fsr) |s| if (s.commands.active != null or s.commands.pending != null) s.commands.abort(r.enc);
     }
-    r.objects.drain();
-    const cb = r.queue.commandBuffer();
-    cb.commit();
-    cb.wait();
+    const bounded = if (comptime @hasDecl(@TypeOf(r.*), "prepareTpDrop")) r.tp != null and r.tp.?.sync.event != null else false;
+    if (!bounded) {
+        r.objects.drain();
+        const cb = r.queue.commandBuffer();
+        cb.commit();
+        cb.wait();
+    }
     if (comptime @hasField(@TypeOf(r.*), "fsr")) {
         if (r.fsr) |s| {
             s.deinit();
             r.fsr = null;
+        }
+    }
+    if (comptime @hasField(@TypeOf(r.*), "tfq3")) {
+        if (r.tfq3) |t| {
+            t.deinit();
+            r.tfq3 = null;
         }
     }
     while (r.held.items.len > 0) {
@@ -34,6 +44,10 @@ pub fn drop(r: anytype) void {
     r.objects.release();
     for (r.maps.items) |m| m.deinit();
     r.maps.clearRetainingCapacity();
+    if (comptime @hasField(@TypeOf(r.*), "tfq3_maps")) {
+        for (r.tfq3_maps.items) |m| m.deinit();
+        r.tfq3_maps.clearRetainingCapacity();
+    }
     for (r.files.items) |fd| _ = platform.c.close(fd);
     r.files.clearRetainingCapacity();
     r.queue.deinit();

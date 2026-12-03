@@ -15,7 +15,7 @@ const nap = @import("roce_nap.zig");
 const verbs = @import("roce_verbs.zig");
 const layout = @import("roce_layout.zig");
 const roce_pairs = @import("roce_pairs.zig");
-const Layout = layout.Layout;
+pub const Layout = layout.Layout;
 const slots = layout.slots;
 const flag_stride = layout.flag_stride;
 pub const max_world = layout.max_world;
@@ -95,6 +95,7 @@ pub const Gather = struct {
     counters: memory.DeviceBuffer,
     module: Module,
     f: Function,
+    post_fn: ?Function = null,
     max_bytes: usize,
     peer_addr: [max_peers]u64 = @splat(0), // by peerIndex
     peer_rkey: [max_peers][verbs.max_hcas]u32 = @splat(@splat(0)), // by peerIndex, then stripe
@@ -214,6 +215,7 @@ pub const Gather = struct {
         g.module = try Module.load(d, kernels.roce_gather);
         errdefer g.module.unload();
         g.f = try g.module.function("roce_gather");
+        g.post_fn = g.module.function("roce_gather_post") catch null;
         errdefer g.closeHcas();
         for (0..g.n_hca) |h| try g.openHca(io, gpa, h, names[h][0..lens[h]]);
     }
@@ -254,7 +256,8 @@ pub const Gather = struct {
         }
         hca.mtu = std.mem.readInt(u32, port.bytes[8..12], .little);
         hca.lid = std.mem.readInt(u16, port.bytes[34..36], .little);
-        const gid_set = @import("sys").getenv("TF_ROCE_GID_INDEX") != null; // set: the index named, else the table searched
+        // set: the index named, else the table searched
+        const gid_set = platform.environment.rawText("TF_ROCE_GID_INDEX") != null;
         hca.gid_index = try verbs.gidIndex(io, gpa, name, gid_set);
         if (a.ibv_query_gid(hca.ctx.?, port_num, hca.gid_index, &hca.gid) != 0) return error.HcaFailed;
         hca.pd = a.ibv_alloc_pd(hca.ctx.?) orelse return error.HcaFailed;
@@ -477,29 +480,16 @@ pub const Gather = struct {
 
     /// Every rank's ``bytes`` from ``send`` into ``recv`` in rank order (as ncclAllGather); misaligned is an error.
     pub fn gather(g: *Gather, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, bytes: usize) !void {
-        if (send % 16 != 0 or recv % 16 != 0) return error.Misaligned;
-        const packs = bytes / 16;
-        const need = @max(1, std.math.divCeil(usize, packs, 2 * threads) catch unreachable);
-        const grid: u32 = @intCast(@min(std.math.ceilPowerOfTwo(usize, need) catch max_blocks, max_blocks));
-        const klass: i32 = @intCast(std.math.log2_int(u32, grid));
-        const base = g.region_dev;
-        var a: launch.Args = .{};
-        a.add(send);
-        a.add(recv);
-        a.add(@as(i32, @intCast(packs)));
-        a.add(@as(i32, g.rank));
-        a.add(base + g.layout.recv);
-        a.add(base + g.layout.flags);
-        a.add(base + g.layout.send);
-        a.add(base + g.layout.ctrl);
-        a.add(@as(i64, @intCast(g.layout.slot_bytes)));
-        a.add(g.counters.ptr);
-        a.add(klass);
-        a.add(spin_limit);
-        a.add(@as(i32, @intCast(g.plan.stripes)));
-        a.add(@as(i32, g.world));
-        try launch.launch(g.f, .{ .grid = .{ .x = grid }, .block = .{ .x = threads } }, .{ .handle = stream, .d = g.d }, &a);
-        g.gathers += 1;
+        return @import("roce_launch.zig").gather(g, stream, send, recv, bytes, null);
+    }
+
+    /// TP2's rank fold and residual/HC post after the stripe flags; false keeps the ordinary gather and post.
+    pub fn gatherPost(g: *Gather, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, p: @import("roce_launch.zig").Post) !bool {
+        if (g.post_fn == null or g.world != 2) return false;
+        try p.validate();
+        if (!g.fits(p.bytes())) return false;
+        try @import("roce_launch.zig").gather(g, stream, send, recv, p.bytes(), p);
+        return true;
     }
 
     /// An error if a wait timed out on the GPU or the proxy failed (the host checks after a synchronize).
@@ -584,4 +574,8 @@ test "RoCE gather: four ranks' slots and flags never overlap and sit in the send
         }
     };
     try std.testing.expect(@sizeOf(Blob) % 8 == 0);
+}
+
+test {
+    _ = @import("roce_post_test.zig");
 }

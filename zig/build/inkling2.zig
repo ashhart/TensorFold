@@ -18,7 +18,37 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
 
 /// The family's host regressions (config, chat wiring, reply split, admission, the attention plan) in `all`.
 pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, all: *std.Build.Step) void {
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, host, .debug, cuda, core, lanes) }));
-    b.step("test-inkling2-cuda-host", "Inkling 2's CUDA family host regressions (no GPU work)").dependOn(&run.step);
+    const fam = module(b, host, .debug, cuda, core, lanes);
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = fam }));
+    const step = b.step("test-inkling2-cuda-host", "Inkling 2's CUDA family host regressions (no GPU work)");
+    step.dependOn(&run.step);
+    const graphs = b.addRunArtifact(b.addTest(.{ .root_module = fam, .filters = &.{"Inkling decode graph"} }));
+    const graph_step = b.step("test-inkling2-cuda-graphs-host", "Actual Mini round launch/copy order and live-argument graph refresh without a GPU");
+    graph_step.dependOn(&graphs.step);
+    const shared = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "graph cache", "graph refresh", "CUDA graph" } }));
+    graph_step.dependOn(&shared.step);
     all.dependOn(&run.step);
+    // the projection groups' contract registrations: shapes, controls and launch hooks, type-checked without nvcc
+    const group5 = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_group5.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    for ([_][]const u8{ "cuda", "core", "inkling2" }, [_]*std.Build.Module{ cuda, core, fam }) |n, m| group5.addImport(n, m);
+    const contract = b.addRunArtifact(b.addTest(.{ .root_module = group5, .filters = &.{"contract_inkling2_group5:"} }));
+    step.dependOn(&contract.step);
+    all.dependOn(&contract.step);
+    const staged = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_rowdot_stage.zig"), .target = host, .optimize = .debug });
+    staged.addImport("core", core);
+    const staged_fixture = b.addRunArtifact(b.addTest(.{ .root_module = staged }));
+    step.dependOn(&staged_fixture.step);
+    all.dependOn(&staged_fixture.step);
+    const stage_words = b.createModule(.{ .root_source_file = b.path("zig/inkling2_rowdot_stage_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .link_libcpp = true });
+    stage_words.addIncludePath(b.path("zig/kernels/cuda"));
+    stage_words.addCSourceFile(.{ .file = b.path("zig/tests/cuda/inkling2_rowdot_stage_host.cpp"), .flags = &.{"-std=c++17"} });
+    const stage_test = b.addRunArtifact(b.addTest(.{ .root_module = stage_words }));
+    b.step("test-inkling2-rowdot-stage-host", "Production row-dot staging loads on host words, without CUDA").dependOn(&stage_test.step);
+    step.dependOn(&stage_test.step);
+    all.dependOn(&stage_test.step);
+    const dflash = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_dflash2.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    for ([_][]const u8{ "cuda", "core", "inkling2" }, [_]*std.Build.Module{ cuda, core, fam }) |n, m| dflash.addImport(n, m);
+    const dflash_contract = b.addRunArtifact(b.addTest(.{ .root_module = dflash, .filters = &.{"CUDA DFlash2 contract"} }));
+    step.dependOn(&dflash_contract.step);
+    all.dependOn(&dflash_contract.step);
 }

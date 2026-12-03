@@ -9,6 +9,7 @@ const lane_w = fz.lane_w;
 const rows_load = fz.rows_load;
 const variants = fz.variants;
 const gx_mod = @import("gx.zig");
+const tfq3 = @import("tfq3.zig");
 const gdn_step = fz.gdn_step;
 const vis_prompt = fz.vis_prompt;
 const D = fz.D;
@@ -111,7 +112,7 @@ pub const Model = struct {
 
     pub fn grouped(m: *Model, h: Buf, out: Buf) !void {
         const t = &m.t;
-        if (m.r.tp) |tp| return if (m.r.skip & TP_CLASS == 0) tp.combine(m.r.enc, h, t.inj_m, out, t.ssp, t.rows, m.r.rows); // TP: each rank's rows' branches
+        if (m.r.tp) |tp| return if (m.r.skip & TP_CLASS == 0) try tp.combine(&m.r.enc, h, t.inj_m, out, t.ssp, t.rows, m.r.rows); // TP: each rank's rows' branches
         try m.r.call("q4_hc_norm_grouped#[10240]", &.{ h, t.inj_m, t.ydown, t.wts, t.lg }, &.{ out, t.ssp });
     }
 
@@ -161,6 +162,7 @@ pub const Model = struct {
     /// One forward over `tokens` (a window of up to MAXR rows from the cache's position): each row's argmax.
     pub fn window(m: *Model, tokens: []const u32, picks: []u32) !void {
         const r = m.r;
+        if (r.tp) |tp| try tp.sync.check();
         const t = &m.t;
         const rows = tokens.len;
         m.windowMeta(rows);
@@ -169,7 +171,7 @@ pub const Model = struct {
         m.pleIds(tokens);
         const cb = r.queue.commandBuffer();
         r.begin(cb, if (r.serial) .serial else .concurrent);
-        errdefer if (r.fsr != null) r.abort();
+        errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
         try m.windowEncode(rows, t.ids8);
         try m.finish(cb);
         @memcpy(picks[0..rows], t.picks.b.slice(u32, rows));
@@ -177,15 +179,21 @@ pub const Model = struct {
 
     pub fn finish(m: *Model, cb: mtl.CommandBuffer) !void {
         const final = try m.r.finishEncoding(cb);
-        final.commit();
-        final.wait();
+        if (m.r.tp != null and m.r.tp.?.sync.event != null) {
+            try m.r.tp.?.sync.submit(final);
+        } else {
+            final.commit();
+            final.wait();
+        }
         if (m.r.fsr) |stream| m.gpu_seconds += try stream.commands.completed();
         if (final.failure()) |msg| {
             std.log.err("command buffer failed: {s}", .{msg});
             return error.GpuFailed;
         }
         if (m.r.tp) |tp| if (tp.failed.load(.acquire)) return error.TpLinkFailed;
-        m.gpu_seconds += final.gpuSeconds();
+        if (m.r.tp != null and m.r.tp.?.sync.event != null) {
+            m.gpu_seconds += m.r.tp.?.sync.takeSeconds();
+        } else m.gpu_seconds += final.gpuSeconds();
     }
 
     /// The n-gram ids of the window in `ids` hashed on the GPU (the window's drafts never reach the host).
@@ -280,7 +288,7 @@ pub const Model = struct {
                 const po = try L.out.recorded();
                 try split.laneTiles(r, "lane_qmm_bytes_grouped@gdn.out", &.{ t.gout, t.xs, po.wq, po.sbt, t.mdims }, part, &.{.{ 0, 80 }}, 8, .{ 96 * k0, 96 }); // one kernel at every width: drafted == plain
                 if (r.skip & TP_CLASS == 0) { // the partials' sum and the stream update in the exchange's launch
-                    tp.plain(r.enc, t.h[cur], t.inj_a, t.h[1 - cur], t.ssp, t.rows, rows);
+                    try tp.plain(&r.enc, t.h[cur], t.inj_a, t.h[1 - cur], t.ssp, t.rows, rows);
                     plain = true;
                 }
             } else if (L.linear) {
@@ -348,8 +356,8 @@ pub const Model = struct {
             try r.router("q4_router_float@moe", t.mixed, L.router, t.rows, t.lg, rows);
             if (r.fsr) |stream| try stream.prepare(r, i, t.lg, t.rows, t.pick, t.wts, rows, t.mixed, if (i + 1 < LAYERS) m.layers[i + 1].router else null, @import("fsr_runtime.zig").guarded(L.xw));
             r.tp_layer = true;
-            const by_expert = if (r.gx) |g| rows >= g.min_rows and r.tp == null and L.xw != null and gx_mod.applies(L.xw.?) else false;
-            if (by_expert) r.gx.?.encode(r, t.mixed, t.lg, L.ex, t.act, t.pick, t.wts, t.rows, t.ydown, rows) else if (L.xw) |w| try variants.experts(r, "qa_expert_gateup@moe.gate", "qa_expert_down_y@moe.down", t.mixed, t.lg, L.ex, t.act, t.pick, t.wts, t.rows, t.ydown, w) else try r.experts("qa_expert_gateup@moe.gate", "qa_expert_down_y@moe.down", t.mixed, t.lg, L.ex, t.act, t.pick, t.wts, t.rows, t.ydown);
+            const by_expert = L.tfq3 == null and gx_mod.windowGroups(r, L.xw, rows);
+            if (L.tfq3) |*tl| tfq3.dispatch.moeDecode(r.tfq3.?, r, tl, t.mixed, t.lg, L.ex, t.act, t.pick, t.wts, t.rows, t.ydown, rows, L.xw) else if (by_expert) r.gx.?.encode(r, t.mixed, t.lg, L.ex, t.act, t.pick, t.wts, t.rows, t.ydown, rows) else if (L.xw) |w| try variants.experts(r, "qa_expert_gateup@moe.gate", "qa_expert_down_y@moe.down", t.mixed, t.lg, L.ex, t.act, t.pick, t.wts, t.rows, t.ydown, w) else try r.experts("qa_expert_gateup@moe.gate", "qa_expert_down_y@moe.down", t.mixed, t.lg, L.ex, t.act, t.pick, t.wts, t.rows, t.ydown);
             if (r.fsr) |stream| try stream.after(r);
             r.tp_layer = false;
             if (r.tp) |tp| if (r.skip & TP_CLASS == 0) tp.exchange(r.enc, t.ydown, t.wts, t.lg, rows);
@@ -366,7 +374,7 @@ pub const Model = struct {
             if (!r.fused_xsum) try r.call("lane_qmm_xsum#[2560]", &.{ t.mixed, t.mdims }, &.{t.xs});
             const hd = try m.head.recorded();
             try split.laneTiles(r, "lane_qmm_bytes_grouped@head", &.{ t.mixed, t.xs, hd.wq, hd.sbt, t.mdims }, t.logits, &.{.{ half * tp.rank, half }}, 1, null);
-            if (r.skip & TP_CLASS == 0) tp.argmax(r.enc, t.logits, HEAD_TILES * 32, half * 32 * tp.rank, half * 32, t.picks, t.rows, rows);
+            if (r.skip & TP_CLASS == 0) try tp.argmax(&r.enc, t.logits, HEAD_TILES * 32, half * 32 * tp.rank, half * 32, t.picks, t.rows, rows);
             return;
         }
         try m.lane(t.mixed, D, m.head, "lane_qmm_bytes_grouped@head", t.logits);

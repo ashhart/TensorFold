@@ -1,10 +1,13 @@
 //! Borrowed resident EXL3 projections; fixed tiles keep each row independent of its surrounding window.
 const std = @import("std");
-pub const checkpoint = @import("exl3_load.zig");
+pub const checkpoint = @import("core").exl3_load;
 pub const load = @import("exl3_metal_load.zig");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
-pub const format = @import("exl3_format.zig");
+pub const format = @import("core").exl3_format;
+/// An expert's gate and up projections over the same rows, then DeepSeek V4.1's clamped SwiGLU.
+pub const gate_up = @import("exl3_gate_up.zig");
+pub const row_ref = @import("exl3_projection_row_ref.zig");
 const decoder = @import("exl3_projection_decode.zig");
 
 pub const View = struct {
@@ -139,11 +142,27 @@ pub const Pipelines = struct {
     matmul: mtl.Pipeline,
     rotate_out: mtl.Pipeline,
     prefill: ?mtl.Pipeline = null,
+    /// One unrouted row; null sends it through `matmul`, whose bits it equals.
+    row: ?mtl.Pipeline = null,
+    /// 2 to 16 unrouted rows, one pipeline a group of `row_groups`, bit-equal to `matmul`; null keeps them on it.
+    rows: ?[row_groups.len]mtl.Pipeline = null,
+    /// The GPU's core count (machine.zig's gpu-core-count), which `takesRows` sizes 3 to 16 rows by; 0 sends 2 only.
+    gpu_cores: u32 = 0,
+    /// Decode-path matmul for singly routed rows (indexed == 1); absent when the device refuses it.
+    route32: ?mtl.Pipeline = null,
+    /// fp16 codebook values for every 16-bit state, three books back to back; matches tf_exl3_value bit-exact.
+    lut: mtl.Buffer,
+
+    /// Two rows always; 3 to 16 while `matmul` launches under 12 simdgroups a core (M4 Pro and M5 Ultra crossover).
+    pub fn takesRows(p: *const Pipelines, n: usize, count: usize) bool {
+        if (p.rows == null or count < 2 or count > 16) return false;
+        return count == 2 or n / 16 * ((count + 7) / 8) < 12 * @as(usize, p.gpu_cores);
+    }
 
     pub fn load(device: mtl.Device) !Pipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const lib = try mtl.Library.fromSource(device, sources.core_exl3_projection, mtl.CompileOptions.mlx());
+        const lib = try mtl.Library.fromSource(device, sources.core_exl3_rows, mtl.CompileOptions.mlx());
         defer lib.deinit();
         const ri = try mtl.Pipeline.init(device, lib, "tf_exl3_rotate_in", false);
         errdefer ri.deinit();
@@ -151,7 +170,17 @@ pub const Pipelines = struct {
         errdefer mm.deinit();
         const ro = try mtl.Pipeline.init(device, lib, "tf_exl3_rotate_out", false);
         errdefer ro.deinit();
-        for ([_]mtl.Pipeline{ ri, mm, ro }) |p|
+        const one = try mtl.Pipeline.init(device, lib, "tf_exl3_matmul_row", false);
+        errdefer one.deinit();
+        var many: [row_groups.len]mtl.Pipeline = undefined;
+        var made: usize = 0;
+        errdefer for (many[0..made]) |m| m.deinit();
+        for (&many, row_groups) |*m, g| {
+            var buf: [32]u8 = undefined;
+            m.* = try mtl.Pipeline.init(device, lib, g.name(&buf), false);
+            made += 1;
+        }
+        for ([_]mtl.Pipeline{ ri, mm, ro, one } ++ many) |p|
             if (p.simdWidth() != 32 or p.maxThreads() < 32) return error.UnsupportedExl3Simd;
         var prefill = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_prefill", false) catch null;
         if (prefill) |pf| {
@@ -160,17 +189,62 @@ pub const Pipelines = struct {
                 prefill = null;
             }
         }
-        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill };
+        var route32 = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_route32", false) catch null;
+        if (route32) |p| {
+            if (p.simdWidth() != 32 or p.maxThreads() < 32) {
+                p.deinit();
+                route32 = null;
+            }
+        }
+        const lut = try device.buffer(3 * 65536 * @sizeOf(f16), mtl.ResourceOptions.shared);
+        errdefer lut.deinit();
+        {
+            const bits = lut.slice(u16, 3 * 65536);
+            const books = [_]format.Codebook{ .inst3, .mcg, .mul1 };
+            for (bits, 0..) |*slot, i| {
+                slot.* = @bitCast(format.codebookValue(books[i / 65536], @intCast(i % 65536)));
+            }
+        }
+        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .route32 = route32, .lut = lut };
     }
     pub fn deinit(p: *Pipelines) void {
         p.rotate_in.deinit();
         p.matmul.deinit();
         p.rotate_out.deinit();
         if (p.prefill) |pf| pf.deinit();
+        if (p.row) |r| r.deinit();
+        if (p.rows) |rs| for (rs) |r| r.deinit();
+        if (p.route32) |r| r.deinit();
+        p.lut.deinit();
     }
 };
 
-const Args = extern struct {
+/// A launch of 2 to 16 rows: rows each lane keeps (rp) and lanes that share a column's decode (q).
+pub const RowGroup = struct {
+    rp: u32,
+    q: u32,
+
+    /// One-simdgroup threadgroups for `count` rows of `n` columns.
+    pub fn groups(g: RowGroup, n: usize, count: usize) mtl.Size {
+        return .{ .width = n * g.q / 32, .height = (count + g.rp * g.q - 1) / (g.rp * g.q) };
+    }
+
+    /// Its kernel's host name, `tf_exl3_matmul_rows{rp}x{q}`.
+    pub fn name(g: RowGroup, buf: *[32]u8) []const u8 {
+        return std.fmt.bufPrint(buf, "tf_exl3_matmul_rows{d}x{d}", .{ g.rp, g.q }) catch unreachable;
+    }
+};
+
+/// The launches of 2, 3-4, 5-8 and 9-16 rows (`tf_exl3_matmul_rows{rp}x{q}`).
+pub const row_groups = [_]RowGroup{ .{ .rp = 1, .q = 2 }, .{ .rp = 1, .q = 4 }, .{ .rp = 1, .q = 8 }, .{ .rp = 2, .q = 8 } };
+
+/// The group of `row_groups` that takes `count` rows.
+pub fn rowsGroup(count: usize) usize {
+    return std.math.log2_int_ceil(usize, count) - 1;
+}
+
+/// The projection kernels' constant args; public so device tests can launch route32 directly.
+pub const Args = extern struct {
     k: u32,
     n: u32,
     rows: u32,
@@ -193,11 +267,11 @@ const Args = extern struct {
     tile_n_stride: u64,
 };
 
-fn shape(k: usize, n: usize) !void {
+pub fn shape(k: usize, n: usize) !void {
     if (k == 0 or n == 0 or k % 128 != 0 or n % 128 != 0 or
         k > std.math.maxInt(u32) or n > std.math.maxInt(u32)) return error.UnsupportedExl3Shape;
 }
-fn rotatedBytes(k: usize, rows: usize) !usize {
+pub fn rotatedBytes(k: usize, rows: usize) !usize {
     const bytes = try std.math.mul(usize, try std.math.mul(usize, k, rows), 2);
     return (try std.math.add(usize, bytes, 15)) & ~@as(usize, 15);
 }
@@ -208,21 +282,21 @@ pub fn scratchBytes(k: usize, n: usize, rows: usize) !usize {
     if (rows == 0 or rows > std.math.maxInt(u32) - 7) return error.InvalidExl3Rows;
     return std.math.add(usize, try rotatedBytes(k, rows), try std.math.mul(usize, try std.math.mul(usize, n, rows), 4));
 }
-fn check(v: View, bytes: usize, alignment: usize) !void {
+pub fn check(v: View, bytes: usize, alignment: usize) !void {
     const len = v.buffer.length();
     if (v.offset % alignment != 0 or v.offset > len or bytes > len - v.offset) return error.InvalidExl3View;
 }
 
-fn disjoint(a: View, a_bytes: usize, b: View, b_bytes: usize) !void {
+pub fn disjoint(a: View, a_bytes: usize, b: View, b_bytes: usize) !void {
     if (a.buffer.id == b.buffer.id and a.offset < b.offset + b_bytes and b.offset < a.offset + a_bytes)
         return error.AliasedExl3View;
 }
 
-fn readonly(v: View, bytes: usize, y: View, y_bytes: usize, scratch: View, scratch_bytes: usize) !void {
+pub fn readonly(v: View, bytes: usize, y: View, y_bytes: usize, scratch: View, scratch_bytes: usize) !void {
     try disjoint(v, bytes, y, y_bytes);
     try disjoint(v, bytes, scratch, scratch_bytes);
 }
-fn rowsArgs(k: usize, n: usize, r: Rows, x: View, y: View, scratch: View) !Args {
+pub fn rowsArgs(k: usize, n: usize, r: Rows, x: View, y: View, scratch: View) !Args {
     const scratch_size = try scratchBytes(k, n, r.count);
     if (r.x_stride < k or r.y_stride < n) return error.InvalidExl3Stride;
     const repeat = if (r.routes) |v| v.repeat else 1;
@@ -268,12 +342,18 @@ fn rowsArgs(k: usize, n: usize, r: Rows, x: View, y: View, scratch: View) !Args 
         .tile_n_stride = 0,
     };
 }
-fn bind(e: mtl.ComputeEncoder, v: View, index: usize) void {
+pub fn bind(e: anytype, v: View, index: usize) void {
     e.setBuffer(v.buffer, v.offset, index);
 }
 
 /// No allocation or commit; retain all views until completion, disjoint from writes, with valid GPU IDs.
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, y: View, scratch: View, r: Rows) !void {
+    const a = try matrixArgs(m, x, y, scratch, r);
+    stages(p, e, a, m.trellis, m.suh, m.svh, m.bias orelse m.svh, scratch, x, y, scratch, r, .{ .indexed = false });
+}
+
+/// `encode`'s checks of one matrix's views and rows, and the arguments its kernels read.
+pub fn matrixArgs(m: Matrix, x: View, y: View, scratch: View, r: Rows) !Args {
     const storage_bytes = try m.checkStorage();
     var a = try rowsArgs(m.k, m.n, r, x, y, scratch);
     if (r.grouped) return error.InvalidExl3GroupedRows;
@@ -285,11 +365,28 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, y:
     a.has_bias = @intFromBool(m.bias != null);
     a.tile_k_stride = try m.kStride();
     a.tile_n_stride = m.nStride();
-    stages(p, e, a, m.trellis, m.suh, m.svh, m.bias orelse m.svh, scratch, x, y, scratch, r);
+    return a;
 }
 
-/// GPU routes choose caller-validated resident descriptors; grouped padding uses maxInt(u32).
+/// Indexed matmul kernel selection for `encodeIndexed` (`.matmul`) and `encodeIndexedRoute32` (`.route32`).
+pub const IndexedRoute = enum { matmul, route32 };
+
+/// Pure middle-stage selector used by `encodeIndexed` and `encodeIndexedRoute32`.
+pub fn indexedMiddle(route: IndexedRoute, aligned4: bool) Middle {
+    return .{ .indexed = route == .route32 and aligned4 };
+}
+
+/// GPU routes choose resident descriptors (maxInt padding); stays on `matmul` and never diverts to `route32`.
 pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, x: View, y: View, scratch: View, r: Rows) !void {
+    return encodeIndexedWith(p, e, experts, x, y, scratch, r, .matmul);
+}
+
+/// Explicit Mini EXL3 indexed entry that selects `tf_exl3_matmul_route32` when descriptors are 4-byte aligned.
+pub fn encodeIndexedRoute32(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, x: View, y: View, scratch: View, r: Rows) !void {
+    return encodeIndexedWith(p, e, experts, x, y, scratch, r, .route32);
+}
+
+fn encodeIndexedWith(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Experts, x: View, y: View, scratch: View, r: Rows, route: IndexedRoute) !void {
     if (r.routes == null or experts.count == 0 or experts.count > std.math.maxInt(u32)) return error.InvalidExl3Experts;
     if (r.grouped and (r.input_ids == null or r.output_ids == null or r.count % 8 != 0))
         return error.InvalidExl3GroupedRows;
@@ -301,55 +398,70 @@ pub fn encodeIndexed(p: *const Pipelines, e: mtl.ComputeEncoder, experts: Expert
     try readonly(experts.descriptors, experts.count * @sizeOf(ExpertDescriptor), y, ybytes, scratch, try scratchBytes(experts.k, experts.n, r.count));
     a.indexed = if (r.grouped) 2 else 1;
     a.experts = @intCast(experts.count);
-    stages(p, e, a, scratch, scratch, scratch, scratch, experts.descriptors, x, y, scratch, r);
+    const aligned4 = route == .route32 and descriptorsAligned4(experts);
+    stages(p, e, a, scratch, scratch, scratch, scratch, experts.descriptors, x, y, scratch, r, indexedMiddle(route, aligned4));
 }
 
-fn matrixWrites(m: Matrix, storage_bytes: usize, y: View, scratch: View, r: Rows) !void {
-    const yrows = if (r.output_ids != null) r.output_rows else r.count;
-    const ybytes = ((yrows - 1) * r.y_stride + m.n) * (if (r.output == .f32) @as(usize, 4) else 2);
-    const scratch_bytes = try scratchBytes(m.k, m.n, r.count);
-    try readonly(m.trellis, storage_bytes, y, ybytes, scratch, scratch_bytes);
-    try readonly(m.suh, m.k * 2 / (if (m.suh_format == .packed_signs) @as(usize, 16) else 1), y, ybytes, scratch, scratch_bytes);
-    try readonly(m.svh, m.n * 2 / (if (m.svh_format == .packed_signs) @as(usize, 16) else 1), y, ybytes, scratch, scratch_bytes);
-    if (m.bias) |b| try readonly(b, m.n * 2, y, ybytes, scratch, scratch_bytes);
+/// route32 and the tensor-unit kernels decode trellis tiles through aligned 32-bit word loads.
+pub fn descriptorsAligned4(experts: Experts) bool {
+    const descs: [*]const ExpertDescriptor = @ptrCast(@alignCast(experts.descriptors.buffer.contents() + experts.descriptors.offset));
+    for (descs[0..experts.count]) |d| {
+        if ((d.trellis & 3) != 0 or d.tile_k_stride % 4 != 0 or d.tile_n_stride % 4 != 0) return false;
+    }
+    return true;
 }
 
-fn stages(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows) void {
-    const sums = View{ .buffer = scratch.buffer, .offset = scratch.offset + ((@as(usize, a.rows) * a.k * 2 + 15) & ~@as(usize, 15)) };
-    const routes = if (r.routes) |v| v.ids else scratch;
-    e.setPipeline(p.rotate_in);
-    bind(e, x, 0);
-    bind(e, su, 1);
-    bind(e, scratch, 2);
-    e.setValue(a, 3);
-    bind(e, r.input_ids orelse scratch, 4);
-    bind(e, routes, 5);
-    bind(e, descriptors, 6);
-    e.dispatchGroups(.{ .width = a.k / 128, .height = a.rows }, .{ .width = 32 });
-    e.barrier();
-    const shared = p.prefill != null and a.rows >= 32 and a.indexed == 0 and a.routed == 0;
-    e.setPipeline(if (shared) p.prefill.? else p.matmul);
-    bind(e, scratch, 0);
-    bind(e, trellis, 1);
-    bind(e, sums, 2);
-    e.setValue(a, 3);
-    bind(e, routes, 4);
-    bind(e, descriptors, 5);
-    const group_rows: usize = if (shared) 32 else 8;
-    e.dispatchGroups(.{ .width = a.n / 16, .height = if (a.indexed == 1) a.rows else (@as(usize, a.rows) + group_rows - 1) / group_rows }, .{ .width = if (shared) @as(usize, 128) else 32 });
-    e.barrier();
-    e.setPipeline(p.rotate_out);
-    bind(e, sums, 0);
-    bind(e, sv, 1);
-    bind(e, bias, 2);
-    bind(e, y, 3);
-    e.setValue(a, 4);
-    bind(e, r.output_ids orelse scratch, 5);
-    bind(e, routes, 6);
-    bind(e, descriptors, 7);
-    e.dispatchGroups(.{ .width = a.n / 128, .height = a.rows }, .{ .width = 32 });
-    e.barrier();
-}
+/// experts_exl3_units.metal's units_meta u32 layout.
+pub const units_gu_arg_word = 0;
+pub const units_down_arg_word = 136;
+pub const units_gu2_arg_word = 140;
+pub const units_active_word = 4;
+pub const units_meta_words = 144;
+pub const units_w3_gu_arg_word = 0;
+pub const units_w3_down_arg_word = 4;
+pub const units_w3_work_word = 8;
+pub const units_w3_meta_words = 512;
+
+pub const UnitsArgs = extern struct { k: u32, n: u32, cap: u32, experts: u32 };
+
+/// One tensor-unit grouped projection.
+pub const UnitsLaunch = struct {
+    pipeline: mtl.Pipeline,
+    counts: View,
+    members: View,
+    meta: mtl.Buffer,
+    arg_word: u32,
+    cap: u32,
+    experts: u32,
+    /// Byte offset added to the sums plane's base.
+    sums_shift: usize = 0,
+    /// false skips the rotate-out stage: the caller's fused epilogue consumes the fp32 sums.
+    rotate_out: bool = true,
+    /// false skips the rotate-in stage: the caller already wrote the rotated rows (encodeRotateShared).
+    rotate_in: bool = true,
+    /// false leaves the launch without trailing barriers.
+    barriers: bool = true,
+    /// Byte offset of the rotated-input plane past the scratch base (a second plane for a projection whose rotation
+    x_shift: usize = 0,
+    /// Active/work word offset inside `meta` (defaults to units_active_word; W3 uses units_w3_work_word).
+    active_word: u32 = units_active_word,
+    /// Pair-to-X-row divisor (1 = pair-indexed; topk = row-indexed hoisted X).
+    x_row_div: u32 = 1,
+    /// Threads per threadgroup for indirect dispatch (256 default; 128 for V3 4KB, 32 for V3 0-TG).
+    threads: usize = 256,
+};
+
+const units_enc = @import("exl3_projection_units.zig");
+pub const encodeRotateShared = units_enc.encodeRotateShared;
+pub const encodeRotateIndexed = units_enc.encodeRotateIndexed;
+pub const encodeUnitsIndexed = units_enc.encodeUnitsIndexed;
+const matrixWrites = units_enc.matrixWrites;
+pub const sumsView = units_enc.sumsView;
+pub const rotateIn = units_enc.rotateIn;
+pub const sums = units_enc.sums;
+pub const Middle = units_enc.Middle;
+const stages = units_enc.stages;
+pub const stagesOn = units_enc.stagesOn;
 
 test "EXL3 scratch is row compact and bounded independently of full matrices" {
     try std.testing.expectEqual(@as(usize, 214016), try scratchBytes(5120, 2304, 11));
@@ -390,8 +502,26 @@ test "invalid and overflowing extents fail before storage arithmetic can wrap" {
     try std.testing.expectError(error.InvalidExl3Rows, scratchBytes(128, 128, std.math.maxInt(u32)));
     try std.testing.expectError(error.Overflow, scratchBytes(0xffffff80, 0xffffff80, 0xffffff80));
 }
-
 test {
     _ = decoder;
-    _ = @import("exl3_rect_test.zig");
+    _ = @import("exl3_stages_test.zig");
+    _ = @import("exl3_projection_row_ref.zig");
+}
+
+test "2 to 16 rows take the least group of 2, 4, 8 or 16 rows that holds them" {
+    const want = [_]usize{ 0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3 };
+    for (want, 2..) |w, count| try std.testing.expectEqual(w, rowsGroup(count));
+}
+
+test "3 to 16 rows take the rows kernels only while matmul would launch under 12 simdgroups a core" {
+    var p: Pipelines = undefined;
+    p.rows = @as([row_groups.len]mtl.Pipeline, undefined);
+    p.gpu_cores = 20;
+    try std.testing.expect(p.takesRows(5120, 2) and !p.takesRows(5120, 1) and !p.takesRows(512, 17));
+    try std.testing.expect(p.takesRows(2304, 8) and !p.takesRows(2304, 9) and p.takesRows(1280, 16));
+    try std.testing.expect(!p.takesRows(5120, 3));
+    p.gpu_cores = 64;
+    try std.testing.expect(p.takesRows(5120, 16) and !p.takesRows(32768, 3));
+    p.gpu_cores = 0;
+    try std.testing.expect(p.takesRows(32768, 2) and !p.takesRows(512, 3));
 }

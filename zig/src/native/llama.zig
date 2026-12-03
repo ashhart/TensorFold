@@ -6,6 +6,7 @@ const tf = @import("tensorfold");
 const fl = tf.llama;
 const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
+const mem_ctrl = @import("memory_controller.zig");
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -21,10 +22,12 @@ const Host = struct {
     host: api.LaneHost,
     cache: ?api.prompt_cache.Store = null, // kept prompt states, in what the streams' caches leave of the budget
     cache_cap: u64 = 0, // --prompt-cache-gib's bytes (the budget when unset)
+    folded_mem: ?*mem_ctrl.Holder = null, // Folded Memory Weights v6 (pure-attention KV-only!)
 
     fn close(ctx: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.host.stop();
+        if (h.folded_mem) |fm| fm.deinit();
         if (h.cache) |*store| store.deinit();
         h.core.deinit();
         h.config.deinit(h.gpa);
@@ -91,7 +94,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         scratch += dm.checkpoint.residentBytes() + fl.drafter.Drafter.fixedBytes(&dm.config);
         most = @min(most, dm.config.context); // the drafter drafts within its own trained window
     }
-    const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, model.checkpoint.residentBytes() + scratch) catch {
+    const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, model.residentBytes() + scratch) catch {
         if (drafter_model) |dm| dm.deinit();
         model.deinit();
         problem.* = "LLAMA_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
@@ -152,9 +155,22 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         d.options.copy_enter_match = h.config.enter_match;
         h.host.proposers = .{ .ctx = d, .make = fl.drafter.Drafter.make, .free = fl.drafter.Drafter.free };
         // the serving line's sources: the drafter, beside its requests' own copies, which ofLanes does not name
+        const c = &d.model.config;
+        h.host.info_.draft_kv = .{ .bytes = c.layers * fl.state.slots(d.options.capacity) * fl.state.kvBytes(c), .dtype = .bf16, .scope = .stream_limit };
         h.host.info_.draft_sources.drafter = .{ .kind = "Llama drafter", .name = o.drafter_name orelse o.drafter.? };
     }
     h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
+    h.folded_mem = null;
+    // a saved bank is read only when --slide asks for learning: its file alone never attaches it
+    if (o.slide and !mem_ctrl.useLegacyPocket()) {
+        const adapter = try fl.memory_adapter.Adapter.init(gpa, h.metal);
+        errdefer adapter.deinit(gpa);
+        const fm = try mem_ctrl.Holder.init(gpa, io, o.dir, adapter.backend(), adapter, fl.memory_adapter.Adapter.deinitOpaque);
+        h.folded_mem = fm;
+        h.host.folded_memory = fm.controller();
+        h.host.info_.folded_memory = true;
+    }
+    errdefer if (h.folded_mem) |fm| fm.deinit();
     try h.host.start();
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }

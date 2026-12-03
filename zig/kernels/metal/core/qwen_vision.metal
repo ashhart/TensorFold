@@ -127,8 +127,7 @@ struct QwvAct {
     uint2 at [[thread_position_in_grid]]) {
   const ulong i = ulong(at.y) * p.width + at.x;
   const float v = float(y[i]) + float(b[at.x]);
-  const float inner = p.exact != 0 ? qwv_erf(v * 0.70710678118654752f)
-                                   : metal::precise::tanh(0.79788456080286536f * (v + 0.044715f * v * v * v));
+  const float inner = p.exact != 0 ? qwv_erf(v * 0.70710678118654752f) : TF_GELU_TANH_INNER(v);
   y[i] = bfloat(0.5f * v * (1.0f + inner));
 }
 
@@ -141,9 +140,4 @@ struct QwvAct {
 }
 
 // y = y + b (the merger's output bias).
-[[max_total_threads_per_threadgroup(256)]] [[kernel]] void qwv_bias(
-    device bfloat* y [[buffer(0)]], const device bfloat* b [[buffer(1)]], constant uint& width [[buffer(2)]],
-    uint2 at [[thread_position_in_grid]]) {
-  const ulong i = ulong(at.y) * width + at.x;
-  y[i] = bfloat(float(y[i]) + float(b[at.x]));
-}
+[[max_total_threads_per_threadgroup(256)]] TF_VIS_BIAS(qwv_bias)

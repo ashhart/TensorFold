@@ -27,6 +27,7 @@ try {
   assert.equal(reloaded[0].snapshot.metadata?.suite?.id, 'community-v2')
   const historical = structuredClone(receipt); historical.runtime.tensorfold_version = '1.0.12'
   historical.suite = { id: 'community-v1', sha256: LEGACY_BENCHMARK_SUITE_SHA }
+  delete historical.group
   delete historical.settings.kv_cache
   for (const sample of historical.samples) { delete sample.finish_reason; delete sample.route }
   const historicalSnapshot = { ...snapshot, id: 'benchmark_historical_stored' }

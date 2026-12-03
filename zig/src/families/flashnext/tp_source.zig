@@ -10,6 +10,7 @@ pub const source =
     \\// post sx.x (every threadgroup stores the same word: the host sends this rank's part), then a threadgroup's first
     \\// thread polls until the peer's message for exchange sx.y has landed (its flag, stored after its bytes)
     \\inline void tp_post_poll(device atomic_uint* sync, device atomic_uint* flag, uint2 sx, int rows, bool poll, uint t) {
+    \\#ifndef TF_TP_HOST_SYNC
     \\  if (t != 0) return;
     \\  atomic_store_explicit(&sync[1024], (sx.x << 5) | uint(rows), memory_order_relaxed);
     \\  if (!poll) return;
@@ -17,6 +18,7 @@ pub const source =
     \\  while (int(atomic_load_explicit(flag, memory_order_relaxed) - sx.y) < 0) {
     \\    if (++polls > 400000000u) { atomic_fetch_add_explicit(&sync[2048], 1u, memory_order_relaxed); return; }
     \\  }
+    \\#endif
     \\}
     \\// a row's argmax over this rank's vocab columns [lo, lo + n) of the full-width logits: (value, index), the
     \\// larger value and on a tie the lower index, as fz_argmax
@@ -62,10 +64,12 @@ pub const source =
     \\// one thread polls until the 32-bit word reaches `value`; a give-up is counted, never silent
     \\kernel void tp_wait(device atomic_uint* word [[buffer(0)]], constant uint& value [[buffer(1)]],
     \\                    device atomic_uint* sync [[buffer(2)]]) {
+    \\#ifndef TF_TP_HOST_SYNC
     \\  uint polls = 0;
     \\  while (int(atomic_load_explicit(word, memory_order_relaxed) - value) < 0) {
     \\    if (++polls > 400000000u) { atomic_fetch_add_explicit(&sync[2048], 1u, memory_order_relaxed); return; }
     \\  }
+    \\#endif
     \\}
     \\// a stream update of row r at dims j * 256 + t from its branch, and each stream's partial sum of squares over those
     \\// dims: q4_hc_norm_plain's and q4_hc_norm_grouped's arithmetic
@@ -140,3 +144,5 @@ pub const source =
     \\  tp_update(H, INJ, branch, HN, SSP, j, r, tpos.x, g, lane, part);
     \\}
 ;
+
+pub const host_source = "#define TF_TP_HOST_SYNC 1\n" ++ source;

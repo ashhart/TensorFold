@@ -38,17 +38,7 @@ pub fn rawBytes(n: usize, k: usize, bits: u8) usize {
 
 /// A slot's output and input widths.
 fn shape(g: Geometry, slot: Slot) [2]usize {
-    return switch (slot) {
-        .gate, .up => .{ g.intermediate, g.hidden },
-        .down => .{ g.hidden, g.intermediate },
-        .qkv => .{ g.convWidth(), g.hidden },
-        .z => .{ g.valueWidth(), g.hidden },
-        .a, .b => .{ g.v_heads, g.hidden },
-        .out => .{ g.hidden, g.valueWidth() },
-        .q => .{ 2 * g.attnWidth(), g.hidden },
-        .k, .v => .{ g.kv_heads * head_dim, g.hidden },
-        .o => .{ g.hidden, g.attnWidth() },
-    };
+    return g.projectionShape(slot);
 }
 
 /// The slots layer `i` loads: a dense MLP's (routed experts load apart) and its mixer's.
@@ -86,6 +76,7 @@ pub fn total(g: Geometry) usize {
     if (g.heads) t += if (mo) modelopt.packedBytes(g.vocab, g.hidden, g.kinds.head) else packedBytes(g.vocab, g.hidden, g.bits.head);
     if (g.heads) t += aligned(g.hidden * 2); // the final norm
     for (g.first..g.first + g.layers) |i| {
+        t += @import("loop_weights.zig").bytes(g, i);
         t += 2 * aligned(g.hidden * 2);
         if (g.moe()) t += if (mo) modelopt_experts.routedBytes(g) else routedBytes(g.experts, g.intermediate, g.hidden, g.expert_bits);
         for (slots(g, i)) |slot| {
@@ -93,12 +84,19 @@ pub fn total(g: Geometry) usize {
             t += if (mo) modelopt.packedBytes(nk[0], nk[1], g.kinds.of(i, slot)) else packedBytes(nk[0], nk[1], g.bits.of(i, slot));
         }
         if (g.linear[i]) {
-            t += aligned(g.convWidth() * geometry.taps * 2) + aligned(geometry.dk * 2) + aligned(g.v_heads * 4) + aligned(g.v_heads * 2);
+            t += aligned(g.convWidth() * geometry.taps * 2) + aligned(geometry.dk * 2) + aligned(g.v_heads * 4) + aligned(g.v_heads * @as(usize, if (g.arith == .sensenova) 4 else 2));
         } else {
             t += 2 * aligned(head_dim * 2);
         }
     }
     return t;
+}
+
+/// The weights' device bytes when their token embedding rows live in mapped host memory.
+pub fn totalWithoutEmbedding(g: Geometry) usize {
+    if (!g.embeds) return total(g);
+    const embed = if (g.kinds.modelopt) aligned(g.vocab * g.hidden * 2) else embedBytes(g);
+    return total(g) - embed;
 }
 
 /// The largest projection's bytes as stored: the staging buffer the load packs each one from (and widens through).
@@ -143,6 +141,12 @@ fn f32vec(e: *Engine, ck: *core.Checkpoint, comptime fmt: []const u8, args: anyt
     defer e.gpa.free(words);
     for (words, std.mem.bytesAsSlice(u16, t.bytes)) |*w, h| w.* = @as(u32, h) << 16;
     return upload(e, std.mem.sliceAsBytes(words));
+}
+
+fn dtBias(e: *Engine, ck: *core.Checkpoint, prefix: []const u8, n: usize) !u64 {
+    var buf: [160]u8 = undefined;
+    const t = try ck.get(try std.fmt.bufPrint(&buf, "{s}linear_attn.dt_bias", .{prefix}));
+    return upload(e, try @import("loop_weights.zig").dtBiasBytes(t, n));
 }
 
 pub fn tensor(into: anytype, ck: *core.Checkpoint, comptime fmt: []const u8, args: anytype, dtype: core.checkpoint.DType, shape_: []const usize) !u64 {
@@ -358,7 +362,24 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
     const m = if (mo) modelopt.prefix else "language_model.model.";
     if (g.whole != 0) try loadStage(e, ck, stage, m) else if (mo) {
         e.embed_bits = 16; // bf16 rows as stored
-        e.embed_w = try tensor(e, ck, "{s}embed_tokens.weight", .{m}, .bf16, &.{ g.vocab, g.hidden });
+        const t = try ck.expect(modelopt.prefix ++ "embed_tokens.weight", .bf16, &.{ g.vocab, g.hidden });
+        const start = aligned(e.arena_at);
+        defer @import("cuda_bytehinge.zig").Plan.release(e.gpa, &e.embed_plan);
+        if (e.host_embed) |host| {
+            e.embed_w = try @import("cuda_host_embed.zig").rows(host, t.bytes);
+        } else if (e.embed_plan) |p| {
+            e.mo.?.bytehinge = try p.upload(e, t.bytes, stage.*);
+            e.embed_w = 0; // No raw table: all ModelOpt token lookups share the directory.
+        } else e.embed_w = try put(e, t);
+        if (@import("cuda_bytehinge.zig").supported(g)) {
+            const packed_table = e.mo.?.bytehinge != null;
+            const storage: []const u8 = if (packed_table) "bytehinge" else if (e.host_embed != null) "host" else "bf16";
+            std.log.info("Qwen CUDA embedding storage={s} table_device_bytes={d} directory_bytes={d} verified_rows={d} arena_device_bytes={d}", .{
+                storage,                                                                            if (e.host_embed == null) e.arena_at - start else 0,
+                if (packed_table) @as(usize, @import("cuda_bytehinge.zig").directory_bytes) else 0, if (packed_table) g.vocab else 0,
+                e.arena.len,
+            });
+        }
         e.embed_s = 0;
         e.embed_b = 0;
         // a tied plain BF16 head is the embedding's rows, packed again into the lane's layout
@@ -401,6 +422,7 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
             .mlp = if (g.moe() and mo) try modelopt_experts.routed(e, ck, stage, p) else if (g.moe()) try routed(e, e, ck, stage, p, g.expert_bits) else .{ .dense = .{ .gate = ps.get(.gate), .up = ps.get(.up), .down = ps.get(.down) } },
             .mixer = undefined,
         };
+        if (@import("loop_weights.zig").active(g, i)) l.mhc = try @import("loop_weights.zig").load(e, ck, p);
         if (g.pocket > 0) try loadPocket(e, ck, p, i);
         if (g.linear[i]) {
             l.mixer = .{ .delta = .{
@@ -412,7 +434,7 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
                 .conv = try tensor(e, ck, "{s}linear_attn.conv1d.weight", .{p}, .bf16, taps_shape),
                 .norm = try tensor(e, ck, "{s}linear_attn.norm.weight", .{p}, .bf16, &.{geometry.dk}),
                 .a_log = try f32vec(e, ck, "{s}linear_attn.A_log", .{p}, g.v_heads),
-                .dt_bias = try tensor(e, ck, "{s}linear_attn.dt_bias", .{p}, .bf16, &.{g.v_heads}),
+                .dt_bias = if (g.arith == .sensenova) try dtBias(e, ck, p, g.v_heads) else try tensor(e, ck, "{s}linear_attn.dt_bias", .{p}, .bf16, &.{g.v_heads}),
             } };
         } else {
             l.mixer = .{ .attention = .{
@@ -429,6 +451,7 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
 
 test "a uniform 4-bit checkpoint keeps its sizes; other modules take their own width" {
     var g: Geometry = undefined;
+    g.loop = null;
     g = .{ .hidden = 2048, .intermediate = 6144, .layers = 2, .vocab = 248320, .k_heads = 16, .v_heads = 16, .q_heads = 8, .kv_heads = 2, .eps = 1e-6, .tied = true, .context = 4096, .linear = @splat(false) };
     g.linear[0] = true;
     const uniform = total(g);
@@ -444,6 +467,15 @@ test "a uniform 4-bit checkpoint keeps its sizes; other modules take their own w
     g.bits.head = 6;
     try std.testing.expect(total(g) > uniform);
     try std.testing.expectEqual(rawBytes(g.vocab, g.hidden, 6), stageBytes(g));
+}
+
+test "a mapped ModelOpt BF16 embedding subtracts exactly its aligned arena allocation" {
+    var g: Geometry = .{ .hidden = 64, .intermediate = 128, .layers = 0, .vocab = 128, .k_heads = 1, .v_heads = 1, .q_heads = 1, .kv_heads = 1, .eps = 1e-6, .tied = false, .context = 128, .linear = @splat(false), .kinds = .{ .modelopt = true, .head = .bf16 } };
+    const with_embedding = total(g);
+    const embed_bytes = aligned(g.vocab * g.hidden * 2);
+    try std.testing.expectEqual(embed_bytes, with_embedding - totalWithoutEmbedding(g));
+    g.embeds = false;
+    try std.testing.expectEqual(total(g), totalWithoutEmbedding(g));
 }
 
 test "Qwen stage: a pipeline's stages load one engine's weights between them, the embedding and the head once" {

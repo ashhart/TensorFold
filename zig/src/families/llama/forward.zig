@@ -5,6 +5,7 @@ const lanes = @import("lanes");
 const cfg = @import("config.zig");
 const st = @import("state.zig");
 const wts = @import("weights.zig");
+const tfq5_metal = @import("../../core/tfq5_metal.zig");
 const Model = @import("model.zig").Model;
 const Glue = @import("model.zig").Glue;
 
@@ -37,6 +38,40 @@ const Enc = struct {
     /// y [rows, d.n] (rows `ldy` apart, at byte `out_off`) = x W^T: the GEMM a prompt chunk, the row kernels a window.
     fn dense(x: Enc, d: wts.Dense, in: mtl.Buffer, out: mtl.Buffer, out_off: usize, n_rows: usize, ldy: usize) void {
         const e = x.e;
+        if (d.tfq5) |w5| {
+            const pipes = &x.m.tfq5_pipes.?;
+            if (n_rows <= 8) {
+                tfq5_metal.encodeDecode(
+                    pipes,
+                    e,
+                    w5,
+                    .{ .buf = in },
+                    .{ .buf = out, .off = out_off },
+                    .{ .buf = x.s.tfq5_partials },
+                    @intCast(n_rows),
+                    @intCast(d.k),
+                    @intCast(ldy),
+                    0,
+                    false,
+                    false,
+                ) catch unreachable;
+            } else {
+                tfq5_metal.encodePromptNax(
+                    pipes,
+                    e,
+                    w5,
+                    .{ .buf = in },
+                    .{ .buf = x.s.tfq5_xrot },
+                    .{ .buf = out, .off = out_off },
+                    @intCast(n_rows),
+                    @intCast(d.k),
+                    @intCast(ldy),
+                    false,
+                    false,
+                ) catch unreachable;
+            }
+            return;
+        }
         if (d.int4) |q| {
             if (n_rows <= st.batch_rows) return x.q4Rows(&.{d}, in, out, out_off, n_rows, ldy);
             const ma = MArgs{ .rows = @intCast(n_rows), .n = @intCast(d.n), .k = @intCast(d.k), .ldy = @intCast(ldy) };
@@ -134,6 +169,70 @@ pub fn runShared(m: *const Model, s: *st.Scratch, segments: []const Segment, ids
 /// Qwen3 prompt-only pooling: the final normalized last row in s.x, without an output projection.
 pub fn runHidden(m: *const Model, s: *st.Scratch, cache: *st.Cache, ids: []const u32) !void {
     return runImpl(m, s, &.{.{ .cache = cache, .rows = ids.len }}, ids, .{}, true);
+}
+
+/// Partial forward through layer `layer_sem`, copying BF16 residuals at `layer_lex` and `layer_sem` (synced).
+pub fn runPartial(
+    m: *const Model,
+    s: *st.Scratch,
+    cache: *st.Cache,
+    ids: []const u32,
+    layer_lex: usize,
+    layer_sem: usize,
+    out_lex_bf16: []u16,
+    out_sem_bf16: []u16,
+) !void {
+    const n = ids.len;
+    const c = &m.config;
+    if (n == 0 or n > s.rows) return error.LlamaRowsExceeded;
+    if (cache.len + n > cache.capacity) return error.LlamaContextFull;
+    if (layer_lex > layer_sem or layer_sem >= m.weights.layers.len) return error.InvalidLayerTap;
+    for (ids) |id| if (id >= c.vocab) return error.InvalidLlamaToken;
+    @memcpy(s.ids.slice(u32, n), ids);
+
+    const h = c.hidden;
+    const nr: u32 = @intCast(n);
+    const segments = [_]Segment{.{ .cache = cache, .rows = n }};
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+
+    var cb = m.queue.commandBuffer();
+    var x = Enc{ .e = cb.compute(.serial), .m = m, .s = s };
+    const W = m.weights;
+    x.glue(.embed, Args{ .rows = nr, .width = @intCast(h) }, &.{ b(s.ids), bo(W.embed.buf, W.embed.off), A, b(s.resid) }, .{ h, n, 1 }, .{ 256, 1, 1 }, false);
+    const normed = Args{ .rows = nr, .width = @intCast(h), .eps = c.eps };
+    x.glue(.norm, normed, &.{ b(s.resid), t(W.layers[0].input_norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
+
+    var i: usize = 0;
+    while (i <= layer_sem) : (i += 1) {
+        const next_norm: ?wts.Tensor = if (i < layer_sem) W.layers[i + 1].input_norm else null;
+        try layer(x, &segments, W.layers[i], i, n, false, next_norm);
+        if (i == layer_lex and layer_lex < layer_sem) {
+            // Strict wait before CPU memcpy from shared `s.resid` -> zero GPU race!
+            x.e.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure()) |msg| {
+                std.log.err("llama partial forward: {s}", .{msg});
+                return error.GpuFailed;
+            }
+            @memcpy(out_lex_bf16[0 .. n * h], s.resid.slice(u16, n * h));
+            cb = m.queue.commandBuffer();
+            x = Enc{ .e = cb.compute(.serial), .m = m, .s = s };
+        }
+    }
+    x.e.end();
+    cb.commit();
+    cb.wait();
+    if (cb.failure()) |msg| {
+        std.log.err("llama partial forward: {s}", .{msg});
+        return error.GpuFailed;
+    }
+    const resid_slice = s.resid.slice(u16, n * h);
+    @memcpy(out_sem_bf16[0 .. n * h], resid_slice);
+    if (layer_lex == layer_sem) {
+        @memcpy(out_lex_bf16[0 .. n * h], resid_slice);
+    }
 }
 
 fn runImpl(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []const u32, out: Out, comptime hidden_only: bool) !void {
@@ -243,6 +342,10 @@ fn layer(x: Enc, segments: []const Segment, l: wts.Layer, i: usize, n: usize, co
         x.dense(l.attn.q, s.x, s.q, 0, n, qkvw);
         x.dense(l.attn.k, s.x, s.q, c.queryWidth() * 2, n, qkvw);
         x.dense(l.attn.v, s.x, s.q, (c.queryWidth() + c.kvWidth()) * 2, n, qkvw);
+    }
+    if (l.attn.q_bias) |qb| {
+        const pa = PArgs{ .rows = nr, .heads = @intCast(c.heads), .kv_heads = @intCast(c.kv_heads), .pos = 0, .stride = @intCast(qkvw) };
+        x.glue(.add_qkv_bias, pa, &.{ b(s.q), t(qb), t(l.attn.k_bias.?), t(l.attn.v_bias.?), A }, .{ qkvw, n, 1 }, .{ 256, 1, 1 }, false);
     }
     if (head_norm) {
         const HArgs = extern struct { rows: u32, heads: u32, kv_heads: u32, stride: u32, eps: f32 };

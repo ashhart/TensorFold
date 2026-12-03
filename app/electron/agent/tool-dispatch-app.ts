@@ -1,3 +1,4 @@
+import { inspectFailure } from './workspace-backend'
 import { assertMemoryContribution } from '../../shared/thread-memory-policy'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -130,8 +131,8 @@ export async function executeAppTool(name: string, args: Record<string, any>, ct
           const info = await workspaceBackend(ctx).stat(filePath)
           if (!info.isFile || !Number.isSafeInteger(info.size) || info.size < 0) throw new Error('not a regular file')
           sizeBytes = info.size
-        } catch {
-          return { ok: false, output: `Cannot inspect ${args.path} — the artifact must be an existing regular file.`, meta: 'missing' }
+        } catch (error) {
+          return inspectFailure(args.path, error)
         }
       }
       const artifact = ctx.registerArtifact({

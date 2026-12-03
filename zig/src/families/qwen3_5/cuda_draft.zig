@@ -9,49 +9,37 @@ pub const tree = @import("cuda_draft_tree.zig");
 const profile = @import("cuda_startup_profile.zig");
 pub const precision = @import("cuda_draft_precision.zig");
 const draft_prior = @import("draft_prior.zig");
+pub const trace = @import("cuda_draft_trace.zig");
 
 const E = engine.Engine;
 const DeviceBuffer = cuda.DeviceBuffer;
 const dr = lanes.drafter;
+const absorbs = @import("cuda_draft_absorb.zig");
+const support = @import("cuda_draft_support.zig");
 const Stream = lanes.Stream;
 
-/// Rows an absorb runs at once (the target's prompt chunks are at most this).
-const max_rows = engine.most_verify; // taps absorbed at most this many rows a call (a prompt chunk's in pieces)
-/// The logprob row's words (sample.cu's LP_WORDS) and its best-token capacity.
-const lp_words = 3 + 2 * 20;
-/// A hold's rows: the reference's 16-row blocks (dflash2.block), past the 8 the checkpoint was trained with.
-const lp_top = 20;
+const max_rows = support.max_rows;
+const lp_words = support.lp_words;
+const lp_top = support.lp_top;
 
 pub const Config = @import("cuda_draft_config.zig").Config;
 pub const frame = @import("cuda_draft_frame.zig");
 pub const memory = @import("cuda_draft_memory.zig");
 pub const spine = @import("cuda_dspine_frame.zig");
+pub const graphs = @import("cuda_draft_graphs.zig");
 const Fns = struct { gather_taps: cuda.Function, gather_rows: cuda.Function, dyn_conv: cuda.Function, norm_rope: cuda.Function, ring_put: cuda.Function, attn: cuda.Function, dyn_conv_batch: cuda.Function, norm_rope_batch: cuda.Function, mask_rows: cuda.Function, attn_partial: cuda.Function, attn_merge: cuda.Function };
 
 /// qwen35_draft.cu's TapRows.
-const TapRows = extern struct { n: c_int, rows: [engine.most_window]c_int };
+pub const TapRows = extern struct { n: c_int, rows: [engine.most_window]c_int };
 
-/// A stream's context: its layers' key and value rings over [begin, end), and the drafts it holds (a chain or tree).
-pub const Ctx = struct {
-    ring: DeviceBuffer,
-    begin: u64 = 0,
-    end: u64 = 0,
-    held: [engine.most_window]u32 = undefined,
-    held_n: usize = 0,
-    // a grown tree's parents (-1: the pending token) and nodes' log-chances under them; 0 nodes: a chain
-    parents: [engine.most_window]i32 = undefined,
-    own: [engine.most_window]f64 = undefined,
-    grown: usize = 0,
-    // the stream's tokens draft_frame has read, and whether one lay outside its spans (then drafts take the whole head)
-    scanned: usize = 0,
-    wide: bool = false,
-};
-
+pub const Ctx = support.Ctx;
+pub const fullHeadEnabled = support.fullHeadEnabled;
 pub const Draft = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     e: *E,
     projection_role: precision.Role = .proposal,
+    full_head: bool = true,
     c: Config,
     w: weights.Weights,
     mod: cuda.Module,
@@ -100,34 +88,34 @@ pub const Draft = struct {
     pool: std.ArrayList(*Ctx) = .empty,
     /// Grown trees' nodes offered and landed, by own chance: the nodes' chances the round loop prices.
     landing: tree.Landing = .{},
+    trace: ?*trace.Trace = null, // TF_Q35_DFLASH_TRACE, read once at open; no data is copied unless set
+    absorb_batch: bool = false, // TF_Q35_DFLASH_ABSORB_BATCH, read once at open
     /// One level of a hold (a hold drafts every level at once; timed at load, over the block's levels).
     step_ms: f64 = 1.0,
     /// The target's window ms by rows (cuda_native.zig times them), for the round loop's prices.
     costs: [engine.most_window]lanes.config.Cost = undefined,
     n_costs: usize = 0,
     tree_nodes: usize = 0,
-
     startup: profile.Times = .{},
     frame_streams: usize = 1,
     scratch_one: usize = 0,
     target_taps: usize = 0,
     /// TF_QWEN_KV_PAGES: a stream's ring is a view of its target lane's run (null: the contexts own theirs).
     ring_of: ?RingOf = null,
-
+    graphs: graphs.Graphs = .{},
+    pub const TapRows = @import("cuda_draft.zig").TapRows;
     /// all: every stream is a pool lane (TF_QWEN_KV_PAGES_ALL), so the drafter keeps no ring of its own.
     pub const RingOf = struct { ctx: *anyopaque, ring: *const fn (*anyopaque, *Stream) ?u64, all: bool = false };
-
     const words_at = frame.words_at;
-    const hp_at = frame.hp_at;
-    const stagedLen = frame.stagedLen;
-
+    pub const hp_at = frame.hp_at;
+    pub const stagedLen = frame.stagedLen;
     pub fn init(gpa: std.mem.Allocator, io: std.Io, e: *E, dir: []const u8) !*Draft {
         const nodes = try tree.nodes();
         const started = profile.now(io);
         const c = try Config.read(gpa, io, dir, e.g);
         const d = try gpa.create(Draft);
         errdefer gpa.destroy(d);
-        d.* = .{ .gpa = gpa, .io = io, .e = e, .c = c, .w = undefined, .mod = undefined, .fns = undefined, .scratch = undefined, .taps_in = 0, .th = 0, .thn = 0, .kabs = 0, .kn = 0, .vabs = 0, .xs = 0, .h = 0, .h2 = 0, .x = 0, .xin = 0, .dyn = 0, .qraw = 0, .q = 0, .kraw = 0, .kb = 0, .vb = 0, .att = 0, .o = 0, .gate = 0, .up = 0, .act = 0, .logits = 0, .words = 0, .parts = 0, .hp = 0, .ids = 0, .staged = undefined };
+        d.* = .{ .gpa = gpa, .io = io, .e = e, .c = c, .w = undefined, .mod = undefined, .fns = undefined, .scratch = undefined, .taps_in = 0, .th = 0, .thn = 0, .kabs = 0, .kn = 0, .vabs = 0, .xs = 0, .h = 0, .h2 = 0, .x = 0, .xin = 0, .dyn = 0, .qraw = 0, .q = 0, .kraw = 0, .kb = 0, .vb = 0, .att = 0, .o = 0, .gate = 0, .up = 0, .act = 0, .logits = 0, .words = 0, .parts = 0, .hp = 0, .ids = 0, .staged = undefined, .absorb_batch = absorbs.on() };
         d.tree_nodes = nodes;
         d.mod = try cuda.Module.load(e.d, cuda.kernels.qwen35_draft);
         errdefer d.mod.unload();
@@ -144,6 +132,8 @@ pub const Draft = struct {
         _ = try d.layout(true);
         d.staged = try cuda.HostBuffer.alloc(e.d, try frame.stagedBytes(@max(c.rank, 2 * c.topk * c.topk)));
         errdefer d.staged.free();
+        d.trace = trace.Trace.fromEnv(gpa, io);
+        errdefer trace.drop(&d.trace);
         // the first context, and a hold timed on it (the quickest of several: the first ones pay the driver's stalls)
         const ctx = try d.create();
         errdefer d.drop(ctx);
@@ -158,13 +148,20 @@ pub const Draft = struct {
             quickest = @min(quickest, @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6);
         }
         d.step_ms = quickest / @as(f64, @floatFromInt(c.block - 1));
-        ctx.* = .{ .ring = ctx.ring };
+        ctx.* = .{ .ring = ctx.ring, .trace_snapshot = ctx.trace_snapshot };
         try d.pool.append(gpa, ctx);
         d.startup.warmups += profile.elapsed(io, warm_start);
         d.startup.load = profile.elapsed(io, started) - d.startup.reserve - d.startup.warmups;
+        d.graphs.on = c.kind == .dflash2 and graphs.enabled();
+        d.graphs.stats.on = c.kind == .dflash2 and graphs.statsEnabled();
+        d.full_head = c.kind == .dflash2 and fullHeadEnabled();
+        if (d.trace != null and d.c.kind == .dflash2) {
+            const t = d.trace.?;
+            t.steps = try gpa.alloc(tree.GrowNode, frame.max_streams * (engine.most_window + 1) * lanes.draft_tree.branch);
+            t.captures = try gpa.alloc(tree.GrowTrace, frame.max_streams);
+        }
         return d;
     }
-
     /// The drafter's taps (the target's layers it reads).
     pub fn taps(d: *const Draft) []const u32 {
         return d.c.taps[0..d.c.n_taps];
@@ -180,6 +177,8 @@ pub const Draft = struct {
     }
 
     pub fn deinit(d: *Draft) void {
+        trace.drop(&d.trace);
+        if (graphs.enabled() or d.graphs.stats.on) d.graphs.deinit(d.gpa);
         var it = d.streams.valueIterator();
         while (it.next()) |ctx| d.drop(ctx.*);
         d.streams.deinit(d.gpa);
@@ -238,7 +237,8 @@ pub const Draft = struct {
     }
 
     fn drop(d: *Draft, ctx: *Ctx) void {
-        ctx.ring.free();
+        ctx.trace_snapshot.deinit(d.gpa);
+        if (!ctx.ring.borrowed) ctx.ring.free();
         d.gpa.destroy(ctx);
     }
 
@@ -264,6 +264,7 @@ pub const Draft = struct {
         const started = profile.now(d.io);
         const previous_times = d.startup;
         try memory.resize(d, n);
+        if (graphs.enabled()) d.graphs.clear(d.gpa);
         // with a pool the other streams' rings are lane runs (all: every stream's)
         const own = if (d.ring_of) |r| (if (r.all) 0 else @min(n, 1)) else n;
         try d.pool.ensureTotalCapacity(d.gpa, own);
@@ -271,11 +272,11 @@ pub const Draft = struct {
         d.startup.reserve += profile.elapsed(d.io, started) - (d.startup.warmups - previous_times.warmups) - (d.startup.reserve - previous_times.reserve);
     }
 
-    fn ringK(d: *Draft, ctx: *Ctx, layer: usize) u64 {
+    pub fn ringK(d: *Draft, ctx: *Ctx, layer: usize) u64 {
         return ctx.ring.ptr + layer * 2 * d.c.ringRows() * d.c.kvWidth() * 2;
     }
 
-    fn ringV(d: *Draft, ctx: *Ctx, layer: usize) u64 {
+    pub fn ringV(d: *Draft, ctx: *Ctx, layer: usize) u64 {
         return d.ringK(ctx, layer) + d.c.ringRows() * d.c.kvWidth() * 2;
     }
 
@@ -326,55 +327,27 @@ pub const Draft = struct {
         try d.e.run(d.fns.dyn_conv, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ x, dyn, base, res, out, @as(c_int, @intCast(d.c.hidden)), @as(c_int, @intCast(d.c.group)), @as(c_int, @intCast(branch)) });
     }
 
-    fn normRope(d: *Draft, x: u64, w: u64, out: u64, rows: usize, heads: usize, pos0: u64) !void {
+    pub fn normRope(d: *Draft, x: u64, w: u64, out: u64, rows: usize, heads: usize, pos0: u64) !void {
         try d.e.run(d.fns.norm_rope, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * d.c.head_dim)), @as(c_longlong, @intCast(pos0)), d.c.eps, d.c.theta });
     }
 
     /// Target rows [start, start + n) from the tap ring into the context; with `rows`, ring rows start + rows[i].
-    fn absorb(d: *Draft, ctx: *Ctx, tap_ring: u64, start_: u64, n_: usize, rows_: ?[]const u32, prompt: bool) !void {
+    pub fn absorb(d: *Draft, ctx: *Ctx, tap_ring: u64, start_: u64, n_: usize, rows_: ?[]const u32, prompt: bool) !void {
         const previous = d.projection_role;
         defer d.projection_role = previous;
         d.projection_role = if (prompt) .prompt else .live;
-        const c = d.c;
-        var start = start_;
-        var n = n_;
-        if (rows_) |rs| if (rs.len != n or n > engine.most_window) return error.BadDraftRows;
-        if (start < ctx.end) ctx.end = start;
-        if (start > ctx.end) ctx.begin = start; // a gap (a prompt restored from a cache): the context starts here
-        // the target's ring holds no more behind its newest
-        const keep = @min(c.window, d.e.tapRows() - engine.most_verify);
-        if (n > keep) {
-            start += n - keep;
-            n = keep;
-            ctx.begin = start;
-        }
-        ctx.end = start;
-        const e = d.e;
+        if (rows_) |rs| if (rs.len != n_ or n_ > engine.most_window) return error.BadDraftRows;
+        const span = absorbs.open(d, ctx, start_, n_); // the context's window opened for the rows
+        var start = span.start;
+        var n = span.n;
         while (n > 0) {
             const rows = @min(n, max_rows);
-            if (rows_) |rs| {
-                var tr: TapRows = .{ .n = @intCast(rows), .rows = @splat(0) };
-                for (rs, 0..) |r, i| tr.rows[i] = @intCast(r);
-                try e.run(d.fns.gather_rows, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ tap_ring, @as(c_int, @intCast(e.tapRows())), @as(c_longlong, @intCast(start)), tr, @as(c_int, @intCast(c.n_taps * c.hidden)), d.taps_in });
-            } else try e.run(d.fns.gather_taps, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ tap_ring, @as(c_int, @intCast(e.tapRows())), @as(c_longlong, @intCast(start)), @as(c_int, @intCast(c.n_taps * c.hidden)), d.taps_in });
-            try d.proj(d.w.fc, d.taps_in, d.th, rows);
-            try d.norm(d.th, d.w.hidden_norm, d.thn, rows);
-            for (d.w.layers, 0..) |l, i| {
-                if (e.affine.pdl) {
-                    try d.projManySums(&.{ l.k, l.v }, d.thn, &.{ d.kabs, d.vabs }, rows, false);
-                    try d.normRope(d.kabs, l.k_norm, d.kn, rows, c.kv_heads, start);
-                } else {
-                    try d.projAgain(l.k, d.thn, d.kabs, rows);
-                    try d.normRope(d.kabs, l.k_norm, d.kn, rows, c.kv_heads, start);
-                    try d.projAgain(l.v, d.thn, d.vabs, rows);
-                }
-                try e.run(d.fns.ring_put, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ d.kn, d.vabs, d.ringK(ctx, i), d.ringV(ctx, i), @as(c_int, @intCast(c.kvWidth())), @as(c_longlong, @intCast(start)), @as(c_int, @intCast(c.ringRows())) });
-            }
+            if (!try graphs.absorb(d, ctx, tap_ring, start, rows, rows_, prompt)) try graphs.absorbRows(d, ctx, tap_ring, start, rows, rows_);
             start += rows;
             n -= rows;
             ctx.end = start;
         }
-        if (ctx.end > c.window and ctx.begin < ctx.end - c.window) ctx.begin = ctx.end - c.window;
+        absorbs.close(d, ctx);
     }
 
     /// A warmup or standalone hold goes through the same batched frame as shared lane holds.
@@ -393,6 +366,12 @@ pub const Draft = struct {
         const per = if (d.c.kind == .dspine) d.c.topk * d.c.topk * 4 else d.c.rank * 2; // a table row, or a projected row
         return .{ .table = d.c.kind == .dspine, .words = d.staged.bytes[words_at + base * lp_words * 4 ..][0 .. rows * lp_words * 4], .projected = d.staged.bytes[hp_at + base * per ..][0 .. rows * per], .topk = d.c.topk, .rank = d.c.rank, .predecessor = d.w.predecessor, .successor = d.w.successor, .sampling = d.drawn.sampling, .position = d.drawn.position };
     }
+    pub fn traceCandidates(d: *Draft, ctx: *const Ctx) tree.Candidates {
+        const saved = d.selection_base;
+        d.selection_base = ctx.trace_base;
+        defer d.selection_base = saved;
+        return d.candidates(d.c.block - 1);
+    }
 
     pub fn select(d: *Draft, ctx: *Ctx, pending: u32, rows: usize) void {
         tree.chain(d.candidates(rows), pending, ctx.held[0..rows]);
@@ -405,7 +384,10 @@ pub const Draft = struct {
     }
 
     pub fn selectHold(d: *Draft, ctx: *Ctx, it: dr.Hold) !void {
-        const rows = d.c.block - 1;
+        return d.selectHoldRows(ctx, it, d.c.block - 1);
+    }
+
+    pub fn selectHoldRows(d: *Draft, ctx: *Ctx, it: dr.Hold, rows: usize) !void {
         ctx.grown = 0;
         // a sampled hold's candidates ranked as its target draw ranks them (its seed, each draft's position)
         d.drawn = .{ .sampling = it.sampling, .position = it.position };
@@ -415,7 +397,8 @@ pub const Draft = struct {
         if (limit > 0) {
             // the whole budget whenever drafts are asked: the block's forward costs the same at any depth
             const n = if (it.depth == 0) 0 else limit;
-            ctx.grown = tree.grow(d.candidates(rows), it.pending, rows, n, &ctx.held, &ctx.parents, &ctx.own);
+            const capture: ?*tree.GrowTrace = if (d.trace == null or d.trace.?.captures.len == 0) null else &d.trace.?.captures[ctx.trace_base / (d.c.block - 1)];
+            ctx.grown = tree.growTraced(d.candidates(rows), it.pending, rows, n, &ctx.held, &ctx.parents, &ctx.own, capture);
             ctx.held_n = ctx.grown;
         } else {
             d.select(ctx, it.pending, rows);
@@ -424,9 +407,9 @@ pub const Draft = struct {
     }
 
     // the Drafter contract
-
+    pub const drafter_vtable: dr.Drafter.VTable = .{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn, .tree = treeFn, .chances = chancesFn };
     pub fn drafter(d: *Draft) dr.Drafter {
-        return .{ .kind = if (d.c.kind == .dspine) "DSpine" else "DFlash2", .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn, .tree = treeFn, .chances = chancesFn } };
+        return @import("cuda_prefill_trace.zig").wrapDrafter(d, .{ .kind = if (d.c.kind == .dspine) "DSpine" else "DFlash2", .ptr = d, .vtable = &drafter_vtable });
     }
 
     fn cast(p: *anyopaque) *Draft {
@@ -441,7 +424,7 @@ pub const Draft = struct {
     fn factsFn(p: *anyopaque) dr.Facts {
         const d = cast(p);
         // TF_NO_TREES=1: chains only (for comparing)
-        return .{ .fixed_block = d.c.kind == .dflash2, .depth = @intCast(d.c.block - 1), .step_ms = d.step_ms, .prior = &draft_prior.prior, .plain_guard = true, .batched = true, .stream_bytes = d.c.ringBytes() + d.target_taps + d.scratch_one, .trees = !(platform.environment.read(bool, "TF_NO_TREES", false) catch false), .window_costs = d.costs[0..d.n_costs], .lane_costs = d.costs[0..d.n_costs], .copy_match = factsCopyMatch(d), .tree_nodes = @intCast(if (d.c.block == 16) d.tree_nodes else 0) };
+        return .{ .fixed_block = d.c.kind == .dflash2, .depth = @intCast(d.c.block - 1), .step_ms = d.step_ms, .prior = &draft_prior.prior, .plain_guard = true, .batched = true, .draft_kv = .{ .bytes = d.c.ringBytes(), .dtype = .bf16 }, .stream_bytes = d.c.ringBytes() + d.target_taps + d.scratch_one, .trees = !(platform.environment.read(bool, "TF_NO_TREES", false) catch false), .window_costs = d.costs[0..d.n_costs], .lane_costs = d.costs[0..d.n_costs], .copy_match = factsCopyMatch(d), .tree_nodes = @intCast(if (d.c.block == 16) d.tree_nodes else 0) };
     }
 
     fn openFn(p: *anyopaque, s: *Stream) anyerror!void {
@@ -455,7 +438,7 @@ pub const Draft = struct {
         };
         const ctx = d.pool.pop() orelse try d.create();
         errdefer d.pool.append(d.gpa, ctx) catch d.drop(ctx);
-        ctx.* = .{ .ring = ctx.ring };
+        ctx.* = .{ .ring = ctx.ring, .trace_snapshot = ctx.trace_snapshot };
         try d.streams.put(d.gpa, s, ctx);
     }
 
@@ -463,21 +446,7 @@ pub const Draft = struct {
         const d = cast(p);
         const t0 = std.Io.Clock.awake.now(d.io);
         defer timing("absorb", d.io, t0);
-        for (items) |it| {
-            const ctx = d.streams.get(it.stream) orelse return error.UnknownStream;
-            if (it.features.space != .device or it.features.dtype != .bf16) return error.UnsupportedFeatures;
-            if (it.offered > 0 and ctx.grown > 0) {
-                var prefix: [engine.most_window]u32 = undefined;
-                for (prefix[0..@min(it.follow.len, prefix.len)], 0..) |*x, i| x.* = @intCast(i);
-                const kept = it.rows orelse prefix[0..@min(it.follow.len, prefix.len)];
-                d.landing.observeTree(it.stream.sampling != null, ctx.parents[0..ctx.grown], ctx.own[0..ctx.grown], it.offered, kept);
-            }
-            ctx.grown = 0;
-            // the target's features: its ring, `offset` the first row's position (cuda_native.zig's featuresFn)
-            if (it.rows) |rs| {
-                try d.absorb(ctx, it.features.buffer, it.features.offset, rs.len, rs, it.prompt);
-            } else try d.absorb(ctx, it.features.buffer, it.features.offset, it.features.rows, null, it.prompt);
-        }
+        return absorbs.run(d, items); // each stream's, or with TF_Q35_DFLASH_ABSORB_BATCH one pass for the round
     }
 
     fn holdFn(p: *anyopaque, items: []const dr.Hold) anyerror!void {
@@ -491,7 +460,19 @@ pub const Draft = struct {
             ctx.* = d.streams.get(it.stream) orelse return error.UnknownStream;
             frame.scan(ctx.*, it.tokens);
         }
-        try d.forward(items, contexts[0..items.len]);
+        // a hold lands whole or not at all: any failed frame clears every context's drafts
+        errdefer frame.clearDrafts(contexts[0..items.len]);
+        const split = d.c.kind == .dflash2 and frame.rowLimited(d.e.head); // only the ModelOpt head is row-limited
+        var at: usize = 0;
+        while (at < items.len) {
+            const n = frame.frameLen(items.len, at, d.c.block, d.frame_streams, split);
+            const held = items[at..][0..n];
+            const frame_contexts = contexts[at..][0..n];
+            if (d.trace) |t| if (d.c.kind == .dflash2) frame.traceStart(t, frame_contexts, d.c.block);
+            try d.forward(held, frame_contexts);
+            if (d.trace) |t| if (d.c.kind == .dflash2) frame.traceSave(d, t, held, frame_contexts);
+            at += n;
+        }
     }
 
     fn heldFn(p: *anyopaque, streams: []const *Stream, out: []const []u32) anyerror!void {
@@ -525,76 +506,20 @@ pub const Draft = struct {
     fn releaseFn(p: *anyopaque, s: *Stream) void {
         const d = cast(p);
         if (d.streams.fetchRemove(s)) |kv| {
-            if (kv.value.ring.borrowed) return d.gpa.destroy(kv.value); // its lane's run goes back with the lane
+            if (kv.value.ring.borrowed) return d.drop(kv.value); // its lane's run goes back with the lane
             d.pool.append(d.gpa, kv.value) catch d.drop(kv.value);
         }
     }
 };
 
-/// The dense 27B's copy match beside DSpine; DFlash2 keeps long_match (see the commit for the measurements).
-pub const copy_match_beside_dspine = 12;
-
-/// The copy match beside a drafter: the dense 27B leaves short copies to its drafts, others keep the target's (0).
-pub fn copyMatch(g: anytype, kind: Config.Kind) i64 {
-    if (!@import("cuda_geometry.zig").dense27(g)) return 0;
-    return switch (kind) {
-        .dflash2 => lanes.windows.long_match,
-        .dspine => copy_match_beside_dspine,
-    };
-}
-
-/// The copy match a loaded drafter reports in its facts: its target's geometry and its own kind.
-pub fn factsCopyMatch(d: anytype) i64 {
-    return copyMatch(d.e.g, d.c.kind);
-}
-
-/// TF_TIMING=1: each call's wall time on stderr.
-pub fn timing(what: []const u8, io: std.Io, t0: std.Io.Timestamp) void {
-    if (!(platform.environment.read(bool, "TF_TIMING", false) catch false)) return;
-    const now = std.Io.Clock.awake.now(io);
-    const ns: f64 = @floatFromInt(t0.durationTo(now).toNanoseconds());
-    const at: f64 = @floatFromInt(@mod(now.toNanoseconds(), 1_000_000_000_000));
-    std.debug.print("[timing] {s} {d:.2} ms at {d:.1}\n", .{ what, ns / 1e6, at / 1e6 });
-}
+pub const copy_match_beside_dspine = support.copy_match_beside_dspine;
+pub const copyMatch = support.copyMatch;
+pub const factsCopyMatch = support.factsCopyMatch;
+pub const timing = support.timing;
 
 test {
-    _ = tree;
-    _ = @import("cuda_draft_copy_test.zig");
-}
-
-test "a drafter config with a zero divisor is refused, and any admitted rank's selector rows fit the staging area" {
-    const gpa = std.testing.allocator;
-    const target: engine.Geometry = .{ .hidden = 5120, .intermediate = 17408, .layers = 64, .vocab = 248320, .k_heads = 16, .v_heads = 48, .q_heads = 24, .kv_heads = 4, .eps = 1e-6, .tied = false, .context = 262144, .linear = @splat(false) };
-    const text =
-        \\{"dflash_config":{"block_size":8,"conv_group_size":16,"conv_kernel_size":2,"mask_token_id":248070,"selector_rank":256,
-        \\ "selector_top_k":16,"target_layer_ids":[5,19,33,47,61]},"head_dim":128,"hidden_size":5120,"intermediate_size":17408,
-        \\ "num_attention_heads":32,"num_hidden_layers":5,"num_key_value_heads":8,"rms_norm_eps":1e-06,
-        \\ "rope_parameters":{"rope_theta":10000000},"sliding_window":2048,"vocab_size":248320,"use_sliding_window":true,
-        \\ "layer_types":["sliding_attention","sliding_attention","sliding_attention","sliding_attention","sliding_attention"]}
-    ;
-    try std.testing.expectEqual(@as(usize, 256), (try Config.parse(gpa, text, target)).rank);
-    for ([_][2][]const u8{ .{ "\"conv_group_size\":16", "\"conv_group_size\":0" }, .{ "\"num_key_value_heads\":8", "\"num_key_value_heads\":0" } }) |r| {
-        const bad = try std.mem.replaceOwned(u8, gpa, text, r[0], r[1]);
-        defer gpa.free(bad);
-        try std.testing.expectError(error.BadDraftConfig, Config.parse(gpa, bad, target));
-    }
-    // the kernels rope with theta alone: a scaled rope is refused, an explicit default one is read
-    for ([_][2][]const u8{ .{ "{\"rope_theta\"", "{\"rope_type\":\"yarn\",\"factor\":4.0,\"rope_theta\"" }, .{ "{\"rope_theta\"", "{\"type\":\"yarn\",\"rope_theta\"" }, .{ "\"sliding_window\"", "\"rope_scaling\":{\"type\":\"yarn\"},\"sliding_window\"" } }) |r| {
-        const scaled = try std.mem.replaceOwned(u8, gpa, text, r[0], r[1]);
-        defer gpa.free(scaled);
-        try std.testing.expectError(error.UnsupportedDraftConfig, Config.parse(gpa, scaled, target));
-    }
-    const plain = try std.mem.replaceOwned(u8, gpa, text, "{\"rope_theta\"", "{\"rope_type\":\"default\",\"rope_theta\"");
-    defer gpa.free(plain);
-    try std.testing.expectEqual(@as(usize, 256), (try Config.parse(gpa, plain, target)).rank);
-    const wide = try std.mem.replaceOwned(u8, gpa, text, "\"selector_rank\":256", "\"selector_rank\":1024");
-    defer gpa.free(wide);
-    const c = try Config.parse(gpa, wide, target);
-    try std.testing.expect(Draft.stagedLen(c.rank) >= Draft.hp_at + (c.block - 1) * c.rank * 2);
-}
-
-test "TF_TIMING: the platform parses unset, valid and malformed text" {
-    try std.testing.expectEqual(@as(?u64, null), try platform.environment.parse("TF_TIMING", null));
-    try std.testing.expectEqual(@as(?u64, 1), try platform.environment.parse("TF_TIMING", "1"));
-    try std.testing.expectError(error.InvalidEnvironment, platform.environment.parse("TF_TIMING", "on"));
+    _ = @import("cuda_draft_support.zig");
+    _ = @import("cuda_draft_head_test.zig");
+    _ = frame;
+    _ = graphs;
 }

@@ -9,6 +9,12 @@ pub const Size = real.Size;
 pub const DispatchType = real.DispatchType;
 pub const Pipeline = struct {
     id: real.objc.Id,
+    pub fn init(_: Device, _: Library, _: []const u8, _: bool) !@This() {
+        return .{ .id = @ptrFromInt(1) };
+    }
+    pub fn initOptional(_: Device, _: Library, _: []const u8, _: bool) !@This() {
+        return .{ .id = @ptrFromInt(1) };
+    }
     pub fn deinit(_: @This()) void {}
     pub fn simdWidth(_: @This()) usize {
         return 32;
@@ -17,8 +23,24 @@ pub const Pipeline = struct {
         return 1024;
     }
 };
-pub const Library = real.Library;
-pub const CompileOptions = real.CompileOptions;
+pub const Library = struct {
+    id: real.objc.Id = @ptrFromInt(1),
+    pub fn fromFile(_: Device, _: []const u8) !@This() {
+        return .{};
+    }
+    pub fn fromBytes(_: Device, _: []const u8) !@This() {
+        return .{};
+    }
+    pub fn fromSource(_: Device, _: []const u8, _: CompileOptions) !@This() {
+        return .{};
+    }
+    pub fn deinit(_: @This()) void {}
+};
+pub const CompileOptions = struct {
+    pub fn mlx() @This() {
+        return .{};
+    }
+};
 pub const Event = real.Event;
 pub const SharedEvent = struct {
     pub fn value(_: @This()) u64 {
@@ -145,6 +167,9 @@ pub const Device = struct {
     pub fn maxWorkingSet(_: Device) usize {
         return 256 * ResidencySet.GiB;
     }
+    pub fn tensorUnits(_: Device) bool {
+        return false;
+    }
     pub fn allocated(d: Device) usize {
         var bytes: usize = 0;
         for (d.record.allocations.items) |p| if (p.alive) {
@@ -240,6 +265,9 @@ pub const CommandBuffer = struct {
     pub fn gpuEnd(_: CommandBuffer) f64 {
         return 0;
     }
+    pub fn gpuTimes(_: CommandBuffer) ?[2]f64 {
+        return .{ 0, 0 };
+    }
     pub fn gpuSeconds(_: CommandBuffer) f64 {
         return 0;
     }
@@ -277,5 +305,7 @@ pub const ComputeEncoder = struct {
     pub fn dispatchGroups(_: @This(), _: Size, _: Size) void {}
     pub fn dispatchIndirect(_: @This(), _: Buffer, _: usize, _: Size) void {}
     pub fn barrier(_: @This()) void {}
+    pub fn updateFence(_: @This(), _: objc.Id) void {}
+    pub fn waitForFence(_: @This(), _: objc.Id) void {}
     pub fn end(_: @This()) void {}
 };

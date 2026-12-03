@@ -53,6 +53,7 @@ pub const Options = struct {
 };
 
 pub const Metal = struct {
+    pub const countUsage = @import("metal_usage.zig").chunk;
     gpa: std.mem.Allocator,
     m: *Model,
     o: Options,
@@ -78,6 +79,7 @@ pub const Metal = struct {
     last_ms: f64 = 0, // and of the last one
     masks: ?Masks = null, // structured output's bits (grammar.zig), made at the first structured request
     living: ?@import("adapters.zig").Sites = null, // the saved lessons' gated blocks, until a learner takes them
+    usage_enabled: bool = false,
     trace: bool = false, // TF_SLIDE_TRACE: each reply's lesson scores logged (dev)
     coop_split: bool = true, // TF_COOP_SPLIT as forward.zig resolves it at load: in, out and eh K slices a threadgroup
     residency: ?mtl.ResidencySet.Follow = null,
@@ -351,7 +353,8 @@ pub const Metal = struct {
             fills: []const Fill,
             first: u64,
             fn encode(j: @This(), b: *Metal, e: *fwd.Enc) !void {
-                const f = b.forward();
+                var f = b.forward();
+                f.serial_attention = @import("decode_attention.zig").enabled(b.m.device.tensorUnits(), b.m.config.bolt);
                 for (j.segs, j.fills) |g, x| {
                     const win = g.cache.windows[g.cache.wcur];
                     f.copyIds(e, b.tokens, slot(x.stage), win, 0, 1);

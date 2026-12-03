@@ -8,6 +8,7 @@ import { WorkspaceMutationGuard } from '../host/workspace-mutation-guard'
 import { type ThreadRuntime } from '../host/thread-runtime'
 import { sendToRenderer } from '../host/renderer-events'
 import { createEngineRuntime, engineService, engineRuntimes } from '../host/engine-runtime'
+import { registerRequestLogView } from '../host/request-log-ipc'
 import { registerEngineRuntimeIpc } from '../host/ipc/engine-runtime-ipc'
 import { registerEngineIpc } from '../host/ipc/engine-ipc'
 import { registerModelBenchmarkIpc } from '../host/ipc/model-benchmark-ipc'
@@ -44,6 +45,7 @@ export function initializeApplicationDevices(deps: ApplicationDeviceDeps) {
   }
   registerEngineRuntimeIpc(engineRuntimes, { assertIdle: assertCanBenchmark, reserve: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['engine:local'] }) })
   registerModelBenchmarkIpc(engineService, { assertCanBenchmark, reserveOperation: () => workspaceMutationGuard.reserveStart({ workspaceKeys: ['engine:local'] }) })
+  registerRequestLogView({ defaultPath: () => engineService()?.requestLogPath() })
   registerEngineIpc(engineService, {
     assertCanCompare: () => {
       requireSecurityRole('operator', 'compare two local models')

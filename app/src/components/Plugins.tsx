@@ -13,9 +13,10 @@ import { api } from '../lib/ipc'
 import { useStore, requestConnectorSetup } from '../lib/store'
 import { CONNECTOR_CATALOG, CONNECTOR_SETUP_IDS } from '../../shared/connector-catalog'
 import { WebhooksPanel } from './WebhooksPanel'
+import { McpHttpFields, McpTransportPicker, mcpTransportPayload } from './McpHttpServers'
 import type { AssistantControlSnapshot, CapabilityHealthState, ConnectorDefinition, ConnectorStatus, LocalScriptCapability, McpServerConfig, McpServerStatus, McpSnapshot, PackagedPluginCapability, WebhookSnapshot } from '../lib/types'
 import { BUILTIN_CAPABILITIES, type BuiltInCapability } from '../lib/capabilities'
-import { executableEvidence, formatMcpArguments, matchesPluginSearch, parseMcpArguments, pluginRegistrationEnabled } from '../lib/plugin-library'
+import { executableEvidence, formatMcpArguments, matchesPluginSearch, pluginRegistrationEnabled } from '../lib/plugin-library'
 
 const CONNECTORS = CONNECTOR_SETUP_IDS.map((id) => {  return (({ id, name: CONNECTOR_CATALOG[id].name, tag: CONNECTOR_CATALOG[id].tag, desc: CONNECTOR_CATALOG[id].description })) })
 
@@ -322,7 +323,7 @@ export function Plugins() {
   const builtins = BUILTIN_CAPABILITIES.filter((item) => matchesPluginSearch(query, item.name, item.description, item.mention))
   const installed = executableTrustItems.filter((item) => matchesPluginSearch(query, item.name, item.description, item.kind, ...item.tools))
   const connectors = CONNECTORS.filter((item) => matchesPluginSearch(query, item.name, item.desc, item.tag))
-  const servers = mcp?.servers.filter((item) => matchesPluginSearch(query, item.name, item.command, ...item.args)) ?? []
+  const servers = mcp?.servers.filter((item) => matchesPluginSearch(query, item.name, item.url || '', item.command, ...item.args)) ?? []
 
   const refreshLibrary = async () => {
     const id = ++refreshId.current
@@ -398,9 +399,8 @@ export function Plugins() {
       const payload: Partial<McpServerConfig> = {
         id: mcpDraft.id,
         name: mcpDraft.name?.trim() || 'MCP server',
-        transport: 'stdio',
+        ...mcpTransportPayload(mcpDraft),
         command: mcpDraft.command?.trim() || '',
-        args: parseMcpArguments(mcpDraft.argsText || ''),
         cwd: mcpDraft.cwd?.trim() || null,
         launchMode: mcpDraft.launchMode === 'docker_gateway' ? 'docker_gateway' : 'direct',
         dockerGateway: mcpDraft.launchMode === 'docker_gateway'
@@ -538,17 +538,17 @@ export function Plugins() {
             <div className="mb-3 flex items-center justify-between">
               <div>
                 <div className="text-[13px] font-medium text-ink">{mcpDraft.id ? tx("Edit MCP server") : tx("New MCP server")}</div>
-                <div className="text-[13px] text-ink-2">{tx("Stdio transport; environment secrets stay in the main process.")}</div>
+                <div className="text-[13px] text-ink-2">{tx("Connect a local process or a Streamable HTTP endpoint.")}</div>
               </div>
               <Button variant="ghost" size="sm" disabled={!!mcpBusy} onClick={() => setMcpDraft(null)}>{tx("Cancel")}</Button>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <McpTransportPicker draft={mcpDraft} set={setMcpDraft} /><div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Labeled label={tx("Name")}><Input value={mcpDraft.name || ''} onChange={(e) => setMcpDraft({ ...mcpDraft, name: e.target.value })} placeholder={tx("Filesystem")} /></Labeled>
-              <Labeled label={tx("Command")}><Input value={mcpDraft.command || ''} onChange={(e) => setMcpDraft({ ...mcpDraft, command: e.target.value })} placeholder={tx("npx")} spellCheck={false} /></Labeled>
-              <Labeled label={tx("Arguments")}><Input value={mcpDraft.argsText || ''} onChange={(e) => setMcpDraft({ ...mcpDraft, argsText: e.target.value })} placeholder="-y @modelcontextprotocol/server-filesystem ~/Projects" spellCheck={false} /></Labeled>
-              <Labeled label={tx("Working directory")}><Input value={mcpDraft.cwd || ''} onChange={(e) => setMcpDraft({ ...mcpDraft, cwd: e.target.value })} placeholder={tx("optional")} spellCheck={false} /></Labeled>
+              {mcpDraft.transport !== 'streamable_http' && <Labeled label={tx("Command")}><Input value={mcpDraft.command || ''} onChange={(e) => setMcpDraft({ ...mcpDraft, command: e.target.value })} placeholder={tx("npx")} spellCheck={false} /></Labeled>}
+              {mcpDraft.transport !== 'streamable_http' && <Labeled label={tx("Arguments")}><Input value={mcpDraft.argsText || ''} onChange={(e) => setMcpDraft({ ...mcpDraft, argsText: e.target.value })} placeholder="-y @modelcontextprotocol/server-filesystem ~/Projects" spellCheck={false} /></Labeled>}
+              {mcpDraft.transport !== 'streamable_http' && <Labeled label={tx("Working directory")}><Input value={mcpDraft.cwd || ''} onChange={(e) => setMcpDraft({ ...mcpDraft, cwd: e.target.value })} placeholder={tx("optional")} spellCheck={false} /></Labeled>}
             </div>
-            <div className="mt-3 rounded-xl border border-line bg-card-2 p-3">
+            {mcpDraft.transport === 'streamable_http' ? <McpHttpFields draft={mcpDraft} change={(patch) => setMcpDraft({ ...mcpDraft, ...patch })} /> : <div className="mt-3 rounded-xl border border-line bg-card-2 p-3">
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <span className="text-[13px] font-medium text-ink-2">{tx("Launch mode")}</span>
                 <button onClick={() => setMcpDraft({ ...mcpDraft, launchMode: 'direct', dockerGateway: null })} className={clsx('rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors', (mcpDraft.launchMode ?? 'direct') !== 'docker_gateway' ? 'bg-accent text-accent-ink' : 'bg-ink-5 text-ink-2 hover:text-ink')}>{tx("Direct")}</button>
@@ -568,7 +568,7 @@ export function Plugins() {
                   <SwitchRow label={tx("Read-only rootfs")} checked={mcpDraft.dockerGateway?.readOnlyRootfs !== false} onChange={(readOnlyRootfs) => setMcpDraft({ ...mcpDraft, dockerGateway: { ...(mcpDraft.dockerGateway ?? { image: '', network: 'none', mounts: [], envAllowlist: [] }), readOnlyRootfs } })} />
                 </div>
               )}
-            </div>
+            </div>}
             <div className="mt-3 flex flex-wrap items-center gap-4">
               <SwitchRow label={tx("Enabled")} checked={mcpDraft.enabled ?? true} onChange={(enabled) => setMcpDraft({ ...mcpDraft, enabled })} />
               <SwitchRow label={tx("Auto-connect")} checked={mcpDraft.autoConnect ?? false} onChange={(autoConnect) => setMcpDraft({ ...mcpDraft, autoConnect })} />
@@ -577,7 +577,7 @@ export function Plugins() {
                 <button onClick={() => setMcpDraft({ ...mcpDraft, approvalMode: 'ask' })} className={clsx('rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors', (mcpDraft.approvalMode ?? 'ask') === 'ask' ? 'bg-accent text-accent-ink' : 'bg-ink-5 text-ink-2 hover:text-ink')}>{tx("Ask")}</button>
                 <button onClick={() => setMcpDraft({ ...mcpDraft, approvalMode: 'trusted' })} className={clsx('rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors', mcpDraft.approvalMode === 'trusted' ? 'bg-accent text-accent-ink' : 'bg-ink-5 text-ink-2 hover:text-ink')}>{tx("Trusted")}</button>
               </div>
-              <Button variant="primary" size="sm" icon="check" onClick={saveMcpDraft} disabled={!!mcpBusy || !mcpDraft.command?.trim() || (mcpDraft.launchMode === 'docker_gateway' && !mcpDraft.dockerGateway?.image?.trim())}>{mcpBusy === 'save' ? tx("Saving") : tx("Save server")}</Button>
+              <Button variant="primary" size="sm" icon="check" onClick={saveMcpDraft} disabled={!!mcpBusy || (mcpDraft.transport === 'streamable_http' ? !mcpDraft.url?.trim() : !mcpDraft.command?.trim() || (mcpDraft.launchMode === 'docker_gateway' && !mcpDraft.dockerGateway?.image?.trim()))}>{mcpBusy === 'save' ? tx("Saving") : tx("Save server")}</Button>
             </div>
           </fieldset>
         )}
@@ -597,7 +597,7 @@ export function Plugins() {
                         {server.launchMode === 'docker_gateway' && <span className="rounded-md bg-ink-5 px-1.5 py-0.5 text-[12px] font-medium text-ink-2">{tx("docker gateway")}</span>}
                         {server.approvalMode === 'trusted' && <span className="rounded-md bg-accent-soft px-1.5 py-0.5 text-[12px] font-medium text-accent">{tx("trusted")}</span>}
                       </div>
-                      <div className="mt-1 truncate font-mono text-[13px] text-ink-2">{server.command} {server.args.join(' ')}</div>
+                      <div className="mt-1 truncate font-mono text-[13px] text-ink-2">{server.transport === 'streamable_http' ? server.url : `${server.command} ${server.args.join(' ')}`}</div>
                       {server.runtime.lastError && <div className="mt-1 text-[13px] text-danger">{<OriginalDiagnostic>{server.runtime.lastError}</OriginalDiagnostic>}</div>}
                     </div>
                     <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
@@ -643,7 +643,7 @@ export function Plugins() {
           <div className="mt-3 flex flex-col items-center justify-center rounded-xl border border-dashed border-line py-10 text-center">
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-ink-5 text-ink-2"><Icon name="grid" size={20} /></span>
             <div className="mt-2.5 text-[13px] font-medium text-ink-2">{query.trim() ? tx("No MCP servers match") : tx("No MCP servers yet")}</div>
-            <div className="mt-0.5 max-w-[340px] text-[13px] text-ink-2">{query.trim() ? tx("Try another server name or clear your search.") : tx("Add a stdio server to make external tools available to Chat and Code runs.")}</div>
+            <div className="mt-0.5 max-w-[340px] text-[13px] text-ink-2">{query.trim() ? tx("Try another server name or clear your search.") : tx("Add a local or HTTP MCP server to make tools available to Chat and Code runs.")}</div>
           </div>
         )}
         <h2 className="mt-7 text-[14px] font-medium text-ink">{tx("Runtime status")}</h2>

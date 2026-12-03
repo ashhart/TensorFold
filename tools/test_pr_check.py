@@ -1,10 +1,15 @@
 """Planted contributor failures stay errors; advisories never turn a clean check red."""
 from collections import Counter
+import os
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import patch
 import pr_check as pc
+
+CYCLES = dict(cycle_base=0, cycle_head=0, new_cycle=0, closing_cycle=0, removed_cycle=0, unresolved=0,
+              family_base=0, family_head=0, new_family=0, removed_family=0, allowed_family=0)
 
 
 class ContributorChecks(unittest.TestCase):
@@ -46,7 +51,7 @@ class ContributorChecks(unittest.TestCase):
         found = [f for name, text in examples for f in pc.private_additions(name, [(1, text)])]
         self.assertEqual(len(found), 4)
         self.assertTrue(all(level == 'WARN' for level, _ in found))
-        counts = dict(merge_base='base', changed_files=4, lean_base=0, lean_head=0, new_lean=0)
+        counts = dict(merge_base='base', changed_files=4, lean_base=0, lean_head=0, new_lean=0, **CYCLES)
         with patch.object(pc, 'check', return_value=(found, counts)):
             self.assertEqual(pc.main([]), 0)
 
@@ -76,6 +81,14 @@ class ContributorChecks(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0][0], 'ERROR')
         self.assertIn('block comment', found[0][1])
+
+    def test_the_current_cycle_checker_runs_on_both_trees(self):
+        root, a, b = Path(__file__).parents[1], {'zig/src/a/a.zig': '@import("b")'}, {'zig/src/b/b.zig': '@import("a")'}
+        found, counts = pc.import_cycles(root, {**a, 'zig/src/b/b.zig': ''}, {**a, **b})
+        self.assertEqual([level for level, _ in found], ['ERROR', 'ERROR'])
+        self.assertEqual(counts['new_cycle'], 2)
+        found, counts = pc.import_cycles(root, {**a, **b}, {**a, 'zig/src/b/b.zig': ''})
+        self.assertEqual((found, counts['removed_cycle']), ([], 2))
 
     def test_duplicate_lean_findings_count_and_line_moves_do_not(self):
         a = Counter({('zig/a.zig', 'block comment'): 1})
@@ -109,15 +122,35 @@ class ContributorChecks(unittest.TestCase):
         with patch.object(pc, 'git', git), patch.object(pc, 'merge_base', return_value='base'), \
              patch.object(pc, 'base_text', return_value={'zig/deleted.zig': 'x'}), \
              patch.object(pc, 'worktree_text', return_value=current), patch.object(pc.runpy, 'run_path', return_value={}), \
-             patch.object(pc, 'lean_counts', return_value=Counter()):
+             patch.object(pc, 'lean_counts', return_value=Counter()), \
+             patch.object(pc, 'import_cycles', return_value=([], CYCLES)):
             found, counts = pc.check(root)
         self.assertEqual(counts['changed_files'], len(names))
         self.assertTrue(any('600 lines' in m for _, m in found))
         self.assertTrue(any('patch path' in m for _, m in found))
         self.assertTrue(any(level == 'WARN' and 'new.md' in m for level, m in found))
 
+    def test_unchanged_tracked_text_comes_from_base_and_everything_else_from_disk(self):
+        disk = {'zig/same.zig': 'disk', 'zig/changed.zig': 'new', 'zig/new.zig': 'untracked', 'zig/assumed.zig': 'edited',
+                'zig/skipped.zig': 'edited', 'zig/gone.zig': 'x', 'zig/crlf.zig': 'a\r\nb'}
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, env, clear=True):
+            root = Path(folder)
+            pc.git(root, 'init', '-q')
+            (root / 'zig').mkdir()
+            for name, text in disk.items():
+                (root / name).write_bytes(text.encode())
+            pc.git(root, 'add', '--', *sorted(set(disk) - {'zig/new.zig'}))
+            pc.git(root, 'update-index', '--assume-unchanged', 'zig/assumed.zig')
+            pc.git(root, 'update-index', '--skip-worktree', 'zig/skipped.zig')
+            (root / 'zig/gone.zig').unlink()
+            base = {**{name: 'base' for name in disk if name != 'zig/new.zig'}, 'zig/crlf.zig': 'a\r\nb'}
+            found = pc.worktree_text(root, {'zig/changed.zig', 'zig/new.zig'}, base)
+        self.assertEqual(found, {'zig/same.zig': 'base', 'zig/changed.zig': 'new', 'zig/new.zig': 'untracked',
+                                 'zig/assumed.zig': 'edited', 'zig/skipped.zig': 'edited', 'zig/crlf.zig': 'a\nb'})
+
     def test_advisories_exit_zero_errors_exit_one_and_incomplete_exit_two(self):
-        counts = dict(merge_base='base', changed_files=1, lean_base=1, lean_head=1, new_lean=0)
+        counts = dict(merge_base='base', changed_files=1, lean_base=1, lean_head=1, new_lean=0, **CYCLES)
         for level, expected in [('WARN', 0), ('ERROR', 1)]:
             with patch.object(pc, 'check', return_value=([(level, 'planted')], counts)):
                 self.assertEqual(pc.main([]), expected)

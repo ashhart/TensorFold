@@ -1,5 +1,6 @@
 //! The serve child's life with a shell stand-in: ready, exit, timeout, stubborn child, lock, Ctrl-C.
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("sys");
 const cli = @import("cli.zig");
 const server = @import("benchmark_server.zig");
@@ -7,7 +8,7 @@ const stop = @import("benchmark_stop.zig");
 const fake = @import("benchmark_fake.zig");
 const posix = std.posix;
 
-const plan: server.Plan = .{ .exe = "/opt/example/tensorfold-native", .dir = "/models/x", .backend = "", .tokens = 256, .context = 4096, .drafter_dir = null, .serial = true };
+pub const plan: server.Plan = .{ .exe = "/opt/example/tensorfold-native", .dir = "/models/x", .backend = "", .tokens = 256, .context = 4096, .drafter_dir = null, .serial = true };
 
 test "the child's flags parse as serve flags and carry none that native serve refuses; adding --tp fails" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -67,13 +68,13 @@ test "the port comes from serve's serving line, whose format serve.zig still pri
     try std.testing.expect(std.mem.indexOf(u8, serve_source, "\"serving {s} on http://{s}:{d}/v1 (") == null);
 }
 
-const Setup = struct {
+pub const Setup = struct {
     a: std.mem.Allocator,
     env: std.process.Environ.Map,
     dir: []const u8,
     bench: []const u8,
 
-    fn init(a: std.mem.Allocator, tmp: *std.testing.TmpDir) !Setup {
+    pub fn init(a: std.mem.Allocator, tmp: *std.testing.TmpDir) !Setup {
         var env: std.process.Environ.Map = .init(a);
         try env.put("PATH", "/usr/bin:/bin");
         const dir = try fake.tmpPath(a, tmp);
@@ -86,7 +87,7 @@ const Setup = struct {
     }
 };
 
-fn healthy(a: std.mem.Allocator, health: []const u8, model_id: []const u8) ![2]fake.Route {
+pub fn healthy(a: std.mem.Allocator, health: []const u8, model_id: []const u8) ![2]fake.Route {
     const models = try std.fmt.allocPrint(a, "{{\"data\": [{{\"id\": \"{s}\"}}]}}", .{model_id});
     return .{
         .{ .method = "GET", .path = "/health", .replies = try a.dupe([]const fake.Write, &.{try fake.jsonReply(a, "200 OK", health)}) },
@@ -94,7 +95,7 @@ fn healthy(a: std.mem.Allocator, health: []const u8, model_id: []const u8) ![2]f
     };
 }
 
-fn serving(a: std.mem.Allocator, port: u16, tail: []const u8) ![]const u8 {
+pub fn serving(a: std.mem.Allocator, port: u16, tail: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "printf '[tensorfold] serving .tensorfold-benchmark at http://127.0.0.1:%s/v1 (x)\\n' {d}; {s}", .{ port, tail });
 }
 
@@ -104,7 +105,7 @@ fn gone(pid: posix.pid_t) bool {
 }
 
 /// Passes when ``start`` gave no child; a child it did give is stopped before the test fails.
-fn none(got: ?server.Managed) !void {
+pub fn none(got: ?server.Managed) !void {
     var m = got orelse return;
     _ = m.stop();
     return error.TestUnexpectedResult;
@@ -183,7 +184,7 @@ test "a child that exits during startup hands back its last log lines, cleaned f
     try std.testing.expect(cut.len == 302 and std.mem.endsWith(u8, cut, "...") and std.unicode.utf8ValidateSlice(cut));
 }
 
-fn lines(want: []const []const u8, got: []const []const u8) !void {
+pub fn lines(want: []const []const u8, got: []const []const u8) !void {
     try std.testing.expectEqual(want.len, got.len);
     for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
 }
@@ -256,6 +257,33 @@ test "a child that ignores SIGTERM is killed and reaped after the grace period" 
     defer _ = m.stop();
     try std.testing.expect(m.stop() == null);
     try std.testing.expect(gone(m.pid));
+}
+
+// A live stand-in for a reused pid proves cleanup after reaping sends no new signal.
+test "an already reaped managed pid is not signaled during later cleanup" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try Setup.init(a, &tmp);
+    const marker = try std.fs.path.join(a, &.{ s.dir, "reused-pid-signaled" });
+    const script = try std.fmt.allocPrint(a, "trap 'printf signaled > {s}; exit 0' TERM; while :; do sleep 0.05; done", .{marker});
+    const child = try std.process.spawn(std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", script }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+    const pid = child.id.?;
+    defer {
+        _ = platform.c.kill(pid, .KILL);
+        var status: c_int = 0;
+        _ = platform.c.waitpid(pid, &status, 0);
+    }
+    const log_path = try std.fs.path.join(a, &.{ s.dir, "reaped-cleanup.log" });
+    const log = try std.Io.Dir.cwd().createFile(std.testing.io, log_path, .{ .exclusive = true, .permissions = .fromMode(0o600) });
+    var m: server.Managed = .{ .io = std.testing.io, .pid = pid, .process = {}, .log = log, .lock = null, .grace_ms = 0, .reaped = true };
+    try std.testing.expect(m.stop() == null);
+    fake.nap(200);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(std.testing.io, marker, .{}));
+    try std.testing.expect(!server.ended(pid));
 }
 
 test "a second benchmark finds the lock busy and spawns nothing" {

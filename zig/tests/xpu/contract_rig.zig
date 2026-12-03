@@ -5,11 +5,12 @@ const ze = @import("ze");
 const core = @import("core");
 const images = @import("xpu_contract_images");
 
-pub const guard = 256;
-const pattern = 0xa5;
+const guarded = @import("contract_guarded.zig");
+
+pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP collectives, gate 5's controls, or gates 1 to 4's.
-pub const Image = enum { glue, tp, decode, attn_upstream, controls, gate };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate };
 
 fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -17,6 +18,7 @@ fn blob(i: Image) []const u8 {
         .tp => &images.tp,
         .decode => &images.decode,
         .attn_upstream => &images.attn_upstream,
+        .merge_upstream => &images.merge_upstream,
         .controls => &images.controls,
         .gate => &images.gate_controls,
     };
@@ -31,6 +33,7 @@ pub const Dev = struct {
     tp: xpu.Module,
     decode: xpu.Module,
     attn_upstream: xpu.Module,
+    merge_upstream: xpu.Module,
     controls: ?xpu.Module, // the driver refuses the whole image when one control asks for more SLM than it has
     controls_err: ?anyerror = null,
     gate: xpu.Module,
@@ -44,6 +47,7 @@ pub const Dev = struct {
         self.tp = try xpu.Module.loadNative(&self.ctx, blob(.tp));
         self.decode = try xpu.Module.loadNative(&self.ctx, blob(.decode));
         self.attn_upstream = try xpu.Module.loadNative(&self.ctx, blob(.attn_upstream));
+        self.merge_upstream = try xpu.Module.loadNative(&self.ctx, blob(.merge_upstream));
         self.controls = xpu.Module.loadNative(&self.ctx, blob(.controls)) catch |e| blk: {
             self.controls_err = e;
             break :blk null;
@@ -58,6 +62,7 @@ pub const Dev = struct {
         self.glue.unload();
         self.decode.unload();
         self.attn_upstream.unload();
+        self.merge_upstream.unload();
         self.s.deinit();
         self.ctx.deinit();
         self.drv.close();
@@ -69,6 +74,7 @@ pub const Dev = struct {
             .tp => &self.tp,
             .decode => &self.decode,
             .attn_upstream => &self.attn_upstream,
+            .merge_upstream => &self.merge_upstream,
             .controls => if (self.controls) |*m| m else error.ControlsNotBuilt,
             .gate => &self.gate,
         };
@@ -107,126 +113,5 @@ pub fn recordOf(symbol: []const u8) ?core.xpu_records.Record {
     return null;
 }
 
-const Kind = enum { input, output, scratch };
-const Slot = struct { buf: xpu.DeviceBuffer, len: usize, kind: Kind };
-
-/// One call's device buffers on one stream: each payload its own allocation, guarded on both sides.
-pub const Rig = struct {
-    a: std.mem.Allocator,
-    dev: *Dev,
-    slots: std.ArrayList(Slot) = .empty,
-    seen: std.ArrayList(u8) = .empty,
-    outs: std.ArrayList(u8) = .empty,
-    host: std.ArrayList(u8) = .empty,
-
-    pub fn deinit(r: *Rig) void {
-        r.reset();
-        r.slots.deinit(r.a);
-        r.seen.deinit(r.a);
-        r.outs.deinit(r.a);
-        r.host.deinit(r.a);
-    }
-
-    pub fn reset(r: *Rig) void {
-        r.dev.s.synchronize() catch {};
-        for (r.slots.items) |*s| s.buf.free();
-        r.slots.clearRetainingCapacity();
-    }
-
-    fn slot(r: *Rig, data: ?[]const u8, len: usize, fill: u8, kind: Kind) !?*anyopaque {
-        const all = try r.a.alloc(u8, len + 2 * guard);
-        defer r.a.free(all);
-        @memset(all, pattern);
-        if (data) |d| @memcpy(all[guard..][0..len], d) else @memset(all[guard..][0..len], fill);
-        var buf = try xpu.DeviceBuffer.alloc(&r.dev.ctx, all.len);
-        errdefer buf.free();
-        try buf.upload(r.dev.s, 0, all);
-        try r.slots.append(r.a, .{ .buf = buf, .len = len, .kind = kind });
-        return try buf.at(guard);
-    }
-
-    pub fn input(r: *Rig, data: []const u8) !?*anyopaque {
-        return r.slot(data, data.len, 0, .input);
-    }
-
-    /// An output of `len` bytes, all 0xff: an element no launch writes reads as NaN.
-    pub fn output(r: *Rig, len: usize) !?*anyopaque {
-        return r.slot(null, len, 0xff, .output);
-    }
-
-    /// Working memory between a call's launches: neither an input nor an output.
-    pub fn scratch(r: *Rig, len: usize) !?*anyopaque {
-        return r.slot(null, len, 0, .scratch);
-    }
-
-    fn find(r: *Rig, p: ?*anyopaque) !struct { xpu.DeviceBuffer, usize } {
-        const at = @intFromPtr(p);
-        for (r.slots.items) |s| {
-            const base = @intFromPtr(s.buf.ptr);
-            if (at >= base and at < base + s.buf.len) return .{ s.buf, at - base };
-        }
-        return error.Invalid;
-    }
-
-    /// `len` bytes at a device address of this rig's, downloaded after the stream drains.
-    pub fn bytes(r: *Rig, p: ?*anyopaque, len: usize) ![]u8 {
-        try r.dev.s.synchronize();
-        try r.host.resize(r.a, len);
-        const b, const off = try r.find(p);
-        try b.download(r.dev.s, off, r.host.items);
-        return r.host.items;
-    }
-
-    /// Writes `data` at a device address of this rig's (a run restoring a state it updates in place).
-    pub fn put(r: *Rig, p: ?*anyopaque, data: []const u8) !void {
-        try r.dev.s.synchronize();
-        const b, const off = try r.find(p);
-        try b.upload(r.dev.s, off, data);
-    }
-
-    /// Sets the arguments in order and queues the kernel; the call is waited for.
-    pub fn launch(r: *Rig, k: xpu.Kernel, groups: [3]u32, args: anytype) !void {
-        try xpu.launch.dispatch(k, r.dev.s, groups, args);
-        try r.dev.s.synchronize();
-    }
-
-    fn gather(r: *Rig, kind: Kind, out: *std.ArrayList(u8), whole: bool) ![]const u8 {
-        try r.dev.s.synchronize();
-        out.clearRetainingCapacity();
-        for (r.slots.items) |s| if (s.kind == kind or whole) {
-            const at = out.items.len;
-            const n = if (whole) s.len + 2 * guard else s.len;
-            try out.resize(r.a, at + n);
-            try s.buf.download(r.dev.s, if (whole) 0 else guard, out.items[at..][0..n]);
-        };
-        return out.items;
-    }
-
-    pub fn outputBytes(r: *Rig) ![]const u8 {
-        return r.gather(.output, &r.outs, false);
-    }
-
-    pub fn inputBytes(r: *Rig) ![]const u8 {
-        return r.gather(.input, &r.seen, false);
-    }
-
-    /// Every guard of every buffer still holds its pattern.
-    pub fn intact(r: *Rig) !bool {
-        const all = try r.gather(.input, &r.seen, true);
-        var at: usize = 0;
-        for (r.slots.items) |s| {
-            for (all[at..][0..guard]) |v| if (v != pattern) return false;
-            for (all[at + guard + s.len ..][0..guard]) |v| if (v != pattern) return false;
-            at += s.len + 2 * guard;
-        }
-        return true;
-    }
-
-    /// Each payload is its own allocation, so an overlap means one buffer bound as both input and output.
-    pub fn overlap(r: *Rig) bool {
-        for (r.slots.items, 0..) |s, i| for (r.slots.items[i + 1 ..]) |t| {
-            if (s.buf.ptr == t.buf.ptr and s.kind != t.kind) return true;
-        };
-        return false;
-    }
-};
+/// One call's device buffers on the contract's card.
+pub const Rig = guarded.Rig(Dev);

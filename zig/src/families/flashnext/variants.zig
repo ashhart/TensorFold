@@ -32,22 +32,33 @@ pub fn table(r: *Run, name: []const u8) ![]const u32 {
 
 /// The recorded variant `v` at `consts`, compiled once and kept beside the recorded variants under its own key.
 pub fn patched(r: *Run, v: *Variant, consts: []const Const) !*Variant {
-    var key: std.ArrayList(u8) = .empty;
-    try key.appendSlice(r.arena, v.name);
     const slotted = r.fsr != null and r.fsr.?.pool != null and std.mem.indexOf(u8, v.name, "qa_expert_") != null;
-    if (slotted) try key.appendSlice(r.arena, "|fsr");
     const ix = r.sb_index and std.mem.indexOf(u8, v.name, "qa_expert_") != null and experts4.q4(consts);
-    if (ix) try key.appendSlice(r.arena, "|ix");
-    for (consts) |c| try key.print(r.arena, "|{s}={d}", .{ c.name, c.value });
-    if (r.variants.get(key.items)) |hit| return hit;
+    // Built on the stack: this runs on every launch and r.arena lives as long as the model.
+    var buf: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    const key: []const u8 = if (variantKey(&w, v.name, slotted, ix, consts)) w.buffered() else |_| blk: {
+        var long: std.Io.Writer.Allocating = .init(r.arena); // a key past 512 bytes lives in the arena
+        variantKey(&long.writer, v.name, slotted, ix, consts) catch return error.OutOfMemory;
+        break :blk long.written();
+    };
+    if (r.variants.get(key)) |hit| return hit;
     const text = try source(r.arena, try Run.variantText(r.arena, v), consts, rows_w.nib(r.device.generation(), 2) == 1, slotted, std.mem.indexOf(u8, v.name, "gateup") != null, ix);
     const lib = try r.ownResource(try mtl.Library.fromSource(r.device, text, mtl.CompileOptions.mlx()));
     const nv = try r.arena.create(Variant);
     nv.* = v.*;
     nv.pipe = try r.ownResource(try mtl.Pipeline.init(r.device, lib, try std.fmt.allocPrintSentinel(r.arena, "{s}", .{v.name}, 0), false));
     nv.text = text;
-    try r.variants.put(r.arena, key.items, nv);
+    try r.variants.put(r.arena, try r.arena.dupe(u8, key), nv);
     return nv;
+}
+
+/// `name`, then `|fsr`, `|ix` and `|NAME=VALUE` per constant: the key a patched variant is kept under.
+fn variantKey(w: *std.Io.Writer, name: []const u8, slotted: bool, ix: bool, consts: []const Const) std.Io.Writer.Error!void {
+    try w.writeAll(name);
+    if (slotted) try w.writeAll("|fsr");
+    if (ix) try w.writeAll("|ix");
+    for (consts) |c| try w.print("|{s}={d}", .{ c.name, c.value });
 }
 
 /// `role` launched as recorded at `as_rows` rows on its kernel at `consts` (Run.callAs when there are none).

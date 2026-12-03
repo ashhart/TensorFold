@@ -10,6 +10,18 @@ const deleting = @import("slide_graph_delete.zig");
 const slide_talks = @import("slide_talks.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const values = @import("slide_graph_values.zig");
+const now = values.now;
+const int = values.int;
+const round4 = values.round4;
+const strings = values.strings;
+const records = values.records;
+const stringList = values.stringList;
+const dupeAll = values.dupeAll;
+const neuronList = values.neuronList;
+const saveValue = values.saveValue;
+const shareWord = values.shareWord;
+const isCommon = values.isCommon;
 
 pub const State = enum { queued, learning, learned, missed, replaced, deleting, deleted }; // replaced: a newer fact took its place; deleting: a delete began, the shards may hold it
 pub const Answer = answers.Answer;
@@ -23,6 +35,8 @@ pub const Fact = struct {
     source: []const u8,
     at: i64,
     state: State,
+    uses: u64 = 0, // completed external requests in which an owned neuron contributed
+    pinned: bool = false,
     neurons: []const api.Neuron = &.{}, // where its neurons sit in the pocket, once placed
     questions: []const []const u8 = &.{}, // the wordings its checks ask
     answers: []const Answer = &.{}, // what they expect: each held-out wording's answer, then those it never learned
@@ -45,7 +59,7 @@ pub const Fact = struct {
 pub const Earlier = struct { id: u32, text: []const u8, asked: []const Answer, recalled: ?bool };
 
 /// The last save of the pocket into the shards: when, how long, the files it changed and their shared experts' bytes.
-const Save = struct {
+pub const Save = struct {
     state: enum { none, saving, saved, failed } = .none,
     at: i64 = 0,
     seconds: f64 = 0,
@@ -55,8 +69,6 @@ const Save = struct {
 };
 
 /// Words of five letters or more that say nothing about a fact, so they never link two facts.
-const common = [_][]const u8{ "about", "after", "again", "being", "could", "every", "other", "should", "still", "their", "there", "these", "those", "under", "until", "where", "which", "while", "would" };
-
 const trace_cap = 600; // loss steps kept for the learning fact, every round together
 
 /// Facts in teaching order, saved to `path` after every change (null: memory only); ids are never reused.
@@ -76,10 +88,16 @@ pub const Graph = struct {
     saved: Save = .{},
     talks: slide_talks.Talks = .{}, // conversations written once, kept with the facts (slide_context.zig)
     drift_base: ?json.Value = null,
+    usage_invalid: bool = false, // a failed graph load cannot supply trusted eviction counts
+    usage_missing: bool = false, // a cached prefix lacked firing metadata; automatic retirement stays refused
+    usage_dirty: bool = false, // an observed use has not reached the graph file
     fault: Fault = .none, // a test's failure of the next file write (read in tests only)
     test_persist_calls: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
 
     pub const Fault = enum { none, write, rename };
+    pub const used = @import("slide_usage.zig").used;
+    pub const pin = @import("slide_usage.zig").pin;
+    pub const flushUsage = @import("slide_usage.zig").flush;
     pub const record = deleting.record;
     pub const remove = deleting.remove;
     pub const recordMany = deleting.recordMany;
@@ -93,17 +111,25 @@ pub const Graph = struct {
     /// A graph that starts from `path`'s file when it reads, else empty.
     pub fn init(gpa: Allocator, io: Io, path: ?[]const u8) Graph {
         var g: Graph = .{ .gpa = gpa, .io = io, .path = path, .arena = .init(gpa), .model_arena = .init(gpa) };
-        g.load() catch {};
+        g.load() catch |e| @import("slide_usage.zig").loadFailed(&g, e);
         return g;
     }
 
     pub fn deinit(g: *Graph) void {
+        if (g.usage_dirty) g.persist() catch |e| std.log.warn("slide: pending usage counts could not be saved ({s})", .{@errorName(e)});
         g.facts.deinit(g.gpa);
         g.talks.deinit(g.gpa);
         g.trace.deinit(g.gpa);
         g.cuts.deinit(g.gpa);
         g.arena.deinit();
         g.model_arena.deinit();
+    }
+
+    /// Advances `next` so newly learned facts never collide with parent IDs already persisted on disk.
+    pub fn ensureNextAtLeast(g: *Graph, min_next: u32) void {
+        g.mutex.lockUncancelable(g.io);
+        defer g.mutex.unlock(g.io);
+        if (g.next < min_next) g.next = min_next;
     }
 
     /// A newly taught fact, queued; returns its id (0 when memory ran out).
@@ -137,7 +163,7 @@ pub const Graph = struct {
         var i = g.facts.items.len;
         while (i > 0 and out.items.len < max) : (i -= 1) {
             const f = g.facts.items[i - 1];
-            if (f.id == id or f.state != .learned or !std.mem.eql(u8, f.source, "chat") or f.neurons.len == 0) continue;
+            if (f.id == id or f.pinned or f.state != .learned or !std.mem.eql(u8, f.source, "chat") or f.neurons.len == 0) continue;
             const qs = try a.alloc([]const u8, f.questions.len);
             for (f.questions, qs) |q, *c| c.* = try a.dupe(u8, q);
             try out.append(a, .{ .id = f.id, .text = try a.dupe(u8, f.text), .source = "chat", .at = f.at, .state = f.state, .neurons = try a.dupe(api.Neuron, f.neurons), .questions = qs });
@@ -153,7 +179,7 @@ pub const Graph = struct {
         g.enter(f, p);
         if (p != .writing) return;
         const old = f.*;
-        f.* = .{ .id = old.id, .text = old.text, .source = old.source, .at = old.at, .state = old.state, .phase = .writing, .since = old.since };
+        f.* = .{ .id = old.id, .text = old.text, .source = old.source, .at = old.at, .state = old.state, .uses = old.uses, .pinned = old.pinned, .phase = .writing, .since = old.since };
         g.trace.clearRetainingCapacity();
         g.cuts.clearRetainingCapacity();
         g.traced = id;
@@ -374,6 +400,7 @@ pub const Graph = struct {
         defer g.mutex.unlock(g.io);
         g.facts.clearRetainingCapacity();
         g.drift_base = null;
+        @import("slide_usage.zig").clear(g);
         if (g.path) |p| Io.Dir.cwd().deleteFile(g.io, p) catch {};
     }
 
@@ -410,6 +437,7 @@ pub const Graph = struct {
             try o.put(a, "source", .{ .string = f.source });
             try o.put(a, "at", try json.intValue(a, f.at));
             try o.put(a, "state", .{ .string = @tagName(f.state) });
+            try @import("slide_usage.zig").fields(a, o, f.*);
             try o.put(a, "links", .{ .array = links.items });
             if (f.evaluation) |v| try o.put(a, "evaluation", v);
             if (f.recall.len > 0) try o.put(a, "recall", try answers.value(a, f.recall));
@@ -424,6 +452,7 @@ pub const Graph = struct {
             out.* = .{ .object = o };
         }
         const root = try json.newObject(a);
+        try @import("slide_usage.zig").root(g, a, root);
         try root.put(a, "next", try json.intValue(a, g.next));
         try root.put(a, "facts", .{ .array = facts });
         if (g.drift_base) |v| try root.put(a, "drift_baseline", v);
@@ -464,7 +493,7 @@ pub const Graph = struct {
     /// `save` with its failure returned, the old file then kept whole (called under the lock).
     pub fn persist(g: *Graph) !void {
         if (builtin.is_test) g.test_persist_calls += 1;
-        const path = g.path orelse return;
+        const path = g.path orelse return @import("slide_usage.zig").written(g);
         var scratch = std.heap.ArenaAllocator.init(g.gpa);
         defer scratch.deinit();
         const a = scratch.allocator();
@@ -477,6 +506,7 @@ pub const Graph = struct {
         const staged = try platform.atomic_file.stagePrivate(a, path, &.{body});
         // a test's rename fault fails the real rename (to no name), so commit removes the temporary as for any failure
         platform.atomic_file.commit(a, staged, if (fault == .rename) "" else path) catch |e| return if (fault == .rename) error.GraphRename else e;
+        @import("slide_usage.zig").written(g);
     }
 
     fn load(g: *Graph) !void {
@@ -487,11 +517,13 @@ pub const Graph = struct {
             .ok => |v| v,
             .err => return error.BadGraph,
         };
+        try @import("slide_usage.zig").readRoot(g, root);
         for ((root.field("facts") orelse return error.BadGraph).items() orelse return error.BadGraph) |f| {
             const state = std.meta.stringToEnum(State, f.strField("state") orelse "") orelse .queued;
             var fact: Fact = .{ .id = try int(u32, f.field("id")), .text = f.strField("text") orelse "", .source = f.strField("source") orelse "", .at = try int(i64, f.field("at")), .state = state };
             fact.evaluation = f.field("evaluation");
             if (f.field("recall")) |v| fact.recall = try answers.read(a, v);
+            try @import("slide_usage.zig").read(&fact, f);
             fact.message = f.strField("message") orelse "";
             fact.round = int(u32, f.field("round")) catch 0;
             fact.deleted = int(i64, f.field("deleted")) catch 0;
@@ -512,89 +544,3 @@ pub const Graph = struct {
         g.next = try int(u32, root.field("next"));
     }
 };
-
-fn now(io: Io) i64 {
-    return @intCast(@divTrunc(std.Io.Clock.real.now(io).toNanoseconds(), std.time.ns_per_ms));
-}
-
-fn int(comptime T: type, v: ?json.Value) !T {
-    const x = v orelse return error.BadGraph;
-    if (x != .int) return error.BadGraph;
-    return std.fmt.parseInt(T, x.int, 10);
-}
-
-/// A loss as JSON, to four places (never NaN or infinite, which JSON cannot carry).
-fn round4(x: f32) json.Value {
-    const v: f64 = if (std.math.isFinite(x)) x else 0;
-    return .{ .float = @round(v * 1e4) / 1e4 };
-}
-
-fn strings(a: Allocator, xs: []const []const u8) !json.Value {
-    const out = try a.alloc(json.Value, xs.len);
-    for (xs, out) |x, *v| v.* = .{ .string = x };
-    return .{ .array = out };
-}
-
-/// A fact's answer records; a graph file from before them gives its questions with no answer known.
-fn records(a: Allocator, f: Fact) ![]const Answer {
-    if (f.answers.len > 0) return f.answers;
-    const out = try a.alloc(Answer, f.questions.len);
-    for (f.questions, out) |q, *x| x.* = .{ .question = q };
-    return out;
-}
-
-/// A JSON array of strings as read (none: empty).
-fn stringList(a: Allocator, v: ?json.Value) ![]const []const u8 {
-    const xs = (v orelse return &.{}).items() orelse return &.{};
-    const out = try a.alloc([]const u8, xs.len);
-    for (xs, out) |x, *o| o.* = x.str() orelse "";
-    return out;
-}
-
-fn dupeAll(a: Allocator, xs: []const []const u8) ![]const []const u8 {
-    const out = try a.alloc([]const u8, xs.len);
-    for (xs, out) |x, *o| o.* = try a.dupe(u8, x);
-    return out;
-}
-
-/// [{"layer", "neuron", "key"}].
-fn neuronList(a: Allocator, ns: []const api.Neuron) !json.Value {
-    const out = try a.alloc(json.Value, ns.len);
-    for (ns, out) |n, *v| {
-        const o = try json.newObject(a);
-        try o.put(a, "layer", try json.intValue(a, n.layer));
-        try o.put(a, "neuron", try json.intValue(a, n.neuron));
-        try o.put(a, "key", .{ .string = @tagName(n.key) });
-        v.* = .{ .object = o };
-    }
-    return .{ .array = out };
-}
-
-/// {"state", "at", "seconds", "bytes", "files", "message"}.
-fn saveValue(a: Allocator, s: Save) !json.Value {
-    const o = try json.newObject(a);
-    try o.put(a, "state", .{ .string = @tagName(s.state) });
-    try o.put(a, "at", try json.intValue(a, s.at));
-    if (s.state == .saving) return .{ .object = o };
-    try o.put(a, "seconds", .{ .float = @round(s.seconds * 10) / 10 });
-    try o.put(a, "bytes", try json.intValue(a, s.bytes));
-    try o.put(a, "files", try strings(a, s.files));
-    if (s.message.len > 0) try o.put(a, "message", .{ .string = s.message });
-    return .{ .object = o };
-}
-
-/// Whether two facts share a word of five or more letters that is not on the common list, ignoring case.
-fn shareWord(x: []const u8, y: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, x, " \t\n.,;:!?()[]\"'");
-    while (it.next()) |w| {
-        if (w.len < 5 or isCommon(w)) continue;
-        var other = std.mem.tokenizeAny(u8, y, " \t\n.,;:!?()[]\"'");
-        while (other.next()) |v| if (std.ascii.eqlIgnoreCase(w, v)) return true;
-    }
-    return false;
-}
-
-fn isCommon(w: []const u8) bool {
-    for (common) |c| if (std.ascii.eqlIgnoreCase(w, c)) return true;
-    return false;
-}

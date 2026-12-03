@@ -1,11 +1,70 @@
 //! Runtime source assembly is device-free; the compiler gate requires a device and submits no work.
 const std = @import("std");
 
-pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, host_tests: *std.Build.Step) void {
+fn inventoryModule(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module) *std.Build.Module {
+    const target = metal.resolved_target orelse b.graph.host;
+    const assembly = b.createModule(.{ .root_source_file = b.path("zig/runtime_sources/assembly_metal.zig"), .imports = &.{.{ .name = "real_metal", .module = metal }} });
+    const inventory = b.createModule(.{ .root_source_file = b.path("zig/metal_runtime_inventory.zig"), .target = target, .optimize = .debug, .link_libc = true });
+    var imports = engine.import_table.iterator();
+    while (imports.next()) |entry| inventory.addImport(entry.key_ptr.*, entry.value_ptr.*);
+    if (!inventory.import_table.contains("engine_api")) {
+        const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .link_libc = true });
+        api.addImport("lanes", engine.import_table.get("lanes").?);
+        inventory.addImport("engine_api", api);
+    }
+    inventory.addImport("metal", assembly);
+    inventory.addImport("core", inventory);
+    inline for (.{ "bf16_topk_gpu", "tree_round_gpu", "tree_commit_gpu", "draft_ops" }, .{ "bf16_topk_sources", "tree_round_sources", "tree_commit_sources", "draft_ops_sources" }) |owner, name| {
+        inventory.addImport(name, engine.import_table.get(owner).?.import_table.get(name).?);
+    }
+    inventory.addImport("h3_kernels", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/kernels.zig") }));
+    return inventory;
+}
+
+fn sharedInventoryTest(b: *std.Build, inventory: *std.Build.Module) *std.Build.Step.Compile {
+    const zero_frame = (inventory.resolved_target orelse b.graph.host).result.os.tag == .macos;
+    const gen = b.addExecutable(.{
+        .name = if (zero_frame) "metal-inventory-runner-macos" else "metal-inventory-runner-filter",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/build/test_runner_source.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const run = b.addRunArtifact(gen);
+    run.addFileArg(std.Build.LazyPath.zig_lib.path(b, "compiler/test_runner.zig"));
+    const out = run.addOutputFileArg(if (zero_frame) "metal_runner_macos.zig" else "metal_runner_filter.zig");
+    run.addArg(if (zero_frame) "--zero-frame" else "--filter-only");
+    // Compile once with the superset filter so engine tests stay excluded while modeSteps filters at runtime.
+    return b.addTest(.{
+        .root_module = inventory,
+        .filters = &.{"Metal runtime source"},
+        .test_runner = .{ .path = out, .mode = .server },
+    });
+}
+
+fn coverageSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step.Run {
+    const run = b.addRunArtifact(inventory_test);
+    host_tests.dependOn(&run.step);
+    b.step("test-metal-source-registry-host", "Every exported Metal source is assembled or explicitly excluded").dependOn(&run.step);
+    return run;
+}
+
+fn modeSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step.Run {
+    const run = b.addRunArtifact(inventory_test);
+    run.addArg("--tf-filter=Metal runtime source modes:");
+    host_tests.dependOn(&run.step);
+    b.step("test-metal-runtime-source-modes-host", "Runtime libraries match their loaders' device capability gates").dependOn(&run.step);
+    return run;
+}
+
+const Loader = struct { host: *std.Build.Step.Compile, run: *std.Build.Step.Run };
+fn loaderSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, host_tests: *std.Build.Step) Loader {
+    const target = metal.resolved_target orelse b.graph.host;
     const recording = b.createModule(.{ .root_source_file = b.path("zig/lfm2_recording_metal.zig"), .imports = &.{.{ .name = "real_metal", .module = metal }} });
     const loader_host = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/lfm2_runtime_sources_host.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = .debug,
         .link_libc = true,
         .imports = &.{
@@ -16,24 +75,29 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module,
     const loader_run = b.addRunArtifact(loader_host);
     host_tests.dependOn(&loader_run.step);
     b.step("test-lfm2-runtime-sources-host", "LFM2 source inventory equals its recording loader without a device").dependOn(&loader_run.step);
-    const assembly = b.createModule(.{ .root_source_file = b.path("zig/runtime_sources/assembly_metal.zig"), .imports = &.{.{ .name = "real_metal", .module = metal }} });
-    const inventory = b.createModule(.{ .root_source_file = b.path("zig/metal_runtime_inventory.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
-    var imports = engine.import_table.iterator();
-    while (imports.next()) |entry| inventory.addImport(entry.key_ptr.*, entry.value_ptr.*);
-    inventory.addImport("metal", assembly);
-    inventory.addImport("core", inventory);
-    inline for (.{ "bf16_topk_gpu", "tree_round_gpu", "tree_commit_gpu", "draft_ops" }, .{ "bf16_topk_sources", "tree_round_sources", "tree_commit_sources", "draft_ops_sources" }) |owner, name| {
-        inventory.addImport(name, engine.import_table.get(owner).?.import_table.get(name).?);
-    }
-    inventory.addImport("h3_kernels", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/kernels.zig") }));
-    const mode_run = b.addRunArtifact(b.addTest(.{ .root_module = inventory, .filters = &.{"Metal runtime source modes:"} }));
-    host_tests.dependOn(&mode_run.step);
-    b.step("test-metal-runtime-source-modes-host", "Runtime libraries match their loaders' device capability gates").dependOn(&mode_run.step);
+    return .{ .host = loader_host, .run = loader_run };
+}
+
+pub fn hostSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, host_tests: *std.Build.Step) void {
+    _ = loaderSteps(b, metal, engine, host_tests);
+    const inventory = inventoryModule(b, metal, engine);
+    const inventory_test = sharedInventoryTest(b, inventory);
+    _ = modeSteps(b, inventory_test, host_tests);
+    const coverage = coverageSteps(b, inventory_test, host_tests);
+    lintSteps(b, inventory, coverage, host_tests);
+}
+pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, host_tests: *std.Build.Step) void {
+    const loader = loaderSteps(b, metal, engine, host_tests);
+    const target = metal.resolved_target orelse b.graph.host;
+    const inventory = inventoryModule(b, metal, engine);
+    const inventory_test = sharedInventoryTest(b, inventory);
+    const mode_run = modeSteps(b, inventory_test, host_tests);
+    const coverage_run = coverageSteps(b, inventory_test, host_tests);
+    lintSteps(b, inventory, coverage_run, host_tests);
     const root = b.createModule(.{
         .root_source_file = b.path("zig/metal_runtime_sources_test.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = .debug,
-        .link_libc = true,
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "inventory", .module = inventory } },
     });
     const options = b.addOptions();
@@ -43,14 +107,22 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module,
     const run = b.addRunArtifact(tests);
     run.has_side_effects = true;
     const step = b.step("test-metal-runtime-sources", "Compile every family's runtime source libraries; device required, no dispatch");
-    step.dependOn(&loader_run.step);
+    step.dependOn(&loader.run.step);
     step.dependOn(&mode_run.step);
+    step.dependOn(&coverage_run.step);
     step.dependOn(&run.step);
+    b.step("test-metal-compile", "Compile every runtime Metal source with a planted compiler-error control").dependOn(step);
     b.step("test-nemotron-prefill-metal-sources", "Alias for the complete runtime Metal source compiler gate").dependOn(step);
-    b.step("build-metal-runtime-sources", "Build the source gate executable without opening a device").dependOn(&tests.step);
+    const loader_object = b.addTest(.{ .root_module = loader.host.root_module, .filters = &.{"LFM2 runtime inventory:"}, .emit_object = true });
+    const sources_object = b.addTest(.{ .root_module = root, .filters = &.{"Metal runtime source compile gate:"}, .emit_object = true });
+    _ = loader_object.getEmittedBin();
+    _ = sources_object.getEmittedBin();
+    const compile_step = b.step("build-metal-runtime-sources", "Compile both runtime Metal source test objects without linking or execution");
+    compile_step.dependOn(&loader_object.step);
+    compile_step.dependOn(&sources_object.step);
     const emit_root = b.createModule(.{
         .root_source_file = b.path("zig/metal_runtime_sources_emit.zig"),
-        .target = b.graph.host,
+        .target = target,
         .optimize = .debug,
         .link_libc = true,
         .imports = &.{.{ .name = "inventory", .module = inventory }},
@@ -59,4 +131,36 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module,
     const emit_run = b.addRunArtifact(emit);
     emit_run.addArgs(b.option([]const []const u8, "source-args", "Output directory and tensor-unit mode") orelse &.{ "zig-out/runtime-metal-sources", "0" });
     b.step("emit-metal-runtime-sources", "Write the assembled runtime libraries without opening a device").dependOn(&emit_run.step);
+}
+
+fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.Step.Run, host_tests: *std.Build.Step) void {
+    const python = @import("python.zig").find(b);
+    const root = b.createModule(.{ .root_source_file = b.path("zig/metal_runtime_sources_emit.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "inventory", .module = inventory }} });
+    const emit = b.addExecutable(.{ .name = "tf-metal-lint-sources", .root_module = root });
+    const fixtures = std.Build.Step.Run.create(b, "Metal lint regression fixtures");
+    fixtures.addFileArg(python);
+    fixtures.addArg("-B");
+    fixtures.addFileArg(b.path("tools/zig/test_metal_lint.py"));
+    fixtures.addFileInput(b.path("tools/zig/metal_lint.py"));
+    fixtures.addFileInput(b.path("tools/zig/metal_lint_preprocess.py"));
+    inline for (.{ "threadgroup", "inputs", "inverse" }) |name|
+        fixtures.addFileInput(b.path(b.fmt("tools/zig/fixtures/metal_lint/{s}.metal", .{name})));
+    const check = std.Build.Step.Run.create(b, "Assembled Metal lint");
+    check.addFileArg(python);
+    check.addArg("-B");
+    check.addFileArg(b.path("tools/zig/metal_lint.py"));
+    check.addFileInput(b.path("tools/zig/metal_lint_preprocess.py"));
+    check.step.dependOn(&fixtures.step);
+    inline for (.{ .{ "0", "26" }, .{ "1", "26" }, .{ "1", "27" } }) |mode| {
+        const run = b.addRunArtifact(emit);
+        const directory = run.addOutputDirectoryArg(b.fmt("metal-lint-{s}-{s}", .{ mode[0], mode[1] }));
+        run.addArgs(&.{ mode[0], mode[1] });
+        check.addDirectoryArg(directory);
+    }
+    check.addArg("--report");
+    _ = check.addOutputFileArg("metal-lint.json");
+    const gate = b.step("test-metal-lint-host", "Lint all assembled runtime Metal libraries without an Apple compiler or GPU");
+    gate.dependOn(&coverage.step);
+    gate.dependOn(&check.step);
+    host_tests.dependOn(gate);
 }

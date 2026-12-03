@@ -217,4 +217,31 @@ try {
   store.win = null
 }
 
+{
+  // A link the choke point refuses is still denied as a popup, and the refusal is logged, not swallowed.
+  const warnings: unknown[][] = []
+  const warn = console.warn
+  console.warn = (...args: unknown[]) => { warnings.push(args) }
+  try {
+    const opened: string[] = []
+    createAppWindowRuntime({
+      BrowserWindow: FakeBrowserWindow as any,
+      baseDir: '/fixture/dist-electron',
+      openExternalSafely: async (url) => { if (!url.startsWith('https:')) throw new Error('Blocked unsafe external URL.'); opened.push(url) },
+      session: {} as any,
+    }).createWindow()
+    const open = FakeBrowserWindow.latest!.webContents.openHandler!
+    assert.deepEqual(open({ url: 'file:///etc/passwd' }), { action: 'deny' })
+    assert.deepEqual(open({ url: 'https://example.com/docs' }), { action: 'deny' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(opened, ['https://example.com/docs'])
+    assert.equal(warnings.length, 1, 'only the refused link is logged')
+    assert.match(warnings[0].join(' '), /\[window\] a link was not opened: file:\/\/\/etc\/passwd Blocked unsafe external URL\./)
+  } finally {
+    console.warn = warn
+    FakeBrowserWindow.latest?.onceHandlers.get('closed')?.()
+    store.win = null
+  }
+}
+
 console.log('app window navigation + media permission trust + native chrome tests passed')

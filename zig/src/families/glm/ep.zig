@@ -3,7 +3,7 @@ const std = @import("std");
 const platform = @import("sys");
 const mtl = @import("metal");
 const fabric = @import("fabric");
-const settings = @import("../flashnext/tp_settings.zig");
+const settings = @import("../../core/tp_settings.zig");
 const control = @import("ep_control.zig");
 const Ref = @import("weights.zig").Ref;
 
@@ -443,4 +443,13 @@ test "the posted word reaches an exchange across the 32-bit wrap" {
     try std.testing.expect(reached(0xffff_fffe, top) and !reached(0xffff_fffd, top));
     try std.testing.expect(reached(0, top + 2) and reached(1, top + 2) and !reached(0xffff_ffff, top + 2)); // 2^32 posts as 0
     try std.testing.expect(reached(3, (1 << 33) + 3) and !reached(2, (1 << 33) + 3));
+}
+
+test "a paired load that fails after the link is up closes the link: its unwind sits between Ep.init and the warm-up" {
+    // the engine's load is one function over a device and a peer: its order is what a host can check
+    const src = @embedFile("engine.zig");
+    const up = std.mem.indexOf(u8, src, "e.ep = try ep_mod.Ep.init(") orelse return error.TestNoLinkInit;
+    const warm = std.mem.indexOfPos(u8, src, up, "try e.generate(") orelse return error.TestNoWarmup;
+    const unwind = std.mem.indexOfPos(u8, src, up, "errdefer if (e.ep) |ep| ep.deinit(gpa);") orelse return error.TestNoUnwind; // main: none
+    try std.testing.expect(unwind < warm);
 }

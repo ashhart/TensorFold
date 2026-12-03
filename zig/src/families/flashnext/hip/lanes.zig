@@ -164,7 +164,14 @@ pub const Fx = struct {
     }
 
     pub fn facts(f: *const Fx) lanes.Model {
-        return facts_mod.factsFor(cache.max_window, f.streams, f.e.weights.model.mtp != null and f.drafts > 0, f.drafts);
+        const e = f.e;
+        const drafting = e.weights.model.mtp != null and f.drafts > 0;
+        var facts_ = facts_mod.factsFor(cache.max_window, f.streams, drafting, f.drafts);
+        if (drafting) {
+            const layout = cache.Layout.of(e.weights.model.mtp.?.dims, &.{false}, e.o.capacity, e.act);
+            facts_.draft_kv = .{ .bytes = 2 * layout.kv_bytes, .dtype = if (e.act == .bf16) .bf16 else .f16, .scope = .stream_limit };
+        }
+        return facts_;
     }
 
     /// Kept row `i`'s side buffer (forward.Mark): its part of the window snapshots, free while a prompt fills, or null.
@@ -262,10 +269,13 @@ pub const Fx = struct {
         if (f.store) |*st| {
             var arena: std.heap.ArenaAllocator = .init(f.gpa);
             defer arena.deinit();
+            const previous_salt = st.salt;
+            st.salt = s.cache_salt;
+            defer st.salt = previous_salt;
             fill.kept0 = st.counts.kept;
             const plan = st.begin(
                 arena.allocator(),
-                prompt,
+                if (s.key.len != 0) s.key else prompt,
                 s.history_len,
                 s.shared_prefixes,
                 &.{},

@@ -80,6 +80,7 @@ pub const Lanes = struct {
             .exact_width = 8, // windows are row-invariant (tf-muse m1: 8 x 2 and 32 x 4 windows give one-row bits)
             .gpu_tokens = false,
             .mtp = drafting,
+            .draft_kv = if (l.e.dr) |d| .{ .bytes = 2 * d.kc.len * d.m.slots * d.ring * d.c.kv_heads * 128 * 2, .dtype = .f16, .scope = .rank } else null,
             .speculate = drafting,
             .speculate_early = false,
             .draft_prior = if (drafting) &draft_prior else &.{},
@@ -488,7 +489,7 @@ fn tpFrom(get: *const fn ([]const u8) ?[]const u8) tp.config.Error!?tp.Config {
 }
 
 /// Admission bytes of a rank: the checkpoint over the two TP ranks (the embedding stays in host memory).
-pub fn weightShare(_: std.mem.Allocator, _: std.Io, _: []const u8, total: u64, _: bool) (tp.config.Error || error{MuseSparkRequiresTwoRanks})!u64 {
+pub fn weightShare(_: std.mem.Allocator, _: std.Io, _: []const u8, total: u64, _: bool, _: u32, _: u32) (tp.config.Error || error{MuseSparkRequiresTwoRanks})!u64 {
     return share(total, tpRead());
 }
 

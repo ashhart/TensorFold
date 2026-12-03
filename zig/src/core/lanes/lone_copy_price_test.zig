@@ -237,8 +237,8 @@ test "lone copy price: context copies on a lone head window stay as on main" {
 }
 
 test "lone copy price: shared rounds' copies stay as on main (the streams' lone rounds after one ends excluded)" {
-    // main e7e24243d: shared rounds' windows, copy windows and copy rows
-    for ([_]bool{ true, false }, [_][3]u64{ .{ 124, 122, 1644 }, .{ 126, 122, 1644 } }) |head, expected| {
+    // shared rounds' windows, copy windows and copy rows; rows run over twice the table, so copies are priced early
+    for ([_]bool{ true, false }, [_][3]u64{ .{ 124, 118, 372 }, .{ 126, 118, 372 } }) |head, expected| {
         const got = try run(hip(head), long_context, .{}, 2, 64);
         try std.testing.expectEqual(expected, got.shared);
     }
@@ -509,4 +509,53 @@ test "lone copy price: a request's first copy is priced at the landing rate the 
     try std.testing.expect(got[0].first.? < 15);
     // the second starts at the rate the first's landed copies taught: its first copy is whole
     try std.testing.expectEqual(@as(?usize, 15), got[1].first);
+}
+
+const WrappedClock = struct {
+    target: *const fake.Fake,
+    head: *const @import("drafted_test.zig").FakeDrafter,
+    before: u32 = 0,
+    fn clock(c: *@This()) be.Clock {
+        return .{ .ptr = c, .vtable = &.{ .start = start, .elapsed_ms = elapsed } };
+    }
+    fn start(ptr: *anyopaque) void {
+        const c: *@This() = @ptrCast(@alignCast(ptr));
+        c.before = c.head.holds;
+    }
+    fn elapsed(ptr: *anyopaque, _: be.Mark) f64 {
+        const c: *@This() = @ptrCast(@alignCast(ptr));
+        return short_context[0] + short_context[1] * @as(f64, @floatFromInt(c.target.last_rows)) + 30 * @as(f64, @floatFromInt(c.head.holds - c.before));
+    }
+};
+
+test "lone copy price: an actual external drafter keeps verify-only copy prices before its next hold" {
+    const fixtures = @import("drafted_test.zig");
+    const Drafted = @import("drafted.zig").Drafted;
+    var target: fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var head: fixtures.FakeDrafter = .{};
+    defer head.deinit();
+    var wrapped = try Drafted.init(gpa, target.backend(), head.drafter());
+    defer wrapped.deinit();
+    var cfg = try cfgs.Config.init(gpa, wrapped.facts(hip(false)), 16, 15);
+    defer cfg.deinit(gpa);
+    try std.testing.expect(cfg.copy_guard and cfg.family_mtp);
+    var clock: WrappedClock = .{ .target = &target, .head = &head };
+    var e = Engine.init(gpa, &cfg, wrapped.backend(), clock.clock());
+    defer e.deinit();
+    var c: Copier = .{ .land_from = 0, .quiet_until = prompts[0].len + 4 };
+    var s = try sm.Stream.init(gpa, .{ .id = "wrapped-price", .prompt = prompts[0], .max_new = 64, .proposer = .{ .ptr = &c, .vtable = &Copier.vtable } });
+    defer s.deinit(gpa);
+    try e.addStream(&s);
+    while (e.activeCount() > 0) try e.step();
+    try std.testing.expect(head.holds > 0 and head.helds > 0);
+    const kept = e.lone_kept[0][lone_costs.band(prompts[0].len)] orelse return error.NothingKept;
+    try std.testing.expectEqual(@as(?f64, short_context[0] + short_context[1] * 16), kept.copy_ms.get(15));
+    var history: std.ArrayList(u32) = .empty;
+    defer history.deinit(gpa);
+    try history.appendSlice(gpa, prompts[0]);
+    for (s.emitted()) |token| {
+        try std.testing.expectEqual(fake.next(history.items, null, history.items.len), token);
+        try history.append(gpa, token);
+    }
 }

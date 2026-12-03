@@ -7,7 +7,7 @@ const parse = cli.parse;
 const request = cli.request;
 const capabilities = cli.capabilities;
 const Args = cli.Args;
-const parallelFixed = cli.parallelFixed;
+const parallelFixed = @import("cli_parallel.zig").parallelFixed;
 const cuda_build = cli.Test.cuda_build;
 const native_serves = cli.Test.native_serves;
 const servedBy = cli.Test.servedBy;
@@ -81,8 +81,8 @@ test "stable profile: capabilities describe the shared paging variable by family
         const families = fields.get("families").?.array.items;
         if (fields.get("report_values").? == .null) {
             try std.testing.expectEqualStrings("auto", fields.get("syntax").?.string);
-            try std.testing.expectEqual(@as(usize, 1), families.len);
-            try std.testing.expectEqualStrings("glm5_next", families[0].string);
+            try std.testing.expectEqual(@as(usize, 2), families.len); // GLM-5.3-Flash, full GLM-5.3
+            for (families, [_][]const u8{ "glm5_next", "glm_moe_dsa" }) |f, want| try std.testing.expectEqualStrings(want, f.string);
         } else {
             const values = fields.get("report_values").?.array.items;
             try std.testing.expectEqual(@as(usize, 2), values.len);
@@ -370,7 +370,7 @@ test "the GPU engine's flags: refused and unlisted unless the backend serves the
     const a = arena.allocator();
     var u: Usage = .{};
     // each flag, a value, and the `serves` entry that turns it on
-    const gated = [_][3][]const u8{ .{ "--tp", "2", "--tp" }, .{ "--rank", "0", "--tp" }, .{ "--master", "node0", "--tp" }, .{ "--master-port", "29600", "--tp" }, .{ "--policy", "matrix=off", "--policy" }, .{ "--mtp-drafts", "2", "--mtp-drafts" }, .{ "--mtp-confidence", "0.5", "--mtp-confidence" }, .{ "--checkpoint-slots", "3", "--checkpoint-slots" }, .{ "--spill-gib", "2", "--spill-gib" } };
+    const gated = [_][3][]const u8{ .{ "--tp", "2", "--tp" }, .{ "--rank", "0", "--tp" }, .{ "--master", "node0", "--tp" }, .{ "--master-port", "29600", "--tp" }, .{ "--rank-secret", "/k", "--tp" }, .{ "--policy", "matrix=off", "--policy" }, .{ "--mtp-drafts", "2", "--mtp-drafts" }, .{ "--mtp-confidence", "0.5", "--mtp-confidence" }, .{ "--checkpoint-slots", "3", "--checkpoint-slots" }, .{ "--spill-gib", "2", "--spill-gib" } };
     var out: std.Io.Writer.Allocating = .init(a);
     try capabilities(&out.writer, .{ .version = "0" });
     for (gated) |g| {

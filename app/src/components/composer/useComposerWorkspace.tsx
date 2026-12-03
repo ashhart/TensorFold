@@ -1,3 +1,4 @@
+import { isPickerGuidance, PICKER_GUIDANCE_MESSAGE } from '../../lib/store/slices/uiSlice'
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../../lib/store'
 import { api } from '../../lib/ipc'
@@ -95,10 +96,13 @@ export function useComposerWorkspace({ mode, thread, settings }: { mode: 'home' 
     if (workCwd) api.getBranch(workCwd, workspace).then((b) => { if (live) setBranch(b) }).catch(() => {})
     return () => { live = false }
   }, [workCwd, workspace])
+  const clearPickerGuidance = () => {
+    if (isPickerGuidance(useStore.getState().notice, tx(PICKER_GUIDANCE_MESSAGE))) useStore.setState({ notice: null })
+  }
   const chooseDir = async () => {
     const current = captureFolderRequest()
     const d = await api.pickDirectory()
-    if (d && current()) { setCwd(d); setHomeWorkspace(null) }
+    if (d && current()) { setCwd(d); setHomeWorkspace(null); clearPickerGuidance() }
   }
   const setFolder = (dir: string) => {
     if (mode === 'thread' && thread) {
@@ -106,6 +110,7 @@ export function useComposerWorkspace({ mode, thread, settings }: { mode: 'home' 
     } else {
       setCwd(dir)
       setHomeWorkspace(null)
+      if (dir) clearPickerGuidance()
     }
   }
   const loadRemoteProjectDir = async (dir?: string | null) => {

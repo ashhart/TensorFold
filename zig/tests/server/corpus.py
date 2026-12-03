@@ -91,7 +91,7 @@ def error_cases() -> list[tuple[str, str, list[Any]]]:
     bodies = {
         "not-json": b"{nope", "list-body": b"[]", "null-body": b"null", "empty-body": b"", "string-body": b'"x"',
         "bad-utf8": b'{"messages": "\xff"}', "trailing-comma": b'{"a": 1,}',
-        "n-two": chat("plain", n=2), "logprobs": chat("plain", logprobs=True), "top-logprobs": chat("plain", top_logprobs=3),
+        "n-seventeen": chat("plain", n=17), "logprobs": chat("plain", logprobs=True), "top-logprobs": chat("plain", top_logprobs=3),
         "temperature-text": chat("plain", temperature="abc"), "min-p": chat("plain", min_p=2), "top-k-float": chat("plain", top_k=1.5),
         "ignore-eos-null": chat("plain", ignore_eos=None), "stop-empty": chat("plain", stop=[""]), "stop-int": chat("plain", stop=5),
         "messages-missing": {"model": "x"}, "messages-empty": {"messages": []}, "role-robot": {"messages": [{"role": "robot", "content": "x"}]},
@@ -125,6 +125,10 @@ def completion_cases(encode: Any) -> list[tuple[str, str, list[Any]]]:
         out.append(("completions", f"{name}-stream", [post("/v1/completions", {**bodies[name], "stream": True})]))
     out.append(("completions", "usage-chunk", [post("/v1/completions", {**bodies["text"], "stream": True, "stream_options": {"include_usage": True}})]))
     out.append(("completions", "think-script", [post("/v1/completions", {"prompt": "x @script=think", "stream": True})]))
+    for name, extra in (("echo-false", {"echo": False}), ("echo-unsupported", {"echo": True}), ("echo-stream", {"echo": True, "stream": True})):
+        out.append(("completions", name, [post("/v1/completions", {**bodies["text"], **extra})]))
+    for name, extra in (("suffix-null", {"suffix": None}), ("suffix-empty", {"suffix": ""}), ("suffix-unsupported", {"suffix": " world"})):
+        out.append(("completions", name, [post("/v1/completions", {**bodies["text"], **extra})]))
     return out
 
 
@@ -192,6 +196,31 @@ def anthropic_cases() -> list[tuple[str, str, list[Any]]]:
                 "effort": {**base, "output_config": {"effort": "huge"}}, "format": {**base, "output_config": {"format": {"type": "json_schema", "schema": {}}}}}
     out += [("anthropic", f"refuse-{k}", [post("/v1/messages", v)]) for k, v in refusals.items()]
     return out
+
+
+def prefill_cases() -> list[tuple[str, str, list[Any]]]:
+    """A final assistant message the reply continues: Messages' prefill, and chat's continue_final_message."""
+    turns = [{"role": "user", "content": "Hi @script=plain"}, {"role": "assistant", "content": "Sure:"}]
+    base = {"model": "fake-model", "max_tokens": 64, "messages": turns}
+    off = {"chat_template_kwargs": {"enable_thinking": False}}
+    chat_body = {"model": "fake-model", "messages": turns, "continue_final_message": True, "add_generation_prompt": False, **off}
+    tool = {"name": "lookup", "input_schema": TOOLS[0]["function"]["parameters"]}
+    called = [turns[0], {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "lookup", "input": {}}]}]
+    return [
+        ("prefill", "messages", [post("/v1/messages", base)]),
+        ("prefill", "messages-stream", [post("/v1/messages", {**base, "stream": True})]),
+        ("prefill", "messages-count", [post("/v1/messages/count_tokens", base)]),
+        ("prefill", "chat", [post("/v1/chat/completions", chat_body)]),
+        ("prefill", "chat-stream", [post("/v1/chat/completions", {**chat_body, "stream": True})]),
+        ("prefill", "chat-without-flag", [post("/v1/chat/completions", {"model": "fake-model", "messages": turns, **off})]),
+        ("prefill", "refuse-messages-space", [post("/v1/messages", {**base, "messages": [turns[0], {"role": "assistant", "content": "Sure: "}]})]),
+        ("prefill", "refuse-messages-thinking", [post("/v1/messages", {**base, "thinking": {"type": "enabled", "budget_tokens": 32}})]),
+        ("prefill", "refuse-messages-tool", [post("/v1/messages", {**base, "messages": called, "tools": [tool]})]),
+        ("prefill", "refuse-chat-user-last", [post("/v1/chat/completions", {**chat_body, "messages": say("plain")})]),
+        ("prefill", "refuse-chat-generation", [post("/v1/chat/completions", {**chat_body, "add_generation_prompt": True})]),
+        ("prefill", "chat-default-thinking", [post("/v1/chat/completions", {k: v for k, v in chat_body.items() if k not in off})]),
+        ("prefill", "refuse-chat-thinking", [post("/v1/chat/completions", {**chat_body, "chat_template_kwargs": {"enable_thinking": True}})]),
+    ]
 
 
 def token_cases() -> list[tuple[str, str, list[Any]]]:
