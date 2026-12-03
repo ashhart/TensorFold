@@ -16,6 +16,7 @@ pub const In = union(enum) {
     split: struct { qkv: cuda.qmmf.Weight, rest: u64 }, // MXFP8 [q | k | v] for the lane (FP4-Local's), bf16 the rest
     tfq3_split: struct { q: cuda.tfq3.DenseWeight, k: cuda.tfq3.DenseWeight, v: cuda.tfq3.DenseWeight, rest: u64 },
     tfq5_split: struct { q: cuda.tfq5.DenseWeight, k: cuda.tfq5.DenseWeight, v: cuda.tfq5.DenseWeight, rest: u64 },
+    exl3_split: struct { q: cuda.exl3.Weight, k: cuda.exl3.Weight, v: cuda.exl3.Weight, rest: u64 },
 };
 
 /// One KDA layer, `heads` heads: its input projection, f_b, g_b, o (bf16 or MXFP8), the chain's taps and norm.
@@ -141,6 +142,14 @@ pub fn project(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
             try tk.dense(stream, sp.q, x, x_stride, s.p, w, rows, false, false, set.tfq5_prefill);
             try tk.dense(stream, sp.k, x, x_stride, s.p + n * 2, w, rows, false, false, set.tfq5_prefill);
             try tk.dense(stream, sp.v, x, x_stride, s.p + 2 * n * 2, w, rows, false, false, set.tfq5_prefill);
+            try b16.matmul(selected, stream, x, x_stride, sp.rest, if (one) s.p + fa * 2 else s.tmp, s.mm_part, rows, w - fa, l.dims, false);
+            if (!one) try columns(set, stream, s.tmp, w - fa, s.p + fa * 2, w, rows);
+        },
+        .exl3_split => |sp| {
+            const de = set.exl3_dense orelse return error.FormatNotLoaded;
+            const one = rows == 1;
+            const ws = [_]cuda.exl3.Weight{ sp.q, sp.k, sp.v };
+            try de.matmulGroup(stream, &ws, x, x_stride, s.p, &.{ 0, n, 2 * n }, w, rows, false, set.copy_rows);
             try b16.matmul(selected, stream, x, x_stride, sp.rest, if (one) s.p + fa * 2 else s.tmp, s.mm_part, rows, w - fa, l.dims, false);
             if (!one) try columns(set, stream, s.tmp, w - fa, s.p + fa * 2, w, rows);
         },

@@ -4,6 +4,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const heat = @import("heat");
 const l2pf = @import("cuda_l2pf.zig");
+const dense_exl3 = @import("cuda_dense_exl3.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 /// The forward's knobs a rank reads from its environment (the Python family's names and defaults).
@@ -28,6 +29,7 @@ pub const Settings = struct {
     layers: u32 = 0, // TF_GLM_LAYERS: the first this many layers only, a thin model for one-GPU checks (0: all)
     dense_bits: u8 = 16, // TF_GLM_DENSE_BITS: the dense linears packed at load to 4, 6 or 8 bits (16: bf16)
     head_bits: u8 = 16, // TF_GLM_HEAD_BITS: the head, likewise
+    dense_exl3: u32 = 0, // TF_GLM_DENSE_EXL3 fingerprint (0: unset)
     roce_multi: bool = false, // TF_GLM_ROCE_MULTI: 1 (three ranks or more: small all-gathers on fabric/tp's multirank RoCE beside NCCL) or 0
     roce_wide: bool = false, // TF_ROCE=1: at three ranks or more the RoCE gather and the drafter MLP split (two ranks: always)
     kv_host: u8 = 0, // TF_GLM_KV_HOST=1: KV pages in host memory (1); with TF_GLM_KV_HOST_SHARED=1, one copy a host (2)
@@ -215,6 +217,7 @@ pub const Settings = struct {
             problem.* = "TF_GLM_KDA_PAD=1 requires TF_GLM_MM=1 (glm_mm is what reads the padded rows)";
             return error.BadSetting;
         }
+        s.dense_exl3 = dense_exl3.fingerprintOf(get(dense_exl3.env_name));
         return s;
     }
 };
@@ -277,6 +280,7 @@ pub const Fingerprint = extern struct {
     shared_expert: u32 = 1,
     gather_post: u32 = 1,
     bits: u32 = 16 << 8 | 16, // TF_GLM_DENSE_BITS << 8 | TF_GLM_HEAD_BITS: every rank's matmuls read the same codes
+    dense_exl3: u32 = 0, // TF_GLM_DENSE_EXL3 fingerprint: every rank loads the same dense EXL3 pack
     capacity: u64, // tokens a sequence holds
     heat_high: f64, // the heat bands in degrees (0 and 0: off): every rank must wait alike
     heat_low: f64,
@@ -317,6 +321,7 @@ pub const Fingerprint = extern struct {
         shared_expert,
         gather_post,
         bits,
+        dense_exl3,
         capacity,
         heat_high,
         heat_low,
@@ -363,6 +368,7 @@ pub const Fingerprint = extern struct {
             .shared_expert = @intFromBool(s.shared_expert),
             .gather_post = @intFromBool(s.gather_post),
             .bits = @as(u32, s.dense_bits) << 8 | s.head_bits,
+            .dense_exl3 = s.dense_exl3,
             .capacity = capacity,
             .heat_high = if (s.heat) |b| b.high_c else 0,
             .heat_low = if (s.heat) |b| b.low_c else 0,
@@ -411,6 +417,7 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
             "shared_expert",
             "gather_post",
             "bits",
+            "dense_exl3",
             "capacity",
             "heat_high",
             "heat_low",
@@ -541,6 +548,7 @@ fn explain(f: Fingerprint.Field) []const u8 {
         .shared_expert => "TF_GLM_SHARED_EXPERT",
         .gather_post => "TF_GLM_GATHER_POST",
         .bits => "TF_GLM_DENSE_BITS or TF_GLM_HEAD_BITS",
+        .dense_exl3 => "TF_GLM_DENSE_EXL3",
         .capacity => "the sequence capacity (the context)",
         .heat_high => "TF_HEAT_HIGH",
         .heat_low => "TF_HEAT_LOW",
