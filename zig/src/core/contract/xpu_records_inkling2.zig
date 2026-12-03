@@ -1,4 +1,5 @@
 //! Inkling 2's XPU attention launches: its image, the frozen baseline's and the planted kernels, as ocloc builds them.
+const std = @import("std");
 const limits = @import("xpu_limits.zig");
 const Record = @import("xpu_records.zig").Record;
 
@@ -71,3 +72,12 @@ pub const records = [_]Record{
         .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
 };
+
+test "the Inkling 2 launches of one symbol share their geometry: the live rig looks a launch up by symbol" {
+    for (records) |r| for (@import("xpu_records.zig").records) |q| {
+        if (!std.mem.eql(u8, r.launch.symbol, q.launch.symbol)) continue;
+        try std.testing.expectEqual(q.launch.threads, r.launch.threads);
+        try std.testing.expectEqual(q.launch.slm, r.launch.slm);
+        try std.testing.expectEqual(q.launch.sub_group, r.launch.sub_group);
+    };
+}
