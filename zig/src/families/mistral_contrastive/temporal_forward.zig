@@ -40,7 +40,7 @@ pub fn runVideo(
     e.barrier();
 
     for (w.temporal_blocks) |blk| {
-        k.layerNorm(e, s.resid, blk.norm1_w, blk.norm1_b, s.norm, total_rows, spec.vision_dim, 1e-5);
+        k.layerNorm(e, s.resid, blk.norm1_w, blk.norm1_b, s.norm, total_rows, spec.vision_dim, spec.temporal_norm_eps);
         e.barrier();
         k.gemm(e, blk.q.weight, s.norm, s.q, 0, total_rows);
         k.gemm(e, blk.k.weight, s.norm, s.k, 0, total_rows);
@@ -60,7 +60,7 @@ pub fn runVideo(
         k.addResidual(e, s.resid, 0, s.norm, total_rows * spec.vision_dim);
         e.barrier();
 
-        k.layerNorm(e, s.resid, blk.norm2_w, blk.norm2_b, s.norm, total_rows, spec.vision_dim, 1e-5);
+        k.layerNorm(e, s.resid, blk.norm2_w, blk.norm2_b, s.norm, total_rows, spec.vision_dim, spec.temporal_norm_eps);
         e.barrier();
         k.linearBias(e, blk.c_fc, s.norm, s.gate, total_rows);
         e.barrier();
@@ -73,7 +73,7 @@ pub fn runVideo(
     }
 
     const pre_norm_out = if (w.temporal_norm_w) |nw| blk: {
-        k.layerNorm(e, s.resid, nw, w.temporal_norm_b.?, s.norm, total_rows, spec.vision_dim, 1e-5);
+        k.layerNorm(e, s.resid, nw, w.temporal_norm_b.?, s.norm, total_rows, spec.vision_dim, spec.temporal_norm_eps);
         e.barrier();
         k.rmsNorm(e, s.norm, 0, w.contrastive_pre_norm, s.resid, total_rows, spec.vision_dim, spec.vision_norm_eps);
         break :blk s.resid;

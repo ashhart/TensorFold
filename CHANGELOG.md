@@ -4,6 +4,53 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM load: `TF_LOAD_PREFETCH`'s readers take only a rank's contiguous part of an EXL3 checkpoint — its tile rows of each expert's `down_proj` trellis and its half of the scales — instead of every tensor whole; gate and up stay whole because their 8 KiB strided rows read 7.4x slower per byte than whole rows on the Spark's NVMe (#5455, refs #5256).
+
+- GLM on CUDA: when every verification window in a step is sampled, the vocabulary is gathered once and every row is sampled together, with the same tokens (#4698).
+
+- Qwen on CUDA with DFlash2: a bounded draft tree scores only the head rows it reads, about 8% faster on an RTX 5090 with tokens unchanged.
+
+- Qwen 3.5: the looped Qwen3.8-27B adapter's sidecar and tensor headers are checked on load, including a scale that narrows to zero (#5876). Thanks to @philip-pentatonic.
+
+- Inkling 2 Mini on Metal: the prompt kernel reads its key tiles from the cache on M5 (a round at 96K context 28.6 to 21.5 ms, a 45K prompt 1,892 to 2,078 tok/s) (#4645). Thanks to @sethforprivacy.
+
+- Build: the host grammar checks reuse the target grammar library only when the CPU model and features match, so an AVX-512 build no longer crashes the checks on a host without it.
+
+- Multi-machine clusters: a malformed membership message is dropped and logged instead of failing the bring-up, and an oversized control message is refused and released instead of stalling the link.
+
+- Tests: random GLM replies agree whole and streamed, and clean calls stay calls (#6058). Thanks to @joshuaswarren.
+
+
+
+- tests: the create-defaults guard walks zig/src for unlisted create sites (refs #5874) (#6032). Thanks to @joshuaswarren.
+
+- Tests: the Inkling 2 Metal host tests build on Zig 0.17 again.
+
+
+
+- Keyboard users can now Tab to an overflowing conversation transcript in Studio and scroll it with the keyboard, with a visible focus outline; transcripts that (#6057).
+
+- Contributing: the pull request template asks speedup PRs for a tools/perf_receipt.py receipt.
+
+- CI: three host checks that pass on main run in the Linux test shards again, after sitting on an old exclusion list (#6017). Thanks to @joshuaswarren.
+
+- Repository: the Ergo model's license text is no longer kept with the Vulkan engine's source; it travels with the checkpoint.
+
+- Build: `zig build native` for CUDA fails with a clear message when it would embed no kernel images, instead of building a server that refuses every model (#6011). Thanks to @joshuaswarren.
+
+- Tests: ERNIE 5.5 on CUDA gets a one-layer test of a latent MoE layer with mHC on synthetic weights, unsplit and on two ranks, against a float64 reference (#5854). Thanks to @Bizuayeu.
+
+- Server: in a long GLM tool loop, an unclosed tool-call opener earlier in the reply no longer swallows a later complete call, which now reaches the client as a structured call (#6068, refs #6031). Thanks to @joshuaswarren.
+
+- Two-Mac pair mode: a lost or stopped peer fails by name within seconds on both Macs (an idle loss in about 5 s), /health and /metrics report it, and the survivor stops cleanly; tokens unchanged.
+
+- Handoff manifest: a zero dimension empties a layer's row wherever it is listed, so the same dimensions are accepted or refused independently of their order; a row that really wraps is still refused (#5979, refs #5844).
+
+- CI: performance PRs can carry a receipt (mirrored A/B plus a greedy token hash with a planted control); a check verifies it, and a trusted follow-up compares the hashes with maintainer-held golden values.
+
+- Server: a streamed GLM tool call's header is sent only after its whole envelope parses, so a malformed call can no longer reach the client as raw text after a header delta; non-streamed replies are unchanged (refs #6031).
+
+- Flash Next on Metal: a patched kernel variant found again no longer takes run-arena memory, so the arena stays flat over long runs instead of growing about 3 MB a request; output is unchanged (#5857). Thanks to @mgoldwasser.
 - Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`. (#5972)
 
 - Prompt cache: GLM on CUDA with shared KV pages can keep its prompt pages on disk per page (`TF_KV_PAGE_DISK=1`, off by default), keyed by checkpoint, profile, build and arithmetic; with the switch off nothing changes.
@@ -45,6 +92,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - TensorFold Web: `data/models.json` lists each model's support by backend and its measured runs, each number copied from a linked receipt and labelled per stream or as a steady-state total, with `models.schema.json` and a test that the receipts still carry the numbers; `web/models-preview` serves a supported-models page from that file, so a new number needs a commit and no site deploy (#3515). Thanks to @jayleaton.
 - TensorFold Web: `data/models.json` lists each model's support by backend and its measured runs apart, each number copied from a linked receipt and labelled per stream or as a steady-state total, with `models.schema.json` and a test that the receipts still carry the numbers. `web/models-preview` serves a supported-models page from that file or its raw GitHub copy, so new numbers need a commit and no site deploy. Thanks to @jayleaton.
 - Flash Next on Metal: requests with a grammar (a `"strict": true` tool, `response_format`, `guided_*`) now keep and resume the same prompt states as ordinary requests, so a repeated strict request no longer re-reads the whole conversation; replies are unchanged (#5982, fixes #5780).
+- Tests: `test-create-defaults-host` also walks `zig/src` and fails on any `create` of a struct with defaults, declared in the same file or imported from one by name, whose init leaves one unset and isn't in its list, so a new site with the bug behind #5792 and #5873 fails at once (refs #5874).
 
 - Inkling 2 Mini on CUDA: the row-dot prompt kernel stages its next tile during the sums; same bytes, prompt processing about 2.5% faster on GB10.
 
@@ -59,8 +107,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Lanes: a stream count whose shared rounds run over twice the load-time table takes its plain-price trial in its next two rounds instead of waiting for rounds 64 and 128, and a drafted point no drafted round has refreshed for a while stops pricing rows; drafting choices only, tokens unchanged (#4993). Thanks to @AbrahamCete.
 
 - Lanes: a backend may say before a verify that a stream's next rows find no memory (`Backend.grow`); that stream ends with `length` and a message, and the round's other streams run on instead of the whole round failing. Qwen3.8-27B on Metal with `TF_QWEN27_METAL_KV_PAGES=1` says so when a slot's next rows find no KV page (#3378, part of #1293).
-
-
 
 - Metal tensor parallel: opt-in `TF_TP_HOST_SYNC=1` exchanges through the CPU and shared events instead of GPU kernels spinning on peer-written flags, for macOS releases where those writes are not seen (#5943).
 

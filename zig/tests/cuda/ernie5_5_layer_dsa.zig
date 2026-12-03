@@ -12,7 +12,6 @@ const stages = @import("ernie5_5_layer_dsa_stages.zig");
 const util = @import("ernie5_5_layer_util.zig");
 
 const c = core.contract.spec;
-const fp8 = cuda.fp8;
 const T = ref.T;
 const hidden = ref.hidden;
 const q_lora = ref.q_lora;
@@ -49,13 +48,6 @@ const Device = struct {
         try x.lane.matmulOut(x.r.s, in, ldx, T, w, y, out, x.part);
     }
 };
-
-/// A bf16 weight [n, k] packed for the lane, on the device.
-fn bf16Weight(rig: *rig_.Rig, a: std.mem.Allocator, w: []const u16, n: usize, k: usize) !cuda.qmmf.Weight {
-    const packed_ = try a.alloc(u16, fp8.padded(n) * k);
-    cuda.qmmf.packBf16(packed_, w, n, k);
-    return .{ .mode = .bf16, .codes = try rig.input(std.mem.sliceAsBytes(packed_)), .scales = 0, .n = @intCast(n), .k = @intCast(k), .npad = @intCast(fp8.padded(n)) };
-}
 
 /// The indexer's lists into tok, cnt: keys, q (turned unless `turn_q` is off), fp32 weights, scores, top 2,048, window.
 fn indexer(x: Device, dd: anytype, ww: anytype, turn_q: bool, tok: u64, cnt: u64) !void {
@@ -208,8 +200,8 @@ pub fn run(gpu: check.Gpu) !void {
     const ix_q = try w.ix_q.upload(&rig, a, 0, ix_heads * ix_dim, 0, q_lora);
     var wo: [2]cuda.qmmf.Weight = undefined; // rank r's inputs: heads 32 r .. 32 r + 31
     for (&wo, 0..) |*x, part| x.* = try w.o.upload(&rig, a, 0, hidden, part * rh * vd, rh * vd);
-    const ix_k = try bf16Weight(&rig, a, w.ix_k, ix_dim, hidden);
-    const ix_w = try bf16Weight(&rig, a, w.ix_w, ix_heads, hidden);
+    const ix_k = try util.bf16Weight(&rig, a, w.ix_k, ix_dim, hidden);
+    const ix_w = try util.bf16Weight(&rig, a, w.ix_w, ix_heads, hidden);
     // a rank's q_b and gate keep the unsplit weight's K slices (half the rows would take 2, not 1), as loadStitchedCut
     var rk: [2]Rank = undefined;
     for (&rk, 0..) |*r, i| {

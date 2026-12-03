@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "pack_id": "tf-receipt-v1",
+  "prompts": [
+    {
+      "id": "prose_greedy",
+      "sampling": "greedy",
+      "max_tokens": 128,
+      "temperature": 0.0,
+      "seed": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Explain in three concise paragraphs how deterministic floating-point reduction order affects numerical reproducibility on GPUs."
+        }
+      ]
+    },
+    {
+      "id": "code_greedy",
+      "sampling": "greedy",
+      "max_tokens": 128,
+      "temperature": 0.0,
+      "seed": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Write a minimal Zig function that computes an exact ring-buffer push and pop with explicit overflow checks, followed by a brief usage comment."
+        }
+      ]
+    },
+    {
+      "id": "reasoning_greedy",
+      "sampling": "greedy",
+      "max_tokens": 128,
+      "temperature": 0.0,
+      "seed": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "A server processes 4 concurrent streams of 256 tokens each in 3.2 seconds total wall time. Compute aggregate tok/s and per-stream tok/s step by step."
+        }
+      ]
+    },
+    {
+      "id": "prose_seeded",
+      "sampling": "seeded",
+      "max_tokens": 64,
+      "temperature": 0.8,
+      "seed": 424242,
+      "control_seed": 989898,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Describe a lighthouse during a winter storm in four vivid sentences."
+        }
+      ]
+    }
+  ]
+}

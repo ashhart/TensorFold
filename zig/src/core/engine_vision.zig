@@ -122,6 +122,7 @@ pub const EmbeddingMedia = struct {
     prepare_image: *const fn (ctx: *anyopaque, a: Allocator, bytes: []const u8) anyerror!PreparedImage,
     prepare_video: ?*const fn (ctx: *anyopaque, a: Allocator, src: VideoSource) anyerror!PreparedEmbeddingVideo = null,
     explain: ?*const fn (err: anyerror) ?[]const u8 = null,
+    max_images: u32 = 4,
 };
 
 /// --vision's limits (``Open.vision``); image_tokens_set: the flag given; image_share: --vision-image-share's value.

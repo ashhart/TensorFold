@@ -32,6 +32,8 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     sync_root.addImport("fabric", fabric);
     fabric.addImport("verbs", @import("tp.zig").verbsModule(b, b.graph.host, .debug));
     const root = b.createModule(.{ .root_source_file = b.path("zig/flashnext_batch_tests.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .debug) } } });
+    const pair = b.createModule(.{ .root_source_file = b.path("zig/pair_failure_tests.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric } } });
+    b.step("test-pair-failure-host", "Quarantined waits and idle peer loss through the recording fabric").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair, .filters = &.{ "pair failure:", "completed words", "failure and shutdown" } })).step);
     const fsr_owner = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"FSR native"} }));
     b.step("test-flashnext-single-session-host", "Single-slot backend admission and owned-snapshot restoration without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Flash Next constraint:"} })).step);
     b.step("test-flashnext-fsr-owner-host", "Actual FSR route/demand/forecast and failure ownership with a recording device").dependOn(&fsr_owner.step);

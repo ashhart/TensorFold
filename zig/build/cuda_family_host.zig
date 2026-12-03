@@ -3,6 +3,10 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
     const host = b.graph.host;
+    const head_prune = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"DFlash head pruning:"} }));
+    head_prune.has_side_effects = true;
+    b.step("test-qwen35-draft-head-host", "Bounded draft trees retain identical ids, parents and chances").dependOn(&head_prune.step);
+    step.dependOn(&head_prune.step);
     @import("prefill_ledger_host.zig").steps(b, cuda, mods.qwen35, step);
     const sm110 = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"SM110"} }));
     b.step("test-qwen35-sm110-host", "SM110 startup refusals without device or weight loading").dependOn(&sm110.step);
@@ -17,6 +21,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const loop_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/loop_schedule_test.zig"), .target = host }) }));
     const loop_step = b.step("test-qwen35-loop-host", "Loop configuration and execution slots without devices");
     loop_step.dependOn(&loop_tests.step);
+    const looped_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_adapter_test.zig"), .target = host, .imports = &.{.{ .name = "core", .module = mods.core }} }) }));
+    loop_step.dependOn(&looped_tests.step);
+    step.dependOn(&looped_tests.step);
     step.dependOn(&loop_tests.step);
     const loop_table = b.createModule(.{ .root_source_file = b.path("zig/qwen35_loop_config_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "qwen_vision", .module = mods.qwen_vision } } });
     const loop_table_run = b.addRunArtifact(b.addTest(.{ .root_module = loop_table, .filters = &.{"SenseNova loop config table:"} }));

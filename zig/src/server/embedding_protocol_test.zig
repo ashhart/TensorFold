@@ -250,5 +250,14 @@ test "embeddings protocol: media URLs enforce vision fetch limits and multimodal
     try t.expectEqualStrings("99", zeros_fallback.object.get("usage").?.object.get("prompt_tokens").?.int);
 
     try t.expectError(error.Refused, response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ 5, 0 }));
+    try t.expectEqual(errors.Kind.server, cx.kind);
+    try t.expectEqualStrings("embedding engine returned partial token usage at index 1", cx.message);
+
+    var empty_items = [_]api.EmbeddingItem{ one_item[0], .{ .text = .{ .start = 4, .end = 4 } } };
+    const with_empty: request.Parsed = .{ .tokens = &.{}, .ends = &.{}, .items = &empty_items, .count = 2, .prompt_tokens = 99, .full_dimensions = 4, .dimensions = 4, .format = .float };
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "m", with_empty, &two_vecs, &.{ 5, 0 }));
+    try t.expectEqual(errors.Kind.request, cx.kind);
+    try t.expectEqualStrings("embedding input at index 1 has zero tokens", cx.message);
+
     try t.expectError(error.Refused, response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{5}));
 }

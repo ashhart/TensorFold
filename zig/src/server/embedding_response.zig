@@ -5,22 +5,38 @@ const json = @import("json");
 const errors = @import("errors.zig");
 const Parsed = @import("embedding_request.zig").Parsed;
 
+fn itemIsEmpty(parsed: Parsed, idx: usize) bool {
+    if (parsed.items.len > 0) return switch (parsed.items[idx]) {
+        .text => |sp| sp.end <= sp.start,
+        else => false,
+    };
+    if (idx < parsed.ends.len) {
+        const prev: u32 = if (idx == 0) 0 else parsed.ends[idx - 1];
+        return parsed.ends[idx] <= prev;
+    }
+    return false;
+}
+
 fn resolveUsageTokens(cx: *errors.Cx, parsed: Parsed, n: usize, engine_tokens: ?[]const u32) errors.Refused!usize {
     if (engine_tokens) |et| {
         if (et.len != n) return cx.fail(.server, "invalid embedding token usage shape", .{});
         var any_nonzero = false;
-        var all_nonzero = true;
+        var first_zero: ?usize = null;
         var total: usize = 0;
-        for (et) |c| {
+        for (et, 0..) |c, idx| {
             if (c == 0) {
-                all_nonzero = false;
+                if (first_zero == null) first_zero = idx;
             } else {
                 any_nonzero = true;
                 total = std.math.add(usize, total, c) catch return cx.refuse("embedding token usage overflows");
             }
         }
         if (any_nonzero) {
-            if (!all_nonzero) return cx.fail(.server, "embedding engine returned partial token usage", .{});
+            if (first_zero) |z| {
+                if (itemIsEmpty(parsed, z))
+                    return cx.fail(.request, "embedding input at index {d} has zero tokens", .{z});
+                return cx.fail(.server, "embedding engine returned partial token usage at index {d}", .{z});
+            }
             return total;
         }
     }

@@ -14,6 +14,7 @@ const Provider = struct {
     mode: enum { normal, generator, partial, tokens, delayed, busy, closed } = .normal,
     multimodal: bool = false,
     report_tokens: bool = false,
+    max_images: u32 = 4,
     calls: usize = 0,
     cancelled: bool = false,
     borrowed_alive: bool = false,
@@ -38,7 +39,7 @@ const Provider = struct {
             .text_generation = false,
             .context_window = 4,
             .embeddings = c,
-            .embedding_media = if (p.multimodal) .{ .ctx = ptr, .prepare_image = prepareImage } else null,
+            .embedding_media = if (p.multimodal) .{ .ctx = ptr, .prepare_image = prepareImage, .max_images = p.max_images } else null,
         };
     }
     fn submit(ptr: *anyopaque, id: api.Id, ask: *const api.Request, sink: api.Sink) api.SubmitError!void {
@@ -252,4 +253,15 @@ test "embeddings HTTP: multimodal engine serves image-only and mixed batches" {
     defer eng_srv.deinit();
     const eng_res = try embeddings.reply(eng_srv, &cx, (try json.parse(cx.a, req)).ok, Present{});
     try t.expectEqualStrings("18", eng_res.get("usage").?.get("prompt_tokens").?.int);
+
+    var lim_p: Provider = .{ .multimodal = true, .max_images = 1 };
+    const lim_srv = try server(&lim_p);
+    defer lim_srv.deinit();
+    const two_imgs = try std.fmt.allocPrint(cx.a, "{{\"model\":\"m\",\"input\":[{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"{s}\"}}}},{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"{s}\"}}}}]}}", .{ png, png });
+    try t.expectError(error.Refused, embeddings.reply(lim_srv, &cx, (try json.parse(cx.a, two_imgs)).ok, Present{}));
+    try t.expectEqualStrings("a request may hold at most 1 images (--vision-max-images)", cx.message);
+
+    const https_req = "{\"model\":\"m\",\"input\":{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/a.png\"}}}";
+    try t.expectError(error.Refused, embeddings.reply(lim_srv, &cx, (try json.parse(cx.a, https_req)).ok, Present{}));
+    try t.expect(std.mem.indexOf(u8, cx.message, "--vision-urls") != null);
 }

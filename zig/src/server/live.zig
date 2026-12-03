@@ -16,6 +16,7 @@ fn round1(x: f64) f64 {
 /// /health's ``live``: open requests, how many wait, decode and prefill tokens a second.
 pub fn snapshot(a: Allocator, status: api.Status) Allocator.Error!json.Value {
     const o = try json.newObject(a);
+    if (status.failure) |why| try o.put(a, "failure", .{ .string = why });
     try o.put(a, "connections", try json.intValue(a, status.running + status.waiting));
     try o.put(a, "waiting", try json.intValue(a, status.waiting));
     try o.put(a, "decode_tokens_per_second", .{ .float = round1(status.decode_tokens_per_second) });
@@ -32,6 +33,7 @@ pub fn line(buf: []u8, status: api.Status) []const u8 {
     var d: [32]u8 = undefined;
     var p: [32]u8 = undefined;
     w.print(" \u{b7} decode {s} tok/s \u{b7} prefill {s} tok/s", .{ grouped(&d, round1(status.decode_tokens_per_second)), grouped(&p, round1(status.prefill_tokens_per_second)) }) catch {};
+    if (status.failure) |why| w.print(" · pair unavailable: {s}", .{why}) catch {};
     return w.buffered();
 }
 

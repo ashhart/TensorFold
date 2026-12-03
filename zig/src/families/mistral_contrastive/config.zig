@@ -27,6 +27,7 @@ pub const Spec = struct {
     temporal_heads: u32 = 8,
     temporal_mlp_ratio: f32 = 4.0,
     temporal_rope_theta: f32 = 10_000.0,
+    temporal_norm_eps: f32 = 1e-5,
 
     pub fn gridUnit(s: Spec) u32 {
         return s.patch_size * s.spatial_merge_size;
@@ -52,6 +53,8 @@ pub const Spec = struct {
             s.vision_dim != s.vision_heads * s.vision_head_dim or
             s.text_vocab_size == 0 or s.text_layers == 0 or s.vision_layers == 0 or
             s.text_intermediate == 0 or s.vision_intermediate == 0 or s.projection_dim == 0)
+            return error.UnsupportedMistralContrastiveGeometry;
+        if (s.text_norm_eps <= 0 or s.vision_norm_eps <= 0 or s.temporal_norm_eps <= 0)
             return error.UnsupportedMistralContrastiveGeometry;
         if (s.temporal_layers > 0 and (s.temporal_heads != s.vision_heads or s.temporalIntermediate() == 0))
             return error.UnsupportedMistralContrastiveGeometry;
@@ -109,6 +112,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !Spec {
         .temporal_heads = try getU32(o, "temporal_num_attention_heads", 8),
         .temporal_mlp_ratio = try getF32(o, "temporal_mlp_ratio", 4.0),
         .temporal_rope_theta = try getF32(o, "temporal_rope_theta", 10_000.0),
+        .temporal_norm_eps = try getF32(o, "temporal_norm_eps", 1e-5),
     };
     try s.validate();
     return s;
@@ -136,6 +140,10 @@ test "mistral_contrastive config parses shipped fields and refuses invalid heads
     const s = try parse(a, valid);
     try std.testing.expectEqual(@as(u32, 1792), s.text_dim);
     try std.testing.expectEqual(@as(u32, 4096), s.temporalIntermediate());
+    try std.testing.expectEqual(@as(f32, 1e-5), s.temporal_norm_eps);
+    const custom_eps = try parse(a, "{\"model_type\":\"mistral_contrastive\",\"temporal_norm_eps\":1e-6}");
+    try std.testing.expectEqual(@as(f32, 1e-6), custom_eps.temporal_norm_eps);
     try std.testing.expectError(error.UnsupportedModelType, parse(a, "{\"model_type\":\"qwen3\"}"));
     try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"text_head_dim\":64}"));
+    try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"temporal_norm_eps\":0.0}"));
 }

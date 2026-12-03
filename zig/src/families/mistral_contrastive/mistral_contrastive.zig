@@ -18,4 +18,5 @@ test {
     _ = image;
     _ = video;
     _ = engine;
+    _ = @import("text_forward.zig");
 }

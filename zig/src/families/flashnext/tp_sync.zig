@@ -1,6 +1,7 @@
 //! A completed producer and a CPU publication precede every consumer command buffer.
 const std = @import("std");
 const poll = @import("tp_poll.zig");
+const State = @import("tp_host_wait.zig").State;
 
 pub fn Session(comptime Metal: type, comptime Clock: type) type {
     return struct {
@@ -14,14 +15,20 @@ pub fn Session(comptime Metal: type, comptime Clock: type) type {
         abandoned: bool = false,
         drop_ready: bool = false,
         failure: ?anyerror = null,
+        guard: ?State = null,
         seconds: f64 = 0,
 
         pub fn check(s: *const Self) !void {
+            try s.checkOwn();
+            if (s.guard) |guard| try guard.checkFlags();
+        }
+
+        fn checkOwn(s: *const Self) !void {
             if (s.failure) |err| return err;
             if (s.abandoned) return error.TpGpuTimeout;
         }
 
-        /// Retain the submitted buffer on an incomplete refusal; its owner must retain all backing storage too.
+        /// An incomplete refusal retains the buffer, its owner all backing; a stop never refuses: the buffer ends.
         pub fn submit(s: *Self, buffer: Metal.CommandBuffer) !void {
             return s.submitInner(buffer) catch |err| {
                 s.failure = err;
@@ -39,8 +46,11 @@ pub fn Session(comptime Metal: type, comptime Clock: type) type {
             };
             const began = try Clock.now();
             var backoff: poll.Backoff = .{};
+            var gate: @import("../../core/peer_failure.zig").Gate = .{};
             var polls: u64 = 0;
             while (polls <= timeout_ns / poll.sleep_ns + poll.spin_polls + 1) : (polls += 1) {
+                try s.checkOwn();
+                if (s.guard) |guard| try guard.checkFailed();
                 switch (cb.status()) {
                     .completed => {
                         completed = true;
@@ -55,6 +65,7 @@ pub fn Session(comptime Metal: type, comptime Clock: type) type {
                 }
                 const now = try Clock.now();
                 if (now < began) return error.TpClockFailed;
+                if (s.guard) |guard| if (gate.due(now - began)) try guard.checkPeer();
                 if (now - began >= timeout_ns) return error.TpGpuTimeout;
                 backoff.pause(Clock, now - began);
             }

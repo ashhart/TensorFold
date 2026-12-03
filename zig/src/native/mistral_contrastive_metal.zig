@@ -48,7 +48,7 @@ pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
     if (o.loops != null) return "--loops: mistral_contrastive has no recurrent blocks";
     if (o.drafter != null) return "--drafter: mistral_contrastive has no drafts to train";
     if (o.record != null) return "--record: mistral_contrastive gives no rows to record on Metal";
-    if (o.vision != null) return "--vision: mistral_contrastive loads image/video towers automatically without --vision";
+
     if (o.speed_up != null) return "--speed-up: mistral_contrastive embeddings on Metal use one device";
     if (o.learn != null or o.recall or o.spill != .off) return "--learn, --recall and --spill-gib: mistral_contrastive keeps no prompt states";
     return null;
@@ -124,6 +124,7 @@ fn start(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]cons
             .prepare_image = mc.Engine.prepareImage,
             .prepare_video = if (spec.temporal_layers > 0) mc.Engine.prepareVideo else null,
             .explain = mc.image.explain,
+            .max_images = if (o.vision) |v| v.max_images else 4,
         },
         .reasoning = false,
         .startup = h.startup,
@@ -137,12 +138,14 @@ test "mistral_contrastive Metal refuses unsupported flags before disk reads" {
     const a = std.testing.allocator;
     const base: api.Open = .{ .dir = "absent", .model_type = "mistral_contrastive" };
     try std.testing.expectEqual(@as(?[]const u8, null), try refusal(a, base));
-    for ([_][]const u8{ "--kv-cache", "--tp", "--drafter", "--vision" }) |flag| {
+    var vis_ok = base;
+    vis_ok.vision = .{ .max_images = 8 };
+    try std.testing.expectEqual(@as(?[]const u8, null), try refusal(a, vis_ok));
+    for ([_][]const u8{ "--kv-cache", "--tp", "--drafter" }) |flag| {
         var o = base;
         if (std.mem.eql(u8, flag, "--kv-cache")) o.kv8 = true;
         if (std.mem.eql(u8, flag, "--tp")) o.tp = 2;
         if (std.mem.eql(u8, flag, "--drafter")) o.drafter = "x";
-        if (std.mem.eql(u8, flag, "--vision")) o.vision = .{};
         try std.testing.expect(std.mem.startsWith(u8, (try refusal(a, o)).?, flag));
     }
 }

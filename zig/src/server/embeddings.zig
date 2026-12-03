@@ -23,9 +23,9 @@ pub fn reply(srv: *Server, cx: *errors.Cx, body: json.Value, gone: anytype) Fail
         for (srv.config.model_ids) |id| found = found or std.mem.eql(u8, id, model.string);
         if (!found) return cx.refuse("model is not served here");
     }
-    const fetch = if (srv.config.vision_urls) images.Fetch.network(srv.io) else null;
+    const fetch = if (srv.info.embedding_media != null and srv.config.vision_urls) images.Fetch.network(srv.io) else null;
     // Reuse vision fetch and size limits: 10 MB per image, 20 MB request total, https://-only + data: pre-decode cap.
-    const media_limits: request.MediaLimits = if (srv.info.vision) |v| .{ .max_images = v.max_images } else .{};
+    const media_limits: request.MediaLimits = if (srv.info.embedding_media) |m| .{ .max_images = m.max_images } else .{};
     const parsed = try request.parseWithMediaLimits(cx, srv.text, cap, srv.info.context_window, body, srv.info.embedding_media, fetch, media_limits);
     const n = if (parsed.count > 0) parsed.count else parsed.ends.len;
     const count = std.math.mul(usize, n, cap.dimensions) catch return cx.refuse("embedding output size overflows");

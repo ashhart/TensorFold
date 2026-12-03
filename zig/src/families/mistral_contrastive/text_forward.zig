@@ -33,15 +33,18 @@ pub fn runBatch(queue: mtl.Queue, k: *const kl.Kernels, w: *const wts.Weights, s
     var start: usize = 0;
     for (ends, 0..) |end_u32, b| {
         const end: usize = end_u32;
-        if (end <= start) return error.InvalidBatch;
-        var eos_pos: usize = end - 1;
-        for (tokens[start..end], start..) |id, idx| {
-            if (id == spec.eos_token_id) {
-                eos_pos = idx;
-                break;
-            }
-        }
-        k.rmsNormTo(e, s.resid, eos_pos * spec.text_dim * 2, w.text_norm, s.norm, b * spec.text_dim * 2, 1, spec.text_dim, spec.text_norm_eps);
+        const eos_pos = try firstEosPos(tokens, start, end, spec.eos_token_id);
+        k.rmsNormTo(
+            e,
+            s.resid,
+            bf16RowByteOffset(eos_pos, spec.text_dim),
+            w.text_norm,
+            s.norm,
+            bf16RowByteOffset(b, spec.text_dim),
+            1,
+            spec.text_dim,
+            spec.text_norm_eps,
+        );
         start = end;
     }
     e.barrier();
@@ -55,4 +58,39 @@ pub fn runBatch(queue: mtl.Queue, k: *const kl.Kernels, w: *const wts.Weights, s
         return error.GpuFailed;
     }
     try scr.readNormalizedBatch(s.proj, ends.len, spec.projection_dim, out);
+}
+
+/// Return absolute index of the first EOS token in `tokens[start..end]`, or `end - 1` if absent.
+pub fn firstEosPos(tokens: []const u32, start: usize, end: usize, eos_token_id: u32) error{InvalidBatch}!usize {
+    if (end <= start or end > tokens.len) return error.InvalidBatch;
+    for (tokens[start..end], start..) |id, idx| {
+        if (id == eos_token_id) return idx;
+    }
+    return end - 1;
+}
+
+/// Byte offset of `row` in a tightly packed BF16 `[rows, width]` scratch tensor.
+pub fn bf16RowByteOffset(row: usize, width: usize) usize {
+    return row * width * @sizeOf(u16);
+}
+
+test "text_forward firstEosPos and bf16RowByteOffset match multi-item batch layout" {
+    const t = std.testing;
+    const toks = [_]u32{ 1, 10, 2, 1, 20, 30, 2, 1, 40, 50 };
+    const ends = [_]u32{ 3, 7, 10 };
+    const want_eos = [_]usize{ 2, 6, 9 };
+    const want_in_off = [_]usize{ 2 * 1792 * 2, 6 * 1792 * 2, 9 * 1792 * 2 };
+    const want_out_off = [_]usize{ 0, 1792 * 2, 2 * 1792 * 2 };
+    var start: usize = 0;
+    for (ends, 0..) |end_u32, b| {
+        const end: usize = end_u32;
+        const eos_pos = try firstEosPos(&toks, start, end, 2);
+        try t.expectEqual(want_eos[b], eos_pos);
+        try t.expectEqual(want_in_off[b], bf16RowByteOffset(eos_pos, 1792));
+        try t.expectEqual(want_out_off[b], bf16RowByteOffset(b, 1792));
+        start = end;
+    }
+    try t.expectEqual(@as(usize, 4), try firstEosPos(&[_]u32{ 1, 2, 3, 9, 2, 2 }, 3, 6, 2));
+    try t.expectError(error.InvalidBatch, firstEosPos(&toks, 5, 5, 2));
+    try t.expectError(error.InvalidBatch, firstEosPos(&toks, 8, 11, 2));
 }

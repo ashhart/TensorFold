@@ -230,6 +230,16 @@ pub const Engine = struct {
         return if (e.r.tp) |tp| tp.rank == 1 else false;
     }
 
+    /// Whether a speed-up teardown kept GPU backing (an incomplete command buffer): the process must not free it.
+    pub fn retainedBacking() bool {
+        return @import("../../core/peer_failure.zig").retained.load(.acquire);
+    }
+
+    /// A request's error after a pair failure is the failure's own name, the one /health shows.
+    pub fn pairError(e: *const Engine, err: anyerror) anyerror {
+        return if (e.r.tp) |tp| @import("../../core/peer_failure.zig").named(tp, err) else err;
+    }
+
     /// Served speed-up mode, rank 1: end `follow`'s wait for rank 0's next request (before deinit).
     pub fn stopFollowing(e: *Engine) void {
         if (e.r.tp) |tp| tp.quitting.store(true, .release);
@@ -269,6 +279,7 @@ pub const Engine = struct {
 
     pub fn deinit(e: *Engine) void {
         if (e.r.tp) |tp| { // rank 1's follow ends on rank 0's empty request; then the link closes, before the memory
+            @import("tp_live.zig").teardown(tp);
             if (tp.rank == 0) {
                 const none: [12]u32 = @splat(0);
                 tp.sendRequest(std.mem.asBytes(&none), &.{}) catch {};
@@ -276,6 +287,7 @@ pub const Engine = struct {
         }
         if (!e.r.prepareTpDrop()) {
             std.log.err("TP shutdown retained GPU backing after an incomplete command buffer; restart the process", .{});
+            if (e.r.tp) |tp| tp.ep.hangUp(); // the peer still hears the goodbye; the window's memory stays
             return;
         }
         const gpa = e.gpa;
