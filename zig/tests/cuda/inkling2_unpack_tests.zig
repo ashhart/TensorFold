@@ -26,7 +26,8 @@ pub fn run(gpu: check.Gpu, extra: ?[]const u8) !void {
     defer s.deinit();
     var d_outers = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(all.items));
     defer d_outers.free();
-    const words: u64 = 65536 * 256 * all.items.len;
+    const grid: cuda.launch.Dim3 = .{ .x = 256, .y = std.math.cast(u16, all.items.len) orelse return error.TooManyOuters, .z = 1 };
+    const words: u64 = 65536 * @as(u64, grid.x) * grid.y;
     var bad: [4]u64 = undefined;
     for (0..4) |arm| {
         const zero = [2]u64{ 0, 0 };
@@ -36,7 +37,7 @@ pub fn run(gpu: check.Gpu, extra: ?[]const u8) !void {
         args.add(d_outers.ptr);
         args.add(@as(i32, @intCast(arm)));
         args.add(counts.ptr);
-        try cuda.launch.launch(try mod.function("tf_ink2_unpack_check"), .{ .grid = .{ .x = 256, .y = @intCast(all.items.len), .z = 1 }, .block = .{ .x = 256 } }, s, &args);
+        try cuda.launch.launch(try mod.function("tf_ink2_unpack_check"), .{ .grid = grid, .block = .{ .x = 256 } }, s, &args);
         try s.synchronize();
         var got: [2]u64 = undefined;
         try counts.download(0, std.mem.asBytes(&got));
