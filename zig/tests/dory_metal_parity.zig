@@ -10,4 +10,5 @@ test {
     _ = @import("dory_metal/dflash2_batch_test.zig");
     _ = @import("dory_metal/dflash2_k5_snap_test.zig");
     _ = @import("dory_metal/dflash2_prefill_step_test.zig");
+    _ = @import("dory_metal/score_test.zig");
 }

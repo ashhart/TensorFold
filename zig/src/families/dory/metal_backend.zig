@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const lanes = @import("lanes");
 const st = @import("metal_state.zig");
 const snap_mod = @import("metal_snap.zig");
+const score_mod = @import("metal_score.zig");
 const prefill_mod = @import("metal_backend_prefill.zig");
 const verify_mod = @import("metal_backend_verify.zig");
 const fwd = @import("metal_run.zig");
@@ -336,6 +337,8 @@ pub const Metal = struct {
                 .draft = draftFn,
                 .release = releaseFn,
                 .first_row = verify_mod.firstRowFn,
+                .score = scoreFn,
+                .decide = decideFn,
                 .held = heldFn,
                 .reports_fill = true,
             },
@@ -469,6 +472,14 @@ pub const Metal = struct {
 
     pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream) !void {
         return prefill_mod.feed(self, cache, ids, stream);
+    }
+
+    fn scoreFn(ptr: *anyopaque, prompt: []const u32, labels: []const u32, out_logits: []f64, mass: bool) !f64 {
+        return score_mod.score(cast(ptr), prompt, labels, out_logits, mass);
+    }
+
+    fn decideFn(ptr: *anyopaque, trunk: []const u32, branches: []const []const u32, counts: []const usize, labels: []const u32, out_logits: []f64, problem: *[]const u8) !void {
+        return score_mod.decide(cast(ptr), trunk, branches, counts, labels, out_logits, problem);
     }
 
     fn draftFn(_: *anyopaque, requests: []const be.DraftRequest) !void {
