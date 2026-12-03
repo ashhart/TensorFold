@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ergo on Metal follows its reference's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
+
 - Tests: chat templates keep earlier turns' bytes when a turn is added, apart from each template's declared history edit (Qwen3.8, LFM2, Dory, GLM and others).
 
 - Tests: drafted replies replayed from a kept state or handed back mid-reply never loop, stall or re-verify kept rows, on the MTP and DFlash2 paths.
