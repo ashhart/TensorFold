@@ -58,7 +58,7 @@ pub const Metal = struct {
     gpa: std.mem.Allocator,
     phase_trace: ?*mtl.phase_trace.Trace = null,
     pass_profile: bool = false,
-    timing: bool = false, // measure()'s local timing rounds: no link commands (each rank runs its own symmetrically)
+    timing: bool = false, // costs.measure rounds: the command send and tree commit skip their link words on it
     tensor_units: bool = false, // the device capability used by startup and first-token policy
     runner: *q.decode_round.Runner,
     draft: ?*Draft,
