@@ -21,6 +21,15 @@ pub const shared_rows = max_shared * window_rows;
 /// Partial slots a prompt call writes at most: 2,048 rows over 8 global chunks (deeper calls take fewer rows).
 const prompt_parts = 8;
 
+/// cuBLASLt's plan for every BF16 projection and the head, each on one algorithm that keeps a row's bits.
+fn bf16Plans(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const weights.Weights) !@import("bf16_prompt.zig").Bf16Prompt {
+    var g = try @import("bf16_prompt.zig").Bf16Prompt.init(gpa, d);
+    errdefer g.deinit();
+    for (w.layers) |l| for ([_]weights.Linear{ l.attn.q, l.attn.k, l.attn.v, l.attn.r, l.attn.gate, l.attn.o }) |x| try g.prepare(x.bf16);
+    try g.prepare(w.head.bf16);
+    return g;
+}
+
 /// Rank 0's own word on its request (cancelled or not); the other ranks have none and hear rank 0's.
 pub const Cancel = struct { ptr: ?*anyopaque, check: *const fn (?*anyopaque) bool };
 
@@ -103,8 +112,8 @@ pub const Engine = struct {
             e.settle();
             e.bd.deinit();
         }
-        if (e.w.is_modelopt) {
-            e.m.bf16_gemm = fw.Bf16Prompt.init(gpa, d) catch |err| blk: {
+        if (e.w.bf16_dense) {
+            e.m.bf16_gemm = bf16Plans(gpa, d, &e.w) catch |err| blk: {
                 std.log.warn("inkling2: bf16 prompt projections on rowdot ({s})", .{@errorName(err)});
                 break :blk null;
             };

@@ -1,5 +1,4 @@
-//! One TP rank's Inkling 2 weights from an EXL3 pack, a ModelOpt NVFP4/MXFP8 checkpoint, or BF16 dense weights with
-//! EXL3 mcg routed experts (0xSero/Inkling-2-Small-EXL3-4bpw).
+//! One TP rank's Inkling 2 weights from an EXL3 pack: EXL3 dense weights on mul1, or BF16 beside mcg routed experts.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -63,8 +62,7 @@ pub const Weights = struct {
     d: *const cuda.Driver,
     config: cfg.Config,
     share: shard.Share,
-    is_modelopt: bool = false, // ModelOpt NVFP4/MXFP8 routed experts (else EXL3)
-    bf16_dense: bool = false, // attention projections and head BF16: ModelOpt, or EXL3 experts alone
+    bf16_dense: bool = false, // attention projections and head BF16: a pack that quantized its routed experts alone
     padded_vocab: usize = 0,
     embed: u64 = 0, // bf16 [vocab][hidden], whole on every rank
     embed_norm: u64 = 0,
@@ -75,10 +73,9 @@ pub const Weights = struct {
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
     bytes: u64 = 0,
 
-    /// The block units a rank's expert columns and head rows are cut in: EXL3 experts take 128-column blocks (core's
-    /// grouped tiles), ModelOpt 32; a BF16 head 16 rows (201,024 is no multiple of 128), an EXL3 head 128.
+    /// Block units of a rank's expert columns (128) and head rows (16 for BF16, as 201,024 is not 128s; else 128).
     pub fn units(w: *const Weights) [2]usize {
-        return .{ if (w.is_modelopt) 32 else 128, if (w.bf16_dense) 16 else 128 };
+        return .{ 128, if (w.bf16_dense) 16 else 128 };
     }
 
     pub fn deinit(w: *Weights) void {
@@ -100,17 +97,6 @@ pub const Weights = struct {
         return b.ptr;
     }
 };
-
-fn isModeloptConfig(gpa: std.mem.Allocator, bytes: []const u8) bool {
-    var doc = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return false;
-    defer doc.deinit();
-    if (doc.value != .object) return false;
-    const qc = doc.value.object.get("quantization_config") orelse return false;
-    if (qc != .object) return false;
-    const qm = qc.object.get("quant_method") orelse return false;
-    if (qm != .string) return false;
-    return std.ascii.eqlIgnoreCase(qm.string, "modelopt");
-}
 
 const Loader = struct {
     gpa: std.mem.Allocator,
@@ -241,31 +227,29 @@ const Loader = struct {
 
 /// The rank's weights of `layers` (a prefix for a truncated pack), the embedding whole, its vocabulary's head rows.
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dense: *cuda.exl3.Dense, stream: cuda.Stream, dir: []const u8, c: cfg.Config, rank: usize, world: usize) !Weights {
-    const book: ?exl3.Codebook = blk: {
+    const book: exl3.Codebook = blk: {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
         defer gpa.free(bytes);
-        if (isModeloptConfig(gpa, bytes)) break :blk null;
         break :blk try exl3.admit(gpa, bytes); // exllamav3 1.x on mul1, or mcg experts, before a tensor is read
     };
-    const is_modelopt = book == null;
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer core.checkpoint.cache.close(&ck);
     // An EXL3 checkpoint whose attention is stored as BF16 .weight tensors quantized its routed experts alone
-    const bf16_dense = is_modelopt or ck.has(prefix ++ "layers.0.attn.wq_du.weight");
+    const bf16_dense = ck.has(prefix ++ "layers.0.attn.wq_du.weight");
     if (book == .mcg and !bf16_dense) {
         std.log.err("inkling2: an mcg EXL3 checkpoint needs BF16 dense weights (no {s}layers.0.attn.wq_du.weight)", .{prefix});
         return error.UnsupportedExl3;
     }
-    if (!is_modelopt) std.log.info("inkling2: EXL3 {s} routed experts, {s} dense weights", .{ @tagName(book.?), if (bf16_dense) "BF16" else "EXL3" });
+    std.log.info("inkling2: EXL3 {s} routed experts, {s} dense weights", .{ @tagName(book), if (bf16_dense) "BF16" else "EXL3" });
     const padded: usize = if (bf16_dense) c.vocab else blk: {
         const head_svh = try ck.get(prefix ++ "unembed.svh");
         const p = head_svh.dim(0);
         if (p < c.vocab or p % 128 != 0) return error.UnexpectedInkling2Tensor;
         break :blk p;
     };
-    var w: Weights = .{ .gpa = gpa, .d = d, .config = c, .share = undefined, .is_modelopt = is_modelopt, .bf16_dense = bf16_dense, .padded_vocab = padded };
+    var w: Weights = .{ .gpa = gpa, .d = d, .config = c, .share = undefined, .bf16_dense = bf16_dense, .padded_vocab = padded };
     const u = w.units();
     w.share = try shard.Share.ofUnits(&c, padded, u[0], u[1], rank, world);
     errdefer w.deinit();
