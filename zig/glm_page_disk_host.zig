@@ -189,7 +189,10 @@ test "page disk GLM: registered switch defaults off and enables only the approve
 fn rewrite(dir: std.Io.Dir, path: []const u8, data: []const u8) !void {
     const was = (try dir.statFile(t.io, path, .{})).mtime;
     try dir.writeFile(t.io, .{ .sub_path = path, .data = data });
-    try dir.setTimestamps(t.io, path, .{ .modify_timestamp = .{ .new = was.addDuration(.fromSeconds(1)) } });
+    // through an open handle: Zig 0.17's Dir.setTimestamps panics on Windows, File.setTimestamps does not
+    const f = try dir.openFile(t.io, path, .{ .mode = .read_write });
+    defer f.close(t.io);
+    try f.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = was.addDuration(.fromSeconds(1)) } });
 }
 test "page disk GLM: TFQ record and table content changes isolate equal-shape checkpoints, orphan tables stay inactive" {
     var tmp = t.tmpDir(.{});
