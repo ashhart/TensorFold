@@ -383,4 +383,3 @@ kernel void tf_inkling2_loop_gates_zeta_r4_sh3_otf(
       h0, nullptr, nullptr, nullptr, bank0, bank1, inv, msg_w, down0, down1, down2, zeta,
       tg_buf, red, inv_tg, a, row0, t, sg, lane);
 }
-
