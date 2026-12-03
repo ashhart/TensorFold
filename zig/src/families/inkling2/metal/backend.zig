@@ -493,7 +493,7 @@ fn gib(bytes: u64) f64 {
 test "profiler reads TF_INK2_PROF from the process environment" {
     const sys = @import("sys");
     const name = "TF_INK2_PROF";
-    const previous = if (sys.getenv(name)) |raw| try std.testing.allocator.dupeZ(u8, raw) else null;
+    const previous = if (sys.getenv(name)) |raw| try std.testing.allocator.dupeSentinel(u8, raw, 0) else null;
     defer {
         if (previous) |saved| {
             _ = sys.env.setenv(name, saved.ptr, 1);
