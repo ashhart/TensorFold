@@ -45,6 +45,8 @@ const allowed = [_]Site{
     .{ .path = "zig/src/families/flashnext/cuda_rank_engine.zig", .func = "init", .why = .authenticated },
     // HIP: link_mod.Link.open with TF_RANK_SECRET_FILE's key, then RCCL's id
     .{ .path = "zig/src/hip/comm/group.zig", .func = "join", .why = .authenticated },
+    // GLM's check tools: cuda_rank_meet.meet runs tp_watch.start (TF_RANK_SECRET_FILE) before its opener reaches NCCL
+    .{ .path = "zig/src/families/glm/cuda_rank_meet.zig", .func = "open", .why = .authenticated },
     // the CUDA runner's Flash Next rank check: a wire.Link with the public .none key, which rank_auth keeps on one host
     .{ .path = "zig/tests/cuda/flashnext_rank_tests.zig", .func = "run", .why = .authenticated },
     // wrappers: each caller is listed above or below
