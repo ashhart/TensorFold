@@ -207,11 +207,11 @@ fn body(c: []const u8, src: []const u8, sig: []const u8) ![]const u8 {
     return error.NoBody;
 }
 
-/// Whether `text` holds `v` as a whole name (not after a letter, digit, `_` or `.`) followed by `rest`.
+/// Whether `text` holds `v` as a whole name (not after a letter, digit or `_`) followed by `rest`.
 fn named(text: []const u8, v: []const u8, rest: []const u8) bool {
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, text, at, v)) |i| : (at = i + 1) {
-        if (i > 0 and (std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_' or text[i - 1] == '.')) continue;
+        if (i > 0 and (std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_')) continue;
         var j = i + v.len;
         if (!std.mem.startsWith(u8, text[j..], rest)) continue;
         j += rest.len;
@@ -245,7 +245,7 @@ fn missingIn(a: std.mem.Allocator, b: []const u8, v: []const u8, fields: []const
 fn wholeSet(b: []const u8, v: []const u8) bool {
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, b, at, v)) |i| : (at = i + 1) {
-        if (i > 0 and (std.ascii.isAlphanumeric(b[i - 1]) or b[i - 1] == '_' or b[i - 1] == '.')) continue;
+        if (i > 0 and (std.ascii.isAlphanumeric(b[i - 1]) or b[i - 1] == '_')) continue;
         const rest = b[i + v.len ..];
         if (!std.mem.startsWith(u8, rest, ".* = ")) continue;
         if (!std.mem.startsWith(u8, std.mem.trimStart(u8, rest[".* = ".len..], " "), "undefined")) return true;
@@ -295,18 +295,67 @@ fn inTest(c: []const u8, at: usize) !bool {
     return false;
 }
 
-/// The index of the `}` closing the block that holds `from`, or the source's end.
-fn blockEnd(c: []const u8, from: usize) usize {
-    var depth: usize = 0;
-    for (c[from..], from..) |ch, i| switch (ch) {
-        '{' => depth += 1,
-        '}' => {
-            if (depth == 0) return i;
-            depth -= 1;
-        },
-        else => {},
+/// Whether `word` opens a statement or literal block, so the enclosing `{` is nested, not a function's.
+fn blockKeyword(word: []const u8) bool {
+    const kws = [_][]const u8{
+        "if",     "else",  "for",   "while",  "switch",   "catch",     "orelse",
+        "try",    "do",    "defer", "inline", "comptime", "nosuspend", "suspend",
+        "resume", "asm",   "and",   "or",     "return",   "const",     "var",
+        "struct", "union", "enum",  "opaque", "errdefer", "test",      "unreachable",
     };
-    return c.len;
+    for (kws) |kw| if (std.mem.eql(u8, word, kw)) return true;
+    return false;
+}
+
+/// The index past the `}` closing the function whose body holds `at`, so field writes after an inner block count.
+fn functionEnd(c: []const u8, at: usize) usize {
+    var p = at;
+    while (true) {
+        var depth: usize = 0;
+        var open: usize = 0;
+        var found = false;
+        var i = p;
+        while (i > 0) {
+            i -= 1;
+            switch (c[i]) {
+                '}' => depth += 1,
+                '{' => {
+                    if (depth == 0) {
+                        open = i;
+                        found = true;
+                        break;
+                    }
+                    depth -= 1;
+                },
+                else => {},
+            }
+        }
+        if (!found) return c.len;
+        var j = open;
+        while (j > 0 and std.ascii.isWhitespace(c[j - 1])) j -= 1;
+        if (j == 0) return c.len;
+        var end = j;
+        if (c[j - 1] == ')') {
+            // The word before the parens decides: a condition's is a nested block, a signature's is the function.
+            var parens: usize = 0;
+            while (end > 0) {
+                end -= 1;
+                if (c[end] == ')') parens += 1;
+                if (c[end] == '(') {
+                    parens -= 1;
+                    if (parens == 0) break;
+                }
+            }
+            while (end > 0 and std.ascii.isWhitespace(c[end - 1])) end -= 1;
+        } else if (!std.ascii.isAlphanumeric(c[j - 1]) and c[j - 1] != '_') {
+            p = open; // a label, payload or literal's `{`: keep looking for the function's
+            continue;
+        }
+        var start = end;
+        while (start > 0 and (std.ascii.isAlphanumeric(c[start - 1]) or c[start - 1] == '_')) start -= 1;
+        if (!blockKeyword(c[start..end])) return closing(c, open) catch c.len;
+        p = open;
+    }
 }
 
 /// Where `src` imports `ty` from: `const ty = @import("f.zig").ty;` or `const ty = m.ty;` with `m` imported.
@@ -365,7 +414,7 @@ fn walkFile(a: std.mem.Allocator, path: []const u8, src: []const u8, imports: an
             try found.append(a, .{ .line = line, .ty = ty, .missing = all });
             continue;
         };
-        const missing = try missingIn(a, c[k..blockEnd(c, k)], v, fields.items);
+        const missing = try missingIn(a, c[k..functionEnd(c, i)], v, fields.items);
         if (missing.items.len > 0) try found.append(a, .{ .line = line, .ty = ty, .missing = missing });
     }
     return checked;
@@ -526,6 +575,22 @@ test "create defaults control: the walk flags unset defaults, and skips tests, w
         \\fn handed(gpa: Alloc) !*Thing {
         \\    return try gpa.create(Thing);
         \\}
+        \\fn nested(gpa: Alloc, ok: bool) !*Thing {
+        \\    var n: *Thing = undefined;
+        \\    if (ok) {
+        \\        n = try gpa.create(Thing);
+        \\    }
+        \\    n.a = 1;
+        \\    n.b = null;
+        \\    n.c = 7;
+        \\    return n;
+        \\}
+        \\fn chained(gpa: Alloc, box: *Box) !void {
+        \\    const m = try gpa.create(Thing);
+        \\    box.m.* = .{ .a = 1 };
+        \\    const m2 = try gpa.create(Thing);
+        \\    m2.a = 1;
+        \\}
         \\test "a test's create is not served" {
         \\    const t = try gpa.create(Thing);
         \\    t.a = 1;
@@ -534,12 +599,13 @@ test "create defaults control: the walk flags unset defaults, and skips tests, w
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var found: std.ArrayList(Found) = .empty;
-    try std.testing.expectEqual(@as(usize, 6), try walkFile(arena.allocator(), "inline", src, Stub{}, &found));
+    try std.testing.expectEqual(@as(usize, 9), try walkFile(arena.allocator(), "inline", src, Stub{}, &found));
     const want = [_]struct { line: usize, missing: []const []const u8 }{
         .{ .line = 8, .missing = &.{"b"} }, // c set by hand, b not
         .{ .line = 21, .missing = &.{"c"} }, // zeroing applies b's null, not c's 7
         .{ .line = 27, .missing = &.{"c"} }, // `= undefined` is no whole write
         .{ .line = 34, .missing = &.{ "b", "c" } }, // handed on as create left it
+        .{ .line = 49, .missing = &.{ "b", "c" } }, // a second create still reports its own unset fields
     };
     try std.testing.expectEqual(want.len, found.items.len);
     for (want, found.items) |w, f| {
