@@ -42,7 +42,25 @@ test "EXL3 rank partition owns every whole expert once and rejects extra ranks" 
     try std.testing.expectEqual(left.expertStart() + left.expertCount(), right.expertStart());
     try std.testing.expectEqual(@as(usize, cfg.experts), right.expertStart() + right.expertCount());
     try std.testing.expectError(error.InklingRanks, cfg.Share.init(0, 3));
-    _ = wt;
+}
+
+fn expertManifest(comptime batches: []const u8) []const u8 {
+    return "{\"format\":\"kortexa-inkling2-exl3-v1\",\"status\":\"complete\",\"layers\":{\"0\":{\"batches\":[" ++ batches ++ "]}}}";
+}
+
+test "CUDA loader requires aligned eight-expert batches with the published shard names" {
+    const a = std.testing.allocator;
+    var text = (try cfg.source(a, release)).text;
+    text.layers = 1;
+    text.experts = 16;
+    const first = "{\"start\":0,\"end\":8,\"file\":\"layers/00/experts-000-007.safetensors\",\"bytes\":4}";
+    const second = "{\"start\":8,\"end\":16,\"file\":\"layers/00/experts-008-015.safetensors\",\"bytes\":4}";
+    try wt.validateExpertShards(a, expertManifest(second ++ "," ++ first), &text);
+
+    const renamed = "{\"start\":0,\"end\":8,\"file\":\"wrong.safetensors\",\"bytes\":4}";
+    try std.testing.expectError(error.InklingExpertShardLayout, wt.validateExpertShards(a, expertManifest(renamed ++ "," ++ second), &text));
+    const combined = "{\"start\":0,\"end\":16,\"file\":\"layers/00/experts-000-015.safetensors\",\"bytes\":4}";
+    try std.testing.expectError(error.InklingExpertShardLayout, wt.validateExpertShards(a, expertManifest(combined), &text));
 }
 
 test "the shared tensor map keeps dense weights when experts use EXL3 storage" {
