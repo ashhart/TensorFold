@@ -76,20 +76,35 @@ pub const Engine = struct {
 
     pub fn runBatch(e: *Engine, tokens: []const u32, batch: api.EmbeddingBatch, out: []f32) !void {
         const d = e.spec.projection_dim;
+        if (out.len != batch.count() * d) return error.InvalidBatch;
+        if (batch.tokens_out) |usage| if (usage.len != batch.count()) return error.InvalidBatch;
         if (batch.items.len == 0) {
             var start: u32 = 0;
             for (batch.ends, 0..) |end, i| {
+                if (end < start or end > tokens.len) return error.InvalidBatch;
                 try e.runText(tokens[start..end], out[i * d ..][0..d]);
+                if (batch.tokens_out) |usage| usage[i] = end - start;
                 start = end;
             }
             return;
         }
+        const merge = e.spec.spatial_merge_size;
         for (batch.items, 0..) |item, i| {
             const dst = out[i * d ..][0..d];
             switch (item) {
-                .text => |span| try e.runText(tokens[span.start..span.end], dst),
-                .image => |im| try e.runImage(im.pixels, im.gh, im.gw, dst),
-                .video => |vd| try e.runVideo(vd.pixels, vd.frames, vd.gh, vd.gw, dst),
+                .text => |span| {
+                    if (span.end < span.start or span.end > tokens.len) return error.InvalidBatch;
+                    try e.runText(tokens[span.start..span.end], dst);
+                    if (batch.tokens_out) |usage| usage[i] = span.end - span.start;
+                },
+                .image => |im| {
+                    try e.runImage(im.pixels, im.gh, im.gw, dst);
+                    if (batch.tokens_out) |usage| usage[i] = (im.gh / merge) * (im.gw / merge);
+                },
+                .video => |vd| {
+                    try e.runVideo(vd.pixels, vd.frames, vd.gh, vd.gw, dst);
+                    if (batch.tokens_out) |usage| usage[i] = vd.frames * (vd.gh / merge) * (vd.gw / merge);
+                },
             }
         }
     }
