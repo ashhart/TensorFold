@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const tk = @import("cuda_tile_kernels.zig");
 const state = @import("cuda_batch_state.zig");
+const wt = @import("cuda_prompt_wt.zig");
 const cubin_qmm = state.cubin_qmm;
 const qmm_smem = state.qmm_smem;
 const chain_tpr_smem = state.chain_tpr_smem;
@@ -187,8 +188,8 @@ pub const Kernels = struct {
         if (k.tfq3 == null) {
             var tk_mod = try cuda.tfq3.Kernels.load(d);
             errdefer tk_mod.unload();
-            // rotated rows for a whole default prompt chunk, so an expert's rows meet in one launch
-            try tk_mod.reserve(state.default_chunk * 2560, 0, 64 * 10 * 640);
+            // a default prompt chunk's rotated rows at the checkpoint's width, so an expert's rows meet in one launch
+            try tk_mod.reserve(state.default_chunk * wt.dims, 0, 64 * 10 * wt.moe_w);
             k.tfq3_experts = try cuda.tfq3_groups.Experts.resolve(&tk_mod);
             k.tfq3 = tk_mod;
         }
