@@ -11,6 +11,14 @@ const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
 const Kind = hip.ops.Kind;
 
+/// Where the MTP head's two uploads of `rows` (ids, then positions, each as `Host.put` aligns it) end after `end`.
+pub fn headUploadsEnd(end: usize, rows: usize) usize {
+    if (rows == 0) return end;
+    var to = end;
+    for (0..2) |_| to = std.mem.alignForward(usize, to, 16) + rows * 4;
+    return to;
+}
+
 /// What a forward reads from the host: the pinned staging its uploads go through, and the n-gram tables.
 pub const Host = struct {
     gpa: std.mem.Allocator,
@@ -21,6 +29,13 @@ pub const Host = struct {
     /// The end `stage` may write to: below the span a forward still in flight uploads from (Engine.prompt).
     limit: usize = std.math.maxInt(usize),
     tables: *tables.Tables,
+    /// Rows whose MTP-head uploads (`head.run`'s ids, then positions) follow this stage: a stage reserves them too.
+    head_rows: usize = 0,
+
+    /// A stage ending at `end` fits below `limit`, and the head's uploads after it still fit in the staging.
+    pub fn stageFits(h: *const Host, end: usize) bool {
+        return end <= @min(h.staging.bytes.len, h.limit) and headUploadsEnd(end, h.head_rows) <= h.staging.bytes.len;
+    }
 
     /// `bytes` copied through the staging into fresh arena memory, queued on the stream.
     pub fn put(h: *Host, o: Ops, bytes: []const u8) !u64 {
@@ -191,7 +206,7 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
         used = std.mem.alignForward(usize, used + f[1], 16);
     }
     s.len = used;
-    if (s.from + used > @min(host.staging.bytes.len, host.limit)) return error.StagingTooSmall;
+    if (!host.stageFits(s.from + used)) return error.StagingTooSmall;
     const span = host.staging.bytes[s.from..][0..used];
     const ints = struct {
         fn of(b: []u8, off: usize, n: usize) []i32 {

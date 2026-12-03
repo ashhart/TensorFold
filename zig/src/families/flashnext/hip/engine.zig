@@ -408,6 +408,9 @@ pub const Engine = struct {
         if (e.stopped) return error.GroupStopped;
         // the next chunk staged while the last forward runs, in staging that forward's uploads no longer read
         const segs = [_]forward.Seg{.{ .c = c, .tokens = tokens, .pos = c.len, .marks = marks }};
+        // the MTP head uploads its prompt rows after the forward: an upper stage that cannot hold them falls back
+        e.host.head_rows = if (e.weights.model.mtp != null) tokens.len else 0;
+        defer e.host.head_rows = 0;
         const len = e.host.staging.bytes.len;
         const half = len / 2;
         var staged: ?forward.Staged = null;
