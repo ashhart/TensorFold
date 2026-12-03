@@ -24,6 +24,7 @@ test {
     _ = @import("rows_serial_test.zig");
     _ = @import("rows_fallback_test.zig");
     _ = @import("rows_charge_test.zig");
+    _ = @import("rows_over_test.zig");
     _ = @import("rows_pool_select_test.zig");
     _ = @import("rows_prefetch.zig");
     _ = @import("rows_prefetch_stack_test.zig");
