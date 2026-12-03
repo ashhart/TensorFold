@@ -209,8 +209,10 @@ test "embeddings protocol: completed engine token usage is whole and shaped" {
     const parsed: request.Parsed = .{ .tokens = &.{}, .ends = &.{}, .items = &items, .count = 2, .prompt_tokens = 99, .full_dimensions = 4, .dimensions = 4, .format = .float };
     const value = try response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{5, 7});
     try t.expectEqualStrings("12", value.get("usage").?.get("prompt_tokens").?.int);
-    const fallback = try response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{0, 0});
+    const fallback = try response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{response.unset_tokens, response.unset_tokens});
     try t.expectEqualStrings("99", fallback.get("usage").?.get("prompt_tokens").?.int);
     try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{5, 0}));
     try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{5}));
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{5, response.unset_tokens}));
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{0, 0}));
 }
