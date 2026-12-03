@@ -115,13 +115,22 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
 
 /// ``parse_tool_calls_from_content``: the reply's content and its calls (null when it makes none).
 pub fn parse(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize) Allocator.Error!Parsed {
+    return parseMode(a, text, tools, max_calls, true);
+}
+
+/// Envelope-only parse for prefixes preceding a cut envelope: bare JSON prose stays content.
+pub fn parseEnvelopes(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize) Allocator.Error!Parsed {
+    return parseMode(a, text, tools, max_calls, false);
+}
+
+fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize, allow_bare: bool) Allocator.Error!Parsed {
     if (tools.len == 0) return .{ .content = text, .calls = null };
     var known: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
     for (tools) |tool| {
         const name = try tool_specs.toolName(a, tool);
         try known.put(a, try std.ascii.allocLowerString(a, name), name);
     }
-    if (try bareCalls(a, text, &known, max_calls)) |calls| return .{ .content = "", .calls = calls };
+    if (allow_bare) if (try bareCalls(a, text, &known, max_calls)) |calls| return .{ .content = "", .calls = calls };
     const schemas = try tool_params.schemas(a, tools);
     const envs = try envelopes(a, text);
     if (envs.len == 0) return .{ .content = text, .calls = null };
