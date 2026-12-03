@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(hip): Inkling 2's short convolutions, rewind and router under named baselines (#5809). Thanks to @AbrahamCete.
+
 - Serial comparison summaries in the concurrent benchmark now count each level's own distinct reference pairs, so one-stream rows no longer inherit another seed's (#6209).
 
 - Metal: Qwen3.8-27B's startup memory warning counts reclaimable macOS pages and only suggests smaller settings when an estimate is below the current one; otherwise it says the settings fit and the pressure is elsewhere (#2886). Thanks to @garvrao80.
