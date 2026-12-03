@@ -54,8 +54,10 @@ pub const State = struct {
         std.debug.assert(ctx_k.len > 0 and ctx_k.len <= 8 and ctx_v.len == ctx_k.len);
         std.debug.assert(committed.len == ctx_k.len and ring.len == ctx_k.len and from.len == ctx_k.len);
         const partials = k.Ref{ .buf = state.partials.?, .off = 0 };
+        // A context past the store's capacity takes main's kernel in every build rather than write past the store.
+        for (committed, from) |c, f| if (k.unitsBytes(k.unitsSpan(c, local, f).chunks) > partials.buf.length())
+            return k.attend(fallback, e, q, block_k, block_v, out, ctx_k, ctx_v, committed, ring, from, local);
         for (0..ctx_k.len) |stream| {
-            std.debug.assert(k.unitsBytes(k.unitsSpan(committed[stream], local, from[stream]).chunks) <= partials.buf.length());
             k.attendUnits(pipelines, e, offset(q, stream, k.query_width), offset(block_k, stream, k.kv_width), offset(block_v, stream, k.kv_width), ctx_k[stream], ctx_v[stream], partials, offset(out, stream, k.query_width), committed[stream], ring[stream], local, from[stream]);
         }
     }
