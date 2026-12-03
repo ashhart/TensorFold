@@ -424,7 +424,8 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
             why.set("quantization_config: Inkling 2 Mini EXL3 format must be inkling2-mini-exl3-v1 or inkling2-mini-exl3-v2", .{});
             return error.Quant;
         }
-        if (q.get("format") == null) return .exl3; // Standard EXL3 tensors carry their own records.
+        // exl3.admit checks a standard pack's version and codebook when the weights open, before any tensor is read
+        if (q.get("format") == null) return .exl3;
         why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
         return error.Quant;
     }
