@@ -4,31 +4,41 @@ const launch = @import("launch.zig");
 const Stream = @import("stream.zig").Stream;
 pub const symbols = [4][:0]const u8{ "tf_qmmf_shared16_half", "tf_qmmf_shared16", "tf_qmmf_shared32", "tf_qmmf_shared64" };
 
-/// The launch takes it: BF16, one K slice, a shape and strides (`ldx` in, `ldy` out) it addresses; else fall back.
+/// The launch takes it: BF16 (or MXFP8 when shared_mx is loaded), one K slice, a shape and strides it addresses; else fall back.
 pub fn eligible(l: q.Lane, m: usize, w: q.Weight, ldx: usize, ldy: usize) bool {
     if (m == 0 or w.n == 0 or w.k == 0 or w.k % q.group != 0 or w.npad < w.n or w.npad % 128 != 0) return false;
     if (ldy < w.n or ldx < w.k or (m > 1 and ldx % 8 != 0)) return false; // rows of x load as 16-byte copies
-    return w.mode == .bf16 and q.planFor(m, w, l.clusters).sk == 1;
+    const ok_mode = w.mode == .bf16 or (w.mode == .mxfp8 and l.bm48 != null and l.bm48.?.shared_mx != null);
+    return ok_mode and q.planFor(m, w, l.clusters).sk == 1;
 }
 
 pub fn matmulF32Strided(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q.Weight, y: u64, ldy: usize) !void {
     if (!eligible(l, m, w, ldx, ldy)) return error.StridedLaneNotSupported;
-    const bm: usize = q.bucket(m);
+    const is_mx = w.mode == .mxfp8;
+    const use48 = is_mx and m > 32 and m <= 48;
+    const bm: usize = if (use48) 48 else q.bucket(m);
     const rows = (m + bm - 1) / bm;
     const half = bm == 16 and rows * ((w.n + 63) / 64) < l.half_below;
-    const index: usize = if (half) 0 else if (bm == 16) 1 else if (bm == 32) 2 else 3;
     const cols: usize = if (half) 32 else 64;
     const band = @max(1, @min(rows, (12 << 20) / (bm * w.k * 2)));
     var a: launch.Args = .{};
     a.add(x);
     a.add(w.codes);
+    if (is_mx) a.add(w.scales);
     a.add(w.scale);
     a.add(y);
     for ([_]usize{ m, w.n, w.k, w.npad, if (m == 1) w.k else ldx, band, ldy }) |v| a.add(@as(i32, @intCast(v)));
-    try launch.launch(l.shared_down[index], .{
+    const f = if (is_mx) blk: {
+        const idx: usize = if (half) 0 else if (bm == 16) 1 else if (bm == 32) 2 else if (bm == 48) 3 else 4;
+        break :blk l.bm48.?.shared_mx.?[idx];
+    } else blk: {
+        const idx: usize = if (half) 0 else if (bm == 16) 1 else if (bm == 32) 2 else 3;
+        break :blk l.shared_down[idx];
+    };
+    try launch.launch(f, .{
         .grid = .{ .x = @intCast(rows * ((w.n + cols - 1) / cols)) },
         .block = .{ .x = 128 },
-        .shared = if (half) q.halfShared(.bf16) else q.sharedBytes(.bf16, @intCast(bm)),
+        .shared = if (half) q.halfShared(w.mode) else q.sharedBytes(w.mode, @intCast(bm)),
     }, s, &a);
 }
 
@@ -54,6 +64,7 @@ test "shared down stride: geometry, output address and stride match the contiguo
     l.clusters = true;
     l.pdl = false;
     l.half_below = 96;
+    l.bm48 = null;
     for (&l.shared_down, 0..) |*f, i| f.* = .{ .d = &d, .handle = @ptrFromInt(101 + i) };
     const s: Stream = .{ .d = &d, .handle = null };
     const w: q.Weight = .{ .mode = .bf16, .codes = 11, .scales = 0, .n = 2560, .k = 640, .npad = 2560 };

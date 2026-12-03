@@ -237,7 +237,7 @@ pub const Lane = struct {
         }
         l.half_below = try halfBelow();
         try @import("qmmf_half.zig").apply(&l, d);
-        @import("qmmf_bm48.zig").apply(&l);
+        @import("qmmf_bm48.zig").apply(&l, d);
         return l;
     }
 
@@ -300,7 +300,7 @@ pub const Lane = struct {
         const prompt = l.usesPrompt(m, w);
         const k32 = prompt and p.sk == 1 and l.prompt_k32 != null;
         const hm = halfModeIndex(w.mode);
-        const use48 = m > 32 and m <= 48 and !p.fused and !prompt and hm != null and l.bm48 != null;
+        const use48 = m > 32 and m <= 48 and !p.fused and !prompt and hm != null and @import("qmmf_bm48.zig").hasBm48(l.bm48);
         const bm: usize = if (prompt) 128 else if (use48) 48 else p.bm;
         const rows_t = (m + bm - 1) / bm;
         const fs = l.fuse_split_n != 0 and p.cluster and w.n >= l.fuse_split_n and hm != null;

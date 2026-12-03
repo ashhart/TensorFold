@@ -127,6 +127,8 @@ pub const Kernels = struct {
     fa4_union: ?fa4_union.Fa4Union = null,
     attn_prof: ?fa4_union.Prof = null,
     thor_scores: ?thor_scores.ThorScores = null,
+    /// Minimum row count for bit-exact writeback+normalize fusion (cc 11.0 default 1; TF_THOR_HC_FUSE_DEC=0 keeps 64).
+    hc_fuse_min: usize = 64,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -173,7 +175,9 @@ pub const Kernels = struct {
         errdefer k.tiles.unload();
         k.router = try cuda.grouped.Router.resolve(k.experts);
         k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
-        k.native_lane = try cuda.qmmf.Lane.load(d, (try d.currentCapability()) / 10); // the current device: its tiles
+        const cur_cap = try d.currentCapability();
+        k.hc_fuse_min = if (cur_cap == 110 and (if (std.c.getenv("TF_THOR_HC_FUSE_DEC")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true)) 1 else 64;
+        k.native_lane = try cuda.qmmf.Lane.load(d, cur_cap / 10); // the current device: its tiles
         errdefer k.native_lane.unload();
         const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
         if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times

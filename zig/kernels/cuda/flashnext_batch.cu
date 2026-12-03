@@ -156,9 +156,10 @@ static __device__ __forceinline__ void gdn_rows(
     const size_t sbase = (size_t)hv * DV * DK;
     float s[4][4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) s[j][i] = state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i];
+    for (int j = 0; j < 4; ++j) {
+        const float4 s4 = *reinterpret_cast<const float4*>(state_in + sbase + (size_t)(row0 + j) * DK + lane * 4);
+        s[j][0] = s4.x; s[j][1] = s4.y; s[j][2] = s4.z; s[j][3] = s4.w;
+    }
     float kk[4], qq[4], vv[4], g = 0.0f, beta = 0.0f;
     auto load = [&](int r, float (&k_)[4], float (&q_)[4], float (&v_)[4], float& g_, float& b_) {
         const float4 k4 = *reinterpret_cast<const float4*>(kn + ((size_t)r * NK + hk) * DK + lane * 4);
@@ -209,8 +210,8 @@ static __device__ __forceinline__ void gdn_rows(
     }
 #pragma unroll
     for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) state_out[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
+        *reinterpret_cast<float4*>(state_out + sbase + (size_t)(row0 + j) * DK + lane * 4) =
+            make_float4(s[j][0], s[j][1], s[j][2], s[j][3]);
 }
 
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows(
@@ -238,16 +239,17 @@ static __device__ __forceinline__ void gdn_rows_late(
     const unsigned first = *ctl & 0xffffu, np = *ctl >> 16;
     float s[4][4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) s[j][i] = state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i];
+    for (int j = 0; j < 4; ++j) {
+        const float4 s4 = *reinterpret_cast<const float4*>(state_in + sbase + (size_t)(row0 + j) * DK + lane * 4);
+        s[j][0] = s4.x; s[j][1] = s4.y; s[j][2] = s4.z; s[j][3] = s4.w;
+    }
     const unsigned total = np + (unsigned)rows;
     for (unsigned p = 0; p < total; ++p) {
         if (p == np && (int)np > store_above) {
 #pragma unroll
             for (int j = 0; j < 4; ++j)
-#pragma unroll
-                for (int i = 0; i < 4; ++i) state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
+                *reinterpret_cast<float4*>(state_in + sbase + (size_t)(row0 + j) * DK + lane * 4) =
+                    make_float4(s[j][0], s[j][1], s[j][2], s[j][3]);
         }
         const size_t lr = (first + p) % (unsigned)log_rows;
         const float4 k4 = *reinterpret_cast<const float4*>(log + (lr * NK + hk) * DK + lane * 4);
@@ -283,8 +285,8 @@ static __device__ __forceinline__ void gdn_rows_late(
     }
 #pragma unroll
     for (int j = 0; j < 4; ++j)
-#pragma unroll
-        for (int i = 0; i < 4; ++i) state_out[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
+        *reinterpret_cast<float4*>(state_out + sbase + (size_t)(row0 + j) * DK + lane * 4) =
+            make_float4(s[j][0], s[j][1], s[j][2], s[j][3]);
 }
 
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_late(

@@ -1,16 +1,31 @@
-//! 48-row MXFP8 and BF16 decode tiles (qmmf.cu BM=48): identical m16n8k16 sums and slice order as BM=64, avoiding
-//! 25-44% padded row work on M in 33..48 concurrent verify windows. On by default; TF_THOR_QMMF_BM48=0 keeps BM=64.
+//! 48-row MXFP8/BF16 decode tiles (BM=48), MXFP8 strided shared_down, and cc 11.0 PDL enable (all 100% bit-exact).
 const std = @import("std");
 const q = @import("qmmf.zig");
+const Driver = @import("driver.zig").Driver;
 const Function = @import("module.zig").Function;
 
 pub const env = "TF_THOR_QMMF_BM48";
-/// Per mode (MXFP8, BF16), Out (.bf16, .f32), then plain / cluster / fused.
-pub const Set = [2][2][3]Function;
+pub const pdl_env = "TF_THOR_QMMF_PDL";
+pub const shared_mx_env = "TF_THOR_SHARED_MX";
+
+pub const shared_mx_symbols = [5][:0]const u8{
+    "tf_qmmf_shared_mx16_half", "tf_qmmf_shared_mx16", "tf_qmmf_shared_mx32", "tf_qmmf_shared_mx48", "tf_qmmf_shared_mx64",
+};
+
+/// Holds the 12 BM=48 kernels plus optional MXFP8 strided shared_down kernels (avoids growing qmmf.zig).
+pub const Set = struct {
+    fns: [2][2][3]Function,
+    has_bm48: bool = false,
+    shared_mx: ?[5]Function = null,
+};
+
+fn envOn(name: [:0]const u8) bool {
+    const v = std.c.getenv(name) orelse return true;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
 
 pub fn enabled() bool {
-    const v = std.c.getenv(env) orelse return true;
-    return !std.mem.eql(u8, std.mem.span(v), "0");
+    return envOn(env);
 }
 
 pub fn symbol(comptime mode: q.Mode, comptime cluster: bool, comptime fused: bool, comptime wide: bool) [:0]const u8 {
@@ -19,26 +34,43 @@ pub fn symbol(comptime mode: q.Mode, comptime cluster: bool, comptime fused: boo
     return std.fmt.comptimePrint(name, .{ @backingInt(mode), @intFromBool(wide), @intFromBool(cluster), @intFromBool(fused) });
 }
 
-/// Load the 12 BM=48 instances from qmmf's module when enabled (returns null if disabled or absent from an older cubin).
-pub fn apply(l: *q.Lane) void {
-    if (!enabled()) return;
-    var set: Set = undefined;
-    inline for (.{ q.Mode.mxfp8, q.Mode.bf16 }, 0..) |mode, mi| {
-        const sm = q.sharedBytes(mode, 48);
-        inline for (.{ false, true }, 0..) |wide, oi| {
-            inline for (.{ .{ false, false }, .{ true, false }, .{ false, true } }, 0..) |cf, ci| {
-                const f = l.mod.function(symbol(mode, cf[0], cf[1], wide)) catch return;
-                f.allowDynamicShared(sm) catch return;
-                set[mi][oi][ci] = f;
+/// Load BM=48, MXFP8 strided shared_down, and enable Blackwell PDL on cc 11.0 (all kill-switched and bit-exact).
+pub fn apply(l: *q.Lane, d: *const Driver) void {
+    const cap = d.currentCapability() catch 0;
+    if (cap == 110 and envOn(pdl_env)) l.pdl = true;
+    var set: Set = .{ .fns = undefined };
+    if (enabled()) blk: {
+        inline for (.{ q.Mode.mxfp8, q.Mode.bf16 }, 0..) |mode, mi| {
+            const sm = q.sharedBytes(mode, 48);
+            inline for (.{ false, true }, 0..) |wide, oi| {
+                inline for (.{ .{ false, false }, .{ true, false }, .{ false, true } }, 0..) |cf, ci| {
+                    const f = l.mod.function(symbol(mode, cf[0], cf[1], wide)) catch break :blk;
+                    f.allowDynamicShared(sm) catch break :blk;
+                    set.fns[mi][oi][ci] = f;
+                }
             }
         }
+        set.has_bm48 = true;
     }
-    l.bm48 = set;
+    if (envOn(shared_mx_env)) blk2: {
+        var smx: [5]Function = undefined;
+        const sms = [5]u32{ q.halfShared(.mxfp8), q.sharedBytes(.mxfp8, 16), q.sharedBytes(.mxfp8, 32), q.sharedBytes(.mxfp8, 48), q.sharedBytes(.mxfp8, 64) };
+        for (shared_mx_symbols, sms, &smx) |name, sm, *dst| {
+            dst.* = l.mod.function(name) catch break :blk2;
+            dst.allowDynamicShared(sm) catch break :blk2;
+        }
+        set.shared_mx = smx;
+    }
+    if (set.has_bm48 or set.shared_mx != null) l.bm48 = set;
+}
+
+pub fn hasBm48(s: ?Set) bool {
+    return if (s) |x| x.has_bm48 else false;
 }
 
 pub fn pick(set: Set, hm: usize, out: q.Out, cluster: bool, fs: bool) Function {
     const ci: usize = if (fs) 2 else @intFromBool(cluster);
-    return set[hm][@backingInt(out)][ci];
+    return set.fns[hm][@backingInt(out)][ci];
 }
 
 test "bm48 symbols and shared bytes match qmmf.cu Tile<MODE, 48, 64, 1, 4, 4>" {

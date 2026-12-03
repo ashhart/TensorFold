@@ -24,6 +24,16 @@ __device__ __forceinline__ uint32_t fp8pair(uint32_t w) {
     return r;
 }
 
+__device__ __forceinline__ void fp8pairs(uint32_t word, uint32_t& b0, uint32_t& b1) {
+#if defined(__CUDA_ARCH_SPECIFIC__) && __CUDA_ARCH_SPECIFIC__ >= 1100
+    asm("{\n\t.reg .b16 lo, hi;\n\tmov.b32 {lo, hi}, %2;\n\tcvt.rn.bf16x2.e4m3x2 %0, lo;\n\tcvt.rn.bf16x2.e4m3x2 %1, hi;\n\t}\n"
+        : "=r"(b0), "=r"(b1) : "r"(word));
+#else
+    b0 = fp8pair(word & 0xFFFFu);
+    b1 = fp8pair(word >> 16);
+#endif
+}
+
 // UE8M0 has no zero encoding: byte 0 is 2^-127, byte 255 is NaN.
 __device__ __forceinline__ float e8m0f(uint8_t b) {
     return __uint_as_float(b == 0 ? 0x00400000u : b == 255 ? 0x7FC00000u : uint32_t(b) << 23);
@@ -131,6 +141,21 @@ TF_SHARED_DOWN(tf_qmmf_shared16, 16, 64)
 TF_SHARED_DOWN(tf_qmmf_shared32, 32, 64)
 TF_SHARED_DOWN(tf_qmmf_shared64, 64, 64)
 #undef TF_SHARED_DOWN
+
+// MXFP8 shared down writing FP32 directly into y's strided shared slot (eliminates fn_shared_scatter, bit-exact).
+#define TF_SHARED_DOWN_MX(NAME, BM, BN) \
+extern "C" __global__ void __launch_bounds__(128) NAME( \
+        const __nv_bfloat16* x, const unsigned char* w, const uint8_t* bs, float scale, float* out, \
+        int M, int N, int K, int npad, int ldx, int group, int ldy) { \
+    qmmf_body<MXFP8, BM, BN, 1, 4, 4, true, false, false>( \
+        x, w, bs, scale, out, nullptr, M, N, K, 1, npad, ldx, group, ldy); \
+}
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx16_half, 16, 32)
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx16, 16, 64)
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx32, 32, 64)
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx48, 48, 64)
+TF_SHARED_DOWN_MX(tf_qmmf_shared_mx64, 64, 64)
+#undef TF_SHARED_DOWN_MX
 
 template <bool F32>
 __global__ void reduce_kernel(const float* __restrict__ part, void* __restrict__ out, long long total, int SK,
