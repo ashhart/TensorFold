@@ -1,5 +1,6 @@
 //! model: init in their own module.
 const owner_mod = @import("model.zig");
+const tfq5_mod = @import("tfq5.zig");
 const GdnVerifyLayout = owner_mod.GdnVerifyLayout;
 const Model = owner_mod.Model;
 const ModelConfig = owner_mod.ModelConfig;
@@ -141,6 +142,7 @@ pub const Methods = struct {
             .lfm_hist_stride = align256(@max(@as(usize, 1), c.conv_l_cache -| 1) * c.hidden_size * 2),
             .ergo_res_buf = undefined,
             .ergo_expert_f32_buf = undefined,
+            .ergo_moe_tiles_buf = undefined,
             .ergo_local_k_buf = undefined,
             .ergo_local_v_buf = undefined,
             .ergo_local_ring_size = if (c.arch == .ergo) @intCast(c.local_attention_window + max_rows) else 0,
@@ -211,7 +213,7 @@ pub const Methods = struct {
         m.moe_out_buf = try m.allocScratch(@max(@as(usize, 256), if (has_moe_any) @as(usize, max_rows) * c.num_experts_per_tok * c.hidden_size * 2 else 0));
         m.moe_offsets_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) c.n_routed_experts * 4 else 0));
         m.moe_counts_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) c.n_routed_experts * 4 else 0));
-        m.moe_buckets_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) @as(usize, max_rows) * c.num_experts_per_tok * 4 else 0));
+        m.moe_buckets_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem or is_ergo) @as(usize, max_rows) * c.num_experts_per_tok * 4 else 0));
         const max_moe_slots: usize = if (is_nem) @as(usize, max_rows) * c.num_experts_per_tok else 0;
         const max_moe_sums_stride: usize = ((max_moe_slots + 15) / 16) * 16;
         const max_moe_g: usize = @max(c.hidden_size, c.moe_intermediate_size) / 64;
@@ -227,6 +229,7 @@ pub const Methods = struct {
         m.lfm_hist_buf = try m.allocScratch(@max(@as(usize, 256), c.numShortConvLayers() * m.lfm_hist_stride));
         m.ergo_res_buf = try m.allocScratch(@max(@as(usize, 256), if (is_ergo) @as(usize, max_rows) * c.hidden_size * 4 else 0));
         m.ergo_expert_f32_buf = try m.allocScratch(@max(@as(usize, 256), if (is_ergo) @as(usize, max_rows) * c.num_experts_per_tok * c.hidden_size * 4 else 0));
+        m.ergo_moe_tiles_buf = try m.allocScratch(@max(@as(usize, 256), if (is_ergo) tfq5_mod.moeMaxTilesUsize(max_rows, c.num_experts_per_tok, c.n_routed_experts) * @sizeOf(tfq5_mod.MoeTile) else 0));
         const n_ergo_local = c.numErgoLocalLayers();
         m.ergo_local_k_buf = try m.allocScratch(@max(@as(usize, 256), n_ergo_local * m.ergo_local_kv_stride));
         m.ergo_local_v_buf = try m.allocScratch(@max(@as(usize, 256), n_ergo_local * m.ergo_local_kv_stride));

@@ -190,3 +190,7 @@ test {
     _ = @import("weights.zig");
     _ = @import("tfq3.zig");
 }
+
+test {
+    _ = @import("ergo_batched_test.zig");
+}
