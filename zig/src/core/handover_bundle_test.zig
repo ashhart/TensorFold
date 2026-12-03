@@ -57,6 +57,7 @@ const Hook = struct {
 };
 
 test "a symlink as the bundle id directory is refused" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     const a = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -117,6 +118,7 @@ test "import refuses a bundle another user could read or write" {
 }
 
 test "a directory swap after the first open still copies the verified bytes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     const a = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -153,6 +155,7 @@ test "a directory swap after the first open still copies the verified bytes" {
 }
 
 test "a file and directory swap after the first open never loads the swapped bytes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     const a = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -176,6 +179,7 @@ test "a file and directory swap after the first open never loads the swapped byt
 }
 
 test "a handovers root that is a symlink is refused" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     const a = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
