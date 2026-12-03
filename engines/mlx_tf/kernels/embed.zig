@@ -13,7 +13,7 @@ pub const moe = @embedFile("moe.metal") ++ @embedFile("moe_batched_swiglu.metal"
 pub const affine_any = @embedFile("affine_any.metal");
 pub const tfq3 = @embedFile("tfq3.metal") ++ @embedFile("tfq3_split_prefill.metal");
 pub const tfq3_encode = @embedFile("tfq3_encode.metal");
-pub const tfq5 = @embedFile("tfq5.metal") ++ @embedFile("tfq5_gemm_moe.metal");
+pub const tfq5 = @embedFile("tfq5.metal") ++ @embedFile("tfq5_gemm_moe.metal") ++ @embedFile("tfq5_moe_batched.metal");
 /// Ergo's router workgroup arrays: one entry per expert, and one per pick; the config refuses an Ergo config wider.
 pub const ergo_max_router_experts = 512;
 pub const ergo_max_router_topk = 16;
