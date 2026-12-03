@@ -21,54 +21,77 @@ inline float tf_sq_sum8(uint4 v, float one) {
 // 2^-4s: inputs pre-scaled so a nibble masked in place (code * 2^4s) multiplies to the exact product.
 inline float tf_sq_pre(int s) { return as_type<float>(uint(127 - 4 * s) << 23); }
 
-// The prepass's word for 16 rows of 64 inputs: 1 when every value is zero or a normal half, so half holds it exactly.
-[[kernel]] void tf_sq_fits(const device uint4* X [[buffer(0)]],
-                           constant TfSqArgs& a [[buffer(4)]],
-                           device uint* FL [[buffer(6)]],
-                           uint lane [[thread_index_in_simdgroup]],
-                           uint3 tg [[threadgroup_position_in_grid]]) {
-  const int K = a.K, R = a.R, G = K / 64, g = int(tg.x), t = int(tg.y);
-  const int row = min(t * 16 + int(lane) / 2, R - 1);
-  bool ok = true;
-  #pragma unroll
-  for (int q = 0; q < 4; q++) {
-    const uint4 v = X[size_t(row) * (K / 8) + 8 * g + 4 * (int(lane) % 2) + q];
-    #pragma unroll
-    for (int e = 0; e < 8; e++) {
-      const float f = tf_sq_bf8(v, e), m = fabs(f);
-      ok = ok && (f == 0.0f || (m >= 0x1p-14f && m <= 65504.0f && float(half(f)) == f));
-    }
-  }
-  const bool all = simd_all(ok);
-  if (lane == 0) FL[t * G + g] = all ? 1u : 0u;
-}
-
 // Floats before the prepass's halves: R rows' group sums, rows padded to pairs and 16 bytes.
 inline size_t tf_sq_sum_words(int R, int G) { return (size_t((R + 1) & ~1) * G + 3) & ~size_t(3); }
 
-// Each row's group sums at XS[row * G + g] by the tiles' tree; with H, X as half after them, row pairs interleaved.
+// Row group sums at XS; with H, per-tile 2^e scaled half X at XH and fp32 sc multiplier 2^(12-e) (0: fp32) at FL.
 template <bool H>
-[[kernel]] void tf_sq_prep(const device uint4* X [[buffer(0)]],
-                           constant TfSqArgs& a [[buffer(4)]],
-                           device float* XS [[buffer(7)]],
-                           uint lane [[thread_index_in_simdgroup]],
-                           uint3 tg [[threadgroup_position_in_grid]]) {
+inline void tf_sq_prep_impl(const device uint4* X, constant TfSqArgs& a, device uint* FL, device float* XS,
+                            uint lane, uint3 tg) {
   const int K = a.K, R = a.R, G = K / 64, g = int(tg.x), row = int(tg.y) * 32 + int(lane);
-  if (row >= ((R + 1) & ~1)) return;
   const float one = a.one;
-  device half* XH = (device half*)(XS + tf_sq_sum_words(R, G));
-  float c[8];
-  #pragma unroll
-  for (int i = 0; i < 8; i++) {
-    const uint4 v = row < R ? X[size_t(row) * (K / 8) + 8 * g + i] : uint4(0);  // the pad row is zeros
-    c[i] = tf_sq_sum8(v, one);
-    if (H)
-      #pragma unroll
-      for (int s = 0; s < 8; s++) XH[((size_t(row) / 2) * K + 64 * g + 8 * i + s) * 2 + (row % 2)] = half(tf_sq_bf8(v, s));
+  device half* XH = H ? (device half*)(XS + tf_sq_sum_words(R, G)) : nullptr;
+  bool fin_norm = true;
+  int min_ex = 1000, max_ex = -1000;
+  if (row < R) {
+    float c[8];
+    #pragma unroll
+    for (int i = 0; i < 8; i++) {
+      const uint4 v = X[size_t(row) * (K / 8) + 8 * g + i];
+      c[i] = tf_sq_sum8(v, one);
+      if (H) {
+        #pragma unroll
+        for (int s = 0; s < 8; s++) {
+          const float f = tf_sq_bf8(v, s);
+          if (f != 0.0f) {
+            const uint bexp = (as_type<uint>(f) >> 23) & 0xFFu;
+            if (bexp == 0u || bexp == 255u) fin_norm = false;
+            else { const int ex = int(bexp) - 127; min_ex = min(min_ex, ex); max_ex = max(max_ex, ex); }
+          }
+        }
+      }
+    }
+    const float p0 = fma(c[1], one, c[0]), p1 = fma(c[3], one, c[2]), p2 = fma(c[5], one, c[4]), p3 = fma(c[7], one, c[6]);
+    XS[size_t(row) * G + g] = fma(fma(p3, one, p2), one, fma(p1, one, p0));
   }
-  const float p0 = fma(c[1], one, c[0]), p1 = fma(c[3], one, c[2]), p2 = fma(c[5], one, c[4]), p3 = fma(c[7], one, c[6]);
-  if (row < R) XS[size_t(row) * G + g] = fma(fma(p3, one, p2), one, fma(p1, one, p0));
+  if (H) {
+    int fn = fin_norm ? 1 : 0;
+    #pragma unroll
+    for (ushort m = 1; m <= 8; m <<= 1) {
+      fn &= simd_shuffle_xor(fn, m);
+      min_ex = min(min_ex, simd_shuffle_xor(min_ex, m));
+      max_ex = max(max_ex, simd_shuffle_xor(max_ex, m));
+    }
+    int e = 0;
+    uint fl = 0u;
+    if (fn != 0) {
+      if (max_ex < -100) fl = 0x45800000u;
+      else {
+        const int lo = max(0, -14 - min_ex), hi = min(20, 15 - max_ex);
+        if (lo <= hi) { e = lo; fl = uint(127 + 12 - e) << 23; }
+      }
+    }
+    const int t = int(tg.y) * 2 + int(lane) / 16;
+    if ((lane & 15u) == 0u && t * 16 < R) FL[size_t(t) * G + g] = fl;
+    if (row < ((R + 1) & ~1)) {
+      const float xmul = as_type<float>(uint(127 + e) << 23);
+      #pragma unroll
+      for (int i = 0; i < 8; i++) {
+        const uint4 v = row < R ? X[size_t(row) * (K / 8) + 8 * g + i] : uint4(0);
+        #pragma unroll
+        for (int s = 0; s < 8; s++) XH[((size_t(row) / 2) * K + 64 * g + 8 * i + s) * 2 + (row % 2)] = half(tf_sq_bf8(v, s) * xmul);
+      }
+    }
+  }
 }
+
+[[kernel]] void tf_sq_prep_s(const device uint4* X [[buffer(0)]], constant TfSqArgs& a [[buffer(4)]],
+                             device float* XS [[buffer(7)]], uint lane [[thread_index_in_simdgroup]],
+                             uint3 tg [[threadgroup_position_in_grid]]) { tf_sq_prep_impl<false>(X, a, nullptr, XS, lane, tg); }
+[[kernel]] void tf_sq_prep_h(const device uint4* X [[buffer(0)]], constant TfSqArgs& a [[buffer(4)]],
+                             device uint* FL [[buffer(6)]], device float* XS [[buffer(7)]],
+                             uint lane [[thread_index_in_simdgroup]],
+                             uint3 tg [[threadgroup_position_in_grid]]) { tf_sq_prep_impl<true>(X, a, FL, XS, lane, tg); }
 
 // R rows in 8-row tiles, NT 8-column tiles; K chunks c, c + SGS, ... summed by a fixed tree; loops unrolled (+15-20%).
 template <int S, int NT, int RT, bool H>
@@ -125,10 +148,11 @@ inline void tf_sq_tiles(const device uint4* X, const device uint* W, const devic
       for (int rt = 0; rt < RT; rt++)
         #pragma unroll
         for (int t = 0; t < NT; t++) P[rt][t] = simdgroup_matrix<float, 8, 8>(0.0f);
-      // H, tiles tf_sq_fits marked: codes q 2^-12 (0x3400 | q less 0.25) times half X; exact, P 2^-12 of fp32's
-      const bool fast = H && FL[(rb / 16) * G + g] != 0u;
+      // H: FL encodes fp32 sc multiplier 2^(12-e) (0 = fp32 fallback) matching 2^e-scaled half X from tf_sq_prep_h.
+      const uint fl = H ? FL[size_t(rb / 16) * G + g] : 0u;
+      const bool fast = fl != 0u;
       if (fast) {
-        uint4 hq0[RT], hq1[RT];  // the prepass's halves: (row xr0, row xr0 + 1) at each of this lane's 8 inputs
+        uint4 hq0[RT], hq1[RT];  // (row xr0, row xr0 + 1) halves from tf_sq_prep_h
         #pragma unroll
         for (int rt = 0; rt < RT; rt++) {
           const size_t at = ((size_t(xr0[rt]) / 2) * K + 64 * g + 8 * fm) / 4;
@@ -140,8 +164,7 @@ inline void tf_sq_tiles(const device uint4* X, const device uint* W, const devic
           #pragma unroll
           for (int rt = 0; rt < RT; rt++) {
             const half2 v = as_type<half2>(s < 4 ? hq0[rt][s] : hq1[rt][s - 4]);
-            bm[rt].thread_elements()[0] = v.x;
-            bm[rt].thread_elements()[1] = v.y;
+            bm[rt].thread_elements()[0] = v.x; bm[rt].thread_elements()[1] = v.y;
           }
           #pragma unroll
           for (int t = 0; t < NT; t++) {
@@ -181,7 +204,7 @@ inline void tf_sq_tiles(const device uint4* X, const device uint* W, const devic
       }
       #pragma unroll
       for (int t = 0; t < NT; t++) {
-        const float sc = fast ? float(SC[size_t(wrow[t]) * G + g]) * 4096.0f : float(SC[size_t(wrow[t]) * G + g]);
+        const float sc = fast ? float(SC[size_t(wrow[t]) * G + g]) * as_type<float>(fl) : float(SC[size_t(wrow[t]) * G + g]);
         const float bi = float(BI[size_t(wrow[t]) * G + g]);
         #pragma unroll
         for (int rt = 0; rt < RT; rt++) {
@@ -259,10 +282,10 @@ template <int S, int NT, int RT>
 }
 
 // tf_sq_mma's bits with P adjacent K chunks a simdgroup, the tree's first levels in registers; XP: tf_sq_prep_s's sums.
-template <int S, int NT, int RT, int P, bool XP>
+template <int S, int NT, int RT, int P, bool XP, bool H = false>
 inline void tf_sq_pairs(const device uint4* X, const device uint* W, const device bfloat* SC, const device bfloat* BI,
-                        constant TfSqArgs& a, device bfloat* OUT, const device float* XS, uint sgi, uint lane, uint3 tg,
-                        threadgroup float* red) {
+                        constant TfSqArgs& a, device bfloat* OUT, const device uint* FL, const device float* XS,
+                        uint sgi, uint lane, uint3 tg, threadgroup float* red) {
   constexpr int SG = S / P;
   const int K = a.K, N = a.N, R = a.R, G = K / 64;
   const float one = a.one;
@@ -273,6 +296,7 @@ inline void tf_sq_pairs(const device uint4* X, const device uint* W, const devic
   const int nb = int(tg.x) * (8 * NT);
   const int rb = int(tg.y) * (8 * RT);
   const device uint2* W2 = (const device uint2*)W;
+  const device uint4* XH = H ? (const device uint4*)(XS + tf_sq_sum_words(R, G)) : nullptr;
   int wrow[NT];
   #pragma unroll
   for (int t = 0; t < NT; t++) wrow[t] = min(nb + 8 * t + fm, N - 1);
@@ -301,6 +325,10 @@ inline void tf_sq_pairs(const device uint4* X, const device uint* W, const devic
       float xs0[RT], xs1[RT];
       #pragma unroll
       for (int rt = 0; rt < RT; rt++) {
+        if (H) {
+          xs0[rt] = XS[size_t(xr0[rt]) * G + g]; xs1[rt] = XS[size_t(xr1[rt]) * G + g];
+          continue;
+        }
         xa[rt] = X[size_t(xr0[rt]) * (K / 8) + 8 * g + fm];
         xb[rt] = X[size_t(xr1[rt]) * (K / 8) + 8 * g + fm];
         if (XP) {
@@ -318,6 +346,39 @@ inline void tf_sq_pairs(const device uint4* X, const device uint* W, const devic
       for (int rt = 0; rt < RT; rt++)
         #pragma unroll
         for (int t = 0; t < NT; t++) Q[rt][t] = simdgroup_matrix<float, 8, 8>(0.0f);
+      const uint fl = H ? FL[size_t(rb / 16) * G + g] : 0u;
+      const bool fast = fl != 0u;
+      if (fast) {
+        uint4 hq0[RT], hq1[RT];
+        #pragma unroll
+        for (int rt = 0; rt < RT; rt++) {
+          const size_t at = ((size_t(xr0[rt]) / 2) * K + 64 * g + 8 * fm) / 4;
+          hq0[rt] = XH[at]; hq1[rt] = XH[at + 1];
+        }
+        #pragma unroll
+        for (int s = 0; s < 8; s++) {
+          simdgroup_matrix<half, 8, 8> bm[RT];
+          #pragma unroll
+          for (int rt = 0; rt < RT; rt++) {
+            const half2 v = as_type<half2>(s < 4 ? hq0[rt][s] : hq1[rt][s - 4]);
+            bm[rt].thread_elements()[0] = v.x; bm[rt].thread_elements()[1] = v.y;
+          }
+          #pragma unroll
+          for (int t = 0; t < NT; t++) {
+            simdgroup_matrix<half, 8, 8> am;
+            am.thread_elements()[0] = as_type<half>(ushort(0x3400u | ((wv[t].x >> (4 * s)) & 0xFu))) - 0.25h;
+            am.thread_elements()[1] = as_type<half>(ushort(0x3400u | ((wv[t].y >> (4 * s)) & 0xFu))) - 0.25h;
+            #pragma unroll
+            for (int rt = 0; rt < RT; rt++) simdgroup_multiply_accumulate(Q[rt][t], am, bm[rt], Q[rt][t]);
+          }
+        }
+      } else {
+      if (H)
+        #pragma unroll
+        for (int rt = 0; rt < RT; rt++) {
+          xa[rt] = X[size_t(xr0[rt]) * (K / 8) + 8 * g + fm];
+          xb[rt] = X[size_t(xr1[rt]) * (K / 8) + 8 * g + fm];
+        }
       #pragma unroll
       for (int s = 0; s < 8; s++) {
         const float ps = tf_sq_pre(s);
@@ -337,9 +398,10 @@ inline void tf_sq_pairs(const device uint4* X, const device uint* W, const devic
           for (int rt = 0; rt < RT; rt++) simdgroup_multiply_accumulate(Q[rt][t], am, bm[rt], Q[rt][t]);
         }
       }
+      }
       #pragma unroll
       for (int t = 0; t < NT; t++) {
-        const float sc = float(SC[size_t(wrow[t]) * G + g]);
+        const float sc = fast ? float(SC[size_t(wrow[t]) * G + g]) * as_type<float>(fl) : float(SC[size_t(wrow[t]) * G + g]);
         const float bi = float(BI[size_t(wrow[t]) * G + g]);
         #pragma unroll
         for (int rt = 0; rt < RT; rt++) {
@@ -394,33 +456,36 @@ inline void tf_sq_pairs(const device uint4* X, const device uint* W, const devic
 }
 
 template <int S, int NT, int RT, int P>
-[[kernel]] void tf_sq_mmp(const device uint4* X [[buffer(0)]],
-                          const device uint* W [[buffer(1)]],
-                          const device bfloat* SC [[buffer(2)]],
-                          const device bfloat* BI [[buffer(3)]],
-                          constant TfSqArgs& a [[buffer(4)]],
-                          device bfloat* OUT [[buffer(5)]],
-                          uint sgi [[simdgroup_index_in_threadgroup]],
-                          uint lane [[thread_index_in_simdgroup]],
+[[kernel]] void tf_sq_mmp(const device uint4* X [[buffer(0)]], const device uint* W [[buffer(1)]],
+                          const device bfloat* SC [[buffer(2)]], const device bfloat* BI [[buffer(3)]],
+                          constant TfSqArgs& a [[buffer(4)]], device bfloat* OUT [[buffer(5)]],
+                          uint sgi [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
                           uint3 tg [[threadgroup_position_in_grid]]) {
   threadgroup float red[S / P > 1 ? S / P * RT * NT * 64 : 1];
-  tf_sq_pairs<S, NT, RT, P, false>(X, W, SC, BI, a, OUT, nullptr, sgi, lane, tg, red);
+  tf_sq_pairs<S, NT, RT, P, false, false>(X, W, SC, BI, a, OUT, nullptr, nullptr, sgi, lane, tg, red);
 }
 
 // tf_sq_mmp with X's group sums from tf_sq_prep_s.
 template <int S, int NT, int RT, int P>
-[[kernel]] void tf_sq_mmx(const device uint4* X [[buffer(0)]],
-                          const device uint* W [[buffer(1)]],
-                          const device bfloat* SC [[buffer(2)]],
-                          const device bfloat* BI [[buffer(3)]],
-                          constant TfSqArgs& a [[buffer(4)]],
-                          device bfloat* OUT [[buffer(5)]],
-                          const device float* XS [[buffer(7)]],
-                          uint sgi [[simdgroup_index_in_threadgroup]],
-                          uint lane [[thread_index_in_simdgroup]],
-                          uint3 tg [[threadgroup_position_in_grid]]) {
+[[kernel]] void tf_sq_mmx(const device uint4* X [[buffer(0)]], const device uint* W [[buffer(1)]],
+                          const device bfloat* SC [[buffer(2)]], const device bfloat* BI [[buffer(3)]],
+                          constant TfSqArgs& a [[buffer(4)]], device bfloat* OUT [[buffer(5)]],
+                          const device float* XS [[buffer(7)]], uint sgi [[simdgroup_index_in_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
   threadgroup float red[S / P > 1 ? S / P * RT * NT * 64 : 1];
-  tf_sq_pairs<S, NT, RT, P, true>(X, W, SC, BI, a, OUT, XS, sgi, lane, tg, red);
+  tf_sq_pairs<S, NT, RT, P, true, false>(X, W, SC, BI, a, OUT, nullptr, XS, sgi, lane, tg, red);
+}
+
+// tf_sq_mmp's bits through half operands where tf_sq_prep_h allows, X's sums and scaled halves from tf_sq_prep_h.
+template <int S, int NT, int RT, int P>
+[[kernel]] void tf_sq_mmxh(const device uint4* X [[buffer(0)]], const device uint* W [[buffer(1)]],
+                           const device bfloat* SC [[buffer(2)]], const device bfloat* BI [[buffer(3)]],
+                           constant TfSqArgs& a [[buffer(4)]], device bfloat* OUT [[buffer(5)]],
+                           const device uint* FL [[buffer(6)]], const device float* XS [[buffer(7)]],
+                           uint sgi [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+                           uint3 tg [[threadgroup_position_in_grid]]) {
+  threadgroup float red[S / P > 1 ? S / P * RT * NT * 64 : 1];
+  tf_sq_pairs<S, NT, RT, P, true, true>(X, W, SC, BI, a, OUT, FL, XS, sgi, lane, tg, red);
 }
 
 // 1-2 rows over the same weight loads: each lane runs one chunk of NR outputs with the MMA kernel's chains.
@@ -526,9 +591,9 @@ TF_SQ_MMA(16, 1, 1) TF_SQ_MMA(16, 2, 1) TF_SQ_MMA(16, 4, 1) TF_SQ_MMA(16, 1, 2) 
 TF_SQ_MMA(32, 1, 1) TF_SQ_MMA(32, 2, 1) TF_SQ_MMA(32, 1, 2)
 #define TF_SQ_MMP(S, NT, RT, P) template [[host_name("tf_sq_mmp_" #S "_" #NT "_" #RT "_" #P)]] [[kernel]] decltype(tf_sq_mmp<S, NT, RT, P>) tf_sq_mmp<S, NT, RT, P>;
 #define TF_SQ_MMX(S, NT, RT, P) template [[host_name("tf_sq_mmx_" #S "_" #NT "_" #RT "_" #P)]] [[kernel]] decltype(tf_sq_mmx<S, NT, RT, P>) tf_sq_mmx<S, NT, RT, P>;
-TF_SQ_MMP(16, 4, 2, 2) TF_SQ_MMX(16, 4, 2, 2)
-template [[host_name("tf_sq_prep_s")]] [[kernel]] decltype(tf_sq_prep<false>) tf_sq_prep<false>;
-template [[host_name("tf_sq_prep_h")]] [[kernel]] decltype(tf_sq_prep<true>) tf_sq_prep<true>;
+#define TF_SQ_MMXH(S, NT, RT, P) template [[host_name("tf_sq_mmxh_" #S "_" #NT "_" #RT "_" #P)]] [[kernel]] decltype(tf_sq_mmxh<S, NT, RT, P>) tf_sq_mmxh<S, NT, RT, P>;
+TF_SQ_MMP(16, 4, 2, 2) TF_SQ_MMX(16, 4, 2, 2) TF_SQ_MMXH(16, 4, 2, 2)
+
 #define TF_SQ_SCALAR(S, NR, XB, RS) template [[host_name("tf_sq_scalar_" #S "_" #NR "_" #RS)]] [[kernel]] decltype(tf_sq_scalar<S, NR, XB, RS>) tf_sq_scalar<S, NR, XB, RS>;
 TF_SQ_SCALAR(8, 1, 32, 1) TF_SQ_SCALAR(8, 2, 32, 1) TF_SQ_SCALAR(8, 1, 16, 2) TF_SQ_SCALAR(8, 2, 16, 2)
 TF_SQ_SCALAR(16, 1, 32, 1) TF_SQ_SCALAR(16, 2, 32, 1) TF_SQ_SCALAR(16, 1, 16, 2) TF_SQ_SCALAR(16, 2, 16, 2)
