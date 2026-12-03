@@ -62,28 +62,48 @@ pub const Peak = struct {
     }
 };
 
+const SnapshotWorker = struct {
+    peak: *Peak,
+    block: []u8 = &.{},
+    allocated: std.atomic.Value(bool) = .init(false),
+    release: std.atomic.Value(bool) = .init(false),
+
+    fn run(h: *SnapshotWorker) void {
+        h.block = h.peak.allocator().alloc(u8, 4096) catch &.{};
+        h.allocated.store(true, .release);
+        var spins: usize = 0;
+        while (!h.release.load(.acquire) and spins < (1 << 20)) : (spins += 1) std.Thread.yield() catch {};
+        if (h.block.len > 0) h.peak.allocator().free(h.block);
+    }
+
+    fn wait(flag: *const std.atomic.Value(bool)) bool {
+        var spins: usize = 0;
+        while (!flag.load(.acquire)) : (spins += 1) {
+            if (spins == 1 << 20) return false;
+            std.Thread.yield() catch {};
+        }
+        return true;
+    }
+};
+
 test "rows peak: a snapshot taken while a worker thread holds a payload sees it and the free returns to zero" {
     const t = std.testing;
     var peak: Peak = .{ .child = std.heap.page_allocator };
-    const Worker = struct {
-        var p: *Peak = undefined;
-        var ready: std.atomic.Value(bool) = .init(false);
-        var release: std.atomic.Value(bool) = .init(false);
-        fn run() void {
-            const block = p.allocator().alloc(u8, 4096) catch @panic("peak alloc failed");
-            ready.store(true, .release);
-            while (!release.load(.acquire)) std.Thread.yield() catch {};
-            p.allocator().free(block);
-        }
+    var handoff: SnapshotWorker = .{ .peak = &peak };
+    const thread = try std.Thread.spawn(.{}, SnapshotWorker.run, .{&handoff});
+    var joined = false;
+    defer if (!joined) {
+        handoff.release.store(true, .release);
+        thread.join();
     };
-    Worker.p = &peak;
-    const thread = try std.Thread.spawn(.{}, Worker.run, .{});
-    while (!Worker.ready.load(.acquire)) std.Thread.yield() catch {};
+    try t.expect(SnapshotWorker.wait(&handoff.allocated));
+    try t.expectEqual(@as(usize, 4096), handoff.block.len);
     const held = peak.snapshot();
     try t.expectEqual(@as(usize, 4096), held.live);
     try t.expect(held.peak >= held.live);
-    Worker.release.store(true, .release);
+    handoff.release.store(true, .release);
     thread.join();
+    joined = true;
     try t.expectEqual(@as(usize, 0), peak.snapshot().live);
     try t.expectEqual(@as(usize, 4096), peak.snapshot().peak);
 }

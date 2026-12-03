@@ -25,12 +25,16 @@ pub const Active = struct {
     next: usize = 0,
 };
 
+/// A queued save held back by a live same-name write, retried once that job resolves.
+pub const NameWait = struct { entry: *pc.Entry, name: chain.Name };
+
 /// Sliced-gather and eviction-allowance state kept on Rows without growing rows_store.zig.
 pub const State = struct {
     active: ?*Active = null,
     eviction_bytes: u64 = 0,
     waiting_used: u64 = 0,
     waiting_slot: bool = false,
+    waiting_name: ?NameWait = null,
     abandoned: u64 = 0,
     payload_allocator: std.mem.Allocator = io.allocator,
 };
@@ -88,8 +92,8 @@ pub fn ensureWorker(r: *Rows) !*io.Worker {
 /// Submit a normal write-behind job with its trailers ready and its file payloads deferred to `gatherSlice`.
 pub fn start(r: *Rows, prepared: *const sync.Job) !void {
     const w = try ensureWorker(r);
-    // A matching name is this entry's own job: keeps dedupe one entry per state, so no queued save is lost.
-    if (w.names(prepared.name)) return;
+    // A live job that can still publish this name holds the save back; it is never consumed silently.
+    if (w.names(prepared.name)) return error.AlreadyWriting;
     const e = prepared.entry;
     const metadata = 4 * (3 + e.tokens.len + 2 * e.decode_spans.len + prepared.starts.len);
     var promised: io.Promised = .empty;
@@ -100,12 +104,14 @@ pub fn start(r: *Rows, prepared: *const sync.Job) !void {
     while (true) {
         if (!w.hasSlot()) {
             r.sliced.waiting_slot = true;
+            r.sliced.waiting_name = null;
             return error.StagingBusy;
         }
         const first = firstPayloadBytes(r, &promised, prepared);
         if (!w.canCharge(first)) {
             r.sliced.waiting_slot = false;
             r.sliced.waiting_used = w.slicedUsed();
+            r.sliced.waiting_name = null;
             return error.StagingBusy;
         }
         const reserved = w.reserved();
@@ -119,7 +125,8 @@ pub fn start(r: *Rows, prepared: *const sync.Job) !void {
         count = again_count;
     }
     if (r.admission.reserve(r.dir, bytes) != .ready) return error.UnderFreeDiskFloor;
-    errdefer r.admission.finish(r.dir, bytes, true);
+    // Nothing is written if building the job fails, so the reservation returns without moving the brake.
+    errdefer r.admission.release(bytes);
     const j = try io.allocator.create(io.Job);
     errdefer io.allocator.destroy(j);
     var arena = std.heap.ArenaAllocator.init(io.allocator);
@@ -265,10 +272,16 @@ pub fn canStep(r: *const Rows) bool {
 
 pub fn onEntryDropped(r: *Rows, e: *pc.Entry) void {
     if (r.sliced.active) |act| if (act.entry == e) abandon(r, error.EntryDropped);
+    if (r.sliced.waiting_name) |wn| {
+        if (wn.entry == e) r.sliced.waiting_name = null;
+    }
 }
 
 pub fn onReaped(r: *Rows, j: *io.Job) void {
     if (r.sliced.active) |act| if (act.job == j) clearActive(r);
+    if (r.sliced.waiting_name) |wn| {
+        if (std.mem.eql(u8, &wn.name, &j.name)) r.sliced.waiting_name = null;
+    }
 }
 
 pub fn clearActive(r: *Rows) void {
