@@ -61,7 +61,7 @@ pub const Ticket = struct {
 
 /// Whether a request may take a remote prefix: decoded text, no rows of the engine's own needed, and not a handoff.
 fn eligible(r: *const Request) bool {
-    return !r.promptOnly() and !r.background and r.images.len == 0 and r.prompt_logprobs == null and !r.untaught and
+    return r.scope == 0 and !r.promptOnly() and !r.background and r.images.len == 0 and r.prompt_logprobs == null and !r.untaught and
         r.embedding == null and r.handoff == null;
 }
 

@@ -166,3 +166,25 @@ test "remote warm keep restores provenance before a following native warm keep" 
     try t.expectEqual(@as(?Found, .{ .at = 6, .remote = false }), found(&store, &.{ 101, 102, 103, 104, 105, 106, 107 }));
     try unborrowed(&store);
 }
+
+test "remote prefix: the stream restores it with nothing kept after it, counts none of it cached, and it is dropped once" {
+    var peer: Peer = .{ .at = 4 };
+    defer peer.kept.deinit(t.allocator);
+    const seen = try runWith(&peer, &.{ .prompt = &six, .max_tokens = 2 }, null, null);
+    try t.expect(seen.restoring and seen.remote);
+    try t.expectEqual(@as(u32, 4), seen.at);
+    try t.expectEqual(@as(usize, 0), seen.marks);
+    try t.expect(!seen.hooked);
+    try t.expectEqual(@as(?u32, 0), seen.prefilled);
+    try t.expectEqual(@as(u32, 1), peer.fills);
+    try t.expectEqual(@as(u32, 1), peer.drops.load(.acquire));
+}
+
+test "a missing handover scope fails without fetching a replacement remote prefix" {
+    var peer: Peer = .{ .at = 4 };
+    defer peer.kept.deinit(t.allocator);
+    const seen = try runWith(&peer, &.{ .prompt = &six, .max_tokens = 2, .scope = 999 }, null, null);
+    try t.expect(seen.failed);
+    try t.expectEqual(@as(u32, 0), peer.fills);
+    try t.expectEqual(@as(usize, 0), seen.tokens);
+}

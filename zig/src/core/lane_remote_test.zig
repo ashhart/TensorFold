@@ -41,6 +41,7 @@ pub const Peer = struct {
 
 /// What the backend saw at the pass's first chunk, and what the request heard.
 pub const Seen = struct {
+    failed: bool = false,
     restoring: bool = false,
     at: u32 = 0,
     remote: bool = false,
@@ -75,6 +76,7 @@ pub const Seen = struct {
             .prefilled => |n| x.prefilled = n,
             .tokens => |ts| x.tokens += ts.len,
             .finished => |f| {
+                x.failed = f.reason == .failed;
                 x.remote_prefix = f.stats.remote_prefix;
                 x.pulled_prefix = f.stats.pulled_prefix;
                 x.done.store(true, .release);
@@ -169,19 +171,6 @@ pub fn runKeep(peer: *Peer, request: *const api.Request, exp: ?*Exp, cache: ?*pc
 
 pub const six = [_]u32{ 11, 12, 13, 14, 15, 16 };
 pub const eight = six ++ [_]u32{ 17, 18 }; // a chat's next turn: six, then more
-
-test "remote prefix: the stream restores it with nothing kept after it, counts none of it cached, and it is dropped once" {
-    var peer: Peer = .{ .at = 4 };
-    defer peer.kept.deinit(t.allocator);
-    const seen = try run(&peer, &.{ .prompt = &six, .max_tokens = 2 });
-    try t.expect(seen.restoring and seen.remote);
-    try t.expectEqual(@as(u32, 4), seen.at);
-    try t.expectEqual(@as(usize, 0), seen.marks);
-    try t.expect(!seen.hooked);
-    try t.expectEqual(@as(?u32, 0), seen.prefilled);
-    try t.expectEqual(@as(u32, 1), peer.fills);
-    try t.expectEqual(@as(u32, 1), peer.drops.load(.acquire));
-}
 
 test "remote prefix: a failed fill leaves the whole prompt to this engine, and nothing is dropped" {
     const log_level = std.testing.log_level;
