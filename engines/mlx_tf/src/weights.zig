@@ -535,7 +535,7 @@ pub fn getQuantLayer(ckpt: *const st.Checkpoint, ts_opt: ?*const tfq3_mod.Store,
     const w = try ckpt.get(std.fmt.bufPrint(buf, "{s}layers.{d}.{s}.weight", .{ prefix, layer, mod }) catch return error.NameTooLong);
     const s = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.{s}.scales", .{ prefix, layer, mod }) catch return error.NameTooLong);
     const b = ckpt.getOptional(std.fmt.bufPrint(&b2, "{s}layers.{d}.{s}.biases", .{ prefix, layer, mod }) catch return error.NameTooLong);
-    std.debug.assert(w.shape[0] == expected_n);
+    if (w.rank == 0 or w.shape[0] != expected_n) return error.InvalidCheckpoint;
     return .{ .w = w, .s = s, .b = b, .n = expected_n };
 }
 
