@@ -44,7 +44,8 @@ test "ricursive cuda host rows: a failed EXL3 open or any failed allocation leav
     if (cuda.kernels.available) return error.SkipZigTest; // the open must fail before it reaches the driver
     var c = try cfg.parse(testing.allocator, @embedFile("fixtures/config.json"));
     c.exl3 = true;
-    const w: wts.Weights = .{ .gpa = testing.allocator, .config = c, .head = .{ .exl3 = undefined } };
+    const none: x3.X3 = .{ .trellis = 0, .suh = 0, .svh = 0, .k = 0, .n = 0, .halves = 0, .codebook = .mul1, .stride_k = 0, .stride_nb = 0 };
+    const w: wts.Weights = .{ .gpa = testing.allocator, .config = c, .head = .{ .exl3 = none } };
     const Case = struct {
         fn run(gpa: std.mem.Allocator, weights: *const wts.Weights) !void {
             const d: cuda.Driver = undefined;
