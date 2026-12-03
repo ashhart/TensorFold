@@ -140,6 +140,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (std.mem.eql(u8, o.model_type, "llama") or std.mem.eql(u8, o.model_type, "qwen2")) return @import("llama.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "flint")) return @import("flint.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "ricursive")) return @import("ricursive.zig").open(a, gpa, io, o, problem);
+    if (std.mem.eql(u8, o.model_type, "dory")) return @import("dory_metal.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "lfm2_moe")) return @import("lfm2_moe.zig").open(a, gpa, io, o, problem);
     if (!std.mem.eql(u8, o.model_type, "nemotron_h") and !std.mem.eql(u8, o.model_type, "nemotron_h_puzzle")) {
         if (o.myelin_day0) return @import("day0_metal.zig").tryOpen(a, gpa, io, o, problem);
@@ -293,7 +294,7 @@ fn refusal(a: Allocator, o: api.Open, dense: bool) !?[]const u8 {
     const loop_sn = q27_eng.isSenseNova(t);
     if (o.kv8) return "--kv-cache fp8 keeps fp8 caches on CUDA; the Metal engines keep bf16: serve without it";
     if (o.prompt_int8) return prompt_int8_refusal;
-    if (o.loops != null) return "--loops: Metal supports --loops for Qwen4 Loop4-HC checkpoints only; serve without it";
+    if (o.loops != null and !std.mem.eql(u8, t, "dory") and !std.mem.eql(u8, t, "inkling2_loop")) return "--loops: Metal supports --loops for Qwen4 Loop4-HC checkpoints only; serve without it";
     const supports_v3 = !mem_ctrl.useLegacyPocket() and metal_families.supportsV3Slide(t);
     if (!learners.supports(t) and !supports_v3) if (try o.slideRefusal(a, "Macs")) |why| return why;
     if (@import("qwen27_mtp.zig").refusal(o.mtp_drafts, o.mtp_confidence, o.drafter != null, metal_families.supportsQwenMtp(t, dense))) |why| return why;
@@ -418,6 +419,7 @@ test {
     _ = @import("metal_link.zig");
     _ = metal_shared;
     _ = @import("uocr.zig");
+    _ = @import("dory_metal.zig");
     _ = @import("metal_test.zig");
     _ = metal_families;
 }

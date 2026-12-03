@@ -353,6 +353,12 @@ pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, y:
     stages(p, e, a, m.trellis, m.suh, m.svh, m.bias orelse m.svh, scratch, x, y, scratch, r, .{ .indexed = false });
 }
 
+/// Same as `encode`, skipping `rotate_in` when `encodeRotateShared` already populated `scratch` for a shared-suh group.
+pub fn encodePreRotated(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, y: View, scratch: View, r: Rows) !void {
+    const a = try matrixArgs(m, x, y, scratch, r);
+    units_enc.stagesPreRotated(p, e, a, m.trellis, m.suh, m.svh, m.bias orelse m.svh, scratch, x, y, scratch, r);
+}
+
 /// `encode`'s checks of one matrix's views and rows, and the arguments its kernels read.
 pub fn matrixArgs(m: Matrix, x: View, y: View, scratch: View, r: Rows) !Args {
     const storage_bytes = try m.checkStorage();
