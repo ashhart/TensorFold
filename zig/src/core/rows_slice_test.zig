@@ -419,3 +419,122 @@ test "rows slice: hostBytes and startup plan name the sliced cap plus every whol
     try t.expect(std.mem.indexOf(u8, s5, "staging permits up to 17592186044416 MiB host RAM") != null);
     try t.expect(std.mem.indexOf(u8, s5, "17592186044416 MiB eviction") != null);
 }
+
+/// A monotonic admission clock and a free-space answer, so a brake is visible as one fixed tick.
+const ReviewDisk = struct {
+    fn tick() ?u64 {
+        return 100;
+    }
+    fn free(_: [:0]const u8) ?u64 {
+        return 1 << 30;
+    }
+    fn use(x: *Fixture) void {
+        x.r.admission.clock = tick;
+        x.r.admission.free = free;
+    }
+};
+
+test "rows slice: a worker write failure brakes even when the entry is dropped before reap" {
+    for ([_]bool{ false, true }) |drop| {
+        var hold: Hold = .{ .mode = .full };
+        const x = try Fixture.open("slice-io-abandon", .off, false, 1 << 20);
+        defer x.close();
+        defer hold.release.store(true, .release);
+        ReviewDisk.use(x);
+        x.r.file_io = hold.io();
+        const tokens = fx.prompt(216);
+        try keepQueued(x, &tokens, 1000);
+        try t.expect(rows.write.stepBudget(x.r, 0));
+        try Hold.wait(&hold.entered);
+        try t.expect(x.r.sliced.active != null);
+        hold.release.store(true, .release);
+        try Hold.wait(&x.r.sliced.active.?.job.done);
+        if (drop) {
+            x.s.remove(0);
+            try t.expectEqual(@as(u64, 1), x.r.sliced.abandoned);
+        }
+        try x.settle();
+        try t.expectEqual(error.NoSpaceLeft, x.r.failures.records[0].?.err);
+        try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+        try t.expectEqual(@as(u64, 0), x.r.worker.?.bytes());
+        try t.expectEqual(@as(u64, 0), x.r.counts.written);
+        try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".part"));
+        try t.expectEqual(@as(u8, 1), x.r.admission.failures);
+        try t.expectEqual(@as(u64, 101), x.r.admission.retry_at);
+    }
+}
+
+test "rows slice: a write failure that follows a cancel still brakes" {
+    var hold: Hold = .{ .mode = .full };
+    const x = try Fixture.open("slice-fail-after-cancel", .off, false, 1 << 20);
+    defer x.close();
+    defer hold.release.store(true, .release);
+    ReviewDisk.use(x);
+    x.r.file_io = hold.io();
+    const tokens = fx.prompt(221);
+    try keepQueued(x, &tokens, 1000);
+    try t.expect(rows.write.stepBudget(x.r, 0));
+    try Hold.wait(&hold.entered);
+    x.s.remove(0); // cancels the gather while the append in progress cannot see the flag
+    try t.expectEqual(@as(u64, 1), x.r.sliced.abandoned);
+    hold.release.store(true, .release); // the append that was in progress fails with NoSpaceLeft
+    try x.settle();
+    try t.expectEqual(error.NoSpaceLeft, x.r.failures.records[0].?.err);
+    try t.expectEqual(@as(u8, 1), x.r.admission.failures);
+    try t.expectEqual(@as(u64, 101), x.r.admission.retry_at);
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".part"));
+}
+
+test "rows slice: genuine final rename failure spends only published blocks" {
+    const x = try Fixture.open("slice-rename", .off, false, 1 << 20);
+    defer x.close();
+    ReviewDisk.use(x);
+    const tokens = fx.prompt(218);
+    try keepQueued(x, &tokens, 1000);
+    try t.expect(rows.write.stepBudget(x.r, 0));
+    const job = x.r.sliced.active.?.job;
+    while (x.r.sliced.active != null) try t.expect(rows.write.stepBudget(x.r, 0));
+    try Hold.wait(&job.done);
+    try t.expectEqual(@as(?anyerror, null), job.failure);
+    var block_bytes: u64 = 0;
+    for (job.blocks()) |b| block_bytes += b.bytes;
+    try t.expect(block_bytes > 0);
+    const chain = @import("rows_chain.zig");
+    var buf: [1200]u8 = undefined;
+    const dest = try std.fmt.bufPrintSentinel(&buf, "{s}/{s}.st", .{ x.r.dir, &chain.hex(job.name) }, 0);
+    try t.expectEqual(@as(c_int, 0), platform.c.mkdir(dest, 0o700));
+    try x.settle();
+    try t.expectEqual(error.RowsWrite, x.r.failures.records[0].?.err);
+    try t.expectEqual(@as(usize, 0), x.r.states.items.len);
+    try t.expectEqual(block_bytes, x.r.counts.written);
+    try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".blk"));
+    try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".part"));
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    try t.expectEqual(@as(u64, 101), x.r.admission.retry_at);
+}
+
+test "rows slice: a dependent MissingBlock leaves the earlier write brake armed" {
+    var hold: Hold = .{ .mode = .first_fails };
+    const x = try Fixture.open("slice-missing", .off, false, 1 << 20);
+    defer x.close();
+    defer hold.release.store(true, .release);
+    ReviewDisk.use(x);
+    x.r.file_io = hold.io();
+    const tokens = fx.prompt(219);
+    try keepQueued(x, &tokens, 1000);
+    try t.expect(rows.write.stepBudget(x.r, 0));
+    try Hold.wait(&hold.entered);
+    while (x.r.sliced.active != null) try t.expect(rows.write.stepBudget(x.r, 0));
+    try keepQueued(x, &tokens, 900);
+    try t.expect(rows.write.stepBudget(x.r, 0));
+    while (x.r.sliced.active != null) try t.expect(rows.write.stepBudget(x.r, 0));
+    try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
+    hold.release.store(true, .release);
+    try x.settle();
+    try t.expectEqual(error.NoSpaceLeft, x.r.failures.records[0].?.err);
+    try t.expectEqual(error.MissingBlock, x.r.failures.records[1].?.err);
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    try t.expectEqual(@as(u64, 0), x.r.counts.written);
+    try t.expectEqual(@as(u64, 101), x.r.admission.retry_at);
+}

@@ -78,9 +78,14 @@ pub const Admission = struct {
         return .refused;
     }
 
-    pub fn finish(a: *Admission, dir: [:0]const u8, bytes: u64, success: bool) void {
+    /// Give a reservation back without moving the brake: a cancel or a missing dependency wrote nothing.
+    pub fn release(a: *Admission, bytes: u64) void {
         std.debug.assert(a.reserved >= bytes);
         a.reserved -= bytes;
+    }
+
+    pub fn finish(a: *Admission, dir: [:0]const u8, bytes: u64, success: bool) void {
+        a.release(bytes);
         if (success) {
             a.failures = 0;
             a.retry_at = 0;
@@ -119,6 +124,15 @@ test "disk floor, unknown space, overflow, reservations and bounded write-failur
     }
     try std.testing.expectEqual(Fake.tick + 60, a.retry_at);
     try std.testing.expectEqual(@as(u64, 0), a.reserved);
+    // A neutral release returns a reservation without moving an armed brake.
+    a.retry_at = 0;
+    try std.testing.expectEqual(Admission.Result.ready, a.reserve(".", 10));
+    a.failures = 3;
+    a.retry_at = 160;
+    a.release(10);
+    try std.testing.expectEqual(@as(u64, 0), a.reserved);
+    try std.testing.expectEqual(@as(u8, 3), a.failures);
+    try std.testing.expectEqual(@as(u64, 160), a.retry_at);
 }
 
 test "real statvfs fails closed for a missing directory" {
