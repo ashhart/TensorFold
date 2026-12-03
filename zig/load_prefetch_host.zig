@@ -58,8 +58,8 @@ fn fixture(family: Family) !Fixture {
 fn begin(family: Family, f: *Fixture, layer: usize, count: usize) !ahead.Scope {
     return switch (family) {
         .nemotron, .bolt => @import("src/families/nemotron/cuda_load_prefetch.zig").begin(&f.ck, if (family == .bolt) "language_model." else "", layer, count),
-        .glm => @import("src/families/glm/cuda_load_prefetch.zig").begin(&f.ck, "model.language_model.", layer, count),
-        .glm_dsa => @import("src/families/glm/cuda_load_prefetch.zig").begin(&f.ck, "model.", layer, count),
+        .glm => @import("src/families/glm/cuda_load_prefetch.zig").begin(&f.ck, "model.language_model.", layer, count, .{ .lo = 0, .hi = 0 }),
+        .glm_dsa => @import("src/families/glm/cuda_load_prefetch.zig").begin(&f.ck, "model.", layer, count, .{ .lo = 0, .hi = 0 }),
         .minimax => @import("src/families/minimax_m3/cuda_load_prefetch.zig").begin(&f.ck, layer, count),
         .kolibri => @import("src/families/kolibri1/cuda_load_prefetch.zig").begin(&f.ck, layer, count),
         .spark => @import("src/families/spark25/cuda_load_prefetch.zig").begin(&f.ck, layer, count),
@@ -115,6 +115,47 @@ test "load prefetch: GLM Flash spans are unchanged and full GLM uses the model p
             try t.expectEqual(file.data + info.end, spans[i].hi);
         }
     }
+}
+
+test "load prefetch: GLM's EXL3 layer reads the rank's contiguous tile rows and leaves the row-strided ones whole" {
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    // one layer: a down trellis [8, 8, 32] int16 (8 rows of 512 bytes), a gate trellis, its marker and a whole name
+    const stem = "model.language_model.layers.1.";
+    var header: std.ArrayList(u8) = .empty;
+    defer header.deinit(a);
+    try header.append(a, '{');
+    try header.print(a, "\"{s}mlp.experts.0.down_proj.trellis\":{{\"dtype\":\"I16\",\"shape\":[8,8,32],\"data_offsets\":[0,4096]}},", .{stem});
+    try header.print(a, "\"{s}mlp.experts.0.gate_proj.trellis\":{{\"dtype\":\"I16\",\"shape\":[8,8,32],\"data_offsets\":[4096,8192]}},", .{stem});
+    try header.print(a, "\"{s}mlp.experts.0.mcg\":{{\"dtype\":\"I32\",\"shape\":[1],\"data_offsets\":[8192,8196]}},", .{stem});
+    try header.print(a, "\"{s}self_attn.q_proj\":{{\"dtype\":\"U8\",\"shape\":[4],\"data_offsets\":[8196,8200]}}", .{stem});
+    try header.append(a, '}');
+    const bytes = try a.alloc(u8, 8 + header.items.len + 8200);
+    defer a.free(bytes);
+    std.mem.writeInt(u64, bytes[0..8], header.items.len, .little);
+    @memcpy(bytes[8..][0..header.items.len], header.items);
+    @memset(bytes[8 + header.items.len ..], 3);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = bytes });
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(dir);
+    var ck = try core.Checkpoint.openModel(a, t.io, dir);
+    defer ck.close();
+    // the rank's tile row 1 of 8: one 512-byte run inside down_proj, while gate (8 KiB of every 16 KiB row) stays whole
+    var reading = try @import("src/families/glm/cuda_load_prefetch.zig").begin(&ck, "model.language_model.", 1, 3, .{ .lo = 16, .hi = 32 });
+    defer reading.deinit();
+    const spans = reading.reader.work.?.spans;
+    const file = &ck.files.items[0];
+    const down = file.names.get(stem ++ "mlp.experts.0.down_proj.trellis").?;
+    const gate = file.names.get(stem ++ "mlp.experts.0.gate_proj.trellis").?;
+    const marker = file.names.get(stem ++ "mlp.experts.0.mcg").?;
+    try t.expectEqual(@as(usize, 2), spans.len); // down's run, then gate, the marker and the projection joined where they touch
+    try t.expectEqual(file.data + down.begin + 512, spans[0].lo);
+    try t.expectEqual(@as(u64, 512), spans[0].hi - spans[0].lo);
+    try t.expectEqual(file.data + gate.begin, spans[1].lo);
+    try t.expectEqual(@as(u64, 4096 + 8), spans[1].hi - spans[1].lo);
+    try t.expectEqual(file.data + marker.begin, spans[1].lo + 4096);
+    try t.expectEqual(@as(u64, 512 + 4096 + 8), try reading.check());
 }
 
 test "load prefetch: each family's failed reader names its source and frees the scope" {
@@ -209,9 +250,18 @@ test "load prefetch: malformed options and truncated data refuse without changin
 }
 
 test "load prefetch: actual GLM loop follows a rank's layer order and stops on failed reads" {
+    const glm_cfg = @import("src/families/glm/config.zig");
     const Fake = struct {
         ck: *core.Checkpoint,
-        w: struct { config: struct { layers: u32 = 3 } = .{} } = .{},
+        w: struct {
+            config: glm_cfg.Config = .{ .layers = 3 },
+            share: struct {
+                moe: struct { lo: usize, hi: usize } = .{ .lo = 0, .hi = 0 },
+                pub fn moeAt(s: @This(), _: *const glm_cfg.Config, _: usize) !@TypeOf(s.moe) {
+                    return s.moe;
+                }
+            } = .{},
+        } = .{},
         calls: [3]u32 = @splat(99),
         n: usize = 0,
         pub fn layer(f: *@This(), i: u32) !u32 {
@@ -265,4 +315,37 @@ test "load prefetch: chunk edges read every byte once with several readers" {
     defer t.allocator.free(after);
     try t.expectEqual(@as(usize, size), try file.readPositionalAll(t.io, after, 0));
     try t.expectEqualSlices(u8, bytes, after);
+}
+
+/// A header-only checkpoint whose expert down trellis is empty yet 2^63 wide: shape [0, 0, 2^63] at offsets [0, 0].
+fn wideTrellis() !void {
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const name = "model.language_model.layers.1.mlp.experts.0.down_proj.trellis";
+    const header = "{\"" ++ name ++ "\":{\"dtype\":\"I16\",\"shape\":[0,0,9223372036854775808],\"data_offsets\":[0,0]}}";
+    var bytes: [8 + header.len]u8 = undefined;
+    std.mem.writeInt(u64, bytes[0..8], header.len, .little);
+    @memcpy(bytes[8..], header);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = &bytes });
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(dir);
+    var ck = try core.Checkpoint.openModel(a, t.io, dir);
+    defer ck.close();
+    // the parser takes it (it holds no bytes); the loader's ranges refuse it by name before any product
+    const file = &ck.files.items[0];
+    const entry = file.names.get(name).?;
+    var out: std.ArrayList([2]u64) = .empty;
+    defer out.deinit(a);
+    try t.expectError(error.Exl3ShapeOverflow, core.exl3_load.keptRanges(16, 32, name, entry, file.data + entry.begin, a, &out));
+    try t.expectEqual(@as(usize, 0), out.items.len);
+    // GLM's read-ahead for the layer: the refused entry stays whole, which is no bytes, and nothing is read
+    var reading = try @import("src/families/glm/cuda_load_prefetch.zig").begin(&ck, "model.language_model.", 1, 3, .{ .lo = 16, .hi = 32 });
+    defer reading.deinit();
+    try t.expectEqual(@as(u64, 0), try reading.check());
+}
+
+// In a child: if the ranges multiplied the width unchecked, a safe build panics and only this test fails
+test "load prefetch: GLM's EXL3 ranges refuse a header-only trellis 2^63 wide by name, not past 2^64" {
+    try t.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(wideTrellis, .{}));
 }

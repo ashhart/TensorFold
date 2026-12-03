@@ -8,6 +8,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 
 | Variable | Accepted explicit value |
 | --- | --- |
+| `TF_TP_HOST_SYNC` | Exactly `0` or `1`; default `0`. Both Flash Next Metal TP ranks must set `1` to complete producer command buffers, acquire peer flags on the CPU and publish shared events before consumer buffers. GPU completion and peer waits poll for at most 100 us or 4,096 checks before using 50 us sleeps. GPU completion has a 30 s deadline; peer handoff 10 s; idle rank-1 request wait 300 s. A timeout refuses the reply. An incomplete GPU or transport submission retains the engine backing until process exit; restart that process. FSR, local fake transport and multiple local prompt segments are refused in this mode. Arithmetic, reductions and token selection are unchanged. |
 | `TF_INK2_GPU_TOKENS` | Exactly `0` or `1`; default `0` keeps Inkling 2 Mini Metal plain decode on host token draws. `1` opts into GPU token flights and queues a step ahead. Tap-backed drafters, grammar masks and logprobs retain the synchronous host path. |
 | `TF_CACHE_EVICT` | `main` (default) or `decayed_resume`. The opt-in gives recently resumed RAM snapshots bounded recency credit, within the same cache budget. It changes victim choice, not stored state or token arithmetic. Paged stores keep their own policy. Blank keeps `main`; other values are refused at server startup. |
 | `TENSORFOLD_VIDEO_TOKENS` | Nonnegative whole video-token budget; default 16384; stored as an unsigned 64-bit count |
@@ -26,6 +27,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_RANK_SECRET_FILE` | The path of the file that holds the key the ranks of a multi-GPU group prove to each other ([SECURITY.md](../SECURITY.md#ranks-on-more-than-one-host)). The file must be a regular file (a symbolic link to one is followed) that only its owner can read or write (`chmod 600`), with 32 to 4096 bytes in it, and the path must not contain control characters. When this is unset or blank, ranks meet only on one host. `serve --rank-secret FILE` sets it |
 | `TF_CACHE_WHY` | Exactly `0` or `1`; default off. `1` adds `prompt_cache` to each reply's `tensorfold` block: why its prompt resumed no further ([API](api.md#prompt-cache-reasons)). Only for a single-user server: the reason reads other clients' kept prompts |
 | `TF_STARTUP_RECEIPT` | Exactly `0` or `1`; default off. `1` writes the startup and first completion receipts |
+| `TF_EXPLAIN` | Exactly `0` or `1`; default off. `1` logs each selected Qwen3.5 CUDA/Metal or Inkling2 Metal kernel/path and why the available faster alternatives were rejected, once per operation group and shape class. It logs diagnostics only; selection, arithmetic and token choices are unchanged. Other values are refused at startup |
 | `TENSORFOLD_DEVICE_CHECK` | Exactly `0` or `1`; default 1. `0` skips serve's pre-load check against the saved [device profile](device.md) |
 | `TF_SHARED_PRICE_LOG` | Exactly `0` or `1`; default off. `1` logs, at an engine's first priced shared round, the load-time shared forward costs and head steps, then one `shared price: round` line a priced shared round: its trial flag, rows, time, each stream's drafts and next depth, the plain and row prices and each stream's acceptance estimates |
 | `TF_CUDA_DEVICE` | Whole ordinal 0 through 4294967295, or empty; default 0 |
@@ -158,6 +160,8 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_DSV41_ENGRAM_CACHE` | DeepSeek-V4.1 on Metal: whole u32 count of Engram records a layer kept cached; default 4194304 (about 1.2 GiB a layer) |
 | `TF_DSV41_MARKOV_GPU` | DeepSeek-V4.1 on Metal: `1` draws DSpark drafts (greedy, and keyed ones whose sampling races the whole row) on the GPU right behind the drafter's head from the Markov-biased logits over the whole vocabulary, the release's rule; `0` draws them on the host from each row's 64 best logits; drafts only, replies are unchanged; default 1 |
 | `TF_DSV41_DSPARK_BLOCK` | DeepSeek-V4.1 on Metal: drafts a DSpark pass makes, 1 to 15, after a window that verified the checkpoint's whole block of 5 (a pass after any other window makes 5); a block under 5 applies to every pass, and the depth may verify up to all of them; drafts only, replies are unchanged; `0` keeps the checkpoint's block; default 7 |
+| `TF_INKLING2_PREFILL_CHUNKS` | Inkling 2 Metal: `0` or `1`, default `0`. Skip undrawn intermediate prompt logits and queue chunks with private host metadata; wait before feature/cache callbacks and final host reads. GPU equality and timing unmeasured. |
+| `TF_INK2_PROF` | Inkling 2 Mini on Metal: exactly `0` or `1`; unset, blank or `0` is off. `1` logs one cumulative line every 64 completed decode steps: wall and GPU milliseconds per step, GPU milliseconds for embedding, each visit's convolution, attention, MoE/MLP and router work, final norm, head and sampling, plus command-buffer commits, completion waits and host reads per step. Enabled profiling splits command buffers and waits at stage boundaries; disabled serving keeps its original dispatch sequence |
 | `TF_INKLING2_DRAFT_HEAD_Q4` | Inkling 2 Mini on Metal: exactly `0` or `1`; default `0` (off). `1` quantizes the drafter's copy of the unembedding head to 4-bit affine groups of 64 at load when memory allows (~247 MiB), leaving target verification on unmodified BF16 weights so replies stay identical; unset or blank keeps BF16 |
 | `TF_INKLING2_BATCH_RESET` | Inkling 2 Mini on Metal: exactly `0` or `1`, default `0` (off). `1` batches each reset visit's bank-0 row copies and all cached attention-reset `(role,row)` launches; BF16 values, FP32 reduction order, outputs and 256-row prompt chunks stay unchanged; unset or blank keeps the existing scalar launches |
 | `TF_DSV41_PREFILL_PIECES` | DeepSeek-V4.1: exactly `0` or `1`, default 0. On CUDA, `1` lets the round planner run prompt pieces and decode rows in one pass; on Metal, `1` runs a prompt a chunk at a time between the other streams' rounds (as `--decode-share` above 0, `TENSORFOLD_PREFILL_ORDER=srpt` or a `TENSORFOLD_PREFILL_POLICY`, `_SHARE` or `_BUDGET` also do), replies taking `--decode-share`, else `TENSORFOLD_PREFILL_SHARE`, else 0.25 of wall time beside it; malformed text stops the start naming it |
@@ -319,6 +323,7 @@ a malformed value stops startup with the variable, the supplied text and the acc
 | `TF_INK_DRAFT_FLOOR` | a finite probability from 0 to 1 (DSpark verification floor) |
 | `TF_INK_DRAFT_MAX_LANES` | a whole lane count (0 drafts at every width; default 12 in fast profile, 0 in bare) |
 | `TF_INK_FAST_PROFILE` | 0 or 1 (1 enables the proven Inkling 2 Mini Metal fast-path defaults when unset; set 0 to use bare defaults; default 1) |
+| `TF_INK_PROMPT_ROWS` | 128, 512, 1024, 2048 or 4096 (Inkling 2 Mini Metal fast-profile prompt chunk rows; default from RAM: 4096 at 32 GB or more, 512 from 20 GB, else 128) |
 | `TF_INK_SHARED_DRAFTS` | a whole draft cap per stream in a shared round (clamped to 1..7; default 7 in fast profile, 3 in bare) |
 | `TF_INK_STAGE_MS` | 0 or 1 (1 splits pass stages into separate command buffers for stagems logging; default 0) |
 | `TF_INK_STAGE_MS_PREFILL` | 0 or 1 (1 extends TF_INK_STAGE_MS per-stage GPU timing to prefill chunks past 16 rows; default 0) |
@@ -329,6 +334,9 @@ a malformed value stops startup with the variable, the supplied text and the acc
 These settings retain their existing boolean policies rather than gaining new aliases or refusals:
 
 - `TF_GRAPH_CACHE`: exact `0` or case-insensitive `off` disables graphs; every other value leaves the family's settings unchanged.
+  Inkling 2 Mini CUDA uses up to eight refreshing graphs for native decode and eligible chain verification rounds.
+  Prompt forwards, TFQ3/TFQ5 experts and unsupported shapes keep direct launches. The graph refresh records each
+  round's live arguments; capture/refresh refusal keeps the direct path. `0` provides the same-kernel eager A/B arm.
 - Kolibri pages: exact `TENSORFOLD_KOLIBRI_KV_PAGES=0` disables requested pages; other text keeps the option unchanged.
 - Dory pages: unset or exact `TENSORFOLD_DORY_KV_PAGES=0` uses windows; every other present value selects pages.
 - `TF_SLIDE_EDIT`, `TF_SLIDE_PROBE` and `TF_SLIDE_ROUTED` select modes by presence, even empty or `0`; probe wins over edit.
@@ -339,6 +347,10 @@ These settings retain their existing boolean policies rather than gaining new al
 - The existing tool-grammar, rows-sync, log-time, memory-pressure and XPU-MTP boolean policies are unchanged.
 - Flash Next keeps its lenient readers where they are: `TF_FLASHNEXT_TP` and `TF_FLASHNEXT_LOGITS` take a path,
   `TF_FLASHNEXT_OWNED` a list, and `TF_FLASHNEXT_DEPTH_LOG` and `TF_TP_TRACE`/`TF_TP_LOCAL`/`TF_TP_STATS` select by presence.
+  In host-sync mode, `TF_TP_STATS` reports cumulative successful-handoff counts by kind every 4,096 cuts, with mean
+  host microseconds for producer end/commit/completion, relay plus flush, peer acquire, and shared-event/consumer
+  encoder creation, plus maximum total handoff time. GPU execution and scheduling are included in producer wall time;
+  later layer encoding and final submission are outside those samples. Leave it unset for throughput measurements.
   The tool-only sampling settings of the MTP check and the `FZ_` developer switches are strict rows above.
 The fabric/tp config helper keeps its runtime-name lookup instead of gaining a startup row: it carries the lenient switches above and transport names read only by tools, which no server would set.
 
@@ -374,3 +386,22 @@ Restored-token/KV/recurrent flags report a successful restore path, not a byte h
 Linux RSS and VmHWM are physical process observations, including trace overhead; VmHWM is a lifetime high-water mark.
 CUDA and pinned peaks are owned-buffer counters since their existing last reset, not a sum with RSS or driver-private memory.
 The trace does not reset these counters. Null physical fields and incomplete/event-unavailable rows cannot qualify a run.
+
+
+## Paged prompt states on disk
+
+`TF_KV_PAGE_DISK=1` on every rank opts GLM CUDA into a per-page disk tier when `TF_KV_SHARE=n`
+and `--prompt-cache-disk DIR` are enabled. It is off by default pending device replay.
+The tier saves each rank's exact KV pages and recurrence state. It reads queued
+requests ahead, extends the available prefix, and recomputes any cut with a missing
+or invalid file. Checkpoint content, serving code, kernels, device and driver,
+arithmetic settings, chunk schedule and exact optional cache salt separate files.
+
+File writes run on a background thread. Disk cap, daily-write cap and free-space
+floor use the existing learned-cache budgets. Incomplete staging yields to request
+memory pressure. The prompt-cache log counts restored cuts and misses from missing
+pages, key mismatch, budget, corrupt files and I/O errors. Host KV pages remain
+unsupported by this opt-in. The whole-state disk image path and other families'
+existing disk caches retain their own rules. Like the paged backend cache itself,
+this tier is outside the shared cache-flush endpoint; that endpoint returns 501.
+Stop serving before removing this tier's files.

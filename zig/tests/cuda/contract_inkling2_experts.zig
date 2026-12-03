@@ -10,6 +10,7 @@ const grouped = @import("contract_inkling2_experts_grouped.zig");
 const baseline = @import("contract_inkling2_experts_baseline.zig");
 const vision = @import("contract_inkling2_experts_vision.zig");
 const modelopt = @import("contract_inkling2_modelopt.zig");
+const plan = @import("contract_inkling2_plan.zig");
 const Attention = @import("contract_inkling2_experts_attn.zig").Attention;
 
 /// Every registration, each control after the kernel it breaks; the gates point at these fields.
@@ -26,6 +27,7 @@ pub const Set = struct {
     baseline_groups: [2]baseline.Group = undefined,
     baseline_projections: [4]baseline.Grouped = undefined,
     moe: [13]modelopt.ModelOpt = undefined,
+    plans: [5]plan.Plan = undefined,
     embeds: [2]ref.Gated(vision.Embed) = undefined,
     ropes: [2]ref.Gated(vision.Rope) = undefined,
     adds: [2]ref.Gated(vision.ScaleAdd) = undefined,
@@ -68,6 +70,7 @@ pub const Set = struct {
             },
             .tail = i >= 11, // K = 32, the scales' last row ending its allocation
         };
+        for (&set.plans, 0..) |*x, i| x.* = .{ .rig = rig, .k = &set.mk, .load = @fromBackingInt(@intCast(i % 4)), .reversed = i == 4 };
         for (&set.embeds, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = &set.vk, .late = i == 1 } };
         for (&set.ropes, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = &set.vk, .swapped = i == 1 } };
         for (&set.adds, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = &set.vt, .late = i == 1 } };
@@ -78,6 +81,7 @@ pub const Set = struct {
         for (&set.baseline_groups) |*x| try list.append(a, x.kernel());
         for (&set.baseline_projections) |*x| try list.append(a, x.kernel());
         for (&set.moe) |*x| try list.append(a, x.kernel());
+        for (&set.plans) |*x| try list.append(a, x.kernel());
         for (&set.embeds) |*x| try list.append(a, x.kernel());
         for (&set.ropes) |*x| try list.append(a, x.kernel());
         for (&set.adds) |*x| try list.append(a, x.kernel());
@@ -90,6 +94,7 @@ pub const Set = struct {
         for (&set.adds) |*x| x.deinit();
         for (&set.ropes) |*x| x.deinit();
         for (&set.embeds) |*x| x.deinit();
+        for (&set.plans) |*x| x.deinit();
         for (&set.moe) |*x| x.deinit();
         for (&set.projections) |*x| x.deinit();
         for (&set.groups) |*x| x.deinit();

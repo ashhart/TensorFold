@@ -117,6 +117,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/checkpoint_security.zig").tests(b, test_step);
     @import("zig/build/quant_geometry_host.zig").steps(b, test_step);
     @import("zig/build/glm_tfq3_host.zig").steps(b, test_step);
+    @import("zig/build/create_defaults_host.zig").steps(b, test_step);
     @import("zig/build/stage.zig").steps(b, test_step);
     @import("zig/build/glp.zig").tests(b, test_step);
     @import("zig/build/glp_steer.zig").tests(b, test_step);
@@ -156,6 +157,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/ling_host.zig").tests(b, target, test_step);
     @import("zig/build/inkling2_host.zig").tests(b, target, test_step);
     @import("zig/build/ernie5_5_host.zig").tests(b, target, test_step);
+    @import("zig/build/gigachat4_host.zig").tests(b, target, test_step);
     @import("zig/build/gpt_oss_host.zig").tests(b, test_step);
     @import("zig/build/digest.zig").steps(b, test_step, draft_ids, build_options);
     @import("zig/build/flashnext_budget.zig").steps(b, test_step);
@@ -331,6 +333,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen35_layers.zig").wire(b, test_step);
     @import("zig/build/dev_tools.zig").wire(b, target);
     @import("zig/build/profile.zig").wire(b, test_step);
+    @import("zig/build/model_helpers_host.zig").steps(b);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read
     @import("zig/build/test_allocator.zig").wire(b);

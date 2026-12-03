@@ -50,6 +50,7 @@ pub const snapshots = @import("cuda_snapshots.zig");
 pub const kv_host = @import("cuda_kv_host.zig");
 pub const pdl = @import("cuda_pdl.zig");
 pub const disk_image = @import("cuda_disk_image.zig");
+pub const page_disk = @import("cuda_page_disk.zig");
 pub const disk_ranks = @import("cuda_disk_ranks.zig");
 
 test {

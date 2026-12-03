@@ -41,6 +41,8 @@ pub fn generate(e: *Engine, prompt: []const u32, max_tokens: usize, eos: []const
 pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const u32, max_tokens: usize, eos: []const u32, depth: ?usize, budget: Think, out: Out) !Result {
     const r = e.r;
     const m = e.m;
+    if (r.tp) |tp| try tp.sync.check();
+    defer if (r.tp) |tp| tp.live.idle(); // rank 0's paired request ends: the liveness beat resumes
     if (prompt.len == 0) return error.EmptyPrompt;
     if (prompt.len + max_tokens + MARGIN > e.m.cap) return error.ContextFull;
     if (from >= prompt.len or (from > 0 and m.pos != from)) return error.NotResumed;
@@ -120,7 +122,7 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
             e.draw_at.b.slice(u32, MAXR)[0] = @intCast(prompt.len);
             const cb = r.queue.commandBuffer();
             r.begin(cb, .serial);
-            errdefer if (r.fsr != null) r.abort();
+            errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
             sample.draw(r.enc, &r.draws, m.t.logits, e.draw_at, m.t.picks, 1, VOCAB, p);
             try m.finish(cb);
             pick = m.t.picks.b.slice(u32, 1)[0];
@@ -163,7 +165,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
         ar[0] = 1;
         const cb = r.queue.commandBuffer();
         r.begin(cb, .serial);
-        errdefer if (r.fsr != null) r.abort();
+        errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
         e.statesCopy(true);
         try m.finish(cb);
         m.state = 0;
@@ -209,7 +211,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
     if (long) { // selection on the GPU: every complete block the target and the head hold, pooled
         const cb = r.queue.commandBuffer();
         r.begin(cb, .serial);
-        errdefer if (r.fsr != null) r.abort();
+        errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
         try r.sel.?.catchUp(r, m, m.pos / 4);
         try m.finish(cb);
         e.tsel.sel.b.slice(i32, 128)[fz.SEL_POOLED] = @intCast(m.pos / 4);
@@ -264,7 +266,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
         const cb = r.queue.commandBuffer();
         if (round > 0) cb.waitForEvent(r.event, base + round);
         r.begin(cb, .serial);
-        errdefer if (r.fsr != null) r.abort();
+        errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
         m.t.rows = if (gt) |g| g.rows() else e.rows_w[wr];
         m.t.mdims = e.mdims_w[wr];
         if (round > 0) {
@@ -343,12 +345,15 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
         }
         const final = try r.finishEncoding(cb);
         final.signalEvent(r.event, base + round + 1);
-        final.commit();
+        if (r.tp != null and r.tp.?.sync.event != null) {
+            try r.tp.?.sync.submit(final);
+            m.gpu_seconds += r.tp.?.sync.takeSeconds();
+        } else final.commit();
         cbs[round % 4] = final;
         round += 1;
         if (round < 2) continue;
         const prev = cbs[done % 4].?;
-        prev.wait();
+        if (r.tp == null or r.tp.?.sync.event == null) prev.wait();
         cbs[done % 4] = null;
         if (prev.failure()) |msg| {
             std.log.err("command buffer failed: {s}", .{msg});
@@ -424,7 +429,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
         }
     }
     for (&cbs) |*c| if (c.*) |cb| {
-        cb.wait();
+        if (r.tp == null or r.tp.?.sync.event == null) cb.wait();
         c.* = null;
     };
     r.event_value = base + round + 1;

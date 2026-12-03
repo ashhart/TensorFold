@@ -19,6 +19,7 @@ pub const Config = server.Config;
 
 test {
     _ = @import("cache_flush.zig");
+    _ = @import("keyless_destructive_test.zig");
     _ = @import("drafter_test.zig");
     _ = @import("startup_receipt.zig");
     _ = @import("kimi_prompt_test.zig");
@@ -185,6 +186,7 @@ test {
     _ = @import("tool_json_cut.zig");
     _ = @import("tool_json_cut_routes_test.zig");
     _ = @import("tool_glm_stream_test.zig");
+    _ = @import("tool_glm_commit_test.zig");
     _ = @import("tool_glm_messages_test.zig");
     _ = @import("tool_dsml_stream_test.zig");
     _ = @import("tool_dsml_reply_test.zig");
@@ -203,6 +205,7 @@ test {
     _ = @import("stream_memory_wire_test.zig");
     _ = @import("warm_reasoning_test.zig");
     _ = @import("warm_hidden_tools_test.zig");
+    _ = @import("warm_structured_test.zig");
     _ = @import("stream_scan_stages.zig");
     _ = @import("think_tool_tail_test.zig");
     _ = @import("deepseek_reply_test.zig");

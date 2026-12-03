@@ -134,6 +134,11 @@ pub const Profile = struct {
         return prompt_rows_16gb;
     }
 
+    /// The prompt chunks TF_INK_PROMPT_ROWS may choose: whole 128-row query tiles the scratch can hold.
+    pub fn promptRowsChoice(rows: u32) bool {
+        return rows == 128 or rows == 512 or rows == 1024 or rows == 2048 or rows == 4096;
+    }
+
     pub fn resolve(fast_profile: bool, tensor_units: bool, ram_bytes: u64) Profile {
         if (!fast_profile) return bare();
         var p: Profile = .{
@@ -188,6 +193,10 @@ pub const Profile = struct {
     ) !Profile {
         const fast = try env.read(bool, "TF_INK_FAST_PROFILE", true);
         var p = resolve(fast, tensor_units, ram_bytes);
+        if (fast) if (try env.read(?u32, "TF_INK_PROMPT_ROWS", null)) |rows| {
+            if (!promptRowsChoice(rows)) return error.InvalidEnvironment;
+            p.prompt_rows = rows;
+        };
         if (env.rawText("TF_INK_DRAFT_MAX_LANES")) |raw| if (std.mem.trim(u8, raw, " \t").len > 0) {
             p.draft_max_lanes = try env.read(u32, "TF_INK_DRAFT_MAX_LANES", p.draft_max_lanes);
         };
@@ -239,4 +248,6 @@ test "Profile resolves bare, M1-M4 portable, M5+ tensor-unit, and RAM-aware prom
     try std.testing.expectEqual(@as(u32, 4096), m5_36.prompt_rows);
     try std.testing.expectEqual(@as(u32, 4096), Profile.resolveForChip(true, false).prompt_rows);
     try std.testing.expectEqual(@as(u32, 512), Profile.resolve(false, true, 16 * gib).prompt_rows);
+    for ([_]u32{ 128, 512, 1024, 2048, 4096 }) |rows| try std.testing.expect(Profile.promptRowsChoice(rows));
+    for ([_]u32{ 0, 64, 256, 640, 3000, 8192 }) |rows| try std.testing.expect(!Profile.promptRowsChoice(rows));
 }

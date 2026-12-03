@@ -482,6 +482,7 @@ pub const TfpnStore = struct {
         var bad_name: []const u8 = "";
         const parsed = fmt.validateTfpnNamed(mapped, &bad_name) catch |err| {
             if (err == error.MisalignedTfq3Tensor) std.log.err("TFQ3 tensor {s}: word_off must be a multiple of 4", .{bad_name});
+            if (err == error.Tfq3SharedRange) std.log.err("TFQ3 tensor {s}: its words or scales overlap an earlier tensor's", .{bad_name});
             return err;
         };
         const h = parsed.header;

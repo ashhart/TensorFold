@@ -177,6 +177,8 @@ pub const Info = struct {
     cuda_pool_after_warmup: ?CudaPoolSizing = null,
     /// A prompt-only request (max_tokens 0) keeps its end state: the server prefills each reply for the next turn.
     warm_turns: bool = false,
+    /// Where grammar requests keep prompt states: shared, or their own (the server then skips their warm passes).
+    structured_states: enum { shared, own } = .shared,
     /// The engine decodes plain whatever a request asks: no drafter loaded, or this chip is faster plain.
     plain_only: bool = false,
     /// Available proposals, independent of a request's choice to use them.
@@ -353,6 +355,7 @@ pub const HealthSource = @import("engine_status.zig").HealthSource;
 pub const Memory = @import("engine_status.zig").Memory;
 pub const MemorySource = @import("engine_status.zig").MemorySource;
 pub const Status = @import("engine_status.zig").Status;
+pub const retained_backing = &@import("engine_status.zig").retained_backing;
 
 pub const SubmitError = error{ Closed, Busy, InvalidSpans, Stale, InvalidRequest, MemoryPressure }; // Stale: put-back has not reached the device
 

@@ -40,8 +40,11 @@ pub const Bootstrap = struct {
         errdefer b.close();
         if (cfg.world == 1) return b;
         if (cfg.rank == 0) {
-            const l = try sock.listen(cfg.link_port);
+            const at = try sock.listenHost(cfg.listen, cfg.master);
+            const l = try sock.listen(at.host, cfg.link_port);
             defer sock.close(l);
+            log.info("tp bootstrap: rank 0 listens on {s}:{d} (TF_TP_LISTEN to change)", .{ at.host, cfg.link_port });
+            if (at.fallback) log.warn("tp bootstrap: TF_TP_MASTER={s} is loopback on this machine, so rank 0 listens on every interface; set TF_TP_LISTEN to its link address", .{cfg.master});
             try b.acceptAll(l);
         } else {
             const until = b.deadline();
@@ -215,7 +218,7 @@ fn sendFrame(fd: sock.Fd, bytes: []const u8, deadline: u64) sock.Error!void {
 
 /// An ephemeral listening port for tests.
 pub fn testListener() !struct { fd: sock.Fd, port: u16 } {
-    const l = try sock.listen(0);
+    const l = try sock.listen("127.0.0.1", 0);
     var addr: std.posix.sockaddr.in = undefined;
     var len: std.posix.socklen_t = @sizeOf(std.posix.sockaddr.in);
     _ = std.c.getsockname(l, @ptrCast(&addr), &len);

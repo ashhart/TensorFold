@@ -31,6 +31,8 @@ pub const Adapter = struct {
     store: radix.Store,
     detach: *const fn (*anyopaque) void,
     target: *anyopaque,
+    disk_owner: ?*anyopaque = null,
+    disk_free: ?*const fn (Allocator, *anyopaque) void = null,
 
     /// The family's store, its pool's reclaim evicting the tree's idle pages; null: the family has no pool.
     pub fn open(comptime F: type, gpa: Allocator, target: anytype, page_tokens: u32, snap_limit: usize) !?*Adapter {
@@ -67,7 +69,21 @@ pub const Adapter = struct {
         x.detach(x.target);
         x.pool.leaveReclaim(x);
         x.store.deinit();
+        if (x.disk_owner) |owner| x.disk_free.?(x.gpa, owner);
         x.gpa.destroy(x);
+    }
+
+    pub fn prepare(x: *Adapter, s: *@import("lanes").Stream) void {
+        const d = x.store.disk orelse return;
+        if (s.fill_at.load(.acquire) != 0 or s.images.len != 0 or s.audios.len != 0 or s.untaught or s.promptOnly() or s.prompt_logprobs != null) return;
+        var q: radix.Query = .of(if (s.key.len > 0) s.key else s.context.items[0..s.prompt_len]);
+        q.salt = s.cache_salt;
+        q.starts = s.chunks;
+        d.restore(q);
+    }
+
+    pub fn flush(x: *Adapter) void {
+        if (x.store.disk) |d| d.flush();
     }
 
     fn of(ctx: *anyopaque) *Adapter {
@@ -95,7 +111,7 @@ pub const Adapter = struct {
 
     /// The family's query as the store takes it, its images as `ids`.
     fn query(q: hooks.Query, ids: []const radix.Identity) radix.Query {
-        return .{ .key = q.key, .prompt_len = q.prompt_len, .images = ids, .frame = q.frame, .namespace = q.namespace, .starts = q.starts, .prefilled = q.prefilled };
+        return .{ .key = q.key, .prompt_len = q.prompt_len, .images = ids, .frame = q.frame, .namespace = q.namespace, .salt = q.salt, .starts = q.starts, .prefilled = q.prefilled };
     }
 
     /// The images' identities in the store's type (none allocated for text).
@@ -215,4 +231,12 @@ test "TF_KV_SHARE: a state past the unpaged cache's whole budget names it where 
     try testing.expect(std.mem.indexOf(u8, hint(Fake, paged), "TF_KV_SHARE=n") != null);
     try testing.expectEqualStrings("", hint(Fake, windows)); // a window a stream: the store cannot share
     try testing.expectEqualStrings("", hint(struct {}, paged)); // a family without the store's hooks
+}
+
+/// The native boundary owns device I/O; the lane host owns only queued file reads.
+pub fn prepare(h: anytype, s: *@import("lanes").Stream) void {
+    if (h.prompts) |p| p.prepare(s);
+}
+pub fn flush(h: anytype) void {
+    if (h.prompts) |p| p.flush();
 }

@@ -184,6 +184,7 @@ reports the setting's own value, does not count as logging.
 | `NCCL_DEBUG` | release, tool, test | logs |
 | `NCCL_DEBUG_FILE` | release, tool, test | writes |
 | `NCCL_DEBUG_SUBSYS` | release, tool, test | logs |
+| `NCCL_GRAPH_FILE` | release, tool, test | other |
 | `NCCL_IB_HCA` | release, tool, test | other |
 | `NCCL_IB_TC` | release, tool, test | other |
 | `NCCL_MAX_NCHANNELS` | release, tool, test | other |
@@ -515,6 +516,7 @@ reports the setting's own value, does not count as logging.
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_PDL` | release, tool, test | other |
 | `TF_EXPERIMENTAL` | tool, test | other |
+| `TF_EXPLAIN` | release, tool, test | logs |
 | `TF_FLASHNEXT_ATTN_LANES` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_DRAWS` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_GDN_WIDE` | release, tool, test | other |
@@ -644,13 +646,27 @@ reports the setting's own value, does not count as logging.
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
+| `TF_HY4_COPIES` | release, tool, test | other |
+| `TF_HY4_DFLY` | release, tool, test | other |
+| `TF_HY4_DFLY_FP8_HEAD` | release, tool, test | other |
+| `TF_HY4_DFLY_GRAPH` | release, tool, test | other |
 | `TF_HY4_DRAFT_BITS` | release, tool, test | other |
 | `TF_HY4_ENGRAM` | release, tool, test | other |
+| `TF_HY4_ENGRAM_CACHE` | release, tool, test | other |
+| `TF_HY4_ENGRAM_DIR` | release, tool, test | loads |
+| `TF_HY4_ENGRAM_MODE` | release, tool, test | other |
+| `TF_HY4_KV_PAGES` | release, tool, test | other |
+| `TF_HY4_LAYERS` | release, tool, test | other |
 | `TF_HY4_MEM_FLOOR_GIB` | tool, test | other |
+| `TF_HY4_PROF` | release, tool, test | logs |
+| `TF_HY4_SHARD_REP` | release, tool, test | other |
+| `TF_HY4_SWA_GRAPH` | release, tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
+| `TF_INK2_PROF` | release, tool, test | logs |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
 | `TF_INKLING2_BATCH_RESET` | release, tool, test | other |
+| `TF_INKLING2_PREFILL_CHUNKS` | release, tool, test | other |
 | `TF_INKLING2_DRAFT_HEAD_Q4` | release, tool, test | other |
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
@@ -670,12 +686,14 @@ reports the setting's own value, does not count as logging.
 | `TF_INK_DRAFT_FLOOR` | release, tool, test | other |
 | `TF_INK_DRAFT_MAX_LANES` | release, tool, test | other |
 | `TF_INK_FAST_PROFILE` | release, tool, test | other |
+| `TF_INK_PROMPT_ROWS` | release, tool, test | other |
 | `TF_INK_SHARED_DRAFTS` | release, tool, test | other |
 | `TF_INK_STAGE_MS` | release, tool, test | logs |
 | `TF_INK_STAGE_MS_PREFILL` | release, tool, test | logs |
 | `TF_INK_TAIL_HASH` | release, tool, test | logs |
 | `TF_KOLIBRI_COPIES` | release, tool, test | other |
 | `TF_KV_PAGES` | release, tool, test | other |
+| `TF_KV_PAGE_DISK` | release, tool, test | other |
 | `TF_KV_POISON` | release, tool, test | other |
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |
@@ -743,6 +761,7 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN35_CHUNK` | release, tool, test | other |
 | `TF_QWEN35_CHUNK_SOLO` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
+| `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
 | `TF_QWEN_GRAPH_STATS` | release, tool, test | logs |
@@ -804,8 +823,10 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_DEVICE` | release, tool, test | other |
 | `TF_TP_FAILFAST` | release, tool, test | other |
 | `TF_TP_FAILFAST_GRACE_S` | release, tool, test | other |
+| `TF_TP_HOST_SYNC` | release, tool, test | other |
 | `TF_TP_KERNEL_IMAGE` | release, tool, test | loads |
 | `TF_TP_LINK` | release, tool, test | other |
+| `TF_TP_LISTEN` | release, tool, test | other |
 | `TF_TP_LOCAL` | release, tool, test | other |
 | `TF_TP_MAILBOX_MAX_KB` | release, tool, test | other |
 | `TF_TP_MAILBOX_TIMEOUT_S` | release, tool, test | other |

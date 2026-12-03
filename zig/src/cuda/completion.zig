@@ -11,3 +11,10 @@ pub fn drain(d: *const Driver, s: Stream, why: []const u8) void {
     tp_watch.fail(why);
     std.c._exit(1);
 }
+
+/// Waits for the context's pending work, on every stream; else the ranks hear `why` and it exits.
+pub fn drainContext(d: *const Driver, why: []const u8) void {
+    if (d.synchronize()) |_| return else |_| {}
+    tp_watch.fail(why);
+    std.c._exit(1);
+}

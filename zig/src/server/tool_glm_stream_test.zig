@@ -33,6 +33,7 @@ fn streamed(a: Allocator, tools: []const Value, pieces: []const []const u8) ![]V
     var s = try Streamer.init(a, tools);
     var out: std.ArrayList(Value) = .empty;
     for (pieces) |p| try s.feed(p, &out);
+    if (pieces.len > 0) try s.finish(pieces[pieces.len - 1], &out);
     return out.items;
 }
 
@@ -72,7 +73,7 @@ fn glmCall(a: Allocator, name: []const u8, value: []const u8) ![]const u8 {
     return std.mem.concat(a, u8, &.{ "<tool_call>", name, "<arg_key>q</arg_key><arg_value>", value, "</arg_value></tool_call>" });
 }
 
-test "a GLM call's two thousand byte value streams before it closes and joins as the whole reply's" {
+test "a GLM call's two thousand byte value commits only after its envelope closes" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -85,7 +86,6 @@ test "a GLM call's two thousand byte value streams before it closes and joins as
         value,
         "</arg_value></tool_call>",
     });
-    const closer = std.mem.lastIndexOf(u8, text, "</arg_value>").?;
     var s = try Streamer.init(a, tools);
     var out: std.ArrayList(Value) = .empty;
     var early: usize = 0;
@@ -93,11 +93,11 @@ test "a GLM call's two thousand byte value streams before it closes and joins as
     while (at < text.len) : (at += 3) {
         const end = @min(at + 3, text.len);
         try s.feed(text[0..end], &out);
-        if (end < closer) early = out.items.len;
+        if (end < text.len) early = out.items.len;
     }
     try std.testing.expectEqual(@as(usize, 1), headers(out.items));
-    try std.testing.expect(out.items.len > 100);
-    try std.testing.expect(early > 2); // the header, the key and a value piece went out before the value closed
+    try std.testing.expect(out.items.len > 2);
+    try std.testing.expectEqual(@as(usize, 0), early);
     try std.testing.expectEqualStrings(try whole(a, tools, text), try joined(a, out.items));
     try std.testing.expect(!s.open());
 }
@@ -166,7 +166,7 @@ test "GLM cases stream the arguments the whole reply parses" {
     }
 }
 
-test "a repeated key streams both pairs, as XML does; the whole reply keeps the last" {
+test "a repeated GLM key commits the final value; XML keeps its existing pair deltas" {
     const cases = [_][]const u8{
         // GLM: the same key twice
         "<tool_call>lookup<arg_key>q</arg_key><arg_value>a</arg_value>" ++
@@ -175,15 +175,14 @@ test "a repeated key streams both pairs, as XML does; the whole reply keeps the 
         "<tool_call>\n<function=lookup>\n<parameter=q>\na\n</parameter>\n" ++
             "<parameter=q>\nb\n</parameter>\n</function>\n</tool_call>",
     };
-    for (cases) |text| {
+    for (cases, 0..) |text, i| {
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
         defer arena.deinit();
         const a = arena.allocator();
         const tools = try toolsOf(a);
         const deltas = try streamed(a, tools, &.{text});
         try std.testing.expectEqual(@as(usize, 1), headers(deltas));
-        // the stream sends every pair; the whole reply's object keeps the last one
-        try std.testing.expectEqualStrings("{\"q\":\"a\",\"q\":\"b\"}", try joined(a, deltas));
+        try std.testing.expectEqualStrings(if (i == 0) "{\"q\":\"b\"}" else "{\"q\":\"a\",\"q\":\"b\"}", try joined(a, deltas));
         try std.testing.expectEqualStrings("{\"q\":\"b\"}", try whole(a, tools, text));
     }
 }
@@ -303,6 +302,40 @@ test "whole and streamed chat replies agree on GLM calls and on the envelopes ar
     try expectAgree(a, "<tool_call>lookup<arg_key>q</arg_key></tool_call>", 2000);
 }
 
+test "random replies of prose and GLM calls agree whole and streamed" {
+    const prose = [_][]const u8{ "Checking.\n", "`", "``", "```\n", "~~~\n", "\n\n", "a < b ", "<", "x", " ", "\n", "<b>", "</tool_call>" };
+    const values = [_][]const u8{ "a", "pgrep -f x", "1 < 2", "`tick`", "```", "\n", "" };
+    var prng: std.Random.DefaultPrng = .init(0x6031);
+    const r = prng.random();
+    for (0..400) |_| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var reply: std.ArrayList(u8) = .empty;
+        var made: usize = 0;
+        var quoted = false; // code markers or a stray closer may rightly keep a call as text
+        for (0..r.uintLessThan(usize, 16)) |_| {
+            if (r.boolean()) {
+                const p = prose[r.uintLessThan(usize, prose.len)];
+                quoted = quoted or std.mem.indexOfAny(u8, p, "`~") != null or std.mem.indexOf(u8, p, "tool_call") != null;
+                try reply.appendSlice(a, p);
+            } else {
+                const name = if (r.boolean()) "lookup" else "write_file";
+                const v = values[r.uintLessThan(usize, values.len)];
+                quoted = quoted or std.mem.indexOfAny(u8, v, "`~") != null;
+                try reply.appendSlice(a, try glmCall(a, name, v));
+                made += 1;
+            }
+        }
+        errdefer std.debug.print("reply: {f}\n", .{std.zig.fmtString(reply.items)});
+        if (!quoted) {
+            const calls = (try tool_parse.parse(a, reply.items, try toolsOf(a), null)).calls;
+            try std.testing.expectEqual(made, if (calls) |c| c.len else 0);
+        }
+        try expectAgree(a, reply.items, 2000);
+    }
+}
+
 test "a GLM value that runs into the next pair or never closes is text, whole and streamed" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -321,8 +354,8 @@ test "a GLM value that runs into the next pair or never closes is text, whole an
             const stream_reply = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }), .{});
             try std.testing.expectEqual(@as(?u16, 200), whole_reply.status);
             try std.testing.expect(stream_reply.opened and stream_reply.status == null);
-            // not the deltas: a stream may send the call's first pieces before the slip is visible
             try std.testing.expectEqual(@as(usize, 0), whole_reply.calls);
+            try std.testing.expectEqual(@as(usize, 0), stream_reply.calls);
             try std.testing.expectEqual(.stop, whole_reply.finish.?);
             const window = whole_reply.text.len; // Seen keeps this many of the reply's first bytes
             try std.testing.expectEqualStrings(reply[0..@min(window, reply.len)], whole_reply.content());

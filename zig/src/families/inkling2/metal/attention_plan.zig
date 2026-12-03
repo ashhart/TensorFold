@@ -73,6 +73,10 @@ pub fn slotsFor(l: Layer, context: usize) u32 {
 pub fn split(r: Rows, stride: u32, slots: usize) bool {
     return r.rows <= split_rows and @as(usize, r.rows) * r.heads * stride * subs <= slots;
 }
+/// On M5 the prompt kernel reads a 64-key tile straight from the ring, so tiles must start and rings end on tile edges.
+pub fn tilesStayInRing(l: Layer) bool {
+    return l.ring % tile_keys == 0 and l.chunk % tile_keys == 0;
+}
 pub fn usePrompt(r: Rows, l: Layer, stride: u32, slots: usize) bool {
     return l.window == 0 and r.streams == 1 and !split(r, stride, slots);
 }
@@ -118,6 +122,7 @@ pub fn attend(r: Rows, l: Layer, stride: u32, slots: usize) error{Inkling2Partia
     if (slotsFor(l, @as(usize, r.last_pos) + 1) > stride) return error.Inkling2Partials;
     const merge_grid = [3]u32{ r.rows * r.heads, 1, 1 };
     if (usePrompt(r, l, stride, slots)) {
+        std.debug.assert(tilesStayInRing(l));
         const blocks = std.math.divCeil(u32, r.rows * (r.heads / r.kv_heads), prompt_pairs) catch unreachable;
         return .{ .path = .prompt, .grid = .{ blocks, r.kv_heads, stride }, .threads = prompt_threads, .merge_grid = merge_grid, .partials_rh = stride };
     }

@@ -2,5 +2,5 @@
 const guard = @import("../threadgroup_source.zig");
 
 pub const attention = guard.normalize(@embedFile("attention.metal"));
-pub const prompt_attention = guard.normalize(@embedFile("../nax.h") ++ @embedFile("prompt_attention.metal"));
+pub const prompt_attention = guard.normalize(@embedFile("../nax.h") ++ @embedFile("prompt_attention.metal") ++ @embedFile("decode_depth.metal"));
 pub const prompt_attention_pre_m5 = guard.normalize("#define TF_SIMD_FRAGS 1\n" ++ prompt_attention);
