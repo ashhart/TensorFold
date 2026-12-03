@@ -12,7 +12,7 @@ pub const extent = 1024; // a call's default rel_extent, and the longest one: th
 pub const d_rel = 16;
 pub const qk_clip: f64 = 22.627416997969522; // config.json qk_l2_clip_threshold
 pub const rel_clip: f64 = 8.0;
-pub const floor_pos: f64 = 128000; // Small's log_scaling_n_floor (Mini's is 8,192: tauAt)
+pub const floor_pos: f64 = 8192; // Small's and Mini's log_scaling_n_floor (tiny-random's is 128,000: tauAt)
 pub const alpha: f64 = 0.1; // log_scaling_alpha
 pub const eps: f64 = 1e-6; // rms_norm_eps
 pub const scale: f64 = 0.08838834764831845; // 128^-1/2; the device's fp32 constant is within 2^-24 of it
@@ -245,12 +245,12 @@ test "rn rounds once to nearest even and keeps bf16 values" {
     try std.testing.expectEqual(@as(u16, 0x3f80), bits(1.001));
     try std.testing.expect(std.math.isNan(minNum(std.math.nan(f64), std.math.nan(f64))));
     try std.testing.expectEqual(@as(f64, 1), minNum(std.math.nan(f64), 1));
-    try std.testing.expectEqual(@as(f64, 1), tau(127998));
+    try std.testing.expectEqual(@as(f64, 1), tau(8190));
 }
 
 test "a call carries its rank's heads, key heads and chains; tau takes the model's floor" {
-    try std.testing.expectEqual(@as(f64, 1), tauAt(8191, 8192));
-    try std.testing.expectApproxEqAbs(1 + 0.1 * @log(2.0), tauAt(16383, 8192), 1e-15);
+    try std.testing.expectEqual(@as(f64, 1), tauAt(127999, 128000));
+    try std.testing.expectApproxEqAbs(1 + 0.1 * @log(2.0), tauAt(255999, 128000), 1e-15);
     try std.testing.expectEqual(tau(300000), tauAt(300000, floor_pos));
     const call: Call = .{ .q = &.{}, .k = &.{}, .v = &.{}, .tab = &.{}, .sink = &.{}, .gate = &.{}, .pos = &.{}, .stream = &.{}, .ring = 4096, .window = 0 };
     try std.testing.expectEqual(@as(usize, heads), call.heads);
@@ -399,7 +399,7 @@ test "CUDA's defaults keep the base bits past the extent, on a full window, the 
     try std.testing.expectEqualSlices(u64, &.{ 0x3fd4c00000000000, 0xbfc2200000000000 }, &.{ @bitCast(o[0]), @bitCast(o[77]) });
     simulate(&call, 0, 12, .bf16, .pairwise, p, col, &o);
     try std.testing.expectEqualSlices(u64, &.{ 0x3fd4e00000000000, 0xbfc2000000000000 }, &.{ @bitCast(o[0]), @bitCast(o[77]) });
-    for ([_]usize{ 127999, 128000, 300000, 1048575 }, [_]u64{ 0x3ff0000000000000, 0x3ff00000d1b6e1a9, 0x3ff15ce10ac9824d, 0x3ff35d741b82a5cf }) |pos, b|
+    for ([_]usize{ 8191, 8192, 300000, 1048575 }, [_]u64{ 0x3ff0000000000000, 0x3ff0000ccc999aab, 0x3ff5c2d12eeb3d92, 0x3ff7c3643fa46114 }) |pos, b|
         try std.testing.expectEqual(b, @as(u64, @bitCast(tau(pos))));
 }
 
