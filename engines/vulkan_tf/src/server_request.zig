@@ -69,6 +69,10 @@ pub fn getJsonUsize(obj: std.json.ObjectMap, key: []const u8, fallback: usize) u
     };
 }
 
+pub fn getJsonU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) u32 {
+    return std.math.cast(u32, getJsonUsize(obj, key, fallback)) orelse std.math.maxInt(u32);
+}
+
 pub fn getJsonF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) f32 {
     const v = obj.get(key) orelse return fallback;
     return switch (v) {
@@ -478,4 +482,30 @@ test "inkling2 chat request formatting and tool call payload parsing" {
     try std.testing.expectEqualStrings("call_0", tc.id);
     try std.testing.expectEqualStrings("read", tc.name);
     try std.testing.expectEqualStrings("{\"path\":\"a.txt\"}", tc.args_json);
+}
+
+test "request JSON numbers wider than u32 clamp instead of panicking" {
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, "{\"top_k\":5000000000,\"max_tokens\":9999999999,\"seed\":42,\"arr\":[16,5000000000,32]}", .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+
+    // In-range values pass through; wider-than-u32 values clamp to u32 max.
+    try std.testing.expectEqual(@as(u32, 42), getJsonU32(obj, "seed", 0));
+    try std.testing.expectEqual(std.math.maxInt(u32), getJsonU32(obj, "top_k", 0));
+    try std.testing.expectEqual(std.math.maxInt(u32), getJsonU32(obj, "max_tokens", 128));
+    // Missing keys still fall back.
+    try std.testing.expectEqual(@as(u32, 7), getJsonU32(obj, "absent", 7));
+
+    // Per-stream max_tokens entries skip ids wider than u32.
+    const items = obj.get("arr").?.array.items;
+    var kept: usize = 0;
+    for (items) |it| {
+        if (it == .integer and it.integer >= 0) {
+            const v = std.math.cast(u32, it.integer) orelse continue;
+            try std.testing.expect(v == 16 or v == 32);
+            kept += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), kept);
 }
