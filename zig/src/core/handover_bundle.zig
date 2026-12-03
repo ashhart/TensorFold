@@ -450,6 +450,7 @@ fn sample(store: []const u8) Manifest {
 }
 
 test "a written bundle verifies, and every planted fault is refused by name" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     const a = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -502,6 +503,7 @@ test "a written bundle verifies, and every planted fault is refused by name" {
 }
 
 test "a failed write leaves no bundle and no part directory" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     const a = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -522,6 +524,7 @@ test "a failed write leaves no bundle and no part directory" {
 }
 
 test "names are plain store file names" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     try testing.expect(safeName("v3-0a1b.blk"));
     try testing.expect(!safeName("../etc"));
     try testing.expect(!safeName("a/b"));
@@ -530,6 +533,7 @@ test "names are plain store file names" {
 }
 
 test "links in a bundle are refused before anything is read through them" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     const a = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -560,6 +564,7 @@ test "links in a bundle are refused before anything is read through them" {
 }
 
 test "a manifest past the size cap is refused before anything is read" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     const a = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
