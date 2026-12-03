@@ -32,6 +32,7 @@ pub fn build(b: *std.Build) void {
         .linkage = .dynamic,
         .root_module = lib_mod,
     });
+    lib.step.dependOn(&exe.step);
     b.installArtifact(lib);
 
     const header_install = b.addInstallFile(b.path("include/vulkan_tf.h"), "include/vulkan_tf.h");
@@ -79,14 +80,29 @@ pub fn build(b: *std.Build) void {
     });
     tests_mod.addImport("mla_published_fixture", mla_fixture);
     linkPlatformLibs(tests_mod, target.result.os.tag);
-    const tests = b.addRunArtifact(b.addTest(.{ .root_module = tests_mod }));
+    const host_compile = b.addTest(.{ .root_module = tests_mod });
+    const tests = b.addRunArtifact(host_compile);
     const shard_bounds = b.addTest(.{ .root_module = tests_mod, .filters = &.{ "TFPN shard bounds", "TFP5 shard bounds" } });
     bounds_step.dependOn(&b.addRunArtifact(shard_bounds).step);
     const test_step = b.step("test", "Run host tests without creating a Vulkan device");
     test_step.dependOn(&tests.step);
     test_step.dependOn(vision_step);
+    const gb10_mod = b.createModule(.{ .root_source_file = b.path("src/gb10_host_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    linkPlatformLibs(gb10_mod, target.result.os.tag);
+    const gb10_compile = b.addTest(.{ .root_module = gb10_mod, .filters = &.{"GB10 control:"} });
+    gb10_compile.step.dependOn(&host_compile.step);
+    const gb10_run = b.addRunArtifact(gb10_compile);
+    gb10_run.has_side_effects = true;
+    b.step("test-gb10-host", "GB10 memory, scan and native BF16 controls without a GPU").dependOn(&gb10_run.step);
+    test_step.dependOn(&gb10_run.step);
+    const export_mod = b.createModule(.{ .root_source_file = b.path("src/gb10_host_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    linkPlatformLibs(export_mod, target.result.os.tag);
+    const export_run = b.addRunArtifact(b.addTest(.{ .root_module = export_mod, .filters = &.{"GB10 export:"} }));
+    export_run.has_side_effects = true;
+    b.step("export-gb10-shaders", "Export actual Vulkan shaders for independent validation").dependOn(&export_run.step);
     // Ergo and TFQ unit tests: their own roots, no Vulkan device either.
     const ergo_test_roots = [_][]const u8{ "src/tfq5.zig", "src/kernels_tfq5.zig", "src/kernels_ergo.zig", "src/ergo.zig" };
+    var previous_compile = &gb10_compile.step;
     for (ergo_test_roots) |root| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(root),
@@ -96,7 +112,10 @@ pub fn build(b: *std.Build) void {
         });
         test_mod.addImport("mla_published_fixture", mla_fixture);
         linkPlatformLibs(test_mod, target.result.os.tag);
-        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = test_mod })).step);
+        const compiled = b.addTest(.{ .root_module = test_mod });
+        compiled.step.dependOn(previous_compile);
+        previous_compile = &compiled.step;
+        test_step.dependOn(&b.addRunArtifact(compiled).step);
     }
 }
 
