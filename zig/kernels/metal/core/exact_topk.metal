@@ -1,7 +1,7 @@
-// Exact top-k candidates for the host keyed draws: lanes/exact_topk.zig's reference, step for step, one row a group.
+// Exact top-k candidates for the host keyed draws, step for step with the lanes host reference; one row a group.
 #include <metal_stdlib>
 using namespace metal;
-// Each is also a constant in lanes/exact_topk.zig, which does not compile when its value differs.
+// Each is also a constant in the lanes exact top-k host module, which does not compile when its value differs.
 #define TF_EXACT_THREADS 1024
 #define TF_EXACT_MAX_K 128
 #define TF_EXACT_ROW_WORDS 130
