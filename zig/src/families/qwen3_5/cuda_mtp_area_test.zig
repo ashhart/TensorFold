@@ -87,6 +87,7 @@ test "MTP context lifecycle: release returns an interrupted stream's context res
     d.e = &e;
     d.streams = .empty;
     d.pool = .empty;
+    d.ring_of = null; // openFn reads it first; this stream has no lane run area to borrow
     defer {
         var it = d.streams.valueIterator();
         while (it.next()) |ctx| t.allocator.destroy(ctx.*);
