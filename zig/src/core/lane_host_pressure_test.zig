@@ -312,3 +312,43 @@ test "memory pressure: under warning a request still runs when none does, one at
     try std.testing.expectEqual(@as(usize, 0), r.snaps.live.load(.acquire));
     try std.testing.expectEqual(@as(u64, 0), r.store.counts.kept);
 }
+
+test "memory pressure: a populated scoped store shares the budget and sheds under warning" {
+    const a = std.testing.allocator;
+    const Tiny = struct {
+        fn bytes(_: *anyopaque, _: u32) u64 {
+            return 512;
+        }
+        fn save(_: *anyopaque, _: ?*anyopaque, _: u32) anyerror!pc.Saved {
+            return try std.testing.allocator.create(u8);
+        }
+        fn restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) anyerror!void {}
+        fn drop(_: *anyopaque, saved: pc.Saved) void {
+            std.testing.allocator.destroy(@as(*u8, @ptrCast(saved)));
+        }
+    };
+    var cfg = try lanes.Config.init(a, .{}, 1, 0);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var none: u8 = 0;
+    var store = pc.Store.init(a, .{ .ptr = &none, .vtable = &.{ .bytes = Tiny.bytes, .save = Tiny.save, .restore = Tiny.restore, .drop = Tiny.drop } }, .{ .min_prompt = 0, .min_gap = 1 }, 4096);
+    defer store.deinit();
+    var host = LaneHost.init(a, io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    defer host.scoped.deinit(a, &store);
+    const scope = try host.scoped.open(a, &store, 7);
+    try std.testing.expectEqual(@as(u64, 4096), store.budget + scope.store.budget);
+    try std.testing.expect(scope.store.keep(&.{ 11, 12, 13, 14, 15, 16 }, 4, null, &.{}, &.{}));
+    try std.testing.expectEqual(@as(usize, 1), scope.store.entries.items.len);
+    var dial: Dial = .{};
+    dial.set(.warning);
+    host.pressure = .{ .source = .{ .ctx = &dial, .read = Dial.read }, .percent = 50, .every_ns = 0 };
+    @import("lane_host_pressure.zig").step(&host);
+    try std.testing.expect(store.hold and scope.store.hold);
+    try std.testing.expectEqual(@as(usize, 0), scope.store.entries.items.len);
+    try std.testing.expectEqual(@as(u64, 1), scope.store.counts.evicted);
+}
