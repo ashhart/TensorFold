@@ -72,6 +72,7 @@ fn pairedMoe(a: *const Forward, b: *const Forward, m: moe.Layer, j: usize, ra: u
         const k = a.moeKernels();
         const d = r.w.config.hidden;
         try moe.prepare(k, a.stream, m, r.b.moe, r.b.normed, d, ra, r.b.moe.pick, null); // prompt rows never take the direct path
+        try moe.prepareShared(k, a.stream, m, r.b.moe, r.b.normed, d, ra, true);
         for (cuts_a) |piece| try moe.shared(k, a.stream, m, r.b.moe, r.b.normed, d, piece[0], piece[1], true);
     }
     try awaitShared(b, b.pieces.?, cuts_b.len);
@@ -79,6 +80,7 @@ fn pairedMoe(a: *const Forward, b: *const Forward, m: moe.Layer, j: usize, ra: u
         const k = a.moeKernels();
         const d = ar.w.config.hidden;
         try moe.prepare(k, a.stream, m, br.b.moe, br.b.normed, d, rb, ar.b.moe.pick + split * 4, null);
+        try moe.prepareShared(k, a.stream, m, br.b.moe, br.b.normed, d, rb, true);
         for (cuts_b) |piece| try moe.shared(k, a.stream, m, br.b.moe, br.b.normed, d, piece[0], piece[1], true);
         const plan: experts.Plan = .{ .route = ar.b.moe.plan, .slots = slots, .experts = m.count + 1, .prompt = true };
         try experts.runPair(k.experts, a.stream, m.routed, plan, ar.b.moe.pick, ar.b.normed, br.b.normed, d, ra, rb, ar.b.moe.eact, br.b.moe.eact, ar.b.moe.ey, br.b.moe.ey, @intCast(m.count));

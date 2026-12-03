@@ -634,6 +634,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_PROMPT_K` | release, tool, test | other |
 | `TF_GLM_PROMPT_PAIR` | release, tool, test | other |
 | `TF_GLM_PROMPT_STEPS` | release, tool, test | other |
+| `TF_GLM_PREFILL_SHARED_ONCE` | release, tool, test | other |
 | `TF_GLM_PROMPT_TAIL` | release, tool, test | other |
 | `TF_GLM_RANK` | release, tool, test | other |
 | `TF_GLM_REQUEST_STARTS` | release, tool, test | other |
