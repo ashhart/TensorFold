@@ -34,7 +34,7 @@ const ranks = [_][:0]const u8{ "TF_GLM_RANK", "TF_GLM_WORLD" };
 /// The window GLM may serve past config.json's: GLM's raisedCeiling reads it at the open, after these rows' check.
 const windows = [_][:0]const u8{"TF_GLM_CONTEXT_CEILING"};
 const words = [_][:0]const u8{"TF_GLM_EXPERT_FORM"};
-const added = [_][:0]const u8{ "TF_GLM_INDEX_CUDA", "TF_GLM_INDEX_SPLIT", "TF_GLM_KV_HOST_GIB" };
+const added = [_][:0]const u8{ "TF_GLM_INDEX_CUDA", "TF_GLM_INDEX_SPLIT", "TF_GLM_KV_HOST_GIB", "TF_GLM_DENSE_EXL3", "TF_GLM_DENSE_EXL3_PFD_MIN" };
 
 /// The row by name without `rule`, so a missing row fails an assertion instead of panicking.
 fn row(name: []const u8) !e.Rule {
@@ -257,4 +257,13 @@ test "TF_GLM_CONTEXT_CEILING's largest window is the last whose slots, verify ro
     const most = e.rule(@import("cuda_env.zig").ceiling_switch).max;
     try t.expect(capacity(@intCast(most)) <= @as(usize, std.math.maxInt(i32)) + 1);
     try t.expect(capacity(@intCast(most + 1)) > @as(usize, std.math.maxInt(i32)) + 1);
+}
+
+test "GLM strict env: TF_GLM_DENSE_EXL3 accepts safetensors paths and TF_GLM_DENSE_EXL3_PFD_MIN accepts row counts" {
+    try t.expectEqual(e.Kind.path, (try row("TF_GLM_DENSE_EXL3")).kind);
+    try t.expectEqual(e.Kind.size, (try row("TF_GLM_DENSE_EXL3_PFD_MIN")).kind);
+    try check("TF_GLM_DENSE_EXL3", "/models/dense.safetensors:/models/head.safetensors", true);
+    try check("TF_GLM_DENSE_EXL3", " ", true);
+    try check("TF_GLM_DENSE_EXL3_PFD_MIN", "65", true);
+    try check("TF_GLM_DENSE_EXL3_PFD_MIN", "bad", false);
 }

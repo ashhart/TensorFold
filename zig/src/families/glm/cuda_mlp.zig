@@ -14,6 +14,7 @@ pub const Weights = union(enum) {
     mxfp8: struct { gu: cuda.qmmf.Weight, down: cuda.qmmf.Weight }, // the same two, packed for the lane
     tfq3: struct { gate: cuda.tfq3.DenseWeight, up: cuda.tfq3.DenseWeight, down: cuda.tfq3.DenseWeight },
     tfq5: struct { gate: cuda.tfq5.DenseWeight, up: cuda.tfq5.DenseWeight, down: cuda.tfq5.DenseWeight },
+    exl3: struct { gate: cuda.exl3.Weight, up: cuda.exl3.Weight, down: cuda.exl3.Weight },
 };
 
 /// One dense layer on a rank: gate and up [width][dims] and down [dims][width].
@@ -49,6 +50,7 @@ pub fn fill(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, lo: usize, hi
         .mxfp8 => |w| try projection.matmul(k.set, stream, .{ .mxfp8 = w.down }, s.act + lo * l.width * 2, l.width, out, s.mm_part, hi - lo, l.dims, l.width, true),
         .tfq3 => |w| try projection.matmul(k.set, stream, .{ .tfq3 = w.down }, s.act + lo * l.width * 2, l.width, out, s.mm_part, hi - lo, l.dims, l.width, true),
         .tfq5 => |w| try projection.matmul(k.set, stream, .{ .tfq5 = w.down }, s.act + lo * l.width * 2, l.width, out, s.mm_part, hi - lo, l.dims, l.width, true),
+        .exl3 => |w| try projection.matmul(k.set, stream, .{ .exl3 = w.down }, s.act + lo * l.width * 2, l.width, out, s.mm_part, hi - lo, l.dims, l.width, true),
     }
 }
 
@@ -80,6 +82,12 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
             const tk = k.set.tfq5 orelse return error.FormatNotLoaded;
             try tk.dense(stream, t.gate, x, x_stride, s.gu, 2 * w, rows, false, false, k.set.tfq5_prefill);
             try tk.dense(stream, t.up, x, x_stride, s.gu + w * 2, 2 * w, rows, false, false, k.set.tfq5_prefill);
+            return glue.swiglu(k.set, stream, s.gu, s.act, s.xs_act, l.limit, rows, w);
+        },
+        .exl3 => |t| {
+            const de = k.set.exl3_dense orelse return error.FormatNotLoaded;
+            try de.matmul(stream, t.gate, x, x_stride, s.gu, 2 * w, rows, false, k.set.copy_rows);
+            try de.matmul(stream, t.up, x, x_stride, s.gu + w * 2, 2 * w, rows, false, k.set.copy_rows);
             return glue.swiglu(k.set, stream, s.gu, s.act, s.xs_act, l.limit, rows, w);
         },
     };

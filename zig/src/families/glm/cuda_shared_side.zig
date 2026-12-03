@@ -2,6 +2,7 @@
 const cuda = @import("cuda");
 const moe = @import("cuda_moe.zig");
 const fw = @import("cuda_forward.zig");
+const dense_exl3 = @import("cuda_dense_exl3.zig");
 const schedule = @import("cuda_shared_schedule.zig");
 pub const Side = struct {
     s: cuda.Stream,
@@ -9,6 +10,7 @@ pub const Side = struct {
     join: cuda.Event,
     tfq3: ?cuda.tfq3.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
+    exl3_dense: ?dense_exl3.Runner = null,
 
     pub fn init(d: *const cuda.Driver, m: *const fw.Modules) !Side {
         var self: Side = .{ .s = try cuda.Stream.init(d, true), .fork = undefined, .join = undefined };
@@ -41,6 +43,9 @@ pub const Side = struct {
             t.moe_act_floats = 0;
             try t.reserve(k.xrot_elems, k.partials_floats);
         }
+        if (m.exl3_dense) |*k| {
+            self.exl3_dense = try dense_exl3.Runner.cloneForSide(k, d, self.s);
+        }
         return self;
     }
     fn freeScratch(self: *Side) void {
@@ -52,8 +57,12 @@ pub const Side = struct {
             if (k.xrot) |*b| b.free();
             if (k.partials) |*b| b.free();
         }
+        if (self.exl3_dense) |*k| {
+            k.freeScratch();
+        }
         self.tfq3 = null;
         self.tfq5 = null;
+        self.exl3_dense = null;
     }
     pub fn deinit(self: *Side) void {
         cuda.completion.drain(self.s.d, self.s, "GLM shared expert did not drain before scratch release");
@@ -67,6 +76,7 @@ pub const Side = struct {
         shared.prof = null; // The main FFN span encloses both branches; profiling events are main-stream-owned.
         shared.set.tfq3 = if (self.tfq3) |*t| t else null;
         shared.set.tfq5 = if (self.tfq5) |*t| t else null;
+        shared.set.exl3_dense = if (self.exl3_dense) |*t| t else null;
         var work: Work = .{ .side = self, .main = main, .k = k, .shared_k = shared, .l = l, .b = b, .x = x, .stride = stride, .rows = rows, .out = out };
         try schedule.run(&work);
     }
@@ -177,6 +187,7 @@ test "GLM shared expert: private dense scratch keeps plan capacities, borrowed m
     t5.moe_act = t3.act_rot;
     m.tfq3 = t3;
     m.tfq5 = t5;
+    m.exl3_dense = null;
     for (0..5) |failure| {
         TestDriver.live = 0;
         TestDriver.allocs = 0;

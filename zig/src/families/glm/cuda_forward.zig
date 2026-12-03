@@ -24,6 +24,7 @@ const mm_mod = @import("cuda_mm.zig");
 const prof_mod = @import("cuda_prof.zig");
 const images_mod = @import("cuda_images.zig");
 const exl3 = @import("cuda_exl3.zig");
+const dense_exl3 = @import("cuda_dense_exl3.zig");
 const shared = @import("cuda_shared.zig");
 const index_mod = @import("cuda_index.zig");
 const l2pf_mod = @import("cuda_l2pf.zig");
@@ -60,6 +61,7 @@ pub const Modules = struct {
     tfq3: ?cuda.tfq3.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
     tfq5_prefill: cuda.tfq5.PrefillKind = .fp16,
+    exl3_dense: ?dense_exl3.Runner = null,
 
     /// `block32`: a csf0_v1 checkpoint's block 32 experts' image too, for its codes' values (experts.wantsBlock32).
     pub fn load(d: *const cuda.Driver, ctx: *const cuda.Context, block32: ?cuda.experts32.Values, roped: bool, with_tfq3: bool) !Modules {
@@ -97,6 +99,8 @@ pub const Modules = struct {
         m.tfq5_prefill = if ((try ctx.capability()) >= 89) .fp8 else .fp16;
         errdefer if (m.tfq3) |*x| x.unload();
         errdefer if (m.tfq5) |*x| x.unload();
+        m.exl3_dense = if (dense_exl3.isEnabled()) try dense_exl3.Runner.load(d) else null;
+        errdefer if (m.exl3_dense) |*x| x.unload();
         if (with_tfq3) {
             var tk = try cuda.tfq3.Kernels.load(d);
             errdefer tk.unload();
@@ -133,8 +137,8 @@ pub const Modules = struct {
     }
 
     /// What weights.load runs: the dense packing, the FP8 lane, and the MTP head's quantizers and 4-bit tiling.
-    pub fn tools(m: *const Modules) weights.Tools {
-        return .{ .pack_dense = m.pack_dense, .lane = &m.lane, .quant = &m.quant, .q4 = &m.q4 };
+    pub fn tools(m: *Modules) weights.Tools {
+        return .{ .pack_dense = m.pack_dense, .lane = &m.lane, .quant = &m.quant, .q4 = &m.q4, .exl3_dense = if (m.exl3_dense) |*x| x else null };
     }
 
     pub fn ops(m: *const Modules) cuda.Module {
@@ -147,6 +151,7 @@ pub const Modules = struct {
         if (m.mla) |*x| x.unload();
         if (m.tfq5) |*x| x.unload();
         if (m.tfq3) |*x| x.unload();
+        if (m.exl3_dense) |*x| x.unload();
         m.exl3.unload();
         for (&m.mods) |*x| x.unload();
         m.lane.unload();
@@ -211,7 +216,7 @@ pub const Forward = struct {
     }
 
     pub fn set(f: *const Forward) glue.Set {
-        return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill };
+        return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .exl3_dense = if (f.m.exl3_dense) |*x| x else null };
     }
 
     /// The layer sums' boundary (cuda_boundary.zig): every rank's fp32 partial into every gathered buffer.
@@ -574,17 +579,7 @@ pub const Forward = struct {
                 for (st.cur) |x| if (x != cur) return error.KdaLayersOutOfStep;
                 if (keep < st.pending) {
                     const h = st.heads;
-                    try kda.replayLayers(&f.m.kda, f.stream, .{
-                        .state_in = st.recAt(cur, 0),
-                        .state_stride = st.rec_layer / 4,
-                        .k = st.save_k,
-                        .v = st.save_v,
-                        .g = st.save_g,
-                        .b = st.save_b,
-                        .kv_stride = window_rows * h * kda.dk,
-                        .b_stride = window_rows * h,
-                        .state_out = st.recAt(1 - cur, 0),
-                    }, keep, h, st.kda_layers);
+                    try kda.replayLayers(&f.m.kda, f.stream, .{ .state_in = st.recAt(cur, 0), .state_stride = st.rec_layer / 4, .k = st.save_k, .v = st.save_v, .g = st.save_g, .b = st.save_b, .kv_stride = window_rows * h * kda.dk, .b_stride = window_rows * h, .state_out = st.recAt(1 - cur, 0) }, keep, h, st.kda_layers);
                 }
                 for (st.cur) |*x| x.* = 1 - x.*;
                 if (st.kda_layers > 0) try glue.convShift(f.set(), f.stream, st.conv, st.proj, keep, st.proj_layer, st.proj_row, st.kda_layers, st.conv_c);
