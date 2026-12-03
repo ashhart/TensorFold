@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Multi-machine clusters: a malformed membership message is dropped and logged instead of failing the bring-up, and an oversized control message is refused and released instead of stalling the link.
+
 - Tests: random GLM replies agree whole and streamed, and clean calls stay calls (#6058). Thanks to @joshuaswarren.
 
 
