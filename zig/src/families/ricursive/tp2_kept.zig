@@ -70,7 +70,7 @@ fn runOn(m: *fwd.Model, h: *const fwd.Header) !void {
         },
         .drop => {
             var e = m.states.by_id.fetchRemove(h.a) orelse return;
-            try m.stream.synchronize(); // a restore's queued copies out of it are done
+            try m.stream.synchronize(); // every copy queued into or out of it is done before the free
             e.value.free();
         },
         .copy => {
