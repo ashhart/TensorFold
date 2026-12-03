@@ -1368,9 +1368,7 @@ const Inkling2Weights = struct {
         }
 
         if (cache_path_opt) |cpath| {
-            vram.unplaced_bytes = 0;
-            defer if (vram.unplaced_bytes > 0) std.debug.print("vulkan_tf: the warm pack cache's {d}-byte slab could not be placed in device memory: not re-packing\n", .{vram.unplaced_bytes});
-            if (pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| {
+            if (try pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| { // placement fails the load
                 var pc = loaded;
                 if (w.tryBindPackCache(&pc, &specs)) {
                     w.weight_bytes += pc.total_bytes;
@@ -1383,7 +1381,6 @@ const Inkling2Weights = struct {
         }
 
         if (!w.cache_hit) {
-            if (vram.unplaced_bytes > 0) return error.VramShortfall; // the re-pack would place the same bytes
             try w.packAndUploadQuantized(&gf, &specs, fp, cache_path_opt);
         }
 

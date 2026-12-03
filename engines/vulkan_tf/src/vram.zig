@@ -54,16 +54,6 @@ pub fn refuse(specs: anytype, extra: u64, heap: u64, free: ?u64, tfq3: bool) err
     return error.VramShortfall;
 }
 
-/// The last warm pack cache slab that could not be placed in device memory (0: none since the loader cleared it).
-pub var unplaced_bytes: usize = 0;
-
-/// A warm pack cache slab of `bytes` the device could not place: noted for the loader, the cache dropped.
-pub fn unplaced(cache: anytype, bytes: usize) ?@typeInfo(@TypeOf(cache)).pointer.child {
-    unplaced_bytes = bytes;
-    cache.deinit();
-    return null;
-}
-
 /// Null when `need` fits the heap less the reserve and the driver's `free` bytes (whichever are known); else why not.
 pub fn check(need: u64, heap: u64, reserve: u64, free: ?u64) ?Shortfall {
     var room: ?u64 = if (heap == 0) null else heap -| reserve;
@@ -156,21 +146,6 @@ test "the scratch count is initEx's always-made buffers in allocation order, x_f
     for (sizes) |n| sum += n;
     try std.testing.expectEqual(sum, scratchBytes(rows));
     try std.testing.expect(x_f16 > 50 << 20); // left out, the pre-flight would undercount by this much
-}
-
-test "a warm pack cache slab the device cannot place is noted for the loader and the cache dropped" {
-    const Cache = struct {
-        dropped: bool = false,
-        fn deinit(c: *@This()) void {
-            c.dropped = true;
-        }
-    };
-    var cache: Cache = .{};
-    unplaced_bytes = 0;
-    try std.testing.expect(unplaced(&cache, 1 << 30) == null);
-    try std.testing.expect(cache.dropped);
-    try std.testing.expectEqual(@as(usize, 1 << 30), unplaced_bytes);
-    unplaced_bytes = 0;
 }
 
 test "the driver's free bytes bound the room when it reports them, and the heap less the reserve still does" {

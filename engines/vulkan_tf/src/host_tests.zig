@@ -44,6 +44,7 @@ test {
     _ = @import("memory_budget_test.zig");
     _ = @import("inkling2_alloc.zig");
     _ = @import("inkling2_alloc_test.zig");
+    _ = @import("pack_cache_placement_test.zig");
     _ = @import("think_budget.zig");
     _ = @import("effort.zig");
 }

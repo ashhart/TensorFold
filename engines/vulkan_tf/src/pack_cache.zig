@@ -449,6 +449,15 @@ pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struc
     return .{ .hdr = hdr, .entries = entries };
 }
 
+/// A valid warm cache the device cannot place (or fill): the load fails naming it instead of re-packing the same
+/// bytes (#5836); a recorded out-of-memory is marked as the cache's, for the server's 503. The loader's errdefer
+/// frees the cache.
+fn placementFailed(ctx: *gpu.Context, err: anyerror, bytes: usize) anyerror {
+    if (ctx.last_memory_failure) |*f| f.operation = .cache;
+    std.debug.print("vulkan_tf: the warm pack cache's {d}-byte slab could not be placed in device memory ({s}): not re-packing\n", .{ bytes, @errorName(err) });
+    return err;
+}
+
 pub const PackCache = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
@@ -459,7 +468,7 @@ pub const PackCache = struct {
     total_bytes: usize = 0,
     zero_copy_bytes: usize = 0,
 
-    pub fn tryLoad(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, c: cfg_mod.ModelConfig, force_zero_copy: bool) ?PackCache {
+    pub fn tryLoad(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, c: cfg_mod.ModelConfig, force_zero_copy: bool) !?PackCache {
         if (isDisabled()) return null;
         const fp = computeFingerprint(a, model_dir, c);
         const path = cacheFilePath(a, fp) catch return null;
@@ -467,7 +476,7 @@ pub const PackCache = struct {
         return tryLoadPath(a, ctx, path, fp, force_zero_copy);
     }
 
-    pub fn tryLoadGguf(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, file_size: u64, c: cfg_mod.ModelConfig, force_zero_copy: bool) ?PackCache {
+    pub fn tryLoadGguf(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, file_size: u64, c: cfg_mod.ModelConfig, force_zero_copy: bool) !?PackCache {
         if (isDisabled()) return null;
         const fp = computeGgufFingerprint(gguf_path, file_size, c);
         const path = cacheFilePath(a, fp) catch return null;
@@ -475,7 +484,7 @@ pub const PackCache = struct {
         return tryLoadPath(a, ctx, path, fp, force_zero_copy);
     }
 
-    pub fn tryLoadPath(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64, force_zero_copy: bool) ?PackCache {
+    pub fn tryLoadPath(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64, force_zero_copy: bool) !?PackCache {
         if (!force_zero_copy and (is_windows or !ctx.caps.is_uma or !ctx.caps.has_ext_host_mem)) {
             return tryLoadPathStreaming(a, ctx, path, expected_fingerprint);
         }
@@ -536,14 +545,10 @@ pub const PackCache = struct {
                 }
             }
             const buf = buf_opt orelse blk: {
-                const db = ctx.allocDeviceBuffer(slab_len) catch {
-                    cache.deinit();
-                    return null;
-                };
-                ctx.upload(db, 0, host_ptr[0..slab_len]) catch {
+                const db = ctx.allocDeviceBuffer(slab_len) catch |err| return placementFailed(ctx, err, slab_len);
+                ctx.upload(db, 0, host_ptr[0..slab_len]) catch |err| {
                     ctx.freeBuffer(db);
-                    cache.deinit();
-                    return null;
+                    return placementFailed(ctx, err, slab_len);
                 };
                 break :blk db;
             };
@@ -582,7 +587,7 @@ pub const PackCache = struct {
         return cache;
     }
 
-    fn tryLoadPathStreaming(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64) ?PackCache {
+    fn tryLoadPathStreaming(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64) !?PackCache {
         var rf = ReadStreamFile.open(a, path) orelse return null;
         defer rf.close();
 
@@ -648,7 +653,7 @@ pub const PackCache = struct {
             }
             const slab_len = @min(slab_end, data_bytes) - slab_start;
 
-            const db = ctx.allocDeviceBuffer(slab_len) catch return @import("vram.zig").unplaced(&cache, slab_len);
+            const db = ctx.allocDeviceBuffer(slab_len) catch |err| return placementFailed(ctx, err, slab_len);
             if (!rf.seek(data_off + @as(u64, slab_start))) {
                 ctx.freeBuffer(db);
                 cache.deinit();
@@ -662,16 +667,14 @@ pub const PackCache = struct {
                 }
             } else {
                 const sb = staging orelse blk: {
-                    const allocated = ctx.allocHostBuffer(stage_bytes) catch {
+                    const allocated = ctx.allocHostBuffer(stage_bytes) catch |err| {
                         ctx.freeBuffer(db);
-                        cache.deinit();
-                        return null;
+                        return placementFailed(ctx, err, stage_bytes);
                     };
                     if (allocated.ptr == null) {
                         ctx.freeBuffer(allocated);
                         ctx.freeBuffer(db);
-                        cache.deinit();
-                        return null;
+                        return placementFailed(ctx, error.MapFailed, stage_bytes);
                     }
                     staging = allocated;
                     break :blk allocated;
@@ -684,10 +687,9 @@ pub const PackCache = struct {
                         cache.deinit();
                         return null;
                     }
-                    ctx.copyFromHostStaging(db, off, sb, chunk) catch {
+                    ctx.copyFromHostStaging(db, off, sb, chunk) catch |err| {
                         ctx.freeBuffer(db);
-                        cache.deinit();
-                        return null;
+                        return placementFailed(ctx, err, slab_len);
                     };
                     off += chunk;
                 }

@@ -30,7 +30,7 @@ pub fn loadFromGguf(
 ) !ModelWeights {
     const allow_pack = !opts.no_pack and !pcache.isDisabled();
     var cache_opt: ?pcache.PackCache = if (allow_pack)
-        pcache.PackCache.tryLoadGguf(a, ctx, gguf_path, gf.fileSize(), c, opts.force_zero_copy)
+        try pcache.PackCache.tryLoadGguf(a, ctx, gguf_path, gf.fileSize(), c, opts.force_zero_copy)
     else
         null;
     errdefer if (cache_opt) |*pc| pc.deinit();
