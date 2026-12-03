@@ -591,13 +591,8 @@ test "a fresh window hashes token 7 into sixteen rows" {
 }
 
 test {
-    _ = @import("cuda_ple_gather_lanes.zig");
-    _ = @import("cuda_ple_nvfp4_test.zig");
-    _ = @import("exl3/model/cuda_exl3_ple.zig");
-    _ = @import("cuda_ple_pool.zig");
-    _ = @import("cuda_ple_pool_gather_test.zig");
-    _ = @import("cuda_ple_gather.zig");
-    _ = ple_reader;
-    _ = ple_fp8;
-    _ = @import("cuda_ple_ahead.zig");
+    _ = .{ @import("cuda_ple_gather_lanes.zig"), @import("cuda_ple_nvfp4_test.zig") };
+    _ = .{ @import("exl3/model/cuda_exl3_ple.zig"), @import("cuda_ple_pool.zig") };
+    _ = .{ @import("cuda_ple_pool_gather_test.zig"), @import("cuda_ple_gather.zig") };
+    _ = .{ ple_reader, ple_fp8, @import("cuda_ple_ahead.zig") };
 }
