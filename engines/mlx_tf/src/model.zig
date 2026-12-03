@@ -1351,7 +1351,7 @@ pub const Model = struct {
         const rope_pairs = @max(@as(usize, 32), @max(c.rope_dims / 2, c.maxHeadDim() / 2));
         const local_rope_pairs = @max(@as(usize, 32), c.head_dim / 2);
         m.attn_q_buf = try m.allocScratch(@as(usize, max_rows) * c.maxAttnOutDim() * 2);
-        m.inv_freq_buf = try m.allocScratch(rope_pairs * 4);
+        m.inv_freq_buf = try m.allocScratch(if (c.arch == .ergo) @as(usize, max_rows) * rope_pairs * 8 else rope_pairs * 4);
         m.inv_freq_local_buf = try m.allocScratch(local_rope_pairs * 4);
         m.positions_buf = try m.allocScratch(@as(usize, max_rows) * 4);
         m.kv_slots_buf = try m.allocScratch(@as(usize, max_rows) * 4);
@@ -3458,12 +3458,13 @@ pub const Model = struct {
         const qkv_stride: u32 = @intCast(c.num_heads * c.head_dim + 2 * c.num_kv_heads * c.head_dim);
         const local_scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
         const qk_scale = ergo_mod.qkScale(c.global_attention_scale); // Q and K each, in bf16, on global layers
+        // Ergo's inv_freq_buf holds each row's fp32 cos and sin: fp64 trig the shaders lack (modeling_ergo.py:113-118)
+        ergo_mod.ropeTable(self.inv_freq_buf.slice([2]f32, rows * hd / 2), self.positions_buf.slice(u32, rows), hd, c.rope_theta);
 
         var cb = self.ctx.beginCommandBuffer();
         var enc = cb.beginCompute();
 
-        // 1. F32 Token Embedding -> FP32 residual stream + Layer 0 attention_norm -> BF16 normed_buf
-        enc.setPipeline(ep.embed_norm);
+        enc.setPipeline(ep.embed_norm); // 1. F32 embedding -> FP32 residual + layer 0 norm -> BF16 normed_buf
         enc.setBuffer(self.tokens_buf, 0, 0);
         enc.setRef(self.w.embed.codes, 1);
         enc.setRef(self.w.layers[0].ergo.attention_norm, 2);
@@ -3478,8 +3479,7 @@ pub const Model = struct {
         enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
         enc.barrier();
 
-        // 2. 64 Ergo Transformer Layers (48 local sliding-window RoPE + 16 global NoPE; L00 dense, L01..L63 MoE)
-        var local_idx: usize = 0;
+        var local_idx: usize = 0; // 2. 64 layers: 48 local sliding-window RoPE + 16 global NoPE; L00 dense, then MoE
         var global_idx: usize = 0;
         var tap_cursor: usize = 0;
 
