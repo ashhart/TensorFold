@@ -166,6 +166,7 @@ pub const Server = struct {
         errdefer srv.deinit(); // a later step's failure stops the keepalive before the caller closes the engine
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy
         try srv.video_jobs.setLimits(config);
+        srv.prompt_memo.describe(text.ctx, text.templateParts()); // the prompt memo's template set, once per model
         @import("stale_temps.zig").discard(io, config); // a crash's temporaries beside the note and the graph
         if (srv.info.embeddings != null and srv.info.capability(.text_generation)) return error.InvalidEmbeddingCapabilities;
         if (srv.info.readouts != null and (srv.info.capability(.text_generation) or srv.info.embeddings != null)) return error.InvalidReadoutCapabilities;
