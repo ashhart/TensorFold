@@ -93,6 +93,15 @@ test "looped adapter config: each of the five mode keys is required" {
     try expectRefusal(B, "\"enable_dflash_bridges\":false,", "", "loop_config.enable_dflash_bridges is missing; the sidecar must carry it");
 }
 
+test "looped adapter config: a lora_alpha above 0 as an f64 but not a normal f32 is refused" {
+    const B = error.BadAdapterConfig;
+    const range = "; it must be a normal f32, 1.1754944e-38 to 3.4028235e38";
+    // 1e-100 narrows to 0, 1e39 to infinity and 1e-40 to a subnormal: each would scale every pass's LoRA wrongly
+    try expectRefusal(B, "\"lora_alpha\":32.0", "\"lora_alpha\":1e-100", "loop_config.lora_alpha is 1e-100" ++ range);
+    try expectRefusal(B, "\"lora_alpha\":32.0", "\"lora_alpha\":1e39", "loop_config.lora_alpha is 1e39" ++ range);
+    try expectRefusal(B, "\"lora_alpha\":32.0", "\"lora_alpha\":1e-40", "loop_config.lora_alpha is 1e-40" ++ range);
+}
+
 test "looped adapter config: a missing field and a non-object are refused" {
     const sink = config.report;
     config.report = capture;

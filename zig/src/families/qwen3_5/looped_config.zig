@@ -91,7 +91,14 @@ fn number(o: std.json.ObjectMap, scope: []const u8, key: []const u8) Error!f32 {
         else => return refuse(error.BadAdapterConfig, "{s}{s} is {f}; it must be a number", .{ scope, key, std.json.fmt(x, .{}) }),
     };
     if (!std.math.isFinite(f) or f <= 0) return refuse(error.BadAdapterConfig, "{s}{s} is {d}; it must be above 0", .{ scope, key, f });
-    return @floatCast(f);
+    // checked as narrowed: 1e-100 is above 0 as an f64 but 0 as an f32, 1e39 infinite, a subnormal scale imprecise
+    const g: f32 = @floatCast(f);
+    if (!std.math.isNormal(g)) {
+        const lo = std.math.floatMin(f32);
+        const hi = std.math.floatMax(f32);
+        return refuse(error.BadAdapterConfig, "{s}{s} is {e}; it must be a normal f32, {e} to {e}", .{ scope, key, f, lo, hi });
+    }
+    return g;
 }
 
 fn onlyText(scope: []const u8, key: []const u8, got: []const u8, want: []const u8) Error!void {
