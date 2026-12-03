@@ -17,10 +17,24 @@ NON_ZIG_WORKFLOWS = {
     ".github/workflows/container-release.yml",
     ".github/workflows/pack-compare.yml",
     ".github/workflows/pr-ci-labeled.yml",
+    ".github/workflows/pr-fast.yml",
     ".github/workflows/runtime-feed-checks.yml",
     ".github/workflows/runtime-feed.yml",
     ".github/workflows/runtime-release-trigger.yml",
+    ".github/workflows/verify-perf-golden.yml",
+    ".github/workflows/verify-perf-receipt.yml",
     ".github/workflows/web.yml",
+}
+NON_ZIG_TOOLS = {
+    "tools/ci_local.py",
+    "tools/perf_receipt.py",
+    "tools/pr_check.py",
+    "tools/receipt_prompts.json",
+    "tools/test_ci_local.py",
+    "tools/test_ci_scope.py",
+    "tools/test_ci_workflow_conditions.py",
+    "tools/test_perf_receipt.py",
+    "tools/test_pr_check.py",
 }
 NON_ZIG_GITHUB = {".github/FUNDING.yml", ".github/pull_request_template.md",
                   ".github/atc.json", ".github/atc-exchange.json", ".github/atc-presence.json"}
@@ -35,7 +49,7 @@ def _is_non_zig_path(path):
     """Return True only when a changed path is proven unable to affect Zig builds or host tests."""
     if path in ZIG_SENSITIVE_DOCS:
         return False
-    if path in DOC_ONLY_ROOT or path in NON_ZIG_WORKFLOWS or path in NON_ZIG_GITHUB:
+    if path in DOC_ONLY_ROOT or path in NON_ZIG_WORKFLOWS or path in NON_ZIG_GITHUB or path in NON_ZIG_TOOLS:
         return True
     if path.startswith(("docs/", "assets/", "app/", "web/", "LICENSES/", ".github/ISSUE_TEMPLATE/")):
         return True
