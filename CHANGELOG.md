@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: compile fast CUDA family/living host test modules in debug, fix a test use-after-free in `cuda_prefix_fault_test.zig`, and deflake `message_starts_proof_test.zig` (#6236).
+
 - Vulkan config loaders now reject routed-expert models whose per-token expert count is zero or exceeds the number of routed experts (#6138).
 
 - Serial comparison summaries in the concurrent benchmark now count each level's own distinct reference pairs, so one-stream rows no longer inherit another seed's (#6209).
