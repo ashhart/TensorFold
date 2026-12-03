@@ -1835,7 +1835,7 @@ are ignored. The separate `/memory` route also reports memory without resetting 
 `object: "model"`, `created` (the current unix time), `owned_by: "tensorfold"`, and, when the engine reports a
 context window, `context_length` and `max_model_len`, both that window. A model the engine reports as reasoning
 adds `reasoning`: `default_enabled`, `default_effort` when the template consumes `reasoning_effort`, and
-`supported_efforts`, the template's levels plus `none` when the template has a thinking switch.
+`supported_efforts`, the template's levels plus `none` when the template has a thinking switch. `capabilities.limits` lists the per-request limits the server refuses past; see [request-limits.md](request-limits.md).
 
 Every native entry ends with `input_types`, the content part types the model takes: `["text"]`, plus `"image"` when
 it was started with `--vision` (`image_url` parts), plus `"video"` when its checkpoint reads video and this server

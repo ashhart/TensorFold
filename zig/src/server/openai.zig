@@ -76,6 +76,11 @@ pub fn errorBody(a: Allocator, cx: *const Cx, param: ?[]const u8) Allocator.Erro
     return .{ .object = o };
 }
 
+/// The status a refused run sends (`Run.fail`, serve --check-request): the request's own, or 500 for a server kind.
+pub fn failStatus(cx: *const Cx) u16 {
+    return if (cx.kind != .other and cx.kind != .server) cx.status() else 500;
+}
+
 pub fn wrapError(a: Allocator, body: Value) Allocator.Error!Value {
     const o = try json.newObject(a);
     try o.put(a, "error", body);
@@ -316,9 +321,8 @@ pub const Run = struct {
 
     fn fail(r: *Run, cx: *const Cx, field: []const u8) void {
         const a = r.a;
-        const kind_ok = cx.kind != .other and cx.kind != .server;
         const body = errorBody(a, cx, field) catch return;
-        r.out.vt.reply(r.out.ctx, if (kind_ok) cx.status() else 500, wrapError(a, body) catch return);
+        r.out.vt.reply(r.out.ctx, failStatus(cx), wrapError(a, body) catch return);
     }
 
     /// An unsent reply: request 400, unavailable 503, failure 500, nothing when the client left.
