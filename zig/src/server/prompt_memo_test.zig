@@ -187,6 +187,28 @@ const Pair = struct {
         fresh.prompt_memo.enabled = false; // the full path, the reference every memo answer must equal
         return .{ .files = files, .hf = hf, .memo = memo, .fresh = fresh };
     }
+    /// A fixture whose chat templates are tokenizer_config.json's named pair, default and tool_use.
+    fn initNamed(alloc: std.mem.Allocator, default: []const u8, tool: []const u8) !Pair {
+        var files = try fixture.Fixture.init(alloc, 0);
+        errdefer files.deinit();
+        try files.tmp.dir.deleteFile(t.io, "chat_template.jinja");
+        const named = try alloc.alloc(json.Value, 2);
+        for (named, [_][]const u8{ "default", "tool_use" }, [_][]const u8{ default, tool }) |*entry, name, text| {
+            const o = try json.newObject(alloc);
+            try o.put(alloc, "name", .{ .string = name });
+            try o.put(alloc, "template", .{ .string = text });
+            entry.* = .{ .object = o };
+        }
+        const config = try json.newObject(alloc);
+        try config.put(alloc, "chat_template", .{ .array = named });
+        try files.tmp.dir.writeFile(t.io, .{ .sub_path = "tokenizer_config.json", .data = try json.stringify(alloc, .{ .object = config }, .{}) });
+        var problem: []const u8 = "";
+        const hf = try HfText.load(alloc, t.io, files.path, null, alloc, &problem);
+        const memo = try Server.init(a, t.io, Fake.engine(), hf.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false }, null);
+        const fresh = try Server.init(a, t.io, Fake.engine(), hf.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false }, null);
+        fresh.prompt_memo.enabled = false;
+        return .{ .files = files, .hf = hf, .memo = memo, .fresh = fresh };
+    }
     fn deinit(p: *Pair) void {
         p.memo.deinit();
         p.fresh.deinit();
@@ -329,4 +351,59 @@ test "prompt memo: concurrent requests keep it within its bounds" {
     var sum: usize = 0;
     for (m.entries.items) |e| sum += e.key.len + (e.ids.len + e.starts.len) * 4;
     try t.expectEqual(m.held, sum);
+}
+
+const named_default = @embedFile("fixtures/control_tokens/chatml.jinja");
+
+test "prompt memo: a clock-reading tool_use template beside a static default is never kept" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var p = try Pair.initNamed(alloc, named_default, "{{- strftime_now('%S') -}}" ++ named_default);
+    defer p.deinit();
+    try t.expectEqual(@as(?[]const u8, null), p.memo.prompt_memo.template);
+    for (0..2) |_| for ([_]Spec{ .{ .tools = true }, .{} }) |spec| try t.expect(try same(&p, alloc, spec));
+    try t.expectEqual(@as(usize, 0), p.memo.prompt_memo.stores);
+    try t.expectEqual(@as(usize, 0), p.memo.prompt_memo.hits);
+}
+
+test "prompt memo: a template set that cannot be told or copied caches nothing" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var p = try Pair.initNamed(alloc, named_default, "{# named tool template #}" ++ named_default);
+    defer p.deinit();
+    const told = p.memo.prompt_memo.template.?; // what a failed source lookup leaves: no description at all
+    p.memo.prompt_memo.template = null;
+    defer p.memo.prompt_memo.template = told;
+    for (0..2) |_| try t.expect(try same(&p, alloc, .{ .tools = true }));
+    try t.expectEqual(@as(usize, 0), p.memo.prompt_memo.stores);
+    for (0..4) |fail_index| { // every allocation describe makes, failed in turn: no set, nothing leaked
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_index });
+        var m: Memo = .{ .gpa = failing.allocator() };
+        m.describe(p.hf, p.hf.text().templateParts());
+        defer m.deinit();
+        if (failing.has_induced_failure) try t.expectEqual(@as(?[]const u8, null), m.template);
+    }
+    var none: Memo = .{ .gpa = a };
+    none.describe(p.hf, null); // a text whose templates can't be listed
+    try t.expectEqual(@as(?[]const u8, null), none.template);
+}
+
+/// An arena's whole capacity and the bytes its newest block has handed out: both still means nothing new was kept.
+fn arenaUse(arena: std.heap.ArenaAllocator) [2]usize {
+    return .{ arena.queryCapacity(), if (arena.state.used_list) |node| node.end_index else 0 };
+}
+
+test "prompt memo: repeated hits with a named tool template keep the model's arena flat" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var p = try Pair.initNamed(alloc, named_default, "{# named tool template #}" ++ named_default);
+    defer p.deinit();
+    _ = try attempt(p.memo, alloc, .{ .tools = true });
+    const held = arenaUse(p.hf.arena);
+    for (0..8) |_| _ = try attempt(p.memo, alloc, .{ .tools = true });
+    try t.expectEqual(@as(usize, 8), p.memo.prompt_memo.hits);
+    try t.expectEqual(held, arenaUse(p.hf.arena));
 }
