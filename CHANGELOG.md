@@ -175,6 +175,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Prompt-cache restores queued together reuse prefix blocks another restore has already read and checked, instead of reading the file again; output is unchanged.
 
+- `tools/bench_concurrent.py --serial` now counts token comparisons and draft statistics once per distinct prompt and seed at each concurrency level. A mismatch seen only at a higher level no longer appears in lower-level results (#6209).
+
 - `tools/bench_concurrent.py --mixed` reports a steady concurrent decode rate only when every requested stream was measured and all of them share an output window, and says how long that window was (`steady_overlap_s`).
 
 - Inkling 2 Mini on CUDA returns `logprobs` and `top_logprobs` for the first token and each verified row, from the same logits the token is drawn from; tokens are unchanged (#5210).
