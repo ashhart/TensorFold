@@ -51,6 +51,8 @@ const allowed = [_]Site{
     .{ .path = "zig/src/families/glm/cuda_rank_meet.zig", .func = "open", .why = .authenticated },
     // the CUDA runner's Flash Next rank check: a wire.Link with the public .none key, which rank_auth keeps on one host
     .{ .path = "zig/tests/cuda/flashnext_rank_tests.zig", .func = "run", .why = .authenticated },
+    // the CUDA runner's ERNIE 5.5 pair: tp_watch.start (TF_RANK_SECRET_FILE), then rank 0's id over the proven line
+    .{ .path = "zig/tests/cuda/ernie5_5_tp.zig", .func = "communicator", .why = .authenticated },
     // wrappers: each caller is listed above or below
     .{ .path = "zig/src/cuda/startup_log.zig", .func = "initWith", .why = .helper },
     .{ .path = "zig/src/cuda/tp_group.zig", .func = "open", .why = .helper },
