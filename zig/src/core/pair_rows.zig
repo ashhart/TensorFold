@@ -52,7 +52,7 @@ pub fn fingerprintProblem(a: std.mem.Allocator, mine: Fingerprint, peer: Fingerp
 /// The fingerprint's words, in field order, at `FINGERPRINT` in the flag page: they must end before the beat word.
 const fingerprint_fields = @typeInfo(Fingerprint).@"struct".field_names;
 comptime {
-    std.debug.assert(pair_layout.FINGERPRINT + 8 * fingerprint_fields.len <= pair_layout.BEAT);
+    std.debug.assert(pair_layout.FINGERPRINT + 8 * fingerprint_fields.len <= pair_layout.BEAT and fingerprint_fields.len == pair_layout.FACT_WORDS);
 }
 
 pub const command_words = pair_layout.command_words;
