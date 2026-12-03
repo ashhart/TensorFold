@@ -19,7 +19,7 @@ pub fn explain(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.Inkling2RequiresSm121 => "Inkling 2 on CUDA is validated on GB10 (sm_121) only",
         error.Inkling2RequiresTwoRanks => "Inkling 2 on CUDA runs on exactly two ranks: set TF_INKLING2_RANK (0 or 1) and TF_INKLING2_WORLD=2",
-        error.Inkling2NoRank => "TF_INKLING2_RANK and TF_INKLING2_WORLD go together, with the rank below the world",
+        error.Inkling2NoRank => "TF_INKLING2_RANK (0 or 1) and TF_INKLING2_WORLD=2 go together, or neither is set",
         else => null,
     };
 }
@@ -37,7 +37,7 @@ pub fn place() !Place {
 
 fn placeOf(r: ?u32, w: ?u32) error{Inkling2NoRank}!Place {
     if (r == null and w == null) return .{ .rank = 0, .world = 1 };
-    if (r == null or w == null or w.? == 0 or r.? >= w.?) return error.Inkling2NoRank;
+    if (r == null or w == null or w.? != 2 or r.? >= w.?) return error.Inkling2NoRank;
     return .{ .rank = r.?, .world = w.? };
 }
 
