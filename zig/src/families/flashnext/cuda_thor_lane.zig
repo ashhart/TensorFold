@@ -66,14 +66,16 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, lane: *cuda.qmmf.Lane, d: *con
     lane.thor = t;
 }
 
-/// AGX Thor's solo prompt rows when TF_FLASHNEXT_CHUNK_SOLO is unset: largest multiple of 512 keeping >= 25.3 GiB KV room.
-pub const thor_chunk: usize = 7680;
+/// AGX Thor's solo prompt rows when TF_FLASHNEXT_CHUNK_SOLO is unset: 11264 (3 passes @ 32k, 1 pass @ 8k,
+/// keeping 28.1 GiB BF16 KV cold and >= 26.1 GiB pure KV even with --prompt-cache-gib 2, safely >= 25.3 GiB floor;
+/// TF_FLASHNEXT_CHUNK_SOLO=16384 reaches 2 passes @ 32k with 25.7 GiB KV when prompt cache is 0).
+pub const thor_chunk: usize = 11264;
 pub fn defaultChunk(capability: u32) ?usize {
     return if (capability == cuda.thor_lane.capability) thor_chunk else null;
 }
 
-test "Thor's pass: 7680 rows on compute capability 11.0 only" {
-    try std.testing.expectEqual(@as(?usize, 7680), defaultChunk(110));
+test "Thor's pass: 11264 rows on compute capability 11.0 only" {
+    try std.testing.expectEqual(@as(?usize, 11264), defaultChunk(110));
     try std.testing.expectEqual(@as(?usize, null), defaultChunk(121));
     try std.testing.expectEqual(@as(?usize, null), defaultChunk(0));
 }

@@ -1,15 +1,8 @@
-// Thor (sm_110) union pre-pass for the FA4 union forward (s34 design, THOR-FA4-UNION; measured in session 36, in the
-// build since session 37 for cuda_fa4_union.zig). From thor_select's per-row key lists (IDS / NKR / SPR, exactly what
-// tf_thor_attn reads), each group of GR = 10 consecutive prompt rows gets: the sorted union of its rows' 4-key blocks
-// (page_table; the K/V cache viewed as [keys / 4][4][HK][256], so a page is a selection block), seqused_k = 4 x the
-// union's blocks, cu_seqlens_q in GR-row steps, and per row one bit a union key (bit j of word w = union key 32 w + j;
-// row GR, read by the packed pad rows of a 128-row tile, and the rows past a short last group stay zero). A dense row
-// (SPR 0) lists keys 0 .. POS0 + r; a sparse row its NKR ids (TOP whole blocks in block order, then its unfinished
-// block's keys). So a row's bits are exactly its list: its own keys and no others enter its softmax, as in
-// tf_thor_attn.
-// One CTA a group, 512 threads: the block bitmap (one word a thread), its word prefix and the GR + 1 bit rows live in
-// shared memory (32.3 KB); page_table entries past the union up to the next 128-key tile + 32 pages are block 0 (valid
-// addresses for the last tile's loads; those keys are past seqused_k and masked).
+// Thor (sm_110) union pre-pass for the FA4 union forward (s34 design, THOR-FA4-UNION; extended to full 262,144-key
+// context in Phase 3 via MW=2048 bitmap words / 4 words per thread, 44.7 KB static SMEM). From thor_select's per-row
+// key lists (IDS / NKR / SPR, exactly what tf_thor_attn reads), each group of GR = 10 consecutive prompt rows gets:
+// the sorted union of its rows' 4-key blocks (page_table; K/V viewed as [keys / 4][4][HK][256]), seqused_k = 4 x the
+// union's blocks, cu_seqlens_q in GR-row steps, and per row one bit a union key.
 
 #include <stdint.h>
 
@@ -17,7 +10,8 @@ namespace thor_union {
 
 constexpr int GR = 10;         // rows a group (pack_gqa: 12 query heads x 10 rows = 120 of a 128-row tile)
 constexpr int T = 512;         // threads a CTA
-constexpr int MW = T;          // bitmap words, one a thread: 16,384 blocks = 65,536 keys
+constexpr int WPT = 4;         // bitmap words per thread
+constexpr int MW = T * WPT;    // 2,048 bitmap words = 65,536 blocks = 262,144 keys (full 262k context!)
 constexpr int UMAX = 5136;     // union blocks a group at most: GR x (512 + 1), rounded up to 16
 constexpr int BW = UMAX / 8;   // bit words a row (4 keys a block, 32 keys a word)
 constexpr unsigned FULL = 0xffffffffu;
@@ -32,7 +26,8 @@ __device__ __forceinline__ void group(const int* __restrict__ IDS, const int* __
     __shared__ int wsum[T / 32];
     const int g = blockIdx.x, tid = threadIdx.x, lane = tid & 31, wp = tid >> 5;
     const int r0 = g * GR, nr = min(GR, rows - r0), p0 = POS0[0];
-    bm[tid] = 0u;
+#pragma unroll
+    for (int u = 0; u < WPT; ++u) bm[tid + u * T] = 0u;
     for (int i = tid; i < (GR + 1) * BW; i += T) (&rb[0][0])[i] = 0u;
     __syncthreads();
     // 1. the union's blocks: a sparse row's blocks start at every 4th list entry (whole blocks, then the tail at TOP x 4)
@@ -47,13 +42,23 @@ __device__ __forceinline__ void group(const int* __restrict__ IDS, const int* __
             }
         } else {
             const int nb = (p0 + r + 1 + 3) >> 2;  // blocks holding keys 0 .. p0 + r
-            if (32 * tid < nb) atomicOr(&bm[tid], nb - 32 * tid >= 32 ? FULL : (1u << (nb - 32 * tid)) - 1u);
+            for (int w = tid; w < MW; w += T) {
+                if (32 * w < nb) atomicOr(&bm[w], nb - 32 * w >= 32 ? FULL : (1u << (nb - 32 * w)) - 1u);
+            }
         }
     }
     __syncthreads();
-    // 2. the union in block order: exclusive prefix of the words' counts, then each word's blocks
-    const uint32_t mw = bm[tid];
-    const int c = __popc(mw);
+    // 2. the union in block order: exclusive prefix of the words' counts (4 contiguous words per thread), then blocks
+    const int w0 = tid * WPT;
+    uint32_t mws[WPT];
+    int cs[WPT];
+    int c = 0;
+#pragma unroll
+    for (int u = 0; u < WPT; ++u) {
+        mws[u] = bm[w0 + u];
+        cs[u] = __popc(mws[u]);
+        c += cs[u];
+    }
     int x = c;
 #pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
@@ -73,15 +78,18 @@ __device__ __forceinline__ void group(const int* __restrict__ IDS, const int* __
     }
     __syncthreads();
     const int excl = x - c + (wp ? wsum[wp - 1] : 0), U = wsum[T / 32 - 1];
-    pre[tid] = excl;
     int* const pt = PT + static_cast<long long>(g) * UMAX;
-    {
-        uint32_t m = mw;
-        int k = excl;
+    int run = excl;
+#pragma unroll
+    for (int u = 0; u < WPT; ++u) {
+        pre[w0 + u] = run;
+        uint32_t m = mws[u];
+        int k = run;
         while (m) {
-            pt[k++] = 32 * tid + __ffs(m) - 1;
+            pt[k++] = 32 * (w0 + u) + __ffs(m) - 1;
             m &= m - 1;
         }
+        run += cs[u];
     }
     const int pad = min(UMAX, ((U + 31) & ~31) + 32);
     for (int k = U + tid; k < pad; k += T) pt[k] = 0;
@@ -122,8 +130,8 @@ __device__ __forceinline__ void group(const int* __restrict__ IDS, const int* __
 
 }  // namespace thor_union
 
-// tf_thor_union: grid (ceil(rows / 10)), 512 threads, static shared memory only. PT [groups][5136], SEQK [groups],
-// CUQ [groups + 1], BITS uint32 [groups][11][642]; rows <= 65,536 keys past POS0 (the bitmap's reach).
+// tf_thor_union: grid (ceil(rows / 10)), 512 threads, static shared memory only (44.7 KB). PT [groups][5136],
+// SEQK [groups], CUQ [groups + 1], BITS uint32 [groups][11][642]; rows <= 262,144 keys past POS0.
 extern "C" __global__ void __launch_bounds__(512)
     tf_thor_union(const int* __restrict__ IDS, const int* __restrict__ NKR, const int* __restrict__ SPR,
                   const int* __restrict__ POS0, int rows, int idw, int* __restrict__ PT, int* __restrict__ SEQK,

@@ -9,7 +9,7 @@
 //! tf_thor_attn, top-1 0.9987-0.9990): the served quality rule decides before any default. TF_THOR_FA4_UNION=1 turns it
 //! on (unset or 0 keeps tf_thor_attn); TF_THOR_FA4U_LIB names libfa4u.so. libcute_dsl_runtime.so is under the NVIDIA
 //! Software License Agreement: it is loaded at run time from the pinned nvidia-cutlass-dsl wheel (TF_THOR_CUTE_DSL_LIB,
-//! else libfa4u.so's run path), never vendored. Compute capability 11.0, unpaged caches, keys below 65,536 only.
+//! else libfa4u.so's run path), never vendored. Compute capability 11.0, unpaged caches, keys up to 262,144 (full 262k).
 const std = @import("std");
 const cuda = @import("cuda");
 const platform = @import("sys");
@@ -26,7 +26,7 @@ pub const gr: usize = 10; // rows a group (thor_union::GR; pack_gqa: 12 query he
 pub const umax: usize = 5136; // union blocks a group at most (thor_union::UMAX)
 pub const bw: usize = umax / 8; // bit words a row (thor_union::BW)
 pub const tile_m: usize = 128; // FA4's query tile (the varlen scheduler's m-block)
-pub const key_reach: usize = 65536; // the pre-pass bitmap's reach: 16,384 blocks of 4 keys
+pub const key_reach: usize = 262144; // the pre-pass bitmap's reach: 65,536 blocks of 4 keys (full 262k context)
 pub const max_rows: usize = 1024; // cuda_batch_state.fused_rows: a fused launch's rows at most
 
 /// Off unless TF_THOR_FA4_UNION is set to something other than 0 (dev: default OFF until the served rule passes).
