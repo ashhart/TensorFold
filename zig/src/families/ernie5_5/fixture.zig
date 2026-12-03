@@ -50,6 +50,7 @@ fn decisiveFill(s: synth.Spec, topk: u32, start: u64, out: []u8) !void {
             };
         }
         const vals = std.mem.bytesAsSlice(u32, out);
+        if (start + vals.len > experts) return error.SynthShape; // the levels end with the tensor
         for (vals, start..) |*v, e| v.* = std.mem.nativeToLittle(u32, @bitCast(level[e]));
     }
 }
@@ -66,6 +67,7 @@ fn scaleBf16(out: []u8, e: i32) void {
 fn headFill(s: synth.Spec, start: u64, out: []u8) !void {
     const rows = s.dims[0];
     const cols = s.dims[1];
+    if (out.len % s.dtype.size() != 0) return error.SynthShape; // whole elements, as synth.fill asks
     var e = start;
     var o: usize = 0;
     while (o < out.len) {
