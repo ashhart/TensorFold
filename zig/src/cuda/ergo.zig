@@ -184,6 +184,7 @@ pub const ErgoKernels = struct {
         q_stride: u32,
         k_stride: u32,
         eps: f32,
+        qk_scale: f32, // a global layer's bf16 sqrt(global_attention_scale), ergo_round.qkScale; 0: none
         q_norm_bf16: bool,
         k_norm_bf16: bool,
     ) !void {
@@ -202,6 +203,7 @@ pub const ErgoKernels = struct {
         a.add(q_stride);
         a.add(k_stride);
         a.add(eps);
+        a.add(qk_scale);
         a.add(flags);
         try launch_.launch(
             self.qk_norm_nope,
@@ -364,4 +366,5 @@ pub const ErgoKernels = struct {
 
 test {
     _ = @import("ergo_test.zig");
+    _ = @import("ergo_round.zig");
 }

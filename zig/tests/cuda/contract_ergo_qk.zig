@@ -117,7 +117,7 @@ pub const Qk = struct {
         if (self.rope) {
             try self.k.qkNormInterleavedRope(self.rig.s, q, k, self.qw, self.kw, p, rows, @intCast(s.n), kv_heads, @intCast(s.k), @intCast(s.n * s.k), @intCast(kv_heads * s.k), eps, theta, self.bf16w, self.bf16w);
         } else {
-            try self.k.qkNormNope(self.rig.s, q, k, self.qw, self.kw, rows, @intCast(s.n), kv_heads, @intCast(s.k), @intCast(s.n * s.k), @intCast(kv_heads * s.k), eps, self.bf16w or bad, self.bf16w or bad);
+            try self.k.qkNormNope(self.rig.s, q, k, self.qw, self.kw, rows, @intCast(s.n), kv_heads, @intCast(s.k), @intCast(s.n * s.k), @intCast(kv_heads * s.k), eps, 0, self.bf16w or bad, self.bf16w or bad);
         }
     }
 

@@ -30,8 +30,22 @@ and flags. A nonzero exit means a numerical check, planted control or resource c
 The compiler records cover nvcc 13.0 on sm_80, sm_86, sm_89, sm_120 and sm_121; later compiler
 versions remain pending. Compilation and host checks do not establish a device result.
 
-No released checkpoint has been loaded for this port. The release's modeling implementation was
-unavailable for comparison, so its agreement with the port's BF16 rounding points remains unverified.
+## Rounding points
+
+The kernels round where the Ergo reference does, as the MLX and Vulkan Ergo paths do. Each row names
+the kernel line and the host test (`zig/src/cuda/ergo_round.zig`) that pins it.
+
+| Node | Rounding | Kernel (`zig/kernels/cuda/ergo.cu`) | Host test |
+| --- | --- | --- | --- |
+| Rotary frequency | `1 / fp32(theta^(2i/d))`, fp32 exponent and fp32 result | `ergo_qk_norm_interleaved_rope_k`, `inv_freq` | rotary frequency |
+| Rotary cos and sin | fp64 phase `pos * inv_freq`, fp64 trig, kept as fp32 (not bf16) | `ergo_qk_norm_interleaved_rope_k`, `c`, `s` | rotary cos and sin |
+| Rotated Q and K | each product fp32, then the sum stored as bf16 | `ergo_qk_norm_interleaved_rope_k`, `r0`, `r1` | rotary cos and sin |
+| Global-layer qk_scale | `sqrt(global_attention_scale)` in fp64, fp32, then bf16; Q and K times it rounded to bf16 | `ergo_qk_norm_nope_k`, `qk_scale` | qk_scale |
+| Attention scale | `head_dim^-0.5` on every layer; global layers scale Q and K instead | `ErgoConfig.attnScale`, `qkScale` | qk_scale |
+| Router weights | `w / (sum + 1e-20) * routed_scaling_factor` in fp32, in that order, then bf16 | `ergo_sigmoid_topk_router_k` | router weights |
+
+No released checkpoint has been loaded for this port, so the table's agreement on real weights and the
+kernels' device results remain unchecked until the contract runs on a device.
 Full-model logits and token equality, prompt partitioning, concurrency and DSpark drafting also
 require the missing forward integration and device evidence. DSpark configuration describes metadata;
 it does not enable a drafter.

@@ -20,6 +20,7 @@ pub const ErgoConfig = struct {
     local_layer_period: u32 = 4,
     rope_theta: f32 = default_rope_theta,
     global_attention_scale: f32 = 1.0,
+    global_attention_scale_f64: f64 = 1.0, // config.json's value: qk_scale is its fp64 square root (ergo_round)
     rms_norm_eps: f32 = default_rms_norm_eps,
     dense_intermediate_size: u32 = 32768,
     num_dense_blocks: u32 = 1,
@@ -64,9 +65,15 @@ pub const ErgoConfig = struct {
         return (self.num_attention_heads + 2 * self.num_key_value_heads) * self.head_dim;
     }
 
+    /// head_dim^-0.5 on every layer: a global layer scales Q and K by `qkScale` instead.
     pub fn attnScale(self: ErgoConfig, layer: u32) f32 {
-        const base: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(self.head_dim)));
-        return if (self.isGlobalLayer(layer)) base * self.global_attention_scale else base;
+        _ = layer;
+        return 1.0 / @sqrt(@as(f32, @floatFromInt(self.head_dim)));
+    }
+
+    /// The bf16 qk_scale `ergo_qk_norm_nope_k` takes on a global layer (0 on a local one).
+    pub fn qkScale(self: ErgoConfig, layer: u32) error{InvalidErgoConfig}!f32 {
+        return if (self.isGlobalLayer(layer)) @import("ergo_round.zig").qkScale(self.global_attention_scale_f64) else 0;
     }
 
     pub fn validate(self: ErgoConfig) !void {
@@ -113,6 +120,11 @@ pub const ErgoConfig = struct {
         cfg.local_layer_period = try Required.integer(o, "global_attention_every_n_layers", 1);
         cfg.rope_theta = try Required.number(o, "rope_theta");
         cfg.global_attention_scale = try Required.number(o, "global_attention_scale");
+        cfg.global_attention_scale_f64 = switch (o.get("global_attention_scale").?) { // read and checked above
+            .float => |f| f,
+            .integer => |i| @floatFromInt(i),
+            else => return Required.bad("global_attention_scale"),
+        };
         cfg.rms_norm_eps = try Required.number(o, "rms_norm_eps");
         cfg.dense_intermediate_size = try Required.integer(o, "first_dense_intermediate_size", 1);
         cfg.num_experts = try Required.integer(o, "num_experts", 1);
@@ -394,9 +406,8 @@ pub const ErgoRouter = struct {
 
         var prob_sum: f32 = 0.0;
         for (0..top_k) |r| prob_sum += probs_buf[@intCast(out_ids[r])];
-        const scale: f32 = if (prob_sum > 0.0) routed_scaling_factor / prob_sum else 0.0;
-        for (0..top_k) |r| {
-            out_weights[r] = probs_buf[@intCast(out_ids[r])] * scale;
+        for (0..top_k) |r| { // the reference's order and bf16 weight (ergo_round.routerWeight)
+            out_weights[r] = @import("ergo_round.zig").routerWeight(probs_buf[@intCast(out_ids[r])], prob_sum, routed_scaling_factor);
         }
     }
 };

@@ -102,7 +102,9 @@ test "CUDA Ergo: sigmoid + bias top-8 routing with 2*sqrt(2) scale and unbiased 
 
     var sum_w: f64 = 0.0;
     for (weights) |w| sum_w += w;
-    try std.testing.expectApproxEqAbs(default_routed_scaling_factor, sum_w, 1e-5);
+    // each weight is a bf16 value, so the eight sum to the scale within their eight roundings
+    for (weights) |w| try std.testing.expectEqual(@import("ergo_round.zig").bf16(w), w);
+    try std.testing.expectApproxEqAbs(default_routed_scaling_factor, sum_w, 8 * 0x1p-8 * default_routed_scaling_factor);
     try std.testing.expect(weights[0] < weights[1]);
 }
 

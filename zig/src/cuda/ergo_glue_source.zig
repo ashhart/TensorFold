@@ -264,16 +264,16 @@ pub const text =
     \\    const float inv_rms = __fdiv_rn(1.0f, __fsqrt_rn(__fdiv_rn(sum_sq, static_cast<float>(head_dim)) + eps));
     \\
     \\    const double pos = static_cast<double>(positions[tok]);
-    \\    const double log_theta = log(static_cast<double>(rope_theta));
-    \\    const double inv_hd = 1.0 / static_cast<double>(head_dim);
     \\
     \\    for (uint32_t p = lane; p < half_dim; p += 32u) {
     \\        const uint32_t i0 = 2u * p;
     \\        const uint32_t i1 = i0 + 1u;
     \\        float x0 = ergo_round_bf16_f32(ergo_bf16_to_f32(vec[i0]) * inv_rms * ergo_load_norm_w(norm_w, i0, w_bf16));
     \\        float x1 = ergo_round_bf16_f32(ergo_bf16_to_f32(vec[i1]) * inv_rms * ergo_load_norm_w(norm_w, i1, w_bf16));
-    \\        double inv_freq = exp(-log_theta * (static_cast<double>(i0) * inv_hd));
-    \\        double angle = pos * inv_freq;
+    \\        // the reference's fp32 inverse frequency 1 / fp32(theta^(2i/d)), an fp64 phase, fp64 trig kept in fp32
+    \\        const float expo = __fdiv_rn(static_cast<float>(i0), static_cast<float>(head_dim));
+    \\        const float inv_freq = __fdiv_rn(1.0f, static_cast<float>(pow(static_cast<double>(rope_theta), static_cast<double>(expo))));
+    \\        double angle = pos * static_cast<double>(inv_freq);
     \\        float c = static_cast<float>(cos(angle));
     \\        float s = static_cast<float>(sin(angle));
     \\        float r0 = x0 * c - x1 * s;
@@ -299,6 +299,7 @@ pub const text =
     \\    uint32_t q_stride,
     \\    uint32_t k_stride,
     \\    float eps,
+    \\    float qk_scale,
     \\    uint32_t flags
     \\) {
     \\    const uint32_t h_idx = blockIdx.x;
@@ -324,7 +325,10 @@ pub const text =
     \\
     \\    for (uint32_t i = lane; i < head_dim; i += 32u) {
     \\        float v = ergo_bf16_to_f32(vec[i]);
-    \\        vec[i] = ergo_f32_to_bf16_u16(v * inv_rms * ergo_load_norm_w(norm_w, i, w_bf16));
+    \\        float y = ergo_round_bf16_f32(v * inv_rms * ergo_load_norm_w(norm_w, i, w_bf16));
+    \\        // a global layer's qk_scale (a bf16 value; 0: none) times the bf16 normed value, the product rounded to bf16
+    \\        if (qk_scale != 0.0f) y = __fmul_rn(y, qk_scale);
+    \\        vec[i] = ergo_f32_to_bf16_u16(y);
     \\    }
     \\}
     \\
@@ -402,11 +406,12 @@ pub const text =
     \\
     \\    float p_lane = (lane < k) ? s_probs[lane] : 0.0f;
     \\    float prob_sum = ergo_warp_sum(p_lane);
-    \\    float scale = (prob_sum > 0.0f) ? __fdiv_rn(routed_scaling_factor, prob_sum) : 0.0f;
+    \\    // the reference's order: w / (sum + 1e-20) * routed_scaling_factor in fp32, then the weight rounded to bf16
+    \\    const float denom = __fadd_rn(prob_sum, 1e-20f);
     \\
     \\    if (lane < k) {
     \\        top_ids[static_cast<uint64_t>(tok) * out_stride + lane] = s_ids[lane];
-    \\        top_weights[static_cast<uint64_t>(tok) * out_stride + lane] = p_lane * scale;
+    \\        top_weights[static_cast<uint64_t>(tok) * out_stride + lane] = ergo_round_bf16_f32(__fmul_rn(__fdiv_rn(p_lane, denom), routed_scaling_factor));
     \\    }
     \\}
     \\
