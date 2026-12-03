@@ -968,13 +968,16 @@ rounded before the weight and query 0's norm skipped; and each kernel with its e
 XPU checks Inkling 2's attention on the Arc Pro B70 at Mini's 24 query and 8 key heads, as the named baselines
 XPU-ATT-QK, -SOFTMAX, -PV, -FOLD-256, -FOLD-128 and -MERGE (kernels in `zig/kernels/xpu/inkling2/`, launch plan in
 `families/inkling2/xpu_attention.zig`, registrations in `contract_inkling2_{rows,prep,fill}.zig`, records in
-`xpu_records_inkling2.zig`, image `inkling2_attention` of `ink2_prep`, `ink2_rel_table`, `ink2_attn`, `ink2_attn_pq`
-and `ink2_merge`). The scores chain eight k16 DPAS steps over the 128 head dimensions from +0 (the Xe2 model above),
-then `(qk scale + bias) log2e` with the multiply and the add apart (`FP_CONTRACT OFF`); P is bf16 `exp2(s - mu)`;
+`xpu_records_inkling2.zig`, image `inkling2_attention` of `ink2_prep`, `ink2_rel_table`, `ink2_attn`, `ink2_attn_pq`,
+`ink2_attn_pf` and `ink2_merge`). The scores chain eight k16 DPAS steps over the 128 head dimensions from +0 (the Xe2
+model above), then `(qk scale + bias) log2e` with the multiply and the add apart (`FP_CONTRACT OFF`); P is bf16 `exp2(s - mu)`;
 partials (m, l, o) are kept for 256 global or 128 sliding keys at absolute positions, and `ink2_merge` folds a row's
 chunks in order, then the sink as one raw logit with no value, then the sigmoid of the raw gate, rounding once to bf16.
-The merge uses the device's own `exp` and `exp2`, so the float64 bound carries their error. All three images are built
-with `-cl-fp32-correctly-rounded-divide-sqrt`, so `/` and sqrt are IEEE fp32; `exp`, `exp2`, `log` and `rsqrt` have no
+The merge uses the device's own `exp` and `exp2`, so the float64 bound carries their error. A prompt (more than 32
+rows) runs `ink2_attn_pf` instead of `ink2_attn_pq` and `ink2_merge`: a work-group folds its rows' chunks in order in
+registers with the merge's statements, four passes of 16 (row, head) pairs over the same 21 rows, and writes the output
+itself (7,168 bytes of local memory, no spill, no partial in memory); its bytes are those of the frozen baseline's
+pair. All three images are built with `-cl-fp32-correctly-rounded-divide-sqrt`, so `/` and sqrt are IEEE fp32; `exp`, `exp2`, `log` and `rsqrt` have no
 such option. Gate 3 has four byte comparisons. Two are against kernels frozen from the `ink-xpu-baseline` engine
 (`contract_inkling2_upstream*.cl`, KV8 off, built with the same divide flag): the served launches, and `ink2_prep` with
 `ink2_rel_table`. Two are of the new kernels against themselves: the verify and prompt launches against one-row decode,
