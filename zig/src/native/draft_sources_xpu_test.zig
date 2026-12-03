@@ -154,3 +154,60 @@ test "draft sources: XPU verify gives each window row the logprob row of its own
     try std.testing.expectEqual(@as(u8, 2), rc[1].count);
     try std.testing.expectEqual(@as(u32, 6), rc[1].token);
 }
+
+test "draft sources: XPU Qwen27 keeps a raw completion's tail on its 64-row grid, and a repeat resumes there" {
+    const std = @import("std");
+    const api = @import("engine_api");
+    const Fake = struct {
+        at: u32 = 0,
+        sum: u64 = 0,
+        fn bytes(_: *anyopaque, _: u32) u64 {
+            return 1 << 20;
+        }
+        fn save(ptr: *anyopaque, _: ?*anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
+            const f: *@This() = @ptrCast(@alignCast(ptr));
+            if (at != f.at) return error.NotAtMark;
+            const kept = try std.testing.allocator.create([2]u64);
+            kept.* = .{ f.at, f.sum };
+            return kept;
+        }
+        fn restore(ptr: *anyopaque, _: ?*anyopaque, saved: api.prompt_cache.Saved) anyerror!void {
+            const f: *@This() = @ptrCast(@alignCast(ptr));
+            const kept: *[2]u64 = @ptrCast(@alignCast(saved));
+            f.at, f.sum = .{ @intCast(kept[0]), kept[1] };
+        }
+        fn drop(_: *anyopaque, saved: api.prompt_cache.Saved) void {
+            std.testing.allocator.destroy(@as(*[2]u64, @ptrCast(@alignCast(saved))));
+        }
+        fn pass(f: *@This(), store: *api.prompt_cache.Store, prompt: []const u32, plan: api.prompt_cache.Plan) u64 {
+            if (plan.from == 0) f.* = .{};
+            var next: usize = 0;
+            for (prompt[plan.from..]) |t| {
+                f.sum = f.sum *% 31 +% t;
+                f.at += 1;
+                if (next < plan.marks.len and plan.marks[next] == f.at) {
+                    _ = store.keep(prompt, f.at, null, &.{}, &.{});
+                    next += 1;
+                }
+            }
+            return f.sum;
+        }
+    };
+    var f: Fake = .{};
+    var store = api.prompt_cache.Store.init(std.testing.allocator, .{ .ptr = &f, .vtable = &.{ .bytes = Fake.bytes, .save = Fake.save, .restore = Fake.restore, .drop = Fake.drop } }, @import("xpu.zig").cache_rules, 64 << 20);
+    defer store.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const prompt = try arena.allocator().alloc(u32, 1000);
+    for (prompt, 0..) |*t, i| t.* = @intCast(i + 1);
+    // a completion names no history: the cache keeps the last 64-row start before its final token (999 -> 960)
+    const first = try store.begin(arena.allocator(), prompt, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqualSlices(u32, &.{960}, first.marks);
+    const fresh = f.pass(&store, prompt, first);
+    const again = try store.begin(arena.allocator(), prompt, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqual(@as(u32, 960), again.from);
+    try std.testing.expectEqual(fresh, f.pass(&store, prompt, again));
+    // a chat names its history and keeps that mark alone
+    const chat = try store.marks(arena.allocator(), prompt, 0, 700, &.{}, &.{}, &.{});
+    try std.testing.expectEqualSlices(u32, &.{640}, chat);
+}
