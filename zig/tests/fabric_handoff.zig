@@ -434,3 +434,93 @@ test "the remote prefill source fills whole chunks and commits them as remote, n
     try std.testing.expectEqual(@as(usize, 97), t);
     try std.testing.expectEqual(@as(?ps.Offer, null), src.offer(prompt[0..40], 0));
 }
+
+// Transport/accounting only: token bytes stand in for state; this is not cross-backend numerical equality.
+test "remote prefix round trip excludes the trigger lookahead and refuses shifted manifests" {
+    const ps = fabric.prefill_source;
+    const Mode = enum { correct, extra_token, moved_start };
+    const State = struct {
+        bytes: [32 * @sizeOf(u32)]u8 = undefined,
+        written: usize = 0,
+        committed: ?u64 = null,
+        aborted: bool = false,
+        fn put(ptr: *anyopaque, _: *const manifest.Layer, _: u64, _: u64, bytes: []const u8) anyerror!void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            if (bytes.len != s.bytes.len) return error.BadFixtureBytes;
+            @memcpy(&s.bytes, bytes);
+            s.written += bytes.len;
+        }
+        fn commit(ptr: *anyopaque, upto: u64, provenance: ps.Provenance) void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            std.debug.assert(provenance == .remote);
+            s.committed = upto;
+        }
+        fn abort(ptr: *anyopaque) void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            s.aborted = true;
+        }
+    };
+    const Trigger = struct {
+        table: *producer.Table,
+        mode: Mode,
+        layers: []const manifest.Layer,
+        sources: []const frames.Source,
+        offered: usize = 0,
+        exp: producer.Export = undefined,
+        fn start(ptr: *anyopaque, id: [16]u8, tokens: []const u32) anyerror!void {
+            const t: *@This() = @ptrCast(@alignCast(ptr));
+            t.offered = tokens.len;
+            const n = tokens.len - @intFromBool(t.mode != .extra_token);
+            t.exp = .{ .handoff = id, .tokens = tokens[0..n], .first_token = if (t.mode == .moved_start) 32 else 0, .tokens_per_row = 32, .layers = t.layers, .sources = t.sources };
+            try t.table.add(id, "prefix-fixture", .{ .ready = &t.exp });
+        }
+    };
+    for ([_]Mode{ .correct, .extra_token, .moved_start }) |mode| {
+        var prompt: [40]u32 = undefined;
+        for (&prompt, 0..) |*token, i| token.* = @intCast(100 + i);
+        const shape = [_]u64{ 1, 1, 32, 1 };
+        const layers = [_]manifest.Layer{.{ .index = 0, .kind = .attention, .shape = &shape, .dims = &.{ .block, .head, .token, .kv_head_dim }, .dtype = .float32, .heads = 1, .total_heads = 1, .head_size = 1 }};
+        const sources = [_]frames.Source{.{ .bytes = std.mem.sliceAsBytes(prompt[0..32]), .shape = &shape, .block_dim = 0, .elem = 4, .rows = &.{0} }};
+        var link = try fabric.link_fake.Link.init(gpa, half, half, true, .immediate);
+        defer link.deinit();
+        link.up();
+        const mac = link.box(0);
+        const peer = link.box(1);
+        var table: producer.Table = .{ .gpa = gpa, .ttl_ns = std.time.ns_per_s, .clock = clock };
+        defer table.deinit();
+        var serving: producer.Serving = undefined;
+        serving.init(gpa, &peer, fabric.words.native, &table, "prefix-fixture");
+        defer serving.deinit();
+        var trigger: Trigger = .{ .table = &table, .mode = mode, .layers = &layers, .sources = &sources };
+        defer if (trigger.offered > 0) gpa.free(trigger.exp.frames);
+        var stop: std.atomic.Value(bool) = .init(false);
+        const daemons = try std.Thread.spawn(.{}, fabric.link_fake.Link.run, .{ &link, &stop });
+        defer {
+            stop.store(true, .release);
+            daemons.join();
+        }
+        const service = try std.Thread.spawn(.{}, producer.Serving.run, .{&serving});
+        defer {
+            serving.stop.store(true, .release);
+            service.join();
+        }
+        var client = try mailbox.Client.init(&mac, fabric.words.native, std.time.ns_per_s);
+        var remote: ps.Remote = .{ .gpa = gpa, .policy = .{ .enabled = true, .min_prefix = 1, .chunk = 32 }, .client = &client, .trigger = .{ .ptr = &trigger, .start_fn = Trigger.start }, .model = "prefix-fixture" };
+        const src = remote.source();
+        const offer = src.offer(&prompt, 0).?;
+        var state: State = .{};
+        const sink: ps.StateSink = .{ .ptr = &state, .put_fn = State.put, .commit_fn = State.commit, .abort_fn = State.abort };
+        switch (mode) {
+            .correct => {
+                try src.fill(&prompt, offer, sink);
+                try std.testing.expectEqual(@as(?u64, 32), state.committed);
+                try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(prompt[0..32]), &state.bytes);
+                try std.testing.expect(!state.aborted);
+            },
+            .extra_token => try std.testing.expectError(error.Mismatch, src.fill(&prompt, offer, sink)),
+            .moved_start => try std.testing.expectError(error.PartialPrefix, src.fill(&prompt, offer, sink)),
+        }
+        try std.testing.expectEqual(@as(usize, 33), trigger.offered);
+        if (mode != .correct) try std.testing.expect(state.aborted and state.committed == null);
+    }
+}
