@@ -73,7 +73,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     b.step("test-glm-index-host", "GLM's prompt indexer launch rules without devices").dependOn(&index_run.step);
     step.dependOn(&index_run.step);
     const index_emulate = b.addExecutable(.{ .name = "glm-index-emulate", .root_module = b.createModule(.{ .target = host, .optimize = .ReleaseSafe, .link_libcpp = true }) });
-    index_emulate.root_module.addCSourceFile(.{ .file = b.path("tools/glm_index_emulate/emulate.cpp"), .flags = &.{ "-std=c++20", "-O1" } });
+    index_emulate.root_module.addCSourceFile(.{ .file = b.path("tools/glm_index_emulate/emulate.cpp"), .flags = &.{ "-std=c++20", "-O3" } });
     index_emulate.root_module.addIncludePath(b.path("tools/glm_index_emulate"));
     // The glue headers reach common/ by its quoted path (common/reduce.cuh, common/vec.cuh).
     index_emulate.root_module.addIncludePath(b.path("zig/kernels/cuda"));
