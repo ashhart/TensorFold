@@ -46,15 +46,20 @@ pub const Tokenizer = struct {
         const parsed = try std.json.parseFromSlice(std.json.Value, a, raw, .{});
         defer parsed.deinit();
 
+        if (parsed.value != .object) return error.InvalidTokenizer;
         const root = parsed.value.object;
-        const model = root.get("model").?.object;
-        const vocab_obj = model.get("vocab").?.object;
+        const model = jsonObj(root.get("model")) orelse return error.InvalidTokenizer;
+        const vocab_obj = jsonObj(model.get("vocab")) orelse return error.InvalidTokenizer;
 
         var max_id: usize = vocab_obj.count();
         if (root.get("added_tokens")) |at| {
-            for (at.array.items) |item| {
-                const id: usize = @intCast(item.object.get("id").?.integer);
-                if (id + 1 > max_id) max_id = id + 1;
+            if (at == .array) {
+                for (at.array.items) |item| {
+                    const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
+                    const id = jsonUint(iobj.get("id"), usize) orelse return error.InvalidTokenizer;
+                    const next = std.math.add(usize, id, 1) catch return error.InvalidTokenizer;
+                    if (next > max_id) max_id = next;
+                }
             }
         }
 
@@ -76,7 +81,7 @@ pub const Tokenizer = struct {
         var vit = vocab_obj.iterator();
         while (vit.next()) |entry| {
             const piece = entry.key_ptr.*;
-            const id: u32 = @intCast(entry.value_ptr.integer);
+            const id: u32 = jsonUint(entry.value_ptr.*, u32) orelse return error.InvalidTokenizer;
             const piece_copy = try a.dupe(u8, piece);
             try tok.piece_to_id.put(a, piece_copy, id);
             if (id < max_id) {
@@ -110,57 +115,62 @@ pub const Tokenizer = struct {
 
         // 2. Load added/special tokens & detect chat style
         if (root.get("added_tokens")) |at| {
-            for (at.array.items) |item| {
-                const obj = item.object;
-                const id: u32 = @intCast(obj.get("id").?.integer);
-                const content = try a.dupe(u8, obj.get("content").?.string);
-                try tok.specials.append(a, .{ .content = content, .id = id });
-                if (std.mem.eql(u8, content, "<|start_header_id|>")) tok.chat_style = .llama3;
-                if (std.mem.eql(u8, content, "<start_of_turn>")) tok.chat_style = .gemma;
-                if (std.mem.eql(u8, content, "<|turn>")) tok.chat_style = .gemma4;
-                if (std.mem.eql(u8, content, "[INST]")) tok.chat_style = .mistral;
-                if (std.mem.eql(u8, content, "<\xEF\xBD\x9CUser\xEF\xBD\x9C>")) tok.chat_style = .deepseek;
-                if (std.mem.eql(u8, content, "<|user|>")) tok.chat_style = .glm;
-                if (std.mem.eql(u8, content, "<|startoftext|>") and tok.chat_style == .qwen) tok.chat_style = .lfm2;
-                if (std.mem.eql(u8, content, "<think>")) tok.has_think_token = true;
-                if (std.mem.eql(u8, content, "<|begin_of_text|>") or std.mem.eql(u8, content, "<s>") or std.mem.eql(u8, content, "<bos>") or std.mem.eql(u8, content, "<|startoftext|>") or std.mem.eql(u8, content, "<\xEF\xBD\x9Cbegin\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>")) {
-                    tok.bos_id = id;
+            if (at == .array) {
+                for (at.array.items) |item| {
+                    const iobj = jsonObj(item) orelse return error.InvalidTokenizer;
+                    const id: u32 = jsonUint(iobj.get("id"), u32) orelse return error.InvalidTokenizer;
+                    const content = try a.dupe(u8, jsonStr(iobj.get("content")) orelse return error.InvalidTokenizer);
+                    try tok.specials.append(a, .{ .content = content, .id = id });
+                    if (std.mem.eql(u8, content, "<|start_header_id|>")) tok.chat_style = .llama3;
+                    if (std.mem.eql(u8, content, "<start_of_turn>")) tok.chat_style = .gemma;
+                    if (std.mem.eql(u8, content, "<|turn>")) tok.chat_style = .gemma4;
+                    if (std.mem.eql(u8, content, "[INST]")) tok.chat_style = .mistral;
+                    if (std.mem.eql(u8, content, "<\xEF\xBD\x9CUser\xEF\xBD\x9C>")) tok.chat_style = .deepseek;
+                    if (std.mem.eql(u8, content, "<|user|>")) tok.chat_style = .glm;
+                    if (std.mem.eql(u8, content, "<|startoftext|>") and tok.chat_style == .qwen) tok.chat_style = .lfm2;
+                    if (std.mem.eql(u8, content, "<think>")) tok.has_think_token = true;
+                    if (std.mem.eql(u8, content, "<|begin_of_text|>") or std.mem.eql(u8, content, "<s>") or std.mem.eql(u8, content, "<bos>") or std.mem.eql(u8, content, "<|startoftext|>") or std.mem.eql(u8, content, "<\xEF\xBD\x9Cbegin\xE2\x96\x81of\xE2\x96\x81sentence\xEF\xBD\x9C>")) {
+                        tok.bos_id = id;
+                    }
+                    if (id < max_id) {
+                        if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
+                        tok.id_to_bytes[id] = try a.dupe(u8, content);
+                    }
                 }
-                if (id < max_id) {
-                    if (tok.id_to_bytes[id].len > 0) a.free(tok.id_to_bytes[id]);
-                    tok.id_to_bytes[id] = try a.dupe(u8, content);
-                }
+                // Sort longest special token first for greedy matching
+                std.mem.sort(SpecialToken, tok.specials.items, {}, struct {
+                    fn lessThan(_: void, lhs: SpecialToken, rhs: SpecialToken) bool {
+                        return lhs.content.len > rhs.content.len;
+                    }
+                }.lessThan);
             }
-            // Sort longest special token first for greedy matching
-            std.mem.sort(SpecialToken, tok.specials.items, {}, struct {
-                fn lessThan(_: void, lhs: SpecialToken, rhs: SpecialToken) bool {
-                    return lhs.content.len > rhs.content.len;
-                }
-            }.lessThan);
         }
 
         // 3. Load merges
-        const merges_arr = model.get("merges").?.array.items;
-        try tok.merges.ensureTotalCapacity(a, @intCast(merges_arr.len));
-        for (merges_arr, 0..) |item, rank| {
-            var left_s: []const u8 = undefined;
-            var right_s: []const u8 = undefined;
-            switch (item) {
-                .array => |pair| {
-                    left_s = pair.items[0].string;
-                    right_s = pair.items[1].string;
-                },
-                .string => |line| {
-                    const sp = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-                    left_s = line[0..sp];
-                    right_s = line[sp + 1 ..];
-                },
-                else => continue,
+        if (jsonArr(model.get("merges"))) |merges_arr| {
+            try tok.merges.ensureTotalCapacity(a, @intCast(merges_arr.len));
+            for (merges_arr, 0..) |item, rank| {
+                var left_s: []const u8 = undefined;
+                var right_s: []const u8 = undefined;
+                switch (item) {
+                    .array => |pair| {
+                        if (pair.items.len < 2) continue;
+                        if (pair.items[0] != .string or pair.items[1] != .string) continue;
+                        left_s = pair.items[0].string;
+                        right_s = pair.items[1].string;
+                    },
+                    .string => |line| {
+                        const sp = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+                        left_s = line[0..sp];
+                        right_s = line[sp + 1 ..];
+                    },
+                    else => continue,
+                }
+                const lid = tok.piece_to_id.get(left_s) orelse continue;
+                const rid = tok.piece_to_id.get(right_s) orelse continue;
+                const key: u64 = (@as(u64, lid) << 32) | @as(u64, rid);
+                try tok.merges.put(a, key, @intCast(rank));
             }
-            const lid = tok.piece_to_id.get(left_s) orelse continue;
-            const rid = tok.piece_to_id.get(right_s) orelse continue;
-            const key: u64 = (@as(u64, lid) << 32) | @as(u64, rid);
-            try tok.merges.put(a, key, @intCast(rank));
         }
 
         return tok;
@@ -522,4 +532,77 @@ fn nextPreToken(s: []const u8, start: usize, max_digit_run: u8) usize {
     if (last_nl > 0) return start + last_nl;
     if (ws_end > 1 and ws_end < rem.len) return start + ws_end - 1; // \s+(?!\S) keeps last space for next word
     return start + @max(ws_end, 1);
+}
+
+fn jsonObj(v: ?std.json.Value) ?std.json.ObjectMap {
+    const x = v orelse return null;
+    return if (x == .object) x.object else null;
+}
+
+fn jsonStr(v: ?std.json.Value) ?[]const u8 {
+    const x = v orelse return null;
+    return if (x == .string) x.string else null;
+}
+
+fn jsonArr(v: ?std.json.Value) ?[]const std.json.Value {
+    const x = v orelse return null;
+    return if (x == .array) x.array.items else null;
+}
+
+fn jsonUint(v: ?std.json.Value, comptime T: type) ?T {
+    const x = v orelse return null;
+    return switch (x) {
+        .integer => |i| std.math.cast(T, i),
+        else => null,
+    };
+}
+
+test "tokenizer.json malformed shapes refuse instead of panicking" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    const writeTok = struct {
+        fn write(d: std.Io.Dir, wio: std.Io, body: []const u8) !void {
+            try d.writeFile(wio, .{ .sub_path = "tokenizer.json", .data = body });
+        }
+    }.write;
+
+    // A well-formed tokenizer.json still loads end to end.
+    try writeTok(tmp.dir, io, "{\"model\":{\"vocab\":{\"a\":0,\"b\":1},\"merges\":[[\"a\",\"b\"],[\"a\",5]]},\"added_tokens\":[{\"id\":2,\"content\":\"<s>\",\"special\":true}]}");
+    var tok = try Tokenizer.load(a, dir);
+    try std.testing.expectEqual(@as(?u32, 2), tok.bos_id);
+    tok.deinit();
+
+    // Missing "merges" is tolerated.
+    try writeTok(tmp.dir, io, "{\"model\":{\"vocab\":{\"a\":0}}}");
+    var tok2 = try Tokenizer.load(a, dir);
+    tok2.deinit();
+
+    const bad = [_][]const u8{
+        // Top level is not an object.
+        "[1,2,3]",
+        // "model" missing / wrong type.
+        "{\"vocab\":{\"a\":0}}",
+        "{\"model\":\"x\"}",
+        // "vocab" missing / wrong type.
+        "{\"model\":{}}",
+        "{\"model\":{\"vocab\":\"nope\"}}",
+        // Vocab id is not an integer, negative, or wider than u32.
+        "{\"model\":{\"vocab\":{\"a\":1.5}}}",
+        "{\"model\":{\"vocab\":{\"a\":-3}}}",
+        "{\"model\":{\"vocab\":{\"a\":4294967296}}}",
+        // added_tokens entries that are not objects or lack fields.
+        "{\"model\":{\"vocab\":{\"a\":0}},\"added_tokens\":[\"x\"]}",
+        "{\"model\":{\"vocab\":{\"a\":0}},\"added_tokens\":[{\"content\":\"<s>\"}]}",
+        "{\"model\":{\"vocab\":{\"a\":0}},\"added_tokens\":[{\"id\":1}]}",
+        "{\"model\":{\"vocab\":{\"a\":0}},\"added_tokens\":[{\"id\":18446744073709551615,\"content\":\"x\"}]}",
+    };
+    for (bad) |body| {
+        try writeTok(tmp.dir, io, body);
+        try std.testing.expectError(error.InvalidTokenizer, Tokenizer.load(a, dir));
+    }
 }
