@@ -131,7 +131,7 @@ pub const VisionConfig = struct {
 fn getUsize(obj: std.json.ObjectMap, key: []const u8, default: usize) usize {
     const v = obj.get(key) orelse return default;
     return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else default,
+        .integer => |i| std.math.cast(usize, i) orelse default,
         .float => |f| if (f >= 0 and f < 1.8446744073709552e19) @intFromFloat(f) else default,
         else => default,
     };
@@ -546,6 +546,8 @@ test "vision config out-of-range numeric fields fall back instead of panicking" 
     const bad = [_][]const u8{
         // Token ids wider than u32 keep their defaults.
         "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"image_token_id\":5000000000}",
+        // Integers beyond usize on narrower targets fall back too.
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":5000000000}}",
         "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"vision_start_token_id\":5000000000}",
         "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"vision_end_token_id\":5000000000}",
         // Gemma3 spellings.
