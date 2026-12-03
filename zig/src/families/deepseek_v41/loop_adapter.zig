@@ -137,13 +137,15 @@ pub const Adapter = struct {
         defer parsed.deinit();
         const m = parsed.value;
         try m.check(cfg);
-        var entry_file = try openFile(a, io, dir, "entry.safetensors", m.entry_sha256);
-        errdefer entry_file.close(io);
-        var core_file = try openFile(a, io, dir, "core/adapter.safetensors", m.adapters.core.adapter_sha256);
-        errdefer core_file.close(io);
-        var coda_file = try openFile(a, io, dir, "coda/adapter.safetensors", m.adapters.coda.adapter_sha256);
-        errdefer coda_file.close(io);
-        const result: Adapter = .{ .entry_file = entry_file, .core_file = core_file, .coda_file = coda_file, .identity = pin, .zero = .{ m.zero_gates.p1, m.zero_gates.p2 } };
+        var result: Adapter = undefined;
+        result.identity = pin;
+        result.zero = .{ m.zero_gates.p1, m.zero_gates.p2 };
+        result.entry_file = try openFile(a, io, dir, "entry.safetensors", m.entry_sha256);
+        errdefer result.entry_file.close(io);
+        result.core_file = try openFile(a, io, dir, "core/adapter.safetensors", m.adapters.core.adapter_sha256);
+        errdefer result.core_file.close(io);
+        result.coda_file = try openFile(a, io, dir, "coda/adapter.safetensors", m.adapters.coda.adapter_sha256);
+        errdefer result.coda_file.close(io);
         try result.checkWeights(cfg);
         return result;
     }
@@ -355,7 +357,7 @@ test "loop fit includes every slot and rejects overflow" {
     try t.expectError(error.BadLoopDigest, parseDigest("0000"));
 }
 
-test "loop admission validates layer coverage and activation rounding" {
+test "loop admission checks layout and releases all files if the tensor count is wrong" {
     const t = std.testing;
     const cfg: Config = .{};
     var core_layers: [12]u32 = undefined;
@@ -383,4 +385,24 @@ test "loop admission validates layer coverage and activation rounding" {
     m.adapters.core = region;
     m.lora_round = "unrecognized";
     try t.expectError(error.UnsupportedLoopAdapter, m.check(&cfg));
+
+    // Each file is valid safetensors with a matching digest, so the refusal happens after all three opens.
+    const empty = "\x02\x00\x00\x00\x00\x00\x00\x00{}";
+    const hex = std.fmt.bytesToHex(digest(empty), .lower);
+    m.lora_round = "trainer";
+    m.entry_sha256 = &hex;
+    m.adapters.core.adapter_sha256 = &hex;
+    m.adapters.coda.adapter_sha256 = &hex;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(t.io, "core", .default_dir);
+    try tmp.dir.createDir(t.io, "coda", .default_dir);
+    for ([_][]const u8{ "entry.safetensors", "core/adapter.safetensors", "coda/adapter.safetensors" }) |name|
+        try tmp.dir.writeFile(t.io, .{ .sub_path = name, .data = empty });
+    const json = try std.json.Stringify.valueAlloc(t.allocator, m, .{});
+    defer t.allocator.free(json);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "loop.json", .data = json });
+    const path = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(path);
+    try t.expectError(error.BadLoopTensorCount, Adapter.open(t.allocator, t.io, path, digest(json), &cfg));
 }
