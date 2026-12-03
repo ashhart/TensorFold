@@ -138,7 +138,7 @@ test "GLM FP8 KV: real launchers preserve BF16 ABI and pass FP8 scale pointers f
     try t.expectEqual(@as(u64, 400), Launch.scales[0]);
 }
 
-test "GLM FP8 KV: an FP8 cache takes no page table, so its writes and reads refuse one before they launch" {
+test "GLM FP8 KV: paged writes and reads dispatch to the paged FP8 kernels and reject non-logical sparse tables" {
     const glue = @import("cuda_glue.zig");
     const latent = @import("cuda_latent.zig");
     var d: cuda.Driver = undefined;
@@ -147,14 +147,24 @@ test "GLM FP8 KV: an FP8 cache takes no page table, so its writes and reads refu
     d.func_name = null;
     var ks: glue.Kernels = undefined;
     inline for (@typeInfo(glue.Kernels).@"struct".field_names) |name| @field(ks, name) = .{ .d = &d, .handle = @ptrFromInt(10) };
+    ks.lat_write_fp8_paged.handle = @ptrFromInt(20);
+    ks.chunks_16_fp8_paged.handle = @ptrFromInt(21);
+    ks.chunks_32_fp8_paged.handle = @ptrFromInt(22);
+    ks.merge.handle = @ptrFromInt(7);
     const set: glue.Set = .{ .glue = &ks };
     const stream: cuda.Stream = .{ .d = &d, .handle = null };
-    const paged: latent.Table = .{ .pt = 900, .ps = 6_684_672, .page_rows = 6_528 };
+    const paged: latent.Table = .{ .pt = 900, .ps = 3_563_520, .page_rows = 3_480, .logical = true };
+    const bad_sparse: latent.Table = .{ .pt = 900, .ps = 3_563_520, .page_rows = 3_480, .logical = false };
     const p: latent.Partials = .{ .po = 1000, .pm = 2000, .pl = 3000 };
     Launch.n = 0;
-    try t.expectError(error.Fp8OnPages, latent.latentWriteFormat(set, stream, 100, 512, 200, 400, paged, 300, 3, 512));
-    try t.expectError(error.Fp8OnPages, latent.attentionFormat(set, stream, 100, 200, 400, paged, 300, p, 500, 600, 3, 32, 512, 1, 0.125, 16));
-    try t.expectError(error.Fp8OnPages, latent.sparseAttentionFormat(set, stream, 100, 200, 400, paged, 500, 600, 2051, p, 700, 3, 32, 512, 0.125));
+    try latent.latentWriteFormat(set, stream, 100, 512, 200, 400, paged, 300, 3, 512);
+    try latent.attentionFormat(set, stream, 100, 200, 400, paged, 300, p, 500, 600, 3, 32, 512, 1, 0.125, 16);
+    try latent.attentionFormat(set, stream, 100, 200, 400, paged, 300, p, 500, 600, 64, 32, 512, 1, 0.125, 32);
+    try latent.sparseAttentionFormat(set, stream, 100, 200, 400, paged, 500, 600, 2051, p, 700, 3, 32, 512, 0.125);
+    try t.expectEqualSlices(usize, &.{ 20, 21, 7, 22, 7, 21, 7 }, Launch.ids[0..7]);
+    try t.expectEqual(@as(u32, 512), Launch.blocks[0]);
+    Launch.n = 0;
+    try t.expectError(error.TokenUnits, latent.sparseAttentionFormat(set, stream, 100, 200, 400, bad_sparse, 500, 600, 2051, p, 700, 3, 32, 512, 0.125));
     try t.expectEqual(@as(usize, 0), Launch.n);
 }
 
