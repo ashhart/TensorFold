@@ -527,7 +527,7 @@ fn explain(f: Fingerprint.Field) []const u8 {
         .layers => "TF_GLM_LAYERS",
         .mtp => "--no-drafts given to some ranks and not others",
         .vision => "--vision (or its image tokens) given to some ranks and not others",
-        .video_tokens => "--vision-video-tokens",
+        .video_tokens => "--vision-video-tokens (when not given: 64 on a rank with no video library, else 16384)",
         .max_images => "the image count limit",
         .max_videos => "the video count limit",
         .max_frames => "the frame limit",
