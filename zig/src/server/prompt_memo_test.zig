@@ -407,3 +407,12 @@ test "prompt memo: repeated hits with a named tool template keep the model's are
     try t.expectEqual(@as(usize, 8), p.memo.prompt_memo.hits);
     try t.expectEqual(held, arenaUse(p.hf.arena));
 }
+
+test "prompt memo: a hit whose second copy fails frees the first" {
+    var m: Memo = .{ .gpa = a };
+    defer m.deinit();
+    m.put(t.io, "x", .{ .ids = &.{1}, .message_starts = &.{1} });
+    var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 1 });
+    try t.expectError(error.OutOfMemory, m.get(t.io, failing.allocator(), "x"));
+    try t.expect(failing.has_induced_failure);
+}
