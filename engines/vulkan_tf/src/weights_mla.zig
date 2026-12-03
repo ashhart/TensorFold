@@ -31,15 +31,20 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
     const head_rows = qk_nope + v_dim;
     const kv_b_out = nh * head_rows;
 
-    const dst = try arena.a.alloc(u16, kv_b_out * kv_lora);
+    const dst = try arena.a.alloc(u16, std.math.mul(usize, kv_b_out, kv_lora) catch return error.ShapeMismatch);
     defer arena.a.free(dst);
 
     if (eq_s != null and eq_b != null) {
         const eq_u32 = eq_w.asSlice(u32);
+        if (eq_s.?.rank == 0) return error.ShapeMismatch;
         const eq_groups = eq_s.?.shape[eq_s.?.rank - 1];
+        if (eq_groups == 0 or eq_groups > qk_nope) return error.ShapeMismatch;
         const eq_gs = qk_nope / eq_groups;
         const eq_words = eq_w.bytes.len / (nh * kv_lora * 4);
         const eq_bits = (eq_words * 32) / qk_nope;
+        if (eq_bits == 0 or eq_bits >= 32) return error.ShapeMismatch;
+        const eq_need = std.math.mul(usize, nh * kv_lora, eq_groups) catch return error.ShapeMismatch;
+        if (eq_s.?.elemCount() < eq_need or eq_b.?.elemCount() < eq_need) return error.ShapeMismatch;
         for (0..nh) |h| {
             for (0..kv_lora) |r| {
                 const row_idx = h * kv_lora + r;
@@ -50,6 +55,8 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
             }
         }
     } else {
+        const eq_need = std.math.mul(usize, nh * kv_lora, qk_nope) catch return error.ShapeMismatch;
+        if (eq_w.elemCount() < eq_need) return error.ShapeMismatch;
         for (0..nh) |h| {
             for (0..kv_lora) |r| {
                 const base = (h * kv_lora + r) * qk_nope;
@@ -62,10 +69,15 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
 
     if (uo_s != null and uo_b != null) {
         const uo_u32 = uo_w.asSlice(u32);
+        if (uo_s.?.rank == 0) return error.ShapeMismatch;
         const uo_groups = uo_s.?.shape[uo_s.?.rank - 1];
+        if (uo_groups == 0 or uo_groups > kv_lora) return error.ShapeMismatch;
         const uo_gs = kv_lora / uo_groups;
         const uo_words = uo_w.bytes.len / (nh * v_dim * 4);
         const uo_bits = (uo_words * 32) / kv_lora;
+        if (uo_bits == 0 or uo_bits >= 32) return error.ShapeMismatch;
+        const uo_need = std.math.mul(usize, nh * v_dim, uo_groups) catch return error.ShapeMismatch;
+        if (uo_s.?.elemCount() < uo_need or uo_b.?.elemCount() < uo_need) return error.ShapeMismatch;
         for (0..nh) |h| {
             for (0..v_dim) |v| {
                 const row_idx = h * v_dim + v;
@@ -77,6 +89,8 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
             }
         }
     } else {
+        const uo_need = std.math.mul(usize, nh * v_dim, kv_lora) catch return error.ShapeMismatch;
+        if (uo_w.elemCount() < uo_need) return error.ShapeMismatch;
         for (0..nh) |h| {
             for (0..v_dim) |v| {
                 const base = (h * v_dim + v) * kv_lora;
