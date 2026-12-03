@@ -27,7 +27,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     s.clock += 1;
     const shared = std.mem.indexOfScalar(u64, s.shared_keys.items, sharedKey(prompt[0..n])) != null;
     for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and (!e.remote or s.keep_remote) and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
-        if (s.disk) |r| if (r.second_sight.enabledNow()) rows.write.queued(r, e, starts);
+        if (s.disk) |r| if (!e.remote and r.second_sight.enabledNow()) rows.write.queued(r, e, starts);
         e.used = e.seen.touch(s.clock); // the same state again: no copy
         e.shared = e.shared or shared;
         @import("prompt_cache_decay.zig").kept(s, e, prompt);
