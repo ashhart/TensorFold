@@ -234,7 +234,8 @@ pub fn reap(r: *Rows) void {
         const err: ?anyerror = j.failure orelse if (j.abandoned.load(.acquire)) j.abandon_err orelse error.Cancelled else if (j.generation != w.generation.load(.acquire)) error.Cancelled else null;
         if (err) |e| {
             failed(r, j, e);
-            const disk_ok = e == error.Cancelled or e == error.EntryDropped or e == error.NotWhole;
+            // A job abandoned before publication wrote no file: a cancel, not a full disk, so no brake.
+            const disk_ok = e == error.MissingBlock or e == error.Cancelled or j.abandoned.load(.acquire);
             r.admission.finish(r.dir, j.bytes, disk_ok);
             r.collect();
             continue;

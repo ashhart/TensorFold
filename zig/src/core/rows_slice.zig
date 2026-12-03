@@ -88,6 +88,7 @@ pub fn ensureWorker(r: *Rows) !*io.Worker {
 /// Submit a normal write-behind job with its trailers ready and its file payloads deferred to `gatherSlice`.
 pub fn start(r: *Rows, prepared: *const sync.Job) !void {
     const w = try ensureWorker(r);
+    // A matching name is this entry's own job: keeps dedupe one entry per state, so no queued save is lost.
     if (w.names(prepared.name)) return;
     const e = prepared.entry;
     const metadata = 4 * (3 + e.tokens.len + 2 * e.decode_spans.len + prepared.starts.len);
