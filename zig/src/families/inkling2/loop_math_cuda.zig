@@ -286,7 +286,8 @@ pub fn roundBf16(k: *const Kernels, s: cuda.Stream, in_f32: u64, out_f32: u64, n
 
 test "loop math argument ABI and message role offsets" {
     try std.testing.expectEqual(@as(usize, 112), @sizeOf(ArArgs));
-    try std.testing.expectEqual(@as(usize, 7 * 24 + 8), @sizeOf(GateRolesArgs));
+    try std.testing.expectEqual(@as(usize, 7 * 24 + 16), @sizeOf(GateRolesArgs)); // c, eps, rows, 4 padding bytes
+    try std.testing.expectEqual(@as(usize, 7 * 24 + 8), @offsetOf(GateRolesArgs, "rows"));
     const c = 2304;
     const j = 7;
     const row = 3;
