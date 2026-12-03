@@ -48,8 +48,6 @@ pub const Methods = struct {
         }
     }
 
-
-
     pub fn dispatchRmsNorm1(self: *const Model, enc: *mtl.Encoder, x: BufferRef, weight: BufferRef, out: BufferRef) void {
         const use_sg = (self.c.hidden_size <= 1024);
         enc.setPipeline(if (use_sg) self.p.rms_norm_1_sg else self.p.rms_norm_1_wide);
