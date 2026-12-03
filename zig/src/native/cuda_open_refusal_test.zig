@@ -31,7 +31,7 @@ test "cuda.open refuses each flag a registered family does not serve, with that 
         if (comptime @hasDecl(F, "ranks")) o.tp = F.ranks;
         const f = family_memory.familyOpen(F, o);
         if (!takes(i, o) or try refusals.place(F, a, f) != null) continue;
-        const why = refusals.family(F, f) orelse continue;
+        const why = refusals.backend(o) orelse refusals.family(F, f) orelse continue; // backend-wide refusals come first
         var problem: []const u8 = "";
         try std.testing.expect(try cuda.open(a, std.testing.allocator, std.testing.io, o, &problem) == null);
         try std.testing.expectEqualStrings(why, problem);
