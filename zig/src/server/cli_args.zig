@@ -121,6 +121,7 @@ pub const Args = struct {
     vision_image_tokens_set: bool = false, // --vision-image-tokens given: a family's own default no longer applies
     vision_image_share: api.ImageShare = .request, // --vision-image-share: the request's own count, or the fixed share
     vision_video_tokens: u32 = 16384, // the visual tokens a request's videos share (the processor's max_image_tokens)
+    vision_video_tokens_set: bool = false, // --vision-video-tokens given: a missing video library no longer lowers it
     glp: ?@import("glp_startup.zig").Vec = null, // --glp: the control vector file and the strength in force
     myelin: bool = false, // --myelin: live self-evolving Metal 4 kernel synthesis and hot-swap runtime
     myelin_cache_dir: ?[]const u8 = null, // --myelin-cache-dir: persisted evolved schedule directory
