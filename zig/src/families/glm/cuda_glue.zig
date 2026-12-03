@@ -65,6 +65,8 @@ pub const Kernels = struct {
     hc_finish_f32w: cuda.Function,
     absorb_q: cuda.Function,
     expand_v: cuda.Function,
+    latent_mma_kn: cuda.Function, // glm_glue_num.cuh: absorb_q on tensor cores (prompt chunks)
+    latent_mma_nk: cuda.Function, // and expand_v
     lat_write: cuda.Function,
     lat_write_fp8: cuda.Function,
     index_write: cuda.Function,
@@ -85,6 +87,10 @@ pub const Kernels = struct {
     chunks_32: cuda.Function,
     chunks_16_fp8: cuda.Function,
     chunks_32_fp8: cuda.Function,
+    chunks_16_fused: cuda.Function,
+    chunks_32_fused: cuda.Function,
+    chunks_16_fp8_fused: cuda.Function,
+    chunks_32_fp8_fused: cuda.Function,
     merge: cuda.Function,
     scores: cuda.Function,
 
@@ -97,9 +103,18 @@ pub const Kernels = struct {
         try k.chunks_32.allowDynamicShared(chunksSmem(32));
         try k.chunks_16_fp8.allowDynamicShared(chunksSmem(16));
         try k.chunks_32_fp8.allowDynamicShared(chunksSmem(32));
+        try k.chunks_16_fused.allowDynamicShared(chunksSmem(16));
+        try k.chunks_32_fused.allowDynamicShared(chunksSmem(32));
+        try k.chunks_16_fp8_fused.allowDynamicShared(chunksSmem(16));
+        try k.chunks_32_fp8_fused.allowDynamicShared(chunksSmem(32));
+        try k.latent_mma_kn.allowDynamicShared(latent_mma_smem[0]);
+        try k.latent_mma_nk.allowDynamicShared(latent_mma_smem[1]);
         return k;
     }
 };
+
+/// glm_glue_num.cuh's head-batched prompt GEMMs: dynamic smem their 3 stages need.
+pub const latent_mma_smem = [2]u32{ 3 * (128 * 40 + 32 * 136) * 2, 3 * (128 * 40 + 128 * 40) * 2 };
 
 /// An element-wise kernel's launch: a block of 256 columns, `rows` x the blocks to cover `d`.
 fn rowsLaunch(f: cuda.Function, stream: cuda.Stream, a: *cuda.Args, rows: usize, d: usize) !void {
