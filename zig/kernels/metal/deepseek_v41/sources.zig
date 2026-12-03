@@ -11,6 +11,8 @@ pub const fp8_rows = @embedFile("fp8_rows.metal");
 pub const fp8_tile = @embedFile("fp8_tile.metal");
 /// DeepSeek V4.1 CSA2 attention: window, selected compressed rows and the sink over one shared latent row.
 pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal");
+/// DeepSeek V4.1 CSA2 attention with 1-SG sliding-window and 2-SG short-context decode specialisations.
+pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
 /// DeepSeek V4.1's copy of Kimi's expert plan, chains and combine: the E8M0 scale over its full range.
 pub const experts_kimi = @embedFile("experts_kimi.metal");
 /// DeepSeek V4.1's routed-expert gate/up (clamped SwiGLU, the reference's activation rounding) over the copy.

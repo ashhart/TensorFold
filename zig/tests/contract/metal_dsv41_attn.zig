@@ -13,14 +13,19 @@ const attn = tf.dsv41_metal.attn;
 const D = attn.head_dim;
 const base = "dsv41_attn ";
 
-/// What a registration varies: the output, the launch shape, a planted fault.
-pub const Variant = struct { out: attn.Out = .f32, layout: ref.Layout = .decode, ctl: u8 = 0 };
+/// Which decode specialisation a registration tests: 5-SG full, 1-SG SWA-only, or 2-SG short-context.
+pub const Mode = enum { full, swa, two_sg };
+
+/// What a registration varies: the output, the launch shape, the decode specialisation, a planted fault.
+pub const Variant = struct { out: attn.Out = .f32, layout: ref.Layout = .decode, mode: Mode = .full, ctl: u8 = 0 };
 
 fn sh(rows: usize, heads: usize, k: usize) c.Shape {
     return .{ .rows = rows, .n = heads * D, .k = k };
 }
 
 const decode_served = [_]c.Shape{ sh(8, 8, 16), sh(4, 8, 512), sh(1, 8, 512), sh(2, 8, 0), sh(4, 64, 512), sh(16, 8, 37), sh(32, 8, 512), sh(3, 2, 5), sh(72, 2, 512) };
+const swa_served = [_]c.Shape{ sh(8, 8, 0), sh(4, 8, 0), sh(1, 8, 0), sh(2, 8, 0), sh(4, 64, 0), sh(16, 8, 0), sh(32, 8, 0), sh(3, 2, 0), sh(72, 2, 0) };
+const two_sg_served = [_]c.Shape{ sh(8, 8, 16), sh(4, 8, 128), sh(1, 8, 128), sh(2, 8, 0), sh(4, 64, 128), sh(16, 8, 37), sh(32, 8, 128), sh(3, 2, 5), sh(64, 2, 128) };
 const prompt_served = [_]c.Shape{ sh(8, 4, 16), sh(4, 8, 512), sh(16, 4, 64), sh(17, 2, 0), sh(3, 8, 512), sh(32, 4, 128), sh(2, 2, 512), sh(8192, 2, 32), sh(1, 2, 5) };
 
 pub fn spec(v: Variant, name: []const u8) c.Spec {
@@ -30,7 +35,16 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
         .depth = ref.depth,
         .out = if (v.out == .f32) .f32 else .bf16,
         .tiles = .{ .{ .size = 16 }, .{ .size = 2 * D, .step = 2 * D, .min = 2 * D }, .{ .size = 4, .step = 1, .min = 0 } },
-        .served = if (v.layout == .decode) &decode_served else &prompt_served,
+        .served = if (v.layout == .prompt) &prompt_served else switch (v.mode) {
+            .full => &decode_served,
+            .swa => &swa_served,
+            .two_sg => &two_sg_served,
+        },
+        .replaces = switch (v.mode) {
+            .full => null,
+            .swa => "tf_dsv41_attn_dec_bf16 or _pf_bf16",
+            .two_sg => "tf_dsv41_attn_dec_pf_bf16",
+        },
     };
 }
 
@@ -40,6 +54,7 @@ pub const Proj = struct {
     v: Variant,
     name: []const u8,
     pipes: attn.Pipelines,
+    clean: ?attn.Pipelines = null,
     f: ?ref.Attn = null,
     b: attn.Bind = undefined,
 
@@ -48,15 +63,18 @@ pub const Proj = struct {
         if (v.ctl == 0) {
             p.pipes = try attn.Pipelines.load(device);
         } else {
-            const text = try std.fmt.allocPrint(a, "#define TF_CTL {d}\n{s}", .{ v.ctl, sources.dsv41.csa2_attn });
+            const text = try std.fmt.allocPrint(a, "#define TF_CTL {d}\n{s}", .{ v.ctl, sources.dsv41.csa2_attn_dec });
             defer a.free(text);
             p.pipes = try attn.Pipelines.loadSource(device, text);
+            errdefer p.pipes.deinit();
+            if (v.mode != .full) p.clean = try attn.Pipelines.load(device);
         }
         return p;
     }
 
     pub fn deinit(p: *Proj) void {
         p.drop();
+        if (p.clean) |*cl| cl.deinit();
         p.pipes.deinit();
         p.rig.deinit();
     }
@@ -87,6 +105,8 @@ pub const Proj = struct {
 
     pub fn prepare(p: *Proj, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
         p.drop();
+        if (p.v.mode == .swa and shape.k != 0) return false;
+        if (p.v.mode == .two_sg and (shape.k > attn.short_keys or shape.rows > attn.prefetch_rows)) return false;
         attn.check(.{ .rows = @intCast(shape.rows), .heads = @intCast(shape.n / D), .out = p.v.out }) catch return false;
         var f = ref.Attn.init(p.a, shape, .{ .layout = p.v.layout }) catch return false;
         errdefer f.deinit();
@@ -126,7 +146,11 @@ pub const Proj = struct {
         b.o.off += row * f.heads * D * es;
         var cl = p.call();
         cl.rows = @intCast(n);
-        if (layout == .decode) return attn.encodeDecode(&p.pipes, e, b, cl);
+        if (layout == .decode) return switch (p.v.mode) {
+            .full => attn.encodeDecode(&p.pipes, e, b, cl),
+            .swa => attn.encodeDecodeSwa(&p.pipes, e, b, cl),
+            .two_sg => attn.encodeDecode2Sg(&p.pipes, e, b, cl),
+        };
         return attn.encodePrompt(&p.pipes, e, b, cl);
     }
 
@@ -134,6 +158,20 @@ pub const Proj = struct {
         const pass = p.rig.begin();
         try p.encode(pass.e, 0, p.f.?.rows, p.v.layout);
         try p.rig.finish(pass);
+    }
+
+    /// Clean 5-SG decode baseline bytes on the prepared inputs, for bit-equality against specialised decode kernels.
+    pub fn replaced(p: *Proj) ![]const u8 {
+        const len = p.f.?.outputs() * c.size(spec(p.v, p.name).out);
+        const out = try p.rig.scratch(len);
+        @memset(p.rig.bytes(out, len), 0xff);
+        var b = p.b;
+        b.o = at(out);
+        const pl = if (p.clean) |*cl| cl else &p.pipes;
+        const pass = p.rig.begin();
+        try attn.encodeDecode(pl, pass.e, b, p.call());
+        try p.rig.finish(pass);
+        return p.rig.bytes(out, len);
     }
 
     pub fn count(p: *Proj) usize {
@@ -160,12 +198,22 @@ pub const Suite = struct {
     const list = [_]struct { v: Variant, name: []const u8 }{
         .{ .v = .{}, .name = base ++ "decode f32" },
         .{ .v = .{ .out = .bf16 }, .name = base ++ "decode bf16" },
+        .{ .v = .{ .out = .bf16, .mode = .swa }, .name = base ++ "decode swa bf16" },
+        .{ .v = .{ .out = .bf16, .mode = .two_sg }, .name = base ++ "decode 2sg bf16" },
         .{ .v = .{ .layout = .prompt }, .name = base ++ "prompt f32" },
         .{ .v = .{ .layout = .prompt, .out = .bf16 }, .name = base ++ "prompt bf16" },
         .{ .v = .{ .ctl = 1 }, .name = base ++ "control: NaN scores dropped" },
         .{ .v = .{ .ctl = 2 }, .name = base ++ "control: the last selected row dropped" },
         .{ .v = .{ .ctl = 3 }, .name = base ++ "control: scores summed in fp16" },
         .{ .v = .{ .ctl = 4 }, .name = base ++ "control: writes past its output" },
+        .{ .v = .{ .out = .bf16, .mode = .swa, .ctl = 1 }, .name = base ++ "decode swa control: NaN scores dropped" },
+        .{ .v = .{ .out = .bf16, .mode = .swa, .ctl = 2 }, .name = base ++ "decode swa control: the last window key dropped" },
+        .{ .v = .{ .out = .bf16, .mode = .swa, .ctl = 3 }, .name = base ++ "decode swa control: scores summed in fp16" },
+        .{ .v = .{ .out = .bf16, .mode = .swa, .ctl = 4 }, .name = base ++ "decode swa control: writes past its output" },
+        .{ .v = .{ .out = .bf16, .mode = .two_sg, .ctl = 1 }, .name = base ++ "decode 2sg control: NaN scores dropped" },
+        .{ .v = .{ .out = .bf16, .mode = .two_sg, .ctl = 2 }, .name = base ++ "decode 2sg control: the last selected row dropped" },
+        .{ .v = .{ .out = .bf16, .mode = .two_sg, .ctl = 3 }, .name = base ++ "decode 2sg control: scores summed in fp16" },
+        .{ .v = .{ .out = .bf16, .mode = .two_sg, .ctl = 4 }, .name = base ++ "decode 2sg control: writes past its output" },
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
@@ -326,6 +374,31 @@ pub const Suite = struct {
             const us = best / 1000.0;
             std.debug.print("TIME {s}{s}: {d} rows, 64 heads, 512 selected, window 128: {d:.1} us a launch, {d:.2} us a row\n", .{ base, @tagName(p.v.layout), rows, us, us / @as(f64, @floatFromInt(rows)) });
         }
+        for ([_]struct { label: []const u8, mode: Mode, k: usize }{
+            .{ .label = "decode (k=0)", .mode = .full, .k = 0 },
+            .{ .label = "decode swa", .mode = .swa, .k = 0 },
+            .{ .label = "decode (k=128)", .mode = .full, .k = 128 },
+            .{ .label = "decode 2sg", .mode = .two_sg, .k = 128 },
+        }) |case| for ([_]usize{ 1, 4, 16, 32 }) |rows| {
+            var p = try Proj.init(s.a, s.device, s.queue, .{ .out = .bf16, .layout = .decode, .mode = case.mode }, "timing");
+            defer p.deinit();
+            var f = try ref.Attn.init(s.a, sh(rows, 64, case.k), .{ .layout = .decode, .comp_rows = 4096, .timing = true });
+            errdefer f.deinit();
+            try f.fill(.random, 7);
+            p.f = f;
+            try p.upload(&f);
+            var best: f64 = std.math.inf(f64);
+            for (0..7) |_| {
+                const t0 = std.Io.Clock.awake.now(io);
+                const pass = p.rig.begin();
+                for (0..32) |_| try p.encode(pass.e, 0, rows, .decode);
+                try p.rig.finish(pass);
+                const ns: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
+                best = @min(best, ns / 32.0);
+            }
+            const us = best / 1000.0;
+            std.debug.print("TIME {s}{s}: {d} rows, 64 heads, {d} selected, window 128: {d:.1} us a launch, {d:.2} us a row\n", .{ base, case.label, rows, case.k, us, us / @as(f64, @floatFromInt(rows)) });
+        };
     }
 };
 

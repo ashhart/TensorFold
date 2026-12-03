@@ -154,6 +154,12 @@ pub const Attn = struct {
             f.comp[i * D + 7 + 2 * i] = c.toBf16(v);
             f.idx[(i + 1) * attn.max_selected] = @intCast(i);
         };
+        if (f.ncomp == 0 and f.rows > 1) {
+            const m = f.meta[1];
+            const lo = @max(0, m.pos - (attn.window - 1));
+            const slot: usize = @intCast(if (m.wbase < 0) m.wofs + (lo & 127) else m.wofs + lo - m.wbase);
+            f.win[slot * D + 7] = c.toBf16(nan);
+        }
         if (f.rows > 4) {
             const m = f.meta[4];
             const slot: usize = @intCast(if (m.wbase < 0) m.wofs + (m.pos & 127) else m.wofs + m.pos - m.wbase);

@@ -6,6 +6,7 @@ const sources = @import("kernel_sources");
 pub const head_dim = 512;
 pub const window = 128;
 pub const max_selected = 512;
+pub const short_keys = 128;
 pub const rope_dims = 64;
 /// Heads a simdgroup carries (decode, prompt), and the groups of the two launch shapes.
 pub const heads_per_sg = 1;
@@ -28,6 +29,8 @@ const pf_names = [_][:0]const u8{ "tf_dsv41_attn_dec_pf_f32", "tf_dsv41_attn_dec
 pub const prefetch_rows = 64;
 const pre_names = [_][:0]const u8{ "tf_dsv41_attn_pre_f32", "tf_dsv41_attn_pre_bf16" };
 const seg_names = [_][:0]const u8{ "tf_dsv41_attn_dec_segs_bf16", "tf_dsv41_attn_dec_segs_pf_bf16" };
+const swa_names = [_][:0]const u8{ "tf_dsv41_attn_dec_swa_bf16", "tf_dsv41_attn_dec_swa_pf_bf16" };
+const seg_swa_names = [_][:0]const u8{ "tf_dsv41_attn_dec_segs_swa_bf16", "tf_dsv41_attn_dec_segs_swa_pf_bf16" };
 
 pub const Pipelines = struct {
     dec: [2]mtl.Pipeline,
@@ -35,9 +38,15 @@ pub const Pipelines = struct {
     pre: [2]mtl.Pipeline,
     /// bf16 decode rows of several slots (segs.zig's table): without and with the key prefetch
     segs: [2]mtl.Pipeline,
+    /// Sliding-window-only bf16 decode (one simdgroup, no threadgroup memory): without and with key prefetch.
+    swa: [2]mtl.Pipeline,
+    segs_swa: [2]mtl.Pipeline,
+    /// Short-context compressed-KV bf16 decode (at most 128 selected keys, two simdgroups, key prefetch).
+    dec_2sg: mtl.Pipeline,
+    segs_2sg: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
-        return loadSource(device, sources.dsv41.csa2_attn);
+        return loadSource(device, sources.dsv41.csa2_attn_dec);
     }
 
     /// The same kernels from other text: the contract's planted controls prefix a TF_CTL define.
@@ -49,6 +58,10 @@ pub const Pipelines = struct {
         for (pf_names, 0..) |name, i| p.pf[i] = try mtl.Pipeline.init(device, lib, name, false);
         for (pre_names, 0..) |name, i| p.pre[i] = try mtl.Pipeline.init(device, lib, name, false);
         for (seg_names, 0..) |name, i| p.segs[i] = try mtl.Pipeline.init(device, lib, name, false);
+        for (swa_names, 0..) |name, i| p.swa[i] = try mtl.Pipeline.init(device, lib, name, false);
+        for (seg_swa_names, 0..) |name, i| p.segs_swa[i] = try mtl.Pipeline.init(device, lib, name, false);
+        p.dec_2sg = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_2sg_pf_bf16", false);
+        p.segs_2sg = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_segs_2sg_pf_bf16", false);
         return p;
     }
 
@@ -57,6 +70,10 @@ pub const Pipelines = struct {
         for (p.pf) |x| x.deinit();
         for (p.pre) |x| x.deinit();
         for (p.segs) |x| x.deinit();
+        for (p.swa) |x| x.deinit();
+        for (p.segs_swa) |x| x.deinit();
+        p.dec_2sg.deinit();
+        p.segs_2sg.deinit();
     }
 };
 
@@ -91,6 +108,40 @@ pub fn encodeDecodeAs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Ca
     e.dispatchGroups(mtl.Size.of(c.rows, c.heads / heads_per_sg, 1), mtl.Size.of(32 * chunks, 1, 1));
 }
 
+/// Sliding-window-only decode (no compressed rows): one simdgroup per head for bf16 outputs.
+pub fn encodeDecodeSwa(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call) !void {
+    return encodeDecodeSwaAs(p, e, b, c, c.rows <= prefetch_rows);
+}
+
+/// `encodeDecodeSwa` with the key prefetch chosen by the caller.
+pub fn encodeDecodeSwaAs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, prefetch: bool) !void {
+    try check(c);
+    if (c.out != .bf16) return encodeDecodeAs(p, e, b, c, prefetch);
+    e.setPipeline(p.swa[@intFromBool(prefetch)]);
+    bind(e, b, c);
+    e.dispatchGroups(mtl.Size.of(c.rows, c.heads / heads_per_sg, 1), mtl.Size.of(32, 1, 1));
+}
+
+/// Short-context compressed-KV bf16 decode (at most 128 selected keys): two simdgroups with key prefetch.
+pub fn encodeDecode2Sg(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call) !void {
+    try check(c);
+    if (c.out != .bf16) return error.BadAttnShape;
+    e.setPipeline(p.dec_2sg);
+    bind(e, b, c);
+    e.dispatchGroups(mtl.Size.of(c.rows, c.heads / heads_per_sg, 1), mtl.Size.of(64, 1, 1));
+}
+
+/// Compressed-KV decode: 1-SG SWA at zero keys, 2-SG at most 128 keys with prefetch, else 5-SG.
+pub fn encodeDecodeComp(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, max_keys: u32) !void {
+    try check(c);
+    const prefetch = c.rows <= prefetch_rows;
+    if (c.out == .bf16) {
+        if (max_keys == 0) return encodeDecodeSwaAs(p, e, b, c, prefetch);
+        if (prefetch and max_keys <= short_keys) return encodeDecode2Sg(p, e, b, c);
+    }
+    return encodeDecodeAs(p, e, b, c, prefetch);
+}
+
 /// Decode rows of several slots, bf16 out: row r over its slot's window and compressed rows (`segs`, `slots` [rows]).
 pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, segs: Ref, slots: Ref, c: Call, prefetch: bool) !void {
     try check(c);
@@ -100,6 +151,37 @@ pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, seg
     e.setBuffer(segs.buf, segs.off, 9);
     e.setBuffer(slots.buf, slots.off, 10);
     e.dispatchGroups(mtl.Size.of(c.rows, c.heads / heads_per_sg, 1), mtl.Size.of(32 * chunks, 1, 1));
+}
+
+/// Sliding-window-only decode of several slots, bf16 out: one simdgroup per head.
+pub fn encodeDecodeSegsSwa(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, segs: Ref, slots: Ref, c: Call, prefetch: bool) !void {
+    try check(c);
+    if (c.out != .bf16) return error.BadAttnShape;
+    e.setPipeline(p.segs_swa[@intFromBool(prefetch)]);
+    bind(e, b, c);
+    e.setBuffer(segs.buf, segs.off, 9);
+    e.setBuffer(slots.buf, slots.off, 10);
+    e.dispatchGroups(mtl.Size.of(c.rows, c.heads / heads_per_sg, 1), mtl.Size.of(32, 1, 1));
+}
+
+/// Short-context compressed-KV decode of several slots, bf16 out (at most 128 selected keys): two simdgroups.
+pub fn encodeDecodeSegs2Sg(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, segs: Ref, slots: Ref, c: Call) !void {
+    try check(c);
+    if (c.out != .bf16) return error.BadAttnShape;
+    e.setPipeline(p.segs_2sg);
+    bind(e, b, c);
+    e.setBuffer(segs.buf, segs.off, 9);
+    e.setBuffer(slots.buf, slots.off, 10);
+    e.dispatchGroups(mtl.Size.of(c.rows, c.heads / heads_per_sg, 1), mtl.Size.of(64, 1, 1));
+}
+
+/// Multi-slot compressed-KV decode: 1-SG SWA at zero keys, 2-SG at most 128 keys with prefetch, else 5-SG.
+pub fn encodeDecodeSegsComp(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, segs: Ref, slots: Ref, c: Call, prefetch: bool, max_keys: u32) !void {
+    try check(c);
+    if (c.out != .bf16) return error.BadAttnShape;
+    if (max_keys == 0) return encodeDecodeSegsSwa(p, e, b, segs, slots, c, prefetch);
+    if (prefetch and max_keys <= short_keys) return encodeDecodeSegs2Sg(p, e, b, segs, slots, c);
+    return encodeDecodeSegs(p, e, b, segs, slots, c, prefetch);
 }
 
 /// Prompt rows: consecutive positions of one stream over a linear window buffer (`wbase` >= 0); bits equal decode's.
