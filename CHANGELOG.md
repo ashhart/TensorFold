@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Team Drift step 1: hand a kept prompt state to another session of the same model (#2349) (#5729). Thanks to @ThinkOffApp.
+
 - Inkling 2 on CUDA reports no structured-output support and refuses a named or `required` `tool_choice` with a 400 before any prompt work, instead of a late 500 (#6132).
 
 - Build: share one compiled test binary across filtered host test steps on the same unfiltered root module, removing 297 redundant compiles (#6184)
