@@ -37,6 +37,7 @@ test "wide round walk: a 32-row shared round passes every row limit on the way, 
     var a4: cuda.qlinear.Affine4Kernels = undefined;
     a4.pdl = true;
     a4.wide_verify = false;
+    a4.volta = null;
     try std.testing.expect(rows <= a4.verifyRows());
     try std.testing.expect(rows > cuda.qlinear.Affine4Kernels.max_rows); // and the swap is what those rows take
     // the routed plan stages the round's rows, the shared expert's plan holds them in 16-row items
