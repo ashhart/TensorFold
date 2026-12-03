@@ -13,9 +13,9 @@ pub fn admits(capability: u32, override: bool) bool {
     return capability == qualified or override;
 }
 
-/// Refuses an EXL3 pack on an unqualified device before any weight loads.
-pub fn check(driver: *const cuda.Driver) !void {
-    const capability = try driver.capability(0);
+/// Refuses an EXL3 pack on an unqualified device before any weight loads: the device of the context the server chose.
+pub fn check(ctx: *const cuda.Context) !void {
+    const capability = try ctx.capability();
     // the rule's only word is `unqualified`, so a value that parses at all is the override
     if (admits(capability, (try @import("sys").environment.read(?u8, "TF_FLASHNEXT_EXL3_ARCH", null)) != null)) return;
     std.log.err(message, .{capability});

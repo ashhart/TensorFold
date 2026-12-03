@@ -37,7 +37,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     // the decode graph captures each layer's collectives; the dense split adds its own until a later stage qualifies it
     if (@import("cuda_round_graph.zig").enabled() and try @import("cuda_dense_split.zig").appliesDir(gpa, io, dir, o.tp)) return error.DecodeGraphWithDenseSplit;
     // sm_120 only: refused before any weight loads
-    if (mode == .exl3) try @import("exl3/model/cuda_exl3_arch.zig").check(ctx.d);
+    if (mode == .exl3) try @import("exl3/model/cuda_exl3_arch.zig").check(ctx);
     try @import("exl3/kv/cuda_exl3_kv.zig").refuseSolo(mode == .exl3, (try @import("sys").environment.read(?usize, "TF_FLASHNEXT_CHUNK_SOLO", null)) != null);
     if (o.slide and (mode != .affine or o.tp != 1)) return error.UnsupportedLearningFormat;
     if (o.slide and captured != null) return error.TrainingOnCapturedGlue;
