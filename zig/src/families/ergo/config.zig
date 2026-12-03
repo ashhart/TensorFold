@@ -120,7 +120,7 @@ pub const Config = struct {
         cfg.sliding_window = try Required.integer(o, "local_attention_window", 1);
         cfg.local_layer_period = try Required.integer(o, "global_attention_every_n_layers", 1);
         cfg.rope_theta = try Required.number(o, "rope_theta");
-        cfg.global_attention_scale = try Required.number(o, "global_attention_scale");
+        cfg.global_attention_scale = try Required.scale(o, "global_attention_scale");
         cfg.rms_norm_eps = try Required.number(o, "rms_norm_eps");
         cfg.dense_intermediate_size = try Required.integer(o, "first_dense_intermediate_size", 1);
         cfg.num_experts = try Required.integer(o, "num_experts", 1);
@@ -146,6 +146,11 @@ const Required = struct {
         var problem: fields.Problem = .{};
         const reader: fields.Reader = .{ .object = o, .source = "config.json Ergo", .problem = &problem };
         return reader.requiredInt(u32, key, .{ .min = min, .max = std.math.maxInt(u32) }) catch bad(key);
+    }
+    /// A present scale; the published configs write null, which is no extra scale (1.0), as mlx_tf reads it.
+    fn scale(o: std.json.ObjectMap, comptime key: []const u8) Fault!f32 {
+        if (o.get(key)) |v| if (v == .null) return 1.0;
+        return number(o, key);
     }
     fn number(o: std.json.ObjectMap, comptime key: []const u8) Fault!f32 {
         var problem: fields.Problem = .{};

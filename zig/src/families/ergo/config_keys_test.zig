@@ -96,6 +96,7 @@ test "Ergo family config: every required published field rejects absence null an
     const a = std.testing.allocator;
     for (required) |key| {
         for ([_]?std.json.Value{ null, .null, .{ .string = "wrong type" } }) |value| {
+            if (std.mem.eql(u8, key, "global_attention_scale") and value != null and value.? == .null) continue; // below
             const malformed: ?std.json.Value = if (std.mem.eql(u8, key, "model_type") and value != null and value.? == .string) .{ .integer = 7 } else value;
             const json = try changed(key, malformed);
             defer a.free(json);
@@ -179,4 +180,12 @@ test "Ergo config: JSON parsing enforces expert and layer bounds by name" {
             try refused(oversized, limit[0]);
         }
     }
+}
+
+test "Ergo family config: a null global_attention_scale, as the published configs write it, is no extra scale (1.0)" {
+    const a = std.testing.allocator;
+    const json = try changed("global_attention_scale", .null);
+    defer a.free(json);
+    const cfg = try Config.parse(a, json);
+    try std.testing.expectEqual(@as(f32, 1.0), cfg.global_attention_scale);
 }
