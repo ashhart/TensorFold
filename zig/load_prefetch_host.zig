@@ -316,3 +316,36 @@ test "load prefetch: chunk edges read every byte once with several readers" {
     try t.expectEqual(@as(usize, size), try file.readPositionalAll(t.io, after, 0));
     try t.expectEqualSlices(u8, bytes, after);
 }
+
+/// A header-only checkpoint whose expert down trellis is empty yet 2^63 wide: shape [0, 0, 2^63] at offsets [0, 0].
+fn wideTrellis() !void {
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const name = "model.language_model.layers.1.mlp.experts.0.down_proj.trellis";
+    const header = "{\"" ++ name ++ "\":{\"dtype\":\"I16\",\"shape\":[0,0,9223372036854775808],\"data_offsets\":[0,0]}}";
+    var bytes: [8 + header.len]u8 = undefined;
+    std.mem.writeInt(u64, bytes[0..8], header.len, .little);
+    @memcpy(bytes[8..], header);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = &bytes });
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(dir);
+    var ck = try core.Checkpoint.openModel(a, t.io, dir);
+    defer ck.close();
+    // the parser takes it (it holds no bytes); the loader's ranges refuse it by name before any product
+    const file = &ck.files.items[0];
+    const entry = file.names.get(name).?;
+    var out: std.ArrayList([2]u64) = .empty;
+    defer out.deinit(a);
+    try t.expectError(error.Exl3ShapeOverflow, core.exl3_load.keptRanges(16, 32, name, entry, file.data + entry.begin, a, &out));
+    try t.expectEqual(@as(usize, 0), out.items.len);
+    // GLM's read-ahead for the layer: the refused entry stays whole, which is no bytes, and nothing is read
+    var reading = try @import("src/families/glm/cuda_load_prefetch.zig").begin(&ck, "model.language_model.", 1, 3, .{ .lo = 16, .hi = 32 });
+    defer reading.deinit();
+    try t.expectEqual(@as(u64, 0), try reading.check());
+}
+
+// In a child: if the ranges multiplied the width unchecked, a safe build panics and only this test fails
+test "load prefetch: GLM's EXL3 ranges refuse a header-only trellis 2^63 wide by name, not past 2^64" {
+    try t.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(wideTrellis, .{}));
+}
