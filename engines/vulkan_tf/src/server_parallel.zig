@@ -5,6 +5,7 @@ const appendJsonEscaped = @import("server_request.zig").appendJsonEscaped;
 const batch_mod = @import("batch.zig");
 const getJsonBool = @import("server_request.zig").getJsonBool;
 const getJsonF32 = @import("server_request.zig").getJsonF32;
+const getJsonU32 = @import("server_request.zig").getJsonU32;
 const getJsonUsize = @import("server_request.zig").getJsonUsize;
 const net = @import("server_net.zig").net;
 const os = @import("os.zig");
@@ -26,7 +27,7 @@ pub const Methods = struct {
         }
         const obj = parsed.value.object;
         const stream = getJsonBool(obj, "stream", false);
-        const def_max_tokens: u32 = @intCast(getJsonUsize(obj, "max_tokens", 128));
+        const def_max_tokens: u32 = getJsonU32(obj, "max_tokens", 128);
         const def_temp: f32 = getJsonF32(obj, "temperature", 0.0);
         const seed: u64 = @intCast(getJsonUsize(obj, "seed", 42));
 
@@ -74,7 +75,7 @@ pub const Methods = struct {
                     const dv = so.get("delta") orelse so.get("prompt");
                     const ds = if (dv != null and dv.? == .string) dv.?.string else "";
                     try raw_deltas.append(self.a, ds);
-                    try stream_max.append(self.a, @intCast(getJsonUsize(so, "max_tokens", def_max_tokens)));
+                    try stream_max.append(self.a, getJsonU32(so, "max_tokens", def_max_tokens));
                     try stream_temp.append(self.a, getJsonF32(so, "temperature", def_temp));
                 }
             }
@@ -108,7 +109,7 @@ pub const Methods = struct {
             if (mv == .array) {
                 for (0..@min(mv.array.items.len, n_streams)) |i| {
                     if (mv.array.items[i] == .integer and mv.array.items[i].integer >= 0) {
-                        stream_max.items[i] = @intCast(mv.array.items[i].integer);
+                        stream_max.items[i] = std.math.cast(u32, mv.array.items[i].integer) orelse continue;
                     }
                 }
             }
