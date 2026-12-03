@@ -300,7 +300,7 @@ fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
 fn skip(r: *Rows, name: chain.Name, at: u32, err: anyerror) void {
     r.counts.skipped += 1;
     r.failures.add(.{ .id = r.next_job, .generation = if (r.worker) |w| w.generation.load(.acquire) else 0, .name = name, .at = at, .err = err });
-    pc.note("imprint: saving {d} tokens skipped ({s})", .{ at, @errorName(err) });
+    pc.note("imprint: saving {d} tokens skipped ({f})", .{ at, r.over.why(err) });
 }
 
 fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {

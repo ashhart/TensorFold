@@ -71,7 +71,7 @@ pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
 
 fn refusedQueue(r: *Rows, at: u32, err: anyerror) void {
     r.counts.skipped += 1;
-    pc.note("imprint: saving {d} tokens skipped ({s})", .{ at, @errorName(err) });
+    pc.note("imprint: saving {d} tokens skipped ({f})", .{ at, r.over.why(err) });
 }
 
 /// An entry leaving the RAM store leaves the queue, and its write is given up if under way.
@@ -153,7 +153,7 @@ fn begin(r: *Rows, q: Queued) bool {
     r.job = j;
     admit(r, j) catch |err| {
         r.counts.skipped += 1;
-        pc.note("imprint: {d} tokens stay in RAM only ({s})", .{ j.entry.at, @errorName(err) });
+        pc.note("imprint: {d} tokens stay in RAM only ({f})", .{ j.entry.at, r.over.why(err) });
         abort(r, j);
         return false;
     };

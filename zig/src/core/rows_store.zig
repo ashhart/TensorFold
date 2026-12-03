@@ -108,6 +108,7 @@ pub const Rows = struct {
     read_rate: f64 = 2e9, // bytes a second, measured as states are read
     prefill_rate: f64 = 0, // the family's prompt tokens a second (0: none measured yet)
     counts: Counts = .{},
+    over: @import("rows_over.zig").Over = .{}, // why the last save found no room under the cap
     turn: u64 = 0, // bytes written since the last report line
     verify: bool = false, // TF_IMPRINT_VERIFY=1: each state written is read back and compared with the RAM state
     spill: Spill = .off,
@@ -306,7 +307,9 @@ pub const Rows = struct {
 
     /// Room for `bytes` more under the cap: other identities first (least recently opened), then this one's by value.
     pub fn room(r: *Rows, bytes: u64) bool {
-        const others = dirs.totalOthers(r.root, r.dir) catch return false;
+        var bad: ?u64 = null;
+        const others = r.over.total(dirs.sizeOthers(r.root, r.dir, &bad), &bad) orelse return false;
+        r.over = .weigh(others, r.held(), bytes, r.cap);
         var over = (others + r.held() + bytes) -| r.cap;
         if (over == 0) return true;
         const Old = struct { id: u64, used: u64 };
@@ -324,13 +327,13 @@ pub const Rows = struct {
         }.older);
         for (olds.items) |o| {
             if (over == 0) break;
-            const b = dirs.otherBytes(r.root, r.dir, o.id) catch continue;
+            const b = r.over.step(u64, dirs.otherBytes(r.root, r.dir, o.id), o.id) orelse continue;
             write.fence(r);
-            dirs.removeOther(r.root, r.dir, o.id) catch continue;
+            r.over.step(void, dirs.removeOther(r.root, r.dir, o.id), o.id) orelse continue;
             over -|= b;
         }
         while (over > 0) {
-            const i = r.victim() orelse return false;
+            const i = r.victim() orelse return r.over.none();
             const before = r.held();
             r.remove(i);
             over -|= before - r.held();
