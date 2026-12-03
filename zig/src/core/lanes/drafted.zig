@@ -52,47 +52,38 @@ pub const Drafted = struct {
     }
 
     const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .probabilities = probabilities, .tree = tree, .release = release };
-    const planned_vtable: be.Backend.VTable = blk: {
-        var v = legacy_vtable;
-        v.proposal_draft = draft;
-        v.clear_proposals = clearProposals;
-        break :blk v;
-    };
-    /// The same over a target that steps its prompt passes and reports their fill: the host interleaves them.
-    const stepped_legacy: be.Backend.VTable = blk: {
-        var v = legacy_vtable;
-        v.prefill_step = prefillStep;
-        v.reports_fill = true;
-        break :blk v;
-    };
-    const stepped_planned: be.Backend.VTable = blk: {
-        var v = planned_vtable;
-        v.prefill_step = prefillStep;
-        v.reports_fill = true;
-        break :blk v;
-    };
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows) };
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null) };
     }
 
-    const cancellable: [4]be.Backend.VTable = blk: {
-        var tables = [_]be.Backend.VTable{ legacy_vtable, planned_vtable, stepped_legacy, stepped_planned };
-        for (&tables) |*v| v.cancel_prefill = cancelPrefill;
-        break :blk tables;
+    /// One target shape's vtable; first_masked only where the target has one (null stays null: no false grammar offer).
+    fn table(comptime planned: bool, comptime steps: bool, comptime cancels: bool, comptime rows: bool, comptime masks: bool) be.Backend.VTable {
+        var v = legacy_vtable;
+        if (planned) {
+            v.proposal_draft = draft;
+            v.clear_proposals = clearProposals;
+        }
+        if (steps) {
+            v.prefill_step = prefillStep;
+            v.reports_fill = true;
+        }
+        if (cancels) v.cancel_prefill = cancelPrefill;
+        if (rows) v.first_row = firstRow;
+        if (!masks) v.first_masked = null;
+        return v;
+    }
+
+    const tables: [32]be.Backend.VTable = blk: {
+        var out: [32]be.Backend.VTable = undefined;
+        for (&out, 0..) |*v, i| v.* = table(i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0, i & 16 != 0);
+        break :blk out;
     };
 
-    const row_tables: [8]be.Backend.VTable = blk: {
-        var tables = [_]be.Backend.VTable{ legacy_vtable, planned_vtable, stepped_legacy, stepped_planned, cancellable[0], cancellable[1], cancellable[2], cancellable[3] };
-        for (&tables) |*v| v.first_row = firstRow;
-        break :blk tables;
-    };
-
-    fn vtableFor(planned: bool, steps: bool, cancels: bool, rows: bool) *const be.Backend.VTable {
-        if (rows) return &row_tables[@as(usize, @intFromBool(cancels)) * 4 + @as(usize, @intFromBool(steps)) * 2 + @intFromBool(planned)];
-        if (cancels) return &cancellable[@as(usize, @intFromBool(steps)) * 2 + @intFromBool(planned)];
-        if (steps) return if (planned) &stepped_planned else &stepped_legacy;
-        return if (planned) &planned_vtable else &legacy_vtable;
+    fn vtableFor(planned: bool, steps: bool, cancels: bool, rows: bool, masks: bool) *const be.Backend.VTable {
+        const i = @as(usize, @intFromBool(planned)) | @as(usize, @intFromBool(steps)) << 1 | @as(usize, @intFromBool(cancels)) << 2 |
+            @as(usize, @intFromBool(rows)) << 3 | @as(usize, @intFromBool(masks)) << 4;
+        return &tables[i];
     }
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) anyerror!void {
