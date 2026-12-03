@@ -305,8 +305,8 @@ as transformers 5.19's `Glm5NextProcessor` prepares them:
 - **Frame pairs:** each pair of frames is one image to the tower.
 - **Prompt:** the template's `<|begin_of_video|><|video|><|end_of_video|>` holds one
   `<|begin_of_image|>…<|end_of_image|>T.T seconds` block a pair.
-- **Budget:** a request's videos share `--vision-video-tokens` visual tokens (default 16,384; the processor's
-  `max_image_tokens`). The frames are sized under it and resized with torch's antialiased uint8 bicubic.
+- **Budget:** a request's videos share `--vision-video-tokens` visual tokens (default 16,384, the processor's
+  `max_image_tokens`; 64 when no video library loads). The frames are sized under it and resized with torch's antialiased uint8 bicubic.
   `--max-frames N` caps the frames a video is sampled to, from 1 through 8,190; without it the engine samples at
   most 256.
 
