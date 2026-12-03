@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini EXL3 on M5 Metal: with the default fast profile, prompts over 256 rows on checkpoints with 4-bit (K=4) expert layers give the right tokens again — the 2D-tiled and SLC prefill read K=4 trellis words on 8-bit instead of 16-bit boundaries and corrupted every reply (#6113, fixes #6112).
+
 - DeepSeek V4.1: a host check for the R5-A loop adapter's sidecar (manifest, payloads, TP partition and resident memory at depths one and two) (#6170, carries #6149). Thanks to @francip.
 
 - CI: skip Zig builds for non-Zig CI workflows and standalone Python tool PRs (#6169)
