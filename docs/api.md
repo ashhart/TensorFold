@@ -703,7 +703,7 @@ generates nothing: `text` is the prompt alone, `finish_reason` is `length` and `
 request, a body with `messages` and other engines return HTTP 400 naming `echo`; chat routes ignore the field.
 
 Every native server reads MCDMA's `kv_transfer_params.mcdma_handoff` (`id`, 32 hex digits, and `export_from`, 0)
-on `/v1/completions` and `/v1/chat/completions`. A server started with `--mcdma-produce` exports that prompt's state;
+on `/v1/completions` and `/v1/chat/completions`. A handoff refuses an explicit effective reply limit above 1 (`max_tokens` takes precedence over `max_completion_tokens`); an omitted limit uses the one-token export default. A server started with `--mcdma-produce` exports that prompt's state;
 any other server, a malformed object, or a nonzero `export_from` gets HTTP 400 naming the field.
 `ignore_eos: true` keeps user-supplied `stop` strings active, including when a stop string spans streamed chunks.
 Both backends reject a non-boolean `ignore_eos` or a malformed `stop` with HTTP 400 before a stream opens.

@@ -168,6 +168,7 @@ test {
     _ = @import("images.zig");
     _ = @import("audio.zig");
     _ = @import("images_video_marker_test.zig");
+    _ = @import("handoff_param.zig");
     _ = @import("chat_ocr_test.zig");
     _ = @import("memory_off_test.zig");
     _ = @import("slide_memory_honest_test.zig");
