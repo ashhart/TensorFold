@@ -127,6 +127,7 @@ pub const Conn = struct {
 
     /// Waits up to `wait` ms for input; with no request in progress it wakes each second to ask ``shed``.
     fn awaitInput(c: *Conn, wait: i32) IoError!void {
+        if (c.fd < 0) return error.Closed;
         var fds = [_]posix.pollfd{.{ .fd = c.fd, .events = posix.POLL.IN, .revents = 0 }};
         var left = wait;
         while (true) {

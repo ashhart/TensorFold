@@ -43,6 +43,8 @@ const heavy_b = [_][]const u8{
     "test-host-ci-linux-hip",
     "check-drama-cuda-host",
     "check-glm-gather-gpu-host",
+    "test-glm-index-emulate",
+    "test-glm-rev25-host",
 };
 
 pub fn wire(b: *std.Build, target: std.Build.ResolvedTarget) void {
@@ -56,6 +58,11 @@ pub fn wire(b: *std.Build, target: std.Build.ResolvedTarget) void {
     all.dependOn(shard_a);
     all.dependOn(shard_b);
 
+    var reach_a: Set = .empty;
+    var reach_b: Set = .empty;
+    for (heavy_a) |name| if (b.top_level_steps.get(name)) |top| collect(b.allocator, &top.step, &reach_a);
+    for (heavy_b) |name| if (b.top_level_steps.get(name)) |top| collect(b.allocator, &top.step, &reach_b);
+
     var rejected: std.ArrayList(*Step) = .empty;
     for (b.top_level_steps.values()) |top| {
         const name = top.step.name;
@@ -63,7 +70,7 @@ pub fn wire(b: *std.Build, target: std.Build.ResolvedTarget) void {
         if (step == all or step == shard_a or step == shard_b or !isCheck(name) or exclusion(name) != null) continue;
         if (step.dependencies.items.len == 0)
             reject(b, &rejected, b.fmt("test-host: named check {s} has no build steps", .{name}));
-        if (shardFor(name) == 0) shard_a.dependOn(step) else shard_b.dependOn(step);
+        if (shardForStep(step, name, &reach_a, &reach_b) == 0) shard_a.dependOn(step) else shard_b.dependOn(step);
     }
 
     // Read the shards back instead of trusting the loop: a doubled name must fail before CI runs it twice.
@@ -111,6 +118,16 @@ fn isCheck(name: []const u8) bool {
 fn exclusion(name: []const u8) ?Exclusion {
     for (exclusions) |entry| if (std.mem.eql(u8, name, entry.name)) return entry;
     return null;
+}
+
+fn shardForStep(step: *Step, name: []const u8, reach_a: *const Set, reach_b: *const Set) u1 {
+    for (heavy_a) |heavy| if (std.mem.eql(u8, name, heavy)) return 0;
+    for (heavy_b) |heavy| if (std.mem.eql(u8, name, heavy)) return 1;
+    const in_a = reach_a.contains(step);
+    const in_b = reach_b.contains(step);
+    if (in_a and !in_b) return 0;
+    if (in_b and !in_a) return 1;
+    return shardFor(name);
 }
 
 fn shardFor(name: []const u8) u1 {
