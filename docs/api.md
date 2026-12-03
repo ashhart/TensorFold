@@ -1500,6 +1500,14 @@ for this reply, and `kept_remote_cache_tokens` when it was a kept copy. A server
 top-level `cortheon` object summarizing the turn for requests Cortheon runs ([Cortheon](cortheon.md)). These ride on
 the whole reply and the streamed finish event alike.
 
+In a 3 December 2026 file-handoff check with Qwen3.8-27B-MLX-4bit (revision `70ae7fac`, 4608 prompt tokens,
+exported at token 4096), the Metal-to-Metal control gave bit-equal logits over 32 teacher-forced steps and the same
+128 free-running tokens. With the same model files on both machines, a GB10 CUDA producer and M5 Max Metal
+consumer were not exact: KL max 0.340, mean 0.0127 nats, with the free run diverging at step 65 (zero-based) of 128.
+The producer used `1cee28bcb` plus the exporter compile fix and `TF_QWEN35_CHUNK_SOLO=8192`; the control state
+was exported on `d1592a443` and imported on `1cee28bcb`. This covers one prompt, one export cut and one machine
+pair using file transport, not the RDMA link or a general exactness guarantee.
+
 The native server's finish log names the client reply ID. Completed requests report `prompt`, `cached`,
 `thinking`, `effort`, `tokens`, `sha`, `finish`, `rounds`, and draft acceptance; a refused request reports
 `refused <id>` and its message, while a submitted request that ends before a reply reports `ended <id>` with
