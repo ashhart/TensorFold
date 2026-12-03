@@ -86,6 +86,9 @@ pub const Stats = @import("engine_stats.zig").Stats;
 /// ``done`` of a prompt's ``total`` rows are in the cache, ``cached`` of them restored from a kept prefix.
 pub const Progress = struct { done: u32, total: u32, cached: u32 };
 
+/// A failed reply's machine-readable cause, independent of its human-facing message.
+pub const FailureCode = enum { handover_not_loaded };
+
 pub const Event = union(enum) {
     /// The prompt is in the cache: ``cached`` of its tokens came from a kept prefix.
     prefilled: u32,
@@ -99,7 +102,7 @@ pub const Event = union(enum) {
     tokens: []const u32,
     audio: usize,
     /// The reply ended; nothing follows. ``message`` says why a failed reply failed.
-    finished: struct { reason: Reason, stats: Stats = .{}, message: []const u8 = "" },
+    finished: struct { reason: Reason, stats: Stats = .{}, message: []const u8 = "", failure_code: ?FailureCode = null },
 };
 
 /// Where a request's events go. Called on the engine's thread: it must return at once and not re-enter the engine.
