@@ -13,6 +13,7 @@ const cfg_mod = @import("config.zig");
 const w_mod = @import("weights.zig");
 const samp_mod = @import("sampler.zig");
 const tfq5_mod = @import("tfq5.zig");
+const tfq6_mod = @import("tfq6.zig");
 const ergo_mod = @import("ergo.zig");
 
 const ModelConfig = cfg_mod.ModelConfig;
@@ -22,6 +23,7 @@ const AffineMatrix = w_mod.AffineMatrix;
 const Bf16Matrix = w_mod.Bf16Matrix;
 const Tfq3Matrix = w_mod.Tfq3Matrix;
 const Tfq5Matrix = w_mod.Tfq5Matrix;
+const Tfq6Matrix = w_mod.Tfq6Matrix;
 const SubLinear = w_mod.SubLinear;
 const LinearWeight = w_mod.LinearWeight;
 const Buffer = mtl.Buffer;
@@ -617,6 +619,195 @@ const Tfq5Pipes = struct {
     }
 };
 
+const Tfq6Pipes = struct {
+    lib: mtl.Library,
+    has_nax: bool,
+    rmsnorm_fwht128_a8: Pipeline,
+    rmsnorm_fwht128_a16: Pipeline,
+    fwht128_x_a16_bf16: Pipeline,
+    fwht128_x_a8_bf16: Pipeline,
+    decode_m1_a16: Pipeline,
+    decode_m1_a16_r6: Pipeline,
+    decode_m1_a16_r7: Pipeline,
+    decode_m1_a16_r8: Pipeline,
+    decode_mtp_a16: Pipeline,
+    decode_mtp_a16_r6: Pipeline,
+    decode_mtp_a16_r7: Pipeline,
+    decode_mtp_a16_r8: Pipeline,
+    decode_m1_a8: Pipeline,
+    decode_m1_a8_r6: Pipeline,
+    decode_m1_a8_r7: Pipeline,
+    decode_m1_a8_r8: Pipeline,
+    decode_mtp_a8: Pipeline,
+    decode_mtp_a8_r6: Pipeline,
+    decode_mtp_a8_r7: Pipeline,
+    decode_mtp_a8_r8: Pipeline,
+    prefill_a8: Pipeline,
+    prefill_a8_r6: Pipeline,
+    prefill_a8_r7: Pipeline,
+    prefill_a8_r8: Pipeline,
+    moe_bucket_tokens: Pipeline,
+    moe_up_relu2_bf16: Pipeline,
+    moe_gate_up_silu_bf16: Pipeline,
+    moe_down_f32: Pipeline,
+    moe_down_bf16: Pipeline,
+    moe_down_sum_bf16: Pipeline,
+    moe_up_relu2_batched: Pipeline,
+    moe_gu_swiglu_batched: Pipeline,
+    moe_down_batched: Pipeline,
+    moe_down_batched_bf16: Pipeline,
+    moe_up_relu2_batched_a8: Pipeline,
+    moe_gu_swiglu_batched_a8: Pipeline,
+    moe_down_batched_a8: Pipeline,
+    moe_down_batched_a8_bf16: Pipeline,
+
+    fn compile(ctx: *mtl.Context) !Tfq6Pipes {
+        var has_nax = false;
+        const lib = if (!ctx.force_simd) blk: {
+            if (ctx.compileSourceM4(shaders.tfq6, .fast)) |l4| {
+                has_nax = true;
+                break :blk l4;
+            } else |_| {
+                break :blk try ctx.compileSource(shaders.tfq6, .fast);
+            }
+        } else try ctx.compileSource(shaders.tfq6, .fast);
+        return .{
+            .lib = lib,
+            .has_nax = has_nax,
+            .rmsnorm_fwht128_a8 = try ctx.makePipeline(lib, "tfq6_rmsnorm_fwht128_a8"),
+            .rmsnorm_fwht128_a16 = try ctx.makePipeline(lib, "tfq6_rmsnorm_fwht128_a16"),
+            .fwht128_x_a16_bf16 = try ctx.makePipeline(lib, "tfq6_fwht128_x_a16_bf16"),
+            .fwht128_x_a8_bf16 = try ctx.makePipeline(lib, "tfq6_fwht128_x_a8_bf16"),
+            .decode_m1_a16 = try ctx.makePipeline(lib, "tfq6_decode_m1_a16_bf16"),
+            .decode_m1_a16_r6 = try ctx.makePipeline(lib, "tfq6_decode_m1_a16_bf16_r6"),
+            .decode_m1_a16_r7 = try ctx.makePipeline(lib, "tfq6_decode_m1_a16_bf16_r7"),
+            .decode_m1_a16_r8 = try ctx.makePipeline(lib, "tfq6_decode_m1_a16_bf16_r8"),
+            .decode_mtp_a16 = try ctx.makePipeline(lib, "tfq6_decode_mtp_a16_bf16"),
+            .decode_mtp_a16_r6 = try ctx.makePipeline(lib, "tfq6_decode_mtp_a16_bf16_r6"),
+            .decode_mtp_a16_r7 = try ctx.makePipeline(lib, "tfq6_decode_mtp_a16_bf16_r7"),
+            .decode_mtp_a16_r8 = try ctx.makePipeline(lib, "tfq6_decode_mtp_a16_bf16_r8"),
+            .decode_m1_a8 = try ctx.makePipeline(lib, "tfq6_decode_m1_a8_bf16"),
+            .decode_m1_a8_r6 = try ctx.makePipeline(lib, "tfq6_decode_m1_a8_bf16_r6"),
+            .decode_m1_a8_r7 = try ctx.makePipeline(lib, "tfq6_decode_m1_a8_bf16_r7"),
+            .decode_m1_a8_r8 = try ctx.makePipeline(lib, "tfq6_decode_m1_a8_bf16_r8"),
+            .decode_mtp_a8 = try ctx.makePipeline(lib, "tfq6_decode_mtp_a8_bf16"),
+            .decode_mtp_a8_r6 = try ctx.makePipeline(lib, "tfq6_decode_mtp_a8_bf16_r6"),
+            .decode_mtp_a8_r7 = try ctx.makePipeline(lib, "tfq6_decode_mtp_a8_bf16_r7"),
+            .decode_mtp_a8_r8 = try ctx.makePipeline(lib, "tfq6_decode_mtp_a8_bf16_r8"),
+            .prefill_a8 = try ctx.makePipeline(lib, "tfq6_prefill_a8_bf16"),
+            .prefill_a8_r6 = try ctx.makePipeline(lib, "tfq6_prefill_a8_bf16_r6"),
+            .prefill_a8_r7 = try ctx.makePipeline(lib, "tfq6_prefill_a8_bf16_r7"),
+            .prefill_a8_r8 = try ctx.makePipeline(lib, "tfq6_prefill_a8_bf16_r8"),
+            .moe_bucket_tokens = try ctx.makePipeline(lib, "tfq6_moe_bucket_tokens"),
+            .moe_up_relu2_bf16 = try ctx.makePipeline(lib, "tfq6_moe_up_relu2_bf16"),
+            .moe_gate_up_silu_bf16 = try ctx.makePipeline(lib, "tfq6_moe_gate_up_silu_bf16"),
+            .moe_down_f32 = try ctx.makePipeline(lib, "tfq6_moe_down_f32"),
+            .moe_down_bf16 = try ctx.makePipeline(lib, "tfq6_moe_down_bf16"),
+            .moe_down_sum_bf16 = try ctx.makePipeline(lib, "tfq6_moe_down_sum_bf16"),
+            .moe_up_relu2_batched = try ctx.makePipeline(lib, "tfq6_moe_up_relu2_batched"),
+            .moe_gu_swiglu_batched = try ctx.makePipeline(lib, "tfq6_moe_gu_swiglu_batched"),
+            .moe_down_batched = try ctx.makePipeline(lib, "tfq6_moe_down_batched"),
+            .moe_down_batched_bf16 = try ctx.makePipeline(lib, "tfq6_moe_down_batched_bf16"),
+            .moe_up_relu2_batched_a8 = try ctx.makePipeline(lib, "tfq6_moe_up_relu2_batched_a8"),
+            .moe_gu_swiglu_batched_a8 = try ctx.makePipeline(lib, "tfq6_moe_gu_swiglu_batched_a8"),
+            .moe_down_batched_a8 = try ctx.makePipeline(lib, "tfq6_moe_down_batched_a8"),
+            .moe_down_batched_a8_bf16 = try ctx.makePipeline(lib, "tfq6_moe_down_batched_a8_bf16"),
+        };
+    }
+
+    inline fn pickM1A16(self: *const Tfq6Pipes, m: Tfq6Matrix) Pipeline {
+        if (!m.isMixed()) switch (m.rate_x2) {
+            6 => return self.decode_m1_a16_r6,
+            7 => return self.decode_m1_a16_r7,
+            8 => return self.decode_m1_a16_r8,
+            else => {},
+        };
+        return self.decode_m1_a16;
+    }
+
+    inline fn pickMtpA16(self: *const Tfq6Pipes, m: Tfq6Matrix) Pipeline {
+        if (!m.isMixed()) switch (m.rate_x2) {
+            6 => return self.decode_mtp_a16_r6,
+            7 => return self.decode_mtp_a16_r7,
+            8 => return self.decode_mtp_a16_r8,
+            else => {},
+        };
+        return self.decode_mtp_a16;
+    }
+
+    inline fn pickM1A8(self: *const Tfq6Pipes, m: Tfq6Matrix) Pipeline {
+        if (!m.isMixed()) switch (m.rate_x2) {
+            6 => return self.decode_m1_a8_r6,
+            7 => return self.decode_m1_a8_r7,
+            8 => return self.decode_m1_a8_r8,
+            else => {},
+        };
+        return self.decode_m1_a8;
+    }
+
+    inline fn pickMtpA8(self: *const Tfq6Pipes, m: Tfq6Matrix) Pipeline {
+        if (!m.isMixed()) switch (m.rate_x2) {
+            6 => return self.decode_mtp_a8_r6,
+            7 => return self.decode_mtp_a8_r7,
+            8 => return self.decode_mtp_a8_r8,
+            else => {},
+        };
+        return self.decode_mtp_a8;
+    }
+
+    inline fn pickPrefillA8(self: *const Tfq6Pipes, m: Tfq6Matrix) Pipeline {
+        if (!m.isMixed()) switch (m.rate_x2) {
+            6 => return self.prefill_a8_r6,
+            7 => return self.prefill_a8_r7,
+            8 => return self.prefill_a8_r8,
+            else => {},
+        };
+        return self.prefill_a8;
+    }
+
+    fn deinit(self: *Tfq6Pipes) void {
+        self.rmsnorm_fwht128_a8.deinit();
+        self.rmsnorm_fwht128_a16.deinit();
+        self.fwht128_x_a16_bf16.deinit();
+        self.fwht128_x_a8_bf16.deinit();
+        self.decode_m1_a16.deinit();
+        self.decode_m1_a16_r6.deinit();
+        self.decode_m1_a16_r7.deinit();
+        self.decode_m1_a16_r8.deinit();
+        self.decode_mtp_a16.deinit();
+        self.decode_mtp_a16_r6.deinit();
+        self.decode_mtp_a16_r7.deinit();
+        self.decode_mtp_a16_r8.deinit();
+        self.decode_m1_a8.deinit();
+        self.decode_m1_a8_r6.deinit();
+        self.decode_m1_a8_r7.deinit();
+        self.decode_m1_a8_r8.deinit();
+        self.decode_mtp_a8.deinit();
+        self.decode_mtp_a8_r6.deinit();
+        self.decode_mtp_a8_r7.deinit();
+        self.decode_mtp_a8_r8.deinit();
+        self.prefill_a8.deinit();
+        self.prefill_a8_r6.deinit();
+        self.prefill_a8_r7.deinit();
+        self.prefill_a8_r8.deinit();
+        self.moe_bucket_tokens.deinit();
+        self.moe_up_relu2_bf16.deinit();
+        self.moe_gate_up_silu_bf16.deinit();
+        self.moe_down_f32.deinit();
+        self.moe_down_bf16.deinit();
+        self.moe_down_sum_bf16.deinit();
+        self.moe_up_relu2_batched.deinit();
+        self.moe_gu_swiglu_batched.deinit();
+        self.moe_down_batched.deinit();
+        self.moe_down_batched_bf16.deinit();
+        self.moe_up_relu2_batched_a8.deinit();
+        self.moe_gu_swiglu_batched_a8.deinit();
+        self.moe_down_batched_a8.deinit();
+        self.moe_down_batched_a8_bf16.deinit();
+        self.lib.deinit();
+    }
+};
+
 const ErgoEmbedParams = extern struct {
     rows: u32,
     hidden: u32,
@@ -719,6 +910,7 @@ pub const Pipelines = struct {
     qk_m5_lib: ?mtl.Library = null,
     tfq3: ?Tfq3Pipes = null,
     tfq5: ?Tfq5Pipes = null,
+    tfq6: ?Tfq6Pipes = null,
     ergo: ?ErgoPipes = null,
     has_tensor_ops: bool = false,
     qk_16: ?Pipeline = null,
@@ -810,7 +1002,7 @@ pub const Pipelines = struct {
     moe_shared_gate_scalar: ?Pipeline = null,
     moe_combine_swiglu: ?Pipeline = null,
 
-    pub fn compile(ctx: *mtl.Context, arch: cfg_mod.Arch, has_tfq3: bool, has_tfq5: bool, has_swiglu_moe: bool) !Pipelines {
+    pub fn compile(ctx: *mtl.Context, arch: cfg_mod.Arch, has_tfq3: bool, has_tfq5: bool, has_tfq6: bool, has_swiglu_moe: bool) !Pipelines {
         const l_qku = try ctx.compileSource(shaders.qk_universal, .fast);
         const l_norm = try ctx.compileSource(shaders.norm_ops, .fast);
         const l_attn = try ctx.compileSource(shaders.attention, .fast);
@@ -967,6 +1159,9 @@ pub const Pipelines = struct {
         if (has_tfq5) {
             p.tfq5 = try Tfq5Pipes.compile(ctx);
         }
+        if (has_tfq6) {
+            p.tfq6 = try Tfq6Pipes.compile(ctx);
+        }
         if (arch == .ergo) {
             p.ergo = try ErgoPipes.compile(ctx);
         }
@@ -976,6 +1171,7 @@ pub const Pipelines = struct {
 
     pub fn deinit(self: *Pipelines) void {
         if (self.ergo) |*ep| ep.deinit();
+        if (self.tfq6) |*t6| t6.deinit();
         if (self.tfq5) |*t5| t5.deinit();
         if (self.tfq3) |*tp| tp.deinit();
         if (self.qk_16) |p| p.deinit();
@@ -1151,6 +1347,11 @@ pub const Model = struct {
     tfq3_xrot_buf: ?Buffer = null,
     tfq3_yr_buf: ?Buffer = null,
     tfq3_yr_elems: usize = 0,
+    // Optional TFQ6 pre-rotated A16/A8 & batched MoE tile scratch (allocated only when tfq6_store != null)
+    tfq6_xrot_buf: ?Buffer = null,
+    tfq6_xi8_buf: ?Buffer = null,
+    tfq6_xsc_buf: ?Buffer = null,
+    tfq6_moe_tiles_buf: ?Buffer = null,
 
     // Persistent stream state
     gdn_state_buf: Buffer,
@@ -1215,7 +1416,7 @@ pub const Model = struct {
         const c = try ModelConfig.load(a, model_dir);
         var w = try ModelWeights.load(a, ctx, c, model_dir);
         errdefer w.deinit();
-        var p = try Pipelines.compile(ctx, c.arch, w.tfq3_store != null, w.tfq5_store != null, c.moe_style == .swiglu_softmax);
+        var p = try Pipelines.compile(ctx, c.arch, w.tfq3_store != null, w.tfq5_store != null, w.tfq6_store != null, c.moe_style == .swiglu_softmax);
         errdefer p.deinit();
         const fence = try ctx.createFence();
         errdefer fence.deinit();
@@ -1406,7 +1607,7 @@ pub const Model = struct {
         m.moe_out_buf = try m.allocScratch(@max(@as(usize, 256), if (has_moe_any) @as(usize, max_rows) * c.num_experts_per_tok * c.hidden_size * 2 else 0));
         m.moe_offsets_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) c.n_routed_experts * 4 else 0));
         m.moe_counts_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem) c.n_routed_experts * 4 else 0));
-        m.moe_buckets_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem or is_ergo) @as(usize, max_rows) * c.num_experts_per_tok * 4 else 0));
+        m.moe_buckets_buf = try m.allocScratch(@max(@as(usize, 256), if (is_nem or is_ergo or (has_moe_any and w.tfq6_store != null)) @as(usize, max_rows) * c.num_experts_per_tok * 4 else 0));
         const max_moe_slots: usize = if (is_nem) @as(usize, max_rows) * c.num_experts_per_tok else 0;
         const max_moe_sums_stride: usize = ((max_moe_slots + 15) / 16) * 16;
         const max_moe_g: usize = @max(c.hidden_size, c.moe_intermediate_size) / 64;
@@ -1439,6 +1640,20 @@ pub const Model = struct {
             const max_yr_n: usize = @max(@as(usize, 4096), @min(max_proj_out, 16384));
             m.tfq3_yr_elems = 8 * 4 * max_yr_n;
             m.tfq3_yr_buf = try m.allocScratch(m.tfq3_yr_elems * 4);
+        }
+
+        if (m.w.tfq6_store != null) {
+            const max_tfq6_raw_k = @max(c.hidden_size, @max(max_act_dim, @max(c.q_lora_rank, c.kv_lora_rank)));
+            const max_tfq6_k = ((max_tfq6_raw_k + 127) / 128) * 128;
+            m.tfq6_xrot_buf = try m.allocScratch(@as(usize, max_rows) * max_tfq6_k * 4);
+            m.tfq6_xi8_buf = try m.allocScratch(@as(usize, max_rows) * max_tfq6_k);
+            m.tfq6_xsc_buf = try m.allocScratch(@as(usize, max_rows) * (max_tfq6_k / 128) * 4);
+            if (has_moe_any) {
+                m.tfq6_moe_tiles_buf = try m.allocScratch(@max(
+                    @as(usize, 256),
+                    tfq6_mod.moeMaxTilesUsize(max_rows, c.num_experts_per_tok, c.n_routed_experts) * @sizeOf(tfq6_mod.MoeTile),
+                ));
+            }
         }
 
         // Precompute exact f64 RoPE inverse frequencies (default / Llama 3 piecewise / linear / YaRN / Gemma 3-4 dual & proportional RoPE)
@@ -2094,13 +2309,190 @@ pub const Model = struct {
         }
     }
 
+    fn firstTfq6NoQk4(lw: LinearWeight) ?Tfq6Matrix {
+        return switch (lw) {
+            .tfq6 => |m| m,
+            .concat => |cat| blk: {
+                for (0..cat.count) |i| {
+                    if (cat.parts[i] == .tfq6) break :blk cat.parts[i].tfq6;
+                }
+                break :blk null;
+            },
+            else => null,
+        };
+    }
+
+    fn layerAttnTfq6Pre(lw: w_mod.LayerWeights, use_mla: bool) ?Tfq6Matrix {
+        return switch (lw.kind) {
+            .linear => firstTfq6NoQk4(lw.linear.in_proj_all),
+            .short_conv => firstTfq6NoQk4(lw.short_conv.in_proj),
+            .full => if (use_mla) firstTfq6NoQk4(lw.mla.kv_a_proj) else firstTfq6NoQk4(lw.full.qkv_proj),
+            else => null,
+        };
+    }
+
+    fn dispatchTfq6RmsNorm(
+        self: *const Model,
+        enc: *mtl.Encoder,
+        h: BufferRef,
+        delta: BufferRef,
+        norm_w: BufferRef,
+        m: Tfq6Matrix,
+        normed_out: BufferRef,
+        rows: u32,
+        has_res: bool,
+        write_normed: bool,
+    ) void {
+        const tp = &self.p.tfq6.?;
+        const dummy = self.w.tfq6_store.?.dummyRef();
+        const rp = tfq6_mod.RmsNormParams{
+            .rows = rows,
+            .k = m.k,
+            .orig_k = m.orig_k,
+            .ldx = m.orig_k,
+            .has_su = if (m.hasSu()) 1 else 0,
+            .has_res = if (has_res) 1 else 0,
+            .write_normed = if (write_normed) 1 else 0,
+            .round_norm_bf16 = 1,
+            .k_off = 0,
+            .eps = self.c.rms_eps,
+        };
+        if (m.isA8()) {
+            enc.setPipeline(tp.rmsnorm_fwht128_a8);
+            enc.setRef(h, 0);
+            enc.setRef(delta, 1);
+            enc.setRef(norm_w, 2);
+            enc.setRef(m.su orelse dummy, 3);
+            enc.setRef(normed_out, 4);
+            enc.setBuffer(self.tfq6_xi8_buf.?, 0, 5);
+            enc.setBuffer(self.tfq6_xsc_buf.?, 0, 6);
+            enc.setValue(rp, 7);
+        } else {
+            enc.setPipeline(tp.rmsnorm_fwht128_a16);
+            enc.setRef(h, 0);
+            enc.setRef(delta, 1);
+            enc.setRef(norm_w, 2);
+            enc.setRef(m.su orelse dummy, 3);
+            enc.setRef(normed_out, 4);
+            enc.setBuffer(self.tfq6_xrot_buf.?, 0, 5);
+            enc.setValue(rp, 6);
+        }
+        enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+    }
+
+    fn dispatchTfq6FwhtX(self: *const Model, enc: *mtl.Encoder, x: BufferRef, m: Tfq6Matrix, ldx: u32, rows: u32) void {
+        const tp = &self.p.tfq6.?;
+        const dummy = self.w.tfq6_store.?.dummyRef();
+        const params = tfq6_mod.DenseParams{
+            .rows = rows,
+            .n = m.n,
+            .k = m.k,
+            .orig_n = m.orig_n,
+            .orig_k = m.orig_k,
+            .ldx = ldx,
+            .ldo = m.orig_n,
+            .rate_x2 = m.rate_x2,
+            .has_su = if (m.hasSu()) 1 else 0,
+            .has_sv = if (m.hasSv()) 1 else 0,
+            .is_mixed = if (m.isMixed()) 1 else 0,
+            .add_res = 0,
+            .n_experts = 1,
+        };
+        if (m.isA8()) {
+            enc.setPipeline(tp.fwht128_x_a8_bf16);
+            enc.setRef(x, 0);
+            enc.setRef(m.su orelse dummy, 1);
+            enc.setBuffer(self.tfq6_xi8_buf.?, 0, 2);
+            enc.setBuffer(self.tfq6_xsc_buf.?, 0, 3);
+            enc.setValue(params, 4);
+        } else {
+            enc.setPipeline(tp.fwht128_x_a16_bf16);
+            enc.setRef(x, 0);
+            enc.setRef(m.su orelse dummy, 1);
+            enc.setBuffer(self.tfq6_xrot_buf.?, 0, 2);
+            enc.setValue(params, 3);
+        }
+        enc.dispatchGroups(.{ .width = m.k / 128, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+        enc.barrier();
+    }
+
+    fn dispatchTfq6PreRotated(self: *const Model, enc: *mtl.Encoder, m: Tfq6Matrix, y: BufferRef, ldo: u32, rows: u32, add_residual: bool) void {
+        const tp = &self.p.tfq6.?;
+        const dummy = self.w.tfq6_store.?.dummyRef();
+        const params = tfq6_mod.DenseParams{
+            .rows = rows,
+            .n = m.n,
+            .k = m.k,
+            .orig_n = m.orig_n,
+            .orig_k = m.orig_k,
+            .ldx = m.orig_k,
+            .ldo = ldo,
+            .rate_x2 = m.rate_x2,
+            .has_su = if (m.hasSu()) 1 else 0,
+            .has_sv = if (m.hasSv()) 1 else 0,
+            .is_mixed = if (m.isMixed()) 1 else 0,
+            .add_res = if (add_residual) 1 else 0,
+            .n_experts = 1,
+        };
+        if (m.isA8()) {
+            const pso = if (rows == 1)
+                tp.pickM1A8(m)
+            else if (rows < 16)
+                tp.pickMtpA8(m)
+            else
+                tp.pickPrefillA8(m);
+            enc.setPipeline(pso);
+            enc.setRef(m.words, 0);
+            enc.setRef(m.scales, 1);
+            enc.setBuffer(self.tfq6_xi8_buf.?, 0, 2);
+            enc.setBuffer(self.tfq6_xsc_buf.?, 0, 3);
+            enc.setRef(y, 4);
+            enc.setRef(m.sv orelse dummy, 5);
+            enc.setRef(m.rb_rates orelse dummy, 6);
+            enc.setRef(m.rb_woffs orelse dummy, 7);
+            enc.setValue(params, 8);
+            const grid_y: u32 = if (rows == 1) 1 else if (rows < 16) (rows + 7) / 8 else (rows + 63) / 64;
+            enc.dispatchGroups(.{ .width = m.n / 128, .height = grid_y, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        } else {
+            enc.setPipeline(if (rows == 1) tp.pickM1A16(m) else tp.pickMtpA16(m));
+            enc.setRef(m.words, 0);
+            enc.setRef(m.scales, 1);
+            enc.setBuffer(self.tfq6_xrot_buf.?, 0, 2);
+            enc.setRef(y, 3);
+            enc.setRef(m.sv orelse dummy, 4);
+            enc.setRef(m.rb_rates orelse dummy, 5);
+            enc.setRef(m.rb_woffs orelse dummy, 6);
+            enc.setValue(params, 7);
+            const grid_y: u32 = if (rows == 1) 1 else (rows + 7) / 8;
+            enc.dispatchGroups(.{ .width = m.n / 128, .height = grid_y, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        }
+    }
+
+    fn dispatchTfq6(self: *const Model, enc: *mtl.Encoder, x: BufferRef, m: Tfq6Matrix, y: BufferRef, ldx: u32, ldo: u32, rows: u32, add_residual: bool) void {
+        self.dispatchTfq6FwhtX(enc, x, m, ldx, rows);
+        self.dispatchTfq6PreRotated(enc, m, y, ldo, rows, add_residual);
+    }
+
     fn dispatchQkOpt(self: *const Model, enc: *mtl.Encoder, x: BufferRef, lw: LinearWeight, sums: BufferRef, y: BufferRef, rows: u32, parts: u32, add_residual: bool) void {
+        self.dispatchQkOptPreRot(enc, x, lw, sums, y, rows, parts, add_residual, null);
+    }
+
+    fn dispatchQkOptPreRot(self: *const Model, enc: *mtl.Encoder, x: BufferRef, lw: LinearWeight, sums: BufferRef, y: BufferRef, rows: u32, parts: u32, add_residual: bool, pre_rot: ?Tfq6Matrix) void {
         switch (lw) {
             .qk4 => |w| self.dispatchQk4Opt(enc, x, w, sums, y, rows, parts, add_residual),
             .affine => |m| self.dispatchAffine(enc, x, m, y, m.k, m.n, rows, add_residual),
             .bf16 => |m| self.dispatchBf16(enc, x, m, y, m.k, m.n, rows, add_residual),
             .tfq3 => |m| self.dispatchTfq3(enc, x, m, y, m.k, m.n, rows, add_residual),
             .tfq5 => |m| self.dispatchTfq5(enc, x, m, y, m.orig_k, m.orig_n, rows, add_residual),
+            .tfq6 => |m| {
+                if (pre_rot) |pr| {
+                    if (pr.sharesSuWith(m) and pr.isA8() == m.isA8()) {
+                        self.dispatchTfq6PreRotated(enc, m, y, m.orig_n, rows, add_residual);
+                        return;
+                    }
+                }
+                self.dispatchTfq6(enc, x, m, y, m.orig_k, m.orig_n, rows, add_residual);
+            },
             .concat => |cat| {
                 var has_tfq3 = false;
                 for (0..cat.count) |i| {
@@ -2110,6 +2502,7 @@ pub const Model = struct {
                     }
                 }
                 if (has_tfq3) self.dispatchTfq3FwhtX(enc, x, cat.k, cat.k, rows);
+                var last_tfq6: ?Tfq6Matrix = pre_rot;
                 for (0..cat.count) |i| {
                     const y_sub = y.at(@as(usize, cat.col_offs[i]) * 2);
                     switch (cat.parts[i]) {
@@ -2120,6 +2513,15 @@ pub const Model = struct {
                             if (used_yr and i + 1 < cat.count) enc.barrier();
                         },
                         .tfq5 => |m| self.dispatchTfq5(enc, x, m, y_sub, cat.k, cat.n, rows, add_residual),
+                        .tfq6 => |m| {
+                            const can_reuse = if (last_tfq6) |lt| (lt.sharesSuWith(m) and lt.isA8() == m.isA8()) else false;
+                            if (!can_reuse) {
+                                if (last_tfq6 != null) enc.barrier();
+                                self.dispatchTfq6FwhtX(enc, x, m, cat.k, rows);
+                                last_tfq6 = m;
+                            }
+                            self.dispatchTfq6PreRotated(enc, m, y_sub, cat.n, rows, add_residual);
+                        },
                     }
                 }
             },
@@ -2354,22 +2756,31 @@ pub const Model = struct {
             enc.barrier();
         }
 
-        // 2. Layer 0 input_layernorm (+ group sums when rows > 1) -> normed_buf, sums_buf
-        if (use_qmv_fused_1) {
-            self.dispatchRmsNorm1(&enc, self.h_buf.view(0), self.w.layers[0].input_norm, self.normed_buf.view(0));
-        } else {
-            enc.setPipeline(self.p.rms_norm_sums);
-            enc.setBuffer(self.h_buf, 0, 0);
-            enc.setRef(self.w.layers[0].input_norm, 1);
-            enc.setBuffer(self.normed_buf, 0, 2);
-            enc.setBuffer(self.sums_buf, 0, 3);
-            enc.setValue(NormParams{
-                .rows = rows,
-                .hidden = @intCast(c.hidden_size),
-                .sums_stride = self.sums_stride,
-                .eps = c.rms_eps,
-            }, 4);
-            enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        // 2. Layer 0 input_layernorm (+ group sums when rows > 1, or fused TFQ6 RMSNorm+su+FWHT-128+A8)
+        var attn_pre_rot: ?Tfq6Matrix = null;
+        if (self.p.tfq6 != null) {
+            if (layerAttnTfq6Pre(self.w.layers[0], c.use_mla)) |m0| {
+                self.dispatchTfq6RmsNorm(&enc, self.h_buf.view(0), self.delta_buf.view(0), self.w.layers[0].input_norm, m0, self.normed_buf.view(0), rows, false, true);
+                attn_pre_rot = m0;
+            }
+        }
+        if (attn_pre_rot == null) {
+            if (use_qmv_fused_1) {
+                self.dispatchRmsNorm1(&enc, self.h_buf.view(0), self.w.layers[0].input_norm, self.normed_buf.view(0));
+            } else {
+                enc.setPipeline(self.p.rms_norm_sums);
+                enc.setBuffer(self.h_buf, 0, 0);
+                enc.setRef(self.w.layers[0].input_norm, 1);
+                enc.setBuffer(self.normed_buf, 0, 2);
+                enc.setBuffer(self.sums_buf, 0, 3);
+                enc.setValue(NormParams{
+                    .rows = rows,
+                    .hidden = @intCast(c.hidden_size),
+                    .sums_stride = self.sums_stride,
+                    .eps = c.rms_eps,
+                }, 4);
+                enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+            }
         }
         enc.barrier();
 
@@ -2397,7 +2808,8 @@ pub const Model = struct {
                 const qkv_save_ref = self.gdn_verify_buf.view(vbase + self.gdn_vl.qkv_off);
                 lin_idx += 1;
 
-                self.dispatchQk(&enc, self.normed_buf.view(0), lw.linear.in_proj_all, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
+                self.dispatchQkOptPreRot(&enc, self.normed_buf.view(0), lw.linear.in_proj_all, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1, false, attn_pre_rot);
+                attn_pre_rot = null;
                 enc.barrier();
 
                 if (use_fused_gdn_1) {
@@ -2573,7 +2985,8 @@ pub const Model = struct {
                 const hist_ref = self.lfm_hist_buf.view(lfm_conv_idx * self.lfm_hist_stride);
                 lfm_conv_idx += 1;
 
-                self.dispatchQk(&enc, self.normed_buf.view(0), sc.in_proj, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
+                self.dispatchQkOptPreRot(&enc, self.normed_buf.view(0), sc.in_proj, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1, false, attn_pre_rot);
+                attn_pre_rot = null;
                 enc.barrier();
 
                 enc.setPipeline(self.p.lfm2_short_conv_sums);
@@ -2621,13 +3034,14 @@ pub const Model = struct {
                 const ml = lw.mla;
 
                 // 1. Project x -> kv_a (and q_a or direct q_proj) while sums_buf still holds normed_buf sums
-                self.dispatchQk(&enc, self.normed_buf.view(0), ml.kv_a_proj, self.sums_buf.view(0), self.mla_kv_a_buf.view(0), rows, 1);
+                self.dispatchQkOptPreRot(&enc, self.normed_buf.view(0), ml.kv_a_proj, self.sums_buf.view(0), self.mla_kv_a_buf.view(0), rows, 1, false, attn_pre_rot);
                 enc.barrier();
                 if (ml.has_q_lora) {
-                    self.dispatchQk(&enc, self.normed_buf.view(0), ml.q_a_proj, self.sums_buf.view(0), self.mla_q_raw_buf.view(0), rows, 1);
+                    self.dispatchQkOptPreRot(&enc, self.normed_buf.view(0), ml.q_a_proj, self.sums_buf.view(0), self.mla_q_raw_buf.view(0), rows, 1, false, attn_pre_rot);
                 } else {
-                    self.dispatchQk(&enc, self.normed_buf.view(0), ml.q_proj, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
+                    self.dispatchQkOptPreRot(&enc, self.normed_buf.view(0), ml.q_proj, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1, false, attn_pre_rot);
                 }
+                attn_pre_rot = null;
                 enc.barrier();
 
                 // 2. Q path: optional q_a_layernorm -> q_b_proj -> RoPE on q_pe into attn_q_buf
@@ -2745,7 +3159,8 @@ pub const Model = struct {
                 const v_ref = self.v_cache_buf.view(full_idx * self.kv_layer_stride);
                 full_idx += 1;
 
-                self.dispatchQk(&enc, self.normed_buf.view(0), lw.full.qkv_proj, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
+                self.dispatchQkOptPreRot(&enc, self.normed_buf.view(0), lw.full.qkv_proj, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1, false, attn_pre_rot);
+                attn_pre_rot = null;
                 enc.barrier();
 
                 const l_hd = c.layerHeadDim(li);
@@ -3003,40 +3418,49 @@ pub const Model = struct {
                 enc.barrier();
             }
 
-            // Post-attention residual + norm (+ sums on multi-row)
-            if (c.has_post_norms) {
-                enc.setPipeline(self.p.norm_res_norm_sums);
-                enc.setBuffer(self.h_buf, 0, 0);
-                enc.setBuffer(self.delta_buf, 0, 1);
-                enc.setRef(lw.post_attn_norm, 2);
-                enc.setRef(lw.layer_scalar, 3);
-                enc.setRef(lw.pre_ff_norm, 4);
-                enc.setBuffer(self.normed_buf, 0, 5);
-                enc.setBuffer(self.sums_buf, 0, 6);
-                enc.setValue(PostNormResParams{
-                    .rows = rows,
-                    .hidden = @intCast(c.hidden_size),
-                    .sums_stride = norm_sums_stride,
-                    .has_scalar = 0,
-                    .eps = c.rms_eps,
-                }, 7);
-                enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-            } else if (use_res_fusion) {
-                self.dispatchRmsNorm1(&enc, self.h_buf.view(0), lw.post_attn_norm, self.normed_buf.view(0));
-            } else {
-                enc.setPipeline(self.p.add_rms_norm_sums);
-                enc.setBuffer(self.h_buf, 0, 0);
-                enc.setBuffer(self.delta_buf, 0, 1);
-                enc.setRef(lw.post_attn_norm, 2);
-                enc.setBuffer(self.normed_buf, 0, 3);
-                enc.setBuffer(self.sums_buf, 0, 4);
-                enc.setValue(NormParams{
-                    .rows = rows,
-                    .hidden = @intCast(c.hidden_size),
-                    .sums_stride = norm_sums_stride,
-                    .eps = c.rms_eps,
-                }, 5);
-                enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+            // Post-attention residual + norm (+ sums on multi-row, or fused TFQ6 RMSNorm+su+FWHT-128+A8)
+            var mlp_pre_rot: ?Tfq6Matrix = null;
+            if (!c.has_post_norms and !lw.is_moe and self.p.tfq6 != null) {
+                if (firstTfq6NoQk4(lw.gate_up)) |mg| {
+                    self.dispatchTfq6RmsNorm(&enc, self.h_buf.view(0), self.delta_buf.view(0), lw.post_attn_norm, mg, self.normed_buf.view(0), rows, !use_res_fusion, true);
+                    mlp_pre_rot = mg;
+                }
+            }
+            if (mlp_pre_rot == null) {
+                if (c.has_post_norms) {
+                    enc.setPipeline(self.p.norm_res_norm_sums);
+                    enc.setBuffer(self.h_buf, 0, 0);
+                    enc.setBuffer(self.delta_buf, 0, 1);
+                    enc.setRef(lw.post_attn_norm, 2);
+                    enc.setRef(lw.layer_scalar, 3);
+                    enc.setRef(lw.pre_ff_norm, 4);
+                    enc.setBuffer(self.normed_buf, 0, 5);
+                    enc.setBuffer(self.sums_buf, 0, 6);
+                    enc.setValue(PostNormResParams{
+                        .rows = rows,
+                        .hidden = @intCast(c.hidden_size),
+                        .sums_stride = norm_sums_stride,
+                        .has_scalar = 0,
+                        .eps = c.rms_eps,
+                    }, 7);
+                    enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                } else if (use_res_fusion) {
+                    self.dispatchRmsNorm1(&enc, self.h_buf.view(0), lw.post_attn_norm, self.normed_buf.view(0));
+                } else {
+                    enc.setPipeline(self.p.add_rms_norm_sums);
+                    enc.setBuffer(self.h_buf, 0, 0);
+                    enc.setBuffer(self.delta_buf, 0, 1);
+                    enc.setRef(lw.post_attn_norm, 2);
+                    enc.setBuffer(self.normed_buf, 0, 3);
+                    enc.setBuffer(self.sums_buf, 0, 4);
+                    enc.setValue(NormParams{
+                        .rows = rows,
+                        .hidden = @intCast(c.hidden_size),
+                        .sums_stride = norm_sums_stride,
+                        .eps = c.rms_eps,
+                    }, 5);
+                    enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                }
             }
             enc.barrier();
 
@@ -3176,6 +3600,104 @@ pub const Model = struct {
                         enc.dispatchGroups(.{ .width = (c.hidden_size + 3) / 4, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 128, .height = 1, .depth = 1 });
                         enc.barrier();
                     },
+                    .tfq6 => {
+                        const ml = mw.tfq6_moe.?;
+                        const tp6 = &self.p.tfq6.?;
+                        const gu_t6 = tfq6_mod.MoeParams{
+                            .rows = rows,
+                            .top_k = @intCast(c.num_experts_per_tok),
+                            .n = ml.padded_inter,
+                            .k = ml.padded_hidden,
+                            .orig_n = ml.moe_inter,
+                            .orig_k = ml.hidden_size,
+                            .add_res = 0,
+                            .eps = c.rms_eps,
+                        };
+                        const dn_t6 = tfq6_mod.MoeParams{
+                            .rows = rows,
+                            .top_k = @intCast(c.num_experts_per_tok),
+                            .n = ml.padded_hidden,
+                            .k = ml.padded_inter,
+                            .orig_n = ml.hidden_size,
+                            .orig_k = ml.moe_inter,
+                            .add_res = 0,
+                            .eps = c.rms_eps,
+                        };
+                        if (rows >= 16 and ml.padded_hidden % 128 == 0 and ml.padded_inter % 128 == 0 and c.n_routed_experts <= 512) {
+                            const max_tiles = tfq6_mod.moeMaxTiles(rows, @intCast(c.num_experts_per_tok), @intCast(c.n_routed_experts));
+                            enc.setPipeline(tp6.moe_bucket_tokens);
+                            enc.setBuffer(self.moe_inds_buf, 0, 0);
+                            enc.setBuffer(self.tfq6_moe_tiles_buf.?, 0, 1);
+                            enc.setBuffer(self.moe_buckets_buf, 0, 2);
+                            enc.setValue(tfq6_mod.MoeBucketParams{
+                                .rows = rows,
+                                .top_k = @intCast(c.num_experts_per_tok),
+                                .n_experts = @intCast(c.n_routed_experts),
+                            }, 3);
+                            enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                            enc.barrier();
+
+                            enc.setPipeline(if (ml.is_a8) tp6.moe_gu_swiglu_batched_a8 else tp6.moe_gu_swiglu_batched);
+                            enc.setBuffer(ml.weights_buf, 0, 0);
+                            enc.setBuffer(ml.scales_buf, 0, 1);
+                            enc.setBuffer(ml.su_sv_buf, 0, 2);
+                            enc.setBuffer(ml.rb_rates_buf, 0, 3);
+                            enc.setBuffer(ml.rb_woffs_buf, 0, 4);
+                            enc.setBuffer(ml.gate_descs_buf.?, 0, 5);
+                            enc.setBuffer(ml.up_descs_buf, 0, 6);
+                            enc.setBuffer(self.normed_buf, 0, 7);
+                            enc.setBuffer(self.tfq6_moe_tiles_buf.?, 0, 8);
+                            enc.setBuffer(self.moe_buckets_buf, 0, 9);
+                            enc.setBuffer(self.moe_act_buf, 0, 10);
+                            enc.setValue(gu_t6, 11);
+                            enc.dispatchGroups(.{ .width = max_tiles, .height = ml.padded_inter / 128, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                            enc.barrier();
+
+                            enc.setPipeline(if (ml.is_a8) tp6.moe_down_batched_a8_bf16 else tp6.moe_down_batched_bf16);
+                            enc.setBuffer(ml.weights_buf, 0, 0);
+                            enc.setBuffer(ml.scales_buf, 0, 1);
+                            enc.setBuffer(ml.su_sv_buf, 0, 2);
+                            enc.setBuffer(ml.rb_rates_buf, 0, 3);
+                            enc.setBuffer(ml.rb_woffs_buf, 0, 4);
+                            enc.setBuffer(ml.down_descs_buf, 0, 5);
+                            enc.setBuffer(self.moe_act_buf, 0, 6);
+                            enc.setBuffer(self.tfq6_moe_tiles_buf.?, 0, 7);
+                            enc.setBuffer(self.moe_buckets_buf, 0, 8);
+                            enc.setBuffer(self.moe_out_buf, 0, 9);
+                            enc.setValue(dn_t6, 10);
+                            enc.dispatchGroups(.{ .width = max_tiles, .height = ml.padded_hidden / 128, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                            enc.barrier();
+                        } else {
+                            enc.setPipeline(tp6.moe_gate_up_silu_bf16);
+                            enc.setBuffer(ml.weights_buf, 0, 0);
+                            enc.setBuffer(ml.scales_buf, 0, 1);
+                            enc.setBuffer(ml.su_sv_buf, 0, 2);
+                            enc.setBuffer(ml.rb_rates_buf, 0, 3);
+                            enc.setBuffer(ml.rb_woffs_buf, 0, 4);
+                            enc.setBuffer(ml.gate_descs_buf.?, 0, 5);
+                            enc.setBuffer(ml.up_descs_buf, 0, 6);
+                            enc.setBuffer(self.normed_buf, 0, 7);
+                            enc.setBuffer(self.moe_inds_buf, 0, 8);
+                            enc.setBuffer(self.moe_act_buf, 0, 9);
+                            enc.setValue(gu_t6, 10);
+                            enc.dispatchGroups(.{ .width = ml.padded_inter / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+                            enc.barrier();
+
+                            enc.setPipeline(tp6.moe_down_bf16);
+                            enc.setBuffer(ml.weights_buf, 0, 0);
+                            enc.setBuffer(ml.scales_buf, 0, 1);
+                            enc.setBuffer(ml.su_sv_buf, 0, 2);
+                            enc.setBuffer(ml.rb_rates_buf, 0, 3);
+                            enc.setBuffer(ml.rb_woffs_buf, 0, 4);
+                            enc.setBuffer(ml.down_descs_buf, 0, 5);
+                            enc.setBuffer(self.moe_act_buf, 0, 6);
+                            enc.setBuffer(self.moe_inds_buf, 0, 7);
+                            enc.setBuffer(self.moe_out_buf, 0, 8);
+                            enc.setValue(dn_t6, 9);
+                            enc.dispatchGroups(.{ .width = ml.padded_hidden / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+                            enc.barrier();
+                        }
+                    },
                 }
 
                 // 3. Optional SwiGLU shared expert (+ optional Qwen3.5 scalar sigmoid gate)
@@ -3254,7 +3776,8 @@ pub const Model = struct {
                 }
                 enc.barrier();
             } else {
-                self.dispatchQk(&enc, self.normed_buf.view(0), lw.gate_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, self.gu_parts);
+                self.dispatchQkOptPreRot(&enc, self.normed_buf.view(0), lw.gate_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, self.gu_parts, false, mlp_pre_rot);
+                mlp_pre_rot = null;
                 enc.barrier();
 
                 enc.setPipeline(if (c.use_geglu) self.p.geglu_activate_sums else self.p.gu_activate_sums);
@@ -3280,39 +3803,48 @@ pub const Model = struct {
 
             // Post-MLP residual + next layer norm (or final_norm)
             if (li + 1 < c.num_layers) {
-                if (c.has_post_norms) {
-                    enc.setPipeline(self.p.norm_res_norm_sums);
-                    enc.setBuffer(self.h_buf, 0, 0);
-                    enc.setBuffer(self.delta_buf, 0, 1);
-                    enc.setRef(lw.post_ff_norm, 2);
-                    enc.setRef(lw.layer_scalar, 3);
-                    enc.setRef(self.w.layers[li + 1].input_norm, 4);
-                    enc.setBuffer(self.normed_buf, 0, 5);
-                    enc.setBuffer(self.sums_buf, 0, 6);
-                    enc.setValue(PostNormResParams{
-                        .rows = rows,
-                        .hidden = @intCast(c.hidden_size),
-                        .sums_stride = norm_sums_stride,
-                        .has_scalar = if (lw.has_layer_scalar) 1 else 0,
-                        .eps = c.rms_eps,
-                    }, 7);
-                    enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-                } else if (use_res_fusion) {
-                    self.dispatchRmsNorm1(&enc, self.h_buf.view(0), self.w.layers[li + 1].input_norm, self.normed_buf.view(0));
-                } else {
-                    enc.setPipeline(self.p.add_rms_norm_sums);
-                    enc.setBuffer(self.h_buf, 0, 0);
-                    enc.setBuffer(self.delta_buf, 0, 1);
-                    enc.setRef(self.w.layers[li + 1].input_norm, 2);
-                    enc.setBuffer(self.normed_buf, 0, 3);
-                    enc.setBuffer(self.sums_buf, 0, 4);
-                    enc.setValue(NormParams{
-                        .rows = rows,
-                        .hidden = @intCast(c.hidden_size),
-                        .sums_stride = norm_sums_stride,
-                        .eps = c.rms_eps,
-                    }, 5);
-                    enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                attn_pre_rot = null;
+                if (!c.has_post_norms and self.p.tfq6 != null) {
+                    if (layerAttnTfq6Pre(self.w.layers[li + 1], c.use_mla)) |mn| {
+                        self.dispatchTfq6RmsNorm(&enc, self.h_buf.view(0), self.delta_buf.view(0), self.w.layers[li + 1].input_norm, mn, self.normed_buf.view(0), rows, !use_res_fusion, true);
+                        attn_pre_rot = mn;
+                    }
+                }
+                if (attn_pre_rot == null) {
+                    if (c.has_post_norms) {
+                        enc.setPipeline(self.p.norm_res_norm_sums);
+                        enc.setBuffer(self.h_buf, 0, 0);
+                        enc.setBuffer(self.delta_buf, 0, 1);
+                        enc.setRef(lw.post_ff_norm, 2);
+                        enc.setRef(lw.layer_scalar, 3);
+                        enc.setRef(self.w.layers[li + 1].input_norm, 4);
+                        enc.setBuffer(self.normed_buf, 0, 5);
+                        enc.setBuffer(self.sums_buf, 0, 6);
+                        enc.setValue(PostNormResParams{
+                            .rows = rows,
+                            .hidden = @intCast(c.hidden_size),
+                            .sums_stride = norm_sums_stride,
+                            .has_scalar = if (lw.has_layer_scalar) 1 else 0,
+                            .eps = c.rms_eps,
+                        }, 7);
+                        enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                    } else if (use_res_fusion) {
+                        self.dispatchRmsNorm1(&enc, self.h_buf.view(0), self.w.layers[li + 1].input_norm, self.normed_buf.view(0));
+                    } else {
+                        enc.setPipeline(self.p.add_rms_norm_sums);
+                        enc.setBuffer(self.h_buf, 0, 0);
+                        enc.setBuffer(self.delta_buf, 0, 1);
+                        enc.setRef(self.w.layers[li + 1].input_norm, 2);
+                        enc.setBuffer(self.normed_buf, 0, 3);
+                        enc.setBuffer(self.sums_buf, 0, 4);
+                        enc.setValue(NormParams{
+                            .rows = rows,
+                            .hidden = @intCast(c.hidden_size),
+                            .sums_stride = norm_sums_stride,
+                            .eps = c.rms_eps,
+                        }, 5);
+                        enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                    }
                 }
                 enc.barrier();
 
@@ -3625,8 +4157,117 @@ pub const Model = struct {
                 enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
                 enc.barrier();
 
-                // Routed Experts (TFQ5 2-proj: up + ReLU^2 -> parallel FP32 down -> per-expert RMSNorm + weighted sum)
-                if (el.tfq5_moe) |ml| {
+                // Routed Experts (TFQ6 zero-LUT or TFQ5 2-proj: up + ReLU^2 -> parallel FP32 down -> per-expert RMSNorm + weighted sum)
+                if (el.tfq6_moe) |ml| {
+                    const tp6 = &self.p.tfq6.?;
+                    const up_p = tfq6_mod.MoeParams{
+                        .rows = rows,
+                        .top_k = @intCast(c.num_experts_per_tok),
+                        .n = ml.padded_inter,
+                        .k = ml.padded_hidden,
+                        .orig_n = ml.moe_inter,
+                        .orig_k = ml.hidden_size,
+                        .add_res = 0,
+                        .eps = c.rms_eps,
+                    };
+                    const dn_p = tfq6_mod.MoeParams{
+                        .rows = rows,
+                        .top_k = @intCast(c.num_experts_per_tok),
+                        .n = ml.padded_hidden,
+                        .k = ml.padded_inter,
+                        .orig_n = ml.hidden_size,
+                        .orig_k = ml.moe_inter,
+                        .add_res = 0,
+                        .eps = c.rms_eps,
+                    };
+                    if (rows >= 16 and ml.padded_hidden % 128 == 0 and ml.padded_inter % 128 == 0 and c.n_routed_experts <= 512) {
+                        const max_tiles = tfq6_mod.moeMaxTiles(rows, @intCast(c.num_experts_per_tok), @intCast(c.n_routed_experts));
+                        enc.setPipeline(tp6.moe_bucket_tokens);
+                        enc.setBuffer(self.moe_inds_buf, 0, 0);
+                        enc.setBuffer(self.tfq6_moe_tiles_buf.?, 0, 1);
+                        enc.setBuffer(self.moe_buckets_buf, 0, 2);
+                        enc.setValue(tfq6_mod.MoeBucketParams{
+                            .rows = rows,
+                            .top_k = @intCast(c.num_experts_per_tok),
+                            .n_experts = @intCast(c.n_routed_experts),
+                        }, 3);
+                        enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+
+                        enc.setPipeline(if (ml.is_a8) tp6.moe_up_relu2_batched_a8 else tp6.moe_up_relu2_batched);
+                        enc.setBuffer(ml.weights_buf, 0, 0);
+                        enc.setBuffer(ml.scales_buf, 0, 1);
+                        enc.setBuffer(ml.su_sv_buf, 0, 2);
+                        enc.setBuffer(ml.rb_rates_buf, 0, 3);
+                        enc.setBuffer(ml.rb_woffs_buf, 0, 4);
+                        enc.setBuffer(ml.up_descs_buf, 0, 5);
+                        enc.setBuffer(self.normed_buf, 0, 6);
+                        enc.setBuffer(self.tfq6_moe_tiles_buf.?, 0, 7);
+                        enc.setBuffer(self.moe_buckets_buf, 0, 8);
+                        enc.setBuffer(self.moe_act_buf, 0, 9);
+                        enc.setValue(up_p, 10);
+                        enc.dispatchGroups(.{ .width = max_tiles, .height = ml.padded_inter / 128, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+
+                        enc.setPipeline(if (ml.is_a8) tp6.moe_down_batched_a8 else tp6.moe_down_batched);
+                        enc.setBuffer(ml.weights_buf, 0, 0);
+                        enc.setBuffer(ml.scales_buf, 0, 1);
+                        enc.setBuffer(ml.su_sv_buf, 0, 2);
+                        enc.setBuffer(ml.rb_rates_buf, 0, 3);
+                        enc.setBuffer(ml.rb_woffs_buf, 0, 4);
+                        enc.setBuffer(ml.down_descs_buf, 0, 5);
+                        enc.setBuffer(self.moe_act_buf, 0, 6);
+                        enc.setBuffer(self.tfq6_moe_tiles_buf.?, 0, 7);
+                        enc.setBuffer(self.moe_buckets_buf, 0, 8);
+                        enc.setBuffer(self.ergo_expert_f32_buf, 0, 9);
+                        enc.setValue(dn_p, 10);
+                        enc.dispatchGroups(.{ .width = max_tiles, .height = ml.padded_hidden / 128, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+                    } else {
+                        enc.setPipeline(tp6.moe_up_relu2_bf16);
+                        enc.setBuffer(ml.weights_buf, 0, 0);
+                        enc.setBuffer(ml.scales_buf, 0, 1);
+                        enc.setBuffer(ml.su_sv_buf, 0, 2);
+                        enc.setBuffer(ml.rb_rates_buf, 0, 3);
+                        enc.setBuffer(ml.rb_woffs_buf, 0, 4);
+                        enc.setBuffer(ml.up_descs_buf, 0, 5);
+                        enc.setBuffer(self.normed_buf, 0, 6);
+                        enc.setBuffer(self.moe_inds_buf, 0, 7);
+                        enc.setBuffer(self.moe_act_buf, 0, 8);
+                        enc.setValue(up_p, 9);
+                        enc.dispatchGroups(.{ .width = ml.padded_inter / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+
+                        enc.setPipeline(tp6.moe_down_f32);
+                        enc.setBuffer(ml.weights_buf, 0, 0);
+                        enc.setBuffer(ml.scales_buf, 0, 1);
+                        enc.setBuffer(ml.su_sv_buf, 0, 2);
+                        enc.setBuffer(ml.rb_rates_buf, 0, 3);
+                        enc.setBuffer(ml.rb_woffs_buf, 0, 4);
+                        enc.setBuffer(ml.down_descs_buf, 0, 5);
+                        enc.setBuffer(self.moe_act_buf, 0, 6);
+                        enc.setBuffer(self.moe_inds_buf, 0, 7);
+                        enc.setBuffer(self.ergo_expert_f32_buf, 0, 8);
+                        enc.setValue(dn_p, 9);
+                        enc.dispatchGroups(.{ .width = ml.padded_hidden / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+                    }
+
+                    enc.setPipeline(ep.expert_combine_f32);
+                    enc.setBuffer(self.ergo_expert_f32_buf, 0, 0);
+                    enc.setBuffer(self.moe_inds_buf, 0, 1);
+                    enc.setBuffer(self.moe_weights_buf, 0, 2);
+                    enc.setRef(el.expert_output_norm, 3);
+                    enc.setBuffer(self.delta_buf, 0, 4);
+                    enc.setValue(ErgoExpertCombineParams{
+                        .rows = rows,
+                        .hidden = H,
+                        .top_k = @intCast(c.num_experts_per_tok),
+                        .eps = c.rms_eps,
+                    }, 5);
+                    enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                    enc.barrier();
+                } else if (el.tfq5_moe) |ml| {
                     const tp5 = self.p.tfq5.?;
                     const up_p = Tfq5MoeParams{
                         .rows = rows,

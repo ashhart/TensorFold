@@ -262,12 +262,14 @@ fn cmdInspect(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8) !u
             @tagName(c.arch), c.hidden_size, c.intermediate_size, c.num_layers, c.numLinearLayers(), c.numFullLayers(), c.vocab_size, c.tie_word_embeddings,
         });
     }
-    std.debug.print("Packed {d:.1} MiB into {d} Metal buffers (tfq3={}, tfq5={}, tfq5_moe_layers={d}) in {d:.1} ms.\n", .{
+    std.debug.print("Packed {d:.1} MiB into {d} Metal buffers (tfq3={}, tfq5={}, tfq5_moe_layers={d}, tfq6={}, tfq6_moe_layers={d}) in {d:.1} ms.\n", .{
         @as(f64, @floatFromInt(w.total_bytes)) / (1024.0 * 1024.0),
         w.buffers.items.len,
         w.tfq3_store != null,
         w.tfq5_store != null,
         if (w.tfq5_store) |t5| t5.moe_layers.count() else 0,
+        w.tfq6_store != null,
+        if (w.tfq6_store) |t6| t6.moe_layers.count() else 0,
         nowMs() - t0,
     });
     if (try vision_mod.VisionConfig.load(a, model_dir)) |vc| {

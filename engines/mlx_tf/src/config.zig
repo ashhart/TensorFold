@@ -7,7 +7,7 @@ const safetensors = @import("safetensors.zig");
 
 pub const Arch = enum { qwen35_hybrid, qwen2_dense, nemotron_h, ergo };
 pub const LayerKind = enum { linear, full, mamba, moe, short_conv };
-pub const QuantFormat = enum { affine, tfq3, tfq5, bf16 };
+pub const QuantFormat = enum { affine, tfq3, tfq5, tfq6, bf16 };
 pub const MoeStyle = enum { none, relu2_sigmoid, swiglu_softmax };
 pub const RopeType = enum { default, llama3, linear, yarn };
 pub const max_layers = 128;
@@ -702,6 +702,8 @@ pub const ModelConfig = struct {
                             cfg.quant_format = .tfq3;
                         } else if (std.mem.eql(u8, mv.string, "tfq5")) {
                             cfg.quant_format = .tfq5;
+                        } else if (std.mem.eql(u8, mv.string, "tfq6")) {
+                            cfg.quant_format = .tfq6;
                         }
                     }
                 }

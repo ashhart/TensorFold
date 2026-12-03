@@ -72,6 +72,21 @@ pub fn build(b: *std.Build) void {
     const test_tfq5 = b.addTest(.{ .root_module = test_tfq5_mod });
     test_step.dependOn(&b.addRunArtifact(test_tfq5).step);
 
+    const test_tfq6_mod = b.createModule(.{
+        .root_source_file = b.path("src/tfq6.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "shaders", .module = shaders_mod },
+        },
+    });
+    test_tfq6_mod.linkSystemLibrary("objc", .{});
+    test_tfq6_mod.linkFramework("Metal", .{});
+    test_tfq6_mod.linkFramework("Foundation", .{});
+    const test_tfq6 = b.addTest(.{ .root_module = test_tfq6_mod });
+    test_step.dependOn(&b.addRunArtifact(test_tfq6).step);
+
     const test_ergo_mod = b.createModule(.{
         .root_source_file = b.path("src/ergo.zig"),
         .target = target,
