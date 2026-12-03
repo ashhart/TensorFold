@@ -357,11 +357,12 @@ inline float tf_dsv41_gstep(float acc, float x, float w) {
     tf_dsv41_route_plan_body(LOGITS, BIAS, BIAS_VL, IMAGE, a, PICK, WTS, slots, nslots, pairs, where, m, t, sg, lane);
 }
 
-// Threadgroup scratch for the 256-thread gate+route+plan kernel (up to 96 rows and 512 experts).
+#if TF_DSV41_E <= 512
+// Threadgroup scratch for the 256-thread gate+route+plan kernel (up to 64 rows and TF_DSV41_E <= 512 experts).
 struct Dsv41PlanTg256 {
-    uint ids[96 * TF_DSV41_TOPK];
-    atomic_uint count[512], cursor[512];
-    uint start[512], part_n[8], part_s[8];
+    uint ids[64 * TF_DSV41_TOPK];
+    atomic_uint count[TF_DSV41_E], cursor[TF_DSV41_E];
+    uint start[TF_DSV41_E], part_n[8], part_s[8];
 };
 
 // 256-thread gate matvec (8-row shared weight loads), 1-simdgroup-per-row butterfly top-k, and experts plan.
@@ -447,7 +448,7 @@ struct Dsv41PlanTg256 {
     atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
 
     const int topk = a.topk;
-    const int nrows = min(a.rows, 96);
+    const int nrows = min(a.rows, 64);
     // One simdgroup per row routes 8 rows in parallel per pass with zero barriers during top-k.
     for (int r = int(sg); r < nrows; r += 8) {
         const device float* bias = IMAGE[r] != 0 ? BIAS_VL : BIAS;
@@ -560,3 +561,4 @@ struct Dsv41PlanTg256 {
         where[p] = pos;
     }
 }
+#endif
