@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Pack-cache readers now reject file offsets and lengths whose checked sums would wrap u64 before forming buffer views (#6102).
 
-- Malformed tokenizer.json files now return a clear error instead of panicking the loader in both the Vulkan and MLX engines (#6109).
-
-- Pack-cache readers now reject file offsets and lengths whose checked sums would wrap u64 before forming buffer views (#6102).
-
-
-
 - **Qwen4 (day 0):** released Qwen4 dense checkpoints are admitted: no lexical layers, the vision tower and MTP layers left unread, multi-axis RoPE keys accepted for text (plain RoPE exactly) (#6262).
 
 - CI: compile fast CUDA family/living host test modules in debug, fix a test use-after-free in `cuda_prefix_fault_test.zig`, and deflake `message_starts_proof_test.zig` (#6236).
