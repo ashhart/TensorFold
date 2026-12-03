@@ -5,25 +5,37 @@ const json = @import("json");
 const errors = @import("errors.zig");
 const Parsed = @import("embedding_request.zig").Parsed;
 
+pub const unset_tokens: u32 = std.math.maxInt(u32);
+
+fn itemIsEmpty(parsed: Parsed, idx: usize) bool {
+    if (parsed.items.len > 0) return switch (parsed.items[idx]) { .text => |span| span.start == span.end, else => false };
+    return parsed.ends[idx] == (if (idx == 0) 0 else parsed.ends[idx - 1]);
+}
+
 fn resolveUsageTokens(cx: *errors.Cx, parsed: Parsed, n: usize, engine_tokens: ?[]const u32) errors.Refused!usize {
     if (engine_tokens) |et| {
         if (et.len != n) return cx.fail(.server, "invalid embedding token usage shape", .{});
-        var any_nonzero = false;
-        var all_nonzero = true;
+        var any_written = false;
+        var first_unset: ?usize = null;
+        var first_zero: ?usize = null;
         var total: usize = 0;
-        for (et) |count| {
-            if (count == 0) { all_nonzero = false; } else {
-                any_nonzero = true;
+        for (et, 0..) |count, i| {
+            if (count == unset_tokens) { if (first_unset == null) first_unset = i; } else {
+                any_written = true;
+                if (count == 0 and first_zero == null) first_zero = i;
                 total = std.math.add(usize, total, count) catch return cx.refuse("embedding token usage overflows");
             }
         }
-        if (any_nonzero) {
-            if (!all_nonzero) return cx.fail(.server, "embedding engine returned partial token usage", .{});
+        if (any_written) {
+            if (first_unset) |i| return cx.fail(.server, "embedding engine returned partial token usage at index {d}", .{i});
+            if (first_zero) |i| {
+                if (itemIsEmpty(parsed, i)) return cx.fail(.request, "embedding input at index {d} has zero tokens", .{i});
+                return cx.fail(.server, "embedding engine returned zero token usage at index {d}", .{i});
+            }
             return total;
         }
     }
-    if (parsed.items.len > 0 and parsed.prompt_tokens == 0)
-        return cx.fail(.server, "multimodal embedding request is missing prompt_tokens", .{});
+    if (parsed.items.len > 0 and parsed.prompt_tokens == 0) return cx.fail(.server, "multimodal embedding request is missing prompt_tokens", .{});
     return if (parsed.prompt_tokens > 0) parsed.prompt_tokens else parsed.tokens.len;
 }
 
