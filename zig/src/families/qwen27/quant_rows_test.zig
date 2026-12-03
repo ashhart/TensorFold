@@ -1,9 +1,10 @@
-//! Prompt passes past 128 rows through raw mixed-width projections equal their rows decoded one at a time.
+//! Prompt passes through mixed-width and byte-code projections equal their rows decoded one at a time.
 const std = @import("std");
 const mtl = @import("metal");
 const checkpoint = @import("core").checkpoint_metal;
 const projection = @import("projection.zig");
 const quant = @import("quant_gpu.zig");
+const quant_stack = @import("quant_stack.zig");
 
 const opts = mtl.ResourceOptions.shared;
 const group = 64;
@@ -41,6 +42,11 @@ fn synth(device: mtl.Device, owned: *std.ArrayList(mtl.Buffer), n: usize, bits: 
 
 /// One call over every row, then one call a row; both outputs' bytes must match.
 fn expectRowsEqual(device: mtl.Device, kern: *quant.Kernels, lin: projection.Linear) !void {
+    return expectPassesEqual(device, kern, lin, lin);
+}
+
+/// `whole_lin` over every row as a prompt pass, `lin` one decoded row a call; both outputs' bytes must match.
+fn expectPassesEqual(device: mtl.Device, kern: *quant.Kernels, whole_lin: projection.Linear, lin: projection.Linear) !void {
     const queue = try device.queue();
     defer queue.deinit();
     const n: usize = lin.n;
@@ -59,7 +65,7 @@ fn expectRowsEqual(device: mtl.Device, kern: *quant.Kernels, lin: projection.Lin
     var open = true;
     errdefer if (open) e.end(); // a refused call still ends its encoder
     kern.prompt = true;
-    try kern.quant(e, lin, .{ .buffer = x }, null, .{ .buffer = x }, .{ .buffer = whole }, rows);
+    try kern.quant(e, whole_lin, .{ .buffer = x }, null, .{ .buffer = x }, .{ .buffer = whole }, rows);
     kern.prompt = false;
     for (0..rows) |r| try kern.quant(e, lin, .{ .buffer = x, .offset = r * k * 2 }, null, .{ .buffer = x }, .{ .buffer = single, .offset = r * n * 2 }, 1);
     e.end();
@@ -222,4 +228,99 @@ test "chunk pairs on the prepass's sums keep simd_qmm's bits at an odd row count
     try std.testing.expectEqualSlices(u16, outs[0].slice(u16, r * n), outs[1].slice(u16, r * n));
     // the control: the sums left at zero, so every output loses its bias term
     try std.testing.expect(!std.mem.eql(u16, outs[0].slice(u16, r * n), outs[2].slice(u16, r * n)));
+}
+test "5-bit byte codes give the lane kernel's bits, prompt rows and decoded rows" {
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    var r = try Rig.init();
+    defer r.deinit();
+    // The byte product runs the tensor op on uint8 codes: chips with tensor units only.
+    if (!r.device.tensorUnits()) return error.SkipZigTest;
+    const env = @import("sys").env;
+    const flag = "TF_Q27_FIVE_BYTES";
+    const saved = if ((@import("sys").environment.Process{}).get(flag)) |v| try std.testing.allocator.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (saved) |v| {
+            _ = env.setenv(flag, v, 1);
+            std.testing.allocator.free(v);
+        } else _ = env.unsetenv(flag);
+    }
+    const t = try synth(r.device, &r.owned, 64, 5, 4);
+    // Lane-versus-byte parity needs the flag unset while the lane comparison is prepared.
+    _ = env.unsetenv(flag);
+    const lanes = try projection.prepare(r.device, std.testing.allocator, &r.owned, &.{t}, 32);
+    _ = env.setenv(flag, "1", 1);
+    const bytes = try projection.prepare(r.device, std.testing.allocator, &r.owned, &.{t}, 32);
+    try std.testing.expect(bytes.bytes and !lanes.bytes); // separately, the enabled flag really selects dispatch
+    // Only the lane reference is reordered; production loading must leave byte codes row-major.
+    const lane = @import("core").lane_projection;
+    const jobs = [_]lane.Order{.{ .w = .{ .buf = lanes.words.buffer, .off = lanes.words.offset }, .n = lanes.n, .k = lanes.k, .bits = lanes.bits }};
+    try lane.regOrder(r.device, &jobs);
+    try expectPassesEqual(r.device, &r.kern, bytes, lanes);
+    try expectPassesEqual(r.device, &r.kern, lanes, bytes);
+}
+
+test "q27_stack copies raw bits into an offset strided slice without touching surrounding sentinels" {
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    var r = try Rig.init();
+    defer r.deinit();
+    const queue = try r.device.queue();
+    defer queue.deinit();
+
+    const copy_rows: usize = 19;
+    const width: usize = 97;
+    const stride: usize = 211;
+    const col_off: usize = 37;
+    const lead_words: usize = 53;
+    const tail_words: usize = 71;
+    const dst_words = lead_words + copy_rows * stride + tail_words;
+
+    const src = try r.device.buffer(copy_rows * width * 2, opts);
+    defer src.deinit();
+    const dst = try r.device.buffer(dst_words * 2, opts);
+    defer dst.deinit();
+
+    const special = [_]u16{ 0x0000, 0x8000, 0x0001, 0x7f80, 0xff80, 0x7f81, 0x7fc1, 0x3f80 };
+    const src_s = src.slice(u16, copy_rows * width);
+    for (src_s, 0..) |*v, i| {
+        v.* = if (i < special.len) special[i] else @truncate(0x1357 +% i *% 0x9e37);
+    }
+    const dst_s = dst.slice(u16, dst_words);
+    for (0..lead_words) |i| dst_s[i] = 0xcafe;
+    for (0..copy_rows) |row| {
+        const base = lead_words + row * stride;
+        for (0..col_off) |c| dst_s[base + c] = 0xbeef;
+        for (col_off..col_off + width) |c| dst_s[base + c] = 0xdead;
+        for (col_off + width..stride) |c| dst_s[base + c] = 0x5a5a;
+    }
+    for (lead_words + copy_rows * stride..dst_words) |i| dst_s[i] = 0xa5a5;
+
+    const cb = queue.commandBuffer();
+    const e = cb.compute(.serial);
+    var open = true;
+    errdefer if (open) e.end();
+    try quant_stack.place(&r.kern, e, .{ .buffer = src, .offset = 0 }, .{ .buffer = dst, .offset = lead_words * 2 }, .{
+        .rows = @intCast(copy_rows),
+        .width = @intCast(width),
+        .stride = @intCast(stride),
+        .offset = @intCast(col_off),
+    });
+    e.end();
+    open = false;
+    cb.commit();
+    cb.wait();
+    if (cb.failure()) |why| {
+        std.debug.print("GPU failed: {s}\n", .{why});
+        return error.GpuFailed;
+    }
+
+    for (0..lead_words) |i| try std.testing.expectEqual(@as(u16, 0xcafe), dst_s[i]);
+    for (0..copy_rows) |row| {
+        const base = lead_words + row * stride;
+        for (0..col_off) |c| try std.testing.expectEqual(@as(u16, 0xbeef), dst_s[base + c]);
+        for (0..width) |c| try std.testing.expectEqual(src_s[row * width + c], dst_s[base + col_off + c]);
+        for (col_off + width..stride) |c| try std.testing.expectEqual(@as(u16, 0x5a5a), dst_s[base + c]);
+    }
+    for (lead_words + copy_rows * stride..dst_words) |i| try std.testing.expectEqual(@as(u16, 0xa5a5), dst_s[i]);
 }

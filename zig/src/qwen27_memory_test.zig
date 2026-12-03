@@ -301,3 +301,20 @@ test "qwen27 memory: a growing taps ring holds the same rows at the same places 
     try std.testing.expectEqual(@as(u32, 48), tap_ring.grownRows(16, 33, 16, 64));
     try std.testing.expectEqual(@as(u32, 64), tap_ring.grownRows(48, 49, 16, 64));
 }
+
+test "qwen27 memory: startup reserve includes mixed-stack and byte-sum prompt stage buffers" {
+    const c27 = config();
+    var c9 = c27;
+    c9.hidden = 4096;
+    c9.intermediate = 12288;
+    c9.layers = 36;
+    c9.heads = 16;
+    c9.kv_heads = 4;
+    c9.k_heads = 16;
+    c9.v_heads = 32;
+    const s27 = memory.quantStageBytes(c27, 512);
+    const s9 = memory.quantStageBytes(c9, 512);
+    try std.testing.expect(s27 >= 512 * 17408 * 2 + 512 * (17408 / 64) * 4);
+    try std.testing.expect(s9 >= 512 * 12288 * 2 + 512 * (12288 / 64) * 4);
+    try std.testing.expect(s27 > s9);
+}
