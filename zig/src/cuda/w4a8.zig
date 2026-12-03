@@ -53,7 +53,7 @@ pub const Kernels = struct {
         const xs = xa + rows * groups * 4;
         try kk.quantizeRows(s, x, ws, xa, xs, rows, q.k, q.k, flag, exceptional);
         if (exceptional.* != 0) return;
-        const i = if (kk.smaller_tiles and kk.sms > 0) chooseTile(rows, q.n, q.k, kk.sms) else 0;
+        const i = tileFor(kk.smaller_tiles, rows, q.n, q.k, kk.sms);
         try kk.launchTile(s, i, ws, xa, xs, q, out, rows);
     }
 
@@ -80,6 +80,14 @@ pub const tile_shapes = [_]TileShape{
     .{ .name = "tf_w4a8_prefill_m32", .bm = 32, .bn = 128, .threads = 256, .smem = 4 * (32 * 64 + 32 * 8 + 128 * 32 + 128 * 4), .floor_us = 28.2, .block_group_us = 0.272 },
     .{ .name = "tf_w4a8_prefill_m16", .bm = 16, .bn = 64, .threads = 128, .smem = 4 * (16 * 64 + 16 * 8 + 64 * 32 + 64 * 4), .floor_us = 15.6, .block_group_us = 0.1025 },
 };
+
+/// The SM count the tiles' tuning constants are fitted on; a card of another count keeps the 128 x 128 tile.
+pub const tuned_sms = 170;
+
+/// The tile a prompt projection takes: the chooser's with the switch set on a card of `tuned_sms`, else 128 x 128.
+pub fn tileFor(on: bool, rows: usize, n: usize, k: usize, sms: usize) usize {
+    return if (on and sms == tuned_sms) chooseTile(rows, n, k, sms) else 0;
+}
 
 /// The tile with the least predicted time: one block's K loop, or the grid's block-groups spread over the SMs.
 pub fn chooseTile(rows: usize, n: usize, k: usize, sms: usize) usize {

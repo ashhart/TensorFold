@@ -151,6 +151,10 @@ test "w4a8 host: the tile chooser's picks, its row boundaries are served shapes,
     // (rows, n, k) -> tile at 170 SMs
     for ([_][4]usize{ .{ 7, 17408, 5120, 3 }, .{ 7, 5120, 17408, 3 }, .{ 110, 48, 5120, 3 }, .{ 110, 17408, 5120, 1 }, .{ 410, 12288, 5120, 1 }, .{ 1510, 17408, 5120, 1 } }) |p|
         try T.expectEqual(p[3], cuda.w4a8.chooseTile(p[0], p[1], p[2], 170));
+    // the switch off, and a card of another SM count than the constants' own, keep the 128 x 128 tile
+    try T.expectEqual(@as(usize, 3), cuda.w4a8.tileFor(true, 7, 17408, 5120, cuda.w4a8.tuned_sms));
+    try T.expectEqual(@as(usize, 0), cuda.w4a8.tileFor(false, 7, 17408, 5120, cuda.w4a8.tuned_sms));
+    for ([_]usize{ 0, 48, 84, 128, 188 }) |sms| try T.expectEqual(@as(usize, 0), cuda.w4a8.tileFor(true, 7, 17408, 5120, sms));
     // Tile8<BM, BN, WM, WN, 4>::SMEM
     for (cuda.w4a8.tile_shapes, [_]u32{ 55296, 36864, 27648, 13824 }) |t, bytes| try T.expectEqual(bytes, t.smem);
     try T.expectEqual(@as(u32, cuda.w4a8.smem), cuda.w4a8.tile_shapes[0].smem);
