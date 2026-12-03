@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: batch 300 ms keep-alive probes in `test-golden`, share Metal inventory and kernel-contract host test compiles, and consolidate serial `zig build` workflow steps (#6205).
+
 - feat(hip): Inkling 2's short convolutions, rewind and router under named baselines (#5809). Thanks to @AbrahamCete.
 
 
