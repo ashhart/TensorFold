@@ -77,6 +77,10 @@ pub const Library = struct {
     pub fn fromSource(_: Device, text: []const u8, _: CompileOptions) !Library {
         return .{ .text = text };
     }
+    pub fn fromSourceWithLog(d: Device, source: []const u8, options: CompileOptions, _: []u8, len: *usize) !Library {
+        len.* = 0;
+        return fromSource(d, source, options);
+    }
     pub fn deinit(_: Library) void {}
 };
 pub const Pipeline = struct {
@@ -85,6 +89,10 @@ pub const Pipeline = struct {
     text: []const u8 = "",
     pub fn init(_: Device, lib: Library, name: []const u8, _: bool) !Pipeline {
         return .{ .name = name, .text = lib.text };
+    }
+    pub fn initWithLog(d: Device, lib: Library, name: []const u8, indirect: bool, _: []u8, len: *usize) !Pipeline {
+        len.* = 0;
+        return init(d, lib, name, indirect);
     }
     pub fn maxThreads(_: Pipeline) usize {
         return 1024;

@@ -109,6 +109,10 @@ pub const Library = struct {
             null;
         return .{ .xs = xs };
     }
+    pub fn fromSourceWithLog(d: Device, source: []const u8, options: CompileOptions, _: []u8, len: *usize) !Library {
+        len.* = 0;
+        return fromSource(d, source, options);
+    }
     pub fn deinit(_: Library) void {}
 };
 pub const Pipeline = struct {
@@ -120,6 +124,10 @@ pub const Pipeline = struct {
         if (d.r.fail_pipeline) return error.PipelineBuild;
         d.r.pipelines += 1;
         return .{ .r = d.r, .id = d.r.pipelines, .xs = lib.xs, .name = name };
+    }
+    pub fn initWithLog(d: Device, lib: Library, name: []const u8, indirect: bool, _: []u8, len: *usize) !Pipeline {
+        len.* = 0;
+        return init(d, lib, name, indirect);
     }
     pub fn deinit(p: Pipeline) void {
         p.r.released += 1;
@@ -143,6 +151,7 @@ pub const ComputeEncoder = struct {
     pub fn setBuffer(e: ComputeEncoder, b: Buffer, offset: usize, at: usize) void {
         e.r.bindings[at] = .{ .id = b.id, .offset = offset };
     }
+    pub fn setThreadgroupMemory(_: ComputeEncoder, _: usize, _: usize) void {}
     pub fn setValue(e: ComputeEncoder, v: anytype, at: usize) void {
         if (@TypeOf(v) == u32 and at == 5) e.r.width = v;
         if (@TypeOf(v) == [2]i32 and at == 3) {
