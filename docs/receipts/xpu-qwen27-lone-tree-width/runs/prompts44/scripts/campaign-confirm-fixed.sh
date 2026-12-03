@@ -1,7 +1,7 @@
 #!/bin/bash
 # Confirmation's fixed arms (13, 14, 7): the trace build, the only one with the XPU_LONE_FIXED switch.
 W=$(dirname $(readlink -f $0)); R=$W/runs-confirm-fixed; mkdir -p $R
-export LC_ALL=C LD_LIBRARY_PATH=${XPU_LIB:?} ZE_AFFINITY_MASK=0 
+export LC_ALL=C LD_LIBRARY_PATH=${XPU_LIB:?} ZE_AFFINITY_MASK=0
 M=${MODELS:?}; J=$R/journal; step() { echo "$(date +%F\ %T) $*" >> $J; }
 BIN=${TF_BIN:?}  # the trace build (head + scripts/trace-build.diff): the only build with XPU_LONE_FIXED
 arm() { # NAME REGIME "ENV..." [PROMPTS]

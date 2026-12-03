@@ -1,7 +1,7 @@
 #!/bin/bash
 # Confirmation on the PR head: the adaptive arms, two fresh servers a regime (prompts forward, then reversed).
 W=$(dirname $(readlink -f $0)); R=$W/runs-confirm; mkdir -p $R
-export LC_ALL=C LD_LIBRARY_PATH=${XPU_LIB:?} ZE_AFFINITY_MASK=0 
+export LC_ALL=C LD_LIBRARY_PATH=${XPU_LIB:?} ZE_AFFINITY_MASK=0
 M=${MODELS:?}; J=$R/journal; step() { echo "$(date +%F\ %T) $*" >> $J; }
 BIN=${TF_BIN:?}  # the PR head, no traces
 arm() { # NAME REGIME "ENV..." [PROMPTS]

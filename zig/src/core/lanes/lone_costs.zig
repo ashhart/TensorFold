@@ -220,7 +220,6 @@ pub fn seedCopies(gpa: std.mem.Allocator, kept: ?Kept, s: anytype) !void {
     }
 }
 
-
 pub const Pick = struct { counts: []u32, prices: Table, trial: ?u32 };
 
 /// A lone round's drafts, for the engine and a backend alike, after `prepare`: price each width, pick or trial one.
