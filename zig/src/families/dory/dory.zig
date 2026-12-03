@@ -19,6 +19,7 @@ pub const cuda_disk = @import("cuda_disk.zig");
 
 test {
     _ = @import("config.zig");
+    _ = @import("config_exl3.zig");
     _ = @import("names.zig");
     _ = @import("schedule.zig");
     _ = @import("memory.zig");

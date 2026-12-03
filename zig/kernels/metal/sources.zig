@@ -395,3 +395,21 @@ pub const inkling2_tfq3 = @import("inkling2/tfq3_sources.zig").tfq3;
 pub const glm_dflash_opt = @embedFile("glm_dflash_opt.metal");
 /// Qwen27 flat activation shares the production specialization with its contract.
 pub const q27_mlp_xs = @embedFile("qwen27/mlp_xs.metal");
+
+const dory_src = @import("dory/sources.zig");
+/// Dory 1.0 nGPT glue, decode SDPA, EXL3 embed, and bf16 matvecs (precise math).
+pub const dory_glue = @embedFile("core/bf16_matvec.metal") ++ dory_src.glue;
+/// Dory 1.0 prompt attention on tensor units (nax.h inlined at load).
+pub const dory_attention_nax = "#define TF_PROMPT_ATTENTION dory_prompt_attention\n" ++ prompt_attention_nax;
+/// Dory 1.0 GQA-packed PT=bfloat prompt attention on M5 tensor units (nax.h inlined at load).
+pub const dory_attention_gqa_nax = "#define TF_PROMPT_ATTENTION dory_prompt_attention\n" ++ dory_src.prompt_attention_nax;
+/// Dory 1.0 compact <= 8 KB TG-memory Metal 3 prompt attention for pre-M5 Apple GPUs.
+pub const dory_prompt_attention_pre_m5 = dory_src.prompt_attention_pre_m5;
+/// Dory 1.0 dense EXL3-K4 (mcg) Metal 4 NAX projections and fused qkvg/gu rotations (nax.h prepended at load).
+pub const dory_exl3_nax = dory_src.exl3_nax;
+/// Dory 1.0 fused Block-FP8 NAX LM head with logit_eff scaling and argmax (nax.h prepended at load).
+pub const dory_fp8_head_nax = dory_src.fp8_head_nax;
+/// Dory 1.0 dense EXL3 (K=3/4/5 + generic) Metal 3 simdgroup_matrix projections for pre-M5 Apple GPUs.
+pub const dory_exl3_pre_m5 = dory_src.exl3_pre_m5;
+/// Dory 1.0 128x128 OCP E4M3FN Block-FP8 LM head Metal 3 simdgroup_matrix kernels for pre-M5 Apple GPUs.
+pub const dory_fp8_pre_m5 = dory_src.fp8_pre_m5;

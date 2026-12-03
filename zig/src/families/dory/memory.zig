@@ -11,13 +11,17 @@ pub fn projBytes(c: Config, n: usize, k: usize) usize {
         .nvfp4 => n * k / 2 + n * k / 16 + 4,
         .mxfp8 => n * k + n * k / 32,
         .bf16 => n * k * 2,
+        .exl3 => n * k / 2 + 2 * k + 2 * n + 4,
     };
 }
 
 /// Every tensor's bytes, as the checkpoint stores them (the loader's packs pad rows to 128 on top).
 pub fn weightBytes(c: Config) usize {
     const d = c.hidden;
-    var total: usize = 2 * (2 * c.vocab * d) + 2 * c.vocab; // embeddings, head, logit_scale
+    var total: usize = if (c.quant == .exl3)
+        (c.vocab * d / 2 + 2 * c.vocab + 2 * d + 4) + (c.vocab * d + 4 * (c.vocab / 128) * (d / 128)) + 2 * c.vocab
+    else
+        2 * (2 * c.vocab * d) + 2 * c.vocab; // embeddings, head, logit_scale
     for (c.kinds[0..c.sublayers]) |k| total += 2 * d + if (k == .mlp)
         2 * projBytes(c, c.intermediate, d) + projBytes(c, d, c.intermediate) + 2 * 2 * c.intermediate
     else
@@ -42,6 +46,22 @@ pub fn tokenBytes(c: Config) usize {
 pub fn streamBytes(c: Config, context: usize, ring: usize) usize {
     const s = schedule.build(c);
     return (s.cacheCount(.full) * context + s.cacheCount(.sliding) * ring) * tokenBytes(c);
+}
+
+/// Prompt chunk rows chosen from host RAM: 128 on <=18 GiB, 512 on <=36 GiB, else 2048 (0 means unknown -> 2048).
+pub fn promptRowsForRam(ram_bytes: u64) usize {
+    const gib: u64 = 1 << 30;
+    if (ram_bytes == 0) return 2048;
+    if (ram_bytes <= 18 * gib) return 128;
+    if (ram_bytes <= 36 * gib) return 512;
+    return 2048;
+}
+
+/// Caps concurrent streams to what the Metal memory budget holds (0 when even one stream does not fit).
+pub fn poolCappedLanes(requested: u32, budget: u64, per_stream: u64, fit_cap: u64) u32 {
+    if (per_stream == 0 or budget < per_stream or fit_cap == 0) return 0;
+    const max_fit: u32 = @intCast(@min(fit_cap, budget / per_stream));
+    return @max(@as(u32, 1), @min(@max(requested, 1), max_fit));
 }
 
 const testing = std.testing;
@@ -82,4 +102,24 @@ test "KV a token: 36, 56, 96 KiB at 1, 2, 4 loops; 7 GiB at 128K and two loops, 
     // 14 full caches over 128K keys, 42 sliding rings of 1,024 keys: 7 GiB + 168 MiB
     try testing.expectEqual((@as(usize, 7) << 30) + (168 << 20), streamBytes(try c.withLoops(2), 128 << 10, 1024));
     try testing.expectEqual((@as(usize, 24) << 30) + (288 << 20), streamBytes(try c.withLoops(4), 256 << 10, 1024));
+}
+
+test "promptRowsForRam scales prefill chunking by host RAM" {
+    const gib: u64 = 1 << 30;
+    try testing.expectEqual(@as(usize, 2048), promptRowsForRam(0));
+    try testing.expectEqual(@as(usize, 128), promptRowsForRam(16 * gib));
+    try testing.expectEqual(@as(usize, 128), promptRowsForRam(18 * gib));
+    try testing.expectEqual(@as(usize, 512), promptRowsForRam(24 * gib));
+    try testing.expectEqual(@as(usize, 512), promptRowsForRam(36 * gib));
+    try testing.expectEqual(@as(usize, 2048), promptRowsForRam(48 * gib));
+    try testing.expectEqual(@as(usize, 2048), promptRowsForRam(96 * gib));
+}
+
+test "poolCappedLanes caps concurrent streams to budget and refuses when below one stream" {
+    const gib: u64 = 1 << 30;
+    try testing.expectEqual(@as(u32, 0), poolCappedLanes(4, 1 * gib, 2 * gib, 8));
+    try testing.expectEqual(@as(u32, 1), poolCappedLanes(4, 2 * gib, 2 * gib, 8));
+    try testing.expectEqual(@as(u32, 3), poolCappedLanes(8, 6 * gib, 2 * gib, 8));
+    try testing.expectEqual(@as(u32, 4), poolCappedLanes(4, 20 * gib, 2 * gib, 8));
+    try testing.expectEqual(@as(u32, 8), poolCappedLanes(16, 40 * gib, 2 * gib, 8));
 }

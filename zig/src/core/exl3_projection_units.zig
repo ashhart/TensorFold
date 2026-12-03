@@ -164,11 +164,19 @@ pub fn stages(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View
     stagesOn(p, e, a, trellis, su, sv, bias, descriptors, x, y, scratch, r, middle);
 }
 
+pub fn stagesPreRotated(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows) void {
+    stagesImpl(p, e, a, trellis, su, sv, bias, descriptors, x, y, scratch, r, .{ .indexed = false }, true);
+}
+
 pub fn stagesOn(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows, middle: Middle) void {
+    stagesImpl(p, e, a, trellis, su, sv, bias, descriptors, x, y, scratch, r, middle, false);
+}
+
+fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View, sv: View, bias: View, descriptors: View, x: View, y: View, scratch: View, r: Rows, middle: Middle, skip_rotate_in: bool) void {
     var sums_view = sumsView(scratch, a);
     if (middle == .units) sums_view.offset += middle.units.sums_shift;
     const routes = if (r.routes) |v| v.ids else scratch;
-    const do_rotate_in = switch (middle) {
+    const do_rotate_in = !skip_rotate_in and switch (middle) {
         .units => |u| u.rotate_in,
         .indexed => true,
     };
