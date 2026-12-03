@@ -304,7 +304,7 @@ pub const Tower = struct {
             const mh: usize = g.h / vcfg.merge;
             const mw: usize = g.w / vcfg.merge;
             const m4 = mh * mw;
-            try norms.rmsParts(s, x + patch_at * h * 2, h, 0, t.perceive_norm_w, 0, h_norm, h, 0, null, len, 1, h, c.eps, false);
+            try norms.addRmsTail(s, x + patch_at * h * 2, null, t.perceive_norm_w, 0, h_norm, null, len, h, c.eps, .{ .round = true });
             try rows_op.vitMergeGather(s, h_norm, mid, g.h, g.w, h);
             try mm.run(m4, m, m, mid, t.proj0_w, acc, ws, ws_len, s);
             try go(s, t.f.bias_gelu, m4, 1, 256, .{ acc, t.proj0_b, mid, cint(m), @as(c_int, 0) });
