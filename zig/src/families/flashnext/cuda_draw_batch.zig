@@ -69,6 +69,7 @@ pub fn drawsMany(h: *const mtp.Head, st: cuda.Stream, a: std.mem.Allocator, scor
         if (greedy) try h.best(st, scores, vocab, vocab, rows, b.device.ptr);
         if (k != 0) try h.topk(st, scores, vocab, vocab, rows, k, b.device.ptr + vals_at, b.device.ptr + cols_at);
         try st.synchronize();
+        if (@import("cuda_head2.zig").current) |h2| h2.report(st);
         try cuda.memory.download(st.d, b.device.ptr, b.host);
     }
     var row0: usize = 0;

@@ -155,6 +155,7 @@ pub const Hooks = struct {
     marks: [max_marks]Mark = .{ .{}, .{} },
     /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best around the pass, in its graph when it has one.
     tail: ?*const @import("cuda_graph_tail.zig").Tail = null,
+    head_k: u8 = 0, // .all rows greedy (1) or top_k <= 64 (k) take two-stage head; 0: full head
 };
 
 /// Rows a layer's pending-row log holds, and the pending count past which a chain stores its state in place.
@@ -175,10 +176,8 @@ comptime {
 /// A prompt cache mark inside a pass: the stream's position `at` and the kept state's device buffer (base 0: none).
 pub const Mark = struct { at: usize = 0, base: u64 = 0 };
 pub const max_marks = 2;
-
 /// TF_FLASHNEXT_VERIFY_HOST_LOGITS=1: drafted windows also copy their last row's scores to the host, as before.
 pub fn verifyHostLogits() bool {
-    // the startup check refused every malformed value already, so a plain default stands here
     return @import("sys").environment.read(bool, "TF_FLASHNEXT_VERIFY_HOST_LOGITS", false) catch false;
 }
 
@@ -553,6 +552,7 @@ pub const Model = struct {
     layers: []const Layer,
     mixer: HcW,
     head: Q4,
+    head2: ?*const @import("cuda_head2.zig").Head2 = null,
     ngram: *const ple.Ngram,
     /// The engine's own adds to the MoE outputs: a taught folder's pockets (null: none).
     pocket: ?MoeAdd = null,

@@ -488,6 +488,7 @@ test {
     _ = row_path;
     _ = @import("cuda_mtp_check.zig");
     _ = @import("cuda_draft_affine.zig");
+    _ = @import("cuda_head2.zig");
     _ = @import("cuda_head.zig");
     _ = @import("cuda_heads.zig");
     _ = @import("cuda_batch_kernels.zig");

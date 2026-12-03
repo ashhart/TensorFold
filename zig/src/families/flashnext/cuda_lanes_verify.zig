@@ -3,6 +3,7 @@ const lanes = @import("lanes");
 const prompt = @import("cuda_prompt.zig");
 const mtp = @import("cuda_mtp.zig");
 const be = lanes.backend;
+const draw = @import("cuda_mtp_draw.zig");
 
 /// Windows a shared pass takes at most (a round's streams).
 const round_streams = 32;
@@ -25,6 +26,7 @@ pub fn windows(self: anytype, wins: []const be.Window, out: []be.Verified, draft
             idss[n] = row_ids[drafted[at + n]][0..w.rows()];
             rows += w.rows();
         }
+        for (drafted[at..][0..n], ds[0..n]) |wi, d| d.head_k = headK(wins[wi]);
         if (n == 1 or cap <= 1) {
             // TF_FLASHNEXT_GRAPH_TAIL: draws' own condition for its row best, known before the pass
             for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").bestFirst(wins[wi].stream.sampling, wins[wi].masks);
@@ -45,6 +47,15 @@ pub fn windows(self: anytype, wins: []const be.Window, out: []be.Verified, draft
         } else for (drafted[at..][0..n], ds[0..n]) |wi, d| try self.ops().draws(d, wins[wi].stream.sampling, wins[wi].masks, out[wi].sampled[0..wins[wi].rows()]);
         at += n;
     }
+}
+
+/// The two-stage head's k for a window's draws (cuda_head2.zig): 1 greedy, top_k when TF_FLASHNEXT_HEAD2_TOPK=1, else 0.
+fn headK(w: be.Window) u8 {
+    if (w.masks.len != 0) return 0;
+    const sm = w.stream.sampling;
+    if (!mtp.isSampled(sm)) return 1;
+    if (draw.usable(sm.?) and @import("cuda_head2.zig").topkOn()) return @intCast(sm.?.top_k);
+    return 0;
 }
 
 test {

@@ -21,13 +21,15 @@ pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *S
 }
 
 /// A stream's window in a shared pass: its rows, and where its rollback rows, hidden rows and scores go (0: none).
-pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0 };
+pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0, head_k: u8 = 0 };
 
 /// Several streams' windows in one batched pass, each row's bits its lone pass's; `out` holds every row's scores.
 pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64) !void {
     if (wins.len == 0) return error.UnexpectedTensor;
     var total: usize = 0;
     var cap: usize = 0;
+    var head_k: u8 = wins[0].head_k;
+    for (wins) |w| head_k = if (head_k == 0 or w.head_k == 0) 0 else @max(head_k, w.head_k);
     for (wins) |w| {
         if (w.ids.len == 0 or w.seq.fed + w.ids.len > w.seq.cap) return error.UnexpectedTensor;
         total += w.ids.len;
@@ -65,7 +67,7 @@ pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, o
         .m = if (reads == .none) e.shipped() else e.model(),
         .seq = lanes[0].seq,
         .lanes = lanes,
-        .hooks = .{ .logits = .all, .logits_out = out },
+        .hooks = .{ .logits = .all, .logits_out = out, .head_k = head_k },
     };
     const media = for (wins) |w| {
         if (w.seq.media != null) break true;
@@ -73,7 +75,7 @@ pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, o
     if (window_graph.enabled() and reads == .none and p.m.pocket == null and e.collective == null and !media) {
         // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, ids.len);
-        const key = window_graph.SharedKey.init(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn);
+        const key = window_graph.SharedKey.init(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, head_k);
         try window_graph.stageWindow(&p, ids, 0);
         try e.graphs.shared.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = &p, .ids = ids, .pos0 = 0 });
     } else try p.chunk(ids, 0, null);

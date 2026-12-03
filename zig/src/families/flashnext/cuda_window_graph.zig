@@ -135,6 +135,7 @@ pub const Key = struct {
             const tv = tail.values();
             h.values(&tv);
         }
+        h.fixed(hooks.head_k);
         return .{ .rows = @intCast(rows), .shape = h.shape.final(), .moving = h.moving.final() };
     }
 };
@@ -164,8 +165,9 @@ pub const SharedKey = struct {
     shape: u64,
     moving: u64,
 
-    pub fn init(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool) SharedKey {
+    pub fn init(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, head_k: u8) SharedKey {
         var h: Hash = .{};
+        h.fixed(head_k);
         var rows: usize = 0;
         for (lanes) |l| {
             h.fixed(l.rows);

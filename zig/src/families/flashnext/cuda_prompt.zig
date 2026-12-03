@@ -105,6 +105,7 @@ pub const Engine = struct {
     table: embed.Table,
     mixer: HcW,
     head_q: Q4,
+    head2: ?*@import("cuda_head2.zig").Head2 = null,
     eos: i64,
     layers: [layers_n]Layer,
     n_layers: usize,
@@ -195,6 +196,8 @@ pub const Engine = struct {
             e.head_q = try uploadQ4(gpa, driver, head_w.w, head_w.s, head_w.b, vocab, dims / 8);
         }
         errdefer e.head_q.free();
+        e.head2 = try @import("cuda_head2.zig").Head2.maybeLoad(gpa, driver, head_tensor, world);
+        errdefer if (e.head2) |h2| h2.free(gpa);
         var pack_mod = try cuda.Module.load(driver, cuda.kernels.experts_pack);
         defer pack_mod.unload();
         const pack_fn = try pack_mod.function(weights.pack_symbol);
@@ -245,6 +248,7 @@ pub const Engine = struct {
         e.batch_k.deinit();
         e.ngram.deinit();
         for (e.layers[0..e.n_layers]) |*l| l.free(e.gpa);
+        if (e.head2) |h2| h2.free(e.gpa);
         e.head_q.free();
         e.mixer.free();
         e.table.deinit();
@@ -252,7 +256,6 @@ pub const Engine = struct {
         e.gpa.free(e.model_dir);
         e.gpa.destroy(e);
     }
-
     /// Layer `layer`'s pocket for every pass: gate rows, up rows and outputs fp32 [n, dims], the first `used` live.
     pub fn setPocket(e: *Engine, layer: usize, gate: []const f32, up: []const f32, down: []const f32, used: usize) !void {
         try e.pockets.set(e.driver, e.stream, layer, gate, up, down, used);
@@ -284,7 +287,7 @@ pub const Engine = struct {
     /// The resident weights a pass reads, with the taught layers' pockets.
     pub fn model(e: *Engine) batch.Model {
         const m = e.pockets.mask();
-        return .{ .table_w = e.table.w.ptr, .table_s = e.table.s.ptr, .table_b = e.table.b.ptr, .table_dense = e.table.dense, .collective = e.collective, .layers = e.layers[0..e.n_layers], .mixer = e.mixer, .head = e.head_q, .ngram = &e.ngram, .pocket = if (m != 0) .{ .ctx = e, .add = servePocket, .layers = m } else null };
+        return .{ .table_w = e.table.w.ptr, .table_s = e.table.s.ptr, .table_b = e.table.b.ptr, .table_dense = e.table.dense, .collective = e.collective, .layers = e.layers[0..e.n_layers], .mixer = e.mixer, .head = e.head_q, .head2 = e.head2, .ngram = &e.ngram, .pocket = if (m != 0) .{ .ctx = e, .add = servePocket, .layers = m } else null };
     }
 
     /// The weights a pass of streams that read the model as shipped reads (untaught): the pockets left out.

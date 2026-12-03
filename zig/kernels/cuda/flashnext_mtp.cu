@@ -224,3 +224,5 @@ extern "C" __global__ void __launch_bounds__(1024) fn_row_topk(const __nv_bfloat
     __syncthreads();
     if (t == 0 && row_bad) oc[0] = -1;
 }
+
+#include "flashnext_head2.cuh"
