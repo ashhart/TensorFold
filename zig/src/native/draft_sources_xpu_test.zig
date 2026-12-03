@@ -142,6 +142,35 @@ test "inkling2 refusal: the XPU open refuses Inkling 2 Mini by name, before the 
     try std.testing.expect(std.mem.indexOf(u8, problem, "cannot read") != null);
 }
 
+test "inkling2 refusal: an allocation failure at any step still refuses, before the driver" {
+    const std = @import("std");
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cfg = @import("inkling2_xpu");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = cfg.fixtures.mini });
+    var dir_arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer dir_arena.deinit();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", dir_arena.allocator());
+    const o: @import("engine_api").Open = .{ .dir = dir, .model_type = cfg.model_type, .context = 4096 };
+    // no allocation succeeds: the fixed refusal
+    try std.testing.expectEqualStrings(cfg.unavailable, @import("xpu_inkling2.zig").refuse(std.testing.failing_allocator, io, o).?);
+    // the n-th allocation fails: the row's refusal is never null, and the open never returns an engine
+    var failed: usize = 0;
+    for (0..24) |n| {
+        var fail: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = n });
+        var arena: std.heap.ArenaAllocator = .init(fail.allocator());
+        defer arena.deinit();
+        try std.testing.expect(@import("xpu_inkling2.zig").refuse(arena.allocator(), io, o) != null);
+        var problem: []const u8 = "";
+        if (@import("xpu.zig").open(arena.allocator(), std.testing.allocator, io, o, &problem)) |opened| {
+            try std.testing.expect(opened == null);
+        } else |_| {}
+        if (fail.has_induced_failure) failed += 1;
+    }
+    try std.testing.expect(failed > 0);
+}
+
 test "draft sources: XPU verify gives each window row the logprob row of its own place in the block" {
     const std = @import("std");
     const lanes = @import("lanes");
