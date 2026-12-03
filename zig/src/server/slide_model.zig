@@ -22,7 +22,7 @@ pub const Model = struct {
 /// The family a config names by its model_type; Nemotron's for one that names none (as configs before families did).
 fn familyOf(o: std.json.ObjectMap) ?Family {
     const v = o.get("model_type") orelse return families.nemotron_h;
-    return if (v == .string) families.byModelType(v.string) else null;
+    return if (v == .string) families.byModelType(@import("checkpoint_config").canonicalModelType(v.string)) else null;
 }
 
 /// The folder's config, shard headers and stats; the pocket's rows read where the shards hold one.
@@ -289,4 +289,12 @@ test "a shard whose header would overflow a sum, a layer or a row read is refuse
         var used = [_]u16{0};
         try std.testing.expectError(error.BadSafetensors, readShard(a, io, path, f, &shard, 1, &.{0}, &used));
     }
+}
+
+test "a qwen4_moe config, transformers' name for qwen4_exp, names Flash Next's family" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = "{\"model_type\": \"qwen4_moe\"}";
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
+    try std.testing.expectEqualStrings(families.qwen4_exp.model_type, familyOf(doc.object).?.model_type);
 }
