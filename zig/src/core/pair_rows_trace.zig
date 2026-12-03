@@ -1,7 +1,18 @@
 //! Host-side relay-stage timings for TF_Q27_PAIR_TRACE: the seam loop's wall-time ledger.
 const std = @import("std");
+const platform = @import("sys");
 
-const ticks_per_ms: u64 = 24_000;
+var ticks_cache: u64 = 0;
+
+/// The host timebase's ticks per millisecond, asked once: the numbers follow the host, not the 24 MHz assumption.
+fn ticksPerMs() u64 {
+    if (ticks_cache == 0) {
+        var info: platform.c.mach_timebase_info_data = undefined;
+        _ = platform.c.mach_timebase_info(&info);
+        ticks_cache = @max(1, @as(u64, @intCast(@as(u128, info.denom) * 1_000_000 / info.numer)));
+    }
+    return ticks_cache;
+}
 
 /// Host-side atomic-step timings for TF_Q27_PAIR_TRACE: where a relayed seam's wall time goes.
 pub const Trace = struct {
@@ -17,7 +28,7 @@ pub const Trace = struct {
     pub fn log(t: *Trace, rank: u32, n: u64) void {
         const us = struct {
             fn f(ticks: u64, count: u64) u64 {
-                return if (count == 0) 0 else ticks * 1000 / (count * ticks_per_ms);
+                return if (count == 0) 0 else ticks * 1000 / (count * ticksPerMs());
             }
         }.f;
         std.log.info("pair rank {d}: trace n={d} post_wait={d}us submit={d}us peer_wait={d}us sum={d}us/exchange", .{

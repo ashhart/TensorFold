@@ -436,8 +436,6 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?*q
     errdefer if (h.wrap) |*w| w.deinit();
     // one Mac prices its windows before the lane config copies their costs, as on main; a pair, once both are ready
     if ((h.draft != null or mtp_on or h.sn_mtp != null) and lb.measuresFirst(pair)) try h.back.measure(io);
-    h.mtp = null;
-    h.wrap = null;
     if (mtp_on) {
         const x = try Mtp.init(gpa, h.back, .{ .cap = o.mtp_drafts, .floor = o.mtp_confidence });
         h.mtp = x;

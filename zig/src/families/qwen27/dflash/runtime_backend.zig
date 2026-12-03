@@ -94,7 +94,14 @@ pub const Backend = struct {
             h.owned.deinit(a);
         };
         if (target.shard) |*sh| if (sh.ranks > 1) {
-            whole = try @import("../gpu_weights.zig").fullHead(a, target.device, checkpoint, sh, target.head_width);
+            // the whole head rides beside this rank's split rows: an out-of-memory must name the re-preparation
+            whole = @import("../gpu_weights.zig").fullHead(a, target.device, checkpoint, sh, target.head_width) catch |err| switch (err) {
+                error.OutOfMemory => {
+                    std.log.err("qwen27 dflash: the drafter's whole lm_head re-preparation does not fit on this pair rank: it needs the full vocabulary head beside the rank's own split head rows", .{});
+                    return err;
+                },
+                else => return err,
+            };
         };
         var head = try @import("runtime_head.zig").Head.init(a, target.device, if (whole) |h| h.linear else target.weights.head);
         errdefer head.deinit();

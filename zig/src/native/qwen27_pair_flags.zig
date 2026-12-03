@@ -1,8 +1,7 @@
 //! The flags a pair refuses: `qwen27_served` maps `Options` through `refuseOptions`, so only these words answer.
 
-pub fn refuse(drafter: bool, cache_gib: bool, learn: bool, vision: bool, why: *[]const u8) !void {
-    // A drafter on a pair runs on rank 0 alone: rank 1 replays the tree rounds (.tree/.commit) and never proposes.
-    _ = drafter;
+/// A drafter needs no refusal here: rank 0 drafts, rank 1 replays, and `refuseSerial` gates the serial loop.
+pub fn refuse(cache_gib: bool, learn: bool, vision: bool, why: *[]const u8) !void {
     if (cache_gib) {
         why.* = "--prompt-cache-gib does not run on a pair: each Mac keeps its own halves of the slots' states";
         return error.PairNoCache;
@@ -34,7 +33,8 @@ pub fn refuseSerial(pair: bool, drafting: bool, serial: bool, why: *[]const u8) 
 /// The flags `qwen27_served.Options` carries, mapped onto `refuse`'s booleans: `open` and `attach` both pass theirs.
 pub fn refuseOptions(pair: bool, o: anytype, bound_drafter: bool, why: *[]const u8) !void {
     if (!pair) return;
-    return refuse(bound_drafter or o.drafter != null, o.cache_gib != null, o.learn != null, o.vision != null or o.images != null, why);
+    _ = bound_drafter; // rank 0 drafts and rank 1 replays; `refuseSerial` keeps the serial loop off a drafted pair
+    return refuse(o.cache_gib != null, o.learn != null, o.vision != null or o.images != null, why);
 }
 
 /// The policy line a pair's `/health` shows; one Mac's is empty, which `/health` leaves out, as on main.
