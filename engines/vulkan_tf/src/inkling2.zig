@@ -11,6 +11,9 @@ const kmath = @import("kernels_math.zig");
 const kops = @import("kernels_ops.zig");
 const kpack = @import("kernels_pack.zig");
 const kink2 = @import("kernels_inkling2.zig");
+const alloc = @import("inkling2_alloc.zig");
+const kv_grow = @import("kv_grow.zig");
+const vram = @import("vram.zig");
 const kprefill = @import("kernels_inkling2_prefill.zig");
 const km4 = @import("kernels_inkling2_m4.zig");
 const kdsp = @import("kernels_dspark.zig");
@@ -66,10 +69,10 @@ const CONV_SITE_OFF_K: usize = 0;
 const CONV_SITE_OFF_V: usize = 3 * @as(usize, KV_DIM) * 4;
 const CONV_SITE_OFF_ATTN: usize = 6 * @as(usize, KV_DIM) * 4;
 const CONV_SITE_OFF_MLP: usize = 6 * @as(usize, KV_DIM) * 4 + 3 * @as(usize, HIDDEN_SIZE) * 4;
-const CONV_VISIT_STRIDE: usize = 6 * @as(usize, KV_DIM) * 4 + 6 * @as(usize, HIDDEN_SIZE) * 4;
-const SPLITK_BUF_BYTES: usize = 16 * 1024 * 1024;
-const ATTN_MAX_SPLITS: u32 = 64;
-const ATTN_SPLIT_MAX_ROWS: u32 = 8;
+pub const CONV_VISIT_STRIDE: usize = 6 * @as(usize, KV_DIM) * 4 + 6 * @as(usize, HIDDEN_SIZE) * 4;
+pub const SPLITK_BUF_BYTES: usize = 16 * 1024 * 1024;
+pub const ATTN_MAX_SPLITS: u32 = 64;
+pub const ATTN_SPLIT_MAX_ROWS: u32 = 8;
 
 fn prefillChunkRows(value: ?[]const u8) !u32 {
     const raw = value orelse return MAX_PREFILL_CHUNK;
@@ -970,7 +973,7 @@ const PackSpec = struct {
     }
 };
 
-fn buildPackSpecs(vocab_size: u32, use_tfq3: bool) [PACKED_ENTRY_COUNT]PackSpec {
+pub fn buildPackSpecs(vocab_size: u32, use_tfq3: bool) [PACKED_ENTRY_COUNT]PackSpec {
     var specs: [PACKED_ENTRY_COUNT]PackSpec = undefined;
     var idx: usize = 0;
 
@@ -1328,7 +1331,7 @@ const Inkling2Weights = struct {
         return true;
     }
 
-    fn load(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, use_tfq3: bool) !Inkling2Weights {
+    fn load(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, use_tfq3: bool, count: vram.Count) !Inkling2Weights {
         var gf = try gguf.GgufFile.open(a, gguf_path);
         defer gf.close();
 
@@ -1353,6 +1356,8 @@ const Inkling2Weights = struct {
         errdefer w.deinit();
 
         const specs = buildPackSpecs(vocab_size, use_tfq3);
+        const extra = vram.extraFor(count, vocab_size, unpadded_vocab);
+        try vram.refuse(&specs, extra, ctx.caps.device_local_bytes, ctx.freeDeviceBytes(), use_tfq3); // before the first allocation
         const fp = computeFingerprintFor(gguf_path, gf.fileSize(), vocab_size, unpadded_vocab, use_tfq3);
         w.model_fingerprint = fp;
         const cache_disabled = pack_cache.isDisabled();
@@ -1363,7 +1368,7 @@ const Inkling2Weights = struct {
         }
 
         if (cache_path_opt) |cpath| {
-            if (pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| {
+            if (try pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| { // placement fails the load
                 var pc = loaded;
                 if (w.tryBindPackCache(&pc, &specs)) {
                     w.weight_bytes += pc.total_bytes;
@@ -1447,80 +1452,16 @@ const Inkling2Weights = struct {
     }
 
     fn loadSmallTensors(self: *Inkling2Weights, gf: *gguf.GgufFile) !void {
-        const SmallItem = struct {
-            off: usize,
-            bytes: usize,
-        };
-
-        var total_bytes: usize = 0;
-        const reserve = struct {
-            fn f(cur: *usize, n_bytes: usize) SmallItem {
-                const off = cur.*;
-                cur.* += align256(n_bytes);
-                return .{ .off = off, .bytes = n_bytes };
-            }
-        }.f;
-
+        const SmallItem = alloc.SmallItem;
+        const sl = alloc.smallLayout(); // the pre-flight counts this same layout
+        const total_bytes = sl.total_bytes;
         const h_f32: usize = @as(usize, HIDDEN_SIZE) * 4;
-        const emb_norm_it = reserve(&total_bytes, h_f32);
-        const out_rq_it = reserve(&total_bytes, h_f32);
-        const out_norm_it = reserve(&total_bytes, h_f32);
-        const all_msg_it = reserve(&total_bytes, LOOP_CORE_LAYERS * 4 * h_f32);
-
-        const CtrlItems = struct { down: SmallItem, forget: SmallItem, gain: SmallItem };
-        var ctrl_items: [LOOP_CORE_LAYERS][4]CtrlItems = undefined;
-        for (0..LOOP_CORE_LAYERS) |ci| {
-            for (0..4) |ri| {
-                ctrl_items[ci][ri] = .{
-                    .down = reserve(&total_bytes, @as(usize, GATE_RANK) * (2 * @as(usize, HIDDEN_SIZE)) * 2),
-                    .forget = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * @as(usize, GATE_RANK) * 2),
-                    .gain = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * @as(usize, GATE_RANK) * 2),
-                };
-            }
-        }
-
-        const LayerItems = struct {
-            attn_rq: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_rq: SmallItem = .{ .off = 0, .bytes = 0 },
-            qkv_norms: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_norm: SmallItem = .{ .off = 0, .bytes = 0 },
-            k_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            v_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            attn_post_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            ffn_post_conv: SmallItem = .{ .off = 0, .bytes = 0 },
-            k_conv_proj: SmallItem = .{ .off = 0, .bytes = 0 },
-            v_conv_proj: SmallItem = .{ .off = 0, .bytes = 0 },
-            q_clip: SmallItem = .{ .off = 0, .bytes = 0 },
-            rel_clip: SmallItem = .{ .off = 0, .bytes = 0 },
-            rel_bias: SmallItem = .{ .off = 0, .bytes = 0 },
-            router_w: SmallItem = .{ .off = 0, .bytes = 0 },
-            router_b: SmallItem = .{ .off = 0, .bytes = 0 },
-        };
-        var l_items: [NUM_LAYERS]LayerItems = undefined;
-        for (0..NUM_LAYERS) |li| {
-            const glob = isGlobalLayer(li);
-            var it = LayerItems{};
-            if (li >= 1) {
-                it.attn_rq = reserve(&total_bytes, if (glob) 3 * h_f32 else h_f32);
-            }
-            it.ffn_rq = reserve(&total_bytes, h_f32);
-            it.qkv_norms = reserve(&total_bytes, if (glob) 3 * h_f32 else h_f32);
-            it.ffn_norm = reserve(&total_bytes, h_f32);
-            it.k_conv = reserve(&total_bytes, @as(usize, KV_DIM) * CONV_TAPS * 4);
-            it.v_conv = reserve(&total_bytes, @as(usize, KV_DIM) * CONV_TAPS * 4);
-            it.attn_post_conv = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * CONV_TAPS * 4);
-            it.ffn_post_conv = reserve(&total_bytes, @as(usize, HIDDEN_SIZE) * CONV_TAPS * 4);
-            if (glob) {
-                it.k_conv_proj = reserve(&total_bytes, @as(usize, DYN_CONV_DIM) * @as(usize, HIDDEN_SIZE) * 2);
-                it.v_conv_proj = reserve(&total_bytes, @as(usize, DYN_CONV_DIM) * @as(usize, HIDDEN_SIZE) * 2);
-            }
-            it.q_clip = reserve(&total_bytes, @as(usize, Q_DIM) * 4);
-            it.rel_clip = reserve(&total_bytes, @as(usize, REL_DIM) * 4);
-            it.rel_bias = reserve(&total_bytes, @as(usize, REL_EXTENT) * @as(usize, D_REL) * 2);
-            it.router_w = reserve(&total_bytes, @as(usize, NUM_EXPERTS) * @as(usize, HIDDEN_SIZE) * 2);
-            it.router_b = reserve(&total_bytes, @as(usize, NUM_EXPERTS) * 4);
-            l_items[li] = it;
-        }
+        const emb_norm_it = sl.emb_norm_it;
+        const out_rq_it = sl.out_rq_it;
+        const out_norm_it = sl.out_norm_it;
+        const all_msg_it = sl.all_msg_it;
+        const ctrl_items = sl.ctrl_items;
+        const l_items = sl.l_items;
 
         const small_buf = try self.allocWeightBuf(total_bytes);
 
@@ -2290,6 +2231,7 @@ pub const Inkling2Model = struct {
 
     conv_hist_buf: Buffer = .{},
     global_kv_bufs: std.ArrayList(Buffer) = .empty,
+    kv_growth: ?kv_grow.Failed = null, // the last global KV growth that could not allocate (the server names it)
     visit_k_buf: [NUM_VISITS]Buffer = @splat(.{}),
     visit_k_off: [NUM_VISITS]usize = @splat(0),
     visit_v_buf: [NUM_VISITS]Buffer = @splat(.{}),
@@ -2462,9 +2404,6 @@ pub const Inkling2Model = struct {
         const gguf_owned = try a.dupe(u8, gguf_path);
         errdefer a.free(gguf_owned);
 
-        var w = try Inkling2Weights.load(a, ctx, gguf_path, use_tfq3);
-        errdefer w.deinit();
-
         var cache_path_opt: ?[]u8 = null;
         defer if (cache_path_opt) |cp| a.free(cp);
         if (os.getCacheDir(a)) |cdir| {
@@ -2486,6 +2425,15 @@ pub const Inkling2Model = struct {
         if (do_profile) ctx.capture_isa = true;
         var p = try Pipelines.compile(a, ctx, use_wmma, use_tfq3);
         errdefer p.deinit();
+        // the weights after the pipelines: the pre-flight counts the optional buffers the compiled pipelines need
+        var w = try Inkling2Weights.load(a, ctx, gguf_path, use_tfq3, .{
+            .max_context = max_context,
+            .chunk_rows = chunk_rows,
+            .buckets = p.moe_bucket_build != null or p.moe_bucket_build_tiled != null,
+            .splitk = p.splitk_reduce != null,
+            .uma = ctx.caps.is_uma,
+        });
+        errdefer w.deinit();
         if (do_profile) {
             const prof_pipes = [_]?Pipeline{
                 p.attn_res,
@@ -2919,12 +2867,6 @@ pub const Inkling2Model = struct {
         }
 
         const new_bytes: usize = align256(@as(usize, NUM_KV_HEADS) * @as(usize, new_ring) * @as(usize, HEAD_DIM) * 2);
-        var new_bufs: std.ArrayList(Buffer) = .empty;
-        errdefer {
-            for (new_bufs.items) |b| self.ctx.freeBuffer(b);
-            new_bufs.deinit(self.a);
-        }
-
         var g_vis: [8]usize = undefined;
         var n_g: usize = 0;
         for (0..NUM_VISITS) |vi| {
@@ -2933,40 +2875,7 @@ pub const Inkling2Model = struct {
                 n_g += 1;
             }
         }
-        try new_bufs.ensureTotalCapacity(self.a, n_g * 2);
-        for (0..n_g * 2) |_| {
-            const nb = try self.ctx.allocDeviceBuffer(new_bytes);
-            new_bufs.appendAssumeCapacity(nb);
-        }
-
-        if (self.pos > 0) {
-            const old_head_stride: u64 = @as(u64, self.global_ring) * @as(u64, HEAD_DIM) * 2;
-            const new_head_stride: u64 = @as(u64, new_ring) * @as(u64, HEAD_DIM) * 2;
-            const copy_len: u64 = @as(u64, self.pos) * @as(u64, HEAD_DIM) * 2;
-            const cb = self.ctx.beginCommandBuffer();
-            for (0..n_g) |gi| {
-                const vi = g_vis[gi];
-                const dst_k = new_bufs.items[gi * 2 + 0];
-                const dst_v = new_bufs.items[gi * 2 + 1];
-                const src_k = self.visit_k_buf[vi];
-                const src_v = self.visit_v_buf[vi];
-                for (0..NUM_KV_HEADS) |kvh| {
-                    const old_off = @as(u64, kvh) * old_head_stride;
-                    const new_off = @as(u64, kvh) * new_head_stride;
-                    cb.copyBuffer(dst_k, new_off, src_k, old_off, copy_len);
-                    cb.copyBuffer(dst_v, new_off, src_v, old_off, copy_len);
-                }
-            }
-            try cb.commit();
-            try self.ctx.waitIdle();
-        }
-
-        for (self.global_kv_bufs.items) |b| self.ctx.freeBuffer(b);
-        self.global_kv_bufs.deinit(self.a);
-        self.global_kv_bufs = new_bufs;
-
-        for (0..n_g) |gi| {
-            const vi = g_vis[gi];
+        defer for (g_vis[0..n_g], 0..) |vi, gi| { // each global visit follows its pair, moved or not
             const kb = self.global_kv_bufs.items[gi * 2 + 0];
             const vb = self.global_kv_bufs.items[gi * 2 + 1];
             self.visit_k_buf[vi] = kb;
@@ -2975,7 +2884,24 @@ pub const Inkling2Model = struct {
             self.visit_v_off[vi] = 0;
             self.visit_k_cache[vi] = kb.view(0);
             self.visit_v_cache[vi] = vb.view(0);
+        };
+        const row: u64 = @as(u64, HEAD_DIM) * 2;
+        const old_bytes: usize = align256(@as(usize, NUM_KV_HEADS) * @as(usize, self.global_ring) * @as(usize, HEAD_DIM) * 2);
+        if (self.ctx.freeDeviceBytes()) |free| { // the driver's figure first: a growth that cannot fit moves nothing
+            const peak = kv_grow.peakExtra(n_g, old_bytes, new_bytes);
+            if (peak > free) {
+                self.ctx.last_memory_failure = .{ .operation = .growth, .context = need_pos, .needed = peak, .free = free };
+                self.kv_growth = .{ .context = new_ring, .bytes = 2 * n_g * new_bytes, .device_local = self.ctx.caps.device_local_bytes };
+                return error.KvGrowthFailed;
+            }
         }
+        var lost = false;
+        kv_grow.grow(self.ctx, self.global_kv_bufs.items, NUM_KV_HEADS, self.global_ring * row, new_ring * row, self.pos * row, old_bytes, new_bytes, &lost) catch |err| {
+            if (lost) self.reset(); // the moved pairs could not be copied back either: the KV starts over
+            if (err != error.AllocFailed) return err;
+            self.kv_growth = .{ .context = new_ring, .bytes = 2 * n_g * new_bytes, .device_local = self.ctx.caps.device_local_bytes };
+            return error.KvGrowthFailed;
+        };
         self.global_ring = new_ring;
     }
 

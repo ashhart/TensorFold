@@ -18,6 +18,7 @@ pub fn build(b: *std.Build) void {
         .root_module = exe_mod,
     });
     b.installArtifact(exe);
+    b.step("check-exe", "Compile the actual executable without creating a Vulkan device").dependOn(&exe.step);
 
     const lib_mod = b.createModule(.{
         .root_source_file = b.path("src/c_api.zig"),
@@ -33,6 +34,7 @@ pub fn build(b: *std.Build) void {
         .root_module = lib_mod,
     });
     b.installArtifact(lib);
+    b.step("check-lib", "Compile the actual C library without creating a Vulkan device").dependOn(&lib.step);
 
     const header_install = b.addInstallFile(b.path("include/vulkan_tf.h"), "include/vulkan_tf.h");
     b.getInstallStep().dependOn(&header_install.step);
@@ -52,6 +54,17 @@ pub fn build(b: *std.Build) void {
     linkPlatformLibs(tests_mod, target.result.os.tag);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = tests_mod }));
     const test_step = b.step("test", "Run host tests without creating a Vulkan device");
+    inline for (.{
+        .{ "src/inkling2_request_test.zig", "test-inkling2-effort-host", "Inkling 2 request effort formatting and precedence without a Vulkan device" },
+        .{ "src/pack_cache_placement_test.zig", "test-pack-cache-placement-host", "A valid warm cache the device cannot place fails the load, never re-packs" },
+        .{ "src/inkling2_memory_test.zig", "test-inkling2-memory-host", "Inkling 2 load count, driver budget, OOM reply, KV growth and cache placement" },
+    }) |t| {
+        const mod = b.createModule(.{ .root_source_file = b.path(t[0]), .target = target, .optimize = optimize, .link_libc = true });
+        linkPlatformLibs(mod, target.result.os.tag);
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = mod }));
+        b.step(t[1], t[2]).dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
     test_step.dependOn(&tests.step);
     // Ergo and TFQ unit tests: their own roots, no Vulkan device either.
     const ergo_test_roots = [_][]const u8{ "src/tfq5.zig", "src/kernels_tfq5.zig", "src/kernels_ergo.zig", "src/ergo.zig" };

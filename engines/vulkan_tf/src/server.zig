@@ -576,10 +576,12 @@ pub fn runInkling2GenerateEx(
         };
     } else {
         while (generated < max_toks) {
+            if (opts.think) |b| next_tok = b.pick(next_tok); // a spent thinking budget's close replaces the draw
             if (opts.stop_on_eos and next_tok == ms.eos_id) break;
             if (cb) |f| {
                 if (!f(user_data, next_tok)) break;
             }
+            if (opts.think) |b| b.commit(next_tok);
             if (has_penalties) try recent.append(a, next_tok);
             generated += 1;
             if (generated >= max_toks) break;
@@ -622,6 +624,7 @@ pub fn runInkling2GenerateEx(
 pub const ServerEngine = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
+    stream_started: bool = false, // an OOM after the SSE header is an SSE error event, not a second header
     backend: Backend,
     tok: *Tokenizer,
     model_name: []const u8,
@@ -800,7 +803,14 @@ pub const ServerEngine = struct {
             const client = net.acceptClient(srv) orelse continue;
             self.handleClient(client) catch |err| {
                 std.debug.print("HTTP request error: {}\n", .{err});
-                sendError(client, 500, "internal_error", "internal server error");
+                var oom: [1024]u8 = undefined;
+                if (@import("kv_grow.zig").oomResponse(err, self.ctx.last_memory_failure, self.stream_started, &oom)) |bytes| {
+                    _ = net.sendAll(client, bytes); // 503 with the numbers (#5836), or an SSE error and [DONE]
+                } else {
+                    var text: [384]u8 = undefined;
+                    const r = @import("kv_grow.zig").reply(err, @import("kv_grow.zig").growthOf(self.backend), self.maxContext(), &text);
+                    sendError(client, r.status, r.kind, r.text);
+                }
             };
             net.closeSock(client);
         }
@@ -845,6 +855,9 @@ pub const ServerEngine = struct {
     }
 
     fn handleClient(self: *ServerEngine, sock: net.Socket) !void {
+        self.stream_started = false;
+        self.ctx.last_memory_failure = null;
+        self.ctx.requested_context = 0;
         var req_buf: std.ArrayList(u8) = .empty;
         defer req_buf.deinit(self.a);
 
@@ -1124,6 +1137,7 @@ pub const ServerEngine = struct {
             sendError(sock, 400, "invalid_request_error", "empty prompt");
             return;
         }
+        self.ctx.requested_context = @intCast(prompt_ids.len);
         const max_ctx = self.maxContext();
         if (prompt_ids.len >= max_ctx) {
             const msg = try std.fmt.allocPrint(self.a, "prompt length ({d} tokens) exceeds max_context ({d})", .{ prompt_ids.len, max_ctx });
@@ -1346,16 +1360,19 @@ pub const ServerEngine = struct {
 
         if (stream) {
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            self.stream_started = true;
         }
 
         const has_penalties = (sampling.repetition_penalty != 1.0 and sampling.repetition_penalty > 0.0) or
             sampling.frequency_penalty != 0.0 or sampling.presence_penalty != 0.0;
         const is_greedy = (sampling.temperature <= 1e-6) and !has_penalties;
 
+        var think = @import("think_budget.zig").ofRequest(self.a, obj, self.tok, self.backend == .inkling2, self.backend == .inkling2 and self.backend.inkling2.hasDSpark());
         const gen_opts = model_mod.GenOptions{
             .max_tokens = max_tokens_clamped,
             .sampling = sampling,
             .stop_on_eos = true,
+            .think = if (think) |*b| b else null,
         };
 
         var stats: model_mod.GenStats = .{};
@@ -1727,6 +1744,7 @@ pub const ServerEngine = struct {
 
         if (stream) {
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            self.stream_started = true;
         }
 
         var wstats: batch_mod.WaveStats = .{
@@ -1862,6 +1880,7 @@ fn sendJson(sock: net.Socket, status: u16, body: []const u8) void {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        503 => "Service Unavailable",
         else => "Internal Server Error",
     };
     const hdr = std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{
@@ -1994,43 +2013,6 @@ fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.
     }
 }
 
-fn resolveInkling2Effort(obj: std.json.ObjectMap, buf: *[16]u8) []const u8 {
-    if (obj.get("reasoning_effort")) |rv| {
-        switch (rv) {
-            .string => |raw| {
-                const s = std.mem.trim(u8, raw, " \t\r\n");
-                if (std.ascii.eqlIgnoreCase(s, "none") or std.ascii.eqlIgnoreCase(s, "off")) return "0";
-                if (std.ascii.eqlIgnoreCase(s, "minimal")) return "0.1";
-                if (std.ascii.eqlIgnoreCase(s, "low")) return "0.2";
-                if (std.ascii.eqlIgnoreCase(s, "medium")) return "0.7";
-                if (std.ascii.eqlIgnoreCase(s, "high")) return "0.9";
-                if (std.ascii.eqlIgnoreCase(s, "xhigh") or std.ascii.eqlIgnoreCase(s, "max")) return "0.99";
-            },
-            .float => |f| {
-                const c = std.math.clamp(f, 0.0, 0.99);
-                if (c <= 0.0) return "0";
-                return std.fmt.bufPrint(buf, "{d:.2}", .{c}) catch "0.9";
-            },
-            .integer => |i| {
-                if (i <= 0) return "0";
-                return "0.99";
-            },
-            else => {},
-        }
-    }
-    if (obj.get("enable_thinking")) |ev| {
-        if (ev == .bool) return if (ev.bool) "0.9" else "0";
-    }
-    if (obj.get("chat_template_kwargs")) |ctk| {
-        if (ctk == .object) {
-            if (ctk.object.get("enable_thinking")) |ev| {
-                if (ev == .bool) return if (ev.bool) "0.9" else "0";
-            }
-        }
-    }
-    return "0.9";
-}
-
 fn lookupToolNameById(msgs: []const std.json.Value, tool_call_id: []const u8) ?[]const u8 {
     for (msgs) |item| {
         if (item != .object) continue;
@@ -2088,8 +2070,8 @@ pub fn formatInkling2ChatRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, 
         }
     }
 
-    var eff_buf: [16]u8 = undefined;
-    const effort = resolveInkling2Effort(obj, &eff_buf);
+    var eff_buf: [32]u8 = undefined;
+    const effort = @import("effort.zig").resolve(obj, &eff_buf);
     var effort_emitted = false;
 
     for (msgs) |item| {

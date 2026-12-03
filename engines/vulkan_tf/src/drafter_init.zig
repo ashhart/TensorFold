@@ -219,7 +219,7 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, target: *Model, drafter_dir
     defer if (cache_path_opt) |p| a.free(p);
 
     if (cache_path_opt) |cpath| {
-        d.pack_cache = pcache.PackCache.tryLoadPath(a, ctx, cpath, fp, false);
+        d.pack_cache = try pcache.PackCache.tryLoadPath(a, ctx, cpath, fp, false);
     }
 
     {

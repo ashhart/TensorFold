@@ -342,6 +342,20 @@ pub const VkPhysicalDeviceMemoryProperties = extern struct {
     memoryHeaps: [VK_MAX_MEMORY_HEAPS]VkMemoryHeap = @splat(.{}),
 };
 
+/// VK_EXT_memory_budget's per-heap budget and usage, chained under VkPhysicalDeviceMemoryProperties2.
+pub const VkPhysicalDeviceMemoryBudgetPropertiesEXT = extern struct {
+    sType: VkStructureType = 1000237000,
+    pNext: ?*anyopaque = null,
+    heapBudget: [VK_MAX_MEMORY_HEAPS]VkDeviceSize = @splat(0),
+    heapUsage: [VK_MAX_MEMORY_HEAPS]VkDeviceSize = @splat(0),
+};
+
+pub const VkPhysicalDeviceMemoryProperties2 = extern struct {
+    sType: VkStructureType = 1000059006,
+    pNext: ?*anyopaque = null,
+    memoryProperties: VkPhysicalDeviceMemoryProperties = .{},
+};
+
 pub const VkPhysicalDeviceLimits = extern struct {
     maxImageDimension1D: u32 = 0,
     maxImageDimension2D: u32 = 0,
@@ -1248,6 +1262,7 @@ pub const PFN_vkGetPhysicalDeviceProperties = *const fn (VkPhysicalDevice, *VkPh
 pub const PFN_vkGetPhysicalDeviceProperties2 = *const fn (VkPhysicalDevice, *VkPhysicalDeviceProperties2) callconv(VKAPI_CALL) void;
 pub const PFN_vkGetPhysicalDeviceFeatures2 = *const fn (VkPhysicalDevice, *VkPhysicalDeviceFeatures2) callconv(VKAPI_CALL) void;
 pub const PFN_vkGetPhysicalDeviceMemoryProperties = *const fn (VkPhysicalDevice, *VkPhysicalDeviceMemoryProperties) callconv(VKAPI_CALL) void;
+pub const PFN_vkGetPhysicalDeviceMemoryProperties2 = *const fn (VkPhysicalDevice, *VkPhysicalDeviceMemoryProperties2) callconv(VKAPI_CALL) void;
 pub const PFN_vkGetPhysicalDeviceQueueFamilyProperties = *const fn (VkPhysicalDevice, *u32, ?[*]VkQueueFamilyProperties) callconv(VKAPI_CALL) void;
 pub const PFN_vkEnumerateDeviceExtensionProperties = *const fn (VkPhysicalDevice, ?[*:0]const u8, *u32, ?[*]VkExtensionProperties) callconv(VKAPI_CALL) VkResult;
 pub const PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR = *const fn (VkPhysicalDevice, *u32, ?[*]VkCooperativeMatrixPropertiesKHR) callconv(VKAPI_CALL) VkResult;
@@ -1361,6 +1376,7 @@ pub const InstanceDispatch = struct {
     getPhysicalDeviceProperties2: PFN_vkGetPhysicalDeviceProperties2,
     getPhysicalDeviceFeatures2: PFN_vkGetPhysicalDeviceFeatures2,
     getPhysicalDeviceMemoryProperties: PFN_vkGetPhysicalDeviceMemoryProperties,
+    getPhysicalDeviceMemoryProperties2: ?PFN_vkGetPhysicalDeviceMemoryProperties2 = null,
     getPhysicalDeviceQueueFamilyProperties: PFN_vkGetPhysicalDeviceQueueFamilyProperties,
     enumerateDeviceExtensionProperties: PFN_vkEnumerateDeviceExtensionProperties,
     createDevice: PFN_vkCreateDevice,
@@ -1377,6 +1393,8 @@ pub const InstanceDispatch = struct {
             .getPhysicalDeviceFeatures2 = loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceFeatures2, "vkGetPhysicalDeviceFeatures2") orelse
                 loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceFeatures2, "vkGetPhysicalDeviceFeatures2KHR") orelse return null,
             .getPhysicalDeviceMemoryProperties = loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceMemoryProperties, "vkGetPhysicalDeviceMemoryProperties") orelse return null,
+            .getPhysicalDeviceMemoryProperties2 = loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceMemoryProperties2, "vkGetPhysicalDeviceMemoryProperties2") orelse
+                loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceMemoryProperties2, "vkGetPhysicalDeviceMemoryProperties2KHR"),
             .getPhysicalDeviceQueueFamilyProperties = loadInstProc(gipa, instance, PFN_vkGetPhysicalDeviceQueueFamilyProperties, "vkGetPhysicalDeviceQueueFamilyProperties") orelse return null,
             .enumerateDeviceExtensionProperties = loadInstProc(gipa, instance, PFN_vkEnumerateDeviceExtensionProperties, "vkEnumerateDeviceExtensionProperties") orelse return null,
             .createDevice = loadInstProc(gipa, instance, PFN_vkCreateDevice, "vkCreateDevice") orelse return null,
