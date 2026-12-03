@@ -164,6 +164,8 @@ pub const Context = struct {
     loader: vk.Loader,
     instance: vk.VkInstance,
     inst: vk.InstanceDispatch,
+    last_memory_failure: ?@import("memory_status.zig").Failure = null, // the server's 503 names it
+    requested_context: u32 = 0, // the running request's prompt tokens, for that reply
     phys: vk.VkPhysicalDevice,
     device: vk.VkDevice,
     dev: vk.DeviceDispatch,
@@ -914,7 +916,9 @@ pub const Context = struct {
             .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
         };
         var handle: vk.VkBuffer = vk.VK_NULL_HANDLE;
-        if (self.dev.createBuffer(self.device, &buf_ci, null, &handle) != vk.VK_SUCCESS) {
+        const created = self.dev.createBuffer(self.device, &buf_ci, null, &handle);
+        if (created != vk.VK_SUCCESS) {
+            self.noteOutOfMemory(created, aligned_len);
             return error.AllocFailed;
         }
         errdefer self.dev.destroyBuffer(self.device, handle, null);
@@ -932,7 +936,9 @@ pub const Context = struct {
             .memoryTypeIndex = mem_idx,
         };
         var memory: vk.VkDeviceMemory = vk.VK_NULL_HANDLE;
-        if (self.dev.allocateMemory(self.device, &alloc_info, null, &memory) != vk.VK_SUCCESS) {
+        const allocated = self.dev.allocateMemory(self.device, &alloc_info, null, &memory);
+        if (allocated != vk.VK_SUCCESS) {
+            self.noteOutOfMemory(allocated, req.size);
             return error.AllocFailed;
         }
         errdefer self.dev.freeMemory(self.device, memory, null);
@@ -1035,6 +1041,12 @@ pub const Context = struct {
         if (bind(self.compute_queue, 1, &infos, vk.VK_NULL_HANDLE) != vk.VK_SUCCESS) return error.SubmitFailed;
         self.tick = next_tick;
         self.sparse_tick = next_tick;
+    }
+
+    /// A refusal the driver gave as out of device memory, kept for the server's 503 (still AllocFailed to callers).
+    fn noteOutOfMemory(self: *Context, result: vk.VkResult, bytes: u64) void {
+        if (result != vk.VK_ERROR_OUT_OF_DEVICE_MEMORY) return;
+        self.last_memory_failure = .{ .operation = .buffer, .context = self.requested_context, .needed = bytes, .free = self.freeDeviceBytes() };
     }
 
     /// Free device-local bytes the driver reports (VK_EXT_memory_budget), or null when it reports none.

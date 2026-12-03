@@ -36,3 +36,21 @@ test "the load check reads the driver's free bytes through VK_EXT_memory_budget,
     try std.testing.expectEqual(@as(usize, 1), queries); // no extension: no query
     try std.testing.expect(vram.check(1501, 16000, 0, null) == null); // and the heap less the reserve still rules
 }
+
+fn failCreate(_: vk.VkDevice, _: *const vk.VkBufferCreateInfo, _: ?*const anyopaque, _: *vk.VkBuffer) callconv(vk.VKAPI_CALL) vk.VkResult {
+    return vk.VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+
+test "a device buffer the driver refuses as out of memory is recorded with its bytes and the request's context" {
+    var ctx: gpu.Context = undefined;
+    ctx.device = @ptrFromInt(1);
+    ctx.caps = .{};
+    ctx.dev = undefined;
+    ctx.dev.createBuffer = failCreate;
+    ctx.requested_context = 37908;
+    ctx.last_memory_failure = null;
+    try std.testing.expectError(error.AllocFailed, ctx.allocDeviceBuffer(4097)); // callers see the same error
+    try std.testing.expectEqual(@as(u64, 4112), ctx.last_memory_failure.?.needed); // aligned to 16
+    try std.testing.expectEqual(@as(u32, 37908), ctx.last_memory_failure.?.context);
+    try std.testing.expect(ctx.last_memory_failure.?.free == null); // no VK_EXT_memory_budget
+}

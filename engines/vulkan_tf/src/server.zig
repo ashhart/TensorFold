@@ -624,6 +624,7 @@ pub fn runInkling2GenerateEx(
 pub const ServerEngine = struct {
     a: std.mem.Allocator,
     ctx: *gpu.Context,
+    stream_started: bool = false, // an OOM after the SSE header is an SSE error event, not a second header
     backend: Backend,
     tok: *Tokenizer,
     model_name: []const u8,
@@ -802,9 +803,14 @@ pub const ServerEngine = struct {
             const client = net.acceptClient(srv) orelse continue;
             self.handleClient(client) catch |err| {
                 std.debug.print("HTTP request error: {}\n", .{err});
-                var text: [384]u8 = undefined;
-                const r = @import("kv_grow.zig").reply(err, @import("kv_grow.zig").growthOf(self.backend), self.maxContext(), &text);
-                sendError(client, r.status, r.kind, r.text);
+                var oom: [1024]u8 = undefined;
+                if (@import("kv_grow.zig").oomResponse(err, self.ctx.last_memory_failure, self.stream_started, &oom)) |bytes| {
+                    _ = net.sendAll(client, bytes); // 503 with the numbers (#5836), or an SSE error and [DONE]
+                } else {
+                    var text: [384]u8 = undefined;
+                    const r = @import("kv_grow.zig").reply(err, @import("kv_grow.zig").growthOf(self.backend), self.maxContext(), &text);
+                    sendError(client, r.status, r.kind, r.text);
+                }
             };
             net.closeSock(client);
         }
@@ -849,6 +855,9 @@ pub const ServerEngine = struct {
     }
 
     fn handleClient(self: *ServerEngine, sock: net.Socket) !void {
+        self.stream_started = false;
+        self.ctx.last_memory_failure = null;
+        self.ctx.requested_context = 0;
         var req_buf: std.ArrayList(u8) = .empty;
         defer req_buf.deinit(self.a);
 
@@ -1128,6 +1137,7 @@ pub const ServerEngine = struct {
             sendError(sock, 400, "invalid_request_error", "empty prompt");
             return;
         }
+        self.ctx.requested_context = @intCast(prompt_ids.len);
         const max_ctx = self.maxContext();
         if (prompt_ids.len >= max_ctx) {
             const msg = try std.fmt.allocPrint(self.a, "prompt length ({d} tokens) exceeds max_context ({d})", .{ prompt_ids.len, max_ctx });
@@ -1350,6 +1360,7 @@ pub const ServerEngine = struct {
 
         if (stream) {
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            self.stream_started = true;
         }
 
         const has_penalties = (sampling.repetition_penalty != 1.0 and sampling.repetition_penalty > 0.0) or
@@ -1733,6 +1744,7 @@ pub const ServerEngine = struct {
 
         if (stream) {
             _ = net.sendAll(sock, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            self.stream_started = true;
         }
 
         var wstats: batch_mod.WaveStats = .{
@@ -1868,6 +1880,7 @@ fn sendJson(sock: net.Socket, status: u16, body: []const u8) void {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        503 => "Service Unavailable",
         else => "Internal Server Error",
     };
     const hdr = std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{

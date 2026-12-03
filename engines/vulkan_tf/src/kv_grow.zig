@@ -43,6 +43,12 @@ pub fn growthOf(backend: anytype) ?Failed {
     };
 }
 
+/// The 503 bytes for a device allocation the driver refused (`failure` recorded), else null: reply's answers stand.
+pub fn oomResponse(err: anyerror, failure: ?@import("memory_status.zig").Failure, streaming: bool, buf: []u8) ?[]const u8 {
+    if (err != error.AllocFailed and err != error.VramShortfall) return null; // KvGrowthFailed, ContextLength: 400s
+    return @import("memory_status.zig").response(failure orelse return null, streaming, buf);
+}
+
 /// A growth or context refusal by name (`growth`: the model's last failed growth), else the generic 500 as before.
 pub fn reply(err: anyerror, growth: ?Failed, max_context: u32, buf: []u8) Reply {
     const mib = 1 << 20;
@@ -139,4 +145,15 @@ test "a growth that runs out of memory names how far it got, and leaves every pa
     try std.testing.expectError(error.AllocFailed, pairs(&stub, &bufs, 8, 32768 * 256, 65536 * 256, 0, ring_bytes(65536), &moved));
     try std.testing.expectEqual(@as(usize, 0), moved);
     try std.testing.expectEqual(@as(u64, 16 * old), stub.live); // nothing leaked, nothing freed
+}
+
+test "a recorded out-of-memory answers 503 with its numbers; growth and context refusals keep their 400s" {
+    const f: @import("memory_status.zig").Failure = .{ .operation = .buffer, .context = 8192, .needed = 1 << 30, .free = 512 << 20 };
+    var buf: [1024]u8 = undefined;
+    const http = oomResponse(error.AllocFailed, f, false, &buf).?;
+    try std.testing.expect(std.mem.startsWith(u8, http, "HTTP/1.1 503 Service Unavailable"));
+    try std.testing.expect(std.mem.startsWith(u8, oomResponse(error.VramShortfall, f, true, &buf).?, "data: {\"error\":"));
+    try std.testing.expect(oomResponse(error.KvGrowthFailed, f, false, &buf) == null); // reply's 400 stands
+    try std.testing.expect(oomResponse(error.ContextLengthExceeded, f, false, &buf) == null);
+    try std.testing.expect(oomResponse(error.AllocFailed, null, false, &buf) == null); // nothing recorded: the old 500
 }
