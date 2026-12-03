@@ -174,9 +174,11 @@ pub fn stop(r: *Rows, deadline: i128) void {
         var jobs: [io.max_jobs]?*io.Job = undefined;
         w.cancellations(&jobs);
         for (jobs) |job| if (job) |j| {
-            const err = if (j.done.load(.acquire)) j.failure orelse error.Cancelled else error.Cancelled;
+            // One completion snapshot: only a job the worker reported done may expose its outcome flags.
+            const finished = j.done.load(.acquire);
+            const err = if (finished) j.failure orelse error.Cancelled else error.Cancelled;
             if (err == error.Cancelled) r.failures.add(.{ .id = j.id, .generation = j.generation, .name = j.name, .at = j.at, .err = err }) else failed(r, j, err);
-            if (j.io_failure) r.admission.finish(r.dir, j.bytes, false) else r.admission.release(j.bytes);
+            if (finished and j.io_failure) r.admission.finish(r.dir, j.bytes, false) else r.admission.release(j.bytes);
         };
         r.worker = null;
         w.close(deadline);
