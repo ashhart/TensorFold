@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed integer overflow panics and out-of-bounds reads when decoding crafted images or packing patches with extreme dimensions (#6120).
+
 - Malformed tokenizer.json files now return a clear error instead of panicking the loader in both the Vulkan and MLX engines (#6109).
 
 - Pack-cache readers now reject file offsets and lengths whose checked sums would wrap u64 before forming buffer views (#6102).
