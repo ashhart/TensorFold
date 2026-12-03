@@ -114,6 +114,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - HIP: dense Qwen 3.5-family ModelOpt NVFP4 and FP8 checkpoints, refused before, load with their codes and E4M3 scales kept as stored (a group scale widens exactly to BF16 at read) and run on their own product kernels, whose rows have the same bits alone or in any round; a ModelOpt checkpoint is refused by name on an fp16 GPU, on more than one rank or with routed experts, and an FP8 weight holding a NaN code is refused at read (#2490). Thanks to @ElderOrb.
 - XPU Qwen3.8-27B: `/v1/completions` prompts now keep their last 64-row start in the prompt cache, as chat turns and the CUDA and HIP stores already do, so a repeated or extended completion resumes instead of prefilling from token 0, with the same tokens as a fresh pass.
+- XPU Qwen3.8-27B: `/v1/completions` prompts now keep their last 64-row start in the prompt cache, as chat turns and the CUDA and HIP stores already do, so a repeated or extended completion resumes instead of prefilling from token 0, with the same tokens as a fresh pass (#6211).
 
 - Inkling 2 on CUDA reports no structured-output support and refuses a named or `required` `tool_choice` with a 400 before any prompt work, instead of a late 500 (#6132).
 
