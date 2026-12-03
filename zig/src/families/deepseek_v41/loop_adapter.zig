@@ -205,6 +205,7 @@ pub const Adapter = struct {
 
     pub fn fit(p: *const Adapter, cfg: *const Config, depth: Depth, rank: u32, ranks: u32) !Fit {
         try checkRank(rank, ranks);
+        // A single backbone pass consumes no loop weights or replay SWA state.
         if (depth == .one) return .{ .weights = 0, .swa_per_slot = 0 };
         const e = try p.entry(cfg, 1);
         var bytes = e.factor.a.byteSize() + e.factor.b.byteSize() + e.gm.byteSize() + e.gs.byteSize();
