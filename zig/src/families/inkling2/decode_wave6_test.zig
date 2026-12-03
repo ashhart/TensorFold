@@ -22,10 +22,13 @@ test "inkling2 fast decode: shader symbols exist in embedded Metal sources" {
         "tf_df2_q4_head_r8",
         "tf_df2_q4_sk4_pf_r16",
         "tf_df2_q4_sk4_pf_r32",
+        "tf_df2_q4_sk4_pf_r64",
         "tf_df2_q4_sk8_8kb_pf_r16",
         "tf_df2_q4_sk8_8kb_pf_r32",
+        "tf_df2_q4_sk8_8kb_pf_r64",
         "tf_df2_q4_head_pf_r16",
         "tf_df2_q4_head_pf_r32",
+        "tf_df2_q4_head_pf_r64",
     }) |sym| try t.expect(std.mem.indexOf(u8, src.dflash2_q4_fast, sym) != null);
 
     inline for (.{
@@ -74,19 +77,27 @@ test "inkling2 fast decode: tree row pairs stay within each tree segment" {
     try t.expectEqual(@as(u32, 13), covered);
 }
 
-test "inkling2 fast decode: DFlash2 fast hold Q4 selector keeps r64 unprefetched" {
+test "inkling2 fast decode: DFlash2 fast hold Q4 selector routes r64 to prefetched kernels" {
     try t.expectEqual(df2_fast.selectLinear(2304, 4, 8).?.kind, .sk4_r8_4kb);
     try t.expectEqual(df2_fast.selectLinear(2304, 8, 7).?.kind, .sk8_r8_4kb);
     try t.expectEqual(df2_fast.selectLinear(6912, 4, 16).?.kind, .sk4_pf_r16);
     try t.expectEqual(df2_fast.selectLinear(6912, 8, 28).?.kind, .sk8_8kb_pf_r32);
-    // n < 4096 at 56 rows uses sk4_pf_r32 with grid_y = 2; wider matrices and sk8 fall back to shipped r64.
+    // n < 4096 at 56 rows uses sk4_pf_r32 with grid_y = 2; wider sk4 and sk8 use prefetched r64.
     const o56 = df2_fast.selectLinear(2304, 4, 56).?;
     try t.expectEqual(o56.kind, .sk4_pf_r32);
     try t.expectEqual(@as(u32, 2), o56.grid_y);
-    try t.expect(df2_fast.selectLinear(6912, 4, 56) == null);
-    try t.expect(df2_fast.selectLinear(2304, 8, 56) == null);
+    const w56 = df2_fast.selectLinear(6912, 4, 56).?;
+    try t.expectEqual(w56.kind, .sk4_pf_r64);
+    try t.expectEqual(@as(u32, 1), w56.grid_y);
+    const s56 = df2_fast.selectLinear(2304, 8, 56).?;
+    try t.expectEqual(s56.kind, .sk8_8kb_pf_r64);
+    try t.expectEqual(@as(u32, 1), s56.grid_y);
+    try t.expect(df2_fast.selectLinear(6912, 4, 65) == null);
     try t.expectEqual(df2_fast.selectHead(32768, 7).?.kind, .head_r8);
     try t.expectEqual(df2_fast.selectHead(32768, 14).?.kind, .head_pf_r16);
     try t.expectEqual(df2_fast.selectHead(32768, 28).?.kind, .head_pf_r32);
-    try t.expect(df2_fast.selectHead(32768, 56) == null);
+    const h56 = df2_fast.selectHead(32768, 56).?;
+    try t.expectEqual(h56.kind, .head_pf_r64);
+    try t.expectEqual(@as(u32, 1), h56.grid_y);
+    try t.expect(df2_fast.selectHead(32768, 65) == null);
 }

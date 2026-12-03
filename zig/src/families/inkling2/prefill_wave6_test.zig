@@ -313,3 +313,55 @@ test "inkling2 prefill w6: TF_INK_PREFILL_ONE_TG AR, F32 norm, and 16-row router
         }
     }
 }
+
+test "inkling2 scratch sizesWith honors explicit otf_msg/otf_rel without env reads" {
+    const mtl = @import("metal");
+    const profile = @import("metal_exl3/profile.zig");
+    const msg_idx = comptime blk: {
+        for (state.fields, 0..) |f, i| if (std.mem.eql(u8, f, "messages")) break :blk i;
+        unreachable;
+    };
+    const rel_idx = comptime blk: {
+        for (state.fields, 0..) |f, i| if (std.mem.eql(u8, f, "rel_tab")) break :blk i;
+        unreachable;
+    };
+    const bare = profile.Profile.bare();
+    const r: usize = bare.prompt_rows;
+    const full = state.sizesWith(r, state.max_attention_stride, state.visit_slots, bare.prefill_loop_w7, bare.prefill_attn_m5u and bare.tensor_units);
+    try t.expectEqual(r * state.message_entries * state.hidden * 4, full[msg_idx]);
+    try t.expectEqual(r * 24 * ap.extent * 2, full[rel_idx]);
+    try t.expectEqual(state.scratchBytesWith(r, state.max_attention_stride, state.visit_slots, false, false), state.scratchBytesFor(r, state.max_attention_stride, state.visit_slots));
+
+    const otf_msg_only = state.sizesWith(r, state.max_attention_stride, state.visit_slots, true, false);
+    try t.expectEqual(r * state.message_entries * 2 * 4, otf_msg_only[msg_idx]);
+    try t.expectEqual(r * 24 * ap.extent * 2, otf_msg_only[rel_idx]);
+
+    const otf_both = state.sizesWith(r, state.max_attention_stride, state.visit_slots, true, true);
+    try t.expectEqual(r * state.message_entries * 2 * 4, otf_both[msg_idx]);
+    try t.expectEqual(@as(usize, 16), otf_both[rel_idx]);
+
+    const dec = state.sizesWith(state.batch_rows, state.max_attention_stride, state.visit_slots, true, true);
+    try t.expectEqual(state.batch_rows * state.message_entries * state.hidden * 4, dec[msg_idx]);
+    try t.expectEqual(state.batch_rows * 24 * ap.extent * 2, dec[rel_idx]);
+
+    var dummy_obj: u8 = 0;
+    const dummy_pipe = mtl.Pipeline{ .id = @ptrCast(&dummy_obj) };
+    var lp: loop_exl3.Pipelines = .{
+        .messages_rms = dummy_pipe,
+        .messages = dummy_pipe,
+        .gates = dummy_pipe,
+        .zeta = dummy_pipe,
+        .blend = dummy_pipe,
+        .rms_inv = .{ .id = @ptrCast(&dummy_obj) },
+        .scratch = .{ .id = @ptrCast(&dummy_obj) },
+    };
+    try t.expect(!lp.canOtf());
+    try t.expect(!loop_exl3.useOtf(&lp, 512));
+    lp.messages_weights = dummy_pipe;
+    lp.gates_zeta_r4_otf = dummy_pipe;
+    try t.expect(!lp.canOtf());
+    lp.blend_64x96_otf = dummy_pipe;
+    try t.expect(lp.canOtf());
+    try t.expect(!loop_exl3.useOtf(&lp, 64));
+    try t.expect(loop_exl3.useOtf(&lp, 65));
+}

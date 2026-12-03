@@ -146,6 +146,15 @@ pub fn exchange(srv: *server.Server, path: []const u8, body: []const u8) !Reply 
 }
 
 fn exchangeAs(srv: *server.Server, method: []const u8, path: []const u8, body: []const u8) !Reply {
+    return exchangeFrom(srv, method, path, body, "test");
+}
+
+/// The same exchange from a direct loopback peer: the operator a keyless server lets wipe what it keeps.
+fn exchangeLocal(srv: *server.Server, method: []const u8, path: []const u8, body: []const u8) !Reply {
+    return exchangeFrom(srv, method, path, body, "127.0.0.1");
+}
+
+fn exchangeFrom(srv: *server.Server, method: []const u8, path: []const u8, body: []const u8, peer: []const u8) !Reply {
     var pair: [2]platform.posix.socket_t = undefined;
     if (@import("builtin").os.tag == .windows) try platform.posix.socketpair(&pair) else if (platform.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) return error.SocketPair;
     defer _ = platform.posix.system.close(pair[0]);
@@ -155,7 +164,7 @@ fn exchangeAs(srv: *server.Server, method: []const u8, path: []const u8, body: [
     defer std.testing.allocator.free(head);
     try writeAll(pair[0], head);
     try writeAll(pair[0], body);
-    var conn = try Conn.init(std.testing.allocator, pair[1], "test");
+    var conn = try Conn.init(std.testing.allocator, pair[1], peer);
     defer conn.deinit();
     conn.timeouts = .{ .idle_ms = 2000, .read_ms = 2000, .write_ms = 2000 };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -221,7 +230,7 @@ test "/v1/imprint: disabled routes name both disk-cache spellings; enabled route
     for ([_]bool{ false, true }) |on| {
         srv.config.saved_conversations = on;
         for (routes_) |r| {
-            const got = try exchangeAs(srv, r[0], r[1], if (r[0][0] == 'P') go else "");
+            const got = try exchangeLocal(srv, r[0], r[1], if (r[0][0] == 'P') go else "");
             defer std.testing.allocator.free(got.body);
             const refused = std.mem.indexOf(u8, got.body, off) != null;
             // on: the route reaches the engine, and this one (no imprint hook) answers 501 as before
@@ -229,6 +238,45 @@ test "/v1/imprint: disabled routes name both disk-cache spellings; enabled route
             try std.testing.expectEqual(!on, refused);
         }
     }
+}
+
+test "/v1/imprint/handover: disk cache on, handover flag absent: routes are unknown; chat is unchanged" {
+    var text: DropLate = .{};
+    var backend: Capture = .{};
+    defer std.testing.allocator.free(backend.prompt);
+    var srv = try server.Server.init(std.testing.allocator, std.testing.io, backend.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .saved_conversations = true,
+    }, null);
+    defer srv.deinit();
+    try std.testing.expect(srv.config.saved_conversations);
+    try std.testing.expect(!srv.config.handover);
+    const go = "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"go\"}]}";
+    const hv = go[0 .. go.len - 1] ++ ",\"handover\":{\"id\":\"00000000000000000000000000000000\",\"token\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}";
+    const paths = [_][2][]const u8{
+        .{ "POST", "/v1/imprint/handover" },
+        .{ "POST", "/v1/imprint/export" },
+        .{ "POST", "/v1/imprint/import" },
+        .{ "DELETE", "/v1/imprint/handover" },
+    };
+    for (paths) |r| {
+        const got = try exchangeAs(srv, r[0], r[1], go);
+        defer std.testing.allocator.free(got.body);
+        try std.testing.expectEqual(@as(u16, 404), got.status);
+        try std.testing.expect(std.mem.indexOf(u8, got.body, "unknown path") != null);
+        try std.testing.expect(std.mem.indexOf(u8, got.body, "handover_unsupported") == null);
+    }
+    const chat = try exchange(srv, "/v1/chat/completions", go);
+    defer std.testing.allocator.free(chat.body);
+    try std.testing.expectEqual(@as(u16, 200), chat.status);
+    const ids = try std.testing.allocator.dupe(u32, backend.prompt);
+    defer std.testing.allocator.free(ids);
+    const scoped = try exchange(srv, "/v1/chat/completions", hv);
+    defer std.testing.allocator.free(scoped.body);
+    try std.testing.expectEqual(@as(u16, 200), scoped.status);
+    try std.testing.expectEqualSlices(u32, ids, backend.prompt);
 }
 
 test "a mid-conversation system message renders the same prompt on Messages and on chat" {
@@ -478,7 +526,7 @@ test "GET and DELETE /v1/recall: 404 without a record, its state, emptied, and 4
     try std.testing.expectEqual(@as(u16, 200), on.status);
     try std.testing.expect(std.mem.indexOf(u8, on.body, "\"state\": \"on\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, on.body, "\"ids\": 201") != null);
-    const emptied = try exchangeAs(srv, "DELETE", "/v1/recall", "");
+    const emptied = try exchangeLocal(srv, "DELETE", "/v1/recall", "");
     defer std.testing.allocator.free(emptied.body);
     try std.testing.expectEqual(@as(u16, 200), emptied.status);
     try std.testing.expectEqualStrings("{\"emptied\": true}", emptied.body);
@@ -488,7 +536,7 @@ test "GET and DELETE /v1/recall: 404 without a record, its state, emptied, and 4
     const r = (try Store.open(std.testing.allocator, std.testing.io, id, ro_opts, &problem, arena.allocator())).?;
     defer r.close();
     srv.recall = r;
-    const refused = try exchangeAs(srv, "DELETE", "/v1/recall", "");
+    const refused = try exchangeLocal(srv, "DELETE", "/v1/recall", "");
     defer std.testing.allocator.free(refused.body);
     try std.testing.expectEqual(@as(u16, 409), refused.status);
     try std.testing.expect(std.mem.indexOf(u8, refused.body, "reads the record only") != null);

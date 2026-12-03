@@ -361,3 +361,56 @@ test "TFQ5: MoE tensor name parsing covers compact and HuggingFace spellings" {
     try std.testing.expectEqual(tfq5.mixed.MoeProj.down, d.proj);
     try std.testing.expect(tfq5.mixed.parseMoeTensorName("layers.0.self_attn.q_proj") == null);
 }
+
+/// Two mixed-rate tensors, A (16 row blocks, rates 3..10 twice) and B, at c = 128 with zero weights and no su/sv.
+fn twoMixed(alloc: std.mem.Allocator, b_rows: u32, b_table: u64) ![]u8 {
+    const rates = [_]u8{ 3, 4, 5, 6, 7, 8, 9, 10, 3, 4, 5, 6, 7, 8, 9, 10 };
+    const a_table = try tfq5.mixed.packRowblkMeta(alloc, &rates, 128);
+    defer alloc.free(a_table);
+    const b_rates = rates[0 .. b_rows / 128];
+    const own_b = try tfq5.mixed.packRowblkMeta(alloc, b_rates, 128);
+    defer alloc.free(own_b);
+    const a_words = std.mem.readInt(u64, a_table[a_table.len - 8 ..][0..8], .little);
+    const b_words = std.mem.readInt(u64, own_b[own_b.len - 8 ..][0..8], .little);
+    const off_weights: u64 = 2 * tfq5.align_16k;
+    const buf = try alloc.alloc(u8, @intCast(tfq5.alignUp16k(off_weights + 2 * a_words * 4)));
+    @memset(buf, 0);
+    const hdr: tfq5.Tfp5Header = .{ .magic = tfq5.magic_tfp5, .version = tfq5.format_version, .num_tensors = 2, .flags = 0, .off_meta = 64, .off_scales = tfq5.align_16k, .off_su_sv = off_weights, .off_weights = off_weights, .total_scale_halfs = 32, .total_weight_words = 2 * a_words };
+    @memcpy(buf[0..64], std.mem.asBytes(&hdr));
+    const a_off: u64 = 64 + 2 * 128;
+    @memcpy(buf[@intCast(a_off)..][0..a_table.len], a_table);
+    // B's own table where it is not A's bytes (a copy of A's where it is, as the overlap case writes it)
+    if (b_table >= a_off + a_table.len) @memcpy(buf[@intCast(b_table)..][0..own_b.len], own_b);
+    for ([_]u32{ 2048, b_rows }, [_]u64{ a_off, b_table }, [_]u64{ a_words, b_words }, 0..) |r, table, words, i| {
+        var m: tfq5.Tfp5TensorMeta = std.mem.zeroes(tfq5.Tfp5TensorMeta);
+        m.name[0] = 'a' + @as(u8, @intCast(i));
+        m.r = r;
+        m.c = 128;
+        m.flags = tfq5.flag_per_rowblk_rate;
+        m.su_off = tfq5.no_vec;
+        m.sv_off = tfq5.no_vec;
+        m.sc_off = @intCast(16 * i);
+        m.word_off = a_words * i;
+        m.word_count = words;
+        m.weight_xxh64 = std.hash.XxHash64.hash(0, buf[@intCast(off_weights + 4 * a_words * i)..][0..@intCast(4 * words)]);
+        m.block_meta_off = table;
+        @memcpy(buf[@intCast(64 + 128 * i)..][0..128], std.mem.asBytes(&m));
+    }
+    return buf;
+}
+
+test "TFQ5: two mixed-rate tensors' row-block tables may not partly share bytes; one exact copy is a dedup and stays" {
+    const alloc = std.testing.allocator;
+    const a_off: u64 = 64 + 2 * 128;
+    const apart = try twoMixed(alloc, 1024, 1024);
+    defer alloc.free(apart);
+    _ = try tfq5.validateTfp5Shard(apart);
+    const copy = try twoMixed(alloc, 2048, a_off);
+    defer alloc.free(copy);
+    _ = try tfq5.validateTfp5Shard(copy);
+    // B's 8 rates are A's second rate word and its 9 offsets A's first 9: each table is valid alone
+    const inside = try twoMixed(alloc, 1024, a_off + 8);
+    defer alloc.free(inside);
+    _ = try tfq5.mixed.validateRowblkMeta(inside, a_off + 8, 1024, 128, 256 * 52);
+    try std.testing.expectError(error.Tfq5SharedTable, tfq5.validateTfp5Shard(inside));
+}

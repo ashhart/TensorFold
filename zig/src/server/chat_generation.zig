@@ -328,7 +328,12 @@ pub const Generation = struct {
             .length => "length",
             .silence => return cx.other("the text engine returned a speech-only finish reason"),
             .cancelled => "cancelled",
-            .failed => return cx.other(if (m.message.len > 0) try a.dupe(u8, m.message) else "the reply failed"),
+            .failed => {
+                const said = if (m.message.len > 0) try a.dupe(u8, m.message) else "the reply failed";
+                // #2349: a scope known here whose store isn't (dropped while the request waited) is a 409, not a 400
+                if (std.mem.startsWith(u8, said, "handover_not_loaded")) return cx.handover(409, "handover_not_loaded", said);
+                return cx.other(said);
+            },
         };
         // the server ended the reply at its deadline: a late token's EOS, stop string or cap never hides that
         const ended = if (g.deadline_hit) "deadline" else natural;
@@ -488,6 +493,7 @@ pub const Generation = struct {
             .prompt_rows = if (m.prompt_rows) |r| try a.dupe(api.LogprobRow, r) else null,
             .loop_stop = stopped,
             .reasoning_recovered = recovered,
+            .structured = g.grammar != .none,
         };
         if (std.mem.eql(u8, reason, "length") and reasons and reply_text.pyStrip(content).len == 0)
             log.line("warning: a reply reached max_tokens while still thinking, so its content is empty and its text is all in reasoning_content; raise max_tokens, or send chat_template_kwargs {{\"enable_thinking\": false}} (server: --no-thinking)", .{});

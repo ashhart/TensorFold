@@ -76,6 +76,15 @@ pub fn headTop(d: *const Drafter, e: mtl.ComputeEncoder, rows: usize) void {
 }
 
 pub fn finishHeadTop(d: *const Drafter, e: mtl.ComputeEncoder, rows: usize, pre_stride: ?u32, hproj_done: bool) void {
+    finishHeadTopImpl(d, e, rows, pre_stride, hproj_done, false);
+}
+
+/// Concurrent-safe head/hproj completion + TopK with explicit RAW barriers (overlaps Q4Head || hproj).
+pub fn finishHeadTopConcurrent(d: *const Drafter, e: mtl.ComputeEncoder, rows: usize, pre_stride: ?u32, hproj_done: bool) void {
+    finishHeadTopImpl(d, e, rows, pre_stride, hproj_done, true);
+}
+
+fn finishHeadTopImpl(d: *const Drafter, e: mtl.ComputeEncoder, rows: usize, pre_stride: ?u32, hproj_done: bool, comptime concurrent: bool) void {
     const m = d.target;
     const n: u32 = if (d.short) |x| @intCast(x.shape[0]) else d.vocab;
     const stride: u32 = pre_stride orelse if (d.q8_head) |*qh| blk: {
@@ -91,7 +100,11 @@ pub fn finishHeadTop(d: *const Drafter, e: mtl.ComputeEncoder, rows: usize, pre_
         d.project(e, m.weights.unembed, at(d.buf("x"), 0), at(d.buf("logits"), 0), rows);
         break :blk @intCast(m.weights.unembed.shape[0]);
     };
-    if (!hproj_done) d.projectSlot(e, df2_q8.Slot.hproj, d.w.hproj, at(d.buf("x"), 0), at(d.buf("hid"), 0), rows);
+    if (!hproj_done) {
+        if (concurrent and pre_stride == null) e.barrier();
+        d.projectSlot(e, df2_q8.Slot.hproj, d.w.hproj, at(d.buf("x"), 0), at(d.buf("hid"), 0), rows);
+    }
+    if (concurrent) e.barrier();
     const chunks: u32 = (n + 2047) / 2048;
     if (d.fast_topk) {
         const shards = plan.topkShards(n, chunks);
@@ -99,18 +112,24 @@ pub fn finishHeadTop(d: *const Drafter, e: mtl.ComputeEncoder, rows: usize, pre_
         const sa = plan.TopkShardArgs{ .n = n, .stride = stride, .shards = shards, .from_map = @intFromBool(d.short_map != null) };
         if (shards == 1) {
             glue(e, d.pipe(.topk_shard), sa, &.{ b(d.buf("logits")), fmap, A, b(d.buf("uv")), b(d.buf("ui")) }, .{ 1, rows, 1 }, .{ 256, 1, 1 });
+            if (concurrent) e.barrier();
             return;
         }
         glue(e, d.pipe(.topk_shard), sa, &.{ b(d.buf("logits")), fmap, A, b(d.buf("tv")), b(d.buf("ti")) }, .{ shards, rows, 1 }, .{ 256, 1, 1 });
+        if (concurrent) e.barrier();
         glue(e, d.pipe(.topk_merge), plan.TopkMergeArgs{ .shards = shards }, &.{ b(d.buf("tv")), b(d.buf("ti")), A, b(d.buf("uv")), b(d.buf("ui")) }, .{ 1, rows, 1 }, .{ 32, 1, 1 });
+        if (concurrent) e.barrier();
         return;
     }
     const TArgs = extern struct { n: u32, stride: u32, chunks: u32, from_ids: u32 };
     const map: B = if (d.short_map) |x| b(x) else b(d.buf("ti"));
     glue(e, d.pipe(.topk), TArgs{ .n = n, .stride = stride, .chunks = chunks, .from_ids = if (d.short_map != null) 2 else 0 }, &.{ b(d.buf("logits")), b(d.buf("tv")), map, A, b(d.buf("tv")), b(d.buf("ti")) }, .{ chunks, rows, 1 }, .{ 1024, 1, 1 });
+    if (concurrent) e.barrier();
     const second: u32 = (chunks * 32 + 2047) / 2048;
     glue(e, d.pipe(.topk), TArgs{ .n = chunks * 32, .stride = chunks * 32, .chunks = second, .from_ids = 1 }, &.{ b(d.buf("logits")), b(d.buf("tv")), b(d.buf("ti")), A, b(d.buf("tv2")), b(d.buf("ti2")) }, .{ second, rows, 1 }, .{ 1024, 1, 1 });
+    if (concurrent) e.barrier();
     glue(e, d.pipe(.topk), TArgs{ .n = second * 32, .stride = second * 32, .chunks = 1, .from_ids = 1 }, &.{ b(d.buf("logits")), b(d.buf("tv2")), b(d.buf("ti2")), A, b(d.buf("uv")), b(d.buf("ui")) }, .{ 1, rows, 1 }, .{ 1024, 1, 1 });
+    if (concurrent) e.barrier();
 }
 
 /// The GPU tests' rig: a lane outside any stream, context rows fed to it, a pass of blocks run and waited for.

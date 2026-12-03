@@ -412,8 +412,12 @@ pub fn unabsorb(p: *const Prompt, x: *const fwd.Ctx, e: mtl.ComputeEncoder, w: *
     q.s = q.s.at(@as(usize, c.nope) * (K / 64) * 2);
     q.b = q.b.at(@as(usize, c.nope) * (K / 64) * 2);
     q.n = c.v_dim;
-    const mm = if (q.bits == 8) p.mm.wide.?.mm8 else p.mm.mm_bf16;
-    const bm: u32 = if (q.bits == 8) p.mm.wide.?.mm_bm else if (p.mm.m3_fast) 32 else 64;
+    const wide_p = if (q.bits == 8) blk: {
+        std.debug.assert(p.mm.wide != null);
+        break :blk &(p.mm.wide orelse unreachable);
+    } else null;
+    const mm = if (wide_p) |wp| wp.mm8 else p.mm.mm_bf16;
+    const bm: u32 = if (wide_p) |wp| wp.mm_bm else if (p.mm.m3_fast) 32 else 64;
     affine_mm.rowSums(e, mm, 64, p.att, p.sums, M * H, K);
     affine_mm.denseBatchBm(e, mm, p.att, p.sums, q, p.vals, M, H, .{ .x_row = @intCast(H * K), .y_row = @intCast(H * c.v_dim), .sums_row = @intCast(H), .x_batch = @intCast(K), .y_batch = @intCast(c.v_dim), .sums_batch = 1, .w_batch = @intCast(per) }, bm);
 }

@@ -515,9 +515,10 @@ test "chat CLI: managed first reply bounds empty and partial refusal bodies and 
         }
         var out: std.Io.Writer.Allocating = .init(a);
         const started = stream.now(io);
-        const ended = try turn.runManagedStart(a, io, try f.url(a, "/v1/chat/completions"), null, .{ .forms = &forms }, try a.dupe(u8, "{}"), &out.writer, .{}, false);
+        try std.testing.expectEqual(@as(f64, 30), turn.managed_refusal_timeout_s);
+        const ended = try turn.runManagedStartWithTimeout(a, io, try f.url(a, "/v1/chat/completions"), null, .{ .forms = &forms }, try a.dupe(u8, "{}"), &out.writer, .{}, false, 0.15);
         const took: i64 = @intCast(stream.now(io) - started);
-        try std.testing.expect(took >= 30 * std.time.ns_per_s and ended == .failed and ended.failed.status == 500);
+        try std.testing.expect(took >= 150 * std.time.ns_per_ms and took < 5 * std.time.ns_per_s and ended == .failed and ended.failed.status == 500);
         try std.testing.expect(std.mem.indexOf(u8, ended.failed.reason, "HTTP 500") != null);
         try std.testing.expect(std.mem.indexOf(u8, ended.failed.reason, "refusal body timed out after 30 seconds") != null);
         if (partial.len != 0) {

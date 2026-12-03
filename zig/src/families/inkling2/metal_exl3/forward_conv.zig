@@ -298,17 +298,28 @@ pub fn postConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segme
     e.barrier();
 }
 
-/// Fused static post-conv (slot 3) + mlp_partial: writes s.p directly and ends with a barrier.
+/// Fused post-conv (slot 3) + mlp_partial: barrier exposes s.p; fast prefill overlaps commitConvHist after it.
 pub fn postConvMlpPartial(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, meta: ?Ref, slot: usize, raw: Ref, weight: ck.Tensor, partial: Ref, p_out: Ref) void {
     const channels = state.convWidth(3);
     if (m.prefill_conv_fast_on and segments.len == 1 and segments[0].rows > state.window_rows and segments[0].cache.pending == null) {
         const p = &m.prefill_conv_fast.?;
         const h = segments[0].cache.history(slot, 3);
         const rows: u32 = @intCast(segments[0].rows);
-        pfc.convDirectMlpPartial(p, e, h, raw, r(weight), partial, p_out, rows, @intCast(channels));
+        if (channels % 4 == 0) {
+            const wref = r(weight);
+            e.setPipeline(p.conv_direct_mlp_partial);
+            e.setBuffer(h.buf, h.off, 0);
+            e.setBuffer(raw.buf, raw.off, 1);
+            e.setBuffer(wref.buf, wref.off, 2);
+            e.setBuffer(partial.buf, partial.off, 3);
+            e.setBuffer(p_out.buf, p_out.off, 4);
+            e.setValue(pfc.DirectConvArgs{ .rows = rows, .channels = @intCast(channels), .boundary = 0, .pad = 16 }, 5);
+            e.dispatchThreads(mtl.Size.of(channels / 4, (rows + 15) / 16, 1), mtl.Size.of(64, 4, 1));
+        } else {
+            pfc.convDirectMlpPartial(p, e, h, raw, r(weight), partial, p_out, rows, @intCast(channels));
+        }
         e.barrier();
         pfc.commitConvHist(p, e, h, raw, h, raw, rows, @intCast(channels), 1);
-        e.barrier();
         return;
     }
     if (hasTree(segments)) {

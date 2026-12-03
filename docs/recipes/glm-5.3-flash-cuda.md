@@ -110,6 +110,9 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
   slots come out of it, so the pool holds fewer pages than it would without them. A named `--prompt-cache-gib N`
   bounds the slots too: the startup line names them, and when fewer than n fit, how many, and the
   `--prompt-cache-gib` that holds all n where one does.
+- `TF_GLM_GRAPHS=1` on every rank (opt-in) replays the verify windows as CUDA graphs, with replies equal to eager. On
+  two GB10s at TP=2, decode went from 81.0 to 82.9 tok/s at one stream and from 135.1 to 140.1 at four, with about
+  1.8 GiB less available memory a rank (#2279).
 - `TF_GLM_CHUNK_SOLO=4096` on every rank (opt-in) lets a prompt pass take 4,096 rows while no other stream is decoding.
   Unset or `2048`, every pass takes 2,048 rows and nothing extra is held. See [Prompt chunk size](#prompt-chunk-size).
 - `TF_GLM_REQUEST_STARTS=1` on rank 0 (opt-in, off by default) cuts each prompt pass at the request's message starts
@@ -358,6 +361,6 @@ Before performance qualification, build the CUDA runner with the release nvcc, r
 
 `TF_GLM_SHARED_EXPERT=1` (default) forks the shared gate/up, activation and FP32 down projection onto an owned nonblocking stream, while the router and routed experts run on the main stream. An event forks after the normalized input, and the main stream joins before combination; CUDA graph capture preserves those edges. The FP32 down output is the logical last slot in a separate contiguous allocation, so the combine reads it last with the original weights and FMA order and needs no `put_slot` copy. Routed slots retain their original stride. Direct EXL3 keeps its existing tail combine. Prompt and partial-fill paths keep the original serial implementation.
 
-Set `TF_GLM_SHARED_EXPERT=0` on every rank for the old serial path. This switch also participates in rank agreement and the lane-cost cache identity. TFQ3/TFQ5 shared projections borrow kernel handles but own private dense scratch with the parent's capacities, split-K choices and row chunking. They cannot overwrite routed-expert rotation or activation scratch. This costs additional device memory when those formats are loaded; reserve and inspect it before serving. There is no allocation inside capture.
+Set `TF_GLM_SHARED_EXPERT=0` on every rank for the old serial path. This switch also participates in rank agreement and the lane-cost cache identity. TFQ shared projections borrow kernel handles but own private dense scratch with the parent's capacities, split-K choices and row chunking. They cannot overwrite routed-expert rotation or activation scratch. This costs additional device memory when those formats are loaded; reserve and inspect it before serving. There is no allocation inside capture.
 
 Run the `GLM separate shared slot` contract and its omit-shared control, including graph replay, before the same two-rank model/token A/B. The contract covers the slot-layout replacement and event edges with seeded projection outputs; the model A/B must cover real shared and routed projections running concurrently. The new combine resource record remains pending until measured with the release compiler.

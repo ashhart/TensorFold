@@ -1,4 +1,6 @@
 """Every environment variable the engine's Zig source reads, by lookup call and scope, checked against the doc."""
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import re
 import sys
 from pathlib import Path
@@ -29,26 +31,50 @@ def sources(root: Path) -> list[er.Source]:
             for r, p in zip(rels, paths) if not test_only(r) and r not in TEST_DATA]
 
 
+PROCESS_PATTERNS = {
+    r"(?<![\w])(?:[\w.]+\.)?Process\.get\(",
+    r"\bProcess\s*\{\s*\}\s*\)\.get\(",
+}
+
+
+@lru_cache(maxsize=None)
+def _compile(pattern: str) -> re.Pattern:
+    return re.compile(pattern)
+
+
 def wrapper_patterns(src: er.Source) -> list[tuple[re.Pattern, int, tuple[str, str]]]:
     """The wrapper and value-function calls that count as lookups in one file, with each one's wrapper."""
+    code = src.code
     out = []
     for file, fn, index, callers in lk.WRAPPERS:
         key = (file, fn)
-        if callers in CALLERS and src.rel == file:
-            spaces = "|".join(re.findall(r"\bconst\s+(\w+)\s*=\s*struct\s*\{", src.code))
+        if callers in CALLERS and src.rel == file and f"{fn}(" in code:
+            spaces = "|".join(re.findall(r"\bconst\s+(\w+)\s*=\s*struct\s*\{", code))
             rx = rf"(?<![\w.])(?:(?:{spaces})\.)?{fn}\(" if spaces else rf"(?<![\w.]){fn}\("
-            out.append((re.compile(rx), index, key))
-        if callers == "public":
+            out.append((_compile(rx), index, key))
+        if callers == "public" and f".{fn}" in code:
             stem = Path(file).stem
-            receivers = [stem, rf'@import\("(?:[^"]*/)?{stem}(?:\.zig)?"\)'] + sorted(src.aliases.get(stem, set()))
-            out.append((re.compile(rf"(?<![\w])(?:[\w.]*\.)?(?:{'|'.join(receivers)})\.{fn}\("), index, key))
-            out += [(rx, index, key) for rx in alias_calls(src, rf"(?:{'|'.join(receivers)})\.{fn}")]
+            aliases = sorted(src.aliases.get(stem, set()))
+            if stem in code or any(a in code for a in aliases):
+                receivers = [stem, rf'@import\("(?:[^"]*/)?{stem}(?:\.zig)?"\)'] + aliases
+                joined_recv = "|".join(receivers)
+                if f".{fn}(" in code:
+                    out.append((_compile(rf"(?<![\w])(?:[\w.]*\.)?(?:{joined_recv})\.{fn}\("), index, key))
+                if "const " in code:
+                    out += [(rx, index, key) for rx in alias_calls(src, rf"(?:{joined_recv})\.{fn}")]
         if isinstance(callers, tuple):
-            out += [(re.compile(rx), i, key) for where, rx, i in callers if where in ("*", src.rel)]
+            for where, rx, i in callers:
+                if where in ("*", src.rel):
+                    if rx in PROCESS_PATTERNS and "Process" not in code:
+                        continue
+                    out.append((_compile(rx), i, key))
     receivers = {"environment"} | src.aliases.get("environment", set())
-    for fn, index in lk.VALUES:
-        rx = rf"(?<![\w])(?:[\w.]*\.)?(?:{'|'.join(sorted(receivers))})\.{fn}\("
-        out.append((re.compile(rx), index, ("zig/src/platform/environment.zig", fn)))
+    if any(r in code for r in receivers):
+        joined_env = "|".join(sorted(receivers))
+        for fn, index in lk.VALUES:
+            if f".{fn}(" in code:
+                out.append((_compile(rf"(?<![\w])(?:[\w.]*\.)?(?:{joined_env})\.{fn}\("), index,
+                            ("zig/src/platform/environment.zig", fn)))
     return out
 
 
@@ -144,9 +170,13 @@ def gate_problems(srcs: list[er.Source]) -> list[str]:
     """A gated function called anywhere its option does not guard is no longer test-only."""
     out = []
     for (file, fn), option in GATES.items():
+        needle = f"{fn}("
+        call_rx, def_rx = _compile(rf"(?<![\w.]){fn}\("), _compile(rf"\bfn\s+{fn}\b")
         for src in srcs:
+            if needle not in src.code:
+                continue
             for i, line in enumerate(src.code.split("\n"), 1):
-                if re.search(rf"(?<![\w.]){fn}\(", line) and not re.search(rf"\bfn\s+{fn}\b", line) and option not in line:
+                if needle in line and call_rx.search(line) and not def_rx.search(line) and option not in line:
                     out.append(f"{src.rel}:{i}: {fn} is called outside {option}, so its reads are not test-only")
     return out
 
@@ -216,16 +246,27 @@ def written(text: str, names: dict[str, set[str]]) -> str:
     return "\n".join(out) + "\n"
 
 
-def collect(root: Path, graph: str) -> tuple[dict[str, set[str]], dict[str, str], list[str]]:
+def collect(root: Path, graph: str | None = None) -> tuple[dict[str, set[str]], dict[str, str], list[str]]:
     """Each read name's scopes, the shaped spellings, and the lookup and gate problems."""
-    srcs = sources(root)
-    found, issues = reads(srcs)
-    return scopes(found, es.reach(root, graph), srcs), spelled(srcs), issues + gate_problems(srcs)
+    if graph is None:
+        # Overlap zig build -Denv-graph with the Python source scan; zig runs in subprocesses outside the GIL.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(es.graph_text, root)
+            srcs = sources(root)
+            found, issues = reads(srcs)
+            shaped, gates = spelled(srcs), gate_problems(srcs)
+            graph = future.result()
+    else:
+        srcs = sources(root)
+        found, issues = reads(srcs)
+        shaped, gates = spelled(srcs), gate_problems(srcs)
+    preloaded = {s.rel: s for s in srcs}
+    return scopes(found, es.reach(root, graph, preloaded), srcs), shaped, issues + gates
 
 
 def main(argv: list[str], root: Path = ROOT, graph: str | None = None) -> int:
     doc = root / DOC
-    names, shaped, issues = collect(root, es.graph_text(root) if graph is None else graph)
+    names, shaped, issues = collect(root, graph)
     # a scan with errors has missed reads, so writing it would drop rows that are still read
     if argv == ["--write"] and not any(not f.startswith("warning: ") for f in issues):
         doc.write_text(written(doc.read_text(encoding="utf-8"), names), encoding="utf-8")

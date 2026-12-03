@@ -126,7 +126,32 @@ pub fn validateTfpnNamed(bytes: []const u8, bad_name: ?*[]const u8) !DenseShard 
         const s_last = std.math.add(u64, m.sc_off, es) catch return error.InvalidTfq3Shard;
         if (m.word_count != ew or w_last > h.total_weight_words or s_last > h.total_scale_halfs) return error.InvalidTfq3Shard;
     }
+    if (format.ranges.firstShared(metas.len, metas, 2, recordRanges)) |i| {
+        if (bad_name) |name| name.* = metas[i].nameSlice();
+        return error.Tfq3SharedRange;
+    }
     return .{ .header = h, .metas = metas };
+}
+
+/// A dense record's words (section 0) and scales (section 1), as `validateTfpnNamed` bounded them.
+fn recordRanges(metas: []align(1) const TfpnTensorMeta, i: usize) [2]format.ranges.Range {
+    const m = metas[i];
+    return .{ .{ .section = 0, .off = m.word_off, .len = m.word_count }, .{ .section = 1, .off = m.sc_off, .len = tensorScales(m.r, m.c) } };
+}
+
+const TfpwExperts = struct { metas: []align(1) const TfpwExpertMeta, hidden: u32, inter: u32 };
+
+/// An expert's gate, up and down words (section 0) and scales (section 1), as `validateTfpw` bounded them.
+fn expertRanges(e: TfpwExperts, i: usize) [6]format.ranges.Range {
+    const m = e.metas[i];
+    const gu = tensorWords(e.inter, e.hidden, m.b_bits);
+    const dn = tensorWords(e.hidden, e.inter, m.b_bits);
+    const sgu = tensorScales(e.inter, e.hidden);
+    const sdn = tensorScales(e.hidden, e.inter);
+    return .{
+        .{ .section = 0, .off = m.gate_word_off, .len = gu }, .{ .section = 0, .off = m.up_word_off, .len = gu }, .{ .section = 0, .off = m.down_word_off, .len = dn },
+        .{ .section = 1, .off = m.gate_sc_off, .len = sgu },  .{ .section = 1, .off = m.up_sc_off, .len = sgu },  .{ .section = 1, .off = m.down_sc_off, .len = sdn },
+    };
 }
 
 /// Validated `TFPW` MoE layer shard with hybrid TFQ3 (`3/4/5b`) and TFQ4 (`2/225`) bit-width flags.
@@ -189,6 +214,8 @@ pub fn validateTfpw(bytes: []const u8, expect_experts: ?u32, expect_hidden: ?u32
         if ((std.math.add(u64, m.up_sc_off, sc_gu) catch return error.InvalidTfq3Shard) > h.scale_halfs) return error.InvalidTfq3Shard;
         if ((std.math.add(u64, m.down_sc_off, sc_dn) catch return error.InvalidTfq3Shard) > h.scale_halfs) return error.InvalidTfq3Shard;
     }
+    // experts (or projections) partly on the same words or scales decode another's weights; an exact copy is a dedup
+    if (format.ranges.firstShared(metas.len, TfpwExperts{ .metas = metas, .hidden = h.hidden_size, .inter = h.moe_inter }, 6, expertRanges) != null) return error.Tfq3SharedRange;
     return .{
         .header = h,
         .metas = metas,
@@ -476,4 +503,78 @@ test "CUDA TFQ3: a TFPW expert's three 4-bit alignments are checked before any o
     em.up_word_off = gw;
     @memcpy(meta, std.mem.asBytes(&em));
     try std.testing.expectError(error.InvalidTfq3Shard, validateTfpw(buf, 1, 128, 128, null));
+}
+
+test "CUDA TFQ3: TFPW experts and TFPN records may not partly share words; an exact copy (a dedup) stays" {
+    const gpa = std.testing.allocator;
+    const gw = tensorWords(128, 128, 4);
+    const buf = try gpa.alloc(u8, @intCast(std.mem.alignForward(u64, 2 * section_align + 6 * gw * 4, section_align)));
+    defer gpa.free(buf);
+    @memset(buf, 0);
+    var h = std.mem.zeroes(TfpwHeader);
+    h.magic = magic_tfpw;
+    h.version = format_version;
+    h.num_experts = 2;
+    h.num_tensors = 6;
+    h.hidden_size = 128;
+    h.moe_inter = 128;
+    h.stream_words = 6 * gw;
+    h.scale_halfs = 6;
+    h.off_meta = @sizeOf(TfpwHeader);
+    h.off_scales = section_align;
+    h.off_weights = 2 * section_align;
+    @memcpy(buf[0..@sizeOf(TfpwHeader)], std.mem.asBytes(&h));
+    var e: [2]TfpwExpertMeta = .{ std.mem.zeroes(TfpwExpertMeta), std.mem.zeroes(TfpwExpertMeta) };
+    for (&e, 0..) |*m, i| {
+        m.b_bits = 4;
+        m.gate_word_off = 3 * gw * i;
+        m.up_word_off = 3 * gw * i + gw;
+        m.down_word_off = 3 * gw * i + 2 * gw;
+        m.gate_sc_off = @intCast(3 * i);
+        m.up_sc_off = @intCast(3 * i + 1);
+        m.down_sc_off = @intCast(3 * i + 2);
+    }
+    const meta = buf[@sizeOf(TfpwHeader)..][0 .. 2 * @sizeOf(TfpwExpertMeta)];
+    @memcpy(meta, std.mem.sliceAsBytes(&e));
+    _ = try validateTfpw(buf, 2, 128, 128, null);
+    @memcpy(meta[@sizeOf(TfpwExpertMeta)..], std.mem.asBytes(&e[0])); // expert 1 an exact copy of expert 0
+    _ = try validateTfpw(buf, 2, 128, 128, null);
+    e[1] = e[0];
+    e[1].gate_word_off = gw / 2; // half of expert 0's gate and half of its up
+    @memcpy(meta[@sizeOf(TfpwExpertMeta)..], std.mem.asBytes(&e[1]));
+    try std.testing.expectError(error.Tfq3SharedRange, validateTfpw(buf, 2, 128, 128, null));
+
+    var n = std.mem.zeroes(TfpnHeader);
+    n.magic = magic_tfpn;
+    n.version = format_version;
+    n.num_tensors = 2;
+    n.off_meta = @sizeOf(TfpnHeader);
+    n.off_scales = section_align;
+    n.off_weights = 2 * section_align;
+    n.total_scale_halfs = 2;
+    n.total_weight_words = 2 * gw;
+    @memset(buf, 0);
+    @memcpy(buf[0..@sizeOf(TfpnHeader)], std.mem.asBytes(&n));
+    var t: [2]TfpnTensorMeta = .{ std.mem.zeroes(TfpnTensorMeta), std.mem.zeroes(TfpnTensorMeta) };
+    for (&t, [_][]const u8{ "q_proj", "k_proj" }, 0..) |*m, name, i| {
+        @memcpy(m.name[0..name.len], name);
+        m.r = 128;
+        m.c = 128;
+        m.b_bits = 4;
+        m.word_off = gw * i;
+        m.word_count = gw;
+        m.sc_off = @intCast(i);
+    }
+    const records = buf[@sizeOf(TfpnHeader)..][0 .. 2 * @sizeOf(TfpnTensorMeta)];
+    @memcpy(records, std.mem.sliceAsBytes(&t));
+    _ = try validateTfpn(buf);
+    t[1].word_off = 0;
+    t[1].sc_off = 0;
+    @memcpy(records, std.mem.sliceAsBytes(&t));
+    _ = try validateTfpn(buf); // k_proj an exact copy of q_proj's words and scales
+    t[1].word_off = gw / 2;
+    @memcpy(records, std.mem.sliceAsBytes(&t));
+    var bad: []const u8 = "";
+    try std.testing.expectError(error.Tfq3SharedRange, validateTfpnNamed(buf, &bad));
+    try std.testing.expectEqualStrings("k_proj", bad);
 }

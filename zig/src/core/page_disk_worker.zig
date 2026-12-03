@@ -1,0 +1,420 @@
+//! File-only worker: bounded private payloads and read-ahead results; no tree, family, device or request pointers.
+const std = @import("std");
+const chain = @import("rows_chain.zig");
+const file = @import("rows_file.zig");
+pub const fs = @import("page_disk_files.zig");
+const clock = @import("rows_io.zig");
+const a = fs.a;
+const Ref = @import("page_disk_manifest.zig").Ref;
+pub const Candidate = struct { name: chain.Name, at: u32, pages: usize };
+pub const Bundle = struct {
+    state: fs.Data,
+    pages: []fs.Data,
+    fn deinit(b: *Bundle) void {
+        b.state.deinit();
+        for (b.pages) |*p| p.deinit();
+        a.free(b.pages);
+    }
+};
+pub const Job = struct {
+    tag: enum { write, read },
+    name: chain.Name,
+    kind: file.Kind = .block,
+    at: u32 = 0,
+    payload: []u8 = &.{},
+    meta: []u8 = &.{},
+    candidates: []Candidate = &.{},
+    bundle: ?Bundle = null,
+    done: std.atomic.Value(bool) = .init(false),
+    taken: bool = false,
+    discard: bool = false,
+    failure: ?fs.Reason = null,
+    charge: u64 = 0,
+    fn deinit(j: *Job) void {
+        a.free(j.payload);
+        a.free(j.meta);
+        a.free(j.candidates);
+        if (j.bundle) |*b| b.deinit();
+        a.destroy(j);
+    }
+};
+pub const ReadGate = struct { entered: std.atomic.Value(bool) = .init(false), proceed: std.atomic.Value(bool) = .init(false) };
+pub const Worker = struct {
+    read_gate: if (@import("builtin").is_test) ?*ReadGate else void = if (@import("builtin").is_test) null else {},
+    owner: std.mem.Allocator = a,
+    root: [:0]u8,
+    dir: [:0]u8,
+    limits: fs.Limits,
+    page: u32,
+    page_bytes: u64,
+    mutex: std.atomic.Mutex = .unlocked,
+    slots: [128]?*Job = @splat(null),
+    known: std.AutoHashMapUnmanaged(chain.Name, void) = .empty,
+    used: u64 = 0,
+    read_used: u64 = 0,
+    stopping: std.atomic.Value(bool) = .init(false),
+    exited: std.atomic.Value(bool) = .init(false),
+    ready: std.atomic.Value(bool) = .init(false),
+    refs: std.atomic.Value(u32) = .init(2),
+    thread: std.Thread,
+    io_thread: std.Thread.Id = 0,
+    writes: std.atomic.Value(u64) = .init(0),
+    failure: ?anyerror = null,
+    nonce: u64,
+    pub fn open(root: []const u8, dir: []const u8, limits: fs.Limits, page: u32, page_bytes: u64) !*Worker {
+        return openOwned(a, root, dir, limits, page, page_bytes);
+    }
+    fn openOwned(owner: std.mem.Allocator, root: []const u8, dir: []const u8, limits: fs.Limits, page: u32, page_bytes: u64) !*Worker {
+        const w = spawned: {
+            const w = try owner.create(Worker);
+            errdefer owner.destroy(w);
+            const r = try owner.dupeSentinel(u8, root, 0);
+            errdefer owner.free(r);
+            const d = try owner.dupeSentinel(u8, dir, 0);
+            errdefer owner.free(d);
+            w.* = .{ .owner = owner, .root = r, .dir = d, .limits = limits, .page = page, .page_bytes = page_bytes, .thread = undefined, .nonce = @truncate(@as(u128, @intCast(clock.nowNs()))) };
+            w.thread = try std.Thread.spawn(.{}, run, .{w});
+            break :spawned w;
+        };
+        while (!w.ready.load(.acquire)) clock.nap();
+        if (w.failure) |err| {
+            w.close();
+            return err;
+        }
+        return w;
+    }
+    fn lock(w: *Worker) void {
+        while (!w.mutex.tryLock()) std.Thread.yield() catch {};
+    }
+    pub fn has(w: *Worker, name: chain.Name) bool {
+        w.lock();
+        defer w.mutex.unlock();
+        if (w.known.contains(name)) return true;
+        for (w.slots) |j_| if (j_) |j| if (j.tag == .write and std.mem.eql(u8, &name, &j.name) and (!j.done.load(.acquire) or j.failure == null)) return true;
+        return false;
+    }
+    pub fn fits(w: *Worker, bytes: u64) bool {
+        w.lock();
+        defer w.mutex.unlock();
+        if (w.stopping.load(.acquire) or bytes > w.limits.staging -| w.used) return false;
+        for (w.slots) |j| if (j == null) return true;
+        return false;
+    }
+    pub fn submit(w: *Worker, j: *Job) bool {
+        w.lock();
+        defer w.mutex.unlock();
+        if (w.stopping.load(.acquire)) return false;
+        if (j.tag == .write and j.payload.len + j.meta.len > w.limits.staging -| w.used) return false;
+        for (&w.slots) |*slot| if (slot.* == null) {
+            slot.* = j;
+            if (j.tag == .write) w.used += j.payload.len + j.meta.len;
+            return true;
+        };
+        return false;
+    }
+    pub fn readJob(w: *Worker, name: chain.Name) ?*Job {
+        w.lock();
+        defer w.mutex.unlock();
+        for (w.slots) |j_| if (j_) |j| if (j.tag == .read and !j.discard and std.mem.eql(u8, &j.name, &name)) return j;
+        return null;
+    }
+    pub fn remove(w: *Worker, j: *Job) void {
+        w.lock();
+        defer w.mutex.unlock();
+        for (&w.slots) |*slot| if (slot.* == j) {
+            slot.* = null;
+            if (j.tag == .write) w.used -= j.payload.len + j.meta.len else w.read_used -= j.charge;
+            j.deinit();
+            return;
+        };
+        unreachable;
+    }
+    pub fn reap(w: *Worker) [5]u64 {
+        var failures: [5]u64 = @splat(0);
+        // Only the engine removes jobs; the worker never touches a published completed payload again.
+        for (0..w.slots.len) |i| {
+            w.lock();
+            const j = w.slots[i];
+            w.mutex.unlock();
+            if (j) |x| if (x.tag == .write and x.done.load(.acquire)) {
+                if (x.failure) |why| failures[@backingInt(why)] += 1;
+                w.remove(x);
+            };
+        }
+        return failures;
+    }
+    /// Dropped requests release completed buffers now; an active read releases them on completion.
+    pub fn sweep(w: *Worker, ctx: *anyopaque, named: *const fn (*anyopaque, chain.Name) bool) void {
+        w.lock();
+        defer w.mutex.unlock();
+        for (&w.slots) |*slot| if (slot.*) |j| {
+            if (j.tag != .read or (!j.discard and named(ctx, j.name))) continue;
+            j.discard = true;
+            if (j.done.load(.acquire)) {
+                w.read_used -= j.charge;
+                j.deinit();
+                slot.* = null;
+            }
+        };
+    }
+    fn writing(w: *const Worker, name: chain.Name) bool {
+        for (w.slots) |slot| if (slot) |j| {
+            if (j.tag == .write and !j.done.load(.acquire) and std.mem.eql(u8, &j.name, &name)) return true;
+        };
+        return false;
+    }
+    fn runnable(w: *const Worker, j: *const Job) bool {
+        if (j.tag == .read) {
+            if (j.discard) return true;
+            for (j.candidates) |c| if (w.writing(c.name)) return false;
+        } else if (j.kind == .state) {
+            var i: usize = 0;
+            while (i < j.meta.len / @sizeOf(Ref)) : (i += 1) {
+                const ref = std.mem.bytesToValue(Ref, j.meta[i * @sizeOf(Ref) ..][0..@sizeOf(Ref)]);
+                if (w.writing(ref.name)) return false;
+            }
+        }
+        return true;
+    }
+    fn completeCut(w: *Worker, j: *const Job) bool {
+        w.lock();
+        defer w.mutex.unlock();
+        var i: usize = 0;
+        while (i < j.meta.len / @sizeOf(Ref)) : (i += 1) {
+            const ref = std.mem.bytesToValue(Ref, j.meta[i * @sizeOf(Ref) ..][0..@sizeOf(Ref)]);
+            if (!w.known.contains(ref.name)) return false;
+        }
+        return true;
+    }
+    fn next(w: *Worker) ?*Job {
+        w.lock();
+        defer w.mutex.unlock();
+        // Read-ahead is latency-sensitive; do not put it behind a long queue of writes.
+        for ([_]@FieldType(Job, "tag"){ .read, .write }) |tag| for (w.slots) |j_| if (j_) |j| if (!j.taken and j.tag == tag and w.runnable(j)) {
+            j.taken = true;
+            return j;
+        };
+        return null;
+    }
+    fn run(w: *Worker) void {
+        w.io_thread = std.Thread.getCurrentId();
+        fs.mkdir(w.dir) catch |err| {
+            w.failure = err;
+        };
+        w.ready.store(true, .release);
+        while (!w.stopping.load(.acquire)) {
+            const j = w.next() orelse {
+                clock.nap();
+                continue;
+            };
+            if (j.tag == .write) {
+                _ = w.writes.fetchAdd(1, .monotonic);
+                if (j.kind == .state and !w.completeCut(j)) {
+                    j.failure = .budget;
+                } else fs.write(w.root, w.dir, w.limits, j.name, j.kind, w.page, j.at, j.payload, j.meta, w.nonce) catch |err| {
+                    j.failure = fs.reason(err);
+                };
+                w.nonce +%= 1;
+                if (j.failure == null) {
+                    w.lock();
+                    w.known.put(a, j.name, {}) catch {};
+                    w.mutex.unlock();
+                }
+            } else {
+                w.lock();
+                const skip = j.discard;
+                w.mutex.unlock();
+                if (comptime @import("builtin").is_test) if (w.read_gate) |g| {
+                    g.entered.store(true, .release);
+                    while (!g.proceed.load(.acquire)) clock.nap();
+                };
+                if (!skip) w.read(j);
+            }
+            w.lock();
+            if (j.discard) {
+                if (j.bundle) |*b| b.deinit();
+                j.bundle = null;
+                w.read_used -= j.charge;
+                j.charge = 0;
+            }
+            j.done.store(true, .release);
+            w.mutex.unlock();
+        }
+        for (w.slots) |j| if (j) |p| p.deinit();
+        w.known.deinit(a);
+        w.exited.store(true, .release);
+        w.release();
+    }
+    fn read(w: *Worker, j: *Job) void {
+        var failure: fs.Reason = .no_page;
+        for (j.candidates) |c| {
+            const b = w.load(c) catch |err| {
+                w.forget(c.name);
+                if (failure == .no_page) failure = fs.reason(err);
+                continue;
+            };
+            j.at = c.at;
+            j.bundle = b;
+            j.charge = b.state.bytes.len + b.state.meta.len;
+            for (b.pages) |p| j.charge += p.bytes.len + p.meta.len;
+            w.lock();
+            w.read_used += j.charge;
+            w.mutex.unlock();
+            return;
+        }
+        j.failure = failure;
+    }
+    fn load(w: *Worker, c: Candidate) !Bundle {
+        w.lock();
+        const available = w.limits.reads -| w.read_used;
+        w.mutex.unlock();
+        var state = fs.read(w.dir, c.name, .state, w.page, available) catch |err| {
+            w.forget(c.name);
+            return err;
+        };
+        errdefer state.deinit();
+        if (state.at != c.at or state.meta.len % @sizeOf(Ref) != 0 or state.meta.len / @sizeOf(Ref) < c.pages) return error.Corrupt;
+        const n = state.meta.len / @sizeOf(Ref);
+        const total = try std.math.add(u64, state.bytes.len + state.meta.len, try std.math.mul(u64, n, std.mem.alignForward(u64, w.page_bytes, file.alignment)));
+        if (total > available) return error.Budget;
+        const pages = try a.alloc(fs.Data, n);
+        errdefer a.free(pages);
+        var done: usize = 0;
+        errdefer for (pages[0..done]) |*p| p.deinit();
+        for (pages, 0..) |*p, i| {
+            const ref = std.mem.bytesToValue(Ref, state.meta[i * @sizeOf(Ref) ..][0..@sizeOf(Ref)]);
+            const name = ref.name;
+            if (ref.bytes == 0 or ref.bytes > w.page_bytes) return error.Corrupt;
+            p.* = fs.read(w.dir, name, .block, w.page, w.page_bytes) catch |err| {
+                w.forget(name);
+                return err;
+            };
+            done += 1;
+            if (p.len != ref.bytes or p.meta.len != 0 or p.at != 0) {
+                w.forget(name);
+                return error.Corrupt;
+            }
+            w.lock();
+            w.known.put(a, name, {}) catch {};
+            w.mutex.unlock();
+        }
+        return .{ .state = state, .pages = pages };
+    }
+    pub fn reject(w: *Worker, j: *const Job) void {
+        if (j.bundle) |b| {
+            const refs = b.state.meta;
+            var i: usize = 0;
+            while (i < refs.len / @sizeOf(Ref)) : (i += 1) {
+                w.forget(std.mem.bytesToValue(Ref, refs[i * @sizeOf(Ref) ..][0..@sizeOf(Ref)]).name);
+            }
+        }
+        for (j.candidates) |c| if (c.at == j.at) w.forget(c.name);
+    }
+    fn forget(w: *Worker, name: chain.Name) void {
+        w.lock();
+        defer w.mutex.unlock();
+        _ = w.known.remove(name);
+    }
+    pub fn idle(w: *Worker) bool {
+        w.lock();
+        defer w.mutex.unlock();
+        for (w.slots) |j_| if (j_) |j| if (!j.done.load(.acquire)) return false;
+        return true;
+    }
+    pub fn close(w: *Worker) void {
+        const drain = clock.nowNs() + 5 * std.time.ns_per_s;
+        while (!w.idle() and clock.nowNs() < drain) clock.nap();
+        w.stopping.store(true, .release);
+        const until = clock.nowNs() + 5 * std.time.ns_per_s;
+        while (!w.exited.load(.acquire) and clock.nowNs() < until) clock.nap();
+        if (w.exited.load(.acquire)) w.thread.join() else w.thread.detach();
+        w.release();
+    }
+    fn release(w: *Worker) void {
+        if (w.refs.fetchSub(1, .acq_rel) == 1) {
+            const owner = w.owner;
+            owner.free(w.root);
+            owner.free(w.dir);
+            owner.destroy(w);
+        }
+    }
+};
+
+const TrackedOwner = struct {
+    const Entry = struct { bytes: []u8, alignment: std.mem.Alignment, frees: usize = 0 };
+    entries: [3]Entry = undefined,
+    count: usize = 0,
+    fn allocator(o: *TrackedOwner) std.mem.Allocator {
+        return .{ .ptr = o, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const o: *TrackedOwner = @ptrCast(@alignCast(ctx));
+        const ptr = std.testing.allocator.rawAlloc(len, alignment, ra) orelse return null;
+        o.entries[o.count] = .{ .bytes = ptr[0..len], .alignment = alignment };
+        o.count += 1;
+        return ptr;
+    }
+    fn resize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+        return false;
+    }
+    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+        return null;
+    }
+    fn free(ctx: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
+        const o: *TrackedOwner = @ptrCast(@alignCast(ctx));
+        for (o.entries[0..o.count]) |*entry| if (entry.bytes.ptr == memory.ptr) {
+            entry.frees += 1;
+            return;
+        };
+        unreachable;
+    }
+    fn deinit(o: *TrackedOwner) void {
+        for (o.entries[0..o.count]) |entry| std.testing.allocator.rawFree(entry.bytes, entry.alignment, @returnAddress());
+    }
+};
+
+test "page disk: post-spawn invalid root releases each worker allocation exactly once" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the page tier is refused on Windows
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "regular-file", .data = "keep" });
+    const root = try tmp.dir.realPathFileAlloc(t.io, "regular-file", t.allocator);
+    defer t.allocator.free(root);
+    const dir = try std.fmt.allocPrint(t.allocator, "{s}/identity", .{root});
+    defer t.allocator.free(dir);
+    var owner: TrackedOwner = .{};
+    defer owner.deinit();
+    try t.expectError(error.PageDiskDirectory, Worker.openOwned(owner.allocator(), root, dir, .{ .cap = 1 << 20, .daily = 1 << 20, .floor = 0 }, 4, 16));
+    try t.expectEqual(@as(usize, 3), owner.count);
+    for (owner.entries[0..owner.count]) |entry| try t.expectEqual(@as(usize, 1), entry.frees);
+}
+
+test "page disk: worker publishes dependencies before the manifest and reads after pending publication" {
+    const t = std.testing;
+    var w: Worker = undefined;
+    w.slots = @splat(null);
+    w.mutex = .unlocked;
+    w.known = .empty;
+    defer w.known.deinit(t.allocator);
+    var ref: Ref = .{ .name = @splat(1), .bytes = 16 };
+    var block: Job = .{ .tag = .write, .name = ref.name };
+    var state: Job = .{ .tag = .write, .name = @splat(2), .kind = .state, .meta = std.mem.asBytes(&ref) };
+    var candidate = [_]Candidate{.{ .name = state.name, .at = 4, .pages = 1 }};
+    var read: Job = .{ .tag = .read, .name = @splat(3), .candidates = &candidate };
+    // Reused front slots put the newest manifest ahead of the older page writes.
+    w.slots[0] = &state;
+    w.slots[1] = &read;
+    w.slots[2] = &block;
+    try t.expect(w.next().? == &block);
+    try t.expect(w.next() == null);
+    block.done.store(true, .release);
+    try w.known.put(t.allocator, block.name, {});
+    try t.expect(w.next().? == &state);
+    try t.expect(w.completeCut(&state));
+    try t.expect(w.next() == null);
+    state.done.store(true, .release);
+    try t.expect(w.next().? == &read);
+    _ = w.known.remove(block.name);
+    try t.expect(!w.completeCut(&state));
+}

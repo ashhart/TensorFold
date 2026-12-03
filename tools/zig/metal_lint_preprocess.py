@@ -96,22 +96,40 @@ def scan(text, metal_version=400):
             elif active and command == 'undef':
                 history.remember(rest, None, None, offset + len(chunk))
                 macros.pop(rest, None)
-            output.append(re.sub(r'[^\n]', ' ', chunk))
+            output.append('\n'.join(' ' * len(part) for part in chunk.split('\n')))
         else:
-            output.append(chunk if active else re.sub(r'[^\n]', ' ', chunk))
+            output.append(chunk if active else ('\n'.join(' ' * len(part) for part in chunk.split('\n'))))
         offset += len(chunk)
     if stack: raise ValueError('unterminated preprocessor condition')
     return ''.join(output), history
 
+_RE_STR = re.compile(r'(?<!#)#(?!#)\s*(\w+)')
+_RE_WORD = re.compile(r'\b\w+\b')
+_RE_PASTE = re.compile(r'\s*##\s*')
+
 def expand(tokens, positions, macros, tokenize, disabled=frozenset(), context=None):
     """Expand active macros as code; replacement diagnostics retain physical macro-definition offsets."""
     out, origins, i = [], [], 0
-    while i < len(tokens):
-        word, at = tokens[i], positions[i]
+    n_tok = len(tokens)
+    history = macros.history
+    out_append = out.append
+    ori_append = origins.append
+    while i < n_tok:
+        word = tokens[i]
+        hist = history.get(word)
+        if hist is None or word in disabled:
+            out_append(word); ori_append(positions[i]); i += 1
+            continue
+        at = positions[i]
         use_at = at if context is None else context
-        active = None if word in disabled else macros.active(word, use_at)
+        active = None
+        for v in reversed(hist):
+            if v[0] <= use_at:
+                if v[1] is not None:
+                    active = v[1:]
+                break
         if active is None:
-            out.append(word); origins.append(at); i += 1
+            out_append(word); ori_append(at); i += 1
             continue
         body, params, locations = active
         end = i
@@ -137,22 +155,22 @@ def expand(tokens, positions, macros, tokenize, disabled=frozenset(), context=No
             def rewrite(pattern, replace):
                 nonlocal body, locations
                 pieces, mapped, last = [], [], 0
-                for m in re.finditer(pattern, body):
+                for m in pattern.finditer(body):
                     value = replace(m)
                     pieces.extend((body[last:m.start()], value))
                     mapped.extend(locations[last:m.start()]); mapped.extend([locations[m.start()]] * len(value))
                     last = m.end()
                 body = ''.join(pieces) + body[last:]
                 locations = mapped + list(locations[last:])
-            rewrite(r'(?<!#)#(?!#)\s*(\w+)', lambda m: '0' if m[1] in values else m[0])
+            rewrite(_RE_STR, lambda m: '0' if m[1] in values else m[0])
             def substitute(m):
                 if m[0] not in values: return m[0]
                 value = values[m[0]]
                 if body[:m.start()].rstrip().endswith('##') or body[m.end():].lstrip().startswith('##'): return value
                 argument = [v[0] for v in tokenize.finditer(value)]
                 return ' '.join(expand(argument, [at] * len(argument), macros, tokenize, disabled, use_at)[0])
-            rewrite(r'\b\w+\b', substitute)
-            rewrite(r'\s*##\s*', lambda _: '')
+            rewrite(_RE_WORD, substitute)
+            rewrite(_RE_PASTE, lambda _: '')
         matches = list(tokenize.finditer(body))
         replacement, offsets = expand([m[0] for m in matches], [locations[m.start()] for m in matches], macros, tokenize, disabled | {word}, use_at)
         out.extend(replacement); origins.extend(offsets); i = end + 1

@@ -234,7 +234,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     errdefer if (tower) |t| t.deinit();
     const image_rows: u64 = if (o.vision) |v| @as(u64, v.image_tokens) * st.hidden * 2 else 0;
     const image_bytes: u64 = if (tower) |t| t.bytes() + image_rows else 0;
-    const scratch: u64 = st.scratchBytesFor(st.batch_rows, st.max_attention_stride, visits) + st.scratchBytesFor(model.prompt_rows, st.max_attention_stride, visits);
+    const scratch: u64 = st.scratchBytesFor(st.batch_rows, st.max_attention_stride, visits) + st.scratchBytesWith(model.prompt_rows, st.max_attention_stride, visits, model.loop.canOtf(), model.attention.prompt_nax != null);
     var resident = model.residentBytes() + scratch + image_bytes + if (drafter) |d| d.fixedBytes() + d.scoreBytes(0) else 0;
     const limit_text = @import("sys").getenv("INKLING2_LOAD_LIMIT_GB");
     var budget = cacheBudget(ram, model.device.maxWorkingSet(), limit_text, resident) catch {
@@ -280,9 +280,12 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.markers = .{model.config.image_token};
     const reserved = if (drafter) |d| streams * d.streamBytes(@intCast(window)) + d.scoreBytes(@intCast(window)) - d.scoreBytes(0) else 0;
     if (reserved > budget) return error.DSparkReservationExceeded;
+    const pool_budget = budget - reserved;
+    const active_lanes = poolCappedLanes(lanes_n, pool_budget, visits, model.slidingRing(), @intCast(window));
+    if (active_lanes < lanes_n) std.log.info("inkling2_loop: capping parallel lanes from {d} to {d} to fit {d:.2} GiB stream-state pool", .{ lanes_n, active_lanes, @as(f64, @floatFromInt(pool_budget)) / (1 << 30) });
     var metal_prof = prof;
     metal_prof.df2_vocab = null;
-    h.metal = try backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = lanes_n, .budget = budget - reserved, .images = if (tower != null) .{ .ctx = h, .encode = Host.encode } else null, .profile = metal_prof });
+    h.metal = try backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = active_lanes, .budget = pool_budget, .images = if (tower != null) .{ .ctx = h, .encode = Host.encode } else null, .profile = metal_prof });
     errdefer h.metal.deinit();
     try h.metal.warm();
     h.drafted = null;
@@ -308,7 +311,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.core = lanes.Engine.init(gpa, &h.config, if (h.drafted) |*d| d.backend() else h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
     const named: ?api.DraftSources.Named = if (drafter_dir) |dir| .{ .kind = drafter.?.kind(), .name = o.drafter_name orelse dir } else null;
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = lanes_n, .context_window = @intCast(window), .prefill_step = @intCast(model.prompt_rows), .decode_share = o.decode_share, .structures = true, .logprobs = true, .draft_sources = .{ .drafter = named } });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = active_lanes, .context_window = @intCast(window), .prefill_step = @intCast(model.prompt_rows), .decode_share = o.decode_share, .structures = true, .logprobs = true, .draft_sources = .{ .drafter = named } });
     if (o.vision) |v| h.host.info_.vision = .{ .ctx = h, .prepare = Host.prepare, .image_token = model.config.image_token, .markers = &h.markers, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .explain = vision.problem };
     h.cache = null;
     h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
@@ -331,6 +334,18 @@ pub fn effectiveLanes(requested: u32, lanes_fixed: bool, ram_bytes: u64) u32 {
     const base = @max(requested, 1);
     if (!lanes_fixed and ram_bytes > 0 and ram_bytes <= 18 * profile.gib) return @min(base, 2);
     return base;
+}
+
+/// Per-lane short-request token budget used when sizing active lanes against the stream-state pool.
+const lane_pool_sizing_tokens: usize = 1024;
+
+/// Caps concurrent lanes to how many `min(window, lane_pool_sizing_tokens)`-token streams fit in `pool_budget`.
+pub fn poolCappedLanes(lanes_n: u32, pool_budget: u64, visits: usize, ring_slots: usize, window: usize) u32 {
+    const base = @max(lanes_n, 1);
+    const per_stream: u64 = st.cacheBytesForRing(@min(@max(window, 1), lane_pool_sizing_tokens), visits, ring_slots);
+    if (per_stream == 0) return base;
+    const fit: u32 = @intCast(@min(@as(u64, base), pool_budget / per_stream));
+    return @max(@as(u32, 1), fit);
 }
 
 pub fn draftGateWidth(text: []const u8) error{BadDraftGate}!u32 {
@@ -393,6 +408,17 @@ fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const
         }
     };
     _ = store.giveBack(restoring, prompt, Left{ .s = store });
+}
+
+test "inkling2 poolCappedLanes caps explicit --parallel 8 on 16 GiB stream-state pool" {
+    const gib: u64 = 1 << 30;
+    const ring16 = st.slidingRingFor(128);
+    const pool_16g: u64 = (12 * gib) / 10; // 1.2 GiB stream-state pool on 16 GiB Mac
+    try std.testing.expectEqual(@as(u32, 5), poolCappedLanes(8, pool_16g, st.visit_slots, ring16, 24_000));
+    try std.testing.expectEqual(@as(u32, 4), poolCappedLanes(4, pool_16g, st.visit_slots, ring16, 24_000));
+    try std.testing.expectEqual(@as(u32, 1), poolCappedLanes(8, 0, st.visit_slots, ring16, 24_000));
+    const ring24 = st.slidingRingFor(512);
+    try std.testing.expectEqual(@as(u32, 8), poolCappedLanes(8, 4 * gib, st.visit_slots, ring24, 100_000));
 }
 
 test {

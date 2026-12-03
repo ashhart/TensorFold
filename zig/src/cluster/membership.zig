@@ -97,6 +97,8 @@ pub const Membership = struct {
     out: []u8 = &.{},
     small: []u8 = &.{},
     rx: []u8 = &.{},
+    /// Messages dropped because their body did not parse (one sender's bad message never stops the step).
+    malformed: u64 = 0,
 
     pub fn init(gpa: std.mem.Allocator, cfg: Config, inv: node.Inventory, incarnation: u64) Membership {
         return .{ .gpa = gpa, .cfg = cfg, .me = .{ .id = inv.id, .incarnation = incarnation }, .inv = inv, .leader = inv.id };
@@ -175,6 +177,7 @@ pub const Membership = struct {
         }
         if (h.to != 0 and h.to != m.me.id) return m.relay(t, h, raw);
         var in: wire.In = .{ .buf = msg.body };
+        if (bodyError(h.kind, in)) |why| return m.dropMalformed(link, h, why);
         switch (h.kind) {
             .hello => try m.onHello(now, t, link, h.from, &in),
             .beat => {
@@ -203,6 +206,13 @@ pub const Membership = struct {
             },
             else => if (sink) |s| s.handle(s.ctx, link, h, msg.body),
         }
+    }
+
+    /// A body is parsed whole before any of it is applied; a malformed one is dropped by name and its sender logged.
+    fn dropMalformed(m: *Membership, link: LinkId, h: wire.Header, why: wire.Error) void {
+        m.malformed += 1;
+        const name = if (m.find(h.from)) |x| x.inv.name.str() else "?";
+        if (!@import("builtin").is_test) std.log.warn("cluster: dropped a malformed {s} message (MalformedMembership: {s}) from node {d} ({s}) on link {d}; the cluster stays up", .{ @tagName(h.kind), @errorName(why), h.from, name, link });
     }
 
     /// A message from a node the roster puts elsewhere is dropped; the first such node to say hello is kept by name.
@@ -433,6 +443,28 @@ pub const Membership = struct {
         m.me.state = .left;
     }
 };
+
+/// Why a membership body does not parse, from a copy of its reader; null when every field reads.
+fn bodyError(kind: wire.Kind, body: wire.In) ?wire.Error {
+    var in = body;
+    parseBody(kind, &in) catch |err| return err;
+    return null;
+}
+
+fn parseBody(kind: wire.Kind, in: *wire.In) wire.Error!void {
+    switch (kind) {
+        .hello => {
+            _ = try in.int(u64);
+            _ = try wire.getInventory(in);
+        },
+        .beat => for (0..try in.int(u16)) |_| {
+            _ = try Entry.get(in);
+        },
+        .leave => _ = try in.int(u64),
+        .inventory => _ = try wire.getInventory(in),
+        else => {},
+    }
+}
 
 test {
     _ = @import("membership_test.zig");

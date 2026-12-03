@@ -188,6 +188,7 @@ pub fn validateTfp4Shard(bytes: []const u8) Error!Tfp4Shard {
     if (bytes.len < @sizeOf(Tfp4Header)) return error.InvalidTfq4Shard;
     const h: Tfp4Header = std.mem.bytesToValue(Tfp4Header, bytes[0..@sizeOf(Tfp4Header)]);
     if (h.magic != magic_tfp4 or h.version != format_version) return error.InvalidTfq4Shard;
+    if (h.num_tensors == 0) return error.InvalidTfq4Shard; // as TFPW and nonmoe: with a tensor, neither section is empty
     if ((h.off_scales % section_align) != 0 or (h.off_weights % section_align) != 0) return error.InvalidTfq4Shard;
     const meta_bytes = std.math.mul(u64, h.num_tensors, @sizeOf(Tfp4TensorMeta)) catch return error.Tfq4Overflow;
     const meta_end = std.math.add(u64, h.off_meta, meta_bytes) catch return error.Tfq4Overflow;
@@ -442,6 +443,13 @@ test "TFQ4 format: TFP4 shard validation checks bounds, b_bits 2/225, and XXH64 
 
     buf[2 * section_align] ^= 0x1;
     try t.expectError(error.Tfq4ChecksumMismatch, validateTfp4Shard(buf));
+}
+
+test "TFQ4 format: a TFP4 shard with no tensors, so empty sections, is refused, not added as an empty store" {
+    var buf: [2 * section_align]u8 = @splat(0);
+    const h: Tfp4Header = .{ .magic = magic_tfp4, .version = format_version, .num_tensors = 0, .pad0 = 0, .off_meta = 64, .off_scales = section_align, .off_weights = 2 * section_align, .total_scale_halfs = 0, .total_weight_words = 0, .pad1 = 0 };
+    @memcpy(buf[0..64], std.mem.asBytes(&h));
+    try std.testing.expectError(error.InvalidTfq4Shard, validateTfp4Shard(&buf));
 }
 
 test "TFQ4 format: True E8P decode produces E8 + 1/4 lattice vectors for b_bits=2 and b_bits=225" {

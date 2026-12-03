@@ -7,36 +7,42 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         @import("cuda_fatbin.zig").fatbin(b, nvcc, b.addSystemCommand(&.{ nvcc, "--version" }).captureStdOut(.{}), .{ .name = "h3_image_prompt", .flags = &.{"-O3"}, .min_sm = 80 }, opts.sms)
     else
         b.addWriteFiles().add("h3-image-prompt-compile-only.fatbin", "");
-    const cuda = @import("cuda.zig").runtime(b, target, optimize, &.{});
     const core = @import("h3_host.zig").coreModule(b, target);
-    const prompt = b.createModule(.{
-        .root_source_file = b.path("zig/src/families/h3/prompt_cuda.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "cuda", .module = cuda },
-            .{ .name = "core", .module = core },
-        },
-    });
-    prompt.addAnonymousImport("fatbin_h3_image_prompt", .{ .root_source_file = image });
-    const tool = b.createModule(.{
-        .root_source_file = b.path("zig/tests/h3_image_prompt_cuda.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "h3_prompt_cuda", .module = prompt },
-            .{ .name = "tokenizer", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
-            .{ .name = "core", .module = core },
-            .{ .name = "moss_noise", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/noise.zig"), .target = target, .optimize = optimize }) },
-        },
-    });
-    const exe = b.addExecutable(.{ .name = "tf-h3-image-prompt-cuda", .root_module = tool });
+    const makePair = struct {
+        fn build(build_: *std.Build, tgt: std.Build.ResolvedTarget, opt: std.builtin.OptimizeMode, core_mod: *std.Build.Module, img: std.Build.LazyPath) struct { prompt: *std.Build.Module, tool: *std.Build.Module } {
+            const cuda = @import("cuda.zig").runtime(build_, tgt, opt, &.{});
+            const prompt = build_.createModule(.{
+                .root_source_file = build_.path("zig/src/families/h3/prompt_cuda.zig"),
+                .target = tgt,
+                .optimize = opt,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "cuda", .module = cuda },
+                    .{ .name = "core", .module = core_mod },
+                },
+            });
+            prompt.addAnonymousImport("fatbin_h3_image_prompt", .{ .root_source_file = img });
+            const tool = build_.createModule(.{
+                .root_source_file = build_.path("zig/tests/h3_image_prompt_cuda.zig"),
+                .target = tgt,
+                .optimize = opt,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "h3_prompt_cuda", .module = prompt },
+                    .{ .name = "tokenizer", .module = build_.createModule(.{ .root_source_file = build_.path("zig/src/core/tokenizer/tokenizer.zig"), .target = tgt, .optimize = opt, .link_libc = true }) },
+                    .{ .name = "core", .module = core_mod },
+                    .{ .name = "moss_noise", .module = build_.createModule(.{ .root_source_file = build_.path("zig/src/families/moss_image/noise.zig"), .target = tgt, .optimize = opt }) },
+                },
+            });
+            return .{ .prompt = prompt, .tool = tool };
+        }
+    };
+    const release = makePair.build(b, target, optimize, core, image);
+    const exe = b.addExecutable(.{ .name = "tf-h3-image-prompt-cuda", .root_module = release.tool });
     b.step("tf-h3-image-prompt-cuda", "MiniMax-H3-Image's prompt to its text rows on CUDA: Qwen3-VL to layer 50, the token refiner").dependOn(&b.addInstallArtifact(exe, .{}).step);
-    test_step.dependOn(&exe.step);
-    const tests = b.addTest(.{ .root_module = prompt });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
-    const tool_tests = b.addTest(.{ .root_module = tool });
-    test_step.dependOn(&b.addRunArtifact(tool_tests).step);
+    const host_check = makePair.build(b, target, .debug, core, image);
+    const check_exe = b.addExecutable(.{ .name = "tf-h3-image-prompt-cuda", .root_module = host_check.tool });
+    test_step.dependOn(&check_exe.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_check.prompt })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_check.tool })).step);
 }

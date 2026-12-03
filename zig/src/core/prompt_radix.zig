@@ -21,6 +21,7 @@ pub const Key = tree_mod.Key;
 pub const Found = tree_mod.Found;
 pub const Tail = tail_mod.Tail;
 pub const Groups = parts.Groups;
+pub const PageDisk = @import("prompt_page_disk.zig");
 
 /// The rules of prompt_cache.zig, paged: `page` set; a planned store cuts and resumes only on `grid`, a multiple of it.
 pub const Rules = pc.Rules;
@@ -112,6 +113,7 @@ pub const Kept = struct { held: bool, shared: usize };
 
 pub const Store = struct {
     tree: Tree,
+    disk: ?*@import("prompt_page_disk.zig").Tier = null,
     rules: Rules,
     limits: Limits = .{},
     /// The tokens of recently planned shared cuts, hashed (at most SHARED_KEYS).
@@ -183,6 +185,8 @@ pub const Store = struct {
         return .{ .tokens = q.key[0..len], .images = q.images, .ns = .{ .namespace = q.namespace, .frame = q.frame, .salt = q.salt } };
     }
 
+    pub const resumableForDisk = resumable;
+
     /// Where `q` may resume: a page edge on its chunk schedule (the tree's walks take it).
     fn resumable(s: *const Store, q: Query) sched.Resumable {
         return .{ .r = s.cuts(), .q = q };
@@ -194,6 +198,7 @@ pub const Store = struct {
     }
 
     pub fn deinit(s: *Store) void {
+        if (s.disk) |d| d.close();
         s.shared_keys.deinit(s.tree.gpa);
         s.tree.deinit();
     }
@@ -214,6 +219,14 @@ pub const Store = struct {
     fn evictOne(s: *Store, k: Key, skip: ?*Node) bool {
         if (s.page_only and s.tree.evictLeaf()) return true;
         s.tree.evictAt(evict_mod.victim(&s.tree, k, skip) orelse return false);
+        return true;
+    }
+
+    /// Make one saved-state slot available before a checked disk state is imported.
+    pub fn diskRoom(s: *Store, q: Query) bool {
+        while (!s.page_only and s.tree.snaps >= s.limits.snaps) {
+            if (!s.evictOne(keyOf(q, q.prompt_len), null)) return false;
+        }
         return true;
     }
 
@@ -238,6 +251,7 @@ pub const Store = struct {
             note("a key of {d} words for a prompt of {d}: nothing reused or kept", .{ q.key.len, q.prompt_len });
             return .{ .marks = try a.alloc(u32, 0) };
         }
+        if (s.disk) |d| if (!d.external_restore) d.restore(q);
         if (s.page_only) return s.beginPages(a, q, history_len, shared, adopt);
         const found = s.find(q);
         if (found == null) s.tree.counts.misses += 1;
@@ -493,6 +507,7 @@ pub const Store = struct {
         }
         const node = t.insert(keyOf(q, tokens.len), mine[0..whole], path) catch |err| return s.fail(at, err, 0);
         if (!entry_kept) {
+            if (s.disk) |d| d.kept(q, node);
             t.counts.kept += 1;
             return .{ .held = r == 0, .shared = whole };
         }
@@ -521,6 +536,7 @@ pub const Store = struct {
         const e: Entry = .{ .saved = saved, .parts = made, .bytes = bytes, .born = @intCast(prompt.len), .used = t.clock, .last = last, .shared = flagged, .tail = tl };
         if (tailed) node.tails.appendAssumeCapacity(e) else node.entry = e;
         t.snaps += 1;
+        if (!tailed) if (s.disk) |d| d.kept(q, node);
         t.counts.kept += 1;
         return .{ .held = true, .shared = whole };
     }
@@ -541,6 +557,7 @@ pub const Store = struct {
     /// Evicts until `want` pool pages are free and not promised; false when the tree cannot give that many.
     pub fn reclaim(s: *Store, want: usize) bool {
         const pages = s.tree.pages;
+        if (pages.vtable.available(pages.ptr) < want) if (s.disk) |d| d.pressure();
         // parts and tails first: their path may be in use
         if (s.decl.specs.len > 0 or s.tails) while (pages.vtable.available(pages.ptr) < want) {
             s.tree.evictAt(evict_mod.partVictim(&s.tree) orelse break);
@@ -554,6 +571,7 @@ pub const Store = struct {
         if (@import("builtin").is_test) return;
         const t = &s.tree;
         std.log.info("prompt cache: {d} tokens, resumed at {d}, kept {d}; {d} states and {d} pages ({d} MiB) of {d} states and {d} pages (hits {d}, misses {d}, evicted {d}, refused {d}, failed {d})", .{ prompt, from, kept, t.snaps, t.heldPages(), t.held() >> 20, s.limits.snaps, s.limits.pages, t.counts.hits, t.counts.misses, t.counts.evicted, t.counts.refused, t.counts.failed });
+        if (s.disk) |d| std.log.info("prompt cache disk pages: restored {d}, no page {d}, key mismatch {d}, budget {d}, corrupt {d}, I/O {d}", .{ d.counts.restored, d.counts.no_page, d.counts.key_mismatch, d.counts.budget, d.counts.corrupt, d.counts.io });
     }
 };
 

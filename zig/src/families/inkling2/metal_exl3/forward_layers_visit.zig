@@ -54,8 +54,8 @@ const arMix = base.arMix;
 const residual = base.residual;
 const bankAndReset = base.bankAndReset;
 const prepareAttentionInputs = base.prepareAttentionInputs;
-const outProj = base.outProj;
-const attnOutAndPartial = base.attnOutAndPartial;
+const outProjWithDeq = base.outProjWithDeq;
+const attnOutAndPartialWithDeq = base.attnOutAndPartialWithDeq;
 const projections = base.projections;
 const projectionsWithDeq = base.projectionsWithDeq;
 const lw8Ref = base.lw8Ref;
@@ -69,7 +69,7 @@ pub const Stage = stage_prof.Stage;
 const Stages = base.Stages;
 
 /// A visit's launches in dependency order; a barrier follows every step a later launch reads.
-pub fn visit(m: *const Model, st: *Stages, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, rows: usize, taps: ?state.Ref, meta: ?Ref) !void {
+pub fn visit(m: *const Model, st: *Stages, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, rows: usize, taps: ?state.Ref, tap_from: usize, meta: ?Ref) !void {
     var e = st.enc();
     const lp = m.weight_plan.at(v.layer);
     const gated = v.hasMessages();
@@ -77,9 +77,9 @@ pub fn visit(m: *const Model, st: *Stages, s: *state.Scratch, v: *const layer_pl
         const channel: ?usize = for (m.tap_cache_slots, 0..) |slot, ch| {
             if (v.cache_slot == slot) break ch;
         } else null;
-        if (channel) |ch| captureTap(m, e, at(s.p, 0), to, rows, ch);
+        if (channel) |ch| captureTap(m, e, at(s.p, tap_from * state.hidden * 2), to, rows - tap_from, ch);
     }
-    if (v.pass > 1 and v.layer == 6) bankAndReset(m, e, s, rows);
+    if (v.pass > 1 and v.layer == 6) try bankAndReset(m, e, s, rows);
     const w = &m.weights.layers[v.layer];
     const deq_proj5_done = prepareAttentionInputs(m, e, s, v, rows);
     e = try st.boundary(.prep);
@@ -89,14 +89,14 @@ pub fn visit(m: *const Model, st: *Stages, s: *state.Scratch, v: *const layer_pl
     e.barrier();
     e = try st.boundary(.proj);
     if (st.split and (segments.len > 1 or rows <= state.window_rows)) conv.declareConvResources(e, s, segments);
-    _ = try forward_attend.attendSegments(m, e, s, v, segments, meta);
+    const deq_wo_done = try forward_attend.attendSegments(m, e, s, v, segments, meta);
     e = try st.boundary(.attend);
     const wide_conv_res = m.conv_res_fuse != null and segments.len == 1 and rows > state.window_rows and segments[0].cache.pending == null and (gated or m.fuse_ungated_norm);
     const fused_partial_ar_norm = if (wide_conv_res) blk: {
-        outProj(m, e, v.layer, at(s.att, 0), at(s.attn_dense, 0), rows);
+        outProjWithDeq(m, e, v.layer, at(s.att, 0), at(s.attn_dense, 0), rows, deq_wo_done);
         e.barrier();
         break :blk false;
-    } else attnOutAndPartial(m, st, e, s, v, segments, meta, rows, !gated and m.fuse_ungated_norm);
+    } else attnOutAndPartialWithDeq(m, st, e, s, v, segments, meta, rows, !gated and m.fuse_ungated_norm, deq_wo_done);
     e = try st.boundary(.attn_out);
     var gnr_router_done = false;
     var gnr_rot_done = false;
@@ -204,7 +204,11 @@ pub fn visit(m: *const Model, st: *Stages, s: *state.Scratch, v: *const layer_pl
                 const items = [1]decode_loop_w8.RoleItem{.{ .h = .{ .buf = g.h.buf, .off = g.h.off }, .m = .{ .buf = g.m.buf, .off = g.m.off }, .down = .{ .buf = g.down.buf, .off = g.down.off }, .forget = .{ .buf = g.forget.buf, .off = g.forget.off }, .gain = .{ .buf = g.gain.buf, .off = g.gain.off }, .gated = .{ .buf = g.out.buf, .off = g.out.off }, .norm_w = lw8Ref(r(w.mlp_norm)), .out = lw8Ref(at(s.mlp_normed, 0)) }};
                 m.decode_loop_w8.?.encodeLoopRoles(&m.loop, e, &items, @intCast(rows), state.message_entries * state.hidden);
             } else {
-                loop.gatesEach(&m.loop, e, &role0, @intCast(rows), state.message_entries * state.hidden);
+                if (loop.useOtf(&m.loop, @intCast(rows))) {
+                    loop.gatesEachOtf(&m.loop, e, &role0, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(at(s.messages, 0)), @intCast(core * 4 + 3), @intCast(rows));
+                } else {
+                    loop.gatesEach(&m.loop, e, &role0, @intCast(rows), state.message_entries * state.hidden);
+                }
                 e.barrier();
                 if (m.one_tg) |*ot| if (rows > state.batch_rows) {
                     const mg = at(s.mlp_gated, 0);
