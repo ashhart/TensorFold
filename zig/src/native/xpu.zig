@@ -151,6 +151,9 @@ const Snaps = struct {
     }
 };
 
+/// Kernels work in 64-row blocks from a call start: states keep and resume on that grid; a raw prompt keeps its tail.
+pub const cache_rules: api.prompt_cache.Rules = .{ .planned = true, .grid = 64, .tail = true };
+
 /// The prompt cache's budget: --prompt-cache-gib, else 2 GiB (0: no cache); set aside before the streams.
 fn cacheBudget(o: api.Open) u64 {
     const gib = o.prompt_cache_gib orelse 2.0;
@@ -202,8 +205,7 @@ fn openLanes(gpa: Allocator, io: std.Io, runner: *xq.Runner, drafter: ?*Drafter,
         h.host.lone = loneDriver(&h.back);
     }
     if (budget > 0) {
-        // the prompt kernels compute in blocks of 64 rows from a call's start: kept and resumed at planned marks only
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .planned = true, .grid = 64 }, budget);
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, cache_rules, budget);
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
         std.log.info("qwen27-xpu: prompt cache of {d:.1} GiB", .{@as(f64, @floatFromInt(budget)) / (1 << 30)});
