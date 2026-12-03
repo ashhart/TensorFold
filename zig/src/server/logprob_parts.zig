@@ -145,7 +145,8 @@ pub const Live = struct {
                 l.reasoning_len = r.len;
                 if (l.held == 0) {
                     try l.ranges.insert(a, 0, .{ .start = p, .end = p + r.len, .channel = .reasoning, .open = !closed });
-                    for (&l.tail) |*t| t.range += 1; // every tracked range index moved one
+                    // content's ranges each moved one; reasoning's frontier stays at 0, where its range now is
+                    l.tail[0].range += 1;
                     l.held = 1;
                 }
                 l.ranges.items[0].end = p + r.len;

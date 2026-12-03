@@ -369,3 +369,42 @@ test "logprob combinations: Responses include alone asks for rows only where the
         try std.testing.expectEqual(@as(usize, 0), events.list.items.len);
     }
 }
+
+test "logprob combinations: streamed reasoning entries arrive in the chunks that carry their tokens, not at the end" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // two replies, each laying out its reasoning range at index 0 while it streams, then answering
+    for ([_]struct { ids: []const u32, thought: []const u8 }{
+        .{ .ids = &.{ 'a', 'b', 'c', 300, '\n', 'H', 'i', 301 }, .thought = "abc" },
+        .{ .ids = &.{ 'x', 'y', ' ', 'z', 'w', 300, '\n', 'O', 'k', 301 }, .thought = "xy zw" },
+    }) |case| {
+        var got = try fixture.send(case.ids, true, .chat, ask ++ ",\"thinking_budget\":9" ++ rows_on ++ ",\"stream\":true}");
+        defer got.deinit();
+        var said: std.ArrayList(u8) = .empty;
+        var spelled: std.ArrayList(u8) = .empty;
+        var carrying: usize = 0; // chunks whose reasoning text came with its entries
+        var before_answer: usize = 0; // reasoning entries sent before the answer's first text
+        var answered = false;
+        for (got.events.items) |event| {
+            const cs = (try parse(a, try a.dupe(u8, event))).get("choices") orelse continue;
+            if (cs.array.len == 0) continue;
+            const delta = cs.array[0].get("delta").?;
+            if (delta.get("content")) |c| if (c == .string and c.string.len > 0) {
+                answered = true;
+            };
+            const thought = if (delta.get("reasoning_content")) |r| (if (r == .string) r.string else "") else "";
+            try said.appendSlice(a, thought);
+            const rows = cs.array[0].get("logprobs");
+            const entries: []const V = if (rows) |r| (if (r.get("reasoning_content")) |t| t.array else &.{}) else &.{};
+            for (entries) |row| for (row.get("bytes").?.array) |b| try spelled.append(a, @intCast(b.int64().?));
+            if (thought.len > 0 and entries.len > 0) carrying += 1;
+            if (!answered) before_answer += entries.len;
+            // after every chunk, the reasoning entries sent spell exactly the reasoning text sent
+            try std.testing.expectEqualStrings(said.items, spelled.items);
+        }
+        try std.testing.expectEqualStrings(case.thought, said.items);
+        try std.testing.expect(carrying >= 1);
+        try std.testing.expectEqual(case.thought.len, before_answer); // one byte token an entry
+    }
+}
