@@ -110,7 +110,8 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
     }
     var total: u64 = 0;
     var d = try cwd.openDir(io, store_dir, .{ .iterate = true });
-    defer d.close(io);
+    var d_open = true;
+    defer if (d_open) d.close(io);
     var it = d.iterate();
     while (try it.next(io)) |e| {
         if (e.kind != .file) return error.HandoverCorrupt; // a link or anything but a plain file never goes in
@@ -131,6 +132,8 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
         try files.append(a, .{ .name = name, .bytes = got.bytes, .sha256 = sum });
     }
     if (files.items.len == 0) return error.HandoverCorrupt;
+    d.close(io); // Windows renames no directory with a handle open inside it, so the store closes before the part moves
+    d_open = false;
     var full = m;
     full.files = files.items;
     const text = try manifestText(a, full);
@@ -166,19 +169,19 @@ fn owned(fd: std.posix.fd_t) Error!void {
     if (std.c.fstat(fd, &st) != 0 or st.uid != std.c.getuid() or st.mode & 0o077 != 0) return error.HandoverCorrupt;
 }
 
-/// File sha256 and size from an already-open descriptor, read in pieces, refused past `most`.
-fn hashFd(a: Allocator, fd: std.posix.fd_t, most: u64) !Hashed {
+/// File sha256 and size from an already-open file, read in pieces through `io`, refused past `most`.
+fn hashFile(io: Io, a: Allocator, f: Io.File, most: u64) !Hashed {
     const buf = try a.alloc(u8, 1 << 20);
     defer a.free(buf);
     var h = Sha256.init(.{});
     var bytes: u64 = 0;
     while (true) {
-        const n = std.c.read(fd, buf.ptr, buf.len);
-        if (n < 0) return error.HandoverCorrupt;
+        // through `io`, not libc's read: on Windows the handle is no C descriptor and a failed read wrapped to 2^32 - 1
+        const n = f.readPositional(io, &.{buf}, bytes) catch return error.HandoverCorrupt;
         if (n == 0) break;
-        bytes += @intCast(n);
+        bytes += n;
         if (bytes > most) return error.HandoverTooLarge;
-        h.update(buf[0..@intCast(n)]);
+        h.update(buf[0..n]);
     }
     var d: [32]u8 = undefined;
     h.final(&d);
@@ -190,7 +193,7 @@ fn hashAt(io: Io, a: Allocator, dir: Io.Dir, name: []const u8, most: u64) !Hashe
     var f = dir.openFile(io, name, .{ .follow_symlinks = false }) catch return error.HandoverCorrupt;
     defer f.close(io);
     try owned(f.handle);
-    return hashFd(a, f.handle, most);
+    return hashFile(io, a, f, most);
 }
 
 /// Bytes of `name` in `dir`, opened with no link following; refused past `most`.
@@ -202,11 +205,10 @@ fn slurp(io: Io, a: Allocator, dir: Io.Dir, name: []const u8, most: usize) ![]u8
     errdefer out.deinit(a);
     var tmp: [4096]u8 = undefined;
     while (true) {
-        const n = std.c.read(f.handle, &tmp, tmp.len);
-        if (n < 0) return error.HandoverCorrupt;
+        const n = f.readPositional(io, &.{&tmp}, out.items.len) catch return error.HandoverCorrupt;
         if (n == 0) break;
-        if (out.items.len + @as(usize, @intCast(n)) > most) return error.HandoverCorrupt;
-        try out.appendSlice(a, tmp[0..@intCast(n)]);
+        if (out.items.len + n > most) return error.HandoverCorrupt;
+        try out.appendSlice(a, tmp[0..n]);
     }
     return out.toOwnedSlice(a);
 }
@@ -323,12 +325,14 @@ pub fn verifyProven(io: Io, a: Allocator, dir: []const u8, identity: u64, token_
         else => error.HandoverCorrupt,
     };
     defer root.close(io);
+    try notLink(io, root);
     try copy.rootOwned(root.handle);
     var d = root.openDir(io, id, .{ .iterate = true, .follow_symlinks = false }) catch |e| return switch (e) {
         error.FileNotFound => error.HandoverNotFound,
         else => error.HandoverCorrupt,
     };
     defer d.close(io);
+    try notLink(io, d);
     try owned(d.handle);
     if (after_open) |f| f(dir);
     const dest = try copy.make(io, a, root, parent_path);
@@ -381,6 +385,12 @@ pub fn verifyProven(io: Io, a: Allocator, dir: []const u8, identity: u64, token_
         if (!listed and !std.mem.eql(u8, e.name, bookkeeping)) return named(detail, e.name);
     }
     return .{ .value = m, .parsed = parsed, .copy = dest, .io = io, .gpa = a };
+}
+
+/// A directory opened with no follow is a directory: on Windows that open gives a link itself, which stat names.
+fn notLink(io: Io, d: Io.Dir) Error!void {
+    const st = d.stat(io) catch return error.HandoverCorrupt;
+    if (st.kind != .directory) return error.HandoverCorrupt;
 }
 
 /// The manifest is a plain file in the bundle, not a link (a missing bundle or manifest: not found).

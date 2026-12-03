@@ -71,7 +71,7 @@ pub fn file(io: Io, a: Allocator, src: Io.Dir, name: []const u8, dest: Io.Dir, m
     var out = dest.createFile(io, name, .{ .exclusive = true }) catch return error.HandoverCorrupt;
     defer out.close(io);
     if (builtin.os.tag != .windows and std.c.fchmod(out.handle, 0o600) != 0) return error.HandoverCorrupt;
-    return hashWrite(a, f.handle, out.handle, most);
+    return hashWrite(io, a, f, out, most);
 }
 
 fn owned(fd: std.posix.fd_t) Error!void {
@@ -88,25 +88,20 @@ fn owned(fd: std.posix.fd_t) Error!void {
     if (std.c.fstat(fd, &st) != 0 or st.uid != std.c.getuid() or st.mode & 0o077 != 0) return error.HandoverCorrupt;
 }
 
-fn hashWrite(a: Allocator, src: std.posix.fd_t, dest: std.posix.fd_t, most: u64) Error!Hashed {
+/// Through `io`, not libc's read and write: on Windows an Io.File's handle is no C descriptor.
+fn hashWrite(io: Io, a: Allocator, src: Io.File, dest: Io.File, most: u64) Error!Hashed {
     const buf = a.alloc(u8, 1 << 20) catch return error.HandoverCorrupt;
     defer a.free(buf);
     var h = Sha256.init(.{});
     var bytes: u64 = 0;
     while (true) {
-        const n = std.c.read(src, buf.ptr, buf.len);
-        if (n < 0) return error.HandoverCorrupt;
+        const n = src.readPositional(io, &.{buf}, bytes) catch return error.HandoverCorrupt;
         if (n == 0) break;
-        bytes += @intCast(n);
-        if (bytes > most) return error.HandoverCorrupt;
-        const chunk = buf[0..@intCast(n)];
+        if (bytes + n > most) return error.HandoverCorrupt;
+        const chunk = buf[0..n];
         h.update(chunk);
-        var off: usize = 0;
-        while (off < chunk.len) {
-            const w = std.c.write(dest, chunk[off..].ptr, chunk.len - off);
-            if (w <= 0) return error.HandoverCorrupt;
-            off += @intCast(w);
-        }
+        dest.writePositionalAll(io, chunk, bytes) catch return error.HandoverCorrupt;
+        bytes += n;
     }
     var d: [32]u8 = undefined;
     h.final(&d);
