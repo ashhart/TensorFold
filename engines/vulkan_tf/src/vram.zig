@@ -3,6 +3,7 @@ const std = @import("std");
 const ink = @import("inkling2.zig");
 const kink2 = @import("kernels_inkling2.zig");
 const os = @import("os.zig");
+const alloc = @import("inkling2_alloc.zig");
 
 /// What the load is short of: the bytes it counts, the device-local heap less the reserve, the driver's free bytes.
 pub const Shortfall = struct { need: u64, heap: u64, reserve: u64, free: ?u64 = null };
@@ -14,20 +15,9 @@ pub fn reserveBytes() u64 {
     return mib << 20;
 }
 
-/// The prefill scratch the load always makes at `rows` rows a chunk (the pipelines' optional buffers left out).
+/// The prefill scratch the load always makes at `rows` rows a chunk: initEx's device-only buffers (inkling2_alloc).
 pub fn scratchBytes(rows: usize) u64 {
-    const h: usize = ink.HIDDEN_SIZE;
-    const kv: usize = ink.KV_DIM;
-    const qd: usize = ink.Q_DIM;
-    var n: usize = 5 * rows * h * 4 + rows * 4 * h * 4; // p, partial, prelude, both banks; blocks
-    n += kink2.LOOP_MSG_COUNT * rows * 2 * 4 + 3 * rows * (2 * h) * 4 + 3 * rows * ink.GATE_RANK * 4 + 2 * 3 * rows * h * 4;
-    n += rows * ink.QGRS_STRIDE * 4 + 2 * rows * kv * 4 + 2 * rows * kv * 4 + 2 * rows * ink.DYN_CONV_DIM * 4;
-    n += rows * qd * 2 + rows * ink.REL_DIM * 2 + rows * qd * 4 + rows * h * 4;
-    n += @as(usize, ink.ATTN_SPLIT_MAX_ROWS) * ink.NUM_HEADS * ink.ATTN_MAX_SPLITS * kink2.ATTN_SPLIT_STRIDE * 4;
-    n += rows * ink.NUM_EXPERTS * 4 + 2 * rows * ink.TOP_K * 4 + rows * ink.TOP_K * ink.FFN_INTERMEDIATE * 4;
-    // x_f16_buf (three align256 strides of 2H halves, inkling2.zig initEx), argmax vals and idxs, conv_hist
-    n += 3 * align256(rows * (2 * h) * 2) + 2 * rows * kink2.ARGMAX_STAGE0_GROUPS * 4 + ink.NUM_VISITS * ink.CONV_VISIT_STRIDE;
-    return n;
+    return alloc.Scratch.init(@intCast(rows), 0, 0, false, false).alwaysDeviceBytes();
 }
 
 /// The KV the load makes: each local visit at `local_ring` rows, each global one at `global_ring` (none when paged).
@@ -42,17 +32,22 @@ pub fn kvBytes(local_ring: u32, global_ring: u32, paged: bool) u64 {
     return n;
 }
 
-/// The scratch and KV a load at `max_context` (0: 8192) and `rows` a prefill chunk makes beside its weights.
-pub fn extraFor(max_context: u32, rows: u32) u64 {
-    const eff: u32 = if (max_context == 0) 8192 else max_context;
+/// What a load's count depends on beyond its weights: the context, the prefill chunk, the optional pipelines' buffers.
+pub const Count = struct { max_context: u32, chunk_rows: u32, buckets: bool, splitk: bool, uma: bool };
+
+/// The small tensors, the scratch (as the allocator places it) and the KV a load makes beside its packed weights.
+pub fn extraFor(c: Count, vocab: u32, unpadded: u32) u64 {
+    const eff: u32 = if (c.max_context == 0) 8192 else c.max_context;
     const paged = if (os.getEnv("VULKAN_TF_INK2_PAGED_KV")) |v| std.mem.eql(u8, v, "1") else false;
-    return scratchBytes(rows) + kvBytes(@min(eff, ink.SWA_WINDOW + rows), @min(eff, ink.INITIAL_GLOBAL_RING), paged);
+    const small: u64 = @max(64, (alloc.smallLayout().total_bytes + 15) & ~@as(usize, 15));
+    const scratch = alloc.Scratch.init(c.chunk_rows, vocab, unpadded, c.buckets, c.splitk).deviceBytes(c.uma);
+    return small + scratch + kvBytes(@min(eff, ink.SWA_WINDOW + c.chunk_rows), @min(eff, ink.INITIAL_GLOBAL_RING), paged);
 }
 
 /// VramShortfall, named on stderr, when the packed weights (`specs`) and `extra` do not fit (check's room).
 pub fn refuse(specs: anytype, extra: u64, heap: u64, free: ?u64, tfq3: bool) error{VramShortfall}!void {
     var need: u64 = extra;
-    for (specs) |s| need += s.byte_len;
+    for (specs) |s| need += align256(s.byte_len); // each spec at its slab's 256-byte alignment
     const s = check(need, heap, reserveBytes(), free) orelse return;
     var buf: [512]u8 = undefined;
     std.debug.print("vulkan_tf: {s}\n", .{message(&buf, s, if (tfq3) "TFQ3" else "QK4")});
@@ -106,7 +101,7 @@ test "a load past the heap less the reserve is refused, and one within it is not
 
 test "Inkling 2's QK4 pack does not fit a 15.92 GiB card at the default context, and its TFQ3 pack does" {
     const heap: u64 = 16304 << 20; // an RX 9070 XT's device-local heap
-    const extra = extraFor(8192, ink.MAX_PREFILL_CHUNK);
+    const extra = extraFor(.{ .max_context = 8192, .chunk_rows = ink.MAX_PREFILL_CHUNK, .buckets = true, .splitk = true, .uma = false }, ink.DEFAULT_VOCAB, ink.DEFAULT_UNPADDED_VOCAB);
     var need: [2]u64 = .{ extra, extra };
     for ([_]bool{ false, true }, &need) |tfq3, *n| for (ink.buildPackSpecs(ink.DEFAULT_VOCAB, tfq3)) |s| {
         n.* += s.byte_len;

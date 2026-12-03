@@ -42,6 +42,8 @@ test {
     _ = @import("vram.zig");
     _ = @import("memory_status.zig");
     _ = @import("memory_budget_test.zig");
+    _ = @import("inkling2_alloc.zig");
+    _ = @import("inkling2_alloc_test.zig");
     _ = @import("think_budget.zig");
     _ = @import("effort.zig");
 }
