@@ -91,6 +91,7 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
         return null;
     };
     drafted_initialized = true;
+    if (@hasField(@TypeOf(opened), "first_rows")) h.drafted.first_rows = opened.first_rows; // drafted rounds keep the target's logprob rows
     s.source = .{ .kind = opened.drafter.kind, .name = o.drafter_name orelse dir };
     s.backend = h.drafted.backend();
     s.facts = h.drafted.facts(loaded.facts);
@@ -127,6 +128,53 @@ test "--drafter: a family that loads its own drafter (GLM's DFlash2) serves as i
     };
     try std.testing.expect((try wrap(Plain, arena.allocator(), std.testing.allocator, std.testing.io, loaded, o, &problem)) == null);
     try std.testing.expectEqualStrings("--drafter: plain checkpoints load no draft model on CUDA", problem);
+}
+
+test "--drafter: the wrapper offers the target's first logprob row only when the family's drafter keeps rows" {
+    const fixture = lanes.drafted_fixture;
+    const gpa = std.testing.allocator;
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var head: fixture.FakeDrafter = .{};
+    defer head.deinit();
+    const Opened = struct {
+        drafter: lanes.drafter.Drafter,
+        ctx: *anyopaque,
+        close: *const fn (*anyopaque) void,
+        reserve: *const fn (*anyopaque, u32) anyerror!void,
+        first_rows: bool,
+    };
+    const Keeps = struct {
+        fn open(p: *anyopaque, rows: bool) Opened {
+            return .{ .drafter = @as(*fixture.FakeDrafter, @ptrCast(@alignCast(p))).drafter(), .ctx = p, .close = close, .reserve = reserve, .first_rows = rows };
+        }
+        fn close(_: *anyopaque) void {}
+        fn reserve(_: *anyopaque, _: u32) anyerror!void {}
+    };
+    const Rows = struct {
+        pub const model_type = "rows";
+        pub fn openDrafter(_: Allocator, _: std.Io, p: *anyopaque, _: []const u8, _: u8) !Opened {
+            return Keeps.open(p, true);
+        }
+    };
+    const NoRows = struct {
+        pub const model_type = "no-rows";
+        pub fn openDrafter(_: Allocator, _: std.Io, p: *anyopaque, _: []const u8, _: u8) !Opened {
+            return Keeps.open(p, false);
+        }
+    };
+    const Loaded = struct { backend: lanes.backend.Backend, facts: lanes.Model, stream_bytes: usize, ctx: *anyopaque };
+    const loaded: Loaded = .{ .backend = target.backend(), .facts = fixture.base(), .stream_bytes = 0, .ctx = &head };
+    const o: api.Open = .{ .dir = "target", .model_type = "rows", .drafter = "drafter" };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var problem: []const u8 = "";
+    var with = (try wrap(Rows, arena.allocator(), gpa, std.testing.io, loaded, o, &problem)) orelse return error.TestUnexpectedResult;
+    defer with.close(gpa);
+    try std.testing.expect(with.held != null and with.backend.vtable.first_row != null);
+    var without = (try wrap(NoRows, arena.allocator(), gpa, std.testing.io, loaded, o, &problem)) orelse return error.TestUnexpectedResult;
+    defer without.close(gpa);
+    try std.testing.expect(without.held != null and without.backend.vtable.first_row == null);
 }
 
 test "--mtp-drafts 0 reaches drafter selection so an MTP refusal does not suppress other drafter kinds" {
