@@ -120,6 +120,9 @@ pub const CommandBuffer = struct {
     pub fn failure(_: @This()) ?[]const u8 {
         return null;
     }
+    pub fn gpuSeconds(_: @This()) f64 {
+        return 0;
+    }
 };
 
 pub const objc = struct {

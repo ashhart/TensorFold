@@ -363,12 +363,12 @@ test "inkling2 small: 6-layer EXL3 GPU forward chunk == decode, commit/rollback,
     defer c_spec.deinit();
     try fwd.run(m, &s1, &c_spec, tokens[0..2], .{ .all = true });
     c_spec.len += 2;
-    try c_spec.begin(queue, 4);
+    try c_spec.begin(4);
     try fwd.run(m, &s1, &c_spec, &.{ tokens[2], tokens[3], 61, 62 }, .{ .all = true });
-    try c_spec.commit(queue, 2);
-    try c_spec.begin(queue, 2);
+    try c_spec.commit(2);
+    try c_spec.begin(2);
     try fwd.run(m, &s1, &c_spec, &.{ 59, 60 }, .{ .all = true });
-    try c_spec.rollback(queue);
+    try c_spec.rollback();
     try fwd.run(m, &s1, &c_spec, tokens[4..6], .{ .all = true });
     c_spec.len += 2;
     try t.expectEqualSlices(u32, &seq_logits[4], s1.logits_all.slice(u32, 2 * vocab)[0..vocab]);
