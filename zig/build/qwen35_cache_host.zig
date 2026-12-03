@@ -54,8 +54,10 @@ pub fn tests(b: *std.Build) void {
     const explain = b.createModule(.{ .root_source_file = b.path("zig/src/qwen35_explain_host_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     b.step("test-qwen35-explain-host", "Qwen Metal TF_EXPLAIN selector parity and captured reasons").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = explain })).step);
     const topk = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/sampling_row_topk.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
-    const select = &.{ "bounded BF16 keys", "the blocked selection", "a non-finite word inside" };
+    const select = &.{ "bounded BF16 keys", "the blocked selection", "a non-finite word inside", "the draw over exact GPU candidates", "a row the GPU flagged" };
     b.step("test-lanes-topk-host", "Bounded top-k keys and blocked selection on the CPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = topk, .filters = select })).step);
+    const exact = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/exact_topk.zig"), .target = b.graph.host, .optimize = .debug });
+    b.step("test-lanes-exact-topk-host", "The exact GPU top-k rows' reference against the full sort, on the CPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exact })).step);
 }
 
 pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module) void {

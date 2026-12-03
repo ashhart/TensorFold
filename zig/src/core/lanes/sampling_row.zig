@@ -3,6 +3,8 @@ const std = @import("std");
 const sampling = @import("sampling.zig");
 const grammar = @import("grammar.zig");
 const topk = @import("sampling_row_topk.zig");
+/// The keyed draw over a row's exact GPU candidates (lanes.exact_topk); null leaves the row to `draw`.
+pub const drawIds = topk.drawIds;
 const Sampling = sampling.Sampling;
 
 /// A bf16 word as the f64 the keyed sampler reads.

@@ -22,6 +22,7 @@ pub const cost_cache = @import("cost_cache.zig");
 pub const cost_rule = @import("cost_rule.zig");
 pub const gpu_rule = @import("gpu_rule.zig");
 pub const gpu_full = @import("gpu_full.zig");
+pub const exact_topk = @import("exact_topk.zig"); // the GPU's exact top-k rows for the host keyed draws
 pub const depth = @import("depth.zig");
 pub const hold_price = @import("hold_price.zig");
 pub const mtp_policy = @import("mtp_policy.zig");
@@ -88,6 +89,7 @@ test {
     _ = @import("gpu_launch_test.zig");
     _ = @import("gpu_top_test.zig");
     _ = @import("gpu_draw_test.zig");
+    _ = @import("exact_topk.zig");
     _ = @import("drafted_test.zig");
     _ = @import("drafter_depth_sweep_test.zig");
     _ = @import("drafted_chances_test.zig");

@@ -57,11 +57,34 @@ pub fn draw(logits: []const u16, settings: sampling.Sampling, position: u64, mas
     if (filled == 0) return error.NoAllowedToken;
     var candidates: [capacity]sampling.Candidate = undefined;
     for (candidates[0..filled], selected[0..filled]) |*out, entry| out.* = .{ .value = value(entry.word), .id = entry.id };
-    // The canonical FP64 sampler needs only its scaled values and optional probabilities for this ordered cut.
+    return try finish(candidates[0..filled], position, settings);
+}
+
+/// The canonical FP64 sampler over an ordered cut: it needs only the scaled values and optional probabilities.
+fn finish(candidates: []const sampling.Candidate, position: u64, settings: sampling.Sampling) !u32 {
     var words: [2 * capacity]f64 = undefined;
     var scratch = std.heap.FixedBufferAllocator.init(std.mem.sliceAsBytes(&words));
-    const chosen = try sampling.chooseOrdered(scratch.allocator(), candidates[0..filled], position, settings);
+    const chosen = try sampling.chooseOrdered(scratch.allocator(), candidates, position, settings);
     return @as(u32, @intCast(chosen));
+}
+
+/// `draw` over the GPU's exact candidates (lanes.exact_topk's row) of an unmasked row; null: the host draws it.
+pub fn drawIds(logits: []const u16, row: []const u32, settings: sampling.Sampling, position: u64) !?u32 {
+    if (settings.temperature <= 0 or settings.top_k == 0 or settings.top_k > capacity) return null;
+    const k = @min(logits.len, settings.top_k);
+    if (row.len < 2 + k or row[1] != 0 or row[0] != k) return null;
+    var candidates: [capacity]sampling.Candidate = undefined;
+    var last: u32 = 0;
+    for (candidates[0..k], row[2..][0..k], 0..) |*out, id, j| {
+        if (id >= logits.len) return null;
+        const word = logits[id];
+        if (word & 0x7f80 == 0x7f80) return null;
+        const rank = key(word); // the GPU's order must be the selection's: larger keys first, ties by id
+        if (j > 0 and (rank > last or (rank == last and id <= candidates[j - 1].id))) return null;
+        last = rank;
+        out.* = .{ .value = value(word), .id = id };
+    }
+    return try finish(candidates[0..k], position, settings);
 }
 
 /// The scalar walk `select` replaces: every word validated, then inserted after its equal keys.
@@ -121,4 +144,51 @@ test "a non-finite word inside a block the selection skips is still refused" {
     words[70] = 0xff80; // -inf in the third block, whose largest key is below the selection's
     var selected: [capacity]Entry = undefined;
     try std.testing.expectError(error.NonfiniteLogits, select(&words, 4, &.{}, &selected));
+}
+
+test "the draw over exact GPU candidates is the host draw, over ties, zeros, adjacent and extreme words" {
+    const exact = @import("exact_topk.zig");
+    var prng = std.Random.DefaultPrng.init(0xb16);
+    const r = prng.random();
+    var words: [3000]u16 = undefined;
+    var drawn: usize = 0;
+    for (0..240) |case| {
+        const n = 1 + r.uintLessThan(usize, words.len);
+        for (words[0..n]) |*w| w.* = switch (case % 4) {
+            0 => 0x3f80 + r.uintLessThan(u16, 6), // adjacent values: k-th ties
+            1 => if (r.boolean()) 0x8000 else r.uintLessThan(u16, 3), // both zeros and subnormals
+            2 => (if (r.boolean()) @as(u16, 0x7f00) else 0xff00) | r.uintLessThan(u16, 0x7f), // extreme finite
+            else => r.int(u16) & ~@as(u16, 0x0080),
+        };
+        const s: sampling.Sampling = .{ .seed = r.int(u64), .temperature = 0.2 + r.float(f64), .top_k = 1 + r.uintLessThan(u32, capacity), .top_p = 0.5 + r.float(f64) / 2, .min_p = if (r.boolean()) 0 else 0.05 };
+        const position = r.uintLessThan(u64, 1 << 20);
+        var row: [exact.row_words]u32 = undefined;
+        exact.reference(u16, words[0..n], s.top_k, 1.0, &row);
+        const want = draw(words[0..n], s, position, &.{}) catch |err| {
+            try std.testing.expectEqual(@as(u32, exact.host), row[1]);
+            try std.testing.expectEqual(error.NonfiniteLogits, err);
+            continue;
+        };
+        try std.testing.expectEqual(want, try drawIds(words[0..n], &row, s, position));
+        drawn += 1;
+    }
+    try std.testing.expect(drawn > 200);
+}
+
+test "a row the GPU flagged, miscounted or misordered is the host's" {
+    var words: [8]u16 = .{ 0x3f80, 0x4000, 0x3f80, 0x4040, 0x0, 0x8000, 0x3f00, 0x4000 };
+    const s: sampling.Sampling = .{ .seed = 9, .top_k = 3 };
+    var row: [5]u32 = .{ 3, 0, 3, 1, 7 };
+    try std.testing.expect(try drawIds(&words, &row, s, 4) != null);
+    row[1] = 1;
+    try std.testing.expectEqual(@as(?u32, null), try drawIds(&words, &row, s, 4));
+    row = .{ 2, 0, 3, 1, 7 };
+    try std.testing.expectEqual(@as(?u32, null), try drawIds(&words, &row, s, 4));
+    row = .{ 3, 0, 3, 7, 1 };
+    try std.testing.expectEqual(@as(?u32, null), try drawIds(&words, &row, s, 4));
+    row = .{ 3, 0, 3, 1, 9 };
+    try std.testing.expectEqual(@as(?u32, null), try drawIds(&words, &row, s, 4));
+    words[6] = 0x7fc0;
+    row = .{ 3, 0, 3, 1, 6 };
+    try std.testing.expectEqual(@as(?u32, null), try drawIds(&words, &row, s, 4));
 }
