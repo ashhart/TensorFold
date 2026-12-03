@@ -61,13 +61,15 @@ pub fn runVideo(
         k.addResidual(e, s.resid, 0, s.norm, total_rows * spec.vision_dim);
     }
 
-    if (w.temporal_norm_w) |nw| {
+    const pre_norm_out = if (w.temporal_norm_w) |nw| blk: {
         k.layerNorm(e, s.resid, nw, w.temporal_norm_b.?, s.norm, total_rows, spec.vision_dim, 1e-5);
         k.rmsNorm(e, s.norm, 0, w.contrastive_pre_norm, s.resid, total_rows, spec.vision_dim, spec.vision_norm_eps);
-    } else {
-        k.rmsNorm(e, s.resid, 0, w.contrastive_pre_norm, s.resid, total_rows, spec.vision_dim, spec.vision_norm_eps);
-    }
-    k.amaxPool(e, s.resid, s.pool, total_rows, spec.vision_dim);
+        break :blk s.resid;
+    } else blk: {
+        k.rmsNorm(e, s.resid, 0, w.contrastive_pre_norm, s.norm, total_rows, spec.vision_dim, spec.vision_norm_eps);
+        break :blk s.norm;
+    };
+    k.amaxPool(e, pre_norm_out, s.pool, total_rows, spec.vision_dim);
     k.gemm(e, w.visual_proj, s.pool, s.proj, 0, 1);
 
     e.end();
