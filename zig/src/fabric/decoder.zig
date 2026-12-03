@@ -164,11 +164,13 @@ test "handoff frames: rows past the layer or bytes not theirs are refused, and n
 test "handoff frames: recurrent parts use their individual byte sizes" {
     const layer: manifest.Layer = .{ .index = 0, .kind = .recurrent, .shape = &.{}, .dims = &.{}, .dtype = .float32, .parts = &.{
         .{ .name = "recurrence", .shape = &.{ 2, 3 }, .dims = &.{ .value, .key }, .dtype = .float32 },
-        .{ .name = "tail", .shape = &.{ 3, 4 }, .dims = &.{ .tap, .channel }, .dtype = .bfloat16 },
+        .{ .name = "tail", .shape = &.{ 3, 5 }, .dims = &.{ .tap, .channel }, .dtype = .bfloat16 },
     } };
     var h: wire.Header = .{ .kind = .data, .handoff = @splat(0), .row_start = 0, .rows = 1, .nbytes = 24 };
     try std.testing.expect(frameFits(&layer, 0, h));
     h.row_start = 1;
+    try std.testing.expect(!frameFits(&layer, 1, h));
+    h.nbytes = 30;
     try std.testing.expect(frameFits(&layer, 1, h));
     h.nbytes = 0;
     try std.testing.expect(!frameFits(&layer, 1, h));
