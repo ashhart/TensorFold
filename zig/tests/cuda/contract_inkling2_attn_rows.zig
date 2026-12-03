@@ -34,6 +34,16 @@ const fold_shapes = [_]c.Shape{ .{ .rows = 16, .n = n_out, .k = 20000 }, .{ .row
 const split_shapes = [_]c.Shape{ .{ .rows = 16, .n = n_out, .k = 20000 }, .{ .rows = 1, .n = n_out, .k = 1048576 }, .{ .rows = 8, .n = n_out, .k = 1048576 }, .{ .rows = 64, .n = n_out, .k = 70000 }, .{ .rows = 33, .n = n_out, .k = 1030 } };
 const prompt_shapes = [_]c.Shape{ .{ .rows = 130, .n = n_out, .k = 20000 }, .{ .rows = 1, .n = n_out, .k = 1048576 }, .{ .rows = 2048, .n = n_out, .k = 2048 }, .{ .rows = 2048, .n = n_out, .k = 18432 }, .{ .rows = 256, .n = n_out, .k = 1048576 } };
 
+/// The masked-key entries: gate 1's plant at the first shape, then the longest context, as gate 4 takes it.
+const sliding_masked = [_]c.Shape{ .{ .rows = 8, .n = n_out, .k = 4096 }, sliding_shapes[1] };
+const global_masked = [_]c.Shape{ .{ .rows = 8, .n = n_out, .k = 2048 }, fold_shapes[1] }; // inside the ring: no wrap
+
+fn maskedName(path: Path) []const u8 {
+    return switch (path) {
+        inline else => |p| comptime spec(p).name ++ ", a non-finite value at a key masked in its tile",
+    };
+}
+
 /// rows x 24 heads x 128 outputs; k: the first stream's context (its last row's position + 1).
 pub fn spec(path: Path) c.Spec {
     const no: c.Tile = .{};
@@ -79,6 +89,7 @@ pub const Attn = struct {
     k: *const K.Kernels,
     path: Path,
     plant: Plant = .none,
+    masked: bool = false,
     shape: c.Shape = undefined,
     fill: g.Fill = .random,
     layer: K.Layer = undefined,
@@ -124,6 +135,12 @@ pub const Attn = struct {
             .no_sink => "control: inkling2 attn global fold rows merged without their sink",
             .q_ulp => "control: inkling2 attn prompt rows with one q value a bf16 step up (bit equality must see it)",
         };
+        if (self.masked) {
+            s.name = maskedName(self.path);
+            s.served = if (self.path == .sliding) &sliding_masked else &global_masked;
+            s.tiles = .{ .{}, .{}, .{} };
+            s.known = .{ .gate = .nonfinite, .finding = "a non-finite value at a key masked for a row of its block, inside the key range that row's merge reads, reaches that row as NaN (P = 0 times Inf inside the P x V mma)" };
+        }
         return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.plant == .none) null else .shapes };
     }
 
@@ -164,7 +181,9 @@ pub const Attn = struct {
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         try self.fillAll(rng, ring);
-        if (fill == .nonfinite) self.plantNonfinite(ring);
+        if (fill == .nonfinite) {
+            if (self.masked) self.plantMasked(ring) else self.plantNonfinite(ring);
+        }
         const tiles = try a.alloc(K.Tile, K.tileCount(rows, ref.group) + 2);
         defer a.free(tiles);
         self.n_tiles = @intCast(try K.tiles(segs[0..self.streams], ref.group, tiles));
@@ -263,6 +282,28 @@ pub const Attn = struct {
         self.vc[at(1, p0 % ring, 9, ring)] = inf;
         self.vc[at(1, p0 % ring, 10, ring)] = inf;
         if (p0 > 0) self.vc[at(1, (p0 - 1) % ring, 10, ring)] = inf | 0x8000;
+    }
+
+    /// +Inf, -Inf and NaN in values at keys that rows of stream 0 mask and their blocks load; the rest stays finite.
+    fn plantMasked(self: *Attn, ring: usize) void {
+        const inf = c.toBf16(std.math.inf(f32));
+        const nan = c.toBf16(std.math.nan(f32));
+        const p0 = self.pos[0];
+        const n0 = self.shape.rows - if (self.streams == 2) self.shape.rows / 2 else 0;
+        const Key = struct { at: usize, kvh: usize, col: usize, bits: u16 };
+        const keys = [_]Key{
+            // masked for every row but the last
+            .{ .at = p0 + n0 - 1, .kvh = 1, .col = 9, .bits = inf },
+            // masked for row 0
+            .{ .at = p0 + 1, .kvh = 0, .col = 21, .bits = inf | 0x8000 },
+            // masked for the rows before the middle one
+            .{ .at = p0 + n0 / 2, .kvh = 2, .col = 100, .bits = nan },
+            // row 0's window start, masked for the rows after row 0
+            .{ .at = (p0 + 1) -| self.layer.window, .kvh = 3, .col = 55, .bits = nan },
+        };
+        for (keys[0..if (self.layer.window > 0) keys.len else keys.len - 1]) |x| {
+            self.vc[(x.kvh * ring + x.at % ring) * D + x.col] = x.bits;
+        }
     }
 
     /// The device's own inputs: a control's faulted copy, else the true ones.

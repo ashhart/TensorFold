@@ -228,6 +228,12 @@ for a row whose tile or block reads a non-finite value at a key masked for that 
 `gemma_decode_attention` for a decode row whose 32-key step reads one: P = 0 times Inf inside the P x V mma, where
 float64 leaves the masked key out. These were seen on the M5, where their cases run. Each kernel has an entry of its own
 that plants such a value and carries the finding, so its other entries keep a clean gate 1.
+Inkling 2's CUDA attention (#4125: `tf_ink2_attn`, `tf_ink2_attn_fold`, the split launch and `tf_ink2_attn_prompt`)
+gives NaN the same way for a row whose block loads a non-finite value at a key that row masks, a later row's key or, on
+a sliding layer, a key below its window, inside the key range its merge reads: the NaN lands in the row's outputs at
+that value's column and at no other, where float64 leaves the key out (P = 0 times Inf inside the P x V mma). Seen on a
+GB10. Each launch has an entry of its own that plants such values and carries the finding, so its other entries keep a
+clean gate 1.
 Hy4-flash's `tf_hy4_attend_chunks` and `tf_hy4_attend_scored` give NaN for a row and head whose 512-key chunk starts
 with a -Inf score, where float64 leaves that key out: the running max is still -Inf there, so the first rescale is
 exp(-Inf - -Inf). Its `tf_hy4_attend_nax` gives NaN for a row whose 32-key tile reads a non-finite value at a key it
