@@ -48,11 +48,11 @@ pub fn pagesText() ?[:0]const u8 {
     return @import("core").profile.given(.TF_KV_PAGES);
 }
 
-/// TF_KV_PAGES keeps FP8 on whole windows; explicit pages with FP8 are refused on every rank.
+/// TF_KV_PAGES: auto pages bf16 from 2+ ranks and keeps FP8 windows; on/1/all pages either format; others fail.
 pub fn paging(text: ?[]const u8, world: usize, kv8: bool) !bool {
     const v = text orelse "auto";
     if (std.mem.eql(u8, v, "auto")) return world >= 2 and !kv8;
     if (std.mem.eql(u8, v, "0") or std.mem.eql(u8, v, "off")) return false;
-    if (kv8) return error.Fp8OnPages;
-    return true;
+    for ([_][]const u8{ "on", "1", "all" }) |on| if (std.mem.eql(u8, v, on)) return true;
+    return error.BadKvPages; // refused on every rank by name, not read as on
 }

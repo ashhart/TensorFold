@@ -91,6 +91,7 @@ const Fake = struct {
         f.e.pages = null;
         f.e.images = null;
         f.e.settings = .{};
+        f.e.mtp = true; // the target MTP head's part on every page (DFlash2 tests turn it off)
         f.e.w = undefined;
         f.e.w.config = .{};
         f.e.w.share = try shard.Share.of(&f.e.w.config, 0, 2);
