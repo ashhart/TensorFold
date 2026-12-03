@@ -527,8 +527,10 @@ pub const Scratch = struct {
         s.* = undefined;
     }
 
+    /// Only a chunk wider than a window stages here, and `runShared` refuses rows past `s.rows`, so `stage` is held.
     pub fn staged(s: *const Scratch, slot: usize, state: usize, rows_before: usize) Ref {
-        return .{ .buf = s.stage.?, .off = convByteOffset(slot, state, rows_before, 3 + s.rows) };
+        const buf = s.stage orelse @panic("inkling2: a chunk wider than a window reached a scratch with no stage");
+        return .{ .buf = buf, .off = convByteOffset(slot, state, rows_before, 3 + s.rows) };
     }
 };
 
