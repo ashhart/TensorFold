@@ -112,6 +112,7 @@ pub const Rig = struct {
         r.e.affine.half_prompt = false;
         r.e.affine.mlp128 = false;
         r.e.affine.split = null;
+        r.e.affine.volta = null;
         r.e.affine.gemv_blocks = 1;
         r.e.affine.gemv_fn = func(&r.drv, sim_mod.fn_gemv);
         r.e.affine.group_fn = func(&r.drv, sim_mod.fn_group);

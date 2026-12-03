@@ -33,6 +33,7 @@ pub const lane_q8 = @import("contract/lane_q8_records.zig");
 pub const q27_prompt = @import("contract/qwen27_prompt_records.zig");
 pub const sensenova_linear_records = @import("contract/sensenova_linear_records.zig");
 pub const registry = @import("contract/registry.zig");
+pub const volta_cuda_records = @import("contract/volta_cuda_records.zig");
 pub const h3_image_records = @import("contract/h3_image_records.zig");
 pub const cubin = @import("contract/cubin.zig");
 pub const hsaco = @import("contract/hsaco.zig");
@@ -105,6 +106,7 @@ test {
     _ = @import("contract/fakes.zig");
     _ = sensenova_linear_records;
     _ = @import("contract/sensenova_mhc_records.zig");
+    _ = volta_cuda_records;
 }
 
 test {

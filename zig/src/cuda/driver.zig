@@ -6,10 +6,17 @@ const abi = @import("abi.zig");
 
 pub const Error = error{ CopySourceLimit, StageBusy, StageUnprepared, UnownedCaptureSource, OutOfMemory, DriverUnavailable, DriverTooOld, WrongGpu, MissingSymbol, CudaFailed, CudaContextLost, GraphNotPermitted, OutOfDeviceMemory, NotReady, NotFound, Invalid };
 
-/// The oldest CUDA version (cuDriverGetVersion) the kernels load on: nvcc 13 builds them, which needs a 13.x driver.
-pub const min_version: c_int = 13000;
-/// The NVIDIA driver branch that first runs CUDA 13.0.
-pub const min_branch = "R580";
+const kernels = @import("kernels.zig");
+
+fn targetsVolta(built_sm: ?u32, sms: []const u32) bool {
+    if (built_sm) |sm| return sm == 70;
+    return std.mem.indexOfScalar(u32, sms, 70) != null;
+}
+
+/// The oldest CUDA version (cuDriverGetVersion) the kernels load on: CUDA 12.9 for sm_70 builds, CUDA 13.0 otherwise.
+pub const min_version: c_int = if (targetsVolta(kernels.built_sm, kernels.target_sms)) 12090 else 13000;
+/// The NVIDIA driver branch matching `min_version`.
+pub const min_branch = if (targetsVolta(kernels.built_sm, kernels.target_sms)) "R575" else "R580";
 
 pub const Driver = struct {
     lib: platform.DynLib,
@@ -193,10 +200,15 @@ pub fn shutdownNote(res: abi.Result) []const u8 {
 
 /// The refusal for a driver running CUDA `v` (0 when it reports none), naming the driver needed; null when it suffices.
 pub fn refusal(v: c_int, buf: []u8) ?[]const u8 {
-    if (v >= min_version) return null;
-    const need = std.fmt.comptimePrint("TensorFold's GPU kernels need CUDA {d}.{d}: install NVIDIA driver {s} or newer", .{ min_version / 1000, min_version % 1000 / 10, min_branch });
-    if (v <= 0) return "this NVIDIA driver reports no CUDA version, and " ++ need;
-    return std.fmt.bufPrint(buf, "this NVIDIA driver runs CUDA {d}.{d}, and " ++ need, .{ @divTrunc(v, 1000), @divTrunc(@mod(v, 1000), 10) }) catch need;
+    return refusalFor(v, min_version, min_branch, buf);
+}
+
+fn refusalFor(v: c_int, floor: c_int, branch: []const u8, buf: []u8) ?[]const u8 {
+    if (v >= floor) return null;
+    const major = @divTrunc(floor, 1000);
+    const minor = @divTrunc(@mod(floor, 1000), 10);
+    if (v <= 0) return std.fmt.bufPrint(buf, "this NVIDIA driver reports no CUDA version, and TensorFold's GPU kernels need CUDA {d}.{d}: install NVIDIA driver {s} or newer", .{ major, minor, branch }) catch "NVIDIA driver too old";
+    return std.fmt.bufPrint(buf, "this NVIDIA driver runs CUDA {d}.{d}, and TensorFold's GPU kernels need CUDA {d}.{d}: install NVIDIA driver {s} or newer", .{ @divTrunc(v, 1000), @divTrunc(@mod(v, 1000), 10), major, minor, branch }) catch "NVIDIA driver too old";
 }
 
 /// The refusal for CUDA device `ordinal` of `capability` when every image is for SM `built` (-Dgpu); null if it fits.
@@ -215,6 +227,8 @@ test "a -Dgpu server: a GPU of another SM is refused naming both SMs, and a -Dgp
     var buf: [256]u8 = undefined;
     try std.testing.expectEqualStrings("this server was built for sm_120 (-Dgpu=sm_120), and CUDA device 0 is sm_121: build it with -Dgpu=sm_121, or use the release server", gpuRefusal(120, 121, 0, &buf).?);
     try std.testing.expectEqualStrings("this server was built for sm_121 (-Dgpu=sm_121), and CUDA device 2 is sm_86: build it with -Dgpu=sm_86, or use the release server", gpuRefusal(121, 86, 2, &buf).?);
+    try std.testing.expectEqualStrings("this server was built for sm_70 (-Dgpu=sm_70), and CUDA device 0 is sm_86: build it with -Dgpu=sm_86, or use the release server", gpuRefusal(70, 86, 0, &buf).?);
+    try std.testing.expect(gpuRefusal(70, 70, 0, &buf) == null);
     try std.testing.expectEqualStrings("this server was built for sm_120 (-Dgpu=sm_120), and CUDA device 0 is sm_90, which -Dgpu does not build a server for", gpuRefusal(120, 90, 0, &buf).?);
     try std.testing.expect(gpuRefusal(120, 120, 0, &buf) == null);
     try std.testing.expect(gpuRefusal(null, 121, 0, &buf) == null);
@@ -254,4 +268,10 @@ test "the driver floor: an older driver, or one reporting no version, is refused
         Fake.reply = case[1];
         if (case[2]) |want| try std.testing.expectEqualStrings(want, d.tooOld(&buf) orelse "admitted") else try std.testing.expect(d.tooOld(&buf) == null);
     }
+    try std.testing.expect(targetsVolta(70, &.{}));
+    try std.testing.expect(targetsVolta(null, &.{70}));
+    try std.testing.expect(!targetsVolta(86, &.{}));
+    try std.testing.expect(!targetsVolta(null, &.{ 80, 86, 120, 121 }));
+    try std.testing.expect(refusalFor(12090, 12090, "R575", &buf) == null);
+    try std.testing.expectEqualStrings("this NVIDIA driver runs CUDA 12.8, and TensorFold's GPU kernels need CUDA 12.9: install NVIDIA driver R575 or newer", refusalFor(12080, 12090, "R575", &buf).?);
 }
