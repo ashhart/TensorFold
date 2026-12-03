@@ -2,7 +2,6 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
-const lanes_tests = @import("glm_lanes_tests.zig");
 const Gpu = check.Gpu;
 
 /// Prompts under seams: lone windows cross 512 and 4,096 keys, then shared ones a score grid's.
@@ -31,14 +30,15 @@ fn plan(round: usize) Round {
 }
 
 /// `glm-graph-check`: lone and shared windows through the graph cache against eager twins; then the twins' states.
-pub fn graphCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_int, id_path: []const u8) !void {
+pub fn graphCheck(gpu: Gpu, checkpoint: []const u8, rank: c_int, world: c_int) !void {
     const glm = @import("glm_cuda");
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     var lib = try cuda.nccl.Library.open();
     defer lib.close();
-    const comm = try lanes_tests.openComm(gpu, &lib, rank, world, id_path);
+    // the ranks meet as the server's do: TF_RANK_SECRET_FILE's key on NCCL_COMM_ID's port + 1 before NCCL starts
+    const comm = try glm.rank_meet.open(gpu.io, &lib, @intCast(rank), @intCast(world));
     defer _ = lib.api.ncclCommDestroy(comm);
     var problem: []const u8 = "";
     var set = glm.ranks.Settings.read(&glm.ranks.environment, &problem) catch |err| {
