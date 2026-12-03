@@ -31,7 +31,7 @@ fn headSum(x: []const f32, sim: ?Sim) f32 {
     return probe.reduce16(lane);
 }
 
-/// The L2 clip's factor, `fmin(thr / (sqrt(ss) + 1e-6f), 1)`: sqrt and divide correctly rounded, fmin dropping a NaN.
+/// The L2 clip's factor, `fmin(thr / (sqrt(ss) + 1e-6f), 1)`: sqrt and `/` correctly rounded, a NaN norm gives 1.
 fn clipFactor(ss: f32, thr: f32) f32 {
     return @min(thr / (@sqrt(ss) + 1e-6), 1.0);
 }

@@ -27,8 +27,8 @@ fn sh(rows: usize, k: usize) c.Shape {
 
 const prep_shapes = [_]c.Shape{ sh(16, 300000), sh(600, 2048), sh(1, 1048576), sh(128, 1048576), sh(7, 8192), sh(4, 8193), sh(2, 8194) };
 const apart_shapes = [_]c.Shape{ sh(16, 300000), sh(128, 1048576), sh(9, 20000) };
-const nan_rule = "a NaN in a q, k or rel head stays NaN and leaves the head's other values unclipped (fminf drops the NaN " ++
-    "norm, where transformers' clamp gives NaN); an infinity makes its head 0 and itself NaN; a non-finite v row is stored as " ++
+const nan_rule = "a NaN in a q, k or rel head stays NaN and leaves the head's other values unclipped (fminf(NaN, 1) is 1, " ++
+    "where transformers' clamp gives NaN); an infinity makes its head 0 and itself NaN; a non-finite v row is stored as " ++
     "zeros and makes its key row NaN, so a masked key never meets a NaN value";
 
 fn depthPrep(_: c.Shape) usize {
