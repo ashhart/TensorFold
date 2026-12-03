@@ -115,7 +115,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "flint", .formats = &.{"mlx-q4g64"}, .name = "Flint", .one_mac = true, .refuses_learn = true, .drafter = true },
     .{ .model_type = "unlimited-ocr", .formats = &.{"bf16"}, .name = "Unlimited-OCR-2", .one_mac = true, .refuses_learn = true, .vision = true },
     .{ .model_type = "ricursive", .formats = &.{ "bf16", "modelopt-nvfp4-mlp" }, .name = "Ripple", .one_mac = true, .refuses_learn = true, .drafter = true },
-    .{ .model_type = "dory", .formats = &.{ "bf16", "exl3" }, .name = "Dory", .one_mac = true, .refuses_learn = true },
+    .{ .model_type = "dory", .formats = &.{ "bf16", "exl3" }, .name = "Dory", .one_mac = true, .refuses_learn = true, .drafter = true },
 };
 
 pub const families: []const api.Family = blk: {
@@ -226,7 +226,7 @@ test "Metal capabilities: family table matches one-Mac, learn, drafter, vision, 
     try std.testing.expect(supportsDrafter("qwen3_5", true));
     try std.testing.expect(!supportsDrafter("qwen3_5", false));
     try std.testing.expect(!supportsDrafter("sensenova_loop", true));
-    for ([_][]const u8{ "gemma4", "gemma4_unified", "llama", "qwen3_5_moe", "flint", "glm5_next", "inkling2_loop", "ricursive" }) |t| {
+    for ([_][]const u8{ "gemma4", "gemma4_unified", "llama", "qwen3_5_moe", "flint", "glm5_next", "inkling2_loop", "ricursive", "dory" }) |t| {
         try std.testing.expect(supportsDrafter(t, false));
     }
     try std.testing.expect(!supportsDrafter("nemotron_h", false) and !supportsDrafter("inkling2", false));

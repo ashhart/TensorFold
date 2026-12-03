@@ -92,11 +92,14 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     const dm = @import("../src/families/dory/metal_model.zig");
     const dory_st = @import("../src/families/dory/metal_state.zig");
     try s.addFrom("dory", "glue", &.{ks.dory_glue}, try dm.glueSource(s.a, 256), precise);
+    try s.addFrom("dory", "dflash2", &.{ks.dory_dflash2}, try dm.dflash2Source(s.a, 256), precise);
     // The loader sizes the sliding ring from promptRowsForRam, so each RAM tier's ring is its own library.
     for (dory_st.prompt_row_tiers) |rows| for ([_]bool{ false, true }) |sliding| try s.rawFrom("dory", if (sliding) "attention-sliding" else "attention-full", if (device.tensorUnits()) &.{ ks.dory_attention_gqa_nax, ks.dory_attention_nax, ks.nax } else &.{ks.dory_prompt_attention_pre_m5}, try dm.attentionSource(device, s.a, dory_config, dory_st.slidingRing(dory_config.window, rows), sliding));
     if (device.tensorUnits()) try s.rawFrom("dory", "exl3-nax", &.{ ks.dory_exl3_nax, ks.nax }, try dm.exl3NaxSource(s.a));
+    if (device.tensorUnits()) try s.rawFrom("dory", "nvfp4-nax", &.{ ks.dory_nvfp4_nax, ks.nax }, try dm.nvfp4NaxSource(s.a));
     if (device.tensorUnits()) try s.rawFrom("dory", "fp8-head-nax", &.{ ks.dory_fp8_head_nax, ks.nax }, dm.Fp8HeadPipes.naxSource());
     try s.rawFrom("dory", "exl3-pre-m5-4sg", &.{ks.dory_exl3_pre_m5}, try dm.exl3M3Source(s.a, false));
     try s.rawFrom("dory", "exl3-pre-m5-8sg", &.{ks.dory_exl3_pre_m5}, try dm.exl3M3Source(s.a, true));
+    try s.raw("dory", "nvfp4-pre-m5", ks.dory_nvfp4_pre_m5);
     try s.raw("dory", "fp8-pre-m5", ks.dory_fp8_pre_m5);
 }

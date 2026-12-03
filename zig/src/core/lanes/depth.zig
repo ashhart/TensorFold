@@ -12,6 +12,8 @@ const hold_price = @import("hold_price.zig");
 /// A stream's acceptance by depth and probe counters (Python `_depth_state[stream]`).
 pub const State = struct {
     p: []f64,
+    lone_p: ?[]f64 = null,
+    had_shared: bool = false,
     rounds: u64 = 0,
     last: ?i64 = null, // the depth this rule last chose: another must beat it by depth_margin
     probe: ?i64 = null, // a probe's depth for the next round (a lone window keeps it)
@@ -31,6 +33,7 @@ pub const State = struct {
     pub fn deinit(st: *State, gpa: Allocator) void {
         gpa.free(st.p);
         if (st.seen.len > 0) gpa.free(st.seen);
+        if (st.lone_p) |lp| gpa.free(lp);
         if (st.ms) |*t| t.deinit(gpa);
         st.ms_ctx.deinit(gpa);
         if (st.copy_ms) |*t| t.deinit(gpa);
@@ -75,6 +78,7 @@ pub const Rule = struct {
     gpa: Allocator,
     k: Constants = .{},
     prior: []const f64,
+    lone_prior: []const f64 = &.{},
     most_drafts: u32,
     shared_cap: u32 = 0, // Model.shared_mtp_cap: most a shared round chains a stream; a lone one chains most_drafts (0: off)
     family_costs: *const Table,
@@ -126,9 +130,29 @@ pub const Rule = struct {
         return who.state.*.?.p;
     }
 
+    pub fn loneRates(r: *Rule, who: Who) ![]f64 {
+        const p = try r.rates(who);
+        if (r.lone_prior.len == 0) return p;
+        const st = &who.state.*.?;
+        if (st.had_shared) return p;
+        if (st.lone_p == null) {
+            const n = @min(r.lone_prior.len, @max(1, r.most_drafts));
+            st.lone_p = try r.gpa.dupe(f64, r.lone_prior[0..n]);
+        }
+        return st.lone_p.?;
+    }
+
     /// Draft j was tried when drafts 1 .. j - 1 were kept; its estimate moves toward whether it was kept.
     pub fn observeDepth(r: *Rule, who: Who, proposed: i64, accepted: i64) !void {
-        const p = try r.rates(who);
+        return r.observeDepthFor(who, proposed, accepted, false);
+    }
+
+    pub fn observeDepthFor(r: *Rule, who: Who, proposed: i64, accepted: i64, alone: bool) !void {
+        if (!alone) {
+            _ = try r.rates(who);
+            who.state.*.?.had_shared = true;
+        }
+        const p = if (alone and r.lone_prior.len > 0) try r.loneRates(who) else try r.rates(who);
         const st = &who.state.*.?;
         st.depth_rounds += 1;
         const n = @min(@max(proposed, 0), @as(i64, @intCast(p.len)));
@@ -208,7 +232,7 @@ pub const Rule = struct {
         const most = @min(@as(i64, r.most_drafts), who.draft_room - 1);
         if (most <= 0) return 0;
         if (r.confidence_floor != null and !who.sampled and !r.k.floor_rates) return most;
-        const p = try r.rates(who);
+        const p = try r.loneRates(who);
         if (r.family_costs.empty()) {
             const want: i64 = if (p[0] < 0.8) 1 else if (p[0] < 0.9) 2 else if (r.shared_cap != 0) r.most_drafts else 3;
             return @max(1, @min(most, want));

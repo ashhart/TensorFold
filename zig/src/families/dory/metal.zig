@@ -12,6 +12,8 @@ pub const Model = model.Model;
 pub const run = @import("metal_run.zig");
 pub const snap = @import("metal_snap.zig");
 pub const backend = @import("metal_backend.zig");
+pub const dflash2_config = @import("metal_dflash2_config.zig");
+pub const dflash2 = @import("metal_dflash2.zig");
 
 test {
     _ = config;
@@ -20,4 +22,5 @@ test {
     _ = ref;
     _ = state;
     _ = snap;
+    _ = dflash2_config;
 }
