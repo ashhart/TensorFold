@@ -146,6 +146,8 @@ test "half operands keep simd_qmm's fp32 bits; planted inputs past half's range 
     x.slice(u16, r * k)[20 * k + 64 + 3] = toBf(0x1p20); // tile 1, group 1: past half's range
     const flags = try device.buffer(sq.fitsBytes(k, r), opts);
     try owned.append(a, flags);
+    const discard = try device.buffer(sq.fitsBytes(k, r), opts);
+    try owned.append(a, discard);
     const prep = try device.buffer(sq.prepBytes(k, r, true), opts);
     try owned.append(a, prep);
     var outs: [3]mtl.Buffer = undefined;
@@ -158,15 +160,21 @@ test "half operands keep simd_qmm's fp32 bits; planted inputs past half's range 
     for (0..2) |pass| {
         const cb = queue.commandBuffer();
         const e = cb.compute(.serial);
-        if (pass == 0) sq.encodeFits(e, &p, k, r, x, 0, flags, 0) else @memset(flags.slice(u32, 2 * (k / 64)), 1);
-        sq.encodePrep(e, &p, k, r, true, x, 0, prep, 0);
+        if (pass == 0) {
+            sq.encodePrepHalf(e, &p, k, r, x, 0, flags, 0, prep, 0);
+        } else {
+            @memset(flags.slice(u32, 2 * (k / 64)), sq.unscaled_scale_word);
+            sq.encodePrepHalf(e, &p, k, r, x, 0, discard, 0, prep, 0);
+        }
         e.barrier();
         if (pass == 0) sq.encode(e, try sq.call(&p, n, k, r, false, false, 0), m, x, 0, outs[0], 0);
         sq.encodeHalf(e, (try sq.callHalf(&p, n, k, r, 0)).?, m, x, 0, outs[1 + pass], 0, flags, 0, prep, 0);
         e.end();
         cb.commit();
         cb.wait();
-        if (pass == 0) try std.testing.expectEqualSlices(u32, &.{ 1, 1, 1, 1, 1, 0, 1, 1 }, flags.slice(u32, 8));
+        if (pass == 0) for (flags.slice(u32, 8), 0..) |w, idx| {
+            try std.testing.expect((idx == 5) == (w == 0));
+        };
     }
     try std.testing.expectEqualSlices(u16, outs[0].slice(u16, r * n), outs[1].slice(u16, r * n));
     // the control: every tile marked as fitting, so the planted row's group runs in half and its outputs move
@@ -211,7 +219,7 @@ test "chunk pairs on the prepass's sums keep simd_qmm's bits at an odd row count
         const e = cb.compute(.serial);
         if (pass == 0) {
             sq.encode(e, try sq.call(&p, n, k, r, false, false, 0), m, x, 0, outs[0], 0);
-            sq.encodePrep(e, &p, k, r, false, x, 0, sums, 0);
+            sq.encodePrep(e, &p, k, r, x, 0, sums, 0);
         } else @memset(sums.slice(u8, sq.prepBytes(k, r, false)), 0);
         e.barrier();
         sq.encodeSums(e, summed, m, x, 0, outs[1 + pass], 0, sums, 0);
@@ -222,4 +230,65 @@ test "chunk pairs on the prepass's sums keep simd_qmm's bits at an odd row count
     try std.testing.expectEqualSlices(u16, outs[0].slice(u16, r * n), outs[1].slice(u16, r * n));
     // the control: the sums left at zero, so every output loses its bias term
     try std.testing.expect(!std.mem.eql(u16, outs[0].slice(u16, r * n), outs[2].slice(u16, r * n)));
+}
+
+test "chunk pairs through half operands keep simd_qmm's bits at an odd row count; planted inputs take fp32, or the bits turn" {
+    const a = std.testing.allocator;
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    if (device.tensorUnits()) return error.SkipZigTest; // tensor units take lane kernels, never these tiles
+    const sq = @import("core").row_projection.simd;
+    var p = try sq.Pipelines.load(device);
+    defer p.deinit();
+    var owned: std.ArrayList(mtl.Buffer) = .empty;
+    defer {
+        for (owned.items) |b| b.deinit();
+        owned.deinit(a);
+    }
+    const n = 512; // 16 chunks at four column tiles: chunk pairs
+    const t = try synth(device, &owned, n, 4, 0x2089);
+    const m = sq.Matrix{ .w = t.weight.buffer, .scales = t.scales.buffer, .biases = t.biases.buffer, .n = n, .k = k };
+    const r = 65; // odd row count exercises the pad row alongside a planted input past half's range
+    const ph = (try sq.callPairedHalfAt(&p, n, k, r)) orelse return error.SkipZigTest;
+    try std.testing.expect(try sq.pairedHalfExact(&p, device, m));
+    const x = try device.buffer(r * k * 2, opts);
+    try owned.append(a, x);
+    var prng = std.Random.DefaultPrng.init(9);
+    for (x.slice(u16, r * k)) |*v| v.* = toBf(std.math.copysign(0.01 + prng.random().float(f32) * 2, prng.random().float(f32) - 0.5));
+    x.slice(u16, r * k)[20 * k + 64 + 3] = toBf(0x1p20); // tile 1, group 1: past half's range
+    const flags = try device.buffer(sq.fitsBytes(k, r), opts);
+    try owned.append(a, flags);
+    const discard = try device.buffer(sq.fitsBytes(k, r), opts);
+    try owned.append(a, discard);
+    const prep = try device.buffer(sq.prepBytes(k, r, true), opts);
+    try owned.append(a, prep);
+    var outs: [3]mtl.Buffer = undefined;
+    for (&outs) |*o| {
+        o.* = try device.buffer(r * n * 2, opts);
+        try owned.append(a, o.*);
+    }
+    const queue = try device.queue();
+    defer queue.deinit();
+    for (0..2) |pass| {
+        const cb = queue.commandBuffer();
+        const e = cb.compute(.serial);
+        if (pass == 0) {
+            sq.encode(e, try sq.call(&p, n, k, r, false, false, 0), m, x, 0, outs[0], 0);
+            sq.encodePrepHalf(e, &p, k, r, x, 0, flags, 0, prep, 0);
+        } else {
+            @memset(flags.slice(u32, ((r + 15) / 16) * (k / 64)), sq.unscaled_scale_word);
+            sq.encodePrepHalf(e, &p, k, r, x, 0, discard, 0, prep, 0);
+        }
+        e.barrier();
+        sq.encodeHalf(e, ph, m, x, 0, outs[1 + pass], 0, flags, 0, prep, 0);
+        e.end();
+        cb.commit();
+        cb.wait();
+        if (pass == 0) {
+            const words = flags.slice(u32, ((r + 15) / 16) * (k / 64));
+            for (words, 0..) |w, idx| try std.testing.expect((idx == 1 * (k / 64) + 1) == (w == 0));
+        }
+    }
+    try std.testing.expectEqualSlices(u16, outs[0].slice(u16, r * n), outs[1].slice(u16, r * n));
+    try std.testing.expect(!std.mem.eql(u16, outs[0].slice(u16, r * n)[20 * n ..][0..n], outs[2].slice(u16, r * n)[20 * n ..][0..n]));
 }
