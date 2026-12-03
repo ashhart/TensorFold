@@ -160,3 +160,32 @@ test "handoff frames: rows past the layer or bytes not theirs are refused, and n
     try std.testing.expect(!frameFits(&layer, 2, h));
     try std.testing.expect(!frameFits(&layer, 1, ok));
 }
+
+test "handoff frames: recurrent parts use their individual byte sizes" {
+    const layer: manifest.Layer = .{ .index = 0, .kind = .recurrent, .shape = &.{}, .dims = &.{}, .dtype = .float32, .parts = &.{
+        .{ .name = "recurrence", .shape = &.{ 2, 3 }, .dims = &.{ .value, .key }, .dtype = .float32 },
+        .{ .name = "tail", .shape = &.{ 3, 4 }, .dims = &.{ .tap, .channel }, .dtype = .bfloat16 },
+    } };
+    var h: wire.Header = .{ .kind = .data, .handoff = @splat(0), .row_start = 0, .rows = 1, .nbytes = 24 };
+    try std.testing.expect(frameFits(&layer, 0, h));
+    h.row_start = 1;
+    try std.testing.expect(frameFits(&layer, 1, h));
+    h.nbytes = 0;
+    try std.testing.expect(!frameFits(&layer, 1, h));
+    h.nbytes = 24;
+    h.rows = 2;
+    try std.testing.expect(!frameFits(&layer, 1, h));
+}
+
+test "handoff manifest refuses an off-by-one prefix count even with the expected token digest" {
+    const tokens = [_]u32{ 7, 8, 9 };
+    const id: [16]u8 = @splat(1);
+    var m: manifest.Manifest = .{ .handoff = id, .model = "model", .prompt_tokens = tokens.len, .first_token = 0, .token_sha256 = wire.tokenSha256(&tokens), .block_size = 1, .tp_rank = 0, .tp_size = 1, .layers = &.{}, .frames = 0 };
+    const h: wire.Header = .{ .kind = .manifest, .handoff = id };
+    const e: Expect = .{ .model = "model", .tokens = &tokens };
+    try check(m, h, id, e);
+    m.prompt_tokens -= 1;
+    try std.testing.expectError(error.Mismatch, check(m, h, id, e));
+    m.prompt_tokens += 2;
+    try std.testing.expectError(error.Mismatch, check(m, h, id, e));
+}
