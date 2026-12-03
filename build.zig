@@ -62,6 +62,7 @@ fn poolChecks(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.B
 pub fn build(b: *std.Build) void {
     @import("zig/build/fixed_cpu.zig").apply(b); // first: everything below compiles for the host it sets
     @import("zig/build/test_allocator.zig").checks(b);
+    @import("zig/build/shared_filtered_tests.zig").checks(b);
     // -Dgpu: one server for one GPU, nothing else (zig/build/product.zig)
     if (@import("zig/build/product.zig").requested(b)) |gpu| {
         @import("zig/build/product.zig").build(b, gpu);
@@ -117,6 +118,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/checkpoint_security.zig").tests(b, test_step);
     @import("zig/build/quant_geometry_host.zig").steps(b, test_step);
     @import("zig/build/glm_tfq3_host.zig").steps(b, test_step);
+    @import("zig/build/create_defaults_host.zig").steps(b, test_step);
     @import("zig/build/stage.zig").steps(b, test_step);
     @import("zig/build/glp.zig").tests(b, test_step);
     @import("zig/build/glp_steer.zig").tests(b, test_step);
@@ -156,6 +158,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/ling_host.zig").tests(b, target, test_step);
     @import("zig/build/inkling2_host.zig").tests(b, target, test_step);
     @import("zig/build/ernie5_5_host.zig").tests(b, target, test_step);
+    @import("zig/build/gigachat4_host.zig").tests(b, target, test_step);
     @import("zig/build/gpt_oss_host.zig").tests(b, test_step);
     @import("zig/build/digest.zig").steps(b, test_step, draft_ids, build_options);
     @import("zig/build/flashnext_budget.zig").steps(b, test_step);
@@ -273,6 +276,7 @@ pub fn build(b: *std.Build) void {
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);
+    hip_build.headerTests(b, test_step);
     @import("zig/build/nemotron_parse.zig").hostTests(b, test_step);
     if (with_hip) hip_build.steps(b, target, optimize, build_options, test_step, hip_options);
     const with_vulkan = b.option(bool, "vulkan", "Enable the opt-in Vulkan backend and its host/device targets") orelse false;
@@ -320,6 +324,7 @@ pub fn build(b: *std.Build) void {
     // the chat template's nesting, step, stack and memory limits (zig/src/core/template/limits_test.zig), on every host
     const template_limits = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
     b.step("test-template-limits-host", "Chat template nesting, render steps, stack and memory limits without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = template_limits, .filters = &.{"security:"} })).step);
+    @import("zig/build/template_prefix.zig").add(b, test_step);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);
@@ -331,7 +336,9 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen35_layers.zig").wire(b, test_step);
     @import("zig/build/dev_tools.zig").wire(b, target);
     @import("zig/build/profile.zig").wire(b, test_step);
+    @import("zig/build/model_helpers_host.zig").steps(b);
     @import("zig/build/host_ci.zig").steps(b);
+    @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read
     @import("zig/build/test_allocator.zig").wire(b);
     @import("zig/build/env_graph.zig").write(b); // last: every step and import is wired

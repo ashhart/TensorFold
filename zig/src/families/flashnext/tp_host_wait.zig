@@ -1,30 +1,63 @@
 const std = @import("std");
+const failure = @import("../../core/peer_failure.zig");
 const words = @import("fabric").words;
+const poll = @import("tp_poll.zig");
 
 pub const State = struct {
     failed: *const std.atomic.Value(bool),
     quitting: *const std.atomic.Value(bool),
     stop: *const std.atomic.Value(bool),
+    peer: ?failure.Probe = null,
+    cause: ?*const std.atomic.Value(u32) = null,
 
-    fn check(s: State) error{ TpPeerFailed, TpStopping }!void {
-        if (s.failed.load(.acquire)) return error.TpPeerFailed;
+    pub fn check(s: State) !void {
+        try s.checkFlags();
+        try s.checkPeer();
+    }
+    /// The quarantine and a stop: atomic loads only, every poll.
+    pub fn checkFlags(s: State) !void {
+        try s.checkFailed();
         if (s.quitting.load(.acquire) or s.stop.load(.acquire)) return error.TpStopping;
+    }
+    pub fn checkFailed(s: State) !void {
+        if (s.failed.load(.acquire)) {
+            const code = if (s.cause) |cause| cause.load(.acquire) else 0;
+            return failure.cause(code, error.TpPeerFailed);
+        }
+    }
+    /// The transport's notice that the peer is down: a waiting rank reads it at most once a millisecond (failure.Gate).
+    pub fn checkPeer(s: State) !void {
+        if (s.peer) |peer| if (peer.down(peer.ctx)) return error.TpPeerDown;
     }
 };
 
 pub fn wait(word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
-    const began = try words.checkedNowNs();
-    while (true) {
-        try state.check();
+    return waitWith(struct {
+        pub const now = words.checkedNowNs;
+        pub const pause = words.pause;
+    }, word, value, state, timeout_ns);
+}
+
+pub fn waitWith(comptime Clock: type, word: *const u64, value: u64, state: State, timeout_ns: u64) !void {
+    const began = try Clock.now();
+    var backoff: poll.Backoff = .{};
+    var gate: failure.Gate = .{};
+    var polls: u64 = 0;
+    while (polls <= timeout_ns / poll.sleep_ns + poll.spin_polls + 1) : (polls += 1) {
+        try state.checkFlags();
         const got: u32 = @truncate(@atomicLoad(u64, word, .acquire));
         const want: u32 = @truncate(value);
         if (@as(i32, @bitCast(got -% want)) >= 0) {
-            try state.check();
+            try state.checkFlags();
             return;
         }
-        if ((try words.checkedNowNs()) -| began >= timeout_ns) return error.TpPeerSilent;
-        std.atomic.spinLoopHint();
+        const now = try Clock.now();
+        if (now < began) return error.TpClockFailed;
+        if (gate.due(now - began)) try state.checkPeer();
+        if (now - began >= timeout_ns) return error.TpPeerSilent;
+        backoff.pause(Clock, now - began);
     }
+    return error.TpPeerSilent;
 }
 
 test "completed words preserve the wrapping call counter" {

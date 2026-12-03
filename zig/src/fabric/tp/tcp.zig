@@ -501,7 +501,7 @@ pub fn loopback(world: u32) ![max_ranks][max_ranks]sock.Fd {
     var fds: [max_ranks][max_ranks]sock.Fd = @splat(@splat(-1));
     errdefer for (0..world) |i| for (0..world) |j| if (fds[i][j] >= 0) sock.close(fds[i][j]);
     for (0..world) |i| for (i + 1..world) |j| {
-        const l = try sock.listen(0);
+        const l = try sock.listen("127.0.0.1", 0);
         defer sock.close(l);
         var addr: posix.sockaddr.in = undefined;
         var len: posix.socklen_t = @sizeOf(posix.sockaddr.in);

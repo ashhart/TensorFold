@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const Round = @import("cuda_round.zig");
+const explain = @import("cuda_explain.zig");
 
 pub const Shape = struct {
     total: u16, // a prompt chunk's rows (up to Round.max_rows, never captured), or a window bucket
@@ -150,8 +151,21 @@ test "every captured verify shape keys its own graph: a shape after another neve
 
 /// One shape's launches (the engine's `launchShape`): uncaptured for a prompt chunk or the exact path, else replayed.
 pub fn launch(e: anytype, shape: Shape) !void {
+    const flags = @as(u32, @intFromBool(shape.record)) | (@as(u32, @intFromBool(shape.prompt)) << 1) |
+        (@as(u32, @intFromBool(shape.paged)) << 2) | (@as(u32, @intFromBool(shape.mt2)) << 3) | (@as(u32, @intFromBool(shape.join)) << 4);
     // a prompt chunk's GEMMs (a window's rows keep one-row steps' bits) dwarf its launches: never captured
-    if (e.learning != null or e.pockets.any() or shape.prompt) return e.body(shape);
+    if (e.learning != null) {
+        explain.reportLaunch(.direct_learning, shape.total, shape.nseg, shape.slots, flags);
+        return e.body(shape);
+    }
+    if (e.pockets.any()) {
+        explain.reportLaunch(.direct_pockets, shape.total, shape.nseg, shape.slots, flags);
+        return e.body(shape);
+    }
+    if (shape.prompt) {
+        explain.reportLaunch(.direct_prompt, shape.total, shape.nseg, shape.slots, flags);
+        return e.body(shape);
+    }
     const gop = try e.graphs.getOrPut(e.gpa, shape.key());
     if (!gop.found_existing) {
         errdefer _ = e.graphs.remove(shape.key());
@@ -165,6 +179,8 @@ pub fn launch(e: anytype, shape: Shape) !void {
         var captured = try cuda.graph.endCapture(e.stream);
         defer captured.deinit();
         gop.value_ptr.* = try captured.instantiate();
+        explain.reportLaunch(.graph_capture_replay, shape.total, shape.nseg, shape.slots, flags);
     }
     try gop.value_ptr.launchOn(e.stream);
+    if (gop.found_existing) explain.reportLaunch(.graph_replay, shape.total, shape.nseg, shape.slots, flags);
 }

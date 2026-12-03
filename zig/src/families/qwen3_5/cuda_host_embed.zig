@@ -61,18 +61,24 @@ fn autoRoomUnknown(fit: Fit) bool {
 pub fn arena(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit) !cuda.DeviceBuffer {
     e.host_embed = null;
     errdefer if (e.host_embed) |*h| h.free();
-    const bytes = try measure(e, io, ctx, ck, fit);
+    const bytehinge = @import("cuda_bytehinge.zig");
+    const enabled = try @import("sys").environment.read(bool, "TF_QWEN_BYTEHINGE_EMBED", false);
+    e.embed_plan = try bytehinge.Plan.init(e.gpa, e.g, ck, if (fit) |f| f.residency == .host else false, enabled);
+    errdefer bytehinge.Plan.release(e.gpa, &e.embed_plan);
+    const saved = if (e.embed_plan) |p| bytehinge.raw_bytes - p.bytes() else 0;
+    const bytes = try measure(e, io, ctx, ck, fit, saved);
     return cuda.DeviceBuffer.alloc(e.d, bytes);
 }
 
 /// The arena and the host memory `arena` made.
 pub fn release(e: anytype) void {
+    @import("cuda_bytehinge.zig").Plan.release(e.gpa, &e.embed_plan);
     e.arena.free();
     if (e.host_embed) |*h| h.free();
 }
 
 /// The weights' bytes on the card (EXL3: a dry run of its loader, as trellis widths come from the tensors).
-fn measure(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit) !usize {
+fn measure(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?Fit, saved: usize) !usize {
     const weights = @import("cuda_weights.zig");
     const modelopt = @import("cuda_modelopt.zig");
     const format_supported = supported(e.g);
@@ -83,7 +89,7 @@ fn measure(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit: ?
         return if (e.g.exl3) try @import("cuda_exl3_weights.zig").measure(e, ck) else weights.total(e.g);
     }
 
-    const bytes = if (e.g.exl3) try @import("cuda_exl3_weights.zig").measure(e, ck) else weights.total(e.g);
+    const bytes = if (e.g.exl3) try @import("cuda_exl3_weights.zig").measure(e, ck) else weights.total(e.g) - saved;
     const f = fit orelse return bytes;
     if (f.residency == .device) return bytes;
     if (autoRoomUnknown(f)) return bytes;

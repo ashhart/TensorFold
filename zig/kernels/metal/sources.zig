@@ -29,6 +29,7 @@ pub const qwen27_paged = @import("qwen27/paged.zig");
 
 pub const qwen35 = @import("qwen3_5/kernels.zig");
 pub const qwen35_layout = @embedFile("qwen3_5/layout.metal");
+pub const qwen35_fused = @embedFile("qwen3_5/fused.metal");
 /// The core KV pool's page address (core/metal_kv_pages.zig checks its page size).
 pub const kv_pages = @embedFile("core/kv_pages.h");
 /// Qwen3.5-2B's KV in pages of the core pool: its layout kernels' helpers, the page address, the paged kernels.
@@ -188,6 +189,8 @@ pub const flashnext_gx_mb2 = @embedFile("decode/fn_gx_mb2.metal");
 pub const glm = @import("glm/kernels.zig");
 /// GLM-5.3-Flash's glue: MLX's arithmetic where the Python family calls MLX ops; selection, argmax, small steps.
 pub const glm_glue = core_copy_u32 ++ @embedFile("glm_glue.metal");
+/// Fused MTP embedding+enorm+hnorm prep and fused 4-bit/64 greedy LM head+top1 kernels.
+pub const glm_mtp_opt = @embedFile("glm_mtp_opt.metal");
 /// Its products at the widths the generated kernels do not read, after core_row_projection (glm/wide.zig).
 pub const glm_rows = @embedFile("glm_rows.metal");
 pub const glm_gather = @embedFile("glm_gather.metal");

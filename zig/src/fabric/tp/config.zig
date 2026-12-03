@@ -30,6 +30,8 @@ pub const Config = struct {
     rank: u32 = 0,
     /// Rank 0's address as the other ranks reach it.
     master: []const u8 = "localhost",
+    /// Where rank 0 listens (TF_TP_LISTEN); null: `master`, the link's address, never every interface unasked.
+    listen: ?[]const u8 = null,
     /// The rendezvous port (TF_TP_PORT); the link listens on `link_port`.
     port: u16 = 29500,
     /// Rank 0 listens here: TF_TP_PLAN_PORT, else `port` + 7.
@@ -101,6 +103,7 @@ pub const Config = struct {
             c.rank = try int(u32, get, "TF_TP_RANK", c.rank, 0, c.world - 1);
         }
         if (get("TF_TP_MASTER")) |m| c.master = m;
+        if (get("TF_TP_LISTEN")) |l| c.listen = l;
         c.port = try int(u16, get, "TF_TP_PORT", c.port, 1, 65535 - 8);
         c.link_port = try int(u16, get, "TF_TP_PLAN_PORT", c.port + 7, 1, 65535);
         c.connect_timeout_ns = try seconds(get, "TF_TP_PLAN_TIMEOUT", 300, 0.1, 86400);
@@ -282,6 +285,13 @@ test "defaults: the plan link 7 ports past the rendezvous, NCCL, fail-fast on" {
     try std.testing.expectEqual(Backend.nccl, c.backend);
     try std.testing.expectEqual(std.time.ns_per_s, c.grace_ns);
     try std.testing.expectEqual(std.time.ns_per_s / 2, c.report_ns);
+}
+
+test "rank 0 listens on the link's address (TF_TP_MASTER) unless TF_TP_LISTEN names another" {
+    Fake.pairs = &.{.{ "TF_TP_MASTER", "192.0.2.7" }};
+    try std.testing.expect((try Config.parse(&Fake.get)).listen == null);
+    Fake.pairs = &.{ .{ "TF_TP_MASTER", "192.0.2.7" }, .{ "TF_TP_LISTEN", "0.0.0.0" } };
+    try std.testing.expectEqualStrings("0.0.0.0", (try Config.parse(&Fake.get)).listen.?);
 }
 
 test "TF_NCCL_LIB follows the loader's rule: a path is kept, blank keeps libnccl.so.2, a control byte is refused" {

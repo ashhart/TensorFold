@@ -45,6 +45,8 @@ pub fn read(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
     }
     out.* = .{
         .healthy = !h.closing.load(.acquire) and !h.stale.load(.acquire) and (if (h.health) |source| source.read(source.ctx) else true),
+        .failure = if (h.health) |source| (if (source.reason) |read_reason| read_reason(source.ctx) else null) else null,
+        .stop = if (h.health) |source| (if (source.stop) |read_stop| read_stop(source.ctx) else null) else null,
         .running = @intCast(s.running),
         .waiting = @intCast(s.waiting),
         .decode_tokens_per_second = @as(f64, @floatFromInt(tokens)) / 2.0,

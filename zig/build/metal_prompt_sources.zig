@@ -21,15 +21,38 @@ fn inventoryModule(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     return inventory;
 }
 
-fn coverageSteps(b: *std.Build, inventory: *std.Build.Module, host_tests: *std.Build.Step) *std.Build.Step.Run {
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = inventory, .filters = &.{"Metal runtime source"} }));
+fn sharedInventoryTest(b: *std.Build, inventory: *std.Build.Module) *std.Build.Step.Compile {
+    const zero_frame = (inventory.resolved_target orelse b.graph.host).result.os.tag == .macos;
+    const gen = b.addExecutable(.{
+        .name = if (zero_frame) "metal-inventory-runner-macos" else "metal-inventory-runner-filter",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/build/test_runner_source.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const run = b.addRunArtifact(gen);
+    run.addFileArg(std.Build.LazyPath.zig_lib.path(b, "compiler/test_runner.zig"));
+    const out = run.addOutputFileArg(if (zero_frame) "metal_runner_macos.zig" else "metal_runner_filter.zig");
+    run.addArg(if (zero_frame) "--zero-frame" else "--filter-only");
+    // Compile once with the superset filter so engine tests stay excluded while modeSteps filters at runtime.
+    return b.addTest(.{
+        .root_module = inventory,
+        .filters = &.{"Metal runtime source"},
+        .test_runner = .{ .path = out, .mode = .server },
+    });
+}
+
+fn coverageSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step.Run {
+    const run = b.addRunArtifact(inventory_test);
     host_tests.dependOn(&run.step);
     b.step("test-metal-source-registry-host", "Every exported Metal source is assembled or explicitly excluded").dependOn(&run.step);
     return run;
 }
 
-fn modeSteps(b: *std.Build, inventory: *std.Build.Module, host_tests: *std.Build.Step) *std.Build.Step.Run {
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = inventory, .filters = &.{"Metal runtime source modes:"} }));
+fn modeSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step.Run {
+    const run = b.addRunArtifact(inventory_test);
+    run.addArg("--tf-filter=Metal runtime source modes:");
     host_tests.dependOn(&run.step);
     b.step("test-metal-runtime-source-modes-host", "Runtime libraries match their loaders' device capability gates").dependOn(&run.step);
     return run;
@@ -58,16 +81,18 @@ fn loaderSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Modul
 pub fn hostSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, host_tests: *std.Build.Step) void {
     _ = loaderSteps(b, metal, engine, host_tests);
     const inventory = inventoryModule(b, metal, engine);
-    _ = modeSteps(b, inventory, host_tests);
-    const coverage = coverageSteps(b, inventory, host_tests);
+    const inventory_test = sharedInventoryTest(b, inventory);
+    _ = modeSteps(b, inventory_test, host_tests);
+    const coverage = coverageSteps(b, inventory_test, host_tests);
     lintSteps(b, inventory, coverage, host_tests);
 }
 pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, host_tests: *std.Build.Step) void {
     const loader = loaderSteps(b, metal, engine, host_tests);
     const target = metal.resolved_target orelse b.graph.host;
     const inventory = inventoryModule(b, metal, engine);
-    const mode_run = modeSteps(b, inventory, host_tests);
-    const coverage_run = coverageSteps(b, inventory, host_tests);
+    const inventory_test = sharedInventoryTest(b, inventory);
+    const mode_run = modeSteps(b, inventory_test, host_tests);
+    const coverage_run = coverageSteps(b, inventory_test, host_tests);
     lintSteps(b, inventory, coverage_run, host_tests);
     const root = b.createModule(.{
         .root_source_file = b.path("zig/metal_runtime_sources_test.zig"),

@@ -78,8 +78,20 @@ const Q4Kernel = enum {
     head_r64,
 };
 
+pub const EmbedQuantNormArgs = extern struct {
+    rows: u32,
+    width: u32,
+    eps_emb: f32,
+    eps_norm: f32,
+    mode: u32,
+    halves: u32,
+    codebook: u32,
+    global: f32,
+};
+
 pub const State = struct {
     fuse_pipes: [fuse_names.len]mtl.Pipeline,
+    embed_quant_norm: mtl.Pipeline,
     q4_pipes: ?[q4_names.len]mtl.Pipeline = null,
     xs_buf: mtl.Buffer,
     q4_8kb: bool = false,
@@ -118,15 +130,20 @@ pub const State = struct {
             }
             q4_pipes = qps;
         }
+        const blib = try mtl.Library.fromSource(device, sources.inkling2_dflash2, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
+        defer blib.deinit();
+        const embed_quant_norm = try mtl.Pipeline.init(device, blib, "df_embed_quant_norm", false);
+        errdefer embed_quant_norm.deinit();
         const xs_buf = try device.buffer(plan.xsBufferBytes(), mtl.ResourceOptions.private);
         errdefer xs_buf.deinit();
         const fast = if (fast_on) try fast_hold.State.load(device) else null;
-        return .{ .fuse_pipes = fuse_pipes, .q4_pipes = q4_pipes, .xs_buf = xs_buf, .q4_8kb = q4_8kb, .fast = fast };
+        return .{ .fuse_pipes = fuse_pipes, .embed_quant_norm = embed_quant_norm, .q4_pipes = q4_pipes, .xs_buf = xs_buf, .q4_8kb = q4_8kb, .fast = fast };
     }
 
     pub fn deinit(s: *State) void {
         if (s.fast) |*fh| fh.deinit();
         s.xs_buf.deinit();
+        s.embed_quant_norm.deinit();
         if (s.q4_pipes) |qps| for (qps) |p| p.deinit();
         for (s.fuse_pipes) |p| p.deinit();
     }
@@ -325,20 +342,16 @@ pub const State = struct {
         const dyn_ref = Ref{ .buf = d.scratchBuf("dyn"), .off = 0 };
         const xc_ref = Ref{ .buf = d.scratchBuf("xc"), .off = 0 };
         d.projectDense(e, conv.proj, x_ref, dyn_ref, rows);
+        e.barrier();
         e.setPipeline(s.fp(.conv0_xsum));
         e.setBuffer(x_ref.buf, 0, 0);
         e.setBuffer(dyn_ref.buf, 0, 1);
         e.setBuffer(conv.base.buffer, conv.base.offset, 2);
-        e.setValue(plan.Conv0XsumArgs{
-            .rows = rows,
-            .width = c.hidden,
-            .block = c.block,
-            .groups = c.hidden / c.group,
-            .xs_stride = plan.xsStride(rows),
-        }, 3);
+        e.setValue(plan.Conv0XsumArgs{ .rows = rows, .width = c.hidden, .block = c.block, .groups = c.hidden / c.group, .xs_stride = plan.xsStride(rows) }, 3);
         e.setBuffer(xc_ref.buf, 0, 4);
         e.setBuffer(s.xs_buf, 0, 5);
         e.dispatchGroups(mtl.Size.of(c.hidden / plan.group_size, rows, 1), mtl.Size.of(64, 1, 1));
+        e.barrier();
     }
 
     fn conv1Norm(s: *const State, d: anytype, e: mtl.ComputeEncoder, conv_base: ck.Tensor, norm_w: ck.Tensor, rows: u32) void {
@@ -363,9 +376,19 @@ pub const State = struct {
         const xs_stride = plan.xsStride(rows);
         const ids_off = df2_plan.idsPassByteOffset(slot_base, n);
         const L0 = &d.w.layers[0];
-        if (m.embedQuant() != null) {
-            d.encodeEmbedQuant(e, ids_off, rows);
-            @TypeOf(d.*).glue(e, d.pipe(.norm), @TypeOf(d.*).NArgs{ .rows = rows, .width = c.hidden, .eps = c.eps, .add = 0 }, &.{ .{ .buf = d.scratchBuf("resid") }, .{ .buf = d.scratchBuf("yc") }, .{ .buf = L0.in_norm.buffer, .off = L0.in_norm.offset }, .{ .args = true }, .{ .buf = d.scratchBuf("x") } }, .{ rows, 1, 1 }, .{ 256, 1, 1 });
+        if (m.embedQuant()) |q| {
+            std.debug.assert(c.hidden <= 2304);
+            e.setPipeline(s.embed_quant_norm);
+            e.setBuffer(d.scratchBuf("ids"), ids_off, 0);
+            e.setBuffer(m.weights.embed.buffer, m.weights.embed.offset, 1);
+            e.setBuffer(q.aux0.buf, q.aux0.off, 2);
+            e.setBuffer(q.aux1.buf, q.aux1.off, 3);
+            e.setBuffer(m.weights.embed_norm.buffer, m.weights.embed_norm.offset, 4);
+            e.setBuffer(L0.in_norm.buffer, L0.in_norm.offset, 5);
+            e.setValue(EmbedQuantNormArgs{ .rows = rows, .width = c.hidden, .eps_emb = m.config.text.eps, .eps_norm = c.eps, .mode = q.mode, .halves = q.halves, .codebook = q.codebook, .global = q.global }, 6);
+            e.setBuffer(d.scratchBuf("resid"), 0, 7);
+            e.setBuffer(d.scratchBuf("x"), 0, 8);
+            e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
         } else if (m.embedScale()) |sc| {
             e.setPipeline(s.fp(.embed_fp8_norm));
             e.setBuffer(d.scratchBuf("ids"), ids_off, 0);
@@ -373,15 +396,7 @@ pub const State = struct {
             e.setBuffer(sc.ref.buf, sc.ref.off, 2);
             e.setBuffer(m.weights.embed_norm.buffer, m.weights.embed_norm.offset, 3);
             e.setBuffer(L0.in_norm.buffer, L0.in_norm.offset, 4);
-            e.setValue(plan.EmbedFp8NormArgs{
-                .rows = rows,
-                .width = c.hidden,
-                .eps_emb = m.config.text.eps,
-                .eps_norm = c.eps,
-                .scale_stride = sc.stride,
-                .scale_dtype = sc.dtype,
-                .scale_row_div = sc.row_div,
-            }, 5);
+            e.setValue(plan.EmbedFp8NormArgs{ .rows = rows, .width = c.hidden, .eps_emb = m.config.text.eps, .eps_norm = c.eps, .scale_stride = sc.stride, .scale_dtype = sc.dtype, .scale_row_div = sc.row_div }, 5);
             e.setBuffer(d.scratchBuf("resid"), 0, 6);
             e.setBuffer(d.scratchBuf("x"), 0, 7);
             e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
@@ -396,41 +411,54 @@ pub const State = struct {
             e.setBuffer(d.scratchBuf("x"), 0, 6);
             e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
         }
+        e.barrier();
         for (0..c.layers) |i| {
             const L = &d.w.layers[i];
-            if (i > 0) s.conv1Norm(d, e, d.w.layers[i - 1].mlp_conv.base, L.in_norm, rows);
+            if (i > 0) {
+                s.conv1Norm(d, e, d.w.layers[i - 1].mlp_conv.base, L.in_norm, rows);
+                e.barrier();
+            }
             s.conv0Xsum(d, e, L.attn_conv, rows);
             if (!s.projectSlotQ4(d, e, df2_q8.Slot.layer(i, .qkv), .{ .buf = d.scratchBuf("xc") }, .{ .buf = d.scratchBuf("qkv") }, rows)) {
                 d.projectSlotFallback(e, df2_q8.Slot.layer(i, .qkv), L.qkv, .{ .buf = d.scratchBuf("xc") }, .{ .buf = d.scratchBuf("qkv") }, rows);
             }
+            e.barrier();
             if (s.fast) |*fh| {
                 if (d.batch_attend and blocks.len > 1) {
                     fh.attendBatchFast(d, e, blocks, i, s.fp(.merge_vec_batch_xsum), s.xs_buf, xs_stride);
-                } else {
-                    for (blocks, 0..) |k, bi| fh.attendFast(d, e, k, i, bi * n, s.fp(.merge_vec_xsum), s.xs_buf, xs_stride);
+                } else for (blocks, 0..) |k, bi| {
+                    fh.attendFast(d, e, k, i, bi * n, s.fp(.merge_vec_xsum), s.xs_buf, xs_stride);
+                    if (bi + 1 < blocks.len) e.barrier();
                 }
             } else if (d.batch_attend and blocks.len > 1) {
                 d.attendBatchWithMerge(e, blocks, i, s.fp(.merge_vec_batch_xsum), s.xs_buf, xs_stride);
-            } else {
-                for (blocks, 0..) |k, bi| d.attendWithMerge(e, k, i, bi * n, s.fp(.merge_vec_xsum), s.xs_buf, xs_stride);
+            } else for (blocks, 0..) |k, bi| {
+                d.attendWithMerge(e, k, i, bi * n, s.fp(.merge_vec_xsum), s.xs_buf, xs_stride);
+                if (bi + 1 < blocks.len) e.barrier();
             }
+            e.barrier();
             if (!s.projectSlotQ4(d, e, df2_q8.Slot.layer(i, .o), .{ .buf = d.scratchBuf("attn") }, .{ .buf = d.scratchBuf("y") }, rows)) {
                 d.projectSlotFallback(e, df2_q8.Slot.layer(i, .o), L.o, .{ .buf = d.scratchBuf("attn") }, .{ .buf = d.scratchBuf("y") }, rows);
             }
+            e.barrier();
             s.conv1Norm(d, e, L.attn_conv.base, L.post_norm, rows);
+            e.barrier();
             s.conv0Xsum(d, e, L.mlp_conv, rows);
             if (!s.projectSlotQ4(d, e, df2_q8.Slot.layer(i, .gu), .{ .buf = d.scratchBuf("xc") }, .{ .buf = d.scratchBuf("gu") }, rows)) {
                 d.projectSlotFallback(e, df2_q8.Slot.layer(i, .gu), L.gu, .{ .buf = d.scratchBuf("xc") }, .{ .buf = d.scratchBuf("gu") }, rows);
             }
+            e.barrier();
             e.setPipeline(s.fp(.silu_xsum));
             e.setBuffer(d.scratchBuf("gu"), 0, 0);
             e.setValue(plan.SiluXsumArgs{ .rows = rows, .width = c.ffn, .xs_stride = xs_stride }, 1);
             e.setBuffer(d.scratchBuf("act"), 0, 2);
             e.setBuffer(s.xs_buf, 0, 3);
             e.dispatchGroups(mtl.Size.of(c.ffn / plan.group_size, rows, 1), mtl.Size.of(64, 1, 1));
+            e.barrier();
             if (!s.projectSlotQ4(d, e, df2_q8.Slot.layer(i, .down), .{ .buf = d.scratchBuf("act") }, .{ .buf = d.scratchBuf("y") }, rows)) {
                 d.projectSlotFallback(e, df2_q8.Slot.layer(i, .down), L.down, .{ .buf = d.scratchBuf("act") }, .{ .buf = d.scratchBuf("y") }, rows);
             }
+            e.barrier();
         }
         const last_base = d.w.layers[c.layers - 1].mlp_conv.base;
         var walk_slots: [8]plan.WalkSlot = undefined;
@@ -453,14 +481,7 @@ pub const State = struct {
             e.setBuffer(d.scratchBuf("resid"), 0, 3);
             e.setBuffer(d.w.norm.buffer, d.w.norm.offset, 4);
             e.setBytes(std.mem.sliceAsBytes(src_rows[0..head_rows]), 5);
-            e.setValue(plan.Conv1NormArgs{
-                .rows = head_rows,
-                .width = c.hidden,
-                .block = c.block,
-                .groups = c.hidden / c.group,
-                .eps = c.eps,
-                .xs_stride = plan.xsStride(head_rows),
-            }, 6);
+            e.setValue(plan.Conv1NormArgs{ .rows = head_rows, .width = c.hidden, .block = c.block, .groups = c.hidden / c.group, .eps = c.eps, .xs_stride = plan.xsStride(head_rows) }, 6);
             e.setBuffer(d.scratchBuf("x"), 0, 7);
             e.setBuffer(s.xs_buf, 0, 8);
             e.dispatchGroups(mtl.Size.of(head_rows, 1, 1), mtl.Size.of(256, 1, 1));
@@ -474,18 +495,12 @@ pub const State = struct {
             e.setBuffer(last_base.buffer, last_base.offset, 2);
             e.setBuffer(d.scratchBuf("resid"), 0, 3);
             e.setBuffer(d.w.norm.buffer, d.w.norm.offset, 4);
-            e.setValue(plan.Conv1NormArgs{
-                .rows = rows,
-                .width = c.hidden,
-                .block = c.block,
-                .groups = c.hidden / c.group,
-                .eps = c.eps,
-                .xs_stride = xs_stride,
-            }, 5);
+            e.setValue(plan.Conv1NormArgs{ .rows = rows, .width = c.hidden, .block = c.block, .groups = c.hidden / c.group, .eps = c.eps, .xs_stride = xs_stride }, 5);
             e.setBuffer(d.scratchBuf("x"), 0, 6);
             e.setBuffer(s.xs_buf, 0, 7);
             e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
         }
+        e.barrier();
         const x_ref = Ref{ .buf = d.scratchBuf("x") };
         const logits_ref = Ref{ .buf = d.scratchBuf("logits") };
         const head_stride: ?u32 = if (d.q8_head) |*qh| blk: {
@@ -494,8 +509,9 @@ pub const State = struct {
             }
             break :blk null;
         } else null;
+        // No barrier between Q4Head and hproj: both read x/xs_buf and write disjoint logits vs hid.
         const hproj_ok = s.projectSlotQ4(d, e, df2_q8.Slot.hproj, x_ref, .{ .buf = d.scratchBuf("hid") }, head_rows);
-        d.finishHeadTop(e, head_rows, head_stride, hproj_ok);
+        d.finishHeadTopConcurrent(e, head_rows, head_stride, hproj_ok);
         var any_sampled = false;
         for (blocks) |k| if (k.sampling != null) {
             any_sampled = true;
@@ -508,35 +524,9 @@ pub const State = struct {
                 if (k.sampling) |samp| {
                     const rule = samp.gpuRule();
                     const halves = rule.seedHalves();
-                    sample_slots[bi] = .{
-                        .row_base = ws.row_base,
-                        .slots = ws.slots,
-                        .seq_off = ws.seq_off,
-                        .pos0 = @intCast(k.anchor + 1),
-                        .seed_lo = halves[0],
-                        .seed_hi = halves[1],
-                        .top_k = rule.top_k,
-                        .flags = 1,
-                        .inv_t = rule.inv_t,
-                        .top_p = rule.top_p,
-                        .min_log = rule.min_log,
-                        .alpha = d.gumbel_alpha,
-                    };
+                    sample_slots[bi] = .{ .row_base = ws.row_base, .slots = ws.slots, .seq_off = ws.seq_off, .pos0 = @intCast(k.anchor + 1), .seed_lo = halves[0], .seed_hi = halves[1], .top_k = rule.top_k, .flags = 1, .inv_t = rule.inv_t, .top_p = rule.top_p, .min_log = rule.min_log, .alpha = d.gumbel_alpha };
                 } else {
-                    sample_slots[bi] = .{
-                        .row_base = ws.row_base,
-                        .slots = ws.slots,
-                        .seq_off = ws.seq_off,
-                        .pos0 = @intCast(k.anchor + 1),
-                        .seed_lo = 0,
-                        .seed_hi = 0,
-                        .top_k = 0,
-                        .flags = 0,
-                        .inv_t = 1.0,
-                        .top_p = 1.0,
-                        .min_log = -std.math.inf(f32),
-                        .alpha = d.gumbel_alpha,
-                    };
+                    sample_slots[bi] = .{ .row_base = ws.row_base, .slots = ws.slots, .seq_off = ws.seq_off, .pos0 = @intCast(k.anchor + 1), .seed_lo = 0, .seed_hi = 0, .top_k = 0, .flags = 0, .inv_t = 1.0, .top_p = 1.0, .min_log = -std.math.inf(f32), .alpha = d.gumbel_alpha };
                 }
             }
             if (d.w.cb_mode != 0) {
@@ -571,7 +561,10 @@ pub const State = struct {
             if (k.tree) any_tree = true;
             edge_slots[bi] = .{ .row_base = walk_slots[bi].row_base, .slots = if (k.tree) walk_slots[bi].slots else 0, .seq_off = walk_slots[bi].seq_off };
         }
-        if (any_tree) d.encodeEdges(e, edge_slots[0..blocks.len], any_sampled);
+        if (any_tree) {
+            e.barrier();
+            d.encodeEdges(e, edge_slots[0..blocks.len], any_sampled);
+        }
     }
 };
 
@@ -583,4 +576,8 @@ pub fn AbsorbItem(comptime DrafterPtr: type) type {
         pos0: u64,
         rows: u32,
     };
+}
+
+comptime {
+    if (@sizeOf(EmbedQuantNormArgs) != 32) @compileError("EmbedQuantNormArgs ABI drift");
 }

@@ -27,6 +27,7 @@ var my_rank: usize = 0;
 var peer_digest: [max_lines][32]u8 = undefined; // each line's ready record: its rank's checkpoint digest
 var peer_rank: [max_lines]u32 = undefined;
 var wakes = std.atomic.Value(u32).init(0); // wake records this rank's line carried (another rank's)
+var unknown_kinds = std.atomic.Value(u64).init(0); // unknown record kinds already logged: bit k for kind k, bit 63 for 63 and up
 var slept: u32 = 0; // the wakes this rank's sleeps took
 var watch_io: std.Io = undefined; // the watchers' futex wakes
 var id_bytes: [id_len]u8 = undefined; // rank 0's NCCL id as this rank's line carried it
@@ -226,7 +227,13 @@ fn watch(fd: posix.socket_t, line: usize) void {
             takePart(&r);
             continue;
         }
-        if (r.kind == error_kind and !ending.load(.acquire)) {
+        if (r.kind != error_kind) { // not a record this build sends: say so once a kind, and keep the line
+            const bit = @as(u64, 1) << @intCast(@min(r.kind, 63));
+            if (unknown_kinds.fetchOr(bit, .monotonic) & bit == 0)
+                std.log.warn("rank {d}: liveness records of unknown kind {d} (from rank {d}) are ignored", .{ my_rank, r.kind, r.rank });
+            continue;
+        }
+        if (!ending.load(.acquire)) {
             const text = std.mem.sliceTo(&r.text, 0);
             std.log.err("rank {d}: rank {d} stopped ({s}); this rank stops too", .{ my_rank, r.rank, text });
             stop();

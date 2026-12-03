@@ -142,6 +142,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
+| `/v1/imprint/handover`, `/export`, `/import` | Hand a conversation's prompt state to another server ([handover](handover.md)) |
 
 On MLX, a completions body containing a nonempty `messages` list uses chat handling. CUDA completions
 take a string `prompt` (`add_special_tokens`, default false) or a list of token IDs, run as given.
@@ -918,8 +919,7 @@ prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a short foreground request 0.3 s into
 a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s without the priority and 0.04 s alone
 (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving one request at a time, finish a
-background prompt's prefill once it has started. Two-rank engines serving one request at a time
-only order the queue.
+background prompt's prefill once it has started. Two-rank engines serving one request at a time only order the queue.
 
 ## Messages and tools
 
@@ -2005,7 +2005,7 @@ request loads it).
 Who may flush is decided as for [cancelling a request](#cancel-a-request). With API keys it is an admin route: a full
 or `[admin]` key may flush from any address, a scoped key gets 403 `insufficient_scope` and a missing key 401. Without
 keys only a caller whose socket is on the loopback address (127.0.0.0/8 or ::1) may flush, and only when the request
-carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`.
+carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`. Without keys the routes that wipe or rewrite stored state follow the same rule: DELETE `/v1/imprint`, DELETE `/v1/slide/graph`, `/v1/slide/facts` and `/v1/slide/fact/ID`, POST `/v1/slide/consolidate`, DELETE `/v1/recall`, and DELETE `/v1/voices/NAME` under `--manage-voices`; with keys they keep their scope rules. DELETE `/v1/responses/ID` deletes a client's own stored response and is not one of them.
 
 ## The Responses API
 

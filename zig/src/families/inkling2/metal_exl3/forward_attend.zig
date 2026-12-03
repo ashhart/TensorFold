@@ -31,6 +31,14 @@ fn a(x_: Ref) attention.Ref {
     return .{ .buf = x_.buf, .off = x_.off };
 }
 
+fn encodeDeqWoIfReady(m: *const Model, e: mtl.ComputeEncoder, w: *const model_file.LayerWeights, layer: usize, rows: usize) bool {
+    const sc = m.weights.attn_scales[layer][5] orelse return false;
+    const fp = &(m.fp8 orelse return false);
+    if (!fp.use_nax) return false;
+    const pf = &(fp.prefill orelse return false);
+    return pf.encodeDeqChecked(e, w.attn.wo, sc, rows);
+}
+
 /// One stream's rows of a visit's attention.
 const Attend = struct {
     cache: *state.Cache,
@@ -56,7 +64,7 @@ fn slotBatch(batch: []const Attend, s: *state.Scratch, out_slots: *[ap.max_slots
     return .{
         .base = b,
         .rr = .{ .rows = @intCast(batch_rows), .heads = 24, .kv_heads = 8, .last_pos = last_pos, .streams = @intCast(batch.len) },
-        .meta = .{ .pos = a(at(s.pos, b * 4)), .seg_of = a(at(s.seg_of, b * 4)), .segs = a(at(s.segs, 0)) },
+        .meta = .{ .pos = a(at(s.pos, s.posOff() + b * 4)), .seg_of = a(at(s.seg_of, s.segOfOff() + b * 4)), .segs = a(at(s.segs, s.segsOff())) },
         .len = batch.len,
     };
 }
@@ -84,7 +92,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
                 .pos = a(.{ .buf = mref.buf, .off = mref.off + @offsetOf(Meta, "pos") }),
                 .seg_of = a(.{ .buf = mref.buf, .off = mref.off + @offsetOf(Meta, "seg_of") }),
                 .segs = a(.{ .buf = mref.buf, .off = mref.off + @offsetOf(Meta, "seg") }),
-            } else .{ .pos = a(at(s.pos, base * 4)), .seg_of = a(at(s.seg_of, base * 4)), .segs = a(at(s.segs, si * @sizeOf(ap.Seg))) },
+            } else .{ .pos = a(at(s.pos, s.posOff() + base * 4)), .seg_of = a(at(s.seg_of, s.segOfOff() + base * 4)), .segs = a(at(s.segs, s.segsOff() + si * @sizeOf(ap.Seg))) },
             .kv = .{ .k = a(cache.keys(slot)), .v = a(cache.values(slot)) },
         };
         base += seg.rows;
@@ -96,7 +104,9 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
     const single_wide = all.len == 1 and base > state.window_rows and all[0].cache.pending == null;
     const stride = s.attn_stride;
     const slots_cap = @as(usize, s.rows) * 24 * stride * ap.subs;
-    if (m.fuse_rel_prep) {
+    const use_otf_rel = all.len == 1 and !conv.hasTree(segments) and m.attention.prompt_nax != null and total > state.batch_rows;
+    if (m.fuse_rel_prep and !use_otf_rel) {
+        if (s.rel_tab_bytes < total * 24 * ap.extent * 2) return error.Inkling2ScratchRows;
         attention.relTableFromRaw(
             &m.attention,
             e,
@@ -136,6 +146,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
         }
         e.barrier();
         if (!m.fuse_rel_prep) {
+            if (s.rel_tab_bytes < total * 24 * ap.extent * 2) return error.Inkling2ScratchRows;
             attention.relTable(&m.attention, e, all_rr, a(at(s.rel_prep, 0)), a(r(w.attn.rel_projection)), a(at(s.rel_tab, 0)));
             e.barrier();
         }
@@ -170,7 +181,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
             .kv_heads = it.rr.kv_heads,
             .ring = it.layer.ring,
             .global = @intFromBool(it.layer.tau),
-            .write_rel = @intFromBool(!m.fuse_rel_prep),
+            .write_rel = @intFromBool(!m.fuse_rel_prep or use_otf_rel),
             .p0 = 0,
             .persist_lo = 0,
             .swa_stride = 0,
@@ -198,7 +209,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
             e,
             all_rr,
             all[0].layer.tau,
-            !m.fuse_rel_prep,
+            !m.fuse_rel_prep or use_otf_rel,
             prep,
             a(segs_ref),
             .{ a(r(w.attn.k_conv.static)), a(r(w.attn.v_conv.static)) },
@@ -245,7 +256,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
                 bc.* = .{ .k = it.kv.k, .v = it.kv.v, .row0 = @intCast(it.base), .n = @intCast(it.rows), .p0 = @intCast(conv.segPos(seg)), .ring = it.layer.ring };
             }
             const raw_refs = [4]attention.Ref{ a(at(s.q_raw, 0)), a(at(s.k_conv, 0)), a(at(s.v_conv, 0)), a(at(s.rel_raw, 0)) };
-            try attention.prepBatched(&m.attention, e, all_rr, all[0].layer.tau, m.fuse_rel_prep, prep, a(at(s.pos, 0)), caches[0..all.len], raw_refs, .{ a(r(w.attn.q_scale)), a(r(w.attn.rel_scale)) }, a(at(s.q_prep, 0)), a(at(s.rel_prep, 0)));
+            try attention.prepBatched(&m.attention, e, all_rr, all[0].layer.tau, m.fuse_rel_prep, prep, a(at(s.pos, s.posOff())), caches[0..all.len], raw_refs, .{ a(r(w.attn.q_scale)), a(r(w.attn.rel_scale)) }, a(at(s.q_prep, 0)), a(at(s.rel_prep, 0)));
         } else {
             var bi: usize = 0;
             while (bi < all.len) : (bi += ap.max_slots) {
@@ -257,7 +268,8 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
         }
     }
     e.barrier();
-    if (!m.fuse_rel_prep) {
+    if (!m.fuse_rel_prep and !use_otf_rel) {
+        if (s.rel_tab_bytes < total * 24 * ap.extent * 2) return error.Inkling2ScratchRows;
         attention.relTable(&m.attention, e, all_rr, a(at(s.rel_prep, 0)), a(r(w.attn.rel_projection)), a(at(s.rel_tab, 0)));
         e.barrier();
     }
@@ -266,9 +278,40 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
         const b = it.base;
         const slots = slots_cap;
         if (commit_kv_after_prep) conv.commitConvHistKv(m, e, s, it.cache, v, b, it.rows);
+        if (use_otf_rel) {
+            const pn = &m.attention.prompt_nax.?;
+            const q_ref = a(at(s.q_prep, b * state.query_width * 2));
+            const rel_prep_ref = a(at(s.rel_prep, b * state.rel_width * 2));
+            const rel_proj_ref = a(r(w.attn.rel_projection));
+            const part_o_ref = a(at(s.part_o, b * 24 * @as(usize, stride) * ap.head_dim * 4));
+            const part_ml_ref = a(at(s.part_ml, b * 24 * @as(usize, stride) * 8));
+            const sink_ref = a(at(s.sink, b * 24 * 2));
+            const gate_ref = a(at(s.gate, b * state.query_width * 2));
+            const att_ref = a(at(s.att, b * state.query_width * 2));
+            const deq_wo_done = encodeDeqWoIfReady(m, e, w, v.layer, total);
+            if (it.layer.window > 0) {
+                pn.encodeSlidingOtf(e, it.rr, it.layer, it.meta, q_ref, it.kv, rel_prep_ref, rel_proj_ref, sink_ref, gate_ref, att_ref);
+            } else {
+                const need = ap.slotsFor(it.layer, @as(usize, it.rr.last_pos) + 1);
+                if (need > stride) return error.Inkling2Partials;
+                if (need == 1) {
+                    pn.encodeGlobalDirectOtf(e, it.rr, it.layer, stride, it.meta, q_ref, it.kv, rel_prep_ref, rel_proj_ref, sink_ref, gate_ref, att_ref, part_o_ref);
+                } else {
+                    pn.encodeGlobalChunkOtf(e, it.rr, it.layer, stride, need, it.meta, q_ref, it.kv, rel_prep_ref, rel_proj_ref, part_o_ref, part_ml_ref);
+                    e.barrier();
+                    e.setPipeline(m.attention.merge);
+                    for ([_]attention.Ref{ part_o_ref, part_ml_ref, sink_ref, gate_ref, it.meta.pos, att_ref }, 0..) |ref, slot_idx| e.setBuffer(ref.buf, ref.off, slot_idx);
+                    e.setValue(ap.MergeArgs{ .heads = it.rr.heads, .window = 0, .chunk = it.layer.chunk, .c0 = 0, .chunks = stride, .subs = 1, .chunk_max = 0 }, 6);
+                    e.dispatchGroups(mtl.Size.of(it.rr.rows * it.rr.heads, 1, 1), mtl.Size.of(ap.merge_threads, 1, 1));
+                }
+            }
+            e.barrier();
+            return deq_wo_done;
+        }
         try attention.attend(&m.attention, e, it.rr, it.layer, stride, slots, it.meta, a(at(s.q_prep, b * state.query_width * 2)), it.kv, a(at(s.rel_tab, b * 24 * ap.extent * 2)), a(at(s.part_o, b * 24 * @as(usize, stride) * ap.head_dim * 4)), a(at(s.part_ml, b * 24 * @as(usize, stride) * 8)), a(at(s.sink, b * 24 * 2)), a(at(s.gate, b * state.query_width * 2)), a(at(s.att, b * state.query_width * 2)));
+        const deq_wo_done = encodeDeqWoIfReady(m, e, w, v.layer, total);
         e.barrier();
-        return false;
+        return deq_wo_done;
     }
     var batched_done = false;
     if (m.attention.attn_gqa3 and all.len <= ap.max_batched_segments) {
@@ -280,11 +323,11 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
             caches[si] = .{ .k = it.kv.k, .v = it.kv.v, .row0 = @intCast(it.base), .n = @intCast(it.rows), .p0 = @intCast(p0), .ring = it.layer.ring };
         }
         if (ap.planBatched(specs[0..all.len], 24, 8, stride, 0)) |batch| {
-            if (try attention.attendBatchedDirect(&m.attention, e, batch, 24, 8, stride, a(at(s.pos, 0)), caches[0..all.len], a(at(s.q_prep, 0)), a(at(s.rel_tab, 0)), a(at(s.sink, 0)), a(at(s.gate, 0)), a(at(s.att, 0)))) {
+            if (try attention.attendBatchedDirect(&m.attention, e, batch, 24, 8, stride, a(at(s.pos, s.posOff())), caches[0..all.len], a(at(s.q_prep, 0)), a(at(s.rel_tab, 0)), a(at(s.sink, 0)), a(at(s.gate, 0)), a(at(s.att, 0)))) {
                 e.barrier();
                 return false;
             }
-            try attention.partialsBatched(&m.attention, e, batch, 24, 8, stride, a(at(s.pos, 0)), caches[0..all.len], a(at(s.q_prep, 0)), a(at(s.rel_tab, 0)), a(at(s.part_o, 0)), a(at(s.part_ml, 0)));
+            try attention.partialsBatched(&m.attention, e, batch, 24, 8, stride, a(at(s.pos, s.posOff())), caches[0..all.len], a(at(s.q_prep, 0)), a(at(s.rel_tab, 0)), a(at(s.part_o, 0)), a(at(s.part_ml, 0)));
             batched_done = true;
         }
     }
@@ -304,7 +347,7 @@ pub fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
         break;
     };
     if (same_chunk) {
-        const m_merge = attention.RowMeta{ .pos = a(at(s.pos, 0)), .seg_of = a(at(s.seg_of, 0)), .segs = a(at(s.segs, 0)) };
+        const m_merge = attention.RowMeta{ .pos = a(at(s.pos, s.posOff())), .seg_of = a(at(s.seg_of, s.segOfOff())), .segs = a(at(s.segs, s.segsOff())) };
         const merge_layer = if (all[0].layer.window == 0) ap.Layer{ .window = 0, .ring = all[0].layer.ring, .chunk = 0, .tau = true } else all[0].layer;
         try attention.merge(&m.attention, e, all_rr, merge_layer, stride, 0, m_merge, a(at(s.part_o, 0)), a(at(s.part_ml, 0)), a(at(s.sink, 0)), a(at(s.gate, 0)), a(at(s.att, 0)));
     } else {

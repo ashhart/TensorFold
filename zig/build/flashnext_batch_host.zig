@@ -1,6 +1,8 @@
 //! Source and lane regressions with a recording Metal boundary, no shader compiler or GPU work.
 const std = @import("std");
 pub fn tests(b: *std.Build, all: *std.Build.Step) void {
+    const sync_root = b.createModule(.{ .root_source_file = b.path("zig/flashnext_tp_sync_test.zig"), .target = b.graph.host });
+    b.step("test-flashnext-tp-sync-host", "CPU/shared-event producer, peer, timeout and ownership controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sync_root })).step);
     const admission = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/flashnext_load_admission_cases.zig"), .target = b.graph.host, .link_libc = true }) }));
     b.step("test-flashnext-load-admission", "CPU-only Flash Next runtime quantization admission").dependOn(&admission.step);
     all.dependOn(&admission.step);
@@ -27,8 +29,11 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = empty });
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
     const fabric = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = b.graph.host, .link_libc = true });
+    sync_root.addImport("fabric", fabric);
     fabric.addImport("verbs", @import("tp.zig").verbsModule(b, b.graph.host, .debug));
     const root = b.createModule(.{ .root_source_file = b.path("zig/flashnext_batch_tests.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .debug) } } });
+    const pair = b.createModule(.{ .root_source_file = b.path("zig/pair_failure_tests.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric } } });
+    b.step("test-pair-failure-host", "Quarantined waits and idle peer loss through the recording fabric").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair, .filters = &.{ "pair failure:", "completed words", "failure and shutdown" } })).step);
     const fsr_owner = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"FSR native"} }));
     b.step("test-flashnext-single-session-host", "Single-slot backend admission and owned-snapshot restoration without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Flash Next constraint:"} })).step);
     b.step("test-flashnext-fsr-owner-host", "Actual FSR route/demand/forecast and failure ownership with a recording device").dependOn(&fsr_owner.step);

@@ -1,0 +1,49 @@
+//! The real rowdot dispatcher on a recording driver: thresholds, independent base alignment, geometry and ABI.
+const std = @import("std");
+const cuda = @import("cuda");
+const ops = @import("ops.zig");
+
+const Fake = struct {
+    var function: usize = 0;
+    var grid: [3]u32 = undefined;
+    var block: [3]u32 = undefined;
+    var args: [7]u64 = undefined;
+    fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, shared: c_uint, stream: cuda.abi.Stream, params: ?[*]?*anyopaque, extra: ?[*]?*anyopaque) callconv(.c) i32 {
+        _ = shared;
+        _ = stream;
+        _ = extra;
+        function = @intFromPtr(f);
+        grid = .{ gx, gy, gz };
+        block = .{ bx, by, bz };
+        for (0..7) |i| args[i] = if (i < 3) @as(*align(1) const u64, @ptrCast(params.?[i])).* else @as(*align(1) const u32, @ptrCast(params.?[i])).*;
+        return 0;
+    }
+};
+
+test "rowdot dispatch keeps decode and unsupported staging shapes on their original kernels" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Fake.launch;
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var k: ops.Kernels = undefined;
+    k.rowdot = .{ .d = &d, .handle = @ptrFromInt(11) };
+    k.rowdot_tiles = .{ .d = &d, .handle = @ptrFromInt(12) };
+    k.rowdot_tiles_bf16 = .{ .d = &d, .handle = @ptrFromInt(13) };
+    k.rowdot_tiles_bf16_reference = .{ .d = &d, .handle = @ptrFromInt(14) };
+    const Case = struct { rows: usize, outs: usize = 384, cols: usize = 2304, x: u64 = 0x1000, w: u64 = 0x2000, bf16: bool = true, symbol: usize };
+    const cases = [_]Case{
+        .{ .rows = 1, .symbol = 11 },                 .{ .rows = 16, .symbol = 11 },                .{ .rows = 128, .symbol = 11 },
+        .{ .rows = 129, .symbol = 13 },               .{ .rows = 2048, .symbol = 13 },              .{ .rows = 159, .outs = 33, .cols = 256, .symbol = 13 },
+        .{ .rows = 129, .outs = 31, .symbol = 11 },   .{ .rows = 129, .outs = 32, .symbol = 13 },   .{ .rows = 129, .cols = 127, .symbol = 11 },
+        .{ .rows = 129, .cols = 129, .symbol = 11 },  .{ .rows = 129, .x = 0x1002, .symbol = 11 },  .{ .rows = 129, .w = 0x2002, .symbol = 11 },
+        .{ .rows = 32, .bf16 = false, .symbol = 12 }, .{ .rows = 31, .bf16 = false, .symbol = 11 },
+    };
+    for (cases) |c| for ([_]bool{ false, true }) |sigmoid| {
+        try ops.rowdot(&k, stream, c.x, c.w, 0x3000, c.rows, c.outs, c.cols, c.bf16, sigmoid);
+        try std.testing.expectEqual(c.symbol, Fake.function);
+        try std.testing.expectEqual([3]u32{ 256, 1, 1 }, Fake.block);
+        try std.testing.expectEqualSlices(u64, &.{ c.x, c.w, 0x3000 }, Fake.args[0..3]);
+        const tiled = c.symbol != 11;
+        try std.testing.expectEqual([3]u32{ @intCast(if (tiled) (c.rows + 31) / 32 else c.rows), @intCast((c.outs + (if (tiled) @as(usize, 15) else 7)) / (if (tiled) @as(usize, 16) else 8)), 1 }, Fake.grid);
+        if (tiled) try std.testing.expectEqualSlices(u64, &.{ c.rows, c.outs, c.cols, @intFromBool(sigmoid) }, Fake.args[3..7]) else try std.testing.expectEqualSlices(u64, &.{ c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, Fake.args[3..7]);
+    };
+}
