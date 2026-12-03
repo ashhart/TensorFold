@@ -514,6 +514,9 @@ test "config.json malformed shapes refuse or tolerate instead of panicking" {
         "{\"model_type\":\"qwen3\",\"num_hidden_layers\":0,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000}",
         "{\"model_type\":\"qwen3\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":0,\"vocab_size\":1000}",
         "{\"model_type\":\"qwen3\",\"num_hidden_layers\":2,\"hidden_size\":0.5,\"num_attention_heads\":4,\"vocab_size\":1000}",
+        // Gemma 3/4 sliding-window pattern of zero would be a modulo by zero.
+        "{\"model_type\":\"gemma3\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"sliding_window_pattern\":0}",
+        "{\"model_type\":\"gemma4\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"sliding_window_pattern\":0}",
         // Shared-expert default product that overflows usize.
         "{\"model_type\":\"qwen3_moe\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"intermediate_size\":9223372036854775807,\"n_shared_experts\":9223372036854775807}",
     };
