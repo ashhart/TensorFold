@@ -1769,6 +1769,23 @@ others refuse them at startup. Without either flag nothing changes, and the rout
 same bytes. That comparison writer retains blocking I/O; the bounded disk wait uses the threaded writer.
 `TF_IMPRINT_VERIFY=1` reads threaded writes back against their owned staging before publication.
 
+Opt-in write cadence (`TF_IMPRINT_MIN_TOKENS`, `TF_IMPRINT_MIN_NEW_TOKENS`, `TF_IMPRINT_MIN_TURNS`, each a strict `u32`
+defaulting to `0`) reduces intermediate SSD writes across multi-turn conversations. When all three are unset or `0`,
+cadence is bypassed completely and queue behavior, counters, spills, and on-disk `.st`/`.blk` files remain
+byte-identical. With `TF_IMPRINT_MIN_TOKENS` set, kept states whose position `at` is below the floor stay RAM-only (no
+disk write, no `skipped` count, and not flushed on drain or spill). With `TF_IMPRINT_MIN_NEW_TOKENS` or
+`TF_IMPRINT_MIN_TURNS` set, a conversation with no persisted, queued, or in-flight prefix (including any persisted
+shared system-prompt cut) queues a seed write immediately once `at >= TF_IMPRINT_MIN_TOKENS` (written behind under
+`--learn-conversations`, or at eviction or shutdown under `--spill-gib` alone); subsequent turns stay deferred in
+RAM until either threshold is reached (multiple marks from one request pass and its post-reply warm pass count as one
+turn, tracked independently across up to 4,096 active or forking chains; evicting an older inactive fork resets its turn count on the next keep). Without `--spill-gib`, deferred entries evicted from RAM are dropped unwritten;
+with `--spill-gib`, uncovered deferred entries above the floor spill on eviction. On a clean shutdown (`drain`),
+eligible maximal deferred tips over the prefix partial order (preserving equal-length sibling forks) are flushed
+through the existing admission, budget, staging, and stop-deadline paths; on transient-row families (`GLM-5.3-Flash`),
+deferred entries whose rows were overwritten before drain are skipped without suppressing valid shorter tips. Enabling
+cadence trades intermediate durability for lower write amplification: a crash, failed write, failed drain, or stop
+deadline may resume an older persisted prefix after restart, while every state that does restore remains bit-identical.
+
 On CUDA, Nemotron, the Qwen3.5 hybrids, Flash Next, Gemma 4, Dory and Spark2.5 take `--spill-gib` and
 `--checkpoint-slots` with the same store and cap as a Mac. At an eviction the engine thread stages a copy of the state
 into host memory, waiting for the GPU work that produced it, then releases its RAM entry and goes on; the I/O thread

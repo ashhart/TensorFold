@@ -36,4 +36,8 @@ test {
     _ = @import("rows_restore_burst_test.zig");
     _ = @import("rows_image_note_test.zig");
     _ = @import("rows_tier_test.zig");
+    _ = @import("rows_cadence_test.zig");
+    _ = @import("rows_cadence_floor_test.zig");
+    _ = @import("rows_cadence_audit_test.zig");
+    _ = @import("rows_cadence_slice_test.zig");
 }

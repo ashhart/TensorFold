@@ -38,13 +38,18 @@ pub fn imageNoted(s: *const pc.Store, tokens: []const u32) bool {
 }
 
 pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
+    queuedGen(r, e, starts, 0);
+}
+
+/// Queue a newly kept entry under request generation `request_gen`; transient families stage only admitted keeps.
+pub fn queuedGen(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64) void {
     if (r.stopped) return;
     if (e.image_frame != 0 or e.images.len != 0 or !@import("cache_images.zig").diskSafe(e.tokens)) {
         if (!e.image_noted) pc.note("imprint: {d} tokens kept RAM-only (ImageConversation); image states are not written to disk", .{e.at});
         e.image_noted = true;
         return;
     }
-    sync.queued(r, e, starts);
+    if (sync.queuedGen(r, e, starts, request_gen) == .held) return;
     if (r.img.transient) |mutable| if (mutable(r.family.ptr, e.saved)) preserve(r, e, true);
 }
 
@@ -96,6 +101,7 @@ pub fn evicted(r: *Rows, e: *pc.Entry) void {
         return;
     };
     if (r.spill == .off) return;
+    if (r.cadence.policy.enabled()) r.cadence.promoteForSpill(r, e);
     preserve(r, e, false);
 }
 
@@ -170,6 +176,7 @@ pub fn stop(r: *Rows, deadline: i128) void {
     if (r.fetch) |f| f.stopAt(deadline);
     if (r.stopped) return;
     r.stopped = true;
+    r.cadence.clearDeferred(r.gpa);
     fence(r);
     if (r.worker) |w| {
         var jobs: [io.max_jobs]?*io.Job = undefined;
@@ -200,23 +207,40 @@ pub fn drain(r: *Rows, deadline: i128) usize {
         }
         r.flush_clock = r.clock;
     }
-    if (r.sync_writes) return sync.drain(r, deadline);
-    while (pending(r) and nowNs() < deadline) {
-        if (r.sliced.active != null) {
-            if (!stepBudget(r, @min(slice.idle_slice_ns, @max(0, deadline - nowNs())))) io.nap();
-            continue;
+    if (r.sync_writes) {
+        var left: usize = 0;
+        var pass: u8 = 0;
+        while (pass < 2) : (pass += 1) {
+            if (r.cadence.policy.enabled() and !r.stopped) r.cadence.flushTips(r);
+            left = sync.drain(r, deadline);
+            if (left > 0 or !r.cadence.policy.enabled() or r.stopped or r.cadence.deferred.items.len == 0 or nowNs() >= deadline) break;
         }
-        if (r.flush_clock != null) {
-            reap(r);
-            if (nowNs() >= deadline) break;
-            if (r.worker) |w| if (w.pending() > 0) {
-                io.nap();
-                continue;
-            };
-        }
-        if (!stepBudget(r, @min(slice.idle_slice_ns, @max(0, deadline - nowNs())))) io.nap();
+        return left;
     }
-    reap(r);
+    var pass: u8 = 0;
+    while (pass < 2) : (pass += 1) {
+        if (r.cadence.policy.enabled() and !r.stopped) {
+            reap(r);
+            r.cadence.flushTips(r);
+        }
+        while (pending(r) and nowNs() < deadline) {
+            if (r.sliced.active != null) {
+                if (!stepBudget(r, @min(slice.idle_slice_ns, @max(0, deadline - nowNs())))) io.nap();
+                continue;
+            }
+            if (r.flush_clock != null) {
+                reap(r);
+                if (nowNs() >= deadline) break;
+                if (r.worker) |w| if (w.pending() > 0) {
+                    io.nap();
+                    continue;
+                };
+            }
+            if (!stepBudget(r, @min(slice.idle_slice_ns, @max(0, deadline - nowNs())))) io.nap();
+        }
+        reap(r);
+        if (pending(r) or !r.cadence.policy.enabled() or r.stopped or r.cadence.deferred.items.len == 0 or nowNs() >= deadline) break;
+    }
     const left = r.queue.items.len + (if (r.worker) |w| w.pending() else @as(usize, 0));
     stop(r, deadline);
     if (left > 0) pc.note("imprint: the stop's deadline passed with {d} kept states unwritten", .{left});
