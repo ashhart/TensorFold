@@ -213,3 +213,8 @@ test "hex round trip, and a bad spelling is null" {
     try std.testing.expect(parseHex(Token, h[0..10]) == null);
     try std.testing.expect(parseHex(Id, "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz") == null);
 }
+
+/// --handover's bundles need POSIX symlink refusal, no-follow opens and owner-only modes: Windows refuses it by name.
+pub fn platform() error{HandoverPlatform}!void {
+    if (@import("builtin").os.tag == .windows) return error.HandoverPlatform;
+}

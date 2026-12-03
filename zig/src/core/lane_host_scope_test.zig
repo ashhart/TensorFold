@@ -332,6 +332,7 @@ test "a shorter RAM state of the same prompt is never a fallback when the handed
 }
 
 test "a shorter RAM state of the same prompt is never a fallback when the handed-over bundle fails to read" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = std.testing.io;
@@ -465,6 +466,7 @@ test "a handover of a prompt holding a decoded reply is keyed as the host's look
 }
 
 test "an import after a swap of a bundle file never loads the swapped bytes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = std.testing.io;

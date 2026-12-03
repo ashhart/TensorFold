@@ -20,3 +20,13 @@ test "--handover: needs the disk cache, default off, advertised" {
     try cli.capabilities(&output.writer, .{ .version = "test" });
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"--handover\": {}") != null);
 }
+
+test "--handover: Windows refuses it at startup by name, as the page disk tier is refused there" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    try std.testing.expectError(error.HandoverPlatform, @import("handover.zig").platform());
+}
+
+test "--handover: POSIX hosts keep it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    try @import("handover.zig").platform();
+}
