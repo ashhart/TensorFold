@@ -1,14 +1,16 @@
 //! DeepSeek-V4.1's MoE route under the contract: the top-k of sqrt(softplus(logit)) + bias, weights scaled by 1.5.
 const std = @import("std");
 const mtl = @import("metal");
+const tf = @import("tensorfold");
 const contract = @import("contract");
 const c = contract.spec;
 const g = contract.gates;
 const rig_ = @import("rig.zig");
 const sources = @import("kernel_sources");
 
-/// A registration: the variant, its planted fault, `plan`: tf_dsv41_route_gate_plan on given logits (k 0, 12 groups).
-pub const Variant = struct { kind: Kind = .backbone, ctl: u8 = 0, plan: bool = false };
+/// A registration: the variant, its planted fault, `plan`: gate_plan (1024t or 256t) on given logits (k 0).
+pub const Plan = enum { none, g1024, g256 };
+pub const Variant = struct { kind: Kind = .backbone, ctl: u8 = 0, plan: Plan = .none };
 
 pub const Kind = enum { backbone, drafter };
 
@@ -46,7 +48,15 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
         .out = .f32,
         .nan = .{ .stated = "a NaN logit or bias is never picked; a +inf logit is picked at a NaN weight and its row's other weights 0" },
         .tiles = .{ .{ .size = 8, .step = 1, .min = 1 }, .{}, .{} },
-        .served = if (v.plan) &.{
+        .served = if (v.plan == .g256) &.{
+            .{ .rows = 4, .n = 384, .k = 6 },
+            .{ .rows = 1, .n = 384, .k = 6 },
+            .{ .rows = 2, .n = 384, .k = 6 },
+            .{ .rows = 6, .n = 384, .k = 6 },
+            .{ .rows = 16, .n = 384, .k = 6 },
+            .{ .rows = 24, .n = 384, .k = 6 },
+            .{ .rows = 64, .n = 384, .k = 6 },
+        } else if (v.plan == .g1024) &.{
             .{ .rows = 4, .n = 384, .k = 6 },
             .{ .rows = 1, .n = 384, .k = 6 },
             .{ .rows = 6, .n = 384, .k = 6 },
@@ -109,10 +119,15 @@ pub const Route = struct {
         const k = picks(v.kind);
         const src = try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n#define TF_CTL {d}\n{s}", .{ e, k, v.ctl, sources.dsv41.route });
         defer a.free(src);
+        const fn_name = switch (v.plan) {
+            .none => "tf_dsv41_route_select",
+            .g1024 => "tf_dsv41_route_gate_plan",
+            .g256 => "tf_dsv41_route_gate_plan_256",
+        };
         return .{
             .a = a,
             .rig = .{ .a = a, .device = device, .queue = queue },
-            .pipe = try rig_.pipeline(device, src, if (v.plan) "tf_dsv41_route_gate_plan" else "tf_dsv41_route_select"),
+            .pipe = try rig_.pipeline(device, src, fn_name),
             .v = v,
             .name = name,
             .e = e,
@@ -216,7 +231,7 @@ pub const Route = struct {
         t.image_r = try t.rig.input(t.image);
         t.picks = try t.rig.scratch(t.count() * 4);
         t.weights = try t.rig.output(t.count() * 4);
-        if (t.v.plan) {
+        if (t.v.plan != .none) {
             for (&t.plan, [4]usize{ 12 * t.count(), 4, 4 * t.count(), 4 * t.count() }) |*r, n| r.* = try t.rig.scratch(n);
             const zero: [16]u8 = @splat(0);
             t.sync = try t.rig.input(&zero); // the count of groups done: zero again after every launch
@@ -239,13 +254,17 @@ pub const Route = struct {
         }, 4);
         p.e.setBuffer(t.picks.buf, t.picks.off, 5);
         p.e.setBuffer(t.weights.buf, t.weights.off, 6);
-        if (t.v.plan) {
+        if (t.v.plan != .none) {
             for (t.plan, 7..) |r, i| p.e.setBuffer(r.buf, r.off, i);
             p.e.setBuffer(t.x.buf, t.x.off, 11);
             p.e.setBuffer(t.x.buf, t.x.off, 12);
             p.e.setValue([2]u32{ 0, @intCast(t.shape.rows) }, 13);
             p.e.setBuffer(t.sync.buf, t.sync.off, 14);
-            p.e.dispatchGroups(mtl.Size.of((t.e + 31) / 32, 1, 1), mtl.Size.of(1024, 1, 1));
+            if (t.v.plan == .g256) {
+                p.e.dispatchGroups(mtl.Size.of((t.e + 7) / 8, 1, 1), mtl.Size.of(256, 1, 1));
+            } else {
+                p.e.dispatchGroups(mtl.Size.of((t.e + 31) / 32, 1, 1), mtl.Size.of(1024, 1, 1));
+            }
         } else p.e.dispatchGroups(mtl.Size.of(t.shape.rows, 1, 1), mtl.Size.of(32, 1, 1));
         try t.rig.finish(p);
         const picked = t.rig.bytes(t.picks, t.count() * 4);
@@ -416,3 +435,150 @@ pub const Route = struct {
         return null;
     }
 };
+
+fn refOf(r: rig_.Ref) tf.dsv41_metal.glue_tmp.Ref {
+    return .{ .buf = r.buf, .off = r.off };
+}
+
+fn checkPlan(picks_b: []const u8, slots_b: []const u8, nslots_b: []const u8, pairs_b: []const u8, where_b: []const u8, np: usize, e: u32) bool {
+    const nslots = std.mem.readInt(u32, nslots_b[0..4], .little);
+    var total: u32 = 0;
+    var prev_e: i64 = -1;
+    for (0..nslots) |s| {
+        const ex = std.mem.readInt(u32, slots_b[s * 12 ..][0..4], .little);
+        const start = std.mem.readInt(u32, slots_b[s * 12 + 4 ..][0..4], .little);
+        const cnt = std.mem.readInt(u32, slots_b[s * 12 + 8 ..][0..4], .little);
+        if (ex >= e or @as(i64, ex) <= prev_e or start != total or cnt == 0) return false;
+        prev_e = ex;
+        for (start..start + cnt) |pos| {
+            const p = std.mem.readInt(u32, pairs_b[pos * 4 ..][0..4], .little);
+            if (p >= np) return false;
+            const pid = std.mem.readInt(i32, picks_b[p * 4 ..][0..4], .little);
+            const wh = std.mem.readInt(u32, where_b[p * 4 ..][0..4], .little);
+            if (pid != @as(i32, @intCast(ex)) or wh != pos) return false;
+        }
+        total += cnt;
+    }
+    return total == np;
+}
+
+/// Bit-equality of gate_plan_256 vs gate_plan (R <= 16) and route_select + gate_plan logits (R <= 64); optional timing.
+pub fn equality(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, io: std.Io, seed: u64, time: bool) !usize {
+    const e: u32 = 384;
+    const topk: u32 = 6;
+    const k_dim: u32 = 5120;
+    const max_r: usize = 64;
+    const src = try std.fmt.allocPrint(a, "#define TF_DSV41_E {d}\n#define TF_DSV41_TOPK {d}\n{s}", .{ e, topk, sources.dsv41.route });
+    defer a.free(src);
+    const p1024 = try rig_.pipeline(device, src, "tf_dsv41_route_gate_plan");
+    defer p1024.deinit();
+    const p256 = try rig_.pipeline(device, src, "tf_dsv41_route_gate_plan_256");
+    defer p256.deinit();
+    const psel = try rig_.pipeline(device, src, "tf_dsv41_route_select");
+    defer psel.deinit();
+    var rig: rig_.Rig = .{ .a = a, .device = device, .queue = queue };
+    defer rig.deinit();
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rng = prng.random();
+    const x_h = try a.alloc(u16, max_r * k_dim);
+    defer a.free(x_h);
+    const gw_h = try a.alloc(u16, e * k_dim);
+    defer a.free(gw_h);
+    for (x_h) |*v| v.* = c.toBf16((rng.float(f32) - 0.5) * 0.25);
+    for (gw_h) |*v| v.* = c.toBf16((rng.float(f32) - 0.5) * 0.25);
+    var bias: [e]f32 = undefined;
+    var bias_vl: [e]f32 = undefined;
+    var image: [max_r]u8 = undefined;
+    for (&bias) |*v| v.* = rng.float(f32) - 0.5;
+    for (&bias_vl) |*v| v.* = rng.float(f32) - 0.5;
+    for (&image, 0..) |*v, i| v.* = @intCast(i % 2);
+    const x_r = try rig.input(std.mem.sliceAsBytes(x_h));
+    const gw_r = try rig.input(std.mem.sliceAsBytes(gw_h));
+    const bias_r = try rig.input(std.mem.sliceAsBytes(&bias));
+    const bias_vl_r = try rig.input(std.mem.sliceAsBytes(&bias_vl));
+    const image_r = try rig.input(&image);
+    const zero: [16]u8 = @splat(0);
+    const sync_r = try rig.input(&zero);
+    const l1 = try rig.scratch(max_r * e * 4);
+    const l2 = try rig.scratch(max_r * e * 4);
+    const pk1 = try rig.scratch(max_r * topk * 4);
+    const pk2 = try rig.scratch(max_r * topk * 4);
+    const wt1 = try rig.scratch(max_r * topk * 4);
+    const wt2 = try rig.scratch(max_r * topk * 4);
+    const pl_sz = [4]usize{ 12 * max_r * topk, 4, 4 * max_r * topk, 4 * max_r * topk };
+    var pl1: [4]rig_.Ref = undefined;
+    var pl2: [4]rig_.Ref = undefined;
+    for (&pl1, &pl2, pl_sz) |*r1, *r2, n| {
+        r1.* = try rig.scratch(n);
+        r2.* = try rig.scratch(n);
+    }
+    const g1 = tf.dsv41_metal.glue_tmp;
+    const rt1: g1.Route = .{ .logits = refOf(l1), .bias = refOf(bias_r), .bias_vl = refOf(bias_vl_r), .image = refOf(image_r), .picks = refOf(pk1), .weights = refOf(wt1) };
+    const rt2: g1.Route = .{ .logits = refOf(l2), .bias = refOf(bias_r), .bias_vl = refOf(bias_vl_r), .image = refOf(image_r), .picks = refOf(pk2), .weights = refOf(wt2) };
+    const rpl1 = [4]g1.Ref{ refOf(pl1[0]), refOf(pl1[1]), refOf(pl1[2]), refOf(pl1[3]) };
+    const rpl2 = [4]g1.Ref{ refOf(pl2[0]), refOf(pl2[1]), refOf(pl2[2]), refOf(pl2[3]) };
+    var bad: usize = 0;
+    const rows_list = [_]u32{ 1, 2, 4, 6, 16, 24, 64 };
+    for (rows_list) |rows| {
+        const p = rig.begin();
+        g1.gatePlan(p1024, p.e, rt1, rpl1, refOf(x_r), refOf(gw_r), refOf(sync_r), rows, k_dim, e, topk, scale);
+        p.e.barrier();
+        g1.gatePlan256(p256, p.e, rt2, rpl2, refOf(x_r), refOf(gw_r), refOf(sync_r), rows, k_dim, e, topk, scale);
+        if (rows > 16) {
+            p.e.barrier();
+            g1.route(psel, p.e, rt1, rows, topk, scale);
+        }
+        try rig.finish(p);
+        const lb = @as(usize, rows) * e * 4;
+        const pb = @as(usize, rows) * topk * 4;
+        if (!std.mem.eql(u8, rig.bytes(l1, lb), rig.bytes(l2, lb))) {
+            bad += 1;
+            std.debug.print("FAIL dsv41 route gate_plan_256 R={d}: logits differ from gate_plan\n", .{rows});
+        }
+        if (!std.mem.eql(u8, rig.bytes(pk1, pb), rig.bytes(pk2, pb)) or !std.mem.eql(u8, rig.bytes(wt1, pb), rig.bytes(wt2, pb))) {
+            bad += 1;
+            std.debug.print("FAIL dsv41 route gate_plan_256 R={d}: picks or weights differ\n", .{rows});
+        }
+        if (rows <= 16) {
+            const ns1 = std.mem.readInt(u32, rig.bytes(pl1[1], 4)[0..4], .little);
+            const ns2 = std.mem.readInt(u32, rig.bytes(pl2[1], 4)[0..4], .little);
+            if (ns1 != ns2 or !std.mem.eql(u8, rig.bytes(pl1[0], ns1 * 12), rig.bytes(pl2[0], ns2 * 12))) {
+                bad += 1;
+                std.debug.print("FAIL dsv41 route gate_plan_256 R={d}: slots differ from gate_plan\n", .{rows});
+            }
+        }
+        if (!checkPlan(rig.bytes(pk2, pb), rig.bytes(pl2[0], 12 * rows * topk), rig.bytes(pl2[1], 4), rig.bytes(pl2[2], pb), rig.bytes(pl2[3], pb), rows * topk, e)) {
+            bad += 1;
+            std.debug.print("FAIL dsv41 route gate_plan_256 R={d}: invalid plan bijection\n", .{rows});
+        }
+    }
+    const word = if (bad == 0) "PASS" else "FAIL";
+    std.debug.print("{s} equality metal dsv41 route gate_plan_256: {d} row counts (1..64) 0-ULP bit-equal, {d} differ\n", .{ word, rows_list.len, bad });
+    if (time) {
+        const copies: usize = 32;
+        var gws: [copies]rig_.Ref = undefined;
+        for (&gws) |*gw_slot| gw_slot.* = try rig.input(std.mem.sliceAsBytes(gw_h));
+        for ([_]u32{ 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64 }) |rows| {
+            var res: [4]f64 = undefined;
+            for ([_]bool{ false, true }, 0..) |use256, idx| for ([_]bool{ false, true }, 0..) |is_cold, ci| {
+                var samples: [9]f64 = undefined;
+                const n_it: usize = if (is_cold) copies else 64;
+                for (&samples) |*out| {
+                    const t0 = std.Io.Clock.awake.now(io);
+                    const pass = rig.begin();
+                    for (0..n_it) |it| {
+                        const gw_ref = refOf(if (is_cold) gws[it] else gw_r);
+                        if (use256) g1.gatePlan256(p256, pass.e, rt2, rpl2, refOf(x_r), gw_ref, refOf(sync_r), rows, k_dim, e, topk, scale) else g1.gatePlan(p1024, pass.e, rt1, rpl1, refOf(x_r), gw_ref, refOf(sync_r), rows, k_dim, e, topk, scale);
+                        pass.e.barrier();
+                    }
+                    try rig.finish(pass);
+                    out.* = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1000.0 / @as(f64, @floatFromInt(n_it));
+                }
+                std.mem.sort(f64, &samples, {}, std.sort.asc(f64));
+                res[ci * 2 + idx] = samples[samples.len / 2];
+            };
+            std.debug.print("TIME dsv41 route R={d:>2}: warm 1024={d:.2} vs 256={d:.2} ({d:.2}x) | cold 1024={d:.2} vs 256={d:.2} ({d:.2}x)\n", .{ rows, res[0], res[1], res[0] / res[1], res[2], res[3], res[2] / res[3] });
+        }
+    }
+    return bad;
+}
