@@ -200,3 +200,12 @@ test "remote prefix: raw and chat replies, whole and streamed, say once how anot
         try std.testing.expectEqual(@as(usize, 1), finishes);
     };
 }
+
+test "remote prefix exact mode survives absent runtime diagnostics" {
+    var reply: @import("chat.zig").Reply = undefined;
+    reply.remote_prefix = true;
+    reply.runtime = .null;
+    try std.testing.expectEqualStrings("remote_prefix", reply.exactMode());
+    reply.remote_prefix = false;
+    try std.testing.expectEqualStrings("exact", reply.exactMode());
+}

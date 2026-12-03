@@ -95,6 +95,9 @@ pub const Sink = struct {
 };
 
 pub const Reply = struct {
+    /// Provenance stays independent of optional runtime diagnostics.
+    remote_prefix: bool = false,
+
     content: []const u8,
     stop_sequence: ?[]const u8,
     reasoning: ?[]const u8,
@@ -131,6 +134,10 @@ pub const Reply = struct {
     reasoning_recovered: bool = false, // ended at its end token in an unclosed think block: content repeats it
     execution_witness: ?Value = null, // the reply binding, when the request asked (witness_reply.zig)
     structured: bool = false, // its request carried a grammar ("strict" tools, response_format, guided_*)
+
+    pub fn exactMode(reply: *const Reply) []const u8 {
+        return if (reply.remote_prefix) "remote_prefix" else "exact";
+    }
 };
 
 pub const Failure = error{ Refused, Cancelled, Failed, OutOfMemory };
