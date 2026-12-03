@@ -7,6 +7,7 @@ const hs = @import("fabric").hybrid_state;
 
 const help =
     \\tf-qwen27-import MODEL IDS.json export AT OUT: this Mac's state after AT tokens, in hybrid_state's order, to OUT
+    \\tf-qwen27-import MODEL IDS.json census FILE OUT.json: fresh vs imported state by section and position
     \\tf-qwen27-import MODEL IDS.json import FILE exact|close: FILE restored, the rest prefilled, logits against fresh
     \\tf-qwen27-import MODEL IDS.json link FILE exact|close: as import, FILE served and pulled over the fake MKVH link
     \\tf-qwen27-import MODEL IDS.json remote URL,LINK exact|close: as import, the GB10 server's export pulled over LINK
@@ -18,7 +19,7 @@ const help =
     \\                (DIR "-": the Mac-alone half only, a production control for another method's prompts)
 ;
 
-fn read(a: std.mem.Allocator, r: *const q.decode_round.Runner, st: *q.snapshot.State) ![]u8 {
+pub fn read(a: std.mem.Allocator, r: *const q.decode_round.Runner, st: *q.snapshot.State) ![]u8 {
     try st.landed(); // a save's blit is not waited for: it lands before the copy reads it
     const buffer = try r.model.device.buffer(st.bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
     defer buffer.deinit();
@@ -443,6 +444,7 @@ pub fn main(init: std.process.Init) !void {
     const h = try host.open(init.gpa, init.io, args[1], .{ .context = @intCast(ids.len + reply + 64), .streams = 1, .cache_gib = 0 }, a, &why);
     defer host.close(h);
     for (ids) |id| if (id >= h.model.config.vocab) return error.BadToken;
+    if (std.mem.eql(u8, args[3], "census")) return @import("import_census.zig").run(a, init.io, &h.runner, ids, args[4], args[5]);
     if (std.mem.eql(u8, args[3], "export")) {
         const at = try std.fmt.parseInt(u32, args[4], 10);
         if (at == 0 or at >= ids.len) return error.MarkOutOfRange;
