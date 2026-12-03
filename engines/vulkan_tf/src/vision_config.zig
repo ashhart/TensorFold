@@ -117,7 +117,7 @@ pub const VisionConfig = struct {
 fn getUsize(obj: std.json.ObjectMap, key: []const u8, default: usize) usize {
     const v = obj.get(key) orelse return default;
     return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else default,
+        .integer => |i| std.math.cast(usize, i) orelse default,
         .float => |f| if (f >= 0 and f < 1.8446744073709552e19) @intFromFloat(f) else default,
         else => default,
     };
