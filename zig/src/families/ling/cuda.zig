@@ -103,3 +103,13 @@ test "per-layer limits on the MoE layers: routed 10 from 65, shared 10 from 64, 
         try std.testing.expectEqual(@as(f32, 0), l.dense);
     }
 }
+
+test "tf_ling_pattn's contract record takes the shared bytes and opt-in the prompt launch asks for" {
+    const expanded = @import("block_mla_prompt.zig");
+    for (@import("core").contract.registry.all_cuda) |r| if (std.mem.eql(u8, r.launch.symbol, "tf_ling_pattn")) {
+        try std.testing.expectEqual(expanded.smem, r.launch.dynamic);
+        try std.testing.expect(r.launch.opt_in);
+        return;
+    };
+    return error.MissingRecord;
+}
