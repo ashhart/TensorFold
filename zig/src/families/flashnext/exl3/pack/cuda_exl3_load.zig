@@ -200,8 +200,9 @@ pub fn mat(store: *Store, prefix: []const u8) !Mat {
     const halves = t.dim(2) / 8;
     // the mul1 half steps are odd halves; 2..16 halves (1 to 8 bits) are what the kernels instantiate
     if (halves < 2 or halves > 16) return error.UnsupportedExl3Width;
-    const k = t.dim(0) * 16;
-    const n = t.dim(1) * 16;
+    // checked: an empty trellis header passes at any size ([2^60 + 8, 0, 32] holds no bytes; its K wraps to 128)
+    const k = std.math.mul(usize, t.dim(0), 16) catch return error.Exl3ShapeOverflow;
+    const n = std.math.mul(usize, t.dim(1), 16) catch return error.Exl3ShapeOverflow;
     if (k % 128 != 0 or n % 128 != 0) return error.UnexpectedTensor;
     const marker = store.hold(try std.fmt.bufPrint(&buf, "{s}.mul1", .{prefix})) catch return error.NotExl3Mul1;
     if (marker.dtype != .i32 or marker.bytes.len != 4 or std.mem.readInt(u32, marker.bytes[0..4], .little) != mul1_magic) return error.NotExl3Mul1;
@@ -288,7 +289,9 @@ fn wrap(gpa: std.mem.Allocator, d: *cuda.Driver, store: *Store, prefix: []const 
             const dense_name = try std.fmt.bufPrint(&nb, "{s}{s}", .{ prefix, names[j] });
             if (has(store, dense_name)) break;
             const t = try store.tensor(try std.fmt.bufPrint(&nb, "{s}{s}.weight", .{ prefix, names[j] }));
-            if (t.dtype != .bf16 or t.rank != 2 or t.dim(1) != k or t.bytes.len != t.dim(0) * k * 2) return error.UnexpectedTensor;
+            if (t.dtype != .bf16 or t.rank != 2 or t.dim(1) != k) return error.UnexpectedTensor;
+            const want = std.math.mul(usize, t.dim(0), k * 2) catch return error.Exl3ShapeOverflow;
+            if (t.bytes.len != want) return error.UnexpectedTensor;
             try bytes.appendSlice(gpa, t.bytes);
             rows += t.dim(0);
         }
@@ -529,4 +532,42 @@ pub fn experts(gpa: std.mem.Allocator, d: *cuda.Driver, store: *Store, mlp: []co
 
 test "exl3: the mul1 marker value is format.py's" {
     try std.testing.expectEqual(@as(u32, 0x83DCD12D), mul1_magic);
+}
+
+/// A header-only pack: `prefix`.trellis empty at `shape`, its mul1 marker, fp16 suh of 128 and svh of 0, one shard.
+fn wideTrellis(comptime shape: []const u8) !void {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const header = "{\"p.trellis\":{\"dtype\":\"I16\",\"shape\":" ++ shape ++ ",\"data_offsets\":[0,0]}," ++
+        "\"p.mul1\":{\"dtype\":\"I32\",\"shape\":[1],\"data_offsets\":[0,4]}," ++
+        "\"p.suh\":{\"dtype\":\"F16\",\"shape\":[128],\"data_offsets\":[4,260]},\"p.svh\":{\"dtype\":\"F16\",\"shape\":[0],\"data_offsets\":[260,260]}}";
+    var bytes: [8 + header.len + 260]u8 = @splat(0);
+    std.mem.writeInt(u64, bytes[0..8], header.len, .little);
+    @memcpy(bytes[8..][0..header.len], header);
+    std.mem.writeInt(u32, bytes[8 + header.len ..][0..4], mul1_magic, .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "s.safetensors", .data = &bytes });
+    const map = "{\"weight_map\":{\"p.trellis\":\"s.safetensors\",\"p.mul1\":\"s.safetensors\",\"p.suh\":\"s.safetensors\",\"p.svh\":\"s.safetensors\"}}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = map });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    var store = try Store.open(a, io, dir);
+    defer store.deinit();
+    try std.testing.expectError(error.Exl3ShapeOverflow, mat(&store, "p"));
+}
+
+fn wideK() !void {
+    try wideTrellis("[1152921504606846984,0,32]"); // K = 16 x (2^60 + 8) wraps to 128, a multiple of 128
+}
+
+fn wideN() !void {
+    try wideTrellis("[0,1152921504606846984,32]");
+}
+
+// In a child: if mat's `dim * 16` were unchecked, a safe build panics and only this test fails
+test "exl3: a header-only trellis whose K or N passes 2^64 is refused by name, not loaded at the wrapped size" {
+    const isolate = @import("sys").isolate;
+    try std.testing.expectEqual(isolate.Outcome.passed, try isolate.run(wideK, .{}));
+    try std.testing.expectEqual(isolate.Outcome.passed, try isolate.run(wideN, .{}));
 }
