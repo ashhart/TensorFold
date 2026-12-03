@@ -139,7 +139,7 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     for (windows, out, b.round.?.firsts) |w, o, first| {
         const rows = w.rows();
         const pens = w.stream.penalties.active();
-        if (w.stream.sampling != null or w.masks.len > 0 or pens) try b.draw(w.stream, first, rows, w.positions, o.sampled, w.masks, pens) else try b.picked(first, rows, o.sampled);
+        if (w.stream.sampling != null or w.masks.len > 0 or pens) try b.drawVerify(w.stream, first, rows, w.positions, o.sampled, w.masks, pens) else try b.picked(first, rows, o.sampled);
         @memcpy(o.drafts, b.ids[first + 1 ..][0 .. rows - 1]);
     }
     trace_complete = true;

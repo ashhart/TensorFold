@@ -269,7 +269,6 @@ pub const Metal = struct {
         if (s.sampling != null or masks.len > 0 or pens) {
             const metric = mtl.pass_metrics.phase(.sampling);
             defer metric.end();
-            if (masks.len == 0 and !pens and try b.exactRows(s, first, rows, positions, out)) return;
             const words: [*]const u16 = @ptrCast(@alignCast(logits.buffer.contents() + logits.offset));
             // each row's whole-row draw at its own position, the window's rows on threads
             return @import("qwen27_draws.zig").each(Rows{ .gpa = b.gpa, .words = words + first * vocab, .vocab = vocab, .width = width, .sampling = s.sampling, .positions = positions, .out = out, .masks = masks, .pens = if (pens) .{ .ctx = &b.pens, .apply = lowerRow } else null, .row0 = first }, rows);
@@ -312,11 +311,23 @@ pub const Metal = struct {
         if (q.decode_round.gpuFailed(cb, "a draw")) return error.DrawGpuFailure;
     }
 
-    /// Sampled rows' exact GPU candidates, each finished by the host keyed draw (a flagged row by the whole-row draw).
-    fn exactRows(b: *Metal, s: *const lanes.Stream, first: usize, rows: usize, positions: []const u64, out: []u32) !bool {
+    /// A drafted verify window (drafts after its pending row) takes exact GPU candidates where eligible, else `draw`.
+    pub fn drawVerify(b: *Metal, s: *const lanes.Stream, first: usize, rows: usize, positions: []const u64, out: []u32, masks: []const u32, pens: bool) !void {
+        if (rows < 2 or masks.len != 0 or pens or !b.exactEligible(s, rows)) return b.draw(s, first, rows, positions, out, masks, pens);
+        const metric = mtl.pass_metrics.phase(.sampling);
+        defer metric.end();
+        try b.exactRows(s.sampling.?, first, rows, positions, out);
+    }
+
+    /// Unmasked keyed top-k from 1 to the kernel's most, without grammar or logprobs, in rows the buffer holds.
+    fn exactEligible(b: *const Metal, s: *const lanes.Stream, rows: usize) bool {
         const sampling = s.sampling orelse return false;
         if (s.grammar != null or s.logprobs != null or sampling.temperature <= 0 or sampling.top_k == 0 or sampling.top_k > q.exact_draw.max_k) return false;
-        if (rows == 0 or rows > b.exact.capacity) return false;
+        return rows > 0 and rows <= b.exact.capacity;
+    }
+
+    /// Eligible rows' exact GPU candidates, each finished by the host keyed draw (a flagged row by the whole-row draw).
+    fn exactRows(b: *Metal, sampling: lanes.Sampling, first: usize, rows: usize, positions: []const u64, out: []u32) !void {
         const logits = b.runner.model.frame.get(.logits);
         const vocab: u32 = @intCast(b.runner.model.config.vocab);
         var ks: [64]u32 = undefined;
@@ -341,7 +352,6 @@ pub const Metal = struct {
             }
             done += n;
         }
-        return true;
     }
 
     /// The tokens argmaxRows picked for rows [first, first + rows).
