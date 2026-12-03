@@ -38,7 +38,7 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
         const eq_u32 = eq_w.asSlice(u32);
         if (eq_s.?.rank == 0) return error.ShapeMismatch;
         const eq_groups = eq_s.?.shape[eq_s.?.rank - 1];
-        if (eq_groups == 0 or eq_groups > qk_nope) return error.ShapeMismatch;
+        if (eq_groups == 0 or eq_groups > qk_nope or qk_nope % eq_groups != 0) return error.ShapeMismatch;
         const eq_gs = qk_nope / eq_groups;
         const eq_words = eq_w.bytes.len / (nh * kv_lora * 4);
         const eq_bits = (eq_words * 32) / qk_nope;
@@ -71,7 +71,7 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
         const uo_u32 = uo_w.asSlice(u32);
         if (uo_s.?.rank == 0) return error.ShapeMismatch;
         const uo_groups = uo_s.?.shape[uo_s.?.rank - 1];
-        if (uo_groups == 0 or uo_groups > kv_lora) return error.ShapeMismatch;
+        if (uo_groups == 0 or uo_groups > kv_lora or kv_lora % uo_groups != 0) return error.ShapeMismatch;
         const uo_gs = kv_lora / uo_groups;
         const uo_words = uo_w.bytes.len / (nh * v_dim * 4);
         const uo_bits = (uo_words * 32) / kv_lora;
