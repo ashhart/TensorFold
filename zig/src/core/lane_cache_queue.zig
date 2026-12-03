@@ -5,12 +5,18 @@ const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 
 const reserve = @import("prompt_cache_reserve.zig");
+/// Under test: this many of the next protection copies fail as an allocation would (lane_cache_lookup_fail_test.zig).
+pub var fail_snapshots: if (@import("builtin").is_test) u32 else void = if (@import("builtin").is_test) 0 else {};
 const Snapshot = struct {
     entries: std.ArrayList(*const pc.Entry) = .empty,
     promised: reserve.Room = .{},
     replacement: ?u32 = null,
 
     fn init(h: *LaneHost, current: *Job, replacement: ?u32) !Snapshot {
+        if (@import("builtin").is_test and fail_snapshots > 0) { // a test's injected copy failure
+            fail_snapshots -= 1;
+            return error.OutOfMemory;
+        }
         var out: Snapshot = .{ .replacement = replacement };
         errdefer out.entries.deinit(h.gpa);
         h.lock();
