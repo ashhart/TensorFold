@@ -142,10 +142,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
-| `POST /v1/imprint/handover` | Make a handover scope; the token is shown once ([handover](#conversation-handover)) |
-| `POST /v1/imprint/export` | Write this scope's prompt state to a bundle |
-| `POST /v1/imprint/import` | Read a bundle into a scope (owner-only files, copied once) |
-| `DELETE /v1/imprint/handover` | Forget this scope, its store and its bundle |
+| `/v1/imprint/handover`, `/export`, `/import` | Hand a conversation's prompt state to another server ([handover](handover.md)) |
 
 On MLX, a completions body containing a nonempty `messages` list uses chat handling. CUDA completions
 take a string `prompt` (`add_special_tokens`, default false) or a list of token IDs, run as given.
@@ -922,8 +919,7 @@ prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a short foreground request 0.3 s into
 a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s without the priority and 0.04 s alone
 (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving one request at a time, finish a
-background prompt's prefill once it has started. Two-rank engines serving one request at a time
-only order the queue.
+background prompt's prefill once it has started. Two-rank engines serving one request at a time only order the queue.
 
 ## Messages and tools
 
@@ -1808,55 +1804,6 @@ their owner only (0700) hold files readable by their owner only (0600). They con
 prompt states (attention keys and values, recurrent and convolution states), never text, and nothing in them leaves the
 machine. Token ids decode back to the conversation's text with the model's tokenizer, so treat the folder as you treat
 the conversations. `DELETE /v1/imprint` clears one model's states; deleting the folder while no server runs clears all.
-
-## Conversation handover
-
-A server started with `--handover` and `--prompt-cache-disk DIR` (or `--learn-conversations`) can hand a conversation's
-prompt state from one process to another. `--handover` is off unless given, and is refused at startup unless the disk
-cache is also given. A server that already uses the disk cache and is started without `--handover` answers the four
-routes below with 404 `{"error": {"message": "unknown path ..."}}`, the same body as any other unrecognised route.
-Chat completions that omit `handover` keep their usual tokens and time to first token. A `handover` field on a chat
-body is read only when `--handover` is on.
-
-`POST /v1/imprint/handover` makes a scope. The body may be empty. The reply is `object: "imprint.handover"`, a 32-hex
-`id`, a 64-hex `token` shown this once (the server keeps only its SHA-256), and `expires_in_seconds` (24 hours). A
-later chat, export, import or delete names that pair as `"handover": {"id", "token"}`.
-
-`POST /v1/imprint/export` takes a chat body plus `handover`. It writes the longest kept state for that prompt into
-`<learn-dir>/handovers/<id>` and answers `object: "imprint.export"`, `id`, `tokens` and `identity`.
-
-`POST /v1/imprint/import` takes a chat body plus `handover`. The handovers root is opened with no-follow, must be this
-uid with no group or world write, and must not be a symlink; the bundle's id directory, store directory and each file
-must be this uid with no group or world bits, and none of them may be a symlink. Listed store files are hashed while
-copied into a private 0700 tree created relative to that root handle; the store then opens only that copy. A 2.00 GiB
-state hashed while copied in 7.6 s, with 2.00 GiB peak extra disk, removed when the import ends. The reply is
-`object: "imprint.import"`, `id` and `loaded_tokens`. A bundle is single use: a successful import removes it, so a
-third session imports the second session's own export.
-
-`DELETE /v1/imprint/handover` with `{"id", "token"}` forgets the scope, its store and its bundle and answers
-`object: "imprint.handover.deleted"`.
-
-A chat completion with `"handover": {"id", "token"}` runs in that scope's private store. When the handed-over state
-fails to read, the import answers 422 `handover_corrupt`; when it fails to restore, the chat answers 409
-`handover_not_loaded` before any token. After either, every chat in that handover answers 409 `handover_not_loaded`,
-and a shorter state of the same prompt kept in RAM, in the scope or in the shared cache, never stands in. An import
-whose bundle is missing (404) or whose token is not the bundle's (403) leaves the id unknown on that server.
-
-When `--handover` is on and the engine keeps no prompt states, or keeps them without handover scopes, the four routes
-answer 501 `handover_unsupported`.
-
-| Status | Code | When |
-| --- | --- | --- |
-| 404 | `handover_not_found` | no scope for this id |
-| 403 | `handover_denied` | token mismatch, expired, or the id is taken with another token |
-| 409 | `handover_foreign_build` | the bundle was made by another build or model |
-| 409 | `handover_not_loaded` | a chat in a handover whose state failed to read or restore |
-| 422 | `handover_corrupt` | the bundle failed its check, or its state is not a prefix of this prompt |
-| 404 | `handover_no_state` | this scope holds no state for this prompt |
-| 503 | `handover_no_room` | no room for another scope or state |
-| 503 | `handover_unanswered` | the engine did not answer in time |
-| 501 | `handover_unsupported` | this engine keeps no prompt states it can hand over |
-| 400 | `handover_required` | export or import omitted `handover` |
 
 ## Health
 
