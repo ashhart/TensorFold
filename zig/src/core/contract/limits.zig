@@ -64,6 +64,8 @@ pub const CudaLaunch = struct {
     cluster: u32 = 1,
     opt_in: bool = false,
     min_sm: u32 = 0,
+    /// When nonzero, launched only on this compute capability (e.g. 110 for AGX Thor kernels).
+    only_sm: u32 = 0,
 };
 
 /// What the compiler made of one kernel for one SM (registers, static shared bytes, __launch_bounds__ threads).

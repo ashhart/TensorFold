@@ -87,7 +87,8 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     }
     errdefer if (own.vision) |v| v.deinit();
     // the pass's scratch for a full chunk, once for the engine (every prompt, window, round and head pass)
-    _ = try own.engine.reserve(@max(@min(o.context, own.engine.chunk), if (o.slide) @as(usize, @import("cuda_train.zig").pack_rows) else 0));
+    const pass_s = try own.engine.reserve(@max(@min(o.context, own.engine.chunk), if (o.slide) @as(usize, @import("cuda_train.zig").pack_rows) else 0));
+    try @import("cuda_thor_touch.zig").touch(driver, own.stream, pass_s.bufs.items, pass_s.inv);
     // the MTP head unless --no-drafts (TF_FLASHNEXT_DRAFTS and _CONFIDENCE: the chain's rule, 6 and -0.4)
     if (o.drafts and (o.tp == 1 or o.rank == 0)) {
         own.head = try mtp.Head.init(gpa, io, driver, &own.stream, dir, e.widths);

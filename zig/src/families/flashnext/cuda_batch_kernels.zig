@@ -8,6 +8,7 @@ const qmm_smem = state.qmm_smem;
 const chain_tpr_smem = state.chain_tpr_smem;
 const gdn_fused_smem = state.gdn_fused_smem;
 const Heads = @import("cuda_heads.zig").Heads;
+const thor_select = @import("cuda_thor_select.zig");
 
 /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
 pub const Gdn = struct {
@@ -108,6 +109,8 @@ pub const Kernels = struct {
     /// Each sparse row's top blocks (attention._select / _select_tiles), native.
     select: cuda.Function,
     select_lanes: cuda.Function,
+    /// AGX Thor (default on cc 11.0; TF_THOR_SELECT=0 keeps fn_qsa_select): bit-exact radix select.
+    thor_select: ?thor_select.ThorSelect = null,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -118,6 +121,7 @@ pub const Kernels = struct {
         k.tfq3 = null;
         k.tfq5 = null;
         k.expert_tile = null;
+        k.thor_select = null;
         k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
         errdefer k.qmm.unload();
         k.experts = try cuda.Module.load(d, cuda.kernels.experts);
@@ -159,6 +163,8 @@ pub const Kernels = struct {
         k.lanes_chain = try k.batch.function("fn_gdn_lanes_chain");
         k.lanes_shift = try k.batch.function("fn_gdn_lanes_shift");
         k.late_roll = try k.batch.function("fn_late_roll");
+        k.thor_select = try thor_select.ThorSelect.load(d);
+        if (k.thor_select != null) std.log.info("prompt QSA selection: thor radix select from {d} rows (cc 11.0 default; {s}=0 keeps fn_qsa_select)", .{ thor_select.min_rows, thor_select.env });
         return k;
     }
 
@@ -196,6 +202,7 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.thor_select) |*t| t.unload();
         if (k.tfq5) |*t| t.unload();
         if (k.tfq3) |*t| t.unload();
         if (k.expert_tile) |*tile| tile.unload();

@@ -491,6 +491,8 @@ test {
     _ = @import("cuda_head.zig");
     _ = @import("cuda_heads.zig");
     _ = @import("cuda_batch_kernels.zig");
+    _ = @import("cuda_thor_select.zig");
+    _ = @import("cuda_thor_touch.zig");
     _ = @import("cuda_mtp_draft.zig");
     _ = fn_back;
     _ = pocket;

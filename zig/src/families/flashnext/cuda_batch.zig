@@ -424,7 +424,7 @@ pub fn Pass(comptime Tri: type) type {
                     a.add(cint(idw));
                     a.add(cint(top));
                     a.add(cint(ratio));
-                    try cuda.launch.launch(self.k.select, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, self.stream, &a);
+                    if (self.k.thor_select != null and n >= @import("cuda_thor_select.zig").min_rows) try self.k.thor_select.?.run(self.stream, &a, m, @min(nb, ends / ratio)) else try cuda.launch.launch(self.k.select, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, self.stream, &a);
                     if (!fused) {
                         const chunks = cdiv(@min(ends, wt.dense_keys), 512);
                         try self.tri.attnChunks(at.q + r0 * qr, kc, vc, pos, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, m, h, chunks, true, pg);

@@ -517,6 +517,7 @@ pub const Ngram = struct {
     };
 
     pub const warmAhead = @import("cuda_ple_ahead.zig").warm;
+    pub const warmAsync = @import("cuda_ple_ahead.zig").warmAsync;
 
     /// `embedding` for each token after `history` (moved past the chunk) into out and xs, read by up to 128 threads.
     pub fn rows(g: *const Ngram, history: []i64, tokens: []const u32, out: []u16, xs: []f32) !void {

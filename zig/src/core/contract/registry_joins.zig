@@ -13,6 +13,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("act_situ_records.zig").cuda ++
     @import("row_cuda_records.zig").cuda ++
     @import("flashnext_tile_records.zig").cuda ++
+    @import("thor_records.zig").cuda ++
     @import("window_rows_records.zig").cuda ++
     @import("modelopt_lane_records.zig").cuda ++
     @import("nvfp4_fact_records.zig").cuda ++

@@ -30,10 +30,10 @@ pub const Target = struct {
 /// One SASS profile: an SM number, plain or arch-specific (`sm_<n>a`).
 pub const Profile = struct { number: u32, arch_specific: bool };
 
-/// The one profile `k`'s image holds for `sm` (`sm_<n>a` for arch-specific kernels from 120), null below `min_sm`.
+/// The one profile `k`'s image holds for `sm` (`sm_<n>a` for arch-specific kernels from 100), null below `min_sm`.
 pub fn profile(k: Kernel, sm: Target) ?Profile {
     if (sm.number < k.min_sm) return null;
-    const added = k.arch_specific and sm.number >= 120 and sm.suffix.len == 0;
+    const added = k.arch_specific and sm.number >= 100 and sm.suffix.len == 0;
     return .{ .number = sm.number, .arch_specific = added or std.mem.eql(u8, sm.suffix, "a") };
 }
 
@@ -122,6 +122,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "nemotron_latent", .flags = glue }, // ours: a latent MoE's wide picks, share sums and shared add
     .{ .name = "ck_lane", .flags = &.{"-O3"} }, // nvfp4/lane4.cu's A8: FP8 rows times FP8 weights (checkpoint math)
     .{ .name = "ck_experts", .flags = &.{"-O3"}, .arch_specific = true }, // ours: NVFP4 x NVFP4 experts (sm_121a)
+    .{ .name = "thor_select", .flags = &.{"-O3"}, .min_sm = 110 }, // ours: prompt QSA block selection radix select (bit-exact)
     .{ .name = "norms", .flags = &.{"-O3"} }, // ours: RMS norm rows for every family (cuda/norms.zig)
     .{ .name = "embed_rows", .flags = &.{"-O3"} }, // ours: MLX affine and bf16 token rows (cuda/embed_rows.zig)
     .{ .name = "lfm2", .flags = glue }, // ours: LFM2's short convolution, QK norm and rotary, gates and label rows
@@ -261,12 +262,14 @@ test "nativeFp: off or a unit without the path keeps the kernel; on adds the def
     try std.testing.expectEqual(Profile{ .number = 86, .arch_specific = false }, profile(on, Target.parse("86")).?);
 }
 
-test "profile: arch-specific kernels take sm_<n>a from sm_120 on, others plain, none below min_sm" {
+test "profile: arch-specific kernels take sm_<n>a from sm_100 on, others plain, none below min_sm" {
     const ck: Kernel = .{ .name = "ck", .flags = &.{}, .arch_specific = true };
     const plain: Kernel = .{ .name = "p", .flags = &.{}, .min_sm = 80 };
+    try std.testing.expectEqual(Profile{ .number = 110, .arch_specific = true }, profile(ck, Target.parse("110")).?);
     try std.testing.expectEqual(Profile{ .number = 120, .arch_specific = true }, profile(ck, Target.parse("120")).?);
     try std.testing.expectEqual(Profile{ .number = 121, .arch_specific = true }, profile(ck, Target.parse("121")).?);
     try std.testing.expectEqual(Profile{ .number = 86, .arch_specific = false }, profile(ck, Target.parse("86")).?);
+    try std.testing.expectEqual(Profile{ .number = 110, .arch_specific = false }, profile(plain, Target.parse("110")).?);
     try std.testing.expectEqual(Profile{ .number = 120, .arch_specific = false }, profile(plain, Target.parse("120")).?);
     try std.testing.expectEqual(@as(?Profile, null), profile(plain, Target.parse("75")));
 }

@@ -1,4 +1,5 @@
-//! Future token hashes issue bounded file hints synchronously; no detached worker borrows a prompt or shard.
+//! Future token hashes issue bounded file hints. `warmAsync` runs them on a joined helper thread
+//! before the pass returns so no worker outlives the prompt or shard (TF_FLASHNEXT_WARM_ASYNC=0: sync).
 const std = @import("std");
 const ple = @import("cuda_ple.zig");
 pub fn warm(g: anytype, tokens: []const u32, from: usize, to: usize) void {
@@ -16,6 +17,30 @@ pub fn warm(g: anytype, tokens: []const u32, from: usize, to: usize) void {
         for (0..hist.len - 1) |i| hist[i] = hist[i + 1];
         hist[hist.len - 1] = token;
     }
+}
+
+/// A helper thread's hints for `warm`'s rows; `join` before the prompt or the table can go away.
+pub const Ahead = struct {
+    thread: ?std.Thread = null,
+    pub fn join(a: *Ahead) void {
+        if (a.thread) |t| t.join();
+        a.thread = null;
+    }
+};
+
+/// Whether warmAsync threads the hints: TF_FLASHNEXT_WARM_ASYNC, default on, "0" off.
+pub fn asyncOn(value: ?[]const u8) bool {
+    return if (value) |v| !std.mem.eql(u8, v, "0") else true;
+}
+
+pub fn warmAsync(g: anytype, tokens: []const u32, from: usize, to: usize) Ahead {
+    if (!g.warm_ahead or from >= to) return .{};
+    const on = asyncOn(if (std.c.getenv("TF_FLASHNEXT_WARM_ASYNC")) |v| std.mem.span(v) else null);
+    if (on) {
+        if (std.Thread.spawn(.{}, warm, .{ g, tokens, from, to })) |t| return .{ .thread = t } else |_| {}
+    }
+    warm(g, tokens, from, to);
+    return .{};
 }
 
 test "PLE read-ahead: future hashes equal a full token history and flags leave no borrowed work" {
@@ -75,4 +100,10 @@ test "PLE table warm-up: no read-ahead thread unless TF_FLASHNEXT_TABLE_WARM=1" 
     var g: ple.Ngram = .{ .gpa = std.testing.allocator, .hash = hash, .scale = 1 };
     g.warm();
     try std.testing.expect(g.warmer == null);
+}
+
+test "PLE read-ahead thread: on unless TF_FLASHNEXT_WARM_ASYNC=0" {
+    try std.testing.expect(asyncOn(null));
+    try std.testing.expect(asyncOn("1"));
+    try std.testing.expect(!asyncOn("0"));
 }
