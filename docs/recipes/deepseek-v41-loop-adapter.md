@@ -14,8 +14,13 @@ figures apply to the persistent loop allocations. Add base residency and executi
 when setting the device budget. A saved state key includes the base and adapter digests,
 depth, rank, and world.
 
+Depth `1` is a single backbone pass with zero loop weight bytes and zero replay SWA bytes.
+The tool validates the complete sidecar at either depth.
+
 To run the serial workspace-entry reference, provide the prelude anchor and first core
-output as contiguous, little-endian BF16 arrays of shape `[tokens, 4, 5120]`.
+output as contiguous, little-endian BF16 arrays of shape `[tokens, 4, 5120]`. Write tokens
+in order, with four consecutive stream rows per token and 5120 hidden values per row.
+Both files must contain the same positive number of whole tokens.
 
 ```sh
 zig-out/bin/tf-dsv41-loop-check entry BASE ADAPTER MANIFEST_SHA256 ANCHOR PRIOR OUT

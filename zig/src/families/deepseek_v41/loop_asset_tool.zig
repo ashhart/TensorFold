@@ -55,7 +55,8 @@ fn entry(a: std.mem.Allocator, io: std.Io, base: []const u8, dir: []const u8, pi
     defer a.free(past);
     const hidden: usize = cfg.hidden;
     const hc: usize = cfg.hc_mult;
-    if (old.len == 0 or old.len != past.len or old.len % (hidden * hc * @sizeOf(u16)) != 0) return error.BadLoopReferenceRows;
+    const token_bytes = hc * hidden * @sizeOf(u16);
+    if (old.len == 0 or old.len != past.len or old.len % token_bytes != 0) return error.BadLoopReferenceRows;
     const anchors: []const u16 = std.mem.bytesAsSlice(u16, old);
     const priors: []const u16 = std.mem.bytesAsSlice(u16, past);
     const out = try a.alloc(u16, anchors.len);
@@ -67,9 +68,11 @@ fn entry(a: std.mem.Allocator, io: std.Io, base: []const u8, dir: []const u8, pi
     const delta = try a.alloc(f32, hidden);
     defer a.free(delta);
     const work: reference.Work = .{ .pair = pair, .mid = mid, .delta = delta };
-    for (0..anchors.len / hidden) |i| {
-        const pos = i * hidden;
-        try reference.entry(anchors[pos..][0..hidden], priors[pos..][0..hidden], weights, i % hc, work, out[pos..][0..hidden]);
+    for (0..old.len / token_bytes) |token| {
+        for (0..hc) |stream| {
+            const pos = (token * hc + stream) * hidden;
+            try reference.entry(anchors[pos..][0..hidden], priors[pos..][0..hidden], weights, stream, work, out[pos..][0..hidden]);
+        }
     }
     try cwd.writeFile(io, .{ .sub_path = args[2], .data = std.mem.sliceAsBytes(out) });
 }
