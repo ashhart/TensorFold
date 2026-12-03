@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Mini EXL3 on Metal: faster prefill and decode with identical tokens (on-the-fly loop messages and relative bias, coalesced FP8 decode, wider SLC batching) and about 2 GB less scratch memory. Thanks @grantoverton.
 
+
+
 - ci: fix cache eviction spiral, add fast PR gate, local CI, and label-triggered checks (#6074).
 
 - CI: speed up `tools/zig/env_names.py` environment-variable scanning (60s -> 9s, bit-identical output) (#6100).
