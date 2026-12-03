@@ -103,14 +103,21 @@ pub const Engine = struct {
             e.settle();
             e.bd.deinit();
         }
-        for (e.w.layers) |l| for ([_]cuda.exl3.Weight{ l.attn.q, l.attn.k, l.attn.v, l.attn.r, l.attn.gate, l.attn.o }) |x| try e.m.dense.reserve(stream, x);
-        try e.m.dense.reserve(stream, e.w.head); // scratch grown now, so nothing allocates inside a graph capture
-        // without cuBLASLt, prompt rows keep the decode kernels
-        e.m.prompt = @import("prompt_dense.zig").Prompt.of(gpa, d, e.m.ops.prompt_tail, prompt_rows, e.w.layers) catch |err| blk: {
-            std.log.warn("inkling2: prompt projections on the decode kernels ({s})", .{@errorName(err)});
-            break :blk null;
-        };
-        for (e.w.layers) |l| for ([_]cuda.exl3.Weight{ l.attn.k, l.attn.v, l.attn.r }) |x| try e.m.side.dense.reserve(stream, x);
+        if (e.w.is_modelopt) {
+            e.m.bf16_gemm = fw.Bf16Prompt.init(gpa, d) catch |err| blk: {
+                std.log.warn("inkling2: bf16 prompt projections on rowdot ({s})", .{@errorName(err)});
+                break :blk null;
+            };
+        } else {
+            for (e.w.layers) |l| for ([_]weights.Linear{ l.attn.q, l.attn.k, l.attn.v, l.attn.r, l.attn.gate, l.attn.o }) |x| try e.m.dense.reserve(stream, x.exl3);
+            try e.m.dense.reserve(stream, e.w.head.exl3); // scratch grown now, so nothing allocates inside a graph capture
+            // without cuBLASLt, prompt rows keep the decode kernels
+            e.m.prompt = @import("prompt_dense.zig").Prompt.of(gpa, d, e.m.ops.prompt_tail, prompt_rows, e.w.layers) catch |err| blk: {
+                std.log.warn("inkling2: prompt projections on the decode kernels ({s})", .{@errorName(err)});
+                break :blk null;
+            };
+            for (e.w.layers) |l| for ([_]weights.Linear{ l.attn.k, l.attn.v, l.attn.r }) |x| try e.m.side.dense.reserve(stream, x.exl3);
+        }
         e.vision = o.vision;
         if (o.vision != null and rank == 0) e.tower = try vision.Tower.load(gpa, io, d, dir, c.vision, pictures.picture_tokens);
         errdefer if (e.tower) |t| {
@@ -131,7 +138,9 @@ pub const Engine = struct {
         }
         e.spans = try gpa.alloc(shard.Span, world);
         errdefer gpa.free(e.spans);
-        for (e.spans, 0..) |*sp, q| sp.* = (try shard.Share.of(&e.c, e.w.padded_vocab, q, world)).vocab;
+        const iu: usize = if (e.w.is_modelopt) 32 else 128;
+        const vu: usize = if (e.w.is_modelopt) 16 else 128;
+        for (e.spans, 0..) |*sp, q| sp.* = (try shard.Share.ofUnits(&e.c, e.w.padded_vocab, iu, vu, q, world)).vocab;
         e.graphs = .init(gpa, e.gengine.engine(), .{});
         errdefer e.graphs.deinit();
         e.graphs.name = "inkling2 decode";
