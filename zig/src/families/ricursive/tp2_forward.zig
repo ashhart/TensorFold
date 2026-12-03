@@ -147,7 +147,7 @@ pub const Model = struct {
         m.w = try weights.load(gpa, d, &ck, c, .{ .rank = o.place.rank, .world = world });
         errdefer m.w.deinit();
         try o.fault.hit(o.place.rank, .load);
-        m.dense = try cuda.exl3.Dense.load(d);
+        m.dense = try weights.dense(d, m.stream, &m.w);
         errdefer m.dense.unload();
         m.norms = try cuda.norms.Norms.load(d);
         errdefer m.norms.unload();
