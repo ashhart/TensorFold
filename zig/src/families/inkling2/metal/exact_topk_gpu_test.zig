@@ -69,7 +69,12 @@ test "exact top-k on the GPU: f32 and bf16 rows equal the reference over ties, z
         for (0..vocab) |id| f[row * vocab + id] = value(r, row, id);
         for (0..vocab) |id| w[row * vocab + id] = @intCast(f[row * vocab + id] >> 16);
         const inv_t: f32 = 1.0 / (0.3 + @as(f32, @floatFromInt(row % 7)) * 0.2);
-        rules[row] = .{ 1 + @as(u32, @intCast(row * 37 % exact.max_k)), @bitCast(inv_t) };
+        const k: u32 = switch (row) { // the kernel's largest k and the one below it, then a spread
+            0 => exact.max_k,
+            1 => exact.max_k - 1,
+            else => 1 + @as(u32, @intCast(row * 37 % exact.max_k)),
+        };
+        rules[row] = .{ k, @bitCast(inv_t) };
     }
     var ranked: usize = 0;
     var flagged: usize = 0;
