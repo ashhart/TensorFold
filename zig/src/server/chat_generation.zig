@@ -331,7 +331,7 @@ pub const Generation = struct {
             .failed => {
                 const said = if (m.message.len > 0) try a.dupe(u8, m.message) else "the reply failed";
                 // #2349: a scope known here whose store isn't (dropped while the request waited) is a 409, not a 400
-                if (std.mem.startsWith(u8, said, "handover_not_loaded")) return cx.handover(409, "handover_not_loaded", said);
+                if (m.failure_code == .handover_not_loaded) return cx.handover(409, "handover_not_loaded", said);
                 return cx.other(said);
             },
         };
