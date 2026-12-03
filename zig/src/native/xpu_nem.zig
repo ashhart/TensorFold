@@ -120,7 +120,7 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
         problem.* = why;
         return null;
     };
-    if (comptime !@hasDecl(S, "Engine")) { // a row whose engine is not built: its refusal is the whole answer
+    if (comptime @hasDecl(S, "refuse_only")) { // a row that declares it has no engine: its refusal is the whole answer
         problem.* = try std.fmt.allocPrint(a, "{s}: the native Intel GPU engine has no backend for this checkpoint yet", .{S.model_type});
         return null;
     }

@@ -6,6 +6,9 @@ const Allocator = std.mem.Allocator;
 
 pub const model_type = inkling2.model_type;
 
+/// This row has no Engine type yet: its `refuse` is the whole open, and the lane host only allows that with this flag.
+pub const refuse_only = true;
+
 /// The refusal from config.json; never null, so an allocation failure still stops the open before the driver.
 pub fn refuse(a: Allocator, io: std.Io, o: api.Open) ?[]const u8 {
     const path = std.fs.path.join(a, &.{ o.dir, "config.json" }) catch return inkling2.unavailable;
