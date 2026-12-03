@@ -23,6 +23,10 @@ pub const records = [_]Record{
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 }},
     },
     .{
+        .launch = .{ .name = "inkling2 ink2_attn_pf", .symbol = "ink2_attn_pf", .image = "inkling2_attention", .format = native, .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 7168, .sub_group = 16, .grf = 256 }},
+    },
+    .{
         .launch = .{ .name = "inkling2 ink2_merge", .symbol = "ink2_merge", .image = "inkling2_attention", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
