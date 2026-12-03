@@ -56,8 +56,8 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
 
 - `--vision` on every rank reads images and video: rank 0's tower encodes them and sends their rows and spans to the
   other ranks ([1.1.0](../../CHANGELOG.md#110)). Video needs `libtfvideo`
-  ([video](../vision.md#video-on-the-native-server)); without it, give every rank `--vision-video-tokens 64`: at the
-  default 16,384 each stream's plan sets aside 128 MiB for video rows that nothing fills, and rank 0 says so at startup.
+  ([video](../vision.md#video-on-the-native-server)); without it, `--vision-video-tokens` defaults to 64 rather than
+  16,384, so no stream's plan sets aside 128 MiB for video rows that nothing fills. Install it on every rank or none.
   `TF_GLM_VISION_HOST=1` keeps the tower's bf16 weights in pinned
   host memory and copies each part of a pass into one device slot as it runs (240 MiB for GLM-5.3-Flash's tower instead
   of its 1.05 GiB), leaving rank 0 that much more room for KV pages. Checked on two RTX PRO 6000 Blackwell cards.
