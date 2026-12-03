@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3-asr xpu: asr_gemv, the decode GEMV, bit-equal to asr_gemm at one row (stacked on #2255) (#4693). Thanks to @jschmied.
+
 - CI: skip Zig builds for non-Zig CI workflows and standalone Python tool PRs (#6169)
 
 - qwen3-asr xpu: asr_gemv, the decode GEMV, bit-equal to asr_gemm at one row (stacked on #2255) (#4693). Thanks to @jschmied.
