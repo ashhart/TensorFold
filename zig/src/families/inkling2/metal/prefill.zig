@@ -7,8 +7,10 @@ const fwd = @import("forward.zig");
 const img = @import("images.zig");
 const SavedSnap = @import("drafter_snap.zig").Saved;
 
+/// Feeds one chunk of `ids`, the prompt's rows from `cache.len` on; `prefill_widths` counts a chunk once it has run.
 pub fn feedChunk(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !usize {
     const base = cache.len;
+    if (stream) |sm| std.debug.assert(sm.prompt().len >= base + ids.len);
     var end: usize = @min(ids.len, st.prompt_rows);
     if (stream) |sm| {
         if (sm.isCancelled()) return error.Cancelled;
