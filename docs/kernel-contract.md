@@ -340,8 +340,7 @@ their launches are in `nemotron_ssd_records.zig`.
 Spark-X2.6-4B's `sp_prompt_attention` registers both pipelines the engine builds (sliding layers over a 512-key window
 in a 2,560-slot ring, and full layers), its fp32 P stated with the cut, each with a P spread case
 and its cutless control, and one source edit each (a key past the window, a key past the row); before the M5 they are
-not registered.
-On the M5, Gemma 4's `gemma_prompt_attention` (the 31B's and 12B's sliding and global layers) and
+not registered. On the M5, Gemma 4's `gemma_prompt_attention` (the 31B's and 12B's sliding and global layers) and
 `gemma_decode_attention` with `gemma_attention_merge` (their global layers; the 12B's assistant launches the 12B's)
 state their fp32 P with the cut too, each form's counts taken from the kernel's own steps, at the sliding ring, image
 rows and decode chunks the engine serves. A P-spread case on the 31B's global prompt and decode has a cutless control
@@ -505,6 +504,7 @@ unsplit K, `linear_wc`'s tiles); a host test sweeps K and N to 16384 through `ex
 form no registration runs. A fixed plan keeps the linear. Gate 4 proves an fp16 sum would overflow on a constant-weight
 stress input (all-ones states: one weight at every width). Six controls: another K split (3, 4 and 5 bits; `linear_wc`),
 swapped scales, a swapped suh.
+Flash Next EXL3's contract (its canonical reduction, moved controls and `fn_exl3_split_f16`): [its page](kernel-contract-flashnext-exl3.md).
 HIP: the RMS norm rows, a wave a row (fp32, fp16 and bf16 out) and a block a row (fp16 and bf16 out).
 HIP also checks the decode tail (`tf_tail`): the residual add, of a row of the activation kind or of nine slots' fp32
 rows times their weights summed in slot order, and the RMS norm after it, against float64 at Qwen3.6-35B-A3B's and
