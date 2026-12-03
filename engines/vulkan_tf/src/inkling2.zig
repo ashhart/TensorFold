@@ -1355,7 +1355,7 @@ const Inkling2Weights = struct {
         errdefer w.deinit();
 
         const specs = buildPackSpecs(vocab_size, use_tfq3);
-        try vram.refuse(&specs, extra, ctx.caps.device_local_bytes, use_tfq3); // before the first allocation
+        try vram.refuse(&specs, extra, ctx.caps.device_local_bytes, ctx.freeDeviceBytes(), use_tfq3); // before the first allocation
         const fp = computeFingerprintFor(gguf_path, gf.fileSize(), vocab_size, unpadded_vocab, use_tfq3);
         w.model_fingerprint = fp;
         const cache_disabled = pack_cache.isDisabled();

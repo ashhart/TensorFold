@@ -104,6 +104,7 @@ pub const DeviceCaps = struct {
     min_subgroup_size: u32 = 32,
     max_subgroup_size: u32 = 64,
     device_local_bytes: u64 = 0,
+    has_memory_budget: bool = false, // VK_EXT_memory_budget enabled: the driver reports free device memory
     host_visible_local_bytes: u64 = 0,
     host_cached_bytes: u64 = 0,
     max_alloc_bytes: u64 = 0,
@@ -449,6 +450,7 @@ pub const Context = struct {
         var mem_props = vk.VkPhysicalDeviceMemoryProperties{};
         inst.getPhysicalDeviceMemoryProperties(phys, &mem_props);
         caps.device_local_bytes = deviceLocalHeapBytes(&mem_props);
+        caps.has_memory_budget = hasExtension(exts, "VK_EXT_memory_budget") and inst.getPhysicalDeviceMemoryProperties2 != null;
 
         var max_hv_local: u64 = 0;
         var max_host_cached: u64 = 0;
@@ -582,7 +584,7 @@ pub const Context = struct {
             .shaderBufferFloat32AtomicAdd = vk.VK_TRUE,
         };
 
-        var en_exts: [16][*:0]const u8 = undefined;
+        var en_exts: [24][*:0]const u8 = undefined;
         var en_ext_count: u32 = 0;
 
         chainPNext(&en_feats2.pNext, &en_vk11);
@@ -622,6 +624,10 @@ pub const Context = struct {
         }
         if (caps.has_ext_host_mem) {
             en_exts[en_ext_count] = "VK_EXT_external_memory_host";
+            en_ext_count += 1;
+        }
+        if (caps.has_memory_budget) {
+            en_exts[en_ext_count] = "VK_EXT_memory_budget";
             en_ext_count += 1;
         }
         if (caps.has_ext_mem_win32) {
@@ -1029,6 +1035,16 @@ pub const Context = struct {
         if (bind(self.compute_queue, 1, &infos, vk.VK_NULL_HANDLE) != vk.VK_SUCCESS) return error.SubmitFailed;
         self.tick = next_tick;
         self.sparse_tick = next_tick;
+    }
+
+    /// Free device-local bytes the driver reports (VK_EXT_memory_budget), or null when it reports none.
+    pub fn freeDeviceBytes(self: *const Context) ?u64 {
+        if (!self.caps.has_memory_budget) return null;
+        const query = self.inst.getPhysicalDeviceMemoryProperties2 orelse return null;
+        var budget = vk.VkPhysicalDeviceMemoryBudgetPropertiesEXT{};
+        var props = vk.VkPhysicalDeviceMemoryProperties2{ .pNext = &budget };
+        query(self.phys, &props);
+        return @import("memory_status.zig").freeDeviceBytes(&props.memoryProperties, &budget.heapBudget, &budget.heapUsage);
     }
 
     pub fn allocDeviceBuffer(self: *Context, byte_len: usize) Error!Buffer {

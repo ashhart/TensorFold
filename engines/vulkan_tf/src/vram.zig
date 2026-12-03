@@ -4,8 +4,8 @@ const ink = @import("inkling2.zig");
 const kink2 = @import("kernels_inkling2.zig");
 const os = @import("os.zig");
 
-/// What the load is short of: the bytes it counts and the device-local heap less the driver's reserve.
-pub const Shortfall = struct { need: u64, heap: u64, reserve: u64 };
+/// What the load is short of: the bytes it counts, the device-local heap less the reserve, the driver's free bytes.
+pub const Shortfall = struct { need: u64, heap: u64, reserve: u64, free: ?u64 = null };
 
 /// The device-local bytes left to the driver and the desktop (VULKAN_TF_VRAM_RESERVE_MIB, default 1024; 0: none).
 pub fn reserveBytes() u64 {
@@ -49,11 +49,11 @@ pub fn extraFor(max_context: u32, rows: u32) u64 {
     return scratchBytes(rows) + kvBytes(@min(eff, ink.SWA_WINDOW + rows), @min(eff, ink.INITIAL_GLOBAL_RING), paged);
 }
 
-/// VramShortfall, named on stderr, when the packed weights (`specs`) and `extra` do not fit `heap` less the reserve.
-pub fn refuse(specs: anytype, extra: u64, heap: u64, tfq3: bool) error{VramShortfall}!void {
+/// VramShortfall, named on stderr, when the packed weights (`specs`) and `extra` do not fit (check's room).
+pub fn refuse(specs: anytype, extra: u64, heap: u64, free: ?u64, tfq3: bool) error{VramShortfall}!void {
     var need: u64 = extra;
     for (specs) |s| need += s.byte_len;
-    const s = check(need, heap, reserveBytes()) orelse return;
+    const s = check(need, heap, reserveBytes(), free) orelse return;
     var buf: [512]u8 = undefined;
     std.debug.print("vulkan_tf: {s}\n", .{message(&buf, s, if (tfq3) "TFQ3" else "QK4")});
     return error.VramShortfall;
@@ -69,10 +69,12 @@ pub fn unplaced(cache: anytype, bytes: usize) ?@typeInfo(@TypeOf(cache)).pointer
     return null;
 }
 
-/// Null when `need` bytes fit the heap less the reserve; else what the refusal names.
-pub fn check(need: u64, heap: u64, reserve: u64) ?Shortfall {
-    if (heap == 0 or need <= heap -| reserve) return null;
-    return .{ .need = need, .heap = heap, .reserve = reserve };
+/// Null when `need` fits the heap less the reserve and the driver's `free` bytes (whichever are known); else why not.
+pub fn check(need: u64, heap: u64, reserve: u64, free: ?u64) ?Shortfall {
+    var room: ?u64 = if (heap == 0) null else heap -| reserve;
+    if (free) |f| room = if (room) |r| @min(r, f) else f;
+    if (need <= room orelse return null) return null;
+    return .{ .need = need, .heap = heap, .reserve = reserve, .free = free };
 }
 
 /// The refusal: what the load needs against what the device holds, and the settings that change either.
@@ -82,6 +84,7 @@ pub fn message(buf: []u8, s: Shortfall, format: []const u8) []const u8 {
             return @as(f64, @floatFromInt(n)) / (1 << 30);
         }
     }.of;
+    if (s.free) |f| return std.fmt.bufPrint(buf, "Inkling 2 {s} needs {d:.2} GiB of device-local memory (weights, prefill scratch and KV), but the driver reports {d:.2} GiB free of the device's {d:.2} GiB ({d:.2} GiB left to the driver by VULKAN_TF_VRAM_RESERVE_MIB); use TFQ3 weights or a smaller --max-context", .{ format, gib(s.need), gib(f), gib(s.heap), gib(s.reserve) }) catch "Inkling 2 does not fit this device's free memory";
     return std.fmt.bufPrint(buf, "Inkling 2 {s} needs {d:.2} GiB of device-local memory (weights, prefill scratch and KV), but the device has {d:.2} GiB, {d:.2} GiB of it left to the driver (VULKAN_TF_VRAM_RESERVE_MIB); use TFQ3 weights or a smaller --max-context", .{ format, gib(s.need), gib(s.heap), gib(s.reserve) }) catch "Inkling 2 does not fit this device's memory";
 }
 
@@ -90,11 +93,11 @@ fn align256(n: usize) usize {
 }
 
 test "a load past the heap less the reserve is refused, and one within it is not" {
-    try std.testing.expect(check(10 << 30, 16 << 30, 1 << 30) == null);
-    try std.testing.expect(check(15 << 30, 16 << 30, 1 << 30) == null); // exactly the room left
-    const s = check((15 << 30) + 1, 16 << 30, 1 << 30).?;
+    try std.testing.expect(check(10 << 30, 16 << 30, 1 << 30, null) == null);
+    try std.testing.expect(check(15 << 30, 16 << 30, 1 << 30, null) == null); // exactly the room left
+    const s = check((15 << 30) + 1, 16 << 30, 1 << 30, null).?;
     try std.testing.expectEqual(@as(u64, (15 << 30) + 1), s.need);
-    try std.testing.expect(check(15 << 30, 0, 1 << 30) == null); // no heap size known: nothing to compare
+    try std.testing.expect(check(15 << 30, 0, 1 << 30, null) == null); // no heap size known: nothing to compare
     var buf: [512]u8 = undefined;
     const text = message(&buf, s, "QK4");
     try std.testing.expect(std.mem.indexOf(u8, text, "needs 15.00 GiB") != null); // 1 byte past 15 GiB
@@ -108,10 +111,10 @@ test "Inkling 2's QK4 pack does not fit a 15.92 GiB card at the default context,
     for ([_]bool{ false, true }, &need) |tfq3, *n| for (ink.buildPackSpecs(ink.DEFAULT_VOCAB, tfq3)) |s| {
         n.* += s.byte_len;
     };
-    try std.testing.expect(check(need[0], heap, 1 << 30) != null);
-    try std.testing.expect(check(need[1], heap, 1 << 30) == null);
-    try std.testing.expectError(error.VramShortfall, refuse(&ink.buildPackSpecs(ink.DEFAULT_VOCAB, false), extra, heap, false));
-    try refuse(&ink.buildPackSpecs(ink.DEFAULT_VOCAB, true), extra, heap, true);
+    try std.testing.expect(check(need[0], heap, 1 << 30, null) != null);
+    try std.testing.expect(check(need[1], heap, 1 << 30, null) == null);
+    try std.testing.expectError(error.VramShortfall, refuse(&ink.buildPackSpecs(ink.DEFAULT_VOCAB, false), extra, heap, null, false));
+    try refuse(&ink.buildPackSpecs(ink.DEFAULT_VOCAB, true), extra, heap, null, true);
     std.debug.print("QK4 {d} MiB, TFQ3 {d} MiB, scratch+KV {d} MiB\n", .{ need[0] >> 20, need[1] >> 20, extra >> 20 });
 }
 
@@ -173,4 +176,15 @@ test "a warm pack cache slab the device cannot place is noted for the loader and
     try std.testing.expect(cache.dropped);
     try std.testing.expectEqual(@as(usize, 1 << 30), unplaced_bytes);
     unplaced_bytes = 0;
+}
+
+test "the driver's free bytes bound the room when it reports them, and the heap less the reserve still does" {
+    try std.testing.expect(check(10 << 30, 16 << 30, 1 << 30, 12 << 30) == null); // fits both
+    const s = check(10 << 30, 16 << 30, 1 << 30, 9 << 30).?; // within the heap less the reserve, not the free
+    try std.testing.expectEqual(@as(?u64, 9 << 30), s.free);
+    var buf: [512]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, message(&buf, s, "QK4"), "driver reports 9.00 GiB free") != null);
+    try std.testing.expect(check(15 << 30, 16 << 30, 1 << 30, 20 << 30) == null); // more free than the heap: heap rules
+    try std.testing.expect(check((15 << 30) + 1, 16 << 30, 1 << 30, 20 << 30) != null);
+    try std.testing.expect(check(10 << 30, 0, 1 << 30, 9 << 30) != null); // no heap size: the driver figure alone
 }

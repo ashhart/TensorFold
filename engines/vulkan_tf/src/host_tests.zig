@@ -40,6 +40,8 @@ test {
     _ = @import("xdna_npu.zig");
     _ = @import("kv_grow.zig");
     _ = @import("vram.zig");
+    _ = @import("memory_status.zig");
+    _ = @import("memory_budget_test.zig");
     _ = @import("think_budget.zig");
     _ = @import("effort.zig");
 }
