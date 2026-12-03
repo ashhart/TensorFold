@@ -101,6 +101,8 @@ On sm_110, some 48 KiB dynamic shared-memory kernels carry another 1 KiB of stat
 Only their sm_110 audit uses the opt-in limit already raised by their loaders (`allowDynamicShared`).
 For a mixed release and sm_110 set, each planted control must go red on each target separately.
 
+For Volta (`sm_70`), build the contract runner and fatbins with CUDA 12.x (`-Dsm=70 -Dnvcc=/usr/local/cuda-12.9/bin/nvcc`) and run `tf-cuda-test kernel-contract` and `tf-cuda-test kernel-contract-limits zig-out/fatbin` on a Volta GPU. The `sm_70` runner audits the Volta `qmm_volta`, `qwen35` BF16 attention, and `prefill_attention` kernels plus their planted controls through gates 1-5 from compiled `sm_70` cubins without altering the five release SMs' pinned `RECORD` entries.
+
 `tf-cuda-test kernel-contract` alone is the full serial run in one process. Two opt-in modes change that, each apart
 from the other, and they compose:
 
