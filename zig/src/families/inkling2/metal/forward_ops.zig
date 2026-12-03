@@ -5,6 +5,7 @@ const ck = @import("../../../core/checkpoint_metal.zig");
 const layer_plan = @import("../plan.zig");
 const ap = @import("attention_plan.zig");
 const attention = @import("attention.zig");
+const explain = @import("explain.zig");
 const experts = @import("experts.zig");
 const loop = @import("loop.zig");
 const state = @import("state.zig");
@@ -55,6 +56,7 @@ pub fn routedExperts(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, 
     const w = &m.weights.layers[layer];
     const lp = m.weight_plan.at(@intCast(layer)).precision;
     const down_call = experts.Call{ .rows = @intCast(rows), .k = state.intermediate, .n = state.hidden, .format = if (lp == .mxfp8) .mxfp8 else .nvfp4 };
+    _ = explain.reportExpert(lp, rows, m.experts.mma != null);
     if (lp == .tfq5) {
         try m.dispatchTfq5Moe(e, w.tfq5 orelse return error.Tfq5NotLoaded, s.mlp_normed, s.route_ids, s.gu, s.down, rows);
         e.barrier();
@@ -135,6 +137,7 @@ pub fn stageConvRows(m: *const Model, e: mtl.ComputeEncoder, cache: *const state
 }
 
 pub fn gateRoles(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, lp: *const layer_plan.Layer, w: *const model_file.LayerWeights, core: usize, rows: usize) !void {
+    _ = explain.reportGate(rows, m.loop.gates_mma != null); // the mma, split or scalar path taken below
     const controllers = w.controllers.?[0..3];
     const stride: u32 = state.message_entries * state.hidden;
     if (m.loop.gates_mma != null and rows >= loop.mma_rows) {
@@ -171,6 +174,11 @@ pub fn gateRoles(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, lp: 
 }
 
 pub fn attendSerial(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: anytype, seg_meta: anytype, specs: []const ap.BatchedSegSpec, prep_cfg: ap.Prep, proj_ref: attention.Ref, scale_refs: [2]attention.Ref, meta_override: ?attention.RowMeta, decode: bool) !void {
+    const original = switch (m.weight_plan.at(v.layer).precision) {
+        .nvfp4, .mxfp8 => true,
+        else => false,
+    };
+    var depth_ran: [state.max_segments]bool = @splat(false);
     var launches: [state.max_segments]ap.Launch = undefined;
     var tree_launches: [state.max_segments]ap.TreeLaunch = undefined;
     var layers: [state.max_segments]ap.Layer = undefined;
@@ -217,6 +225,7 @@ pub fn attendSerial(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v
         if (!sm.is_tree) continue;
         const b = bases[si];
         tree_launches[si] = try ap.attendTree(rrs[si], layers[si], state.max_attention_stride, starts[si]);
+        explain.reportTree(tree_launches[si], rrs[si].rows);
         if (attention.treePrefix(&m.attention, e, tree_launches[si], rrs[si], layers[si], metas[si], a(at(s.q_prep, b * state.query_width * 2)), kvs[si], a(at(s.rel_prep, b * state.rel_width * 2)), proj_ref, a(at(s.part_o, b * 24 * state.max_attention_stride * ap.head_dim * 4)), a(at(s.part_ml, b * 24 * state.max_attention_stride * 8)), a(at(s.tree_tail_o, b * 2 * 24 * ap.head_dim * 4)), a(at(s.tree_tail_ml, b * 24 * 16)))) {
             ran_prefix = true;
         }
@@ -231,11 +240,18 @@ pub fn attendSerial(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v
         if (sm.is_tree) {
             attention.treePartials(&m.attention, e, tree_launches[si], rrs[si], layers[si], metas[si], a(at(s.tree_paths, b * state.window_rows * 4)), a(at(s.tree_tail_o, b * 2 * 24 * ap.head_dim * 4)), a(at(s.tree_tail_ml, b * 24 * 16)), q_ref, kvs[si], rel_ref, proj_ref, po_ref, pml_ref);
         } else {
-            launches[si] = try attention.partialsReusable(&m.attention, e, rrs[si], layers[si], @intCast(strides[si]), 0, metas[si], q_ref, kvs[si], rel_ref, proj_ref, po_ref, pml_ref, m.relbias_min, segments.len, false, decode, a(at(s.rel_bias, 0)));
+            const cache = segments[si].cache;
+            const sink_ref = a(at(s.sink, b * 24 * 2));
+            const gate_ref = a(at(s.gate, b * state.query_width * 2));
+            const att_ref = a(at(s.att, b * state.query_width * 2));
+            const request: attention.depth.Request = .{ .decode = decode, .pending_rows = cache.pending, .original = original, .segments = segments.len };
+            depth_ran[si] = attention.attendDepth(&m.attention, e, request, rrs[si], layers[si], @intCast(strides[si]), s.depthStride(cache.capacity), metas[si], q_ref, kvs[si], rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref);
+            if (!depth_ran[si]) launches[si] = try attention.partialsReusable(&m.attention, e, rrs[si], layers[si], @intCast(strides[si]), 0, metas[si], q_ref, kvs[si], rel_ref, proj_ref, po_ref, pml_ref, m.relbias_min, segments.len, false, decode, a(at(s.rel_bias, 0)));
         }
     }
     e.barrier();
     for (seg_meta, 0..) |sm, si| {
+        if (depth_ran[si]) continue;
         const b = bases[si];
         const partials_rh = if (sm.is_tree) tree_launches[si].partials_rh else launches[si].partials_rh;
         const subs = if (sm.is_tree) @as(u32, 1) else launches[si].subs;
