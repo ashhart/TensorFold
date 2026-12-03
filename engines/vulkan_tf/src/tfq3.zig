@@ -159,6 +159,11 @@ pub fn align16K(n: usize) usize {
     return (n + page_size - 1) & ~(page_size - 1);
 }
 
+fn align16KChecked(n: usize) Error!usize {
+    if (n > std.math.maxInt(usize) - (page_size - 1)) return error.Tfq3BadBounds;
+    return align16K(n);
+}
+
 pub fn expectedScaleCount(n: usize, k: usize) usize {
     return n * (k / block_size);
 }
@@ -428,13 +433,13 @@ pub fn parseTfpnV4Bytes(bytes: []const u8) Error!ParsedShard {
     const sc_off: usize = @intCast(hdr.off_scales);
     const bi_off: usize = @intCast(hdr.off_biases);
     const wt_off: usize = @intCast(hdr.off_weights);
-    const sc_bytes = @as(usize, @intCast(hdr.total_scale_halfs)) * @sizeOf(u16);
-    const wt_bytes = @as(usize, @intCast(hdr.total_weight_words)) * @sizeOf(u32);
+    const sc_bytes = std.math.mul(usize, @as(usize, @intCast(hdr.total_scale_halfs)), @sizeOf(u16)) catch return error.Tfq3BadBounds;
+    const wt_bytes = std.math.mul(usize, @as(usize, @intCast(hdr.total_weight_words)), @sizeOf(u32)) catch return error.Tfq3BadBounds;
 
-    if (meta_off + meta_bytes > sc_off) return error.Tfq3BadBounds;
-    if (sc_off + sc_bytes > bi_off) return error.Tfq3BadBounds;
-    if (bi_off + sc_bytes > wt_off) return error.Tfq3BadBounds;
-    if (wt_off + wt_bytes > bytes.len) return error.Tfq3BadBounds;
+    if (meta_off > sc_off or meta_bytes > sc_off - meta_off) return error.Tfq3BadBounds;
+    if (sc_off > bi_off or sc_bytes > bi_off - sc_off) return error.Tfq3BadBounds;
+    if (bi_off > wt_off or sc_bytes > wt_off - bi_off) return error.Tfq3BadBounds;
+    if (wt_off > bytes.len or wt_bytes > bytes.len - wt_off) return error.Tfq3BadBounds;
 
     const metas = std.mem.bytesAsSlice(TfpnTensorMeta, bytes[meta_off .. meta_off + meta_bytes]);
     for (metas) |*m| {
@@ -446,8 +451,8 @@ pub fn parseTfpnV4Bytes(bytes: []const u8) Error!ParsedShard {
         const exp_sc: u64 = @intCast(expectedScaleCount(m.R, m.C));
         const exp_wd: u64 = @intCast(expectedWordCount(m.R, m.C, m.b_bits));
         if (m.word_count != exp_wd) return error.Tfq3BadTensorMeta;
-        if (@as(u64, m.sc_off) + exp_sc > hdr.total_scale_halfs) return error.Tfq3BadBounds;
-        if (m.word_off + m.word_count > hdr.total_weight_words) return error.Tfq3BadBounds;
+        if (m.sc_off > hdr.total_scale_halfs or exp_sc > hdr.total_scale_halfs - m.sc_off) return error.Tfq3BadBounds;
+        if (m.word_off > hdr.total_weight_words or m.word_count > hdr.total_weight_words - m.word_off) return error.Tfq3BadBounds;
     }
 
     return .{
@@ -536,9 +541,12 @@ pub const Store = struct {
             const sc_off: usize = @intCast(hdr.off_scales);
             const bi_off: usize = @intCast(hdr.off_biases);
             const wt_off: usize = @intCast(hdr.off_weights);
-            const sc_len = align16K(@max(@as(usize, @intCast(hdr.total_scale_halfs)) * 2, 4096));
-            const wt_len = align16K(@max(@as(usize, @intCast(hdr.total_weight_words)) * 4, 4096));
-            if (sc_off + sc_len > bi_off or bi_off + sc_len > wt_off or wt_off + wt_len > mapped.len) {
+            const sc_len = try align16KChecked(@max(std.math.mul(usize, @as(usize, @intCast(hdr.total_scale_halfs)), 2) catch return error.Tfq3BadBounds, 4096));
+            const wt_len = try align16KChecked(@max(std.math.mul(usize, @as(usize, @intCast(hdr.total_weight_words)), 4) catch return error.Tfq3BadBounds, 4096));
+            if (sc_off > bi_off or sc_len > bi_off - sc_off or
+                bi_off > wt_off or sc_len > wt_off - bi_off or
+                wt_off > mapped.len or wt_len > mapped.len - wt_off)
+            {
                 keep_map = false;
                 return error.Tfq3BadBounds;
             }
@@ -670,4 +678,35 @@ test "tfq3 tffpw v4 shard write, parse, and profile checks" {
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(scales), std.mem.sliceAsBytes(parsed.scales));
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(biases), std.mem.sliceAsBytes(parsed.biases));
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(weights), std.mem.sliceAsBytes(parsed.weights));
+}
+
+test "TFPN shard bounds refuse wrapped offsets and counts" {
+    var storage: [16384]u8 align(@alignOf(TfpnHeader)) = @splat(0);
+    const buf = storage[0..];
+    const hdr: *TfpnHeader = @ptrCast(buf.ptr);
+    hdr.* = .{};
+    hdr.num_tensors = 0;
+    hdr.off_meta = @sizeOf(TfpnHeader);
+    hdr.off_scales = 4096;
+    hdr.off_biases = 8192;
+    hdr.off_weights = 12288;
+    hdr.total_scale_halfs = 256;
+    hdr.total_weight_words = 512;
+
+    // Sane header parses.
+    _ = try parseTfpnV4Bytes(buf);
+
+    // A scale count whose byte size wraps usize must not read as empty.
+    hdr.total_scale_halfs = @as(u64, 1) << 63;
+    try std.testing.expectError(error.Tfq3BadBounds, parseTfpnV4Bytes(buf));
+
+    // A weights count whose byte size wraps usize must not read as empty.
+    hdr.total_scale_halfs = 256;
+    hdr.total_weight_words = @as(u64, 1) << 62;
+    try std.testing.expectError(error.Tfq3BadBounds, parseTfpnV4Bytes(buf));
+
+    // A meta offset past the scales section is refused without wrapping.
+    hdr.total_weight_words = 512;
+    hdr.off_meta = std.math.maxInt(u64) - 8;
+    try std.testing.expectError(error.Tfq3BadBounds, parseTfpnV4Bytes(buf));
 }
