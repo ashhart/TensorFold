@@ -174,6 +174,7 @@ pub const Pipelines = struct {
     ergo_pipes: ?ergo.ErgoPipelines = null,
     gemm_wmma_f16_nt: ?Pipeline = null,
     gemm_wmma_bf16: ?Pipeline = null,
+    gemm_wmma_bf16_native: bool = false,
     gemm_simd_f16: ?Pipeline = null,
     rms_norm: [3]?Pipeline = .{ null, null, null },
     add_rms_norm: [3]?Pipeline = .{ null, null, null },
@@ -203,6 +204,7 @@ pub const Pipelines = struct {
     splice_embs_f32: ?Pipeline = null,
     argmax_f32: Pipeline,
     f32_to_f16: ?Pipeline = null,
+    f32_to_bf16: ?Pipeline = null,
     logit_softcap: ?Pipeline = null,
 
     pub const compile = @import("model_pipelines.zig").compile;
