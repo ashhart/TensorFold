@@ -887,7 +887,7 @@ such option. Gate 3 has four byte comparisons. Two are against kernels frozen fr
 `ink2_rel_table`. Two are of the new kernels against themselves: the verify and prompt launches against one-row decode,
 and three streams in one launch against each stream alone. `ink2_prep` is checked against a host model of its own
 arithmetic, bit for bit: the squares in the kernel's pairs, the card's reduce (`sub_group_reduce_add` adds halves onto
-halves: lanes i and i + 8, then i + 4, i + 2, i + 1), sqrt and `/` correctly rounded, `fmin` as it drops a NaN, and
+halves: lanes i and i + 8, then i + 4, i + 2, i + 1), sqrt and `/` correctly rounded, `fmin(NaN, 1)` = 1 (no clip),
 `rsqrt` and `log` taken from the card itself: the probe is a separate image, `contract_probe`, whose source includes
 `attention.cl`: it runs them on the exact fp32 arguments the host reaches, and the model consumes the results. It is
 built so, because the compiler fuses a builtin's polynomial into `mad`s in a module that has no unfused multiply and

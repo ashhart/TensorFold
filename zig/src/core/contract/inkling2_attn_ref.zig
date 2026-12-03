@@ -40,7 +40,7 @@ pub fn bits(x: f64) u16 {
     return c.toBf16(@floatCast(rn(x)));
 }
 
-/// fmin as the device's fminf: a NaN operand drops out (IEEE minNum).
+/// fmin as the device's fminf: a NaN operand drops out and the other is returned (IEEE minNum), so minNum(NaN, 1) is 1.
 pub fn minNum(x: f64, y: f64) f64 {
     if (std.math.isNan(x)) return y;
     if (std.math.isNan(y)) return x;
@@ -265,6 +265,10 @@ test "rn rounds once to nearest even and keeps bf16 values" {
     try std.testing.expectEqual(@as(u16, 0x3f80), bits(1.001));
     try std.testing.expect(std.math.isNan(minNum(std.math.nan(f64), std.math.nan(f64))));
     try std.testing.expectEqual(@as(f64, 1), minNum(std.math.nan(f64), 1));
+    // the prep model's f32 clip is `@min(thr / norm, 1)`: a NaN norm gives 1 there too, as OpenCL's fmin does
+    var nan_norm: f32 = std.math.nan(f32);
+    nan_norm = 0.5 / nan_norm;
+    try std.testing.expectEqual(@as(f32, 1), @min(nan_norm, 1.0));
     try std.testing.expectEqual(@as(f64, 1), tau(8190));
 }
 
