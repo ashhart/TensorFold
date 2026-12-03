@@ -5,13 +5,45 @@ const json = @import("json");
 const errors = @import("errors.zig");
 const Parsed = @import("embedding_request.zig").Parsed;
 
+fn resolveUsageTokens(cx: *errors.Cx, parsed: Parsed, n: usize, engine_tokens: ?[]const u32) errors.Refused!usize {
+    if (engine_tokens) |et| {
+        if (et.len != n) return cx.fail(.server, "invalid embedding token usage shape", .{});
+        var any_nonzero = false;
+        var all_nonzero = true;
+        var total: usize = 0;
+        for (et) |c| {
+            if (c == 0) {
+                all_nonzero = false;
+            } else {
+                any_nonzero = true;
+                total = std.math.add(usize, total, c) catch return cx.refuse("embedding token usage overflows");
+            }
+        }
+        if (any_nonzero) {
+            if (!all_nonzero) return cx.fail(.server, "embedding engine returned partial token usage", .{});
+            return total;
+        }
+    }
+    if (parsed.items.len > 0 and parsed.prompt_tokens == 0)
+        return cx.fail(.server, "multimodal embedding request is missing prompt_tokens", .{});
+    return if (parsed.items.len > 0) parsed.prompt_tokens else if (parsed.prompt_tokens > 0) parsed.prompt_tokens else parsed.tokens.len;
+}
+
 pub fn encode(cx: *errors.Cx, model: []const u8, parsed: Parsed, output: []f32) errors.Refused!json.Value {
+    return encodeWithTokens(cx, model, parsed, output, null);
+}
+
+pub fn encodeWithTokens(
+    cx: *errors.Cx,
+    model: []const u8,
+    parsed: Parsed,
+    output: []f32,
+    engine_tokens: ?[]const u32,
+) errors.Refused!json.Value {
     const full: usize = parsed.full_dimensions;
     const wanted: usize = parsed.dimensions;
     const n = if (parsed.count > 0) parsed.count else parsed.ends.len;
-    if (parsed.items.len > 0 and parsed.prompt_tokens == 0)
-        return cx.fail(.server, "multimodal embedding request is missing prompt_tokens", .{});
-    const usage_tokens = if (parsed.items.len > 0) parsed.prompt_tokens else if (parsed.prompt_tokens > 0) parsed.prompt_tokens else parsed.tokens.len;
+    const usage_tokens = try resolveUsageTokens(cx, parsed, n, engine_tokens);
     const size = std.math.mul(usize, n, full) catch return cx.refuse("embedding output size overflows");
     if (full == 0 or wanted == 0 or wanted > full or output.len != size)
         return cx.fail(.server, "invalid embedding output shape", .{});

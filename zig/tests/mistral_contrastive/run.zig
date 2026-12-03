@@ -153,7 +153,22 @@ pub fn main(init: std.process.Init) !void {
         .{ .text = text_spans[2] },
     };
     const mix_out = try aa.alloc(f32, mix_items.len * d);
-    try e.runBatch(text_tok_flat.items, .{ .ends = &.{}, .items = &mix_items, .dimensions = d, .output = mix_out }, mix_out);
+    var mix_tokens: [mix_items.len]u32 = @splat(0);
+    try e.runBatch(text_tok_flat.items, .{
+        .ends = &.{},
+        .items = &mix_items,
+        .dimensions = d,
+        .output = mix_out,
+        .tokens_out = &mix_tokens,
+    }, mix_out);
+    const want_mix_tokens = [_]u32{
+        img0_prep.tokens,
+        text_spans[0].end - text_spans[0].start,
+        text_spans[1].end - text_spans[1].start,
+        vprep.tokens,
+        text_spans[2].end - text_spans[2].start,
+    };
+    if (!std.mem.eql(u32, &mix_tokens, &want_mix_tokens)) return error.MixedBatchTokenUsageMismatch;
     const solo_refs = [_][]const f32{
         img_embs[0..d],
         text_embs[0..d],

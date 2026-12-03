@@ -112,6 +112,8 @@ pub const Engine = struct {
 
     pub fn runBatch(e: *Engine, tokens: []const u32, batch: api.EmbeddingBatch, out: []f32) !void {
         const d = e.spec.projection_dim;
+        if (batch.tokens_out) |tok_out| if (tok_out.len != batch.count()) return error.InvalidBatch;
+        const merge = e.spec.spatial_merge_size;
         if (batch.items.len == 0) {
             if (batch.ends.len == 0 or out.len != batch.ends.len * d) return error.InvalidBatch;
             var i: usize = 0;
@@ -129,6 +131,13 @@ pub const Engine = struct {
                 const run_toks = tokens[tok_base..prev_end];
                 const run_out = out[i * d ..][0 .. count * d];
                 try txt.runBatch(e.queue, &e.kernels, &e.weights, &e.spec, &e.scratch, run_toks, ends_buf[0..count], run_out);
+                if (batch.tokens_out) |tok_out| {
+                    var prev_rel: u32 = 0;
+                    for (0..count) |k| {
+                        tok_out[i + k] = ends_buf[k] - prev_rel;
+                        prev_rel = ends_buf[k];
+                    }
+                }
                 tok_base = prev_end;
                 i += count;
             }
@@ -145,14 +154,23 @@ pub const Engine = struct {
                     const run_toks = tokens[run.tok_start..run.tok_end];
                     const run_out = out[i * d ..][0 .. run.count * d];
                     try txt.runBatch(e.queue, &e.kernels, &e.weights, &e.spec, &e.scratch, run_toks, ends_buf[0..run.count], run_out);
+                    if (batch.tokens_out) |tok_out| {
+                        var prev_rel: u32 = 0;
+                        for (0..run.count) |k| {
+                            tok_out[i + k] = ends_buf[k] - prev_rel;
+                            prev_rel = ends_buf[k];
+                        }
+                    }
                     i += run.count;
                 },
                 .image => |im| {
                     try e.runImage(im.pixels, im.gh, im.gw, out[i * d ..][0..d]);
+                    if (batch.tokens_out) |tok_out| tok_out[i] = (im.gh / merge) * (im.gw / merge);
                     i += 1;
                 },
                 .video => |vd| {
                     try e.runVideo(vd.pixels, vd.frames, vd.gh, vd.gw, out[i * d ..][0..d]);
+                    if (batch.tokens_out) |tok_out| tok_out[i] = vd.frames * (vd.gh / merge) * (vd.gw / merge);
                     i += 1;
                 },
             }

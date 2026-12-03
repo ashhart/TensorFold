@@ -72,15 +72,17 @@ pub fn runVideo(
         e.barrier();
     }
 
-    if (w.temporal_norm_w) |nw| {
+    const pre_norm_out = if (w.temporal_norm_w) |nw| blk: {
         k.layerNorm(e, s.resid, nw, w.temporal_norm_b.?, s.norm, total_rows, spec.vision_dim, 1e-5);
         e.barrier();
         k.rmsNorm(e, s.norm, 0, w.contrastive_pre_norm, s.resid, total_rows, spec.vision_dim, spec.vision_norm_eps);
-    } else {
-        k.rmsNorm(e, s.resid, 0, w.contrastive_pre_norm, s.resid, total_rows, spec.vision_dim, spec.vision_norm_eps);
-    }
+        break :blk s.resid;
+    } else blk: {
+        k.rmsNorm(e, s.resid, 0, w.contrastive_pre_norm, s.norm, total_rows, spec.vision_dim, spec.vision_norm_eps);
+        break :blk s.norm;
+    };
     e.barrier();
-    k.amaxPool(e, s.resid, s.pool, total_rows, spec.vision_dim);
+    k.amaxPool(e, pre_norm_out, s.pool, total_rows, spec.vision_dim);
     e.barrier();
     k.gemm(e, w.visual_proj, s.pool, s.proj, 0, 1);
 

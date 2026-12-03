@@ -31,12 +31,20 @@ pub fn reply(srv: *Server, cx: *errors.Cx, body: json.Value, gone: anytype) Fail
     const count = std.math.mul(usize, n, cap.dimensions) catch return cx.refuse("embedding output size overflows");
     const output = try cx.a.alloc(f32, count);
     @memset(output, std.math.nan(f32));
+    const tokens_out = try cx.a.alloc(u32, n);
+    @memset(tokens_out, 0);
     const ask: api.Request = .{
         .prompt = parsed.tokens,
         .max_tokens = 0,
         .drafts = false,
         .untaught = true,
-        .embedding = .{ .ends = parsed.ends, .items = parsed.items, .dimensions = cap.dimensions, .output = output },
+        .embedding = .{
+            .ends = parsed.ends,
+            .items = parsed.items,
+            .dimensions = cap.dimensions,
+            .output = output,
+            .tokens_out = tokens_out,
+        },
     };
     const id = srv.next_id.fetchAdd(1, .monotonic);
     if (gone.check()) return error.Cancelled;
@@ -51,7 +59,7 @@ pub fn reply(srv: *Server, cx: *errors.Cx, body: json.Value, gone: anytype) Fail
         .failed => return cx.fail(.server, "embedding inference failed", .{}),
         .done => {},
     }
-    return response.encode(cx, srv.config.served_name, parsed, output);
+    return response.encodeWithTokens(cx, srv.config.served_name, parsed, output, tokens_out);
 }
 
 pub fn post(srv: *Server, conn: *Conn, a: std.mem.Allocator) void {

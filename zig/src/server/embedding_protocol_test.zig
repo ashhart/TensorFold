@@ -238,4 +238,17 @@ test "embeddings protocol: media URLs enforce vision fetch limits and multimodal
     const valid_usage: request.Parsed = .{ .tokens = &.{}, .ends = &.{}, .items = &one_item, .count = 1, .prompt_tokens = 3, .full_dimensions = 4, .dimensions = 4, .format = .float };
     const encoded = try response.encode(&cx, "m", valid_usage, &out_vec);
     try t.expectEqualStrings("3", encoded.object.get("usage").?.object.get("prompt_tokens").?.int);
+
+    var two_items = [_]api.EmbeddingItem{ one_item[0], one_item[0] };
+    var two_vecs = [_]f32{ 1, 0, 0, 0, 1, 0, 0, 0 };
+    const two_parsed: request.Parsed = .{ .tokens = &.{}, .ends = &.{}, .items = &two_items, .count = 2, .prompt_tokens = 99, .full_dimensions = 4, .dimensions = 4, .format = .float };
+    const from_engine = try response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ 5, 7 });
+    try t.expectEqualStrings("12", from_engine.object.get("usage").?.object.get("prompt_tokens").?.int);
+    try t.expectEqualStrings("12", from_engine.object.get("usage").?.object.get("total_tokens").?.int);
+
+    const zeros_fallback = try response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ 0, 0 });
+    try t.expectEqualStrings("99", zeros_fallback.object.get("usage").?.object.get("prompt_tokens").?.int);
+
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ 5, 0 }));
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{5}));
 }
