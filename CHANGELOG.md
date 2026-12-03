@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Build: the host grammar checks reuse the target grammar library only when the CPU model and features match, so an AVX-512 build no longer crashes the checks on a host without it.
+
 - Contributing: the pull request template asks speedup PRs for a tools/perf_receipt.py receipt.
 
 - CI: three host checks that pass on main run in the Linux test shards again, after sitting on an old exclusion list (#6017). Thanks to @joshuaswarren.
