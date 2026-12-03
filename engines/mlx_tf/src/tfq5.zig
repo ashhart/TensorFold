@@ -246,6 +246,11 @@ pub inline fn align16K(n: usize) usize {
     return (n + page_size - 1) & ~(page_size - 1);
 }
 
+pub fn align16KChecked(n: usize) !usize {
+    if (n > std.math.maxInt(usize) - (page_size - 1)) return error.Tfq5BadBounds;
+    return align16K(n);
+}
+
 pub inline fn validRateX2(r: u32) bool {
     return r >= 3 and r <= 10;
 }
