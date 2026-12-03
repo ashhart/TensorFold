@@ -307,6 +307,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.NoVision => "images need --vision on both ranks (rank 0 runs the tower from the pack's vision.safetensors)",
         error.ImagePlaceholders => "the prompt's image placeholders do not match its pictures",
         error.InvalidToken => "a prompt or pending token id is past the checkpoint's vocabulary",
+        error.BadSplit => "the key heads, expert columns or vocabulary rows do not split into whole blocks across two ranks",
         error.ImageTooLarge => pictures.Offer.explain(error.ImageTooLarge).?,
         else => null,
     };
@@ -316,6 +317,7 @@ test "native: refusals explain themselves; a stream's capacity holds the context
     try std.testing.expect(explain(null, error.Inkling2RequiresSm121) != null);
     try std.testing.expect(explain(null, error.Inkling2RequiresTwoRanks) != null);
     try std.testing.expect(explain(null, error.NoCommId) != null);
+    try std.testing.expect(explain(null, error.BadSplit) != null);
     try std.testing.expectEqual(@as(usize, 1048576 + 64), capacity(1048576));
     try std.testing.expectEqual(@as(usize, 131072 + 64), capacity(131072));
 }
