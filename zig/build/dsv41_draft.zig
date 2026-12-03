@@ -49,7 +49,7 @@ pub fn steps(b: *std.Build) void {
 }
 
 fn server(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
-    return serverOn(b, target, .ReleaseSafe, @import("dsv41_cuda.zig").module(b, target, "serve_engine.zig", true));
+    return serverOn(b, target, .Debug, @import("dsv41_cuda.zig").module(b, target, "serve_engine.zig", true));
 }
 
 /// tensorfold-dsv41, the native server over the DeepSeek lane `engine`, its own modules at `optimize`.

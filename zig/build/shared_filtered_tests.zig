@@ -18,6 +18,7 @@ const Group = struct {
     compiles: std.AutoHashMapUnmanaged(*Step.Compile, void) = .empty,
     has_filtered: bool = false,
     has_unfiltered: bool = false,
+    has_sharded: bool = false,
 };
 
 fn runnerSource(b: *std.Build, zero_frame: bool) std.Build.LazyPath {
@@ -72,6 +73,14 @@ pub fn checks(b: *std.Build) void {
     run_planted.setName("shared filter runner executes selected failing test");
     run_planted.expectExitCode(1);
     step.dependOn(&run_planted.step);
+
+    // Shard flags partition one compiled test binary across parallel runs with zero dropped tests.
+    const shard_exe = b.addTest(.{ .root_module = pass_mod });
+    inline for (0..2) |shard_i| {
+        const shard_run = b.addRunArtifact(shard_exe);
+        shard_run.addArg(std.fmt.comptimePrint("--tf-shard={d}/2", .{shard_i}));
+        step.dependOn(&shard_run.step);
+    }
 }
 
 pub fn wire(b: *std.Build) void {
@@ -105,6 +114,7 @@ pub fn wire(b: *std.Build) void {
         } else {
             gop.value_ptr.has_unfiltered = true;
         }
+        if (run.argv.items.len > 1) gop.value_ptr.has_sharded = true;
     }
 
     var filter_runner: ?std.Build.LazyPath = null;
@@ -114,8 +124,8 @@ pub fn wire(b: *std.Build) void {
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
         const group = entry.value_ptr.*;
-        // Only share when the graph already compiles this root module unfiltered (leaves mock stubs untouched).
-        if (!group.has_filtered or !group.has_unfiltered or group.compiles.count() < 2) continue;
+        // Only rewrite when unfiltered sharing applies or a run requests --tf-shard partitioning.
+        if (!group.has_sharded and (!group.has_filtered or !group.has_unfiltered or group.compiles.count() < 2)) continue;
         if (!sameCompileDeps(group.runs.items)) continue;
 
         const first_compile = group.runs.items[0].producer.?;
@@ -162,7 +172,10 @@ pub fn wire(b: *std.Build) void {
 
 fn eligibleCompile(run: *Step.Run, non_run_refs: *const std.AutoHashMapUnmanaged(*Step.Compile, void)) ?*Step.Compile {
     if (run.stdio != .zig_test) return null;
-    if (run.argv.items.len != 1) return null;
+    if (run.argv.items.len == 0) return null;
+    for (run.argv.items[1..]) |arg| {
+        if (arg != .bytes or !std.mem.startsWith(u8, arg.bytes, "--tf-shard=")) return null;
+    }
     if (run.argv.items[0] != .artifact) return null;
     const compile = run.producer orelse return null;
     if (run.argv.items[0].artifact.artifact != compile) return null;

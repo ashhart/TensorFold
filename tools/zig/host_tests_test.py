@@ -22,7 +22,7 @@ EXCLUDED = (
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "test-host is a native Linux CI aggregate")
 class HostTestGraphTests(unittest.TestCase):
-    ASSIGN = '        if (shardFor(name) == 0) shard_a.dependOn(step) else shard_b.dependOn(step);'
+    ASSIGN = '        if (shardForStep(step, name, &reach_a, &reach_b) == 0) shard_a.dependOn(step) else shard_b.dependOn(step);'
     def setUp(self):
         self.zig = os.environ.get("ZIG") or shutil.which("zig")
         if not self.zig:
@@ -126,6 +126,17 @@ pub fn build(b: *std.Build) void {
         result = self.build(extra=extra)
         self.assert_failed_with(result, "check test-orphan is in neither shard")
         self.assertNotIn("orphan reached", result.stdout + result.stderr)
+
+    def test_child_of_pinned_aggregate_stays_in_same_shard(self):
+        extra = (
+            '    const child = b.step("test-child-in-b", "child check");\n'
+            '    child.dependOn(&b.addFail("child reached").step);\n'
+            '    b.step("test-host-ci-linux-host", "pinned a").dependOn(child);\n'
+        )
+        a = self.build(extra=extra, args=["test-host-a", "--summary", "all"])
+        b = self.build(extra=extra, args=["test-host-b", "--summary", "all"])
+        self.assertIn("child reached", a.stdout + a.stderr)
+        self.assertNotIn("child reached", b.stdout + b.stderr)
 
     def test_test_host_runs_the_union_of_both_shards(self):
         extra = (
