@@ -53,3 +53,6 @@ See [Ranks on more than one host](../../SECURITY.md#ranks-on-more-than-one-host)
 
 `--context 131072 --parallel 4` gives four streams of 128K. The KV cache is bf16. The bundled DSpark drafter
 (`mtp.safetensors`) is not read yet, so every stream decodes one token a step.
+
+The two-rank path has run only on GB10, so it refuses any other GPU by name before anything loads. It also refuses
+another codebook or exllamav3 version, and a pack whose tensors differ from what the reader expects.
