@@ -10,6 +10,7 @@ const attention = @import("cuda_attention.zig");
 const hooks = @import("cuda_learn_hooks.zig");
 const geometry = @import("cuda_geometry.zig");
 const modelopt = @import("cuda_modelopt.zig");
+const mlp_seg = @import("cuda_mlp_seg.zig");
 const explain = @import("cuda_explain.zig");
 const head_dim = geometry.head_dim;
 const max_chunks = 64;
@@ -185,7 +186,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 const paired = e.learning == null and sums == 0 and try modelopt.swiglu(e, m.gate, m.up, x0, e.act, rows, prompt, rp);
                 if (paired) {} else if (m.gate == .x3) {
                     try e.projMany(&.{ m.gate, m.up }, x0, &.{ e.gate, e.up }, rows, prompt); // one EXL3 group launch
-                } else if (e.affine.pdl and !prompt and e.learning == null and m.gate == .a4 and m.up == .a4) {
+                } else if (!prompt and e.learning == null and m.gate == .a4 and m.up == .a4 and mlp_seg.takes(mlp_seg.on(), e.affine.pdl, e.affine.split != null, total)) {
                     try e.projMany(&.{ m.gate, m.up }, e.x, &.{ e.gate, e.up }, total, false);
                 } else if (try @import("cuda_group_proj.zig").run(e, &.{ m.gate, m.up }, x0, &.{ e.gate, e.up }, rows, prompt)) {} else {
                     try e.projAgain(m.gate, x0, e.gate, rows, prompt);

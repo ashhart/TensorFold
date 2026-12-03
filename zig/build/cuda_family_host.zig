@@ -139,6 +139,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const kept_spares = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen kept spares:"} }));
     b.step("test-qwen35-kept-spares-host", "Kept states' spare pinned buffers: reuse once drained, the cap and teardown, without devices").dependOn(&kept_spares.step);
     step.dependOn(&kept_spares.step);
+    const mlp_seg = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen MLP one launch:"} }));
+    b.step("test-qwen35-mlp-seg-host", "Which decode windows run the MLP gate and up projections as one launch, without devices").dependOn(&mlp_seg.step);
+    step.dependOn(&mlp_seg.step);
     const lazy_saves = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen lazy saves:"} }));
     b.step("test-qwen35-lazy-saves-host", "Kept states whose rows stay in their cache: images and restores equal an eager copy's, without devices").dependOn(&lazy_saves.step);
     step.dependOn(&lazy_saves.step);
