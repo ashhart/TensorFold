@@ -134,7 +134,9 @@ pub fn fetchWhole(a: Allocator, io: std.Io, client: *std.http.Client, out: *std.
     if (big.items.len > 0) {
         try out.print("  {d} whole files in {d} MiB pieces\n", .{ big.items.len, whole_piece >> 20 });
         try out.flush();
-        try ranged.fetch(a, io, big.items, whole_piece, auth, out);
+        var progress: @import("pull_progress.zig").Status = .{ .writer = out };
+        defer progress.finish();
+        try ranged.fetch(a, io, big.items, whole_piece, auth, &progress);
         for (big.items, big_entries.items) |f, e| {
             const d = try ranged.digest(a, io, f.path, f.size);
             if (!std.mem.eql(u8, &d, &e.sha256.?)) {
