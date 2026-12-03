@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const tk = @import("cuda_tile_kernels.zig");
 const state = @import("cuda_batch_state.zig");
+const wt = @import("cuda_prompt_wt.zig");
 const cubin_qmm = state.cubin_qmm;
 const qmm_smem = state.qmm_smem;
 const chain_tpr_smem = state.chain_tpr_smem;
@@ -86,6 +87,8 @@ pub const Kernels = struct {
     tfq3: ?cuda.tfq3.Kernels = null,
     /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
     tfq5: ?cuda.tfq5.Kernels = null,
+    /// The same module's routed experts grouped by expert, for passes past the per-pair kernels' row count.
+    tfq3_experts: ?cuda.tfq3_groups.Experts = null,
     expert_tile: ?cuda.experts_tile.Tile = null,
     /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
     gdn: Gdn,
@@ -117,6 +120,7 @@ pub const Kernels = struct {
         k.forms = Forms.resolve();
         k.tfq3 = null;
         k.tfq5 = null;
+        k.tfq3_experts = null;
         k.expert_tile = null;
         k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
         errdefer k.qmm.unload();
@@ -184,7 +188,9 @@ pub const Kernels = struct {
         if (k.tfq3 == null) {
             var tk_mod = try cuda.tfq3.Kernels.load(d);
             errdefer tk_mod.unload();
-            try tk_mod.reserve(512 * 2560, 0, 64 * 10 * 640);
+            // a default prompt chunk's rotated rows at the checkpoint's width, so an expert's rows meet in one launch
+            try tk_mod.reserve(state.default_chunk * wt.dims, 0, 64 * 10 * wt.moe_w);
+            k.tfq3_experts = try cuda.tfq3_groups.Experts.resolve(&tk_mod);
             k.tfq3 = tk_mod;
         }
         if (k.tfq5 == null) {

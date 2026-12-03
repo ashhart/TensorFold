@@ -8,6 +8,10 @@ const measured = [_]struct { []const u8, U }{
     .{ "tf_tfq3_moe_gu_swiglu", .{ .{ .regs = 32, .static = 1024, .bound = 0 }, .{ .regs = 40, .static = 1024, .bound = 0 }, .{ .regs = 40, .static = 1024, .bound = 0 }, .{ .regs = 46, .static = 1024, .bound = 0 }, .{ .regs = 46, .static = 1024, .bound = 0 } } },
     .{ "tf_tfq3_moe_gu_softcap", .{ .{ .regs = 32, .static = 1024, .bound = 0 }, .{ .regs = 40, .static = 1024, .bound = 0 }, .{ .regs = 40, .static = 1024, .bound = 0 }, .{ .regs = 43, .static = 1024, .bound = 0 }, .{ .regs = 43, .static = 1024, .bound = 0 } } },
     .{ "tf_tfq3_moe_down", .{ .{ .regs = 40, .static = 512, .bound = 0 }, .{ .regs = 43, .static = 512, .bound = 0 }, .{ .regs = 43, .static = 512, .bound = 0 }, .{ .regs = 43, .static = 512, .bound = 0 }, .{ .regs = 43, .static = 512, .bound = 0 } } },
+    .{ "tf_tfq3_moe_gu_swiglu_grouped8", .{ .{ .regs = 126, .static = 0, .bound = 256 }, .{ .regs = 124, .static = 0, .bound = 256 }, .{ .regs = 124, .static = 0, .bound = 256 }, .{ .regs = 125, .static = 0, .bound = 256 }, .{ .regs = 125, .static = 0, .bound = 256 } } },
+    .{ "tf_tfq3_moe_gu_swiglu_grouped16", .{ .{ .regs = 122, .static = 0, .bound = 256 }, .{ .regs = 126, .static = 0, .bound = 256 }, .{ .regs = 126, .static = 0, .bound = 256 }, .{ .regs = 125, .static = 0, .bound = 256 }, .{ .regs = 125, .static = 0, .bound = 256 } } },
+    .{ "tf_tfq3_moe_down_grouped8", .{ .{ .regs = 113, .static = 0, .bound = 256 }, .{ .regs = 117, .static = 0, .bound = 256 }, .{ .regs = 117, .static = 0, .bound = 256 }, .{ .regs = 124, .static = 0, .bound = 256 }, .{ .regs = 124, .static = 0, .bound = 256 } } },
+    .{ "tf_tfq3_moe_down_grouped16", .{ .{ .regs = 116, .static = 0, .bound = 256 }, .{ .regs = 121, .static = 0, .bound = 256 }, .{ .regs = 121, .static = 0, .bound = 256 }, .{ .regs = 126, .static = 0, .bound = 256 }, .{ .regs = 126, .static = 0, .bound = 256 } } },
     .{ "tf_tfq3_glu_contract", .{ .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 } } },
     .{ "tf_tfq3_wmma_sk8_3b", .{ .{ .regs = 60, .static = 7424, .bound = 0 }, .{ .regs = 48, .static = 7424, .bound = 0 }, .{ .regs = 48, .static = 7424, .bound = 0 }, .{ .regs = 40, .static = 7424, .bound = 0 }, .{ .regs = 40, .static = 7424, .bound = 0 } } },
     .{ "tf_tfq3_wmma_fused_3b", .{ .{ .regs = 47, .static = 10496, .bound = 0 }, .{ .regs = 47, .static = 10496, .bound = 0 }, .{ .regs = 47, .static = 10496, .bound = 0 }, .{ .regs = 48, .static = 10496, .bound = 0 }, .{ .regs = 48, .static = 10496, .bound = 0 } } },
@@ -31,7 +35,8 @@ fn usage(comptime symbol: []const u8) U {
     @compileError("no measured TFQ3 usage for " ++ symbol);
 }
 pub const cuda = blk: {
-    var out: [22]reg.CudaRecord = undefined;
+    @setEvalBranchQuota(10_000);
+    var out: [26]reg.CudaRecord = undefined;
     const fixed = .{
         .{ "tf_tfq3_fwht_x", "tfq3", 32 },
         .{ "tf_tfq3_fwht_y", "tfq3", 32 },
@@ -53,6 +58,16 @@ pub const cuda = blk: {
         .later_pending = true,
     };
     var i: usize = fixed.len;
+    // the grouped experts' dynamic shared bytes (cuda/tfq3_groups.zig sharedBytes); only the wide gate / up opts in
+    for (.{ .{ "gu_swiglu_grouped8", 40_960 }, .{ "gu_swiglu_grouped16", 81_920 }, .{ "down_grouped8", 24_576 }, .{ "down_grouped16", 49_152 } }) |entry| {
+        const symbol = "tf_tfq3_moe_" ++ entry[0];
+        out[i] = .{
+            .launch = .{ .name = "tfq3 " ++ symbol, .symbol = symbol, .image = "tfq3_moe", .threads = 256, .dynamic = entry[1], .opt_in = entry[1] > 49_152, .min_sm = 80 },
+            .usage = usage(symbol),
+            .later_pending = true,
+        };
+        i += 1;
+    }
     for (.{ "3b", "4b", "5b" }) |bits| for (.{ "sk8", "fused", "prefill64" }) |kind| {
         const symbol = "tf_tfq3_wmma_" ++ kind ++ "_" ++ bits;
         out[i] = .{

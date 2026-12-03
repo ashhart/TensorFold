@@ -39,7 +39,14 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
         if (zs.clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
         const side = try shared.fork(self, native, n);
         const sl: u32 = @intCast(s.slots);
-        try tk.moe(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, 1, true);
+        // grouped kernels left unresolved keep the per-pair kernels, as short passes and TFQ4 hybrid layers do
+        const grouped = if (tl.layer.has_tfq4 or n <= cuda.tfq3_groups.max_per_pair_rows) null else self.k.tfq3_experts;
+        if (grouped) |groups| {
+            const act_elems = s.cap * s.slots * wt.moe_w;
+            try groups.run(tk, self.stream, self.k.router, plan, tl.layer, .{ .x = s.mixed, .x_stride = dims, .picks = picks, .pick_stride = sl, .act = s.moe_act, .act_elems = act_elems, .ey = s.y, .out_slot_stride = sl, .rows = n, .top_k = sl - 1, .lim = 0.0, .act_mode = 1, .out_f32 = true });
+        } else {
+            try tk.moe(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, 1, true);
+        }
         if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").run(self, native, n);
         if (native.world != 1) {
             const collective = self.m.collective orelse return error.TensorParallelUnavailable;
