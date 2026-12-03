@@ -1,0 +1,1 @@
+- Tests: the GLM page disk test moves mtime after its equal-length rewrite, so a file clock that keeps the stamp within one tick (4 ms on WSL 2) no longer fails it (#6158).
