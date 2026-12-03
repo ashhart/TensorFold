@@ -42,6 +42,8 @@ pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.G
     const co = b.ol; // fp32 carry o [rows][heads][128], then m and l [rows][heads]
     const cm = co + b.rows * H * 128 * 4;
     const cl = cm + b.rows * H * 4;
+    const vn_end = b.vn + b.rows * H * 128 * 2;
+    if (co < vn_end and b.vn < co + b.rows * H * carry_bytes) return error.CarryOverlapsOutput;
     const cache = st.cacheAt(mi);
     var k0: usize = 0;
     while (k0 < end) : (k0 += kb) {
