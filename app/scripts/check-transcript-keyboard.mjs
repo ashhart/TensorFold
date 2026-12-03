@@ -5,7 +5,12 @@ import { createRequire } from 'node:module'
 const [url = 'http://127.0.0.1:5173/', playwright = 'playwright', executablePath] = process.argv.slice(2)
 const origin = new URL(url)
 assert.ok(['127.0.0.1', 'localhost'].includes(origin.hostname), 'Use a loopback Studio demo URL')
-const { chromium } = createRequire(import.meta.url)(playwright)
+let chromium
+try {
+  ({ chromium } = createRequire(import.meta.url)(playwright))
+} catch (error) {
+  throw new Error('Could not load Playwright. Pass the absolute path to its module as the second argument. See app/README.md.', { cause: error })
+}
 const browser = await chromium.launch({ executablePath })
 
 try {

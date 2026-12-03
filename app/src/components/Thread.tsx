@@ -106,7 +106,13 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
     const content = transcriptContentRef.current
     if (!scroller || !content) return
 
-    const measure = () => setTranscriptOverflows(scroller.clientHeight > 0 && scroller.scrollHeight > scroller.clientHeight)
+    let measuredOverflow: boolean | undefined
+    const measure = () => {
+      const next = scroller.clientHeight > 0 && scroller.scrollHeight > scroller.clientHeight
+      if (next === measuredOverflow) return
+      measuredOverflow = next
+      setTranscriptOverflows(next)
+    }
     const observer = new ResizeObserver(measure)
     observer.observe(scroller)
     observer.observe(content)
