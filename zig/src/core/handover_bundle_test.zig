@@ -23,6 +23,14 @@ fn sample(store: []const u8) bundle.Manifest {
     return .{ .id = "00112233445566778899aabbccddeeff", .token_sha256 = digest_hex, .identity = 7, .store = store, .model = "t", .tokens = 4096, .created_ms = 1, .expires_ms = 1000, .files = &.{} };
 }
 
+/// A directory link, or a skip where Windows makes none for this user (no symlink privilege, no developer mode).
+fn linkDir(io: Io, d: Io.Dir, target: []const u8, name: []const u8) !void {
+    d.symLink(io, target, name, .{ .is_directory = true }) catch |e| {
+        if (@import("builtin").os.tag == .windows and (e == error.AccessDenied or e == error.PermissionDenied)) return error.SkipZigTest;
+        return e;
+    };
+}
+
 const Hook = struct {
     var a: std.mem.Allocator = undefined;
     fn dirOnly(dir: []const u8) void {
@@ -64,7 +72,7 @@ test "a symlink as the bundle id directory is refused" {
     var rd = try Io.Dir.cwd().openDir(io, root, .{});
     defer rd.close(io);
     try rd.rename(m.id, rd, "real", io);
-    try rd.symLink(io, "real", m.id, .{ .is_directory = true });
+    try linkDir(io, rd, "real", m.id);
     var detail: [128]u8 = undefined;
     const dir = try std.fs.path.join(a, &.{ root, m.id });
     defer a.free(dir);
@@ -183,7 +191,7 @@ test "a handovers root that is a symlink is refused" {
     var bd = try Io.Dir.cwd().openDir(io, base, .{});
     defer bd.close(io);
     try bd.rename("handovers", bd, "handovers.real", io);
-    try bd.symLink(io, "handovers.real", "handovers", .{ .is_directory = true });
+    try linkDir(io, bd, "handovers.real", "handovers");
     var detail: [128]u8 = undefined;
     const dir = try std.fs.path.join(a, &.{ root, m.id });
     defer a.free(dir);
