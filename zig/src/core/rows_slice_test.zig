@@ -59,8 +59,8 @@ test "rows slice: a cold save larger than the per-file permit hashes equal to wh
         try sliced.idle(1);
         try t.expectEqual(@as(u64, 0), sliced.r.counts.skipped);
         try t.expectEqual(@as(usize, 1), sliced.r.states.items.len);
-        try t.expectEqual(@as(usize, 0), peak.live);
-        try t.expect(peak.peak <= sliced.r.staging_bytes);
+        try t.expectEqual(@as(usize, 0), peak.snapshot().live);
+        try t.expect(peak.snapshot().peak <= sliced.r.staging_bytes);
         if (verify) {
             try t.expectEqual(@as(u64, 1), sliced.r.counts.verified);
             try t.expectEqual(@as(u64, 0), sliced.r.counts.differed);
@@ -101,14 +101,14 @@ test "rows slice: one step gathers one slice and peak staged payload stays under
     var steps: usize = 0;
     while (rows.write.stepBudget(x.r, 0)) : (steps += 1) try t.expect(steps < 16);
     try t.expect(x.r.sliced.active != null);
-    try t.expect(peak.peak <= x.r.staging_bytes);
+    try t.expect(peak.snapshot().peak <= x.r.staging_bytes);
     try t.expect(x.r.worker.?.slicedUsed() <= x.r.staging_bytes);
     try t.expect(!rows.write.ready(x.r));
     hold.release.store(true, .release);
     try x.idle(1);
     try t.expect(x.r.sliced.active == null);
-    try t.expectEqual(@as(usize, 0), peak.live);
-    try t.expect(peak.peak <= x.r.staging_bytes);
+    try t.expectEqual(@as(usize, 0), peak.snapshot().live);
+    try t.expect(peak.snapshot().peak <= x.r.staging_bytes);
     try t.expectEqual(@as(u64, 0), x.r.worker.?.bytes());
     try t.expectEqual(@as(usize, 1), x.r.states.items.len);
 }
@@ -123,9 +123,9 @@ test "rows slice: a single file larger than the whole permit goes alone once ear
     try x.idle(1);
     try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
     try t.expectEqual(@as(usize, 1), x.r.states.items.len);
-    try t.expectEqual(@as(usize, 0), peak.live);
-    try t.expect(peak.peak > x.r.staging_bytes);
-    try t.expect(peak.peak < x.s.entries.items[0].bytes);
+    try t.expectEqual(@as(usize, 0), peak.snapshot().live);
+    try t.expect(peak.snapshot().peak > x.r.staging_bytes);
+    try t.expect(peak.snapshot().peak < x.s.entries.items[0].bytes);
     const saved = try rows.read.read(x.r, 0);
     defer x.f.snapshots().vtable.drop(&x.f, saved);
     try x.f.snapshots().vtable.restore(&x.f, null, saved);
@@ -158,10 +158,34 @@ test "rows slice: an entry leaving RAM mid-job abandons cleanly with no files, n
         try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".part"));
         try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
         try t.expectEqual(@as(u64, 0), x.r.worker.?.bytes());
-        try t.expectEqual(@as(usize, 0), peak.live);
+        try t.expectEqual(@as(usize, 0), peak.snapshot().live);
         try t.expectEqual(@as(u64, 1), x.r.counts.failed);
         try t.expectEqual(error.EntryDropped, x.r.failures.records[0].?.err);
     }
+}
+
+test "rows slice: a gather OOM abandons with no publication and leaves the disk-floor brake and daily bytes alone" {
+    const x = try Fixture.open("slice-oom", .off, false, 1 << 20);
+    defer x.close();
+    var failing: std.testing.FailingAllocator = .init(std.heap.page_allocator, .{ .fail_index = 0 });
+    x.r.sliced.payload_allocator = failing.allocator();
+    const tokens = fx.prompt(215);
+    try keepQueued(x, &tokens, 1000);
+    try t.expect(rows.write.stepBudget(x.r, 0));
+    try t.expect(x.r.sliced.active == null);
+    try t.expectEqual(@as(u64, 1), x.r.sliced.abandoned);
+    try x.settle();
+    try t.expectEqual(@as(u64, 1), x.r.counts.failed);
+    try t.expectEqual(error.OutOfMemory, x.r.failures.records[0].?.err);
+    try t.expectEqual(@as(u64, 0), x.r.counts.written);
+    try t.expectEqual(@as(usize, 0), x.r.states.items.len);
+    try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".st"));
+    try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".blk"));
+    try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".part"));
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    // Nothing was published, so a host OOM is not a full disk: no free-disk brake, no daily bytes.
+    try t.expectEqual(@as(u8, 0), x.r.admission.failures);
+    try t.expectEqual(@as(u64, 0), x.r.admission.retry_at);
 }
 
 test "rows slice: an image losing its pages mid-job abandons with no files, no .part and nothing to find" {
@@ -191,7 +215,7 @@ test "rows slice: an image losing its pages mid-job abandons with no files, no .
         }
     }{ .r = x.r });
     try t.expectEqual(@as(usize, 1), fx.files(x.r.dir, ".part"));
-    try t.expectEqual(@as(usize, 0), peak.live);
+    try t.expectEqual(@as(usize, 0), peak.snapshot().live);
     Whole.ok = false;
     try t.expect(rows.write.stepBudget(x.r, 0));
     try t.expect(x.r.sliced.active == null);
@@ -202,7 +226,7 @@ test "rows slice: an image losing its pages mid-job abandons with no files, no .
     try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".blk"));
     try t.expectEqual(@as(usize, 0), fx.files(x.r.dir, ".part"));
     try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
-    try t.expectEqual(@as(usize, 0), peak.live);
+    try t.expectEqual(@as(usize, 0), peak.snapshot().live);
     try t.expectEqual(error.NotWhole, x.r.failures.records[0].?.err);
     const reopened = try rows.Rows.open(fx.a, x.f.snapshots(), .{ .root = x.root, .identity = 7, .cap = 1 << 30, .daily = 1 << 30, .floor = 0, .lookahead = 1 });
     defer reopened.deinit();
@@ -233,7 +257,7 @@ test "rows slice: clear, forgetAll and deinit under a running sliced job leave n
             }
         }{ .r = x.r });
         try t.expectEqual(@as(usize, 1), fx.files(dir_copy, ".part"));
-        try t.expectEqual(@as(usize, 0), peak.live);
+        try t.expectEqual(@as(usize, 0), peak.snapshot().live);
         switch (mode) {
             .clear => {
                 x.s.clear();
@@ -242,7 +266,7 @@ test "rows slice: clear, forgetAll and deinit under a running sliced job leave n
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".st"));
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".blk"));
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".part"));
-                try t.expectEqual(@as(usize, 0), peak.live);
+                try t.expectEqual(@as(usize, 0), peak.snapshot().live);
             },
             .forget => {
                 _ = x.r.forgetAll();
@@ -252,7 +276,7 @@ test "rows slice: clear, forgetAll and deinit under a running sliced job leave n
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".st"));
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".blk"));
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".part"));
-                try t.expectEqual(@as(usize, 0), peak.live);
+                try t.expectEqual(@as(usize, 0), peak.snapshot().live);
             },
             .deinit => {
                 x.s.deinit();
@@ -266,7 +290,7 @@ test "rows slice: clear, forgetAll and deinit under a running sliced job leave n
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".st"));
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".blk"));
                 try t.expectEqual(@as(usize, 0), fx.files(dir_copy, ".part"));
-                try t.expectEqual(@as(usize, 0), peak.live);
+                try t.expectEqual(@as(usize, 0), peak.snapshot().live);
                 const reopened = try rows.Rows.open(fx.a, x.f.snapshots(), .{ .root = root_copy, .identity = 7, .cap = 1 << 30, .daily = 1 << 30, .floor = 0, .lookahead = 1 });
                 defer reopened.deinit();
                 try t.expectEqual(@as(usize, 0), reopened.states.items.len);
