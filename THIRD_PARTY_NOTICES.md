@@ -560,7 +560,7 @@ and ZWJ/ZWNJ conjuncts after it are TensorFold's own.
 ## Inkling 2 Small test fixtures
 
 `zig/src/families/inkling2/fixtures/` holds files and values taken from Thinking Machines' Inkling 2 Small release at
-revision `2ad1157016e1aac77b6ff1b770e7c05229403134`, under the Apache License 2.0 stated on its model card (see
+revision `885d78bfca61a7e9a498e33cfa7ad35850533b8c`, under the Apache License 2.0 stated on its model card (see
 [the license text](LICENSES/Apache-2.0.txt)): `config.json`, `chat_template.jinja`, `mini_tokenizer.json` (its
 `tokenizer.json` cut to the added tokens, the byte alphabet and the first 1,500 merges) and the prompts and ids in
 `prompt_cases.json` and `mini_cases.json`, which the Hugging Face transformers and tokenizers libraries produced from

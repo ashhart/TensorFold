@@ -17,7 +17,7 @@
     "rel_extent": 1024,
     "q_bias": false,
     "o_bias": false,
-    "log_scaling_n_floor": 128000,
+    "log_scaling_n_floor": 8192,
     "log_scaling_alpha": 0.1,
     "rms_norm_eps": 1e-06,
     "pre_norm_pre_affine": false,
