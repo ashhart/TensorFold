@@ -273,6 +273,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
     cx.named_effort = if (input.prompt == null) fields_mod.namedEffort(asked, srv.effort_levels) else null; // a raw prompt has no template
     cx.clear_thinking = fields_mod.flag(f, "clear_thinking");
     cx.template_fields = f;
+    try srv.admitToolChoice(cx, f, input.tools.len > 0); // before the prompt renders: nothing to undo
     const rendered = try prompt_mod.prepare(srv, cx, input, thinking, effort);
     if (gone.check()) return error.Cancelled;
     if (rendered.ids.len == 0) return cx.refuse("rendered prompt is empty");
