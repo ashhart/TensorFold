@@ -14,12 +14,12 @@ on:
 permissions:
   contents: read
 
-# A pull request's newer push cancels its older run, and a newer push to main cancels main's older run: a landing train
-# pushes one commit a PR (seven runs in four minutes on 13 Nov), and the train's own run already tested the tree they
-# end at. The nightly schedule keeps a group of its own.
+# A pull request's newer push cancels its older run, and each lead/train-* branch keeps its own group: several landing
+# trains run at once, so a shared group would cancel one train's checks with another's. Pushes to main finish so main
+# keeps a fresh .zig-cache (GitHub coalesces queued main pushes to the newest tip); the nightly has a group of its own.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && github.run_id || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && github.ref != 'refs/heads/main' }}
 
 # 19 Nov: a landing train's PR (lead/train-*) skips these jobs. Our local CI runs the same checks on the train's
 # tip, and the hosted queue (58 runs behind ~13 jobs) held main's and contributors' checks for hours. A train
@@ -30,7 +30,46 @@ concurrency:
 # jobs only (comfyui installer, Linux benchmark clients, pytest, zig); zig-b, zig-windows, release-paths and the macOS
 # dev tools run on main, nightly and dispatch, where zig-b also starts from main's warm cache instead of a cold one.
 jobs:
+  # Classify PR changes with the base branch's classifier to skip irrelevant Linux jobs on docs/app/web PRs.
+  # A fork PR can still edit workflows in its own branch; full local CI on the landing train remains the merge gate.
+  # Main pushes, nightly schedules and manual dispatches always run every check.
+  changes:
+    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      zig: ${{ steps.scope.outputs.zig }}
+      pytest: ${{ steps.scope.outputs.pytest }}
+      bench: ${{ steps.scope.outputs.bench }}
+      comfyui: ${{ steps.scope.outputs.comfyui }}
+    steps:
+      - if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed paths
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          fail_open() {
+            printf 'zig=true\npytest=true\nbench=true\ncomfyui=true\n' >> "$GITHUB_OUTPUT"
+          }
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_REF" ]; then
+            fail_open
+            exit 0
+          fi
+          if git show "origin/$BASE_REF:tools/ci_scope.py" > "$RUNNER_TEMP/ci_scope.py" 2>/dev/null; then
+            python3 "$RUNNER_TEMP/ci_scope.py" --base "origin/$BASE_REF" --github-output "$GITHUB_OUTPUT" || fail_open
+          else
+            fail_open
+          fi
   comfyui-moss-installer:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.comfyui == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -42,7 +81,8 @@ jobs:
           python-version: "3.12"
       - run: python -m unittest discover -s tools/comfyui_runtime/tests -v
   benchmark-clients:
-    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    needs: [changes]
+    if: ${{ needs.changes.outputs.bench == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,7 +102,8 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_evidence*.py" -v
   # pytest from the root, as an outside evaluator runs it, on its own runner: its five minutes no longer add to zig's.
   pytest:
-    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    needs: [changes]
+    if: ${{ needs.changes.outputs.pytest == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -77,10 +118,11 @@ jobs:
       - name: pytest from the root, as an outside evaluator runs it
         run: |
           python3 -m venv "$RUNNER_TEMP/pytest"
-          "$RUNNER_TEMP/pytest/bin/pip" install --quiet pytest pyyaml
-          "$RUNNER_TEMP/pytest/bin/python" -m pytest -q -p no:cacheprovider
+          "$RUNNER_TEMP/pytest/bin/pip" install --quiet pytest pytest-xdist pyyaml
+          "$RUNNER_TEMP/pytest/bin/python" -m pytest -q -n auto -p no:cacheprovider
   zig:
-    if: ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository) }}  # a landing train's tip: see the note above jobs
+    needs: [changes]
+    if: ${{ needs.changes.outputs.zig == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -120,12 +162,6 @@ jobs:
         with:
           version: 0.17.0
           use-cache: false
-      # Every environment variable the engine reads has a scoped, tagged row in docs/environment-names.md; the
-      # build graph comes from zig build -Denv-graph, which configures without compiling.
-      - name: environment names
-        run: |
-          python3 tools/zig/env_names.py
-          python3 -m unittest discover -s tools/zig -p env_names_test.py -v
       # Main and pull requests restore main's newest build, so each compiles and runs only what changed since; only main
       # saves, and the nightly run starts from nothing.
       # -Dfixed-cpu: a compile's cache key carries its CPU and these runners differ, so all of them compile for one CPU.
@@ -141,6 +177,12 @@ jobs:
       - name: Let a restored cache fit this checkout
         shell: bash
         run: zig run -OReleaseFast -mcpu=baseline tools/zig/zig_cache_restat.zig -- .zig-cache "$(dirname "$(command -v zig)")/lib" --prune || echo "::warning::zig_cache_restat failed, so this job rebuilds and reruns more than it needs to"
+      # Every environment variable the engine reads has a scoped, tagged row in docs/environment-names.md; run after
+      # cache restore so zig build -Denv-graph reuses the cached build.zig runner instead of compiling cold.
+      - name: environment names
+        run: |
+          python3 tools/zig/env_names.py
+          python3 -m unittest discover -s tools/zig -p env_names_test.py -v
       # The restat tool's own test, when a change touches the tool, this workflow or Zig's version.
       - name: Restored cache regressions
         shell: bash
@@ -176,9 +218,15 @@ jobs:
             exit 0
           fi
           python3 -m unittest discover -s tools/zig -p host_tests_test.py -v
+      # Pull requests run the fast Linux host suite so contributor feedback lands in minutes; full test-host-a (DeepSeek
+      # AOT + heavy nightly host suites) still runs on main, nightly schedule, and workflow_dispatch (and landing trains).
+      - name: zig build PR fast host suite
+        if: ${{ github.event_name == 'pull_request' }}
+        run: zig build -Dfixed-cpu test test-cuda-host test-host-ci-linux-fast --test-timeout 15m
       # The host aggregate is split across `zig` and `zig-b` (two runners, -j2 each) so both shards finish inside one
       # runner's budget; the `--test-timeout` still lets the DeepSeek AOT enumeration finish on hosted runners.
       - name: zig build test-host-a
+        if: ${{ github.event_name != 'pull_request' }}
         run: zig build -Dfixed-cpu test-host-a --test-timeout 20m
       # The kernel contract's limits gate: every registered launch against M1-M5 and sm_80/86/89/120/121, controls red.
       - name: zig build test-kernel-contract
@@ -337,7 +385,8 @@ jobs:
         with:
           version: 0.17.0
           use-cache: false
-      # The same cache as `zig`: main saves, and a pull request restores main's newest and adds nothing to the budget.
+      # Key strictly by SHARED input hash (not github.sha) so repeated main pushes do not fill GitHub's 10 GB cache cap
+      # with duplicate entries and evict the Linux test-host cache.
       - name: Cache key
         id: cache-key
         shell: bash
@@ -345,13 +394,14 @@ jobs:
           SHARED: ${{ hashFiles('zig/src/core/**', 'zig/src/platform/**', 'zig/src/hip/**', 'zig/src/*.zig') }}
         run: echo "shared=$SHARED" >> "$GITHUB_OUTPUT"
       - if: ${{ github.event_name != 'schedule' }}
+        id: cache-restore
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .zig-cache
-          key: zig-build-v3-paths-${{ matrix.os }}-0.17.0-${{ steps.cache-key.outputs.shared }}-${{ github.sha }}
+          key: zig-build-v4-paths-${{ matrix.os }}-0.17.0-${{ steps.cache-key.outputs.shared }}
           restore-keys: |
-            zig-build-v3-paths-${{ matrix.os }}-0.17.0-${{ steps.cache-key.outputs.shared }}-
-            ${{ github.event_name == 'pull_request' && format('zig-build-v3-paths-{0}-0.17.0-', matrix.os) || '' }}
+            zig-build-v4-paths-${{ matrix.os }}-0.17.0-
+            zig-build-v3-paths-${{ matrix.os }}-0.17.0-
       - name: Let a restored cache fit this checkout
         shell: bash
         run: zig run -OReleaseFast -mcpu=baseline tools/zig/zig_cache_restat.zig -- .zig-cache "$(dirname "$(command -v zig)")/lib" --prune || echo "::warning::zig_cache_restat failed, so this job rebuilds and reruns more than it needs to"
@@ -364,11 +414,11 @@ jobs:
       - name: zig build check-release-paths
         run: zig build -Dfixed-cpu check-release-paths
       - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'schedule' && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .zig-cache
-          key: zig-build-v3-paths-${{ matrix.os }}-0.17.0-${{ steps.cache-key.outputs.shared }}-${{ github.sha }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+          key: zig-build-v4-paths-${{ matrix.os }}-0.17.0-${{ steps.cache-key.outputs.shared }}
   zig-macos-dev-tools:
     if: ${{ github.event_name != 'pull_request' }}  # 29 Nov (Ash): main, nightly and dispatch only; trains run it in local CI
     runs-on: macos-26
@@ -381,7 +431,7 @@ jobs:
         with:
           version: 0.17.0
           use-cache: false
-      # The same cache as `zig`: main saves, and a pull request restores main's newest and adds nothing to the budget.
+      # Key strictly by SHARED input hash (not github.sha) so repeated main pushes keep one dev-tools cache.
       - name: Cache key
         id: cache-key
         shell: bash
@@ -389,13 +439,14 @@ jobs:
           SHARED: ${{ hashFiles('zig/src/core/**', 'zig/src/platform/**', 'zig/src/hip/**', 'zig/src/*.zig') }}
         run: echo "shared=$SHARED" >> "$GITHUB_OUTPUT"
       - if: ${{ github.event_name != 'schedule' }}
+        id: cache-restore
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .zig-cache
-          key: zig-build-v3-macOS-dev-tools-0.17.0-${{ steps.cache-key.outputs.shared }}-${{ github.sha }}
+          key: zig-build-v4-macOS-dev-tools-0.17.0-${{ steps.cache-key.outputs.shared }}
           restore-keys: |
-            zig-build-v3-macOS-dev-tools-0.17.0-${{ steps.cache-key.outputs.shared }}-
-            ${{ github.event_name == 'pull_request' && 'zig-build-v3-macOS-dev-tools-0.17.0-' || '' }}
+            zig-build-v4-macOS-dev-tools-0.17.0-
+            zig-build-v3-macOS-dev-tools-0.17.0-
       - name: Let a restored cache fit this checkout
         shell: bash
         run: zig run -OReleaseFast -mcpu=baseline tools/zig/zig_cache_restat.zig -- .zig-cache "$(dirname "$(command -v zig)")/lib" --prune || echo "::warning::zig_cache_restat failed, so this job rebuilds and reruns more than it needs to"
@@ -406,11 +457,11 @@ jobs:
       - name: zig build dev-tools
         run: zig build dev-tools -Doptimize=Debug  # compile and link only: Debug builds about 30% faster
       - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'schedule' && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .zig-cache
-          key: zig-build-v3-macOS-dev-tools-0.17.0-${{ steps.cache-key.outputs.shared }}-${{ github.sha }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+          key: zig-build-v4-macOS-dev-tools-0.17.0-${{ steps.cache-key.outputs.shared }}
 
   # New host checks stay nightly until these exact runner classes establish the fast groups' wall time.
   host-nightly-linux:
