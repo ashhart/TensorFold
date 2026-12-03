@@ -155,7 +155,8 @@ pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, t
 // Bilinear image resize with center-aligned pixel coordinates and box filtering for heavy downscale.
 pub fn resizeBilinear(a: std.mem.Allocator, src: RgbImage, dst_w: u32, dst_h: u32) !RgbImage {
     if (dst_w == 0 or dst_h == 0 or src.width == 0 or src.height == 0) return error.InvalidImage;
-    const out = try a.alloc(u8, @as(usize, dst_w) * dst_h * 3);
+    const out_len = std.math.mul(usize, @as(usize, dst_w) * dst_h, 3) catch return error.InvalidImage;
+    const out = try a.alloc(u8, out_len);
     errdefer a.free(out);
 
     const sw_f: f64 = @floatFromInt(src.width);
@@ -262,7 +263,8 @@ pub fn smartResizeQwen(orig_h: u32, orig_w: u32, factor: u32, min_pixels: u64, m
         h_bar = @ceil(@as(f64, @floatFromInt(orig_h)) * beta / f_f) * f_f;
         w_bar = @ceil(@as(f64, @floatFromInt(orig_w)) * beta / f_f) * f_f;
     }
-    return .{ @intFromFloat(h_bar), @intFromFloat(w_bar) };
+    const u32_max_f: f64 = 4294967295.0;
+    return .{ @intFromFloat(@min(h_bar, u32_max_f)), @intFromFloat(@min(w_bar, u32_max_f)) };
 }
 
 // Pack RGB image into Qwen3.5-VL BF16 patches [N, 3*P*P] in 2x2 merge-block order, mean=0.5 std=0.5.
@@ -276,15 +278,17 @@ pub fn packQwenPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32, mer
 
 // Pack RGB image into Qwen3.5-VL F32 patches [N, 3*P*P] in 2x2 merge-block order, mean=0.5 std=0.5.
 pub fn packQwenPatchesF32(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32, merge_size: u32) ![]f32 {
+    if (patch_size == 0 or merge_size == 0) return error.InvalidImage;
     const gh = rgb.height / patch_size;
     const gw = rgb.width / patch_size;
     const mh = gh / merge_size;
     const mw = gw / merge_size;
-    const p2: usize = @as(usize, patch_size) * patch_size;
-    const k_dim: usize = 3 * p2;
+    const p2 = std.math.mul(usize, @as(usize, patch_size), patch_size) catch return error.InvalidImage;
+    const k_dim = std.math.mul(usize, 3, p2) catch return error.InvalidImage;
     const n_patches: usize = @as(usize, gh) * gw;
 
-    const out = try a.alloc(f32, n_patches * k_dim);
+    const out_len = std.math.mul(usize, n_patches, k_dim) catch return error.InvalidImage;
+    const out = try a.alloc(f32, out_len);
     var p_idx: usize = 0;
     for (0..mh) |bh| {
         for (0..mw) |bw| {
@@ -323,11 +327,13 @@ pub fn packSiglipPatches(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32) !
 
 // Pack RGB image into Gemma 3-VL SigLIP F32 patches [grid*grid, 3*P*P] in raster order.
 pub fn packSiglipPatchesF32(a: std.mem.Allocator, rgb: RgbImage, patch_size: u32) ![]f32 {
+    if (patch_size == 0) return error.InvalidImage;
     const gh = rgb.height / patch_size;
     const gw = rgb.width / patch_size;
-    const p2: usize = @as(usize, patch_size) * patch_size;
-    const k_dim: usize = 3 * p2;
-    const out = try a.alloc(f32, @as(usize, gh) * gw * k_dim);
+    const p2 = std.math.mul(usize, @as(usize, patch_size), patch_size) catch return error.InvalidImage;
+    const k_dim = std.math.mul(usize, 3, p2) catch return error.InvalidImage;
+    const out_len = std.math.mul(usize, @as(usize, gh) * gw, k_dim) catch return error.InvalidImage;
+    const out = try a.alloc(f32, out_len);
     var p_idx: usize = 0;
     for (0..gh) |py| {
         for (0..gw) |px| {
@@ -382,7 +388,8 @@ fn decodePnm(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     if (w == 0 or h == 0 or maxval == 0 or maxval > 65535) return error.InvalidPnm;
 
     const npix: usize = @as(usize, w) * h;
-    const rgb = try a.alloc(u8, npix * 3);
+    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidPnm;
+    const rgb = try a.alloc(u8, rgb_len);
     errdefer a.free(rgb);
 
     if (kind == '5' or kind == '6') {
@@ -390,11 +397,11 @@ fn decodePnm(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
         pos += 1;
         const two_byte = (maxval > 255);
         const chans: usize = if (kind == '5') 1 else 3;
-        const need = npix * chans * (if (two_byte) @as(usize, 2) else 1);
-        if (pos + need > bytes.len) return error.InvalidPnm;
+        const need = std.math.mul(usize, npix, chans * (if (two_byte) @as(usize, 2) else 1)) catch return error.InvalidPnm;
+        if (need > bytes.len - pos) return error.InvalidPnm;
         const data = bytes[pos..];
         if (kind == '6' and !two_byte and maxval == 255) {
-            @memcpy(rgb, data[0 .. npix * 3]);
+            @memcpy(rgb, data[0..rgb_len]);
             return .{ .width = w, .height = h, .pixels = rgb };
         }
         var si: usize = 0;
@@ -420,14 +427,14 @@ fn decodePnm(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
     for (0..npix) |p| {
         if (kind == '2') {
             const raw = try parsePnmUint(bytes, &pos);
-            const g: u8 = @intCast(@min(@as(u32, 255), (raw * 255 + maxval / 2) / maxval));
+            const g: u8 = @intCast(@min(@as(u64, 255), (@as(u64, raw) * 255 + maxval / 2) / maxval));
             rgb[p * 3 + 0] = g;
             rgb[p * 3 + 1] = g;
             rgb[p * 3 + 2] = g;
         } else {
             for (0..3) |c| {
                 const raw = try parsePnmUint(bytes, &pos);
-                rgb[p * 3 + c] = @intCast(@min(@as(u32, 255), (raw * 255 + maxval / 2) / maxval));
+                rgb[p * 3 + c] = @intCast(@min(@as(u64, 255), (@as(u64, raw) * 255 + maxval / 2) / maxval));
             }
         }
     }
@@ -1292,4 +1299,35 @@ test "pnm bmp tga png base64 resize and patch packing" {
 
     const hw = smartResizeQwen(500, 800, 32, 65536, 1_048_576);
     try std.testing.expect(hw[0] % 32 == 0 and hw[1] % 32 == 0);
+}
+
+test "crafted pnm headers and patch dims refuse instead of panicking" {
+    const a = std.testing.allocator;
+
+    // u32 dims whose pixel count overflows npix * 3 refuse cleanly.
+    try std.testing.expectError(error.InvalidPnm, decode(a, "P6\n3000000000 3000000000\n255\nx"));
+    try std.testing.expectError(error.InvalidPnm, decode(a, "P5\n3000000000 3000000000\n65535\nx"));
+    // ASCII channel values wider than the u32 scale factor refuse or decode.
+    var asc = try decode(a, "P3\n1 1\n255\n4294967295 0 0\n");
+    defer asc.deinit(a);
+
+    // A well-formed tiny P6 still decodes.
+    var ok = try decode(a, "P6\n2 1\n255\n\xFF\x00\x00\x00\xFF\x00");
+    defer ok.deinit(a);
+    try std.testing.expectEqual(@as(u32, 2), ok.width);
+
+    // smart_resize clamps targets outside u32 instead of panicking.
+    const big = smartResizeQwen(64, 64, 28, std.math.maxInt(u64), std.math.maxInt(u64));
+    try std.testing.expectEqual(std.math.maxInt(u32), big[0]);
+
+    // Zero and oversized patch geometry refuse.
+    var tiny_px: [48]u8 = @splat(0);
+    const tiny = RgbImage{ .width = 4, .height = 4, .pixels = &tiny_px };
+    try std.testing.expectError(error.InvalidImage, packQwenPatchesF32(a, tiny, 0, 2));
+    try std.testing.expectError(error.InvalidImage, packQwenPatchesF32(a, tiny, 16, 0));
+    try std.testing.expectError(error.InvalidImage, packQwenPatchesF32(a, tiny, std.math.maxInt(u32), 1));
+    try std.testing.expectError(error.InvalidImage, packSiglipPatchesF32(a, tiny, 0));
+
+    // Resize targets that overflow the output buffer size refuse.
+    try std.testing.expectError(error.InvalidImage, resizeBilinear(a, tiny, 3000000000, 3000000000));
 }
