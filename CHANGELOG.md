@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: Qwen3.8-27B's startup memory warning counts reclaimable macOS pages and only suggests smaller settings when an estimate is below the current one; otherwise it says the settings fit and the pressure is elsewhere (#2886). Thanks to @garvrao80.
+
 - mlx_tf: the largest source files except model.zig are split below 600 lines; code moves only.
 
 - Tests: the GLM page-disk same-size rewrite test sets a later modification time explicitly, so it no longer flakes on Windows.
