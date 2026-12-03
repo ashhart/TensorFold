@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Team Drift step 1: hand a kept prompt state to another session of the same model (#2349) (#5729). Thanks to @ThinkOffApp.
+
 - Repository: the Ergo model's license text is no longer kept with the Vulkan engine's source; it travels with the checkpoint.
 
 - Build: `zig build native` for CUDA fails with a clear message when it would embed no kernel images, instead of building a server that refuses every model (#6011). Thanks to @joshuaswarren.
