@@ -30,13 +30,15 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     return runWith(a, io, out, err_out, env, override, spec, .{});
 }
 
-/// Make a cache folder; one that cannot be made is named on one line, with any file in its way and the cache's setting.
-fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, path: []const u8, source: []const u8) !bool {
-    std.Io.Dir.cwd().createDirPath(io, path) catch |e| switch (e) {
-        error.NotDir, error.FileNotFound, error.AccessDenied, error.PermissionDenied => {
+/// Make a cache folder; follows symlinked parent/target directories and names any file in its way, error, and setting.
+fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, auth: Auth, path: []const u8, source: []const u8) !bool {
+    hub.ensureDirPath(io, path) catch |e| switch (e) {
+        error.NotDir, error.FileNotFound, error.AccessDenied, error.PermissionDenied, error.BadPathName => {
+            const shown_path = if (auth.reflects(path)) credential.withheld else path;
             if (try hub.blockedBy(a, io, path)) |file| {
-                try err_out.print("tensorfold pull: the model cache folder {s} cannot be made: {s} is a file, not a folder (the cache comes from {s}); move that file or set HF_HUB_CACHE to a folder\n", .{ path, file, source });
-            } else try err_out.print("tensorfold pull: the model cache folder {s} cannot be made ({t}; the cache comes from {s})\n", .{ path, e, source });
+                const shown_file = if (auth.reflects(file)) credential.withheld else file;
+                try err_out.print("tensorfold pull: the model cache folder {s} cannot be made: {s} is a file, not a folder ({t}; the cache comes from {s}); move that file or set HF_HUB_CACHE to a folder\n", .{ shown_path, shown_file, e, source });
+            } else try err_out.print("tensorfold pull: the model cache folder {s} cannot be made ({t}; the cache comes from {s})\n", .{ shown_path, e, source });
             return false;
         },
         else => return e,
@@ -61,7 +63,7 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
     if (!try routes(a, io, err_out, env)) return 2;
     const root = try hub.cacheDir(a, env, override);
     const source = hub.cacheSource(env, override);
-    if (!try cacheFolder(a, io, err_out, root, source)) return 1;
+    if (!try cacheFolder(a, io, err_out, auth, root, source)) return 1;
     const mutation = @import("sys").folder_lock.hold(a, root, true) catch |e| {
         try err_out.print("tensorfold pull: cache {s} is busy or cannot be locked ({t}); retry after other pulls or removals finish\n", .{ root, e });
         return 1;
@@ -130,7 +132,7 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
     const refs_dir = try std.fs.path.join(a, &.{ repo_dir, "refs" });
     // A failed same-revision repair must not create directories or leave its old completion marker behind.
     try revokeRefs(a, io, refs_dir, revision, sha);
-    for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| if (!try cacheFolder(a, io, err_out, d, source)) return 1;
+    for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| if (!try cacheFolder(a, io, err_out, auth, d, source)) return 1;
 
     var big: std.ArrayList(Big) = .empty;
     for (entries) |e| {
