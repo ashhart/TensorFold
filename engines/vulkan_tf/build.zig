@@ -103,6 +103,21 @@ pub fn build(b: *std.Build) void {
     const export_run = b.addRunArtifact(b.addTest(.{ .root_module = export_mod, .filters = &.{"export Ergo SPIR-V"} }));
     export_run.has_side_effects = true;
     b.step("export-ergo-shaders", "Write Ergo SPIR-V modules for offline validation").dependOn(&export_run.step);
+    const gb10_mod = b.createModule(.{ .root_source_file = b.path("src/gb10_host_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    linkPlatformLibs(gb10_mod, target.result.os.tag);
+    const gb10_compile = b.addTest(.{ .root_module = gb10_mod, .filters = &.{"GB10 control:"} });
+    gb10_compile.step.dependOn(&host_compile.step);
+    const gb10_run = b.addRunArtifact(gb10_compile);
+    gb10_run.has_side_effects = true;
+    b.step("test-gb10-host", "GB10 memory, scan and native BF16 controls without a GPU").dependOn(&gb10_run.step);
+    test_step.dependOn(&gb10_run.step);
+    {
+        const export_mod = b.createModule(.{ .root_source_file = b.path("src/gb10_host_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+        linkPlatformLibs(export_mod, target.result.os.tag);
+        const export_run = b.addRunArtifact(b.addTest(.{ .root_module = export_mod, .filters = &.{"GB10 export:"} }));
+        export_run.has_side_effects = true;
+        b.step("export-gb10-shaders", "Export actual Vulkan shaders for independent validation").dependOn(&export_run.step);
+    }
     // Ergo and TFQ unit tests: their own roots, no Vulkan device either.
     const ergo_test_roots = [_][]const u8{ "src/tfq5.zig", "src/kernels_tfq5.zig", "src/kernels_ergo.zig", "src/ergo.zig" };
     var previous_compile = &round_compile.step;
