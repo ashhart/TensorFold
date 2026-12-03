@@ -15,7 +15,7 @@ fn tail(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const u8
     defer driver.close();
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
-    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], false, null);
+    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], false, null, E.max_rows, null);
     defer e.deinit();
     var cache = try E.Cache.init(init.gpa, e, seq.len + 64);
     defer cache.deinit(init.gpa);
@@ -23,7 +23,7 @@ fn tail(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const u8
     var buf: [E.max_rows]u32 = undefined;
     var done: usize = 0;
     while (done < head) {
-        const n = @min(E.max_rows, head - done);
+        const n = @min(e.scratch_rows, head - done);
         @memcpy(buf[0..n], seq[done..][0..n]);
         try e.forward(&.{.{ .cache = &cache, .rows = n }}, buf[0..n], .last);
         done += n;
@@ -47,13 +47,13 @@ fn many(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const u8
     defer driver.close();
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
-    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], false, null);
+    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], false, null, E.max_rows, null);
     defer e.deinit();
     var buf: [E.max_rows]u32 = undefined;
     { // a warm-up prompt in its own cache, so the first timed prefill doesn't pay the first launch
-        var warm = try E.Cache.init(init.gpa, e, E.max_rows + 64);
+        var warm = try E.Cache.init(init.gpa, e, e.scratch_rows + 64);
         defer warm.deinit(init.gpa);
-        const k = @min(E.max_rows, prompts[0].len);
+        const k = @min(e.scratch_rows, prompts[0].len);
         @memcpy(buf[0..k], prompts[0][0..k]);
         try e.forward(&.{.{ .cache = &warm, .rows = k }}, buf[0..k], .last);
         try e.stream.synchronize();
@@ -70,14 +70,14 @@ fn many(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const u8
         const t0 = clock.now(init.io).toNanoseconds();
         var done: usize = 0;
         while (done < at) {
-            const k = @min(E.max_rows, at - done);
+            const k = @min(e.scratch_rows, at - done);
             @memcpy(buf[0..k], ids[done..][0..k]);
             try e.forward(&.{.{ .cache = &cache, .rows = k }}, buf[0..k], .last);
             done += k;
         }
         try e.stream.synchronize();
         const t1 = clock.now(init.io).toNanoseconds();
-        const copy = try q.reuse.saveCache(e, &cache, at, &.{}, false);
+        const copy = try q.reuse.saveCache(e, &cache, at, &.{}, false, null);
         defer q.reuse.dropCopy(e, copy);
         var ranges: std.ArrayList(hs.Range) = .empty;
         try hs.cudaRanges(hs.qwen27, at, 0, &ranges, a);
@@ -111,7 +111,7 @@ pub fn run(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const
     defer driver.close();
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
-    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], false, null);
+    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], false, null, E.max_rows, null);
     defer e.deinit();
     // the copy is this model's state in this engine's order: its sizes must be the hybrid order's, piece for piece
     const l = q.reuse.layoutOf(e, at);
@@ -121,9 +121,9 @@ pub fn run(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const
     defer cache.deinit(init.gpa);
     var buf: [E.max_rows]u32 = undefined;
     { // a warm-up prompt in its own cache, so the timed prefill doesn't pay the first launch
-        var warm = try E.Cache.init(init.gpa, e, E.max_rows + 64);
+        var warm = try E.Cache.init(init.gpa, e, e.scratch_rows + 64);
         defer warm.deinit(init.gpa);
-        const k = @min(E.max_rows, ids.len);
+        const k = @min(e.scratch_rows, ids.len);
         @memcpy(buf[0..k], ids[0..k]);
         try e.forward(&.{.{ .cache = &warm, .rows = k }}, buf[0..k], .last);
         try e.stream.synchronize();
@@ -131,14 +131,14 @@ pub fn run(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const
     const t0 = std.Io.Clock.awake.now(init.io).toNanoseconds();
     var done: usize = 0;
     while (done < at) {
-        const k = @min(E.max_rows, at - done);
+        const k = @min(e.scratch_rows, at - done);
         @memcpy(buf[0..k], ids[done..][0..k]);
         try e.forward(&.{.{ .cache = &cache, .rows = k }}, buf[0..k], .last);
         done += k;
     }
     try e.stream.synchronize();
     const t1 = std.Io.Clock.awake.now(init.io).toNanoseconds();
-    const copy = try q.reuse.saveCache(e, &cache, at, &.{}, false);
+    const copy = try q.reuse.saveCache(e, &cache, at, &.{}, false, null);
     defer q.reuse.dropCopy(e, copy);
     if (copy.delta != 0) return error.RotaryShift; // a text prompt's: an image prompt's state is not this tool's
     var ranges: std.ArrayList(hs.Range) = .empty;
