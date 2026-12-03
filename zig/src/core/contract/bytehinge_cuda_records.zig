@@ -28,6 +28,8 @@ pub const cuda_134 = [_]registry.Override{
 pub fn withCompilerSets(comptime base: anytype) [base.len + 1]registry.CudaSet {
     var sets = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 1 }, .usage = &cuda_131 }} ++ base;
     for (base, 1..) |set, i| {
+        if (!registry.newer(set.release, sets[i - 1].release))
+            @compileError("ByteHinge CUDA compiler records require unique releases in ascending order");
         if (set.release.major != 13) continue;
         const extra: []const registry.Override = switch (set.release.minor) {
             2 => &cuda_132,

@@ -164,18 +164,24 @@ test "format coexistence: ByteHinge replaces short and long BF16 gathers only wh
     d.api.cuLaunchKernel = Recorded.launch;
     var e: Engine = undefined;
     e.stream = .{ .d = &d, .handle = null };
+    e.embed_w = 0;
+    e.embed_bits = 16;
+    e.g.hidden = 5120;
+    e.kit = null;
+    e.g.tfq3 = false;
+    e.g.tfq5 = false;
     e.mo = fullKernels(&d);
     e.mo.?.bytehinge = .{ .short = function(&d, 12), .long = function(&d, 13), .heap = 0x1000, .directory = 0x2000 };
     for ([_]usize{ 1, 16, 17, 2048 }) |rows| {
         Recorded.count = 0;
-        try modelopt.embed(&e, 0x3000, 0x4000, rows);
+        try e.embed(0x3000, 0x4000, rows, 0);
         try t.expectEqual(@as(usize, 1), Recorded.count);
         try t.expectEqual(@as(usize, if (rows <= 16) 12 else 13), Recorded.id);
         try t.expectEqual([3]u64{ 0x1000, 0x2000, 0x3000 }, Recorded.first);
     }
-    try t.expectError(error.RowShape, modelopt.embed(&e, 0x3000, 0x4001, 1));
+    try t.expectError(error.RowShape, e.embed(0x3000, 0x4001, 1, 0));
     Recorded.count = 0;
-    try modelopt.embed(&e, 0x3000, 0x4000, 0);
+    try e.embed(0x3000, 0x4000, 0, 0);
     try t.expectEqual(@as(usize, 0), Recorded.count);
 }
 
