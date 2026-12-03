@@ -37,7 +37,7 @@ pub const Config = struct {
     context: u32 = 1048576,
     eos: [4]u32 = .{ 200006, 0, 0, 0 },
     eos_count: u32 = 1,
-    layer: [max_layers]Kind = undefined,
+    layer: [max_layers]Kind = @splat(.sliding), // past `layers` too, so two parses compare equal
     vision: shared.Vision = undefined, // the tower's shape, for the image path
 
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
