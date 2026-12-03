@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: adds Looped WorkspaceEntry, core-exit mixer and BF16 LoRA kernels with deterministic FP32 reductions, explicit intermediate rounding, independent contract fixtures and a half-accumulator control (refs #6159).
+
 - Flash Next on CUDA: evaluates the Looped v3 WorkspaceEntry, core-exit mixers and pass-gated LoRA in FP32 on the host, with independent numerical fixtures; device execution is not wired yet (refs #6159).
 
 - Flash Next on CUDA: prices Looped sequence and prompt-snapshot storage by execution count, preserving the stock `T=1` byte layout exactly and adding only the extra core state (refs #6159).

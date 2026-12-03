@@ -41,7 +41,7 @@ test "looped Flash Next math: FP32 WorkspaceEntry matches the independent fixtur
     };
     const out = try math.workspaceEntry(t.allocator, p, &.{ 1, 2, 3, 4 }, &.{ 0.5, -1, 2, 1.5 }, 2, 1, 2);
     defer t.allocator.free(out);
-    try expectClose(&.{ 1.002920898, 2.08847586, 3.046000939, 4.036502972 }, out);
+    try expectClose(&.{ 1.002537826, 2.097244749, 3.059222138, 4.063614925 }, out);
 }
 
 test "looped Flash Next math: core-exit mixer and per-rank LoRA gates match independent fixtures" {
@@ -58,7 +58,7 @@ test "looped Flash Next math: core-exit mixer and per-rank LoRA gates match inde
     };
     const out = try math.crossPassMixer(t.allocator, p, &.{ 0.3, -0.4, 0.8, 1.2 }, &.{ 0.5, -1, 2, 1.5 }, 2, 1, 2);
     defer t.allocator.free(out);
-    try expectClose(&.{ 0.3293629294, -0.3613704499, 0.8472969053, 1.157171443 }, out);
+    try expectClose(&.{ 0.3294215381, -0.3609177143, 0.8473481899, 1.157830409 }, out);
 
     const x = [_]f32{ 0.2, -0.1, 0.5, 1.0, 0.3, -0.4 };
     const a = [_]f32{ 0.1, 0.2, -0.1, 0.3, -0.2, 0.05 };

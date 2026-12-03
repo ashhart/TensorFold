@@ -43,7 +43,7 @@ fn normAlloc(gpa: std.mem.Allocator, x: []const f32, weight: []const f32, hc: us
         var ss: f32 = 0;
         for (x[h * d ..][0..d]) |v| ss += v * v;
         const inv = 1.0 / @sqrt(ss / @as(f32, @floatFromInt(d)) + 1e-6);
-        for (0..d) |i| out[h * d + i] = x[h * d + i] * inv * weight[h];
+        for (0..d) |i| out[h * d + i] = x[h * d + i] * inv * weight[h * d + i];
     }
     return out;
 }
