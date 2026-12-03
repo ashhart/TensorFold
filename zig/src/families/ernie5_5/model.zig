@@ -107,6 +107,9 @@ pub const Stream = struct {
     len: usize = 0,
 };
 
+/// A real rank of world 2: it runs its own half and gathers the other's fp32 partials before each sum.
+pub const Peer = struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: usize };
+
 pub const Model = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
@@ -134,6 +137,8 @@ pub const Model = struct {
     fb: forward.DenseBufs = undefined,
     /// Two virtual ranks in place of one (#3476's definition of the split): each rank's rows, where they meet.
     split: bool = false,
+    /// The real rank a split process is, meeting the other over NCCL; none runs both virtual ranks.
+    peer: ?Peer = null,
     sk: forward.SplitKernels = undefined,
     sb: forward.SplitBufs = undefined,
     hr: [2]forward.HcaRankBufs = undefined,
@@ -321,6 +326,17 @@ pub const Model = struct {
         return m;
     }
 
+    /// Whether this process runs rank i's half: both without a peer.
+    fn mine(m: *const Model, i: usize) bool {
+        return if (m.peer) |p| p.rank == i else true;
+    }
+
+    /// The other rank's partial into its slot of `parts` (fp32 [2][count]): an in-place all-gather; none alone.
+    fn gather(m: *const Model, parts: u64, count: usize) !void {
+        const p = m.peer orelse return;
+        try p.lib.check(p.lib.api.ncclAllGather(parts + p.rank * count * 4, parts, count, .f32, p.comm, m.s.handle), "ncclAllGather");
+    }
+
     pub fn deinit(m: *Model) void {
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
@@ -461,9 +477,12 @@ pub const Model = struct {
                         try forward.hcaAttention(k, s, c, &wl.attention.hca, m.store, b, m.h, m.x, p0, n, l);
                     } else {
                         try forward.hcaShared(k, s, c, &wl.attention.hca, m.store, b, m.h, p0, n);
-                        for (m.hr, 0..) |r, i| try forward.hcaRankFront(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, i, n, l);
-                        try forward.sumZ(k, s, m.sb, n * @as(usize, c.hca.head_dim) * hca_cuda.hca.vha_rank);
-                        for (m.hr, 0..) |r, i| try forward.hcaRankBack(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, m.sb.zsum, i, n);
+                        const zc = n * @as(usize, c.hca.head_dim) * hca_cuda.hca.vha_rank;
+                        for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankFront(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, i, n, l);
+                        try m.gather(m.sb.zparts, zc);
+                        try forward.sumZ(k, s, m.sb, zc);
+                        for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankBack(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, m.sb.zsum, i, n);
+                        try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                         try forward.addRanks(k, s, c, m.sb, m.x, n);
                     }
                 },
@@ -478,9 +497,12 @@ pub const Model = struct {
                         try forward.dsaAttention(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, m.x, p0, n);
                     } else {
                         try forward.dsaShared(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, p0, n);
-                        for (m.dr, 0..) |r, i| try forward.dsaRankFront(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, i, n);
-                        try forward.sumZ(k, s, m.sb, n * @as(usize, c.mla.value) * hca_cuda.hca.vha_rank);
-                        for (m.dr, 0..) |r, i| try forward.dsaRankBack(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, m.sb.zsum, i, n);
+                        const zc = n * @as(usize, c.mla.value) * hca_cuda.hca.vha_rank;
+                        for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankFront(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, i, n);
+                        try m.gather(m.sb.zparts, zc);
+                        try forward.sumZ(k, s, m.sb, zc);
+                        for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankBack(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, m.sb.zsum, i, n);
+                        try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                         try forward.addRanks(k, s, c, m.sb, m.x, n);
                     }
                 },
@@ -492,16 +514,19 @@ pub const Model = struct {
                 .dense => |*f| if (!m.split) {
                     try forward.denseFfn(k, s, c, f, m.fb, m.h, m.x, n);
                 } else {
-                    for (m.fr, 0..) |r, i| try forward.denseRank(k, s, c, f, r, m.sb, m.h, i, n);
+                    for (m.fr, 0..) |r, i| if (m.mine(i)) try forward.denseRank(k, s, c, f, r, m.sb, m.h, i, n);
+                    try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                     try forward.addRanks(k, s, c, m.sb, m.x, n);
                 },
                 .moe => |*f| if (!m.split) {
                     try forward.moeFfn(k, m.moeKernels(), s, c, f, m.mb, m.h, m.x, n);
                 } else {
                     try forward.moeShared(k, m.moeKernels(), s, c, f, m.mb, m.h, n);
-                    for (0..2) |i| try forward.moeRank(k, m.moeKernels(), s, c, f, m.mb, i, n);
+                    for (0..2) |i| if (m.mine(i)) try forward.moeRank(k, m.moeKernels(), s, c, f, m.mb, i, n);
+                    try m.gather(m.mb.halves, n * @as(usize, c.moe.latent));
                     try forward.moeBack(k, s, c, f, m.mb, n);
-                    for (0..2) |i| try forward.moeSharedRank(k, s, c, f, m.mb, m.h, i, n);
+                    for (0..2) |i| if (m.mine(i)) try forward.moeSharedRank(k, s, c, f, m.mb, m.h, i, n);
+                    try m.gather(m.mb.shalves, n * @as(usize, c.hidden));
                     try forward.moeFinish(k, m.moeKernels(), s, c, m.mb, m.x, n);
                 },
             }
