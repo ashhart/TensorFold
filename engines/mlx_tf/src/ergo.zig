@@ -22,6 +22,8 @@ pub const qkScale = ref.qkScale;
 pub const qkScaled = ref.qkScaled;
 pub const sigmoidTopkRouterCpu = ref.sigmoidTopkRouterCpu;
 pub const interleavedRopeCpu = ref.interleavedRopeCpu;
+pub const ropeTable = ref.ropeTable;
+pub const invFreq = ref.invFreq;
 
 pub const default_rms_norm_eps: f32 = 1e-12;
 pub const default_rope_theta: f64 = 1_000_000.0;
@@ -481,14 +483,10 @@ test "Metal GPU live verification: ergo_residual_norm, ergo_qk_norm_interleaved_
     var qkv_in: [qkv_len]u16 = undefined;
     var qn: [hd]f32 = undefined;
     var kn: [hd]f32 = undefined;
-    var inv_f: [hd / 2]f32 = undefined;
     for (0..qkv_len) |i| qkv_in[i] = f32ToBf16(@sin(@as(f32, @floatFromInt(i)) * 0.11));
     for (0..hd) |i| {
         qn[i] = 1.0 + 0.005 * @as(f32, @floatFromInt(i));
         kn[i] = 0.9 - 0.002 * @as(f32, @floatFromInt(i));
-    }
-    for (0..hd / 2) |i| {
-        inv_f[i] = @floatCast(1.0 / std.math.pow(f64, default_rope_theta, (2.0 * @as(f64, @floatFromInt(i))) / @as(f64, @floatFromInt(hd))));
     }
     var pos_arr = [1]u32{37};
     var slot_arr = [1]u32{549}; // 549 % 512 == 37
@@ -502,9 +500,11 @@ test "Metal GPU live verification: ergo_residual_norm, ergo_qk_norm_interleaved_
     const b_kn = try ctx.allocBuffer(hd * 4);
     defer b_kn.deinit();
     @memcpy(b_kn.ptr[0 .. hd * 4], std.mem.sliceAsBytes(&kn));
-    const b_invf = try ctx.allocBuffer((hd / 2) * 4);
+    var rope_cs: [hd / 2][2]f32 = undefined; // the forward's per-row fp32 cos/sin table, for the one row at 37
+    ropeTable(&rope_cs, &pos_arr, hd, default_rope_theta);
+    const b_invf = try ctx.allocBuffer((hd / 2) * 8);
     defer b_invf.deinit();
-    @memcpy(b_invf.ptr[0 .. (hd / 2) * 4], std.mem.sliceAsBytes(&inv_f));
+    @memcpy(b_invf.ptr[0 .. (hd / 2) * 8], std.mem.sliceAsBytes(&rope_cs));
     const b_pos = try ctx.allocBuffer(4);
     defer b_pos.deinit();
     @memcpy(b_pos.ptr[0..4], std.mem.sliceAsBytes(&pos_arr));

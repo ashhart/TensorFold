@@ -214,7 +214,7 @@ kernel void ergo_qk_norm_interleaved_rope(
     const device bfloat* qkv_buf   [[buffer(0)]],
     const device float* q_norm     [[buffer(1)]],
     const device float* k_norm     [[buffer(2)]],
-    const device float* inv_freq   [[buffer(3)]],
+    const device float2* rope_cs   [[buffer(3)]], // per row and pair: fp64 cos, sin rounded to fp32 (:113-118)
     const device uint* positions   [[buffer(4)]],
     const device uint* kv_slots    [[buffer(5)]],
     device bfloat* q_out           [[buffer(6)]],
@@ -230,7 +230,6 @@ kernel void ergo_qk_norm_interleaved_rope(
 
     uint hd = p.head_dim;
     uint half_hd = hd >> 1;
-    float pos = float(positions[row]);
     const device bfloat* row_ptr = qkv_buf + ulong(row) * p.qkv_stride;
 
     if (idx < p.num_heads) {
@@ -250,12 +249,10 @@ kernel void ergo_qk_norm_interleaved_rope(
             float a = float(bfloat(float(src[2u * i])      * inv * q_norm[2u * i]));
             float b = float(bfloat(float(src[2u * i + 1u]) * inv * q_norm[2u * i + 1u]));
             if (p.use_rope != 0u) {
-                float angle = pos * inv_freq[i];
-                float c = float(bfloat(cos(angle))), s = float(bfloat(sin(angle))); // bf16, as the reference
-                float ra = a * c - b * s;
-                float rb = a * s + b * c;
-                a = ra;
-                b = rb;
+                float2 cs = rope_cs[ulong(row) * half_hd + i];
+                float p0 = a * cs.x, p1 = b * cs.y, p2 = b * cs.x, p3 = a * cs.y; // each product rounded
+                a = p0 - p1;
+                b = p2 + p3;
             }
             dst[2u * i]      = p.qk_scale != 0.0f ? bfloat(float(bfloat(a)) * p.qk_scale) : bfloat(a);
             dst[2u * i + 1u] = p.qk_scale != 0.0f ? bfloat(float(bfloat(b)) * p.qk_scale) : bfloat(b);
@@ -288,12 +285,10 @@ kernel void ergo_qk_norm_interleaved_rope(
         float a = float(bfloat(float(k_src[2u * i])      * inv * k_norm[2u * i]));
         float b = float(bfloat(float(k_src[2u * i + 1u]) * inv * k_norm[2u * i + 1u]));
         if (p.use_rope != 0u) {
-            float angle = pos * inv_freq[i];
-            float c = float(bfloat(cos(angle))), s = float(bfloat(sin(angle))); // bf16, as the reference
-            float ra = a * c - b * s;
-            float rb = a * s + b * c;
-            a = ra;
-            b = rb;
+            float2 cs = rope_cs[ulong(row) * half_hd + i];
+            float p0 = a * cs.x, p1 = b * cs.y, p2 = b * cs.x, p3 = a * cs.y; // each product rounded
+            a = p0 - p1;
+            b = p2 + p3;
         }
         k_dst[2u * i]      = p.qk_scale != 0.0f ? bfloat(float(bfloat(a)) * p.qk_scale) : bfloat(a);
         k_dst[2u * i + 1u] = p.qk_scale != 0.0f ? bfloat(float(bfloat(b)) * p.qk_scale) : bfloat(b);
@@ -513,12 +508,11 @@ kernel void ergo_sigmoid_topk_router(
     if (tid == 0u) {
         float denom = 0.0f;
         for (uint k = 0u; k < p.top_k; ++k) denom += sel_prob[k];
-        float scale = (denom > 0.0f) ? (p.routed_scaling_factor / denom) : 0.0f;
         device uint*  id_dst = out_ids     + ulong(row) * p.top_k;
         device float* w_dst  = out_weights + ulong(row) * p.top_k;
         for (uint k = 0u; k < p.top_k; ++k) {
             id_dst[k] = sel_idx[k];
-            w_dst[k]  = float(bfloat(sel_prob[k] * scale)); // to bf16 and back, as the reference (:405)
+            w_dst[k]  = float(bfloat(sel_prob[k] / (denom + 1e-20f) * p.routed_scaling_factor)); // :404-405
         }
     }
 }
