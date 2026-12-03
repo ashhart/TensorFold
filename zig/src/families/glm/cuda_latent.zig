@@ -12,6 +12,7 @@ pub const heads_tile = 16;
 pub const heads_tile_wide = 32;
 pub const prompt_rows = 64;
 pub const prompt_rb = 64;
+pub const chunk_threads = 256;
 
 /// latent.head_block: a rank's 32 heads a program in prompt chunks (each key read once), 16 in decode windows.
 pub fn headBlock(rows: usize) usize {
@@ -58,7 +59,31 @@ pub fn absorbQ(set: glue.Set, stream: cuda.Stream, q: u64, wk: u64, out: u64, ro
         return (try roped(set)).absorbQ(stream, q, d + rd, wk, out, lw + rd, rows, heads, d, lw);
     }
     if (d != 256 or lw != 512) return error.LatentShape;
+    if (mmaRows(rows, .{ q, wk, out })) return headsMma(set.glue.latent_mma_kn, glue.latent_mma_smem[0], stream, q, heads * d, wk, out, heads * lw, rows, heads, lw, d);
     try rowBlocks(set.glue.absorb_q, stream, q, wk, out, rows, heads, lw / 32);
+}
+
+fn mmaRows(rows: usize, ptrs: [3]u64) bool {
+    if (rows < prompt_rows) return false;
+    if (!absorbMma()) return false;
+    for (ptrs) |p| if (p % 16 != 0) return false;
+    return true;
+}
+
+/// TF_GLM_ABSORB_MMA (default off): head-batched Tensor Core GEMMs for prompt absorbQ / expandV.
+var absorb_mma: ?bool = null;
+fn absorbMma() bool {
+    if (absorb_mma) |v| return v;
+    const on = @import("sys").environment.read(bool, "TF_GLM_ABSORB_MMA", false) catch false;
+    absorb_mma = on;
+    return on;
+}
+
+fn headsMma(f: cuda.Function, smem: u32, stream: cuda.Stream, x: u64, xr: usize, w: u64, out: u64, orow: usize, rows: usize, heads: usize, n: usize, k: usize) !void {
+    if (n % 128 != 0 or k % 32 != 0 or xr % 8 != 0 or orow % 8 != 0) return error.LatentShape;
+    var a: cuda.Args = .{};
+    inline for (.{ x, @as(i64, @intCast(xr)), w, out, @as(i64, @intCast(orow)), @as(i64, @intCast(rows)), @as(c_int, @intCast(n)), @as(c_int, @intCast(k)) }) |v| a.add(v);
+    try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(n / 128), .y = cdiv(rows, 128), .z = @intCast(heads) }, .block = .{ .x = 256 }, .shared = smem }, stream, &a);
 }
 
 /// Where rope turns a row's 64 columns: from x + r x_row + h x_head into out + r o_row + h o_head (bf16 elements).
@@ -81,6 +106,7 @@ fn rowBlocks(f: cuda.Function, stream: cuda.Stream, in: u64, w: u64, out: u64, r
 /// latent.expand_v (BF16 kv_b): out [rows][heads][dv] bf16 = o_lat [rows][heads][lw] . wv [heads][dv][lw].
 pub fn expandV(set: glue.Set, stream: cuda.Stream, ol: u64, wv: u64, out: u64, rows: usize, heads: usize, dv: usize, lw: usize) !void {
     if (dv != 256 or lw != 512) return error.LatentShape;
+    if (mmaRows(rows, .{ ol, wv, out })) return headsMma(set.glue.latent_mma_nk, glue.latent_mma_smem[1], stream, ol, heads * lw, wv, out, heads * dv, rows, heads, dv, lw);
     try rowBlocks(set.glue.expand_v, stream, ol, wv, out, rows, heads, dv / 16);
 }
 
@@ -112,7 +138,7 @@ pub fn latentWrite(set: glue.Set, stream: cuda.Stream, lat: u64, lat_stride: usi
 }
 
 /// The chunk partials of one attention call: po fp32 [nch][rows][heads][512], pm and pl fp32 [nch][rows][heads].
-pub const Partials = struct { po: u64, pm: u64, pl: u64 };
+pub const Partials = struct { po: u64, pm: u64, pl: u64, rows: usize = 0 };
 
 /// latent.attention: causal qa over the cache in `nch` 512-key chunks into out bf16; `dummy`: the merge's count i32.
 pub fn attention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, t: Table, pos: u64, p: Partials, out: u64, dummy: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32, hb: usize) !void {
@@ -159,8 +185,34 @@ pub fn sparseAttention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, 
 
 pub fn sparseAttentionFormat(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, tokens: u64, counts: u64, w: usize, p: Partials, out: u64, rows: usize, heads: usize, lw: usize, scale: f32) !void {
     const nch = chunksFor(w);
+    if (lw == latent_width and (fuses(p, nch, rows) or (rows >= prompt_rows and nch > 1))) {
+        return fused(set, stream, qa, cache, scales, tokens, counts, w, out, rows, heads, lw, nch, scale, headBlock(rows));
+    }
     try chunks(set, stream, qa, cache, scales, t, 0, tokens, counts, p, rows, heads, lw, nch, w, scale, headBlockFor(rows, lw), true);
     try merge(set, stream, p, out, counts, rows, heads, lw, nch, true);
+}
+
+/// Whether a sparse call of `rows` rows over `nch` chunks merges in the kernel: its partials would not fit `p`.
+pub fn fuses(p: Partials, nch: usize, rows: usize) bool {
+    return p.rows != 0 and nch != 0 and rows > p.rows / nch;
+}
+
+/// Fused sparse launch: one block per (row, HB heads) loops all `nch` chunks and merges in registers; no partials.
+fn fused(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, tokens: u64, counts: u64, w: usize, out: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32, hb: usize) !void {
+    if (lw != latent_width) return error.LatentShape;
+    const kv8 = scales != 0;
+    const f = switch (hb) {
+        heads_tile => if (kv8) set.glue.chunks_16_fp8_fused else set.glue.chunks_16_fused,
+        heads_tile_wide => if (kv8) set.glue.chunks_32_fp8_fused else set.glue.chunks_32_fused,
+        else => return error.HeadBlock,
+    };
+    var a: cuda.Args = .{};
+    a.add(qa);
+    a.add(cache);
+    if (kv8) a.add(scales);
+    inline for (.{ tokens, counts, out, @as(i64, @intCast(rows)), @as(i64, @intCast(heads)), @as(i64, @intCast(w)), scale, @as(c_int, @intCast(nch)) }) |v| a.add(v);
+    const shared = if (hb == heads_tile_wide) glue.chunksSmem(heads_tile_wide) else glue.chunksSmem(heads_tile);
+    try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, hb) }, .block = .{ .x = chunk_threads }, .shared = shared }, stream, &a);
 }
 
 /// The partials and out hold the latent alone (the roped columns score, the values are the latent's).

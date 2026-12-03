@@ -159,3 +159,33 @@ extern "C" __global__ void __launch_bounds__(128)
       }
   }
 }
+
+// Fused sparse prompt-chunk attention: a block handles a (row, HB heads), loops nch chunks and merges in registers.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_glm_chunks_16_fused(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* tok, const int* cnt,
+                           __nv_bfloat16* out, int64_t rows, int64_t heads, int64_t w, float scale, int nch) {
+  glm_pdl::enter();
+  glm_attn::chunks_fused<16, false>(qa, lc, tok, cnt, rows, heads, w, scale, nullptr, out, nch);
+}
+extern "C" __global__ void __launch_bounds__(256)
+    tf_glm_chunks_32_fused(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* tok, const int* cnt,
+                           __nv_bfloat16* out, int64_t rows, int64_t heads, int64_t w, float scale, int nch) {
+  glm_pdl::enter();
+  glm_attn::chunks_fused<32, false>(qa, lc, tok, cnt, rows, heads, w, scale, nullptr, out, nch);
+}
+extern "C" __global__ void __launch_bounds__(256)
+    tf_glm_chunks_16_fp8_fused(const __nv_bfloat16* qa, const unsigned char* lc, const float* scales, const int* tok,
+                               const int* cnt, __nv_bfloat16* out, int64_t rows, int64_t heads, int64_t w, float scale,
+                               int nch) {
+  glm_pdl::enter();
+  glm_attn::chunks_fused<16, true>(qa, reinterpret_cast<const __nv_bfloat16*>(lc), tok, cnt, rows, heads, w, scale,
+                                   scales, out, nch);
+}
+extern "C" __global__ void __launch_bounds__(256)
+    tf_glm_chunks_32_fp8_fused(const __nv_bfloat16* qa, const unsigned char* lc, const float* scales, const int* tok,
+                               const int* cnt, __nv_bfloat16* out, int64_t rows, int64_t heads, int64_t w, float scale,
+                               int nch) {
+  glm_pdl::enter();
+  glm_attn::chunks_fused<32, true>(qa, reinterpret_cast<const __nv_bfloat16*>(lc), tok, cnt, rows, heads, w, scale,
+                                   scales, out, nch);
+}
