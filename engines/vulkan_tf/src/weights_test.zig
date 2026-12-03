@@ -69,6 +69,37 @@ test "computeRopeInvFreqs applies optional rope_freqs scale factors" {
     _ = &ModelWeights.loadFromGguf;
 }
 
+test "quant weight loaders refuse malformed scale shapes" {
+    const st = @import("safetensors.zig");
+    var arena: weights.WeightArena = undefined;
+    var pctx: weights.PackContext = undefined;
+    pctx.allow_pack = false;
+
+    const w8 = @as([8]u8, @splat(0));
+    const w_t = st.Tensor{ .bytes = &w8, .dtype = .u32, .shape = .{ 4, 0, 0, 0, 0, 0 }, .rank = 1 };
+
+    // A scale tensor with no dimensions makes `shape[rank - 1]` underflow.
+    const rank0 = st.Tensor{ .bytes = &w8, .dtype = .bf16, .shape = @splat(0), .rank = 0 };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadEmbed(&arena, w_t, rank0, rank0, 4, 4));
+    try std.testing.expectError(error.ShapeMismatch, weights.loadLinearFromTensors(&arena, &pctx, "", w_t, rank0, rank0, 4, 4));
+
+    // A zero last dim divides hidden/k by zero groups.
+    const groups0 = st.Tensor{ .bytes = &w8, .dtype = .bf16, .shape = .{ 0, 0, 0, 0, 0, 0 }, .rank = 1 };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadEmbed(&arena, w_t, groups0, groups0, 4, 4));
+    try std.testing.expectError(error.ShapeMismatch, weights.loadLinearFromTensors(&arena, &pctx, "", w_t, groups0, groups0, 4, 4));
+
+    // More groups than the row width leave gs = 0 and divide by it later.
+    const groups_big = st.Tensor{ .bytes = &w8, .dtype = .bf16, .shape = .{ 9, 0, 0, 0, 0, 0 }, .rank = 1 };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadEmbed(&arena, w_t, groups_big, groups_big, 4, 4));
+    try std.testing.expectError(error.ShapeMismatch, weights.loadLinearFromTensors(&arena, &pctx, "", w_t, groups_big, groups_big, 4, 4));
+
+    // A valid one-group shape but an empty weight leaves bits = 0.
+    const groups1 = st.Tensor{ .bytes = &w8, .dtype = .bf16, .shape = .{ 4, 1, 0, 0, 0, 0 }, .rank = 2 };
+    const w_empty = st.Tensor{ .bytes = &[0]u8{}, .dtype = .u32, .shape = @splat(0), .rank = 0 };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadEmbed(&arena, w_empty, groups1, groups1, 4, 4));
+    try std.testing.expectError(error.ShapeMismatch, weights.loadLinearFromTensors(&arena, &pctx, "", w_empty, groups1, groups1, 4, 4));
+}
+
 test "weight loaders refuse tensors whose shape disagrees with the model config" {
     const st = @import("safetensors.zig");
     var arena: weights.WeightArena = undefined;
