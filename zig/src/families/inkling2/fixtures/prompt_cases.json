@@ -3,7 +3,7 @@
   "transformers": "5.20.0",
   "tokenizers": "0.23.3",
   "jinja2": "3.1.6",
-  "files": "thinkingmachines/Inkling-2-Small@2ad1157016e1aac77b6ff1b770e7c05229403134: tokenizer.json, tokenizer_config.json, chat_template.jinja",
+  "files": "thinkingmachines/Inkling-2-Small@885d78bfca61a7e9a498e33cfa7ad35850533b8c: tokenizer.json, tokenizer_config.json, chat_template.jinja",
   "call": "apply_chat_template(messages, tokenize=False, add_generation_prompt=True[, reasoning_effort=E]); tok(prompt, add_special_tokens=False)"
  },
  "chat": [
