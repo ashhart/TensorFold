@@ -1495,7 +1495,7 @@ are not included. Without `TF_Q27_PROFILE` the field is absent and replies are u
 Beside the block, native replies carry top-level `exact_mode` and `stop_sequence`, the matched stop string, when a
 stop string ended the reply. `exact_mode` is `"exact"`, or `"remote_prefix"` when a server started with
 `--prefill-from` built any of the reply's prompt prefix on another machine; that reply can differ from one built here
-alone. Its block then adds `remote_prefix`, the restored prefix's length, `pulled_prefix` when it came over the link
+alone. Combining `--handover` with `--prefill-from` is refused at startup; scoped handovers and remote prefill are not supported together yet. Its block then adds `remote_prefix`, the restored prefix's length, `pulled_prefix` when it came over the link
 for this reply, and `kept_remote_cache_tokens` when it was a kept copy. A server started with `--cortheon` adds a
 top-level `cortheon` object summarizing the turn for requests Cortheon runs ([Cortheon](cortheon.md)). These ride on
 the whole reply and the streamed finish event alike.
