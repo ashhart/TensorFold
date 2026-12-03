@@ -496,7 +496,7 @@ pub const valid = [_]Case{
     .{ .name = "TF_PREFILL_KEEP", .raw = "1", .n = 1 },
     .{ .name = "TF_PREFILL_AHEAD", .raw = "1", .n = 1 },
     .{ .name = "TF_PREFILL_TIMEOUT_S", .raw = "86400", .n = 86400 },
-    .{ .name = "TF_PREFILL_API_KEY_FILE", .raw = "/etc/tensorfold/gb10.key", .n = 0 },
+    .{ .name = "TF_PREFILL_API_KEY_FILE", .raw = "/example/fixture/prefill.key", .n = 0 },
     .{ .name = "TF_PRODUCE_HELD_GIB", .raw = "32", .n = 32 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
 
