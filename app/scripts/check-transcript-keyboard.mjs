@@ -12,27 +12,29 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
   await page.route('**/*', route => new URL(route.request().url()).origin === origin.origin ? route.continue() : route.abort())
   await page.goto(origin.href, { waitUntil: 'domcontentloaded', timeout: 90_000 })
-  const fixture = count => page.evaluate(async ({ count, threadId }) => {
+  const fixture = count => page.evaluate(async ({ count, chat }) => {
     const { useStore } = await import('/src/lib/store.ts')
     const state = useStore.getState()
-    const thread = state.threads.find(thread => thread.id === threadId)
-    if (!thread) throw new Error('Studio demo did not create the chat')
     const timeline = Array.from({ length: count }, (_, index) => ({
       id: `keyboard-fixture-${index}`, kind: 'notice', text: `Synthetic transcript line ${index}`, createdAt: index + 1,
     }))
-    useStore.setState({ threads: state.threads.map(row => row.id === thread.id ? { ...row, incognito: true, timeline } : row) })
-  }, { count, threadId })
+    useStore.setState({ threads: [{ ...chat, incognito: true, timeline }, ...state.threads.filter(row => row.id !== chat.id)] })
+  }, { count, chat })
 
   const scroller = page.locator('div.scroll-thin.overflow-y-auto.select-text')
   const exportButton = page.getByRole('button', { name: 'Export readable text', exact: true })
   const composer = page.getByRole('textbox', { name: 'Message composer', exact: true })
   await page.locator('#root > *').first().waitFor({ state: 'attached' })
-  const threadId = await page.evaluate(async () => {
+  const chat = await page.evaluate(async () => {
     const { useStore } = await import('/src/lib/store.ts')
     await useStore.getState().newChat()
-    return useStore.getState().view.id
+    const { threads, view } = useStore.getState()
+    const thread = threads.find(thread => thread.id === view.id)
+    if (!thread) throw new Error('Studio demo did not create the chat')
+    useStore.setState({ threads: threads.filter(row => row.id !== thread.id) })
+    return thread
   })
-  await composer.waitFor()
+  await page.getByRole('heading', { name: 'Conversation unavailable' }).waitFor()
   await fixture(35)
   await page.getByText('Synthetic transcript line 0', { exact: true }).waitFor()
   assert.ok(await scroller.evaluate(node => node.scrollHeight > node.clientHeight), 'The long fixture must overflow')
