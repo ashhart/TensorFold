@@ -3,7 +3,7 @@
 //! Supports direct token-ID decoding (O(1) per token), exact special-token splitting,
 //! Qwen pre-tokenization + priority-rank BPE merging, and Qwen3.5/3.8 chat formatting.
 pub const std = @import("std");
-const st = @import("safetensors.zig");
+pub const st = @import("safetensors.zig");
 
 pub const SpecialToken = struct {
     content: []const u8,
@@ -187,7 +187,7 @@ pub const Tokenizer = struct {
         self.a.free(self.id_to_bytes);
     }
 
-    fn initByteTables(self: *Tokenizer) void {
+    pub fn initByteTables(self: *Tokenizer) void {
         var direct: [256]bool = @splat(false);
         for (33..127) |b| direct[b] = true;
         for (161..173) |b| direct[b] = true;
@@ -210,7 +210,7 @@ pub const Tokenizer = struct {
         }
     }
 
-    fn decodeByteLevel(self: *const Tokenizer, piece: []const u8) ![]u8 {
+    pub fn decodeByteLevel(self: *const Tokenizer, piece: []const u8) ![]u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(self.a);
         var i: usize = 0;
@@ -236,7 +236,7 @@ pub const Tokenizer = struct {
         return out.toOwnedSlice(self.a);
     }
 
-    fn decodeMetaspace(self: *const Tokenizer, piece: []const u8) ![]u8 {
+    pub fn decodeMetaspace(self: *const Tokenizer, piece: []const u8) ![]u8 {
         if (piece.len == 6 and std.mem.startsWith(u8, piece, "<0x") and piece[5] == '>') {
             if (std.fmt.parseInt(u8, piece[3..5], 16)) |bv| {
                 const out = try self.a.alloc(u8, 1);
@@ -338,7 +338,7 @@ pub const Tokenizer = struct {
         return ids.toOwnedSlice(a);
     }
 
-    fn encodePlain(self: *const Tokenizer, a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u32)) !void {
+    pub fn encodePlain(self: *const Tokenizer, a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u32)) !void {
         if (self.is_metaspace) {
             try self.encodeMetaspaceBpe(a, text, out);
             return;
@@ -351,7 +351,7 @@ pub const Tokenizer = struct {
         }
     }
 
-    fn encodeMetaspaceBpe(self: *const Tokenizer, a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u32)) !void {
+    pub fn encodeMetaspaceBpe(self: *const Tokenizer, a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u32)) !void {
         if (text.len == 0) return;
         const meta = "\xE2\x96\x81";
         var buf: std.ArrayList(u8) = .empty;
@@ -403,7 +403,7 @@ pub const Tokenizer = struct {
         for (syms.items) |s| try out.append(a, s.id);
     }
 
-    fn encodeChunkBpe(self: *const Tokenizer, a: std.mem.Allocator, chunk: []const u8, out: *std.ArrayList(u32)) !void {
+    pub fn encodeChunkBpe(self: *const Tokenizer, a: std.mem.Allocator, chunk: []const u8, out: *std.ArrayList(u32)) !void {
         if (chunk.len == 0) return;
 
         // Fast path: check if entire ByteLevel chunk is already in vocab
@@ -459,28 +459,28 @@ pub const Tokenizer = struct {
     }
 };
 
-fn isAsciiLetter(c: u8) bool {
+pub fn isAsciiLetter(c: u8) bool {
     return (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z');
 }
 
-fn isLetterByte(c: u8) bool {
+pub fn isLetterByte(c: u8) bool {
     return isAsciiLetter(c) or c >= 0x80; // treat UTF-8 multibyte letters as word chars
 }
 
-fn isDigit(c: u8) bool {
+pub fn isDigit(c: u8) bool {
     return c >= '0' and c <= '9';
 }
 
-fn isWs(c: u8) bool {
+pub fn isWs(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\r' or c == '\n' or c == 0x0B or c == 0x0C;
 }
 
-fn isNewline(c: u8) bool {
+pub fn isNewline(c: u8) bool {
     return c == '\r' or c == '\n';
 }
 
 /// Pre-tokenizer splitter supporting both Qwen (`\p{N}`, max_digit_run=1) and Llama 3 (`\p{N}{1,3}`, max_digit_run=3).
-fn nextPreToken(s: []const u8, start: usize, max_digit_run: u8) usize {
+pub fn nextPreToken(s: []const u8, start: usize, max_digit_run: u8) usize {
     const rem = s[start..];
     if (rem.len == 0) return start;
 
@@ -534,22 +534,22 @@ fn nextPreToken(s: []const u8, start: usize, max_digit_run: u8) usize {
     return start + @max(ws_end, 1);
 }
 
-fn jsonObj(v: ?std.json.Value) ?std.json.ObjectMap {
+pub fn jsonObj(v: ?std.json.Value) ?std.json.ObjectMap {
     const x = v orelse return null;
     return if (x == .object) x.object else null;
 }
 
-fn jsonStr(v: ?std.json.Value) ?[]const u8 {
+pub fn jsonStr(v: ?std.json.Value) ?[]const u8 {
     const x = v orelse return null;
     return if (x == .string) x.string else null;
 }
 
-fn jsonArr(v: ?std.json.Value) ?[]const std.json.Value {
+pub fn jsonArr(v: ?std.json.Value) ?[]const std.json.Value {
     const x = v orelse return null;
     return if (x == .array) x.array.items else null;
 }
 
-fn jsonUint(v: ?std.json.Value, comptime T: type) ?T {
+pub fn jsonUint(v: ?std.json.Value, comptime T: type) ?T {
     const x = v orelse return null;
     return switch (x) {
         .integer => |i| std.math.cast(T, i),
@@ -557,52 +557,6 @@ fn jsonUint(v: ?std.json.Value, comptime T: type) ?T {
     };
 }
 
-test "tokenizer.json malformed shapes refuse instead of panicking" {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
-    defer a.free(dir);
-
-    const writeTok = struct {
-        fn write(d: std.Io.Dir, wio: std.Io, body: []const u8) !void {
-            try d.writeFile(wio, .{ .sub_path = "tokenizer.json", .data = body });
-        }
-    }.write;
-
-    // A well-formed tokenizer.json still loads end to end.
-    try writeTok(tmp.dir, io, "{\"model\":{\"vocab\":{\"a\":0,\"b\":1},\"merges\":[[\"a\",\"b\"],[\"a\",5]]},\"added_tokens\":[{\"id\":2,\"content\":\"<s>\",\"special\":true}]}");
-    var tok = try Tokenizer.load(a, dir);
-    try std.testing.expectEqual(@as(?u32, 2), tok.bos_id);
-    tok.deinit();
-
-    // Missing "merges" is tolerated.
-    try writeTok(tmp.dir, io, "{\"model\":{\"vocab\":{\"a\":0}}}");
-    var tok2 = try Tokenizer.load(a, dir);
-    tok2.deinit();
-
-    const bad = [_][]const u8{
-        // Top level is not an object.
-        "[1,2,3]",
-        // "model" missing / wrong type.
-        "{\"vocab\":{\"a\":0}}",
-        "{\"model\":\"x\"}",
-        // "vocab" missing / wrong type.
-        "{\"model\":{}}",
-        "{\"model\":{\"vocab\":\"nope\"}}",
-        // Vocab id is not an integer, negative, or wider than u32.
-        "{\"model\":{\"vocab\":{\"a\":1.5}}}",
-        "{\"model\":{\"vocab\":{\"a\":-3}}}",
-        "{\"model\":{\"vocab\":{\"a\":4294967296}}}",
-        // added_tokens entries that are not objects or lack fields.
-        "{\"model\":{\"vocab\":{\"a\":0}},\"added_tokens\":[\"x\"]}",
-        "{\"model\":{\"vocab\":{\"a\":0}},\"added_tokens\":[{\"content\":\"<s>\"}]}",
-        "{\"model\":{\"vocab\":{\"a\":0}},\"added_tokens\":[{\"id\":1}]}",
-        "{\"model\":{\"vocab\":{\"a\":0}},\"added_tokens\":[{\"id\":18446744073709551615,\"content\":\"x\"}]}",
-    };
-    for (bad) |body| {
-        try writeTok(tmp.dir, io, body);
-        try std.testing.expectError(error.InvalidTokenizer, Tokenizer.load(a, dir));
-    }
+test {
+    _ = @import("tokenizer_test.zig");
 }
