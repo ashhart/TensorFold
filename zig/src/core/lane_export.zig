@@ -24,7 +24,7 @@ pub const Exporter = struct {
 /// A handoff request needs an exporter, and a prompt with a token past its mark.
 pub fn exportable(h: *const LaneHost, r: *const Request) bool {
     if (r.handoff == null) return true;
-    return h.handoff.exporter != null and r.prompt.len >= 2 and r.images.len == 0 and !r.promptOnly();
+    return r.scope == 0 and h.handoff.exporter != null and r.prompt.len >= 2 and r.images.len == 0 and !r.promptOnly();
 }
 
 /// A handoff stream cuts before the prompt's last token (its row stays pending) and exports there; its marks keep.
