@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
+
 - Prompt cache: GLM on CUDA with shared KV pages can keep its prompt pages on disk per page (`TF_KV_PAGE_DISK=1`, off by default), keyed by checkpoint, profile, build and arithmetic; with the switch off nothing changes.
 
 - Web: GET routes that run probes refuse cross-site callers like writes do, JSON bodies are capped (16 MiB; 256 MiB for custom suites), model strings and engine API keys are validated, and the diagnostic report redacts short secrets too.
