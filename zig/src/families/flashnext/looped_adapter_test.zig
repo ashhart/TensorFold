@@ -260,4 +260,5 @@ test "looped Flash Next tensors: check runs on core's parsed safetensors header"
 
 test {
     _ = @import("looped_file.zig");
+    _ = @import("looped_pairs.zig");
 }

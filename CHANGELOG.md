@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: pre-folds the validated Looped adapter's 210 T=2 LoRA branches into a deterministic BF16 device image, with 140 pass/rem-gated core pairs and 70 ungated coda pairs; forward integration is still pending (refs #6159).
+
 - Flash Next on CUDA: owns a validated Looped adapter's resident F32 payload and stable bounded tensor pointers, with a real-checkpoint GB10 residency probe; no serving forward calls it yet (refs #6159).
 
 - Flash Next on CUDA: binds the Looped sidecar to the actual adapter file's SHA-256 and validated safetensors header before any device allocation, with an opt-in real-checkpoint host test (refs #6159).
