@@ -54,6 +54,7 @@ pub fn forwardErgoLayers(self: *const Model, enc: *gpu.Encoder, rows: u32, want_
             .norm_dtype = @backingInt(elw.q_norm.dtype),
             .rope_theta = @floatCast(c.rope_theta),
             .eps = c.rms_eps,
+            .qk_scale = ergo.qkScale(is_local, c.global_attention_scale),
         };
         enc.setPipeline(ep.qk_norm_rope);
         enc.setBuffer(self.ergo_qkv_buf, 0, 0);

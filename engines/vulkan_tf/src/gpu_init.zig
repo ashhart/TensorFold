@@ -342,6 +342,7 @@ pub const Methods = struct {
         var en_feats2 = vk.VkPhysicalDeviceFeatures2{
             .features = .{
                 .shaderInt64 = feats2.features.shaderInt64,
+                .shaderFloat64 = feats2.features.shaderFloat64,
                 .shaderInt16 = feats2.features.shaderInt16,
                 .textureCompressionBC = feats2.features.textureCompressionBC,
                 .sparseBinding = @intFromBool(caps.has_sparse_buffers),
