@@ -27,7 +27,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     s.clock += 1;
     const shared = std.mem.indexOfScalar(u64, s.shared_keys.items, sharedKey(prompt[0..n])) != null;
     for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
-        if (s.disk) |r| if (r.second_sight.enabledNow()) rows.write.queued(r, e, starts);
+        if (s.disk) |r| if (r.second_sight.enabledNow()) rows.write.queuedGen(r, e, starts, keepGen(s));
         e.used = e.seen.touch(s.clock); // the same state again: no copy
         e.shared = e.shared or shared;
         @import("prompt_cache_decay.zig").kept(s, e, prompt);
@@ -106,7 +106,13 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     s.held += charged;
     s.counts.kept += 1;
     if (shared) learned.learn(s, e, starts);
-    if (s.disk) |r| rows.write.queued(r, e, starts);
+    if (s.disk) |r| rows.write.queuedGen(r, e, starts, keepGen(s));
     if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| s.held); // spare storage only within the budget's room
     return true;
+}
+
+fn keepGen(s: *Store) u64 {
+    if (s.request_gen != 0) return s.request_gen;
+    s.next_request += 1;
+    return s.next_request;
 }

@@ -42,6 +42,7 @@ pub const Job = struct {
     frame: u32 = 0, // exact family frame, before its compact cache-word hash
     key: []u32 = &.{}, // the request's cache key with its image frame in the first word (gpa-owned); empty: its own
     kept0: u64 = 0, // the store's kept count when the job looked it up
+    request_gen: u64 = 0, // monotonic prompt-cache request generation shared across this job's marks
     seq: u64 = 0, // its admission's number
     waits_since: ?u64 = null, // the admissions count when it first waited at the head for pool room
     reached: u32 = 0, // the furthest mark its prompt pass has stood at, kept or not

@@ -41,32 +41,47 @@ pub const Job = struct {
     began: i128 = 0,
 };
 
+/// Outcome of attempting to queue a kept entry: queued for write, held by cadence, or refused/deduplicated.
+pub const Queue = enum { queued, held, refused };
+
 /// A newly kept entry joins the queue (the RAM store calls this on every new keep), with the request's chunk starts.
 pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
-    const own = rows_store.startsBelow(r, r.gpa, starts, e.at) catch |err| return refusedQueue(r, e.at, err);
+    _ = queuedGen(r, e, starts, 0);
+}
+
+/// Queue a newly kept entry under request generation `request_gen`, applying opt-in cadence when enabled.
+pub fn queuedGen(r: *Rows, e: *pc.Entry, starts: []const u32, request_gen: u64) Queue {
+    if (r.cadence.policy.min_tokens > 0 and e.at < r.cadence.policy.min_tokens) return .held;
+    const own = rows_store.startsBelow(r, r.gpa, starts, e.at) catch |err| {
+        refusedQueue(r, e.at, err);
+        return .refused;
+    };
     if (r.second_sight.enabledNow()) {
         const name = chain.state(r.keying, e.tokens, e.decode_spans, own, e.at);
         if (!r.second_sight.admit(name)) {
             r.gpa.free(own);
-            return;
+            return .refused;
         }
         for (r.queue.items) |q| if (q.entry == e) {
             r.gpa.free(own);
-            return;
+            return .refused;
         };
         if (r.job) |j| if (j.entry == e) {
             r.gpa.free(own);
-            return;
+            return .refused;
         };
         if (r.find(name) != null) {
             r.gpa.free(own);
-            return;
+            return .refused;
         }
     }
+    if (r.cadence.policy.enabled() and !r.cadence.admit(r, e, own, request_gen)) return .held;
     r.queue.append(r.gpa, .{ .entry = e, .starts = own }) catch |err| {
         r.gpa.free(own);
         refusedQueue(r, e.at, err);
+        return .refused;
     };
+    return .queued;
 }
 
 fn refusedQueue(r: *Rows, at: u32, err: anyerror) void {
@@ -76,6 +91,7 @@ fn refusedQueue(r: *Rows, at: u32, err: anyerror) void {
 
 /// An entry leaving the RAM store leaves the queue, and its write is given up if under way.
 pub fn dropped(r: *Rows, e: *pc.Entry) void {
+    if (r.cadence.policy.enabled()) r.cadence.drop(r.gpa, e);
     for (r.queue.items, 0..) |q, i| if (q.entry == e) {
         r.gpa.free(q.starts);
         _ = r.queue.orderedRemove(i);
@@ -267,6 +283,7 @@ fn unit(r: *Rows, j: *Job) !void {
     j.writer = null;
     r.spent(bytes);
     var s: rows_store.State = .{ .name = j.name, .at = e.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = bytes, .rows = 0, .used = 0, .shared = e.shared, .written_s = rows_store.wallSeconds() };
+    try r.states.ensureUnusedCapacity(r.gpa, 1);
     s.tokens = try r.gpa.dupe(u32, e.tokens);
     s.spans = r.gpa.dupe(Span, e.decode_spans) catch |err| {
         r.gpa.free(s.tokens);
@@ -275,7 +292,7 @@ fn unit(r: *Rows, j: *Job) !void {
     s.starts = j.starts;
     j.starts = &.{};
     for (j.wants) |w| s.rows += w.bytes;
-    try r.states.append(r.gpa, s);
+    r.states.appendAssumeCapacity(s);
     r.ref(j.wants, 1);
     r.touch(r.states.items.len - 1);
     r.counts.writes += 1;

@@ -74,7 +74,11 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     const previous_messages = store.message_starts;
     store.message_starts = r.message_starts;
     defer store.message_starts = previous_messages;
-    return store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
+    const previous_gen = store.request_gen;
+    defer store.request_gen = previous_gen;
+    const out = try store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
+    if (job.request_gen == 0) job.request_gen = store.next_request | (if (r.isWarmContinuation()) pc.Store.continuation_bit else 0);
+    return out;
 }
 
 /// Complete a promised keep without spending room another admitted pass has already claimed.
@@ -115,6 +119,13 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
     const previous_salt = store.salt;
     store.salt = job.request.cacheSalt();
     defer store.salt = previous_salt;
+    if (job.request_gen == 0) {
+        store.next_request += 1;
+        job.request_gen = store.next_request | (if (job.request.isWarmContinuation()) pc.Store.continuation_bit else 0);
+    }
+    const previous_gen = store.request_gen;
+    store.request_gen = job.request_gen;
+    defer store.request_gen = previous_gen;
     var snapshot = Snapshot.init(h, job, if (handoff) at else null) catch {
         job.cache_promise = .{};
         store.counts.failed += 1;
