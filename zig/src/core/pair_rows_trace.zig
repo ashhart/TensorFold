@@ -42,3 +42,11 @@ pub const Trace = struct {
         t.peer_wait = 0;
     }
 };
+
+test "the trace's milliseconds follow the host clock, not a 24 MHz assumption" {
+    // a 40 ms sleep reads as 40 ms: the conversion is pinned to the host timer, not to the counter's advertised rate
+    const start = platform.c.mach_absolute_time();
+    std.time.sleep(40 * std.time.ns_per_ms);
+    const ms = (platform.c.mach_absolute_time() - start) * 1000 / ticksPerMs();
+    try std.testing.expect(ms >= 20 and ms <= 200);
+}
