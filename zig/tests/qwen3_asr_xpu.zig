@@ -5,7 +5,8 @@ const qa = @import("qwen3_asr");
 const tok = @import("tokenizer");
 const host = qa.host;
 
-const usage = "usage: tf-qwen3-asr-xpu MODEL_DIR CLIP.wav [--case DIR [--ids-only]] [--tokens N]\n";
+const usage = "usage: tf-qwen3-asr-xpu MODEL_DIR CLIP.wav [--case DIR [--ids-only]] [--tokens N]\n" ++
+    "  with a case: exit 1 when the prompt ids or the greedy ids (the transcript) differ from the case's\n";
 const eos = [_]u32{ 151645, 151643 };
 
 fn seconds() f64 {
@@ -141,10 +142,10 @@ pub fn main(init: std.process.Init) !u8 {
     var case: ?host.case.Case = if (case_dir) |dir| try host.case.Case.open(gpa, io, dir) else null;
     defer if (case) |*c| c.deinit();
     var cmp: ?Compare = if (case) |*c| .{ .gpa = gpa, .case = c, .r = &r } else null;
-    if (cmp) |*c| {
-        const want = try c.case.ids(gpa, "prompt_ids");
-        defer gpa.free(want);
-        std.debug.print("PROMPT ids {s} the case's\n", .{if (std.mem.eql(u32, want, ids)) "equal to" else "DIFFERENT from"});
+    const want_prompt: []const u32 = if (cmp) |*c| try c.case.ids(gpa, "prompt_ids") else &.{};
+    defer if (cmp != null) gpa.free(want_prompt);
+    if (cmp != null) {
+        std.debug.print("PROMPT ids {s} the case's\n", .{if (std.mem.eql(u32, want_prompt, ids)) "equal to" else "DIFFERENT from"});
     }
     // a warm pass first: the timed pass after it sees no first-launch costs
     _ = try m.encode(feats, rows_ptr, null);
@@ -199,6 +200,7 @@ pub fn main(init: std.process.Init) !u8 {
             });
         }
         std.debug.print("SUMMARY qwen3-asr xpu: worst stage cosine {d:.9}, transcript {s}\n", .{ c.worst, if (same) "equal" else "different" });
+        return host.case.idsStatus(want_prompt, ids, want, out.items);
     }
     return 0;
 }
