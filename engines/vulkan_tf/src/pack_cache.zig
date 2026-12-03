@@ -434,7 +434,7 @@ pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struc
     }
     if (hdr.data_offset % page_size != 0 or hdr.data_bytes % page_size != 0) return error.InvalidHeader;
     if (hdr.total_file_bytes > bytes.len) return error.InvalidHeader;
-    if (hdr.data_offset + hdr.data_bytes > bytes.len) return error.InvalidHeader;
+    if (hdr.data_offset > bytes.len or hdr.data_bytes > bytes.len - hdr.data_offset) return error.InvalidHeader;
 
     const entries_off: usize = @sizeOf(FileHeader);
     const entries_bytes: usize = @as(usize, hdr.num_entries) * @sizeOf(TensorEntry);
@@ -443,7 +443,7 @@ pub fn validateMapped(bytes: []const u8, expected_fingerprint: ?u64) Error!struc
     const entries = std.mem.bytesAsSlice(TensorEntry, bytes[entries_off .. entries_off + entries_bytes]);
     for (entries) |*e| {
         if (e.data_off % page_size != 0) return error.InvalidEntry;
-        if (e.data_off + e.byte_len > hdr.data_bytes) return error.InvalidEntry;
+        if (e.data_off > hdr.data_bytes or e.byte_len > hdr.data_bytes - e.data_off) return error.InvalidEntry;
         if (e.nameSlice().len == 0) return error.InvalidEntry;
     }
     return .{ .hdr = hdr, .entries = entries };
@@ -598,7 +598,7 @@ pub const PackCache = struct {
         }
         if (hdr.data_offset % page_size != 0 or hdr.data_bytes % page_size != 0) return null;
         if (hdr.total_file_bytes > rf.total_size) return null;
-        if (hdr.data_offset + hdr.data_bytes > rf.total_size) return null;
+        if (hdr.data_offset > rf.total_size or hdr.data_bytes > rf.total_size - hdr.data_offset) return null;
 
         const entries_bytes: usize = @as(usize, hdr.num_entries) * @sizeOf(TensorEntry);
         if (@sizeOf(FileHeader) + entries_bytes > hdr.data_offset) return null;
@@ -610,7 +610,7 @@ pub const PackCache = struct {
         const entries = std.mem.bytesAsSlice(TensorEntry, entries_raw);
         for (entries) |*e| {
             if (e.data_off % page_size != 0) return null;
-            if (e.data_off + e.byte_len > hdr.data_bytes) return null;
+            if (e.data_off > hdr.data_bytes or e.byte_len > hdr.data_bytes - e.data_off) return null;
             if (e.nameSlice().len == 0) return null;
         }
 
@@ -910,6 +910,44 @@ test "vktf pack cache write and validate round-trip" {
     try std.testing.expectEqualSlices(u8, &tile0, s0);
     try std.testing.expectEqualSlices(u8, &tile1, s1);
     try std.testing.expectError(error.InvalidHeader, validateMapped(mapped, fp ^ 1));
+}
+
+test "vktf pack cache validateMapped refuses offsets whose sums wrap u64" {
+    const a = std.testing.allocator;
+    const buf = try a.alloc(u8, 3 * page_size);
+    defer a.free(buf);
+    @memset(buf, 0);
+
+    const good = FileHeader{
+        .data_offset = page_size,
+        .data_bytes = 2 * page_size,
+        .total_file_bytes = 3 * page_size,
+    };
+    @memcpy(buf[0..@sizeOf(FileHeader)], std.mem.asBytes(&good));
+    _ = try validateMapped(buf, null);
+
+    const bad_headers = [_]FileHeader{
+        // data_offset + data_bytes wraps u64 back inside the file
+        .{ .data_offset = std.math.maxInt(u64) - page_size + 1, .data_bytes = 2 * page_size, .total_file_bytes = 3 * page_size },
+        // data_bytes so large the checked sum wraps to a small value
+        .{ .data_offset = page_size, .data_bytes = std.math.maxInt(u64) - page_size + 1, .total_file_bytes = 3 * page_size },
+    };
+    for (bad_headers) |h| {
+        @memcpy(buf[0..@sizeOf(FileHeader)], std.mem.asBytes(&h));
+        try std.testing.expectError(error.InvalidHeader, validateMapped(buf, null));
+    }
+
+    // a tensor entry whose data_off + byte_len wraps below data_bytes
+    @memcpy(buf[0..@sizeOf(FileHeader)], std.mem.asBytes(&FileHeader{
+        .num_entries = 1,
+        .data_offset = page_size,
+        .data_bytes = 2 * page_size,
+        .total_file_bytes = 3 * page_size,
+    }));
+    var e = TensorEntry{ .data_off = std.math.maxInt(u64) - page_size + 1, .byte_len = page_size };
+    @memcpy(e.name[0..4], "wk.0");
+    @memcpy(buf[@sizeOf(FileHeader)..][0..@sizeOf(TensorEntry)], std.mem.asBytes(&e));
+    try std.testing.expectError(error.InvalidEntry, validateMapped(buf, null));
 }
 
 test "computeGgufFingerprint determinism and field sensitivity" {
