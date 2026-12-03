@@ -59,6 +59,7 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "ink2_rel_table", 3 },
         .{ "ink2_attn", if (frozen) 17 else 14 }, // the baseline's carries sink, gate and out
         .{ "ink2_attn_pq", if (frozen) 18 else 15 },
+        .{ "ink2_attn_pf", 13 }, // the prompt's fold: sink, gate and out in, no partials
         .{ "ink2_merge", 10 },
         .{ "tf_ctl_ink2_attn_ptrunc", 14 },
         .{ "tf_ctl_ink2_attn_kblock", 14 },
