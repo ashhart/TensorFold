@@ -96,7 +96,7 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
         const head_bytes = measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
         const head_buf = try allocTracked(w, ctx, head_bytes);
         var h_off: usize = 0;
-        w.lm_head = packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
+        w.lm_head = try packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
     }
 
     // 2. Small non-quantized weights (norms, Mamba-2 params, MoE routers)
@@ -142,7 +142,7 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                     const mn = try getLayer(ckpt, &nb, prefix, li, "mixer.norm.weight");
                     w.layers[li].mamba.conv_weight = copyInto(small_buf, &off, cw.bytes);
                     w.layers[li].mamba.conv_bias = copyInto(small_buf, &off, cb.bytes);
-                    w.layers[li].mamba.a_log = copyAsF32(small_buf, &off, al);
+                    w.layers[li].mamba.a_log = try copyAsF32(small_buf, &off, al);
                     w.layers[li].mamba.dt_bias = copyInto(small_buf, &off, dtb.bytes);
                     w.layers[li].mamba.d_skip = copyInto(small_buf, &off, dsk.bytes);
                     w.layers[li].mamba.mamba_norm = copyInto(small_buf, &off, mn.bytes);
@@ -151,7 +151,7 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                     const gw = try getLayer(ckpt, &nb, prefix, li, "mixer.gate.weight");
                     const gb = try getLayer(ckpt, &nb, prefix, li, "mixer.gate.e_score_correction_bias");
                     w.layers[li].moe.gate_weight = copyInto(small_buf, &off, gw.bytes);
-                    w.layers[li].moe.gate_bias = copyAsF32(small_buf, &off, gb);
+                    w.layers[li].moe.gate_bias = try copyAsF32(small_buf, &off, gb);
                 },
                 else => {
                     w.layers[li].full.q_norm = small_buf.view(0);
@@ -167,8 +167,9 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
     const mamba_inter = c.mambaInterDim();
     const attn_qkv_n = c.qProjOut() + 2 * c.kvProjOut();
     const attn_o_k = c.num_heads * c.head_dim;
-    const fc1_stride = align64(QkMatrix.byteSize(c.moe_intermediate_size, c.hidden_size));
-    const fc2_stride = align64(QkMatrix.byteSize(c.hidden_size, c.moe_intermediate_size));
+    const qk4_moe = weights.qk4MoeDimsOk(c.moe_intermediate_size, c.hidden_size);
+    const fc1_stride = if (qk4_moe) align64(QkMatrix.byteSize(c.moe_intermediate_size, c.hidden_size)) else 0;
+    const fc2_stride = if (qk4_moe) align64(QkMatrix.byteSize(c.hidden_size, c.moe_intermediate_size)) else 0;
 
     var nb: [160]u8 = undefined;
     var b1: [160]u8 = undefined;
@@ -185,10 +186,11 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const lbuf: ?Buffer = if (in_bytes + out_bytes > 0) try allocTracked(w, ctx, in_bytes + out_bytes) else null;
                 var off: usize = 0;
 
-                w.layers[li].mamba.in_proj = packLinearInto(lbuf, &off, &in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
-                w.layers[li].mamba.out_proj = packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, mamba_inter, keep_bf16);
+                w.layers[li].mamba.in_proj = try packLinearInto(lbuf, &off, &in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
+                w.layers[li].mamba.out_proj = try packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, mamba_inter, keep_bf16);
             },
             .moe => {
+                if (!qk4_moe) return error.InvalidConfig;
                 const su_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.shared_experts.up_proj", c.moe_shared_intermediate_size, c.hidden_size);
                 const sd_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.shared_experts.down_proj", c.hidden_size, c.moe_shared_intermediate_size);
                 const su_srcs = [1]RawQuant{su_q};
@@ -200,8 +202,8 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const lbuf = try allocTracked(w, ctx, su_bytes + sd_bytes + fc1_total + fc2_total);
                 var off: usize = 0;
 
-                w.layers[li].moe.shared_up = packLinearInto(lbuf, &off, &su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
-                w.layers[li].moe.shared_down = packLinearInto(lbuf, &off, &sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
+                w.layers[li].moe.shared_up = try packLinearInto(lbuf, &off, &su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
+                w.layers[li].moe.shared_down = try packLinearInto(lbuf, &off, &sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
 
                 const fc1_w = try ckpt.get(std.fmt.bufPrint(&nb, "{s}layers.{d}.mixer.switch_mlp.fc1.weight", .{ prefix, li }) catch return error.NameTooLong);
                 const fc1_s = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.mixer.switch_mlp.fc1.scales", .{ prefix, li }) catch return error.NameTooLong);
@@ -233,8 +235,8 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const lbuf: ?Buffer = if (qkv_bytes + o_bytes > 0) try allocTracked(w, ctx, qkv_bytes + o_bytes) else null;
                 var off: usize = 0;
 
-                w.layers[li].full.qkv_proj = packLinearInto(lbuf, &off, &qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
-                w.layers[li].full.o_proj = packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, attn_o_k, keep_bf16);
+                w.layers[li].full.qkv_proj = try packLinearInto(lbuf, &off, &qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
+                w.layers[li].full.o_proj = try packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, attn_o_k, keep_bf16);
             },
             .linear, .short_conv => unreachable,
         }
