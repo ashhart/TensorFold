@@ -95,3 +95,18 @@ test "tool_lfm2: what follows a sent call and is not a call is dropped from the 
         try std.testing.expectEqualStrings(reply, try dsml(a, reply, tools, true));
     }
 }
+
+test "tool_lfm2: a nearer opener owns the closer, so a junk opener ahead of it loses nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, test_tools)).ok.array;
+    const reply = "Go " ++ open ++ "oops " ++ open ++ "[lookup(query=\"x\")]" ++ close;
+    const parsed = try tool_parse.parse(a, try dsml(a, reply, tools, true), tools, null);
+    try std.testing.expectEqual(@as(usize, 1), parsed.calls.?.len);
+    try std.testing.expectEqualStrings("lookup", parsed.calls.?[0].get("function").?.get("name").?.string);
+    // the stream meets the nearer call whole as well
+    const sent = try sentBy(a, reply, reply.len, tools);
+    try std.testing.expectEqual(@as(usize, 1), sent.len);
+    try std.testing.expectEqualStrings("lookup{\"query\":\"x\"}", sent[0]);
+}

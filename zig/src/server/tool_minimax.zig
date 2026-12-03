@@ -22,7 +22,15 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value) Allocator.Erro
     while (std.mem.indexOfPos(u8, text, pos, open)) |s| {
         const e = std.mem.indexOfPos(u8, text, s + open.len, close) orelse break;
         try out.appendSlice(a, text[pos..s]);
-        if (try block(a, text[s + open.len .. e], &schemas)) |b| try out.appendSlice(a, b) else try out.appendSlice(a, text[s .. e + close.len]);
+        if (try block(a, text[s + open.len .. e], &schemas)) |b| {
+            try out.appendSlice(a, b);
+        } else if (std.mem.indexOf(u8, text[s + open.len .. e], open)) |n| {
+            // a nearer opener owns the closer: this opener is unclosed, keep its text
+            const next = s + open.len + n;
+            try out.appendSlice(a, text[s..next]);
+            pos = next;
+            continue;
+        } else try out.appendSlice(a, text[s .. e + close.len]);
         pos = e + close.len;
     }
     try out.appendSlice(a, text[pos..]);
@@ -191,4 +199,21 @@ test "tool_minimax: the template's calls as DSML, typed by the schema, nested it
     // a block still being written stays as written
     const partial = "x" ++ open ++ ns ++ "<invoke name=\"get_weather\">";
     try std.testing.expectEqualStrings(partial, try dsml(a, partial, tools.array));
+}
+
+test "tool_minimax: a nearer opener owns the closer, so a junk opener ahead of it loses nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a,
+        \\[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]
+    )).ok;
+    const text = "Go " ++ open ++ "oops" ++ open ++ ns ++ "<invoke name=\"get_weather\">" ++ ns ++ "<city>Paris" ++ ns ++ "</city>" ++ ns ++ "</invoke>" ++ close;
+    const parsed = try @import("tool_parse.zig").parse(a, try dsml(a, text, tools.array), tools.array, null);
+    const call = parsed.calls.?[0];
+    try std.testing.expectEqualStrings("get_weather", call.get("function").?.get("name").?.string);
+    // an opener inside an element's value is still the block's own text
+    const held = open ++ ns ++ "<invoke name=\"get_weather\">" ++ ns ++ "<city>holds " ++ open ++ " text" ++ ns ++ "</city>" ++ ns ++ "</invoke>" ++ close;
+    const kept = try @import("tool_parse.zig").parse(a, try dsml(a, held, tools.array), tools.array, null);
+    try std.testing.expectEqual(@as(usize, 1), kept.calls.?.len);
 }
