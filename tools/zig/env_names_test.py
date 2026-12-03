@@ -273,6 +273,20 @@ class Scopes(unittest.TestCase):
         self.assertEqual(reached["zig/src/hip/runtime.zig"], {"tool"})
         self.assertEqual(reached["zig/src/server.zig"], {"release"})
 
+    def test_preloaded_reach_and_overlapped_collect_match_direct_scan(self):
+        files = {"zig/src/server.zig": 'const lib = @import("lib");\n' + READS,
+                 "zig/src/lib/root.zig": 'const x = @import("x.zig");\n',
+                 "zig/src/lib/x.zig": 'const std = @import("std");\npub fn r() void { _ = std.c.getenv("TF_X"); }\n'}
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            srcs = tree(root, files)
+            direct = env_scope.reach(root, GRAPH)
+            preloaded = env_scope.reach(root, GRAPH, {s.rel: s for s in srcs})
+            self.assertEqual(preloaded, direct)
+            with mock.patch.object(env_lookups, "WRAPPERS", ()), mock.patch.object(env_lookups, "NAMED", {}), \
+                    mock.patch.object(env_scope, "graph_text", return_value=GRAPH):
+                self.assertEqual(env_names.collect(root), env_names.collect(root, GRAPH))
+
 
 @mock.patch.object(env_lookups, "NOT_READ", {})
 class Rows(unittest.TestCase):
