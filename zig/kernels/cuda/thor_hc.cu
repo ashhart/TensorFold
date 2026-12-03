@@ -50,8 +50,10 @@ static_assert(D_STG % 1024 == 0, "a stage's raw h box at a 1,024-byte boundary")
 constexpr int DB = 64, UKB = LOW / BK, NDT = D / DB;            // up: 64 dims a CTA, 5 K blocks, 40 dim tiles
 constexpr int U_A = 0, U_B = BM * BK * 2, U_STG = U_B + S * DB * BK * 2;  // 49,152 bytes a stage
 constexpr int U_STAGES = 2, U_BAR = U_STAGES * U_STG;
-constexpr int U_SMEM = U_BAR + 5 * 8 + 8;                       // 4 stage barriers, the accumulator's, the TMEM slot
-constexpr int U_THREADS = 320;                                  // mix 0-7, load 8, MMA 9
+constexpr int U_HBOX = BM * DB * 2;                                       // 16 KiB per-stream H box (1024B aligned)
+constexpr int U_MX = 2 * U_HBOX;                                          // 32 KiB: MIXED SMEM tile (disjoint from H!)
+constexpr int U_SMEM = U_BAR + 7 * 8 + 8;                                 // 4 stage + accf + 2 hready barriers, TMEM slot
+constexpr int U_THREADS = 320;                                            // mix 0-7, load 8, MMA 9
 constexpr int ACT_BLK = BM * BK * 2;                            // a tiled act block (16 KiB)
 constexpr int U_TILE = S * DB * BK * 2;                         // a pre-tiled up block: 4 streams' 64 x 64 (32 KiB)
 constexpr int DOWN_TILES = 2 * NKB, UP_TILES = NDT * UKB;       // 320 x 22,528 and 200 x 32,768 bytes
@@ -370,22 +372,24 @@ extern "C" __global__ void __launch_bounds__(D_THREADS, 1)
 
 // The four streams' up projections of act and the mix: mixed [M][D] bf16 and its 32-column sums XSM [M][D / 32].
 // Grid: a CTA a (128-row tile, 64-dim tile), dim tiles of a row tile adjacent; two CTAs a multiprocessor. RINV holds
-// each row's four 1 / rms values (tf_thor_hc_down's rinv_of).
+// each row's four 1 / rms values (tf_thor_hc_down's rinv_of). Loader warp TMA-fetches H's 4 streams into freed stage
+// SMEM (s=0,1 overlapped with kb=4 MMA, s=2,3 right after); mix warps read bank-free swizzled H and coalesce MIXED.
 extern "C" __global__ void __launch_bounds__(U_THREADS, 2)
-    tf_thor_hc_upmix(const uint4* __restrict__ ACT, const uint4* __restrict__ WT, const __nv_bfloat16* __restrict__ H,
+    tf_thor_hc_upmix(const uint4* __restrict__ ACT, const uint4* __restrict__ WT,
                      const float4* __restrict__ RINV, const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ MIXED,
-                     float* __restrict__ XSM, int M) {
+                     float* __restrict__ XSM, int M, const __grid_constant__ CUtensorMap tmh) {
 #if TF_TH_TC
   extern __shared__ __align__(1024) unsigned char sm[];
   const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
   const int rt = blockIdx.x / NDT, jt = blockIdx.x % NDT, m0 = rt * BM;
   const uint32_t base = su32(sm);
-  const uint32_t full = base + U_BAR, empty = full + 8 * U_STAGES, accf = empty + 8 * U_STAGES;
-  uint32_t* slot = reinterpret_cast<uint32_t*>(sm + U_BAR + 5 * 8);
+  const uint32_t full = base + U_BAR, empty = full + 8 * U_STAGES, accf = empty + 8 * U_STAGES, hready = accf + 8;
+  uint32_t* slot = reinterpret_cast<uint32_t*>(sm + U_BAR + 7 * 8);
   if (tid == 0) {
     for (int i = 0; i < U_STAGES; ++i) {
       bar_init(full + 8 * i, 1);
       bar_init(empty + 8 * i, 1);
+      bar_init(hready + 8 * i, 1);
     }
     bar_init(accf, 1);
     asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
@@ -395,8 +399,8 @@ extern "C" __global__ void __launch_bounds__(U_THREADS, 2)
   __syncthreads();
   tc_after();
   const uint32_t tm = *slot;
-  if (warp == 8) {  // loader: act's block and the four streams' weight blocks a K step
-    if (lane == 0)
+  if (warp == 8) {  // loader: act+weight blocks for kb=0..4, then TMA 2D H boxes into freed stage SMEM
+    if (lane == 0) {
       for (int kb = 0; kb < UKB; ++kb) {
         const int st = kb % U_STAGES;
         bar_wait(empty + 8 * st, ((kb / U_STAGES) & 1) ^ 1);
@@ -405,6 +409,17 @@ extern "C" __global__ void __launch_bounds__(U_THREADS, 2)
         bulk_g2s(stg + U_A, ACT + (long long)(rt * UKB + kb) * (ACT_BLK / 16), ACT_BLK, full + 8 * st);
         bulk_g2s(stg + U_B, WT + (long long)(jt * UKB + kb) * (U_TILE / 16), U_TILE, full + 8 * st);
       }
+      // stage 1 last used at kb=3 (parity 1): fetch H streams 0,1 into stage 1 overlapped with kb=4 MMA!
+      bar_wait(empty + 8 * 1, 1);
+      bar_expect(hready + 0, 2 * U_HBOX);
+      tma2d(base + U_STG + 0 * U_HBOX, &tmh, 0 * D + jt * DB, m0, hready + 0);
+      tma2d(base + U_STG + 1 * U_HBOX, &tmh, 1 * D + jt * DB, m0, hready + 0);
+      // stage 0 last used at kb=4 (parity 0): fetch H streams 2,3 into stage 0[0..32KiB] (MIXED uses 32..48KiB)
+      bar_wait(empty + 8 * 0, 0);
+      bar_expect(hready + 8, 2 * U_HBOX);
+      tma2d(base + 0 * U_HBOX, &tmh, 2 * D + jt * DB, m0, hready + 8);
+      tma2d(base + 1 * U_HBOX, &tmh, 3 * D + jt * DB, m0, hready + 8);
+    }
   } else if (warp == 9) {  // MMAs: stream s on columns 64 s .. 64 s + 63, K ascending
     const uint32_t idesc = idesc_bf16(DB);
     for (int kb = 0; kb < UKB; ++kb) {
@@ -427,24 +442,26 @@ extern "C" __global__ void __launch_bounds__(U_THREADS, 2)
     const float4 ri4 = ok ? RINV[row] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float ri[4] = {ri4.x, ri4.y, ri4.z, ri4.w};
     const uint32_t tl = tm + ((uint32_t)(q * 32) << 16) + 32 * g;
+    unsigned char* const mx_row = sm + U_MX + r * 128;
     bar_wait(accf, 0);
     tc_after();
     float xs = 0.0f;
     for (int half = 0; half < 2; ++half) {
       const int d = d0 + 16 * half;
+      const int c0 = 2 * (2 * g + half), c1 = c0 + 1;
+      const int sw0 = (c0 ^ (r & 7)) << 4, sw1 = (c1 ^ (r & 7)) << 4;
       float tot[16];
 #pragma unroll
       for (int i = 0; i < 16; ++i) tot[i] = 0.0f;
 #pragma unroll
       for (int s = 0; s < S; ++s) {
+        if (half == 0 && s == 0) bar_wait(hready + 0, 0);
+        if (half == 0 && s == 2) bar_wait(hready + 8, 0);
         uint32_t a[16];
         ld16(tl + s * DB + 16 * half, a);
-        uint4 hv[2] = {make_uint4(0, 0, 0, 0), make_uint4(0, 0, 0, 0)};
-        if (ok) {
-          const uint4* hp = reinterpret_cast<const uint4*>(H + (long long)row * W + s * D + d);
-          hv[0] = hp[0];
-          hv[1] = hp[1];
-        }
+        const unsigned char* h_row = sm + (s < 2 ? U_STG + s * U_HBOX : (s - 2) * U_HBOX) + r * 128;
+        const uint4 hv[2] = {*reinterpret_cast<const uint4*>(h_row + sw0),
+                             *reinterpret_cast<const uint4*>(h_row + sw1)};
         const float4* sc = reinterpret_cast<const float4*>(SCALE + s * D + d);
 #pragma unroll
         for (int i = 0; i < 16; ++i) {
@@ -463,13 +480,21 @@ extern "C" __global__ void __launch_bounds__(U_THREADS, 2)
         m[i] = rbf(__fdiv_rn(tot[i], (float)S));
         xs = __fadd_rn(xs, m[i]);
       }
-      if (ok) {
-        uint4* out = reinterpret_cast<uint4*>(MIXED + (long long)row * D + d);
-        out[0] = make_uint4(pack(m[0], m[1]), pack(m[2], m[3]), pack(m[4], m[5]), pack(m[6], m[7]));
-        out[1] = make_uint4(pack(m[8], m[9]), pack(m[10], m[11]), pack(m[12], m[13]), pack(m[14], m[15]));
-      }
+      *reinterpret_cast<uint4*>(mx_row + sw0) = make_uint4(pack(m[0], m[1]), pack(m[2], m[3]), pack(m[4], m[5]), pack(m[6], m[7]));
+      *reinterpret_cast<uint4*>(mx_row + sw1) = make_uint4(pack(m[8], m[9]), pack(m[10], m[11]), pack(m[12], m[13]), pack(m[14], m[15]));
     }
     if (ok) XSM[(long long)row * (D / 32) + d0 / 32] = xs;
+    // Coalesced 128B-line write of MIXED [128 rows x 64 bf16] from SMEM across the 8 mix warps (256 threads).
+    asm volatile("bar.sync 1, 256;\n" ::: "memory");
+    const int cc = tid & 7, r0 = tid >> 3;
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+      const int rr = r0 + step * 32;
+      if (m0 + rr < M) {
+        const uint4 v = *reinterpret_cast<const uint4*>(sm + U_MX + rr * 128 + ((cc ^ (rr & 7)) << 4));
+        *reinterpret_cast<uint4*>(MIXED + (long long)(m0 + rr) * D + jt * DB + cc * 8) = v;
+      }
+    }
   }
   tc_before();
   __syncthreads();

@@ -136,10 +136,13 @@ pub const fc_sk: usize = 4;
 /// Head rows one launch takes at most (a prompt's rows go through in pieces).
 pub const piece_rows: usize = 256;
 
-/// Whether prefill retains only the head's caches and skips unread proposals (default off).
+/// Whether prefill retains only the head's caches and skips unread proposals (default on cc 11.0, else off).
 pub fn prefillLean() bool {
+    return prefillLeanDefault(false);
+}
+pub fn prefillLeanDefault(default: bool) bool {
     // the startup check refused every malformed value already, so a plain default stands here
-    return @import("sys").environment.read(bool, "TF_FLASHNEXT_PREFILL_MTP_LEAN", false) catch false;
+    return @import("sys").environment.read(bool, "TF_FLASHNEXT_PREFILL_MTP_LEAN", default) catch default;
 }
 /// Normed-stream partial sums a row (cuda_batch.zig's pss_n).
 pub const pss_n = (dims / 256) * streams;

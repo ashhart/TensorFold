@@ -25,9 +25,20 @@ const max_hist = 17;
 pub const Rule = struct { greedy: usize, greedy_stop: f64 };
 
 pub fn rule(self: anytype, width: usize) Rule {
-    const greedy = if (width <= wideStreams()) self.depth_greedy else @min(self.depth_greedy, mtp.default_depth);
+    var greedy = if (width <= wideStreams()) self.depth_greedy else @min(self.depth_greedy, mtp.default_depth);
+    if (width >= 2) if (greedyRowBudget()) |budget| {
+        const cap = @max(@as(usize, 1), budget / width -| 1);
+        greedy = @min(greedy, cap);
+    };
     const stop = self.confidence;
     return .{ .greedy = greedy, .greedy_stop = stop };
+}
+
+/// Optional verify-row budget across concurrent greedy streams (TF_THOR_GREEDY_ROW_BUDGET, e.g. 40 or 48 to fit BM=48).
+fn greedyRowBudget() ?usize {
+    const raw = std.c.getenv("TF_THOR_GREEDY_ROW_BUDGET") orelse return null;
+    const v = std.fmt.parseInt(usize, std.mem.span(raw), 10) catch return null;
+    return if (v >= 2) v else null;
 }
 
 /// A chain's stop rule: a greedy stream's from the round, a sampled stream's always the engine's.

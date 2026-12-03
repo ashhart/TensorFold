@@ -176,6 +176,7 @@ pub const Kernels = struct {
         k.router = try cuda.grouped.Router.resolve(k.experts);
         k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
         const cur_cap = try d.currentCapability();
+        if (cur_cap == 110 and std.c.getenv("TF_FLASHNEXT_FACT_ROWS") == null) k.forms.fact_rows = 256;
         k.hc_fuse_min = if (cur_cap == 110 and (if (std.c.getenv("TF_THOR_HC_FUSE_DEC")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true)) 1 else 64;
         k.native_lane = try cuda.qmmf.Lane.load(d, cur_cap / 10); // the current device: its tiles
         errdefer k.native_lane.unload();

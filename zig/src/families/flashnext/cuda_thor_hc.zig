@@ -38,7 +38,7 @@ pub const capability = 110;
 pub const down_threads = 448;
 pub const down_smem: u32 = 4 * 55296 + 4 * 256 + 16 * 8 + 8;
 pub const up_threads = 320;
-pub const up_smem: u32 = 2 * 49152 + 5 * 8 + 8;
+pub const up_smem: u32 = 2 * 49152 + 7 * 8 + 8;
 /// Down columns a CTA (two CTAs a 128-row tile cover the 324 columns), the up kernel's dims a CTA.
 pub const tn = 176;
 pub const db = 64;
@@ -182,8 +182,9 @@ pub const ThorHc = struct {
         b.add(map);
         try cuda.launch.launch(t.down, .{ .grid = .{ .x = @intCast(tiles * 2) }, .block = .{ .x = down_threads }, .shared = down_smem }, stream, &b);
         var u: cuda.Args = .{};
-        for ([_]u64{ act, wu, h, rinv, scale, mixed, xsm }) |v| u.add(v);
+        for ([_]u64{ act, wu, rinv, scale, mixed, xsm }) |v| u.add(v);
         u.add(@as(c_int, @intCast(rows)));
+        u.add(map);
         try cuda.launch.launch(t.upmix, .{ .grid = .{ .x = @intCast(tiles * (wt.dims / db)) }, .block = .{ .x = up_threads }, .shared = up_smem }, stream, &u);
     }
 };

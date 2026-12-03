@@ -153,9 +153,9 @@ pub fn Ops(comptime Tri: type) type {
             }
         }
 
-        /// A prompt head: scores and the last proposal row are unread; the opt-in keeps only its caches.
+        /// A prompt head: scores and the last proposal row are unread; on cc 11.0 defaults on (TF_FLASHNEXT_PREFILL_MTP_LEAN=0 off).
         fn forwardPrefill(o: Self, d: *Draft, next: []const u32, rows: u64) !void {
-            return o.forwardHeadImpl(d, next, rows, false, mtp.prefillLean());
+            return o.forwardHeadImpl(d, next, rows, false, mtp.prefillLeanDefault(o.e.batch_k.thor != null));
         }
         /// The head over `next.len` rows of streams `rows`: cache at d.len, last row in d.out, scores in d.dlogits.
         pub fn forwardHead(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool) !void {
