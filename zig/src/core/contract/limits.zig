@@ -54,7 +54,10 @@ pub const sms = [_]Sm{
 /// sm_110 has no pinned usage records; the limits runner reads its compiled cubins.
 pub const thor: Sm = .{ .sm = 110, .threads_sm = 1536, .smem_optin = 227 * 1024, .clusters = true };
 
-/// A CUDA kernel as launched: most threads a block, dynamic shared bytes, cluster width, raised limit, least SM.
+/// sm_70 has no pinned usage records; the limits runner reads its CUDA 12.x cubins.
+pub const volta: Sm = .{ .sm = 70, .threads_sm = 2048, .smem_optin = 96 * 1024, .clusters = false };
+
+/// A CUDA kernel as launched: most threads a block, dynamic shared bytes, cluster width, raised limit, SM range.
 pub const CudaLaunch = struct {
     name: []const u8,
     symbol: []const u8,
@@ -64,6 +67,7 @@ pub const CudaLaunch = struct {
     cluster: u32 = 1,
     opt_in: bool = false,
     min_sm: u32 = 0,
+    max_sm: u32 = 0,
 };
 
 /// What the compiler made of one kernel for one SM (registers, static shared bytes, __launch_bounds__ threads).
@@ -278,6 +282,7 @@ test "a launch inside every family passes; each planted excess is named" {
 pub fn target(sm: u32) ?Sm {
     for (sms) |t| if (t.sm == sm) return t;
     if (sm == thor.sm) return thor;
+    if (sm == volta.sm) return volta;
     return null;
 }
 
@@ -308,6 +313,13 @@ test "CUDA: registers by warp, launch bounds, shared bytes and clusters per SM" 
     cl.min_sm = 90;
     try std.testing.expectEqual(@as(usize, 0), try cuda(cl, .{ .regs = 32, .static = 0 }, sm80, &out, a));
     try std.testing.expectEqual(@as(?Sm, null), target(75));
+    try std.testing.expectEqual(@as(u32, 96 * 1024), target(70).?.smem_optin);
+    try std.testing.expect(!target(70).?.clusters);
+    var volta_shared = l;
+    volta_shared.dynamic = 64 * 1024;
+    try std.testing.expectEqual(@as(usize, 1), try cuda(volta_shared, .{ .regs = 64, .static = 0, .bound = 256 }, target(70).?, &out, a));
+    volta_shared.opt_in = true;
+    try std.testing.expectEqual(@as(usize, 0), try cuda(volta_shared, .{ .regs = 64, .static = 0, .bound = 256 }, target(70).?, &out, a));
     try std.testing.expectEqual(@as(u32, 227 * 1024), target(110).?.smem_optin);
     var thor_shared = l;
     thor_shared.dynamic = 48 * 1024;
