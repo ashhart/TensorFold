@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: owns a validated Looped adapter's resident F32 payload and stable bounded tensor pointers, with a real-checkpoint GB10 residency probe; no serving forward calls it yet (refs #6159).
+
 - Flash Next on CUDA: binds the Looped sidecar to the actual adapter file's SHA-256 and validated safetensors header before any device allocation, with an opt-in real-checkpoint host test (refs #6159).
 
 - Flash Next on CUDA: adds Looped WorkspaceEntry, core-exit mixer and BF16 LoRA kernels with deterministic FP32 reductions, explicit intermediate rounding, independent contract fixtures and a half-accumulator control (refs #6159).

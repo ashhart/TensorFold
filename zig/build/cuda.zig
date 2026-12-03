@@ -108,6 +108,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const looped_runner = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/looped_main.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip });
     looped_runner.addImport("cuda", cuda);
     looped_runner.addImport("core", mods.core);
+    looped_runner.addImport("looped_runtime", b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/looped_runtime.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } }));
     const looped_exe = b.addExecutable(.{ .name = "tf-looped-contract", .root_module = looped_runner });
     const install_looped = b.addInstallArtifact(looped_exe, .{});
     b.step("install-looped-contract-runner", "Install only the focused Looped adapter gates 1-4 runner").dependOn(&install_looped.step);

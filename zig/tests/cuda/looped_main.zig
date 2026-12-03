@@ -24,5 +24,19 @@ pub fn main(init: std.process.Init) !u8 {
     var tally: g.Tally = .{};
     try g.runAll(init.gpa, list.items, 0x6c6f6f706564, &tally);
     std.debug.print("Looped focused contract: {d} kernels, {d} passed, {d} failed; {d} controls, {d} caught, {d} missed\n", .{ tally.kernels, tally.passed, tally.failed, tally.controls, tally.caught, tally.missed });
+    if (std.c.getenv("TF_LOOPED_ADAPTER_DIR")) |path| {
+        var runtime = try @import("looped_runtime").Runtime.load(init.gpa, init.io, &driver, std.mem.span(path), 0);
+        defer runtime.deinit();
+        if (runtime.validated.loops != 2 or runtime.loop_id == 0 or runtime.admissionBytes() != runtime.validated.metadata.file_size - runtime.validated.metadata.data) return error.TestFailed;
+        const first = try runtime.tensor("workspace_entry.norm_s.weight");
+        const mixer = try runtime.tensor("core_steps.0.mixer.norm.weight");
+        if (first < runtime.raw.ptr or mixer < runtime.raw.ptr or first + 4 * 10240 > runtime.raw.ptr + runtime.raw.len or mixer + 4 * 10240 > runtime.raw.ptr + runtime.raw.len) return error.TestFailed;
+        if (runtime.tensor("not_an_adapter_tensor")) |_| {
+            return error.TestFailed;
+        } else |err| {
+            if (err != error.MissingAdapterTensor) return err;
+        }
+        std.debug.print("PASS real Looped residency: {d} bytes, {d} tensors, T={d}, loop_id={x}, stable bounded tensor pointers\n", .{ runtime.admissionBytes(), runtime.validated.metadata.names.count(), runtime.validated.loops, runtime.loop_id });
+    }
     return if (tally.problems() == 0) 0 else 1;
 }
