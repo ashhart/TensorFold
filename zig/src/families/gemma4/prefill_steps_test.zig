@@ -363,3 +363,12 @@ test "Gemma Metal steps: a planned start or mark at the prompt's last rows leave
         try t.expectEqual(len, at);
     };
 }
+
+test "Gemma Metal steps: without the alone cut a prompt ending on a chunk boundary keeps its final chunk whole" {
+    for ([_]usize{ 512, 1024, 1025 }) |len| {
+        var at: usize = 0;
+        var n: usize = 0;
+        while (at < len) : (n += 1) at = steps.chunkEnd(len, at, 512, &.{}, &.{}, &[_]Span{}, false);
+        try t.expectEqual((len + 511) / 512, n); // 512-row chunks only: no one-row final chunk
+    }
+}
