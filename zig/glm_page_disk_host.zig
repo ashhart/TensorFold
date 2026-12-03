@@ -197,7 +197,14 @@ test "page disk GLM: TFQ record and table content changes isolate equal-shape ch
     try tmp.dir.writeFile(t.io, .{ .sub_path = "layer_00.tffpw", .data = "header-and-payload-A" });
     const stamp = try raw.identity.stamps(t.allocator, t.io, root);
     const initial = try raw.identity.checked(t.allocator, t.io, root, stamp);
+    const before = try tmp.dir.statFile(t.io, "layer_00.tffpw", .{});
     try tmp.dir.writeFile(t.io, .{ .sub_path = "layer_00.tffpw", .data = "header-and-payload-B" });
+    {
+        // an equal-length rewrite inside one clock tick keeps size, mtime and ctime: move mtime as the digest tests do
+        const f = try tmp.dir.openFile(t.io, "layer_00.tffpw", .{ .mode = .read_write });
+        defer f.close(t.io);
+        try f.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = before.mtime.addDuration(.fromSeconds(1)) } });
+    }
     try t.expectError(error.PageDiskTfqSourcesChanged, raw.identity.checked(t.allocator, t.io, root, stamp));
     const changed_record = try raw.identity.files(t.allocator, t.io, root, true);
     try t.expect(!std.mem.eql(u8, &initial, &changed_record));
