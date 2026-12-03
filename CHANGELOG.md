@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4-MoE (day 0):** checkpoints with transformers' official `qwen4_moe` model type are served as Flash Next, which they are under a new name (#6263).
+
 - hip tests: the inert lane fixtures hold the draft KV that facts() now reads (#6018). Thanks to @joshuaswarren.
 
 - Refuse malformed model.safetensors.index.json files cleanly instead of panicking when opening mlx checkpoints (#6121).
