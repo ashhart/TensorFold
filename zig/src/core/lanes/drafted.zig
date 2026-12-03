@@ -68,11 +68,11 @@ pub const Drafted = struct {
     const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .held_count = heldCount, .probabilities = probabilities, .tree = tree, .release = release };
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null) };
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null, x.target.vtable.score != null, x.target.vtable.decide != null) };
     }
 
-    /// One target shape's vtable; first_masked only where the target has one (null stays null: no false grammar offer).
-    fn table(comptime planned: bool, comptime steps: bool, comptime cancels: bool, comptime rows: bool, comptime masks: bool) be.Backend.VTable {
+    /// One target shape's vtable; optional hooks stay null unless the target offers them.
+    fn table(comptime planned: bool, comptime steps: bool, comptime cancels: bool, comptime rows: bool, comptime masks: bool, comptime scores: bool, comptime decides: bool) be.Backend.VTable {
         var v = legacy_vtable;
         if (planned) {
             v.proposal_draft = draft;
@@ -85,24 +85,37 @@ pub const Drafted = struct {
         if (cancels) v.cancel_prefill = cancelPrefill;
         if (rows) v.first_row = firstRow;
         if (!masks) v.first_masked = null;
+        if (scores) v.score = score;
+        if (decides) v.decide = decide;
         return v;
     }
 
-    const tables: [32]be.Backend.VTable = blk: {
-        var out: [32]be.Backend.VTable = undefined;
-        for (&out, 0..) |*v, i| v.* = table(i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0, i & 16 != 0);
+    const tables: [128]be.Backend.VTable = blk: {
+        var out: [128]be.Backend.VTable = undefined;
+        for (&out, 0..) |*v, i| v.* = table(i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0, i & 16 != 0, i & 32 != 0, i & 64 != 0);
         break :blk out;
     };
 
-    fn vtableFor(planned: bool, steps: bool, cancels: bool, rows: bool, masks: bool) *const be.Backend.VTable {
+    fn vtableFor(planned: bool, steps: bool, cancels: bool, rows: bool, masks: bool, scores: bool, decides: bool) *const be.Backend.VTable {
         const i = @as(usize, @intFromBool(planned)) | @as(usize, @intFromBool(steps)) << 1 | @as(usize, @intFromBool(cancels)) << 2 |
-            @as(usize, @intFromBool(rows)) << 3 | @as(usize, @intFromBool(masks)) << 4;
+            @as(usize, @intFromBool(rows)) << 3 | @as(usize, @intFromBool(masks)) << 4 | @as(usize, @intFromBool(scores)) << 5 |
+            @as(usize, @intFromBool(decides)) << 6;
         return &tables[i];
     }
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const target = self(ptr).target;
         try target.vtable.cancel_prefill.?(target.ptr, s);
+    }
+
+    fn score(ptr: *anyopaque, prompt: []const u32, labels: []const u32, logits: []f64, mass: bool) anyerror!f64 {
+        const target = self(ptr).target;
+        return target.vtable.score.?(target.ptr, prompt, labels, logits, mass);
+    }
+
+    fn decide(ptr: *anyopaque, trunk: []const u32, branches: []const []const u32, counts: []const usize, labels: []const u32, logits: []f64, problem: *[]const u8) anyerror!void {
+        const target = self(ptr).target;
+        return target.vtable.decide.?(target.ptr, trunk, branches, counts, labels, logits, problem);
     }
 
     /// The target's facts with the drafter's depth, step cost, prior, guard, batching and copy match; chains late.
