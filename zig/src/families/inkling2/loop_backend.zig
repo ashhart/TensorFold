@@ -286,7 +286,6 @@ pub const Backend = struct {
         .prefill = prefill,
         .prefill_step = prefillStep,
         .first = first,
-        .first_masked = firstMasked,
         .queue = queue,
         .prepare_features = prepareFeatures,
         .features = features,
@@ -335,10 +334,6 @@ pub const Backend = struct {
     fn firstRow(ptr: *anyopaque, s: *lanes.Stream) anyerror!LogRow {
         const l = try self(ptr).laneOf(s);
         return l.first orelse error.NoFirstRow;
-    }
-
-    fn firstMasked(_: *anyopaque, _: *lanes.Stream, _: u64, _: []const u32) anyerror!u64 {
-        return error.StructuresUnsupported;
     }
 
     fn feed(b: *Backend, value: be.Feed) !u32 {
@@ -501,3 +496,7 @@ pub const Backend = struct {
         b.streams[i] = null;
     }
 };
+
+test "Mini CUDA offers no grammar first draw: discovery reports no structures, and named tool choices refuse early" {
+    try std.testing.expect(Backend.vtable.first_masked == null);
+}
