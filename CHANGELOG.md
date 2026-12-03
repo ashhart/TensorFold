@@ -335,6 +335,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2: the host arithmetic reference for attention follows the CUDA kernels' rounding points step by step; served output is unchanged (#4367).
 
+- Inkling 2 Small: add a CUDA load canary for rank-local Kortexa EXL3 weights using the shared family plan (#3612).
+
 - Inkling 2 Mini on CUDA: decode rounds run as captured CUDA graphs with the same kernels in the same order; decode is 5 to 10% faster on a GB10 with the same tokens (`TF_GRAPH_CACHE=0` turns it off).
 
 - `engines/mlx_tf`: an Amazon Ergo config with more router experts or a larger top-k than the kernels hold is refused at load, and a TFQ weight range that would wrap is refused.
@@ -630,8 +632,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal contracts, Qwen3.5 CUDA drafts and Qwen27 lanes: four more busy 600-line sources split into their own files, leaving room under the cap; no call site changes (#5595).
 
 - Inkling 2 Small EXL3 on Metal: the non-looped 48-layer forward, its Metal ops with kernel-contract gates and launch-limit records, and disk-pack loader and oracle tests; Inkling 2 Mini is unchanged (#5105). Thanks to @trozzelle.
-
-- Inkling 2 Small: add a CUDA load canary for rank-local Kortexa EXL3 weights using the shared family plan (#3612).
 
 - Qwen3.8-27B on Metal: prompt-attention threadgroups whose keys all lie past the causal edge write empty partials and return before any barrier, and other chunks stop their key loop at that row's last 32-key tile, so a prompt pass stops reading keys every row masks out; partials, mixer bytes and outputs match the old kernels' (#2926).
 
