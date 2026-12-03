@@ -2945,9 +2945,18 @@ pub const Inkling2Model = struct {
             self.visit_v_cache[vi] = vb.view(0);
         };
         const row: u64 = @as(u64, HEAD_DIM) * 2;
-        var moved: usize = 0;
-        kv_grow.pairs(self.ctx, self.global_kv_bufs.items, NUM_KV_HEADS, self.global_ring * row, new_ring * row, self.pos * row, new_bytes, &moved) catch |err| {
-            if (moved > 0) self.reset(); // those pairs hold the new ring's layout under the old ring: the KV starts over
+        const old_bytes: usize = align256(@as(usize, NUM_KV_HEADS) * @as(usize, self.global_ring) * @as(usize, HEAD_DIM) * 2);
+        if (self.ctx.freeDeviceBytes()) |free| { // the driver's figure first: a growth that cannot fit moves nothing
+            const peak = kv_grow.peakExtra(n_g, old_bytes, new_bytes);
+            if (peak > free) {
+                self.ctx.last_memory_failure = .{ .operation = .growth, .context = need_pos, .needed = peak, .free = free };
+                self.kv_growth = .{ .context = new_ring, .bytes = 2 * n_g * new_bytes, .device_local = self.ctx.caps.device_local_bytes };
+                return error.KvGrowthFailed;
+            }
+        }
+        var lost = false;
+        kv_grow.grow(self.ctx, self.global_kv_bufs.items, NUM_KV_HEADS, self.global_ring * row, new_ring * row, self.pos * row, old_bytes, new_bytes, &lost) catch |err| {
+            if (lost) self.reset(); // the moved pairs could not be copied back either: the KV starts over
             if (err != error.AllocFailed) return err;
             self.kv_growth = .{ .context = new_ring, .bytes = 2 * n_g * new_bytes, .device_local = self.ctx.caps.device_local_bytes };
             return error.KvGrowthFailed;

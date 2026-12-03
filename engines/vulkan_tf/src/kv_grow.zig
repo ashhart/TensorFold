@@ -32,6 +32,25 @@ pub fn pairs(ctx: anytype, bufs: anytype, heads: u32, old_stride: u64, new_strid
     }
 }
 
+/// The most bytes a growth of `n` pairs adds at once: every new pair, less the old pairs freed before the last copy.
+pub fn peakExtra(n: usize, old_bytes: usize, new_bytes: usize) u64 {
+    return 2 * @as(u64, n) * new_bytes -| 2 * @as(u64, n -| 1) * old_bytes;
+}
+
+/// `pairs`, and on a failure the pairs already moved copied back to `old_bytes` buffers at the old stride, so the KV
+/// and the old ring stand (#5836's retention at the pair-at-a-time peak); `lost`: even that could not allocate.
+pub fn grow(ctx: anytype, bufs: anytype, heads: u32, old_stride: u64, new_stride: u64, copy_len: u64, old_bytes: usize, new_bytes: usize, lost: *bool) !void {
+    lost.* = false;
+    var moved: usize = 0;
+    pairs(ctx, bufs, heads, old_stride, new_stride, copy_len, new_bytes, &moved) catch |err| {
+        var back: usize = 0;
+        if (moved > 0) pairs(ctx, bufs[0 .. 2 * moved], heads, new_stride, old_stride, copy_len, old_bytes, &back) catch {
+            lost.* = true;
+        };
+        return err;
+    };
+}
+
 /// What the server answers a request that failed with `err`.
 pub const Reply = struct { status: u16, kind: []const u8, text: []const u8 };
 
@@ -156,4 +175,86 @@ test "a recorded out-of-memory answers 503 with its numbers; growth and context 
     try std.testing.expect(oomResponse(error.KvGrowthFailed, f, false, &buf) == null); // reply's 400 stands
     try std.testing.expect(oomResponse(error.ContextLengthExceeded, f, false, &buf) == null);
     try std.testing.expect(oomResponse(error.AllocFailed, null, false, &buf) == null); // nothing recorded: the old 500
+}
+
+/// A device with memory: each buffer holds bytes, a copy copies them; allocations past `limit` (or `allow`) fail.
+const MemStub = struct {
+    limit: u64,
+    allow: ?usize = null, // allocations left before every further one fails
+    live: u64 = 0,
+    bufs: [32][]u8 = undefined,
+    used: [32]bool = @splat(false),
+
+    const Buffer = struct { id: usize };
+    const Commands = struct {
+        stub: *MemStub,
+        fn copyBuffer(c: Commands, dst: Buffer, dst_off: u64, src: Buffer, src_off: u64, len: u64) void {
+            @memcpy(c.stub.bufs[dst.id][dst_off..][0..len], c.stub.bufs[src.id][src_off..][0..len]);
+        }
+        fn commit(_: Commands) !void {}
+    };
+    fn allocDeviceBuffer(s: *MemStub, n: usize) !Buffer {
+        if (s.live + n > s.limit) return error.AllocFailed;
+        if (s.allow) |*left| {
+            if (left.* == 0) return error.AllocFailed;
+            left.* -= 1;
+        }
+        const id = std.mem.indexOfScalar(bool, &s.used, false).?;
+        s.bufs[id] = try std.testing.allocator.alloc(u8, n);
+        @memset(s.bufs[id], 0xEE);
+        s.used[id] = true;
+        s.live += n;
+        return .{ .id = id };
+    }
+    fn freeBuffer(s: *MemStub, b: Buffer) void {
+        s.live -= s.bufs[b.id].len;
+        std.testing.allocator.free(s.bufs[b.id]);
+        s.used[b.id] = false;
+    }
+    fn beginCommandBuffer(s: *MemStub) Commands {
+        return .{ .stub = s };
+    }
+    fn waitIdle(_: *MemStub) !void {}
+};
+
+test "a growth that fails after moving some pairs copies them back: the old ring's rows byte-identical, no leak" {
+    // 3 pairs of 2 heads, rows of 4 bytes, ring 4 -> 8, 3 rows in use: old buffers 32 bytes, new 64
+    var stub: MemStub = .{ .limit = 1 << 20 };
+    var bufs: [6]MemStub.Buffer = undefined;
+    for (&bufs, 0..) |*b, i| {
+        b.* = try stub.allocDeviceBuffer(32);
+        for (stub.bufs[b.id], 0..) |*x, j| x.* = @intCast((i * 32 + j) % 251);
+    }
+    var before: [6][32]u8 = undefined;
+    for (bufs, 0..) |b, i| @memcpy(&before[i], stub.bufs[b.id]);
+    stub.limit = stub.live + 192; // pairs 0 and 1 move (peak +192), pair 2's second buffer cannot
+    var lost = true;
+    try std.testing.expectError(error.AllocFailed, grow(&stub, &bufs, 2, 16, 32, 12, 32, 64, &lost));
+    try std.testing.expect(!lost);
+    try std.testing.expectEqual(@as(u64, 6 * 32), stub.live); // every pair back at the old size, nothing leaked
+    for (bufs, 0..) |b, i| {
+        try std.testing.expectEqual(@as(usize, 32), stub.bufs[b.id].len);
+        for (0..2) |h| try std.testing.expectEqualSlices(u8, before[i][h * 16 ..][0..12], stub.bufs[b.id][h * 16 ..][0..12]);
+    }
+    for (bufs) |b| stub.freeBuffer(b);
+}
+
+test "a growth whose copy back cannot allocate either says the KV is lost, and leaks nothing" {
+    var stub: MemStub = .{ .limit = 1 << 20 };
+    var bufs: [6]MemStub.Buffer = undefined;
+    for (&bufs) |*b| b.* = try stub.allocDeviceBuffer(32);
+    stub.allow = 3; // pair 0 moves, pair 1's second buffer fails, and so does every copy-back allocation
+    var lost = false;
+    try std.testing.expectError(error.AllocFailed, grow(&stub, &bufs, 2, 16, 32, 12, 32, 64, &lost));
+    try std.testing.expect(lost);
+    var held: u64 = 0;
+    for (bufs) |b| held += stub.bufs[b.id].len;
+    try std.testing.expectEqual(held, stub.live); // what the pairs hold is all that is allocated
+    for (bufs) |b| stub.freeBuffer(b);
+}
+
+test "the growth pre-check's peak is the measured one: every new pair, one old pair still held" {
+    const old = ring_bytes(32768);
+    const new = ring_bytes(65536);
+    try std.testing.expectEqual(@as(u64, 16 * new + 2 * old - 16 * old), peakExtra(8, old, new));
 }
