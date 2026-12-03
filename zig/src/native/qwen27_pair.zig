@@ -22,6 +22,7 @@ pub const protocol: u64 = blk: {
         h.update(name);
         h.update(&std.mem.toBytes(@as(u32, value)));
     }
+    h.update(&std.mem.toBytes(tf.pair_rows_layout.REVISION)); // the flag page's word offsets: a build that moved BEAT refuses one that did not, by name
     break :blk h.final();
 };
 

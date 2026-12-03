@@ -126,12 +126,17 @@ pub fn finishPrefetch(b: *lb.Metal) !void {
     @memcpy(b.picks.contents()[0 .. b.rows * @sizeOf(contract.Pick)], g.matcher.buffers[2].contents()[0 .. b.rows * @sizeOf(contract.Pick)]);
 }
 
+/// Rows of one argmax tile at `at`: at most the kernel's max_rows, never empty before the range's end.
+pub fn argmaxTileRows(at: usize, first: usize, rows: usize) usize {
+    return @min(first + rows - at, contract.max_rows);
+}
+
 pub fn encodeArgmaxRange(b: *lb.Metal, e: mtl.ComputeEncoder, first: usize, rows: usize) !void {
     const logits = b.runner.model.frame.get(.logits);
     const vocab: u32 = @intCast(b.runner.model.config.vocab);
     var at = first;
     while (at < first + rows) : (at += contract.max_rows) {
-        const n = @min(first + rows - at, contract.max_rows);
+        const n = argmaxTileRows(at, first, rows);
         try b.ops.argmax(e, .{ .buf = logits.buffer, .off = logits.offset + at * vocab * 2 }, .{ .buf = b.picks, .off = at * @sizeOf(contract.Pick) }, .{ .rows = @intCast(n), .vocab = vocab, .stride = vocab });
     }
 }
@@ -153,4 +158,20 @@ pub fn argmaxRows(b: *lb.Metal, first: usize, rows: usize) !void {
     cb.commit();
     cb.wait();
     if (q.decode_round.gpuFailed(cb, "a draw")) return error.DrawGpuFailure;
+}
+
+test "qwen27 keep: the argmax tiles cover their range and cap at the kernel's rows" {
+    // one global `at` drives the logits offset and the picks offset in the walk, so a tile lands on its own rows
+    for ([_]usize{ 0, 3, contract.max_rows }) |first| {
+        for ([_]usize{ 1, 7, contract.max_rows, contract.max_rows + 1, 3 * contract.max_rows + 7 }) |rows| {
+            var at = first;
+            var covered: usize = 0;
+            while (at < first + rows) : (at += contract.max_rows) {
+                const n = argmaxTileRows(at, first, rows);
+                try std.testing.expect(n > 0 and n <= contract.max_rows);
+                covered += n;
+            }
+            try std.testing.expectEqual(rows, covered); // the tiles sum to the range: none lost, none doubled
+        }
+    }
 }

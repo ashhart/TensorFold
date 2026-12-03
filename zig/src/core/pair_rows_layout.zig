@@ -48,6 +48,13 @@ pub const Layout = struct {
         return l.sync() + PAGE;
     }
 };
+/// The flag page's revision: both ranks must agree on these offsets, or one rank's watchdog reads a stranger's word.
+pub const REVISION = blk: {
+    var h = std.hash.Wyhash.init(0x2560);
+    for (.{ FLAG, HELLO, CMD_FLAG, CMD_ACK, READY, FINGERPRINT, BEAT }) |w| h.update(&std.mem.toBytes(@as(u64, w)));
+    break :blk h.final();
+};
+
 pub const FLAG = 0; // u64 in the flag page: the last exchange whose peer part has landed (written by the peer's relay)
 pub const HELLO = 64;
 pub const CMD_FLAG = 128; // u64, at rank 1: the last command rank 0 has written
