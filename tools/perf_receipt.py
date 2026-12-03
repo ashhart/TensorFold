@@ -223,6 +223,10 @@ def build_receipt(args):
             return fn(url)
         proc, live_url = _start_server(binary, args.model, _free_port(), args.serve_arg)
         try:
+            # One warm-up on prompts[0] (the pack's first measured prompt) so
+            # every arm's fresh server is hot before fn starts timing;
+            # _stream_chat consumes the stream to [DONE] before returning.
+            assert prompts, "receipt prompt pack is empty"
             _stream_chat(live_url, args.served_model, prompts[0], args.draft, api_key=args.api_key)
             return fn(live_url)
         finally:
