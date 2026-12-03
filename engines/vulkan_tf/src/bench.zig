@@ -1,10 +1,46 @@
-//! The vulkan_tf benchmarks and op checks, as their importers see them: the parts hold the code.
-pub const printDeviceInfo = @import("bench_01.zig").printDeviceInfo;
-pub const runHwInteropBench = @import("bench_01.zig").runHwInteropBench;
-pub const runBench = @import("bench_01.zig").runBench;
-pub const runBenchEx = @import("bench_01.zig").runBenchEx;
+//! bench public interface.
+const std = @import("std");
+const gpu = @import("gpu.zig");
+const os = @import("os.zig");
+const vk = @import("vk.zig");
+const kmath = @import("kernels_math.zig");
+const kops = @import("kernels_ops.zig");
+const kpack = @import("kernels_pack.zig");
+const xdna_npu = @import("xdna_npu.zig");
+const samp = @import("sampler.zig");
+pub const ceilDiv = @import("bench_ceil_div.zig").ceilDiv;
+pub const outPrint = @import("bench_ceil_div.zig").outPrint;
+pub const vendorName = @import("bench_ceil_div.zig").vendorName;
+pub const f32ToF16Bits = @import("bench_ceil_div.zig").f32ToF16Bits;
+pub const f16BitsToF32 = @import("bench_ceil_div.zig").f16BitsToF32;
+pub const f32ToBf16 = @import("bench_ceil_div.zig").f32ToBf16;
+pub const bf16ToF32 = @import("bench_ceil_div.zig").bf16ToF32;
+pub const randF32 = @import("bench_ceil_div.zig").randF32;
+pub const passStr = @import("bench_ceil_div.zig").passStr;
+pub const printDeviceInfo = @import("bench_ceil_div.zig").printDeviceInfo;
+pub const runHwInteropBench = @import("bench_ceil_div.zig").runHwInteropBench;
+pub const runBench = @import("bench_ceil_div.zig").runBench;
+pub const runBenchEx = @import("bench_ceil_div.zig").runBenchEx;
+pub const benchGemvDense = @import("bench_ceil_div.zig").benchGemvDense;
+pub const benchGemvQ4 = @import("bench_ceil_div.zig").benchGemvQ4;
+pub const benchGemvQk4 = @import("bench_bench_gemv_qk4.zig").benchGemvQk4;
+pub const benchGemvQk4MallStream = @import("bench_bench_gemv_qk4.zig").benchGemvQk4MallStream;
+pub const benchXdnaVcnInterop = @import("bench_bench_gemv_qk4.zig").benchXdnaVcnInterop;
+pub const benchGemmQk4M8 = @import("bench_bench_gemv_qk4.zig").benchGemmQk4M8;
+pub const benchWmmaQk4M16 = @import("bench_bench_wmma_qk4_m16.zig").benchWmmaQk4M16;
+pub const benchWmmaQk4 = @import("bench_bench_wmma_qk4_m16.zig").benchWmmaQk4;
+pub const cpuFwht128 = @import("bench_bench_wmma_qk4_m16.zig").cpuFwht128;
+pub const benchTfq3Fwht = @import("bench_bench_wmma_qk4_m16.zig").benchTfq3Fwht;
+pub const benchGemmF16 = @import("bench_bench_wmma_qk4_m16.zig").benchGemmF16;
+pub const benchPrefillQ4 = @import("bench_bench_prefill_q4.zig").benchPrefillQ4;
+pub const benchWmmaQ4Only = @import("bench_bench_prefill_q4.zig").benchWmmaQ4Only;
+pub const benchWmmaBf16 = @import("bench_bench_prefill_q4.zig").benchWmmaBf16;
+pub const benchExtHostAndDma = @import("bench_bench_prefill_q4.zig").benchExtHostAndDma;
+pub const verifyTransformerOps = @import("bench_verify_transformer_ops.zig").verifyTransformerOps;
+pub const benchGqaDecodeAttn = @import("bench_bench_gqa_decode_attn.zig").benchGqaDecodeAttn;
+pub const dumpIsaSection = @import("bench_bench_gqa_decode_attn.zig").dumpIsaSection;
+pub const printOneIsa = @import("bench_bench_gqa_decode_attn.zig").printOneIsa;
 
-// Resolves every re-export above, so a name moved or renamed in a part fails the host tests.
 test {
     @import("std").testing.refAllDecls(@This());
     _ = @import("bench_01.zig");
