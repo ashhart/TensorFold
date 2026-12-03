@@ -68,3 +68,21 @@ test "computeRopeInvFreqs applies optional rope_freqs scale factors" {
     _ = &ModelWeights.loadEx;
     _ = &ModelWeights.loadFromGguf;
 }
+
+test "weight loaders refuse tensors whose shape disagrees with the model config" {
+    const st = @import("safetensors.zig");
+    var arena: weights.WeightArena = undefined;
+    var pctx: weights.PackContext = undefined;
+    pctx.allow_pack = false;
+
+    const w8 = @as([8]u8, @splat(0));
+    // A dense f16 [1,4] tensor where the model expects [4,4].
+    const wrong_n = st.Tensor{ .bytes = &w8, .dtype = .f16, .shape = .{ 1, 4, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadEmbed(&arena, wrong_n, null, null, 4, 4));
+    try std.testing.expectError(error.ShapeMismatch, weights.loadLinearFromTensors(&arena, &pctx, "", wrong_n, null, null, 4, 4));
+
+    // Leading dim matches but the element count does not fill [n,k].
+    const short_k = st.Tensor{ .bytes = &w8, .dtype = .f16, .shape = .{ 4, 2, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadEmbed(&arena, short_k, null, null, 4, 4));
+    try std.testing.expectError(error.ShapeMismatch, weights.loadLinearFromTensors(&arena, &pctx, "", short_k, null, null, 4, 4));
+}
