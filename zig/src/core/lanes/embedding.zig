@@ -32,6 +32,8 @@ pub const Batch = struct {
     items: []const Item = &.{},
     dimensions: u32,
     output: []f32,
+    /// Optional caller-owned per-item token counts written by the engine (length count()).
+    tokens_out: ?[]u32 = null,
 
     pub fn count(b: Batch) usize {
         return if (b.items.len > 0) b.items.len else b.ends.len;
@@ -48,6 +50,13 @@ pub const Batch = struct {
         const bytes = std.mem.sliceAsBytes(b.output);
         if (overlap(bytes, std.mem.sliceAsBytes(tokens)) or
             overlap(bytes, std.mem.sliceAsBytes(b.ends))) return error.EmbeddingOutputAliasesInput;
+        const tok_bytes: []const u8 = if (b.tokens_out) |tout| blk: {
+            if (tout.len != n_items) return error.InvalidEmbeddingBatch;
+            const tb = std.mem.sliceAsBytes(tout);
+            if (overlap(tb, bytes) or overlap(tb, std.mem.sliceAsBytes(tokens)) or
+                overlap(tb, std.mem.sliceAsBytes(b.ends))) return error.EmbeddingOutputAliasesInput;
+            break :blk tb;
+        } else &.{};
 
         if (b.items.len == 0) {
             if (tokens.len == 0) return error.InvalidEmbeddingBatch;
@@ -62,7 +71,8 @@ pub const Batch = struct {
             return;
         }
 
-        if (overlap(bytes, std.mem.sliceAsBytes(b.items))) return error.EmbeddingOutputAliasesInput;
+        if (overlap(bytes, std.mem.sliceAsBytes(b.items)) or
+            overlap(tok_bytes, std.mem.sliceAsBytes(b.items))) return error.EmbeddingOutputAliasesInput;
         var text_tokens: usize = 0;
         for (b.items) |item| switch (item) {
             .text => |span| {
@@ -77,12 +87,14 @@ pub const Batch = struct {
             .image => |img| {
                 if (!info.multimodal or img.pixels.len == 0 or img.gh == 0 or img.gw == 0)
                     return error.InvalidEmbeddingBatch;
-                if (overlap(bytes, std.mem.sliceAsBytes(img.pixels))) return error.EmbeddingOutputAliasesInput;
+                if (overlap(bytes, std.mem.sliceAsBytes(img.pixels)) or
+                    overlap(tok_bytes, std.mem.sliceAsBytes(img.pixels))) return error.EmbeddingOutputAliasesInput;
             },
             .video => |vid| {
                 if (!info.multimodal or vid.pixels.len == 0 or vid.frames == 0 or vid.gh == 0 or vid.gw == 0)
                     return error.InvalidEmbeddingBatch;
-                if (overlap(bytes, std.mem.sliceAsBytes(vid.pixels))) return error.EmbeddingOutputAliasesInput;
+                if (overlap(bytes, std.mem.sliceAsBytes(vid.pixels)) or
+                    overlap(tok_bytes, std.mem.sliceAsBytes(vid.pixels))) return error.EmbeddingOutputAliasesInput;
             },
         };
         if (text_tokens > info.max_batch_tokens) return error.InvalidEmbeddingBatch;
@@ -132,4 +144,19 @@ test "multimodal embedding batches validate text spans, images, videos and rejec
     const alias_items = [_]Item{.{ .image = .{ .pixels = img_only_out[0..4], .gh = 2, .gw = 2 } }};
     const aliased: Batch = .{ .ends = &.{}, .items = &alias_items, .dimensions = 4, .output = &img_only_out };
     try std.testing.expectError(error.EmbeddingOutputAliasesInput, aliased.validate(mm, &.{}, 8));
+
+    var tok_out: [3]u32 = undefined;
+    const with_toks: Batch = .{ .ends = &.{}, .items = &mixed_items, .dimensions = 4, .output = &out, .tokens_out = &tok_out };
+    try with_toks.validate(mm, &.{ 1, 2, 3 }, 8);
+
+    var short_toks: [2]u32 = undefined;
+    const bad_len: Batch = .{ .ends = &.{}, .items = &mixed_items, .dimensions = 4, .output = &out, .tokens_out = &short_toks };
+    try std.testing.expectError(error.InvalidEmbeddingBatch, bad_len.validate(mm, &.{ 1, 2, 3 }, 8));
+
+    const tok_alias_out: Batch = .{ .ends = &.{}, .items = &mixed_items, .dimensions = 4, .output = &out, .tokens_out = @as([*]u32, @ptrCast(out[0..3].ptr))[0..3] };
+    try std.testing.expectError(error.EmbeddingOutputAliasesInput, tok_alias_out.validate(mm, &.{ 1, 2, 3 }, 8));
+
+    var shared_toks = [_]u32{ 1, 2, 3 };
+    const tok_alias_in: Batch = .{ .ends = &.{}, .items = &mixed_items, .dimensions = 4, .output = &out, .tokens_out = &shared_toks };
+    try std.testing.expectError(error.EmbeddingOutputAliasesInput, tok_alias_in.validate(mm, &shared_toks, 8));
 }
