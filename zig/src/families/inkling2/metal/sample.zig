@@ -38,7 +38,6 @@ pub const SamplePipelines = struct {
         errdefer topk_rule.deinit();
         const rule_1024 = try mtl.Pipeline.init(device, lib_ink, "tf_ink2_rule_1024_f32", false);
         errdefer rule_1024.deinit();
-        errdefer rule_1024.deinit();
         const lib_exact = try mtl.Library.fromSource(device, sources.core_exact_topk, mtl.CompileOptions.mlx());
         defer lib_exact.deinit();
         const exact_p = try mtl.Pipeline.init(device, lib_exact, "tf_exact_topk_f32", false);

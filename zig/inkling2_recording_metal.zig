@@ -12,13 +12,17 @@ pub const DispatchType = real.DispatchType;
 pub const Pipeline = struct {
     id: real.objc.Id = @ptrFromInt(1),
     name: []const u8 = "",
-    pub fn init(_: Device, _: Library, name: []const u8, _: bool) !@This() {
-        return .{ .name = name };
+    record: ?*Record = null, // counts its release; null for a pipeline made outside a device
+    pub fn init(d: Device, _: Library, name: []const u8, _: bool) !@This() {
+        d.record.pipelines += 1;
+        return .{ .name = name, .record = d.record };
     }
     pub fn initOptional(_: Device, _: Library, _: []const u8, _: bool) !@This() {
         return .{ .id = @ptrFromInt(1) };
     }
-    pub fn deinit(_: @This()) void {}
+    pub fn deinit(p: @This()) void {
+        if (p.record) |r| r.released += 1;
+    }
     pub fn simdWidth(_: @This()) usize {
         return 32;
     }
@@ -34,7 +38,9 @@ pub const Library = struct {
     pub fn fromBytes(_: Device, _: []const u8) !@This() {
         return .{};
     }
-    pub fn fromSource(_: Device, _: []const u8, _: CompileOptions) !@This() {
+    pub fn fromSource(d: Device, _: []const u8, _: CompileOptions) !@This() {
+        defer d.record.libraries += 1;
+        if (d.record.fail_library == d.record.libraries) return error.LibraryLoad;
         return .{};
     }
     pub fn deinit(_: @This()) void {}
@@ -108,6 +114,10 @@ pub const Record = struct {
     fail_at: ?usize = null,
     refuse_set: bool = false,
     host_scans: usize = 0,
+    libraries: usize = 0, // source libraries made; fail_library fails the one at that count
+    fail_library: ?usize = null,
+    pipelines: usize = 0, // pipelines made, and released by deinit
+    released: usize = 0,
     commands: std.ArrayList(emulator.Command) = .empty,
     completed: usize = 0,
     pub fn command(r: *Record) CommandBuffer {

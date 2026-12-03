@@ -464,3 +464,19 @@ test "Inkling GPU default: a masked, logprob or penalized row keeps the host dra
     s.sampling = null;
     try t.expect(!policy.exact(true, &s, false));
 }
+
+test "Inkling GPU default: a sampler library failing after earlier pipelines releases each of them once" {
+    for (0..3) |fail| { // the sampler's own two libraries, then the exact candidates' after rule_1024 exists
+        var record: m.Record = .{ .gpa = t.allocator };
+        defer record.deinit();
+        record.fail_library = fail;
+        try t.expectError(error.LibraryLoad, sample.SamplePipelines.load(.{ .record = &record }));
+        try t.expectEqual(record.pipelines, record.released);
+    }
+    var record: m.Record = .{ .gpa = t.allocator };
+    defer record.deinit();
+    var pipes = try sample.SamplePipelines.load(.{ .record = &record });
+    try t.expectEqual(@as(usize, 5), record.pipelines);
+    pipes.deinit();
+    try t.expectEqual(record.pipelines, record.released);
+}
