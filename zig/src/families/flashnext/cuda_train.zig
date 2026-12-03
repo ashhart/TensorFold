@@ -92,6 +92,7 @@ pub fn Trainer(comptime Tri: type) type {
             errdefer t.gk.deinit();
             t.seq = try e.newSeq(max_rows);
             errdefer t.seq.deinit(gpa);
+            e.keep_rows = pack_rows; // a target pass keeps every layer's read-out from keep_low up: hc_sk slices a row
             _ = try e.reserve(pack_rows);
             const t0 = std.Io.Clock.awake.now(io);
             t.b = try buf.Buffers.init(gpa, io, e);

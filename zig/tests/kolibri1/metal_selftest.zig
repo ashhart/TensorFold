@@ -18,6 +18,10 @@ const usage =
     \\         refused unless its manifest names SHA (the full CUDA head, required); each checkpoint dir must be fresh
     \\         matched by sha256; every token and route must equal CUDA's on the -exact cases (others: info);
     \\         plant glue/rows/moe as above, or token:1 / route:1 on the copy of CUDA's dump
+    \\         a CUDA `kolibri-layer` dump instead: its repacked real layer DUMP/real, matched by sha256, gated
+    \\         only with --layer N --model-rev SHA naming the layer and the release revision it must be (from outside):
+    \\         Metal's A and B against float64 within bound.zig's bound (as CUDA's), Metal vs CUDA as info;
+    \\         plant f64:logit or f64:route puts one error just past that bound
     \\Exit 0: every gate passed; 1: a gate failed; 2: usage or setup.
     \\
 ;
@@ -146,14 +150,22 @@ fn against(init: std.process.Init, args: []const [:0]const u8) !u8 {
     var ctl: fwd.Ctl = .{};
     var host: vs.Plant = .none;
     var expect: ?[]const u8 = null;
+    var want: vs.Want = .{ .layer = null, .model = null };
     var i: usize = 1;
     while (i + 1 < args.len) : (i += 2) {
         if (std.mem.eql(u8, args[i], "--dir")) {
             base = args[i + 1];
         } else if (std.mem.eql(u8, args[i], "--rev")) {
             expect = args[i + 1];
+        } else if (std.mem.eql(u8, args[i], "--layer")) {
+            want.layer = std.fmt.parseInt(usize, args[i + 1], 10) catch return usageExit();
+        } else if (std.mem.eql(u8, args[i], "--model-rev")) {
+            want.model = args[i + 1];
         } else if (std.mem.eql(u8, args[i], "--plant")) {
-            if (std.mem.eql(u8, args[i + 1], "token:1")) host = .token else if (std.mem.eql(u8, args[i + 1], "route:1")) host = .route else {
+            if (std.meta.stringToEnum(vs.Plant, args[i + 1])) |h| {
+                if (h == .none) return usageExit();
+                host = h;
+            } else {
                 const p = plant(args[i + 1]) catch return usageExit();
                 if (p.host != .none) return usageExit();
                 ctl = p.ctl;
@@ -163,7 +175,7 @@ fn against(init: std.process.Init, args: []const [:0]const u8) !u8 {
     if (i != args.len or expect == null) return usageExit();
     var arena: std.heap.ArenaAllocator = .init(init.gpa);
     defer arena.deinit();
-    const ok = try vs.run(arena.allocator(), init.gpa, init.io, args[0], expect.?, base, ctl, host);
+    const ok = try vs.run(arena.allocator(), init.gpa, init.io, args[0], expect.?, want, base, ctl, host);
     const planted = ctl.glue + ctl.rows + ctl.moe != 0 or host != .none;
     std.debug.print("{s} kolibri1 metal against cuda{s}\n", .{ if (ok) "PASS" else "FAIL", if (planted) " (planted)" else "" });
     return if (ok) 0 else 1;

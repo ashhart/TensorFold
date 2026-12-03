@@ -15,6 +15,21 @@ const matvec_rows = [_]u32{ 1, 2, 4, 8, 16, 32 };
 const matvec_names = [_][]const u8{ "ll_matvec_1", "ll_matvec_2", "ll_matvec_4", "ll_matvec_8", "ll_matvec_16", "ll_matvec_32" };
 const q4_names = [_][]const u8{ "ll_q4_matvec_1", "ll_q4_matvec_2", "ll_q4_matvec_4", "ll_q4_matvec_8", "ll_q4_matvec_16", "ll_q4_matvec_32" };
 
+/// The same enum and projection lists used by collect must cover every loader pipeline.
+pub fn requireComplete() !void {
+    var functions: [family.pipelines + 1][]const u8 = undefined;
+    var n: usize = 0;
+    for (std.enums.values(llama.Which)) |w| {
+        functions[n] = llama.function(w);
+        n += 1;
+    }
+    inline for (.{ [_][]const u8{ "ll_argmax", "ll_decode_vec", "ll_merge_vec" }, matvec_names, q4_names, [_][]const u8{"ll_q4_dequant"}, family.gemm_names, [_][]const u8{family.attention_name} }) |list| for (list) |fun| {
+        functions[n] = fun;
+        n += 1;
+    };
+    try family.requireComplete(functions[0..n]);
+}
+
 fn wanted(only: ?[]const u8, name: []const u8) bool {
     const text = only orelse return true;
     return std.mem.indexOf(u8, name, text) != null;
@@ -82,11 +97,7 @@ pub const Set = struct {
 
     /// Every registration whose name holds `only`; the roll call checks the registrations cover every pipeline.
     pub fn collect(s: *Set, a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, tensor: bool, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !void {
-        var functions: [family.pipelines + 1][]const u8 = undefined;
-        var n: usize = 0;
         for (std.enums.values(llama.Which)) |w| {
-            functions[n] = llama.function(w);
-            n += 1;
             if (!wanted(only, llama.spec(w).name)) continue;
             const p = try a.create(llama.Glue);
             errdefer a.destroy(p);
@@ -94,18 +105,12 @@ pub const Set = struct {
             errdefer p.deinit();
             try @import("contract").register(a, &s.glue, &kernels, p, p.kernel());
         }
-        functions[n] = "ll_argmax";
-        n += 1;
         if (wanted(only, "llama glue ll_argmax")) {
             const p = try a.create(llama.Argmax);
             errdefer a.destroy(p);
             p.* = try llama.Argmax.init(a, device, queue, .none);
             errdefer p.deinit();
             try @import("contract").register(a, &s.argmax, &kernels, p, p.kernel());
-        }
-        for ([_][]const u8{ "ll_decode_vec", "ll_merge_vec" }) |f| {
-            functions[n] = f;
-            n += 1;
         }
         if (wanted(only, "llama glue ll_decode_vec")) {
             const p = try a.create(attention.DecodeVec);
@@ -122,8 +127,6 @@ pub const Set = struct {
             try @import("contract").register(a, &s.merge, &kernels, p, p.kernel());
         }
         for (matvec_rows, matvec_names) |rows, fun| {
-            functions[n] = fun;
-            n += 1;
             var name_buf: [40]u8 = undefined;
             if (!wanted(only, try std.fmt.bufPrint(&name_buf, "llama glue {s}", .{fun}))) continue;
             const p = try a.create(dense.Matvec);
@@ -133,8 +136,6 @@ pub const Set = struct {
             try @import("contract").register(a, &s.matvec, &kernels, p, p.kernel());
         }
         for (matvec_rows, q4_names) |rows, fun| {
-            functions[n] = fun;
-            n += 1;
             var name_buf: [40]u8 = undefined;
             if (!wanted(only, try std.fmt.bufPrint(&name_buf, "llama glue {s}", .{fun}))) continue;
             const p = try a.create(int4.Matvec);
@@ -143,8 +144,6 @@ pub const Set = struct {
             errdefer p.deinit();
             try @import("contract").register(a, &s.q4, &kernels, p, p.kernel());
         }
-        functions[n] = "ll_q4_dequant";
-        n += 1;
         if (wanted(only, "llama glue ll_q4_dequant")) {
             const p = try a.create(int4.Dequant);
             errdefer a.destroy(p);
@@ -154,8 +153,6 @@ pub const Set = struct {
         }
         for ([_][2]bool{ .{ false, false }, .{ false, true }, .{ true, false }, .{ true, true } }) |form| {
             const fun = family.gemm_names[@as(usize, @intFromBool(form[0])) * 2 + @intFromBool(form[1])];
-            functions[n] = fun;
-            n += 1;
             var name_buf: [40]u8 = undefined;
             if (!tensor or !wanted(only, try std.fmt.bufPrint(&name_buf, "llama gemm {s}", .{fun}))) continue;
             const p = try a.create(dense.Gemm);
@@ -164,8 +161,6 @@ pub const Set = struct {
             errdefer p.deinit();
             try @import("contract").register(a, &s.gemm, &kernels, p, p.kernel());
         }
-        functions[n] = family.attention_name;
-        n += 1;
         for (family.geometries) |geo| {
             var name_buf: [64]u8 = undefined;
             if (!tensor or !wanted(only, try std.fmt.bufPrint(&name_buf, "llama {s} attention ll_prompt_attention", .{geo.name}))) continue;
@@ -175,7 +170,7 @@ pub const Set = struct {
             errdefer p.deinit();
             try @import("contract").register(a, &s.prompt, &kernels, p, p.kernel());
         }
-        try family.requireComplete(functions[0..n]);
+        try requireComplete();
         try s.plant(a, device, queue, tensor, kernels, only);
     }
 
@@ -190,6 +185,7 @@ pub const Set = struct {
                 .add_norm_no_residual => .add_norm,
                 .silu_swapped => .silu,
                 .prep_first_position => .prep,
+                .qkv_bias_wrong_sign => .qkv_bias,
                 else => null,
             };
             if (glue) |w| {
@@ -292,6 +288,7 @@ pub fn limits(a: std.mem.Allocator, device: mtl.Device, tensor: bool, only: ?[]c
         .{ .name = "llama glue ll_q4_matvec_16", .threads = 256, .tg = 0 },
         .{ .name = "llama glue ll_q4_matvec_32", .threads = 256, .tg = 0 },
         .{ .name = "llama glue ll_q4_dequant", .threads = 256, .tg = 0 },
+        .{ .name = "llama glue ll_add_qkv_bias", .threads = 256, .tg = 0 },
     };
     for (decls) |d| {
         if (!wanted(only, d.name)) continue;

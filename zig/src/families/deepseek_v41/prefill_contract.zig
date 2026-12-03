@@ -429,6 +429,11 @@ fn pagedReg(comptime heads: usize, comptime world: u32, comptime rank: u32, comp
     return .{ .name = std.fmt.comptimePrint("{s}, {s}, compressed rows paged (PSH {d}, {d} rows a page), ring {d}", .{ base, share, psh, rows, ring }), .heads = heads, .world = world, .rank = rank, .comp = true, .ring = ring, .psh = psh };
 }
 
+/// Paged ones need a paged `_fused`: a kit with none names them not run; one missing a single PSH still fails it.
+fn runs(r: Reg, kit_pages: bool) bool {
+    return r.psh == 0 or kit_pages;
+}
+
 /// Each kit share (32 heads direct; 24 and 16 padded), with and without compressed rows, then paged, then the controls.
 const regs = [_]Reg{
     .{ .name = base ++ ", 24 heads (3 ranks, rank 0), compressed rows, ring 256", .heads = 24, .world = 3, .rank = 0, .comp = true, .ring = 256 },
@@ -490,6 +495,29 @@ test "controls are named as controls and cover gates 1 to 4; registrations cover
     }
 }
 
+test "a kit with no paged _fused runs the flat registrations and still has a control red at each of gates 1 to 4" {
+    var covered: [4]bool = @splat(false);
+    var flat: usize = 0;
+    var paged: usize = 0;
+    var page_ctls: usize = 0;
+    for (regs) |r| {
+        try std.testing.expectEqual(r.psh == 0, runs(r, false));
+        if (pageFault(r.ctl) != .none) try std.testing.expect(!runs(r, false));
+        if (!runs(r, false)) {
+            if (r.ctl == .none) paged += 1 else page_ctls += 1;
+            continue;
+        }
+        if (r.ctl == .none) flat += 1;
+        if (gateOf(r.ctl)) |gate| for ([_]g.Gate{ .nonfinite, .repeat, .shapes, .sums }, &covered) |want, *seen| {
+            if (gate == want) seen.* = true;
+        };
+    }
+    try std.testing.expectEqual(@as(usize, 12), flat);
+    try std.testing.expectEqual(@as(usize, 7), paged);
+    try std.testing.expectEqual(@as(usize, 4), page_ctls);
+    try std.testing.expectEqual(@as([4]bool, @splat(true)), covered);
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2 or args.len > 3) {
@@ -505,17 +533,24 @@ pub fn main(init: std.process.Init) !u8 {
     defer stream.deinit();
     var set = try cuda.aot.Set.load(init.gpa, init.io, &d, ctx.device, args[1]);
     defer set.deinit();
+    const kit_pages = set.smallestConst("_fused", "PSH", 1) != null;
     var ops: [regs.len]Op = undefined;
     var kernels: std.ArrayList(g.Kernel) = .empty;
     defer kernels.deinit(init.gpa);
+    var not_run: usize = 0;
     inline for (regs, 0..) |r, i| {
         ops[i] = .{ .gpa = init.gpa, .d = &d, .stream = stream, .set = &set, .reg = r, .s = spec(r) };
         const pick = if (only) |text| std.mem.indexOf(u8, r.name, text) != null else true;
-        if (pick) try kernels.append(init.gpa, .{ .spec = ops[i].s, .ctx = &ops[i], .vt = &Op.vt, .control = gateOf(r.ctl) });
+        if (pick and !runs(r, kit_pages)) {
+            not_run += 1;
+            std.debug.print("NOT RUN {s}: this kit has no paged `_fused` (PSH > 0)\n", .{r.name});
+        } else if (pick) try kernels.append(init.gpa, .{ .spec = ops[i].s, .ctx = &ops[i], .vt = &Op.vt, .control = gateOf(r.ctl) });
     }
     var tally: g.Tally = .{};
     try g.runAll(init.gpa, kernels.items, 0x5461, &tally);
     const sm = try ctx.capability();
-    std.debug.print("SUMMARY dsv41 prefill core _fused on sm_{d}: {d} kernels pass, {d} fail; {d} controls red, {d} missed\n", .{ sm, tally.passed, tally.failed, tally.caught, tally.missed });
+    std.debug.print("SUMMARY dsv41 prefill core _fused on sm_{d}: {d} kernels pass, {d} fail; {d} controls red, {d} missed", .{ sm, tally.passed, tally.failed, tally.caught, tally.missed });
+    if (not_run > 0) std.debug.print("; {d} not run (no paged `_fused` in this kit)", .{not_run});
+    std.debug.print("\n", .{});
     return if (tally.problems() == 0 and kernels.items.len > 0) 0 else 1; // a NAME_TEXT that picks nothing is not a pass
 }

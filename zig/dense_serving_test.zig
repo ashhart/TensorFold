@@ -16,8 +16,8 @@ test "dense serving: owned CUDA images retain their reviewed lane and decode byt
     const group = @embedFile("kernels/cuda/qmm_group.cu");
     try std.testing.expectEqualStrings("ceff4ee13e97b5aa93cbe7a1edc9a524c78aaa145dd1e5c82dcb05a3011aae23", &hash(group[0..16095]));
     try std.testing.expectEqualStrings("8780fd710be3ce2f04e53fa1e69eb062809d3bec6391d9bd49983d0588e374d0", &hash(group));
-    // #2825 hoists copy addresses before the K loop; copy order and math match prefill_kernel.
-    try std.testing.expectEqualStrings("298a77433f307dc6ff0ac27b985a6a2432048574db44c4faaffe823819c77974", &hash(@embedFile("kernels/cuda/qmm_prefill.cu")));
+    // #2825 hoists copy addresses before the K loop; #5763: two CTAs for the 2x4 two-stage instance only
+    try std.testing.expectEqualStrings("1d2ba21f6340872568ed78ec99de6a1437b31c13a2d85cbe1f6b0421173165eb", &hash(@embedFile("kernels/cuda/qmm_prefill.cu")));
     // KIA14 adds all_rows (false keeps selection/arithmetic); #4706 adds TF_QWEN_PDL prologues
     try std.testing.expectEqualStrings("7a42deb533fcb6558edb3edc765f3f6f53f7caa63759fc3c618dcdbb40382808", &hash(@embedFile("kernels/cuda/qwen35.cu")));
     // #1879's bytes: a comment names cuda_scratch.zig, where max_chunks moved; the code is unchanged
@@ -53,5 +53,5 @@ test "dense serving: owned launches and projections retain their reviewed argume
         };
     }
     // The scan, retained-row MTP tap, opt-in TF_QWEN_PDL glue, and schedule-driven norm and mHC launches are pinned.
-    try std.testing.expectEqualStrings("194b2a2b7597b12289250bb9100950c4c2c962f0a2487945511060c9ef7d1b29", &hash(out.items));
+    try std.testing.expectEqualStrings("4055cf03c868c4920b5d53990f5a1d3f3ab8ccb846adb70cd15a8cfe83891781", &hash(out.items));
 }

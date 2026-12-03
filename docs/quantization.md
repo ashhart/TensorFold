@@ -183,9 +183,9 @@ overflowing byte counts, and offsets that disagree with tensor size or exceed th
 Namespace selection remains available to text loaders that do not interpret a vision tower's layouts.
 Reading this metadata does not qualify a vision encoder, checkpoint or device.
 
-## TFQ3 conversion (`tensorfold tfq3`)
+## TFQ conversion (`tensorfold tfq3`)
 
-`tensorfold tfq3 MODEL` converts a local or Hugging Face Safetensors checkpoint into a cross-platform TFQ3 (3-, 4-, or
+`tensorfold tfq3 MODEL` converts a local or Hugging Face Safetensors checkpoint into a cross-platform TFQ (3-, 4-, or
 5-bit 2D-FWHT vector quantization) directory that loads unmodified on both Apple Silicon Metal and NVIDIA CUDA.
 
 - `MODEL` may be a local checkpoint folder or a Hugging Face repo id (`owner/name[@revision]`); when a repo id is not

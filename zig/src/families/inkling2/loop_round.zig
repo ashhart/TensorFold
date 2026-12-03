@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const config = @import("config.zig");
+const plan = @import("plan.zig");
 const ops = @import("ops.zig");
 const attention = @import("kernels.zig");
 const modelopt = @import("modelopt.zig");
@@ -19,25 +20,87 @@ const max_slots = engine.max_slots;
 pub const Chain = struct { slot: usize, p0: usize, tokens: []const u32 };
 
 const max_tiles = 128;
+/// External target taps name visit slots; the last tap is the final norm rather than a visit.
+fn tapChannel(visit: plan.Visit) ?usize {
+    const channel = std.mem.indexOfScalar(u32, &engine.tap_layers, visit.cache_slot) orelse return null;
+    return if (channel < engine.tap_layers.len - 1) channel else null;
+}
 
-/// A stream's rows of the shared scratch and its staged attention metadata.
-const Part = struct {
-    slot: usize,
-    p0: usize,
-    row0: usize,
+/// A stream's rows of the shared scratch.
+pub const Part = struct { slot: usize, p0: usize, row0: usize, n: usize };
+
+/// Streams in one attention call: rows <= split_rows, so each global layer takes its solo (split) kernel.
+pub const Group = struct {
+    first: usize,
     n: usize,
+    row0: usize,
+    rows: usize,
+    last_pos: usize,
     n_tiles: [2]usize, // sliding, global
 };
 
+/// Streams in order, a new group where the rows would pass split_rows.
+pub fn groupsOf(parts: []const Part, out: []Group) []Group {
+    var g: usize = 0;
+    for (parts, 0..) |p, i| {
+        const last = p.p0 + p.n - 1;
+        if (g > 0 and out[g - 1].rows + p.n <= attention.split_rows) {
+            out[g - 1].n += 1;
+            out[g - 1].rows += p.n;
+            out[g - 1].last_pos = @max(out[g - 1].last_pos, last);
+            continue;
+        }
+        out[g] = .{ .first = i, .n = 1, .row0 = p.row0, .rows = p.n, .last_pos = last, .n_tiles = undefined };
+        g += 1;
+    }
+    return out[0..g];
+}
+
 /// Every chain's rows in one pass; logits of rows [head0, head0 + heads). Each stream's bits are its solo forward's.
+pub const Frame = struct { parts: [max_slots]Part, groups: [max_slots]Group, streams: usize, n_groups: usize, rows: usize };
+
+/// Validate and stage live host metadata before stream capture starts.
 pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool) !void {
+    const f = try prepare(m, s, chains, head0, heads, record);
+    try launches(m, k, s, &f, head0, heads, record);
+}
+
+/// Native decode/verification entry; prompt forwards retain their direct entry point.
+pub fn captured(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool) !void {
+    const f = try prepare(m, s, chains, head0, heads, record);
+    try runPrepared(m, k, s, &f, head0, heads, record);
+}
+
+pub fn runPrepared(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, head0: usize, heads: usize, record: bool) !void {
+    const graphs = @import("loop_graphs.zig");
+    var body = Body{ .m = m, .k = k, .f = f, .head0 = head0, .heads = heads, .record = record };
+    const key = graphs.keyOf(f.parts[0..f.streams], head0, heads, record, m.s.taps != 0, m.taps != 0);
+    const fp = cuda.graph_cache.fingerprintOf(&.{ m.caches.ptr, m.s.ids, m.s.partial_a, m.s.taps, m.taps, @intFromPtr(k), @intFromPtr(m.w) });
+    const supported = k.tfq3 == null and k.tfq5 == null;
+    try m.graphs.run(m.gpa, m.d, s, if (supported) key else null, fp, .{ .ctx = &body, .run = Body.run });
+}
+
+const Body = struct {
+    m: *Model,
+    k: *const Kernels,
+    f: *const Frame,
+    head0: usize,
+    heads: usize,
+    record: bool,
+    fn run(ctx: *anyopaque, s: cuda.Stream) anyerror!void {
+        const b: *Body = @ptrCast(@alignCast(ctx));
+        try launches(b.m, b.k, s, b.f, b.head0, b.heads, b.record);
+    }
+};
+
+fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool) !Frame {
     const c = m.w.c.text;
-    const h: usize = c.hidden;
     if (chains.len == 0 or chains.len > max_slots) return error.BadLoopRows;
     for (chains) |ch| for (ch.tokens) |token| if (token >= c.vocab) return error.InvalidToken; // every stream, before any launch
     var parts: [max_slots]Part = undefined;
     var ids: [prompt_rows]i32 = undefined;
     var pos: [prompt_rows]i32 = undefined;
+    var seg_of: [prompt_rows]i32 = undefined;
     var segs: [max_slots]attention.Seg = undefined;
     var tiles: [max_slots * 2 * max_tiles]attention.Tile = undefined;
     var rows: usize = 0;
@@ -50,26 +113,47 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
             ids[rows + j] = @intCast(token);
             pos[rows + j] = @intCast(ch.p0 + j);
         }
-        segs[i] = .{ .row0 = 0, .n = @intCast(n), .p0 = @intCast(ch.p0), .off = 0 };
-        parts[i] = .{ .slot = ch.slot, .p0 = ch.p0, .row0 = rows, .n = n, .n_tiles = undefined };
+        parts[i] = .{ .slot = ch.slot, .p0 = ch.p0, .row0 = rows, .n = n };
+        rows += n;
+    }
+    // A slot's caches are `off` bf16 elements past slot 0's in Model.caches; a row's segment counts from its group.
+    var group_buf: [max_slots]Group = undefined;
+    const groups = groupsOf(parts[0..chains.len], &group_buf);
+    for (groups, 0..) |*g, gi| {
+        for (g.first..g.first + g.n) |i| {
+            const p = parts[i];
+            segs[i] = .{ .row0 = @intCast(p.row0 - g.row0), .n = @intCast(p.n), .p0 = @intCast(p.p0), .off = @intCast(p.slot * m.stride() / 2) };
+            @memset(seg_of[p.row0..][0..p.n], @intCast(i - g.first));
+        }
         for (0..2) |kind| {
             const layer = if (kind == 0) c.local else c.global;
-            const at = (i * 2 + kind) * max_tiles;
-            parts[i].n_tiles[kind] = try attention.tiles(segs[i .. i + 1], layer.q / layer.kv, tiles[at..][0..max_tiles]);
+            const at = (gi * 2 + kind) * max_tiles;
+            g.n_tiles[kind] = try attention.tiles(segs[g.first..][0..g.n], layer.q / layer.kv, tiles[at..][0..max_tiles]);
         }
-        rows += n;
+    }
+    if (m.taps != 0) {
+        m.feature_count = chains.len;
+        for (parts[0..chains.len], 0..) |part, i| m.feature_parts[i] = .{ .slot = part.slot, .p0 = part.p0, .row0 = part.row0, .n = part.n };
     }
     if (!record and heads > window_rows * chains.len) return error.BadLoopRows;
     if (head0 + heads > rows) return error.BadLoopRows;
-    const ps = parts[0..chains.len];
-    const keep = m.slot;
-    defer m.slot = keep;
-    const seg_of: [prompt_rows]i32 = @splat(0);
     try m.upload(s, m.s.ids, std.mem.sliceAsBytes(ids[0..rows]));
     try m.upload(s, m.s.pos, std.mem.sliceAsBytes(pos[0..rows]));
     try m.upload(s, m.s.seg_of, std.mem.sliceAsBytes(seg_of[0..rows]));
     try m.upload(s, m.s.segs, std.mem.sliceAsBytes(segs[0..chains.len]));
-    try m.upload(s, m.s.tiles, std.mem.sliceAsBytes(tiles[0 .. chains.len * 2 * max_tiles]));
+    try m.upload(s, m.s.tiles, std.mem.sliceAsBytes(tiles[0 .. groups.len * 2 * max_tiles]));
+    return .{ .parts = parts, .groups = group_buf, .streams = chains.len, .n_groups = groups.len, .rows = rows };
+}
+
+/// Only device work over staged metadata; direct execution and graphs call this same function.
+pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, head0: usize, heads: usize, record: bool) !void {
+    const c = m.w.c.text;
+    const h: usize = c.hidden;
+    const rows = f.rows;
+    const ps = f.parts[0..f.streams];
+    const groups = f.groups[0..f.n_groups];
+    const keep = m.slot;
+    defer m.slot = keep;
     for (ps) |p| {
         m.recorded[p.slot] = record;
         m.slot = p.slot;
@@ -89,6 +173,7 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
                 if (vi == tap) try @import("dspark_ops.zig").miniTap(dk, s, partial, m.s.taps, rows, channel, h);
             }
         }
+        if (m.taps != 0) if (tapChannel(visit)) |channel| try m.captureTap(s, partial, rows, 0, channel);
         const layer = m.w.p.at(visit.layer);
         const lw = &m.w.layers[visit.layer];
         if (visit.pass >= 2 and visit.layer == lp.core_start) {
@@ -106,18 +191,20 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
         const raw_stride = rows * h * 4;
         const norm_stride = rows * h * 2;
         if (messages) {
-            if (nq == 3) {
-                try loop_math.ar(&k.loop, s, m.arBlocks(blocks, partial, query, m.s.raw, 3, true, rows));
-            } else {
-                // A sliding layer stores one query; each gated role gets its own AR result from that query.
-                for (0..3) |role| try loop_math.ar(&k.loop, s, m.arBlocks(blocks, partial, query, m.s.raw + role * raw_stride, 1, true, rows));
-            }
+            // one sliding query: the roles' AR results are one, computed once into the space the mixes refill
+            const once = nq == 1;
+            try loop_math.ar(&k.loop, s, m.arBlocks(blocks, partial, query, if (once) m.s.normalized else m.s.raw, nq, true, rows));
+            var gates: [3]loop_math.GateRole = undefined;
+            var mixes: [3]ops.MixArgs = undefined;
             for (0..3) |role| {
                 const ctl = lw.controllers[role];
-                try loop_math.gate(&k.loop, s, m.s.raw + role * raw_stride, m.s.messages + role * raw_stride, ctl.down, ctl.forget, ctl.gain, m.s.zeta, m.s.raw + role * raw_stride, rows, h, c.eps);
-                const norms = [3]u64{ lw.attn.norms[role], lw.attn.norms[role], lw.attn.norms[role] };
-                try ops.mix(&k.glue, s, m.mixArgs(&.{}, m.s.raw + role * raw_stride, 0, norms, m.s.normalized + role * norm_stride, 1, false, rows));
+                const state = m.s.raw + role * raw_stride;
+                const zeta = m.s.zeta + role * rows * loop_math.rank * 2; // a zeta a role: the downs run at once
+                gates[role] = .{ .state_f32 = if (once) m.s.normalized else state, .message_f32 = m.s.messages + role * raw_stride, .down_bf16 = ctl.down, .forget_bf16 = ctl.forget, .gain_bf16 = ctl.gain, .zeta_bf16 = zeta, .out_f32 = state };
+                mixes[role] = m.mixArgs(&.{}, state, 0, @splat(lw.attn.norms[role]), m.s.normalized + role * norm_stride, 1, false, rows);
             }
+            try loop_math.gateRoles(&k.loop, s, &gates, rows, loop_math.rank / 2, h, c.eps);
+            try ops.mixRoles(&k.glue, s, &mixes);
         } else {
             try ops.mix(&k.glue, s, m.mixArgs(blocks, partial, query, lw.attn.norms, m.s.normalized, nq, true, rows));
         }
@@ -144,34 +231,34 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
         const stride = attention.slotsFor(geometry, m.context);
         const part_capacity = prompt_rows * layer.heads.q * stride;
         const prep: attention.Prep = .{ .qk_clip = c.qk_clip, .rel_clip = c.rel_clip, .floor = @floatFromInt(c.log_floor), .alpha = c.log_alpha, .eps = c.eps };
-        for (ps, 0..) |p, i| {
-            m.slot = p.slot;
-            const r0 = p.row0;
-            for (0..2) |kind| try ops.conv(&k.glue, s, .{
-                .x = (if (kind == 0) m.s.k_raw else m.s.v_raw) + r0 * kv_width * 2,
-                .state = m.convOf(visit.cache_slot, kind),
-                .w = if (kind == 0) lw.attn.k_conv else lw.attn.v_conv,
-                .dyn = if (dynamic) (if (kind == 0) m.s.k_dynamic else m.s.v_dynamic) + r0 * taps * 4 else 0,
-                .out = (if (kind == 0) m.s.k_conv else m.s.v_conv) + r0 * kv_width * 2,
-                .hist = if (record) m.histOf(visit.cache_slot, kind) else 0,
-                .x_bf16 = 1,
-                .heads = @intCast(layer.heads.kv),
-                .c = @intCast(kv_width),
-                .rows = @intCast(p.n),
-                .mode = 0,
-            }, 1);
+        for (0..2) |kind| try convAll(m, k, s, ps, record, visit.cache_slot, kind, .{
+            .x = if (kind == 0) m.s.k_raw else m.s.v_raw,
+            .state = 0,
+            .w = if (kind == 0) lw.attn.k_conv else lw.attn.v_conv,
+            .dyn = if (dynamic) (if (kind == 0) m.s.k_dynamic else m.s.v_dynamic) else 0,
+            .out = if (kind == 0) m.s.k_conv else m.s.v_conv,
+            .x_bf16 = 1,
+            .heads = @intCast(layer.heads.kv),
+            .c = @intCast(kv_width),
+            .rows = 0,
+            .mode = 0,
+        }, .{ .x = kv_width * 2, .dyn = taps * 4, .out = kv_width * 2 });
+        m.slot = 0; // every group's caches count from slot 0's (Seg.off)
+        const cache = m.cacheOf(visit.cache_slot);
+        for (groups, 0..) |g, gi| {
+            const r0 = g.row0;
             const r: attention.Rows = .{
-                .rows = @intCast(p.n),
+                .rows = @intCast(g.rows),
                 .heads = layer.heads.q,
                 .kv_heads = layer.heads.kv,
                 .pos = m.s.pos + r0 * 4,
                 .seg_of = m.s.seg_of + r0 * 4,
-                .segs = m.s.segs + i * @sizeOf(attention.Seg),
-                .tiles = m.s.tiles + (i * 2 + kind_i) * max_tiles * @sizeOf(attention.Tile),
-                .n_tiles = @intCast(p.n_tiles[kind_i]),
-                .last_pos = @intCast(p.p0 + p.n - 1),
+                .segs = m.s.segs + g.first * @sizeOf(attention.Seg),
+                .tiles = m.s.tiles + (gi * 2 + kind_i) * max_tiles * @sizeOf(attention.Tile),
+                .n_tiles = @intCast(g.n_tiles[kind_i]),
+                .last_pos = @intCast(g.last_pos),
+                .streams = @intCast(g.n),
             };
-            const cache = m.cacheOf(visit.cache_slot);
             const q_prepared = m.s.q_prepared + r0 * q_width * 2;
             const rel_prepared = m.s.rel_prepared + r0 * rel_width * 2;
             try attention.prep(&k.attn, s, r, geometry, prep, .{ m.s.q_raw + r0 * q_width * 2, m.s.k_conv + r0 * kv_width * 2, m.s.v_conv + r0 * kv_width * 2, m.s.rel_raw + r0 * rel_width * 2 }, .{ lw.attn.q_scale, lw.attn.rel_scale }, q_prepared, rel_prepared, cache);
@@ -184,21 +271,17 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
             try m.copy(s, m.s.blocks[n_blocks], partial, rows * h * 2);
             n_blocks += 1;
         }
-        for (ps) |p| {
-            m.slot = p.slot;
-            try ops.conv(&k.glue, s, .{
-                .x = m.s.attn_out + p.row0 * h * 2,
-                .state = m.convOf(visit.cache_slot, 2),
-                .w = lw.attn_conv,
-                .base = if (layer.boundary) 0 else partial + p.row0 * h * 2,
-                .resid = m.s.t + p.row0 * h * 4,
-                .hist = if (record) m.histOf(visit.cache_slot, 2) else 0,
-                .x_bf16 = 1,
-                .c = @intCast(h),
-                .rows = @intCast(p.n),
-                .mode = 1,
-            }, 1);
-        }
+        try convAll(m, k, s, ps, record, visit.cache_slot, 2, .{
+            .x = m.s.attn_out,
+            .state = 0,
+            .w = lw.attn_conv,
+            .base = if (layer.boundary) 0 else partial,
+            .resid = m.s.t,
+            .x_bf16 = 1,
+            .c = @intCast(h),
+            .rows = 0,
+            .mode = 1,
+        }, .{ .x = h * 2, .base = h * 2, .resid = h * 4 });
 
         const mlp_query = m.w.mlp_queries[visit.layer];
         const mlp_blocks = m.s.blocks[0..n_blocks];
@@ -225,21 +308,17 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
         } else {
             try modelopt.run(&k.moe, s, lw.experts, .{ .gate = c.gate_cap, .up = c.up_cap }, m.s.normalized, h, m.s.route_pick, m.s.route_weights, rows, c.topk, m.s.moe_out, m.s.moe_scratch);
         }
-        for (ps) |p| {
-            m.slot = p.slot;
-            try ops.conv(&k.glue, s, .{
-                .x = m.s.moe_out + p.row0 * h * 2,
-                .state = m.convOf(visit.cache_slot, 3),
-                .w = lw.mlp_conv,
-                .resid = m.s.t + p.row0 * h * 4,
-                .out = next + p.row0 * h * 2,
-                .hist = if (record) m.histOf(visit.cache_slot, 3) else 0,
-                .x_bf16 = 1,
-                .c = @intCast(h),
-                .rows = @intCast(p.n),
-                .mode = 2,
-            }, 1);
-        }
+        try convAll(m, k, s, ps, record, visit.cache_slot, 3, .{
+            .x = m.s.moe_out,
+            .state = 0,
+            .w = lw.mlp_conv,
+            .resid = m.s.t,
+            .out = next,
+            .x_bf16 = 1,
+            .c = @intCast(h),
+            .rows = 0,
+            .mode = 2,
+        }, .{ .x = h * 2, .resid = h * 4, .out = h * 2 });
         std.mem.swap(u64, &partial, &next);
 
         if (visit.layer + 1 == lp.core_start) try m.copy(s, m.s.prelude, partial, rows * h * 2);
@@ -249,14 +328,73 @@ pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Cha
         }
     }
 
-    if (heads == 0 and m.s.taps == 0) return;
+    if (heads == 0 and m.s.taps == 0 and m.taps == 0) return;
     try ops.mix(&k.glue, s, m.mixArgs(m.s.blocks[0..n_blocks], partial, m.w.output_query, .{ m.w.norm, m.w.norm, m.w.norm }, m.s.hidden, 1, true, rows));
     if (m.s.taps != 0) {
         const dk = if (k.draft) |*dk| dk else return error.DSparkKernelsMissing;
         try @import("dspark_ops.zig").miniTap(dk, s, m.s.hidden, m.s.taps, rows, dspark.taps.len - 1, h);
     }
+    if (m.taps != 0) try m.captureTap(s, m.s.hidden, rows, 0, engine.tap_layers.len - 1);
     if (heads == 0) return;
     try ops.rowdot(&k.glue, s, m.s.hidden + head0 * h * 2, m.w.unembed, m.s.logits, heads, c.unpadded_vocab, h, false, false);
     try loop_math.roundBf16(&k.loop, s, m.s.logits, m.s.logits, heads * c.unpadded_vocab);
     try ops.softcap(&k.glue, s, m.s.logits, heads * c.unpadded_vocab, c.logit_cap);
+}
+
+/// Bytes a row of each of a conv's row arrays (0: the field is unused or null).
+const RowBytes = struct { x: usize = 0, dyn: usize = 0, base: usize = 0, resid: usize = 0, out: usize = 0 };
+
+/// A conv site, one launch a stream's rows on its slot; with `record` its history too.
+fn convAll(m: *Model, k: *const Kernels, s: cuda.Stream, ps: []const Part, record: bool, visit: u32, site: usize, a: ops.ConvArgs, rb: RowBytes) !void {
+    for (ps) |p| {
+        var one = a;
+        m.slot = p.slot;
+        const at = struct {
+            fn f(ptr: u64, bytes: usize, row0: usize) u64 {
+                return if (ptr == 0) 0 else ptr + row0 * bytes;
+            }
+        }.f;
+        one.x = at(a.x, rb.x, p.row0);
+        one.dyn = at(a.dyn, rb.dyn, p.row0);
+        one.base = at(a.base, rb.base, p.row0);
+        one.resid = at(a.resid, rb.resid, p.row0);
+        one.out = at(a.out, rb.out, p.row0);
+        one.state = m.convOf(visit, site);
+        one.hist = if (record) m.histOf(visit, site) else 0;
+        one.rows = @intCast(p.n);
+        try ops.conv(&k.glue, s, one, 1);
+    }
+}
+
+test "groupsOf: streams join while their rows fit split_rows, a wider stream alone" {
+    const t = std.testing;
+    var buf: [max_slots]Group = undefined;
+    const ps = [_]Part{
+        .{ .slot = 3, .p0 = 10, .row0 = 0, .n = 1 },  .{ .slot = 0, .p0 = 99, .row0 = 1, .n = 16 },
+        .{ .slot = 1, .p0 = 5, .row0 = 17, .n = 47 }, .{ .slot = 2, .p0 = 7, .row0 = 64, .n = 1 },
+        .{ .slot = 4, .p0 = 0, .row0 = 65, .n = 65 },
+    };
+    const g = groupsOf(&ps, &buf);
+    try t.expectEqual(@as(usize, 3), g.len);
+    try t.expectEqual(Group{ .first = 0, .n = 3, .row0 = 0, .rows = 64, .last_pos = 114, .n_tiles = g[0].n_tiles }, g[0]);
+    try t.expectEqual(Group{ .first = 3, .n = 1, .row0 = 64, .rows = 1, .last_pos = 7, .n_tiles = g[1].n_tiles }, g[1]);
+    try t.expectEqual(Group{ .first = 4, .n = 1, .row0 = 65, .rows = 65, .last_pos = 64, .n_tiles = g[2].n_tiles }, g[2]);
+}
+
+test "DFlash2 target taps follow visit slots through repeated core layers" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var why: config.Why = .{};
+    const c = try config.parse(arena.allocator(), @import("config_test.zig").mini, &why);
+    var precisions: [24]plan.Precision = @splat(.nvfp4);
+    const p = try plan.build(&c.text, &precisions);
+    for (p.visits[0..p.n_visits]) |visit| {
+        const expected: ?usize = switch (visit.cache_slot) {
+            5 => 0,
+            23 => 1,
+            41 => 2,
+            else => null,
+        };
+        try std.testing.expectEqual(expected, tapChannel(visit));
+    }
 }

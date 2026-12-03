@@ -13,10 +13,14 @@ pub const Switch = enum {
     TF_QWEN_KV_HOST,
     TF_QWEN_REQUEST_STARTS,
     TF_QWEN_PDL,
+    TF_QWEN_DECODE_W2,
     TF_QWEN_PROMPT_SPLITK,
     TF_QWEN_PROMPT_SPLITK_VERIFY,
+    TF_QWEN_LAZY_SAVE,
+    TF_QWEN_LAZY_SAVE_VERIFY,
     TF_GLM_REQUEST_STARTS,
     TF_KV_SHARE,
+    TF_KV_PAGE_DISK,
     TF_FLASHNEXT_KV_PAGES,
     TF_FLASHNEXT_KV_PAGES_ALL,
     TF_KV_PAGES,
@@ -150,21 +154,25 @@ const flash: []const []const u8 = &.{"qwen4_exp"};
 /// GLM-5.3-Flash and full GLM-5.3 on the one GLM CUDA engine.
 const glm: []const []const u8 = &.{ "glm5_next", "glm_moe_dsa" };
 /// The CUDA families whose host prompt cache the generic CUDA host builds (cuda_keep_others_test.zig checks the list).
-pub const cuda_cache: []const []const u8 = &.{ "nemotron_h", "nemotron_h_omni", "nemo_speechlm", "glm5_next", "glm_moe_dsa", "minimax_m3_vl", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "qwen4_exp", "kolibri1", "gemma4", "gemma4_unified", "spark2_5", "dory", "lfm2_moe", "muse_spark", "ricursive", "inkling2_loop", "lfm3" };
+pub const cuda_cache: []const []const u8 = &.{ "nemotron_h", "nemotron_h_omni", "nemo_speechlm", "glm5_next", "glm_moe_dsa", "minimax_m3_vl", "qwen3_5", "qwen3_5_moe", "sensenova_loop", "qwen4_exp", "kolibri1", "gemma4", "gemma4_unified", "spark2_5", "dory", "lfm2_moe", "muse_spark", "hy_v4_flash", "ricursive", "inkling2_loop", "lfm3" };
 
 pub const entries = [_]Entry{
     .{ .id = .TF_CUDA_POOL_AFTER_WARMUP, .families = &.{"qwen3_5"}, .class = .experimental, .syntax = .one, .report_values = &.{"1"}, .effect = "Size an idle device KV pool after Qwen DFlash2 warm-up", .evidence = "Default off; host sizing checks; device capacity and token checks required" },
     .{ .id = .TF_CACHE_EVICT, .families = cuda_cache, .backend = "multiple", .scopes = &.{ .{ .backend = "cuda", .families = cuda_cache }, .{ .backend = "metal", .families = &.{ "nemotron_h", "qwen3_5", "qwen3_5_moe", "qwen4_exp", "glm5_next", "glm_moe_dsa", "minimax_m3_vl", "gemma4", "gemma4_unified", "spark2_5", "llama", "lfm2_moe", "lfm3", "lfm3_vl", "step5_vl", "kimi_k3", "kimi_k31" } }, .{ .backend = "xpu", .families = &.{ "nemotron_h", "lfm3", "qwen3_5", "gemma4" } } }, .class = .experimental, .syntax = .present, .report_values = &.{"decayed_resume"}, .effect = "Opt into bounded resume credit for RAM snapshot eviction", .evidence = "#3241; synthetic host rows gate; default main unchanged" },
     .{ .id = .TF_QWEN_REQUEST_STARTS, .families = qwen, .class = .arithmetic, .syntax = .one, .effect = "Opt into CUDA message-start prompt cuts", .evidence = "#1334; default-off; GB10 six-turn: resumed equals fresh, one reply differs from unset" },
     .{ .id = .TF_QWEN_PDL, .families = qwen, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{ "0", "1" }, .effect = "Programmatic dependent launches on Qwen3.8's qmmf lanes and glue: unset, on for sm_12x alone; 0 off, 1 on from sm_90", .evidence = "REV26; SASS gate and byte-identical contract cells; #4706: GB10 tokens unchanged" },
+    .{ .id = .TF_QWEN_DECODE_W2, .families = qwen, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{"1"}, .effect = "Decode windows of 6-10 rows over a long whole fp8 cache take a warp-per-tile attention kernel", .evidence = "#5309; default off; kernel contract cells byte-equal to tf_q35_attn_rows8; RTX 5090 tokens unchanged" },
     .{ .id = .TF_QWEN_PROMPT_SPLITK, .families = qwen, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{"1"}, .effect = "Prompt chunks of at most 64 rows over an fp8 KV cache spread their keys over every SM", .evidence = "#5309; default off; kernel contract cells byte-equal to the tile kernel; RTX 5090 tokens unchanged" },
     .{ .id = .TF_QWEN_PROMPT_SPLITK_VERIFY, .families = qwen, .backend = "cuda", .class = .debug, .syntax = .one, .report_values = &.{"1"}, .effect = "Run the tile kernel beside every split prompt chunk and stop on a differing bit", .evidence = "#5309" },
+    .{ .id = .TF_QWEN_LAZY_SAVE, .families = qwen, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{"1"}, .effect = "Kept prompt states leave their key/value rows in the cache that wrote them until it rewrites them", .evidence = "#5737; default off; host test images equal the eager copy's; RTX 5090 tokens and output unchanged" },
+    .{ .id = .TF_QWEN_LAZY_SAVE_VERIFY, .families = qwen, .backend = "cuda", .class = .debug, .syntax = .one, .report_values = &.{"1"}, .effect = "Copy every lazy save's rows to the host too and compare them with the cache at each restore that copied none", .evidence = "#5737" },
     .{ .id = .TF_GLM_REQUEST_STARTS, .families = &.{"glm5_next"}, .class = .arithmetic, .syntax = .one, .effect = "Opt into CUDA message-start prompt cuts", .evidence = "#2396; default-off; GB10 TP=2 receipts in #2404" },
     .{ .id = .TF_QWEN_KV_PAGES, .families = qwen, .class = .identical, .effect = "KV pool page size; memory and workload tradeoffs", .evidence = "#1357" },
     .{ .id = .TF_QWEN_KV_PAGES_ALL, .families = qwen, .class = .debug, .syntax = .one, .effect = "Put the engine's own stream on pages too", .evidence = "#1357" },
     .{ .id = .TF_QWEN_KV_SHARE, .families = qwen, .class = .identical, .effect = "Keep prompt pages and bounded recurrent snapshots", .evidence = "#1357" },
     .{ .id = .TF_QWEN_KV_HOST, .families = qwen, .class = .identical, .syntax = .one, .effect = "Keep KV pages in mapped host memory; one stream, state runs on the device", .evidence = "#2637" },
-    .{ .id = .TF_KV_SHARE, .families = &.{ "gemma4", "gemma4_unified", "kolibri1", "spark2_5", "glm5_next", "glm_moe_dsa", "dory" }, .class = .identical, .effect = "Keep prompt states over the core KV pool", .evidence = "#1657" },
+    .{ .id = .TF_KV_PAGE_DISK, .families = glm, .backend = "cuda", .class = .identical, .syntax = .one, .effect = "Opt into exact per-page disk persistence under TF_KV_SHARE", .evidence = "Default off pending device replay; checked page and recurrence bytes" },
+    .{ .id = .TF_KV_SHARE, .families = &.{ "gemma4", "gemma4_unified", "kolibri1", "spark2_5", "glm5_next", "glm_moe_dsa", "dory", "hy_v4_flash" }, .class = .identical, .effect = "Keep prompt states over the core KV pool", .evidence = "#1657" },
     .{ .id = .TF_FLASHNEXT_KV_PAGES, .families = flash, .class = .experimental, .effect = "KV pool page size; no profile qualifies it yet", .evidence = "#1660" },
     .{ .id = .TF_FLASHNEXT_KV_PAGES_ALL, .families = flash, .class = .debug, .syntax = .one, .effect = "Put every stream on pool pages for checks", .evidence = "#1660" },
     .{ .id = .TF_KV_PAGES, .families = glm, .class = .identical, .syntax = .auto, .effect = "GLM KV pool pages; auto from two ranks with BF16, windows with FP8", .evidence = "#1322" },

@@ -137,6 +137,7 @@ pub const Model = struct {
         try @import("env_validate.zig").startup();
         try @import("env_validate.zig").modelAdmission();
         const m = try gpa.create(Model);
+        m.* = .{ .gpa = undefined, .io = undefined, .arena = undefined, .tcfg = undefined, .driver = undefined, .ctx = undefined, .stream = undefined, .kernels = undefined, .session = undefined, .benchmark_group = undefined, .cfg = undefined, .pack = undefined, .pl = undefined, .weights = undefined, .aot = undefined, .widths = undefined, .runner = undefined, .f = undefined, .host = undefined, .lbuf = undefined, .gt = undefined, .progress = undefined }; // its defaults: create applies none
         var keep_owner = false;
         errdefer if (keep_owner) retain(m) else gpa.destroy(m);
         m.gpa = gpa;

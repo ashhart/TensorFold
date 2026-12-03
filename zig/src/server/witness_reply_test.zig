@@ -158,6 +158,7 @@ test "execution witness reply: an unsupported path or an excluded flag binds unk
     const cases = [_]struct { engine: fixture.Engine, args: @import("cli.zig").Args, reason: []const u8, feature: ?[]const u8 = null }{
         .{ .engine = .{ .hooked = false }, .args = .{}, .reason = "unsupported_path" },
         .{ .engine = .{}, .args = .{ .slide = true }, .reason = "feature_excluded", .feature = "--slide" },
+        .{ .engine = .{}, .args = .{ .glp = .{ .path = "steering.glp" } }, .reason = "feature_excluded", .feature = "--glp" },
         .{ .engine = .{ .facts = .{ .unknown = .files_changed } }, .args = .{}, .reason = "files_changed" },
     };
     for (cases) |case| {

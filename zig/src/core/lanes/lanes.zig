@@ -73,6 +73,7 @@ pub const Trim = trim.Trim;
 test {
     std.testing.refAllDecls(@This());
     _ = @import("engine_test.zig");
+    _ = @import("round_receipt.zig");
     _ = @import("plain_streams_test.zig");
     _ = @import("deep_chain_test.zig");
     _ = @import("late_draft_test.zig");
@@ -107,6 +108,7 @@ test {
     _ = @import("fill_test.zig");
     _ = @import("fill_trim_test.zig");
     _ = @import("fair_turns_test.zig");
+    _ = @import("outgrown_test.zig");
     _ = @import("copied_rate_test.zig");
     _ = @import("granted_reservation_test.zig");
     _ = @import("rollback_test.zig");

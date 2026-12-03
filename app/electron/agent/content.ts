@@ -1,6 +1,7 @@
 import { quotedUserText } from '../../shared/message-quotes'
 import type { MessageQuote } from '../../shared/message-quotes'
 import type { Attachment, ContentBlock } from './types/base'
+export { withMcpImages } from './mcp-images'
 
 // Plain-text view of (possibly multimodal) message content. Every consumer that used
 // to treat ApiMessage.content as a string routes through this so arrays don't break

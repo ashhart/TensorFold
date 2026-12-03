@@ -8,10 +8,21 @@ fn equal(source: []const u8, bytes: usize, expected: []const u8) !void {
     try std.testing.expectEqual(bytes, source.len);
     try std.testing.expectEqualStrings(expected, &std.fmt.bytesToHex(hash, .lower));
 }
+fn extended(source: []const u8, main_bytes: usize, main_hash: []const u8) !void {
+    try std.testing.expectEqual(main_bytes + 7865, source.len);
+    try equal(source[0..main_bytes], main_bytes, main_hash);
+    try equal(source[main_bytes..], 7865, "44070decd6bce6652ac3139adcfdb2bfef059c16b055d1945cb14acc4914db7c");
+}
 fn expectConsistentPositionInputs(declaration: []const u8) !void {
     const open = std.mem.indexOfScalar(u8, declaration, '(').?;
-    const close = std.mem.indexOf(u8, declaration, ") {").?;
-    var params = std.mem.splitScalar(u8, declaration[open + 1 .. close], ',');
+    var close = open + 1;
+    var depth: usize = 1;
+    while (close < declaration.len and depth != 0) : (close += 1) {
+        if (declaration[close] == '(') depth += 1;
+        if (declaration[close] == ')') depth -= 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), depth);
+    var params = std.mem.splitScalar(u8, declaration[open + 1 .. close - 1], ',');
     var width: ?u8 = null;
     while (params.next()) |param| {
         const positional = std.mem.indexOf(u8, param, "thread_position_in_") != null or
@@ -34,14 +45,25 @@ test "every assembled glue kernel uses one scalar or vector width for positional
             try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, ink.glue, "uint t [[thread_position_in_threadgroup]], uint2 at [[threadgroup_position_in_grid]]"));
         }
     }
+    rest = ink.glue;
+    while (std.mem.indexOf(u8, rest, "[[kernel,")) |start| {
+        const at = std.mem.indexOfPos(u8, rest, start, "void ").?;
+        rest = rest[at + "void ".len ..];
+        try expectConsistentPositionInputs(rest);
+    }
 }
-test "every current generated Inkling and LFM2 library is byte-identical to supplied main" {
-    try equal(ink.attention, 25176, "446df33916bbd384fb2dec029d0dc2c34acd068047eb6a6b7dca778aaf41345a");
-    try equal(ink.prompt_attention, 36507, "2e690463846a822b5c087139eaa3dfbc9a980caa7753e36cb3562afc88a17abd");
-    try equal(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
-    try equal(ink.glue, 41376, "d314051ebd95a9684bdc83aa639224d1659d970fea54b4d9197fc1733db61ca3");
-    try equal(ink.experts, 36126, "9a59ac2de326eb3fcf0fd832f5e1923272f099505be165a06611a2e32e6e3bf6");
-    try equal(ink.experts_mma, 48056, "4448aba61d8e99534d2c2c005fee440aa74f4d5098e57f4b2a1588ed22096b36");
+test "position widths cover prototypes and multiline definitions and refuse mixed vectors" {
+    try expectConsistentPositionInputs("prototype(uint3, uint, uint);");
+    try expectConsistentPositionInputs("templated(uint3 g [[threadgroup_position_in_grid]], uint3 p [[thread_position_in_grid]])\n{}");
+    try std.testing.expectError(error.TestUnexpectedResult, expectConsistentPositionInputs("bad(uint3 g [[threadgroup_position_in_grid]], uint2 p [[thread_position_in_grid]]) {}"));
+}
+test "unchanged libraries and old prompt prefixes equal main; new depth suffix is pinned" {
+    try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
+    try extended(ink.prompt_attention, 39462, "7b0b4ae1ff79d5c59d11c1805e7f87ab74a3daf77828b44b517450b46603acfa");
+    try extended(ink.prompt_attention_pre_m5, 39486, "7feed44fa0e99da0576712e381e5bc999bef362923ebe8f255813a3c45420596");
+    try equal(ink.glue, 47218, "95a35aec011522752bffc2d682180591db1b7927223036e742bf2cc13a248b04");
+    try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
+    try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
     try equal(ink.dense_mma, 5389, "6d0b015dd66035efbd110ae4d8dd690ca677ed9c500a83837aee7269161b334a");
     try equal(ink.dense_tiled, 4324, "cdddebd86d265d9a79fd93b80894266750ca267e7ffeb76c481e6e73ab03c3ee");
     try equal(ink.loop, 18092, "7c721243e573ffd29ae6c3a594a193f760f8ce0672446e0c9b590842a3ef3793");

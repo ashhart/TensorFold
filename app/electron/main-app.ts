@@ -626,7 +626,7 @@ function botControlRuntime() {
 function mcpToolContext() {
   return {
     mcpTools: mcpHost.toolDefinitions(),
-    callMcpTool: (callName: string, args: Record<string, any>) => mcpHost.callTool(callName, args),
+    callMcpTool: (callName: string, args: Record<string, any>, signal?: AbortSignal) => mcpHost.callTool(callName, args, signal),
   }
 }
 

@@ -50,6 +50,7 @@ pub const snapshots = @import("cuda_snapshots.zig");
 pub const kv_host = @import("cuda_kv_host.zig");
 pub const pdl = @import("cuda_pdl.zig");
 pub const disk_image = @import("cuda_disk_image.zig");
+pub const page_disk = @import("cuda_page_disk.zig");
 pub const disk_ranks = @import("cuda_disk_ranks.zig");
 
 test {
@@ -83,6 +84,7 @@ test {
     _ = @import("dflash_load.zig");
     _ = @import("dflash.zig");
     _ = @import("dflash_select.zig");
+    _ = @import("dflash_draw.zig");
     _ = prompt_solo;
     _ = @import("cuda_l2pf.zig");
     _ = prompt_pair;
@@ -130,6 +132,8 @@ test {
 }
 
 pub const dflash = @import("dflash.zig");
+pub const dflash_select = @import("dflash_select.zig");
+pub const dflash_draw = @import("dflash_draw.zig");
 pub const dflash_candidates = @import("dflash_candidates.zig");
 pub const dflash_load_owner = @import("dflash_load_owner.zig");
 pub const dflash_load = @import("dflash_load.zig");

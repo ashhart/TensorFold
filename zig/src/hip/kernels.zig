@@ -23,6 +23,10 @@ pub const Group = enum {
     plan_rows,
     inkling2,
     dsv41,
+    inkling2_loop,
+    inkling2_experts,
+    inkling2_dense,
+    inkling2_logits,
 };
 pub const group_count = @typeInfo(Group).@"enum".field_names.len;
 

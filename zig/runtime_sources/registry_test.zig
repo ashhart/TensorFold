@@ -79,3 +79,14 @@ test "Metal runtime source registry: raw Hy4 elementwise is present on pre-M5 an
         try expectEvery(set, ks.elementwise);
     }
 }
+
+test "Metal runtime source registry: both TP synchronization libraries retain identical arithmetic" {
+    for ([_]bool{ false, true }) |units| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const set = try inventory.generate(arena.allocator(), units, if (units) 17 else 13);
+        const tp = @import("../src/families/flashnext/tp_source.zig");
+        try expectEvery(set, tp.source);
+        try expectEvery(set, tp.host_source);
+    }
+}

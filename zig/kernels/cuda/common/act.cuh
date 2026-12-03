@@ -21,4 +21,11 @@ __device__ __forceinline__ float sigmoid_rn(float x) { return __fdiv_rn(1.f, __f
 
 __device__ __forceinline__ float silu_rn(float x) { return __fdiv_rn(x, __fadd_rn(1.f, expf(-x))); }
 
+// SiTU (ERNIE 5.5, Kimi K3) on bf16 values g and u: beta tanh(g / beta) sigmoid(g) times lin tanh(u / lin).
+__device__ __forceinline__ float situ(float g, float u, float beta, float lin) {
+    const float sig = sigmoid_rn(g);
+    const float gate = __fmul_rn(__fmul_rn(beta, tanhf(__fdiv_rn(g, beta))), sig);
+    return __fmul_rn(gate, __fmul_rn(lin, tanhf(__fdiv_rn(u, lin))));
+}
+
 }  // namespace tf_common

@@ -68,7 +68,7 @@ pub const Affine4Kernels = struct {
             var minor: c_int = 0;
             try d.check(d.api.cuDeviceGetAttribute(&major, .compute_capability_major, device), "cuDeviceGetAttribute");
             try d.check(d.api.cuDeviceGetAttribute(&minor, .compute_capability_minor, device), "cuDeviceGetAttribute");
-            a.mlp128 = try @import("sm120_test_override.zig").select("TF_CUDA_TEST_MLP128", @intCast(10 * major + minor), sms);
+            a.mlp128 = try @import("sm120_test_override.zig").select("TF_CUDA_TEST_MLP128", &@import("sm120_test_override.zig").measured, @intCast(10 * major + minor), sms);
         }
         a.verify_fn = try group_mod.function(symbols.verify32);
         a.verify64_fn = try group_mod.function(symbols.verify64);

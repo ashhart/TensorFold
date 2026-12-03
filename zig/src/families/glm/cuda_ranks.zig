@@ -8,6 +8,8 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 
 /// The forward's knobs a rank reads from its environment (the Python family's names and defaults).
 pub const Settings = struct {
+    shared_expert: bool = true, // TF_GLM_SHARED_EXPERT: decode forks shared work with private scratch unless 0
+    gather_post: bool = true, // TF_GLM_GATHER_POST: TP2 decode folds and posts in the RoCE tail unless 0
     kv8: bool = false, // --kv-cache fp8, supplied by the native options rather than an environment override
     pages: bool = false, // TF_KV_PAGES as `open` resolves it (with the world and --kv-cache): every sequence on pages
     prompt_fixed_k: bool = false, // TF_GLM_PROMPT_K: one (default) or shape (experimental fixed K slices)
@@ -52,6 +54,8 @@ pub const Settings = struct {
     /// `read` from a lookup with no blank text, so every name below and in l2pf's reader is unset when blank.
     fn readSet(get: *const fn ([:0]const u8) ?[]const u8, problem: *[]const u8) !Settings {
         var s: Settings = .{};
+        s.shared_expert = try @import("cuda_decode_settings.zig").sharedExpert(get, problem);
+        s.gather_post = try @import("cuda_decode_settings.zig").gatherPost(get, problem);
         if (get("TF_GLM_PROMPT_K")) |v| {
             if (std.mem.eql(u8, v, "shape")) s.prompt_fixed_k = true else if (!std.mem.eql(u8, v, "one")) {
                 problem.* = "TF_GLM_PROMPT_K: one or shape";
@@ -265,6 +269,8 @@ pub const Fingerprint = extern struct {
     solo: u32 = 0, // TF_GLM_CHUNK_SOLO: rank 0's solo passes need the wider prompt buffers on every rank
     keep_seqs: u32 = 0, // TF_GLM_KEEP_SEQS: every rank keeps a released slot's sequence alike
     l2pf: [4]u32 = @splat(0), // TF_GLM_L2PF's words: every rank prefetches alike, so none waits on a slower one's windows
+    shared_expert: u32 = 1,
+    gather_post: u32 = 1,
     bits: u32 = 16 << 8 | 16, // TF_GLM_DENSE_BITS << 8 | TF_GLM_HEAD_BITS: every rank's matmuls read the same codes
     capacity: u64, // tokens a sequence holds
     heat_high: f64, // the heat bands in degrees (0 and 0: off): every rank must wait alike
@@ -303,6 +309,8 @@ pub const Fingerprint = extern struct {
         kv_host,
         solo,
         l2pf,
+        shared_expert,
+        gather_post,
         bits,
         capacity,
         heat_high,
@@ -347,6 +355,8 @@ pub const Fingerprint = extern struct {
             .solo = @intFromBool(s.solo),
             .keep_seqs = @intFromBool(s.keep_seqs),
             .l2pf = s.l2pf.words(),
+            .shared_expert = @intFromBool(s.shared_expert),
+            .gather_post = @intFromBool(s.gather_post),
             .bits = @as(u32, s.dense_bits) << 8 | s.head_bits,
             .capacity = capacity,
             .heat_high = if (s.heat) |b| b.high_c else 0,
@@ -393,6 +403,8 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
             "solo",
             "keep_seqs",
             "l2pf",
+            "shared_expert",
+            "gather_post",
             "bits",
             "capacity",
             "heat_high",
@@ -521,6 +533,8 @@ fn explain(f: Fingerprint.Field) []const u8 {
         .kv_host_gib => "TF_GLM_KV_HOST_GIB",
         .solo => "TF_GLM_CHUNK_SOLO",
         .l2pf => "TF_GLM_L2PF, _MB, _CTAS or _PACE_GBPS",
+        .shared_expert => "TF_GLM_SHARED_EXPERT",
+        .gather_post => "TF_GLM_GATHER_POST",
         .bits => "TF_GLM_DENSE_BITS or TF_GLM_HEAD_BITS",
         .capacity => "the sequence capacity (the context)",
         .heat_high => "TF_HEAT_HIGH",
@@ -543,58 +557,6 @@ pub fn mediaFingerprint(f: *Fingerprint, limits: @import("cuda_images.zig").Limi
 pub fn artifact(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
     return @import("core").checkpoint_identity.fullIdentity(gpa, io, dir);
 }
-test "TF_GLM_PAIR_EXPERTS: off by default, 0 or 1, and every rank must agree" {
-    const Reader = struct {
-        fn absent(_: [:0]const u8) ?[]const u8 {
-            return null;
-        }
-        fn on(key: [:0]const u8) ?[]const u8 {
-            return if (std.mem.eql(u8, key, "TF_GLM_PAIR_EXPERTS")) "1" else null;
-        }
-        fn off(key: [:0]const u8) ?[]const u8 {
-            return if (std.mem.eql(u8, key, "TF_GLM_PAIR_EXPERTS")) "0" else null;
-        }
-        fn bad(key: [:0]const u8) ?[]const u8 {
-            return if (std.mem.eql(u8, key, "TF_GLM_PAIR_EXPERTS")) "2" else null;
-        }
-    };
-    var problem: []const u8 = "";
-    try std.testing.expect(!(try Settings.read(Reader.absent, &problem)).pair_experts);
-    const on = try Settings.read(Reader.on, &problem);
-    try std.testing.expect(on.pair_experts);
-    try std.testing.expect(!(try Settings.read(Reader.off, &problem)).pair_experts);
-    try std.testing.expectError(error.BadSetting, Settings.read(Reader.bad, &problem));
-    try std.testing.expectEqualStrings("TF_GLM_PAIR_EXPERTS: 0 or 1", problem);
-    const all = [_]Fingerprint{ Fingerprint.of(2, 0, on, 8192, true, @splat(0), @splat(0), @splat(0)), Fingerprint.of(2, 1, .{}, 8192, true, @splat(0), @splat(0), @splat(0)) };
-    try std.testing.expectEqual(Mismatch{ .field = .pair_experts, .rank = 1 }, mismatch(&all).?);
-}
-
-test "wire pieces: a blank override is unset; the tools' form takes its world from TF_GLM_WORLD" {
-    const Reader = struct {
-        fn at(key: [:0]const u8, world: ?[]const u8, pieces: ?[]const u8) ?[]const u8 {
-            if (std.mem.eql(u8, key, "TF_GLM_CHUNK_SOLO")) return "4096";
-            if (std.mem.eql(u8, key, "TF_GLM_ROCE_MULTI")) return "1";
-            if (std.mem.eql(u8, key, "TF_GLM_WORLD")) return world;
-            if (std.mem.eql(u8, key, "TF_GLM_OVERLAP_PIECES")) return pieces;
-            return null;
-        }
-        fn blank(key: [:0]const u8) ?[]const u8 {
-            return at(key, null, " ");
-        }
-        fn three(key: [:0]const u8) ?[]const u8 {
-            return at(key, "3", null);
-        }
-        fn none(key: [:0]const u8) ?[]const u8 {
-            return at(key, null, null);
-        }
-    };
-    var s: Settings = .{ .solo = true, .roce_multi = true, .pieces = 3 };
-    wirePieces(&s, 3, Reader.blank);
-    try std.testing.expectEqual(@as(u32, 8), s.pieces);
-    s.pieces = 3;
-    toolPieces(&s, Reader.three);
-    try std.testing.expectEqual(@as(u32, 8), s.pieces);
-    s.pieces = 3;
-    toolPieces(&s, Reader.none);
-    try std.testing.expectEqual(@as(u32, 3), s.pieces);
+test {
+    _ = @import("cuda_rank_settings_test.zig");
 }

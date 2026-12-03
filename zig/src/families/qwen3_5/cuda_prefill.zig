@@ -6,6 +6,7 @@ const prompt_tail = @import("cuda_prompt_tail.zig");
 const tap_window = @import("cuda_cache.zig").tap_window;
 const vision_prompt = @import("cuda_vision_prompt.zig");
 const readout = @import("cuda_readout.zig");
+const keep = @import("cuda_keep.zig");
 const attribution = @import("cuda_prefill_stages.zig");
 const cuda_solo = @import("cuda_solo.zig");
 
@@ -400,6 +401,8 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
             }
         } else stream.reuse_failed = true;
     }
+    // cuda_keep.zig: the pass writes the cache's rows from `at` on: the states kept past it leave first
+    if (comptime @TypeOf(self.e) == *E.Engine) keep.vacate(self.e, cache, at);
     if (traced) {
         attribution.restored(at, shared != null, stream.reuse_failed);
         attribution.end(restoration);

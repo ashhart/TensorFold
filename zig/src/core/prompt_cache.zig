@@ -350,16 +350,23 @@ pub const Store = struct {
             s.active_rewind_at = at; // a state kept under min_gap before it is the rewind state: no new copy
         };
         s.active_rewind_key = if (s.active_rewind_at > 0) sharedKey(prompt[0 .. s.active_rewind_at + s.rules.lookahead]) else 0;
-        s.noteRewind();
         for (s.entries.items) |kept| if (s.active_rewind_at > 0 and kept.salt == s.salt and kept.at == s.active_rewind_at and kept.tokens.len <= prompt.len and
             std.mem.eql(u32, kept.tokens, prompt[0..kept.tokens.len]) and modes.equal(kept.decode_spans, spans, kept.at) and images.matches(s, kept))
         {
             kept.rewind = true;
         };
+        const ram = s.find(prompt, starts, spans);
         const e = if (disk)
-            rows.read.recall(s, prompt, born, starts, spans, s.recall(prompt, born, starts, spans, s.find(prompt, starts, spans)))
+            rows.read.recall(s, prompt, born, starts, spans, s.recall(prompt, born, starts, spans, ram))
         else
-            s.find(prompt, starts, spans);
+            ram;
+        // a state recalled under min_gap before the rewind is the rewind state: no second copy (keptNear's rule)
+        if (e) |x| if (x != ram and x.at <= s.active_rewind_at and s.active_rewind_at - x.at < s.rules.min_gap) {
+            x.rewind = true;
+            s.active_rewind_at = x.at;
+            s.active_rewind_key = sharedKey(prompt[0 .. x.at + s.rules.lookahead]);
+        };
+        s.noteRewind(); // once, after the adoption: the ring records the key the store holds
         @import("prompt_cache_divergence.zig").report(s, prompt, spans, e);
         const reason = why.diagnose(s, prompt, starts, spans, e); // before marks or reserve change the store
         if (e == null) s.counts.misses += 1;

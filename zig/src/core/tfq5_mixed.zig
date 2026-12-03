@@ -1,6 +1,7 @@
 //! TFQ5 per-128-row-block mixed rate (`FLAG_PER_ROWBLK_RATE`) and per-expert MoE metadata & CPU fp64 references.
 const std = @import("std");
 const tfq5 = @import("tfq5_format.zig");
+const ranges = @import("tfq_ranges.zig");
 
 pub const Error = tfq5.Error;
 
@@ -460,6 +461,16 @@ pub fn susvUsedEnd(off_su_sv: u64, metas: []align(1) const tfq5.Tfp5TensorMeta) 
         if (m.hasSv()) used_halfs = @max(used_halfs, std.math.add(u64, m.sv_off, m.r) catch return error.Tfq5Overflow);
     }
     return std.math.add(u64, off_su_sv, used_halfs * 2) catch return error.Tfq5Overflow;
+}
+
+fn tableRange(metas: []align(1) const tfq5.Tfp5TensorMeta, i: usize) [1]ranges.Range {
+    const m = &metas[i];
+    return .{.{ .section = 0, .off = m.block_meta_off, .len = if (m.isMixed()) rowblkMetaBytes(m.r / 128) else 0 }};
+}
+
+/// Refuses two mixed-rate tensors whose row-block tables share bytes, unless one is an exact copy (same offset, rows).
+pub fn checkBlockMetaTablesDisjoint(metas: []align(1) const tfq5.Tfp5TensorMeta) Error!void {
+    if (ranges.firstShared(metas.len, metas, 1, tableRange) != null) return error.Tfq5SharedTable;
 }
 
 /// Rejects `block_meta_off` overlapping header, metadata, scales, used `su`/`sv`, or weights.

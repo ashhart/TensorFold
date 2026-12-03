@@ -4,6 +4,7 @@ pub const Config = @import("config.zig").Config;
 pub const config = @import("config.zig");
 pub const names = @import("names.zig");
 pub const fixture = @import("fixture.zig");
+pub const bound = @import("bound.zig");
 pub const ref = @import("ref.zig");
 pub const pack = @import("pack.zig");
 pub const weights = @import("weights.zig");
@@ -20,6 +21,7 @@ test {
     _ = @import("config_v11.zig");
     _ = @import("names.zig");
     _ = @import("fixture.zig");
+    _ = @import("bound.zig");
     _ = @import("ref.zig");
     _ = @import("pack.zig");
     _ = @import("weights.zig");

@@ -113,8 +113,9 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const built_dir = if (route.needs_build) try pack_cache.ensure(gpa, io, model_dir, route.root.?, route.identity, PackBuilder{}) else null;
     defer if (built_dir) |dir| gpa.free(dir);
     const pack_dir = route.dir orelse built_dir.?;
-    const e = try gpa.create(Engine); // undefined memory: every defaulted field is set here
+    const e = try gpa.create(Engine); // undefined memory: the literal below applies every declared default
     errdefer gpa.destroy(e);
+    e.* = .{ .gpa = undefined, .arena_state = undefined, .r = undefined, .m = undefined, .pr = undefined, .pr2 = undefined, .g_cs = undefined, .g_so = undefined, .o_cs = undefined, .o_so = undefined, .cins = undefined, .ring = undefined, .hist = undefined, .wids = undefined, .draw_at = undefined, .rows_w = undefined, .mdims_w = undefined, .host = undefined, .gpu_slots = undefined, .tsel = undefined, .msel = undefined };
     e.gpa = gpa;
     e.copy = true;
     e.copy_min = 3;
@@ -209,7 +210,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         var widths = try @import("widths.zig").Widths.init(arena, &cfg);
         defer widths.deinit();
         const direct = try @import("engine_widths.zig").read(&cfg, &widths, r.ngram);
-        r.fsr = try @import("fsr_runtime.zig").Runtime.init(r, @import("index.zig").mtpRoot(index.object.get("weight_map").?.object), direct.ple, e.identity_hash);
+        r.fsr = try @import("fsr_runtime.zig").Runtime.init(r, io, @import("index.zig").mtpRoot(index.object.get("weight_map").?.object), direct.ple, e.identity_hash);
     }
     if (dump_dir) |d| {
         const ref_file = try r.mapFile(try std.fmt.allocPrintSentinel(arena, "{s}/ref.json", .{d}, 0));
@@ -470,7 +471,10 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     e.msel = try GSelect.init(r, 0);
     // speed-up mode: TP=2 with the peer the settings name (tp.zig); both ranks then run the same replies in...
     if (tp_path != null and !uniform) return error.SpeedUpNeeds6Bit32; // TP splits the 6/32 kernels only
-    if (tp_path) |path| r.tp = try fz.Tp2.init(arena, io, r.device, path);
+    if (tp_path) |path| {
+        if (r.fsr != null and try platform.environment.read(bool, "TF_TP_HOST_SYNC", false)) return error.TpSyncFsrUnsupported;
+        r.tp = try fz.Tp2.init(arena, io, r.device, path);
+    }
     if (r.tp) |t| try r.held.appendSlice(arena, &.{ t.wbuf, t.one, t.pick_tmp }); // every pair round uses them
     if (r.tp == null) try fz.rows_load.attach(
         e.pr,

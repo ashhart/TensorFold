@@ -82,6 +82,7 @@ pub const Trainer = struct {
         if (b.wide == null or c.mamba_head_dim != 64 or c.state != 128) return error.UnsupportedShape;
         const t = try gpa.create(Trainer);
         errdefer gpa.destroy(t);
+        t.* = .{ .gpa = undefined, .b = undefined, .sites = undefined, .bufs = undefined, .tmp = undefined, .saved = undefined, .acts = undefined, .slots = undefined, .logits = undefined, .stats = undefined, .targets = undefined, .weights = undefined, .ans = undefined, .scale = undefined, .dhn = undefined, .head_t = undefined, .head = undefined, .cache = undefined, .fresh = undefined, .proj = undefined, .delta = undefined, .push = undefined, .inputs = undefined, .spans = undefined, .answers = undefined, .prefixes = undefined }; // its defaults: create applies none
         t.gpa = gpa;
         t.b = b;
         t.residency = null;

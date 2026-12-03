@@ -1,7 +1,7 @@
 //! Inkling 2 family host checks (no GPU).
 const std = @import("std");
 
-fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8) *std.Build.Module {
+pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8) *std.Build.Module {
     const m = b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = optimize, .link_libc = true });
     const dir = "zig/src/core/";
     const tokenizer = b.createModule(.{ .root_source_file = b.path(dir ++ "tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -21,6 +21,7 @@ fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     m.addImport("metal", metal);
     m.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target, .optimize = optimize }));
     m.addImport("inkling2_metal", @import("inkling2_sources.zig").module(b, target, optimize, m.import_table.get("kernel_sources").?));
+    m.addImport("inkling2_exl3_metal", @import("inkling2_sources.zig").exl3(b, target, optimize));
     const inkling2_metal_ref = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/ref.zig"), .target = target, .optimize = optimize });
     inkling2_metal_ref.addImport("metal", m.import_table.get("metal").?);
     m.addImport("inkling2_metal_ref", inkling2_metal_ref);
@@ -35,6 +36,25 @@ fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
 }
 
 pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const depth = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/inkling2_depth_host.zig"), .target = target, .optimize = .Debug }) }));
+    b.step("test-inkling2-decode-depth-host", "Frozen main arithmetic, ordered fold witnesses and bounded depth geometry").dependOn(&depth.step);
+    test_step.dependOn(&depth.step);
+    const dispatch = module(b, target, .debug, "zig/inkling2_depth_dispatch_host.zig");
+    const dispatch_run = b.addRunArtifact(b.addTest(.{ .root_module = dispatch }));
+    b.step("test-inkling2-decode-depth-dispatch-host", "Record actual depth encoder buffers, ABI values and barriers").dependOn(&dispatch_run.step);
+    test_step.dependOn(&dispatch_run.step);
+    const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+    const check = module(b, mac, .debug, "zig/inkling2_depth_compile.zig");
+    // This object only analyzes code; unresolved Metal symbols are never linked or executed.
+    const check_metal = check.import_table.get("metal").?;
+    check_metal.frameworks.clearRetainingCapacity();
+    check_metal.link_objects.clearRetainingCapacity();
+    check.addImport("tensorfold", check);
+    check.addImport("contract", check);
+    const obj = b.addObject(.{ .name = "inkling2-depth-check", .root_module = check });
+    _ = obj.getEmittedBin();
+    b.step("compile-inkling2-decode-depth-host", "Analyze actual depth GPU probes for macOS without shaders or devices").dependOn(&obj.step);
+    @import("inkling2_gpu_tokens_host.zig").tests(b, test_step);
     const sources = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/metal_threadgroup_source_host.zig"),
         .target = target,
@@ -51,6 +71,16 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const reset = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_reset_production_host_test.zig"), .filters = &.{"production reset "} }));
     b.step("test-inkling2-reset-production-host", "Inkling 2 reset constructor and cached AR wrappers with independent scalar output checks").dependOn(&reset.step);
     test_step.dependOn(&reset.step);
+    const explain = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_explain_host_test.zig") }));
+    b.step("test-inkling2-explain-host", "TF_EXPLAIN Inkling Metal selector parity and captured reasons").dependOn(&explain.step);
+    test_step.dependOn(&explain.step);
+
+    const recording = b.createModule(.{ .root_source_file = b.path("zig/gemma4_recording_metal.zig"), .target = target, .optimize = .Debug });
+    const profile_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/profile_test.zig"), .target = target, .optimize = .Debug });
+    profile_module.addImport("metal", recording);
+    const profile_run = b.addRunArtifact(b.addTest(.{ .root_module = profile_module }));
+    b.step("test-inkling2-profile-host", "Inkling 2 profiler counters and unchanged disabled recording-Metal sequence").dependOn(&profile_run.step);
+    test_step.dependOn(&profile_run.step);
 
     // The metal module reaches Darwin-only std.c, so these tests run on macOS only, like main's Metal steps.
     if (target.result.os.tag == .macos) {
@@ -63,6 +93,9 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         const tfq4_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_tfq4_metal_checks.zig") }));
         tfq4_run.has_side_effects = true;
         b.step("test-inkling2-tfq4-metal", "Inkling 2 Mini Metal TFQ4 dense (kind 0/2/3, 2b/225b) & hybrid TFPW MoE GPU parity").dependOn(&tfq4_run.step);
+        const exl3_parity_run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .Debug, "zig/src/inkling2_exl3_parity_metal_checks.zig") }));
+        exl3_parity_run.has_side_effects = true;
+        b.step("test-inkling2-exl3-parity-metal", "Inkling 2 Mini EXL3 Metal GPU byte-equality parity tests and planted controls").dependOn(&exl3_parity_run.step);
     }
     const native = b.addObject(.{ .name = "inkling2-native", .root_module = module(b, target, .Debug, "zig/inkling2_native_compile.zig") });
     _ = native.getEmittedBin();

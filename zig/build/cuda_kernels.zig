@@ -46,6 +46,18 @@ pub fn nativeFp(gpa: std.mem.Allocator, k: Kernel, on: bool) Kernel {
     return out;
 }
 
+/// Whether `sms` leaves at least one of `ks` a real image: every target below every kernel's min_sm embeds nothing.
+pub fn anyImage(ks: []const Kernel, sms: []const u8) bool {
+    var it = std.mem.tokenizeScalar(u8, sms, ',');
+    while (it.next()) |sm| {
+        const n = Target.parse(sm).number;
+        for (ks) |k| {
+            if (n >= k.min_sm) return true;
+        }
+    }
+    return false;
+}
+
 /// The torch-op replacements' qualification flags (runs/006): no contraction, no flush to zero.
 const torch_ops = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false" };
 
@@ -177,6 +189,9 @@ pub const kernels = [_]Kernel{
     .{ .name = "hy4_mla_paged", .src = "hy4_flash/mla_paged", .flags = glue },
     .{ .name = "hy4_mla_attn_paged", .src = "hy4_flash/mla_attn_paged", .flags = glue },
     .{ .name = "hy4_mla_c2", .src = "hy4_flash/mla_c2", .flags = glue },
+    .{ .name = "ernie5_5_hca", .src = "ernie5_5/hca", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's HCA compressor
+    .{ .name = "ernie5_5_hca_attn", .src = "ernie5_5/hca_attn", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's HCA attention
+    .{ .name = "ernie5_5_moe", .src = "ernie5_5/moe", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's router
     .{ .name = "minimax_m3", .flags = glue }, // ours: MiniMax-M3.1-Flash's glue (norms, RoPE prep, routing, DSpark, tower RoPE)
     .{ .name = "minimax_m3_attn", .flags = glue }, // ours: MiniMax-M3.1-Flash's indexer and block-sparse attention
     .{ .name = "idol", .flags = glue }, // ours: Idol's denoiser glue and its fp16 head-64 attention
@@ -187,6 +202,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "inkling2_rows", .src = "inkling2/rows", .flags = glue }, // ours: Inkling 2's router row dots on prompt rows
     // ours: Inkling 2's DSpark drafter glue
     .{ .name = "inkling2_dspark", .src = "inkling2/dspark", .flags = glue },
+    .{ .name = "inkling2_dflash2", .src = "inkling2/dflash2", .flags = glue }, // Mini's external DFlash2 block, attention and selector
     .{ .name = "ricursive", .flags = glue }, // ours: Ripple's glue (embed, add-norms, output gate, FFN activation), glue.metal step for step
     .{ .name = "ricursive_prep", .flags = glue }, // ours: Ripple's attention prep (q/k head norms, RoPE, K and V into rings or pages)
     // ours: Inkling 2's grouped experts, plus Mini's tensor-path epilogue and ascending combine
@@ -216,7 +232,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "torch_indexing", .src = "torch_ops/indexing", .flags = torch_ops },
     .{ .name = "torch_movement", .src = "torch_ops/movement", .flags = torch_ops },
     .{ .name = "torch_nemotron_constants", .src = "torch_ops/nemotron_constants", .flags = torch_ops },
-    .{ .name = "roce_gather", .src = "roce_gather", .flags = &.{"-O3"} }, // b12x's one-shot RoCE all-gather, any world on a mesh
+    .{ .name = "roce_gather", .src = "roce_gather", .flags = glue }, // b12x's one-shot RoCE all-gather, any world on a mesh
     .{ .name = "l2pf", .src = "deepseek_v41/l2pf", .flags = &.{"-O3"} }, // DeepSeek V4.1's L2 prefetch of a weight table, as GLM's too (records: glm_l2pf_pending.zig)
     .{ .name = "l2pace", .src = "deepseek_v41/l2pace", .flags = &.{"-O3"} }, // and its paced form
     .{ .name = "muse_dflash", .src = "muse_spark/dflash", .flags = glue }, // Muse Spark: DFlash2 drafter glue
@@ -245,6 +261,15 @@ pub const torch_flags = [_][]const u8{
     "--expt-relaxed-constexpr",
     "-std=c++20",
 };
+
+test "anyImage: at least one kernel builds when a target reaches its min_sm, none below every floor" {
+    const a: Kernel = .{ .name = "a", .flags = &.{}, .min_sm = 80 };
+    const b_: Kernel = .{ .name = "b", .flags = &.{}, .min_sm = 120 };
+    const ks = [_]Kernel{ a, b_ };
+    try std.testing.expect(anyImage(&ks, "75,86"));
+    try std.testing.expect(anyImage(&ks, "120"));
+    try std.testing.expect(!anyImage(&ks, "60,70"));
+}
 
 test "nativeFp: off or a unit without the path keeps the kernel; on adds the define and sm_<n>a" {
     const p16: Kernel = .{ .name = "p16", .flags = &.{"-O3"}, .native_fp = true };

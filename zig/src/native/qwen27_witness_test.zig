@@ -70,6 +70,54 @@ fn settle(w: *witness.Witness) api.execution_witness.Facts {
 fn dense27() q.config.Config {
     return .{ .hidden = 5120, .intermediate = 17408, .layers = 64, .vocab = 248320, .heads = 24, .kv_heads = 4, .head_dim = 256, .k_heads = 16, .v_heads = 48, .dk = 128, .dv = 128, .conv_kernel = 4, .eps = 1e-6, .rope_dims = 64, .rope_theta = 1e7 };
 }
+fn steering() api.glp.Glp {
+    return .{ .alpha = 1, .vector = .{
+        .alpha = 1,
+        .hook_point = "",
+        .derived_at = "",
+        .base_model = "",
+        .base_revision = "",
+        .method = "",
+        .contrast = "",
+        .width = 0,
+        .layers = &.{},
+        .sha256 = @splat(0),
+        .claims_digest = false,
+        .file_sha256 = @splat(0),
+        .transferred = false,
+    } };
+}
+
+const BindHost = struct {
+    model: struct {
+        ane: ?u8 = null,
+        idle_release: ?u8 = null,
+        steer: ?u8 = null,
+        config: q.config.Config = dense27(),
+        widths_tag: u64 = 0,
+        device: Device = .{},
+    } = .{},
+    draft: ?u8 = null,
+    mtp: ?u8 = null,
+    sn_mtp: ?u8 = null,
+    vision: ?u8 = null,
+    host: struct {
+        info_: struct { context_window: u64 = 32768 } = .{},
+        lone: ?u8 = null,
+    } = .{},
+    runner: struct { slots: u64 = 4, kv_step: ?u64 = null } = .{},
+    back: struct { chunk: u64 = 512, window: u64 = 16, copies: bool = false } = .{},
+
+    const Device = struct {
+        pub fn name(_: *const @This()) [*:0]const u8 {
+            return "host device";
+        }
+
+        pub fn tensorUnits(_: *const @This()) bool {
+            return true;
+        }
+    };
+};
 
 test "execution witness: the Qwen3.8-27B-class path wants the flag, one Mac, text, nothing drafted, and no SenseNova" {
     const on: api.Open = .{ .dir = "m", .model_type = "qwen3_5", .execution_witness = true };
@@ -83,6 +131,7 @@ test "execution witness: the Qwen3.8-27B-class path wants the flag, one Mac, tex
         .{ .dir = "m", .model_type = "qwen3_5", .execution_witness = true, .drafter = "d" },
         .{ .dir = "m", .model_type = "qwen3_5", .execution_witness = true, .mtp_drafts = 2 },
         .{ .dir = "m", .model_type = "qwen3_5", .execution_witness = true, .learn = "x" },
+        .{ .dir = "m", .model_type = "qwen3_5", .execution_witness = true, .glp = steering() },
     };
     for (variants) |o| try t.expect(!witness.wanted(o));
 }
@@ -129,6 +178,23 @@ test "execution witness: the load's library builds are watched from begin until 
     const next = (try witness.begin(t.allocator, t.io, .{ .dir = c.dir, .model_type = "qwen3_5", .execution_witness = true })).?;
     defer witness.release(next);
     try t.expect(!next.backend.built.?.missed); // the release gave the watch back
+}
+test "execution witness: GLP steering is refused before stamping and after the model loads" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var c = try Checkpoint.init(arena.allocator(), 4096);
+    defer c.tmp.cleanup();
+    const steered: api.Open = .{ .dir = c.dir, .model_type = "qwen3_5", .execution_witness = true, .glp = steering() };
+    if (try witness.begin(t.allocator, t.io, steered)) |w| {
+        witness.release(w);
+        try t.expect(false);
+    }
+    const w = try opened(c.dir, .{});
+    defer w.close();
+    var h: BindHost = .{};
+    try t.expect(witness.bind(w, &h));
+    h.model.steer = 1;
+    try t.expect(!witness.bind(w, &h));
 }
 
 test "execution witness: a nested load's witness on the same thread is refused the watch, and both leave the path" {

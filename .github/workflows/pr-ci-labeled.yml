@@ -1,0 +1,121 @@
+name: PR labeled CI
+
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-ci-labeled-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Runs on-demand maintainer-labeled checks (`ci:fast`, `ci:full`, `ci:cuda-compile`) inside the pull request's own
+# read-only cache scope on GitHub-hosted runners, so PR code can never write main's Actions cache or touch secrets.
+jobs:
+  ci-fast:
+    if: >-
+      ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository)
+      && contains(github.event.pull_request.labels.*.name, 'ci:fast') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+          use-cache: false
+      - name: Run fast PR checks
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          python3 tools/pr_check.py --base "origin/$BASE_REF" --pr "$PR_NUMBER"
+          git diff --check "$(git merge-base HEAD "origin/$BASE_REF")"..HEAD
+          python3 tools/zig/cuda_common_check.py
+          python3 tools/zig/cuda_fragment_check.py
+          python3 -m unittest discover -s tools/zig -p cuda_common_check_test.py -v
+          python3 tools/test_pdl_early_loads.py -v
+          zig fmt --check build.zig zig
+          zig test zig/tests/portable_names.zig
+
+  ci-full:
+    if: >-
+      ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository)
+      && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+          use-cache: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .zig-cache
+          key: zig-build-v3-Linux-0.17.0-${{ github.sha }}
+          restore-keys: zig-build-v3-Linux-0.17.0-
+      - name: Let a restored cache fit this checkout
+        run: zig run -OReleaseFast -mcpu=baseline tools/zig/zig_cache_restat.zig -- .zig-cache "$(dirname "$(command -v zig)")/lib" --prune || true
+      - name: Run full Linux no-GPU host suite
+        run: |
+          set -euo pipefail
+          python3 tools/zig/env_names.py
+          python3 -m unittest discover -s tools/zig -p env_names_test.py -v
+          zig build -Dfixed-cpu test-host-a --test-timeout 20m
+          zig build -Dfixed-cpu test-host-b --test-timeout 20m
+          zig build -Dfixed-cpu test-kernel-contract
+          zig build -Dfixed-cpu test-golden
+          zig build -Dfixed-cpu test-gradient-serving test-qwen-serving-host test-glm-pdl-scan
+          zig build -Dfixed-cpu test-server-security test-pull-security
+          zig build -Dfixed-cpu fuzz-cortheon
+          zig build -Dfixed-cpu check-release-paths
+
+  ci-cuda-compile:
+    if: >-
+      ${{ !(startsWith(github.head_ref, 'lead/train-') && github.event.pull_request.head.repo.full_name == github.repository)
+      && contains(github.event.pull_request.labels.*.name, 'ci:cuda-compile') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+          use-cache: false
+      - name: Install NVIDIA CUDA compiler toolkit (no GPU required)
+        env:
+          CUDA_APT: ${{ vars.TF_CUDA_APT_VERSION || '13-0' }}
+        run: |
+          set -euo pipefail
+          curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "cuda-nvcc-$CUDA_APT" \
+            "cuda-cudart-dev-$CUDA_APT" \
+            "cuda-cccl-$CUDA_APT" \
+            "cuda-cuobjdump-$CUDA_APT"
+          nvcc_path=$(ls /usr/local/cuda-*/bin/nvcc | sort -V | tail -n 1)
+          echo "NVCC=$nvcc_path" >> "$GITHUB_ENV"
+          "$nvcc_path" --version
+      - name: Compile CUDA fatbins, contract images, CLI and PDL SASS checks
+        env:
+          SMS: ${{ vars.TF_CUDA_COMPILE_SMS || '80,86,89,120,121' }}
+        run: |
+          set -euo pipefail
+          zig build -Dfixed-cpu fatbins kernel-contract-fatbins install-cuda-contract-runner compile-cuda-cli \
+            -Dnvcc="$NVCC" -Dsm="$SMS"
+          zig build -Dfixed-cpu check-pdl-loads -Dnvcc="$NVCC" -Dsm="$SMS"

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cuda_fp8.h>
+#include "common/reduce.cuh"
 #include "glm_router_mma.cuh"
 
 namespace glm_attn {
@@ -324,7 +325,7 @@ __device__ __forceinline__ void expand_v(const __nv_bfloat16* ol, const __nv_bfl
       float a = fmul(w[rep][1], o[1]);
       a = __fmaf_rn(w[rep][0], o[0], a);
       for (int j = 2; j < 8; ++j) a = __fmaf_rn(w[rep][j], o[j], a);
-      for (int s = 16; s > 0; s >>= 1) a = a + __shfl_xor_sync(0xffffffffu, a, s);
+      a = tf_common::warp_sum(a);
       if (lane == 0) smem[(nb + 2 * rep) * 2 + (warp & 1)] = a;
     }
     __syncthreads();

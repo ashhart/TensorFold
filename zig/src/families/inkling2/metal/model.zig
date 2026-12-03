@@ -17,6 +17,7 @@ const ink2_tfq3 = @import("tfq3.zig");
 const tfq5_metal = @import("../../../core/tfq5_metal.zig");
 const tfq5_store = @import("../../../core/tfq5_metal_store.zig");
 const sys = @import("sys");
+const env = @import("sys").environment;
 
 pub const Tensor = ck.Tensor;
 pub const DynamicConv = struct { static_w: Tensor, projection: Tensor };
@@ -254,6 +255,7 @@ pub const Model = struct {
     weights: Weights,
     weight_plan: layer_plan.Plan,
     attention: attention.Kernels,
+    relbias_min: u32,
     glue: glue.Pipelines,
     experts: experts.Pipelines,
     loop: loop.Pipelines,
@@ -305,6 +307,7 @@ pub const Model = struct {
         };
         try admitConfig(&m.config);
         m.batch_reset = try sys.environment.read(bool, "TF_INKLING2_BATCH_RESET", false);
+        m.relbias_min = try env.read(u32, "TF_INKLING2_RELBIAS", attention.relbias.default_min_context);
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         m.queue = try m.device.queue();
