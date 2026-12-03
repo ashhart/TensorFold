@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Pack-cache readers now reject file offsets and lengths whose checked sums would wrap u64 before forming buffer views (#6102).
+
 - hip tests: the inert lane fixtures hold the draft KV that facts() now reads (#6018). Thanks to @joshuaswarren.
 
 - Refuse malformed model.safetensors.index.json files cleanly instead of panicking when opening mlx checkpoints (#6121).
