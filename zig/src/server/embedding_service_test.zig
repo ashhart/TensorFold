@@ -13,6 +13,7 @@ const cap: api.EmbeddingInfo = .{ .dimensions = 3, .vocabulary = 256, .max_batch
 const Provider = struct {
     mode: enum { normal, generator, partial, tokens, delayed, busy, closed } = .normal,
     multimodal: bool = false,
+    report_tokens: bool = false,
     calls: usize = 0,
     cancelled: bool = false,
     borrowed_alive: bool = false,
@@ -61,6 +62,13 @@ const Provider = struct {
                     .video => .{ 8, 15, 0 },
                 };
                 @memcpy(batch.output[i * 3 ..][0..3], &row);
+                if (p.report_tokens) if (batch.tokens_out) |tout| {
+                    tout[i] = switch (item) {
+                        .text => |sp| sp.end - sp.start,
+                        .image => 16,
+                        .video => 32,
+                    };
+                };
             }
         } else for (batch.ends, 0..) |_, i| {
             const row: [3]f32 = if (i == 0) .{ 3, 4, 12 } else .{ 5, 12, 0 };
@@ -238,4 +246,10 @@ test "embeddings HTTP: multimodal engine serves image-only and mixed batches" {
     const img_res = try embeddings.reply(srv, &cx, (try json.parse(cx.a, img_only_req)).ok, Present{});
     try t.expectEqual(@as(usize, 1), img_res.get("data").?.array.len);
     try t.expectEqualStrings("1", img_res.get("usage").?.get("prompt_tokens").?.int);
+
+    var eng_p: Provider = .{ .multimodal = true, .report_tokens = true };
+    const eng_srv = try server(&eng_p);
+    defer eng_srv.deinit();
+    const eng_res = try embeddings.reply(eng_srv, &cx, (try json.parse(cx.a, req)).ok, Present{});
+    try t.expectEqualStrings("18", eng_res.get("usage").?.get("prompt_tokens").?.int);
 }

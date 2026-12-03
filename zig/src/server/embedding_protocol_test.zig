@@ -198,3 +198,19 @@ test "embeddings protocol: multimodal requests accept text, image_url and mixed 
     try t.expectError(error.Refused, request.parseWithMedia(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, vid)).ok, FakeMedia.media(), null));
     try t.expectEqualStrings("video embeddings are not supported by this model", cx.message);
 }
+
+
+test "embeddings protocol: completed engine token usage is whole and shaped" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var cx: errors.Cx = .{ .a = arena.allocator() };
+    const items = [_]api.EmbeddingItem{ .{ .image = .{ .pixels = &.{}, .gh = 2, .gw = 2 } }, .{ .image = .{ .pixels = &.{}, .gh = 2, .gw = 2 } } };
+    var vectors = [_]f32{ 1, 0, 0, 0, 1, 0, 0, 0 };
+    const parsed: request.Parsed = .{ .tokens = &.{}, .ends = &.{}, .items = &items, .count = 2, .prompt_tokens = 99, .full_dimensions = 4, .dimensions = 4, .format = .float };
+    const value = try response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{5, 7});
+    try t.expectEqualStrings("12", value.get("usage").?.get("prompt_tokens").?.int);
+    const fallback = try response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{0, 0});
+    try t.expectEqualStrings("99", fallback.get("usage").?.get("prompt_tokens").?.int);
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{5, 0}));
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{5}));
+}
