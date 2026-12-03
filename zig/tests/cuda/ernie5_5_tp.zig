@@ -65,12 +65,51 @@ fn same(x: Run, y: Run) bool {
     return std.mem.eql(u32, x.tokens, y.tokens) and std.mem.eql(u8, std.mem.sliceAsBytes(x.logits), std.mem.sliceAsBytes(y.logits));
 }
 
-pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int, id_path: []const u8) !void {
-    _ = id_path;
-    try check.expect(world == 1 and rank == 0, "ernie5_5-tp: rank {d} of world {d}: only world 1 so far", .{ rank, world });
+/// World 2's communicator behind the rank key proof: tp_watch.start (TF_RANK_SECRET_FILE, NCCL_COMM_ID), then the id.
+fn communicator(gpu: check.Gpu, lib: *const cuda.nccl.Library, rank: c_int) !cuda.nccl.Comm {
+    try cuda.tp_watch.start(gpu.io, @intCast(rank), 2);
+    var id: cuda.nccl.UniqueId = undefined;
+    if (rank == 0) {
+        try lib.check(lib.api.ncclGetUniqueId(&id), "ncclGetUniqueId");
+        cuda.tp_watch.sendId(&id.internal);
+    } else id.internal = try cuda.tp_watch.takeId(gpu.io);
+    var comm: cuda.nccl.Comm = null;
+    try lib.check(lib.api.ncclCommInitRank(&comm, 2, id, rank), "ncclCommInitRank");
+    return comm;
+}
+
+/// World 2's end: each rank's sha256 of its runs, gathered over NCCL and equal; a line closing after it is expected.
+fn meet(gpu: check.Gpu, lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, s: cuda.Stream, runs: []const Run) !void {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    for (runs) |r| {
+        h.update(std.mem.sliceAsBytes(r.tokens));
+        h.update(std.mem.sliceAsBytes(r.logits));
+    }
+    const mine = h.finalResult();
+    cuda.tp_watch.ended();
+    var send = try cuda.DeviceBuffer.fromHost(gpu.d, &mine);
+    defer send.free();
+    var recv = try cuda.DeviceBuffer.alloc(gpu.d, 2 * mine.len);
+    defer recv.free();
+    try lib.check(lib.api.ncclAllGather(send.ptr, recv.ptr, mine.len, .u8, comm, s.handle), "ncclAllGather");
+    try s.synchronize();
+    var both: [2 * mine.len]u8 = undefined;
+    try recv.download(0, &both);
+    try check.expect(std.mem.eql(u8, both[0..mine.len], both[mine.len..]), "ernie5_5-tp: the two ranks' runs differ", .{});
+}
+
+/// World 1 holds unsplit against two virtual ranks, world 2 against the real split on each rank and across the two.
+pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
+    try check.expect((world == 1 and rank == 0) or (world == 2 and (rank == 0 or rank == 1)), "ernie5_5-tp: rank {d} of world {d}: worlds 1 and 2", .{ rank, world });
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    var lib: ?cuda.nccl.Library = if (world == 2) try cuda.nccl.Library.open() else null;
+    defer if (lib) |*l| l.close();
+    const comm: cuda.nccl.Comm = if (lib) |*l| try communicator(gpu, l, rank) else null;
+    defer if (lib) |*l| {
+        _ = l.api.ncclCommDestroy(comm);
+    };
     const t0 = std.Io.Clock.awake.now(gpu.io);
     var w = try ernie.weights.load(gpu.gpa, gpu.io, gpu.d, ckpt, null);
     defer w.deinit();
@@ -83,6 +122,8 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int, id_path:
     defer m.deinit();
     var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
     defer mv.deinit();
+    if (lib) |*l| mv.peer = .{ .lib = l, .comm = comm, .rank = @intCast(rank) };
+    const split = if (world == 2) "the real split" else "two virtual ranks";
 
     var prng = std.Random.DefaultPrng.init(0x6572_6e69);
     const ids = try a.alloc(u32, prompt_len);
@@ -91,11 +132,12 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int, id_path:
     const gv = try generate(a, &mv, ids, drawn, greedy);
     const p = try generate(a, &m, ids, drawn, sampled);
     const pv = try generate(a, &mv, ids, drawn, sampled);
-    std.debug.print("ernie5_5-tp: {d} layers, vocab {d}, loaded in {d} ms; a {d}-token prompt, then {d} draws\n", .{ w.config.layers, w.config.vocab, load_ms, prompt_len, drawn });
+    std.debug.print("ernie5_5-tp: rank {d} of world {d}: {d} layers, vocab {d}, loaded in {d} ms; a {d}-token prompt, then {d} draws\n", .{ rank, world, w.config.layers, w.config.vocab, load_ms, prompt_len, drawn });
     const hg, const hp, const hgv, const hpv = .{ hash(g), hash(p), hash(gv), hash(pv) };
-    std.debug.print("ernie5_5-tp: world 1 unsplit greedy {s} {any}\n", .{ &hg, g.tokens });
-    std.debug.print("ernie5_5-tp: world 1 unsplit sampled {s} {any}\n", .{ &hp, p.tokens });
-    std.debug.print("ernie5_5-tp: world 1 two virtual ranks greedy {s}, sampled {s}\n", .{ &hgv, &hpv });
-    try check.expect(same(g, gv) and same(p, pv), "ernie5_5-tp: two virtual ranks differ from the unsplit run (greedy {}, sampled {})", .{ !same(g, gv), !same(p, pv) });
-    check.pass("ernie5_5-tp: {d} layers of the release, vocab {d}: a {d}-token prompt and {d} greedy and {d} sampled draws, every step's logits byte-identical unsplit and on two virtual ranks", .{ w.config.layers, w.config.vocab, prompt_len, drawn, drawn });
+    std.debug.print("ernie5_5-tp: rank {d} of world {d} unsplit greedy {s} {any}\n", .{ rank, world, &hg, g.tokens });
+    std.debug.print("ernie5_5-tp: rank {d} of world {d} unsplit sampled {s} {any}\n", .{ rank, world, &hp, p.tokens });
+    std.debug.print("ernie5_5-tp: rank {d} of world {d} {s} greedy {s}, sampled {s}\n", .{ rank, world, split, &hgv, &hpv });
+    if (lib) |*l| try meet(gpu, l, comm, s, &.{ g, gv, p, pv });
+    try check.expect(same(g, gv) and same(p, pv), "ernie5_5-tp: {s} differs from the unsplit run (greedy {}, sampled {})", .{ split, !same(g, gv), !same(p, pv) });
+    check.pass("ernie5_5-tp: rank {d} of world {d}, {d} layers of the release, vocab {d}: a {d}-token prompt and {d} greedy and {d} sampled draws, every step's logits byte-identical unsplit and on {s}{s}", .{ rank, world, w.config.layers, w.config.vocab, prompt_len, drawn, drawn, split, if (lib != null) ", the same on both ranks" else "" });
 }
