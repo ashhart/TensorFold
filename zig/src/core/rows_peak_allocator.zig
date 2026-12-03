@@ -71,11 +71,12 @@ const SnapshotWorker = struct {
     fn run(h: *SnapshotWorker) void {
         h.block = h.peak.allocator().alloc(u8, 4096) catch &.{};
         h.allocated.store(true, .release);
-        var spins: usize = 0;
-        while (!h.release.load(.acquire) and spins < (1 << 20)) : (spins += 1) std.Thread.yield() catch {};
+        // The test's deferred release always runs, so the held payload cannot be freed before the snapshot.
+        while (!h.release.load(.acquire)) std.Thread.yield() catch {};
         if (h.block.len > 0) h.peak.allocator().free(h.block);
     }
 
+    /// A bound that fails a broken handoff instead of hanging; the allocator's mutex, not this wait, synchronizes.
     fn wait(flag: *const std.atomic.Value(bool)) bool {
         var spins: usize = 0;
         while (!flag.load(.acquire)) : (spins += 1) {
