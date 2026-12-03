@@ -8,6 +8,7 @@ const shim = @import("contract_inkling2_dev.zig");
 const fill_ = @import("contract_inkling2_fill.zig");
 
 const ref = core.inkling2_attn_ref;
+const xpu_chain = core.inkling2_attn_xpu;
 const c = core.spec;
 const g = core.gates;
 const D = ref.D;
@@ -203,7 +204,7 @@ pub const Attn = struct {
 
     fn call(self: *const Attn) ref.Call {
         const d = &self.data;
-        return .{ .q = d.q, .k = d.kc, .v = d.vc, .tab = d.tab, .sink = d.sink, .gate = d.gate, .pos = d.pos, .stream = d.stream, .ring = self.lay.layer.ring, .window = self.lay.layer.window, .exact = self.fill == .stress, .heads = heads, .kv = kv, .chain = .xpu };
+        return .{ .q = d.q, .k = d.kc, .v = d.vc, .tab = d.tab, .sink = d.sink, .gate = d.gate, .pos = d.pos, .stream = d.stream, .ring = self.lay.layer.ring, .window = self.lay.layer.window, .exact = self.fill == .stress, .heads = heads, .kv = kv, .chain = xpu_chain.chain };
     }
 
     fn stride(self: *const Attn) u32 {
