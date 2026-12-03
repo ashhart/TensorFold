@@ -1001,9 +1001,12 @@ exact and each output must equal bf16(fp32(sum P v / sum P)), bit for bit with n
 and on gate 4's rows alike (the image's `/` is correctly rounded, so a quotient near a bf16 tie rounds as the host's
 IEEE division does). A third shape, one row at position 2, makes all 3,072 outputs such ties (l = 1.4375, 240 integer
 value triples); the same images built without the flag fail it on the card (output 2 of the 1 x 3,072 x 3 shape is one
-bf16 ulp off). Five planted controls go red at `shapes`: P cut to bf16 by truncation, a tile's 16-key blocks summed
+bf16 ulp off). Eleven planted controls go red at `shapes`: P cut to bf16 by truncation, a tile's 16-key blocks summed
 last to first in P.V, a 1,024-key fold in place of 256, no sink (a sink above every key, run as -inf, so dropping it
-moves the output by its whole size) and no gate. The NaN rule: prep writes a value row that is not finite as zeros and
+moves the output by its whole size) and no gate; and six of the prompt fold, each against the frozen bytes: its chunks
+folded last to first, its last chunk forgotten, its 16-key blocks last to first, no sink, no gate, and a pass with live
+slots skipped as a dead one (the skip is the work-group's own, so every barrier still matches).
+The NaN rule: prep writes a value row that is not finite as zeros and
 its key row as NaN, so a NaN key makes every row that sees it NaN (the float64 reference gives the same classes), and
 the panels also plant a NaN q, +inf and NaN sinks and infinite gates. `attend()` refuses, before any launch: a ring
 that is not whole 64-key tiles, a ring shorter than the window plus the call's rows less one (a global layer: shorter
