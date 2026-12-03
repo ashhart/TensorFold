@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CI: compile-only CUDA/DeepSeek checks use debug mode, host shards deduplicate aggregate children, and `server_tests` runs across 4 parallel shards without 90s idle stalls (#6198).
 
+
+
 - inkling2 cuda: Mini's prompt experts stage their inputs once a block, same bits (stacked on #5929 and #5912) (#5975). Thanks to @jschmied.
 
 - `engines/vulkan_tf`: `gpu.zig` and `kernels_ergo.zig` split into files under 600 lines (moves only).
