@@ -132,6 +132,8 @@ pub const Store = struct {
     held: u64 = 0,
     clock: u64 = 0,
     serials: u64 = 0, // entries kept so far: the next one's serial
+    next_request: u64 = 0, // monotonic request generation counter for cadence turn deduplication
+    request_gen: u64 = 0, // current request generation scoped around keeps (0: mint per standalone keep)
     entries: std.ArrayList(*Entry) = .empty,
     by_position: std.ArrayList(*Entry) = .empty, // nonowning, longest first; equal positions retain insertion order
     counts: Counts = .{},
@@ -154,6 +156,8 @@ pub const Store = struct {
     repeat_log: @import("prompt_cache_repeat.zig").Log = .{},
     gone: why.Gone = .{}, // states removed or refused lately, read only to name a later miss's reason
     const SHARED_KEYS = 64;
+    /// High bit marking a post-reply warm pass that continues the preceding turn for cadence counting.
+    pub const continuation_bit: u64 = @as(u64, 1) << 62;
     pub const lookupUserImages = images.lookupUser;
     pub const keepBornImages = images.keepBorn;
     pub const lookupUserFrame = images.lookupUserFrame;
@@ -339,6 +343,10 @@ pub const Store = struct {
 
     /// `lookupUser`; with `disk` false only RAM states (a retry after a refusal must not recall the refused one).
     fn lookupUserAt(s: *Store, a: Allocator, prompt: []const u32, born: u32, history_len: u32, rewind_len: u32, user_end: u32, shared: []const u32, starts: []const u32, spans: []const modes.Span, disk: bool) !Lookup {
+        if (disk) {
+            s.next_request += 1;
+            s.request_gen = s.next_request;
+        }
         s.resume_carry = .{};
         s.collectExpired();
         const endpoint = if (s.rules.planned) s.startAt(starts, history_len) else history_len;
@@ -431,6 +439,7 @@ pub const Store = struct {
         s.shared_keys.clearRetainingCapacity();
         s.imprint = null;
         s.disk = null;
+        s.request_gen = 0;
         s.active_rewind_at = 0;
         s.active_rewind_repeat = false;
         s.recent_rewinds = @splat(0);

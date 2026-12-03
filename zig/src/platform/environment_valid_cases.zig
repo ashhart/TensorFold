@@ -494,6 +494,15 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
+    .{ .name = "TF_IMPRINT_MIN_TOKENS", .raw = "0", .n = 0 },
+    .{ .name = "TF_IMPRINT_MIN_TOKENS", .raw = "4096", .n = 4096 },
+    .{ .name = "TF_IMPRINT_MIN_TOKENS", .raw = "4294967295", .n = std.math.maxInt(u32) },
+    .{ .name = "TF_IMPRINT_MIN_NEW_TOKENS", .raw = "0", .n = 0 },
+    .{ .name = "TF_IMPRINT_MIN_NEW_TOKENS", .raw = "2048", .n = 2048 },
+    .{ .name = "TF_IMPRINT_MIN_NEW_TOKENS", .raw = "4294967295", .n = std.math.maxInt(u32) },
+    .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "0", .n = 0 },
+    .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4", .n = 4 },
+    .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4294967295", .n = std.math.maxInt(u32) },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
 
 /// Flash Next defaults by backend and applegpu_gN generation; registered 0/1 values override every case.

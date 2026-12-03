@@ -5,6 +5,8 @@ pub fn tests(b: *std.Build, api: *std.Build.Module, all: *std.Build.Step) void {
     const filter = b.option([]const u8, "rows-filter", "One spill lifecycle host regression") orelse "rows_";
     const run = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{filter} }));
     b.step("test-rows-host", "Spill lifecycle and file exactness without a GPU").dependOn(&run.step);
+    const cadence = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"rows cadence"} }));
+    b.step("test-rows-cadence-host", "Opt-in imprint write cadence floor, coalescing, tips and leaks without a GPU").dependOn(&cadence.step);
     all.dependOn(&run.step);
     // the row projection's cutover table and chip key, without Metal (#3396)
     const cutover = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/row_cutover.zig"), .target = b.graph.host, .optimize = .debug }) }));

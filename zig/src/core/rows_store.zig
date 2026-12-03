@@ -8,6 +8,7 @@ pub const chain = @import("rows_chain.zig");
 pub const file = @import("rows_file.zig");
 const start_rules = @import("rows_starts.zig");
 pub const write = @import("rows_write.zig");
+pub const cadence = @import("rows_cadence.zig");
 pub const read = @import("rows_read.zig");
 const dirs = @import("lanes").learned_dirs;
 const expiry = @import("rows_expiry.zig");
@@ -73,6 +74,7 @@ pub const Options = struct {
     longest: u32 = 0, // the longest state the host keeps: the permit takes one whole, within the RAM store's budget
     slots: ?usize = null, // --checkpoint-slots: the RAM store's states at most, beside this one (null: the family's)
     max_age_s: u64 = 0,
+    cadence: ?cadence.Policy = null, // null reads TF_IMPRINT_MIN_* strictly at open; set overrides in host tests
 };
 
 /// The store under `o`, the RAM store's disk: `o.slots` bounds what it keeps in RAM.
@@ -131,6 +133,7 @@ pub const Rows = struct {
     next_expiry: i64 = 0,
     expiry_clock_warned: bool = false,
     second_sight: @import("rows_second_sight.zig").SecondSight = .{},
+    cadence: cadence.Cadence = .{},
     read_cache: @import("rows_read_cache.zig").Cache = .{},
 
     /// The store under `o.root` for `o.identity` (made 0700 when missing); its files are read, unreferenced blocks go.
@@ -154,6 +157,7 @@ pub const Rows = struct {
     /// A store holding only its names, nothing read: from here `deinit` alone owns `r` and its strings.
     fn init(gpa: Allocator, family: pc.Snapshots, o: Options) !*Rows {
         const img = family.vtable.rows orelse return error.RowsUnsupported;
+        const cadence_policy = o.cadence orelse try cadence.Policy.fromEnv();
         const r = try gpa.create(Rows);
         errdefer gpa.destroy(r);
         var h = std.hash.Wyhash.init(0x726f7773);
@@ -162,7 +166,7 @@ pub const Rows = struct {
         const root = try gpa.dupe(u8, o.root);
         errdefer gpa.free(root);
         const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ o.root, id }, 0);
-        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill, .max_age_s = o.max_age_s };
+        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill, .max_age_s = o.max_age_s, .cadence = .{ .policy = cadence_policy } };
         return r;
     }
 
@@ -172,6 +176,7 @@ pub const Rows = struct {
         r.read_cache.deinit(r.gpa);
         if (r.job) |j| write.abort(r, j);
         for (r.queue.items) |q| r.gpa.free(q.starts);
+        r.cadence.deinit(r.gpa);
         for (r.states.items) |*s| freeState(r.gpa, s);
         r.states.deinit(r.gpa);
         r.blocks.deinit(r.gpa);
@@ -314,9 +319,7 @@ pub const Rows = struct {
         r.states.items[i].used = r.clock;
     }
 
-    pub fn overCap(r: *const Rows, bytes: u64) u64 {
-        return expiry.overCap(r, bytes);
-    }
+    pub const overCap = expiry.overCap;
     /// Room for `bytes` more under the cap: other identities first (least recently opened), then this one's by value.
     pub fn room(r: *Rows, bytes: u64) bool {
         const others = r.over.total(dirs.sizeOthers(r.root, r.dir, &r.over.bad)) orelse return false;
@@ -372,8 +375,8 @@ pub const Rows = struct {
             wants.clearRetainingCapacity();
             r.wantsOf(r.gpa, s, &wants) catch {};
             var only = s.own;
-            for (wants.items) |w| if (r.blocks.get(chain.stem(w.name))) |b| {
-                if (b.refs <= 1) only += b.bytes;
+            for (wants.items) |w| if (r.blocks.get(chain.stem(w.name))) |b| if (b.refs <= 1) {
+                only += b.bytes;
             };
             const age: f64 = @floatFromInt(r.clock -| s.used);
             const v = @as(f64, @floatFromInt(s.at)) / @as(f64, @floatFromInt(@max(only, 1))) / (1 + age);
@@ -426,6 +429,7 @@ pub const Rows = struct {
         if (r.job) |j| write.abort(r, j);
         for (r.queue.items) |q| r.gpa.free(q.starts);
         r.queue.clearRetainingCapacity();
+        r.cadence.reset(r.gpa);
         const before = r.held();
         for (r.states.items) |*s| {
             unlinkName(r.dir, s.name, ".st");
@@ -442,9 +446,7 @@ pub const Rows = struct {
         }.none);
         return before;
     }
-    pub fn expire(r: *Rows, force: bool) void {
-        expiry.expire(r, force);
-    }
+    pub const expire = expiry.expire;
 
     /// The files under the store's directory: states read back and checked by name, blocks by size; leftovers go.
     fn scan(r: *Rows, dropped: *@import("rows_dropped.zig").Dropped) !void {
@@ -584,11 +586,7 @@ fn writeWord(p: [:0]const u8, w: u64) void {
     const fd = platform.c.open(part, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NOFOLLOW = true }, @as(platform.c.mode_t, 0o600));
     if (fd < 0) return;
     defer _ = platform.c.close(fd);
-    if (platform.c.write(fd, std.mem.asBytes(&w), 8) != 8) {
-        _ = platform.c.unlink(part);
-        return;
-    }
-    _ = platform.c.rename(part, p);
+    if (platform.c.write(fd, std.mem.asBytes(&w), 8) == 8) _ = platform.c.rename(part, p) else _ = platform.c.unlink(part);
 }
 
 const makePath = expiry.makePath;

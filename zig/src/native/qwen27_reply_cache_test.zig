@@ -312,7 +312,39 @@ fn shallow(keepEnd: anytype, cut: u32, borrow: bool, most: usize) !void {
     if (cut == 34078) try t.expectEqual(most >= 3, store.find(prompt, &.{}, &.{}) != null);
 }
 
+fn keepEndGeneration(keepEnd: anytype) !void {
+    const Probe = struct {
+        store: *pc.Store,
+        seen: u64 = 0,
+        fn bytes(_: *anyopaque, at: u32) u64 {
+            return 64 + @as(u64, at) * 4;
+        }
+        fn save(ptr: *anyopaque, _: ?*anyopaque, _: u32) anyerror!pc.Saved {
+            const p: *@This() = @ptrCast(@alignCast(ptr));
+            p.seen = p.store.request_gen;
+            return @ptrFromInt(8);
+        }
+        fn restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) anyerror!void {}
+        fn drop(_: *anyopaque, _: pc.Saved) void {}
+    };
+    var probe: Probe = .{ .store = undefined };
+    const family: pc.Snapshots = .{ .ptr = &probe, .vtable = &.{ .bytes = Probe.bytes, .save = Probe.save, .restore = Probe.restore, .drop = Probe.drop } };
+    var store = pc.Store.init(a, family, .{ .warm = .on }, 1 << 20);
+    defer store.deinit();
+    probe.store = &store;
+    store.request_gen = 99;
+    const tokens: [120]u32 = @splat(5);
+    var stream = try lanes.Stream.init(a, .{ .id = "gen", .prompt = tokens[0..100], .max_new = 20 });
+    defer stream.deinit(a);
+    stream.reuse.generation = 7;
+    try stream.context.appendSlice(a, tokens[100..]);
+    keepEnd(&store, a, &stream, 119);
+    try t.expectEqual(@as(u64, 7), probe.seen);
+    try t.expectEqual(@as(u64, 99), store.request_gen);
+}
+
 pub fn exercise(keepEnd: anytype, opening: anytype) !void {
+    try keepEndGeneration(keepEnd);
     try shallow(keepEnd, 45, false, 2);
     try shallow(keepEnd, 45, true, 2);
     try shallow(keepEnd, 34078, true, 2);
