@@ -114,6 +114,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "flint", .formats = &.{"mlx-q4g64"}, .name = "Flint", .one_mac = true, .refuses_learn = true, .drafter = true },
     .{ .model_type = "unlimited-ocr", .formats = &.{"bf16"}, .name = "Unlimited-OCR-2", .one_mac = true, .refuses_learn = true, .vision = true },
     .{ .model_type = "ricursive", .formats = &.{ "bf16", "modelopt-nvfp4-mlp" }, .name = "Ripple", .one_mac = true, .refuses_learn = true, .drafter = true },
+    .{ .model_type = "dory", .formats = &.{ "bf16", "exl3" }, .name = "Dory", .one_mac = true, .refuses_learn = true },
 };
 
 pub const families: []const api.Family = blk: {
