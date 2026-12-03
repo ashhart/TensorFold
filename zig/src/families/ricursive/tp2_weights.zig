@@ -132,6 +132,15 @@ fn blendOf(lambda: [4]u8) !f32 {
     return config.blendOf(@intCast(bits >> 16));
 }
 
+/// The shared EXL3 kernels, their scratch grown for 128 rows of every projection: a decode graph keeps its addresses.
+pub fn dense(d: *const cuda.Driver, s: cuda.Stream, w: *const Weights) !cuda.exl3.Dense {
+    var de = try cuda.exl3.Dense.load(d);
+    errdefer de.unload();
+    for (w.layers) |l| for ([_]Weight{ l.q, l.k, l.v, l.g, l.o, l.gate, l.up, l.down }) |x| try de.reserve(s, x);
+    try de.reserve(s, w.head);
+    return de;
+}
+
 /// The whole pack (or a rank's share) onto the device.
 pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, ck: *core.Checkpoint, c: config.Config, cut: Cut) !Weights {
     if (!c.exl3) return error.UnsupportedRicursivePrecision;
