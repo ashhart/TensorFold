@@ -19,6 +19,7 @@ const PROT_WRITE = tfq5.PROT_WRITE;
 const SEEK_END = tfq5.SEEK_END;
 const Tfp5TensorMeta = tfq5.Tfp5TensorMeta;
 const align16K = tfq5.align16K;
+const align16KChecked = tfq5.align16KChecked;
 const allocOrCopySlice = tfq5.allocOrCopySlice;
 const canonicalModule = tfq5.canonicalModule;
 const flag_has_su = tfq5.flag_has_su;
@@ -206,12 +207,13 @@ pub const Store = struct {
             @memcpy(std.mem.sliceAsBytes(metas), mf.bytes[@intCast(hdr.off_meta)..][0..meta_bytes]);
 
             const sc_off: usize = @intCast(hdr.off_scales);
-            const sc_len = align16K(@max(@as(usize, @intCast(hdr.total_scale_halfs)) * 2, page_size));
+            const sc_len = try align16KChecked(@max(std.math.mul(usize, @as(usize, @intCast(hdr.total_scale_halfs)), 2) catch return error.Tfq5BadBounds, page_size));
             const su_sv_off: usize = @intCast(hdr.off_su_sv);
             const su_sv_raw_len: usize = @intCast(hdr.off_weights - hdr.off_su_sv);
             const wt_off: usize = @intCast(hdr.off_weights);
-            const wt_len = align16K(@max(@as(usize, @intCast(hdr.total_weight_words)) * 4, page_size));
-            if (sc_off + sc_len > mf.bytes.len or wt_off + wt_len > mf.bytes.len) return error.Tfq5BadBounds;
+            const wt_len = try align16KChecked(@max(std.math.mul(usize, @as(usize, @intCast(hdr.total_weight_words)), 4) catch return error.Tfq5BadBounds, page_size));
+            if (sc_off > mf.bytes.len or sc_len > mf.bytes.len - sc_off or
+                wt_off > mf.bytes.len or wt_len > mf.bytes.len - wt_off) return error.Tfq5BadBounds;
 
             const sc_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + sc_off, sc_len);
             errdefer sc_buf.deinit();

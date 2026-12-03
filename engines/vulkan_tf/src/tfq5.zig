@@ -366,3 +366,34 @@ test "tfq5 2-projection Ergo MoE and 3-projection gated MoE metadata layout" {
     try std.testing.expectEqual(@as(u32, 5), g_moe.metas[0].gate_rate_x2);
     try std.testing.expectEqual(expert_flag_has_gate, g_moe.metas[0].flags);
 }
+
+test "TFP5 shard bounds refuse wrapped offsets and counts" {
+    var storage: [65536]u8 align(@alignOf(Tfp5Header)) = @splat(0);
+    const buf = storage[0..];
+    const hdr: *Tfp5Header = @ptrCast(buf.ptr);
+    hdr.* = .{};
+    hdr.num_tensors = 0;
+    hdr.off_meta = @sizeOf(Tfp5Header);
+    hdr.off_scales = 16384;
+    hdr.off_su_sv = 32768;
+    hdr.off_weights = 49152;
+    hdr.total_scale_halfs = 256;
+    hdr.total_weight_words = 512;
+
+    // Sane header parses.
+    _ = try parseTfp5Bytes(buf, false);
+
+    // A scale count whose byte size wraps usize must not read as empty.
+    hdr.total_scale_halfs = @as(u64, 1) << 63;
+    try std.testing.expectError(error.Tfq5BadBounds, parseTfp5Bytes(buf, false));
+
+    // A weights count whose byte size wraps usize must not read as empty.
+    hdr.total_scale_halfs = 256;
+    hdr.total_weight_words = @as(u64, 1) << 62;
+    try std.testing.expectError(error.Tfq5BadBounds, parseTfp5Bytes(buf, false));
+
+    // A meta offset beyond the scales section is refused without wrapping.
+    hdr.total_weight_words = 512;
+    hdr.off_meta = std.math.maxInt(u64) - 8;
+    try std.testing.expectError(error.Tfq5BadBounds, parseTfp5Bytes(buf, false));
+}
