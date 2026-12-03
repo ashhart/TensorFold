@@ -18,7 +18,7 @@ pub fn detect(a: std.mem.Allocator, io: std.Io, dir: []const u8) Dispatch {
     };
 }
 
-/// The SM-110 product refusal first, then the index's own: null refused, else whether MOSS-Image should open.
+/// The selected CUDA product refusal first, then the index's own: null refused, else whether MOSS-Image should open.
 pub fn admit(
     a: std.mem.Allocator,
     io: std.Io,
@@ -28,7 +28,7 @@ pub fn admit(
     problem: *[]const u8,
 ) !?bool {
     const dispatch = detect(a, io, o.dir);
-    if (try refusals.sm110Startup(a, io, o, dispatch.moss_image, targets, capability, problem)) return null;
+    if (try refusals.productStartup(a, io, o, dispatch.moss_image, targets, capability, problem)) return null;
     if (dispatch.refusal) |why| {
         problem.* = why;
         return null;

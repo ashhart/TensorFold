@@ -30,7 +30,7 @@ const Ancestor = extern struct { bits: u64, depth: u32, chain: u32 };
 pub const Cache = enum { bf16, fp8 };
 
 /// A registered form: cache/layout, a wrong-output control, the all-length BF16 opt-in and TF_QWEN_DECODE_W2's tile.
-pub const Form = struct { cache: Cache, control: bool = false, mt2: bool = false, w2: bool = false, whole: bool = false, all_rows: bool = false };
+pub const Form = struct { cache: Cache, control: bool = false, mt2: bool = false, w2: bool = false, whole: bool = false, all_rows: bool = false, join: bool = false };
 pub const forms = [_]Form{ .{ .cache = .bf16 }, .{ .cache = .fp8 }, .{ .cache = .bf16, .control = true }, .{ .cache = .fp8, .mt2 = true }, .{ .cache = .fp8, .mt2 = true, .whole = true }, .{ .cache = .bf16, .all_rows = true }, .{ .cache = .fp8, .w2 = true, .whole = true }, .{ .cache = .fp8, .w2 = true, .whole = true, .control = true } };
 
 /// MT2's served cells; the whole form adds 2-16 rows past 131,071 keys, which a 170-SM card takes over a whole cache.
@@ -53,7 +53,7 @@ const nan_key = "a NaN key in one of a row's several chunks leaves the row finit
 
 pub fn spec(f: Form) c.Spec {
     const name = if (f.w2) (if (f.control) "control qwen35 w2 fp8 whole attention dropping each row's last chunk" else "cuda qwen35 w2 fp8 whole attention (TF_QWEN_DECODE_W2)") else if (f.all_rows) "cuda qwen35 opt-in all-length BF16 rows attention" else if (f.mt2) (if (f.whole) "cuda qwen35 MT2 fp8 whole attention" else "cuda qwen35 MT2 fp8 paged attention") else switch (f.cache) {
-        .bf16 => if (f.control) "control qwen35 attention dropping each row's last chunk" else "cuda qwen35 decode attention, bf16 cache (tf_q35_attn_partial, tf_q35_attn_merge)",
+        .bf16 => if (f.control) "control qwen35 attention dropping each row's last chunk" else if (f.whole) "cuda qwen35 whole-slab decode attention, bf16 cache (tf_q35_attn_partial_whole, tf_q35_attn_rows_whole)" else if (f.join) "cuda qwen35 join-pages decode attention, bf16 cache (tf_q35_attn_rows_join)" else "cuda qwen35 decode attention, bf16 cache (tf_q35_attn_partial, tf_q35_attn_merge)",
         .fp8 => "cuda qwen35 decode attention, fp8 cache (tf_q35_attn_partial8, tf_q35_attn_merge)",
     };
     // Required opt-in cells plus the established short/long, multi-window, prompt-chain and MT2 coverage.
@@ -92,13 +92,15 @@ pub const Q35 = struct {
     chunks: usize = 0,
 
     pub fn init(rig: rig_.Rig, form: Form, bf16: cuda.Module, fp8: cuda.Module) !Q35 {
-        const partial = try if (form.cache == .fp8) fp8.function("tf_q35_attn_partial8") else bf16.function("tf_q35_attn_partial");
-        const long_rows = try if (form.w2) fp8.function("tf_q35_attn_rows8_w2_whole") else if (form.mt2) fp8.function(if (form.whole) "tf_q35_attn_rows8_mt2_whole" else "tf_q35_attn_rows8_mt2") else if (form.cache == .fp8) fp8.function("tf_q35_attn_rows8") else bf16.function("tf_q35_attn_rows");
+        const partial = try if (form.cache == .fp8) fp8.function("tf_q35_attn_partial8") else bf16.function(if (form.whole) "tf_q35_attn_partial_whole" else "tf_q35_attn_partial");
+        const long_rows = try if (form.w2) fp8.function("tf_q35_attn_rows8_w2_whole") else if (form.mt2) fp8.function(if (form.whole) "tf_q35_attn_rows8_mt2_whole" else "tf_q35_attn_rows8_mt2") else if (form.cache == .fp8) fp8.function("tf_q35_attn_rows8") else bf16.function(if (form.whole) "tf_q35_attn_rows_whole" else if (form.join) "tf_q35_attn_rows_join" else "tf_q35_attn_rows");
         if (form.cache == .bf16) {
             try partial.allowDynamicShared(attn_tiles);
             try long_rows.allowDynamicShared(attn_tiles);
         }
-        return .{ .rig = rig, .form = form, .partial = partial, .long_rows = long_rows, .original_rows = try if (form.cache == .fp8) fp8.function("tf_q35_attn_rows8") else bf16.function("tf_q35_attn_rows"), .merge = try bf16.function("tf_q35_attn_merge") };
+        const orig = try if (form.cache == .fp8) fp8.function("tf_q35_attn_rows8") else bf16.function(if (form.whole) "tf_q35_attn_rows_whole" else "tf_q35_attn_rows");
+        if (form.cache == .bf16 and form.join) try orig.allowDynamicShared(attn_tiles);
+        return .{ .rig = rig, .form = form, .partial = partial, .long_rows = long_rows, .original_rows = orig, .merge = try bf16.function("tf_q35_attn_merge") };
     }
 
     pub fn deinit(self: *Q35) void {
