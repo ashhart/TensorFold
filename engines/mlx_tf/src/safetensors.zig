@@ -72,11 +72,14 @@ pub const Checkpoint = struct {
             defer unmapFile(index_bytes);
             const parsed = try std.json.parseFromSlice(std.json.Value, a, index_bytes, .{});
             defer parsed.deinit();
+            if (parsed.value != .object) return error.InvalidCheckpoint;
             const wm = parsed.value.object.get("weight_map") orelse return error.InvalidCheckpoint;
+            if (wm != .object) return error.InvalidCheckpoint;
             var seen: std.StringHashMapUnmanaged(void) = .empty;
             defer seen.deinit(a);
             var it = wm.object.iterator();
             while (it.next()) |entry| {
+                if (entry.value_ptr.* != .string) return error.InvalidCheckpoint;
                 const fname = entry.value_ptr.string;
                 if (seen.contains(fname)) continue;
                 try seen.put(a, fname, {});
@@ -160,3 +163,40 @@ pub const Checkpoint = struct {
         self.maps.deinit(self.a);
     }
 };
+
+test "model.safetensors.index.json malformed shapes refuse instead of panicking" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    // A valid index pointing at a real empty-header shard loads.
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = "{\"weight_map\":{\"w\":\"model.safetensors\"}}" });
+    var shard: [10]u8 = @splat(0);
+    shard[0] = 2;
+    shard[8] = '{';
+    shard[9] = '}';
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = &shard });
+    var ck = try Checkpoint.openDir(a, dir);
+    ck.close();
+
+    const bad = [_][]const u8{
+        // Index root is not an object.
+        "[1,2,3]",
+        "\"x\"",
+        // weight_map missing or not an object.
+        "{}",
+        "{\"weight_map\":5}",
+        "{\"weight_map\":[\"model.safetensors\"]}",
+        // weight_map values that are not filenames.
+        "{\"weight_map\":{\"w\":5}}",
+        "{\"weight_map\":{\"w\":[1]}}",
+        "{\"weight_map\":{\"w\":{}}}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = body });
+        try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openDir(a, dir));
+    }
+}
