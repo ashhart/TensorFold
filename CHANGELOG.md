@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Refuse malformed model.safetensors.index.json files cleanly instead of panicking when opening mlx checkpoints (#6121).
+
 - Speed up host CI by running `glm-index-emulate` on cooperative single-thread fibers, parallelizing assembled Metal linting, and compiling fast host unit tests in debug (#6242)
 
 - Vulkan config loaders now reject routed-expert models whose per-token expert count is zero or exceeds the number of routed experts (#6138).
