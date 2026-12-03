@@ -65,6 +65,7 @@ fn scaleBf16(out: []u8, e: i32) void {
 
 /// The head: row v the embedding's row v + 1 at 2^-10, so greedy steps to the id below and sampling sees margins < 1.
 fn headFill(s: synth.Spec, start: u64, out: []u8) !void {
+    if (s.dims.len != 2) return error.SynthShape; // [vocab][hidden], the embedding's shape that it copies
     const rows = s.dims[0];
     const cols = s.dims[1];
     if (out.len % s.dtype.size() != 0) return error.SynthShape; // whole elements, as synth.fill asks
