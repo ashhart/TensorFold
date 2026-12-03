@@ -215,10 +215,11 @@ fn slurp(io: Io, a: Allocator, dir: Io.Dir, name: []const u8, most: usize) ![]u8
 fn syncPath(a: Allocator, path: []const u8) !void {
     const z = try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0);
     defer a.free(z);
-    const fd = std.c.open(z, .{ .ACCMODE = .RDONLY });
+    const c = @import("sys").c; // std.c on POSIX; Windows' shim, whose std.c has no open flags
+    const fd = c.open(z, .{ .ACCMODE = .RDONLY });
     if (fd < 0) return error.HandoverSync;
-    defer _ = std.c.close(fd);
-    if (std.c.fsync(fd) != 0) return error.HandoverSync;
+    defer _ = c.close(fd);
+    if (c.fsync(fd) != 0) return error.HandoverSync;
 }
 
 /// Owner-only: `mode` on `path` (0700 a directory, 0600 a file).
